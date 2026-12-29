@@ -94,6 +94,8 @@ static uint64_t a64_layout_slots(struct cg_func *func, uint64_t start);
 static uint64_t a64_outgoing_area(const struct cg_func *func);
 static void a64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t outgoing);
 static void a64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t outgoing);
+static void a64_put_saves(struct cg_block *block, uint32_t *position, const struct cg_func *func, const cg_reg *saved, unsigned saved_count, int is_load);
+static int a64_can_pair_save(const cg_reg *saved, unsigned saved_count, unsigned index, int64_t disp);
 static void a64_fix_large_offsets(struct cg_func *func);
 static int a64_offset_fits(const struct cg_inst *inst, int64_t disp);
 static struct cg_inst *a64_put(struct cg_block *block, uint32_t *position, uint32_t opcode, unsigned operand_count);
@@ -390,6 +392,53 @@ a64_spill_code(
 		inst->opcode = store_opcode;
 		inst->op[0] = cg_opd_reg(reg, 8);
 		inst->op[1] = cg_opd_slot((uint32_t)slot, 0, 8);
+	}
+}
+
+/*
+ * Appends an add instruction that computes memory's effective address into reg.
+ *
+ * Values referenced: [ARMARM] "ADD (shifted register)" and "ADD (extended register)".
+ */
+void
+a64_address_code(
+	struct cg_func *func,
+	struct zc_vec *insts,
+	cg_reg reg,
+	const struct cg_operand *memory)
+{
+	struct cg_inst *inst;
+	unsigned scale;
+	unsigned shift;
+
+	ZC_UNUSED_PARAMETER(func);
+
+	/* Computes base + index{, lsl|sxtw|uxtw #n} into reg. */
+	inst = zc_vec_push(insts);
+	memset(inst, 0, sizeof(*inst));
+	inst->opcode = A64_ADD;
+	inst->op[0] = cg_opd_reg(reg, 8);
+	inst->op[1] = cg_opd_reg(memory->u.mem.base, 8);
+
+	shift = 0;
+	scale = memory->u.mem.scale;
+	while (scale > 1) {
+		scale >>= 1;
+		shift++;
+	}
+
+	if (memory->u.mem.extend == CG_MEM_EXT_SXTW ||
+	    memory->u.mem.extend == CG_MEM_EXT_UXTW) {
+		inst->operand_count = 4;
+		inst->op[2] = cg_opd_reg(memory->u.mem.index, 4);
+		inst->op[3] = cg_opd_imm((int64_t)shift, memory->u.mem.extend);
+	} else if (shift != 0) {
+		inst->operand_count = 4;
+		inst->op[2] = cg_opd_reg(memory->u.mem.index, 8);
+		inst->op[3] = cg_opd_imm((int64_t)shift, CG_MEM_EXT_NONE);
+	} else {
+		inst->operand_count = 3;
+		inst->op[2] = cg_opd_reg(memory->u.mem.index, 8);
 	}
 }
 
@@ -814,7 +863,6 @@ a64_insert_prologue(
 	struct cg_block *block;
 	struct cg_inst *inst;
 	uint32_t position;
-	unsigned number;
 
 	/* The prologue opens the entry block. */
 	block = cg_block_at(func, 0);
@@ -846,10 +894,7 @@ a64_insert_prologue(
 	}
 
 	/* Saves each callee-saved register right above the frame record. */
-	for (number = 0;
-	     number < saved_count;
-	     number++)
-		a64_put_save(block, &position, saved[number], (int64_t)(A64_FRAME_RECORD_BYTES + number * A64_SLOT_BYTES), 0);
+	a64_put_saves(block, &position, func, saved, saved_count, 0);
 }
 
 /*
@@ -870,7 +915,6 @@ a64_insert_epilogues(
 	uint32_t block_number;
 	uint32_t inst_count;
 	uint32_t position;
-	unsigned number;
 
 	/* Visits every block; a return is a terminator so it is the first terminator of its block. */
 	for (block_number = 0;
@@ -889,10 +933,7 @@ a64_insert_epilogues(
 			}
 
 			/* Restores the callee-saved registers from their saves. */
-			for (number = 0;
-			     number < saved_count;
-			     number++)
-				a64_put_save(block, &position, saved[number], (int64_t)(A64_FRAME_RECORD_BYTES + number * A64_SLOT_BYTES), 1);
+			a64_put_saves(block, &position, func, saved, saved_count, 1);
 
 			/* Moves sp to the frame record and reloads the caller's x29 and x30 from it. */
 			a64_put_adjust(block, &position, A64_SP, A64_X29, 0);
@@ -910,6 +951,80 @@ a64_insert_epilogues(
 			inst_count = cg_inst_count(block);
 		}
 	}
+}
+
+/*
+ * Inserts callee-saved saves or restores above x29, pairing adjacent same-class registers into STP or LDP when push-saves is enabled.
+ *
+ * Values referenced: [ARMARM] "STP (signed offset)", "LDP (signed offset)", "STP (SIMD&FP)" and "LDP (SIMD&FP)" (a 7-bit signed offset scaled by 8, -512 to 504).
+ */
+static void
+a64_put_saves(
+	struct cg_block *block,
+	uint32_t *position,
+	const struct cg_func *func,
+	const cg_reg *saved,
+	unsigned saved_count,
+	int is_load)
+{
+	struct cg_inst *inst;
+	uint32_t opcode;
+	int64_t disp;
+	unsigned number;
+	int pair;
+
+	/* Walks the saved registers, pairing adjacent entries of the same class when allowed. */
+	number = 0;
+	while (number < saved_count) {
+		disp = (int64_t)(A64_FRAME_RECORD_BYTES + number * A64_SLOT_BYTES);
+		pair = 0;
+		if ((func->passes & IR_PASS_PUSH_SAVES) != 0)
+			pair = a64_can_pair_save(saved, saved_count, number, disp);
+
+		if (pair) {
+			opcode = A64_STP;
+			if (is_load)
+				opcode = A64_LDP;
+
+			inst = a64_put(block, position, opcode, 3);
+			inst->op[0] = cg_opd_reg(saved[number], 8);
+			inst->op[1] = cg_opd_reg(saved[number + 1], 8);
+			inst->op[2] = cg_opd_mem(A64_X29, CG_REG_NONE, 1, disp, 8);
+			number += 2;
+		} else {
+			a64_put_save(block, position, saved[number], disp, is_load);
+			number++;
+		}
+	}
+}
+
+/* Tells whether two adjacent saved registers share a register class and fit a pair offset. */
+static int
+a64_can_pair_save(
+	const cg_reg *saved,
+	unsigned saved_count,
+	unsigned index,
+	int64_t disp)
+{
+	int first_fp;
+	int second_fp;
+
+	if (index + 1 >= saved_count)
+		return 0;
+
+	/* Pairs stay within one register class so x and d registers never share an STP or LDP. */
+	first_fp = saved[index] >= A64_V0;
+	second_fp = saved[index + 1] >= A64_V0;
+	if (first_fp != second_fp)
+		return 0;
+
+	if ((disp % 8) != 0)
+		return 0;
+
+	if (disp < A64_PAIR_OFFSET_MIN || disp > A64_PAIR_OFFSET_MAX)
+		return 0;
+
+	return 1;
 }
 
 /*

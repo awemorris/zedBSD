@@ -69,18 +69,48 @@ enum access_own_key_list {
 };
 
 /*
+ * One heap-allocated array of property keys owned by a for-in iterator.
+ *
+ * Key values follow the header directly so that key lists move with the
+ * collector and require no native finalization.
+ */
+struct access_key_list {
+	struct vm_cell cell;
+	uint32_t count;
+	uint32_t capacity;
+};
+
+/*
  * One for-in iterator owns the current prototype level, its unprocessed own
- * keys and the names already seen.  Native vectors remain traced between
- * interpreter steps and are released with this private cell.
+ * keys, and the names already seen.  Both key lists are moving heap cells, so
+ * the iterator needs no finalizer.
  */
 struct access_for_in {
 	struct vm_cell cell;
 	vm_value object;
-	struct wb_vector keys;
-	struct wb_vector visited;
+	vm_value keys;
+	vm_value visited;
 	size_t index;
 	int loaded;
 };
+
+/* Reports the trailing key slots of a key-list cell. */
+static __inline vm_value *
+access_key_list_items(
+	struct access_key_list *list)
+{
+	/* Key values start immediately after the list header. */
+	return (vm_value *)(void *)(list + 1);
+}
+
+/* Reports the key list of a value that is one. */
+static __inline struct access_key_list *
+access_key_list_cast(
+	vm_value value)
+{
+	/* The cell is the list's first member. */
+	return (struct access_key_list *)(void *)vm_value_as_cell(value);
+}
 
 /* Reports the for-in state of a value that is one. */
 static __inline struct access_for_in *
@@ -91,8 +121,8 @@ access_for_in_cast(
 	return (struct access_for_in *)(void *)vm_value_as_cell(value);
 }
 
+static void access_key_list_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void access_for_in_trace(struct vm_visitor *visitor, struct vm_cell *cell);
-static void access_for_in_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int access_string_property(struct vm_realm *realm, vm_value string, vm_key key, vm_value *result, int *found);
 static int access_refuse(struct vm_realm *realm, int strict, const char *message);
 static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_value value);
@@ -108,15 +138,22 @@ static int access_wrap_string(struct vm_realm *realm, const vm_value *wrapper, v
 static int access_define_length(struct vm_realm *realm, const vm_value *array, const struct vm_descriptor *descriptor, int *done);
 static void access_get_length_attributes(struct vm_object *array, vm_key length_key, uint32_t *attributes);
 
-/* The cell type of for-in states: they hold their object and keys. */
-static const struct vm_cell_type access_for_in_type = {
-	"for-in", access_for_in_trace, access_for_in_finalize, VM_CELL_LAZY_SWEEP
+/* The cell type of for-in key lists: they hold trailing property-key values. */
+static const struct vm_cell_type access_key_list_type = {
+	"for-in keys", access_key_list_trace, NULL, VM_CELL_SIZED
 };
 
+/* The cell type of for-in states: they hold their object and key lists. */
+static const struct vm_cell_type access_for_in_type = {
+	"for-in", access_for_in_trace, NULL, 0
+};
+
+static struct access_key_list *access_key_list_alloc(struct vm_heap *heap, uint32_t capacity);
+static int access_key_list_contains(struct access_key_list *list, vm_key key);
+static int access_for_in_append_visited(struct vm_heap *heap, const vm_value *iterator, vm_key key);
 static int access_key_listed(const struct wb_vector *keys, size_t count, vm_key key);
 static int access_is_symbol(vm_value value);
 static int access_instanceof(struct vm_realm *realm, const vm_value *value, const vm_value *constructor, vm_value *result);
-static void access_keys_trace(struct vm_heap *heap, const struct wb_vector *keys);
 static int access_property_key_list(struct vm_realm *realm, const vm_value *source, struct wb_vector *keys);
 static int access_proxy_own_keys(struct vm_realm *realm, struct vm_proxy *proxy, struct wb_vector *keys);
 static int access_set_prototype(struct vm_heap *heap, struct vm_object *object, struct vm_object *prototype);
@@ -142,7 +179,9 @@ static int access_descriptor_compatible(int extensible, int found, const struct 
 static int access_descriptor_allowed(const struct vm_object *object, int found, const struct vm_descriptor *current, const struct vm_descriptor *descriptor);
 static int access_descriptor_field(struct vm_realm *realm, const vm_value *object, unsigned which, uint32_t flag, struct vm_descriptor *descriptor, vm_value *value);
 static int access_descriptor_put(struct vm_realm *realm, const vm_value *object, unsigned which, const vm_value *value);
-static int access_get_receiver(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result);
+static int access_get_receiver(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result, int engine);
+static int access_property_get_as(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result, int engine);
+static int access_get_global(struct vm_realm *realm, vm_key key, int for_typeof, vm_value *result, int engine);
 static int access_get_plain(vm_value base, vm_key key, vm_value *result);
 static PORTABLE_NOINLINE int access_get_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value *result);
 static PORTABLE_NOINLINE int access_set_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value value, int strict);
@@ -401,6 +440,19 @@ vm_property_get_as(
 	const vm_value *receiver,
 	vm_value *result)
 {
+	return access_property_get_as(realm, base, key, receiver, result, 0);
+}
+
+/* Reads a property while counting native recursion depth; engine is nonzero only for bytecode/JIT reads holding no unpinned cells. */
+static int
+access_property_get_as(
+	struct vm_realm *realm,
+	const vm_value *base,
+	vm_key key,
+	const vm_value *receiver,
+	vm_value *result,
+	int engine)
+{
 	int is_object;
 	int status;
 
@@ -418,7 +470,7 @@ vm_property_get_as(
 
 	/* This native frame owns one property-operation depth until it returns. */
 	realm->property_depth++;
-	status = access_get_receiver(realm, base, key, receiver, result);
+	status = access_get_receiver(realm, base, key, receiver, result, engine);
 	realm->property_depth--;
 	if (status != 0) {
 		/* A failed read has no value. */
@@ -681,7 +733,7 @@ access_get_general(
 	/* A getter or a trap may run. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &base);
-	status = vm_property_get(realm, &base, key, result);
+	status = access_property_get_as(realm, &base, key, &base, result, 1);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -1071,7 +1123,7 @@ access_global_getter(
 	vm_pin_argument(realm->heap, &getter);
 	receiver = vm_value_cell(realm->global);
 	vm_pin_argument(realm->heap, &receiver);
-	status = vm_function_call(realm, &getter, &receiver, NULL, 0, result);
+	status = vm_function_call_engine(realm, &getter, &receiver, NULL, 0, result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -1108,7 +1160,7 @@ vm_get_global_cached(
 	/* A unit without a table reads the general way. */
 	cache = vm_code_cache(code, offset);
 	if (cache == NULL) {
-		status = vm_get_global(realm, key, for_typeof, result);
+		status = access_get_global(realm, key, for_typeof, result, 1);
 		return status;
 	}
 	heap = realm->heap;
@@ -1145,7 +1197,7 @@ vm_get_global_cached(
 	/* An instruction that has found nothing to remember again and again stops looking. */
 	if (access_global_given_up(cache, offset)) {
 		heap->ic_global_counts[2]++;
-		status = vm_get_global(realm, key, for_typeof, result);
+		status = access_get_global(realm, key, for_typeof, result, 1);
 		return status;
 	}
 	heap->ic_global_counts[1]++;
@@ -1162,7 +1214,7 @@ vm_get_global_cached(
 	}
 
 	/* A name the cache cannot hold: the general read. */
-	status = vm_get_global(realm, key, for_typeof, result);
+	status = access_get_global(realm, key, for_typeof, result, 1);
 	return status;
 }
 
@@ -1978,6 +2030,18 @@ vm_get_global(
 	int for_typeof,
 	vm_value *result)
 {
+	return access_get_global(realm, key, for_typeof, result, 0);
+}
+
+/* Reads a global name; engine is nonzero only for bytecode/JIT reads holding no unpinned cells. */
+static int
+access_get_global(
+	struct vm_realm *realm,
+	vm_key key,
+	int for_typeof,
+	vm_value *result,
+	int engine)
+{
 	struct vm_property property;
 	vm_value global;
 	size_t mark;
@@ -2017,7 +2081,7 @@ vm_get_global(
 	}
 
 	/* The property's value (through a getter). */
-	status = vm_property_get(realm, &global, key, result);
+	status = access_property_get_as(realm, &global, key, &global, result, engine);
 
 cleanup:
 	/* The realm alone holds its global object again. */
@@ -2845,10 +2909,10 @@ vm_for_in_start(
 		goto cleanup;
 	}
 
-	/* Both empty vectors are safe to trace and finalize before any user trap is invoked. */
+	/* Both key-list slots start empty until the first next call visits a level. */
 	state->object = object;
-	wb_vector_init(&state->keys, sizeof(vm_value));
-	wb_vector_init(&state->visited, sizeof(vm_value));
+	state->keys = VM_VALUE_EMPTY;
+	state->visited = VM_VALUE_EMPTY;
 	state->index = 0;
 	state->loaded = 0;
 	*iterator = vm_value_cell(state);
@@ -2876,11 +2940,15 @@ vm_for_in_next(
 	int *done)
 {
 	struct access_for_in *state;
+	struct access_key_list *keys_list;
+	struct access_key_list *visited_list;
 	struct wb_vector names;
+	vm_value *items;
 	vm_value candidate;
 	vm_key canonical;
 	vm_value prototype;
 	uint32_t attributes;
+	uint32_t count;
 	size_t mark;
 	int is_cell;
 	int is_symbol;
@@ -2895,9 +2963,10 @@ vm_for_in_next(
 	if (!is_cell || vm_value_as_cell(iterator)->type != &access_for_in_type)
 		return EINVAL;
 
-	/* The iterator is taken out of its slot again after each call that may collect. */
+	/* The iterator, canonical key, prototype, and temporary names vector stay pinned across calls that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &iterator);
+	vm_pin_local(realm->heap, &canonical);
 	vm_pin_local(realm->heap, &prototype);
 	wb_vector_init(&names, sizeof(vm_value));
 	vm_pin_wb_vector(realm->heap, &names);
@@ -2905,27 +2974,56 @@ vm_for_in_next(
 	/* Finish one own-key list before obtaining the next actual prototype. */
 	state = access_for_in_cast(iterator);
 	while (state->object != VM_VALUE_NULL) {
+		/* Collect a fresh prototype level's own keys once and move them into a heap key-list cell. */
 		if (!state->loaded) {
-			/* A fresh level collects keys once.  The iterator may move while they are listed, so its list is this frame's meanwhile. */
-			names = state->keys;
-			wb_vector_init(&state->keys, sizeof(vm_value));
 			wb_vector_clear(&names);
 			state->index = 0;
 			status = vm_own_property_keys(realm, vm_object_of(state->object), &names);
-			state = access_for_in_cast(iterator);
-			state->keys = names;
-			wb_vector_init(&names, sizeof(vm_value));
-			vm_heap_barrier_owner(realm->heap, &state->cell);
 			if (status != 0)
 				goto cleanup;
+
+			/* Copy non-empty own keys into a moving cell while names stays pinned across allocation. */
+			if (names.count > 0) {
+				/* Reject key counts that cannot fit in the cell's 32-bit length field. */
+				if (names.count > (size_t)UINT32_MAX) {
+					status = ENOMEM;
+					goto cleanup;
+				}
+
+				/* Allocate the key-list cell while names keeps all pending key values rooted. */
+				count = (uint32_t)names.count;
+				keys_list = access_key_list_alloc(realm->heap, count);
+				if (keys_list == NULL) {
+					status = ENOMEM;
+					goto cleanup;
+				}
+
+				/* Populate the new cell, notify the write barrier, clear names, and publish it on state. */
+				items = access_key_list_items(keys_list);
+				memcpy(items, names.items, (size_t)count * sizeof(vm_value));
+				keys_list->count = count;
+				vm_write_range(realm->heap, keys_list, items, keys_list->count);
+				wb_vector_clear(&names);
+				state = access_for_in_cast(iterator);
+				vm_write(realm->heap, state, &state->keys, vm_value_cell(keys_list));
+			} else {
+				state = access_for_in_cast(iterator);
+				vm_write(realm->heap, state, &state->keys, VM_VALUE_EMPTY);
+			}
 
 			/* Subsequent next calls resume this snapshot rather than invoking OwnPropertyKeys again. */
 			state->loaded = 1;
 		}
 
 		/* A processed present name shadows prototypes even when its descriptor is not enumerable. */
-		while (state->index < state->keys.count) {
-			candidate = *(vm_value *)wb_vector_at(&state->keys, state->index);
+		while (state->keys != VM_VALUE_EMPTY) {
+			/* Stop scanning this level once every snapshotted key has been consumed. */
+			keys_list = access_key_list_cast(state->keys);
+			if (state->index >= keys_list->count)
+				break;
+
+			/* Advance past the next candidate and skip symbol keys before key conversion. */
+			candidate = access_key_list_items(keys_list)[state->index];
 			state->index++;
 			is_symbol = access_is_symbol(candidate);
 			if (is_symbol)
@@ -2935,8 +3033,16 @@ vm_for_in_next(
 			status = vm_to_key(realm, candidate, &canonical);
 			if (status != 0)
 				goto cleanup;
+
+			/* Reload the iterator after key conversion and check whether an earlier level already saw this key. */
 			state = access_for_in_cast(iterator);
-			listed = access_key_listed(&state->visited, state->visited.count, canonical);
+			listed = 0;
+			if (state->visited != VM_VALUE_EMPTY) {
+				visited_list = access_key_list_cast(state->visited);
+				listed = access_key_list_contains(visited_list, canonical);
+			}
+
+			/* Skip keys already recorded on a nearer prototype level. */
 			if (listed)
 				continue;
 
@@ -2944,15 +3050,19 @@ vm_for_in_next(
 			status = vm_get_own_attributes(realm, vm_object_of(state->object), canonical, &attributes, &found);
 			if (status != 0)
 				goto cleanup;
+
+			/* Reload the iterator after descriptor lookup, which may invoke a Proxy trap. */
 			state = access_for_in_cast(iterator);
 			if (!found)
 				continue;
 
-			/* Native vector growth does not collect; only descriptor attributes remain relevant afterward. */
-			status = wb_vector_push(&state->visited, &canonical);
+			/* Record the present key in the visited list so prototypes cannot yield it later. */
+			status = access_for_in_append_visited(realm->heap, &iterator, canonical);
 			if (status != 0)
 				goto cleanup;
-			vm_heap_barrier_value(realm->heap, &state->cell, canonical);
+
+			/* Reload the iterator after visited growth; non-enumerable keys shadow without yielding. */
+			state = access_for_in_cast(iterator);
 			if ((attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 				continue;
 
@@ -2960,6 +3070,8 @@ vm_for_in_next(
 			status = vm_value_to_string(realm, canonical, key);
 			if (status != 0)
 				goto cleanup;
+
+			/* Report the yielded key to the loop step. */
 			*done = 0;
 			goto cleanup;
 		}
@@ -2968,11 +3080,11 @@ vm_for_in_next(
 		status = vm_get_prototype(realm, vm_object_of(state->object), &prototype);
 		if (status != 0)
 			goto cleanup;
+
+		/* Advance to the successor level and drop the completed key snapshot. */
 		state = access_for_in_cast(iterator);
 		vm_write(realm->heap, state, &state->object, prototype);
-
-		/* The completed level no longer owns remaining keys; the next iteration must load its successor. */
-		wb_vector_clear(&state->keys);
+		vm_write(realm->heap, state, &state->keys, VM_VALUE_EMPTY);
 		state->index = 0;
 		state->loaded = 0;
 	}
@@ -2981,8 +3093,9 @@ vm_for_in_next(
 	status = 0;
 
 cleanup:
-	/* The iterator is the caller's alone again. */
+	/* Release the temporary vector only after unpinning it from the collector. */
 	vm_pin_leave(realm->heap, mark);
+	wb_vector_release(&names);
 	if (status != 0)
 		return status;
 
@@ -3250,7 +3363,141 @@ vm_complete_property_descriptor(
 	return;
 }
 
-/* Marks what a for-in state holds: its object and its keys. */
+/* Marks every initialized key held by a for-in key-list cell. */
+static void
+access_key_list_trace(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct access_key_list *list;
+
+	/* Only populated slots hold live values; unused capacity stays empty. */
+	list = (struct access_key_list *)cell;
+	vm_visit_values(visitor, access_key_list_items(list), list->count);
+}
+
+/* Allocates an empty for-in key-list cell with room for capacity values. */
+static struct access_key_list *
+access_key_list_alloc(
+	struct vm_heap *heap,
+	uint32_t capacity)
+{
+	struct access_key_list *list;
+	size_t max_capacity;
+	size_t bytes;
+
+	/* Reject a capacity whose complete byte size would overflow size_t. */
+	max_capacity = (SIZE_MAX - sizeof(*list)) / sizeof(vm_value);
+	if ((size_t)capacity > max_capacity)
+		return NULL;
+
+	/* Allocate the header together with its trailing value array. */
+	bytes = sizeof(*list) + (size_t)capacity * sizeof(vm_value);
+	list = vm_heap_alloc(heap, &access_key_list_type, bytes);
+	if (list == NULL)
+		return NULL;
+
+	/* Record the capacity with no populated entries yet. */
+	list->count = 0;
+	list->capacity = capacity;
+
+	/* Succeeded: the caller owns an empty key-list cell. */
+	return list;
+}
+
+/* Tells whether a canonical key is already present in a key-list cell. */
+static int
+access_key_list_contains(
+	struct access_key_list *list,
+	vm_key key)
+{
+	vm_value *items;
+	uint32_t index;
+
+	/* Keys are indices, atoms, or symbols, which compare by value. */
+	items = access_key_list_items(list);
+	for (index = 0; index < list->count; index++) {
+		if (items[index] == key)
+			return 1;
+	}
+
+	/* The key was not found among the recorded entries. */
+	return 0;
+}
+
+/* Appends a canonical key to a for-in iterator's visited key-list cell, growing it when full. */
+static int
+access_for_in_append_visited(
+	struct vm_heap *heap,
+	const vm_value *iterator,
+	vm_key key)
+{
+	struct access_for_in *state;
+	struct access_key_list *visited;
+	struct access_key_list *grown;
+	vm_value *items;
+	vm_value *old_items;
+	uint32_t capacity;
+	uint32_t new_capacity;
+	uint32_t count;
+
+	/* Append directly in place when the current visited list still has free capacity. */
+	state = access_for_in_cast(*iterator);
+	capacity = 0;
+	if (state->visited != VM_VALUE_EMPTY) {
+		visited = access_key_list_cast(state->visited);
+		capacity = visited->capacity;
+
+		/* Store the new key without reallocating while unused slots remain. */
+		if (visited->count < capacity) {
+			items = access_key_list_items(visited);
+			vm_write(heap, visited, &items[visited->count], key);
+			visited->count++;
+
+			/* Succeeded: the key fits in the existing visited list. */
+			return 0;
+		}
+	}
+
+	/* Double the visited capacity from an initial size of 8 while guarding against overflow. */
+	if (capacity == 0U) {
+		new_capacity = 8U;
+	} else if (capacity > UINT32_MAX / 2U) {
+		return ENOMEM;
+	} else {
+		new_capacity = capacity * 2U;
+	}
+
+	/* Allocate the larger list; both the iterator and its old visited list may move. */
+	grown = access_key_list_alloc(heap, new_capacity);
+	if (grown == NULL)
+		return ENOMEM;
+
+	/* Reload the iterator and copy any prior visited keys into the replacement cell. */
+	items = access_key_list_items(grown);
+	state = access_for_in_cast(*iterator);
+	count = 0;
+	if (state->visited != VM_VALUE_EMPTY) {
+		visited = access_key_list_cast(state->visited);
+		old_items = access_key_list_items(visited);
+		count = visited->count;
+
+		/* Copy existing visited entries into the prefix of the grown cell. */
+		if (count > 0U)
+			memcpy(items, old_items, (size_t)count * sizeof(vm_value));
+	}
+
+	/* Append the new key, notify the write barrier for all entries, and publish the list. */
+	items[count] = key;
+	grown->count = count + 1U;
+	vm_write_range(heap, grown, items, grown->count);
+	vm_write(heap, state, &state->visited, vm_value_cell(grown));
+
+	/* Succeeded: the canonical key is recorded in the grown visited list. */
+	return 0;
+}
+
+/* Marks what a for-in state holds: its object, remaining keys, and visited names. */
 static void
 access_for_in_trace(
 	struct vm_visitor *visitor,
@@ -3258,27 +3505,11 @@ access_for_in_trace(
 {
 	struct access_for_in *state;
 
-	/* Current prototypes and initialized native key entries remain owned between interpreter steps. */
+	/* Visit the current prototype level together with both moving key-list cells. */
 	state = (struct access_for_in *)cell;
 	vm_visit_value(visitor, &state->object);
-	access_keys_trace(visitor->heap, &state->keys);
-	access_keys_trace(visitor->heap, &state->visited);
-}
-
-/* Frees a dead for-in state's keys. */
-static void
-access_for_in_finalize(
-	struct vm_heap *heap,
-	struct vm_cell *cell)
-{
-	struct access_for_in *state;
-
-	UNUSED_PARAMETER(heap);
-
-	/* Neither native vector outlives the private iterator cell which owns its storage. */
-	state = (struct access_for_in *)cell;
-	wb_vector_release(&state->keys);
-	wb_vector_release(&state->visited);
+	vm_visit_value(visitor, &state->keys);
+	vm_visit_value(visitor, &state->visited);
 }
 
 /* Reads a string's own property: its length, or a character by index; found says whether it has the key, and only then is there a result. */
@@ -4274,7 +4505,8 @@ access_get_receiver(
 	const vm_value *base,
 	vm_key key,
 	const vm_value *receiver,
-	vm_value *result)
+	vm_value *result,
+	int engine)
 {
 	struct vm_property property;
 	struct vm_object *holder;
@@ -4365,7 +4597,10 @@ access_get_receiver(
 	if (callee == VM_VALUE_UNDEFINED) {
 		*result = VM_VALUE_UNDEFINED;
 	} else if (!access_fixed_getter(callee, *receiver, result)) {
-		status = vm_function_call(realm, &callee, receiver, NULL, 0, result);
+		if (engine)
+			status = vm_function_call_engine(realm, &callee, receiver, NULL, 0, result);
+		else
+			status = vm_function_call(realm, &callee, receiver, NULL, 0, result);
 	}
 
 cleanup:
@@ -6272,19 +6507,6 @@ cleanup:
 
 	/* Succeeded: done reports the accepted or refused transition. */
 	return 0;
-}
-
-/* Marks every meaningful key in a for-in iterator's native vector. */
-static void
-access_keys_trace(
-	struct vm_heap *heap,
-	const struct wb_vector *keys)
-{
-	size_t index;
-
-	/* Unused capacity holds no live values and must never become a collector edge. */
-	for (index = 0; index < keys->count; index++)
-		vm_heap_mark_value(heap, ((vm_value *)keys->items)[index]);
 }
 
 /*

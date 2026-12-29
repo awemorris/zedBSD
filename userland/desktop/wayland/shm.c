@@ -45,22 +45,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#if defined(__linux__)
-#include <linux/magic.h>
-#include <sys/vfs.h>
-#endif
-
 /* The compositor's arrow: its size and hotspot. */
 #define ARROW_WIDTH	12U
 #define ARROW_HEIGHT	19U
 
 /* The widest buffer a surface shows when the device gives no bound of its images, or a wider one. */
 #define SHM_WIDTH_MOST		65536U
-
-#if !defined(__linux__)
-/* The names tried for the stand-in object, when earlier ones are taken. */
-#define SHM_NAME_TRIES		16
-#endif
 
 /* The waits between tries of an image there is no memory for: the first, doubled up to the longest (ms). */
 #define SHM_RETRY_FIRST_MS	100U
@@ -884,9 +874,6 @@ pool_file_check(
 	int descriptor)
 {
 	struct stat status;
-#if defined(__linux__)
-	struct statfs filesystem;
-#endif
 	int result;
 	int flags;
 	int regular;
@@ -910,16 +897,10 @@ pool_file_check(
 	if ((flags & O_ACCMODE) == O_WRONLY)
 		return EPROTO;
 
-#if defined(__linux__)
-	/* Which file system holds it. */
-	result = fstatfs(descriptor, &filesystem);
+	/* Operating-system checks of the pool's file. */
+	result = kl_backend_shared_memory_check(descriptor);
 	if (result != 0)
 		return EPROTO;
-
-	/* A file of huge pages is not taken: the stand-in pages cannot be put in the middle of one. */
-	if ((uint32_t)filesystem.f_type == (uint32_t)HUGETLBFS_MAGIC)
-		return EPROTO;
-#endif
 
 	/* Succeeded. */
 	return 0;
@@ -1758,93 +1739,18 @@ static int
 shm_spare_object(
 	size_t size)
 {
-#if !defined(__linux__)
-	char name[64];
-	int attempt;
-#endif
-	unsigned char *zeros;
-	void *trial;
-	ssize_t written;
 	int descriptor;
-	int status;
 	int error;
 
-	/* The object, with no name left behind. */
-#if defined(__linux__)
-	descriptor = memfd_create("kwl-shm-page", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-#else
-	/* A name that is already taken is left alone, and the next number tried. */
+	/* Asks the operating-system backend for the stand-in pages. */
 	descriptor = -1;
-	for (attempt = 0; attempt < SHM_NAME_TRIES; attempt++) {
-		/* A name of this process. */
-		(void)snprintf(name, sizeof(name), "/kwl-shm-page-%ld-%d", (long)getpid(), attempt);
-		descriptor = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-		if (descriptor >= 0 || errno != EEXIST)
-			break;
-	}
-
-	/* The object made keeps no name. */
-	if (descriptor >= 0)
-		(void)shm_unlink(name);
-#endif
-	if (descriptor < 0)
-		return -1;
-
-	/* Its size. */
-	status = ftruncate(descriptor, (off_t)size);
-	if (status != 0) {
-		error = errno;
-		close(descriptor);
+	error = kl_backend_shared_memory_zeros(size, &descriptor);
+	if (error != 0) {
 		errno = error;
 		return -1;
 	}
 
-	/* The zeros. */
-	zeros = calloc(1, size);
-	if (zeros == NULL) {
-		close(descriptor);
-		errno = ENOMEM;
-		return -1;
-	}
-
-	/* Written whole, so that its memory is held from now on. */
-	written = write(descriptor, zeros, size);
-	error = errno;
-	free(zeros);
-
-	/* A write that stopped short tells no error of its own: there is no room. */
-	if (written >= 0 && written != (ssize_t)size)
-		error = ENOSPC;
-
-	/* The object is of no use unless it is whole. */
-	if (written != (ssize_t)size) {
-		close(descriptor);
-		errno = error;
-		return -1;
-	}
-
-#if defined(__linux__)
-	/* No size or byte of it changes again. */
-	status = fcntl(descriptor, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
-	if (status != 0) {
-		error = errno;
-		close(descriptor);
-		errno = error;
-		return -1;
-	}
-#endif
-
-	/* It can be mapped as the handler will map it. */
-	trial = mmap(NULL, size, PROT_READ, MAP_SHARED, descriptor, 0);
-	if (trial == MAP_FAILED) {
-		error = errno;
-		close(descriptor);
-		errno = error;
-		return -1;
-	}
-	(void)munmap(trial, size);
-
-	/* Succeeded. */
+	/* Succeeded: the stand-in object's descriptor. */
 	return descriptor;
 }
 

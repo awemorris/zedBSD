@@ -272,6 +272,8 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_show_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -341,6 +343,7 @@ static int prelude_pseudo_from_string(const struct vm_string *string);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopted_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void prelude_request_visit(struct vm_visitor *visitor, void *context);
 static int prelude_fonts_query(struct vm_realm *realm, const vm_value *args, unsigned count, struct css_canvas_font **font_out, uint32_t **points_out, size_t *used_out, int *valid_out);
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1130,15 +1133,27 @@ bind_window_history_kept(
 {
 	vm_value returned;
 	uint32_t kept;
+	size_t mark;
 	int status;
 	int number;
 
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* Asks the joint history hook for the entry count up to the current entry. */
+	kept = 0U;
 	status = prelude_history_hook(window, 7, 0.0, &returned);
-	if (status != 0)
-		return 0;
-	number = prelude_joint_number(returned, &kept);
-	if (!number)
-		return 0;
+	if (status == 0) {
+		number = prelude_joint_number(returned, &kept);
+		if (!number)
+			kept = 0U;
+	}
+
+	/* Gives the slots back. */
+	vm_pin_leave(window->realm->heap, mark);
+
+	/* Reports the kept entry count, or zero when unavailable. */
 	return kept;
 }
 
@@ -2100,11 +2115,16 @@ prelude_run_data(
 		memcpy(text + size, pieces[index].text, pieces[index].size);
 		size += pieces[index].size;
 	}
-	source = vm_string_from_utf8(realm->heap, text, size);
+	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
-	return js_builtin_evaluate_keep(realm, pieces, source, 0, result);
+	status = js_builtin_evaluate_keep(realm, pieces, source, 0, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the data is evaluated. */
+	return 0;
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -2679,11 +2699,13 @@ prelude_rect_list(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_value_list held;
+	struct vm_pin_vector pin;
 	vm_value array;
+	vm_value item;
 	vm_value length_value;
 	vm_value *rects;
 	double length;
+	size_t filled;
 	uint32_t number;
 	uint32_t index;
 	int status;
@@ -2692,6 +2714,7 @@ prelude_rect_list(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &item);
 	vm_pin_local(realm->heap, &length_value);
 
 	/* The array and its length. */
@@ -2708,28 +2731,25 @@ prelude_rect_list(
 		return vm_throw_type_error(realm, "rectList: parameter 1 is not an array.");
 	number = (uint32_t)length;
 
-	/* Its entries, marked by value while this array has their addresses (a getter may collect). */
+	/* Its entries, pinned while getters run and while the DOMRectList is created. */
 	rects = malloc((number == 0U ? 1U : number) * sizeof(*rects));
 	if (rects == NULL)
 		return ENOMEM;
-	held.values = rects;
-	held.count = 0;
-	status = vm_heap_add_tracer(realm->heap, vm_value_list_trace, &held);
-	if (status != 0) {
-		free(rects);
-		return status;
-	}
+	filled = 0U;
+	vm_pin_vector(realm->heap, &pin, &rects, &filled);
+	status = 0;
 	for (index = 0; index < number; index++) {
-		status = vm_get(realm, array, vm_value_int32((int32_t)index), &rects[index]);
+		status = vm_get(realm, array, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
 			break;
-		held.count = index + 1U;
+		rects[filled] = item;
+		filled++;
 	}
 
 	/* Succeeded: the list. */
 	if (status == 0)
 		status = bind_rect_list_create(realm, rects, number, result);
-	vm_heap_remove_tracer(realm->heap, vm_value_list_trace, &held);
+	filled = 0U;
 	free(rects);
 	return status;
 }
@@ -3052,10 +3072,10 @@ prelude_name_accessor(
 {
 	struct vm_function *function;
 	vm_value object;
-	struct vm_string *name;
-	struct vm_string *key_name;
-	struct vm_string *head;
-	struct vm_string *joined;
+	const struct vm_text *name;
+	vm_value key_name;
+	vm_value head;
+	vm_value joined;
 	struct vm_property property;
 	vm_value name_key;
 	int callable;
@@ -3071,6 +3091,9 @@ prelude_name_accessor(
 	vm_pin_argument(realm->heap, &key);
 	vm_pin_local(realm->heap, &name_key);
 	vm_pin_local(realm->heap, &object);
+	vm_pin_local(realm->heap, &key_name);
+	vm_pin_local(realm->heap, &head);
+	vm_pin_local(realm->heap, &joined);
 
 	/* Only a function object is changed (a callable Proxy is left as it is). */
 	callable = vm_value_is_callable(accessor);
@@ -3091,7 +3114,7 @@ prelude_name_accessor(
 	is_index = vm_value_is_int32(key);
 	if (!is_string && !is_index)
 		return vm_pin_return(realm->heap, mark, 0);
-	status = vm_to_string(realm, key, &key_name);
+	status = vm_value_to_string(realm, key, &key_name);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -3116,23 +3139,23 @@ prelude_name_accessor(
 			return vm_pin_return(realm->heap, mark, 0);
 
 		/* The default names: empty, "get" or "set", or the key. */
-		name = (struct vm_string *)vm_value_as_cell(*property.value);
-		same = vm_string_equal_ascii(name, which);
-		if (name->length != 0U && !same) {
-			same = vm_string_equal(name, key_name);
+		name = vm_text_of(*property.value);
+		same = vm_text_equal_ascii(name, which);
+		if (vm_text_length(name) != 0U && !same) {
+			same = vm_text_equal(name, vm_text_of(key_name));
 			if (!same)
 				return vm_pin_return(realm->heap, mark, 0);
 		}
 	}
 
 	/* The new name is the prefix and the key. */
-	head = vm_string_from_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix));
-	if (head == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	joined = vm_string_concat(realm->heap, head, key_name);
-	if (joined == NULL)
-		return vm_pin_return(realm->heap, mark, ENOMEM);
-	status = vm_object_define(realm->heap, vm_object_of(object), name_key, vm_value_cell(joined), VM_PROPERTY_CONFIGURABLE);
+	status = vm_string_new_latin1(realm->heap, (const unsigned char *)prefix, strlen(prefix), &head);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_string_new_concat(realm->heap, head, key_name, &joined);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = vm_object_define(realm->heap, vm_object_of(object), name_key, joined, VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -3140,22 +3163,22 @@ prelude_name_accessor(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Marks the values of the descriptor define holds. */
+/* Visits the values of the descriptor define holds. */
 static void
 prelude_trace_descriptor(
 	struct vm_heap *heap,
 	void *context)
 {
-	const struct vm_descriptor *descriptor;
+	struct vm_descriptor *descriptor;
 
 	/* Only the fields present hold values. */
 	descriptor = context;
 	if ((descriptor->has & VM_HAS_VALUE) != 0U)
-		vm_heap_mark_value(heap, descriptor->value);
+		vm_heap_visit_value(heap, &descriptor->value);
 	if ((descriptor->has & VM_HAS_GET) != 0U)
-		vm_heap_mark_value(heap, descriptor->getter);
+		vm_heap_visit_value(heap, &descriptor->getter);
 	if ((descriptor->has & VM_HAS_SET) != 0U)
-		vm_heap_mark_value(heap, descriptor->setter);
+		vm_heap_visit_value(heap, &descriptor->setter);
 }
 
 /*
@@ -6682,6 +6705,90 @@ prelude_open_picker(
 	return status;
 }
 
+/* inputFiles(element): the FileList a file input keeps, or null when none was made for it. */
+static int
+prelude_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "inputFiles: parameter 1 is not an element.");
+
+	/* An element without a list gives null. */
+	element = (struct dom_element *)node;
+	*result = VM_VALUE_NULL;
+	if (element->control != NULL && element->control->files != NULL)
+		*result = vm_value_cell(element->control->files);
+
+	/* Succeeded: the list or null. */
+	return 0;
+}
+
+/* setInputFiles(element, list, count, name): keeps a file input's FileList (or null), the number of its files and the first one's name. */
+static int
+prelude_set_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *files;
+	struct dom_node *node;
+	struct wb_units name;
+	double number;
+	vm_value list;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "setInputFiles: parameter 1 is not an element.");
+
+	/* How many files the list holds. */
+	status = vm_to_number(realm, js_argument(args, count, 2), &number);
+	if (status != 0)
+		return status;
+	if (!(number >= 0.0))
+		return vm_throw_type_error(realm, "setInputFiles: parameter 3 is not a count.");
+
+	/* The first file's name. */
+	wb_units_init(&name);
+	status = prelude_form_units(realm, js_argument(args, count, 3), &name);
+	if (status != 0) {
+		wb_units_release(&name);
+		return status;
+	}
+
+	/* The list, taken after the conversions, which may move objects. */
+	files = NULL;
+	list = js_argument(args, count, 1);
+	if (vm_value_is_object(list))
+		files = vm_object_of(list);
+
+	/* The input keeps it. */
+	status = dom_input_set_files((struct dom_element *)node, files, (size_t)number, name.data, name.length);
+	wb_units_release(&name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input holds the files. */
+	return 0;
+}
+
 /* showValidation(element, message): asks the host of the element's window to show why the control is invalid. */
 static int
 prelude_show_validation(
@@ -8687,7 +8794,7 @@ prelude_fullscreen_chain_enter(
 	mark = vm_pin_enter(root->realm->heap);
 	for (index = 0; index < count; index++) {
 		held[index] = vm_value_cell(&chain[index]->node.cell);
-		vm_pin_local(root->realm->heap, &held[index]);
+		vm_pin_argument(root->realm->heap, &held[index]);
 	}
 
 	/* The outermost first. */
@@ -8757,7 +8864,7 @@ prelude_fullscreen_chain_walk(
 			break;
 		mark = vm_pin_enter(window->realm->heap);
 		held = vm_value_cell(&element->node.cell);
-		vm_pin_local(window->realm->heap, &held);
+		vm_pin_argument(window->realm->heap, &held);
 		status = prelude_fullscreen_element_call(window, op, element, &empty);
 		(void)vm_pin_return(window->realm->heap, mark, status);
 		if (status != 0 || !empty)
@@ -10875,6 +10982,7 @@ prelude_script_animation(
 	uint16_t *units;
 	double number[8];
 	uint32_t id;
+	size_t unit_count;
 	size_t index;
 	int present;
 	int status;
@@ -10907,10 +11015,11 @@ prelude_script_animation(
 	status = vm_to_string(realm, args[2], &text);
 	if (status != 0)
 		return status;
-	units = malloc((text->length != 0U ? text->length : 1U) * sizeof(*units));
+	unit_count = text->length;
+	units = malloc((unit_count != 0U ? unit_count : 1U) * sizeof(*units));
 	if (units == NULL)
 		return ENOMEM;
-	for (index = 0; index < text->length; index++)
+	for (index = 0; index < unit_count; index++)
 		units[index] = vm_string_at(text, index);
 
 	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
@@ -10931,7 +11040,7 @@ prelude_script_animation(
 	wb_buffer_init(&easing);
 	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
 	if (status == 0)
-		status = window->host.script_animation(window->host.context, element, id, units, text->length, &timing,
+		status = window->host.script_animation(window->host.context, element, id, units, unit_count, &timing,
 		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
 	wb_buffer_release(&easing);
 	free(units);
@@ -12071,7 +12180,7 @@ prelude_custom_tree(
 	struct dom_node **items;
 	struct vm_string *name;
 	vm_value array;
-	struct vm_object *roots_array;
+	vm_value roots_array;
 	struct wb_vector found;
 	struct wb_vector roots;
 	vm_value argument;
@@ -12081,6 +12190,7 @@ prelude_custom_tree(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &roots_array);
 
 	UNUSED_PARAMETER(this_value);
 	window = bind_window_of(realm);
@@ -12095,16 +12205,18 @@ prelude_custom_tree(
 	argument = js_argument(args, count, 1);
 	name = vm_value_is_string(argument) ? (struct vm_string *)vm_value_as_cell(argument) : NULL;
 	argument = js_argument(args, count, 2);
-	roots_array = vm_value_is_object(argument) ? vm_object_of(argument) : NULL;
+	roots_array = VM_VALUE_EMPTY;
+	if (vm_value_is_object(argument))
+		roots_array = argument;
 
 	/* Nothing to find for a name no element of the document waits for, when no shadow root is asked for or can be met. */
-	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == NULL || !root->document->shadow_attached))
+	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == VM_VALUE_EMPTY || !root->document->shadow_attached))
 		return 0;
 
 	/* The nodes first, before any wrapper is made (no script runs while they are found). */
 	wb_vector_init(&found, sizeof(struct dom_node *));
 	wb_vector_init(&roots, sizeof(struct dom_node *));
-	status = prelude_custom_walk(root, name, &found, roots_array != NULL ? &roots : NULL);
+	status = prelude_custom_walk(root, name, &found, roots_array != VM_VALUE_EMPTY ? &roots : NULL);
 
 	/* Their objects. */
 	items = found.items;
@@ -12112,7 +12224,7 @@ prelude_custom_tree(
 		status = bind_array_push_node(window, vm_object_of(array), items[index]);
 	items = roots.items;
 	for (index = 0; status == 0 && index < roots.count; index++)
-		status = bind_array_push_node(window, roots_array, items[index]);
+		status = bind_array_push_node(window, vm_object_of(roots_array), items[index]);
 	wb_vector_release(&found);
 	wb_vector_release(&roots);
 	return status;
@@ -12731,17 +12843,18 @@ static const char *const prelude_redirect_names[] = {"follow", "error", "manual"
 static const char *const prelude_cache_names[] = {"default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"};
 
 /*
- * A script request under way: its number, the script's callback (a heap root), the script's progress callback (a
- * heap root; NULL when the script asked for none), the script's upload callback (a heap root; NULL for none) and the
- * host's handle.
+ * A script request under way: its number, the script's callback, progress
+ * callback (VM_VALUE_EMPTY when absent) and upload callback (VM_VALUE_EMPTY
+ * when absent), visited as heap roots until completion or cancellation, and
+ * the host's handle.
  */
 struct bind_request_pending {
 	struct bind_request_pending *next;
 	struct bind_window *window;
 	unsigned long id;
-	struct vm_cell *callback;
-	struct vm_cell *progress;
-	struct vm_cell *upload;
+	vm_value callback;
+	vm_value progress;
+	vm_value upload;
 	void *handle;
 };
 
@@ -13019,6 +13132,21 @@ prelude_choice_argument(
 	return 0;
 }
 
+/* Visits the script callbacks retained by one pending request. */
+static void
+prelude_request_visit(
+	struct vm_visitor *visitor,
+	void *context)
+{
+	struct bind_request_pending *pending;
+
+	/* Visits completion, progress, and upload callbacks. */
+	pending = context;
+	vm_visit_value(visitor, &pending->callback);
+	vm_visit_value(visitor, &pending->progress);
+	vm_visit_value(visitor, &pending->upload);
+}
+
 /* Ends a pending request: out of the window's list, its root dropped, freed. */
 static void
 prelude_request_end(
@@ -13032,11 +13160,7 @@ prelude_request_end(
 		link = &(*link)->next;
 	if (*link == pending)
 		*link = pending->next;
-	vm_heap_remove_root(pending->window->realm->heap, &pending->callback);
-	if (pending->progress != NULL)
-		vm_heap_remove_root(pending->window->realm->heap, &pending->progress);
-	if (pending->upload != NULL)
-		vm_heap_remove_root(pending->window->realm->heap, &pending->upload);
+	vm_root_remove(pending->window->realm->heap, prelude_request_visit, pending);
 	free(pending);
 }
 
@@ -13078,7 +13202,7 @@ prelude_request_done(
 	vm_pin_local(realm->heap, &callback);
 	vm_pin_local(realm->heap, &returned);
 
-	callback = vm_value_cell(pending->callback);
+	callback = pending->callback;
 	arguments[0] = vm_value_int32(error);
 	arguments[1] = vm_value_int32(status);
 	arguments[2] = VM_VALUE_UNDEFINED;
@@ -13146,7 +13270,7 @@ prelude_request_head(
 	vm_pin_local(realm->heap, &callback);
 	vm_pin_local(realm->heap, &returned);
 
-	callback = vm_value_cell(pending->progress);
+	callback = pending->progress;
 	arguments[0] = vm_value_int32(0);
 	arguments[1] = vm_value_int32(status);
 	arguments[2] = vm_value_cell(vm_string_from_utf8(realm->heap, url == NULL ? "" : url, url == NULL ? 0 : strlen(url)));
@@ -13181,12 +13305,12 @@ prelude_request_sent(
 	/* The window is kept: the script may end this request, which frees the record. */
 	pending = context;
 	window = pending->window;
-	if (pending->upload == NULL)
+	if (pending->upload == VM_VALUE_EMPTY)
 		return;
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "request %lu: sent %lu of %lu\n", pending->id, (unsigned long)sent, (unsigned long)total);
 	realm = window->realm;
-	callback = vm_value_cell(pending->upload);
+	callback = pending->upload;
 	arguments[0] = vm_value_number((double)sent);
 	arguments[1] = vm_value_number((double)total);
 
@@ -13236,7 +13360,7 @@ prelude_request_chunk(
 	vm_pin_local(window->realm->heap, &callback);
 	vm_pin_local(window->realm->heap, &returned);
 
-	callback = vm_value_cell(pending->progress);
+	callback = pending->progress;
 	arguments[0] = vm_value_int32(1);
 	made = js_typed_buffer_from(realm, bytes, length, &arguments[1]);
 	if (made != 0) {
@@ -13610,32 +13734,17 @@ prelude_send(
 		pending->window = window;
 		id = ++window->next_request;
 		pending->id = id;
-		pending->callback = vm_value_as_cell(callback);
-		status = vm_heap_add_root(realm->heap, &pending->callback);
+		pending->callback = callback;
+		pending->progress = VM_VALUE_EMPTY;
+		pending->upload = VM_VALUE_EMPTY;
+		if (vm_value_is_callable(progress)) {
+			pending->progress = progress;
+			if (vm_value_is_callable(upload))
+				pending->upload = upload;
+		}
+		status = vm_root_add(realm->heap, prelude_request_visit, pending, 0U);
 		if (status != 0)
 			free(pending);
-	}
-
-	/* A script that asked to be told of the response as it comes has its callback kept too. */
-	if (status == 0 && vm_value_is_callable(progress)) {
-		pending->progress = vm_value_as_cell(progress);
-		status = vm_heap_add_root(realm->heap, &pending->progress);
-		if (status != 0) {
-			vm_heap_remove_root(realm->heap, &pending->callback);
-			free(pending);
-		}
-	}
-
-	/* An upload callback is only told of while the progress callback hears of the response. */
-	if (status == 0 && pending->progress != NULL && vm_value_is_callable(upload)) {
-		pending->upload = vm_value_as_cell(upload);
-		status = vm_heap_add_root(realm->heap, &pending->upload);
-		if (status != 0) {
-			pending->upload = NULL;
-			vm_heap_remove_root(realm->heap, &pending->callback);
-			vm_heap_remove_root(realm->heap, &pending->progress);
-			free(pending);
-		}
 	}
 
 	/* The window owns the record before the host can complete synchronously. */
@@ -13666,10 +13775,10 @@ prelude_send(
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
 		request.blob_type = has_blob ? wb_buffer_string(&blob_type) : NULL;
-		if (pending->progress != NULL) {
+		if (pending->progress != VM_VALUE_EMPTY) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
-			if (pending->upload != NULL)
+			if (pending->upload != VM_VALUE_EMPTY)
 				request.sent = prelude_request_sent;
 		}
 		handle = NULL;
@@ -13900,7 +14009,6 @@ prelude_sync_send(
 	struct wb_buffer blob_type;
 	const unsigned char *blob_bytes;
 	size_t blob_length;
-	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_origin;
 	int has_method;
@@ -13988,18 +14096,14 @@ prelude_sync_send(
 
 	/* The response as [status, url, headerLines, body]. */
 	if (status == 0) {
-		strings[0] = vm_string_from_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length);
-		strings[1] = vm_string_from_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length);
-		if (strings[0] == NULL || strings[1] == NULL) {
-			status = ENOMEM;
-		} else {
-			parts[0] = vm_value_int32(got.status);
-			parts[1] = vm_value_cell(strings[0]);
-			parts[2] = vm_value_cell(strings[1]);
+		parts[0] = vm_value_int32(got.status);
+		status = vm_string_new_utf8(realm->heap, got.url.data == NULL ? "" : wb_buffer_string(&got.url), got.url.length, &parts[1]);
+		if (status == 0)
+			status = vm_string_new_utf8(realm->heap, got.headers.data == NULL ? "" : wb_buffer_string(&got.headers), got.headers.length, &parts[2]);
+		if (status == 0)
 			status = js_typed_buffer_from(realm, got.body.data, got.body.length, &parts[3]);
-			if (status == 0)
-				status = js_builtin_array(realm, parts, 4, result);
-		}
+		if (status == 0)
+			status = js_builtin_array(realm, parts, 4, result);
 	} else if (status != ENOMEM) {
 		/* No response: null, which the script reports as a network error. */
 		status = 0;
@@ -14516,11 +14620,7 @@ bind_requests_release(
 	pending = window->requests;
 	while (pending != NULL) {
 		next = pending->next;
-		vm_heap_remove_root(window->realm->heap, &pending->callback);
-		if (pending->progress != NULL)
-			vm_heap_remove_root(window->realm->heap, &pending->progress);
-		if (pending->upload != NULL)
-			vm_heap_remove_root(window->realm->heap, &pending->upload);
+		vm_root_remove(window->realm->heap, prelude_request_visit, pending);
 		free(pending);
 		pending = next;
 	}
@@ -14605,12 +14705,16 @@ prelude_compile(
 
 	/* The source is a function of the natives and the global object. */
 	realm = window->realm;
-	source = vm_string_from_utf8(realm->heap, text, size);
+	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
 	status = js_builtin_evaluate_keep(realm, pieces, source, 0, function);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the prelude function is ready. */
+	return 0;
 }
 
 /*
@@ -15273,6 +15377,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "inputFiles", 1, prelude_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "inputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setInputFiles", 4, prelude_set_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setInputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "showValidation", 2, prelude_show_validation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "showValidation", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -15635,11 +15747,14 @@ prelude_editing_range(
 
 	/* The hook's answer. */
 	status = prelude_editing_call(window, host, what, kind, data, extra, &returned, &called);
-	if (status != 0 || !called)
+	if (status != 0)
 		return vm_pin_return(host->document->heap, mark, status);
+	*range = NULL;
+	if (!called)
+		return vm_pin_return(host->document->heap, mark, 0);
 	object = vm_value_is_object(returned);
 	if (object)
-		*range = vm_value_as_cell(returned);
+		*range = &vm_object_of(returned)->cell;
 
 	/* Succeeded: the range, if there is one. */
 	return vm_pin_return(host->document->heap, mark, 0);

@@ -42,6 +42,10 @@ static struct spinlock socket_registry_lock;
 static atomic_uint_t socket_datagram_jumbo;
 
 static void socket_wake_queue(struct socket *socket, struct wait_queue *queue);
+static int socket_receive_wait_locked(struct socket *socket, int flags);
+static void socket_receive_uncount_locked(struct socket *socket, const struct packet_buf *packet);
+static void socket_receive_recount_locked(struct socket *socket, const struct packet_buf *packet);
+static void socket_free_packet_list(struct packet_buf *list);
 static size_t socket_stream_tail_room_locked(const struct socket *socket);
 static size_t socket_stream_tail_settle_locked(struct socket *socket);
 static unsigned socket_datagram_packet_limit(const struct socket *socket);
@@ -1169,15 +1173,7 @@ socket_requeue_packet_front(
 	socket->receive_head = packet;
 	if (socket->receive_tail == NULL)
 		socket->receive_tail = packet;
-	socket->receive_packets++;
-	socket->receive_bytes += packet->length;
-	if (packet->capacity > PACKET_BUF_STORAGE_SIZE) {
-		socket->receive_jumbo++;
-
-		/* Counted back without the bound: the packet was just taken from this queue. */
-		if (socket->type != SOCK_STREAM)
-			(void)atomic_raw_fetch_add_relaxed(&socket_datagram_jumbo.value, 1U);
-	}
+	socket_receive_recount_locked(socket, packet);
 	waitq_wake_one(&socket->receive_waitq);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
@@ -1201,63 +1197,20 @@ socket_dequeue_packet(
 	int flags,
 	struct packet_buf **result)
 {
-	uint64_t deadline;
-	uint64_t sequence;
 	unsigned long irq;
 	int error;
 
 	/* Rejects a missing socket or result, or unknown flags. */
-	deadline = 0;
 	if (socket == NULL || result == NULL || (flags & ~MSG_DONTWAIT) != 0)
 		return EINVAL;
 
-	/* Converts the receive timeout to a deadline. */
+	/* Waits under the socket lock for a queued packet. */
 	irq = spin_lock_irqsave(&socket->lock);
 
-	if (socket->receive_timeout_ticks != 0 &&
-	    syscall_restart_deadline_after(socket->receive_timeout_ticks,
-	    &deadline) != 0) {
+	error = socket_receive_wait_locked(socket, flags);
+	if (error != 0) {
 		spin_unlock_irqrestore(&socket->lock, irq);
-		return EOVERFLOW;
-	}
-
-	/* Waits for a packet, reporting whatever ends the wait first. */
-	while (socket->receive_head == NULL) {
-		if (socket->error != 0) {
-			error = socket->error;
-			socket->error = 0;
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return error;
-		}
-
-		if (socket->lifecycle != SOCKET_OPEN) {
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return EPIPE;
-		}
-
-		if ((flags & MSG_DONTWAIT) != 0 || thread_current() == NULL) {
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return EAGAIN;
-		}
-
-		if (deadline != 0 && sched_ticks() >= deadline) {
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return EAGAIN;
-		}
-
-		/* Sleeps until a packet arrives. */
-		sequence = waitq_sequence(&socket->receive_waitq);
-		error = waitq_sleep(&socket->receive_waitq, &socket->lock,
-		    sequence, deadline, WAITQ_INTERRUPTIBLE);
-		if (error == EINTR) {
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return EINTR;
-		}
-
-		if (error == ETIMEDOUT) {
-			spin_unlock_irqrestore(&socket->lock, irq);
-			return EAGAIN;
-		}
+		return error;
 	}
 
 	/* Unlinks the head packet and wakes the senders waiting for room. */
@@ -1266,21 +1219,206 @@ socket_dequeue_packet(
 	if (socket->receive_head == NULL)
 		socket->receive_tail = NULL;
 	(*result)->next = NULL;
-	if (socket->receive_packets != 0)
-		socket->receive_packets--;
-	if (socket->receive_bytes >= (*result)->length)
-		socket->receive_bytes -= (*result)->length;
-	if ((*result)->capacity > PACKET_BUF_STORAGE_SIZE && socket->receive_jumbo != 0) {
-		socket->receive_jumbo--;
-		if (socket->type != SOCK_STREAM)
-			socket_jumbo_give(1U);
-	}
+	socket_receive_uncount_locked(socket, *result);
 	waitq_wake_all(&socket->receive_space_waitq);
 
 	spin_unlock_irqrestore(&socket->lock, irq);
 
 	/* Reports the taken packet. */
 	return 0;
+}
+
+/*
+ * Waits until a stream socket has data or an end-of-stream marker queued.
+ *
+ * Acquires and releases socket->lock.  On success, *queued receives the queued
+ * byte count, or 0 when an empty end-of-stream marker sits at the head.
+ */
+int
+socket_wait_stream(
+	struct socket *socket,
+	int flags,
+	size_t *queued)
+{
+	unsigned long irq;
+	int error;
+
+	/* Rejects a missing socket or output, or unknown flags. */
+	if (socket == NULL || queued == NULL || (flags & ~MSG_DONTWAIT) != 0)
+		return EINVAL;
+
+	*queued = 0;
+
+	/* Waits under the socket lock until the queue is no longer empty. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	error = socket_receive_wait_locked(socket, flags);
+	if (error != 0) {
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return error;
+	}
+
+	/* Reports 0 for an empty end-of-stream marker, else the queued bytes. */
+	if (socket->receive_head->length == 0)
+		*queued = 0;
+	else
+		*queued = socket->receive_bytes;
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Succeeded: data or an end-of-stream marker is waiting. */
+	return 0;
+}
+
+/*
+ * Takes a chain of queued packets totaling up to limit bytes without waiting.
+ *
+ * Acquires socket->lock once and transfers ownership of the returned chain to
+ * the caller, which must free each packet or return unconsumed packets via
+ * socket_return_stream().  Sets *partial to 1 when the final packet in the
+ * chain extends past limit.  Wakes receive_space_waitq once if anything was
+ * taken.
+ */
+struct packet_buf *
+socket_take_stream(
+	struct socket *socket,
+	size_t limit,
+	int *partial)
+{
+	struct packet_buf *head;
+	struct packet_buf *list_head;
+	struct packet_buf *list_tail;
+	struct packet_buf *packet;
+	size_t total;
+	unsigned long irq;
+
+	if (partial != NULL)
+		*partial = 0;
+
+	/* Rejects a missing socket. */
+	if (socket == NULL)
+		return NULL;
+
+	/* Takes packets from the head under one lock hold. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	head = socket->receive_head;
+	if (head == NULL) {
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return NULL;
+	}
+
+	/* An empty end-of-stream marker at the head is returned alone. */
+	if (head->length == 0) {
+		socket->receive_head = head->next;
+		if (socket->receive_head == NULL)
+			socket->receive_tail = NULL;
+		head->next = NULL;
+		socket_receive_uncount_locked(socket, head);
+		waitq_wake_all(&socket->receive_space_waitq);
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return head;
+	}
+
+	/* Zero-byte data requests leave queued data packets untouched. */
+	if (limit == 0) {
+		spin_unlock_irqrestore(&socket->lock, irq);
+		return NULL;
+	}
+
+	/* Collects packets up to limit bytes, stopping before any end marker. */
+	list_head = NULL;
+	list_tail = NULL;
+	total = 0;
+	while (socket->receive_head != NULL) {
+		packet = socket->receive_head;
+		if (packet->length == 0)
+			break;
+
+		socket->receive_head = packet->next;
+		if (socket->receive_head == NULL)
+			socket->receive_tail = NULL;
+		packet->next = NULL;
+		socket_receive_uncount_locked(socket, packet);
+
+		if (list_tail == NULL)
+			list_head = packet;
+		else
+			list_tail->next = packet;
+		list_tail = packet;
+
+		if (packet->length > limit - total) {
+			if (partial != NULL)
+				*partial = 1;
+			break;
+		}
+
+		total += packet->length;
+		if (total == limit)
+			break;
+	}
+
+	/* Wakes senders waiting for queue room once for the whole batch. */
+	if (list_head != NULL)
+		waitq_wake_all(&socket->receive_space_waitq);
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Reports the taken packet chain. */
+	return list_head;
+}
+
+/*
+ * Returns unconsumed packets to the head of a stream socket's receive queue.
+ *
+ * Consumes ownership of list under one hold of socket->lock, preserving
+ * packet order.  If the socket is no longer open, frees every packet in list
+ * instead.  Wakes one receiver and notifies pollers when packets are kept.
+ */
+void
+socket_return_stream(
+	struct socket *socket,
+	struct packet_buf *list)
+{
+	struct packet_buf *packet;
+	struct packet_buf *list_tail;
+	unsigned long irq;
+
+	/* Ignores an empty chain. */
+	if (list == NULL)
+		return;
+
+	/* Frees the chain when no socket exists to hold it. */
+	if (socket == NULL) {
+		socket_free_packet_list(list);
+		return;
+	}
+
+	/* A closed socket discards the returned chain. */
+	irq = spin_lock_irqsave(&socket->lock);
+
+	if (socket->lifecycle != SOCKET_OPEN) {
+		spin_unlock_irqrestore(&socket->lock, irq);
+		socket_free_packet_list(list);
+		return;
+	}
+
+	/* Accounts for every packet and prepends the chain to the queue head. */
+	list_tail = NULL;
+	for (packet = list; packet != NULL; packet = packet->next) {
+		socket_receive_recount_locked(socket, packet);
+		list_tail = packet;
+	}
+	list_tail->next = socket->receive_head;
+	socket->receive_head = list;
+	if (socket->receive_tail == NULL)
+		socket->receive_tail = list_tail;
+	waitq_wake_one(&socket->receive_waitq);
+
+	spin_unlock_irqrestore(&socket->lock, irq);
+
+	/* Tells the pollers of the socket that data is back. */
+	socket_poll_notify(socket);
 }
 
 /*
@@ -1458,6 +1596,105 @@ socket_wake_queue(
 
 	/* Tells the pollers of the socket that its state changed. */
 	socket_poll_notify(socket);
+}
+
+/* Waits under socket->lock until a packet is queued, or reports why the wait ended. */
+static int
+socket_receive_wait_locked(
+	struct socket *socket,
+	int flags)
+{
+	uint64_t deadline;
+	uint64_t sequence;
+	int error;
+
+	/* Converts the receive timeout to a deadline. */
+	deadline = 0;
+	if (socket->receive_timeout_ticks != 0 &&
+	    syscall_restart_deadline_after(socket->receive_timeout_ticks,
+	    &deadline) != 0)
+		return EOVERFLOW;
+
+	/* Waits for a packet, reporting whatever ends the wait first. */
+	while (socket->receive_head == NULL) {
+		if (socket->error != 0) {
+			error = socket->error;
+			socket->error = 0;
+			return error;
+		}
+
+		if (socket->lifecycle != SOCKET_OPEN)
+			return EPIPE;
+
+		if ((flags & MSG_DONTWAIT) != 0 || thread_current() == NULL)
+			return EAGAIN;
+
+		if (deadline != 0 && sched_ticks() >= deadline)
+			return EAGAIN;
+
+		/* Sleeps until a packet arrives. */
+		sequence = waitq_sequence(&socket->receive_waitq);
+		error = waitq_sleep(&socket->receive_waitq, &socket->lock,
+		    sequence, deadline, WAITQ_INTERRUPTIBLE);
+		if (error == EINTR)
+			return EINTR;
+
+		if (error == ETIMEDOUT)
+			return EAGAIN;
+	}
+
+	/* Succeeded: at least one packet is queued. */
+	return 0;
+}
+
+/* Subtracts a dequeued packet from the socket's receive accounting under socket->lock. */
+static void
+socket_receive_uncount_locked(
+	struct socket *socket,
+	const struct packet_buf *packet)
+{
+	if (socket->receive_packets != 0)
+		socket->receive_packets--;
+	if (socket->receive_bytes >= packet->length)
+		socket->receive_bytes -= packet->length;
+	if (packet->capacity > PACKET_BUF_STORAGE_SIZE && socket->receive_jumbo != 0) {
+		socket->receive_jumbo--;
+		if (socket->type != SOCK_STREAM)
+			socket_jumbo_give(1U);
+	}
+}
+
+/* Adds a returned packet back into the socket's receive accounting under socket->lock. */
+static void
+socket_receive_recount_locked(
+	struct socket *socket,
+	const struct packet_buf *packet)
+{
+	socket->receive_packets++;
+	socket->receive_bytes += packet->length;
+	if (packet->capacity > PACKET_BUF_STORAGE_SIZE) {
+		socket->receive_jumbo++;
+
+		/* Counted back without the bound: the packet was just taken from this queue. */
+		if (socket->type != SOCK_STREAM)
+			(void)atomic_raw_fetch_add_relaxed(&socket_datagram_jumbo.value, 1U);
+	}
+}
+
+/* Frees every packet in a singly linked packet chain. */
+static void
+socket_free_packet_list(
+	struct packet_buf *list)
+{
+	struct packet_buf *next;
+
+	/* Walks the chain, clearing next pointers as each packet is released. */
+	while (list != NULL) {
+		next = list->next;
+		list->next = NULL;
+		packet_buf_free(list);
+		list = next;
+	}
 }
 
 /*

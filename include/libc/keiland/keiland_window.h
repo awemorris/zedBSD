@@ -762,6 +762,28 @@ void kl_window_finish_drop(struct kl_window *window, unsigned action);
 int kl_window_start_drag(struct kl_window *window, const struct kl_drag_data *data, size_t count, unsigned actions, uint32_t serial);
 
 /*
+ * KL_VERSION 137: the types of the drag over the window, and what was
+ * dropped read by its type.
+ *
+ * kl_window_drop_offer_types gives the names of every type the drag offers,
+ * in the source's order, and how many there are; NULL and 0 when no drag is
+ * over the window.  The names are the library's and hold until the
+ * application takes its next input.
+ *
+ * kl_window_receive_drop_type reads what was dropped as one of those types,
+ * up to limit bytes, into memory the caller frees (a NUL follows the bytes,
+ * not counted).  An application may read several types before it ends the
+ * drop (kl_window_finish_drop); it waits for the source, no longer than five
+ * seconds for all the reads of one drop together.  Returns 0, ENOENT (no
+ * drop, or a type it does not offer), EINVAL (no type, or a limit of 0),
+ * E2BIG past the limit, ETIMEDOUT, ENOMEM, or the poll or read error; *data
+ * is NULL and *length 0 on a failure.  Where the platform has no such reads
+ * they give NULL and ENOTSUP.
+ */
+const char *const *kl_window_drop_offer_types(struct kl_window *window, size_t *count);
+int kl_window_receive_drop_type(struct kl_window *window, const char *type, size_t limit, char **data, size_t *length);
+
+/*
  * KL_VERSION 123: the clipboard by type, without waiting for its owner.
  * Every call is made on the window's thread (the application's thread for a
  * window of an application); what comes later comes within

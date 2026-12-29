@@ -19,11 +19,13 @@
 
 #include <assert.h>
 
+/* The heap's own part of struct vm_heap. */
+#if VM_HEAP_NEW
+#include "vm/heap-space.h"
+#endif
+
 /* How many steps of long native functions go between two looks at the request to end the task (a power of two, less one). */
 #define VM_STEPS_MASK		0xFFFU
-
-/* The size and alignment of a block of small cells. */
-#define VM_BLOCK_SIZE		(64U * 1024U)
 
 /* The alignment of a block's first cell and of a large cell, and the size of the smallest cell. */
 #define VM_CELL_ALIGN		16U
@@ -31,17 +33,21 @@
 /* The bytes a cell's size counts by (struct vm_cell): every cell is at a multiple of it (the low three bits of a boxed pointer are free). */
 #define VM_CELL_UNIT		8U
 
-/* The most cells a block can hold (all of the smallest size). */
-#define VM_BLOCK_CELLS_MAX	(VM_BLOCK_SIZE / VM_CELL_ALIGN)
-
-/* How many size classes of small cells there are. */
-#define VM_SIZE_CLASSES		37U
-
 /* The one-unit strings below this unit are cached as atoms in the heap. */
 #define VM_CHAR_ATOMS		256U
 
 /* The places the slots of an object may begin at, in values: a structure that begins with an object is smaller than this many. */
 #define VM_SHAPE_ROOTS		32U
+
+#if !VM_HEAP_NEW
+/* The size and alignment of a block of small cells. */
+#define VM_BLOCK_SIZE		(64U * 1024U)
+
+/* The most cells a block can hold (all of the smallest size). */
+#define VM_BLOCK_CELLS_MAX	(VM_BLOCK_SIZE / VM_CELL_ALIGN)
+
+/* How many size classes of small cells there are. */
+#define VM_SIZE_CLASSES		37U
 
 /* The largest small cell; anything larger gets an allocation of its own. */
 #define VM_SMALL_MAX		4096U
@@ -146,6 +152,8 @@ _Static_assert(sizeof(struct vm_forwarded) <= sizeof(struct vm_cell), "a cell wi
 _Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
 _Static_assert((VM_BLOCK_SIZE >> VM_HEAP_CARD_SHIFT) == VM_HEAP_CARDS, "the cards cover the block");
 
+#endif
+
 /* A lazy value is no cell, no number and no constant (vm_value_is_lazy). */
 _Static_assert((VM_VALUE_LAZY_TAG & VM_VALUE_OTHER_TAG) != 0U, "a lazy value has the constants' bit, so it is no cell");
 _Static_assert((((VM_VALUE_LAZY_MAX + 0ULL) << VM_VALUE_LAZY_SHIFT) | VM_VALUE_LAZY_TAG) < VM_VALUE_DOUBLE_OFFSET,
@@ -158,6 +166,7 @@ _Static_assert((VM_VALUE_EMPTY & 0xFFU) != VM_VALUE_LAZY_TAG && (VM_VALUE_NULL &
     (VM_VALUE_FALSE & 0xFFU) != VM_VALUE_LAZY_TAG && (VM_VALUE_TRUE & 0xFFU) != VM_VALUE_LAZY_TAG &&
     (VM_VALUE_UNDEFINED & 0xFFU) != VM_VALUE_LAZY_TAG, "no small constant reads as a lazy value");
 
+#if !VM_HEAP_NEW
 /*
  * The reciprocal of a cell size, for the index of a cell: 0xFFFFFFFF divided
  * by the size, plus one, which is 2^32 divided by the size rounded up.
@@ -231,6 +240,8 @@ struct vm_large {
 	struct vm_large *lost_next;
 };
 
+#endif
+
 /*
  * A tracer and the context it is called with.
  */
@@ -248,6 +259,7 @@ struct vm_weak_entry {
 	const struct vm_weak_type *type;
 };
 
+#if !VM_HEAP_NEW
 /*
  * One ephemeron waiting for its key: the value is marked when the key is.
  *
@@ -259,6 +271,7 @@ struct vm_ephemeron {
 	vm_value value;
 	uint32_t next;
 };
+#endif
 
 /*
  * The atoms of a heap: an open-addressing table of interned strings.
@@ -336,14 +349,25 @@ struct vm_test_stale {
 #endif
 
 struct vm_heap {
+#if VM_HEAP_NEW
+	/* What the heap's own files have (vm/heap-space.h), and the start of it, which the inline functions read (vm/cell.h); first. */
+	union {
+		struct heap_space space;
+		struct vm_heap_head head;
+	};
+#else
 	/* The ranges of the write barrier (vm.h); first, so that the barrier's inline code reads them without the structure. */
 	struct vm_heap_head head;
 
-	/* The range of the young cells' blocks (empty while the heap has none), and the next identity an object is given. */
+	/* The range of the young cells' blocks (empty while the heap has none). */
 	uintptr_t young_base;
 	uintptr_t young_size;
+#endif
+
+	/* The next identity an object is given. */
 	uint32_t next_identity;
 
+#if !VM_HEAP_NEW
 	/* The blocks of small cells, and each size class's free cells (lazy kind first, then eager). */
 	struct vm_block *blocks;
 	void *free_lists[2][VM_SIZE_CLASSES];
@@ -393,6 +417,7 @@ struct vm_heap {
 	 */
 	size_t external_bytes;
 	size_t external_since;
+#endif
 
 	/*
 	 * After how many more calls from C the interpreter clears the part of
@@ -421,6 +446,7 @@ struct vm_heap {
 	/* The cells traced whole by every collection of the young cells, whose writes need no barrier (vm_heap_scan_always). */
 	struct wb_vector always;
 
+#if !VM_HEAP_NEW
 	/*
 	 * The cells marked and not yet traced: the stack's items, how many there
 	 * are and how many it has room for; whether the running collection was
@@ -574,6 +600,7 @@ struct vm_heap {
 	size_t promote_attempts;
 	unsigned pin_permille;
 	uint32_t pin_seed;
+#endif
 
 	/*
 	 * The check of the write barrier (vm_heap_set_verify): its mode
@@ -586,6 +613,7 @@ struct vm_heap {
 	 * named already when it only reports.
 	 */
 	int verify;
+#if !VM_HEAP_NEW
 	int verify_armed;
 	size_t verify_every;
 	struct vm_cell *verify_owner;
@@ -604,6 +632,7 @@ struct vm_heap {
 
 	/* How deep the heap is lent to another thread (vm_heap_lend): no collection while it is. */
 	unsigned lent;
+#endif
 
 	/* What lets go of cells the embedder keeps when the limit is reached (vm_heap_set_pressure), and its context. */
 	vm_pressure pressure;
@@ -615,18 +644,22 @@ struct vm_heap {
 	uint64_t reactions_queued;
 	unsigned native_depth;
 
+#if !VM_HEAP_NEW
 	/* The counts for vm_heap_stats. */
 	size_t collections;
 	size_t freed_cells;
+#endif
 
 	/* The live bytes the last collection left, as added to the process's counter. */
 	size_t stats_live_bytes;
 
+#if !VM_HEAP_NEW
 	/* How long the last collection took and the sweeps the allocations made since, and those between the last two without young cells (a sweep of the waiting thread is in neither, for it held up nothing), in microseconds, and 1 while a collection runs because the heap's thread waits (vm_heap_idle_collect). */
 	int64_t last_collect_us;
 	int64_t sweep_us;
 	int64_t last_sweep_us;
 	int idle_collect;
+#endif
 
 	/* The heap's atoms, and while several threads make them, whether the calling one may now (vm_heap_share_strings; NULL while only one does). */
 	struct vm_atom_table atoms;
@@ -690,6 +723,7 @@ struct vm_heap {
 	/* The just-in-time compilers' part: their configuration and mode, the units' states, the code memory and the counts. */
 	struct vm_jit_heap jit;
 
+#if !VM_HEAP_NEW
 	/*
 	 * What else the test of moving does (heap_parse_move): the collections
 	 * the places of the dead cells are kept poisoned for (0: the dead cells
@@ -714,6 +748,7 @@ struct vm_heap {
 	unsigned no_gc;
 	struct wb_vector pin_globals;
 	struct wb_vector pin_roots;
+#endif
 
 	/*
 	 * The memory of the C library's that lost its owner while a function
@@ -722,6 +757,34 @@ struct vm_heap {
 	 */
 	struct wb_vector later;
 	size_t later_bytes;
+
+#if VM_HEAP_NEW
+	/* Whether the place that asks now may free fixed cells, and whether this heap is counted in agent->body_heaps or agent->due_heaps. */
+	int release;
+	int body_counted;
+	int due_counted;
+
+	/* What the space had counted when the process's counters were last brought up to it. */
+	struct heap_counts counted;
+
+	/*
+	 * The cells with weak references that the running collection of the old
+	 * cells reached (struct vm_weak_entry), whether it was refused memory for
+	 * one of them, and what is done with each that is visited then
+	 * (BRIDGE_WEAK_*, heap-bridge.c); and whether a round of asking them marked
+	 * anything.
+	 */
+	struct wb_vector weak;
+	int weak_lost;
+	int weak_walk;
+	int weak_any;
+
+	/* How many realms an embedder owns (vm_realm_create), which it ends before the heap. */
+	unsigned realms_owned;
+
+	/* The old collections counted when stale_follows was last reset (vm_heap_followed). */
+	uint64_t stale_olds;
+#endif
 
 #if VM_GC_TEST_STACK
 	/*
@@ -740,6 +803,13 @@ struct vm_heap {
 	unsigned test_stale_count;
 #endif
 };
+
+/* How deep the heap is lent (vm_heap_lend), wherever the heap has that. */
+#if VM_HEAP_NEW
+#define vm_heap_lent_depth(heap)	((heap)->space.lent)
+#else
+#define vm_heap_lent_depth(heap)	((heap)->lent)
+#endif
 
 /* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */
 static PORTABLE_ALWAYS_INLINE vm_value
@@ -780,8 +850,9 @@ struct vm_proxy {
  *
  * A generator object (VM_KIND_GENERATOR) holds one as its internal value;
  * an async function's is held by the reaction that resumes it and by its
- * frame while it runs.  registers is malloc'd with register_count values
- * (the code's) when the run first suspends and freed when the run ends;
+ * frame while it runs.  registers holds a moving vm_generator_registers
+ * cell of register_count values (the code's) allocated when the run first
+ * suspends, or VM_VALUE_EMPTY before suspension and after the run ends;
  * pc is where the run goes on, and value_register and how_register are
  * the suspend instruction's registers that take what the resumption
  * brings.  promise is an async function's promise (undefined for a
@@ -794,7 +865,7 @@ struct vm_generator {
 	vm_value new_target;
 	vm_value argument_count;
 	vm_value promise;
-	vm_value *registers;
+	vm_value registers;
 	uint32_t register_count;
 	uint32_t state;
 	uint32_t pc;
@@ -805,6 +876,29 @@ struct vm_generator {
 	struct vm_async_request *queue_first; /* An async generator's waiting requests, in the order they came. */
 	struct vm_async_request *queue_last;
 };
+
+/*
+ * The saved register array of a suspended generator or async function.
+ *
+ * count vm_value slots follow the header (vm_generator_registers_values).
+ * raw is nonzero when the code stores untagged raw words in its registers
+ * (VM_CODE_RAW), so tracing marks words pointing into cells instead of
+ * visiting tagged values.
+ */
+struct vm_generator_registers {
+	struct vm_cell cell;
+	uint32_t count;
+	uint32_t raw;
+};
+
+/* Reports the register slots following a generator register cell's header. */
+static __inline vm_value *
+vm_generator_registers_values(
+	struct vm_generator_registers *regs)
+{
+	/* The register array immediately follows the header. */
+	return (vm_value *)(void *)(regs + 1);
+}
 
 /*
  * A promise: an object with its state (VM_PROMISE_*), its value or reason
@@ -907,6 +1001,22 @@ vm_termination_poll(
 	/* The task that runs is asked to end. */
 	return VM_TERMINATED;
 }
+
+#if VM_HEAP_NEW
+/*
+ * Looks at a loop head or function entry when agent->terminate is not 0:
+ * returns VM_TERMINATED when the task was asked to end or its deadline passed,
+ * else runs an old collection when one is due and allowed, and clears LOOK.
+ */
+int vm_loop_look(struct vm_heap *heap);
+#else
+static __inline int
+vm_loop_look(
+	struct vm_heap *heap)
+{
+	return vm_termination_poll(heap);
+}
+#endif
 
 /*
  * Tells whether an object stores its properties itself: neither a Proxy nor
@@ -1158,6 +1268,7 @@ void vm_natives_trace(struct vm_heap *heap, struct vm_realm *realm);
 
 /* Generators (generator.c). */
 extern const struct vm_cell_type vm_generator_type;
+struct vm_generator_registers *vm_generator_registers_alloc(struct vm_heap *heap, uint32_t count, int raw);
 int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int how);
 
 /* Promises (promise.c). */
@@ -1211,6 +1322,13 @@ int heap_pins_short(struct vm_heap *heap);
 
 /* Frees the memory vm_heap_free_later took (heap.c). */
 void heap_later_free(struct vm_heap *heap);
+
+/* The roots that are registered in the ways of the older heap (heap-bridge.c). */
+#if VM_HEAP_NEW
+void heap_bridge_roots(struct vm_visitor *visitor);
+int heap_bridge_weak(struct vm_visitor *visitor);
+void heap_bridge_weak_end(struct vm_visitor *visitor);
+#endif
 
 /* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */
 struct vm_heap_edges *vm_heap_edges_create(void);

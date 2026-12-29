@@ -999,6 +999,16 @@ ml_secret_save(
 }
 
 /*
+ * Stub tidy of the password files: the tests keep none.
+ */
+void
+ml_secret_tidy(
+	const char *folder)
+{
+	UNUSED_PARAMETER(folder);
+}
+
+/*
  * Stub message composer.
  */
 int

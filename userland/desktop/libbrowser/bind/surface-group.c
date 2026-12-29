@@ -125,7 +125,8 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "reflectHas", JS_PRIMORDIAL_REFLECT_HAS },
 	{ "reflectOwnKeys", JS_PRIMORDIAL_REFLECT_OWN_KEYS },
 	{ "reflectDeleteProperty", JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY },
-	{ "reflectDefineProperty", JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY }
+	{ "reflectDefineProperty", JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY },
+	{ "toPrecision", JS_PRIMORDIAL_NUMBER_TO_PRECISION }
 };
 
 /* The groups and their natives.  Constant for the life of the program. */
@@ -708,9 +709,8 @@ surface_group_forward(
 
 /*
  * Calls a function with *first (when first is not NULL) and then the
- * arguments.  A longer list than the C stack's is allocated: the arguments it
- * copies stay where the caller keeps them, so a collection that runs during
- * the call pins the cells they refer to and the copies stay right.
+ * arguments.  A longer list than the C stack's is allocated, and whichever
+ * buffer holds the arguments is pinned across the call.
  */
 static int
 surface_group_run(
@@ -721,52 +721,61 @@ surface_group_run(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_pin_vector pin;
 	vm_value fixed[SURFACE_GROUP_ARGUMENTS];
-	vm_value *list;
+	vm_value *allocated;
+	size_t filled;
 	unsigned total;
 	unsigned index;
 	unsigned offset;
 	size_t mark;
-	size_t slot;
 	int error;
 
 	/* The list's length: the arguments and the first value. */
 	offset = 0;
 	if (first != NULL)
 		offset = 1U;
-	if (count > UINT32_MAX / sizeof(*list) - 1U)
+	if (count > UINT32_MAX / sizeof(*allocated) - 1U)
 		return ENOMEM;
 	total = count + offset;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	for (slot = 0; slot < SURFACE_GROUP_ARGUMENTS; slot++)
-		fixed[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, fixed, SURFACE_GROUP_ARGUMENTS);
-
 	/* Takes the C stack's list, or allocates one that is long enough. */
-	list = fixed;
-	if (total > SURFACE_GROUP_ARGUMENTS) {
-		list = malloc((size_t)total * sizeof(*list));
-		if (list == NULL)
-			return vm_pin_return(realm->heap, mark, ENOMEM);
+	if (total <= SURFACE_GROUP_ARGUMENTS) {
+		for (index = 0; index < SURFACE_GROUP_ARGUMENTS; index++)
+			fixed[index] = VM_VALUE_UNDEFINED;
+		if (first != NULL)
+			fixed[0] = *first;
+		for (index = 0; index < count; index++)
+			fixed[offset + index] = args[index];
+
+		/* Pins the C stack's argument array across the call. */
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local_values(realm->heap, fixed, SURFACE_GROUP_ARGUMENTS);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, fixed, total, result);
+		vm_pin_leave(realm->heap, mark);
+	} else {
+		allocated = malloc((size_t)total * sizeof(*allocated));
+		if (allocated == NULL)
+			return ENOMEM;
+		if (first != NULL)
+			allocated[0] = *first;
+		for (index = 0; index < count; index++)
+			allocated[offset + index] = args[index];
+
+		/* Pins the allocated argument list across the call and clears it before freeing. */
+		filled = (size_t)total;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_vector(realm->heap, &pin, &allocated, &filled);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, allocated, total, result);
+		filled = 0U;
+		vm_pin_leave(realm->heap, mark);
+		free(allocated);
 	}
-
-	/* The first value and the arguments, in order. */
-	if (first != NULL)
-		list[0] = *first;
-	for (index = 0; index < count; index++)
-		list[offset + index] = args[index];
-
-	/* Calls the function with the list. */
-	error = vm_call(realm, function, VM_VALUE_UNDEFINED, list, total, result);
-	if (list != fixed)
-		free(list);
 	if (error != 0)
-		return vm_pin_return(realm->heap, mark, error);
+		return error;
 
 	/* Succeeded: the function's result. */
-	return vm_pin_return(realm->heap, mark, 0);
+	return 0;
 }
 
 /*

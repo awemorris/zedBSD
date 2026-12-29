@@ -101,7 +101,10 @@ opcode_name(
 	case A64_STP: return "STP";
 	case A64_B: return "B";
 	case A64_BCOND: return "BCOND";
+	case A64_CBZ: return "CBZ";
 	case A64_CBNZ: return "CBNZ";
+	case A64_TBZ: return "TBZ";
+	case A64_TBNZ: return "TBNZ";
 	case A64_BL: return "BL";
 	case A64_RET: return "RET";
 	case A64_JMP_TABLE: return "JMP_TABLE";
@@ -218,6 +221,24 @@ print_operand(
 		return;
 	}
 
+	if (operand->kind == CG_OPD_IMM && position == 3 && inst->operand_count == 4 &&
+	    (inst->opcode == A64_ADD || inst->opcode == A64_SUB || inst->opcode == A64_AND || inst->opcode == A64_ORR || inst->opcode == A64_EOR)) {
+		if (operand->size == CG_MEM_EXT_SXTW) {
+			if (operand->u.imm != 0)
+				zc_buf_printf(out, "sxtw #%ld", (long)operand->u.imm);
+			else
+				zc_buf_puts(out, "sxtw");
+		} else if (operand->size == CG_MEM_EXT_UXTW) {
+			if (operand->u.imm != 0)
+				zc_buf_printf(out, "uxtw #%ld", (long)operand->u.imm);
+			else
+				zc_buf_puts(out, "uxtw");
+		} else {
+			zc_buf_printf(out, "lsl #%ld", (long)operand->u.imm);
+		}
+		return;
+	}
+
 	/* Writes the operand by its kind. */
 	switch (operand->kind) {
 	case CG_OPD_REG:
@@ -237,6 +258,17 @@ print_operand(
 			print_symbol(out, module, operand->u.mem.symbol, 0);
 		} else {
 			print_register(out, operand->u.mem.base);
+		}
+
+		if (operand->u.mem.index != CG_REG_NONE) {
+			zc_buf_putc(out, ',');
+			print_register(out, operand->u.mem.index);
+			if (operand->u.mem.extend == CG_MEM_EXT_SXTW)
+				zc_buf_puts(out, ",sxtw");
+			else if (operand->u.mem.extend == CG_MEM_EXT_UXTW)
+				zc_buf_puts(out, ",uxtw");
+			if (operand->u.mem.scale > 1)
+				zc_buf_printf(out, "*%u", operand->u.mem.scale);
 		}
 
 		zc_buf_printf(out, "%+ld", (long)operand->u.mem.disp);
@@ -3958,7 +3990,10 @@ static const struct info_row info_rows[] = {
 	{ A64_STP, "RRM", CG_USE, CG_USE, 0, 0, 0 },
 	{ A64_B, "B", 0, 0, 0, 1, 0 },
 	{ A64_BCOND, "IB", 0, 0, 0, 1, 0 },
+	{ A64_CBZ, "WB", CG_USE, 0, 0, 1, 0 },
 	{ A64_CBNZ, "WB", CG_USE, 0, 0, 1, 0 },
+	{ A64_TBZ, "WIB", CG_USE, 0, 0, 1, 0 },
+	{ A64_TBNZ, "WIB", CG_USE, 0, 0, 1, 0 },
 	{ A64_JMP_TABLE, "RI", CG_USE, 0, 0, 1, 0 },
 	{ A64_JT_TARGET, "B", 0, 0, 0, 1, 0 },
 	{ A64_SUB_SP, "R", CG_USE, 0, 0, 0, 0 },
@@ -4362,6 +4397,19 @@ test_a64_successors(void)
 	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
 	inst.op[1] = cg_opd_block(5);
 	a64_successors(&inst, &succs);
+	inst.opcode = A64_CBZ;
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[1] = cg_opd_block(6);
+	a64_successors(&inst, &succs);
+	inst.opcode = A64_TBZ;
+	inst.operand_count = 3;
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[1] = cg_opd_imm(3, 4);
+	inst.op[2] = cg_opd_block(8);
+	a64_successors(&inst, &succs);
+	inst.opcode = A64_TBNZ;
+	inst.op[2] = cg_opd_block(10);
+	a64_successors(&inst, &succs);
 
 	/* The table jump and the return add nothing. */
 	inst.opcode = A64_JMP_TABLE;
@@ -4369,12 +4417,15 @@ test_a64_successors(void)
 	inst.opcode = A64_RET;
 	a64_successors(&inst, &succs);
 
-	CHECK_U64(succs.count, 4);
+	CHECK_U64(succs.count, 7);
 	items = (uint32_t *)succs.items;
 	CHECK_U64(items[0], 7);
 	CHECK_U64(items[1], 9);
 	CHECK_U64(items[2], 3);
 	CHECK_U64(items[3], 5);
+	CHECK_U64(items[4], 6);
+	CHECK_U64(items[5], 8);
+	CHECK_U64(items[6], 10);
 
 	zc_vec_free(&succs);
 }
@@ -5374,6 +5425,614 @@ test_a64_lower_wide_copy(void)
 	fixture_close(&fx);
 }
 
+/* Checks test-branch lowering: cbz/cbnz for zero compares, tbz/tbnz for sign bits and single-bit AND tests, and all rejection guards. */
+static void
+test_a64_lower_test_branch(void)
+{
+	static const char *const ir_cbz[] = {
+		"func $f global (i32 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  v4 = icmp.ne.i64 v2, 0",
+		"  cbr v4, b2, b3",
+		"b2:",
+		"  ret 1",
+		"b3:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_cbz[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: CBZ v0.4, b2",
+		"1: B b3",
+		"2: CBNZ v1.8, b3",
+		"2: B b4",
+		"3: MOVZ %x0.4, $1, $0",
+		"3: RET mask=1",
+		"4: MOVZ %x0.4, $0, $0",
+		"4: RET mask=1",
+		NULL
+	};
+	static const char *const ir_i8[] = {
+		"func $f global (i8 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.eq.i8 v1, 0",
+		"  cbr v2, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_i8_no_cbz[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: UXTB v2.4, v0.4",
+		"1: CMP v2.4, $0",
+		"1: BCOND eq, b2",
+		"1: B b3",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $0, $0",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const ir_i8_load[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = load.i8 [v1] align 1",
+		"  v3 = icmp.eq.i8 v2, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_i8_load_cbz[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v1.4, [v0+0].1",
+		"1: CBZ v1.4, b2",
+		"1: B b3",
+		"2: MOVZ %x0.4, $1, $0",
+		"2: RET mask=1",
+		"3: MOVZ %x0.4, $0, $0",
+		"3: RET mask=1",
+		NULL
+	};
+	static const char *const ir_sign_and_bit[] = {
+		"func $f global (i32 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.slt.i32 v1, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  v4 = icmp.sge.i64 v2, 0",
+		"  cbr v4, b2, b3",
+		"b2:",
+		"  v5 = and.i64 v2, 1099511627776",
+		"  v6 = icmp.ne.i64 v5, 0",
+		"  cbr v6, b3, b4",
+		"b3:",
+		"  v7 = and.i32 v1, 32",
+		"  v8 = icmp.eq.i32 v7, 0",
+		"  cbr v8, b4, b5",
+		"b4:",
+		"  ret 1",
+		"b5:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const mir_sign_and_bit[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: TBNZ v0.4, $31, b2",
+		"1: B b3",
+		"2: TBZ v1.8, $63, b3",
+		"2: B b4",
+		"3: TBNZ v1.8, $40, b4",
+		"3: B b5",
+		"4: TBZ v0.4, $5, b5",
+		"4: B b6",
+		"5: MOVZ %x0.4, $1, $0",
+		"5: RET mask=1",
+		"6: MOVZ %x0.4, $0, $0",
+		"6: RET mask=1",
+		NULL
+	};
+	static const char *const ir_and_multi_use[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = and.i32 v1, 8",
+		"  v3 = icmp.ne.i32 v2, 0",
+		"  cbr v3, b1, b2",
+		"b1:",
+		"  ret v2",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const ir_and_not_adjacent[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = and.i32 v1, 8",
+		"  v3 = add.i32 v1, 1",
+		"  v4 = icmp.ne.i32 v2, 0",
+		"  cbr v4, b1, b2",
+		"b1:",
+		"  ret v3",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	uint32_t b;
+	uint32_t i;
+	int status;
+	int saw_tb;
+
+	/* CBZ/CBNZ for I32 and I64 zero comparisons when test-branch is active. */
+	fixture_parse(&fx, ir_cbz);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_cbz);
+			zc_buf_putc(&expected, 0);
+			compare_text("cbz/cbnz", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* I8 parameter with unknown upper bits must NOT lower to CBZ. */
+	fixture_parse(&fx, ir_i8);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_i8_no_cbz);
+			zc_buf_putc(&expected, 0);
+			compare_text("i8 parameter stays cmp", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* I8 load with drop-extend width <= 8 may lower to CBZ w. */
+	fixture_parse(&fx, ir_i8_load);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH | IR_PASS_DROP_EXTEND;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_i8_load_cbz);
+			zc_buf_putc(&expected, 0);
+			compare_text("i8 load with width", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Signed < 0 / >= 0 and (x & 2^k) == 0 / != 0 lower to TBZ/TBNZ. */
+	fixture_parse(&fx, ir_sign_and_bit);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_sign_and_bit);
+			zc_buf_putc(&expected, 0);
+			compare_text("tbz/tbnz", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Multi-use AND result does not fuse into TBZ/TBNZ. */
+	fixture_parse(&fx, ir_and_multi_use);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			saw_tb = 0;
+			for (b = 0; b < cg_block_count(&fx.func); b++) {
+				block = cg_block_at(&fx.func, b);
+				for (i = 0; i < cg_inst_count(block); i++) {
+					inst = cg_inst_at(block, i);
+					if (inst->opcode == A64_TBZ || inst->opcode == A64_TBNZ)
+						saw_tb = 1;
+				}
+			}
+			CHECK_I64(saw_tb, 0);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Non-adjacent AND and ICMP do not fuse into TBZ/TBNZ. */
+	fixture_parse(&fx, ir_and_not_adjacent);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_TEST_BRANCH;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			saw_tb = 0;
+			for (b = 0; b < cg_block_count(&fx.func); b++) {
+				block = cg_block_at(&fx.func, b);
+				for (i = 0; i < cg_inst_count(block); i++) {
+					inst = cg_inst_at(block, i);
+					if (inst->opcode == A64_TBZ || inst->opcode == A64_TBNZ)
+						saw_tb = 1;
+				}
+			}
+			CHECK_I64(saw_tb, 0);
+		}
+	}
+	fixture_close(&fx);
+}
+
+/* Checks indexed/extended addressing, shifted/extended ALU, constant multiply, and 3-register address_code. */
+static void
+test_a64_lower_address_and_alu(void)
+{
+	static const char *const ir_idx[] = {
+		"func $f global (i64 v1, i32 v2, i64 v3) -> i32 {",
+		"b0:",
+		"  v4 = sext.i64.i32 v2",
+		"  v5 = shl.i64 v4, 2",
+		"  v6 = add.i64 v1, v5",
+		"  v7 = load.i32 [v6+0] align 4",
+		"  v8 = zext.i64.i32 v2",
+		"  v9 = shl.i64 v8, 3",
+		"  v10 = add.i64 v1, v9",
+		"  store.i64 [v10+0], v3 align 8",
+		"  ret v7",
+		"}",
+		NULL
+	};
+	static const char *const mir_idx[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.4, %x1.4",
+		"0: MOV v2.8, %x2.8",
+		"0: B b1",
+		"1: LDR v6.4, [v0,v1,sxtw*4+0].4",
+		"1: STR v2.8, [v0,v1,uxtw*8+0].8",
+		"1: MOV %x0.4, v6.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const ir_fp_idx[] = {
+		"func $f global (i64 v1, i64 v2) -> f32 {",
+		"b0:",
+		"  v3 = shl.i64 v2, 3",
+		"  v4 = add.i64 v1, v3",
+		"  v5 = load.f64 [v4+0] align 8",
+		"  v6 = fptrunc.f32.f64 v5",
+		"  v7 = shl.i64 v2, 2",
+		"  v8 = add.i64 v1, v7",
+		"  store.f32 [v8+0], v6 align 4",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	static const char *const mir_fp_idx[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: LDR_FP v4.8, [v0,v1*8+0].8",
+		"1: FCVT v5.4, v4.8",
+		"1: STR_FP v5.4, [v0,v1*4+0].4",
+		"1: FMOV %v0.4, v5.4",
+		"1: RET mask=16",
+		NULL
+	};
+	static const char *const ir_alu[] = {
+		"func $f global (i64 v1, i64 v2, i32 v3) -> i64 {",
+		"b0:",
+		"  v4 = shl.i64 v2, 3",
+		"  v5 = add.i64 v1, v4",
+		"  v6 = sext.i64.i32 v3",
+		"  v7 = sub.i64 v5, v6",
+		"  v8 = shl.i64 v2, 4",
+		"  v9 = and.i64 v7, v8",
+		"  v10 = mul.i64 v1, 9",
+		"  v11 = add.i64 v9, v10",
+		"  ret v11",
+		"}",
+		NULL
+	};
+	static const char *const mir_alu[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: MOV v2.4, %x2.4",
+		"0: B b1",
+		"1: ADD v4.8, v0.8, v1.8, lsl #3",
+		"1: SUB v6.8, v4.8, v2.4, sxtw",
+		"1: AND v8.8, v6.8, v1.8, lsl #4",
+		"1: ADD v9.8, v0.8, v0.8, lsl #3",
+		"1: ADD v10.8, v8.8, v9.8",
+		"1: MOV %x0.8, v10.8",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const ir_load_sext_addr[] = {
+		"func $f global (i64 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = load.i32 [v1+0] align 4",
+		"  v4 = sext.i64.i32 v3",
+		"  v5 = shl.i64 v4, 2",
+		"  v6 = add.i64 v2, v5",
+		"  v7 = load.i32 [v6+0] align 4",
+		"  ret v7",
+		"}",
+		NULL
+	};
+	static const char *const mir_load_sext_addr[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: LDR v2.4, [v0+0].4",
+		"1: LDR v6.4, [v1,v2,sxtw*4+0].4",
+		"1: MOV %x0.4, v6.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const ir_mul_const[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = mul.i32 v1, 3",
+		"  v3 = mul.i32 v2, 5",
+		"  v4 = mul.i32 v3, 7",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const mir_mul_const[] = {
+		"0: MOV v0.4, %x0.4",
+		"0: B b1",
+		"1: ADD v1.4, v0.4, v0.4, lsl #1",
+		"1: ADD v2.4, v1.4, v1.4, lsl #2",
+		"1: LSL v4.4, v2.4, $3",
+		"1: SUB v3.4, v4.4, v2.4",
+		"1: MOV %x0.4, v3.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const ir_bad_scale[] = {
+		"func $f global (i64 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = shl.i64 v2, 3",
+		"  v4 = add.i64 v1, v3",
+		"  v5 = load.i32 [v4+0] align 4",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const mir_bad_scale[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: LSL v2.8, v1.8, $3",
+		"1: LDR v4.4, [v0,v2+0].4",
+		"1: MOV %x0.4, v4.4",
+		"1: RET mask=1",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	struct cg_func ac_func;
+	struct zc_arena ac_arena;
+	struct zc_vec insts;
+	struct cg_operand mem;
+	struct cg_inst *ci;
+	int status;
+
+	/* Indexed/extended integer load and store. */
+	fixture_parse(&fx, ir_idx);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_ADDRESS;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_idx);
+			zc_buf_putc(&expected, 0);
+			compare_text("indexed/extended load+store", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Scaled F64 and F32 loads/stores. */
+	fixture_parse(&fx, ir_fp_idx);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_ADDRESS;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_fp_idx);
+			zc_buf_putc(&expected, 0);
+			compare_text("fp indexed load+store", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Shifted/extended ALU + constant mul. */
+	fixture_parse(&fx, ir_alu);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_alu);
+			zc_buf_putc(&expected, 0);
+			compare_text("shifted/extended alu", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Load + sext folded into address keeps first load as 32-bit LDR. */
+	fixture_parse(&fx, ir_load_sext_addr);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_ADDRESS;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_load_sext_addr);
+			zc_buf_putc(&expected, 0);
+			compare_text("load+sext address guard", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Constant multiplication by 3, 5, 7 under fold-load pass. */
+	fixture_parse(&fx, ir_mul_const);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_FOLD_LOAD;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_mul_const);
+			zc_buf_putc(&expected, 0);
+			compare_text("const mul 3,5,7", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Scale mismatch (8-byte shift for 32-bit load) keeps LSL and uses unscaled [base, idx]. */
+	fixture_parse(&fx, ir_bad_scale);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_ADDRESS;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_bad_scale);
+			zc_buf_putc(&expected, 0);
+			compare_text("address scale mismatch", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Verifies a64_address_code materializes [base, index, sxtw*4] into one instruction. */
+	zc_arena_init(&ac_arena, 4096);
+	cg_func_init(&ac_func, &ac_arena, "ac");
+	zc_vec_init(&insts, sizeof(struct cg_inst));
+	mem = cg_opd_mem(A64_X0, A64_X1, 4, 0, 4);
+	mem.u.mem.extend = CG_MEM_EXT_SXTW;
+	a64_address_code(&ac_func, &insts, A64_X9, &mem);
+	CHECK_U64(insts.count, 1);
+	ci = (struct cg_inst *)zc_vec_at(&insts, 0);
+	CHECK_U64(ci->opcode, A64_ADD);
+	CHECK_U64(ci->operand_count, 4);
+	CHECK_U64(ci->op[0].u.reg, A64_X9);
+	CHECK_U64(ci->op[1].u.reg, A64_X0);
+	CHECK_U64(ci->op[2].u.reg, A64_X1);
+	CHECK_U64(ci->op[2].size, 4);
+	CHECK_U64(ci->op[3].u.imm, 2);
+	CHECK_U64(ci->op[3].size, CG_MEM_EXT_SXTW);
+	zc_vec_free(&insts);
+	zc_arena_free(&ac_arena);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5444,6 +6103,8 @@ main(void)
 	test_a64_lower_wide_copy();
 	test_a64_lower_drop_extend();
 	test_a64_lower_load_extend_fusion();
+	test_a64_lower_test_branch();
+	test_a64_lower_address_and_alu();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

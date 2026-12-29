@@ -441,8 +441,8 @@ static int computed_write_radius(const struct css_style *style, int index, struc
 static int computed_write_content(const struct css_style *style, struct wb_units *out);
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
-static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
+static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
@@ -2027,8 +2027,13 @@ computed_get_own(
 	vm_value key,
 	struct vm_property *property)
 {
+	struct computed_ref *ref;
+	struct dom_node *node;
+	struct vm_heap *heap;
 	struct vm_string *name;
+	vm_value object_value;
 	uint32_t index;
+	size_t mark;
 	int is_index;
 	int status;
 
@@ -2037,19 +2042,33 @@ computed_get_own(
 	if (!is_index)
 		return 0;
 
-	/* No name at the index: the ordinary storage decides. */
-	status = computed_name_at(object, index, &name);
-	if (status != 0)
-		return -status;
-	if (name == NULL)
+	/* Resolves the element's heap before pinning the declaration object across computed_name_at. */
+	ref = (struct computed_ref *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (ref->pseudo < 0)
 		return 0;
+	node = bind_node_of(ref->element);
+	if (node == NULL || node->document == NULL || node->document->heap == NULL)
+		return 0;
+	heap = node->document->heap;
+
+	/* Keeps the declaration object pinned while allocating the indexed property name. */
+	mark = vm_pin_enter(heap);
+	object_value = vm_value_cell(object);
+	vm_pin_argument(heap, &object_value);
+
+	/* No name at the index: the ordinary storage decides. */
+	status = computed_name_at(vm_object_of(object_value), index, &name);
+	if (status != 0)
+		return vm_pin_return(heap, mark, -status);
+	if (name == NULL)
+		return vm_pin_return(heap, mark, 0);
 
 	/* Succeeded: the name, as an entry that is not writable. */
 	property->temporary = vm_value_cell(name);
-	property->holder = object;
+	property->holder = vm_object_of(object_value);
 	property->value = &property->temporary;
 	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
-	return 1;
+	return vm_pin_return(heap, mark, 1);
 }
 
 /* Lists the indices of the names before the ordinary keys. */
@@ -2211,7 +2230,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	VM_HEAP_TRACE_VALUE(visitor->heap, ref->element);
+	vm_visit_value(visitor, &ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2), a border (3: width style color) or the four corners' radii (5), and its longhands. */
@@ -2591,9 +2610,15 @@ computed_box_shorthand(
 	const char *sides[4];
 	char value[4][160];
 	char text[1400];
+	char first[700];
+	char other[700];
+	struct vm_string *key;
+	struct wb_buffer buffer;
+	vm_value one;
 	uint32_t hash;
 	size_t family;
 	size_t index;
+	size_t mark;
 	int kind;
 	int count;
 	int hashed;
@@ -2659,26 +2684,24 @@ computed_box_shorthand(
 		}
 	}
 	if (computed_border_groups[family].name != NULL) {
-		char first[700];
-		char other[700];
-		struct vm_string *key;
-		vm_value one;
-		struct wb_buffer buffer;
-
 		*found = 1;
 		first[0] = '\0';
+
+		/* Keeps each side's computed value pinned while reading and comparing sides. */
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &one);
 		for (index = 0; index < 4U && computed_border_groups[family].sides[index] != NULL; index++) {
 			key = vm_atom_from_ascii(realm->heap, computed_border_groups[family].sides[index]);
 			if (key == NULL)
-				return ENOMEM;
+				return vm_pin_return(realm->heap, mark, ENOMEM);
 			status = bind_computed_value(realm, element, key, &one);
 			if (status != 0)
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			wb_buffer_init(&buffer);
 			status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(one), &buffer);
 			if (status != 0) {
 				wb_buffer_release(&buffer);
-				return status;
+				return vm_pin_return(realm->heap, mark, status);
 			}
 			snprintf(other, sizeof(other), "%.*s", (int)(buffer.length < sizeof(other) - 1U ? buffer.length : sizeof(other) - 1U), wb_buffer_string(&buffer));
 			wb_buffer_release(&buffer);
@@ -2689,7 +2712,13 @@ computed_box_shorthand(
 				break;
 			}
 		}
-		return bind_string(realm, first, result);
+		vm_pin_leave(realm->heap, mark);
+		status = bind_string(realm, first, result);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: reports the border group shorthand value. */
+		return 0;
 	}
 	return 0;
 }
@@ -7563,49 +7592,6 @@ computed_write_url(
 	return error;
 }
 
-/* Writes an image-set() with all of its options in order, each resolution in dppx. */
-static int
-computed_write_image_set(
-	const struct css_image_set *set,
-	struct wb_units *out)
-{
-	const struct css_image_option *option;
-	size_t index;
-	int error;
-
-	/* Writes every option inside image-set(...). */
-	error = computed_ascii("image-set(", out);
-	for (index = 0U; error == 0 && index < set->count; index++) {
-		option = &set->options[index];
-		if (index > 0U)
-			error = computed_ascii(", ", out);
-		if (error == 0) {
-			if (option->gradient != NULL)
-				error = computed_gradient(option->gradient, out);
-			else if (option->url != NULL)
-				error = computed_write_url(option->url, out);
-			else
-				error = EINVAL;
-		}
-		if (error == 0)
-			error = computed_ascii(" ", out);
-		if (error == 0)
-			error = computed_number((double)option->resolution, out);
-		if (error == 0)
-			error = computed_ascii("dppx", out);
-		if (error == 0 && option->type != NULL) {
-			error = computed_ascii(" type(\"", out);
-			if (error == 0)
-				error = computed_write_string_body(option->type, out);
-			if (error == 0)
-				error = computed_ascii("\")", out);
-		}
-	}
-	if (error == 0)
-		error = computed_ascii(")", out);
-	return error;
-}
-
 /* Writes the URL value of -webkit-cross-fade() (a NUL, the fraction, and the two URLs each after a NUL) as the function. */
 static int
 computed_write_cross_fade(
@@ -7683,6 +7669,49 @@ computed_write_url_units(
 		error = computed_ascii("\")", out);
 	wb_buffer_release(&text);
 	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes an image-set() with all of its options in order, each resolution in dppx. */
+static int
+computed_write_image_set(
+	const struct css_image_set *set,
+	struct wb_units *out)
+{
+	const struct css_image_option *option;
+	size_t index;
+	int error;
+
+	/* Writes every option inside image-set(...). */
+	error = computed_ascii("image-set(", out);
+	for (index = 0U; error == 0 && index < set->count; index++) {
+		option = &set->options[index];
+		if (index > 0U)
+			error = computed_ascii(", ", out);
+		if (error == 0) {
+			if (option->gradient != NULL)
+				error = computed_gradient(option->gradient, out);
+			else if (option->url != NULL)
+				error = computed_write_url(option->url, out);
+			else
+				error = EINVAL;
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_number((double)option->resolution, out);
+		if (error == 0)
+			error = computed_ascii("dppx", out);
+		if (error == 0 && option->type != NULL) {
+			error = computed_ascii(" type(\"", out);
+			if (error == 0)
+				error = computed_write_string_body(option->type, out);
+			if (error == 0)
+				error = computed_ascii("\")", out);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
 	return error;
 }
 

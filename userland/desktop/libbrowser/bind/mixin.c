@@ -616,6 +616,9 @@ bind_get_elements_by_tag_name(
 	struct vm_string *name;
 	struct vm_string *lower;
 	struct vm_cell *roots[3];
+	struct wb_units units;
+	size_t pos;
+	uint16_t unit;
 	unsigned index;
 	unsigned registered;
 	int status;
@@ -641,14 +644,33 @@ bind_get_elements_by_tag_name(
 		registered++;
 	}
 
-	/* Both query spellings stay live until the collection holds them. */
-	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &name);
-	if (status != 0)
+	/* Converts the tag name once, keeping both its exact and ASCII-folded atoms. */
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, js_argument(args, count, 0), &units);
+	if (status != 0) {
+		wb_units_release(&units);
 		goto cleanup;
+	}
+	name = vm_atom_from_units(realm->heap, units.data, units.length);
+	if (name == NULL) {
+		wb_units_release(&units);
+		status = ENOMEM;
+		goto cleanup;
+	}
 	roots[1] = &name->cell;
-	status = bind_to_atom(realm, js_argument(args, count, 0), 1, &lower);
-	if (status != 0)
+
+	/* Folds A to Z to a to z for HTML document matching. */
+	for (pos = 0; pos < units.length; pos++) {
+		unit = units.data[pos];
+		if (unit >= 'A' && unit <= 'Z')
+			units.data[pos] = (uint16_t)(unit + 0x20U);
+	}
+	lower = vm_atom_from_units(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (lower == NULL) {
+		status = ENOMEM;
 		goto cleanup;
+	}
 	roots[2] = &lower->cell;
 
 	/* The collection looks at the tree each time it is read. */
@@ -686,6 +708,7 @@ bind_get_elements_by_tag_name_ns(
 	struct vm_string *space;
 	struct vm_string *local;
 	struct vm_cell *roots[3];
+	struct wb_units units;
 	const char *receiver;
 	char message[160];
 	vm_value value;
@@ -734,16 +757,34 @@ bind_get_elements_by_tag_name_ns(
 			goto cleanup;
 		}
 	} else {
-		status = bind_to_atom(realm, value, 0, &space);
-		if (status != 0)
+		wb_units_init(&units);
+		status = bind_value_to_units(realm, value, &units);
+		if (status != 0) {
+			wb_units_release(&units);
 			goto cleanup;
+		}
+		space = vm_atom_from_units(realm->heap, units.data, units.length);
+		wb_units_release(&units);
+		if (space == NULL) {
+			status = ENOMEM;
+			goto cleanup;
+		}
 	}
 
 	/* The local name keeps its case. */
 	roots[1] = &space->cell;
-	status = bind_to_atom(realm, args[1], 0, &local);
-	if (status != 0)
+	wb_units_init(&units);
+	status = bind_value_to_units(realm, args[1], &units);
+	if (status != 0) {
+		wb_units_release(&units);
 		goto cleanup;
+	}
+	local = vm_atom_from_units(realm->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (local == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	roots[2] = &local->cell;
 
 	/* The collection looks at the tree each time it is read. */

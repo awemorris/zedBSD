@@ -71,6 +71,9 @@
  */
 struct compression_stream {
 	struct vm_cell cell;
+#if VM_HEAP_NEW
+	vm_value native_object;
+#endif
 	int format;
 	int compress;
 	int open;
@@ -84,7 +87,18 @@ struct compression_stream {
 	z_stream stream;
 };
 
+#if VM_HEAP_NEW
+_Static_assert(offsetof(struct compression_stream, cell) == offsetof(struct vm_native, cell),
+	       "compression_stream cell matches vm_native");
+_Static_assert(offsetof(struct compression_stream, native_object) == offsetof(struct vm_native, object),
+	       "compression_stream native_object matches vm_native");
+#endif
+
+#if VM_HEAP_NEW
+static void compression_finalize_native(struct vm_heap *heap, struct vm_native *native);
+#else
 static void compression_finalize(struct vm_heap *heap, struct vm_cell *cell);
+#endif
 static void compression_close(struct compression_stream *state);
 static int compression_start(struct compression_stream *state);
 static int compression_of(struct vm_realm *realm, vm_value value, struct compression_stream **state);
@@ -104,8 +118,19 @@ static const char *compression_zlib_sentence(int result, const char *detail);
 static uint32_t compression_read32(const unsigned char *bytes);
 static void compression_write32(unsigned char *bytes, uint32_t value);
 
+#if VM_HEAP_NEW
+/* The shared native body class of a stream's state: never moved, since zlib's state keeps the address of the stream. */
+static const struct vm_native_class compression_class = {
+	{ "compression-stream", NULL, NULL, VM_CELL_NATIVE | VM_CELL_LEAF, NULL, NULL, NULL },
+	NULL,
+	compression_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* The cell type of a stream's state: made old and never moved, since zlib's state keeps the address of the stream. */
-static const struct vm_cell_type compression_type = { "compression-stream", NULL, compression_finalize, VM_CELL_PRETENURE };
+static const struct vm_cell_type compression_type = { "compression-stream", NULL, compression_finalize, VM_CELL_PRETENURE | VM_CELL_LEAF };
+#endif
 
 /* The natives, put on the prelude's object of natives. */
 static const struct {
@@ -149,6 +174,22 @@ bind_compression_install(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+#if VM_HEAP_NEW
+/* Frees what a collected stream native body still holds. */
+static void
+compression_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct compression_stream *state;
+
+	UNUSED_PARAMETER(heap);
+
+	/* The same release as a close, which leaves nothing behind. */
+	state = (struct compression_stream *)(void *)native;
+	compression_close(state);
+}
+#else
 /* Frees what a collected state still holds. */
 static void
 compression_finalize(
@@ -163,6 +204,7 @@ compression_finalize(
 	state = (struct compression_stream *)cell;
 	compression_close(state);
 }
+#endif
 
 /* Frees zlib's stream and the bytes held, at once (the state of a deflate stream is about half a mebibyte). */
 static void
@@ -238,7 +280,11 @@ compression_of(
 		return status;
 	}
 	cell = vm_value_as_cell(object->internal);
+#if VM_HEAP_NEW
+	if (cell->type != &compression_class.cell) {
+#else
 	if (cell->type != &compression_type) {
+#endif
 		status = bind_throw_illegal(realm);
 		return status;
 	}
@@ -275,8 +321,12 @@ compression_open(
 	}
 	compress = vm_to_boolean(js_argument(args, count, 1));
 
-	/* The state, made old because zlib's state keeps its address. */
+	/* The state, never moved because zlib's state keeps its address. */
+#if VM_HEAP_NEW
+	state = (struct compression_stream *)(void *)vm_native_new(realm->heap, &compression_class, sizeof(*state));
+#else
 	state = vm_heap_alloc(realm->heap, &compression_type, sizeof(*state));
+#endif
 	if (state == NULL)
 		return ENOMEM;
 	state->format = (int)format;
