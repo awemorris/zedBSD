@@ -73,7 +73,8 @@ enum cl_model_fault_kind {
 	CL_MODEL_FAULT_CUT_AFTER,
 	CL_MODEL_FAULT_CUT_BEFORE,
 	CL_MODEL_FAULT_CUT_MID,
-	CL_MODEL_FAULT_OUTCOME
+	CL_MODEL_FAULT_OUTCOME,
+	CL_MODEL_FAULT_WRONG_BYTE	/* read: the byte at file offset cut_mid_bytes comes with a bit turned */
 };
 
 /*
@@ -81,7 +82,7 @@ enum cl_model_fault_kind {
  */
 struct cl_model_fault {
 	int active;
-	int op_filter;			/* 0: any, 1: make, 2: content, 3: change, 4: bin, 5: page, 6: item, 7: child */
+	int op_filter;			/* 0: any, 1: make, 2: content, 3: change, 4: bin, 5: page, 6: item, 7: child, 8: read */
 	char target_name[256];		/* "": any */
 	enum cl_model_fault_kind kind;
 	unsigned outcome_kind;
@@ -90,6 +91,7 @@ struct cl_model_fault {
 	uint64_t cut_mid_bytes;
 	int sticky;			/* 0: one-shot, 1: repeats */
 	int64_t advance_mono_ms;
+	int delay_ms;			/* read: waits so long before the first byte; a cancel ends the wait */
 };
 
 /*
@@ -134,6 +136,7 @@ struct cl_model {
 	unsigned bin_count;
 	unsigned page_count;
 	unsigned cut_mid_hits;
+	unsigned read_count;		/* calls of read, whatever came of them */
 
 	int bump_before_last;
 	char bump_target_id[128];

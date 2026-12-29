@@ -23,6 +23,7 @@
 #include "userland/desktop/cloudsync/names.h"
 #include "userland/desktop/libonline/session.h"
 #include "userland/desktop/libonline/sync.h"
+#include "userland/desktop/libonline/tls.h"
 
 static void model_compute_version(struct cl_model *m, const uint8_t *bytes, size_t len, char out[80]);
 static int model_name_eq(const struct cl_model *m, const char *a, const char *b);
@@ -1092,30 +1093,102 @@ model_read(
 {
 	struct cl_model *m;
 	struct cl_model_item *it;
+	struct cl_model_fault flt;
+	uint8_t *copy;
 	uint64_t avail;
+	uint64_t done;
+	uint64_t piece;
+	int has_fault;
+	int waited;
+	int cancelled;
 
-	(void)line;
 	(void)item;
 	m = (struct cl_model *)remote;
 
+	/* Takes a copy of the bytes, so that the sink runs without the model's lock. */
 	(void)pthread_mutex_lock(&m->lock);
+	m->read_count++;
 	it = model_find_id_locked(m, id);
 	if (it == NULL || model_is_trashed_locked(m, it) != 0) {
 		(void)pthread_mutex_unlock(&m->lock);
 		outcome->kind = OL_MISSING;
 		return;
 	}
+	has_fault = model_match_fault_locked(m, 8, it->name, &flt);
+	if (has_fault != 0 && flt.advance_mono_ms > 0 && m->advance_clock != NULL)
+		m->advance_clock(flt.advance_mono_ms);
+	if (has_fault != 0 && flt.kind == CL_MODEL_FAULT_OUTCOME) {
+		(void)pthread_mutex_unlock(&m->lock);
+		outcome->kind = flt.outcome_kind;
+		outcome->status = flt.status;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "%s", flt.word);
+		return;
+	}
+	if (has_fault != 0 && flt.kind == CL_MODEL_FAULT_CUT_BEFORE) {
+		(void)pthread_mutex_unlock(&m->lock);
+		outcome->kind = OL_OFFLINE;
+		return;
+	}
+	avail = 0ULL;
 	if (offset < (uint64_t)it->len) {
 		avail = (uint64_t)it->len - offset;
 		if (avail > length)
 			avail = length;
-		if (sink(context, offset, it->bytes + offset, (size_t)avail) != 0) {
+	}
+
+	/* A cut in the middle delivers only the first bytes of the range. */
+	if (has_fault != 0 && flt.kind == CL_MODEL_FAULT_CUT_MID && avail > flt.cut_mid_bytes)
+		avail = flt.cut_mid_bytes;
+	copy = NULL;
+	if (avail > 0ULL) {
+		copy = malloc((size_t)avail);
+		if (copy == NULL) {
 			(void)pthread_mutex_unlock(&m->lock);
 			outcome->kind = OL_FAILED;
 			return;
 		}
+		memcpy(copy, it->bytes + offset, (size_t)avail);
 	}
 	(void)pthread_mutex_unlock(&m->lock);
+
+	/* One byte of the file comes with a bit turned. */
+	if (has_fault != 0 && flt.kind == CL_MODEL_FAULT_WRONG_BYTE &&
+	    flt.cut_mid_bytes >= offset && flt.cut_mid_bytes - offset < avail)
+		copy[flt.cut_mid_bytes - offset] ^= 1U;
+
+	/* A slow service: waits before the first byte until a cancel. */
+	if (has_fault != 0 && flt.delay_ms > 0) {
+		for (waited = 0; waited < flt.delay_ms; waited += 10) {
+			cancelled = 0;
+			if (line != NULL && line->cancel != NULL)
+				cancelled = ol_cancel_is_set(line->cancel);
+			if (cancelled != 0) {
+				free(copy);
+				outcome->kind = OL_CANCELLED;
+				return;
+			}
+			(void)usleep(10000U);
+		}
+	}
+
+	/* Hands the bytes over in pieces, as a transfer arrives. */
+	for (done = 0ULL; done < avail; done += piece) {
+		piece = avail - done;
+		if (piece > 256ULL * 1024ULL)
+			piece = 256ULL * 1024ULL;
+		if (sink(context, offset + done, copy + done, (size_t)piece) != 0) {
+			free(copy);
+			outcome->kind = OL_FAILED;
+			return;
+		}
+	}
+	free(copy);
+
+	/* A cut ends the transfer with the outcome the fault names. */
+	if (has_fault != 0 && flt.kind == CL_MODEL_FAULT_CUT_MID) {
+		outcome->kind = flt.outcome_kind;
+		return;
+	}
 	outcome->kind = OL_DONE;
 }
 
