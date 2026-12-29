@@ -18,6 +18,13 @@
 
 #include <string.h>
 
+/* A property evaluated and not yet written: the registers of its object and key, and for super of its base. */
+struct expr_reference {
+	uint32_t object;
+	uint32_t key;
+	uint32_t base;
+};
+
 /*
  * The empty name an anonymous class's constructor is compiled with, so
  * that the constructor method's own name ("constructor") is not taken.
@@ -75,6 +82,11 @@ static void expr_bind_leaf(struct js_function_compiler *fc, struct js_node *targ
 static void expr_bind_default(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
 static void expr_bind_object(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
 static void expr_bind_array(struct js_function_compiler *fc, struct js_node *pattern, uint32_t value, int mode);
+static int expr_list_yields(struct js_compiler *compiler, const struct js_node *node);
+static struct js_node *expr_pattern_member(struct js_node *target, int mode);
+static void expr_member_reference(struct js_function_compiler *fc, struct js_node *member, struct expr_reference *reference);
+static void expr_store_member(struct js_function_compiler *fc, struct js_node *member, const struct expr_reference *reference, uint32_t source, enum js_store_place where);
+static void expr_bind_reference(struct js_function_compiler *fc, struct js_node *target, struct js_node *member, const struct expr_reference *reference, uint32_t value);
 static int expr_has_spread(const struct js_node *list);
 static void expr_spread_list(struct js_function_compiler *fc, struct js_node *list, uint32_t array);
 static void expr_optional_chain(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -963,11 +975,9 @@ js_store_target(
 	enum js_store_place where)
 {
 	struct js_node *place;
-	struct js_node *object_node;
+	struct expr_reference reference;
 	uint32_t mark;
 	uint32_t object;
-	uint32_t key;
-	uint32_t base;
 	uint32_t saved_line;
 	uint32_t saved_column;
 
@@ -986,29 +996,11 @@ js_store_target(
 		return;
 	}
 
-	/*
-	 * A property: its object and key, then the write.  An element's or a
-	 * head's write takes what its parts gave, else an element's its
-	 * object's name, else the key's place.
-	 */
+	/* A property: its object and key, then the write. */
 	if (place->kind == JS_NODE_MEMBER) {
 		mark = fc->temp_top;
-		object = js_temp(fc);
-		key = js_temp(fc);
-		base = expr_member_base(fc, place);
-		expr_member_parts(fc, place, object, key, base);
-		object_node = expr_unwrap(place->first);
-		if (where == JS_STORE_HERE) {
-			/* At the current position. */
-		} else if (expr_target_has_place(place)) {
-			expr_inherit(fc);
-		} else if (where == JS_STORE_ELEMENT && object_node->kind == JS_NODE_IDENTIFIER && object_node->line != 0) {
-			fc->line = object_node->line;
-			fc->column = object_node->column;
-		} else {
-			expr_member_at(fc, place);
-		}
-		expr_member_put(fc, place, object, key, base, source);
+		expr_member_reference(fc, place, &reference);
+		expr_store_member(fc, place, &reference, source, where);
 		fc->line = saved_line;
 		fc->column = saved_column;
 		fc->temp_top = mark;
@@ -1582,11 +1574,15 @@ expr_bind_object(
 	int mode)
 {
 	struct js_node *property;
+	struct js_node *member;
+	struct expr_reference reference;
 	uint32_t mark;
 	uint32_t excluded;
 	uint32_t key;
 	uint32_t part;
 	uint32_t constant;
+	uint32_t held;
+	int computed;
 	int has_rest;
 
 	/* undefined and null have no properties to take. */
@@ -1609,20 +1605,41 @@ expr_bind_object(
 
 	/* Each property in order. */
 	for (property = pattern->first; property != NULL; property = property->next) {
-		/* The rest: the properties not taken. */
+		/* The rest: the properties not taken (a property it is assigned to is evaluated first). */
 		if (property->kind == JS_NODE_REST) {
+			held = fc->temp_top;
+			member = expr_pattern_member(property->first, mode);
+			if (member != NULL)
+				expr_member_reference(fc, member, &reference);
 			js_emit3(fc, VM_OP_OBJECT_REST, part, value, excluded);
+			if (member != NULL) {
+				expr_bind_reference(fc, property->first, member, &reference, part);
+				fc->temp_top = held;
+				continue;
+			}
 			js_bind_pattern(fc, property->first, part, mode);
 			continue;
 		}
 
 		/* The key: computed into a register, or a constant. */
-		if ((property->flags & JS_FLAG_COMPUTED) != 0U) {
+		computed = (property->flags & JS_FLAG_COMPUTED) != 0U;
+		if (computed) {
 			js_compile_expression(fc, property->first, key);
 			js_emit2(fc, VM_OP_TO_PROPERTY_KEY, key, key);
-			js_emit3(fc, VM_OP_GET_ELEM, part, value, key);
 		} else {
 			constant = expr_property_key(fc, property->first);
+		}
+
+		/* A property assigned to is evaluated before the value is read. */
+		held = fc->temp_top;
+		member = expr_pattern_member(property->second, mode);
+		if (member != NULL)
+			expr_member_reference(fc, member, &reference);
+
+		/* The property's value. */
+		if (computed) {
+			js_emit3(fc, VM_OP_GET_ELEM, part, value, key);
+		} else {
 			js_emit2(fc, VM_OP_LOAD_CONST, key, constant);
 			js_emit3(fc, VM_OP_GET_PROP, part, value, constant);
 		}
@@ -1632,7 +1649,12 @@ expr_bind_object(
 			js_emit2(fc, VM_OP_ARRAY_PUSH, excluded, key);
 
 		/* The property's target takes its value. */
-		js_bind_pattern(fc, property->second, part, mode);
+		if (member != NULL) {
+			expr_bind_reference(fc, property->second, member, &reference, part);
+			fc->temp_top = held;
+		} else {
+			js_bind_pattern(fc, property->second, part, mode);
+		}
 	}
 
 	/* The temporaries are free again. */
@@ -1642,7 +1664,8 @@ expr_bind_object(
 /*
  * Binds an array pattern: the value is iterated, each element's target
  * takes the next value (undefined past the end), a hole skips one, and a
- * rest takes an array of the values left.
+ * rest takes an array of the values left.  A property assigned to is
+ * evaluated before the iteration moves on for it.
  */
 static void
 expr_bind_array(
@@ -1652,6 +1675,10 @@ expr_bind_array(
 	int mode)
 {
 	struct js_node *element;
+	struct js_node *member;
+	struct expr_reference reference;
+	struct js_finally *handler;
+	uint32_t held;
 	uint32_t mark;
 	uint32_t iterator;
 	uint32_t part;
@@ -1660,6 +1687,8 @@ expr_bind_array(
 	uint32_t end;
 	uint32_t after;
 	uint32_t landing;
+	int generator;
+	int yields;
 
 	/* The iteration of the value. */
 	mark = fc->temp_top;
@@ -1667,13 +1696,43 @@ expr_bind_array(
 	part = js_temp(fc);
 	caught = js_temp(fc);
 	js_emit2(fc, VM_OP_ITER_START, iterator, value);
+
+	/* Only a generator has a yield, at which a return may leave the pattern. */
+	yields = 0;
+	generator = !fc->info->program && (fc->info->node->flags & JS_FLAG_GENERATOR) != 0U;
+	if (generator)
+		yields = expr_list_yields(fc->compiler, pattern->first);
+
+	/* Such a return closes the iteration, so it goes through here as through a finally block. */
+	handler = NULL;
+	if (yields) {
+		handler = wb_arena_zalloc(fc->compiler->arena, sizeof(*handler));
+		if (handler == NULL)
+			js_compile_out_of_memory(fc->compiler);
+		handler->outer = fc->finally;
+		handler->entry_label = js_label_new(fc);
+		handler->kind_register = js_temp(fc);
+		handler->value_register = js_temp(fc);
+		handler->next_code = JS_COMPLETION_JUMPS;
+		fc->finally = handler;
+		fc->finally_depth++;
+	}
 	start = js_here(fc);
 
 	/* Each element in order. */
 	for (element = pattern->first; element != NULL; element = element->next) {
 		/* The rest: an array of the values left. */
 		if (element->kind == JS_NODE_REST) {
+			held = fc->temp_top;
+			member = expr_pattern_member(element->first, mode);
+			if (member != NULL)
+				expr_member_reference(fc, member, &reference);
 			js_emit2(fc, VM_OP_ITER_REST, part, iterator);
+			if (member != NULL) {
+				expr_bind_reference(fc, element->first, member, &reference, part);
+				fc->temp_top = held;
+				continue;
+			}
 			js_bind_pattern(fc, element->first, part, mode);
 			continue;
 		}
@@ -1684,13 +1743,28 @@ expr_bind_array(
 			continue;
 		}
 
+		/* A property assigned to is evaluated before the value is taken. */
+		held = fc->temp_top;
+		member = expr_pattern_member(element, mode);
+		if (member != NULL)
+			expr_member_reference(fc, member, &reference);
+
 		/* The element's target takes the next value. */
 		js_emit2(fc, VM_OP_ITER_NEXT, part, iterator);
+		if (member != NULL) {
+			expr_bind_reference(fc, element, member, &reference, part);
+			fc->temp_top = held;
+			continue;
+		}
 		js_bind_pattern(fc, element, part, mode);
 	}
 
 	/* The end of what the targets did. */
 	end = js_here(fc);
+	if (handler != NULL) {
+		fc->finally = handler->outer;
+		fc->finally_depth--;
+	}
 
 	/* An iteration the pattern did not finish is closed (ws074-p087). */
 	js_emit2(fc, VM_OP_ITER_CLOSE, iterator, 0);
@@ -1703,10 +1777,51 @@ expr_bind_array(
 	js_emit_handler(fc, start, end, landing, caught);
 	js_emit2(fc, VM_OP_ITER_CLOSE, iterator, 1);
 	js_emit1(fc, VM_OP_THROW, caught);
+
+	/* A return at a yield closes it, then returns (through the finally blocks further out). */
+	if (handler != NULL) {
+		js_label_place(fc, handler->entry_label);
+		js_emit2(fc, VM_OP_ITER_CLOSE, iterator, 0);
+		js_emit_return(fc, handler->value_register);
+	}
 	js_label_place(fc, after);
 
 	/* The temporaries are free again. */
 	fc->temp_top = mark;
+}
+
+/*
+ * Tells whether a yield is among the nodes of a list or under them. A list
+ * too deep to walk is taken to have one.
+ */
+static int
+expr_list_yields(
+	struct js_compiler *compiler,
+	const struct js_node *node)
+{
+	int deep;
+	int yields;
+
+	/* The walk goes no deeper than a compile may. */
+	deep = js_stack_is_deep(compiler->stack_start);
+	if (deep)
+		return 1;
+
+	/* Each node of the list, with what is under it. */
+	yields = 0;
+	for (; node != NULL && !yields; node = node->next) {
+		if (node->kind == JS_NODE_YIELD)
+			yields = 1;
+		if (!yields)
+			yields = expr_list_yields(compiler, node->first);
+		if (!yields)
+			yields = expr_list_yields(compiler, node->second);
+		if (!yields)
+			yields = expr_list_yields(compiler, node->third);
+		if (!yields)
+			yields = expr_list_yields(compiler, node->fourth);
+	}
+	return yields;
 }
 
 /* Tells whether a list of arguments has a spread. */
@@ -3020,6 +3135,125 @@ expr_member_put(
 	/* A name is a constant. */
 	constant = js_constant_key(fc, member->second->text, member->second->text_length);
 	js_emit3(fc, VM_OP_PUT_PROP, object, constant, source);
+}
+
+/*
+ * The property an assignment pattern's target writes, through parentheses
+ * and a default; NULL for any other target, and for a declaration.
+ */
+static struct js_node *
+expr_pattern_member(
+	struct js_node *target,
+	int mode)
+{
+	struct js_node *place;
+
+	/* Only an assignment writes properties. */
+	if (mode != JS_BIND_ASSIGN)
+		return NULL;
+
+	/* The target itself, or the one a default is given for. */
+	place = expr_unwrap(target);
+	if (place->kind == JS_NODE_ASSIGNMENT_PATTERN)
+		place = expr_unwrap(place->first);
+	if (place->kind != JS_NODE_MEMBER)
+		return NULL;
+
+	/* Succeeded: the property. */
+	return place;
+}
+
+/* Evaluates a property's object, key and super base into temporaries, keeping the source position. */
+static void
+expr_member_reference(
+	struct js_function_compiler *fc,
+	struct js_node *member,
+	struct expr_reference *reference)
+{
+	uint32_t saved_line;
+	uint32_t saved_column;
+
+	/* The registers the parts stay in until the write. */
+	reference->object = js_temp(fc);
+	reference->key = js_temp(fc);
+	reference->base = expr_member_base(fc, member);
+
+	/* The parts, leaving the position as it was for what follows. */
+	saved_line = fc->line;
+	saved_column = fc->column;
+	expr_member_parts(fc, member, reference->object, reference->key, reference->base);
+	fc->line = saved_line;
+	fc->column = saved_column;
+}
+
+/*
+ * Writes a value to a property already evaluated.  An element's or a head's
+ * write takes what its parts gave, else an element's its object's name, else
+ * the key's place.
+ */
+static void
+expr_store_member(
+	struct js_function_compiler *fc,
+	struct js_node *member,
+	const struct expr_reference *reference,
+	uint32_t source,
+	enum js_store_place where)
+{
+	struct js_node *object_node;
+
+	/* The position the write stands at. */
+	object_node = expr_unwrap(member->first);
+	if (where == JS_STORE_HERE) {
+		/* At the current position. */
+	} else if (expr_target_has_place(member)) {
+		expr_inherit(fc);
+	} else if (where == JS_STORE_ELEMENT && object_node->kind == JS_NODE_IDENTIFIER && object_node->line != 0) {
+		fc->line = object_node->line;
+		fc->column = object_node->column;
+	} else {
+		expr_member_at(fc, member);
+	}
+
+	/* The write. */
+	expr_member_put(fc, member, reference->object, reference->key, reference->base, source);
+}
+
+/* Gives a pattern's property target, evaluated before, the value taken for it (its default's when that is undefined). */
+static void
+expr_bind_reference(
+	struct js_function_compiler *fc,
+	struct js_node *target,
+	struct js_node *member,
+	const struct expr_reference *reference,
+	uint32_t value)
+{
+	struct js_node *place;
+	uint32_t mark;
+	uint32_t test;
+	uint32_t given;
+	uint32_t saved_line;
+	uint32_t saved_column;
+
+	/* Only undefined takes the default. */
+	place = expr_unwrap(target);
+	if (place->kind == JS_NODE_ASSIGNMENT_PATTERN) {
+		mark = fc->temp_top;
+		test = js_temp(fc);
+		given = js_label_new(fc);
+		js_load_value(fc, test, VM_VALUE_UNDEFINED);
+		js_emit3(fc, VM_OP_STRICT_EQ, test, value, test);
+		js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, test, given);
+		js_compile_expression(fc, place->second, value);
+		js_label_place(fc, given);
+		fc->temp_top = mark;
+	}
+
+	/* The write, at a pattern element's place. */
+	saved_line = fc->line;
+	saved_column = fc->column;
+	expr_store_member(fc, member, reference, value, JS_STORE_ELEMENT);
+	fc->line = saved_line;
+	fc->column = saved_column;
 }
 
 /* Compiles a property access. */

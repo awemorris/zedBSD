@@ -106,6 +106,42 @@ steps('yield in target', () => {
 	it.return();
 	return 1;
 }, 'stopped return => 1');
+steps('yield in default, return through a finally', () => {
+	let x;
+	function* g() { try { [x = yield] = [undefined]; L.push('after'); } finally { L.push('finally'); } }
+	const it = g();
+	it.next();
+	L.push('stopped');
+	const r = it.return(7);
+	return [r.value, r.done];
+}, 'stopped finally => [7,true]');
+steps('yield in a nested target, return runs return() and the finally', () => {
+	function* g() { try { [[{}[yield]]] = [mk(1)]; } finally { L.push('finally'); } }
+	const it = g();
+	it.next();
+	it.return();
+	return 1;
+}, 'return finally => 1');
+steps('return() that gives no object, at a yield', () => {
+	const iterable = { [Symbol.iterator]() { return { next() { return { done: false }; }, return() { return 1; } }; } };
+	function* g() { [{}[yield]] = iterable; }
+	const it = g();
+	it.next();
+	try {
+		it.return();
+	} catch (e) {
+		return e.constructor.name;
+	}
+	return 'none';
+}, ' => "TypeError"');
+steps('next goes on after a yield in a target', () => {
+	const o = {};
+	function* g() { [o[yield], o.z] = mk(2); }
+	const it = g();
+	it.next();
+	it.next('y');
+	return [o.y, o.z];
+}, 'next done value0 next done value1 return => [0,1]');
 
 // Names are unchanged.
 steps('names', () => { let a, b; [a, b] = mk(2); return [a, b]; }, 'next done value0 next done value1 return => [0,1]');
