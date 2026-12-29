@@ -180,3 +180,46 @@ the series' clock, and with a `Z` time it compares moments.
 One call examines at most 200,000 days and gives at most 10,000 turns, and
 reports `CE_PARTLY_LIMIT` when it stops early.  A rule without `COUNT` starts
 two periods before the range, on its own interval.
+
+### Events and series
+
+`event.[ch]` holds one series, or one event, as a `ce_group`: the master, its
+rules and their texts, the added dates, the removed turns' names, and the
+changed turns.  Groups are never changed in place; a change or removal gives a
+new group.
+
+There are three reaches:
+
+- **One turn**: a changed turn (a copy of the master standing at the turn) is
+  made and edited, or the turn's name is removed.
+- **This and later**: the old series gets an `UNTIL` at the turn before; a new
+  series with a new `UID` starts at the named turn (`COUNT` is reduced by the
+  turns before it) and is then changed as a whole.  From the first turn on
+  this is the same as all.  Series with other people, with two or more rules,
+  with a strange rule, in an unknown zone, or parted at a turn that only an
+  `RDATE` gives are refused (`ENOTSUP`); removal of later turns is not.
+- **All**: the start moves as far as the opened turn moved; `UNTIL`, added and
+  removed dates, the names of changed turns and the changed turns left at
+  their own time move with it.  A rule's single weekday, month day or month
+  follows a moved day, and an `UNTIL` of a monthly or yearly rule moves to the
+  last turn of the same period.  A changed turn keeps what it made its own.
+
+## What a change does to a file
+
+`event-ics.c` reads the `VEVENT` and `VJOURNAL` components into groups by
+`UID`, and writes a change as the difference between the group as it was read
+and the group as it should be.  A component is found again by the content of
+its group; a file that no longer holds what was read gives `ESTALE`.
+
+- Only lines whose value differs are written, keeping their parameters.  Lines
+  nobody reads (attachments, `X-` properties, other alarms' kinds, scheduling
+  lines) keep their bytes.  An unchanged group leaves the file unchanged.
+- A changed component gets `DTSTAMP` and `LAST-MODIFIED`; `SEQUENCE`, when
+  present, is raised when the time or the repetition changes.
+- A new changed turn is a copy of the master component with its rules taken
+  out and a `RECURRENCE-ID` added.
+- A newly named time zone gets its `VTIMEZONE`.
+- A parted series: the later part's file is a copy of the old file with every
+  other event taken out, so what the group does not hold stays in both.  The
+  caller writes it (`ce_ics_split`) before changing the old file
+  (`ce_ics_apply`).
