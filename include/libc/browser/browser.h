@@ -750,7 +750,7 @@ struct browser_file_request {
  * - link: a click or Enter opens a link (href as the document has it);
  *   the program allows the view to follow it, or denies it (and may open
  *   it some other way).
- * - console: a script wrote to the console (level 0 log, 1 warn, 2 error).
+ * - console: a script wrote to the console (level 0 log, 1 info, 2 warn, 3 error).
  * - script_error: a timer's script failed (error is an errno value).
  * - image: the answer to browser_view_request_image: 0 with the image
  *   (valid during the call: a program that keeps it copies the record and

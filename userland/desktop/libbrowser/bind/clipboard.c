@@ -392,6 +392,9 @@ bind_input_files_choose(
 		status = clipboard_call(window, CLIPBOARD_FILE_ADD, chosen, name, bytes, &chosen);
 		if (status != 0)
 			return vm_pin_return(heap, mark, status);
+		object = vm_value_is_object(chosen);
+		if (!object)
+			return vm_pin_return(heap, mark, ENOMEM);
 
 		/* Its type and when it was changed. */
 		string = vm_string_from_utf8(heap, files[index].type, strlen(files[index].type));
@@ -402,11 +405,6 @@ bind_input_files_choose(
 		if (status != 0)
 			return vm_pin_return(heap, mark, status);
 	}
-
-	/* A hook that threw made no array, and there is nothing to put in. */
-	object = vm_value_is_object(chosen);
-	if (!object)
-		return vm_pin_return(heap, mark, 0);
 
 	/* The hook puts them into the input, unless they are the ones it has. */
 	status = bind_wrap(window, &element->node, &input);

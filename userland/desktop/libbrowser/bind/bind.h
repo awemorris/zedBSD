@@ -2036,9 +2036,9 @@ struct bind_file {
 };
 
 /*
- * Puts the files the person chose into a file input, in place of those it
- * had (clipboard.c); *changed is 0 when they are the ones it had already.
- * Returns 0 or an error number.
+ * Puts the files the person chose (at least one) into a file input, in place
+ * of those it had (clipboard.c); *changed is 0 when they are the ones it had
+ * already.  Returns 0 or an error number.
  */
 int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
 
