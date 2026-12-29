@@ -144,6 +144,14 @@ struct thread {
 	unsigned trace_attach_taken;
 
 	/*
+	 * The signal the tracer chose for the stop this thread recorded for it:
+	 * -1 while that record has no answer, and 0 when no record is out.
+	 * Written under proc->lock; the thread takes it once the stop is over,
+	 * by when the process's record may be another thread's.
+	 */
+	int trace_answer;
+
+	/*
 	 * Set when a tracer has let the process go and what it set on this
 	 * thread is still to be taken back.  Written under proc->lock; only
 	 * the thread itself takes it back, and only it may look at it without
