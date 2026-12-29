@@ -1086,6 +1086,14 @@ static const unsigned tcp_persist_backoff[TCP_PERSIST_SHIFT_MAX + 1U] = {
 };
 
 static struct tcp_endpoint *tcp_sockets;
+/*
+ * The last connection matched by tcp_lookup().
+ *
+ * Guarded by tcp_registry_lock: written only when a connection (never a
+ * listener) is matched by the list walk, and cleared under the same lock
+ * before an endpoint is unlinked from tcp_sockets and freed.
+ */
+static struct tcp_endpoint *tcp_lookup_last;
 static uint16_t next_ephemeral;
 static struct spinlock tcp_registry_lock;
 
@@ -1708,6 +1716,7 @@ tcp_init(
 	const char *line;
 
 	tcp_sockets = NULL;
+	tcp_lookup_last = NULL;
 	next_ephemeral = TCP_EPHEMERAL_FIRST;
 	spin_init(&tcp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "TCP socket registry");
@@ -14466,6 +14475,8 @@ tcp_close(
 			break;
 		}
 	}
+	if (tcp_lookup_last == endpoint)
+		tcp_lookup_last = NULL;
 
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
 
@@ -15109,6 +15120,17 @@ tcp_lookup(
 	wildcard = NULL;
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
+	/* Checks the last matched connection before walking the list. */
+	if (tcp_lookup_last != NULL) {
+		endpoint = tcp_lookup_last;
+		socket_irq = spin_lock_irqsave(
+		    &endpoint->tcp.inet.socket.lock);
+		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		if (match)
+			goto found;
+	}
+
 	/*
 	 * A connection matches on the full four-tuple.  The port is looked at
 	 * before the lock is taken: a socket on another port is passed by
@@ -15124,8 +15146,10 @@ tcp_lookup(
 		    &endpoint->tcp.inet.socket.lock);
 		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
-		if (match)
+		if (match) {
+			tcp_lookup_last = endpoint;
 			goto found;
+		}
 	}
 
 	/* A listener matches on the port, preferring an exact address. */
@@ -15150,8 +15174,11 @@ found:
 	/* References the match unless it is being closed. */
 	if (endpoint != NULL) {
 		referenced = socket_tryref(&endpoint->tcp.inet.socket);
-		if (!referenced)
+		if (!referenced) {
+			if (tcp_lookup_last == endpoint)
+				tcp_lookup_last = NULL;
 			endpoint = NULL;
+		}
 	}
 
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
