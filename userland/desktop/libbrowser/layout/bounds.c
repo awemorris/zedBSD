@@ -859,18 +859,14 @@ bounds_collapsed_space_before(
 	if (at->edge == 0 && at->box != NULL && at->box->kind == LAYOUT_TEXT &&
 	    at->box->text != NULL && at->unit != SIZE_MAX) {
 		ws = at->box->style->white_space;
-		collapses = 1;
-		if (ws == CSS_WHITE_SPACE_PRE ||
-		    ws == CSS_WHITE_SPACE_PRE_WRAP ||
-		    ws == CSS_WHITE_SPACE_BREAK_SPACES)
-			collapses = 0;
+		collapses = !css_white_space_preserves(ws);
 		for (pos = at->unit + at->length; pos < at->box->text_length; pos++) {
 			if (!collapses)
 				return 0;
 			space = text_is_space(at->box->text[pos]);
 			if (!space)
 				return 0;
-			if (at->box->text[pos] == 0x0aU && ws == CSS_WHITE_SPACE_PRE_LINE)
+			if (at->box->text[pos] == 0x0aU && css_white_space_breaks(ws))
 				return 0;
 			has_space = 1;
 		}
@@ -898,18 +894,14 @@ bounds_collapsed_space_before(
 		/* Accepts text boxes whose characters are all collapsible whitespace. */
 		if (walk->kind == LAYOUT_TEXT) {
 			ws = walk->style->white_space;
-			collapses = 1;
-			if (ws == CSS_WHITE_SPACE_PRE ||
-			    ws == CSS_WHITE_SPACE_PRE_WRAP ||
-			    ws == CSS_WHITE_SPACE_BREAK_SPACES)
-				collapses = 0;
+			collapses = !css_white_space_preserves(ws);
 			for (pos = 0; pos < walk->text_length; pos++) {
 				if (!collapses)
 					return 0;
 				space = text_is_space(walk->text[pos]);
 				if (!space)
 					return 0;
-				if (walk->text[pos] == 0x0aU && ws == CSS_WHITE_SPACE_PRE_LINE)
+				if (walk->text[pos] == 0x0aU && css_white_space_breaks(ws))
 					return 0;
 				has_space = 1;
 			}

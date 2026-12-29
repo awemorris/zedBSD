@@ -422,11 +422,23 @@ void
 waitq_wake_one(
 	struct wait_queue *queue)
 {
+	(void)waitq_wake_head(queue);
+}
+
+/*
+ * Wakes the longest-waiting thread like waitq_wake_one(), and returns it, or
+ * NULL when nobody sleeps.
+ */
+struct thread *
+waitq_wake_head(
+	struct wait_queue *queue)
+{
 	struct wait_token *token;
+	struct thread *thread;
 
 	/* Ignores a missing queue. */
 	if (queue == NULL)
-		return;
+		return NULL;
 
 	/* Publishes the wakeup before touching any sleeper. */
 	(void)atomic_u64_fetch_add_relaxed(&queue->sequence, 1U);
@@ -434,11 +446,17 @@ waitq_wake_one(
 	/* Returns when nobody is sleeping. */
 	token = queue->head;
 	if (token == NULL)
-		return;
+		return NULL;
+
+	/* Reads the sleeper before the wakeup lets its token be reused. */
+	thread = token->thread;
 
 	/* Unregisters and wakes the head sleeper. */
 	waitq_remove(queue, token);
-	sched_wakeup(token->thread);
+	sched_wakeup(thread);
+
+	/* Reports the thread woken. */
+	return thread;
 }
 
 /*

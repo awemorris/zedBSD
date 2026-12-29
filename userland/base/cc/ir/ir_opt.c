@@ -364,7 +364,8 @@ static const struct {
 	{ "place-order", IR_PASS_PLACE_ORDER },
 	{ "test-branch", IR_PASS_TEST_BRANCH },
 	{ "rotate", IR_PASS_ROTATE },
-	{ "wide-mul", IR_PASS_WIDE_MUL }
+	{ "wide-mul", IR_PASS_WIDE_MUL },
+	{ "compress", IR_PASS_COMPRESS }
 };
 
 /*
@@ -384,7 +385,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes both -O2 and -Os run. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER | IR_PASS_TEST_BRANCH | IR_PASS_ROTATE | IR_PASS_WIDE_MUL;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER | IR_PASS_TEST_BRANCH | IR_PASS_ROTATE | IR_PASS_WIDE_MUL | IR_PASS_COMPRESS;
 
 	/* A copy of a loop's test makes the code larger, so only -O2 runs it. */
 	if (size == 0)

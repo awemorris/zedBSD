@@ -312,6 +312,7 @@ struct shell_state {
 	int touch_due;
 	double touch_held;	/* the view's browser_view_scroll_held the fingers' scroll was last moved for */
 	struct shell_keys keys;
+	struct shell_files files;
 	struct shell_clipboard clipboard;
 	struct shell_prompt prompt;
 	int drag_armed;
@@ -572,6 +573,7 @@ static void shell_wake(void *context);
 static void shell_script_error(void *context, struct browser_view *view, int error);
 static void shell_field(void *context, struct browser_view *view, int error, const float *caret);
 static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
+static void shell_choose_file(void *context, struct browser_view *view, const struct browser_file_request *request);
 static int shell_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void shell_clipboard_asked(void *context, int error);
 static void shell_touch_round(struct shell_state *state);
@@ -878,6 +880,7 @@ shell_tab_create(
 	callbacks.drag_text = shell_drag_text;
 	callbacks.drag_answer = shell_drag_answer;
 	callbacks.context_menu = shell_context_menu;
+	callbacks.choose_file = shell_choose_file;
 	callbacks.context = tab;
 
 	/* A page sees WebAuthn only where the system has security keys to offer. */
@@ -1238,6 +1241,7 @@ shell_tab_close(
 
 	/* What the window holds for its view: security keys asked for, pastes under way. */
 	shell_keys_drop(&state->keys, tab->view);
+	shell_files_drop(&state->files, tab->view);
 	shell_clipboard_drop(&state->clipboard, state->window.kui, tab->view);
 
 	/* The tab with its view; the row without it, and the page over its rows when it was the last but one. */
@@ -1319,6 +1323,9 @@ shell_tab_leave(
 
 	/* A security key this page asked for is given up: the system's question is over a page no longer shown. */
 	shell_keys_abort(&state->keys, view);
+
+	/* So is a file chooser of the page's, which is answered with nothing. */
+	shell_files_abort(&state->files, view);
 
 	/* What is about this page: its question, a press that may drag its picture, its held keys, buttons, composed text and fingers, and the field a mail code was asked for. */
 	shell_prompt_switch(&state->prompt, &state->render);
@@ -2350,6 +2357,9 @@ shell_window_after(
 	/* What the security keys asked for by the page's requests have to tell, and the end of one. */
 	shell_keys_round(&state->keys);
 
+	/* The file a chooser chose, or none, to the page that asked. */
+	shell_files_round(&state->files);
+
 	/* The marks the page reached and the counters' line, when asked for (and when the next line is due). */
 	state->stats_due = shell_stats_round(&state->stats, &state->tab->marks, state->tab->view, &state->render, kl_clock_us());
 
@@ -3298,6 +3308,7 @@ shell_input(
 	int distance_x;
 	int distance_y;
 	int taken;
+	int choosing;
 	int error;
 	char room[SHELL_LOG_TEXT_ROOM];
 	const char *said;
@@ -3315,6 +3326,20 @@ shell_input(
 			(void)shell_shortcut(state, event);
 			return;
 		}
+	}
+
+	/* While a file chooser is open over the window, its presses, wheel, keys and texts are not the page's or the row's. */
+	choosing = shell_files_open(&state->files);
+	if (choosing &&
+	    (event->type == SHELL_EVENT_BUTTON ||
+	    event->type == SHELL_EVENT_SCROLL ||
+	    event->type == SHELL_EVENT_KEY ||
+	    event->type == SHELL_EVENT_TEXT_COMMIT ||
+	    event->type == SHELL_EVENT_TEXT_PREEDIT ||
+	    event->type == SHELL_EVENT_TEXT_DELETE)) {
+		/* The input goes no further, with what it holds. */
+		free(event->data);
+		return;
 	}
 
 	/* The modifiers held, as the view names them, and the input at the page's place (below the row of tabs). */
@@ -4635,6 +4660,7 @@ shell_surface_fallback(
 
 	/* The pages' requests that wait on this window are answered, as cancelled, and what was held on it is forgotten. */
 	shell_keys_abort(&state->keys, NULL);
+	shell_files_abort(&state->files, NULL);
 	shell_prompt_dismiss(&state->prompt, &state->render);
 	shell_clipboard_fail(&state->clipboard, state->window.kui);
 	shell_held_forget(state, SHELL_FORGET_ALL);
@@ -4911,6 +4937,9 @@ shell_release(
 	/* The menu and the titlebar before the window they belong to. */
 	shell_menu_close(&state->menu);
 	shell_titlebar_close(&state->titlebar);
+
+	/* A file chooser open over the window, which closes before the window goes. */
+	shell_files_abort(&state->files, NULL);
 
 	/* The requests for a security key, which stop before the window goes. */
 	shell_keys_close(&state->keys);
@@ -5231,6 +5260,41 @@ shell_authenticate(
 }
 
 /*
+ * The page asks for the person's files, or takes a request back.  The front
+ * tab's page gets the chooser over the window; a page not shown is answered
+ * with nothing.
+ */
+static void
+shell_choose_file(
+	void *context,
+	struct browser_view *view,
+	const struct browser_file_request *request)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	struct wl_display *display;
+	struct xdg_toplevel *parent;
+	int front;
+
+	/* A page not shown has no window to choose over. */
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	display = NULL;
+	parent = NULL;
+	if (front && request->operation == BROWSER_FILE_OPEN) {
+		/* The release of the press that asked does not come to the page, so what it holds is let go first. */
+		shell_page_release(state);
+		shell_touch_end(state);
+		display = kl_app_display(state->window.app);
+		parent = kl_window_toplevel(state->window.kui);
+	}
+
+	/* Opened, or answered with nothing. */
+	shell_files_start(&state->files, display, parent, view, request);
+}
+
+/*
  * The view's callback: the page writes the clipboard, a paste reads it, or a
  * script asks to read it (the person is asked with the card), over the window
  * the page is in.
@@ -5347,6 +5411,7 @@ shell_touch_round(
 	unsigned index;
 	int moved;
 	int taken;
+	int choosing;
 	int error;
 
 	/* Nothing touches and nothing glides. */
@@ -5404,6 +5469,11 @@ shell_touch_round(
 			state->touched = 1;
 		taken = shell_prompt_touch(&state->prompt, state->tab->view, &state->render, input, shell_clock());
 		if (taken)
+			continue;
+
+		/* While a file chooser is open, the window's fingers are not the page's or the row's; a cancel still ends them. */
+		choosing = shell_files_open(&state->files);
+		if (choosing && input->type != SHELL_TOUCH_CANCEL)
 			continue;
 
 		/* A finger that went down on the row of tabs is the row's until it lifts. */

@@ -3939,10 +3939,7 @@ svg_text_chars(
 	if (units == NULL)
 		return ENOMEM;
 	preserve = text->preserve;
-	if (style->css != NULL &&
-	    (style->css->white_space == CSS_WHITE_SPACE_PRE ||
-	     style->css->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	     style->css->white_space == CSS_WHITE_SPACE_BREAK_SPACES))
+	if (style->css != NULL && css_white_space_preserves(style->css->white_space))
 		preserve = 1;
 	count = svg_text_collapse(text, data, preserve, units);
 

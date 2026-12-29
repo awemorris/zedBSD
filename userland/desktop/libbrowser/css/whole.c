@@ -132,7 +132,7 @@ static const char *const whole_images[] = {
 	"-webkit-image-set", "cross-fade", "-webkit-cross-fade", "element", "paint", NULL
 };
 static const char *const whole_colors[] = {
-	"rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", NULL
+	"rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark", "contrast-color", NULL
 };
 static const char *const whole_easings[] = {
 	"ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end", NULL

@@ -101,7 +101,8 @@ enum style_family {
 	STYLE_FAMILY_COLUMN_RULE,
 	STYLE_FAMILY_INTRINSIC,
 	STYLE_FAMILY_EMPHASIS,
-	STYLE_FAMILY_CONTAINER
+	STYLE_FAMILY_CONTAINER,
+	STYLE_FAMILY_WRAP
 };
 
 /*
@@ -4907,7 +4908,9 @@ enum style_kind {
 	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
 	STYLE_KIND_INTRINSIC,	/* the width and the height, each of them with auto before it or not */
 	STYLE_KIND_EMPHASIS,	/* the style of text-emphasis and its color */
-	STYLE_KIND_CONTAINER	/* container-name and optional / container-type */
+	STYLE_KIND_CONTAINER,	/* container-name and optional / container-type */
+	STYLE_KIND_TEXT_WRAP,	/* the mode and the style of text-wrap */
+	STYLE_KIND_WHITE_SPACE	/* the collapse and the mode of white-space */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -4994,6 +4997,8 @@ static const struct style_expansion style_expansions[] = {
 	    STYLE_LONGHAND("text-decoration-style"), STYLE_LONGHAND("text-decoration-color") } },
 	{ "text-emphasis", 13, STYLE_KIND_EMPHASIS, STYLE_FAMILY_EMPHASIS, 2, {
 	    STYLE_LONGHAND("text-emphasis-style"), STYLE_LONGHAND("text-emphasis-color") } },
+	{ "text-wrap", 9, STYLE_KIND_TEXT_WRAP, STYLE_FAMILY_WRAP, 2, { STYLE_LONGHAND("text-wrap-mode"), STYLE_LONGHAND("text-wrap-style") } },
+	{ "white-space", 11, STYLE_KIND_WHITE_SPACE, STYLE_FAMILY_WRAP, 2, { STYLE_LONGHAND("white-space-collapse"), STYLE_LONGHAND("text-wrap-mode") } },
 	{ "flex", 4, STYLE_KIND_FLEX, STYLE_FAMILY_FLEX, 3, { STYLE_LONGHAND("flex-grow"), STYLE_LONGHAND("flex-shrink"), STYLE_LONGHAND("flex-basis") } },
 	{ "flex-flow", 9, STYLE_KIND_FLEX_FLOW, STYLE_FAMILY_FLEX, 2, { STYLE_LONGHAND("flex-direction"), STYLE_LONGHAND("flex-wrap") } },
 	{ "place-content", 13, STYLE_KIND_PLACE_CONTENT, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-content"), STYLE_LONGHAND("justify-content") } },
@@ -5038,6 +5043,8 @@ struct style_view;
 static int style_plan_emphasis(const struct style_piece *part, size_t count, struct style_piece *out);
 static int style_join_emphasis(const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
 static int style_plan_container(const uint16_t *units, size_t length, struct style_piece *out);
+static int style_plan_wrap(unsigned kind, const struct style_piece *part, size_t count, struct style_piece *out);
+static int style_join_wrap(unsigned kind, const struct style_view *part, struct wb_units *out, size_t base, int *ok, int *omitted);
 
 /* A name's characters, to tell quickly which longhand it is (a name of wide characters is none). */
 struct style_probe {
@@ -5084,7 +5091,7 @@ style_expansion_of(
 		return NULL;
 	bytes = vm_string_latin1(name);
 	if (bytes[0] != 'b' && bytes[0] != 'm' && bytes[0] != 'p' && bytes[0] != 'i' && bytes[0] != 'o' && bytes[0] != 'g' &&
-	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l' && bytes[0] != 's')
+	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l' && bytes[0] != 's' && bytes[0] != 'w')
 		return NULL;
 	for (index = 0; index < STYLE_EXPANSION_COUNT; index++) {
 		row = &style_expansions[index];
@@ -5202,7 +5209,11 @@ style_name_family(
 			return STYLE_FAMILY_INSET;
 		if (STYLE_BYTES_ARE(bytes, length, "text-emphasis-style") || STYLE_BYTES_ARE(bytes, length, "text-emphasis-color"))
 			return STYLE_FAMILY_EMPHASIS;
+		if (STYLE_BYTES_ARE(bytes, length, "text-wrap-mode") || STYLE_BYTES_ARE(bytes, length, "text-wrap-style"))
+			return STYLE_FAMILY_WRAP;
 		return STYLE_BYTES_START(bytes, length, "text-decoration-") ? STYLE_FAMILY_DECORATION : STYLE_FAMILY_NONE;
+	case 'w':
+		return STYLE_BYTES_ARE(bytes, length, "white-space-collapse") ? STYLE_FAMILY_WRAP : STYLE_FAMILY_NONE;
 	default:
 		return STYLE_FAMILY_NONE;
 	}
@@ -5884,6 +5895,89 @@ style_plan_emphasis(
 	return 1;
 }
 
+/*
+ * Shares out text-wrap (a mode and a style) or white-space (an older word,
+ * or a collapse and a mode), each side at most once and in either order.
+ */
+static int
+style_plan_wrap(
+	unsigned kind,
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	static const struct {
+		const char *word;
+		const char *collapse;
+		const char *mode;
+	} older[] = {
+		{ "normal", "collapse", "wrap" }, { "pre", "preserve", "nowrap" }, { "nowrap", "collapse", "nowrap" },
+		{ "pre-wrap", "preserve", "wrap" }, { "pre-line", "preserve-breaks", "wrap" }, { NULL, NULL, NULL }
+	};
+	static const char *const collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces", NULL };
+	static const char *const styles[] = { "auto", "balance", "stable", "pretty", NULL };
+	const char *const *others;
+	size_t at;
+	size_t word;
+	int mode;
+	int found;
+	int mode_seen;
+	int other_seen;
+
+	if (count == 0 || count > 2U)
+		return 0;
+
+	/* An older word of white-space stands for both parts. */
+	if (kind == STYLE_KIND_WHITE_SPACE && count == 1) {
+		for (word = 0; older[word].word != NULL; word++) {
+			found = style_units_is(part[0].units, part[0].length, older[word].word);
+			if (found) {
+				style_piece_word(&out[0], older[word].collapse);
+				style_piece_word(&out[1], older[word].mode);
+				return 1;
+			}
+		}
+	}
+
+	/* The sides not written: white-space takes their initial words, text-wrap the initial keyword. */
+	mode = 0;
+	others = styles;
+	if (kind == STYLE_KIND_WHITE_SPACE) {
+		mode = 1;
+		others = collapses;
+		style_piece_word(&out[0], "collapse");
+		style_piece_word(&out[1], "wrap");
+	} else {
+		style_piece_word(&out[0], "initial");
+		style_piece_word(&out[1], "initial");
+	}
+
+	/* Each word to its side: the mode's place, or the other one. */
+	mode_seen = 0;
+	other_seen = 0;
+	for (at = 0; at < count; at++) {
+		found = style_units_is(part[at].units, part[at].length, "wrap") ||
+		    style_units_is(part[at].units, part[at].length, "nowrap");
+		if (found) {
+			if (mode_seen)
+				return 0;
+			mode_seen = 1;
+			out[mode] = part[at];
+			continue;
+		}
+		for (word = 0; others[word] != NULL; word++) {
+			found = style_units_is(part[at].units, part[at].length, others[word]);
+			if (found)
+				break;
+		}
+		if (!found || other_seen)
+			return 0;
+		other_seen = 1;
+		out[1 - mode] = part[at];
+	}
+	return 1;
+}
+
 /* Tells how many components a value of place-* starts with that are one position (two when it has a keyword before). */
 static size_t
 style_place_words(
@@ -6213,6 +6307,8 @@ style_expand_plan(
 		return style_plan_decoration(part, count, out);
 	if (expansion->kind == STYLE_KIND_EMPHASIS)
 		return style_plan_emphasis(part, count, out);
+	if (expansion->kind == STYLE_KIND_TEXT_WRAP || expansion->kind == STYLE_KIND_WHITE_SPACE)
+		return style_plan_wrap(expansion->kind, part, count, out);
 	if (expansion->kind == STYLE_KIND_PLACE_CONTENT || expansion->kind == STYLE_KIND_PLACE)
 		return style_plan_place(expansion->kind, part, count, out);
 	if (expansion->kind == STYLE_KIND_RADIUS)
@@ -7372,6 +7468,99 @@ style_join_emphasis(
 	return status;
 }
 
+/*
+ * Puts the longhands of text-wrap or white-space together: text-wrap writes
+ * the mode unless it is wrap beside a style, and the style unless it is auto;
+ * white-space writes its older word for the pair when there is one.
+ */
+static int
+style_join_wrap(
+	unsigned kind,
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	static const char *const collapses[] = { "preserve", "preserve-breaks", "break-spaces" };
+	static const char *const wrapping[] = { "pre-wrap", "pre-line", "break-spaces" };
+	static const char *const unwrapped[] = { "pre", "preserve-breaks nowrap", "break-spaces nowrap" };
+	const struct style_view *mode;
+	const struct style_view *style;
+	const char *word;
+	size_t at;
+	int nowrap;
+	int initial;
+	int exactly;
+	int same;
+	int write_mode;
+	int status;
+
+	status = 0;
+	if (kind == STYLE_KIND_WHITE_SPACE) {
+		/* The collapse (initial is collapse) and whether the mode keeps lines from wrapping. */
+		word = NULL;
+		for (at = 0; at < 3U; at++) {
+			same = style_view_is(&part[0], collapses[at]);
+			if (same)
+				break;
+		}
+		nowrap = style_view_is(&part[1], "nowrap");
+		if (at < 3U) {
+			word = wrapping[at];
+			if (nowrap)
+				word = unwrapped[at];
+		} else {
+			word = "normal";
+			if (nowrap)
+				word = "nowrap";
+		}
+		status = style_append_ascii(out, word);
+
+		/* A word reads back as the initial words, not as initial. */
+		exactly = style_view_is_exactly(&part[0], "initial") || style_view_is_exactly(&part[1], "initial");
+		if (exactly)
+			*omitted = 1;
+		*ok = status == 0;
+		return status;
+	}
+
+	/* text-wrap's mode and style. */
+	mode = &part[0];
+	style = &part[1];
+	nowrap = style_view_is(mode, "nowrap");
+	initial = style_view_is(style, "auto") || style_view_is(style, "initial");
+	write_mode = nowrap || initial;
+
+	/* The mode, wrap standing for the initial one. */
+	if (write_mode) {
+		word = "wrap";
+		if (nowrap)
+			word = "nowrap";
+		status = style_append_ascii(out, word);
+
+		/* The word wrap reads back as wrap, not as initial. */
+		exactly = style_view_is_exactly(mode, "initial");
+		if (exactly)
+			*omitted = 1;
+	} else {
+		exactly = style_view_is_exactly(mode, "initial");
+		if (!exactly)
+			*omitted = 1;
+	}
+
+	/* The style, unless it is auto. */
+	if (!initial && status == 0) {
+		status = style_append_part(out, base, style);
+	} else if (initial) {
+		exactly = style_view_is_exactly(style, "initial");
+		if (!exactly)
+			*omitted = 1;
+	}
+	*ok = status == 0;
+	return status;
+}
+
 /* Puts the longhands of border-radius together: the horizontal radii, then the vertical ones after a slash when they are not the same. */
 static int
 style_join_radius(
@@ -7529,6 +7718,9 @@ style_join_more(
 		return style_join_decoration(part, out, base, ok, omitted);
 	case STYLE_KIND_EMPHASIS:
 		return style_join_emphasis(part, out, base, ok, omitted);
+	case STYLE_KIND_TEXT_WRAP:
+	case STYLE_KIND_WHITE_SPACE:
+		return style_join_wrap(expansion->kind, part, out, base, ok, omitted);
 	case STYLE_KIND_CONTAINER:
 		/* container-name, followed by / container-type unless container-type is normal. */
 		status = style_append_part(out, base, &part[0]);
@@ -7747,7 +7939,7 @@ style_expansion_join(
 			goto cleanup;
 		}
 		if (expansion->kind != STYLE_KIND_OUTLINE && expansion->kind != STYLE_KIND_DECORATION && expansion->kind != STYLE_KIND_LIST &&
-		    expansion->kind != STYLE_KIND_EMPHASIS)
+		    expansion->kind != STYLE_KIND_EMPHASIS && expansion->kind != STYLE_KIND_TEXT_WRAP && expansion->kind != STYLE_KIND_WHITE_SPACE)
 			goto cleanup;
 		for (at = 0; at < count; at++) {
 			if (style_units_wide(part[at].data, part[at].length) && !style_units_is(part[at].data, part[at].length, "initial"))

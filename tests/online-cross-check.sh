@@ -63,6 +63,8 @@ for plat in x86_64 rpi5 vf2; do
 
 	if [ -d "$ROOT/build/$plat/sysroot/usr/include" ]; then
 		sysroot_build="$ROOT/build/$plat"
+	elif [ -n "$COMMON_ROOT" ] && [ -d "$COMMON_ROOT/build/$plat/sysroot/usr/include" ]; then
+		sysroot_build="$COMMON_ROOT/build/$plat"
 	else
 		sysroot_build="$pout/stage"
 		stage_headers "$sysroot_build/sysroot/usr/include"
@@ -142,7 +144,8 @@ for plat in x86_64 rpi5 vf2; do
 		"$lib_base/dynamic/libc.so" \
 		"$lib_base/dynamic/libssl.so" \
 		"$lib_base/dynamic/libcrypto.so" \
-		"$lib_base/dynamic/libkeiland.so"; do
+		"$lib_base/dynamic/libkeiland.so" \
+		"$lib_base/dynamic/libwayland-client.so"; do
 		if [ -f "$lib" ]; then
 			"$NM" -D --defined-only --just-symbol-name "$lib" 2>/dev/null | grep -v '^$' >> "$def_file" || true
 		fi
