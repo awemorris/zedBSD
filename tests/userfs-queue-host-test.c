@@ -48,6 +48,7 @@ struct sim_event_meta {
 	unsigned retired_count;
 	unsigned done_abandoned;
 	uint64_t id;
+	uint64_t order;
 	uint64_t queued;
 	enum userfs_event_state state;
 	unsigned copy_abandoned;
@@ -65,6 +66,7 @@ struct sim_snapshot {
 	unsigned taken_order[DFS_EVENT_COUNT];
 	unsigned taken_len;
 	uint64_t next_id;
+	uint64_t next_order;
 	unsigned outstanding;
 	uint64_t clock_ms;
 };
@@ -95,6 +97,7 @@ static void dfs_explore(const struct sim_snapshot *snap, unsigned depth);
 static void test_transitions_and_copying(void);
 static void test_untake_and_ordering(void);
 static void test_drain_and_drain_requests(void);
+static void test_many_notices_drain_and_oldest(void);
 static void test_outstanding_cap_and_abandoned(void);
 static void test_id_wrap_and_null_guards(void);
 static void test_exhaustive_depth8(void);
@@ -114,6 +117,7 @@ main(void)
 	test_transitions_and_copying();
 	test_untake_and_ordering();
 	test_drain_and_drain_requests();
+	test_many_notices_drain_and_oldest();
 	test_outstanding_cap_and_abandoned();
 	test_id_wrap_and_null_guards();
 
@@ -250,6 +254,7 @@ restore_snapshot(
 	/* Resets the queue sentinels and header counters. */
 	userfs_queue_init(&dfs_queue);
 	dfs_queue.next_id = snap->next_id;
+	dfs_queue.next_order = snap->next_order;
 	dfs_queue.outstanding = snap->outstanding;
 
 	/* Restores every event's scalar fields and clears list links. */
@@ -257,7 +262,10 @@ restore_snapshot(
 		ev = &dfs_events[index];
 		ev->next = NULL;
 		ev->previous = NULL;
+		ev->req_next = NULL;
+		ev->req_previous = NULL;
 		ev->id = snap->meta[index].id;
+		ev->order = snap->meta[index].order;
 		ev->queued = snap->meta[index].queued;
 		ev->state = snap->meta[index].state;
 		ev->copy_abandoned = snap->meta[index].copy_abandoned;
@@ -265,7 +273,7 @@ restore_snapshot(
 		ev->error = snap->meta[index].error;
 	}
 
-	/* Reconstructs waiting in exact saved order. */
+	/* Reconstructs waiting and waiting_req chains in exact saved order. */
 	head = &dfs_queue.waiting;
 	for (index = 0U; index < snap->waiting_len; index++) {
 		slot = snap->waiting_order[index];
@@ -275,9 +283,20 @@ restore_snapshot(
 		ev->previous = last;
 		last->next = ev;
 		head->previous = ev;
+		if (ev->id != 0U) {
+			ev->req_next = NULL;
+			ev->req_previous = dfs_queue.waiting_req_tail;
+			if (dfs_queue.waiting_req_tail != NULL) {
+				dfs_queue.waiting_req_tail->req_next = ev;
+			} else {
+				dfs_queue.waiting_req_head = ev;
+			}
+
+			dfs_queue.waiting_req_tail = ev;
+		}
 	}
 
-	/* Reconstructs copying in exact saved order. */
+	/* Reconstructs copying and copying_req chains in exact saved order. */
 	head = &dfs_queue.copying;
 	for (index = 0U; index < snap->copying_len; index++) {
 		slot = snap->copying_order[index];
@@ -287,6 +306,17 @@ restore_snapshot(
 		ev->previous = last;
 		last->next = ev;
 		head->previous = ev;
+		if (ev->id != 0U) {
+			ev->req_next = NULL;
+			ev->req_previous = dfs_queue.copying_req_tail;
+			if (dfs_queue.copying_req_tail != NULL) {
+				dfs_queue.copying_req_tail->req_next = ev;
+			} else {
+				dfs_queue.copying_req_head = ev;
+			}
+
+			dfs_queue.copying_req_tail = ev;
+		}
 	}
 
 	/* Reconstructs taken in exact saved order. */
@@ -315,6 +345,7 @@ capture_snapshot(
 	/* Copies shadow tracking counters from the previous snapshot. */
 	*out = *prev;
 	out->next_id = dfs_queue.next_id;
+	out->next_order = dfs_queue.next_order;
 	out->outstanding = dfs_queue.outstanding;
 	out->waiting_len = 0U;
 	out->copying_len = 0U;
@@ -323,6 +354,7 @@ capture_snapshot(
 	/* Snapshots scalar fields of every event. */
 	for (index = 0U; index < DFS_EVENT_COUNT; index++) {
 		out->meta[index].id = dfs_events[index].id;
+		out->meta[index].order = dfs_events[index].order;
 		out->meta[index].queued = dfs_events[index].queued;
 		out->meta[index].state = dfs_events[index].state;
 		out->meta[index].copy_abandoned = dfs_events[index].copy_abandoned;
@@ -384,7 +416,10 @@ verify_dfs_invariants(
 	unsigned expected_outstanding;
 	unsigned expected_has_waiting;
 	uint64_t expected_oldest;
+	uint64_t order_diff;
 	struct userfs_event *found;
+	const struct userfs_event *req_cur;
+	const struct userfs_event *req_prev;
 
 	/* Computes expected outstanding count across waiting, copying and taken requests. */
 	expected_outstanding = 0U;
@@ -399,6 +434,14 @@ verify_dfs_invariants(
 		/* Ensures no event was ever retired more than once. */
 		check_int(snap->meta[index].retired_count <= 1U, 1, "dfs event retired at most once");
 
+		/* Ensures notices and non-waiting/non-copying requests have NULL req links. */
+		if (snap->meta[index].is_notice != 0U ||
+		    (snap->meta[index].loc != SIM_LOC_WAITING &&
+		     snap->meta[index].loc != SIM_LOC_COPYING)) {
+			check_ptr(dfs_events[index].req_next, NULL, "dfs req_next NULL when unused");
+			check_ptr(dfs_events[index].req_previous, NULL, "dfs req_previous NULL when unused");
+		}
+
 		/* Verifies find() visibility: only requests in taken are visible; COPYING/QUEUED/RETIRED return NULL. */
 		if (snap->meta[index].is_notice == 0U && snap->meta[index].id != 0U) {
 			found = userfs_queue_find(&dfs_queue, snap->meta[index].id);
@@ -409,6 +452,49 @@ verify_dfs_invariants(
 			}
 		}
 	}
+
+	/* Verifies waiting is strictly ordered by modular put sequence number. */
+	for (index = 1U; index < snap->waiting_len; index++) {
+		order_diff = snap->meta[snap->waiting_order[index]].order -
+			     snap->meta[snap->waiting_order[index - 1U]].order;
+		check_int(order_diff != 0U && order_diff < ((uint64_t)1U << 63),
+			  1,
+			  "dfs waiting strictly sorted by order");
+	}
+
+	/* Verifies waiting_req_head/tail matches the exact subsequence of waiting requests. */
+	req_cur = dfs_queue.waiting_req_head;
+	req_prev = NULL;
+	for (index = 0U; index < snap->waiting_len; index++) {
+		if (snap->meta[snap->waiting_order[index]].is_notice == 0U) {
+			check_ptr(req_cur, &dfs_events[snap->waiting_order[index]], "dfs waiting_req matches waiting");
+			if (req_cur != NULL) {
+				check_ptr(req_cur->req_previous, req_prev, "dfs waiting_req previous link");
+				req_prev = req_cur;
+				req_cur = req_cur->req_next;
+			}
+		}
+	}
+
+	check_ptr(req_cur, NULL, "dfs waiting_req terminates at NULL");
+	check_ptr(dfs_queue.waiting_req_tail, req_prev, "dfs waiting_req_tail matches last");
+
+	/* Verifies copying_req_head/tail matches the exact subsequence of copying requests. */
+	req_cur = dfs_queue.copying_req_head;
+	req_prev = NULL;
+	for (index = 0U; index < snap->copying_len; index++) {
+		if (snap->meta[snap->copying_order[index]].is_notice == 0U) {
+			check_ptr(req_cur, &dfs_events[snap->copying_order[index]], "dfs copying_req matches copying");
+			if (req_cur != NULL) {
+				check_ptr(req_cur->req_previous, req_prev, "dfs copying_req previous link");
+				req_prev = req_cur;
+				req_cur = req_cur->req_next;
+			}
+		}
+	}
+
+	check_ptr(req_cur, NULL, "dfs copying_req terminates at NULL");
+	check_ptr(dfs_queue.copying_req_tail, req_prev, "dfs copying_req_tail matches last");
 
 	/* Verifies outstanding count matches actual active requests. */
 	check_uint(dfs_queue.outstanding, expected_outstanding, "dfs outstanding matches live requests");
@@ -604,7 +690,7 @@ dfs_explore(
 			} else {
 				check_int(rc, 0, "dfs untake live notice rc");
 				check_int((int)next.meta[slot].state, (int)USERFS_EVENT_QUEUED, "dfs untake notice QUEUED");
-				check_uint(next.waiting_order[0], slot, "dfs untake notice pushed to head");
+				check_int((int)next.meta[slot].loc, (int)SIM_LOC_WAITING, "dfs untake notice returned to waiting");
 			}
 		} else if (snap->meta[slot].copy_drained != 0U) {
 			if (snap->meta[slot].copy_abandoned != 0U) {
@@ -624,7 +710,7 @@ dfs_explore(
 		} else {
 			check_int(rc, 0, "dfs untake live req rc");
 			check_int((int)next.meta[slot].state, (int)USERFS_EVENT_QUEUED, "dfs untake live req QUEUED");
-			check_uint(next.waiting_order[0], slot, "dfs untake req pushed to head");
+			check_int((int)next.meta[slot].loc, (int)SIM_LOC_WAITING, "dfs untake req returned to waiting");
 			check_u64(next.meta[slot].queued, snap->meta[slot].queued, "dfs untake preserves queued");
 		}
 
@@ -872,7 +958,12 @@ test_untake_and_ordering(void)
 	struct userfs_queue queue;
 	struct userfs_event req1;
 	struct userfs_event req2;
+	struct userfs_event req_a;
+	struct userfs_event req_b;
+	struct userfs_event req_c;
 	struct userfs_event notice;
+	struct userfs_event notice1;
+	struct userfs_event notice2;
 	struct userfs_event *ev;
 	int rc;
 
@@ -917,6 +1008,127 @@ test_untake_and_ordering(void)
 	check_int(userfs_queue_finish_take(&queue, &req2), 0, "finish_take req2");
 	check_int(userfs_queue_finish(&queue, &req2, 0), 0, "finish req2");
 	check_uint(queue.outstanding, 0U, "all cleared");
+
+	/*
+	 * Two concurrent RECEIVE threads take A then B, then untake A then B:
+	 * put order [A, B, C] and oldest timestamp (100) must be preserved.
+	 */
+	userfs_queue_init(&queue);
+	check_int(userfs_queue_put_request(&queue, &req_a, 100U), 0, "put A");
+	check_int(userfs_queue_put_request(&queue, &req_b, 200U), 0, "put B");
+	check_int(userfs_queue_put_request(&queue, &req_c, 300U), 0, "put C");
+	check_ptr(userfs_queue_take(&queue), &req_a, "concurrent take A");
+	check_ptr(userfs_queue_take(&queue), &req_b, "concurrent take B");
+	check_u64(userfs_queue_oldest(&queue), 300U, "oldest is C while A and B copying");
+
+	check_int(userfs_queue_untake(&queue, &req_a), 0, "untake A first");
+	check_u64(userfs_queue_oldest(&queue), 100U, "oldest returns to A (100)");
+	check_int(userfs_queue_untake(&queue, &req_b), 0, "untake B second");
+	check_u64(userfs_queue_oldest(&queue), 100U, "oldest stays A (100) after untake B");
+
+	check_ptr(userfs_queue_take(&queue), &req_a, "re-take returns A before B");
+	check_u64(userfs_queue_oldest(&queue), 200U, "oldest advances to B (200)");
+	check_ptr(userfs_queue_take(&queue), &req_b, "re-take returns B before C");
+	check_u64(userfs_queue_oldest(&queue), 300U, "oldest advances to C (300)");
+	check_ptr(userfs_queue_take(&queue), &req_c, "re-take returns C last");
+	check_u64(userfs_queue_oldest(&queue), UINT64_MAX, "oldest UINT64_MAX when waiting empty");
+	check_int(userfs_queue_finish_take(&queue, &req_a), 0, "finish_take A");
+	check_int(userfs_queue_finish_take(&queue, &req_b), 0, "finish_take B");
+	check_int(userfs_queue_finish_take(&queue, &req_c), 0, "finish_take C");
+	check_int(userfs_queue_finish(&queue, &req_a, 0), 0, "finish A");
+	check_int(userfs_queue_finish(&queue, &req_b, 0), 0, "finish B");
+	check_int(userfs_queue_finish(&queue, &req_c, 0), 0, "finish C");
+
+	/* Mixed notices and requests untaken in scrambled order restore exact FIFO order. */
+	userfs_queue_init(&queue);
+	userfs_queue_put_notice(&queue, &notice1, 10U);
+	check_int(userfs_queue_put_request(&queue, &req_a, 20U), 0, "mixed put A");
+	userfs_queue_put_notice(&queue, &notice2, 30U);
+	check_int(userfs_queue_put_request(&queue, &req_b, 40U), 0, "mixed put B");
+	check_ptr(userfs_queue_take(&queue), &notice1, "mixed take N1");
+	check_ptr(userfs_queue_take(&queue), &req_a, "mixed take A");
+	check_ptr(userfs_queue_take(&queue), &notice2, "mixed take N2");
+	check_ptr(userfs_queue_take(&queue), &req_b, "mixed take B");
+	check_int(userfs_queue_untake(&queue, &notice1), 0, "mixed untake N1");
+	check_u64(userfs_queue_oldest(&queue), UINT64_MAX, "mixed oldest still empty after N1");
+	check_int(userfs_queue_untake(&queue, &req_b), 0, "mixed untake B");
+	check_u64(userfs_queue_oldest(&queue), 40U, "mixed oldest is B (40)");
+	check_int(userfs_queue_untake(&queue, &req_a), 0, "mixed untake A");
+	check_u64(userfs_queue_oldest(&queue), 20U, "mixed oldest moves to A (20)");
+	check_int(userfs_queue_untake(&queue, &notice2), 0, "mixed untake N2");
+	check_u64(userfs_queue_oldest(&queue), 20U, "mixed oldest stays A (20)");
+	check_ptr(userfs_queue_take(&queue), &notice1, "mixed FIFO restores N1");
+	check_ptr(userfs_queue_take(&queue), &req_a, "mixed FIFO restores A");
+	check_ptr(userfs_queue_take(&queue), &notice2, "mixed FIFO restores N2");
+	check_ptr(userfs_queue_take(&queue), &req_b, "mixed FIFO restores B");
+	check_int(userfs_queue_finish_take(&queue, &notice1), 0, "mixed finish_take N1");
+	check_int(userfs_queue_finish_take(&queue, &req_a), 0, "mixed finish_take A");
+	check_int(userfs_queue_finish_take(&queue, &notice2), 0, "mixed finish_take N2");
+	check_int(userfs_queue_finish_take(&queue, &req_b), 0, "mixed finish_take B");
+	check_int(userfs_queue_finish(&queue, &req_a, 0), 0, "mixed finish A");
+	check_int(userfs_queue_finish(&queue, &req_b, 0), 0, "mixed finish B");
+
+	/* Sequence wrap-around across UINT64_MAX -> 0 -> 1 preserves put order on untake. */
+	userfs_queue_init(&queue);
+	queue.next_order = UINT64_MAX - 1U;
+	check_int(userfs_queue_put_request(&queue, &req_a, 1000U), 0, "wrap put A");
+	check_int(userfs_queue_put_request(&queue, &req_b, 2000U), 0, "wrap put B");
+	userfs_queue_put_notice(&queue, &notice1, 2500U);
+	check_int(userfs_queue_put_request(&queue, &req_c, 3000U), 0, "wrap put C");
+	check_u64(req_a.order, UINT64_MAX - 1U, "wrap A order MAX-1");
+	check_u64(req_b.order, UINT64_MAX, "wrap B order MAX");
+	check_u64(notice1.order, 0U, "wrap N1 order 0");
+	check_u64(req_c.order, 1U, "wrap C order 1");
+
+	check_ptr(userfs_queue_take(&queue), &req_a, "wrap take A");
+	check_ptr(userfs_queue_take(&queue), &req_b, "wrap take B");
+	check_ptr(userfs_queue_take(&queue), &notice1, "wrap take N1");
+	check_ptr(userfs_queue_take(&queue), &req_c, "wrap take C");
+	check_int(userfs_queue_untake(&queue, &req_a), 0, "wrap untake A");
+	check_int(userfs_queue_untake(&queue, &req_b), 0, "wrap untake B");
+	check_int(userfs_queue_untake(&queue, &notice1), 0, "wrap untake N1");
+	check_int(userfs_queue_untake(&queue, &req_c), 0, "wrap untake C");
+	check_u64(userfs_queue_oldest(&queue), 1000U, "wrap oldest is A (1000)");
+	check_ptr(userfs_queue_take(&queue), &req_a, "wrap order restores A");
+	check_ptr(userfs_queue_take(&queue), &req_b, "wrap order restores B");
+	check_ptr(userfs_queue_take(&queue), &notice1, "wrap order restores N1");
+	check_ptr(userfs_queue_take(&queue), &req_c, "wrap order restores C");
+
+	/* Also tests scrambled untake across wrap boundary (C, A, N1, B). */
+	check_int(userfs_queue_untake(&queue, &req_c), 0, "wrap scrambled untake C");
+	check_u64(userfs_queue_oldest(&queue), 3000U, "wrap scrambled oldest C");
+	check_int(userfs_queue_untake(&queue, &req_a), 0, "wrap scrambled untake A");
+	check_u64(userfs_queue_oldest(&queue), 1000U, "wrap scrambled oldest A");
+	check_int(userfs_queue_untake(&queue, &notice1), 0, "wrap scrambled untake N1");
+	check_int(userfs_queue_untake(&queue, &req_b), 0, "wrap scrambled untake B");
+	check_u64(userfs_queue_oldest(&queue), 1000U, "wrap scrambled oldest stays A");
+	check_ptr(userfs_queue_take(&queue), &req_a, "wrap scrambled take A");
+	check_ptr(userfs_queue_take(&queue), &req_b, "wrap scrambled take B");
+	check_ptr(userfs_queue_take(&queue), &notice1, "wrap scrambled take N1");
+	check_ptr(userfs_queue_take(&queue), &req_c, "wrap scrambled take C");
+	while (userfs_queue_drain(&queue) != NULL)
+		;
+	check_int(userfs_queue_finish_take(&queue, &req_a), 1, "wrap finish_take drained A");
+	check_int(userfs_queue_finish_take(&queue, &req_b), 1, "wrap finish_take drained B");
+	check_int(userfs_queue_finish_take(&queue, &notice1), 0, "wrap finish_take N1");
+	check_int(userfs_queue_finish_take(&queue, &req_c), 1, "wrap finish_take drained C");
+
+	/* Sign-bit wrap boundary (0x7fffffffffffffff -> 0x8000000000000000). */
+	userfs_queue_init(&queue);
+	queue.next_order = ((uint64_t)1U << 63) - 1U;
+	check_int(userfs_queue_put_request(&queue, &req_a, 500U), 0, "half-wrap put A");
+	check_int(userfs_queue_put_request(&queue, &req_b, 600U), 0, "half-wrap put B");
+	check_ptr(userfs_queue_take(&queue), &req_a, "half-wrap take A");
+	check_ptr(userfs_queue_take(&queue), &req_b, "half-wrap take B");
+	check_int(userfs_queue_untake(&queue, &req_a), 0, "half-wrap untake A");
+	check_int(userfs_queue_untake(&queue, &req_b), 0, "half-wrap untake B");
+	check_u64(userfs_queue_oldest(&queue), 500U, "half-wrap oldest A");
+	check_ptr(userfs_queue_take(&queue), &req_a, "half-wrap take A first");
+	check_ptr(userfs_queue_take(&queue), &req_b, "half-wrap take B second");
+	check_int(userfs_queue_finish_take(&queue, &req_a), 0, "half-wrap finish_take A");
+	check_int(userfs_queue_finish_take(&queue, &req_b), 0, "half-wrap finish_take B");
+	check_int(userfs_queue_finish(&queue, &req_a, 0), 0, "half-wrap finish A");
+	check_int(userfs_queue_finish(&queue, &req_b, 0), 0, "half-wrap finish B");
 }
 
 /* Verifies drain vs drain_requests across waiting, copying and taken requests and notices. */
@@ -997,6 +1209,86 @@ test_drain_and_drain_requests(void)
 	check_int(rc, 2, "untake drained notice_copy returns 2");
 	check_int((int)notice_copy.state, (int)USERFS_EVENT_IDLE, "drained notice_copy -> IDLE");
 	check_int(userfs_queue_has_waiting(&queue), 0, "waiting empty after full drain");
+}
+
+/* Exercises drain_requests and oldest behind 4096 notices while preserving overall FIFO. */
+static void
+test_many_notices_drain_and_oldest(void)
+{
+	struct userfs_queue queue;
+	struct userfs_event *notices;
+	struct userfs_event reqs[USERFS_QUEUE_MAX_OUTSTANDING];
+	struct userfs_event *ev;
+	unsigned index;
+	const unsigned notice_count = 4096U;
+
+	/* Allocates 4096 notices on the heap to avoid large stack frames. */
+	notices = (struct userfs_event *)calloc(notice_count, sizeof(*notices));
+	if (notices == NULL) {
+		printf("FAIL: out of memory in test_many_notices_drain_and_oldest\n");
+		exit(1);
+	}
+
+	/* Enqueues 4096 notices followed by 256 requests and verifies oldest and drain_requests. */
+	userfs_queue_init(&queue);
+	for (index = 0U; index < notice_count; index++)
+		userfs_queue_put_notice(&queue, &notices[index], (uint64_t)index + 1U);
+
+	check_u64(userfs_queue_oldest(&queue), UINT64_MAX, "4096 notices oldest UINT64_MAX");
+	for (index = 0U; index < USERFS_QUEUE_MAX_OUTSTANDING; index++) {
+		check_int(userfs_queue_put_request(&queue, &reqs[index], (uint64_t)10000U + index),
+			  0,
+			  "put req behind 4096 notices");
+		check_u64(userfs_queue_oldest(&queue), 10000U, "oldest behind 4096 notices is first req");
+	}
+
+	/* Drains all 256 requests in exact order while keeping all 4096 notices intact. */
+	for (index = 0U; index < USERFS_QUEUE_MAX_OUTSTANDING; index++) {
+		ev = userfs_queue_drain_requests(&queue);
+		check_ptr(ev, &reqs[index], "drain_requests pops req in order behind 4096 notices");
+		if (ev != NULL) {
+			check_int((int)ev->state, (int)USERFS_EVENT_DONE, "drained req DONE");
+			check_int(ev->error, EIO, "drained req EIO");
+		}
+	}
+
+	check_ptr(userfs_queue_drain_requests(&queue), NULL, "drain_requests NULL once reqs drained");
+	check_uint(queue.outstanding, 0U, "outstanding 0 after drain_requests");
+	check_u64(userfs_queue_oldest(&queue), UINT64_MAX, "oldest UINT64_MAX after drain_requests");
+	check_int(userfs_queue_has_waiting(&queue), 1, "4096 notices still waiting");
+
+	/* Takes all 4096 notices in exact FIFO order. */
+	for (index = 0U; index < notice_count; index++) {
+		ev = userfs_queue_take(&queue);
+		check_ptr(ev, &notices[index], "notice FIFO preserved after drain_requests");
+		check_int(userfs_queue_finish_take(&queue, ev), 0, "finish_take preserved notice");
+	}
+
+	check_int(userfs_queue_has_waiting(&queue), 0, "all 4096 notices drained via take");
+
+	/* Interleaves notices and requests and verifies combined FIFO on take. */
+	userfs_queue_init(&queue);
+	for (index = 0U; index < 32U; index++) {
+		userfs_queue_put_notice(&queue, &notices[index], (uint64_t)(index * 2U) + 1U);
+		check_int(userfs_queue_put_request(&queue, &reqs[index], (uint64_t)(index * 2U) + 2U),
+			  0,
+			  "interleaved put req");
+	}
+
+	check_u64(userfs_queue_oldest(&queue), 2U, "interleaved oldest is req 0");
+	for (index = 0U; index < 32U; index++) {
+		ev = userfs_queue_take(&queue);
+		check_ptr(ev, &notices[index], "interleaved FIFO notice");
+		check_int(userfs_queue_finish_take(&queue, ev), 0, "interleaved finish_take notice");
+		check_u64(userfs_queue_oldest(&queue), (uint64_t)(index * 2U) + 2U, "interleaved oldest tracks next req");
+		ev = userfs_queue_take(&queue);
+		check_ptr(ev, &reqs[index], "interleaved FIFO request");
+		check_int(userfs_queue_finish_take(&queue, ev), 0, "interleaved finish_take req");
+		check_int(userfs_queue_finish(&queue, ev, 0), 0, "interleaved finish req");
+	}
+
+	check_u64(userfs_queue_oldest(&queue), UINT64_MAX, "interleaved oldest empty at end");
+	free(notices);
 }
 
 /* Verifies the 256-request cap, EAGAIN on 257th, ABANDONED counting and notice exemption. */

@@ -21,10 +21,14 @@
 
 #include "kern/fs/userfs-queue.h"
 
+static int userfs_order_before(uint64_t first, uint64_t second);
 static void userfs_list_init(struct userfs_event *head);
-static void userfs_list_push_head(struct userfs_event *head, struct userfs_event *event);
 static void userfs_list_push_tail(struct userfs_event *head, struct userfs_event *event);
+static void userfs_list_insert_ordered(struct userfs_event *head, struct userfs_event *event);
 static void userfs_list_remove(struct userfs_event *event);
+static void userfs_req_list_push_tail(struct userfs_event **head, struct userfs_event **tail, struct userfs_event *event);
+static void userfs_req_list_insert_ordered(struct userfs_event **head, struct userfs_event **tail, struct userfs_event *event);
+static void userfs_req_list_remove(struct userfs_event **head, struct userfs_event **tail, struct userfs_event *event);
 
 /*
  * Initializes an empty userfs event queue.
@@ -45,8 +49,15 @@ userfs_queue_init(
 	userfs_list_init(&queue->copying);
 	userfs_list_init(&queue->taken);
 
-	/* Starts request identifiers at 1 and clears the outstanding request counter. */
+	/* Clears the request-only chains used for O(1) oldest and drain_requests lookups. */
+	queue->waiting_req_head = NULL;
+	queue->waiting_req_tail = NULL;
+	queue->copying_req_head = NULL;
+	queue->copying_req_tail = NULL;
+
+	/* Starts request identifiers at 1, order sequence at 0, and outstanding at 0. */
 	queue->next_id = 1U;
+	queue->next_order = 0U;
 	queue->outstanding = 0U;
 }
 
@@ -80,13 +91,20 @@ userfs_queue_put_request(
 	if (queue->next_id == 0U)
 		queue->next_id = 1U;
 
-	/* Initializes the request state and appends it to the waiting queue in FIFO order. */
+	/* Initializes the request state and appends it to waiting and waiting_req in FIFO order. */
+	event->order = queue->next_order;
+	queue->next_order++;
 	event->queued = now;
 	event->state = USERFS_EVENT_QUEUED;
 	event->copy_abandoned = 0U;
 	event->copy_drained = 0U;
 	event->error = 0;
+	event->req_next = NULL;
+	event->req_previous = NULL;
 	userfs_list_push_tail(&queue->waiting, event);
+	userfs_req_list_push_tail(&queue->waiting_req_head,
+				  &queue->waiting_req_tail,
+				  event);
 
 	/* Counts this request among the outstanding requests until finished or drained. */
 	queue->outstanding++;
@@ -108,13 +126,17 @@ userfs_queue_put_notice(
 	if (queue == NULL || event == NULL)
 		return;
 
-	/* Marks the event as a notice with id 0 and appends it to waiting. */
+	/* Marks the event as a notice with id 0 and appends it to waiting in put order. */
 	event->id = 0U;
+	event->order = queue->next_order;
+	queue->next_order++;
 	event->queued = now;
 	event->state = USERFS_EVENT_QUEUED;
 	event->copy_abandoned = 0U;
 	event->copy_drained = 0U;
 	event->error = 0;
+	event->req_next = NULL;
+	event->req_previous = NULL;
 	userfs_list_push_tail(&queue->waiting, event);
 }
 
@@ -134,9 +156,17 @@ userfs_queue_take(
 	if (queue == NULL || queue->waiting.next == &queue->waiting)
 		return NULL;
 
-	/* Unlinks the oldest waiting event and places it onto the copying list. */
+	/* Unlinks the oldest waiting event and moves requests to the copying request chain. */
 	event = queue->waiting.next;
 	userfs_list_remove(event);
+	if (event->id != 0U) {
+		userfs_req_list_remove(&queue->waiting_req_head,
+				       &queue->waiting_req_tail,
+				       event);
+		userfs_req_list_push_tail(&queue->copying_req_head,
+					  &queue->copying_req_tail,
+					  event);
+	}
 
 	/* Marks the event in copyout with clean concurrent-abandon and drain flags. */
 	event->state = USERFS_EVENT_COPYING;
@@ -177,6 +207,11 @@ userfs_queue_finish_take(
 
 		return 0;
 	}
+
+	/* Detaches the request from the in-copyout request chain. */
+	userfs_req_list_remove(&queue->copying_req_head,
+			       &queue->copying_req_tail,
+			       event);
 
 	/* Resolves a request that was drained while copyout was in flight. */
 	if (event->copy_drained != 0U) {
@@ -219,10 +254,11 @@ userfs_queue_finish_take(
 /*
  * Reverts a failed RECEIVE copyout (EFAULT) for an event in COPYING.
  *
- * Drained notices become IDLE and return 2; undrained notices return to the
- * head of waiting and return 0.  Drained or abandoned requests decrement
- * outstanding and return 2 (IDLE) or 1 (DONE with EIO); live requests return
- * to the head of waiting preserving their original queued timestamp and return 0.
+ * Drained notices become IDLE and return 2; undrained notices return to
+ * waiting at their original put-order position and return 0.  Drained or
+ * abandoned requests decrement outstanding and return 2 (IDLE) or 1 (DONE
+ * with EIO); live requests return to waiting at their original put-order
+ * position preserving their original queued timestamp and return 0.
  */
 int
 userfs_queue_untake(
@@ -249,14 +285,19 @@ userfs_queue_untake(
 			return 2;
 		}
 
-		/* Restores an undrained notice to the front of waiting so order is preserved. */
+		/* Restores an undrained notice to its original put-order position in waiting. */
 		event->state = USERFS_EVENT_QUEUED;
 		event->copy_abandoned = 0U;
 		event->copy_drained = 0U;
-		userfs_list_push_head(&queue->waiting, event);
+		userfs_list_insert_ordered(&queue->waiting, event);
 
 		return 0;
 	}
+
+	/* Detaches the request from the in-copyout request chain. */
+	userfs_req_list_remove(&queue->copying_req_head,
+			       &queue->copying_req_tail,
+			       event);
 
 	/* Resolves a request that was drained while copyout was in flight. */
 	if (event->copy_drained != 0U) {
@@ -289,11 +330,14 @@ userfs_queue_untake(
 		return 2;
 	}
 
-	/* Restores a live request to the front of waiting with its original queued time intact. */
+	/* Restores a live request to its original put-order position with its queued time intact. */
 	event->state = USERFS_EVENT_QUEUED;
-	userfs_list_push_head(&queue->waiting, event);
+	userfs_list_insert_ordered(&queue->waiting, event);
+	userfs_req_list_insert_ordered(&queue->waiting_req_head,
+				       &queue->waiting_req_tail,
+				       event);
 
-	/* Succeeded: the event is back at the head of waiting for the next RECEIVE. */
+	/* Succeeded: the request is back in waiting in put order for the next RECEIVE. */
 	return 0;
 }
 
@@ -394,8 +438,12 @@ userfs_queue_abandon(
 	/* Unlinks a queued request that no daemon thread has started copying out yet. */
 	if (event->state == USERFS_EVENT_QUEUED) {
 		userfs_list_remove(event);
-		if (event->id != 0U)
+		if (event->id != 0U) {
+			userfs_req_list_remove(&queue->waiting_req_head,
+					       &queue->waiting_req_tail,
+					       event);
 			queue->outstanding--;
+		}
 
 		event->state = USERFS_EVENT_IDLE;
 
@@ -446,6 +494,9 @@ userfs_queue_drain(
 		if (event->id == 0U) {
 			event->state = USERFS_EVENT_IDLE;
 		} else {
+			userfs_req_list_remove(&queue->waiting_req_head,
+					       &queue->waiting_req_tail,
+					       event);
 			queue->outstanding--;
 			event->state = USERFS_EVENT_DONE;
 			event->error = EIO;
@@ -493,21 +544,21 @@ userfs_queue_drain_requests(
 		return NULL;
 
 	/* Marks only requests in RECEIVE copyout, leaving in-flight notices undisturbed. */
-	for (event = queue->copying.next; event != &queue->copying; event = event->next) {
-		if (event->id != 0U)
-			event->copy_drained = 1U;
-	}
+	for (event = queue->copying_req_head; event != NULL; event = event->req_next)
+		event->copy_drained = 1U;
 
-	/* Pops the first request in waiting while leaving queued notices in place. */
-	for (event = queue->waiting.next; event != &queue->waiting; event = event->next) {
-		if (event->id != 0U) {
-			userfs_list_remove(event);
-			queue->outstanding--;
-			event->state = USERFS_EVENT_DONE;
-			event->error = EIO;
+	/* Pops the first waiting request in O(1) while leaving queued notices in place. */
+	if (queue->waiting_req_head != NULL) {
+		event = queue->waiting_req_head;
+		userfs_list_remove(event);
+		userfs_req_list_remove(&queue->waiting_req_head,
+				       &queue->waiting_req_tail,
+				       event);
+		queue->outstanding--;
+		event->state = USERFS_EVENT_DONE;
+		event->error = EIO;
 
-			return event;
-		}
+		return event;
 	}
 
 	/* Pops the first request in taken. */
@@ -535,27 +586,19 @@ userfs_queue_drain_requests(
 /*
  * Returns the queued timestamp of the oldest waiting request, or UINT64_MAX.
  *
- * Notices in waiting are skipped because only unanswered requests drive the
- * stalled-daemon timeout.
+ * Reads the head of the waiting request chain directly so the lookup does not
+ * scan past queued notices.
  */
 uint64_t
 userfs_queue_oldest(
 	const struct userfs_queue *queue)
 {
-	const struct userfs_event *event;
-
-	/* Reports no waiting request when no queue pointer was provided. */
-	if (queue == NULL)
+	/* Reports no waiting request when no queue pointer was provided or none are waiting. */
+	if (queue == NULL || queue->waiting_req_head == NULL)
 		return UINT64_MAX;
 
-	/* Scans waiting from head to tail and returns the first request's timestamp. */
-	for (event = queue->waiting.next; event != &queue->waiting; event = event->next) {
-		if (event->id != 0U)
-			return event->queued;
-	}
-
-	/* Reports that no request is currently waiting for RECEIVE. */
-	return UINT64_MAX;
+	/* Succeeded: reports the queued timestamp of the earliest waiting request. */
+	return queue->waiting_req_head->queued;
 }
 
 /*
@@ -577,6 +620,23 @@ userfs_queue_has_waiting(
 	return 0;
 }
 
+/* Reports whether first precedes second in 64-bit modular sequence order. */
+static int
+userfs_order_before(
+	uint64_t first,
+	uint64_t second)
+{
+	uint64_t diff;
+
+	/* Unsigned modular subtraction places strictly later numbers in (0, 2^63). */
+	diff = second - first;
+	if (diff != 0U && diff < ((uint64_t)1U << 63))
+		return 1;
+
+	/* Reports that first is at or after second in modular sequence order. */
+	return 0;
+}
+
 /* Initializes a circular doubly linked list sentinel to the empty state. */
 static void
 userfs_list_init(
@@ -585,28 +645,15 @@ userfs_list_init(
 	/* Points the sentinel to itself and zeroes its unused metadata fields. */
 	head->next = head;
 	head->previous = head;
+	head->req_next = NULL;
+	head->req_previous = NULL;
 	head->id = 0U;
+	head->order = 0U;
 	head->queued = 0U;
 	head->state = USERFS_EVENT_IDLE;
 	head->copy_abandoned = 0U;
 	head->copy_drained = 0U;
 	head->error = 0;
-}
-
-/* Inserts event immediately after head so it becomes the first element. */
-static void
-userfs_list_push_head(
-	struct userfs_event *head,
-	struct userfs_event *event)
-{
-	struct userfs_event *first;
-
-	/* Links event between head and the former first element. */
-	first = head->next;
-	event->next = first;
-	event->previous = head;
-	first->previous = event;
-	head->next = event;
 }
 
 /* Inserts event immediately before head so it becomes the last element. */
@@ -625,6 +672,31 @@ userfs_list_push_tail(
 	head->previous = event;
 }
 
+/* Inserts event into circular list head keeping ascending modular put order. */
+static void
+userfs_list_insert_ordered(
+	struct userfs_event *head,
+	struct userfs_event *event)
+{
+	struct userfs_event *cursor;
+	struct userfs_event *prev;
+	int before;
+
+	/* Finds the first event queued after event, or head if event belongs at the tail. */
+	for (cursor = head->next; cursor != head; cursor = cursor->next) {
+		before = userfs_order_before(event->order, cursor->order);
+		if (before != 0)
+			break;
+	}
+
+	/* Links event immediately before cursor. */
+	prev = cursor->previous;
+	event->next = cursor;
+	event->previous = prev;
+	prev->next = event;
+	cursor->previous = event;
+}
+
 /* Detaches event from its current circular list and clears its links. */
 static void
 userfs_list_remove(
@@ -640,4 +712,84 @@ userfs_list_remove(
 	next->previous = prev;
 	event->next = NULL;
 	event->previous = NULL;
+}
+
+/* Appends a request to the tail of a non-circular request chain. */
+static void
+userfs_req_list_push_tail(
+	struct userfs_event **head,
+	struct userfs_event **tail,
+	struct userfs_event *event)
+{
+	/* Links event after the current tail and updates head when the chain was empty. */
+	event->req_next = NULL;
+	event->req_previous = *tail;
+	if (*tail != NULL) {
+		(*tail)->req_next = event;
+	} else {
+		*head = event;
+	}
+
+	*tail = event;
+}
+
+/* Inserts a request into a non-circular request chain keeping ascending modular put order. */
+static void
+userfs_req_list_insert_ordered(
+	struct userfs_event **head,
+	struct userfs_event **tail,
+	struct userfs_event *event)
+{
+	struct userfs_event *cursor;
+	struct userfs_event *prev;
+	int before;
+
+	/* Finds the first request queued after event, or NULL if event belongs at the tail. */
+	for (cursor = *head; cursor != NULL; cursor = cursor->req_next) {
+		before = userfs_order_before(event->order, cursor->order);
+		if (before != 0)
+			break;
+	}
+
+	/* Appends at the tail when no later request exists in the chain. */
+	if (cursor == NULL) {
+		userfs_req_list_push_tail(head, tail, event);
+		return;
+	}
+
+	/* Links event immediately before cursor and updates head when inserting at front. */
+	prev = cursor->req_previous;
+	event->req_next = cursor;
+	event->req_previous = prev;
+	if (prev != NULL) {
+		prev->req_next = event;
+	} else {
+		*head = event;
+	}
+
+	cursor->req_previous = event;
+}
+
+/* Detaches a request from a non-circular request chain and clears its request links. */
+static void
+userfs_req_list_remove(
+	struct userfs_event **head,
+	struct userfs_event **tail,
+	struct userfs_event *event)
+{
+	/* Bridges neighboring request links across event and clears its pointers. */
+	if (event->req_previous != NULL) {
+		event->req_previous->req_next = event->req_next;
+	} else {
+		*head = event->req_next;
+	}
+
+	if (event->req_next != NULL) {
+		event->req_next->req_previous = event->req_previous;
+	} else {
+		*tail = event->req_previous;
+	}
+
+	event->req_next = NULL;
+	event->req_previous = NULL;
 }

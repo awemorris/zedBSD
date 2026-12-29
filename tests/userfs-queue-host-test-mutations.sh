@@ -168,23 +168,30 @@ mutate M3 queue \
 		return 1;
 	}"
 
-# M4: push an untaken request to the tail of waiting instead of the head.
+# M4: push an untaken request to the tail of waiting instead of put order.
 mutate M4 queue \
-	"	/* Restores a live request to the front of waiting with its original queued time intact. */
+	"	/* Restores a live request to its original put-order position with its queued time intact. */
 	event->state = USERFS_EVENT_QUEUED;
-	userfs_list_push_head(&queue->waiting, event);" \
-	"	/* Restores a live request to the front of waiting with its original queued time intact. */
+	userfs_list_insert_ordered(&queue->waiting, event);
+	userfs_req_list_insert_ordered(&queue->waiting_req_head,
+				       &queue->waiting_req_tail,
+				       event);" \
+	"	/* Restores a live request to its original put-order position with its queued time intact. */
+	(void)userfs_req_list_insert_ordered;
 	event->state = USERFS_EVENT_QUEUED;
-	userfs_list_push_tail(&queue->waiting, event);"
+	userfs_list_push_tail(&queue->waiting, event);
+	userfs_req_list_push_tail(&queue->waiting_req_head,
+				  &queue->waiting_req_tail,
+				  event);"
 
-# M5: push an untaken notice to the tail of waiting instead of the head.
+# M5: push an untaken notice to the tail of waiting instead of put order.
 mutate M5 queue \
-	"		/* Restores an undrained notice to the front of waiting so order is preserved. */
+	"		/* Restores an undrained notice to its original put-order position in waiting. */
 		event->state = USERFS_EVENT_QUEUED;
 		event->copy_abandoned = 0U;
 		event->copy_drained = 0U;
-		userfs_list_push_head(&queue->waiting, event);" \
-	"		/* Restores an undrained notice to the front of waiting so order is preserved. */
+		userfs_list_insert_ordered(&queue->waiting, event);" \
+	"		/* Restores an undrained notice to its original put-order position in waiting. */
 		event->state = USERFS_EVENT_QUEUED;
 		event->copy_abandoned = 0U;
 		event->copy_drained = 0U;
@@ -216,6 +223,9 @@ mutate M7 queue \
 		if (event->id == 0U) {
 			event->state = USERFS_EVENT_IDLE;
 		} else {
+			userfs_req_list_remove(&queue->waiting_req_head,
+					       &queue->waiting_req_tail,
+					       event);
 			queue->outstanding--;
 			event->state = USERFS_EVENT_DONE;
 			event->error = EIO;
@@ -234,6 +244,9 @@ mutate M7 queue \
 			continue;
 		}
 
+		userfs_req_list_remove(&queue->waiting_req_head,
+				       &queue->waiting_req_tail,
+				       event);
 		queue->outstanding--;
 		event->state = USERFS_EVENT_DONE;
 		event->error = EIO;
@@ -243,24 +256,29 @@ mutate M7 queue \
 
 # M8: make userfs_queue_drain_requests() pop waiting notices as well as requests.
 mutate M8 queue \
-	"	/* Pops the first request in waiting while leaving queued notices in place. */
-	for (event = queue->waiting.next; event != &queue->waiting; event = event->next) {
-		if (event->id != 0U) {
-			userfs_list_remove(event);
-			queue->outstanding--;
-			event->state = USERFS_EVENT_DONE;
-			event->error = EIO;
+	"	/* Pops the first waiting request in O(1) while leaving queued notices in place. */
+	if (queue->waiting_req_head != NULL) {
+		event = queue->waiting_req_head;
+		userfs_list_remove(event);
+		userfs_req_list_remove(&queue->waiting_req_head,
+				       &queue->waiting_req_tail,
+				       event);
+		queue->outstanding--;
+		event->state = USERFS_EVENT_DONE;
+		event->error = EIO;
 
-			return event;
-		}
+		return event;
 	}" \
-	"	/* Pops the first request in waiting while leaving queued notices in place. */
+	"	/* Pops the first waiting request in O(1) while leaving queued notices in place. */
 	if (queue->waiting.next != &queue->waiting) {
 		event = queue->waiting.next;
 		userfs_list_remove(event);
 		if (event->id == 0U) {
 			event->state = USERFS_EVENT_IDLE;
 		} else {
+			userfs_req_list_remove(&queue->waiting_req_head,
+					       &queue->waiting_req_tail,
+					       event);
 			queue->outstanding--;
 			event->state = USERFS_EVENT_DONE;
 			event->error = EIO;
@@ -272,10 +290,8 @@ mutate M8 queue \
 # M9: make userfs_queue_drain_requests() mark copying notices copy_drained as well.
 mutate M9 queue \
 	"	/* Marks only requests in RECEIVE copyout, leaving in-flight notices undisturbed. */
-	for (event = queue->copying.next; event != &queue->copying; event = event->next) {
-		if (event->id != 0U)
-			event->copy_drained = 1U;
-	}" \
+	for (event = queue->copying_req_head; event != NULL; event = event->req_next)
+		event->copy_drained = 1U;" \
 	"	/* Marks only requests in RECEIVE copyout, leaving in-flight notices undisturbed. */
 	for (event = queue->copying.next; event != &queue->copying; event = event->next)
 		event->copy_drained = 1U;"
@@ -333,6 +349,29 @@ mutate M12 present \
 			present->units += USERFS_PRESENT_WORD_BITS;
 			unit += USERFS_PRESENT_WORD_BITS;
 			continue;"
+
+# M13: push an untaken event blindly to the head of waiting instead of put order.
+mutate M13 queue \
+	"	/* Finds the first event queued after event, or head if event belongs at the tail. */
+	for (cursor = head->next; cursor != head; cursor = cursor->next) {
+		before = userfs_order_before(event->order, cursor->order);
+		if (before != 0)
+			break;
+	}" \
+	"	/* Finds the first event queued after event, or head if event belongs at the tail. */
+	cursor = head->next;
+	(void)before;"
+
+# M14: compare sequence numbers with naive < instead of modular wrap-around subtraction.
+mutate M14 queue \
+	"	/* Unsigned modular subtraction places strictly later numbers in (0, 2^63). */
+	diff = second - first;
+	if (diff != 0U && diff < ((uint64_t)1U << 63))
+		return 1;" \
+	"	/* Unsigned modular subtraction places strictly later numbers in (0, 2^63). */
+	(void)diff;
+	if (first < second)
+		return 1;"
 
 echo "checks: $total"
 if [ "$total" -eq 0 ] || [ "$survived" -ne 0 ]; then

@@ -35,7 +35,10 @@ enum userfs_event_state {
 struct userfs_event {
 	struct userfs_event *next;
 	struct userfs_event *previous;
+	struct userfs_event *req_next;		/* waiting/copying request chain; NULL for notices or other states */
+	struct userfs_event *req_previous;
 	uint64_t id;		/* 0 for a notice */
+	uint64_t order;		/* put sequence number, used to restore put order on untake */
 	uint64_t queued;	/* when it was put, in milliseconds */
 	enum userfs_event_state state;
 	unsigned copy_abandoned;	/* nonzero if abandoned while COPYING */
@@ -48,7 +51,12 @@ struct userfs_queue {
 	struct userfs_event waiting;	/* the head of the events not taken yet, in order */
 	struct userfs_event copying;	/* events currently in RECEIVE copyout; invisible to find() */
 	struct userfs_event taken;	/* the head of the requests delivered and not answered, ABANDONED ones too */
+	struct userfs_event *waiting_req_head;	/* first waiting request (id != 0) in put order, or NULL */
+	struct userfs_event *waiting_req_tail;	/* last waiting request (id != 0) in put order, or NULL */
+	struct userfs_event *copying_req_head;	/* first copying request (id != 0), or NULL */
+	struct userfs_event *copying_req_tail;	/* last copying request (id != 0), or NULL */
 	uint64_t next_id;
+	uint64_t next_order;
 	unsigned outstanding;		/* the requests QUEUED, COPYING, DELIVERED or ABANDONED */
 };
 
