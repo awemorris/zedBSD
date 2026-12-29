@@ -226,6 +226,7 @@ html_parser_begin_text(
 
 	/* The markup is the browser's own, so the page's policy is not asked of its style attribute. */
 	p->document->style_admitted = NULL;
+	p->document->style_elem_governed = 0;
 
 	/* The element, with the line feed that is dropped after its tag (so that the text's own first one is kept). */
 	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++)
@@ -676,11 +677,69 @@ tb_meta_inserted(
 	struct html_parser *p,
 	struct dom_element *meta)
 {
+	struct dom_element *open_element;
+	size_t index;
+	int was_governed;
+	int marked;
+
 	/* A meta element in a template's contents, or under a node a script took out, gives nothing. */
 	if (p->meta_hook == NULL || meta == NULL || !parser_script_connected(p, meta))
 		return;
+	was_governed = p->document->style_elem_governed;
 	if (p->meta_hook(p->meta_context, meta) != 0)
 		p->failed = 1;
+
+	/* Any open <style> element on the stack awaits judgment once a meta introduces a style-elem policy. */
+	if (!was_governed && p->document->style_elem_governed && p->open_tags[DOM_TAG_STYLE] != 0U) {
+		marked = 0;
+		for (index = 0; index < p->open.count; index++) {
+			open_element = tb_open_at(p, index);
+			if (open_element->tag == DOM_TAG_STYLE) {
+				tb_style_opened(p, open_element);
+				if ((open_element->node.flags & DOM_NODE_STYLE_PENDING) != 0U)
+					marked = 1;
+			}
+		}
+		if (marked)
+			dom_note_change(&p->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	}
+}
+
+/*
+ * Marks a newly inserted parser-created <style> element as pending judgment
+ * until it closes when the document is governed by a style-elem policy.
+ */
+void
+tb_style_opened(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	int is_style;
+	int connected;
+
+	/* Policy-less documents, fragment parses, and browser-generated markup leave style elements unmarked. */
+	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
+		return;
+	if (!p->document->style_elem_governed)
+		return;
+
+	/* Only HTML <style> and exact-case SVG <style> elements are subject to style-elem judgment. */
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = 1;
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return;
+
+	/* Skips elements inserted into inert template contents or detached subtrees. */
+	connected = parser_script_connected(p, element);
+	if (!connected)
+		return;
+
+	/* Holds the style element out of sheets and CSSOM until parser_style_closed judges its complete text. */
+	element->node.flags |= DOM_NODE_STYLE_PENDING;
 }
 
 /*
@@ -1688,6 +1747,7 @@ tb_insert_element(
 
 	/* Inserts it and makes it the current node. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
+	tb_style_opened(p, element);
 	tb_push(p, element);
 
 	/* An open details closes when another of its name group is open already. */

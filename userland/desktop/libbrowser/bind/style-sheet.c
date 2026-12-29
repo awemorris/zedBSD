@@ -63,8 +63,8 @@ bind_style_sheet_get(
 	if (!connected)
 		return 0;
 
-	/* A style element refused by Content-Security-Policy has no sheet and drops any prior one. */
-	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U) {
+	/* A style element refused or awaiting initial Content-Security-Policy judgment has no sheet and drops any prior one. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U) {
 		element->style_sheet = NULL;
 		return 0;
 	}
@@ -152,8 +152,8 @@ bind_style_sheet_source(
 	struct bind_style_sheet *sheet;
 	int error;
 
-	/* A style element refused by Content-Security-Policy contributes no rules or imports. */
-	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+	/* A style element refused or awaiting initial Content-Security-Policy judgment contributes no rules or imports. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
 		return 0;
 
 	/*

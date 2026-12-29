@@ -196,6 +196,7 @@ void tb_script_started(struct html_parser *p);
 void tb_run_script(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
+void tb_style_opened(struct html_parser *p, struct dom_element *element);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);
 void tb_error(struct html_parser *p);
 struct dom_element *tb_current(const struct html_parser *p);

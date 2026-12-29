@@ -1103,7 +1103,7 @@ cssom_member(
 	same = vm_string_equal_ascii(element->local_name, "style");
 	if (same) {
 		same = bind_style_type_css(element);
-		if (same && (element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+		if (same && (element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
 			same = 0;
 	} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK) {
 		same = bind_link_sheet_present(element);

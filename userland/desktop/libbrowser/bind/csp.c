@@ -2606,20 +2606,25 @@ csp_append(
 	return 0;
 }
 
-/* Makes a window's document ask the policies of its style attributes, once one of them has a directive for them. */
+/* Makes a window's document record policy governance for its style attributes and style elements. */
 static void
 csp_govern(
 	struct bind_window *window)
 {
-	uint64_t governed;
+	uint64_t attr_governed;
+	uint64_t elem_governed;
 
-	/* A window whose policies say nothing of style attributes leaves the document as it was. */
-	governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
-	if (governed == 0U)
+	/* Checks whether any policy covers style attributes or style elements. */
+	attr_governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
+	elem_governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+	if (attr_governed == 0U && elem_governed == 0U)
 		return;
 
-	/* The hook, which the document of the templates' contents takes as well. */
-	window->document->style_admitted = bind_csp_style_attribute;
+	/* Installs the attribute hook and element flag, propagating to the template document as well. */
+	if (attr_governed != 0U)
+		window->document->style_admitted = bind_csp_style_attribute;
+	if (elem_governed != 0U)
+		window->document->style_elem_governed = 1;
 	dom_document_hooks_follow(window->document);
 }
 

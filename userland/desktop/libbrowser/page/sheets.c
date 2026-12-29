@@ -643,8 +643,8 @@ sheets_walk(
 		if (!css)
 			return 0;
 
-		/* A style element refused by Content-Security-Policy gives no rules and fetches no @import. */
-		if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+		/* A style element refused or awaiting initial Content-Security-Policy judgment gives no rules and fetches no @import. */
+		if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
 			return 0;
 
 		/* Its sheet. */
@@ -924,8 +924,8 @@ sheets_style_entry(
 	int differs;
 	int error;
 
-	/* A style element refused by Content-Security-Policy yields an empty entry without parsing its text. */
-	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U) {
+	/* A style element refused or awaiting initial Content-Security-Policy judgment yields an empty entry without parsing its text. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U) {
 		*found = NULL;
 		return 0;
 	}
@@ -3216,10 +3216,12 @@ sheets_is_style_element(
 
 /*
  * Updates a connected <style> element's block: judges it against the owning
- * window's Content-Security-Policy (style-src-elem), sets or clears
- * DOM_NODE_STYLE_REFUSED, and queues its load or error event.  Admitted sheets
- * with @import wait for sheets_put_style so load/error fires once their imports
- * settle; refused sheets queue error immediately and fetch no imports.
+ * window's Content-Security-Policy (style-src-elem), clears
+ * DOM_NODE_STYLE_PENDING, sets or clears DOM_NODE_STYLE_REFUSED, advances
+ * sheet generations when availability changes, and queues its load or error
+ * event.  Admitted sheets with @import wait for sheets_put_style so load/error
+ * fires once their imports settle; refused sheets queue error immediately and
+ * fetch no imports.
  */
 int
 page_sheets_style_changed(
@@ -3227,7 +3229,10 @@ page_sheets_style_changed(
 	struct dom_element *element)
 {
 	struct bind_window *window;
+	struct dom_node *top;
 	struct page_link_event event;
+	int was_blocked;
+	int is_blocked;
 	int admitted;
 	int connected;
 	int error;
@@ -3235,11 +3240,18 @@ page_sheets_style_changed(
 	/* Only a connected HTML or SVG <style> element with a CSS type updates a style block. */
 	if (page == NULL || element == NULL || !sheets_is_style_element(&element->node))
 		return 0;
-	if (!bind_style_type_css(element))
+	if (!bind_style_type_css(element)) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
 		return 0;
+	}
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
+
+	/* Records whether the element was held out of sheets before this judgment. */
+	was_blocked = 0;
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+		was_blocked = 1;
 
 	/* Evaluates inline style policy against the owning document's live window. */
 	window = element->node.document->view;
@@ -3247,16 +3259,51 @@ page_sheets_style_changed(
 	if (window != NULL && !window->detached && window->csp_count != 0U) {
 		error = bind_csp_style_element(window, element, &admitted);
 		if (error != 0) {
+			element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
 			element->node.flags |= DOM_NODE_STYLE_REFUSED;
 			element->style_sheet = NULL;
+			if (!was_blocked) {
+				top = dom_tree_root(&element->node);
+				if (dom_shadow_of(top) != NULL)
+					dom_note_change(top, DOM_CHANGE_SHADOW_SHEETS, NULL, NULL);
+				else
+					dom_note_change(&element->node.document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+				if (element->node.document == page->document)
+					page->sheets_generation++;
+				else
+					page->frame_sheets_generation++;
+			}
 			return error;
 		}
 	}
 
-	/* A refused style element drops any previous CSSOM sheet, marks itself refused, and queues an error event. */
+	/* Clears the pending-judgment state and applies the new refusal decision. */
+	element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
 	if (!admitted) {
 		element->node.flags |= DOM_NODE_STYLE_REFUSED;
 		element->style_sheet = NULL;
+	} else {
+		element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_REFUSED;
+	}
+
+	/* Notifies the style engines and advances sheet generations when sheet availability flipped. */
+	is_blocked = 0;
+	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+		is_blocked = 1;
+	if (was_blocked != is_blocked) {
+		top = dom_tree_root(&element->node);
+		if (dom_shadow_of(top) != NULL)
+			dom_note_change(top, DOM_CHANGE_SHADOW_SHEETS, NULL, NULL);
+		else
+			dom_note_change(&element->node.document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+		if (element->node.document == page->document)
+			page->sheets_generation++;
+		else
+			page->frame_sheets_generation++;
+	}
+
+	/* A refused style element queues an error event immediately and fetches no imports. */
+	if (!admitted) {
 		memset(&event, 0, sizeof(event));
 		event.element = element;
 		event.failed = 1;
@@ -3269,8 +3316,7 @@ page_sheets_style_changed(
 		return 0;
 	}
 
-	/* Clears any prior refusal now that the updated style block was admitted. */
-	element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_REFUSED;
+	/* Admitted sheets with @import fire load or error once their imports settle. */
 	if (sheets_style_has_import(element)) {
 		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 		return 0;
@@ -3498,7 +3544,8 @@ sheets_frame_style(
 
 	/* Most style elements import nothing: the frame's window keeps their sheets. */
 	*found = NULL;
-	if (!sheets_is_style_element(&element->node) || (element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U ||
+	if (!sheets_is_style_element(&element->node) ||
+	    (element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U ||
 	    !bind_style_type_css(element) || !sheets_style_has_import(element))
 		return 0;
 
@@ -3533,7 +3580,7 @@ sheets_frame_add_style(
 	int error;
 
 	/* The element's sheet and media list, then the sheet after its imports. */
-	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
 		return ENOENT;
 	error = sheets_frame_style(page, element, base, &entry);
 	if (error == 0 && entry == NULL)

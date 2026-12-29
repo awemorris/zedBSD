@@ -1117,6 +1117,7 @@ page_load_pdf(
 
 	/* The viewer's styles are the browser's own, so no policy is asked about them. */
 	page->document->style_admitted = NULL;
+	page->document->style_elem_governed = 0;
 	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
@@ -2607,22 +2608,26 @@ page_xml_scripts_run(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
+	struct dom_node **later_entry;
 	struct dom_element *element;
 	struct vm_cell **roots;
 	struct vm_heap *heap;
 	unsigned char *ready;
 	size_t index;
+	size_t later;
 	size_t registered;
 	size_t total;
 	int eligible;
 	int meta;
 	int style;
+	int later_style;
 	int module;
 	int classic;
 	int source;
 	int connected;
 	int inert;
 	int governed;
+	int style_governed;
 	int error;
 
 	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
@@ -2701,6 +2706,8 @@ page_xml_scripts_run(
 		    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
 		if (style) {
 			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			if (document->style_elem_governed)
+				(*entry)->flags |= DOM_NODE_STYLE_PENDING;
 			continue;
 		}
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
@@ -2741,8 +2748,12 @@ page_xml_scripts_run(
 					(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 					continue;
 				}
-				if (style)
+				if (style) {
+					connected = dom_is_connected(*entry);
+					if (!connected)
+						(*entry)->flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
 					continue;
+				}
 				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
@@ -2764,6 +2775,7 @@ page_xml_scripts_run(
 				governed = 0;
 				if (document->style_admitted != NULL)
 					governed = 1;
+				style_governed = document->style_elem_governed;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
@@ -2773,6 +2785,18 @@ page_xml_scripts_run(
 					error = bind_csp_styles_made(*entry);
 					if (error != 0)
 						break;
+				}
+
+				/* Later unjudged XML style elements wait for their document-order turn under the new style-elem policy. */
+				if (!style_governed && document->style_elem_governed) {
+					for (later = index + 1U; later < scripts.count; later++) {
+						later_entry = wb_vector_at(&scripts, later);
+						later_style = dom_element_is(*later_entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+						    (dom_element_is(*later_entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+						    vm_string_equal_ascii(((struct dom_element *)*later_entry)->local_name, "style"));
+						if (later_style)
+							(*later_entry)->flags |= DOM_NODE_STYLE_PENDING;
+					}
 				}
 				continue;
 			}
@@ -7516,10 +7540,9 @@ page_child_node_removed(
 	struct dom_node *node)
 {
 	UNUSED_PARAMETER(context);
-	if (window->motions_state == NULL)
-		return;
-	css_motions_drop_tree(window->motions_state->motions, node);
-	page_transitions_drop_tree(node, 0U, 0U);
+	if (window->motions_state != NULL)
+		css_motions_drop_tree(window->motions_state->motions, node);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -12306,7 +12329,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);

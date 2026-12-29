@@ -54,7 +54,7 @@ static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL
 static int node_is_style_element(const struct dom_node *node);
 static void node_style_reset(struct dom_node *node);
 static void node_style_text_changed(struct dom_node *node);
-static void node_style_reset_tree(struct dom_node *root);
+static void node_style_reset_tree(struct dom_node *root, int detaching);
 static void node_note_text(struct dom_node *node, size_t old_length);
 static struct dom_node *node_alloc(struct dom_document *document, const struct vm_cell_type *type, size_t size, int node_type);
 static struct dom_node *character_data_create(struct dom_document *document, int node_type, const uint16_t *units, size_t length);
@@ -345,6 +345,7 @@ dom_document_hooks_follow(
 	owner->binding_prototypes = document->binding_prototypes;
 	owner->attribute_changed = document->attribute_changed;
 	owner->style_admitted = document->style_admitted;
+	owner->style_elem_governed = document->style_elem_governed;
 	owner->slot_changed = document->slot_changed;
 	owner->context = document->context;
 	owner->template_view = document->view;
@@ -518,7 +519,7 @@ dom_insert_before(
 
 	/* A child-list change or new connection retires current inline source identities. */
 	node_style_reset(parent);
-	node_style_reset_tree(child);
+	node_style_reset_tree(child, 0);
 
 	/* Repair live boundaries before any option, layout or host observer sees the insertion. */
 	dom_insertion_notify(parent->document, child);
@@ -627,7 +628,7 @@ dom_remove(
 
 	/* Removed styles and their old parent's child-list changes retire current source identities. */
 	node_style_reset(parent);
-	node_style_reset_tree(child);
+	node_style_reset_tree(child, 1);
 
 	/* Repair old and new option owners after the complete removed subtree is detached. */
 	dom_select_tree_changed(child);
@@ -1854,10 +1855,13 @@ node_style_text_changed(
 /* Retires style identities across a changed connected subtree without allocation or recursion. */
 static void
 node_style_reset_tree(
-	struct dom_node *root)
+	struct dom_node *root,
+	int detaching)
 {
 	struct dom_node *walk;
 	struct dom_node *child;
+	struct dom_element *element;
+	int is_style;
 
 	/* Skips subtrees that contain no style or link elements. */
 	if ((root->flags & DOM_NODE_HAS_STYLE) == 0U)
@@ -1868,9 +1872,19 @@ node_style_reset_tree(
 	while (walk != NULL) {
 		node_style_reset(walk);
 
-		/* A link's sheet is made again once the link is in a document again. */
-		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->ns == DOM_NS_HTML && ((struct dom_element *)walk)->tag == DOM_TAG_LINK)
-			((struct dom_element *)walk)->style_sheet = NULL;
+		/* Clears per-connection style and link policy state when detaching from a tree. */
+		if (walk->type == DOM_ELEMENT) {
+			element = (struct dom_element *)walk;
+			is_style = node_is_style_element(walk);
+			if (detaching && is_style)
+				walk->flags &= ~(uint32_t)(DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
+			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK) {
+				/* A link's sheet is made again once the link is in a document again. */
+				element->style_sheet = NULL;
+				if (detaching)
+					walk->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+			}
+		}
 
 		/* Descend into the first marked child. */
 		child = walk->first_child;

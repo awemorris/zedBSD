@@ -49,6 +49,9 @@ struct paint_list;
 /* A style element whose inline sheet was refused by its document's Content-Security-Policy (cleared when re-admitted or removed from the document). */
 #define DOM_NODE_STYLE_REFUSED 0x800000U
 
+/* A parser-created style element in a policy-governed document awaiting initial judgment when closed (cleared when judged or removed from the document). */
+#define DOM_NODE_STYLE_PENDING 0x1000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
@@ -1196,6 +1199,8 @@ struct dom_document {
 	 * violation, but runs no script.
 	 */
 	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/* Nonzero once the document's window holds a Content-Security-Policy that governs style elements. */
+	int style_elem_governed;
 	/*
 	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
 	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
