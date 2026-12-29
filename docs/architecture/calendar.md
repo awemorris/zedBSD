@@ -493,6 +493,20 @@ would be parted holds other people or cut notes, when the rules would change in
 a series with more than one rule, when added days alone would have to stop
 repeating (`ENOTSUP`), and when a patch would pass 64 KiB (`EMSGSIZE`).
 
+Two changes of one key that have not been sent are joined into one
+(`core/join.h`) for three pairs only: a change into a creation (the `event`
+takes the values of `set`), two changes, and two changes of the same turn.  In
+the last two, `set` takes the later values and `was` keeps the earlier ones (a
+field the earlier change did not have in `was` but did in `set` stays without
+one).  A value that comes back to the old one leaves both `set` and `was`
+(`when` and `rules` only together, when both are back), and the change stays
+even when nothing is left.  `tell` is the larger of the two and `base` the
+earlier one's.  Changes that wait for another (`after`), that cut a series
+(`part`, `cut`), a removal, an answer, a change that may have got through
+already (`unsure`) and a result over 64 KiB are not joined.
+
+Host test: `tests/calendar-join-host-test.sh`.
+
 Host test: `tests/calendar-change-host-test.sh`.
 
 ### What is shown while a change waits
