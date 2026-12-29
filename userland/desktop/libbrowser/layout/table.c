@@ -547,7 +547,13 @@ table_group_pass(
 {
 	const struct dom_element *element;
 
-	/* Only an HTML thead or tfoot. */
+	/* A group whose display makes it the header or the footer. */
+	if (group->style->table_group == CSS_TABLE_GROUP_HEADER)
+		return 0;
+	if (group->style->table_group == CSS_TABLE_GROUP_FOOTER)
+		return 2;
+
+	/* Otherwise only an HTML thead or tfoot. */
 	if (group->node == NULL || group->node->type != DOM_ELEMENT)
 		return 1;
 	element = (const struct dom_element *)group->node;

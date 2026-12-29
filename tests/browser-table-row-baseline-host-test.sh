@@ -5,7 +5,8 @@
 # first baseline even when it hides its overflow, and a column flex takes its
 # first and last items'.  Each line is a box's distance to the baseline, its
 # height and its line's height (then the boxes' left edges in a vertical one),
-# or a table's size and the places of the boxes in it.
+# or a table's size and the places of the boxes in it; the last two are the
+# computed display of a header and a footer group.
 # Last line: browser-table-row-baseline-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-table-row-baseline-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -110,6 +111,7 @@ var Y=[['row',"<tr><td>"+A+"<td>"+B],
 
 function run(){var o=[];for(var x of X){r.innerHTML='<div class=o>'+x[1]+'</div>';var a=r.querySelector('.r').getBoundingClientRect(),b=r.querySelector('.m').getBoundingClientRect(),n=r.firstChild.getBoundingClientRect();var z=[].map.call(r.querySelectorAll('.v u'),function(e){return e.getBoundingClientRect().left-n.left}).join(',');o.push(x[0]+' = '+(a.bottom-b.top)+' '+b.height+' '+n.height+(z?' '+z:''))}
 for(var x of Y){r.innerHTML='<table class=y style="'+(x[2]||'')+'">'+x[1]+'</table>';var b=r.firstChild.getBoundingClientRect(),n=b;o.push(x[0]+' = '+b.width+'x'+b.height+' '+[].map.call(r.querySelectorAll('u'),function(e){var q=e.getBoundingClientRect();return (q.left-b.left)+','+(q.top-b.top)}).join(' '))}
+for(var k of ['header','footer']){r.innerHTML='<div style="display:table"><div style="display:table-'+k+'-group"></div></div>';o.push('computed '+k+' group = '+getComputedStyle(r.firstChild.firstChild).display)}
 r.innerHTML='';for(var l of o)console.log(l);var p=document.createElement('pre');p.id='o';p.textContent=o.join('\n');document.body.append(p)}
 run()</script>
 HTML
@@ -199,10 +201,12 @@ row span = 20x50 0,20 0,30 10,0 10,30 10,40
 row span tall = 20x60 0,0 10,20 10,30 10,40 10,50
 row table height = 20x100 0,20 0,30 10,0
 row collapsed = 34x50 2,26 2,36 18,6
+computed header group = table-header-group
+computed footer group = table-footer-group
 WANT
 
 timeout 60 "$browser" --run --settle-ms=300 --width=800 --height=600 "$work/page.html" > "$work/out" 2>&1
-grep -E '^[a-z -]+ = [-0-9]' "$work/out" > "$work/actual"
+grep -E '^[a-z -]+ = ([-0-9]|table-)' "$work/out" > "$work/actual"
 if diff "$work/expected" "$work/actual" > "$work/diff"; then
 	echo "browser-table-row-baseline-host-test: PASS"
 	exit 0
