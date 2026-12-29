@@ -247,7 +247,7 @@ static void check(int condition, const char *what);
 static int write_text(const char *path, const char *body, size_t bytes);
 static void test_valid_rig(const char *scratch);
 static void test_bad_rigs(const char *scratch);
-static void test_qs40_rig(const char *qs40_dir, const char *ref_dump_path);
+static void test_model_rig(const char *label, const char *model_dir, const char *ref_dump_path, uint32_t max_triangles, uint32_t max_influences, uint32_t expected_bones);
 
 /*
  * Runs all rig reader, sampling, walk metric and CPU-vs-tool checks.
@@ -258,10 +258,12 @@ main(
 	char **argv)
 {
 	const char *ref_dump;
+	const char *lite_dir;
+	const char *lite_ref;
 
-	/* Requires a scratch directory and qs40 model directory; reference dump is optional. */
-	if (argc != 3 && argc != 4) {
-		fprintf(stderr, "usage: rig-host-test SCRATCH_DIR QS40_DIR [REF_KEYS.bin]\n");
+	/* Requires a scratch directory and qs40 directory; reference dump and qs40-lite are optional. */
+	if (argc < 3 || argc > 6) {
+		fprintf(stderr, "usage: rig-host-test SCRATCH_DIR QS40_DIR [REF_KEYS.bin [QS40_LITE_DIR [LITE_REF_KEYS.bin]]]\n");
 		return 2;
 	}
 
@@ -269,14 +271,22 @@ main(
 	setvbuf(stdout, NULL, _IOLBF, 0);
 
 	ref_dump = NULL;
-	if (argc == 4)
+	lite_dir = NULL;
+	lite_ref = NULL;
+	if (argc >= 4 && argv[3][0] != '\0')
 		ref_dump = argv[3];
+	if (argc >= 5 && argv[4][0] != '\0')
+		lite_dir = argv[4];
+	if (argc >= 6 && argv[5][0] != '\0')
+		lite_ref = argv[5];
 
 	/* Runs each independent test suite. */
 	mkdir(argv[1], 0755);
 	test_valid_rig(argv[1]);
 	test_bad_rigs(argv[1]);
-	test_qs40_rig(argv[2], ref_dump);
+	test_model_rig("qs40", argv[2], ref_dump, 0U, MVIEW_RIG_INFLUENCE_MAX, 87U);
+	if (lite_dir != NULL)
+		test_model_rig("qs40-lite", lite_dir, lite_ref, 9000U, 2U, 0U);
 
 	/* Reports a single machine-readable verdict line. */
 	if (failures != 0) {
@@ -461,11 +471,15 @@ test_bad_rigs(
 	return;
 }
 
-/* Validates qs40/rig.txt against model.txt, walk bounds and optional tool reference dump. */
+/* Validates one model's rig.txt against model.txt, walk bounds and optional tool reference dump. */
 static void
-test_qs40_rig(
-	const char *qs40_dir,
-	const char *ref_dump_path)
+test_model_rig(
+	const char *label,
+	const char *model_dir,
+	const char *ref_dump_path,
+	uint32_t max_triangles,
+	uint32_t max_influences,
+	uint32_t expected_bones)
 {
 	struct mview_model model;
 	struct mview_rig rig;
@@ -481,6 +495,7 @@ test_qs40_rig(
 	uint32_t *contact_count;
 	float *ref_positions;
 	FILE *ref_file;
+	char what[256];
 	float out_pos[3];
 	float out_nrm[3];
 	float p0[3];
@@ -509,32 +524,78 @@ test_qs40_rig(
 	uint32_t g;
 	uint32_t i;
 	uint32_t vi;
+	uint32_t slot;
+	uint32_t used;
+	uint32_t max_used_slots;
+	uint32_t max_tex_side;
 	size_t expected_floats;
 	size_t got_floats;
 	int status;
 
-	/* Loads qs40 model.txt and rig.txt together. */
-	status = mview_model_load(&model, qs40_dir);
-	check(status == 0, "qs40 model.txt loads");
+	/* Loads model.txt and rig.txt together. */
+	status = mview_model_load(&model, model_dir);
+	snprintf(what, sizeof(what), "%s model.txt loads", label);
+	check(status == 0, what);
 	if (status != 0) {
 		mview_model_free(&model);
 		return;
 	}
 
-	status = mview_rig_load(&rig, qs40_dir, model.vertex_count);
+	if (max_triangles != 0U) {
+		snprintf(what, sizeof(what), "%s triangles (%u) <= %u", label, model.triangle_count, max_triangles);
+		check(model.triangle_count <= max_triangles, what);
+
+		/* Verifies lightweight textures stay within 512 pixels on the longer side. */
+		max_tex_side = 0U;
+		for (i = 0U; i < model.texture_count; i++) {
+			if (model.textures[i].width > max_tex_side)
+				max_tex_side = model.textures[i].width;
+			if (model.textures[i].height > max_tex_side)
+				max_tex_side = model.textures[i].height;
+		}
+		snprintf(what, sizeof(what), "%s texture max side (%u) <= 512", label, max_tex_side);
+		check(max_tex_side <= 512U, what);
+	}
+
+	status = mview_rig_load(&rig, model_dir, model.vertex_count);
 	if (status != 0)
-		printf("qs40 rig error: %s\n", rig.error);
-	check(status == 0, "qs40 rig.txt loads");
+		printf("%s rig error: %s\n", label, rig.error);
+	snprintf(what, sizeof(what), "%s rig.txt loads", label);
+	check(status == 0, what);
 	if (status != 0) {
 		mview_rig_free(&rig);
 		mview_model_free(&model);
 		return;
 	}
 
-	check(rig.bone_count == 87U, "qs40 rig has 87 weighted bones");
-	check(rig.vertex_count == model.vertex_count, "qs40 rig vertex count matches model");
+	if (expected_bones != 0U) {
+		snprintf(what, sizeof(what), "%s rig has %u weighted bones", label, expected_bones);
+		check(rig.bone_count == expected_bones, what);
+	} else {
+		snprintf(what, sizeof(what), "%s rig bone count (%u) within 1..%u", label, rig.bone_count, MVIEW_RIG_BONE_MAX);
+		check(rig.bone_count >= 1U && rig.bone_count <= MVIEW_RIG_BONE_MAX, what);
+	}
+
+	snprintf(what, sizeof(what), "%s rig vertex count matches model", label);
+	check(rig.vertex_count == model.vertex_count, what);
+
+	/* Verifies the per-vertex bone influence limit. */
+	max_used_slots = 0U;
+	for (vi = 0U; vi < rig.vertex_count; vi++) {
+		used = 0U;
+		for (slot = 0U; slot < MVIEW_RIG_INFLUENCE_MAX; slot++) {
+			if (rig.vertices[vi].weights[slot] > 0.0f)
+				used++;
+		}
+		if (used > max_used_slots)
+			max_used_slots = used;
+	}
+	snprintf(what, sizeof(what), "%s max influences per vertex (%u) <= %u", label, max_used_slots, max_influences);
+	check(max_used_slots >= 1U && max_used_slots <= max_influences, what);
+
 	status = mview_rig_find_clip(&rig, "walk", &clip_index);
-	check(status == 0, "qs40 rig has walk clip");
+	snprintf(what, sizeof(what), "%s rig has walk clip", label);
+	check(status == 0, what);
 	if (status != 0) {
 		mview_rig_free(&rig);
 		mview_model_free(&model);
@@ -542,8 +603,10 @@ test_qs40_rig(
 	}
 
 	key_count = rig.clips[clip_index].key_count;
-	check(key_count == 60U, "qs40 walk clip has 60 keys");
-	check(fabsf(rig.clips[clip_index].period - 1.0f) < 1.0e-6f, "qs40 walk period is 1.0 s");
+	snprintf(what, sizeof(what), "%s walk clip has 60 keys", label);
+	check(key_count == 60U, what);
+	snprintf(what, sizeof(what), "%s walk period is 1.0 s", label);
+	check(fabsf(rig.clips[clip_index].period - 1.0f) < 1.0e-6f, what);
 
 	/* Marks left and right shoe vertices from the Shoes material group. */
 	is_lshoe = calloc(model.vertex_count, sizeof(*is_lshoe));
@@ -555,7 +618,8 @@ test_qs40_rig(
 	contact_count = calloc(model.vertex_count, sizeof(*contact_count));
 	if (is_lshoe == NULL || is_rshoe == NULL || min_wx == NULL || max_wx == NULL ||
 	    min_wz == NULL || max_wz == NULL || contact_count == NULL) {
-		check(0, "qs40 test buffers allocated");
+		snprintf(what, sizeof(what), "%s test buffers allocated", label);
+		check(0, what);
 		free(is_lshoe);
 		free(is_rshoe);
 		free(min_wx);
@@ -592,7 +656,8 @@ test_qs40_rig(
 			got_floats = fread(ref_positions, sizeof(*ref_positions), expected_floats, ref_file);
 		if (ref_file != NULL)
 			fclose(ref_file);
-		check(ref_positions != NULL && got_floats == expected_floats, "tool reference vertex dump loaded");
+		snprintf(what, sizeof(what), "%s tool reference vertex dump loaded", label);
+		check(ref_positions != NULL && got_floats == expected_floats, what);
 		if (got_floats != expected_floats) {
 			free(ref_positions);
 			ref_positions = NULL;
@@ -696,25 +761,32 @@ test_qs40_rig(
 
 	/* Verifies sample(period) matches sample(0) bit for bit. */
 	mview_rig_sample(&rig, clip_index, (double)rig.clips[clip_index].period, pose);
-	check(memcmp(pose, pose0, (size_t)rig.bone_count * sizeof(*pose)) == 0, "qs40 sample(period) equals sample(0)");
+	snprintf(what, sizeof(what), "%s sample(period) equals sample(0)", label);
+	check(memcmp(pose, pose0, (size_t)rig.bone_count * sizeof(*pose)) == 0, what);
 
-	printf("qs40 walk CPU check: sink_L=%.3fmm sink_R=%.3fmm slide_L=%.3fmm slide_R=%.3fmm wrap_step=%.2fmm adj_step=%.2fmm\n",
+	printf("%s walk CPU check: sink_L=%.3fmm sink_R=%.3fmm slide_L=%.3fmm slide_R=%.3fmm wrap_step=%.2fmm adj_step=%.2fmm\n",
+	       label,
 	       (double)(-min_y_l * 1000.0f),
 	       (double)(-min_y_r * 1000.0f),
 	       (double)(max_slide_l * 1000.0f),
 	       (double)(max_slide_r * 1000.0f),
 	       (double)(max_wrap_step * 1000.0f),
 	       (double)(max_adj_step * 1000.0f));
-	check(-min_y_l <= 0.002f && -min_y_r <= 0.002f, "qs40 foot sink <= 2.0 mm");
-	check(max_slide_l <= 0.005f && max_slide_r <= 0.005f, "qs40 planted foot slide <= 5.0 mm");
-	check(max_wrap_step <= max_adj_step * 1.25f + 0.001f, "qs40 cycle wrap step is continuous");
+	snprintf(what, sizeof(what), "%s foot sink <= 2.0 mm", label);
+	check(-min_y_l <= 0.002f && -min_y_r <= 0.002f, what);
+	snprintf(what, sizeof(what), "%s planted foot slide <= 5.0 mm", label);
+	check(max_slide_l <= 0.005f && max_slide_r <= 0.005f, what);
+	snprintf(what, sizeof(what), "%s cycle wrap step is continuous", label);
+	check(max_wrap_step <= max_adj_step * 1.25f + 0.001f, what);
 
 	if (ref_positions != NULL) {
-		printf("qs40 CPU vs tool max vertex error across all %u keys (%u verts): %.6f mm\n",
+		printf("%s CPU vs tool max vertex error across all %u keys (%u verts): %.6f mm\n",
+		       label,
 		       key_count,
 		       model.vertex_count,
 		       (double)(max_ref_err * 1000.0f));
-		check(max_ref_err <= 0.0001f, "qs40 CPU skinned vertices match tool within 0.1 mm across all keys");
+		snprintf(what, sizeof(what), "%s CPU skinned vertices match tool within 0.1 mm across all keys", label);
+		check(max_ref_err <= 0.0001f, what);
 	}
 
 	/* Releases all temporary arrays and loaded models. */
@@ -729,6 +801,6 @@ test_qs40_rig(
 	mview_rig_free(&rig);
 	mview_model_free(&model);
 
-	/* Succeeded: qs40 rig checks completed. */
+	/* Succeeded: model rig checks completed. */
 	return;
 }

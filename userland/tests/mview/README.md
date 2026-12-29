@@ -8,12 +8,14 @@ buffer ABI; the selected Vulkan library owns its WSI transport.
 
 It shows a model converted by `tools/fbx2mview.py` (format:
 [`models/README.md`](models/README.md)). The package installs the converted
-`qs40` model to `/usr/share/mview/qs40/`, which is the default.
+`qs40` model to `/usr/share/mview/qs40/` (the default) and its lightweight
+reduction to `/usr/share/mview/qs40-lite/`.
 
 ```
 /usr/bin/wayland --socket=/tmp/wayland-0 --width=640 --height=480 &
 /bin/mview --display=/tmp/wayland-0
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --animate=walk
+/bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40-lite --animate=walk
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --token=run1 --timeout-s=300
 /bin/mview --direct --model=/usr/share/mview/qs40 --frames=600
 ```

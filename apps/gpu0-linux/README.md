@@ -89,7 +89,8 @@ Static build outputs under `$(GPU0_LINUX_BUILD)`:
 - `bin/mview`
 - `bin/vkquad`
 - `bin/vkcompute`
-- `share/mview/qs40/` (`model.txt` and `tex/*.pam`)
+- `share/mview/qs40/` (`model.txt`, `rig.txt` and `tex/*.pam`)
+- `share/mview/qs40-lite/` (`model.txt`, `rig.txt` and `tex/*.pam`)
 
 Shared build outputs under `$(GPU0_LINUX_BUILD)`:
 

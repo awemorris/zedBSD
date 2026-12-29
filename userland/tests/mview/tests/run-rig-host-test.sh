@@ -60,5 +60,28 @@ for k in range(keys):
 out_path.write_bytes(buf.tobytes())
 PY
 
+# Dump the tool's reference skinned vertex positions for all 60 keys of qs40-lite.
+PYTHONDONTWRITEBYTECODE=1 ZEDBSD_DIRECT_PYTHON=1 /usr/bin/python3 - "$mview" "$work/qs40-lite-ref-keys.bin" <<'PY'
+import array, pathlib, sys
+mview_dir = pathlib.Path(sys.argv[1])
+out_path = pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(mview_dir / 'tools'))
+import mview2lite
+
+lite_dir = mview_dir / 'models' / 'qs40-lite'
+_, _, meshes = mview2lite.read_model(lite_dir / 'model.txt')
+_, weights, clips = mview2lite.read_rig(lite_dir / 'rig.txt')
+positions = [v[:3] for m in meshes for v in m['vertices']]
+weight_dicts = [dict(w) for w in weights]
+keys = clips[0]['keys']
+
+buf = array.array('f')
+for mats in keys:
+    for pos, wd in zip(positions, weight_dicts):
+        buf.extend(mview2lite.skin_point_3x4(pos, wd, mats))
+out_path.write_bytes(buf.tobytes())
+PY
+
 ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
-	"$work/rig-host-test" "$work/scratch" "$mview/models/qs40" "$work/qs40-ref-keys.bin"
+	"$work/rig-host-test" "$work/scratch" "$mview/models/qs40" "$work/qs40-ref-keys.bin" \
+	"$mview/models/qs40-lite" "$work/qs40-lite-ref-keys.bin"

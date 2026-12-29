@@ -83,3 +83,41 @@ When `model.txt` already exists in the output directory, `fbx2rig.py` checks
 that every welded vertex line matches `model.txt` line for line before writing
 `rig.txt` atomically. Only bones referenced with nonzero weight are exported,
 and repeated runs produce byte-identical output.
+
+## mview2lite.py
+
+Builds a lightweight `mview 1` model, 2-bone `mview-rig 1` rig and downscaled
+PAM textures from an existing full model directory (`model.txt`, `rig.txt` and
+`tex/*.pam`). It runs on the build host using only Python 3 standard library
+modules and Pillow.
+
+```
+python3 userland/tests/mview/tools/mview2lite.py <source dir> <output dir> \
+    [--max-texture-side 512] [--max-bones 2] [--date <YYYY-MM-DD>]
+```
+
+Regenerating the committed `qs40-lite` model:
+
+```
+python3 userland/tests/mview/tools/mview2lite.py \
+    userland/tests/mview/models/qs40 \
+    userland/tests/mview/models/qs40-lite \
+    --max-texture-side 512 --max-bones 2 --date 2026-12-29
+```
+
+What the tool does:
+
+- Removes occluded geometry first: body skin hidden beneath clothing and
+  shoes, inner mouth geometry behind the closed lips, skull-facing inner hair
+  faces, and sub-pixel bag logo/zipper details while keeping stitched strap
+  plates intact.
+- Decimates each surface with a deterministic quadric error metric (QEM) that
+  preserves open boundaries, UV and material seams, face nose/mouth shading
+  normals, hair crown curvature and strand tips, shoe sole contact, and
+  animated joint edge loops (knees, elbows, wrists and shirt hem).
+- Compresses vertex skinning weights to at most two bones per vertex using
+  per-vertex least-squares fitting over the walk clip and reuses the source
+  clip's keyframe matrices verbatim for all referenced bones.
+- Shrinks any texture whose longer side exceeds 512 pixels (Pillow LANCZOS on
+  RGBA) and writes `model.txt`, `rig.txt`, `tex/*.pam` and `provenance.json`
+  atomically. Repeated runs produce byte-identical output.
