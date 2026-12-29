@@ -938,6 +938,9 @@ static const struct values_keyword values_snap_stop[] = {
 	{ NULL, 0 }
 };
 
+/* Set once a scroll-snap-type other than none was read (any thread reads style sheets; never taken back). */
+static int values_snap_seen;
+
 /* The keywords of border-collapse. */
 static const struct values_keyword values_border_collapse[] = {
 	{ "separate", 0 },
@@ -8544,8 +8547,23 @@ values_scroll_snap(
 	}
 	value->keyword = first | second;
 
+	/* A page that uses snapping is marked, so the others never pay for looking after it. */
+	portable_atomic_store(&values_snap_seen, 1, PORTABLE_RELAXED);
+
 	/* Succeeded: the axis and the strictness are kept. */
 	return 0;
+}
+
+/* Tells whether any style read so far set a scroll-snap-type (never taken back). */
+int
+css_snap_seen(void)
+{
+	int seen;
+
+	seen = portable_atomic_load(&values_snap_seen, PORTABLE_RELAXED);
+
+	/* Succeeded: whether one was read. */
+	return seen;
 }
 
 /* Looks a keyword up in a table; returns 1 and its value when it is there. */

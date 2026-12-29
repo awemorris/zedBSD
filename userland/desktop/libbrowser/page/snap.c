@@ -11,8 +11,9 @@
  * where the container was, is held within the positions it may not pass (scroll-snap-stop), and settles at a
  * position when the inputs stop (200 ms without one, or the end of a gesture).  Fingers that lift at a velocity
  * end the run at the position that a glide of that velocity would come to.  A key goes to the next position at
- * once.  The moves that take time are page/scroll-motion.c's.  Only the elements of the page's own document
- * snap; frames and the page's own scroll do not yet.
+ * once.  The moves that take time are page/scroll-motion.c's.  What a scroller comes to rest on is remembered
+ * (struct page_snap_record), and a new layout keeps it there (page_snap_settle).  Only the elements of the
+ * page's own document snap; frames and the page's own scroll do not yet.
  */
 
 #include "page/page.h"
@@ -21,6 +22,7 @@
 #include "css/css.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* How far (the layout's pixels, so a notch of the wheel counts the same at any zoom) a run moves an axis to go on to the next position. */
@@ -42,7 +44,11 @@ static void snap_end(struct page *page);
 static int snap_hold(double at, double *next, double low, double high);
 static void snap_reach(double *value, double at, double low, double high);
 static double snap_glide(double velocity, double speed);
-static int snap_move(struct page *page, struct dom_element *element, double zoom, const struct layout_snap_answer *answer, int kind, double input_at);
+static int snap_move(struct page *page, const struct layout_box *box, struct dom_element *element, double zoom, const struct layout_snap_answer *answer, int kind, double input_at);
+static struct page_snap_record *snap_record_of(struct page *page, const struct dom_node *scroller);
+static void snap_remember(struct page *page, const struct layout_box *box, struct dom_node *scroller, double x, double y);
+static const struct dom_node *snap_focus(const struct page *page);
+static void snap_prune(struct page *page, const struct dom_document *document);
 
 /*
  * Holds the place a person's input wants a scroller to go (the layout's pixels; state: where it is) within the positions
@@ -140,11 +146,10 @@ page_snap_release(
 	/* The run under way of that scroller. */
 	if (page->snap.scroller == NULL || page->snap.scroller != scroller)
 		return 0;
+	/* The scroller on the page as it is now, the run still holding it so that the layout does not put it anywhere. */
+	(void)page_layout_current(page);
 	run = page->snap;
 	snap_end(page);
-
-	/* The scroller on the page as it is now. */
-	(void)page_layout_current(page);
 	box = snap_scroller_box(page, scroller);
 	if (box == NULL)
 		return 0;
@@ -208,6 +213,7 @@ page_snap_release(
 		return 0;
 
 	/* It settles there, starting with the fingers' velocity. */
+	snap_remember(page, box, &element->node, next_x * zoom, next_y * zoom);
 	page_scroll_motion_to(page, element, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
 	page_scroll_motion_velocity(page, vx / zoom, vy / zoom);
 
@@ -268,7 +274,7 @@ page_snap_key(
 	/* The key ends the run of the input before it. */
 	if (page->snap.scroller == scroller)
 		snap_end(page);
-	(void)snap_move(page, element, zoom, &answer, PAGE_MOTION_SMOOTH, page->now);
+	(void)snap_move(page, box, element, zoom, &answer, PAGE_MOTION_SMOOTH, page->now);
 
 	/* Succeeded: the key is taken. */
 	return 1;
@@ -299,11 +305,10 @@ page_snap_rest(
 		return 0;
 	if (page->scroll_latch == target && page->scroll_gesture != 0U)
 		return 0;
+	/* The scroller on the page as it is now, the run still holding it so that the layout does not put it anywhere. */
+	(void)page_layout_current(page);
 	run = page->snap;
 	snap_end(page);
-
-	/* The scroller on the page as it is now. */
-	(void)page_layout_current(page);
 	box = snap_scroller_box(page, target);
 	if (box == NULL)
 		return 0;
@@ -329,7 +334,7 @@ page_snap_rest(
 	found = layout_snap_find(box, &query, &answer);
 	if (!found)
 		return 0;
-	moved = snap_move(page, element, zoom, &answer, PAGE_MOTION_SETTLE, run.input_at);
+	moved = snap_move(page, box, element, zoom, &answer, PAGE_MOTION_SETTLE, run.input_at);
 
 	/* Succeeded: whether it starts to move. */
 	return moved;
@@ -392,6 +397,7 @@ page_snap_place(
 	found = layout_snap_find(box, &query, &answer);
 	if (!found)
 		return 0;
+	snap_remember(page, box, &scroller->node, answer.x, answer.y);
 
 	/* In the element's pixels, on the axes that snapped. */
 	if ((answer.axes & 1U) != 0U)
@@ -568,6 +574,7 @@ snap_glide(
 static int
 snap_move(
 	struct page *page,
+	const struct layout_box *box,
 	struct dom_element *element,
 	double zoom,
 	const struct layout_snap_answer *answer,
@@ -586,8 +593,226 @@ snap_move(
 		next_y = answer->y / zoom;
 	if (next_x == element->scroll_x && next_y == element->scroll_y)
 		return 0;
+	snap_remember(page, box, &element->node, next_x * zoom, next_y * zoom);
 	page_scroll_motion_to(page, element, next_x, next_y, kind, input_at);
 
 	/* Succeeded: it moves. */
 	return 1;
+}
+
+/*
+ * Keeps each snapping scroller of a layout on what it rests on, and puts one
+ * that was never put on a position on one.  A scroller the person holds or
+ * that moves by itself is left to what moves it.  Returns whether one moved,
+ * so that the page is laid out once more.
+ */
+int
+page_snap_settle(
+	struct page *page,
+	struct dom_document *document,
+	const struct layout_tree *tree)
+{
+	struct page_snap_record *record;
+	const struct layout_snap_target *targets[2];
+	struct layout_snap_query query;
+	struct layout_snap_answer answer;
+	const struct layout_box *box;
+	struct dom_element *element;
+	const struct dom_node *focus;
+	double zoom;
+	double x;
+	double y;
+	size_t index;
+	int follow;
+	int found;
+	int moved;
+
+	/* What rests on an element that is gone goes with it. */
+	snap_prune(page, document);
+	focus = snap_focus(page);
+
+	/* From the innermost out, the order of the tree read backwards. */
+	moved = 0;
+	for (index = tree->snapper_count; index > 0U; index--) {
+		box = tree->snappers[index - 1U];
+		if (box->node == NULL || box->node->type != DOM_ELEMENT || box->node->document != document)
+			continue;
+		element = (struct dom_element *)box->node;
+		if (page->snap.scroller == box->node || page->motion.scroller == box->node)
+			continue;
+		if (page->scroll_latch == box->node && page->scroll_gesture != 0U)
+			continue;
+		zoom = box->style->zoom_base > 0.0f ? (double)box->style->zoom_base : 1.0;
+		x = element->scroll_x * zoom;
+		y = element->scroll_y * zoom;
+
+		/* One that rests where it was put stays with what it rests on; another takes the nearest position. */
+		record = snap_record_of(page, box->node);
+		follow = record != NULL && fabs(record->x - x) < 1.0 && fabs(record->y - y) < 1.0;
+		if (follow) {
+			targets[0] = record->targets[0];
+			targets[1] = record->targets[1];
+			found = layout_snap_follow(box, x, y, targets, record->counts, focus, document->target, &answer);
+		} else {
+			memset(&query, 0, sizeof(query));
+			query.x = x;
+			query.y = y;
+			query.from_x = x;
+			query.from_y = y;
+			query.axes = 3U;
+			query.way = LAYOUT_SNAP_END;
+			found = layout_snap_find(box, &query, &answer);
+		}
+
+		/* A place more than half a pixel away is taken at once, and the script hears of it at the next rendering. */
+		if (found && (fabs(answer.x - x) >= 0.5 || fabs(answer.y - y) >= 0.5)) {
+			snap_remember(page, box, box->node, answer.x, answer.y);
+			element->scroll_x = answer.x / zoom;
+			element->scroll_y = answer.y / zoom;
+			dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+			(void)bind_note_scroll_kept(&element->node);
+			moved = 1;
+		} else if (!follow) {
+			snap_remember(page, box, box->node, x, y);
+		} else {
+			record->x = x;
+			record->y = y;
+		}
+	}
+
+	/* Succeeded: whether a scroller moved. */
+	return moved;
+}
+
+/* Lets go of everything remembered about the snapping scrollers. */
+void
+page_snap_forget(
+	struct page *page)
+{
+	struct page_snap_record *record;
+
+	while (page->snap_records != NULL) {
+		record = page->snap_records;
+		page->snap_records = record->next;
+		free(record);
+	}
+}
+
+/* Finds the record of a scroller, or NULL. */
+static struct page_snap_record *
+snap_record_of(
+	struct page *page,
+	const struct dom_node *scroller)
+{
+	struct page_snap_record *record;
+
+	for (record = page->snap_records; record != NULL; record = record->next) {
+		if (record->scroller == scroller)
+			return record;
+	}
+
+	/* Nothing was remembered of it. */
+	return NULL;
+}
+
+/*
+ * Remembers where a scroller was put (the layout's pixels) and what it is
+ * aligned with there, as its boxes stand now.  The record goes to the head of
+ * the list; past PAGE_SNAP_RECORDS the oldest one is used again.  Without the
+ * memory nothing is remembered.
+ */
+static void
+snap_remember(
+	struct page *page,
+	const struct layout_box *box,
+	struct dom_node *scroller,
+	double x,
+	double y)
+{
+	struct page_snap_record *record;
+	struct page_snap_record **link;
+	const struct dom_node *focus;
+	const struct dom_node *target;
+	size_t count;
+	int axis;
+
+	/* The record of the scroller, taken out of the list; else a new one, or the oldest. */
+	count = 0;
+	for (link = &page->snap_records; *link != NULL; link = &(*link)->next) {
+		record = *link;
+		if (record->scroller == scroller)
+			break;
+		count++;
+		if (record->next == NULL && count >= PAGE_SNAP_RECORDS)
+			break;
+	}
+	record = *link;
+	if (record != NULL) {
+		*link = record->next;
+	} else {
+		record = malloc(sizeof(*record));
+		if (record == NULL)
+			return;
+	}
+	memset(record, 0, sizeof(*record));
+
+	/* What it is aligned with there, on each axis. */
+	focus = snap_focus(page);
+	target = scroller->document != NULL ? scroller->document->target : NULL;
+	record->scroller = scroller;
+	record->x = x;
+	record->y = y;
+	for (axis = 0; axis < 2; axis++)
+		record->counts[axis] = layout_snap_aligned(box, x, y, axis, focus, target, record->targets[axis], LAYOUT_SNAP_TARGETS);
+	record->next = page->snap_records;
+	page->snap_records = record;
+}
+
+/* Gives the node the focus is on, or NULL. */
+static const struct dom_node *
+snap_focus(
+	const struct page *page)
+{
+	if (page->focused == NULL)
+		return NULL;
+
+	/* Succeeded: the focused element. */
+	return &page->focused->node;
+}
+
+/* Drops the records of scrollers that left their document, and the areas that left it, so no removed tree is kept alive. */
+static void
+snap_prune(
+	struct page *page,
+	const struct dom_document *document)
+{
+	struct page_snap_record *record;
+	struct page_snap_record **link;
+	size_t index;
+	size_t kept;
+	int connected;
+	int axis;
+
+	link = &page->snap_records;
+	while (*link != NULL) {
+		record = *link;
+		connected = dom_is_connected(record->scroller);
+		if (!connected || record->scroller->document != document) {
+			*link = record->next;
+			free(record);
+			continue;
+		}
+
+		/* The areas that are gone. */
+		for (axis = 0; axis < 2; axis++) {
+			kept = 0;
+			for (index = 0; index < record->counts[axis]; index++) {
+				connected = dom_is_connected(record->targets[axis][index].node);
+				if (connected)
+					record->targets[axis][kept++] = record->targets[axis][index];
+			}
+			record->counts[axis] = kept;
+		}
+		link = &record->next;
+	}
 }
