@@ -2079,7 +2079,7 @@ struct dom_element *form_caret_block(struct page *page);
 void page_focus_settle(struct page *page);
 void page_focus_node_removed(struct page *page, struct dom_node *node);
 int page_focus_frame(struct page *page, struct dom_element *element);
-int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
+int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward, int *left);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
 void page_focus_drop(struct page *page);
 int page_frame_focus(struct page *page, int held, int focused);

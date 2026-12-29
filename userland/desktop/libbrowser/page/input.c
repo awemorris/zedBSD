@@ -1562,21 +1562,31 @@ page_focus_frame(
  * Tab went past an end of the frame of another agent an iframe shows, which
  * has the focus: the focus goes on after the iframe (or before it, going
  * back).  The page is laid out as it is now.  Nothing moves when the focus
- * has gone elsewhere since.
+ * has gone elsewhere since.  *left is set when the move went past an end of
+ * the page (page_focus_move).
  */
 int
 page_focus_leave_frame(
 	struct page *page,
 	struct dom_element *element,
-	int backward)
+	int backward,
+	int *left)
 {
-	int left;
+	int error;
 
 	/* The iframe still has the focus. */
+	*left = 0;
 	(void)page_layout_current(page);
 	if (input_focused(page) != element)
 		return 0;
-	return page_focus_move(page, backward, &left);
+
+	/* The focus goes on from the iframe, or past an end of the page. */
+	error = page_focus_move(page, backward, left);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the focus has moved on. */
+	return 0;
 }
 
 /*
