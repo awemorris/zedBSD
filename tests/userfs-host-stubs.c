@@ -1575,6 +1575,11 @@ userfs_mount_init(void)
 	return 0;
 }
 
+void
+userfs_file_init(void)
+{
+}
+
 int
 userfs_mount_request(
 	struct file *file,
@@ -2378,6 +2383,18 @@ userfs_stub_printf(
 	va_start(ap, fmt);
 	(void)vprintf(fmt, ap);
 	va_end(ap);
+}
+
+/* Lets the other threads run for a while, in real time. */
+void
+userfs_stub_sleep_ms(
+	unsigned milliseconds)
+{
+	struct timespec step;
+
+	step.tv_sec = (time_t)(milliseconds / 1000U);
+	step.tv_nsec = (long)(milliseconds % 1000U) * 1000000L;
+	(void)nanosleep(&step, NULL);
 }
 
 void
