@@ -20,6 +20,9 @@
 
 #include <stdint.h>
 
+/* The longest message that is taken whole. */
+#define MAIL_BODY_MAX	(256ULL * 1024ULL * 1024ULL)
+
 struct mb_folder;
 
 /*
@@ -47,6 +50,20 @@ struct mail_remote {
 	void (*folders)(struct mail_line *line, struct ol_outcome *outcome);	/* makes the table's folders those of the service */
 	const char *scope;	/* what page asks for; a new one makes everything be read again */
 	void (*page)(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);	/* as ol_page_fn; page is empty unless OL_DONE */
+
+	/*
+	 * The whole message as it was sent (RFC 5322), from the start of the
+	 * file output, whose length becomes that of the message.  OL_MISSING: the
+	 * service has it no more.
+	 */
+	void (*body)(struct mail_line *line, const char *id, int output, struct ol_outcome *outcome);
+
+	/*
+	 * Looks for text in the whole mailbox: puts at most 50 records under
+	 * k/found/<serial>/ into the batch, which the caller commits.  more: the
+	 * service has others.  NULL: the service cannot search.
+	 */
+	void (*search)(struct mail_line *line, const char *text, int64_t serial, struct ol_batch *batch, int *more, struct ol_outcome *outcome);
 };
 
 int64_t mail_line_now(const struct mail_line *line);

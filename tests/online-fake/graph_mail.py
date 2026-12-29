@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 # Microsoft Graph mail service module for tests/online-fake/server.py: the
 # folders and messages of one mailbox, with paging, incremental changes
-# (delta) and the request headers a real client must send.
+# (delta), bodies, search and the request headers a real client must send.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
+import base64
 import datetime
 import json
 import re
@@ -47,6 +48,8 @@ class GraphMailStore:
         self.bad_delta = None
         self.no_link = False
         self.extra_elements = []
+        self.bodies = 0
+        self.searches = 0
 
     def load(self, data):
         with self.lock:
@@ -73,7 +76,8 @@ class GraphMailStore:
 
     def _put_message(self, raw):
         message = {"id": str(raw["id"]), "folder": "", "subject": "", "from": None, "to": [], "cc": [],
-                   "date": 0, "read": False, "draft": False, "file": False, "mid": "", "preview": ""}
+                   "date": 0, "read": False, "draft": False, "file": False, "mid": "", "preview": "",
+                   "raw_b64": None, "raw_size": None, "claim_size": None}
         message.update({key: raw[key] for key in message if key in raw})
         self.messages[message["id"]] = message
         self._record(message["folder"], "full", message)
@@ -145,7 +149,8 @@ class GraphMailStore:
                 self._set(payload)
 
     def get_stats(self):
-        return {}
+        with self.lock:
+            return {"bodies": self.bodies, "searches": self.searches}
 
     def get_data(self):
         with self.lock:
@@ -175,6 +180,13 @@ class GraphMailStore:
         match = re.match(r"^/v1\.0/me/mailFolders/([^/]+)/messages$", path)
         if match:
             return self._newest(req, urllib.parse.unquote(match.group(1)))
+
+        if path == "/v1.0/me/messages":
+            return self._search(req)
+
+        match = re.match(r"^/v1\.0/me/messages/([^/]+)/\$value$", path)
+        if match:
+            return self._body(urllib.parse.unquote(match.group(1)))
 
         match = re.match(r"^/v1\.0/me/messages/([^/]+)$", path)
         if match:
@@ -270,6 +282,8 @@ class GraphMailStore:
             "bodyPreview": message["preview"],
             "parentFolderId": message["folder"],
         }
+        if not message["folder"]:
+            del whole["parentFolderId"]
         if only is not None:
             names = {OBJECT_FIELDS[key] for key in only} | {"id"}
             return {key: value for key, value in whole.items() if key in names}
@@ -378,6 +392,46 @@ class GraphMailStore:
             if message is None:
                 return error(404, "ErrorItemNotFound")
             return reply(200, self._message_object(message, self._select(req)))
+
+    def _raw(self, message):
+        if message["raw_b64"] is not None:
+            return base64.b64decode(message["raw_b64"])
+        if message["raw_size"] is not None:
+            return bytes((i * 7) & 0xff for i in range(message["raw_size"]))
+        sender = message["from"][1] if message["from"] else ""
+        return f"From: {sender}\r\nSubject: {message['subject']}\r\n\r\n{message['preview']}\r\n".encode("utf-8")
+
+    def _body(self, message_id):
+        with self.lock:
+            message = self.messages.get(message_id)
+            if message is None:
+                return error(404, "ErrorItemNotFound")
+            self.bodies += 1
+            if message["claim_size"] is not None:
+                # Says it is longer than it sends.
+                return (200, {"Content-Type": "text/plain", "Content-Length": str(message["claim_size"])}, b"")
+            return (200, {"Content-Type": "text/plain"}, self._raw(message))
+
+    def _search(self, req):
+        query = req["query"]
+        with self.lock:
+            text = query.get("$search", [""])[0]
+            if len(text) < 2 or not text.startswith('"') or not text.endswith('"') or "$select" not in query:
+                return error(400, "ErrorInvalidUrlQuery")
+            self.searches += 1
+            words = re.sub(r"\\(.)", r"\1", text[1:-1]).lower().split()
+            found = []
+            for message in self.messages.values():
+                sender = " ".join(message["from"]) if message["from"] else ""
+                holds = " ".join((message["subject"], message["preview"], sender)).lower()
+                if all(word in holds for word in words):
+                    found.append(message)
+            found.sort(key=lambda m: (-m["date"], m["id"]))
+            select = self._select(req)
+            payload = {"value": [self._message_object(m, select) for m in found[:50]]}
+            if len(found) > 50:
+                payload["@odata.nextLink"] = self._link(req, "$skiptoken=more")
+            return reply(200, payload)
 
 
 STORE = GraphMailStore()

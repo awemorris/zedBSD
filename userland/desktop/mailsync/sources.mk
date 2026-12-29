@@ -12,4 +12,5 @@ MAILSYNC_SHARED_SOURCES := \
 MAILSYNC_REMOTE_SOURCES := \
 	userland/desktop/mailsync/graph-json.c \
 	userland/desktop/mailsync/graph.c \
-	userland/desktop/mailsync/graph-read.c
+	userland/desktop/mailsync/graph-read.c \
+	userland/desktop/mailsync/graph-fetch.c
