@@ -80,6 +80,14 @@ _Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
 #define VM_OBJECT_SYNC_TRY		0x20000000
 
 /*
+ * Internal sync flag: a write-back nobody waits for (reclaim, the writers
+ * that run by themselves).  A lack of memory it runs into leaves the pages
+ * dirty to be written again, and is not recorded against the file or its
+ * mount, where a later fsync() would report it.
+ */
+#define VM_OBJECT_SYNC_BACKGROUND	0x08000000
+
+/*
  * The registry of shared objects, in most-recently-published order.
  *
  * A file-backed object lives here for as long as any mapping, cache
@@ -186,6 +194,8 @@ int vm_object_cache_retainable(struct vm_object *object);
  * counted one operation and taken one reference, which this call uses up.
  */
 void vm_object_sync_inode_end(struct vm_object *object, int error);
+void vm_object_sync_inode_end_unrecorded(struct vm_object *object, int error);
+int vm_object_sync_inode_background(struct inode *inode);
 int vm_object_inode_unnamed(const struct inode *inode);
 int vm_object_inode_cacheable(const struct inode *inode);
 

@@ -32,7 +32,7 @@ SWAP = "src/kern/vm/swap.c"
 # (id, file, [(text to find exactly once, replacement)], what the mistake is)
 MUTATIONS = [
     ("S1", PAGEOUT,
-     [("expired = now - *started >= limit;", "expired = now - *started >= limit && 0;")],
+     [("expired = slept && waited >= limit;", "expired = slept && waited >= limit && 0;")],
      "the time limit is not looked at"),
     ("S2", PAGEOUT,
      [("if (killed || thread->terminate_requested)\n\t\t\treturn ENOMEM;\n\t}\n\n\t/* Times",
@@ -65,6 +65,21 @@ MUTATIONS = [
      [("if (slept)\n\t\t\tvm_commit_stall_note(",
        "if (slept || 1)\n\t\t\tvm_commit_stall_note(")],
      "a stall is reported for a caller that never slept"),
+    ("T1", PAGEOUT,
+     [("counted = 1;\n\twaited", "counted = 0;\n\twaited")],
+     "a system call counts the time since each first try"),
+    ("T2", PAGEOUT,
+     [("thread->proc != &process0)", "thread->proc != NULL)")],
+     "a kernel thread's waits add up for ever"),
+    ("T3", PAGEOUT,
+     [("(flags & WAITQ_INTERRUPTIBLE) == 0 &&", "")],
+     "a fault of an instruction is cut by what a call slept"),
+    ("T4", PAGEOUT,
+     [("ticks = 1;\n", "ticks = 0;\n")],
+     "a wait woken at once costs nothing"),
+    ("T5", PAGEOUT,
+     [("expired = slept && waited >= limit;", "expired = waited >= limit;")],
+     "an operation is refused without having slept"),
 ]
 
 

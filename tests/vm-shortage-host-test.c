@@ -20,6 +20,12 @@
  * limit with one report, and that a wait made while free memory is already
  * at the worker's target sleeps its whole time on a queue nothing wakes.
  *
+ * It checks what the limit counts: for a system call of a process, the time
+ * the waits slept, added up over every operation of the call and not the
+ * time between them, a wait woken at once counting a tick; for a kernel
+ * thread and an interruptible wait, the time since the first try.  An
+ * operation sleeps once before it is refused.
+ *
  * It also checks the wait of a thread marked as ending: it sleeps past a
  * kill and a retirement, to a deadline its process shares, takes a new one
  * only a time limit after the last has passed, and reports a stall only when
@@ -58,6 +64,9 @@ static struct thread waiter;
 static struct thread worker;
 static struct thread *current;
 static struct process process;
+
+/* The kernel's own process, whose threads make no system call. */
+struct process process0;
 
 /* The clock and what the models say. */
 static uint64_t clock_now;
@@ -303,6 +312,13 @@ hook_kill(void)
 	kill_pending = 1;
 }
 
+/* The sleep is woken at once: the clock does not move. */
+static void
+hook_woken(void)
+{
+	clock_now -= VM_FREE_WAIT_MS;
+}
+
 static void
 hook_retire(void)
 {
@@ -541,6 +557,98 @@ run_ending_shares_deadline(void)
 	CHECK(sleeps == 1);
 }
 
+/*
+ * The waits of a system call add up what they slept over its operations, and
+ * nothing of the time between them; an operation after the limit sleeps once
+ * and is then refused.
+ */
+static void
+run_call_adds_sleeps(void)
+{
+	uint64_t started;
+	unsigned operation;
+
+	begin();
+	free_pages_now = 3U * MINIMUM;
+	for (operation = 0; operation < VM_STALL_REPORT_MS / VM_FREE_WAIT_MS; operation++) {
+		started = 0;
+		CHECK(wait_once(&started, 0) == 0);
+		clock_now += 100000;
+	}
+	CHECK(waiter.vm_shortage_slept == VM_STALL_REPORT_MS);
+	CHECK(stall_notes == 0);
+
+	started = 0;
+	sleeps = 0;
+	CHECK(wait_once(&started, 0) == 0);
+	CHECK(sleeps == 1);
+	CHECK(wait_once(&started, 0) == ENOMEM);
+	CHECK(sleeps == 1);
+	CHECK(stall_notes == 1);
+	CHECK(stall_ms == VM_STALL_REPORT_MS + VM_FREE_WAIT_MS);
+}
+
+/* The time between two tries of one operation is not counted. */
+static void
+run_call_ignores_work(void)
+{
+	uint64_t started;
+
+	begin();
+	started = 0;
+	CHECK(wait_once(&started, 0) == 0);
+	clock_now += 10U * VM_STALL_REPORT_MS;
+	CHECK(wait_once(&started, 0) == 0);
+	CHECK(waiter.vm_shortage_slept == 2U * VM_FREE_WAIT_MS);
+}
+
+/* A wait woken at once counts a tick, so that the limit comes. */
+static void
+run_woken_at_once(void)
+{
+	uint64_t started;
+	unsigned tries;
+	int result;
+
+	begin();
+	sleep_hook = hook_woken;
+	started = 0;
+	result = 0;
+	for (tries = 0; tries < 2U * VM_STALL_REPORT_MS && result == 0; tries++)
+		result = wait_once(&started, 0);
+	CHECK(result == ENOMEM);
+	CHECK(sleeps == VM_STALL_REPORT_MS);
+}
+
+/* A kernel thread and an interruptible wait count from their first try. */
+static void
+run_counts_from_first_try(void)
+{
+	uint64_t started;
+
+	begin();
+	waiter.proc = &process0;
+	started = 0;
+	CHECK(wait_once(&started, 0) == 0);
+	clock_now += VM_STALL_REPORT_MS;
+	CHECK(wait_once(&started, 0) == ENOMEM);
+	CHECK(waiter.vm_shortage_slept == 0);
+
+	begin();
+	started = 0;
+	CHECK(wait_once(&started, WAITQ_INTERRUPTIBLE) == 0);
+	clock_now += VM_STALL_REPORT_MS;
+	CHECK(wait_once(&started, WAITQ_INTERRUPTIBLE) == ENOMEM);
+	CHECK(waiter.vm_shortage_slept == 0);
+
+	/* What a system call slept does not cut the fault of an instruction short. */
+	begin();
+	waiter.vm_shortage_slept = VM_STALL_REPORT_MS;
+	started = 0;
+	CHECK(wait_once(&started, WAITQ_INTERRUPTIBLE) == 0);
+	CHECK(wait_once(&started, WAITQ_INTERRUPTIBLE) == 0);
+}
+
 int
 main(void)
 {
@@ -552,6 +660,10 @@ main(void)
 	run_interruptible();
 	run_ending_ignores_kill();
 	run_ending_shares_deadline();
+	run_call_adds_sleeps();
+	run_call_ignores_work();
+	run_woken_at_once();
+	run_counts_from_first_try();
 
 	printf("vm-shortage-host-test: PASS\n");
 	return 0;

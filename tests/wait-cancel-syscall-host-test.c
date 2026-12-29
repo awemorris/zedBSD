@@ -78,6 +78,14 @@ void abort(void);
 /* The token of the handler level a sigreturn case leaves. */
 #define SIGRETURN_TOKEN 5U
 
+/*
+ * What the judgment of a copy that ran short answers, and what a thread that
+ * exits left behind.
+ */
+static enum signal_fatal copy_fatal;
+static int exit_signal_seen;
+static void *exit_jump[5];
+
 /* The calling thread and its process, laid out by hand. */
 static struct process caller_process;
 static struct thread caller_thread;
@@ -114,6 +122,14 @@ static unsigned stop_until;
 static unsigned told_until;
 
 /*
+ * The ticks a copy from user memory, and each selection, sleeps for memory,
+ * and what the caller had slept when each selection was entered.
+ */
+static uint64_t copy_sleeps;
+static uint64_t selection_sleeps;
+static uint64_t selected_slept[RECORD_SLOTS];
+
+/*
  * The clock of the sleeping cases: the tick it stands at, the deadline of the
  * last sleep, how many sleeps and questions for a signal were made, and until
  * which question a signal is deliverable.
@@ -144,6 +160,9 @@ static void test_stopped_by_another(void);
 static void check_handler_restart(uint32_t number, const uintptr_t args[6], unsigned flag_index);
 static void test_sigreturn_once(void);
 static void check_sigreturn_once(unsigned stopped, unsigned told);
+static void test_sigreturn_killed(void);
+static void test_redispatch_waits_anew(void);
+static void test_stop_keeps_waits(void);
 static void test_close_once(void);
 static void test_told_of_gone(void);
 static void sleep_world_init(void);
@@ -163,6 +182,9 @@ main(void)
 	test_handler_restart();
 	test_stopped_by_another();
 	test_sigreturn_once();
+	test_sigreturn_killed();
+	test_redispatch_waits_anew();
+	test_stop_keeps_waits();
 	test_close_once();
 	test_told_of_gone();
 	test_nanosleep_told();
@@ -257,10 +279,21 @@ signal_fatal_pending(
 /* No copy runs short of memory: each result stands. */
 int
 signal_copy_again(
-	int error)
+	int error,
+	enum signal_fatal *fatal)
 {
 	(void)error;
+	*fatal = copy_fatal;
 	return 0;
+}
+
+/* A thread that exits here does not come back. */
+void
+exit1_signal(
+	int signo)
+{
+	exit_signal_seen = signo;
+	__builtin_longjmp(exit_jump, 1);
 }
 
 /* No stop of the process is pending. */
@@ -341,6 +374,7 @@ copyin(
 	size_t size)
 {
 	kern_memcpy(destination, (const void *)source, size);
+	caller_thread.vm_shortage_slept += copy_sleeps;
 
 	/* Succeeded: the address was the test's own. */
 	return 0;
@@ -451,7 +485,9 @@ record_selection(
 {
 	CHECK(select_count < RECORD_SLOTS);
 	selected_options[select_count] = options;
+	selected_slept[select_count] = caller_thread.vm_shortage_slept;
 	select_count++;
+	caller_thread.vm_shortage_slept += selection_sleeps;
 
 	/* Another thread starting a stop ends the first sleep. */
 	if (stop_on_first_selection != 0 && select_count == 1)
@@ -514,6 +550,8 @@ world_init(
 
 	kern_memset(&caller_process, 0, sizeof(caller_process));
 	kern_memset(&caller_thread, 0, sizeof(caller_thread));
+	copy_fatal = SIGNAL_FATAL_NONE;
+	exit_signal_seen = 0;
 	caller_thread.proc = &caller_process;
 	caller_thread.state = THREAD_RUNNING;
 
@@ -529,6 +567,9 @@ world_init(
 	return_calls = 0;
 	stop_until = 0;
 	told_until = 0;
+	copy_sleeps = 0;
+	selection_sleeps = 0;
+	kern_memset(selected_slept, 0, sizeof(selected_slept));
 	for (index = 0; index < RECORD_SLOTS; index++) {
 		selected_options[index] = 0;
 		stop_answers[index] = SIGNAL_STOP_RETURN_NONE;
@@ -839,6 +880,101 @@ check_sigreturn_once(
 	CHECK(kernel_syscall_handler(KERN_SYS_sigreturn, args) == -EINTR);
 	CHECK(return_calls == 1);
 	CHECK(stop_count == 0);
+}
+
+/*
+ * A sigreturn whose copy of the context ran short as the process was killed
+ * ends the process by the kill, without returning to user mode.
+ */
+static void
+test_sigreturn_killed(
+	void)
+{
+	uintptr_t args[6];
+
+	/* Lays out the one handler level the sigreturn would leave. */
+	world_init();
+	copy_fatal = SIGNAL_FATAL_KILL;
+	kern_memset(args, 0, sizeof(args));
+	args[0] = SIGRETURN_TOKEN;
+	args[1] = (uintptr_t)&user_context;
+	caller_thread.signal_depth = 1;
+	caller_thread.signal_levels[0].token = SIGRETURN_TOKEN;
+	caller_thread.signal_levels[0].user_ucontext = args[1];
+
+	/* What the call before it slept for memory is not this one's. */
+	caller_thread.vm_shortage_slept = 1000;
+
+	/* The call does not return. */
+	if (__builtin_setjmp(exit_jump) == 0) {
+		(void)kernel_syscall_handler(KERN_SYS_sigreturn, args);
+		CHECK(0);
+	}
+
+	CHECK(exit_signal_seen == SIGKILL);
+	CHECK(caller_thread.vm_shortage_slept == 0);
+}
+
+/*
+ * A call restarted after its handler returned counts its waits for memory
+ * from nothing, not from what the sigreturn's copy slept.
+ */
+static void
+test_redispatch_waits_anew(
+	void)
+{
+	uintptr_t args[6];
+
+	/* Lays out a level whose interrupted waitpid is to run again. */
+	world_init();
+	select_result = -EINTR;
+	kern_memset(args, 0, sizeof(args));
+	args[0] = SIGRETURN_TOKEN;
+	args[1] = (uintptr_t)&user_context;
+	caller_thread.signal_depth = 1;
+	caller_thread.signal_levels[0].token = SIGRETURN_TOKEN;
+	caller_thread.signal_levels[0].user_ucontext = args[1];
+	caller_thread.signal_levels[0].restart_on_return = 1;
+	caller_thread.signal_levels[0].restart_number = KERN_SYS_waitpid;
+	caller_thread.signal_levels[0].restart_args[0] = CHILD_PID;
+	caller_thread.signal_levels[0].restart_args[3] = KERN_WAIT_CANCELABLE;
+	copy_sleeps = 1000;
+
+	/* The redispatched call starts from nothing. */
+	CHECK(kernel_syscall_handler(KERN_SYS_sigreturn, args) == -EINTR);
+	CHECK(select_count == 1);
+	CHECK(selected_slept[0] == 0);
+}
+
+/*
+ * A call run again after a stop keeps what it had slept, so that the limit
+ * holds for the call as a whole.
+ */
+static void
+test_stop_keeps_waits(
+	void)
+{
+	world_init();
+	select_result = -EINTR;
+	selection_sleeps = 700;
+	stop_answers[0] = SIGNAL_STOP_RETURN_REDISPATCH;
+	stop_answers[1] = SIGNAL_STOP_RETURN_INTERRUPT;
+
+	/* What the call before this one slept is not this one's. */
+	caller_thread.vm_shortage_slept = 500;
+	CHECK(call_waitpid(KERN_WAIT_CANCELABLE, 0, 0, 0) == -EINTR);
+	CHECK(select_count == 2);
+	CHECK(selected_slept[0] == 0);
+	CHECK(selected_slept[1] == 700);
+
+	/* The same when another thread's stop ended the sleep. */
+	world_init();
+	select_result = -EINTR;
+	selection_sleeps = 700;
+	stop_on_first_selection = 1;
+	CHECK(call_waitpid(KERN_WAIT_CANCELABLE, 0, 0, 0) == -EINTR);
+	CHECK(select_count == 2);
+	CHECK(selected_slept[1] == 700);
 }
 
 /* A close that ends with EINTR is not run again. */

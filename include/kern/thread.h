@@ -313,6 +313,15 @@ struct thread {
 	 */
 	uint64_t vm_exit_deadline;
 
+	/*
+	 * The ticks the waits for memory of the thread's system call have
+	 * slept, all of them together.  A system call starts at 0, and so do
+	 * the copy of a signal frame to or from user memory, each try of it
+	 * again, and a call made again after a handler ran.  Only the thread
+	 * itself reads and writes it.
+	 */
+	uint64_t vm_shortage_slept;
+
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*
 	 * What the desktop thread balancer remembers of the thread between its

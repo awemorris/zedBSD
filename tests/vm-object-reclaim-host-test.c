@@ -207,7 +207,8 @@ vm_object_sync_range_internal(
 
 	CHECK(metadata_depth == 0 && registry_depth == 0);
 	CHECK(size == PAGE_SIZE);
-	CHECK(flags == (MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY));
+	CHECK(flags == (MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY |
+	    VM_OBJECT_SYNC_BACKGROUND));
 	CHECK(detaching == 0 && resize_owner == 0 && resize_target == 0);
 	CHECK(object->active_operations == 1);
 	(void)offset;

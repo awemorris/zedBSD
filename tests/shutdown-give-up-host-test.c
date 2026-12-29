@@ -3510,6 +3510,7 @@ vm_object_clear_page_dirty_locked(
 
 int vm_object_has_dirty_pages_locked(struct vm_object *object) { return object->dirty_pages != NULL; }
 void vm_object_sync_inode_end(struct vm_object *object, int error) { (void)error; vm_object_operation_end(object); if (refcount_put(&object->refs)) vm_object_destroy(object); }
+void vm_object_sync_inode_end_unrecorded(struct vm_object *object, int error) { vm_object_sync_inode_end(object, error); }
 int vm_object_operation_begin(struct vm_object *object) { object->active_operations++; return 0; }
 void vm_object_operation_end(struct vm_object *object) { CHECK(object->active_operations != 0); object->active_operations--; }
 unsigned vm_object_operation_end_locked(struct vm_object *object) { vm_object_operation_end(object); return 0; }

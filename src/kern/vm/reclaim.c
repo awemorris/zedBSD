@@ -854,7 +854,11 @@ reclaim_count_scan(
 	ended = false;
 	if (timed)
 		ended = kern_rtc_read_counter(&finished, &frequency);
-	if (!ended)
+	if (!ended || frequency == 0U)
+		return;
+
+	/* A count read on another processor may be behind the one at the start. */
+	if (finished < started)
 		return;
 
 	micros = (finished - started) * 1000000U / frequency;

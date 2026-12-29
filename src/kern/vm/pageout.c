@@ -136,9 +136,11 @@ vm_reclaim_wait_free(
  * The caller holds no mark of the VM or of an object: no BUSY mapping, no
  * region hold, no backing ownership, and no lock that the frees it waits
  * for could need.  It keeps *started, zero at first, across the tries of
- * one operation.  After VM_STALL_REPORT_MS of them the wait gives up, so
- * that a caller holding something of its own (a driver's mutex, a read
- * lease) gives it back, and the stall is reported once.
+ * one operation.  The wait gives up after VM_STALL_REPORT_MS, so that a
+ * caller holding something of its own (a driver's mutex, a read lease) gives
+ * it back, and the stall is reported once.  For a system call of a process
+ * that is so much sleep, added up over all of its waits; for a kernel thread
+ * and an interruptible wait, so long since the first try.
  *
  * Reports 0 to try again, EINTR when an interruptible sleep was cut, and
  * ENOMEM when the caller must give up: inside the metadata lock, without a
@@ -161,6 +163,10 @@ vm_reclaim_wait_retry(
 	uint64_t limit;
 	uint64_t sequence;
 	uint64_t deadline;
+	uint64_t before;
+	uint64_t after;
+	uint64_t waited;
+	uint64_t ticks;
 	size_t free_pages;
 	size_t target;
 	unsigned long irq;
@@ -168,6 +174,7 @@ vm_reclaim_wait_retry(
 	int worker;
 	int killed;
 	int exiting;
+	int counted;
 	int slept;
 	int expired;
 	int error;
@@ -208,18 +215,39 @@ vm_reclaim_wait_retry(
 	if (!slept)
 		*started = now;
 
-	/* Gives up after the limit, or at the deadline of an ending thread. */
+	/*
+	 * A system call of a process counts the time its waits sleep, all of
+	 * them, so that neither the work between two waits nor a wait of each
+	 * page starts the time anew.  A kernel thread makes no system call, and
+	 * a wait a signal may cut is a fault of a user instruction: they count
+	 * the time since the first try.
+	 */
+	counted = 0;
+	if (!exiting &&
+	    (flags & WAITQ_INTERRUPTIBLE) == 0 &&
+	    thread->proc != NULL &&
+	    thread->proc != &process0)
+		counted = 1;
+	waited = now - *started;
+	if (counted)
+		waited = thread->vm_shortage_slept;
+
+	/*
+	 * Gives up after the limit, or at the deadline of an ending thread.
+	 * What is tried sleeps once before that, so that a caller that goes on
+	 * trying after it was refused does not spin.
+	 */
 	limit = kern_ms_to_ticks(VM_STALL_REPORT_MS);
 	if (exiting)
 		expired = vm_exit_deadline_passed(thread, now, limit);
 	else
-		expired = now - *started >= limit;
+		expired = slept && waited >= limit;
 	if (expired) {
 		__atomic_fetch_add(&shortage_timeouts, 1U, __ATOMIC_RELAXED);
 
 		/* A stall is reported when the caller did sleep for it. */
 		if (slept)
-			vm_commit_stall_note(site, kern_ticks_to_ms(now - *started));
+			vm_commit_stall_note(site, kern_ticks_to_ms(waited));
 		return ENOMEM;
 	}
 
@@ -242,10 +270,20 @@ vm_reclaim_wait_retry(
 	irq = spin_lock_irqsave(&pageout_lock);
 
 	sequence = waitq_sequence(queue);
-	deadline = sched_ticks() + kern_ms_to_ticks(VM_FREE_WAIT_MS);
+	before = sched_ticks();
+	deadline = before + kern_ms_to_ticks(VM_FREE_WAIT_MS);
 	error = waitq_sleep(queue, &pageout_lock, sequence, deadline, flags);
 
 	spin_unlock_irqrestore(&pageout_lock, irq);
+
+	/* Adds the sleep to the call's; one woken at once counts a tick, so that the limit comes. */
+	if (counted) {
+		after = sched_ticks();
+		ticks = after - before;
+		if (ticks == 0)
+			ticks = 1;
+		thread->vm_shortage_slept += ticks;
+	}
 
 	/* Counts the wait that was made. */
 	__atomic_fetch_add(&shortage_waits, 1U, __ATOMIC_RELAXED);

@@ -620,8 +620,8 @@ vm_object_reclaim_one(
 
 		/* Writes the page back and invalidates it, without waiting for the inode. */
 		error = vm_object_sync_range_internal(object, candidate_offset,
-		    PAGE_SIZE, MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY,
-		    0, 0, 0);
+		    PAGE_SIZE, MS_SYNC | MS_INVALIDATE | VM_OBJECT_SYNC_TRY |
+		    VM_OBJECT_SYNC_BACKGROUND, 0, 0, 0);
 
 		/* Unregisters an object the writeback left empty and unreferenced. */
 		removed = 0;
@@ -647,7 +647,7 @@ vm_object_reclaim_one(
 		if (error == 0)
 			return 0;
 
-		/* Writeback retains its error; only a busy inode is worth another file. */
+		/* A failed page stays dirty; only a busy inode is worth another file. */
 		if (error != EBUSY)
 			return ENOMEM;
 		busy++;

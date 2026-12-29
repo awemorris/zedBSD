@@ -3,6 +3,9 @@
 #
 #   sh tests/phys-pair-static-test-mutations.sh [WORKDIR]
 #
+# The copies are made in new directories under WORKDIR (default: a new
+# directory under TMPDIR, or build/tmp); nothing is removed.
+#
 # For each call of vm_phys_freed(), vm_phys_kernel_freed(), vm_phys_take()
 # and vm_phys_kernel_take() under src/kern, makes a copy of the tree's
 # src/kern with that one call replaced by a no-op and runs the check on it;
@@ -21,20 +24,23 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-WORK=${1:-$ROOT/build/tmp/phys-pair-mut}
+BASE=${TMPDIR:-$ROOT/build/tmp}
+mkdir -p "$BASE"
+WORK=${1:-$(mktemp -d "$BASE/phys-pair-mut.XXXXXX")}
 mkdir -p "$WORK"
+echo "work directory: $WORK"
 exec /usr/bin/python3 - "$ROOT" "$WORK" <<'PYEOF'
 import os
 import re
 import shutil
+import tempfile
 import subprocess
 import sys
 
 root = sys.argv[1]
 work = sys.argv[2]
 CALL = re.compile(r"\bvm_phys_(kernel_)?(freed|take)\s*\(")
-tree = os.path.join(work, "tree")
-shutil.rmtree(tree, ignore_errors=True)
+tree = tempfile.mkdtemp(prefix="tree-", dir=work)
 shutil.copytree(os.path.join(root, "src/kern"), os.path.join(tree, "src/kern"))
 
 SKIP = ("src/kern/vm/phys.c", "src/kern/vm/vmspace-fork.c",
@@ -94,7 +100,8 @@ EXTRA = [
      "task = vm_task_fork_current(child->vmspace->space, 0);",
      "task = hal_task_fork_current(child->vmspace->space, 0);"),
     ("direct hal_space_map in a fault", "src/kern/vm/vmspace-fault.c",
-     "mapped = vm_space_map(vm->space,", "mapped = hal_space_map(vm->space,"),
+     "map_attr = vm_object_page_map_attr(object_page, map_attr, &isync_stamp);\n\t\tstatus = vm_space_map(vm->space,",
+     "map_attr = vm_object_page_map_attr(object_page, map_attr, &isync_stamp);\n\t\tstatus = hal_space_map(vm->space,"),
     ("a second direct hal_space_map in the fork", "src/kern/vm/vmspace-fork.c",
      "\t\tstatus = vm_space_map(copy->space,", "\t\tstatus = hal_space_map(copy->space,"),
     ("fork: the claim of the run is not made", "src/kern/vm/vmspace-fork.c",

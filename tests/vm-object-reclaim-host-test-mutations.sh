@@ -50,6 +50,9 @@ MUTATIONS = [
     ("O7", "if (budget > VM_RECLAIM_SCAN_MAX)",
      "if (budget > VM_RECLAIM_SCAN_MAX && 0)",
      "a call looks at more pages than its bound"),
+    ("O8", "VM_OBJECT_SYNC_TRY |\n\t\t    VM_OBJECT_SYNC_BACKGROUND, 0, 0, 0);",
+     "VM_OBJECT_SYNC_TRY, 0, 0, 0);",
+     "reclaim records a lack of memory"),
 ]
 
 

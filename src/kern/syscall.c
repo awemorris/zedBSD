@@ -9321,6 +9321,7 @@ sys_sigreturn_call(
 	int restart;
 	int copy_again;
 	int error;
+	enum signal_fatal fatal;
 
 	/* Refuses a return without a token, a context or a handler to leave. */
 	if (curthread == NULL ||
@@ -9340,10 +9341,22 @@ sys_sigreturn_call(
 
 	/* Reads the context the handler hands back. */
 	level = &curthread->signal_levels[index];
+
+	/* The copy waits for memory as long as it takes, counted from here. */
+	curthread->vm_shortage_slept = 0;
 	do {
 		error = copyin(args[1], &context, sizeof(context));
-		copy_again = signal_copy_again(error);
+		copy_again = signal_copy_again(error, &fatal);
 	} while (copy_again != 0);
+
+	/*
+	 * A kill that ended the wait for memory ends the process here: another
+	 * thread may have taken it by the time the call returns.
+	 */
+	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+
+	/* A context that cannot be read leaves the handler level as it is. */
 	if (error != 0)
 		return -error;
 
@@ -11713,6 +11726,10 @@ kernel_syscall_handler(
 	syscall_restart_state_begin(thread);
 	process_cred_sync(thread);
 
+	/* The call's waits for memory are counted from here. */
+	if (thread != NULL)
+		thread->vm_shortage_slept = 0;
+
 	/*
 	 * Runs the handler, redispatching after a sigreturn, a transparent stop,
 	 * or a signal that another thread took.
@@ -11746,6 +11763,9 @@ kernel_syscall_handler(
 			    sizeof(dispatch_args));
 			thread->syscall_redispatch_valid = 0;
 			syscall_restart_state_begin(thread);
+
+			/* The handler ran in user mode: the call made again counts its waits anew. */
+			thread->vm_shortage_slept = 0;
 			continue;
 		}
 

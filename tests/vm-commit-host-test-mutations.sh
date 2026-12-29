@@ -3,6 +3,9 @@
 #
 #   sh tests/vm-commit-host-test-mutations.sh [WORKDIR]
 #
+# The copies are made in new directories under WORKDIR (default: a new
+# directory under TMPDIR, or build/tmp); nothing is removed.
+#
 # Each mutation changes one thing in a copy of src/kern/vm/commit.c,
 # phys.c or vm-commit-logic.c; the test must FAIL for it.  Prints
 # `Mn: KILLED` or `Mn: SURVIVED` and a last line with the count; exits 1 if
@@ -11,13 +14,17 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-WORK=${1:-$ROOT/build/tmp/vm-commit-mut}
+BASE=${TMPDIR:-$ROOT/build/tmp}
+mkdir -p "$BASE"
+WORK=${1:-$(mktemp -d "$BASE/vm-commit-mut.XXXXXX")}
 mkdir -p "$WORK"
+echo "work directory: $WORK"
 RES=$(clang -print-resource-dir)
 exec /usr/bin/python3 - "$ROOT" "$WORK" "$RES" <<'PYEOF'
 import concurrent.futures
 import os
 import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -293,8 +300,7 @@ CFLAGS = ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffreestand
 
 def run_one(mutation):
     ident, path, old, new, what = mutation
-    directory = os.path.join(work, ident)
-    shutil.rmtree(directory, ignore_errors=True)
+    directory = tempfile.mkdtemp(prefix=ident + "-", dir=work)
     os.makedirs(os.path.join(directory, "src/kern/vm"))
     os.makedirs(os.path.join(directory, "tests"))
     for name in SOURCES:

@@ -64,8 +64,8 @@ From the compositor to an application:
 
 - The application goes to the background. Its process is stopped.
 - The application comes to the foreground. Its process runs again.
-- The application is terminated, by the out-of-memory killer or by a manual
-  kill.
+- The application is terminated, by a manual kill. The system does not kill
+  an application because memory runs short.
 - The screen size changes, for example when an external display is connected
   or a foldable display is opened or closed.
 

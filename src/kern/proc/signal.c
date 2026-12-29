@@ -599,22 +599,31 @@ signal_terminating_pending(
 /*
  * Tests whether a copy to or from user memory that failed is worth making
  * again: a copy that ran short of memory is, until the thread is sure to
- * leave without returning to user mode.
+ * leave without returning to user mode.  The judgment of that is made once
+ * and handed back, so that the caller acts on the one reading: another thread
+ * may take a kill of the process before a second one.  A copy to be made again
+ * counts its waits for memory anew.
  */
 int
 signal_copy_again(
-	int error)
+	int error,
+	enum signal_fatal *fatal)
 {
-	enum signal_fatal fatal;
-
 	/* Only a lack of memory passes. */
+	*fatal = SIGNAL_FATAL_NONE;
 	if (error != ENOMEM)
 		return 0;
 
 	/* A thread on its way out does not wait for memory. */
-	fatal = signal_fatal_pending(curthread);
-	if (fatal != SIGNAL_FATAL_NONE)
+	*fatal = signal_fatal_pending(curthread);
+	if (*fatal != SIGNAL_FATAL_NONE)
 		return 0;
+
+	/*
+	 * The next try waits its whole time again: a copy that goes on until
+	 * memory is back is then refused once in that time, not at each wake.
+	 */
+	curthread->vm_shortage_slept = 0;
 
 	/* Succeeded: the copy is worth making again. */
 	return 1;
@@ -1522,19 +1531,17 @@ retry:
 	 * mistake: the copy has waited for memory already, and is made again
 	 * until it succeeds or the thread is on its way out.
 	 */
+	thread->vm_shortage_slept = 0;
 	do {
 		copy_error = copyout(&frame, sp, sizeof(frame));
-		copy_again = signal_copy_again(copy_error);
+		copy_again = signal_copy_again(copy_error, &fatal);
 	} while (copy_again != 0);
 
 	/* A thread that ran short on its way out leaves as that way says. */
-	if (copy_error == ENOMEM) {
-		fatal = signal_fatal_pending(thread);
-		if (fatal == SIGNAL_FATAL_KILL)
-			exit1_signal(SIGKILL);
-		if (fatal == SIGNAL_FATAL_RETIRE)
-			return;
-	}
+	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+	if (fatal == SIGNAL_FATAL_RETIRE)
+		return;
 
 	/* A frame that cannot be written is fatal. */
 	if (copy_error != 0)
