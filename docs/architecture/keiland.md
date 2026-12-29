@@ -1178,6 +1178,15 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: transform lists of SVG elements
+
+The text of the `transform` (`patternTransform`, `gradientTransform`)
+attribute is the truth. The lists and their `SVGTransform` objects are kept by
+the script group `svg-values` (`bind/surface-js/svg-values.js`), which reads
+the attribute again only when its text changed. A change of a list, of a
+transform in it or of its matrix writes the whole attribute, so it goes the
+ordinary way of a DOM change. An `animVal` list is read-only.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).

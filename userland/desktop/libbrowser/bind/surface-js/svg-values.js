@@ -145,15 +145,19 @@
     return need(receiver, MATRIX).m[index];
   }
 
-  // Writing a matrix that is a transform's makes the transform a matrix one.
+  // Writing a matrix that is a transform's makes the transform a matrix one, and writes the list it is in.
   function matrixSet(receiver, index, name, value) {
     var record = need(receiver, MATRIX);
-    record.m[index] = finiteDouble(value, setting(name, 'SVGMatrix'));
-    if (record.owner !== null) {
-      record.owner.type = TYPE_MATRIX;
-      record.owner.angle = 0;
-      record.owner.cx = 0;
-      record.owner.cy = 0;
+    var number = finiteDouble(value, setting(name, 'SVGMatrix'));
+    var owner = record.owner;
+    if (owner !== null) changing(owner, setting(name, 'SVGMatrix'));
+    record.m[index] = number;
+    if (owner !== null) {
+      owner.type = TYPE_MATRIX;
+      owner.angle = 0;
+      owner.cx = 0;
+      owner.cy = 0;
+      changed(owner);
     }
   }
 
@@ -189,6 +193,26 @@
     record.angle = angle;
     record.cx = cx;
     record.cy = cy;
+  }
+
+  // What comes before a change of a transform: its list reads the attribute again, and a read-only one refuses.
+  function changing(record, context) {
+    var list = record.list;
+    if (list === null) return;
+    sync(list);
+    if (record.list === list && list.readonly) locked(context);
+  }
+
+  // What comes after it: the list the transform is still in is written.
+  function changed(record) {
+    if (record.list !== null) store(record.list);
+  }
+
+  // One of the set methods of a transform, after its arguments are checked.
+  function applyTransform(record, method, type, angle, cx, cy, m) {
+    changing(record, executing(method, 'SVGTransform'));
+    setTransform(record, type, angle, cx, cy, m);
+    changed(record);
   }
 
   var IDENTITY = [1, 0, 0, 1, 0, 0];
@@ -730,7 +754,7 @@
       setMatrix(receiver, matrix) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 1, 'setMatrix', 'SVGTransform');
-        setTransform(record, TYPE_MATRIX, 0, 0, 0, matrixArgument(matrix, 'setMatrix', 'SVGTransform').m);
+        applyTransform(record, 'setMatrix', TYPE_MATRIX, 0, 0, 0, matrixArgument(matrix, 'setMatrix', 'SVGTransform').m);
       },
       setRotate(receiver, angle, cx, cy) {
         var record = need(receiver, TRANSFORM);
@@ -739,33 +763,36 @@
         var degrees = finiteFloat(angle, context);
         var x = finiteFloat(cx, context);
         var y = finiteFloat(cy, context);
-        setTransform(record, TYPE_ROTATE, degrees, x, y, translated(rotated(translated(IDENTITY, x, y), degrees), -x, -y));
+        var m = translated(rotated(translated(IDENTITY, x, y), degrees), -x, -y);
+        applyTransform(record, 'setRotate', TYPE_ROTATE, degrees, x, y, m);
       },
       setScale(receiver, sx, sy) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 2, 'setScale', 'SVGTransform');
         var context = executing('setScale', 'SVGTransform');
         var x = finiteFloat(sx, context);
-        setTransform(record, TYPE_SCALE, 0, 0, 0, scaled(IDENTITY, x, finiteFloat(sy, context)));
+        var m = scaled(IDENTITY, x, finiteFloat(sy, context));
+        applyTransform(record, 'setScale', TYPE_SCALE, 0, 0, 0, m);
       },
       setSkewX(receiver, angle) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 1, 'setSkewX', 'SVGTransform');
         var degrees = finiteFloat(angle, executing('setSkewX', 'SVGTransform'));
-        setTransform(record, TYPE_SKEWX, degrees, 0, 0, [1, 0, tan(degrees * PI / 180), 1, 0, 0]);
+        applyTransform(record, 'setSkewX', TYPE_SKEWX, degrees, 0, 0, [1, 0, tan(degrees * PI / 180), 1, 0, 0]);
       },
       setSkewY(receiver, angle) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 1, 'setSkewY', 'SVGTransform');
         var degrees = finiteFloat(angle, executing('setSkewY', 'SVGTransform'));
-        setTransform(record, TYPE_SKEWY, degrees, 0, 0, [1, tan(degrees * PI / 180), 0, 1, 0, 0]);
+        applyTransform(record, 'setSkewY', TYPE_SKEWY, degrees, 0, 0, [1, tan(degrees * PI / 180), 0, 1, 0, 0]);
       },
       setTranslate(receiver, tx, ty) {
         var record = need(receiver, TRANSFORM);
         required(arguments.length - 1, 2, 'setTranslate', 'SVGTransform');
         var context = executing('setTranslate', 'SVGTransform');
         var x = finiteFloat(tx, context);
-        setTransform(record, TYPE_TRANSLATE, 0, 0, 0, translated(IDENTITY, x, finiteFloat(ty, context)));
+        var m = translated(IDENTITY, x, finiteFloat(ty, context));
+        applyTransform(record, 'setTranslate', TYPE_TRANSLATE, 0, 0, 0, m);
       }
     },
 
