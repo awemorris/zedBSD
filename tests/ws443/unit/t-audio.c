@@ -650,6 +650,28 @@ wait_jack(
 	return 0;
 }
 
+/* Waits until the worker has applied the initial route after reading the jack. */
+static int
+wait_route_ready(
+	unsigned ms)
+{
+	struct ace_controller *ctl;
+	enum ace_out out;
+	unsigned waited;
+
+	ctl = controller();
+	out = ACE_OUT_NONE;
+	for (waited = 0; waited < ms; waited++) {
+		mutex_lock(&ctl->ctl_mutex);
+		out = ctl->route_out;
+		mutex_unlock(&ctl->ctl_mutex);
+		if (out != ACE_OUT_NONE)
+			return 1;
+		usleep(1000);
+	}
+	return 0;
+}
+
 /* Attaches the controller and waits for the device node to be published. */
 static void
 up(void)
@@ -659,6 +681,7 @@ up(void)
 	CHECK(wait_log("ace: setup done in", 5000));
 	CHECK(wait_state(ACE_STATE_READY, 5000));
 	CHECK(wait_jack(5000));
+	CHECK(wait_route_ready(5000));
 }
 
 /* Detaches and checks what must hold at the end of every test. */
@@ -1684,6 +1707,13 @@ test_volume_unusable(void)
 
 	up();
 	ctl = controller();
+
+	/*
+	 * Lets the worker settle and stops its periodic poll before setting
+	 * synthetic states, so it does not wake and requeue a recovery job.
+	 */
+	ace_pci_flags_update(ctl, 0, ACE_FLAG_POLL_LCTL);
+	usleep(30000);
 	for (which = 0; which < 5U; which++) {
 		mutex_lock(&ctl->ctl_mutex);
 		if (which < 4U)
