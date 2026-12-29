@@ -10005,6 +10005,17 @@ allocation_run_abort(
 	if (error != 0)
 		return error;
 
+	/* The running transaction orders nothing over the blocks given back. */
+	mutex_lock(&ms->j3.lock);
+
+	if (ms->j3.active) {
+		ufs_ordered_settle(ms->j3.ordered, ms->j3.ordered_count,
+				   run->first << ms->super.fsbtodb,
+				   (uint64_t)run->count * (ms->super.bsize / UFS_SECTOR_SIZE));
+	}
+
+	mutex_unlock(&ms->j3.lock);
+
 	/* Succeeded. */
 	return 0;
 }
@@ -26749,8 +26760,12 @@ j3_freed_add(
 	j3 = &ms->j3;
 	mutex_lock(&j3->lock);
 
-	/* A freed block needs neither data nor zeroes from an ordered run before a seal. */
-	j3_ordered_settle_all(j3, fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
+	/*
+	 * Only the running transaction's ordered runs give a freed block up.
+	 * A closed transaction's runs keep it until that transaction is sealed.
+	 */
+	ufs_ordered_settle(j3->ordered, j3->ordered_count,
+			   fragment << ms->super.fsbtodb, ms->super.bsize / UFS_SECTOR_SIZE);
 
 	/* A journal out of service tracks nothing. */
 	if (!j3->active || j3->freed == NULL) {
@@ -27735,7 +27750,9 @@ j3_ordered_flush_run(
 		amount = (uint32_t)(count - done);
 		if (count - done > J3_ORDERED_FLUSH_SECTORS)
 			amount = J3_ORDERED_FLUSH_SECTORS;
-		error = ufs_buf_writeback_range(mountp->m_disk, sector + done, amount);
+
+		/* Writes the run's unjournaled blocks too from a line the journal pins. */
+		error = ufs_buf_writeback_cached(mountp->m_disk, sector + done, amount);
 		if (error != 0)
 			return error;
 	}
@@ -28043,10 +28060,6 @@ j3_write(
 		return 0;
 	}
 
-	/* Content the journal carries takes the place of the zeroes at once. */
-	if (ordered)
-		j3_ordered_settle_all(j3, lba, count);
-
 	/* Charges the write's new room; past the physical room the volume stops (without the gate, a commit in place makes room). */
 	error = j3_write_room(ms, mountp, lba, count, hold, content);
 
@@ -28066,6 +28079,10 @@ j3_write(
 		mutex_unlock(&j3->lock);
 		return error;
 	}
+
+	/* Settles the pages of the ordered runs under them, whose bytes are in the cache now. */
+	if (ordered)
+		j3_ordered_settle_all(j3, lba, count);
 
 	/* Records the pinned sectors in the running transaction. */
 	io_stats_record(IO_UFS_WRITE, bytes);
