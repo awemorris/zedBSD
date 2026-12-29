@@ -2649,6 +2649,9 @@ page_click_activate(
 	handled = 0;
 	if (!blank && target != NULL && target->type == DOM_ELEMENT) {
 		input_mouse_place(page, target, pointer, &mouse);
+
+		/* The click a label gives its control counts the clicks in a row as this one does. */
+		mouse.detail = pointer->clicks;
 		if (page_hit_made_summary(page, pointer->x, pointer->y) == target) {
 			/* The summary a details shows in place of one it lacks, nearer than any label or link around it, opens or closes it. */
 			handled = 1;
