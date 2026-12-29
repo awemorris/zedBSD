@@ -66,6 +66,9 @@ static pthread_t program_thread;
 /* What focus_left told of the view under test. */
 static struct heard heard;
 
+/* Set while the focus_left callback itself is to take the keyboard from the page. */
+static int callback_takes;
+
 /* The kind of view under test, for the messages. */
 static const char *kind;
 
@@ -88,6 +91,7 @@ static void test_start(void);
 static void test_empty(void);
 static void test_canceled(void);
 static void test_keyboard_back(void);
+static void test_callback_takes_focus(void);
 static void test_same_origin(void);
 static void test_other_origin(void);
 static void test_without(void);
@@ -134,6 +138,7 @@ main(
 		test_empty();
 		test_canceled();
 		test_keyboard_back();
+		test_callback_takes_focus();
 		test_same_origin();
 
 		/* A frame of another origin is shown by a view of its own threads only. */
@@ -239,6 +244,10 @@ focus_left_cb(
 	heard.backward = backward;
 	heard.right_thread = pthread_equal(pthread_self(), program_thread) != 0;
 	heard.right_view = source == view;
+
+	/* Takes the keyboard from the page inside the callback, as a program's control does. */
+	if (callback_takes)
+		(void)browser_view_focus(source, 0);
 }
 
 /* The monotonic clock in milliseconds. */
@@ -457,6 +466,25 @@ test_keyboard_back(void)
 	tab(0);
 	expect_focus("keyboard-next", "focus a", 2U);
 	expect_left("keyboard-next-left", 1U, 0);
+}
+
+/* The program may take the keyboard inside the callback: the page's window blurs, and Tab works again after it is given back. */
+static void
+test_callback_takes_focus(void)
+{
+	load("two.html");
+	tab(0);
+	tab(0);
+	callback_takes = 1;
+	tab(0);
+	callback_takes = 0;
+	expect_left("takes-left", 1U, 0);
+	expect_focus("takes-blur", "window blur", 1U);
+	(void)browser_view_focus(view, 1);
+	pump(REST_MS);
+	expect_focus("takes-back", "window focus", 1U);
+	tab(0);
+	expect_focus("takes-next", "focus a", 2U);
 }
 
 /* The document of an iframe of the page's origin stands in the page's order: past its last element is past the page's. */
