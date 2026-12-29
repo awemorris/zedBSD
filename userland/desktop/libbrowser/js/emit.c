@@ -780,7 +780,11 @@ js_emit_finish(
 		code = compiler->lazy_root;
 		error = vm_code_fill(compiler->realm->heap, code, &model, &bad_offset);
 	} else {
-		error = vm_code_create(compiler->realm->heap, &model, &code, &bad_offset);
+		error = vm_code_create_taking(compiler->realm->heap, &model, &code, &bad_offset);
+		if (model.words == NULL)
+			fc->words.items = NULL;
+		if (model.positions == NULL)
+			fc->positions.items = NULL;
 	}
 	if (error == ENOMEM)
 		js_compile_out_of_memory(compiler);

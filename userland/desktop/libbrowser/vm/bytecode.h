@@ -454,6 +454,7 @@ extern const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT];
 /* Code units (code.c). */
 extern const struct vm_cell_type vm_code_type;
 int vm_code_create(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
+int vm_code_create_taking(struct vm_heap *heap, struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
 int vm_code_create_stub(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code);
 int vm_code_fill(struct vm_heap *heap, struct vm_code *stub, const struct vm_code *model, uint32_t *bad_offset);
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);
