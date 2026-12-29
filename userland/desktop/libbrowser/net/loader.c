@@ -112,7 +112,6 @@
 #include <time.h>
 
 static int loader_client_dispatch(struct net_loader_client *client, uint64_t deadline, net_loader_unit_begin begin, net_loader_unit_end end, void *context);
-static void loader_poke(struct net_loader *loader);
 static void loader_release(struct net_loader *loader);
 static void loader_free_queue(struct net_request *queue);
 static void loader_forget(struct net_request *request);
@@ -1603,7 +1602,7 @@ loader_resolver(
 }
 
 /* Wakes the network thread from its wait (a ring before the last is drained adds nothing). */
-static void
+void
 loader_poke(
 	struct net_loader *loader)
 {
@@ -1921,6 +1920,18 @@ loader_intake(
 
 		/* Marks the asks as seen. */
 		loader->cancel_asked = 0;
+	}
+
+	/* The WebSockets a client queued something on write it at the next round. */
+	if (loader->socket_asked) {
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->channel == NULL || !request->channel->asked)
+				continue;
+			request->channel->asked = 0;
+			if (request->state == LOADER_CHANNEL)
+				request->resume = 1;
+		}
+		loader->socket_asked = 0;
 	}
 
 	/* Whether net_loader_ring rang: the caller is told at this round. */

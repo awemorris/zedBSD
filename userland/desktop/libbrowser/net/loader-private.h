@@ -20,6 +20,7 @@
 #include "net/net.h"
 #include "net/h2.h"
 #include "net/h2-message.h"
+#include "net/ws.h"
 #include "base/os-net.h"
 #include "base/os-system.h"
 #include "base/thread.h"
@@ -340,7 +341,15 @@ struct loader_decode {
  * none), the key of the handshake, whether the server accepted it (the
  * client was told then), and, under the loader's lock, the news for the
  * client, first to last, which its dispatch takes (net_request_take_socket).
- * All but the news is the network thread's once the request is handed over.
+ * Then the frames: what is read of the server's (reader), what is to be
+ * written (the network thread's own urgent frames, a pong or the answer to a
+ * close, before those the client queued in out; wire is the one being
+ * written and wire_sent how much of it went), whether a close frame went
+ * (close_sent) and came (close_got, with its code, 0 for none, and reason),
+ * and asked: the client queued something since the network thread looked.
+ * out, asked, the news and opened are under the loader's lock; the rest is
+ * the network thread's once the request is handed over, and read by the
+ * callback of the request's end.
  */
 struct loader_socket {
 	char *origin;
@@ -349,6 +358,25 @@ struct loader_socket {
 	int opened;
 	struct net_socket_event *news;
 	struct net_socket_event *news_last;
+	struct ws_reader reader;
+	struct loader_socket_chunk *urgent;
+	struct loader_socket_chunk *wire;
+	size_t wire_sent;
+	int close_sent;
+	int close_got;
+	int code;
+	struct wb_buffer reason;
+	struct loader_socket_chunk *out;
+	struct loader_socket_chunk *out_last;
+	int asked;
+};
+
+/* One frame on its way out: its bytes, how much of a message's payload it holds, and whether it is the close frame. */
+struct loader_socket_chunk {
+	struct loader_socket_chunk *next;
+	size_t payload;
+	int closes;
+	struct wb_buffer bytes;
 };
 
 /*
@@ -697,6 +725,8 @@ struct net_loader {
 	struct net_loader_client *clients;
 	size_t client_count;
 	int cancel_asked;
+	/* Whether a client queued something to write on a WebSocket. */
+	int socket_asked;
 	int urge_asked;
 	int expiry_asked;
 	int rung;
@@ -721,6 +751,7 @@ struct net_loader {
  *   ended, or started again at a redirect's Location); 0, EAGAIN (started
  *   again), or why it failed (the caller ends the request).
  * loader_end: ends a request with an outcome and hands it back.
+ * loader_poke: wakes the network thread from its wait (any thread calls it).
  * loader_prepare: makes a request's text and clears what it read.
  * loader_method_safe: whether a request is a GET or a HEAD, which asks the
  *   server to change nothing and does no harm sent twice.
@@ -739,6 +770,7 @@ int loader_begin(struct net_request *request);
 void loader_heard(struct net_request *request, const unsigned char *raw, size_t length);
 int loader_finish(struct net_request *request);
 void loader_end(struct net_request *request, int error);
+void loader_poke(struct net_loader *loader);
 int loader_prepare(struct net_request *request);
 int loader_method_safe(const struct net_request *request);
 void loader_wait(struct net_request *request, int counted);

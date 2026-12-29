@@ -376,6 +376,11 @@ struct net_socket_open {
 
 /* The news of a WebSocket, in the order they came: the server accepted it (the bytes are the subprotocol it chose). */
 #define NET_SOCKET_OPEN		1
+#define NET_SOCKET_TEXT		2	/* the bytes are a message's UTF-8 text, checked */
+#define NET_SOCKET_CLOSING	5	/* the server asked to close */
+
+/* The most bytes of one message of a WebSocket. */
+#define NET_SOCKET_MESSAGE_MAX	(256U * 1024U * 1024U)
 
 /* One news of a WebSocket, with the bytes it brought. */
 struct net_socket_event {
@@ -581,6 +586,18 @@ struct net_socket_event *net_request_take_socket(struct net_request *request);
 void net_socket_event_free(struct net_socket_event *event);
 /* Tells whether the server accepted a WebSocket, for its client's thread. */
 int net_request_socket_opened(struct net_request *request);
+
+/*
+ * net_request_socket_send: queues one message of an open WebSocket (kind is
+ *   NET_SOCKET_TEXT), and net_request_socket_close: the close frame that
+ *   starts closing it (code 0: none).  Both return 0 or why nothing was
+ *   queued.
+ * net_request_socket_end: in the callback of the request's end, the close the
+ *   server sent (clean is 1; code 1005 for none) or 1006 and no reason.
+ */
+int net_request_socket_send(struct net_request *request, int kind, const unsigned char *bytes, size_t length);
+int net_request_socket_close(struct net_request *request, int code, const unsigned char *reason, size_t length);
+void net_request_socket_end(const struct net_request *request, int *code, const char **reason, size_t *length, int *clean);
 void net_request_cancel(struct net_request *request);
 /* Whether a request was cancelled (net_request_cancel), from its client's thread. */
 int net_request_cancelled(const struct net_request *request);
