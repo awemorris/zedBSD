@@ -6688,8 +6688,8 @@ static const char prelude_source_23[] =
 	"        return f;\n"
 	"      }\n"
 	"      if (type !== 'number' && !DATE_TYPES.test(type)) return f;\n"
-	"      // A number field whose typed text is not a number has the empty value and bad input.\n"
-	"      if (v === '') { f.badInput = type === 'number' && native.controlText(el) !== ''; return f; }\n"
+	"      // A number field whose typed text is not a number has the empty value and bad input, and so has a date input filled in part.\n"
+	"      if (v === '') { f.badInput = type === 'number' ? native.controlText(el) !== '' : native.controlDatetimePartial(el); return f; }\n"
 	"      n = parse(type, v);\n"
 	"      if (n !== n) { f.badInput = true; return f; }\n"
 	"      lo = parse(type, attr(el, 'min'));\n"
@@ -6813,11 +6813,11 @@ static const char prelude_source_23[] =
 	"      if (prop in P) return;\n"
 	"      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,\n"
 	"        get: function () { return this.hasAttribute(a); },\n"
-	"        set: function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); },\n"
+	"        set: function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); },\n";
+static const char prelude_source_24[] =
 	"        configurable: true, enumerable: true\n"
 	"      });\n"
-	"    }\n";
-static const char prelude_source_24[] =
+	"    }\n"
 	"    function str(P, prop, a) {\n"
 	"      if (prop in P) return;\n"
 	"      OBJECT_DEFINE_PROPERTY(P, prop, { __proto__: null,\n"
@@ -7097,9 +7097,9 @@ static const char prelude_source_24[] =
 	"        if (d !== 'inline' && d !== 'contents') return e;\n"
 	"      }\n"
 	"      return element;\n"
-	"    }\n"
-	"    // A URL against the document's base, or '' for one that does not parse (it names no picture).\n";
+	"    }\n";
 static const char prelude_source_25[] =
+	"    // A URL against the document's base, or '' for one that does not parse (it names no picture).\n"
 	"    function absolute(url, base) { try { return new SAFE_URL(url, base).href; } catch (e) { return ''; } }\n"
 	"    function picture(url) {\n"
 	"      var p = MAP_GET(pictures, url);\n"
