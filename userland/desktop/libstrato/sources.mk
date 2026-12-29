@@ -7,6 +7,7 @@ LIBSTRATO_SOURCES := $(LIBSTRATO_DIR)/src/image.c \
 	$(LIBSTRATO_DIR)/src/wave.c \
 	$(LIBSTRATO_DIR)/src/vorbis/bits.c \
 	$(LIBSTRATO_DIR)/src/vorbis/ogg.c \
+	$(LIBSTRATO_DIR)/src/vorbis/codebook.c \
 	$(LIBSTRATO_DIR)/src/stdfile.c \
 	$(LIBSTRATO_DIR)/src/klmain.c \
 	$(LIBSTRATO_DIR)/src/klsound.c \

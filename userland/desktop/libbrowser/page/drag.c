@@ -11,6 +11,12 @@
  * gives back what comes over the view (browser_view_drag_*), so that a drag
  * may as well leave the page.
  *
+ * A drag is a session of the page: the node it starts at hears dragstart,
+ * whose listeners may cancel it or replace its data, the mouse's press is
+ * given up with pointercancel, the program drags the data, and dragend tells
+ * the node the operation done.  The data is kept apart from the page
+ * (bind_drag_begin) and each event has its own view of it.
+ *
  * A drop goes into a text control that takes typing or into an editing host,
  * where the pointer is; not inside the selection dragged.  What is dragged
  * out of an editing host is moved (Ctrl copies it), and anything else is
@@ -43,17 +49,159 @@ static int drag_outside_selection(struct page *page, const struct page_pointer *
 static int drag_into_control(struct page *page, const struct page_pointer *pointer, const struct bind_clipboard_data *forms, const struct drag_target *target);
 static int drag_into_host(struct page *page, const struct bind_clipboard_data *forms, const struct drag_target *target);
 static int drag_move_out(struct page *page, unsigned action);
+static int drag_fire(struct page *page, struct dom_node *target, const char *type, int mode, unsigned effect, int over, struct dom_node *related, const struct page_pointer *pointer, unsigned buttons, unsigned *left, int *canceled);
+static void drag_place(struct page *page, const struct page_pointer *pointer);
+static void drag_last(const struct page *page, struct page_pointer *pointer);
 
-/* Begins the page's own drag of its selection, taken from the editing host given (NULL: from none of this page's). */
+/* Sets where the drags of a page that fires their events go (page.h). */
 void
-page_drag_begin(
+page_set_drag_start(
 	struct page *page,
-	struct dom_element *source)
+	int (*drag_start)(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed),
+	int elements,
+	void *context)
 {
-	/* A drag under way is over. */
-	page_drag_end(page);
-	page->drag.active = 1;
+	page->drag_start = drag_start;
+	page->drag_elements = elements;
+	page->drag_start_context = context;
+}
+
+/* Starts a drag from a node at the press, with the pointer where it is now (page.h). */
+int
+page_drag_start(
+	struct page *page,
+	struct dom_node *node,
+	const struct bind_clipboard_data *forms,
+	const struct page_pointer *press,
+	const struct page_pointer *pointer,
+	int *started)
+{
+	struct bind_clipboard_data given;
+	struct bind_window *window;
+	struct dom_element *source;
+	uint32_t began;
+	unsigned left;
+	int connected;
+	int canceled;
+	int error;
+
+	/* Only a program that takes drags, and one drag at a time. */
+	*started = 0;
+	if (page->drag_start == NULL || page->drag.active)
+		return 0;
+
+	/* The session: its source, and the place of the press.  A move is only out of the editing host of a selection. */
+	source = NULL;
+	if (forms != NULL)
+		source = page_editing_host_of_node(node);
+	page_drag_forget(page);
+	page->drag.node = node;
 	page->drag.source = source;
+	page->drag.allowed = BROWSER_DRAG_COPY | BROWSER_DRAG_MOVE | BROWSER_DRAG_LINK;
+	drag_place(page, press);
+	began = page->drag.generation;
+
+	/* The data, with the selection's forms; a window without the prelude's hook has none, and drags nothing. */
+	error = bind_drag_begin(page_input_window(page, node), forms, &page->drag.store);
+	if (error != 0 || page->drag.store == NULL) {
+		page_drag_forget(page);
+		return error;
+	}
+
+	/* dragstart, whose listeners may write the data. */
+	canceled = 0;
+	error = drag_fire(page, node, "dragstart", BIND_DRAG_WRITE, BROWSER_DRAG_NONE, 0, NULL, press, 1U, &left, &canceled);
+
+	/* A listener may have canceled it, ended the session or taken the source out: then there is no drag. */
+	connected = 0;
+	if (error == 0 && !canceled && page->drag.generation == began)
+		connected = dom_is_connected(page->drag.node);
+	window = NULL;
+	if (connected)
+		window = page_input_window(page, page->drag.node);
+	if (window == NULL) {
+		if (page->drag.generation == began)
+			page_drag_forget(page);
+		return error;
+	}
+
+	/* What the program is given, as the listeners left it. */
+	error = bind_drag_forms(window, page->drag.store, &given);
+	if (error != 0) {
+		bind_clipboard_data_release(&given);
+		page_drag_forget(page);
+		return error;
+	}
+
+	/* The press is a drag from here: the page lets go of it, and of the selection's drag. */
+	*started = 1;
+	error = page_pointer_give_up(page, pointer);
+	page_selecting_forget(page);
+	if (error != 0 || page->drag.generation != began) {
+		bind_clipboard_data_release(&given);
+		if (page->drag.generation == began)
+			page_drag_forget(page);
+		return error;
+	}
+
+	/* The program's drag; one with no data is none. */
+	page->drag.active = 1;
+	drag_place(page, pointer);
+	if (given.count == 0U)
+		error = ENOENT;
+	else
+		error = page->drag_start(page->drag_start_context, page, &given, page->drag.allowed);
+	bind_clipboard_data_release(&given);
+
+	/* A drag the program did not take is over at once. */
+	if (error != 0) {
+		error = page_drag_end(page, BROWSER_DRAG_NONE);
+		return error;
+	}
+
+	/* Succeeded: the drag is under way. */
+	return 0;
+}
+
+/* Keeps the data of the selection a frame of another agent drags out, as a drag of this page's that fires no event (page.h). */
+int
+page_drag_take(
+	struct page *page,
+	const struct bind_clipboard_data *forms)
+{
+	struct bind_window *window;
+	int error;
+
+	/* A session of no node of this page's, which only copies. */
+	page_drag_forget(page);
+	page->drag.active = 1;
+	page->drag.allowed = BROWSER_DRAG_COPY;
+	if (page->document == NULL)
+		return 0;
+
+	/* Its data, for the events over the page. */
+	window = page_input_window(page, &page->document->node);
+	error = bind_drag_begin(window, forms, &page->drag.store);
+	if (error != 0) {
+		page_drag_forget(page);
+		return error;
+	}
+
+	/* Succeeded: the drag is under way. */
+	return 0;
+}
+
+/* Lets the session of a drag go without an event. */
+void
+page_drag_forget(
+	struct page *page)
+{
+	uint32_t generation;
+
+	/* The next session is told from this one by its number. */
+	generation = page->drag.generation;
+	memset(&page->drag, 0, sizeof(page->drag));
+	page->drag.generation = generation + 1U;
 }
 
 /*
@@ -139,13 +287,123 @@ page_drag_drop(
 	return 0;
 }
 
-/* Ends the drag. */
-void
+/* Ends the drag with the operation done, and tells the node it started at (page.h). */
+int
 page_drag_end(
-	struct page *page)
+	struct page *page,
+	unsigned action)
 {
-	/* Nothing is dragged. */
-	memset(&page->drag, 0, sizeof(page->drag));
+	struct page_pointer last;
+	uint32_t began;
+	unsigned left;
+	int connected;
+	int canceled;
+	int error;
+
+	/* The drag is over before the listeners hear of it, so that they cannot end it again. */
+	if (!page->drag.active)
+		return 0;
+	page->drag.active = 0;
+	began = page->drag.generation;
+
+	/* dragend, at a source still in its document. */
+	error = 0;
+	connected = 0;
+	if (page->drag.node != NULL && page->drag.store != NULL)
+		connected = dom_is_connected(page->drag.node);
+	if (connected) {
+		drag_last(page, &last);
+		error = drag_fire(page, page->drag.node, "dragend", BIND_DRAG_PROTECTED, action, 0, NULL, &last, 0U, &left, &canceled);
+	}
+
+	/* The session goes, unless a listener began another. */
+	if (page->drag.generation == began)
+		page_drag_forget(page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is dragged. */
+	return 0;
+}
+
+/*
+ * Fires one event of the drag at a node: the place of the pointer in the
+ * node's frame, the operation its dropEffect starts with, and whether it goes
+ * to what the pointer is over; *left is the dropEffect the listeners left.
+ * The operations the source allows are kept from an event that writes.
+ */
+static int
+drag_fire(
+	struct page *page,
+	struct dom_node *target,
+	const char *type,
+	int mode,
+	unsigned effect,
+	int over,
+	struct dom_node *related,
+	const struct page_pointer *pointer,
+	unsigned buttons,
+	unsigned *left,
+	int *canceled)
+{
+	struct bind_drag_event event;
+	struct bind_mouse mouse;
+	unsigned allowed;
+	int error;
+
+	/* The pointer, as the other events of the mouse place it. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)pointer->client_x;
+	mouse.client_y = (double)pointer->client_y;
+	mouse.page_x = (double)pointer->x;
+	mouse.page_y = (double)pointer->y;
+	mouse.button = 0;
+	mouse.buttons = buttons;
+	mouse.modifiers = pointer->modifiers;
+	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
+
+	/* The event. */
+	event.type = type;
+	event.mode = mode;
+	event.effect = effect;
+	event.over = over;
+	event.mouse = &mouse;
+	event.related = related;
+	error = bind_drag_fire(page_input_window(page, target), target, &event, page->drag.store, left, &allowed, canceled);
+	if (error != 0)
+		return error;
+	if (mode == BIND_DRAG_WRITE)
+		page->drag.allowed = allowed;
+
+	/* Succeeded: the event is dispatched. */
+	return 0;
+}
+
+/* Keeps the place of the pointer the drag saw. */
+static void
+drag_place(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	page->drag.x = pointer->x;
+	page->drag.y = pointer->y;
+	page->drag.client_x = pointer->client_x;
+	page->drag.client_y = pointer->client_y;
+	page->drag.modifiers = pointer->modifiers;
+}
+
+/* Gives the pointer at the place the drag saw last. */
+static void
+drag_last(
+	const struct page *page,
+	struct page_pointer *pointer)
+{
+	memset(pointer, 0, sizeof(*pointer));
+	pointer->x = page->drag.x;
+	pointer->y = page->drag.y;
+	pointer->client_x = page->drag.client_x;
+	pointer->client_y = page->drag.client_y;
+	pointer->modifiers = page->drag.modifiers;
 }
 
 /*

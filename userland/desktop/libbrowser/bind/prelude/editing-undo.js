@@ -231,7 +231,10 @@
     };
     UNDO.hold = function (step) { inside += step; };
     UNDO.moved = function () {
-      if (inside === 0 && applying === 0 && opened !== null && opened.host) opened = null;
+      if (inside !== 0 || applying !== 0) return;
+      if (opened !== null && opened.host) opened = null;
+      // A format held for the caret (editing-format, read after this part) goes with the move.
+      if (EDITING.forget) EDITING.forget();
     };
 
     // Puts a node of an undone or redone op back where it was, when its parent and it are still where that can be done.

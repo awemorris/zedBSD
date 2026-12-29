@@ -103,6 +103,9 @@ struct img_bitmap;
 #define DOM_NODE_HAS_DETAILS 0x200000U
 #define DOM_NODE_SUBTREE_MASK (DOM_NODE_HAS_OPTION | DOM_NODE_IMAGE_PENDING | DOM_NODE_HAS_STYLE | DOM_NODE_HAS_DETAILS)
 
+/* The DOMTokenLists an element may have: of its class, of its part, of its rel, sandbox or for attribute, and of its blocking attribute. */
+#define DOM_TOKEN_LISTS	4U
+
 /* What the user is doing with an element, which selectors ask (:hover, :active, :focus, :focus-visible, :focus-within). */
 #define DOM_USER_HOVER		0x1U
 #define DOM_USER_ACTIVE		0x2U
@@ -496,6 +499,13 @@ struct dom_control {
 	int caret_off;
 	/* The SameObject list of the control's labels, made when a script first asks for it. */
 	struct vm_object *labels_collection;
+	/*
+	 * What the user or a script chose in a file input: the page's FileList (NULL: none was made yet), how many files it
+	 * holds, and the first one's name.
+	 */
+	struct vm_object *files;
+	size_t file_count;
+	struct wb_units file_name;
 	/* The fields a date or time input shows and the user fills (datetime.c), made when first asked for; NULL until then. */
 	struct dom_datetime *datetime;
 };
@@ -739,8 +749,8 @@ struct dom_element {
 	size_t slot_node_count;
 	/* The elements a script set for ARIA attributes (NULL: none). */
 	struct dom_aria_reference *aria_references;
-	/* The DOMTokenList of the part attribute a script asked for (NULL until then). */
-	struct vm_object *part_list;
+	/* The DOMTokenLists a script asked for (NULL until then): of class, part, the element's rel, sandbox or for, and blocking. */
+	struct vm_object *token_lists[DOM_TOKEN_LISTS];
 	/*
 	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
 	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
@@ -1225,6 +1235,8 @@ struct dom_document {
 	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
 	struct dom_node *removing;
 	struct dom_node *removing_next;
+	/* Nonzero while a node moves inside its tree (moveBefore): it goes out and comes in at once, and what it holds stays as it is. */
+	int moving;
 	/* While a change of a text's data is recorded: the text, and whether its data was empty before (which :empty asks). */
 	struct dom_node *text_changing;
 	int text_was_empty;
@@ -1555,6 +1567,7 @@ void dom_slots_attribute_changed(struct dom_element *element, int ns, const stru
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
+void dom_move_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
 void dom_node_propagate_flags(struct dom_node *node, uint32_t bits);
 void dom_remove(struct dom_node *child);
 uint64_t dom_detach_serial(void);
@@ -1833,6 +1846,15 @@ int dom_input_set_value(struct dom_element *element, const uint16_t *units, size
 int dom_input_clone_value(struct dom_element *destination, const struct dom_element *source);
 int dom_input_range_before_attribute(struct dom_element *element, const struct vm_string *name);
 void dom_input_range_after_attribute(struct dom_element *element, const struct vm_string *name);
+
+/*
+ * The files of a file input (control.c).  dom_input_set_files keeps a list of count files, whose first is named by the
+ * units (count 0: none), and has the styles and the layout that show them made again when what they show changed; an
+ * element that is no file input is left alone.  dom_input_file_value writes the value a script reads: empty, or
+ * "C:\fakepath\" and the first file's name.  Both return 0 or ENOMEM.
+ */
+int dom_input_set_files(struct dom_element *element, struct vm_object *files, size_t count, const uint16_t *name, size_t length);
+int dom_input_file_value(const struct dom_element *element, struct wb_units *out);
 int dom_control_set_value(struct dom_element *element, const uint16_t *units, size_t length);
 int dom_control_take_edit(struct dom_element *element, struct wb_units *before);
 int dom_control_set_custom_error(struct dom_element *element, int custom);

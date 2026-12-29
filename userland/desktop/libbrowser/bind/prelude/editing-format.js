@@ -6,7 +6,7 @@
   // put on as elements (b, i, u, strike) and taken off again.  The DOM is changed only through put, pull and write, so that the
   // history records it; an element whose attributes would change is replaced by a copy made whole outside the document, and a
   // new element is put into the document empty and filled there.  Only the built-ins taken before any script of the page ran
-  // are used.
+  // are used.  A format asked for at a caret, or had by the text an edit takes out, is held for the text typed next.
   if (EDITING.put && EDITING.shell && typeof g.HTMLElement === 'function' && typeof g.CSSStyleDeclaration === 'function') (function () {
     var isText = EDITING.isText, isElement = EDITING.isElement, isBlock = EDITING.isBlock, within = EDITING.within,
         style = EDITING.style, length = EDITING.length, drawn = EDITING.drawn, childAt = EDITING.childAt,
@@ -26,6 +26,11 @@
     var HTML_NS = 'http://www.w3.org/1999/xhtml';
     // The lines text-decoration-line can name, in the order they are written back.
     var LINES = ['underline', 'overline', 'line-through'];
+    // The first and the last of the formatting edits (BIND_EDIT_BOLD and _STRIKE).
+    var BOLD = 15, STRIKE = 18;
+    // The format held for the text typed next, {host, ends, values}: values says true or false for each edit it decides, the
+    // others staying as they are around the caret; it holds while the selection is at ends.  null for none.
+    var pending = null;
     // The formats by the engine's edit (BIND_EDIT_BOLD, _ITALIC, _UNDERLINE and _STRIKE): the elements that give it, the one
     // made to put it on, the property that shows it (and the name its computed value is read by, as a computed declaration does
     // not answer the prototype's getPropertyValue), the word of a line, and whether a span with "normal" takes it away.
@@ -78,11 +83,18 @@
         if (isText(node) && editableAt(host, node) && drawn(node)) list[list.length] = node;
       return list;
     }
-    // The outermost inline element around a text that gives the format, within its block; null for none.
-    function carrier(host, text, f) {
+    // The outermost inline element around a node (itself, for an element) that gives the format, within its block; null for none.
+    function carrier(host, node, f) {
       var found = null, e;
-      for (e = PARENT(text); e && e !== host && !isBlock(e) && editableAt(host, e); e = PARENT(e)) if (carries(e, f)) found = e;
+      for (e = isElement(node) ? node : PARENT(node); e && e !== host && !isBlock(e) && editableAt(host, e); e = PARENT(e))
+        if (carries(e, f)) found = e;
       return found;
+    }
+    // Whether the format is on a node as an edit puts it: a line only by an element of its own, so that a link's underline is
+    // not taken for it.
+    function state(host, node, f) {
+      if (f.plain) return has(host, isText(node) ? PARENT(node) : node, f);
+      return carrier(host, node, f) !== null;
     }
 
     // ---- Changing the DOM.
@@ -320,10 +332,111 @@
       wrap(host, list, f, on);
       return list;
     }
+
+    // ---- The format held for the text typed next.
+
+    // The values held for the host's caret where it is now; null for none.
+    function current(host) {
+      var now;
+      if (pending === null || pending.host !== host) return null;
+      now = SELECTION.ends(g.document);
+      return now !== null && SELECTION.same(pending.ends, now) ? pending.values : null;
+    }
+    // Holds the values for the selection where it is; nothing when there is none.
+    function hold(host, values) {
+      var ends = SELECTION.ends(g.document);
+      pending = ends === null ? null : { __proto__: null, host: host, ends: ends, values: values };
+    }
+    // The key at a caret turns its format over for the text typed next, as it would be typed there now (a link's underline
+    // counting here, so that the key takes it off).
+    function turn(host, kind, t) {
+      var old = current(host), values = { __proto__: null }, now, k;
+      if (old !== null) for (k = BOLD; k <= STRIKE; k++) if (old[k] !== undefined) values[k] = old[k];
+      now = values[kind] !== undefined ? values[kind] : has(host, isText(t[0]) ? PARENT(t[0]) : t[0], FORMATS[kind]);
+      values[kind] = !now;
+      hold(host, values);
+    }
+    // What the text an edit puts in is to be formatted as, read before the range is taken out: at a caret what is held there,
+    // else the format of the first shown text of the range; null for no say.  Nothing is held after it.
+    function wanted(host, t) {
+      var values = null, list, k;
+      if (t[0] === t[2] && t[1] === t[3]) {
+        values = current(host);
+      } else {
+        list = texts(host, t);
+        if (list.length > 0) {
+          values = { __proto__: null };
+          for (k = BOLD; k <= STRIKE; k++) values[k] = state(host, list[0], FORMATS[k]);
+        }
+      }
+      pending = null;
+      return values;
+    }
+    // Holds the values for the caret an edit left, unless what is typed there would have them anyway.
+    function expect(host, values) {
+      var ends = SELECTION.ends(g.document), k;
+      pending = null;
+      if (ends === null) return;
+      for (k = BOLD; k <= STRIKE; k++) {
+        if (values[k] !== undefined && state(host, ends[0], FORMATS[k]) !== values[k]) {
+          hold(host, values);
+          return;
+        }
+      }
+    }
+    function forget() { pending = null; }
+    // Puts the values on the size characters typed before a boundary and gives the boundary after them.
+    function dress(host, at, size, values) {
+      var t = [at[0], at[1] - size, at[0], at[1]], k, list, last;
+      for (k = BOLD; k <= STRIKE; k++) {
+        if (values[k] === undefined || state(host, t[0], FORMATS[k]) === values[k]) continue;
+        list = change(host, t, FORMATS[k], values[k]);
+        if (list === null) continue;
+        // The texts were split, so that the typed ones are whole; the page's own code may have taken them away.
+        last = list[list.length - 1];
+        if (!within(host, last)) return at;
+        t = [last, 0, last, length(last)];
+      }
+      return [t[2], t[3]];
+    }
+
+    // ---- What execCommand's queries ask.
+
+    // How the selection has the format of an edit: {all, some}, all for every shown text of it and some for a part only; at a
+    // caret, what is held there or what is around it.  null where the selection is in no host that can be edited.
+    function query(kind) {
+      var points = SELECTION.points(g.document), host, t, list, values, f = FORMATS[kind], element, count = 0, i;
+      if (!points) return null;
+      host = SELECTION.host(points[0]);
+      if (!host) return null;
+      // Reading the range leaves a held format as it is.
+      UNDO.hold(1);
+      try { t = EDITING.plan(host, kind); } finally { UNDO.hold(-1); }
+      if (!t) return null;
+      list = texts(host, t);
+      if (list.length === 0) {
+        values = current(host);
+        if (values !== null && values[kind] !== undefined) return { __proto__: null, all: values[kind], some: false };
+        element = isText(t[0]) ? PARENT(t[0]) : t[0];
+        return { __proto__: null, all: has(host, element, f), some: false };
+      }
+      for (i = 0; i < list.length; i++) if (has(host, PARENT(list[i]), f)) count++;
+      return { __proto__: null, all: count === list.length, some: count > 0 && count < list.length };
+    }
+
+    // ---- The formatting key.
+
     // Carries out a formatting edit on the range the selection gives, keeping the selection on the same texts and its direction;
-    // false when nothing was changed.
+    // at a caret the format is held for the text typed next.  false when the DOM was not changed.
     function format(host, kind, t) {
-      var f = FORMATS[kind], ends = SELECTION.ends(g.document), points = SELECTION.points(g.document), list, on, backward, a, b, i;
+      var f = FORMATS[kind], ends, points, list, on, backward, a, b, i;
+      if (t[0] === t[2] && t[1] === t[3]) {
+        turn(host, kind, t);
+        return false;
+      }
+      pending = null;
+      ends = SELECTION.ends(g.document);
+      points = SELECTION.points(g.document);
       backward = !!ends && !!points && !SELECTION.same(ends, points);
       list = texts(host, t);
       if (list.length === 0) return false;
@@ -343,6 +456,8 @@
     }
 
     EDITING.format = format;
+    // What an edit that types or takes out text (editing.js) does with the held format.
+    EDITING.wanted = wanted; EDITING.dress = dress; EDITING.expect = expect; EDITING.forget = forget;
     // What typing with a format held and execCommand use of this part.
-    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change };
+    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change, pending: current, query: query };
   })();

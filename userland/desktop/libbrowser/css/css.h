@@ -254,6 +254,8 @@ struct css_anchor_expr {
 	float rem;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
 	float lh;
 	float rlh;
 	float vw;
@@ -1584,6 +1586,30 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_NONE
 };
 
+/* The most candidates an image-set() keeps. */
+#define CSS_IMAGE_SET_OPTIONS	32
+
+/*
+ * One option of an image-set(): its image, the resolution it is made for and
+ * the optional MIME type string this browser checks against its decoders.
+ */
+struct css_image_option {
+	struct vm_string *url;			/* NULL: a gradient */
+	const struct css_gradient *gradient;
+	float resolution;			/* dppx, 0 or more */
+	struct vm_string *type;			/* NULL: no type() */
+};
+
+/*
+ * The parsed or cascaded list of options of an image-set(), kept in the
+ * declaration's arena while parsing and in the style engine's arena once
+ * cascaded.
+ */
+struct css_image_set {
+	size_t count;
+	struct css_image_option options[];	/* as written, all of them */
+};
+
 /*
  * One item of generated content (the atoms are interned): a string, the
  * name of an attribute whose value is shown, a counter's name, or a URL.
@@ -1592,9 +1618,11 @@ struct css_content_item {
 	int kind;			/* CSS_CONTENT_ITEM_*. */
 	int counter_style;		/* CSS_COUNTER_STYLE_* (counter and counters). */
 	int is_alt;			/* 1: after the slash, the alternative text (not drawn). */
+	float density;			/* Resolution of a chosen image-set() option, or 1. */
 	struct vm_string *text;		/* The string, attribute name, counter name or URL. */
 	struct vm_string *separator;	/* The separator of counters(), else NULL. */
 	struct vm_string *style_name;	/* The counter style as written; NULL for decimal or none written. */
+	const struct css_image_set *image_set; /* Whole image-set() for computed serialization; else NULL. */
 };
 
 /*
@@ -1662,6 +1690,7 @@ struct css_background_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
@@ -1679,6 +1708,7 @@ struct css_background_layer {
 	struct vm_string *image;
 	float density;
 	const struct css_gradient *gradient;
+	const struct css_image_set *image_set;
 	int repeat;
 	int repeat_axes;
 	int clip;
@@ -1751,6 +1781,7 @@ struct css_mask_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1849,6 +1880,8 @@ struct css_border_image {
 	struct vm_string *image;
 	/* The gradient (in the engine's arena; NULL for none or a URL). */
 	const struct css_gradient *gradient;
+	/* Whole image-set() for computed border-image-source; NULL when declared directly. */
+	const struct css_image_set *image_set;
 	float density;
 	/* The slice: CSS_UNIT_NUMBER (the image's pixels) or CSS_UNIT_PERCENT. */
 	struct css_length slice[4];
@@ -2165,6 +2198,8 @@ struct css_style {
 	float background_density;
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
+	/* Whole image-set() for computed background-image of layer 0; else NULL. */
+	const struct css_image_set *background_image_set;
 	int background_repeat;
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
@@ -2288,6 +2323,7 @@ struct css_style {
 	struct vm_string *mask_image;
 	float mask_density;
 	const struct css_gradient *mask_gradient;
+	const struct css_image_set *mask_image_set;
 	int mask_repeat;
 	int mask_repeat_axes;
 	struct css_length mask_position[2];
@@ -2581,12 +2617,22 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/* What of a font a font-relative length is measured by. */
+enum css_font_measure {
+	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
+	CSS_FONT_MEASURE_ZERO,
+	CSS_FONT_MEASURE_X,
+	CSS_FONT_MEASURE_CAP,
+	CSS_FONT_MEASURE_IDEOGRAPH
+};
+
 /*
- * What picks the font a style draws text with, and the size its characters
- * are measured at (in device pixels).  It is the key of a width of the digit
- * 0 the engine keeps.
+ * Which measure is asked for, what picks the font a style draws text with,
+ * and the size its characters are measured at (in device pixels).  It is the
+ * key of a measure the engine keeps.
  */
 struct css_zero_font {
+	int measure;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
@@ -2597,7 +2643,7 @@ struct css_zero_font {
 	float size;
 };
 
-/* Tells how wide the digit 0 of a document's font is, in pixels; negative when no font tells it. */
+/* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
 typedef float (*css_zero_lookup)(void *context, const struct dom_document *document, const struct css_zero_font *font);
 
 /*
@@ -2926,15 +2972,18 @@ int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
-/* Sets how the engine measures the digit 0 of a font for the ch unit; without it ch is half an em. */
+/*
+ * Sets how the engine measures a font for the ch, ex, cap and ic units; without it
+ * ch and ex are half an em, cap 0.66 of one and ic one.
+ */
 void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup lookup, void *context);
 /*
- * Measures again the widths of the digit 0 the engine keeps when the fonts' serial moved (serial names the faces the text
+ * Measures again the measures of fonts the engine keeps when the fonts' serial moved (serial names the faces the text
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
-/* The width of one ch in pixels for the style being computed at a font size. */
-float css_engine_zero_width(struct css_engine *engine, float font_size);
+/* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
+float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /*
  * Keeps the sizes of a document's query containers, ordered by the elements'
  * addresses, for css_engine_container_size; the ones kept before go.  Without

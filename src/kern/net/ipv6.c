@@ -24,9 +24,10 @@
  * group it listens to, walks the extension headers (a fragment goes to
  * the reassembly, ipv6-frag.c) and hands the payload to ICMPv6 or a
  * registered next header.  Output takes the route, the source address
- * (RFC 6724) and the link MTU, builds the header and gives the packet to
- * neighbor discovery, to the loopback device, or to the group's Ethernet
- * address.  No packet is forwarded.
+ * (RFC 6724) and the path MTU, builds the header (fragmenting large UDP
+ * datagrams and ICMPv6 echoes per RFC 8200 and RFC 7739), and gives the
+ * packet to neighbor discovery, to the loopback device, or to the group's
+ * Ethernet address.  No packet is forwarded.
  *
  * One lock covers the records and the routes; nothing is sent, and no
  * device reference is taken or dropped, while it is held: the timer
@@ -42,6 +43,8 @@
 #include "kern/net/socket.h"
 #include "kern/clock.h"
 #include "kern/lock.h"
+#include <kern/random.h>
+#include <kern/random-crypto.h>
 #include "internal.h"
 #include "wire.h"
 #include <kern/kcrt.h>
@@ -68,6 +71,24 @@
 
 /* The metric of a connected route (the prefix of an address of the interface). */
 #define IPV6_CONNECTED_METRIC	256U
+
+/* The fragment header's length and its more-fragments bit (RFC 8200 section 4.5). */
+#define IPV6_FRAGMENT_HEADER_LENGTH	8U
+#define IPV6_FRAGMENT_MORE		0x0001U
+
+/*
+ * The largest upper-layer payload IPv6 output sends in fragments: 65535
+ * bytes less the IPv6 header.  Although ipv6-frag.c checks
+ * IPV6_FRAGMENT_PAYLOAD_MAX (65535) for the payload, reassembly.c bounds
+ * the whole reassembled packet (header plus payload) by REASSEMBLY_LARGEST
+ * (65535, matching uint16_t l3_length), so 65535 - 40 is the largest
+ * payload that can be reassembled on the receiving side.
+ */
+#define IPV6_FRAGMENT_SEND_MAX		(65535U - IPV6_HEADER_LENGTH)
+
+/* RFC 7739 fragment identification secret key size and counter bucket count. */
+#define IPV6_FRAG_KEY_BYTES		32U
+#define IPV6_FRAG_COUNTER_BUCKETS	64U
 
 /*
  * One device's IPv6: the device (the record holds a reference), its
@@ -141,13 +162,30 @@ static unsigned ipv6_protocol_count;
 static const struct in6_addr ipv6_all_nodes = { { { 0xff, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } } };
 static const struct in6_addr ipv6_loopback = { { { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } } };
 
+/*
+ * Secret keys for RFC 7739 fragment identification generation.  The first
+ * key is drawn at ipv6_init() without blocking and replaced once when the
+ * random generator becomes seeded (matching tcp_isn_key()).
+ */
+static uint8_t ipv6_frag_keys[2][IPV6_FRAG_KEY_BYTES];
+static atomic_uint_t ipv6_frag_key_index;
+static atomic_uint_t ipv6_frag_rekey_claimed;
+
+/* Per-(source, destination) bucket counters added to the keyed digest. */
+static atomic_uint_t ipv6_frag_counters[IPV6_FRAG_COUNTER_BUCKETS];
+
 static int ipv6_input(struct packet_buf *packet);
 static int ipv6_accepts(struct net_device *device, const struct in6_addr *destination);
 static int ipv6_extensions(struct packet_buf **walked, uint8_t *next_header, size_t *offset, size_t *field);
 static int ipv6_options(struct packet_buf *packet, size_t start, size_t length, const struct in6_addr *destination);
 static int ipv6_deliver(struct packet_buf *packet, uint8_t next_header, size_t field, const struct in6_addr *source, const struct in6_addr *destination);
 static int ipv6_next_hop(struct net_device **device, const struct in6_addr *destination, struct in6_addr *next_hop);
-static int ipv6_header_push(struct net_device *device, const struct in6_addr *source, const struct in6_addr *destination, uint8_t next_header, unsigned hop_limit, struct packet_buf *packet);
+static void ipv6_frag_key_init(void);
+static const uint8_t *ipv6_frag_key(void);
+static uint32_t ipv6_fragment_id(const struct in6_addr *source, const struct in6_addr *destination);
+static int ipv6_fragmentable(uint8_t next_header, const struct packet_buf *packet);
+static int ipv6_send_one(struct net_device *device, int multicast, int local, const uint8_t group_link[6], const struct in6_addr *next_hop, struct packet_buf *packet);
+static int ipv6_send_fragments(struct net_device *device, int multicast, int local, const uint8_t group_link[6], const struct in6_addr *next_hop, const struct in6_addr *source, const struct in6_addr *destination, uint8_t next_header, unsigned hop_limit, unsigned mtu, struct packet_buf *packet);
 static void ipv6_header_fill(struct ipv6_wire *header, const struct in6_addr *source, const struct in6_addr *destination, uint8_t next_header, unsigned hop_limit, uint8_t traffic_class, size_t payload);
 static void ipv6_interfaces_ensure(void);
 static void ipv6_interface_ensure(struct net_device *device);
@@ -175,6 +213,11 @@ ipv6_init(
 	kern_memset(ipv6_protocols, 0, sizeof(ipv6_protocols));
 	ipv6_protocol_count = 0U;
 	ipv6_due_ms = 0U;
+	kern_memset(ipv6_frag_keys, 0, sizeof(ipv6_frag_keys));
+	atomic_store_release(&ipv6_frag_key_index, 0U);
+	atomic_store_release(&ipv6_frag_rekey_claimed, 0U);
+	kern_memset(ipv6_frag_counters, 0, sizeof(ipv6_frag_counters));
+	ipv6_frag_key_init();
 
 	/* ICMPv6's path MTUs, and neighbor discovery's cache. */
 	icmp6_init();
@@ -237,11 +280,16 @@ ipv6_output(
 	unsigned hop_limit,
 	struct packet_buf *packet)
 {
+	struct ipv6_link link;
+	struct ipv6_wire *header;
 	struct in6_addr next_hop;
 	struct in6_addr chosen;
 	uint8_t group_link[6];
+	unsigned mtu;
+	size_t payload;
 	int multicast;
 	int local;
+	int can_fragment;
 	int error;
 
 	/* A packet and a destination. */
@@ -300,38 +348,62 @@ ipv6_output(
 		source = &chosen;
 	}
 
-	/* The header, a group's with the hop limit 1 unless one is given. */
-	if (hop_limit == 0U && multicast)
-		hop_limit = 1U;
-	error = ipv6_header_push(device, source, destination, next_header, hop_limit, packet);
+	/* The link values: the hop limit and the MTU (the path's may be smaller). */
+	error = ipv6_link_get(device, &link);
 	if (error != 0) {
 		net_device_release(device);
 		packet_buf_free(packet);
 		return error;
 	}
 
-	/* A group: its Ethernet address. */
-	if (multicast) {
+	if (hop_limit == 0U && multicast)
+		hop_limit = 1U;
+	else if (hop_limit == 0U)
+		hop_limit = link.hop_limit;
+	mtu = icmp6_path_mtu(destination, link.mtu, next_header);
+
+	/* Resolves the Ethernet group address once when sending to a multicast group. */
+	kern_memset(group_link, 0, sizeof(group_link));
+	if (multicast)
 		in6_multicast_link(group_link, destination);
-		error = ethernet_output(device, group_link, ETHERNET_TYPE_IPV6, packet);
+
+	/* Sends whole without a fragment header when it fits the path MTU. */
+	payload = packet->length;
+	if (payload <= 0xffffU && payload + IPV6_HEADER_LENGTH <= mtu) {
+		header = packet_buf_push(packet, sizeof(*header));
+		if (header == NULL) {
+			net_device_release(device);
+			packet_buf_free(packet);
+			return ENOBUFS;
+		}
+
+		ipv6_header_fill(header, source, destination, next_header, hop_limit, packet->traffic_class, payload);
+		packet->l3_offset = (uint16_t)(packet->data - packet->storage);
+		error = ipv6_send_one(device, multicast, local, group_link, &next_hop, packet);
 		net_device_release(device);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the unfragmented packet was sent or held. */
+		return 0;
 	}
 
-	/* The host's own address: round the loopback device. */
-	if (local) {
-		error = ethernet_output(device, device->hwaddr, ETHERNET_TYPE_IPV6, packet);
+	/* Only UDP datagrams and ICMPv6 echo requests/replies may be fragmented. */
+	can_fragment = ipv6_fragmentable(next_header, packet);
+	if (!can_fragment) {
 		net_device_release(device);
-		return error;
+		packet_buf_free(packet);
+		return EMSGSIZE;
 	}
 
-	/* A neighbor: resolved (or the packet held) by neighbor discovery. */
-	error = nd6_output(device, &next_hop, packet);
+	/* Sends the oversized payload as RFC 8200 fragments. */
+	error = ipv6_send_fragments(device, multicast, local, group_link, &next_hop, source, destination, next_header,
+	    hop_limit, mtu, packet);
 	net_device_release(device);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: sent or held. */
+	/* Succeeded: every fragment was sent or held. */
 	return 0;
 }
 
@@ -1749,49 +1821,260 @@ ipv6_deliver(
 }
 
 /*
- * Puts the IPv6 header in front of a payload for device: hop_limit (0
- * for the interface's), and the path MTU, which a payload that does not
- * fit breaks (no fragment is made).  The packet is not consumed.
- * Returns 0, ENODEV, EMSGSIZE or ENOBUFS.
+ * Draws the initial secret key for fragment identification without blocking;
+ * if the RNG is not seeded yet, ipv6_frag_key() replaces it once seeded.
+ */
+static void
+ipv6_frag_key_init(
+	void)
+{
+	int seeded;
+	int error;
+
+	/* Samples whether the generator was already seeded before drawing. */
+	seeded = kern_random_seeded();
+	error = kern_random_read(ipv6_frag_keys[0], IPV6_FRAG_KEY_BYTES, 0U);
+
+	/* Marks the key permanent when drawn from a seeded generator. */
+	if (error == 0 && seeded)
+		atomic_store_release(&ipv6_frag_rekey_claimed, 1U);
+}
+
+/*
+ * Returns the active secret key for fragment identification, upgrading once
+ * from the boot-time key to a seeded key as soon as kern_random_seeded() holds.
+ */
+static const uint8_t *
+ipv6_frag_key(
+	void)
+{
+	unsigned index;
+	unsigned claimed;
+	unsigned expected;
+	int exchanged;
+	int seeded;
+	int error;
+
+	/* Uses the seeded key once published. */
+	index = atomic_load_acquire(&ipv6_frag_key_index);
+	if (index != 0U)
+		return ipv6_frag_keys[1];
+
+	/* Uses the initial key while rekeying is already claimed or unseeded. */
+	claimed = atomic_load_acquire(&ipv6_frag_rekey_claimed);
+	if (claimed != 0U)
+		return ipv6_frag_keys[0];
+	seeded = kern_random_seeded();
+	if (!seeded)
+		return ipv6_frag_keys[0];
+
+	/* Claims the single transition to the seeded key. */
+	expected = 0U;
+	exchanged = atomic_compare_exchange(&ipv6_frag_rekey_claimed, &expected, 1U);
+	if (!exchanged)
+		return ipv6_frag_keys[0];
+
+	/* Draws the seeded key; keeps the initial one on failure. */
+	error = kern_random_read(ipv6_frag_keys[1], IPV6_FRAG_KEY_BYTES, 0U);
+	if (error != 0)
+		return ipv6_frag_keys[0];
+
+	/* Publishes the seeded key after its bytes are visible. */
+	atomic_store_release(&ipv6_frag_key_index, 1U);
+
+	/* Succeeded: returns the seeded key. */
+	return ipv6_frag_keys[1];
+}
+
+/*
+ * Computes an unpredictable per-(source, destination) 32-bit fragment
+ * identification per RFC 7739 using a keyed digest offset plus a bucket counter.
+ */
+static uint32_t
+ipv6_fragment_id(
+	const struct in6_addr *source,
+	const struct in6_addr *destination)
+{
+	struct blake2s_state hash;
+	uint8_t digest[BLAKE2S_DIGEST_BYTES];
+	const uint8_t *key;
+	uint32_t base;
+	uint32_t bucket;
+	unsigned step;
+
+	/* Hashes the secret key and address pair into a base offset and bucket index. */
+	key = ipv6_frag_key();
+	blake2s_init(&hash);
+	blake2s_update(&hash, key, IPV6_FRAG_KEY_BYTES);
+	blake2s_update(&hash, source->s6_addr, 16U);
+	blake2s_update(&hash, destination->s6_addr, 16U);
+	blake2s_final(&hash, digest);
+	base = wire_get32(digest);
+	bucket = wire_get32(digest + 4) & (IPV6_FRAG_COUNTER_BUCKETS - 1U);
+
+	/* Scrubs the intermediate digest state from the stack. */
+	kern_memset_explicit(&hash, 0, sizeof(hash));
+	kern_memset_explicit(digest, 0, sizeof(digest));
+
+	/* Advances the bucket counter so consecutive datagrams do not collide. */
+	step = atomic_fetch_add_relaxed(&ipv6_frag_counters[bucket], 1U);
+
+	/* Succeeded: returns the RFC 7739 identification (0 is valid). */
+	return base + (uint32_t)step;
+}
+
+/* Tells whether an upper-layer payload may be fragmented on IPv6 output. */
+static int
+ipv6_fragmentable(
+	uint8_t next_header,
+	const struct packet_buf *packet)
+{
+	/* UDP datagrams may be fragmented. */
+	if (next_header == IPPROTO_UDP)
+		return 1;
+
+	/* ICMPv6 echo requests and replies may be fragmented; ND, MLD and errors may not. */
+	if (next_header == IPV6_NEXT_ICMPV6 &&
+	    packet->length >= 1U &&
+	    (packet->data[0] == ICMP6_ECHO_REQUEST || packet->data[0] == ICMP6_ECHO_REPLY))
+		return 1;
+
+	/* Everything else must fit the path MTU whole. */
+	return 0;
+}
+
+/*
+ * Hands a complete IPv6 packet (header at packet->data) to multicast,
+ * loopback, or neighbor discovery; packet is always consumed, device stays held.
  */
 static int
-ipv6_header_push(
+ipv6_send_one(
 	struct net_device *device,
+	int multicast,
+	int local,
+	const uint8_t group_link[6],
+	const struct in6_addr *next_hop,
+	struct packet_buf *packet)
+{
+	int error;
+
+	/* Group and loopback destinations go straight to Ethernet. */
+	if (multicast)
+		error = ethernet_output(device, group_link, ETHERNET_TYPE_IPV6, packet);
+	else if (local)
+		error = ethernet_output(device, device->hwaddr, ETHERNET_TYPE_IPV6, packet);
+	else
+		error = nd6_output(device, next_hop, packet);
+
+	/* Propagates a link or neighbor failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the packet was sent or held. */
+	return 0;
+}
+
+/*
+ * Sends a payload as IPv6 fragments fitting mtu (RFC 8200 section 4.5);
+ * packet is always consumed, and the caller keeps its device reference.
+ */
+static int
+ipv6_send_fragments(
+	struct net_device *device,
+	int multicast,
+	int local,
+	const uint8_t group_link[6],
+	const struct in6_addr *next_hop,
 	const struct in6_addr *source,
 	const struct in6_addr *destination,
 	uint8_t next_header,
 	unsigned hop_limit,
+	unsigned mtu,
 	struct packet_buf *packet)
 {
+	struct packet_buf *piece;
+	struct ipv6_fragment_wire *fragment;
 	struct ipv6_wire *header;
-	struct ipv6_link link;
-	size_t payload;
-	unsigned mtu;
+	void *payload;
+	size_t step;
+	size_t offset;
+	size_t length;
+	uint32_t identification;
+	uint16_t offset_flags;
 	int error;
 
-	/* The link values: the hop limit and the MTU (the path's may be smaller). */
-	error = ipv6_link_get(device, &link);
-	if (error != 0)
-		return error;
-	if (hop_limit == 0U)
-		hop_limit = link.hop_limit;
-	mtu = icmp6_path_mtu(destination, link.mtu, next_header);
-
-	/* No fragment is made: a payload that does not fit is refused. */
-	payload = packet->length;
-	if (payload + IPV6_HEADER_LENGTH > mtu || payload > 0xffffU)
+	/* Enforces the reassembly payload limit and ensures at least 8 bytes fit per fragment. */
+	if (packet->length > IPV6_FRAGMENT_SEND_MAX ||
+	    mtu < IPV6_HEADER_LENGTH + IPV6_FRAGMENT_HEADER_LENGTH + 8U) {
+		packet_buf_free(packet);
 		return EMSGSIZE;
+	}
 
-	/* The header. */
-	header = packet_buf_push(packet, sizeof(*header));
-	if (header == NULL)
-		return ENOBUFS;
+	/* Fragment payload size is (mtu - 40 - 8) rounded down to an 8-byte multiple. */
+	step = ((size_t)(mtu - IPV6_HEADER_LENGTH - IPV6_FRAGMENT_HEADER_LENGTH) / 8U) * 8U;
+	identification = ipv6_fragment_id(source, destination);
 
-	/* Its fields. */
-	ipv6_header_fill(header, source, destination, next_header, hop_limit, packet->traffic_class, payload);
-	packet->l3_offset = (uint16_t)(packet->data - packet->storage);
+	/* Emits each fragment in order; aborts immediately on any allocation or send error. */
+	for (offset = 0U; offset < packet->length; offset += length) {
+		length = packet->length - offset;
+		offset_flags = (uint16_t)((offset / 8U) << 3);
+		if (length > step) {
+			length = step;
+			offset_flags |= IPV6_FRAGMENT_MORE;
+		}
 
-	/* Succeeded: the header is in place. */
+		/* Allocates a fragment packet sized for this slice with headroom for headers. */
+		piece = packet_buf_alloc_for(PACKET_BUF_DEFAULT_HEADROOM, length, 0U, &error);
+		if (piece == NULL) {
+			packet_buf_free(packet);
+			return error;
+		}
+
+		/* Copies this fragment's slice of the upper-layer payload. */
+		payload = packet_buf_append(piece, length);
+		if (payload == NULL) {
+			packet_buf_free(piece);
+			packet_buf_free(packet);
+			return ENOBUFS;
+		}
+		kern_memcpy(payload, packet->data + offset, length);
+		piece->traffic_class = packet->traffic_class;
+
+		/* Prepends the 8-byte IPv6 fragment extension header. */
+		fragment = packet_buf_push(piece, sizeof(*fragment));
+		if (fragment == NULL) {
+			packet_buf_free(piece);
+			packet_buf_free(packet);
+			return ENOBUFS;
+		}
+		fragment->next_header = next_header;
+		fragment->reserved = 0U;
+		wire_put16(fragment->offset_flags, offset_flags);
+		wire_put32(fragment->identification, identification);
+
+		/* Prepends the 40-byte IPv6 header pointing to the fragment header. */
+		header = packet_buf_push(piece, sizeof(*header));
+		if (header == NULL) {
+			packet_buf_free(piece);
+			packet_buf_free(packet);
+			return ENOBUFS;
+		}
+		ipv6_header_fill(header, source, destination, IPV6_NEXT_FRAGMENT, hop_limit,
+		    piece->traffic_class, sizeof(*fragment) + length);
+		piece->l3_offset = (uint16_t)(piece->data - piece->storage);
+
+		/* Hands the completed fragment to the outgoing link or neighbor queue. */
+		error = ipv6_send_one(device, multicast, local, group_link, next_hop, piece);
+		if (error != 0) {
+			packet_buf_free(packet);
+			return error;
+		}
+	}
+
+	/* Releases the original unfragmented payload now that all pieces are queued. */
+	packet_buf_free(packet);
+
+	/* Succeeded: all fragments sent or held. */
 	return 0;
 }
 
