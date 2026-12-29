@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- The clipboard: DataTransfer and its items, ClipboardEvent, ClipboardItem, navigator.clipboard, and the copy, cut and selectAll of
-  // execCommand; and DragEvent with a drag's data, which is a DataTransfer too.  What was pasted reaches a page through the
+  // ---- The clipboard: DataTransfer and its items, ClipboardEvent, ClipboardItem, navigator.clipboard, and execCommand with its queries
+  // (copy, cut, selectAll, editing, formatting and history commands); and DragEvent with a drag's data, which is a DataTransfer too.  What was pasted reaches a page through the
   // clipboardData of the paste event the person's own paste fires: the browser calls the hook below for the event, with what was pasted
   // in a read-only DataTransfer, and once the dispatch has returned the DataTransfer is emptied and stays so.  A script also reads the
   // clipboard with navigator.clipboard.read and readText, once the person has let it (the native clipboardRead asks and gives what was
@@ -16,6 +16,9 @@
     // types show).
     var OWN = 0, WRITE = 1, READ = 2, GONE = 3, PROTECTED = 4;
     var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7, HISTORY_UNDO = 8, HISTORY_REDO = 9;
+    var BOLD = 10, ITALIC = 11, UNDERLINE = 12, STRIKE = 13, INSERT_PARAGRAPH = 14, INSERT_LINE_BREAK = 15;
+    // The element of a new paragraph is kept by the prelude itself: no command of the browser's.
+    var SEPARATOR = 16;
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
     var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP(), FILES = new SAFE_WEAK_MAP();
     var MOUSE_EVENT = g.MouseEvent;
@@ -823,8 +826,10 @@
       configurable: true, enumerable: true
     });
 
-    // execCommand and its queries, of the clipboard's commands, selectAll, editing commands, undo and redo (a script cannot paste).
-    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML, undo: HISTORY_UNDO, redo: HISTORY_REDO }, running = false;
+    // execCommand and its queries, of the clipboard's commands, selectAll, editing, formatting and paragraph commands, undo and redo
+    // (a script cannot paste).
+    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML, undo: HISTORY_UNDO, redo: HISTORY_REDO,
+                     bold: BOLD, italic: ITALIC, underline: UNDERLINE, strikethrough: STRIKE, insertparagraph: INSERT_PARAGRAPH, insertlinebreak: INSERT_LINE_BREAK, defaultparagraphseparator: SEPARATOR }, running = false;
     function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }
     function method(name, f) { if (!(name in g.Document.prototype)) def(g.Document.prototype, name, f); }
     method('execCommand', { execCommand(name) {
@@ -833,6 +838,12 @@
       c = command(name);
       if (c === undefined || this !== g.document || running) return false;
       v = arguments.length >= 3 && arguments[2] !== undefined ? `${arguments[2]}` : '';
+      // Another value than the two elements changes nothing.
+      if (c === SEPARATOR) {
+        v = STRING_TO_LOWER_CASE(v);
+        if (v === 'div' || v === 'p') EDITING.separator = v;
+        return true;
+      }
       running = true;
       try { done = native.clipboardCommand(c, v); } finally { running = false; }
       return done;
@@ -843,8 +854,39 @@
       need(arguments, 1, 'queryCommandEnabled', 'Document');
       c = command(name);
       if (c === undefined || this !== g.document) return false;
-      if (c === SELECT_ALL) return true;
+      if (c === SELECT_ALL || c === SEPARATOR) return true;
       selected = native.clipboardSelected(c);
       return selected === true;
     } }.queryCommandEnabled);
+    // The engine's formatting edit (15 to 18) of a command that formats; 0 for another.
+    function formatOf(c) { return c >= BOLD && c <= STRIKE ? c + 5 : 0; }
+    // How the selection has the format a command names, {all, some}; null where the command is no format or cannot be given.
+    function asked(document, name) {
+      var c = command(name), kind = formatOf(c);
+      if (document !== g.document || kind === 0 || native.clipboardSelected(c) !== true || !EDITING.formatting) return null;
+      return EDITING.formatting.query(kind);
+    }
+    method('queryCommandState', { queryCommandState(name) {
+      var r;
+      need(arguments, 1, 'queryCommandState', 'Document');
+      r = asked(this, name);
+      return r !== null && r.all;
+    } }.queryCommandState);
+    method('queryCommandIndeterm', { queryCommandIndeterm(name) {
+      var r;
+      need(arguments, 1, 'queryCommandIndeterm', 'Document');
+      r = asked(this, name);
+      return r !== null && r.some;
+    } }.queryCommandIndeterm);
+    method('queryCommandValue', { queryCommandValue(name) {
+      var s, c, r;
+      need(arguments, 1, 'queryCommandValue', 'Document');
+      s = `${name}`;
+      c = command(s);
+      if (this !== g.document) return '';
+      if (c === SEPARATOR) return EDITING.separator;
+      if (formatOf(c) === 0) return '';
+      r = asked(this, s);
+      return r !== null && r.all ? 'true' : 'false';
+    } }.queryCommandValue);
   })();
