@@ -260,6 +260,29 @@ bind_highlights_range_given(
 	return 0;
 }
 
+/*
+ * The ends of a registered range may have moved, so what is painted over the
+ * page is painted again.  The copy stays as it is: the ends of a live Range
+ * are read at each use.
+ */
+void
+bind_highlights_moved(
+	struct bind_window *window)
+{
+	const struct bind_highlights *copy;
+
+	/* A document whose highlights hold no range is not painted again. */
+	if (window == NULL || window->highlights == NULL)
+		return;
+	copy = window->highlights;
+	if (copy->ranges.count == 0 && !copy->dirty)
+		return;
+
+	/* The page's picture is old. */
+	if (window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+}
+
 /* Whether a change marked the window's copy old, so that bind_highlights_refresh makes it again. */
 int
 bind_highlights_stale(
