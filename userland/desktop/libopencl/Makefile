@@ -10,6 +10,7 @@ LIBOPENCL_SOURCES := \
 	userland/desktop/libopencl/front/ocl-module.c \
 	userland/desktop/libopencl/front/ocl-pointer.c \
 	userland/desktop/libopencl/front/ocl-lower.c \
+	userland/desktop/libopencl/native/ocl-native.c \
 	src/drivers/gpu/compiler/optimize.c \
 	src/drivers/gpu/compiler/spirv.c \
 	src/drivers/gpu/i915/compiler/compile.c \
