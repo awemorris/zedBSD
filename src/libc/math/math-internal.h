@@ -10,9 +10,12 @@
  *
  * The library assumes binary64 doubles and binary32 floats rounded to
  * nearest, which every configured target provides: SSE2 on amd64, the
- * soft-float runtime on i386, and the hardware on arm64 and sparcv9.  The
- * floating-point environment is a software cell (src/libc/fenv.c) that only
- * knows round-to-nearest, so exceptions are raised here explicitly.
+ * soft-float runtime on i386, and the hardware on arm64, riscv64, and
+ * sparcv9.  On x86_64, arm64, and riscv64 the floating-point environment
+ * uses the hardware registers, while on other targets it is kept in
+ * software (src/libc/fenv.c); fesetround currently accepts only
+ * round-to-nearest, and exceptions are raised here explicitly for domain,
+ * pole, and range errors.
  */
 
 #ifndef LIBC_MATH_INTERNAL_H
