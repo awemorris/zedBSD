@@ -149,8 +149,10 @@ click_element(
 	} else if (place != NULL) {
 		bind_event_set_mouse(window, event, &place->mouse);
 	}
-	if (place != NULL)
+	if (place != NULL) {
 		event->trusted = place->trusted;
+		event->detail = vm_value_int32(place->mouse.detail);
+	}
 
 	/* Its view is the window of the element's document, and none when that document has no window (a template's contents). */
 	view = element->node.document->view;
