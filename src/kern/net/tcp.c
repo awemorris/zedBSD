@@ -1365,6 +1365,7 @@ static int tcp_persist_applies_locked(const struct tcp_endpoint *endpoint);
 static uint64_t tcp_persist_interval_locked(const struct tcp_endpoint *endpoint);
 static int tcp_persist_given_up_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_maxunack_expired_locked(const struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_timer_idle(const struct tcp_endpoint *endpoint);
 static int tcp_timer_due_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_persist_leave_locked(struct tcp_endpoint *endpoint);
 static int tcp_oldest_fits_window_locked(const struct tcp_endpoint *endpoint);
@@ -2320,6 +2321,9 @@ tcp_timer_run(
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		if (tcp_timer_idle(endpoint))
+			continue;
+
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 		due = tcp_timer_due_locked(endpoint, now);
@@ -2363,6 +2367,10 @@ tcp_timer_run(
 		/* Leaves a socket past the snapshot for the next pass. */
 		if (count >= capacity)
 			break;
+
+		/* Skips a socket with no timer or retry armed. */
+		if (tcp_timer_idle(endpoint))
+			continue;
 
 		/* Skips a socket with nothing due. */
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -2966,6 +2974,9 @@ tcp_timer_next_deadline(
 
 	/* Takes the minimum over every socket with a segment outstanding. */
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		if (tcp_timer_idle(endpoint))
+			continue;
+
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 
@@ -7077,6 +7088,44 @@ tcp_maxunack_expired_locked(
 		return 0;
 
 	/* Succeeded: no progress for that long. */
+	return 1;
+}
+
+/*
+ * Reports whether an endpoint has no timer, output retry, or orphan state
+ * armed, without taking its socket lock.
+ *
+ * A thread that arms a deadline writes it under the socket lock and then
+ * wakes the network worker (or is the worker itself), while the worker
+ * samples worker_generation under input_lock before collecting deadlines,
+ * so any deadline whose wakeup ran is visible here.  On 32-bit platforms a
+ * 64-bit load may split in two, which is safe because only zero vs.
+ * non-zero is tested and any non-zero half falls back to the lock.
+ */
+static int
+tcp_timer_idle(
+	const struct tcp_endpoint *endpoint)
+{
+	if (__atomic_load_n(&endpoint->close_deadline, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->orphaned, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.output_retry_on_pass,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.output_retry_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.unack_since, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.loss_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.send_count, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.keepalive_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
 	return 1;
 }
 
