@@ -442,6 +442,10 @@ How each system carries them out:
   dispatch.
 - A window hears a drag of any type when it accepts `KL_DROP_ANY`
   (`KL_VERSION` 136); it then answers for the ones it does not take.
+  The names of every type the drag offers are told
+  (`kl_window_drop_offer_types`, `KL_VERSION` 137), and what was dropped is
+  read by one of them (`kl_window_receive_drop_type`), several in turn; all the
+  reads of one drop wait five seconds together for the source.
 
 #### The clipboard in the browser engine
 
@@ -895,7 +899,7 @@ compositor is a complete, maintainable desktop on Linux and on a non-Linux
 POSIX system such as FreeBSD, not a Linux program with a compatibility layer.
 
 The backend covers every area where the systems differ: the network, sound,
-power, the seat and session, input devices, the display and the GPU buffers.
+power, the seat and session, input devices, the display, shared memory and the GPU buffers.
 
 ## Where libkeiland runs
 

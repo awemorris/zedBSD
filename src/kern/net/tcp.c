@@ -1086,6 +1086,14 @@ static const unsigned tcp_persist_backoff[TCP_PERSIST_SHIFT_MAX + 1U] = {
 };
 
 static struct tcp_endpoint *tcp_sockets;
+/*
+ * The last connection matched by tcp_lookup().
+ *
+ * Guarded by tcp_registry_lock: written only when a connection (never a
+ * listener) is matched by the list walk, and cleared under the same lock
+ * before an endpoint is unlinked from tcp_sockets and freed.
+ */
+static struct tcp_endpoint *tcp_lookup_last;
 static uint16_t next_ephemeral;
 static struct spinlock tcp_registry_lock;
 
@@ -1365,6 +1373,7 @@ static int tcp_persist_applies_locked(const struct tcp_endpoint *endpoint);
 static uint64_t tcp_persist_interval_locked(const struct tcp_endpoint *endpoint);
 static int tcp_persist_given_up_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_maxunack_expired_locked(const struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_timer_idle(const struct tcp_endpoint *endpoint);
 static int tcp_timer_due_locked(const struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_persist_leave_locked(struct tcp_endpoint *endpoint);
 static int tcp_oldest_fits_window_locked(const struct tcp_endpoint *endpoint);
@@ -1707,6 +1716,7 @@ tcp_init(
 	const char *line;
 
 	tcp_sockets = NULL;
+	tcp_lookup_last = NULL;
 	next_ephemeral = TCP_EPHEMERAL_FIRST;
 	spin_init(&tcp_registry_lock, LOCK_RANK_SOCKET_REGISTRY,
 	    "TCP socket registry");
@@ -2320,6 +2330,9 @@ tcp_timer_run(
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		if (tcp_timer_idle(endpoint))
+			continue;
+
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
 		due = tcp_timer_due_locked(endpoint, now);
@@ -2363,6 +2376,10 @@ tcp_timer_run(
 		/* Leaves a socket past the snapshot for the next pass. */
 		if (count >= capacity)
 			break;
+
+		/* Skips a socket with no timer or retry armed. */
+		if (tcp_timer_idle(endpoint))
+			continue;
 
 		/* Skips a socket with nothing due. */
 		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
@@ -2966,6 +2983,9 @@ tcp_timer_next_deadline(
 
 	/* Takes the minimum over every socket with a segment outstanding. */
 	for (endpoint = tcp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		if (tcp_timer_idle(endpoint))
+			continue;
+
 		socket_irq = spin_lock_irqsave(
 		    &endpoint->tcp.inet.socket.lock);
 
@@ -7077,6 +7097,44 @@ tcp_maxunack_expired_locked(
 		return 0;
 
 	/* Succeeded: no progress for that long. */
+	return 1;
+}
+
+/*
+ * Reports whether an endpoint has no timer, output retry, or orphan state
+ * armed, without taking its socket lock.
+ *
+ * A thread that arms a deadline writes it under the socket lock and then
+ * wakes the network worker (or is the worker itself), while the worker
+ * samples worker_generation under input_lock before collecting deadlines,
+ * so any deadline whose wakeup ran is visible here.  On 32-bit platforms a
+ * 64-bit load may split in two, which is safe because only zero vs.
+ * non-zero is tested and any non-zero half falls back to the lock.
+ */
+static int
+tcp_timer_idle(
+	const struct tcp_endpoint *endpoint)
+{
+	if (__atomic_load_n(&endpoint->close_deadline, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->orphaned, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.output_retry_on_pass,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.output_retry_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.unack_since, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.loss_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.send_count, __ATOMIC_RELAXED) != 0U)
+		return 0;
+	if (__atomic_load_n(&endpoint->tcp.keepalive_deadline,
+	    __ATOMIC_RELAXED) != 0U)
+		return 0;
 	return 1;
 }
 
@@ -14417,6 +14475,8 @@ tcp_close(
 			break;
 		}
 	}
+	if (tcp_lookup_last == endpoint)
+		tcp_lookup_last = NULL;
 
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
 
@@ -15060,6 +15120,17 @@ tcp_lookup(
 	wildcard = NULL;
 	irq = spin_lock_irqsave(&tcp_registry_lock);
 
+	/* Checks the last matched connection before walking the list. */
+	if (tcp_lookup_last != NULL) {
+		endpoint = tcp_lookup_last;
+		socket_irq = spin_lock_irqsave(
+		    &endpoint->tcp.inet.socket.lock);
+		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		if (match)
+			goto found;
+	}
+
 	/*
 	 * A connection matches on the full four-tuple.  The port is looked at
 	 * before the lock is taken: a socket on another port is passed by
@@ -15075,8 +15146,10 @@ tcp_lookup(
 		    &endpoint->tcp.inet.socket.lock);
 		match = tcp_connection_matches(endpoint, addresses, source_port, destination_port);
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
-		if (match)
+		if (match) {
+			tcp_lookup_last = endpoint;
 			goto found;
+		}
 	}
 
 	/* A listener matches on the port, preferring an exact address. */
@@ -15101,8 +15174,11 @@ found:
 	/* References the match unless it is being closed. */
 	if (endpoint != NULL) {
 		referenced = socket_tryref(&endpoint->tcp.inet.socket);
-		if (!referenced)
+		if (!referenced) {
+			if (tcp_lookup_last == endpoint)
+				tcp_lookup_last = NULL;
 			endpoint = NULL;
+		}
 	}
 
 	spin_unlock_irqrestore(&tcp_registry_lock, irq);
@@ -16955,6 +17031,7 @@ tcp_segment_input(
 	size_t last_payload;
 	size_t queued_bytes;
 	int whole;
+	unsigned orphaned;
 	struct tcp_input_facts facts;
 #if CONFIG_TCP_TEST_LOSS
 	int dropped;
@@ -17053,18 +17130,21 @@ tcp_segment_input(
 	 * each as it came.  net.tcpstats counts the segments merged onto
 	 * another either way.
 	 */
-	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+	if (segments == 1U) {
+		state = __atomic_load_n(&endpoint->tcp.state, __ATOMIC_RELAXED);
+		whole = 0;
+	} else {
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	state = endpoint->tcp.state;
-	whole = 0;
-	if (segments > 1 &&
-	    state == TCP_ESTABLISHED &&
-	    sequence == endpoint->tcp.receive_next)
-		whole = 1;
-	if (segments > 1)
+		state = endpoint->tcp.state;
+		whole = 0;
+		if (state == TCP_ESTABLISHED &&
+		    sequence == endpoint->tcp.receive_next)
+			whole = 1;
 		endpoint->tcp.counters.gro_merges += segments - 1U;
 
-	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
+	}
 
 #if CONFIG_TCP_TEST_LOSS
 	/* A test kernel's loss rule sees each segment. */
@@ -17582,17 +17662,15 @@ tcp_segment_input(
 
 	/* The peer answers: the persist timer does not give it up. */
 	endpoint->tcp.last_receive = now;
-	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 
 	/*
 	 * An acknowledgement retires every segment it covers, not only the
 	 * oldest, and carries the peer's current window so the next send
-	 * knows how much it may put in flight.
+	 * knows how much it may put in flight.  Keeps the socket lock from
+	 * the PAWS check above; a segment without ACK releases it now.
 	 */
 	if ((flags & TCP_ACK) != 0) {
 		tcp_discard_init(&retransmit);
-		socket_irq = spin_lock_irqsave(
-		    &endpoint->tcp.inet.socket.lock);
 		endpoint->tcp.counters.acks_in += segments;
 
 		/*
@@ -18042,6 +18120,8 @@ tcp_segment_input(
 			tcp_sack_resend(endpoint);
 			tcp_recovery_writer_wake(endpoint);
 		}
+	} else {
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 	}
 
 	/* A segment without data whose CE marks call for an acknowledgement gets one at once (RFC 9768 section 3.2.2.5.1). */
@@ -18365,24 +18445,33 @@ payload_done:
 fin_done:
 	/*
 	 * A fully acknowledged FIN of ours advances the closing states, and an
-	 * orphaned connection that has closed drops its own reference.
+	 * orphaned connection that has closed drops its own reference.  An
+	 * established connection with its file open has neither to advance nor
+	 * an orphan reference to drop; a concurrent close on another CPU
+	 * starts from ESTABLISHED after this load, and the peer's ACK for its
+	 * FIN arrives on a later segment.
 	 */
-	socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+	state = __atomic_load_n(&endpoint->tcp.state, __ATOMIC_RELAXED);
+	orphaned = __atomic_load_n(&endpoint->orphaned, __ATOMIC_RELAXED);
+	release = 0;
+	if (state != TCP_ESTABLISHED || orphaned != 0U) {
+		socket_irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
 
-	fin_acknowledged = 0;
-	if (endpoint->tcp.send_unacknowledged == endpoint->tcp.send_next)
-		fin_acknowledged = 1;
-	if (fin_acknowledged) {
-		if (endpoint->tcp.state == TCP_FIN_WAIT_1)
-			tcp_fin_wait_2_enter_locked(endpoint, now);
-		else if (endpoint->tcp.state == TCP_CLOSING)
-			tcp_time_wait_enter_locked(endpoint, now);
-		else if (endpoint->tcp.state == TCP_LAST_ACK)
-			endpoint->tcp.state = TCP_CLOSED;
+		fin_acknowledged = 0;
+		if (endpoint->tcp.send_unacknowledged == endpoint->tcp.send_next)
+			fin_acknowledged = 1;
+		if (fin_acknowledged) {
+			if (endpoint->tcp.state == TCP_FIN_WAIT_1)
+				tcp_fin_wait_2_enter_locked(endpoint, now);
+			else if (endpoint->tcp.state == TCP_CLOSING)
+				tcp_time_wait_enter_locked(endpoint, now);
+			else if (endpoint->tcp.state == TCP_LAST_ACK)
+				endpoint->tcp.state = TCP_CLOSED;
+		}
+		release = tcp_orphan_settle_locked(endpoint);
+
+		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 	}
-	release = tcp_orphan_settle_locked(endpoint);
-
-	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 
 	/* Drops the orphaned connection's own reference once it has closed. */
 	if (release)

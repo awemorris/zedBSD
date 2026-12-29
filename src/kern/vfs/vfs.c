@@ -38,6 +38,9 @@
 #include "kern/devfs.h"
 #include "kern/tmpfs.h"
 #include "kern/overlayfs.h"
+#if CONFIG_DRIVER_FS_USERFS
+#include "kern/fs/userfs-internal.h"
+#endif
 #include "kern/loop.h"
 #include "kern/klog.h"
 #include "kern/inode.h"
@@ -450,6 +453,12 @@ kern_vfs_init(
 		error = vfs_fail("register overlayfs", error);
 		return error;
 	}
+#endif
+
+#if CONFIG_DRIVER_FS_USERFS
+	error = userfs_init();
+	if (error != 0)
+		VFS_LOG("vfs: register userfs failed: %d\n", error);
 #endif
 
 	drv_input_core_init();

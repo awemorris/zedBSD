@@ -268,6 +268,17 @@ kl_backend_gpu_frame_fence_type(
 }
 
 /*
+ * Reports that zedBSD's Vulkan library serializes queue presentation itself.
+ */
+int
+kl_backend_gpu_present_serialized(
+	void)
+{
+	/* Succeeded: holding the queue lock during present would block main-thread submits. */
+	return 1;
+}
+
+/*
  * Explains why the compositor has no usable GPU: the kernel holds the GPU
  * until root starts it (no node yet), the node belongs to the graphical
  * login's user and this user is neither that user nor root, or no one has

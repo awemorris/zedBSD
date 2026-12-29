@@ -232,6 +232,16 @@ KERN_SOURCES += \
 KERN_MANPAGES += overlayfs
 endif
 
+# [Userfs]
+ifneq ($(filter y,$(CONFIG_DRIVER_FS_USERFS)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_USERFS=1
+KERN_SOURCES += \
+	src/kern/fs/userfs-check.c \
+	src/kern/fs/userfs-present.c \
+	src/kern/fs/userfs-queue.c \
+	src/kern/fs/userfs-channel.c
+endif
+
 # [Network Stack]
 ifneq ($(filter y,$(CONFIG_KERN_NET)),)
 KERN_CPPFLAGS += -DCONFIG_KERN_NET=1
