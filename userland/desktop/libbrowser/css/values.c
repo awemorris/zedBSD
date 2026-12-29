@@ -83,6 +83,8 @@ enum values_shorthand {
 	SHORT_FONT_VARIANT,
 	SHORT_TEXT_DECORATION,
 	SHORT_TEXT_EMPHASIS,
+	SHORT_WHITE_SPACE,
+	SHORT_TEXT_WRAP,
 	SHORT_LIST_STYLE,
 	SHORT_MARGIN_INLINE,
 	SHORT_MARGIN_BLOCK,
@@ -291,7 +293,11 @@ static const struct values_name values_names[] = {
 	{ "-webkit-perspective", CSS_PROP_PERSPECTIVE },
 	{ "perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
 	{ "-webkit-perspective-origin", SHORT_PERSPECTIVE_ORIGIN },
-	{ "white-space", CSS_PROP_WHITE_SPACE },
+	{ "white-space", SHORT_WHITE_SPACE },
+	{ "white-space-collapse", CSS_PROP_WHITE_SPACE_COLLAPSE },
+	{ "text-wrap", SHORT_TEXT_WRAP },
+	{ "text-wrap-mode", CSS_PROP_TEXT_WRAP_MODE },
+	{ "text-wrap-style", CSS_PROP_TEXT_WRAP_STYLE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
@@ -1519,6 +1525,31 @@ static const struct values_keyword values_white_space[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of white-space-collapse: white-space's collapse part. */
+static const struct values_keyword values_white_space_collapse[] = {
+	{ "collapse", CSS_WHITE_SPACE_NORMAL },
+	{ "preserve", CSS_WHITE_SPACE_PRE_WRAP },
+	{ "preserve-breaks", CSS_WHITE_SPACE_PRE_LINE },
+	{ "break-spaces", CSS_WHITE_SPACE_BREAK_SPACES },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-wrap-mode: white-space's wrapping bit. */
+static const struct values_keyword values_text_wrap_mode[] = {
+	{ "wrap", CSS_WHITE_SPACE_NORMAL },
+	{ "nowrap", CSS_WHITE_SPACE_NOWRAP },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-wrap-style. */
+static const struct values_keyword values_text_wrap_style[] = {
+	{ "auto", CSS_TEXT_WRAP_STYLE_AUTO },
+	{ "balance", CSS_TEXT_WRAP_STYLE_BALANCE },
+	{ "stable", CSS_TEXT_WRAP_STYLE_STABLE },
+	{ "pretty", CSS_TEXT_WRAP_STYLE_PRETTY },
+	{ NULL, 0 }
+};
+
 /* The keywords of text-decoration-style. */
 static const struct values_keyword values_decoration_styles[] = {
 	{ "solid", CSS_DECORATION_SOLID },
@@ -2021,6 +2052,9 @@ static int values_border_image_component(struct css_parse *parse, int property, 
 static int values_border_image_uniform(struct css_parse *parse, int kind, int unit, float number, struct css_value *value);
 static size_t values_border_image_run(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t components, size_t first, int property);
 static void values_add(struct css_declaration *out, size_t *made, int property, const struct css_value *value);
+static int values_word_pair(const struct css_token *tokens, size_t count, const struct values_keyword *first_table, const struct values_keyword *second_table, int *first, int *second);
+static int values_text_wrap(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_white_space_shorthand(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
@@ -2705,6 +2739,10 @@ css_parse_property(
 		return values_text_decoration(parse, tokens, count, out, out_count);
 	case SHORT_TEXT_EMPHASIS:
 		return values_text_emphasis(parse, tokens, count, out, out_count);
+	case SHORT_WHITE_SPACE:
+		return values_white_space_shorthand(tokens, count, out, out_count);
+	case SHORT_TEXT_WRAP:
+		return values_text_wrap(tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
 		return values_list_style_shorthand(parse, tokens, count, out, out_count);
 	case SHORT_FONT:
@@ -10893,8 +10931,14 @@ values_single(
 		/* Use the exact four native computed transform keywords. */
 		table = values_text_transform;
 		break;
-	case CSS_PROP_WHITE_SPACE:
-		table = values_white_space;
+	case CSS_PROP_WHITE_SPACE_COLLAPSE:
+		table = values_white_space_collapse;
+		break;
+	case CSS_PROP_TEXT_WRAP_MODE:
+		table = values_text_wrap_mode;
+		break;
+	case CSS_PROP_TEXT_WRAP_STYLE:
+		table = values_text_wrap_style;
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
@@ -13221,6 +13265,14 @@ values_wide_keyword(
 	case SHORT_TEXT_EMPHASIS:
 		values_add(out, made, CSS_PROP_TEXT_EMPHASIS_STYLE, value);
 		values_add(out, made, CSS_PROP_TEXT_EMPHASIS_COLOR, value);
+		return;
+	case SHORT_WHITE_SPACE:
+		values_add(out, made, CSS_PROP_WHITE_SPACE_COLLAPSE, value);
+		values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, value);
+		return;
+	case SHORT_TEXT_WRAP:
+		values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, value);
+		values_add(out, made, CSS_PROP_TEXT_WRAP_STYLE, value);
 		return;
 	case SHORT_BORDER_RADIUS:
 		/* The eight radii. */
@@ -24089,6 +24141,132 @@ values_text_emphasis(
 	/* Succeeded: both longhands. */
 	values_add(out, made, CSS_PROP_TEXT_EMPHASIS_STYLE, &style_value);
 	values_add(out, made, CSS_PROP_TEXT_EMPHASIS_COLOR, &color_value);
+	return 0;
+}
+
+/*
+ * Reads one or two words, at most one from each of two tables and in either
+ * order; a side not written keeps what *first or *second comes in with.
+ */
+static int
+values_word_pair(
+	const struct css_token *tokens,
+	size_t count,
+	const struct values_keyword *first_table,
+	const struct values_keyword *second_table,
+	int *first,
+	int *second)
+{
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	size_t index;
+	int first_seen;
+	int second_seen;
+	int keyword;
+	int found;
+
+	/* One or two words. */
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2U)
+		return EINVAL;
+
+	/* Each word on its side, each side once. */
+	first_seen = 0;
+	second_seen = 0;
+	for (index = 0; index < components; index++) {
+		if (lengths[index] != 1U)
+			return EINVAL;
+		found = values_keyword(first_table, &tokens[starts[index]], &keyword);
+		if (found) {
+			if (first_seen)
+				return EINVAL;
+			first_seen = 1;
+			*first = keyword;
+			continue;
+		}
+		found = values_keyword(second_table, &tokens[starts[index]], &keyword);
+		if (!found || second_seen)
+			return EINVAL;
+		second_seen = 1;
+		*second = keyword;
+	}
+	return 0;
+}
+
+/* text-wrap: a mode and a style, each at most once and in either order. */
+static int
+values_text_wrap(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+	int mode;
+	int style;
+	int error;
+
+	/* The words, the unwritten ones initial. */
+	mode = CSS_WHITE_SPACE_NORMAL;
+	style = CSS_TEXT_WRAP_STYLE_AUTO;
+	error = values_word_pair(tokens, count, values_text_wrap_mode, values_text_wrap_style, &mode, &style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = mode;
+	values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, &value);
+	value.keyword = style;
+	values_add(out, made, CSS_PROP_TEXT_WRAP_STYLE, &value);
+	return 0;
+}
+
+/* white-space: one of its six older words, or a collapse and a mode, each at most once and in either order. */
+static int
+values_white_space_shorthand(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value value;
+	size_t starts[2];
+	size_t lengths[2];
+	size_t components;
+	int collapse;
+	int mode;
+	int keyword;
+	int found;
+	int error;
+
+	/* An older word alone stands for both parts. */
+	found = 0;
+	components = values_components(tokens, count, starts, lengths, 2);
+	if (components == 1 && lengths[0] == 1U)
+		found = values_keyword(values_white_space, &tokens[starts[0]], &keyword);
+
+	/* Otherwise the words of the two longhands. */
+	collapse = CSS_WHITE_SPACE_NORMAL;
+	mode = CSS_WHITE_SPACE_NORMAL;
+	if (found) {
+		collapse = keyword & CSS_WHITE_SPACE_COLLAPSE_MASK;
+		mode = keyword & CSS_WHITE_SPACE_NOWRAP;
+	} else {
+		error = values_word_pair(tokens, count, values_white_space_collapse, values_text_wrap_mode, &collapse, &mode);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: both longhands. */
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_KEYWORD;
+	value.keyword = collapse;
+	values_add(out, made, CSS_PROP_WHITE_SPACE_COLLAPSE, &value);
+	value.keyword = mode;
+	values_add(out, made, CSS_PROP_TEXT_WRAP_MODE, &value);
 	return 0;
 }
 

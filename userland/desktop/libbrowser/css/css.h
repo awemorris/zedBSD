@@ -929,15 +929,58 @@ enum css_decoration_skip_ink {
 	CSS_DECORATION_SKIP_ALL
 };
 
-/* The values of white-space. */
+/*
+ * The values of white-space: how white space collapses (white-space-collapse, the low two bits) and whether lines
+ * are kept from wrapping (text-wrap-mode: nowrap, the bit above them).
+ */
 enum css_white_space {
-	CSS_WHITE_SPACE_NORMAL,
-	CSS_WHITE_SPACE_PRE,
-	CSS_WHITE_SPACE_NOWRAP,
-	CSS_WHITE_SPACE_PRE_WRAP,
-	CSS_WHITE_SPACE_PRE_LINE,
-	CSS_WHITE_SPACE_BREAK_SPACES
+	CSS_WHITE_SPACE_NORMAL = 0,
+	CSS_WHITE_SPACE_PRE_WRAP = 1,
+	CSS_WHITE_SPACE_PRE_LINE = 2,
+	CSS_WHITE_SPACE_BREAK_SPACES = 3,
+	CSS_WHITE_SPACE_NOWRAP = 4,
+	CSS_WHITE_SPACE_PRE = 5,
+	CSS_WHITE_SPACE_PRE_LINE_NOWRAP = 6,
+	CSS_WHITE_SPACE_BREAK_SPACES_NOWRAP = 7
 };
+
+/* The two parts of a white-space value. */
+#define CSS_WHITE_SPACE_COLLAPSE_MASK	3
+
+/* The values of text-wrap-style. */
+enum css_text_wrap_style {
+	CSS_TEXT_WRAP_STYLE_AUTO,
+	CSS_TEXT_WRAP_STYLE_BALANCE,
+	CSS_TEXT_WRAP_STYLE_STABLE,
+	CSS_TEXT_WRAP_STYLE_PRETTY
+};
+
+/* Tells whether a white-space value keeps white space as written. */
+static inline int
+css_white_space_preserves(
+	int white_space)
+{
+	int collapse;
+
+	collapse = white_space & CSS_WHITE_SPACE_COLLAPSE_MASK;
+	return collapse == CSS_WHITE_SPACE_PRE_WRAP || collapse == CSS_WHITE_SPACE_BREAK_SPACES;
+}
+
+/* Tells whether a white-space value breaks lines at line feeds. */
+static inline int
+css_white_space_breaks(
+	int white_space)
+{
+	return (white_space & CSS_WHITE_SPACE_COLLAPSE_MASK) != 0;
+}
+
+/* Tells whether a white-space value lets lines wrap. */
+static inline int
+css_white_space_wraps(
+	int white_space)
+{
+	return (white_space & CSS_WHITE_SPACE_NOWRAP) == 0;
+}
 
 /*
  * The values of border-style this pass tells apart (each style is drawn as itself, except that a rounded
@@ -2484,6 +2527,7 @@ struct css_style {
 	int orphans_target;
 	int widows_target;
 	int white_space;
+	int text_wrap_style;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */

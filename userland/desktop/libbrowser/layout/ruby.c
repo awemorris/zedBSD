@@ -381,9 +381,7 @@ layout_ruby_ends_space(
 		return 0;
 
 	/* Preserved white space does not collapse. */
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE ||
-	    box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
+	if (css_white_space_preserves(box->style->white_space))
 		return 0;
 
 	/* It ends with a space, a tab or a line feed. */
