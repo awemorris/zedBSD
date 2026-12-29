@@ -3344,11 +3344,11 @@ position_line_width(
 	/* A hanging marker comes after the line's pieces and ends before them. */
 	if (box->marker_length != 0 && last->text == box->marker && line->fragment_count > 1U)
 		last = &line->fragments[line->fragment_count - 2U];
-	width = last->x + last->width;
+	width = layout_pen_advance(layout_pen_advance(0, last->x), last->width);
 
 	/* The first line is longer by its indent (a percentage of the width measured counts as none). */
 	if (index == 0)
-		width += layout_text_indent(box, 0);
+		width = layout_pen_advance(width, layout_text_indent(box, 0));
 
 	/* The line's end. */
 	return width;
