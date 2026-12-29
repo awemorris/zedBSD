@@ -263,6 +263,8 @@ static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *
 static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6498,6 +6500,93 @@ prelude_take_activation(
 {
 	UNUSED_PARAMETER(this_value);
 	*result = vm_value_boolean(bind_window_activation_take(bind_window_of(realm), js_argument(args, count, 0) == VM_VALUE_TRUE));
+	return 0;
+}
+
+/* openPicker(element): asks the host to open the element's picker (an element that has none opens nothing). */
+static int
+prelude_open_picker(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a picker. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "openPicker: parameter 1 is not an element.");
+
+	/* The page draws the picker; a host without one opens nothing. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+	if (window->host.open_picker == NULL)
+		return 0;
+	status = window->host.open_picker(window->host.context, (struct dom_element *)node);
+	return status;
+}
+
+/* crossOriginFrame(): whether this window is a frame whose origin is not the top-level window's. */
+static int
+prelude_cross_origin_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+	struct bind_window *parent;
+	const char *lines;
+	const char *origin;
+	size_t length;
+	size_t start;
+	unsigned depth;
+	int cross;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The outermost window of this agent. */
+	window = bind_window_of(realm);
+	root = window;
+	for (depth = 0; depth < 64U && !root->remote_framed && root->parent_global != NULL; depth++) {
+		status = bind_window_of_global(realm, vm_value_cell(root->parent_global), &parent);
+		if (status != 0)
+			return status;
+		if (parent == NULL || parent == root)
+			break;
+		root = parent;
+	}
+
+	/* Of another agent's page, the top-level window is known by its origin only: the last line of those that embed. */
+	cross = 0;
+	if (root->remote_framed) {
+		lines = (const char *)root->embedder_origins.data;
+		length = root->embedder_origins.length;
+		if (length != 0U && lines[length - 1U] == '\n')
+			length--;
+		start = length;
+		while (start > 0U && lines[start - 1U] != '\n')
+			start--;
+		origin = bind_window_origin(window)->text;
+		cross = strcmp(origin, "null") == 0 || strlen(origin) != length - start ||
+		    length == start || memcmp(origin, lines + start, length - start) != 0;
+	} else if (root != window) {
+		cross = !bind_origin_same(bind_window_origin(window), bind_window_origin(root));
+	}
+
+	/* Succeeded. */
+	*result = vm_value_boolean(cross);
 	return 0;
 }
 
@@ -14075,6 +14164,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "takeActivation", 1, prelude_take_activation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "crossOriginFrame", 0, prelude_cross_origin_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "crossOriginFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "isOpaque", 0, prelude_is_opaque, NULL, &function);
 	if (status == 0)

@@ -1178,6 +1178,8 @@ struct bind_host {
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
+	/* Opens the picker of a control, as its showPicker() asks; nothing opens for one that has none (may be NULL). */
+	int (*open_picker)(void *context, struct dom_element *element);
 	/* Whether a press with shift is moving the focus to this node, which keeps the selection where it starts (may be NULL). */
 	int (*press_extends)(void *context, const struct dom_node *node);
 	/*

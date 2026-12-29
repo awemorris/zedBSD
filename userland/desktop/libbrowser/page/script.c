@@ -356,6 +356,7 @@ static int script_run_file(struct page *page, struct dom_element *element, const
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
+static int script_open_picker(void *context, struct dom_element *element);
 static void script_request_cancel(void *context, void *handle);
 static void script_request_leave(void *context, void *handle);
 static struct page_fetch_request *script_request_find(struct page *page, void *handle);
@@ -2082,6 +2083,7 @@ page_start_scripts(
 	host.request_sync = script_request_sync;
 	host.focused = page_focused_host;
 	host.focus = page_focus_host;
+	host.open_picker = script_open_picker;
 	host.press_extends = page_press_extends;
 	host.control_restore = page_control_restore;
 	host.elements_at = page_elements_at;
@@ -4563,6 +4565,15 @@ script_request(
 	net_response_release(&local_response);
 	wb_buffer_release(&location);
 	return 0;
+}
+
+/* Opens a control's picker for its script's showPicker() (bind_host.open_picker; the context is the page). */
+static int
+script_open_picker(
+	void *context,
+	struct dom_element *element)
+{
+	return page_picker_open(context, element);
 }
 
 /* Cancels a request the page still holds (its callback is not called). */

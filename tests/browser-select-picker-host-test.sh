@@ -5,7 +5,8 @@
 # move the highlight, Enter and Tab choose it (input, change, click), Alt+Arrow
 # chooses without a click, Escape keeps what the keys chose; a press closes it;
 # scrolling the select out of view, a blur and taking the select out close it;
-# changing its options while open is safe; its place and looks are drawn.
+# changing its options while open is safe; its place and looks are drawn;
+# showPicker() opens it, and throws in a frame of another origin.
 # Last line: browser-select-picker-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-select-picker-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -295,7 +296,7 @@ steps() {
 	[ "$mode" = "threads" ] && flag="--threads"
 	cat > "$work/$label.expected"
 	timeout 120 "$browser" $flag --run --width=800 --height=600 --settle-ms=800 --steps="$list" "$work/$file" > "$work/$mode-$label.out" 2>&1
-	grep -E '^(pointerdown|mousedown|focus|pointerup|mouseup|click|contextmenu|lostpointercapture|input|change|keydown|wheel|frame|ZRUN)' "$work/$mode-$label.out" > "$work/$mode-$label.got"
+	grep -E '^(pointerdown|mousedown|focus|pointerup|mouseup|click|contextmenu|lostpointercapture|input|change|keydown|wheel|frame|show|button|ZRUN)' "$work/$mode-$label.out" > "$work/$mode-$label.got"
 	if cmp -s "$work/$label.expected" "$work/$mode-$label.got"; then
 		echo "[$mode] PASS $label"
 	else
@@ -423,6 +424,98 @@ if grep -q '^input' "$work/tap-opens.out" || ! grep -q '^click b=-1 corner=true'
 else
 	echo "PASS tap-opens"
 fi
+
+# showPicker() of the select the fragment names (no element has the fragment's
+# name, so the page does not scroll), from a click of the button.
+cat > "$work/show.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; height: 3000px; }</style>
+<div><button id="b">Open</button></div>
+<select id="s"><option>A</option><option>B</option><option>C</option></select>
+<select id="list" size="2"><option>A</option><option>B</option></select>
+<select id="off" disabled><option>A</option></select>
+<select id="gone" hidden><option>A</option></select>
+<div style="position: absolute; left: 10px; top: 2000px;"><select id="far"><option>A</option><option>B</option></select></div>
+<script>
+var name = location.hash.slice('#pick-'.length) || 's';
+var target = document.getElementById(name);
+function show() {
+	try { target.showPicker(); console.log('show ' + name + ' ok'); }
+	catch (e) { console.log('show ' + name + ' ' + e.name); }
+}
+show();
+document.getElementById('b').addEventListener('click', function () {
+	console.log('button click');
+	show();
+	if (name === 's') show();
+});
+document.addEventListener('keydown', function (e) { console.log('keydown [' + e.key + ']'); });
+['input', 'change', 'click'].forEach(function (type) {
+	target.addEventListener(type, function (e) {
+		console.log(type === 'click' ? 'click b=' + e.button : type + ' idx=' + target.selectedIndex);
+	});
+});
+</script>
+HTML
+
+# A frame of the page's origin, and a sandboxed one (of another origin).
+cat > "$work/shown.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; }</style>
+<button id="b">Open</button>
+<select id="s"><option>One</option><option>Two</option></select>
+<script>
+var s = document.getElementById('s');
+document.getElementById('b').addEventListener('click', function () {
+	try { s.showPicker(); console.log('frame show ok'); }
+	catch (e) { console.log('frame show ' + e.name + ': ' + e.message); }
+});
+s.addEventListener('change', function () { console.log('frame change idx=' + s.selectedIndex); });
+</script>
+HTML
+cat > "$work/show-same.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; } iframe { border: 0; width: 300px; height: 200px; }</style>
+<iframe src="shown.html"></iframe>
+HTML
+cat > "$work/show-cross.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; } iframe { border: 0; width: 300px; height: 200px; }</style>
+<iframe sandbox="allow-scripts" src="shown.html"></iframe>
+HTML
+
+for mode in single threads; do
+	steps "$mode" show-menu show.html "click:20,20;key:ArrowDown;key:Enter" <<'EOF'
+show s NotAllowedError
+button click
+show s ok
+show s NotAllowedError
+input idx=1
+change idx=1
+click b=-1
+EOF
+	for unopened in list far; do
+		steps "$mode" "show-$unopened" "show.html#pick-$unopened" "click:20,20;key:ArrowDown" <<EOF
+show $unopened NotAllowedError
+button click
+show $unopened ok
+keydown [ArrowDown]
+EOF
+	done
+	steps "$mode" show-disabled "show.html#pick-off" "click:20,20" <<'EOF'
+show off InvalidStateError
+button click
+show off InvalidStateError
+EOF
+	steps "$mode" show-hidden "show.html#pick-gone" "click:20,20" <<'EOF'
+show gone NotAllowedError
+button click
+show gone NotSupportedError
+EOF
+	steps "$mode" show-frame show-same.html "click:30,30;key:ArrowDown;key:Enter" <<'EOF'
+frame show ok
+frame change idx=1
+EOF
+	steps "$mode" show-cross-origin show-cross.html "click:30,30" <<'EOF'
+frame show SecurityError: Failed to execute 'showPicker' on 'HTMLSelectElement': showPicker() called from cross-origin iframe.
+EOF
+done
 
 # The picture: the frame, the highlighted row and the thumb of an open picker.
 draw() {
