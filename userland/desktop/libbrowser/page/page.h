@@ -1449,6 +1449,11 @@ struct page {
 	uint32_t font_scopes;
 	/* The last number given to a web font a script declared (document.fonts and FontFace). */
 	uint32_t fonts_script_id;
+	/* The last order number given to a web font that left the page's choice (page_fonts_collect). */
+	uint64_t fonts_left_serial;
+	/* How many layout passes collected web fonts, and whether a font waits for one to close a slot for it. */
+	uint32_t fonts_passes;
+	int fonts_slot_waiting;
 	uint32_t laid_out_fonts;
 	/* Whole-tree font generation installed into the last layout. */
 	uint32_t laid_out_fonts_whole;
@@ -2152,6 +2157,7 @@ void page_fonts_gather_begin(struct page *page);
 int page_fonts_gather_end(struct page *page, struct dom_document *document);
 int page_fonts_add_sheet(struct page *page, struct dom_document *document, const struct css_sheet *sheet);
 int page_fonts_add_frame(struct page *page, struct dom_document *document, const struct css_engine *engine);
+void page_fonts_collect(struct page *page);
 int page_fonts_install(struct page *page);
 /* Opens the fonts that arrived without saying that a layout has them. */
 int page_fonts_open(struct page *page);
@@ -2205,6 +2211,8 @@ int page_needs_layout(struct page *page);
 int page_needs_layout_boxes(struct page *page);
 int page_needs_layout_for_motions(struct page *page);
 void page_child_tree_settle(struct page *page);
+uint64_t page_child_tree_fonts_oldest(struct page *page, uint64_t need);
+uint64_t page_frames_fonts_oldest(const struct page *page);
 void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
 int page_child_tree_make(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y,
