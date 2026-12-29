@@ -7,10 +7,11 @@ programs can use them, and of the per-user store of named secrets.
 State of the tree: the public headers, the protocol module
 (`userland/desktop/accountd/protocol.c`) and the library's calls exist; the
 library's calls still answer `ENOTSUP` (`kl_online_accounts_take` answers 0:
-there is never an answer). The daemon keeps the named secrets and serves the
-list of accounts, cached tokens and Apple passwords. It does not yet sign in,
-renew a token, change an account's uses or remove an account, and it offers no
-service to add.
+there is never an answer). The daemon keeps the named secrets, lists the
+accounts, signs in, gives and renews tokens, gives Apple passwords, changes an
+account's uses and removes an account. Microsoft and Google are offered only
+when `/etc/keiland/account-providers.conf` has their client identifiers; the
+installed file has none.
 
 ## Scope
 

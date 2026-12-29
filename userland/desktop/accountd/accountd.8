@@ -12,7 +12,7 @@ The daemon stays in the foreground and writes to the system log.
 .PP
 It serves \fBroot\fR and users with a uid of 1000 or more, each only the user's own accounts and secrets: at most 16 connections of one user and 64 in all.
 .PP
-This version keeps the named secrets, lists the accounts and gives the password of an Apple account. It does not yet sign in, renew a token (the service is reported as out of reach), change the uses of an account or remove one.
+It keeps the named secrets, lists the accounts, signs in to an account, gives and renews its access token or gives the password of an Apple account, changes the uses of an account and removes one. Microsoft and Google accounts need a client identifier in \fB/etc/keiland/account\-providers.conf\fR; Apple accounts need none.
 .SH OPTIONS
 .TP
 \fB\-d\fR
@@ -31,6 +31,9 @@ A file of the services' settings, for tests.
 /run/accountd.sock
 The socket of the clients.
 .TP
+/etc/keiland/account\-providers.conf
+The client identifiers of the services.
+.TP
 /var/db/accountd/key
 The machine key, readable by root alone. Without it the users' files cannot be read, so it is never made again while it is there.
 .TP
@@ -44,6 +47,7 @@ The daemon was told to end (by \fBSIGTERM\fR or \fBSIGINT\fR).
 1
 It could not start, or one of its processes ended.
 .SH SEE ALSO
+.BR account\-providers.conf (5),
 .BR account\-admin (8),
 .BR sessiond (8),
 .BR service (8)

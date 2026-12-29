@@ -105,7 +105,7 @@ op_run(
 		run_secret_erase(store, connection, header->request, body, length);
 		break;
 	default:
-		/* Signing in, the uses, removing, and operations this version does not know. */
+		/* Operations this version does not know. */
 		op_send_end(connection, header->request, KL_ONLINE_FAILED, NULL, 0U);
 		break;
 	}
