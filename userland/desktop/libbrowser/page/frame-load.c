@@ -72,6 +72,8 @@ struct frame_load {
 	int nothing;
 	/* The URL does not parse: nothing is fetched. */
 	int malformed;
+	/* Whether the response was a picture that cannot be shown: an embed hears error of it too. */
+	int picture_failed;
 	/* The child document shown when a javascript: task was queued (rooted when asked_rooted is set; NULL for none). */
 	struct dom_document *asked_document;
 	int asked_rooted;
@@ -3596,8 +3598,8 @@ frame_load_object_leave(
 
 /*
  * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
- * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse), then
- * ends the document it showed.  An object whose data loaded, but is of a type that is not shown, only shows its fallback
+ * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse, but an
+ * embed hears error of a picture that cannot be shown), then ends the document it showed.  An object whose data loaded, but is of a type that is not shown, only shows its fallback
  * content.
  */
 static int
@@ -3621,7 +3623,7 @@ frame_load_object_failed(
 
 	/* The event. */
 	error = 0;
-	if (load->element->tag != DOM_TAG_EMBED)
+	if (load->element->tag != DOM_TAG_EMBED || load->picture_failed)
 		error = bind_fire_event(parent, &load->element->node, "error", 0, &canceled);
 	else if (!load->malformed)
 		error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
@@ -4276,6 +4278,18 @@ frame_load_activate(
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				if (frame_load_is_object(load->element)) {
+					/* A picture whose response keeps this origin out is one that cannot be shown. */
+					allowed = 1;
+					if (parent != NULL && !parent->detached) {
+						allowed = page_policy_resource_allows((const char *)load->response.headers.data, load->response.headers.length,
+						    bind_window_origin(parent)->text, wb_buffer_string(&load->response.url), load->response.url.length);
+					}
+					if (!allowed) {
+						load->picture_failed = 1;
+						error = frame_load_object_failed(load);
+						frame_load_drop_handover(load);
+						goto release_roots;
+					}
 					image_shown = 0;
 					image_waiting = 0;
 					error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown, &image_waiting);
