@@ -39,7 +39,12 @@ extern const struct ucred *cred_current(void) __attribute__((weak));
 extern struct ucred *cred_current_ref(void) __attribute__((weak));
 extern void cred_release(struct ucred *) __attribute__((weak));
 
+/* How many times an external lookup retries ESTALE from the head of the path. */
+#define NAMEI_EXTERNAL_ESTALE_RETRIES	8U
+
 static void release_cred(struct ucred *cred);
+static int namei_mount_is_external(const struct mount *mountp);
+static int namei_path_create_once(struct cwdinfo *context, const char *orig_path, size_t orig_length, unsigned flags, const struct ucred *cred, char *work, char **target_ptr, char **combined_ptr, struct path *result, struct path *parent, struct componentname *last, char storage[NAME_MAX + 1U], int *external_stale);
 static int path_length(const char *path, size_t *length);
 static int component_is(const char *name, size_t length, const char *literal);
 static int search_access(const struct inode *directory, const struct ucred *cred);
@@ -80,32 +85,15 @@ namei_path_create_at(
 	struct componentname *last,
 	char storage[NAME_MAX + 1U])
 {
-	struct path current;
-	struct path root;
-	struct path next_path;
-	struct inode *next_inode;
-	struct componentname component;
 	struct ucred *owned_cred;
 	const struct ucred *cred;
 	char *work;
 	char *target;
 	char *combined;
 	size_t length;
-	size_t position;
-	size_t start;
-	size_t remainder;
-	ssize_t target_length;
-	unsigned symlinks;
-	unsigned long irq;
-	int trailing;
-	int search_granted;
-	int missing;
+	unsigned attempt;
+	int external_stale;
 	int error;
-
-	position = 0;
-	symlinks = 0;
-	search_granted = 0;
-	missing = 0;
 
 	/* Rejects a missing context or result, or an unknown flag. */
 	if (context == NULL ||
@@ -143,262 +131,40 @@ namei_path_create_at(
 	if (cred == NULL && cred_current != NULL)
 		cred = cred_current();
 
-	/* Works on a private copy that symbolic links can rewrite. */
-	kern_memcpy(work, path, length + 1U);
-	path = work;
-	trailing = path[length - 1U] == '/';
-
-	/* Starts at the root for an absolute path, else the working directory. */
-	irq = spin_lock_irqsave(&context->lock);
-
-	if (context->root.p_inode == NULL || context->cwd.p_inode == NULL) {
-		spin_unlock_irqrestore(&context->lock, irq);
-		release_cred(owned_cred);
-		kern_path_buffer_put(combined);
-		kern_path_buffer_put(target);
-		kern_path_buffer_put(work);
-		return EINVAL;
-	}
-
-	path_set(&root, context->root.p_mount, context->root.p_inode);
-	if (path[0] == '/')
-		path_set(&current, root.p_mount, root.p_inode);
-	else
-		path_set(&current, context->cwd.p_mount, context->cwd.p_inode);
-
 	/*
-	 * A start directory that was opened to search is searched without a
-	 * permission check, until the walk leaves it.
+	 * Walks from the head of the original path.  On an external mount,
+	 * ESTALE from concurrent directory changes retries from the start up
+	 * to eight times and reports ENOENT on the ninth ESTALE; non-external
+	 * ESTALE (such as lost media) returns immediately.
 	 */
-	if (path[0] != '/' && (context->flags & CWDINFO_SEARCH_GRANTED) != 0U)
-		search_granted = 1;
-
-	spin_unlock_irqrestore(&context->lock, irq);
-
-	/*
-	 * Checks search permission on the start directory once; the walk
-	 * then searches it as granted, until it leaves it.
-	 */
-	if (!search_granted) {
-		error = search_access(current.p_inode, cred);
-		if (error != 0)
-			goto fail;
-		search_granted = 1;
-	}
-
-	/* Walks the components. */
-	while (position < length) {
-		/* Skips the slashes before the next component. */
-		while (position < length && path[position] == '/')
-			position++;
-		if (position == length)
-			break;
-		if (!search_granted) {
-			error = search_access(current.p_inode, cred);
-			if (error != 0)
-				goto fail;
-		}
-
-		/* Delimits the component. */
-		start = position;
-		while (position < length && path[position] != '/')
-			position++;
-		component.cn_nameptr = path + start;
-		component.cn_namelen = position - start;
-		component.cn_flags = 0;
-		if (component.cn_namelen > NAME_MAX) {
-			error = ENAMETOOLONG;
-			goto fail;
-		}
-
-		if (position == length)
-			component.cn_flags |= COMPONENT_LAST;
-
-		/* A dot stays put. */
-		if (component_is(component.cn_nameptr, component.cn_namelen, ".")) {
-			component.cn_flags |= COMPONENT_DOT;
-			continue;
-		}
-
-		/* A dot-dot goes up, crossing a mount root, but not past the root. */
-		if (component_is(component.cn_nameptr, component.cn_namelen, "..")) {
-			component.cn_flags |= COMPONENT_DOTDOT;
-			search_granted = 0;
-			if (path_equal(&current, &root))
-				continue;
-			error = mount_cross_path_parent(&current, &next_path);
-			if (error == 0) {
-				path_release(&current);
-				current = next_path;
-				continue;
-			}
-
-			error = inode_lookup(current.p_inode, &component, &next_inode);
-			if (error != 0)
-				goto fail;
-			path_set(&next_path, current.p_mount, next_inode);
-			inode_release(next_inode);
-			path_release(&current);
-			current = next_path;
-			continue;
-		}
-
-		/* A mount point on the component enters the mounted filesystem. */
-		error = mount_lookup_child(&current, &component, &next_path);
-		if (error == 0) {
-			search_granted = 0;
-			path_release(&current);
-			current = next_path;
-			continue;
-		}
-
-		if (error != ENOENT)
-			goto fail;
-
-		/* Looks the component up in the directory. */
-		error = inode_lookup(current.p_inode, &component, &next_inode);
-
-		/*
-		 * Stops in the directory when only the last name is missing and
-		 * the caller may create it.  No slash follows the name here.
-		 */
-		if (error == ENOENT && parent != NULL && position == length) {
-			missing = 1;
-			break;
-		}
-
-		/* Any other failure ends the walk. */
-		if (error != 0)
-			goto fail;
-
-		/* Splices a symbolic link's target in front of the rest of the path. */
-		if (next_inode->i_type == INODE_SYMLINK &&
-		    !((flags & NAMEI_NOFOLLOW_FINAL) != 0 &&
-		      position == length &&
-		      !trailing)) {
-			remainder = length - position;
-			symlinks++;
-			if (symlinks > KERN_SYMLOOP_MAX) {
-				inode_release(next_inode);
-				error = ELOOP;
-				goto fail;
-			}
-
-			/* Takes the buffers for the target at the first link. */
-			if (target == NULL) {
-				target = kern_path_buffer_get();
-				combined = kern_path_buffer_get();
-			}
-			if (target == NULL || combined == NULL) {
-				inode_release(next_inode);
-				error = ENOMEM;
-				goto fail;
-			}
-
-			target_length = inode_readlink(next_inode, target,
-				KERN_PATH_BUFFER_BYTES - 1U);
-			inode_release(next_inode);
-			if (target_length < 0) {
-				error = (int)-target_length;
-				goto fail;
-			}
-
-			if (target_length == 0) {
+	error = 0;
+	for (attempt = 0U; attempt <= NAMEI_EXTERNAL_ESTALE_RETRIES; attempt++) {
+		external_stale = 0;
+		error = namei_path_create_once(context,
+					       path,
+					       length,
+					       flags,
+					       cred,
+					       work,
+					       &target,
+					       &combined,
+					       result,
+					       parent,
+					       last,
+					       storage,
+					       &external_stale);
+		if (error == ESTALE && external_stale != 0) {
+			if (attempt == NAMEI_EXTERNAL_ESTALE_RETRIES) {
 				error = ENOENT;
-				goto fail;
+				break;
 			}
-
-			if ((size_t)target_length + remainder >= KERN_PATH_BUFFER_BYTES) {
-				error = ENAMETOOLONG;
-				goto fail;
-			}
-
-			kern_memcpy(combined, target, (size_t)target_length);
-			kern_memcpy(combined + target_length, path + position,
-				remainder + 1U);
-			kern_memcpy(work, combined,
-				(size_t)target_length + remainder + 1U);
-			length = (size_t)target_length + remainder;
-			path = work;
-			position = 0;
-			trailing = path[length - 1U] == '/';
-
-			/* An absolute target restarts from the root. */
-			if (path[0] == '/') {
-				search_granted = 0;
-				path_release(&current);
-				path_set(&current, root.p_mount, root.p_inode);
-			}
-
 			continue;
 		}
-
-		/* Descends into the component. */
-		search_granted = 0;
-		path_set(&next_path, current.p_mount, next_inode);
-		inode_release(next_inode);
-		path_release(&current);
-
-		/* Anything followed by more path must be a searchable directory. */
-		current = next_path;
-		if (position < length || trailing) {
-			if (current.p_inode->i_type != INODE_DIR)
-				error = ENOTDIR;
-			else
-				error = search_access(current.p_inode, cred);
-			if (error != 0)
-				goto fail;
-
-			/* The directory just checked is not checked again for its next component. */
-			search_granted = 1;
-		}
+		break;
 	}
 
-	/* A trailing slash requires a searchable directory. */
-	if (trailing && current.p_inode->i_type != INODE_DIR) {
-		error = ENOTDIR;
-		goto fail;
-	}
-
-	if (trailing && !search_granted) {
-		error = search_access(current.p_inode, cred);
-		if (error != 0)
-			goto fail;
-	}
-
-	/* Hands the caller the object, or the directory and the missing name. */
-	if (missing) {
-		kern_memcpy(storage, component.cn_nameptr, component.cn_namelen);
-		storage[component.cn_namelen] = '\0';
-		last->cn_nameptr = storage;
-		last->cn_namelen = component.cn_namelen;
-		last->cn_flags = COMPONENT_LAST;
-		path_init(result);
-		*parent = current;
-	} else {
-		*result = current;
-		if (parent != NULL)
-			path_init(parent);
-	}
-
-	/* Drops what only the walk needed. */
-	path_release(&root);
+	/* Releases the caller credential and scratch buffers. */
 	release_cred(owned_cred);
-
-	/* Gives the buffer back. */
-	kern_path_buffer_put(combined);
-	kern_path_buffer_put(target);
-	kern_path_buffer_put(work);
-
-	/* Reports the resolved path. */
-	return 0;
-
-fail:
-	path_release(&current);
-	path_release(&root);
-	release_cred(owned_cred);
-
-	/* Gives the buffer back. */
 	kern_path_buffer_put(combined);
 	kern_path_buffer_put(target);
 	kern_path_buffer_put(work);
@@ -964,6 +730,326 @@ fs_path_of(
 	return 0;
 }
 
+/* Reports whether a mount belongs to a FILESYSTEM_EXTERNAL type. */
+static int
+namei_mount_is_external(
+	const struct mount *mountp)
+{
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+	return 0;
+}
+
+/* Runs one pathname walk from the head of orig_path, noting external ESTALE. */
+static int
+namei_path_create_once(
+	struct cwdinfo *context,
+	const char *orig_path,
+	size_t orig_length,
+	unsigned flags,
+	const struct ucred *cred,
+	char *work,
+	char **target_ptr,
+	char **combined_ptr,
+	struct path *result,
+	struct path *parent,
+	struct componentname *last,
+	char storage[NAME_MAX + 1U],
+	int *external_stale)
+{
+	struct path current;
+	struct path root;
+	struct path next_path;
+	struct inode *next_inode;
+	struct componentname component;
+	const char *path;
+	char *target;
+	char *combined;
+	size_t length;
+	size_t position;
+	size_t start;
+	size_t remainder;
+	ssize_t target_length;
+	unsigned symlinks;
+	unsigned long irq;
+	int trailing;
+	int search_granted;
+	int missing;
+	int error;
+
+	position = 0;
+	symlinks = 0;
+	search_granted = 0;
+	missing = 0;
+	*external_stale = 0;
+	target = *target_ptr;
+	combined = *combined_ptr;
+
+	/* Works on a private copy that symbolic links can rewrite. */
+	length = orig_length;
+	kern_memcpy(work, orig_path, length + 1U);
+	path = work;
+	trailing = path[length - 1U] == '/';
+
+	/* Starts at the root for an absolute path, else the working directory. */
+	irq = spin_lock_irqsave(&context->lock);
+
+	if (context->root.p_inode == NULL || context->cwd.p_inode == NULL) {
+		spin_unlock_irqrestore(&context->lock, irq);
+		return EINVAL;
+	}
+
+	path_set(&root, context->root.p_mount, context->root.p_inode);
+	if (path[0] == '/')
+		path_set(&current, root.p_mount, root.p_inode);
+	else
+		path_set(&current, context->cwd.p_mount, context->cwd.p_inode);
+
+	/*
+	 * A start directory that was opened to search is searched without a
+	 * permission check, until the walk leaves it.
+	 */
+	if (path[0] != '/' && (context->flags & CWDINFO_SEARCH_GRANTED) != 0U)
+		search_granted = 1;
+
+	spin_unlock_irqrestore(&context->lock, irq);
+
+	/*
+	 * Checks search permission on the start directory once; the walk
+	 * then searches it as granted, until it leaves it.
+	 */
+	if (!search_granted) {
+		error = search_access(current.p_inode, cred);
+		if (error != 0)
+			goto fail;
+		search_granted = 1;
+	}
+
+	/* Walks the components. */
+	while (position < length) {
+		/* Skips the slashes before the next component. */
+		while (position < length && path[position] == '/')
+			position++;
+		if (position == length)
+			break;
+		if (!search_granted) {
+			error = search_access(current.p_inode, cred);
+			if (error != 0)
+				goto fail;
+		}
+
+		/* Delimits the component. */
+		start = position;
+		while (position < length && path[position] != '/')
+			position++;
+		component.cn_nameptr = path + start;
+		component.cn_namelen = position - start;
+		component.cn_flags = 0;
+		if (component.cn_namelen > NAME_MAX) {
+			error = ENAMETOOLONG;
+			goto fail;
+		}
+
+		if (position == length)
+			component.cn_flags |= COMPONENT_LAST;
+
+		/* A dot stays put. */
+		if (component_is(component.cn_nameptr, component.cn_namelen, ".")) {
+			component.cn_flags |= COMPONENT_DOT;
+			continue;
+		}
+
+		/* A dot-dot goes up, crossing a mount root, but not past the root. */
+		if (component_is(component.cn_nameptr, component.cn_namelen, "..")) {
+			component.cn_flags |= COMPONENT_DOTDOT;
+			search_granted = 0;
+			if (path_equal(&current, &root))
+				continue;
+			error = mount_cross_path_parent(&current, &next_path);
+			if (error == 0) {
+				path_release(&current);
+				current = next_path;
+				continue;
+			}
+
+			error = inode_lookup(current.p_inode, &component, &next_inode);
+			if (error != 0) {
+				if (error == ESTALE &&
+				    namei_mount_is_external(current.p_mount))
+					*external_stale = 1;
+				goto fail;
+			}
+			path_set(&next_path, current.p_mount, next_inode);
+			inode_release(next_inode);
+			path_release(&current);
+			current = next_path;
+			continue;
+		}
+
+		/* A mount point on the component enters the mounted filesystem. */
+		error = mount_lookup_child(&current, &component, &next_path);
+		if (error == 0) {
+			search_granted = 0;
+			path_release(&current);
+			current = next_path;
+			continue;
+		}
+
+		if (error != ENOENT)
+			goto fail;
+
+		/* Looks the component up in the directory. */
+		error = inode_lookup(current.p_inode, &component, &next_inode);
+
+		/*
+		 * Stops in the directory when only the last name is missing and
+		 * the caller may create it.  No slash follows the name here.
+		 */
+		if (error == ENOENT && parent != NULL && position == length) {
+			missing = 1;
+			break;
+		}
+
+		/* Any other failure ends the walk. */
+		if (error != 0) {
+			if (error == ESTALE &&
+			    namei_mount_is_external(current.p_mount))
+				*external_stale = 1;
+			goto fail;
+		}
+
+		/* Splices a symbolic link's target in front of the rest of the path. */
+		if (next_inode->i_type == INODE_SYMLINK &&
+		    !((flags & NAMEI_NOFOLLOW_FINAL) != 0 &&
+		      position == length &&
+		      !trailing)) {
+			remainder = length - position;
+			symlinks++;
+			if (symlinks > KERN_SYMLOOP_MAX) {
+				inode_release(next_inode);
+				error = ELOOP;
+				goto fail;
+			}
+
+			/* Takes the buffers for the target at the first link. */
+			if (target == NULL) {
+				target = kern_path_buffer_get();
+				combined = kern_path_buffer_get();
+				*target_ptr = target;
+				*combined_ptr = combined;
+			}
+			if (target == NULL || combined == NULL) {
+				inode_release(next_inode);
+				error = ENOMEM;
+				goto fail;
+			}
+
+			target_length = inode_readlink(next_inode, target,
+				KERN_PATH_BUFFER_BYTES - 1U);
+			inode_release(next_inode);
+			if (target_length < 0) {
+				error = (int)-target_length;
+				goto fail;
+			}
+
+			if (target_length == 0) {
+				error = ENOENT;
+				goto fail;
+			}
+
+			if ((size_t)target_length + remainder >= KERN_PATH_BUFFER_BYTES) {
+				error = ENAMETOOLONG;
+				goto fail;
+			}
+
+			kern_memcpy(combined, target, (size_t)target_length);
+			kern_memcpy(combined + target_length, path + position,
+				remainder + 1U);
+			kern_memcpy(work, combined,
+				(size_t)target_length + remainder + 1U);
+			length = (size_t)target_length + remainder;
+			path = work;
+			position = 0;
+			trailing = path[length - 1U] == '/';
+
+			/* An absolute target restarts from the root. */
+			if (path[0] == '/') {
+				search_granted = 0;
+				path_release(&current);
+				path_set(&current, root.p_mount, root.p_inode);
+			}
+
+			continue;
+		}
+
+		/* Descends into the component. */
+		search_granted = 0;
+		path_set(&next_path, current.p_mount, next_inode);
+		inode_release(next_inode);
+		path_release(&current);
+
+		/* Anything followed by more path must be a searchable directory. */
+		current = next_path;
+		if (position < length || trailing) {
+			if (current.p_inode->i_type != INODE_DIR)
+				error = ENOTDIR;
+			else
+				error = search_access(current.p_inode, cred);
+			if (error != 0)
+				goto fail;
+
+			/* The directory just checked is not checked again for its next component. */
+			search_granted = 1;
+		}
+	}
+
+	/* A trailing slash requires a searchable directory. */
+	if (trailing && current.p_inode->i_type != INODE_DIR) {
+		error = ENOTDIR;
+		goto fail;
+	}
+
+	if (trailing && !search_granted) {
+		error = search_access(current.p_inode, cred);
+		if (error != 0)
+			goto fail;
+	}
+
+	/* Hands the caller the object, or the directory and the missing name. */
+	if (missing) {
+		kern_memcpy(storage, component.cn_nameptr, component.cn_namelen);
+		storage[component.cn_namelen] = '\0';
+		last->cn_nameptr = storage;
+		last->cn_namelen = component.cn_namelen;
+		last->cn_flags = COMPONENT_LAST;
+		path_init(result);
+		*parent = current;
+	} else {
+		*result = current;
+		if (parent != NULL)
+			path_init(parent);
+	}
+
+	/* Drops what only the walk needed. */
+	path_release(&root);
+
+	/* Reports the resolved path. */
+	return 0;
+
+fail:
+	path_release(&current);
+	path_release(&root);
+
+	/* Reports the lookup failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Releases a credential when the process subsystem exists. */
 static void
 release_cred(
@@ -1093,13 +1179,16 @@ find_child_name(
 	struct dirent entry;
 	struct path candidate;
 	uint64_t sequence;
+	uint64_t after;
+	int external;
 	int eof;
 	int error;
 
 	eof = 0;
 
-	/* Opens the directory, remembering its change sequence. */
-	sequence = parent->p_inode->i_dirseq;
+	/* Opens the directory, sampling its change sequence atomically. */
+	sequence = atomic_u64_load_acquire(&parent->p_inode->i_dirseq);
+	external = namei_mount_is_external(parent->p_mount);
 	error = file_open_resolved_caller(parent, O_RDONLY | O_DIRECTORY,
 	    &directory);
 	if (error != 0)
@@ -1116,6 +1205,19 @@ find_child_name(
 		    !kern_strcmp(entry.d_name, ".") ||
 		    !kern_strcmp(entry.d_name, ".."))
 			continue;
+
+		/* External directories match by inode number without per-entry lookups. */
+		if (external) {
+			if (parent->p_mount == child->p_mount &&
+			    entry.d_ino == child->p_inode->i_ino) {
+				kern_strncpy(name, entry.d_name, NAME_MAX);
+				name[NAME_MAX] = '\0';
+				error = 0;
+				goto out;
+			}
+			continue;
+		}
+
 		error = child_path(parent, entry.d_name, &candidate);
 		if (error == ENOENT)
 			continue;
@@ -1137,7 +1239,8 @@ out:
 	(void)file_close(directory);
 
 	/* A directory that changed during the scan must be scanned again. */
-	if (parent->p_inode->i_dirseq != sequence)
+	after = atomic_u64_load_acquire(&parent->p_inode->i_dirseq);
+	if (after != sequence)
 		return EAGAIN;
 
 	/* Reports why the scan failed. */

@@ -113,6 +113,9 @@ static int firmware_file_finish(struct kern_firmware_file *file);
  */
 #define FILE_OPEN_CREATE_ATTEMPTS 8U
 
+/* How many times an external open retries ESTALE from the head of the path. */
+#define FILE_OPEN_EXTERNAL_ESTALE_RETRIES 8U
+
 #ifdef KERN_USER_ABI_LP64
 #define OFF_T_MAX ((off_t)INT64_MAX)
 #define OFF_T_MIN ((off_t)INT64_MIN)
@@ -280,7 +283,8 @@ static int file_io_regular_locks_reacquire(struct file_io *io);
 static void file_io_regular_locks_drop(struct file_io *io);
 static ssize_t file_io_once(struct file *file, enum file_io_kind kind, void *buffer, size_t length, off_t offset, unsigned internal_flags);
 static int file_io_start(struct file *file, enum file_io_kind kind, off_t offset, unsigned internal_flags, const struct ucred *credential, struct file_io *io, int position_held);
-static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created);
+static int file_mount_is_external(const struct mount *mountp);
+static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created, int *external_stale);
 static int file_openat_common(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file **result, int exec_image);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
 
@@ -411,12 +415,17 @@ file_openat_common(
 	struct file *file;
 	struct file *substitute;
 	int error;
-	unsigned attempts;
+	unsigned create_attempts;
+	unsigned stale_retries;
 	int requested;
 	int created;
+	int external_stale;
+	int external_mount;
 
 	inode = NULL;
 	created = 0;
+	create_attempts = 0U;
+	stale_retries = 0U;
 
 	/* Rejects unsupported or inconsistent flags. */
 	if (context == NULL || path == NULL || result == NULL)
@@ -451,178 +460,221 @@ file_openat_common(
 		return ENFILE;
 
 	/*
-	 * Another opener can make the name between this open's lookup and its
-	 * creation.  Without O_EXCL that is not a failure: the name is looked
-	 * up again, so the existing file is opened with the same symbolic-link,
-	 * directory and truncation rules as one found the first time.  The
-	 * lookups are bounded, so a name made and removed again and again
-	 * still ends with EEXIST.  Each lookup starts from the path the caller
-	 * gave, so a symbolic link that was replaced meanwhile, or one that
-	 * took the missing name, is followed as it stands then.
+	 * Repeats from the head of path on two bounded races: another opener
+	 * creating the name without O_EXCL (EEXIST), or an external filesystem
+	 * reporting ESTALE during create, O_TRUNC, or f_ops->open (up to eight
+	 * retries, reporting ENOENT on the ninth ESTALE; O_EXCL still retries
+	 * ESTALE while returning EEXIST immediately).
 	 */
-	attempts = 0;
-	do {
-		error = file_open_lookup_or_create(context, cred, path, flags,
-		    mode, &found, &created);
-		attempts++;
-	} while (error == EEXIST &&
-	    (flags & O_EXCL) == 0 &&
-	    attempts < FILE_OPEN_CREATE_ATTEMPTS);
-	if (error != 0)
-		goto fail_file;
+	for (;;) {
+		created = 0;
+		external_stale = 0;
+		path_init(&found);
 
-	/* Checks the object type and the access the flags need. */
-	inode = found.p_inode;
-	if ((flags & O_NOFOLLOW) != 0 && inode->i_type == INODE_SYMLINK) {
-		path_release(&found);
-		error = ELOOP;
-		goto fail_file;
-	}
+		error = file_open_lookup_or_create(context,
+						   cred,
+						   path,
+						   flags,
+						   mode,
+						   &found,
+						   &created,
+						   &external_stale);
+		if (error == EEXIST &&
+		    (flags & O_EXCL) == 0 &&
+		    create_attempts + 1U < FILE_OPEN_CREATE_ATTEMPTS) {
+			create_attempts++;
+			continue;
+		}
+		if (error == ESTALE && external_stale != 0) {
+			if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES) {
+				stale_retries++;
+				continue;
+			}
+			error = ENOENT;
+			goto fail_file;
+		}
+		if (error != 0)
+			goto fail_file;
 
-	/*
-	 * An exec image is a regular file; anything else is refused before
-	 * the backend open can sleep or run a device hook.  The type of an
-	 * inode never changes, so nothing can slip in between this check and
-	 * the open.
-	 */
-	if (exec_image != 0 &&
-	    inode->i_descriptor_alias == 0U &&
-	    inode->i_type != INODE_REG) {
-		path_release(&found);
-		error = EACCES;
-		goto fail_file;
-	}
+		/* Checks the object type and the access the flags need. */
+		inode = found.p_inode;
+		external_mount = file_mount_is_external(found.p_mount);
+		if ((flags & O_NOFOLLOW) != 0 && inode->i_type == INODE_SYMLINK) {
+			path_release(&found);
+			error = ELOOP;
+			goto fail_file;
+		}
 
-	/*
-	 * The open that made the file may use it in the mode it asked for,
-	 * whatever permission bits the creation gave it, as POSIX requires:
-	 * a file created with mode 0444 is still written through this
-	 * descriptor.  Only an object that was already there is checked
-	 * against the access the flags need.
-	 */
-	if (cred != NULL && created == 0) {
 		/*
-		 * Opening to execute or search needs that permission and no
-		 * more; a descriptor alias leaves the decision to the
-		 * descriptor it names.
+		 * An exec image is a regular file; anything else is refused before
+		 * the backend open can sleep or run a device hook.  The type of an
+		 * inode never changes, so nothing can slip in between this check and
+		 * the open.
 		 */
-		requested = 0;
-		if ((flags & O_ACCMODE) == O_EXEC) {
-			if (inode->i_descriptor_alias == 0U)
-				requested |= X_OK;
-		} else {
-			/* Reading needs read permission. */
-			if (file_access_readable(flags))
-				requested |= R_OK;
-
-			/* Writing, and truncating even in a read-only open, need write permission. */
-			if (file_access_writable(flags) || (flags & O_TRUNC) != 0)
-				requested |= W_OK;
-		}
-
-		/* Refuses an open the permissions of the existing object do not allow. */
-		error = vfs_access(inode, cred, requested);
-		if (error != 0) {
+		if (exec_image != 0 &&
+		    inode->i_descriptor_alias == 0U &&
+		    inode->i_type != INODE_REG) {
 			path_release(&found);
+			error = EACCES;
 			goto fail_file;
 		}
-	}
 
-	if ((flags & O_DIRECTORY) && inode->i_type != INODE_DIR) {
-		path_release(&found);
-		error = ENOTDIR;
-		goto fail_file;
-	}
+		/*
+		 * The open that made the file may use it in the mode it asked for,
+		 * whatever permission bits the creation gave it, as POSIX requires:
+		 * a file created with mode 0444 is still written through this
+		 * descriptor.  Only an object that was already there is checked
+		 * against the access the flags need.
+		 */
+		if (cred != NULL && created == 0) {
+			/*
+			 * Opening to execute or search needs that permission and no
+			 * more; a descriptor alias leaves the decision to the
+			 * descriptor it names.
+			 */
+			requested = 0;
+			if ((flags & O_ACCMODE) == O_EXEC) {
+				if (inode->i_descriptor_alias == 0U)
+					requested |= X_OK;
+			} else {
+				/* Reading needs read permission. */
+				if (file_access_readable(flags))
+					requested |= R_OK;
 
-	/*
-	 * Only a regular file or a directory can be opened to execute or
-	 * search; a descriptor alias is replaced by the file it names, which
-	 * the descriptor's own mode has already limited.
-	 */
-	if ((flags & O_ACCMODE) == O_EXEC &&
-	    inode->i_type != INODE_REG &&
-	    inode->i_type != INODE_DIR &&
-	    inode->i_descriptor_alias == 0U) {
-		path_release(&found);
-		error = EINVAL;
-		goto fail_file;
-	}
+				/* Writing, and truncating even in a read-only open, need write permission. */
+				if (file_access_writable(flags) || (flags & O_TRUNC) != 0)
+					requested |= W_OK;
+			}
 
-	/*
-	 * A directory is only ever opened for reading, execution or search,
-	 * and never by an open that would create a regular file in its place.
-	 */
-	if (inode->i_type == INODE_DIR &&
-	    (file_access_writable(flags) || (flags & O_CREAT) != 0)) {
-		path_release(&found);
-		error = EISDIR;
-		goto fail_file;
-	}
+			/* Refuses an open the permissions of the existing object do not allow. */
+			error = vfs_access(inode, cred, requested);
+			if (error != 0) {
+				path_release(&found);
+				goto fail_file;
+			}
+		}
 
-	/*
-	 * Only a file that moves its data without a cache takes O_DIRECT, and
-	 * it refuses before a truncation changes anything.  A descriptor alias
-	 * is checked against the description it names.
-	 */
-	if ((flags & O_DIRECT) != 0 && inode->i_descriptor_alias == 0U &&
-	    (inode->i_fop == NULL || inode->i_fop->pdirect == NULL)) {
-		path_release(&found);
-		error = EINVAL;
-		goto fail_file;
-	}
-
-	/*
-	 * Write access is taken before anything changes: a file an exec
-	 * image maps is refused, and nothing is truncated.
-	 */
-	if (file_access_writable(flags) && inode->i_type == INODE_REG) {
-		error = inode_write_access_begin(inode);
-		if (error != 0) {
+		if ((flags & O_DIRECTORY) && inode->i_type != INODE_DIR) {
 			path_release(&found);
+			error = ENOTDIR;
 			goto fail_file;
 		}
-		file->f_write_access = inode;
-	}
 
-	/*
-	 * Truncation and set-id removal are one inode content transaction.
-	 * A metadata failure must fail open before the backend is changed.
-	 * A file this open made is empty already, and truncating it would
-	 * take away the set-id bits the creation asked for.
-	 */
-	if ((flags & O_TRUNC) != 0 &&
-	    created == 0 &&
-	    inode->i_type == INODE_REG &&
-	    file_access_writable(flags)) {
-		error = inode_truncate_limited_cred(inode, 0, UINT64_MAX, cred,
-		    NULL);
-		if (error != 0) {
-			inode_write_access_end(file->f_write_access);
-			file->f_write_access = NULL;
+		/*
+		 * Only a regular file or a directory can be opened to execute or
+		 * search; a descriptor alias is replaced by the file it names, which
+		 * the descriptor's own mode has already limited.
+		 */
+		if ((flags & O_ACCMODE) == O_EXEC &&
+		    inode->i_type != INODE_REG &&
+		    inode->i_type != INODE_DIR &&
+		    inode->i_descriptor_alias == 0U) {
 			path_release(&found);
+			error = EINVAL;
 			goto fail_file;
 		}
-	}
 
-	/*
-	 * O_APPEND controls each write operation; it does not change the
-	 * initial open-file-description offset.
-	 */
-	file->f_path = found;
-	file->f_inode = inode;
-	file->f_vm_inode = inode;
-	file->f_ops = inode->i_fop;
-	atomic_store_release(&file->f_flags, (unsigned)flags);
-	file->f_offset = 0;
-	if (file->f_ops != NULL && file->f_ops->open != NULL) {
-		error = file->f_ops->open(file);
-		if (error != 0) {
-			if (file->f_write_access != NULL)
+		/*
+		 * A directory is only ever opened for reading, execution or search,
+		 * and never by an open that would create a regular file in its place.
+		 */
+		if (inode->i_type == INODE_DIR &&
+		    (file_access_writable(flags) || (flags & O_CREAT) != 0)) {
+			path_release(&found);
+			error = EISDIR;
+			goto fail_file;
+		}
+
+		/*
+		 * Only a file that moves its data without a cache takes O_DIRECT, and
+		 * it refuses before a truncation changes anything.  A descriptor alias
+		 * is checked against the description it names.
+		 */
+		if ((flags & O_DIRECT) != 0 && inode->i_descriptor_alias == 0U &&
+		    (inode->i_fop == NULL || inode->i_fop->pdirect == NULL)) {
+			path_release(&found);
+			error = EINVAL;
+			goto fail_file;
+		}
+
+		/*
+		 * Write access is taken before anything changes: a file an exec
+		 * image maps is refused, and nothing is truncated.
+		 */
+		if (file_access_writable(flags) && inode->i_type == INODE_REG) {
+			error = inode_write_access_begin(inode);
+			if (error != 0) {
+				path_release(&found);
+				goto fail_file;
+			}
+			file->f_write_access = inode;
+		}
+
+		/*
+		 * Truncation and set-id removal are one inode content transaction.
+		 * A metadata failure must fail open before the backend is changed.
+		 * A file this open made is empty already, and truncating it would
+		 * take away the set-id bits the creation asked for.  A filesystem
+		 * with truncate_unlocked handles O_TRUNC inside its open callback
+		 * so it does not fetch content before discarding it.
+		 */
+		if ((flags & O_TRUNC) != 0 &&
+		    created == 0 &&
+		    inode->i_type == INODE_REG &&
+		    file_access_writable(flags) &&
+		    (inode->i_op == NULL || inode->i_op->truncate_unlocked == NULL)) {
+			error = inode_truncate_limited_cred(inode, 0, UINT64_MAX,
+							    cred, NULL);
+			if (error != 0) {
 				inode_write_access_end(file->f_write_access);
-			file->f_write_access = NULL;
-			path_release(&file->f_path);
-			goto fail_file;
+				file->f_write_access = NULL;
+				path_release(&found);
+				if (error == ESTALE && external_mount != 0) {
+					if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES) {
+						stale_retries++;
+						continue;
+					}
+					error = ENOENT;
+				}
+				goto fail_file;
+			}
 		}
+
+		/*
+		 * O_APPEND controls each write operation; it does not change the
+		 * initial open-file-description offset.
+		 */
+		file->f_path = found;
+		file->f_inode = inode;
+		file->f_vm_inode = inode;
+		file->f_ops = inode->i_fop;
+		atomic_store_release(&file->f_flags, (unsigned)flags);
+		file->f_offset = 0;
+		if (file->f_ops != NULL && file->f_ops->open != NULL) {
+			error = file->f_ops->open(file);
+			if (error != 0) {
+				if (file->f_write_access != NULL)
+					inode_write_access_end(file->f_write_access);
+				file->f_write_access = NULL;
+				path_release(&file->f_path);
+				file->f_inode = NULL;
+				file->f_vm_inode = NULL;
+				file->f_ops = NULL;
+				file->f_data = NULL;
+				file->f_offset = 0;
+				atomic_store_release(&file->f_flags, 0U);
+				if (error == ESTALE && external_mount != 0) {
+					if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES) {
+						stale_retries++;
+						continue;
+					}
+					error = ENOENT;
+				}
+				goto fail_file;
+			}
+		}
+
+		break;
 	}
 
 
@@ -859,6 +911,18 @@ file_substitute_descriptor(
  * created is set only when this call made the file, so the caller can
  * tell the new file from one that was already there.
  */
+/* Reports whether a mount belongs to a FILESYSTEM_EXTERNAL type. */
+static int
+file_mount_is_external(
+	const struct mount *mountp)
+{
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+	return 0;
+}
+
 static int
 file_open_lookup_or_create(
 	struct cwdinfo *context,
@@ -867,16 +931,19 @@ file_open_lookup_or_create(
 	int flags,
 	mode_t mode,
 	struct path *found,
-	int *created)
+	int *created,
+	int *external_stale)
 {
 	struct path parent;
 	struct componentname last;
 	char storage[NAME_MAX + 1U];
 	unsigned namei_flags;
+	int parent_external;
 	int error;
 
 	/* Nothing is made until the creation below succeeds. */
 	*created = 0;
+	*external_stale = 0;
 
 	/*
 	 * O_NOFOLLOW refuses a final symbolic link instead of following it, and
@@ -930,6 +997,11 @@ file_open_lookup_or_create(
 
 	/* Ends the transaction whatever the creation reported. */
 	mount_vfs_transaction_leave(parent.p_mount);
+
+	/* Notes external ESTALE before dropping the parent directory path. */
+	parent_external = file_mount_is_external(parent.p_mount);
+	if (error == ESTALE && parent_external != 0)
+		*external_stale = 1;
 
 	/* Drops the directory; a created file holds its own reference. */
 	path_release(&parent);
