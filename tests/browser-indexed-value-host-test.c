@@ -3215,7 +3215,7 @@ test_frozen_keys(
 			order = memcmp(previous->bytes, lines[i].bytes, shared);
 			if (order == 0 && previous->length < lines[i].length)
 				order = -1;
-			snprintf(what, sizeof(what), "frozen key %s sorts after %s", lines[i].name, previous->name);
+			snprintf(what, sizeof(what), "frozen key %.32s sorts after %.32s", lines[i].name, previous->name);
 			check(order < 0 && wb_idb_key_compare(previous->bytes, previous->length, lines[i].bytes, lines[i].length) == -1, what);
 		}
 
