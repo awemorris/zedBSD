@@ -54,6 +54,16 @@ struct tsan_ctx {
 };
 
 /*
+ * Context passed to a thread waiting on a watcher while its handle breaks.
+ */
+struct broken_watch_ctx {
+	struct ol_db_watch *watch;
+	int64_t timeout_ms;
+	int wait_result;
+	uint64_t done_ms;
+};
+
+/*
  * Fault-injection state used only in the test-hook build.
  *
  * Accessed only on the single thread of the compact_kill and faults scenarios.
@@ -85,6 +95,8 @@ static uint32_t ref_crc32_update(uint32_t crc, const unsigned char *data, size_t
 static uint32_t ref_frame_crc(const unsigned char nonce[8], const unsigned char hdr[24], const unsigned char *payload, size_t payload_len);
 static uint32_t read_le32(const unsigned char *bytes);
 static int verify_crc32_compat(const char *dir);
+static void *broken_watch_waiter(void *arg);
+static int verify_watch_wait_broken_fstat(const char *dir);
 static int read_entire_file(const char *path, unsigned char **data_out, size_t *size_out);
 static int write_entire_file(const char *path, const unsigned char *data, size_t size);
 static int count_bad_files(const char *dir_path, const char *base_name);
@@ -108,6 +120,7 @@ extern uint32_t ol_db_test_crc32_update(uint32_t crc, const unsigned char *data,
 static int copy_file(const char *src, const char *dst);
 static void hooks_reset(void);
 static int verify_crc32_unit(void);
+static int verify_watch_wait_broken_hooks(const char *dir);
 static int scenario_compact_kill(const char *dir);
 static int scenario_faults(const char *dir);
 #endif
@@ -671,6 +684,166 @@ verify_crc32_compat(
 	free(raw);
 
 	/* Succeeded: pre-existing file opened cleanly and every frame CRC matched reference bit-by-bit. */
+	return 0;
+}
+
+/* Waits on a watcher with the configured timeout and records its result and finish timestamp. */
+static void *
+broken_watch_waiter(
+	void *arg)
+{
+	struct broken_watch_ctx *ctx;
+
+	/* Blocks until the watcher becomes ready, stops, breaks, or times out. */
+	ctx = arg;
+	ctx->wait_result = ol_db_watch_wait(ctx->watch, ctx->timeout_ms);
+	ctx->done_ms = now_ms();
+
+	/* Returns NULL when the wait finishes. */
+	return NULL;
+}
+
+/* Verifies ol_db_watch_wait returns EIO immediately and wakes blocked waiters when fstat breaks a handle. */
+static int
+verify_watch_wait_broken_fstat(
+	const char *dir)
+{
+	char sub[512];
+	char path[1024];
+	struct ol_db *w1;
+	struct ol_db *w2;
+	struct ol_db_watch *watch;
+	struct ol_db_changes ch;
+	struct ol_batch *batch;
+	struct broken_watch_ctx ctx;
+	struct timespec nap;
+	pthread_t waiter;
+	uint64_t t0;
+	unsigned damaged;
+	int wait_res;
+	int error;
+
+	/* Creates a fresh directory and opens two writer handles on the same database file. */
+	(void)snprintf(sub, sizeof(sub), "%s/watch_broken_fstat", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	w1 = NULL;
+	w2 = NULL;
+	error = ol_db_open(path, OL_DB_WRITE, &w1, &damaged);
+	if (error != 0)
+		return 1;
+	error = ol_db_open(path, OL_DB_WRITE, &w2, &damaged);
+	if (error != 0) {
+		ol_db_close(w1);
+		return 1;
+	}
+
+	/* Opens a watcher on the second writer and drains its initial full-scan take. */
+	watch = NULL;
+	error = ol_db_watch_open(w2, &watch);
+	if (error != 0) {
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+	(void)ol_db_watch_take(watch, &ch);
+	ol_db_changes_clear(&ch);
+
+	/* Launches a thread blocked in an unbounded wait on w2's watcher. */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.watch = watch;
+	ctx.timeout_ms = -1;
+	error = pthread_create(&waiter, NULL, broken_watch_waiter, &ctx);
+	if (error != 0) {
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+
+	/* Lets the waiter enter pthread_cond_wait before breaking w2 via fstat size mismatch. */
+	nap.tv_sec = 0;
+	nap.tv_nsec = 30000000L;
+	(void)nanosleep(&nap, NULL);
+
+	/* Advances the file size through w1 so w2's commit detects mismatch and marks itself broken. */
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/w1", "one", 3U);
+	error = ol_db_commit(w1, batch);
+	ol_batch_free(batch);
+	if (error != 0) {
+		ol_db_watch_stop(watch);
+		(void)pthread_join(waiter, NULL);
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+
+	/* Commits on w2, expecting EIO and an immediate EIO wakeup on the blocked waiter. */
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/w2", "two", 3U);
+	t0 = now_ms();
+	error = ol_db_commit(w2, batch);
+	ol_batch_free(batch);
+	if (error != EIO) {
+		ol_db_watch_stop(watch);
+		(void)pthread_join(waiter, NULL);
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+
+	/* Joins the waiter and confirms it woke promptly with EIO. */
+	(void)pthread_join(waiter, NULL);
+	if (ctx.wait_result != EIO || ctx.done_ms - t0 > 200ULL) {
+		fprintf(stderr, "watch_broken_fstat: waiter got %d dt=%llu expected EIO\n",
+			ctx.wait_result, (unsigned long long)(ctx.done_ms - t0));
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+
+	/* Verifies subsequent immediate, bounded and unbounded waits all return EIO right away. */
+	wait_res = ol_db_watch_wait(watch, 0);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_fstat: wait(0) got %d expected EIO\n", wait_res);
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+	wait_res = ol_db_watch_wait(watch, 1000);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_fstat: wait(1000) got %d expected EIO\n", wait_res);
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+	wait_res = ol_db_watch_wait(watch, -1);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_fstat: wait(-1) got %d expected EIO\n", wait_res);
+		ol_db_watch_close(watch);
+		ol_db_close(w2);
+		ol_db_close(w1);
+		return 1;
+	}
+
+	/* Verifies explicit ol_db_watch_stop takes precedence and returns ECANCELED. */
+	ol_db_watch_stop(watch);
+	wait_res = ol_db_watch_wait(watch, -1);
+	ol_db_watch_close(watch);
+	ol_db_close(w2);
+	ol_db_close(w1);
+	if (wait_res != ECANCELED) {
+		fprintf(stderr, "watch_broken_fstat: wait after stop got %d expected ECANCELED\n", wait_res);
+		return 1;
+	}
+
+	/* Succeeded: broken writer handle woke blocked watcher and reported EIO immediately. */
 	return 0;
 }
 
@@ -2357,6 +2530,15 @@ scenario_tsan(
 		fprintf(stderr, "tsan: phase 2 failed\n");
 		return 1;
 	}
+
+	/* Phase 3: verifies concurrent watcher wake on handle break has no data races. */
+	error = verify_watch_wait_broken_fstat(dir);
+	if (error != 0) {
+		fprintf(stderr, "tsan: phase 3 broken watch wake failed\n");
+		return 1;
+	}
+
+	/* Succeeded: all TSan concurrency scenarios passed. */
 	return 0;
 }
 
@@ -2714,6 +2896,217 @@ verify_crc32_unit(void)
 	return 0;
 }
 
+/* Verifies ol_db_watch_wait returns EIO when fsync or ftruncate breaks the owning handle. */
+static int
+verify_watch_wait_broken_hooks(
+	const char *dir)
+{
+	char sub[512];
+	char path[1024];
+	struct ol_db *db;
+	struct ol_db_watch *watch;
+	struct ol_db_changes ch;
+	struct ol_batch *batch;
+	struct broken_watch_ctx ctx;
+	struct timespec nap;
+	pthread_t waiter;
+	uint64_t t0;
+	unsigned damaged;
+	int wait_res;
+	int error;
+
+	/* Creates an isolated directory for broken-handle watcher hook tests. */
+	(void)snprintf(sub, sizeof(sub), "%s/watch_broken_hooks", dir);
+	(void)mkdir(sub, 0700);
+
+	/* Subtest A: fsync EIO before wait -> wait(0), wait(1000) and wait(-1) return EIO immediately. */
+	hooks_reset();
+	(void)snprintf(path, sizeof(path), "%s/fsync_before.db", sub);
+	db = NULL;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0)
+		return 1;
+	watch = NULL;
+	error = ol_db_watch_open(db, &watch);
+	if (error != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	(void)ol_db_watch_take(watch, &ch);
+	ol_db_changes_clear(&ch);
+
+	/* Breaks the handle by failing fsync on the next commit. */
+	hooks_reset();
+	hook_fsync_fail_at = 1;
+	hook_fsync_errno = EIO;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/fail", "v", 1U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	hooks_reset();
+	if (error != EIO) {
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+
+	/* Checks immediate, bounded and unbounded waits all report EIO without blocking. */
+	wait_res = ol_db_watch_wait(watch, 0);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_hooks: subtest A wait(0) got %d expected EIO\n", wait_res);
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+	wait_res = ol_db_watch_wait(watch, 1000);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_hooks: subtest A wait(1000) got %d expected EIO\n", wait_res);
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+	wait_res = ol_db_watch_wait(watch, -1);
+	ol_db_watch_close(watch);
+	ol_db_close(db);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_hooks: subtest A wait(-1) got %d expected EIO\n", wait_res);
+		return 1;
+	}
+
+	/* Subtest B: fsync EIO while a thread is already blocked in wait(-1) -> wakes promptly with EIO. */
+	hooks_reset();
+	(void)snprintf(path, sizeof(path), "%s/fsync_blocked.db", sub);
+	db = NULL;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0)
+		return 1;
+	watch = NULL;
+	error = ol_db_watch_open(db, &watch);
+	if (error != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	(void)ol_db_watch_take(watch, &ch);
+	ol_db_changes_clear(&ch);
+
+	/* Launches a waiter thread blocked in an unbounded wait. */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.watch = watch;
+	ctx.timeout_ms = -1;
+	error = pthread_create(&waiter, NULL, broken_watch_waiter, &ctx);
+	if (error != 0) {
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+	nap.tv_sec = 0;
+	nap.tv_nsec = 30000000L;
+	(void)nanosleep(&nap, NULL);
+
+	/* Fails fsync on commit to break the handle and wake the waiter. */
+	hooks_reset();
+	hook_fsync_fail_at = 1;
+	hook_fsync_errno = EIO;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/wake", "v", 1U);
+	t0 = now_ms();
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	hooks_reset();
+	if (error != EIO) {
+		ol_db_watch_stop(watch);
+		(void)pthread_join(waiter, NULL);
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+	(void)pthread_join(waiter, NULL);
+	ol_db_watch_close(watch);
+	ol_db_close(db);
+	if (ctx.wait_result != EIO || ctx.done_ms - t0 > 200ULL) {
+		fprintf(stderr, "watch_broken_hooks: subtest B got %d dt=%llu expected EIO\n",
+			ctx.wait_result, (unsigned long long)(ctx.done_ms - t0));
+		return 1;
+	}
+
+	/* Subtest C: partial pwrite + ftruncate failure breaks the handle -> wait(-1) returns EIO. */
+	hooks_reset();
+	(void)snprintf(path, sizeof(path), "%s/trunc_fail.db", sub);
+	db = NULL;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0)
+		return 1;
+	watch = NULL;
+	error = ol_db_watch_open(db, &watch);
+	if (error != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	(void)ol_db_watch_take(watch, &ch);
+	ol_db_changes_clear(&ch);
+
+	/* Breaks the handle via failed ftruncate rollback after partial pwrite. */
+	hooks_reset();
+	hook_pwrite_fail_at = 1;
+	hook_pwrite_partial = 1;
+	hook_pwrite_errno = ENOSPC;
+	hook_ftruncate_fail = 1;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/trunc", "payload", 7U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	hooks_reset();
+	if (error != EIO) {
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+	wait_res = ol_db_watch_wait(watch, -1);
+	ol_db_watch_close(watch);
+	ol_db_close(db);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_hooks: subtest C wait(-1) got %d expected EIO\n", wait_res);
+		return 1;
+	}
+
+	/* Subtest D: handle breaks while initial all=1 is still undrained -> wait(-1) returns EIO immediately. */
+	hooks_reset();
+	(void)snprintf(path, sizeof(path), "%s/pending_broken.db", sub);
+	db = NULL;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0)
+		return 1;
+	watch = NULL;
+	error = ol_db_watch_open(db, &watch);
+	if (error != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	hooks_reset();
+	hook_fsync_fail_at = 1;
+	hook_fsync_errno = EIO;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/pend", "v", 1U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	hooks_reset();
+	if (error != EIO) {
+		ol_db_watch_close(watch);
+		ol_db_close(db);
+		return 1;
+	}
+	wait_res = ol_db_watch_wait(watch, -1);
+	ol_db_watch_close(watch);
+	ol_db_close(db);
+	if (wait_res != EIO) {
+		fprintf(stderr, "watch_broken_hooks: subtest D wait(-1) got %d expected EIO\n", wait_res);
+		return 1;
+	}
+
+	/* Succeeded: all broken-handle watcher hook checks reported EIO. */
+	return 0;
+}
+
 /* Exercises injected ENOSPC and EIO on pwrite, fsync, ftruncate, backup copy and compaction. */
 static int
 scenario_faults(
@@ -2976,6 +3369,13 @@ scenario_faults(
 	}
 	ol_db_close(db);
 	free(block);
+
+	/* Case 6: Broken writer handle wakes watchers and makes ol_db_watch_wait return EIO immediately. */
+	error = verify_watch_wait_broken_hooks(dir);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: all fault-injection cases passed. */
 	return 0;
 }
 
@@ -3655,6 +4055,11 @@ scenario_edge_fixes(
 
 	/* Verifies pre-existing bit-by-bit DB compatibility and on-disk CRC-32 equivalence. */
 	error = verify_crc32_compat(dir);
+	if (error != 0)
+		return 1;
+
+	/* Verifies broken handle via fstat mismatch wakes blocked ol_db_watch_wait with EIO. */
+	error = verify_watch_wait_broken_fstat(dir);
 	if (error != 0)
 		return 1;
 

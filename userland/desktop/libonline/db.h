@@ -74,7 +74,7 @@ int ol_db_commit(struct ol_db *db, const struct ol_batch *batch);
 
 int ol_db_watch_open(struct ol_db *db, struct ol_db_watch **watch);	/* the writer's handle, else EROFS; the first take says all */
 int ol_db_watch_take(struct ol_db_watch *watch, struct ol_db_changes *changes);	/* 1: something, the caller's now; 0: nothing. Never waits for the disk. On failure after take, caller must rescan everything */
-int ol_db_watch_wait(struct ol_db_watch *watch, int64_t milliseconds);	/* 0: something to take; ETIMEDOUT; ECANCELED after stop; -1: no limit */
+int ol_db_watch_wait(struct ol_db_watch *watch, int64_t milliseconds);	/* 0: something to take; ETIMEDOUT; ECANCELED after stop; EIO if the handle is broken (no further changes arrive when operations return EIO; do not wait without a limit (-1)); -1: no limit */
 void ol_db_watch_stop(struct ol_db_watch *watch);	/* every wait ends, now and later */
 void ol_db_watch_close(struct ol_db_watch *watch);	/* after the threads that use it are done, and before ol_db_close */
 void ol_db_changes_clear(struct ol_db_changes *changes);
