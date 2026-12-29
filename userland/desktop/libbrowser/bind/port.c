@@ -30,8 +30,9 @@
  * - portCopy(value, transfer, source, what): a message as the port's own window
  *   would receive it, [value, ports]: what the list transfers leaves the
  *   sender, and the rest is copied; null for a message that is to go as it
- *   is (the copy cannot carry it), undefined for one that goes nowhere.  what
- *   is the interface the errors name (MessagePort when there is none).
+ *   is (the copy cannot carry it, or it transfers only ports that this window
+ *   cannot carry), undefined for one that goes nowhere.  what is the
+ *   interface the errors name (MessagePort when there is none).
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
  *   an end under its number (an unwritable one as a gap that is filled);
  *   true when it went as written, false when it went as an empty tape.
@@ -775,7 +776,7 @@ port_copy(
 	arguments[1] = js_argument(args, count, 1);
 	arguments[2] = js_argument(args, count, 2);
 	arguments[3] = js_argument(args, count, 3);
-	arguments[4] = VM_VALUE_TRUE;
+	arguments[4] = vm_value_int32(2);
 	items[0] = VM_VALUE_UNDEFINED;
 	items[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, arguments, 5U);

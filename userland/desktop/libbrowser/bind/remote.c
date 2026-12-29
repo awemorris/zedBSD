@@ -69,6 +69,7 @@ static int remote_self(struct vm_realm *realm, vm_value this_value, const vm_val
 static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int remote_ports_cross(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
 static struct bind_window *remote_child_owner(struct dom_element *element);
@@ -155,6 +156,7 @@ static const char remote_source_head[] =
 	"    return s;\n"
 	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
+	"  // true is a window's message, copied only when it takes an ArrayBuffer away; 2 is a port's, copied whatever it takes.\n"
 	"  function write(value, transfer, source, what, keep) {\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -163,8 +165,8 @@ static const char remote_source_head[] =
 	"        throw new B.TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
 	"      list = B.ArrayFrom(transfer);\n"
 	"    }\n"
-	"    // Only a message that takes an ArrayBuffer away is copied there.\n"
-	"    if (keep) {\n"
+	"    // Only a window's message that takes an ArrayBuffer away is copied there.\n"
+	"    if (keep === true) {\n"
 	"      for (i = 0; i < list.length && brand(list[i]) !== BUFFER; i++);\n"
 	"      if (i === list.length) return null;\n"
 	"    }\n"
@@ -187,6 +189,9 @@ static const char remote_source_head[] =
 	"      if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
 	"      if (native.detached(t)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"    }\n"
+	"    // A view without frames of its own threads cannot carry a port to another agent, so a port's message that transfers only\n"
+	"    // ports is checked here and then goes as it is (the receiver sees what the sender changes afterwards).\n"
+	"    if (keep === 2 && ports.length !== 0 && ports.length === list.length && !native.portsCross()) kept = true;\n"
 	"    function put(x) {\n"
 	"      var keys, i, n, is, name, s, v, p, info;\n"
 	"      if (x === undefined) { push(tape, 'u'); return; }\n"
@@ -1743,6 +1748,7 @@ bind_remote_ready(
 		{ "readGeometry", 1, bind_clone_read_geometry },
 		{ "makeGeometry", 2, bind_clone_make_geometry },
 		{ "clonePrelude", 0, bind_clone_prelude_get },
+		{ "portsCross", 0, remote_ports_cross },
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
@@ -2246,6 +2252,32 @@ remote_detached(
 	return 0;
 }
 
+/* portsCross(): whether the window can carry a port it transfers to another agent (its embedder keeps the ends). */
+static int
+remote_ports_cross(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A window with no embedder's registry keeps its ports where they are. */
+	*result = VM_VALUE_FALSE;
+	window = bind_window_of(realm);
+	if (window->host.remote == NULL || window->host.remote->port_open == NULL)
+		return 0;
+
+	/* Succeeded: the ends of a pair can cross. */
+	*result = VM_VALUE_TRUE;
+	return 0;
+}
+
 /* blocked(): the SecurityError a script gets when it reaches into a window of another origin (the function's data is the message). */
 static int
 remote_blocked(
@@ -2431,7 +2463,7 @@ bind_remote_write(
 
 /*
  * Writes a message between windows of one heap, whose writer's arguments ask it to keep what it may (the fifth is
- * true): *kept says that the message is to go as it is, with the tape left empty and nothing taken from the sender.
+ * true, or 2 for a port's message): *kept says that the message is to go as it is, with the tape left empty and nothing taken from the sender.
  * Otherwise as bind_remote_write.
  */
 int
