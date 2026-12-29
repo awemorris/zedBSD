@@ -1795,15 +1795,23 @@ network configuration without manual user intervention.
   failed join says which of two states `networkd` is left in: paused until
   the next Wi-Fi request (the user disconnected), or not paused.
   Across a daemon restart or crash recovery, `networkd` preserves its non-secret
-  Wi-Fi policy intent (`enabled`, owner UID, and open login session UIDs) in
-  `/run/networkd/wifi-state` (0600, owned by root, updated atomically via
-  rename on enable, disable, owner transfer, and session open/close, and never
+  Wi-Fi policy intent (`enabled`, owner UID, whether automatic joining is
+  `paused` because the user left Wi-Fi enabled and unconnected, and open login
+  session UIDs) in `/run/networkd/wifi-state` (0600, owned by root, updated
+  atomically via rename on enable, disable, manual disconnect, manual join
+  success or failure, owner transfer, and session open/close, and never
   overwritten during shutdown teardown). After signaling `READY`, startup reads
-  this record, restores only session UIDs that still match an active `seat0`
-  `USER_PROCESS` entry in `utmpx`, and when `enabled` is 1 and
-  `/var/db/wifi-off` is absent, re-enables Wi-Fi for the recorded owner and logs
-  `networkd: Wi-Fi policy restored for uid N after a restart`. Because `/run` is
-  empty after a reboot, cold-boot behavior is unchanged.
+  this record and restores only session UIDs that still match an active `seat0`
+  `USER_PROCESS` entry in `utmpx`. If the recorded non-root owner appeared in
+  the recorded sessions and is no longer active on `seat0`, restore falls back
+  to UID 0 (root) and clears `paused`, matching live logout behavior; an owner
+  not listed in the recorded sessions keeps ownership. When `enabled` is 1 and
+  `/var/db/wifi-off` is absent, startup re-enables Wi-Fi for that owner; if
+  `paused` remains set, it places the enabled policy in `manual-disconnected`
+  without scheduling automatic search (while still preparing the radios) and
+  logs `networkd: Wi-Fi policy restored for uid N after a restart; automatic joining stays paused`
+  (otherwise `networkd: Wi-Fi policy restored for uid N after a restart`).
+  Because `/run` is empty after a reboot, cold-boot behavior is unchanged.
 - **Saved Keys**:
   A key typed for a network is not kept before it is known to work.
   The compositor stages it first (saved with the automatic join off, keeping

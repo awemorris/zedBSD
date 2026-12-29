@@ -12,15 +12,18 @@
  * restarts.
  *
  * Only non-secret intent is recorded under /run/networkd/wifi-state: whether
- * Wi-Fi is enabled, which account owns the policy, and which accounts have
- * open login sessions in oldest-first order.  Because /run is memory-backed
- * and empty after a reboot, a fresh boot behaves unchanged, while a service
- * restart or crash recovery restores the policy once active seat0 sessions
- * are checked against utmpx and /var/db/wifi-off is absent.
+ * Wi-Fi is enabled, which account owns the policy, whether automatic joining
+ * is paused because the user left Wi-Fi enabled and unconnected, and which
+ * accounts have open login sessions in oldest-first order.  Because /run is
+ * memory-backed and empty after a reboot, a fresh boot behaves unchanged,
+ * while a service restart or crash recovery restores the policy once active
+ * seat0 sessions are checked against utmpx and /var/db/wifi-off is absent.
  */
 
 #ifndef KERN_NETWORKD_WIFI_STATE_H
 #define KERN_NETWORKD_WIFI_STATE_H
+
+#include "userland/base/networkd/managed-wlan-state.h"
 
 #include <stddef.h>
 #include <sys/types.h>
@@ -42,12 +45,14 @@
  * Runtime Wi-Fi policy intent stored in /run/networkd/wifi-state.
  *
  * enabled is 0 or 1; owner_uid names the policy owner when enabled is 1;
+ * paused is 0 or 1 (1 when Wi-Fi is enabled but the user left it unconnected);
  * sessions holds up to NETWORKD_WIFI_STATE_SESSION_MAX distinct UIDs in
  * oldest-first order.
  */
 struct networkd_wifi_state {
 	int enabled;
 	uid_t owner_uid;
+	int paused;
 	uid_t sessions[NETWORKD_WIFI_STATE_SESSION_MAX];
 	size_t session_count;
 };
@@ -59,6 +64,7 @@ struct networkd_wifi_state {
 struct networkd_wifi_restore_plan {
 	int restore_enable;
 	uid_t owner_uid;
+	int paused;
 	uid_t sessions[NETWORKD_WIFI_STATE_SESSION_MAX];
 	size_t session_count;
 };
@@ -71,6 +77,9 @@ typedef int (*networkd_wifi_state_uid_lookup_fn)(const char *username, uid_t *ui
 
 /* Initializes a runtime Wi-Fi state structure to disabled with no sessions. */
 void networkd_wifi_state_init(struct networkd_wifi_state *state);
+
+/* Tells whether the policy is one the person left on and unconnected. */
+int networkd_wifi_state_is_paused(enum networkd_managed_wlan_state state, enum networkd_managed_wlan_state retire_target, int asleep, enum networkd_managed_wlan_state recorded, int search_due);
 
 /* Formats a runtime Wi-Fi state record into text lines. */
 int networkd_wifi_state_format(const struct networkd_wifi_state *state, char *buffer, size_t capacity, size_t *length);

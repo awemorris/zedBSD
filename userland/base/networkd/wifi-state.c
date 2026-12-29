@@ -32,7 +32,7 @@
 #define WIFI_STATE_UTMP_FIELD_MAX	128U
 
 static int parse_uid_token(const char *token, size_t length, uid_t *result);
-static int parse_state_line(const char *line, size_t length, struct networkd_wifi_state *state, int *seen_enabled, int *seen_owner);
+static int parse_state_line(const char *line, size_t length, struct networkd_wifi_state *state, int *seen_enabled, int *seen_owner, int *seen_paused);
 static int session_list_contains(const uid_t *sessions, size_t count, uid_t uid);
 static int ensure_state_directory(const char *directory);
 static int open_temp_file(const char *temp_path);
@@ -50,6 +50,48 @@ networkd_wifi_state_init(
 	if (state == NULL)
 		return;
 	memset(state, 0, sizeof(*state));
+}
+
+/*
+ * Tells whether the policy is one the person left on and unconnected.
+ *
+ * During system sleep, the live policy is temporarily disconnected for sleep
+ * rather than by the user, so the pre-sleep recorded state decides.  While a
+ * wake resume back to automatic search is still pending, the policy is not
+ * paused.  While a retirement is in flight, its destination state decides.
+ */
+int
+networkd_wifi_state_is_paused(
+	enum networkd_managed_wlan_state state,
+	enum networkd_managed_wlan_state retire_target,
+	int asleep,
+	enum networkd_managed_wlan_state recorded,
+	int search_due)
+{
+	/* While asleep, the recorded pre-sleep state holds the user's intent. */
+	if (asleep) {
+		if (recorded == NETWORKD_WLAN_MANUAL_DISCONNECTED)
+			return 1;
+		return 0;
+	}
+
+	/* A pending resume to automatic search means automatic joining is active. */
+	if (search_due)
+		return 0;
+
+	/* A retirement in flight follows the idle state it is transitioning into. */
+	if (state == NETWORKD_WLAN_RETIRING) {
+		if (retire_target == NETWORKD_WLAN_MANUAL_DISCONNECTED)
+			return 1;
+		return 0;
+	}
+
+	/* Otherwise only an explicit manual-disconnect state is paused. */
+	if (state == NETWORKD_WLAN_MANUAL_DISCONNECTED)
+		return 1;
+
+	/* Succeeded: automatic joining is not paused. */
+	return 0;
 }
 
 /*
@@ -75,6 +117,10 @@ networkd_wifi_state_format(
 		errno = EINVAL;
 		return -1;
 	}
+	if (state->paused != 0 && state->paused != 1) {
+		errno = EINVAL;
+		return -1;
+	}
 	if (state->session_count > NETWORKD_WIFI_STATE_SESSION_MAX) {
 		errno = EINVAL;
 		return -1;
@@ -92,6 +138,18 @@ networkd_wifi_state_format(
 		return -1;
 	}
 	used = (size_t)written;
+
+	/* Emits the paused line only when automatic joining is paused. */
+	if (state->paused != 0) {
+		written = snprintf(buffer + used,
+				   capacity - used,
+				   "paused 1\n");
+		if (written < 0 || (size_t)written >= capacity - used) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+		used += (size_t)written;
+	}
 
 	/* Appends each distinct open session UID in oldest-first order. */
 	for (index = 0U; index < state->session_count; index++) {
@@ -126,6 +184,7 @@ networkd_wifi_state_parse(
 	size_t line_length;
 	int seen_enabled;
 	int seen_owner;
+	int seen_paused;
 	int line_ok;
 
 	/* Rejects missing arguments or oversized inputs. */
@@ -143,6 +202,7 @@ networkd_wifi_state_parse(
 	networkd_wifi_state_init(&parsed);
 	seen_enabled = 0;
 	seen_owner = 0;
+	seen_paused = 0;
 	offset = 0U;
 	while (offset < length) {
 		/* Rejects embedded NUL bytes inside the file. */
@@ -174,7 +234,8 @@ networkd_wifi_state_parse(
 					   line_length,
 					   &parsed,
 					   &seen_enabled,
-					   &seen_owner);
+					   &seen_owner,
+					   &seen_paused);
 		if (line_ok != 0) {
 			errno = EINVAL;
 			return -1;
@@ -468,6 +529,7 @@ networkd_wifi_state_plan_restore(
 	size_t index;
 	int loaded;
 	int active;
+	int owner_left;
 	int off_present;
 
 	/* Rejects missing paths or plan output. */
@@ -483,6 +545,7 @@ networkd_wifi_state_plan_restore(
 		return -1;
 
 	/* Keeps only recorded sessions that still match an active seat0 session. */
+	owner_left = 0;
 	for (index = 0U; index < state.session_count; index++) {
 		active = 0;
 		if (session_active != NULL)
@@ -490,6 +553,9 @@ networkd_wifi_state_plan_restore(
 		if (active != 0) {
 			plan->sessions[plan->session_count] = state.sessions[index];
 			plan->session_count++;
+		} else if (state.sessions[index] == state.owner_uid &&
+			   state.owner_uid != (uid_t)0) {
+			owner_left = 1;
 		}
 	}
 
@@ -505,7 +571,13 @@ networkd_wifi_state_plan_restore(
 		}
 		if (!off_present) {
 			plan->restore_enable = 1;
-			plan->owner_uid = state.owner_uid;
+			if (owner_left) {
+				plan->owner_uid = (uid_t)0;
+				plan->paused = 0;
+			} else {
+				plan->owner_uid = state.owner_uid;
+				plan->paused = state.paused;
+			}
 		}
 	}
 
@@ -551,7 +623,8 @@ parse_state_line(
 	size_t length,
 	struct networkd_wifi_state *state,
 	int *seen_enabled,
-	int *seen_owner)
+	int *seen_owner,
+	int *seen_paused)
 {
 	uid_t uid;
 	int parsed;
@@ -581,6 +654,21 @@ parse_state_line(
 			return -1;
 		state->owner_uid = uid;
 		*seen_owner = 1;
+		return 0;
+	}
+
+	/* Parses "paused 0" or "paused 1", accepted at most once. */
+	if (length == 8U && memcmp(line, "paused ", 7U) == 0) {
+		if (*seen_paused)
+			return -1;
+		if (line[7] == '0') {
+			state->paused = 0;
+		} else if (line[7] == '1') {
+			state->paused = 1;
+		} else {
+			return -1;
+		}
+		*seen_paused = 1;
 		return 0;
 	}
 
