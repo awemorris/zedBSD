@@ -20,6 +20,7 @@
 
 #include "src/libc/math/math-internal.h"
 
+#if !LIBM_FMA_HARDWARE
 /*
  * A 128-bit unsigned integer as two halves.
  */
@@ -36,7 +37,45 @@ static void libm_add(struct libm_u128 *sum, const struct libm_u128 *addend);
 static void libm_subtract(struct libm_u128 *difference, const struct libm_u128 *subtrahend);
 static double libm_round_u128(unsigned int sign, const struct libm_u128 *value, int exponent);
 static double libm_fma_special(double x, double y, double z);
+#endif
 
+#if LIBM_FMA_HARDWARE
+/*
+ * Returns x * y + z rounded once using the processor instruction.
+ */
+double
+fma(
+	double x,
+	double y,
+	double z)
+{
+	double result;
+
+	/* One fused multiply-add instruction rounds once. */
+	result = libm_fma_hardware(x, y, z);
+
+	/* Succeeded: the fused product and sum. */
+	return result;
+}
+
+/*
+ * Returns x * y + z rounded once to binary32 using the processor instruction.
+ */
+float
+fmaf(
+	float x,
+	float y,
+	float z)
+{
+	float result;
+
+	/* One fused multiply-add instruction rounds once. */
+	result = libm_fmaf_hardware(x, y, z);
+
+	/* Succeeded: the fused product and sum. */
+	return result;
+}
+#else
 /*
  * Returns x * y + z rounded once.
  */
@@ -460,3 +499,4 @@ libm_subtract(
 	difference->low -= subtrahend->low;
 	difference->high -= subtrahend->high;
 }
+#endif
