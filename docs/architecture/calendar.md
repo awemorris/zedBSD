@@ -43,6 +43,9 @@ as a public system library.
   `sources.mk` lists them apart, in `CALENDAR_CORE_JSON_SOURCES`.
 - `userland/desktop/calendar/core/item.h`, `item.c`: the records of accounts'
   events, read into and written from a `ce_event`; listed with `record.c`.
+- `userland/desktop/calendar/core/item-group.c`: `ce_items_group`, which puts
+  the records of one series together into a `ce_group`; listed with
+  `record.c`.
 
 ## Time zones
 
@@ -420,6 +423,39 @@ lasts that day and a timed one ends at its start.  An `end` before the start is
 read as the start.
 
 Host test: `tests/calendar-item-host-test.sh`.
+
+### A series from its items
+
+A service hands over the master of a series, its changed turns, its removed
+turns and the turns it spread itself as separate records.  `ce_items_group`
+takes the records of one series and gives the `ce_group` every part of the
+calendar reads.  Gathering the records of a series out of the table is the
+caller's work.
+
+| Records | Group |
+| --- | --- |
+| A `one` alone | An event that happens once |
+| A `series` whose `spread` is 1 | A spread group, with or without turns yet. Its turns take the title, place and so on of the master; the rules are only kept |
+| Turns of a series that is not spread | Not used: they are left from an earlier spreading |
+| A turn with the same name as a change or a removal | The turn is dropped |
+| Two changes of one name | The first one |
+| A change and a removal of one name | The removal |
+| No master, one change or turn | That one alone, with nothing allowed, since its series cannot be reached |
+| No master, several changes or turns; no record; a missing argument | `EINVAL` |
+| No master, only removals | `ENOENT` |
+| `partly`, a rule that cannot be read, `EXRULE` | `CE_PARTLY_STRANGE` |
+| A series that is not spread and got no rule and no date | The master once, with nothing allowed, so that removing what looks like one event cannot remove a series |
+| More than 2,000 changes, 5,000 removals or 10,000 turns | The rest is left out; `CE_PARTLY_LIMIT` |
+| A zone nobody knows, defined by the record's `zones` | Listed by that definition |
+| The same, not defined, not spread | The rules are dropped; the master shows at its moment |
+| A master with `raw` | The title, times, rules, changes and removals come from the object; the id, version, what may be done, what a change tells and the answer come from the record |
+| A `raw` that cannot be read | Built without it, with nothing allowed |
+
+The rules of a master are not read a second way: they are put into a small
+calendar text, with the record's zones, and given to the reader of files.  The
+records are not changed, and the group keeps nothing of them.
+
+Host test: `tests/calendar-item-group-host-test.sh`.
 
 ## Languages
 
