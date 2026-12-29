@@ -85,6 +85,7 @@ static void test_twice(const char *base);
 static void test_moving(const char *base);
 static void test_same(const char *base);
 static void test_cards(const char *base);
+static void test_new_names(const char *base);
 
 /*
  * Runs every case in its own directory under the one named.
@@ -105,6 +106,7 @@ main(
 	test_moving(argv[1]);
 	test_same(argv[1]);
 	test_cards(argv[1]);
+	test_new_names(argv[1]);
 
 	/* Succeeded: every case passed. */
 	return 0;
@@ -706,4 +708,50 @@ test_cards(
 	CHECK(strcmp(cards[0].id, "n000") == 0);
 	CHECK(strcmp(cards[63].id, "n063") == 0);
 	free(cards);
+}
+
+/* A change of a temporary name whose object was made is told by its key now. */
+static void
+test_new_names(
+	const char *base)
+{
+	static const char made[] = "i/0123456789abcdef/new-9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d";
+	static const char waiting[] = "i/0123456789abcdef/new-1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+	static const char real[] = "i/0123456789abcdef/abc";
+	struct account account;
+	struct ol_pending pending;
+	struct ol_batch *batch;
+	char key[640];
+	char first[37];
+	char second[37];
+	char third[37];
+	int error;
+
+	account_make(&account, base, "new");
+
+	/* The daemon has made the first object and remembers its key. */
+	(void)snprintf(key, sizeof(key), "a/%s", made);
+	error = ol_batch_new(&batch);
+	CHECK(error == 0);
+	error = ol_batch_put(batch, key, real, strlen(real));
+	CHECK(error == 0);
+	error = ol_db_commit(account.writer, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+
+	/* Two changes are taken into q/, one stays in incoming/. */
+	account_put(&account, made, 1U, NULL, NULL, NULL, first);
+	account_put(&account, waiting, 1U, NULL, NULL, NULL, second);
+	account_take(&account, 2U);
+	account_put(&account, made, 1U, NULL, NULL, NULL, third);
+
+	account_read(&account, &pending);
+	CHECK(pending.count == 3U);
+	CHECK(strcmp(pending.changes[0].object, real) == 0);
+	CHECK(strcmp(pending.changes[1].object, waiting) == 0);
+	CHECK(strcmp(pending.changes[2].object, real) == 0);
+	CHECK(strcmp(pending.changes[2].uuid, third) == 0);
+	ol_pending_clear(&pending);
+
+	account_close(&account);
 }
