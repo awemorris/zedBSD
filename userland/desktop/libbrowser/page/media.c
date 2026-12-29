@@ -971,8 +971,8 @@ page_media_picture(
 }
 
 /*
- * Makes the still a bitmap of a size (kept when it is that already): 1 when it is there, 0 when there is no memory
- * (the still then shows nothing).
+ * Makes the still a bitmap of a size whose pixels may be drawn into (kept when it is that already and nobody else
+ * holds them): 1 when it is there, 0 when there is no memory (the still then shows nothing).
  */
 static int
 media_still_size(
@@ -980,7 +980,8 @@ media_still_size(
 	int width,
 	int height)
 {
-	if (media->still.pixels != NULL && media->still.width == width && media->still.height == height)
+	if (media->still.pixels != NULL && media->still.width == width && media->still.height == height &&
+	    !img_bitmap_shared(&media->still))
 		return 1;
 	img_bitmap_release(&media->still);
 	media->still_from = MEDIA_STILL_NONE;

@@ -83,6 +83,7 @@ static uint32_t canvas_sample(const struct canvas_samples *samples, double x, do
 static double canvas_overlap_span(double low, double high, int pixel);
 static int canvas_samples_prepare(const struct canvas_surface *surface, const struct img_bitmap *source, double low_x, double high_x, double low_y, double high_y, struct canvas_samples *samples, uint32_t **copy);
 static uint32_t canvas_image_shade_pixel(void *context, int x, int y);
+static int canvas_image_places(const struct canvas_surface *surface, const struct img_bitmap *source, const struct canvas_placement *place);
 static void canvas_image_put_area(struct canvas_surface *surface, const struct canvas_samples *samples, const struct canvas_placement *place, double low_x, double high_x, double low_y, double high_y);
 
 /*
@@ -174,6 +175,7 @@ canvas_image_put(
 	struct canvas_placement place;
 	struct canvas_layer layer;
 	struct img_bitmap mip_bitmap;
+	struct img_bitmap picture;
 	const struct img_bitmap *active_source;
 	const struct img_mip *mip;
 	const struct canvas_clip *clip;
@@ -436,6 +438,24 @@ canvas_image_put(
 	place.alpha = surface->state.global_alpha;
 	place.smooth = surface->state.smoothing;
 
+	/*
+	 * A record that may point at the picture keeps it and its placement in
+	 * place of pixels drawn here (its smaller copy by the same hold).
+	 */
+	if (use_area == 0 && canvas_image_places(surface, source, &place)) {
+		picture = *source;
+		picture.pixels = active_source->pixels;
+		picture.width = active_source->width;
+		picture.height = active_source->height;
+		picture.record = NULL;
+		picture.drawn = NULL;
+		error = canvas_emit_placed(surface, source, &picture, &place);
+		if (error == 0) {
+			free(copy);
+			return;
+		}
+	}
+
 	/* Pixels drawn from the picture's own (the area averaging has a loop of its own, below). */
 	if (use_area == 0) {
 		error = canvas_layer_begin(surface, first_column, first_row, last_column, last_row, &layer);
@@ -451,6 +471,41 @@ canvas_image_put(
 
 	canvas_image_put_area(surface, &samples, &place, source_low_x, source_high_x, source_low_y, source_high_y);
 	free(copy);
+}
+
+/*
+ * Tells whether a record may point at a picture drawImage placed rather than
+ * keep a copy of the pixels: a drawing not apart, a picture whose hold keeps
+ * its pixels as they are (every drawer of pixels another holds draws into
+ * others), not the canvas's own, and a part of it that fits.
+ */
+static int
+canvas_image_places(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	const struct canvas_placement *place)
+{
+	size_t bytes;
+	int width;
+	int height;
+
+	/* A record, with what the GPU draws from it allowed. */
+	if (surface->log == NULL || surface->apart != NULL || surface->spares == NULL || !surface->spares->fills)
+		return 0;
+
+	/* Pixels a hold keeps, which are another picture than the canvas's. */
+	if (source->hold == NULL || source->serial == 0U || source->pixels == surface->bitmap.pixels)
+		return 0;
+
+	/* A part no larger than the store takes, nor than the canvas. */
+	width = place->source[2] - place->source[0];
+	height = place->source[3] - place->source[1];
+	if (width > CANVAS_PLACED_SIDE_MAX || height > CANVAS_PLACED_SIDE_MAX)
+		return 0;
+	bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+	if (bytes > CANVAS_PLACED_BYTES_MAX || bytes > (size_t)surface->width * (size_t)surface->height * sizeof(uint32_t))
+		return 0;
+	return 1;
 }
 
 /*

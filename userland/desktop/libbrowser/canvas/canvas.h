@@ -550,6 +550,7 @@ uint32_t canvas_shading_color(void *context, int x, int y);
 
 /* A picture drawn onto the canvas (canvas-image.c). */
 void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
+int canvas_emit_placed(struct canvas_surface *surface, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *place);
 void canvas_placed_paint(struct canvas_output *out, const uint32_t *pixels, size_t stride, const struct canvas_placement *place);
 
 /*
