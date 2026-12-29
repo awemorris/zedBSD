@@ -241,6 +241,7 @@ static int font_open_slot(struct text_system *system, struct text_bytes *bytes, 
 static int font_member_face(struct text_system *system, const struct text_family *member, int weight);
 static float font_axis_weight(const struct text_face *face, float weight);
 static int font_nearest_slot(const struct text_system *system, const struct text_bytes *bytes, const struct text_adjust *adjust, float weight);
+static int font_slot_used(const struct text_system *system, int slot);
 static int font_composite_weight(const struct text_composite *composite, int weight);
 static int font_range_weight(const struct text_composite *composite, int weight);
 static int font_composite_get(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, int *composite);
@@ -807,11 +808,11 @@ text_order_faces(
 /*
  * Opens a declared face on a font file's bytes, which the caller holds (the
  * face takes a hold of its own).  A face on the same bytes with the same
- * measures as an open web face is that web face.  Returns ENOSPC (and the
- * face fails) when the system holds as many open web faces as it can (or
- * script faces as many as they may), EINVAL for a face that
- * is open or failed, or the error of a file that does not open (the face
- * stays as it was, for the page to try another file).
+ * measures as an open web face is that web face.  Returns ENOSPC when the
+ * system holds as many open web faces as it can (or script faces as many as
+ * they may), EINVAL for a face that is open or failed, or the error of a
+ * file that does not open (the face stays as it was, for the page to try
+ * another file or free slots).
  */
 int
 text_load_face_bytes(
@@ -822,8 +823,6 @@ text_load_face_bytes(
 	int error;
 
 	error = font_open_member(system, entry, bytes);
-	if (error == ENOSPC)
-		text_fail_face(system, entry);
 	if (error != 0)
 		return error;
 
@@ -951,11 +950,12 @@ font_open_slot(
 	int index;
 	int error;
 
-	/* The one of a file that has no weight axis. */
+	/* The one of a file that has no weight axis (a retired one is in use again). */
 	wanted = *adjust;
 	wanted.weight = 0.0f;
 	index = font_same_face(system, bytes, &wanted);
 	if (index >= 0) {
+		system->faces[index].retired = 0U;
 		*slot = index;
 		return 0;
 	}
@@ -970,18 +970,22 @@ font_open_slot(
 	}
 	index = font_same_face(system, bytes, &wanted);
 	if (index >= 0) {
+		system->faces[index].retired = 0U;
 		*slot = index;
 		return 0;
 	}
 
-	/* The next web face's slot (script faces and weights take only their share of them). */
-	if (system->web_count >= TEXT_WEB_FACES)
-		return ENOSPC;
+	/* The first closed web face slot, or the one after the last (script faces and weights take only their share of them). */
 	if (script && system->script_web_count >= TEXT_SCRIPT_WEB_FACES)
 		return ENOSPC;
 	if (extra && system->weight_count >= TEXT_WEIGHT_FACES)
 		return ENOSPC;
-	index = TEXT_FACE_WEB + system->web_count;
+	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
+		if (!system->faces[index].open && system->faces[index].bytes == NULL)
+			break;
+	}
+	if (index >= TEXT_FACE_WEB + TEXT_WEB_FACES)
+		return ENOSPC;
 	face = &system->faces[index];
 
 	/* The face opens on the bytes, which it holds until the system closes (the faces that share it take no hold). */
@@ -1015,8 +1019,12 @@ font_open_slot(
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	face->bytes = bytes;
 	face->adjust = wanted;
+	face->script = script;
+	face->extra = extra;
+	face->retired = 0U;
 	portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
-	system->web_count++;
+	if (index - TEXT_FACE_WEB + 1 > system->web_count)
+		system->web_count = index - TEXT_FACE_WEB + 1;
 	if (script)
 		system->script_web_count++;
 	if (extra)
@@ -1062,6 +1070,9 @@ font_member_face(
 	slot = font_nearest_slot(system, face->bytes, &member->adjust, asked);
 	if (slot < 0)
 		return member->face;
+
+	/* The nearest one is in use again if it was retired. */
+	system->faces[slot].retired = 0U;
 	return slot;
 }
 
@@ -1248,6 +1259,180 @@ text_reset_face(
 	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
 	if (system->chain_count > 0)
 		font_cache_clear(system);
+}
+
+/*
+ * Gives up a declared face's open file: an open member is unloaded again (a
+ * failed one stays failed), and each web face slot no open member draws with
+ * is retired at this moment's serial, to be closed by text_close_retired
+ * once no layout made before now is left to name it.  Layouts made after it
+ * pick their fonts again.
+ */
+void
+text_retire_face(
+	struct text_system *system,
+	int entry)
+{
+	struct text_family *member;
+	struct text_face *face;
+	uint64_t serial;
+	int index;
+	int used;
+
+	/* A face that is not declared has no slot. */
+	if (entry < 0 || entry >= system->family_count)
+		return;
+	member = &system->families[entry];
+
+	/* An open member waits to be asked for again. */
+	if (member->state == TEXT_DECLARED_LOADED) {
+		member->state = TEXT_DECLARED_UNLOADED;
+		member->used = 0;
+		member->hidden = 0;
+		member->drawn_hidden = 0;
+		system->unloaded++;
+	}
+	member->face = -1;
+
+	/* The slots left without an open member (the face's own and those of other weights of its file). */
+	serial = font_generation_next();
+	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
+		face = &system->faces[index];
+		if (!face->open || face->retired != 0U)
+			continue;
+		used = font_slot_used(system, index);
+		if (!used)
+			face->retired = serial;
+	}
+
+	/* Fonts are picked again from now on. */
+	portable_atomic_store(&system->select_serial, serial, PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, serial, PORTABLE_RELEASE);
+}
+
+/* The serial of the latest retired slot not closed yet (0: none). */
+uint64_t
+text_retired_serial(
+	const struct text_system *system)
+{
+	const struct text_face *face;
+	uint64_t latest;
+	int index;
+
+	/* The latest of the open web faces' retirements. */
+	latest = 0U;
+	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
+		face = &system->faces[index];
+		if (face->open && face->retired > latest)
+			latest = face->retired;
+	}
+
+	/* Succeeded: the serial, or none. */
+	return latest;
+}
+
+/*
+ * Closes the retired web face slots whose serial is at most safe (the oldest
+ * select serial a layout still left was prepared under): their files are
+ * released and the cached glyphs forgotten, as a slot is used again for
+ * another face.
+ */
+void
+text_close_retired(
+	struct text_system *system,
+	uint64_t safe)
+{
+	struct text_face *face;
+	int index;
+	int top;
+	int closed;
+
+	/* Each retired slot no layout names. */
+	closed = 0;
+	top = 0;
+	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
+		face = &system->faces[index];
+		if (face->open && face->retired != 0U && face->retired <= safe) {
+			truetype_close(face->face);
+			text_bytes_release(face->bytes);
+			if (face->script)
+				system->script_web_count--;
+			if (face->extra)
+				system->weight_count--;
+			memset(face, 0, sizeof(*face));
+			closed = 1;
+			continue;
+		}
+		if (face->open || face->bytes != NULL)
+			top = index - TEXT_FACE_WEB + 1;
+	}
+
+	/* Nothing went. */
+	if (!closed)
+		return;
+	system->web_count = top;
+
+	/* The glyphs of the closed faces go, and fonts are picked anew. */
+	font_cache_clear(system);
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+}
+
+/* The size of the font file a declared face's open slot holds (0: it has none). */
+size_t
+text_face_file_size(
+	const struct text_system *system,
+	int entry)
+{
+	const struct text_face *face;
+	int index;
+
+	/* A face that is not declared, or never opened. */
+	if (entry < 0 || entry >= system->family_count)
+		return 0U;
+	index = system->families[entry].face;
+	if (index < TEXT_FACE_WEB || index >= TEXT_FACES)
+		return 0U;
+	face = &system->faces[index];
+	if (!face->open || face->bytes == NULL)
+		return 0U;
+
+	/* Succeeded: the bytes of the file. */
+	return face->bytes->data.length;
+}
+
+/* Whether an open member draws with a web face slot: its own, or one of another weight of its file and measures. */
+static int
+font_slot_used(
+	const struct text_system *system,
+	int slot)
+{
+	const struct text_family *member;
+	const struct text_face *face;
+	struct text_adjust mine;
+	struct text_adjust other;
+	int entry;
+
+	face = &system->faces[slot];
+	for (entry = 0; entry < system->family_count; entry++) {
+		member = &system->families[entry];
+		if (member->state != TEXT_DECLARED_LOADED)
+			continue;
+		if (member->face == slot)
+			return 1;
+		if (system->faces[member->face].bytes != face->bytes)
+			continue;
+
+		/* The same measures, whatever the weight. */
+		mine = system->faces[member->face].adjust;
+		other = face->adjust;
+		mine.weight = 0.0f;
+		other.weight = 0.0f;
+		if (memcmp(&mine, &other, sizeof(mine)) == 0)
+			return 1;
+	}
+
+	/* None draws with it. */
+	return 0;
 }
 
 /*

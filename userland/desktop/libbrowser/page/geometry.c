@@ -5410,6 +5410,42 @@ page_child_tree_settle(
 	geometry_child_trim(page);
 }
 
+/*
+ * The oldest select serial a layout in the page's table was prepared under
+ * (UINT64_MAX: none holds a tree).  One older than need that nothing else
+ * holds is let go: it is made again when it is asked for.
+ */
+uint64_t
+page_child_tree_fonts_oldest(
+	struct page *page,
+	uint64_t need)
+{
+	struct page_child_tree *record;
+	struct dom_document *document;
+	uint64_t oldest;
+	size_t index;
+
+	oldest = UINT64_MAX;
+	for (index = page->child_trees.count; index > 0; index--) {
+		record = *(struct page_child_tree **)wb_vector_at(&page->child_trees, index - 1U);
+		if (!record->on)
+			continue;
+
+		/* A stale one of the table alone goes. */
+		if (record->tree.font_prepared < need && record->refs == 1U && record->readers == 0) {
+			document = record->document;
+			geometry_child_remove(page, index - 1U);
+			page_frames_settle(page, document);
+			continue;
+		}
+		if (record->tree.font_prepared < oldest)
+			oldest = record->tree.font_prepared;
+	}
+
+	/* Succeeded: the oldest of those kept. */
+	return oldest;
+}
+
 /* Lets go of the page's table of layouts of frames' documents (no reader holds them). */
 void
 page_child_tree_release(

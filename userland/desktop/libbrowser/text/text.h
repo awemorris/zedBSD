@@ -232,6 +232,14 @@ struct text_face {
 	float weight_min;
 	float weight_max;
 	/*
+	 * A web face's slot: whether a script's face opened it and whether it was opened for another weight of an open
+	 * member's file (both counted against their limits), and, once no open member draws with it, the serial it was
+	 * retired at (0: in use), after which text_close_retired closes it.
+	 */
+	int script;
+	int extra;
+	uint64_t retired;
+	/*
 	 * The face's ligatures (text_ligature), read from bytes when first
 	 * asked: the bytes they were read from (NULL: not read yet), and the
 	 * offsets in them of the ligature subtables, then of the single
@@ -480,7 +488,10 @@ struct text_system {
 	struct text_chain *chains;
 	int chain_count;
 	int chain_capacity;
-	/* How many web faces are open (the slots of faces used; script_web_count of them opened by script faces), and how many declared faces are wanted and not yet taken. */
+	/*
+	 * One past the highest web face slot in use (a slot closed below it is opened again first), how many open web
+	 * faces script faces opened, and how many declared faces are wanted and not yet taken.
+	 */
 	int web_count;
 	int script_web_count;
 	int wanted;
@@ -550,6 +561,10 @@ int text_open_wanted(struct text_system *system, int entry, struct text_bytes *b
 int text_bytes_make(struct wb_buffer *data, struct text_bytes **bytes);
 void text_fail_face(struct text_system *system, int entry);
 void text_reset_face(struct text_system *system, int entry);
+void text_retire_face(struct text_system *system, int entry);
+uint64_t text_retired_serial(const struct text_system *system);
+void text_close_retired(struct text_system *system, uint64_t safe);
+size_t text_face_file_size(const struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);

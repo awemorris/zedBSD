@@ -6010,6 +6010,31 @@ frame_cache_mark_tree(
 }
 
 /*
+ * The oldest select serial the layout of a painted iframe the page keeps was
+ * prepared under (UINT64_MAX: none is kept).
+ */
+uint64_t
+page_frames_fonts_oldest(
+	const struct page *page)
+{
+	const struct frame_cache_entry *entry;
+	uint64_t oldest;
+	size_t index;
+
+	oldest = UINT64_MAX;
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = *(struct frame_cache_entry *const *)wb_vector_at(&page->frame_cache, index);
+		if (entry->tree == NULL || !entry->tree->on)
+			continue;
+		if (entry->tree->tree.font_prepared < oldest)
+			oldest = entry->tree->tree.font_prepared;
+	}
+
+	/* Succeeded: the oldest of them. */
+	return oldest;
+}
+
+/*
  * Lets go of the painted documents the page keeps for iframes it no longer shows (after a layout, before its
  * generations are taken): an entry stays while its element has a box in the page's layout, or in the kept tree of
  * an entry that stays (an iframe inside an iframe).  The elements are compared by address alone, as one taken out

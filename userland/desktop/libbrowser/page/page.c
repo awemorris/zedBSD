@@ -3780,6 +3780,9 @@ page_layout_run(
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	page->motions_none = 0;
 	shape = page->document->shape_generation;
+
+	/* The web fonts that left the choice make room (here, as frames' layouts no longer needed may go). */
+	page_fonts_collect(page);
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
