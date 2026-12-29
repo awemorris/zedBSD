@@ -1935,15 +1935,13 @@ ml_retry_passwords(
 	if (error != 0)
 		ml_log("ACCOUNTS passwords-failed error=%d", error);
 
-	/* Stores recovered accounts and hands them to the running sync thread without restarting it. */
+	/* Hands recovered accounts to the running sync thread without restarting it, and stores them. */
 	recovered = 0;
 	for (index = 0; index < retry_count; index++) {
 		if (retry[index].password_unread)
 			continue;
-		(void)ml_store_set_account(indices[index], &retry[index]);
-		recovered = 1;
-		if (recovered_accounts != NULL)
-			recovered_accounts[indices[index]] = 1;
+
+		/* The thread gets it first: an account it could not be handed to stays unread and is tried again. */
 		if (mailer->sync != NULL) {
 			memset(&job, 0, sizeof(job));
 			job.kind = ML_JOB_PASSWORD;
@@ -1951,9 +1949,16 @@ ml_retry_passwords(
 			job.config = retry[index];
 			error = ml_sync_queue(mailer->sync, &job);
 			explicit_bzero(&job, sizeof(job));
-			if (error != 0)
+			if (error != 0) {
 				ml_log("SYNC password-queue error=%d", error);
+				continue;
+			}
 		}
+
+		(void)ml_store_set_account(indices[index], &retry[index]);
+		recovered = 1;
+		if (recovered_accounts != NULL)
+			recovered_accounts[indices[index]] = 1;
 	}
 
 	/* Wipes the temporary password copies. */
