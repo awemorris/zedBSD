@@ -463,6 +463,31 @@ bind_object_window(
 }
 
 /*
+ * Reports the SVG document an <embed> shows, or null.
+ */
+int
+bind_embed_svg_document(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a loaded SVG document of the same origin is told. */
+	error = frame_loaded_document(realm, receiver, DOM_TAG_EMBED, 1, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document, or null. */
+	return 0;
+}
+
+/*
  * Reports an object's actual loaded SVG Document.
  */
 int
@@ -2494,6 +2519,10 @@ frame_drop_context(
 	realm = (struct vm_realm *)element->child_context;
 	window = realm->host;
 	element->child_context = NULL;
+
+	/* The size its SVG document told goes with the document. */
+	if (element->child_shape != NULL)
+		memset(element->child_shape, 0, sizeof(*element->child_shape));
 	if (window == NULL)
 		return;
 

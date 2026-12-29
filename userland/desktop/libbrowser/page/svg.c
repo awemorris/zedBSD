@@ -73,6 +73,7 @@
 #include "net/net.h"
 #include "page/page.h"
 #include "page/svg-filter-read.h"
+#include "paint/blend.h"
 #include "paint/layer-filter.h"
 #include "svg/svg-conditions.h"
 #include "svg/svg-filter.h"
@@ -529,7 +530,7 @@ struct svg_sink {
 	int (*fill)(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule,
 	    const struct svg_source *source);
 	int (*apart)(struct svg_canvas *layer, const struct svg_canvas *model);
-	int (*join)(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
+	int (*join)(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity, int blend);
 	void (*drop)(struct svg_canvas *layer);
 };
 
@@ -836,7 +837,7 @@ static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int 
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_dashed(const struct dom_node *root);
 static int svg_comment_names_sheet(const struct dom_character_data *comment);
-static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
+static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed, int measure);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static int svg_fast_style_handles(const struct vm_string *text, size_t name_start, size_t name_length, size_t value_start, size_t value_length, int root);
 static int svg_style_attr_needs_css(const struct vm_string *style, int root);
@@ -881,14 +882,15 @@ static void svg_view_box_matrix(const float box[4], float width, float height, c
 static int svg_overflow_clips(const struct dom_element *element);
 static int svg_viewport_transform(const struct dom_element *element, const struct dom_element *use, float font_size, float rect[4], struct svg_matrix *inner, float *view_width, float *view_height);
 static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
-static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
+static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity, int blend);
+static void svg_blend_pixel(float *pixel, const float *source, float cover, int blend);
 static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
 static void svg_cpu_drop(struct svg_canvas *layer);
 static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static void svg_cpu_row(void *context, int row, int left, int right, const float *coverage);
 static int svg_record_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static int svg_record_apart(struct svg_canvas *layer, const struct svg_canvas *model);
-static int svg_record_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
+static int svg_record_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity, int blend);
 static void svg_record_drop(struct svg_canvas *layer);
 static void svg_style_start(const struct dom_element *svg, const struct page_svg_paint *paint, int stretch, struct svg_run *run, struct svg_style *style);
 static void svg_coverage_row(void *context, int row, int left, int right, const float *coverage);
@@ -1665,7 +1667,7 @@ svg_render(
 				if (error == 0)
 					error = svg_walk(&root_layer, &svg->node, &matrix, &style, 0);
 				if (error == 0)
-					error = canvas.sink->join(&canvas, &root_layer, root_unknown ? NULL : &root_mask, 1.0f);
+					error = canvas.sink->join(&canvas, &root_layer, root_unknown ? NULL : &root_mask, 1.0f, 0);
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
@@ -1890,12 +1892,17 @@ svg_walk(
 	struct css_style *copy;
 	struct svg_filter_use filter_store;
 	const struct svg_filter_use *filter;
+	struct svg_canvas layer;
+	struct svg_canvas *target;
 	float box[4];
 	int boxed;
 	int hidden;
 	int covered;
 	int clip_child;
 	int is_use;
+	int blend;
+	int isolate;
+	int allowed;
 	int error;
 
 	/* Nested too deep draws nothing more. */
@@ -1991,7 +1998,31 @@ svg_walk(
 					mask = NULL;
 			}
 		}
-		error = svg_draw_faded(canvas, element, NULL, clip, clip_shape, mask, &matrix, &style, filter, inherited->opacity, depth);
+		/* mix-blend-mode and isolation draw it (faded, clipped, masked and filtered) on a layer of its own. */
+		blend = 0;
+		isolate = 0;
+		if (computed != NULL && canvas->run->clip_count <= canvas->run->mask_count) {
+			blend = computed->mix_blend_mode;
+			isolate = computed->isolation;
+		}
+		target = canvas;
+		if (blend != 0 || isolate != 0) {
+			allowed = svg_layers_allowed(canvas, 1);
+			if (allowed) {
+				error = canvas->sink->apart(&layer, canvas);
+				if (error != 0)
+					break;
+				target = &layer;
+			}
+		}
+		error = svg_draw_faded(target, element, NULL, clip, clip_shape, mask, &matrix, &style, filter, inherited->opacity, depth);
+
+		/* The layer goes onto the canvas by the blend. */
+		if (target == &layer) {
+			if (error == 0)
+				error = canvas->sink->join(canvas, &layer, NULL, 1.0f, blend);
+			canvas->sink->drop(&layer);
+		}
 		if (error != 0)
 			break;
 	}
@@ -8840,6 +8871,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->text_anchor, sizeof(computed->text_anchor));
 	hash = svg_hash_bytes(hash, &computed->dominant_baseline, sizeof(computed->dominant_baseline));
 	hash = svg_hash_bytes(hash, &computed->opacity, sizeof(computed->opacity));
+	hash = svg_hash_bytes(hash, &computed->mix_blend_mode, sizeof(computed->mix_blend_mode));
+	hash = svg_hash_bytes(hash, &computed->isolation, sizeof(computed->isolation));
 	hash = svg_hash_bytes(hash, &computed->font_size, sizeof(computed->font_size));
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
@@ -10009,9 +10042,32 @@ page_svg_decode(
 	if (error == 0 && !page->text_open && page->font_paths != NULL)
 		(void)page_open_fonts(page, page->font_paths);
 	if (error == 0)
-		error = svg_image_render(page, svg, bitmap, width, height, dashed);
+		error = svg_image_render(page, svg, bitmap, width, height, dashed, 0);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
+}
+
+/*
+ * Tells the size an SVG document's root element gives it, styled by the
+ * document's own sheets as an image of it is, with no pixels
+ * (page_svg_measure).
+ *
+ * Returns 0, or an errno value (EINVAL for an svg with no area).
+ */
+int
+page_svg_measure_document(
+	struct page *page,
+	struct dom_element *svg,
+	struct img_bitmap *bitmap)
+{
+	int error;
+
+	error = svg_image_render(page, svg, bitmap, 0, 0, 0, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bitmap tells the size. */
+	return 0;
 }
 
 /*
@@ -10130,7 +10186,8 @@ svg_image_render(
 	struct img_bitmap *bitmap,
 	int width,
 	int height,
-	int dashed)
+	int dashed,
+	int measure)
 {
 	struct dom_element *chain[SVG_DEPTH + 1];
 	struct page_svg_paint paint;
@@ -10154,7 +10211,11 @@ svg_image_render(
 	}
 	if (error != 0 || engine == NULL) {
 		css_engine_destroy(engine);
-		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, dashed, device_scale, NULL, &page->text, NULL);
+		if (error != 0)
+			return error;
+		if (measure)
+			return page_svg_measure(svg, NULL, bitmap);
+		return svg_render(svg, bitmap, width, height, 1, dashed, device_scale, NULL, &page->text, NULL);
 	}
 
 	/* The root's style, from the document's element down to it. */
@@ -10185,7 +10246,10 @@ svg_image_render(
 		paint.font_weight = styles[0].font_weight;
 		paint.monospace = styles[0].generic_family == CSS_FAMILY_MONOSPACE;
 		paint.text = &page->text;
-		error = svg_render(svg, bitmap, width, height, 1, dashed, device_scale, &paint, &page->text, NULL);
+		if (measure)
+			error = page_svg_measure(svg, &paint, bitmap);
+		else
+			error = svg_render(svg, bitmap, width, height, 1, dashed, device_scale, &paint, &page->text, NULL);
 	}
 	free(styles);
 	css_engine_destroy(engine);
@@ -11124,7 +11188,7 @@ svg_draw_filtered(
 
 	/* The filtered layer onto the canvas with the opacity. */
 	if (error == 0)
-		error = canvas->sink->join(canvas, &layer, NULL, opacity);
+		error = canvas->sink->join(canvas, &layer, NULL, opacity, 0);
 
 	/* The layer goes. */
 	canvas->sink->drop(&layer);
@@ -12713,7 +12777,8 @@ svg_record_join(
 	struct svg_canvas *canvas,
 	const struct svg_canvas *layer,
 	const struct svg_canvas *mask,
-	float opacity)
+	float opacity,
+	int blend)
 {
 	struct svg_record *record;
 	size_t first;
@@ -12724,8 +12789,8 @@ svg_record_join(
 	if (record->ineligible)
 		return ECANCELED;
 
-	/* A clip is not recorded. */
-	if (mask != NULL) {
+	/* A clip or a blend is not recorded. */
+	if (mask != NULL || blend != 0) {
 		record->ineligible = 1;
 		return ECANCELED;
 	}
@@ -12919,7 +12984,7 @@ page_svg_record(
 				if (error == 0)
 					error = svg_walk(&root_layer, &svg->node, &frame.matrix, &style, 0);
 				if (error == 0)
-					error = canvas.sink->join(&canvas, &root_layer, root_unknown ? NULL : &root_mask, 1.0f);
+					error = canvas.sink->join(&canvas, &root_layer, root_unknown ? NULL : &root_mask, 1.0f, 0);
 				canvas.sink->drop(&root_layer);
 				canvas.sink->drop(&root_mask);
 			}
@@ -13596,7 +13661,7 @@ svg_clip_content(
 			}
 			if (error == 0) {
 				error = canvas->sink->join(canvas, &inner_layer,
-				    canvas->run->box_unknown ? NULL : &outer_mask, 1.0f);
+				    canvas->run->box_unknown ? NULL : &outer_mask, 1.0f, 0);
 				canvas->run->box_unknown = 0;
 			}
 			canvas->sink->drop(&inner_layer);
@@ -13931,7 +13996,7 @@ svg_draw_shape_clipped(
 		error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, rule);
 	free(shape.points);
 	if (error == 0)
-		error = canvas->sink->join(canvas, &layer, &mask, opacity);
+		error = canvas->sink->join(canvas, &layer, &mask, opacity, 0);
 	canvas->sink->drop(&layer);
 	canvas->sink->drop(&mask);
 	return error;
@@ -14080,7 +14145,7 @@ svg_draw_clipped(
 	if (error == 0 && masks)
 		svg_mask_cover(canvas->run, clip, matrix, covered, CSS_MASK_MATCH, &mask);
 	if (error == 0)
-		error = canvas->sink->join(canvas, &layer, &mask, opacity);
+		error = canvas->sink->join(canvas, &layer, &mask, opacity, 0);
 	canvas->sink->drop(&layer);
 	canvas->sink->drop(&mask);
 	return error;
@@ -14807,7 +14872,7 @@ svg_draw_faded(
 		error = svg_draw_target(&layer, element, use, matrix, style, depth);
 		canvas->run->fades--;
 		if (error == 0)
-			error = canvas->sink->join(canvas, &layer, NULL, opacity);
+			error = canvas->sink->join(canvas, &layer, NULL, opacity, 0);
 		canvas->sink->drop(&layer);
 		return error;
 	}
@@ -14824,7 +14889,8 @@ svg_cpu_join(
 	struct svg_canvas *canvas,
 	const struct svg_canvas *layer,
 	const struct svg_canvas *mask,
-	float opacity)
+	float opacity,
+	int blend)
 {
 	const float *source;
 	float *pixel;
@@ -14876,12 +14942,67 @@ svg_cpu_join(
 			cover *= opacity;
 			source = &layer->pixels[offset];
 			pixel = &canvas->pixels[offset];
+			if (blend != 0) {
+				svg_blend_pixel(pixel, source, cover, blend);
+				continue;
+			}
 			alpha = source[3];
 			for (channel = 0; channel < 4; channel++)
 				pixel[channel] = source[channel] * cover + pixel[channel] * (1.0f - alpha * cover);
 		}
 	}
 	return 0;
+}
+
+/*
+ * Puts a premultiplied source pixel, times its cover, over a premultiplied
+ * one by a blend mode (Compositing and Blending 1's general formula).
+ */
+static void
+svg_blend_pixel(
+	float *pixel,
+	const float *source,
+	float cover,
+	int blend)
+{
+	float straight_source[3];
+	float straight_under[3];
+	float mixed[3];
+	float over;
+	float under;
+	float sum;
+	int channel;
+
+	/* A source that covers nothing leaves the pixel. */
+	over = source[3] * cover;
+	under = pixel[3];
+	if (!(over > 0.0f))
+		return;
+
+	/* plus-lighter adds the two, up to full. */
+	if (blend == PAINT_BLEND_PLUS_LIGHTER) {
+		for (channel = 0; channel < 4; channel++) {
+			sum = source[channel] * cover + pixel[channel];
+			if (sum > 1.0f)
+				sum = 1.0f;
+			pixel[channel] = sum;
+		}
+		return;
+	}
+
+	/* The colours unpremultiplied, and their mix. */
+	for (channel = 0; channel < 3; channel++) {
+		straight_source[channel] = source[channel] * cover / over;
+		straight_under[channel] = 0.0f;
+		if (under > 0.0f)
+			straight_under[channel] = pixel[channel] / under;
+	}
+	paint_mix_color(blend, straight_under, straight_source, mixed);
+
+	/* Each part by where the source and the backdrop cover: one alone, or both mixed. */
+	for (channel = 0; channel < 3; channel++)
+		pixel[channel] = (1.0f - under) * source[channel] * cover + (1.0f - over) * pixel[channel] + over * under * mixed[channel];
+	pixel[3] = over + under * (1.0f - over);
 }
 
 /* Reads a viewBox: 1 for four numbers with a size, -1 for a width or a height of zero (nothing drawn), 0 for none (absent, or negative and so ignored). */
@@ -15188,7 +15309,7 @@ svg_draw_viewport(
 					error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, SVG_NONZERO);
 				free(shape.points);
 				if (error == 0)
-					error = canvas->sink->join(canvas, &layer, &mask, 1.0f);
+					error = canvas->sink->join(canvas, &layer, &mask, 1.0f, 0);
 				canvas->sink->drop(&mask);
 			}
 			canvas->sink->drop(&layer);
@@ -16216,7 +16337,7 @@ svg_draw_marker(
 					error = svg_fill(&mask, &clip_shape, 0xffffffffU, 1.0f, SVG_NONZERO);
 				free(clip_shape.points);
 				if (error == 0)
-					error = canvas->sink->join(canvas, &layer, &mask, 1.0f);
+					error = canvas->sink->join(canvas, &layer, &mask, 1.0f, 0);
 				canvas->sink->drop(&mask);
 			}
 			canvas->sink->drop(&layer);

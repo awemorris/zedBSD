@@ -3638,6 +3638,9 @@ page_layout(
 	if (page->laying_out)
 		return 0;
 
+	/* The boxes of objects and embeds that show SVG documents are sized by what the documents tell now. */
+	page_frame_shapes_sync(page);
+
 	/* The layout, whose time counts for the step of the animations that turn when it is made for that alone. */
 	page_turn_measure_check(page);
 	started = wb_stats_now_us();
@@ -3656,7 +3659,7 @@ page_layout(
 	 */
 	seen = css_snap_seen();
 	if (seen && error == 0 && !page->layout_gated && page->laid_out) {
-		moved = page_snap_settle(page, page->document, &page->layout);
+		moved = page_snap_settle(page, page->document, &page->layout, (double)page->viewport_width, (double)page->viewport_height, 1.0);
 		if (moved) {
 			error = page_layout_run(page, width, height);
 			if (error == 0 && !page->layout_gated && page->laid_out)

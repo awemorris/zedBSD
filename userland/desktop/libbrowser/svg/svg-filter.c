@@ -23,6 +23,10 @@
 /* The largest radius of the short kernel a small deviation is blurred with. */
 #define SVG_FILTER_RADIUS	3
 
+/* The lines blurred side by side (a cache line of a row's pixels), and the channels of a pixel of each. */
+#define SVG_FILTER_LINES	4
+#define SVG_FILTER_LANES	(SVG_FILTER_LINES * 4)
+
 /* The entries of the table a picture's colors are moved between sRGB and linearRGB with (and one past the end). */
 #define SVG_FILTER_CURVE	1024
 
@@ -37,9 +41,10 @@ struct svg_filter_kernel {
 static void svg_filter_kernel_of(float sigma, struct svg_filter_kernel *kernel);
 static int svg_filter_kernel_blurs(const struct svg_filter_kernel *kernel);
 static int svg_filter_kernel_reach(const struct svg_filter_kernel *kernel);
+static void svg_filter_axis(struct svg_filter_image *image, const struct svg_filter_kernel *kernel, int pad, int down, float *line, float *spare);
 static void svg_filter_line(float *line, float *spare, int count, const struct svg_filter_kernel *kernel);
-static void svg_filter_box_line(const float *in, float *out, int count, int left, int right);
-static void svg_filter_convolve_line(const float *in, float *out, int count, const float *weights, int radius);
+static void svg_filter_box_line(const float *restrict in, float *restrict out, int count, int left, int right);
+static void svg_filter_convolve_line(const float *restrict in, float *restrict out, int count, const float *weights, int radius);
 static float svg_filter_clamp(float value);
 static void svg_filter_recolor(struct svg_filter_image *image, const float *curve);
 static float svg_filter_transfer_value(const struct svg_filter_transfer *function, float value);
@@ -83,15 +88,11 @@ svg_filter_blur(
 	struct svg_filter_kernel down;
 	float *line;
 	float *spare;
-	float *column;
-	float *pixels;
 	size_t longest;
 	int pad_across;
 	int pad_down;
 	int blurs_across;
 	int blurs_down;
-	int x;
-	int y;
 
 	/* How each axis is blurred, and whether either is. */
 	svg_filter_kernel_of(sigma_x, &across);
@@ -102,9 +103,9 @@ svg_filter_blur(
 		return 0;
 
 	/*
-	 * A line to work in, its spare and a column gathered into one, each
-	 * with the kernel's reach of transparent pixels past both ends: what one
-	 * pass spreads past the picture comes back in by the next.
+	 * The lines to work in and their spare, each with the kernel's reach of
+	 * transparent pixels past both ends: what one pass spreads past the
+	 * picture comes back in by the next.
 	 */
 	pad_across = svg_filter_kernel_reach(&across);
 	pad_down = svg_filter_kernel_reach(&down);
@@ -112,46 +113,24 @@ svg_filter_blur(
 	if ((size_t)image->height + 2U * (size_t)pad_down > longest)
 		longest = (size_t)image->height + 2U * (size_t)pad_down;
 
-	/* The line, its spare and the gathered column. */
-	line = malloc(longest * 4U * sizeof(float));
-	spare = malloc(longest * 4U * sizeof(float));
-	column = malloc(longest * 4U * sizeof(float));
-	if (line == NULL || spare == NULL || column == NULL) {
+	/* As many side by side as are blurred at once. */
+	line = malloc(longest * SVG_FILTER_LANES * sizeof(float));
+	spare = malloc(longest * SVG_FILTER_LANES * sizeof(float));
+	if (line == NULL || spare == NULL) {
 		free(line);
 		free(spare);
-		free(column);
 		return ENOMEM;
 	}
 
-	/* The rows, each put into the padded line, blurred and put back. */
-	if (blurs_across) {
-		for (y = 0; y < image->height; y++) {
-			pixels = &image->pixels[(size_t)y * (size_t)image->width * 4U];
-			memset(line, 0, ((size_t)image->width + 2U * (size_t)pad_across) * 4U * sizeof(float));
-			memcpy(&line[(size_t)pad_across * 4U], pixels, (size_t)image->width * 4U * sizeof(float));
-			svg_filter_line(line, spare, image->width + 2 * pad_across, &across);
-			memcpy(pixels, &line[(size_t)pad_across * 4U], (size_t)image->width * 4U * sizeof(float));
-		}
-	}
-
-	/* The columns, each gathered into the padded line, blurred and put back. */
-	if (blurs_down) {
-		for (x = 0; x < image->width; x++) {
-			memset(column, 0, ((size_t)image->height + 2U * (size_t)pad_down) * 4U * sizeof(float));
-			for (y = 0; y < image->height; y++)
-				memcpy(&column[(size_t)(y + pad_down) * 4U], &image->pixels[((size_t)y * (size_t)image->width + (size_t)x) * 4U], 4U * sizeof(float));
-
-			/* Blurred and put back. */
-			svg_filter_line(column, spare, image->height + 2 * pad_down, &down);
-			for (y = 0; y < image->height; y++)
-				memcpy(&image->pixels[((size_t)y * (size_t)image->width + (size_t)x) * 4U], &column[(size_t)(y + pad_down) * 4U], 4U * sizeof(float));
-		}
-	}
+	/* The rows, then the columns. */
+	if (blurs_across)
+		svg_filter_axis(image, &across, pad_across, 0, line, spare);
+	if (blurs_down)
+		svg_filter_axis(image, &down, pad_down, 1, line, spare);
 
 	/* The working lines go. */
 	free(line);
 	free(spare);
-	free(column);
 
 	/* Succeeded: the blurred picture. */
 	return 0;
@@ -873,7 +852,55 @@ svg_filter_kernel_reach(
 	return reach;
 }
 
-/* Blurs a line of count pixels in place, with a spare line as long. */
+/*
+ * Blurs the rows of a picture (its columns when down is nonzero), a few at a
+ * time side by side, each with pad transparent pixels past both ends.
+ */
+static void
+svg_filter_axis(
+	struct svg_filter_image *image,
+	const struct svg_filter_kernel *kernel,
+	int pad,
+	int down,
+	float *line,
+	float *spare)
+{
+	float *pixels;
+	size_t along;
+	size_t across;
+	int length;
+	int lines;
+	int first;
+	int beside;
+	int at;
+
+	/* The pixels of a line and the lines, and how far apart in the picture. */
+	length = down ? image->height : image->width;
+	lines = down ? image->width : image->height;
+	along = down ? (size_t)image->width * 4U : 4U;
+	across = down ? 4U : (size_t)image->width * 4U;
+
+	/* Each few gathered into the working lines (those past the picture stay transparent), blurred and put back. */
+	for (first = 0; first < lines; first += SVG_FILTER_LINES) {
+		memset(line, 0, ((size_t)length + 2U * (size_t)pad) * SVG_FILTER_LANES * sizeof(float));
+		pixels = &image->pixels[(size_t)first * across];
+		for (at = 0; at < length; at++) {
+			for (beside = 0; beside < SVG_FILTER_LINES && first + beside < lines; beside++)
+				memcpy(&line[(size_t)(at + pad) * SVG_FILTER_LANES + (size_t)beside * 4U],
+				    &pixels[(size_t)at * along + (size_t)beside * across], 4U * sizeof(float));
+		}
+
+		/* The spare has the result. */
+		svg_filter_line(line, spare, length + 2 * pad, kernel);
+		for (at = 0; at < length; at++) {
+			for (beside = 0; beside < SVG_FILTER_LINES && first + beside < lines; beside++)
+				memcpy(&pixels[(size_t)at * along + (size_t)beside * across],
+				    &spare[(size_t)(at + pad) * SVG_FILTER_LANES + (size_t)beside * 4U], 4U * sizeof(float));
+		}
+	}
+}
+
+/* Blurs the working lines of count pixels into the spare ones (the lines are written over). */
 static void
 svg_filter_line(
 	float *line,
@@ -881,96 +908,95 @@ svg_filter_line(
 	int count,
 	const struct svg_filter_kernel *kernel)
 {
-	size_t bytes;
-
-	/* Three boxes, each from the last one's result. */
-	bytes = (size_t)count * 4U * sizeof(float);
-	if (kernel->boxed) {
-		svg_filter_box_line(line, spare, count, kernel->boxes[0][0], kernel->boxes[0][1]);
-		svg_filter_box_line(spare, line, count, kernel->boxes[1][0], kernel->boxes[1][1]);
-		svg_filter_box_line(line, spare, count, kernel->boxes[2][0], kernel->boxes[2][1]);
-		memcpy(line, spare, bytes);
+	/* The short kernel, once. */
+	if (!kernel->boxed) {
+		svg_filter_convolve_line(line, spare, count, kernel->weights, kernel->radius);
 		return;
 	}
 
-	/* The short kernel, once. */
-	svg_filter_convolve_line(line, spare, count, kernel->weights, kernel->radius);
-	memcpy(line, spare, bytes);
+	/* Three boxes, each from the last one's result. */
+	svg_filter_box_line(line, spare, count, kernel->boxes[0][0], kernel->boxes[0][1]);
+	svg_filter_box_line(spare, line, count, kernel->boxes[1][0], kernel->boxes[1][1]);
+	svg_filter_box_line(line, spare, count, kernel->boxes[2][0], kernel->boxes[2][1]);
 }
 
-/* Averages each pixel of a line over a box reaching left and right of it, by a running sum (nothing past the ends). */
+/* Averages each pixel of the working lines over a box reaching left and right of it, by running sums (nothing past the ends). */
 static void
 svg_filter_box_line(
-	const float *in,
-	float *out,
+	const float *restrict in,
+	float *restrict out,
 	int count,
 	int left,
 	int right)
 {
-	double sums[4];
+	static const float nothing[SVG_FILTER_LANES];
+	double sums[SVG_FILTER_LANES];
+	double sum;
 	double scale;
-	int channel;
+	const float *enters;
+	const float *leaves;
+	float *pixel;
+	int lane;
 	int at;
 
 	/* The box of the first pixel. */
 	scale = 1.0 / (double)(left + right + 1);
-	for (channel = 0; channel < 4; channel++)
-		sums[channel] = 0.0;
+	for (lane = 0; lane < SVG_FILTER_LANES; lane++)
+		sums[lane] = 0.0;
 
 	/* Its pixels summed. */
 	for (at = 0; at <= right && at < count; at++) {
-		for (channel = 0; channel < 4; channel++)
-			sums[channel] += (double)in[at * 4 + channel];
+		for (lane = 0; lane < SVG_FILTER_LANES; lane++)
+			sums[lane] += (double)in[at * SVG_FILTER_LANES + lane];
 	}
 
-	/* Each pixel, the box moved on by one. */
+	/* Each pixel, the box moved on by one: a pixel enters it and one leaves. */
 	for (at = 0; at < count; at++) {
-		for (channel = 0; channel < 4; channel++)
-			out[at * 4 + channel] = (float)(sums[channel] * scale);
+		enters = nothing;
+		if (at + right + 1 < count)
+			enters = &in[(at + right + 1) * SVG_FILTER_LANES];
+		leaves = nothing;
+		if (at - left >= 0)
+			leaves = &in[(at - left) * SVG_FILTER_LANES];
 
-		/* The pixel that enters the box. */
-		if (at + right + 1 < count) {
-			for (channel = 0; channel < 4; channel++)
-				sums[channel] += (double)in[(at + right + 1) * 4 + channel];
-		}
-
-		/* The pixel that leaves it. */
-		if (at - left >= 0) {
-			for (channel = 0; channel < 4; channel++)
-				sums[channel] -= (double)in[(at - left) * 4 + channel];
+		/* Every line and channel in one go, which compilers make vector code of. */
+		pixel = &out[at * SVG_FILTER_LANES];
+		for (lane = 0; lane < SVG_FILTER_LANES; lane++) {
+			sum = sums[lane];
+			pixel[lane] = (float)(sum * scale);
+			sums[lane] = sum + (double)enters[lane] - (double)leaves[lane];
 		}
 	}
 }
 
-/* Sums each pixel of a line with its neighbors by the weights of a kernel (nothing past the ends). */
+/* Sums each pixel of the working lines with its neighbors by the weights of a kernel (nothing past the ends). */
 static void
 svg_filter_convolve_line(
-	const float *in,
-	float *out,
+	const float *restrict in,
+	float *restrict out,
 	int count,
 	const float *weights,
 	int radius)
 {
-	float sum;
-	int channel;
+	float sums[SVG_FILTER_LANES];
+	int lane;
 	int offset;
 	int at;
 
-	/* Each pixel and channel. */
+	/* Each pixel, of every line and channel. */
 	for (at = 0; at < count; at++) {
-		for (channel = 0; channel < 4; channel++) {
-			sum = 0.0f;
-			for (offset = -radius; offset <= radius; offset++) {
-				if (at + offset < 0 || at + offset >= count)
-					continue;
+		memset(sums, 0, sizeof(sums));
+		for (offset = -radius; offset <= radius; offset++) {
+			if (at + offset < 0 || at + offset >= count)
+				continue;
 
-				/* The neighbor by its weight. */
-				sum += weights[offset + radius] * in[(at + offset) * 4 + channel];
-			}
-
-			/* The weighted sum. */
-			out[at * 4 + channel] = sum;
+			/* The neighbor by its weight. */
+			for (lane = 0; lane < SVG_FILTER_LANES; lane++)
+				sums[lane] += weights[offset + radius] * in[(at + offset) * SVG_FILTER_LANES + lane];
 		}
+
+		/* The weighted sums. */
+		memcpy(&out[at * SVG_FILTER_LANES], sums, sizeof(sums));
 	}
 }
 

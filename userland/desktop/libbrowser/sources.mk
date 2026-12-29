@@ -349,6 +349,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/ports.c \
 	$(LIBBROWSER_DIR)/view/locks.c \
 	$(LIBBROWSER_DIR)/view/opener.c \
+	$(LIBBROWSER_DIR)/view/drain.c \
 	$(LIBBROWSER_DIR)/view/worker.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \

@@ -28,6 +28,8 @@
  */
 struct snap_port {
 	const struct layout_box *container;
+	/* Whether this is the viewport, whose scroll the boxes of the tree are not moved by. */
+	int viewport;
 	/* How far the tree's boxes are scrolled already. */
 	double current[2];
 	/* The near and far edges of the scrollport, in the tree's coordinates. */
@@ -94,7 +96,8 @@ struct snap_pick {
 	struct snap_best any;
 };
 
-static int snap_port_measure(const struct layout_box *container, struct snap_port *port);
+static int snap_port_measure(const struct layout_snap_scroller *scroller, struct snap_port *port);
+static const struct css_style *snap_flow_style(const struct layout_box *root);
 static const struct layout_box *snap_next(const struct layout_box *container, const struct layout_box *box);
 static int snap_container_of(const struct layout_box *box);
 static int snap_candidate(const struct snap_port *port, const struct layout_box *box);
@@ -124,7 +127,7 @@ static const struct snap_area *snap_limit(const struct snap_port *port, const st
  */
 int
 layout_snap_find(
-	const struct layout_box *container,
+	const struct layout_snap_scroller *container,
 	const struct layout_snap_query *query,
 	struct layout_snap_answer *answer)
 {
@@ -220,7 +223,7 @@ layout_snap_find(
  */
 void
 layout_snap_stops(
-	const struct layout_box *container,
+	const struct layout_snap_scroller *container,
 	double x,
 	double y,
 	double *low_x,
@@ -283,7 +286,7 @@ layout_snap_stops(
  */
 size_t
 layout_snap_aligned(
-	const struct layout_box *container,
+	const struct layout_snap_scroller *container,
 	double x,
 	double y,
 	int axis,
@@ -366,7 +369,7 @@ layout_snap_aligned(
 	if (count > 1U)
 		qsort(boxes, count, sizeof(*boxes), snap_compare_boxes);
 	for (index = 0; index < count; index++) {
-		for (up = aligned[index]->box->parent; up != NULL && up != container; up = up->parent) {
+		for (up = aligned[index]->box->parent; up != NULL && up != container->box; up = up->parent) {
 			key = up;
 			if (bsearch(&key, boxes, count, sizeof(*boxes), snap_compare_boxes) == NULL)
 				continue;
@@ -425,7 +428,7 @@ layout_snap_aligned(
  */
 int
 layout_snap_follow(
-	const struct layout_box *container,
+	const struct layout_snap_scroller *container,
 	double x,
 	double y,
 	const struct layout_snap_target *const targets[2],
@@ -692,10 +695,12 @@ snap_compare_boxes(
 /* Measures a container for a search; returns 0 when it does not snap. */
 static int
 snap_port_measure(
-	const struct layout_box *container,
+	const struct layout_snap_scroller *scroller,
 	struct snap_port *port)
 {
+	const struct layout_box *container;
 	const struct css_style *style;
+	const struct css_style *flow;
 	const struct dom_element *element;
 	struct layout_scroll_extent extent;
 	double zoom;
@@ -709,7 +714,10 @@ snap_port_measure(
 	unsigned type;
 	int vertical;
 
-	/* Only an element with a scroll-snap-type. */
+	/* Only an element with a scroll-snap-type (the viewport's is the root element's). */
+	container = scroller->box;
+	if (container == NULL)
+		return 0;
 	style = container->style;
 	type = style->scroll_snap_type;
 	if (type == CSS_SNAP_NONE || container->node == NULL || container->node->type != DOM_ELEMENT)
@@ -717,10 +725,14 @@ snap_port_measure(
 	element = (const struct dom_element *)container->node;
 	memset(port, 0, sizeof(*port));
 	port->container = container;
+	port->viewport = scroller->viewport;
 	port->mandatory = (type & CSS_SNAP_MANDATORY) != 0;
 
-	/* The physical axes, the block one being across in a vertical writing mode. */
-	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	/* The physical axes, the block one being across in a vertical writing mode (the body's gives the viewport's). */
+	flow = style;
+	if (scroller->viewport)
+		flow = snap_flow_style(container);
+	vertical = flow->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	port->block_axis = 1;
 	if (vertical)
 		port->block_axis = 0;
@@ -741,35 +753,51 @@ snap_port_measure(
 		port->axes = 3U;
 		break;
 	}
-	layout_scroll_flows(style, &port->flip[0], &port->flip[1]);
+	layout_scroll_flows(flow, &port->flip[0], &port->flip[1]);
 
-	/* How far the tree is scrolled, and the padding box. */
-	zoom = style->zoom_base > 0.0f ? (double)style->zoom_base : 1.0;
-	port->current[0] = element->scroll_x * zoom;
-	port->current[1] = element->scroll_y * zoom;
-	left = (double)layout_to_px(container->x + container->border[CSS_LEFT]);
-	top = (double)layout_to_px(container->y + container->border[CSS_TOP]);
-	width = (double)layout_to_px(container->padding[CSS_LEFT] + container->width + container->padding[CSS_RIGHT]);
-	height = (double)layout_to_px(container->padding[CSS_TOP] + container->height + container->padding[CSS_BOTTOM]);
+	/*
+	 * How far the tree is scrolled, the port's box and the range: the viewport's are given (its boxes stand where the
+	 * document has them, so the port moves with the scroll), an element's are measured from its box.
+	 */
+	if (scroller->viewport) {
+		port->current[0] = scroller->x;
+		port->current[1] = scroller->y;
+		left = scroller->x;
+		top = scroller->y;
+		width = scroller->width;
+		height = scroller->height;
+		port->low[0] = scroller->low_x;
+		port->high[0] = scroller->high_x;
+		port->low[1] = scroller->low_y;
+		port->high[1] = scroller->high_y;
+	} else {
+		zoom = style->zoom_base > 0.0f ? (double)style->zoom_base : 1.0;
+		port->current[0] = element->scroll_x * zoom;
+		port->current[1] = element->scroll_y * zoom;
+		left = (double)layout_to_px(container->x + container->border[CSS_LEFT]);
+		top = (double)layout_to_px(container->y + container->border[CSS_TOP]);
+		width = (double)layout_to_px(container->padding[CSS_LEFT] + container->width + container->padding[CSS_RIGHT]);
+		height = (double)layout_to_px(container->padding[CSS_TOP] + container->height + container->padding[CSS_BOTTOM]);
 
-	/* The range: what is scrolled over past the padding box, toward the end or back toward the start. */
-	layout_scroll_measure(container, layout_from_px((float)port->current[0]), layout_from_px((float)port->current[1]), &extent);
-	range_x = (double)layout_to_px(extent.width) - width;
-	range_y = (double)layout_to_px(extent.height) - height;
-	if (range_x < 0.0)
-		range_x = 0.0;
-	if (range_y < 0.0)
-		range_y = 0.0;
-	if (extent.flip_x)
-		port->low[0] = -range_x;
-	else
-		port->high[0] = range_x;
-	if (extent.flip_y)
-		port->low[1] = -range_y;
-	else
-		port->high[1] = range_y;
+		/* The range: what is scrolled over past the padding box, toward the end or back toward the start. */
+		layout_scroll_measure(container, layout_from_px((float)port->current[0]), layout_from_px((float)port->current[1]), &extent);
+		range_x = (double)layout_to_px(extent.width) - width;
+		range_y = (double)layout_to_px(extent.height) - height;
+		if (range_x < 0.0)
+			range_x = 0.0;
+		if (range_y < 0.0)
+			range_y = 0.0;
+		if (extent.flip_x)
+			port->low[0] = -range_x;
+		else
+			port->high[0] = range_x;
+		if (extent.flip_y)
+			port->low[1] = -range_y;
+		else
+			port->high[1] = range_y;
+	}
 
-	/* The scrollport: a percentage of scroll-padding is of the padding box's size. */
+	/* The scrollport: a percentage of scroll-padding is of the box's size. */
 	layout_scroll_padding(style, width, height, padding);
 	port->start[0] = left + padding[CSS_LEFT];
 	port->end[0] = left + width - padding[CSS_RIGHT];
@@ -778,6 +806,22 @@ snap_port_measure(
 
 	/* Succeeded: the container snaps. */
 	return 1;
+}
+
+/* Gives the style whose writing mode and direction the viewport's scrolling takes: the body's, else the root's. */
+static const struct css_style *
+snap_flow_style(
+	const struct layout_box *root)
+{
+	const struct layout_box *child;
+
+	for (child = root->first_child; child != NULL; child = child->next) {
+		if (child->node != NULL && child->style != NULL && dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
+			return child->style;
+	}
+
+	/* A document with no body box. */
+	return root->style;
 }
 
 /*
@@ -865,12 +909,15 @@ snap_candidate(
 	/* The containers around it, by the containing block for a box out of the flow. */
 	up = box;
 	for (;;) {
+		/* A box fixed to the viewport does not move with its scroll, nor does anything inside it. */
+		if (port->viewport && layout_fixed_to_viewport(up))
+			return 0;
 		if (up->out_of_flow)
 			up = layout_containing_box(up);
 		else
 			up = layout_above(up);
 		if (up == NULL)
-			return 0;
+			return port->viewport;
 		if (up == port->container)
 			return 1;
 		scrolls = snap_container_of(up);
@@ -909,7 +956,7 @@ snap_area_measure(
 	bounds[1] = box->y;
 	bounds[2] = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	bounds[3] = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	for (up = box; up != NULL && up != port->container; up = layout_above(up)) {
+	for (up = box; up != NULL && (port->viewport || up != port->container); up = layout_above(up)) {
 		mapped = layout_paint_map(up, &map);
 		if (mapped)
 			layout_map_bounds(&map, bounds);

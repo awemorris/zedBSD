@@ -733,6 +733,8 @@ struct layout_box {
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
 	const struct img_bitmap *image;
+	/* For an <object> or <embed> that shows an SVG document: what the document tells of its size, a picture with no pixels, or NULL. */
+	const struct img_bitmap *shape;
 	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
 	float image_density;
 	/* Nonzero when a box stands for a broken image (1 in standards mode, 2 in quirks mode). */
@@ -1609,6 +1611,8 @@ int layout_svg_foreign_build(struct layout_tree *tree, struct css_engine *css, s
 void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo);
 /* Places a foreignObject's box in its svg's content box, by the svg's viewBox and the transforms between them; svg is laid out (its size is known). */
 int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
+/* Gives how far (CSS pixels: left, top, right, bottom) a covered foreignObject's filters reach out of its box, which its cover covers too. */
+void layout_svg_cover_reach(const struct layout_box *box, float reach[4]);
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit room, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
@@ -1816,6 +1820,14 @@ layout_image_density(
 	const struct layout_box *box)
 {
 	return box->image_density > 0 ? box->image_density : 1.0f;
+}
+
+/* The picture a replaced box is sized by: its image, or what the SVG document it shows tells of its size, or NULL. */
+static inline const struct img_bitmap *
+layout_replaced_picture(
+	const struct layout_box *box)
+{
+	return box->image != NULL ? box->image : box->shape;
 }
 
 /* Whether the content of a laid out box is skipped (it has no boxes in a tree that is not an unskipped one). */
@@ -2061,7 +2073,24 @@ struct layout_snap_answer {
 	const struct layout_box *area_x;
 	const struct layout_box *area_y;
 };
-int layout_snap_find(const struct layout_box *container, const struct layout_snap_query *query, struct layout_snap_answer *answer);
+/*
+ * A scroll container that snaps, as a search is told of it: the box of a scroll container element, which the tree
+ * measures, or, with viewport set, the document's viewport, whose box is the root element's and whose scroll (x, y),
+ * size and range the caller gives, all in the layout's pixels.
+ */
+struct layout_snap_scroller {
+	const struct layout_box *box;
+	int viewport;
+	double x;
+	double y;
+	double width;
+	double height;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+};
+int layout_snap_find(const struct layout_snap_scroller *container, const struct layout_snap_query *query, struct layout_snap_answer *answer);
 /*
  * An area a snapped scroll container is aligned with, by the element (or its
  * pseudo-element) of its box, so it can be found again in a later tree; at
@@ -2072,12 +2101,12 @@ struct layout_snap_target {
 	struct dom_node *node;
 	int pseudo;
 };
-size_t layout_snap_aligned(const struct layout_box *container, double x, double y, int axis, const struct dom_node *focus,
+size_t layout_snap_aligned(const struct layout_snap_scroller *container, double x, double y, int axis, const struct dom_node *focus,
     const struct dom_node *target, struct layout_snap_target *out, size_t room);
-int layout_snap_follow(const struct layout_box *container, double x, double y, const struct layout_snap_target *const targets[2],
+int layout_snap_follow(const struct layout_snap_scroller *container, double x, double y, const struct layout_snap_target *const targets[2],
     const size_t counts[2], const struct dom_node *focus, const struct dom_node *target, struct layout_snap_answer *answer);
 int layout_snap_collect(struct layout_tree *tree);
-void layout_snap_stops(const struct layout_box *container, double x, double y, double *low_x, double *high_x, double *low_y, double *high_y);
+void layout_snap_stops(const struct layout_snap_scroller *container, double x, double y, double *low_x, double *high_x, double *low_y, double *high_y);
 void layout_scroll_padding(const struct css_style *style, double width, double height, double out[4]);
 void layout_try_remember(int remember);
 int layout_try_remembers(void);

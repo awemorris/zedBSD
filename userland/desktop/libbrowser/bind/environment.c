@@ -1683,12 +1683,14 @@ bind_location_part(
  *
  * The fragment is UTF-8 text with or without its leading number sign; *found
  * says whether an element has the fragment, or else the decoded fragment, as
- * its id, or an a element as its name.
+ * its id, or an a element as its name.  With stay, a frame's document is
+ * scrolled and the documents above it are left where they are.
  */
 int
 bind_scroll_to_fragment(
 	struct bind_window *window,
 	const struct wb_buffer *fragment,
+	int stay,
 	int *found)
 {
 	struct dom_node *target;
@@ -1733,8 +1735,9 @@ bind_scroll_to_fragment(
 	if (error == 0 &&
 	    dom_is_inclusive_ancestor(&window->document->node, target) &&
 	    window->host.node_box != NULL &&
-	    window->host.node_box(window->host.context, target, &box))
-		bind_window_scroll_move(window, 0.0, box.y);
+	    window->host.node_box(window->host.context, target, &box) &&
+	    target->type == DOM_ELEMENT)
+		bind_scroll_target_into_view(window, (struct dom_element *)target, stay);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
@@ -1791,7 +1794,7 @@ bind_scroll_to_url_fragment(
 
 	/* The element it names becomes the target and is scrolled to. */
 	found = 0;
-	error = bind_scroll_to_fragment(window, &fragment, &found);
+	error = bind_scroll_to_fragment(window, &fragment, 1, &found);
 	if (error != 0) {
 		wb_buffer_release(&fragment);
 		return error;

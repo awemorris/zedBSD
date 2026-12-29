@@ -23,6 +23,7 @@
 
 struct paint_box;
 struct paint_list;
+struct img_bitmap;
 
 /* A script already prepared by the parser or by insertion is never run again. */
 #define DOM_NODE_SCRIPT_STARTED 0x0001U
@@ -673,6 +674,8 @@ struct dom_element {
 	unsigned long url_epoch;
 	/* A connected iframe retains its child realm until synchronous removal. */
 	struct vm_cell *child_context;
+	/* What an <object> or <embed> tells of the size of the SVG document it shows, as a picture with no pixels, or NULL (page/frame-load.c makes it; the element frees it). */
+	struct img_bitmap *child_shape;
 	/* Last attempted source and generation invalidate stale asynchronous responses. */
 	struct vm_string *child_source;
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */

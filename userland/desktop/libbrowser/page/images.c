@@ -4134,6 +4134,10 @@ images_svg_cover(
 	const struct dom_element *svg;
 	const struct dom_element *foreign;
 	const struct vec_matrix *map;
+	struct vec_matrix grown_map;
+	float reach[4];
+	float box_width;
+	float box_height;
 	size_t covers;
 	size_t index;
 	int svg_width;
@@ -4157,6 +4161,15 @@ images_svg_cover(
 	svg_height = (int)(layout_to_px(box->parent->height) + 0.5f);
 
 	/* One drawn before, of the same place and size: again when the svg changed since. */
+	/* The cover spans the box and what its filters reach out of it: the map and the size take the room around. */
+	layout_svg_cover_reach(box, reach);
+	grown_map = *map;
+	grown_map.e += reach[CSS_LEFT];
+	grown_map.f += reach[CSS_TOP];
+	map = &grown_map;
+	box_width = layout_to_px(box->width) + reach[CSS_LEFT] + reach[CSS_RIGHT];
+	box_height = layout_to_px(box->height) + reach[CSS_TOP] + reach[CSS_BOTTOM];
+
 	covers = 0;
 	place = NULL;
 	for (index = 0; index < image->variant_count; index++) {
@@ -4189,8 +4202,7 @@ images_svg_cover(
 	images_svg_paint(page, svg, &page->text, image->svg_css, box->parent->style, &paint);
 	paint.magnify = 1.0f;
 	memset(&drawn, 0, sizeof(drawn));
-	error = page_svg_cover(svg, foreign, &drawn, svg_width, svg_height, map, layout_to_px(box->width), layout_to_px(box->height),
-	    width, height, &paint);
+	error = page_svg_cover(svg, foreign, &drawn, svg_width, svg_height, map, box_width, box_height, width, height, &paint);
 	if (error != 0)
 		return NULL;
 

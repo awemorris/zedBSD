@@ -78,6 +78,7 @@ static enum session_action view_content(struct session_view *view, struct view_l
 static enum session_action view_sign_in(struct session_view *view, struct view_layout *layout);
 static void view_certificate(struct session_view *view, struct view_layout *layout);
 static void view_ended(struct session_view *view, struct view_layout *layout);
+static const char *view_closed_words(uint32_t error_info);
 static void view_buttons_of(const struct session_view *view, struct view_buttons *buttons);
 static enum session_action view_buttons_draw(struct view_layout *layout, const struct view_buttons *buttons);
 static void view_title(struct view_layout *layout, const char *string, kl_color color);
@@ -408,6 +409,34 @@ view_certificate(
 	view_note(layout, kl_tr("Your password has not been sent."));
 }
 
+/*
+ * The words for the number a server gave when it ended the session (Set Error
+ * Info, MS-RDPBCGR 2.2.5.1.1), or NULL for a number with none of its own.
+ */
+static const char *
+view_closed_words(
+	uint32_t error_info)
+{
+	switch (error_info) {
+	case 0x00000001U:	/* Disconnected by an administrator. */
+	case 0x00000002U:	/* Logged off by an administrator. */
+	case 0x0000000BU:	/* Disconnected by the user's request. */
+	case 0x0000000CU:	/* Logged off by the user. */
+		return "You were signed out of {1}.";
+	case 0x00000003U:	/* The idle time limit. */
+	case 0x00000004U:	/* The logon time limit. */
+		return "{1} ended the session because of its time limit.";
+	case 0x00000005U:	/* Another connection took the session. */
+		return "Someone else connected to {1}, so this connection ended.";
+	case 0x00000019U:	/* The server is shutting down. */
+	case 0x0000001AU:	/* The server is restarting. */
+		return "{1} is shutting down or restarting.";
+	default:
+		break;
+	}
+	return NULL;
+}
+
 /* The card of a session that could not start or ended, with the reason in words. */
 static void
 view_ended(
@@ -511,8 +540,12 @@ view_ended(
 		pattern = "There is not enough memory.";
 		break;
 	default:
-		pattern = "{1} closed the connection.";
-		show_code = 1;
+		/* The server's own reason for ending, when it gave one known. */
+		pattern = view_closed_words(view->end.error_info);
+		if (pattern == NULL) {
+			pattern = "{1} closed the connection.";
+			show_code = 1;
+		}
 		if (view->connected)
 			title = "The connection has ended";
 		break;

@@ -719,6 +719,21 @@ struct page_snap_record {
 };
 
 /*
+ * A layout of a document lent to a search for snap positions, with where its viewport is scrolled, its size (the
+ * layout's pixels) and the zoom its CSS pixels are under; record is the frame's lent tree (NULL for the page's own
+ * layout).  Given back with page_snap_return.
+ */
+struct page_snap_view {
+	const struct layout_tree *tree;
+	struct page_child_tree *record;
+	double scroll_x;
+	double scroll_y;
+	double width;
+	double height;
+	double zoom;
+};
+
+/*
  * The one scroll under way that moves by itself (page/scroll-motion.c): the element (a root of the heap; NULL: none),
  * where it started and where it goes (the element's pixels), when it started and when the person's input behind it came
  * (the page's time), the velocity a spring starts with toward its place (the element's pixels a second), and its form
@@ -2045,6 +2060,8 @@ void page_frames_mark_images(struct page *page, struct page_image_marks *marks);
 void page_frames_prune(struct page *page);
 int page_frames_inserted(struct page *page, struct dom_node *node);
 void page_frames_size(struct page *page);
+/* Tells each <object> and <embed> that shows an SVG document the size the document gives it now, and marks one whose size changed for a new layout. */
+void page_frame_shapes_sync(struct page *page);
 void page_set_frame_tally(struct page *page, struct bind_frame_tally *tally);
 void page_set_frame_calls(struct page *page, const struct page_frame_calls *calls, void *context);
 int page_frame_attach(void *context, struct dom_element *element);
@@ -2063,6 +2080,7 @@ void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
 void page_set_script_left(struct page *page, struct script_left *left);
 void page_script_left_release(struct script_left *left);
+void page_script_left_move(struct script_left *from, struct script_left *to, struct net_loader_client *client);
 
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
@@ -2853,7 +2871,7 @@ struct page_scroll_state {
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, a script's places put on one, and what rests on one kept there by a layout. */
-int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree);
+int page_snap_settle(struct page *page, struct dom_document *document, const struct layout_tree *tree, double width, double height, double zoom);
 void page_snap_forget(struct page *page);
 int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
 int page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
@@ -2861,6 +2879,9 @@ int page_snap_release(struct page *page, struct dom_node *scroller, double vx, d
 int page_snap_key(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, int way);
 int page_snap_rest(void *context, struct dom_node *target);
 int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
+int page_snap_borrow(struct page *page, struct dom_document *document, struct page_snap_view *view);
+void page_snap_return(struct page *page, struct page_snap_view *view);
+void page_scroll_snapped(struct page *page, double x, double y);
 /* A scroll that moves by itself (scroll-motion.c): started, taken over by a script or the person's input, and stepped each frame. */
 void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
 void page_scroll_motion_velocity(struct page *page, double vx, double vy);
@@ -3204,6 +3225,8 @@ struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_no
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
+/* The size an SVG document's root gives it, styled as an image of it is, with no pixels (svg.c). */
+int page_svg_measure_document(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
 /* The same from the text, and the first svg element of a document (NULL when none). */
 int page_svg_parse_units(struct page *page, const uint16_t *units, size_t length, struct vm_cell **root);

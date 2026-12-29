@@ -3007,7 +3007,8 @@ box_build_element(
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
-	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL &&
+	/* An object or embed that shows a document shows that, not the picture a URL of its own would give. */
+	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL && !is_loaded_object &&
 	    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED ||
 	    (element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE))) {
 		started = 0;
@@ -3198,7 +3199,7 @@ box_build_element(
 			box->image_density = image_density;
 		} else if (image != NULL) {
 			box->image = image;
-		} else if (tree->image_lookup != NULL &&
+		} else if (tree->image_lookup != NULL && !is_loaded_object &&
 			 !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)) {
 			started = 0;
 			if (tree->construct_profile)
@@ -3257,6 +3258,10 @@ box_build_element(
 		box->natural_width = layout_from_px(300.0f * box->style->zoom_eff);
 		box->natural_height = layout_from_px(150.0f * box->style->zoom_eff);
 		box->has_baseline = 0;
+
+		/* An SVG document tells its own size instead, as a picture of it in an <img> would. */
+		if (is_loaded_object && element->child_shape != NULL && element->child_shape->vector)
+			box->shape = element->child_shape;
 	}
 
 	/* The box goes under its parent (after the ::backdrop of an element in the top layer), or is the root. */
@@ -3293,17 +3298,6 @@ box_build_element(
 		error = 0;
 		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
-
-			/* An svg cuts what is in it at its edges (the user agent's rule for an svg that is not the root), the boxes of its foreignObject elements too. */
-			if (error == 0 && box->svg_foreign) {
-				own = layout_style_w(tree, box);
-				if (own == NULL) {
-					error = ENOMEM;
-					goto done;
-				}
-				own->overflow_x = CSS_OVERFLOW_HIDDEN;
-				own->overflow_y = CSS_OVERFLOW_HIDDEN;
-			}
 		}
 		goto done;
 	}
