@@ -38,6 +38,7 @@ struct cl_open {
 	char *parent;
 	char *name;
 	int64_t modified;
+	int read_only;			/* the tree showed it without a write bit */
 	int source;			/* a descriptor of payload/<uuid> while bytes are still taken from there, or -1 */
 	int descriptor;
 	uint64_t size;
