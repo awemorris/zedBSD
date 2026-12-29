@@ -911,6 +911,7 @@ static void
 test_paste_deferred(void)
 {
 	size_t mark;
+	uint64_t session;
 	unsigned reads_before;
 	int got_read;
 
@@ -965,8 +966,9 @@ test_paste_deferred(void)
 	click(40.0f, 90.0f);
 	pump(REST_MS);
 	reads_before = mock.reads;
+	session = browser_view_text_session(view);
 	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
-	(void)browser_view_commit_text_in(view, browser_view_text_session(view), "IME", 0U, 0U);
+	(void)browser_view_commit_text_in(view, session, "IME", 0U, 0U);
 	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
 	check("s5-deferred-ime-read", got_read);
 	pump(150.0);

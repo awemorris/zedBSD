@@ -760,6 +760,7 @@ static int remote_up_clipboard_write(struct view_remote *remote, struct remote_u
 static void remote_clipboard_key(struct view_remote *remote, const struct remote_entry *entry, int command, uint32_t modifiers);
 static int remote_entry_is_press(const struct remote_entry *entry);
 static int remote_paste_holds(const struct remote_entry *entry);
+static int remote_paste_hold_entry(struct view_remote *remote, struct remote_entry *entry, int *dropped);
 static void remote_paste_drop(struct view_remote *remote);
 static void remote_paste_discard(struct view_remote *remote);
 static void remote_paste_drain(struct view_remote *remote);
@@ -1934,6 +1935,8 @@ view_remotes_deliver(
 		case REMOTE_UP_CLIPBOARD:
 			if (up->cluster != remote->cluster->number)
 				break;
+
+			/* Dispatches a frame's clipboard write or focused read request. */
 			if (up->op == REMOTE_CLIPBOARD_WRITE && up->data != NULL) {
 				error = view_remote_clipboard_write(remotes->view, remote->page, up->data);
 			} else if (up->op == REMOTE_CLIPBOARD_READ) {
@@ -6038,8 +6041,8 @@ remote_round_inbox(
 	int stays;
 	int holds;
 	int is_press;
-	int pushed;
 	int held_ok;
+	int dropped;
 	int matched;
 
 	/* Takes the entries, unless the frame moved to another cluster, whose they are then. */
@@ -6089,50 +6092,10 @@ remote_round_inbox(
 		/* Holds user input entries in order while a paste waits for the program's answer. */
 		holds = remote_paste_holds(entry);
 		if (remote->paste_serial != 0 && holds) {
-			held_ok = 0;
-			if (remote->paste_held.count < REMOTE_PASTE_HELD_MAX) {
-				pushed = wb_vector_push(&remote->paste_held, entry);
-				if (pushed == 0)
-					held_ok = 1;
-			}
-			if (held_ok)
+			dropped = 0;
+			held_ok = remote_paste_hold_entry(remote, entry, &dropped);
+			if (held_ok || dropped)
 				continue;
-
-			/* Gives up the waiting paste when held inputs exceed the cap or cannot grow, then flushes them. */
-			remote_paste_drop(remote);
-			remote_paste_drain(remote);
-			stays = remote_stays(remote);
-			if (!stays || remote->own == NULL) {
-				if (entry->kind == REMOTE_ENTRY_TEXT)
-					remote->text_done = entry->serial;
-				is_press = remote_entry_is_press(entry);
-				if (stays && remote->own == NULL && is_press)
-					remote_focus_decline(remote, entry->serial);
-				remote_entry_discard(remote->remotes, entry);
-				continue;
-			}
-			if (remote->paste_serial != 0) {
-				held_ok = 0;
-				if (remote->paste_held.count < REMOTE_PASTE_HELD_MAX) {
-					pushed = wb_vector_push(&remote->paste_held, entry);
-					if (pushed == 0)
-						held_ok = 1;
-				}
-				if (held_ok)
-					continue;
-				remote_paste_drop(remote);
-				remote_paste_drain(remote);
-				stays = remote_stays(remote);
-				if (!stays || remote->own == NULL) {
-					if (entry->kind == REMOTE_ENTRY_TEXT)
-						remote->text_done = entry->serial;
-					is_press = remote_entry_is_press(entry);
-					if (stays && remote->own == NULL && is_press)
-						remote_focus_decline(remote, entry->serial);
-					remote_entry_discard(remote->remotes, entry);
-					continue;
-				}
-			}
 		}
 
 		/* Completes a waiting paste with the program's answer, then drains held inputs in order. */
@@ -8325,6 +8288,72 @@ remote_paste_holds(
 	return 0;
 }
 
+/* Holds an input entry behind a waiting paste, or abandons the paste and flushes held entries on cap or OOM. */
+static int
+remote_paste_hold_entry(
+	struct view_remote *remote,
+	struct remote_entry *entry,
+	int *dropped)
+{
+	int pushed;
+	int stays;
+	int is_press;
+
+	/* Appends the entry when the held-input queue has room. */
+	*dropped = 0;
+	if (remote->paste_held.count < REMOTE_PASTE_HELD_MAX) {
+		pushed = wb_vector_push(&remote->paste_held, entry);
+		if (pushed == 0)
+			return 1;
+	}
+
+	/* Abandons the waiting paste when held inputs exceed the cap or memory runs out, then flushes them. */
+	remote_paste_drop(remote);
+	remote_paste_drain(remote);
+
+	/* Drops the incoming entry if draining left the frame ended, moved, or without a page. */
+	stays = remote_stays(remote);
+	if (!stays || remote->own == NULL) {
+		if (entry->kind == REMOTE_ENTRY_TEXT)
+			remote->text_done = entry->serial;
+		is_press = remote_entry_is_press(entry);
+		if (stays && remote->own == NULL && is_press)
+			remote_focus_decline(remote, entry->serial);
+		remote_entry_discard(remote->remotes, entry);
+		*dropped = 1;
+		return 0;
+	}
+
+	/* Holds behind a second paste started during the drain, or abandons it too if still full. */
+	if (remote->paste_serial != 0) {
+		if (remote->paste_held.count < REMOTE_PASTE_HELD_MAX) {
+			pushed = wb_vector_push(&remote->paste_held, entry);
+			if (pushed == 0)
+				return 1;
+		}
+
+		/* Gives up the newly started paste so the incoming entry runs in order without leaking. */
+		remote_paste_drop(remote);
+		remote_paste_drain(remote);
+
+		/* Rechecks frame liveness after the second flush. */
+		stays = remote_stays(remote);
+		if (!stays || remote->own == NULL) {
+			if (entry->kind == REMOTE_ENTRY_TEXT)
+				remote->text_done = entry->serial;
+			is_press = remote_entry_is_press(entry);
+			if (stays && remote->own == NULL && is_press)
+				remote_focus_decline(remote, entry->serial);
+			remote_entry_discard(remote->remotes, entry);
+			*dropped = 1;
+			return 0;
+		}
+	}
+
+	/* Succeeded: the caller runs the incoming entry immediately now that held entries are flushed. */
+	return 0;
+}
+
 /* Cancels a pending paste on the frame's thread without discarding held inputs. */
 static void
 remote_paste_drop(
@@ -8363,6 +8392,8 @@ remote_paste_discard(
 			remote_focus_decline(remote, entry->serial);
 		remote_entry_discard(remote->remotes, entry);
 	}
+
+	/* Empties the held-input vector once all entries are discarded. */
 	wb_vector_clear(&remote->paste_held);
 }
 
@@ -8437,6 +8468,8 @@ remote_paste_drain(
 			wb_vector_at(&remote->paste_held, index),
 			remaining * sizeof(struct remote_entry));
 	}
+
+	/* Updates the remaining held count and clears the drain guard. */
 	remote->paste_held.count = remaining;
 	remote->paste_draining = 0;
 }
@@ -8485,6 +8518,7 @@ remote_clipboard_write(
 	uint64_t *id)
 {
 	struct view_remote *remote;
+	const struct browser_callbacks *callbacks;
 	struct remote_up up;
 	struct bind_clipboard_data *copy;
 	const struct browser_clipboard_item *plain;
@@ -8500,7 +8534,12 @@ remote_clipboard_write(
 		return ENOTSUP;
 
 	/* Refuses writes when the program provides no clipboard callback. */
-	if (remote->remotes->view == NULL || view_clipboard_callbacks(remote->remotes->view)->clipboard == NULL)
+	if (remote->remotes->view == NULL)
+		return ENOTSUP;
+
+	/* Checks the immutable clipboard callback set when the view was created. */
+	callbacks = view_clipboard_callbacks(remote->remotes->view);
+	if (callbacks->clipboard == NULL)
 		return ENOTSUP;
 
 	/* Retains a local copy of plain text for a cut before queueing the upward write. */
@@ -8549,6 +8588,7 @@ remote_clipboard_write(
 		return 0;
 	}
 
+	/* Releases the unused cut buffer. */
 	wb_buffer_release(&cut_text);
 
 	/* Succeeded: the write was queued for the view's clipboard. */

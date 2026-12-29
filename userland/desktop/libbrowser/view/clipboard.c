@@ -1232,6 +1232,8 @@ clipboard_frame_remove(
 		*slot = *next;
 		slot = next;
 	}
+
+	/* Drops the duplicated trailing slot. */
 	wb_vector_pop(&clipboard->frames);
 }
 

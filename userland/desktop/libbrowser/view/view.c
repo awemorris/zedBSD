@@ -11696,6 +11696,8 @@ view_clipboard_frame_reply(
 	/* A view without remote frames has no frame to notify. */
 	if (view->front == NULL)
 		return ENOENT;
+
+	/* Resolves the view's frames controller. */
 	frames = view_front_frames(view->front);
 	if (frames == NULL)
 		return ENOENT;
