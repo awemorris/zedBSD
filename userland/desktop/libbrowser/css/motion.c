@@ -55,6 +55,7 @@
 #include "css/internal.h"
 #include "css/turn-pace.h"
 #include "base/os-time.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -76,6 +77,9 @@ enum {
 	MOTION_GRID_ROWS,
 	MOTION_LENGTH_FIRST
 };
+
+/* The count of the serials given to CSS animations and transitions (motion_serial_next). */
+static uint32_t css_motion_serial;
 
 /*
  * A length property a transition moves: its name, the shorthands that name it too (separated by a space), where the style
@@ -669,6 +673,7 @@ struct css_motions {
 	uint32_t transition_generation;
 	/* Monotonic revision bumped when animations or transitions change state (never 0). */
 	uint32_t revision;
+	/* The count of the serials of the changes the script moves (css_motions_script_change). */
 	uint32_t serial;
 	uint32_t cancels;
 	/* How many records are of pseudo-elements. */
@@ -702,6 +707,7 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
+static uint32_t motion_serial_next(void);
 static void motion_bump_revision(struct css_motions *motions);
 static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
 static int motion_channels_take(struct css_calc_holder *holder, struct motion_record *record, const struct css_style *before, const struct css_style *style, const struct motion_item *items, int ticked);
@@ -3406,6 +3412,22 @@ css_motions_calc_crowded(
 	return motions != NULL && css_calc_kept_crowded(&motions->calc_holder);
 }
 
+/*
+ * Gives the next serial of a CSS animation or transition. The count is one for the whole process, so an animation is
+ * never taken for one of another document's table; 0 is skipped, as it means none.
+ */
+static uint32_t
+motion_serial_next(
+	void)
+{
+	uint32_t serial;
+
+	do {
+		serial = portable_atomic_fetch_add(&css_motion_serial, 1U, PORTABLE_RELAXED) + 1U;
+	} while (serial == 0U);
+	return serial;
+}
+
 /* Advances the table's state revision while skipping zero so zero means unsynced. */
 static void
 motion_bump_revision(
@@ -3836,10 +3858,7 @@ motion_channel_apply(
 			fresh->has_held = 0;
 			fresh->ahead = 0.0;
 			fresh->cancelled = 0;
-			motions->serial++;
-			if (motions->serial == 0U)
-				motions->serial = 1U;
-			fresh->serial = motions->serial;
+			fresh->serial = motion_serial_next();
 			fresh->generation = motions->transition_generation;
 			fresh->pending = 1;
 			fresh->duration = item->duration * fresh->shorten;
@@ -5680,10 +5699,7 @@ css_motions_animation_names(
 		made->name_length = names[at]->length;
 		for (index = 0; index < made->name_length; index++)
 			made->name[index] = vm_string_at(names[at], index);
-		motions->serial++;
-		if (motions->serial == 0U)
-			motions->serial = 1U;
-		made->serial = motions->serial;
+		made->serial = motion_serial_next();
 		made->start = now;
 		made->held = 0.0;
 		made->has_held = 0;
