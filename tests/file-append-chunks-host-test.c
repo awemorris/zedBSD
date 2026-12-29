@@ -18,7 +18,8 @@
  *   - the appender writes its first chunk, and then its second;
  *   - a reader of the cached file begins between the two chunks, which it can
  *     do without the file's I/O lock, and stays until everybody waits;
- *   - the other user, through an open file of its own, appends or truncates.
+ *   - the other user, through an open file of its own, appends, truncates or
+ *     reads.
  *
  * One thread runs at a time.  Whenever a thread has to wait, the other user
  * goes first if it can, then the appender, and the reader ends only when
@@ -39,18 +40,16 @@
  *   - short: a second chunk of which the file takes a part ends the append
  *     after that part;
  *   - error: a second chunk the file refuses changes neither the file nor
- *     its end.
+ *     its end;
+ *   - append-whole: nothing stands between the two chunks of the append;
+ *   - truncate-whole: the truncation comes before the whole append, or
+ *     after it;
+ *   - reader-waits: a read that begins while the appender waits for the
+ *     first reader begins after the second chunk, and reads all of the
+ *     append.
  *
  * In every scenario the appender's position ends after the last of its own
  * bytes, whatever its second chunk was answered.
- *
- * Two more scenarios ask for what the kernel does not promise yet, that
- * nobody comes between the two chunks at all.  They fail, and run only when
- * they are named:
- *
- *   - append-whole: nothing stands between the two chunks of the append;
- *   - truncate-whole: the truncation comes before the whole append, or
- *     after it.
  *
  * Build and run it with tests/file-append-chunks-host-test.sh.
  */
@@ -134,6 +133,10 @@ static ssize_t first_result;
 static ssize_t second_result;
 static ssize_t other_result;
 
+/* The bytes the other user read, and the file's size when its read began. */
+static char read_bytes[FILE_BYTES];
+static off_t size_at_read;
+
 /* The limit of the file's size the appender runs under, and whether its second chunk hit it. */
 static uint64_t size_limit = UINT64_MAX;
 static int limit_hit;
@@ -150,6 +153,7 @@ static void appender_main(void);
 static void other_main(void);
 static void other_append(void);
 static void other_truncate(void);
+static void other_read(void);
 static void set_limit(void);
 static void set_limit_cut(void);
 static void set_short(void);
@@ -172,33 +176,31 @@ static int check_limit(void);
 static int check_limit_cut(void);
 static int check_short(void);
 static int check_error(void);
+static int check_reader_waits(void);
 static void check_position(void);
 
-/*
- * The scenarios, by the names the command line takes, and whether the kernel
- * promises what each asks for.
- */
+/* The scenarios, by the names the command line takes. */
 static const struct {
 	const char *name;
 	void (*action)(void);
 	int (*check)(void);
 	void (*prepare)(void);
-	int promised;
 } scenarios[] = {
-	{ "alone", NULL, check_alone, NULL, 1 },
-	{ "append-kept", other_append, check_append_kept, NULL, 1 },
-	{ "truncate-hole", other_truncate, check_truncate_hole, NULL, 1 },
-	{ "limit", other_append, check_limit, set_limit, 1 },
-	{ "limit-cut", NULL, check_limit_cut, set_limit_cut, 1 },
-	{ "short", other_append, check_short, set_short, 1 },
-	{ "error", other_append, check_error, set_error, 1 },
-	{ "append-whole", other_append, check_append_whole, NULL, 0 },
-	{ "truncate-whole", other_truncate, check_truncate_whole, NULL, 0 }
+	{ "alone", NULL, check_alone, NULL },
+	{ "append-kept", other_append, check_append_kept, NULL },
+	{ "truncate-hole", other_truncate, check_truncate_hole, NULL },
+	{ "limit", other_append, check_limit, set_limit },
+	{ "limit-cut", NULL, check_limit_cut, set_limit_cut },
+	{ "short", other_append, check_short, set_short },
+	{ "error", other_append, check_error, set_error },
+	{ "append-whole", other_append, check_append_whole, NULL },
+	{ "truncate-whole", other_truncate, check_truncate_whole, NULL },
+	{ "reader-waits", other_read, check_reader_waits, NULL }
 };
 
 #define SCENARIOS	(sizeof(scenarios) / sizeof(scenarios[0]))
 
-/* Names the scenarios to run by default, or runs the one named. */
+/* Names the scenarios, or runs the one named. */
 int
 main(
 	int argc,
@@ -207,12 +209,10 @@ main(
 	size_t i;
 	int good;
 
-	/* Without a name, lists those the kernel promises. */
+	/* Without a name, lists them all. */
 	if (argc < 2) {
-		for (i = 0; i < SCENARIOS; i++) {
-			if (scenarios[i].promised)
-				printf("%s\n", scenarios[i].name);
-		}
+		for (i = 0; i < SCENARIOS; i++)
+			printf("%s\n", scenarios[i].name);
 		return 0;
 	}
 
@@ -377,6 +377,20 @@ set_error(void)
 	second_expected = -EIO;
 }
 
+/* Reads the whole file through an open file of its own. */
+static void
+other_read(void)
+{
+	struct file_io io;
+	int error;
+
+	error = file_io_begin(&other_file, FILE_IO_READ, 0, 0, &io);
+	CHECK(error == 0);
+	size_at_read = inode.i_size;
+	other_result = file_io_transfer(&io, read_bytes, sizeof(read_bytes));
+	(void)file_io_complete(&io, other_result);
+}
+
 /* Begins a read of the cached file, which takes its lease on the contents. */
 static void
 reader_begin(void)
@@ -466,18 +480,30 @@ memory_write(
 	return (ssize_t)length;
 }
 
-/* The reader only holds the file; it asks for no bytes. */
+/*
+ * The file system: reads the other user's bytes.  The first reader only holds
+ * the file; it asks for none.
+ */
 static ssize_t
 memory_read(
 	struct file *file,
 	void *buffer,
 	size_t length)
 {
-	(void)file;
-	(void)buffer;
-	(void)length;
-	CHECK(!"the reader reads nothing");
-	return 0;
+	off_t offset;
+	size_t left;
+
+	CHECK(file == &other_file);
+	offset = file->f_offset;
+	CHECK(offset >= 0);
+	if (offset >= inode.i_size)
+		return 0;
+	left = (size_t)(inode.i_size - offset);
+	if (length > left)
+		length = left;
+	kern_memcpy(buffer, contents + offset, length);
+	file->f_offset = offset + (off_t)length;
+	return (ssize_t)length;
 }
 
 /* The file system: clears what a truncation cuts off, so that a hole reads as zeroes. */
@@ -592,6 +618,22 @@ check_truncate_whole(void)
 	return inode.i_size == (off_t)(2U * CHUNK_BYTES) &&
 	    run_of(0, '1') == CHUNK_BYTES &&
 	    run_of(CHUNK_BYTES, '2') == CHUNK_BYTES;
+}
+
+/* The other user's read began after the whole append, and saw every byte of it. */
+static int
+check_reader_waits(void)
+{
+	size_t total;
+
+	total = OLD_BYTES + 2U * CHUNK_BYTES;
+	if (size_at_read != (off_t)total)
+		return 0;
+	if (other_result != (ssize_t)total)
+		return 0;
+	if (kern_memcmp(read_bytes, contents, total) != 0)
+		return 0;
+	return check_alone();
 }
 
 /* The append follows the old bytes. */
