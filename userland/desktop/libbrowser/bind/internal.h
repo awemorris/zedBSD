@@ -1630,6 +1630,11 @@ int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, 
 int bind_remote_read(struct bind_window *window, const struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
+/*
+ * Tells a worker's owner of an uncaught exception its global did not cancel, with the error event's message and place
+ * (worker.c).  *told says whether the worker's hook took it; the console then says nothing here.
+ */
+void bind_worker_error(struct bind_window *window, const struct wb_buffer *message, vm_value source, uint32_t line, uint32_t column, int *told);
 int bind_port_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

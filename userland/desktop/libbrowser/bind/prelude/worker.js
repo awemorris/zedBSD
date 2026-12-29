@@ -4,15 +4,17 @@
 
   // ---- Worker (dedicated workers)
   // The owner and its worker talk over a hidden pair of message ports, each end with a sink of its own: a message is
-  // [0, value], and a note of the embedder's says that the worker ended or failed.
+  // [0, value], or [1, message, filename, lineno, colno] for an uncaught error of the worker's (toward the owner), and a note
+  // of the embedder's says that the worker ended or failed.
   // A worker's script comes through the window's own requests; its owner asks the embedder to start it once it is read.
   // The workers this window made that may still run, by the number the embedder gave each (the map keeps each while it runs).
   var workers = new SAFE_MAP();
   // The URL class and its getters as they are before the page's scripts run.
   var WORKER_URL = g.URL, WORKER_URL_HREF = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'href').get),
       WORKER_URL_PROTOCOL = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'protocol').get);
-  // A worker's own global, when this window is one: its end of the pair.
-  var workerScopePort = null;
+  // A worker's own global, when this window is one: its end of the pair, and that end's number.
+  var workerScopePort = null, workerScopeId = 0;
+  var WORKER_PREVENTED = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(SAFE_EVENT.prototype, 'defaultPrevented').get);
   function workerErrorEvent() { return new SAFE_EVENT('error', { __proto__: null, cancelable: true }); }
   // Lets go of a worker of this window: its end of the pair, and, when it may still run, the worker itself.
   function workerEnd(state, terminate) {
@@ -26,6 +28,23 @@
   // Fires a worker's error in a task of its own (when the constructor cannot say it itself).
   function workerFailed(worker) {
     SET_TIMEOUT(function () { EVENT_TARGET_DISPATCH(worker, workerErrorEvent()); }, 0);
+  }
+  // Sends a worker's error to its owner (nothing when it cannot go).
+  function workerTellOwner(message, filename, lineno, colno) {
+    try { native.portPost(workerScopeId, [1, message, filename, lineno, colno], undefined, null, 'DedicatedWorkerGlobalScope'); } catch (e) { /* the pair is gone */ }
+  }
+  // Fires an ErrorEvent of a worker's error at target: true when a listener canceled it.
+  function workerErrorAt(target, data) {
+    var ev = new EVENT_INTERFACES.ErrorEvent('error', { __proto__: null, cancelable: true, message: data[1], filename: data[2], lineno: data[3], colno: data[4], error: null });
+    EVENT_TARGET_DISPATCH(target, ev);
+    return WORKER_PREVENTED(ev);
+  }
+  // A worker's error reaching its owner: at the Worker, then at the owner's global, then on to the owner's own owner or
+  // the console, stopping where a listener cancels it.
+  function workerOwnError(self, data) {
+    if (workerErrorAt(self, data) || workerErrorAt(g, data)) return;
+    if (workerScopePort !== null) workerTellOwner(data[1], data[2], data[3], data[4]);
+    else native.workerReport(data[2] === '' ? data[1] : data[1] + ' (at ' + data[2] + ':' + data[3] + ':' + data[4] + ')');
   }
   // What a sink makes of a message of the pair's, dispatched at target.
   function workerMessage(target, data, ports) {
@@ -116,7 +135,10 @@
       state.stay = made[1];
       state.port = portAdopt(made[1]);
       stateOf(state.port).sink = {
-        message: function (data, ports) { workerMessage(self, data, ports); },
+        message: function (data, ports) {
+          if (data !== null && typeof data === 'object' && data[0] === 1) workerOwnError(self, data);
+          else workerMessage(self, data, ports);
+        },
         failed: function () { workerMessageError(self); },
         note: function (what) {
           if (what === 2) EVENT_TARGET_DISPATCH(self, workerErrorEvent());
@@ -151,9 +173,11 @@
   tag(Worker, 'Worker');
   if (native.workerShown()) def(g, 'Worker', Worker);
   // When the embedder makes this window a worker's global, scope(end) takes its end of the pair and gives the global its
-  // postMessage and close; open() lets the messages be delivered, after the worker's script.
+  // postMessage and close; open() lets the messages be delivered, after the worker's script; error() sends the owner an
+  // exception the global did not cancel.
   native.workerHooks({
     scope: function (id) {
+      workerScopeId = id;
       workerScopePort = portAdopt(id);
       // A worker's global has the font face set of its (unshown) document, which the worker's text is drawn with.
       windowValue('fonts', g.document.fonts);
@@ -170,5 +194,6 @@
       // What waits, and what comes later, is not delivered; the messages posted before the call still go.
       def(g, 'close', function close() { halted = true; native.workerClosing(); });
     },
-    open: function () { if (workerScopePort !== null) portStart(workerScopePort); }
+    open: function () { if (workerScopePort !== null) portStart(workerScopePort); },
+    error: workerTellOwner
   });
