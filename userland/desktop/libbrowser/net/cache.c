@@ -326,10 +326,11 @@ net_cache_read(
  *        stored time is in wall-clock milliseconds).
  * Never waits, so the loader's network thread may call it.  A response
  * whose record is larger than the limit is not stored (and the URL's
- * older one goes).  When the queue has too many bytes waiting (ENOSPC)
- * a tenth of the stored bytes is removed and the write tried once more.
+ * older one goes).  When the storage queue is full (EAGAIN) the response
+ * is simply not stored and older cached responses and the index stay as
+ * they were.
  * Returns 0, EINVAL (the entry cannot be encoded), EFBIG (larger than
- * the limit or than a record may be), ENOSPC or ENOMEM (not stored).
+ * the limit or than a record may be), EAGAIN or ENOMEM (not stored).
  */
 int
 net_cache_store(
@@ -376,21 +377,12 @@ net_cache_store(
 		return EFBIG;
 	}
 
-	/* The record, queued to be written; a queue that is full makes room by dropping old responses, once. */
+	/* The record, queued to be written; when the queue is full (EAGAIN) the response is left unstored without evicting old responses. */
 	error = wb_storage_queue_write(cache->queue, BROWSER_STORAGE_CACHE, key, record.data, record.length);
-	if (error == ENOSPC) {
-		cache_evict(cache, key, cache->total - cache->total / 10U, 0);
-		error = wb_storage_queue_write(cache->queue, BROWSER_STORAGE_CACHE, key, record.data, record.length);
-	}
-
-	/* A write that failed is reported, and the index record is marked as out of date. */
 	if (error != 0) {
-		/* Whatever the queue made room by dropping is not in the index record yet. */
-		cache->dirty = 1;
-
 		wb_mutex_unlock(&cache->lock);
 
-		/* The record is not needed. */
+		/* The record is not needed; the index and any older record of the URL remain consistent. */
 		wb_buffer_release(&record);
 		return error;
 	}

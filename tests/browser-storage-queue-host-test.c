@@ -282,21 +282,15 @@ prng_next(
 	return value * UINT64_C(2685821657736338717);
 }
 
-/* Configures shortened retry backoff when the queue supports it. */
+/* Configures shortened retry backoff on the queue. */
 static void
 set_short_retry(
 	struct wb_storage_queue *queue,
 	uint32_t initial_ms,
 	uint32_t max_ms)
 {
-#ifdef WB_STORAGE_QUEUE_CACHE_LIMIT
 	/* Sets the shortened backoff on the queue. */
 	wb_storage_queue_set_retry_delay(queue, initial_ms, max_ms);
-#else
-	(void)queue;
-	(void)initial_ms;
-	(void)max_ms;
-#endif
 }
 
 /*

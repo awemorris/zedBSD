@@ -188,9 +188,10 @@ static int cookie_shadows_secure(const struct net_cookie_jar *jar, const struct 
  *        nothing); borrowed until net_cookie_jar_close.
  * Records that do not decode, that have expired, that repeat a cookie
  * read before or that would pass the jar's limit are removed from the
- * storage.  A list or a read that fails leaves the jar with what was read
- * (an empty jar at worst).  Waits for the storage; the caller holds no
- * lock.  Returns 0, or ENOMEM (nothing is left open).
+ * storage.  A record whose read fails is skipped without removing it.
+ * A list or a read that fails leaves the jar with what was read (an empty
+ * jar at worst).  Waits for the storage; the caller holds no lock.
+ * Returns 0, or ENOMEM (nothing is left open).
  */
 int
 net_cookie_jar_open(
@@ -466,10 +467,9 @@ cookie_load_one(
 		return ENOMEM;
 	}
 
-	/* A record that could not be read is taken as absent and removed. */
+	/* A record that could not be read is skipped so a transient I/O error does not erase it. */
 	if (error != 0) {
 		wb_buffer_release(&bytes);
-		(void)wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
 		return 0;
 	}
 
