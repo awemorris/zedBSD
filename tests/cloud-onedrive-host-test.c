@@ -2351,15 +2351,21 @@ test_write_two_machines(void)
 	unsigned i;
 	unsigned total_saves;
 	unsigned total_copies;
+	unsigned seeds;
+	const char *wanted;
 	char version[513];
 	char sub[64];
 	uint8_t first[64];
 
 	total_saves = 0U;
 	total_copies = 0U;
+	seeds = WR_TWO_SEEDS;
+	wanted = getenv("CLOUD_ONEDRIVE_TWO_SEEDS");
+	if (wanted != NULL)
+		seeds = (unsigned)strtoul(wanted, NULL, 10);
 
 	wr_fill(first, sizeof(first), 800U);
-	for (seed = 0U; seed < WR_TWO_SEEDS; seed++) {
+	for (seed = 0U; seed < seeds; seed++) {
 		wr_reset_with_file(first, sizeof(first));
 		for (i = 0U; i < 2U; i++) {
 			(void)snprintf(sub, sizeof(sub), "wr_two_%u_%u", seed, i);
@@ -2440,9 +2446,9 @@ test_write_two_machines(void)
 			}
 		}
 	}
-	CHECK(total_saves >= WR_TWO_SEEDS && total_copies > 0U);
+	CHECK(total_saves >= seeds && total_copies > 0U);
 	printf("write two machines: %u seeds, %u saves, %u conflict copies, none lost\n",
-	       WR_TWO_SEEDS, total_saves, total_copies);
+	       seeds, total_saves, total_copies);
 	check_zero_auth_leaks();
 }
 
