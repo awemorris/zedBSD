@@ -14746,9 +14746,11 @@ values_image_set_option(
 	memset(option, 0, sizeof(*option));
 	option->resolution = 1.0f;
 
-	/* The first component must be a string, url, or gradient. */
+	/* The first component must be a string, url, or gradient (never an attr()-origin URL). */
 	used = values_function_length(tokens, count);
 	if (tokens[0].type == CSS_TOKEN_STRING) {
+		if (tokens[0].from_attr)
+			return EINVAL;
 		option->url = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		if (option->url == NULL)
 			return ENOMEM;
@@ -14920,8 +14922,10 @@ values_url(
 		return 0;
 	}
 
-	/* A URL token carries its text. */
+	/* A URL token carries its text (attr()-origin URLs are refused). */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_URL) {
+		if (tokens[0].from_attr)
+			return EINVAL;
 		value->url = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		if (value->url == NULL)
 			return ENOMEM;
@@ -14937,6 +14941,8 @@ values_url(
 	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
 	if (index >= count || tokens[index].type != CSS_TOKEN_STRING)
+		return EINVAL;
+	if (tokens[0].from_attr || tokens[index].from_attr)
 		return EINVAL;
 
 	/* The string is the whole argument: only whitespace and the closing parenthesis follow it, and nothing follows that. */
@@ -15862,12 +15868,20 @@ values_mask_unread_image(
 		return 0;
 	}
 
-	/* An address: a URL token, a string or url(). */
+	/* An address: a URL token, a string or url() (never attr()-origin). */
 	is_url = 0;
-	if (tokens[at].type == CSS_TOKEN_URL || tokens[at].type == CSS_TOKEN_STRING)
+	if (tokens[at].type == CSS_TOKEN_URL || tokens[at].type == CSS_TOKEN_STRING) {
+		if (tokens[at].from_attr)
+			return EINVAL;
 		is_url = 1;
-	else if (tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "url"))
+	} else if (tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "url")) {
+		rest = values_function_length(tokens + at, count - at);
+		for (name = 0U; name < rest; name++) {
+			if (tokens[at + name].from_attr)
+				return EINVAL;
+		}
 		is_url = 1;
+	}
 	if (is_url)
 		return 0;
 
@@ -18945,10 +18959,14 @@ values_content_component(
 	if (tokens[0].type != CSS_TOKEN_FUNCTION)
 		return EINVAL;
 
-	/* attr(name): the first word names the attribute (the rest is another property's business). */
+	/* attr(name): plain attr(name) parses directly; fallback, raw-string, units or type() wait for the cascade. */
 	if (css_ident_equal(&tokens[0], "attr")) {
 		name = values_skip_space(tokens, used, 1U);
 		if (name >= used || tokens[name].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		is_image = (int)values_skip_space(tokens, used, name + 1U);
+		if ((size_t)is_image >= used || tokens[is_image].type != CSS_TOKEN_CLOSE_PAREN ||
+		    (size_t)is_image + 1U != used)
 			return EINVAL;
 		item->kind = CSS_CONTENT_ITEM_ATTR;
 		item->text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
@@ -26204,10 +26222,12 @@ values_computed_url(
 	size_t length;
 	size_t index;
 	size_t span;
+	int from_attr;
 	int is_url_fn;
 
 	is_url_fn = 0;
 	span = 0U;
+	from_attr = 0;
 	if (in[0].type == CSS_TOKEN_FUNCTION) {
 		is_url_fn = css_ident_equal(&in[0], "url");
 		if (is_url_fn)
@@ -26216,6 +26236,7 @@ values_computed_url(
 	if (count == 1U && in[0].type == CSS_TOKEN_URL) {
 		text = in[0].text;
 		length = in[0].length;
+		from_attr = in[0].from_attr != 0;
 	} else if (is_url_fn && span == count) {
 		index = 1U;
 		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
@@ -26224,6 +26245,7 @@ values_computed_url(
 			return 0;
 		text = in[index].text;
 		length = in[index].length;
+		from_attr = in[0].from_attr != 0 || in[index].from_attr != 0;
 		index++;
 		while (index < count && in[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
@@ -26238,6 +26260,9 @@ values_computed_url(
 		values_computed_token(&out[0], CSS_TOKEN_FUNCTION, 0.0, values_computed_url_fn, 3U);
 		values_computed_token(&out[1], CSS_TOKEN_STRING, 0.0, text, length);
 		values_computed_token(&out[2], CSS_TOKEN_CLOSE_PAREN, 0.0, NULL, 0U);
+		out[0].from_attr = from_attr;
+		out[1].from_attr = from_attr;
+		out[2].from_attr = from_attr;
 	}
 	*out_count = 3U;
 	return 1;

@@ -50,7 +50,7 @@ cat > "$work/test.html" <<'HTML'
     data-cyc1='attr(data-cyc2 type(*))'
     data-cyc2='attr(data-cyc1 type(*))'
     data-self='var(--self)'
-    style='--vx: 42px; --self: attr(data-self type(*)); --u: attr(data-u);'>
+    style='--vx: 42px; --self: attr(data-self type(*), 99px); --u: attr(data-u);'>
   </div>
 </div>
 <script>
@@ -149,11 +149,12 @@ function aTest(prop, val) {
 }
 check('2.3:str-quoted', aTest('content', 'attr(data-s type(<string>))'), '"hello"');
 check('2.3:str-raw-bad', aTest('content', 'attr(data-raw type(<string>), "fb")'), '"fb"');
-check('2.3:unclosed-eof', aTest('color', 'attr(data-c type(<color)'), 'rgb(0, 128, 0)');
-check('2.3:literal-or-len', aTest('width', 'attr(data-kw type(auto | <length>))'), 'auto');
+check('2.3:unclosed-eof', aTest('color', 'attr(data-c type(<color>'), 'rgb(0, 128, 0)');
+check('2.3:literal-or-len', aTest('flex-basis', 'attr(data-kw type(auto | <length>))'), 'auto');
 check('2.3:var-in-attr', aTest('width', 'attr(data-v type(*))'), '42px');
 check('2.3:cycle-attr', aTest('width', 'attr(data-cyc1 type(*), 10px)'), '215px');
-check('2.3:cycle-var', aTest('width', 'var(--self, 10px)'), '215px');
+check('2.3:cycle-var-empty', getComputedStyle(a1).getPropertyValue('--self').trim(), '');
+check('2.3:cycle-var', aTest('width', 'var(--self)'), '215px');
 check('2.3:missing-fb', aTest('content', 'attr(data-missing, "Fallback")'), '"Fallback"');
 check('2.3:empty-nofb', aTest('content', 'attr(data-empty, "Fallback")'), '""');
 check('2.3:invalid-fb', aTest('content', 'attr(data-missing, 123px)'), 'normal');

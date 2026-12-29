@@ -1566,15 +1566,23 @@ static int cascade_custom_intern(struct css_engine *engine, const struct css_cus
 static void cascade_custom_metrics(struct css_engine *engine, const struct css_style *style, struct css_custom_metrics *metrics);
 static int cascade_tokens_alike(const struct css_token *left, size_t left_count, const struct css_token *right, size_t right_count);
 static int cascade_customs_computed(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited);
-static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
-static int cascade_substitute_env(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
-static int cascade_substitute_attr(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
-static int cascade_substitute_if(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
-static int cascade_if_condition(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, int style, int *error);
-static int cascade_if_test(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, int style, int *error);
+/* Tracks active var()/attr() references during token substitution to detect cycles. */
+struct cascade_subst_ctx {
+	const struct vm_string *vars[CASCADE_VAR_DEPTH + 1];
+	size_t var_count;
+	const struct css_token *attrs[CASCADE_VAR_DEPTH + 1];
+	size_t attr_count;
+	int cycle;
+};
+
+static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct wb_vector *out);
+static int cascade_substitute_env(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct wb_vector *out);
+static int cascade_substitute_attr(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct wb_vector *out);
+static int cascade_substitute_if(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct wb_vector *out);
+static int cascade_if_condition(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, int style, int *error);
+static int cascade_if_test(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, int style, int *error);
 static int cascade_if_media(struct css_engine *engine, const struct css_token *tokens, size_t count, struct wb_arena *texts, int *error);
-static int cascade_if_style(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, int *error);
-static int cascade_attr_syntax(const struct css_token *tokens, size_t count, int *syntaxes, size_t *syntax_count);
+static int cascade_if_style(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, int *error);
 static size_t cascade_function_end(const struct css_token *tokens, size_t count, size_t start);
 static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
@@ -14475,6 +14483,7 @@ cascade_customs_make(
 	struct css_token *copy;
 	const struct css_declaration *shown;
 	const struct css_property_rule *rule;
+	struct cascade_subst_ctx ctx;
 	size_t index;
 	size_t at;
 	int held;
@@ -14525,8 +14534,10 @@ cascade_customs_make(
 	own = owned->items;
 	for (index = 0; index < owned->count; index++) {
 		node = own[index];
+		memset(&ctx, 0, sizeof(ctx));
+		ctx.vars[ctx.var_count++] = node->name;
 		wb_vector_clear(tokens);
-		error = cascade_substitute(engine, style->custom, start, node->tokens, node->count, 0, drafts, tokens);
+		error = cascade_substitute(engine, style->custom, start, node->tokens, node->count, 0, drafts, &ctx, tokens);
 		if (error == ENOMEM)
 			return error;
 
@@ -14737,7 +14748,8 @@ cascade_tokens_same(
 		    left[index].number != right[index].number ||
 		    left[index].integer != right[index].integer ||
 		    left[index].delim != right[index].delim ||
-		    left[index].hash_is_id != right[index].hash_is_id)
+		    left[index].hash_is_id != right[index].hash_is_id ||
+		    left[index].from_attr != right[index].from_attr)
 			return 0;
 		if (left[index].length != 0U && left[index].text != right[index].text &&
 		    memcmp(left[index].text, right[index].text, left[index].length * sizeof(uint16_t)) != 0)
@@ -14774,6 +14786,7 @@ cascade_custom_hash(
 		hash = hash * 31U + (uint32_t)token->integer;
 		hash = hash * 31U + token->delim;
 		hash = hash * 31U + (uint32_t)token->hash_is_id;
+		hash = hash * 31U + (uint32_t)token->from_attr;
 
 		/* The number, with the two zeros alike. */
 		number = token->number;
@@ -14901,6 +14914,93 @@ done:
  * are looked up through the engine's memo; without one, the list is
  * walked.
  */
+/* Reports whether a custom property name is currently active on the substitution stack. */
+static int
+cascade_subst_var_active(
+	const struct cascade_subst_ctx *ctx,
+	const struct css_token *name)
+{
+	size_t index;
+	size_t pos;
+
+	for (index = 0U; index < ctx->var_count; index++) {
+		if (ctx->vars[index]->length != name->length)
+			continue;
+		for (pos = 0U; pos < name->length; pos++) {
+			if (vm_string_at(ctx->vars[index], pos) != name->text[pos])
+				break;
+		}
+		if (pos == name->length)
+			return 1;
+	}
+	return 0;
+}
+
+/* Reports whether an attribute name (ASCII case-insensitive) is active on the substitution stack. */
+static int
+cascade_subst_attr_active(
+	const struct cascade_subst_ctx *ctx,
+	const struct css_token *name)
+{
+	size_t index;
+	size_t pos;
+	uint16_t a;
+	uint16_t b;
+
+	for (index = 0U; index < ctx->attr_count; index++) {
+		if (ctx->attrs[index]->length != name->length)
+			continue;
+		for (pos = 0U; pos < name->length; pos++) {
+			a = ctx->attrs[index]->text[pos];
+			b = name->text[pos];
+			if (a >= 'A' && a <= 'Z')
+				a += 'a' - 'A';
+			if (b >= 'A' && b <= 'Z')
+				b += 'a' - 'A';
+			if (a != b)
+				break;
+		}
+		if (pos == name->length)
+			return 1;
+	}
+	return 0;
+}
+
+/* Emits an attr()-sourced token, marking taint and lowercasing dimension units. */
+static int
+cascade_attr_emit_token(
+	struct wb_arena *texts,
+	struct wb_vector *out,
+	struct css_token token)
+{
+	uint16_t *lower;
+	size_t index;
+	int has_upper;
+
+	token.from_attr = 1;
+	if (token.type == CSS_TOKEN_DIMENSION && token.length != 0U) {
+		has_upper = 0;
+		for (index = 0U; index < token.length; index++) {
+			if (token.text[index] >= 'A' && token.text[index] <= 'Z') {
+				has_upper = 1;
+				break;
+			}
+		}
+		if (has_upper) {
+			lower = wb_arena_alloc(texts, token.length * sizeof(uint16_t));
+			if (lower == NULL)
+				return ENOMEM;
+			for (index = 0U; index < token.length; index++) {
+				lower[index] = token.text[index];
+				if (lower[index] >= 'A' && lower[index] <= 'Z')
+					lower[index] += 'a' - 'A';
+			}
+			token.text = lower;
+		}
+	}
+	return wb_vector_push(out, &token) != 0 ? ENOMEM : 0;
+}
+
 static int
 cascade_substitute(
 	struct css_engine *engine,
@@ -14910,6 +15010,7 @@ cascade_substitute(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	struct wb_vector *out)
 {
 	const struct css_custom *node;
@@ -14925,8 +15026,10 @@ cascade_substitute(
 	int error;
 
 	/* A reference too deep is a cycle. */
-	if (depth > CASCADE_VAR_DEPTH)
+	if (depth > CASCADE_VAR_DEPTH) {
+		ctx->cycle = 1;
 		return EINVAL;
+	}
 
 	/* Copies token by token, replacing each var(). */
 	index = 0;
@@ -14965,11 +15068,11 @@ cascade_substitute(
 		/* env() and attr() put in what the window or the element has, else their fallback. */
 		if (is_env || is_attr || is_if) {
 			if (is_env)
-				error = cascade_substitute_env(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
+				error = cascade_substitute_env(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, ctx, out);
 			else if (is_attr)
-				error = cascade_substitute_attr(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
+				error = cascade_substitute_attr(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, ctx, out);
 			else
-				error = cascade_substitute_if(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
+				error = cascade_substitute_if(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, ctx, out);
 			if (error != 0)
 				return error;
 			index = end + 1U;
@@ -14988,12 +15091,24 @@ cascade_substitute(
 		if (fallback < end && tokens[fallback].type != CSS_TOKEN_COMMA)
 			return EINVAL;
 
+		/* Cycle on an active custom property immediately spoils substitution without falling back. */
+		if (cascade_subst_var_active(ctx, &tokens[name_index])) {
+			ctx->cycle = 1;
+			return EINVAL;
+		}
+
 		/* The named property, when the list has a valid one. */
 		node = cascade_custom_cached(engine, list, shared, &tokens[name_index]);
 		if (node != NULL) {
-			error = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, texts, out);
+			if (ctx->var_count > CASCADE_VAR_DEPTH) {
+				ctx->cycle = 1;
+				return EINVAL;
+			}
+			ctx->vars[ctx->var_count++] = node->name;
+			error = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, texts, ctx, out);
+			ctx->var_count--;
 		} else if (fallback < end) {
-			error = cascade_substitute(engine, list, shared, tokens + fallback + 1U, end - fallback - 1U, depth + 1, texts, out);
+			error = cascade_substitute(engine, list, shared, tokens + fallback + 1U, end - fallback - 1U, depth + 1, texts, ctx, out);
 		} else {
 			error = EINVAL;
 		}
@@ -15026,6 +15141,7 @@ cascade_substitute_if(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	struct wb_vector *out)
 {
 	size_t start;
@@ -15075,7 +15191,7 @@ cascade_substitute_if(
 		if (last == first + 1U && tokens[first].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[first], "else"))
 			holds = 1;
 		else
-			holds = cascade_if_condition(engine, list, shared, tokens + first, last - first, depth + 1, texts, 0, &error);
+			holds = cascade_if_condition(engine, list, shared, tokens + first, last - first, depth + 1, texts, ctx, 0, &error);
 		if (error != 0)
 			return error;
 
@@ -15087,7 +15203,7 @@ cascade_substitute_if(
 				first++;
 			while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
 				last--;
-			return cascade_substitute(engine, list, shared, tokens + first, last - first, depth + 1, texts, out);
+			return cascade_substitute(engine, list, shared, tokens + first, last - first, depth + 1, texts, ctx, out);
 		}
 		start = index + 1U;
 	}
@@ -15113,6 +15229,7 @@ cascade_if_condition(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	int style,
 	int *error)
 {
@@ -15146,7 +15263,7 @@ cascade_if_condition(
 		end = cascade_function_end(tokens, count, index);
 		if (end >= count)
 			return -1;
-		test = cascade_if_test(engine, list, shared, tokens + index, end - index + 1U, depth, texts, style, error);
+		test = cascade_if_test(engine, list, shared, tokens + index, end - index + 1U, depth, texts, ctx, style, error);
 		if (*error != 0)
 			return -1;
 
@@ -15193,6 +15310,7 @@ cascade_if_test(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	int style,
 	int *error)
 {
@@ -15201,15 +15319,15 @@ cascade_if_test(
 
 	if (tokens[0].type == CSS_TOKEN_OPEN_PAREN) {
 		if (style)
-			return cascade_if_style(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, error);
-		return cascade_if_condition(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, 0, error);
+			return cascade_if_style(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, ctx, error);
+		return cascade_if_condition(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, ctx, 0, error);
 	}
 	if (style)
 		return -1;
 	if (css_ident_equal(&tokens[0], "media"))
 		return cascade_if_media(engine, tokens + 1, count - 2U, texts, error);
 	if (css_ident_equal(&tokens[0], "style"))
-		return cascade_if_style(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, error);
+		return cascade_if_style(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, ctx, error);
 	if (css_ident_equal(&tokens[0], "supports")) {
 		if (engine == NULL)
 			return -1;
@@ -15291,6 +15409,7 @@ cascade_if_style(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	int *error)
 {
 	const struct css_custom *node;
@@ -15322,7 +15441,7 @@ cascade_if_style(
 
 	/* Not a custom property's name: a condition of queries. */
 	if (tokens[name].type != CSS_TOKEN_IDENT || tokens[name].length < 3U || tokens[name].text[0] != '-' || tokens[name].text[1] != '-')
-		return cascade_if_condition(engine, list, shared, tokens + name, last - name, depth, texts, 1, error);
+		return cascade_if_condition(engine, list, shared, tokens + name, last - name, depth, texts, ctx, 1, error);
 
 	/* The property the element has. */
 	node = cascade_custom_cached(engine, list, shared, &tokens[name]);
@@ -15339,9 +15458,9 @@ cascade_if_style(
 	/* Both values substituted; one that cannot be is false. */
 	wb_vector_init(&wanted, sizeof(struct css_token));
 	wb_vector_init(&have, sizeof(struct css_token));
-	status = cascade_substitute(engine, list, shared, tokens + at + 1U, last - at - 1U, depth + 1, texts, &wanted);
+	status = cascade_substitute(engine, list, shared, tokens + at + 1U, last - at - 1U, depth + 1, texts, ctx, &wanted);
 	if (status == 0)
-		status = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, texts, &have);
+		status = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, texts, ctx, &have);
 	holds = 0;
 	if (status == 0) {
 		left = wanted.items;
@@ -15393,6 +15512,7 @@ cascade_substitute_env(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	struct wb_vector *out)
 {
 	static const char *const zero_names[] = {
@@ -15458,7 +15578,7 @@ cascade_substitute_env(
 	/* Else the fallback, which may have substitutions of its own. */
 	if (at >= count)
 		return EINVAL;
-	return cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, out);
+	return cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, ctx, out);
 }
 
 /*
@@ -15479,25 +15599,32 @@ cascade_substitute_attr(
 	size_t count,
 	int depth,
 	struct wb_arena *texts,
+	struct cascade_subst_ctx *ctx,
 	struct wb_vector *out)
 {
 	const struct dom_element *element;
 	const struct vm_string *found;
 	const struct css_token *unit_token;
+	const struct css_syntax_component *syntax_components;
+	const struct css_token *candidate;
 	struct css_token *parsed;
+	struct wb_vector subst;
 	struct css_token value;
 	uint16_t *copy;
 	size_t parsed_count;
+	size_t candidate_count;
+	size_t syntax_count;
 	size_t name;
 	size_t at;
 	size_t close;
 	size_t first;
 	size_t last;
 	size_t index;
-	int syntaxes[4];
-	size_t syntax_count;
 	size_t which;
+	int syntax_kind;
 	int kind;
+	int has_subst;
+	int used_subst;
 	int matched;
 	int error;
 
@@ -15513,18 +15640,21 @@ cascade_substitute_attr(
 	while (at < count && tokens[at].type == CSS_TOKEN_WHITESPACE)
 		at++;
 	kind = 0;
-	syntax_count = 0;
+	syntax_kind = CSS_SYNTAX_ANY;
+	syntax_components = NULL;
+	syntax_count = 0U;
 	unit_token = NULL;
 	if (at < count && tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "type")) {
 		close = cascade_function_end(tokens, count, at);
 		if (close >= count)
-			return EINVAL;
+			close = count;
 
 		/* A syntax this cannot read gives no value, so that the fallback is used. */
-		if (cascade_attr_syntax(tokens + at + 1U, close - at - 1U, syntaxes, &syntax_count) != 0)
-			syntax_count = 0;
+		if (css_syntax_parse_tokens(texts, tokens + at + 1U, close - at - 1U,
+		    &syntax_kind, &syntax_components, &syntax_count) != 0)
+			syntax_kind = -1;
 		kind = 2;
-		at = close + 1U;
+		at = close < count ? close + 1U : count;
 	} else if (at < count && tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "raw-string")) {
 		at++;
 	} else if (at < count && (tokens[at].type == CSS_TOKEN_IDENT || (tokens[at].type == CSS_TOKEN_DELIM && tokens[at].delim == '%'))) {
@@ -15536,6 +15666,12 @@ cascade_substitute_attr(
 		at++;
 	if (at < count && tokens[at].type != CSS_TOKEN_COMMA)
 		return EINVAL;
+
+	/* Cycle on an active attribute name spoils the declaration without falling back. */
+	if (cascade_subst_attr_active(ctx, &tokens[name]) || ctx->attr_count > CASCADE_VAR_DEPTH) {
+		ctx->cycle = 1;
+		return EINVAL;
+	}
 
 	/* The element's attribute of no namespace by that name (ASCII letters in any case). */
 	found = NULL;
@@ -15551,6 +15687,7 @@ cascade_substitute_attr(
 	memset(&value, 0, sizeof(value));
 	if (found == NULL && kind == 0 && at >= count) {
 		value.type = CSS_TOKEN_STRING;
+		value.from_attr = 1;
 		return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
 	}
 
@@ -15570,6 +15707,7 @@ cascade_substitute_attr(
 			value.type = CSS_TOKEN_STRING;
 			value.text = copy;
 			value.length = found->length;
+			value.from_attr = 1;
 			return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
 		}
 
@@ -15600,104 +15738,81 @@ cascade_substitute_attr(
 				value.text = unit_token->text;
 				value.length = unit_token->length;
 			}
-			return wb_vector_push(out, &value) != 0 ? ENOMEM : 0;
+			return cascade_attr_emit_token(texts, out, value);
 		}
 
-		/* A value of one of the syntaxes type() names (not one that would substitute again). */
-		matched = 0;
-		for (which = 0; kind == 2 && last > first && !matched && which < syntax_count; which++) {
-			error = css_syntax_matches(syntaxes[which], parsed + first, last - first, &matched);
-			if (error != 0)
-				return error;
-		}
-		if (matched) {
+		/* Evaluates nested var()/env()/attr()/if() inside the parsed tokens, then matches type(). */
+		if (kind == 2 && syntax_kind != -1 && last > first) {
+			has_subst = 0;
 			for (index = first; index < last; index++) {
 				if (parsed[index].type == CSS_TOKEN_FUNCTION &&
-				    (css_ident_equal(&parsed[index], "var") || css_ident_equal(&parsed[index], "env") || css_ident_equal(&parsed[index], "attr")))
+				    (css_ident_equal(&parsed[index], "var") || css_ident_equal(&parsed[index], "env") ||
+				    css_ident_equal(&parsed[index], "attr") || css_ident_equal(&parsed[index], "if"))) {
+					has_subst = 1;
 					break;
-			}
-			if (index == last) {
-				for (index = first; index < last; index++) {
-					if (wb_vector_push(out, &parsed[index]) != 0)
-						return ENOMEM;
 				}
-				return 0;
 			}
+			candidate = parsed + first;
+			candidate_count = last - first;
+			used_subst = 0;
+			error = 0;
+			if (has_subst) {
+				used_subst = 1;
+				wb_vector_init(&subst, sizeof(struct css_token));
+				ctx->attrs[ctx->attr_count++] = &tokens[name];
+				error = cascade_substitute(engine, list, shared, candidate, candidate_count, depth + 1, texts, ctx, &subst);
+				ctx->attr_count--;
+				if (error == ENOMEM || ctx->cycle) {
+					wb_vector_release(&subst);
+					return error != 0 ? error : EINVAL;
+				}
+				if (error == 0) {
+					candidate = subst.items;
+					candidate_count = subst.count;
+					while (candidate_count > 0U && candidate[0].type == CSS_TOKEN_WHITESPACE) {
+						candidate++;
+						candidate_count--;
+					}
+					while (candidate_count > 0U && candidate[candidate_count - 1U].type == CSS_TOKEN_WHITESPACE)
+						candidate_count--;
+				}
+			}
+			matched = 0;
+			if (error == 0 && candidate_count > 0U) {
+				if (syntax_kind == CSS_SYNTAX_ANY) {
+					matched = 1;
+				} else {
+					for (which = 0U; !matched && which < syntax_count; which++) {
+						error = css_syntax_matches_component(&syntax_components[which],
+						    candidate, candidate_count, &matched);
+						if (error != 0) {
+							if (used_subst)
+								wb_vector_release(&subst);
+							return error;
+						}
+					}
+				}
+			}
+			if (matched) {
+				error = 0;
+				for (index = 0U; index < candidate_count && error == 0; index++)
+					error = cascade_attr_emit_token(texts, out, candidate[index]);
+				if (used_subst)
+					wb_vector_release(&subst);
+				return error;
+			}
+			if (used_subst)
+				wb_vector_release(&subst);
 		}
 	}
 
-	/* Else the fallback, which may have substitutions of its own. */
-	if (at >= count)
+	/* Else the fallback, which may have substitutions of its own (never after a cycle). */
+	if (at >= count || ctx->cycle)
 		return EINVAL;
-	return cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, out);
-}
-
-/*
- * Reads the syntax inside type(): * or one or more <name>s of a kind a registered property can have, separated by |.
- * EINVAL for another.
- */
-static int
-cascade_attr_syntax(
-	const struct css_token *tokens,
-	size_t count,
-	int *syntaxes,
-	size_t *syntax_count)
-{
-	static const struct {
-		const char *name;
-		int kind;
-	} names[] = {
-		{ "number", CSS_SYNTAX_NUMBER }, { "integer", CSS_SYNTAX_INTEGER }, { "length", CSS_SYNTAX_LENGTH },
-		{ "percentage", CSS_SYNTAX_PERCENTAGE }, { "length-percentage", CSS_SYNTAX_LENGTH_PERCENTAGE },
-		{ "color", CSS_SYNTAX_COLOR }, { "angle", CSS_SYNTAX_ANGLE }, { "time", CSS_SYNTAX_TIME },
-	};
-	size_t first;
-	size_t last;
-	size_t which;
-	size_t found;
-	size_t at;
-
-	*syntax_count = 0;
-	first = 0;
-	last = count;
-	while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
-		first++;
-	while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
-		last--;
-	if (last == first + 1U && tokens[first].type == CSS_TOKEN_DELIM && tokens[first].delim == '*') {
-		syntaxes[0] = CSS_SYNTAX_ANY;
-		*syntax_count = 1;
-		return 0;
-	}
-
-	/* <name> { | <name> }, up to as many as there is room for. */
-	at = first;
-	for (;;) {
-		if (*syntax_count >= 4U || at + 3U > last || tokens[at].type != CSS_TOKEN_DELIM || tokens[at].delim != '<' ||
-		    tokens[at + 1U].type != CSS_TOKEN_IDENT || tokens[at + 2U].type != CSS_TOKEN_DELIM || tokens[at + 2U].delim != '>')
-			break;
-		found = sizeof(names) / sizeof(names[0]);
-		for (which = 0; which < sizeof(names) / sizeof(names[0]); which++) {
-			if (css_ident_equal(&tokens[at + 1U], names[which].name))
-				found = which;
-		}
-		if (found == sizeof(names) / sizeof(names[0]))
-			break;
-		syntaxes[*syntax_count] = names[found].kind;
-		(*syntax_count)++;
-		at += 3U;
-		while (at < last && tokens[at].type == CSS_TOKEN_WHITESPACE)
-			at++;
-		if (at == last)
-			return 0;
-		if (tokens[at].type != CSS_TOKEN_DELIM || tokens[at].delim != '|')
-			break;
-		at++;
-		while (at < last && tokens[at].type == CSS_TOKEN_WHITESPACE)
-			at++;
-	}
-	*syntax_count = 0;
-	return EINVAL;
+	ctx->attrs[ctx->attr_count++] = &tokens[name];
+	error = cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, ctx, out);
+	ctx->attr_count--;
+	return error;
 }
 
 /*
@@ -16719,6 +16834,7 @@ cascade_color_scheme_early(
 	const struct css_declaration *declaration;
 	struct css_parse parse;
 	struct wb_vector tokens;
+	struct cascade_subst_ctx ctx;
 	size_t index;
 	size_t made;
 	size_t winner;
@@ -16741,9 +16857,10 @@ cascade_color_scheme_early(
 			parse.heap = engine->heap;
 			parse.arena = scratch;
 			parse.quirks = 0;
+			memset(&ctx, 0, sizeof(ctx));
 			wb_vector_init(&tokens, sizeof(struct css_token));
 			made = 0;
-			error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+			error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &ctx, &tokens);
 			if (error == 0)
 				error = css_parse_property(&parse, CSS_PROP_COLOR_SCHEME, tokens.items, tokens.count, expanded, &made);
 			wb_vector_release(&tokens);
@@ -16877,6 +16994,7 @@ cascade_svg_sides(
 	const struct css_declaration *declaration;
 	struct css_parse parse;
 	struct wb_vector tokens;
+	struct cascade_subst_ctx ctx;
 	size_t index;
 	size_t made;
 	int side;
@@ -16916,9 +17034,10 @@ cascade_svg_sides(
 		style->svg_side[side] = -1.0f;
 
 		/* The value with the element's custom properties, read as a number that is not negative (a calc() of numbers too). */
+		memset(&ctx, 0, sizeof(ctx));
 		wb_vector_clear(&tokens);
 		made = 0;
-		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &tokens);
+		error = cascade_substitute(engine, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, scratch, &ctx, &tokens);
 		if (error == ENOMEM)
 			break;
 
@@ -16996,6 +17115,7 @@ cascade_resolve_pending(
 	struct css_token unset;
 	struct wb_vector tokens;
 	struct wb_vector resolved;
+	struct cascade_subst_ctx ctx;
 	static const uint16_t unset_text[] = { 'u', 'n', 's', 'e', 't' };
 	size_t index;
 	size_t item;
@@ -17035,9 +17155,10 @@ cascade_resolve_pending(
 		}
 
 		/* The value with the element's custom properties, parsed as its property. */
+		memset(&ctx, 0, sizeof(ctx));
 		wb_vector_clear(&tokens);
 		made = 0;
-		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &tokens);
+		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, scratch, &ctx, &tokens);
 		if (error == 0)
 			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
 		if (error == 0) {
@@ -27466,16 +27587,18 @@ cascade_try_styles(
 				struct css_parse parse;
 				struct wb_arena scratch;
 				struct wb_vector tokens;
+				struct cascade_subst_ctx ctx;
 				size_t made;
 				size_t item;
 
 				wb_arena_init(&scratch, 0);
 				wb_vector_init(&tokens, sizeof(struct css_token));
+				memset(&ctx, 0, sizeof(ctx));
 				parse.heap = engine->heap;
 				parse.arena = &scratch;
 				parse.quirks = 0;
 				made = 0;
-				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &tokens) == 0 &&
+				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &scratch, &ctx, &tokens) == 0 &&
 				    cascade_scheme_tokens(style, declaration, &scratch, &tokens) == 0 &&
 				    css_parse_property(&parse, declaration->pending_property, tokens.items, tokens.count, expanded, &made) == 0) {
 					for (item = 0; item < made; item++) {
