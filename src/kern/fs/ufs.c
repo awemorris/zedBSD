@@ -28952,23 +28952,30 @@ j3_finish_commit(
 			if (kept != 0U)
 				any_kept = 1;
 
+			/* Writes home through the cache the lines nothing holds. */
+			if (kept == 0 && home_error == 0) {
+				home_error = ufs_buf_writeback_range(mountp->m_disk, range->lba, range->count);
+
+				/* The write-back skips a line pinned since the unpin; a second unpin counts it. */
+				if (ufs_buf_unpin(mountp->m_disk, range->lba, range->count, j3->closed_sequence, &kept) != 0)
+					kept++;
+				if (kept != 0U)
+					any_kept = 1;
+			}
+
 			/*
 			 * A held range is pinned content with no copy in the slot; the
 			 * cache writes it when it can, and a sync waits for the line's
 			 * next owner to write it when that is later.
 			 */
 			if (range->hold) {
-				if (kept == 0 && home_error == 0)
-					home_error = ufs_buf_writeback_range(mountp->m_disk, range->lba, range->count);
-				else if (kept != 0U)
+				if (kept != 0U)
 					held_kept = 1;
 				continue;
 			}
 
-			/* Writes a logged range home through the cache, or from the slot when the cache holds its line. */
-			if (home_error == 0 && kept == 0)
-				home_error = ufs_buf_writeback_range(mountp->m_disk, range->lba, range->count);
-			else if (home_error == 0)
+			/* Writes a logged range home from the slot when the cache holds its line. */
+			if (home_error == 0 && kept != 0U)
 				home_error = j3_home_direct(mountp, j3, range, cursor);
 
 			/* Steps past the range's copy in the slot. */
