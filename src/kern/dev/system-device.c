@@ -65,6 +65,7 @@
 #include <kern/shutdown-limit.h>
 #include <kern/system-event.h>
 #include <kern/thermal.h>
+#include <kern/disk.h>
 #include <uapi/fcntl.h>
 #include <uapi/poll.h>
 
@@ -79,6 +80,7 @@ static int system_get_mounts(uintptr_t argument);
 static int system_get_device(uintptr_t argument);
 static int system_get_pci_device(uintptr_t argument);
 static int system_get_usb_device(uintptr_t argument);
+static int system_get_block(uintptr_t argument);
 static int system_get_vmstat(uintptr_t argument);
 static int system_get_commit(uintptr_t argument);
 static void system_drop_caches(void);
@@ -759,6 +761,9 @@ system_ioctl(
 	case KERN_SYSTEM_GET_USB_DEVICE:
 		error = system_get_usb_device(argument);
 		break;
+	case KERN_SYSTEM_GET_BLOCK:
+		error = system_get_block(argument);
+		break;
 	case KERN_SYSTEM_GET_VMSTAT:
 		error = system_get_vmstat(argument);
 		break;
@@ -965,6 +970,34 @@ system_get_pci_device(
 
 	/* Describes the function. */
 	error = drv_pci_system_describe(index, &output);
+	if (error != 0)
+		return error;
+
+	/* Reports why the copy failed. */
+	error = copyout(&output, argument, sizeof(output));
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Describes the block device or partition at the caller's index. */
+static int
+system_get_block(
+	uintptr_t argument)
+{
+	struct system_block_info request;
+	struct system_block_info output;
+	int error;
+
+	/* Reads the caller's versioned request. */
+	error = copyin(argument, &request, sizeof(request));
+	if (error != 0)
+		return error;
+
+	/* Describes the entry at the requested index. */
+	error = block_table_describe(&request, &output);
 	if (error != 0)
 		return error;
 

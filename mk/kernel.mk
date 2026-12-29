@@ -59,6 +59,7 @@ KERN_SOURCES := \
 	src/kern/vfs/inode.c \
 	src/kern/proc/process.c \
 	src/kern/block/block-identity.c \
+	src/kern/block/block-table.c \
 	src/kern/vfs/vfs.c \
 	src/kern/vfs/file.c \
 	src/kern/vfs/namei.c \

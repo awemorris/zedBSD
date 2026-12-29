@@ -142,6 +142,12 @@ static atomic_uint_t disk_registry_lock;
  * Zero until the first disk appears.
  */
 static uint32_t disk_stats_generation;
+
+/*
+ * The generation of the live disk registry list (disk_head): incremented under
+ * the registry lock whenever a disk or partition is added or removed.
+ */
+static uint32_t disk_table_generation;
 struct bio_async_endpoint;
 static atomic_uint_t async_initialized;
 static struct spinlock async_registry;
@@ -794,6 +800,7 @@ disk_create(
 		tail = &(*tail)->d_next;
 	*tail = disk;
 	live_count++;
+	disk_table_generation++;
 
 	/* A disk hw.diskstats lists changes the set's generation and keeps the one it appeared in. */
 	if (disk->d_stats_kind != 0U && disk->d_parent == NULL) {
@@ -849,6 +856,7 @@ disk_gone(
 		if (*link == disk) {
 			*link = disk->d_next;
 			live_count--;
+			disk_table_generation++;
 			break;
 		}
 	}
@@ -957,6 +965,7 @@ disk_gone_if_idle(
 		if (*link == disk) {
 			*link = disk->d_next;
 			live_count--;
+			disk_table_generation++;
 			break;
 		}
 	}
@@ -1149,9 +1158,31 @@ disk_at(
 	unsigned index)
 {
 	struct disk *disk;
+
+	/* Looks up the live disk without reporting the registry generation. */
+	disk = disk_at_generation(index, NULL);
+
+	/* Reports the referenced disk, or NULL past the end. */
+	return disk;
+}
+
+/*
+ * Takes a reference to the live disk at an index in registration order,
+ * and reports the registry generation sampled under the same lock.
+ */
+struct disk *
+disk_at_generation(
+	unsigned index,
+	uint32_t *generation)
+{
+	struct disk *disk;
 	bool enabled;
 
 	enabled = disk_lock();
+
+	/* Records the registry generation of this walk. */
+	if (generation != NULL)
+		*generation = disk_table_generation;
 
 	/* Walks the live list to the requested position. */
 	disk = disk_head;
@@ -1316,6 +1347,7 @@ disk_registry_reset(
 		disk_used[i] = 0;
 	disk_head = NULL;
 	live_count = 0;
+	disk_table_generation++;
 	admin_count = 0;
 	next_dev = 1;
 
@@ -1958,6 +1990,7 @@ disk_media_retire(
 
 			*link = child->d_next;
 			live_count--;
+			disk_table_generation++;
 			if (child == disk) {
 				disk->d_next = NULL;
 				disk->d_state = DISK_GONE;
@@ -4024,6 +4057,7 @@ disk_reload_replace_locked(
 		disk_persistence_invalidate(disk);
 	disk->d_state = DISK_GONE;
 		live_count--;
+		disk_table_generation++;
 	}
 
 	/* Appends new generations and takes their physical-parent references. */
@@ -4037,6 +4071,7 @@ disk_reload_replace_locked(
 		*tail = disk;
 		tail = &disk->d_next;
 		live_count++;
+		disk_table_generation++;
 	}
 
 	parent->d_identity_valid = 0;
