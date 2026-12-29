@@ -2570,6 +2570,7 @@ browser_view_pointer_move(
 	int routed;
 	int windowed;
 	int error;
+	int taken;
 
 	/* A view of its own threads: the program's thread only queues the move. */
 	windowed = view_front_window(view);
@@ -2585,6 +2586,19 @@ browser_view_pointer_move(
 	view->pointer_x = x;
 	view->pointer_y = y;
 	view->pointer_inside = 1;
+
+	/* An open select picker takes the move, over frames too. */
+	if (view->page != NULL && page_picker_shown(view->page)) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, 0, modifiers, &pointer);
+		error = page_picker_move(view->page, &pointer, &taken);
+		if (taken)
+			view_changed(view);
+		if (error != 0 || taken)
+			return error;
+	}
 
 	/* Over a frame of another agent, the frame's move. */
 	routed = view_route_pointer(view, x, y, "mousemove", 0, modifiers, 0.0f, 0.0f, view->buttons_down != 0U, 0U);
@@ -2788,6 +2802,7 @@ view_pointer_button_run(
 	int routed;
 	int held;
 	int menu;
+	int taken;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
@@ -2807,6 +2822,26 @@ view_pointer_button_run(
 	held = before != 0U;
 	if (pressed)
 		held = (before & ~bit) != 0U;
+
+	/* An open select picker (or a press or finger it took) comes before the frames it is drawn over. */
+	if (view->page != NULL && page_picker_busy(view->page)) {
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view->pointer_x = x;
+		view->pointer_y = y;
+		view->pointer_inside = 1;
+		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
+		error = page_picker_button(view->page, &pointer, pressed, &taken);
+		if (taken) {
+			view->press_button = -1;
+			view_changed(view);
+		}
+		if (error != 0 || taken)
+			return error;
+	}
+
 	if (pressed && !held)
 		view->press_frame = 0;
 	type = "mouseup";
@@ -2847,14 +2882,6 @@ view_pointer_button_run(
 		view->press_button = button;
 		view->press_x = x;
 		view->press_y = y;
-	}
-
-	/* A press closes an open select picker, and goes on to the page. */
-	if (pressed && view->page != NULL && page_picker_shown(view->page)) {
-		error = page_picker_close(view->page, 1);
-		if (error != 0)
-			return error;
-		view_changed(view);
 	}
 
 	/* The page gets mousedown or mouseup (there is nothing to press without a page). */
@@ -2911,6 +2938,8 @@ view_pointer_button_run(
 		view_focus_chosen(view, 0);
 		if (error == 0)
 			error = page_list_box_press(view->page, &pointer);
+		if (error == 0)
+			error = page_picker_press_default(view->page, &pointer);
 		if (error != 0)
 			return error;
 	}
@@ -3214,6 +3243,7 @@ view_touch_run(
 	uint64_t frame;
 	unsigned actions;
 	int error;
+	int taken;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -3236,6 +3266,21 @@ view_touch_run(
 
 	/* The page's pointer events; the answer to a finger that went down is kept (the page's bits are the program's). */
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
+
+	/* An open select picker takes the finger, over frames too (a finger down is offered even with none open, so an old one is forgotten). */
+	if (kind == BROWSER_TOUCH_DOWN || page_picker_busy(view->page)) {
+		error = page_picker_touch(view->page, kind, contact, &pointer, &taken);
+		if (taken) {
+			/* No pan or zoom for that finger, so the program does not wait for one. */
+			if (kind == BROWSER_TOUCH_DOWN) {
+				view_touch_frame_record(view, contact, 0);
+				view_touch_record(view, contact, 0U);
+			}
+			view_changed(view);
+		}
+		if (error != 0 || taken)
+			return error;
+	}
 
 	/* A finger that went down into a frame of another agent keeps its input there, wherever it is (a finger down elsewhere is the page's). */
 	frame = 0;
@@ -3415,8 +3460,10 @@ browser_view_scroll_begin(
 	if (view->front != NULL)
 		view_remotes_scroll_drop(view_scroll_remotes(view), 0, 0U);
 
-	/* The frame of another agent there, or the page. */
-	asked = view_scroll_frame_begin(view, gesture, x, y, dx, dy);
+	/* The frame of another agent there, or the page (which holds it while a select picker is open). */
+	asked = 0;
+	if (view->page == NULL || !page_picker_shown(view->page))
+		asked = view_scroll_frame_begin(view, gesture, x, y, dx, dy);
 	if (asked)
 		return 0;
 	error = view_scroll_choose(view, gesture, x, y, dx, dy, 0);
@@ -3459,7 +3506,10 @@ view_scroll_choose(
 	error = 0;
 	if (view->page != NULL) {
 		error = view_update(view);
-		if (error == 0) {
+		if (error == 0 && page_picker_shown(view->page)) {
+			/* The program gives the gesture's distances to browser_view_wheel, which the picker takes. */
+			held = 1;
+		} else if (error == 0) {
 			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
 			error = page_input_target_at(view->page, pointer.x, pointer.y, 0, &target, &blank);
 			if (error == 0) {
@@ -3827,6 +3877,7 @@ browser_view_wheel(
 	int routed;
 	int scrolled;
 	int windowed;
+	int taken;
 
 	/* A view of its own threads: the program's thread only queues the turn. */
 	windowed = view_front_window(view);
@@ -3837,6 +3888,24 @@ browser_view_wheel(
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
+
+	/* An open select picker takes the wheel, over frames too. */
+	if (view->page != NULL && page_picker_shown(view->page)) {
+		view->pointer_x = x;
+		view->pointer_y = y;
+		view->pointer_inside = 1;
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		view_pointer_at(view, x, y, 0, modifiers, &pointer);
+		pointer.delta_x = (double)delta_x;
+		pointer.delta_y = (double)delta_y;
+		error = page_picker_wheel(view->page, &pointer, &taken);
+		if (taken)
+			view_changed(view);
+		if (error != 0 || taken)
+			return error;
+	}
 
 	/* Over a frame of another agent, the frame's wheel. */
 	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
@@ -3907,6 +3976,10 @@ browser_view_wheel_notify(
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
+
+	/* While a select picker is open the page hears no wheel. */
+	if (view->page != NULL && page_picker_shown(view->page))
+		return 0;
 
 	/* Over a frame of another agent, the frame's wheel. */
 	routed = view_route_pointer(view, x, y, "wheeltold", 0, modifiers, delta_x, delta_y, 0, 0U);
