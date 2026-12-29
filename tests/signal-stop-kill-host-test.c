@@ -252,18 +252,16 @@ hook_end_open_stop(void)
 static unsigned stop_calls;
 static int stop_signo;
 static unsigned stop_sequence;
-static int stop_for_tracer;
 static void (*stop_hook)(void);
 
 void
-process_stop_for_signal(int signo, unsigned continue_sequence, int for_tracer)
+process_stop_for_signal(int signo, unsigned continue_sequence)
 {
 	/* The kernel takes the process tree lock, which ranks before a process's. */
 	CHECK(held_lock == NULL);
 	stop_calls++;
 	stop_signo = signo;
 	stop_sequence = continue_sequence;
-	stop_for_tracer = for_tracer;
 	event_add(signo);
 	if (stop_hook != NULL)
 		stop_hook();
@@ -341,7 +339,6 @@ reset(void)
 	stop_calls = 0;
 	stop_signo = 0;
 	stop_sequence = 0;
-	stop_for_tracer = -1;
 	stop_hook = NULL;
 	stop_open = 0;
 	open_stop_calls = 0;
@@ -605,8 +602,7 @@ test_claim_waits(void)
 
 /*
  * The stop is asked for with the SIGCONTs counted when the signal was taken,
- * not with one that comes after, and tells whether it is how a tracer learns
- * of the signal.
+ * not with one that comes after.
  */
 static void
 test_stop_given(void)
@@ -621,7 +617,6 @@ test_stop_given(void)
 	CHECK(stop_calls == 1);
 	CHECK(stop_signo == SIGTSTP);
 	CHECK(stop_sequence == 7);
-	CHECK(stop_for_tracer == 0);
 	CHECK(held_lock == NULL);
 
 	/* C1: on the way to user mode. */
@@ -633,7 +628,6 @@ test_stop_given(void)
 	CHECK(stop_calls == 1);
 	CHECK(stop_signo == SIGTSTP);
 	CHECK(stop_sequence == 7);
-	CHECK(stop_for_tracer == 0);
 	CHECK(held_lock == NULL);
 }
 

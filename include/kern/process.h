@@ -529,8 +529,7 @@ process_stop_current(
 void
 process_stop_for_signal(
 	int signo,
-	unsigned continue_sequence,
-	int for_tracer);
+	unsigned continue_sequence);
 
 unsigned
 process_continue_sequence(

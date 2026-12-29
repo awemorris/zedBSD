@@ -94,14 +94,14 @@ mutate dm1 '	if (thread->terminate_requested &&
 mutate dm2 '	if (thread->terminate_requested &&
 	    !signal_kill_pending_locked(thread)) {' '	if (thread->terminate_requested) {'
 # mk1: the mask of a sigsuspend() is put back before the stop.
-mutate mk1 '			process_stop_for_signal(signo, continue_sequence, 0);' '			irq = spin_lock_irqsave(&process->lock);
+mutate mk1 '			process_stop_for_signal(signo, continue_sequence);' '			irq = spin_lock_irqsave(&process->lock);
 			if (thread->signal_suspended) {
 				thread->signal_mask = thread->signal_suspend_mask;
 				thread->signal_suspended = 0;
 			}
 
 			spin_unlock_irqrestore(&process->lock, irq);
-			process_stop_for_signal(signo, continue_sequence, 0);'
+			process_stop_for_signal(signo, continue_sequence);'
 # sq1: at the end of a call the SIGCONTs are counted after the lock is let go.
 mutate sq1 '	continue_sequence = process->continue_sequence;
 
@@ -227,7 +227,7 @@ mutate jm10 '	if (replaced == 0) {
 		if (signo == SIGTRAP)'
 # jm11: a tracer that went away leaves no stop.
 mutate jm11 '	if (delivered < 0) {
-		process_stop_for_signal(signo, continue_sequence, 0);
+		process_stop_for_signal(signo, continue_sequence);
 		return SIGNAL_JOB_STOP_DONE;' '	if (delivered < 0) {
 		return SIGNAL_JOB_STOP_DONE;'
 # jm12: the same stop signal does not stop the process again.
@@ -241,7 +241,7 @@ mutate jm14 '	if (replaced == 0)
 		signal_timer_complete_one(process, &selected_info);' '	if (1)
 		signal_timer_complete_one(process, &selected_info);'
 # jm15: a stop signal passed on by the tracer uses the current continue count.
-mutate jm15 '		process_stop_for_signal(delivered, continue_sequence, 0);' '		process_stop_for_signal(delivered, process->continue_sequence, 0);'
+mutate jm15 '		process_stop_for_signal(delivered, continue_sequence);' '		process_stop_for_signal(delivered, process->continue_sequence);'
 # jm16: a replaced SIGTRAP is still offered to the tracer a second time.
 mutate jm16 '	if (replaced == 0) {
 		if (signo == SIGTRAP)

@@ -391,7 +391,7 @@ signal_job_stop_current(
 
 	/* A process nobody traces stops without a report. */
 	if (!process->traced) {
-		process_stop_for_signal(signo, continue_sequence, 0);
+		process_stop_for_signal(signo, continue_sequence);
 		return SIGNAL_JOB_STOP_DONE;
 	}
 
@@ -409,7 +409,7 @@ signal_job_stop_current(
 
 	/* A tracer that went away before the report leaves an ordinary stop. */
 	if (delivered < 0) {
-		process_stop_for_signal(signo, continue_sequence, 0);
+		process_stop_for_signal(signo, continue_sequence);
 		return SIGNAL_JOB_STOP_DONE;
 	}
 
@@ -442,7 +442,7 @@ signal_job_stop_current(
 	is_stop = signal_stop(delivered);
 	if (is_stop != 0 &&
 	    (delivered == SIGSTOP || action.handler == (uintptr_t)SIG_DFL)) {
-		process_stop_for_signal(delivered, continue_sequence, 0);
+		process_stop_for_signal(delivered, continue_sequence);
 		return SIGNAL_JOB_STOP_DONE;
 	}
 
@@ -1525,7 +1525,7 @@ retry:
 			 * Begins the stop for the signal, unless it is to be
 			 * dropped, and joins the stop under way.
 			 */
-			process_stop_for_signal(signo, continue_sequence, 0);
+			process_stop_for_signal(signo, continue_sequence);
 
 			/* SIGCONT may have made SIGHUP or another signal deliverable. */
 			goto retry;

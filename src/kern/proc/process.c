@@ -2331,16 +2331,14 @@ process_stop_current(
  * took, unless the signal is to be dropped, and joins the stop under way.
  *
  * continue_sequence is what process_continue_sequence() reported before the
- * thread took the signal.  for_tracer is nonzero when the stop is also how a
- * tracer learns of the signal.  The start is decided and made under the tree
- * lock, so that what orphans a group either is seen here or sees the stop; the
- * wait for the stop is made without that lock.
+ * thread took the signal.  The start is decided and made under the tree lock,
+ * so that what orphans a group either is seen here or sees the stop; the wait
+ * for the stop is made without that lock.
  */
 void
 process_stop_for_signal(
 	int signo,
-	unsigned continue_sequence,
-	int for_tracer)
+	unsigned continue_sequence)
 {
 	struct process *process;
 	unsigned long tree_irq;
@@ -2375,9 +2373,6 @@ process_stop_for_signal(
 		start = 0;
 		if (process->traced)
 			start = 1;
-	} else if (for_tracer && process->traced) {
-		/* The stop is how the tracer learns of the signal; the tracer ends it. */
-		start = 1;
 	} else if (process->continue_sequence != continue_sequence) {
 		/* A SIGCONT came after the signal was taken, so it ended this stop. */
 		start = 0;
