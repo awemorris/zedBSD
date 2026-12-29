@@ -243,8 +243,11 @@ static struct gpu_telemetry_source gpu_telemetry_sources[GPU_TELEMETRY_MAX];
 static atomic_uint_t gpu_telemetry_count;
 static struct spinlock gpu_telemetry_lock;
 
-/* The maximum flattened device tree size exported through hw.fdt. */
-#define SYSCTL_FDT_MAX		(2U * 1024U * 1024U)
+/*
+ * The maximum flattened device tree size exported through hw.fdt.
+ * Matches SYSCALL_SYSCTL_OUTPUT_MAX in src/kern/syscall.c (1 MiB).
+ */
+#define SYSCTL_FDT_MAX		(1U * 1024U * 1024U)
 #define SYSCTL_FDT_HEADER_SIZE	40U
 #define SYSCTL_FDT_MAGIC	0xd00dfeedU
 #define SYSCTL_FDT_OLDEST_VER	17U
