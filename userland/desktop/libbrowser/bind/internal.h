@@ -274,6 +274,8 @@ struct bind_timer {
 	int own;
 	/* A timer a page's script made (setTimeout or setInterval), which a page that is not seen runs less often. */
 	int script;
+	/* The event of a violation by a style element or a style sheet's link, which goes before that element's load or error. */
+	int style_violation;
 };
 
 /* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
