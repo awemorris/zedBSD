@@ -25,6 +25,9 @@ static void test_roundtrip_one(const char *label, const void *bytes, size_t leng
 static void test_stage1_roundtrips(void);
 static void test_stage1_broken(void);
 static void test_stage1_params_and_traversal(void);
+static void test_stage2_mutations(void);
+static void test_stage2_folding_and_copy(void);
+static void test_stage2_broken_refuses_writes(void);
 
 /* Records one failed check with its source line. */
 static void
@@ -279,6 +282,263 @@ test_stage1_params_and_traversal(void)
 	CHECK(ce_ics_read("SUMMARY:NoPart\r\n", 16U, &ics) == EINVAL);
 }
 
+/* Exercises single-line edits, deduplication, placement and parameter retention. */
+static void
+test_stage2_mutations(void)
+{
+	static const char orig[] =
+		"BEGIN:VCALENDAR\r\n"
+		"VERSION:2.0\r\n"
+		"BEGIN:VEVENT\r\n"
+		"UID:e1\r\n"
+		"SUMMARY;LANGUAGE=ja:First\r\n"
+		"DESCRIPTION:Folded\r\n  untouched\r\n"
+		"SUMMARY:Duplicate\r\n"
+		"DTSTART;TZID=Asia/Tokyo:20270108T140000\r\n"
+		"BEGIN:VALARM\r\n"
+		"ACTION:DISPLAY\r\n"
+		"END:VALARM\r\n"
+		"END:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	static const char expected_after_set[] =
+		"BEGIN:VCALENDAR\r\n"
+		"VERSION:2.0\r\n"
+		"BEGIN:VEVENT\r\n"
+		"UID:e1\r\n"
+		"SUMMARY:Changed\r\n"
+		"DESCRIPTION:Folded\r\n  untouched\r\n"
+		"DTSTART;TZID=Asia/Tokyo:20270108T140000\r\n"
+		"BEGIN:VALARM\r\n"
+		"ACTION:DISPLAY\r\n"
+		"END:VALARM\r\n"
+		"END:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	struct ce_ics *ics;
+	struct ce_part *vcal;
+	struct ce_part *ev;
+	struct ce_part *alarm;
+	struct ce_part *added_part;
+	struct ce_line *line;
+	struct ce_line *added_line;
+	char *written;
+	size_t written_len;
+	char pbuf[64];
+	int error;
+
+	/* Verifies ce_part_set replaces first SUMMARY in place, removes duplicate, keeps other bytes. */
+	error = ce_ics_read(orig, sizeof(orig) - 1U, &ics);
+	CHECK(error == 0);
+	vcal = ce_part_next(ce_ics_root(ics), "VCALENDAR", NULL);
+	ev = ce_part_next(vcal, "VEVENT", NULL);
+	error = ce_part_set(ev, "SUMMARY", NULL, "Changed");
+	CHECK(error == 0);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0);
+	CHECK(written_len == sizeof(expected_after_set) - 1U);
+	CHECK(memcmp(written, expected_after_set, written_len) == 0);
+	free(written);
+
+	/* Verifies ce_line_replace with parameters == NULL preserves TZID. */
+	line = ce_line_next(ev, "DTSTART", NULL);
+	CHECK(line != NULL);
+	error = ce_line_replace(line, NULL, "20270108T160000");
+	CHECK(error == 0);
+	CHECK(strcmp(ce_line_value(line), "20270108T160000") == 0);
+	error = ce_line_parameter(line, "TZID", pbuf, sizeof(pbuf));
+	CHECK(error == 0 && strcmp(pbuf, "Asia/Tokyo") == 0);
+
+	/* Verifies ce_line_replace with "" strips parameters. */
+	error = ce_line_replace(line, "", "20270108T170000");
+	CHECK(error == 0);
+	CHECK(ce_line_parameter(line, "TZID", pbuf, sizeof(pbuf)) == ENOENT);
+
+	/* Verifies ce_part_add placement: before first child part when new, after same name when repeated. */
+	error = ce_part_add(ev, "EXDATE", ";VALUE=DATE", "20270115", &added_line);
+	CHECK(error == 0 && added_line != NULL);
+	error = ce_part_add(ev, "EXDATE", ";VALUE=DATE", "20270122", &added_line);
+	CHECK(error == 0 && added_line != NULL);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0);
+	CHECK(strstr(written,
+		     "DTSTART:20270108T170000\r\n"
+		     "EXDATE;VALUE=DATE:20270115\r\n"
+		     "EXDATE;VALUE=DATE:20270122\r\n"
+		     "BEGIN:VALARM\r\n") != NULL);
+	free(written);
+
+	/* Verifies ce_part_new before an existing child part and at end. */
+	alarm = ce_part_next(ev, "VALARM", NULL);
+	CHECK(alarm != NULL);
+	error = ce_part_new(ev, "X-BEFORE", alarm, &added_part);
+	CHECK(error == 0 && added_part != NULL);
+	error = ce_part_add(added_part, "X-K", NULL, "V", NULL);
+	CHECK(error == 0);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0);
+	CHECK(strstr(written, "BEGIN:X-BEFORE\r\nX-K:V\r\nEND:X-BEFORE\r\nBEGIN:VALARM\r\n") != NULL);
+	free(written);
+
+	/* Verifies ce_part_remove deletes the added child cleanly. */
+	ce_part_remove(added_part);
+	CHECK(ce_part_next(ev, "X-BEFORE", NULL) == NULL);
+
+	/* Verifies invalid values (CR, LF), invalid params and BEGIN/END names return EINVAL. */
+	CHECK(ce_part_set(ev, "SUMMARY", NULL, "bad\nline") == EINVAL);
+	CHECK(ce_part_set(ev, "SUMMARY", NULL, "bad\rline") == EINVAL);
+	CHECK(ce_part_add(ev, "SUMMARY", "NOSEMI=1", "ok", NULL) == EINVAL);
+	CHECK(ce_part_add(ev, "SUMMARY", ";BAD=a:b", "ok", NULL) == EINVAL);
+	CHECK(ce_part_add(ev, "BEGIN", NULL, "VTODO", NULL) == EINVAL);
+	CHECK(ce_part_add(ev, "END", NULL, "VEVENT", NULL) == EINVAL);
+	ce_ics_free(ics);
+}
+
+/* Exercises 75-byte UTF-8 folding, LF line ending inheritance and cross-file ce_part_copy. */
+static void
+test_stage2_folding_and_copy(void)
+{
+	static const char lf_doc[] =
+		"BEGIN:VCALENDAR\n"
+		"BEGIN:VEVENT\n"
+		"UID:lf1\n"
+		"END:VEVENT\n"
+		"END:VCALENDAR\n";
+	static const char src_doc[] =
+		"BEGIN:VCALENDAR\r\n"
+		"BEGIN:VEVENT\r\n"
+		"UID:copied\r\n"
+		"X-RAW:keep\r\n  exact\r\n\tbytes\r\n"
+		"END:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	static const char noeol_doc[] =
+		"BEGIN:VEVENT\r\nUID:noeol\r\nEND:VEVENT";
+	struct ce_ics *ics;
+	struct ce_ics *src;
+	struct ce_ics *re;
+	struct ce_part *vcal;
+	struct ce_part *ev;
+	struct ce_part *src_ev;
+	struct ce_part *copied;
+	struct ce_line *line;
+	char jp[160];
+	char *written;
+	const char *p;
+	size_t written_len;
+	size_t i;
+	size_t phys_len;
+	int error;
+
+	/* Builds a 90-byte Japanese UTF-8 string (30 x 3-byte char 'あ'). */
+	for (i = 0U; i < 30U; i++) {
+		jp[i * 3U + 0U] = (char)0xe3;
+		jp[i * 3U + 1U] = (char)0x81;
+		jp[i * 3U + 2U] = (char)0x82;
+	}
+	jp[90] = '\0';
+
+	/* Verifies new lines inherit LF and fold at <= 75 bytes without splitting UTF-8. */
+	error = ce_ics_read(lf_doc, sizeof(lf_doc) - 1U, &ics);
+	CHECK(error == 0);
+	vcal = ce_part_next(ce_ics_root(ics), "VCALENDAR", NULL);
+	ev = ce_part_next(vcal, "VEVENT", NULL);
+	error = ce_part_set(ev, "SUMMARY", NULL, jp);
+	CHECK(error == 0);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0);
+	CHECK(memchr(written, '\r', written_len) == NULL);
+
+	/* Verifies every physical line is <= 75 bytes and valid UTF-8 on its own. */
+	p = written;
+	while (*p != '\0') {
+		phys_len = strcspn(p, "\n");
+		CHECK(phys_len <= 75U);
+		for (i = 0U; i < phys_len; ) {
+			unsigned char b0;
+
+			b0 = (unsigned char)p[i];
+			if (b0 < 0x80U) {
+				i += 1U;
+			} else {
+				CHECK(b0 == 0xe3U && i + 2U < phys_len);
+				CHECK((unsigned char)p[i + 1U] == 0x81U);
+				CHECK((unsigned char)p[i + 2U] == 0x82U);
+				i += 3U;
+			}
+		}
+		p += phys_len;
+		if (*p == '\n')
+			p++;
+	}
+
+	/* Re-reads folded UTF-8 and checks unfolded value matches jp identically. */
+	error = ce_ics_read(written, written_len, &re);
+	CHECK(error == 0 && ce_ics_whole(re) == 1);
+	ev = ce_part_next(ce_part_next(ce_ics_root(re), "VCALENDAR", NULL), "VEVENT", NULL);
+	line = ce_line_next(ev, "SUMMARY", NULL);
+	CHECK(line != NULL && strcmp(ce_line_value(line), jp) == 0);
+	ce_ics_free(re);
+	free(written);
+
+	/* Verifies cross-file ce_part_copy preserves exact bytes even after source is freed. */
+	error = ce_ics_read(src_doc, sizeof(src_doc) - 1U, &src);
+	CHECK(error == 0);
+	src_ev = ce_part_next(ce_part_next(ce_ics_root(src), "VCALENDAR", NULL), "VEVENT", NULL);
+	error = ce_part_copy(vcal, src_ev, &copied);
+	CHECK(error == 0 && copied != NULL);
+	ce_ics_free(src);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0);
+	CHECK(strstr(written, "X-RAW:keep\r\n  exact\r\n\tbytes\r\n") != NULL);
+	free(written);
+	ce_ics_free(ics);
+
+	/* Verifies appending a part after a no-trailing-newline part inserts a separator. */
+	error = ce_ics_read(noeol_doc, sizeof(noeol_doc) - 1U, &ics);
+	CHECK(error == 0);
+	error = ce_part_new(ce_ics_root(ics), "VEVENT", NULL, &copied);
+	CHECK(error == 0);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0);
+	CHECK(strcmp(written, "BEGIN:VEVENT\r\nUID:noeol\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nEND:VEVENT\r\n") == 0);
+	free(written);
+	ce_ics_free(ics);
+}
+
+/* Verifies every mutator refuses broken (whole == 0) files without altering output. */
+static void
+test_stage2_broken_refuses_writes(void)
+{
+	static const char broken[] =
+		"BEGIN:VEVENT\r\nUID:broken\r\nDTSTART:20270108\r\n"
+		"BEGIN:VALARM\r\nSUMMARY:Hidden\r\nEND:VEVENT\r\n";
+	struct ce_ics *ics;
+	struct ce_part *ev;
+	struct ce_line *uid;
+	struct ce_part *p;
+	struct ce_line *l;
+	char *written;
+	size_t written_len;
+	int error;
+
+	/* Reads broken file and confirms all mutators return ENOTSUP or do nothing. */
+	error = ce_ics_read(broken, sizeof(broken) - 1U, &ics);
+	CHECK(error == 0 && ce_ics_whole(ics) == 0);
+	ev = ce_part_next(ce_ics_root(ics), "VEVENT", NULL);
+	uid = ce_line_next(ev, "UID", NULL);
+	CHECK(ev != NULL && uid != NULL);
+	CHECK(ce_part_set(ev, "SUMMARY", NULL, "X") == ENOTSUP);
+	CHECK(ce_part_add(ev, "SUMMARY", NULL, "X", &l) == ENOTSUP && l == NULL);
+	CHECK(ce_line_replace(uid, NULL, "new") == ENOTSUP);
+	CHECK(ce_part_new(ev, "VALARM", NULL, &p) == ENOTSUP && p == NULL);
+	CHECK(ce_part_copy(ce_ics_root(ics), ev, &p) == ENOTSUP && p == NULL);
+	ce_line_remove(uid);
+	ce_part_remove(ev);
+	error = ce_ics_write(ics, &written, &written_len);
+	CHECK(error == 0 && written_len == sizeof(broken) - 1U);
+	CHECK(memcmp(written, broken, written_len) == 0);
+	free(written);
+	ce_ics_free(ics);
+}
+
 /* Runs Stage 1 iCalendar tests. */
 int
 main(void)
@@ -286,6 +546,9 @@ main(void)
 	test_stage1_roundtrips();
 	test_stage1_broken();
 	test_stage1_params_and_traversal();
+	test_stage2_mutations();
+	test_stage2_folding_and_copy();
+	test_stage2_broken_refuses_writes();
 
 	if (test_failures != 0U) {
 		printf("calendar-ical: FAIL (%u)\n", test_failures);
