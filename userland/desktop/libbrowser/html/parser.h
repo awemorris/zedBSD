@@ -219,7 +219,7 @@ struct dom_document *tb_intended_document(struct html_parser *p);
 struct dom_element *tb_create_element_for_tag(struct html_parser *p, int tag);
 struct dom_element *tb_insert_element(struct html_parser *p, const struct tb_token *token, int ns);
 struct dom_element *tb_insert_html_tag(struct html_parser *p, int tag);
-void tb_insert_node(struct html_parser *p, struct dom_node *node, struct dom_element *override);
+void tb_insert_node(struct html_parser *p, struct dom_node *node, struct dom_element *override, int stays_open);
 void tb_insert_characters(struct html_parser *p, const uint16_t *text, size_t length);
 void tb_insert_comment(struct html_parser *p, const struct tb_token *token, struct dom_node *parent);
 void tb_add_missing_attributes(struct html_parser *p, struct dom_element *element, const struct tb_token *token);

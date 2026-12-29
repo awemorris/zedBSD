@@ -24,13 +24,16 @@
 #define ADOPTION_OUTER_LIMIT	8
 #define ADOPTION_INNER_LIMIT	3
 
+/* The open-element count past which new nodes attach to the current node's parent. */
+#define PARSER_DEPTH_LIMIT	512U
+
 static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct html_parser *p);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
 static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
-static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, struct dom_node **before);
+static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, size_t depth, struct dom_node **before);
 static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
@@ -1651,14 +1654,22 @@ tb_insert_element(
 	int ns)
 {
 	struct dom_element *element;
+	int is_void;
+	int stays_open;
 
 	/* Creates the element. */
 	element = tb_create_element(p, token, ns);
 	if (element == NULL)
 		return NULL;
 
+	/* Void elements pop right after insertion, so only non-void elements count toward staying open. */
+	is_void = dom_element_is_void(element);
+	stays_open = 1;
+	if (is_void)
+		stays_open = 0;
+
 	/* Inserts it and makes it the current node. */
-	tb_insert_node(p, &element->node, NULL);
+	tb_insert_node(p, &element->node, NULL, stays_open);
 	tb_push(p, element);
 
 	/* An open details closes when another of its name group is open already. */
@@ -1693,21 +1704,31 @@ tb_insert_html_tag(
 
 /*
  * Inserts a node at the appropriate place for inserting a node, with an
- * optional override target, applying foster parenting.
+ * optional override target, applying foster parenting and the tree depth
+ * limit (stays_open is nonzero when the node remains on the open stack).
  */
 void
 tb_insert_node(
 	struct html_parser *p,
 	struct dom_node *node,
-	struct dom_element *override)
+	struct dom_element *override,
+	int stays_open)
 {
 	struct dom_node *parent;
 	struct dom_node *before;
+	size_t depth;
+
+	/* Counts the open elements including this node when it will stay open. */
+	depth = p->open.count;
+	if (stays_open)
+		depth++;
 
 	/* Finds the place and inserts there. */
-	parent = parser_insertion_parent(p, override, &before);
+	parent = parser_insertion_parent(p, override, depth, &before);
 	if (parent == NULL)
 		return;
+
+	/* Links the node at the resolved position. */
 	parser_insert_before(parent, node, before);
 }
 
@@ -1731,8 +1752,8 @@ tb_insert_characters(
 	if (length == 0)
 		return;
 
-	/* Finds the place; a document takes no text. */
-	parent = parser_insertion_parent(p, NULL, &before);
+	/* Finds the place; text never lifts above the current node, and a document takes no text. */
+	parent = parser_insertion_parent(p, NULL, 0, &before);
 	if (parent == NULL || parent->type == DOM_DOCUMENT)
 		return;
 
@@ -1777,11 +1798,11 @@ tb_insert_comment(
 		return;
 	}
 
-	/* Puts it where it goes. */
+	/* Puts it where it goes; a comment never stays on the open stack. */
 	if (parent != NULL) {
 		parser_insert_before(parent, comment, NULL);
 	} else {
-		tb_insert_node(p, comment, NULL);
+		tb_insert_node(p, comment, NULL, 0);
 	}
 }
 
@@ -2044,7 +2065,7 @@ tb_reconstruct_formatting(
 		clone = parser_clone_element(p, entries[index].element);
 		if (clone == NULL)
 			return;
-		tb_insert_node(p, &clone->node, NULL);
+		tb_insert_node(p, &clone->node, NULL, 1);
 		tb_push(p, clone);
 		entries = p->formatting.items;
 		entries[index].element = clone;
@@ -2267,7 +2288,9 @@ tb_adoption_agency(
 		/* Detaches the last node from its parent before inserting it into the common ancestor. */
 		if (last_node->node.parent != NULL)
 			dom_remove(&last_node->node);
-		tb_insert_node(p, &last_node->node, common_ancestor);
+
+		/* Inserts the moved subtree into the common ancestor without lifting. */
+		tb_insert_node(p, &last_node->node, common_ancestor, 1);
 
 		/* A new formatting element takes the furthest block's children and goes into it. */
 		clone = parser_clone_element(p, formatting_element);
@@ -2786,13 +2809,15 @@ parser_is_implied(
 
 /*
  * Finds the appropriate place for inserting a node: the parent, and the
- * child to insert before (NULL for the end).  Applies foster parenting and
+ * child to insert before (NULL for the end).  Applies foster parenting,
+ * lifts nodes past the depth limit to the current node's parent, and
  * redirects a template to its contents.
  */
 static struct dom_node *
 parser_insertion_parent(
 	struct html_parser *p,
 	struct dom_element *override,
+	size_t depth,
 	struct dom_node **before)
 {
 	int is_element;
@@ -2830,8 +2855,16 @@ parser_insertion_parent(
 		}
 	}
 
-	/* Without foster parenting the target takes the node at its end. */
+	/* Without foster parenting the target takes the node at its end, or its parent does past the depth limit. */
 	if (!foster) {
+		/* Lifts deep non-override insertions to the target's parent (never NULL or a Document). */
+		if (override == NULL &&
+		    depth > PARSER_DEPTH_LIMIT + 1U &&
+		    target->node.parent != NULL &&
+		    target->node.parent->type != DOM_DOCUMENT)
+			return target->node.parent;
+
+		/* Redirects a template target to its contents fragment. */
 		parent = parser_template_contents(&target->node);
 		return parent;
 	}
@@ -2892,9 +2925,12 @@ tb_intended_document(
 	struct dom_node *parent;
 	struct dom_node *before;
 
-	parent = parser_insertion_parent(p, NULL, &before);
+	/* Resolves the intended parent without depth lifting to pick the owner document. */
+	parent = parser_insertion_parent(p, NULL, 0, &before);
 	if (parent == NULL)
 		return p->document;
+
+	/* Reports the intended parent's document. */
 	return parent->document;
 }
 
