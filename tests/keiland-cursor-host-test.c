@@ -951,7 +951,7 @@ case_drag_outside_and_button_serial(void)
 		return;
 	surface = fake_surface_id(&comp);
 	fake_send_enter(&comp, 201U, surface, 100, 100);
-	fake_sync(kl_window_display(window));
+	fake_exchange(kl_window_display(window));
 	fake_clear_records(&comp);
 
 	/* Enters resize width before pressing the mouse button. */
@@ -1086,7 +1086,7 @@ case_other_window_and_return(void)
 	/* Leaves this window and enters another surface of the same client. */
 	fake_send_leave(&comp, 402U, surface);
 	fake_send_enter(&comp, 403U, other_id, 5, 5);
-	fake_sync(kl_window_display(window));
+	fake_exchange(kl_window_display(window));
 	check(fake_record_count(&comp) == 0U, "other window: entering foreign surface sends nothing");
 
 	/* Returning to this window resends ew-resize (26) with the new enter serial 405. */
@@ -1133,7 +1133,7 @@ case_no_protocol_and_no_pointer(void)
 		return;
 	surface = fake_surface_id(&comp);
 	fake_send_enter(&comp, 501U, surface, 10, 10);
-	fake_sync(kl_window_display(window));
+	fake_exchange(kl_window_display(window));
 	fake_clear_records(&comp);
 
 	error = kl_window_set_cursor(window, KL_CURSOR_RESIZE_WIDTH);
@@ -1186,7 +1186,7 @@ case_pointer_recreate(void)
 	surface = fake_surface_id(&comp);
 	pointer1 = fake_pointer_id(&comp);
 	fake_send_enter(&comp, 601U, surface, 10, 10);
-	fake_sync(kl_window_display(window));
+	fake_exchange(kl_window_display(window));
 	fake_clear_records(&comp);
 
 	error = kl_window_set_cursor(window, KL_CURSOR_RESIZE_WIDTH);
@@ -1295,11 +1295,10 @@ case_after_close(void)
 	window = keiui_window_open_shared(display, NULL, &options, 200U, 200U);
 	check(window != NULL, "after close: shared window opens");
 	if (window != NULL) {
-		fake_sync(display);
-		fake_sync(display);
+		fake_exchange(display);
 		surface = fake_surface_id(&comp);
 		fake_send_enter(&comp, 701U, surface, 10, 10);
-		fake_sync(display);
+		fake_exchange(display);
 		fake_clear_records(&comp);
 
 		error = kl_window_set_cursor(window, KL_CURSOR_RESIZE_WIDTH);
@@ -1326,7 +1325,7 @@ case_after_close(void)
 	window = keiui_window_open_shared(display, NULL, &options, 200U, 200U);
 	check(window != NULL, "after close: second shared window opens");
 	if (window != NULL) {
-		fake_sync(display);
+		fake_exchange(display);
 		fake_clear_records(&comp);
 		kl_window_close(window);
 		fake_sync(display);
