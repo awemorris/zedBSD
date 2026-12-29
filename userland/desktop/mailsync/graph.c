@@ -7,7 +7,8 @@
 
 /*
  * Mail kept by Microsoft Graph, behind struct mail_remote (remote.h): how the
- * adapter is opened, how a request is made, and the list of folders.
+ * adapter is opened, how a request is made, and the list of folders.  The
+ * messages of a folder are read by graph-read.c.
  *
  * A folder's part (inbox, sent items, ...) is known by its id, not by its
  * name, which is in the user's language.  The ids of the parts are asked for
@@ -105,7 +106,9 @@ static const struct mail_remote mg_table = {
 	"graph",
 	graph_open,
 	graph_close,
-	graph_folders
+	graph_folders,
+	"90d50;v1",
+	mg_page
 };
 
 /*

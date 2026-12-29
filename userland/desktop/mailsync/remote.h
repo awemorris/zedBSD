@@ -16,8 +16,11 @@
 
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/session.h"
+#include "userland/desktop/libonline/sync.h"
 
 #include <stdint.h>
+
+struct mb_folder;
 
 /*
  * What one thread needs to speak for one account.  The thread's own: only
@@ -42,6 +45,8 @@ struct mail_remote {
 	int (*open)(const char *base, void **state);			/* base NULL: the service's own */
 	void (*close)(void *state);
 	void (*folders)(struct mail_line *line, struct ol_outcome *outcome);	/* makes the table's folders those of the service */
+	const char *scope;	/* what page asks for; a new one makes everything be read again */
+	void (*page)(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);	/* as ol_page_fn; page is empty unless OL_DONE */
 };
 
 int64_t mail_line_now(const struct mail_line *line);
