@@ -2,7 +2,9 @@
 # Checks on the Linux host prioritized task scheduling (window.scheduler) in a
 # view of its own threads: the pages of tests/browser-scheduler/ are served and
 # their console lines that begin with "TT " are compared one by one with the
-# page's .want file.
+# page's .want file (spaces at the end of a line aside).  A line of post.want
+# tells what the engine does without the unhandledrejection event, which it
+# does not dispatch: a task's error that nothing handles goes to the console.
 # Last line: browser-scheduler-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-scheduler-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -42,8 +44,8 @@ def run(server, name):
         status = 'timeout'
 
     with open(os.path.join(work, name + '.want'), encoding='utf-8') as source:
-        expected = source.read().splitlines()
-    got = [line[line.index('TT '):] for line in output.splitlines() if 'TT ' in line]
+        expected = [line.rstrip() for line in source.read().splitlines()]
+    got = [line[line.index('TT '):].rstrip() for line in output.splitlines() if 'TT ' in line]
     failures = 0
     if status != 0:
         print('FAIL: %s: the browser ends with %s' % (name, status))
