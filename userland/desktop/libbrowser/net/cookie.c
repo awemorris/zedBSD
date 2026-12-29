@@ -171,7 +171,8 @@ static void cookie_choose_key(struct net_cookie_jar *jar, struct cookie *cookie)
 static int cookie_key_used(const struct net_cookie_jar *jar, const char *key);
 static int cookie_save(struct net_cookie_jar *jar, const struct cookie *cookie);
 static void cookie_unread_add(struct net_cookie_jar *jar, const char *key);
-static int cookie_unread_take(struct net_cookie_jar *jar, const char *key);
+static size_t cookie_unread_index(const struct net_cookie_jar *jar, const char *key);
+static void cookie_unread_take(struct net_cookie_jar *jar, const char *key);
 static void cookie_unread_remove_for(struct net_cookie_jar *jar, const struct cookie *cookie);
 static char *cookie_copy(const char *text, size_t length);
 static void cookie_free(struct cookie *cookie);
@@ -1038,7 +1039,7 @@ cookie_store(
 	if (kept->key[0] != '\0') {
 		save_error = cookie_save(jar, kept);
 		if (save_error == 0 && jar->unread_count > 0)
-			(void)cookie_unread_take(jar, kept->key);
+			cookie_unread_take(jar, kept->key);
 	}
 
 	/* Enforces the per-domain limit, removing excess cookies from memory and storage. */
@@ -1776,18 +1777,15 @@ cookie_unread_add(
 	char *copy;
 	size_t index;
 	size_t capacity;
-	int differs;
 
 	/* Enforces the jar's cookie count cap on remembered unread keys. */
 	if (jar->unread_count >= COOKIE_MAX)
 		return;
 
 	/* Ignores a key already remembered. */
-	for (index = 0; index < jar->unread_count; index++) {
-		differs = strcmp(jar->unread_keys[index], key);
-		if (differs == 0)
-			return;
-	}
+	index = cookie_unread_index(jar, key);
+	if (index != jar->unread_count)
+		return;
 
 	/* Grows the key pointer array when full; lack of memory skips remembering. */
 	if (jar->unread_count == jar->unread_capacity) {
@@ -1811,38 +1809,51 @@ cookie_unread_add(
 	jar->unread_count++;
 }
 
-/*
- * Removes key from the jar's remembered unread keys if present.
- * Returns 1 if it was found and removed, 0 otherwise.
- */
-static int
-cookie_unread_take(
-	struct net_cookie_jar *jar,
+/* Reports where key is among the jar's remembered unread keys (unread_count when it is not there). */
+static size_t
+cookie_unread_index(
+	const struct net_cookie_jar *jar,
 	const char *key)
 {
 	size_t index;
 	int differs;
 
-	/* Looks up the key and swaps the last entry into its slot on match. */
+	/* The first remembered key that is the same. */
 	for (index = 0; index < jar->unread_count; index++) {
 		differs = strcmp(jar->unread_keys[index], key);
-		if (differs != 0)
-			continue;
-		free(jar->unread_keys[index]);
-		jar->unread_count--;
-		if (index != jar->unread_count)
-			jar->unread_keys[index] = jar->unread_keys[jar->unread_count];
-		return 1;
+		if (differs == 0)
+			return index;
 	}
 
 	/* Key was not among the remembered unread records. */
-	return 0;
+	return jar->unread_count;
+}
+
+/* Forgets key from the jar's remembered unread keys, if present. */
+static void
+cookie_unread_take(
+	struct net_cookie_jar *jar,
+	const char *key)
+{
+	size_t index;
+
+	/* Nothing to forget for a key that is not remembered. */
+	index = cookie_unread_index(jar, key);
+	if (index == jar->unread_count)
+		return;
+
+	/* The last entry takes the forgotten one's slot. */
+	free(jar->unread_keys[index]);
+	jar->unread_count--;
+	if (index != jar->unread_count)
+		jar->unread_keys[index] = jar->unread_keys[jar->unread_count];
 }
 
 /*
  * Computes the storage record key for cookie and, if that key was unreadable
- * at startup and is not held by a loaded cookie, queues its removal and
- * forgets it from unread_keys.
+ * at startup and is not held by a loaded cookie, queues its removal.  The
+ * key is forgotten only when the removal is queued, so a refused removal is
+ * asked again by a later call.
  */
 static void
 cookie_unread_remove_for(
@@ -1854,8 +1865,8 @@ cookie_unread_remove_for(
 	char key[BROWSER_STORAGE_KEY_MAX + 1];
 	unsigned collision;
 	unsigned max_collisions;
+	size_t index;
 	int used;
-	int took;
 	int error;
 
 	/* Builds the cookie's original key (domain, path, name). */
@@ -1880,11 +1891,13 @@ cookie_unread_remove_for(
 		used = cookie_key_used(jar, key);
 		if (used != 0)
 			continue;
-		took = cookie_unread_take(jar, key);
-		if (took != 0) {
-			(void)wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
-			break;
-		}
+		index = cookie_unread_index(jar, key);
+		if (index == jar->unread_count)
+			continue;
+		error = wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
+		if (error == 0)
+			cookie_unread_take(jar, key);
+		break;
 	}
 
 	wb_buffer_release(&original);
