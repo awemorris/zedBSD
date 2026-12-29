@@ -687,6 +687,7 @@ mount_bind_at(
 {
 	struct mount *mountp;
 	unsigned long irq;
+	int external;
 	int error;
 	int entered;
 
@@ -702,10 +703,17 @@ mount_bind_at(
 		return EINVAL;
 
 	/* Refuses binding from or onto an external filesystem before taking the gate. */
-	if (mount_is_external(source->p_mount) ||
-	    mount_is_external(source->p_inode->i_mount) ||
-	    mount_is_external(directory->p_mount) ||
-	    mount_is_external(directory->p_inode->i_mount))
+	external = mount_is_external(source->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(source->p_inode->i_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_inode->i_mount);
+	if (external)
 		return EOPNOTSUPP;
 
 	/* Fills a slot that shares the source mount's type, flags, and transaction lock. */
@@ -1186,6 +1194,7 @@ mount_statvfs(
 	struct mount *mountp,
 	struct statvfs *result)
 {
+	int external;
 	int error;
 
 	error = 0;
@@ -1236,7 +1245,8 @@ flags:
 	 * In-kernel filesystems are marked local; external filesystems wait on
 	 * userland and may be backed remotely, so they omit ST_LOCAL.
 	 */
-	if (!mount_is_external(mountp))
+	external = mount_is_external(mountp);
+	if (!external)
 		result->f_flag |= ST_LOCAL;
 	if ((mountp->m_flags & MOUNT_READ_ONLY) != 0 ||
 	    (mountp->m_disk != NULL &&
@@ -1393,6 +1403,7 @@ mount_context(
 	struct componentname component;
 	char *canonical;
 	char name[NAME_MAX + 1U];
+	int external;
 	int error;
 
 	/* Takes the buffer the resolved path of the directory is built in. */
@@ -1414,8 +1425,11 @@ mount_context(
 	error = namei_path_at(snapshot, directory, &target);
 	if (error == 0 && target.p_inode->i_type != INODE_DIR)
 		error = ENOTDIR;
-	if (error == 0 && mount_is_external(target.p_mount))
-		error = EOPNOTSUPP;
+	if (error == 0) {
+		external = mount_is_external(target.p_mount);
+		if (external)
+			error = EOPNOTSUPP;
+	}
 	if (error == 0 && same_inode(target.p_inode, target.p_mount->m_root))
 		error = EBUSY;
 
@@ -1479,6 +1493,7 @@ mount_external(
 	unsigned attempt;
 	int external;
 	int is_root;
+	int root_cmp;
 	int error;
 
 	/* Rejects missing operands or a non-directory target. */
@@ -1529,16 +1544,25 @@ mount_external(
 	for (attempt = 0U; attempt <= MOUNT_EXTERNAL_EAGAIN_RETRIES; attempt++) {
 		path_init(&parent);
 		error = fs_getcwd(&context, canonical, KERN_PATH_BUFFER_BYTES);
-		if (error == 0 && !kern_strcmp(canonical, "/"))
-			error = EOPNOTSUPP;
 		if (error == 0) {
+			/* Refuses mounting on the namespace root. */
+			root_cmp = kern_strcmp(canonical, "/");
+			if (root_cmp == 0)
+				error = EOPNOTSUPP;
+		}
+
+		if (error == 0) {
+			/* Resolves the parent directory and final component name. */
 			error = namei_parent_path_at(&context, canonical,
 						     &parent, &component, name);
 		}
+
 		if (error == 0) {
+			/* Mounts onto the resolved directory, verifying the expected inode. */
 			error = mount_at_target(type_name, &parent, name, flags,
 						data, result, directory->p_inode);
 		}
+
 		path_release(&parent);
 		if (error != EAGAIN)
 			break;
@@ -1577,6 +1601,7 @@ mount_external_update(
 	unsigned long irq;
 	unsigned updated_flags;
 	unsigned i;
+	int external;
 	int found;
 
 	/* Rejects a missing filesystem type. */
@@ -1587,6 +1612,7 @@ mount_external_update(
 	found = 0;
 	irq = spin_lock_irqsave(&namespace_lock);
 
+	/* Scans the mount table for the live external entry with this data pointer. */
 	for (i = 0U; i < MOUNT_MAX; i++) {
 		if (!mount_used[i])
 			continue;
@@ -1595,7 +1621,8 @@ mount_external_update(
 			continue;
 		if (mountp->m_type != type)
 			continue;
-		if (!mount_is_external(mountp))
+		external = mount_is_external(mountp);
+		if (!external)
 			continue;
 		if (mountp->m_data != data)
 			continue;
@@ -1644,6 +1671,7 @@ mount_unmount_external(
 	struct mount *target;
 	unsigned long irq;
 	unsigned i;
+	int external;
 	int error;
 
 	/* Rejects a missing filesystem type. */
@@ -1654,6 +1682,7 @@ mount_unmount_external(
 	target = NULL;
 	irq = spin_lock_irqsave(&namespace_lock);
 
+	/* Scans the mount table for the live external entry with this data pointer. */
 	for (i = 0U; i < MOUNT_MAX; i++) {
 		if (!mount_used[i])
 			continue;
@@ -1662,7 +1691,8 @@ mount_unmount_external(
 			continue;
 		if (mountp->m_type != type)
 			continue;
-		if (!mount_is_external(mountp))
+		external = mount_is_external(mountp);
+		if (!external)
 			continue;
 		if (mountp->m_data != data)
 			continue;
@@ -2080,6 +2110,7 @@ mount_info_snapshot(
 	struct path targets[MOUNT_MAX], sources[MOUNT_MAX];
 	struct cwdinfo context;
 	unsigned count = 0, i;
+	int external;
 	int error = 0;
 	unsigned long irq;
 	struct kern_mount_info *info;
@@ -2116,7 +2147,8 @@ mount_info_snapshot(
 		info = &entries[count++];
 		kern_memset(info, 0, sizeof(*info));
 		info->flags = mountp->m_flags;
-		if (mount_is_external(mountp)) {
+		external = mount_is_external(mountp);
+		if (external) {
 			/* External mounts report their recorded path without calling fs_getcwd(). */
 			kern_strncpy(info->target, mountp->m_path,
 				     sizeof(info->target) - 1U);
@@ -3367,10 +3399,15 @@ static int
 mount_is_external(
 	const struct mount *mountp)
 {
+	/* Rejects a missing mount or filesystem type. */
 	if (mountp == NULL || mountp->m_type == NULL)
 		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
 	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
 		return 1;
+
+	/* Any other mount runs inside the kernel. */
 	return 0;
 }
 
@@ -3468,6 +3505,7 @@ mount_at_target(
 {
 	struct mount *mountp;
 	unsigned long irq;
+	int external;
 	int error;
 	int entered;
 
@@ -3481,8 +3519,11 @@ mount_at_target(
 		return EINVAL;
 
 	/* Refuses mounting under an external filesystem before taking the gate. */
-	if (mount_is_external(directory->p_mount) ||
-	    mount_is_external(directory->p_inode->i_mount))
+	external = mount_is_external(directory->p_mount);
+	if (external)
+		return EOPNOTSUPP;
+	external = mount_is_external(directory->p_inode->i_mount);
+	if (external)
 		return EOPNOTSUPP;
 
 	/* Allocates a slot before reserving its name under the transaction. */

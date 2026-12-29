@@ -482,19 +482,21 @@ file_openat_common(
 		if (error == EEXIST &&
 		    (flags & O_EXCL) == 0 &&
 		    create_attempts + 1U < FILE_OPEN_CREATE_ATTEMPTS) {
+			/* Another opener created the name; retry from the path head. */
 			create_attempts++;
 			continue;
-		}
-		if (error == ESTALE && external_stale != 0) {
+		} else if (error == ESTALE && external_stale != 0) {
+			/* Retries bounded external ESTALE, then reports ENOENT. */
 			if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES) {
 				stale_retries++;
 				continue;
 			}
+
 			error = ENOENT;
 			goto fail_file;
-		}
-		if (error != 0)
+		} else if (error != 0) {
 			goto fail_file;
+		}
 
 		/* Checks the object type and the access the flags need. */
 		inode = found.p_inode;
@@ -629,13 +631,16 @@ file_openat_common(
 				inode_write_access_end(file->f_write_access);
 				file->f_write_access = NULL;
 				path_release(&found);
+				/* Retries bounded external ESTALE from the path head. */
 				if (error == ESTALE && external_mount != 0) {
 					if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES) {
 						stale_retries++;
 						continue;
 					}
+
 					error = ENOENT;
 				}
+
 				goto fail_file;
 			}
 		}
@@ -663,20 +668,22 @@ file_openat_common(
 				file->f_data = NULL;
 				file->f_offset = 0;
 				atomic_store_release(&file->f_flags, 0U);
+				/* Retries bounded external ESTALE from the path head. */
 				if (error == ESTALE && external_mount != 0) {
 					if (stale_retries < FILE_OPEN_EXTERNAL_ESTALE_RETRIES) {
 						stale_retries++;
 						continue;
 					}
+
 					error = ENOENT;
 				}
+
 				goto fail_file;
 			}
 		}
 
 		break;
 	}
-
 
 	/* A node that stands for a descriptor gives back that descriptor. */
 	if (file->f_inode != NULL && file->f_inode->i_descriptor_alias != 0U) {
@@ -893,6 +900,23 @@ file_substitute_descriptor(
 	return 0;
 }
 
+/* Reports whether a mount belongs to a FILESYSTEM_EXTERNAL type. */
+static int
+file_mount_is_external(
+	const struct mount *mountp)
+{
+	/* Rejects a missing mount or filesystem type. */
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+
+	/* Any other mount runs inside the kernel. */
+	return 0;
+}
+
 /*
  * Finds the object an open names, or creates the regular file it asks for.
  *
@@ -911,18 +935,6 @@ file_substitute_descriptor(
  * created is set only when this call made the file, so the caller can
  * tell the new file from one that was already there.
  */
-/* Reports whether a mount belongs to a FILESYSTEM_EXTERNAL type. */
-static int
-file_mount_is_external(
-	const struct mount *mountp)
-{
-	if (mountp == NULL || mountp->m_type == NULL)
-		return 0;
-	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
-		return 1;
-	return 0;
-}
-
 static int
 file_open_lookup_or_create(
 	struct cwdinfo *context,

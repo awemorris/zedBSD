@@ -158,8 +158,10 @@ namei_path_create_at(
 				error = ENOENT;
 				break;
 			}
+
 			continue;
 		}
+
 		break;
 	}
 
@@ -735,10 +737,15 @@ static int
 namei_mount_is_external(
 	const struct mount *mountp)
 {
+	/* Rejects a missing mount or filesystem type. */
 	if (mountp == NULL || mountp->m_type == NULL)
 		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
 	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
 		return 1;
+
+	/* Any other mount runs inside the kernel. */
 	return 0;
 }
 
@@ -777,6 +784,7 @@ namei_path_create_once(
 	int trailing;
 	int search_granted;
 	int missing;
+	int external;
 	int error;
 
 	position = 0;
@@ -876,9 +884,11 @@ namei_path_create_once(
 
 			error = inode_lookup(current.p_inode, &component, &next_inode);
 			if (error != 0) {
-				if (error == ESTALE &&
-				    namei_mount_is_external(current.p_mount))
-					*external_stale = 1;
+				if (error == ESTALE) {
+					external = namei_mount_is_external(current.p_mount);
+					if (external)
+						*external_stale = 1;
+				}
 				goto fail;
 			}
 			path_set(&next_path, current.p_mount, next_inode);
@@ -914,9 +924,11 @@ namei_path_create_once(
 
 		/* Any other failure ends the walk. */
 		if (error != 0) {
-			if (error == ESTALE &&
-			    namei_mount_is_external(current.p_mount))
-				*external_stale = 1;
+			if (error == ESTALE) {
+				external = namei_mount_is_external(current.p_mount);
+				if (external)
+					*external_stale = 1;
+			}
 			goto fail;
 		}
 
@@ -951,6 +963,11 @@ namei_path_create_once(
 			inode_release(next_inode);
 			if (target_length < 0) {
 				error = (int)-target_length;
+				if (error == ESTALE) {
+					external = namei_mount_is_external(current.p_mount);
+					if (external)
+						*external_stale = 1;
+				}
 				goto fail;
 			}
 
