@@ -2029,6 +2029,24 @@ Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
 
+## Files and cloud storage badges
+
+Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
+through `libonline`'s `ol_watch` (`userland/desktop/files/cloud.c`). When the
+daemon is not running, Files shows no cloud entries and draws identically to a
+build without cloud integration.
+
+When `cloudsync` is active, mounted cloud folders are placed at the head of
+Locations in the sidebar (omitted from the system mounts list so they are not
+duplicated) and `MARKS` and `FRONT` updates are exchanged while a cloud folder
+is open (`MARKS` rate-limited to once per second, `FRONT` every 45 seconds).
+Per-item badges follow priority `FAILED > MOVING > AWAY`, where `AWAY` is
+computed from `lstat` metadata alone (`S_ISREG`, `st_size > 0`, `st_blocks == 0`).
+Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
+`AWAY` files and rely on filename extensions (showing previously cached
+thumbnails when size and modification time match); the preview pane displays a
+**Download Now** button for `AWAY` files.
+
 ## Related documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)

@@ -110,6 +110,12 @@ SHA-256 whenever full contents are present.
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
 download, free, retry, and discard operations over the daemon's command channel.
+Files routes Trash inside cloud folders to op `259` in batches bounded by `64`
+items and `32 KiB` of path bytes without creating `.Trash-<uid>`, falls back
+to copy-to-home-trash on `ENOTEMPTY`/`EBUSY`/disconnected daemon, preserves
+source `.url` links if `unlink` returns `EPERM` on a move out of cloud,
+provides context actions for download (`262`), free space (`263`), and sync
+details, and opens `http:`/`https:` `.url` files directly via `browser`.
 
 ## Tests
 
