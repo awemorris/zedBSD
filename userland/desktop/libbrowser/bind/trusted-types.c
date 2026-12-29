@@ -76,6 +76,11 @@ static const struct bind_trusted_sink trusted_function_sink = {
 	BIND_TRUSTED_SCRIPT, "", "Function", 0
 };
 
+/* The sink of a javascript: URL's script, whose refusal is only reported, so it has no message. */
+static const struct bind_trusted_sink trusted_url_sink = {
+	BIND_TRUSTED_SCRIPT, "", "Location href", 0
+};
+
 /* The sinks the prelude judges, which it names. */
 static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
@@ -656,6 +661,65 @@ refuse:
 cleanup:
 	wb_buffer_release(&requirement);
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Judges the decoded script of a javascript: URL in the window it is about to
+ * run in, which requires trusted values: judged gets the script to run, or
+ * *allowed is cleared.  A default policy's exception refuses the URL and is
+ * dropped.  Runs the microtasks the default policy queued.  Returns 0 or an
+ * error number.
+ */
+int
+bind_trusted_url_script(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	struct wb_units *judged,
+	int *allowed)
+{
+	struct vm_heap *heap;
+	vm_value value;
+	void *unit;
+	size_t mark;
+	int status;
+
+	/* The script lives in a slot while the default policy's script runs. */
+	*allowed = 1;
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
+	value = VM_VALUE_UNDEFINED;
+	status = bind_units(window->realm, source, length, &value);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The judgement is a unit of work of its own, as a task from outside any script needs one. */
+	unit = bind_unit_begin(window, 0);
+	status = bind_trusted_apply(window->realm, window->document, &trusted_url_sink, &value);
+
+	/* A refusal and a default policy's exception only stop the URL. */
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		*allowed = 0;
+		status = 0;
+	}
+
+	/* The script to run is the one the judgement gave. */
+	if (status == 0 && *allowed)
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), judged);
+
+	/* The microtasks the default policy queued run before the script. */
+	if (status == 0)
+		status = bind_checkpoint(window);
+
+	/* A task asked to end is noted for the window. */
+	if (status == VM_TERMINATED)
+		bind_window_terminated(window);
+	bind_unit_end(unit);
+
+	/* Succeeded or not: the status is reported. */
+	return vm_pin_return(heap, mark, status);
 }
 
 /*
