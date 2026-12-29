@@ -169,8 +169,56 @@ Conflicts are resolved automatically without blocking for user prompts:
 
 ## Fetching
 
-Downloads track present 64 KiB units in `cl_ranges`, querying gaps with
-`cl_ranges_missing` and verifying the full-file hash before marking `whole`.
+The reading side of the mount (`mount-read.c`) and the transfers of one account
+(`fetch.c`) bring bytes into the files userfs hands to programs.  What a program
+sees is always the bytes of one version, or an error.
+
+**OPEN** chooses a local file without waiting for the network: the `edit/` file
+of an unsettled write, else the store's copy when it is of the version the tree
+shows, else a new file of the full size with holes.  A copy shared with a queued
+payload is never handed over: the program gets a new file, and the payload's
+descriptor stays open as the `source` of its bytes.  A document or shortcut
+opens as a small `[InternetShortcut]` file whose URL must be `https://`.  The
+file of the content the kernel has is changed only through `userfs_fill`.
+Writing requests answer `EROFS`.
+
+**Transfers.**  Three threads take one chunk of one content at a time (at most 8
+MiB on 64 KiB units); a content has at most one transfer at once.  The first
+thread works only for programs that wait; the other two also bring whole files
+the user asked for (`cl_fetch_whole`) and read ahead.  A request that goes on
+from the last request, or from the end of the last chunk, gets the following
+chunk read ahead.  Chunks of a `source` content come from the payload, with no
+network.  Other chunks look the item up (at most once a minute) and fail when
+its version is no longer the one opened.
+
+**Verification.**  The last chunk a file still lacks is not handed over until
+the whole file (the parts present and that chunk) has the version's hash
+(QuickXorHash or SHA-256); a version without a hash is looked up once more
+instead.  The bytes present from the start are hashed between chunks, so that
+the last check is short.  When the bytes do not match, or the service sends more
+or fewer bytes than asked, every later FETCH of that content answers `EIO` and
+the store's copy is forgotten at its RELEASE (not before: the file the kernel
+has keeps its links until then).  The present parts are recorded every 64 MiB,
+when the file is whole, and at RELEASE.
+
+**Content lifetime.**  A file the user asked for that no program has open is a
+*job*: a content the kernel does not know (content 0), written with `pwrite`.
+An OPEN of it cancels its transfer and takes the job over; a RELEASE of a
+content the user still waits for turns it into a job.  `mount->choosing` is held
+while a file is chosen, so that two contents never use one file.  The lock order
+is `choosing`, the account's lock, the store's, then `mount->lock`; nothing
+holds `mount->lock` or the account's lock over the network, a hash,
+`userfs_fill` or an answer.  The kernel installs a content only after the OPEN
+answer, so a `userfs_fill` that finds no content is retried until the content is
+let go.  A RELEASE of a content still reading from a payload completes the file
+from the payload before the next OPEN may use it, so that a half-read pending
+file is not left partial.
+
+**Failures** answer `ENETUNREACH` (offline; not recorded), `EACCES` (signed out,
+denied, or bytes the service does not hand over), `ENOSPC` (no room after
+evicting copies), `ETIMEDOUT` (no byte for 60 seconds; the transfer is
+cancelled) and `EIO` otherwise, and are kept in the account's list of failed
+downloads.
 
 ## What each service is like
 
@@ -256,3 +304,10 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   removed it before it was sent, both trees show the service's tree, extra
   copies of the same bytes and conflict copies with one writing machine are no
   more than lost replies explain, and no change is left waiting.
+- `tests/cloud-read-host-test.{c,sh}`: the mount and the transfers against a
+  stand-in kernel (`tests/cloud-kernel-fake.[ch]`) that fails the run when a
+  userfs rule is broken, and a model service with injected faults: listing,
+  attributes and link files (50,000 names), digests, the queue questions the
+  store asks, reading in several orders, faults, changes and wrong bytes while
+  fetching, reading a file not sent yet, reading ahead, whole files asked for,
+  and reading 1 GiB in bounded memory.
