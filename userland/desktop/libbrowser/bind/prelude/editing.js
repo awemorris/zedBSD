@@ -904,7 +904,7 @@
     // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
     // there (as a pasted line is split when pasted says so), keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text, pasted) {
-      var t, at, after, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
+      var t, at, after, collapsed, wanted, split = kind === PARAGRAPH || kind === LINE_BREAK;
       if (kind === INSERT_HTML) return insertHtml(host, text);
       if (kind === PASTE) return paste(host, text);
       if (kind === PASTE_HTML) return EDITING.pasteHtml ? EDITING.pasteHtml(host, text) : false;
@@ -926,6 +926,8 @@
       }
       if (collapsed && kind !== INSERT && !split) return false;
       if (collapsed && kind === INSERT && text === '') return false;
+      // What the text typed next is to be formatted as, read before the texts, and their elements, are taken out.
+      wanted = EDITING.wanted ? EDITING.wanted(host, t) : null;
       after = taken(t) === UNIT ? childAt(t[5], t[6]) : null;
       if (!collapsed) erase(host, t, kind !== INSERT || text === '');
       if (!collapsed && taken(t) === UNIT) {
@@ -946,6 +948,8 @@
       } else if (kind === INSERT) {
         at = exitLink(host, at[0], at[1], collapsed);
         placed = at = insert(host, at[0], at[1], text);
+        // The composed text is found by placed, so it is set to the boundary after the formatted text.
+        if (wanted) placed = at = EDITING.dress(host, at, text.length, wanted);
       } else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
       return true;
