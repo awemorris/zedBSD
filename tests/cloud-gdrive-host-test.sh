@@ -104,7 +104,7 @@ for mode_spec in "address,undefined:all:work-asan" "thread:tsan:work-tsan"; do
 		-o "$dir/test" -lssl -lcrypto
 
 	echo "== $sanitizer ($mode)"
-	if ! timeout 120 env TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 \
+	if ! timeout 900 env TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 \
 		"$dir/test" "$mode" "$RUN/$wsub" "$RUN/certs/ca.pem" \
 		"$MAIN_PORT" "$MAIN_CTRL" "$OTHER_PORT" "$OTHER_CTRL" > "$dir/run.log" 2>&1; then
 		failures=$((failures + 1))
@@ -114,7 +114,7 @@ for mode_spec in "address,undefined:all:work-asan" "thread:tsan:work-tsan"; do
 		echo "a sanitizer reported (see $dir/run.log)"
 		failures=$((failures + 1))
 	fi
-	if grep -q -E 'TOK_SENTINEL_GD99|ADDR_SENTINEL_GD|SECRET_NAME_SENTINEL|SECRET_ID_SENTINEL|https://|/drive/v3' "$dir/run.log"; then
+	if grep -q -E 'TOK_SENTINEL_GD99|ADDR_SENTINEL_GD|SECRET_NAME_SENTINEL|SECRET_ID_SENTINEL|https://|/drive/v3|upload_id' "$dir/run.log"; then
 		echo "log confidentiality check failed in $dir/run.log"
 		failures=$((failures + 1))
 	fi

@@ -6,8 +6,9 @@
  */
 
 /*
- * Google Drive v3 remote adapter implementing the read-side operations of
- * struct cl_remote.
+ * Google Drive v3 remote adapter implementing struct cl_remote: listing,
+ * reading, and sending new folders and files, new bytes, renames, moves and
+ * removals into the service's trash.
  */
 
 #ifndef CLOUDSYNC_GDRIVE_H
@@ -32,8 +33,8 @@ struct cl_gdrive_options {
 };
 
 /*
- * Opaque Google Drive adapter instance holding endpoint configuration and
- * incomplete-search retry backoff state.
+ * Opaque Google Drive adapter instance holding endpoint configuration,
+ * incomplete-search retry backoff state and ids taken for new things.
  */
 struct cl_gdrive;
 
