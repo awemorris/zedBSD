@@ -24,6 +24,7 @@
 #include <keiland/keiland.h>
 #include "ops.h"
 
+#include "userland/desktop/panes/panes.h"
 #include "userland/desktop/paths.h"
 
 #include <stddef.h>
@@ -1232,6 +1233,9 @@ struct fm_app {
 	int show_hidden;
 	unsigned columns;
 
+	/* User-resizable sidebar pane state (ui-panes.c). */
+	struct pn_panes panes;
+
 	/*
 	 * The list view's columns' widths the user dragged (BUG-220: 0 for a
 	 * column's own width), kept while Files runs; a drag of the edge before
@@ -1595,6 +1599,19 @@ void fm_ui_damage(struct fm_app *app, const struct kl_rect *rect);
 void fm_ui_frame_part(struct fm_app *app, const struct kl_rect *rect, int margin);
 int fm_ui_pixels(const struct kl_canvas *canvas, int units);
 int fm_ui_hit_rect(const struct fm_app *app, unsigned kind, int index, struct kl_rect *rect);
+
+/* What the resizable panes did with a touch event (bits, ui-panes.c). */
+#define FM_PANES_TOOK		1U
+#define FM_PANES_STOLE		2U
+
+struct fm_touch_event;
+
+/* The resizable sidebar gap (ui-panes.c). */
+void fm_panes_draw(struct fm_app *app, struct kl_canvas *canvas);
+int fm_panes_event(struct fm_app *app, const struct fm_event *event);
+unsigned fm_panes_touch(struct fm_app *app, const struct fm_touch_event *event, int scrolls);
+void fm_panes_cancel(struct fm_app *app);
+void fm_panes_drawn(struct fm_app *app, uint64_t started_us, uint64_t ended_us, int whole);
 
 /* The desktop's icons and their input (ui-desktop.c, ws094-p003, p004). */
 void fm_desktop_draw(struct fm_app *app, struct kl_canvas *canvas);
