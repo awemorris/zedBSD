@@ -51,6 +51,9 @@
 #define PROBE_PRIVATE_SOCK	"/run/account-probe.sock"
 #define PROBE_PEER_SOCK		"/run/account-probe-peer.sock"
 #define PROBE_PRIVATE_DIR	"/var/db/account-probe"
+#define PROBE_PRIVATE_KEY	"/var/db/account-probe/key"
+#define PROBE_PRIVATE_USERS	"/var/db/account-probe/users"
+#define PROBE_RUN_DENIED_FILE	"/run/account-probe-denied.tmp"
 #define PROBE_SYSTEM_USERS_DIR	"/var/db/accountd/users"
 #define PROBE_LOG_PATH		"/var/log/messages"
 
@@ -161,6 +164,7 @@ static int probe_start_daemon(struct probe_state *state);
 static int probe_stop_daemon(struct probe_state *state, int expect_zero, int *exit_code);
 static void probe_resolve_service_ids(struct probe_state *state);
 static int probe_prepare(struct probe_state *state);
+static void probe_check_permissions(struct probe_state *state);
 static void probe_cleanup(struct probe_state *state);
 
 /*
@@ -222,7 +226,11 @@ main(
 		return PROBE_EXIT_NOT_RUN;
 	}
 
-	/* Records a timeout or signal interruption that aborted setup. */
+	/* Runs each verification stage unless setup failed or the run was aborted. */
+	if (prep_result == 0 && !probe_aborted(&state))
+		probe_check_permissions(&state);
+
+	/* Records a timeout or signal interruption that ended the run early. */
 	if (prep_result == 0 && probe_aborted(&state))
 		probe_report(&state, "run", 0, "interrupted or timed out");
 
@@ -1496,6 +1504,189 @@ probe_prepare(
 	/* Succeeded: temporary users, secrets and private accountd are ready. */
 	probe_report(state, "setup", 1, NULL);
 	return 0;
+}
+
+/* Verifies directory, socket, key and unprivileged access permissions. */
+static void
+probe_check_permissions(
+	struct probe_state *state)
+{
+	struct stat st;
+	char reason[192];
+	DIR *dir_stream;
+	pid_t child;
+	int fd;
+	int status;
+	int ok;
+	int error;
+	int code;
+
+	/* Checks that /run is a root-owned directory not writable by others. */
+	ok = 1;
+	reason[0] = '\0';
+	status = lstat(PROBE_RUN_DIR, &st);
+	if (status != 0) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "lstat %s: %s", PROBE_RUN_DIR, strerror(errno));
+	} else if (!S_ISDIR(st.st_mode)) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "%s is not a directory", PROBE_RUN_DIR);
+	} else if (st.st_uid != 0) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "%s owner is %lu, not 0", PROBE_RUN_DIR, (unsigned long)st.st_uid);
+	} else if ((st.st_mode & (S_IWGRP | S_IWOTH)) != 0U) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "%s mode %04o allows non-root writes", PROBE_RUN_DIR, (unsigned)(st.st_mode & 07777U));
+	}
+	probe_report(state, "perm-run", ok, reason);
+
+	/* Checks that the private socket and system socket (if present) are root-owned sockets. */
+	ok = 1;
+	reason[0] = '\0';
+	status = lstat(PROBE_PRIVATE_SOCK, &st);
+	if (status != 0) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "lstat %s: %s", PROBE_PRIVATE_SOCK, strerror(errno));
+	} else if (!S_ISSOCK(st.st_mode)) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "%s is not a socket", PROBE_PRIVATE_SOCK);
+	} else if (st.st_uid != 0) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "%s owner is %lu, not 0", PROBE_PRIVATE_SOCK, (unsigned long)st.st_uid);
+	}
+	if (ok) {
+		status = lstat(ACP_SOCKET_PATH, &st);
+		if (status == 0) {
+			if (!S_ISSOCK(st.st_mode)) {
+				ok = 0;
+				(void)snprintf(reason, sizeof(reason), "%s is not a socket", ACP_SOCKET_PATH);
+			} else if (st.st_uid != 0) {
+				ok = 0;
+				(void)snprintf(reason, sizeof(reason), "%s owner is %lu, not 0", ACP_SOCKET_PATH, (unsigned long)st.st_uid);
+			}
+		} else if (errno != ENOENT) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "lstat %s: %s", ACP_SOCKET_PATH, strerror(errno));
+		}
+	}
+	probe_report(state, "perm-sockets", ok, reason);
+
+	/* Checks private storage directory (0711 root), key (0600 root) and users/ (0700 store_uid). */
+	ok = 1;
+	reason[0] = '\0';
+	status = lstat(PROBE_PRIVATE_DIR, &st);
+	if (status != 0) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "lstat %s: %s", PROBE_PRIVATE_DIR, strerror(errno));
+	} else if (!S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 07777U) != 0711U) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "%s is uid %lu mode %04o, expected 0 0711", PROBE_PRIVATE_DIR, (unsigned long)st.st_uid, (unsigned)(st.st_mode & 07777U));
+	}
+	if (ok) {
+		status = lstat(PROBE_PRIVATE_KEY, &st);
+		if (status != 0) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "lstat %s: %s", PROBE_PRIVATE_KEY, strerror(errno));
+		} else if (!S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 07777U) != 0600U) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "%s is uid %lu mode %04o, expected 0 0600", PROBE_PRIVATE_KEY, (unsigned long)st.st_uid, (unsigned)(st.st_mode & 07777U));
+		}
+	}
+	if (ok) {
+		status = lstat(PROBE_PRIVATE_USERS, &st);
+		if (status != 0) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "lstat %s: %s", PROBE_PRIVATE_USERS, strerror(errno));
+		} else if (!S_ISDIR(st.st_mode) || st.st_uid != state->store_uid || (st.st_mode & 07777U) != 0700U) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "%s is uid %lu mode %04o, expected %lu 0700", PROBE_PRIVATE_USERS, (unsigned long)st.st_uid, (unsigned)(st.st_mode & 07777U), (unsigned long)state->store_uid);
+		}
+	}
+	probe_report(state, "perm-private-dir", ok, reason);
+
+	/* Verifies user 1 cannot open key, read users/, or create a file in /run. */
+	ok = 1;
+	reason[0] = '\0';
+	(void)fflush(stdout);
+	child = fork();
+	if (child < 0) {
+		probe_report(state, "perm-user-denied", 0, "fork failed");
+		return;
+	}
+	if (child == 0) {
+		probe_reset_child_signals();
+		error = probe_drop_ids(state->uid1, state->gid1);
+		if (error != 0)
+			_exit(1);
+
+		/* Opening the machine key must fail with EACCES. */
+		fd = open(PROBE_PRIVATE_KEY, O_RDONLY);
+		if (fd >= 0) {
+			(void)close(fd);
+			_exit(2);
+		}
+		if (errno != EACCES)
+			_exit(3);
+
+		/* Opening the per-user vault directory must fail with EACCES. */
+		dir_stream = opendir(PROBE_PRIVATE_USERS);
+		if (dir_stream != NULL) {
+			(void)closedir(dir_stream);
+			_exit(4);
+		}
+		if (errno != EACCES)
+			_exit(5);
+
+		/* Creating a file inside /run must fail with EACCES. */
+		fd = open(PROBE_RUN_DENIED_FILE, O_WRONLY | O_CREAT | O_EXCL, 0600);
+		if (fd >= 0) {
+			(void)close(fd);
+			(void)unlink(PROBE_RUN_DENIED_FILE);
+			_exit(6);
+		}
+		if (errno != EACCES)
+			_exit(7);
+		_exit(0);
+	}
+
+	/* Interprets the unprivileged child's exit code. */
+	status = 0;
+	error = probe_wait_child(state, child, PROBE_WAIT_MS, &status);
+	if (error != 0) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "child wait failed: %s", strerror(error));
+	} else if (!WIFEXITED(status)) {
+		ok = 0;
+		(void)snprintf(reason, sizeof(reason), "child terminated abnormally");
+	} else {
+		code = WEXITSTATUS(status);
+		if (code == 1) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "privilege drop failed");
+		} else if (code == 2) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "user 1 opened key");
+		} else if (code == 3) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "key open did not return EACCES");
+		} else if (code == 4) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "user 1 opened users directory");
+		} else if (code == 5) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "users opendir did not return EACCES");
+		} else if (code == 6) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "user 1 created file in /run");
+		} else if (code == 7) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "/run create did not return EACCES");
+		} else if (code != 0) {
+			ok = 0;
+			(void)snprintf(reason, sizeof(reason), "unexpected child status %d", code);
+		}
+	}
+	probe_report(state, "perm-user-denied", ok, reason);
 }
 
 /* Tears down everything the probe created exactly once and verifies the post-cleanup state. */
