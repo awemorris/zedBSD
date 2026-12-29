@@ -13,8 +13,11 @@
  * ACP_OP_JOB_SIGN_IN, reads ACP_OP_JOB_OPEN, lets tests/accountd-browser.py
  * sign in on the stand-in service and reads ACP_OP_JOB_RESULT.
  *
- *   accountd-signin-host-test job|expiry MODE-FILE STATS-FILE CA PROVIDERS
- *       NO-PROVIDERS BROWSER WORKDIR
+ *   accountd-signin-host-test job|expiry|work|personal|google MODE-FILE
+ *       STATS-FILE CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR
+ *
+ * work, personal and google run one sign-in of that service with the mode file
+ * as it is, for a test that brings a browser and pages of its own.
  */
 
 #include "userland/desktop/accountd/protocol.h"
@@ -107,6 +110,7 @@ static void test_exchange(void);
 static void test_browsers(void);
 static void test_endings(void);
 static unsigned redirect_port(const char *url);
+static void test_one(const char *name);
 static void test_expiry(void);
 static int has_v6(void);
 
@@ -119,10 +123,11 @@ main(
 	char **argv)
 {
 	int expiry;
+	int one;
 
 	/* Takes the files of the run. */
 	if (argc != 9) {
-		fprintf(stderr, "usage: %s job|expiry MODE STATS CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR\n", argv[0]);
+		fprintf(stderr, "usage: %s job|expiry|work|personal|google MODE STATS CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR\n", argv[0]);
 		return 2;
 	}
 	expiry = strcmp(argv[1], "expiry") == 0;
@@ -133,10 +138,14 @@ main(
 	empty_providers_path = argv[6];
 	browser_path = argv[7];
 	work_path = argv[8];
-	write_file(mode_path, "{\"mode\":\"ok\"}");
+	one = strcmp(argv[1], "job") != 0 && expiry == 0;
+	if (one == 0)
+		write_file(mode_path, "{\"mode\":\"ok\"}");
 
 	/* Runs the cases of this program. */
-	if (expiry != 0) {
+	if (one != 0) {
+		test_one(argv[1]);
+	} else if (expiry != 0) {
 		test_expiry();
 	} else {
 		test_services();
@@ -864,6 +873,33 @@ test_endings(void)
 	run_job(&job, &outcome);
 	CHECK(outcome.opened == 0);
 	CHECK(outcome.result == KL_ONLINE_FAILED);
+}
+
+/* Signs in once to the service of the name, with the pages the mode file asks for. */
+static void
+test_one(
+	const char *name)
+{
+	static struct outcome outcome;
+	struct job job;
+
+	/* The service, for mail. */
+	memset(&job, 0, sizeof(job));
+	job.service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
+	if (strcmp(name, "personal") == 0)
+		job.service = KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
+	else if (strcmp(name, "google") == 0)
+		job.service = KL_ONLINE_SERVICE_GOOGLE;
+	job.uses = KL_ONLINE_USE_MAIL;
+	run_job(&job, &outcome);
+
+	/* The browser came back, and the account can be kept. */
+	CHECK(outcome.opened == 1);
+	CHECK(outcome.browser == 0);
+	CHECK(outcome.result == KL_ONLINE_OK);
+	CHECK(outcome.has_refresh != 0);
+	CHECK(outcome.address[0] != '\0');
+	CHECK(outcome.worker == 0);
 }
 
 /* Checks the wait nobody finishes, in the program built with a short one. */

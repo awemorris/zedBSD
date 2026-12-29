@@ -8,6 +8,7 @@
 import argparse
 import base64
 import hashlib
+import html
 import http.server
 import json
 import os
@@ -118,6 +119,48 @@ def granted_scope(service, asked, mode_cfg):
     )
 
 
+# What the pages of a sign-in are sent with, as large services send theirs.
+PAGE_HEADERS = {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store, no-cache",
+    "Pragma": "no-cache",
+    "Expires": "-1",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "Content-Security-Policy": "default-src 'self'; script-src 'nonce-stub'; object-src 'none'; base-uri 'self'; "
+                               "form-action 'self' https: http://localhost:* http://127.0.0.1:*; "
+                               "upgrade-insecure-requests",
+}
+
+# The cookies a page sets, and the ones a form another site sends brings back.
+PAGE_COOKIES = ("none=1; Path=/; Secure; HttpOnly; SameSite=None", "lax=1; Path=/; Secure; SameSite=Lax",
+                "strict=1; Path=/; Secure; SameSite=Strict")
+
+# The body of each shape of page; %s is the address it goes on to, as a JSON string or in an attribute.
+PAGES = {
+    "script": "<script nonce=stub>location.href = %s;</script>",
+    "replace": "<script nonce=stub>onload = function () { setTimeout(function () { location.replace(%s); }, 50); };"
+               "</script>",
+    "refresh": "<meta http-equiv=refresh content='0; url=%s'>",
+    "form": "<form method=get action='%s'><input type=hidden name=code><input type=hidden name=state></form>"
+            "<script nonce=stub>var given = new URL(document.forms[0].action);"
+            "document.forms[0].code.value = given.searchParams.get('code');"
+            "document.forms[0].state.value = given.searchParams.get('state'); document.forms[0].submit();</script>",
+    "post": "<form method=post action='%s'><input type=hidden name=t value=1><noscript><input type=submit></noscript>"
+            "</form><script nonce=stub>document.forms[0].submit();</script>",
+    "fetch": "<script nonce=stub>history.pushState({}, '', '#password'); fetch(%s, { method: 'POST',"
+             " headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(function (reply) {"
+             " return reply.json(); }).then(function (reply) { location.assign(reply.url); });</script>",
+    "twice": "<script nonce=stub>var to = %s; location.href = to; setTimeout(function () { location.href = to; }, 0);"
+             "</script>",
+    "keys": "<script nonce=stub>console.log('page ' + location.pathname.replace(/[/][0-9]+$/, ''));"
+            " addEventListener('keydown', function (e) {" if (e.key === 'n') location.href = %s; if (e.key === 'b') history.back(); });</script>",
+}
+
+
 class OAuthHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -130,7 +173,8 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         headers["Connection"] = "close"
         self.send_response(status)
         for key, value in headers.items():
-            self.send_header(key, value)
+            for each in value if isinstance(value, tuple) else (value,):
+                self.send_header(key, each)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
@@ -153,6 +197,58 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             self.authorize(service, parts.query, mode_cfg)
         elif parts.path.endswith("/me") and service in ("ms-work", "ms-personal"):
             self.profile(service, mode_cfg)
+        elif parts.path.startswith("/step/"):
+            self.step(parts)
+        else:
+            self.reply(404, {}, b"")
+
+    def show_page(self, shape, target):
+        """A page of a sign-in that goes on to target in the way shape names."""
+        value = json.dumps(target) if shape not in ("refresh", "form", "post") else html.escape(target)
+        body = "<!DOCTYPE html><html><head><title>Sign in</title></head><body>" + PAGES[shape] % value
+        body += "</body></html>"
+        headers = dict(PAGE_HEADERS, **{"Set-Cookie": PAGE_COOKIES})
+        if self.headers.get("Host", "").startswith("localhost"):
+            # The name of the program's own port as well, which no service gives such a rule.
+            del headers["Strict-Transport-Security"]
+        self.reply(200, headers, body.encode("utf-8"))
+
+    def pages(self, how, target):
+        """Starts the pages of the sign-in shape how, the last of which leads to target."""
+        port = self.server.server_address[1]
+        with self.server.stub_lock:
+            number = len(self.server.stub_targets)
+            self.server.stub_targets.append(target)
+        there = f"https://localhost:{port}/step"
+        back = f"https://127.0.0.1:{port}/step"
+        if how == "sites":
+            # The other site's sign-in, whose form comes back here with this site's cookies.
+            self.reply(302, {"Location": f"{there}/post/{number}", "Set-Cookie": PAGE_COOKIES}, b"")
+        elif how == "fetch":
+            self.show_page("fetch", f"{back}/answer/{number}")
+        elif how == "keys":
+            self.show_page("keys", f"{there}/consent/{number}")
+        else:
+            self.show_page(how, target)
+
+    def step(self, parts):
+        """A later page of a sign-in: /step/KIND/NUMBER."""
+        kind, number = parts.path.split("/")[2:4]
+        port = self.server.server_address[1]
+        with self.server.stub_lock:
+            target = self.server.stub_targets[int(number)]
+        if kind == "post" and self.command == "GET":
+            self.show_page("post", f"https://127.0.0.1:{port}/step/return/{number}")
+        elif kind == "return" and self.command == "POST":
+            sent = sorted(word.strip() for word in self.headers.get("Cookie", "").split(";"))
+            good = sent == ["none=1"] and self.headers.get("Origin") == f"https://localhost:{port}"
+            self.reply(302 if good else 400, {"Location": target} if good else {}, b"")
+        elif kind == "answer" and self.command == "POST":
+            good = (self.headers.get("Origin") == f"https://127.0.0.1:{port}"
+                    and "strict=1" in self.headers.get("Cookie", ""))
+            self.reply_json(200 if good else 400, {"url": target} if good else {})
+        elif kind == "consent" and self.command == "GET":
+            self.show_page("keys", target)
         else:
             self.reply(404, {}, b"")
 
@@ -191,7 +287,8 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 answer["error_description"] = how["description"]
             answer["state"] = asked["state"]
         else:
-            code = "stub-code-" + asked["state"]
+            # With pages, as long as a real one and with the other values the services add.
+            code = "stub-code-" + asked["state"] + ("." + "AbC_-9" * 250 if "page" in mode_cfg else "")
             with lock:
                 self.server.stub_codes[code] = {
                     "client_id": asked["client_id"],
@@ -202,7 +299,15 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                     "used": False,
                 }
             answer = {"code": code, "state": asked["state"]}
-        self.reply(302, {"Location": redirect + "?" + urllib.parse.urlencode(answer)}, b"")
+            if "page" in mode_cfg and service == "google":
+                answer.update(iss="https://accounts.google.com", scope=asked["scope"], authuser="0", prompt="consent")
+            elif "page" in mode_cfg:
+                answer["session_state"] = "00000000-0000-0000-0000-000000000001"
+        target = redirect + "?" + urllib.parse.urlencode(answer)
+        if "page" in mode_cfg:
+            self.pages(mode_cfg["page"], target)
+        else:
+            self.reply(302, {"Location": target}, b"")
 
     def profile(self, service, mode_cfg):
         """Microsoft Graph's /me: the address and the name of the signed-in user."""
@@ -281,6 +386,9 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(length) if length > 0 else b""
         form = urllib.parse.parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
+        if self.path.startswith("/step/"):
+            self.step(urllib.parse.urlsplit(self.path))
+            return
 
         scope_vals = form.get("scope", [])
         scope_str = scope_vals[0] if scope_vals else ""
@@ -611,6 +719,7 @@ def run_oauth_server(cert_file, key_file, port_file, mode_file, stats_file, log_
         "authorize": {},
     }
     server.stub_codes = {}
+    server.stub_targets = []
     write_stats(stats_file, server.stub_lock, server.stub_stats)
 
     port = server.server_address[1]
