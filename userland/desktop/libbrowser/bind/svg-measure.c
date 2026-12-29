@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <float.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,8 +46,7 @@ enum svg_measure_geometry {
 };
 
 static int svg_measure_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
-static int svg_measure_hit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *refused, int stroked, vm_value *result);
-static int svg_measure_point(struct vm_realm *realm, const char *refused, const vm_value *args, unsigned count, double *x, double *y);
+static int svg_measure_hit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *method, int stroked, vm_value *result);
 static int svg_measure_member(struct vm_realm *realm, vm_value dictionary, const char *name, double *number);
 static int svg_measure_shown(struct dom_element *element, struct css_style *style, int *shown);
 static struct dom_node *svg_measure_above(const struct dom_node *node);
@@ -302,9 +302,7 @@ bind_svg_is_point_in_fill(
 {
 	int error;
 
-	error = svg_measure_hit(realm, this_value, args, count,
-	    "Failed to execute 'isPointInFill' on 'SVGGeometryElement': The provided value is not of type 'DOMPointInit'.",
-	    0, result);
+	error = svg_measure_hit(realm, this_value, args, count, "isPointInFill", 0, result);
 	return error;
 }
 
@@ -319,10 +317,55 @@ bind_svg_is_point_in_stroke(
 {
 	int error;
 
-	error = svg_measure_hit(realm, this_value, args, count,
-	    "Failed to execute 'isPointInStroke' on 'SVGGeometryElement': The provided value is not of type 'DOMPointInit'.",
-	    1, result);
+	error = svg_measure_hit(realm, this_value, args, count, "isPointInStroke", 1, result);
 	return error;
+}
+
+/*
+ * Gives the point a DOMPointInit argument names: its x and y, 0 for one that
+ * is missing, and (0, 0) with no argument, undefined or null.
+ */
+int
+bind_svg_point_argument(
+	struct vm_realm *realm,
+	const char *interface,
+	const char *method,
+	const vm_value *args,
+	unsigned count,
+	double *x,
+	double *y)
+{
+	vm_value given;
+	char refused[192];
+	int is_object;
+	size_t mark;
+	int error;
+
+	/* Nothing given is the origin. */
+	*x = 0;
+	*y = 0;
+	if (count == 0 || args[0] == VM_VALUE_UNDEFINED || args[0] == VM_VALUE_NULL)
+		return 0;
+
+	/* Only an object is a dictionary. */
+	is_object = vm_value_is_object(args[0]);
+	if (!is_object) {
+		snprintf(refused, sizeof(refused), "Failed to execute '%s' on '%s': The provided value is not of type 'DOMPointInit'.", method, interface);
+		error = vm_throw_type_error(realm, refused);
+		return error;
+	}
+
+	/* The object is kept, as its getters run a page's script. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = args[0];
+
+	/* Its x, then its y. */
+	error = svg_measure_member(realm, given, "x", x);
+	if (error == 0)
+		error = svg_measure_member(realm, given, "y", y);
+
+	return vm_pin_return(realm->heap, mark, error);
 }
 
 /* Finds the SVG shape element a member is used on, throwing a TypeError otherwise. */
@@ -407,8 +450,8 @@ svg_measure_shape(
 /*
  * Answers isPointInFill (stroked 0) or isPointInStroke (stroked 1) for the
  * point its argument names: false for a point that is not finite, or for an
- * element that is not shown.  refused is the TypeError's message for an
- * argument that is no point.
+ * element that is not shown.  method names it in the TypeError of an argument
+ * that is no point.
  */
 static int
 svg_measure_hit(
@@ -416,7 +459,7 @@ svg_measure_hit(
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
-	const char *refused,
+	const char *method,
 	int stroked,
 	vm_value *result)
 {
@@ -451,7 +494,7 @@ svg_measure_hit(
 	y = 0;
 
 	/* The point, which is nowhere when a coordinate is not a finite float. */
-	error = svg_measure_point(realm, refused, args, count, &x, &y);
+	error = bind_svg_point_argument(realm, "SVGGeometryElement", method, args, count, &x, &y);
 	finite = isfinite(x) && isfinite(y) && x <= FLT_MAX && x >= -FLT_MAX && y <= FLT_MAX && y >= -FLT_MAX;
 
 	/* The element again, after the script, and its computed style. */
@@ -483,50 +526,6 @@ svg_measure_hit(
 	vec_lines_release(&pieces);
 	vec_lines_release(&lines);
 	vec_path_release(&path);
-	return vm_pin_return(realm->heap, mark, error);
-}
-
-/*
- * Gives the point a DOMPointInit argument names: its x and y, 0 for one that
- * is missing, and (0, 0) with no argument, undefined or null.
- */
-static int
-svg_measure_point(
-	struct vm_realm *realm,
-	const char *refused,
-	const vm_value *args,
-	unsigned count,
-	double *x,
-	double *y)
-{
-	vm_value given;
-	int is_object;
-	size_t mark;
-	int error;
-
-	/* Nothing given is the origin. */
-	*x = 0;
-	*y = 0;
-	if (count == 0 || args[0] == VM_VALUE_UNDEFINED || args[0] == VM_VALUE_NULL)
-		return 0;
-
-	/* Only an object is a dictionary. */
-	is_object = vm_value_is_object(args[0]);
-	if (!is_object) {
-		error = vm_throw_type_error(realm, refused);
-		return error;
-	}
-
-	/* The object is kept, as its getters run a page's script. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &given);
-	given = args[0];
-
-	/* Its x, then its y. */
-	error = svg_measure_member(realm, given, "x", x);
-	if (error == 0)
-		error = svg_measure_member(realm, given, "y", y);
-
 	return vm_pin_return(realm->heap, mark, error);
 }
 
