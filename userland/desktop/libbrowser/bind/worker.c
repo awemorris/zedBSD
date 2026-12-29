@@ -108,6 +108,34 @@ bind_worker_natives(
 	return status;
 }
 
+/* Adds scopeBase to the natives of the network prelude, whose URLs a worker reads against its script's. */
+int
+bind_worker_base_natives(
+	struct vm_realm *realm,
+	struct vm_object *natives)
+{
+	struct vm_function *function;
+	vm_value natives_value;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	natives_value = vm_value_cell(natives);
+	vm_pin_argument(realm->heap, &natives_value);
+
+	/* scopeBase(). */
+	status = js_builtin_function(realm, "scopeBase", 0, worker_scope_base, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "scopeBase", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* Gives the slots back. */
+	vm_pin_leave(realm->heap, mark);
+
+	/* Reports why the native could not be added. */
+	return status;
+}
+
 /* Gives a window the calls that make workers, or takes its Worker away. */
 int
 bind_window_set_worker(

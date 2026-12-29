@@ -133,6 +133,7 @@
       if (REFLECT_HAS(pageNavigator, names[i])) workerNavigatorMember(names[i]);
     names = STRING_SPLIT('href origin protocol host hostname port pathname search hash', ' ');
     for (i = 0; i < names.length; i++) workerLocationPart(names[i]);
+    workerDocument = g.document;
     navigatorValue = new WorkerNavigator(KEY, pageNavigator);
     locationValue = new WorkerLocation(KEY, native.scopeBase());
     workerNarrowNames();

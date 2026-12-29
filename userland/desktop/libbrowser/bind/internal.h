@@ -1639,6 +1639,8 @@ int bind_remote_tape_take(struct vm_realm *realm, struct bind_tape *tape, vm_val
 int bind_remote_read(struct bind_window *window, struct bind_tape *tape, struct vm_cell **holder, vm_value *value, vm_value *ports);
 int bind_port_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_worker_natives(struct vm_realm *realm, struct vm_object *natives);
+/* Adds scopeBase, a worker's script's URL, to the object the network prelude is given (worker.c). */
+int bind_worker_base_natives(struct vm_realm *realm, struct vm_object *natives);
 /*
  * Tells a worker's owner of an uncaught exception its global did not cancel, with the error event's message and place
  * (worker.c).  *told says whether the worker's hook took it; the console then says nothing here.

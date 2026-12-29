@@ -81,11 +81,11 @@
     read.type = workerEnum(options.type, ['classic', 'module'], 'type', 'WorkerType');
     return read;
   }
-  // The script's address, against the document's base or a worker's location; one the window may not run is refused here.
+  // The script's address, against the document's base or a worker's script's URL; one the window may not run is refused here.
   function workerAddress(text) {
     var href, protocol, record = null, own;
     try {
-      href = WORKER_URL_HREF(new WORKER_URL(text, workerScopePort !== null ? g.location.href : g.document.baseURI));
+      href = WORKER_URL_HREF(new WORKER_URL(text, workerScopePort !== null ? native.scopeBase() : g.document.baseURI));
     } catch (e) {
       throw new SAFE_DOM_EXCEPTION("Failed to construct 'Worker': '" + text + "' is not a valid URL.", 'SyntaxError');
     }
