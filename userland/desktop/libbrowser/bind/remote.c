@@ -2654,6 +2654,8 @@ remote_write(
 	}
 	if (window->bytes_carried.count > first)
 		window->bytes_carried.count = first;
+
+	/* The numbers of the ends, taken off likewise. */
 	carried = window->port_carried.count > mark ? window->port_carried.count - mark : 0;
 	ids = NULL;
 	if (carried != 0) {
