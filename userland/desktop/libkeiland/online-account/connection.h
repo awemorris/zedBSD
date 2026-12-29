@@ -75,6 +75,7 @@ struct kl_online_accounts {
 
 	/* The connection thread's own, set before it starts. */
 	char path[KEIUI_ONLINE_PATH_SIZE];
+	int overridden;			/* 1 when KL_ACCOUNTD_SOCKET named path */
 	int descriptor;			/* -1 while not connected */
 	unsigned char *input;		/* ACP_FRAME_MAX bytes of frames read */
 	size_t input_length;
@@ -98,7 +99,7 @@ void keiui_online_socket_path(char *path, size_t size, int *overridden);
 int keiui_online_missing(const char *path, int overridden);
 
 /* A nonblocking, close-on-exec connection to the socket: 0 or an errno. */
-int keiui_online_connect(const char *path, int *descriptor);
+int keiui_online_connect(const char *path, int overridden, int *descriptor);
 
 /* The connection thread: argument is the handle. */
 void *keiui_online_run(void *argument);
