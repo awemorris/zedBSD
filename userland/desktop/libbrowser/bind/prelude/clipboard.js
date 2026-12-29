@@ -3,10 +3,11 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- The clipboard: DataTransfer and its items, ClipboardEvent, ClipboardItem, navigator.clipboard, and the copy, cut and selectAll of
-  // execCommand; and DragEvent with a drag's data, which is a DataTransfer too.  What was pasted reaches a page through the clipboardData of the paste event the person's own paste fires: the browser
-  // calls the hook below for the event, with what was pasted in a read-only DataTransfer, and once the dispatch has returned the
-  // DataTransfer is emptied and stays so.  A script also reads the clipboard with navigator.clipboard.read and readText, once the person
-  // has let it (the native clipboardRead asks and gives what was read).
+  // execCommand; and DragEvent with a drag's data, which is a DataTransfer too.  What was pasted reaches a page through the
+  // clipboardData of the paste event the person's own paste fires: the browser calls the hook below for the event, with what was pasted
+  // in a read-only DataTransfer, and once the dispatch has returned the DataTransfer is emptied and stays so.  A script also reads the
+  // clipboard with navigator.clipboard.read and readText, once the person has let it (the native clipboardRead asks and gives what was
+  // read).
   // The system's clipboard has text/plain, text/html, image/png and image/svg+xml; every other type a page gives goes together into one
   // item of WEB_DATA (JSON: "event", what setData gave, by type; "web", the web custom formats of clipboard.write, one character for
   // each byte), so that a page cannot name a type of the system's own.
