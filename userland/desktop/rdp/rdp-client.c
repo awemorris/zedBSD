@@ -99,6 +99,7 @@ struct rdp_app_session {
 	uint32_t width;
 	uint32_t height;
 	uint32_t *fb;
+	size_t fb_cap;
 	uint32_t fb_w;
 	uint32_t fb_h;
 	uint32_t *scratch;
@@ -135,6 +136,7 @@ static void session_on_resize(void *user, uint32_t width, uint32_t height);
 static void session_on_disconnect(void *user, uint32_t error_info);
 static void session_drain_inputs(struct rdp_app_session *s);
 static void queue_input(struct rdp_app_session *s, unsigned kind, uint16_t code, uint16_t flags, uint16_t x, uint16_t y);
+static int session_size_valid(uint32_t width, uint32_t height);
 
 /*
  * Starts the RDP client session thread for target.
@@ -150,6 +152,8 @@ rdp_app_session_start(
 	struct kl_thread_options opts;
 	int error;
 	if (app == NULL || window == NULL || target == NULL || out == NULL)
+		return EINVAL;
+	if (target->width > RDP_MAX_DIMENSION || target->height > RDP_MAX_DIMENSION)
 		return EINVAL;
 	*out = NULL;
 	s = (struct rdp_app_session *)calloc(1U, sizeof(*s));
@@ -329,11 +333,22 @@ rdp_app_session_request_resize(
 	uint32_t width,
 	uint32_t height)
 {
-	if (session == NULL || width == 0U || height == 0U)
+	uint32_t aligned_w;
+	uint32_t aligned_h;
+	int valid;
+
+	valid = session_size_valid(width, height);
+	if (session == NULL || valid == 0)
 		return;
+	aligned_w = (width + 1U) & ~1U;
+	aligned_h = (height + 1U) & ~1U;
+	if (aligned_w > RDP_MAX_DIMENSION)
+		aligned_w = RDP_MAX_DIMENSION;
+	if (aligned_h > RDP_MAX_DIMENSION)
+		aligned_h = RDP_MAX_DIMENSION;
 	kl_mutex_lock(&session->lock);
-	session->wanted_w = (width + 1U) & ~1U;
-	session->wanted_h = (height + 1U) & ~1U;
+	session->wanted_w = aligned_w;
+	session->wanted_h = aligned_h;
 	session->wanted_resize = 1;
 	kl_mutex_unlock(&session->lock);
 	kl_socket_waker_ring(session->waker);
@@ -352,20 +367,26 @@ rdp_app_session_copy_frame(
 	uint32_t y;
 	uint32_t copy_w;
 	uint32_t copy_h;
+	size_t need;
+	int valid;
 	int copied;
-	if (session == NULL || pixels == NULL)
+	if (session == NULL || pixels == NULL || width == 0U || height == 0U)
 		return 0;
 	copied = 0;
 	kl_mutex_lock(&session->lock);
-	if (session->fb != NULL && session->fb_w > 0U && session->fb_h > 0U) {
-		copy_w = session->fb_w < width ? session->fb_w : width;
-		copy_h = session->fb_h < height ? session->fb_h : height;
-		for (y = 0U; y < copy_h; y++) {
-			memcpy(pixels + (size_t)y * width,
-			       session->fb + (size_t)y * session->fb_w,
-			       (size_t)copy_w * sizeof(*pixels));
+	valid = session_size_valid(session->fb_w, session->fb_h);
+	if (session->fb != NULL && valid != 0) {
+		need = (size_t)session->fb_w * (size_t)session->fb_h;
+		if (session->fb_cap >= need) {
+			copy_w = session->fb_w < width ? session->fb_w : width;
+			copy_h = session->fb_h < height ? session->fb_h : height;
+			for (y = 0U; y < copy_h; y++) {
+				memcpy(pixels + (size_t)y * width,
+				       session->fb + (size_t)y * session->fb_w,
+				       (size_t)copy_w * sizeof(*pixels));
+			}
+			copied = 1;
 		}
-		copied = 1;
 	}
 
 	kl_mutex_unlock(&session->lock);
@@ -982,7 +1003,15 @@ session_on_connected(
 	uint32_t height)
 {
 	struct rdp_app_session *s;
+	int valid;
+
 	s = (struct rdp_app_session *)user;
+	valid = session_size_valid(width, height);
+	if (valid == 0) {
+		session_end(s, RDP_END_PROTOCOL, 0U, NULL);
+		s->disconnected = 1;
+		return;
+	}
 	s->width = width;
 	s->height = height;
 	kl_mutex_lock(&s->lock);
@@ -1006,9 +1035,15 @@ session_on_avc_frame(
 	struct media_frame *frame;
 	struct media_frame *last;
 	int64_t pts;
+	uint32_t width;
+	uint32_t height;
 	size_t need;
+	size_t bytes;
 	uint32_t *nb;
 	uint32_t *dst;
+	int scaled;
+	int posted;
+	int valid;
 	int rc;
 
 	UNUSED_PARAMETER(codec_id);
@@ -1059,39 +1094,49 @@ session_on_avc_frame(
 		}
 	}
 	if (last != NULL) {
-		need = (size_t)s->width * (size_t)s->height;
-		if (need > s->scratch_cap) {
-			nb = (uint32_t *)realloc(
-				s->scratch, need * sizeof(*s->scratch));
-			if (nb != NULL) {
-				s->scratch = nb;
-				s->scratch_cap = need;
-			}
-		}
-		if (s->scratch != NULL &&
-		    media_frame_scale(last, &s->scaler, s->scratch,
-				      (size_t)s->width * 4U,
-				      (int)s->width,
-				      (int)s->height) == 0) {
-			kl_mutex_lock(&s->lock);
-			if (s->fb == NULL || s->fb_w != s->width ||
-			    s->fb_h != s->height) {
-				dst = (uint32_t *)realloc(
-					s->fb, need * sizeof(*s->fb));
-				if (dst != NULL) {
-					s->fb = dst;
-					s->fb_w = s->width;
-					s->fb_h = s->height;
+		width = s->width;
+		height = s->height;
+		valid = session_size_valid(width, height);
+		if (valid != 0) {
+			need = (size_t)width * (size_t)height;
+			if (need <= SIZE_MAX / sizeof(*s->scratch)) {
+				bytes = need * sizeof(*s->scratch);
+				if (need > s->scratch_cap) {
+					nb = (uint32_t *)realloc(s->scratch, bytes);
+					if (nb != NULL) {
+						s->scratch = nb;
+						s->scratch_cap = need;
+					}
+				}
+				if (s->scratch != NULL && s->scratch_cap >= need) {
+					scaled = media_frame_scale(last, &s->scaler,
+								   s->scratch,
+								   (size_t)width * sizeof(*s->scratch),
+								   (int)width,
+								   (int)height);
+					if (scaled == 0) {
+						posted = 0;
+						kl_mutex_lock(&s->lock);
+						if (s->fb == NULL || s->fb_cap < need) {
+							dst = (uint32_t *)realloc(s->fb, bytes);
+							if (dst != NULL) {
+								s->fb = dst;
+								s->fb_cap = need;
+							}
+						}
+						if (s->fb != NULL && s->fb_cap >= need) {
+							s->fb_w = width;
+							s->fb_h = height;
+							memcpy(s->fb, s->scratch, bytes);
+							posted = 1;
+						}
+
+						kl_mutex_unlock(&s->lock);
+						if (posted != 0)
+							(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
+					}
 				}
 			}
-			if (s->fb != NULL && s->fb_w == s->width &&
-			    s->fb_h == s->height) {
-				memcpy(s->fb, s->scratch,
-				       need * sizeof(*s->fb));
-			}
-
-			kl_mutex_unlock(&s->lock);
-			(void)kl_app_post(s->app, RDP_APP_POST_FRAME, s);
 		}
 		media_frame_free(&last);
 	}
@@ -1106,7 +1151,15 @@ session_on_resize(
 	uint32_t height)
 {
 	struct rdp_app_session *s;
+	int valid;
+
 	s = (struct rdp_app_session *)user;
+	valid = session_size_valid(width, height);
+	if (valid == 0) {
+		session_end(s, RDP_END_PROTOCOL, 0U, NULL);
+		s->disconnected = 1;
+		return;
+	}
 	s->width = width;
 	s->height = height;
 }
@@ -1187,4 +1240,20 @@ queue_input(
 
 	kl_mutex_unlock(&s->lock);
 	kl_socket_waker_ring(s->waker);
+}
+
+/* Reports whether width and height are within the supported pixel range. */
+static int
+session_size_valid(
+	uint32_t width,
+	uint32_t height)
+{
+	/* Rejects values below the minimum or above the maximum side length. */
+	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
+		return 0;
+	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: both dimensions are in range. */
+	return 1;
 }

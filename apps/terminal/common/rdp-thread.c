@@ -62,6 +62,7 @@ static void worker_on_avc_frame(void *user, uint32_t frame_id, uint16_t codec_id
 static void worker_on_resize(void *user, uint32_t width, uint32_t height);
 static void worker_on_disconnect(void *user, uint32_t error_info);
 static void worker_drain_tab(struct rdp_worker *w);
+static int worker_size_valid(uint32_t width, uint32_t height);
 
 /*
  * Starts a detached worker thread for tab connecting to target.
@@ -78,6 +79,8 @@ rdp_thread_start(
 	struct kl_thread *thr;
 	int error;
 	if (tab == NULL || target == NULL || decoder_ops == NULL)
+		return EINVAL;
+	if (target->width > RDP_MAX_DIMENSION || target->height > RDP_MAX_DIMENSION)
 		return EINVAL;
 	args = (struct rdp_thread_args *)calloc(1U, sizeof(*args));
 	if (args == NULL)
@@ -428,7 +431,14 @@ worker_on_connected(
 	uint32_t height)
 {
 	struct rdp_worker *w;
+	int valid;
+
 	w = (struct rdp_worker *)user;
+	valid = worker_size_valid(width, height);
+	if (valid == 0) {
+		w->disconnected = 1;
+		return;
+	}
 	mikuterm_log("worker_on_connected: %ux%u", width, height);
 	w->connected = 1;
 	w->width = width;
@@ -445,40 +455,56 @@ worker_on_avc_frame(
 	const struct rdp_avc_stream *avc)
 {
 	struct rdp_worker *w;
+	uint32_t width;
+	uint32_t height;
 	size_t need;
+	size_t bytes;
+	uint32_t *nb;
 	uint32_t dec_w;
 	uint32_t dec_h;
+	int valid;
 	int error;
+	static unsigned avc_log_count;
 
 	UNUSED_PARAMETER(codec_id);
 	w = (struct rdp_worker *)user;
 	if (avc->luma.data == NULL || avc->luma.data_len == 0U)
 		return;
-	need = (size_t)w->width * (size_t)w->height;
+	width = w->width;
+	height = w->height;
+	valid = worker_size_valid(width, height);
+	if (valid == 0) {
+		w->disconnected = 1;
+		return;
+	}
+	need = (size_t)width * (size_t)height;
+	if (need > SIZE_MAX / sizeof(*w->frame_buf)) {
+		w->disconnected = 1;
+		return;
+	}
+	bytes = need * sizeof(*w->frame_buf);
 	if (need > w->frame_cap) {
-		uint32_t *nb;
-		nb = (uint32_t *)realloc(w->frame_buf,
-					 need * sizeof(*w->frame_buf));
+		nb = (uint32_t *)realloc(w->frame_buf, bytes);
 		if (nb == NULL)
 			return;
 		w->frame_buf = nb;
 		w->frame_cap = need;
 	}
-	static unsigned avc_log_count;
-	dec_w = w->width;
-	dec_h = w->height;
+	if (w->frame_buf == NULL || w->frame_cap < need)
+		return;
+	dec_w = width;
+	dec_h = height;
 	error = w->decoder_ops->decode(w->decoder_ctx, avc->luma.data,
 				       avc->luma.data_len, w->frame_buf,
-				       w->width, w->height, &dec_w, &dec_h);
+				       width, height, &dec_w, &dec_h);
 	if (avc_log_count < 10U || error != 0) {
 		avc_log_count++;
 		mikuterm_log("worker_on_avc_frame: fid=%u len=%u w=%ux%u dec=%ux%u err=%d",
-			     frame_id, avc->luma.data_len, w->width, w->height,
+			     frame_id, avc->luma.data_len, width, height,
 			     dec_w, dec_h, error);
 	}
 	if (error == 0)
-		(void)rdp_tab_put_frame(w->tab, w->frame_buf, w->width,
-					w->height);
+		(void)rdp_tab_put_frame(w->tab, w->frame_buf, width, height);
 	(void)rdp_client_send_frame_ack(w->client, frame_id, 0U);
 }
 
@@ -490,7 +516,14 @@ worker_on_resize(
 	uint32_t height)
 {
 	struct rdp_worker *w;
+	int valid;
+
 	w = (struct rdp_worker *)user;
+	valid = worker_size_valid(width, height);
+	if (valid == 0) {
+		w->disconnected = 1;
+		return;
+	}
 	w->width = width;
 	w->height = height;
 }
@@ -534,4 +567,20 @@ worker_drain_tab(
 	}
 	if (rdp_tab_take_resize(w->tab, &rw, &rh) != 0)
 		(void)rdp_client_request_resize(w->client, rw, rh);
+}
+
+/* Reports whether width and height are within the supported pixel range. */
+static int
+worker_size_valid(
+	uint32_t width,
+	uint32_t height)
+{
+	/* Rejects values below the minimum or above the maximum side length. */
+	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
+		return 0;
+	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: both dimensions are in range. */
+	return 1;
 }

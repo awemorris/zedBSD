@@ -63,13 +63,16 @@ enum server_logon {
 	LOGON_REJECT,		/* Refused with code. */
 	LOGON_ERROR_ZERO,	/* Error info 0, then the connection is closed. */
 	LOGON_HOLD,		/* Never answered. */
-	LOGON_CLOSE		/* The connection is closed without a word. */
+	LOGON_CLOSE,		/* The connection is closed without a word. */
+	LOGON_DEMAND_SIZE	/* Sends DemandActive with explicit width and height. */
 };
 
 enum server_after {
 	AFTER_KEEP,		/* The session goes on. */
 	AFTER_CLOSE,		/* The connection is closed. */
-	AFTER_DISCONNECT	/* Error info code, then closed. */
+	AFTER_DISCONNECT,	/* Error info code, then closed. */
+	AFTER_RESET_SIZE,	/* Sends RESET_GRAPHICS with custom width and height, then a frame. */
+	AFTER_GROW_OOM		/* Sends a frame, caps realloc, resizes within range, then sends a frame. */
 };
 
 /* One server, and what it saw of the client. */
@@ -78,6 +81,10 @@ struct server {
 	enum server_logon logon;
 	enum server_after after;
 	uint32_t code;
+	uint32_t custom_w;
+	uint32_t custom_h;
+	int step;
+	uint32_t acks;
 	int listen_fd;
 	uint16_t port;
 	pthread_t thread;
@@ -108,6 +115,13 @@ static size_t post_count;
 /* Set to make the stand-in decoder fail to open. */
 static atomic_int decoder_fails;
 
+/* Controls stand-in frame production and realloc failure threshold for size tests. */
+static atomic_int decoder_produce;
+static atomic_int decoder_pending;
+static atomic_int scale_calls;
+static atomic_size_t realloc_fail_above;
+static int dummy_frame_storage;
+
 /* Freed blocks that still held the password; the server's threads are not searched. */
 static atomic_int password_left;
 static _Thread_local int not_searched;
@@ -131,6 +145,10 @@ static int server_send(void *user, const uint8_t *data, size_t length);
 static void server_note(struct server *server, const unsigned char *data, size_t length);
 static void server_on_auth(void *user, const char *domain, const char *name, const char *password);
 static void server_on_connected(void *user, uint32_t width, uint32_t height);
+static void server_on_frame_ack(void *user, uint32_t frame_id, uint32_t queue_depth, uint32_t total_decoded);
+static void server_send_gfx_raw(struct server *server, const struct rdp_buf *gfx);
+static void server_send_io_raw(struct server *server, const struct rdp_buf *io);
+static void server_send_dummy_frame(struct server *server);
 static void server_confirm(struct server *server, uint8_t type, uint32_t value, int negotiation);
 static void server_drain(struct server *server);
 static int listen_loopback(int backlog, uint16_t *port);
@@ -146,6 +164,7 @@ static void test_refusals(void);
 static void test_certificates(void);
 static void test_logon(void);
 static void test_connected(void);
+static void test_display_sizes(void);
 static void test_cancel(void);
 static void test_stress(void);
 
@@ -180,6 +199,7 @@ main(
 		test_certificates();
 		test_logon();
 		test_connected();
+		test_display_sizes();
 		test_cancel();
 	}
 
@@ -206,7 +226,11 @@ __wrap_realloc(
 {
 	void *made;
 	size_t old;
+	size_t limit;
 
+	limit = atomic_load(&realloc_fail_above);
+	if (limit != 0U && not_searched == 0 && size > limit)
+		return NULL;
 	if (pointer == NULL)
 		return malloc(size);
 	if (size == 0U) {
@@ -304,6 +328,8 @@ media_decoder_send(
 {
 	(void)decoder;
 	(void)packet;
+	if (atomic_load(&decoder_produce) != 0)
+		atomic_store(&decoder_pending, 1);
 	return 0;
 }
 
@@ -314,6 +340,9 @@ media_decoder_receive(
 {
 	(void)decoder;
 	(void)time_us;
+	if (atomic_load(&decoder_produce) != 0 &&
+	    atomic_exchange(&decoder_pending, 0) != 0)
+		return 1;
 	return 0;
 }
 
@@ -322,6 +351,8 @@ media_decoder_picture(
 	struct media_decoder *decoder)
 {
 	(void)decoder;
+	if (atomic_load(&decoder_produce) != 0)
+		return (struct media_frame *)(void *)&dummy_frame_storage;
 	return NULL;
 }
 
@@ -341,13 +372,18 @@ media_frame_scale(
 	int width,
 	int height)
 {
+	int row;
+
 	(void)frame;
 	(void)scaler;
-	(void)pixels;
-	(void)stride;
-	(void)width;
-	(void)height;
-	return ENOTSUP;
+	if (atomic_load(&decoder_produce) == 0)
+		return ENOTSUP;
+	if (pixels == NULL || width <= 0 || height <= 0)
+		return EINVAL;
+	atomic_fetch_add(&scale_calls, 1);
+	for (row = 0; row < height; row++)
+		memset((uint8_t *)pixels + (size_t)row * stride, 0x5A, (size_t)width * sizeof(uint32_t));
+	return 0;
 }
 
 void
@@ -505,6 +541,7 @@ server_run(
 	cb.send_bytes = server_send;
 	cb.on_auth_request = server_on_auth;
 	cb.on_connected = server_on_connected;
+	cb.on_frame_ack = server_on_frame_ack;
 	server->rdp = rdp_server_create(&cb, server, NULL);
 	assert(server->rdp != NULL);
 
@@ -536,6 +573,31 @@ server_run(
 		error = rdp_server_feed(server->rdp, buffer, (size_t)got);
 		if (error != RDP_OK)
 			break;
+		if (rdp_server_is_gfx_ready(server->rdp) != 0) {
+			if (server->after == AFTER_RESET_SIZE && server->step == 0) {
+				struct rdp_buf gfx;
+
+				server->step = 1;
+				rdp_buf_init(&gfx);
+				assert(rdp_gfx_encode_reset_graphics(&gfx, server->custom_w, server->custom_h) == RDP_OK);
+				server_send_gfx_raw(server, &gfx);
+				rdp_buf_free(&gfx);
+				server_send_dummy_frame(server);
+			} else if (server->after == AFTER_GROW_OOM) {
+				if (server->step == 0) {
+					server->step = 1;
+					server_send_dummy_frame(server);
+				} else if (server->step == 1 && server->acks >= 1U) {
+					server->step = 2;
+					atomic_store(&realloc_fail_above, 65536U);
+					assert(rdp_server_resize(server->rdp, server->custom_w, server->custom_h) == RDP_OK);
+					server_send_dummy_frame(server);
+				} else if (server->step == 2 && server->acks >= 2U) {
+					atomic_store(&realloc_fail_above, 0U);
+					server->close_now = 1;
+				}
+			}
+		}
 	}
 
 	/* Closes the connection, so the client sees the server's end. */
@@ -685,7 +747,103 @@ server_on_auth(
 	case LOGON_CLOSE:
 		server->close_now = 1;
 		break;
+	case LOGON_DEMAND_SIZE: {
+		struct rdp_buf io;
+
+		rdp_buf_init(&io);
+		assert(rdp_sec_encode_license_valid(&io) == RDP_OK);
+		server_send_io_raw(server, &io);
+		rdp_buf_clear(&io);
+		assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, server->custom_w, server->custom_h, RDP_MCS_IO_CHANNEL) == RDP_OK);
+		server_send_io_raw(server, &io);
+		rdp_buf_free(&io);
+		break;
 	}
+	}
+}
+
+static void
+server_on_frame_ack(
+	void *user,
+	uint32_t frame_id,
+	uint32_t queue_depth,
+	uint32_t total_decoded)
+{
+	struct server *server;
+
+	(void)frame_id;
+	(void)queue_depth;
+	(void)total_decoded;
+	server = user;
+	server->acks++;
+}
+
+static void
+server_send_io_raw(
+	struct server *server,
+	const struct rdp_buf *io)
+{
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, RDP_MCS_IO_CHANNEL, io->data, io->len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	(void)server_send(server, tpkt.data, tpkt.len);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+}
+
+static void
+server_send_gfx_raw(
+	struct server *server,
+	const struct rdp_buf *gfx)
+{
+	struct rdp_buf dyn;
+	struct rdp_buf vc;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+
+	rdp_buf_init(&dyn);
+	rdp_buf_init(&vc);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_dynvc_encode_data(&dyn, 1U, gfx->data, gfx->len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, (uint32_t)dyn.len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+	assert(rdp_buf_append(&vc, dyn.data, dyn.len) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, RDP_MCS_DRDYNVC_CHANNEL, vc.data, vc.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	(void)server_send(server, tpkt.data, tpkt.len);
+	rdp_buf_free(&dyn);
+	rdp_buf_free(&vc);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+}
+
+static void
+server_send_dummy_frame(
+	struct server *server)
+{
+	static const uint8_t payload[16] = { 0U, 0U, 0U, 1U, 0x67U, 0x42U, 0x00U, 0x1EU };
+	struct rdp_avc_rect rect;
+	struct rdp_avc_quant quant;
+	struct rdp_avc_stream avc;
+
+	rect.left = 0U;
+	rect.top = 0U;
+	rect.right = 64U;
+	rect.bottom = 64U;
+	quant.qp = 22U;
+	quant.quality = 100U;
+	memset(&avc, 0, sizeof(avc));
+	avc.luma.rect_count = 1U;
+	avc.luma.rects = &rect;
+	avc.luma.quants = &quant;
+	avc.luma.data = payload;
+	avc.luma.data_len = sizeof(payload);
+	(void)rdp_server_send_avc_frame(server->rdp, RDP_GFX_CODEC_AVC420, &avc, 0U, NULL);
 }
 
 static void
@@ -1094,6 +1252,85 @@ test_connected(void)
 	forget_posts();
 	assert(atomic_load(&password_left) == 0);
 	printf("cancel when connected: ok\n");
+}
+
+/* Tests display dimension range limits and scratch allocation failure handling. */
+static void
+test_display_sizes(void)
+{
+	static const struct {
+		const char *name;
+		uint32_t width;
+		uint32_t height;
+	} reset_cases[] = {
+		{ "reset size 0x480", 0U, 480U },
+		{ "reset size 8193x480", 8193U, 480U },
+		{ "reset size 65536x65536", 65536U, 65536U },
+		{ "reset size 0x80000000", 0x80000000U, 0x80000000U }
+	};
+	static struct server server;
+	struct rdp_app_target target;
+	struct rdp_app_session *session;
+	struct rdp_app_end end;
+	size_t at;
+
+	/* Valid resize where scratch growth fails skips scaling into the smaller buffer. */
+	atomic_store(&decoder_produce, 1);
+	atomic_store(&decoder_pending, 0);
+	atomic_store(&scale_calls, 0);
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.after = AFTER_GROW_OOM;
+	server.custom_w = 256U;
+	server.custom_h = 256U;
+	server_start(&server);
+	make_target(&target, "127.0.0.1", server.port, RDP_VERIFY_PIN, certificate_fingerprint);
+	target.width = 64U;
+	target.height = 64U;
+	session = start(&target);
+	explicit_bzero(&target, sizeof(target));
+	assert(wait_end(session, 10000, &end) == 1);
+	assert(end.reason == RDP_END_CLOSED);
+	assert(atomic_load(&scale_calls) == 1);
+	rdp_app_session_stop(session);
+	server_stop(&server);
+	forget_posts();
+	atomic_store(&realloc_fail_above, 0U);
+	assert(atomic_load(&password_left) == 0);
+	printf("grow scratch failure: ok\n");
+
+	/* Rejects out-of-range RESET_GRAPHICS dimensions before decoding. */
+	for (at = 0U; at < sizeof(reset_cases) / sizeof(reset_cases[0]); at++) {
+		atomic_store(&decoder_pending, 0);
+		atomic_store(&scale_calls, 0);
+		memset(&server, 0, sizeof(server));
+		server.mode = SERVER_SESSION;
+		server.after = AFTER_RESET_SIZE;
+		server.custom_w = reset_cases[at].width;
+		server.custom_h = reset_cases[at].height;
+		run_case(reset_cases[at].name, &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_PROTOCOL, 0U);
+		assert(atomic_load(&scale_calls) == 0);
+	}
+	atomic_store(&decoder_produce, 0);
+
+	/* Rejects out-of-range target dimensions at session start. */
+	make_target(&target, "127.0.0.1", 3389U, RDP_VERIFY_PIN, certificate_fingerprint);
+	target.width = 8193U;
+	target.height = 480U;
+	session = NULL;
+	assert(rdp_app_session_start((struct kl_app *)(void *)&dummy_frame_storage,
+				     (struct kl_window *)(void *)&dummy_frame_storage,
+				     &target, &session) == EINVAL);
+	assert(session == NULL);
+	printf("start size 8193x480: ok\n");
+
+	/* Rejects out-of-range DemandActive dimensions. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.logon = LOGON_DEMAND_SIZE;
+	server.custom_w = 65535U;
+	server.custom_h = 65535U;
+	run_case("demand active 65535x65535", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_PROTOCOL, 0U);
 }
 
 /* A stop during a handshake that never comes. */

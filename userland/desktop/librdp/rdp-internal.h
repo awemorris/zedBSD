@@ -297,6 +297,7 @@ int rdp_credssp_send_error(struct rdp_credssp *cs, uint32_t ntstatus,
 			   void *cb_user);
 
 /* Buffer and wire reader/writer helpers (tpkt.c). */
+int rdp_dimensions_valid(uint32_t width, uint32_t height);
 /* The strings of the protocol are UTF-16LE; the library's callers use UTF-8. */
 int rdp_utf8_to_utf16le(struct rdp_buf *out, const char *utf8);
 int rdp_utf16le_to_utf8(const uint8_t *data, size_t len, char *out, size_t out_size);
