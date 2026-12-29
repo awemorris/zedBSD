@@ -171,8 +171,8 @@ static int page_io;
 /* The page a mapping stores into while another page is taken from its mappings, or NULL. */
 static struct vm_object_page *stored_behind;
 
-/* Whether a mapping of the object is wired. */
-static int wired;
+/* Whether the cache of file pages is over its target. */
+static int cache_full;
 
 /* The locks' balance. */
 static int locks_held;
@@ -783,7 +783,6 @@ int vm_object_inode_unnamed(const struct inode *target) { (void)target; return 0
 int vm_object_mount_reserved(const struct vm_object *owner) { (void)owner; return 0; }
 void vm_object_prefetch_retire(struct vm_object_page *page) { (void)page; }
 void vm_object_page_isync_drop(struct vm_object_page *page) { (void)page; }
-int vm_object_range_has_wired_mapping(struct vm_object *owner, uint64_t start, uint64_t end) { (void)owner; (void)start; (void)end; return wired; }
 int vfs_clear_setid_on_writeback(struct inode *target) { (void)target; return 0; }
 void vfs_note_mapped_store(struct inode *target) { (void)target; }
 void vm_metadata_enter(void) { }
@@ -798,6 +797,18 @@ vm_object_free_page(
 	struct vm_object_page *page)
 {
 	CHECK((page->flags & VM_OBJECT_PAGE_DIRTY) == 0);
+}
+
+/* The books of the cache memory: a target, and whether the cache is over it. */
+void
+cache_memory_get_stats(
+	struct cache_memory_stats *stats)
+{
+	kern_memset(stats, 0, sizeof(*stats));
+	stats->initialized = 1;
+	stats->target_bytes = 1U << 20;
+	if (cache_full)
+		stats->resident_bytes = stats->target_bytes;
 }
 
 /* Every other function the included file may call. */
@@ -980,7 +991,7 @@ lay_out(
 	through_file = 0;
 	takes_part = 0;
 	stored_behind = NULL;
-	wired = 0;
+	cache_full = 0;
 }
 
 /* Lays out the small object most of the steps use. */
@@ -1238,18 +1249,6 @@ test_loss_unmapped(void)
 static void
 test_loss_kept(void)
 {
-	/* A wired mapping refuses an invalidation before anything is written. */
-	setup(0);
-	object.store_mapped = 1;
-	write_error = EROFS;
-	CHECK(sync_mount() == EROFS);
-	CHECK(sync_mount() == 0);
-	wired = 1;
-	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC | MS_INVALIDATE) == EBUSY);
-	wired = 0;
-	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == EROFS);
-	CHECK(vm_object_sync_range(&object, 0, PAGE_SIZE, MS_SYNC) == 0);
-
 	/* The first run is lost at its third failure, and the write of another page then times out. */
 	setup(0);
 	object.store_mapped = 1;
@@ -2072,6 +2071,52 @@ test_pinned_dirty(void)
 	pages[3].hold_count = 0;
 	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
 	CHECK(page_written[3] == 2);
+	check_cached(TEST_PAGES);
+}
+
+/* An invalidating sync writes a page a space locked and keeps it, clean. */
+static void
+test_locked_kept(void)
+{
+	unsigned index;
+
+	setup(0);
+	pages[3].locked = 1;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	for (index = 0; index < TEST_PAGES; index++)
+		CHECK(page_written[index] == 1);
+	check_cached(3);
+
+	/* Once unlocked the page leaves as the others did. */
+	pages[3].locked = 0;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(page_written[3] == 1);
+	check_cached(TEST_PAGES);
+}
+
+/* A full cache lets go of the pages a sync wrote, but not of a locked one. */
+static void
+test_locked_full(void)
+{
+	setup(0);
+	pages[3].locked = 1;
+	cache_full = 1;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	check_cached(3);
+}
+
+/* A resize drops a locked page with the others: the file no longer holds it. */
+static void
+test_locked_resize(void)
+{
+	setup(0);
+	pages[3].locked = 1;
+	object.flags |= VM_OBJECT_RESIZING;
+	CHECK(vm_object_sync_range_buffer(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE, 0, 1,
+	    0, staging, sizeof(staging)) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 	check_cached(TEST_PAGES);
 }
 
@@ -3692,7 +3737,7 @@ multi_lay_out_pages(
 	during_sleep = NULL;
 	during_write = NULL;
 	stored_behind = NULL;
-	wired = 0;
+	cache_full = 0;
 
 	/* Builds objects 0..count-1 with generations 1..count. */
 	for (index = 0; index < count; index++) {
@@ -4267,6 +4312,9 @@ main(void)
 	/* A page something holds while a sync takes the pages out of the cache. */
 	test_pinned_text();
 	test_pinned_dirty();
+	test_locked_kept();
+	test_locked_full();
+	test_locked_resize();
 	test_held(0);
 	test_held(1);
 
