@@ -624,8 +624,9 @@ enum css_float {
  * The values of vertical-align: the baseline, the line box's
  * top or bottom, the middle (the parent's baseline plus half its
  * x-height), the parent's text top or bottom, the parent's subscript or
- * superscript position, or a length (vertical_offset: pixels or a
- * percentage of the line height) above the baseline.
+ * superscript position, the legacy baseline middle (the box's middle
+ * aligned with the parent's baseline), or a length (vertical_offset:
+ * pixels or a percentage of the line height) above the baseline.
  */
 enum css_vertical_align {
 	CSS_VALIGN_BASELINE,
@@ -636,6 +637,7 @@ enum css_vertical_align {
 	CSS_VALIGN_TEXT_BOTTOM,
 	CSS_VALIGN_SUB,
 	CSS_VALIGN_SUPER,
+	CSS_VALIGN_WEBKIT_BASELINE_MIDDLE,
 	CSS_VALIGN_LENGTH
 };
 

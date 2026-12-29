@@ -1060,6 +1060,7 @@ static const struct values_keyword values_vertical_align[] = {
 	{ "text-bottom", CSS_VALIGN_TEXT_BOTTOM },
 	{ "sub", CSS_VALIGN_SUB },
 	{ "super", CSS_VALIGN_SUPER },
+	{ "-webkit-baseline-middle", CSS_VALIGN_WEBKIT_BASELINE_MIDDLE },
 	{ NULL, 0 }
 };
 

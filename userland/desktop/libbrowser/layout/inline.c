@@ -6910,6 +6910,10 @@ inline_shift(
 		half_x = inline_half_x_height(tree, box->style);
 		shift = (reach->above - reach->below) / 2 - half_x;
 		break;
+	case CSS_VALIGN_WEBKIT_BASELINE_MIDDLE:
+		/* The piece's middle goes to the parent's baseline. */
+		shift = (reach->above - reach->below) / 2;
+		break;
 	case CSS_VALIGN_TEXT_TOP:
 	case CSS_VALIGN_TEXT_BOTTOM:
 		/* The parent's font's ascent and descent are its text's top and bottom. */
