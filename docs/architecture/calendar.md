@@ -41,6 +41,8 @@ as a public system library.
   accounts' calendars, the names used in the keys of an account's table, and
   bounded access to JSON fields.  They need the JSON part of `libonline`, so
   `sources.mk` lists them apart, in `CALENDAR_CORE_JSON_SOURCES`.
+- `userland/desktop/calendar/core/item.h`, `item.c`: the records of accounts'
+  events, read into and written from a `ce_event`; listed with `record.c`.
 
 ## Time zones
 
@@ -319,3 +321,50 @@ rather than cut, because a cut one would name something else.  The stream is
 not written, because it follows from the id.
 
 Host test: `tests/calendar-record-host-test.sh`.
+
+### Event items
+
+The value of `i/<stream>/<id>` is one JSON object that says nothing of the
+service it came from.  `core/item.h` reads it into a `ce_item`: the `ce_event`
+that every calendar shares and what the table adds to it.
+
+| Field | Meaning | When missing | Written |
+| --- | --- | --- | --- |
+| `v` | Version of the record, 1. | Refused. | Always. |
+| `kind` | `one` (happens once), `series` (master), `change` (changed turn), `turn` (turn the service spread, time only), `gone` (removed turn). Another word is refused. | Refused. | Always. |
+| `id` | Id at the service, 1 to 2,048 bytes. | Refused. | Always. |
+| `etag`, `uid` | At most 1,024 bytes each. | None. | When set. |
+| `series` | Key of the master, at most 512 bytes. Read for `change`, `turn` and `gone` only. | Refused for those. | For those. |
+| `original` | Name of the turn, `YYYYMMDD` or `YYYYMMDDTHHMMSS`. Read for the same kinds. | Refused for those. | For those. |
+| `title`, `place` | At most 1,024 and 2,048 bytes; cut at a character's edge when written. | None. | When set. |
+| `notes` | At most 65,536 bytes; cut when written, which sets `notes_cut`. | None. | When set. |
+| `notes_rich`, `notes_cut` | 1 when the notes hold formatting, or are cut. | 0. | When 1. |
+| `link` | At most 2,048 bytes; a longer one is left out when written, never cut. | None. | When set and short enough. |
+| `start`, `end` | Times, below. `end` is not included in the event. | `start` is refused, except for `gone`; `end` is below. | Not for `gone`. |
+| `rules` | `RRULE`, `RDATE`, `EXDATE` and `EXRULE` lines as in iCalendar, at most 64 of at most 128 KiB, without control characters. Read for `series` only. | None. | For `series`. |
+| `partly` | 1 when the service's rule could not be put in these lines. | 0. | When 1. |
+| `turns` | 1 when the turns come as items of their own (`spread` in `ce_item`). | 0. | When 1. |
+| `alarm_default` | 1 when the calendar's alarms stand; `alarms` is then not read. | 0. | When the event takes them. |
+| `alarms` | Minutes before the start, at most 10, each within 1,666,666. | With no `alarm_default`, the event rings nothing (`CE_ALARM_NONE`); so does an empty list. | When there are any. |
+
+A value of another type or shape refuses the whole item, and a greater `v`
+gives `ENOTSUP`.  A service's event that tells no alarm rings nothing, unlike
+an event of a local file, which rings at its start.
+
+A time is `{"t": ..., "z": ..., "u": ...}`:
+
+- `t` is the clock of the zone, `YYYYMMDDTHHMMSS`, or the day `YYYYMMDD` of an
+  event that takes the whole day.  A day has no zone, and `z` and `u` are not
+  read.
+- `z` is the zone's name, IANA or Windows, at most 127 bytes.  Without it the
+  time is the reader's own clock.
+- `u` is the moment in seconds.  In a zone known here the moment is counted
+  from `t` again, so that "10 o'clock" stays 10 o'clock when the zone's rules
+  change; `u` is not read.  In a zone nobody knows, `t` is a UTC clock and `u`
+  holds; without `u` no moment is known.
+
+Start and end are both days or both times.  Without `end` a day-long event
+lasts that day and a timed one ends at its start.  An `end` before the start is
+read as the start.
+
+Host test: `tests/calendar-item-host-test.sh`.
