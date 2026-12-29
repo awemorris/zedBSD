@@ -3836,6 +3836,700 @@ test_key_paths(void)
 	wb_buffer_release(&buf);
 }
 
+/*
+ * One row of the table tests: a value written as words and whether the
+ * validator takes it.
+ *
+ * The words are: 'text a string; #number a number (#-0, #inf, #nan); T and F
+ * a boolean; xHH.. a string of those bytes; uHHHH.. a string of those units;
+ * @HH.. bytes put into the value as they are.
+ */
+struct value_row {
+	const char *what;
+	const char *words;
+	int want;
+};
+
+/*
+ * One row of the key table: a value, a key path into it, what comes of it and
+ * the key's bytes (and original bytes) when it is one.
+ */
+struct key_row {
+	const char *what;
+	const char *words;
+	const char *path;
+	int multi_entry;
+	int result;
+	const char *key;
+	const char *original;
+};
+
+/* The values the validator refuses and the ones at the edge of what it takes; read-only. */
+static const struct value_row value_rows[] = {
+	/* The root and the letters. */
+	{ "a value that is only a letter", "'u", 0 },
+	{ "bytes after the root", "'u 'u", EINVAL },
+	{ "a raw byte after the root", "'u @00", EINVAL },
+	{ "an unknown letter", "'z", EINVAL },
+	{ "a port", "'P #0", EINVAL },
+	{ "a letter of two units", "'ab", EINVAL },
+	{ "a number where a letter is due", "#1", EINVAL },
+	{ "a hole at the root", "'h", EINVAL },
+	{ "a hole in an array", "'a #1 'h", 0 },
+	{ "a hole as a property", "'o #1 'a 'h", EINVAL },
+	{ "a hole in a set", "'T #1 'h", EINVAL },
+
+	/* Counts and references. */
+	{ "a count with a fraction", "'a #1.5 'u", EINVAL },
+	{ "a count of -0", "'a #-0", EINVAL },
+	{ "a count that is a string", "'a 'u", EINVAL },
+	{ "a count past the rest of the value", "'a #2 'u", EINVAL },
+	{ "a property name that is no string", "'o #1 #1 'u", EINVAL },
+	{ "a reference to the array holding it", "'a #1 'r #0", 0 },
+	{ "a reference to the next number", "'a #1 'r #1", EINVAL },
+	{ "a reference before any object", "'r #0", EINVAL },
+
+	/* The payload of each letter. */
+	{ "d without a number", "'d 'x", EINVAL },
+	{ "s without a string", "'s #1", EINVAL },
+	{ "B without a boolean", "'B 'x", EINVAL },
+	{ "D without a number", "'D 'x", EINVAL },
+	{ "Q with a number", "'Q #1 'a", EINVAL },
+	{ "E with a number", "'E 'TypeError #1", EINVAL },
+
+	/* BigInt digits. */
+	{ "a BigInt of -0", "'i '-0", 0 },
+	{ "a BigInt of a sign alone", "'i '-", EINVAL },
+	{ "a BigInt of nothing", "'i '", EINVAL },
+	{ "a BigInt with a letter", "'i '12a", EINVAL },
+	{ "a BigInt with a plus", "'i '+1", EINVAL },
+	{ "a boxed BigInt with a letter", "'J 'x", EINVAL },
+
+	/* Regular expression flags. */
+	{ "no flags", "'R 'a '", 0 },
+	{ "flags dgimsuy", "'R 'a 'dgimsuy", 0 },
+	{ "flag v", "'R 'a 'v", 0 },
+	{ "a flag twice", "'R 'a 'gg", EINVAL },
+	{ "flags u and v", "'R 'a 'uv", EINVAL },
+	{ "an unknown flag", "'R 'a 'x", EINVAL },
+	{ "a capital flag", "'R 'a 'G", EINVAL },
+	{ "flags of two-byte units", "'R 'a u0100", EINVAL },
+
+	/* Strings and the length that leads them. */
+	{ "a two-byte string one byte short", "'s @060142", EINVAL },
+	{ "a length of more than 32 bits", "'s @058080808010", EINVAL },
+	{ "a fifth length byte of nothing", "'s @058080808000", EINVAL },
+	{ "a fifth length byte that goes on", "'s @05808080808001", EINVAL },
+	{ "a length with a last byte of nothing", "'s @058000", EINVAL },
+	{ "a length past the value", "'s @050561", EINVAL },
+
+	/* A buffer and its views. */
+	{ "a buffer of two-byte units", "'X u0100", EINVAL },
+	{ "a view over a two-byte string", "'V 'Int8Array 'X u0100 #0 #0", EINVAL },
+	{ "a view over a string value", "'V 'Int8Array 's 'a #0 #0", EINVAL },
+	{ "a view of an unknown name", "'V 'Float8Array 'X x00 #0 #0", EINVAL },
+	{ "a view of a whole buffer", "'V 'Int16Array 'X x00000000 #0 #2", 0 },
+	{ "an empty view at the end", "'V 'Int16Array 'X x00000000 #4 #0", 0 },
+	{ "a view offset inside an element", "'V 'Int16Array 'X x00000000 #1 #1", EINVAL },
+	{ "a view one element too long", "'V 'Int16Array 'X x00000000 #2 #2", EINVAL },
+	{ "a view offset past the buffer", "'V 'Int8Array 'X x00 #2 #0", EINVAL },
+	{ "a view length that would overflow", "'V 'BigInt64Array 'X x0000000000000000 #0 #9007199254740991", EINVAL },
+	{ "one Uint32Array element in four bytes", "'V 'Uint32Array 'X x00000000 #0 #1", 0 },
+	{ "two Uint32Array elements in four bytes", "'V 'Uint32Array 'X x00000000 #0 #2", EINVAL },
+	{ "a view referring past the objects", "'V 'Int8Array 'r #1 #0 #0", EINVAL },
+	{ "a view referring to a String object", "'a #2 'S 'abcd 'V 'Int8Array 'r #1 #0 #0", EINVAL },
+	{ "a data view to the end", "'W 'X x0000 #1 #1", 0 },
+	{ "a data view past the end", "'W 'X x0000 #1 #2", EINVAL },
+
+	/* Image data: four bytes a pixel, width times height pixels. */
+	{ "an image of two by one", "'I #2 #1 'srgb x0000000000000000", 0 },
+	{ "an image with half its pixels", "'I #2 #2 'srgb x0000000000000000", EINVAL },
+	{ "an image of one pixel with the bytes of two", "'I #1 #1 'srgb x0000000000000000", EINVAL },
+	{ "an image taller than its bytes", "'I #1 #2 'srgb x00000000", EINVAL },
+	{ "an image of no width", "'I #0 #1 'srgb '", EINVAL },
+	{ "an image of no height", "'I #1 #0 'srgb '", EINVAL },
+	{ "an image width with a fraction", "'I #1.5 #1 'srgb x00000000", EINVAL },
+	{ "image bytes not four a pixel", "'I #1 #1 'srgb x000000", EINVAL },
+	{ "an image in another color space", "'I #1 #1 'display-p3 x00000000", EINVAL },
+	{ "image bytes of two-byte units", "'I #1 #1 'srgb u0100010001000100", EINVAL },
+
+	/* Geometries. */
+	{ "a DOMRect of four", "'G 'DOMRect #4 #0 #0 #0 #0", 0 },
+	{ "a DOMRect of three", "'G 'DOMRect #3 #0 #0 #0", EINVAL },
+	{ "a DOMRect of five", "'G 'DOMRect #5 #0 #0 #0 #0 #0", EINVAL },
+	{ "a DOMMatrix of six", "'G 'DOMMatrix #6 #0 #0 #0 #0 #0 #0", 0 },
+	{ "a DOMMatrix of four", "'G 'DOMMatrix #4 #0 #0 #0 #0", EINVAL },
+	{ "a DOMQuad of six", "'G 'DOMQuad #6 #0 #0 #0 #0 #0 #0", EINVAL },
+	{ "a geometry of an unknown name", "'G 'DOMCircle #4 #0 #0 #0 #0", EINVAL },
+	{ "a geometry with a letter for a number", "'G 'DOMPoint #4 #0 #0 #0 'a", EINVAL },
+
+	/* Blobs and files. */
+	{ "a Blob of two-byte bytes", "'L 't u0100", EINVAL },
+	{ "a File of two-byte bytes", "'F 'n #0 't u0100", EINVAL },
+	{ "a File of a large time", "'F 'n #-1e308 't '", 0 },
+	{ "a File of an infinite time", "'F 'n #inf 't '", EINVAL },
+	{ "a File of no time", "'F 'n #nan 't '", EINVAL }
+};
+
+/* Keys a value gives, at the places no other test looks; read-only. */
+static const struct key_row key_rows[] = {
+	/* Views give the bytes they see. */
+	{ "a data view's bytes", "'W 'X x000102030405060708 #3 #4", "", 0, WB_IDB_KEY_FOUND, "400405060700", NULL },
+	{ "an empty view", "'V 'Int8Array 'X x0001 #2 #0", "", 0, WB_IDB_KEY_FOUND, "4000", NULL },
+
+	/* A File's name and type are its own. */
+	{ "a File's name", "'F 'n #1 't x616263", "name", 0, WB_IDB_KEY_FOUND, "306f00", NULL },
+	{ "a File's type", "'F 'n #1 't x616263", "type", 0, WB_IDB_KEY_FOUND, "307500", NULL },
+	{ "a File's size", "'F 'n #1 't x616263", "size", 0, WB_IDB_KEY_FOUND, "10c008000000000000", NULL },
+	{ "a File's time", "'F 'n #1 't x616263", "lastModified", 0, WB_IDB_KEY_FOUND, "10bff0000000000000", NULL },
+
+	/* A Date of -0 is the date 0. */
+	{ "a Date of -0", "'D #-0", "", 0, WB_IDB_KEY_FOUND, "208000000000000000", NULL },
+
+	/* multiEntry keeps the first of two keys that compare equal. */
+	{ "multiEntry 0 then -0", "'a #2 'd #0 'd #-0", "", 1, WB_IDB_KEY_FOUND, "108000000000000000", NULL },
+	{ "multiEntry -0 then 0", "'a #2 'd #-0 'd #0", "", 1, WB_IDB_KEY_FOUND, "108000000000000000", "107fffffffffffffff" },
+	{ "multiEntry [-0] then [0]", "'a #2 'a #1 'd #-0 'a #1 'd #0", "", 1, WB_IDB_KEY_FOUND,
+	  "5010800000000000000000", "50107fffffffffffffff00" },
+	{ "multiEntry an array, a repeat of it and [0]", "'a #3 'a #1 'd #-0 'r #1 'a #1 'd #0", "", 1, WB_IDB_KEY_FOUND,
+	  "5010800000000000000000", "50107fffffffffffffff00" },
+
+	/* Depth 64 is a key, 65 is none. */
+	{ "a key of depth 64", NULL, "", 0, WB_IDB_KEY_FOUND, NULL, NULL },
+	{ "a key of depth 65", NULL, "", 0, WB_IDB_KEY_INVALID, NULL, NULL }
+};
+
+/* Appends the string of the hex digits, two or four to a unit. */
+static int
+row_units(
+	struct wb_buffer *buf,
+	const char *digits,
+	size_t count,
+	size_t width)
+{
+	uint16_t units[64];
+	size_t length;
+	size_t i;
+
+	length = count / width;
+	for (i = 0; i < length; i++)
+		units[i] = (uint16_t)frozen_hex(digits + i * width, width);
+	return put_units(buf, units, length);
+}
+
+/* Builds the value the words of a row stand for. */
+static int
+row_value(
+	struct wb_buffer *buf,
+	const char *words)
+{
+	const char *next;
+	char text[64];
+	size_t length;
+	size_t i;
+	double number;
+	int err;
+
+	wb_buffer_clear(buf);
+	err = put_begin(buf);
+	while (err == 0 && *words != '\0') {
+		length = frozen_word(words, &next);
+		if (words[0] == '\'') {
+			memcpy(text, words + 1, length - 1U);
+			text[length - 1U] = '\0';
+			err = put_ascii(buf, text);
+		} else if (words[0] == '#') {
+			memcpy(text, words + 1, length - 1U);
+			text[length - 1U] = '\0';
+			number = strtod(text, NULL);
+			if (strcmp(text, "nan") == 0)
+				number = double_from_bits(UINT64_C(0x7ff8000000000000));
+			err = put_number(buf, number);
+		} else if (words[0] == 'T' || words[0] == 'F') {
+			err = put_bool(buf, words[0] == 'T');
+		} else if (words[0] == 'x') {
+			err = row_units(buf, words + 1, length - 1U, 2U);
+		} else if (words[0] == 'u') {
+			err = row_units(buf, words + 1, length - 1U, 4U);
+		} else {
+			for (i = 1; err == 0 && i + 1U < length; i += 2U)
+				err = wb_buffer_append_byte(buf, (unsigned char)frozen_hex(words + i, 2U));
+		}
+
+		words = next;
+	}
+
+	return err;
+}
+
+/* Reports whether the bytes are the ones the hex digits spell. */
+static int
+row_bytes_are(
+	const unsigned char *bytes,
+	size_t length,
+	const char *digits)
+{
+	size_t i;
+
+	if (strlen(digits) != length * 2U)
+		return 0;
+	for (i = 0; i < length; i++) {
+		if (bytes[i] != (unsigned char)frozen_hex(digits + i * 2U, 2U))
+			return 0;
+	}
+
+	return 1;
+}
+
+/* Every value of the table is taken or refused as the grammar says. */
+static void
+test_value_rows(void)
+{
+	struct wb_buffer buf;
+	struct wb_idb_value val;
+	char what[96];
+	size_t i;
+	int err;
+
+	wb_buffer_init(&buf);
+	for (i = 0; i < sizeof(value_rows) / sizeof(value_rows[0]); i++) {
+		err = row_value(&buf, value_rows[i].words);
+		if (err == 0)
+			err = wb_idb_value_open(buf.data, buf.length, &val);
+		else
+			err = -1;
+		if (err == 0)
+			wb_idb_value_close(&val);
+		snprintf(what, sizeof(what), "value table: %s", value_rows[i].what);
+		check(err == value_rows[i].want, what);
+	}
+
+	wb_buffer_release(&buf);
+}
+
+/* A BigInt takes 1,048,576 characters and no more. */
+static void
+test_bigint_edge(void)
+{
+	static uint16_t digits[1048577];
+	struct wb_buffer buf;
+	struct wb_idb_value val;
+	size_t i;
+	int err;
+
+	for (i = 0; i < 1048577U; i++)
+		digits[i] = '7';
+	wb_buffer_init(&buf);
+	(void)put_begin(&buf);
+	(void)put_ascii(&buf, "i");
+	(void)put_units(&buf, digits, 1048576U);
+	err = wb_idb_value_open(buf.data, buf.length, &val);
+	check(err == 0, "a BigInt of 1,048,576 characters");
+	wb_idb_value_close(&val);
+	wb_buffer_clear(&buf);
+	(void)put_begin(&buf);
+	(void)put_ascii(&buf, "i");
+	(void)put_units(&buf, digits, 1048577U);
+	err = wb_idb_value_open(buf.data, buf.length, &val);
+	check(err == EINVAL, "a BigInt of 1,048,577 characters");
+	wb_idb_value_close(&val);
+	wb_buffer_release(&buf);
+}
+
+/* The reader refuses items that are cut short or have no form. */
+static void
+test_reader_rows(void)
+{
+	static const char *const bad[] = {
+		"01050561", "0106026100", "01040000", "0107", "011f", "017f", "01058080808010"
+	};
+	struct wb_idb_value_reader reader;
+	struct wb_idb_value_item item;
+	unsigned char bytes[16];
+	char what[64];
+	size_t length;
+	size_t i;
+	size_t n;
+	int err;
+
+	for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		length = strlen(bad[i]) / 2U;
+		for (n = 0; n < length; n++)
+			bytes[n] = (unsigned char)frozen_hex(bad[i] + n * 2U, 2U);
+		err = wb_idb_value_reader_init(&reader, bytes, length);
+		if (err == 0)
+			err = wb_idb_value_reader_next(&reader, &item);
+		snprintf(what, sizeof(what), "the reader refuses %s", bad[i]);
+		check(err == EINVAL, what);
+	}
+}
+
+/* Runs the key table. */
+static void
+test_key_rows(void)
+{
+	struct wb_buffer buf;
+	struct wb_idb_key_list keys;
+	const struct key_row *row;
+	char what[96];
+	size_t depth;
+	size_t i;
+	size_t n;
+	int st;
+	int err;
+
+	wb_buffer_init(&buf);
+	wb_idb_key_list_init(&keys);
+	for (i = 0; i < sizeof(key_rows) / sizeof(key_rows[0]); i++) {
+		row = &key_rows[i];
+		snprintf(what, sizeof(what), "key table: %s", row->what);
+		if (row->words != NULL) {
+			err = row_value(&buf, row->words);
+		} else {
+			/* Arrays one inside the other round a number. */
+			depth = 64U;
+			if (row->result == WB_IDB_KEY_INVALID)
+				depth = 65U;
+			wb_buffer_clear(&buf);
+			err = put_begin(&buf);
+			for (n = 0; n < depth; n++) {
+				(void)put_ascii(&buf, "a");
+				(void)put_number(&buf, 1.0);
+			}
+
+			(void)put_ascii(&buf, "d");
+			(void)put_number(&buf, 1.0);
+		}
+
+		check(err == 0, what);
+		st = -1;
+		err = eval_path_ascii(&buf, row->path, row->multi_entry, NULL, &keys, &st);
+		check(err == 0 && st == row->result, what);
+		if (err != 0 || row->key == NULL)
+			continue;
+		check(keys.count == 1U && row_bytes_are(keys.items[0].key.data, keys.items[0].key.length, row->key), what);
+		if (keys.count != 1U)
+			continue;
+		if (row->original == NULL)
+			check(!keys.items[0].minus_zero, what);
+		else
+			check(keys.items[0].minus_zero &&
+			      row_bytes_are(keys.items[0].original.data, keys.items[0].original.length, row->original), what);
+	}
+
+	wb_idb_key_list_release(&keys);
+	wb_buffer_release(&buf);
+}
+
+/* A view's key starts at its offset and has its length times its element's size. */
+static void
+test_view_keys(void)
+{
+	struct wb_buffer buf;
+	struct wb_idb_key_list keys;
+	unsigned char bytes[32];
+	unsigned char want[32];
+	char what[96];
+	size_t size;
+	size_t length;
+	size_t i;
+	size_t n;
+	int st;
+	int err;
+
+	for (i = 0; i < sizeof(bytes); i++)
+		bytes[i] = (unsigned char)i;
+	wb_buffer_init(&buf);
+	wb_idb_key_list_init(&keys);
+	for (i = 0; i < sizeof(sample_views) / sizeof(sample_views[0]); i++) {
+		/* Two elements, one element in: bytes size to 3 * size, each written as itself plus one. */
+		size = sample_views[i].size;
+		wb_buffer_clear(&buf);
+		(void)put_begin(&buf);
+		(void)put_ascii(&buf, "V");
+		(void)put_ascii(&buf, sample_views[i].name);
+		(void)put_ascii(&buf, "X");
+		(void)put_latin1(&buf, bytes, sizeof(bytes));
+		(void)put_number(&buf, (double)size);
+		(void)put_number(&buf, 2.0);
+		length = 0;
+		want[length++] = 0x40U;
+		for (n = size; n < 3U * size; n++)
+			want[length++] = (unsigned char)(n + 1U);
+		want[length++] = 0x00U;
+		st = -1;
+		err = eval_path_ascii(&buf, "", 0, NULL, &keys, &st);
+		snprintf(what, sizeof(what), "the key of a %s", sample_views[i].name);
+		check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U && keys.items[0].key.length == length &&
+		      memcmp(keys.items[0].key.data, want, length) == 0, what);
+	}
+
+	wb_idb_key_list_release(&keys);
+	wb_buffer_release(&buf);
+}
+
+/* Injected keys holding -0 keep it, alone, as an array and over multiEntry. */
+static void
+test_injected_minus_zero(void)
+{
+	static const uint16_t id[2] = { 'i', 'd' };
+	struct wb_buffer buf;
+	struct wb_idb_key_writer key;
+	struct wb_idb_injected injected;
+	struct wb_idb_key_list keys;
+	double minus_zero;
+	int st;
+	int err;
+
+	minus_zero = double_from_bits(UINT64_C(0x8000000000000000));
+	wb_buffer_init(&buf);
+	(void)row_value(&buf, "'o #0");
+	wb_idb_key_list_init(&keys);
+	memset(&injected, 0, sizeof(injected));
+	injected.path = id;
+	injected.path_length = 2U;
+
+	/* The number -0. */
+	wb_idb_key_writer_begin(&key);
+	(void)wb_idb_key_writer_number(&key, minus_zero);
+	(void)wb_idb_key_writer_end(&key);
+	injected.key = key.key.data;
+	injected.key_length = key.key.length;
+	injected.original = key.original.data;
+	injected.original_length = key.original.length;
+	err = eval_path_ascii(&buf, "id", 0, &injected, &keys, &st);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U &&
+	      row_bytes_are(keys.items[0].key.data, keys.items[0].key.length, "108000000000000000") &&
+	      keys.items[0].minus_zero &&
+	      row_bytes_are(keys.items[0].original.data, keys.items[0].original.length, "107fffffffffffffff"),
+	      "an injected -0 keeps its sign");
+	wb_idb_key_writer_release(&key);
+
+	/* [-0, 0] over multiEntry: the first of the equal two is kept. */
+	wb_idb_key_writer_begin(&key);
+	(void)wb_idb_key_writer_array_open(&key);
+	(void)wb_idb_key_writer_number(&key, minus_zero);
+	(void)wb_idb_key_writer_number(&key, 0.0);
+	(void)wb_idb_key_writer_array_close(&key);
+	(void)wb_idb_key_writer_end(&key);
+	injected.key = key.key.data;
+	injected.key_length = key.key.length;
+	injected.original = key.original.data;
+	injected.original_length = key.original.length;
+	err = eval_path_ascii(&buf, "id", 0, &injected, &keys, &st);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U &&
+	      row_bytes_are(keys.items[0].original.data, keys.items[0].original.length,
+			    "50107fffffffffffffff10800000000000000000"),
+	      "an injected [-0, 0] is its own bytes");
+	err = eval_path_ascii(&buf, "id", 1, &injected, &keys, &st);
+	check(err == 0 && st == WB_IDB_KEY_FOUND && keys.count == 1U && keys.items[0].minus_zero &&
+	      row_bytes_are(keys.items[0].original.data, keys.items[0].original.length, "107fffffffffffffff"),
+	      "multiEntry over an injected [-0, 0] keeps the -0");
+	wb_idb_key_writer_release(&key);
+
+	/* A trailing byte makes an injected key no key. */
+	wb_idb_key_writer_begin(&key);
+	(void)wb_idb_key_writer_number(&key, 1.0);
+	(void)wb_idb_key_writer_end(&key);
+	(void)wb_buffer_append_byte(&key.key, 0);
+	memset(&injected, 0, sizeof(injected));
+	injected.path = id;
+	injected.path_length = 2U;
+	injected.key = key.key.data;
+	injected.key_length = key.key.length;
+	err = eval_path_ascii(&buf, "id", 0, &injected, &keys, &st);
+	check(err == EINVAL, "an injected key with a byte after it is refused");
+
+	wb_idb_key_writer_release(&key);
+	wb_idb_key_list_release(&keys);
+	wb_buffer_release(&buf);
+}
+
+/* A key is at most 1 MiB (1,048,576 bytes), writing, reading and coming out of a value. */
+static void
+test_key_size_edge(void)
+{
+	static unsigned char raw[1048578];
+	static unsigned char zeros[1048576];
+	static uint16_t units[1048576];
+	static const unsigned char bad_unit[] = { 0x30U, 0xc1U, 0x41U, 0x00U, 0x00U };
+	static const unsigned char date_minus_zero[] = { 0x20U, 0x7fU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU };
+	struct wb_idb_key_writer key;
+	struct wb_idb_key_reader reader;
+	struct wb_idb_key_token token;
+	struct wb_buffer buf;
+	struct wb_idb_key_list keys;
+	struct wb_idb_item item;
+	size_t used;
+	size_t i;
+	int st;
+	int err;
+
+	/* A binary and a string of 1,048,574 zeros are each a key of exactly 1 MiB. */
+	wb_idb_key_writer_begin(&key);
+	err = wb_idb_key_writer_binary(&key, zeros, 1048574U);
+	check(err == 0 && key.key.length == 1048576U, "a binary key of exactly 1 MiB");
+	wb_idb_key_writer_release(&key);
+	wb_idb_key_writer_begin(&key);
+	check(wb_idb_key_writer_binary(&key, zeros, 1048575U) == E2BIG, "a binary key of 1 MiB and a byte");
+	wb_idb_key_writer_release(&key);
+	wb_idb_key_writer_begin(&key);
+	err = wb_idb_key_writer_string(&key, units, 1048574U);
+	check(err == 0 && key.key.length == 1048576U, "a string key of exactly 1 MiB");
+	wb_idb_key_writer_release(&key);
+	wb_idb_key_writer_begin(&key);
+	check(wb_idb_key_writer_string(&key, units, 1048575U) == E2BIG, "a string key of 1 MiB and a byte");
+	wb_idb_key_writer_release(&key);
+
+	/* A number inside an array must leave room for the array's end. */
+	wb_idb_key_writer_begin(&key);
+	(void)wb_idb_key_writer_array_open(&key);
+	(void)wb_idb_key_writer_binary(&key, zeros, 1048563U);
+	err = wb_idb_key_writer_number(&key, 1.0);
+	check(err == 0, "a number that just fits in an array");
+	err = wb_idb_key_writer_array_close(&key);
+	check(err == 0 && key.key.length == 1048576U, "an array key of exactly 1 MiB");
+	wb_idb_key_writer_release(&key);
+	wb_idb_key_writer_begin(&key);
+	(void)wb_idb_key_writer_array_open(&key);
+	(void)wb_idb_key_writer_binary(&key, zeros, 1048564U);
+	check(wb_idb_key_writer_number(&key, 1.0) == E2BIG, "a number that leaves no room for the array's end");
+	wb_idb_key_writer_release(&key);
+
+	/* The same edge when the bytes are read. */
+	raw[0] = 0x40U;
+	for (i = 1; i < 1048575U; i++)
+		raw[i] = 0x01U;
+	raw[1048575] = 0x00U;
+	check(wb_idb_key_measure(raw, 1048576U, 0, &used) == 0 && used == 1048576U, "1 MiB of key bytes is measured");
+	raw[1048575] = 0x01U;
+	raw[1048576] = 0x00U;
+	check(wb_idb_key_measure(raw, 1048577U, 0, &used) != 0, "1 MiB and a byte of key bytes is refused");
+	wb_idb_key_reader_init(&reader, raw, 1048577U, 0);
+	check(wb_idb_key_reader_next(&reader, &token) != 0, "the reader refuses 1 MiB and a byte");
+	wb_idb_key_reader_release(&reader);
+
+	/* A unit of the three-byte form that is not canonical for its lead byte. */
+	check(wb_idb_key_measure(bad_unit, sizeof(bad_unit), 0, &used) == EINVAL, "a lead byte past the three-byte one");
+	check(wb_idb_key_measure(date_minus_zero, sizeof(date_minus_zero), 1, &used) == EINVAL, "no date of -0 in original bytes");
+	wb_idb_key_reader_init(&reader, date_minus_zero, sizeof(date_minus_zero), 1);
+	check(wb_idb_key_reader_next(&reader, &token) == EINVAL, "the reader has no date of -0");
+	wb_idb_key_reader_release(&reader);
+
+	/* A buffer in a value: a key at 1 MiB, none past it. */
+	wb_buffer_init(&buf);
+	wb_idb_key_list_init(&keys);
+	for (i = 0; i < 1048575U; i++)
+		units[i] = 0;
+	memset(&item, 0, sizeof(item));
+	item.type = WB_IDB_ITEM_STRING;
+	item.units = units;
+	for (i = 1048574U; i <= 1048575U; i++) {
+		item.length = i;
+		wb_buffer_clear(&buf);
+		(void)put_begin(&buf);
+		(void)put_ascii(&buf, "X");
+		(void)put_item(&buf, &item);
+		st = -1;
+		err = eval_path_ascii(&buf, "", 0, NULL, &keys, &st);
+		if (i == 1048574U)
+			check(err == 0 && st == WB_IDB_KEY_FOUND, "a buffer whose key is 1 MiB");
+		else
+			check(err == 0 && st == WB_IDB_KEY_INVALID, "a buffer whose key would pass 1 MiB");
+	}
+
+	wb_idb_key_list_release(&keys);
+	wb_buffer_release(&buf);
+}
+
+/*
+ * A value holds 4,194,304 items and no more, and is at most 1 GiB.  The byte
+ * ceiling is only tried from the refusing side, with a length that no memory
+ * stands behind.
+ */
+static void
+test_value_ceilings(void)
+{
+	struct wb_idb_value_writer writer;
+	struct wb_idb_value val;
+	struct wb_idb_value_reader reader;
+	struct wb_idb_item item;
+	struct wb_buffer buf;
+	struct wb_buffer full;
+	unsigned char one[1] = { 0x01U };
+	uint16_t units[2] = { 'a', 'b' };
+	size_t puts;
+	size_t length;
+	size_t i;
+	int err;
+
+	/* The writer takes 4,194,304 items and writes nothing for the next. */
+	wb_buffer_init(&buf);
+	err = wb_idb_value_begin(&writer, &buf);
+	memset(&item, 0, sizeof(item));
+	item.type = WB_IDB_ITEM_UNDEFINED;
+	puts = 0;
+	while (err == 0 && puts <= 4194304U) {
+		err = wb_idb_value_put(&writer, &item);
+		if (err == 0)
+			puts++;
+	}
+
+	check(err == E2BIG && puts == 4194304U && buf.length == 4194305U, "the writer stops at 4,194,304 items");
+	wb_buffer_release(&buf);
+
+	/* A value of exactly 4,194,304 items ('a', its count and the elements) opens; one more does not. */
+	for (i = 4194302U; i <= 4194303U; i++) {
+		wb_buffer_init(&buf);
+		(void)put_begin(&buf);
+		(void)put_ascii(&buf, "a");
+		(void)put_number(&buf, (double)i);
+		for (length = 0; length < i; length++)
+			(void)wb_buffer_append_byte(&buf, 'u');
+		err = wb_idb_value_open(buf.data, buf.length, &val);
+		if (i == 4194302U)
+			check(err == 0, "a value of 4,194,304 items opens");
+		else
+			check(err == E2BIG, "a value of 4,194,305 items does not open");
+		wb_idb_value_close(&val);
+		wb_buffer_release(&buf);
+	}
+
+	/* A length past 1 GiB is refused before it is read. */
+	check(wb_idb_value_reader_init(&reader, one, 1073741825U) == E2BIG, "a value past 1 GiB is refused");
+	full.data = NULL;
+	full.length = 1073741824U;
+	full.capacity = 0;
+	check(wb_idb_value_begin(&writer, &full) == E2BIG, "no value begins in a full buffer");
+	writer.out = &full;
+	writer.items = 0;
+	check(wb_idb_value_put(&writer, &item) == E2BIG, "no item goes past 1 GiB");
+	item.type = WB_IDB_ITEM_NUMBER;
+	item.number = 1.0;
+	check(wb_idb_value_put(&writer, &item) == E2BIG, "no small number goes past 1 GiB");
+	full.length = 1073741824U - 3U;
+	item.number = 0.5;
+	check(wb_idb_value_put(&writer, &item) == E2BIG, "no number goes past 1 GiB");
+	item.type = WB_IDB_ITEM_STRING;
+	item.units = units;
+	item.length = 2U;
+	check(wb_idb_value_put(&writer, &item) == E2BIG && full.data == NULL, "no string goes past 1 GiB");
+}
+
+/* The edges and refusals no other test reaches. */
+static void
+test_table(void)
+{
+	test_value_rows();
+	test_bigint_edge();
+	test_reader_rows();
+	test_view_keys();
+	test_key_rows();
+	test_injected_minus_zero();
+	test_key_size_edge();
+	test_value_ceilings();
+}
+
 #endif /* !INDEXED_TEST_ALLOC_HOOK */
 
 /* Suite 8: depth 1,000,000 nested arrays (no stack overflow) and exhaustive N-th OOM checks. */
@@ -4192,6 +4886,7 @@ main(
 	test_kinds_sample(hex_path);
 	test_item_sample(hex_path);
 	test_frozen_keys(keys_path, &golden);
+	test_table();
 	test_corrupted_and_fuzz(&golden, flip_dump_path);
 	test_grammar_fuzz();
 	test_key_paths();
