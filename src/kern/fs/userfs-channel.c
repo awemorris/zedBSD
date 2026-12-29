@@ -1150,8 +1150,6 @@ userfs_ioctl_receive(
 				pending = (struct userfs_pending *)event;
 				if (pending->late_has_content != 0U)
 					conn->contents--;
-				free_body = pending->body;
-				pending->body = NULL;
 				free_pending = pending;
 				waitq_wake_all(&conn->room);
 				loop_drained = 1;
@@ -1180,8 +1178,6 @@ userfs_ioctl_receive(
 					pending = (struct userfs_pending *)event;
 					if (pending->late_has_content != 0U)
 						conn->contents--;
-					free_body = pending->body;
-					pending->body = NULL;
 					free_pending = pending;
 					waitq_wake_all(&conn->room);
 				}
