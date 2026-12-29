@@ -863,6 +863,8 @@ page_scan_feed(
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
+				if (error == 0)
+					error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_STYLE);
 			}
 			if (error != 0)
 				break;
@@ -1274,11 +1276,21 @@ script_scan_refuse(
 	int has_nonce;
 	int has_unused;
 	int allowed;
+	enum bind_csp_kind csp_kind;
 	int error;
 
-	/* Only a script is asked of a policy that is there. */
-	if (scan->csp == NULL || kind != NET_FETCH_SCRIPT)
+	/* Only scripts, stylesheets, and preloaded fonts are checked against pre-parse policies. */
+	if (scan->csp == NULL)
 		return 0;
+	if (kind == NET_FETCH_SCRIPT) {
+		csp_kind = BIND_CSP_SCRIPT_ELEM;
+	} else if (kind == NET_FETCH_STYLE) {
+		csp_kind = BIND_CSP_STYLE_ELEM;
+	} else if (kind == NET_FETCH_FONT) {
+		csp_kind = BIND_CSP_FONT;
+	} else {
+		return 0;
+	}
 
 	/* The one added, or the refused one named again in the same mode. */
 	index = count;
@@ -1288,16 +1300,19 @@ script_scan_refuse(
 		index = known;
 	}
 
-	/* The tag's nonce, and what the policy says of the script with it. */
+	/* The tag's nonce (for script/style), and what the policy says of the resource with it. */
 	wb_buffer_init(&nonce);
 	wb_buffer_init(&unused);
 	wb_buffer_init(&rules);
-	at = attributes;
-	error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	error = 0;
+	if (kind == NET_FETCH_SCRIPT || kind == NET_FETCH_STYLE) {
+		at = attributes;
+		error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	}
 	location = *(const char *const *)wb_vector_at(&scan->locations, index);
 	allowed = 1;
 	if (error == 0)
-		error = bind_csp_set_script(scan->csp, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
+		error = bind_csp_set_check(scan->csp, csp_kind, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
 	wb_buffer_release(&nonce);
 	wb_buffer_release(&unused);
 
@@ -8329,7 +8344,7 @@ page_next_timer(
 	}
 
 	/* What a layout or queued module script left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
+	if (page->link_events.count != 0 || page->sheet_violations.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
 	    page->fonts_held || page->fonts_start_due || page->scripts_queued != 0) {
 		if (!found || *due > page->now)
 			*due = page->now;

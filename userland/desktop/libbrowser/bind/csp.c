@@ -359,17 +359,20 @@ bind_csp_set_add(
 }
 
 /*
- * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names, as far
- * as can be told from the tag alone.
+ * Tells whether a set's enforced policies let a parser's resource of kind load
+ * url with the nonce its tag names, as far as can be told from the tag alone.
  *
- * allowed is 0 only when some policy surely refuses it: a hash in the list may name the script's text, which is not
- * there yet, so it allows; so does a URL that cannot be read.  Nothing is told of the answer.  When rules is given,
- * an allowed script gets in it what the redirects of its fetch are asked of (empty for one that no policy asks, and
- * for a refused one).  Returns 0, or ENOMEM.
+ * allowed is 0 only when some policy surely refuses it: for scripts, a hash in
+ * the list may name the script's text, which is not there yet, so it allows; so
+ * does a URL that cannot be read.  Nothing is told of the answer.  When rules is
+ * given, an allowed resource gets in it what the redirects of its fetch are
+ * asked of (empty for one that no policy asks, and for a refused one).
+ * Returns 0, or ENOMEM.
  */
 int
-bind_csp_set_script(
+bind_csp_set_check(
 	const struct bind_csp_set *set,
+	enum bind_csp_kind kind_id,
 	const char *url,
 	const char *nonce,
 	size_t nonce_length,
@@ -387,6 +390,7 @@ bind_csp_set_script(
 	int position;
 	int picked;
 	int matches;
+	int takes_nonce;
 	int error;
 
 	/* No set refuses nothing. */
@@ -404,8 +408,13 @@ bind_csp_set_script(
 		return 0;
 	}
 
-	/* Asks each enforced policy that has a directive for script elements. */
-	kind = &csp_kinds[BIND_CSP_SCRIPT_ELEM];
+	/* Only script and style elements can be exempted by a tag nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
+	/* Asks each enforced policy that has a directive for the resource kind. */
+	kind = &csp_kinds[kind_id];
 	error = 0;
 	for (index = 0; index < set->count && *allowed; index++) {
 		policy = set->policies[index];
@@ -415,17 +424,19 @@ bind_csp_set_script(
 		entry = &policy->entries[kind->chain[position]];
 		list = csp_list(entry, &length);
 
-		/* The tag's nonce lets it in, and so may a hash, before 'strict-dynamic' refuses a parser's script or the hosts are looked at. */
-		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+		/* The tag's nonce lets it in; for scripts, a hash may match later and 'strict-dynamic' refuses parser scripts. */
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
 			matches = csp_list_nonce(list, length, nonce, nonce_length);
 			if (matches)
 				continue;
 		}
-		if ((entry->flags & CSP_HAS_HASH) != 0U)
-			continue;
-		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
-			*allowed = 0;
-			continue;
+		if (kind_id == BIND_CSP_SCRIPT_ELEM) {
+			if ((entry->flags & CSP_HAS_HASH) != 0U)
+				continue;
+			if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
+				*allowed = 0;
+				continue;
+			}
 		}
 
 		/* The list covers the URL or not. */
@@ -447,6 +458,29 @@ bind_csp_set_script(
 		wb_buffer_clear(rules);
 
 	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in allowed. */
+	return 0;
+}
+
+/*
+ * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names.
+ */
+int
+bind_csp_set_script(
+	const struct bind_csp_set *set,
+	const char *url,
+	const char *nonce,
+	size_t nonce_length,
+	int *allowed,
+	struct wb_buffer *rules)
+{
+	int error;
+
+	/* Delegates to the kind-parameterized pre-parse check for script elements. */
+	error = bind_csp_set_check(set, BIND_CSP_SCRIPT_ELEM, url, nonce, nonce_length, allowed, rules);
 	if (error != 0)
 		return error;
 
@@ -836,6 +870,8 @@ csp_check_run(
 	*allowed = 1;
 	if (trusted != NULL)
 		*trusted = 1;
+	if (request->by_nonce != NULL)
+		*request->by_nonce = 0;
 	if (window == NULL || window->csp_count == 0) {
 		if (trusted != NULL)
 			*trusted = 0;
@@ -872,6 +908,8 @@ csp_check_run(
 		if (error != 0)
 			break;
 		if (permitted) {
+			if (check.via_trust && request->by_nonce != NULL)
+				*request->by_nonce = 1;
 			if (trusted != NULL && !check.via_trust && !policy->report_only)
 				*trusted = 0;
 			continue;
@@ -1263,15 +1301,19 @@ bind_csp_hop_rules(
 }
 
 /*
- * Appends to a text the rules that the redirects of a script a window asks for are asked of.
+ * Appends to a text the rules that the redirects of an element's resource of
+ * kind_id are asked of.
  *
- * element is the script element (NULL: an import, which no nonce lets in).  A policy that only reports stops nothing;
- * one that lets the script in by its nonce, or that trusts what 'strict-dynamic' trusts, does not look at hosts and
- * gives no line.  Nothing is added when no policy looks at the URL.  Returns 0, or ENOMEM.
+ * element is the requesting element (NULL: an import, which no nonce lets in).
+ * A policy that only reports stops nothing; one that lets the resource in by
+ * its nonce, or (for scripts) trusts what 'strict-dynamic' trusts, does not
+ * look at hosts and gives no line.  Nothing is added when no policy looks at
+ * the URL.  Returns 0, or ENOMEM.
  */
 int
-bind_csp_script_rules(
+bind_csp_element_rules(
 	struct bind_window *window,
+	enum bind_csp_kind kind_id,
 	struct dom_element *element,
 	struct wb_buffer *out)
 {
@@ -1285,31 +1327,37 @@ bind_csp_script_rules(
 	int matches;
 	int position;
 	int picked;
+	int takes_nonce;
 	int error;
 
 	/* A window under no policy asks nothing of a redirect. */
 	if (window == NULL || window->csp_count == 0)
 		return 0;
 
+	/* Only script and style elements can be exempted by a nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
 	/* The element's nonce is read through a request of its own. */
 	memset(&request, 0, sizeof(request));
-	request.kind = BIND_CSP_SCRIPT_ELEM;
+	request.kind = kind_id;
 	request.element = element;
 	csp_check_open(&check, window, &request);
 	error = 0;
 
-	/* Each enforced policy whose source list looks at the script's URL. */
+	/* Each enforced policy whose source list looks at the resource's URL. */
 	for (index = 0; index < window->csp_count && error == 0; index++) {
 		policy = window->csp[index];
 		if (policy->report_only)
 			continue;
-		picked = csp_pick(policy, &csp_kinds[BIND_CSP_SCRIPT_ELEM], &position);
+		picked = csp_pick(policy, &csp_kinds[kind_id], &position);
 		if (!picked)
 			continue;
-		entry = &policy->entries[csp_kinds[BIND_CSP_SCRIPT_ELEM].chain[position]];
-		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+		entry = &policy->entries[csp_kinds[kind_id].chain[position]];
+		if (kind_id == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
 			continue;
-		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
 			list = csp_list(entry, &length);
 			error = csp_nonce_matches(&check, list, length, &matches);
 			if (error != 0 || matches)
@@ -1318,6 +1366,26 @@ bind_csp_script_rules(
 		error = csp_hop_lines(policy, entry, out);
 	}
 	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of a script a window asks for are asked of.
+ */
+int
+bind_csp_script_rules(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* Delegates to the element redirect rules helper for script elements. */
+	error = bind_csp_element_rules(window, BIND_CSP_SCRIPT_ELEM, element, out);
 	if (error != 0)
 		return error;
 
@@ -3630,7 +3698,7 @@ csp_event_queue(
 
 	/* The fields as an array, with the target before them: the arguments of the hook. */
 	target = VM_VALUE_NULL;
-	if (error == 0 && check->request->element != NULL)
+	if (error == 0 && check->request->element != NULL && !check->request->target_document)
 		error = bind_wrap(window, &check->request->element->node, &target);
 	if (error == 0) {
 		event.values[event.filled] = target;

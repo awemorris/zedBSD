@@ -1458,6 +1458,10 @@ struct bind_csp_request {
 	int quiet;
 	int *violated;
 	size_t policies;
+	/* When set, a violation event's target is the document rather than element (which is still read for its nonce). */
+	int target_document;
+	/* When given, set to 1 if any policy admitted the action by its nonce (or 'strict-dynamic' for scripts). */
+	int *by_nonce;
 };
 
 struct net_url;
@@ -1465,6 +1469,7 @@ int bind_csp_add(struct bind_window *window, const char *text, size_t length, in
 /* Policies read ahead of the document they govern (for what is fetched before it): they tell nothing of what they refuse. */
 struct bind_csp_set;
 int bind_csp_set_add(struct bind_csp_set **set, const char *text, size_t length, int from_meta, const char *self);
+int bind_csp_set_check(const struct bind_csp_set *set, enum bind_csp_kind kind, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 int bind_csp_set_script(const struct bind_csp_set *set, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 void bind_csp_set_free(struct bind_csp_set *set);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
@@ -1490,6 +1495,8 @@ uint64_t bind_csp_governs(const struct bind_window *window, enum bind_csp_kind k
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
 int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* The rules the redirects of an element's resource (script or stylesheet) are asked of; element may be NULL (no nonce). */
+int bind_csp_element_rules(struct bind_window *window, enum bind_csp_kind kind, struct dom_element *element, struct wb_buffer *out);
 /* The rules the redirects of a script are asked of; element is the script element (NULL: an import, which no nonce lets in). */
 int bind_csp_script_rules(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
 /* Judges the URL a script's redirects reached (or were refused at) by the rules it was asked for with, and tells of the violations. */

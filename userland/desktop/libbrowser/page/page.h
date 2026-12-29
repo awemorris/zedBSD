@@ -558,6 +558,21 @@ struct page_touch_prevent {
 struct page_link_event {
 	struct dom_element *element;
 	int failed;
+	/* Nonzero when a style-src-elem violation must be reported before firing load or error. */
+	int tell;
+	char *url;
+	char *asked;
+	int redirected;
+};
+
+/* Maximum queued @import Content-Security-Policy violations before falling back to console-only logging. */
+#define PAGE_SHEET_VIOLATIONS_MAX 256U
+
+/* An @import Content-Security-Policy violation waiting to be reported on the page thread. */
+struct page_sheet_violation {
+	uint64_t window_number;
+	char *location;
+	char *reached;
 };
 
 /* The module scripts of one window (the page's own, or an in-process frame's): its graph and its roots. */
@@ -1105,6 +1120,7 @@ struct page {
 	uint32_t svg_pictures_generation;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
+	struct wb_vector sheet_violations;
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;

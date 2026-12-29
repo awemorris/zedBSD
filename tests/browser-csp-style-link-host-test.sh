@@ -1,0 +1,531 @@
+#!/bin/sh
+# Verifies that Content-Security-Policy style-src and style-src-elem govern
+# external <link rel=stylesheet>, <link rel="alternate stylesheet">,
+# <link rel=preload as=style>, @import rules, redirects (async and sync),
+# document-level cache isolation across policies, default-src fallback,
+# report-only policies, and pre-parse scanning without fetching refused URLs.
+# Last line: browser-csp-style-link-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-csp-style-link-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+name=browser-csp-style-link-host-test
+[ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+mkdir -p "$root/build/tmp" || exit 1
+if [ $# -ge 1 ]; then
+	work=$1
+	mkdir -p "$work" || exit 1
+else
+	work=$(mktemp -d "$root/build/tmp/browser-csp-style-link.XXXXXX") || exit 1
+fi
+
+cat > "$work/driver.py" <<'PY'
+import collections
+import http.server
+import os
+import subprocess
+import sys
+import threading
+import urllib.parse
+
+browser, work = sys.argv[1], sys.argv[2]
+
+hits = collections.Counter()
+ports = {}
+
+COMMON_JS = r'''
+var SPVS = [];
+var EV = {};
+var LOGS = [];
+function L(k, v) { console.log('CHK ' + k + '=' + v); }
+function C(id, prop) { return getComputedStyle(document.getElementById(id))[prop || 'color']; }
+addEventListener('securitypolicyviolation', function(e) {
+  var id = (e.target && e.target.id) ? e.target.id : (e.target && e.target.nodeName ? e.target.nodeName : 'win');
+  var uri = e.blockedURI.replace(location.origin, '@A@').replace('@B_PLACEHOLDER@', '@' + 'B@');
+  SPVS.push(e.effectiveDirective + '|' + uri + '|' + id + '|' + e.disposition);
+  LOGS.push('SPV:' + uri);
+});
+function watch(el, name) {
+  el.addEventListener('load', function() { EV[name] = (EV[name] || '') + 'L'; LOGS.push('EV:' + name + ':load'); });
+  el.addEventListener('error', function() { EV[name] = (EV[name] || '') + 'E'; LOGS.push('EV:' + name + ':error'); });
+}
+'''
+
+CSS_BODIES = {
+    '/ok.css': '#p_ok{color:rgb(1,2,3)}',
+    '/dup.css': '#p_dup{color:rgb(2,3,4)}',
+    '/alt.css': '#p_alt{color:rgb(3,4,5)}',
+    '/pre.css': '#p_pre{color:rgb(4,5,6)}',
+    '/self.css': '#p_self{color:rgb(5,6,7)}',
+    '/b-only.css': '#p_other{color:rgb(6,7,8)}',
+    '/b-redir.css': '#p_redir{color:rgb(7,8,9)}',
+    '/b-nonce-redir.css': '#p_nredir{color:rgb(8,9,10)}',
+    '/b-imp.css': '#p_imp_child{color:rgb(9,10,11)}',
+    '/b-st-imp.css': '#p_st_imp{color:rgb(10,11,12)}',
+    '/b-imp-redir.css': '#p_imp_redir{color:rgb(11,12,13)}',
+    '/imp-parent.css': '@import "@B@/b-imp.css"; #p_imp_parent{color:rgb(12,13,14)}',
+    '/imp-redir-parent.css': '@import "/redir-imp.css"; #p_imp_rp{color:rgb(13,14,15)}',
+    '/shared1.css': '#p_sh1{color:rgb(20,21,22)}',
+    '/shared2.css': '#p_sh2{color:rgb(23,24,25)}',
+    '/scan-blocked.css': '#p_sb{color:rgb(30,31,32)}',
+    '/scan-pre-blocked.css': '#p_spb{color:rgb(33,34,35)}',
+    '/scan-redir-target.css': '#p_srt{color:rgb(36,37,38)}',
+    '/ro-blocked.css': '#p_ro{color:rgb(40,41,42)}',
+    '/ro-redir-target.css': '#p_ror{color:rgb(43,44,45)}',
+    '/ro-imp-parent.css': '@import "@B@/ro-imp-child.css"; #p_roip{color:rgb(46,47,48)}',
+    '/ro-imp-child.css': '#p_roic{color:rgb(49,50,51)}',
+    '/def.css': '#p_def{color:rgb(52,53,54)}',
+}
+
+PAGES = {}
+
+# 1. Nonce policy: nonce link allowed (even across cross-origin redirect), missing nonce blocked (with sheet non-null + SecurityError on cssRules),
+#    duplicate blocked links produce 2 violations + 2 errors, alternate stylesheet checked, preload as=style checked,
+#    <style nonce> @import is NOT exempted by nonce (other rules in <style> still apply).
+PAGES['/nonce'] = (
+    [('Content-Security-Policy', "style-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + r'''</script>
+<link id=l_ok rel=stylesheet nonce=n href="/ok.css">
+<link id=l_nredir rel=stylesheet nonce=n href="/redir-nonce.css">
+<link id=l_dup1 rel=stylesheet href="/dup.css">
+<link id=l_dup2 rel=stylesheet href="/dup.css">
+<link id=l_alt rel="alternate stylesheet" title=q href="/alt.css">
+<link id=l_pre rel=preload as=style href="/pre.css">
+<style id=s_imp nonce=n>@import "@B@/b-st-imp.css"; #p_st_own{color:rgb(14,15,16)}</style>
+<p id=p_ok>1</p><p id=p_nredir>2</p><p id=p_dup>3</p><p id=p_alt>4</p><p id=p_pre>5</p><p id=p_st_own>6</p><p id=p_st_imp>7</p>
+<script nonce=n>
+window.addEventListener('load', function() {
+  L('ok_color', C('p_ok'));
+  L('nredir_color', C('p_nredir'));
+  L('dup_color', C('p_dup'));
+  L('alt_color', C('p_alt'));
+  L('st_own_color', C('p_st_own'));
+  L('st_imp_color', C('p_st_imp'));
+
+  var ldup1 = document.getElementById('l_dup1');
+  L('dup1_has_sheet', !!ldup1.sheet);
+  var rulesRes = 'none';
+  if (ldup1.sheet) {
+    try { rulesRes = 'len:' + ldup1.sheet.cssRules.length; } catch (e) { rulesRes = 'err:' + e.name; }
+  }
+  L('dup1_rules', rulesRes);
+
+  // Dynamically add two identical refused links + one refused preload + one refused alternate + one allowed nonce link to capture load/error events cleanly.
+  var d1 = document.createElement('link'); d1.rel = 'stylesheet'; d1.href = '/dup.css?d'; watch(d1, 'd1');
+  var d2 = document.createElement('link'); d2.rel = 'stylesheet'; d2.href = '/dup.css?d'; watch(d2, 'd2');
+  var da = document.createElement('link'); da.rel = 'alternate stylesheet'; da.title = 'a'; da.href = '/alt.css?d'; watch(da, 'da');
+  var dp = document.createElement('link'); dp.rel = 'preload'; dp.as = 'style'; dp.href = '/pre.css?d'; watch(dp, 'dp');
+  var dok = document.createElement('link'); dok.rel = 'stylesheet'; dok.nonce = 'n'; dok.href = '/ok.css?d'; watch(dok, 'dok');
+  var dnr = document.createElement('link'); dnr.rel = 'stylesheet'; dnr.nonce = 'n'; dnr.href = '/redir-nonce.css?d'; watch(dnr, 'dnr');
+  document.head.appendChild(d1);
+  document.head.appendChild(d2);
+  document.head.appendChild(da);
+  document.head.appendChild(dp);
+  document.head.appendChild(dok);
+  document.head.appendChild(dnr);
+
+  setTimeout(function() {
+    L('d1_ev', EV['d1'] || 'none');
+    L('d2_ev', EV['d2'] || 'none');
+    L('da_ev', EV['da'] || 'none');
+    L('dp_ev', EV['dp'] || 'none');
+    L('dok_ev', EV['dok'] || 'none');
+    L('dnr_ev', EV['dnr'] || 'none');
+    L('d1_sheet', !!d1.sheet);
+    // Count violations for each category.
+    function countPrefix(prefix) {
+      var n = 0;
+      for (var i = 0; i < SPVS.length; i++) {
+        if (SPVS[i] === prefix) n++;
+      }
+      return n;
+    }
+    L('spv_dup_parse', countPrefix('style-src-elem|@A@/dup.css|#document|enforce'));
+    L('spv_dup_dyn', countPrefix('style-src-elem|@A@/dup.css?d|#document|enforce'));
+    L('spv_alt_parse', countPrefix('style-src-elem|@A@/alt.css|#document|enforce'));
+    L('spv_alt_dyn', countPrefix('style-src-elem|@A@/alt.css?d|#document|enforce'));
+    L('spv_pre_parse', countPrefix('style-src-elem|@A@/pre.css|#document|enforce'));
+    L('spv_pre_dyn', countPrefix('style-src-elem|@A@/pre.css?d|#document|enforce'));
+    L('spv_st_imp', countPrefix('style-src-elem|' + '@' + 'B@/b-st-imp.css|#document|enforce'));
+    L('spv_before_err_d1', LOGS.indexOf('SPV:@A@/dup.css?d') < LOGS.indexOf('EV:d1:error'));
+    L('spv_total', SPVS.length);
+    console.log('DONE');
+  }, 400);
+});
+</script>'''
+)
+
+# 2. 'self' policy: same-origin allowed, cross-origin blocked, data: blocked, blob: blocked,
+#    cross-origin redirect blocked (blockedURI = original asked URL), external @import blocked (parent rules still apply, link fires error),
+#    external @import cross-origin redirect blocked (blockedURI = original asked import URL, link fires error).
+PAGES['/self'] = (
+    [('Content-Security-Policy', "style-src 'self'; script-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + r'''</script>
+<p id=p_self>1</p><p id=p_other>2</p><p id=p_redir>3</p><p id=p_data>4</p><p id=p_blob>5</p>
+<p id=p_imp_parent>6</p><p id=p_imp_child>7</p><p id=p_imp_rp>8</p><p id=p_imp_redir>9</p>
+<script nonce=n>
+window.addEventListener('load', function() {
+  var lSelf = document.createElement('link'); lSelf.rel = 'stylesheet'; lSelf.href = '/self.css'; watch(lSelf, 'self');
+  var lOther = document.createElement('link'); lOther.rel = 'stylesheet'; lOther.href = '@B@/b-only.css'; watch(lOther, 'other');
+  var lRedir = document.createElement('link'); lRedir.rel = 'stylesheet'; lRedir.href = '/redir-cross.css'; watch(lRedir, 'redir');
+  var lData = document.createElement('link'); lData.rel = 'stylesheet'; lData.href = 'data:text/css,%23p_data{color:rgb(1,2,3)}'; watch(lData, 'data');
+  var blobUrl = URL.createObjectURL(new Blob(['#p_blob{color:rgb(1,2,3)}'], {type: 'text/css'}));
+  var lBlob = document.createElement('link'); lBlob.rel = 'stylesheet'; lBlob.href = blobUrl; watch(lBlob, 'blob');
+  var lImp = document.createElement('link'); lImp.rel = 'stylesheet'; lImp.href = '/imp-parent.css'; watch(lImp, 'imp');
+  var lImpR = document.createElement('link'); lImpR.rel = 'stylesheet'; lImpR.href = '/imp-redir-parent.css'; watch(lImpR, 'impr');
+  document.head.appendChild(lSelf);
+  document.head.appendChild(lOther);
+  document.head.appendChild(lRedir);
+  document.head.appendChild(lData);
+  document.head.appendChild(lBlob);
+  document.head.appendChild(lImp);
+  document.head.appendChild(lImpR);
+
+  setTimeout(function() {
+    L('self_c', C('p_self')); L('self_ev', EV['self'] || 'none');
+    L('other_c', C('p_other')); L('other_ev', EV['other'] || 'none');
+    L('redir_c', C('p_redir')); L('redir_ev', EV['redir'] || 'none');
+    var redirSheet = lRedir.sheet;
+    var redirRules = 'missing';
+    if (redirSheet) {
+      try { void redirSheet.cssRules; redirRules = 'readable'; } catch (e) { redirRules = e.name; }
+    }
+    L('redir_sheet', redirSheet !== null ? 'nonnull' : 'null');
+    L('redir_rules', redirRules);
+    L('data_c', C('p_data')); L('data_ev', EV['data'] || 'none');
+    L('blob_c', C('p_blob')); L('blob_ev', EV['blob'] || 'none');
+    L('imp_parent_c', C('p_imp_parent')); L('imp_child_c', C('p_imp_child')); L('imp_ev', EV['imp'] || 'none');
+    L('impr_parent_c', C('p_imp_rp')); L('impr_child_c', C('p_imp_redir')); L('impr_ev', EV['impr'] || 'none');
+    L('spv_count', SPVS.length);
+    L('spvs', SPVS.slice().sort().join(';'));
+    console.log('DONE');
+  }, 500);
+});
+</script>'''
+)
+
+# 3. Cache isolation in both orders:
+#    Order A: parent (no policy) fetches /shared1.css first -> iframe (style-src 'none') links /shared1.css -> refused in iframe.
+#    Order B: parent (style-src 'none') refuses /shared2.css first -> iframe (no policy) links /shared2.css -> admitted in iframe.
+PAGES['/iso-a-frame'] = (
+    [('Content-Security-Policy', "style-src 'none'; script-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + r'''</script>
+<p id=p_sh1>1</p>
+<script nonce=n>
+window.addEventListener('load', function() {
+  var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/shared1.css'; watch(l, 'l');
+  document.head.appendChild(l);
+  setTimeout(function() {
+    parent.postMessage({from:'isoA', c:C('p_sh1'), ev:EV['l']||'none', spv:SPVS.length}, '*');
+  }, 350);
+});
+</script>'''
+)
+PAGES['/iso-a'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><link rel=stylesheet href="/shared1.css"><p id=p_sh1>1</p>'
+    '<script>window.addEventListener("load", function() {'
+    'console.log("CHK parent_c=" + getComputedStyle(document.getElementById("p_sh1")).color);'
+    'addEventListener("message", function(e) {'
+    '  console.log("CHK frame=" + e.data.c + "|" + e.data.ev + "|" + e.data.spv); console.log("DONE");'
+    '});'
+    'var f = document.createElement("iframe"); f.src = "/iso-a-frame"; document.body.appendChild(f);'
+    '});</script>'
+)
+
+PAGES['/iso-b-frame'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><p id=p_sh2>2</p>'
+    '<script>window.addEventListener("load", function() {'
+    'var l = document.createElement("link"); l.rel = "stylesheet"; l.href = "/shared2.css";'
+    'var ev = ""; l.onload = function(){ ev += "L"; }; l.onerror = function(){ ev += "E"; };'
+    'document.head.appendChild(l);'
+    'setTimeout(function() { parent.postMessage({from:"isoB", c:getComputedStyle(document.getElementById("p_sh2")).color, ev:ev}, "*"); }, 350);'
+    '});</script>'
+)
+PAGES['/iso-b'] = (
+    [('Content-Security-Policy', "style-src 'none'; script-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + r'''</script>
+<link id=l_p rel=stylesheet href="/shared2.css"><p id=p_sh2>2</p>
+<script nonce=n>
+window.addEventListener('load', function() {
+  L('parent_c', C('p_sh2'));
+  addEventListener('message', function(e) {
+    L('frame', e.data.c + '|' + e.data.ev);
+    L('parent_spv', SPVS.length);
+    console.log('DONE');
+  });
+  var f = document.createElement('iframe'); f.src = '/iso-b-frame'; document.body.appendChild(f);
+});
+</script>'''
+)
+
+# 4. Pre-parse scan must NOT fetch refused <link rel=stylesheet>, refused <link rel=preload as=style>, or cross-origin redirect targets.
+PAGES['/scan'] = (
+    [('Content-Security-Policy', "style-src 'self'; font-src 'self'; script-src 'nonce-n'")],
+    '<!doctype html><meta charset=utf-8><head>'
+    '<link rel=stylesheet href="@B@/scan-blocked.css">'
+    '<link rel=preload as=style href="@B@/scan-pre-blocked.css">'
+    '<link rel=preload as=font crossorigin href="@B@/scan-font.woff2">'
+    '<link rel=stylesheet href="/scan-redir.css">'
+    '</head><body><p id=p_sb>1</p><p id=p_spb>2</p><p id=p_srt>3</p>'
+    '<script nonce=n>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'console.log("CHK sb=" + getComputedStyle(document.getElementById("p_sb")).color);'
+    'console.log("CHK srt=" + getComputedStyle(document.getElementById("p_srt")).color);'
+    'console.log("DONE");'
+    '}, 300);'
+    '});</script></body>'
+)
+
+# 5. default-src fallback and style-src-elem override.
+PAGES['/default-block'] = (
+    [('Content-Security-Policy', "default-src 'none'; script-src 'nonce-n'; img-src 'self'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + r'''</script>
+<link id=ld rel=stylesheet href="/def.css"><p id=p_def>1</p>
+<script nonce=n>window.addEventListener('load', function() {
+  setTimeout(function() { L('c', C('p_def')); L('spvs', SPVS.join(';')); console.log('DONE'); }, 250);
+});</script>'''
+)
+PAGES['/elem-allow'] = (
+    [('Content-Security-Policy', "default-src 'none'; script-src 'nonce-n'; img-src 'self'; style-src 'none'; style-src-elem 'self'")],
+    '<!doctype html><meta charset=utf-8><script nonce=n>' + COMMON_JS + r'''</script>
+<link id=ld rel=stylesheet href="/def.css"><p id=p_def>1</p>
+<script nonce=n>window.addEventListener('load', function() {
+  setTimeout(function() { L('c', C('p_def')); L('spv', SPVS.length); console.log('DONE'); }, 250);
+});</script>'''
+)
+
+# 6. Report-Only: direct link, cross-origin redirect, and @import all apply and load, while firing report-only violations.
+PAGES['/report-only'] = (
+    [('Content-Security-Policy-Report-Only', "style-src 'self'")],
+    '<!doctype html><meta charset=utf-8><script>' + COMMON_JS + r'''</script>
+<p id=p_ro>1</p><p id=p_ror>2</p><p id=p_roip>3</p><p id=p_roic>4</p>
+<script>window.addEventListener('load', function() {
+  var l1 = document.createElement('link'); l1.rel = 'stylesheet'; l1.href = '@B@/ro-blocked.css'; watch(l1, 'l1');
+  var l2 = document.createElement('link'); l2.rel = 'stylesheet'; l2.href = '/ro-redir.css'; watch(l2, 'l2');
+  var l3 = document.createElement('link'); l3.rel = 'stylesheet'; l3.href = '/ro-imp-parent.css'; watch(l3, 'l3');
+  document.head.appendChild(l1);
+  document.head.appendChild(l2);
+  document.head.appendChild(l3);
+  setTimeout(function() {
+    L('ro_c', C('p_ro')); L('ro_ev', EV['l1'] || 'none');
+    L('ror_c', C('p_ror')); L('ror_ev', EV['l2'] || 'none');
+    L('roip_c', C('p_roip')); L('roic_c', C('p_roic')); L('roimp_ev', EV['l3'] || 'none');
+    L('spv_count', SPVS.length);
+    L('spvs', SPVS.slice().sort().join(';'));
+    console.log('DONE');
+  }, 500);
+});</script>'''
+)
+
+
+def make_handler(origin_name):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def reply(self, code, ctype, body, extra=()):
+            self.send_response(code)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Cache-Control', 'no-store')
+            for k, v in extra:
+                self.send_header(k, v)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            split = urllib.parse.urlsplit(self.path)
+            path = split.path
+            hits[(origin_name, path)] += 1
+            if origin_name == 'A':
+                if path == '/redir-nonce.css':
+                    self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/b-nonce-redir.css')])
+                    return
+                if path == '/redir-cross.css':
+                    self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/b-redir.css')])
+                    return
+                if path == '/redir-imp.css':
+                    self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/b-imp-redir.css')])
+                    return
+                if path == '/scan-redir.css':
+                    self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/scan-redir-target.css')])
+                    return
+                if path == '/ro-redir.css':
+                    self.reply(302, 'text/plain', b'', [('Location', ports['B'] + '/ro-redir-target.css')])
+                    return
+                if path in PAGES:
+                    hdrs, text = PAGES[path]
+                    text = text.replace('@B_PLACEHOLDER@', ports['B']).replace('@B@', ports['B'])
+                    self.reply(200, 'text/html; charset=utf-8', text.encode('utf-8'), hdrs)
+                    return
+            if path in CSS_BODIES:
+                text = CSS_BODIES[path].replace('@B@', ports['B']).replace('@A@', ports['A'])
+                self.reply(200, 'text/css; charset=utf-8', text.encode('utf-8'))
+                return
+            self.reply(404, 'text/plain', b'')
+    return Handler
+
+
+servers = {}
+for origin_name in ('A', 'B'):
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), make_handler(origin_name))
+    srv.daemon_threads = True
+    servers[origin_name] = srv
+    ports[origin_name] = 'http://127.0.0.1:%d' % srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+failures = []
+passed = 0
+
+def check_eq(label, actual, want):
+    global passed
+    if actual == want:
+        passed += 1
+    else:
+        failures.append('%s: got=%r want=%r' % (label, actual, want))
+
+def run_page(path, expect, async_mode=True):
+    cmd = [browser, '--run']
+    if async_mode:
+        cmd.append('--async')
+    cmd.extend(['--settle-ms=2500', ports['A'] + path])
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    out = res.stdout.decode('utf-8', 'replace')
+    tag = path.lstrip('/') + ('-async' if async_mode else '-sync')
+    with open(os.path.join(work, tag + '.out'), 'w', encoding='utf-8') as fh:
+        fh.write(out)
+    got = {}
+    done = False
+    for line in out.splitlines():
+        if line == 'DONE':
+            done = True
+        elif line.startswith('CHK '):
+            rest = line[4:]
+            if '=' in rest:
+                k, v = rest.split('=', 1)
+                got[k] = v
+    if res.returncode != 0 or not done:
+        failures.append('%s: exit=%d done=%s' % (tag, res.returncode, done))
+        return
+    for k, want in expect.items():
+        check_eq(tag + ' ' + k, got.get(k), want)
+
+run_page('/nonce', {
+    'ok_color': 'rgb(1, 2, 3)',
+    'nredir_color': 'rgb(8, 9, 10)',
+    'dup_color': 'rgb(0, 0, 0)',
+    'alt_color': 'rgb(0, 0, 0)',
+    'st_own_color': 'rgb(14, 15, 16)',
+    'st_imp_color': 'rgb(0, 0, 0)',
+    'dup1_has_sheet': 'true',
+    'dup1_rules': 'err:SecurityError',
+    'd1_ev': 'E',
+    'd2_ev': 'E',
+    'da_ev': 'E',
+    'dp_ev': 'E',
+    'dok_ev': 'L',
+    'dnr_ev': 'L',
+    'd1_sheet': 'true',
+    'spv_dup_parse': '2',
+    'spv_dup_dyn': '2',
+    'spv_alt_parse': '1',
+    'spv_alt_dyn': '1',
+    'spv_pre_parse': '1',
+    'spv_pre_dyn': '1',
+    'spv_st_imp': '1',
+    'spv_before_err_d1': 'true',
+    'spv_total': '9',
+}, async_mode=True)
+
+# Verify refused URLs were NEVER requested from the servers.
+check_eq('hits A /dup.css', hits[('A', '/dup.css')], 0)
+check_eq('hits A /alt.css', hits[('A', '/alt.css')], 0)
+check_eq('hits A /pre.css', hits[('A', '/pre.css')], 0)
+check_eq('hits B /b-st-imp.css', hits[('B', '/b-st-imp.css')], 0)
+
+# Test /self in both async (loader) and sync (blocking) modes.
+for mode in (True, False):
+    run_page('/self', {
+        'self_c': 'rgb(5, 6, 7)', 'self_ev': 'L',
+        'other_c': 'rgb(0, 0, 0)', 'other_ev': 'E',
+        'redir_c': 'rgb(0, 0, 0)', 'redir_ev': 'E',
+        'redir_sheet': 'nonnull', 'redir_rules': 'SecurityError',
+        'data_c': 'rgb(0, 0, 0)', 'data_ev': 'E',
+        'blob_c': 'rgb(0, 0, 0)', 'blob_ev': 'E',
+        'imp_parent_c': 'rgb(12, 13, 14)', 'imp_child_c': 'rgb(0, 0, 0)', 'imp_ev': 'E',
+        'impr_parent_c': 'rgb(13, 14, 15)', 'impr_child_c': 'rgb(0, 0, 0)', 'impr_ev': 'E',
+        'spv_count': '6',
+        'spvs': (
+            'style-src-elem|@A@/redir-cross.css|#document|enforce;'
+            'style-src-elem|@A@/redir-imp.css|#document|enforce;'
+            'style-src-elem|@B@/b-imp.css|#document|enforce;'
+            'style-src-elem|@B@/b-only.css|#document|enforce;'
+            'style-src-elem|blob|#document|enforce;'
+            'style-src-elem|data|#document|enforce'
+        ),
+    }, async_mode=mode)
+
+check_eq('hits B /b-only.css', hits[('B', '/b-only.css')], 0)
+check_eq('hits B /b-redir.css', hits[('B', '/b-redir.css')], 0)
+check_eq('hits B /b-imp.css', hits[('B', '/b-imp.css')], 0)
+check_eq('hits B /b-imp-redir.css', hits[('B', '/b-imp-redir.css')], 0)
+
+run_page('/iso-a', {
+    'parent_c': 'rgb(20, 21, 22)',
+    'frame': 'rgb(0, 0, 0)|E|1',
+}, async_mode=True)
+
+run_page('/iso-b', {
+    'parent_c': 'rgb(0, 0, 0)',
+    'frame': 'rgb(23, 24, 25)|L',
+    'parent_spv': '1',
+}, async_mode=True)
+
+run_page('/scan', {
+    'sb': 'rgb(0, 0, 0)',
+    'srt': 'rgb(0, 0, 0)',
+}, async_mode=True)
+check_eq('hits B /scan-blocked.css', hits[('B', '/scan-blocked.css')], 0)
+check_eq('hits B /scan-pre-blocked.css', hits[('B', '/scan-pre-blocked.css')], 0)
+check_eq('hits B /scan-font.woff2', hits[('B', '/scan-font.woff2')], 0)
+check_eq('hits B /scan-redir-target.css', hits[('B', '/scan-redir-target.css')], 0)
+
+run_page('/default-block', {
+    'c': 'rgb(0, 0, 0)',
+    'spvs': 'style-src-elem|@A@/def.css|#document|enforce',
+}, async_mode=True)
+check_eq('hits A /def.css before allow', hits[('A', '/def.css')], 0)
+
+run_page('/elem-allow', {
+    'c': 'rgb(52, 53, 54)',
+    'spv': '0',
+}, async_mode=True)
+
+run_page('/report-only', {
+    'ro_c': 'rgb(40, 41, 42)', 'ro_ev': 'L',
+    'ror_c': 'rgb(43, 44, 45)', 'ror_ev': 'L',
+    'roip_c': 'rgb(46, 47, 48)', 'roic_c': 'rgb(49, 50, 51)', 'roimp_ev': 'L',
+    'spv_count': '3',
+    'spvs': (
+        'style-src-elem|@A@/ro-redir.css|#document|report;'
+        'style-src-elem|@B@/ro-blocked.css|#document|report;'
+        'style-src-elem|@B@/ro-imp-child.css|#document|report'
+    ),
+}, async_mode=True)
+
+print('checks passed=%d failed=%d' % (passed, len(failures)))
+for f in failures:
+    print('FAIL:', f)
+sys.exit(0 if not failures else 1)
+PY
+
+if /usr/bin/python3 -I "$work/driver.py" "$browser" "$work"; then
+	echo "$name: PASS"
+	exit 0
+fi
+echo "$name: FAIL"
+exit 1
