@@ -3876,6 +3876,9 @@ cleanup:
 	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
 	wb_vector_release(&page->containers);
 
+	/* So may the boxes of the page's index of boxes (a pass made again frees the tree it was made of), which is made again when next asked for. */
+	page_box_index_release(page);
+
 	/* Failed layout attempts consume no new image generation, gathering of styles, web font or judgement of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
 	page->laid_out_auto = old_laid_out_auto;
