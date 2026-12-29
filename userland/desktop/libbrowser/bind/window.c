@@ -2026,7 +2026,10 @@ window_checkpoint_run(
 	struct vm_cover cover,
 	struct bind_window *window)
 {
+	struct vm_agent *agent;
+	struct vm_segment_call call;
 	struct vm_cell *realm_root;
+	int covered;
 	int registered;
 	int status;
 
@@ -2072,8 +2075,16 @@ window_checkpoint_run(
 	if (status == 0 &&
 	    !window->detached &&
 	    vm_script_depth(window->realm->heap) == 0 &&
-	    window->host.checkpoint != NULL)
+	    window->host.checkpoint != NULL) {
+		/* An uncovered checkpoint must keep host work from beginning a fresh covered task beneath unrooted callers. */
+		agent = vm_heap_agent(window->realm->heap);
+		covered = vm_cover_holds(agent, cover);
+		if (!covered)
+			vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
 		status = window->host.checkpoint(window->host.context);
+		if (!covered)
+			vm_segment_leave(agent, &call);
+	}
 
 cleanup:
 	/* Every failure releases the same managed-owner edge. */
