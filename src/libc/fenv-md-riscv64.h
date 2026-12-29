@@ -46,7 +46,7 @@ fenv_riscv_read_fflags(void)
 {
 	unsigned long value;
 
-	__asm__ volatile("frflags %0" : "=r"(value) : : "memory");
+	__asm__ volatile("csrr %0, fflags" : "=r"(value) : : "memory");
 
 	return (unsigned int)value;
 }
@@ -57,7 +57,7 @@ fenv_riscv_read_frm(void)
 {
 	unsigned long value;
 
-	__asm__ volatile("frrm %0" : "=r"(value) : : "memory");
+	__asm__ volatile("csrr %0, frm" : "=r"(value) : : "memory");
 
 	return (unsigned int)value;
 }
@@ -114,7 +114,7 @@ fenv_md_set_round(
 	unsigned long frm;
 
 	frm = fenv_map_riscv_round_to_hw(direction);
-	__asm__ volatile("fsrm %0" : : "r"(frm) : "memory");
+	__asm__ volatile("csrw frm, %0" : : "r"(frm) : "memory");
 }
 
 /* Stores the floating-point control and status register. */
