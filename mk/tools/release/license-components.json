@@ -1,469 +1,86 @@
 {
- "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). arch: given for a component that is compiled only for one processor architecture (the first word of the target triple); the component is then present only where that architecture's build holds the program. notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
- "components": [
-  {
-   "id": "zedbsd",
-   "name": "zedBSD (kernel, libc, base and desktop programs)",
-   "when": "always",
-   "license": "Zlib",
-   "upstream": "this repository (LICENSE)",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/zedbsd/LICENSE"
-   ],
-   "paths": [],
-   "note": "The zlib license asks for no notice in binaries; where the root is made (mk/rootfs.mk), the project's license is put in as the list's first entry."
+ "comment": "Rules checked by mk/tools/release/license-inventory.py alongside the +LICENSE indexes (licenses(5)). directories: license directories every image must carry and why. paths: source path prefixes covered by a license directory (or {\"directory\": null, \"reason\": \"...\"} when the license text stays in source headers). versions: index item name to make *_VERSION variable name. decisions: GPL-family or recorded licensing decisions by license directory name.",
+ "directories": {
+  "zedbsd": "zedBSD's own programs and libraries, installed by mk/rootfs.mk",
+  "unicode": "Unicode data in the kernel's FAT file system, libc, the terminal and Calendar, installed by mk/rootfs.mk"
+ },
+ "paths": {
+  "src/kern/fs/fat.c": "unicode",
+  "src/libc/columns.h": "unicode",
+  "userland/desktop/terminal/ambiguous.h": "unicode",
+  "userland/desktop/calendar/core/windows-zones.c": "unicode",
+  "include/libc/EGL/": {
+   "directory": null,
+   "reason": "Each header carries its own license text, which travels with it into the development root filesystem."
   },
-  {
-   "id": "unicode-data",
-   "name": "Unicode data (in the kernel's FAT file system, libc and the terminal)",
-   "when": "always",
-   "license": "Unicode-3.0",
-   "upstream": "Unicode Character Database",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/unicode/Unicode-License-V3"
-   ],
-   "paths": [
-    "src/kern/fs/fat.c",
-    "src/libc/columns.h",
-    "userland/desktop/terminal/ambiguous.h"
-   ],
-   "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
+  "include/libc/GLES2/": {
+   "directory": null,
+   "reason": "Each header carries its own license text, which travels with it into the development root filesystem."
   },
-  {
-   "id": "khronos-headers",
-   "name": "Khronos headers (EGL, GLES) in /usr/include",
-   "when": "always",
-   "license": "MIT AND Apache-2.0 (per header)",
-   "upstream": "Khronos Group",
-   "version": "",
-   "notices": [],
-   "paths": [
-    "include/libc/EGL/",
-    "include/libc/GLES2/",
-    "include/libc/GLES3/",
-    "include/libc/KHR/"
-   ],
-   "note": "Each header carries its own license text, which travels with it into the development root filesystem."
+  "include/libc/GLES3/": {
+   "directory": null,
+   "reason": "Each header carries its own license text, which travels with it into the development root filesystem."
   },
-  {
-   "id": "vulkan-headers",
-   "name": "Vulkan API headers in /usr/include/vulkan",
-   "when": "always",
-   "license": "MIT",
-   "upstream": "Khronos Group",
-   "version": "",
-   "notices": [],
-   "paths": [
-    "include/libc/vulkan/"
-   ],
-   "note": "Public API declarations generated from the Khronos XML registries (vk.xml and video.xml), taken under the MIT option. The MIT license text travels with the headers as /usr/include/vulkan/LICENSE-API."
+  "include/libc/KHR/": {
+   "directory": null,
+   "reason": "Each header carries its own license text, which travels with it into the development root filesystem."
   },
-  {
-   "id": "browser-data",
-   "name": "Browser tables (Unicode data, WHATWG named character references)",
-   "when": "program:libbrowser",
-   "license": "Unicode-3.0 AND BSD-3-Clause",
-   "upstream": "Unicode, WHATWG",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/browser/Unicode-License-V3",
-    "/usr/share/licenses/browser/WHATWG-entities",
-    "/usr/share/licenses/browser/WHATWG-encoding"
-   ],
-   "paths": [
-    "userland/desktop/libbrowser/base/unicode-",
-    "userland/desktop/libbrowser/base/encoding-table.c",
-    "userland/desktop/libbrowser/html/entities-table.c",
-    "userland/desktop/libbrowser/js/unicode-props",
-    "userland/desktop/libbrowser/text/arabic-table.c",
-    "userland/desktop/libbrowser/text/grapheme-table.c",
-    "userland/desktop/libbrowser/text/linebreak-table.c",
-    "userland/desktop/libbrowser/text/orientation-table.c"
-   ],
-   "note": ""
+  "include/libc/vulkan/": {
+   "directory": null,
+   "reason": "Public API declarations generated from the Khronos XML registries (vk.xml and video.xml), taken under the MIT option. The MIT license text travels with the headers as /usr/include/vulkan/LICENSE-API."
   },
-  {
-   "id": "brotli-data",
-   "name": "Brotli static dictionary and word transformations (RFC 7932)",
-   "when": "program:libbrotli",
-   "license": "BSD-2-Clause",
-   "upstream": "IETF Trust (RFC 7932)",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause"
-   ],
-   "paths": [
-    "userland/desktop/libbrotli/dictionary.c",
-    "userland/desktop/libbrotli/brotli.c"
-   ],
-   "note": "dictionary.c holds the static dictionary and the word transformations of RFC 7932 (Appendices A and B), made from its text; brotli.c's short tables of the format's codes and of its context classes give the values of sections 3.5, 5, 6 and 7.1."
-  },
-  {
-   "id": "keiland-fonts",
-   "name": "Desktop fonts (Mahora, JetBrains Mono, Droid Sans Fallback, VL Gothic, Noto Sans and Serif, Gothic A1)",
-   "when": "program:wayland",
-   "license": "Zlib AND OFL-1.1 AND Apache-2.0 AND BSD-3-Clause AND LicenseRef-mplus-font AND LicenseRef-Sazanami",
-   "upstream": "Mahora (Awe Morris), JetBrains/JetBrainsMono, AOSP, vlgothic, notofonts, google/fonts",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/keiland-fonts/Mahora-LICENSE.txt",
-    "/usr/share/licenses/keiland-fonts/JetBrainsMono-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt",
-    "/usr/share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansArabic-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansThai-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/GothicA1-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansSymbols2-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansSymbols-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansMath-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSans-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansDevanagari-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansBengali-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansArmenian-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansGeorgian-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansEthiopic-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansLao-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSansThaana-OFL.txt"
-   ],
-   "paths": [],
-   "note": "DroidSansFallback-LICENSE.txt holds the full text of the Apache License 2.0."
-  },
-  {
-   "id": "keiland-public-suffix-list",
-   "name": "Public Suffix List (the compositor's relying-party rules for security keys)",
-   "when": "program:wayland",
-   "license": "MPL-2.0",
-   "upstream": "publicsuffix.org",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/keiland/Public-Suffix-List-MPL-2.0"
-   ],
-   "paths": [
-    "userland/desktop/website/psl-table.c"
-   ],
-   "note": "A generated table of the list."
-  },
-  {
-   "id": "noct",
-   "name": "NoctLang interpreter (/usr/bin/noct)",
-   "when": "program:noct",
-   "license": "Zlib",
-   "upstream": "NoctLang (Awe Morris)",
-   "version": "",
-   "notices": [],
-   "paths": [
-    "userland/base/noct/"
-   ],
-   "note": "Zlib asks for no notice in binaries. The clang resource headers in its tree are not installed."
-  },
-  {
-   "id": "ime-dict-ja",
-   "name": "Japanese input dictionary (from the Remacs dictionary)",
-   "when": "program:ime-dict-ja",
-   "license": "Zlib",
-   "upstream": "the Remacs dictionary, copied into userland/desktop/ime/dict from userland/base/emacs/dict on 2026-10-04 (zlib)",
-   "version": "",
-   "notices": [],
-   "paths": [
-    "userland/desktop/ime/dict/"
-   ],
-   "note": "Under the project's license file."
-  },
-  {
-   "id": "ime-dict-skk",
-   "name": "SKK input dictionaries (from the Remacs dictionaries)",
-   "when": "program:ime-dict-skk",
-   "license": "Zlib",
-   "upstream": "the Remacs SKK dictionaries SKK-JISYO.X and SKK-JISYO.remacs, copied into userland/desktop/ime/skk-dict from userland/base/emacs/dict on 2026-10-05 (zlib)",
-   "version": "",
-   "notices": [],
-   "paths": [
-    "userland/desktop/ime/skk-dict/"
-   ],
-   "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
-  },
-  {
-   "id": "ca-certificates",
-   "name": "Mozilla CA certificates",
-   "when": "program:ca-certificates",
-   "license": "MPL-2.0",
-   "upstream": "curl.se/ca (Mozilla NSS)",
-   "version": "ext:ca-certificates",
-   "notices": [
-    "/usr/share/licenses/ca-certificates/MPL-2.0.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "noto-color-emoji",
-   "name": "Noto Color Emoji",
-   "when": "program:noto-color-emoji",
-   "license": "OFL-1.1",
-   "upstream": "googlefonts/noto-emoji",
-   "version": "2.047",
-   "notices": [
-    "/usr/share/licenses/noto-color-emoji/OFL-1.1.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "hand-hershey",
-   "name": "Hershey fonts (handwriting templates)",
-   "when": "program:hand-hershey",
-   "license": "LicenseRef-Hershey-fonts (use for any purpose with the acknowledgements)",
-   "upstream": "comp.sources.unix volume 4, hershey",
-   "version": "1986",
-   "notices": [
-    "/usr/share/licenses/hand-hershey/NOTICE"
-   ],
-   "paths": [],
-   "note": "The Unicode mapping of the glyphs taken is from Kaloffl's Hershey-Unicode-Mapping (Unlicense)."
-  },
-  {
-   "id": "llvm-arm-neon",
-   "name": "NEON intrinsics of LLVM's <arm_neon.h> (compiled into libmedia's H.264 decoder)",
-   "when": "program:libmedia",
-   "arch": "aarch64",
-   "license": "MIT",
-   "upstream": "build/llvm (toolchain), lib/clang/include/arm_neon.h",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/libmedia/arm_neon-LICENSE"
-   ],
-   "paths": [],
-   "note": "The header's inline functions become part of the code. It carries the MIT permission notice with no exception for object code; the other compiler headers it includes are Apache-2.0 WITH LLVM-exception, which asks for none."
-  },
-  {
-   "id": "i915-firmware",
-   "name": "Intel i915 display firmware (DMC)",
-   "when": "program:i915-firmware",
-   "license": "LicenseRef-Intel-i915-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/i915-firmware/LICENSE.i915"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "xe-firmware",
-   "name": "Intel xe graphics firmware (GuC, HuC, GSC, DMC)",
-   "when": "program:xe-firmware",
-   "license": "LicenseRef-Intel-xe-firmware AND LicenseRef-Intel-i915-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/xe-firmware/LICENSE.xe",
-    "/usr/share/licenses/xe-firmware/LICENSE.i915"
-   ],
-   "paths": [],
-   "note": "The Lunar Lake GuC, HuC and GSC images are under LICENSE.xe; the Lunar Lake DMC and the Meteor Lake and Arrow Lake images under LICENSE.i915."
-  },
-  {
-   "id": "cirrus-audio-firmware",
-   "name": "Cirrus Logic audio firmware (CS42L43 codec patch, CS35L56 amplifier firmware and tuning)",
-   "when": "program:cirrus-audio-firmware",
-   "license": "LicenseRef-LICENSE.cirrus (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/cirrus-audio-firmware/LICENSE.cirrus"
-   ],
-   "paths": [],
-   "note": "Unmodified binaries only, with a copy of the agreement, solely in connection with Cirrus Logic hardware; no reverse engineering. The agreement asks the licensee to keep records of its use (4g) and is not assignable or sub-licensable (8).",
+  "userland/desktop/libbrowser/base/os-zones.c": "browser",
+  "userland/desktop/libbrowser/base/unicode-": "browser",
+  "userland/desktop/libbrowser/base/encoding-table.c": "browser",
+  "userland/desktop/libbrowser/html/entities-table.c": "browser",
+  "userland/desktop/libbrowser/js/unicode-props": "browser",
+  "userland/desktop/libbrowser/text/arabic-table.c": "browser",
+  "userland/desktop/libbrowser/text/emoji.c": "browser",
+  "userland/desktop/libbrowser/text/grapheme-table.c": "browser",
+  "userland/desktop/libbrowser/text/linebreak-table.c": "browser",
+  "userland/desktop/libbrowser/text/orientation-table.c": "browser",
+  "userland/desktop/libbrotli/dictionary.c": "libbrotli",
+  "userland/desktop/libbrotli/brotli.c": "libbrotli",
+  "userland/desktop/website/psl-table.c": "keiland",
+  "userland/base/noct/": "zedbsd",
+  "userland/desktop/ime/dict/": "zedbsd",
+  "userland/desktop/ime/skk-dict/": "zedbsd"
+ },
+ "versions": {
+  "Mozilla CA certificates": "CA_CERTIFICATES_VERSION",
+  "FFmpeg libraries (libavutil, libswresample, libavcodec, libavformat, libswscale)": "LIBAVCODEC_VERSION",
+  "AMD Navi10 GPU firmware": "AMD_NAVI_FIRMWARE_VERSION",
+  "Broadcom BCM43455 Wi-Fi firmware and CLM data": "BCM43455_FIRMWARE_VERSION",
+  "Broadcom BCM43455 Wi-Fi NVRAM": "BCM43455_FIRMWARE_VERSION",
+  "Broadcom BCM4345C0 Bluetooth firmware": "BRCMBT_FIRMWARE_VERSION",
+  "Cirrus Logic audio firmware (CS42L43, CS35L56)": "CIRRUS_AUDIO_FIRMWARE_VERSION",
+  "Intel i915 display firmware (DMC)": "I915_FIRMWARE_VERSION",
+  "Intel Bluetooth firmware": "INTELBT_FIRMWARE_VERSION",
+  "Arm Mali CSF GPU firmware (Mali-G310)": "MALI_CSF_FIRMWARE_VERSION",
+  "MediaTek MT792x Wi-Fi firmware": "MT792X_FIRMWARE_VERSION",
+  "NVIDIA GSP-RM firmware (Turing, Ampere, Ada)": "NVIDIA_GSP_FIRMWARE_VERSION",
+  "Imagination PowerVR GPU firmware (BXE-4-32)": "POWERVR_FIRMWARE_VERSION",
+  "Realtek RTL8822B Wi-Fi firmware": "RTL8822B_FIRMWARE_VERSION",
+  "Chips&Media Wave511 video decoder firmware": "WAVE511_FIRMWARE_VERSION",
+  "Intel xe graphics firmware (Lunar Lake GuC, HuC, GSC)": "XE_FIRMWARE_VERSION",
+  "Intel graphics firmware (Lunar Lake DMC, Meteor Lake, Arrow Lake)": "XE_FIRMWARE_VERSION"
+ },
+ "decisions": {
+  "cirrus-audio-firmware": {
    "status": "decided",
    "decision": "project owner: accepted the Cirrus Logic agreement, including record keeping (4g), export control (7) and no assignment or sub-licence (8), 2026-12-17"
   },
-  {
-   "id": "intel-wifi-firmware",
-   "name": "Intel Wi-Fi firmware (8265, 9260, 9560, AX211)",
-   "when": "program:intel-wifi-firmware",
-   "license": "LicenseRef-iwlwifi-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/intel-wifi-firmware/LICENCE.iwlwifi_firmware"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "mt792x-firmware",
-   "name": "MediaTek MT7920, MT7921, MT7922 and MT7925 Wi-Fi firmware",
-   "when": "program:mt792x-firmware",
-   "license": "LicenseRef-mediatek-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/mt792x-firmware/LICENCE.mediatek"
-   ],
-   "paths": [],
-   "note": "Unmodified files, for use with devices containing MediaTek chipsets only, not as part of the Linux kernel and not under the GNU GPL or LGPL."
-  },
-  {
-   "id": "brcmbt-firmware",
-   "name": "Broadcom/Cypress UART Bluetooth firmware (Raspberry Pi 4, BCM4345C0)",
-   "when": "program:brcmbt-firmware",
-   "license": "LicenseRef-cypress-eula (redistribution allowed)",
-   "upstream": "RPi-Distro bluez-firmware; licence text from linux-firmware",
-   "version": "1.2-9+rpt4",
-   "notices": [
-    "/usr/share/licenses/brcmbt-firmware/LICENCE.cypress",
-    "/usr/share/licenses/brcmbt-firmware/bluez-firmware.copyright"
-   ],
-   "paths": [],
-   "note": "Object code only, solely for use with Cypress integrated circuits (selected only by the Raspberry Pi 4 image); the licence forbids modification and reverse engineering."
-  },
-  {
-   "id": "bcm43455-firmware",
-   "name": "Broadcom/Cypress BCM43455 SDIO WiFi firmware, CLM and NVRAM (Raspberry Pi 4)",
-   "when": "program:bcm43455-firmware",
-   "license": "LicenseRef-cypress-eula (redistribution allowed); the NVRAM values are also published under GPL-2.0-or-later",
-   "upstream": "RPi-Distro firmware-nonfree; licence texts from linux-firmware",
-   "version": "1:20260519-1~bpo13+1+rpt1",
-   "notices": [
-    "/usr/share/licenses/bcm43455-firmware/LICENCE.cypress",
-    "/usr/share/licenses/bcm43455-firmware/GPL-2",
-    "/usr/share/licenses/bcm43455-firmware/firmware-nonfree.copyright"
-   ],
-   "paths": [],
-   "note": "Firmware and CLM: object code only, solely for use with Cypress integrated circuits (selected only by the Raspberry Pi 4 image); the licence forbids modification and reverse engineering. The NVRAM is used as firmware-nonfree distributes it under the Cypress licence; linux-firmware publishes the same values under GPL-2.0+, so the GPL-2 text is installed with it. The NVRAM text is its own source form and no zedBSD code links with any of these files.",
+  "bcm43455-firmware": {
    "status": "decided",
    "decision": "project owner: put the GPL licence file with the NVRAM"
   },
-  {
-   "id": "intelbt-firmware",
-   "name": "Intel Bluetooth firmware (AX211, Solar)",
-   "when": "program:intelbt-firmware",
-   "license": "LicenseRef-ibt-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/intelbt-firmware/LICENCE.ibt_firmware"
-   ],
-   "paths": [],
-   "note": "Unmodified binaries only; the licence forbids reverse engineering."
-  },
-  {
-   "id": "rtl8822b-firmware",
-   "name": "Realtek RTL8822B firmware",
-   "when": "program:rtl8822b-firmware",
-   "license": "LicenseRef-rtlwifi-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/rtl8822b-firmware/LICENCE.rtlwifi_firmware.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "amd-navi-firmware",
-   "name": "AMD Navi10 GPU firmware (PSP, SMU, GFX, SDMA)",
-   "when": "program:amd-navi-firmware",
-   "license": "LicenseRef-amdgpu-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/amd-navi-firmware/LICENSE.amdgpu"
-   ],
-   "paths": [],
-   "note": "Binary form only, unmodified, with the licence's notice and disclaimers; the licence forbids reverse engineering, decompilation and disassembly."
-  },
-  {
-   "id": "mali-csf-firmware",
-   "name": "Arm Mali CSF GPU firmware (Mali-G310, ODROID-C5)",
-   "when": "program:mali-csf-firmware",
-   "license": "LicenseRef-arm-mali-csffw (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/mali-csf-firmware/LICENCE.mali_csffw"
-   ],
-   "paths": [],
-   "note": "The whole software with its notices and the licence; use solely with Mali-based products; the licence forbids reverse engineering except as the law permits and is subject to export control laws."
-  },
-  {
-   "id": "wave511-firmware",
-   "name": "Chips&Media Wave511 video decoder firmware (VisionFive 2)",
-   "when": "program:wave511-firmware",
-   "license": "LicenseRef-chipsmedia-wave511 (binary redistribution allowed)",
-   "upstream": "starfive-tech/soft_3rdpart",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/wave511-firmware/LICENSE.txt"
-   ],
-   "paths": [],
-   "note": "Binary form only, with the copyright notice, the conditions and the disclaimer; the licence forbids reverse engineering, decompilation and disassembly."
-  },
-  {
-   "id": "amlogic-s7d-bootloader",
-   "name": "ODROID-C5 bootloader (Amlogic S905X5M boot stages BL2-BL32 and Hardkernel's U-Boot)",
-   "when": "program:amlogic-s7d-bootloader",
-   "license": "LicenseRef-amlogic-boot-stages (only for use on the ODROID-C5) AND GPL-2.0-only (U-Boot)",
-   "upstream": "Hardkernel's official ODROID-C5 image ubuntu-22.04-gnome-desktop-odroidc5-20260610-bsp-boot.img.xz, kept in the zedBSD firmware repository",
-   "version": "odroidc5-20260610",
-   "notices": [
-    "/usr/share/licenses/amlogic-s7d-bootloader/LICENSE.amlogic",
-    "/usr/share/licenses/amlogic-s7d-bootloader/GPL-2",
-    "/usr/share/licenses/amlogic-s7d-bootloader/amlogic-s7d-bootloader.notice"
-   ],
-   "paths": [],
-   "note": "The image's sectors 1-6538, written to the SD card's sectors 1-6538, not into the root file system. Amlogic's licence forbids redistribution and use without its prior written permission, which Hardkernel holds for its ODROID-C5 images; redistributed unmodified and only for use on the ODROID-C5. U-Boot is GPL-2.0 (the GPL-2 text is installed) and its source is Hardkernel's (github.com/hardkernel/u-boot branch odroidc5-v2023.01, commit c99f3409d5, on git.odroid.com; the notice).",
+  "amlogic-s7d-bootloader": {
    "status": "decided",
    "decision": "project owner: the bootloader of Hardkernel's ODROID-C5 image may be redistributed for use on this board, in the zedBSD firmware repository with Amlogic's licence; the official image itself is kept there unmodified"
   },
-  {
-   "id": "powervr-firmware",
-   "name": "Imagination PowerVR Rogue GPU firmware (BXE-4-32, VisionFive 2)",
-   "when": "program:powervr-firmware",
-   "license": "LicenseRef-powervr-firmware (redistribution allowed)",
-   "upstream": "imagination/linux-firmware (powervr branch)",
-   "version": "1.1.OS@6976702",
-   "notices": [
-    "/usr/share/licenses/powervr-firmware/LICENSE.powervr"
-   ],
-   "paths": [],
-   "note": "Binary form only, unmodified, with the licence's notice and disclaimer; the licence forbids reverse engineering, decompilation and disassembly, and limits use to products licensed by Imagination."
-  },
-  {
-   "id": "nvidia-gsp-firmware",
-   "name": "NVIDIA GSP-RM firmware (Turing, Ampere, Ada)",
-   "when": "program:nvidia-gsp-firmware",
-   "license": "LicenseRef-nvidia-firmware (redistribution allowed)",
-   "upstream": "linux-firmware",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/nvidia-gsp-firmware/LICENCE.nvidia"
-   ],
-   "paths": [],
-   "note": "Redistributed under the licence's open source exception (section 2.1.2): unmodified, for use on an operating system under an OSI-approved licence, with a copy of the licence; the licence forbids reverse engineering and translation and limits use to NVIDIA processors."
-  },
-  {
-   "id": "ffmpeg",
-   "name": "FFmpeg libraries (libavutil, libswresample, libavcodec, libavformat, libswscale)",
-   "when": "program:libavcodec",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "ffmpeg.org (port, zedBSD-ports)",
-   "version": "ext:libavcodec",
-   "notices": [
-    "/usr/share/licenses/ffmpeg/COPYING.LGPLv2.1",
-    "/usr/share/licenses/ffmpeg/LICENSE.md"
-   ],
-   "paths": [],
-   "note": "LGPL 2.1 or later as built (no --enable-gpl, --enable-version3 or --enable-nonfree; configure must report it). Shared libraries, so they can be replaced. In the image together with a simple player; the corresponding source is the upstream tarball with no patches and the configure options in the port Makefile.",
+  "ffmpeg": {
    "status": "decided",
    "decision": "project owner: libavcodec in the image from beta 1, with a simple player"
   }
- ]
+ }
 }

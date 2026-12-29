@@ -263,7 +263,11 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansGeorgian-O
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansEthiopic-OFL.txt,userland/desktop/fonts/noto-sans-ethiopic/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansLao-OFL.txt,userland/desktop/fonts/noto-sans-lao/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansThaana-OFL.txt,userland/desktop/fonts/noto-sans-thaana/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/+LICENSE,userland/base/licenses/keiland-fonts/+LICENSE))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland/+LICENSE,userland/base/licenses/keiland/+LICENSE))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/LICENSE,LICENSE))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/+LICENSE,userland/base/licenses/zedbsd/+LICENSE))
 
 # The emoji font is the file committed with its directory.
 KEILAND_LINUX_EMOJI := userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf
@@ -276,3 +280,4 @@ KEILAND_LINUX_ALL += $(KEILAND_LINUX_BUILD)/share/fonts/keiland-emoji.ttf
 KEILAND_LINUX_INSTALL += share/fonts/keiland-emoji.ttf
 
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/+LICENSE,userland/base/licenses/noto-color-emoji/+LICENSE))
