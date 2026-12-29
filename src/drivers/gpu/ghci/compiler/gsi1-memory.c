@@ -1524,16 +1524,13 @@ lower_raw(
 
 		/*
 		 * In a padded group whose loops contain a barrier, lanes past the
-		 * workgroup read without mutating so they see a consistent value,
-		 * then leave EXEC before the atomic runs.
+		 * workgroup keep their shared pre-read so they see a consistent LDS
+		 * value, while global atomics leave EXEC before touching memory so
+		 * surplus lanes never issue global pre-reads.
 		 */
 		if (lowering->padded_active != GSI1_NO_OPERAND) {
-			if (dst != GSI1_NO_OPERAND && lowering->last_use[instruction->dst] != 0U) {
-				if (shared != 0)
-					gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_CUSTOM0, GSI1_F3_LDS, dst, address, 0, 0U));
-				else
-					gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LW, dst, address, 0, GSI1_LD_PLAIN));
-			}
+			if (shared != 0 && dst != GSI1_NO_OPERAND && lowering->last_use[instruction->dst] != 0U)
+				gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_CUSTOM0, GSI1_F3_LDS, dst, address, 0, 0U));
 			error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
 			if (error != 0)
 				return error;
@@ -1586,7 +1583,13 @@ lower_raw(
 		if (error != 0)
 			return error;
 	}
-	if (instruction->op == DRV_GPU_IR_STORE_RAW && lowering->padded_active != GSI1_NO_OPERAND) {
+	/*
+	 * A padded group's active mask narrows all raw stores and global raw
+	 * loads so surplus lanes never issue global reads or memory writes;
+	 * shared raw loads remain unmasked.
+	 */
+	if (lowering->padded_active != GSI1_NO_OPERAND &&
+	    (instruction->op == DRV_GPU_IR_STORE_RAW || shared == 0)) {
 		error = gsi1_narrow_exec(lowering, &save, lowering->padded_active);
 		if (error != 0)
 			return error;
