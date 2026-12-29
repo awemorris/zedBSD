@@ -16,6 +16,7 @@
     var namespaceOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'namespaceURI').get;
     var localNameOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'localName').get;
     var prefixOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'prefix').get, hasAttributesOf = g.Element.prototype.hasAttributes;
+    var hasAttributeOf = g.Element.prototype.hasAttribute;
     var hasChildNodesOf = g.Node.prototype.hasChildNodes, parentOf = Object.getOwnPropertyDescriptor(g.Node.prototype, 'parentNode').get;
     var documentOf = Object.getOwnPropertyDescriptor(g.Node.prototype, 'ownerDocument').get;
     var SAFE_ARRAY = Array, ARRAY_IS_ARRAY = Array.isArray, ARRAY_FROM = Array.from;
@@ -83,6 +84,7 @@
       if (typeof f !== 'function') return;
       try {
         if (args.length === 0) native.callAs(p.by, f, element);
+        else if (args.length === 1) native.callAs(p.by, f, element, args[0]);
         else if (args.length === 2) native.callAs(p.by, f, element, args[0], args[1]);
         else native.callAs(p.by, f, element, args[0], args[1], args[2], args[3]);
       } catch (e) { report(e); }
@@ -96,6 +98,21 @@
       if (!live.has(element)) return;
       live.delete(element);
       callback(element, 'disconnectedCallback', []);
+    }
+    // What a form-associated element was last told: its form owner and whether it was disabled (none and not, before the first).
+    var FORM_STATE = new SAFE_WEAK_MAP();
+    // Tells a form-associated element of the form owner and disabledness that are new to it, the form first, or the disabledness
+    // first when ownFirst (its own disabled attribute, after its upgrade).  What it was told is kept before a callback runs, so a
+    // change a callback makes is told once.
+    function formNews(element, form, disabled, ownFirst) {
+      var state = WEAK_MAP_GET(FORM_STATE, element), newForm, newDisabled;
+      newForm = (state === undefined ? null : state.form) !== form;
+      newDisabled = (state === undefined ? false : state.disabled) !== disabled;
+      if (!newForm && !newDisabled) return;
+      WEAK_MAP_SET(FORM_STATE, element, { __proto__: null, form: form, disabled: disabled });
+      if (ownFirst && newDisabled) callback(element, 'formDisabledCallback', [disabled]);
+      if (newForm) callback(element, 'formAssociatedCallback', [form]);
+      if (!ownFirst && newDisabled) callback(element, 'formDisabledCallback', [disabled]);
     }
     // What is wrong with the result of a constructor run by the method named by sync to make an element of the name element has
     // (HTML's checks, in their order, with Chromium's messages), or null when it may be returned.
@@ -169,6 +186,8 @@
       native.setCustomState(element, true);
       for (i = 0; i < initial.length; i++) callback(element, 'attributeChangedCallback', initial[i]);
       if (element.isConnected) connect(element);
+      // A form-associated element hears of the form and disabledness it was built in.
+      if (p.form) formNews(element, native.internalsForm(element), native.controlDisabled(element), REFLECT_APPLY(hasAttributeOf, element, ['disabled']));
     }
     // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in
     // shadow-including tree order, closed shadow trees too.  With sweep, each shadow root met is watched first.
@@ -218,6 +237,9 @@
           continue;
         }
         if (r.type === 'moved') { movedTree(r.target); continue; }
+        // A form-associated element's form owner or disabledness may have changed: the record holds both as they were then.
+        if (r.type === 'forms') { n = r.target; if (ours(n)) formNews(n, r.previousSibling, r.nextSibling !== null, false); continue; }
+        if (r.type === 'formreset') { if (ours(r.target)) callback(r.target, 'formResetCallback', []); continue; }
         // A copy or a parsed fragment a call made: its elements are built before the call returns.
         if (r.type === 'made') { upgradeTree(r.target); continue; }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
@@ -321,6 +343,8 @@
         noInternals: listed(features, 'internals'), noShadow: listed(features, 'shadow') });
       byName.set(name, definition);
       byCtor.set(ctor, definition);
+      // A definition with form callbacks has the changes of its elements' forms recorded.
+      if (form && (typeof callbacks.formAssociatedCallback === 'function' || typeof callbacks.formResetCallback === 'function' || typeof callbacks.formDisabledCallback === 'function')) native.customForms();
       startWatching();
       // The candidates are the elements of the name only; the shadow roots are met (and watched) by the first definition's walk and by the ones that add a name.
       found = concerned(document, name, !swept || grown);

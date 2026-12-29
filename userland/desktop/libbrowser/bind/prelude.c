@@ -220,6 +220,7 @@ static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_internals_element(const vm_value *args, unsigned count);
+static int prelude_custom_forms(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_internals_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_internals_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_internals_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -12222,6 +12223,7 @@ prelude_set_custom_state(
 {
 	struct dom_node *node;
 	struct dom_element *element;
+	struct bind_window *window;
 	vm_value given;
 	vm_value form;
 	int built;
@@ -12245,6 +12247,11 @@ prelude_set_custom_state(
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 	}
 
+	/* One that names its form makes a change of an id worth looking at. */
+	window = bind_document_window(node->document);
+	if (form == VM_VALUE_TRUE && window != NULL && dom_attribute_ascii(element, "form") != NULL)
+		window->custom_form_ids = 1;
+
 	/* It is one no longer: what it said of its validity is taken back while it still is one, and then the mark. */
 	if (form == VM_VALUE_FALSE && (node->flags & DOM_NODE_FORM_CUSTOM) != 0U) {
 		status = dom_control_set_internals(element, 0U);
@@ -12254,6 +12261,29 @@ prelude_set_custom_state(
 		node->flags &= ~DOM_NODE_FORM_CUSTOM;
 		dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
 	}
+	return 0;
+}
+
+/* customForms(): a definition has form callbacks, so the window's form-associated custom elements are recorded when their forms change. */
+static int
+prelude_custom_forms(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window != NULL)
+		window->custom_forms = 1;
+
+	/* Succeeded: the window records its changes from now on. */
 	return 0;
 }
 
@@ -14920,6 +14950,10 @@ bind_reset_form(
 		status = dom_form_reset(form);
 	if (status == 0 && !*canceled)
 		status = bind_form_reset_outputs(realm, form);
+
+	/* The form-associated custom elements are told after the other controls have their defaults back. */
+	if (status == 0 && !*canceled)
+		status = bind_mutation_forms_reset(window, form);
 	form->resetting = 0;
 
 	/* The root, released whatever happened. */
@@ -15409,6 +15443,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCustomState", 3, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "customForms", 0, prelude_custom_forms, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "customForms", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "internalsFlags", 2, prelude_internals_flags, NULL, &function);
 	if (status == 0)

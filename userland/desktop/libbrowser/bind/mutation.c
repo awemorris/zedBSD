@@ -68,7 +68,22 @@ enum mutation_record_kind {
 	/* A node moved inside its Document's tree (the custom elements' observer only). */
 	MUTATION_RECORD_MOVED,
 	/* A call made a new tree of nodes: the target is its root (the custom elements' observer only). */
-	MUTATION_RECORD_MADE
+	MUTATION_RECORD_MADE,
+	/*
+	 * A form-associated custom element's form owner or disabledness may have changed: previous is the owner then (NULL for
+	 * none) and next the element itself when it was disabled, NULL otherwise (the custom elements' observer only).
+	 */
+	MUTATION_RECORD_FORMS,
+	/* The form of a form-associated custom element was reset (the custom elements' observer only). */
+	MUTATION_RECORD_RESET
+};
+
+/* Which form-associated custom elements of a tree a walk records. */
+enum mutation_forms_mode {
+	/* Every one, those in shadow trees too. */
+	MUTATION_FORMS_ALL,
+	/* Those of the tree itself that name their form with a form attribute. */
+	MUTATION_FORMS_NAMED
 };
 
 /* Which registrations of one observer a purge removes from a list. */
@@ -407,6 +422,12 @@ static int mutation_record_publish(struct mutation_observer *observer, struct bi
 static int mutation_record_of(struct vm_realm *realm, vm_value receiver, struct mutation_record **record);
 static int mutation_observer_of(struct vm_realm *realm, vm_value receiver, struct mutation_observer **observer);
 static struct bind_window *mutation_window_for(struct vm_realm *realm, struct dom_node *node);
+static int mutation_forms_watched(const struct bind_window *window);
+static int mutation_forms_element(const struct dom_node *node);
+static int mutation_forms_record(struct bind_window *window, struct dom_element *element, int kind);
+static int mutation_forms_tree(struct bind_window *window, struct dom_node *root, int mode);
+static struct dom_node *mutation_tree_following(const struct dom_node *node, const struct dom_node *root);
+static int mutation_tree_has_id(const struct dom_node *root);
 static int mutation_record_list(struct vm_realm *realm, struct mutation_record *record, int removed, vm_value *result);
 static int mutation_observe(struct mutation_observer *observer, struct dom_node *node, const struct mutation_settings *settings);
 static int mutation_options(struct vm_realm *realm, vm_value options, struct mutation_settings *settings, vm_value *filter);
@@ -963,6 +984,13 @@ bind_mutation_moved(
 	if (status != 0)
 		return status;
 
+	/* A move reports no child-list change of its own, so the moved form-associated elements are recorded here. */
+	if (window->custom_forms) {
+		status = mutation_forms_tree(window, node, MUTATION_FORMS_ALL);
+		if (status != 0)
+			return status;
+	}
+
 	/* Succeeded: the observer hears of the move. */
 	return 0;
 }
@@ -1019,6 +1047,228 @@ bind_mutation_made(
 		return status;
 
 	/* Succeeded: the observer builds the elements. */
+	return 0;
+}
+
+/*
+ * Records, for the custom elements' observer, the form-associated custom
+ * elements whose form owner or disabledness a change of the children of
+ * parent may have changed: those of the added or removed nodes, those of
+ * parent when a disabled fieldset gained or lost a legend, and those that
+ * name their form when an element with an id moved.  A move is recorded by
+ * bind_mutation_moved instead.
+ */
+int
+bind_mutation_forms_children(
+	struct bind_window *window,
+	struct dom_node *parent,
+	struct dom_node *const *nodes,
+	size_t count)
+{
+	struct vm_cell *stack_roots[MUTATION_STACK_ROOTS];
+	struct vm_cell **roots;
+	struct dom_element *host;
+	struct dom_node *top;
+	struct vm_heap *heap;
+	size_t registered;
+	size_t index;
+	int watched;
+	int legend;
+	int named;
+	int fieldset;
+	int status;
+
+	/* Only a window with a form-associated definition hears of them. */
+	watched = mutation_forms_watched(window);
+	if (!watched || parent->document->moving || count == 0)
+		return 0;
+
+	/* The parent and the nodes (removed ones are no longer in a tree) stay alive while records are allocated. */
+	if (count > SIZE_MAX - 1U)
+		return ENOMEM;
+	roots = stack_roots;
+	if (count + 1U > MUTATION_STACK_ROOTS) {
+		roots = calloc(count + 1U, sizeof(*roots));
+		if (roots == NULL)
+			return ENOMEM;
+	}
+	heap = parent->document->heap;
+	status = 0;
+	for (registered = 0; registered < count + 1U; registered++) {
+		if (registered == 0U) {
+			roots[registered] = &parent->cell;
+		} else {
+			roots[registered] = &nodes[registered - 1U]->cell;
+		}
+		status = vm_heap_add_root(heap, &roots[registered]);
+		if (status != 0)
+			break;
+	}
+
+	/* Every element of the nodes, and what the nodes tell of the others. */
+	legend = 0;
+	named = 0;
+	for (index = 0; index < count && status == 0; index++) {
+		if (nodes[index]->type != DOM_ELEMENT)
+			continue;
+		status = mutation_forms_tree(window, nodes[index], MUTATION_FORMS_ALL);
+		if (dom_element_is(nodes[index], DOM_NS_HTML, DOM_TAG_LEGEND))
+			legend = 1;
+		if (window->custom_form_ids && !named)
+			named = mutation_tree_has_id(nodes[index]);
+	}
+
+	/* A disabled fieldset whose first legend may have changed disables other elements now. */
+	fieldset = dom_element_is(parent, DOM_NS_HTML, DOM_TAG_FIELDSET);
+	if (status == 0 && legend && fieldset) {
+		host = (struct dom_element *)parent;
+		if (dom_attribute_ascii(host, "disabled") != NULL)
+			status = mutation_forms_tree(window, parent, MUTATION_FORMS_ALL);
+	}
+
+	/* An element with an id may be the form an attribute names. */
+	if (status == 0 && named) {
+		top = dom_tree_root(parent);
+		status = mutation_forms_tree(window, top, MUTATION_FORMS_NAMED);
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(heap, &roots[registered]);
+	}
+	if (roots != stack_roots)
+		free(roots);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the elements the change concerns have their records. */
+	return 0;
+}
+
+/*
+ * Records the form-associated custom elements an attribute change concerns:
+ * the element itself for its own disabled or form attribute, those under a
+ * fieldset for its disabled attribute, and those that name their form for an
+ * id.
+ */
+int
+bind_mutation_forms_attribute(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct vm_string *name,
+	int ns)
+{
+	struct dom_node *top;
+	struct vm_cell *held;
+	int watched;
+	int flagged;
+	int disabled;
+	int form;
+	int fieldset;
+	int id;
+	int status;
+
+	/* Only a window with a form-associated definition hears of them, and only of attributes in no namespace. */
+	watched = mutation_forms_watched(window);
+	if (!watched || ns != DOM_NS_NONE)
+		return 0;
+	flagged = mutation_forms_element(&element->node);
+	disabled = vm_string_equal_ascii(name, "disabled");
+	form = vm_string_equal_ascii(name, "form");
+	id = vm_string_equal_ascii(name, "id");
+	fieldset = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FIELDSET);
+
+	/* The element's own answers. */
+	if (flagged && form)
+		window->custom_form_ids = 1;
+	if (flagged && (disabled || form)) {
+		held = &element->node.cell;
+		status = vm_heap_add_root(element->node.document->heap, &held);
+		if (status != 0)
+			return status;
+		status = mutation_forms_record(window, element, MUTATION_RECORD_FORMS);
+		vm_heap_remove_root(element->node.document->heap, &held);
+		if (status != 0)
+			return status;
+	}
+
+	/* The elements a fieldset disables. */
+	if (fieldset && disabled) {
+		status = mutation_forms_tree(window, &element->node, MUTATION_FORMS_ALL);
+		if (status != 0)
+			return status;
+	}
+
+	/* An id may be the form an attribute names. */
+	if (id && window->custom_form_ids) {
+		top = dom_tree_root(&element->node);
+		status = mutation_forms_tree(window, top, MUTATION_FORMS_NAMED);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the elements the attribute concerns have their records. */
+	return 0;
+}
+
+/*
+ * Records the form-associated custom elements a form owns after its reset, in
+ * tree order, so that each is told to reset itself.
+ */
+int
+bind_mutation_forms_reset(
+	struct bind_window *window,
+	struct dom_element *form)
+{
+	struct dom_element *element;
+	struct dom_element *owner;
+	struct dom_node *root;
+	struct dom_node *walk;
+	struct vm_cell *held[2];
+	struct vm_heap *heap;
+	size_t registered;
+	int watched;
+	int concerned;
+	int status;
+
+	/* Only a window with a form-associated definition hears of them. */
+	watched = mutation_forms_watched(window);
+	if (!watched)
+		return 0;
+
+	/* The tree and the form stay alive while records are allocated. */
+	root = dom_tree_root(&form->node);
+	heap = form->node.document->heap;
+	held[0] = &root->cell;
+	held[1] = &form->node.cell;
+	status = 0;
+	for (registered = 0; registered < 2U; registered++) {
+		status = vm_heap_add_root(heap, &held[registered]);
+		if (status != 0)
+			break;
+	}
+
+	/* Each element of the tree the form owns, in tree order. */
+	for (walk = root; walk != NULL && status == 0; walk = mutation_tree_following(walk, root)) {
+		concerned = mutation_forms_element(walk);
+		if (!concerned)
+			continue;
+		element = (struct dom_element *)walk;
+		owner = dom_form_owner(element);
+		if (owner == form)
+			status = mutation_forms_record(window, element, MUTATION_RECORD_RESET);
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(heap, &held[registered]);
+	}
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the form's elements have their records. */
 	return 0;
 }
 
@@ -1210,6 +1460,156 @@ mutation_custom_watches(
 		if (!registrations[index].transient && registrations[index].core->observer == observer)
 			return 1;
 	}
+	return 0;
+}
+
+/* Whether a window's form-associated custom elements are to hear of their forms. */
+static int
+mutation_forms_watched(
+	const struct bind_window *window)
+{
+	/* A detached window, or one with no such definition, hears of nothing. */
+	if (window == NULL || window->detached || window->custom_observer == NULL || !window->custom_forms)
+		return 0;
+
+	/* Succeeded: the window hears of them. */
+	return 1;
+}
+
+/* Whether a node is a built form-associated custom element. */
+static int
+mutation_forms_element(
+	const struct dom_node *node)
+{
+	/* Only an element its definition built is told of its form. */
+	if (node->type != DOM_ELEMENT || (node->flags & DOM_NODE_FORM_CUSTOM) == 0U)
+		return 0;
+	if (((const struct dom_element *)node)->custom_state != DOM_CUSTOM_BUILT)
+		return 0;
+
+	/* Succeeded: it is one. */
+	return 1;
+}
+
+/*
+ * Queues one record of a form-associated custom element for the custom elements' observer: its form owner and
+ * disabledness as they are now (MUTATION_RECORD_FORMS), or its form's reset.  The caller keeps the element alive.
+ */
+static int
+mutation_forms_record(
+	struct bind_window *window,
+	struct dom_element *element,
+	int kind)
+{
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *owner;
+	struct dom_element *form;
+	int disabled;
+	int status;
+
+	observer = (struct mutation_observer *)window->custom_observer;
+	owner = mutation_owner_window(observer);
+	if (owner == NULL)
+		return 0;
+	status = mutation_record_create(owner->realm->heap, kind, &element->node, &record);
+	if (status != 0)
+		return status;
+
+	/* The answers are kept in the record: a later change in the same call must not replace them. */
+	if (kind == MUTATION_RECORD_FORMS) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			record->previous = &form->node;
+		disabled = dom_element_disabled(element);
+		if (disabled)
+			record->next = &element->node;
+	}
+	status = mutation_record_publish(observer, owner, record);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the record waits for delivery. */
+	return 0;
+}
+
+/* Records the form-associated custom elements under root (and root) that the mode names, in tree order. */
+static int
+mutation_forms_tree(
+	struct bind_window *window,
+	struct dom_node *root,
+	int mode)
+{
+	struct dom_element *element;
+	struct dom_node *walk;
+	struct vm_cell *held;
+	struct vm_heap *heap;
+	int concerned;
+	int status;
+
+	/* The tree stays alive while records are allocated. */
+	heap = root->document->heap;
+	held = &root->cell;
+	status = vm_heap_add_root(heap, &held);
+	if (status != 0)
+		return status;
+
+	/* One record for each element the mode takes. */
+	walk = root;
+	while (walk != NULL && status == 0) {
+		concerned = mutation_forms_element(walk);
+		element = (struct dom_element *)walk;
+		if (concerned && (mode == MUTATION_FORMS_ALL || dom_attribute_ascii(element, "form") != NULL))
+			status = mutation_forms_record(window, element, MUTATION_RECORD_FORMS);
+		if (mode == MUTATION_FORMS_ALL) {
+			walk = dom_shadow_following(walk, root);
+		} else {
+			walk = mutation_tree_following(walk, root);
+		}
+	}
+	vm_heap_remove_root(heap, &held);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the tree's elements have their records. */
+	return 0;
+}
+
+/* The node after one in tree order within the tree of root, shadow trees not entered, or NULL at its end. */
+static struct dom_node *
+mutation_tree_following(
+	const struct dom_node *node,
+	const struct dom_node *root)
+{
+	/* A first child, else a next sibling of the node or of an ancestor below root. */
+	if (node->first_child != NULL)
+		return node->first_child;
+	while (node != root && node->next == NULL)
+		node = node->parent;
+	if (node == root)
+		return NULL;
+
+	/* Succeeded: the next node. */
+	return node->next;
+}
+
+/* Whether an element of the tree of root, shadow trees not entered, has a non-empty id. */
+static int
+mutation_tree_has_id(
+	const struct dom_node *root)
+{
+	const struct dom_node *walk;
+	const struct vm_string *id;
+
+	for (walk = root; walk != NULL; walk = mutation_tree_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		id = dom_attribute_ascii((const struct dom_element *)walk, "id");
+		if (id != NULL && id->length != 0U)
+			return 1;
+	}
+
+	/* Succeeded: no element of the tree has one. */
 	return 0;
 }
 
@@ -2864,6 +3264,10 @@ mutation_record_type_get(
 		status = bind_string(realm, "moved", result);
 	} else if (record->kind == MUTATION_RECORD_MADE) {
 		status = bind_string(realm, "made", result);
+	} else if (record->kind == MUTATION_RECORD_FORMS) {
+		status = bind_string(realm, "forms", result);
+	} else if (record->kind == MUTATION_RECORD_RESET) {
+		status = bind_string(realm, "formreset", result);
 	} else {
 		status = bind_string(realm, "childList", result);
 	}
