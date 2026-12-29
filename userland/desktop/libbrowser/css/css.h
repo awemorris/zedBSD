@@ -2094,6 +2094,8 @@ struct css_style {
 	struct vm_string *view_transition_class;
 	/* The one animation's name (NULL for none), its duration and delay in seconds, and whether it is paused. */
 	struct vm_string *animation_name;
+	/* The root of the tree of the style rule that wrote animation-name (NULL for the document); it is only compared, never read. */
+	const void *animation_tree;
 	float animation_duration;
 	float animation_delay;
 	int animation_paused;

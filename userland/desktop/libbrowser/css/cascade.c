@@ -25556,6 +25556,10 @@ cascade_apply(
 	case CSS_PROP_ANIMATION_DIRECTION:
 		/* Each of these has a value for every animation. */
 		cascade_animation_list_apply(engine, style, property, value);
+
+		/* The names are looked up in the tree of the rule that wrote them. */
+		if (property == CSS_PROP_ANIMATION_NAME)
+			style->animation_tree = engine->work.apply_tree;
 		break;
 	case CSS_PROP_MIX_BLEND_MODE:
 		style->mix_blend_mode = value->keyword;
@@ -27057,6 +27061,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ANIMATION_NAME:
 		style->animation_name = parent->animation_name;
+		style->animation_tree = parent->animation_tree;
 		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_DURATION:
@@ -37107,6 +37112,7 @@ cascade_style_passes_same(
 	mixed.transition_timing = kept->transition_timing;
 	mixed.transition_behavior = kept->transition_behavior;
 	mixed.animation_name = kept->animation_name;
+	mixed.animation_tree = kept->animation_tree;
 	mixed.animation_duration = kept->animation_duration;
 	mixed.animation_delay = kept->animation_delay;
 	mixed.animation_paused = kept->animation_paused;
