@@ -2692,7 +2692,9 @@ home_draw_tile(
 /*
  * Draws the search text at the top, on a faint pill (no search box).  In
  * kana input a block follows the text (the search's cursor is always at its
- * end); nothing else draws a cursor here.
+ * end), the composed one included when its cursor is at its end; a cursor
+ * inside the composed text is drawn with it (compose-text.c).  Nothing else
+ * draws a cursor here.
  */
 static void
 home_draw_search(
@@ -2710,6 +2712,7 @@ home_draw_search(
 	int32_t cell;
 	int32_t x;
 	int32_t y;
+	int kana;
 
 	/* The text's width with the one being composed after it, and the pill a little wider, centred under the system bar. */
 	typed = glass_text_width(server, SIZE_SEARCH, server->home_query);
@@ -2718,11 +2721,24 @@ home_draw_search(
 	x = ((int32_t)server->width - width) / 2;
 	y = KWL_GLASS_BAR + 44;
 
-	/* The block of kana input, one full-width character after the text typed; the pill covers it, the text stays. */
+	/* Kana input draws a block, by the compositor's own field's mode. */
+	kana = 0;
+	if (server->ime != NULL && server->ime->field_mode == KWL_IME_MODE_KANA)
+		kana = 1;
+
+	/*
+	 * The block of kana input, one full-width character after the text typed
+	 * and composed; the pill covers it, the text stays.  An empty search has
+	 * none, unless a text is composed with its cursor at the end.
+	 */
 	cell = 0;
-	if (server->ime != NULL && server->ime->field_mode == KWL_IME_MODE_KANA &&
-	    server->home_query_length != 0U && server->home_preedit[0] == '\0')
-		cell = HOME_SEARCH_EM;
+	if (kana && server->home_preedit[0] == '\0') {
+		if (server->home_query_length != 0U)
+			cell = HOME_SEARCH_EM;
+	} else if (kana && server->home_preedit_range.caret) {
+		if (server->home_preedit_range.begin == strlen(server->home_preedit))
+			cell = HOME_SEARCH_EM;
+	}
 
 	memcpy(color, pill, sizeof(color));
 	color[3] = pill[3] * opacity;
@@ -2733,7 +2749,7 @@ home_draw_search(
 	color[3] = opacity;
 	glass_draw_text(server, command, SIZE_SEARCH, x, y + 28, server->home_query, (int32_t)server->width, color);
 	if (cell > 0)
-		glass_draw_solid(server, command, (float)(x + typed), (float)(y + 28 - 17), (float)cell, 19.0f, 0.0f, color);
+		glass_draw_solid(server, command, (float)(x + typed + composed), (float)(y + 28 - 17), (float)cell, 19.0f, 0.0f, color);
 	if (composed > 0) {
 		place.size = SIZE_SEARCH;
 		place.x = x + typed;
@@ -2743,6 +2759,7 @@ home_draw_search(
 		place.ground_height = 25;
 		place.caret_above = 17;
 		place.caret_height = 19;
+		place.kana = kana;
 		(void)kwl_compose_text_draw(server, command, &place, server->home_preedit, &server->home_preedit_range, color);
 	}
 }

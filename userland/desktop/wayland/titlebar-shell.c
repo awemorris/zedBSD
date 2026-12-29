@@ -2649,7 +2649,8 @@ shell_draw_crumb_box(
  * whole characters as fit, so that the cursor stays in sight.  Text being
  * composed is drawn at the cursor on its ground (compose-text.c), between
  * the text before it and the text after it.  In kana input the cursor is a
- * block over the next character, redrawn inside it in the ink's opposite.
+ * block over the next character, redrawn inside it in the ink's opposite,
+ * also while a text is composed (at the input method's cursor).
  */
 static void
 shell_draw_field_text(
@@ -2682,6 +2683,12 @@ shell_draw_field_text(
 	int32_t cell;
 	int32_t block;
 	unsigned kept;
+	int kana;
+
+	/* Kana input draws a block, by the compositor's own field's mode. */
+	kana = 0;
+	if (server->ime != NULL && server->ime->field_mode == KWL_IME_MODE_KANA)
+		kana = 1;
 
 	/* The input method's preedit, and the first character shown: the text to the cursor and the preedit fit. */
 	field = &shell_titlebar.field;
@@ -2755,6 +2762,7 @@ shell_draw_field_text(
 		place.ground_height = 18;
 		place.caret_above = 13;
 		place.caret_height = 16;
+		place.kana = kana;
 		(void)kwl_compose_text_draw(server, command, &place, field->preedit, &field->preedit_range, colour);
 		shown_length = 0U;
 	}
@@ -2787,9 +2795,21 @@ shell_draw_field_text(
 	/* The line drawn holds the text: it does not stay. */
 	shell_wipe(shell_field_line, used);
 
-	/* The field's cursor (while text is composed, the input method's was drawn with it). */
-	if (preedit_length != 0U || cursor_x > width)
+	/*
+	 * The field's cursor.  While text is composed, the input method's was
+	 * drawn with it, but for a block of kana input after its last character,
+	 * which goes where the text after it was drawn (only now, so that the
+	 * block stays on top of it).
+	 */
+	if (preedit_length != 0U) {
+		if (!kana || !field->preedit_range.caret)
+			return;
+		if (field->preedit_range.begin != preedit_length || preedit_width >= width - cursor_x)
+			return;
+		cursor_x += preedit_width;
+	} else if (cursor_x > width) {
 		return;
+	}
 
 	/* A block of kana input, within the field; a bar otherwise. */
 	block = cell;
@@ -2805,8 +2825,9 @@ shell_draw_field_text(
 
 /*
  * The width of the field's block caret: the next character's, or one em at
- * the text's end, in kana input with nothing composed or selected; else 0
- * (the bar), as for a character of no width.
+ * the text's end, in kana input with nothing selected, or with a text
+ * composed and the input method's cursor shown; else 0 (the bar, or no
+ * cursor while a segment is converted), as for a character of no width.
  */
 static int32_t
 shell_field_block_width(
@@ -2820,10 +2841,14 @@ shell_field_block_width(
 	if (server->ime == NULL || server->ime->field_mode != KWL_IME_MODE_KANA)
 		return 0;
 
-	/* Composed text and a selection keep the bar. */
+	/* A composed text takes the selection's place, and has a cursor only where the input method shows one. */
 	field = &shell_titlebar.field;
-	if (field->preedit[0] != '\0' || field->anchor != field->cursor)
+	if (field->preedit[0] != '\0') {
+		if (!field->preedit_range.caret)
+			return 0;
+	} else if (field->anchor != field->cursor) {
 		return 0;
+	}
 
 	/* At the end, one full-width character; else the next character, as the right arrow passes it. */
 	if (field->cursor >= field->length)
