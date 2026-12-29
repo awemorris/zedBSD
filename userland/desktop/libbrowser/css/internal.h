@@ -155,6 +155,8 @@ enum css_pseudo_class {
 	CSS_PSEUDO_USER_VALID,
 	CSS_PSEUDO_USER_INVALID,
 	CSS_PSEUDO_FULLSCREEN,
+	/* The user agent's sheet's own: the document element of a document with a fullscreen element below it. */
+	CSS_PSEUDO_FULLSCREEN_ANCESTOR,
 	/* The user agent's sheet's own: a box inside a <meter> that has the theme's look. */
 	CSS_PSEUDO_NATIVE_LOOK,
 	CSS_PSEUDO_HOVER,
@@ -1615,6 +1617,7 @@ struct css_query {
 
 /* The user agent's style sheet (ua.c). */
 extern const char css_user_agent_sheet[];
+extern const char css_user_agent_any_sheet[];
 
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);

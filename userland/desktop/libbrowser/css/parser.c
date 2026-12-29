@@ -305,7 +305,7 @@ static const struct parser_pseudo_name parser_pseudo_names[] = {
 	{ "double-button", CSS_PSEUDO_NEVER }, { "single-button", CSS_PSEUDO_NEVER }, { "no-button", CSS_PSEUDO_NEVER },
 	{ "corner-present", CSS_PSEUDO_NEVER }, { "window-inactive", CSS_PSEUDO_NEVER },
 	{ "-internal-autofill-previewed", CSS_PSEUDO_NEVER }, { "-internal-autofill-selected", CSS_PSEUDO_NEVER },
-	{ "-internal-native-look", CSS_PSEUDO_NATIVE_LOOK },
+	{ "-internal-native-look", CSS_PSEUDO_NATIVE_LOOK }, { "-internal-fullscreen-ancestor", CSS_PSEUDO_FULLSCREEN_ANCESTOR },
 	{ "-internal-dialog-in-top-layer", CSS_PSEUDO_NEVER }, { "-internal-popover-in-top-layer", CSS_PSEUDO_NEVER },
 	{ NULL, 0 }
 };
@@ -4439,7 +4439,7 @@ parser_pseudo(
 			return EINVAL;
 
 		/* The user agent's own pseudo-class is unknown anywhere else. */
-		if (simple->pseudo == CSS_PSEUDO_NATIVE_LOOK && !parser_user_agent)
+		if ((simple->pseudo == CSS_PSEUDO_NATIVE_LOOK || simple->pseudo == CSS_PSEUDO_FULLSCREEN_ANCESTOR) && !parser_user_agent)
 			return EINVAL;
 
 		/* What a pseudo-element draws has no focus of its own, so the focus of the element it is in does not reach it. */

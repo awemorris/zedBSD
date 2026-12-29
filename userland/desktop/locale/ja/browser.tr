@@ -17,5 +17,9 @@ msg	Copied text and images will be given to this site.	コピーした文字と�
 msg	Allow	許可
 # userland/desktop/locale/browser.keys:13
 msg	Block	ブロック
+# userland/desktop/locale/browser.keys:15
+msg	Press Esc to leave full screen	Esc キーで全画面を終了
+# userland/desktop/locale/browser.keys:16
+msg	Swipe up from the bottom edge to leave full screen	下の端から上へ払うと全画面を終了
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新しいタブ

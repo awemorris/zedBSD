@@ -129,6 +129,7 @@ struct frame_paint_key {
 	unsigned sandbox;
 	int window_focused;
 	int dark;
+	int fullscreen;
 	int viewport_width;
 	int viewport_height;
 	int screen_width;
@@ -6731,6 +6732,7 @@ frame_paint_key_read(
 	key->sandbox = window->sandbox;
 	key->window_focused = page->window_focused;
 	key->dark = window->dark;
+	key->fullscreen = window->window_fullscreen;
 	key->viewport_width = window->viewport_width;
 	key->viewport_height = window->viewport_height;
 	key->screen_width = window->screen_width;

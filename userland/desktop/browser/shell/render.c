@@ -305,25 +305,29 @@ shell_render_ack(
 }
 
 /*
- * Gives the drawing thread a picture to copy over the middle of every
- * frame from now on (pixels NULL or a size 0: none), on the window's
- * thread; it is copied, and the window is drawn again with it.  Memory
- * that runs out leaves the picture as it was (a line says so).
+ * Gives the drawing thread a picture to copy over every frame from now on
+ * (pixels NULL or a size 0: none), in the frame's middle
+ * (SHELL_OVERLAY_MIDDLE) or top rows below its top, on the window's thread;
+ * it is copied, and the window is drawn again with it.  Memory that runs out
+ * leaves the picture as it was (a line says so).
  */
 void
 shell_render_overlay(
 	struct shell_render *render,
 	const uint32_t *pixels,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	int top)
 {
-	/* A picture after none is a new card's, which no frame has shown yet. */
+	/* A picture in the middle after none, or after one elsewhere, is a new card's, which no frame has shown yet. */
 	kl_mutex_lock(&render->lock);
 
-	if (pixels != NULL && render->overlay.width == 0U) {
+	if (pixels != NULL && top == SHELL_OVERLAY_MIDDLE &&
+	    (render->overlay.width == 0U || render->overlay.top != SHELL_OVERLAY_MIDDLE)) {
 		render->card++;
 		render->card_us = 0U;
 	}
+	render->overlay.top = top;
 
 	kl_mutex_unlock(&render->lock);
 
@@ -370,7 +374,8 @@ shell_render_strip(
 }
 
 /*
- * Places a picture copied over a frame of a size: in its middle, cut to
+ * Places a picture copied over a frame of a size: in its middle, or its
+ * top rows below the frame's top (as high as it fits), cut to
  * the frame (the part of the picture left of and above the frame's edge
  * when it is larger).  A frame without room gets a place of size 0.
  */
@@ -389,9 +394,14 @@ shell_render_place_overlay(
 	if (place->height > (int)height)
 		place->height = (int)height;
 
-	/* In the middle. */
+	/* Across the middle, and in the middle or at its rows from the top. */
 	place->x = ((int)width - place->width) / 2;
 	place->y = ((int)height - place->height) / 2;
+	if (overlay->top >= 0) {
+		place->y = overlay->top;
+		if (place->y > (int)height - place->height)
+			place->y = (int)height - place->height;
+	}
 }
 
 /*
@@ -1231,7 +1241,7 @@ render_take_overlay(
 
 	render_picture_take(&render->drawn_overlay, &render->overlay, &render->overlay_changed);
 	render->drawn_card = 0U;
-	if (render->drawn_overlay.width != 0U)
+	if (render->drawn_overlay.width != 0U && render->drawn_overlay.top == SHELL_OVERLAY_MIDDLE)
 		render->drawn_card = render->card;
 	render_picture_take(&render->drawn_strip, &render->strip, &render->strip_changed);
 
@@ -1250,6 +1260,7 @@ render_picture_take(
 	/* The same picture as before. */
 	if (!*changed)
 		return;
+	mine->top = theirs->top;
 
 	/* Taken. */
 	*changed = 0;
