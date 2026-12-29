@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -1186,6 +1190,18 @@ the script group `svg-values` (`bind/surface-js/svg-values.js`), which reads
 the attribute again only when its text changed. A change of a list, of a
 transform in it or of its matrix writes the whole attribute, so it goes the
 ordinary way of a DOM change. An `animVal` list is read-only.
+
+## libbrowser: documents inside an object or an embed
+
+- An `<object>` or `<embed>` shows a document by the same load as an
+  `<iframe>` (`page/frame-load.c`).
+- A document of another origin or of a `data:` URL stays on the page's thread
+  with an origin of its own, and neither it nor the page reads the other; only
+  an iframe may get a thread of its own.
+- A picture's bytes go from that load to the page's picture table, so they are
+  not fetched twice.
+- Only a picture follows the response's `Cross-Origin-Resource-Policy`
+  (`page/frame-policy.c`); a document does not.
 
 ## libbrowser: canvas 2D
 
