@@ -847,6 +847,9 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
+	/* The prelude's function that hands the custom highlights over, and the engine's copy of them (highlight.c; NULL until one changes). */
+	struct vm_cell *highlight_hook;
+	struct bind_highlights *highlights;
 	/* The live Range of the text an input method composes in an editing host of the window (NULL for none), which a paint underlines. */
 	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
@@ -1844,6 +1847,14 @@ void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_surface_release(struct bind_window *window);
 /* The name of a script group by its number; NULL for 0 and for a number the table has no group of. */
 const char *bind_surface_group_name(unsigned group);
+
+/*
+ * The custom highlights (highlight.c): the natives the prelude tells the engine of them with, and the release of the window's copy.
+ */
+int bind_highlights_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_highlights_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_highlights_range_given(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_highlights_release(struct bind_window *window);
 
 /* The script groups of the table (surface-group.c). */
 /* Gives a script group's object of functions, evaluating the group when it is not yet (0, EINVAL, ENOMEM or VM_THROWN). */

@@ -4974,6 +4974,7 @@ window_release(
 	html_parser_destroy(window->document_parser);
 	bind_environment_release(window);
 	bind_surface_release(window);
+	bind_highlights_release(window);
 	bind_style_context_release(window);
 	bind_style_memo_release(window);
 	for (index = 0; index < window->registered_sheets.count; index++)
@@ -5085,6 +5086,7 @@ window_trace(
 	vm_heap_visit(heap, &window->editing_hook);
 	vm_heap_visit(heap, &window->composition_range);
 	vm_heap_visit(heap, &window->selection_hook);
+	vm_heap_visit(heap, &window->highlight_hook);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);
