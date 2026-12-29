@@ -23,7 +23,12 @@
 #include <time.h>
 
 /* The model shown when --model is not given. */
-#define MAIN_DEFAULT_MODEL	KEILAND_DATADIR "/mview/qs40"
+#define MAIN_DEFAULT_MODEL	KEILAND_DATADIR "/mview/aurora"
+
+/* Minimum dwell per clip during sequential tour playback and crossfade length, in seconds. */
+#define MAIN_TOUR_SECONDS	3.0
+#define MAIN_CROSSFADE_SECONDS	0.2
+#define MAIN_DT_MAX		0.1
 
 /* How long an idle viewer waits for input before looking again, in milliseconds. */
 #define MAIN_IDLE_WAIT		16
@@ -47,6 +52,10 @@
 /* A gap between presented frames the spin reports as a hitch (two refreshes at 60 Hz and more), and the hitches named one by one. */
 #define MAIN_HITCH_MS		33.0
 #define MAIN_HITCH_LINES	20U
+
+/* The default and upper bound of the offscreen animation frame rate (--fps). */
+#define MAIN_FPS_DEFAULT	60U
+#define MAIN_FPS_MAX		240U
 
 /* Set by a signal that asks a direct run to end, so the display is given back. */
 static volatile sig_atomic_t main_stop;
@@ -149,6 +158,13 @@ struct main_options {
 
 	/* The text the physical device's name must contain (--device), NULL for the first usable device. */
 	const char *device;
+
+	/* The animation clip name (--animate=NAME), NULL for static bind-pose rendering. */
+	const char *animate;
+
+	/* Frames per second used to map offscreen frame numbers to animation time (--fps=N, default 60). */
+	uint32_t fps;
+	int fps_set;
 };
 
 /* The frame-rate measurement of the spin demonstration. */
@@ -178,6 +194,20 @@ struct main_spin {
 	int started;
 };
 
+/* Active animation clip, tour and crossfade state shared across render loops. */
+struct main_animation {
+	const struct mview_rig *rig;
+	uint32_t clip_index;
+	int tour;
+	int started;
+	double clip_time;
+	double fade;
+	struct mview_bone_matrix *pose;
+	struct mview_rig_transform *v2_pose;
+	struct mview_rig_transform *v2_fade_from;
+	struct mview_bone_matrix *v1_fade_from;
+};
+
 static int options_parse(int argc, char **argv, struct main_options *options);
 static int option_number(const char *text, uint32_t maximum, uint32_t *number);
 static int option_token(const char *token);
@@ -186,14 +216,20 @@ static int option_degrees(const char *text, double limit, float *value);
 static int option_content(const char *text, uint32_t *content);
 static int option_present(const char *text, VkPresentModeKHR *present);
 static const char *main_present_name(VkPresentModeKHR present);
+static int main_strcasecmp(const char *left, const char *right);
+static int main_model_is_unlit(const struct mview_model *model);
+static int main_rig_is_v2(const char *directory);
+static void main_anim_select(struct main_animation *animation, uint32_t clip_index);
+static void main_anim_apply_input(struct main_animation *animation, struct mview_input *input);
+static void main_anim_step(struct main_animation *animation, double dt);
 static int main_expired(const struct timespec *start, uint32_t timeout);
 static void main_frame_log(const char *token, uint32_t frame, const struct mview_camera *camera);
 static double main_seconds(const struct timespec *from, const struct timespec *to);
 static void main_spin_turn(struct main_spin *spin, struct mview_camera *camera);
 static int main_spin_presented(struct main_spin *spin, const char *token, uint32_t duration);
 static void main_device_log(const char *token, const struct mview_renderer *renderer);
-static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
-static VkResult main_direct(const struct main_options *options, const struct mview_model *model, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
+static VkResult main_offscreen(const struct main_options *options, const struct mview_model *model, struct main_animation *animation, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed);
+static VkResult main_direct(const struct main_options *options, const struct mview_model *model, struct main_animation *animation, struct mview_camera *camera, struct mview_renderer *renderer, uint32_t *completed, const char **reason);
 static void main_stop_signal(int number);
 static void main_gpu_frame(const struct main_options *options, struct mview_renderer *renderer, uint32_t frame, int counted, struct main_gpu *gpu);
 static void main_gpu_report(const struct main_options *options, const struct main_gpu *gpu);
@@ -211,17 +247,33 @@ main(
 {
 	struct main_options options;
 	struct mview_model model;
+	struct mview_rig rig;
+	struct main_animation animation;
 	struct mview_camera camera;
 	struct mview_input input;
 	struct mview_window window;
 	struct main_spin spin;
 	struct mview_renderer renderer;
 	struct timespec start;
+	struct timespec anim_last;
+	struct timespec now;
+	struct main_animation *active_animation;
+	const struct mview_bone_matrix *bones;
 	const char *operation;
 	const char *reason;
+	const char *clip_name;
+	const char *shading_text;
+	double dt;
 	uint32_t completed;
 	uint32_t hitches;
 	uint32_t stale;
+	uint32_t clip;
+	int shading;
+	int want_rig;
+	int want_tour;
+	int match;
+	int animate;
+	int anim_started;
 	int redraw;
 	int status;
 	VkResult result;
@@ -229,14 +281,23 @@ main(
 
 	/* Nothing is owned before the first step, so cleanup is always safe. */
 	memset(&model, 0, sizeof(model));
+	memset(&rig, 0, sizeof(rig));
+	memset(&animation, 0, sizeof(animation));
 	memset(&camera, 0, sizeof(camera));
 	memset(&window, 0, sizeof(window));
 	memset(&renderer, 0, sizeof(renderer));
+	memset(&anim_last, 0, sizeof(anim_last));
+	active_animation = NULL;
+	clip_name = NULL;
+	want_rig = 0;
+	want_tour = 0;
+	animate = 0;
+	anim_started = 0;
 
 	/* Argument failure starts no connection or GPU namespace. */
 	status = options_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--depth=clear|load] [--color=clear|load] [--gpu-times] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N]]\n");
+		fprintf(stderr, "usage: mview [--display=NAME] [--model=DIR] [--animate=NAME|all|none] [--token=NAME] [--frames=N] [--timeout-s=N] [--spin=SECONDS] [--shading=vertex|pixel] [--windowed] [--size=WxH] [--content=none|video|game] [--present=fifo|mailbox|immediate] [--copies=N] [--draws=instanced|each] [--submits=N] [--inflight=N] [--cull=all] [--images=N] [--texture=on|off] [--device=TEXT] [--depth=clear|load] [--color=clear|load] [--gpu-times] [--direct] [--offscreen [--shot=FILE.ppm] [--zoom=N] [--look=XxY] [--shots=DIR] [--turn=DEG] [--pitch=DEG] [--first=N] [--fps=N]]\n");
 		return 2;
 	}
 
@@ -254,17 +315,114 @@ main(
 		goto cleanup;
 	}
 
-	/* Publishes what is about to be shown; the per-pixel shading says so at the end. */
+	/* Unlit models always select unlit shading; lit models honor --shading. */
+	status = main_model_is_unlit(&model);
+	if (status != 0) {
+		shading = MVIEW_SHADING_UNLIT;
+		shading_text = " shading=unlit";
+	} else if (options.pixel_shading != 0) {
+		shading = MVIEW_SHADING_PIXEL;
+		shading_text = " shading=pixel";
+	} else {
+		shading = MVIEW_SHADING_VERTEX;
+		shading_text = "";
+	}
+	status = 0;
+
+	/* Decides whether to load a rig: explicit --animate, or v2 rig default tour. */
+	if (options.animate != NULL) {
+		match = main_strcasecmp(options.animate, "none");
+		if (match == 0) {
+			want_rig = 0;
+		} else {
+			want_rig = 1;
+			match = main_strcasecmp(options.animate, "all");
+			if (match == 0) {
+				want_tour = 1;
+			} else {
+				clip_name = options.animate;
+			}
+		}
+	} else {
+		match = main_rig_is_v2(options.model);
+		if (match != 0) {
+			want_rig = 1;
+			want_tour = 1;
+		}
+	}
+
+	/* Loads the skeleton weights and clips when animation is active. */
+	if (want_rig != 0) {
+		operation = "mview_rig_load";
+		status = mview_rig_load(&rig, options.model, model.vertex_count);
+		if (status != 0) {
+			fprintf(stderr, "MVIEW RIG ERROR run=%s %s\n", options.token, rig.error);
+			goto cleanup;
+		}
+
+		if (clip_name != NULL) {
+			operation = "mview_rig_find_clip";
+			status = mview_rig_find_clip(&rig, clip_name, &animation.clip_index);
+			if (status != 0) {
+				fprintf(stderr, "MVIEW RIG ERROR run=%s clip '%s' not found; available:", options.token, clip_name);
+				for (clip = 0U; clip < rig.clip_count; clip++)
+					fprintf(stderr, "%s %s", clip == 0U ? "" : ",", rig.clips[clip].name);
+				fprintf(stderr, "\n");
+				goto cleanup;
+			}
+		} else {
+			animation.clip_index = 0U;
+		}
+
+		animation.pose = calloc(rig.bone_count, sizeof(*animation.pose));
+		if (animation.pose == NULL) {
+			operation = "calloc";
+			status = -1;
+			goto cleanup;
+		}
+
+		if (rig.version == 2U) {
+			animation.v2_pose = calloc(rig.bone_count, sizeof(*animation.v2_pose));
+			animation.v2_fade_from = calloc(rig.bone_count, sizeof(*animation.v2_fade_from));
+			if (animation.v2_pose == NULL || animation.v2_fade_from == NULL) {
+				operation = "calloc";
+				status = -1;
+				goto cleanup;
+			}
+			memcpy(animation.v2_pose, rig.rest, (size_t)rig.bone_count * sizeof(*animation.v2_pose));
+			memcpy(animation.v2_fade_from, rig.rest, (size_t)rig.bone_count * sizeof(*animation.v2_fade_from));
+		} else {
+			animation.v1_fade_from = calloc(rig.bone_count, sizeof(*animation.v1_fade_from));
+			if (animation.v1_fade_from == NULL) {
+				operation = "calloc";
+				status = -1;
+				goto cleanup;
+			}
+		}
+
+		animation.rig = &rig;
+		animation.tour = want_tour;
+		animation.fade = 1.0;
+		animation.clip_time = 0.0;
+		animation.started = 0;
+		active_animation = &animation;
+		animate = 1;
+	}
+
+	/* Publishes what is about to be shown; optional flags appear at the end. */
 	printf(
-		"MVIEW START run=%s model=%s vertices=%u triangles=%u materials=%u textures=%u%s%s\n",
+		"MVIEW START run=%s model=%s vertices=%u triangles=%u materials=%u textures=%u%s%s",
 		options.token,
 		options.model,
 		model.vertex_count,
 		model.triangle_count,
 		model.material_count,
 		model.texture_count,
-		options.pixel_shading != 0 ? " shading=pixel" : "",
+		shading_text,
 		options.plain != 0 ? " texture=off" : "");
+	if (animate != 0)
+		printf(" animate=%s", animation.tour != 0 ? "all" : rig.clips[animation.clip_index].name);
+	printf("\n");
 	fflush(stdout);
 
 	/* Input events apply to the camera from the first dispatch on. */
@@ -272,17 +430,17 @@ main(
 
 	/* Without a window the frames are drawn offscreen and the run ends after them. */
 	if (options.offscreen) {
-		result = mview_renderer_open(&renderer, NULL, options.width, options.height, options.pixel_shading, options.present,
+		result = mview_renderer_open(&renderer, NULL, options.width, options.height, shading, options.present,
 					     options.copies, options.each_draw, options.submits, options.inflight, options.cull_all, options.images,
-					     options.plain, options.device, 0, options.depth_load, options.color_load, options.gpu_times);
+					     options.plain, options.device, 0, options.depth_load, options.color_load, options.gpu_times, animate);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
-			result = mview_renderer_load(&renderer, &model);
+			result = mview_renderer_load(&renderer, &model, animate != 0 ? &rig : NULL);
 			operation = renderer.operation;
 		}
 		if (result == VK_SUCCESS) {
-			result = main_offscreen(&options, &model, &camera, &renderer, &completed);
+			result = main_offscreen(&options, &model, active_animation, &camera, &renderer, &completed);
 			operation = renderer.operation;
 		}
 		if (result != VK_SUCCESS)
@@ -294,9 +452,9 @@ main(
 	/* Direct: no window or compositor; the frames go to a display of the GPU. */
 	if (options.direct) {
 		result = mview_renderer_open(&renderer, NULL, options.size_set ? options.width : 0U, options.size_set ? options.height : 0U,
-					     options.pixel_shading, options.present, options.copies, options.each_draw, options.submits, options.inflight,
+					     shading, options.present, options.copies, options.each_draw, options.submits, options.inflight,
 					     options.cull_all, options.images, options.plain, options.device, 1, options.depth_load, options.color_load,
-					     options.gpu_times);
+					     options.gpu_times, animate);
 		operation = renderer.operation;
 		if (result == VK_SUCCESS) {
 			main_device_log(options.token, &renderer);
@@ -312,11 +470,11 @@ main(
 			    options.submits,
 			    options.inflight);
 			fflush(stdout);
-			result = mview_renderer_load(&renderer, &model);
+			result = mview_renderer_load(&renderer, &model, animate != 0 ? &rig : NULL);
 			operation = renderer.operation;
 		}
 		if (result == VK_SUCCESS) {
-			result = main_direct(&options, &model, &camera, &renderer, &completed, &reason);
+			result = main_direct(&options, &model, active_animation, &camera, &renderer, &completed, &reason);
 			operation = renderer.operation;
 		}
 		if (result != VK_SUCCESS)
@@ -335,8 +493,8 @@ main(
 	fflush(stdout);
 
 	/* Creates renderer ownership only after the native surface is configured. */
-	result = mview_renderer_open(&renderer, &window, 0U, 0U, options.pixel_shading, options.present, options.copies, options.each_draw, options.submits,
-				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0, 0, 0, 0);
+	result = mview_renderer_open(&renderer, &window, 0U, 0U, shading, options.present, options.copies, options.each_draw, options.submits,
+				     options.inflight, options.cull_all, options.images, options.plain, options.device, 0, 0, 0, 0, animate);
 	operation = renderer.operation;
 	if (result != VK_SUCCESS) {
 		status = -1;
@@ -363,7 +521,7 @@ main(
 	fflush(stdout);
 
 	/* Uploads geometry and textures. */
-	result = mview_renderer_load(&renderer, &model);
+	result = mview_renderer_load(&renderer, &model, animate != 0 ? &rig : NULL);
 	operation = renderer.operation;
 	if (result != VK_SUCCESS) {
 		status = -1;
@@ -376,7 +534,7 @@ main(
 
 	/*
 	 * Draws on demand: the first frame, after every view change and after a
-	 * resize.  A frame count makes every iteration draw so the count advances.
+	 * resize.  A frame count, spin or animation makes every iteration draw.
 	 */
 	redraw = 1;
 	stale = 0U;
@@ -384,7 +542,7 @@ main(
 	for (;;) {
 		/* An idle viewer sleeps on the connection instead of spinning. */
 		operation = "mview_window_dispatch";
-		if (redraw != 0 || options.frames != 0U || options.spin != 0U) {
+		if (redraw != 0 || options.frames != 0U || options.spin != 0U || animate != 0) {
 			status = mview_window_dispatch(&window, 0);
 		} else {
 			status = mview_window_dispatch(&window, MAIN_IDLE_WAIT);
@@ -406,6 +564,9 @@ main(
 			reason = "quit";
 			break;
 		}
+
+		/* Applies any clip selection or tour shortcut from keyboard input. */
+		main_anim_apply_input(active_animation, &input);
 
 		/* The deadline ends the run normally. */
 		status = main_expired(&start, options.timeout);
@@ -447,11 +608,29 @@ main(
 		}
 
 		/* Nothing to draw: wait for the next event. */
-		if (redraw == 0 && options.frames == 0U)
+		if (redraw == 0 && options.frames == 0U && animate == 0)
 			continue;
 
+		/* Advances the active clip or tour from monotonic elapsed time. */
+		bones = NULL;
+		if (active_animation != NULL) {
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			if (anim_started == 0) {
+				anim_last = now;
+				anim_started = 1;
+				dt = 0.0;
+			} else {
+				dt = main_seconds(&anim_last, &now);
+				anim_last = now;
+				if (dt > MAIN_DT_MAX)
+					dt = MAIN_DT_MAX;
+			}
+			main_anim_step(active_animation, dt);
+			bones = active_animation->pose;
+		}
+
 		/* Draws and presents the current view. */
-		result = mview_renderer_draw(&renderer, &model, &camera);
+		result = mview_renderer_draw(&renderer, &model, &camera, bones);
 		operation = renderer.operation;
 		if (result == VK_ERROR_OUT_OF_DATE_KHR) {
 			/* Nothing was presented; a bounded number of replacements is tried. */
@@ -536,6 +715,11 @@ cleanup:
 	/* Cleanup never overwrites the operation that explains a failed step. */
 	cleanup = mview_renderer_close(&renderer);
 	mview_window_close(&window);
+	free(animation.v1_fade_from);
+	free(animation.v2_fade_from);
+	free(animation.v2_pose);
+	free(animation.pose);
+	mview_rig_free(&rig);
 	mview_model_free(&model);
 	if (status != 0 ||
 	    result != VK_SUCCESS ||
@@ -587,6 +771,7 @@ options_parse(
 	options->submits = 1U;
 	options->inflight = 1U;
 	options->zoom = 1U;
+	options->fps = MAIN_FPS_DEFAULT;
 
 	/* Applies each explicit option in command-line order. */
 	for (index = 1; index < argc; index++) {
@@ -609,6 +794,27 @@ options_parse(
 				return -1;
 
 			/* The directory is checked when the model is read. */
+			continue;
+		}
+
+		/* An explicit animation clip name cannot be empty. */
+		match = strncmp(argv[index], "--animate=", 10U);
+		if (match == 0) {
+			options->animate = argv[index] + 10U;
+			if (*options->animate == '\0')
+				return -1;
+
+			/* The clip is checked against rig.txt after the model is read. */
+			continue;
+		}
+
+		/* The offscreen frame rate mapping frame numbers to animation seconds. */
+		match = strncmp(argv[index], "--fps=", 6U);
+		if (match == 0) {
+			status = option_number(argv[index] + 6U, MAIN_FPS_MAX, &options->fps);
+			if (status != 0 || options->fps == 0U)
+				return -1;
+			options->fps_set = 1;
 			continue;
 		}
 
@@ -934,6 +1140,10 @@ options_parse(
 	if (options->first != 0U && (options->offscreen == 0 || options->first >= (options->frames != 0U ? options->frames : 1U)))
 		return -1;
 
+	/* Offscreen animation frame rate applies only to offscreen runs. */
+	if (options->fps_set != 0 && options->offscreen == 0)
+		return -1;
+
 	/* Succeeded: every option has a finite, understood meaning. */
 	return 0;
 }
@@ -1076,6 +1286,264 @@ main_present_name(
 
 	/* Succeeded: another mode, which the viewer never asks for. */
 	return "other";
+}
+
+/* Compares two ASCII strings without regard to letter case. */
+static int
+main_strcasecmp(
+	const char *left,
+	const char *right)
+{
+	unsigned char first;
+	unsigned char second;
+
+	/* Folds ASCII uppercase letters to lowercase while scanning both strings. */
+	for (;;) {
+		first = (unsigned char)*left;
+		second = (unsigned char)*right;
+		if (first >= 'A' && first <= 'Z')
+			first = (unsigned char)(first - 'A' + 'a');
+		if (second >= 'A' && second <= 'Z')
+			second = (unsigned char)(second - 'A' + 'a');
+		if (first != second || first == '\0')
+			return (int)first - (int)second;
+		left++;
+		right++;
+	}
+}
+
+/* Reports nonzero when every material of model requests unlit shading. */
+static int
+main_model_is_unlit(
+	const struct mview_model *model)
+{
+	uint32_t index;
+
+	/* Models without materials stay on the default lit path. */
+	if (model->material_count == 0U)
+		return 0;
+
+	/* Requires every material to opt into unlit shading. */
+	for (index = 0U; index < model->material_count; index++) {
+		if (model->materials[index].unlit == 0)
+			return 0;
+	}
+
+	/* Succeeded: every material is unlit. */
+	return 1;
+}
+
+/*
+ * Reports whether directory/rig.txt exists and declares the mview-rig 2 format.
+ *
+ * Only v2 rigs start touring automatically when --animate is omitted, keeping
+ * v1 rigs static by default and leaving models without rig.txt untouched.
+ */
+static int
+main_rig_is_v2(
+	const char *directory)
+{
+	char path[MVIEW_PATH_MAX];
+	char line[64];
+	FILE *file;
+	size_t length;
+	int written;
+	int match;
+	int result;
+
+	/* Builds directory/rig.txt without exceeding the viewer path limit. */
+	written = snprintf(path, sizeof(path), "%s/rig.txt", directory);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 0;
+
+	/* A model without a rig file stays static. */
+	file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+
+	/* Finds the first non-empty, non-comment line and compares its header. */
+	result = 0;
+	while (fgets(line, (int)sizeof(line), file) != NULL) {
+		length = strlen(line);
+		while (length > 0U &&
+		       (line[length - 1U] == '\n' ||
+			line[length - 1U] == '\r' ||
+			line[length - 1U] == ' ' ||
+			line[length - 1U] == '\t')) {
+			line[length - 1U] = '\0';
+			length--;
+		}
+
+		if (length == 0U || line[0] == '#')
+			continue;
+
+		match = strcmp(line, "mview-rig 2");
+		if (match == 0)
+			result = 1;
+		break;
+	}
+
+	fclose(file);
+
+	/* Reports whether the rig header requests v2 tour playback. */
+	return result;
+}
+
+/*
+ * Switches playback to clip_index, snapshotting the current blended pose so
+ * the transition crossfades smoothly even when switched mid-crossfade.
+ */
+static void
+main_anim_select(
+	struct main_animation *animation,
+	uint32_t clip_index)
+{
+	uint32_t count;
+
+	/* Wraps clip_index safely into the rig's clip table. */
+	count = animation->rig->clip_count;
+	if (count == 0U)
+		return;
+	clip_index %= count;
+
+	/* Captures the current pose as the crossfade origin once playback started. */
+	if (animation->started != 0) {
+		if (animation->rig->version == 2U) {
+			memcpy(
+				animation->v2_fade_from,
+				animation->v2_pose,
+				(size_t)animation->rig->bone_count * sizeof(*animation->v2_pose));
+		} else {
+			memcpy(
+				animation->v1_fade_from,
+				animation->pose,
+				(size_t)animation->rig->bone_count * sizeof(*animation->pose));
+		}
+		animation->fade = 0.0;
+	} else {
+		animation->fade = 1.0;
+	}
+
+	animation->clip_index = clip_index;
+	animation->clip_time = 0.0;
+
+	/* Succeeded: the new clip is active from time zero. */
+	return;
+}
+
+/* Applies any pending keyboard clip command and clears it from input. */
+static void
+main_anim_apply_input(
+	struct main_animation *animation,
+	struct mview_input *input)
+{
+	enum mview_clip_command command;
+	uint32_t index;
+	uint32_t count;
+
+	/* Consumes the command even if no rig is loaded. */
+	command = input->clip_command;
+	index = input->clip_index;
+	input->clip_command = MVIEW_CLIP_CMD_NONE;
+	input->clip_index = 0U;
+	if (command == MVIEW_CLIP_CMD_NONE)
+		return;
+
+	if (animation == NULL || animation->rig == NULL || animation->rig->clip_count == 0U)
+		return;
+
+	count = animation->rig->clip_count;
+	if (command == MVIEW_CLIP_CMD_SELECT) {
+		if (index < count) {
+			animation->tour = 0;
+			main_anim_select(animation, index);
+		}
+	} else if (command == MVIEW_CLIP_CMD_PREV) {
+		animation->tour = 0;
+		main_anim_select(animation, (animation->clip_index + count - 1U) % count);
+	} else if (command == MVIEW_CLIP_CMD_NEXT) {
+		animation->tour = 0;
+		main_anim_select(animation, (animation->clip_index + 1U) % count);
+	} else if (command == MVIEW_CLIP_CMD_TOUR) {
+		animation->tour = 1;
+	}
+
+	/* Succeeded: the clip command has been applied. */
+	return;
+}
+
+/*
+ * Advances animation by dt seconds, handles sequential tour clip switches and
+ * smoothstep crossfading, and writes the final skinning matrices into pose[].
+ */
+static void
+main_anim_step(
+	struct main_animation *animation,
+	double dt)
+{
+	double duration;
+	double divisor;
+	double target;
+	double wrapped;
+	float fade;
+	float amount;
+	uint32_t bone;
+	uint32_t row;
+	uint32_t column;
+
+	/* Clamps negative deltas so time never runs backward. */
+	if (dt < 0.0)
+		dt = 0.0;
+
+	/* Advances clip time and switches to the next clip when the tour dwell ends. */
+	animation->clip_time += dt;
+	duration = (double)animation->rig->clips[animation->clip_index].period;
+	if (animation->tour != 0 && animation->rig->clip_count > 1U) {
+		divisor = duration > 0.1 ? duration : 0.1;
+		target = duration * ceil(MAIN_TOUR_SECONDS / divisor);
+		if (animation->clip_time >= target)
+			main_anim_select(animation, (animation->clip_index + 1U) % animation->rig->clip_count);
+	}
+
+	/* Samples the current clip modulo its duration. */
+	duration = (double)animation->rig->clips[animation->clip_index].period;
+	wrapped = duration > 0.0 ? fmod(animation->clip_time, duration) : 0.0;
+	if (animation->rig->version == 2U && animation->rig->ops != NULL) {
+		animation->rig->ops->sample_pose(animation->rig, animation->clip_index, wrapped, animation->v2_pose);
+		if (animation->fade < 1.0) {
+			animation->fade += dt / MAIN_CROSSFADE_SECONDS;
+			if (animation->fade > 1.0)
+				animation->fade = 1.0;
+			fade = (float)animation->fade;
+			amount = fade * fade * (3.0f - 2.0f * fade);
+			animation->rig->ops->blend_pose(animation->rig, animation->v2_fade_from, amount, animation->v2_pose);
+		}
+		animation->rig->ops->skin_pose(animation->rig, animation->v2_pose, animation->pose);
+	} else {
+		mview_rig_sample(animation->rig, animation->clip_index, wrapped, animation->pose);
+		if (animation->fade < 1.0) {
+			animation->fade += dt / MAIN_CROSSFADE_SECONDS;
+			if (animation->fade > 1.0)
+				animation->fade = 1.0;
+			fade = (float)animation->fade;
+			amount = fade * fade * (3.0f - 2.0f * fade);
+			for (bone = 0U; bone < animation->rig->bone_count; bone++) {
+				for (row = 0U; row < 3U; row++) {
+					for (column = 0U; column < 4U; column++) {
+						animation->pose[bone].row[row][column] =
+							animation->v1_fade_from[bone].row[row][column] +
+							(animation->pose[bone].row[row][column] -
+							 animation->v1_fade_from[bone].row[row][column]) * amount;
+					}
+				}
+			}
+		}
+	}
+
+	animation->started = 1;
+
+	/* Succeeded: animation->pose holds the skinning matrices for this frame. */
+	return;
 }
 
 /* Rejects signs, overflow and trailing input before an option changes runtime bounds. */
@@ -1352,6 +1820,7 @@ static VkResult
 main_offscreen(
 	const struct main_options *options,
 	const struct mview_model *model,
+	struct main_animation *animation,
 	struct mview_camera *camera,
 	struct mview_renderer *renderer,
 	uint32_t *completed)
@@ -1362,7 +1831,10 @@ main_offscreen(
 	double gap;
 	double shortest;
 	double longest;
+	double seconds;
+	double dt;
 	struct main_gpu gpu;
+	const struct mview_bone_matrix *bones;
 	char path[MVIEW_PATH_MAX];
 	uint32_t frames;
 	uint32_t skipped;
@@ -1387,10 +1859,14 @@ main_offscreen(
 	if (options->pitch != 0.0f)
 		mview_camera_orbit(camera, 0.0f, options->pitch);
 
-	/* Turns the view as the skipped frames would have, so the first drawn is the frame of the same number in a run from the start. */
+	/* Advances view and animation through any skipped frames so --first matches a full run. */
 	for (skipped = 0U; skipped < options->first; skipped++) {
 		if (options->turn != 0.0f)
 			mview_camera_orbit(camera, options->turn, 0.0f);
+		if (animation != NULL && (animation->rig->version != 1U || animation->tour != 0)) {
+			dt = skipped == 0U ? 0.0 : 1.0 / (double)options->fps;
+			main_anim_step(animation, dt);
+		}
 	}
 	frames = (options->frames != 0U ? options->frames : 1U) - options->first;
 
@@ -1407,7 +1883,20 @@ main_offscreen(
 			mview_renderer_span(renderer, 0);
 		}
 
-		result = mview_renderer_draw(renderer, model, camera);
+		/* Offscreen animation derives time deterministically from the global frame number. */
+		bones = NULL;
+		if (animation != NULL) {
+			if (animation->rig->version == 1U && animation->tour == 0) {
+				seconds = (double)(options->first + *completed) / (double)options->fps;
+				mview_rig_sample(animation->rig, animation->clip_index, seconds, animation->pose);
+			} else {
+				dt = (options->first + *completed) == 0U ? 0.0 : 1.0 / (double)options->fps;
+				main_anim_step(animation, dt);
+			}
+			bones = animation->pose;
+		}
+
+		result = mview_renderer_draw(renderer, model, camera, bones);
 		if (result != VK_SUCCESS)
 			return result;
 
@@ -1557,6 +2046,7 @@ static VkResult
 main_direct(
 	const struct main_options *options,
 	const struct mview_model *model,
+	struct main_animation *animation,
 	struct mview_camera *camera,
 	struct mview_renderer *renderer,
 	uint32_t *completed,
@@ -1564,14 +2054,18 @@ main_direct(
 {
 	struct main_spin spin;
 	struct timespec start;
+	struct timespec anim_last;
 	struct timespec first;
 	struct timespec previous;
 	struct timespec now;
 	double gap;
 	double shortest;
 	double longest;
+	double dt;
 	struct main_gpu gpu;
+	const struct mview_bone_matrix *bones;
 	uint32_t stale;
+	int anim_started;
 	int done;
 	VkResult result;
 
@@ -1593,11 +2087,13 @@ main_direct(
 	/* Draws until a bound is reached. */
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	memset(&spin, 0, sizeof(spin));
+	memset(&anim_last, 0, sizeof(anim_last));
 	memset(&first, 0, sizeof(first));
 	memset(&previous, 0, sizeof(previous));
 	shortest = 0.0;
 	longest = 0.0;
 	stale = 0U;
+	anim_started = 0;
 	done = 0;
 	*completed = 0U;
 	*reason = "quit";
@@ -1619,9 +2115,25 @@ main_direct(
 			mview_renderer_span(renderer, 0);
 		}
 
-		/* The model turns to where the clock puts it, then the frame is drawn and presented. */
+		/* The model turns to where the clock puts it, and animates from the same monotonic clock when active. */
 		main_spin_turn(&spin, camera);
-		result = mview_renderer_draw(renderer, model, camera);
+		bones = NULL;
+		if (animation != NULL) {
+			clock_gettime(CLOCK_MONOTONIC, &now);
+			if (anim_started == 0) {
+				anim_last = now;
+				anim_started = 1;
+				dt = 0.0;
+			} else {
+				dt = main_seconds(&anim_last, &now);
+				anim_last = now;
+				if (dt > MAIN_DT_MAX)
+					dt = MAIN_DT_MAX;
+			}
+			main_anim_step(animation, dt);
+			bones = animation->pose;
+		}
+		result = mview_renderer_draw(renderer, model, camera, bones);
 
 		/* A chain the display no longer takes is replaced, a bounded number of times. */
 		if (result == VK_ERROR_OUT_OF_DATE_KHR) {

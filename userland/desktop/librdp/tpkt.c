@@ -31,6 +31,24 @@
 #define X224_NEG_LEN			8U
 
 /*
+ * Reports whether width and height are within the supported pixel range.
+ */
+int
+rdp_dimensions_valid(
+	uint32_t width,
+	uint32_t height)
+{
+	/* Rejects values below the minimum or above the maximum side length. */
+	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
+		return 0;
+	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: both dimensions are in range. */
+	return 1;
+}
+
+/*
  * Initializes an empty dynamic byte buffer.
  */
 void

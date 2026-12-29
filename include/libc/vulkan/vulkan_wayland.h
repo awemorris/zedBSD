@@ -2,19 +2,21 @@
  * zedBSD
  * Copyright (C) 2026 Awe Morris
  *
- * The zedBSD selection, formatting and additions in this file are Zlib.
+ * The zedBSD selection and formatting of this file are Zlib.
  */
 
 /*
- * This file is a derived work of the Khronos Vulkan-Headers
- * (v1.3.269, VK_KHR_wayland_surface).
- * The Vulkan API declarations it contains are:
+ * Vulkan API declarations made from the Khronos registry (vk.xml, v1.3.269) by
+ * userland/desktop/libvulkan/tools/maintain-registry.py.
  * Copyright 2015-2023 The Khronos Group Inc.
  *
- * SPDX-License-Identifier: Apache-2.0
+ * The registry is offered under Apache-2.0 or MIT; zedBSD takes it under MIT.
  *
- * See API-PROVENANCE.md and LICENSE-API for the pinned declaration source.
+ * SPDX-License-Identifier: MIT
+ *
+ * See API-PROVENANCE.md and LICENSE-API.
  */
+
 #ifndef KERN_VULKAN_WAYLAND_H
 #define KERN_VULKAN_WAYLAND_H
 
@@ -30,10 +32,8 @@ struct wl_surface;
 #define VK_KHR_wayland_surface 1
 #define VK_KHR_WAYLAND_SURFACE_SPEC_VERSION 6
 #define VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME "VK_KHR_wayland_surface"
-
 typedef VkFlags VkWaylandSurfaceCreateFlagsKHR;
 
-/* Borrows native Wayland objects for the lifetime of the resulting surface. */
 typedef struct VkWaylandSurfaceCreateInfoKHR {
 	VkStructureType sType;
 	const void *pNext;
@@ -53,4 +53,5 @@ VKAPI_ATTR VkBool32 VKAPI_CALL vkGetPhysicalDeviceWaylandPresentationSupportKHR(
 #ifdef __cplusplus
 }
 #endif
+
 #endif

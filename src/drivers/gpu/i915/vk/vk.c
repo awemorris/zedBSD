@@ -18,6 +18,7 @@
 #include "vk.h"
 #include "vk-internal.h"
 #include "vk-gfx.h"
+#include "vk-native.h"
 #include "vk-object.h"
 #include "vk-transport.h"
 #include <drivers/kapi/kcrt.h>
@@ -362,11 +363,15 @@ i915_render_capset_fill(
 	kern_logf("i915: vk: XXX capset declares vendor flags 7 for the connectivity check (contracts not implemented beyond the happy path)\n");
 
 	/*
-	 * Appends the native word: the Vulkan 1.1 and 1.2 queries are answered, and a
-	 * device that offers video decode says so.
+	 * Appends the native word: the Vulkan 1.1 and 1.2 queries are answered, a
+	 * device that offers video decode says so, and a build with native compute
+	 * adds its promise on a device that takes native programs.
 	 */
 	vk->capset[168U / 4U] = I915_CAPSET_NATIVE_TAG;
 	vk->capset[172U / 4U] = I915_CAPSET_NATIVE_CORE11 | I915_CAPSET_NATIVE_CORE12;
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	vk->capset[172U / 4U] |= drv_i915_native_capset_bits(vk->i915);
+#endif
 	vk->capset_bytes = 176U;
 	if (vk->video) {
 		vk->capset[172U / 4U] |= I915_CAPSET_NATIVE_VIDEO_H264 |

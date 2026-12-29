@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
@@ -32,6 +33,9 @@
 
 /* The place of SIGTTOU in that list. */
 #define CLIENT_ASK_TTOU		6U
+
+/* The stack buffer used to format a log line before falling back to malloc. */
+#define CLIENT_LOG_BUFFER_SIZE	1024U
 
 /*
  * The signals caught while a question waits for its answer, so that the
@@ -195,9 +199,16 @@ ssh_client_log(
 	const char *format,
 	...)
 {
+	char fixed[CLIENT_LOG_BUFFER_SIZE];
+	char *dynamic;
+	char *target;
+	const char *ending;
 	va_list arguments;
+	size_t ending_size;
+	size_t message_size;
 	int log_level;
 	int raw;
+	int needed;
 
 	/* Takes the level and the terminal mode of the connection, or the defaults without one. */
 	log_level = SSH_CLIENT_LOG_INFO;
@@ -211,20 +222,107 @@ ssh_client_log(
 	if (level > log_level)
 		return;
 
-	/* Prints the message. */
-	va_start(arguments, format);
-	vfprintf(stderr, format, arguments);
-	va_end(arguments);
-
-	/* Ends the line, with a carriage return while the terminal does not add one. */
+	/* Chooses the line ending, with a carriage return while the terminal does not add one. */
+	ending = "\n";
+	ending_size = 1U;
 	if (raw) {
-		fputs("\r\n", stderr);
-	} else {
-		fputs("\n", stderr);
+		ending = "\r\n";
+		ending_size = 2U;
 	}
 
-	/* Flushes the message to the terminal. */
-	fflush(stderr);
+	/* Formats the message into the stack buffer, leaving room for the line ending and NUL. */
+	va_start(arguments, format);
+	needed = vsnprintf(fixed, sizeof(fixed) - ending_size, format, arguments);
+	va_end(arguments);
+	if (needed < 0)
+		return;
+
+	/* Uses the stack buffer when the message fits, or allocates exact room for a longer one. */
+	dynamic = NULL;
+	target = fixed;
+	message_size = (size_t)needed;
+	if (message_size >= sizeof(fixed) - ending_size) {
+		dynamic = malloc(message_size + ending_size + 1U);
+		if (dynamic != NULL) {
+			va_start(arguments, format);
+			(void)vsnprintf(dynamic, message_size + 1U, format, arguments);
+			va_end(arguments);
+			target = dynamic;
+		} else {
+			message_size = sizeof(fixed) - ending_size - 1U;
+		}
+	}
+
+	/* Appends the line ending and writes the whole line even if stderr does not block. */
+	memcpy(target + message_size, ending, ending_size);
+	ssh_client_write_stderr(target, message_size + ending_size);
+
+	/* Frees the heap buffer if one was allocated for a long line. */
+	if (dynamic != NULL)
+		free(dynamic);
+}
+
+/*
+ * Writes size bytes directly to the standard error descriptor.
+ *
+ * Retries on EINTR and waits with poll when a non-blocking descriptor has
+ * no room yet, so messages and banners are not cut short when standard
+ * error is a pipe or socket set to non-blocking.
+ */
+void
+ssh_client_write_stderr(
+	const void *bytes,
+	size_t size)
+{
+	const uint8_t *data;
+	struct pollfd poller;
+	ssize_t written;
+	size_t offset;
+	int status;
+
+	/* Writes until every byte is out or the descriptor fails. */
+	data = bytes;
+	offset = 0;
+	while (offset < size) {
+		written = write(STDERR_FILENO, data + offset, size - offset);
+
+		/* Advances past the bytes that went out. */
+		if (written > 0) {
+			offset += (size_t)written;
+			continue;
+		}
+
+		/* Retries a write a signal cut short. */
+		if (written < 0 && errno == EINTR)
+			continue;
+
+		/* Waits for room when the descriptor does not block. */
+		if (written < 0 &&
+		    (errno == EAGAIN ||
+		     errno == EWOULDBLOCK)) {
+			poller.fd = STDERR_FILENO;
+			poller.events = POLLOUT;
+			poller.revents = 0;
+			status = poll(&poller, 1, -1);
+			if (status < 0 && errno == EINTR)
+				continue;
+
+			/* Stops if poll itself failed. */
+			if (status <= 0)
+				break;
+
+			/* Stops when the peer closed or the descriptor is invalid. */
+			if ((poller.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 &&
+			    (poller.revents & POLLOUT) == 0)
+				break;
+
+			/* Tries writing again now that space is reported. */
+			continue;
+		}
+
+		/* Stops on any other error or a zero write. */
+		break;
+	}
 }
 
 /*

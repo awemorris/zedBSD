@@ -58,6 +58,7 @@ struct rdp_tab {
 	char title[256];
 	char status_text[256];
 	uint32_t *pixels;
+	size_t pixel_cap;
 	uint32_t fb_width;
 	uint32_t fb_height;
 	uint32_t view_width;

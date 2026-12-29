@@ -227,6 +227,8 @@ bind_crypto_subtle(
 	struct bind_window *window;
 	struct vm_object *prototype;
 	struct vm_object *made;
+	vm_value object;
+	size_t mark;
 	int error;
 
 	UNUSED_PARAMETER(args);
@@ -245,7 +247,14 @@ bind_crypto_subtle(
 		made = vm_object_create(realm->heap, prototype);
 		if (made == NULL)
 			return ENOMEM;
-		window->subtle_object = made;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &object);
+		object = vm_value_cell(made);
+		error = bind_platform_brand(realm->heap, object, "SubtleCrypto");
+		if (error != 0)
+			return vm_pin_return(realm->heap, mark, error);
+		window->subtle_object = vm_object_of(object);
+		vm_pin_leave(realm->heap, mark);
 	}
 	*result = vm_value_cell(window->subtle_object);
 	return 0;
@@ -563,6 +572,8 @@ subtle_native_make(
 	struct vm_object *made;
 	struct wb_buffer name;
 	vm_value value;
+	vm_value object;
+	size_t mark;
 	int error;
 
 	UNUSED_PARAMETER(this_value);
@@ -570,21 +581,28 @@ subtle_native_make(
 	window = bind_window_of(realm);
 	if (window == NULL || !vm_value_is_string(value))
 		return EINVAL;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &object);
 	wb_buffer_init(&name);
 	error = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), &name);
 	if (error != 0) {
 		wb_buffer_release(&name);
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	}
 	error = subtle_prototype_of(window, wb_buffer_string(&name), &prototype);
 	wb_buffer_release(&name);
 	if (error != 0)
-		return error;
+		return vm_pin_return(realm->heap, mark, error);
 	made = vm_object_create(realm->heap, prototype);
 	if (made == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(made);
-	return 0;
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	object = vm_value_cell(made);
+	error = bind_platform_brand_value(realm->heap, object, value);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	*result = object;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* domException(name, message): a DOMException of a name with a message. */

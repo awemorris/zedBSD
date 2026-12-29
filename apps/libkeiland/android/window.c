@@ -536,6 +536,25 @@ kl_window_set_cursor_hidden(
 	(void)hidden;
 }
 
+/*
+ * Sets the pointer's cursor shape over the window.
+ *
+ * Validates the window and cursor value, then reports ENOTSUP because
+ * Android does not support named pointer cursor shapes.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	/* Refuses a missing window or an unknown cursor shape. */
+	if (window == NULL || cursor > KL_CURSOR_RESIZE_HEIGHT)
+		return EINVAL;
+
+	/* Named pointer cursor shapes are not supported on Android. */
+	return ENOTSUP;
+}
+
 /* Queues an input of a kind with no more than the kind and whether it is pressed (a focus, 1 when it came). */
 static void
 window_input(

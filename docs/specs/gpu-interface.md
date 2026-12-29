@@ -46,6 +46,7 @@ the stream; zedBSD's own commands start at a separate number
 | [`gpu-scanout.h`](../../include/uapi/gpu-scanout.h) | Node roles, scanout routes, placement; requests 30, 31, 33. |
 | [`gpu-job.h`](../../include/uapi/gpu-job.h) | `GPU_CAP_JOB*`; requests 34 to 38, 49, 50. |
 | [`gpu-op.h`](../../include/uapi/gpu-op.h) | Command numbers of the stream. Defines no ioctl. |
+| [`gpu-native.h`](../../include/uapi/gpu-native.h) | Records of native compute kernels (the device's properties, the program blob and the dispatch) carried by the stream. Defines no ioctl. |
 | [`sysctl.h`](../../include/uapi/sysctl.h) | `HW_GPU_ATTACHING`, `HW_GPU_START`, `HW_GPUTELEMETRY`, `HW_GPU_STAGES`, `HW_GPU_V3D_POOL`. |
 
 Every request number uses ioctl group `G`, built by [`<uapi/ioctl.h>`](../../include/uapi/ioctl.h)
@@ -430,7 +431,9 @@ memory.
 Native flags: `VIDEO_DECODE_H264` (1), `SYNC_COMMAND` (2, `GPU_COMMAND` runs at
 once on the calling thread, so libvulkan sends commands with it first when the
 node also has `NOTIFICATION`), `VIDEO_DECODE_H265` (4), `CORE11_QUERIES` (8),
-`CORE12_QUERIES` (16), `VIDEO_ENCODE_H264` (32). Without the native suffix
+`CORE12_QUERIES` (16), `VIDEO_ENCODE_H264` (32), `NATIVE_COMPUTE` (64, the
+node takes compute kernels already built for its instruction set,
+`VK_ZEDBSD_native_compute`). Without the native suffix
 libvulkan assumes the Vulkan 1.1 and 1.2 queries are answered (as a Venus host
 does) and no video queue families. Which bits each driver sets and whether it
 returns the 168- or the 176-byte form differs by driver and hardware.

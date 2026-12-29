@@ -154,7 +154,7 @@ detached | DataCloneError 0 | nothing
 getter | RangeError 4 | nothing
 uncloneable | DataCloneError 4 | nothing
 port | 0 back | port true 1 [1,2,3,4]
-iterable | sent | function function
+iterable | sentDataCloneError | nothing
 iterablebuffer | 0 | [1,2,3,4]
 bitmap | 4 2 | bitmap 2x2 [1,2,3,4]
 bitmaplisted | 4 2 | bitmap 2x2 [1,2,3,4]
@@ -163,9 +163,9 @@ key | 4 | key secret [1,2,3,4]
 stream | 4 false | stream function [1,2,3,4]
 keptfunction | DataCloneError 4 | nothing
 keptduplicate | DataCloneError 4 | nothing
-bigint | 4 | bigint 1 [1,2,3,4]
-tagged | 4 | object 7 [1,2,3,4]
-emitter | 4 | object 8 [1,2,3,4]
+bigint | 0 | bigint 1 [1,2,3,4]
+tagged | 0 | object 7 [1,2,3,4]
+emitter | 0 | object 8 [1,2,3,4]
 node | DataCloneError 4 | nothing
 once | 4 1 | once [1,2,3,4]
 EOT

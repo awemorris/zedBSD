@@ -18,6 +18,7 @@
 #include "store.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,18 @@ extern "C" {
 
 /* Carries out one request, whose body has passed acp_check, and answers it over the connection. */
 void op_run(struct ac_store *store, struct ac_connection *connection, const struct acp_header *header, const void *body, size_t length);
+
+/* Evaluates a TOKEN request for one account from the beginning (used both directly and on refresh retry). */
+void op_token_serve(struct ac_store *store, struct ac_connection *connection, uint32_t request, const char *id, uint32_t use, uint64_t rejected);
+
+/* Sends an ACP_OP_END reply with optional detail text and retry_after delay (1..600). */
+void op_send_end(struct ac_connection *connection, uint32_t request, uint32_t result, const char *detail, uint32_t retry_after);
+
+/* Sends an ACP_OP_END reply carrying an account identifier (for a completed sign-in). */
+void op_send_end_id(struct ac_connection *connection, uint32_t request, uint32_t result, const char *id);
+
+/* Sends an ACP_OP_SECRET reply for a token (user == NULL) or password (user != NULL). */
+void op_send_secret(struct ac_connection *connection, uint32_t request, const char *secret, size_t length, const char *user, uint64_t serial, uint32_t valid);
 
 #ifdef __cplusplus
 }

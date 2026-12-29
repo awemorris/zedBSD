@@ -26,6 +26,7 @@
 #include "userland/base/networkd/sleep-state.h"
 #include "userland/base/networkd/wifi-backoff.h"
 #include "userland/base/networkd/wifi-refusal.h"
+#include "userland/base/networkd/wifi-state.h"
 #include "userland/base/networkd/wifi-child.h"
 
 #include <arpa/inet.h>
@@ -50,6 +51,7 @@
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+#include <utmpx.h>
 
 #define CHILD_OUTPUT_MAX 384
 
@@ -127,7 +129,7 @@
 #define NETWORKD_WIFI_STATUS_RESERVE	256U
 
 /* The most login sessions whose Wi-Fi stores are candidates at one time. */
-#define NETWORKD_WIFI_SESSION_MAX	8U
+#define NETWORKD_WIFI_SESSION_MAX	NETWORKD_WIFI_STATE_SESSION_MAX
 
 /* The most refused keys remembered at one time; a newer refusal pushes out the oldest. */
 #define NETWORKD_WIFI_REJECTION_MAX	8U
@@ -501,12 +503,11 @@ static size_t syslog_line_length;
 /*
  * The accounts whose login sessions are open, the oldest first.
  *
- * sessiond announces a session when it opens and when it closes (ws005-p024,
- * the user's decision of 2026-10-02).  While an account is listed here, its
- * own store of saved networks is a candidate for automatic joining besides
- * the system's store.  Only the session requests change the list.  It is
- * empty when networkd starts, so a session that was open across a restart of
- * networkd counts again from its next login.
+ * sessiond announces a session when it opens and when it closes.  While an
+ * account is listed here, its own store of saved networks is a candidate for
+ * automatic joining besides the system's store.  Only the session requests
+ * and startup restoration from /run/networkd/wifi-state (filtered against
+ * active seat0 utmpx entries) change the list.
  */
 static uid_t wifi_session_uids[NETWORKD_WIFI_SESSION_MAX];
 static size_t wifi_session_count;
@@ -682,10 +683,15 @@ static void send_wired_observation(int, const struct networkd_request *);
 static void handle_wifi_request(int, struct networkd_request *,
 	const struct kern_peercred *);
 static int wifi_request_list(struct networkd_wifi_request *);
+static int wifi_enable_for_uid(struct networkd_wifi_request *, uid_t, int);
 static int wifi_request_enable(struct networkd_wifi_request *, const struct kern_peercred *);
 static int wifi_request_stop(struct networkd_wifi_request *, int);
 static int wifi_request_connect(struct networkd_wifi_request *, const struct networkd_request *, const struct kern_peercred *);
 static int wifi_policy_take(struct networkd_wifi_request *, uid_t);
+static void save_runtime_wifi(void);
+static int runtime_wifi_lookup_uid(const char *, uid_t *, void *);
+static int runtime_wifi_session_active(uid_t, void *);
+static void restore_runtime_wifi(void);
 static int wifi_request_prepare(struct networkd_wifi_request *);
 static void process_wifi_request(int, struct networkd_request *, const struct kern_peercred *);
 static int read_request(int descriptor, struct networkd_request *request);
@@ -895,6 +901,10 @@ main(
 	deliver_state_changes();
 	wifi_wait_pump = service_wifi_wait;
 	networkd_wifi_child_set_pump(service_wifi_wait);
+
+	/* Restores runtime Wi-Fi policy and active seat0 sessions across restarts. */
+	restore_runtime_wifi();
+	deliver_state_changes();
 
 	/* Polls control and interface events without a one-second accept delay. */
 	while (!stopping) {
@@ -6114,41 +6124,92 @@ wifi_request_list(
 	return first_error == 0 ? 0 : -1;
 }
 
+/* Validates a prospective owner UID before publishing its enabled intent. */
+static int
+wifi_enable_for_uid(
+	struct networkd_wifi_request *work,
+	uid_t owner_uid,
+	int paused)
+{
+	int loaded;
+	int enumerated;
+	int matched;
+	int usable;
+	int taken;
+	int resumed;
+	int prepared;
+
+	if (wifi_disable_pending) {
+		errno = EBUSY;
+		return -1;
+	}
+
+	/* The request puts the automatic attempts back at the ordinary pace. */
+	automatic_backoff_reset();
+	work->stage = "load Wi-Fi profiles";
+	loaded = load_policy(owner_uid, &work->profiles, work->diagnostic,
+			     sizeof(work->diagnostic));
+	if (loaded != 0 && errno != ENOENT)
+		return -1;
+	work->stage = "enumerate WLAN radios";
+	enumerated = enumerate_wlan_radios(work->radios, NETWORKD_WLAN_RADIO_MAX,
+					   &work->radio_count);
+	if (enumerated != 0)
+		return -1;
+
+	/* An unchanged live owner is already enabled. */
+	matched = networkd_managed_wlan_owner_matches(&managed_wlan, owner_uid);
+	if (matched && managed_wlan.state == NETWORKD_WLAN_CONNECTED) {
+		usable = managed_connection_usable();
+		if (usable) {
+			save_runtime_wifi();
+			return 0;
+		}
+	}
+
+	/* Retires the prior connection and makes the account the policy owner. */
+	taken = wifi_policy_take(work, owner_uid);
+	if (taken != 0)
+		return -1;
+
+	/* Either restores a manual-disconnect pause or starts automatic discovery. */
+	if (paused) {
+		work->stage = "pause Wi-Fi policy";
+		resumed = networkd_managed_wlan_resume(&managed_wlan,
+						       NETWORKD_WLAN_MANUAL_DISCONNECTED);
+		if (resumed != 0)
+			return -1;
+		automatic_retry_at = 0U;
+		save_runtime_wifi();
+	} else {
+		/* RF association belongs to scheduled work, never to enable dispatch. */
+		schedule_automatic_work(0U);
+	}
+
+	/* Brings radios up; a failure here leaves the policy and any pause intact. */
+	prepared = wifi_request_prepare(work);
+	if (prepared != 0)
+		return -1;
+
+	/* Succeeded: the account owns the enabled Wi-Fi policy. */
+	return 0;
+}
+
 /* Validates a prospective owner before publishing its enabled intent. */
 static int
 wifi_request_enable(
 	struct networkd_wifi_request *work,
 	const struct kern_peercred *peer)
 {
-	if (wifi_disable_pending) {
-		errno = EBUSY;
-		return -1;
-	}
+	int enabled;
 
-	/* The person's request puts the automatic attempts back at the ordinary pace. */
-	automatic_backoff_reset();
-	work->stage = "load Wi-Fi profiles";
-	if (load_policy(peer->euid, &work->profiles, work->diagnostic,
-	    sizeof(work->diagnostic)) != 0 && errno != ENOENT)
-		return -1;
-	work->stage = "enumerate WLAN radios";
-	if (enumerate_wlan_radios(work->radios, NETWORKD_WLAN_RADIO_MAX,
-	    &work->radio_count) != 0)
+	/* Enables the policy for the requesting peer's effective UID. */
+	enabled = wifi_enable_for_uid(work, peer->euid, 0);
+	if (enabled != 0)
 		return -1;
 
-	/* An unchanged live owner is already enabled. */
-	if (networkd_managed_wlan_owner_matches(&managed_wlan, peer->euid) &&
-	    managed_wlan.state == NETWORKD_WLAN_CONNECTED &&
-	    managed_connection_usable())
-		return 0;
-
-	/* Retires the prior connection and makes the sender the policy owner. */
-	if (wifi_policy_take(work, peer->euid) != 0)
-		return -1;
-
-	/* RF association belongs to scheduled work, never to enable dispatch. */
-	schedule_automatic_work(0U);
-	return wifi_request_prepare(work);
+	/* Succeeded: Wi-Fi is enabled for the peer. */
+	return 0;
 }
 
 /*
@@ -6181,8 +6242,186 @@ wifi_policy_take(
 	/* A new owner's profiles are all candidates again. */
 	automatic_candidate_skip = 0U;
 
+	/* Records the enabled policy and its owner for daemon restarts. */
+	save_runtime_wifi();
+
 	/* Succeeded: the account owns the enabled policy. */
 	return 0;
+}
+
+/* Saves the current Wi-Fi policy intent and open sessions for restarts. */
+static void
+save_runtime_wifi(
+	void)
+{
+	struct networkd_wifi_state state;
+	size_t index;
+	int search_due;
+	int saved_errno;
+	int wrote;
+
+	/* Preserves the caller's errno across state-file I/O. */
+	saved_errno = errno;
+
+	/* Captures enabled intent, owner UID, pause state, and open login sessions. */
+	networkd_wifi_state_init(&state);
+	if (managed_wlan.state != NETWORKD_WLAN_DISABLED &&
+	    managed_wlan.owner_valid) {
+		search_due = 0;
+		if (sleep_resume_due &&
+		    sleep_resume_pending == NETWORKD_SLEEP_RESUME_SEARCH)
+			search_due = 1;
+		state.enabled = 1;
+		state.owner_uid = managed_wlan.owner_uid;
+		state.paused = networkd_wifi_state_is_paused(managed_wlan.state,
+							     managed_wlan.retire_target,
+							     (int)sleep_state.asleep,
+							     sleep_state.recorded,
+							     search_due);
+	}
+	for (index = 0U;
+	     index < wifi_session_count &&
+	     index < NETWORKD_WIFI_STATE_SESSION_MAX;
+	     index++) {
+		state.sessions[state.session_count] = wifi_session_uids[index];
+		state.session_count++;
+	}
+
+	/* Persists the record atomically; failures are logged without undoing live state. */
+	wrote = networkd_wifi_state_write_file(NETWORKD_WIFI_STATE_DIRECTORY,
+					       NETWORKD_WIFI_STATE_PATH,
+					       &state);
+	if (wrote != 0) {
+		fprintf(stderr, "networkd: cannot save Wi-Fi runtime state: %s\n",
+			strerror(errno));
+	}
+
+	/* Restores the caller's errno so error paths report their own cause. */
+	errno = saved_errno;
+}
+
+/* Resolves one utmpx login name to its numeric UID. */
+static int
+runtime_wifi_lookup_uid(
+	const char *username,
+	uid_t *uid,
+	void *context)
+{
+	struct passwd *account;
+
+	(void)context;
+
+	/* Looks up the login name in the password database. */
+	account = getpwnam(username);
+	if (account == NULL)
+		return 0;
+
+	/* Succeeded: reports the account's UID. */
+	*uid = account->pw_uid;
+	return 1;
+}
+
+/* Checks whether target_uid currently has an active seat0 session in utmpx. */
+static int
+runtime_wifi_session_active(
+	uid_t target_uid,
+	void *context)
+{
+	struct utmpx *entry;
+	int matched;
+	int found;
+
+	(void)context;
+
+	/* Scans utmpx from the start for a live seat0 user session. */
+	matched = 0;
+	setutxent();
+	for (;;) {
+		entry = getutxent();
+		if (entry == NULL)
+			break;
+		found = networkd_wifi_state_utmpx_matches(entry->ut_type,
+							  entry->ut_line,
+							  sizeof(entry->ut_line),
+							  entry->ut_user,
+							  sizeof(entry->ut_user),
+							  target_uid,
+							  runtime_wifi_lookup_uid,
+							  NULL);
+		if (found != 0) {
+			matched = 1;
+			break;
+		}
+	}
+	endutxent();
+
+	/* Reports whether an active seat0 session matched target_uid. */
+	return matched;
+}
+
+/* Restores runtime Wi-Fi policy and active seat0 sessions after a daemon restart. */
+static void
+restore_runtime_wifi(
+	void)
+{
+	struct networkd_wifi_restore_plan plan;
+	struct networkd_wifi_request work;
+	size_t index;
+	int planned;
+	int enabled;
+	int saved;
+
+	/* Evaluates the saved runtime state against /var/db/wifi-off and utmpx. */
+	planned = networkd_wifi_state_plan_restore(NETWORKD_WIFI_STATE_PATH,
+						   NETWORKD_WIFI_OFF_PATH,
+						   runtime_wifi_session_active,
+						   NULL,
+						   &plan);
+	if (planned != 0) {
+		/* A missing file is a normal boot; corrupt or unreadable files are logged once. */
+		saved = errno;
+		if (saved != ENOENT) {
+			fprintf(stderr, "networkd: ignoring invalid Wi-Fi runtime state: %s\n",
+				strerror(saved));
+		}
+		return;
+	}
+
+	/* Restores verified active login sessions in oldest-first order. */
+	wifi_session_count = 0U;
+	for (index = 0U;
+	     index < plan.session_count &&
+	     index < NETWORKD_WIFI_SESSION_MAX;
+	     index++) {
+		wifi_session_uids[wifi_session_count] = plan.sessions[index];
+		wifi_session_count++;
+	}
+
+	/* Leaves Wi-Fi disabled when recorded off or blocked by /var/db/wifi-off. */
+	if (!plan.restore_enable)
+		return;
+
+	/* Enables the Wi-Fi policy internally for the recorded owner. */
+	memset(&work, 0, sizeof(work));
+	work.stage = "restore Wi-Fi policy";
+	wifi_work_begin(NETWORKD_OP_WIFI_ENABLE, 0);
+	enabled = wifi_enable_for_uid(&work, plan.owner_uid, plan.paused);
+	wifi_work_end();
+	if (enabled != 0) {
+		saved = errno != 0 ? errno : EIO;
+		fprintf(stderr, "networkd: failed to restore Wi-Fi policy for uid %lu at %s: %s\n",
+			(unsigned long)plan.owner_uid,
+			work.stage,
+			strerror(saved));
+	} else if (plan.paused) {
+		fprintf(stderr, "networkd: Wi-Fi policy restored for uid %lu after a restart; automatic joining stays paused\n",
+			(unsigned long)plan.owner_uid);
+	} else {
+		fprintf(stderr, "networkd: Wi-Fi policy restored for uid %lu after a restart\n",
+			(unsigned long)plan.owner_uid);
+	}
+	wifi_conf_model_clear(&work.profiles);
+	networkd_protocol_clear(&work, sizeof(work));
 }
 
 /* Pauses automatic policy before fallible teardown and radio normalization. */
@@ -6191,6 +6430,9 @@ wifi_request_stop(
 	struct networkd_wifi_request *work,
 	int disable)
 {
+	int retired;
+	int prepared;
+
 	if (!disable && wifi_disable_pending) {
 		errno = EBUSY;
 		return -1;
@@ -6203,13 +6445,29 @@ wifi_request_stop(
 	automatic_backoff_reset();
 	work->stage = "retire Wi-Fi connection";
 	automatic_candidate_skip = 0U;
-	if (managed_wlan.owner_valid &&
-	    retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1) != 0)
-		return disable ? wifi_disable_defer() : -1;
+	if (managed_wlan.owner_valid) {
+		retired = retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1);
+		if (retired != 0) {
+			if (disable)
+				return wifi_disable_defer();
+			save_runtime_wifi();
+			return -1;
+		}
+	}
+
+	/* Leaves a disabled policy untouched on a plain disconnect. */
 	if (!disable && managed_wlan.state == NETWORKD_WLAN_DISABLED)
 		return 0;
-	if (!disable)
-		return wifi_request_prepare(work);
+
+	/* Persists the manual-disconnect pause before preparing radios. */
+	if (!disable) {
+		save_runtime_wifi();
+		prepared = wifi_request_prepare(work);
+		if (prepared != 0)
+			return -1;
+		return 0;
+	}
+
 	work->stage = "enumerate WLAN radios";
 	if (enumerate_wlan_radios(work->radios, NETWORKD_WLAN_RADIO_MAX,
 	    &work->radio_count) != 0)
@@ -6226,6 +6484,9 @@ wifi_request_stop(
 	/* Turning Wi-Fi off and on again offers every saved key once more. */
 	wifi_rejection_count = 0U;
 	memset(wifi_rejections, 0, sizeof(wifi_rejections));
+
+	/* Records the disabled policy for daemon restarts. */
+	save_runtime_wifi();
 	return 0;
 }
 
@@ -6260,6 +6521,8 @@ wifi_request_connect(
 	int joined;
 	int transfer;
 	int taken;
+	int retired;
+	int prepared;
 	int saved;
 
 	if (wifi_disable_pending) {
@@ -6318,10 +6581,19 @@ wifi_request_connect(
 	/* This covers connected, reconnecting, connecting and retiring identities. */
 	automatic_retry_at = 0U;
 	work->stage = "retire current Wi-Fi connection";
-	if (retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1) != 0)
+	retired = retire_managed_connection(NETWORKD_WLAN_MANUAL_DISCONNECTED, 1);
+	if (retired != 0) {
+		save_runtime_wifi();
 		return -1;
-	if (wifi_request_prepare(work) != 0)
+	}
+
+	/* Prepares radios; a failure leaves the policy in manual-disconnected pause. */
+	prepared = wifi_request_prepare(work);
+	if (prepared != 0) {
+		save_runtime_wifi();
 		return -1;
+	}
+
 	deadline = wifi_work.deadline -
 	    NETWORKD_WIFI_CLEANUP_SECONDS * 1000000ULL;
 	selection_deadline = netutil_monotonic_us() +
@@ -6367,6 +6639,9 @@ wifi_request_connect(
 
 	/* The key worked: it is no longer remembered as refused. */
 	wifi_rejection_forget(store_uid, profile->ssid, profile->ssid_length);
+
+	/* Records that the manual join succeeded and automatic joining is no longer paused. */
+	save_runtime_wifi();
 
 	/* Succeeded: the requested network is joined. */
 	return 0;
@@ -7007,6 +7282,7 @@ wifi_join_failed(
 	/* No automatic wave is planned for a policy the person left unconnected. */
 	if (managed_wlan.state == NETWORKD_WLAN_MANUAL_DISCONNECTED) {
 		automatic_retry_at = 0U;
+		save_runtime_wifi();
 		fprintf(stderr, "networkd: explicit Wi-Fi join failed (%s); automatic joining stays paused until the next Wi-Fi request\n",
 		    strerror(error));
 		return;
@@ -9552,6 +9828,7 @@ wifi_session_open(
 	}
 	wifi_session_uids[wifi_session_count] = account;
 	wifi_session_count++;
+	save_runtime_wifi();
 	fprintf(stderr, "networkd: Wi-Fi store of account %u is a candidate (session open)\n",
 	    (unsigned)account);
 
@@ -9599,10 +9876,16 @@ wifi_session_close(
 	/* The system's store stays; closing root's session ends nothing. */
 	if (account == 0) {
 		wifi_candidates_changed();
+		save_runtime_wifi();
 		return 0;
 	}
 
-	/* A policy the account took with a join goes back to root. */
+	/*
+	 * A policy the account took with a join goes back to root.
+	 * The runtime state file is updated by wifi_policy_take on success; on
+	 * failure both owner and session stay recorded so a restart still sees
+	 * that the owner left.
+	 */
 	owner = networkd_managed_wlan_owner_matches(&managed_wlan, account);
 	if (owner && managed_wlan.state != NETWORKD_WLAN_DISABLED) {
 		error = wifi_policy_take(work, 0);
@@ -9616,12 +9899,15 @@ wifi_session_close(
 	if (connection_from_store(account)) {
 		work->stage = "retire the closed session's Wi-Fi connection";
 		error = retire_managed_connection(NETWORKD_WLAN_AUTO_SEARCHING, 1);
-		if (error != 0)
+		if (error != 0) {
+			save_runtime_wifi();
 			return -1;
+		}
 	}
 
 	/* The search starts over without the account's store. */
 	wifi_candidates_changed();
+	save_runtime_wifi();
 
 	/* Succeeded: the account's store is no longer used. */
 	return 0;

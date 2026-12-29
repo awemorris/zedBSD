@@ -503,6 +503,8 @@ layout_reuse_list_rows(
 	const struct dom_document *document;
 	const struct reuse_entry *entry;
 	const struct layout_box *box;
+	layout_unit old_letter;
+	layout_unit new_letter;
 
 	/* Nothing under the select changed, and nothing asks for everything; the marks in a shadow tree do not tell of what its slots show. */
 	if (tree->reuse == NULL)
@@ -523,6 +525,14 @@ layout_reuse_list_rows(
 	if (box->style->font_size != style->font_size || box->style->font_weight != style->font_weight ||
 	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
 		return NULL;
+
+	/* Rebuilds the rows when the select's letter-spacing changed. */
+	old_letter = layout_letter_spacing(box->style);
+	new_letter = layout_letter_spacing(style);
+	if (old_letter != new_letter)
+		return NULL;
+
+	/* Reuses the unchanged list box rows. */
 	return box->list_rows;
 }
 
@@ -1034,6 +1044,11 @@ layout_reuse_take(
 
 	/* An item its flex or grid container made a block of is not one under a parent that is no flex container. */
 	if (reuse_item_blockified(box, parent))
+		return NULL;
+
+	/* A broken inline image cleared its dimensions in normal flow and must rebuild when placed in a flex container. */
+	if (box->broken != 0 && box->atomic &&
+	    (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
 		return NULL;
 
 	/* The style is as it was when the box was made. */

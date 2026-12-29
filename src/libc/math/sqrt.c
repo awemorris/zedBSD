@@ -139,8 +139,9 @@ sqrtf(
  * Takes a positive finite double's square root with the processor's
  * instruction.
  *
- * libc keeps the floating-point exceptions in software (fenv.c), so an
- * inexact root raises FE_INEXACT there, as the integer root does: the root
+ * The hardware instruction raises FE_INEXACT on hardware-environment targets,
+ * and checking exactness raises FE_INEXACT explicitly through feraiseexcept
+ * so software-environment targets match the integer root as well: the root
  * is exact when its square, taken without error, is the radicand.
  */
 static double

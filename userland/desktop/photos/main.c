@@ -174,6 +174,7 @@ static void ph_logical_size(struct ph_window *photos);
 static void ph_part_pixels(const struct ph_window *photos, const struct kl_rect *logical, unsigned count, struct kl_rect *pixels);
 static void ph_draw(struct ph_window *photos, uint64_t now_us);
 static void ph_draw_view(struct ph_window *photos, uint64_t now_us);
+static void ph_pane_finish(struct ph_window *photos, uint64_t now_us, int save_all);
 static int ph_wait(const struct ph_window *photos, uint64_t now_us);
 
 /*
@@ -207,12 +208,13 @@ main(
 	if (error != 0)
 		ph_log("FONT missing error=%d", error);
 
-	/* The view's state. */
+	/* The view's state, with any saved lists column width loaded before the first frame. */
 	error = ph_view_init(&photos.view);
 	if (error != 0) {
 		ph_log("FAILED operation=view error=%d", error);
 		return 1;
 	}
+	pn_keep_load(&photos.view.panes, "photos");
 
 	/* The thread that makes the pictures, the thumbnails kept in the cache. */
 	ph_cache_folder(cache, sizeof(cache));
@@ -304,8 +306,9 @@ main(
 	photos.style.glass = 0;
 	photos.view.glass = 0;
 
-	/* The loop until the window closes. */
+	/* The loop until the window closes, flushing any deferred pane width save on exit. */
 	status = ph_loop(&photos, timeout);
+	ph_pane_finish(&photos, kl_clock_us(), 1);
 
 	/* Everything goes. */
 	kl_file_chooser_destroy(photos.chooser);
@@ -712,6 +715,7 @@ ph_loop(
 	struct kl_app_event event;
 	uint64_t started;
 	uint64_t now;
+	unsigned pane_flags;
 	int status;
 	unsigned changed;
 	int taken;
@@ -829,8 +833,16 @@ ph_loop(
 			photos->dirty = 1;
 		}
 
-		/* A frame, and the pictures it wants. */
+		/* Advances pane timers (delayed keyboard saves and reset redraws). */
+		pane_flags = pn_tick(&photos->view.panes, photos->ui, now);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			photos->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			photos->lit_changed = 1;
+
+		/* A frame, the pictures it wants, and any due pane save or drag report. */
 		ph_draw(photos, now);
+		ph_pane_finish(photos, now, 0);
 	}
 }
 
@@ -843,6 +855,7 @@ ph_input(
 	struct ph_window *photos,
 	const struct kl_window_event *event)
 {
+	unsigned pane_flags;
 	long photo;
 	int taken;
 
@@ -852,10 +865,27 @@ ph_input(
 		return;
 	}
 
+	/* Lets go of pane dragging while a full photo, album card, or delete confirmation owns input. */
+	if (photos->view.open >= 0 ||
+	    photos->view.adding ||
+	    photos->removing[0] != '\0' ||
+	    photos->view.removing[0] != '\0') {
+		pane_flags = pn_let_go(&photos->view.panes, photos->ui);
+	} else {
+		pane_flags = pn_input(&photos->view.panes, photos->ui, event, photos->scale);
+	}
+	if ((pane_flags & PN_WHOLE) != 0U)
+		photos->dirty = 1;
+	if ((pane_flags & PN_PART) != 0U)
+		photos->lit_changed = 1;
+	if ((pane_flags & PN_TOOK) != 0U)
+		return;
+
 	/* A press on a photo held and moved far enough drags the photo out of the window (ws189-p003); a release spends it. */
 	if (event->kind == KL_WINDOW_MOTION) {
 		photo = ph_view_drag_check(&photos->view, event->x, event->y);
 		if (photo >= 0) {
+			(void)pn_let_go(&photos->view.panes, photos->ui);
 			ph_drag_start(photos, photo);
 			photos->dirty = 1;
 			return;
@@ -1533,9 +1563,13 @@ ph_draw(
 	struct kl_glass_panel panels[PH_PANELS_MAX];
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
 	struct kl_event event;
+	uint64_t started_us;
+	uint64_t ended_us;
+	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
 	size_t count;
+	int whole;
 	int status;
 	int error;
 	int taken;
@@ -1573,6 +1607,12 @@ ph_draw(
 			part_count = 0;
 	}
 	photos->lit_changed = 0;
+
+	/* Records the frame start time and whether the whole window is being drawn. */
+	started_us = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U)
+		whole = 1;
 
 	/* The view, all of it; what its widgets changed while it drew is drawn in the next frame. */
 	photos->dirty = 0;
@@ -1622,17 +1662,61 @@ ph_draw(
 	if (photos->present_busy)
 		photos->dirty = 1;
 
-	/* The keys no widget took are the view's; it draws again. */
+	/* Reports the completed frame duration for live/guide drag mode selection. */
+	ended_us = kl_clock_us();
+	pn_drawn(&photos->view.panes, started_us, ended_us, whole);
+
+	/* The keys no widget took go to the focused pane divider first in grid view, then the view. */
 	for (;;) {
 		taken = kl_ui_take(photos->ui, &event);
 		if (!taken)
 			break;
 		if (event.kind == KL_EVENT_KEY) {
-			if (photos->removing[0] == '\0')
+			if (photos->removing[0] == '\0') {
+				if (photos->view.open < 0 && !photos->view.adding) {
+					pane_flags = pn_key(&photos->view.panes, photos->ui, &event, now_us);
+					if ((pane_flags & PN_WHOLE) != 0U)
+						photos->dirty = 1;
+					if ((pane_flags & PN_PART) != 0U)
+						photos->lit_changed = 1;
+					if ((pane_flags & PN_TOOK) != 0U)
+						continue;
+				}
 				ph_view_key(&photos->view, event.code, event.modifiers, now_us);
+			}
 			photos->dirty = 1;
 		}
 	}
+}
+
+/* Logs any completed pane drag report and persists due pane width changes. */
+static void
+ph_pane_finish(
+	struct ph_window *photos,
+	uint64_t now_us,
+	int save_all)
+{
+	struct pn_report report;
+	int has_report;
+	int error;
+
+	/* Emits one log line when a pointer or touch drag finished. */
+	has_report = pn_take_report(&photos->view.panes, &report);
+	if (has_report) {
+		ph_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+		       report.index,
+		       report.from,
+		       report.to,
+		       report.way,
+		       report.frames,
+		       (unsigned long long)report.longest_us,
+		       (unsigned long long)report.whole_us);
+	}
+
+	/* Writes due width changes (or all pending widths at exit) and logs any write error once. */
+	error = pn_keep_save(&photos->view.panes, "photos", now_us, save_all);
+	if (error != 0)
+		ph_log("PANE save error=%d", error);
 }
 
 /*
@@ -1758,8 +1842,14 @@ ph_wait(
 	uint64_t now_us)
 {
 	int pace;
+	int pane_wait;
 	int wait;
 	int busy;
+
+	/* Wakes at once when a pane reset redraw or delayed settings save is due. */
+	pane_wait = pn_wait(&photos->view.panes, now_us);
+	if (pane_wait == 0)
+		return 0;
 
 	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes). */
 	pace = -1;
@@ -1787,6 +1877,10 @@ ph_wait(
 	wait = ph_view_wait(&photos->view, now_us);
 	if (wait < 0 || wait > PH_IDLE_MS)
 		wait = PH_IDLE_MS;
+
+	/* Caps the wait by the next delayed pane width save if sooner. */
+	if (pane_wait > 0 && pane_wait < wait)
+		wait = pane_wait;
 
 	/* The compositor's answer, waited for at most so long. */
 	if (pace > 0 && pace < wait)

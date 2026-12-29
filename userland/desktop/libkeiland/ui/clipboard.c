@@ -99,9 +99,10 @@
 #define CLIPBOARD_ICON_RADIUS	6
 #define CLIPBOARD_ICON_EDGE	64U
 
-/* The data device manager version the window uses, and how long a paste waits for the text. */
+/* The data device manager version the window uses, and how long a paste or drop waits. */
 #define CLIPBOARD_VERSION	3U
 #define CLIPBOARD_RECEIVE_MS	2000U
+#define CLIPBOARD_DROP_MS	5000U
 
 /* The most of a paste read in one dispatch, so that a long one does not hold the thread. */
 #define CLIPBOARD_PASTE_STEP	((size_t)1048576U)
@@ -142,6 +143,7 @@ static struct kl_window *clipboard_next(const struct keiui_data_device *data, co
 static const struct kl_window *clipboard_copy_owner(const struct kl_window *window);
 static void clipboard_copy_only(const struct kl_window *window);
 static size_t clipboard_read(struct kl_window *window, struct wl_data_offer *offer, const char *type, char *text, size_t size);
+static int clipboard_drop_read(int fd, size_t limit, char **data, size_t *length);
 static void clipboard_drop_input(struct kl_window *window, unsigned kind, unsigned code, double x, double y);
 static const char *clipboard_drop_type(const struct kl_window *window, unsigned *type);
 static int clipboard_own_data(const struct kl_window *window, const char *type, const char **data, size_t *length);
@@ -954,8 +956,8 @@ kl_window_answer_drop(
  * frees it): the file names ("text/uri-list" as it is), the picture (a
  * PNG) or the text, and tells which (KL_DROP_*).  The drop waits for
  * kl_window_finish_drop.  Returns 0, ENOENT without a drop, ENOMEM, E2BIG
- * past the type's limit (clipboard_drop_max), or ETIMEDOUT when the
- * source wrote nothing in time.
+ * past the type's limit (clipboard_drop_max), ETIMEDOUT when the source
+ * takes too long, or the poll or read error.
  */
 int
 kl_window_receive_drop(
@@ -964,15 +966,10 @@ kl_window_receive_drop(
 	size_t *length,
 	unsigned *type)
 {
-	struct pollfd descriptor;
 	const char *mime;
 	const char *own;
 	size_t own_length;
-	size_t capacity;
 	size_t limit;
-	size_t room;
-	char *grown;
-	ssize_t got;
 	int pipes[2];
 	int status;
 	int error;
@@ -1016,50 +1013,8 @@ kl_window_receive_drop(
 	close(pipes[1]);
 	(void)wl_display_flush(window->display);
 
-	/* Everything the source writes, up to its end, the limit or the time allowed (the room doubles as it fills). */
-	capacity = 0;
-	error = 0;
-	for (;;) {
-		/* Waits for more. */
-		descriptor.fd = pipes[0];
-		descriptor.events = POLLIN;
-		descriptor.revents = 0;
-		status = poll(&descriptor, 1, (int)CLIPBOARD_RECEIVE_MS);
-		if (status <= 0) {
-			error = ETIMEDOUT;
-			break;
-		}
-
-		/* Room for more, and a NUL after: the first chunk, then twice what there was. */
-		if (*length + 1U >= capacity) {
-			capacity = capacity * 2U;
-			if (capacity == 0U)
-				capacity = CLIPBOARD_DROP_CHUNK;
-
-			/* Never more than one byte past the limit (which tells it was passed) and the NUL. */
-			if (capacity > limit + 2U)
-				capacity = limit + 2U;
-			grown = realloc(*data, capacity);
-			if (grown == NULL) {
-				error = ENOMEM;
-				break;
-			}
-
-			/* The data lives in the grown room now. */
-			*data = grown;
-		}
-
-		/* The bytes, as many as there is room for; the end ends the reading. */
-		room = capacity - *length - 1U;
-		got = read(pipes[0], *data + *length, room);
-		if (got <= 0)
-			break;
-		*length += (size_t)got;
-		if (*length > limit) {
-			error = E2BIG;
-			break;
-		}
-	}
+	/* Reads everything the source writes up to EOF, the limit, or the deadlines. */
+	error = clipboard_drop_read(pipes[0], limit, data, length);
 
 	/* Closes the read end of the pipe. */
 	close(pipes[0]);
@@ -1992,6 +1947,123 @@ clipboard_read(
 
 	/* Succeeded: the bytes read. */
 	return length;
+}
+
+/*
+ * Reads dropped data from a pipe up to EOF, limit bytes, or the time allowed:
+ * CLIPBOARD_DROP_MS in total and CLIPBOARD_RECEIVE_MS before the first byte
+ * or between chunks.  When the sender goes away before finishing, the end of
+ * the pipe cannot be distinguished from a normal end, so whatever arrived
+ * until then succeeds.  Returns 0, ENOMEM, E2BIG, ETIMEDOUT, or the poll or
+ * read error; the caller closes fd and frees *data on failure.
+ */
+static int
+clipboard_drop_read(
+	int fd,
+	size_t limit,
+	char **data,
+	size_t *length)
+{
+	struct pollfd descriptor;
+	uint64_t start;
+	uint64_t end;
+	uint64_t quiet;
+	uint64_t now;
+	uint64_t due;
+	uint64_t left;
+	size_t capacity;
+	size_t room;
+	char *grown;
+	ssize_t got;
+	int wait_ms;
+	int status;
+
+	/* Sets the total and idle deadlines from when the read starts. */
+	start = keiui_clock_ms();
+	end = start + CLIPBOARD_DROP_MS;
+	quiet = start + CLIPBOARD_RECEIVE_MS;
+
+	/* Reads everything the sender writes until EOF, the limit, or a deadline. */
+	capacity = 0;
+	for (;;) {
+		/* Gives up once either the total time or the idle time has elapsed. */
+		now = keiui_clock_ms();
+		if (now >= end || now >= quiet)
+			return ETIMEDOUT;
+
+		/* Computes the wait up to the closer of the two deadlines. */
+		due = end;
+		if (quiet < due)
+			due = quiet;
+		left = due - now;
+		wait_ms = (int)left;
+
+		/* Waits for the pipe to become readable or reach EOF. */
+		descriptor.fd = fd;
+		descriptor.events = POLLIN;
+		descriptor.revents = 0;
+		status = poll(&descriptor, 1, wait_ms);
+		if (status == 0)
+			continue;
+		if (status < 0) {
+			/* Retries when a signal interrupts the wait. */
+			if (errno == EINTR)
+				continue;
+
+			/* Reports the poll failure to the caller. */
+			return errno;
+		}
+
+		/* Ensures room for more bytes and a trailing NUL, doubling on each growth. */
+		if (*length + 1U >= capacity) {
+			if (capacity == 0U) {
+				capacity = CLIPBOARD_DROP_CHUNK;
+			} else if (capacity <= (SIZE_MAX - 2U) / 2U) {
+				capacity = capacity * 2U;
+			} else {
+				capacity = SIZE_MAX;
+			}
+
+			/* Never allocates past one byte over the limit and the trailing NUL. */
+			if (limit <= SIZE_MAX - 2U && capacity > limit + 2U)
+				capacity = limit + 2U;
+
+			/* Grows the destination buffer. */
+			grown = realloc(*data, capacity);
+			if (grown == NULL)
+				return ENOMEM;
+
+			/* Records the grown buffer. */
+			*data = grown;
+		}
+
+		/* Reads as many bytes as fit into the remaining buffer room. */
+		room = capacity - *length - 1U;
+		got = read(fd, *data + *length, room);
+		if (got < 0) {
+			/* Retries when a signal interrupts the read. */
+			if (errno == EINTR)
+				continue;
+
+			/* Reports the read failure to the caller. */
+			return errno;
+		}
+
+		/* Stops on end of pipe when the sender closes its write end. */
+		if (got == 0)
+			break;
+
+		/* Accounts for the received bytes and rejects data past the limit. */
+		*length += (size_t)got;
+		if (*length > limit)
+			return E2BIG;
+
+		/* Resets the idle deadline after receiving bytes. */
+		quiet = keiui_clock_ms() + CLIPBOARD_RECEIVE_MS;
+	}
+
+	/* Succeeded: all bytes written by the sender have been read. */
+	return 0;
 }
 
 /* Queues a drag's input of the window at a place (surface pixels). */

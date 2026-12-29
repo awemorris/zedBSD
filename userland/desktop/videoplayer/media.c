@@ -50,12 +50,13 @@
  * The decoder's deblocking filter follows how the decoding keeps up (a
  * decoder that decodes on the CPU; another has no choice): a picture
  * decoded after its time is late.  Late pictures for MEDIA_LATE_SECONDS
- * in a row take the filter one step cheaper (exact, fast, off); no late
- * picture for the calm time takes it one step back.  The calm time starts
- * at MEDIA_CALM_SECONDS and doubles, up to MEDIA_CALM_MAX_SECONDS, each
- * time the pictures fall late again within MEDIA_RELAPSE_SECONDS of a step
- * back, so that a file the decoder only just keeps up with does not swing.
- * The times are the player's clock (seconds).
+ * in a row take the filter from exact to fast (leaving reference pictures
+ * exact; off is never chosen automatically); no late picture for the calm
+ * time takes it back.  The calm time starts at MEDIA_CALM_SECONDS and
+ * doubles, up to MEDIA_CALM_MAX_SECONDS, each time the pictures fall late
+ * again within MEDIA_RELAPSE_SECONDS of a step back, so that a file the
+ * decoder only just keeps up with does not swing.  The times are the
+ * player's clock (seconds).
  */
 #define MEDIA_LATE_SECONDS	1.0
 #define MEDIA_CALM_SECONDS	10.0
@@ -901,19 +902,23 @@ media_deblock_follow(
 	if (clock - reader->late_since < MEDIA_LATE_SECONDS)
 		return;
 
-	/* Late for long enough: falling late soon after a step back makes the next step back wait longer. */
-	if (reader->stepped_back >= 0.0) {
-		if (clock - reader->stepped_back < MEDIA_RELAPSE_SECONDS) {
-			reader->calm_needed *= 2.0;
-			if (reader->calm_needed > MEDIA_CALM_MAX_SECONDS)
-				reader->calm_needed = MEDIA_CALM_MAX_SECONDS;
+	/* One step cheaper, up to fast (leaving reference pictures exact). */
+	if (reader->deblock < MEDIA_DEBLOCK_FAST) {
+		/* Falling late soon after a step back makes the next step back wait longer. */
+		if (reader->stepped_back >= 0.0) {
+			if (clock - reader->stepped_back < MEDIA_RELAPSE_SECONDS) {
+				reader->calm_needed *= 2.0;
+				if (reader->calm_needed > MEDIA_CALM_MAX_SECONDS)
+					reader->calm_needed = MEDIA_CALM_MAX_SECONDS;
+			}
 		}
-	}
-	reader->stepped_back = -1.0;
 
-	/* One step cheaper, unless the filter is already off; the late time starts again. */
-	if (reader->deblock != MEDIA_DEBLOCK_OFF)
+		/* Moves the filter one step cheaper and clears the earlier step back. */
+		reader->stepped_back = -1.0;
 		media_deblock_choose(reader, reader->deblock + 1U, clock);
+	}
+
+	/* The late time starts again. */
 	reader->late_since = clock;
 }
 

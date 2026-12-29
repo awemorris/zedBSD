@@ -6,7 +6,8 @@
 # Built with the sanitizers.  TREE (default: the top of this tree) names the
 # tree the kernel sources are read from, UFS (default: src/kern/fs/ufs.c of
 # TREE) the file system to test, and MOUNT (default: src/kern/vfs/mount.c of
-# TREE) the mount code.  mkfs is built for the host and makes the volumes,
+# TREE) the mount code, and BUF (default: src/kern/block/buf.c of TREE) the
+# buffer cache.  mkfs is built for the host and makes the volumes,
 # and fsck reads the ones a scenario leaves in a file.  Every scenario runs
 # even after one failed, each in a process of its own.
 #
@@ -18,6 +19,7 @@ ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 UFS=${UFS:-$TREE/src/kern/fs/ufs.c}
 MOUNT=${MOUNT:-$TREE/src/kern/vfs/mount.c}
+BUF=${BUF:-$TREE/src/kern/block/buf.c}
 CC=${CC:-clang}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/ufs-sync-stop.XXXXXX")}
@@ -77,7 +79,7 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -Wl,--wrap=buf_write_pinned -Wl,--wrap=buf_prefetch \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$TREE/include" -I"$TREE/include/libc" -I"$TREE/src" -I"$TREE/src/kern/fs" \
-    "$UFS" "$TREE/src/kern/block/buf.c" "$TREE/src/kern/block/disk.c" \
+    "$UFS" "$BUF" "$TREE/src/kern/block/disk.c" \
     "$TREE/src/kern/block/io.c" "$MOUNT" \
     "$TREE/src/kern/vfs/inode.c" "$TREE/src/kern/vfs/file.c" \
     "$TREE/src/kern/vfs/namecache.c" "$TREE/src/kern/vfs/quota.c" \
@@ -94,10 +96,10 @@ for name in ${SCENARIOS:-$("$WORK/test")}; do
 	if [ "$name" = tail ] || [ "$name" = truncate-tail ]; then
 		volume=tail
 	fi
-	if [ "$name" = short-backpressure ] || [ "$name" = short-truncate-total ]; then
+	if [ "$name" = short-backpressure ] || [ "$name" = short-truncate-total ] || [ "$name" = short-map-loop ]; then
 		volume=large
 	fi
-	if DUMP="$WORK/$name.dump" ASAN_OPTIONS=detect_leaks=0 timeout 120 "$WORK/test" "$name" "$WORK/$volume.img" >"$WORK/$name.log" 2>&1; then
+	if DUMP="$WORK/$name.dump" STACKED="$WORK/plain.img" ASAN_OPTIONS=detect_leaks=0 timeout 120 "$WORK/test" "$name" "$WORK/$volume.img" >"$WORK/$name.log" 2>&1; then
 		if [ -f "$WORK/$name.dump" ] && ! "$WORK/fsck" -n "$WORK/$name.dump" >"$WORK/$name.fsck" 2>&1; then
 			echo "$name: FAIL (fsck, see $WORK/$name.fsck)"
 			failed=1

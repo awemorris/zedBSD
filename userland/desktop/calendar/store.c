@@ -125,6 +125,7 @@ static int store_load_folder(const char *folder, int memo, enum cal_list list);
 static int store_load_file(const char *path, int memo, enum cal_list list);
 static int store_parse(char *text, struct cal_item *item);
 static void store_parse_line(char *line, struct cal_item *item, int *inside, int *nested, int *start_set);
+static int store_parse_digits(const char *text, size_t count, int *out);
 static int store_parse_time(const char *name, const char *value, struct cal_date *date, int *minute, int *all_day);
 static int store_write(const struct cal_item *item);
 static int store_read(const char *path, char *text, size_t *length);
@@ -791,6 +792,27 @@ store_parse_line(
 	}
 }
 
+/* Reads count decimal digits into *out; returns 0 or EINVAL. */
+static int
+store_parse_digits(
+	const char *text,
+	size_t count,
+	int *out)
+{
+	size_t index;
+	int value;
+
+	/* Every byte must be an ASCII digit before any further byte is read. */
+	value = 0;
+	for (index = 0; index < count; index++) {
+		if (text[index] < '0' || text[index] > '9')
+			return EINVAL;
+		value = value * 10 + (text[index] - '0');
+	}
+	*out = value;
+	return 0;
+}
+
 /*
  * Reads a date or a date and time ("20261007", "20261007T100000",
  * "20261007T010000Z" in UTC, made local); all_day is 1 for a date.
@@ -805,54 +827,104 @@ store_parse_time(
 {
 	struct tm parts;
 	struct tm local;
-	const char *utc;
+	struct tm *converted;
 	time_t moment;
 	int year;
 	int month;
 	int day;
+	int days;
 	int hour;
 	int minutes;
-	int read;
+	int second;
+	int utc;
+	int error;
 
 	UNUSED_PARAMETER(name);
-
-	/* The date. */
-	read = sscanf(value, "%4d%2d%2d", &year, &month, &day);
-	if (read != 3)
+	if (value == NULL)
 		return EINVAL;
-	date->year = year;
-	date->month = month;
-	date->day = day;
-	*minute = 0;
-	*all_day = 1;
 
-	/* A time after the T. */
-	if (value[8] != 'T')
+	/* The date: YYYYMMDD, all decimal digits within the Gregorian calendar. */
+	error = store_parse_digits(value, 4U, &year);
+	if (error != 0)
+		return EINVAL;
+	error = store_parse_digits(value + 4, 2U, &month);
+	if (error != 0)
+		return EINVAL;
+	error = store_parse_digits(value + 6, 2U, &day);
+	if (error != 0)
+		return EINVAL;
+	if (year < 1 || month < 1 || month > 12)
+		return EINVAL;
+	days = cal_days_in_month(year, month);
+	if (day < 1 || day > days)
+		return EINVAL;
+
+	/* A date alone. */
+	if (value[8] == '\0') {
+		date->year = year;
+		date->month = month;
+		date->day = day;
+		*minute = 0;
+		*all_day = 1;
 		return 0;
-	read = sscanf(value + 9, "%2d%2d", &hour, &minutes);
-	if (read != 2)
+	}
+	if (value[8] != 'T')
 		return EINVAL;
-	*all_day = 0;
-	*minute = hour * 60 + minutes;
+
+	/* The time after T: HHMM, optional SS, optional trailing Z. */
+	error = store_parse_digits(value + 9, 2U, &hour);
+	if (error != 0)
+		return EINVAL;
+	error = store_parse_digits(value + 11, 2U, &minutes);
+	if (error != 0)
+		return EINVAL;
+	if (hour > 23 || minutes > 59)
+		return EINVAL;
+	utc = 0;
+	if (value[13] == '\0') {
+		utc = 0;
+	} else if (value[13] == 'Z' && value[14] == '\0') {
+		utc = 1;
+	} else {
+		error = store_parse_digits(value + 13, 2U, &second);
+		if (error != 0 || second > 60)
+			return EINVAL;
+		if (value[15] == '\0')
+			utc = 0;
+		else if (value[15] == 'Z' && value[16] == '\0')
+			utc = 1;
+		else
+			return EINVAL;
+	}
 
 	/* In UTC: the local day and time of that moment. */
-	utc = strchr(value, 'Z');
-	if (utc != NULL) {
+	if (utc != 0) {
 		memset(&parts, 0, sizeof(parts));
 		parts.tm_year = year - 1900;
 		parts.tm_mon = month - 1;
 		parts.tm_mday = day;
 		parts.tm_hour = hour;
 		parts.tm_min = minutes;
+		errno = 0;
 		moment = timegm(&parts);
-		(void)localtime_r(&moment, &local);
-		date->year = local.tm_year + 1900;
-		date->month = local.tm_mon + 1;
-		date->day = local.tm_mday;
-		*minute = local.tm_hour * 60 + local.tm_min;
+		if (moment == (time_t)-1 && errno != 0)
+			return EINVAL;
+		converted = localtime_r(&moment, &local);
+		if (converted == NULL)
+			return EINVAL;
+		year = local.tm_year + 1900;
+		month = local.tm_mon + 1;
+		day = local.tm_mday;
+		hour = local.tm_hour;
+		minutes = local.tm_min;
 	}
 
 	/* Succeeded: the day and time are read. */
+	date->year = year;
+	date->month = month;
+	date->day = day;
+	*minute = hour * 60 + minutes;
+	*all_day = 0;
 	return 0;
 }
 

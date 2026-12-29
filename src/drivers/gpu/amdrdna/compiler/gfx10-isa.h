@@ -737,4 +737,13 @@
 #define AMDRDNA_GFX10_IMAGE_MAX		8U
 #define AMDRDNA_GFX10_LOCATIONS		32U
 
+/*
+ * The unit of shared memory (LDS) allocation encoded in the shader's inputs
+ * register, in bytes.
+ *
+ * Value referenced: Mesa 25.0.7 src/amd/common/ac_gpu_info.c
+ * (lds_encode_granularity, 128 * 4 from GFX7, line 1164).
+ */
+#define AMDRDNA_GFX10_SHARED_BLOCK	512U
+
 #endif /* DRIVERS_GPU_AMDRDNA_COMPILER_GFX10_ISA_H */

@@ -144,6 +144,14 @@ struct thread {
 	unsigned trace_attach_taken;
 
 	/*
+	 * The signal the tracer chose for the stop this thread recorded for it:
+	 * -1 while that record has no answer, and 0 when no record is out.
+	 * Written under proc->lock; the thread takes it once the stop is over,
+	 * by when the process's record may be another thread's.
+	 */
+	int trace_answer;
+
+	/*
 	 * Set when a tracer has let the process go and what it set on this
 	 * thread is still to be taken back.  Written under proc->lock; only
 	 * the thread itself takes it back, and only it may look at it without
@@ -200,6 +208,15 @@ struct thread {
 	unsigned signal_depth;
 	struct thread_signal_level signal_levels[SIGNAL_NEST_MAX];
 	unsigned signal_suspended;
+
+	/*
+	 * A signal a tracer put in place of a job-control stop taken inside
+	 * a system call (zero for none), and the description of the signal
+	 * it replaced.  The next return to user mode delivers it without a
+	 * second report to the tracer.
+	 */
+	int signal_trace_signo;
+	struct signal_info signal_trace_info;
 	uintptr_t signal_altstack_base;
 	size_t signal_altstack_size;
 	unsigned signal_altstack_flags;
@@ -273,6 +290,14 @@ struct thread {
 	uint32_t fault_vector;
 	uintptr_t fault_eip;
 	uintptr_t fault_address;
+
+	/*
+	 * Nonzero while the thread holds something a user program may need to
+	 * answer it, such as the lease of an image: a filesystem made by a
+	 * program then refuses at once instead of waiting.  Only the thread
+	 * itself uses it.
+	 */
+	unsigned external_wait_refused;
 
 	/*
 	 * What the memory books keep for the thread.

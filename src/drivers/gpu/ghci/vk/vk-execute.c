@@ -96,6 +96,9 @@
 #include <uapi/gpu-op.h>
 
 #include "vk.h"
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+#include "vk-native.h"
+#endif
 
 /* The bytes of a recorded command's header and its command buffer's identity. */
 #define COMMAND_HEAD_BYTES		16U
@@ -110,6 +113,7 @@
  * fits the largest block of the heap).
  */
 #define TEMP_CHUNK_BYTES		(64U * 1024U)
+#define CODE_TEMP_CHUNK_BYTES		TEMP_CHUNK_BYTES
 #define TEMP_BYTES_MAX			(GHCI_VK_HEAP_BLOCK_MAX / 2U)
 
 /*
@@ -457,6 +461,8 @@ struct exec {
 	struct ghci_vk_submission *submission;
 	struct ghci_vk_heap_block *chunk_block;
 	uint32_t chunk_offset;
+	struct ghci_vk_heap_block *code_chunk_block;
+	uint32_t code_chunk_offset;
 	struct buffer_state *state;
 	struct pass_state pass;
 	uint32_t pass_at;
@@ -474,6 +480,7 @@ struct exec {
 	int quiet;
 	int skipped;
 	int host_cleared;
+	int has_native;
 	int error;
 };
 
@@ -490,6 +497,13 @@ static int meta_error(int error);
 static void put(struct exec *exec, const uint32_t *words, uint32_t count);
 static void cut_mark(struct exec *exec, uint32_t at, const uint64_t *events, uint32_t count);
 static int temp_take(struct exec *exec, uint32_t bytes, uint32_t alignment, uint64_t *va, uint8_t **view);
+static int code_temp_take(struct exec *exec, uint32_t bytes, uint32_t alignment, uint64_t *va, uint8_t **view);
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+static int native_exec_code_temp(void *context, uint32_t bytes, uint32_t alignment, uint64_t *va, uint8_t **view);
+static void native_exec_put(void *context, const uint32_t *words, uint32_t count);
+static void native_exec_refuse(void *context, int error, const char *reason);
+static void dispatch_native(struct exec *exec, struct i915_wire_reader *reader);
+#endif
 static uint32_t read32(struct i915_wire_reader *reader);
 static uint64_t read64(struct i915_wire_reader *reader);
 static void read_skip(struct i915_wire_reader *reader, uint64_t bytes);
@@ -927,8 +941,10 @@ buffer_bake(
 	if (exec->skipped)
 		return 0;
 
-	/* A conversion whose clear the processor writes, which baked packets would not repeat. */
+	/* A conversion whose clear the processor writes, or with a native dispatch. */
 	if (exec->host_cleared)
+		return 0;
+	if (exec->has_native)
 		return 0;
 
 	/* Packets that depend on the events or the cuts of their submission. */
@@ -1029,7 +1045,7 @@ buffer_prepare(
 	error = 0;
 	for (copy = 1U; copy < copies && error == 0; copy++) {
 		for (index = 0U; index < measured->temp_count; index++) {
-			error = ghci_vk_heap_take(session, device, GHCI_VK_HEAP_DATA, measured->temps[index].bytes, DESC_ALIGN, &runs[taken].block, &runs[taken].offset);
+			error = ghci_vk_heap_take(session, device, (enum ghci_vk_heap)measured->temps[index].heap, measured->temps[index].bytes, DESC_ALIGN, &runs[taken].block, &runs[taken].offset);
 			if (error != 0)
 				break;
 			taken++;
@@ -1239,6 +1255,11 @@ command_convert(
 	case GPU_OP_CMD_DISPATCH_BASE:
 		dispatch(exec, number, reader);
 		break;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	case GPU_OP_CMD_DISPATCH_NATIVE:
+		dispatch_native(exec, reader);
+		break;
+#endif
 	case GPU_OP_CMD_COPY_BUFFER:
 		copy_buffer(exec, reader);
 		break;
@@ -1636,6 +1657,7 @@ temp_take(
 		submission->temps[submission->temp_count].block = exec->chunk_block;
 		submission->temps[submission->temp_count].offset = exec->chunk_offset;
 		submission->temps[submission->temp_count].bytes = (uint32_t)chunk;
+		submission->temps[submission->temp_count].heap = GHCI_VK_HEAP_DATA;
 		submission->temp_count++;
 		submission->chunk_used = 0U;
 		submission->chunk_bytes = (uint32_t)chunk;
@@ -1652,6 +1674,173 @@ temp_take(
 	/* Succeeded: the bytes are the submission's. */
 	return 0;
 }
+
+/*
+ * Takes temporary memory from the device's read-only executable code heap
+ * for records that must not be writable by shaders (event wait words and
+ * native pipeline state records).
+ */
+static int
+code_temp_take(
+	struct exec *exec,
+	uint32_t bytes,
+	uint32_t alignment,
+	uint64_t *va,
+	uint8_t **view)
+{
+	struct ghci_vk_submission *submission;
+	struct ghci_vk_temp *grown;
+	uint64_t base_va;
+	uint64_t aligned_va;
+	uint64_t start;
+	uint64_t chunk;
+	uint32_t chunk_align;
+	uint32_t capacity;
+	int error;
+
+	/* No more than one block of the heap holds, aligned. */
+	if (alignment == 0U)
+		alignment = 1U;
+	if (bytes > TEMP_BYTES_MAX) {
+		refuse(exec, ENOMEM, "temporary code memory past a block of the heap");
+		return ENOMEM;
+	}
+
+	/* Room in the code chunk currently being filled, aligned on virtual address. */
+	submission = exec->submission;
+	start = 0U;
+	if (exec->code_chunk_block != NULL) {
+		base_va = exec->code_chunk_block->mapping->va + exec->code_chunk_offset;
+		aligned_va = (base_va + (uint64_t)submission->code_chunk_used + alignment - 1U) & ~(uint64_t)(alignment - 1U);
+		start = aligned_va - base_va;
+	}
+	if (exec->code_chunk_block == NULL || start + bytes > submission->code_chunk_bytes) {
+		/* Grows the submission's temporary-run list if full. */
+		if (submission->temp_count == submission->temp_capacity) {
+			capacity = submission->temp_capacity * 2U;
+			if (capacity == 0U)
+				capacity = 8U;
+			grown = kern_calloc(capacity, sizeof(*grown));
+			if (grown == NULL) {
+				exec->error = ENOMEM;
+				return ENOMEM;
+			}
+			if (submission->temp_count != 0U)
+				kern_memcpy(grown, submission->temps, submission->temp_count * sizeof(*grown));
+			kern_free(submission->temps);
+			submission->temps = grown;
+			submission->temp_capacity = capacity;
+		}
+
+		/* Takes a new chunk aligned at least to the caller's requested alignment. */
+		chunk_align = DESC_ALIGN;
+		if (alignment > chunk_align)
+			chunk_align = alignment;
+		chunk = CODE_TEMP_CHUNK_BYTES;
+		while (chunk < bytes)
+			chunk <<= 1;
+		error = ghci_vk_heap_take(exec->session, exec->device, GHCI_VK_HEAP_CODE, (uint32_t)chunk, chunk_align, &exec->code_chunk_block, &exec->code_chunk_offset);
+		if (error != 0) {
+			exec->code_chunk_block = NULL;
+			if (error == ENOMEM || error == ENOSPC)
+				refuse(exec, ENOMEM, "no temporary code memory for a submission");
+			else
+				refuse(exec, EIO, "no temporary code memory for a submission");
+			return error;
+		}
+		submission->temps[submission->temp_count].block = exec->code_chunk_block;
+		submission->temps[submission->temp_count].offset = exec->code_chunk_offset;
+		submission->temps[submission->temp_count].bytes = (uint32_t)chunk;
+		submission->temps[submission->temp_count].heap = GHCI_VK_HEAP_CODE;
+		submission->temp_count++;
+		submission->code_chunk_used = 0U;
+		submission->code_chunk_bytes = (uint32_t)chunk;
+		submission->temp_bytes += chunk;
+		base_va = exec->code_chunk_block->mapping->va + exec->code_chunk_offset;
+		aligned_va = (base_va + alignment - 1U) & ~(uint64_t)(alignment - 1U);
+		start = aligned_va - base_va;
+		if (start + bytes > submission->code_chunk_bytes) {
+			refuse(exec, ENOMEM, "temporary code memory past aligned chunk");
+			return ENOMEM;
+		}
+	}
+
+	/* Returns the cleared slice inside the code chunk. */
+	*va = exec->code_chunk_block->mapping->va + exec->code_chunk_offset + start;
+	*view = exec->code_chunk_block->allocation->view + exec->code_chunk_offset + start;
+	kern_memset(*view, 0, bytes);
+	submission->code_chunk_used = (uint32_t)(start + bytes);
+
+	/* Succeeded: the read-only slice belongs to this submission. */
+	return 0;
+}
+
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+/* Adapts code_temp_take() for ghci_vk_native_dispatch(). */
+static int
+native_exec_code_temp(
+	void *context,
+	uint32_t bytes,
+	uint32_t alignment,
+	uint64_t *va,
+	uint8_t **view)
+{
+	struct exec *exec;
+	int error;
+
+	exec = context;
+	error = code_temp_take(exec, bytes, alignment, va, view);
+	return error;
+}
+
+/* Adapts put() for ghci_vk_native_dispatch(). */
+static void
+native_exec_put(
+	void *context,
+	const uint32_t *words,
+	uint32_t count)
+{
+	struct exec *exec;
+
+	exec = context;
+	put(exec, words, count);
+}
+
+/* Adapts refuse() for ghci_vk_native_dispatch(). */
+static void
+native_exec_refuse(
+	void *context,
+	int error,
+	const char *reason)
+{
+	struct exec *exec;
+
+	exec = context;
+	refuse(exec, error, reason);
+}
+
+/* Converts a recorded GPU_OP_CMD_DISPATCH_NATIVE and marks GPU state dirty afterward. */
+static void
+dispatch_native(
+	struct exec *exec,
+	struct i915_wire_reader *reader)
+{
+	struct ghci_vk_native_exec ops;
+	struct ghci_vk_pipeline *pipeline;
+
+	/* Marks the submission as non-bakeable and passes the bound compute pipeline. */
+	exec->has_native = 1;
+	pipeline = exec->state->binds[BIND_COMPUTE].pipeline;
+	ops.context = exec;
+	ops.code_temp = native_exec_code_temp;
+	ops.put = native_exec_put;
+	ops.refuse = native_exec_refuse;
+	ghci_vk_native_dispatch(exec->session, exec->device, pipeline, exec->pass.active, &ops, reader);
+
+	/* The native dispatch replaces the bound PSO and constant bank. */
+	buffer_state_dirty(exec, exec->state);
+}
+#endif
 
 /* Reads a 32-bit word of a recording. */
 static uint32_t
@@ -2949,10 +3138,14 @@ dispatch_prepare(
 		return EINVAL;
 	}
 
-	/* A compute pipeline bound, placed when it changed. */
+	/* A compute pipeline bound, not a native one, placed when it changed. */
 	bind = &exec->state->binds[BIND_COMPUTE];
 	if (bind->pipeline == NULL) {
 		refuse(exec, EINVAL, "a dispatch without a compute pipeline bound");
+		return EINVAL;
+	}
+	if (bind->pipeline->native != 0U) {
+		refuse(exec, EINVAL, "an ordinary dispatch with a native compute pipeline bound");
 		return EINVAL;
 	}
 	if (bind->pipeline_dirty) {
@@ -7126,11 +7319,11 @@ event_write(
 	if (value == 0U)
 		return;
 
-	/* A set: a word of the submission's own, cleared, and the fence that sets it. */
-	error = temp_take(exec, 8U, 8U, &private_va, &private_view);
+	/* A set: a word in read-only temporary memory, cleared, and the fence that sets it by bus address. */
+	error = code_temp_take(exec, 8U, 8U, &private_va, &private_view);
 	if (error != 0)
 		return;
-	private_bus = exec->chunk_block->allocation->bus + (uint64_t)(private_view - exec->chunk_block->allocation->view);
+	private_bus = exec->code_chunk_block->allocation->bus + (uint64_t)(private_view - exec->code_chunk_block->allocation->view);
 	exec->events[index].private_bus = private_bus;
 	put(exec, words, ghci_cmd_fence(words, private_bus, 1U, GHCI_FENCE_FLAG_MEM_WRITE | GHCI_FENCE_FLAG_HOST_FLUSH));
 }

@@ -845,6 +845,7 @@ editing_caret_block(
 	uint32_t start_offset;
 	uint32_t end_offset;
 	uint32_t color;
+	uint32_t text_color;
 	int backward;
 	int found;
 
@@ -875,6 +876,13 @@ editing_caret_block(
 	color = css_caret_color(box->style);
 	found = page_box_seen(box);
 	if ((color >> 24) == 0U || !found)
+		return;
+
+	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
+	text_color = box->style->color;
+	if (box->style->text_fill_set)
+		text_color = box->style->text_fill_color;
+	if ((text_color >> 24) == 0U)
 		return;
 
 	/* Where the caret is, and the character it would move over on its line. */
@@ -921,11 +929,13 @@ editing_caret_next(
 	const struct layout_box *box;
 	struct layout_rect piece;
 	struct dom_node *current;
+	layout_unit em;
 	size_t from;
 	size_t end;
 	size_t count;
 	unsigned nodes;
 	unsigned clusters;
+	int seen;
 	int same;
 	int inside;
 
@@ -953,10 +963,13 @@ editing_caret_next(
 			continue;
 		}
 
-		/* A text with no box shows nothing. */
+		/* A text with no box, or one not seen, shows nothing. */
 		box = find->lookup(find->context, current);
+		seen = 0;
+		if (box != NULL && box->kind == LAYOUT_TEXT)
+			seen = page_box_seen(box);
 		data = (const struct dom_character_data *)current;
-		while (box != NULL && box->kind == LAYOUT_TEXT && from < data->data.length && clusters < EDITING_CARET_CLUSTERS) {
+		while (seen && from < data->data.length && clusters < EDITING_CARET_CLUSTERS) {
 			clusters++;
 			end = text_cluster_end(data->data.data, data->data.length, from);
 			count = layout_text_rects(tree, find, current, from, end, &piece, 1);
@@ -964,6 +977,20 @@ editing_caret_next(
 				same = editing_same_line(caret, &piece);
 				if (!same)
 					return 0;
+
+				/* A tab is no wider than a character, kept on the caret's side. */
+				if (data->data.data[from] == 0x09U) {
+					em = layout_from_px(box->style->font_size);
+					if (piece.width > em) {
+						if (em < LAYOUT_UNIT) {
+							from = end;
+							continue;
+						}
+						if (caret->x >= piece.x + piece.width / 2)
+							piece.x = piece.x + piece.width - em;
+						piece.width = em;
+					}
+				}
 				*text = current;
 				*rect = piece;
 				return 1;
@@ -1002,7 +1029,13 @@ editing_same_line(
 	lesser = caret->height;
 	if (glyph->height < lesser)
 		lesser = glyph->height;
-	return (bottom - top) * 2 > lesser;
+
+	/* On the same line when more than half of the lesser height overlaps. */
+	if ((bottom - top) * 2 > lesser)
+		return 1;
+
+	/* On another line. */
+	return 0;
 }
 
 /*
@@ -1879,6 +1912,7 @@ editing_paint_caret(
 	uint32_t color;
 	uint32_t pin;
 	layout_unit width;
+	layout_unit em;
 	int found;
 	int error;
 
@@ -1925,12 +1959,15 @@ editing_paint_caret(
 	if (ink != 0U && (color >> 24) != 0U)
 		color = ink;
 
-	/* At its line's end a kana input's caret is a block one character wide, to the left of its place in a right-to-left paragraph. */
+	/* At its line's end a kana input's caret is a block one character wide, to the left of its place in a right-to-left paragraph; narrower than a pixel stays a line. */
 	width = LAYOUT_UNIT;
 	if (tree->caret_block_end) {
-		width = layout_from_px(box->style->font_size);
-		if (box->style->direction == CSS_DIRECTION_RTL)
-			rect.x -= width;
+		em = layout_from_px(box->style->font_size);
+		if (em >= LAYOUT_UNIT) {
+			width = em;
+			if (box->style->direction == CSS_DIRECTION_RTL)
+				rect.x -= width;
+		}
 	}
 
 	/* The line itself. */

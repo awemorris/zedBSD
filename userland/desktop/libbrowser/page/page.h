@@ -558,6 +558,25 @@ struct page_touch_prevent {
 struct page_link_event {
 	struct dom_element *element;
 	int failed;
+	/* Nonzero when a style-src-elem violation must be reported before firing load or error. */
+	int tell;
+	char *url;
+	char *asked;
+	int redirected;
+	/* Policy count and nonce snapshot captured when the link made its request. */
+	size_t policies;
+	int has_nonce;
+	char *nonce;
+};
+
+/* Maximum queued @import Content-Security-Policy violations before falling back to console-only logging. */
+#define PAGE_SHEET_VIOLATIONS_MAX 256U
+
+/* An @import Content-Security-Policy violation waiting to be reported on the page thread. */
+struct page_sheet_violation {
+	uint64_t window_number;
+	char *location;
+	char *reached;
 };
 
 /* The module scripts of one window (the page's own, or an in-process frame's): its graph and its roots. */
@@ -1105,6 +1124,7 @@ struct page {
 	uint32_t svg_pictures_generation;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
+	struct wb_vector sheet_violations;
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
@@ -1259,6 +1279,8 @@ struct page {
 	size_t fonts_expected;
 	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
 	int fonts_apart;
+	/* Set while gathering a sheet inside a shadow tree so its @font-face rules stay out of document.fonts. */
+	int fonts_in_shadow;
 	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
 	int fonts_reorder;
 	uint32_t styling;
@@ -1289,6 +1311,15 @@ struct page {
 	struct dom_element *focused;
 	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
 	struct dom_element *focus_dropped;
+	/*
+	 * Sequential focus navigation starting point (input.c), roots of the heap
+	 * (NULL: none): when tab_from_gap is 0, tab_from itself; when 1, the child
+	 * position in tab_from right after tab_from_prev (or before its first child
+	 * when tab_from_prev is NULL).
+	 */
+	struct dom_node *tab_from;
+	struct dom_node *tab_from_prev;
+	int tab_from_gap;
 	/* What an input method composes in an editing host (its host a root of the heap). */
 	struct page_editing editing;
 	/* What the pointer selects now. */
@@ -1380,6 +1411,15 @@ struct page {
 	uint64_t radio_entered;
 	/* While Tab's order is gathered again, in the tree's order (input.c): the focused element with a negative tabindex (NULL otherwise). */
 	const struct dom_element *tab_start;
+	/*
+	 * While Tab's order is gathered for a starting point (input.c): the node
+	 * marking the starting position (NULL otherwise), whether the mark stands
+	 * strictly before that node rather than at it, and whether sorting stays
+	 * disabled because the starting element has a negative tabindex.
+	 */
+	const struct dom_node *tab_mark;
+	int tab_mark_before;
+	int tab_mark_tree;
 	/*
 	 * The input method's session (page_compose_session): the count it reports,
 	 * and what it was last made of: the document that had the focus (only
@@ -1826,7 +1866,12 @@ int page_scripts_unfinished(const struct page *page);
 void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 int page_sheets_style_changed(struct page *page, struct dom_element *element);
+int page_sheets_style_replaced(struct page *page, struct dom_element *element);
 int page_sheets_style_inserted(struct page *page, struct dom_node *root);
+int page_sheets_link_judge(struct page *page, struct dom_element *element);
+int page_sheets_link_inserted(struct page *page, struct dom_node *root);
+int page_sheets_links_before_meta(struct page *page, struct dom_document *document, struct dom_element *meta);
+int page_style_parsed(void *context, struct dom_element *style);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 /* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */
@@ -1909,10 +1954,14 @@ int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
 int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
-int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id, int start);
+int page_fonts_list(void *context, struct dom_document *document, struct wb_vector *faces);
+int page_fonts_describe(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
+int page_fonts_matching(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, struct wb_vector *ids);
 int page_fonts_watch(void *context, struct dom_document *document);
 int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_detach_scope(struct page *page, uint32_t scope);
 void page_fonts_release(struct page *page);
 struct text_system *page_text_system(void *context);
 
@@ -2429,6 +2478,7 @@ void page_frame_scrolls_note(struct page *page);
 
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
+void page_storage_flush(struct browser_instance *instance);
 void page_storage_release(struct wb_vector *areas);
 /* Copies the session areas of a view into another's (the origin's only, or all when origin is NULL), under the instance's storage lock. */
 int page_storage_copy_session(struct browser_instance *instance, const struct wb_vector *from, const char *origin, struct wb_vector *to);
@@ -2801,7 +2851,7 @@ void page_media_init(struct page *page);
 void page_media_release(struct page *page);
 int page_load_media(struct page *page);
 const struct img_bitmap *page_media_bitmap(const struct page *page, const struct dom_element *element);
-size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
 /* Records a fetch the page's own document made in its window's resource timeline (network.c). */
@@ -2833,6 +2883,7 @@ int page_media_sounding(void *context);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
+int page_media_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
 void page_set_video_layers(struct page *page, int layers);

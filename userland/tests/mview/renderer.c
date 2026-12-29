@@ -24,6 +24,7 @@
 
 #include "userland/tests/vkdemo/display.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,6 +53,10 @@
 /* One copy's place in the per-instance buffer: its shift in clip space and in view space (two floats each). */
 #define RENDERER_INSTANCE_STRIDE	16U
 
+/* One vertex's skinning record (binding 2): four bone indices and four weights as floats, matching struct mview_skin_vertex. */
+#define RENDERER_SKIN_STRIDE		32U
+#define RENDERER_SKIN_WEIGHT_OFFSET	16U
+
 /* The kinds of render pass: a whole frame, and the first, a middle and the last part of a frame of several submissions. */
 #define RENDERER_PASS_WHOLE		0U
 #define RENDERER_PASS_FIRST		1U
@@ -73,9 +78,12 @@ static void renderer_stamp(struct mview_renderer *renderer, uint32_t query, VkPi
 static void renderer_targets_free(struct mview_renderer *renderer);
 static VkResult renderer_commands(struct mview_renderer *renderer);
 static VkResult renderer_layout(struct mview_renderer *renderer);
+static VkResult renderer_skin_layout(struct mview_renderer *renderer);
 static VkResult renderer_shader(struct mview_renderer *renderer, const uint32_t *words, size_t bytes, VkShaderModule *shader);
 static VkResult renderer_pipelines(struct mview_renderer *renderer);
 static VkResult renderer_pipeline(struct mview_renderer *renderer, enum mview_alpha alpha, enum mview_cull cull, VkPipeline *pipeline);
+static VkResult renderer_skin_pipelines(struct mview_renderer *renderer);
+static VkResult renderer_skin_pipeline(struct mview_renderer *renderer, enum mview_alpha alpha, enum mview_cull cull, VkPipeline *pipeline);
 static VkResult renderer_memory(struct mview_renderer *renderer, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags required, VkMemoryPropertyFlags avoided, VkDeviceMemory *memory);
 static VkResult renderer_image(struct mview_renderer *renderer, struct mview_image *image, VkFormat format, uint32_t width, uint32_t height, uint32_t levels, VkImageUsageFlags usage, VkImageAspectFlags aspect);
 static VkResult renderer_image_make(struct mview_renderer *renderer, struct mview_image *image, VkFormat format, uint32_t width, uint32_t height, uint32_t levels, VkImageUsageFlags usage, VkImageAspectFlags aspect, int host);
@@ -89,14 +97,18 @@ static uint64_t renderer_timeout(const struct mview_renderer *renderer);
 static VkResult renderer_upload_buffer(struct mview_renderer *renderer, struct mview_buffer *buffer, const void *data, VkDeviceSize bytes, VkBufferUsageFlags usage);
 static VkResult renderer_upload_texture(struct mview_renderer *renderer, struct mview_image *image, const uint8_t *pixels, uint32_t width, uint32_t height);
 static VkResult renderer_descriptors(struct mview_renderer *renderer);
-static VkResult renderer_load_plain(struct mview_renderer *renderer, const struct mview_model *model);
+static VkResult renderer_load_plain(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_rig *rig);
 static void renderer_barrier(VkCommandBuffer command, VkImage image, uint32_t level, uint32_t count, VkImageLayout old_layout, VkImageLayout new_layout, VkAccessFlags source_access, VkAccessFlags destination_access, VkPipelineStageFlags source_stage, VkPipelineStageFlags destination_stage);
-static void renderer_record(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera, uint32_t image, uint32_t part);
+static void renderer_record(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera, const struct mview_bone_matrix *bones, uint32_t image, uint32_t part);
 static VkResult renderer_pass_kind(struct mview_renderer *renderer, uint32_t kind, VkRenderPass *pass);
 static void renderer_instances(struct mview_renderer *renderer, const struct mview_camera *view, uint32_t columns, uint32_t rows, float spacing);
 static uint32_t renderer_levels(uint32_t width, uint32_t height);
 static VkDeviceSize renderer_chain_bytes(uint32_t width, uint32_t height, uint32_t levels);
+static int renderer_is_srgb(VkFormat format);
+static float renderer_srgb_to_linear(float channel);
+static uint8_t renderer_linear_to_srgb_byte(float channel);
 static void renderer_downsample(const uint8_t *source, uint32_t width, uint32_t height, uint8_t *destination);
+static void renderer_downsample_srgb(const uint8_t *source, uint32_t width, uint32_t height, uint8_t *destination);
 static void renderer_image_free(struct mview_renderer *renderer, struct mview_image *image);
 static void renderer_buffer_free(struct mview_renderer *renderer, struct mview_buffer *buffer);
 
@@ -119,6 +131,8 @@ static void renderer_buffer_free(struct mview_renderer *renderer, struct mview_b
  * a frame only; the first frame into each image still clears).  A nonzero
  * gpu_times asks for the GPU's timestamps of each frame's stages; a device
  * without valid timestamp bits leaves them off and sets gpu_unsupported.
+ * A nonzero animate builds the separate bone UBOs and skinned pipelines;
+ * zero leaves the static path untouched.
  */
 VkResult
 mview_renderer_open(
@@ -139,7 +153,8 @@ mview_renderer_open(
 	int direct,
 	int depth_load,
 	int color_load,
-	int gpu_times)
+	int gpu_times,
+	int animate)
 {
 	VkApplicationInfo application;
 	VkInstanceCreateInfo instance;
@@ -157,7 +172,12 @@ mview_renderer_open(
 		renderer->extent.width = window->width;
 		renderer->extent.height = window->height;
 	}
-	renderer->pixel_shading = pixel_shading;
+	if (pixel_shading == MVIEW_SHADING_UNLIT) {
+		renderer->unlit = 1;
+		renderer->pixel_shading = 0;
+	} else {
+		renderer->pixel_shading = pixel_shading;
+	}
 	renderer->wanted_present = present_mode;
 	renderer->copies = copies;
 	renderer->each_draw = each_draw;
@@ -171,6 +191,7 @@ mview_renderer_open(
 	renderer->depth_load = depth_load;
 	renderer->color_load = color_load;
 	renderer->gpu_times = gpu_times;
+	renderer->animate = animate;
 
 	/* The application requests only standard instance extensions. */
 	extensions[0] = VK_KHR_SURFACE_EXTENSION_NAME;
@@ -260,12 +281,24 @@ mview_renderer_open(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* Creates the separate bone descriptor sets, per-frame UBOs and skinned pipelines when animated. */
+	if (renderer->animate != 0) {
+		error = renderer_skin_layout(renderer);
+		if (error != VK_SUCCESS)
+			return error;
+
+		error = renderer_skin_pipelines(renderer);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
 	/* Succeeded: the renderer can draw once the model is loaded. */
 	return VK_SUCCESS;
 }
 
 /*
- * Uploads the model's geometry and textures to device-local memory.
+ * Uploads the model's geometry, optional skin weights and textures to
+ * device-local memory.
  *
  * Every upload goes through one staging buffer that is sized for the largest
  * single texture and reused, waiting for each copy before the next.  The
@@ -274,7 +307,8 @@ mview_renderer_open(
 VkResult
 mview_renderer_load(
 	struct mview_renderer *renderer,
-	const struct mview_model *model)
+	const struct mview_model *model,
+	const struct mview_rig *rig)
 {
 	static const uint8_t white[4] = { 255U, 255U, 255U, 255U };
 	VkDeviceSize staging;
@@ -285,7 +319,7 @@ mview_renderer_load(
 
 	/* The plain colouring samples no model texture, so it takes its own path. */
 	if (renderer->plain != 0) {
-		error = renderer_load_plain(renderer, model);
+		error = renderer_load_plain(renderer, model, rig);
 		if (error != VK_SUCCESS)
 			return error;
 
@@ -330,6 +364,26 @@ mview_renderer_load(
 		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* Uploads per-vertex bone indices and weights when animated. */
+	if (renderer->animate != 0) {
+		if (rig == NULL ||
+		    rig->vertex_count != model->vertex_count ||
+		    rig->bone_count == 0U ||
+		    rig->bone_count > MVIEW_RIG_BONE_MAX) {
+			renderer->operation = "mview_rig";
+			return VK_ERROR_INITIALIZATION_FAILED;
+		}
+		error = renderer_upload_buffer(
+			renderer,
+			&renderer->skin,
+			rig->vertices,
+			(VkDeviceSize)rig->vertex_count * sizeof(struct mview_skin_vertex),
+			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+		if (error != VK_SUCCESS)
+			return error;
+		renderer->bone_count = rig->bone_count;
+	}
 
 	/* Uploads the group-sorted triangle indices. */
 	error = renderer_upload_buffer(
@@ -395,7 +449,8 @@ VkResult
 mview_renderer_draw(
 	struct mview_renderer *renderer,
 	const struct mview_model *model,
-	const struct mview_camera *camera)
+	const struct mview_camera *camera,
+	const struct mview_bone_matrix *bones)
 {
 	VkSubmitInfo submit;
 	VkPresentInfoKHR present;
@@ -443,6 +498,14 @@ mview_renderer_draw(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* Publishes this frame's bone matrices into the idle slot's uniform buffer before any part records. */
+	if (renderer->animate != 0 && bones != NULL && renderer->bone_count > 0U) {
+		memcpy(
+			renderer->bones[renderer->slot].mapping,
+			bones,
+			(size_t)renderer->bone_count * sizeof(*bones));
+	}
+
 	/*
 	 * Records and submits each part of the frame in order (one part unless
 	 * --submits asks for more): the first waits for the acquired image,
@@ -456,7 +519,7 @@ mview_renderer_draw(
 			return error;
 
 		/* Records the pass that draws the part's copies of every material group. */
-		renderer_record(renderer, model, camera, image, part);
+		renderer_record(renderer, model, camera, bones, image, part);
 
 		/* Finishes the render stream before it can be submitted. */
 		renderer->operation = "vkEndCommandBuffer";
@@ -605,11 +668,17 @@ mview_renderer_close(
 		for (index = 0U; index < MVIEW_PIPELINE_COUNT; index++) {
 			if (renderer->pipelines[index] != VK_NULL_HANDLE)
 				vkDestroyPipeline(renderer->device, renderer->pipelines[index], NULL);
+			if (renderer->skinned_pipelines[index] != VK_NULL_HANDLE)
+				vkDestroyPipeline(renderer->device, renderer->skinned_pipelines[index], NULL);
 		}
 
 		/* The shader modules are only needed while pipelines are created. */
 		if (renderer->vertex_shader != VK_NULL_HANDLE)
 			vkDestroyShaderModule(renderer->device, renderer->vertex_shader, NULL);
+
+		/* See the vertex shader. */
+		if (renderer->skinned_vertex_shader != VK_NULL_HANDLE)
+			vkDestroyShaderModule(renderer->device, renderer->skinned_vertex_shader, NULL);
 
 		/* See the vertex shader. */
 		if (renderer->fragment_shader != VK_NULL_HANDLE)
@@ -623,15 +692,25 @@ mview_renderer_close(
 		if (renderer->descriptor_pool != VK_NULL_HANDLE)
 			vkDestroyDescriptorPool(renderer->device, renderer->descriptor_pool, NULL);
 
+		/* The bone pool owns the per-slot bone descriptor sets. */
+		if (renderer->bone_pool != VK_NULL_HANDLE)
+			vkDestroyDescriptorPool(renderer->device, renderer->bone_pool, NULL);
+
 		/* The set handles died with their pool. */
 		free(renderer->sets);
 		renderer->sets = NULL;
 
-		/* No pipeline uses the layout any more. */
+		/* No pipeline uses the layouts any more. */
+		if (renderer->skinned_layout != VK_NULL_HANDLE)
+			vkDestroyPipelineLayout(renderer->device, renderer->skinned_layout, NULL);
+
 		if (renderer->layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(renderer->device, renderer->layout, NULL);
 
-		/* No layout or set refers to the set layout any more. */
+		/* No layout or set refers to the set layouts any more. */
+		if (renderer->bone_set_layout != VK_NULL_HANDLE)
+			vkDestroyDescriptorSetLayout(renderer->device, renderer->bone_set_layout, NULL);
+
 		if (renderer->set_layout != VK_NULL_HANDLE)
 			vkDestroyDescriptorSetLayout(renderer->device, renderer->set_layout, NULL);
 
@@ -654,12 +733,15 @@ mview_renderer_close(
 		free(renderer->plain_colors);
 		renderer->plain_colors = NULL;
 
-		/* Geometry, staging and scene buffers. */
+		/* Geometry, staging, scene, instance and skinning buffers. */
 		renderer_buffer_free(renderer, &renderer->vertices);
 		renderer_buffer_free(renderer, &renderer->indices);
 		renderer_buffer_free(renderer, &renderer->staging);
 		renderer_buffer_free(renderer, &renderer->scene);
 		renderer_buffer_free(renderer, &renderer->instances);
+		renderer_buffer_free(renderer, &renderer->skin);
+		for (index = 0U; index < MVIEW_INFLIGHT_MAX; index++)
+			renderer_buffer_free(renderer, &renderer->bones[index]);
 
 		/* Releases attachments before the objects referenced by their recorded rendering, then the offscreen images. */
 		if (renderer->offscreen_images != NULL) {
@@ -1004,8 +1086,13 @@ renderer_formats(
 	if (renderer->depth_format == VK_FORMAT_UNDEFINED)
 		return VK_ERROR_FORMAT_NOT_SUPPORTED;
 
+	/* The texture format matches the target's encoding so sRGB texels decode properly. */
+	renderer->texture_format = VK_FORMAT_R8G8B8A8_UNORM;
+	if (renderer_is_srgb(renderer->format) != 0)
+		renderer->texture_format = VK_FORMAT_R8G8B8A8_SRGB;
+
 	/* The texture format must be sampleable. */
-	vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_UNORM, &properties);
+	vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->texture_format, &properties);
 	renderer->operation = "texture format";
 	if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) == 0U)
 		return VK_ERROR_FORMAT_NOT_SUPPORTED;
@@ -1033,10 +1120,12 @@ renderer_swapchain(
 {
 	VkSurfaceCapabilitiesKHR capabilities;
 	VkSurfaceFormatKHR *formats;
+	VkFormatProperties srgb_properties;
 	VkSwapchainCreateInfoKHR create;
 	VkPresentModeKHR *modes;
 	uint32_t count;
 	uint32_t index;
+	int srgb_textures;
 	VkResult error;
 
 	/* The surface's formats first. */
@@ -1059,11 +1148,33 @@ renderer_swapchain(
 	}
 
 	/*
+	 * Unlit models prefer an sRGB swapchain when the device also samples
+	 * sRGB textures, so linear filtering and mipmaps operate in linear
+	 * space and match the source viewer's colour encoding.
+	 */
+	renderer->format = VK_FORMAT_UNDEFINED;
+	if (renderer->unlit != 0) {
+		vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_SRGB, &srgb_properties);
+		srgb_textures = 0;
+		if ((srgb_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0U)
+			srgb_textures = 1;
+		for (index = 0U; srgb_textures != 0 && index < count; index++) {
+			if (formats[index].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
+				continue;
+			if (formats[index].format == VK_FORMAT_B8G8R8A8_SRGB) {
+				renderer->format = formats[index].format;
+				break;
+			}
+			if (formats[index].format == VK_FORMAT_R8G8B8A8_SRGB && renderer->format == VK_FORMAT_UNDEFINED)
+				renderer->format = formats[index].format;
+		}
+	}
+
+	/*
 	 * Selects a BGRA UNORM format in the standard sRGB colour space, the
 	 * displays' own (a compositor can show it straight), or else RGBA.
 	 */
-	renderer->format = VK_FORMAT_UNDEFINED;
-	for (index = 0U; index < count; index++) {
+	for (index = 0U; renderer->format == VK_FORMAT_UNDEFINED && index < count; index++) {
 		if (formats[index].colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)
 			continue;
 		if (formats[index].format == VK_FORMAT_B8G8R8A8_UNORM) {
@@ -1188,15 +1299,34 @@ renderer_offscreen_images(
 	struct mview_renderer *renderer)
 {
 	VkFormatProperties properties;
+	VkFormatProperties srgb_properties;
 	uint32_t index;
 	VkResult error;
 
-	/* The viewer's preferred swapchain format when it can be drawn into, else the same bytes in the other order. */
-	renderer->format = VK_FORMAT_B8G8R8A8_UNORM;
-	vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
-	if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0U) {
-		renderer->format = VK_FORMAT_R8G8B8A8_UNORM;
+	/* Unlit models prefer sRGB offscreen targets when sRGB textures can be sampled too. */
+	renderer->format = VK_FORMAT_UNDEFINED;
+	if (renderer->unlit != 0) {
+		vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_SRGB, &srgb_properties);
+		if ((srgb_properties.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0U) {
+			vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_B8G8R8A8_SRGB, &properties);
+			if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U) {
+				renderer->format = VK_FORMAT_B8G8R8A8_SRGB;
+			} else {
+				vkGetPhysicalDeviceFormatProperties(renderer->physical, VK_FORMAT_R8G8B8A8_SRGB, &properties);
+				if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0U)
+					renderer->format = VK_FORMAT_R8G8B8A8_SRGB;
+			}
+		}
+	}
+
+	/* The viewer's preferred UNORM swapchain format when sRGB is unused or unsupported. */
+	if (renderer->format == VK_FORMAT_UNDEFINED) {
+		renderer->format = VK_FORMAT_B8G8R8A8_UNORM;
 		vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+		if ((properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) == 0U) {
+			renderer->format = VK_FORMAT_R8G8B8A8_UNORM;
+			vkGetPhysicalDeviceFormatProperties(renderer->physical, renderer->format, &properties);
+		}
 	}
 
 	/* Neither order can be drawn into. */
@@ -1464,7 +1594,10 @@ mview_renderer_read(
 	hash = 2166136261U;
 
 	/* B8G8R8A8 holds blue first; R8G8B8A8 holds red first. */
-	swapped = renderer->format != VK_FORMAT_R8G8B8A8_UNORM;
+	swapped = 0;
+	if (renderer->format == VK_FORMAT_B8G8R8A8_UNORM ||
+	    renderer->format == VK_FORMAT_B8G8R8A8_SRGB)
+		swapped = 1;
 	for (row = 0U; row < renderer->extent.height; row++) {
 		pixel = (const uint8_t *)rows + (VkDeviceSize)row * stride;
 		for (index = 0U; index < renderer->extent.width; index++, pixel += 4) {
@@ -2060,8 +2193,15 @@ renderer_pipelines(
 	uint32_t cull;
 	VkResult error;
 
-	/* The per-vertex shading's modules, or the per-pixel shading's. */
-	if (renderer->pixel_shading != 0) {
+	/* The unlit, per-pixel or per-vertex shading's shader modules. */
+	if (renderer->unlit != 0) {
+		vertex_words = mview_unlit_vertex_shader;
+		vertex_bytes = sizeof(mview_unlit_vertex_shader);
+		fragment_words = mview_unlit_fragment_shader;
+		fragment_bytes = sizeof(mview_unlit_fragment_shader);
+		cutout_words = mview_unlit_cutout_shader;
+		cutout_bytes = sizeof(mview_unlit_cutout_shader);
+	} else if (renderer->pixel_shading != 0) {
 		vertex_words = mview_pixel_vertex_shader;
 		vertex_bytes = sizeof(mview_pixel_vertex_shader);
 		fragment_words = mview_pixel_fragment_shader;
@@ -2079,10 +2219,17 @@ renderer_pipelines(
 
 	/* The plain colouring samples no texture, so opaque, blended and cut-out materials share one fragment stage. */
 	if (renderer->plain != 0) {
-		fragment_words = mview_plain_fragment_shader;
-		fragment_bytes = sizeof(mview_plain_fragment_shader);
-		cutout_words = mview_plain_fragment_shader;
-		cutout_bytes = sizeof(mview_plain_fragment_shader);
+		if (renderer->unlit != 0) {
+			fragment_words = mview_unlit_plain_fragment_shader;
+			fragment_bytes = sizeof(mview_unlit_plain_fragment_shader);
+			cutout_words = mview_unlit_plain_fragment_shader;
+			cutout_bytes = sizeof(mview_unlit_plain_fragment_shader);
+		} else {
+			fragment_words = mview_plain_fragment_shader;
+			fragment_bytes = sizeof(mview_plain_fragment_shader);
+			cutout_words = mview_plain_fragment_shader;
+			cutout_bytes = sizeof(mview_plain_fragment_shader);
+		}
 	}
 
 	/* The vertex stage is shared by every pipeline. */
@@ -2296,6 +2443,358 @@ renderer_pipeline(
 		return error;
 
 	/* Succeeded: the caller owns the pipeline. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Creates the descriptor set layout, pipeline layout, per-in-flight-slot bone
+ * uniform buffers and descriptor sets used only by GPU-skinned frames.
+ *
+ * Set 0 stays identical to the static renderer (texture sampler, plus scene
+ * UBO under per-pixel shading).  Set 1 binding 0 supplies the 256-bone mat3x4
+ * uniform block (12,288 bytes) to the vertex shader, with one host-visible
+ * buffer per in-flight slot so the CPU never overwrites a frame the GPU is
+ * still reading.
+ */
+static VkResult
+renderer_skin_layout(
+	struct mview_renderer *renderer)
+{
+	VkDescriptorSetLayoutBinding binding;
+	VkDescriptorSetLayoutCreateInfo set;
+	VkDescriptorSetLayout layouts[2];
+	VkPushConstantRange push;
+	VkPipelineLayoutCreateInfo layout;
+	VkDescriptorPoolSize pool_size;
+	VkDescriptorPoolCreateInfo pool;
+	VkDescriptorSetAllocateInfo allocation;
+	VkDescriptorBufferInfo info;
+	VkWriteDescriptorSet write;
+	VkDeviceSize bytes;
+	uint32_t slot;
+	VkResult error;
+
+	/* Set 1 binding 0 supplies the bone matrix uniform buffer to the vertex stage. */
+	memset(&binding, 0, sizeof(binding));
+	binding.binding = 0U;
+	binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	binding.descriptorCount = 1U;
+	binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+	memset(&set, 0, sizeof(set));
+	set.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	set.bindingCount = 1U;
+	set.pBindings = &binding;
+	renderer->operation = "vkCreateDescriptorSetLayout";
+	error = vkCreateDescriptorSetLayout(renderer->device, &set, NULL, &renderer->bone_set_layout);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Skinned pipelines share set 0 and the 128-byte push constants, adding set 1 for bones. */
+	layouts[0] = renderer->set_layout;
+	layouts[1] = renderer->bone_set_layout;
+	memset(&push, 0, sizeof(push));
+	push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+	push.offset = 0U;
+	push.size = (uint32_t)sizeof(struct mview_push);
+
+	memset(&layout, 0, sizeof(layout));
+	layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	layout.setLayoutCount = 2U;
+	layout.pSetLayouts = layouts;
+	layout.pushConstantRangeCount = 1U;
+	layout.pPushConstantRanges = &push;
+	renderer->operation = "vkCreatePipelineLayout";
+	error = vkCreatePipelineLayout(renderer->device, &layout, NULL, &renderer->skinned_layout);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Allocates one mapped bone uniform buffer per in-flight slot and seeds it with identity matrices. */
+	bytes = (VkDeviceSize)MVIEW_RIG_BONE_MAX * sizeof(struct mview_bone_matrix);
+	for (slot = 0U; slot < renderer->inflight; slot++) {
+		error = renderer_buffer(renderer, &renderer->bones[slot], bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, 1);
+		if (error != VK_SUCCESS)
+			return error;
+		mview_rig_identity((struct mview_bone_matrix *)renderer->bones[slot].mapping, MVIEW_RIG_BONE_MAX);
+	}
+
+	/* One descriptor set per in-flight slot binds that slot's bone uniform buffer. */
+	memset(&pool_size, 0, sizeof(pool_size));
+	pool_size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	pool_size.descriptorCount = renderer->inflight;
+
+	memset(&pool, 0, sizeof(pool));
+	pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	pool.maxSets = renderer->inflight;
+	pool.poolSizeCount = 1U;
+	pool.pPoolSizes = &pool_size;
+	renderer->operation = "vkCreateDescriptorPool";
+	error = vkCreateDescriptorPool(renderer->device, &pool, NULL, &renderer->bone_pool);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Allocates and writes each slot's bone descriptor set. */
+	for (slot = 0U; slot < renderer->inflight; slot++) {
+		memset(&allocation, 0, sizeof(allocation));
+		allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		allocation.descriptorPool = renderer->bone_pool;
+		allocation.descriptorSetCount = 1U;
+		allocation.pSetLayouts = &renderer->bone_set_layout;
+		renderer->operation = "vkAllocateDescriptorSets";
+		error = vkAllocateDescriptorSets(renderer->device, &allocation, &renderer->bone_sets[slot]);
+		if (error != VK_SUCCESS)
+			return error;
+
+		memset(&info, 0, sizeof(info));
+		info.buffer = renderer->bones[slot].buffer;
+		info.offset = 0U;
+		info.range = bytes;
+
+		memset(&write, 0, sizeof(write));
+		write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		write.dstSet = renderer->bone_sets[slot];
+		write.dstBinding = 0U;
+		write.descriptorCount = 1U;
+		write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+		write.pBufferInfo = &info;
+		vkUpdateDescriptorSets(renderer->device, 1U, &write, 0U, NULL);
+	}
+
+	/* Succeeded: per-slot bone buffers and set 1 descriptors are ready. */
+	return VK_SUCCESS;
+}
+
+/* Creates the skinned vertex shader module and the six skinned material pipelines. */
+static VkResult
+renderer_skin_pipelines(
+	struct mview_renderer *renderer)
+{
+	const uint32_t *vertex_words;
+	size_t vertex_bytes;
+	uint32_t alpha;
+	uint32_t cull;
+	VkResult error;
+
+	/* Selects the skinned vertex shader matching the active shading mode. */
+	if (renderer->unlit != 0) {
+		vertex_words = mview_unlit_skin_vertex_shader;
+		vertex_bytes = sizeof(mview_unlit_skin_vertex_shader);
+	} else if (renderer->pixel_shading != 0) {
+		vertex_words = mview_pixel_skin_vertex_shader;
+		vertex_bytes = sizeof(mview_pixel_skin_vertex_shader);
+	} else {
+		vertex_words = mview_skin_vertex_shader;
+		vertex_bytes = sizeof(mview_skin_vertex_shader);
+	}
+
+	/* The skinned vertex stage is shared by all six skinned pipelines. */
+	error = renderer_shader(renderer, vertex_words, vertex_bytes, &renderer->skinned_vertex_shader);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* One skinned pipeline per alpha mode and cull mode, indexed alpha * 2 + cull. */
+	for (alpha = MVIEW_ALPHA_OPAQUE; alpha <= MVIEW_ALPHA_BLEND; alpha++) {
+		for (cull = MVIEW_CULL_BACK; cull <= MVIEW_CULL_NONE; cull++) {
+			error = renderer_skin_pipeline(
+				renderer,
+				(enum mview_alpha)alpha,
+				(enum mview_cull)cull,
+				&renderer->skinned_pipelines[alpha * 2U + cull]);
+			if (error != VK_SUCCESS)
+				return error;
+		}
+	}
+
+	/* Succeeded: every material can be drawn with GPU skinning. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Creates one GPU-skinned material pipeline.
+ *
+ * Rasterization, depth, blending and fragment stages match renderer_pipeline
+ * exactly; vertex input adds binding 2 (locations 4 and 5 for bone indices
+ * and weights) and the pipeline uses skinned_layout (sets 0 and 1).
+ */
+static VkResult
+renderer_skin_pipeline(
+	struct mview_renderer *renderer,
+	enum mview_alpha alpha,
+	enum mview_cull cull,
+	VkPipeline *pipeline)
+{
+	static const VkDynamicState dynamic_states[2] = {
+		VK_DYNAMIC_STATE_VIEWPORT,
+		VK_DYNAMIC_STATE_SCISSOR
+	};
+	VkPipelineShaderStageCreateInfo stages[2];
+	VkVertexInputBindingDescription bindings[3];
+	VkVertexInputAttributeDescription attributes[6];
+	VkPipelineVertexInputStateCreateInfo vertices;
+	VkPipelineInputAssemblyStateCreateInfo assembly;
+	VkPipelineViewportStateCreateInfo view;
+	VkPipelineRasterizationStateCreateInfo raster;
+	VkPipelineMultisampleStateCreateInfo samples;
+	VkPipelineDepthStencilStateCreateInfo depth;
+	VkPipelineColorBlendAttachmentState attachment;
+	VkPipelineColorBlendStateCreateInfo blend;
+	VkPipelineDynamicStateCreateInfo dynamic;
+	VkGraphicsPipelineCreateInfo create;
+	VkResult error;
+
+	/* Skinned vertex stage paired with the same fragment stage as the static pipeline. */
+	memset(stages, 0, sizeof(stages));
+	stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+	stages[0].module = renderer->skinned_vertex_shader;
+	stages[0].pName = "main";
+	stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	stages[1].module = renderer->fragment_shader;
+	stages[1].pName = "main";
+	if (alpha == MVIEW_ALPHA_CUTOUT)
+		stages[1].module = renderer->cutout_shader;
+
+	/* Bindings 0 and 1 match the static pipeline; binding 2 supplies bone indices and weights. */
+	memset(bindings, 0, sizeof(bindings));
+	bindings[0].binding = 0U;
+	bindings[0].stride = RENDERER_VERTEX_STRIDE;
+	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+	bindings[1].binding = 1U;
+	bindings[1].stride = RENDERER_INSTANCE_STRIDE;
+	bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+	bindings[2].binding = 2U;
+	bindings[2].stride = RENDERER_SKIN_STRIDE;
+	bindings[2].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+	/* Position, normal, UV, copy offset, bone indices and bone weights. */
+	memset(attributes, 0, sizeof(attributes));
+	attributes[0].location = 0U;
+	attributes[0].binding = 0U;
+	attributes[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+	attributes[0].offset = 0U;
+	attributes[1].location = 1U;
+	attributes[1].binding = 0U;
+	attributes[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+	attributes[1].offset = RENDERER_NORMAL_OFFSET;
+	attributes[2].location = 2U;
+	attributes[2].binding = 0U;
+	attributes[2].format = VK_FORMAT_R32G32_SFLOAT;
+	attributes[2].offset = RENDERER_UV_OFFSET;
+	attributes[3].location = 3U;
+	attributes[3].binding = 1U;
+	attributes[3].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+	attributes[3].offset = 0U;
+	attributes[4].location = 4U;
+	attributes[4].binding = 2U;
+	attributes[4].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+	attributes[4].offset = 0U;
+	attributes[5].location = 5U;
+	attributes[5].binding = 2U;
+	attributes[5].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+	attributes[5].offset = RENDERER_SKIN_WEIGHT_OFFSET;
+
+	/* Matches vertex fetch to the model's vertex, copy and skin records. */
+	memset(&vertices, 0, sizeof(vertices));
+	vertices.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+	vertices.vertexBindingDescriptionCount = 3U;
+	vertices.pVertexBindingDescriptions = bindings;
+	vertices.vertexAttributeDescriptionCount = 6U;
+	vertices.pVertexAttributeDescriptions = attributes;
+
+	/* Indices name independent triangles. */
+	memset(&assembly, 0, sizeof(assembly));
+	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+	assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+	/* Dynamic viewport and scissor cover any swapchain extent. */
+	memset(&view, 0, sizeof(view));
+	view.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+	view.viewportCount = 1U;
+	view.scissorCount = 1U;
+
+	/* Filled triangles, culled identically to the static pipeline. */
+	memset(&raster, 0, sizeof(raster));
+	raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+	raster.polygonMode = VK_POLYGON_MODE_FILL;
+	raster.cullMode = VK_CULL_MODE_BACK_BIT;
+	if (cull == MVIEW_CULL_NONE)
+		raster.cullMode = VK_CULL_MODE_NONE;
+	if (renderer->cull_all != 0)
+		raster.cullMode = VK_CULL_MODE_FRONT_AND_BACK;
+	raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+	raster.lineWidth = 1.0f;
+
+	/* One sample per pixel. */
+	memset(&samples, 0, sizeof(samples));
+	samples.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+	samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+	/* Nearer fragments win; blended surfaces do not write depth. */
+	memset(&depth, 0, sizeof(depth));
+	depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+	depth.depthTestEnable = VK_TRUE;
+	depth.depthWriteEnable = VK_TRUE;
+	if (alpha == MVIEW_ALPHA_BLEND)
+		depth.depthWriteEnable = VK_FALSE;
+	depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+	depth.front.compareOp = VK_COMPARE_OP_ALWAYS;
+	depth.back.compareOp = VK_COMPARE_OP_ALWAYS;
+	depth.maxDepthBounds = 1.0f;
+
+	/* Opaque replaces the target; blended mixes by straight alpha. */
+	memset(&attachment, 0, sizeof(attachment));
+	attachment.blendEnable = VK_FALSE;
+	attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+	attachment.colorBlendOp = VK_BLEND_OP_ADD;
+	attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+	attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+	attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	if (alpha == MVIEW_ALPHA_BLEND) {
+		attachment.blendEnable = VK_TRUE;
+		attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+		attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+		attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+		attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	}
+
+	/* One colour attachment, no logic operation. */
+	memset(&blend, 0, sizeof(blend));
+	blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	blend.logicOp = VK_LOGIC_OP_COPY;
+	blend.attachmentCount = 1U;
+	blend.pAttachments = &attachment;
+
+	/* Viewport and scissor come from the command buffer. */
+	memset(&dynamic, 0, sizeof(dynamic));
+	dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+	dynamic.dynamicStateCount = 2U;
+	dynamic.pDynamicStates = dynamic_states;
+
+	/* Binds every state group to the render pass and the skinned layout. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	create.stageCount = 2U;
+	create.pStages = stages;
+	create.pVertexInputState = &vertices;
+	create.pInputAssemblyState = &assembly;
+	create.pViewportState = &view;
+	create.pRasterizationState = &raster;
+	create.pMultisampleState = &samples;
+	create.pDepthStencilState = &depth;
+	create.pColorBlendState = &blend;
+	create.pDynamicState = &dynamic;
+	create.layout = renderer->skinned_layout;
+	create.renderPass = renderer->pass;
+	create.basePipelineIndex = -1;
+	renderer->operation = "vkCreateGraphicsPipelines";
+	error = vkCreateGraphicsPipelines(renderer->device, VK_NULL_HANDLE, 1U, &create, NULL, pipeline);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Succeeded: the caller owns the skinned pipeline. */
 	return VK_SUCCESS;
 }
 
@@ -2709,8 +3208,8 @@ renderer_upload_texture(
 	if (renderer->blit_mipmaps != 0)
 		usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
-	/* Creates the device-local image with every level. */
-	error = renderer_image(renderer, image, VK_FORMAT_R8G8B8A8_UNORM, width, height, levels, usage, VK_IMAGE_ASPECT_COLOR_BIT);
+	/* Creates the device-local image with every level in the chosen texture encoding. */
+	error = renderer_image(renderer, image, renderer->texture_format, width, height, levels, usage, VK_IMAGE_ASPECT_COLOR_BIT);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -2732,7 +3231,11 @@ renderer_upload_texture(
 		level_width = width;
 		level_height = height;
 		for (level = 1U; level < levels; level++) {
-			renderer_downsample(source, level_width, level_height, source + (size_t)level_width * level_height * 4U);
+			if (renderer_is_srgb(renderer->texture_format) != 0) {
+				renderer_downsample_srgb(source, level_width, level_height, source + (size_t)level_width * level_height * 4U);
+			} else {
+				renderer_downsample(source, level_width, level_height, source + (size_t)level_width * level_height * 4U);
+			}
 			source += (size_t)level_width * level_height * 4U;
 			if (level_width > 1U)
 				level_width /= 2U;
@@ -2979,7 +3482,8 @@ renderer_descriptors(
 static VkResult
 renderer_load_plain(
 	struct mview_renderer *renderer,
-	const struct mview_model *model)
+	const struct mview_model *model,
+	const struct mview_rig *rig)
 {
 	static const uint8_t white[4] = { 255U, 255U, 255U, 255U };
 	uint32_t *indices;
@@ -2999,6 +3503,26 @@ renderer_load_plain(
 		VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* Uploads per-vertex bone indices and weights when animated. */
+	if (renderer->animate != 0) {
+		if (rig == NULL ||
+		    rig->vertex_count != model->vertex_count ||
+		    rig->bone_count == 0U ||
+		    rig->bone_count > MVIEW_RIG_BONE_MAX) {
+			renderer->operation = "mview_rig";
+			return VK_ERROR_INITIALIZATION_FAILED;
+		}
+		error = renderer_upload_buffer(
+			renderer,
+			&renderer->skin,
+			rig->vertices,
+			(VkDeviceSize)rig->vertex_count * sizeof(struct mview_skin_vertex),
+			VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+		if (error != VK_SUCCESS)
+			return error;
+		renderer->bone_count = rig->bone_count;
+	}
 
 	/* Holds the index list the plain colouring keeps. */
 	indices = calloc((size_t)model->triangle_count * 3U, sizeof(*indices));
@@ -3107,6 +3631,7 @@ renderer_record(
 	struct mview_renderer *renderer,
 	const struct mview_model *model,
 	const struct mview_camera *camera,
+	const struct mview_bone_matrix *bones,
 	uint32_t image,
 	uint32_t part)
 {
@@ -3114,8 +3639,10 @@ renderer_record(
 	VkClearValue clear[2];
 	VkViewport viewport;
 	VkRect2D scissor;
-	VkBuffer buffers[2];
-	VkDeviceSize offsets[2];
+	VkBuffer buffers[3];
+	VkDeviceSize offsets[3];
+	const VkPipeline *pipelines;
+	VkPipelineLayout layout;
 	VkPipeline bound;
 	struct mview_push push;
 	struct mview_camera view;
@@ -3133,12 +3660,20 @@ renderer_record(
 	uint32_t first;
 	uint32_t last;
 	float spacing;
+	float clear_level;
+	int skinned;
 
-	/* A neutral dark grey background and the far depth plane. */
+	/* Selects the skinned path only when animation is active and a pose was supplied. */
+	skinned = renderer->animate != 0 && bones != NULL;
+
+	/* A neutral dark grey background (identical sRGB byte on UNORM and sRGB targets) and far depth. */
 	memset(clear, 0, sizeof(clear));
-	clear[0].color.float32[0] = 0.2f;
-	clear[0].color.float32[1] = 0.2f;
-	clear[0].color.float32[2] = 0.2f;
+	clear_level = 0.2f;
+	if (renderer_is_srgb(renderer->format) != 0)
+		clear_level = renderer_srgb_to_linear(0.2f);
+	clear[0].color.float32[0] = clear_level;
+	clear[0].color.float32[1] = clear_level;
+	clear[0].color.float32[2] = clear_level;
 	clear[0].color.float32[3] = 1.0f;
 	clear[1].depthStencil.depth = 1.0f;
 
@@ -3186,12 +3721,18 @@ renderer_record(
 	scissor.extent = renderer->extent;
 	vkCmdSetScissor(renderer->command, 0U, 1U, &scissor);
 
-	/* The model's vertices, the copies' places and one index buffer serve every group. */
+	/* The model's vertices, the copies' places, optional skin weights and one index buffer serve every group. */
 	buffers[0] = renderer->vertices.buffer;
 	buffers[1] = renderer->instances.buffer;
 	offsets[0] = 0U;
 	offsets[1] = 0U;
-	vkCmdBindVertexBuffers(renderer->command, 0U, 2U, buffers, offsets);
+	if (skinned != 0) {
+		buffers[2] = renderer->skin.buffer;
+		offsets[2] = 0U;
+		vkCmdBindVertexBuffers(renderer->command, 0U, 3U, buffers, offsets);
+	} else {
+		vkCmdBindVertexBuffers(renderer->command, 0U, 2U, buffers, offsets);
+	}
 	vkCmdBindIndexBuffer(renderer->command, renderer->indices.buffer, 0U, VK_INDEX_TYPE_UINT32);
 
 	/*
@@ -3219,6 +3760,23 @@ renderer_record(
 
 	/* The transforms are the same for every group and copy; the colour changes per material. */
 	mview_camera_push(&view, renderer->extent.width, renderer->extent.height, &push);
+
+	/* Static frames stay on the original pipelines and layout; skinned frames switch to the skinned ones and bind set 1. */
+	pipelines = renderer->pipelines;
+	layout = renderer->layout;
+	if (skinned != 0) {
+		pipelines = renderer->skinned_pipelines;
+		layout = renderer->skinned_layout;
+		vkCmdBindDescriptorSets(
+			renderer->command,
+			VK_PIPELINE_BIND_POINT_GRAPHICS,
+			layout,
+			1U,
+			1U,
+			&renderer->bone_sets[renderer->slot],
+			0U,
+			NULL);
+	}
 
 	/*
 	 * One instanced draw a group draws every copy; with --draws=each every
@@ -3250,8 +3808,8 @@ renderer_record(
 
 			/* Consecutive groups of the same kind keep the bound pipeline. */
 			pipeline = (uint32_t)material->alpha * 2U + (uint32_t)material->cull;
-			if (renderer->pipelines[pipeline] != bound) {
-				bound = renderer->pipelines[pipeline];
+			if (pipelines[pipeline] != bound) {
+				bound = pipelines[pipeline];
 				vkCmdBindPipeline(renderer->command, VK_PIPELINE_BIND_POINT_GRAPHICS, bound);
 			}
 
@@ -3263,16 +3821,18 @@ renderer_record(
 				texture = 0U;
 
 			/* Binds the material's texture. */
-			vkCmdBindDescriptorSets(renderer->command, VK_PIPELINE_BIND_POINT_GRAPHICS, renderer->layout, 0U, 1U, &renderer->sets[texture], 0U, NULL);
+			vkCmdBindDescriptorSets(renderer->command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0U, 1U, &renderer->sets[texture], 0U, NULL);
 
-			/* Pushes the transforms with this material's colour, which the plain colouring has already mixed with its texture's. */
+			/* Pushes the transforms with this material's colour and optional unlit cutoff. */
 			color = material->color;
 			if (renderer->plain != 0)
 				color = renderer->plain_colors[group->material];
+			if (renderer->unlit != 0)
+				push.normal[11] = material->alpha_cutoff;
 			memcpy(push.color, color, sizeof(push.color));
 			vkCmdPushConstants(
 				renderer->command,
-				renderer->layout,
+				layout,
 				VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
 				0U,
 				(uint32_t)sizeof(push),
@@ -3410,6 +3970,63 @@ renderer_chain_bytes(
 	return bytes;
 }
 
+/* Reports nonzero when format applies sRGB transfer encoding. */
+static int
+renderer_is_srgb(
+	VkFormat format)
+{
+	/* Recognizes the two 8-bit sRGB surface and texture formats. */
+	if (format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB)
+		return 1;
+
+	/* Any other format is linear or UNORM. */
+	return 0;
+}
+
+/* Converts one sRGB channel in [0, 1] to linear light. */
+static float
+renderer_srgb_to_linear(
+	float channel)
+{
+	/* Applies the IEC 61966-2-1 sRGB inverse transfer function. */
+	if (channel <= 0.04045f)
+		return channel / 12.92f;
+
+	return powf((channel + 0.055f) / 1.055f, 2.4f);
+}
+
+/* Converts one linear-light channel in [0, 1] to an 8-bit sRGB byte. */
+static uint8_t
+renderer_linear_to_srgb_byte(
+	float channel)
+{
+	float encoded;
+	int value;
+
+	/* Clamps the linear input into [0, 1]. */
+	if (channel <= 0.0f)
+		return 0U;
+	if (channel >= 1.0f)
+		return 255U;
+
+	/* Applies the IEC 61966-2-1 sRGB transfer function. */
+	if (channel <= 0.0031308f) {
+		encoded = channel * 12.92f;
+	} else {
+		encoded = 1.055f * powf(channel, 1.0f / 2.4f) - 0.055f;
+	}
+
+	/* Rounds to the nearest 8-bit byte. */
+	value = (int)(encoded * 255.0f + 0.5f);
+	if (value < 0)
+		value = 0;
+	if (value > 255)
+		value = 255;
+
+	/* Reports the sRGB byte. */
+	return (uint8_t)value;
+}
+
 /*
  * Box-filters one RGBA8 level into the next smaller one.
  *
@@ -3472,6 +4089,70 @@ renderer_downsample(
 	}
 
 	/* Succeeded: the smaller level is written. */
+	return;
+}
+
+/*
+ * Box-filters one sRGB RGBA8 level in linear RGB space (alpha linearly).
+ */
+static void
+renderer_downsample_srgb(
+	const uint8_t *source,
+	uint32_t width,
+	uint32_t height,
+	uint8_t *destination)
+{
+	uint32_t next_width;
+	uint32_t next_height;
+	uint32_t x;
+	uint32_t y;
+	uint32_t x0;
+	uint32_t x1;
+	uint32_t y0;
+	uint32_t y1;
+	uint32_t channel;
+	uint32_t alpha_sum;
+	float linear_sum;
+
+	/* The next level halves each side, never below one texel. */
+	next_width = width / 2U;
+	if (next_width == 0U)
+		next_width = 1U;
+
+	next_height = height / 2U;
+	if (next_height == 0U)
+		next_height = 1U;
+
+	/* Averages each 2x2 source block in linear light for RGB and directly for alpha. */
+	for (y = 0U; y < next_height; y++) {
+		y0 = y * 2U;
+		y1 = y0 + 1U;
+		if (y1 >= height)
+			y1 = height - 1U;
+
+		for (x = 0U; x < next_width; x++) {
+			x0 = x * 2U;
+			x1 = x0 + 1U;
+			if (x1 >= width)
+				x1 = width - 1U;
+
+			for (channel = 0U; channel < 3U; channel++) {
+				linear_sum = renderer_srgb_to_linear((float)source[((size_t)y0 * width + x0) * 4U + channel] / 255.0f);
+				linear_sum += renderer_srgb_to_linear((float)source[((size_t)y0 * width + x1) * 4U + channel] / 255.0f);
+				linear_sum += renderer_srgb_to_linear((float)source[((size_t)y1 * width + x0) * 4U + channel] / 255.0f);
+				linear_sum += renderer_srgb_to_linear((float)source[((size_t)y1 * width + x1) * 4U + channel] / 255.0f);
+				destination[((size_t)y * next_width + x) * 4U + channel] = renderer_linear_to_srgb_byte(linear_sum * 0.25f);
+			}
+
+			alpha_sum = source[((size_t)y0 * width + x0) * 4U + 3U];
+			alpha_sum += source[((size_t)y0 * width + x1) * 4U + 3U];
+			alpha_sum += source[((size_t)y1 * width + x0) * 4U + 3U];
+			alpha_sum += source[((size_t)y1 * width + x1) * 4U + 3U];
+			destination[((size_t)y * next_width + x) * 4U + 3U] = (uint8_t)((alpha_sum + 2U) / 4U);
+		}
+	}
+
+	/* Succeeded: the linear-filtered sRGB level is written. */
 	return;
 }
 

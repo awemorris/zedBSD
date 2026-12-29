@@ -3,8 +3,8 @@
 #
 #   sh tests/ufs-sync-stop-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/kern/fs/ufs.c or of
-# src/kern/vfs/mount.c; the scenarios named for it must FAIL.  Prints
+# Each mutation changes one thing in a copy of src/kern/fs/ufs.c, of
+# src/kern/vfs/mount.c or of src/kern/block/buf.c; the scenarios named for it must FAIL.  Prints
 # `NAME: KILLED` or `NAME: SURVIVED` and a last line with the count; exits 1
 # if any mutation survived or did not apply.  The unmutated copy must PASS
 # first.
@@ -26,19 +26,21 @@ echo "work directory: $WORK"
 COPY=$WORK/copy
 U=src/kern/fs/ufs.c
 V=src/kern/vfs/mount.c
+B=src/kern/block/buf.c
 survived=0
 n=0
 
 # The copies the mutations are made in.
-mkdir -p "$COPY/src/kern/fs" "$COPY/src/kern/vfs"
+mkdir -p "$COPY/src/kern/fs" "$COPY/src/kern/vfs" "$COPY/src/kern/block"
 cp "$ROOT/$U" "$COPY/$U"
 cp "$ROOT/$V" "$COPY/$V"
+cp "$ROOT/$B" "$COPY/$B"
 
 # run_test NAME [SCENARIOS]: runs the test against the copies; its status is the test's.
 run_test() {
 	name=$1
 	shift
-	SCENARIOS="$*" UFS=$COPY/$U MOUNT=$COPY/$V sh "$ROOT/tests/ufs-sync-stop-host-test.sh" "$WORK/$name" >"$WORK/$name.log" 2>&1
+	SCENARIOS="$*" UFS=$COPY/$U MOUNT=$COPY/$V BUF=$COPY/$B sh "$ROOT/tests/ufs-sync-stop-host-test.sh" "$WORK/$name" >"$WORK/$name.log" 2>&1
 }
 
 # mutate ID FILE PERL-EXPRESSION SCENARIO...: applies the expression to the
@@ -215,6 +217,35 @@ mutate allocate-size-kept $U 's/\t\tinode->i_size = before;\n(\t\tif \(published
     short-allocate-size
 mutate rename-undo-ignored $U 's/if \(restored != 0\)\n\t\t\tstop_writing\(old_directory->i_mount, "a failed rename could not be undone", restored\);/(void)restored;/' \
     rename-undo
+
+# The pointers of a journalled volume are waited for in the cache.
+mutate map-waits $U 's/\tpast_cache = state\(mountp\)->j3\.active;/\tpast_cache = 0;/' \
+    short-map
+# A volume with no way past the cache does not wait either.
+mutate map-plain-no-wait $U 's/\tpast_cache = state\(mountp\)->j3\.active;/\tpast_cache = 1;/ or die "no match\n"; s/if \(error == ENOMEM && past_cache\)/if (error == ENOMEM \&\& state(mountp)->j3.active)/ or die "no match\n"' \
+    short-map-plain
+# The mark is not left again.
+mutate map-mark-kept $U 's/\tif \(past_cache\)\n\t\tbuf_reserve_leave\(&use\);/\t;/' \
+    short-map-loop
+# The mark holds for every disk, also for the one under a disk made of a file.
+mutate no-wait-any-disk $B 's/thread->buf_reserve_use->no_wait == disk/thread->buf_reserve_use->no_wait != NULL/' \
+    short-map-loop
+
+# The mark names the partition, not the disk whose lines the cache holds.
+mutate no-wait-partition $B 's/\t\tuse->no_wait = leaf;/\t\tuse->no_wait = disk;/' \
+    short-map-partition
+# A thread that does not wait looks for a line for ever.
+mutate no-wait-looks-on $B 's/\t\t\*relief = BUF_NEEDED_RELIEF_TRIES;\n/\t\t(void)relief;\n/' \
+    short-map
+# The reserve of the operation before is not gone on with.
+mutate no-wait-no-reserve $B 's/\t\tuse->reserve = use->outer->reserve;\n/\t\t;\n/' \
+    map-reserve
+# The lines taken without waiting are not counted for the operation.
+mutate no-wait-not-counted $B 's/\t\tuse->outer->taken \+= use->taken;/\t\t;/' \
+    map-reserve
+# A pointer block that cannot be read is a hole.
+mutate map-error-hole $U 's/(\tif \(past_cache\)\n\t\tbuf_reserve_leave\(&use\);\n)/$1\tif (error == EIO) {\n\t\t*result = 0;\n\t\treturn 0;\n\t}\n/' \
+    map-read-error
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

@@ -430,13 +430,13 @@ msg	Hold the power button to turn off. Recent changes may be lost.	要关机请�
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	关机
 # userland/desktop/wayland/power-menu.c:494
-msg	Power Mode	
+msg	Power Mode	电源模式
 # userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
-msg	Power Saving	
+msg	Power Saving	省电
 # userland/desktop/wayland/power-menu.c:503, userland/desktop/wayland/power-menu.c:602
-msg	Balanced	
+msg	Balanced	平衡
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
-msg	Performance	
+msg	Performance	性能
 # userland/desktop/wayland/screenshot.c:489
 msg	{1} A copy is in {2}.	{1}副本位于 {2}。
 # userland/desktop/wayland/screenshot.c:571

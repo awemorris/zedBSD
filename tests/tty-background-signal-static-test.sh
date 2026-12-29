@@ -43,7 +43,7 @@ check(body.count("signal_fatal_pending(") == 2,
 fatal_before = body.find("signal_fatal_pending(")
 fatal_after = body.rfind("signal_fatal_pending(")
 group = body.find("process_signal_pgrp_except(")
-stop = body.find("process_stop_for_signal(signo, sequence, 1);")
+stop = body.find("signal_job_stop_current(")
 before = body.find(pending)
 after = body.rfind(pending)
 end = len(body)
@@ -78,6 +78,24 @@ for name, at in (("before", before), ("after", after)):
         tail = body[at:].split("\n")
         check(len(tail) > 1 and tail[1].strip() == "return EINTR;",
               "tty_background: the check " + name + " the stop returns EINTR")
+
+# The stop goes through signal_job_stop_current(), which tells a tracer of the
+# signal; a direct stop call would hide it from the tracer.  An INTERRUPT
+# answer (the tracer chose a signal, or a kill arrived) ends the call with
+# EINTR.
+check("process_stop_current(" not in body and
+      "process_stop_for_signal(" not in body,
+      "tty_background does not stop the process directly")
+check(body.count("signal_job_stop_current(") == 1,
+      "tty_background stops through signal_job_stop_current() once")
+interrupt = body.find("SIGNAL_JOB_STOP_INTERRUPT")
+check(0 <= group < stop < interrupt < fatal_after,
+      "tty_background: the answer of the stop is checked after the stop and "
+      "before the fatal check")
+if interrupt >= 0:
+    tail = body[interrupt:].split("\n")
+    check(len(tail) > 1 and tail[1].strip() == "return EINTR;",
+          "tty_background: an interrupted stop returns EINTR")
 
 print("tty-background-signal-static-test: " + ("FAIL" if failed else "PASS"))
 sys.exit(failed)

@@ -55,15 +55,15 @@
 #define CAL_PI			3.14159265f
 
 /*
- * The cards: they reach the window's edges, so that they line up with
- * the floating titlebar (ws090-p021); the gap between them (on glass,
- * Files' own: 8 pixels), their corner, the sidebar's and the panel's widths.
+ * The cards reach the window's edges, lining up with the floating titlebar.
+ * Default pane widths, the minimum middle width before panes shrink, and the
+ * narrow-window overlay editor card's fixed inset and width.
  */
-#define CAL_GAP			12
-#define CAL_GLASS_GAP		8
-#define CAL_CARD_RADIUS		16.0f
 #define CAL_SIDEBAR		212
 #define CAL_PANEL		300
+#define CAL_MAIN_LEAST		544
+#define CAL_OVER_INSET		12
+#define CAL_OVER_WIDTH		300
 
 /* The widths under which the panel, and then the sidebar, are not shown. */
 #define CAL_NO_PANEL		1020
@@ -141,6 +141,7 @@
 #define CAL_ID_DAY_BLANK	27U
 #define CAL_ID_EDIT_DATE	28U
 #define CAL_ID_EDIT_TEXT	29U
+#define CAL_ID_PANE		0xfd00U
 
 /* The editor's date field, and what it places from the bottom of the editor: the calendars and the buttons. */
 #define CAL_DATE_WIDTH		112
@@ -213,6 +214,22 @@ static const char *const view_new_titles[CAL_LISTS] = { "New Work Event", "New P
 /* The views of the bar. */
 static const char *const view_segments[] = { "Month", "Week", "Day" };
 
+/* Card gap and corner radius for opaque (0) and glass (1) looks. */
+static const struct pn_look view_looks[2] = {
+	{ 12, 16.0f },
+	{ 8, 16.0f }
+};
+
+/*
+ * Resizable pane specifications in shrink order: the right-hand panel
+ * shrinks before the left-hand calendars sidebar when room runs short.
+ */
+static const struct pn_spec view_pane_specs[2] = {
+	{ "calendar.pane.panel", PN_RIGHT, 280, 460 },
+	{ "calendar.pane.calendars", PN_LEFT, 180, 320 }
+};
+
+static const struct pn_look *view_look(const struct cal_view *view);
 static void view_layout(const struct cal_view *view, int width, int height, struct view_layout *layout);
 static void view_card(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *rect, kl_color veil);
 static void view_ground(struct cal_view *view, const struct kl_style *style, const struct view_layout *layout, int width, int height);
@@ -268,6 +285,7 @@ static int view_cell_height(const struct kl_rect *grid);
 static int view_in_clip(const struct kl_canvas *canvas, const struct kl_rect *rect);
 static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, long *index);
 static void view_centred(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, kl_color color);
+static void view_centred_fit(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, int max_width, kl_color color);
 static float view_ease(float t);
 
 /*
@@ -301,6 +319,11 @@ cal_view_init(
 	view->started_us = now_us;
 	view->edit_index = -1;
 	kl_text_area_set(&view->memo, cal_store_memo());
+
+	/* Initializes the resizable pane state for the panel and sidebar. */
+	error = pn_init(&view->panes, view_pane_specs, 2U, CAL_MAIN_LEAST, CAL_ID_PANE);
+	if (error != 0)
+		return error;
 
 	/* The months' scroll, down only. */
 	error = kl_scroll_init(&view->scroll, KL_SCROLL_Y);
@@ -512,6 +535,10 @@ cal_view_draw(
 {
 	struct view_layout layout;
 	struct cal_date selected;
+	struct kl_rect between;
+	const struct pn_look *look;
+	int normal[2];
+	unsigned shown;
 	unsigned hidden;
 	long edit_index;
 	int editing;
@@ -536,13 +563,30 @@ cal_view_draw(
 	if (view->sinking && now_us - view->sink_us >= CAL_SINK_US)
 		view->sinking = 0;
 
+	/* Computes current pane widths for this window size and look before laying out cards. */
+	look = view_look(view);
+	normal[CAL_PANE_PANEL] = CAL_PANEL;
+	normal[CAL_PANE_CALENDARS] = CAL_SIDEBAR;
+	shown = 0U;
+	if (width >= CAL_NO_PANEL)
+		shown |= 1U << CAL_PANE_PANEL;
+	if (width >= CAL_NO_SIDEBAR)
+		shown |= 1U << CAL_PANE_CALENDARS;
+	pn_layout(&view->panes, width, look->gap, normal, shown);
+
 	/* The ground and the cards, from their picture. */
 	view_layout(view, width, height, &layout);
 	view_ground(view, style, &layout, width, height);
 
-	/* What is on the sidebar's card, when there is room for it. */
-	if (layout.sidebar.width > 0)
+	/* What is on the sidebar's card and its gap handle, when there is room for it. */
+	if (layout.sidebar.width > 0) {
 		view_sidebar(view, ui, style, &layout.sidebar, now_us);
+		between.x = layout.sidebar.x + layout.sidebar.width;
+		between.y = layout.sidebar.y;
+		between.width = layout.main.x - between.x;
+		between.height = layout.sidebar.height;
+		pn_handle(&view->panes, ui, style, CAL_PANE_CALENDARS, &between);
+	}
 
 	/*
 	 * The panel, when there is room for it, before the months: a drop it
@@ -568,6 +612,15 @@ cal_view_draw(
 		view_list(view, ui, style, &layout.grid, now_us);
 	}
 
+	/* Registers the right-hand panel's gap handle after the middle view for Tab order. */
+	if (layout.panel.width > 0) {
+		between.x = layout.main.x + layout.main.width;
+		between.y = layout.panel.y;
+		between.width = layout.panel.x - between.x;
+		between.height = layout.panel.height;
+		pn_handle(&view->panes, ui, style, CAL_PANE_PANEL, &between);
+	}
+
 	/* An event being edited with no room for the panel: the editor over the months. */
 	if (view->editing && layout.panel.width == 0)
 		view_editor_over(view, ui, style, &layout.main, now_us);
@@ -582,6 +635,9 @@ cal_view_draw(
 		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, "Drop to use the date in the text");
 	else if (view->notice[0] != '\0' && now_us < view->notice_until)
 		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, view->notice);
+
+	/* Draws any active pane hover bar, focus ring, or drag line over the cards. */
+	pn_over(&view->panes, style);
 
 	/*
 	 * A click that opened or closed the editor, or changed what the months
@@ -625,33 +681,19 @@ cal_view_panels(
 	size_t capacity)
 {
 	struct view_layout layout;
-	const struct kl_rect *cards[3];
+	struct kl_rect cards[3];
+	const struct pn_look *look;
 	size_t count;
-	size_t i;
 
-	/* The three cards, as the frame draws them. */
+	/* Builds the glass panels from the cards laid out for the current look. */
 	view_layout(view, width, height, &layout);
-	cards[0] = &layout.sidebar;
-	cards[1] = &layout.main;
-	cards[2] = &layout.panel;
-	count = 0;
-	for (i = 0; i < 3U && count < capacity; i++) {
-		/* A card not shown has no panel. */
-		if (cards[i]->width <= 0 || cards[i]->height <= 0)
-			continue;
+	look = view_look(view);
+	cards[0] = layout.sidebar;
+	cards[1] = layout.main;
+	cards[2] = layout.panel;
+	count = pn_glass(cards, 3U, look->radius, panels, capacity);
 
-		/* The card's panel. */
-		memset(&panels[count], 0, sizeof(panels[count]));
-		panels[count].x = cards[i]->x;
-		panels[count].y = cards[i]->y;
-		panels[count].width = cards[i]->width;
-		panels[count].height = cards[i]->height;
-		panels[count].radius = (int32_t)CAL_CARD_RADIUS;
-		panels[count].kind = KL_GLASS_CARD;
-		count++;
-	}
-
-	/* The panels listed. */
+	/* Reports how many glass panels were listed. */
 	return count;
 }
 
@@ -791,6 +833,19 @@ cal_view_draw_desk(
 	view_desk(view, style, &view->desk_area, now_us);
 }
 
+/* Reports the card gap and corner radius for the view's opaque or glass look. */
+static const struct pn_look *
+view_look(
+	const struct cal_view *view)
+{
+	/* Selects the glass look when the window stands on compositor glass. */
+	if (view->glass)
+		return &view_looks[1];
+
+	/* Selects the opaque card look otherwise. */
+	return &view_looks[0];
+}
+
 /*
  * Lays out the cards in a window of a size: the sidebar, the months and
  * the panel side by side (the panel, then the sidebar, left out of a
@@ -804,34 +859,38 @@ view_layout(
 	int height,
 	struct view_layout *layout)
 {
+	const struct pn_look *look;
+	int sidebar_width;
+	int panel_width;
 	int margin;
 	int gap;
 	int left;
 	int right;
 
-	/* No margin (the cards reach the window's edges), and the gap: Files' on glass. */
+	/* No margin (the cards reach the window's edges), and the gap from the current look. */
 	memset(layout, 0, sizeof(layout[0]));
+	look = view_look(view);
 	margin = 0;
-	gap = CAL_GAP;
-	if (view->glass)
-		gap = CAL_GLASS_GAP;
+	gap = look->gap;
 
-	/* The sidebar, when the window is wide enough. */
+	/* The sidebar, when the window is wide enough and the pane is visible. */
 	left = margin;
-	if (width >= CAL_NO_SIDEBAR) {
+	sidebar_width = pn_width(&view->panes, CAL_PANE_CALENDARS);
+	if (width >= CAL_NO_SIDEBAR && sidebar_width > 0) {
 		layout->sidebar.x = margin;
 		layout->sidebar.y = margin;
-		layout->sidebar.width = CAL_SIDEBAR;
+		layout->sidebar.width = sidebar_width;
 		layout->sidebar.height = height - 2 * margin;
-		left = margin + CAL_SIDEBAR + gap;
+		left = margin + sidebar_width + gap;
 	}
 
-	/* The panel, when the window is wider still. */
+	/* The panel, when the window is wider still and the pane is visible. */
 	right = width - margin;
-	if (width >= CAL_NO_PANEL) {
-		layout->panel.x = width - margin - CAL_PANEL;
+	panel_width = pn_width(&view->panes, CAL_PANE_PANEL);
+	if (width >= CAL_NO_PANEL && panel_width > 0) {
+		layout->panel.x = width - margin - panel_width;
 		layout->panel.y = margin;
-		layout->panel.width = CAL_PANEL;
+		layout->panel.width = panel_width;
 		layout->panel.height = height - 2 * margin;
 		right = layout->panel.x - gap;
 	}
@@ -863,16 +922,21 @@ view_card(
 	const struct kl_rect *rect,
 	kl_color veil)
 {
+	const struct pn_look *look;
+
+	/* Uses the corner radius from the current look table. */
+	look = view_look(view);
+
 	/* On glass, the veil alone. */
 	if (view->glass) {
-		kl_canvas_round(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, CAL_CARD_RADIUS, veil);
+		kl_canvas_round(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, look->radius, veil);
 		return;
 	}
 
 	/* Opaque: the shadow, the card and its edge. */
-	kl_canvas_shadow(style->canvas, (float)rect->x, (float)rect->y + 2.0f, (float)rect->width, (float)rect->height, CAL_CARD_RADIUS, 10.0f, style->theme->shadow);
-	kl_canvas_round(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, CAL_CARD_RADIUS, CAL_COLOR_CARD);
-	kl_canvas_round_border(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, CAL_CARD_RADIUS, 1.0f, style->theme->panel_edge);
+	kl_canvas_shadow(style->canvas, (float)rect->x, (float)rect->y + 2.0f, (float)rect->width, (float)rect->height, look->radius, 10.0f, style->theme->shadow);
+	kl_canvas_round(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, look->radius, CAL_COLOR_CARD);
+	kl_canvas_round_border(style->canvas, (float)rect->x, (float)rect->y, (float)rect->width, (float)rect->height, look->radius, 1.0f, style->theme->panel_edge);
 }
 
 /*
@@ -1811,8 +1875,8 @@ view_kind_cards(
 			kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, KL_RGBA(style->theme->accent, 16));
 		kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 1.0f, style->theme->panel_edge);
 		kl_canvas_image(style->canvas, &view->icons[i], (float)(card.x + (card.width - CAL_ICON) / 2), (float)card.y + 6.0f, (float)CAL_ICON, (float)CAL_ICON, 0.0f, 1.0f);
-		view_centred(style, card.x + card.width / 2, card.y + 78, view_kinds[i], 13U, 1, style->theme->text);
-		view_centred(style, card.x + card.width / 2, card.y + 96, view_kind_lines[i], 10U, 0, style->theme->text_secondary);
+		view_centred_fit(style, card.x + card.width / 2, card.y + 78, view_kinds[i], 13U, 1, card.width - 8, style->theme->text);
+		view_centred_fit(style, card.x + card.width / 2, card.y + 96, view_kind_lines[i], 10U, 0, card.width - 8, style->theme->text_secondary);
 	}
 
 	/* Custom: not in the mock. */
@@ -3198,23 +3262,25 @@ view_editor_over(
 {
 	struct kl_rect card;
 	struct kl_rect editor;
+	const struct pn_look *look;
 
 	/* The months' card takes the clicks the editor's card does not. */
 	(void)kl_ui_hit(ui, CAL_ID_EDIT_VEIL, 0U, main);
 
-	/* The card: the panel's width at the right, or what the months' card leaves. */
-	card.width = CAL_PANEL;
-	if (card.width > main->width - 2 * CAL_GAP)
-		card.width = main->width - 2 * CAL_GAP;
-	card.x = main->x + main->width - CAL_GAP - card.width;
+	/* The card: fixed overlay width and inset at the right, even on glass. */
+	look = view_look(view);
+	card.width = CAL_OVER_WIDTH;
+	if (card.width > main->width - 2 * CAL_OVER_INSET)
+		card.width = main->width - 2 * CAL_OVER_INSET;
+	card.x = main->x + main->width - CAL_OVER_INSET - card.width;
 	card.y = main->y + CAL_TOPBAR;
 	card.height = 92 + 2 * (CAL_KIND_HEIGHT + 8) + 52 + 14;
 	view->edit_card = card;
 
 	/* Opaque over the months even on glass: the shadow, the card and its edge. */
-	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y + 2.0f, (float)card.width, (float)card.height, CAL_CARD_RADIUS, 10.0f, style->theme->shadow);
-	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, CAL_CARD_RADIUS, CAL_COLOR_SURFACE);
-	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, CAL_CARD_RADIUS, 1.0f, style->theme->panel_edge);
+	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y + 2.0f, (float)card.width, (float)card.height, look->radius, 10.0f, style->theme->shadow);
+	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, look->radius, CAL_COLOR_SURFACE);
+	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, look->radius, 1.0f, style->theme->panel_edge);
 
 	/* The editor within it, inset as in the panel. */
 	editor.x = card.x + 14;
@@ -3781,6 +3847,32 @@ view_centred(
 	/* Half its width to the left. */
 	width = kl_text_width(style->text, text, strlen(text), pixels, bold);
 	(void)kl_text_draw(style->text, style->canvas, cx - width / 2, baseline, text, strlen(text), pixels, bold, color);
+}
+
+/* Draws a line of text centred within a maximum width, clipping with ellipsis when wider. */
+static void
+view_centred_fit(
+	const struct kl_style *style,
+	int cx,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	int bold,
+	int max_width,
+	kl_color color)
+{
+	int width;
+
+	/* Leaves a line that fits centred at its exact width. */
+	width = kl_text_width(style->text, text, strlen(text), pixels, bold);
+	if (width <= max_width) {
+		(void)kl_text_draw(style->text, style->canvas, cx - width / 2, baseline, text, strlen(text), pixels, bold, color);
+		return;
+	}
+
+	/* Clips wider text with an ellipsis so it stays within the card. */
+	if (max_width > 0)
+		(void)kl_text_draw_fit(style->text, style->canvas, cx - max_width / 2, baseline, text, pixels, bold, max_width, color);
 }
 
 /*

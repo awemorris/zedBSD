@@ -286,6 +286,15 @@ static const struct dec_vector known_vectors[] = {
 	{ "DF 3C 24", "fistpq 0(%rsp)", "FISTP m64int = DF /7" },
 	{ "D9 3C 24", "fnstcw 0(%rsp)", "FNSTCW m2byte = D9 /7" },
 	{ "D9 2C 24", "fldcw 0(%rsp)", "FLDCW m2byte = D9 /5" },
+	{ "D9 30", "fnstenv 0(%rax)", "FNSTENV m28byte = D9 /6" },
+	{ "D9 75 E4", "fnstenv -28(%rbp)", "FNSTENV m28byte = D9 /6 with disp8" },
+	{ "41 D9 30", "fnstenv 0(%r8)", "REX.B; FNSTENV m28byte = D9 /6" },
+	{ "D9 34 24", "fnstenv 0(%rsp)", "FNSTENV m28byte = D9 /6 with SIB" },
+	{ "D9 20", "fldenv 0(%rax)", "FLDENV m28byte = D9 /4" },
+	{ "D9 65 E4", "fldenv -28(%rbp)", "FLDENV m28byte = D9 /4 with disp8" },
+	{ "41 D9 20", "fldenv 0(%r8)", "REX.B; FLDENV m28byte = D9 /4" },
+	{ "D9 24 24", "fldenv 0(%rsp)", "FLDENV m28byte = D9 /4 with SIB" },
+	{ "DB E2", "fnclex", "FNCLEX = DB E2" },
 
 	/* Atomics and the thread pointer. */
 	{ "F0 48 0F B1 0B", "lock cmpxchgq %rcx, 0(%rbx)", "LOCK CMPXCHG r/m64,r64 = F0 REX.W 0F B1 /r" },
@@ -911,7 +920,7 @@ test_dec_errors(void)
 		"0F 6F C1", "66 0F 6F C1", "F3 0F 6F C1", "0F 7E C1", "66 0F 7E C1",
 		"F3 0F 2D C0", "F2 0F 2D C0", "0F 2A C0", "66 0F 2A C0", "F3 0F 51 C1", "F2 0F 51 C1",
 		/* The x87 forms the subset leaves out, and the escapes the encoder never reads. */
-		"D8 00", "D8 D1", "D8 E9", "D8 F9", "D9 C9", "D9 D0", "D9 E1", "D9 E8", "D9 F8", "D9 20", "D9 30", "D9 10",
+		"D8 00", "D8 D1", "D8 E9", "D8 F9", "D9 C9", "D9 D0", "D9 E1", "D9 E8", "D9 F8", "D9 10",
 		"DA 00", "DA C1", "DB 08", "DB C1", "DB E9", "DB F1", "DC 00", "DC C1", "DD 08", "DD C0", "DD E1", "DE C1", "DE 00", "DF 00", "DF E0",
 		"DB E1", "DF 20", "DF 30", "DD 20", "DD 30"
 	};
@@ -1792,7 +1801,7 @@ build_forms(void)
 		"ucomiss", "ucomisd", "xorps", "cvtss2sd", "cvtsd2ss"
 	};
 	static const char *const memory_x87[] = {
-		"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq", "fnstcw", "fldcw"
+		"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq", "fnstcw", "fldcw", "fnstenv", "fldenv"
 	};
 	static const char *const extend_names[] = {
 		"movsbw", "movsbl", "movsbq", "movswl", "movswq", "movzbw", "movzbl", "movzbq", "movzwl", "movzwq"
@@ -2017,6 +2026,7 @@ build_forms(void)
 	add_form("fstp", 0, RK_STI, RK_NONE, RK_NONE);
 	add_form("fld", 0, RK_STI, RK_NONE, RK_NONE);
 	add_form("fchs", 0, RK_NONE, RK_NONE, RK_NONE);
+	add_form("fnclex", 0, RK_NONE, RK_NONE, RK_NONE);
 }
 
 /*

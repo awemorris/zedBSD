@@ -160,6 +160,7 @@ static void *object_retire_notify_argument VM_OBJECT_DATA;
  */
 extern bool hal_irq_disable(void) __attribute__((weak));
 extern void hal_irq_enable(void) __attribute__((weak));
+extern struct file *file_object_file(struct file *file) __attribute__((weak));
 
 static int object_wait_registry_sequence(struct vm_object *object, uint64_t sequence);
 static void object_wait_registry_waiters(struct vm_object *object);
@@ -824,8 +825,11 @@ vm_object_get_shared_internal(
 	int cache_only)
 {
 	struct vm_object *object;
+	struct file *obj_file;
 	struct inode *inode;
 	int error;
+	int file_flags;
+	int file_writable;
 	int writable;
 	bool enabled;
 	uint64_t sequence;
@@ -844,12 +848,24 @@ vm_object_get_shared_internal(
 	if (cache_only && !vm_object_inode_cacheable(inode))
 		return EOPNOTSUPP;
 
+	/*
+	 * Selects the keeper's plain handle when present so VM retention does
+	 * not pin the guarded handle, while checking writability against the
+	 * caller's own open flags.
+	 */
+	obj_file = file;
+	if (file_object_file != NULL)
+		obj_file = file_object_file(file);
+
 	/* Notes whether this handle could serve as the object's writer. */
+	file_flags = file_status_flags_get(file);
+	file_writable = file_access_writable(file_flags);
 	writable = 0;
 	if (!cache_only &&
-	    file_access_writable(file_status_flags_get(file)) &&
-	    file->f_ops != NULL &&
-	    file->f_ops->pwrite != NULL)
+	    file_writable &&
+	    obj_file != NULL &&
+	    obj_file->f_ops != NULL &&
+	    obj_file->f_ops->pwrite != NULL)
 		writable = 1;
 
 retry_lookup:
@@ -923,14 +939,14 @@ retry_lookup:
 			return EAGAIN;
 		}
 	} else {
-		object->file = file;
-		file_ref(file);
+		object->file = obj_file;
+		file_ref(obj_file);
 	}
 
 	/* Keeps the caller's writer when the object may have to flush pages. */
 	if (writable) {
-		object->write_file = file;
-		file_ref(file);
+		object->write_file = obj_file;
+		file_ref(obj_file);
 	}
 
 	/* Another CPU may have published the inode while allocation slept. */
@@ -1973,6 +1989,10 @@ object_reference_locked(
 	struct file *file,
 	int cache_only)
 {
+	struct file *obj_file;
+	int file_flags;
+	int file_writable;
+
 	/*
 	 * Existing mapping objects keep their original close and retention
 	 * policy.
@@ -1984,20 +2004,26 @@ object_reference_locked(
 	 *
 	 * - the caller is taking a mapping rather than a cache reference, so
 	 *   the handle will outlive a transient read;
-	 * - the handle was opened for writing;
-	 * - the handle has file operations at all;
+	 * - the caller's own handle was opened for writing;
+	 * - the retained object handle has file operations at all;
 	 * - those operations can write at an offset, which is how write-back
 	 *   reaches the backend;
 	 * - the object has no write handle yet, because an existing one is
 	 *   kept for the life of the object.
 	 */
+	obj_file = file;
+	if (file_object_file != NULL)
+		obj_file = file_object_file(file);
+	file_flags = file_status_flags_get(file);
+	file_writable = file_access_writable(file_flags);
 	if (!cache_only &&
-	    file_access_writable(file_status_flags_get(file)) &&
-	    file->f_ops != NULL &&
-	    file->f_ops->pwrite != NULL &&
+	    file_writable &&
+	    obj_file != NULL &&
+	    obj_file->f_ops != NULL &&
+	    obj_file->f_ops->pwrite != NULL &&
 	    object->write_file == NULL) {
-		file_ref(file);
-		object->write_file = file;
+		file_ref(obj_file);
+		object->write_file = obj_file;
 	}
 
 	/* Separates transient readers from region ownership. */

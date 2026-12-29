@@ -18,9 +18,11 @@
 #include "layout/layout.h"
 #include "pdf/pdf-pages.h"
 
-/* The size of a <video> without a picture (HTML's default object size). */
+/* The size of a <video> without a picture (HTML's default object size), and of an <audio> control bar. */
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
+#define REPLACED_AUDIO_WIDTH	300
+#define REPLACED_AUDIO_HEIGHT	54
 
 /* The greatest size a ratio gives a side, in layout units: a frame or a margin added to it still fits a layout_unit. */
 #define REPLACED_MOST	((float)(1 << 30))
@@ -34,6 +36,7 @@ static int replaced_svg_sides(const struct layout_box *box, layout_unit *width, 
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
+static int replaced_is_audio(const struct layout_box *box);
 static int replaced_is_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
 static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height, float shape);
@@ -80,6 +83,7 @@ layout_replaced_size(
 	int height_void;
 	int ratio;
 	int video;
+	int audio;
 	int flex;
 	int sideways;
 	int pages;
@@ -111,11 +115,18 @@ layout_replaced_size(
 		has_ratio = !box->image->no_ratio;
 	}
 
-	/* A <video> without a picture yet has HTML's default object size (ws121-p004). */
+	/* A <video> without a picture yet has HTML's default object size. */
 	video = replaced_is_video(box);
 	if (box->image == NULL && video) {
 		natural_width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
 		natural_height = layout_from_px((float)REPLACED_VIDEO_HEIGHT * box->style->zoom_eff);
+	}
+
+	/* An <audio> with controls has the default audio player bar size and no aspect ratio. */
+	audio = replaced_is_audio(box);
+	if (box->image == NULL && audio) {
+		natural_width = layout_from_px((float)REPLACED_AUDIO_WIDTH * box->style->zoom_eff);
+		natural_height = layout_from_px((float)REPLACED_AUDIO_HEIGHT * box->style->zoom_eff);
 	}
 
 	/* A <canvas>'s natural size is its width and height attributes' (300 by 150 when absent), and gives the ratio. */
@@ -154,6 +165,14 @@ layout_replaced_size(
 	if (box->control != DOM_CONTROL_NONE) {
 		natural_width = box->natural_width;
 		natural_height = box->natural_height;
+	}
+
+	/* A broken image's natural size is 16px square; its 1:1 ratio does not override an explicit aspect-ratio. */
+	if (box->image == NULL && box->broken != 0) {
+		natural_width = box->natural_width;
+		natural_height = box->natural_height;
+		if (box->style->aspect_ratio <= 0.0f)
+			has_ratio = 1;
 	}
 
 	/* In a vertical domain's logical coordinates the picture's width is the block size. */
@@ -322,6 +341,12 @@ layout_replaced_size(
 	if (svg_numbers && !svg_given && !ratio_override && !has_ratio && view_ratio > 0.0f && width_given != height_given) {
 		has_ratio = 1;
 		view_shaped = 1;
+	}
+
+	/* In standards mode, a broken image with only one explicit side ignores it and stays 16px square. */
+	if (box->image == NULL && box->broken == 1 && !ratio_override && width_given != height_given) {
+		width_given = 0;
+		height_given = 0;
 	}
 
 	/* What is not given comes from the other side through the ratio, or from the image. */
@@ -1016,6 +1041,26 @@ replaced_is_video(
 		return 0;
 	element = (const struct dom_element *)box->node;
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO;
+}
+
+/* Tells whether a box is an HTML <audio>'s. */
+static int
+replaced_is_audio(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* Only element boxes can belong to an HTML <audio>. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+
+	/* Matches HTML <audio> elements. */
+	element = (const struct dom_element *)box->node;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)
+		return 1;
+
+	/* Not an HTML <audio> element. */
+	return 0;
 }
 
 /* Finds the width over height of a replaced box's picture or canvas (the ratio its height gives its width by). */

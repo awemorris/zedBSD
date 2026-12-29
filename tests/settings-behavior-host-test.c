@@ -26,6 +26,11 @@
 static int click_behavior_once = 1;
 static unsigned behavior_fields_drawn;
 static int thirteenth_item_drawn;
+static uint32_t stub_focus_id;
+static unsigned stub_text_commits;
+static int rdp_password_drawn;
+static int rdp_password_secret;
+static int stub_provide_hosts;
 
 /* Minimal libkeiland and terminal stubs for host-side page rendering. */
 struct kl_ui {
@@ -60,7 +65,13 @@ int kl_ui_pointer_button(struct kl_ui *ui, int pressed, uint64_t now_us) { (void
 int kl_ui_pointer_leave(struct kl_ui *ui) { (void)ui; return 0; }
 int kl_ui_axis(struct kl_ui *ui, const struct kl_window_event *event) { (void)ui; (void)event; return 0; }
 int kl_ui_key(struct kl_ui *ui, uint32_t key, int pressed, unsigned mods) { (void)ui; (void)key; (void)pressed; (void)mods; return 0; }
-int kl_ui_text(struct kl_ui *ui, const struct kl_window_event *event) { (void)ui; (void)event; return 0; }
+int kl_ui_text(struct kl_ui *ui, const struct kl_window_event *event)
+{
+	(void)ui;
+	if (event != NULL && event->kind == KL_WINDOW_TEXT_COMMIT)
+		stub_text_commits++;
+	return 0;
+}
 int kl_ui_touch_down(struct kl_ui *ui, int32_t id, uint64_t t, uint64_t n, double x, double y) { (void)ui; (void)id; (void)t; (void)n; (void)x; (void)y; return 0; }
 int kl_ui_touch_motion(struct kl_ui *ui, int32_t id, uint64_t t, uint64_t n, double x, double y) { (void)ui; (void)id; (void)t; (void)n; (void)x; (void)y; return 0; }
 int kl_ui_touch_up(struct kl_ui *ui, int32_t id, uint64_t t, uint64_t n) { (void)ui; (void)id; (void)t; (void)n; return 0; }
@@ -72,7 +83,14 @@ static char told[256];
 
 int kl_ui_text_wanted(const struct kl_ui *ui, struct kl_rect *caret) { (void)ui; (void)caret; return stub_text_wanted; }
 int kl_ui_text_secret(const struct kl_ui *ui, struct kl_rect *caret) { (void)ui; (void)caret; return stub_text_secret; }
-int kl_ui_has_focus(const struct kl_ui *ui, uint32_t id, uint32_t index) { (void)ui; (void)id; (void)index; return 0; }
+int kl_ui_has_focus(const struct kl_ui *ui, uint32_t id, uint32_t index)
+{
+	(void)ui;
+	(void)index;
+	if (stub_focus_id != 0U && id == stub_focus_id)
+		return 1;
+	return 0;
+}
 void kl_ui_set_focus(struct kl_ui *ui, uint32_t id, uint32_t index) { (void)ui; (void)id; (void)index; }
 void kl_ui_clear_focus(struct kl_ui *ui) { (void)ui; }
 int kl_ui_take(struct kl_ui *ui, struct kl_event *event) { (void)ui; (void)event; return 0; }
@@ -162,7 +180,10 @@ kl_field(
 	behavior_fields_drawn++;
 	if (placeholder != NULL && strcmp(placeholder, "Connect") == 0)
 		thirteenth_item_drawn = 1;
-	(void)id;
+	if (id == 90U) {
+		rdp_password_drawn = 1;
+		rdp_password_secret = field->secret;
+	}
 	return 0U;
 }
 
@@ -223,12 +244,63 @@ stub_read(
 	char **text,
 	size_t *size)
 {
+	static const char host_config[] =
+	    "Host win\n"
+	    "  HostName 192.0.2.1\n"
+	    "  User alice\n"
+	    "  UseRDP yes\n";
+	char *copy;
+	size_t length;
+
 	(void)data;
 	(void)path;
 	(void)limit;
-	*text = NULL;
-	*size = 0U;
-	return ENOENT;
+	if (!stub_provide_hosts) {
+		*text = NULL;
+		*size = 0U;
+		return ENOENT;
+	}
+	length = strlen(host_config);
+	copy = malloc(length + 1U);
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, host_config, length + 1U);
+	*text = copy;
+	*size = length;
+	return 0;
+}
+
+static int
+stub_rdp_password_get(
+	void *data,
+	const char *host,
+	uint16_t port,
+	const char *user,
+	char *password,
+	size_t size)
+{
+	(void)data;
+	(void)host;
+	(void)port;
+	(void)user;
+	(void)snprintf(password, size, "s3cr3t");
+	return 0;
+}
+
+static int
+stub_rdp_password_set(
+	void *data,
+	const char *host,
+	uint16_t port,
+	const char *user,
+	const char *password)
+{
+	(void)data;
+	(void)host;
+	(void)port;
+	(void)user;
+	(void)password;
+	return 0;
 }
 
 static int
@@ -284,6 +356,8 @@ main(
 	struct terminal_window window;
 	const uint32_t *pixels;
 	struct terminal_page_parts parts;
+	char copied[64];
+	size_t copied_len;
 	int status;
 
 	memset(&program, 0, sizeof(program));
@@ -345,6 +419,29 @@ main(
 	assert(terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts) == 0);
 	assert(strcmp(told, "I0 ") == 0);
 
+	terminal_page_close();
+
+	/* Hosts pane with RDP password support: the password field must be secret and focusable. */
+	stub_provide_hosts = 1;
+	click_behavior_once = 0;
+	rdp_password_drawn = 0;
+	rdp_password_secret = 0;
+	stub_focus_id = 0U;
+	stub_text_commits = 0U;
+	program.rdp_password_get = stub_rdp_password_get;
+	program.rdp_password_set = stub_rdp_password_set;
+	assert(terminal_page_open(&program, NULL, NULL) == 0);
+	status = terminal_page_draw(&window, &state, 800U, 600U, &pixels, &parts);
+	assert(status == 0 && pixels != NULL);
+	assert(rdp_password_drawn == 1);
+	assert(rdp_password_secret == 1);
+
+	/* Focusing the RDP password field refuses Copy and allows Paste. */
+	stub_focus_id = 90U;
+	copied_len = terminal_page_copy_text(copied, sizeof(copied));
+	assert(copied_len == 0U);
+	terminal_page_paste("extra", 5U);
+	assert(stub_text_commits == 1U);
 	terminal_page_close();
 
 	printf("settings-behavior-host-test: PASS\n");

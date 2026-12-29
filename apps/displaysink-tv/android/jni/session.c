@@ -62,7 +62,9 @@ session_start(
 	rdp_tab_set_target_mode(tab, 1);
 
 	/* The worker thread, which takes its own copy of the credentials. */
-	error = rdp_thread_start(tab, target, &rdp_mediacodec_decoder_ops, SESSION_CONNECT_SECONDS);
+	error = rdp_thread_start(tab, target, &rdp_mediacodec_decoder_ops,
+				 SESSION_CONNECT_SECONDS,
+				 RDP_THREAD_VERIFY_NONE, NULL);
 	if (error != 0) {
 		/* The worker never started, so the tab has only this reference. */
 		rdp_tab_release(tab);

@@ -27,9 +27,13 @@
  * reads x through the same input handling the removed operation applied.
  *
  * The pass covers straight-line programs of the pure scalar operations, the
- * loads, the texture sample and the output store; a program with any other
- * operation, a loop or a redefined value is left unchanged for the backend
- * to lower or refuse as written.
+ * loads, the texture sample, the output store and the raw memory accesses; a
+ * program with any other operation, a loop or a redefined value is left
+ * unchanged for the backend to lower or refuse as written.
+ *
+ * A raw access keeps its place: a store or an atomic is always kept, a load
+ * while its value is read or when it is volatile, and no two loads are
+ * shared, since the memory between them may have changed.
  */
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/kmem.h>
@@ -57,8 +61,9 @@
 #define OPTIMIZE_LIVE 4U
 
 /*
- * A parameter of DRV_GPU_IR_TEXTURE: the operation names its parameters as
- * a run of values from its first, so each keeps its own definition.
+ * A value that keeps its own definition: a parameter of DRV_GPU_IR_TEXTURE,
+ * which the operation names as a run of values from its first, or the zero
+ * high word of a raw access's address, which stays an ICONST.
  */
 #define OPTIMIZE_PINNED 8U
 
@@ -125,8 +130,9 @@ struct optimizer {
 
 static int allocate(struct optimizer *optimizer);
 static void release(struct optimizer *optimizer);
-static int describe(enum drv_gpu_shader_ir_op operation, struct optimize_shape *shape);
+static int describe(const struct drv_gpu_shader_ir_inst *instruction, struct optimize_shape *shape);
 static int check_program(struct optimizer *optimizer);
+static int check_raw_address(struct optimizer *optimizer, const struct drv_gpu_shader_ir_inst *instruction);
 static int extended_operation(enum drv_gpu_shader_ir_op operation);
 static uint32_t resolve(const struct optimizer *optimizer, uint32_t value);
 static void substitute(struct optimizer *optimizer, struct drv_gpu_shader_ir_inst *instruction);
@@ -290,7 +296,7 @@ release(
 /* Tells the optimizer's view of one operation the pass covers. */
 static int
 describe(
-	enum drv_gpu_shader_ir_op operation,
+	const struct drv_gpu_shader_ir_inst *instruction,
 	struct optimize_shape *shape)
 {
 	/* Most operations are pure and define one value from their sources. */
@@ -300,7 +306,7 @@ describe(
 	shape->commutative = 0;
 
 	/* Classifies the operation by what it reads and defines. */
-	switch (operation) {
+	switch (instruction->op) {
 	case DRV_GPU_IR_NOP:
 	case DRV_GPU_IR_SKIP_END:
 		shape->results = 0;
@@ -323,6 +329,24 @@ describe(
 	case DRV_GPU_IR_TEXTURE:
 		/* The src[1] parameters from value src[0] are no sources here; the passes treat them on their own. */
 		shape->results = 4;
+		break;
+	case DRV_GPU_IR_LOAD_RAW:
+		/* The address pair; a load is not pure, as two of them may read different memory. */
+		shape->sources = 2;
+		shape->pure = 0;
+		break;
+	case DRV_GPU_IR_STORE_RAW:
+		/* The address pair and the value. */
+		shape->sources = 3;
+		shape->results = 0;
+		shape->pure = 0;
+		break;
+	case DRV_GPU_IR_ATOMIC_RAW:
+		/* The address pair and the value, and the word to compare for a compare and exchange. */
+		shape->sources = 3;
+		if (instruction->immediate == DRV_GPU_IR_ATOMIC_CMPXCHG)
+			shape->sources = 4;
+		shape->pure = 0;
 		break;
 	case DRV_GPU_IR_SAMPLE:
 		shape->sources = 2;
@@ -397,6 +421,14 @@ describe(
 		return ENOTSUP;
 	}
 
+	/* A predicated raw access reads its predicate after its other sources. */
+	if (instruction->op == DRV_GPU_IR_LOAD_RAW ||
+	    instruction->op == DRV_GPU_IR_STORE_RAW ||
+	    instruction->op == DRV_GPU_IR_ATOMIC_RAW) {
+		if (instruction->component != 0U)
+			shape->sources++;
+	}
+
 	/* Succeeded: the shape describes the operation. */
 	return 0;
 }
@@ -431,7 +463,7 @@ check_program(
 	/* Checks each operation's sources against earlier definitions and records its results. */
 	for (index = 0; index < optimizer->count; index++) {
 		instruction = &optimizer->code[index];
-		error = describe(instruction->op, &shape);
+		error = describe(instruction, &shape);
 		if (error != 0)
 			return error;
 
@@ -447,6 +479,15 @@ check_program(
 				return EINVAL;
 			if (optimizer->definition[value] == OPTIMIZE_ABSENT)
 				return EINVAL;
+		}
+
+		/* A raw access's address has its own rules for the high word. */
+		if (instruction->op == DRV_GPU_IR_LOAD_RAW ||
+		    instruction->op == DRV_GPU_IR_STORE_RAW ||
+		    instruction->op == DRV_GPU_IR_ATOMIC_RAW) {
+			error = check_raw_address(optimizer, instruction);
+			if (error != 0)
+				return error;
 		}
 
 		/* A texture operation's parameters are a run of earlier values, each pinned to its definition. */
@@ -503,6 +544,46 @@ check_program(
 	}
 
 	/* Succeeded: the copy can be rewritten. */
+	return 0;
+}
+
+/*
+ * Checks the high word of a raw access's address, whose definition the
+ * earlier checks found.
+ *
+ * In the shared and the private space it must be a zero ICONST.  A zero
+ * ICONST high word is pinned, so sharing does not replace it with another
+ * constant of the same bits.
+ */
+static int
+check_raw_address(
+	struct optimizer *optimizer,
+	const struct drv_gpu_shader_ir_inst *instruction)
+{
+	const struct drv_gpu_shader_ir_inst *definition;
+	uint32_t high;
+	int zero;
+
+	/* Finds the operation that defines the high word. */
+	high = instruction->src[1];
+	definition = &optimizer->code[optimizer->definition[high]];
+
+	/* Tells whether it is a zero ICONST. */
+	zero = 0;
+	if (definition->op == DRV_GPU_IR_ICONST && definition->immediate == 0U)
+		zero = 1;
+
+	/* A shared or private address has no high word but zero. */
+	if (zero == 0) {
+		if (instruction->location == DRV_GPU_IR_SPACE_SHARED || instruction->location == DRV_GPU_IR_SPACE_PRIVATE)
+			return EINVAL;
+		return 0;
+	}
+
+	/* The zero high word keeps its definition. */
+	optimizer->flags[high] |= OPTIMIZE_PINNED;
+
+	/* Succeeded: the address is well formed. */
 	return 0;
 }
 
@@ -564,7 +645,7 @@ substitute(
 	int error;
 
 	/* The copy holds only operations check_program() described. */
-	error = describe(instruction->op, &shape);
+	error = describe(instruction, &shape);
 	if (error != 0)
 		return;
 
@@ -1024,6 +1105,7 @@ make_constant(
 	instruction->src[1] = 0;
 	instruction->src[2] = 0;
 	instruction->src[3] = 0;
+	instruction->src[4] = 0;
 	instruction->location = 0;
 	instruction->component = 0;
 	optimizer->changed = 1;
@@ -1133,7 +1215,7 @@ share(
 	instruction = &optimizer->code[index];
 	if (instruction->op == DRV_GPU_IR_TEXTURE)
 		return;
-	error = describe(instruction->op, &shape);
+	error = describe(instruction, &shape);
 	if (error != 0)
 		return;
 	if (shape.pure == 0 || shape.results == 0)
@@ -1287,8 +1369,8 @@ same_operation(
  * Removes operations whose results reach no needed output.
  *
  * The program is visited backward: an output store the backend needs is
- * kept, and an operation is kept when a kept operation reads one of its
- * results.  Skip markers, which reach here only when the backend runs every
+ * kept, as are a raw store, a raw atomic and a volatile raw load, and an
+ * operation is kept when a kept operation reads one of its results.  Skip markers, which reach here only when the backend runs every
  * block, describe nothing it uses and are removed.
  */
 static void
@@ -1315,7 +1397,7 @@ remove_dead(
 	while (index > 0) {
 		index--;
 		instruction = &optimizer->code[index];
-		error = describe(instruction->op, &shape);
+		error = describe(instruction, &shape);
 		if (error != 0)
 			continue;
 
@@ -1325,6 +1407,15 @@ remove_dead(
 			keep = (uint32_t)output_needed(optimizer, instruction, stored);
 		} else if (instruction->op == DRV_GPU_IR_KILL) {
 			keep = 1;
+		} else if (instruction->op == DRV_GPU_IR_STORE_RAW || instruction->op == DRV_GPU_IR_ATOMIC_RAW) {
+			/* A write to memory is seen by others whether or not this program reads it. */
+			keep = 1;
+		} else if (instruction->op == DRV_GPU_IR_LOAD_RAW) {
+			/* A volatile load happens whatever reads it; another only for a reader. */
+			if ((instruction->immediate & DRV_GPU_IR_RAW_VOLATILE) != 0U)
+				keep = 1;
+			else if ((optimizer->flags[instruction->dst] & OPTIMIZE_LIVE) != 0)
+				keep = 1;
 		} else if (shape.pure != 0) {
 			for (result = 0; result < shape.results; result++) {
 				if ((optimizer->flags[instruction->dst + result] & OPTIMIZE_LIVE) != 0)
@@ -1425,7 +1516,7 @@ remove_identities(
 		optimizer->flags[value] &= ~(OPTIMIZE_READ | OPTIMIZE_READ_OTHER);
 	for (index = 0; index < optimizer->count; index++) {
 		instruction = &optimizer->code[index];
-		error = describe(instruction->op, &shape);
+		error = describe(instruction, &shape);
 		if (error != 0)
 			continue;
 		for (source = 0; source < shape.sources; source++) {

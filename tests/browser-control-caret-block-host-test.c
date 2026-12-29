@@ -40,11 +40,12 @@
 #define VIEW_WIDTH	400
 #define VIEW_HEIGHT	300
 
-/* The color the pages give their text, the ink on it and on a yellow caret, and the caret's color where one is set. */
+/* The color the pages give their text, the ink on it and on a yellow or red caret, and the caret's color where one is set. */
 #define PAGE_INK	"#ff123456"
 #define WHITE		"#ffffffff"
 #define BLACK		"#ff000000"
 #define YELLOW		"#ffffe000"
+#define RED		"#ffff0000"
 
 /* A character's width at the pages' font size. */
 #define EM		16.0f
@@ -80,10 +81,11 @@ static unsigned failures;
 static unsigned pages;
 
 static int run_suites(void *stack_base, int threading);
-static int create_view(void *stack_base, int threading);
+static int create_view(void *stack_base, int threading, int fetch);
 static void load(const char *html, const char *setup);
 static void settle(void);
 static void named(const char *name);
+static void click_at(float x, float y);
 static void mode(unsigned value);
 static void truth(const char *label, int holds);
 static void read_list(void);
@@ -104,7 +106,9 @@ static void test_scrolled(void);
 static void test_new_pages(void);
 static int test_remote(void *stack_base, const char *base);
 static void pump(double duration);
+static int wait_target(int wanted, double limit_ms);
 static size_t count_red(unsigned *lowest, unsigned *highest);
+static size_t count_red_pixels(void);
 
 /*
  * The page every case loads: its controls, then a script that focuses the
@@ -190,11 +194,17 @@ run_suites(
 	void *stack_base,
 	int threading)
 {
+	int fetch;
 	int error;
+
+	/* A view of its own threads needs the loader for its iframes' threads. */
+	fetch = BROWSER_FETCH_AT_ONCE;
+	if (threading == BROWSER_THREADING_OWN)
+		fetch = BROWSER_FETCH_BACKGROUND;
 
 	/* Creates the view every case loads its page in. */
 	printf("threading %d\n", threading);
-	error = create_view(stack_base, threading);
+	error = create_view(stack_base, threading, fetch);
 	if (error != 0) {
 		printf("FAIL: create_view (%d)\n", error);
 		return error;
@@ -219,7 +229,12 @@ static void
 test_fields(void)
 {
 	struct item block;
+	struct item block2;
+	struct item caret;
+	char direct[DUMP_MAX];
 	int found;
+	int found2;
+	int have;
 
 	/* A field's next character: ASCII, a kana, and a cluster of several code points. */
 	check_over("input-letter", FIELD "value=abc>", "at(1)", "at(2)");
@@ -238,6 +253,7 @@ test_fields(void)
 	check_wide("area-empty-line", AREA ">ab\n\ncd</textarea>", "at(3)", 0.0f);
 	check_wide("area-end", AREA ">abc</textarea>", "at(3)", 0.0f);
 	check_wide("area-empty", AREA "></textarea>", "at(0)", 0.0f);
+	check_wide("area-placeholder", AREA "placeholder=zzz></textarea>", "at(0)", 0.0f);
 
 	/* A tab is covered as it is drawn: a control draws it as one glyph, an editing host that keeps spaces runs it to the next tab stop, which is cut at one character. */
 	check_over("area-tab", AREA ">\tab</textarea>", "at(0)", "at(1)");
@@ -250,22 +266,84 @@ test_fields(void)
 	truth("host-tab", found && block.width > EM - 0.1f && block.width < EM + 0.1f);
 	mode(BROWSER_TEXT_MODE_DIRECT);
 
+	/* A tab in a right-to-left editing host is also cut at one character, on the caret's side. */
+	load("<div class=h contenteditable dir=rtl style='" BARE ";width:300px;white-space:pre'>\t\xd7\x90\xd7\x91</div>",
+	     "steps=[function(){co(h.firstChild,0)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-rtl-tab", have && found && block.width > EM - 0.1f && block.width < EM + 0.1f &&
+	      block.x + block.width > caret.x - 0.5f && block.x + block.width < caret.x + 0.5f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
 	/* A right-to-left field: the next character lies to the left of the caret, and a line's end to its left too. */
 	load(FIELD "dir=rtl value='\xd7\x90\xd7\x91\xd7\x92'>", "steps=[function(){at(1)}];");
 	named("F2");
 	read_list();
-	{
-		struct item caret;
-		int have;
-
-		have = caret_line(PAGE_INK, &caret);
-		mode(BROWSER_TEXT_MODE_KANA);
-		read_list();
-		found = caret_block(PAGE_INK, &block, WHITE);
-		truth("input-rtl-next", have && found && block.x + block.width > caret.x - 0.1f && block.x + block.width < caret.x + 0.1f);
-		mode(BROWSER_TEXT_MODE_DIRECT);
-	}
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("input-rtl-next", have && found && block.x + block.width > caret.x - 0.1f && block.x + block.width < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
 	check_wide("input-rtl-end", FIELD "dir=rtl value='\xd7\x90\xd7\x91\xd7\x92'>", "at(3)", -EM);
+
+	/* Mixed left-to-right and Hebrew text: at the boundary the block covers the first Hebrew letter (visually on the right), and inside it covers the next one to its left. */
+	load(FIELD "value='abc\xd7\x90\xd7\x91\xd7\x92'>", "steps=[function(){at(3)},function(){at(4)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("input-bidi-boundary", have && found && block.x > caret.x + 1.0f && block.width > 1.5f);
+	named("F2");
+	read_list();
+	found2 = caret_block(PAGE_INK, &block2, WHITE);
+	truth("input-bidi-middle", found && found2 && block2.x + block2.width > block.x - 0.5f && block2.x + block2.width < block.x + 0.5f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* Transformed fields and fields with text shadows keep their block and return to the same list. */
+	load("<input class=h style='" BARE ";width:200px;height:20px;transform:scale(1.5);transform-origin:0 0' value=abc>", "steps=[function(){at(1)}];");
+	named("F2");
+	read_list();
+	strcpy(direct, dump_now);
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("input-scaled", have && found && block.x > caret.x - 0.1f && block.x < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+	read_list();
+	truth("input-scaled-back", strcmp(direct, dump_now) == 0);
+
+	load("<input class=h style='" BARE ";width:200px;height:20px;transform:rotate(15deg);transform-origin:0 0' value=abc>", "steps=[function(){at(1)}];");
+	named("F2");
+	read_list();
+	strcpy(direct, dump_now);
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("input-rotated", have && found && block.x > caret.x - 0.1f && block.x < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+	read_list();
+	truth("input-rotated-back", strcmp(direct, dump_now) == 0);
+
+	check_over("input-shadow", "<input class=h style='" BARE ";width:300px;height:20px;text-shadow:2px 2px 0 #00ff00' value=abc>", "at(1)", "at(2)");
+
+	/* A tiny font in a field still draws a caret at least a pixel wide (never vanishes). */
+	load("<input class=h style='border:0;padding:0;outline:0;margin:0;font:0.5px/20px monospace;color:#123456;width:300px;height:20px'>",
+	     "steps=[function(){at(0)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("input-tiny-font", found && block.width >= 1.0f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
 
 	/* The block takes caret-color, and the ink that contrasts with it. */
 	load("<input class=h style='" BARE ";caret-color:#ffe000;width:300px;height:20px' value=abc>", "steps=[function(){at(1)}];");
@@ -275,6 +353,14 @@ test_fields(void)
 	found = caret_block(YELLOW, &block, BLACK);
 	truth("input-caret-color", found);
 	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	load("<textarea class=h style='" BARE ";caret-color:#ff0000;width:300px;height:80px'>abc</textarea>", "steps=[function(){at(1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(RED, &block, BLACK);
+	truth("area-caret-color", found);
+	mode(BROWSER_TEXT_MODE_DIRECT);
 }
 
 /* Tests the block in an editing host, across its text nodes and lines. */
@@ -282,15 +368,46 @@ static void
 test_hosts(void)
 {
 	struct item block;
+	struct item block2;
 	struct item caret;
+	char direct[DUMP_MAX];
+	size_t index;
 	int found;
+	int found2;
 	int have;
+	int wide;
 
 	/* The next character, in the node or in the next one, and past a character of no width. */
 	check_over("host-letter", HOST ">abc</div>", "co(h.firstChild,1)", "co(h.firstChild,2)");
+	check_over("host-cluster", HOST ">a\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9y</div>", "co(h.firstChild,1)", "co(h.firstChild,6)");
 	check_over("host-next-node", HOST ">\xe3\x81\x82<b>i</b>\xe3\x81\x86</div>", "co(h.firstChild,1)", "co(h.childNodes[1].firstChild,1)");
 	check_over("host-across-spans", HOST ">ab<span>cd</span></div>", "co(h.firstChild,2)", "co(h.childNodes[1].firstChild,1)");
 	check_over("host-zero-width", HOST ">a\xe2\x80\x8b" "b</div>", "co(h.firstChild,1)", "co(h.firstChild,3)");
+
+	/* Hidden and zero-opacity text spans are skipped, covering the next visible character on the line. */
+	load(HOST ">a<span style='visibility:hidden'>b</span>c</div>",
+	     "steps=[function(){co(h.childNodes[2],0)},function(){co(h.firstChild,1)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-hidden-span", have && found && block.x > caret.x - 0.1f && block.x < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	load(HOST ">a<span style='opacity:0'>b</span>c</div>",
+	     "steps=[function(){co(h.childNodes[2],0)},function(){co(h.firstChild,1)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-opacity-zero-span", have && found && block.x > caret.x - 0.1f && block.x < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
 
 	/* At a line's end: the text's, a break's and a wrap's, and in an empty host. */
 	check_wide("host-end", HOST ">abc</div>", "co(h.firstChild,3)", 0.0f);
@@ -300,7 +417,33 @@ test_hosts(void)
 	check_wide("host-empty", HOST "><br></div>", "co(h,0)", 0.0f);
 	check_wide("host-rtl-end", HOST "dir=rtl>\xd7\x90\xd7\x91</div>", "co(h.firstChild,2)", -EM);
 
-	/* A textarea and a host scrolled or turned keep their block on the character. */
+	/* Right-to-left and mixed-direction text in an editing host. */
+	load(HOST "dir=rtl>\xd7\x90\xd7\x91\xd7\x92</div>", "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-rtl-next", have && found && block.x + block.width > caret.x - 0.1f && block.x + block.width < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	load(HOST ">abc\xd7\x90\xd7\x91\xd7\x92</div>", "steps=[function(){co(h.firstChild,3)},function(){co(h.firstChild,4)}];");
+	named("F2");
+	read_list();
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-bidi-boundary", have && found && block.width > 1.5f &&
+	      block.x + block.width > caret.x - 0.5f && block.x + block.width < caret.x + 0.5f);
+	named("F2");
+	read_list();
+	found2 = caret_block(PAGE_INK, &block2, WHITE);
+	truth("host-bidi-middle", found && found2 && block2.x + block2.width > block.x - 0.5f && block2.x + block2.width < block.x + 0.5f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* A host scaled, rotated, shadowed or given a caret-color keeps its block on the character. */
 	load("<div class=h contenteditable style='" BARE ";width:200px;transform:scale(1.5);transform-origin:0 0'>abc</div>", "steps=[function(){co(h.firstChild,1)}];");
 	named("F2");
 	read_list();
@@ -309,6 +452,40 @@ test_hosts(void)
 	read_list();
 	found = caret_block(PAGE_INK, &block, WHITE);
 	truth("host-scaled", have && found && block.x > caret.x - 0.1f && block.x < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	load("<div class=h contenteditable style='" BARE ";width:200px;transform:rotate(15deg);transform-origin:0 0'>abc</div>", "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	read_list();
+	strcpy(direct, dump_now);
+	have = caret_line(PAGE_INK, &caret);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("host-rotated", have && found && block.x > caret.x - 0.1f && block.x < caret.x + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+	read_list();
+	truth("host-rotated-back", strcmp(direct, dump_now) == 0);
+
+	check_over("host-shadow", "<div class=h contenteditable style='" BARE ";width:300px;text-shadow:2px 2px 0 #00ff00'>abc</div>", "co(h.firstChild,1)", "co(h.firstChild,2)");
+
+	load("<div class=h contenteditable style='" BARE ";caret-color:#ffe000;width:300px'>abc</div>", "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = caret_block(YELLOW, &block, BLACK);
+	truth("host-caret-color", found);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* A tiny font at a line's end keeps a one-pixel vertical caret rather than shrinking below a pixel. */
+	load("<div class=h contenteditable style='border:0;padding:0;outline:0;margin:0;font:0.5px/20px monospace;color:#123456;width:300px'><br></div>",
+	     "steps=[function(){co(h,0)}];");
+	named("F2");
+	read_list();
+	strcpy(direct, dump_now);
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	truth("host-tiny-font", strcmp(direct, dump_now) == 0);
 	mode(BROWSER_TEXT_MODE_DIRECT);
 
 	/* A selection moved in kana input takes its block with it. */
@@ -322,19 +499,15 @@ test_hosts(void)
 	read_list();
 	found = caret_block(PAGE_INK, &block, WHITE);
 	truth("host-moving-end", !found && count_blocks(PAGE_INK) == 0 && caret_line(PAGE_INK, &caret) == 0);
-	{
-		size_t index;
-		int wide;
 
-		/* At the end the line is a block's width, with no text in it. */
-		wide = 0;
-		for (index = 0; index < item_count; index++) {
-			if (items[index].kind == ITEM_RECT && strcmp(items[index].color, PAGE_INK) == 0 &&
-			    items[index].width > EM - 0.1f && items[index].width < EM + 0.1f)
-				wide = 1;
-		}
-		truth("host-moving-wide", wide);
+	/* At the end the line is a block's width, with no text in it. */
+	wide = 0;
+	for (index = 0; index < item_count; index++) {
+		if (items[index].kind == ITEM_RECT && strcmp(items[index].color, PAGE_INK) == 0 &&
+		    items[index].width > EM - 0.1f && items[index].width < EM + 0.1f)
+			wide = 1;
 	}
+	truth("host-moving-wide", wide);
 	mode(BROWSER_TEXT_MODE_DIRECT);
 }
 
@@ -367,12 +540,16 @@ test_plain(void)
 {
 	check_plain("password", "<input class=h type=password value=abc style='" BARE ";width:300px;height:20px'>", "at(1)");
 	check_plain("readonly", FIELD "readonly value=abc>", "at(1)");
+	check_plain("disabled-input", FIELD "disabled value=abc>", "0");
+	check_plain("disabled-area", AREA "disabled>abc</textarea>", "0");
 	check_plain("selection", FIELD "value=abc>", "h.setSelectionRange(0,2)");
 	check_plain("host-selection", HOST ">abc</div>", "getSelection().setBaseAndExtent(h.firstChild,0,h.firstChild,2)");
 	check_plain("input-transparent", "<input class=h style='" BARE ";caret-color:transparent;width:300px;height:20px' value=abc>", "at(1)");
 	check_plain("area-transparent", "<textarea class=h style='" BARE ";caret-color:transparent;width:300px;height:80px'>abc</textarea>", "at(1)");
 	check_plain("host-transparent", "<div class=h contenteditable style='" BARE ";caret-color:transparent;width:300px'>abc</div>", "co(h.firstChild,1)");
 	check_plain("text-transparent", "<input class=h style='" BARE ";color:transparent;width:300px;height:20px' value=abc>", "at(1)");
+	check_plain("input-transparent-text-red-caret", "<input class=h style='" BARE ";color:transparent;caret-color:#ff0000;width:300px;height:20px' value=abc>", "at(1)");
+	check_plain("host-transparent-text-red-caret", "<div class=h contenteditable style='" BARE ";color:transparent;caret-color:#ff0000;width:300px'>abc</div>", "co(h.firstChild,1)");
 	check_plain("host-vertical", "<div class=h contenteditable style='" BARE ";writing-mode:vertical-rl;height:200px'>abc</div>", "co(h.firstChild,1)");
 	check_plain("input-vertical", "<input class=h style='" BARE ";writing-mode:vertical-rl;height:200px' value=abc>", "at(1)");
 	check_plain("plain-host", "<div class=h tabindex=0>abc</div>", "0");
@@ -454,24 +631,45 @@ test_modes(void)
 	mode(BROWSER_TEXT_MODE_DIRECT);
 }
 
-/* Tests a value longer than its field: the whole block stays in the field. */
+/* Tests a value longer than its field and overlays: the whole block stays in the field and under a fixed header. */
 static void
 test_scrolled(void)
 {
+	static uint32_t before_pixels[VIEW_WIDTH * VIEW_HEIGHT];
+	static uint32_t after_pixels[VIEW_WIDTH * VIEW_HEIGHT];
 	struct item block;
 	struct item caret;
+	unsigned x;
+	unsigned y;
+	int outside_changed;
 	int found;
 	int have;
+	int error;
 
 	/* The caret at the end of a long value, in a field narrower than it. */
-	load("<input class=h style='" BARE ";width:100px;height:20px' value=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>", "steps=[function(){at(50)}];");
+	load("<input class=h style='" BARE ";padding:4px;width:100px;height:20px' value=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa>", "steps=[function(){at(50)}];");
 	named("F2");
 	read_list();
 	have = caret_line(PAGE_INK, &caret);
+	error = browser_view_draw_pixels(view, before_pixels, VIEW_WIDTH, VIEW_HEIGHT, VIEW_WIDTH * 4U);
 	mode(BROWSER_TEXT_MODE_KANA);
 	read_list();
 	found = caret_block(PAGE_INK, &block, WHITE);
-	truth("scrolled-end", have && found && block.width > EM - 0.1f && block.x >= 0.0f && block.x + block.width <= 100.1f);
+	truth("scrolled-end", have && found && block.width > EM - 0.1f && block.x >= 4.0f && block.x + block.width <= 104.1f);
+	if (error == 0)
+		error = browser_view_draw_pixels(view, after_pixels, VIEW_WIDTH, VIEW_HEIGHT, VIEW_WIDTH * 4U);
+
+	/* No pixel outside the field's padding box (0..108, 0..28) changes in kana input. */
+	outside_changed = 0;
+	for (y = 0; error == 0 && y < VIEW_HEIGHT; y++) {
+		for (x = 0; x < VIEW_WIDTH; x++) {
+			if (x < 108U && y < 28U)
+				continue;
+			if (before_pixels[y * VIEW_WIDTH + x] != after_pixels[y * VIEW_WIDTH + x])
+				outside_changed = 1;
+		}
+	}
+	truth("scrolled-end-pixels", error == 0 && !outside_changed);
 	mode(BROWSER_TEXT_MODE_DIRECT);
 
 	/* A right-aligned field shows the whole block at its end too. */
@@ -482,29 +680,72 @@ test_scrolled(void)
 	found = caret_block(PAGE_INK, &block, WHITE);
 	truth("right-aligned-end", found && block.width > EM - 0.1f && block.x + block.width <= 100.1f);
 	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* A fixed header over the field stays above its block caret. */
+	load("<input class=h style='" BARE ";caret-color:#ff0000;width:200px;height:20px' value=abc>"
+	     "<div style='position:fixed;top:0;left:0;width:200px;height:20px;background:#00ff00'>header</div>",
+	     "steps=[function(){at(1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	truth("fixed-header-input", count_red_pixels() == 0U);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* The same over an editing host. */
+	load("<div class=h contenteditable style='" BARE ";caret-color:#ff0000;width:200px'>abc</div>"
+	     "<div style='position:fixed;top:0;left:0;width:200px;height:24px;background:#00ff00'>header</div>",
+	     "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	truth("fixed-header-host", count_red_pixels() == 0U);
+	mode(BROWSER_TEXT_MODE_DIRECT);
 }
 
-/* Tests that a page loaded while the keys type kana starts with the block. */
+/* Tests that a new page, a restored history entry and focus round-trips follow the view's mode. */
 static void
 test_new_pages(void)
 {
 	struct item block;
+	struct item caret;
 	int found;
 
-	/* The mode is the view's, and a new page takes it. */
+	/* The mode is the view's, and a new page takes it, including a fresh empty field not yet drawn. */
 	mode(BROWSER_TEXT_MODE_KANA);
 	load(FIELD "value=abc>", "steps=[function(){at(1)}];");
 	named("F2");
 	read_list();
 	found = caret_block(PAGE_INK, &block, WHITE);
 	truth("new-page-block", found);
+
+	load(FIELD ">", "");
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("new-page-empty-unpainted", found && block.width > EM - 0.1f && block.width < EM + 0.1f);
 	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* A page restored from history takes the view's mode as it is now. */
+	load(FIELD "value=abc>", "at(1);");
+	load("<p>other</p>", "");
+	mode(BROWSER_TEXT_MODE_KANA);
+	(void)browser_view_go(view, -1);
+	settle();
+	read_list();
+	found = caret_block(PAGE_INK, &block, WHITE);
+	truth("history-back-block", found);
+
+	/* Leaving the field, switching to direct input and clicking the field again shows the vertical line. */
+	click_at(10.0f, 100.0f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+	click_at(10.0f, 10.0f);
+	read_list();
+	truth("click-blank-direct-reclick", count_blocks(PAGE_INK) == 0 && caret_line(PAGE_INK, &caret));
 }
 
 /*
  * Tests the block in a field of an iframe of another origin, run by an agent
  * of its own, in a view of its own threads: the red of its caret-color shows
- * over a character's width in kana input and as a line in direct input.
+ * over a character's width in kana input and as a line in direct input, also
+ * when the mode changed while the parent had the focus or after the frame
+ * navigates to another document.
  */
 static int
 test_remote(
@@ -517,11 +758,14 @@ test_remote(
 	size_t direct;
 	size_t kana;
 	size_t back;
+	size_t switched;
+	size_t navigated;
+	int target;
 	int error;
 
-	/* A view of its own threads, as a window's program has. */
+	/* A view of its own threads with the background loader, as a window's program has. */
 	printf("threading %d remote\n", BROWSER_THREADING_OWN);
-	error = create_view(stack_base, BROWSER_THREADING_OWN);
+	error = create_view(stack_base, BROWSER_THREADING_OWN, BROWSER_FETCH_BACKGROUND);
 	if (error != 0) {
 		printf("FAIL: create_view (%d)\n", error);
 		return error;
@@ -534,30 +778,98 @@ test_remote(
 		browser_view_destroy(view);
 		return 0;
 	}
-	pump(2000.0);
+	pump(1500.0);
 
-	/* The focus goes into the frame's field, and the caret before its first letter, out of the selection Tab makes. */
-	named("Tab");
-	pump(500.0);
-	named("Home");
-	pump(1000.0);
+	/* Clicks the frame's field so its caret stands before a character, with no selection. */
+	click_at(5.0f, 10.0f);
+	target = wait_target(1, 3000.0);
+	pump(400.0);
 	direct = count_red(&low, &high);
 
 	/* Kana input: the block covers a character, and then goes again. */
 	mode(BROWSER_TEXT_MODE_KANA);
-	pump(1000.0);
+	pump(800.0);
 	kana = count_red(&low, &high);
 	mode(BROWSER_TEXT_MODE_DIRECT);
-	pump(1000.0);
+	pump(800.0);
 	back = count_red(&low, &high);
-	printf("  remote red pixels direct %zu kana %zu back %zu\n", direct, kana, back);
-	truth("remote-direct-line", direct > 0U && direct < 60U);
+	printf("  remote red pixels target %d direct %zu kana %zu back %zu\n", target, direct, kana, back);
+	truth("remote-direct-line", target == 1 && direct > 0U && direct < 60U);
 	truth("remote-kana-block", kana > direct * 3U);
 	truth("remote-back", back == direct);
+
+	/* Switching to kana while the parent has the focus, then clicking into the frame: the frame gets the block. */
+	click_at(10.0f, 110.0f);
+	pump(500.0);
+	mode(BROWSER_TEXT_MODE_KANA);
+	pump(400.0);
+	click_at(5.0f, 10.0f);
+	pump(800.0);
+	switched = count_red(&low, &high);
+	printf("  remote switched-before-focus red pixels %zu\n", switched);
+	truth("remote-mode-before-focus", switched > direct * 3U);
+
+	/* Navigating the frame while in kana input: the new document starts in kana input too. */
+	click_at(10.0f, 110.0f);
+	pump(300.0);
+	named("F3");
+	pump(1500.0);
+	click_at(5.0f, 10.0f);
+	pump(800.0);
+	navigated = count_red(&low, &high);
+	printf("  remote navigated-in-kana red pixels %zu\n", navigated);
+	truth("remote-nav-kana-block", navigated > direct * 3U);
+
+	mode(BROWSER_TEXT_MODE_DIRECT);
 	browser_view_destroy(view);
 
 	/* Succeeded: the frame was checked. */
 	return 0;
+}
+
+/* Waits until browser_view_text_target reports wanted, or until limit_ms elapses. */
+static int
+wait_target(
+	int wanted,
+	double limit_ms)
+{
+	struct timespec start;
+	struct timespec present;
+	float caret[4];
+	double elapsed;
+	int got;
+
+	/* Polls the view's published state until the target matches or time runs out. */
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	elapsed = 0.0;
+	got = 0;
+	while (elapsed < limit_ms) {
+		(void)browser_view_process(view);
+		got = browser_view_text_target(view, caret);
+		if (got == wanted)
+			return got;
+		(void)usleep(5000);
+		(void)clock_gettime(CLOCK_MONOTONIC, &present);
+		elapsed = (double)(present.tv_sec - start.tv_sec) * 1000.0 + (double)(present.tv_nsec - start.tv_nsec) / 1000000.0;
+	}
+
+	/* Reports the last target observed before timeout. */
+	return got;
+}
+
+/* Counts pure red pixels in the current rendered frame. */
+static size_t
+count_red_pixels(void)
+{
+	unsigned low;
+	unsigned high;
+	size_t found;
+
+	/* Reads the rendered frame and counts red pixels. */
+	found = count_red(&low, &high);
+
+	/* Reports the count. */
+	return found;
 }
 
 /* Lets a view of its own threads run for a while of real time. */
@@ -613,11 +925,12 @@ count_red(
 	return found;
 }
 
-/* Creates a focused headless view whose pages run where threading says. */
+/* Creates a focused headless view whose pages run where threading says and fetch as fetch says. */
 static int
 create_view(
 	void *stack_base,
-	int threading)
+	int threading,
+	int fetch)
 {
 	struct browser_view_options options;
 	struct browser_fonts fonts;
@@ -636,7 +949,7 @@ create_view(
 	options.stack_base = stack_base;
 	options.width = VIEW_WIDTH;
 	options.height = VIEW_HEIGHT;
-	options.fetch = BROWSER_FETCH_AT_ONCE;
+	options.fetch = fetch;
 	options.threading = threading;
 
 	/* Creates the view and gives it the focus the keys need. */
@@ -702,6 +1015,19 @@ named(
 	/* The name is also the key's code. */
 	(void)browser_view_key(view, name, name, NULL, 1, 0, 0U);
 	(void)browser_view_key(view, name, name, NULL, 0, 0, 0U);
+	settle();
+}
+
+/* Clicks the primary pointer button at a point of the view. */
+static void
+click_at(
+	float x,
+	float y)
+{
+	/* Moves, presses and releases. */
+	(void)browser_view_pointer_move(view, x, y, 0U);
+	(void)browser_view_pointer_button(view, x, y, BROWSER_BUTTON_PRIMARY, 1, 0U);
+	(void)browser_view_pointer_button(view, x, y, BROWSER_BUTTON_PRIMARY, 0, 0U);
 	settle();
 }
 

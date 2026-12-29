@@ -51,7 +51,7 @@
   tag(AbortSignal, 'AbortSignal');
   ownHandler(AbortSignal.prototype, 'abort');
   class AbortController {
-    constructor() { hidden(this, '_s', new AbortSignal(KEY)); }
+    constructor() { BRAND_PLATFORM(this, 'AbortController'); hidden(this, '_s', new AbortSignal(KEY)); }
     get signal() { return this._s; }
     abort(reason = undefined) { abort(this._s, reason); }
   }

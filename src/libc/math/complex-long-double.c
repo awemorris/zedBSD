@@ -22,6 +22,8 @@
 #include <complex.h>
 #include <math.h>
 
+#include "src/libc/math/math-fenv.h"
+
 /*
  * Returns the real part of a long double complex value.
  */

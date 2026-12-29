@@ -12,6 +12,8 @@ PHONE_SOURCES := \
 	userland/desktop/phone/phonebook.c \
 	userland/desktop/phone/media.c \
 	userland/desktop/phone/receive.c \
+	userland/desktop/panes/panes.c \
+	userland/desktop/panes/panes-keep.c \
 	userland/desktop/libmms/mms.c \
 	userland/desktop/photos/library.c \
 	userland/desktop/photos/snapshot.c \

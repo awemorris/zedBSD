@@ -11,11 +11,11 @@
 #
 # Every program source of the tools (not the tests) is compiled with the
 # host compiler under AddressSanitizer and UndefinedBehaviorSanitizer into
-# OUTDIR/libzcc.a, without the nine files that hold a main; the programs
+# OUTDIR/libcctools.a, without the nine files that hold a main; the programs
 # cc, c89, c99, c11, c17, c23, cpp, as and ld and the test tools are linked
 # into OUTDIR/bin.
 # Each NAME (with or without the "test_" prefix) is tests/unit/test_NAME.c,
-# linked with libzcc.a and the helpers it includes, run with ZCC_HOST_BIN
+# linked with libcctools.a and the helpers it includes, run with ZCC_HOST_BIN
 # set to OUTDIR/bin, and judged by its last output line.  The last line of
 # this script is "run-host: PASS (N tests, T todo)" or
 # "run-host: FAIL (F failed)".  "all" runs every test except the deferred
@@ -80,7 +80,7 @@ if [ $? -ne 0 ]; then
 	exit 1
 fi
 
-# Builds libzcc.a afresh from every object but the nine mains.
+# Builds libcctools.a afresh from every object but the nine mains.
 library_objects=
 for source in $(program_sources); do
 	skip=0
@@ -93,15 +93,15 @@ for source in $(program_sources); do
 		library_objects="$library_objects $outdir/obj/$(echo "$source" | tr / _ | sed 's/\.c$/.o/')"
 	fi
 done
-ar rcs "$outdir/libzcc.a.tmp" $library_objects && mv -f "$outdir/libzcc.a.tmp" "$outdir/libzcc.a"
+ar rcs "$outdir/libcctools.a.tmp" $library_objects && mv -f "$outdir/libcctools.a.tmp" "$outdir/libcctools.a"
 if [ $? -ne 0 ]; then
-	echo "run-host: FAIL (libzcc.a)"
+	echo "run-host: FAIL (libcctools.a)"
 	exit 1
 fi
 
 # Links the host programs of the tools.
 link_program() {
-	$compiler $flags -o "$outdir/bin/$1" "$outdir/obj/$2" "$outdir/libzcc.a"
+	$compiler $flags -o "$outdir/bin/$1" "$outdir/obj/$2" "$outdir/libcctools.a"
 }
 link_program cc driver_ccd_main.o &&
 link_program c89 driver_ccd_c89.o &&
@@ -117,10 +117,10 @@ if [ $? -ne 0 ]; then
 	exit 1
 fi
 
-# Builds the test tools (irrun, ccrun, gen-expr against libzcc.a; elfdump on its own).
+# Builds the test tools (irrun, ccrun, gen-expr against libcctools.a; elfdump on its own).
 build_tools() {
 	for tool in irrun ccrun gen-expr; do
-		$compiler $flags -o "$outdir/bin/$tool" "$script_dir/$tool.c" "$outdir/libzcc.a" || return 1
+		$compiler $flags -o "$outdir/bin/$tool" "$script_dir/$tool.c" "$outdir/libcctools.a" || return 1
 	done
 	$compiler $flags -o "$outdir/bin/elfdump" "$script_dir/elfdump.c" || return 1
 	$compiler $flags -o "$outdir/bin/rvcscan" "$script_dir/rvcscan.c" || return 1
@@ -162,7 +162,7 @@ run_test() {
 		$compiler $flags -Dmain=zcc_as_program_main -c "$cc_dir/as/as_main.c" -o "$outdir/unit/as_main_entry.o" || { echo "$name FAIL (build)"; return 1; }
 		extra_objects="$outdir/unit/as_main_entry.o"
 	fi
-	if ! $compiler $flags -o "$outdir/unit/test_$name" "$source" $(test_extras "$name") $extra_objects "$outdir/libzcc.a" > "$outdir/log/test_$name.build" 2>&1; then
+	if ! $compiler $flags -o "$outdir/unit/test_$name" "$source" $(test_extras "$name") $extra_objects "$outdir/libcctools.a" > "$outdir/log/test_$name.build" 2>&1; then
 		echo "$name FAIL (build, see $outdir/log/test_$name.build)"
 		return 1
 	fi

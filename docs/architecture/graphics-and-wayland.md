@@ -371,6 +371,36 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      video, draws the whole output with the shown buffer composed, and puts
      the video on the overlay again once it is stable.
 
+### Software video decoding that falls behind
+
+Where no GPU decodes a video, `libmedia` decodes it on the CPU. Pictures that
+later pictures are predicted from (reference pictures) are always decoded and
+deblocked according to the standard, so prediction errors never accumulate
+across pictures until the next key frame. When decoding falls behind the clock,
+work is shed only on pictures that nothing predicts from, and on presentation:
+
+- **Non-reference deblocking**: after pictures accumulate lateness, the
+  deblocking filter moves from exact to fast, leaving reference pictures
+  filtered as the standard specifies and skipping deblocking only on
+  non-reference pictures. Skipping deblocking on every picture (`OFF`) is never
+  chosen automatically and exists only for comparisons.
+- **Non-reference decode skipping**: without waiting for the deblocking step,
+  whenever decoded pictures are coming out late (or nearly so), an H.264 avcC
+  packet whose picture nothing predicts from (`nal_ref_idc` zero) is passed
+  over without decoding, up to the decoder's observed reorder depth plus a
+  small margin (capped at 0.3 seconds ahead of the clock).
+- **Late picture presentation**: every reference picture is still decoded. A
+  CPU-decoded picture that arrives up to 0.3 seconds late is shown whenever no
+  other picture waits in the ring; of even later pictures, about ten a second
+  are shown so the video keeps moving.
+
+When pictures come in time for a calm period (starting at 10 seconds and
+doubling up to 160 seconds on relapse within 30 seconds of stepping back), the
+deblocking filter returns to exact; decode skipping stops as soon as pictures
+stop arriving late. Skipped and dropped pictures are counted in `dropped`,
+which the page's player may read to choose a lower quality; the engine never
+switches stream quality on its own.
+
 ---
 
 ## 5. Software Rendering Fallback (`wl_shm`)

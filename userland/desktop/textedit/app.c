@@ -794,9 +794,9 @@ te_app_max_scroll_x(
 	if (app->wrap)
 		return 0.0;
 
-	/* The widest line and a cell for the cursor, past the text's width. */
+	/* The widest line and two cells for the cursor (the kana block's width), past the text's width. */
 	te_app_text_rect(app, &text);
-	largest = (double)(app->layout.widest + 1U) * (double)app->cell - (double)text.width;
+	largest = (double)(app->layout.widest + 2U) * (double)app->cell - (double)text.width;
 	if (largest < 0.0)
 		largest = 0.0;
 

@@ -6044,7 +6044,7 @@ form_place_of(
 
 	/* The point from the text's start, as the text was scrolled. */
 	target = point_x - control->content_x + control->scroll_x;
-	layout_font_of(tree, box->style, &font);
+	layout_control_font(tree, box->style, &font);
 
 	/* The value, and the text its text-transform makes of it (a password's units as bullets). */
 	wb_units_init(&value);

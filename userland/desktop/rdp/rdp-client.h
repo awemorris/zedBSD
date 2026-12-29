@@ -42,6 +42,12 @@ enum rdp_end_reason {
 	RDP_END_NEED_NLA,	/* The server asks for Network Level Authentication. */
 	RDP_END_NO_TLS,		/* The server does not do TLS. */
 	RDP_END_AUTH,		/* The name or password was not accepted. */
+	RDP_END_ACCOUNT,	/* The account is expired, locked, disabled, or disallowed. */
+	RDP_END_DENIED,		/* The account is not allowed to use Remote Desktop. */
+	RDP_END_OLD_SECURITY,	/* The server uses an old, unsafe CredSSP version. */
+	RDP_END_NOT_GENUINE,	/* The server public key or negotiation echo did not match. */
+	RDP_END_LICENSE,	/* The server requires a Remote Desktop license not provided. */
+	RDP_END_GRAPHICS,	/* The server sends its screen in an unsupported form. */
 	RDP_END_DECODER,	/* No H.264 decoder could be opened. */
 	RDP_END_PROTOCOL,	/* The server sent something not understood. */
 	RDP_END_CLOSED,		/* The server ended the session. */
@@ -59,6 +65,7 @@ enum rdp_end_reason {
 struct rdp_app_end {
 	enum rdp_end_reason reason;
 	uint32_t error_info;
+	int credentials_sent;
 	char fingerprint[RDP_KNOWN_FINGERPRINT];
 };
 

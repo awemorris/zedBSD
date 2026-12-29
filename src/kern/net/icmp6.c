@@ -9,10 +9,11 @@
  * ICMPv6 (RFC 4443): the checksum, the echo's answer, the
  * error messages the layer sends (rate-limited, never about an error or a
  * group but where the RFC allows it), the path MTU a Packet Too Big
- * teaches, and the hand-off of neighbor discovery and multicast listener
- * messages.  Every message is also copied to the raw ICMPv6 sockets, and
- * an error about a UDP datagram or a TCP segment this host sent is told to
- * the transport.
+ * teaches (RFC 8201: accepted only for a packet this host sent, with
+ * TCP's table kept apart from the other protocols'), and the hand-off of
+ * neighbor discovery and multicast listener messages.  Every message is
+ * also copied to the raw ICMPv6 sockets, and an error about a UDP
+ * datagram or a TCP segment this host sent is told to the transport.
  */
 
 #include "ipv6.h"
@@ -34,8 +35,24 @@
 /* At most this many errors a second (RFC 4443 section 2.4 (f)). */
 #define ICMP6_ERRORS_PER_SECOND	10U
 
-/* The destinations whose path MTU is remembered. */
+/*
+ * The bytes of the quoted upper-layer header read from a Packet Too Big:
+ * TCP's ports and sequence number, UDP's header, or ICMPv6's header.
+ */
+#define ICMP6_QUOTED_UPPER	8U
+
+/* The destinations whose path MTU is remembered in each table. */
 #define ICMP6_PATHS_MAX		16U
+
+/*
+ * Two tables of remembered path MTUs: the first holds what quoted TCP
+ * segments taught (checked down to the sequence number) and every
+ * protocol uses it; the second holds what quoted UDP datagrams and echo
+ * requests taught (where less can be checked) and TCP does not use it.
+ */
+#define ICMP6_PATHS_TCP		0U
+#define ICMP6_PATHS_OTHER	1U
+#define ICMP6_PATH_TABLES	2U
 
 /* A destination's path MTU and when it is forgotten (0: a free entry). */
 struct icmp6_path {
@@ -47,8 +64,13 @@ struct icmp6_path {
 /* Guards the path MTUs and the error budget. */
 static struct spinlock icmp6_lock;
 
-/* The path MTUs. */
-static struct icmp6_path icmp6_paths[ICMP6_PATHS_MAX];
+/*
+ * The path MTUs, guarded by icmp6_lock: table ICMP6_PATHS_TCP is learned
+ * from quoted TCP segments and read by every protocol; table
+ * ICMP6_PATHS_OTHER is learned from quoted UDP datagrams and echo
+ * requests (where less can be checked) and is not read by TCP.
+ */
+static struct icmp6_path icmp6_paths[ICMP6_PATH_TABLES][ICMP6_PATHS_MAX];
 
 /* The errors sent in the current second, and the second. */
 static unsigned icmp6_errors_sent;
@@ -56,6 +78,7 @@ static uint64_t icmp6_errors_second;
 
 static void icmp6_echo(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
 static void icmp6_too_big(struct packet_buf *packet);
+static int icmp6_path_mtu_note(unsigned table, const struct in6_addr *destination, unsigned mtu);
 static int icmp6_error_allowed(void);
 static void icmp6_transport_error(struct packet_buf *packet);
 static int icmp6_error_number(uint8_t type, uint8_t code);
@@ -286,13 +309,20 @@ icmp6_error(
 	net_device_release(device);
 }
 
-/* Gives the MTU of the path to a destination: the link's, or less when a Packet Too Big said so. */
+/*
+ * Gives the MTU of the path to a destination for next_header: the link's,
+ * or less when a Packet Too Big said so.  Every protocol respects what
+ * TCP's segments taught; protocols other than TCP also respect what UDP
+ * datagrams and echo requests taught.
+ */
 unsigned
 icmp6_path_mtu(
 	const struct in6_addr *destination,
-	unsigned link_mtu)
+	unsigned link_mtu,
+	uint8_t next_header)
 {
 	unsigned long irq;
+	unsigned table;
 	unsigned index;
 	unsigned mtu;
 	uint64_t now;
@@ -303,17 +333,29 @@ icmp6_path_mtu(
 	mtu = link_mtu;
 	irq = spin_lock_irqsave(&icmp6_lock);
 
-	for (index = 0U; index < ICMP6_PATHS_MAX; index++) {
-		if (icmp6_paths[index].expires_ms == 0U || now >= icmp6_paths[index].expires_ms)
+	/* Looks in TCP's table for every protocol, and in the other table for non-TCP. */
+	for (table = 0U; table < ICMP6_PATH_TABLES; table++) {
+		/* TCP reads only what TCP segments taught. */
+		if (table != ICMP6_PATHS_TCP && next_header == IPPROTO_TCP)
 			continue;
-		same = in6_equal(&icmp6_paths[index].destination, destination);
-		if (same && icmp6_paths[index].mtu < mtu)
-			mtu = icmp6_paths[index].mtu;
+
+		/* Scans every live entry in this table for the destination. */
+		for (index = 0U; index < ICMP6_PATHS_MAX; index++) {
+			/* Skips empty and expired entries. */
+			if (icmp6_paths[table][index].expires_ms == 0U ||
+			    now >= icmp6_paths[table][index].expires_ms)
+				continue;
+
+			/* Keeps the smallest live MTU remembered for this destination. */
+			same = in6_equal(&icmp6_paths[table][index].destination, destination);
+			if (same && icmp6_paths[table][index].mtu < mtu)
+				mtu = icmp6_paths[table][index].mtu;
+		}
 	}
 
 	spin_unlock_irqrestore(&icmp6_lock, irq);
 
-	/* Succeeded: the MTU. */
+	/* Succeeded: the path MTU. */
 	return mtu;
 }
 
@@ -375,11 +417,13 @@ icmp6_echo(
 }
 
 /*
- * Takes a Packet Too Big: the path to the invoking packet's destination
- * has the MTU it gives (never under the minimum), for a while.  Only a
- * packet this host sent is believed (its source one of the host's own),
- * and an estimate is never raised by one (RFC 8201 section 4): a larger
- * MTU than the one learnt leaves it.
+ * Takes a Packet Too Big (RFC 8201 section 4): reads the quoted IPv6
+ * packet and its first upper-layer bytes, discards messages whose MTU is
+ * below IPv6's minimum or already fits the quoted packet, checks that the
+ * quoted packet was sent by this host (TCP connection and sequence
+ * number, UDP socket, or raw ICMPv6 socket for an echo request), records
+ * the lower path MTU in the matching table, and notifies TCP when TCP's
+ * table moved.  The packet is always consumed.
  */
 static void
 icmp6_too_big(
@@ -387,81 +431,168 @@ icmp6_too_big(
 {
 	const struct icmp6_wire *message;
 	const struct ipv6_wire *inner;
+	const uint8_t *upper;
 	struct in6_addr destination;
 	struct in6_addr source;
-	unsigned long irq;
-	unsigned index;
-	unsigned slot;
+	uint32_t sequence;
+	uint16_t source_port;
+	uint16_t destination_port;
+	uint16_t payload_length;
 	unsigned mtu;
-	uint64_t now;
-	int lowered;
-	int same;
+	unsigned table;
+	uint8_t version;
+	uint8_t next_header;
+	uint8_t icmp_type;
 	int own;
+	int answers;
+	int lowered;
 
-	/* The message and the start of the packet that was too big. */
-	if (packet->length < sizeof(*message) + sizeof(*inner)) {
+	/* The message, the quoted IPv6 header and its first upper-layer bytes. */
+	if (packet->length < sizeof(*message) + sizeof(*inner) + ICMP6_QUOTED_UPPER) {
 		packet_buf_free(packet);
 		return;
 	}
 
-	/* Its MTU and the destination. */
+	/* Checks the quoted packet's IP version before reading the rest. */
 	message = (const struct icmp6_wire *)packet->data;
 	inner = (const struct ipv6_wire *)(packet->data + sizeof(*message));
+	version = (uint8_t)(inner->version_class_flow[0] >> 4);
+	if (version != 6U) {
+		packet_buf_free(packet);
+		return;
+	}
+
+	/* Copies every field needed from the message and frees the packet buffer. */
+	upper = packet->data + sizeof(*message) + sizeof(*inner);
 	mtu = wire_get32(message->data);
-	kern_memcpy(destination.s6_addr, inner->destination, 16U);
+	payload_length = wire_get16(inner->payload_length);
+	next_header = inner->next_header;
 	kern_memcpy(source.s6_addr, inner->source, 16U);
+	kern_memcpy(destination.s6_addr, inner->destination, 16U);
+	source_port = wire_get16(upper);
+	destination_port = wire_get16(upper + 2);
+	sequence = wire_get32(upper + 4);
+	icmp_type = upper[0];
 	packet_buf_free(packet);
+
+	/* Discards an MTU below IPv6's minimum link MTU (RFC 8201 section 4). */
 	if (mtu < IPV6_MINIMUM_MTU)
-		mtu = IPV6_MINIMUM_MTU;
+		return;
+
+	/* Discards an MTU that already carries the quoted packet. */
+	if (mtu >= IPV6_HEADER_LENGTH + (unsigned)payload_length)
+		return;
 
 	/* A packet another host sent is not this host's path to learn. */
 	own = ipv6_address_is_local(&source);
 	if (!own)
 		return;
 
+	/*
+	 * Matches the quoted packet against what this host sends, with no
+	 * icmp6_lock held.  This host's unicast packets carry no extension
+	 * headers, so any other next header is ignored.
+	 */
+	answers = 0;
+	table = ICMP6_PATHS_OTHER;
+	switch (next_header) {
+	case IPPROTO_TCP:
+		answers = tcp6_path_mtu_quotes_segment(&source, &destination, source_port, destination_port, sequence);
+		table = ICMP6_PATHS_TCP;
+		break;
+	case IPPROTO_UDP:
+		answers = udp6_path_mtu_quotes_datagram(&source, &destination, source_port, destination_port);
+		table = ICMP6_PATHS_OTHER;
+		break;
+	case IPPROTO_ICMPV6:
+		table = ICMP6_PATHS_OTHER;
+
+		/* Only an echo request is matched against open raw ICMPv6 sockets. */
+		if (icmp_type == ICMP6_ECHO_REQUEST)
+			answers = icmp6_raw_sends(&source, &destination);
+		break;
+	default:
+		return;
+	}
+
+	/* Ignores a message that does not match an active sender. */
+	if (!answers)
+		return;
+
+	/* Keeps the lower MTU in the protocol's table. */
+	lowered = icmp6_path_mtu_note(table, &destination, mtu);
+	if (!lowered)
+		return;
+
+	/*
+	 * Only TCP keeps a cached way and cuts in-flight segments, and TCP
+	 * reads only its own table.
+	 */
+	if (table == ICMP6_PATHS_TCP) {
+		route_changed();
+		tcp6_path_mtu_lowered(&destination, mtu);
+	}
+}
+
+/*
+ * Keeps a destination's path MTU in table for IPV6_PATH_MTU_MS, in its
+ * entry, a free one, or the one that runs out first.  Reports whether the
+ * stored estimate was lowered (a live estimate no larger stays).
+ */
+static int
+icmp6_path_mtu_note(
+	unsigned table,
+	const struct in6_addr *destination,
+	unsigned mtu)
+{
+	unsigned long irq;
+	unsigned index;
+	unsigned slot;
+	uint64_t now;
+	int lowered;
+	int same;
+
 	/* The destination's entry, a free one, or the one that runs out first. */
 	now = ipv6_now_ms();
 	irq = spin_lock_irqsave(&icmp6_lock);
 
+	/* Searches the table for the destination or the soonest slot to reuse. */
 	slot = 0U;
 	for (index = 0U; index < ICMP6_PATHS_MAX; index++) {
-		same = in6_equal(&icmp6_paths[index].destination, &destination);
-		if (same && icmp6_paths[index].expires_ms != 0U) {
+		same = in6_equal(&icmp6_paths[table][index].destination, destination);
+		if (same && icmp6_paths[table][index].expires_ms != 0U) {
 			slot = index;
 			break;
 		}
 
 		/* An entry that runs out sooner is the one to reuse. */
-		if (icmp6_paths[index].expires_ms < icmp6_paths[slot].expires_ms)
+		if (icmp6_paths[table][index].expires_ms < icmp6_paths[table][slot].expires_ms)
 			slot = index;
 	}
 
 	/* An estimate that is still held and no larger stays as it is. */
 	lowered = 1;
-	same = in6_equal(&icmp6_paths[slot].destination, &destination);
-	if (same && now < icmp6_paths[slot].expires_ms && icmp6_paths[slot].mtu <= mtu)
+	same = in6_equal(&icmp6_paths[table][slot].destination, destination);
+	if (same &&
+	    now < icmp6_paths[table][slot].expires_ms &&
+	    icmp6_paths[table][slot].mtu <= mtu)
 		lowered = 0;
 
 	/* The path's MTU, for a while. */
 	if (lowered) {
-		icmp6_paths[slot].destination = destination;
-		icmp6_paths[slot].mtu = mtu;
-		icmp6_paths[slot].expires_ms = now + IPV6_PATH_MTU_MS;
+		icmp6_paths[table][slot].destination = *destination;
+		icmp6_paths[table][slot].mtu = mtu;
+		icmp6_paths[table][slot].expires_ms = now + IPV6_PATH_MTU_MS;
 	}
 
 	spin_unlock_irqrestore(&icmp6_lock, irq);
 
-	/* Nothing learnt. */
+	/* Reports that an existing live estimate stayed unchanged. */
 	if (!lowered)
-		return;
+		return 0;
 
-	/*
-	 * What senders kept of the path is looked up again, and TCP's
-	 * connections to the destination cut their segments to it (RFC 8201
-	 * section 4).
-	 */
-	route_changed();
-	tcp6_path_mtu_lowered(&destination, mtu);
+	/* Succeeded: the destination's path MTU was lowered. */
+	return 1;
 }
 
 /* Tells whether one more error may be sent this second, and counts it. */

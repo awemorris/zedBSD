@@ -16,6 +16,9 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/dnd.c \
 	userland/desktop/files/present.c \
 	userland/desktop/files/ui.c \
+	userland/desktop/files/ui-panes.c \
+	userland/desktop/panes/panes.c \
+	userland/desktop/panes/panes-keep.c \
 	userland/desktop/files/palette.c \
 	userland/desktop/files/ui-tabs.c \
 	userland/desktop/files/ui-grid.c \

@@ -360,8 +360,12 @@ static struct vulkan_swapchain *swapchains;
 /* Workers remain linked until their logical device drains and joins them. */
 static struct wsi_queue_worker *workers;
 
-/* Ownership transitions wake workers, idle waiters and swapchain destruction under swapchain_mutex. */
-static pthread_cond_t swapchain_condition = PTHREAD_COND_INITIALIZER;
+/*
+ * Ownership transitions wake workers, idle waiters and swapchain destruction
+ * under swapchain_mutex.  Initialized once with CLOCK_MONOTONIC by
+ * vulkan_wsi_swapchain_prepare().
+ */
+static pthread_cond_t swapchain_condition;
 
 /*
  * The serial of the chain created last; a new chain takes the next one.
@@ -461,6 +465,40 @@ static void present_cursor_log(const struct wsi_present_job *job, const char *pa
 static void *present_worker_main(void *argument);
 static void present_workers_stop(struct VkDevice_T *device);
 static VkResult present_drain(struct VkDevice_T *device, struct VkQueue_T *queue);
+
+/*
+ * Initializes the swapchain condition variable with the monotonic clock.
+ *
+ * Must be called once before any swapchain wait or broadcast runs.
+ */
+int
+vulkan_wsi_swapchain_prepare(
+	void)
+{
+	pthread_condattr_t attributes;
+	int error;
+
+	/* Allocates condition-variable attributes so the clock can be configured. */
+	error = pthread_condattr_init(&attributes);
+	if (error != 0)
+		return error;
+
+	/* Binds timed waits on the swapchain condition variable to the monotonic clock. */
+	error = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+	if (error != 0) {
+		pthread_condattr_destroy(&attributes);
+		return error;
+	}
+
+	/* Initializes the swapchain condition variable using the monotonic-clock attributes. */
+	error = pthread_cond_init(&swapchain_condition, &attributes);
+	pthread_condattr_destroy(&attributes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: timed swapchain waits use the monotonic clock. */
+	return 0;
+}
 
 /*
  * Wakes acquisition after a native adapter releases image ownership.
@@ -5011,7 +5049,7 @@ swapchain_acquire(
 		}
 
 		/* Atomically releases image serialization while monotonic time or an event wakes this caller. */
-		status = pthread_cond_clockwait(&swapchain_condition, &swapchain_mutex, CLOCK_MONOTONIC, &deadline);
+		status = pthread_cond_timedwait(&swapchain_condition, &swapchain_mutex, &deadline);
 
 		pthread_mutex_unlock(&swapchain_mutex);
 

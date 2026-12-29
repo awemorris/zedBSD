@@ -12,10 +12,11 @@
     var at = STRING_INDEX_OF(url, '#');
     return at < 0 ? url : STRING_SLICE(url, 0, at);
   }
-  // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type'), or null (a MediaSource, a URL revoked or never made).
+  // What the host asks of an object URL: the bytes of the Blob it names (its type when what is 'type', its [bytes, type] record when what is 'record'), or null (a MediaSource, a URL revoked or never made).
   native.setObjectUrlReader(function (url, what) {
     var record = objectUrlBlobs[objectUrlName(url)];
     if (record === undefined) return null;
+    if (what === 'record') return record;
     return what === 'type' ? record[1] : record[0];
   });
   // A version 4 UUID in text, from the crypto's random bytes when there are some.
@@ -47,6 +48,7 @@
   }
   class URLSearchParams {
     constructor(init = undefined) {
+      BRAND_PLATFORM(this, 'URLSearchParams');
       hidden(this, '_l', []);
       hidden(this, '_u', null);
       if (init === undefined || init === null) return;
@@ -127,6 +129,7 @@
     constructor(url, base = undefined) {
       var r = parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base));
       if (!r) throw new TypeError("Failed to construct 'URL': Invalid URL");
+      BRAND_PLATFORM(this, 'URL');
       hidden(this, '_r', r);
       hidden(this, '_sp', null);
     }

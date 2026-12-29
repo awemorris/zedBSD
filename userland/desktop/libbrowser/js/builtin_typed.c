@@ -266,18 +266,20 @@ static const char typed_prelude[] =
  * Their prototype's functions are methods, no constructors.
  */
 static const char typed_weak_prelude[] =
-	"(function (g) {\n"
+	"(function (g, brand) {\n"
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function WeakRef(target) {\n"
 	"    if (!new.target) throw new TypeError(\"Constructor WeakRef requires 'new'\");\n"
 	"    if ((typeof target !== 'object' && typeof target !== 'function') || target === null) throw new TypeError('WeakRef: invalid target');\n"
 	"    Object.defineProperty(this, '__target', { value: target });\n"
+	"    brand(this, 'WeakRef');\n"
 	"  }\n"
 	"  def(WeakRef.prototype, 'deref', { deref() { return this.__target; } }.deref);\n"
 	"  Object.defineProperty(WeakRef.prototype, Symbol.toStringTag, { value: 'WeakRef', configurable: true });\n"
 	"  function FinalizationRegistry(cleanup) {\n"
 	"    if (!new.target) throw new TypeError(\"Constructor FinalizationRegistry requires 'new'\");\n"
 	"    if (typeof cleanup !== 'function') throw new TypeError('FinalizationRegistry: cleanup must be callable');\n"
+	"    brand(this, 'FinalizationRegistry');\n"
 	"  }\n"
 	"  def(FinalizationRegistry.prototype, 'register', { register(target, heldValue) {} }.register);\n"
 	"  def(FinalizationRegistry.prototype, 'unregister', { unregister(token) { return false; } }.unregister);\n"
@@ -285,6 +287,8 @@ static const char typed_weak_prelude[] =
 	"  def(g, 'WeakRef', WeakRef);\n"
 	"  def(g, 'FinalizationRegistry', FinalizationRegistry);\n"
 	"})";
+
+static int typed_weak_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 static int typed_numeric_index(const struct typed_view *view, vm_value key, int *canonical, int *valid, uint32_t *index);
 static struct vm_object *typed_type_prototype(struct vm_realm *realm, int type);
@@ -4138,7 +4142,11 @@ js_builtin_install_typed(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	arguments[0] = vm_value_cell(realm->global);
-	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 1, &ignored);
+	copy = vm_function_create_native(realm, "brand", 2, typed_weak_brand);
+	if (copy == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	arguments[1] = vm_value_cell(copy);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 2, &ignored);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -4194,4 +4202,51 @@ typed_numeric_index(
 
 	/* Succeeded: the key is either ordinary, invalid numeric, or a valid fixed-view index. */
 	return 0;
+}
+
+/* Marks a WeakRef or FinalizationRegistry instance with its internal kind and name. */
+static int
+typed_weak_brand(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *object;
+	struct vm_string *atom;
+	vm_value target;
+	vm_value name;
+	size_t mark;
+	int is_object;
+	int is_string;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Refuses calls without an object and a string name. */
+	*result = VM_VALUE_UNDEFINED;
+	target = js_argument(args, count, 0);
+	name = js_argument(args, count, 1);
+	is_object = vm_value_is_object(target);
+	is_string = vm_value_is_string(name);
+	if (!is_object || !is_string)
+		return 0;
+
+	/* Keeps target and name rooted across atom interning. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &name);
+
+	/* Interns the interface name before mutating the object's kind and internal slot. */
+	atom = vm_atom_from_text(realm->heap, vm_text_of(name));
+	if (atom == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	object = vm_object_of(target);
+	if (object->kind != VM_KIND_OBJECT)
+		return vm_pin_return(realm->heap, mark, 0);
+	object->kind = VM_KIND_PLATFORM;
+	vm_write(realm->heap, object, &object->internal, vm_value_cell(atom));
+
+	/* Succeeded: the instance carries its internal brand. */
+	return vm_pin_return(realm->heap, mark, 0);
 }

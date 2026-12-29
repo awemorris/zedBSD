@@ -9,6 +9,7 @@
  * XSI compatibility wrappers that require no new kernel mechanism.
  */
 
+#include "signal-internal.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -66,13 +67,61 @@ sigignore(int number)
 	return sigaction(number,&action,NULL);
 }
 
+/*
+ * Changes whether a signal interrupts blocking system calls.
+ *
+ * Updates the current action's SA_RESTART flag via sigaction(2) and
+ * atomically records the choice in __libc_signal_interrupt_words so
+ * subsequent signal(3) calls preserve it.  Leaves the mask unchanged if
+ * sigaction(2) fails.
+ */
 int
-siginterrupt(int number, int interrupt)
+siginterrupt(
+	int number,
+	int interrupt)
 {
 	struct sigaction action;
-	if(sigaction(number,NULL,&action)!=0)return -1;
-	if(interrupt)action.sa_flags&=~SA_RESTART;else action.sa_flags|=SA_RESTART;
-	return sigaction(number,&action,NULL);
+	unsigned int bit_mask;
+	size_t bit_index;
+	size_t word_index;
+	int status;
+
+	/* Reads the current action; rejects invalid signal numbers before changing state. */
+	status = sigaction(number, NULL, &action);
+	if (status != 0)
+		return -1;
+
+	/* Applies the requested restart flag to the current action. */
+	if (interrupt)
+		action.sa_flags &= ~SA_RESTART;
+	else
+		action.sa_flags |= SA_RESTART;
+
+	/* Installs the updated action; leaves the remembered mask alone on failure. */
+	status = sigaction(number, &action, NULL);
+	if (status != 0)
+		return -1;
+
+	/* Records the choice atomically for subsequent signal(3) calls. */
+	if (number > 0 && number <= SIGRTMAX) {
+		bit_index = (size_t)(number - 1);
+		word_index = bit_index / LIBC_SIGNAL_INTERRUPT_BITS;
+		bit_mask = 1U << (bit_index % LIBC_SIGNAL_INTERRUPT_BITS);
+		if (interrupt) {
+			(void)__atomic_fetch_or(
+				&__libc_signal_interrupt_words[word_index],
+				bit_mask,
+				__ATOMIC_SEQ_CST);
+		} else {
+			(void)__atomic_fetch_and(
+				&__libc_signal_interrupt_words[word_index],
+				~bit_mask,
+				__ATOMIC_SEQ_CST);
+		}
+	}
+
+	/* Succeeded: restart behavior updated. */
+	return 0;
 }
 
 int

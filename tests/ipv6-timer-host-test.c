@@ -1116,9 +1116,11 @@ icmp6_error(
 unsigned
 icmp6_path_mtu(
 	const struct in6_addr *destination,
-	unsigned link_mtu)
+	unsigned link_mtu,
+	uint8_t next_header)
 {
 	(void)destination;
+	(void)next_header;
 	return link_mtu;
 }
 

@@ -2150,6 +2150,63 @@ tcp4_path_mtu_lowered(
 }
 
 /*
+ * Tells whether a Packet Too Big that quotes a segment this host sent (its
+ * addresses, ports and sequence number) answers one of a connection's: one
+ * whose peer and ports it names, that is past its handshake, and whose
+ * unacknowledged data the sequence number falls in (SND.UNA <= SEG.SEQ <
+ * SND.NXT, RFC 5927 section 4.1; SND.NXT here the most ever sent,
+ * send_max, as BSD checks against snd_max, since a timeout's go-back-N
+ * sets the next to send back).  An IPv6 path does not fragment, so
+ * net.tcp.pmtud is an IPv4 switch and is not checked here.
+ */
+int
+tcp6_path_mtu_quotes_segment(
+	const struct in6_addr *source,
+	const struct in6_addr *destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	uint32_t sequence)
+{
+	struct tcp_segment_addresses addresses;
+	struct tcp_endpoint *endpoint;
+	unsigned long irq;
+	int quoted;
+
+	/*
+	 * The connection the quoted segment left, found as a segment from its
+	 * peer would find it: the addresses and ports the other way round.
+	 */
+	kern_memset(&addresses, 0, sizeof(addresses));
+	addresses.family = AF_INET6;
+	addresses.source6 = *destination;
+	addresses.destination6 = *source;
+	endpoint = tcp_lookup(&addresses, destination_port, source_port);
+	if (endpoint == NULL)
+		return 0;
+
+	/* A synchronized connection whose unacknowledged data holds the sequence number. */
+	irq = spin_lock_irqsave(&endpoint->tcp.inet.socket.lock);
+
+	quoted = 0;
+	if (endpoint->tcp.state != TCP_LISTEN &&
+	    endpoint->tcp.state != TCP_CLOSED &&
+	    endpoint->tcp.state != TCP_SYN_SENT &&
+	    endpoint->tcp.state != TCP_SYN_RECEIVED &&
+	    sequence - endpoint->tcp.send_unacknowledged < endpoint->tcp.send_max - endpoint->tcp.send_unacknowledged)
+		quoted = 1;
+
+	spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, irq);
+	socket_release(&endpoint->tcp.inet.socket);
+
+	/* Reports that no synchronized connection owns the quoted sequence number. */
+	if (!quoted)
+		return 0;
+
+	/* Succeeded: the quoted segment lies in the connection's unacknowledged data. */
+	return 1;
+}
+
+/*
  * The payload of a segment the timer pass resends or sends late, copied
  * out of the ring so that it is sent with the socket lock released.  The
  * network worker is the one thread that runs the pass, and a jumbo

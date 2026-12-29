@@ -34,6 +34,13 @@
  * counts it first and ends the stop in a later step, and a stop begun or
  * joined between the two stays, until the next SIGCONT.
  *
+ * It checks that two stops that meet each keep their own record for the
+ * tracer and their own answer: another thread's stop begins just before a
+ * lock on the way of a stop signal, or a thread that was held in a stop goes
+ * on before the thread that began it has run again.  Also what comes while the
+ * first stop ends: a further stop, a tracer that lets go, a kill and a
+ * retirement, and a SIGCONT that comes in the middle of a tracer's request.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
  * printf and abort.  What the two sources name and these paths never call is
@@ -53,11 +60,19 @@
  * "ptrace-attach-stop-host-test: PASS".
  */
 
+/*
+ * The test takes exit1_signal(), which the signal code calls for a fatal
+ * signal; the one of process.c is put out of the way under another name.
+ */
+#define exit1_signal unused_exit1_signal
 #ifdef PTRACE_ATTACH_STOP_TEST_SOURCE
 #include PTRACE_ATTACH_STOP_TEST_SOURCE
 #else
 #include "../src/kern/proc/process.c"
 #endif
+#undef exit1_signal
+
+void exit1_signal(int signo) __attribute__((noreturn));
 
 int printf(const char *, ...);
 void abort(void);
@@ -106,6 +121,16 @@ static int continue_is_late;
 /* The number of the signal the last such stop reports. */
 static int late_stop_status;
 
+/* Optional action run by the stop stub before continuing the target. */
+static void (*stop_action)(void);
+
+/* Set for a case that plays itself what happens while a thread sleeps. */
+static void (*sleep_action)(void);
+
+/* A fatal signal ends the delivery; a case that expects one sets the jump. */
+static void *exit_jump[5];
+static int exit_expected;
+
 /* How often a step and the debug points were taken back, and the IRQ state. */
 static unsigned steps_taken_back;
 static unsigned points_taken_back;
@@ -115,10 +140,26 @@ struct thread *thread_current(void) { return current_thread; }
 void sched_interrupt(struct thread *thread) { (void)thread; }
 void waitq_wake_all(struct wait_queue *queue) { (void)queue; }
 void tty_detach_process(struct process *process) { (void)process; }
+/* Only a fault that ends the process is logged, which no case here expects. */
+void
+kern_logf(const char *format, ...)
+{
+	(void)format;
+	CHECK(exit_expected);
+}
+
+void
+exit1_signal(int signo)
+{
+	CHECK(exit_expected && signo == SIGKILL);
+	__builtin_longjmp(exit_jump, 1);
+}
+
 int
 hal_task_set_single_step(hal_task_t task, int enable)
 {
-	CHECK(task == (hal_task_t)&target_thread);
+	CHECK(task == (hal_task_t)&target_thread ||
+	    task == (hal_task_t)&other_thread);
 	if (!enable)
 		steps_taken_back++;
 	return 0;
@@ -128,7 +169,8 @@ int
 hal_task_set_debug_points(hal_task_t task,
     const struct hal_debug_point *points, unsigned count)
 {
-	CHECK(task == (hal_task_t)&target_thread);
+	CHECK(task == (hal_task_t)&target_thread ||
+	    task == (hal_task_t)&other_thread);
 	if (points == NULL && count == 0)
 		points_taken_back++;
 	return 0;
@@ -197,6 +239,11 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 	spin_unlock_irqrestore(lock, 0);
 	CHECK(held == 0);
 	notify(argument);
+	if (sleep_action != NULL) {
+		sleep_action();
+		(void)spin_lock_irqsave(lock);
+		return;
+	}
 	if (continue_is_late) {
 		continue_is_late = 0;
 		(void)process_continue(&target, 1);
@@ -212,6 +259,50 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 		CHECK(!target.stop_requested);
 	if (target.stop_requested && !target.traced)
 		untraced_stops++;
+	if (stop_action != NULL)
+		stop_action();
+	(void)process_continue(&target, 0);
+	CHECK(current_thread->state == THREAD_RUNNING);
+	(void)spin_lock_irqsave(lock);
+}
+
+/*
+ * When a second stop begins while other_thread is still attached, this
+ * simulates other_thread arriving at its safe point, completing the stop for
+ * the tracer, and the tracer continuing the target.
+ */
+void
+sched_sleep_locked(uint64_t deadline, struct spinlock *lock)
+{
+	(void)deadline;
+	if (sleep_action != NULL) {
+		current_thread->state = THREAD_SLEEPING;
+		spin_unlock_irqrestore(lock, 0);
+		CHECK(held == 0);
+		sleep_action();
+		(void)spin_lock_irqsave(lock);
+		return;
+	}
+	CHECK(target.stop_requested);
+	CHECK(other_thread.proc == &target && !other_thread.exit_committed);
+	CHECK(other_thread.stop_generation != target.stop_generation);
+	other_thread.stop_generation = target.stop_generation;
+	target.stop_ack_count++;
+	CHECK(target.stop_ack_count == target.stop_target_count);
+	target.state = PROCESS_STOPPED;
+	target.wait_status = ((target.stop_signo & 0xff) << 8) | 0x7f;
+	target.wait_stopped = 1;
+	target.wait_continued = 0;
+	stops++;
+	current_thread->state = THREAD_SLEEPING;
+	spin_unlock_irqrestore(lock, 0);
+	CHECK(held == 0);
+	if (stop_must_end)
+		CHECK(!target.stop_requested);
+	if (target.stop_requested && !target.traced)
+		untraced_stops++;
+	if (stop_action != NULL)
+		stop_action();
 	(void)process_continue(&target, 0);
 	CHECK(current_thread->state == THREAD_RUNNING);
 	(void)spin_lock_irqsave(lock);
@@ -262,6 +353,9 @@ world_init(void)
 	stop_must_end = 0;
 	continue_is_late = 0;
 	late_stop_status = 0;
+	stop_action = NULL;
+	sleep_action = NULL;
+	exit_expected = 0;
 	steps_taken_back = 0;
 	points_taken_back = 0;
 	irq_on = 0;
@@ -477,9 +571,11 @@ other_thread_stops(int signo)
 }
 
 /*
- * The thread that took the attach's SIGSTOP joins a stop that another thread
- * began, with its tracer there or gone.  The signal is spent then: a SIGSTOP
- * of a process that comes later stops the target.
+ * The thread that took the attach's SIGSTOP finishes a stop that another
+ * thread began, with its tracer there or gone.  A live tracer is then shown
+ * the attach's SIGSTOP as its own stop; if the tracer died during the open
+ * stop, no untraced stop begins.  The mark is spent either way, so a
+ * SIGSTOP of a process that comes later stops the target.
  */
 static void
 test_joined_stop(void)
@@ -499,6 +595,7 @@ test_joined_stop(void)
 			lock_hook = NULL;
 			if (death_countdown != 0)
 				break;
+			CHECK(untraced_stops == 0);
 
 			/* The other thread leaves, and the next stop is this one's. */
 			other_thread.exit_committed = 1;
@@ -509,8 +606,12 @@ test_joined_stop(void)
 			CHECK(stops == 1 && untraced_stops == 1);
 		}
 
-		/* The debugger was there to the end, and the stop was joined. */
-		CHECK(stops == 1 && case_at > 1);
+		/*
+		 * The debugger was there to the end: the open stop ended first,
+		 * and the attach signal was reported as a second stop.
+		 */
+		CHECK(stops == 2 && case_at > 1);
+		CHECK(untraced_stops == 0);
 	}
 	death_countdown = 0;
 	case_at = 0;
@@ -889,6 +990,580 @@ test_late_continue(void)
 	CHECK(late_stop_status == ((SIGCONT << 8) | 0x7f));
 }
 
+/* The tracer passes SIGTSTP on, without a SIGCONT having arrived. */
+static void
+tracer_pass_sigtstp(void)
+{
+	stop_action = NULL;
+	target.trace_signal = SIGTSTP;
+}
+
+/* A SIGCONT arrives during the trace stop while the tracer passes SIGTSTP on. */
+static void
+tracer_pass_sigtstp_after_cont(void)
+{
+	stop_action = NULL;
+	target.trace_signal = SIGTSTP;
+	CHECK(signal_send_process(&target, SIGCONT) == 0);
+}
+
+/* The tracer replaces the attach stop with SIGTERM. */
+static void
+tracer_replace_sigterm(void)
+{
+	stop_action = NULL;
+	target.trace_signal = SIGTERM;
+}
+
+/*
+ * A traced process stopped in a system call receives SIGCONT before the
+ * tracer passes SIGTSTP on: continue_sequence has moved on, so SIGTSTP does
+ * not stop the process again.  Without SIGCONT it does stop again.  In every
+ * outcome of an attach SIGSTOP, trace_attach_taken is cleared.
+ */
+static void
+test_traced_in_call_pass_and_mark(void)
+{
+	/* SIGCONT during the trace stop suppresses a passed-on SIGTSTP. */
+	case_name = "traced cont suppresses SIGTSTP";
+	world_init();
+	attach(&debugger);
+	stop_action = tracer_pass_sigtstp_after_cont;
+	CHECK(signal_stop_before_return(&target_thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(held == 0);
+	CHECK(stops == 1);
+	CHECK(untraced_stops == 0);
+	CHECK(!target_thread.trace_attach_taken);
+	CHECK(target_thread.signal_trace_signo == 0);
+
+	/* Without SIGCONT, passing SIGTSTP on starts the second stop. */
+	case_name = "traced passes SIGTSTP";
+	world_init();
+	attach(&debugger);
+	stop_action = tracer_pass_sigtstp;
+	CHECK(signal_stop_before_return(&target_thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(held == 0);
+	CHECK(stops == 2);
+	CHECK(untraced_stops == 0);
+	CHECK(!target_thread.trace_attach_taken);
+	CHECK(target_thread.signal_trace_signo == 0);
+
+	/* Replacing an attach SIGSTOP with SIGTERM also clears the attach mark. */
+	case_name = "traced replaces attach SIGSTOP";
+	world_init();
+	attach(&debugger);
+	stop_action = tracer_replace_sigterm;
+	CHECK(signal_stop_before_return(&target_thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(held == 0);
+	CHECK(stops == 1);
+	CHECK(untraced_stops == 0);
+	CHECK(!target_thread.trace_attach_taken);
+	CHECK(target_thread.signal_trace_signo == SIGTERM);
+}
+
+/* The second thread of the target, running. */
+static void
+add_second_thread(void)
+{
+	target_thread.proc_next = &other_thread;
+	other_thread.proc = &target;
+	other_thread.tid = 301;
+	other_thread.state = THREAD_RUNNING;
+	other_thread.task = (struct task *)&other_thread;
+}
+
+/*
+ * The second thread takes a breakpoint trap: it records its stop for the
+ * tracer, begins the stop and sleeps in it, not yet joined by the first.
+ */
+static void
+other_thread_hits_breakpoint(void)
+{
+	add_second_thread();
+	other_thread.state = THREAD_SLEEPING;
+	target.stop_generation++;
+	other_thread.stop_generation = target.stop_generation;
+	target.stop_requested = 1;
+	target.stop_signo = SIGTRAP;
+	target.stop_target_count = 2;
+	target.stop_ack_count = 1;
+	target.trace_stop_kind = PTRACE_STOP_BREAKPOINT;
+	target.trace_thread = 301;
+	target.trace_signal = -1;
+	target.trace_stopped = 1;
+	kern_memset(&target.trace_siginfo, 0, sizeof(target.trace_siginfo));
+	target.trace_siginfo.si_signo = SIGTRAP;
+}
+
+/* What the tracer is shown at each stop it is there for. */
+static struct {
+	int kind;
+	int thread;
+	int signo;
+} reports[8];
+static unsigned report_count;
+
+/* Counts down to the breakpoint of the second thread. */
+static unsigned race_countdown;
+static int race_late;
+static int race_began;
+
+static void
+race_begin(void)
+{
+	if (race_countdown == 0 || --race_countdown != 0)
+		return;
+
+	/* Past the first stop of the first thread there is nothing to meet. */
+	if (stops != 0) {
+		race_late = 1;
+		return;
+	}
+	race_began = 1;
+	other_thread_hits_breakpoint();
+}
+
+/* Reads the record as PT_GET_PROCESS_STATE and PT_GET_SIGINFO do. */
+static void
+read_report(void)
+{
+	CHECK(report_count < 8);
+	reports[report_count].kind = target.trace_stop_kind;
+	reports[report_count].thread = (int)target.trace_thread;
+	reports[report_count].signo = target.trace_siginfo.si_signo;
+	report_count++;
+}
+
+/*
+ * The tracer answers a first stop of the second thread with SIGTERM, and every
+ * other stop with zero.
+ */
+static void
+answer_report(void)
+{
+	if (!target.traced)
+		return;
+	read_report();
+	target.trace_signal = 0;
+	if (report_count == 1 && reports[0].thread == 301)
+		target.trace_signal = SIGTERM;
+}
+
+/* Starts a case in which the second thread's breakpoint meets a SIGSTOP. */
+static void
+race_init(unsigned at)
+{
+	world_init();
+	CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+	send_stop(SI_USER);
+	report_count = 0;
+	race_late = 0;
+	race_began = 0;
+	race_countdown = at;
+	lock_hook = race_begin;
+	stop_action = answer_report;
+}
+
+/*
+ * The other thread's stop begins before each lock on the way of a stop signal:
+ * the tracer is shown that stop whole, then the signal's own stop, and the
+ * signal does not take the answer given to the other.
+ */
+static void
+test_stops_meet(void)
+{
+	unsigned met;
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		case_name = in_call ? "meet, in a call" : "meet";
+		met = 0;
+		for (case_at = 1;; case_at++) {
+			race_init(case_at);
+			take_signals(in_call);
+			lock_hook = NULL;
+			if (race_countdown != 0 || race_late)
+				break;
+			met++;
+			CHECK(stops == 2 && report_count == 2);
+			CHECK(reports[0].kind == PTRACE_STOP_BREAKPOINT);
+			CHECK(reports[0].thread == 301);
+			CHECK(reports[0].signo == SIGTRAP);
+			CHECK(reports[1].kind == PTRACE_STOP_SIGNAL);
+			CHECK(reports[1].thread == 300);
+			CHECK(reports[1].signo == SIGSTOP);
+			CHECK(target_thread.signal_trace_signo == 0);
+			CHECK(target_thread.signal_pending == 0);
+			CHECK(target.signal_pending == 0);
+		}
+		CHECK(met >= 2);
+	}
+	case_at = 0;
+}
+
+/* Another stop of the second thread begins while the first one's end is held. */
+static void
+breakpoint_again(void)
+{
+	sleep_action = NULL;
+	target.trace_requests = 0;
+	current_thread->state = THREAD_RUNNING;
+	other_thread_hits_breakpoint();
+}
+
+/* A request of the tracer is still under way once the stop has ended. */
+static void
+hold_the_end(void)
+{
+	if (target.stop_requested)
+		return;
+	lock_hook = NULL;
+	target.trace_requests = 1;
+	sleep_action = breakpoint_again;
+}
+
+/* Answers the reports, and holds the end of the first. */
+static void
+answer_and_hold(void)
+{
+	answer_report();
+	if (report_count == 1)
+		lock_hook = hold_the_end;
+}
+
+/*
+ * A further stop begins before the thread that waited is done with the first:
+ * it too is shown whole before the thread's own.
+ */
+static void
+test_further_stop(void)
+{
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		case_name = in_call ? "further, in a call" : "further";
+		race_init(1);
+		stop_action = answer_and_hold;
+		take_signals(in_call);
+		lock_hook = NULL;
+		CHECK(race_began);
+		CHECK(stops == 3 && report_count == 3);
+		CHECK(reports[0].thread == 301);
+		CHECK(reports[1].thread == 301);
+		CHECK(reports[1].kind == PTRACE_STOP_BREAKPOINT);
+		CHECK(reports[2].thread == 300);
+		CHECK(reports[2].signo == SIGSTOP);
+	}
+}
+
+/* What happens in the first stop, for the cases that end the wait otherwise. */
+static void
+detach_in_first(void)
+{
+	if (!target.traced)
+		return;
+	read_report();
+	CHECK(process_trace_detach(&target, &debugger) == 0);
+}
+
+static void
+tracer_ends_in_first(void)
+{
+	if (!target.traced)
+		return;
+	read_report();
+	process_trace_exit(&debugger);
+}
+
+static void
+kill_in_first(void)
+{
+	read_report();
+	target.signal_pending |= (sigset_t)1 << ((unsigned)SIGKILL - 1U);
+}
+
+static void
+retire_in_first(void)
+{
+	read_report();
+	target_thread.terminate_requested = 1;
+}
+
+/* The tracer lets go in the other's stop: the signal stops as an untraced one. */
+static void
+test_tracer_gone_after_wait(void)
+{
+	int in_call;
+
+	for (in_call = 0; in_call < 2; in_call++) {
+		case_name = in_call ? "gone after wait, in a call" : "gone after wait";
+		for (case_at = 1;; case_at++) {
+			race_init(case_at);
+			stop_action = detach_in_first;
+			take_signals(in_call);
+			lock_hook = NULL;
+			if (race_countdown != 0 || race_late)
+				break;
+			CHECK(!target.traced && report_count == 1);
+			CHECK(stops == 2 && untraced_stops == 1);
+			CHECK(target.trace_thread == 301);
+			CHECK(target.trace_stop_kind == PTRACE_STOP_BREAKPOINT);
+		}
+		CHECK(case_at > 2);
+	}
+	case_at = 0;
+}
+
+/*
+ * A step trapped, and its tracer ends while the thread waits for the other's
+ * stop: the trap is discarded and ends nothing.
+ */
+static void
+test_step_after_wait(void)
+{
+	struct signal_info info;
+	sigset_t trap;
+
+	trap = (sigset_t)1 << ((unsigned)SIGTRAP - 1U);
+	case_name = "step after wait";
+	for (case_at = 1;; case_at++) {
+		world_init();
+		CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+		kern_memset(&info, 0, sizeof(info));
+		info.code = TRAP_TRACE;
+		CHECK(signal_send_fault_info(&target_thread, SIGTRAP, &info) == 0);
+		report_count = 0;
+		race_late = 0;
+		race_countdown = case_at;
+		lock_hook = race_begin;
+		stop_action = tracer_ends_in_first;
+		signal_deliver_on_user_return();
+		lock_hook = NULL;
+		CHECK(held == 0);
+		if (race_countdown != 0 || race_late)
+			break;
+		CHECK(!target.traced && report_count == 1);
+		CHECK(stops == 1 && target.state == PROCESS_RUNNING);
+		CHECK((target_thread.signal_pending & trap) == 0);
+	}
+	CHECK(case_at > 2);
+	case_at = 0;
+}
+
+/*
+ * A kill or a retirement comes in the other's stop: the thread records nothing
+ * and begins no stop of its own.
+ */
+static void
+test_ends_while_waiting(void)
+{
+	unsigned met;
+	int in_call;
+	int retired;
+
+	for (retired = 0; retired < 2; retired++) {
+		for (in_call = 0; in_call < 2; in_call++) {
+			case_name = retired ? "retired while waiting" :
+			    "killed while waiting";
+			met = 0;
+			for (case_at = 1;; case_at++) {
+				race_init(case_at);
+				stop_action = kill_in_first;
+				if (retired)
+					stop_action = retire_in_first;
+				exit_expected = !retired;
+				if (__builtin_setjmp(exit_jump) == 0) {
+					if (in_call)
+						CHECK(signal_stop_before_return(
+						    &target_thread) ==
+						    SIGNAL_STOP_RETURN_INTERRUPT);
+					else
+						signal_deliver_on_user_return();
+				} else {
+					held = 0;
+				}
+				lock_hook = NULL;
+				CHECK(held == 0);
+				if (race_countdown != 0 || race_late)
+					break;
+				met++;
+				CHECK(report_count == 1);
+				CHECK(stops == 1 && !target.stop_requested);
+				CHECK(target.trace_thread == 301);
+				CHECK(target.trace_stop_kind ==
+				    PTRACE_STOP_BREAKPOINT);
+			}
+			CHECK(met >= 1);
+		}
+	}
+	case_at = 0;
+}
+
+/*
+ * The second thread begins a stop for the tracer and sleeps in it.  The first
+ * is held in it, goes on when the tracer answers it, and begins the next stop
+ * before the second has run again.  Each has its own answer.
+ */
+static unsigned answer_phase;
+static int next_is_job_stop;
+static int first_answer;
+
+/* Continues the stop as PT_CONTINUE does. */
+static void
+tracer_continues(int signo)
+{
+	CHECK(process_trace_request_begin(&target, &debugger) == 0);
+	target.trace_signal = signo;
+	(void)process_continue(&target, 0);
+	process_trace_request_end(&target);
+}
+
+static void
+answers_sleep(void)
+{
+	answer_phase++;
+	if (answer_phase == 1) {
+		/* The second sleeps; the first joins its stop. */
+		current_thread = &target_thread;
+		if (next_is_job_stop) {
+			process_stop_current(0);
+			process_stop_for_signal(SIGTSTP,
+			    process_continue_sequence(&target));
+		} else {
+			first_answer = process_trace_stop(PTRACE_STOP_SIGNAL,
+			    SIGUSR2, NULL);
+		}
+		other_thread.state = THREAD_RUNNING;
+		current_thread = &other_thread;
+		return;
+	}
+	if (answer_phase == 2) {
+		/* The first is held in the second's stop, which is whole. */
+		read_report();
+		tracer_continues(SIGTERM);
+		return;
+	}
+
+	/* The second has not run; it is counted into the next stop. */
+	CHECK(answer_phase == 3);
+	target.stop_ack_count++;
+	CHECK(target.stop_ack_count == target.stop_target_count);
+	target.state = PROCESS_STOPPED;
+	read_report();
+	tracer_continues(SIGUSR1);
+}
+
+static void
+test_answers_kept(void)
+{
+	int delivered;
+
+	for (next_is_job_stop = 0; next_is_job_stop < 2; next_is_job_stop++) {
+		case_name = next_is_job_stop ? "answers, job stop" :
+		    "answers, trace stop";
+		world_init();
+		CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+		add_second_thread();
+		answer_phase = 0;
+		first_answer = -2;
+		report_count = 0;
+		sleep_action = answers_sleep;
+		current_thread = &other_thread;
+		delivered = process_trace_stop(PTRACE_STOP_BREAKPOINT, SIGTRAP,
+		    NULL);
+		CHECK(held == 0 && answer_phase == 3);
+		CHECK(delivered == SIGTERM);
+		CHECK(reports[0].thread == 301);
+		CHECK(reports[0].kind == PTRACE_STOP_BREAKPOINT);
+		if (next_is_job_stop) {
+			CHECK(!target.trace_stopped);
+		} else {
+			CHECK(first_answer == SIGUSR1);
+			CHECK(reports[1].thread == 300);
+			CHECK(reports[1].signo == SIGUSR2);
+		}
+	}
+}
+
+/* What meets a tracer's request before it continues the process. */
+static int request_way;
+
+static void
+request_sleep(void)
+{
+	sleep_action = NULL;
+	CHECK(process_trace_request_begin(&target, &debugger) == 0);
+	if (request_way == 1)
+		CHECK(signal_send_process(&target, SIGCONT) == 0);
+	if (request_way == 3)
+		CHECK(process_trace_detach(&target, &debugger) == 0);
+	target.trace_signal = SIGTERM;
+	if (request_way == 2)
+		CHECK(process_trace_detach(&target, &debugger) == 0);
+	else
+		(void)process_continue(&target, 0);
+	process_trace_request_end(&target);
+	current_thread->state = THREAD_RUNNING;
+}
+
+/*
+ * A request's signal reaches the thread, also when a SIGCONT from elsewhere
+ * ends the stop after the request began and before it gave the signal.  A
+ * detach leaves the thread none, whether it comes before or after the request
+ * stores the signal.
+ */
+static void
+test_request_answer(void)
+{
+	static const char *const names[] = {
+		"request", "request, SIGCONT", "request, detach",
+		"request, detach, then store"
+	};
+	int delivered;
+
+	for (request_way = 0; request_way < 4; request_way++) {
+		case_name = names[request_way];
+		world_init();
+		CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+		sleep_action = request_sleep;
+		delivered = process_trace_stop(PTRACE_STOP_BREAKPOINT, SIGTRAP,
+		    NULL);
+		CHECK(held == 0);
+		if (request_way >= 2)
+			CHECK(delivered == 0);
+		else
+			CHECK(delivered == SIGTERM);
+	}
+}
+
+/* Exec retires the thread while it sleeps in its own stop. */
+static void
+retired_in_its_stop(void)
+{
+	sleep_action = NULL;
+	target_thread.terminate_requested = 1;
+	current_thread->state = THREAD_RUNNING;
+}
+
+/*
+ * A thread that leaves its own stop before anyone continues it puts its record
+ * away: the record is free for the next stop.
+ */
+static void
+test_left_record(void)
+{
+	case_name = "left record";
+	world_init();
+	CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+	sleep_action = retired_in_its_stop;
+	CHECK(process_trace_stop(PTRACE_STOP_BREAKPOINT, SIGTRAP, NULL) == 0);
+	CHECK(held == 0);
+	CHECK(!target.trace_stopped && target.trace_signal == -1);
+}
+
 int
 main(void)
 {
@@ -908,6 +1583,15 @@ main(void)
 	test_orphaned_joins_stop();
 	test_continue_counted();
 	test_late_continue();
+	test_traced_in_call_pass_and_mark();
+	test_stops_meet();
+	test_further_stop();
+	test_tracer_gone_after_wait();
+	test_step_after_wait();
+	test_ends_while_waiting();
+	test_answers_kept();
+	test_request_answer();
+	test_left_record();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }

@@ -14,6 +14,7 @@
 
 #include "userland/desktop/libmedia/h264sw-decoder.h"
 #include "userland/desktop/libmedia/vcodec-nal.h"
+#include "userland/desktop/librdp/rdp.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -95,6 +96,9 @@ h264sw_decode(
 	int error;
 	if (ctx == NULL || data == NULL || len == 0U)
 		return EINVAL;
+	if (out_pixels != NULL &&
+	    (out_w > RDP_MAX_DIMENSION || out_h > RDP_MAX_DIMENSION))
+		return EINVAL;
 	h = (struct rdp_h264sw_ctx *)ctx;
 	cursor = 0U;
 	last = NULL;
@@ -172,22 +176,30 @@ yuv420_to_argb(
 	uint8_t b;
 	src_w = f->crop_width > 0U ? f->crop_width : f->width;
 	src_h = f->crop_height > 0U ? f->crop_height : f->height;
-	if (src_w == 0U || src_h == 0U)
+	if (src_w == 0U || src_h == 0U ||
+	    src_w > RDP_MAX_DIMENSION || src_h > RDP_MAX_DIMENSION ||
+	    out_w == 0U || out_h == 0U ||
+	    out_w > RDP_MAX_DIMENSION || out_h > RDP_MAX_DIMENSION)
+		return;
+	if (f->plane[0] == NULL || f->plane[1] == NULL || f->plane[2] == NULL)
+		return;
+	if (f->crop_x > f->width || src_w > f->width - f->crop_x ||
+	    f->crop_y > f->height || src_h > f->height - f->crop_y)
 		return;
 	for (oy = 0U; oy < out_h; oy++) {
-		sy = f->crop_y + (oy * src_h) / out_h;
+		sy = f->crop_y + (uint32_t)(((uint64_t)oy * (uint64_t)src_h) / (uint64_t)out_h);
 		for (ox = 0U; ox < out_w; ox++) {
-			sx = f->crop_x + (ox * src_w) / out_w;
-			y_val = (int32_t)f->plane[0][sy * f->stride[0] + sx];
-			u_val = (int32_t)f->plane[1][(sy / 2U) * f->stride[1] + (sx / 2U)];
-			v_val = (int32_t)f->plane[2][(sy / 2U) * f->stride[2] + (sx / 2U)];
+			sx = f->crop_x + (uint32_t)(((uint64_t)ox * (uint64_t)src_w) / (uint64_t)out_w);
+			y_val = (int32_t)f->plane[0][(size_t)sy * (size_t)f->stride[0] + (size_t)sx];
+			u_val = (int32_t)f->plane[1][(size_t)(sy / 2U) * (size_t)f->stride[1] + (size_t)(sx / 2U)];
+			v_val = (int32_t)f->plane[2][(size_t)(sy / 2U) * (size_t)f->stride[2] + (size_t)(sx / 2U)];
 			c = y_val - 16;
 			d = u_val - 128;
 			e = v_val - 128;
 			r = clamp_u8((298 * c + 409 * e + 128) >> 8);
 			g = clamp_u8((298 * c - 100 * d - 208 * e + 128) >> 8);
 			b = clamp_u8((298 * c + 516 * d + 128) >> 8);
-			out_pixels[oy * out_w + ox] =
+			out_pixels[(size_t)oy * (size_t)out_w + (size_t)ox] =
 				0xFF000000U |
 				((uint32_t)r << 16) |
 				((uint32_t)g << 8) |

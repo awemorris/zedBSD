@@ -5,13 +5,15 @@
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
-// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
+// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
 // type) is called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; progress(0, status, url, headerLines,
 // type) tells of the head of a response that is still coming and progress(1, buffer) of the next part of its body, before callback,
 // which still has the whole body (the parts are its start); the body
-// of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
-// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
-// a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
+// of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
+// for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
+// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
+// a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
+// objectUrlRecord(url) returns the [bytes, type] record of the Blob an object URL names or null, and
 // decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
 // headerLine(name, value) makes one line of a request's headers and throws a TypeError for a name or a value that would
 // make more than one,
@@ -25,6 +27,15 @@
   'use strict';
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
+  var BRAND_PLATFORM = native.shared.brandPlatform;
+  var REGISTRY = native.shared.registry;
+  var CLONE_HELPERS = native.shared.clone;
+  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now;
+  var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+  var NET_TA_BUFFER = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'buffer').get);
+  var NET_TA_BYTE_OFFSET = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteOffset').get);
+  var NET_TA_BYTE_LENGTH = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteLength').get);
+  var NET_AB_SLICE = Function.prototype.call.bind(ArrayBuffer.prototype.slice);
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
   var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController,
@@ -309,6 +320,7 @@
   }
   class Headers {
     constructor(init = undefined) {
+      BRAND_PLATFORM(this, 'Headers');
       hidden(this, '_list', []);
       hidden(this, '_index', new Map());
       hidden(this, '_guard', 'none');
@@ -383,16 +395,19 @@
   }
   class Blob {
     constructor(parts = undefined, options) {
-      var list = [], total = 0, bytes, at = 0;
+      var list = [], total = 0, bytes, at = 0, type;
       if (parts !== undefined && parts !== null) {
         if (typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function')
           throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
         Array.from(parts).forEach(function (p) { var b = partBytes(p); list.push(b); total += b.length; });
       }
-      bytes = new Uint8Array(total);
+      bytes = new NET_UINT8_ARRAY(total);
       list.forEach(function (b) { bytes.set(b, at); at += b.length; });
+      type = blobType(options && options.type);
       hidden(this, '_bytes', bytes);
-      hidden(this, '_type', blobType(options && options.type));
+      hidden(this, '_type', type);
+      BRAND_PLATFORM(this, 'Blob');
+      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0 } });
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
@@ -420,9 +435,15 @@
   }
   class File extends Blob {
     constructor(parts, name, options = undefined) {
+      var nameStr, modifiedVal, rec;
       super(parts, options);
-      hidden(this, '_name', String(name));
-      hidden(this, '_modified', options && options.lastModified !== undefined ? options.lastModified : Date.now());
+      nameStr = SAFE_STRING(name);
+      modifiedVal = options && options.lastModified !== undefined ? options.lastModified : NET_DATE_NOW();
+      hidden(this, '_name', nameStr);
+      hidden(this, '_modified', modifiedVal);
+      BRAND_PLATFORM(this, 'File');
+      rec = WEAK_MAP_GET(REGISTRY, this);
+      if (rec && rec.blob) { rec.blob.isFile = true; rec.blob.name = nameStr; rec.blob.modified = modifiedVal; }
     }
     get name() { return this._name; }
     get lastModified() { return this._modified; }
@@ -433,9 +454,36 @@
   if (!g.File) def(g, 'File', File);
   // What clipboard.js makes a Blob or a File with, its bytes put in directly: not through a sequence of parts, which a page's Array
   // could change.
-  function filled(blob, part, type) { blob._bytes = copyBytes(partBytes(part)); blob._type = blobType(type); return blob; }
+  function cloneBytes(view) {
+    var off = NET_TA_BYTE_OFFSET(view);
+    return new NET_UINT8_ARRAY(NET_AB_SLICE(NET_TA_BUFFER(view), off, off + NET_TA_BYTE_LENGTH(view)));
+  }
+  function filled(blob, part, type) {
+    var rec;
+    blob._bytes = copyBytes(partBytes(part));
+    blob._type = blobType(type);
+    rec = WEAK_MAP_GET(REGISTRY, blob);
+    if (rec && rec.blob) { rec.blob.bytes = blob._bytes; rec.blob.type = blob._type; }
+    return blob;
+  }
   native.shared.makeBlob = function (part, type) { return filled(new Blob(), part, type); };
   native.shared.makeFile = function (part, name, type) { return filled(new File(undefined, name), part, type); };
+  CLONE_HELPERS.readBlob = function (x) {
+    var rec = WEAK_MAP_GET(REGISTRY, x);
+    return rec && rec.blob ? rec.blob : null;
+  };
+  CLONE_HELPERS.makeBlob = function (bytes, type) {
+    var b = new Blob(), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, b);
+    b._bytes = copy; b._type = t;
+    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    return b;
+  };
+  CLONE_HELPERS.makeFile = function (bytes, name, type, modified) {
+    var f = new File(undefined, name, { __proto__: null, lastModified: modified }), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, f);
+    f._bytes = copy; f._type = t;
+    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    return f;
+  };
 
   // ---- FormData
   var HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -609,6 +657,7 @@
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
+      BRAND_PLATFORM(this, 'FormData');
       hidden(this, '_entries', []);
       WEAK_SET_ADD(formDatas, this);
       if (form === undefined) return;
@@ -847,6 +896,7 @@
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
+      BRAND_PLATFORM(this, 'Response');
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -949,7 +999,9 @@
           givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
+      BRAND_PLATFORM(this, 'Request');
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
+      hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);
       // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of
       // one as it is read: a page's getter or toString cannot give the checks one value and the request another.
       givenBody = init.body;
@@ -1052,7 +1104,7 @@
       hidden(this, '_signal', followSignal(baseSignal));
       hidden(this, '_keepalive', givenKeepalive !== undefined ? !!givenKeepalive : (src ? !!src._keepalive : false));
       // A request that may outlive its page has its whole body at once.
-      if (this._keepalive && ReadableStreamClass && givenBody instanceof ReadableStreamClass)
+      if (this._keepalive && (b.src === STREAM_BODY || (ReadableStreamClass && givenBody instanceof ReadableStreamClass)))
         throw new SAFE_TYPE_ERROR("Failed to construct 'Request': Keepalive request with a streaming body is not allowed.");
       // Only after every check succeeds is the source Request's body marked used/transferred.
       if (src && src._body !== null) {
@@ -1087,6 +1139,7 @@
         throw new SAFE_TYPE_ERROR("Failed to execute 'clone' on 'Request': Request body is already used");
       r = OBJECT_CREATE(Request.prototype);
       hidden(r, '_url', this._url);
+      hidden(r, '_blob', this._blob);
       hidden(r, '_method', this._method);
       hidden(r, '_headers', requestHeaders(this._headers, this._headers._guard));
       hidden(r, '_body', this._body);
@@ -1123,13 +1176,13 @@
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
   // keepalive (optional) lets the request go on when the page goes.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
@@ -1150,7 +1203,7 @@
       if (signal && signal.aborted) { reject(abortReason()); return; }
       headers = new Headers(request._headers);
       body = request._body;
-      if (REGEXP_TEST(/^(data|blob|file):/i, request._url)) headers = new Headers();
+      if (REGEXP_TEST(/^(data|file):/i, request._url)) headers = new Headers();
       // A request kept alive whose body does not fit under the limit with the others fails.
       if (request._keepalive && isWebURL(request._url)) {
         kept = body === null ? 0 : sentLength(body);
@@ -1239,7 +1292,7 @@
         }
         // The next part of the body.
         if (live) liveChunk(live, new Uint8Array(a));
-      }, undefined, false, request._keepalive); } catch (e) { release(); throw e; }
+      }, undefined, false, request._keepalive, request._blob); } catch (e) { release(); throw e; }
       if (signal) {
         onabort = function () {
           var reason;
@@ -1412,6 +1465,7 @@
       hidden(this, '_state', 0);
       hidden(this, '_method', 'GET');
       hidden(this, '_url', '');
+      hidden(this, '_blob', null);
       hidden(this, '_async', true);
       hidden(this, '_headers', new Headers());
       hidden(this, '_status', 0);
@@ -1545,6 +1599,7 @@
       this._abortQuiet();
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());
+      this._blob = REGEXP_TEST(/^blob:/i, this._url) ? native.objectUrlRecord(this._url) : null;
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
       this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;
@@ -1736,7 +1791,7 @@
       headers = new Headers(this._headers);
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
-      if (REGEXP_TEST(/^(data|blob|file):/i, this._url)) headers = new Headers();
+      if (REGEXP_TEST(/^(data|file):/i, this._url)) headers = new Headers();
       // The lines are made before the request counts as sent: a line the native refuses is thrown out of send().
       lines = headerLines(headers);
       this._sent = true;
@@ -1756,7 +1811,7 @@
       if (!this._async) {
         // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {
-          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors');
+          got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors', this._blob);
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);
           return;
@@ -1789,7 +1844,7 @@
         else self._onChunk(id, new Uint8Array(a));
       }, this._uploadLength > 0 ? function (sent, total) {
         if (self._id === id) self._onSent(sent, total);
-      } : undefined, this._uploadLength >= 0);
+      } : undefined, this._uploadLength >= 0, false, this._blob);
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;

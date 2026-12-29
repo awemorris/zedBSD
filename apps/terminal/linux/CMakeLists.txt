@@ -88,7 +88,7 @@ set(MIKUTERM_WAYLAND_NAMES
 	subsurface-protocol data-device-protocol primary-selection-protocol tablet-protocol
 	touch-protocol text-input-protocol input-method-protocol virtual-keyboard-protocol
 	ime-status-protocol keyboard-inset-protocol input-mode-protocol edit-protocol activation-protocol
-	content-type-protocol theme-protocol fractional-scale-protocol viewporter-protocol)
+	content-type-protocol cursor-shape-protocol theme-protocol fractional-scale-protocol viewporter-protocol)
 list(TRANSFORM MIKUTERM_WAYLAND_NAMES PREPEND ${MIKUTERM_ROOT}/userland/desktop/libwayland/ OUTPUT_VARIABLE MIKUTERM_WAYLAND_SOURCES)
 list(TRANSFORM MIKUTERM_WAYLAND_SOURCES APPEND .c)
 

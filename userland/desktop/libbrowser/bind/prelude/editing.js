@@ -386,6 +386,14 @@
       if (isText(t[2]) && splits(DATA(t[2]), t[3])) t[3]++;
       return t;
     }
+    // Moves a boundary inside an element deleted whole that holds nothing (a br, a picture), where no text can stand, out before
+    // it, or after it for one past its start.
+    function outside(host, t, i) {
+      var node = t[i];
+      if (node === host || !isUnit(node) || FIRST(node) || !PARENT(node)) return;
+      t[i + 1] = index(node) + (t[i + 1] > 0 ? 1 : 0);
+      t[i] = PARENT(node);
+    }
     // The range an edit of the host reaches, [start, offset, end, offset]; null when the selection is not the host's.
     function plan(host, kind) {
       var points = SELECTION.points(g.document), at;
@@ -398,6 +406,9 @@
         if (!points) return null;
       }
       if (!editableAt(host, points[0]) || !editableAt(host, points[2])) return null;
+      points = [points[0], points[1], points[2], points[3]];
+      outside(host, points, 0);
+      outside(host, points, 2);
       if (points[0] !== points[2] || points[1] !== points[3]) return whole(deep(points));
       if (kind === CUT) return null;
       at = canonical(host, points[0], points[1]);

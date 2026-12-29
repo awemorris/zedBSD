@@ -49,6 +49,24 @@ static unsigned failures;
 
 static void check(int condition, int line, const char *text);
 static void sleep_milliseconds(int count);
+static int gone_within(pid_t process, int milliseconds);
+#ifndef SLEEPING_WORKER
+static int has_descriptor_link(pid_t process, const char *target);
+static int parent_descriptors_ok(pid_t process, pid_t store, pid_t net);
+static int ask_list_ok(int descriptor, uint32_t request);
+static int send_apple_sign_in(int descriptor, uint32_t request);
+static pid_t wait_worker(pid_t net);
+static void cleanup_pid(pid_t process);
+static void wait_all_gone(const pid_t *pids, int *gone_out, unsigned count, int milliseconds);
+static void wait_children(pid_t daemon, const char *directory, pid_t *store, pid_t *net);
+static void daemon_sigkill_basic(const char *daemon, const char *base);
+static void daemon_sigkill_worker(const char *daemon_sleeping, const char *base);
+static void daemon_sigkill_restart(const char *daemon, const char *base);
+static void daemon_sigkill_client(const char *daemon, const char *base);
+static void daemon_sigkill(const char *daemon, const char *daemon_sleeping, const char *base);
+#else
+static void parent_gone(void);
+#endif
 
 #ifdef SLEEPING_WORKER
 /* A worker that never answers: it waits until it is killed. */
@@ -201,37 +219,104 @@ descriptors_of(
 }
 
 #ifndef SLEEPING_WORKER
-/* Whether the descriptors of a process are exactly 0 to 2. */
+/* Whether a process holds a descriptor whose /proc/fd link matches target. */
 static int
-standard_alone(
-	pid_t process)
+has_descriptor_link(
+	pid_t process,
+	const char *target)
 {
 	static char links[64][256];
 	int numbers[64];
 	unsigned count;
 	unsigned i;
+	int differs;
 
+	/* Scans every open descriptor of process for target. */
 	count = descriptors_of(process, links, numbers, 64U);
-	if (count != 3U)
-		return 0;
-	for (i = 0; i < count; i++) {
-		if (numbers[i] > 2)
-			return 0;
+	for (i = 0U; i < count; i++) {
+		differs = strcmp(links[i], target);
+		if (differs == 0)
+			return 1;
 	}
+
+	/* Reports that no descriptor matched target. */
+	return 0;
+}
+
+/*
+ * Whether the starting process holds only 0 to 2 and fd 3 as the write end of
+ * its life pipe, and both store and workers' parent hold that same pipe.
+ */
+static int
+parent_descriptors_ok(
+	pid_t process,
+	pid_t store,
+	pid_t net)
+{
+	static char links[64][256];
+	char life_pipe[256];
+	int numbers[64];
+	unsigned count;
+	unsigned i;
+	int found_pipe;
+	int differs;
+	int has_store;
+	int has_net;
+
+	/* Starting process must hold exactly 0, 1, 2 and fd 3 (a pipe). */
+	count = descriptors_of(process, links, numbers, 64U);
+	if (count != 4U)
+		return 0;
+
+	/* Inspects every open descriptor number and saves fd 3's pipe target. */
+	found_pipe = 0;
+	life_pipe[0] = '\0';
+	for (i = 0U; i < count; i++) {
+		if (numbers[i] > 3)
+			return 0;
+
+		if (numbers[i] == 3) {
+			differs = strncmp(links[i], "pipe:", 5U);
+			if (differs != 0)
+				return 0;
+			(void)snprintf(life_pipe, sizeof(life_pipe), "%s", links[i]);
+			found_pipe = 1;
+		}
+	}
+
+	/* Requires fd 3 to be present as a pipe. */
+	if (found_pipe == 0)
+		return 0;
+
+	/* Both store and workers' parent must share the starting process's life pipe. */
+	has_store = has_descriptor_link(store, life_pipe);
+	if (has_store == 0)
+		return 0;
+	has_net = has_descriptor_link(net, life_pipe);
+	if (has_net == 0)
+		return 0;
+
+	/* Succeeded: descriptor layout matches the life pipe contract. */
 	return 1;
 }
 
 #endif
 
-/* Whether a process is gone, waiting up to two seconds. */
+/* Whether a process is gone, waiting up to the given milliseconds. */
 static int
-gone(
-	pid_t process)
+gone_within(
+	pid_t process,
+	int milliseconds)
 {
+	int rounds;
 	int i;
 	int status;
 
-	for (i = 0; i < 200; i++) {
+	/* Polls existence and /proc state every 10 ms until gone or timed out. */
+	rounds = (milliseconds + 9) / 10;
+	if (rounds < 1)
+		rounds = 1;
+	for (i = 0; i < rounds; i++) {
 		status = kill(process, 0);
 		if (status != 0 && errno == ESRCH)
 			return 1;
@@ -239,6 +324,24 @@ gone(
 			return 1;
 		sleep_milliseconds(10);
 	}
+
+	/* Reports that the process is still running. */
+	return 0;
+}
+
+/* Whether a process is gone, waiting up to two seconds. */
+static int
+gone(
+	pid_t process)
+{
+	int vanished;
+
+	/* Uses the standard two-second wait for normal shutdown checks. */
+	vanished = gone_within(process, 2000);
+	if (vanished != 0)
+		return 1;
+
+	/* Reports that the process did not end in time. */
 	return 0;
 }
 
@@ -416,8 +519,8 @@ client_requests(
 		{ ACP_OP_LIST, ACP_OP_ACCOUNTS, 0, -1 },
 		{ ACP_OP_TOKEN, ACP_OP_END, 5, -1 },
 		{ ACP_OP_SIGN_IN, ACP_OP_END, 6, -1 },
-		{ ACP_OP_SET_USES, ACP_OP_END, 6, -1 },
-		{ ACP_OP_REMOVE, ACP_OP_END, 6, -1 },
+		{ ACP_OP_SET_USES, ACP_OP_END, 5, -1 },
+		{ ACP_OP_REMOVE, ACP_OP_END, 5, -1 },
 		{ ACP_OP_SECRET_SAVE, ACP_OP_END, 0, 0 },
 		{ ACP_OP_SECRET_LOAD, ACP_OP_SECRET, -1, 0 },
 		{ ACP_OP_SECRET_ERASE, ACP_OP_END, 0, 0 },
@@ -596,6 +699,24 @@ send_datagram(
 	CHECK(sendmsg(channel, &message, 0) == (ssize_t)bytes);
 }
 
+/* Sends an unimplemented JOB_SIGN_IN request to a worker socket. */
+static void
+send_unimplemented_job(
+	int job,
+	uint32_t request)
+{
+	struct acp_writer writer;
+	unsigned char frame[128];
+	size_t length;
+
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_JOB_SIGN_IN, request);
+	acp_put_u32(&writer, ACP_TAG_SERVICE, 3U);
+	acp_put_u32(&writer, ACP_TAG_USES, 1U);
+	length = acp_end(&writer);
+	CHECK(length != 0);
+	CHECK(send(job, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
+}
+
 /* One job through the parent: its worker answers "failed" and the socket ends. */
 static void
 job_result(
@@ -613,6 +734,7 @@ job_result(
 
 	parent = start_parent(channel);
 	job = send_job(channel[0], 3U, 60U);
+	send_unimplemented_job(job, 3U);
 	CHECK(read_answer(job, &header, &result, &number) == 0);
 	CHECK(header.op == ACP_OP_JOB_RESULT && result == 6 && number == -1);
 	CHECK(ends_within(job, 2000));
@@ -632,6 +754,7 @@ job_result(
 
 	/* The parent still serves, and ends when told. */
 	job = send_job(channel[0], 4U, 60U);
+	send_unimplemented_job(job, 4U);
 	CHECK(read_answer(job, &header, &result, &number) == 0 && result == 6);
 	(void)close(job);
 	(void)kill(parent, SIGTERM);
@@ -759,7 +882,7 @@ store_gone(
 		kept[0] = channel[1];
 		kept[1] = life[0];
 		ac_keep_with_standard(kept, 2U);
-		ac_net_run_with_store(kept[0], kept[1]);
+		ac_net_run_with_store(kept[0], kept[1], -1);
 		_exit(0);
 	}
 	holder = fork();
@@ -794,6 +917,106 @@ store_gone(
 		(void)kill(parent, SIGKILL);
 	if (count == 1U)
 		CHECK(gone(workers[0]));
+	(void)close(report[0]);
+}
+
+/*
+ * Even while the store stand-in stays alive holding life[1], closing the
+ * starting process's life pipe ends the workers' parent and its worker.
+ */
+static void
+parent_gone(
+	void)
+{
+	pid_t workers[4];
+	unsigned count;
+	pid_t parent;
+	pid_t holder;
+	pid_t starter;
+	int channel[2];
+	int report[2];
+	int life[2];
+	int parent_life[2];
+	int kept[3];
+	int status;
+	int job;
+	char byte;
+
+	/* Sets up channel, store life pipe, starting-process life pipe and readiness pipe. */
+	CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, channel) == 0);
+	CHECK(pipe(life) == 0);
+	CHECK(pipe(parent_life) == 0);
+	CHECK(pipe(report) == 0);
+	(void)fflush(stdout);
+
+	/* Forks the workers' parent watching both life pipes. */
+	parent = fork();
+	if (parent == 0) {
+		(void)close(report[0]);
+		(void)close(report[1]);
+		kept[0] = channel[1];
+		kept[1] = life[0];
+		kept[2] = parent_life[0];
+		ac_keep_with_standard(kept, 3U);
+		ac_net_run_with_store(kept[0], kept[1], kept[2]);
+		_exit(0);
+	}
+
+	/* Forks the store stand-in: keeps channel[0] and life[1], NOT parent_life[1]. */
+	holder = fork();
+	if (holder == 0) {
+		(void)close(channel[1]);
+		(void)close(life[0]);
+		(void)close(parent_life[0]);
+		(void)close(parent_life[1]);
+		(void)close(report[0]);
+		job = send_job(channel[0], 1U, 60U);
+		(void)job;
+		(void)!write(report[1], "", 1);
+		for (;;)
+			(void)pause();
+	}
+
+	/* Forks the starting-process stand-in holding the sole write end of parent_life. */
+	starter = fork();
+	if (starter == 0) {
+		(void)close(channel[0]);
+		(void)close(channel[1]);
+		(void)close(life[0]);
+		(void)close(life[1]);
+		(void)close(parent_life[0]);
+		(void)close(report[0]);
+		(void)close(report[1]);
+		for (;;)
+			(void)pause();
+	}
+
+	/* Closes every test-process copy of the pipes so only starter holds parent_life[1]. */
+	(void)close(channel[0]);
+	(void)close(channel[1]);
+	(void)close(life[0]);
+	(void)close(life[1]);
+	(void)close(parent_life[0]);
+	(void)close(parent_life[1]);
+	(void)close(report[1]);
+	CHECK(read(report[0], &byte, 1) == 1);
+	sleep_milliseconds(300);
+	count = children_of(parent, workers, 4U);
+	CHECK(count == 1U);
+	status = waitpid(parent, NULL, WNOHANG);
+	CHECK(status == 0);
+
+	/* Killing only starter ends parent and its worker while holder is still alive. */
+	CHECK(kill(starter, SIGKILL) == 0);
+	(void)waitpid(starter, NULL, 0);
+	status = wait_exit(parent);
+	CHECK(status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	if (status < 0)
+		(void)kill(parent, SIGKILL);
+	if (count == 1U)
+		CHECK(gone(workers[0]));
+	(void)kill(holder, SIGKILL);
+	(void)waitpid(holder, NULL, 0);
 	(void)close(report[0]);
 }
 #endif
@@ -949,7 +1172,7 @@ daemon_life(
 		client_requests(socket_path);
 		sleep_milliseconds(200);
 		find_children(process, directory, &store, &net);
-		CHECK(standard_alone(process));
+		CHECK(parent_descriptors_ok(process, store, net));
 		CHECK(waitpid(process, &status, WNOHANG) == 0);
 
 		/*
@@ -987,6 +1210,497 @@ daemon_life(
 	/* The socket a run left is replaced by the next one. */
 	CHECK(stat(socket_path, &state) == 0);
 }
+
+/* Sends one LIST request and verifies that an ACCOUNTS reply comes back. */
+static int
+ask_list_ok(
+	int descriptor,
+	uint32_t request)
+{
+	unsigned char frame[128];
+	struct acp_header header;
+	long result;
+	long number;
+	size_t length;
+	ssize_t sent;
+	int status;
+
+	/* Encodes and sends the LIST request. */
+	length = make_request(frame, sizeof(frame), ACP_OP_LIST, request);
+	if (length == 0U)
+		return 0;
+	sent = send(descriptor, frame, length, MSG_NOSIGNAL);
+	if (sent != (ssize_t)length)
+		return 0;
+
+	/* Reads and validates the ACCOUNTS reply. */
+	status = read_answer(descriptor, &header, &result, &number);
+	if (status != 0)
+		return 0;
+	if (header.op != ACP_OP_ACCOUNTS || header.request != request || result != 0)
+		return 0;
+
+	/* Succeeded: the daemon answered LIST. */
+	return 1;
+}
+
+/* Sends an Apple SIGN_IN request so the daemon spawns a network worker job. */
+static int
+send_apple_sign_in(
+	int descriptor,
+	uint32_t request)
+{
+	struct acp_writer writer;
+	unsigned char frame[256];
+	size_t length;
+	ssize_t sent;
+
+	/* Encodes a valid Apple sign-in request with synthetic test credentials. */
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_SIGN_IN, request);
+	acp_put_u32(&writer, ACP_TAG_SERVICE, KL_ONLINE_SERVICE_APPLE);
+	acp_put_u32(&writer, ACP_TAG_USES, KL_ONLINE_USE_MAIL);
+	acp_put_text(&writer, ACP_TAG_ADDRESS, "worker@example.com");
+	acp_put_bytes(&writer, ACP_TAG_SECRET, "test-app-pass", 13U);
+	length = acp_end(&writer);
+	if (length == 0U)
+		return 0;
+
+	/* Sends the frame to trigger a worker launch. */
+	sent = send(descriptor, frame, length, MSG_NOSIGNAL);
+	if (sent != (ssize_t)length)
+		return 0;
+
+	/* Succeeded: the sign-in request was sent. */
+	return 1;
+}
+
+/* Waits up to two seconds for net to have at least one running worker child. */
+static pid_t
+wait_worker(
+	pid_t net)
+{
+	pid_t workers[8];
+	unsigned count;
+	int i;
+
+	/* Polls /proc until a worker child of net appears. */
+	for (i = 0; i < 200; i++) {
+		count = children_of(net, workers, 8U);
+		if (count >= 1U)
+			return workers[0];
+		sleep_milliseconds(10);
+	}
+
+	/* Reports that no worker appeared in time. */
+	return -1;
+}
+
+/* Stops a tracked leftover process by PID so failed runs leave nothing behind. */
+static void
+cleanup_pid(
+	pid_t process)
+{
+	/* Kills only a valid positive PID that is still running. */
+	if (process <= 0)
+		return;
+	(void)kill(process, SIGKILL);
+	(void)gone_within(process, 2000);
+}
+
+/* Waits up to milliseconds for every PID in pids to exit, recording each result in gone_out. */
+static void
+wait_all_gone(
+	const pid_t *pids,
+	int *gone_out,
+	unsigned count,
+	int milliseconds)
+{
+	int rounds;
+	int round;
+	int status;
+	int remaining;
+	pid_t parent;
+	unsigned i;
+
+	/* Marks invalid PIDs as not gone and polls all valid ones against one shared deadline. */
+	for (i = 0U; i < count; i++)
+		gone_out[i] = 0;
+
+	rounds = (milliseconds + 9) / 10;
+	if (rounds < 1)
+		rounds = 1;
+
+	/* Polls every remaining process every 10 ms until all have ended or time runs out. */
+	for (round = 0; round < rounds; round++) {
+		remaining = 0;
+		for (i = 0U; i < count; i++) {
+			if (gone_out[i] != 0)
+				continue;
+			if (pids[i] <= 0)
+				continue;
+			status = kill(pids[i], 0);
+			if (status != 0 && errno == ESRCH) {
+				gone_out[i] = 1;
+				continue;
+			}
+			parent = parent_of(pids[i]);
+			if (parent == -1) {
+				gone_out[i] = 1;
+				continue;
+			}
+			remaining = 1;
+		}
+		if (remaining == 0)
+			return;
+		sleep_milliseconds(10);
+	}
+}
+
+/* Waits up to two seconds for the daemon's store and workers' parent to settle and tells them apart. */
+static void
+wait_children(
+	pid_t daemon,
+	const char *directory,
+	pid_t *store,
+	pid_t *net)
+{
+	static char links[64][256];
+	int numbers[64];
+	pid_t children[8];
+	char users[1100];
+	unsigned count;
+	unsigned found;
+	unsigned i;
+	unsigned j;
+	int round;
+
+	/* Polls /proc until both children exist and only the store holds the users directory. */
+	(void)snprintf(users, sizeof(users), "%s/users", directory);
+	*store = -1;
+	*net = -1;
+	for (round = 0; round < 200; round++) {
+		*store = -1;
+		*net = -1;
+		count = children_of(daemon, children, 8U);
+		if (count == 2U) {
+			for (i = 0U; i < count; i++) {
+				found = descriptors_of(children[i], links, numbers, 64U);
+				for (j = 0U; j < found; j++) {
+					if (strcmp(links[j], users) == 0)
+						break;
+				}
+				if (j < found)
+					*store = children[i];
+				else
+					*net = children[i];
+			}
+			if (*store > 0 && *net > 0)
+				break;
+		}
+		sleep_milliseconds(10);
+	}
+	CHECK(*store > 0 && *net > 0);
+}
+
+/* SIGKILL on the starting process ends both store and workers' parent within 5 seconds. */
+static void
+daemon_sigkill_basic(
+	const char *daemon,
+	const char *base)
+{
+	char sub[1024];
+	char directory[1080];
+	char socket_path[1080];
+	char log[1080];
+	pid_t pids[2];
+	int vanished[2];
+	pid_t process;
+	pid_t store;
+	pid_t net;
+	int client;
+	int status;
+
+	/* Prepares a fresh directory and starts the daemon. */
+	(void)snprintf(sub, sizeof(sub), "%s/1", base);
+	CHECK(mkdir(sub, 0700) == 0);
+	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
+	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
+	(void)snprintf(log, sizeof(log), "%s/daemon.log", sub);
+	process = start_daemon(daemon, directory, socket_path, log);
+	CHECK(process > 0);
+	if (process < 0)
+		return;
+
+	/* Confirms the daemon serves requests and locates both children. */
+	client = connect_daemon(socket_path);
+	CHECK(client >= 0);
+	if (client >= 0) {
+		CHECK(ask_list_ok(client, 1U));
+		(void)close(client);
+	}
+	wait_children(process, directory, &store, &net);
+
+	/* Sends SIGKILL to the starting process and checks both children exit within 5 seconds. */
+	CHECK(kill(process, SIGKILL) == 0);
+	status = wait_exit(process);
+	CHECK(status >= 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	pids[0] = store;
+	pids[1] = net;
+	wait_all_gone(pids, vanished, 2U, 5000);
+	CHECK(vanished[0]);
+	CHECK(vanished[1]);
+
+	/* Cleans up any leftover tracked processes when a check failed. */
+	if (!vanished[0])
+		cleanup_pid(store);
+	if (!vanished[1])
+		cleanup_pid(net);
+}
+
+/* SIGKILL while a worker is running ends store, workers' parent and the worker. */
+static void
+daemon_sigkill_worker(
+	const char *daemon_sleeping,
+	const char *base)
+{
+	char sub[1024];
+	char directory[1080];
+	char socket_path[1080];
+	char log[1080];
+	pid_t pids[3];
+	int vanished[3];
+	pid_t process;
+	pid_t store;
+	pid_t net;
+	pid_t worker;
+	int client;
+	int status;
+
+	/* Prepares a fresh directory and starts the sleeping-worker daemon. */
+	(void)snprintf(sub, sizeof(sub), "%s/2", base);
+	CHECK(mkdir(sub, 0700) == 0);
+	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
+	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
+	(void)snprintf(log, sizeof(log), "%s/daemon.log", sub);
+	process = start_daemon(daemon_sleeping, directory, socket_path, log);
+	CHECK(process > 0);
+	if (process < 0)
+		return;
+
+	/* Waits until the daemon serves requests, locates both children and launches a worker job. */
+	client = connect_daemon(socket_path);
+	CHECK(client >= 0);
+	if (client >= 0)
+		CHECK(ask_list_ok(client, 19U));
+	wait_children(process, directory, &store, &net);
+	worker = -1;
+	if (client >= 0) {
+		CHECK(send_apple_sign_in(client, 20U));
+		if (net > 0)
+			worker = wait_worker(net);
+	}
+	CHECK(worker > 0);
+
+	/* Sends SIGKILL to the starting process and verifies store, net and worker all end. */
+	CHECK(kill(process, SIGKILL) == 0);
+	status = wait_exit(process);
+	CHECK(status >= 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	pids[0] = store;
+	pids[1] = net;
+	pids[2] = worker;
+	wait_all_gone(pids, vanished, 3U, 5000);
+	CHECK(vanished[0]);
+	CHECK(vanished[1]);
+	CHECK(vanished[2]);
+
+	/* Cleans up any leftover tracked processes when a check failed. */
+	if (!vanished[2])
+		cleanup_pid(worker);
+	if (!vanished[1])
+		cleanup_pid(net);
+	if (!vanished[0])
+		cleanup_pid(store);
+	if (client >= 0)
+		(void)close(client);
+}
+
+/* SIGKILL followed by restart in the same directory leaves no old processes and serves clients. */
+static void
+daemon_sigkill_restart(
+	const char *daemon,
+	const char *base)
+{
+	char sub[1024];
+	char directory[1080];
+	char socket_path[1080];
+	char log[1080];
+	unsigned char frame[256];
+	struct acp_header header;
+	long result;
+	long number;
+	size_t length;
+	pid_t old_pids[2];
+	int old_vanished[2];
+	pid_t new_pids[2];
+	int new_vanished[2];
+	pid_t first_process;
+	pid_t old_store;
+	pid_t old_net;
+	pid_t second_process;
+	pid_t new_store;
+	pid_t new_net;
+	int client;
+	int status;
+
+	/* Starts the first daemon and saves a named secret so user state is loaded. */
+	(void)snprintf(sub, sizeof(sub), "%s/3", base);
+	CHECK(mkdir(sub, 0700) == 0);
+	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
+	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
+	(void)snprintf(log, sizeof(log), "%s/daemon.log", sub);
+	first_process = start_daemon(daemon, directory, socket_path, log);
+	CHECK(first_process > 0);
+	if (first_process < 0)
+		return;
+	client = connect_daemon(socket_path);
+	CHECK(client >= 0);
+	if (client >= 0) {
+		length = make_request(frame, sizeof(frame), ACP_OP_SECRET_SAVE, 30U);
+		CHECK(length != 0U && send(client, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
+		CHECK(read_answer(client, &header, &result, &number) == 0 && header.op == ACP_OP_END && number == 0);
+		(void)close(client);
+	}
+	wait_children(first_process, directory, &old_store, &old_net);
+
+	/* Sends SIGKILL to the first starting process and immediately restarts in the same directory. */
+	CHECK(kill(first_process, SIGKILL) == 0);
+	status = wait_exit(first_process);
+	CHECK(status >= 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+
+	second_process = start_daemon(daemon, directory, socket_path, log);
+	CHECK(second_process > 0);
+	new_store = -1;
+	new_net = -1;
+	if (second_process > 0) {
+		/*
+		 * Waits for both children of the restarted daemon before connecting,
+		 * which guarantees the new daemon has already replaced socket_path.
+		 */
+		wait_children(second_process, directory, &new_store, &new_net);
+		CHECK(new_store != old_store && new_net != old_net);
+	}
+
+	/* Verifies the old processes are gone within 5 seconds and the new daemon answers. */
+	old_pids[0] = old_store;
+	old_pids[1] = old_net;
+	wait_all_gone(old_pids, old_vanished, 2U, 5000);
+	CHECK(old_vanished[0]);
+	CHECK(old_vanished[1]);
+	if (second_process > 0) {
+		client = connect_daemon(socket_path);
+		CHECK(client >= 0);
+		if (client >= 0) {
+			CHECK(ask_list_ok(client, 31U));
+			length = make_request(frame, sizeof(frame), ACP_OP_SECRET_LOAD, 32U);
+			CHECK(length != 0U && send(client, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
+			CHECK(read_answer(client, &header, &result, &number) == 0 && header.op == ACP_OP_SECRET && number == 0);
+			(void)close(client);
+		}
+		CHECK(kill(second_process, SIGTERM) == 0);
+		status = wait_exit(second_process);
+		CHECK(status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		if (status < 0)
+			cleanup_pid(second_process);
+		new_pids[0] = new_store;
+		new_pids[1] = new_net;
+		wait_all_gone(new_pids, new_vanished, 2U, 5000);
+		CHECK(new_vanished[0]);
+		CHECK(new_vanished[1]);
+		if (!new_vanished[0])
+			cleanup_pid(new_store);
+		if (!new_vanished[1])
+			cleanup_pid(new_net);
+	}
+
+	/* Cleans up any leftover old processes when a check failed. */
+	if (!old_vanished[0])
+		cleanup_pid(old_store);
+	if (!old_vanished[1])
+		cleanup_pid(old_net);
+}
+
+/* A client left connected during SIGKILL sees EOF within 5 seconds. */
+static void
+daemon_sigkill_client(
+	const char *daemon,
+	const char *base)
+{
+	char sub[1024];
+	char directory[1080];
+	char socket_path[1080];
+	char log[1080];
+	pid_t pids[2];
+	int vanished[2];
+	pid_t process;
+	pid_t store;
+	pid_t net;
+	int client;
+	int status;
+	int client_ended;
+
+	/* Starts the daemon and establishes a live client connection. */
+	(void)snprintf(sub, sizeof(sub), "%s/4", base);
+	CHECK(mkdir(sub, 0700) == 0);
+	(void)snprintf(directory, sizeof(directory), "%s/db", sub);
+	(void)snprintf(socket_path, sizeof(socket_path), "%s/sock", sub);
+	(void)snprintf(log, sizeof(log), "%s/daemon.log", sub);
+	process = start_daemon(daemon, directory, socket_path, log);
+	CHECK(process > 0);
+	if (process < 0)
+		return;
+	client = connect_daemon(socket_path);
+	CHECK(client >= 0);
+	if (client >= 0)
+		CHECK(ask_list_ok(client, 40U));
+	wait_children(process, directory, &store, &net);
+
+	/* Sends SIGKILL to the starting process while the client stays connected. */
+	CHECK(kill(process, SIGKILL) == 0);
+	status = wait_exit(process);
+	CHECK(status >= 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	client_ended = 0;
+	if (client >= 0)
+		client_ended = ends_within(client, 5000);
+	CHECK(client_ended);
+	pids[0] = store;
+	pids[1] = net;
+	wait_all_gone(pids, vanished, 2U, 5000);
+	CHECK(vanished[0]);
+	CHECK(vanished[1]);
+
+	/* Cleans up any leftover tracked processes and closes the client socket. */
+	if (!vanished[0])
+		cleanup_pid(store);
+	if (!vanished[1])
+		cleanup_pid(net);
+	if (client >= 0)
+		(void)close(client);
+}
+
+/* Runs the four starting-process SIGKILL scenarios. */
+static void
+daemon_sigkill(
+	const char *daemon,
+	const char *daemon_sleeping,
+	const char *base)
+{
+	/* Creates the parent directory for the four SIGKILL sub-runs. */
+	CHECK(mkdir(base, 0700) == 0);
+	daemon_sigkill_basic(daemon, base);
+	daemon_sigkill_worker(daemon_sleeping, base);
+	daemon_sigkill_restart(daemon, base);
+	daemon_sigkill_client(daemon, base);
+}
 #endif
 
 /* Runs one scenario. */
@@ -1005,6 +1719,8 @@ main(
 		job_result();
 	} else if (strcmp(argv[1], "daemon") == 0 && argc == 4) {
 		daemon_life(argv[2], argv[3]);
+	} else if (strcmp(argv[1], "sigkill") == 0 && argc == 5) {
+		daemon_sigkill(argv[2], argv[3], argv[4]);
 	} else {
 		return 2;
 	}
@@ -1013,6 +1729,7 @@ main(
 		return 2;
 	job_limits();
 	store_gone();
+	parent_gone();
 #endif
 	printf("%s: %u failures\n", argv[1], failures);
 	return failures == 0 ? 0 : 1;

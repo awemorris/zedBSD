@@ -88,6 +88,8 @@ static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
 static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static int box_img_has_source(const struct dom_element *element, const struct css_style *style);
+static int box_build_broken_alt(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct vm_string *text);
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
 static void box_counters_apply(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, int depth);
 static void box_counters_leave(struct layout_tree *tree, int depth);
@@ -2533,11 +2535,11 @@ layout_element_loaded_object(
 
 /*
  * Tells whether the box of an element has no boxes of its children's: an
- * <img>, <video>, <canvas>, <input>, <textarea>, <select>, <iframe> and a
- * loaded <object> (box_build_element makes them replaced; a replaced <svg> or
- * <object> is not told here, it is only known with the images).  An element
- * with display: contents makes no box of its own, so only an <iframe> and a
- * loaded <object> keep their children from it (contents is then not 0).
+ * <img>, <video>, <audio>, <canvas>, <input>, <textarea>, <select>, <iframe>
+ * and a loaded <object> (box_build_element makes them replaced; a replaced
+ * <svg> or <object> is not told here, it is only known with the images).  An
+ * element with display: contents makes no box of its own, so only an <iframe>
+ * and a loaded <object> keep their children from it (contents is then not 0).
  */
 int
 layout_element_childless(
@@ -2552,8 +2554,9 @@ layout_element_childless(
 		return 1;
 	if (contents)
 		return 0;
-	return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_CANVAS ||
-	    element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT;
+	return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO ||
+	    element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA ||
+	    element->tag == DOM_TAG_SELECT;
 }
 
 /*
@@ -2644,11 +2647,13 @@ layout_kind_of(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
 		kind->kind = LAYOUT_LINE_BREAK;
 
-	/* An <img>, a <video>, a <canvas>, or an <svg> or <object> whose data decoded as an image, is a replaced box. */
+	/* An <img>, a <video>, an <audio>, a <canvas>, or an <svg> or <object> whose data decoded as an image, is a replaced box. */
 	kind->replaced = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
 		kind->replaced = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
+		kind->replaced = 1;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)
 		kind->replaced = 1;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
 		kind->replaced = 1;
@@ -2839,10 +2844,27 @@ box_build_element(
 	int listable;
 	int skips;
 	struct css_style *own;
+	struct css_length auto_length;
 	const struct css_style *thumb_parent;
 	const struct img_bitmap *image;
+	const struct vm_string *alt_attr;
+	const struct vm_string *title_attr;
+	const struct vm_string *alt_text;
 	int64_t started;
 	float unused_density;
+	float image_density;
+	float broken_flag;
+	int image_looked;
+	int img_broken;
+	int broken_alt;
+	int broken_replaced;
+	int broken_quirks;
+	int has_width;
+	int has_height;
+	int flex_grid_item;
+	int inline_broken;
+	int has_source;
+	int writable;
 	int out_of_flow;
 	int ruby_text;
 	int floating;
@@ -2955,8 +2977,11 @@ box_build_element(
 	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
 	layout_button_style(element, style);
 
-	/* The image of an <svg>, or of an <object> or an image button whose resource decoded as an image, is kept for its box. */
+	/* The image of an <svg>, <img>, <object>, <embed>, or image button is looked up once before box classification. */
 	image = NULL;
+	image_density = 1.0f;
+	image_looked = 0;
+	img_broken = 0;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL) {
 		started = 0;
 		if (tree->construct_profile)
@@ -2966,14 +2991,27 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL &&
-	    (element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED ||
+	    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED ||
 	    (element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE))) {
 		started = 0;
 		if (tree->construct_profile)
 			started = layout_profile_construct_start();
-		image = tree->image_lookup(tree->image_context, css, element, style, 0, &unused_density);
+		if (element->tag == DOM_TAG_IMG) {
+			image = tree->image_lookup(tree->image_context, css, element, style, 0, &image_density);
+			image_looked = 1;
+		} else {
+			image = tree->image_lookup(tree->image_context, css, element, style, 0, &unused_density);
+		}
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+
+		/* Only an HTML <img> whose picture lookup returned NULL queries broken state. */
+		if (element->tag == DOM_TAG_IMG && image == NULL) {
+			broken_flag = 0.0f;
+			(void)tree->image_lookup(tree->image_context, css, element, style, LAYOUT_IMAGE_BROKEN, &broken_flag);
+			if (broken_flag > 0.0f)
+				img_broken = 1;
+		}
 	}
 
 	/* A foreignObject an svg's walk found is an absolute block, placed and scaled by what the svg's layout gives it. */
@@ -2991,6 +3029,57 @@ box_build_element(
 	atomic = kinds.atomic;
 	out_of_flow = kinds.out_of_flow;
 	floating = kinds.floating;
+
+	/* Classifies a broken HTML <img> into an alt-text block or a broken replaced box. */
+	broken_alt = 0;
+	broken_replaced = 0;
+	broken_quirks = 0;
+	has_width = 0;
+	has_height = 0;
+	inline_broken = 0;
+	alt_text = NULL;
+	if (img_broken != 0) {
+		alt_attr = dom_attribute_ascii(element, "alt");
+		title_attr = NULL;
+		if (alt_attr == NULL)
+			title_attr = dom_attribute_ascii(element, "title");
+		alt_text = alt_attr != NULL ? alt_attr : title_attr;
+		if (tree->document != NULL && tree->document->quirks == DOM_QUIRKS)
+			broken_quirks = 1;
+		if (style->width.unit != CSS_UNIT_AUTO)
+			has_width = 1;
+		if (style->height.unit != CSS_UNIT_AUTO)
+			has_height = 1;
+		flex_grid_item = 0;
+		if (parent != NULL && !out_of_flow &&
+		    (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+		     parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID))
+			flex_grid_item = 1;
+		if (style->display == CSS_DISPLAY_INLINE && !out_of_flow && floating == CSS_FLOAT_NONE && !flex_grid_item && parent != NULL)
+			inline_broken = 1;
+
+		/* Non-empty fallback text builds a non-replaced block, except sized inline images without alt. */
+		if (alt_text != NULL && alt_text->length != 0) {
+			if (alt_attr == NULL && inline_broken &&
+			    ((has_width && has_height) || (broken_quirks && (has_width || has_height)))) {
+				broken_replaced = 1;
+			} else {
+				broken_alt = 1;
+				replaced = 0;
+				kind = LAYOUT_BLOCK;
+				if (parent != NULL && !out_of_flow && floating == CSS_FLOAT_NONE && !flex_grid_item &&
+				    (style->display == CSS_DISPLAY_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK ||
+				     style->display == CSS_DISPLAY_INLINE_TABLE || style->display == CSS_DISPLAY_INLINE_GRID ||
+				     style->display == CSS_DISPLAY_INLINE_FLEX))
+					atomic = 1;
+			}
+		} else if (alt_attr == NULL) {
+			/* Without alt or title, an image with a source keeps its replaced box with a 16px broken icon. */
+			has_source = box_img_has_source(element, style);
+			if (has_source != 0)
+				broken_replaced = 1;
+		}
+	}
 
 	/* A ruby's annotation is an atomic block that its base's line places. */
 	ruby_text = 0;
@@ -3010,7 +3099,10 @@ box_build_element(
 	started = 0;
 	if (tree->construct_profile)
 		started = layout_profile_construct_start();
-	box = box_new(tree, kind, &element->node, style, box_writable(style, &element->node, parent, replaced, out_of_flow, floating, atomic));
+	writable = box_writable(style, &element->node, parent, replaced, out_of_flow, floating, atomic);
+	if (broken_alt != 0)
+		writable = LAYOUT_WRITABLE_YES;
+	box = box_new(tree, kind, &element->node, style, writable);
 	if (box == NULL) {
 		error = ENOMEM;
 		goto done;
@@ -3022,6 +3114,53 @@ box_build_element(
 	box->floating = floating;
 	box->atomic = atomic;
 	box->svg_fo = foreign;
+
+	/* Adjusts the writable style copy of a broken image with alternative text. */
+	if (broken_alt != 0) {
+		box->broken = (unsigned char)(broken_quirks ? 2 : 1);
+		own = layout_style_w(tree, box);
+		if (own == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
+		if (inline_broken && !broken_quirks) {
+			/* Inline broken images in standards mode size to their icon and text. */
+			auto_length.value = 0.0f;
+			auto_length.offset = 0.0f;
+			auto_length.unit = CSS_UNIT_AUTO;
+			own->width = auto_length;
+			own->height = auto_length;
+			own->aspect_ratio = 0.0f;
+			own->aspect_auto = 0;
+		} else if (inline_broken && broken_quirks && (has_width || has_height)) {
+			/* Quirks-mode inline broken images keep dimensions, square a lone side, and use bottom-edge baseline. */
+			if (has_width && !has_height) {
+				if (own->width.unit == CSS_UNIT_PX) {
+					own->height = own->width;
+				} else {
+					own->aspect_ratio = 1.0f;
+					own->aspect_auto = 0;
+				}
+			} else if (has_height && !has_width) {
+				if (own->height.unit == CSS_UNIT_PX) {
+					own->width = own->height;
+				} else {
+					own->aspect_ratio = 1.0f;
+					own->aspect_auto = 0;
+				}
+			}
+			if (own->overflow_x == CSS_OVERFLOW_VISIBLE)
+				own->overflow_x = CSS_OVERFLOW_HIDDEN;
+			if (own->overflow_y == CSS_OVERFLOW_VISIBLE)
+				own->overflow_y = CSS_OVERFLOW_HIDDEN;
+		} else if (!inline_broken) {
+			/* Non-inline broken images keep dimensions and clip overflow without altering inline-block baselines. */
+			if (own->overflow_x == CSS_OVERFLOW_VISIBLE)
+				own->overflow_x = CSS_OVERFLOW_CLIP;
+			if (own->overflow_y == CSS_OVERFLOW_VISIBLE)
+				own->overflow_y = CSS_OVERFLOW_CLIP;
+		}
+	}
 
 	/* An annotation's box takes the style of its atomic block, in its own copy. */
 	if (ruby_text) {
@@ -3037,15 +3176,24 @@ box_build_element(
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
 		box->replaced = 1;
-		if (image != NULL)
+		if (image_looked != 0) {
 			box->image = image;
-		else if (tree->image_lookup != NULL) {
+			box->image_density = image_density;
+		} else if (image != NULL) {
+			box->image = image;
+		} else if (tree->image_lookup != NULL &&
+			 !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AUDIO)) {
 			started = 0;
 			if (tree->construct_profile)
 				started = layout_profile_construct_start();
 			box->image = tree->image_lookup(tree->image_context, css, element, box->style, 0, &box->image_density);
 			if (tree->construct_profile)
 				layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+		}
+		if (broken_replaced != 0) {
+			box->broken = (unsigned char)(broken_quirks ? 2 : 1);
+			box->natural_width = layout_from_px(16.0f * box->style->zoom_eff);
+			box->natural_height = layout_from_px(16.0f * box->style->zoom_eff);
 		}
 	}
 
@@ -3102,6 +3250,16 @@ box_build_element(
 	/* A line break and a break opportunity have no boxes below them, whatever a script put in the element or a rule generates there. */
 	if (kind == LAYOUT_LINE_BREAK || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR)) {
 		error = 0;
+		goto done;
+	}
+
+	/* A broken <img> with alternative text builds its anonymous icon and text children without DOM children or pseudos. */
+	if (broken_alt != 0) {
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
+		error = box_build_broken_alt(tree, box, style, alt_text);
+		if (error == 0)
+			error = box_fix_children(tree, box);
 		goto done;
 	}
 
@@ -4973,6 +5131,102 @@ box_pseudo_image(
 	box_append(generated, picture);
 
 	/* Succeeded: the picture has its box. */
+	return 0;
+}
+
+/* Tells whether an HTML <img> declares any image source via attributes, <picture> <source>, or content: url(). */
+static int
+box_img_has_source(
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	const struct dom_node *child;
+	const struct vm_string *value;
+	int in_picture;
+	int is_source;
+
+	/* Direct src, srcset, or content: url() supplies a source. */
+	value = dom_attribute_ascii(element, "src");
+	if (value != NULL)
+		return 1;
+	value = dom_attribute_ascii(element, "srcset");
+	if (value != NULL)
+		return 1;
+	value = layout_content_url(element, style);
+	if (value != NULL)
+		return 1;
+
+	/* Inside a <picture>, any preceding <source> element supplies candidate sources. */
+	in_picture = 0;
+	if (element->node.parent != NULL)
+		in_picture = dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE);
+	if (in_picture != 0) {
+		/* Scans preceding siblings inside <picture> for a <source> candidate. */
+		for (child = element->node.parent->first_child; child != NULL && child != &element->node; child = child->next) {
+			is_source = dom_element_is(child, DOM_NS_HTML, DOM_TAG_SOURCE);
+			if (is_source != 0)
+				return 1;
+		}
+	}
+
+	/* No source attribute or candidate element exists. */
+	return 0;
+}
+
+/* Builds the floated 16px broken-image icon and anonymous alternative-text box under a broken <img> block. */
+static int
+box_build_broken_alt(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *style,
+	const struct vm_string *text)
+{
+	struct css_style made;
+	struct layout_box *icon;
+	struct layout_box *text_box;
+	uint16_t *units;
+	size_t length;
+	size_t index;
+	int side;
+
+	/* Builds the floated anonymous replaced icon box on the inline-start side. */
+	box_anonymous_style(style, &made);
+	side = CSS_FLOAT_LEFT;
+	if (style->direction == CSS_DIRECTION_RTL)
+		side = CSS_FLOAT_RIGHT;
+	made.display = CSS_DISPLAY_BLOCK;
+	made.float_side = side;
+	made.zoom_eff = style->zoom_eff;
+	icon = box_new(tree, LAYOUT_BLOCK, NULL, &made, box_writable(&made, NULL, box, 1, 0, side, 0));
+	if (icon == NULL)
+		return ENOMEM;
+	icon->replaced = 1;
+	icon->floating = side;
+	icon->broken = 1;
+	icon->image_density = 1.0f;
+	icon->natural_width = layout_from_px(16.0f * made.zoom_eff);
+	icon->natural_height = layout_from_px(16.0f * made.zoom_eff);
+	box_append(box, icon);
+
+	/* Copies the alternative text units once into the layout arena. */
+	length = (size_t)text->length;
+	if (length > SIZE_MAX / sizeof(uint16_t))
+		return ENOMEM;
+	units = wb_arena_alloc(&tree->arena, length * sizeof(uint16_t));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < length; index++)
+		units[index] = vm_string_at(text, index);
+
+	/* Creates the anonymous text box inheriting the image's computed text style. */
+	text_box = box_new(tree, LAYOUT_TEXT, NULL, style, LAYOUT_WRITABLE_NO);
+	if (text_box == NULL)
+		return ENOMEM;
+	text_box->text = units;
+	text_box->text_length = length;
+	box_append(box, text_box);
+
+	/* Succeeded: the broken image's icon and alternative text boxes are appended. */
 	return 0;
 }
 
