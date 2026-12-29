@@ -34,7 +34,8 @@ static int attr_qualified(struct vm_heap *heap, const struct dom_attribute *attr
 static int attr_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int attr_argument(struct vm_realm *realm, vm_value value, struct dom_attr **attr);
 static int attr_namespace_arguments(struct vm_realm *realm, const vm_value *args, unsigned count, struct vm_string **uri, struct vm_string **local);
-static int attr_attach(struct vm_realm *realm, struct dom_element *element, struct dom_attr *attr, vm_value *result);
+static int attr_set_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *prefix, vm_value *result);
+static int attr_attach(struct vm_realm *realm, struct dom_element *element, struct dom_attr *attr, const char *prefix, vm_value *result);
 static int attr_detach(struct vm_realm *realm, struct dom_element *element, struct dom_attribute *record, vm_value *result);
 static int attr_find_or_null(struct vm_realm *realm, struct dom_element *element, struct dom_attribute *record, vm_value *result);
 static int map_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
@@ -48,6 +49,8 @@ static int map_item(struct vm_realm *realm, vm_value this_value, const vm_value 
 static int map_get_named_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int map_get_named_item_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int map_set_named_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int map_set_named_item_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int map_set_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *prefix, vm_value *result);
 static int map_remove_named_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int map_remove_named_item_ns(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -100,7 +103,7 @@ static const struct bind_operation map_operations[] = {
 	{ "getNamedItem", 1, map_get_named_item },
 	{ "getNamedItemNS", 2, map_get_named_item_ns },
 	{ "setNamedItem", 1, map_set_named_item },
-	{ "setNamedItemNS", 1, map_set_named_item },
+	{ "setNamedItemNS", 1, map_set_named_item_ns },
 	{ "removeNamedItem", 1, map_remove_named_item },
 	{ "removeNamedItemNS", 2, map_remove_named_item_ns },
 	{ NULL, 0, NULL }
@@ -301,7 +304,7 @@ bind_get_attribute_node_ns(
 }
 
 /*
- * Puts an Attr on the element, and reports the one it replaced (setAttributeNode, setAttributeNodeNS).
+ * Puts an Attr on the element, and reports the one it replaced (setAttributeNode).
  */
 int
 bind_set_attribute_node(
@@ -311,24 +314,32 @@ bind_set_attribute_node(
 	unsigned count,
 	vm_value *result)
 {
-	struct dom_element *element;
-	struct dom_attr *attr;
 	int status;
 
-	/* The element and the Attr, which is required. */
-	status = attr_element_this(realm, this_value, &element);
-	if (status != 0)
-		return status;
-	if (count < 1U) {
-		status = vm_throw_type_error(realm, "setAttributeNode requires an argument.");
-		return status;
-	}
-	status = attr_argument(realm, args[0], &attr);
+	/* The Attr goes on. */
+	status = attr_set_node(realm, this_value, args, count, "Failed to execute 'setAttributeNode' on 'Element'", result);
 	if (status != 0)
 		return status;
 
-	/* The Attr goes on, and the one it replaced comes back. */
-	status = attr_attach(realm, element, attr, result);
+	/* Succeeded: the Attr is on the element. */
+	return 0;
+}
+
+/*
+ * The same under its other name (setAttributeNodeNS), which its exceptions tell.
+ */
+int
+bind_set_attribute_node_ns(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The Attr goes on. */
+	status = attr_set_node(realm, this_value, args, count, "Failed to execute 'setAttributeNodeNS' on 'Element'", result);
 	if (status != 0)
 		return status;
 
@@ -761,7 +772,12 @@ attr_value_set(
 {
 	struct dom_attr *attr;
 	struct vm_string *value;
+	vm_value judged;
+	size_t mark;
 	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
 
 	/* The Attr and the new value. */
 	*result = VM_VALUE_UNDEFINED;
@@ -772,13 +788,21 @@ attr_value_set(
 	if (status != 0)
 		return status;
 
+	/* The value of an Attr on an element is judged as that element's attribute; script may run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &judged);
+	judged = vm_value_cell(value);
+	if (attr->owner != NULL)
+		status = bind_trusted_attribute(realm, attr->owner, attr->self.ns, attr->self.name, "Failed to set the 'value' property on 'Attr'", &judged);
+
 	/* The attribute takes it. */
-	status = dom_attr_set_value(attr, value);
+	if (status == 0)
+		status = dom_attr_set_value(attr, (struct vm_string *)vm_value_as_cell(judged));
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Succeeded: the value is set. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports the element the attribute is on (ownerElement), or null. */
@@ -1045,16 +1069,54 @@ attr_namespace_arguments(
 	return 0;
 }
 
+/* Puts the Attr given to the element of this_value and reports the one it replaced; prefix starts an exception of the document. */
+static int
+attr_set_node(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	const char *prefix,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_attr *attr;
+	int status;
+
+	/* The element and the Attr, which is required. */
+	status = attr_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "setAttributeNode requires an argument.");
+		return status;
+	}
+	status = attr_argument(realm, args[0], &attr);
+	if (status != 0)
+		return status;
+
+	/* The Attr goes on, and the one it replaced comes back. */
+	status = attr_attach(realm, element, attr, prefix, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Attr is on the element. */
+	return 0;
+}
+
 /*
  * Puts an Attr on an element and reports the Attr it replaced (or null).
  * The replaced Attr is given its object before anything changes, since the
- * notifications that follow can collect an Attr nothing refers to.
+ * notifications that follow can collect an Attr nothing refers to.  A document
+ * that requires trusted values judges the value first; prefix starts its
+ * exception.
  */
 static int
 attr_attach(
 	struct vm_realm *realm,
 	struct dom_element *element,
 	struct dom_attr *attr,
+	const char *prefix,
 	vm_value *result)
 {
 	struct bind_window *window;
@@ -1062,12 +1124,27 @@ attr_attach(
 	struct dom_attr *replaced;
 	struct vm_cell *old_root;
 	vm_value old_value;
+	vm_value judged;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &old_value);
+	vm_pin_local(realm->heap, &judged);
+
+	/* The Attr's value is judged as a string before it goes on; script may run. */
+	judged = vm_value_cell(dom_attr_record(attr)->value);
+	status = bind_trusted_attribute(realm, element, attr->self.ns, attr->self.name, prefix, &judged);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* An Attr on no element takes the string the judgement left; one on an element is left for the attach to refuse. */
+	if (attr->owner == NULL) {
+		status = dom_attr_set_value(attr, (struct vm_string *)vm_value_as_cell(judged));
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
 
 	/* The Attr that is to leave is wrapped and kept first. */
 	window = bind_window_of(realm);
@@ -1567,13 +1644,54 @@ map_get_named_item_ns(
 	return 0;
 }
 
-/* Puts an Attr on the element and reports the one it replaced (setNamedItem, setNamedItemNS). */
+/* Puts an Attr on the element and reports the one it replaced (setNamedItem). */
 static int
 map_set_named_item(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The Attr goes on. */
+	status = map_set_item(realm, this_value, args, count, "Failed to execute 'setNamedItem' on 'NamedNodeMap'", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Attr is on the element. */
+	return 0;
+}
+
+/* The same under its other name (setNamedItemNS), which its exceptions tell. */
+static int
+map_set_named_item_ns(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The Attr goes on. */
+	status = map_set_item(realm, this_value, args, count, "Failed to execute 'setNamedItemNS' on 'NamedNodeMap'", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the Attr is on the element. */
+	return 0;
+}
+
+/* Puts the Attr given to the element of a NamedNodeMap and reports the one it replaced; prefix starts an exception of the document. */
+static int
+map_set_item(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	const char *prefix,
 	vm_value *result)
 {
 	struct dom_element *element;
@@ -1593,7 +1711,7 @@ map_set_named_item(
 		return status;
 
 	/* The Attr goes on, and the one it replaced comes back. */
-	status = attr_attach(realm, element, attr, result);
+	status = attr_attach(realm, element, attr, prefix, result);
 	if (status != 0)
 		return status;
 

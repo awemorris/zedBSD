@@ -180,7 +180,7 @@ static const struct bind_operation element_operations[] = {
 	{ "getAttributeNode", 1, bind_get_attribute_node },
 	{ "getAttributeNodeNS", 2, bind_get_attribute_node_ns },
 	{ "setAttributeNode", 1, bind_set_attribute_node },
-	{ "setAttributeNodeNS", 1, bind_set_attribute_node },
+	{ "setAttributeNodeNS", 1, bind_set_attribute_node_ns },
 	{ "removeAttributeNode", 1, bind_remove_attribute_node },
 	{ "getElementsByTagName", 1, bind_get_elements_by_tag_name },
 	{ "getElementsByTagNameNS", 2, bind_get_elements_by_tag_name_ns },
