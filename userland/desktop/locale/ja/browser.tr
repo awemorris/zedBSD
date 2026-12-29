@@ -21,5 +21,11 @@ msg	Block	ブロック
 msg	Press Esc to leave full screen	Esc キーで全画面を終了
 # userland/desktop/locale/browser.keys:16
 msg	Swipe up from the bottom edge to leave full screen	下の端から上へ払うと全画面を終了
+# userland/desktop/browser/shell/files.c:71
+msg	Choose File	ファイルを選択
+# userland/desktop/browser/shell/files.c:79
+msg	Files for this page	このページで使えるファイル
+# userland/desktop/browser/shell/files.c:83
+msg	All files	すべてのファイル
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新しいタブ
