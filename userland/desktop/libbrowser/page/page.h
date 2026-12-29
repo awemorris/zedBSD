@@ -874,6 +874,9 @@ struct page_picker {
 	float widest_size;
 	layout_unit widest;
 
+	int press_held;				/* the main button's press that opened it is still down */
+	double wheel_rest;			/* the wheel's distance not yet a whole row, in pixels */
+
 	/* Where the last page_paint put it (placed: it did). */
 	int placed;
 	struct layout_rect anchor;		/* the select's border box */
@@ -1441,6 +1444,9 @@ struct page {
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list (page/picker.c). */
 	struct page_picker picker;
+	/* The button of a mouse press the picker took, whose release it takes too (-1: none), and the finger it took (its moves, up, cancel and tap; 0: none). */
+	int picker_press;
+	uint32_t picker_touch;
 	/* The type-ahead of a select (its picker's, or a closed one's): the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -2145,6 +2151,13 @@ void page_picker_place(struct page *page);
 int page_picker_paint(struct page *page);
 int page_picker_key(struct page *page, const char *key, const char *text, unsigned modifiers, int pressed, int *taken);
 void page_picker_release(struct page *page);
+int page_picker_busy(const struct page *page);
+int page_picker_hit(const struct page *page, int x, int y);
+int page_picker_button(struct page *page, const struct page_pointer *pointer, int pressed, int *taken);
+int page_picker_move(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
+int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
+int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);

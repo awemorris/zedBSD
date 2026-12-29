@@ -717,6 +717,7 @@ page_create_in(
 	page_autofocus_init(created);
 
 	/* A page starts in a view that has its program's focus (the view says otherwise). */
+	created->picker_press = -1;
 	created->window_focused = 1;
 
 	/* The tally of its frames, and the list of its canvases that have a spare picture. */

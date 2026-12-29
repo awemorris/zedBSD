@@ -21,6 +21,13 @@
  * Enter and Tab choose it, Alt with Up or Down chooses it too, and Escape
  * closes.  The value changes only when a row is chosen (or when the picker is
  * closed after the keys moved the highlight), with input and change.
+ *
+ * A press of the main button on a select opens it (the default action of
+ * mousedown), and dragging to a row and letting go chooses it.  While it is
+ * open the pointer is the picker's too: it takes every press and its release,
+ * with the moves and the wheel, and a press or a wheel outside it closes it.
+ * Releasing a row, or a finger's tap on one, chooses it; the select then gets
+ * pointerup, mouseup and click.
  */
 
 #include "page/page.h"
@@ -29,9 +36,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How a picker's row is chosen: with a click that follows, or without. */
+/* How a picker's row is chosen: with a click that follows, without one, or with the release of a button first. */
 #define PICKER_ACCEPT_CLICK	0
 #define PICKER_ACCEPT_QUIET	1
+#define PICKER_ACCEPT_MOUSE	2
 
 /* The room before an option in an optgroup, after the text's start, and to the right of the widest row (CSS pixels). */
 #define PICKER_NESTED		20
@@ -48,6 +56,7 @@ static int picker_sync(struct page *page);
 static int picker_rows_build(struct page *page);
 static int picker_rows_add(struct page *page, struct dom_element *element, int group, int nested);
 static long picker_index(const struct page *page, const struct dom_element *element);
+static struct dom_element *picker_row_at(const struct page *page, int x, int y);
 static struct dom_element *picker_choosable_from(const struct page *page, long from, long step);
 static struct dom_element *picker_move(const struct page *page, long rows);
 static void picker_fix(struct page *page);
@@ -252,6 +261,283 @@ page_picker_key(
 		picker_highlight(page, target);
 
 	/* Succeeded: the key is the picker's. */
+	return 0;
+}
+
+/*
+ * Tells whether the picker takes the pointer: it is open, or a press or a
+ * finger it took is not over.
+ */
+int
+page_picker_busy(
+	const struct page *page)
+{
+	return page->picker.owner != NULL || page->picker_press >= 0 || page->picker_touch != 0U;
+}
+
+/*
+ * Tells whether a point (in the page's document, in pixels) is in the open
+ * picker.
+ */
+int
+page_picker_hit(
+	const struct page *page,
+	int x,
+	int y)
+{
+	const struct page_picker *picker;
+	layout_unit at_x;
+	layout_unit at_y;
+
+	picker = &page->picker;
+	if (picker->owner == NULL || !picker->placed)
+		return 0;
+	at_x = (layout_unit)x * LAYOUT_UNIT;
+	at_y = (layout_unit)y * LAYOUT_UNIT;
+	return at_x >= picker->x && at_x < picker->x + picker->width && at_y >= picker->y && at_y < picker->y + picker->height;
+}
+
+/*
+ * Takes a press or a release of a button (or of a tap's finger) for the
+ * picker: *taken says the page hears nothing of it.  Returns 0 or an error
+ * number.
+ */
+int
+page_picker_button(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int pressed,
+	int *taken)
+{
+	struct dom_element *row;
+	uint32_t contact;
+	int own;
+	int inside;
+	int open;
+
+	*taken = 0;
+	contact = pointer->contact;
+	own = contact != 0U && contact == page->picker_touch;
+
+	/* A press closes an open picker or is inside it; with none open, the press (unless a finger it took) is the page's. */
+	if (pressed) {
+		if (page->picker.owner == NULL && !own) {
+			page->picker_press = -1;
+			return 0;
+		}
+		open = picker_sync(page);
+		if (!open && !own)
+			return 0;
+		if (open) {
+			inside = page_picker_hit(page, pointer->x, pointer->y);
+			if (inside) {
+				row = picker_row_at(page, pointer->x, pointer->y);
+				if (row != NULL && row != page->picker.highlight) {
+					page->picker.highlight = row;
+					page->focus_generation++;
+				}
+			} else {
+				*taken = 1;
+				if (contact == 0U)
+					page->picker_press = pointer->button;
+				return page_picker_close(page, 1);
+			}
+		}
+		if (contact == 0U)
+			page->picker_press = pointer->button;
+		*taken = 1;
+		return 0;
+	}
+
+	/* The release of a press the picker took: on a row it chooses it. */
+	if ((contact == 0U && page->picker_press == pointer->button) || own) {
+		page->picker_press = -1;
+		if (own)
+			page->picker_touch = 0;
+		*taken = 1;
+		open = picker_sync(page);
+		if (!open)
+			return 0;
+		row = picker_row_at(page, pointer->x, pointer->y);
+		if (row == NULL)
+			return 0;
+		return picker_accept(page, row, PICKER_ACCEPT_MOUSE);
+	}
+
+	/* The release of the press that opened it: on a row it chooses it, elsewhere the page hears it. */
+	if (contact == 0U && page->picker.owner != NULL && page->picker.press_held && pointer->button == BROWSER_BUTTON_PRIMARY) {
+		open = picker_sync(page);
+		page->picker.press_held = 0;
+		if (!open)
+			return 0;
+		row = picker_row_at(page, pointer->x, pointer->y);
+		if (row == NULL)
+			return 0;
+		*taken = 1;
+		return picker_accept(page, row, PICKER_ACCEPT_MOUSE);
+	}
+
+	/* Succeeded: it is the page's. */
+	return 0;
+}
+
+/*
+ * Takes a move of the pointer while the picker is open: the row under it is
+ * highlighted (the keys' choice stays), and the page hears nothing.
+ */
+int
+page_picker_move(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int *taken)
+{
+	struct dom_element *row;
+	int open;
+
+	*taken = 0;
+	open = picker_sync(page);
+	if (!open)
+		return 0;
+	*taken = 1;
+	row = picker_row_at(page, pointer->x, pointer->y);
+	if (row != NULL && row != page->picker.highlight) {
+		page->picker.highlight = row;
+		page->focus_generation++;
+	}
+	return 0;
+}
+
+/*
+ * Takes a turn of the wheel while the picker is open: over it, the list
+ * scrolls by whole rows (what is left of a row is kept); elsewhere, the picker
+ * closes and the page does not scroll.
+ */
+int
+page_picker_wheel(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int *taken)
+{
+	struct page_picker *picker;
+	double row;
+	long rows;
+	long first;
+	long last;
+	int inside;
+	int open;
+
+	*taken = 0;
+	open = picker_sync(page);
+	if (!open)
+		return 0;
+	*taken = 1;
+	inside = page_picker_hit(page, pointer->x, pointer->y);
+	if (!inside)
+		return page_picker_close(page, 1);
+
+	/* The distance, in rows; the rest is kept for the next turn. */
+	picker = &page->picker;
+	row = (double)layout_to_px(picker->row);
+	if (row <= 0.0)
+		return 0;
+	picker->wheel_rest += pointer->delta_y;
+	rows = (long)(picker->wheel_rest / row);
+	picker->wheel_rest -= (double)rows * row;
+	first = picker->first + rows;
+	last = picker->total - picker->shown;
+	if (first > last) {
+		first = last;
+		picker->wheel_rest = 0.0;
+	}
+	if (first < 0) {
+		first = 0;
+		picker->wheel_rest = 0.0;
+	}
+	if (first != picker->first) {
+		picker->first = first;
+		page->focus_generation++;
+	}
+	return 0;
+}
+
+/*
+ * Takes a finger (PAGE_TOUCH_*) for the picker: while it is open, a finger
+ * that goes down is the picker's (outside it, the picker closes), and so are
+ * its later events and the tap after it.
+ */
+int
+page_picker_touch(
+	struct page *page,
+	int kind,
+	uint32_t contact,
+	const struct page_pointer *pointer,
+	int *taken)
+{
+	int inside;
+	int open;
+
+	*taken = 0;
+
+	/* A finger down with no picker is not one it takes. */
+	if (kind == PAGE_TOUCH_DOWN) {
+		if (page->picker.owner == NULL) {
+			page->picker_touch = 0;
+			return 0;
+		}
+		open = picker_sync(page);
+		if (!open) {
+			page->picker_touch = 0;
+			return 0;
+		}
+		page->picker_touch = contact;
+		*taken = 1;
+		inside = page_picker_hit(page, pointer->x, pointer->y);
+		if (!inside)
+			return page_picker_close(page, 1);
+		return 0;
+	}
+
+	/* The rest of the finger it took (the tap after the up is taken by page_picker_button). */
+	if (contact == page->picker_touch && contact != 0U) {
+		*taken = 1;
+		if (kind == PAGE_TOUCH_CANCEL)
+			page->picker_touch = 0;
+	}
+	return 0;
+}
+
+/*
+ * The default action of mousedown on a select shown as a menu list: the
+ * picker opens, and the press held goes on to it (a drag chooses a row).
+ */
+int
+page_picker_press_default(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *node;
+	struct dom_element *select;
+	int error;
+
+	if (pointer->button != BROWSER_BUTTON_PRIMARY)
+		return 0;
+
+	/* The select the press is on (an option or a group of one stands for it). */
+	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION))
+		node = dom_option_select(node);
+	else if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP))
+		node = node->parent;
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_SELECT))
+		return 0;
+	select = (struct dom_element *)node;
+	error = page_picker_open(page, select);
+	if (error != 0)
+		return error;
+
+	/* A tap's press is not held: its release comes at once. */
+	if (page->picker.owner == select)
+		page->picker.press_held = pointer->contact == 0U;
 	return 0;
 }
 
@@ -626,6 +912,33 @@ picker_index(
 	return -1;
 }
 
+/* Finds the option under a point (the page's document, in pixels) in the open picker; NULL where there is none that can be chosen. */
+static struct dom_element *
+picker_row_at(
+	const struct page *page,
+	int x,
+	int y)
+{
+	const struct page_picker *picker;
+	layout_unit at_x;
+	layout_unit at_y;
+	long index;
+
+	picker = &page->picker;
+	if (picker->owner == NULL || !picker->placed || picker->row <= 0)
+		return NULL;
+	at_x = (layout_unit)x * LAYOUT_UNIT;
+	at_y = (layout_unit)y * LAYOUT_UNIT;
+	if (at_x < picker->x + picker->border || at_x >= picker->x + picker->width - picker->border - picker->thumb)
+		return NULL;
+	if (at_y < picker->y + picker->border)
+		return NULL;
+	index = picker->first + (long)((at_y - picker->y - picker->border) / picker->row);
+	if (index >= picker->first + picker->shown || index >= (long)picker->row_count || !picker->rows[index].choosable)
+		return NULL;
+	return picker->rows[index].element;
+}
+
 /* Finds the first option a person can choose from a row on, going by step (1 or -1); NULL when there is none. */
 static struct dom_element *
 picker_choosable_from(
@@ -790,6 +1103,7 @@ picker_accept(
 {
 	struct dom_element *select;
 	struct bind_mouse mouse;
+	struct page_pointer release;
 	struct layout_tree *tree;
 	struct layout_rect anchor;
 	layout_unit left;
@@ -828,6 +1142,21 @@ picker_accept(
 		(void)dom_select_choose(select, option, NULL, DOM_SELECT_ONLY);
 		if (dom_select_changed_since(select))
 			error = page_select_changed(page, select);
+	}
+
+	/*
+	 * A choice made with a button or a tap releases it over the select (at
+	 * its center, so that the select is what is hit).
+	 */
+	if (error == 0 && how == PICKER_ACCEPT_MOUSE && dom_is_connected(&select->node)) {
+		memset(&release, 0, sizeof(release));
+		release.x = (int)((anchor.x + anchor.width / 2) / LAYOUT_UNIT);
+		release.y = (int)((anchor.y + anchor.height / 2) / LAYOUT_UNIT);
+		release.client_x = release.x - (int)page->scroll_x;
+		release.client_y = release.y - (int)page->scroll_y;
+		release.button = BROWSER_BUTTON_PRIMARY;
+		release.clicks = 1;
+		error = page_pointer_mouse(page, PAGE_POINTER_RELEASE, &release, &canceled);
 	}
 
 	/* The click on the select, at its top left corner, whether or not the value changed. */
