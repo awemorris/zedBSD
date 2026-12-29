@@ -919,18 +919,6 @@ vm_object_page_isync_drop(
 	(void)page;
 }
 
-int
-vm_object_range_has_wired_mapping(
-	struct vm_object *owner,
-	uint64_t start,
-	uint64_t end)
-{
-	(void)owner;
-	(void)start;
-	(void)end;
-	return 0;
-}
-
 void
 vm_object_free_page(
 	struct vm_object_page *page)

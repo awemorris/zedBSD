@@ -1331,11 +1331,12 @@ struct css_keyframe {
 	size_t declaration_count;
 };
 
-/* An @keyframes rule: its name (an atom) and its keyframes in the order written. */
+/* An @keyframes rule: its name (an atom), its keyframes in the order written and the media list of the @media it is nested in (NULL: none). */
 struct css_keyframes_rule {
 	struct vm_string *name;
 	struct css_keyframe *frames;
 	size_t frame_count;
+	const struct css_media *media;
 };
 
 /* The kinds of value the syntax of a registered custom property takes (an @property rule's syntax descriptor). */

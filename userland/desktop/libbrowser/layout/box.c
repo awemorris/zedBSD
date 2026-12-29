@@ -5026,6 +5026,7 @@ box_build_pseudo(
 		box_anonymous_style(box->style, &bare);
 		bare.display = CSS_DISPLAY_INLINE;
 		bare.animation_name = style->animation_name;
+		bare.animation_tree = style->animation_tree;
 		bare.animation_more = style->animation_more;
 		own = &bare;
 	}

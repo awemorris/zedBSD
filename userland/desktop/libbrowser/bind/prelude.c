@@ -530,6 +530,10 @@ prelude_set_url(
 	} else {
 		status = window->host.url_set(window->host.context, wb_buffer_string(&text), text.length);
 	}
+
+	/* A frame's history keeps the URL too, for a move the embedding page asks of the document. */
+	if (status == 0)
+		bind_session_note_url(window, wb_buffer_string(&text));
 	wb_buffer_release(&text);
 	if (status == ENOMEM)
 		return status;
@@ -4754,45 +4758,64 @@ prelude_frame_attribute_navigate(
 }
 
 /*
- * Goes to a fragment of the document a frame's window shows, as an attribute
- * that names it asks: url is that document's URL with the fragment.  A
- * listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status.
+ * Goes to a fragment of the document a frame's window shows: url is that
+ * document's URL with the fragment, how says who asks (BIND_FRAGMENT_*).
+ * *moved is 1 when the document went there, 0 when a listener canceled it or
+ * nothing could move.  A listener's exception is dropped.  Returns 0, ENOMEM,
+ * or a fatal status.
  */
 int
 bind_frame_fragment(
 	struct bind_window *window,
-	const char *url)
+	const char *url,
+	int how,
+	int *moved)
 {
 	struct vm_heap *heap;
 	struct vm_string *text;
-	vm_value argument;
+	vm_value arguments[2];
 	vm_value returned;
 	size_t mark;
+	double answer;
+	int number;
 	int status;
 
 	/* A window that is gone, or one without the function, has nothing to move. */
+	*moved = 0;
 	if (window->detached || window->attribute_navigator == NULL)
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	heap = window->realm->heap;
 	mark = vm_pin_enter(heap);
-	vm_pin_local(heap, &argument);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = vm_value_int32(how);
+	vm_pin_local_values(heap, arguments, 2U);
 	vm_pin_local(heap, &returned);
 
 	/* The window's own function, as for an attribute that a script in the page sets. */
 	text = vm_string_from_utf8(heap, url, strlen(url));
 	if (text == NULL)
 		return vm_pin_return(heap, mark, ENOMEM);
-	argument = vm_value_cell(text);
-	status = vm_call(window->realm, vm_value_cell(window->attribute_navigator), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	arguments[0] = vm_value_cell(text);
+	status = vm_call(window->realm, vm_value_cell(window->attribute_navigator), VM_VALUE_UNDEFINED, arguments, 2, &returned);
 	if (status == VM_THROWN) {
 		window->realm->exception = VM_VALUE_UNDEFINED;
-		status = 0;
+		return vm_pin_return(heap, mark, 0);
+	}
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The function answers 2 when the document moved. */
+	number = vm_value_is_number(returned);
+	if (number) {
+		answer = vm_value_as_number(returned);
+		if (answer == 2.0)
+			*moved = 1;
 	}
 
-	/* Succeeded: gone, or the status of the call. */
-	return vm_pin_return(heap, mark, status);
+	/* Succeeded: gone, or canceled. */
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* setJointHook(function): the function of this window's prelude that the joint session history's natives call. */
@@ -10133,6 +10156,22 @@ prelude_animation_elapsed(
 	return 0;
 }
 
+/* animationRoot(declaration): the shadow root whose style rule wrote a computed declaration's animation-name; null for the document's. */
+static int
+prelude_animation_root(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	if (count < 1U)
+		return 0;
+	return bind_computed_animation_root(realm, args[0], result);
+}
+
 /* Converts a pseudo-element enum value to its CSS selector string, or NULL for the element itself. */
 static const char *
 prelude_pseudo_name(
@@ -15178,6 +15217,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationElapsed", 2, prelude_animation_elapsed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "animationRoot", 1, prelude_animation_root, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "animationRoot", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimations", 2, prelude_css_animations, NULL, &function);
 	if (status == 0)

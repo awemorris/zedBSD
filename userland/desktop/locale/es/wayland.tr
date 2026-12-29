@@ -3,9 +3,9 @@
 msg	Lock Screen	Bloquear pantalla
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	Cerrar sesión
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1039
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1064
 msg	Network	Red
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1037
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1062
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	Ethernet
@@ -85,11 +85,11 @@ msg	This key cannot be used for this request.	Esta llave no se puede usar para e
 msg	This key has no room for another registration.	Esta llave no tiene espacio para otro registro.
 # userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	No se pudo usar la llave de seguridad.
-# userland/desktop/wayland/accounts.c:225
+# userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	Vuelva a iniciar sesión en {1}
-# userland/desktop/wayland/accounts.c:238, userland/desktop/wayland/accounts.c:255
+# userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
 msg	Synchronizing has stopped.	La sincronización se ha detenido.
-# userland/desktop/wayland/accounts.c:252
+# userland/desktop/wayland/accounts.c:253
 msg	{1} accounts need you to sign in again	{1} cuentas necesitan que inicie sesión de nuevo
 # userland/desktop/wayland/admin-ask.c:992
 msg	Administrator permission	Permiso de administrador
@@ -421,6 +421,28 @@ msg	{1}% of the battery is left	Queda {1}% de batería
 msg	Battery critically low	Batería críticamente baja
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	Batería baja
+# userland/desktop/wayland/online-bar.c:299
+msg	Sync is not running	La sincronización no está en ejecución
+# userland/desktop/wayland/online-bar.c:306
+msg	Off - {1} changes waiting	Desactivado - {1} cambios pendientes
+# userland/desktop/wayland/online-bar.c:308
+msg	Off	Desactivado
+# userland/desktop/wayland/online-bar.c:318
+msg	{1} items could not be synced	No se pudieron sincronizar {1} elementos
+# userland/desktop/wayland/online-bar.c:326
+msg	Sign in again	Vuelve a iniciar sesión
+# userland/desktop/wayland/online-bar.c:328
+msg	The cloud storage is full	El almacenamiento en la nube está lleno
+# userland/desktop/wayland/online-bar.c:330
+msg	Needs your attention	Requiere tu atención
+# userland/desktop/wayland/online-bar.c:337
+msg	Offline	Sin conexión
+# userland/desktop/wayland/online-bar.c:344
+msg	Syncing {1} items	Sincronizando {1} elementos
+# userland/desktop/wayland/online-bar.c:346
+msg	Syncing...	Sincronizando...
+# userland/desktop/wayland/online-bar.c:352
+msg	Up to date	Al día
 # userland/desktop/wayland/power-dialog.c:357
 msg	Could not turn off	No se pudo apagar
 # userland/desktop/wayland/power-dialog.c:359
@@ -457,15 +479,15 @@ msg	Could not write the file ({1}).	No se pudo escribir el archivo ({1}).
 msg	The screen could not be read.	No se pudo leer la pantalla.
 # userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
 msg	This display cannot be captured.	No se puede capturar esta pantalla.
-# userland/desktop/wayland/shell.c:4737
+# userland/desktop/wayland/shell.c:4771
 msg	Window	Ventana
-# userland/desktop/wayland/shell.c:4741
+# userland/desktop/wayland/shell.c:4775
 msg	Administrator: {1}	Administrador: {1}
-# userland/desktop/wayland/shell.c:4747
+# userland/desktop/wayland/shell.c:4781
 msg	{1} (not responding)	{1} (no responde)
-# userland/desktop/wayland/shell.c:9117
+# userland/desktop/wayland/shell.c:9156
 msg	No other windows	No hay otras ventanas
-# userland/desktop/wayland/shell.c:9123
+# userland/desktop/wayland/shell.c:9162
 msg	Swipe left or right to choose · Swipe down to open	Deslice a izquierda o derecha para elegir · Deslice hacia abajo para abrir
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	Este equipo no puede suspenderse.
@@ -493,25 +515,27 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Suspensió
 msg	Sleep was cancelled: Wi-Fi was busy.	Suspensión cancelada: el Wi-Fi estaba ocupado.
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	Suspender
-# userland/desktop/wayland/status-panel.c:1045
+# userland/desktop/wayland/status-panel.c:1070
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1053, userland/desktop/wayland/volume.c:1669
+# userland/desktop/wayland/status-panel.c:1075
+msg	Cloud Storage	Almacenamiento en la nube
+# userland/desktop/wayland/status-panel.c:1083, userland/desktop/wayland/volume.c:1669
 msg	Input	Entrada
-# userland/desktop/wayland/status-panel.c:1054
+# userland/desktop/wayland/status-panel.c:1084
 msg	Tap to switch the language	Toque para cambiar de idioma
-# userland/desktop/wayland/status-panel.c:1063
+# userland/desktop/wayland/status-panel.c:1093
 msg	Battery	Batería
-# userland/desktop/wayland/status-panel.c:1065
+# userland/desktop/wayland/status-panel.c:1095
 msg	Charging	Cargando
-# userland/desktop/wayland/status-panel.c:1067
+# userland/desktop/wayland/status-panel.c:1097
 msg	Plugged in	Conectado
-# userland/desktop/wayland/status-panel.c:1073
+# userland/desktop/wayland/status-panel.c:1103
 msg	Settings	Ajustes
-# userland/desktop/wayland/status-panel.c:1144, userland/desktop/wayland/volume.c:717
+# userland/desktop/wayland/status-panel.c:1180, userland/desktop/wayland/volume.c:717
 msg	Sound	Sonido
-# userland/desktop/wayland/status-panel.c:1147, userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/status-panel.c:1183, userland/desktop/wayland/volume.c:722
 msg	Muted	Silenciado
-# userland/desktop/wayland/status-panel.c:1149
+# userland/desktop/wayland/status-panel.c:1185
 msg	No sound	Sin sonido
 # userland/desktop/wayland/volume.c:744
 msg	Mute	Silenciar

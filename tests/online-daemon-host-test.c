@@ -840,11 +840,11 @@ test_accountd_sync_hardening_and_urgent(void)
 	}
 	CHECK(got_store == 1);
 
-	/* Verifies reserved placeholder ops 13..18 return ENOTSUP. */
+	/* Verifies leave ops 13..18 validate missing account parameter with EINVAL. */
 	for (i = OL_OP_UNSENT; i <= OL_OP_RELEASE; i++) {
 		ans = NULL;
 		CHECK(send_sync_and_wait(w, i, "{}", 2000, &ans) == 0);
-		CHECK(json_err_code(ans) == ENOTSUP);
+		CHECK(json_err_code(ans) == EINVAL);
 		free(ans);
 	}
 

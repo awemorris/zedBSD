@@ -1179,8 +1179,8 @@ struct bind_host {
 	 * says the pointer is not active, EINVAL that the element is not in a document (may be NULL: no pointer is active).
 	 */
 	int (*pointer_capture)(void *context, struct dom_element *element, int32_t id, int op, int *answer);
-	/* Inserts into the active parser; ENOTSUP when no insertion point exists. */
-	int (*document_write)(void *context, const uint16_t *units, size_t length);
+	/* Inserts into the active parser; ENOTSUP when no insertion point exists.  cover is the write's (vm/gc.h), for the scripts in the text. */
+	int (*document_write)(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 	/*
 	 * Opens the document's stream: 0 with *replace 0 when the active parser is running a script (open then does nothing),
 	 * 0 with *replace 1 when there is no active parser (a script-created parser replaces the document), ENOTSUP while the
@@ -1497,8 +1497,17 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
-/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
-int bind_frame_fragment(struct bind_window *window, const char *url);
+/* Who asks a frame to go to a fragment of its document. */
+#define BIND_FRAGMENT_OWN	0	/* A window of the frame's origin: the entry is replaced when the URL is the same or the document still loads. */
+#define BIND_FRAGMENT_FOREIGN	1	/* Another origin's: always a new entry. */
+#define BIND_FRAGMENT_REPLACE	2	/* A replace(), or an object's or embed's source: the entry is replaced. */
+
+/*
+ * Goes to a fragment of the document a frame's window shows: url is that document's URL with the fragment, how one of
+ * BIND_FRAGMENT_*.  *moved: the document went there (0: a listener canceled it).  A listener's exception is dropped.
+ * Returns 0, ENOMEM, or a fatal status.
+ */
+int bind_frame_fragment(struct bind_window *window, const char *url, int how, int *moved);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
@@ -2068,17 +2077,19 @@ int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
 
-/* A file the person chose, read: its name and type as UTF-8, when it was changed, and its bytes. */
+/* A file the person chose, read: its name and type as UTF-8, when it was changed, its bytes, and where it was in the folder chosen. */
 struct bind_file {
 	const char *name;
 	const char *type;
 	int64_t modified_ms;
 	const void *data;
 	size_t length;
+	/* The path from the folder chosen, the folder's own name first (NULL: chosen by itself). */
+	const char *relative;
 };
 
 /*
- * Puts the files the person chose (at least one) into a file input, in place
+ * Puts the files the person chose (none for an empty folder) into a file input, in place
  * of those it had (clipboard.c); *changed is 0 when they are the ones it had
  * already.  Returns 0 or an error number.
  */
@@ -2204,7 +2215,8 @@ void bind_composition_clear(struct bind_window *window);
  * BIND_SELECT_KEPT when the point is still in the selection the pointer left,
  * else BIND_SELECT_REFUSED), and *answer is a BIND_SELECT_* of what came of it.
  * For a drop, BIND_SELECT_DRAG_POINT keeps the point as where a drop would land
- * (BIND_SELECT_REFUSED when it is inside the selection; nothing changes),
+ * (BIND_SELECT_REFUSED when it is inside what is dragged, see
+ * BIND_SELECT_DRAG_OWN; nothing changes),
  * BIND_SELECT_DRAG_PUT puts the caret at the point kept, and
  * BIND_SELECT_DRAG_SPAN selects from it to the selection's end (what a drop
  * put in) and forgets it.
@@ -2221,6 +2233,17 @@ void bind_composition_clear(struct bind_window *window);
 #define BIND_SELECT_DRAG_SPAN	0x200
 /* With bind_selection_point: BIND_SELECT_KEPT when the point is in the selection, whoever made it, else BIND_SELECT_REFUSED; nothing changes. */
 #define BIND_SELECT_HOLDS	0x400
+/*
+ * With bind_selection_point too.  BIND_SELECT_DRAG_KEEP keeps the selection as
+ * what is dragged, as a range the page's changes move along;
+ * BIND_SELECT_DRAG_TAKE selects what was kept again and forgets it
+ * (BIND_SELECT_REFUSED when nothing of it is left); BIND_SELECT_DRAG_OWN, with
+ * BIND_SELECT_DRAG_POINT, says that what is dragged was kept in this window: a
+ * point inside it is refused.
+ */
+#define BIND_SELECT_DRAG_KEEP	0x800
+#define BIND_SELECT_DRAG_TAKE	0x1000
+#define BIND_SELECT_DRAG_OWN	0x2000
 
 #define BIND_SELECT_DONE	0
 #define BIND_SELECT_REFUSED	1

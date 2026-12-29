@@ -106,6 +106,8 @@ struct bind_session {
 	int asked_replace;
 	/* The origin the frame's load last sent was judged from (NULL: the embedding document's), for the entry its document takes. */
 	char *load_initiator;
+	/* The URL the document showing has now, its own changes of it too (NULL: not known), for the page that embeds it (under the lock). */
+	char *shown_url;
 };
 
 /*
@@ -128,6 +130,8 @@ struct bind_history_copy {
 
 static const char *const session_types[] = { "push", "push", "replace", "reload", "traverse" };
 
+static char *session_strdup(const char *text, size_t length);
+static struct bind_session *session_of(const struct bind_window *window);
 static size_t session_tape_bytes(const struct bind_tape *tape);
 static int session_history_write(struct bind_window *window, int states, int side, struct bind_history_copy *copy, int *given, int *has);
 static int session_history_copy(struct bind_window *window, int side, struct bind_history_copy **copy);
@@ -204,6 +208,7 @@ session_release(
 	free(session->entries);
 	session_drop_pending(session);
 	free(session->load_initiator);
+	free(session->shown_url);
 	wb_mutex_destroy(&session->lock);
 	free(session);
 }
@@ -281,6 +286,32 @@ bind_session_ask(
 	wb_mutex_unlock(&session->lock);
 }
 
+/*
+ * Takes, once, whether the navigation another window asked of the frame
+ * replaces its entry (bind_session_ask): a later one does not inherit it.
+ */
+int
+bind_session_asked_replace(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+	int replace;
+
+	/* A frame without a history was asked nothing. */
+	session = element->frame_session;
+	if (session == NULL)
+		return 0;
+
+	/* Reads and clears the answer. */
+	wb_mutex_lock(&session->lock);
+	replace = session->asked_replace;
+	session->asked_replace = 0;
+	wb_mutex_unlock(&session->lock);
+
+	/* Succeeded: what was asked. */
+	return replace;
+}
+
 int
 bind_session_pending(
 	const struct dom_element *element)
@@ -312,6 +343,66 @@ bind_session_traversing(
 	traversing = session->pending == SESSION_TRAVERSE;
 	wb_mutex_unlock(&session->lock);
 	return traversing;
+}
+
+/*
+ * Writes into out the URL the document an element's frame shows has now,
+ * whichever agent runs it: the one it was loaded with, or what it changed it
+ * to since.  Returns 0, ENOENT when it is not known, or ENOMEM.
+ */
+int
+bind_session_url(
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	struct bind_session *session;
+	int error;
+
+	/* A frame without a history has no URL to tell. */
+	session = element->frame_session;
+	if (session == NULL)
+		return ENOENT;
+
+	/* Copies the URL, which the frame's thread may change. */
+	error = ENOENT;
+	wb_mutex_lock(&session->lock);
+
+	if (session->shown_url != NULL)
+		error = wb_buffer_append_string(out, session->shown_url);
+
+	wb_mutex_unlock(&session->lock);
+
+	/* Reports an unknown URL or a copy no memory was left for. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the URL. */
+	return 0;
+}
+
+/*
+ * Keeps the URL the document of a frame's window changed its own to (none is
+ * kept when there is no memory for the copy).
+ */
+void
+bind_session_note_url(
+	struct bind_window *window,
+	const char *url)
+{
+	struct bind_session *session;
+
+	/* Only a frame's window has a history. */
+	session = session_of(window);
+	if (session == NULL)
+		return;
+
+	/* Replaces the URL kept. */
+	wb_mutex_lock(&session->lock);
+
+	free(session->shown_url);
+	session->shown_url = session_strdup(url, strlen(url));
+
+	wb_mutex_unlock(&session->lock);
 }
 
 static char *
@@ -1141,6 +1232,13 @@ session_take(
 	/* The history is read and written under its lock, which no script of the page runs in (this document has none yet). */
 	wb_mutex_lock(&session->lock);
 	status = session_commit(session, origin, wb_buffer_string(&url), &doc, &from, &type, joint);
+
+	/* The page that embeds the frame reads the document's URL here (NULL when no memory is left for it). */
+	if (status == 0) {
+		free(session->shown_url);
+		session->shown_url = session_strdup(wb_buffer_string(&url), url.length);
+	}
+
 	wb_buffer_release(&url);
 	if (status != 0) {
 		wb_mutex_unlock(&session->lock);

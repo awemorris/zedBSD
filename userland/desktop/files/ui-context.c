@@ -22,6 +22,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* The submenus' numbers, past any row's. */
 #define CONTEXT_OPEN_WITH	100U
@@ -42,6 +43,7 @@ static void context_drop(struct fm_context *context);
 static void context_add(struct fm_context *context, unsigned parent, unsigned kind, const char *label, unsigned action, int enabled);
 static void context_submenu(struct fm_context *context, unsigned id, const char *label, int enabled);
 static void context_check(struct fm_context *context, unsigned parent, const char *label, unsigned action, int checked);
+static int context_entry_freeable(const struct fm_app *app, const struct fm_entry *entry);
 static int context_folder(struct fm_app *app);
 static void context_move_to(struct fm_app *app, struct fm_context *context);
 static int context_destination(struct fm_app *app, int place);
@@ -203,6 +205,42 @@ fm_ui_context_action(
 		return 1;
 	}
 
+	/* Cloud sync context actions: download selected away files, free local files, or open settings. */
+	if (action == FM_ACTION_CLOUD_DOWNLOAD) {
+		tab = fm_ui_tab(app);
+		if (tab != NULL) {
+			size_t idx;
+
+			for (idx = 0U; idx < tab->listing.count; idx++) {
+				const struct fm_entry *entry;
+
+				entry = &tab->listing.entries[idx];
+				if (entry->selected != 0 && fm_cloud_mark(app, entry) == FM_CLOUD_AWAY)
+					(void)fm_cloud_download(app, entry->path);
+			}
+		}
+		return 1;
+	}
+	if (action == FM_ACTION_CLOUD_FREE) {
+		tab = fm_ui_tab(app);
+		if (tab != NULL) {
+			size_t idx;
+
+			for (idx = 0U; idx < tab->listing.count; idx++) {
+				const struct fm_entry *entry;
+
+				entry = &tab->listing.entries[idx];
+				if (entry->selected != 0 && context_entry_freeable(app, entry) != 0)
+					(void)fm_cloud_free(app, entry->path);
+			}
+		}
+		return 1;
+	}
+	if (action == FM_ACTION_CLOUD_DETAILS) {
+		(void)fm_cloud_details(app);
+		return 1;
+	}
+
 	/* Not a context menu's own. */
 	return 0;
 }
@@ -214,10 +252,18 @@ context_items(
 	const struct fm_menu_state *state,
 	struct fm_context *context)
 {
+	const struct fm_tab *tab;
+	const struct fm_entry *entry;
+	size_t idx;
+	unsigned mark;
 	int single;
 	int folder;
 	int openable;
 	int index;
+	int has_away;
+	int has_failed;
+	int all_freeable;
+	int selected_items;
 
 	/* One item selected, and whether it is a folder. */
 	single = 0;
@@ -250,6 +296,43 @@ context_items(
 	/* A line, then Use System Default, enabled when the user chose a default for the type. */
 	context_add(context, CONTEXT_ALWAYS_WITH, FM_ROW_LINE, "", 0U, 1);
 	context_add(context, CONTEXT_ALWAYS_WITH, FM_ROW_ITEM, "Use System Default", FM_ACTION_USE_SYSTEM_DEFAULT, state->user_default);
+
+	/* Cloud sync actions when inspecting items inside a cloud storage folder. */
+	has_away = 0;
+	has_failed = 0;
+	all_freeable = 1;
+	selected_items = 0;
+	tab = fm_ui_tab(app);
+	if (tab != NULL) {
+		for (idx = 0U; idx < tab->listing.count; idx++) {
+			entry = &tab->listing.entries[idx];
+			if (entry->selected == 0)
+				continue;
+			selected_items++;
+			if (fm_cloud_inside(app, entry->path) == 0) {
+				all_freeable = 0;
+				continue;
+			}
+			mark = fm_cloud_mark(app, entry);
+			if (mark == FM_CLOUD_AWAY)
+				has_away = 1;
+			if (mark == FM_CLOUD_FAILED)
+				has_failed = 1;
+			if (context_entry_freeable(app, entry) == 0)
+				all_freeable = 0;
+		}
+	}
+	if (selected_items == 0)
+		all_freeable = 0;
+	if (has_away != 0 || all_freeable != 0 || has_failed != 0) {
+		context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
+		if (has_away != 0)
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Download Now"), FM_ACTION_CLOUD_DOWNLOAD, 1);
+		if (all_freeable != 0)
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Free Up Space on This Computer"), FM_ACTION_CLOUD_FREE, 1);
+		if (has_failed != 0)
+			context_add(context, 0U, FM_ROW_ITEM, kl_tr("Sync Details..."), FM_ACTION_CLOUD_DETAILS, 1);
+	}
 
 	/* The clipboard. */
 	context_add(context, 0U, FM_ROW_LINE, "", 0U, 1);
@@ -563,6 +646,26 @@ context_move(
 	if (error != 0)
 		fm_ui_message(app, "The items could not be moved");
 	fm_paths_free(paths, count);
+}
+
+/* Tells whether a cloud entry is a local, non-pending regular non-link file that can free space. */
+static int
+context_entry_freeable(
+	const struct fm_app *app,
+	const struct fm_entry *entry)
+{
+	/* Requires an active cloud item with positive size and allocated local blocks. */
+	if (entry == NULL || entry->path == NULL || fm_cloud_inside(app, entry->path) == 0)
+		return 0;
+	if (entry->folder != 0 || entry->link != 0 || !S_ISREG(entry->mode))
+		return 0;
+	if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK)
+		return 0;
+	if (entry->size == 0U || entry->blocks == 0U)
+		return 0;
+	if (fm_cloud_mark(app, entry) != FM_CLOUD_NONE)
+		return 0;
+	return 1;
 }
 
 /* Adds a row that can be checked (a view, an order), checked or not. */

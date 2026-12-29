@@ -677,7 +677,7 @@ tb_mode_text(
 		return;
 	is_script = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SCRIPT);
 	if (is_script)
-		tb_run_script(p, element);
+		tb_script_ended(p, element);
 }
 
 /*

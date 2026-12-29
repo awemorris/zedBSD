@@ -1935,6 +1935,7 @@ static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_
 static int cascade_keyframe_slot_cmp(const void *left, const void *right);
 static int cascade_keyframe_timing_equal(const struct vm_string *a, const struct vm_string *b);
 static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct css_animation *animation, const struct vm_string **timing_out, int *composite_out);
+static const struct css_keyframes_rule *cascade_keyframes_rule(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 static int cascade_keyframes_written_later(const struct css_keyframes_rule *rule, size_t place, const struct css_declaration *declaration);
 static const struct css_keyframes_rule *cascade_keyframes_merged(const struct css_keyframes_rule *rule, const struct css_animation *animation, struct wb_arena *arena);
 static int cascade_animation_key(int property);
@@ -4077,26 +4078,32 @@ css_engine_parse_media(
 	return 0;
 }
 
-/* Tells whether any sheet has an @keyframes rule of a name (an animation of that name runs), or of any name when name is NULL. */
+/*
+ * Tells whether an animation of a name written by a rule of a tree (NULL for
+ * the document) has an @keyframes rule, so that it runs; a NULL name asks
+ * whether any sheet has any @keyframes rule.
+ */
 int
 css_engine_has_keyframes(
 	const struct css_engine *engine,
+	const void *tree,
 	const struct vm_string *name)
 {
 	const struct cascade_sheet *sheets;
+	const struct css_keyframes_rule *rule;
 	size_t index;
-	size_t at;
 
+	/* A name is looked up as its animation would look it up. */
+	if (name != NULL) {
+		rule = cascade_keyframes_rule(engine, tree, name);
+		return rule != NULL;
+	}
+
+	/* Without one, a rule of any tree counts. */
 	sheets = engine->sheets.items;
 	for (index = 0; index < engine->sheets.count; index++) {
-		if (sheets[index].sheet == NULL)
-			continue;
-		if (name == NULL && sheets[index].sheet->keyframe_count != 0)
+		if (sheets[index].sheet != NULL && sheets[index].sheet->keyframe_count != 0)
 			return 1;
-		for (at = 0; name != NULL && at < sheets[index].sheet->keyframe_count; at++) {
-			if (vm_string_equal(sheets[index].sheet->keyframes[at].name, name))
-				return 1;
-		}
 	}
 	return 0;
 }
@@ -7173,7 +7180,13 @@ cascade_highlight_filter(
 	engine->work.highlight_declared = 0;
 	for (index = 0; index < list->count; index++) {
 		declaration = matches[index].declaration;
-		property = declaration->property == CSS_PROP_PENDING ? declaration->pending_property : declaration->property;
+		property = declaration->property;
+
+		/* A value waiting for var() is weighed by its property, a shorthand by the longhand it starts with. */
+		if (property == CSS_PROP_PENDING)
+			property = css_property_first_longhand(declaration->pending_property);
+
+		/* What the property gives the highlight; another one is dropped. */
 		switch (property) {
 		case CSS_PROP_CUSTOM:
 			taken = 0;
@@ -8397,6 +8410,10 @@ cascade_compute(
 		wb_arena_release(&scratch);
 		return error;
 	}
+
+	/* A highlight's shorthand that waited for var() has made longhands it does not take: they are dropped now. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+		cascade_highlight_filter(engine, &list);
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
@@ -10532,6 +10549,34 @@ cascade_sheet_trees(
 	for (host = element; host != NULL && count < CASCADE_SHEET_TREES; host = trees[count - 1U] != NULL ? dom_shadow_host(trees[count - 1U]) : NULL)
 		trees[count++] = cascade_tree_scope(host);
 	return count;
+}
+
+/*
+ * The node of the tree a style remembers (css_style's animation_tree) among the
+ * trees whose rules reach the element now; NULL for the document's and for one
+ * that is none of them.  The address a style kept is not used as a node: it is
+ * only looked for among the trees as they are now.
+ */
+struct dom_node *
+css_element_tree(
+	struct dom_element *element,
+	const void *tree)
+{
+	const struct dom_node *trees[CASCADE_SHEET_TREES];
+	size_t count;
+	size_t index;
+
+	/* The document's rules have no tree of their own. */
+	if (tree == NULL)
+		return NULL;
+
+	/* The same address among the trees gives the node. */
+	count = cascade_sheet_trees(element, trees);
+	for (index = 0; index < count; index++) {
+		if (trees[index] == tree)
+			return (struct dom_node *)trees[index];
+	}
+	return NULL;
 }
 
 /* Makes the engine match the selectors of one of its sheets: the element whose sheet it is, and the tree its selectors stay in. */
@@ -25556,6 +25601,10 @@ cascade_apply(
 	case CSS_PROP_ANIMATION_DIRECTION:
 		/* Each of these has a value for every animation. */
 		cascade_animation_list_apply(engine, style, property, value);
+
+		/* The names are looked up in the tree of the rule that wrote them. */
+		if (property == CSS_PROP_ANIMATION_NAME)
+			style->animation_tree = engine->work.apply_tree;
 		break;
 	case CSS_PROP_MIX_BLEND_MODE:
 		style->mix_blend_mode = value->keyword;
@@ -27057,6 +27106,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ANIMATION_NAME:
 		style->animation_name = parent->animation_name;
+		style->animation_tree = parent->animation_tree;
 		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_DURATION:
@@ -29045,28 +29095,63 @@ cascade_animation_clocked(
 	return 1;
 }
 
-/* The last @keyframes rule of a name (NULL when there is none). */
+/*
+ * The @keyframes rule of a name for an animation-name written by a rule of a
+ * tree (NULL for the document): the last one, among the rules of that tree's
+ * sheets and of the sheets every tree sees (the user agent's and the user's),
+ * whose media hold (NULL when there is none).
+ */
 static const struct css_keyframes_rule *
 cascade_keyframes_rule(
 	const struct css_engine *engine,
+	const void *tree,
 	const struct vm_string *name)
 {
 	const struct cascade_sheet *sheets;
+	const struct cascade_sheet *entry;
 	const struct css_keyframes_rule *rule;
+	struct css_media_env env;
 	size_t index;
 	size_t at;
+	size_t media;
+	int ready;
+	int holds;
+	int same;
 
-	rule = NULL;
+	/* From the last sheet and its last rule back, so the first one found is the last written. */
 	sheets = engine->sheets.items;
-	for (index = 0; index < engine->sheets.count; index++) {
-		if (sheets[index].sheet == NULL)
+	ready = 0;
+	for (index = engine->sheets.count; index > 0; index--) {
+		entry = &sheets[index - 1U];
+		if (entry->sheet == NULL)
 			continue;
-		for (at = 0; at < sheets[index].sheet->keyframe_count; at++) {
-			if (vm_string_equal(sheets[index].sheet->keyframes[at].name, name))
-				rule = &sheets[index].sheet->keyframes[at];
+
+		/* An author sheet names its keyframes to its own tree only. */
+		if (engine->shadow_scopes && entry->sheet->origin == CSS_ORIGIN_AUTHOR && entry->scope != tree)
+			continue;
+		for (at = entry->sheet->keyframe_count; at > 0; at--) {
+			rule = &entry->sheet->keyframes[at - 1U];
+			same = vm_string_equal(rule->name, name);
+			if (!same)
+				continue;
+
+			/* The environment is made once, when a rule of the name has a media list to test. */
+			if (!ready && (entry->media_count != 0 || rule->media != NULL)) {
+				cascade_media_env(engine, &env);
+				ready = 1;
+			}
+
+			/* The rule counts when the sheet's media lists and its own @media hold. */
+			holds = 1;
+			for (media = 0; media < entry->media_count && holds; media++)
+				holds = css_media_matches(entry->media[media], &env);
+			if (holds && rule->media != NULL)
+				holds = css_media_matches(rule->media, &env);
+			if (holds)
+				return rule;
 		}
 	}
-	return rule;
+	return NULL;
 }
 
 /*
@@ -29145,7 +29230,7 @@ css_engine_animated_properties(
 	count = css_animation_count(style);
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		rule = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
+		rule = animation.name != NULL ? cascade_keyframes_rule(engine, style->animation_tree, animation.name) : NULL;
 		if (rule == NULL)
 			continue;
 		effect = cascade_animation_in_effect(engine, element, index, &animation);
@@ -32713,7 +32798,7 @@ cascade_animation(
 	found = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animations[index]);
-		rules[index] = animations[index].name != NULL ? cascade_keyframes_rule(engine, animations[index].name) : NULL;
+		rules[index] = animations[index].name != NULL ? cascade_keyframes_rule(engine, style->animation_tree, animations[index].name) : NULL;
 		names[index] = rules[index] != NULL ? animations[index].name : NULL;
 		clock_of[index] = index;
 		if (rules[index] != NULL)
@@ -37107,6 +37192,7 @@ cascade_style_passes_same(
 	mixed.transition_timing = kept->transition_timing;
 	mixed.transition_behavior = kept->transition_behavior;
 	mixed.animation_name = kept->animation_name;
+	mixed.animation_tree = kept->animation_tree;
 	mixed.animation_duration = kept->animation_duration;
 	mixed.animation_delay = kept->animation_delay;
 	mixed.animation_paused = kept->animation_paused;
