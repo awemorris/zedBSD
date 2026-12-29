@@ -10,6 +10,7 @@
  */
 
 #include "syscall.h"
+#include "signal-internal.h"
 #include "sigval-word.h"
 #include <uapi/syscall.h>
 #include <errno.h>
@@ -89,6 +90,17 @@ static const struct signal_name signal_names[] = {
  * the parent runs in it.
  */
 sigset_t __libc_caught_signals;
+
+/*
+ * Per-signal interrupt bits set by siginterrupt(3) and read by signal(3).
+ *
+ * Zero-initialized at process start so signal(3) sets SA_RESTART by default.
+ * Stored as an array of unsigned int words and accessed with 32-bit atomic
+ * operations so concurrent threads and signal handlers cannot corrupt it
+ * without locks or libatomic.
+ */
+unsigned int __libc_signal_interrupt_words[LIBC_SIGNAL_INTERRUPT_WORDS]
+	__attribute__((visibility("hidden")));
 
 /* A 32 bit word of the caught set, which is read as a sigset_t elsewhere. */
 typedef uint32_t __attribute__((may_alias)) caught_word_t;
@@ -375,26 +387,52 @@ kill(
 }
 
 /*
- * Implements the signal operation.
+ * Installs a signal handler with BSD semantics.
+ *
+ * Sets SA_RESTART unless siginterrupt(3) has marked the signal as
+ * interrupting, leaves sa_mask empty, and returns the previous handler
+ * or SIG_ERR on failure.
  */
 sighandler_t
 signal(
 	int s,
 	sighandler_t h)
 {
-	sighandler_t function_result;
-	struct sigaction a, o;
+	struct sigaction action;
+	struct sigaction old_action;
+	unsigned int word_value;
+	unsigned int bit_mask;
+	size_t bit_index;
+	size_t word_index;
+	int valid;
+	int status;
 
-	memset(&a, 0, sizeof(a));
-	a.sa_handler = h;
+	/* Prepares the new action with an empty mask and BSD restart semantics. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = h;
+	(void)sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
 
-	/* Computes the function result. */
-	function_result = sigaction(s, &a, &o) == 0
-		   ? o.sa_handler
-					 : (sighandler_t)-1;
+	/* Omits SA_RESTART when siginterrupt(3) marked this signal interrupting. */
+	valid = public_signal_valid(s);
+	if (valid) {
+		bit_index = (size_t)(s - 1);
+		word_index = bit_index / LIBC_SIGNAL_INTERRUPT_BITS;
+		bit_mask = 1U << (bit_index % LIBC_SIGNAL_INTERRUPT_BITS);
+		word_value = __atomic_load_n(
+			&__libc_signal_interrupt_words[word_index],
+			__ATOMIC_SEQ_CST);
+		if ((word_value & bit_mask) != 0U)
+			action.sa_flags = 0;
+	}
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Installs the action through sigaction, which validates s and sets errno. */
+	status = sigaction(s, &action, &old_action);
+	if (status != 0)
+		return SIG_ERR;
+
+	/* Succeeded: returns the previous disposition. */
+	return old_action.sa_handler;
 }
 
 /*

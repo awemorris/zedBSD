@@ -1046,6 +1046,11 @@ layout_reuse_take(
 	if (reuse_item_blockified(box, parent))
 		return NULL;
 
+	/* A broken inline image cleared its dimensions in normal flow and must rebuild when placed in a flex container. */
+	if (box->broken != 0 && box->atomic &&
+	    (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
+		return NULL;
+
 	/* The style is as it was when the box was made. */
 	tree->reuse_roots++;
 	if (!css_engine_style_current(css, element))

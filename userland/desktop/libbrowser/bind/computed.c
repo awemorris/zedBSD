@@ -1058,7 +1058,7 @@ static const char *const computed_white_spaces[] = { "normal", "pre", "nowrap", 
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
-	"baseline", "top", "middle", "bottom", "text-top", "text-bottom", "sub", "super"
+	"baseline", "top", "middle", "bottom", "text-top", "text-bottom", "sub", "super", "-webkit-baseline-middle"
 };
 
 /* The names of list-style-position. */
@@ -5561,7 +5561,7 @@ computed_write_keyword(
 		if (style->vertical_align == CSS_VALIGN_LENGTH) {
 			error = computed_length(&style->vertical_offset, out);
 		} else {
-			error = computed_name(computed_vertical_aligns, 8, style->vertical_align, out);
+			error = computed_name(computed_vertical_aligns, 9, style->vertical_align, out);
 		}
 
 		break;

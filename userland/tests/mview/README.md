@@ -6,15 +6,20 @@ A Wayland model viewer using standard Vulkan 1.0, `VK_KHR_surface`,
 interfaces. Like `wltest` it contains no GPU ioctl, Venus command or zedBSD
 buffer ABI; the selected Vulkan library owns its WSI transport.
 
-It shows a model converted by `tools/fbx2mview.py` (format:
-[`models/README.md`](models/README.md)). The package installs the converted
-`qs40` model to `/usr/share/mview/qs40/`, which is the default.
+It shows a model converted by `tools/glb2mview.py` or `tools/fbx2mview.py`
+(format: [`models/README.md`](models/README.md)). The package installs the
+converted `aurora` model to `/usr/share/mview/aurora/` (the default, published
+under the Zlib license), the `qs40` model to `/usr/share/mview/qs40/`, and its
+lightweight reduction to `/usr/share/mview/qs40-lite/`.
 
 ```
 /usr/bin/wayland --socket=/tmp/wayland-0 --width=640 --height=480 &
 /bin/mview --display=/tmp/wayland-0
+/bin/mview --display=/tmp/wayland-0 --animate=walk
+/bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --animate=walk
+/bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40-lite --animate=walk
 /bin/mview --display=/tmp/wayland-0 --model=/usr/share/mview/qs40 --token=run1 --timeout-s=300
-/bin/mview --direct --model=/usr/share/mview/qs40 --frames=600
+/bin/mview --direct --frames=600
 ```
 
 ## Options
@@ -22,7 +27,8 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | Option | Meaning |
 | --- | --- |
 | `--display=NAME` | Wayland display; without it the standard environment selects one |
-| `--model=DIR` | directory holding `model.txt` and its textures (default `/usr/share/mview/qs40`) |
+| `--model=DIR` | directory holding `model.txt`, its textures and optional `rig.txt` (default `/usr/share/mview/aurora`) |
+| `--animate=NAME\|all\|none` | play one clip from `rig.txt` (case-insensitive; for Aurora: `Idle`, `Walk`, `Run`, `Jump`, `Wave`, `Dance`, `Twirl`, `Cheer`), cycle through all clips in order (`all`, spending at least 3 s per clip with a 0.2 s smoothstep crossfade), or disable animation (`none`). When omitted, `mview-rig 2` models default to `all` and `mview-rig 1` models stay static |
 | `--token=NAME` | label of every log line (1–64 of `A-Z a-z 0-9 - _`, default `manual`) |
 | `--frames=N` | stop after N presented frames and draw continuously; `0` (default) draws on demand until quit |
 | `--timeout-s=N` | stop normally after N seconds; `0` (default) means no deadline |
@@ -49,6 +55,7 @@ It shows a model converted by `tools/fbx2mview.py` (format:
 | `--turn=DEG` | with `--offscreen`, turns the view DEG degrees about the vertical axis after each frame (-360 to 360, default 0) |
 | `--pitch=DEG` | with `--offscreen`, tilts the first view DEG degrees, positive looking down (-89 to 89, default 0) |
 | `--first=N` | with `--offscreen`, starts at frame N (0 to one less than `--frames`): the view is turned by `--turn` N times first, only the frames from N on are drawn, and `--shots` files and lines are numbered from N, so a run that failed can go on from the next frame |
+| `--fps=N` | with `--offscreen`, frames per second (1–240, default 60) used to map global frame numbers deterministically to animation time (`frame / fps`) |
 | `--texture=on\|off` | `off` draws without sampling any texture, for a device that cannot (see Rendering); not with `--shading=pixel` (default `on`) |
 | `--device=TEXT` | uses the first physical device whose name contains TEXT (default: the first one that can draw) |
 
@@ -66,17 +73,22 @@ depth precision.
 | right or middle drag | pan in the view plane; the model follows the cursor |
 | wheel | zoom: distance × 1.1 per notch (down = away), clamped to 0.05–20 × model radius |
 | arrows | orbit 5° per press |
+| `1`–`8` | select animation clip 1 through 8 with a 0.2 s crossfade |
+| `[`, `]` | step to the previous / next animation clip |
+| `Space` | return to sequential tour playback (`all`) |
 | `+` / `=` / keypad `+`, `-` / keypad `-` | zoom one step in / out |
 | `R` | reset to the initial view |
 | `Q`, `Esc` | quit |
 
 Keys are Linux evdev codes (zdesktop sends no keymap); keyboard repeat is not
-synthesized. Without a `wl_seat` the viewer still renders, without input.
+synthesized. Left and right arrows remain bound to camera orbit, so `[` and `]`
+step between animation clips. Without a `wl_seat` the viewer still renders,
+without input.
 
 ## Log
 
 ```
-MVIEW START run=<t> model=<dir> vertices=<n> triangles=<m> materials=<k> textures=<t>[ shading=pixel][ texture=off]
+MVIEW START run=<t> model=<dir> vertices=<n> triangles=<m> materials=<k> textures=<t>[ shading=pixel|unlit][ texture=off][ animate=<clip>|all]
 MVIEW DEVICE run=<t> name=<deviceName> format=<VkFormat> depth=<VkFormat>
 MVIEW PRESENT run=<t> asked=<mode> mode=<mode> format=<VkFormat> images=<n> copies=<n> draws=instanced|each submits=<n> inflight=<n> content=<type> content_manager=0|1
 MVIEW INPUT run=<t> kind=motion|button|axis|key <event fields> yaw=<deg> pitch=<deg> distance=<d> pan=<x>,<y>
@@ -155,18 +167,41 @@ pixel for pixel.
   texture coordinates) is transparent is left out of the index list instead of
   being discarded per fragment.  No texture is uploaded; every draw binds one
   white texel.
+- Unlit models (every material marked `shading unlit` in `model.txt`, such as
+  `aurora`) select dedicated unlit shaders (`shaders/unlit.vert`,
+  `unlit-skin.vert`, `unlit.frag`, `unlit-cutout.frag`, `unlit-plain.frag`)
+  that output `texture * color` directly without lighting and test per-material
+  `alpha_cutoff` (carried in push constant offset 108) for cutout discard.
+  When the surface or offscreen target and the device support sRGB formats,
+  unlit models render to an sRGB colour attachment and sample `R8G8B8A8_SRGB`
+  textures so mipmaps and linear filtering operate in linear light; otherwise
+  they fall back to UNORM colour and texture formats.
+- `--animate=NAME|all|none` (or automatic tour for `mview-rig 2`) loads
+  `rig.txt` (`mview-rig 1` or `mview-rig 2`, see
+  [`models/README.md`](models/README.md)), uploads per-vertex bone indices and
+  weights to vertex binding 2 (locations 4 and 5, `R32G32B32A32_SFLOAT`), and
+  draws with separate skinned vertex shaders (`shaders/skin.vert`,
+  `shaders/pixel-skin.vert` or `shaders/unlit-skin.vert`) and pipelines.  Each
+  in-flight slot owns a host-visible `std140` uniform buffer
+  (`mat3x4 bone[256]`, set 1 binding 0) written on the CPU after that slot's
+  fence completes.  For `mview-rig 2`, per-bone local translation, rotation
+  (quaternion) and scale are sampled and crossfaded before computing
+  hierarchical skin matrices.  When animation is disabled, none of the skinning
+  resources are created and the static shaders, pipelines and push constants
+  run unchanged.
 - Shaders are `shaders/*.vert|frag`, compiled offline by
   `shaders/regenerate.py` (glslc, spirv-val) into `shaders/*.spv` and
   `shaders.h`; `shaders/provenance.json` records tool versions and hashes.
 
 ## Limits
 
-- Bind pose only: no skinning, bones or blend shapes.
+- Skeletal skinning supports linear-blend skinning (up to four bones per vertex
+  and 256 bones per rig) without blend shapes.
 - Simple lighting: no normal maps, shadows or MToon-style shading; specular
   highlights only with `--shading=pixel`.
-- Textures are sampled as UNORM because the surface is UNORM; the stored
-  sRGB colours reach the screen unchanged, and lighting is applied in that
-  encoding.
+- Lit models sample textures as UNORM because their surface is UNORM; unlit
+  models prefer sRGB targets and textures and fall back to UNORM when the
+  device or surface does not advertise sRGB.
 - Blend materials are drawn after all others but are not sorted far to near.
 - A resize keeps the camera; the initial fit is computed for the first size.
 
@@ -178,3 +213,10 @@ input handling on the host (ASan/UBSan) and checks the fixture in
 second mesh), malformed models, the initial fit, the front-face winding, and
 that `R` restores the view bit for bit. It also loads `models/qs40/` when
 present.
+
+`tests/run-rig-host-test.sh` builds the `rig.txt` reader and CPU skinning
+reference on the host (ASan/UBSan) and checks valid `mview-rig 1` and
+`mview-rig 2` rigs, malformed inputs (truncated files, out-of-range indices,
+parent ordering, non-finite values, zero quaternions, unnormalized weights and
+trailing lines), CPU-vs-tool vertex agreement across all keys and midpoints,
+crossfade continuity, and walk cycle ground/slide/wrap bounds.

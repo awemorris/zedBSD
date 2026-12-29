@@ -420,10 +420,12 @@ view_ended(
 	char text[VIEW_TEXT];
 	char port[16];
 	char code[32];
+	int show_code;
 
 	host = view->target->host_name;
 	(void)snprintf(port, sizeof(port), "%u", (unsigned)view->target->port);
 	title = "Could not connect";
+	show_code = 0;
 
 	/* The remembered certificates could not be used: nothing was sent. */
 	if (view->store_error != 0) {
@@ -451,10 +453,53 @@ view_ended(
 		pattern = "A secure connection to {1} could not be made.";
 		break;
 	case RDP_END_NEED_NLA:
-		pattern = "{1} asks for Network Level Authentication, which this version does not support yet.";
+		pattern = "{1} asks for a sign-in method this program does not support.";
 		break;
 	case RDP_END_NO_TLS:
 		pattern = "{1} does not offer a secure connection, so nothing was sent to it.";
+		break;
+	case RDP_END_ACCOUNT:
+		switch (view->end.error_info) {
+		case 0xC0000071U:
+		case 0xC0000224U:
+			pattern = "Your password on {1} has expired. Change it on that computer, then connect again.";
+			break;
+		case 0xC0000234U:
+			pattern = "Your account on {1} is locked. Wait a while or ask its administrator.";
+			break;
+		case 0xC0000072U:
+		case 0xC0000193U:
+			pattern = "Your account on {1} is disabled or has expired.";
+			break;
+		case 0xC000006EU:
+		case 0xC000006FU:
+		case 0xC0000070U:
+		case 0xC000015BU:
+			pattern = "{1} does not let this account sign in this way. An account without a password cannot be used.";
+			break;
+		default:
+			pattern = "{1} did not accept the sign-in.";
+			show_code = 1;
+			break;
+		}
+		break;
+	case RDP_END_DENIED:
+		pattern = "This account is not allowed to use Remote Desktop on {1}.";
+		break;
+	case RDP_END_OLD_SECURITY:
+		pattern = "{1} uses an old, unsafe sign-in method. Update that computer. Your password was not sent.";
+		break;
+	case RDP_END_NOT_GENUINE:
+		if (view->end.credentials_sent != 0)
+			pattern = "The connection to {1} may have been tampered with. Your password was sent. If you did not expect this, change it.";
+		else
+			pattern = "The connection to {1} may have been tampered with. Your password was not sent.";
+		break;
+	case RDP_END_LICENSE:
+		pattern = "{1} needs a Remote Desktop license that this program cannot provide.";
+		break;
+	case RDP_END_GRAPHICS:
+		pattern = "{1} sends its screen in a form this program does not support.";
 		break;
 	case RDP_END_DECODER:
 		pattern = "This computer could not start its video decoder.";
@@ -467,6 +512,7 @@ view_ended(
 		break;
 	default:
 		pattern = "{1} closed the connection.";
+		show_code = 1;
 		if (view->connected)
 			title = "The connection has ended";
 		break;
@@ -476,8 +522,8 @@ view_ended(
 	(void)kl_tr_format(text, sizeof(text), kl_tr(pattern), host, port, (const char *)NULL);
 	view_body(layout, text);
 
-	/* The server's own number for why it closed, when it sent one. */
-	if (view->end.reason == RDP_END_CLOSED && view->end.error_info != 0U) {
+	/* The server's own number when no more specific message matched. */
+	if (show_code != 0 && view->end.error_info != 0U) {
 		(void)snprintf(code, sizeof(code), "0x%X", (unsigned)view->end.error_info);
 		(void)kl_tr_format(text, sizeof(text), kl_tr("Code: {1}"), code, (const char *)NULL);
 		view_note(layout, text);

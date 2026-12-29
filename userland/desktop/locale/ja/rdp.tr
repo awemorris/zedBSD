@@ -14,30 +14,52 @@ msg	{1} did not answer.	{1} から応答がありませんでした。
 # userland/desktop/locale/rdp.keys:9
 msg	A secure connection to {1} could not be made.	{1} との安全な接続を確立できませんでした。
 # userland/desktop/locale/rdp.keys:10
-msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} はネットワークレベル認証を求めていますが、このバージョンはまだ対応していません。
+msg	{1} asks for a sign-in method this program does not support.	{1} は、このプログラムが対応していないサインインの方法を求めています。
 # userland/desktop/locale/rdp.keys:11
 msg	{1} does not offer a secure connection, so nothing was sent to it.	{1} は安全な接続に対応していないため、何も送信しませんでした。
 # userland/desktop/locale/rdp.keys:12
-msg	This computer could not start its video decoder.	このコンピュータで動画のデコーダを開始できませんでした。
+msg	Your password on {1} has expired. Change it on that computer, then connect again.	{1} のパスワードの期限が切れています。そのコンピュータで変えてから、もう一度接続してください。
 # userland/desktop/locale/rdp.keys:13
-msg	{1} sent something this program does not understand.	{1} から、このプログラムが理解できないデータが届きました。
+msg	Your account on {1} is locked. Wait a while or ask its administrator.	{1} のアカウントがロックされています。しばらく待つか、管理者に聞いてください。
 # userland/desktop/locale/rdp.keys:14
-msg	There is not enough memory.	メモリが足りません。
+msg	Your account on {1} is disabled or has expired.	{1} のアカウントは無効か、期限が切れています。
 # userland/desktop/locale/rdp.keys:15
-msg	{1} closed the connection.	{1} が接続を閉じました。
-# userland/desktop/locale/rdp.keys:17, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
-msg	Cancel	キャンセル
+msg	{1} does not let this account sign in this way. An account without a password cannot be used.	{1} は、このアカウントでの接続を許していません。パスワードの無いアカウントは使えません。
+# userland/desktop/locale/rdp.keys:16
+msg	{1} did not accept the sign-in.	{1} はサインインを受け付けませんでした。
+# userland/desktop/locale/rdp.keys:17
+msg	This account is not allowed to use Remote Desktop on {1}.	このアカウントは、{1} のリモート デスクトップの使用を許されていません。
 # userland/desktop/locale/rdp.keys:18
-msg	Close	閉じる
+msg	{1} uses an old, unsafe sign-in method. Update that computer. Your password was not sent.	{1} は古く安全でないサインインの方法を使っています。そのコンピュータを更新してください。パスワードは送っていません。
 # userland/desktop/locale/rdp.keys:19
-msg	Try Again	やり直す
-# userland/desktop/locale/rdp.keys:20, userland/desktop/rdp/hosts-view.c:1079
-msg	Connect	接続
+msg	The connection to {1} may have been tampered with. Your password was not sent.	{1} への接続が途中で書き換えられた可能性があります。パスワードは送っていません。
+# userland/desktop/locale/rdp.keys:20
+msg	The connection to {1} may have been tampered with. Your password was sent. If you did not expect this, change it.	{1} への接続が途中で書き換えられた可能性があります。パスワードは送信済みです。心当たりが無ければ、パスワードを変えてください。
 # userland/desktop/locale/rdp.keys:21
-msg	Remember and Connect	覚えて接続
+msg	{1} needs a Remote Desktop license that this program cannot provide.	{1} には、このプログラムでは用意できないリモート デスクトップのライセンスが必要です。
 # userland/desktop/locale/rdp.keys:22
-msg	Remember the New Certificate and Connect	新しい証明書を覚えて接続
+msg	{1} sends its screen in a form this program does not support.	{1} の画面の送り方に、このプログラムは対応していません。
 # userland/desktop/locale/rdp.keys:23
+msg	This computer could not start its video decoder.	このコンピュータで動画のデコーダを開始できませんでした。
+# userland/desktop/locale/rdp.keys:24
+msg	{1} sent something this program does not understand.	{1} から、このプログラムが理解できないデータが届きました。
+# userland/desktop/locale/rdp.keys:25
+msg	There is not enough memory.	メモリが足りません。
+# userland/desktop/locale/rdp.keys:26
+msg	{1} closed the connection.	{1} が接続を閉じました。
+# userland/desktop/locale/rdp.keys:28, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
+msg	Cancel	キャンセル
+# userland/desktop/locale/rdp.keys:29
+msg	Close	閉じる
+# userland/desktop/locale/rdp.keys:30
+msg	Try Again	やり直す
+# userland/desktop/locale/rdp.keys:31, userland/desktop/rdp/hosts-view.c:1079
+msg	Connect	接続
+# userland/desktop/locale/rdp.keys:32
+msg	Remember and Connect	覚えて接続
+# userland/desktop/locale/rdp.keys:33
+msg	Remember the New Certificate and Connect	新しい証明書を覚えて接続
+# userland/desktop/locale/rdp.keys:34
 msg	Do Not Connect	接続しない
 # userland/desktop/rdp/hosts-view.c:335
 msg	This text has characters that cannot be used.	使えない文字が含まれています。
@@ -83,17 +105,17 @@ msg	Discard	破棄
 msg	Enter an address.	アドレスを入力してください。
 # userland/desktop/rdp/hosts-view.c:1474, userland/desktop/rdp/hosts-view.c:1484, userland/desktop/rdp/hosts-view.c:1489
 msg	The address cannot be used.	このアドレスは使えません。
-# userland/desktop/rdp/hosts-window.c:625
-msg	Up to {1} connections can be open at once.	同時に開ける接続は {1} 個までです。
 # userland/desktop/rdp/hosts-window.c:629
+msg	Up to {1} connections can be open at once.	同時に開ける接続は {1} 個までです。
+# userland/desktop/rdp/hosts-window.c:633
 msg	The connection could not be opened: {1}	接続を開けませんでした: {1}
-# userland/desktop/rdp/hosts-window.c:667
+# userland/desktop/rdp/hosts-window.c:674
 msg	The list of connections is full.	接続の一覧がいっぱいです。
-# userland/desktop/rdp/hosts-window.c:678, userland/desktop/rdp/hosts-window.c:715
+# userland/desktop/rdp/hosts-window.c:685, userland/desktop/rdp/hosts-window.c:727
 msg	The connections could not be saved: {1}	接続を保存できませんでした: {1}
-# userland/desktop/rdp/hosts-window.c:732
+# userland/desktop/rdp/hosts-window.c:744
 msg	The connections could not be read: {1}	接続を読み込めませんでした: {1}
-# userland/desktop/rdp/hosts-window.c:738
+# userland/desktop/rdp/hosts-window.c:750
 msg	The list has more connections than this program can keep, so it cannot be changed.	このプログラムが保持できる数を超える接続があるため、一覧は変更できません。
 # userland/desktop/rdp/session-view.c:279
 msg	Connecting to {1}...	{1} に接続しています...
@@ -121,7 +143,10 @@ msg	Before: {1}	前: {1}
 msg	Now: {1}	今: {1}
 # userland/desktop/rdp/session-view.c:408
 msg	Your password has not been sent.	パスワードはまだ送っていません。
-# userland/desktop/rdp/session-view.c:431
+# userland/desktop/rdp/session-view.c:433
 msg	The remembered certificates could not be read or written: {1}	覚えた証明書を読み書きできませんでした: {1}
-# userland/desktop/rdp/session-view.c:482
+# userland/desktop/rdp/session-view.c:528
 msg	Code: {1}	コード: {1}
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} はネットワークレベル認証を求めていますが、このバージョンはまだ対応していません。

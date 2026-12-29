@@ -12,6 +12,10 @@
  * a header with the magic but wrong values is "bad header", and the errno
  * is EINVAL for both.
  *
+ * It also checks what swap_can_store() of src/kern/vm/swap.c answers: only
+ * an active source with a free slot counts.  SWAP_TEST_SOURCE names another
+ * copy of swap.c (the mutation check uses it).
+ *
  * clang -std=c11 -O1 -g -Wall -Wextra -Werror -ffunction-sections \
  *    -fdata-sections -Iinclude -Isrc -I. -DHAL_ARCH_AMD64 -DHAL_BOARD_PCAT \
  *    -DKERN_USER_ABI_LP64 -DO_EXEC=0x0003 -D_POSIX_C_SOURCE=200809L \
@@ -21,6 +25,11 @@
 
 #include "../src/kern/vm/swap-header.c"
 #include "../src/kern/vm/swap-source.c"
+#ifdef SWAP_TEST_SOURCE
+#include SWAP_TEST_SOURCE
+#else
+#include "../src/kern/vm/swap.c"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -278,6 +287,58 @@ prepare(
 	return error;
 }
 
+/* Sets one source of a backend to a state with some free slots. */
+static void
+set_source(
+	struct swap_backend *backend,
+	unsigned id,
+	enum swap_source_state state,
+	uint32_t free_slots)
+{
+	backend->source[id].state = state;
+	backend->source[id].free_slots = free_slots;
+}
+
+/* Checks when a page could be written to swap. */
+static void
+check_can_store(void)
+{
+	static struct swap_backend backend;
+
+	/* Without a system backend nothing can be written. */
+	system_backend = NULL;
+	CHECK(swap_can_store() == 0);
+
+	/* An active source with a free slot takes a page. */
+	system_backend = &backend;
+	backend.enabled = 1;
+	backend.free_slots = 3;
+	set_source(&backend, 0, SWAP_SOURCE_STATE_ACTIVE, 3);
+	CHECK(swap_can_store() == 1);
+
+	/* A full active source does not. */
+	backend.free_slots = 0;
+	set_source(&backend, 0, SWAP_SOURCE_STATE_ACTIVE, 0);
+	CHECK(swap_can_store() == 0);
+
+	/* The free slots of a source being removed count in the total only. */
+	backend.free_slots = 5;
+	set_source(&backend, 0, SWAP_SOURCE_STATE_DRAINING, 5);
+	CHECK(swap_can_store() == 0);
+
+	/* A second source that is active and has room is found. */
+	set_source(&backend, 1, SWAP_SOURCE_STATE_ACTIVE, 1);
+	CHECK(swap_can_store() == 1);
+
+	/* A backend that is not enabled, or is shutting down, takes nothing. */
+	backend.enabled = 0;
+	CHECK(swap_can_store() == 0);
+	backend.enabled = 1;
+	backend.shutting_down = 1;
+	CHECK(swap_can_store() == 0);
+	system_backend = NULL;
+}
+
 int
 main(void)
 {
@@ -396,6 +457,8 @@ main(void)
 		    NULL);
 		CHECK(error == EINVAL);
 	}
+
+	check_can_store();
 
 	if (failures != 0) {
 		fprintf(stderr, "FAIL: %d checks\n", failures);

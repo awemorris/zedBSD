@@ -518,8 +518,8 @@ vm_object_io_read_pages(
  * a mapping wrote past the end never reach the file.
  *
  * A hole the pages cover is allocated first (data_map with
- * INODE_DATA_ALLOCATE) and written the same way, unless the file system
- * leaves that to its own write (EOPNOTSUPP).
+ * INODE_DATA_ALLOCATE_WRITEBACK) and written the same way, unless the file
+ * system leaves that to its own write (EOPNOTSUPP).
  *
  * Before a mapped run is written, the buffer cache's lines over it are
  * written back and dropped: the pages hold the newest bytes (every write
@@ -625,7 +625,7 @@ vm_object_io_write_pages(
 			error = write_queue_drain(&queue);
 			if (error != 0)
 				break;
-			error = inode->i_op->data_map(inode, position, extent.length, INODE_DATA_ALLOCATE, context,
+			error = inode->i_op->data_map(inode, position, extent.length, INODE_DATA_ALLOCATE_WRITEBACK, context,
 			    &allocated);
 			if (error == 0) {
 				run = extent_pages(&allocated, remaining);

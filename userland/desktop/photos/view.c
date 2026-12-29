@@ -31,14 +31,18 @@
 #include "userland/desktop/typed-log.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The lists' column: its width's share of the window and its limits, the title's band, the rows. */
+/* The lists' column: its default share and limits, resizable bounds, the title's band, the rows. */
 #define VIEW_SIDEBAR_SHARE	0.24
 #define VIEW_SIDEBAR_MIN	200
 #define VIEW_SIDEBAR_MAX	260
+#define VIEW_PANE_MIN		180
+#define VIEW_PANE_MAX		400
+#define VIEW_MAIN_MIN		360
 #define VIEW_TITLE		64
 #define VIEW_ROW		44
 #define VIEW_ALBUM_ROW		52
@@ -55,10 +59,6 @@
 #define VIEW_TOP		56
 #define VIEW_BOTTOM		36
 #define VIEW_SIDE_BUTTON	22
-
-/* The cards on glass: the gap between them and their corner. */
-#define VIEW_GAP		8
-#define VIEW_CARD_RADIUS	16.0f
 
 /* The text sizes: the title, a heading, a name, a detail. */
 #define VIEW_TEXT_TITLE		22U
@@ -94,6 +94,7 @@
 #define VIEW_ID_CARD_NAME	15U
 #define VIEW_ID_CARD_NEW	16U
 #define VIEW_ID_CARD_CANCEL	17U
+#define VIEW_ID_PANES		0xfd00U
 
 /* How far a press held on a photo moves before the photo is dragged out of the window (pixels, ws189-p003). */
 #define VIEW_DRAG_DISTANCE	8
@@ -133,6 +134,24 @@ static const char *const view_months[12] = {
 /* The photos of the list shown (the room is large; one view, one frame at a time). */
 static size_t view_shown_indices[VIEW_LIST_MAX];
 
+/*
+ * The gap between cards and the cards' corner radius for the opaque (0) and
+ * glass (1) looks, read by both layout and glass panel reporting.
+ */
+static const struct pn_look view_looks[2] = {
+	{ 0, 16.0f },
+	{ 8, 16.0f }
+};
+
+/*
+ * The resizable lists column specification kept for the lifetime of the view.
+ */
+static const struct pn_spec view_pane_specs[1] = {
+	{ "photos.pane.lists", PN_LEFT, VIEW_PANE_MIN, VIEW_PANE_MAX }
+};
+
+static const struct pn_look *view_look(const struct ph_view *view);
+static int view_sidebar_default(int width);
 static void view_layout(const struct ph_view *view, int width, int height, struct view_layout *layout);
 static size_t view_shown(const struct ph_view *view, size_t **indices);
 static long view_target(const struct ph_view *view);
@@ -147,6 +166,7 @@ static void view_sidebar(struct ph_view *view, struct kl_ui *ui, const struct kl
 static void view_list_row(struct ph_view *view, const struct kl_style *style, size_t row, const struct kl_rect *rect, unsigned hit);
 static void view_grid(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int view_grid_columns(int width, int *cell);
+static void view_grid_first(const size_t *indices, size_t count, int columns, int cell, double scroll_y, size_t *place_out, double *fraction_out, double *above_out);
 static int view_grid_place(const size_t *indices, size_t count, int columns, int cell, size_t place, int *y);
 static int view_month(ph_time when);
 static void view_cell(struct ph_view *view, const struct kl_style *style, size_t photo, const struct kl_rect *rect, unsigned hit);
@@ -190,6 +210,14 @@ ph_view_init(
 	/* The grid's scroll, down only. */
 	error = kl_scroll_init(&view->grid_scroll, KL_SCROLL_Y);
 	if (error != 0) {
+		kl_scroll_release(&view->lists_scroll);
+		return error;
+	}
+
+	/* Initializes the resizable lists column with its width limits. */
+	error = pn_init(&view->panes, view_pane_specs, 1U, VIEW_MAIN_MIN, VIEW_ID_PANES);
+	if (error != 0) {
+		kl_scroll_release(&view->grid_scroll);
 		kl_scroll_release(&view->lists_scroll);
 		return error;
 	}
@@ -264,6 +292,8 @@ ph_view_reset(
 	view->slideshow = 0;
 	view->want_count = 0;
 	view->generation++;
+	view->grid_valid = 0;
+	view->anchor_valid = 0;
 	kl_scroll_move_to(&view->grid_scroll, 0.0, 0.0, 0, 0);
 	return 0;
 }
@@ -727,12 +757,20 @@ ph_view_draw(
 	int height,
 	uint64_t now_us)
 {
+	const struct pn_look *look;
 	struct view_layout layout;
 	struct kl_rect whole;
+	struct kl_rect between;
+	int normal;
 
 	/* A new frame: nothing wanted yet. */
 	view->frame++;
 	view->want_count = 0;
+
+	/* Resolves the lists column width for this frame (always shown). */
+	look = view_look(view);
+	normal = view_sidebar_default(width);
+	pn_layout(&view->panes, width, look->gap, &normal, 1U);
 
 	/* A photo shown whole has the window. */
 	if (view->open >= 0) {
@@ -758,13 +796,18 @@ ph_view_draw(
 	view_layout(view, width, height, &layout);
 	if (view->glass) {
 		kl_canvas_round(style->canvas, (float)layout.sidebar.x, (float)layout.sidebar.y, (float)layout.sidebar.width,
-		    (float)layout.sidebar.height, VIEW_CARD_RADIUS, style->theme->glass_sidebar);
+		    (float)layout.sidebar.height, look->radius, style->theme->glass_sidebar);
 		kl_canvas_round(style->canvas, (float)layout.content.x, (float)layout.content.y, (float)layout.content.width,
-		    (float)layout.content.height, VIEW_CARD_RADIUS, style->theme->glass_content);
+		    (float)layout.content.height, look->radius, style->theme->glass_content);
 	}
 
-	/* The lists and the grid. */
+	/* The lists column, its divider handle, and the grid. */
 	view_sidebar(view, ui, style, &layout.sidebar, now_us);
+	between.x = layout.sidebar.x + layout.sidebar.width;
+	between.y = layout.sidebar.y;
+	between.width = layout.content.x - between.x;
+	between.height = layout.sidebar.height;
+	pn_handle(&view->panes, ui, style, 0U, &between);
 	view_grid(view, ui, style, &layout.content, now_us);
 
 	/* The album card over it, and the notice over the bottom of the grid while it shows. */
@@ -772,6 +815,10 @@ ph_view_draw(
 		view_card(view, ui, style, width, height, now_us);
 	if (view->notice[0] != '\0' && now_us < view->notice_until)
 		kl_chip(style, layout.content.x + layout.content.width / 2, layout.content.y + layout.content.height - 16, view->notice);
+
+	/* Draws any hover bar, keyboard focus ring, or drag line when no album card covers the view. */
+	if (!view->adding)
+		pn_over(&view->panes, style);
 }
 
 /*
@@ -787,32 +834,23 @@ ph_view_panels(
 	struct kl_glass_panel *panels,
 	size_t capacity)
 {
+	const struct pn_look *look;
 	struct view_layout layout;
 	struct kl_rect cards[2];
 	size_t count;
-	size_t index;
 
 	/* A photo shown whole is opaque. */
 	if (view->open >= 0)
 		return 0;
 
-	/* The cards, as the frame draws them. */
+	/* Builds glass panels from the same card layout and corner radius used to draw. */
+	look = view_look(view);
 	view_layout(view, width, height, &layout);
 	cards[0] = layout.sidebar;
 	cards[1] = layout.content;
-	count = 0;
-	for (index = 0; index < 2U && count < capacity; index++) {
-		memset(&panels[count], 0, sizeof(panels[count]));
-		panels[count].x = cards[index].x;
-		panels[count].y = cards[index].y;
-		panels[count].width = cards[index].width;
-		panels[count].height = cards[index].height;
-		panels[count].radius = (int32_t)VIEW_CARD_RADIUS;
-		panels[count].kind = KL_GLASS_CARD;
-		count++;
-	}
+	count = pn_glass(cards, 2U, look->radius, panels, capacity);
 
-	/* The panels listed. */
+	/* Reports the number of glass panels listed. */
 	return count;
 }
 
@@ -859,6 +897,37 @@ ph_view_drag_check(
 	return view->drag_photo;
 }
 
+/* Returns the card gap and corner radius for the current opaque or glass look. */
+static const struct pn_look *
+view_look(
+	const struct ph_view *view)
+{
+	/* Glass uses the second table entry; opaque uses the first. */
+	if (view->glass)
+		return &view_looks[1];
+
+	/* Reports the opaque look. */
+	return &view_looks[0];
+}
+
+/* Computes the default lists column width for a window width. */
+static int
+view_sidebar_default(
+	int width)
+{
+	int share;
+
+	/* Scales with the window width within the default bounds. */
+	share = (int)((double)width * VIEW_SIDEBAR_SHARE);
+	if (share < VIEW_SIDEBAR_MIN)
+		share = VIEW_SIDEBAR_MIN;
+	else if (share > VIEW_SIDEBAR_MAX)
+		share = VIEW_SIDEBAR_MAX;
+
+	/* Reports the default width in logical units. */
+	return share;
+}
+
 /* Lays out the lists at the left and the grid at the right; on glass, as cards with a gap between. */
 static void
 view_layout(
@@ -867,26 +936,25 @@ view_layout(
 	int height,
 	struct view_layout *layout)
 {
+	const struct pn_look *look;
 	int gap;
 	int share;
 
-	/* The gap: only cards on glass have one. */
-	gap = 0;
-	if (view->glass)
-		gap = VIEW_GAP;
+	/* Reads the gap from the shared look table. */
+	look = view_look(view);
+	gap = look->gap;
 
-	/* The lists at the left, a share of the window within limits. */
-	share = (int)((double)width * VIEW_SIDEBAR_SHARE);
-	if (share < VIEW_SIDEBAR_MIN)
-		share = VIEW_SIDEBAR_MIN;
-	else if (share > VIEW_SIDEBAR_MAX)
-		share = VIEW_SIDEBAR_MAX;
+	/* Uses the width computed by pn_layout, falling back to the default before the first frame. */
+	if (view->panes.has_layout)
+		share = pn_width(&view->panes, 0U);
+	else
+		share = view_sidebar_default(width);
+
+	/* Places the lists column on the left and the grid in the remaining width. */
 	layout->sidebar.x = 0;
 	layout->sidebar.y = 0;
 	layout->sidebar.width = share;
 	layout->sidebar.height = height;
-
-	/* The grid the rest. */
 	layout->content.x = share + gap;
 	layout->content.y = 0;
 	layout->content.width = width - share - gap;
@@ -1121,6 +1189,8 @@ view_choose(
 	view->list = list;
 	view->album = album;
 	view->chosen = -1;
+	view->grid_valid = 0;
+	view->anchor_valid = 0;
 	kl_scroll_move_to(&view->grid_scroll, 0.0, 0.0, 0, now_us);
 	ph_log("LIST list=%d album=%lu", list, (unsigned long)album);
 }
@@ -1322,6 +1392,15 @@ view_grid(
 	int day;
 	int clicked;
 	int found;
+	int slideshow_width;
+	int import_width;
+	int title_width;
+	int same_list;
+	int preserve;
+	int reuse_anchor;
+	double old_y;
+	double delta_y;
+	double target_y;
 
 	/* The list and its name. */
 	count = view_shown(view, &indices);
@@ -1337,11 +1416,18 @@ view_grid(
 	else
 		(void)snprintf(summary, sizeof(summary), "%lu photos", (unsigned long)count);
 
+	/* Reserves room for the heading buttons so long titles never overlap them. */
+	slideshow_width = kl_button_width(style, "Slideshow");
+	import_width = kl_button_width(style, "Import");
+	title_width = area->width - 2 * VIEW_MARGIN - slideshow_width - import_width - 20;
+	if (title_width < 0)
+		title_width = 0;
+
 	/* The heading. */
-	(void)kl_text_draw_fit(style->text, style->canvas, area->x + VIEW_MARGIN, area->y + 36, title, VIEW_TEXT_TITLE, 1, area->width - 200, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, area->x + VIEW_MARGIN, area->y + 36, title, VIEW_TEXT_TITLE, 1, title_width, style->theme->text);
 	(void)kl_text_draw(style->text, style->canvas, area->x + VIEW_MARGIN, area->y + 56, summary, strlen(summary), VIEW_TEXT_SMALL, 0,
 	    style->theme->text_secondary);
-	button.width = kl_button_width(style, "Slideshow");
+	button.width = slideshow_width;
 	button.height = 30;
 	button.x = area->x + area->width - VIEW_MARGIN - button.width;
 	button.y = area->y + 22;
@@ -1355,7 +1441,7 @@ view_grid(
 	}
 
 	/* Import, beside it: the folder of a photo chosen. */
-	button.width = kl_button_width(style, "Import");
+	button.width = import_width;
 	button.x -= button.width + 8;
 	clicked = kl_button(ui, style, VIEW_ID_IMPORT, &button, "Import", 0U);
 	if (clicked) {
@@ -1365,6 +1451,8 @@ view_grid(
 
 	/* Nothing to show. */
 	if (count == 0U) {
+		view->grid_valid = 0;
+		view->anchor_valid = 0;
 		empty = "Import photos with Import (a folder) or File > Import Photo...";
 		if (view->list == PH_LIST_FAVORITES)
 			empty = "Mark a photo a favorite (F) to see it here.";
@@ -1384,9 +1472,60 @@ view_grid(
 	view->columns = columns;
 	total = view_grid_place(indices, count, columns, cell, count, &place_y);
 
+	/* Checks whether the shown photo list matches the previous frame before resizing scroll bounds. */
+	same_list = 0;
+	if (view->grid_valid &&
+	    view->grid_list == view->list &&
+	    view->grid_album == view->album &&
+	    view->grid_generation == view->generation &&
+	    view->grid_count == count)
+		same_list = 1;
+	if (!same_list)
+		view->anchor_valid = 0;
+
+	/* Samples the scroll offset and visible anchor before kl_scroll_set_size clamps it. */
+	old_y = view->grid_scroll.y;
+	delta_y = fabs(old_y - view->anchor_y);
+	preserve = 0;
+	if (same_list &&
+	    !view->reveal &&
+	    list.width != view->grid_width &&
+	    view->grid_columns > 0 &&
+	    view->grid_cell > 0)
+		preserve = 1;
+
+	/* Preserves or refreshes the anchor photo on width changes, and clears it after manual scrolling. */
+	if (preserve) {
+		/* Keeps the same anchor photo across consecutive resizes while the user has not scrolled. */
+		reuse_anchor = 0;
+		if (view->anchor_valid &&
+		    view->anchor_place < count &&
+		    delta_y < 0.01)
+			reuse_anchor = 1;
+
+		/* Computes a fresh anchor photo when none is active or the user scrolled since the last resize. */
+		if (!reuse_anchor) {
+			view_grid_first(indices,
+					count,
+					view->grid_columns,
+					view->grid_cell,
+					old_y,
+					&view->anchor_place,
+					&view->anchor_fraction,
+					&view->anchor_above);
+			view->anchor_valid = 1;
+		}
+	} else if (!view->reveal &&
+		   view->anchor_valid &&
+		   delta_y >= 0.01) {
+		/* Forgets a stale anchor once the user scrolls to a new position. */
+		view->anchor_valid = 0;
+	}
+
 	/* The photo chosen brought into sight. */
 	if (view->reveal) {
 		view->reveal = 0;
+		view->anchor_valid = 0;
 		found = 0;
 		for (index = 0; index < count && !found; index++) {
 			if ((long)indices[index] != view->chosen)
@@ -1402,6 +1541,24 @@ view_grid(
 
 	/* The content and its viewport. */
 	kl_scroll_set_size(&view->grid_scroll, (double)list.width, (double)total, (double)list.width, (double)list.height);
+
+	/* Moves directly to the anchor photo's new position after updating scroll bounds. */
+	if (preserve) {
+		(void)view_grid_place(indices, count, columns, cell, view->anchor_place, &place_y);
+		target_y = (double)place_y + view->anchor_above + view->anchor_fraction * (double)cell;
+		kl_scroll_move_to(&view->grid_scroll, 0.0, target_y, 0, 0);
+		view->anchor_y = view->grid_scroll.y;
+	}
+
+	/* Remembers this frame's grid layout for the next width change. */
+	view->grid_valid = 1;
+	view->grid_list = view->list;
+	view->grid_album = view->album;
+	view->grid_generation = view->generation;
+	view->grid_count = count;
+	view->grid_width = list.width;
+	view->grid_columns = columns;
+	view->grid_cell = cell;
 	kl_ui_scroll_region(ui, VIEW_ID_GRID, &list, &view->grid_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
@@ -1479,6 +1636,75 @@ view_grid_columns(
 	if (*cell < 16)
 		*cell = 16;
 	return columns;
+}
+
+/* Finds the first visible photo at scroll_y and its vertical offset within or above its cell. */
+static void
+view_grid_first(
+	const size_t *indices,
+	size_t count,
+	int columns,
+	int cell,
+	double scroll_y,
+	size_t *place_out,
+	double *fraction_out,
+	double *above_out)
+{
+	struct ph_photo *photos;
+	size_t photo_count;
+	size_t index;
+	int month;
+	int last_month;
+	int column;
+	int at;
+
+	/* Defaults to the first photo when the list is empty or malformed. */
+	*place_out = 0U;
+	*fraction_out = 0.0;
+	*above_out = 0.0;
+	if (count == 0U || columns <= 0 || cell <= 0)
+		return;
+
+	/* Walks the previous grid layout to find the first cell reaching below scroll_y. */
+	photos = ph_photos(&photo_count);
+	at = 4;
+	last_month = -1;
+	column = 0;
+	for (index = 0U; index < count; index++) {
+		month = view_month(photos[indices[index]].taken);
+		if (month != last_month) {
+			if (column != 0)
+				at += cell + VIEW_CELL_GAP;
+			column = 0;
+			last_month = month;
+			at += VIEW_MONTH;
+		}
+
+		/* Records the first visible photo and either its cell fraction or fixed heading offset. */
+		if ((double)(at + cell) > scroll_y) {
+			*place_out = index;
+			if (scroll_y < (double)at) {
+				*fraction_out = 0.0;
+				*above_out = scroll_y - (double)at;
+			} else {
+				*fraction_out = (scroll_y - (double)at) / (double)cell;
+				*above_out = 0.0;
+			}
+			return;
+		}
+
+		/* Advances to the next cell in the grid. */
+		column++;
+		if (column == columns) {
+			column = 0;
+			at += cell + VIEW_CELL_GAP;
+		}
+	}
+
+	/* Falls back to the bottom of the last photo if scrolled into the trailing margin. */
+	*place_out = count - 1U;
+	*fraction_out = 1.0;
+	*above_out = 0.0;
 }
 
 /*

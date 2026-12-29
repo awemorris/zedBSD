@@ -195,6 +195,7 @@ main(
 {
 	struct dd_options options;
 	struct dd_state state;
+	struct sigaction action;
 	struct sigaction previous;
 	int status;
 	int failed;
@@ -237,8 +238,13 @@ main(
 	 * ignored when dd started, as it is for a background command.
 	 */
 	sigaction(SIGINT, NULL, &previous);
-	if (previous.sa_handler != SIG_IGN)
-		signal(SIGINT, on_interrupt);
+	if (previous.sa_handler != SIG_IGN) {
+		memset(&action, 0, sizeof(action));
+		action.sa_handler = on_interrupt;
+		sigemptyset(&action.sa_mask);
+		action.sa_flags = 0;
+		(void)sigaction(SIGINT, &action, NULL);
+	}
 
 	/* Copies. */
 	failed = 0;

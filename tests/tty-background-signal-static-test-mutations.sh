@@ -65,10 +65,12 @@ mutate tm2 '		if (signal_pending_unblocked(thread_current()))
 
 		/* SIGCONT does not necessarily foreground the group. */' '		/* SIGCONT does not necessarily foreground the group. */'
 # tm3: the check after the stop comes before the stop.
-mutate tm3 '		process_stop_for_signal(signo, sequence, 1);
+mutate tm3 '		job_stop = signal_job_stop_current(thread_current(), signo,
+		    &stop_info, sequence);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
-		process_stop_for_signal(signo, sequence, 1);
+		job_stop = signal_job_stop_current(thread_current(), signo,
+		    &stop_info, sequence);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
 
@@ -79,10 +81,12 @@ mutate tm4 '		if (signal_pending_unblocked(thread_current()))
 
 		/*
 		 * The default action consumes' '		/*
-		 * The default action consumes' '		process_stop_for_signal(signo, sequence, 1);
+		 * The default action consumes' '		job_stop = signal_job_stop_current(thread_current(), signo,
+		    &stop_info, sequence);
 ' '		if (signal_pending_unblocked(thread_current()))
 			return EINTR;
-		process_stop_for_signal(signo, sequence, 1);
+		job_stop = signal_job_stop_current(thread_current(), signo,
+		    &stop_info, sequence);
 '
 # tm5: the check after the stop no longer ends the call.
 mutate tm5 '		 * handler and stops anew if the group is still in the background.
@@ -105,6 +109,20 @@ mutate tm7 '		if (decision != 0) {
 			(void)process_signal_pgrp(' '		if (decision != 0) {
 			(void)signal_pending_unblocked(curthread);
 			(void)process_signal_pgrp('
+
+# tm8: the stop is taken directly, hiding the signal from a tracer.
+mutate tm8 '		job_stop = signal_job_stop_current(thread_current(), signo,
+		    &stop_info, sequence);
+' '		process_stop_for_signal(signo, sequence);
+'
+# tm9: the answer of the stop is not checked.
+mutate tm9 '		if (job_stop == SIGNAL_JOB_STOP_INTERRUPT)
+			return EINTR;
+' ''
+# tm10: the answer of the stop no longer ends the call.
+mutate tm10 '		if (job_stop == SIGNAL_JOB_STOP_INTERRUPT)
+			return EINTR;' '		if (job_stop == SIGNAL_JOB_STOP_INTERRUPT)
+			continue;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

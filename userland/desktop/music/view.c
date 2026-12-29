@@ -26,10 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The albums' column: its width's share of the window and its limits, the title's band, a row's height. */
+/* The albums' column: its default share and limits, resizable bounds, the title's band, a row's height. */
 #define VIEW_SIDEBAR_SHARE	0.28
 #define VIEW_SIDEBAR_MIN	220
 #define VIEW_SIDEBAR_MAX	300
+#define VIEW_PANE_MIN		180
+#define VIEW_PANE_MAX		420
+#define VIEW_MAIN_MIN		420
 #define VIEW_TITLE		96
 #define VIEW_ALBUM_ROW		60
 
@@ -38,10 +41,6 @@
 #define VIEW_COVER		120
 #define VIEW_SONG_ROW		40
 #define VIEW_BAR		80
-
-/* The cards on glass: the gap between them and their corner. */
-#define VIEW_GAP		8
-#define VIEW_CARD_RADIUS	16.0f
 
 /* The text sizes: the title, an album's title, a name, a detail. */
 #define VIEW_TEXT_TITLE		22U
@@ -74,6 +73,7 @@
 #define VIEW_ID_PLAY		8U
 #define VIEW_ID_NEXT		9U
 #define VIEW_ID_POSITION	10U
+#define VIEW_ID_PANES		0xfd00U
 
 /* The ground of an opaque window, and the cover of All Songs (yamabuki like the app's icon, the UAT of 2026-10-07). */
 #define VIEW_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
@@ -89,6 +89,24 @@ struct view_layout {
 	struct kl_rect bar;
 };
 
+/*
+ * The gap between cards and the cards' corner radius for the opaque (0) and
+ * glass (1) looks, read by both layout and glass panel reporting.
+ */
+static const struct pn_look view_looks[2] = {
+	{ 0, 16.0f },
+	{ 8, 16.0f }
+};
+
+/*
+ * The resizable albums column specification kept for the lifetime of the view.
+ */
+static const struct pn_spec view_pane_specs[1] = {
+	{ "music.pane.albums", PN_LEFT, VIEW_PANE_MIN, VIEW_PANE_MAX }
+};
+
+static const struct pn_look *view_look(const struct mu_view *view);
+static int view_sidebar_default(int width);
 static void view_layout(const struct mu_view *view, int width, int height, struct view_layout *layout);
 static void view_request(struct mu_view *view, unsigned action, long song, double seconds);
 static void view_sidebar(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
@@ -128,6 +146,14 @@ mu_view_init(
 	/* The songs' scroll, down only. */
 	error = kl_scroll_init(&view->songs_scroll, KL_SCROLL_Y);
 	if (error != 0) {
+		kl_scroll_release(&view->albums_scroll);
+		return error;
+	}
+
+	/* Initializes the resizable albums column with its width limits. */
+	error = pn_init(&view->panes, view_pane_specs, 1U, VIEW_MAIN_MIN, VIEW_ID_PANES);
+	if (error != 0) {
+		kl_scroll_release(&view->songs_scroll);
 		kl_scroll_release(&view->albums_scroll);
 		return error;
 	}
@@ -338,8 +364,16 @@ mu_view_draw(
 	int height,
 	uint64_t now_us)
 {
+	const struct pn_look *look;
 	struct view_layout layout;
 	struct kl_rect whole;
+	struct kl_rect between;
+	int normal;
+
+	/* Resolves the current albums column width for this frame before laying out cards. */
+	look = view_look(view);
+	normal = view_sidebar_default(width);
+	pn_layout(&view->panes, width, look->gap, &normal, 1U);
 
 	/* The ground: clear on glass (the desktop shows between the cards), else the surface. */
 	whole.x = 0;
@@ -355,21 +389,29 @@ mu_view_draw(
 	view_layout(view, width, height, &layout);
 	if (view->glass) {
 		kl_canvas_round(style->canvas, (float)layout.sidebar.x, (float)layout.sidebar.y, (float)layout.sidebar.width,
-		    (float)layout.sidebar.height, VIEW_CARD_RADIUS, style->theme->glass_sidebar);
+		    (float)layout.sidebar.height, look->radius, style->theme->glass_sidebar);
 		kl_canvas_round(style->canvas, (float)layout.content.x, (float)layout.content.y, (float)layout.content.width,
-		    (float)layout.content.height, VIEW_CARD_RADIUS, style->theme->glass_content);
+		    (float)layout.content.height, look->radius, style->theme->glass_content);
 		kl_canvas_round(style->canvas, (float)layout.bar.x, (float)layout.bar.y, (float)layout.bar.width,
-		    (float)layout.bar.height, VIEW_CARD_RADIUS, style->theme->glass_content);
+		    (float)layout.bar.height, look->radius, style->theme->glass_content);
 	}
 
-	/* The albums, the songs, the bar. */
+	/* The albums column, its divider handle above the bottom bar, the songs, and the bar. */
 	view_sidebar(view, ui, style, &layout.sidebar, now_us);
+	between.x = layout.sidebar.x + layout.sidebar.width;
+	between.y = layout.sidebar.y;
+	between.width = layout.content.x - between.x;
+	between.height = layout.sidebar.height;
+	pn_handle(&view->panes, ui, style, 0U, &between);
 	view_content(view, ui, style, &layout.content, now_us);
 	view_bar(view, ui, style, &layout.bar, now_us);
 
 	/* The notice over the bottom of the songs while it shows. */
 	if (view->notice[0] != '\0' && now_us < view->notice_until)
 		kl_chip(style, layout.content.x + layout.content.width / 2, layout.content.y + layout.content.height - 16, view->notice);
+
+	/* Draws any hover bar, keyboard focus ring, or active drag line on top. */
+	pn_over(&view->panes, style);
 }
 
 /*
@@ -385,29 +427,20 @@ mu_view_panels(
 	struct kl_glass_panel *panels,
 	size_t capacity)
 {
+	const struct pn_look *look;
 	struct view_layout layout;
 	struct kl_rect cards[3];
 	size_t count;
-	size_t index;
 
-	/* The cards, as the frame draws them. */
+	/* Builds glass panels from the same card layout and corner radius used to draw. */
+	look = view_look(view);
 	view_layout(view, width, height, &layout);
 	cards[0] = layout.sidebar;
 	cards[1] = layout.content;
 	cards[2] = layout.bar;
-	count = 0;
-	for (index = 0; index < 3U && count < capacity; index++) {
-		memset(&panels[count], 0, sizeof(panels[count]));
-		panels[count].x = cards[index].x;
-		panels[count].y = cards[index].y;
-		panels[count].width = cards[index].width;
-		panels[count].height = cards[index].height;
-		panels[count].radius = (int32_t)VIEW_CARD_RADIUS;
-		panels[count].kind = KL_GLASS_CARD;
-		count++;
-	}
+	count = pn_glass(cards, 3U, look->radius, panels, capacity);
 
-	/* The panels listed. */
+	/* Reports the number of glass panels listed. */
 	return count;
 }
 
@@ -448,6 +481,37 @@ mu_view_notice(
 	mu_log("NOTICE text=%s", message);
 }
 
+/* Returns the card gap and corner radius for the current opaque or glass look. */
+static const struct pn_look *
+view_look(
+	const struct mu_view *view)
+{
+	/* Glass uses the second table entry; opaque uses the first. */
+	if (view->glass)
+		return &view_looks[1];
+
+	/* Reports the opaque look. */
+	return &view_looks[0];
+}
+
+/* Computes the default albums column width for a window width. */
+static int
+view_sidebar_default(
+	int width)
+{
+	int share;
+
+	/* Scales with the window width within the default bounds. */
+	share = (int)((double)width * VIEW_SIDEBAR_SHARE);
+	if (share < VIEW_SIDEBAR_MIN)
+		share = VIEW_SIDEBAR_MIN;
+	else if (share > VIEW_SIDEBAR_MAX)
+		share = VIEW_SIDEBAR_MAX;
+
+	/* Reports the default width in logical units. */
+	return share;
+}
+
 /*
  * Lays out the albums at the left and the songs at the right over the bar
  * across the bottom; on glass, as cards with a gap between.
@@ -459,14 +523,14 @@ view_layout(
 	int height,
 	struct view_layout *layout)
 {
+	const struct pn_look *look;
 	int gap;
 	int share;
 	int top;
 
-	/* The gap: only cards on glass have one. */
-	gap = 0;
-	if (view->glass)
-		gap = VIEW_GAP;
+	/* Reads the gap from the shared look table. */
+	look = view_look(view);
+	gap = look->gap;
 
 	/* The bar across the bottom. */
 	layout->bar.x = 0;
@@ -474,12 +538,13 @@ view_layout(
 	layout->bar.width = width;
 	layout->bar.height = VIEW_BAR;
 
-	/* The albums at the left, a share of the window within limits, over the bar. */
-	share = (int)((double)width * VIEW_SIDEBAR_SHARE);
-	if (share < VIEW_SIDEBAR_MIN)
-		share = VIEW_SIDEBAR_MIN;
-	else if (share > VIEW_SIDEBAR_MAX)
-		share = VIEW_SIDEBAR_MAX;
+	/* Uses the width computed by pn_layout, falling back to the default before the first frame. */
+	if (view->panes.has_layout)
+		share = pn_width(&view->panes, 0U);
+	else
+		share = view_sidebar_default(width);
+
+	/* Places the albums column above the bottom bar. */
 	top = height - VIEW_BAR - gap;
 	layout->sidebar.x = 0;
 	layout->sidebar.y = 0;

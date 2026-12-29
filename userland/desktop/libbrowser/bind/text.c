@@ -649,7 +649,12 @@ bind_character_data_replace(
 	interest = bind_mutation_character_interest(node);
 	if (interest == 0) {
 		status = dom_text_replace(node, offset, count, units, length);
-		return status;
+		if (status != 0)
+			return status;
+		status = bind_notify_style_parent(node->parent);
+		if (status != 0)
+			return status;
+		return 0;
 	}
 
 	/* The characters before the change, for an observer that asks for them. */
@@ -666,6 +671,9 @@ bind_character_data_replace(
 	if (status != 0)
 		return status;
 	status = bind_environment_character_mutation(node->document, node, old_value);
+	if (status != 0)
+		return status;
+	status = bind_notify_style_parent(node->parent);
 	if (status != 0)
 		return status;
 

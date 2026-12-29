@@ -41,6 +41,7 @@
  * them.
  */
 
+#include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
 #include "js/builtin.h"
 #include "net/net.h"
@@ -58,16 +59,6 @@
 /* The message of the SecurityError for touching a window of another origin. */
 #define REMOTE_BLOCKED		"Blocked a frame from accessing a cross-origin frame."
 
-/* What brand(x) tells the writer of a value: which built-in object the engine marked it as. */
-#define REMOTE_BRAND_NONE	0
-#define REMOTE_BRAND_ERROR	1
-#define REMOTE_BRAND_BUFFER	2
-#define REMOTE_BRAND_TYPED	3
-#define REMOTE_BRAND_DATA_VIEW	4
-#define REMOTE_BRAND_MAP	5
-#define REMOTE_BRAND_SET	6
-#define REMOTE_BRAND_PLATFORM	7
-
 static int remote_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_post(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_target_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -79,7 +70,6 @@ static int remote_parent(struct vm_realm *realm, vm_value this_value, const vm_v
 static int remote_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_detached(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int remote_blocked(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int remote_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct bind_window *remote_local(struct bind_window *window, uint64_t number);
 static struct bind_window *remote_child_owner(struct dom_element *element);
 static int remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape, int *kept);
@@ -88,44 +78,90 @@ static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
 
 /*
- * The remote prelude: a function of its natives and the global object,
- * which gives setRemote the proxy maker, the tape's writer and its reader.
+ * Captures the built-in constructors, methods and accessors of a realm before
+ * any page script runs, so structuredClone and message serialization never
+ * observe page-replaced prototypes.
  */
-static const char remote_source[] =
-	"(function (native, g) {\n"
+static const char remote_builtins_source[] =
+	"(function (g) {\n"
 	"  'use strict';\n"
-	"  var blocked = native.blocked;\n"
-	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
+	"  var U = g.Function.prototype.bind.bind(g.Function.prototype.call);\n"
+	"  var desc = g.Object.getOwnPropertyDescriptor;\n"
+	"  var taProto = g.Object.getPrototypeOf(g.Uint8Array.prototype);\n"
+	"  function get(p, k) { var d = desc(p, k); return d && d.get ? U(d.get) : null; }\n"
+	"  var views = { __proto__: null,\n"
+	"    Int8Array: g.Int8Array, Uint8Array: g.Uint8Array, Uint8ClampedArray: g.Uint8ClampedArray,\n"
+	"    Int16Array: g.Int16Array, Uint16Array: g.Uint16Array, Int32Array: g.Int32Array,\n"
+	"    Uint32Array: g.Uint32Array, Float16Array: g.Float16Array, Float32Array: g.Float32Array,\n"
+	"    Float64Array: g.Float64Array, BigInt64Array: g.BigInt64Array, BigUint64Array: g.BigUint64Array };\n"
+	"  var errors = { __proto__: null,\n"
+	"    Error: g.Error, EvalError: g.EvalError, RangeError: g.RangeError, ReferenceError: g.ReferenceError,\n"
+	"    SyntaxError: g.SyntaxError, TypeError: g.TypeError, URIError: g.URIError };\n"
+	"  return {\n"
+	"    __proto__: null,\n"
+	"    DOMException: g.DOMException, TypeError: g.TypeError, Error: g.Error, ERRORS: errors, VIEWS: views,\n"
+	"    Object: g.Object, ObjectKeys: g.Object.keys, ObjectDefineProperty: g.Object.defineProperty,\n"
+	"    ObjectGetPrototypeOf: g.Object.getPrototypeOf, ObjectCreate: g.Object.create, ObjectFreeze: g.Object.freeze,\n"
+	"    hasOwn: U(g.Object.prototype.hasOwnProperty), ReflectApply: g.Reflect.apply, Proxy: g.Proxy,\n"
+	"    Array: g.Array, ArrayFrom: g.Array.from, ArrayPush: U(g.Array.prototype.push),\n"
+	"    ArrayIndexOf: U(g.Array.prototype.indexOf),\n"
+	"    String: g.String, StringFromCharCode: g.String.fromCharCode, StringCharCodeAt: U(g.String.prototype.charCodeAt),\n"
+	"    BigInt: g.BigInt, Date: g.Date, RegExp: g.RegExp, Boolean: g.Boolean, Number: g.Number,\n"
+	"    Map: g.Map, Set: g.Set, ArrayBuffer: g.ArrayBuffer, DataView: g.DataView,\n"
+	"    Uint8Array: g.Uint8Array, Uint8ClampedArray: g.Uint8ClampedArray,\n"
+	"    dateGetTime: U(g.Date.prototype.getTime),\n"
+	"    reSource: get(g.RegExp.prototype, 'source'), reFlags: get(g.RegExp.prototype, 'flags'),\n"
+	"    reExec: U(g.RegExp.prototype.exec),\n"
+	"    boolValue: U(g.Boolean.prototype.valueOf), numValue: U(g.Number.prototype.valueOf),\n"
+	"    strValue: U(g.String.prototype.valueOf), bigintValue: U(g.BigInt.prototype.valueOf),\n"
+	"    bigintToString: U(g.BigInt.prototype.toString),\n"
+	"    abSlice: U(g.ArrayBuffer.prototype.slice),\n"
+	"    taTag: get(taProto, g.Symbol.toStringTag), taBuffer: get(taProto, 'buffer'),\n"
+	"    taByteOffset: get(taProto, 'byteOffset'), taByteLength: get(taProto, 'byteLength'), taLength: get(taProto, 'length'),\n"
+	"    dvBuffer: get(g.DataView.prototype, 'buffer'), dvByteOffset: get(g.DataView.prototype, 'byteOffset'),\n"
+	"    dvByteLength: get(g.DataView.prototype, 'byteLength'),\n"
+	"    mapHas: U(g.Map.prototype.has), mapGet: U(g.Map.prototype.get), mapSet: U(g.Map.prototype.set),\n"
+	"    mapForEach: U(g.Map.prototype.forEach), setAdd: U(g.Set.prototype.add), setForEach: U(g.Set.prototype.forEach),\n"
+	"    mathFloor: g.Math.floor, mathTrunc: g.Math.trunc, isFinite: g.Number.isFinite,\n"
+	"    symbolIterator: g.Symbol.iterator, symbolToPrimitive: g.Symbol.toPrimitive, symbolToStringTag: g.Symbol.toStringTag\n"
+	"  };\n"
+	"})";
+
+/*
+ * The remote prelude: a function of its natives, the global object and the
+ * saved built-ins, which gives setRemote the proxy maker, the tape's writer
+ * and its reader.  Split into two literals to stay under C string length limits.
+ */
+static const char remote_source_head[] =
+	"(function (native, g, B) {\n"
+	"  'use strict';\n"
+	"  var blocked = native.blocked, push = B.ArrayPush, indexOf = B.ArrayIndexOf;\n"
+	"  function fail(what) { return new B.DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
-	"  // What brand tells of a value: the built-in object the engine marked it as, whichever realm it is of.\n"
-	"  var brand = native.brand, ERROR = 1, BUFFER = 2, TYPED = 3, DATA_VIEW = 4, MAP = 5, SET = 6, PLATFORM = 7;\n"
-	"  // The getters of a typed array's name and of a DOMException's, taken now: each answers of a value of any realm.\n"
-	"  var typedTag = null, exceptionName = null;\n"
-	"  try { typedTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(g.Uint8Array.prototype), Symbol.toStringTag).get; } catch (e) {}\n"
-	"  try { exceptionName = Object.getOwnPropertyDescriptor(g.DOMException.prototype, 'name').get; } catch (e) {}\n"
-	"  function typedName(x) { return typedTag === null ? undefined : typedTag.call(x); }\n"
-	"  function isException(x) { if (exceptionName === null) return false; try { exceptionName.call(x); return true; } catch (e) { return false; } }\n"
-	"  // The numbers a geometry object is made of again, or null for another object.\n"
-	"  function geometry(x, name) {\n"
-	"    switch (name) {\n"
-	"    case 'DOMRect': case 'DOMRectReadOnly': return [x.x, x.y, x.width, x.height];\n"
-	"    case 'DOMPoint': case 'DOMPointReadOnly': return [x.x, x.y, x.z, x.w];\n"
-	"    case 'DOMQuad': return [].concat(geometry(x.p1, 'DOMPoint'), geometry(x.p2, 'DOMPoint'), geometry(x.p3, 'DOMPoint'), geometry(x.p4, 'DOMPoint'));\n"
-	"    case 'DOMMatrix': case 'DOMMatrixReadOnly': return x.is2D ? [x.a, x.b, x.c, x.d, x.e, x.f] : Array.from(x.toFloat64Array());\n"
+	"  var brand = native.brand, NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
+	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14;\n"
+	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
+	"    FileList: true, ReadableStream: true, WritableStream: true, TransformStream: true};\n"
+	"  var BIGINT_RE = /^-?[0-9]+$/, BIGINT_MAX = 1048576;\n"
+	"  function bytes(b) {\n"
+	"    var a = brand(b) === BUFFER ? new B.Uint8Array(b) : new B.Uint8Array(B.taBuffer(b), B.taByteOffset(b), B.taByteLength(b));\n"
+	"    var len = B.taLength(a), s = '', i, j, m, chunk = [];\n"
+	"    for (i = 0; i < len; i += 4096) {\n"
+	"      m = len - i < 4096 ? len - i : 4096;\n"
+	"      chunk.length = m;\n"
+	"      for (j = 0; j < m; j++) chunk[j] = a[i + j];\n"
+	"      s += B.ReflectApply(B.StringFromCharCode, null, chunk);\n"
 	"    }\n"
-	"    return null;\n"
+	"    return s;\n"
 	"  }\n"
-	"  // The objects HTML clones or transfers that this browser makes and a tape has no kind for.\n"
-	"  var KEPT = {__proto__: null, '[object ImageBitmap]': true, '[object OffscreenCanvas]': true, '[object CryptoKey]': true,\n"
-	"    '[object FileList]': true, '[object ReadableStream]': true, '[object WritableStream]': true, '[object TransformStream]': true};\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
 	"  function write(value, transfer, source, what, keep) {\n"
-	"    var tape = [], seen = new Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
+	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
-	"      if (typeof transfer !== 'object' || typeof transfer[Symbol.iterator] !== 'function')\n"
-	"        throw new TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
-	"      list = Array.from(transfer);\n"
+	"      if (typeof transfer !== 'object' || typeof transfer[B.symbolIterator] !== 'function')\n"
+	"        throw new B.TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
+	"      list = B.ArrayFrom(transfer);\n"
 	"    }\n"
 	"    // Only a message that takes an ArrayBuffer away is copied there.\n"
 	"    if (keep) {\n"
@@ -136,208 +172,237 @@ static const char remote_source[] =
 	"      t = list[i];\n"
 	"      kind = native.portKind(t);\n"
 	"      if (kind !== 0) {\n"
-	"        if (t === source) throw new DOMException(pre + 'Port at index ' + i + ' contains the source port.', 'DataCloneError');\n"
-	"        if (list.indexOf(t) !== i) throw new DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
-	"        if (kind === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
-	"        ports.push(t);\n"
+	"        if (t === source) throw new B.DOMException(pre + 'Port at index ' + i + ' contains the source port.', 'DataCloneError');\n"
+	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Message port at index ' + i + ' is a duplicate of an earlier port.', 'DataCloneError');\n"
+	"        if (kind === 2) throw new B.DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
+	"        push(ports, t);\n"
 	"        continue;\n"
 	"      }\n"
-	"      if (keep && KEPT[Object.prototype.toString.call(t)]) {\n"
-	"        if (list.indexOf(t) !== i) throw new DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
+	"      if (keep && KEPT[native.platform(t)]) {\n"
+	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
 	"        kept = true;\n"
 	"        continue;\n"
 	"      }\n"
-	"      if (brand(t) !== BUFFER) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
-	"      if (list.indexOf(t) !== i) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
-	"      if (native.detached(t)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
-	"    }\n"
-	"    function bytes(b) {\n"
-	"      var a = new Uint8Array(b), s = '', i, n = 4096;\n"
-	"      for (i = 0; i < a.length; i += n) s += String.fromCharCode.apply(null, Array.prototype.slice.call(a, i, i + n));\n"
-	"      return s;\n"
+	"      if (brand(t) !== BUFFER) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"      if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
+	"      if (native.detached(t)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"    }\n"
 	"    function put(x) {\n"
-	"      var tag, keys, i, n, is, name;\n"
-	"      if (x === undefined) { tape.push('u'); return; }\n"
-	"      if (x === null) { tape.push('n'); return; }\n"
+	"      var keys, i, n, is, name, s, v, p, info;\n"
+	"      if (x === undefined) { push(tape, 'u'); return; }\n"
+	"      if (x === null) { push(tape, 'n'); return; }\n"
 	"      switch (typeof x) {\n"
-	"      case 'boolean': tape.push(x ? 't' : 'f'); return;\n"
-	"      case 'number': tape.push('d', x); return;\n"
-	"      case 'string': tape.push('s', x); return;\n"
-	"      case 'bigint': tape.push('i', String(x)); return;\n"
-	"      case 'function': throw fail(String(x));\n"
+	"      case 'boolean': push(tape, x ? 't' : 'f'); return;\n"
+	"      case 'number': push(tape, 'd', x); return;\n"
+	"      case 'string': push(tape, 's', x); return;\n"
+	"      case 'bigint':\n"
+	"        s = B.bigintToString(x);\n"
+	"        if (s.length > BIGINT_MAX) throw fail('A message');\n"
+	"        push(tape, 'i', s); return;\n"
+	"      case 'function': throw fail(B.String(x));\n"
 	"      case 'symbol': throw fail('Symbol()');\n"
 	"      }\n"
 	"      if (native.portKind(x) !== 0) {\n"
-	"        i = ports.indexOf(x);\n"
-	"        if (i < 0) throw new DOMException(pre + 'A MessagePort could not be cloned because it was not transferred.', 'DataCloneError');\n"
-	"        tape.push('P', i);\n"
+	"        i = indexOf(ports, x);\n"
+	"        if (i < 0) throw new B.DOMException(pre + 'A MessagePort could not be cloned because it was not transferred.', 'DataCloneError');\n"
+	"        push(tape, 'P', i);\n"
 	"        return;\n"
 	"      }\n"
-	"      if (seen.has(x)) { tape.push('r', seen.get(x)); return; }\n"
-	"      tag = Object.prototype.toString.call(x);\n"
-	"      // The message goes as it is then; the rest of the value is still judged.\n"
-	"      if (keep && KEPT[tag]) { kept = true; return; }\n"
-	"      if ((typeof x.addEventListener === 'function' && typeof x.dispatchEvent === 'function') || tag === '[object Window]' ||\n"
-	"          (typeof x.preventDefault === 'function' && typeof x.stopPropagation === 'function')) {\n"
-	"        // A page's own class may have methods of these names, and its objects are clonable.\n"
-	"        if (keep && brand(x) !== PLATFORM && tag !== '[object Window]') { kept = true; return; }\n"
-	"        throw fail('#<' + (tag.slice(8, -1) || 'Object') + '>');\n"
-	"      }\n"
-	"      seen.set(x, next++);\n"
-	"      if (Array.isArray(x)) {\n"
-	"        // The length is read once: an element a getter removes on the way goes as a hole.\n"
-	"        n = x.length; tape.push('a', n);\n"
-	"        for (i = 0; i < n; i++) { if (i in x) put(x[i]); else tape.push('h'); }\n"
-	"        return;\n"
-	"      }\n"
-	"      if (tag === '[object Date]') { tape.push('D', x.getTime()); return; }\n"
-	"      if (tag === '[object RegExp]') { tape.push('R', x.source, x.flags); return; }\n"
-	"      if (tag === '[object Boolean]') { tape.push('B', x.valueOf()); return; }\n"
-	"      if (tag === '[object Number]') { tape.push('N', x.valueOf()); return; }\n"
-	"      if (tag === '[object String]') { tape.push('S', x.valueOf()); return; }\n"
+	"      if (B.mapHas(seen, x)) { push(tape, 'r', B.mapGet(seen, x)); return; }\n"
 	"      is = brand(x);\n"
-	"      if (is === BUFFER) { tape.push('X', bytes(x)); return; }\n"
-	"      if (is === DATA_VIEW) { tape.push('W'); put(x.buffer); tape.push(x.byteOffset, x.byteLength); return; }\n"
+	"      if (is === ARRAY) {\n"
+	"        B.mapSet(seen, x, next++);\n"
+	"        n = x.length; push(tape, 'a', n);\n"
+	"        for (i = 0; i < n; i++) { if (B.hasOwn(x, i)) put(x[i]); else push(tape, 'h'); }\n"
+	"        return;\n"
+	"      }\n"
+	"      if (is === DATE) { B.mapSet(seen, x, next++); push(tape, 'D', B.dateGetTime(x)); return; }\n"
+	"      if (is === REGEXP) { B.mapSet(seen, x, next++); push(tape, 'R', B.reSource(x), B.reFlags(x)); return; }\n"
+	"      if (is === BOOLEAN) { B.mapSet(seen, x, next++); push(tape, 'B', B.boolValue(x)); return; }\n"
+	"      if (is === NUMBER) { B.mapSet(seen, x, next++); push(tape, 'N', B.numValue(x)); return; }\n"
+	"      if (is === STRING) { B.mapSet(seen, x, next++); push(tape, 'S', B.strValue(x)); return; }\n"
+	"      if (is === BIGINT) {\n"
+	"        s = B.bigintToString(B.bigintValue(x));\n"
+	"        if (s.length > BIGINT_MAX) throw fail('A message');\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'J', s); return;\n"
+	"      }\n"
+	"      if (is === BUFFER) {\n"
+	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'X', bytes(x)); return;\n"
+	"      }\n"
+	"      if (is === DATA_VIEW) {\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'W'); put(B.dvBuffer(x)); push(tape, B.dvByteOffset(x), B.dvByteLength(x)); return;\n"
+	"      }\n"
 	"      if (is === TYPED) {\n"
-	"        name = typedName(x);\n"
-	"        if (VIEWS.indexOf(name) < 0) throw fail('#<' + name + '>');\n"
-	"        tape.push('V', name); put(x.buffer); tape.push(x.byteOffset, x.length); return;\n"
+	"        name = B.taTag(x);\n"
+	"        if (!B.VIEWS[name]) throw fail('#<' + name + '>');\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'V', name); put(B.taBuffer(x)); push(tape, B.taByteOffset(x), B.taLength(x)); return;\n"
 	"      }\n"
 	"      if (is === MAP) {\n"
-	"        keys = []; x.forEach(function (v, k) { keys.push(k, v); });\n"
-	"        tape.push('M', keys.length / 2);\n"
+	"        B.mapSet(seen, x, next++);\n"
+	"        keys = []; B.mapForEach(x, function (val, key) { push(keys, key, val); });\n"
+	"        push(tape, 'M', keys.length / 2);\n"
 	"        for (i = 0; i < keys.length; i++) put(keys[i]);\n"
 	"        return;\n"
 	"      }\n"
 	"      if (is === SET) {\n"
-	"        keys = []; x.forEach(function (v) { keys.push(v); });\n"
-	"        tape.push('T', keys.length);\n"
+	"        B.mapSet(seen, x, next++);\n"
+	"        keys = []; B.setForEach(x, function (val) { push(keys, val); });\n"
+	"        push(tape, 'T', keys.length);\n"
 	"        for (i = 0; i < keys.length; i++) put(keys[i]);\n"
 	"        return;\n"
 	"      }\n"
-	"      if (is === ERROR || (is === PLATFORM && isException(x))) { tape.push('E', String(x.name), String(x.message)); return; }\n"
-	"      // A Blob or File goes as its bytes and what names it, an ImageData as its size and pixels.\n"
-	"      if (tag === '[object Blob]' || tag === '[object File]') {\n"
-	"        if (brand(x._bytes) !== TYPED || typedName(x._bytes) !== 'Uint8Array') throw fail('#<' + tag.slice(8, -1) + '>');\n"
-	"        if (tag === '[object File]') { i = Math.trunc(x.lastModified); tape.push('F', String(x.name), isFinite(i) ? i : 0); }\n"
-	"        else tape.push('L');\n"
-	"        tape.push(String(x.type), bytes(x._bytes));\n"
-	"        return;\n"
+	"      if (is === ERROR) { B.mapSet(seen, x, next++); push(tape, 'E', B.String(x.name), B.String(x.message)); return; }\n"
+	"      if (is === PLATFORM) {\n"
+	"        name = native.platform(x);\n"
+	"        if (keep && KEPT[name]) { kept = true; return; }\n"
+	"        if (name === 'DOMException') {\n"
+	"          v = native.readException(x);\n"
+	"          if (v === null) throw fail('#<DOMException>');\n"
+	"          B.mapSet(seen, x, next++); push(tape, 'Q', v[0], v[1]); return;\n"
+	"        }\n"
+	"        if (name === 'Blob' || name === 'File') {\n"
+	"          p = native.clonePrelude(); info = p && p.readBlob ? p.readBlob(x) : null;\n"
+	"          if (!info || brand(info.bytes) !== TYPED || B.taTag(info.bytes) !== 'Uint8Array') throw fail('#<' + name + '>');\n"
+	"          B.mapSet(seen, x, next++);\n"
+	"          if (name === 'File') { i = B.mathTrunc(info.modified); push(tape, 'F', B.String(info.name), B.isFinite(i) ? i : 0); }\n"
+	"          else push(tape, 'L');\n"
+	"          push(tape, B.String(info.type), bytes(info.bytes)); return;\n"
+	"        }\n"
+	"        if (name === 'ImageData') {\n"
+	"          p = native.clonePrelude(); info = p && p.readImageData ? p.readImageData(x) : null;\n"
+	"          if (!info || native.detached(B.taBuffer(info.data)) || B.taLength(info.data) !== info.width * info.height * 4) throw fail('#<ImageData>');\n"
+	"          B.mapSet(seen, x, next++); push(tape, 'I', info.width, info.height, info.space, bytes(info.data)); return;\n"
+	"        }\n"
+	"        if (name === 'DOMRect' || name === 'DOMRectReadOnly') {\n"
+	"          v = native.readRect(x);\n"
+	"          if (v === null) throw fail('#<' + name + '>');\n"
+	"          B.mapSet(seen, x, next++); push(tape, 'G', name, 4, v[0], v[1], v[2], v[3]); return;\n"
+	"        }\n"
+	"        if (name === 'DOMPoint' || name === 'DOMPointReadOnly' || name === 'DOMQuad' || name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') {\n"
+	"          v = native.readGeometry(x);\n"
+	"          if (v === null) throw fail('#<' + name + '>');\n"
+	"          B.mapSet(seen, x, next++); push(tape, 'G', name, v.length);\n"
+	"          for (i = 0; i < v.length; i++) push(tape, v[i]);\n"
+	"          return;\n"
+	"        }\n"
+	"        throw fail('#<' + (name || 'Object') + '>');\n"
 	"      }\n"
-	"      if (tag === '[object ImageData]') {\n"
-	"        if (x.data.length !== x.width * x.height * 4) throw fail('#<ImageData>');\n"
-	"        tape.push('I', x.width, x.height, x.colorSpace, bytes(x.data));\n"
-	"        return;\n"
-	"      }\n"
-	"      keys = geometry(x, tag.slice(8, -1));\n"
-	"      if (keys !== null) { tape.push('G', tag.slice(8, -1), keys.length); for (i = 0; i < keys.length; i++) tape.push(keys[i]); return; }\n"
-	"      // Another tag is a built-in's, or a name that a class gave its objects: those objects are clonable, so the message goes as it is.\n"
-	"      if (tag !== '[object Object]') { if (keep) { kept = true; return; } throw fail('#<' + tag.slice(8, -1) + '>'); }\n"
-	"      keys = Object.keys(x);\n"
-	"      tape.push('o', keys.length);\n"
-	"      for (i = 0; i < keys.length; i++) { tape.push(keys[i]); put(x[keys[i]]); }\n"
+	"      if (is !== NONE) throw fail('#<Object>');\n"
+	"      B.mapSet(seen, x, next++);\n"
+	"      keys = B.ObjectKeys(x);\n"
+	"      push(tape, 'o', keys.length);\n"
+	"      for (i = 0; i < keys.length; i++) { push(tape, keys[i]); put(x[keys[i]]); }\n"
 	"    }\n"
 	"    put(value);\n"
 	"    for (i = 0; i < ports.length; i++)\n"
-	"      if (native.portKind(ports[i]) === 2) throw new DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
+	"      if (native.portKind(ports[i]) === 2) throw new B.DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
 	"    // Nothing has left the sender up to here.\n"
 	"    if (kept) return null;\n"
 	"    for (i = 0; i < ports.length; i++) native.portExport(ports[i]);\n"
 	"    for (i = 0; i < list.length; i++) if (brand(list[i]) === BUFFER) native.detach(list[i]);\n"
 	"    return tape;\n"
-	"  }\n"
+	"  }\n";
+
+static const char remote_source_tail[] =
 	"  var HOLE = {};\n"
-	"  var ERRORS = { Error: g.Error, EvalError: g.EvalError, RangeError: g.RangeError, ReferenceError: g.ReferenceError,\n"
-	"    SyntaxError: g.SyntaxError, TypeError: g.TypeError, URIError: g.URIError };\n"
-	"  var VIEWS = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',\n"
-	"    'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];\n"
 	"  function read(tape) {\n"
 	"    var at = 0, refs = [], ports = [], count, j, r;\n"
-	"    // A count or an index of the tape: a whole number from 0 to limit.\n"
 	"    function upTo(limit) {\n"
 	"      var n = tape[at++];\n"
-	"      if (typeof n !== 'number' || n !== Math.floor(n) || n < 0 || n > limit) throw fail('A message');\n"
+	"      if (typeof n !== 'number' || n !== B.mathFloor(n) || n < 0 || n > limit) throw fail('A message');\n"
 	"      return n;\n"
 	"    }\n"
 	"    function text() { var s = tape[at++]; if (typeof s !== 'string') throw fail('A message'); return s; }\n"
+	"    function readBigInt() {\n"
+	"      var s = text();\n"
+	"      if (s.length === 0 || s.length > BIGINT_MAX || B.reExec(BIGINT_RE, s) === null) throw fail('A message');\n"
+	"      return B.BigInt(s);\n"
+	"    }\n"
 	"    function data() {\n"
-	"      var s = text(), u = new g.Uint8Array(s.length), i, c;\n"
-	"      for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c > 255) throw fail('A message'); u[i] = c; }\n"
+	"      var s = text(), u = new B.Uint8Array(s.length), i, c;\n"
+	"      for (i = 0; i < s.length; i++) { c = B.StringCharCodeAt(s, i); if (c > 255) throw fail('A message'); u[i] = c; }\n"
 	"      return u;\n"
 	"    }\n"
 	"    count = upTo(tape.length - 1);\n"
-	"    for (j = 0; j < count; j++) ports.push(native.portAdopt(tape[at++]));\n"
-	"    function own(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true }); }\n"
-	"    function point(v, i) { return { x: v[i], y: v[i + 1], z: v[i + 2], w: v[i + 3] }; }\n"
+	"    for (j = 0; j < count; j++) push(ports, native.portAdopt(tape[at++]));\n"
+	"    function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"    function get() {\n"
-	"      var tag = tape[at++], r, n, i, id, k, v, s, b, u, name, off;\n"
+	"      var tag = tape[at++], r, n, i, id, k, v, s, b, u, name, off, p;\n"
 	"      switch (tag) {\n"
 	"      case 'u': return undefined;\n"
 	"      case 'n': return null;\n"
 	"      case 't': return true;\n"
 	"      case 'f': return false;\n"
-	"      case 'd': return tape[at++];\n"
-	"      case 's': return tape[at++];\n"
-	"      case 'i': return g.BigInt(tape[at++]);\n"
+	"      case 'd': n = tape[at++]; if (typeof n !== 'number') throw fail('A message'); return n;\n"
+	"      case 's': return text();\n"
+	"      case 'i': return readBigInt();\n"
 	"      case 'r': return refs[upTo(refs.length - 1)];\n"
 	"      case 'h': return HOLE;\n"
 	"      case 'P': return ports[upTo(ports.length - 1)];\n"
 	"      case 'a':\n"
-	"        n = upTo(tape.length - at); r = new Array(n); refs.push(r);\n"
-	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) r[i] = v; }\n"
+	"        n = upTo(tape.length - at); r = new B.Array(n); push(refs, r);\n"
+	"        for (i = 0; i < n; i++) { v = get(); if (v !== HOLE) own(r, i, v); }\n"
 	"        return r;\n"
-	"      case 'D': r = new g.Date(tape[at++]); refs.push(r); return r;\n"
-	"      case 'R': r = new g.RegExp(tape[at], tape[at + 1]); at += 2; refs.push(r); return r;\n"
-	"      case 'B': r = new g.Boolean(tape[at++]); refs.push(r); return r;\n"
-	"      case 'N': r = new g.Number(tape[at++]); refs.push(r); return r;\n"
-	"      case 'S': r = new g.String(tape[at++]); refs.push(r); return r;\n"
-	"      case 'X':\n"
-	"        s = tape[at++]; b = new g.ArrayBuffer(s.length); u = new g.Uint8Array(b);\n"
-	"        for (i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);\n"
-	"        refs.push(b);\n"
-	"        return b;\n"
+	"      case 'D': n = tape[at++]; if (typeof n !== 'number') throw fail('A message'); r = new B.Date(n); push(refs, r); return r;\n"
+	"      case 'R': name = text(); s = text(); r = new B.RegExp(name, s); push(refs, r); return r;\n"
+	"      case 'B': v = tape[at++]; if (typeof v !== 'boolean') throw fail('A message'); r = new B.Boolean(v); push(refs, r); return r;\n"
+	"      case 'N': n = tape[at++]; if (typeof n !== 'number') throw fail('A message'); r = new B.Number(n); push(refs, r); return r;\n"
+	"      case 'S': s = text(); r = new B.String(s); push(refs, r); return r;\n"
+	"      case 'J': r = B.Object(readBigInt()); push(refs, r); return r;\n"
+	"      case 'Q': s = text(); name = text(); r = new B.DOMException(s, name); push(refs, r); return r;\n"
+	"      case 'X': u = data(); b = B.taBuffer(u); push(refs, b); return b;\n"
 	"      case 'V': case 'W':\n"
-	"        name = tag === 'W' ? 'DataView' : tape[at++];\n"
-	"        if (name !== 'DataView' && VIEWS.indexOf(name) < 0) throw fail(name);\n"
-	"        id = refs.length; refs.push(null);\n"
-	"        b = get(); off = upTo(Number.MAX_SAFE_INTEGER); n = upTo(Number.MAX_SAFE_INTEGER);\n"
-	"        r = new g[name](b, off, n); refs[id] = r;\n"
+	"        name = tag === 'W' ? 'DataView' : text();\n"
+	"        if (name !== 'DataView' && !B.VIEWS[name]) throw fail(name);\n"
+	"        id = refs.length; push(refs, null);\n"
+	"        b = get(); off = upTo(9007199254740991); n = upTo(9007199254740991);\n"
+	"        if (brand(b) !== BUFFER) throw fail('A message');\n"
+	"        r = name === 'DataView' ? new B.DataView(b, off, n) : new B.VIEWS[name](b, off, n); refs[id] = r;\n"
 	"        return r;\n"
 	"      case 'M':\n"
-	"        n = upTo(tape.length - at); r = new g.Map(); refs.push(r);\n"
-	"        for (i = 0; i < n; i++) { k = get(); v = get(); r.set(k, v); }\n"
+	"        n = upTo(tape.length - at); r = new B.Map(); push(refs, r);\n"
+	"        for (i = 0; i < n; i++) { k = get(); v = get(); B.mapSet(r, k, v); }\n"
 	"        return r;\n"
 	"      case 'T':\n"
-	"        n = upTo(tape.length - at); r = new g.Set(); refs.push(r);\n"
-	"        for (i = 0; i < n; i++) r.add(get());\n"
+	"        n = upTo(tape.length - at); r = new B.Set(); push(refs, r);\n"
+	"        for (i = 0; i < n; i++) B.setAdd(r, get());\n"
 	"        return r;\n"
 	"      case 'E':\n"
-	"        name = tape[at++]; s = tape[at++];\n"
-	"        r = new (Object.prototype.hasOwnProperty.call(ERRORS, name) ? ERRORS[name] : g.Error)(s); refs.push(r);\n"
+	"        name = text(); s = text();\n"
+	"        r = new (B.hasOwn(B.ERRORS, name) ? B.ERRORS[name] : B.Error)(s); push(refs, r);\n"
 	"        return r;\n"
 	"      case 'G':\n"
-	"        name = tape[at++]; n = upTo(tape.length - at); v = tape.slice(at, at + n); at += n;\n"
-	"        if (name === 'DOMQuad') r = new g.DOMQuad(point(v, 0), point(v, 4), point(v, 8), point(v, 12));\n"
-	"        else if (name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') r = new g[name](v);\n"
-	"        else if (name === 'DOMRect' || name === 'DOMRectReadOnly' || name === 'DOMPoint' || name === 'DOMPointReadOnly') r = new g[name](v[0], v[1], v[2], v[3]);\n"
+	"        name = text(); n = upTo(tape.length - at); v = [];\n"
+	"        for (i = 0; i < n; i++) { k = tape[at++]; if (typeof k !== 'number') throw fail('A message'); push(v, k); }\n"
+	"        if ((name === 'DOMRect' || name === 'DOMRectReadOnly') && n === 4)\n"
+	"          r = native.makeRect(name === 'DOMRect', v[0], v[1], v[2], v[3]);\n"
+	"        else if (((name === 'DOMPoint' || name === 'DOMPointReadOnly') && n === 4) || (name === 'DOMQuad' && n === 16) ||\n"
+	"            ((name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') && (n === 6 || n === 16)))\n"
+	"          r = native.makeGeometry(name, v);\n"
 	"        else throw fail('A message');\n"
-	"        refs.push(r);\n"
+	"        if (r === null) throw fail('A message');\n"
+	"        push(refs, r);\n"
 	"        return r;\n"
-	"      case 'L': s = text(); r = new g.Blob([data()], { type: s }); refs.push(r); return r;\n"
+	"      case 'L':\n"
+	"        s = text(); u = data(); p = native.clonePrelude();\n"
+	"        r = p && p.makeBlob ? p.makeBlob(u, s) : new g.Blob([u], { __proto__: null, type: s });\n"
+	"        push(refs, r); return r;\n"
 	"      case 'F':\n"
 	"        name = text(); n = tape[at++]; s = text();\n"
-	"        if (typeof n !== 'number' || !isFinite(n)) throw fail('A message');\n"
-	"        r = new g.File([data()], name, { type: s, lastModified: n }); refs.push(r);\n"
-	"        return r;\n"
+	"        if (typeof n !== 'number' || !B.isFinite(n)) throw fail('A message');\n"
+	"        u = data(); p = native.clonePrelude();\n"
+	"        r = p && p.makeFile ? p.makeFile(u, name, s, n) : new g.File([u], name, { __proto__: null, type: s, lastModified: n });\n"
+	"        push(refs, r); return r;\n"
 	"      case 'I':\n"
-	"        n = upTo(Number.MAX_SAFE_INTEGER); i = upTo(Number.MAX_SAFE_INTEGER); s = text(); u = data();\n"
-	"        if (n === 0 || i === 0 || n * i * 4 !== u.length) throw fail('A message');\n"
-	"        r = new g.ImageData(new g.Uint8ClampedArray(u.buffer), n, i, { colorSpace: s }); refs.push(r);\n"
-	"        return r;\n"
+	"        n = upTo(9007199254740991); i = upTo(9007199254740991); s = text(); u = data();\n"
+	"        if (n === 0 || i === 0 || n * i * 4 !== B.taLength(u)) throw fail('A message');\n"
+	"        p = native.clonePrelude();\n"
+	"        r = p && p.makeImageData ? p.makeImageData(u, n, i, s) : new g.ImageData(new B.Uint8ClampedArray(B.taBuffer(u)), n, i, { __proto__: null, colorSpace: s });\n"
+	"        push(refs, r); return r;\n"
 	"      case 'o':\n"
-	"        n = upTo(tape.length - at); r = {}; refs.push(r);\n"
-	"        for (i = 0; i < n; i++) { k = tape[at++]; own(r, k, get()); }\n"
+	"        n = upTo(tape.length - at); r = {}; push(refs, r);\n"
+	"        for (i = 0; i < n; i++) { k = text(); own(r, k, get()); }\n"
 	"        return r;\n"
 	"      }\n"
 	"      throw fail('A message');\n"
@@ -345,7 +410,7 @@ static const char remote_source[] =
 	"    r = get();\n"
 	"    // A tape is read to its end and no further.\n"
 	"    if (at !== tape.length) throw fail('A message');\n"
-	"    return [r, Object.freeze(ports)];\n"
+	"    return [r, B.ObjectFreeze(ports)];\n"
 	"  }\n"
 	"  var REFUSALS = [null,\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
@@ -371,11 +436,11 @@ static const char remote_source[] =
 	"    function go(url, replacing, what) {\n"
 	"      if (kind === WINDOW) throw blocked();\n"
 	"      // One string, read once: the refusal judges the place the navigation goes to.\n"
-	"      var place = String(url), refusal = native.navigationRefusal(kind, place);\n"
+	"      var place = B.String(url), refusal = native.navigationRefusal(kind, place);\n"
 	"      if (refusal) {\n"
 	"        if (REFUSALS[refusal] !== null)\n"
 	"          console.error(\"Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. \" + REFUSALS[refusal]);\n"
-	"        throw new DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + place + \"'.\", 'SecurityError');\n"
+	"        throw new B.DOMException(what + \": The current window does not have permission to navigate the target frame to '\" + place + \"'.\", 'SecurityError');\n"
 	"      }\n"
 	"      native.navigate(kind, frame, place, replacing);\n"
 	"    }\n"
@@ -386,25 +451,25 @@ static const char remote_source[] =
 	"    }\n"
 	"    post = { postMessage(message, options, transfer) {\n"
 	"      var target = '/', list;\n"
-	"      if (arguments.length === 0) throw new TypeError(\"Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.\");\n"
+	"      if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.\");\n"
 	"      if (options !== null && typeof options === 'object' && arguments.length < 3) {\n"
-	"        if (options.targetOrigin !== undefined) target = String(options.targetOrigin);\n"
+	"        if (options.targetOrigin !== undefined) target = B.String(options.targetOrigin);\n"
 	"        list = options.transfer;\n"
 	"      } else {\n"
-	"        if (options !== undefined) target = String(options);\n"
+	"        if (options !== undefined) target = B.String(options);\n"
 	"        list = transfer;\n"
 	"      }\n"
 	"      if (target !== '*') target = native.targetOrigin(target);\n"
 	"      native.post(kind, frame, message, list, target);\n"
 	"    } }.postMessage;\n"
 	"    replace = native.navigationEntry(function (url) { go(url, true, \"Failed to execute 'replace' on 'Location'\"); });\n"
-	"    Object.defineProperty(replace, 'name', { value: 'replace', configurable: true });\n"
+	"    B.ObjectDefineProperty(replace, 'name', { __proto__: null, value: 'replace', configurable: true });\n"
 	"    noop = { focus() {} }.focus;\n"
-	"    location = new Proxy(Object.create(null), {\n"
+	"    location = new B.Proxy(B.ObjectCreate(null), {\n"
 	"      get: function (t, k) {\n"
 	"        if (k === 'replace') return replace;\n"
-	"        if (k === 'then' || k === Symbol.toPrimitive) return undefined;\n"
-	"        if (k === Symbol.toStringTag) return 'Location';\n"
+	"        if (k === 'then' || k === B.symbolToPrimitive) return undefined;\n"
+	"        if (k === B.symbolToStringTag) return 'Location';\n"
 	"        throw blocked();\n"
 	"      },\n"
 	"      set: native.navigationEntry(function (t, k, v) { if (k === 'href') { go(v, false, \"Failed to set the 'href' property on 'Location'\"); return true; } throw blocked(); }),\n"
@@ -418,7 +483,7 @@ static const char remote_source[] =
 	"      preventExtensions: function () { return false; },\n"
 	"      isExtensible: function () { return true; }\n"
 	"    });\n"
-	"    proxy = new Proxy(Object.create(null), {\n"
+	"    proxy = new B.Proxy(B.ObjectCreate(null), {\n"
 	"      get: function (t, k) {\n"
 	"        var i, r;\n"
 	"        if (k === 'window' || k === 'self' || k === 'frames') return proxy;\n"
@@ -429,8 +494,8 @@ static const char remote_source[] =
 	"        if (k === 'parent' || k === 'top') return relative(k);\n"
 	"        if (k === 'opener') return null;\n"
 	"        if (k === 'focus' || k === 'blur' || k === 'close') return noop;\n"
-	"        if (k === 'then' || k === Symbol.toPrimitive) return undefined;\n"
-	"        if (k === Symbol.toStringTag) return 'Window';\n"
+	"        if (k === 'then' || k === B.symbolToPrimitive) return undefined;\n"
+	"        if (k === B.symbolToStringTag) return 'Window';\n"
 	"        i = index(k);\n"
 	"        if (i >= 0) { r = nth(i); if (r !== undefined) return r; }\n"
 	"        throw blocked();\n"
@@ -618,6 +683,10 @@ bind_remote_trace(
 		VM_HEAP_TRACE_FIELD(heap, window->remote_parent);
 	if (window->remote_top != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->remote_top);
+	if (window->clone_builtins != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->clone_builtins);
+	if (window->clone_prelude != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->clone_prelude);
 }
 
 /*
@@ -1135,6 +1204,507 @@ bind_navigation_referrer(
 	return 1;
 }
 
+/* Captures the realm's built-ins for structuredClone and message serialization before page scripts run. */
+int
+bind_clone_builtins_install(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	vm_value maker;
+	vm_value global;
+	vm_value builtins;
+	size_t mark;
+	int status;
+
+	/* Captures once per window. */
+	if (window->clone_builtins != NULL)
+		return 0;
+	realm = window->realm;
+
+	/* Keeps values across allocations that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &maker);
+	vm_pin_local(realm->heap, &global);
+	vm_pin_local(realm->heap, &builtins);
+
+	/* Evaluates the capture closure against the window's global object. */
+	global = vm_value_cell(realm->global);
+	status = js_builtin_evaluate_static(realm, remote_builtins_source, remote_builtins_source, sizeof(remote_builtins_source) - 1U, 1, &maker);
+	if (status == 0)
+		status = vm_call(realm, maker, VM_VALUE_UNDEFINED, &global, 1U, &builtins);
+	if (status == VM_THROWN) {
+		realm->exception = VM_VALUE_UNDEFINED;
+		return vm_pin_return(realm->heap, mark, EINVAL);
+	}
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	if (!vm_value_is_object(builtins))
+		return vm_pin_return(realm->heap, mark, EINVAL);
+	window->clone_builtins = vm_value_as_cell(builtins);
+
+	/* Succeeded: the window keeps the captured built-ins. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Marks an object with VM_KIND_PLATFORM and an ASCII interface name atom without overwriting native C payloads. */
+int
+bind_platform_brand(
+	struct vm_heap *heap,
+	vm_value target,
+	const char *name)
+{
+	struct vm_string *atom;
+	struct vm_object *object;
+	size_t mark;
+	int is_object;
+	int is_string;
+
+	/* Ignores non-objects. */
+	is_object = vm_value_is_object(target);
+	if (!is_object)
+		return 0;
+
+	/* Keeps target rooted across atom interning. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &target);
+
+	/* Interns the name atom before mutating the object. */
+	atom = vm_atom_from_ascii(heap, name);
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* Leaves existing non-string native payloads intact. */
+	object = vm_object_of(target);
+	if (object->kind == VM_KIND_PLATFORM) {
+		is_string = vm_value_is_string(object->internal);
+		if (object->internal != VM_VALUE_EMPTY && object->internal != VM_VALUE_UNDEFINED && !is_string)
+			return vm_pin_return(heap, mark, 0);
+	} else if (object->kind != VM_KIND_OBJECT) {
+		return vm_pin_return(heap, mark, 0);
+	}
+	object->kind = VM_KIND_PLATFORM;
+	vm_write(heap, object, &object->internal, vm_value_cell(atom));
+
+	/* Succeeded: the object carries its platform brand. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/* Marks an object with VM_KIND_PLATFORM and a script string interface name atom without overwriting native C payloads. */
+int
+bind_platform_brand_value(
+	struct vm_heap *heap,
+	vm_value target,
+	vm_value name)
+{
+	struct vm_string *atom;
+	struct vm_object *object;
+	size_t mark;
+	int is_object;
+	int is_string;
+
+	/* Ignores calls without an object and a string name. */
+	is_object = vm_value_is_object(target);
+	is_string = vm_value_is_string(name);
+	if (!is_object || !is_string)
+		return 0;
+
+	/* Keeps target and name rooted across atom interning. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &target);
+	vm_pin_argument(heap, &name);
+
+	/* Interns the name atom before mutating the object. */
+	atom = vm_atom_from_text(heap, vm_text_of(name));
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* Leaves existing non-string native payloads intact. */
+	object = vm_object_of(target);
+	if (object->kind == VM_KIND_PLATFORM) {
+		is_string = vm_value_is_string(object->internal);
+		if (object->internal != VM_VALUE_EMPTY && object->internal != VM_VALUE_UNDEFINED && !is_string)
+			return vm_pin_return(heap, mark, 0);
+	} else if (object->kind != VM_KIND_OBJECT) {
+		return vm_pin_return(heap, mark, 0);
+	}
+	object->kind = VM_KIND_PLATFORM;
+	vm_write(heap, object, &object->internal, vm_value_cell(atom));
+
+	/* Succeeded: the object carries its platform brand. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
+ * brand(value): reports the engine's internal kind of an object regardless of
+ * its realm, prototype or Symbol.toStringTag properties.
+ */
+int
+bind_clone_brand(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_object *object;
+	vm_value value;
+	int is_object;
+	int is_global;
+	int brand;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Non-objects carry no internal object brand. */
+	*result = vm_value_int32(BIND_BRAND_NONE);
+	value = js_argument(args, count, 0);
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+
+	/* Maps vm_object.kind directly to a BIND_BRAND_* constant. */
+	object = vm_object_of(value);
+	switch (object->kind) {
+	case VM_KIND_OBJECT:
+		is_global = bind_window_is_global(object);
+		if (is_global)
+			brand = BIND_BRAND_PLATFORM;
+		else
+			brand = BIND_BRAND_NONE;
+		break;
+	case VM_KIND_ARRAY:
+		brand = BIND_BRAND_ARRAY;
+		break;
+	case VM_KIND_DATE:
+		brand = BIND_BRAND_DATE;
+		break;
+	case VM_KIND_REGEXP:
+		brand = BIND_BRAND_REGEXP;
+		break;
+	case VM_KIND_BOOLEAN:
+		brand = BIND_BRAND_BOOLEAN;
+		break;
+	case VM_KIND_NUMBER:
+		brand = BIND_BRAND_NUMBER;
+		break;
+	case VM_KIND_STRING:
+		brand = BIND_BRAND_STRING;
+		break;
+	case VM_KIND_BIGINT:
+		brand = BIND_BRAND_BIGINT;
+		break;
+	case VM_KIND_ERROR:
+		brand = BIND_BRAND_ERROR;
+		break;
+	case VM_KIND_ARRAY_BUFFER:
+		brand = BIND_BRAND_BUFFER;
+		break;
+	case VM_KIND_TYPED_ARRAY:
+		brand = BIND_BRAND_TYPED;
+		break;
+	case VM_KIND_DATA_VIEW:
+		brand = BIND_BRAND_DATA_VIEW;
+		break;
+	case VM_KIND_MAP:
+		brand = BIND_BRAND_MAP;
+		break;
+	case VM_KIND_SET:
+		brand = BIND_BRAND_SET;
+		break;
+	case VM_KIND_PLATFORM:
+		brand = BIND_BRAND_PLATFORM;
+		break;
+	case VM_KIND_FUNCTION:
+		brand = BIND_BRAND_FUNCTION;
+		break;
+	case VM_KIND_PROXY:
+		brand = BIND_BRAND_PROXY;
+		break;
+	case VM_KIND_ARGUMENTS:
+		brand = BIND_BRAND_ARGUMENTS;
+		break;
+	case VM_KIND_PROMISE:
+		brand = BIND_BRAND_PROMISE;
+		break;
+	case VM_KIND_WEAK_MAP:
+		brand = BIND_BRAND_WEAK_MAP;
+		break;
+	case VM_KIND_WEAK_SET:
+		brand = BIND_BRAND_WEAK_SET;
+		break;
+	case VM_KIND_SYMBOL:
+		brand = BIND_BRAND_SYMBOL;
+		break;
+	case VM_KIND_GENERATOR:
+	case VM_KIND_ASYNC_GENERATOR:
+		brand = BIND_BRAND_GENERATOR;
+		break;
+	case VM_KIND_ITERATOR:
+	default:
+		brand = BIND_BRAND_EXOTIC;
+		break;
+	}
+
+	/* Succeeded: reports the object's brand. */
+	*result = vm_value_int32(brand);
+	return 0;
+}
+
+/*
+ * platform(value): reports the WebIDL interface name of a platform object from
+ * its internal native state or brand atom without reading page-writable
+ * properties, or "" for an ordinary or unnamed platform object.
+ */
+int
+bind_clone_platform(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_object *object;
+	struct vm_string *atom;
+	const char *name;
+	vm_value value;
+	int is_object;
+	int is_global;
+	int is_mutable;
+	int is_rect;
+	int is_exception;
+	int is_string;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Inspects value before any heap allocation so GC cannot move it. */
+	name = "";
+	value = js_argument(args, count, 0);
+	is_object = vm_value_is_object(value);
+	if (is_object) {
+		/* Identifies Window globals before platform kind checks. */
+		object = vm_object_of(value);
+		is_global = bind_window_is_global(object);
+		if (is_global) {
+			name = "Window";
+		} else if (object->kind == VM_KIND_PLATFORM) {
+			if (bind_image_bitmap_of(value) != NULL) {
+				name = "ImageBitmap";
+			} else if (bind_canvas_offscreen_of(value) != NULL) {
+				name = "OffscreenCanvas";
+			} else {
+				/* Checks native DOMRect, DOMException, then script-stamped brand atoms. */
+				is_mutable = 0;
+				is_rect = bind_dom_rect_info(value, &is_mutable, NULL);
+				if (is_rect) {
+					name = is_mutable ? "DOMRect" : "DOMRectReadOnly";
+				} else {
+					is_exception = bind_dom_exception_info(value, NULL, NULL);
+					if (is_exception) {
+						name = "DOMException";
+					} else {
+						is_string = vm_value_is_string(object->internal);
+						if (is_string) {
+							*result = object->internal;
+							return 0;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	/* Returns the interned interface name (or empty string). */
+	atom = vm_atom_from_ascii(realm->heap, name);
+	if (atom == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(atom);
+
+	/* Succeeded: reports the platform interface name. */
+	return 0;
+}
+
+/* readRect(value): returns [x, y, width, height] for a DOMRect or DOMRectReadOnly, else null. */
+int
+bind_clone_read_rect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double coords[4];
+	vm_value items[4];
+	int is_rect;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Extracts the rectangle coordinates directly from the native cell. */
+	*result = VM_VALUE_NULL;
+	is_rect = bind_dom_rect_info(js_argument(args, count, 0), NULL, coords);
+	if (!is_rect)
+		return 0;
+	items[0] = vm_value_number(coords[0]);
+	items[1] = vm_value_number(coords[1]);
+	items[2] = vm_value_number(coords[2]);
+	items[3] = vm_value_number(coords[3]);
+	status = js_builtin_array(realm, items, 4U, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: reports the four rectangle numbers. */
+	return 0;
+}
+
+/* makeRect(mutable, x, y, width, height): builds a DOMRect or DOMRectReadOnly directly. */
+int
+bind_clone_make_rect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double coords[4];
+	unsigned index;
+	int is_mutable;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Validates the mutability flag and four coordinates. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window == NULL || count < 5U)
+		return 0;
+	is_mutable = args[0] == VM_VALUE_TRUE;
+	for (index = 0; index < 4U; index++) {
+		if (!vm_value_is_number(args[index + 1U]))
+			return 0;
+		coords[index] = vm_value_as_number(args[index + 1U]);
+	}
+
+	/* Constructs the requested mutable or read-only rectangle. */
+	if (is_mutable)
+		status = bind_rect_create(window, coords[0], coords[1], coords[2], coords[3], result);
+	else
+		status = bind_rect_readonly_create(window, coords[0], coords[1], coords[2], coords[3], result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle is ready. */
+	return 0;
+}
+
+/* readException(value): returns [message, name] for a DOMException, else null. */
+int
+bind_clone_read_exception(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *name;
+	struct vm_string *message;
+	vm_value items[2];
+	size_t mark;
+	int is_exception;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Extracts message and name directly from the native DOMException cell. */
+	*result = VM_VALUE_NULL;
+	name = NULL;
+	message = NULL;
+	is_exception = bind_dom_exception_info(js_argument(args, count, 0), &name, &message);
+	if (!is_exception)
+		return 0;
+
+	/* Keeps both strings rooted while allocating the result array. */
+	mark = vm_pin_enter(realm->heap);
+	items[0] = vm_value_cell(message);
+	items[1] = vm_value_cell(name);
+	vm_pin_local_values(realm->heap, items, 2U);
+	status = js_builtin_array(realm, items, 2U, result);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: reports the exception's message and name. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* readGeometry(value): returns the numeric array for a DOMPoint/Quad/Matrix, else null. */
+int
+bind_clone_read_geometry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Forwards to the unmodifiable geometry script group reader. */
+	status = bind_surface_geometry_read(realm, js_argument(args, count, 0), result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: reports the geometry numbers or null. */
+	return 0;
+}
+
+/* makeGeometry(name, values): builds a DOMPoint/Quad/Matrix from its interface name and numbers. */
+int
+bind_clone_make_geometry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Forwards to the unmodifiable geometry script group maker. */
+	status = bind_surface_geometry_make(realm, js_argument(args, count, 0), js_argument(args, count, 1), result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: reports the constructed geometry object. */
+	return 0;
+}
+
+/* clonePrelude(): returns the window's unmodifiable prelude clone helpers object, or null. */
+int
+bind_clone_prelude_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Returns the prelude helpers object installed when the window initialized. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window != NULL && window->clone_prelude != NULL)
+		*result = vm_value_cell(window->clone_prelude);
+
+	/* Succeeded: reports the helpers object or null. */
+	return 0;
+}
+
 /* Runs the remote prelude in a window the first time it needs it (its natives are this file's). */
 int
 bind_remote_ready(
@@ -1158,17 +1728,26 @@ bind_remote_ready(
 		{ "detach", 1, remote_detach },
 		{ "detached", 1, remote_detached },
 		{ "blocked", 0, remote_blocked },
-		{ "brand", 1, remote_brand },
+		{ "brand", 1, bind_clone_brand },
+		{ "platform", 1, bind_clone_platform },
+		{ "readRect", 1, bind_clone_read_rect },
+		{ "makeRect", 5, bind_clone_make_rect },
+		{ "readException", 1, bind_clone_read_exception },
+		{ "readGeometry", 1, bind_clone_read_geometry },
+		{ "makeGeometry", 2, bind_clone_make_geometry },
+		{ "clonePrelude", 0, bind_clone_prelude_get },
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
 	};
 	struct vm_realm *realm;
+	struct vm_string *source;
+	struct wb_buffer joined;
 	vm_value object;
 	vm_value function;
 	vm_value message;
 	vm_value maker;
-	vm_value args[2];
+	vm_value args[3];
 	vm_value ignored;
 	size_t index;
 	struct vm_function *made;
@@ -1178,13 +1757,17 @@ bind_remote_ready(
 	/* Once. */
 	if (window->remote_maker != NULL)
 		return 0;
+	status = bind_clone_builtins_install(window);
+	if (status != 0)
+		return status;
 	realm = window->realm;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	args[0] = VM_VALUE_UNDEFINED;
 	args[1] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(realm->heap, args, 2U);
+	args[2] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, args, 3U);
 	vm_pin_local(realm->heap, &function);
 	vm_pin_local(realm->heap, &ignored);
 	vm_pin_local(realm->heap, &maker);
@@ -1197,6 +1780,7 @@ bind_remote_ready(
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	args[0] = object;
 	args[1] = vm_value_cell(realm->global);
+	args[2] = vm_value_cell(window->clone_builtins);
 	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
 		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &made);
 		if (status == 0)
@@ -1214,10 +1798,25 @@ bind_remote_ready(
 			return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* The source, run with them. */
-	status = js_builtin_evaluate_static(realm, remote_source, remote_source, sizeof(remote_source) - 1U, 1, &maker);
+	/* The source, run with them (cached across realms and heaps by remote_source_head). */
+	status = js_builtin_run_kept(realm, remote_source_head, &maker);
+	if (status == ENOENT) {
+		wb_buffer_init(&joined);
+		status = wb_buffer_append(&joined, remote_source_head, sizeof(remote_source_head) - 1U);
+		if (status == 0)
+			status = wb_buffer_append(&joined, remote_source_tail, sizeof(remote_source_tail) - 1U);
+		source = NULL;
+		if (status == 0) {
+			source = vm_string_from_utf8(realm->heap, wb_buffer_string(&joined), joined.length);
+			if (source == NULL)
+				status = ENOMEM;
+		}
+		wb_buffer_release(&joined);
+		if (status == 0)
+			status = js_builtin_evaluate_keep(realm, remote_source_head, source, 1, &maker);
+	}
 	if (status == 0)
-		status = vm_call(realm, maker, VM_VALUE_UNDEFINED, args, 2, &ignored);
+		status = vm_call(realm, maker, VM_VALUE_UNDEFINED, args, 3U, &ignored);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		return vm_pin_return(realm->heap, mark, EINVAL);
@@ -1642,65 +2241,6 @@ remote_detached(
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
-	return 0;
-}
-
-/*
- * brand(value): the built-in object the engine marked a value as when it made it, whichever realm it is of and whatever
- * its properties and its prototype say now.
- */
-static int
-remote_brand(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	const struct vm_object *object;
-	vm_value value;
-	int brand;
-
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(this_value);
-
-	/* A value that is no object has no mark. */
-	*result = vm_value_int32(REMOTE_BRAND_NONE);
-	value = js_argument(args, count, 0);
-	if (!vm_value_is_object(value))
-		return 0;
-
-	/* The object's kind. */
-	object = vm_object_of(value);
-	switch (object->kind) {
-	case VM_KIND_ERROR:
-		brand = REMOTE_BRAND_ERROR;
-		break;
-	case VM_KIND_ARRAY_BUFFER:
-		brand = REMOTE_BRAND_BUFFER;
-		break;
-	case VM_KIND_TYPED_ARRAY:
-		brand = REMOTE_BRAND_TYPED;
-		break;
-	case VM_KIND_DATA_VIEW:
-		brand = REMOTE_BRAND_DATA_VIEW;
-		break;
-	case VM_KIND_MAP:
-		brand = REMOTE_BRAND_MAP;
-		break;
-	case VM_KIND_SET:
-		brand = REMOTE_BRAND_SET;
-		break;
-	case VM_KIND_PLATFORM:
-		brand = REMOTE_BRAND_PLATFORM;
-		break;
-	default:
-		brand = REMOTE_BRAND_NONE;
-		break;
-	}
-
-	/* Succeeded: the mark. */
-	*result = vm_value_int32(brand);
 	return 0;
 }
 

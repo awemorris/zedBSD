@@ -341,6 +341,44 @@ dump_none, _ = run('<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}</
 dump_zero, _ = run('<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}input,textarea,select{letter-spacing:0px}</style>' + normal_body, "--dump=paint")
 check(dump_none == dump_zero and len(dump_none) > 100, "no letter-spacing and 0px produce byte-identical paint dumps")
 
+# 11. Large negative letter-spacing whose total text advance is negative aligns as zero width.
+def dump_text_x(html):
+    out, _ = run(html, "--dump=paint")
+    m = re.search(r'^text (-?[\d.]+) ', out, re.M)
+    return float(m.group(1)) if m else -1000.0
+
+neg_base = '<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0}*{font:16px monospace;margin:0;padding:0;border:0;box-sizing:content-box}</style>'
+neg_cases = [
+    ("input button (width 0, center)", '<input type="button" value="abcdef" style="letter-spacing:-20px">', 0.0),
+    ("input button (width 100, center)", '<input type="button" value="abcdef" style="width:100px;text-align:center;letter-spacing:-20px">', 50.0),
+    ("input button (width 100, right)", '<input type="button" value="abcdef" style="width:100px;text-align:right;letter-spacing:-20px">', 100.0),
+    ("<button> (width 0, center)", '<button style="letter-spacing:-20px">abcdef</button>', 0.0),
+    ("<button> (width 100, center)", '<button style="width:100px;text-align:center;letter-spacing:-20px">abcdef</button>', 50.0),
+    ("right-aligned input", '<input value="abcdef" style="width:100px;text-align:right;letter-spacing:-20px">', 100.0),
+    ("center-aligned input", '<input value="abcdef" style="width:100px;text-align:center;letter-spacing:-20px">', 50.0),
+    ("right-aligned textarea", '<textarea style="width:100px;height:40px;text-align:right;letter-spacing:-20px">abcdef</textarea>', 100.0),
+    ("right-aligned placeholder", '<input placeholder="abcdef" style="width:100px;text-align:right;letter-spacing:-20px">', 100.0),
+    ("right-aligned div/span", '<div style="width:100px;text-align:right;letter-spacing:-20px"><span>abcdef</span></div>', 100.0),
+    ("center-aligned div with text-indent", '<div style="width:100px;text-align:center;text-indent:20px;letter-spacing:-20px">abcdef</div>', 60.0),
+    ("left-aligned div with text-indent", '<div style="width:100px;text-align:left;text-indent:20px;letter-spacing:-20px">abcdef</div>', 20.0),
+]
+for label, body_html, want_x in neg_cases:
+    got_x = dump_text_x(neg_base + body_html)
+    check(near(got_x, want_x), "large negative letter-spacing %s paint x=%.2f (want %.2f)" % (label, got_x, want_x))
+
+span_out, span_err = run(
+    neg_base + '<div style="width:100px;text-align:right;letter-spacing:-20px"><span id="ks">abcdef</span></div>'
+    '<script>var r=document.getElementById("ks").getBoundingClientRect();console.log("KS "+r.x.toFixed(1));</script>',
+    "--run")
+sm = re.search(r"KS (-?[\d.]+)", span_out + "\n" + span_err)
+check(sm is not None and near(float(sm.group(1)), 100.0),
+      "right-aligned div span getBoundingClientRect().x is 100.0 (%s)" % (sm.group(1) if sm else "none"))
+
+# Ordinary positive/small-negative values keep their exact alignment in a block container.
+ord_x0 = dump_text_x(neg_base + '<div style="width:200px;text-align:right">abcd</div>')
+ord_x1 = dump_text_x(neg_base + '<div style="width:200px;text-align:right;letter-spacing:-3px">abcd</div>')
+check(near(ord_x1 - ord_x0, 12.0), "ordinary -3px letter-spacing right-aligned div shifts right by 4*3px (%.2f -> %.2f)" % (ord_x0, ord_x1))
+
 if failures == 0:
     print("browser-control-letter-spacing-host-test: PASS")
 else:

@@ -93,6 +93,24 @@
 #define SCOPE_INVOCATION 4U
 
 /*
+ * The largest workgroup invocation count accepted when preparing shared
+ * memory, the bytes of one shared-memory word, and the instructions and
+ * values emitted by the zeroing sequence.
+ */
+#define SHARED_CLEAR_MAX_INVOCATIONS 65536U
+#define SHARED_CLEAR_WORD_BYTES 4U
+#define SHARED_CLEAR_INSTRUCTIONS 18U
+#define SHARED_CLEAR_VALUES 12U
+
+/*
+ * Constant classification states recorded while scanning shared-memory
+ * offsets: unseen, an aligned in-bounds integer constant, or anything else.
+ */
+#define SHARED_CONST_UNSEEN 0U
+#define SHARED_CONST_SAFE 1U
+#define SHARED_CONST_OTHER 2U
+
+/*
  * Records one execution mode of the entry point.
  *
  * LocalSize gives the workgroup's size; LocalSizeId names three constants
@@ -2181,4 +2199,551 @@ drv_gpu_spirv_compute_refusal(uint32_t opcode)
 
 	/* Succeeded: nothing refuses the instruction here. */
 	return NULL;
+}
+
+/*
+ * Prepares a compute shader's shared memory so that every word the shader did
+ * not write reads as zero, and optionally wraps offsets past the allocated
+ * shared memory back inside it.
+ *
+ * The workgroup's invocations share the words out by their linear index,
+ * stepping by the workgroup's words on each pass until the rounded allocation
+ * size is covered, and then meet at a workgroup barrier.  Every invocation
+ * runs the same number of passes, so the loop condition does not diverge.
+ * When `memory->contain` is nonzero, every shared-memory access whose byte
+ * offset is not a known word-aligned in-bounds constant is masked with
+ * `(rounded_bytes - 4)` before the access.
+ *
+ * Returns 0 on success, EINVAL for invalid arguments or inconsistent IR, or
+ * ENOMEM on allocation failure or size overflow.  On failure the IR is left
+ * unchanged.
+ *
+ * Procedure referenced: Mesa 25.0.7
+ * src/compiler/nir/nir_lower_variable_initializers.c
+ * (nir_zero_initialize_shared_memory: the words shared out by the local
+ * invocation index, then a workgroup barrier).
+ */
+int
+drv_gpu_shader_ir_clear_shared(
+	struct drv_gpu_shader_ir *ir,
+	const struct drv_gpu_shader_shared_memory *memory)
+{
+	struct drv_gpu_shader_ir_inst *instructions;
+	uint8_t *safe_const;
+	uint64_t invocations;
+	uint64_t added_instructions;
+	uint64_t added_values;
+	uint64_t total_instructions;
+	uint64_t total_values;
+	uint32_t rounded_bytes;
+	uint32_t and_count;
+	uint32_t cursor;
+	uint32_t next_value;
+	uint32_t mask_value;
+	uint32_t stride;
+	int contain;
+	int reads;
+
+	/* Refuses a missing IR or shared-memory description. */
+	if (ir == NULL || memory == NULL)
+		return EINVAL;
+
+	/* Leaves non-compute stages, shaders without shared memory, and native kernels unchanged. */
+	if (ir->stage != DRV_GPU_STAGE_COMPUTE ||
+	    ir->shared_bytes == 0U ||
+	    ir->native_abi != 0U)
+		return 0;
+
+	/* Refuses a shared-memory unit smaller than a word or not a power of two. */
+	if (memory->unit < SHARED_CLEAR_WORD_BYTES ||
+	    (memory->unit & (memory->unit - 1U)) != 0U)
+		return EINVAL;
+
+	/* Bitmask wrapping requires a power-of-two shared-memory allocation. */
+	if (memory->contain != 0U && memory->power_of_two == 0U)
+		return EINVAL;
+
+	/* Refuses shared memory larger than the IR limit. */
+	if (ir->shared_bytes > DRV_GPU_IR_MAX_SHARED_BYTES)
+		return EINVAL;
+
+	/* Refuses a workgroup with any zero axis. */
+	if (ir->local_size[0] == 0U ||
+	    ir->local_size[1] == 0U ||
+	    ir->local_size[2] == 0U)
+		return EINVAL;
+
+	/* Refuses any single axis larger than the workgroup invocation bound before multiplying. */
+	if (ir->local_size[0] > SHARED_CLEAR_MAX_INVOCATIONS ||
+	    ir->local_size[1] > SHARED_CLEAR_MAX_INVOCATIONS ||
+	    ir->local_size[2] > SHARED_CLEAR_MAX_INVOCATIONS)
+		return EINVAL;
+
+	/* Multiplies the first two workgroup axes in 64 bits and refuses counts past the bound. */
+	invocations = (uint64_t)ir->local_size[0] * (uint64_t)ir->local_size[1];
+	if (invocations > SHARED_CLEAR_MAX_INVOCATIONS)
+		return EINVAL;
+
+	/* Multiplies the third axis and refuses workgroups past the invocation bound. */
+	invocations *= (uint64_t)ir->local_size[2];
+	if (invocations > SHARED_CLEAR_MAX_INVOCATIONS)
+		return EINVAL;
+
+	/* Refuses a non-empty instruction count with no instruction array. */
+	if (ir->instruction_count != 0U && ir->instructions == NULL)
+		return EINVAL;
+
+	/* Rounds the shared-memory size up to the hardware's allocation size. */
+	rounded_bytes = drv_gpu_spirv_round_shared_bytes(ir->shared_bytes, memory);
+
+	/* Tracks whether offsets must be wrapped inside the rounded shared memory. */
+	contain = 0;
+	if (memory->contain != 0U)
+		contain = 1;
+
+	/* Allocates the per-value constant table when offset wrapping is requested. */
+	safe_const = NULL;
+	if (contain != 0 && ir->value_count != 0U) {
+		safe_const = kern_calloc(ir->value_count, sizeof(*safe_const));
+		if (safe_const == NULL)
+			return ENOMEM;
+	}
+
+	/* Scans the shader for shared-memory reads and accesses that need offset wrapping. */
+	reads = 0;
+	and_count = 0U;
+	drv_gpu_spirv_scan_shared(ir,
+				  rounded_bytes,
+				  contain,
+				  safe_const,
+				  &reads,
+				  &and_count);
+
+	/* When no instruction or value is needed, only updates the rounded shared-memory size. */
+	if (reads == 0 && and_count == 0U) {
+		if (safe_const != NULL)
+			kern_free(safe_const);
+		ir->shared_bytes = rounded_bytes;
+		return 0;
+	}
+
+	/* Counts the instructions and values added by the zeroing sequence when reads exist. */
+	added_instructions = 0ULL;
+	added_values = 0ULL;
+	if (reads != 0) {
+		added_instructions += SHARED_CLEAR_INSTRUCTIONS;
+		added_values += SHARED_CLEAR_VALUES;
+	}
+
+	/* Counts the shared mask constant and per-access IANDs when offset wrapping is needed. */
+	if (and_count != 0U) {
+		added_instructions += 1ULL + (uint64_t)and_count;
+		added_values += 1ULL + (uint64_t)and_count;
+	}
+
+	/* Checks addition and multiplication bounds before allocating the replacement stream. */
+	total_instructions = (uint64_t)ir->instruction_count + added_instructions;
+	total_values = (uint64_t)ir->value_count + added_values;
+	if (total_instructions > UINT32_MAX ||
+	    total_values > UINT32_MAX ||
+	    total_instructions > (uint64_t)(SIZE_MAX / sizeof(*instructions))) {
+		if (safe_const != NULL)
+			kern_free(safe_const);
+		return ENOMEM;
+	}
+
+	/* Allocates the zero-filled replacement instruction stream in one call. */
+	instructions = kern_calloc((size_t)total_instructions, sizeof(*instructions));
+	if (instructions == NULL) {
+		if (safe_const != NULL)
+			kern_free(safe_const);
+		return ENOMEM;
+	}
+
+	/* Emits the shared wrap mask constant ahead of the loop when any access needs wrapping. */
+	cursor = 0U;
+	next_value = ir->value_count;
+	mask_value = 0U;
+	if (and_count != 0U) {
+		mask_value = next_value;
+		next_value++;
+		kern_memset(&instructions[cursor], 0, sizeof(instructions[cursor]));
+		instructions[cursor].op = DRV_GPU_IR_ICONST;
+		instructions[cursor].dst = mask_value;
+		instructions[cursor].immediate = rounded_bytes - SHARED_CLEAR_WORD_BYTES;
+		cursor++;
+	}
+
+	/* Emits the workgroup zeroing loop and barrier when the shader reads shared memory. */
+	if (reads != 0) {
+		stride = (uint32_t)invocations * SHARED_CLEAR_WORD_BYTES;
+		drv_gpu_spirv_write_clear_shared(instructions,
+						 &cursor,
+						 &next_value,
+						 stride,
+						 rounded_bytes);
+	}
+
+	/* Copies the shader's instructions, masking shared-memory offsets where needed. */
+	drv_gpu_spirv_copy_shared_body(ir,
+				       contain,
+				       safe_const,
+				       mask_value,
+				       instructions,
+				       &cursor,
+				       &next_value);
+
+	/* Releases the temporary constant table and the replaced instruction stream. */
+	if (safe_const != NULL)
+		kern_free(safe_const);
+	if (ir->instructions != NULL)
+		kern_free(ir->instructions);
+
+	/* Publishes the new instruction stream and rounded shared-memory size on the IR. */
+	ir->instructions = instructions;
+	ir->instruction_count = cursor;
+	ir->value_count = next_value;
+	ir->shared_bytes = rounded_bytes;
+
+	/* Marks that the shader now executes a workgroup barrier when the zeroing loop was added. */
+	if (reads != 0)
+		ir->uses_barrier = 1U;
+
+	/* Succeeded: shared memory starts at zero and accesses stay within its bounds. */
+	return 0;
+}
+
+/* Rounds a shared-memory byte size up to the device's allocation unit or power of two. */
+static uint32_t
+drv_gpu_spirv_round_shared_bytes(
+	uint32_t bytes,
+	const struct drv_gpu_shader_shared_memory *memory)
+{
+	uint32_t rounded;
+
+	/* Doubles from the minimum unit until the power of two holds the requested bytes. */
+	if (memory->power_of_two != 0U) {
+		rounded = memory->unit;
+		while (rounded < bytes)
+			rounded <<= 1;
+
+		/* Succeeded: the smallest power of two at least unit that holds bytes. */
+		return rounded;
+	}
+
+	/* Rounds up to the next multiple of the power-of-two unit. */
+	rounded = (bytes + (memory->unit - 1U)) & ~(memory->unit - 1U);
+
+	/* Succeeded: the smallest multiple of unit that holds bytes. */
+	return rounded;
+}
+
+/* Reports whether an IR instruction accesses the workgroup's shared memory. */
+static int
+drv_gpu_spirv_shared_is_access(
+	const struct drv_gpu_shader_ir_inst *inst)
+{
+	/* A load of shared memory is a shared access. */
+	if (inst->op == DRV_GPU_IR_LOAD_SHARED)
+		return 1;
+
+	/* A store to shared memory is a shared access. */
+	if (inst->op == DRV_GPU_IR_STORE_SHARED)
+		return 1;
+
+	/* An atomic on shared memory is also a shared access. */
+	if (inst->op == DRV_GPU_IR_ATOMIC &&
+	    inst->location == DRV_GPU_IR_LOCATION_SHARED)
+		return 1;
+
+	/* Succeeded: the instruction does not touch shared memory. */
+	return 0;
+}
+
+/* Reports whether a shared-memory access needs an offset-wrapping mask instruction. */
+static int
+drv_gpu_spirv_shared_needs_mask(
+	const struct drv_gpu_shader_ir_inst *inst,
+	const uint8_t *safe_const,
+	uint32_t value_count)
+{
+	int is_access;
+
+	/* Leaves instructions that do not touch shared memory alone. */
+	is_access = drv_gpu_spirv_shared_is_access(inst);
+	if (is_access == 0)
+		return 0;
+
+	/* Omits the mask when the offset is a known aligned constant inside shared memory. */
+	if (safe_const != NULL &&
+	    inst->src[0] < value_count &&
+	    safe_const[inst->src[0]] == SHARED_CONST_SAFE)
+		return 0;
+
+	/* Succeeded: the access's offset must be wrapped. */
+	return 1;
+}
+
+/* Classifies offset constants and counts shared-memory reads and accesses needing offset wrapping. */
+static void
+drv_gpu_spirv_scan_shared(
+	const struct drv_gpu_shader_ir *ir,
+	uint32_t rounded_bytes,
+	int contain,
+	uint8_t *safe_const,
+	int *reads,
+	uint32_t *and_count)
+{
+	const struct drv_gpu_shader_ir_inst *inst;
+	uint32_t max_offset;
+	uint32_t index;
+	int needs_mask;
+
+	/* Records which IR values are single-definition aligned in-bounds integer constants. */
+	max_offset = rounded_bytes - SHARED_CLEAR_WORD_BYTES;
+	if (contain != 0 && safe_const != NULL) {
+		for (index = 0U; index < ir->instruction_count; index++) {
+			inst = &ir->instructions[index];
+
+			/* Any MOVE destination is not treated as a constant. */
+			if (inst->op == DRV_GPU_IR_MOVE) {
+				if (inst->dst < ir->value_count)
+					safe_const[inst->dst] = SHARED_CONST_OTHER;
+				continue;
+			}
+
+			/* Leaves non-constant instructions and out-of-range destinations untouched. */
+			if (inst->op != DRV_GPU_IR_ICONST ||
+			    inst->dst >= ir->value_count)
+				continue;
+
+			/* Marks the first aligned in-bounds definition as safe and any other as unsafe. */
+			if (safe_const[inst->dst] == SHARED_CONST_UNSEEN &&
+			    (inst->immediate & (SHARED_CLEAR_WORD_BYTES - 1U)) == 0U &&
+			    inst->immediate <= max_offset) {
+				safe_const[inst->dst] = SHARED_CONST_SAFE;
+			} else {
+				safe_const[inst->dst] = SHARED_CONST_OTHER;
+			}
+		}
+	}
+
+	/* Counts shared-memory reads and accesses that need an offset-wrapping mask. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		inst = &ir->instructions[index];
+
+		/* A shared load or shared atomic can observe words the shader did not write. */
+		if (inst->op == DRV_GPU_IR_LOAD_SHARED) {
+			*reads = 1;
+		} else if (inst->op == DRV_GPU_IR_ATOMIC &&
+			   inst->location == DRV_GPU_IR_LOCATION_SHARED) {
+			*reads = 1;
+		}
+
+		/* Counts shared-memory accesses that need offset wrapping when containment is enabled. */
+		if (contain != 0) {
+			needs_mask = drv_gpu_spirv_shared_needs_mask(inst, safe_const, ir->value_count);
+			if (needs_mask != 0)
+				(*and_count)++;
+		}
+	}
+
+	/* Succeeded: scan outputs are populated. */
+	return;
+}
+
+/* Appends the 18-instruction shared-memory zeroing loop and workgroup barrier. */
+static void
+drv_gpu_spirv_write_clear_shared(
+	struct drv_gpu_shader_ir_inst *out,
+	uint32_t *cursor,
+	uint32_t *next_value,
+	uint32_t stride,
+	uint32_t rounded_bytes)
+{
+	struct drv_gpu_shader_ir_inst *inst;
+	uint32_t pos;
+	uint32_t v0;
+	uint32_t v1;
+	uint32_t v2;
+	uint32_t v3;
+	uint32_t v4;
+	uint32_t v5;
+	uint32_t v6;
+	uint32_t v7;
+	uint32_t v8;
+	uint32_t v9;
+	uint32_t v10;
+	uint32_t v11;
+
+	/* Reserves the twelve consecutive IR values the sequence uses. */
+	v0 = *next_value;
+	v1 = v0 + 1U;
+	v2 = v0 + 2U;
+	v3 = v0 + 3U;
+	v4 = v0 + 4U;
+	v5 = v0 + 5U;
+	v6 = v0 + 6U;
+	v7 = v0 + 7U;
+	v8 = v0 + 8U;
+	v9 = v0 + 9U;
+	v10 = v0 + 10U;
+	v11 = v0 + 11U;
+	*next_value += SHARED_CLEAR_VALUES;
+
+	/* Clears the 18 output slots before populating their fields. */
+	pos = *cursor;
+	kern_memset(&out[pos], 0, SHARED_CLEAR_INSTRUCTIONS * sizeof(*out));
+
+	/* Reads the invocation's linear index in the workgroup. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_LOAD_SYSTEM;
+	inst->dst = v0;
+	inst->component = DRV_GPU_IR_SYSTEM_LOCAL_INDEX;
+
+	/* Shifts the index by two to get the invocation's first word byte offset. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_ICONST;
+	inst->dst = v1;
+	inst->immediate = 2U;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_SHL;
+	inst->dst = v2;
+	inst->src[0] = v0;
+	inst->src[1] = v1;
+
+	/* Defines zero, the per-pass byte stride (4 * L), and the rounded byte bound (B). */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_ICONST;
+	inst->dst = v3;
+	inst->immediate = 0U;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_ICONST;
+	inst->dst = v4;
+	inst->immediate = stride;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_ICONST;
+	inst->dst = v5;
+	inst->immediate = rounded_bytes;
+
+	/* Initializes the loop variables: this invocation's offset and the uniform pass base. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_MOVE;
+	inst->dst = v6;
+	inst->src[0] = v2;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_MOVE;
+	inst->dst = v7;
+	inst->src[0] = v3;
+
+	/* Opens the zeroing loop. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_LOOP_BEGIN;
+
+	/* Stores zero when this invocation's offset is inside the rounded shared memory. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_ULT;
+	inst->dst = v8;
+	inst->src[0] = v6;
+	inst->src[1] = v5;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_STORE_SHARED;
+	inst->src[0] = v6;
+	inst->src[1] = v3;
+	inst->src[2] = v8;
+	inst->component = 1U;
+
+	/* Advances both the invocation's offset and the uniform pass base by one pass. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_IADD;
+	inst->dst = v9;
+	inst->src[0] = v6;
+	inst->src[1] = v4;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_IADD;
+	inst->dst = v10;
+	inst->src[0] = v7;
+	inst->src[1] = v4;
+
+	/* Writes the next pass's values back to the loop variables. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_MOVE;
+	inst->dst = v6;
+	inst->src[0] = v9;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_MOVE;
+	inst->dst = v7;
+	inst->src[0] = v10;
+
+	/* Continues uniformly across the workgroup while the pass base is below B. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_ULT;
+	inst->dst = v11;
+	inst->src[0] = v10;
+	inst->src[1] = v5;
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_LOOP_END;
+	inst->src[0] = v11;
+
+	/* Synchronizes the workgroup so every zeroed word is visible before the shader runs. */
+	inst = &out[pos++];
+	inst->op = DRV_GPU_IR_BARRIER;
+	inst->immediate = DRV_GPU_IR_FENCE_SHARED;
+
+	/* Advances the caller's output cursor past the emitted sequence. */
+	*cursor = pos;
+
+	/* Succeeded: all 18 instructions are written. */
+	return;
+}
+
+/* Copies the shader's instructions, inserting an IAND before each shared access that needs wrapping. */
+static void
+drv_gpu_spirv_copy_shared_body(
+	const struct drv_gpu_shader_ir *ir,
+	int contain,
+	const uint8_t *safe_const,
+	uint32_t mask_value,
+	struct drv_gpu_shader_ir_inst *out,
+	uint32_t *cursor,
+	uint32_t *next_value)
+{
+	struct drv_gpu_shader_ir_inst copied;
+	struct drv_gpu_shader_ir_inst *mask_inst;
+	uint32_t pos;
+	uint32_t value;
+	uint32_t index;
+	int needs_mask;
+
+	/* Copies each original instruction in order, wrapping shared-memory offsets where needed. */
+	pos = *cursor;
+	value = *next_value;
+	for (index = 0U; index < ir->instruction_count; index++) {
+		copied = ir->instructions[index];
+
+		/* Inserts an IAND with the precomputed mask right before an unverified shared access. */
+		if (contain != 0) {
+			needs_mask = drv_gpu_spirv_shared_needs_mask(&copied, safe_const, ir->value_count);
+			if (needs_mask != 0) {
+				mask_inst = &out[pos++];
+				kern_memset(mask_inst, 0, sizeof(*mask_inst));
+				mask_inst->op = DRV_GPU_IR_IAND;
+				mask_inst->dst = value;
+				mask_inst->src[0] = copied.src[0];
+				mask_inst->src[1] = mask_value;
+				copied.src[0] = value;
+				value++;
+			}
+		}
+
+		/* Writes the original (or offset-rewritten) instruction. */
+		out[pos++] = copied;
+	}
+
+	/* Publishes the updated cursor and value counter to the caller. */
+	*cursor = pos;
+	*next_value = value;
+
+	/* Succeeded: the body has been copied. */
+	return;
 }

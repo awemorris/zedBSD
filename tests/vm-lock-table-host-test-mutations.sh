@@ -24,7 +24,7 @@ root = sys.argv[1]
 work = sys.argv[2]
 VM = "src/kern/vm"
 TABLE = "vm-lock-table.c"
-FILES = ("vm-lock-table.c", "vm-lock-table.h")
+FILES = ("vm-lock-table.c", "vm-lock-table.h", "object-internal.h")
 
 # (id, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [

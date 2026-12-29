@@ -44,11 +44,12 @@
  * (media_decoder_deblock).  EXACT is the filter of the standard, whose
  * pictures are the stream's own (the default).  FAST filters the
  * pictures that later pictures predict from exactly and leaves the others
- * unfiltered; OFF filters nothing at all.  Both are for a player that
- * falls behind: FAST changes only pictures nothing predicts from, so its
+ * unfiltered; OFF filters nothing at all.  FAST is for a player that
+ * falls behind: it changes only pictures nothing predicts from, so its
  * differences do not spread (and it saves nothing on a stream whose every
- * picture is a reference), while OFF saves more but its differences
- * spread to the pictures predicted from them until the next key frame.
+ * picture is a reference).  OFF saves more, but its differences spread to
+ * the pictures predicted from them until the next key frame; it is never
+ * chosen by a player on its own and is there for comparisons.
  */
 #define MEDIA_DEBLOCK_EXACT	0U
 #define MEDIA_DEBLOCK_FAST	1U

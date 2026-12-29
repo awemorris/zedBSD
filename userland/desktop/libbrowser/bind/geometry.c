@@ -2389,6 +2389,93 @@ bind_rect_create(
 	return 0;
 }
 
+/*
+ * Reads the mutability and coordinates of a DOMRect or DOMRectReadOnly
+ * directly from its native state without running script.
+ *
+ * Returns 1 when value is a DOMRect or DOMRectReadOnly, or 0 otherwise.
+ */
+int
+bind_dom_rect_info(
+	vm_value value,
+	int *is_mutable,
+	double coords[4])
+{
+	const struct vm_object *object;
+	const struct vm_cell *cell;
+	const struct geometry_rect *rect;
+	int is_object;
+	int is_cell;
+
+	/* Only a platform object carries rectangle state. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+	object = vm_object_of(value);
+	if (object->kind != VM_KIND_PLATFORM)
+		return 0;
+
+	/* Its internal value must be a geometry_rect cell. */
+	is_cell = vm_value_is_cell(object->internal);
+	if (!is_cell)
+		return 0;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &geometry_rect_type)
+		return 0;
+
+	/* Copies the fields requested by the caller. */
+	rect = (const struct geometry_rect *)cell;
+	if (is_mutable != NULL)
+		*is_mutable = rect->is_mutable;
+	if (coords != NULL) {
+		coords[0] = rect->x;
+		coords[1] = rect->y;
+		coords[2] = rect->width;
+		coords[3] = rect->height;
+	}
+
+	/* Succeeded: value is a DOMRect or DOMRectReadOnly. */
+	return 1;
+}
+
+/*
+ * Makes a DOMRectReadOnly with a place and a size for structured cloning.
+ */
+int
+bind_rect_readonly_create(
+	struct bind_window *window,
+	double x,
+	double y,
+	double width,
+	double height,
+	vm_value *value)
+{
+	struct vm_object *prototype;
+	double numbers[4];
+	uint32_t number;
+	int status;
+
+	/* Looks up the DOMRectReadOnly prototype from the surface table. */
+	status = bind_surface_number("DOMRectReadOnly", &number);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* Allocates an immutable rectangle wrapper with the given coordinates. */
+	numbers[0] = x;
+	numbers[1] = y;
+	numbers[2] = width;
+	numbers[3] = height;
+	status = geometry_rect_make(window, prototype, numbers, 0, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the read-only rectangle is ready. */
+	return 0;
+}
+
 /* Finds the state of the DOMRect a value is, throwing a TypeError otherwise. */
 static int
 geometry_rect_of(

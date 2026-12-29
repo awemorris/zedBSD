@@ -37,6 +37,7 @@ static struct dom_node *parser_insertion_parent(struct html_parser *p, struct do
 static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
+static void parser_style_closed(struct html_parser *p, struct dom_element *element);
 static void parser_clear_open(struct html_parser *p);
 static void parser_set_open(struct html_parser *p, size_t index, struct dom_element *element);
 static void parser_insert_open(struct html_parser *p, size_t index, struct dom_element *element);
@@ -225,6 +226,7 @@ html_parser_begin_text(
 
 	/* The markup is the browser's own, so the page's policy is not asked of its style attribute. */
 	p->document->style_admitted = NULL;
+	p->document->style_elem_governed = 0;
 
 	/* The element, with the line feed that is dropped after its tag (so that the text's own first one is kept). */
 	for (index = 0; index < sizeof(units) / sizeof(units[0]); index++)
@@ -281,6 +283,20 @@ html_parser_set_meta_hook(
 	/* The hook and what it is given. */
 	p->meta_hook = hook;
 	p->meta_context = context;
+}
+
+/*
+ * Sets what updates each style element when the parser closes it.
+ */
+void
+html_parser_set_style_hook(
+	struct html_parser *p,
+	html_style_hook hook,
+	void *context)
+{
+	/* The hook and what it is given. */
+	p->style_hook = hook;
+	p->style_context = context;
 }
 
 /*
@@ -661,11 +677,71 @@ tb_meta_inserted(
 	struct html_parser *p,
 	struct dom_element *meta)
 {
+	struct dom_element *open_element;
+	size_t index;
+	int was_governed;
+	int marked;
+
 	/* A meta element in a template's contents, or under a node a script took out, gives nothing. */
 	if (p->meta_hook == NULL || meta == NULL || !parser_script_connected(p, meta))
 		return;
+	was_governed = p->document->style_elem_governed;
 	if (p->meta_hook(p->meta_context, meta) != 0)
 		p->failed = 1;
+
+	/* Any open <style> element on the stack awaits judgment once a meta introduces a style-elem policy. */
+	if (!was_governed && p->document->style_elem_governed && p->open_tags[DOM_TAG_STYLE] != 0U) {
+		marked = 0;
+		for (index = 0; index < p->open.count; index++) {
+			open_element = tb_open_at(p, index);
+			if (open_element->tag == DOM_TAG_STYLE) {
+				tb_style_opened(p, open_element);
+				if ((open_element->node.flags & DOM_NODE_STYLE_PENDING) != 0U) {
+					dom_element_reset_style_imports(open_element);
+					marked = 1;
+				}
+			}
+		}
+		if (marked)
+			dom_note_change(&p->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	}
+}
+
+/*
+ * Marks a newly inserted parser-created <style> element as pending judgment
+ * until it closes when the document is governed by a style-elem policy.
+ */
+void
+tb_style_opened(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	int is_style;
+	int connected;
+
+	/* Policy-less documents, fragment parses, and browser-generated markup leave style elements unmarked. */
+	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
+		return;
+	if (!p->document->style_elem_governed)
+		return;
+
+	/* Only HTML <style> and exact-case SVG <style> elements are subject to style-elem judgment. */
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = 1;
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return;
+
+	/* Skips elements inserted into inert template contents or detached subtrees. */
+	connected = parser_script_connected(p, element);
+	if (!connected)
+		return;
+
+	/* Holds the style element out of sheets and CSSOM until parser_style_closed judges its complete text. */
+	element->node.flags |= DOM_NODE_STYLE_PENDING;
 }
 
 /*
@@ -1041,6 +1117,9 @@ tb_pop(
 	assert(p->open_tags[current->tag] > 0U);
 	p->open_tags[current->tag]--;
 	wb_vector_pop(&p->open);
+
+	/* Notifies the host once a document-level style element closes with its text complete. */
+	parser_style_closed(p, current);
 }
 
 /*
@@ -1670,6 +1749,7 @@ tb_insert_element(
 
 	/* Inserts it and makes it the current node. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
+	tb_style_opened(p, element);
 	tb_push(p, element);
 
 	/* An open details closes when another of its name group is open already. */
@@ -2492,6 +2572,12 @@ void
 tb_stop(
 	struct html_parser *p)
 {
+	/* Closes remaining open elements on normal end-of-file so unclosed SVG style elements are judged once. */
+	if (!p->aborted && !p->failed) {
+		while (p->open.count > 0 && !p->aborted && !p->failed)
+			tb_pop(p);
+	}
+
 	/* Pops everything and stops. */
 	parser_clear_open(p);
 	p->stopped = 1;
@@ -2952,6 +3038,45 @@ parser_template_contents(
 
 	/* Anything else takes the node itself. */
 	return parent;
+}
+
+/* Notifies the host when a document-level HTML/SVG <style> closes or a policy-governed <link> is inserted. */
+static void
+parser_style_closed(
+	struct html_parser *p,
+	struct dom_element *element)
+{
+	int is_style;
+	int is_link;
+	int connected;
+	int error;
+
+	/* Only whole-document parses of untrusted markup notify on <style> close or governed <link> insert. */
+	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
+		return;
+
+	/* Checks whether the popped element is an HTML/SVG <style> or a policy-governed HTML <link>. */
+	is_style = 0;
+	is_link = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = 1;
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK && p->document->style_elem_governed) {
+		is_link = 1;
+	}
+	if (!is_style && !is_link)
+		return;
+
+	/* Skips elements inside templates or detached by an earlier script. */
+	connected = parser_script_connected(p, element);
+	if (!connected)
+		return;
+
+	/* Runs the host's style-block or link-judgment hook (never runs user script). */
+	error = p->style_hook(p->style_context, element);
+	if (error != 0)
+		parser_nomem(p);
 }
 
 /* Empties the stack of open elements and zeroes its per-tag counts. */

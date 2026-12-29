@@ -26,7 +26,8 @@ enum ml_job_kind {
 	ML_JOB_SEEN,		/* a message marked read (folder, uid) */
 	ML_JOB_MOVE,		/* a message moved (folder, uid, to_folder) */
 	ML_JOB_DELETE,		/* a message of the trash deleted for good (folder, uid; ws177-p015) */
-	ML_JOB_CHECK		/* an account's new settings tried (config), not taken (ws177-p015) */
+	ML_JOB_CHECK,		/* an account's new settings tried (config), not taken */
+	ML_JOB_PASSWORD		/* an account's recovered password (account, config) */
 };
 
 /*

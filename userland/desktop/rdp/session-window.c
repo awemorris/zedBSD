@@ -11,9 +11,11 @@
  * comes, sends the keyboard and pointer to it, and after it ends shows why,
  * asks about a certificate or a password, or closes.
  *
- * The window keeps one copy of the password, erased when the server refuses
- * it and when the window goes.  A window closed while its session runs keeps
- * its record until the session's last post.
+ * The window keeps one copy of the password only until it is used: it is
+ * erased on every session end except certificate prompts, once a certificate
+ * is trusted and passed to the session, once frames arrive, and when the
+ * window closes.  A window closed while its session runs keeps its record
+ * until the session's last post.
  */
 
 #include "app.h"
@@ -188,6 +190,8 @@ rdp_session_window_post(
 		if (!ready)
 			return;
 		w->picture = 1;
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
 		kl_window_text_input(w->window, 0);
 	}
 	w->dirty = 1;
@@ -327,6 +331,8 @@ static void
 session_close(
 	struct rdp_session_window *w)
 {
+	OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+	session_view_wipe(&w->view);
 	session_release_held(w);
 	if (w->session != NULL)
 		rdp_app_session_cancel(w->session);
@@ -367,6 +373,8 @@ session_connect(
 
 	error = rdp_store_known_load(w->app->folder, w->target.host_name, w->target.port, w->pin, sizeof(w->pin));
 	if (error != 0) {
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
 		w->view.store_error = error;
 		session_card(w, SESSION_CARD_ENDED);
 		return;
@@ -378,7 +386,7 @@ session_connect(
 	memset(&target, 0, sizeof(target));
 	(void)snprintf(target.host, sizeof(target.host), "%s", w->target.host_name);
 	target.port = w->target.port;
-	(void)snprintf(target.user, sizeof(target.user), "%s", user);
+	(void)snprintf(target.user, sizeof(target.user), "%.*s", (int)(sizeof(target.user) - 1U), user);
 	(void)snprintf(target.domain, sizeof(target.domain), "%s", w->target.domain);
 	memcpy(target.password, w->target.password, sizeof(target.password));
 	target.password[sizeof(target.password) - 1U] = '\0';
@@ -391,6 +399,8 @@ session_connect(
 	error = rdp_app_session_start(w->app->app, w->window, &target, &w->session);
 	OPENSSL_cleanse(target.password, sizeof(target.password));
 	if (error != 0) {
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
 		w->session = NULL;
 		w->view.end.reason = RDP_END_MEMORY;
 		session_card(w, SESSION_CARD_ENDED);
@@ -419,18 +429,29 @@ session_act(
 			OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
 			memcpy(w->target.password, w->view.password.text, length);
 			session_view_wipe(&w->view);
+			session_connect(w);
+			return;
 		}
-		session_connect(w);
+
+		/* Retrying from an ended card asks for the password again rather than reconnecting silently. */
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
+		w->view.refused = 0;
+		session_card(w, SESSION_CARD_SIGN_IN);
 		return;
 	case SESSION_ACTION_TRUST:
 		/* The fingerprint the card showed is the one remembered. */
 		error = rdp_store_known_save(w->app->folder, w->target.host_name, w->target.port, w->view.end.fingerprint);
 		if (error != 0) {
+			OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+			session_view_wipe(&w->view);
 			w->view.store_error = error;
 			session_card(w, SESSION_CARD_ENDED);
 			return;
 		}
 		session_connect(w);
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
 		return;
 	case SESSION_ACTION_NONE:
 		break;
@@ -460,6 +481,12 @@ session_ended(
 		return;
 	}
 
+	/* Erases the window's password on every end except certificate prompts. */
+	if (end.reason != RDP_END_CERT_UNKNOWN && end.reason != RDP_END_CERT_CHANGED) {
+		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
+		session_view_wipe(&w->view);
+	}
+
 	w->view.end = end;
 	w->view.connected = connected;
 	w->view.refused = 0;
@@ -476,8 +503,6 @@ session_ended(
 		session_card(w, SESSION_CARD_CERT_CHANGED);
 		return;
 	case RDP_END_AUTH:
-		OPENSSL_cleanse(w->target.password, sizeof(w->target.password));
-		session_view_wipe(&w->view);
 		w->view.refused = 1;
 		session_card(w, SESSION_CARD_SIGN_IN);
 		return;

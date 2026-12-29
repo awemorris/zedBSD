@@ -18,6 +18,7 @@
 #define RDP_TLS_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <ssl/ssl.h>
 
@@ -53,5 +54,13 @@ SSL *rdp_tls_new(SSL_CTX *context, const char *host);
  * certificate (*trust is then RDP_TLS_TRUST_UNKNOWN).
  */
 int rdp_tls_judge(SSL *ssl, const char *pin, enum rdp_tls_trust *trust, char *fingerprint, size_t size);
+
+/*
+ * Copies the server's peer certificate in DER form after the handshake.
+ * Returns 0 with a newly allocated buffer in *der (the caller frees it with
+ * free) and its byte length in *len, EINVAL for missing arguments, ENOMEM
+ * without memory, or EPROTO when there is no peer certificate.
+ */
+int rdp_tls_peer_certificate(SSL *ssl, uint8_t **der, size_t *len);
 
 #endif

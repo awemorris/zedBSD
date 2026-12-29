@@ -91,7 +91,7 @@ kernel_user_fault_handler(
 			required = HAL_SPACE_WRITE;
 		else
 			required = HAL_SPACE_READ;
-		page_fault_error = vmspace_fault(thread->proc->vmspace,
+		page_fault_error = vmspace_fault_user(thread->proc->vmspace,
 		    address, required);
 		if (page_fault_error == 0) {
 			result = HAL_TRAP_RET_SUCCESS;

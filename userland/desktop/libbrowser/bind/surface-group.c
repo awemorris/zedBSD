@@ -89,6 +89,7 @@ static int surface_group_native_prototype(struct vm_realm *realm, vm_value this_
 static int surface_group_native_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_tokens(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_native_lower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_group_native_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int surface_group_tokens_array(struct vm_realm *realm, const struct wb_units *source, const struct css_token *tokens, size_t count, vm_value *result);
 static int surface_group_token_fields(struct vm_realm *realm, const struct wb_units *source, const struct css_token *token, struct vm_object *array, uint32_t first);
 static int surface_group_token_kind(int type);
@@ -101,6 +102,7 @@ static const struct bind_group_native surface_group_common[] = {
 	{ "domException", 2, surface_group_native_exception },
 	{ "tokens", 1, surface_group_native_tokens },
 	{ "lower", 1, surface_group_native_lower },
+	{ "brand", 2, surface_group_native_brand },
 	{ NULL, 0, NULL }
 };
 
@@ -409,6 +411,114 @@ bind_surface_script_construct(
 
 	/* Succeeded: the object the constructor filled. */
 	*result = receiver;
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Reads the numeric fields of a script-backed geometry object (DOMPoint,
+ * DOMPointReadOnly, DOMQuad, DOMMatrix or DOMMatrixReadOnly) through the
+ * unmodifiable geometry script group without invoking page-replaceable getters.
+ */
+int
+bind_surface_geometry_read(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value function;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the geometry group entry in the surface table. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return 0;
+	error = bind_surface_number("DOMPoint", &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &function);
+
+	/* Loads the geometry group and calls its internal reader. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	function = VM_VALUE_UNDEFINED;
+	error = surface_group_own(realm, group, "__cloneRead", &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = surface_group_run(realm, function, &value, NULL, 0U, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the numbers array, or null. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Constructs a script-backed geometry object (DOMPoint, DOMPointReadOnly,
+ * DOMQuad, DOMMatrix or DOMMatrixReadOnly) from its interface name and numeric
+ * array through the unmodifiable geometry script group.
+ */
+int
+bind_surface_geometry_make(
+	struct vm_realm *realm,
+	vm_value name,
+	vm_value values,
+	vm_value *result)
+{
+	const struct surface_interface *entry;
+	struct bind_window *window;
+	struct vm_object *group;
+	vm_value function;
+	uint32_t number;
+	size_t mark;
+	int error;
+
+	/* Finds the geometry group entry in the surface table. */
+	*result = VM_VALUE_NULL;
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_groups == NULL)
+		return EINVAL;
+	error = bind_surface_number("DOMPoint", &number);
+	if (error != 0)
+		return error;
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &name);
+	vm_pin_argument(realm->heap, &values);
+	vm_pin_local(realm->heap, &function);
+
+	/* Loads the geometry group and calls its internal constructor. */
+	group = NULL;
+	error = bind_surface_group(window, entry->group, &group);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	function = VM_VALUE_UNDEFINED;
+	error = surface_group_own(realm, group, "__cloneMake", &function);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	error = surface_group_run(realm, function, &name, &values, 1U, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the reconstructed geometry object. */
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -1171,5 +1281,28 @@ surface_group_native_lower(
 		return error;
 
 	/* Succeeded: the string. */
+	return 0;
+}
+
+/* brand(object, name): marks a script-backed platform object with its interface name. */
+static int
+surface_group_native_brand(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Stamps the object with the platform kind and interface name atom. */
+	*result = VM_VALUE_UNDEFINED;
+	error = bind_platform_brand_value(realm->heap, js_argument(args, count, 0), js_argument(args, count, 1));
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object is branded. */
 	return 0;
 }

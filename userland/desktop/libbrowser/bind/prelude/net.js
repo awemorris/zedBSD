@@ -27,6 +27,15 @@
   'use strict';
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
+  var BRAND_PLATFORM = native.shared.brandPlatform;
+  var REGISTRY = native.shared.registry;
+  var CLONE_HELPERS = native.shared.clone;
+  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now;
+  var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+  var NET_TA_BUFFER = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'buffer').get);
+  var NET_TA_BYTE_OFFSET = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteOffset').get);
+  var NET_TA_BYTE_LENGTH = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteLength').get);
+  var NET_AB_SLICE = Function.prototype.call.bind(ArrayBuffer.prototype.slice);
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
   var IS_SIGNAL = native.shared.isSignal, SAFE_ABORT_CONTROLLER = g.AbortController,
@@ -311,6 +320,7 @@
   }
   class Headers {
     constructor(init = undefined) {
+      BRAND_PLATFORM(this, 'Headers');
       hidden(this, '_list', []);
       hidden(this, '_index', new Map());
       hidden(this, '_guard', 'none');
@@ -385,16 +395,19 @@
   }
   class Blob {
     constructor(parts = undefined, options) {
-      var list = [], total = 0, bytes, at = 0;
+      var list = [], total = 0, bytes, at = 0, type;
       if (parts !== undefined && parts !== null) {
         if (typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function')
           throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence.");
         Array.from(parts).forEach(function (p) { var b = partBytes(p); list.push(b); total += b.length; });
       }
-      bytes = new Uint8Array(total);
+      bytes = new NET_UINT8_ARRAY(total);
       list.forEach(function (b) { bytes.set(b, at); at += b.length; });
+      type = blobType(options && options.type);
       hidden(this, '_bytes', bytes);
-      hidden(this, '_type', blobType(options && options.type));
+      hidden(this, '_type', type);
+      BRAND_PLATFORM(this, 'Blob');
+      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0 } });
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
@@ -422,9 +435,15 @@
   }
   class File extends Blob {
     constructor(parts, name, options = undefined) {
+      var nameStr, modifiedVal, rec;
       super(parts, options);
-      hidden(this, '_name', String(name));
-      hidden(this, '_modified', options && options.lastModified !== undefined ? options.lastModified : Date.now());
+      nameStr = SAFE_STRING(name);
+      modifiedVal = options && options.lastModified !== undefined ? options.lastModified : NET_DATE_NOW();
+      hidden(this, '_name', nameStr);
+      hidden(this, '_modified', modifiedVal);
+      BRAND_PLATFORM(this, 'File');
+      rec = WEAK_MAP_GET(REGISTRY, this);
+      if (rec && rec.blob) { rec.blob.isFile = true; rec.blob.name = nameStr; rec.blob.modified = modifiedVal; }
     }
     get name() { return this._name; }
     get lastModified() { return this._modified; }
@@ -435,9 +454,36 @@
   if (!g.File) def(g, 'File', File);
   // What clipboard.js makes a Blob or a File with, its bytes put in directly: not through a sequence of parts, which a page's Array
   // could change.
-  function filled(blob, part, type) { blob._bytes = copyBytes(partBytes(part)); blob._type = blobType(type); return blob; }
+  function cloneBytes(view) {
+    var off = NET_TA_BYTE_OFFSET(view);
+    return new NET_UINT8_ARRAY(NET_AB_SLICE(NET_TA_BUFFER(view), off, off + NET_TA_BYTE_LENGTH(view)));
+  }
+  function filled(blob, part, type) {
+    var rec;
+    blob._bytes = copyBytes(partBytes(part));
+    blob._type = blobType(type);
+    rec = WEAK_MAP_GET(REGISTRY, blob);
+    if (rec && rec.blob) { rec.blob.bytes = blob._bytes; rec.blob.type = blob._type; }
+    return blob;
+  }
   native.shared.makeBlob = function (part, type) { return filled(new Blob(), part, type); };
   native.shared.makeFile = function (part, name, type) { return filled(new File(undefined, name), part, type); };
+  CLONE_HELPERS.readBlob = function (x) {
+    var rec = WEAK_MAP_GET(REGISTRY, x);
+    return rec && rec.blob ? rec.blob : null;
+  };
+  CLONE_HELPERS.makeBlob = function (bytes, type) {
+    var b = new Blob(), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, b);
+    b._bytes = copy; b._type = t;
+    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    return b;
+  };
+  CLONE_HELPERS.makeFile = function (bytes, name, type, modified) {
+    var f = new File(undefined, name, { __proto__: null, lastModified: modified }), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, f);
+    f._bytes = copy; f._type = t;
+    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    return f;
+  };
 
   // ---- FormData
   var HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -611,6 +657,7 @@
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
+      BRAND_PLATFORM(this, 'FormData');
       hidden(this, '_entries', []);
       WEAK_SET_ADD(formDatas, this);
       if (form === undefined) return;
@@ -849,6 +896,7 @@
   class Response {
     constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
+      BRAND_PLATFORM(this, 'Response');
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
         stream = body;
@@ -951,6 +999,7 @@
           givenReferrer, givenReferrerPolicy, givenSignal, baseSignal;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
+      BRAND_PLATFORM(this, 'Request');
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
       hidden(this, '_blob', REGEXP_TEST(/^blob:/i, this._url) ? (src ? src._blob : native.objectUrlRecord(this._url)) : null);
       // The members are read once each, in the order a dictionary is converted (that of their names), and a string is made of

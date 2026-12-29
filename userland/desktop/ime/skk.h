@@ -75,7 +75,8 @@ struct skk_frame {
  * The engine's state: the mode, the letters not yet a kana, the
  * compositions (frames[0] is the text, the others registrations, the last
  * one the active one), the dictionaries, the user's dictionary, and whether
- * this field may teach it (not a password's).
+ * the current composition and the current field may teach it (not a
+ * password's).
  */
 struct skk_state {
 	enum skk_mode mode;
@@ -87,7 +88,14 @@ struct skk_state {
 	struct ja_user user;
 	bool user_open;
 	bool user_unsaved;
+	/*
+	 * Whether the current composition may be learned, and whether the
+	 * current field allows learning.  They differ while a composition
+	 * started or touched in a secret field is still active after the field
+	 * stopped being secret.
+	 */
 	bool learning;
+	bool field_learning;
 	int user_error;
 };
 

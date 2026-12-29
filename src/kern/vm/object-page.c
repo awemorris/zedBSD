@@ -7,8 +7,8 @@
 
 /*
  * Where object pages live: the descriptor slabs, page storage, the dirty
- * and busy tests, the AVL index of an object's pages and the clock of the
- * resident file pages.
+ * and busy tests, the AVL index of an object's pages, the marks of the pages
+ * that locked ranges keep and the clock of the resident file pages.
  */
 
 #include "kern/vm-object.h"
@@ -42,6 +42,7 @@
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
 #include "object-internal.h"
+#include "vm-lock-tree.h"
 
 /*
  * The slab layout (struct vm_object_page_slab) lives in kern/vm-object.h so that
@@ -113,6 +114,8 @@ static struct vm_object_page *page_index_balance(struct vm_object_page *page);
 static struct vm_object_page *page_index_insert(struct vm_object_page *root, struct vm_object_page *page);
 static struct vm_object_page *page_index_extract_min(struct vm_object_page *root, struct vm_object_page **minimum);
 static struct vm_object_page *page_index_remove(struct vm_object_page *root, struct vm_object_page *page);
+static void page_lock_set(struct vm_object *object, struct vm_object_page *page);
+static void page_lock_clear(struct vm_object *object, struct vm_object_page *page);
 
 /*
  * Finds the cached page at an offset.
@@ -521,6 +524,7 @@ vm_object_page_index_insert(
 	struct vm_object_page *page)
 {
 	bool enabled;
+	int locked_by_range;
 
 	/* Starts with an independent leaf before linking it into the object. */
 	page->index_left = NULL;
@@ -528,6 +532,12 @@ vm_object_page_index_insert(
 	page->index_height = 1;
 	object->page_index = page_index_insert(object->page_index, page);
 	object->resident_pages++;
+
+	/* A page that a locked range already covers is locked from the start. */
+	page->locked = 0;
+	locked_by_range = vm_lock_tree_covers(object->lock_tree, (uint64_t)page->offset);
+	if (locked_by_range)
+		page_lock_set(object, page);
 
 	/* A file page becomes a candidate of the clock, the last the hand reaches. */
 	if ((object->flags & VM_OBJECT_ANONYMOUS) == 0) {
@@ -560,12 +570,229 @@ vm_object_page_index_remove(
 	page->index_right = NULL;
 	page->index_height = 0;
 
+	/* A page out of the index is not counted as locked. */
+	page_lock_clear(object, page);
+
 	/* Takes the page off the clock, which then no longer names it. */
 	enabled = clock_lock();
 
 	page_clock_unlink(&file_clock, &page->clock);
 
 	clock_unlock(enabled);
+}
+
+/*
+ * Counts more pages of a locked range, up to one batch of resident pages.
+ *
+ * The range is taken out of the object's tree while what it keeps changes.
+ * The counted bytes reach the first resident page not looked at, or the whole
+ * size when there is none, so a sparse object is done in one call.
+ */
+void
+vm_object_lock_extend(
+	struct vm_lock_range *range)
+{
+	struct vm_object *object;
+	struct vm_object_page *page;
+	uint64_t end;
+	unsigned looked;
+	unsigned long irq;
+
+	object = range->object;
+	end = range->offset + range->size;
+
+	irq = spin_lock_irqsave(&object->lock);
+
+	/* Takes the range out of the tree before what it keeps changes. */
+	if (range->counted != 0)
+		object->lock_tree = vm_lock_tree_remove(object->lock_tree, range);
+
+	/* Marks the resident pages past what is counted, a batch of them. */
+	page = vm_object_page_at_or_after(object, range->offset + range->counted);
+	for (looked = 0;
+	     looked < VM_OBJECT_LOCK_BATCH;
+	     looked++) {
+		if (page == NULL || (uint64_t)page->offset >= end)
+			break;
+		page_lock_set(object, page);
+		page = vm_object_page_after(object, page);
+	}
+
+	/* Counts up to the first page not looked at, or the whole range. */
+	if (page != NULL && (uint64_t)page->offset < end)
+		range->counted = (uint64_t)page->offset - range->offset;
+	else
+		range->counted = range->size;
+
+	/* Puts the range back with what it now keeps. */
+	object->lock_tree = vm_lock_tree_insert(object->lock_tree, range);
+
+	spin_unlock_irqrestore(&object->lock, irq);
+}
+
+/*
+ * Takes the addresses [low, high) out of what a locked range keeps.
+ *
+ * The counted bytes split into the part left of the removal, the removed part
+ * and the part right of it.  The removed part moves to a record on this stack,
+ * which stays in the tree while the pages that no other record covers lose
+ * their mark, a batch per hold of the object lock.  Every CPU sees a kernel
+ * stack, as the waiters of poll() rely on, so a fault elsewhere reads the
+ * record while the lock is dropped.  Nothing is allocated and nothing fails.
+ */
+void
+vm_object_lock_cut(
+	struct vm_lock_range *range,
+	uintptr_t low,
+	uintptr_t high,
+	struct vm_lock_range *right)
+{
+	struct vm_lock_range departing;
+	struct vm_object *object;
+	struct vm_object_page *page;
+	uint64_t head;
+	uint64_t tail;
+	uint64_t counted;
+	uint64_t left_counted;
+	uint64_t removed_end;
+	uint64_t right_counted;
+	uint64_t departing_end;
+	unsigned asked;
+	unsigned long irq;
+	int splits;
+	int covered;
+
+	/* The two ends of the removal from the start of the range. */
+	object = range->object;
+	head = low - range->start;
+	tail = high - range->start;
+
+	/* Something stays on both sides only when the removal is inside. */
+	splits = 0;
+	if (head != 0 && tail < range->size)
+		splits = 1;
+
+	irq = spin_lock_irqsave(&object->lock);
+
+	/* Splits what is counted at the two ends of the removal. */
+	counted = range->counted;
+	left_counted = counted;
+	if (left_counted > head)
+		left_counted = head;
+	removed_end = counted;
+	if (removed_end < head)
+		removed_end = head;
+	if (removed_end > tail)
+		removed_end = tail;
+	right_counted = 0;
+	if (counted > tail)
+		right_counted = counted - tail;
+
+	/* The removed part is a record of its own, on this stack. */
+	kern_memset(&departing, 0, sizeof(departing));
+	departing.object = object;
+	departing.offset = range->offset + head;
+	departing.size = tail - head;
+	departing.counted = removed_end - head;
+
+	/* Takes the range out of the tree before what it keeps changes. */
+	if (counted != 0)
+		object->lock_tree = vm_lock_tree_remove(object->lock_tree, range);
+
+	/* Leaves the parts that stay in the range and, for a split, in right. */
+	if (head != 0) {
+		range->counted = left_counted;
+		if (splits) {
+			right->object = object;
+			right->offset = range->offset + tail;
+			right->counted = right_counted;
+			right->tree_left = NULL;
+			right->tree_right = NULL;
+			right->tree_end = 0;
+			right->tree_height = 0;
+		}
+	} else if (tail < range->size) {
+		/* Only the head goes, so the range is the right side. */
+		range->offset += tail;
+		range->counted = right_counted;
+	} else {
+		/* Nothing stays, so the range keeps no pages. */
+		range->object = NULL;
+		range->counted = 0;
+	}
+
+	/* Puts back every part that counts pages; no mark changes yet. */
+	if (range->counted != 0)
+		object->lock_tree = vm_lock_tree_insert(object->lock_tree, range);
+	if (splits && right->counted != 0)
+		object->lock_tree = vm_lock_tree_insert(object->lock_tree, right);
+	if (departing.counted != 0)
+		object->lock_tree = vm_lock_tree_insert(object->lock_tree, &departing);
+
+	/* Takes the marks off the removed pages from the head, a batch at a time. */
+	while (departing.counted != 0) {
+		/* Leaves the record out of the tree while the pages are asked about. */
+		object->lock_tree = vm_lock_tree_remove(object->lock_tree, &departing);
+
+		departing_end = departing.offset + departing.counted;
+		page = vm_object_page_at_or_after(object, departing.offset);
+		for (asked = 0;
+		     asked < VM_OBJECT_LOCK_BATCH;
+		     asked++) {
+			if (page == NULL || (uint64_t)page->offset >= departing_end)
+				break;
+
+			/* A page another record covers keeps its mark. */
+			covered = vm_lock_tree_covers(object->lock_tree, (uint64_t)page->offset);
+			if (!covered)
+				page_lock_clear(object, page);
+			page = vm_object_page_after(object, page);
+		}
+
+		/* Keeps what is not looked at yet, and lets others in before going on. */
+		if (page == NULL || (uint64_t)page->offset >= departing_end) {
+			departing.counted = 0;
+		} else {
+			departing.counted = departing_end - (uint64_t)page->offset;
+			departing.offset = (uint64_t)page->offset;
+			object->lock_tree = vm_lock_tree_insert(object->lock_tree, &departing);
+
+			spin_unlock_irqrestore(&object->lock, irq);
+			irq = spin_lock_irqsave(&object->lock);
+		}
+	}
+
+	spin_unlock_irqrestore(&object->lock, irq);
+}
+
+/*
+ * Makes one locked range keep the pages of two that touch.
+ *
+ * Both are counted to the end; the caller then adds the size of the right one
+ * to the left and frees it.
+ */
+void
+vm_object_lock_join(
+	struct vm_lock_range *left,
+	struct vm_lock_range *right)
+{
+	struct vm_object *object;
+	unsigned long irq;
+
+	object = left->object;
+
+	irq = spin_lock_irqsave(&object->lock);
+
+	if (left->counted != left->size || right->counted != right->size)
+		HAL_FATAL("VM lock join of ranges still being counted");
+
+	/* Takes both out and puts the left one back with all they counted. */
+	object->lock_tree = vm_lock_tree_remove(object->lock_tree, left);
+	object->lock_tree = vm_lock_tree_remove(object->lock_tree, right);
+	left->counted += right->counted;
+	object->lock_tree = vm_lock_tree_insert(object->lock_tree, left);
+
+	spin_unlock_irqrestore(&object->lock, irq);
 }
 
 /* Allocates one page of physical memory. */
@@ -882,6 +1109,38 @@ object_descriptor_free(
 		if (cache_memory_release != NULL)
 			cache_memory_release(CACHE_MEMORY_FILE_META, PAGE_SIZE);
 	}
+}
+
+/* Marks a resident page that a locked range keeps; the object lock is held. */
+static void
+page_lock_set(
+	struct vm_object *object,
+	struct vm_object_page *page)
+{
+	/* A page that two ranges keep is counted once. */
+	if (page->locked != 0)
+		return;
+
+	page->locked = 1;
+	object->locked_pages++;
+}
+
+/* Takes the mark off a resident page; the object lock is held. */
+static void
+page_lock_clear(
+	struct vm_object *object,
+	struct vm_object_page *page)
+{
+	/* An unmarked page is not counted. */
+	if (page->locked == 0)
+		return;
+
+	/* The count and the marks must agree. */
+	if (object->locked_pages == 0)
+		HAL_FATAL("VM object locked page count underflow");
+
+	page->locked = 0;
+	object->locked_pages--;
 }
 
 /* Reports the empty subtree height without dereferencing a missing child. */

@@ -364,6 +364,7 @@ tb_insert_foreign(
 	/* Inserts it; a self-closing tag is closed at once.  The tree holds it from here. */
 	tb_insert_node(p, &element->node, NULL, stays_open);
 	vm_heap_remove_root(p->heap, &element_root);
+	tb_style_opened(p, element);
 	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE)
 		tb_image_inserted(p, element);
 	tb_push(p, element);

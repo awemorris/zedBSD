@@ -593,17 +593,19 @@ __libc_fenv_location(
 	void)
 {
 #if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
-	static _Thread_local fenv_t environment = {0U, FE_TONEAREST};
+	static _Thread_local fenv_t environment;
 
 	/* Returns the computed result. */
 	return &environment;
 #else
-	static fenv_t bootstrap = {0U, FE_TONEAREST};
+	static fenv_t bootstrap;
 	struct pthread_tcb *tcb = self_tcb();
 
+#ifndef __ZED_FENV_HARDWARE
 	/* Handles the tcb availability. */
-	if (tcb != NULL && tcb->floating_environment.rounding == 0)
-		tcb->floating_environment.rounding = FE_TONEAREST;
+	if (tcb != NULL && tcb->floating_environment.__rounding == 0)
+		tcb->floating_environment.__rounding = FE_TONEAREST;
+#endif
 
 	/* Returns the computed result. */
 	return tcb != NULL ? &tcb->floating_environment : &bootstrap;

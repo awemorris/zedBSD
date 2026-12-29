@@ -629,8 +629,8 @@ rdpd_session_start(
 			comp_argv[argc++] = opt_seat;
 		comp_argv[argc++] = (char *)"--session";
 		comp_argv[argc++] = (char *)"--glass";
-		if (access("/usr/share/keiland/wallpaper.png", R_OK) == 0)
-			comp_argv[argc++] = (char *)"--wallpaper=/usr/share/keiland/wallpaper.png";
+		if (access(RDPD_WALLPAPER, R_OK) == 0)
+			comp_argv[argc++] = (char *)"--wallpaper=" RDPD_WALLPAPER;
 		comp_argv[argc] = NULL;
 		execv(RDPD_WAYLAND_PATH, comp_argv);
 		_exit(127);

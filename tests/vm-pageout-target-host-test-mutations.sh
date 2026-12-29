@@ -3,6 +3,9 @@
 #
 #   sh tests/vm-pageout-target-host-test-mutations.sh [WORKDIR]
 #
+# The copies are made in new directories under WORKDIR (default: a new
+# directory under TMPDIR, or build/tmp); nothing is removed.
+#
 # Each mutation changes one thing in a copy of src/kern/vm/pageout.c or
 # phys.c; the test must FAIL for it (the copy is passed to the test script as
 # TREE).  Prints `Tn: KILLED` or `Tn: SURVIVED` and exits 1 if any mutation
@@ -10,11 +13,15 @@
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-WORK=${1:-$ROOT/build/tmp/vm-pageout-target-mut}
+BASE=${TMPDIR:-$ROOT/build/tmp}
+mkdir -p "$BASE"
+WORK=${1:-$(mktemp -d "$BASE/vm-pageout-target-mut.XXXXXX")}
 mkdir -p "$WORK"
+echo "work directory: $WORK"
 exec /usr/bin/python3 - "$ROOT" "$WORK" <<'PYEOF'
 import os
 import shutil
+import tempfile
 import subprocess
 import sys
 
@@ -28,11 +35,11 @@ SOURCES = (PO, P, L, H)
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
-    ("T1", PO, "target = 3U * vm_free_min_pages();",
-     "target = 1536U + 0U * vm_free_min_pages();",
+    ("T1", PO, "afresh. */\n\ttarget = 3U * vm_free_min_pages();",
+     "afresh. */\n\ttarget = 1536U + 0U * vm_free_min_pages();",
      "the worker reclaims to a fixed mark"),
-    ("T2", PO, "target = 3U * vm_free_min_pages();",
-     "{ static size_t cached; if (cached == 0) cached = 3U * vm_free_min_pages(); target = cached; }",
+    ("T2", PO, "afresh. */\n\ttarget = 3U * vm_free_min_pages();",
+     "afresh. */\n\t{ static size_t cached; if (cached == 0) cached = 3U * vm_free_min_pages(); target = cached; }",
      "the worker reads the mark once and keeps it"),
     ("T3", P, "return floor > minimum ? floor : minimum;",
      "return floor > minimum ? minimum : minimum;",
@@ -50,8 +57,7 @@ MUTATIONS = [
 
 bad = 0
 for ident, path, old, new, what in MUTATIONS:
-    tree = os.path.join(work, ident)
-    shutil.rmtree(tree, ignore_errors=True)
+    tree = tempfile.mkdtemp(prefix=ident + "-", dir=work)
     os.makedirs(os.path.join(tree, "src/kern/vm"))
     os.makedirs(os.path.join(tree, "tests"))
     for name in SOURCES:

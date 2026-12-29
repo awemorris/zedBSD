@@ -19,6 +19,7 @@
  * read more push constants than a command buffer carries.
  */
 
+#include "vk-compute.h"
 #include "vk-gfx.h"
 #include "vk-heap.h"
 #include "vk-internal.h"
@@ -585,6 +586,7 @@ i915_pipeline_compile_stage(
 	struct i915_shader_binary **result)
 {
 	struct drv_gpu_shader_ir *ir;
+	struct drv_gpu_shader_shared_memory shared;
 	struct drv_gpu_compile_diagnostic diagnostic;
 	const char *reason;
 	int error;
@@ -649,6 +651,24 @@ i915_pipeline_compile_stage(
 	 */
 	*reads_view = ir->uses_view_index;
 	drv_gpu_shader_ir_bind_view(ir, view);
+
+	/*
+	 * On Gen11 and later, prepares a compute shader's shared memory so that
+	 * unwritten words read as zero and offsets past it wrap inside it.
+	 */
+	if (graphics_ver >= 11U) {
+		shared.unit = I915_COMPUTE_SLM_MIN_BYTES;
+		shared.power_of_two = 1U;
+		shared.contain = 1U;
+		error = drv_gpu_shader_ir_clear_shared(ir, &shared);
+		if (error != 0) {
+			kern_logf("i915: vk: %s shader refused while preparing shared memory: error %d\n",
+				  i915_pipeline_stage_name(stage),
+				  error);
+			drv_gpu_shader_ir_free(ir);
+			return error;
+		}
+	}
 
 	/* A geometry shader reads only locations the vertex kernel writes. */
 	if (stage == DRV_GPU_STAGE_GEOMETRY) {

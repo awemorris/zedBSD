@@ -32,6 +32,7 @@
 #include "view/clipboard.h"
 #include "view/front.h"
 #include "view/frames.h"
+#include "view/opener.h"
 #include "view/presenter.h"
 #include "view/remote.h"
 #include "view/stats.h"
@@ -43,6 +44,7 @@
 #include "base/thread.h"
 #include "net/net.h"
 #include "page/page.h"
+#include "storage/instance.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -400,6 +402,7 @@ static int front_string_same(const char *left, const char *right);
 static char *front_copy(const char *text);
 static char *front_copy_bytes(const char *text, size_t length);
 static void front_ring(void *context);
+static void front_opener_ring(void *context);
 static void front_redraw(void *context, struct browser_view *view);
 static void front_title(void *context, struct browser_view *view, const char *title);
 static void front_committed(void *context, struct browser_view *view);
@@ -2204,6 +2207,7 @@ front_run(
 	struct browser_view_options options;
 	struct view_front *front;
 	struct browser_view *view;
+	struct browser_instance *instance;
 	int error;
 
 	/* This thread knows itself as the front's. */
@@ -2241,6 +2245,10 @@ front_run(
 				(void)view_presenter_start(view_video_of(view), &front->presenter);
 			}
 			view_frames_set_view(front->frames, view);
+
+			/* Joins the instance's window registry; failure leaves the view running without a row. */
+			instance = view_instance_of(view);
+			(void)opener_enter(instance->openers, 0U, front_opener_ring, front->frames);
 			front_publish(front);
 		}
 
@@ -2291,6 +2299,10 @@ front_run(
 
 	/* The page hears that the view closes, then the iframes' waits are woken (the program did not stop them). */
 	view_close_page(view);
+
+	/* Leaves the window registry after unload handlers have finished and before frames are destroyed. */
+	instance = view_instance_of(view);
+	opener_leave(instance->openers, front->frames);
 	front_abort_waits(front);
 	browser_view_destroy(view);
 	view_frames_leave(front->frames);
@@ -2485,6 +2497,9 @@ front_loop(
 		if (answering)
 			front_publish_answers(front);
 
+		/* Reports a published page that disappeared before being shown; no script runs here. */
+		view_opener_settle(front->view);
+
 		/* What the frames of other agents asked of the page's documents, a task. */
 		unit = vm_agent_unit_begin(&front->agent, 0);
 		view_page_time_sync(front->view);
@@ -2526,6 +2541,9 @@ front_loop(
 		changed = view_rendering_checkpoint(front->view);
 		if (changed)
 			front_publish(front);
+
+		/* Settles any published page lost during this round's processing before the thread may sleep. */
+		view_opener_settle(front->view);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			if (item->call != NULL && item->call != front->settling)
@@ -4242,6 +4260,15 @@ front_ring(
 	wb_cond_signal(&front->changed);
 
 	wb_mutex_unlock(&front->lock);
+}
+
+/* Wakes the script thread from the window registry (context is front->frames). */
+static void
+front_opener_ring(
+	void *context)
+{
+	/* Rings the page's own thread through its frames handle. */
+	view_frames_ring(context, NULL);
 }
 
 /* The view's redraw (on the script thread): a new committed frame after this round, and the program's redraw once. */

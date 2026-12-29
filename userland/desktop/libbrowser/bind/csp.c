@@ -359,17 +359,20 @@ bind_csp_set_add(
 }
 
 /*
- * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names, as far
- * as can be told from the tag alone.
+ * Tells whether a set's enforced policies let a parser's resource of kind load
+ * url with the nonce its tag names, as far as can be told from the tag alone.
  *
- * allowed is 0 only when some policy surely refuses it: a hash in the list may name the script's text, which is not
- * there yet, so it allows; so does a URL that cannot be read.  Nothing is told of the answer.  When rules is given,
- * an allowed script gets in it what the redirects of its fetch are asked of (empty for one that no policy asks, and
- * for a refused one).  Returns 0, or ENOMEM.
+ * allowed is 0 only when some policy surely refuses it: for scripts, a hash in
+ * the list may name the script's text, which is not there yet, so it allows; so
+ * does a URL that cannot be read.  Nothing is told of the answer.  When rules is
+ * given, an allowed resource gets in it what the redirects of its fetch are
+ * asked of (empty for one that no policy asks, and for a refused one).
+ * Returns 0, or ENOMEM.
  */
 int
-bind_csp_set_script(
+bind_csp_set_check(
 	const struct bind_csp_set *set,
+	enum bind_csp_kind kind_id,
 	const char *url,
 	const char *nonce,
 	size_t nonce_length,
@@ -387,6 +390,7 @@ bind_csp_set_script(
 	int position;
 	int picked;
 	int matches;
+	int takes_nonce;
 	int error;
 
 	/* No set refuses nothing. */
@@ -404,8 +408,13 @@ bind_csp_set_script(
 		return 0;
 	}
 
-	/* Asks each enforced policy that has a directive for script elements. */
-	kind = &csp_kinds[BIND_CSP_SCRIPT_ELEM];
+	/* Only script and style elements can be exempted by a tag nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
+	/* Asks each enforced policy that has a directive for the resource kind. */
+	kind = &csp_kinds[kind_id];
 	error = 0;
 	for (index = 0; index < set->count && *allowed; index++) {
 		policy = set->policies[index];
@@ -415,17 +424,19 @@ bind_csp_set_script(
 		entry = &policy->entries[kind->chain[position]];
 		list = csp_list(entry, &length);
 
-		/* The tag's nonce lets it in, and so may a hash, before 'strict-dynamic' refuses a parser's script or the hosts are looked at. */
-		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+		/* The tag's nonce lets it in; for scripts, a hash may match later and 'strict-dynamic' refuses parser scripts. */
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
 			matches = csp_list_nonce(list, length, nonce, nonce_length);
 			if (matches)
 				continue;
 		}
-		if ((entry->flags & CSP_HAS_HASH) != 0U)
-			continue;
-		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
-			*allowed = 0;
-			continue;
+		if (kind_id == BIND_CSP_SCRIPT_ELEM) {
+			if ((entry->flags & CSP_HAS_HASH) != 0U)
+				continue;
+			if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U) {
+				*allowed = 0;
+				continue;
+			}
 		}
 
 		/* The list covers the URL or not. */
@@ -447,6 +458,29 @@ bind_csp_set_script(
 		wb_buffer_clear(rules);
 
 	/* Reports a failure (memory). */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is in allowed. */
+	return 0;
+}
+
+/*
+ * Tells whether a set's enforced policies let a parser's script element load url with the nonce its tag names.
+ */
+int
+bind_csp_set_script(
+	const struct bind_csp_set *set,
+	const char *url,
+	const char *nonce,
+	size_t nonce_length,
+	int *allowed,
+	struct wb_buffer *rules)
+{
+	int error;
+
+	/* Delegates to the kind-parameterized pre-parse check for script elements. */
+	error = bind_csp_set_check(set, BIND_CSP_SCRIPT_ELEM, url, nonce, nonce_length, allowed, rules);
 	if (error != 0)
 		return error;
 
@@ -551,6 +585,15 @@ bind_csp_meta(
 		    "' was delivered via a <meta> element, which is disallowed. The policy has been ignored.");
 		wb_buffer_release(&content);
 		return error;
+	}
+
+	/* Freezes existing connected <link> elements under the policies in force before this meta policy takes effect. */
+	if (window->host.links_before_meta != NULL) {
+		error = window->host.links_before_meta(window->host.context, window->document, meta);
+		if (error != 0) {
+			wb_buffer_release(&content);
+			return error;
+		}
 	}
 
 	/* What 'self' stands for, then the policy itself. */
@@ -690,6 +733,68 @@ bind_csp_style_attribute(
 }
 
 /*
+ * Asks the policies of a window whether a connected <style> element may apply
+ * its inline text as a style sheet.
+ *
+ * The text is the element's child text content, which a hash source may name.
+ * A report-only policy admits it and only tells of it.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_style_element(
+	struct bind_window *window,
+	struct dom_element *element,
+	int *admitted)
+{
+	static const uint16_t empty_text[1] = { 0U };
+	struct bind_csp_request request;
+	struct wb_units units;
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	int error;
+
+	/* Without a live window under a policy, nothing refuses. */
+	*admitted = 1;
+	if (window == NULL || window->detached || window->csp_count == 0)
+		return 0;
+
+	/* Collects the element's direct text children, whose hash a policy may match. */
+	wb_units_init(&units);
+	error = bind_child_text_content(&element->node, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		*admitted = 0;
+		return error;
+	}
+
+	/* Roots the element across nonce reading and violation event allocation. */
+	heap = element->node.document->heap;
+	root = &element->node.cell;
+	error = vm_heap_add_root(heap, &root);
+	if (error != 0) {
+		wb_units_release(&units);
+		*admitted = 0;
+		return error;
+	}
+
+	/* Asks the policies, which tell of a violation with the style element as its target. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_STYLE_ELEM;
+	request.text = units.length != 0U ? units.data : empty_text;
+	request.text_length = units.length;
+	request.element = element;
+	error = bind_csp_check(window, &request, admitted, NULL);
+	vm_heap_remove_root(heap, &root);
+	wb_units_release(&units);
+	if (error != 0) {
+		*admitted = 0;
+		return error;
+	}
+
+	/* Succeeded: the answer is in admitted. */
+	return 0;
+}
+
+/*
  * Asks the policy about the style attributes of an element tree made without a
  * parser that asks them: the node, then every node after it to the end of its
  * tree, and the shadow trees and template contents of the elements on the way.
@@ -774,6 +879,8 @@ csp_check_run(
 	*allowed = 1;
 	if (trusted != NULL)
 		*trusted = 1;
+	if (request->by_nonce != NULL)
+		*request->by_nonce = 0;
 	if (window == NULL || window->csp_count == 0) {
 		if (trusted != NULL)
 			*trusted = 0;
@@ -810,6 +917,8 @@ csp_check_run(
 		if (error != 0)
 			break;
 		if (permitted) {
+			if (check.via_trust && request->by_nonce != NULL)
+				*request->by_nonce = 1;
 			if (trusted != NULL && !check.via_trust && !policy->report_only)
 				*trusted = 0;
 			continue;
@@ -1201,15 +1310,126 @@ bind_csp_hop_rules(
 }
 
 /*
- * Appends to a text the rules that the redirects of a script a window asks for are asked of.
- *
- * element is the script element (NULL: an import, which no nonce lets in).  A policy that only reports stops nothing;
- * one that lets the script in by its nonce, or that trusts what 'strict-dynamic' trusts, does not look at hosts and
- * gives no line.  Nothing is added when no policy looks at the URL.  Returns 0, or ENOMEM.
+ * Reads an element's current nonce (from its JS nonce property slot if set,
+ * else its nonce content attribute) into out as UTF-8.  Returns 0, or ENOMEM.
  */
 int
-bind_csp_script_rules(
+bind_csp_element_nonce(
 	struct bind_window *window,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	int error;
+
+	/* Without a live window or element, the nonce is empty. */
+	if (window == NULL || window->detached || element == NULL)
+		return 0;
+
+	/* Reads the nonce through the standard element-nonce path once. */
+	memset(&request, 0, sizeof(request));
+	request.element = element;
+	csp_check_open(&check, window, &request);
+	error = csp_element_nonce(&check);
+	if (error == 0 && check.nonce.length != 0U)
+		error = wb_buffer_append(out, check.nonce.data, check.nonce.length);
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the element's nonce (empty when absent). */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of an element's resource of
+ * kind_id are asked of, using a pre-read nonce snapshot when has_nonce is set.
+ *
+ * A policy that only reports stops nothing; one that lets the resource in by
+ * its nonce, or (for scripts) trusts what 'strict-dynamic' trusts, does not
+ * look at hosts and gives no line.  Nothing is added when no policy looks at
+ * the URL.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_element_rules_nonce(
+	struct bind_window *window,
+	enum bind_csp_kind kind_id,
+	int has_nonce,
+	const char *nonce,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	const struct bind_csp_policy *policy;
+	const struct csp_entry *entry;
+	const char *list;
+	size_t length;
+	size_t index;
+	int matches;
+	int position;
+	int picked;
+	int takes_nonce;
+	int error;
+
+	/* A window under no policy asks nothing of a redirect. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* Only script and style elements can be exempted by a nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
+	/* Uses the caller's nonce snapshot without entering JS again. */
+	memset(&request, 0, sizeof(request));
+	request.kind = kind_id;
+	request.has_nonce = has_nonce;
+	request.nonce = nonce;
+	csp_check_open(&check, window, &request);
+	error = 0;
+
+	/* Each enforced policy whose source list looks at the resource's URL. */
+	for (index = 0; index < window->csp_count && error == 0; index++) {
+		policy = window->csp[index];
+		if (policy->report_only)
+			continue;
+		picked = csp_pick(policy, &csp_kinds[kind_id], &position);
+		if (!picked)
+			continue;
+		entry = &policy->entries[csp_kinds[kind_id].chain[position]];
+		if (kind_id == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+			continue;
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
+			list = csp_list(entry, &length);
+			error = csp_nonce_matches(&check, list, length, &matches);
+			if (error != 0 || matches)
+				continue;
+		}
+		error = csp_hop_lines(policy, entry, out);
+	}
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of an element's resource of
+ * kind_id are asked of.
+ *
+ * element is the requesting element (NULL: an import, which no nonce lets in).
+ * A policy that only reports stops nothing; one that lets the resource in by
+ * its nonce, or (for scripts) trusts what 'strict-dynamic' trusts, does not
+ * look at hosts and gives no line.  Nothing is added when no policy looks at
+ * the URL.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_element_rules(
+	struct bind_window *window,
+	enum bind_csp_kind kind_id,
 	struct dom_element *element,
 	struct wb_buffer *out)
 {
@@ -1223,31 +1443,37 @@ bind_csp_script_rules(
 	int matches;
 	int position;
 	int picked;
+	int takes_nonce;
 	int error;
 
 	/* A window under no policy asks nothing of a redirect. */
 	if (window == NULL || window->csp_count == 0)
 		return 0;
 
+	/* Only script and style elements can be exempted by a nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
 	/* The element's nonce is read through a request of its own. */
 	memset(&request, 0, sizeof(request));
-	request.kind = BIND_CSP_SCRIPT_ELEM;
+	request.kind = kind_id;
 	request.element = element;
 	csp_check_open(&check, window, &request);
 	error = 0;
 
-	/* Each enforced policy whose source list looks at the script's URL. */
+	/* Each enforced policy whose source list looks at the resource's URL. */
 	for (index = 0; index < window->csp_count && error == 0; index++) {
 		policy = window->csp[index];
 		if (policy->report_only)
 			continue;
-		picked = csp_pick(policy, &csp_kinds[BIND_CSP_SCRIPT_ELEM], &position);
+		picked = csp_pick(policy, &csp_kinds[kind_id], &position);
 		if (!picked)
 			continue;
-		entry = &policy->entries[csp_kinds[BIND_CSP_SCRIPT_ELEM].chain[position]];
-		if ((entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+		entry = &policy->entries[csp_kinds[kind_id].chain[position]];
+		if (kind_id == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
 			continue;
-		if ((entry->flags & CSP_HAS_NONCE) != 0U) {
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
 			list = csp_list(entry, &length);
 			error = csp_nonce_matches(&check, list, length, &matches);
 			if (error != 0 || matches)
@@ -1256,6 +1482,26 @@ bind_csp_script_rules(
 		error = csp_hop_lines(policy, entry, out);
 	}
 	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of a script a window asks for are asked of.
+ */
+int
+bind_csp_script_rules(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	int error;
+
+	/* Delegates to the element redirect rules helper for script elements. */
+	error = bind_csp_element_rules(window, BIND_CSP_SCRIPT_ELEM, element, out);
 	if (error != 0)
 		return error;
 
@@ -2476,20 +2722,25 @@ csp_append(
 	return 0;
 }
 
-/* Makes a window's document ask the policies of its style attributes, once one of them has a directive for them. */
+/* Makes a window's document record policy governance for its style attributes and style elements. */
 static void
 csp_govern(
 	struct bind_window *window)
 {
-	uint64_t governed;
+	uint64_t attr_governed;
+	uint64_t elem_governed;
 
-	/* A window whose policies say nothing of style attributes leaves the document as it was. */
-	governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
-	if (governed == 0U)
+	/* Checks whether any policy covers style attributes or style elements. */
+	attr_governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
+	elem_governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+	if (attr_governed == 0U && elem_governed == 0U)
 		return;
 
-	/* The hook, which the document of the templates' contents takes as well. */
-	window->document->style_admitted = bind_csp_style_attribute;
+	/* Installs the attribute hook and element flag, propagating to the template document as well. */
+	if (attr_governed != 0U)
+		window->document->style_admitted = bind_csp_style_attribute;
+	if (elem_governed != 0U)
+		window->document->style_elem_governed = 1;
 	dom_document_hooks_follow(window->document);
 }
 
@@ -2762,6 +3013,16 @@ csp_element_nonce(
 	if (check->nonce_read)
 		return 0;
 	check->nonce_read = 1;
+
+	/* Uses a pre-read nonce snapshot without querying the element's live nonce slot or attribute. */
+	if (check->request->has_nonce) {
+		if (check->request->nonce != NULL && check->request->nonce[0] != '\0') {
+			error = wb_buffer_append_string(&check->nonce, check->request->nonce);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
 	if (check->request->element == NULL)
 		return 0;
 
@@ -3568,7 +3829,7 @@ csp_event_queue(
 
 	/* The fields as an array, with the target before them: the arguments of the hook. */
 	target = VM_VALUE_NULL;
-	if (error == 0 && check->request->element != NULL)
+	if (error == 0 && check->request->element != NULL && !check->request->target_document)
 		error = bind_wrap(window, &check->request->element->node, &target);
 	if (error == 0) {
 		event.values[event.filled] = target;

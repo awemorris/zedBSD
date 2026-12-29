@@ -15,6 +15,8 @@ The data is kept under \fB~/Documents/Calendar\fR in plain files, one for each t
 Files of other names that another program puts in these folders are read too; the window shows a file's first event or memo, and a change or a deletion is made in that file. A change writes anew only the lines of what was changed, and everything else in the file stays. Deleting a repeating event removes its changed days with it, and the file itself when nothing but time zones is left in it.
 .PP
 Some changes are refused, and the file is left as it was: new times for a repeating event, or for one that ends on another day or has a duration instead of an end; another list for an event whose file holds other events or to\-dos; and any change to a file that is too long to be read whole, whose components are not closed, or that no longer holds that event.
+.PP
+The widths of the left sidebar and the right panel may be changed by dragging the gap between cards with the pointer or a finger; double\-clicking or double\-tapping a gap returns that pane to its default width. Pressing \fBTab\fR focuses a gap, where \fBLeft\fR and \fBRight\fR move the seam by 8 units (40 with \fBShift\fR), \fBHome\fR and \fBEnd\fR jump to its bounds, \fBEnter\fR or \fBSpace\fR restores the default width, and \fBEsc\fR leaves focus. Chosen widths are kept in \fB~/.config/keiland/calendar.conf\fR (\fBcalendar.pane.calendars\fR and \fBcalendar.pane.panel\fR).
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
@@ -29,6 +31,9 @@ Close the window after this many seconds, at most 86400. It is for tests.
 .TP
 ~/Documents/Calendar
 The events and memos.
+.TP
+~/.config/keiland/calendar.conf
+User\-chosen widths for the calendars sidebar (\fBcalendar.pane.calendars\fR) and right panel (\fBcalendar.pane.panel\fR).
 .SH EXIT STATUS
 .TP
 0

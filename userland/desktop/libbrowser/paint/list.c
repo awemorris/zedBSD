@@ -153,6 +153,43 @@
  */
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
 
+/* Inner frame color drawn around sized broken-image placeholders without alt text. */
+#define LIST_BROKEN_FRAME_COLOR	0xffc0c0c0U
+
+/*
+ * Four-color palette for the 16x16 broken-image icon: gray 1px border, white
+ * interior, green bottom mountain triangles, and dark-gray diagonal crack.
+ */
+static const uint32_t list_broken_palette[4] = {
+	0xff808080U,
+	0xffffffffU,
+	0xff4f8f57U,
+	0xff505050U
+};
+
+/*
+ * Original 16x16 broken-image glyph rows indexed into list_broken_palette ('0'..'3').
+ * Emitted as horizontal run rectangles scaled by the box's effective zoom.
+ */
+static const char *const list_broken_rows[16] = {
+	"0000000000000000",
+	"0111111111111130",
+	"0111111111111310",
+	"0111111111113110",
+	"0111111111131110",
+	"0111111111131110",
+	"0111111111311110",
+	"0111111113111110",
+	"0111111131111110",
+	"0111211131121110",
+	"0112221311222110",
+	"0122222312222210",
+	"0122222122222210",
+	"0122222222222210",
+	"0122222222222210",
+	"0000000000000000"
+};
+
 /* The colors of those controls in one color scheme: a checkbox's frame, inside, checked fill, mark, disabled variants, and a list's rows. */
 struct list_control_colors {
 	uint32_t frame;
@@ -620,6 +657,8 @@ static void list_text_run(struct list_walk *walk, const struct text_font *font, 
 static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_broken_icon(struct list_walk *walk, layout_unit x, layout_unit y, float zoom);
+static void list_broken_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
 static int list_image_nearest(const struct layout_box *box);
 static void list_video_item(struct list_walk *walk, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
@@ -8957,6 +8996,7 @@ list_control_text(
 {
 	struct dom_element *element;
 	struct dom_control *control;
+	const struct vm_string *alt;
 	struct list_area content;
 	struct list_area clip;
 	struct text_font font;
@@ -8968,6 +9008,11 @@ list_control_text(
 	layout_unit line;
 	layout_unit ascent;
 	layout_unit width;
+	layout_unit icon;
+	layout_unit total;
+	layout_unit text_left;
+	layout_unit icon_x;
+	layout_unit icon_y;
 	layout_unit caret;
 	layout_unit indent;
 	layout_unit left;
@@ -8979,8 +9024,11 @@ list_control_text(
 	layout_unit bound;
 	layout_unit most;
 	layout_unit caret_x;
+	float zoom;
 	uint32_t color;
 	int editable;
+	int input_type;
+	int image_button;
 	layout_unit cell_left;
 	layout_unit cell_right;
 	layout_unit reach;
@@ -9064,11 +9112,31 @@ list_control_text(
 		return;
 	}
 
+	/* Aligns and bounds scroll for a negative text advance (large negative letter-spacing) as zero width. */
+	if (width < 0)
+		width = 0;
+
 	/* The line is centered in the content box's height. */
 	top = content.y + (content.height - line) / 2;
 
 	/* A button's label is placed by text-align (centered by the user agent's sheet), its runs in the order they show. */
 	if (!editable) {
+		/* A broken image button with an explicit empty alt draws neither icon nor label. */
+		image_button = 0;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT) {
+			input_type = dom_input_type(element);
+			if (input_type == DOM_INPUT_IMAGE)
+				image_button = 1;
+		}
+		if (image_button != 0) {
+			alt = dom_attribute_ascii(element, "alt");
+			if (alt != NULL && alt->length == 0) {
+				layout_shown_release(&shown);
+				return;
+			}
+		}
+
+		/* Orders the label runs for the control's writing direction. */
 		rtl = layout_control_rtl(element, box->style, shown.text.data, shown.text.length, 0);
 		error = layout_units_line_begin(&ordered, walk->text, &font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 		if (error != 0) {
@@ -9077,17 +9145,39 @@ list_control_text(
 			return;
 		}
 
+		/* Reserves 16px for the broken-image icon beside an image button's label. */
+		zoom = 1.0f;
+		if (box->style->zoom_eff > 0.0f)
+			zoom = box->style->zoom_eff;
+		icon = 0;
+		if (image_button != 0)
+			icon = layout_from_px(16.0f * zoom);
+		total = width + icon;
+
 		/* A label that runs from the right, or starts or ends a line, is placed as a line is; a centered one stays centered. */
 		if (rtl || box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_END) {
-			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, width, 0);
+			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0);
 		} else {
 			left = content.x + indent;
 			if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
-				left = content.x + indent + (content.width - indent - width) / 2;
+				left = content.x + indent + (content.width - indent - total) / 2;
 			if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
-				left = content.x + content.width - width;
+				left = content.x + content.width - total;
 		}
-		list_units_line(walk, &ordered, color, left, top + ascent);
+
+		/* Paints the broken-image icon on the inline-start side and shifts the label past it. */
+		text_left = left;
+		if (image_button != 0) {
+			icon_x = left;
+			if (rtl)
+				icon_x = left + width;
+			icon_y = content.y + (content.height - icon) / 2;
+			if (content.width >= icon && content.height >= icon)
+				list_broken_icon(walk, icon_x, icon_y, zoom);
+			if (!rtl)
+				text_left = left + icon;
+		}
+		list_units_line(walk, &ordered, color, text_left, top + ascent);
 		layout_units_line_end(&ordered);
 		layout_shown_release(&shown);
 		return;
@@ -10454,6 +10544,107 @@ list_units_line(
 	}
 }
 
+/* Emits horizontal color runs of the 16x16 broken-image icon scaled by zoom. */
+static void
+list_broken_icon(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit y,
+	float zoom)
+{
+	const char *line;
+	layout_unit x0;
+	layout_unit x1;
+	layout_unit y0;
+	layout_unit y1;
+	int row;
+	int col;
+	int start;
+	int color_index;
+
+	/* Emits each row as maximal horizontal spans of identical palette entries. */
+	for (row = 0; row < 16 && walk->error == 0; row++) {
+		line = list_broken_rows[row];
+		y0 = y + layout_from_px((float)row * zoom);
+		y1 = y + layout_from_px((float)(row + 1) * zoom);
+
+		/* Walks across the 16 columns of this row, grouping identical pixels into runs. */
+		col = 0;
+		while (col < 16) {
+			start = col;
+			color_index = line[start] - '0';
+
+			/* Extends the run until the palette entry changes or the row ends. */
+			col++;
+			while (col < 16 && line[col] == line[start])
+				col++;
+
+			/* Emits one zoomed rectangle for each valid palette run. */
+			if (color_index >= 0 && color_index < 4) {
+				x0 = x + layout_from_px((float)start * zoom);
+				x1 = x + layout_from_px((float)col * zoom);
+				list_rect(walk, x0, y0, x1 - x0, y1 - y0, list_broken_palette[color_index]);
+			}
+		}
+	}
+}
+
+/* Paints a broken replaced image's inner frame (when sized) and 16x16 icon (when it fits). */
+static void
+list_broken_image(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	layout_unit icon_size;
+	layout_unit pixel;
+	layout_unit margin;
+	layout_unit inset;
+	float zoom;
+
+	/* Computes the icon and border dimensions under the box's effective zoom. */
+	zoom = 1.0f;
+	if (box->style != NULL && box->style->zoom_eff > 0.0f)
+		zoom = box->style->zoom_eff;
+	icon_size = layout_from_px(16.0f * zoom);
+	pixel = layout_from_px(1.0f * zoom);
+	if (pixel < 1)
+		pixel = 1;
+	margin = layout_from_px(2.0f * zoom);
+
+	/* Anonymous icon children inside alt-text blocks paint only the 16x16 icon when it fits. */
+	if (box->node == NULL) {
+		if (box->width >= icon_size && box->height >= icon_size)
+			list_broken_icon(walk, x, y, zoom);
+		return;
+	}
+
+	/* An exact 16x16 unsized broken image paints the icon filling its box without an extra frame. */
+	if (box->width == icon_size && box->height == icon_size) {
+		list_broken_icon(walk, x, y, zoom);
+		return;
+	}
+
+	/* Boxes 2px or smaller on either axis (such as 1x1 tracking pixels) paint nothing. */
+	if (box->width <= 2 * pixel || box->height <= 2 * pixel)
+		return;
+
+	/* Draws a 1px light-gray frame along the inside edge of a sized broken-image box. */
+	list_rect(walk, x, y, box->width, pixel, LIST_BROKEN_FRAME_COLOR);
+	list_rect(walk, x, y + box->height - pixel, box->width, pixel, LIST_BROKEN_FRAME_COLOR);
+	list_rect(walk, x, y + pixel, pixel, box->height - 2 * pixel, LIST_BROKEN_FRAME_COLOR);
+	list_rect(walk, x + box->width - pixel, y + pixel, pixel, box->height - 2 * pixel, LIST_BROKEN_FRAME_COLOR);
+
+	/* Draws the 16x16 icon inset from the top-left corner when it fits inside the frame. */
+	inset = pixel + margin;
+	if (box->width >= icon_size + 2 * inset && box->height >= icon_size + 2 * inset) {
+		list_broken_icon(walk, x + inset, y + inset, zoom);
+	} else if (box->width >= icon_size + 2 * pixel && box->height >= icon_size + 2 * pixel) {
+		list_broken_icon(walk, x + pixel, y + pixel, zoom);
+	}
+}
+
 /*
  * Adds a replaced box's image over its content box, whose top left is at a
  * point, cut to the content box's rounded corners when it has any.
@@ -10466,6 +10657,15 @@ list_image(
 	layout_unit y)
 {
 	int clipped;
+
+	/* A broken replaced box paints its fallback frame and icon inside its content box. */
+	if (box->image == NULL && box->broken != 0) {
+		clipped = list_clip_content(walk, box, x, y);
+		list_broken_image(walk, box, x, y);
+		if (clipped)
+			list_unclip(walk);
+		return;
+	}
 
 	/* The image inside the clip of the content box's curves, if it has any. */
 	clipped = box->image != NULL ? list_clip_content(walk, box, x, y) : 0;

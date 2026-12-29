@@ -100,12 +100,13 @@ struct html_parser;
 struct js_prepared;
 struct text_system;
 
-/* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed. */
+/* Where the web faces a font names for a text are (fonts_load): all in or none named, some on their way, some not asked for, some failed, or (fonts_list only) already in before its current identifier was assigned. */
 enum bind_fonts_state {
 	BIND_FONTS_IN,
 	BIND_FONTS_COMING,
 	BIND_FONTS_UNASKED,
-	BIND_FONTS_FAILED
+	BIND_FONTS_FAILED,
+	BIND_FONTS_IN_BEFORE
 };
 
 /*
@@ -1004,6 +1005,9 @@ struct bind_host {
 	int (*sounding)(void *context);
 	int (*node_inserted)(void *context, struct dom_node *node);
 	void (*node_removed)(void *context, struct dom_node *node);
+	int (*style_changed)(void *context, struct dom_element *element, int prior_removed);
+	int (*link_changed)(void *context, struct dom_element *element);
+	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
@@ -1458,6 +1462,13 @@ struct bind_csp_request {
 	int quiet;
 	int *violated;
 	size_t policies;
+	/* When set, a violation event's target is the document rather than element (which is still read for its nonce). */
+	int target_document;
+	/* When given, set to 1 if any policy admitted the action by its nonce (or 'strict-dynamic' for scripts). */
+	int *by_nonce;
+	/* When has_nonce is nonzero, use nonce (NULL for empty) instead of reading element's live nonce. */
+	int has_nonce;
+	const char *nonce;
 };
 
 struct net_url;
@@ -1465,6 +1476,7 @@ int bind_csp_add(struct bind_window *window, const char *text, size_t length, in
 /* Policies read ahead of the document they govern (for what is fetched before it): they tell nothing of what they refuse. */
 struct bind_csp_set;
 int bind_csp_set_add(struct bind_csp_set **set, const char *text, size_t length, int from_meta, const char *self);
+int bind_csp_set_check(const struct bind_csp_set *set, enum bind_csp_kind kind, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 int bind_csp_set_script(const struct bind_csp_set *set, const char *url, const char *nonce, size_t nonce_length, int *allowed, struct wb_buffer *rules);
 void bind_csp_set_free(struct bind_csp_set *set);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
@@ -1478,8 +1490,9 @@ int bind_csp_take(struct bind_window *to, const char *carried);
 int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
-/* A document's style_admitted hook, and the asking of a tree that was made without a parser that asks. */
+/* A document's style_admitted hook, style element check, and the asking of a tree that was made without a parser that asks. */
 int bind_csp_style_attribute(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+int bind_csp_style_element(struct bind_window *window, struct dom_element *element, int *admitted);
 int bind_csp_styles_made(struct dom_node *node);
 int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
@@ -1489,6 +1502,12 @@ uint64_t bind_csp_governs(const struct bind_window *window, enum bind_csp_kind k
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
 int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* Reads an element's current nonce (property slot, else content attribute) into out as UTF-8. */
+int bind_csp_element_nonce(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
+/* The rules the redirects of an element's resource (script or stylesheet) are asked of; element may be NULL (no nonce). */
+int bind_csp_element_rules(struct bind_window *window, enum bind_csp_kind kind, struct dom_element *element, struct wb_buffer *out);
+/* The rules the redirects of an element's resource are asked of, using a pre-read nonce snapshot. */
+int bind_csp_element_rules_nonce(struct bind_window *window, enum bind_csp_kind kind, int has_nonce, const char *nonce, struct wb_buffer *out);
 /* The rules the redirects of a script are asked of; element is the script element (NULL: an import, which no nonce lets in). */
 int bind_csp_script_rules(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
 /* Judges the URL a script's redirects reached (or were refused at) by the rules it was asked for with, and tells of the violations. */
@@ -1794,6 +1813,7 @@ void *bind_element_runner(const struct dom_element *element);
 int bind_next_timer(const struct bind_window *window, double *due);
 int bind_run_timers(struct bind_window *window);
 int bind_run_timers_covered(struct vm_cover cover, struct bind_window *window);
+int bind_run_violations(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
 int bind_run_presented_frame(struct bind_window *window, int *ran);
 int bind_run_presented_frame_covered(struct vm_cover cover, struct bind_window *window, int *ran);

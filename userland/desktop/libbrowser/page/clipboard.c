@@ -824,7 +824,7 @@ clipboard_put(
 	uint64_t id;
 	int error;
 
-	/* A page without a clipboard: one of a frame of another agent. */
+	/* A page without a clipboard. */
 	if (page->clipboard == NULL)
 		return ENOTSUP;
 

@@ -51,8 +51,15 @@
     return record;
   }
 
+  function recordName(record) {
+    if (record.kind === POINT) return record.mutable ? 'DOMPoint' : 'DOMPointReadOnly';
+    if (record.kind === QUAD) return 'DOMQuad';
+    return record.mutable ? 'DOMMatrix' : 'DOMMatrixReadOnly';
+  }
+
   function attach(object, record) {
     call(weakMapSet, records, object, record);
+    host.brand(object, recordName(record));
     return object;
   }
 
@@ -892,6 +899,47 @@
   operation('skewY', skewYBy);
   for (k = 0; k < 6; k++) element(SHORT_NAMES[k], SHORT_PLACES[k]);
   for (k = 0; k < 16; k++) element(NAMES[k], k);
+
+  // Internal clone helpers used by structuredClone and postMessage so page-replaced
+  // prototypes or getters cannot affect reading or reconstructing geometry objects.
+  implementation.__cloneRead = function (receiver) {
+    var record = isObject(receiver) ? call(weakMapGet, records, receiver) : undefined;
+    var a, b, c, d, m;
+    if (record === undefined) return null;
+    if (record.kind === POINT) return [record.x, record.y, record.z, record.w];
+    if (record.kind === QUAD) {
+      a = call(weakMapGet, records, record.p1);
+      b = call(weakMapGet, records, record.p2);
+      c = call(weakMapGet, records, record.p3);
+      d = call(weakMapGet, records, record.p4);
+      if (!a || !b || !c || !d) return null;
+      return [a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z, c.w, d.x, d.y, d.z, d.w];
+    }
+    if (record.kind === MATRIX) {
+      m = record.m;
+      if (record.is2D) return [m[0], m[1], m[4], m[5], m[12], m[13]];
+      return [m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]];
+    }
+    return null;
+  };
+  implementation.__cloneMake = function (name, v) {
+    var p1, p2, p3, p4;
+    if (name === 'DOMPoint' || name === 'DOMPointReadOnly') {
+      return make(name, pointRecord(name === 'DOMPoint', v[0], v[1], v[2], v[3]));
+    }
+    if (name === 'DOMQuad') {
+      p1 = make('DOMPoint', pointRecord(true, v[0], v[1], v[2], v[3]));
+      p2 = make('DOMPoint', pointRecord(true, v[4], v[5], v[6], v[7]));
+      p3 = make('DOMPoint', pointRecord(true, v[8], v[9], v[10], v[11]));
+      p4 = make('DOMPoint', pointRecord(true, v[12], v[13], v[14], v[15]));
+      return make('DOMQuad', quadRecord(p1, p2, p3, p4));
+    }
+    if (name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') {
+      if (v.length === 6) return makeMatrix(name, from2D(v[0], v[1], v[2], v[3], v[4], v[5]), true);
+      if (v.length === 16) return makeMatrix(name, [v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14], v[15]], false);
+    }
+    return null;
+  };
 
   return implementation;
 })

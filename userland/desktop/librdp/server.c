@@ -11,6 +11,8 @@
 
 #include "rdp-internal.h"
 
+#include <crypto/crypto.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,6 +41,7 @@ struct rdp_server {
 	int has_drdynvc;
 	int use_credssp;
 	int credssp_authed;
+	uint32_t client_requested_protocols;
 	struct rdp_credssp credssp;
 	uint8_t *tls_pubkey;
 	size_t tls_pubkey_len;
@@ -138,10 +141,11 @@ rdp_server_destroy(
 	/* Allows NULL pointers safely. */
 	if (server == NULL)
 		return;
-	rdp_buf_free(&server->rx);
+	rdp_buf_wipe(&server->rx);
 	rdp_vc_reasm_reset(&server->vc_reasm);
 	rdp_dynvc_stream_reset(&server->gfx_stream);
 	rdp_dynvc_stream_reset(&server->disp_stream);
+	rdp_credssp_wipe(&server->credssp);
 	free(server->tls_pubkey);
 	free(server);
 }
@@ -161,10 +165,17 @@ int
 rdp_server_tls_established(
 	struct rdp_server *server)
 {
+	int error;
+
 	if (server == NULL)
 		return RDP_ERR_INVAL;
 	if (server->state != RDP_SRV_WAIT_TLS)
 		return RDP_ERR_STATE;
+
+	/* Pre-reserves receive buffer room so later appends do not reallocate plaintext copies. */
+	error = rdp_buf_reserve(&server->rx, 96U * 1024U);
+	if (error != RDP_OK)
+		return RDP_ERR_NOMEM;
 	server->state = server->use_credssp
 		? RDP_SRV_WAIT_CREDSSP_NEG
 		: RDP_SRV_WAIT_MCS_CONNECT_INIT;
@@ -184,6 +195,7 @@ rdp_server_feed(
 {
 	struct rdp_packet pkt;
 	size_t consumed;
+	size_t held;
 	int error = RDP_OK;
 
 	/* Validates inputs. */
@@ -213,7 +225,10 @@ rdp_server_feed(
 			server->cb.on_auth_request,
 			server->user,
 			credssp_send_raw_cb, server);
+		held = server->rx.len;
 		rdp_buf_consume(&server->rx, pdu_len);
+		if (server->rx.data != NULL && held > server->rx.len)
+			OPENSSL_cleanse(server->rx.data + server->rx.len, held - server->rx.len);
 		if (error != RDP_OK) {
 			if (error == RDP_ERR_AUTH) {
 				(void)rdp_credssp_send_error(
@@ -238,14 +253,20 @@ rdp_server_feed(
 			error = rdp_input_decode_events(
 				pkt.payload, pkt.payload_len,
 				pkt.event_count, &server->cb, server->user);
+			held = server->rx.len;
 			rdp_buf_consume(&server->rx, consumed);
+			if (server->rx.data != NULL && held > server->rx.len)
+				OPENSSL_cleanse(server->rx.data + server->rx.len, held - server->rx.len);
 			if (error != RDP_OK)
 				return error;
 
 			continue;
 		}
 		error = handle_tpkt_packet(server, pkt.payload, pkt.payload_len);
+		held = server->rx.len;
 		rdp_buf_consume(&server->rx, consumed);
+		if (server->rx.data != NULL && held > server->rx.len)
+			OPENSSL_cleanse(server->rx.data + server->rx.len, held - server->rx.len);
 		if (error != RDP_OK)
 			return error;
 	}
@@ -729,6 +750,7 @@ handle_tpkt_packet(
 		uint32_t selected = 0U;
 		if (neg.tpdu_code != 0xE0U)
 			return RDP_ERR_UNSUPPORTED;
+		s->client_requested_protocols = neg.protocols;
 		if ((neg.protocols & RDP_NEG_PROTO_HYBRID) != 0U &&
 		    s->tls_pubkey != NULL && s->cb.on_ntlm_lookup != NULL) {
 			selected = RDP_NEG_PROTO_HYBRID;
@@ -786,7 +808,8 @@ handle_mcs_pdu(
 		}
 		rdp_buf_init(&out);
 		error = rdp_mcs_encode_connect_response(
-			&out, (uint16_t)ci.channel_count);
+			&out, (uint16_t)ci.channel_count,
+			s->client_requested_protocols);
 		if (error == RDP_OK) {
 			s->state = RDP_SRV_WAIT_ERECT_DOMAIN;
 			error = send_mcs_dt(s, &out);
@@ -872,15 +895,20 @@ handle_io_pdu(
 	int valid;
 	int error = RDP_OK;
 	if (s->state == RDP_SRV_WAIT_INFO_PKT) {
+		memset(&info, 0, sizeof(info));
 		error = rdp_sec_decode_info_pkt(data, len, &info);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			OPENSSL_cleanse(&info, sizeof(info));
 			return error;
+		}
 		s->state = RDP_SRV_WAIT_AUTH_DECISION;
 		if (s->credssp_authed == 0 && s->cb.on_auth_request != NULL) {
 			s->cb.on_auth_request(s->user, info.domain,
 					      info.user_name, info.password);
+			OPENSSL_cleanse(&info, sizeof(info));
 			return RDP_OK;
 		}
+		OPENSSL_cleanse(&info, sizeof(info));
 		return rdp_server_accept_auth(s);
 	}
 	if (s->state == RDP_SRV_WAIT_CONFIRM_ACTIVE) {

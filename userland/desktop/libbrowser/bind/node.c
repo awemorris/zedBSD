@@ -51,6 +51,7 @@ static int node_clone(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int node_link(struct vm_realm *realm, vm_value this_value, struct dom_node *linked, vm_value *result);
 static int node_attr_value_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
 static int node_details_inserted(struct dom_node *node);
+static int node_notify_style_parent(struct dom_node *parent, int prior_removed);
 
 /*
  * The attributes of Node.  The table is constant for the life of the
@@ -604,7 +605,31 @@ bind_remove_node(
 	if (status != 0)
 		return status;
 
+	/* Updates a connected parent <style> element after its child has been unlinked. */
+	status = bind_notify_style_parent(parent);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the node is out and its removal recorded. */
+	return 0;
+}
+
+/*
+ * Notifies the host once when a connected HTML or SVG <style> element's children
+ * or text content have finished changing.
+ */
+int
+bind_notify_style_parent(
+	struct dom_node *parent)
+{
+	int status;
+
+	/* Dispatches a single style-block update without a separate removal notification. */
+	status = node_notify_style_parent(parent, 0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the style element's block was updated. */
 	return 0;
 }
 
@@ -774,6 +799,8 @@ bind_replace_all(
 	struct bind_window *window;
 	struct bind_node_snapshot added = {0};
 	struct bind_node_snapshot removed = {0};
+	int had_children;
+	int prior_removed;
 	int finish;
 	int status;
 
@@ -788,6 +815,11 @@ bind_replace_all(
 		if (status != 0)
 			return status;
 	}
+
+	/* Notes whether any children were present before all existing children are removed. */
+	had_children = 0;
+	if (parent->first_child != NULL)
+		had_children = 1;
 
 	/* The children go, repairing ranges, iterators and embedded views. */
 	while (parent->first_child != NULL)
@@ -806,6 +838,15 @@ bind_replace_all(
 
 	/* The host hears of the new nodes (and runs inserted scripts) before the parent's record, as replace all does. */
 	finish = bind_insert_finish(window, &added);
+
+	/* Notes when existing children were cleared before inserting replacements so load counts match removal plus insertion. */
+	prior_removed = 0;
+	if (had_children && added.count != 0)
+		prior_removed = 1;
+
+	/* Updates a connected parent <style> element once for the whole replacement. */
+	if (finish == 0 && (had_children || added.count != 0))
+		finish = node_notify_style_parent(parent, prior_removed);
 
 	/* One record for the whole change; an empty parent made empty has none.  The record is made even when the host failed. */
 	if (added.count != 0 || removed.count != 0) {
@@ -848,6 +889,7 @@ bind_replace_child(
 	struct vm_heap *heap;
 	unsigned registered;
 	unsigned index;
+	int prior_removed;
 	int status;
 
 	/* The window of the parent's own document hears of it. */
@@ -889,6 +931,15 @@ bind_replace_child(
 	if (status != 0)
 		goto cleanup;
 	status = bind_insert_finish(window, &added);
+
+	/* Notes when replacement children were inserted after removing child. */
+	prior_removed = 0;
+	if (added.count != 0)
+		prior_removed = 1;
+
+	/* Updates a connected parent <style> element for the child replacement. */
+	if (status == 0)
+		status = node_notify_style_parent(parent, prior_removed);
 
 cleanup:
 	/* The nodes are held until the record owns them. */
@@ -973,6 +1024,9 @@ bind_insert(
 		status = node_notify_owned_script(node);
 		if (status != 0)
 			return status;
+		status = bind_notify_style_parent(parent);
+		if (status != 0)
+			return status;
 
 		/* Succeeded: the node is in the parent. */
 		return 0;
@@ -984,6 +1038,8 @@ bind_insert(
 		status = bind_environment_children_mutation(window, parent, inserted.nodes, inserted.count, NULL, 0, previous, reference);
 		if (status == 0)
 			status = bind_insert_finish(window, &inserted);
+		if (status == 0)
+			status = bind_notify_style_parent(parent);
 	}
 	bind_node_snapshot_release(&inserted);
 	if (status != 0)
@@ -2518,6 +2574,52 @@ node_link(
 		return status;
 
 	/* Succeeded: the node is reported. */
+	return 0;
+}
+
+/* Notifies the host when a connected HTML or SVG <style> element's children or text changed. */
+static int
+node_notify_style_parent(
+	struct dom_node *parent,
+	int prior_removed)
+{
+	struct dom_element *element;
+	struct bind_window *window;
+	int is_style;
+	int connected;
+	int status;
+
+	/* Only a connected HTML or SVG <style> element updates a style block. */
+	if (parent == NULL || parent->type != DOM_ELEMENT)
+		return 0;
+
+	/* Checks whether parent is an HTML or SVG <style> element. */
+	element = (struct dom_element *)parent;
+	is_style = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
+		is_style = vm_string_equal_ascii(element->local_name, "style");
+	}
+	if (!is_style)
+		return 0;
+
+	/* Skips detached style elements. */
+	connected = dom_is_connected(parent);
+	if (!connected)
+		return 0;
+
+	/* Dispatches to the owning document's live window host. */
+	window = parent->document->view;
+	if (window == NULL || window->detached || window->host.style_changed == NULL)
+		return 0;
+
+	/* Runs the host's style-block update callback. */
+	status = window->host.style_changed(window->host.context, element, prior_removed);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the style element's block was updated. */
 	return 0;
 }
 
