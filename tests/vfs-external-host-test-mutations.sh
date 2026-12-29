@@ -235,9 +235,9 @@ mutate namei_estale asan src/kern/vfs/namei.c \
 mutate open_estale asan src/kern/vfs/file.c \
 	's/if \(error == ESTALE && external_mount != 0\)/if (0 \&\& error == ESTALE \&\& external_mount != 0)/g'
 
-# Disable ESTALE retry in file_openat_common (file_open_lookup_or_create).
+# Disable ESTALE retry in file_openat_once (file_open_lookup_or_create).
 mutate create_estale asan src/kern/vfs/file.c \
-	's/else if \(error == ESTALE && external_stale != 0\)/else if (0 \&\& error == ESTALE \&\& external_stale != 0)/'
+	's/if \(error == ESTALE && external_stale != 0\)\n\t\t\t\*external_stale_out = 1;/if (0 \&\& error == ESTALE \&\& external_stale != 0)\n\t\t\t*external_stale_out = 1;/s'
 
 # Move filesystem_type->access after cred_is_superuser check.
 mutate access_after_root asan src/kern/proc/cred.c \
