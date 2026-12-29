@@ -19700,6 +19700,18 @@ extattr_publish(
 	if (error != 0)
 		return error;
 
+	/*
+	 * Puts the inode's block into the operation before anything changes, so
+	 * that writing the inode after a change, or as it was, reads nothing.
+	 */
+	if (ms->j3.active && !ms->orphan.lenient) {
+		error = persist_inode(inode);
+		if (error != 0) {
+			kern_free(old_area);
+			return error;
+		}
+	}
+
 	/* Gives up before touching the volume when there is no staging. */
 	if (area == NULL)
 		length = 0;
@@ -19713,6 +19725,29 @@ extattr_publish(
 			kern_free(old_area);
 
 			/* Failed. */
+			return error;
+		}
+
+		/*
+		 * The batched journal commits the inode and the free together, so
+		 * the block is freed first: the reads and writes that can be
+		 * refused come before anything changes.  The inode's block is put
+		 * into the operation before, so that writing it after the free
+		 * reads nothing.
+		 */
+		if (ms->j3.active && !ms->orphan.lenient && old_count == 1U && old_ext[0] != 0) {
+			error = free_block(inode->i_mount, old_ext[0], inode->i_uid, inode->i_gid);
+			if (error == 0) {
+				ui->extattr_size = 0;
+				ui->extattr[0] = 0;
+				ui->blocks = old_blocks - ms->super.bsize / UFS_SECTOR_SIZE;
+				error = persist_inode(inode);
+				if (error != 0)
+					stop_writing(inode->i_mount, "an extended attribute block could not be detached from its inode", error);
+			}
+			kern_free(old_area);
+
+			/* Reports the failure, or that the attributes are gone. */
 			return error;
 		}
 

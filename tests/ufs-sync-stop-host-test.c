@@ -98,6 +98,9 @@
  *   short-unmount    an unmount waiting on a short worker gives up cleanly
  *   clean-mark-fails an unmount whose clean mark cannot be written ends
  *   clean-mark-back  an unmount refused at the clean mark takes the mark back
+ *   xattr-remove-short
+ *                    a removal of extended attributes short of memory changes
+ *                    nothing and stops nothing
  *   short-close-replay
  *                    every unmount write and flush failing before or after close
  *   short-shutdown   shutdown preparation ends while commits get no memory
@@ -278,6 +281,7 @@ static void scenario_rename_undo(void);
 static void scenario_home_race(void);
 static void scenario_clean_mark_fails(void);
 static void scenario_clean_mark_back(void);
+static void scenario_xattr_remove_short(void);
 static void clean_mark_fails(uint64_t flags, const char *name);
 static void clean_mark_back(uint64_t flags, int busy, const char *name);
 static void keep_medium(void);
@@ -497,7 +501,8 @@ static const struct scenario scenarios[] = {
 	{ "home-next", scenario_home_race },
 	{ "home-next-aligned", scenario_home_race },
 	{ "clean-mark-fails", scenario_clean_mark_fails },
-	{ "clean-mark-back", scenario_clean_mark_back }
+	{ "clean-mark-back", scenario_clean_mark_back },
+	{ "xattr-remove-short", scenario_xattr_remove_short }
 };
 
 /*
@@ -4386,4 +4391,56 @@ clean_mark_back(
 	ANSWER(unmount("/vol", 0), 0);
 	volume = NULL;
 	CHECK(image[SUPERBLOCK_CLEAN] == 1U);
+}
+
+/*
+ * The last extended attribute of a file is removed with nothing in the cache
+ * and every read refused for want of memory from the first on, the second on
+ * and so on: a removal that fails leaves the attribute, and the volume goes
+ * on taking writes.
+ */
+static void
+scenario_xattr_remove_short(void)
+{
+	static uint8_t value[8000];
+	static uint8_t back[8000];
+	struct inode *file;
+	unsigned refused;
+	ssize_t size;
+	int allowed;
+	int error;
+
+	volume_mount(0);
+	file = make_empty("file");
+	kern_memset(value, 'x', sizeof(value));
+	refused = 0;
+	for (allowed = 0; allowed < 12; allowed++) {
+		/* The attribute is on the disk, and nothing is in the cache. */
+		ANSWER(file->i_op->setxattr(file, "user.big", value, sizeof(value), 0), 0);
+		ANSWER(mount_sync_all(), 0);
+		ANSWER(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1), 0);
+
+		/* The removal reads no more than the allowed times. */
+		read_nomem_after = allowed;
+		error = file->i_op->removexattr(file, "user.big");
+		read_nomem_after = -1;
+		printf("%d reads: the removal answered %d\n", allowed, error);
+		CHECK(error == 0 || error == ENOMEM);
+		CHECK(stops_said == 0);
+
+		/* A failed one left the attribute as it was. */
+		if (error != 0) {
+			refused++;
+			size = file->i_op->getxattr(file, "user.big", back, sizeof(back));
+			CHECK(size == (ssize_t)sizeof(value));
+			CHECK(kern_memcmp(value, back, sizeof(value)) == 0);
+		}
+	}
+
+	/* Some were refused, and the last had all the reads it asked for. */
+	CHECK(refused != 0);
+	CHECK(error == 0);
+	inode_release(file);
+	ANSWER(unmount("/vol", 0), 0);
+	volume = NULL;
 }
