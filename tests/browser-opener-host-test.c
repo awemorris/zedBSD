@@ -17,9 +17,11 @@
  * - OPENER_TEST_INTERNALS: includes view/opener.c directly to inspect row
  *   counts, CLOSING transitions, and group-mismatch discarding in opener_take.
  * - OPENER_VIEW_TEST: links with the engine objects (with opener.c included
- *   here for a static test row-counter) to stress two own-thread views in one
- *   instance across 200 cycles each of navigation, back, stop, 204, broken PDF,
- *   and close under ASan and TSan.
+ *   here to read the rows) to check what one window's row holds as the other
+ *   sends to it through loads, stops, and going back, and to stress two
+ *   own-thread views in one instance across 200 cycles each of navigation,
+ *   back, stop, 204, a type with no viewer, a missing local file, and close,
+ *   under ASan and TSan.
  */
 
 #ifdef OPENER_VIEW_TEST
@@ -47,7 +49,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Iterations for each of the six two-view lifecycle stress scenarios. */
+/* Iterations for each of the two-view lifecycle stress scenarios. */
 #define VIEW_STRESS_CYCLES	200U
 
 /* Maximum pending slow HTTP connections tracked by the single-thread poll server. */
