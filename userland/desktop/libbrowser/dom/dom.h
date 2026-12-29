@@ -1307,9 +1307,20 @@ void dom_lookup_named_seen(struct dom_document *document);
 int dom_document_first_id(struct dom_document *document, const char *name, struct dom_element **element);
 void dom_lookup_release(struct dom_document *document);
 
+/*
+ * The shadow trees getHTML() writes as declarative shadow roots: every serializable one when serializable is set,
+ * and those named.
+ */
+struct dom_serialize_shadows {
+	int serializable;
+	struct dom_node *const *roots;
+	size_t root_count;
+};
+
 /* The HTML serialization of nodes (serialize.c). */
 int dom_serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);
 int dom_serialize_node(const struct dom_node *node, int scripting, struct wb_units *out);
+int dom_serialize_html(const struct dom_node *node, int scripting, const struct dom_serialize_shadows *shadows, struct wb_units *out);
 int dom_element_is_void(const struct dom_element *element);
 
 /* The XML serialization of a node, or with self 0 of its children (serialize-xml.c). */
