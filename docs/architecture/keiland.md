@@ -784,6 +784,10 @@ it, canceling `mousemove` does not.
   another agent tells the view, which calls it. The program gives what the
   person chooses to the page as Control with C, X, V or A, so the page's events
   and the clipboard's permissions are those of the keys.
+  The Browser App's menu is Cut, Copy, Paste and, below a separator, Select
+  All, over the tab in front, with what cannot be done now greyed. A menu takes
+  the pointer, so the release of a right button still held never comes; the
+  program gives that press up without a click.
 - **Shadow trees**: a document has one selection, whose two ends are always in
   one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
   copy and painting work in a shadow tree as in the document. What a script
