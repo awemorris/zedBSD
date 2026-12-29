@@ -3014,6 +3014,89 @@ test_12_two_machines(void)
 	printf("test_12_two_machines: PASS\n");
 }
 
+/*
+ * Test 13: one machine renames a file onto a name another machine gave a file
+ * it has not heard of yet.  The service keeps both under that name, and each
+ * machine shows both, under two different names.
+ */
+static void
+test_13_same_name_after_rename(void)
+{
+	struct gd_env a;
+	struct gd_env b;
+	struct gd_env *each[2];
+	struct gd_world *w;
+	struct cl_seen seen;
+	uint8_t *first;
+	uint8_t *second;
+	char first_sha[65];
+	char second_sha[65];
+	char object[128];
+	unsigned which;
+
+	first = gd_bytes(70U, 700U);
+	second = gd_bytes(71U, 900U);
+	gd_fresh(&a, "w13a");
+	gd_env_open(&b, "w13b", g_main_port, 0);
+	CHECK(gd_round(&b) == 1);
+
+	gd_create(&a, "new-a", "0AR", "a.txt", first, 700U);
+	gd_drain(&a);
+	gd_create(&b, "new-b", "0AR", "y.txt", second, 900U);
+	gd_drain(&b);
+
+	/* The first machine still sees only its own file. */
+	check_tree_missing(&a, "0AR", "y.txt");
+	seen = gd_seen(&a, "0AR", "a.txt");
+	(void)snprintf(object, sizeof(object), "%s", seen.object);
+	gd_queue(&a, object, CL_MOVE, 0, "0AR", "y.txt", "", NULL, 0);
+	gd_drain(&a);
+	CHECK(gd_round(&b) == 1);
+
+	w = gd_look();
+	CHECK(gd_count(w, "0AR", "y.txt") == 2U && gd_live(w) == 2U);
+
+	gd_sha(first, 700U, first_sha);
+	gd_sha(second, 900U, second_sha);
+	each[0] = &a;
+	each[1] = &b;
+	for (which = 0U; which < 2U; which++) {
+		struct cl_seen entry;
+		char names[2][256];
+		size_t at;
+		size_t count;
+		unsigned firsts;
+		unsigned seconds;
+
+		count = 0U;
+		firsts = 0U;
+		seconds = 0U;
+		at = 0U;
+		cl_account_lock(each[which]->acct);
+		while (cl_tree_each(each[which]->acct->tree, "0AR", &at, &entry) == 0) {
+			CHECK(count < 2U);
+			(void)snprintf(names[count], sizeof(names[0]), "%s", entry.name);
+			CHECK(entry.version != NULL);
+			if (strcmp(entry.version + 2, first_sha) == 0)
+				firsts++;
+			if (strcmp(entry.version + 2, second_sha) == 0)
+				seconds++;
+			count++;
+		}
+		cl_account_unlock(each[which]->acct);
+		CHECK(count == 2U && firsts == 1U && seconds == 1U);
+		CHECK(strcmp(names[0], names[1]) != 0);
+		CHECK(strcmp(names[0], "y.txt") == 0 || strcmp(names[1], "y.txt") == 0);
+		CHECK(strncmp(names[0], "y", 1U) == 0 && strncmp(names[1], "y", 1U) == 0);
+	}
+
+	gd_env_close(&a);
+	gd_env_close(&b);
+	free(first);
+	free(second);
+	printf("test_13_same_name_after_rename: PASS\n");
+}
+
 struct tsan_worker_arg {
 	struct gd_env *env;
 	int idx;
@@ -3144,6 +3227,7 @@ main(int argc, char **argv)
 		test_10_refused();
 		test_11_same_folder_two_machines();
 		test_12_two_machines();
+		test_13_same_name_after_rename();
 		printf("cloud-gdrive (all): PASS\n");
 	} else if (strcmp(mode, "tsan") == 0) {
 		test_5_tsan();
