@@ -19,7 +19,7 @@
  *
  * The areas move here one at a time: the
  * network first, then the sound, the power, the seat and the session, the
- * input devices, the display and the GPU buffers.  An area an operating
+ * input devices, the display, shared memory and the GPU buffers.  An area an operating
  * system does not offer answers ENOTSUP.
  */
 
@@ -2755,5 +2755,15 @@ void kl_backend_notify_activated(struct kl_backend *backend, uint32_t id);
 
 /* Stops serving the bus's notifications; nothing happens when they are not served. */
 void kl_backend_notify_close(struct kl_backend *backend);
+
+/*
+ * Shared memory pools and stand-in pages.
+ */
+
+/* Tells whether a client's regular file may be mapped for reading rows whose lost pages are replaced one by one.  0, or an errno value. */
+int kl_backend_shared_memory_check(int descriptor);
+
+/* Makes a shared object without a name, closed on exec, of size bytes of zeros whose memory is taken now, and that can be mapped shared.  Returns 0 or an errno value. */
+int kl_backend_shared_memory_zeros(size_t size, int *descriptor);
 
 #endif
