@@ -2060,6 +2060,7 @@ static int values_rgb_function(const struct css_token *tokens, size_t count, uin
 static int values_hsl_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int values_light_dark_function(const struct css_token *tokens, size_t count, uint32_t *color);
 static int css_parse_color_value(const struct css_token *tokens, size_t count, struct css_color *color);
+static int values_mix_split(const struct css_token *tokens, size_t count, size_t starts[3], size_t ends[3], size_t *parts);
 static void values_mix_channels_of(const struct css_color *color, int space, double channels[4]);
 static int values_color_into(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_ascii_append(const char *text, struct wb_units *out);
@@ -3441,6 +3442,44 @@ values_mix_part(
 }
 
 /*
+ * Splits color-mix()'s tokens (from its name to its closing parenthesis) into its arguments at the commas outside nested
+ * functions: at most three, each from starts[n] to before ends[n].
+ */
+static int
+values_mix_split(
+	const struct css_token *tokens,
+	size_t count,
+	size_t starts[3],
+	size_t ends[3],
+	size_t *parts)
+{
+	size_t made;
+	size_t index;
+	int depth;
+
+	made = 0;
+	depth = 0;
+	starts[0] = 1;
+	for (index = 1; index + 1U < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
+			depth++;
+		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
+			depth--;
+		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0) {
+			if (made >= 2U)
+				return EINVAL;
+			ends[made++] = index;
+			starts[made] = index + 1U;
+		}
+	}
+	ends[made++] = count - 1U;
+	*parts = made;
+
+	/* Succeeded: the arguments are found. */
+	return 0;
+}
+
+/*
  * Gives one side of a color-mix() as channels in the space it mixes in: the components it was written with there, a
  * missing one (the alpha too) NaN; otherwise converted from its sRGB.
  */
@@ -3560,7 +3599,6 @@ values_color_mix_function(
 	size_t parts;
 	size_t index;
 	size_t at;
-	int depth;
 	int space;
 	int hue;
 	int hue_index;
@@ -3568,22 +3606,9 @@ values_color_mix_function(
 	int error;
 
 	/* The arguments between the commas outside nested functions: two colors, after a method or not. */
-	parts = 0;
-	depth = 0;
-	starts[0] = 1;
-	for (index = 1; index + 1U < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_FUNCTION || tokens[index].type == CSS_TOKEN_OPEN_PAREN)
-			depth++;
-		else if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
-			depth--;
-		else if (tokens[index].type == CSS_TOKEN_COMMA && depth == 0) {
-			if (parts >= 2U)
-				return EINVAL;
-			ends[parts++] = index;
-			starts[parts] = index + 1U;
-		}
-	}
-	ends[parts++] = count - 1U;
+	error = values_mix_split(tokens, count, starts, ends, &parts);
+	if (error != 0)
+		return error;
 
 	/* The method: in, the space, and for a polar space the hue interpolation method and hue. */
 	space = CSS_COLOR_SPACE_OKLAB;
@@ -4170,6 +4195,31 @@ values_color_component(
 	return 0;
 }
 
+/* Holds a component of a space in its range: a hue within a turn, a bounded one between its bounds. */
+static double
+values_color_hold(
+	const struct values_color_layout *layout,
+	size_t made,
+	double value)
+{
+	/* A hue turns into one circle. */
+	if (layout->hue == (int)made) {
+		value = fmod(value, 360.0);
+		if (value < 0.0)
+			value += 360.0;
+		return value;
+	}
+
+	/* A bounded component is held (low above high: not bounded). */
+	if (layout->low[made] <= layout->high[made]) {
+		if (value < layout->low[made])
+			value = layout->low[made];
+		if (value > layout->high[made])
+			value = layout->high[made];
+	}
+	return value;
+}
+
 /*
  * Reads the arguments of a modern color function (after its name, or after
  * color()'s space) up to its closing parenthesis: three components separated
@@ -4228,17 +4278,7 @@ values_modern_arguments(
 				return error;
 			if (missing)
 				none |= 1U << made;
-			if (layout.hue == (int)made) {
-				value = fmod(value, 360.0);
-				if (value < 0.0)
-					value += 360.0;
-			} else if (layout.low[made] <= layout.high[made]) {
-				if (value < layout.low[made])
-					value = layout.low[made];
-				if (value > layout.high[made])
-					value = layout.high[made];
-			}
-			components[made] = value;
+			components[made] = values_color_hold(&layout, made, value);
 			made++;
 		} else {
 			return EINVAL;
