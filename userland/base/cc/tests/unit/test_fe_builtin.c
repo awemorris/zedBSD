@@ -2350,6 +2350,182 @@ test_builtin_trap(void)
 	rmdir(directory);
 }
 
+/* Checks debugtrap, ia32_pause and flt_rounds across targets. */
+static void
+test_builtin_debugtrap_pause_flt(void)
+{
+	static const struct {
+		const char *target;
+		const char *text;
+	} debugtrap_targets[] = {
+		{ "x86_64", "\tint3\n" },
+		{ "arm64", "\tbrk #0xf000\n" },
+		{ "riscv64", "\tebreak\n" },
+		{ "i386", "\tint3\n" },
+		{ "ppc64", "\ttrap\n" },
+		{ "m68k", "\tillegal\n" }
+	};
+	static const char debugtrap_source[] =
+		"int f(int x) {\n"
+		"\t__builtin_debugtrap();\n"
+		"\treturn x + 1;\n"
+		"}\n";
+	struct fe_test_unit unit;
+	char directory[1024];
+	char path[1024];
+	char command[3072];
+	char output[16384];
+	const char *host_bin;
+	const char *temporary;
+	FILE *file;
+	size_t length;
+	size_t written;
+	size_t index;
+	int status;
+
+	/* debugtrap is void and takes no arguments; ia32_pause fails on non-x86; flt_rounds returns int. */
+	check_expression_type("x86_64", "", "__builtin_flt_rounds()", "int");
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_debugtrap(1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_debugtrap(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_ia32_pause(1); }\n", 0), 1);
+	CHECK_U64(errors_of("arm64", "void f(void) { __builtin_ia32_pause(); }\n", 0), 1);
+	CHECK_U64(errors_of("riscv64", "void f(void) { __builtin_ia32_pause(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_flt_rounds(1); }\n", 0), 1);
+
+	/* debugtrap is not noreturn, so the return after it stays in the IR on targets with IR_ASM. */
+	status = open_unit(&unit, "x86_64", debugtrap_source, 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_ASM), 1);
+	CHECK_U64(count_operation(&unit, "f", IR_RET), 1);
+	fe_test_close(&unit);
+
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_builtin_debugtrap_pause_flt: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = ".";
+
+	snprintf(directory, sizeof(directory), "%s/zcc-test-fe-dbg-XXXXXX", temporary);
+	CHECK(mkdtemp(directory) != NULL);
+
+	/* Checks debugtrap assembly and object build on all targets, keeping the code after debugtrap. */
+	snprintf(path, sizeof(path), "%s/d.c", directory);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		length = strlen(debugtrap_source);
+		written = fwrite(debugtrap_source, 1, length, file);
+		CHECK_U64(written, length);
+		fclose(file);
+		for (index = 0;
+		     index < sizeof(debugtrap_targets) / sizeof(debugtrap_targets[0]);
+		     index++) {
+			snprintf(command, sizeof(command),
+			         "cd '%s' && '%s/cc' --target %s --sysroot '%s' -std=c17 -S d.c -o d.s 2>&1 && cat d.s",
+			         directory, host_bin, debugtrap_targets[index].target, directory);
+			status = run_command(command, output, sizeof(output));
+			CHECK_I64(status, 0);
+			CHECK(function_holds(output, "f", debugtrap_targets[index].text) != 0);
+			snprintf(command, sizeof(command),
+			         "cd '%s' && '%s/cc' --target %s --sysroot '%s' -std=c17 -c d.c -o d.o 2>&1 && echo built",
+			         directory, host_bin, debugtrap_targets[index].target, directory);
+			status = run_command(command, output, sizeof(output));
+			CHECK_I64(status, 0);
+			CHECK(strstr(output, "built") != NULL);
+		}
+	}
+
+	/* Checks ia32_pause on x86_64 and i386, and flt_rounds on x86_64, arm64, riscv64, i386 and soft-float. */
+	snprintf(path, sizeof(path), "%s/p.c", directory);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		const char *p_src = "void p(void) { __builtin_ia32_pause(); }\n";
+		length = strlen(p_src);
+		fwrite(p_src, 1, length, file);
+		fclose(file);
+		snprintf(command, sizeof(command),
+		         "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -S p.c -o p.s && cat p.s && '%s/cc' --target x86_64 --sysroot '%s' -c p.c -o p.o && '%s/cc' --target i386 --sysroot '%s' -c p.c -o p32.o && echo built",
+		         directory, host_bin, directory, host_bin, directory, host_bin, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(function_holds(output, "p", "\tpause\n") != 0);
+		CHECK(strstr(output, "built") != NULL);
+	}
+
+	snprintf(path, sizeof(path), "%s/r.c", directory);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		const char *r_src = "int r(void) { return __builtin_flt_rounds(); }\n";
+		length = strlen(r_src);
+		fwrite(r_src, 1, length, file);
+		fclose(file);
+		snprintf(command, sizeof(command),
+		         "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -S r.c -o r.s && cat r.s && '%s/cc' --target x86_64 --sysroot '%s' -c r.c -o r.o && echo ok",
+		         directory, host_bin, directory, host_bin, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(strstr(output, "stmxcsr") != NULL && strstr(output, "ok") != NULL);
+
+		snprintf(command, sizeof(command),
+		         "cd '%s' && '%s/cc' --target arm64 --sysroot '%s' -S r.c -o r.s && cat r.s && '%s/cc' --target arm64 --sysroot '%s' -c r.c -o r.o && echo ok",
+		         directory, host_bin, directory, host_bin, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(strstr(output, "fpcr") != NULL && strstr(output, "ok") != NULL);
+
+		snprintf(command, sizeof(command),
+		         "cd '%s' && '%s/cc' --target riscv64 --sysroot '%s' -S r.c -o r.s && cat r.s && '%s/cc' --target riscv64 --sysroot '%s' -c r.c -o r.o && echo ok",
+		         directory, host_bin, directory, host_bin, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(strstr(output, "frm") != NULL && strstr(output, "ok") != NULL);
+
+		snprintf(command, sizeof(command),
+		         "cd '%s' && '%s/cc' --target riscv64 -mabi=lp64 --sysroot '%s' -S r.c -o r.s && cat r.s",
+		         directory, host_bin, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(strstr(output, "frm") == NULL);
+
+		snprintf(command, sizeof(command),
+		         "cd '%s' && '%s/cc' --target i386 --sysroot '%s' -S r.c -o r.s && cat r.s",
+		         directory, host_bin, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(strstr(output, "stmxcsr") == NULL);
+	}
+
+	snprintf(path, sizeof(path), "%s/d.c", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/d.s", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/d.o", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/p.c", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/p.s", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/p.o", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/p32.o", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/r.c", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/r.s", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/r.o", directory);
+	remove(path);
+	rmdir(directory);
+}
+
 /* Compiles source and checks the inline mode and the returns-twice mark of the function name. */
 static void
 check_function_marks(
@@ -3278,6 +3454,105 @@ test_builtin_bits_and_library(void)
 		CHECK_I64(status, 0);
 		CHECK_I64(exit_status, 0);
 	}
+
+	/* launder keeps the pointer type and refuses non-object pointers. */
+	check_expression_type("x86_64", "const int *p;", "__builtin_launder(p)", "pointer to const int");
+	check_expression_type("x86_64", "void *p;", "__builtin_launder(p)", "pointer to void");
+	CHECK_U64(errors_of("x86_64", "void f(void (*fp)(void)) { __builtin_launder(fp); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_launder(0); }\n", 0), 1);
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  int x = 42; int *p = __builtin_launder(&x);\n"
+	                     "  return *p == 42 ? 0 : 1;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* alloca_with_align checks constant power-of-two bit alignments in [8, 32768] and aligns at runtime. */
+	check_expression_type("x86_64", "", "__builtin_alloca_with_align(16, 64)", "pointer to void");
+	CHECK_U64(errors_of("x86_64", "void f(int a) { __builtin_alloca_with_align(16, a); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_alloca_with_align(16, 24); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_alloca_with_align(16, 4); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_alloca_with_align(16, 65536); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_alloca_with_align(1.0, 64); }\n", 0), 1);
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "  unsigned char *p1 = __builtin_alloca_with_align(8, 8);\n"
+	                     "  unsigned char *p2 = __builtin_alloca_with_align(16, 128);\n"
+	                     "  unsigned char *p3 = __builtin_alloca_with_align(32, 512);\n"
+	                     "  unsigned char *p4 = __builtin_alloca_with_align(16, 32768);\n"
+	                     "  p3[0] = 7; p3[31] = 9;\n"
+	                     "  if (((unsigned long)p2 & 15ul) != 0) return 1;\n"
+	                     "  if (((unsigned long)p3 & 63ul) != 0) return 2;\n"
+	                     "  if (((unsigned long)p4 & 4095ul) != 0) return 3;\n"
+	                     "  return (p1 != 0 && p3[0] == 7 && p3[31] == 9) ? 0 : 4;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* New library builtins: types, constant folding of abs, fprintf rule, noreturn and vsnprintf. */
+	check_expression_type("x86_64", "", "__builtin_malloc(8)", "pointer to void");
+	check_expression_type("x86_64", "", "__builtin_calloc(2, 4)", "pointer to void");
+	check_expression_type("x86_64", "void *p;", "__builtin_realloc(p, 8)", "pointer to void");
+	check_expression_type("x86_64", "void *p;", "__builtin_free(p)", "void");
+	check_expression_type("x86_64", "", "__builtin_abort()", "void");
+	check_expression_type("x86_64", "", "__builtin_exit(0)", "void");
+	check_expression_type("x86_64", "", "__builtin__exit(0)", "void");
+	check_expression_type("x86_64", "", "__builtin_abs(-1)", "int");
+	check_expression_type("x86_64", "", "__builtin_labs(-1L)", "long");
+	check_expression_type("x86_64", "", "__builtin_llabs(-1LL)", "long long");
+	check_expression_type("x86_64", "", "__builtin_printf(\"%d\", 1)", "int");
+	check_expression_type("x86_64", "char b[8];", "__builtin_sprintf(b, \"%d\", 1)", "int");
+	check_expression_type("x86_64", "char b[8];", "__builtin_snprintf(b, 8, \"%d\", 1)", "int");
+	check_expression_type("x86_64", "char b[8]; __builtin_va_list ap;", "__builtin_vsnprintf(b, 8, \"%d\", ap)", "int");
+	check_expression_type("x86_64", "", "__builtin_puts(\"a\")", "int");
+	check_expression_type("x86_64", "", "__builtin_putchar('a')", "int");
+	check_expression_type("x86_64", "", "__builtin_strdup(\"a\")", "pointer to char");
+	check_expression_type("x86_64", "", "__builtin_strndup(\"a\", 1)", "pointer to char");
+	check_expression_type("x86_64", "typedef struct _F FILE; int fprintf(FILE *, const char *, ...); FILE *fp;", "__builtin_fprintf(fp, \"%d\", 1)", "int");
+
+	CHECK_U64(errors_of("x86_64", "void f(void *p) { __builtin_fprintf(p, \"x\"); }\n", 0), 1);
+	CHECK_U64(warnings_of("x86_64", "typedef struct _F FILE; int fprintf(FILE *, const char *, ...); void f(int *p) { __builtin_fprintf(p, \"x\"); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int malloc; void f(void) { __builtin_malloc(8); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_printf(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_printf(\"%d\", (void)0); }\n", 0), 1);
+	CHECK_U64(errors_of_c17("x86_64",
+	                        "_Static_assert(__builtin_abs(-42) == 42, \"abs\");\n"
+	                        "_Static_assert(__builtin_labs(-123456789L) == 123456789L, \"labs\");\n"
+	                        "_Static_assert(__builtin_llabs(-9223372036854775807LL) == 9223372036854775807LL, \"llabs\");\n"),
+	          0);
+	CHECK_U64(errors_of_c17("x86_64", "_Static_assert(__builtin_abs(-2147483647 - 1) != 0, \"min\");\n"), 1);
+
+	/* abort, exit and _exit emit unreachable after the call; vsnprintf compiles on x86_64, arm64, riscv64 and i386. */
+	status = open_unit(&unit, "x86_64", "void a(void) { __builtin_abort(); }\nvoid e(void) { __builtin_exit(1); }\nvoid x(void) { __builtin__exit(2); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "a", IR_CALL), 1);
+	CHECK_U64(count_operation(&unit, "a", IR_UNREACHABLE), 1);
+	CHECK_U64(count_operation(&unit, "e", IR_UNREACHABLE), 1);
+	CHECK_U64(count_operation(&unit, "x", IR_UNREACHABLE), 1);
+	fe_test_close(&unit);
+
+	status = open_unit(&unit, "arm64", "int f(char *b, unsigned long n, const char *s, __builtin_va_list ap) { return __builtin_vsnprintf(b, n, s, ap); }\n", 0);
+	CHECK_I64(status, 0);
+	CHECK_I64(fe_test_compile(&unit), 0);
+	fe_test_close(&unit);
+	status = open_unit(&unit, "riscv64", "int f(char *b, unsigned long n, const char *s, __builtin_va_list ap) { return __builtin_vsnprintf(b, n, s, ap); }\n", 0);
+	CHECK_I64(status, 0);
+	CHECK_I64(fe_test_compile(&unit), 0);
+	fe_test_close(&unit);
+	status = open_unit(&unit, "x86_64", "int fa(int v) { return __builtin_abs(v); }\nlong fl(long v) { return __builtin_labs(v); }\nlong long fll(long long v) { return __builtin_llabs(v); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "fa", IR_CALL), 1);
+	CHECK(ir_symbol_find(&unit.module, "abs") != IR_NONE);
+	CHECK(ir_symbol_find(&unit.module, "labs") != IR_NONE);
+	CHECK(ir_symbol_find(&unit.module, "llabs") != IR_NONE);
+	fe_test_close(&unit);
 }
 
 /*
@@ -3695,6 +3970,7 @@ main(void)
 	test_builtin_gnu_extensions();
 	test_builtin_object_file();
 	test_builtin_trap();
+	test_builtin_debugtrap_pause_flt();
 	test_builtin_bits_and_library();
 	test_builtin_math();
 	test_builtin_hints();

@@ -1283,6 +1283,8 @@ enum fe_builtin {
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
 	FE_BUILTIN_NANSF, FE_BUILTIN_NANS, FE_BUILTIN_NANSL,
 	FE_BUILTIN_ALLOCA,
+	FE_BUILTIN_ALLOCA_WITH_ALIGN,
+	FE_BUILTIN_LAUNDER,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
 	/* GNU stack and arithmetic builtins */
@@ -1307,6 +1309,12 @@ enum fe_builtin {
 	FE_BUILTIN_UNREACHABLE,
 	/* __builtin_trap(): no argument, type void; the target's trapping instruction, after which control never goes on */
 	FE_BUILTIN_TRAP,
+	/* __builtin_debugtrap(): no argument, type void; a trap that continues when handled */
+	FE_BUILTIN_DEBUGTRAP,
+	/* __builtin_ia32_pause(): no argument, type void; x86 pause instruction */
+	FE_BUILTIN_IA32_PAUSE,
+	/* __builtin_flt_rounds(): no argument, type int; current rounding direction */
+	FE_BUILTIN_FLT_ROUNDS,
 	/* __builtin_clz and its relatives: counted with integer operations of the IR; the L and LL forms take unsigned long and unsigned long long (int, long and long long for ffs); the 15 are kept in this order and in a row, since the front end finds the family and the width from the distance to CLZ */
 	FE_BUILTIN_CLZ, FE_BUILTIN_CLZL, FE_BUILTIN_CLZLL,
 	FE_BUILTIN_CTZ, FE_BUILTIN_CTZL, FE_BUILTIN_CTZLL,
@@ -1319,6 +1327,11 @@ enum fe_builtin {
 	FE_BUILTIN_STRLEN, FE_BUILTIN_STRCMP, FE_BUILTIN_STRNCMP, FE_BUILTIN_STRCPY, FE_BUILTIN_STRNCPY,
 	FE_BUILTIN_STRCAT, FE_BUILTIN_STRNCAT, FE_BUILTIN_STRCHR, FE_BUILTIN_STRRCHR, FE_BUILTIN_STRSTR,
 	FE_BUILTIN_STRSPN, FE_BUILTIN_STRCSPN, FE_BUILTIN_STRPBRK,
+	FE_BUILTIN_MALLOC, FE_BUILTIN_CALLOC, FE_BUILTIN_REALLOC, FE_BUILTIN_FREE,
+	FE_BUILTIN_ABORT, FE_BUILTIN_EXIT, FE_BUILTIN__EXIT,
+	FE_BUILTIN_ABS, FE_BUILTIN_LABS, FE_BUILTIN_LLABS,
+	FE_BUILTIN_PRINTF, FE_BUILTIN_FPRINTF, FE_BUILTIN_SPRINTF, FE_BUILTIN_SNPRINTF, FE_BUILTIN_VSNPRINTF,
+	FE_BUILTIN_PUTS, FE_BUILTIN_PUTCHAR, FE_BUILTIN_STRDUP, FE_BUILTIN_STRNDUP,
 	/* __builtin_expect_with_probability(e, c, p) is typed as __builtin_expect(e, c) once p is known to be a constant */
 	FE_BUILTIN_EXPECT_PROBABILITY,
 	/* __builtin_assume_aligned(p, a[, m]): the pointer p as a void pointer; the alignment is not used */
