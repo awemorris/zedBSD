@@ -26,6 +26,8 @@
 #ifndef USERLAND_DESKTOP_INSTALLER_INSTALLER_H
 #define USERLAND_DESKTOP_INSTALLER_INSTALLER_H
 
+#include "userland/desktop/paths.h"
+
 #include <keiland/keiland.h>
 
 #include <stddef.h>
@@ -33,7 +35,7 @@
 #include <sys/types.h>
 
 /* The helper, the index and the licences of the system it downloaded, klsudo and the files of the running system. */
-#define INST_HELPER		"/usr/libexec/installer-helper"
+#define INST_HELPER		KEILAND_LIBEXECDIR "/installer-helper"
 #ifndef INST_INDEX
 #define INST_INDEX		"/run/installer-helper/index"
 #endif
@@ -41,7 +43,7 @@
 #ifndef INST_LICENSES
 #define INST_LICENSES		"/run/installer-helper/licenses"
 #endif
-#define INST_KLSUDO		"/usr/bin/klsudo"
+#define INST_KLSUDO		KEILAND_BINDIR "/klsudo"
 #define INST_ACTION		"installer"
 #define INST_OS_RELEASE		"/etc/os-release"
 #define INST_PASSWD		"/etc/passwd"
