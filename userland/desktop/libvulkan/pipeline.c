@@ -13,14 +13,6 @@
 
 #include <string.h>
 
-/* A pipeline retains only metadata needed to validate derivative base ownership. */
-struct vulkan_pipeline {
-	struct vulkan_object object;
-	VkPipelineCreateFlags flags;
-	VkPipelineBindPoint bind_point;
-	VkBool32 created;
-};
-
 static VkResult pipeline_single_create(struct VkDevice_T *device, enum vulkan_object_kind kind, uint32_t opcode, uint32_t destroy_opcode, const void *info, const VkAllocationCallbacks *allocator, uint64_t *result);
 static void pipeline_destroy(struct VkDevice_T *device, uint64_t handle, enum vulkan_object_kind kind, uint32_t opcode, const VkAllocationCallbacks *allocator);
 static struct vulkan_object *pipeline_object(struct VkDevice_T *device, uint64_t handle, enum vulkan_object_kind kind);

@@ -169,8 +169,10 @@ node_capset(
 	void *opaque,
 	struct gpu_capset *capset)
 {
-	(void)private_data;
+	struct ghci_device *device;
+
 	(void)opaque;
+	device = private_data;
 
 	/* Only the protocol's capset, version 0, in a reply that holds it. */
 	if (capset->capset_id != NODE_CAPSET_ID || capset->capset_version != 0U)
@@ -180,7 +182,7 @@ node_capset(
 
 	/* The record, and nothing after it. */
 	kern_memset(capset->data, 0, sizeof(capset->data));
-	ghci_capset_fill(capset->data);
+	ghci_capset_fill(device, capset->data);
 	capset->bytes = GHCI_CAPSET_BYTES;
 
 	/* Succeeded: the capset is reported. */

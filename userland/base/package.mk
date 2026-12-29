@@ -351,7 +351,8 @@ standalone_required_so = $(strip \
 	$(if $(filter desktop/libegl,$(1)),libEGL.so,\
 	$(if $(filter desktop/libglesv2,$(1)),libGLESv2.so,\
 	$(if $(filter desktop/libGL,$(1)),libGL.so,\
-	$(notdir $(1)).so))))))))
+	$(if $(filter desktop/libopencl,$(1)),libOpenCL.so,\
+	$(notdir $(1)).so)))))))))
 
 # The package directory that makes a requirement's shared library.
 standalone_required_dir = $(if $(filter desktop/xserver,$(1)),desktop/xserver/libGLX,$(1))
