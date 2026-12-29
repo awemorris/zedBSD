@@ -3621,6 +3621,8 @@ syscall_read_prepared(
 			error = file_content_enter(&content, FILE_PREPARE_READ,
 						   (off_t)-1, piece);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;
@@ -3895,6 +3897,8 @@ syscall_write_prepared(
 			error = file_content_enter(&content, FILE_PREPARE_WRITE,
 						   (off_t)-1, piece);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;
@@ -4790,6 +4794,20 @@ sys_mmap_call(
 		}
 
 		/*
+		 * Rejects invalid or W|X protections before preparing a
+		 * delegated or prepared file range; ordinary files keep their
+		 * existing error order below.
+		 */
+		if (file->f_inner != NULL ||
+		    (file->f_ops != NULL && file->f_ops->prepare != NULL)) {
+			error = vm_prot((int)args[2], 0, &prot);
+			if (error != 0) {
+				(void)file_close(file);
+				return -error;
+			}
+		}
+
+		/*
 		 * Prepares the unrounded mapping range and switches to the
 		 * inner backing file.  Any shared mapping of a writable
 		 * descriptor prepares for writes so a later mprotect need not
@@ -4802,6 +4820,8 @@ sys_mmap_call(
 		error = file_content_enter(&file, prepare_how, (off_t)args[5],
 					   (size_t)args[1]);
 		if (error != 0) {
+			if (error == EAGAIN)
+				error = EIO;
 			(void)file_close(file);
 			return -error;
 		}
@@ -6105,6 +6125,8 @@ syscall_positional_prepared(
 			error = file_content_enter(&content, how, piece_offset,
 						   piece);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;
@@ -6579,6 +6601,8 @@ syscall_vector_prepared(
 			error = file_content_enter(&content, how, (off_t)-1,
 						   piece_len);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;

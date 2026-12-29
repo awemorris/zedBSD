@@ -41,6 +41,7 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	apps/keiland/linux/backend/peer-linux.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-buffer-zedbsd.c \
-	userland/desktop/wayland/backend/zedbsd/overlay-zedbsd.c
+	userland/desktop/wayland/backend/zedbsd/overlay-zedbsd.c \
+	apps/keiland/linux/backend/shared-memory-linux.c
 
 $(eval $(call KEILAND_LINUX_STATIC,keiland-backend,libkeiland-backend.a,$(KEILAND_LINUX_BACKEND_SOURCES)))

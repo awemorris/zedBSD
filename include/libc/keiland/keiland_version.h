@@ -209,6 +209,8 @@ extern "C" {
  * 135: the computer's time zone and install tag and medium flag, kl_system_machine_time_zone,
  *      kl_system_machine_install, KL_MACHINE_TIME_ZONE and KL_MACHINE_INSTALL (<keiland/keiland_system.h>)
  * 136: a window hears a drag of any type, KL_DROP_ANY (<keiland/keiland_window.h>)
+ * 137: the types a drag over the window offers, and one of them read by its name,
+ *      kl_window_drop_offer_types and kl_window_receive_drop_type (<keiland/keiland_window.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -218,7 +220,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 136U
+#define KL_VERSION 137U
 
 /*
  * Reports the interface version of the library that was loaded.

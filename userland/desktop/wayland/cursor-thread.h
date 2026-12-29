@@ -77,9 +77,10 @@ struct kwl_cursor_counts {
  * The cursor thread and the plane's presentation it owns.
  *
  * The device and queue are the compositor's (the queue is shared with the
- * frames: each submit and present is made under the compose's queue lock,
- * queue_lock, as Vulkan's external synchronization wants); every other
- * object is the thread's.  held says which cursor image (its address, generation and
+ * frames: each submit is made under the compose's queue lock, queue_lock,
+ * and each present is too when present_locked is set, as Vulkan's
+ * external synchronization and the backend ask); every other object is the
+ * thread's.  held says which cursor image (its address, generation and
  * version) each swapchain image holds.  source, generation, version, x and
  * y are what was presented last, presented_us when that present started.
  * hold_us is how long a move of the same image waits after a present (a
@@ -95,6 +96,7 @@ struct kwl_cursor_thread {
 	VkDevice device;
 	VkQueue queue;
 	pthread_mutex_t *queue_lock;
+	unsigned present_locked;
 	struct vkdemo_display output;
 	VkCommandPool pool;
 	VkCommandBuffer commands[KWL_CURSOR_THREAD_IMAGES];

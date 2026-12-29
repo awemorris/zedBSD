@@ -820,6 +820,49 @@ test_word_mark_edges(void)
 	free_all_chunks(&present, &freed);
 	check_uint(freed, 1U, "word_mark edges freed 1 chunk");
 
+	/* Exercises multi-word sparse/dense partial-word bulk marking (1 bit set, 1 bit clear, alternating). */
+	error = userfs_present_init(&present, (uint64_t)512U * USERFS_UNIT, 0);
+	check_int(error, 0, "word_mark partial-word sweep init");
+	ensure_chunks_for_range(&present, 0U, (uint64_t)512U * USERFS_UNIT);
+	for (u = 0U; u < 10U; u++) {
+		uint64_t wbase = u * 32U;
+
+		if ((u % 3U) == 0U) {
+			/* 1 bit set in word. */
+			userfs_present_mark(&present,
+					    (wbase + (u % 32U)) * (uint64_t)USERFS_UNIT,
+					    (wbase + (u % 32U) + 1U) * (uint64_t)USERFS_UNIT);
+		} else if ((u % 3U) == 1U) {
+			/* 31 bits set in word (1 bit clear at bit 17). */
+			userfs_present_mark(&present,
+					    wbase * (uint64_t)USERFS_UNIT,
+					    (wbase + 17U) * (uint64_t)USERFS_UNIT);
+			userfs_present_mark(&present,
+					    (wbase + 18U) * (uint64_t)USERFS_UNIT,
+					    (wbase + 32U) * (uint64_t)USERFS_UNIT);
+		} else {
+			/* Alternating bits (16 bits set). */
+			unsigned b;
+			for (b = 0U; b < 32U; b += 2U) {
+				userfs_present_mark(&present,
+						    (wbase + b) * (uint64_t)USERFS_UNIT,
+						    (wbase + b + 1U) * (uint64_t)USERFS_UNIT);
+			}
+		}
+	}
+	/* Words 0,3,6,9 (4 words * 1 = 4) + words 1,4,7 (3 * 31 = 93) + words 2,5,8 (3 * 16 = 48) = 145. */
+	check_u64(present.units, 145U, "word_mark partial-word sweep setup");
+	userfs_present_mark(&present, 0U, (uint64_t)320U * USERFS_UNIT);
+	check_u64(present.units, 320U, "word_mark partial-word sweep exact count");
+	check_uint(present.all, 0U, "word_mark partial-word sweep keeps all == 0");
+	for (u = 0U; u < 512U; u++) {
+		check_int(userfs_present_unit(&present, u * (uint64_t)USERFS_UNIT),
+			  u < 320U ? 1 : 0,
+			  "word_mark partial-word sweep unit state");
+	}
+	free_all_chunks(&present, &freed);
+	check_uint(freed, 1U, "word_mark partial-word sweep freed 1 chunk");
+
 	/* Exercises partial-tail EOF landing on bit 31 (word-aligned total) vs bit 30. */
 	error = userfs_present_init(&present, ((uint64_t)32U * USERFS_UNIT) - 123U, 0);
 	check_int(error, 0, "word_mark tail32 init");
