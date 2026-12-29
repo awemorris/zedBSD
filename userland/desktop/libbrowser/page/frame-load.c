@@ -3233,8 +3233,9 @@ frame_load_note_policies(
 
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
- * (an iframe, an object or an embed), a web page may also embed a web page of another origin, whose Window
- * its scripts reach only across origins, and any page may embed a data: document, which has an opaque origin.
+ * (an iframe, an object or an embed), a web page or a page of a file may also embed a web page of another origin,
+ * whose Window its scripts reach only across origins, and any page may embed a data: document, which has an opaque
+ * origin.
  * Any page may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
  * blob: owner of a web origin embeds as a web page of that origin does.
  */
@@ -3312,6 +3313,13 @@ frame_load_allowed(
 
 		/* A web document of another origin is embedded as its own origin's. */
 		if (foreign && net_http_is_web(child.scheme))
+			*allowed = 1;
+	}
+
+	/* A page of this computer may show a web page too, which has its own origin and cannot reach the owner's. */
+	if (parent_file == 0 && foreign) {
+		web = net_http_is_web(child.scheme);
+		if (web)
 			*allowed = 1;
 	}
 
@@ -5917,7 +5925,7 @@ frame_load_inline(
 			return 0;
 		}
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-		error = page_import_map_prepare(window->host.context, window, script);
+		error = page_import_map_prepare(window->host.context, window, script, NULL);
 		return error == ENOMEM ? error : 0;
 	}
 

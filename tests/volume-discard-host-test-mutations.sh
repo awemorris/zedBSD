@@ -86,7 +86,11 @@ if ! run_test unmutated close-discards-ranges left-slow left-timeout left-nomem 
     line-discard-edge-gone line-discard-edge-bad-read line-discard-busy \
     line-discard-counts left-revoked left-revoked-during left-revoked-backing \
     left-not-live left-edge left-again left-busy-many left-probe-once \
-    line-discard-edge-both line-discard-keep-count line-discard-neighbours; then
+    line-discard-edge-both line-discard-keep-count line-discard-neighbours \
+    range-discard-edge range-discard-lines range-discard-inside \
+    range-discard-busy range-discard-bad-read range-discard-gone \
+    range-discard-journal range-discard-journal-read \
+    drop-range drop-range-wide drop-range-many; then
 	echo "the unmutated copy does not pass (see $WORK/unmutated.log)"
 	exit 1
 fi
@@ -257,6 +261,50 @@ mutate offset-missing $B 's/\Qstart += leaf->d_parent_offset;\E/;/' \
 # Only the offset of the last level counts.
 mutate offset-last-only $B 's/\Qstart += leaf->d_parent_offset;\E/start = leaf->d_parent_offset;/' \
     line-discard-neighbours
+
+# A range's discard drops a line that a neighbour's block waits in.
+mutate range-neighbour-lost $B 's/\Qtaken = evict_take_locked(buffer, 0, 1);\E/taken = evict_take_locked(buffer, BUF_INVALIDATE_DISCARD, 1);/' \
+    range-discard-edge range-discard-inside range-discard-journal
+# A range's clean lines are not dropped.
+mutate range-clean-kept $B 's/\Qtaken = evict_take_locked(buffer, 0, 1);\E/waits = 1;/' \
+    range-discard-lines
+# The blocks a range gives up are believed from the cache.
+mutate range-believed $B 's/\Qbuffer->b_skipped |= lost;\E/;/' \
+    range-discard-bad-read
+# A line in use ends the range.
+mutate range-busy-ends $B 's/\Qresult = error;\E/{ result = error; break; }/' \
+    range-discard-busy
+# A line another holds is taken.
+mutate range-held-taken $B 's/\Qif (references == 1 && \E/if (references > 0 && /' \
+    range-discard-busy
+# The range's walk does not begin at the head of its first line.
+mutate range-first-line $B 's/\Qline_start = start - start % line_blocks;\E/line_start = start;/' \
+    range-discard-edge
+# The journal's discard drops the lines of its ranges whole.
+mutate journal-lines-lost $U 's/\Qbuf_discard_range(mountp->m_disk, block, blocks, &left)\E/buf_invalidate(mountp->m_disk, block, blocks, BUF_INVALIDATE_DISCARD)/g' \
+    range-discard-journal
+# Each call of the journal's discard has a record of its own.
+mutate journal-reads-again $U 's/\Qerror = buf_discard_range(\E/kern_memset(&left, 0, sizeof(left));\n\t\t\terror = buf_discard_range(/g' \
+    range-discard-journal-read
+
+# A range's walk by address does not begin at the head of its first line.
+mutate drop-lines-no-head $B 's/\Qline_start = start - start % line_blocks;\E(\n\twhile \(line_start < end\) \{\n\t\tirq)/line_start = start;$1/' \
+    drop-range
+# A line in use ends the walk by address.
+mutate drop-lines-busy-ends $B 's/(static int\ndrop_lines\(.*?)error = EBUSY;/$1\{ error = EBUSY; line_start = end; break; \}/s' \
+    drop-range
+# A line the walk by address left is not reported.
+mutate drop-lines-busy-silent $B 's/(static int\ndrop_lines\(.*?)error = EBUSY;/$1;/s' \
+    drop-range
+# A bucket a line was taken from is not looked at again.
+mutate drop-buckets-once $B 's/\Q(*dropped)++;\E\n\t\t\tcontinue;\n/(*dropped)++;\n/' \
+    drop-range-many
+# The walk of the table takes lines before the range.
+mutate drop-buckets-before $B 's/(static int\ndrop_buckets\(.*?)\Qbuffer->b_block + buffer->b_block_count <= start)\E/$1buffer->b_block + buffer->b_block_count + 64U <= start)/s' \
+    drop-range-wide
+# A line the walk of the table left is not reported.
+mutate drop-buckets-busy-silent $B 's/(static int\ndrop_buckets\(.*?)error = EBUSY;/$1;/s' \
+    drop-range-wide
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

@@ -120,10 +120,14 @@
     REFLECT_DEFINE_PROPERTY(WorkerLocation.prototype, part, { __proto__: null, enumerable: true, configurable: true,
       get: function () { return get(workerLocationURL(this)); } });
   }
+  // Whether the worker's script is a module, which may not import classic scripts.
+  var workerModuleScript = false;
   // Reads and runs each script a worker imports, in turn; every URL is read against the script's before any is fetched.  A script's
   // own error is thrown as it is, unless it is hidden from the worker, which then is told only that the script failed to load.
   function importScripts() {
     var hrefs = OBJECT_CREATE(null), texts = OBJECT_CREATE(null), count = arguments.length, i, base;
+    if (workerModuleScript)
+      throw new SAFE_TYPE_ERROR("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts().");
     for (i = 0; i < count; i++) texts[i] = '' + arguments[i];
     base = native.scopeBase();
     for (i = 0; i < count; i++) {
@@ -139,7 +143,8 @@
           'NetworkError');
   }
   // Makes the worker's global: its interfaces, its location and navigator, and its name.
-  function makeWorkerScope(name) {
+  function makeWorkerScope(name, module) {
+    workerModuleScript = module;
     var pageNavigator = g.navigator, names = STRING_SPLIT(WORKER_NAVIGATOR_NAMES, ' '), i, navigatorValue, locationValue;
     class WorkerGlobalScope extends EventTarget {
       constructor() { throw illegalConstructor('WorkerGlobalScope', new.target); }

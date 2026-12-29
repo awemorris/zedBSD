@@ -474,6 +474,20 @@ void buf_write_left(struct disk *disk, uint64_t limit_ms, struct buf_left *left)
  * any more are given up too, and nothing of it is read.
  */
 int buf_discard_dirty(struct disk *disk, struct buf_left *left);
+/*
+ * Gives up what the blocks of a range have still to write and drops their
+ * cache lines, without writing and without waiting.  A block at an edge of
+ * the range that a neighbour's line shares stays in that line's cache with the
+ * neighbour's blocks, which are written later; the range's blocks are read
+ * from the disk again.  A line of the range's blocks alone, a clean one and
+ * one a journal pinned are dropped.  A line in use is left as it is, the rest
+ * of the range goes on, and EBUSY is reported.  When the read of an edge line
+ * fails it is recorded in left, and later calls given the same record read
+ * the disk no more.  A disk whose medium is gone or that is not live answers
+ * an error and keeps everything.  The caller uses one record for all its
+ * calls and zeroes it before the first.
+ */
+int buf_discard_range(struct disk *disk, uint64_t block, uint32_t count, struct buf_left *left);
 /* Counts the dirty lines of a disk's range, those a journal holds too. */
 uint64_t buf_dirty_lines(struct disk *disk);
 /* Takes the count of the blocks a removed medium lost, once for a disk. */

@@ -616,6 +616,8 @@ struct page_modules {
 	int import_queued;
 	/* The import maps of the window's document and what was resolved under them (NULL until either). */
 	struct page_import_map *import_map;
+	/* What the module script of a worker says of the credentials of its imports (a BIND_CREDENTIALS_*); the same-origin ones for any other. */
+	int import_credentials;
 };
 
 /* A base URL of a child frame document and the url_epoch it was first seen at. */
@@ -2169,7 +2171,7 @@ void page_script_left_move(struct script_left *from, struct script_left *to, str
 void page_modules_init(struct page *page);
 void page_modules_release(struct page *page);
 int page_module_enqueue(struct page *page, struct bind_window *window, struct dom_element *script);
-int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
+int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url, const struct wb_units *given);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
 /* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: none (module.c). */
@@ -2195,7 +2197,7 @@ int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 int page_script_importmap(const struct dom_element *script);
 /* Registers a script element's import map, or fires error at an external one, which is not fetched (script.c). */
-int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script);
+int page_import_map_prepare(struct page *page, struct bind_window *window, struct dom_element *script, const struct wb_units *given);
 /* Writes the serialized base URL of a module state's document (module.c). */
 int page_modules_base_url(const struct page_modules *modules, struct wb_buffer *out);
 /* Merges a map's text into a module state's maps; a text that is no map is reported to the window (importmap.c). */
@@ -2794,6 +2796,14 @@ struct net_cookie_jar *page_cookies(struct page *page);
 int page_note_location(struct page *page, const char *location);
 int page_load_bytes(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length);
 int page_load_worker(struct page *page, const char *url, const struct bind_origin *origin, int insecure);
+/*
+ * Loads and runs the module script a worker was given (its text; mime is its
+ * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
+ * *loaded says whether it and all it imports came and linked: when not,
+ * nothing ran, and the console was told why.  An exception of a script is
+ * reported as any other.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, int *loaded);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
