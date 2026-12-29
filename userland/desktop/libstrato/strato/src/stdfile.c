@@ -54,6 +54,11 @@ extern void (*pc98_long_job_hook)(void);
 #include <string.h>
 #include <assert.h>
 
+#if defined(HAL_TARGET_ZEDBSD)
+#include <errno.h>
+#include <unistd.h>
+#endif
+
 /* Win32 */
 #ifdef HAL_TARGET_WINDOWS
 #include <fcntl.h>
@@ -163,6 +168,11 @@ static void ungetc_rfile(struct hal_rfile *rf, char c);
 static void set_random_seed(uint64_t index, uint64_t *next_random);
 static char get_next_random(uint64_t *next_random, uint64_t *prev_random);
 static void rewind_random(uint64_t *next_random, uint64_t *prev_random);
+#if defined(HAL_TARGET_ZEDBSD)
+static void log_split_error(const char *file, const struct save_name *parsed);
+static bool open_wfile_zedbsd(const char *file, struct hal_wfile *wf);
+static bool remove_file_zedbsd(const char *file);
+#endif
 
 /*
  * Initialize the stdfile module.
@@ -276,6 +286,28 @@ hal_check_file_exist(
 	FILE *fp;
 	uint64_t i;
 	char *real_path;
+#if defined(HAL_TARGET_ZEDBSD)
+	struct save_name parsed;
+	int fd;
+
+	/* Parse the path; paths under save/ are checked only inside the save directory. */
+	if (!split_save_name(file, &parsed)) {
+		log_split_error(file, &parsed);
+		return false;
+	}
+
+	if (parsed.in_save) {
+		if (parsed.has_dotdot || parsed.not_file) {
+			hal_log_error("Invalid save file path: %s", file);
+			return false;
+		}
+		fd = open_save_read_fd(parsed.parts, parsed.part_count);
+		if (fd < 0)
+			return false;
+		close(fd);
+		return true;
+	}
+#endif
 
 	/* If we're using a package file. */
 	if (package_path != NULL) {
@@ -333,6 +365,10 @@ hal_open_rfile(
 	struct hal_rfile **f)
 {
 	struct hal_rfile *fs;
+#if defined(HAL_TARGET_ZEDBSD)
+	struct save_name parsed;
+	int fd;
+#endif
 
 	/* Allocate a file struct. */
 	fs = malloc(sizeof(struct hal_rfile));
@@ -340,6 +376,38 @@ hal_open_rfile(
 		hal_log_out_of_memory();
 		return false;
 	}
+
+#if defined(HAL_TARGET_ZEDBSD)
+	/* Parse the path; paths under save/ are opened only from the save directory fd. */
+	if (!split_save_name(path, &parsed)) {
+		log_split_error(path, &parsed);
+		free(fs);
+		return false;
+	}
+
+	if (parsed.in_save) {
+		if (parsed.has_dotdot || parsed.not_file) {
+			hal_log_error("Invalid save file path: %s", path);
+			free(fs);
+			return false;
+		}
+		fd = open_save_read_fd(parsed.parts, parsed.part_count);
+		if (fd < 0) {
+			free(fs);
+			return false;
+		}
+		fs->fp = fdopen(fd, "rb");
+		if (fs->fp == NULL) {
+			close(fd);
+			free(fs);
+			return false;
+		}
+		fs->is_packaged = false;
+		fs->is_obfuscated = false;
+		*f = fs;
+		return true;
+	}
+#endif
 
 	/* If we're using a package file. */
 	if (package_path != NULL) {
@@ -832,7 +900,9 @@ hal_open_wfile(
 	const char *file,
 	struct hal_wfile **wf)
 {
+#if !defined(HAL_TARGET_ZEDBSD)
 	char *path;
+#endif
 
 	/* Allocate wfile struct. */
 	*wf = malloc(sizeof(struct hal_wfile));
@@ -841,6 +911,13 @@ hal_open_wfile(
 		return false;
 	}
 
+#if defined(HAL_TARGET_ZEDBSD)
+	if (!open_wfile_zedbsd(file, *wf)) {
+		free(*wf);
+		*wf = NULL;
+		return false;
+	}
+#else
 	/* Make a real file path. */
 	path = make_real_path(file);
 	if (path == NULL) {
@@ -874,6 +951,7 @@ hal_open_wfile(
 		return false;
 	}
 	free(path);
+#endif
 
 	/* Initialize the random seed. */
 	set_random_seed(0, &(*wf)->next_random);
@@ -973,6 +1051,12 @@ bool
 hal_remove_file(
 	const char *file)
 {
+#if defined(HAL_TARGET_ZEDBSD)
+	bool removed;
+
+	removed = remove_file_zedbsd(file);
+	return removed;
+#else
 	char *path;
 
 	/* Make a real path. */
@@ -989,4 +1073,183 @@ hal_remove_file(
 	free(path);
 
 	return true;
+#endif
 }
+
+#if defined(HAL_TARGET_ZEDBSD)
+/*
+ * Splits a save or asset path into normalized components and classification flags.
+ *
+ * Rejects NULL inputs, paths reaching PATH_MAX bytes, and paths with more than
+ * SAVE_NAME_MAX_PARTS non-empty components.
+ */
+bool
+split_save_name(
+	const char *name,
+	struct save_name *out)
+{
+	size_t len;
+	size_t i;
+	size_t start;
+	size_t part_len;
+	char *cursor;
+
+	if (out == NULL)
+		return false;
+
+	memset(out, 0, sizeof(*out));
+	if (name == NULL) {
+		out->is_empty = true;
+		out->not_file = true;
+		return false;
+	}
+
+	/* Record empty and leading-slash names and enforce PATH_MAX. */
+	len = strlen(name);
+	if (len >= sizeof(out->storage)) {
+		out->too_long = true;
+		out->not_file = true;
+		return false;
+	}
+
+	if (len == 0U)
+		out->is_empty = true;
+	if (name[0] == '/')
+		out->is_absolute = true;
+
+	memcpy(out->storage, name, len + 1U);
+
+	/* Split on '/' and drop empty elements and '.'. */
+	cursor = out->storage;
+	i = 0U;
+	while (i <= len) {
+		start = i;
+		while (i < len && cursor[i] != '/')
+			i++;
+		cursor[i] = '\0';
+		part_len = i - start;
+		if (part_len > 0U && !(part_len == 1U && cursor[start] == '.')) {
+			if (out->part_count >= SAVE_NAME_MAX_PARTS) {
+				out->too_many_parts = true;
+				out->not_file = true;
+				return false;
+			}
+			out->parts[out->part_count] = cursor + start;
+			out->part_count++;
+		}
+		i++;
+	}
+
+	/* Record whether any component is '..'. */
+	for (i = 0U; i < out->part_count; i++) {
+		if (strcmp(out->parts[i], "..") == 0) {
+			out->has_dotdot = true;
+			break;
+		}
+	}
+
+	/* Strip one leading 'save' component for relative names. */
+	if (!out->is_absolute &&
+	    out->part_count > 0U &&
+	    strcmp(out->parts[0], "save") == 0) {
+		out->in_save = true;
+		for (i = 1U; i < out->part_count; i++)
+			out->parts[i - 1U] = out->parts[i];
+		out->part_count--;
+	}
+
+	/* Mark empty results or trailing '/' / '/.' as not designating a file. */
+	if (out->part_count == 0U)
+		out->not_file = true;
+	else if (name[len - 1U] == '/')
+		out->not_file = true;
+	else if (len >= 2U && name[len - 2U] == '/' && name[len - 1U] == '.')
+		out->not_file = true;
+
+	/* Succeeded: caller inspects the classification flags. */
+	return true;
+}
+
+/* Logs why split_save_name() rejected a path. */
+static void
+log_split_error(
+	const char *file,
+	const struct save_name *parsed)
+{
+	if (file == NULL) {
+		hal_log_error("Save file path is NULL.");
+		return;
+	}
+
+	if (parsed->too_long)
+		hal_log_error("Save file path exceeds PATH_MAX.");
+	else if (parsed->too_many_parts)
+		hal_log_error("Save file path exceeds 64 components: %s", file);
+	else
+		hal_log_error("Invalid save file path: %s", file);
+}
+
+/* Opens a write stream confined to the save directory. */
+static bool
+open_wfile_zedbsd(
+	const char *file,
+	struct hal_wfile *wf)
+{
+	struct save_name parsed;
+	int fd;
+
+	if (!split_save_name(file, &parsed)) {
+		log_split_error(file, &parsed);
+		return false;
+	}
+
+	if (parsed.is_empty || parsed.is_absolute || parsed.has_dotdot || parsed.not_file) {
+		hal_log_error("Refusing save write outside save directory: %s", file);
+		return false;
+	}
+
+	fd = open_save_write_fd(parsed.parts, parsed.part_count);
+	if (fd < 0) {
+		hal_log_error("Failed to open save file \"%s\": %s", file, strerror(errno));
+		return false;
+	}
+
+	wf->fp = fdopen(fd, "w");
+	if (wf->fp == NULL) {
+		hal_log_error("Failed to wrap save file \"%s\": %s", file, strerror(errno));
+		close(fd);
+		return false;
+	}
+
+	/* Succeeded: wf->fp is ready for encrypted or plain writes. */
+	return true;
+}
+
+/* Removes a file confined to the save directory. */
+static bool
+remove_file_zedbsd(
+	const char *file)
+{
+	struct save_name parsed;
+	bool removed;
+
+	if (!split_save_name(file, &parsed)) {
+		log_split_error(file, &parsed);
+		return false;
+	}
+
+	if (parsed.is_empty || parsed.is_absolute || parsed.has_dotdot || parsed.not_file) {
+		hal_log_error("Refusing save remove outside save directory: %s", file);
+		return false;
+	}
+
+	removed = remove_save_at(parsed.parts, parsed.part_count);
+	if (!removed) {
+		hal_log_error("Failed to remove save file \"%s\": %s", file, strerror(errno));
+		return false;
+	}
+
+	/* Succeeded: the save file was unlinked. */
+	return true;
+}
+#endif
