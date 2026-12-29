@@ -78,7 +78,7 @@ struct main_options {
 
 /*
  * The times of the steps of the start, in fm_clock()'s milliseconds, logged
- * once with the first frame in the desktop mode (ws094-p009).
+ * once with the first frame in the desktop mode.
  */
 struct main_startup {
 	uint64_t entered;  /* main() entered */
@@ -94,7 +94,7 @@ struct main_startup {
 };
 
 /*
- * The frames shown while the desktop's rubber band is dragged (BUG-221):
+ * The frames shown while the desktop's rubber band is dragged:
  * how many, their total and longest time from the start of the drawing to
  * the frame shown, and the longest drawing and presenting, in fm_clock()'s
  * milliseconds; logged once when the band ends (the hardware's check of
@@ -109,7 +109,7 @@ struct main_band_frames {
 };
 
 /*
- * The desktop mode (files --desktop, ws094-p003): the token the compositor gave
+ * The desktop mode (files --desktop): the token the compositor gave
  * the program, copied before it leaves the environment (unsetenv frees the
  * environment's string), and the folder shown (~/Desktop).  Empty outside
  * the desktop mode.
@@ -129,7 +129,7 @@ static struct fm_app main_app;
 static struct kl_text main_text;
 
 /*
- * The touch screen (touch.c, ws081-p010): the fingers' gestures and
+ * The touch screen (touch.c): the fingers' gestures and
  * scroller, made with the window (without them fingers do nothing).
  */
 static struct fm_touch main_touch;
@@ -141,7 +141,7 @@ static int main_touch_due = -1;
 static int main_busy;
 
 /*
- * The desktop's system (libkeiland's kl_system_*, ws132-p005): the
+ * The desktop's system (libkeiland's kl_system_*): the
  * removable devices it tells and the mounts and ejects asked of it, with the
  * one request waiting for its answer (0: none) and the device it was for.
  * NULL without Keiland's system extension.
@@ -150,13 +150,13 @@ static struct kl_system *main_system;
 
 /*
  * The reading of the file systems asked for Today's space left
- * (ws188-p002; 0: none waits for its answer).  The answer's file systems
+ * (0: none waits for its answer).  The answer's file systems
  * are copied as the change comes (main_home_free_take).
  */
 static uint32_t main_home_free_request;
 
 /*
- * The mounted file systems for Places and the Trash (ws188-p004): whether
+ * The mounted file systems for Places and the Trash: whether
  * a new reading is wanted (at the start and after a device was mounted or
  * ejected), the reading waiting for its answer (0: none), and the serial
  * of the mounts last put in place.
@@ -168,13 +168,13 @@ static uint32_t main_mounts_serial;
 /* The serial of the file systems last taken for Today's space left. */
 static uint32_t main_home_free_serial;
 
-/* The desktop's appearance watched for the window (ws089-p017): Files draws in its colours (palette.c); NULL without it. */
+/* The desktop's appearance watched for the window: Files draws in its colours (palette.c); NULL without it. */
 static struct kl_appearance *main_appearance;
 
-/* The desktop's settings the window's words follow the display language through (kl_tr_follow, ws158-p004). */
+/* The desktop's settings the window's words follow the display language through (kl_tr_follow). */
 static struct kl_settings *main_language;
 
-/* The desktop's settings the desktop's icons take the accent from (ws179-p001; NULL in a window); the main thread alone uses it. */
+/* The desktop's settings the desktop's icons take the accent from (NULL in a window); the main thread alone uses it. */
 static struct kl_settings *main_accent_settings;
 static uint32_t main_device_request;
 static unsigned main_device_kind;
@@ -302,7 +302,7 @@ main(
 	/*
 	 * The desktop's Vulkan instance first: the compositor, which started it, is
 	 * still opening its output and answers the surface's requests only
-	 * after that (ws094-p009).  A failure is tried again with the window.
+	 * after that.  A failure is tried again with the window.
 	 */
 	if (options.desktop) {
 		result = fm_present_instance(&main_present);
@@ -372,7 +372,7 @@ main(
 	 * The desktop has no glass, window menus or titlebar: its icons are
 	 * drawn on the clear surface (ui-desktop.c), and its context menus open
 	 * after the first frame (main_loop; the service's search waits for
-	 * the compositor, which is importing the surface's images then, ws094-p009).
+	 * the compositor, which is importing the surface's images then).
 	 */
 	main_app.desktop = options.desktop;
 	if (!options.desktop) {
@@ -389,10 +389,10 @@ main(
 
 	/*
 	 * A window's pointer motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
+	 * compositor took the last one: the pointer crossing
 	 * the sidebar and the items while a frame is on its way draws its
-	 * latest place once, not a frame queued for every row it crossed
-	 * (2026-10-12, the Pi 4).  The desktop's icons are not paced.
+	 * latest place once, not a frame queued for every row it crossed.
+	 * The desktop's icons are not paced.
 	 */
 	if (!options.desktop) {
 		error = kl_window_set_pacing(main_window.kui, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
@@ -406,7 +406,7 @@ main(
 	/*
 	 * The desktop's appearance, for the window: the colours of the one told
 	 * now, and a frame again when it changes (light under a compositor
-	 * without it; the desktop's icons stay as they are, ws089-p017).
+	 * without it; the desktop's icons stay as they are).
 	 */
 	if (!options.desktop) {
 		error = kl_appearance_open(main_window.display, main_appearance_changed, NULL, &main_appearance);
@@ -420,12 +420,12 @@ main(
 	 * The desktop's icons stay light (they do not watch the appearance,
 	 * which would turn libkeiland's theme dark), but take the accent the
 	 * user chose, read from the desktop's settings, for their selection,
-	 * band and drop (ws179-p001).
+	 * band and drop.
 	 */
 	if (options.desktop)
 		main_desktop_accent_open();
 
-	/* The window's words in the display language, and again when it changes (ws158-p004). */
+	/* The window's words in the display language, and again when it changes. */
 	if (!options.desktop)
 		main_language_open();
 
@@ -546,14 +546,14 @@ main_parse(
 			continue;
 		}
 
-		/* The desktop mode: the icons of ~/Desktop on the compositor's desktop surface (ws094-p003). */
+		/* The desktop mode: the icons of ~/Desktop on the compositor's desktop surface. */
 		status = strcmp(argv[index], "--desktop");
 		if (status == 0) {
 			options->desktop = 1;
 			continue;
 		}
 
-		/* Started from the bar's media icon: the new removable devices blink (ws132-p005). */
+		/* Started from the bar's media icon: the new removable devices blink. */
 		status = strcmp(argv[index], "--devices");
 		if (status == 0) {
 			options->devices = 1;
@@ -704,14 +704,14 @@ main_loop(
 			return 0;
 		}
 
-		/* The desktop's news of the removable devices, and the answers to their mounts and ejects (ws132-p005). */
+		/* The desktop's news of the removable devices, and the answers to their mounts and ejects. */
 		main_devices_poll();
 
 		/* A change of the display language (the watch draws the window again). */
 		if (main_language != NULL)
 			(void)kl_settings_dispatch(main_language);
 
-		/* A change of the accent the desktop's icons take (the watch draws them again, ws179-p001). */
+		/* A change of the accent the desktop's icons take (the watch draws them again). */
 		if (main_accent_settings != NULL)
 			(void)kl_settings_dispatch(main_accent_settings);
 
@@ -728,7 +728,7 @@ main_loop(
 			inputs++;
 		}
 
-		/* The fingers: what they scroll, and the pointer's clicks and presses they make (ws081-p010). */
+		/* The fingers: what they scroll, and the pointer's clicks and presses they make. */
 		main_app.now = now;
 		if (main_window.touch_count != 0U)
 			inputs++;
@@ -826,7 +826,7 @@ main_loop(
 			continue;
 
 		/*
-		 * A frame once the compositor took the last one (ws210-p014 F2.2):
+		 * A frame once the compositor took the last one:
 		 * until then nothing is consumed, so what changes meanwhile is
 		 * drawn as one frame in its latest state.
 		 */
@@ -834,10 +834,10 @@ main_loop(
 		if (pace != 0)
 			continue;
 
-		/* The region under the pointer: what changed since the last frame drawn (ws210-p014). */
+		/* The region under the pointer: what changed since the last frame drawn. */
 		fm_input_hover_settle(&main_app);
 
-		/* A frame when something changed, or a part of the window alone (BUG-221, BUG-226). */
+		/* A frame when something changed, or a part of the window alone. */
 		if (main_app.dirty != 0 || main_app.damage_pending != 0) {
 			status = main_frame();
 			if (status != 0)
@@ -890,7 +890,7 @@ main_frame(void)
 
 		/*
 		 * Shown in the window, by what it changed when it was drawn by
-		 * parts (BUG-221): a window's parts themselves, or the desktop's
+		 * parts: a window's parts themselves, or the desktop's
 		 * box (nothing changed: one pixel).  The parts were drawn in
 		 * units; they are shown by the pixels that hold them.
 		 */
@@ -926,7 +926,7 @@ main_frame(void)
 			fm_panes_drawn(&main_app, frame_started_us, frame_ended_us, whole);
 		}
 
-		/* The desktop's selection shown: the time from the press that selected (ws094-p008). */
+		/* The desktop's selection shown: the time from the press that selected. */
 		if (main_app.desktop &&
 		    main_app.desk.select_ms != 0U &&
 		    result == VK_SUCCESS) {
@@ -942,7 +942,7 @@ main_frame(void)
 			main_app.desk.select_ms = 0U;
 		}
 
-		/* The desktop's band's frames, summed and logged at its end (BUG-221). */
+		/* The desktop's band's frames, summed and logged at its end. */
 		if (main_app.desktop && result == VK_SUCCESS)
 			main_band_frame(started, drawn, shown);
 
@@ -988,7 +988,7 @@ main_frame(void)
 
 /*
  * Counts a frame shown while the desktop's rubber band is dragged, and
- * logs the frames once the band has ended (BUG-221): how many, their mean
+ * logs the frames once the band has ended: how many, their mean
  * and longest time, and the longest drawing and presenting.
  */
 static void
@@ -1129,10 +1129,9 @@ main_timeout(
 
 	/*
 	 * A frame asked for after the last one (a name's edit ended), or a
-	 * part of the window to draw again, is drawn at once (BUG-221,
-	 * BUG-226), or once the compositor took the last one (ws210-p014 F2:
-	 * its answer wakes the wait; a positive pace is how long it is waited
-	 * for at most).
+	 * part of the window to draw again, is drawn at once, or once the
+	 * compositor took the last one (its answer wakes the wait; a positive
+	 * pace is how long it is waited for at most).
 	 */
 	pace = -1;
 	if (main_app.dirty != 0 ||
@@ -1308,7 +1307,7 @@ main_drop(void)
 	int placed;
 	int error;
 
-	/* A picture or text dropped on the desktop becomes a new file at the drop's cell (ws189-p003). */
+	/* A picture or text dropped on the desktop becomes a new file at the drop's cell. */
 	if (main_app.desktop && main_app.drop_content) {
 		main_drop_content();
 		return;
@@ -1354,7 +1353,7 @@ main_drop(void)
 /*
  * Writes a picture or text dropped on the desktop into a new file of the
  * desktop's folder, places it at the drop's cell, and finishes the drop as
- * a copy (ws189-p003).  A failure gives the drop up and tells why.
+ * a copy.  A failure gives the drop up and tells why.
  */
 static void
 main_drop_content(void)
@@ -1477,7 +1476,7 @@ main_menu_update(void)
 }
 
 /*
- * Runs the fingers for one round (ws081-p010): gives them the scrolled
+ * Runs the fingers for one round: gives them the scrolled
  * areas as they are, takes their events (finding what is under a new
  * finger), sets the scroll they moved to, and hands the pointer's events
  * they made to the file manager.
@@ -1583,7 +1582,7 @@ main_touch_area(
 	/*
 	 * The desktop has the gestures everywhere (it does not scroll): a tap
 	 * clicks, two make a double click, a long press is the context menu
-	 * and a long press that moves drags the items (ws094-p006).
+	 * and a long press that moves drags the items.
 	 */
 	if (main_app.desktop)
 		return FM_TOUCH_CONTENT;
@@ -1629,8 +1628,8 @@ main_touch_area(
 
 /*
  * Hands one pointer event the fingers made to the file manager: a press
- * carries the touch's serial (a context menu or a drag and drop names it,
- * ws081-p014); a release while the compositor carries a drag and drop the finger
+ * carries the touch's serial (a context menu or a drag and drop names
+ * it); a release while the compositor carries a drag and drop the finger
  * started is not the file manager's.
  */
 static void
@@ -1756,7 +1755,7 @@ main_open_decorations(void)
 	return 0;
 }
 
-/* Gives the desktop the service its context menus open with (ws094-p005); without it a right press shows none. */
+/* Gives the desktop the service its context menus open with; without it a right press shows none. */
 static void
 main_open_context_menus(void)
 {
@@ -1778,7 +1777,7 @@ main_open_context_menus(void)
 /*
  * Asks for the window's text input while the field of the name being
  * changed has the keyboard, with where its caret is, so that an input
- * method's text reaches it (ws090-p022, p010); off otherwise.
+ * method's text reaches it; off otherwise.
  */
 static void
 main_text_input(void)
@@ -1854,7 +1853,7 @@ main_devices_poll(
 	if (main_system == NULL)
 		return;
 
-	/* Today's space left and the mounts, asked of the desktop when they are wanted (ws188-p002, ws188-p004). */
+	/* Today's space left and the mounts, asked of the desktop when they are wanted. */
 	main_home_free_ask();
 	main_mounts_ask();
 
@@ -1978,7 +1977,7 @@ main_home_free_take(
 	fm_log("HOME free path=%s available=%llu", list[best].path, (unsigned long long)list[best].available);
 }
 
-/* Asks the desktop to read the mounts when they are wanted and no reading waits (ws188-p004). */
+/* Asks the desktop to read the mounts when they are wanted and no reading waits. */
 static void
 main_mounts_ask(
 	void)

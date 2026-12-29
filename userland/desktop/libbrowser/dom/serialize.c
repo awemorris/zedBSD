@@ -17,6 +17,9 @@
  * xmp, iframe, noembed, noframes, plaintext, and noscript when scripting
  * is enabled).  A comment is <!--data-->, a DOCTYPE <!DOCTYPE name>.
  *
+ * getHTML() writes a shadow host's tree it asks for as a declarative shadow
+ * root, a template before the host's own children.
+ *
  * A tree is walked through its parent and sibling links alone, so that its
  * depth costs no stack.
  */
@@ -29,8 +32,10 @@
 /* The no-break space, which is written as &nbsp;. */
 #define SERIALIZE_NBSP 0x00a0U
 
-static int serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);
-static int serialize_tree(const struct dom_node *root, int scripting, struct wb_units *out);
+static int serialize_children(const struct dom_node *node, int scripting, const struct dom_serialize_shadows *shadows, struct wb_units *out);
+static int serialize_tree(const struct dom_node *root, int scripting, const struct dom_serialize_shadows *shadows, struct wb_units *out);
+static const struct dom_shadow_root *serialize_shadow_of(const struct dom_node *node, const struct dom_serialize_shadows *shadows);
+static int serialize_shadow_start(const struct dom_shadow_root *shadow, struct wb_units *out);
 static const struct dom_node *serialize_first_child(const struct dom_node *node);
 static const struct dom_node *serialize_parent(const struct dom_node *node, const struct dom_node *root);
 static int serialize_start(const struct dom_node *node, int scripting, struct wb_units *out);
@@ -56,15 +61,46 @@ dom_serialize_children(
 	int scripting,
 	struct wb_units *out)
 {
+	/* No shadow tree is written. */
+	return dom_serialize_html(node, scripting, NULL, out);
+}
+
+/*
+ * Writes a node's children as HTML, after its shadow tree and with those of its
+ * descendants that shadows asks for (getHTML), none when shadows is NULL.
+ * https://html.spec.whatwg.org/multipage/parsing.html#html-fragment-serialisation-algorithm
+ */
+int
+dom_serialize_html(
+	const struct dom_node *node,
+	int scripting,
+	const struct dom_serialize_shadows *shadows,
+	struct wb_units *out)
+{
+	const struct dom_shadow_root *shadow;
 	int error;
 
 	/* A void HTML element serializes no children in HTML fragments. */
 	if (node->type == DOM_ELEMENT && dom_element_is_void((const struct dom_element *)node))
 		return 0;
 
+	/* The node's own shadow tree comes first. */
+	shadow = serialize_shadow_of(node, shadows);
+	if (shadow != NULL) {
+		error = serialize_shadow_start(shadow, out);
+		if (error != 0)
+			return error;
+		error = serialize_children(&shadow->node, scripting, shadows, out);
+		if (error != 0)
+			return error;
+		error = serialize_ascii("</template>", out);
+		if (error != 0)
+			return error;
+	}
+
 	/* A template's children are its contents'. */
 	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->content != NULL) {
-		error = serialize_children(((const struct dom_element *)node)->content, scripting, out);
+		error = serialize_children(((const struct dom_element *)node)->content, scripting, shadows, out);
 		if (error != 0)
 			return error;
 
@@ -73,7 +109,7 @@ dom_serialize_children(
 	}
 
 	/* Each child. */
-	error = serialize_children(node, scripting, out);
+	error = serialize_children(node, scripting, shadows, out);
 	if (error != 0)
 		return error;
 
@@ -94,7 +130,7 @@ dom_serialize_node(
 	int error;
 
 	/* The node with its descendants. */
-	error = serialize_tree(node, scripting, out);
+	error = serialize_tree(node, scripting, NULL, out);
 	if (error != 0)
 		return error;
 
@@ -152,6 +188,7 @@ static int
 serialize_children(
 	const struct dom_node *node,
 	int scripting,
+	const struct dom_serialize_shadows *shadows,
 	struct wb_units *out)
 {
 	const struct dom_node *child;
@@ -159,7 +196,7 @@ serialize_children(
 
 	/* In order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = serialize_tree(child, scripting, out);
+		error = serialize_tree(child, scripting, shadows, out);
 		if (error != 0)
 			return error;
 	}
@@ -176,8 +213,10 @@ static int
 serialize_tree(
 	const struct dom_node *root,
 	int scripting,
+	const struct dom_serialize_shadows *shadows,
 	struct wb_units *out)
 {
+	const struct dom_shadow_root *shadow;
 	const struct dom_node *node;
 	const struct dom_node *child;
 	int error;
@@ -189,6 +228,21 @@ serialize_tree(
 		error = serialize_start(node, scripting, out);
 		if (error != 0)
 			return error;
+
+		/* A host's shadow tree asked for is written before its children. */
+		shadow = serialize_shadow_of(node, shadows);
+		if (shadow != NULL) {
+			error = serialize_shadow_start(shadow, out);
+			if (error != 0)
+				return error;
+			if (shadow->node.first_child != NULL) {
+				node = shadow->node.first_child;
+				continue;
+			}
+			error = serialize_ascii("</template>", out);
+			if (error != 0)
+				return error;
+		}
 
 		/* Goes down when there is a child to write. */
 		child = serialize_first_child(node);
@@ -215,6 +269,21 @@ serialize_tree(
 				break;
 			}
 
+			/* The last of a shadow tree ends the template, and the host's own children follow. */
+			shadow = dom_shadow_of(node->parent);
+			if (shadow != NULL) {
+				error = serialize_ascii("</template>", out);
+				if (error != 0)
+					return error;
+				node = &shadow->host->node;
+				child = serialize_first_child(node);
+				if (child != NULL) {
+					node = child;
+					break;
+				}
+				continue;
+			}
+
 			/* The last child ends its parent too. */
 			node = serialize_parent(node, root);
 		}
@@ -222,6 +291,53 @@ serialize_tree(
 
 	/* Succeeded: the root and its descendants are written. */
 	return 0;
+}
+
+/* The shadow tree of a node that shadows asks to have written, or NULL. */
+static const struct dom_shadow_root *
+serialize_shadow_of(
+	const struct dom_node *node,
+	const struct dom_serialize_shadows *shadows)
+{
+	const struct dom_element *element;
+	const struct dom_shadow_root *shadow;
+	size_t index;
+
+	if (shadows == NULL || node->type != DOM_ELEMENT)
+		return NULL;
+	element = (const struct dom_element *)node;
+	shadow = dom_shadow_of(element->shadow_root);
+	if (shadow == NULL)
+		return NULL;
+	if (shadows->serializable && shadow->serializable)
+		return shadow;
+	for (index = 0; index < shadows->root_count; index++) {
+		if (shadows->roots[index] == &shadow->node)
+			return shadow;
+	}
+	return NULL;
+}
+
+/* Writes the start tag of the template a shadow tree is written as, with the attributes that make it again. */
+static int
+serialize_shadow_start(
+	const struct dom_shadow_root *shadow,
+	struct wb_units *out)
+{
+	int error;
+
+	error = serialize_ascii(shadow->closed ? "<template shadowrootmode=\"closed\"" : "<template shadowrootmode=\"open\"", out);
+	if (error == 0 && shadow->delegates_focus)
+		error = serialize_ascii(" shadowrootdelegatesfocus=\"\"", out);
+	if (error == 0 && shadow->serializable)
+		error = serialize_ascii(" shadowrootserializable=\"\"", out);
+	if (error == 0 && shadow->clonable)
+		error = serialize_ascii(" shadowrootclonable=\"\"", out);
+	if (error == 0 && shadow->slot_manual)
+		error = serialize_ascii(" shadowrootslotassignment=\"manual\"", out);
+	if (error == 0)
+		error = serialize_ascii(">", out);
+	return error;
 }
 
 /*

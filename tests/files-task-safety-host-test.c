@@ -76,6 +76,9 @@ static void check_self_target(void);
 static void check_into_itself(void);
 static void check_trash_of_trash(void);
 static void check_no_trash(void);
+static void check_replace_forever_file(void);
+static void check_replace_forever_folder(void);
+static void check_replace_forever_failures(void);
 static int count_entries(const char *name);
 
 /* The log is not read here. */
@@ -144,6 +147,9 @@ main(
 	check_into_itself();
 	check_trash_of_trash();
 	check_no_trash();
+	check_replace_forever_file();
+	check_replace_forever_folder();
+	check_replace_forever_failures();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -720,6 +726,147 @@ check_no_trash(void)
 		run(task);
 	expect(holds("dst/x", "old x") && holds("dst/d/old", "old"), "the items in the way stay");
 	expect(holds("a/x", "A") && holds("a/d/new", "new"), "the sources stay");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+}
+
+/* Without a trash, a confirmed permanent replacement replaces a file and leaves no temporary files. */
+static void
+check_replace_forever_file(void)
+{
+	struct fm_task *task;
+
+	begin("replace-forever-file");
+	put("dst/x", "old x");
+	put("a/x", "new x");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(task->replaced[0] == NULL, "nothing recorded in trash");
+	expect(holds("dst/x", "new x"), "new content replaces old");
+	expect(holds("a/x", "new x"), "source copy remains");
+	expect(count_entries("dst") == 1, "no temporary files left in dst");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+}
+
+/* Without a trash, a confirmed permanent replacement replaces a folder tree and leaves no temporary files. */
+static void
+check_replace_forever_folder(void)
+{
+	struct fm_task *task;
+
+	begin("replace-forever-folder");
+	mkdir(at("dst/d"), 0755);
+	mkdir(at("dst/d/old_sub"), 0755);
+	put("dst/d/old_sub/f", "old inner");
+	put("dst/d/old", "old root");
+	mkdir(at("a/d"), 0755);
+	mkdir(at("a/d/new_sub"), 0755);
+	put("a/d/new_sub/g", "new inner");
+	put("a/d/new", "new root");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_MOVE, "a/d", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	run(task);
+	expect(task->error_count == 0U, "no failure");
+	expect(task->replaced[0] == NULL, "nothing recorded in trash");
+	expect(holds("dst/d/new", "new root") && holds("dst/d/new_sub/g", "new inner"), "new folder tree arrived");
+	expect(count_entries("dst") == 1, "no temporary files left in dst");
+	expect(count_entries("a") == 0, "source moved away");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+}
+
+/* Failure at copy, rename 1, rename 2, or backup deletion always leaves either old or new intact. */
+static void
+check_replace_forever_failures(void)
+{
+	struct fm_task *task;
+	struct stat st;
+
+	/* Failure mid-copy leaves the existing destination folder intact. */
+	begin("replace-forever-fail-copy");
+	mkdir(at("dst/d"), 0755);
+	put("dst/d/old", "old folder");
+	mkdir(at("a/d"), 0755);
+	put("a/d/ok", "ok file");
+	put("a/d/bad", "bad file");
+	chmod(at("a/d/bad"), 0000);
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_COPY, "a/d", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	run(task);
+	chmod(at("a/d/bad"), 0644);
+	expect(task->error_count != 0U, "copy failure reported");
+	expect(holds("dst/d/old", "old folder"), "original folder untouched after copy failure");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+
+	/* Failure at first rename (target -> backup) leaves original at target and new staged. */
+	begin("replace-forever-fail-rename1");
+	put("dst/x", "old r1");
+	put("a/x", "new r1");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	plan(task);
+	while (task->step_index < task->step_count &&
+	       task->steps[task->step_index].kind != FM_STEP_RENAME)
+		fm_task_step(task, 0U);
+	expect(task->step_index < task->step_count, "reached rename 1");
+	chmod(at("dst"), 0555);
+	run(task);
+	chmod(at("dst"), 0755);
+	expect(task->error_count != 0U, "rename 1 failure reported");
+	expect(holds("dst/x", "old r1"), "original stays at target on rename 1 failure");
+	survives("new r1");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+
+	/* Failure at second rename (staging -> target) leaves original intact (restored or backed up) and new staged. */
+	begin("replace-forever-fail-rename2");
+	put("dst/x", "old r2");
+	put("a/x", "new r2");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	plan(task);
+	while (task->step_index < task->step_count &&
+	       task->steps[task->step_index].kind != FM_STEP_RENAME)
+		fm_task_step(task, 0U);
+	/* Step once more to complete rename 1 (target -> backup) and stop before rename 2. */
+	fm_task_step(task, 0U);
+	expect(task->step_index < task->step_count && task->steps[task->step_index].kind == FM_STEP_RENAME, "reached rename 2");
+	chmod(at("dst"), 0555);
+	run(task);
+	chmod(at("dst"), 0755);
+	expect(task->error_count != 0U, "rename 2 failure reported");
+	survives("old r2");
+	survives("new r2");
+	setenv("HOME", at("home"), 1);
+	fm_task_free(task);
+
+	/* Failure deleting backup leaves complete new item at target and complete old item in backup. */
+	begin("replace-forever-fail-unlink");
+	put("dst/x", "old del");
+	put("a/x", "new del");
+	setenv("HOME", "", 1);
+	task = make_task(FM_TASK_COPY, "a/x", NULL, "dst");
+	task->collisions[0] = FM_COLLISION_REPLACE_FOREVER;
+	plan(task);
+	while (task->step_index < task->step_count &&
+	       task->steps[task->step_index].kind != FM_STEP_UNLINK)
+		fm_task_step(task, 0U);
+	expect(task->step_index < task->step_count && task->steps[task->step_index].kind == FM_STEP_UNLINK, "reached backup unlink");
+	chmod(at("dst"), 0555);
+	run(task);
+	chmod(at("dst"), 0755);
+	expect(task->error_count != 0U, "unlink failure reported");
+	expect(lstat(at("dst/x"), &st) == 0 && holds("dst/x", "new del"), "new item complete at target");
+	survives("old del");
 	setenv("HOME", at("home"), 1);
 	fm_task_free(task);
 }

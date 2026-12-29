@@ -53,6 +53,7 @@
 #include "storage/queue.h"
 #include "view/authenticate.h"
 #include "view/clipboard.h"
+#include "view/drain.h"
 #include "view/front.h"
 #include "view/opener.h"
 #include "view/remote.h"
@@ -594,6 +595,12 @@ struct browser_view {
 	int pointer_inside;
 	int press_button;
 	unsigned buttons_down;
+	/*
+	 * The view's own drag (browser_view_drag_*): the page it was taken from
+	 * (NULL: no drag, or another page is shown since) and the forms dragged.
+	 */
+	struct page *drag_page;
+	struct bind_clipboard_data drag_forms;
 	struct view_touch_answer touch_answers[VIEW_TOUCH_ANSWERS];
 	unsigned touch_answer_next;
 	/* Where each finger that went down went (a ring that touch_frame_next counts the places of), which its later input and its tap follow. */
@@ -769,6 +776,7 @@ static void view_part_put(struct browser_view *view, size_t index, struct view_p
 static int view_history_take(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
+static void view_end_loader(struct browser_view *view);
 static void view_script_open(struct browser_view *view);
 static void view_script_fullscreen(struct browser_view *view);
 static void view_fullscreen_left(struct browser_view *view);
@@ -864,7 +872,10 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static int view_drag_text(void *context, struct page *page, const struct bind_clipboard_data *data);
+static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
+static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
+static void view_drag_forget(struct browser_view *view);
+static int view_drag_at(struct browser_view *view, float x, float y, uint32_t modifiers, struct page_pointer *pointer);
 static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void view_clipboard_gone(void *context, uint64_t id);
 static int view_clipboard_read_asked(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
@@ -1282,9 +1293,7 @@ browser_view_destroy(
 		view_frames_close(view_front_frames(view->front));
 	view_prefetch_free(&view->prefetches);
 	view_preloads_free(view, 1);
-	if (view->loader != NULL)
-		page_net_destroy(view->loader);
-	page_script_left_release(&view->left);
+	view_end_loader(view);
 	wb_buffer_release(&view->title);
 
 	/*
@@ -1301,6 +1310,36 @@ browser_view_destroy(
 	/* The instance has one view less: at none it may be destroyed. */
 	view->instance->view_count--;
 	free(view);
+}
+
+/*
+ * Ends a closing view's loader, once no page and no other client of it is
+ * left.  Requests kept alive still on their way go with it to the
+ * instance, which ends it once they have (view/drain.c); the default
+ * instance, which is never destroyed, cannot wait for them, and they end
+ * with the view.
+ */
+static void
+view_end_loader(
+	struct browser_view *view)
+{
+	int error;
+
+	/* The frames' own requests are the loader's now. */
+	view_take_left(view, &view->left);
+
+	/* The loader with the requests to the instance's drain, or ended here. */
+	if (view->loader != NULL) {
+		error = ENOENT;
+		if (view->left.first != NULL && !view->instance->is_default)
+			error = view_drain_take(view->instance->drain, view->loader, &view->left);
+		if (error != 0)
+			page_net_destroy(view->loader);
+		view->loader = NULL;
+	}
+
+	/* What is left has no loader any more. */
+	page_script_left_release(&view->left);
 }
 
 /*
@@ -2031,6 +2070,11 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* A PDF viewer's zoom that has to rest before its tiles are asked. */
+	media = page_pdf_timeout(view->page);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))
@@ -2596,6 +2640,10 @@ browser_view_pointer_move(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
+	/* While the page's drag is under way the program tells where it is (browser_view_drag_over): a move left from before reaches nothing. */
+	if (view->page != NULL && view->drag_page == view->page)
+		return 0;
+
 	/* The place, and the pointer is over the view. */
 	view->pointer_x = x;
 	view->pointer_y = y;
@@ -2770,6 +2818,20 @@ view_button_effect(
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
+
+	/*
+	 * Under a drag of the page's, a release is not the page's.  A press says
+	 * the drag is over though the program did not end it (no press reaches
+	 * the window during the program's drag): it ends first.
+	 */
+	if (view->page != NULL && view->drag_page == view->page) {
+		if (!pressed)
+			return 0;
+		error = page_drag_end(view->page, BROWSER_DRAG_NONE);
+		view_drag_forget(view);
+		if (error != 0)
+			return error;
+	}
 
 	/* What a release can change (the document, or the page shown) is read before the button is carried out. */
 	generation = view_document_generation(view);
@@ -4118,6 +4180,19 @@ browser_view_key(
 	down = view_key_down_is(view, code);
 	if (down && !pressed)
 		view->down_code[0] = '\0';
+
+	/* Escape closes the bubble of an invalid control, and the page hears nothing of that press. */
+	if (view->page != NULL && page_bubble_shown(view->page)) {
+		page_bubble_key(view->page, key != NULL ? key : "", pressed, &handled);
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
+	/* Suggestions a script changed since the last painting are open or closed as they are now. */
+	if (view->page != NULL)
+		(void)page_suggest_sync(view->page);
 
 	/* An open select picker takes every key (it is drawn over the frames too), and the page hears nothing of them. */
 	if (view->page != NULL && page_picker_shown(view->page)) {
@@ -7536,6 +7611,25 @@ view_opener_settle(
 	opener_lost(view->instance->openers, frames, page_left);
 }
 
+/*
+ * Takes the requests kept alive a thread that is over left behind (a
+ * worker's, a frame's) onto the view's loader's own client, whose dispatch
+ * sends their next hops from now on.
+ */
+void
+view_take_left(
+	struct browser_view *view,
+	struct script_left *left)
+{
+	/* Nothing left, or no loader that carried them. */
+	if (left->first == NULL || view->loader == NULL)
+		return;
+
+	/* Onto the view's list, then told of any that ended already. */
+	page_script_left_move(left, &view->left, net_loader_own_client(view->loader));
+	net_loader_ring(view->loader);
+}
+
 /* Reports a view's loader (NULL when it reads every page at once); it lives as long as the view. */
 struct net_loader *
 view_loader(
@@ -7961,7 +8055,7 @@ view_make_page(
 	page_set_authenticator(made, &view_authenticator_calls, view);
 	page_set_clipboard(made, &view_clipboard_host, view);
 	if (view->callbacks.drag_text != NULL)
-		page_set_drag_text(made, view_drag_text, view);
+		page_set_drag_start(made, view_drag_start, 0, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
@@ -8652,6 +8746,9 @@ view_page_adopt(
 	page_set_color_scheme(page, view->dark);
 	page_set_window_fullscreen(page, view->window_fullscreen);
 	page_set_screen(page, (int)view->screen_width, (int)view->screen_height);
+
+	/* A drag of the page shown before is not dropped into this one. */
+	view_drag_forget(view);
 }
 
 /* Tells a page (NULL: none) whether the view is seen; a failure of its listeners is reported, as a script's. */
@@ -9748,10 +9845,13 @@ view_keep(
 	/*
 	 * A page that may not be kept is unloaded and goes (a failure of its
 	 * listeners does not keep it); a page whose script was stopped runs no
-	 * more script, so it goes without its unload.
+	 * more script, so it goes without its unload.  A page holding or waiting
+	 * for a Web Lock is let go too, so that others are not held up by it.
 	 */
 	stopped = bind_window_was_terminated(page->window);
-	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page)) {
+	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
+	    bind_windows_event_sources(page->window, page->windows) ||
+	    bind_windows_holds_locks(page->window, page->windows)) {
 		if (!stopped) {
 			(void)page_unload(page);
 			view_left_hold(view, page, index);
@@ -11828,6 +11928,14 @@ view_clipboard_callbacks(
 	return &view->callbacks;
 }
 
+/* The registry of locks of the view's instance. */
+struct view_locks *
+view_instance_locks(
+	const struct browser_view *view)
+{
+	return view->instance->locks;
+}
+
 /* The page a view shows. */
 struct page *
 view_clipboard_page(
@@ -11954,19 +12062,66 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
-/* Gives the program the selected text the page's pointer drags out (page_set_drag_text). */
+/* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
 static int
-view_drag_text(
-	void *context,
+view_drag_keep(
+	struct browser_view *view,
 	struct page *page,
 	const struct bind_clipboard_data *data)
 {
+	const struct browser_clipboard_item *item;
+	size_t index;
+	int error;
+
+	/* The forms are kept for a drop into the page, copied before the program hears of them. */
+	view_drag_forget(view);
+	error = 0;
+	for (index = 0; index < data->count && error == 0; index++) {
+		item = &data->items[index];
+		error = bind_clipboard_data_add(&view->drag_forms, item->type, item->data, item->length);
+	}
+	if (error != 0) {
+		view_drag_forget(view);
+		return error;
+	}
+	view->drag_page = page;
+
+	/* The drag has the pointer from now on: a frame of another agent lets its press go, no button of the page's is held, and no release is a click. */
+	if (view->press_frame != 0)
+		view_route_cancel(view);
+	view->press_button = -1;
+	view->buttons_down = 0U;
+	view->press_frame = 0;
+
+	/* Succeeded: the view has the forms. */
+	return 0;
+}
+
+/* Gives the program a drag the page's pointer began (page_set_drag_start). */
+static int
+view_drag_start(
+	void *context,
+	struct page *page,
+	const struct bind_clipboard_data *data,
+	unsigned allowed)
+{
 	struct browser_view *view;
+	const struct browser_clipboard_item *plain;
+	int error;
+
+	/* The program's drag is of text, and is not told what may be done with it. */
+	UNUSED_PARAMETER(allowed);
 
 	/* Only the page shown has a person dragging. */
 	view = context;
 	if (page != view->page || view->callbacks.drag_text == NULL)
-		return 0;
+		return ENOTSUP;
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	if (plain == NULL)
+		return ENOTSUP;
+	error = view_drag_keep(view, page, data);
+	if (error != 0)
+		return error;
 
 	/* The program starts its drag, while the button is held. */
 	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
@@ -11982,8 +12137,211 @@ view_remote_drag_text(
 	struct page *page,
 	const struct bind_clipboard_data *data)
 {
+	int error;
+
 	/* A frame of a page the view shows no more drags nothing. */
-	(void)view_drag_text(view, page, data);
+	if (page != view->page || view->callbacks.drag_text == NULL)
+		return;
+
+	/* The page's drag is of no editing host of its own, and fires no event. */
+	error = page_drag_take(page, data);
+	if (error == 0)
+		error = view_drag_keep(view, page, data);
+	if (error != 0) {
+		page_drag_forget(page);
+		view_drag_forget(view);
+		return;
+	}
+	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
+}
+
+/* Lets the view's own drag go. */
+static void
+view_drag_forget(
+	struct browser_view *view)
+{
+	/* No drag, and none of its forms. */
+	view->drag_page = NULL;
+	bind_clipboard_data_release(&view->drag_forms);
+}
+
+/*
+ * Gets the page ready for the view's own drag at a point of the view: 1 and
+ * the pointer's place there when the drag is of the page shown and the point
+ * is on it, 0 otherwise.
+ */
+static int
+view_drag_at(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	struct page_pointer *pointer)
+{
+	int width;
+	int height;
+
+	/* Only the drag of the page shown. */
+	if (view->page == NULL || view->drag_page != view->page)
+		return 0;
+
+	/* The boxes are the page's as it is now. */
+	if (view_update(view) != 0 || view->page == NULL || view->drag_page != view->page)
+		return 0;
+	view_pointer_at(view, x, y, 0, modifiers, pointer);
+
+	/* On the page. */
+	width = (int)layout_to_px(view->page->layout.viewport_width);
+	height = (int)layout_to_px(view->page->layout.viewport_height);
+	if (pointer->client_x < 0 || pointer->client_y < 0 || pointer->client_x >= width || pointer->client_y >= height)
+		return 0;
+
+	/* Succeeded: the drag is at the point. */
+	return 1;
+}
+
+/* The view's own drag moves over the view: what a drop there would do is told (drag_answer). */
+int
+browser_view_drag_over(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	unsigned flags)
+{
+	struct page_pointer pointer;
+	unsigned action;
+	int windowed;
+	int error;
+	int at;
+
+	/* A view of its own threads: the program's thread only queues the move. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_drag_over(view, x, y, modifiers, flags);
+		return error;
+	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* The page's answer for the point, none for a drag it does not take. */
+	action = BROWSER_DRAG_NONE;
+	error = 0;
+	at = view_drag_at(view, x, y, modifiers, &pointer);
+	if (at)
+		error = page_drag_over(view->page, &pointer, &view->drag_forms, (flags & BROWSER_DRAG_OWN) != 0U, &action);
+	else if (view->page != NULL)
+		page_drag_leave(view->page);
+	if (error != 0)
+		return error;
+	if (view->callbacks.drag_answer != NULL)
+		view->callbacks.drag_answer(view->callbacks.context, view, action);
+
+	/* Succeeded: the program knows what a drop would do. */
+	return 0;
+}
+
+/* The drag left the view. */
+int
+browser_view_drag_leave(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread only queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_drag_leave(view);
+		return error;
+	}
+
+	/* The page lets go of the place. */
+	if (view->page != NULL)
+		page_drag_leave(view->page);
+
+	/* Succeeded: the drag is off the page. */
+	return 0;
+}
+
+/* The view's own drag is dropped at a point of the view: the page takes it, and the drag is over. */
+int
+browser_view_drag_drop(
+	struct browser_view *view,
+	float x,
+	float y,
+	uint32_t modifiers,
+	unsigned flags)
+{
+	struct page_pointer pointer;
+	unsigned action;
+	int windowed;
+	int ended;
+	int error;
+	int at;
+
+	/* A view of its own threads: the program's thread only queues the drop. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_drag_drop(view, x, y, modifiers, flags);
+		return error;
+	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* The drop. */
+	at = view_drag_at(view, x, y, modifiers, &pointer);
+	if (!at)
+		return 0;
+	error = page_drag_drop(view->page, &pointer, &view->drag_forms, (flags & BROWSER_DRAG_OWN) != 0U, &action);
+
+	/* The drag is over, and its source told so; the page as the drop left it is drawn again. */
+	ended = 0;
+	if (view->page != NULL)
+		ended = page_drag_end(view->page, action);
+	view_drag_forget(view);
+	view_changed(view);
+	if (error != 0)
+		return error;
+	if (ended != 0)
+		return ended;
+
+	/* Succeeded: the page has what was dropped, or took nothing. */
+	return 0;
+}
+
+/* The drag is over, with what was done with it (BROWSER_DRAG_NONE: not dropped, or not started). */
+int
+browser_view_drag_end(
+	struct browser_view *view,
+	unsigned action)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread only queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_drag_end(view, action);
+		return error;
+	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* The drag of the page shown ends; one a drop ended already is gone. */
+	error = 0;
+	if (view->page != NULL && view->drag_page == view->page)
+		error = page_drag_end(view->page, action);
+	view_drag_forget(view);
+	view_changed(view);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: nothing is dragged. */
+	return 0;
 }
 
 /* Puts the forms a page copies on the program's clipboard (page_clipboard_host). */
@@ -13946,6 +14304,15 @@ view_key_default(
 	if (action != VIEW_HISTORY_NONE) {
 		view_history_do(view, action);
 		return 0;
+	}
+
+	/* A PDF's viewer at the focus takes its zoom keys and the arrows across. */
+	if (view->page != NULL) {
+		handled = page_pdf_key(view->page, key, view_bind_modifiers(modifiers));
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
 	}
 
 	/* The rest need a page, and neither Alt nor Meta. */

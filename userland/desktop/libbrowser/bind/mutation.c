@@ -64,7 +64,9 @@ enum mutation_record_kind {
 	MUTATION_RECORD_CHILD_LIST,
 	MUTATION_RECORD_CHARACTER_DATA,
 	/* A built custom element changed Documents: previous is the old Document and next the new one (the custom elements' observer only). */
-	MUTATION_RECORD_ADOPTED
+	MUTATION_RECORD_ADOPTED,
+	/* A node moved inside its Document's tree (the custom elements' observer only). */
+	MUTATION_RECORD_MOVED
 };
 
 /* Which registrations of one observer a purge removes from a list. */
@@ -204,6 +206,8 @@ struct mutation_custom_check {
 	size_t removed_count;
 	struct mutation_observer *observer;
 	int concerns;
+	/* The change is half of a move, which the custom elements' observer hears of on its own. */
+	int moving;
 };
 
 /* The nodes one side of a childList record names: none, one (kept inline) or many. */
@@ -322,12 +326,12 @@ static const struct vm_cell_type mutation_record_type = {
 
 /* Only the object an observer's constructor made carries this operation identity. */
 static const struct vm_native_operations mutation_observer_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 /* Only the object a record was published as carries this operation identity. */
 static const struct vm_native_operations mutation_record_native = {
-	NULL, NULL, NULL, NULL, NULL
+	NULL, NULL, NULL, NULL, NULL, NULL, NULL
 };
 
 static int mutation_observer_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -391,6 +395,7 @@ static int mutation_matches_add(struct mutation_matches *matches, struct mutatio
 static void mutation_matches_release(struct mutation_matches *matches);
 static int mutation_observed(struct dom_node *node);
 static int mutation_custom_skips(struct mutation_observer *observer, struct mutation_custom_check *check);
+static int mutation_custom_tree(struct dom_node *root, struct mutation_observer *observer);
 static int mutation_character_matches(struct dom_node *node, struct mutation_matches *matches);
 static int mutation_transient_add(struct dom_node *node, const struct mutation_registration *source);
 static int mutation_record_create(struct vm_heap *heap, int kind, struct dom_node *target, struct mutation_record **record);
@@ -914,6 +919,53 @@ bind_mutation_adopted(
 }
 
 /*
+ * Queues a record of a node that moved inside its Document for the custom
+ * elements' observer of its window, when a definition may concern an element
+ * in the moved tree.
+ */
+int
+bind_mutation_moved(
+	struct dom_node *node)
+{
+	struct bind_window *window;
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *owner;
+	struct vm_cell *root;
+	int concerns;
+	int status;
+
+	/* Only a window with a definition watches. */
+	window = bind_document_window(node->document);
+	if (window == NULL || window->detached || window->custom_observer == NULL)
+		return 0;
+	observer = (struct mutation_observer *)window->custom_observer;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	concerns = mutation_custom_tree(node, observer);
+	if (!concerns)
+		return 0;
+	owner = mutation_owner_window(observer);
+	if (owner == NULL)
+		return 0;
+
+	/* The moved tree stays alive while the record is made. */
+	root = &node->cell;
+	status = vm_heap_add_root(node->document->heap, &root);
+	if (status != 0)
+		return status;
+	status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_MOVED, node, &record);
+	if (status == 0)
+		status = mutation_record_publish(observer, owner, record);
+	vm_heap_remove_root(node->document->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the observer hears of the move. */
+	return 0;
+}
+
+/*
  * Meets the observers that watch the character data of a node: those registered
  * on it and on the ancestors that watch their subtree.
  *
@@ -1158,6 +1210,10 @@ mutation_custom_skips(
 	if (observer == NULL || !observer->custom)
 		return 0;
 
+	/* A move is one record of its own to that observer, not a removal and an insertion. */
+	if (check->moving)
+		return 1;
+
 	/* The answer is found once for each observer asked (the shadow roots it watches are its own). */
 	if (check->observer != observer) {
 		check->observer = observer;
@@ -1224,6 +1280,7 @@ bind_mutation_children(
 	check.removed_count = removed_count;
 	check.observer = NULL;
 	check.concerns = 0;
+	check.moving = parent->document->moving;
 	transient = 0;
 	status = 0;
 	for (ancestor = parent;
@@ -2739,13 +2796,15 @@ mutation_record_type_get(
 	if (status != 0)
 		return status;
 
-	/* The three kinds have their own names. */
+	/* Each kind has its own name. */
 	if (record->kind == MUTATION_RECORD_ATTRIBUTES) {
 		status = bind_string(realm, "attributes", result);
 	} else if (record->kind == MUTATION_RECORD_CHARACTER_DATA) {
 		status = bind_string(realm, "characterData", result);
 	} else if (record->kind == MUTATION_RECORD_ADOPTED) {
 		status = bind_string(realm, "adopted", result);
+	} else if (record->kind == MUTATION_RECORD_MOVED) {
+		status = bind_string(realm, "moved", result);
 	} else {
 		status = bind_string(realm, "childList", result);
 	}

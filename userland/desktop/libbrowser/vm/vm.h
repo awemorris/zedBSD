@@ -937,6 +937,9 @@ struct vm_descriptor {
  *   and so collect.
  * - prevent_extensions says whether it is allowed, and nothing else: it makes
  *   nothing and never collects, so its caller goes on with the pointer it has.
+ * - get_index and put_index (each may be NULL) are the interpreter's short way
+ *   to an element at a non-negative int32 index: they run no script, make
+ *   nothing and never collect.
  */
 struct vm_native_operations {
 	int (*get_own)(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -944,6 +947,10 @@ struct vm_native_operations {
 	int (*define)(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 	int (*delete)(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 	int (*prevent_extensions)(struct vm_object *object, int *allowed);
+	/* The element at an index, for a[i] without a key, script or an allocation: 1 with the answer (undefined past the elements), 0 for the ordinary way. */
+	int (*get_index)(struct vm_object *object, uint32_t index, vm_value *value);
+	/* A value written to the element at an index the same way: 1 when done (nothing is written past the elements), 0 for the ordinary way with nothing written. */
+	int (*put_index)(struct vm_object *object, uint32_t index, vm_value value);
 };
 
 /*
@@ -1164,6 +1171,12 @@ struct vm_lazy_frame {
  */
 typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
 
+/*
+ * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's
+ * string): 1 with *string the code, else 0.  It runs nothing and allocates nothing; the string lives as long as the value.
+ */
+typedef int (*vm_code_like)(struct vm_realm *realm, vm_value value, vm_value *string);
+
 /* Reads the host's current time for Date, in milliseconds since 1970. */
 typedef double (*vm_host_clock)(struct vm_realm *realm);
 
@@ -1244,6 +1257,8 @@ struct vm_realm {
 	vm_lazy_make lazy_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */
+	vm_code_like code_like;
 	/* The host's clock that Date reads (NULL: the system's clock). */
 	vm_host_clock host_clock;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */
@@ -1492,6 +1507,7 @@ int vm_string_append_units(const struct vm_string *string, struct wb_units *unit
 /* Atoms (atom.c). */
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+int vm_key_from_units(struct vm_heap *heap, const uint16_t *units, size_t length, vm_value *key);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 
 /* Says that several threads make atoms and strings in the heap from now on, each only while held says it may; NULL: one thread again. */
@@ -1881,6 +1897,7 @@ int vm_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
 int vm_iter_start_method(struct vm_realm *realm, vm_value value, vm_value method, vm_value *iterator);
 int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator, int *sync);
 int vm_iter_next(struct vm_realm *realm, vm_value iterator, vm_value *value, int *done);
+int vm_iter_skip(struct vm_realm *realm, vm_value iterator);
 int vm_iter_close(struct vm_realm *realm, vm_value iterator, int quiet);
 vm_value vm_symbol_key(const struct vm_realm *realm, int which);
 int vm_iter_rest(struct vm_realm *realm, vm_value iterator, vm_value *array);

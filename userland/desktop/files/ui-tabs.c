@@ -6,7 +6,7 @@
  */
 
 /*
- * The tabs of a window (spec §30, design §3).  A new tab opens beside the
+ * The tabs of a window.  A new tab opens beside the
  * one shown, at the place given; closing the last tab closes the window.
  * While the window has two tabs or more, a row of tabs runs across the top
  * of the content panel, which they switch: equal shares of its width, the

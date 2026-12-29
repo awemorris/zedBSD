@@ -8,6 +8,7 @@
 /* Canonical SVG text interfaces count live native addressable UTF16 data in its actual CSS context. */
 
 #include "bind/internal.h"
+#include "bind/svg-reflect.h"
 #include "css/css.h"
 
 #include <errno.h>
@@ -36,9 +37,24 @@ static const struct bind_constant svg_text_constants[] = {
 
 /* SVGElement includes HTMLOrSVGElement (dataset) and ElementCSSInlineStyle (style), as HTMLElement does. */
 static const struct bind_attribute svg_element_attributes[] = {
+    {"ownerSVGElement", bind_svg_owner_element_get, NULL},
+    {"viewportElement", bind_svg_viewport_element_get, NULL},
     {"dataset", bind_dataset, NULL},
     {"style", bind_style, bind_style_set},
     {NULL, NULL, NULL}};
+
+/* The geometry of SVG's graphics elements: where they are and which viewports they are in (svg-geometry.c). */
+static const struct bind_attribute svg_graphics_attributes[] = {
+    {"transform", bind_svg_graphics_transform_get, NULL},
+    {"nearestViewportElement", bind_svg_nearest_viewport_get, NULL},
+    {"farthestViewportElement", bind_svg_farthest_viewport_get, NULL},
+    {NULL, NULL, NULL}};
+
+static const struct bind_operation svg_graphics_operations[] = {
+    {"getBBox", 0, bind_svg_get_bbox},
+    {"getCTM", 0, bind_svg_get_ctm},
+    {"getScreenCTM", 0, bind_svg_get_screen_ctm},
+    {NULL, 0, NULL}};
 
 /* Canonical SVG nodes inherit Element and have the inline style and dataset members of their mixins. */
 const struct bind_interface bind_svg_element_interface = {
@@ -46,7 +62,7 @@ const struct bind_interface bind_svg_element_interface = {
 
 /* Supported graphical SVG text nodes have their actual inherited interface identity. */
 const struct bind_interface bind_svg_graphics_element_interface = {
-    "SVGGraphicsElement", BIND_SVG_ELEMENT, 0, NULL, NULL, NULL, NULL};
+    "SVGGraphicsElement", BIND_SVG_ELEMENT, 0, NULL, svg_graphics_attributes, svg_graphics_operations, NULL};
 
 /* Only real text-content nodes expose the supported addressable-character operation. */
 const struct bind_interface bind_svg_text_content_element_interface = {

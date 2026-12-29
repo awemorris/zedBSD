@@ -508,6 +508,7 @@ static void engine_video_reset(struct media_engine *engine);
 static int engine_queue_full(const struct media_engine *engine);
 static void engine_wait_room(struct media_engine *engine);
 static void engine_idle(struct media_engine *engine, unsigned milliseconds);
+static void engine_idle_unopened(struct media_engine *engine);
 static unsigned engine_ring_limit(const struct media_engine *engine);
 static void engine_deblock_follow(struct media_engine *engine, double clock, int playing);
 static void engine_deblock_choose(struct media_engine *engine, unsigned deblock, double clock);
@@ -1256,7 +1257,7 @@ engine_run(
 		if (stop)
 			break;
 		if (opened != 0) {
-			media_os_sleep_ms(ENGINE_WAIT_MS * 5);
+			engine_idle_unopened(engine);
 			continue;
 		}
 
@@ -1272,7 +1273,7 @@ engine_run(
 			stop = 1;
 		media_os_mutex_unlock(&engine->lock);
 		if (stop) {
-			media_os_sleep_ms(ENGINE_WAIT_MS * 5);
+			engine_idle(engine, ENGINE_WAIT_MS * 5);
 			continue;
 		}
 
@@ -4027,6 +4028,22 @@ engine_idle(
 	media_os_mutex_lock(&engine->lock);
 	if (!engine->quit && !engine->seek_wanted)
 		media_os_cond_wait_for(&engine->ready, &engine->lock, milliseconds);
+	media_os_mutex_unlock(&engine->lock);
+}
+
+/*
+ * Waits for the end of the thread of a file that did not open, which wakes it
+ * at once.  A seek asked of such an engine is never carried out, so it is not
+ * looked at (looking would keep the thread running).
+ */
+static void
+engine_idle_unopened(
+	struct media_engine *engine)
+{
+	/* Woken by the end of the thread, or after the wait. */
+	media_os_mutex_lock(&engine->lock);
+	if (!engine->quit)
+		media_os_cond_wait_for(&engine->ready, &engine->lock, ENGINE_WAIT_MS * 5);
 	media_os_mutex_unlock(&engine->lock);
 }
 

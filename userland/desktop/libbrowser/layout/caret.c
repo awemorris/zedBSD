@@ -231,6 +231,7 @@ layout_fragment_shape(
 	const uint16_t *text;
 	size_t length;
 	size_t base;
+	unsigned joins;
 
 	/* The fragment's own text, unless it lies where the box's text has it. */
 	box = fragment->box;
@@ -246,7 +247,8 @@ layout_fragment_shape(
 		length = box->text_length;
 		base = fragment->unit;
 	}
-	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, 0);
+	joins = layout_shape_joins(layout_letter_spacing(fragment->box->style), layout_stands_upright(fragment->box));
+	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, joins);
 	return base;
 }
 
@@ -300,11 +302,11 @@ caret_advance(
 			if (fragment->length == shaped.units)
 				pen = fragment->width;
 			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
-				pen += (layout_unit)glyph.advance_units * 8;
+				pen += layout_glyph_advance(tree->text, fragment->box, &fragment->font, 0x20U, &glyph) * 8;
 			continue;
 		}
 		if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0)
-			pen += (layout_unit)glyph.advance_units;
+			pen += layout_glyph_advance(tree->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 		if (layout_word_separator(shaped.code_point))
 			pen += word;
 	}
@@ -1215,9 +1217,9 @@ caret_pick_text(
 				if (fragment->length == shaped.units)
 					advance = fragment->width;
 				else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
-					advance += (layout_unit)glyph.advance_units * 8;
+					advance += layout_glyph_advance(tree->text, fragment->box, &fragment->font, 0x20U, &glyph) * 8;
 			} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
-				advance += (layout_unit)glyph.advance_units;
+				advance += layout_glyph_advance(tree->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 			}
 			if (layout_word_separator(shaped.code_point))
 				advance += word;

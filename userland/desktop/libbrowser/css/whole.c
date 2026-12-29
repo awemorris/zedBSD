@@ -98,6 +98,24 @@ enum {
 /* The words that say one longhand of a layer (NULL-ended lists). */
 static const char *const whole_repeats[] = { "repeat", "no-repeat", "space", "round", "repeat-x", "repeat-y", NULL };
 static const char *const whole_attachments[] = { "scroll", "fixed", "local", NULL };
+
+/* The longhands of border-image, in the order it writes them, and what each is when nothing says it. */
+static const char *const whole_border_image_names[] = {
+	"border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", NULL
+};
+static const char *const whole_border_image_absent[] = { "none", "100%", "1", "0", "stretch", NULL };
+static const char *const whole_tiles[] = { "stretch", "repeat", "round", "space", NULL };
+static const char *const whole_fill[] = { "fill", NULL };
+static const char *const whole_none[] = { "none", NULL };
+
+enum {
+	WHOLE_BI_SOURCE,
+	WHOLE_BI_SLICE,
+	WHOLE_BI_WIDTH,
+	WHOLE_BI_OUTSET,
+	WHOLE_BI_REPEAT,
+	WHOLE_BI_COUNT
+};
 static const char *const whole_edges[] = { "left", "right", "top", "bottom", "center", NULL };
 static const char *const whole_sizes[] = { "auto", "contain", "cover", NULL };
 static const char *const whole_boxes[] = {
@@ -132,6 +150,12 @@ static const char *const whole_stretches[] = {
 };
 static const char *const whole_wide[] = { "inherit", "initial", "unset", "revert", "revert-layer", NULL };
 static const char *const whole_dynamic[] = { "var", "env", "attr", "if", NULL };
+
+static int whole_border_image(const uint16_t *units, const struct css_token *tokens, size_t count, struct wb_units *parts, int *known);
+static int whole_tidy_sides(const struct wb_units *value, int repeat, struct wb_units *out);
+static int whole_same_words(const struct wb_units *value, const size_t *starts, const size_t *ends, size_t one, size_t other);
+static int whole_join_border_image(const struct css_whole *whole, struct wb_units *out);
+static int whole_say(struct wb_units *out, size_t base, const struct wb_units *item);
 
 /* Appends ASCII text to a unit buffer. */
 static int
@@ -673,6 +697,10 @@ css_whole_split(
 		whole->names = whole_font_names;
 		whole->absent = whole_font_absent;
 		whole->kind = CSS_WHOLE_FONT;
+	} else if (vm_string_equal_ascii(shorthand, "border-image")) {
+		whole->names = whole_border_image_names;
+		whole->absent = whole_border_image_absent;
+		whole->kind = CSS_WHOLE_BORDER_IMAGE;
 	} else if (vm_string_equal_ascii(shorthand, "background-position") || vm_string_equal_ascii(shorthand, "mask-position")) {
 		whole->names = vm_string_equal_ascii(shorthand, "mask-position") ? whole_mask_position_names : whole_background_position_names;
 		whole->absent = whole_position_absent;
@@ -714,6 +742,15 @@ css_whole_split(
 	for (index = first; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_FUNCTION && whole_named(&tokens[index], whole_dynamic))
 			goto done;
+	}
+
+	/* border-image has one layer and parts told apart by their kind. */
+	if (whole->kind == CSS_WHOLE_BORDER_IMAGE) {
+		known = 0;
+		error = whole_border_image(text.data, tokens + first, count - first, whole->parts, &known);
+		whole->layers = 1;
+		*found = error == 0 && known;
+		goto done;
 	}
 
 	/* The positions, which have a reader of their own. */
@@ -789,6 +826,241 @@ done:
 		wb_units_release(&layer[part]);
 	wb_arena_release(&arena);
 	wb_units_release(&text);
+	return error;
+}
+
+/*
+ * Cuts the value of border-image into its five longhands' words: an image (or none), the slice with its width and
+ * outset after slashes, and the repeat, in any order.  A part nothing says is its initial value.  *known is 0 for a
+ * word that is none of them.
+ */
+static int
+whole_border_image(
+	const uint16_t *units,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_units *parts,
+	int *known)
+{
+	const struct css_token *token;
+	struct wb_units tidy;
+	size_t index;
+	size_t length;
+	size_t part;
+	int after;
+	int slashes;
+	int error;
+
+	*known = 0;
+	after = WHOLE_BI_SLICE;
+	slashes = 0;
+	error = 0;
+	for (index = 0; index < count && error == 0; index += length) {
+		token = &tokens[index];
+		length = 1U;
+		if (token->type == CSS_TOKEN_WHITESPACE)
+			continue;
+		length = whole_component(token, count - index);
+		if (token->type == CSS_TOKEN_DELIM && token->delim == '/') {
+			/* The width follows the first slash and the outset the second. */
+			slashes++;
+			if (slashes > 2)
+				return 0;
+			after = slashes == 1 ? WHOLE_BI_WIDTH : WHOLE_BI_OUTSET;
+			continue;
+		}
+		if (whole_word(token, whole_tiles)) {
+			part = WHOLE_BI_REPEAT;
+			after = WHOLE_BI_SLICE;
+		} else if (token->type == CSS_TOKEN_URL || whole_word(token, whole_none) ||
+		    (token->type == CSS_TOKEN_FUNCTION && whole_named(token, whole_images))) {
+			part = WHOLE_BI_SOURCE;
+			after = WHOLE_BI_SLICE;
+		} else if (whole_word(token, whole_fill)) {
+			part = WHOLE_BI_SLICE;
+		} else if (whole_number(token) || (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "auto"))) {
+			part = (size_t)after;
+		} else {
+			return 0;
+		}
+		error = whole_take(&parts[part], units, token, length);
+	}
+	if (error != 0)
+		return error;
+
+	/* The parts not said, and each said one as the longhand writes it. */
+	for (part = 0; part < WHOLE_BI_COUNT && error == 0; part++) {
+		if (parts[part].length == 0) {
+			error = whole_put(&parts[part], whole_border_image_absent[part]);
+			continue;
+		}
+		if (part == WHOLE_BI_SOURCE)
+			continue;
+		wb_units_init(&tidy);
+		error = whole_tidy_sides(&parts[part], part == WHOLE_BI_REPEAT, &tidy);
+		if (error == 0) {
+			parts[part].length = 0;
+			error = wb_units_append(&parts[part], tidy.data, tidy.length);
+		}
+		wb_units_release(&tidy);
+	}
+	*known = error == 0;
+	return error;
+}
+
+/*
+ * Writes the words of a part of border-image shortest: fill last, two repeat keywords that are the same once, and four
+ * sides as margin writes them.  A value this does not understand is written as it is.
+ */
+static int
+whole_tidy_sides(
+	const struct wb_units *value,
+	int repeat,
+	struct wb_units *out)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t starts[6];
+	size_t ends[6];
+	size_t count;
+	size_t index;
+	size_t length;
+	size_t sides;
+	size_t at;
+	int fill;
+	int error;
+
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, value->data, value->length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	while (count > 0 && (tokens[count - 1U].type == CSS_TOKEN_EOF || tokens[count - 1U].type == CSS_TOKEN_WHITESPACE))
+		count--;
+
+	/* The words, fill apart. */
+	sides = 0;
+	fill = 0;
+	for (index = 0; index < count; index += length) {
+		length = 1U;
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		length = whole_component(&tokens[index], count - index);
+		if (whole_word(&tokens[index], whole_fill)) {
+			fill++;
+			continue;
+		}
+		if (sides == 4U || tokens[index].type == CSS_TOKEN_COMMA ||
+		    (tokens[index].type == CSS_TOKEN_FUNCTION && whole_named(&tokens[index], whole_dynamic)))
+			break;
+		starts[sides] = tokens[index].source_start;
+		ends[sides] = tokens[index + length - 1U].source_end;
+		sides++;
+	}
+	if (index < count || sides == 0 || fill > 1 || (repeat && sides > 2U)) {
+		error = wb_units_append(out, value->data, value->length);
+		goto done;
+	}
+
+	/* A side that is the one it would copy is left out. */
+	if (sides == 4U && whole_same_words(value, starts, ends, 3, 1))
+		sides = 3U;
+	if (sides == 3U && whole_same_words(value, starts, ends, 2, 0))
+		sides = 2U;
+	if (sides == 2U && whole_same_words(value, starts, ends, 1, 0))
+		sides = 1U;
+	for (at = 0; at < sides && error == 0; at++) {
+		if (at != 0)
+			error = whole_put(out, " ");
+		if (error == 0)
+			error = wb_units_append(out, value->data + starts[at], ends[at] - starts[at]);
+	}
+	if (error == 0 && fill != 0)
+		error = whole_put(out, " fill");
+
+done:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/* Tells whether two words of a value are written the same. */
+static int
+whole_same_words(
+	const struct wb_units *value,
+	const size_t *starts,
+	const size_t *ends,
+	size_t one,
+	size_t other)
+{
+	size_t length;
+
+	length = ends[one] - starts[one];
+	return length == ends[other] - starts[other] &&
+	    memcmp(value->data + starts[one], value->data + starts[other], length * sizeof(uint16_t)) == 0;
+}
+
+/* Writes border-image from its longhands' words, leaving out the initial ones (all of them is none). */
+static int
+whole_join_border_image(
+	const struct css_whole *whole,
+	struct wb_units *out)
+{
+	int said[WHOLE_BI_COUNT];
+	size_t base;
+	size_t part;
+	int error;
+
+	for (part = 0; part < WHOLE_BI_COUNT; part++)
+		said[part] = !whole_is(&whole->parts[part], whole_border_image_absent[part]);
+	base = out->length;
+	error = 0;
+	if (said[WHOLE_BI_SOURCE])
+		error = whole_say(out, base, &whole->parts[WHOLE_BI_SOURCE]);
+
+	/* The slice goes with a width or an outset, which follow it after slashes. */
+	if (error == 0 && (said[WHOLE_BI_SLICE] || said[WHOLE_BI_WIDTH] || said[WHOLE_BI_OUTSET]))
+		error = whole_say(out, base, &whole->parts[WHOLE_BI_SLICE]);
+	if (error == 0 && (said[WHOLE_BI_WIDTH] || said[WHOLE_BI_OUTSET]))
+		error = whole_put(out, " /");
+	if (error == 0 && said[WHOLE_BI_WIDTH])
+		error = whole_say(out, base, &whole->parts[WHOLE_BI_WIDTH]);
+	if (error == 0 && said[WHOLE_BI_OUTSET]) {
+		error = whole_put(out, " /");
+		if (error == 0)
+			error = whole_say(out, base, &whole->parts[WHOLE_BI_OUTSET]);
+	}
+	if (error == 0 && said[WHOLE_BI_REPEAT])
+		error = whole_say(out, base, &whole->parts[WHOLE_BI_REPEAT]);
+	if (error == 0 && out->length == base)
+		error = whole_put(out, "none");
+	return error;
+}
+
+/*
+ * Writes a longhand of border-image as it is written shortest (css_whole_split writes the shorthand's parts the same
+ * way); *handled is 0 for another property.
+ */
+int
+css_border_image_tidy(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_units source;
+	int repeat;
+	int error;
+
+	*handled = 0;
+	repeat = vm_string_equal_ascii(name, "border-image-repeat");
+	if (!repeat && !vm_string_equal_ascii(name, "border-image-slice") &&
+	    !vm_string_equal_ascii(name, "border-image-width") && !vm_string_equal_ascii(name, "border-image-outset"))
+		return 0;
+	wb_units_init(&source);
+	error = vm_string_append_units(value, &source);
+	if (error == 0)
+		error = whole_tidy_sides(&source, repeat, out);
+	wb_units_release(&source);
+	*handled = error == 0;
 	return error;
 }
 
@@ -1214,6 +1486,9 @@ css_whole_join(
 		}
 		return whole_join_font(whole, out);
 	}
+
+	if (whole->kind == CSS_WHOLE_BORDER_IMAGE)
+		return whole_join_border_image(whole, out);
 
 	/* The layers of each (a value of one layer is that layer). */
 	for (part = 0; part < CSS_WHOLE_MAX; part++)

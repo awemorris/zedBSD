@@ -41,8 +41,20 @@
 #define CANVAS_LOG_PICTURE_BYTES_MAX	((size_t)8U * 1024U * 1024U)
 #define CANVAS_LOG_PICTURE_SIDE_MAX	1920
 #define CANVAS_LOG_BYTES_MIN		((size_t)1U * 1024U * 1024U)
-#define CANVAS_LOG_INSTANCE_BYTES	48U
+#define CANVAS_LOG_INSTANCE_BYTES	64U
 #define CANVAS_LOG_RAMPS_MAX		64U
+
+/*
+ * The largest part of a picture drawImage records by pointing at it (its
+ * side and its bytes), and how much of such pictures a record holds before it
+ * is given up: the bytes and the number of the different parts, and the bytes
+ * of the whole pictures they are of.
+ */
+#define CANVAS_PLACED_SIDE_MAX		2048
+#define CANVAS_PLACED_BYTES_MAX		((size_t)4U * 1024U * 1024U)
+#define CANVAS_LOG_PLACED_BYTES_MAX	((size_t)8U * 1024U * 1024U)
+#define CANVAS_LOG_PLACED_COUNT_MAX	1024U
+#define CANVAS_LOG_SOURCES_BYTES_MAX	((size_t)64U * 1024U * 1024U)
 
 /*
  * Where a drawing writes its pixels: the pixel (x, y) of the canvas, inside
@@ -108,6 +120,54 @@ struct canvas_fill {
 	struct canvas_ramp *ramp;
 };
 
+/*
+ * A picture placed on the canvas by drawImage: the pixels of it the sampling
+ * reads (left, top, right, bottom; the edge ones stand for what lies beyond),
+ * the rectangle drawn into and the pixels of it drawn (cut to the canvas and
+ * the clip), and the map of a point p of the canvas to the picture's point
+ * s + (p - d) / scale, with the global alpha and whether it is smoothed.
+ */
+struct canvas_placement {
+	int source[4];
+	double dest[4];
+	int area[4];
+	double sx;
+	double sy;
+	double dx;
+	double dy;
+	double scale_x;
+	double scale_y;
+	double alpha;
+	int smooth;
+};
+
+/*
+ * A part of a picture, told apart from every other: the picture's serial,
+ * the size of the pixels read (its own, or a smaller copy's) and the part of
+ * them (left, top, right, bottom).
+ */
+struct canvas_key {
+	uint64_t serial;
+	int width;
+	int height;
+	int part[4];
+};
+
+/* A slot of a table of keys (serial 0 for an empty one): the key, what is kept with it, and how many keys were added before. */
+struct canvas_key_slot {
+	struct canvas_key key;
+	uint32_t x;
+	uint32_t y;
+	size_t order;
+};
+
+/* An open table of keys, its capacity 0 or a power of two, at most half full. */
+struct canvas_keys {
+	struct canvas_key_slot *slots;
+	size_t capacity;
+	size_t count;
+};
+
 /* How the quads of a run change the pixels. */
 enum canvas_run_kind {
 	CANVAS_RUN_OVER,
@@ -135,8 +195,9 @@ struct canvas_quad {
 /*
  * Quads drawn one after the other in one way.  picture (one whose hold is
  * not NULL) is what they show in place of their colors: the texel at the
- * pixel less (picture_x, picture_y).  fill (not NULL) paints each pixel of
- * them by a gradient in place of their colors.
+ * pixel less (picture_x, picture_y), or, when placed is set, the picture
+ * sampled as placement says (its one quad the pixels drawn).  fill (not NULL)
+ * paints each pixel of them by a gradient in place of their colors.
  */
 struct canvas_run {
 	int kind;
@@ -147,6 +208,8 @@ struct canvas_run {
 	struct img_bitmap picture;
 	int picture_x;
 	int picture_y;
+	int placed;
+	struct canvas_placement placement;
 	struct canvas_fill *fill;
 };
 
@@ -225,6 +288,11 @@ struct canvas_log {
 	struct canvas_ramp *ramps[CANVAS_LOG_RAMPS_MAX];
 	size_t ramp_count;
 	int ramps_over;
+	/* The parts of pictures placed, and the whole pictures they are of (their keys' parts empty); what they take. */
+	struct canvas_keys keys;
+	size_t placed_bytes;
+	size_t placed_count;
+	size_t source_bytes;
 };
 
 /* The record and its frames (canvas-log.c). */
@@ -234,6 +302,12 @@ void canvas_log_clear(struct canvas_log *log, uint32_t ground);
 int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 int canvas_log_fill(struct canvas_log *log, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
+int canvas_log_placed(struct canvas_log *log, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *placement);
+struct canvas_key_slot *canvas_keys_find(const struct canvas_keys *keys, const struct canvas_key *key);
+int canvas_keys_add(struct canvas_keys *keys, const struct canvas_key *key, uint32_t x, uint32_t y);
+int canvas_keys_forget(struct canvas_keys *keys, size_t keep);
+void canvas_keys_empty(struct canvas_keys *keys);
+void canvas_keys_release(struct canvas_keys *keys);
 int canvas_log_present(struct canvas_log *log);
 int canvas_present(const struct img_bitmap *bitmap);
 int canvas_shown(const struct img_bitmap *bitmap, struct img_bitmap *shown);

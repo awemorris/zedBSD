@@ -10,7 +10,9 @@
  * the attributes scripts have asked for, the getters of the table's members
  * of the SVG elements, and the members of the SVGAnimated* objects and of the
  * SVGRect, SVGPreserveAspectRatio and SVGTransformList objects they give.
- * Lengths are in svg-length.c, which shares these records.
+ * Lengths are in svg-length.c, which shares these records.  The members of a
+ * transform list are written in the script group "svg-values", which reads
+ * the attribute through the natives here.
  *
  * Every value is read from the content attribute when it is asked for and
  * written to it, so the two never differ.  An attribute that is missing or
@@ -41,6 +43,12 @@
 
 /* The most a serialized rectangle or preserveAspectRatio takes. */
 #define SVG_REFLECT_TEXT_MAX		160U
+
+/* The numbers that describe one transform: the type, the count of written arguments and six arguments. */
+#define SVG_REFLECT_ENTRY		8U
+
+/* The room for transforms a list starts with. */
+#define SVG_REFLECT_ENTRIES		4U
 
 /* The values of the parts of preserveAspectRatio that are used when it is missing or not valid. */
 #define SVG_REFLECT_ALIGN_DEFAULT	6
@@ -87,8 +95,9 @@ static int svg_reflect_read_boolean(const struct svg_reflect *state, int *value)
 static int svg_reflect_read_rect(const struct svg_reflect *state, double *numbers);
 static int svg_reflect_read_aspect(const struct svg_reflect *state, int *align, int *meet);
 static const char *svg_reflect_word(const char *text, const char *const *words, int *found);
-static int svg_reflect_read_transforms(const struct svg_reflect *state, uint32_t *count);
-static const char *svg_reflect_transform(const char *text);
+static int svg_reflect_read_transforms(const struct svg_reflect *state, double **entries, uint32_t *count);
+static const char *svg_reflect_transform(const char *text, double *entry);
+static int svg_reflect_list(struct vm_realm *realm, struct svg_reflect *state, int readonly, vm_value *result);
 static int svg_reflect_float(struct vm_realm *realm, vm_value given, double *number);
 static int svg_reflect_format_rect(const double *numbers, char *text, size_t capacity);
 
@@ -240,6 +249,78 @@ bind_svg_reflect_state(
 		return error;
 
 	/* Succeeded: the record is the element's. */
+	return 0;
+}
+
+/*
+ * Makes a value of no attribute: a record on no element's list, which only its
+ * wrapper keeps.  The element gives the window whose prototype it has.
+ */
+int
+bind_svg_reflect_detached(
+	struct dom_element *element,
+	int kind,
+	const double *parts,
+	struct vm_realm *realm,
+	struct vm_object **object)
+{
+	struct vm_heap *heap;
+	struct svg_reflect *state;
+	struct vm_cell *owner_root;
+	struct vm_cell *state_root;
+	const struct vm_cell_type *type;
+	uint32_t number;
+	int index;
+	int error;
+
+	/* The element lives while the record and the wrapper are allocated. */
+	heap = element->node.document->heap;
+	owner_root = &element->node.cell;
+	error = vm_heap_add_root(heap, &owner_root);
+	if (error != 0)
+		return error;
+
+	/* A record of the kind, with every field the tracer reads set. */
+	type = svg_reflect_type();
+	state = vm_heap_alloc(heap, type, sizeof(*state));
+	if (state == NULL) {
+		vm_heap_remove_root(heap, &owner_root);
+		return ENOMEM;
+	}
+	memset((char *)state + sizeof(state->cell), 0, sizeof(*state) - sizeof(state->cell));
+	state->owner = element;
+	state->attribute = "";
+	state->kind = kind;
+	state->number = SVG_REFLECT_NO_SURFACE;
+	state->detached = 1;
+	state->own_unit = 1;
+	for (index = 0; index < (kind == SVG_REFLECT_RECT ? 4 : 1); index++)
+		state->own[index] = parts[index];
+
+	/* The record lives while its wrapper is allocated. */
+	state_root = &state->cell;
+	error = vm_heap_add_root(heap, &state_root);
+	if (error != 0) {
+		vm_heap_remove_root(heap, &owner_root);
+		return error;
+	}
+
+	/* The one object of the value, which is writable. */
+	number = 0;
+	if (kind == SVG_REFLECT_RECT)
+		error = svg_reflect_wrapper(state, realm, "SVGRect", &number, &state->base);
+	else
+		error = svg_reflect_length_wrapper(state, BIND_SVG_LENGTH, &state->base);
+	if (error == 0)
+		vm_heap_barrier(heap, &state->cell, state->base);
+
+	vm_heap_remove_root(heap, &state_root);
+	vm_heap_remove_root(heap, &owner_root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the wrapper holds the record. */
+	*object = state->base;
 	return 0;
 }
 
@@ -554,7 +635,15 @@ bind_svg_animated_base_get(
 	if (error != 0)
 		return error;
 
-	/* A rectangle, an aspect ratio and a list are objects; the others are the value. */
+	/* A transform list is the object its script group makes of the writable one. */
+	if (state->kind == SVG_REFLECT_TRANSFORMS) {
+		error = svg_reflect_list(realm, state, 0, result);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* A rectangle and an aspect ratio are objects; the others are the value. */
 	if (state->base != NULL) {
 		*result = vm_value_cell(state->base);
 		return 0;
@@ -590,7 +679,15 @@ bind_svg_animated_anim_get(
 	if (error != 0)
 		return error;
 
-	/* A rectangle, an aspect ratio and a list are objects; the others are the value. */
+	/* A transform list is the object its script group makes of the read-only one. */
+	if (state->kind == SVG_REFLECT_TRANSFORMS) {
+		error = svg_reflect_list(realm, state, 1, result);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* A rectangle and an aspect ratio are objects; the others are the value. */
 	if (state->animation != NULL) {
 		*result = vm_value_cell(state->animation);
 		return 0;
@@ -747,16 +844,18 @@ bind_svg_rect_set(
 	if (error == 0 && readonly)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG rectangle is read-only.");
 
-	/* The viewBox as the conversion left it, with the part replaced, written back. */
-	if (error == 0)
+	/* A detached rectangle keeps the part itself; the viewBox is written back as the conversion left it, with the part replaced. */
+	if (error == 0 && state->detached) {
+		state->own[part] = number;
+	} else if (error == 0) {
 		error = svg_reflect_read_rect(state, numbers);
-	if (error == 0) {
-		numbers[part] = number;
-		error = svg_reflect_format_rect(numbers, text, sizeof(text));
+		if (error == 0) {
+			numbers[part] = number;
+			error = svg_reflect_format_rect(numbers, text, sizeof(text));
+		}
+		if (error == 0)
+			error = bind_svg_reflect_write(state, text);
 	}
-
-	if (error == 0)
-		error = bind_svg_reflect_write(state, text);
 
 	vm_heap_remove_root(realm->heap, &root);
 	if (error != 0)
@@ -900,9 +999,51 @@ bind_svg_aspect_set(
 	return 0;
 }
 
-/* length and numberOfItems of an SVGTransformList: how many transforms the attribute lists. */
+/*
+ * The native "transformText" of the group "svg-values": the text of the
+ * attribute of a transform list's object (the first argument), or null when
+ * the element has none.
+ */
 int
-bind_svg_transform_count(
+bind_svg_transforms_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct vm_string *value;
+	struct svg_reflect *state;
+	int readonly;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A transform list. */
+	state = NULL;
+	error = svg_reflect_value_this(realm, js_argument(args, count, 0), SVG_REFLECT_TRANSFORMS, &state, &readonly);
+	if (error != 0)
+		return error;
+
+	/* The attribute's own string. */
+	value = dom_attribute_ascii(state->owner, state->attribute);
+	if (value == NULL) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* Succeeded: the text. */
+	*result = vm_value_cell((void *)value);
+	return 0;
+}
+
+/*
+ * The native "transformRead" of the group "svg-values": an array of the
+ * transforms the attribute of a transform list's object lists, eight numbers
+ * for each (see svg_reflect_transform), empty when the text is not valid.
+ */
+int
+bind_svg_transforms_read(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -910,26 +1051,47 @@ bind_svg_transform_count(
 	vm_value *result)
 {
 	struct svg_reflect *state;
+	double *entries;
+	vm_value *values;
 	uint32_t total;
+	uint32_t length;
+	uint32_t index;
 	int readonly;
 	int error;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(this_value);
 
 	/* A transform list. */
 	state = NULL;
-	error = svg_reflect_value_this(realm, this_value, SVG_REFLECT_TRANSFORMS, &state, &readonly);
+	error = svg_reflect_value_this(realm, js_argument(args, count, 0), SVG_REFLECT_TRANSFORMS, &state, &readonly);
 	if (error != 0)
 		return error;
 
 	/* What the attribute lists now. */
-	error = svg_reflect_read_transforms(state, &total);
+	entries = NULL;
+	total = 0;
+	error = svg_reflect_read_transforms(state, &entries, &total);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the count. */
-	*result = vm_value_number((double)total);
+	/* The numbers as values, which are no cells; one more keeps an empty list's allocation from being empty. */
+	length = total * SVG_REFLECT_ENTRY;
+	values = malloc(((size_t)length + 1U) * sizeof(*values));
+	if (values == NULL) {
+		free(entries);
+		return ENOMEM;
+	}
+	for (index = 0; index < length; index++)
+		values[index] = vm_value_number(entries[index]);
+	free(entries);
+
+	/* The array of the numbers. */
+	error = js_builtin_array(realm, values, length, result);
+	free(values);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the transforms. */
 	return 0;
 }
 
@@ -1010,6 +1172,12 @@ svg_reflect_make(
 	state->percentage = request->percentage;
 	state->kind = request->kind;
 	state->number = SVG_REFLECT_NO_SURFACE;
+	state->detached = 0;
+	state->own_unit = 0;
+	state->own[0] = 0;
+	state->own[1] = 0;
+	state->own[2] = 0;
+	state->own[3] = 0;
 	state->animated = NULL;
 	state->base = NULL;
 	state->animation = NULL;
@@ -1919,6 +2087,12 @@ svg_reflect_read_rect(
 	int index;
 	int error;
 
+	/* A detached rectangle holds its own four numbers. */
+	if (state->detached) {
+		memcpy(numbers, state->own, sizeof(state->own));
+		return 0;
+	}
+
 	/* The missing value. */
 	numbers[0] = 0;
 	numbers[1] = 0;
@@ -2040,19 +2214,29 @@ svg_reflect_word(
 	return NULL;
 }
 
-/* Counts the transforms of an attribute's list; 0 when the list is missing or any part of it is not valid. */
+/*
+ * Reads the transforms of an attribute's list into an allocated array the
+ * caller frees, eight numbers for each (see svg_reflect_transform).  The list
+ * is empty (no array) when the attribute is missing or any part of it is not
+ * valid.
+ */
 static int
 svg_reflect_read_transforms(
 	const struct svg_reflect *state,
+	double **entries,
 	uint32_t *count)
 {
 	const char *at;
 	char *text;
+	double *list;
+	double *grown;
 	uint32_t total;
+	uint32_t capacity;
 	int comma;
 	int error;
 
 	/* The empty list. */
+	*entries = NULL;
 	*count = 0;
 	text = NULL;
 	error = svg_reflect_text(state, &text);
@@ -2062,11 +2246,34 @@ svg_reflect_read_transforms(
 		return 0;
 
 	/* Transforms one after another, with white space and at most one comma between them. */
+	list = NULL;
 	total = 0;
+	capacity = 0;
 	comma = 0;
 	at = svg_reflect_space(text);
 	while (*at != '\0') {
-		at = svg_reflect_transform(at);
+		/* Makes room for one more before it is read. */
+		if (total == capacity) {
+			if (capacity > UINT32_MAX / SVG_REFLECT_ENTRY / 2U) {
+				free(list);
+				free(text);
+				return ENOMEM;
+			}
+			if (capacity == 0U)
+				capacity = SVG_REFLECT_ENTRIES;
+			else
+				capacity *= 2U;
+			grown = realloc(list, (size_t)capacity * SVG_REFLECT_ENTRY * sizeof(*list));
+			if (grown == NULL) {
+				free(list);
+				free(text);
+				return ENOMEM;
+			}
+			list = grown;
+		}
+
+		/* The transform. */
+		at = svg_reflect_transform(at, &list[total * SVG_REFLECT_ENTRY]);
 		if (at == NULL)
 			break;
 		total++;
@@ -2079,20 +2286,30 @@ svg_reflect_read_transforms(
 			at = svg_reflect_space(at + 1);
 		}
 	}
-
-	/* Every part was a transform, and no comma ends the list. */
-	if (at != NULL && !comma)
-		*count = total;
-
-	/* Succeeded: the count. */
 	free(text);
+
+	/* A part that was no transform, or a comma at the end, makes the list empty. */
+	if (at == NULL || comma) {
+		free(list);
+		return 0;
+	}
+
+	/* Succeeded: the transforms. */
+	*entries = list;
+	*count = total;
 	return 0;
 }
 
-/* Reads one transform function of the SVG grammar with a number of arguments it takes; gives where it ends, or NULL. */
+/*
+ * Reads one transform function of the SVG grammar with a number of arguments
+ * it takes; gives where it ends, or NULL.  entry gets eight numbers: the type
+ * (the SVG_TRANSFORM_* number, which is the function's place from 1), how many
+ * arguments are written, and six arguments, the ones not written 0.
+ */
 static const char *
 svg_reflect_transform(
-	const char *text)
+	const char *text,
+	double *entry)
 {
 	static const char *const names[] = { "matrix", "translate", "scale", "rotate", "skewX", "skewY", NULL };
 	const char *at;
@@ -2103,6 +2320,10 @@ svg_reflect_transform(
 	int index;
 	int same;
 	int fits;
+
+	/* Nothing is written yet. */
+	for (index = 0; index < (int)SVG_REFLECT_ENTRY; index++)
+		entry[index] = 0;
 
 	/* The name of the function. */
 	for (index = 0; names[index] != NULL; index++) {
@@ -2130,6 +2351,8 @@ svg_reflect_transform(
 		next = svg_reflect_scan(at, &number);
 		if (next == NULL)
 			return NULL;
+		if (arguments < 6)
+			entry[2 + arguments] = number;
 		at = svg_reflect_space(next);
 	}
 
@@ -2162,7 +2385,43 @@ svg_reflect_transform(
 		return NULL;
 
 	/* Succeeded: after the closing parenthesis. */
+	entry[0] = index + 1;
+	entry[1] = arguments;
 	return at + 1;
+}
+
+/* Gives the object a script group makes of one of a transform list record's two wrappers. */
+static int
+svg_reflect_list(
+	struct vm_realm *realm,
+	struct svg_reflect *state,
+	int readonly,
+	vm_value *result)
+{
+	vm_value given[2];
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	given[0] = VM_VALUE_UNDEFINED;
+	given[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, given, 2U);
+
+	/* The wrapper the list is made of, and whether it is the read-only one. */
+	if (readonly)
+		given[0] = vm_value_cell(state->animation);
+	else
+		given[0] = vm_value_cell(state->base);
+	given[1] = vm_value_boolean(readonly);
+
+	/* The group gives the same object for the same wrapper. */
+	error = bind_surface_group_call(realm, "SVGTransformList", "transformList", given, 2U, result);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the list. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Converts a value to a WebIDL float: finite and within a float, or a TypeError. */

@@ -126,7 +126,6 @@ static int input_number_now(struct dom_element *element, const char *type, int k
 static int input_step(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, int up, vm_value *result);
 static int input_sanitize(const struct dom_element *element, const char *type, struct wb_units *units);
 static int input_dimension_get(struct vm_realm *realm, vm_value receiver, const char *name, vm_value *result);
-static int input_has_list(const char *type);
 
 /* Reads the input's name content attribute through its native brand. */
 static int
@@ -289,11 +288,20 @@ input_value_get(
 	type = input_type(element);
 	mode = input_mode(type);
 
-	/* No selected-file service exists; script cannot synthesize a filename. */
+	/* A file input's value is made of its chosen files, never of the value attribute. */
 	if (mode == INPUT_FILENAME) {
-		status = bind_string(realm, "", result);
+		wb_units_init(&units);
+		status = dom_input_file_value(element, &units);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		status = bind_units(realm, units.data, units.length, result);
+		wb_units_release(&units);
 		if (status != 0)
 			return status;
+
+		/* Succeeded: the chosen file's value is given. */
 		return 0;
 	}
 
@@ -383,7 +391,12 @@ input_value_set(
 			return status;
 		}
 
-		/* Empty file value has no selected files or owned text to expose. */
+		/* The empty value takes the chosen files out. */
+		status = dom_input_set_files(element, NULL, 0U, NULL, 0U);
+		if (status != 0)
+			return status;
+
+		/* Succeeded: no file is chosen. */
 		return 0;
 	}
 
@@ -619,14 +632,7 @@ input_list_get(
 	vm_value *result)
 {
 	struct dom_element *element;
-	struct dom_element *candidate;
-	struct dom_node *root;
-	struct dom_node *walk;
-	struct vm_string *reference;
-	struct vm_string *id;
-	const char *type;
-	int listed;
-	int same;
+	struct dom_element *list;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -637,36 +643,12 @@ input_list_get(
 	if (status != 0)
 		return status;
 	*result = VM_VALUE_NULL;
-	type = input_type(element);
-	listed = input_has_list(type);
-	if (!listed)
-		return 0;
-	reference = dom_attribute_ascii(element, "list");
-	if (reference == NULL || reference->length == 0)
-		return 0;
-
-	/* The first element in tree order with the id decides, whether it is a datalist or not. */
-	for (root = &element->node; root->parent != NULL; root = root->parent)
-		;
-	for (walk = root; walk != NULL; walk = bind_following(walk, root)) {
-		if (walk->type != DOM_ELEMENT)
-			continue;
-		candidate = (struct dom_element *)walk;
-		id = dom_attribute_ascii(candidate, "id");
-		if (id == NULL)
-			continue;
-		same = vm_string_equal(id, reference);
-		if (same)
-			break;
-	}
-	if (walk == NULL)
-		return 0;
-	candidate = (struct dom_element *)walk;
-	if (candidate->ns != DOM_NS_HTML || candidate->tag != DOM_TAG_DATALIST)
+	list = dom_input_datalist(element);
+	if (list == NULL)
 		return 0;
 
 	/* Succeeded: the datalist. */
-	status = bind_wrap(NULL, walk, result);
+	status = bind_wrap(NULL, &list->node, result);
 	return status;
 }
 
@@ -856,28 +838,6 @@ input_dimension_get(
 	/* Succeeded: the attribute's number. */
 	status = bind_reflection_ulong_get(realm, receiver, DOM_TAG_INPUT, name, 0U, result);
 	return vm_pin_return(realm->heap, mark, status);
-}
-
-/* Tells whether an input of a type offers the suggestions of a datalist. */
-static int
-input_has_list(
-	const char *type)
-{
-	static const char *const types[] = {
-		"text", "search", "url", "tel", "email", "date", "month", "week", "time", "datetime-local", "number", "range", "color"
-	};
-	size_t index;
-	int different;
-
-	/* The type's keyword is one of them, or not. */
-	for (index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
-		different = strcmp(type, types[index]);
-		if (!different)
-			return 1;
-	}
-
-	/* Succeeded: it offers none. */
-	return 0;
 }
 
 /* Finds the exact ASCII-insensitive type keyword, preserving text fallback for invalid input. */

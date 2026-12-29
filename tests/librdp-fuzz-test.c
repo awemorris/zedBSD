@@ -99,6 +99,7 @@ fuzz_one_input(
 	uint16_t codec;
 	uint32_t w;
 	uint32_t h;
+	uint32_t license_code;
 	memset(&cb, 0, sizeof(cb));
 	cb.send_bytes = discard_send;
 
@@ -124,9 +125,11 @@ fuzz_one_input(
 	rdp_mcs_decode_connect_response(data, len, &mcs_ci);
 	rdp_mcs_decode_pdu(data, len, &mcs_pdu);
 	rdp_sec_decode_info_pkt(data, len, &sec_info);
-	rdp_sec_decode_license_valid(data, len);
+	rdp_sec_license_packet(data, len);
+	rdp_sec_decode_license(data, len, &license_code);
 	rdp_sec_decode_active_pdu(data, len, RDP_PDUTYPE_DEMANDACTIVE, &act);
-	rdp_dynvc_decode(data, len, &dyn_msg);
+	rdp_dynvc_decode(data, len, RDP_DYNVC_AT_CLIENT, &dyn_msg);
+	rdp_dynvc_decode(data, len, RDP_DYNVC_AT_SERVER, &dyn_msg);
 	rdp_gfx_decode_avc_pdu(data, len, &codec, &avc, lrects, lquants,
 			       crects, cquants, 16U);
 	rdp_disp_decode_monitor_layout(data, len, &w, &h);

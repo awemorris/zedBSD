@@ -86,3 +86,10 @@ msg	Owner	Propriétaire
 msg	Location	Emplacement
 # userland/desktop/files/ui-list.c:627
 msg	Date Deleted	Date de suppression
+
+msg	"{1}" can't be moved to the Trash	Impossible de placer « {1} » dans la Corbeille
+msg	The disk it is on has no Trash. Replacing it deletes it now.	Le disque sur lequel il se trouve n'a pas de Corbeille. Le remplacer le supprime maintenant.
+msg	This can't be undone.	Cette action est irréversible.
+msg	Delete and Replace	Supprimer et remplacer
+msg	Keep Both	Conserver les deux
+msg	Skip	Ignorer

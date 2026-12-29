@@ -649,6 +649,29 @@ x64_spill_code(
 }
 
 /*
+ * Appends a lea instruction that computes memory's effective address into reg.
+ */
+void
+x64_address_code(
+	struct cg_func *func,
+	struct zc_vec *insts,
+	cg_reg reg,
+	const struct cg_operand *memory)
+{
+	struct cg_inst *inst;
+
+	ZC_UNUSED_PARAMETER(func);
+
+	/* Computes the effective address of memory into the scratch register. */
+	inst = zc_vec_push(insts);
+	inst->opcode = X64_LEA;
+	inst->operand_count = 2;
+	inst->op[0] = cg_opd_reg(reg, 8);
+	inst->op[1] = *memory;
+	inst->op[1].size = 8;
+}
+
+/*
  * Merges two eightbyte classes by the psABI rules.
  *
  * The rules are tried in the order the psABI lists them: equal, NO_CLASS,

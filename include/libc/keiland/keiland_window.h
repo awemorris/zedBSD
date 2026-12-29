@@ -636,6 +636,16 @@ int kl_window_focus_control(struct kl_window *window, uint32_t id);
 #define KL_DROP_URIS		2U
 #define KL_DROP_IMAGE		4U
 
+/*
+ * Any other type (KL_VERSION 136): a window that accepts it hears every drag
+ * that offers a type, KL_DROP_ANY in KL_WINDOW_DROP_ENTER's code beside the
+ * bits above that hold.  Until the application answers, such a drag is taken
+ * as a copy: an application that takes only some of them answers 0 for the
+ * others (kl_window_answer_drop).  A drop with none of the types above is
+ * told as KL_DROP_ANY, and kl_window_receive_drop reports ENOENT for it.
+ */
+#define KL_DROP_ANY		8U
+
 /* What a tab's input asks. */
 #define KL_WINDOW_TAB_CHOSEN	1U
 #define KL_WINDOW_TAB_CLOSE	2U

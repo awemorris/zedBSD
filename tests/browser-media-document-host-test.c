@@ -117,13 +117,13 @@ main(
 	test_back();
 	test_post();
 
-	/* A sound and a video, under no policy and under one that forbids every fetch. */
+	/* A sound and a video, under no policy and under one that forbids every fetch but that of the video compared with the page's own. */
 	test_sound(NULL);
 	test_sound("sandbox allow-scripts; default-src 'none'");
 	test_sound("media-src 'none'");
 	test_video();
-	test_video_canvas("default-src 'none'", "red red");
-	test_video_canvas("sandbox allow-scripts; default-src 'none'", "SecurityError SecurityError");
+	test_video_canvas("default-src 'none'; media-src 'self'", "red red");
+	test_video_canvas("sandbox allow-scripts; default-src 'none'; media-src 'self'", "SecurityError SecurityError");
 	test_presenter_sound();
 	test_wide_sound();
 	test_presenter_change();

@@ -196,6 +196,18 @@ struct page_font {
 	/* The rule's source atoms when every source resolves independent of document base changes (written_count 0 otherwise). */
 	struct vm_string *written[CSS_FONT_SOURCES];
 	int written_count;
+	/* The order it left the page's choice in (0: it is in it), and the layout pass it waits for a free slot until (0: none). */
+	uint64_t left;
+	uint32_t slot_wait;
+	/* Set when its entry of the table is to be removed. */
+	int gone;
+};
+
+/* One face that left the page's choice, with its order of leaving and the bytes it holds. */
+struct fonts_left {
+	struct page_font *font;
+	uint64_t left;
+	size_t size;
 };
 
 /*
@@ -291,6 +303,15 @@ static unsigned fonts_idle;
 /* The most bytes of the sfnt files the process keeps. */
 #define FONTS_KEPT_BYTES	((size_t)16 * 1024 * 1024)
 
+/*
+ * How much of the fonts that left the page's choice (a sheet's face no rule
+ * declares any more, a script's face taken away) the page keeps for them to
+ * come back without being fetched again; beyond either, the one that left
+ * longest ago is let go first.
+ */
+#define PAGE_FONTS_KEEP_BYTES	((size_t)16 * 1024 * 1024)
+#define PAGE_FONTS_KEEP_COUNT	64U
+
 /* The files the process keeps, and their bytes. */
 static struct wb_static_mutex fonts_kept_lock = WB_STATIC_MUTEX_INIT;
 static struct fonts_kept *fonts_kept_first;
@@ -330,6 +351,12 @@ enum fonts_state {
 };
 
 static int fonts_open_arrived(struct page *page, int declare);
+static uint64_t fonts_oldest_layout(struct page *page, uint64_t need);
+static void fonts_release_left(struct page *page, int all);
+static int fonts_has_left(const struct page *page, const struct page_font *font);
+static int fonts_queued(const struct page *page, const struct page_font *font);
+static size_t fonts_held_bytes(const struct page *page, const struct page_font *font);
+static int fonts_left_order(const void *first, const void *second);
 static void fonts_number(struct page *page, struct dom_document *document);
 static int fonts_unlisted(const struct page_font *font);
 static int fonts_reusable(const struct page *page, const struct page_font *font);
@@ -415,6 +442,9 @@ page_fonts_init(
 	page->laid_out_fonts_whole = 0;
 	page->fonts_held = 0;
 	page->fonts_script_id = 0;
+	page->fonts_left_serial = 0U;
+	page->fonts_passes = 0U;
+	page->fonts_slot_waiting = 0;
 	page->fonts_watched = 0;
 	page->fonts_start_due = 0;
 	page->fonts_gathering = 0U;
@@ -1573,6 +1603,12 @@ page_fonts_install(
 	page->laid_out_fonts = page->fonts_generation;
 	page->laid_out_fonts_whole = page->fonts_whole_generation;
 
+	/* A font waits for a slot the next layout closes: the page is laid out again for it. */
+	if (page->fonts_slot_waiting) {
+		page->fonts_slot_waiting = 0;
+		page->fonts_generation++;
+	}
+
 	/* Succeeded: the fonts that arrived are open. */
 	return 0;
 }
@@ -1599,6 +1635,271 @@ page_fonts_open(
 }
 
 /*
+ * Closes the web font slots of faces let go before that no layout kept names
+ * any more, then lets go of the fonts that left the page's choice beyond what
+ * it keeps of them.  Called before a layout of the page is built.
+ */
+void
+page_fonts_collect(
+	struct page *page)
+{
+	uint64_t need;
+	uint64_t safe;
+
+	/* One more pass; a face waiting for a slot is tried again in it. */
+	page->fonts_passes++;
+	if (!page->text_open)
+		return;
+
+	/* The slots retired before, when the layouts left were all made since. */
+	need = text_retired_serial(&page->text);
+	if (need != 0U) {
+		safe = fonts_oldest_layout(page, need);
+		text_close_retired(&page->text, safe);
+	}
+
+	/* The faces that left, over what is kept of them. */
+	fonts_release_left(page, 0);
+}
+
+/*
+ * The oldest select serial a layout the page keeps was prepared under (0:
+ * unknown, so nothing is closed): its own, the one before, a skipped
+ * content's, and the frames'.  Frame layouts older than need that nothing
+ * holds are let go.
+ */
+static uint64_t
+fonts_oldest_layout(
+	struct page *page,
+	uint64_t need)
+{
+	uint64_t oldest;
+	uint64_t frames;
+
+	/* A view transition's pictures may be drawn again from before. */
+	if (page->transition_on)
+		return 0U;
+
+	/* The frames' layouts, then the page's own. */
+	oldest = page_child_tree_fonts_oldest(page, need);
+	frames = page_frames_fonts_oldest(page);
+	if (frames < oldest)
+		oldest = frames;
+	if (page->laid_out && page->layout.font_prepared < oldest)
+		oldest = page->layout.font_prepared;
+	if (page->previous_laid_out && page->previous_layout.font_prepared < oldest)
+		oldest = page->previous_layout.font_prepared;
+	if (page->unskipped_on && page->unskipped_tree.font_prepared < oldest)
+		oldest = page->unskipped_tree.font_prepared;
+
+	/* Succeeded: the oldest of them. */
+	return oldest;
+}
+
+/*
+ * Lets go of the faces that left the page's choice: all of them, or those
+ * beyond the count and bytes kept, the ones that left longest ago first.  A
+ * sheet's face is declared anew (and fetched again) when a rule names it
+ * again; a script's face taken away leaves the table.  Without memory for the
+ * list nothing goes this time.
+ */
+static void
+fonts_release_left(
+	struct page *page,
+	int all)
+{
+	struct fonts_left *list;
+	struct page_font *font;
+	struct page_font **slots;
+	size_t count;
+	size_t index;
+	size_t bytes;
+	size_t kept;
+	int has_left;
+	int released;
+	int removed;
+
+	/* A script's face declared again gets an entry of its own, so the table is the only list of them. */
+	if (!page->text_open || page->fonts.count == 0U)
+		return;
+	list = malloc(page->fonts.count * sizeof(*list));
+	if (list == NULL)
+		return;
+
+	/* The faces that left, numbered in the order they were seen to. */
+	count = 0U;
+	for (index = 0U; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		has_left = fonts_has_left(page, font);
+		if (!has_left) {
+			font->left = 0U;
+			continue;
+		}
+		if (font->left == 0U) {
+			page->fonts_left_serial++;
+			font->left = page->fonts_left_serial;
+		}
+		list[count].font = font;
+		list[count].left = font->left;
+		list[count].size = fonts_held_bytes(page, font);
+		count++;
+	}
+
+	/* The ones that left last are kept, within the count and the bytes. */
+	qsort(list, count, sizeof(*list), fonts_left_order);
+	bytes = 0U;
+	released = 0;
+	removed = 0;
+	for (index = 0U; index < count; index++) {
+		bytes += list[index].size;
+		if (!all && index < PAGE_FONTS_KEEP_COUNT && bytes <= PAGE_FONTS_KEEP_BYTES)
+			continue;
+		font = list[index].font;
+
+		/* A change of it not yet laid out names it: it goes a pass later. */
+		if (font->script_id != 0U && fonts_queued(page, font))
+			continue;
+
+		/* The text system gives its file up; a sheet's face starts over, a script's goes. */
+		if (font->entry >= 0)
+			text_retire_face(&page->text, font->entry);
+		if (font->script_id == 0U) {
+			fonts_reset_entry(font);
+			font->left = 0U;
+			font->slot_wait = 0U;
+		} else {
+			font->gone = 1;
+			removed = 1;
+		}
+		released = 1;
+	}
+	free(list);
+
+	/* The script faces let go leave the table, the others keeping their order. */
+	if (removed) {
+		slots = (struct page_font **)page->fonts.items;
+		kept = 0U;
+		for (index = 0U; index < page->fonts.count; index++) {
+			font = slots[index];
+			if (font->gone) {
+				fonts_free(font);
+				continue;
+			}
+			slots[kept] = font;
+			kept++;
+		}
+		page->fonts.count = kept;
+	}
+
+	/* No box of an earlier layout is taken (it may name a slot let go), and the composites are made again. */
+	if (released) {
+		page->fonts_whole_generation++;
+		page->fonts_generation++;
+		page->fonts_reorder = 1;
+	}
+}
+
+/*
+ * Whether a face has left the page's choice and holds nothing on its way: a
+ * sheet's face no rule declares any more, or a script's face taken away, or
+ * one only loaded under a family no text names.
+ */
+static int
+fonts_has_left(
+	const struct page *page,
+	const struct page_font *font)
+{
+	const struct page_font *other;
+	size_t index;
+	int unlisted;
+
+	/* Nothing of it is on its way or waits for it. */
+	if (font->request != NULL || font->waiting_on != NULL || font->job != NULL || font->leader != NULL || font->held)
+		return 0;
+
+	/* A sheet's face out of the lists whose file the text holds. */
+	if (font->script_id == 0U) {
+		unlisted = fonts_unlisted(font);
+		if (!unlisted || font->state != FONTS_ADDED || font->entry < 0)
+			return 0;
+	} else if (!font->dropped && !(font->quiet && font->state == FONTS_ADDED)) {
+		return 0;
+	}
+
+	/* No face waits for its fetch. */
+	for (index = 0U; index < page->fonts.count; index++) {
+		other = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (other->leader == font)
+			return 0;
+	}
+
+	/* Succeeded: it has left. */
+	return 1;
+}
+
+/* Whether a change of a face waits for the next layout to mark it. */
+static int
+fonts_queued(
+	const struct page *page,
+	const struct page_font *font)
+{
+	const struct fonts_change *change;
+	size_t index;
+
+	for (index = 0U; index < page->fonts_changed.count; index++) {
+		change = (const struct fonts_change *)wb_vector_at(&page->fonts_changed, index);
+		if (change->font == font)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/* The bytes a face that left holds: its file, and a script's face's sources (a data: URL holds the whole file). */
+static size_t
+fonts_held_bytes(
+	const struct page *page,
+	const struct page_font *font)
+{
+	size_t size;
+	int index;
+
+	/* The file it keeps, else the one its open face holds. */
+	if (font->bytes != NULL)
+		size = font->bytes->data.length;
+	else
+		size = text_face_file_size(&page->text, font->entry);
+	if (font->script_id == 0U)
+		return size;
+	for (index = 0; index < font->source_count; index++)
+		size += strlen(font->sources[index]);
+
+	/* Succeeded: what it holds. */
+	return size;
+}
+
+/* Orders the faces that left, the one that left last first. */
+static int
+fonts_left_order(
+	const void *first,
+	const void *second)
+{
+	const struct fonts_left *one;
+	const struct fonts_left *other;
+
+	one = first;
+	other = second;
+	if (one->left > other->left)
+		return -1;
+	if (one->left < other->left)
+		return 1;
+
+	/* Reports the same order. */
+	return 0;
+}
+
+/*
  * Declares the faces the text system does not know yet (when told to) and
  * opens the fonts that arrived, without saying that the layout has them
  * (page_fonts_install does, for the layout it comes before).  0, or ENOMEM.
@@ -1616,6 +1917,7 @@ fonts_open_arrived(
 	int framed;
 	int error;
 	int result;
+	int crowded;
 
 	/* Nothing is declared before the text system is open. */
 	if (!page->text_open)
@@ -1625,6 +1927,7 @@ fonts_open_arrived(
 	declared = 0;
 	framed = 0;
 	result = 0;
+	crowded = 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 
@@ -1690,7 +1993,20 @@ fonts_open_arrived(
 			error = text_load_face_bytes(&page->text, font->entry, font->bytes);
 			if (error == 0) {
 				font->state = FONTS_ADDED;
+				font->slot_wait = 0U;
+			} else if (error == ENOSPC && (font->slot_wait == 0U || page->fonts_passes < font->slot_wait)) {
+				/*
+				 * No slot is free: every face that left the choice is let go, and this one stays arrived until
+				 * a layout pass has closed their slots; with none then, it fails.
+				 */
+				if (font->slot_wait == 0U) {
+					font->slot_wait = page->fonts_passes + 1U;
+					crowded = 1;
+				}
+				page->fonts_slot_waiting = 1;
+				continue;
 			} else if (error == ENOSPC) {
+				text_fail_face(&page->text, font->entry);
 				font->state = FONTS_FAILED;
 			} else if (error == ENOMEM) {
 				/* Not the file's fault: the font stays arrived for the next install, and the error is reported. */
@@ -1720,6 +2036,10 @@ fonts_open_arrived(
 	/* The glyphs drawn before the faces were declared may now come from them. */
 	if (declared)
 		text_faces_declared(&page->text);
+
+	/* A face found no slot: the ones that left give theirs up. */
+	if (crowded)
+		fonts_release_left(page, 1);
 
 	/* Rebuilds the text system's composite lists in active cascade and script order. */
 	if (declare && page->fonts_reorder && result == 0) {
@@ -2175,6 +2495,25 @@ page_fonts_pending(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Marks the page's document.fonts.ready due once every sheet and font is in
+ * (it is settled at the page's next turn, which may run a script).  A layout
+ * looks, and so does a worker's loop, which lays nothing out.
+ */
+void
+page_fonts_check(
+	struct page *page)
+{
+	/* Settled once. */
+	if (page->document->fonts_settled)
+		return;
+	if (page_sheets_pending(page))
+		return;
+	if (page_fonts_pending(page))
+		return;
+	page->fonts_ready_due = 1;
 }
 
 /*

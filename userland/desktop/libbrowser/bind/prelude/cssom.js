@@ -28,7 +28,7 @@
     var STR_TRIM = UNCURRY(String.prototype.trim);
     var STR_CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
     var STR_FROM_CHAR_CODE = String.fromCharCode;
-    var ARR_PUSH = UNCURRY(Array.prototype.push);
+    var ARR_PUSH = UNCURRY(Array.prototype.push), STRING_FROM_CODE_POINT = String.fromCodePoint;
     var ARR_JOIN = UNCURRY(Array.prototype.join);
     var ARR_SPLICE = UNCURRY(Array.prototype.splice);
     var RE_EXEC = UNCURRY(RegExp.prototype.exec);
@@ -100,6 +100,8 @@
       variations: 1, palettes: 1
     };
 
+    // One CSS identifier, at lastIndex.
+    var RE_IDENT = /(?:--|-?(?:[A-Za-z_\u0080-\uffff]|\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]))(?:[A-Za-z0-9_\u0080-\uffff-]|\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F])*/y;
     // The text of a string or of a url(), its escapes as they are written, as a string in double quotes.
     function quoteCssString(s) {
       var out = '"', i, c;
@@ -119,6 +121,23 @@
       end = skipString(s, 0);
       if (end !== s.length) return null;
       return STR_SLICE(s, 1, -1);
+    }
+    // The words of a family name in local() joined by single spaces; null when they are not identifiers, or are one
+    // CSS-wide keyword or default alone.
+    function localFamily(s) {
+      var words = [], i = 0, m;
+      while (i < s.length) {
+        RE_IDENT.lastIndex = i;
+        m = RE_EXEC(RE_IDENT, s);
+        if (!m) return null;
+        ARR_PUSH(words, m[0]);
+        i = RE_IDENT.lastIndex;
+        if (i < s.length && !RE_TEST(/\s/, s[i])) return null;
+        while (i < s.length && RE_TEST(/\s/, s[i])) i++;
+      }
+      if (words.length === 0) return null;
+      if (words.length === 1 && RE_TEST(/^(?:inherit|initial|unset|revert|revert-layer|default)$/i, words[0])) return null;
+      return ARR_JOIN(words, ' ');
     }
     function normalizeFontSrc(value) {
       var out = [], pos = 0, len = value.length, comma, part, p, m, isUrl, close, inner, u, fmt, tech, fStr, fLow, tParts, ti, tPos, tComma, tItem, tLow, seg;
@@ -145,7 +164,9 @@
           seg = 'url(' + quoteCssString(u) + ')';
         } else {
           u = parseQuotedOnly(inner);
-          seg = 'local(' + quoteCssString(u !== null ? u : inner) + ')';
+          if (u === null) u = localFamily(inner);
+          if (u === null) continue;
+          seg = 'local(' + quoteCssString(u) + ')';
         }
         p = close + 1;
         while (p < part.length && RE_TEST(/\s/, part[p])) p++;
@@ -666,7 +687,7 @@
     }
 
     // --- Rule objects
-    var TYPES = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, keyframe: 8, namespace: 10, 'counter-style': 11, supports: 12 };
+    var TYPES = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, keyframe: 8, namespace: 10, 'counter-style': 11, supports: 12, 'font-feature-values': 14 };
     function throwIllegal(k) { if (k !== RK) throw new TypeError('Illegal constructor'); }
     class CSSRule {
       constructor(k = undefined) { throwIllegal(k); }
@@ -737,6 +758,7 @@
       return new SAFE_PROXY(st, {
         __proto__: null,
         get: function (t, k) {
+          if (k === 'parentRule') return rule;
           var v = REFLECT_GET(t, k, t);
           if (typeof v === 'function' && k !== 'constructor') {
             return function () {
@@ -1594,6 +1616,134 @@
       }
     }
     function newRule(C) { var r = new C(RK); return r; }
+
+    // The rules of @font-palette-values and @font-feature-values are objects of the surface table's interfaces, whose members the
+    // script group "fontrules" gives; here a sheet's text is read into what those members and the rule's text show.
+    var FONT_AT = { __proto__: null, 'font-palette-values': 'CSSFontPaletteValuesRule', 'font-feature-values': 'CSSFontFeatureValuesRule' };
+    // The blocks of @font-feature-values, in the order its text is written in.
+    var FEATURE_BLOCKS = ['annotation', 'ornaments', 'stylistic', 'swash', 'character-variant', 'styleset'];
+    // override-colors with each colour written as the engine writes one (#0f0 is rgb(0, 255, 0), a name stays).
+    function paletteColors(text) {
+      var out = '', i = 0, j, part, m;
+      while (i < text.length) {
+        j = scanTo(text, i, ',');
+        if (j < 0) j = text.length;
+        part = trim(STR_SLICE(text, i, j));
+        i = j + 1;
+        m = RE_EXEC(/^(\S+)\s+([\s\S]+)$/, part);
+        if (m) part = m[1] + ' ' + (validValue('color', m[2]) || m[2]);
+        if (part !== '') out += (out === '' ? '' : ', ') + part;
+      }
+      return out;
+    }
+    // The families of a @font-feature-values prelude, a family of several words written as a string.
+    function familyList(prelude) {
+      var out = '', i = 0, j, f;
+      while (i < prelude.length) {
+        j = scanTo(prelude, i, ',');
+        if (j < 0) j = prelude.length;
+        f = trim(STR_SLICE(prelude, i, j));
+        i = j + 1;
+        if (f === '') continue;
+        if (f[0] === "'" && STRING_INDEX_OF(f, '"') < 0 && STRING_INDEX_OF(f, '\\') < 0) f = '"' + STR_SLICE(f, 1, f.length - 1) + '"';
+        else if (f[0] !== '"' && f[0] !== "'" && RE_TEST(/\s/, f)) f = '"' + f + '"';
+        out += (out === '' ? '' : ', ') + f;
+      }
+      return out;
+    }
+    // A feature value's name with its escapes read.
+    function unescapeName(s) {
+      var out = '', i = 0, c, hex, code;
+      while (i < s.length) {
+        c = s[i++];
+        if (c !== '\\' || i >= s.length) { out += c; continue; }
+        hex = '';
+        while (hex.length < 6 && i < s.length && RE_TEST(/^[0-9a-fA-F]$/, s[i])) hex += s[i++];
+        if (hex === '') { out += s[i++]; continue; }
+        if (i < s.length && RE_TEST(/^\s$/, s[i])) i++;
+        code = parseInt(hex, 16);
+        out += STRING_FROM_CODE_POINT(code > 0 && code <= 0x10ffff ? code : 0xfffd);
+      }
+      return out;
+    }
+    // A block's declarations into its list of [name, numbers], in the order the names were first given.  The names keep their case;
+    // a declaration whose value is not non-negative integers is dropped.
+    function featureDecls(text, list) {
+      var i = 0, j, k, c, d, name, words, values, at;
+      while (i < text.length) {
+        j = scanTo(text, i, ';');
+        if (j < 0) j = text.length;
+        c = STR_SLICE(text, i, j);
+        i = j + 1;
+        d = scanTo(c, 0, ':');
+        if (d < 0) continue;
+        name = unescapeName(trim(STR_SLICE(c, 0, d)));
+        words = collapse(STR_SLICE(c, d + 1));
+        if (name === '' || !RE_TEST(/^\d+( \d+)*$/, words)) continue;
+        values = [];
+        k = 0;
+        while (k < words.length) {
+          at = STRING_INDEX_OF(STR_SLICE(words, k), ' ');
+          at = at < 0 ? words.length : k + at;
+          ARR_PUSH(values, +STR_SLICE(words, k, at) >>> 0);
+          k = at + 1;
+        }
+        for (k = 0; k < list.length; k++) if (list[k][0] === name) break;
+        list[k] = [name, values];
+      }
+    }
+    function makeFontRule(r, sheet, parent, src) {
+      var rule = OBJECT_CREATE(native.surfacePrototype(FONT_AT[r.at])), list, palette, features, items, block, i, k;
+      hidden(rule, '_kind', r.at);
+      hidden(rule, '_sheet', sheet);
+      hidden(rule, '_parent', parent || null);
+      hidden(rule, '_src', trim(src));
+      hidden(rule, '_commit', commit);
+      hidden(rule, '_text', serialize);
+      if (r.at === 'font-palette-values') {
+        hidden(rule, '_prelude', r.prelude);
+        list = r.body === null ? [] : rawDecls(r.body);
+        palette = { __proto__: null, 'font-family': '', 'base-palette': '', 'override-colors': '' };
+        // The last declaration of a descriptor is the one the rule shows.
+        for (i = 0; i < list.length; i++) if (list[i][0] in palette) palette[list[i][0]] = list[i][1];
+        palette['override-colors'] = paletteColors(palette['override-colors']);
+        hidden(rule, '_palette', palette);
+      } else {
+        hidden(rule, '_prelude', familyList(r.prelude));
+        features = [[], [], [], [], [], []];
+        hidden(rule, '_features', features);
+        items = r.body === null ? [] : parseItems(r.body, false);
+        for (i = 0; i < items.length; i++) {
+          if (!items[i].rule) continue;
+          block = parseRule(items[i].rule);
+          for (k = 0; k < FEATURE_BLOCKS.length; k++) if (FEATURE_BLOCKS[k] === block.at) break;
+          if (k < FEATURE_BLOCKS.length && block.body !== null) featureDecls(block.body, features[k]);
+        }
+      }
+      return rule;
+    }
+    function fontRuleText(rule) {
+      var body = '', i, j, k, d, list, entry, values;
+      if (rule._kind === 'font-palette-values') {
+        d = ['font-family', 'base-palette', 'override-colors'];
+        for (i = 0; i < d.length; i++) if (rule._palette[d[i]] !== '') body += d[i] + ': ' + rule._palette[d[i]] + '; ';
+      } else {
+        for (i = 0; i < FEATURE_BLOCKS.length; i++) {
+          list = rule._features[i];
+          if (list.length === 0) continue;
+          body += '@' + FEATURE_BLOCKS[i] + ' { ';
+          for (j = 0; j < list.length; j++) {
+            entry = list[j];
+            values = entry[1];
+            body += serializeCssIdent(entry[0]) + ':';
+            for (k = 0; k < values.length; k++) body += ' ' + values[k];
+            body += '; ';
+          }
+          body += '} ';
+        }
+      }
+      return '@' + rule._kind + ' ' + rule._prelude + ' { ' + body + '}';
+    }
     function scopePair(prelude) {
       var start = null, end = null, m, rest = prelude, close;
       if (rest[0] === '(') {
@@ -1623,7 +1773,9 @@
       return s.length;
     }
     function makeRule(src, sheet, parent) {
-      var r = parseRule(src), C = pickClass(r), rule = newRule(C), kind = r.at === null ? 'style' : r.at, items, i, own, seenRule, child;
+      var r = parseRule(src);
+      if (r.at !== null && FONT_AT[r.at] !== undefined) return makeFontRule(r, sheet, parent, src);
+      var C = pickClass(r), rule = newRule(C), kind = r.at === null ? 'style' : r.at, items, i, own, seenRule, child;
       hidden(rule, '_kind', kind);
       hidden(rule, '_sheet', sheet);
       hidden(rule, '_parent', parent || null);
@@ -1765,6 +1917,7 @@
             return '@property ' + serializeCssIdent(rule._prop[0]) + ' { syntax: ' + serializeCssString(rule._prop[1]) + '; inherits: ' + (rule._prop[2] ? 'true' : 'false') + ';' + (rule._prop[3] !== null ? ' initial-value: ' + rule._prop[3] + ';' : '') + ' }';
           }
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { }';
+        case 'font-palette-values': case 'font-feature-values': return fontRuleText(rule);
         case 'font-face': case 'counter-style':
           return '@' + kind + (rule._prelude ? ' ' + rule._prelude : '') + ' { ' + (rule._rawList.length ? rawText(rule._rawList) + ' ' : '') + '}';
         case 'layer':
@@ -1805,15 +1958,15 @@
         return false;
       }
       map = sheetMap(top._sheet);
-      map.delete(top._id);
+      MAP_DELETE(map, top._id);
       top._id = id;
-      map.set(id, top);
+      MAP_SET(map, id, top);
       return true;
     }
 
     // --- The sheet's list
     var sheets = new WeakMap();
-    function sheetMap(sheet) { var m = sheets.get(sheet); if (!m) { m = new Map(); sheets.set(sheet, m); } return m; }
+    function sheetMap(sheet) { var m = WEAK_MAP_GET(sheets, sheet); if (!m) { m = new SAFE_MAP(); WEAK_MAP_SET(sheets, sheet, m); } return m; }
     function lengthOf(sheet) { return REFLECT_APPLY(nativeRules.get, sheet, []).length; }
     function parseInfo(info) {
       var a = info.indexOf(' '), b = info.indexOf(' ', a + 1);

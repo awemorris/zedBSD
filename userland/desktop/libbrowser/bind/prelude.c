@@ -97,6 +97,7 @@ struct prelude_open_features {
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
 #include "bind/prelude-intl.inc"
+#include "bind/intl-zones.inc"
 #include "bind/prelude-surface.inc"
 
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
@@ -144,6 +145,7 @@ static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -158,6 +160,8 @@ static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, con
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_zone_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_run_data(struct vm_realm *realm, const struct prelude_piece *pieces, size_t count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_uninitialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -268,6 +272,9 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_show_validation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_cross_origin_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -300,7 +307,15 @@ static int prelude_fullscreen_watch(struct bind_window *window, struct dom_eleme
 static void prelude_fullscreen_unwatch(struct bind_window *window, const struct dom_element *element);
 static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
 static void prelude_fullscreen_ancestor(struct bind_window *window);
-static int prelude_fullscreen_top(const struct bind_window *window);
+static struct bind_window *prelude_fullscreen_root(struct bind_window *window);
+static int prelude_fullscreen_frame_ask(struct bind_window *root, struct dom_element *element, int enter);
+static int prelude_fullscreen_element_call(struct bind_window *window, int op, struct dom_element *element, int *empty);
+static int prelude_fullscreen_chain_enter(struct bind_window *root, struct dom_element *asker);
+static int prelude_fullscreen_chain_leave(struct bind_window *root, struct dom_element *leaver);
+static int prelude_fullscreen_chain_walk(struct bind_window *root, struct dom_element *leaver, int op);
+static void prelude_fullscreen_tell_frame(struct bind_window *window, struct dom_element *element, int state);
+static void prelude_fullscreen_tell_tree(struct bind_window *window, int state);
+static int prelude_fullscreen_leave_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2023,9 +2038,6 @@ prelude_intl_data(
 {
 	struct wb_buffer language;
 	const struct prelude_intl *entry;
-	struct vm_string *source;
-	char *text;
-	size_t size;
 	size_t index;
 	int present;
 	int status;
@@ -2053,32 +2065,65 @@ prelude_intl_data(
 	if (entry == NULL)
 		return 0;
 
+	return prelude_run_data(realm, entry->pieces, entry->count, result);
+}
+
+/* zoneData(): the table of the named time zones as a new object. */
+static int
+prelude_zone_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return prelude_run_data(realm, prelude_intl_zones, sizeof(prelude_intl_zones) / sizeof(prelude_intl_zones[0]), result);
+}
+
+/* Evaluates an object literal of data held in pieces of C text. */
+static int
+prelude_run_data(
+	struct vm_realm *realm,
+	const struct prelude_piece *pieces,
+	size_t count,
+	vm_value *result)
+{
+	struct vm_string *source;
+	char *text;
+	size_t size;
+	size_t index;
+	int status;
+
 	/* The heap keeps the compiled code of a file, which each realm runs without parsing the text again. */
-	status = js_builtin_run_kept(realm, entry->pieces, result);
+	status = js_builtin_run_kept(realm, pieces, result);
 	if (status != ENOENT)
 		return status;
 
 	/* The pieces joined, for the engine reads the source as one text. */
 	size = 0;
-	for (index = 0; index < entry->count; index++)
-		size += entry->pieces[index].size;
+	for (index = 0; index < count; index++)
+		size += pieces[index].size;
 	text = malloc(size + 1U);
 	if (text == NULL)
 		return ENOMEM;
 	size = 0;
-	for (index = 0; index < entry->count; index++) {
-		memcpy(text + size, entry->pieces[index].text, entry->pieces[index].size);
-		size += entry->pieces[index].size;
+	for (index = 0; index < count; index++) {
+		memcpy(text + size, pieces[index].text, pieces[index].size);
+		size += pieces[index].size;
 	}
 	source = vm_string_fixed_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
-	status = js_builtin_evaluate_keep(realm, entry->pieces, source, 0, result);
+	status = js_builtin_evaluate_keep(realm, pieces, source, 0, result);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the Intl data module is evaluated. */
+	/* Succeeded: the data is evaluated. */
 	return 0;
 }
 
@@ -2303,7 +2348,7 @@ prelude_scroll_fragment(
 	/* The target, revealed and scrolled to. */
 	found = 0;
 	if (window->document != NULL)
-		status = bind_scroll_to_fragment(window, &fragment, &found);
+		status = bind_scroll_to_fragment(window, &fragment, 0, &found);
 	wb_buffer_release(&fragment);
 	if (status != 0)
 		return status;
@@ -2358,7 +2403,8 @@ prelude_fire_event(
 		matches = vm_value_is_string(type) && vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type));
 	if (!matches)
 		return vm_throw_type_error(realm, "fire: the event is not of the type the browser fires.");
-	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT)
+	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT &&
+	    event->interface != BIND_MESSAGE_EVENT)
 		return vm_throw_type_error(realm, "fire: the event is not of an interface the browser fires.");
 
 	/* The browser's event is trusted. */
@@ -6659,6 +6705,124 @@ prelude_open_picker(
 	return status;
 }
 
+/* inputFiles(element): the FileList a file input keeps, or null when none was made for it. */
+static int
+prelude_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "inputFiles: parameter 1 is not an element.");
+
+	/* An element without a list gives null. */
+	element = (struct dom_element *)node;
+	*result = VM_VALUE_NULL;
+	if (element->control != NULL && element->control->files != NULL)
+		*result = vm_value_cell(element->control->files);
+
+	/* Succeeded: the list or null. */
+	return 0;
+}
+
+/* setInputFiles(element, list, count, name): keeps a file input's FileList (or null), the number of its files and the first one's name. */
+static int
+prelude_set_input_files(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_object *files;
+	struct dom_node *node;
+	struct wb_units name;
+	double number;
+	vm_value list;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element holds files. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "setInputFiles: parameter 1 is not an element.");
+
+	/* How many files the list holds. */
+	status = vm_to_number(realm, js_argument(args, count, 2), &number);
+	if (status != 0)
+		return status;
+	if (!(number >= 0.0))
+		return vm_throw_type_error(realm, "setInputFiles: parameter 3 is not a count.");
+
+	/* The first file's name. */
+	wb_units_init(&name);
+	status = prelude_form_units(realm, js_argument(args, count, 3), &name);
+	if (status != 0) {
+		wb_units_release(&name);
+		return status;
+	}
+
+	/* The list, taken after the conversions, which may move objects. */
+	files = NULL;
+	list = js_argument(args, count, 1);
+	if (vm_value_is_object(list))
+		files = vm_object_of(list);
+
+	/* The input keeps it. */
+	status = dom_input_set_files((struct dom_element *)node, files, (size_t)number, name.data, name.length);
+	wb_units_release(&name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input holds the files. */
+	return 0;
+}
+
+/* showValidation(element, message): asks the host of the element's window to show why the control is invalid. */
+static int
+prelude_show_validation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element of a window's document is asked of that window's host. */
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "showValidation: parameter 1 is not an element.");
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.validation_message == NULL)
+		return 0;
+
+	/* The message's units. */
+	wb_units_init(&units);
+	status = prelude_form_units(realm, js_argument(args, count, 1), &units);
+	if (status == 0)
+		status = home->host.validation_message(home->host.context, (struct dom_element *)node, units.data, units.length);
+	wb_units_release(&units);
+	return status;
+}
+
 /* crossOriginFrame(): whether this window is a frame whose origin is not the top-level window's. */
 static int
 prelude_cross_origin_frame(
@@ -8103,7 +8267,7 @@ prelude_set_fullscreen_hook(
 	return 0;
 }
 
-/* fullscreenEnabled(): whether this window's document may be fullscreen (a top-level one, in a program that can make its window so). */
+/* fullscreenEnabled(): whether this window's document may be fullscreen (its permissions policy gives it, in a program that can make its window so). */
 static int
 prelude_fullscreen_enabled(
 	struct vm_realm *realm,
@@ -8113,18 +8277,18 @@ prelude_fullscreen_enabled(
 	vm_value *result)
 {
 	struct bind_window *window;
-	int top;
+	int permitted;
 	int able;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A frame's document is not, nor one whose program has no full screen. */
+	/* Neither a retired document nor one whose program has no full screen. */
 	window = bind_window_of(realm);
-	top = prelude_fullscreen_top(window);
+	permitted = !window->detached && bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
 	able = 0;
-	if (top && window->host.program_fullscreen != NULL)
+	if (permitted && window->host.program_fullscreen != NULL)
 		able = window->host.program_fullscreen(window->host.context);
 	*result = vm_value_boolean(able);
 
@@ -8142,25 +8306,66 @@ prelude_ask_fullscreen(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *root;
 	vm_value enter;
-	int top;
+	int refused;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+	enter = js_argument(args, count, 0);
+
+	/* The outermost window of the agent asks: 1 to enter, 2 to leave; a later one replaces one not taken. */
+	if (window->frame == NULL) {
+		window->fullscreen_request = 2;
+		if (enter == VM_VALUE_TRUE)
+			window->fullscreen_request = 1;
+		else
+			window->fullscreen_leaver = NULL;
+		return 0;
+	}
+
+	/* A frame's goes through it. */
+	root = prelude_fullscreen_root(window);
+	if (root == window)
+		return 0;
+	if (enter != VM_VALUE_TRUE) {
+		window->fullscreen_asking = 0;
+		(void)prelude_fullscreen_frame_ask(root, window->frame, 0);
+		return 0;
+	}
+	window->fullscreen_asking = 1;
+	refused = prelude_fullscreen_frame_ask(root, window->frame, 1);
+	if (refused)
+		bind_window_set_fullscreen(window, BROWSER_FULLSCREEN_REFUSED);
+
+	/* Succeeded: the request is on its way, or answered. */
+	return 0;
+}
+
+/* fullscreenLeaveFrame(element): an iframe of this document is fullscreen no longer, so the document it shows is not either. */
+static int
+prelude_fullscreen_leave_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 
-	/* Only a top-level document asks. */
-	window = bind_window_of(realm);
-	top = prelude_fullscreen_top(window);
-	if (!top)
+	/* Only an element shows a document. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
+	prelude_fullscreen_tell_frame(bind_window_of(realm), (struct dom_element *)node, BROWSER_FULLSCREEN_NONE);
 
-	/* The request: 1 to enter, 2 to leave; a later one replaces one not taken. */
-	enter = js_argument(args, count, 0);
-	window->fullscreen_request = 2;
-	if (enter == VM_VALUE_TRUE)
-		window->fullscreen_request = 1;
-
-	/* Succeeded: the view takes it. */
+	/* Succeeded: the frame is told. */
 	return 0;
 }
 
@@ -8299,6 +8504,10 @@ prelude_fullscreen_removed(
 	size_t index;
 	int inside;
 
+	/* A node that only moves keeps its full screen. */
+	if (removed->document->moving)
+		return;
+
 	/* Each fullscreen element the node takes out. */
 	window = context;
 	index = 0;
@@ -8381,21 +8590,341 @@ prelude_fullscreen_note(
 	return 0;
 }
 
-/* Tells whether a window's document is a top-level one (a frame's, of this agent or another, is not). */
+/* The outermost window of the agent that the window is nested in (itself, when it is none's frame or its ancestors are gone). */
+static struct bind_window *
+prelude_fullscreen_root(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	int depth;
+
+	/* Out through the documents that hold the iframes. */
+	for (depth = 0; depth < 64 && window->frame != NULL; depth++) {
+		parent = window->frame->node.document->view;
+		if (parent == NULL || parent->detached)
+			break;
+		window = parent;
+	}
+
+	/* Succeeded: the window the program is asked through. */
+	return window;
+}
+
+/*
+ * A frame's document (the iframe element of this agent that shows it) asks
+ * the outermost window of the agent to enter full screen or to leave it.
+ * Returns 1 when an enter is refused, since another frame's waits for its
+ * answer.
+ */
 static int
-prelude_fullscreen_top(
+prelude_fullscreen_frame_ask(
+	struct bind_window *root,
+	struct dom_element *element,
+	int enter)
+{
+	if (!enter) {
+		root->fullscreen_leaver = &element->node.cell;
+		root->fullscreen_request = 2;
+		return 0;
+	}
+
+	/* One at a time: the others are refused. */
+	if (root->fullscreen_asker != NULL && root->fullscreen_asker != &element->node.cell)
+		return 1;
+	root->fullscreen_asker = &element->node.cell;
+
+	/* A window the page holds already grants at once; one asked already answers both. */
+	if (root->fullscreen_state == BROWSER_FULLSCREEN_PAGE && !root->fullscreen_asking)
+		bind_window_set_fullscreen(root, BROWSER_FULLSCREEN_PAGE);
+	else if (!root->fullscreen_asking)
+		root->fullscreen_request = 1;
+
+	/* Succeeded: the answer comes. */
+	return 0;
+}
+
+/* A frame of another agent's request (bind.h). */
+int
+bind_window_fullscreen_frame(
+	struct dom_element *element,
+	unsigned permissions,
+	int enter)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+
+	/* An iframe of no window is refused. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 1;
+
+	/* An enter needs the feature in the frame's document and in this one. */
+	if (enter && ((permissions & BIND_PERMISSION_FULLSCREEN) == 0U || !bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN)))
+		return 1;
+	root = prelude_fullscreen_root(window);
+	return prelude_fullscreen_frame_ask(root, element, enter);
+}
+
+/* Tells whether the window's request that waits is one of its frames' (bind.h). */
+int
+bind_window_fullscreen_relayed(
 	const struct bind_window *window)
 {
-	/* A window gone is none. */
-	if (window->detached)
+	if (window == NULL || window->fullscreen_asker == NULL)
 		return 0;
 
-	/* A frame of this agent, or of another. */
-	if (window->frame != NULL || window->top_global != NULL || window->remote_framed)
-		return 0;
-
-	/* Succeeded: the window is the top-level one. */
+	/* Succeeded: it serves a frame. */
 	return 1;
+}
+
+/* A retired frame's window gives up the full screen it held or asked for (internal.h). */
+void
+bind_window_fullscreen_gone(
+	struct bind_window *window)
+{
+	struct bind_window *root;
+	struct bind_window *walk;
+	int depth;
+	int held;
+
+	/* Only a frame that had a part in one, while the documents around it stay. */
+	if (window->frame == NULL)
+		return;
+	held = window->fullscreen_state == BROWSER_FULLSCREEN_PAGE || window->fullscreen_asking;
+	if (!held)
+		return;
+	walk = window;
+	for (depth = 0; depth < 64 && walk->frame != NULL; depth++) {
+		walk = walk->frame->node.document->view;
+		if (walk == NULL || walk->detached)
+			return;
+	}
+	root = walk;
+
+	/* A request that waits is dropped with no error; one that was granted is left. */
+	if (root->fullscreen_asker == &window->frame->node.cell)
+		root->fullscreen_asker = NULL;
+	if (window->fullscreen_state == BROWSER_FULLSCREEN_PAGE)
+		(void)prelude_fullscreen_frame_ask(root, window->frame, 0);
+}
+
+/* Calls the hook with an op and an iframe element of the window's document; *empty tells that the window holds no element after it. */
+static int
+prelude_fullscreen_element_call(
+	struct bind_window *window,
+	int op,
+	struct dom_element *element,
+	int *empty)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window whose prelude set no hook holds no element. */
+	*empty = 1;
+	if (window->fullscreen_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &arguments[2]);
+	arguments[2] = VM_VALUE_UNDEFINED;
+	status = bind_wrap(window, &element->node, &arguments[2]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* The call, whose failure is the page's to report. */
+	arguments[0] = vm_value_int32(op);
+	arguments[1] = vm_value_int32(0);
+	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "a fullscreen listener");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	*empty = returned == VM_VALUE_TRUE;
+	status = bind_checkpoint(window);
+
+	/* Succeeded: the hook has run. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * The program granted the full screen a frame's document asked for: each
+ * document from the outermost down to the asker's parent makes the iframe on
+ * the way fullscreen, and the asker is told.
+ */
+static int
+prelude_fullscreen_chain_enter(
+	struct bind_window *root,
+	struct dom_element *asker)
+{
+	struct dom_element *chain[64];
+	struct bind_window *window;
+	struct bind_window *child;
+	vm_value held[64];
+	size_t count;
+	size_t index;
+	size_t mark;
+	int remote;
+	int empty;
+	int status;
+
+	/* The iframes from the asker's out, all of them still in documents of this agent. */
+	count = 0;
+	for (;;) {
+		window = asker->node.document->view;
+		if (window == NULL || window->detached || count == 64U)
+			return 0;
+		chain[count++] = asker;
+		if (window == root)
+			break;
+		asker = window->frame;
+		if (asker == NULL)
+			return 0;
+	}
+
+	/* A document that left meanwhile asks no more. */
+	child = bind_frame_child(&chain[0]->node);
+	remote = chain[0]->frame_remote != NULL;
+	if (!remote && (child == NULL || child->detached || !child->fullscreen_asking))
+		return 0;
+
+	/* The elements are held while the scripts run. */
+	mark = vm_pin_enter(root->realm->heap);
+	for (index = 0; index < count; index++) {
+		held[index] = vm_value_cell(&chain[index]->node.cell);
+		vm_pin_argument(root->realm->heap, &held[index]);
+	}
+
+	/* The outermost first. */
+	status = 0;
+	for (index = count; index > 0U && status == 0; index--) {
+		window = chain[index - 1U]->node.document->view;
+		if (window == NULL || window->detached)
+			continue;
+		window->fullscreen_state = BROWSER_FULLSCREEN_PAGE;
+		status = prelude_fullscreen_element_call(window, 4, chain[index - 1U], &empty);
+	}
+	window = chain[0]->node.document->view;
+	if (status == 0 && window != NULL)
+		prelude_fullscreen_tell_frame(window, chain[0], BROWSER_FULLSCREEN_PAGE);
+
+	/* Succeeded: the documents hold it. */
+	return vm_pin_return(root->realm->heap, mark, status);
+}
+
+/*
+ * A frame's document left full screen.  Where each document from its parent
+ * out holds only the iframes on the way, the window leaves and they hear of
+ * it from that; else the documents up to the one that holds an element of its
+ * own put the iframes away now.  Returns 1 when the window has to leave full
+ * screen, else 0.
+ */
+static int
+prelude_fullscreen_chain_leave(
+	struct bind_window *root,
+	struct dom_element *leaver)
+{
+	int alone;
+
+	/* Asked first of each document, nothing changed. */
+	alone = prelude_fullscreen_chain_walk(root, leaver, 6);
+	if (alone)
+		return 1;
+
+	/* Put away up to the document that keeps an element. */
+	(void)prelude_fullscreen_chain_walk(root, leaver, 5);
+	return 0;
+}
+
+/*
+ * Calls the hook with the op from the leaver's iframe out, document by
+ * document, while each says that no element is left (1: all did, out to the
+ * outermost window).
+ */
+static int
+prelude_fullscreen_chain_walk(
+	struct bind_window *root,
+	struct dom_element *leaver,
+	int op)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	vm_value held;
+	size_t mark;
+	int depth;
+	int empty;
+	int status;
+
+	element = leaver;
+	for (depth = 0; depth < 64 && element != NULL; depth++) {
+		window = element->node.document->view;
+		if (window == NULL || window->detached)
+			break;
+		mark = vm_pin_enter(window->realm->heap);
+		held = vm_value_cell(&element->node.cell);
+		vm_pin_argument(window->realm->heap, &held);
+		status = prelude_fullscreen_element_call(window, op, element, &empty);
+		(void)vm_pin_return(window->realm->heap, mark, status);
+		if (status != 0 || !empty)
+			return 0;
+		if (op == 5)
+			window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
+		if (window == root)
+			break;
+		element = window->frame;
+	}
+
+	/* Succeeded: every document said so. */
+	return 1;
+}
+
+/* Tells the document an iframe of the window's shows a state of the full screen. */
+static void
+prelude_fullscreen_tell_frame(
+	struct bind_window *window,
+	struct dom_element *element,
+	int state)
+{
+	struct bind_window *child;
+
+	/* One of this agent. */
+	child = bind_frame_child(&element->node);
+	if (child != NULL) {
+		if (!child->detached)
+			bind_window_set_fullscreen(child, state);
+		return;
+	}
+
+	/* One of another, which the embedder reaches. */
+	if (element->frame_remote != NULL && window->host.remote != NULL && window->host.remote->fullscreen != NULL)
+		window->host.remote->fullscreen(window->host.remote_context, element, state);
+}
+
+/* The window left the page's full screen: so do the documents in its frames that held it. */
+static void
+prelude_fullscreen_tell_tree(
+	struct bind_window *window,
+	int state)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL) {
+			if (!child->detached && child->fullscreen_state != BROWSER_FULLSCREEN_NONE)
+				bind_window_set_fullscreen(child, state);
+			else if (!child->detached)
+				prelude_fullscreen_tell_tree(child, state);
+		} else if (walk->frame_remote != NULL) {
+			prelude_fullscreen_tell_frame(window, walk, state);
+		}
+	}
 }
 
 /* Calls the prelude's fullscreen hook with an op and a state, then runs the jobs it left. */
@@ -8759,6 +9288,7 @@ int
 bind_viewport_steps(
 	struct bind_window *window)
 {
+	struct dom_element *asker;
 	vm_value returned;
 	int canceled;
 	int status;
@@ -8783,6 +9313,19 @@ bind_viewport_steps(
 		state = window->fullscreen_told[0];
 		window->fullscreen_told_count--;
 		memmove(window->fullscreen_told, window->fullscreen_told + 1, window->fullscreen_told_count * sizeof(window->fullscreen_told[0]));
+
+		/* The answer to a frame's request reaches its documents before the outermost one hears of it. */
+		if ((state == BROWSER_FULLSCREEN_PAGE || state == BROWSER_FULLSCREEN_REFUSED) && window->fullscreen_asker != NULL) {
+			asker = (struct dom_element *)(void *)window->fullscreen_asker;
+			window->fullscreen_asker = NULL;
+			if (state == BROWSER_FULLSCREEN_PAGE) {
+				status = prelude_fullscreen_chain_enter(window, asker);
+				if (status != 0)
+					return status;
+			} else if (asker->node.document->view != NULL) {
+				prelude_fullscreen_tell_frame(asker->node.document->view, asker, BROWSER_FULLSCREEN_REFUSED);
+			}
+		}
 		status = prelude_fullscreen_call(window, 0, state);
 		if (status != 0)
 			return status;
@@ -8851,9 +9394,27 @@ bind_take_fullscreen(
 	struct bind_window *window,
 	int *enter)
 {
+	struct dom_element *leaver;
+	struct bind_window *child_window;
+
 	/* Nothing asked. */
 	if (window == NULL || window->fullscreen_request == 0)
 		return 0;
+
+	/* A frame's leave goes out through the documents around it first; the window stays while one of them holds it. */
+	if (window->fullscreen_request == 2 && window->fullscreen_leaver != NULL) {
+		leaver = (struct dom_element *)(void *)window->fullscreen_leaver;
+		window->fullscreen_leaver = NULL;
+		window->fullscreen_request = 0;
+		if (!prelude_fullscreen_chain_leave(window, leaver)) {
+			child_window = leaver->node.document->view;
+			if (child_window != NULL && !child_window->detached)
+				prelude_fullscreen_tell_frame(child_window, leaver, BROWSER_FULLSCREEN_NONE);
+			return 0;
+		}
+		*enter = 0;
+		return 1;
+	}
 
 	/* The request, handed over; an enter waits for its answer from here on. */
 	*enter = 0;
@@ -8906,6 +9467,10 @@ bind_window_set_fullscreen(
 		last = BIND_FULLSCREEN_TOLD - 1;
 	window->fullscreen_told[last] = state;
 	window->fullscreen_told_count = last + 1U;
+
+	/* A window the page no longer holds takes its frames out too. */
+	if (state == BROWSER_FULLSCREEN_NONE || state == BROWSER_FULLSCREEN_WINDOW)
+		prelude_fullscreen_tell_tree(window, state);
 }
 
 /*
@@ -8932,6 +9497,8 @@ bind_window_fullscreen_left(
 		return 0;
 
 	/* Nothing of it is taken or told afterwards. */
+	window->fullscreen_asker = NULL;
+	window->fullscreen_leaver = NULL;
 	window->fullscreen_request = 0;
 	window->fullscreen_asking = 0;
 	window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
@@ -8955,7 +9522,8 @@ bind_window_fullscreen_left(
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
- * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).
+ * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  serial is the
+ * one of the animation named (the one its Animation object has), 0 for the other ops and for none.
  */
 int
 bind_animation_sync(
@@ -8965,10 +9533,11 @@ bind_animation_sync(
 	const struct vm_string *name,
 	double delay,
 	double duration,
-	double iterations)
+	double iterations,
+	uint32_t serial)
 {
 	struct vm_realm *realm;
-	vm_value arguments[6];
+	vm_value arguments[7];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -8976,9 +9545,9 @@ bind_animation_sync(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 6U; slot++)
+	for (slot = 0; slot < 7U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local_values(window->realm->heap, arguments, 7U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
@@ -8997,7 +9566,8 @@ bind_animation_sync(
 	arguments[3] = vm_value_number(delay);
 	arguments[4] = vm_value_number(duration);
 	arguments[5] = vm_value_number(iterations);
-	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	arguments[6] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->animation_hook), VM_VALUE_UNDEFINED, arguments, 7, &returned);
 	status = bind_callback_status(window, status, "an animation event");
 
 	/* Gives the answer back. */
@@ -9022,8 +9592,8 @@ bind_transition_begin(
 }
 
 /*
- * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, and
- * the transition's delay and duration in milliseconds.
+ * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, the
+ * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).
  */
 int
 bind_transition_start(
@@ -9032,10 +9602,11 @@ bind_transition_start(
 	const char *name,
 	int property,
 	double delay,
-	double duration)
+	double duration,
+	uint32_t serial)
 {
 	struct vm_realm *realm;
-	vm_value arguments[6];
+	vm_value arguments[7];
 	vm_value returned;
 	size_t mark;
 	size_t slot;
@@ -9043,9 +9614,9 @@ bind_transition_start(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 6U; slot++)
+	for (slot = 0; slot < 7U; slot++)
 		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 6U);
+	vm_pin_local_values(window->realm->heap, arguments, 7U);
 	vm_pin_local(window->realm->heap, &returned);
 
 	realm = window->realm;
@@ -9061,7 +9632,8 @@ bind_transition_start(
 	arguments[3] = vm_value_int32(property);
 	arguments[4] = vm_value_number(delay);
 	arguments[5] = vm_value_number(duration);
-	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 6, &returned);
+	arguments[6] = vm_value_number((double)serial);
+	status = vm_call(realm, vm_value_cell(window->transition_hook), VM_VALUE_UNDEFINED, arguments, 7, &returned);
 	status = bind_callback_status(window, status, "a transition event");
 
 	/* Gives the answer back. */
@@ -13198,6 +13770,7 @@ prelude_send(
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
+		request.event_source = vm_to_boolean(js_argument(args, count, 16));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
@@ -13246,6 +13819,33 @@ prelude_send(
 	return status;
 }
 
+/* eventSources(delta): counts an EventSource of the window that is opened (1) or closed (-1), for the page to keep. */
+static int
+prelude_event_sources(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int delta;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	delta = vm_value_as_int32(js_argument(args, count, 0));
+
+	/* The count never goes below none. */
+	if (delta > 0)
+		window->event_sources++;
+	else if (delta < 0 && window->event_sources != 0U)
+		window->event_sources--;
+
+	/* Succeeded: counted. */
+	return 0;
+}
+
 /* cancel(id): ends a request whose callback has not been called (the callback is dropped). */
 static int
 prelude_cancel(
@@ -13289,6 +13889,8 @@ prelude_sync_get(
 	struct wb_buffer final_url;
 	struct wb_buffer origin;
 	vm_value parts[2];
+	struct bind_csp_request check;
+	int allowed;
 	int given;
 	int present;
 	int status;
@@ -13313,7 +13915,17 @@ prelude_sync_get(
 		status = bind_window_request_origin(window, &origin, &given);
 	if (status == 0 && given && strncmp(wb_buffer_string(&href), "data:", 5U) != 0)
 		status = EACCES;
-	else if (status == 0 && present && window->host.fetch_sync != NULL)
+
+	/* The connect-src of the window asks about it too (a web URL is asked about where the request is made). */
+	if (status == 0 && present && window->csp_count != 0) {
+		memset(&check, 0, sizeof(check));
+		check.kind = BIND_CSP_CONNECT;
+		check.url = wb_buffer_string(&href);
+		status = bind_csp_check(window, &check, &allowed, NULL);
+		if (status == 0 && !allowed)
+			status = EACCES;
+	}
+	if (status == 0 && present && window->host.fetch_sync != NULL)
 		status = window->host.fetch_sync(window->host.context, wb_buffer_string(&href), &bytes, &final_url);
 	else if (status == 0)
 		status = ENOSYS;
@@ -14281,6 +14893,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "zoneData", 0, prelude_zone_data, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "zoneData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "frameElement", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14589,6 +15205,22 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ruleInfo", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "highlightsChanged", 1, bind_highlights_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "highlightsChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "highlightEntry", 3, bind_highlights_entry, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "highlightEntry", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "highlightRange", 4, bind_highlights_range_given, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "highlightRange", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "surfacePrototype", 1, bind_surface_group_prototype, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "surfacePrototype", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "ruleReplace", 3, prelude_rule_replace, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ruleReplace", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14745,6 +15377,18 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "openPicker", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "inputFiles", 1, prelude_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "inputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setInputFiles", 4, prelude_set_input_files, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setInputFiles", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "showValidation", 2, prelude_show_validation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "showValidation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "crossOriginFrame", 0, prelude_cross_origin_frame, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "crossOriginFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14845,6 +15489,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "fullscreenLeaveFrame", 1, prelude_fullscreen_leave_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "fullscreenLeaveFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setCloseHook", 1, prelude_set_close_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCloseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14856,6 +15504,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "activationStamp", 0, prelude_activation_stamp, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "activationStamp", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ariaElements", 2, bind_aria_elements, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ariaElements", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ariaSetElements", 3, bind_aria_set_elements, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ariaSetElements", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "fullscreenNote", 0, prelude_fullscreen_note, NULL, &function);
 	if (status == 0)
@@ -14881,6 +15537,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "entryListBusy", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "initMessage", 9, bind_event_init_message, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "initMessage", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "formCharset", 1, prelude_form_charset, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "formCharset", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -14904,6 +15564,10 @@ bind_install_prelude(
 		status = bind_image_bitmap_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_webauthn_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_lock_natives(realm, vm_object_of(natives));
+	if (status == 0)
+		status = bind_streams_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_clipboard_natives(realm, vm_object_of(natives));
 	if (status == 0)
@@ -14941,6 +15605,13 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "syncGet", 1, prelude_sync_get, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "syncGet", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "eventSources", 1, prelude_event_sources, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "eventSources", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The error of a request a policy refused, as the request's callback gets it. */
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "refusedError", vm_value_int32(EACCES), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);

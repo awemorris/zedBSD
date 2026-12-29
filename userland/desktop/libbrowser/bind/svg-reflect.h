@@ -61,6 +61,9 @@ struct svg_reflect {
 	int percentage;              /* a number that is also written as a percentage */
 	int kind;                    /* enum svg_reflect_kind */
 	uint32_t number;             /* the surface number of the SVGAnimated* interface; UINT32_MAX for a length */
+	int detached;                /* a value of no attribute (createSVGRect, getBBox): its parts are own, not the element's */
+	int own_unit;                /* a detached length's unit */
+	double own[4];               /* a detached rectangle's x, y, width and height; a detached length's number */
 	struct vm_object *animated;
 	struct vm_object *base;
 	struct vm_object *animation;
@@ -81,6 +84,12 @@ struct svg_reflect_request {
 
 /* Gives the element's record of an attribute, making it and its wrappers the first time (svg-reflect.c). */
 int bind_svg_reflect_state(struct dom_element *element, const struct svg_reflect_request *request, struct vm_realm *realm, struct svg_reflect **state);
+/*
+ * Makes a new SVGRect (kind SVG_REFLECT_RECT, the four numbers of parts) or
+ * SVGLength (SVG_REFLECT_LENGTH, parts[0] user units) of no attribute, whose
+ * prototype is that of element's window; object is the wrapper (svg-reflect.c).
+ */
+int bind_svg_reflect_detached(struct dom_element *element, int kind, const double *parts, struct vm_realm *realm, struct vm_object **object);
 /* The record a wrapper object holds, or a TypeError for any other receiver (svg-reflect.c). */
 int bind_svg_reflect_this(struct vm_realm *realm, vm_value receiver, struct svg_reflect **state, struct vm_object **object);
 /* Writes a float as the shortest text that reads back as it (svg-reflect.c). */
@@ -108,6 +117,17 @@ int bind_svg_rect_get(struct vm_realm *realm, vm_value this_value, const vm_valu
 int bind_svg_rect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_aspect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_aspect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-int bind_svg_transform_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The getter of SVGGraphicsElement's transform (svg-geometry.c). */
+int bind_svg_graphics_transform_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The natives of the group "svg-values" that read a transform list's
+ * attribute; the first argument is the list's object (svg-reflect.c).
+ * transformText gives the attribute's text, or null when it is missing.
+ * transformRead gives the transforms it lists in one array of numbers, eight
+ * for each: the type (SVG_TRANSFORM_*), how many arguments are written, and
+ * six numbers, the ones not written 0; an empty array when the text is not valid.
+ */
+int bind_svg_transforms_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_transforms_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif

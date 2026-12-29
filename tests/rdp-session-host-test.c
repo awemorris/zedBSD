@@ -88,7 +88,9 @@ enum server_after {
 	AFTER_CLOSE,		/* The connection is closed. */
 	AFTER_DISCONNECT,	/* Error info code, then closed. */
 	AFTER_RESET_SIZE,	/* Sends RESET_GRAPHICS with custom width and height, then a frame. */
-	AFTER_GROW_OOM		/* Sends a frame, caps realloc, resizes within range, then sends a frame. */
+	AFTER_GROW_OOM,		/* Sends a frame, caps realloc, resizes within range, then sends a frame. */
+	AFTER_DEACTIVATE,	/* Deactivate All, and no new activation. */
+	AFTER_REACTIVATE	/* A reactivation at a custom size, then a close past its time limit. */
 };
 
 /* One server, and what it saw of the client. */
@@ -116,6 +118,7 @@ struct server {
 	struct rdp_server *rdp;
 	int connected;
 	int close_now;
+	int64_t step_time;	/* When the last step was taken. */
 	unsigned char seen[262144];	/* Plain bytes received, before and over TLS. */
 	size_t seen_length;
 	size_t tls_bytes;		/* Bytes received over TLS. */
@@ -170,6 +173,7 @@ static int server_on_ntlm_lookup(void *user, const char *domain, const char *nam
 static void server_run_nla_custom(struct server *server);
 static int server_read_ts(struct server *server, struct rdp_buf *buf, size_t *out_pdu_len);
 static int server_capture_send(void *user, const uint8_t *data, size_t length);
+static void server_deactivate(struct server *server);
 static void server_on_connected(void *user, uint32_t width, uint32_t height);
 static void server_on_frame_ack(void *user, uint32_t frame_id, uint32_t queue_depth, uint32_t total_decoded);
 static void server_send_gfx_raw(struct server *server, const struct rdp_buf *gfx);
@@ -426,6 +430,14 @@ media_scaler_free(
 	(void)scaler;
 }
 
+/* The display language of the session under test: the usual keyboard. */
+const char *
+kl_tr_language(
+	void)
+{
+	return "en";
+}
+
 /* Records a post of a session thread. */
 int
 kl_app_post(
@@ -656,6 +668,11 @@ server_run(
 			not_searched = 1;
 			assert(error == RDP_OK);
 		}
+
+		/* Longer than the client gives a reactivation, then the end. */
+		if (server->after == AFTER_REACTIVATE && server->step == 1 &&
+		    now_ms() - server->step_time > 2500)
+			server->close_now = 1;
 
 		/* The server ends the session when its case asks for it. */
 		if (server->close_now != 0)
@@ -1248,6 +1265,30 @@ server_send_dummy_frame(
 	(void)rdp_server_send_avc_frame(server->rdp, RDP_GFX_CODEC_AVC420, &avc, 0U, NULL);
 }
 
+/* Sends Deactivate All and, when the case reactivates, the new activation. */
+static void
+server_deactivate(
+	struct server *server)
+{
+	static const uint8_t deactivate[] = { 13, 0, 0x16, 0, 0xEA, 3, 0xEA, 3, 1, 0, 1, 0, 0 };
+	struct rdp_buf io;
+
+	rdp_buf_init(&io);
+	assert(rdp_buf_append(&io, deactivate, sizeof(deactivate)) == RDP_OK);
+	server_send_io_raw(server, &io);
+	rdp_buf_clear(&io);
+	if (server->after == AFTER_REACTIVATE) {
+		assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, server->custom_w, server->custom_h, RDP_MCS_IO_CHANNEL) == RDP_OK);
+		server_send_io_raw(server, &io);
+		rdp_buf_clear(&io);
+		assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
+		server_send_io_raw(server, &io);
+		server->step = 1;
+		server->step_time = now_ms();
+	}
+	rdp_buf_free(&io);
+}
+
 static void
 server_on_connected(
 	void *user,
@@ -1266,6 +1307,8 @@ server_on_connected(
 		assert(rdp_server_disconnect(server->rdp, server->code) == RDP_OK);
 		server->close_now = 1;
 	}
+	if (server->after == AFTER_DEACTIVATE || server->after == AFTER_REACTIVATE)
+		server_deactivate(server);
 }
 
 static int64_t
@@ -1743,7 +1786,8 @@ test_logon(void)
 		{ "error 0 then closed", LOGON_ERROR_ZERO, 0U, RDP_END_AUTH, 0U },
 		{ "closed after logon", LOGON_CLOSE, 0U, RDP_END_AUTH, 0U },
 		{ "other connection (5)", LOGON_REJECT, 5U, RDP_END_CLOSED, 5U },
-		{ "number 0x100", LOGON_REJECT, 0x100U, RDP_END_CLOSED, 0x100U },
+		{ "license number 0x100", LOGON_REJECT, 0x100U, RDP_END_LICENSE, 0x100U },
+		{ "fresh credentials (0xA)", LOGON_REJECT, 0xAU, RDP_END_AUTH, 0xAU },
 		{ "no answer to the logon", LOGON_HOLD, 0U, RDP_END_TIMEOUT, 0U },
 	};
 	static struct server server;
@@ -1763,16 +1807,47 @@ test_logon(void)
 static void
 test_connected(void)
 {
+	/* The number a connected server gives when it ends the session. */
+	static const struct {
+		const char *name;
+		uint32_t code;
+		enum rdp_end_reason reason;
+	} disconnects[] = {
+		{ "disconnect with 1", 0x1U, RDP_END_CLOSED },
+		{ "disconnect with 5", 0x5U, RDP_END_CLOSED },
+		{ "disconnect with 9", 0x9U, RDP_END_DENIED },
+		{ "disconnect with 0xC", 0xCU, RDP_END_CLOSED },
+		{ "disconnect with 0x19", 0x19U, RDP_END_CLOSED },
+		{ "disconnect with 0x100", 0x100U, RDP_END_LICENSE },
+	};
 	static struct server server;
 	struct rdp_app_target target;
 	struct rdp_app_session *session;
 	struct rdp_app_end end;
+	size_t at;
 
+	for (at = 0U; at < sizeof(disconnects) / sizeof(disconnects[0]); at++) {
+		memset(&server, 0, sizeof(server));
+		server.mode = SERVER_SESSION;
+		server.after = AFTER_DISCONNECT;
+		server.code = disconnects[at].code;
+		run_case(disconnects[at].name, &server, RDP_VERIFY_PIN, certificate_fingerprint,
+			 disconnects[at].reason, disconnects[at].code);
+	}
+
+	/* A server that never activates again ends by the reactivation's limit. */
 	memset(&server, 0, sizeof(server));
 	server.mode = SERVER_SESSION;
-	server.after = AFTER_DISCONNECT;
-	server.code = 0x100U;
-	run_case("disconnect with 0x100", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_CLOSED, 0x100U);
+	server.after = AFTER_DEACTIVATE;
+	run_case("deactivated and not reactivated", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_TIMEOUT, 0U);
+
+	/* A reactivation at a new size keeps the session past that limit. */
+	memset(&server, 0, sizeof(server));
+	server.mode = SERVER_SESSION;
+	server.after = AFTER_REACTIVATE;
+	server.custom_w = 800U;
+	server.custom_h = 600U;
+	run_case("reactivated", &server, RDP_VERIFY_PIN, certificate_fingerprint, RDP_END_CLOSED, 0U);
 
 	/* The program's own stop. */
 	memset(&server, 0, sizeof(server));
@@ -1946,7 +2021,7 @@ test_server_password_wipe(void)
 		struct rdp_buf tmp;
 
 		rdp_buf_init(&tmp);
-		assert(rdp_mcs_encode_connect_initial(&tmp, 640U, 480U, 1, RDP_NEG_PROTO_SSL) == RDP_OK);
+		assert(rdp_mcs_encode_connect_initial(&tmp, 640U, 480U, 1, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
 		assert(rdp_x224_encode_dt(&mcs_ci, tmp.data, tmp.len) == RDP_OK);
 		rdp_buf_clear(&tmp);
 		assert(rdp_mcs_encode_erect_domain(&tmp) == RDP_OK);

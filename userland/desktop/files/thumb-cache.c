@@ -6,8 +6,8 @@
  */
 
 /*
- * The thumbnails kept on disk (ws127-p002, F-035).  ws168-p004: the
- * records are written by keiland-preview (thumb.c), the first page of a
+ * The thumbnails kept on disk: the records are written by
+ * keiland-preview (thumb.c), the first page of a
  * PDF too; this file finds a record's place and stamp, reads records back
  * and trims the cache.
  *
@@ -18,11 +18,11 @@
  * record, which is made again; the folder is the user's alone (0700).
  *
  * A file that could not be made into a thumbnail leaves a failure's record
- * instead (ws177-p010): the line "KF" in place of the PPM's kind, then the
+ * instead: the line "KF" in place of the PPM's kind, then the
  * same comment line, and nothing more.  It stands for the file as it was,
  * so a changed file is tried again.
  *
- * The cache is kept small (ws127-p004): when a new record leaves more than
+ * The cache is kept small: when a new record leaves more than
  * FM_THUMB_RECORDS_MAX records, the oldest written are removed until
  * FM_THUMB_RECORDS_KEEP are left.  A record is named by the SHA-256 of a
  * path, so a record whose file is gone cannot be told apart; it goes in
@@ -97,7 +97,7 @@ fm_thumb_kind(
 /*
  * Reads the kept thumbnail of a file, when the cache has one recorded for
  * the file as it is now (its modification time and size).  Returns 0,
- * EINVAL when a failure is kept for the file as it is now (ws177-p010), or
+ * EINVAL when a failure is kept for the file as it is now, or
  * ENOENT when there is none (or a stale or damaged one).
  */
 int
@@ -259,7 +259,7 @@ fm_thumb_cache_trim(
 
 /*
  * Keeps a failure's record for a file as it is now, so that it is not
- * tried again until it changes (ws177-p010).  The record is written
+ * tried again until it changes.  The record is written
  * beside its place and renamed into it.  Returns 0 or an errno value.
  */
 int

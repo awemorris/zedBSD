@@ -43,6 +43,7 @@
 
 #include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
+#include "image/image.h"
 #include "js/builtin.h"
 #include "net/net.h"
 
@@ -75,6 +76,8 @@ static struct bind_window *remote_local(struct bind_window *window, uint64_t num
 static struct bind_window *remote_child_owner(struct dom_element *element);
 static int remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape, int *kept);
 static int remote_make(struct bind_window *window, int kind, uint64_t frame, vm_value owner, vm_value *result);
+static int remote_tape_picture(struct vm_realm *realm, vm_value value, struct bind_tape_item *item);
+static int remote_tape_object(struct vm_realm *realm, const struct bind_tape_item *item, vm_value *value);
 static int remote_origin(struct bind_window *window, struct wb_buffer *origin);
 static int remote_utf8(struct vm_realm *realm, vm_value value, struct wb_buffer *out);
 
@@ -154,6 +157,12 @@ static const char remote_source_head[] =
 	"    }\n"
 	"    return s;\n"
 	"  }\n"
+	"  // Why an ImageBitmap or an OffscreenCanvas (as transferKind numbers it) cannot be transferred.\n"
+	"  function refuseTransfer(kind, i, pre) {\n"
+	"    if (kind === 3) throw new B.DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"    if (kind === 4) throw new B.DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
+	"    if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
+	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
 	"  function write(value, transfer, source, what, keep) {\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
@@ -176,6 +185,12 @@ static const char remote_source_head[] =
 	"      if (keep && KEPT[native.platform(t)]) {\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
 	"        kept = true;\n"
+	"        continue;\n"
+	"      }\n"
+	"      kind = native.transferKind(t);\n"
+	"      if (kind !== 0) {\n"
+	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier one.', 'DataCloneError');\n"
+	"        refuseTransfer(kind, i, pre);\n"
 	"        continue;\n"
 	"      }\n"
 	"      if (brand(t) !== BUFFER) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
@@ -254,6 +269,18 @@ static const char remote_source_head[] =
 	"      if (is === PLATFORM) {\n"
 	"        name = native.platform(x);\n"
 	"        if (keep && KEPT[name]) { kept = true; return; }\n"
+	"        // A picture is copied into the message now, so that a transfer that empties it afterwards takes nothing from the copy.\n"
+	"        if (name === 'ImageBitmap' || name === 'OffscreenCanvas') {\n"
+	"          kind = native.transferKind(x);\n"
+	"          if (kind === 3) throw new B.DOMException(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
+	"          if (kind === 5) throw new B.DOMException(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
+	"          if (name === 'OffscreenCanvas') {\n"
+	"            if (indexOf(list, x) < 0) throw fail('#<OffscreenCanvas>');\n"
+	"            refuseTransfer(kind, indexOf(list, x), pre);\n"
+	"          }\n"
+	"          v = native.transferCopy(x);\n"
+	"          B.mapSet(seen, x, next++); push(tape, name === 'ImageBitmap' ? 'K' : 'O', v); return;\n"
+	"        }\n"
 	"        if (name === 'DOMException') {\n"
 	"          v = native.readException(x);\n"
 	"          if (v === null) throw fail('#<DOMException>');\n"
@@ -297,8 +324,13 @@ static const char remote_source_head[] =
 	"      if (native.portKind(ports[i]) === 2) throw new B.DOMException(pre + 'Port at index ' + i + ' is already neutered.', 'DataCloneError');\n"
 	"    // Nothing has left the sender up to here.\n"
 	"    if (kept) return null;\n"
+	"    // A getter the writing ran may have closed, transferred or given a context to a listed picture.\n"
+	"    for (i = 0; i < list.length; i++) refuseTransfer(native.transferKind(list[i]), i, pre);\n"
 	"    for (i = 0; i < ports.length; i++) native.portExport(ports[i]);\n"
-	"    for (i = 0; i < list.length; i++) if (brand(list[i]) === BUFFER) native.detach(list[i]);\n"
+	"    for (i = 0; i < list.length; i++) {\n"
+	"      if (brand(list[i]) === BUFFER) native.detach(list[i]);\n"
+	"      else if (native.transferKind(list[i]) !== 0) native.transferDetach(list[i]);\n"
+	"    }\n"
 	"    return tape;\n"
 	"  }\n";
 
@@ -350,6 +382,10 @@ static const char remote_source_tail[] =
 	"      case 'J': r = B.Object(readBigInt()); push(refs, r); return r;\n"
 	"      case 'Q': s = text(); name = text(); r = new B.DOMException(s, name); push(refs, r); return r;\n"
 	"      case 'X': u = data(); b = B.taBuffer(u); push(refs, b); return b;\n"
+	"      // A picture the tape's array already holds as this heap's object.\n"
+	"      case 'K': case 'O':\n"
+	"        r = tape[at++]; if (typeof r !== 'object' || r === null) throw fail('A message');\n"
+	"        push(refs, r); return r;\n"
 	"      case 'V': case 'W':\n"
 	"        name = tag === 'W' ? 'DataView' : text();\n"
 	"        if (name !== 'DataView' && !B.VIEWS[name]) throw fail(name);\n"
@@ -533,10 +569,14 @@ bind_tape_release(
 	struct bind_tape_item *item;
 	size_t index;
 
-	/* Each string, then the list. */
+	/* Each string and picture, then the list. */
 	for (index = 0; index < tape->items.count; index++) {
 		item = wb_vector_at(&tape->items, index);
 		free(item->units);
+		if (item->bitmap != NULL) {
+			img_bitmap_release(item->bitmap);
+			free(item->bitmap);
+		}
 	}
 	wb_vector_release(&tape->items);
 }
@@ -675,6 +715,12 @@ bind_remote_trace(
 		VM_HEAP_TRACE_FIELD(heap, window->remote_lookup);
 	if (window->port_hooks != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->port_hooks);
+	if (window->lock_support != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->lock_support);
+	if (window->lock_hook != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->lock_hook);
+	if (window->stream_support != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->stream_support);
 	if (window->worker_hooks != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->worker_hooks);
 	if (window->remote_parent != NULL)
@@ -1728,6 +1774,9 @@ bind_remote_ready(
 		{ "blocked", 0, remote_blocked },
 		{ "brand", 1, bind_clone_brand },
 		{ "platform", 1, bind_clone_platform },
+		{ "transferKind", 1, bind_clone_transfer_kind },
+		{ "transferCopy", 1, bind_clone_transfer_copy },
+		{ "transferDetach", 1, bind_clone_transfer_detach },
 		{ "readRect", 1, bind_clone_read_rect },
 		{ "makeRect", 5, bind_clone_make_rect },
 		{ "readException", 1, bind_clone_read_exception },
@@ -2420,11 +2469,17 @@ bind_remote_tape_write(
 			for (at = 0; at < item.length; at++)
 				item.units[at] = vm_string_at(string, at);
 		} else {
-			return vm_pin_return(realm->heap, mark, EINVAL);
+			status = remote_tape_picture(realm, value, &item);
+			if (status != 0)
+				return vm_pin_return(realm->heap, mark, status);
 		}
 		status = wb_vector_push(&tape->items, &item);
 		if (status != 0) {
 			free(item.units);
+			if (item.bitmap != NULL) {
+				img_bitmap_release(item.bitmap);
+				free(item.bitmap);
+			}
 			return vm_pin_return(realm->heap, mark, status);
 		}
 	}
@@ -2612,6 +2667,12 @@ bind_remote_tape_read(
 				return ENOMEM;
 			value = vm_value_cell(string);
 			break;
+		case BIND_TAPE_BITMAP:
+		case BIND_TAPE_OFFSCREEN:
+			status = remote_tape_object(realm, item, &value);
+			if (status != 0)
+				return status;
+			break;
 		default:
 			value = VM_VALUE_UNDEFINED;
 			break;
@@ -2623,6 +2684,71 @@ bind_remote_tape_read(
 
 	/* Succeeded: the array holds the tape. */
 	return 0;
+}
+
+/*
+ * Makes a tape's item of the picture the writer put in its array: an
+ * ImageBitmap's picture, held once more, or an OffscreenCanvas's size.
+ * Returns 0, EINVAL for any other value, or ENOMEM.
+ */
+static int
+remote_tape_picture(
+	struct vm_realm *realm,
+	vm_value value,
+	struct bind_tape_item *item)
+{
+	struct bind_image_bitmap *image;
+	struct canvas_offscreen *offscreen;
+	int status;
+
+	/* An ImageBitmap: its picture, in the item's own hold. */
+	image = bind_image_bitmap_of(value);
+	if (image != NULL) {
+		item->type = BIND_TAPE_BITMAP;
+		item->origin_clean = image->origin_clean;
+		item->bitmap = calloc(1U, sizeof(*item->bitmap));
+		if (item->bitmap == NULL)
+			return ENOMEM;
+		status = bind_image_bitmap_picture(realm, image, item->bitmap);
+		if (status != 0) {
+			free(item->bitmap);
+			item->bitmap = NULL;
+			return status;
+		}
+		return 0;
+	}
+
+	/* An OffscreenCanvas: only its size goes. */
+	offscreen = bind_canvas_offscreen_of(value);
+	if (offscreen == NULL)
+		return EINVAL;
+	item->type = BIND_TAPE_OFFSCREEN;
+	item->width = offscreen->width;
+	item->height = offscreen->height;
+	return 0;
+}
+
+/* Makes the object a tape's picture item stands for in a window's heap. */
+static int
+remote_tape_object(
+	struct vm_realm *realm,
+	const struct bind_tape_item *item,
+	vm_value *value)
+{
+	struct bind_image_bitmap held;
+	struct img_bitmap copy;
+	int status;
+
+	/* An OffscreenCanvas of the size. */
+	if (item->type == BIND_TAPE_OFFSCREEN)
+		return bind_canvas_offscreen_make(realm, item->width, item->height, value);
+
+	/* An ImageBitmap of the picture, which the item goes on holding. */
+	held.bitmap = *item->bitmap;
+	status = bind_image_bitmap_picture(realm, &held, &copy);
+	if (status != 0)
+		return status;
+	return bind_image_bitmap_make(realm, &copy, item->origin_clean, value);
 }
 
 /* A window's origin, serialized. */

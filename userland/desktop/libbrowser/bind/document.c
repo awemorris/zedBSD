@@ -101,6 +101,11 @@ static int document_location(struct vm_realm *realm, vm_value this_value, const 
 static int document_referrer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_hidden(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_visibility_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_xml_encoding(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_xml_version(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_xml_version_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_xml_standalone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_xml_standalone_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_compat_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_design_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_design_mode_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -144,6 +149,9 @@ static const struct bind_attribute document_attributes[] = {
 	{ "vlinkColor", document_vlink_color_get, document_vlink_color_set },
 	{ "alinkColor", document_alink_color_get, document_alink_color_set },
 	{ "compatMode", document_compat_mode, NULL },
+	{ "xmlEncoding", document_xml_encoding, NULL },
+	{ "xmlVersion", document_xml_version, document_xml_version_set },
+	{ "xmlStandalone", document_xml_standalone, document_xml_standalone_set },
 	{ "designMode", document_design_mode_get, document_design_mode_set },
 	{ "characterSet", document_character_set, NULL },
 	{ "charset", document_character_set, NULL },
@@ -201,6 +209,7 @@ static const struct bind_operation document_operations[] = {
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },
 	{ "replaceChildren", 0, bind_replace_children },
+	{ "moveBefore", 2, bind_move_before },
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
 	{ "open", 0, document_open },
@@ -2842,6 +2851,151 @@ document_design_mode_set(
 		document->design_mode = 0;
 
 	/* Succeeded: the value is taken, or let go. */
+	return 0;
+}
+
+/* Reports the encoding the XML declaration names (xmlEncoding), or null. */
+static int
+document_xml_encoding(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	*result = document->xml_encoding != NULL ? vm_value_cell(document->xml_encoding) : VM_VALUE_NULL;
+
+	/* Succeeded: the encoding. */
+	return 0;
+}
+
+/* Reports a document's XML version (xmlVersion): "1.0", or null for an HTML document no script set one of. */
+static int
+document_xml_version(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	*result = VM_VALUE_NULL;
+	if (document->content == DOM_CONTENT_HTML && !document->xml_version_set)
+		return 0;
+	status = bind_string(realm, "1.0", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the version. */
+	return 0;
+}
+
+/* Sets a document's XML version: only "1.0" is one it supports. */
+static int
+document_xml_version_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct vm_string *version;
+	struct wb_buffer message;
+	vm_value value;
+	int plain;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	value = js_argument(args, count, 0);
+	version = NULL;
+	if (value != VM_VALUE_NULL) {
+		status = bind_to_string(realm, value, &version);
+		if (status != 0)
+			return status;
+	}
+	plain = version != NULL && vm_string_equal_ascii(version, "1.0");
+	if (plain) {
+		document->xml_version_set = 1;
+		return 0;
+	}
+
+	/* The refusal names the version asked for. */
+	wb_buffer_init(&message);
+	status = wb_buffer_append_string(&message, "Failed to set the 'xmlVersion' property on 'Document': This document does not support the XML version '");
+	if (status == 0 && version != NULL)
+		status = vm_string_to_utf8(version, &message);
+	if (status == 0)
+		status = wb_buffer_append_string(&message, "'.");
+	if (status == 0)
+		status = bind_throw_dom(realm, "NotSupportedError", wb_buffer_string(&message));
+	wb_buffer_release(&message);
+	return status;
+}
+
+/* Reports whether the XML declaration said standalone (xmlStandalone). */
+static int
+document_xml_standalone(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	*result = vm_value_boolean(document->xml_standalone);
+
+	/* Succeeded: the flag. */
+	return 0;
+}
+
+/* Sets a document's standalone flag. */
+static int
+document_xml_standalone_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	document->xml_standalone = vm_to_boolean(js_argument(args, count, 0));
+
+	/* Succeeded: the flag is set. */
 	return 0;
 }
 

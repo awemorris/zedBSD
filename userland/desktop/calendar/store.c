@@ -76,6 +76,9 @@ struct store_reading {
 	int folder;
 };
 
+/* The minutes before its start a new event reminds at. */
+#define STORE_NEW_ALARM		10
+
 static const char *const store_folders[STORE_FOLDERS] = { "Work", "Personal", "Family", "Study", "Memos" };
 static const kl_color store_colors[CAL_LISTS] = {
 	KL_RGB(0x3b82f6),
@@ -96,6 +99,9 @@ static char *store_memo;
 /* The number in the next UID made, and the last item number given. */
 static unsigned long store_serial;
 static int64_t store_last_number;
+
+/* The revision of what is kept: it changes with every change. */
+static uint64_t store_revision = 1;
 
 static int store_file_read(void *context, struct ce_file *file);
 static uint64_t store_file_hash(int folder, const char *name, const struct stat *found);
@@ -288,6 +294,7 @@ cal_store_adopt(
 	free(store_data.entries);
 	store_data = *data;
 	free(data);
+	store_revision++;
 
 	/* Succeeded: the new items are kept. */
 	return 0;
@@ -308,6 +315,75 @@ cal_store_stale(void)
 }
 
 /*
+ * Reports the revision of what is kept.
+ */
+uint64_t
+cal_store_revision(void)
+{
+	return store_revision;
+}
+
+/*
+ * Reports the summary of the files as they were read and written.
+ */
+uint64_t
+cal_store_stamp(void)
+{
+	return store_data.stamp;
+}
+
+/*
+ * Summarizes the files of a root as they are now; safe on a thread of its own.
+ */
+uint64_t
+cal_store_scan(
+	const char *root)
+{
+	return store_scan_hash(root);
+}
+
+/*
+ * Reports what is kept, for reading.
+ */
+const struct cal_data *
+cal_store_data(void)
+{
+	return &store_data;
+}
+
+/*
+ * Reports how many items data holds.
+ */
+size_t
+cal_data_count(
+	const struct cal_data *data)
+{
+	return data->count;
+}
+
+/*
+ * Reports an item of data.
+ */
+const struct cal_item *
+cal_data_item(
+	const struct cal_data *data,
+	size_t index)
+{
+	return &data->items[index];
+}
+
+/*
+ * Reports the series or event of an item of data.
+ */
+const struct ce_group *
+cal_data_group(
+	const struct cal_data *data,
+	size_t index)
+{
+	return data->entries[index].group;
+}
+
+/*
  * Frees everything the store holds.
  */
 void
@@ -322,6 +398,7 @@ cal_store_close(void)
 	free(store_data.items);
 	free(store_data.entries);
 	memset(&store_data, 0, sizeof(store_data));
+	store_revision++;
 	free(store_memo);
 	store_memo = NULL;
 	store_root[0] = '\0';
@@ -412,6 +489,7 @@ cal_store_put(
 	*kept = index;
 	if ((unsigned)list >= CAL_LISTS)
 		return EINVAL;
+	store_revision++;
 	if (index < 0) {
 		if (after == NULL)
 			return EINVAL;
@@ -488,6 +566,106 @@ cal_store_put(
 }
 
 /*
+ * Makes a UID no other made by this program has, for a new series.
+ */
+void
+cal_store_uid(
+	char *uid,
+	size_t size)
+{
+	store_new_uid(uid, size, "");
+}
+
+/*
+ * Parts the series of an item in two files: the later series (made) is
+ * written first into a file of its own, made from the old file's bytes, so
+ * that what this program does not know (attachments, categories and other
+ * lines) is in both; then the old file is cut to the earlier series (kept).
+ * *new_index is the later series' item.  Returns 0 or an errno value
+ * (ESTALE when the file was changed elsewhere); on an error the files and
+ * the items are as they were.
+ */
+int
+cal_store_part(
+	long index,
+	const struct ce_group *kept,
+	const struct ce_group *made,
+	long *new_index)
+{
+	const struct cal_item *item;
+	const struct ce_group *before;
+	struct ce_ics *ics;
+	struct ce_ics *fresh;
+	char path[CE_PATH_MAX];
+	char later[CE_PATH_MAX];
+	char name[256];
+	char later_name[STORE_UID_ROOM + 8U];
+	char uid[STORE_UID_ROOM];
+	uint64_t old_hash;
+	int folder;
+	int written;
+	int error;
+
+	if (index < 0 || (size_t)index >= store_data.count || kept == NULL || made == NULL)
+		return EINVAL;
+	store_revision++;
+	item = &store_data.items[index];
+	before = store_data.entries[index].group;
+	folder = store_folder_of(item);
+	(void)snprintf(name, sizeof(name), "%s", item->file);
+	store_path(store_root, folder, name, path, sizeof(path));
+	old_hash = store_path_hash(store_root, folder, name);
+
+	error = ce_file_read(path, &ics);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error != 0)
+		return error;
+
+	/* The later series, from the old file's bytes, into a new file. */
+	fresh = NULL;
+	written = 0;
+	error = ce_ics_split(ics, before, made, (int64_t)time(NULL), &fresh);
+	store_new_uid(uid, sizeof(uid), "");
+	(void)snprintf(later_name, sizeof(later_name), "%s.ics", uid);
+	store_path(store_root, folder, later_name, later, sizeof(later));
+	if (error == 0) {
+		error = ce_file_write(later, fresh);
+		written = error == 0;
+	}
+
+	/* The old file, cut to the earlier series; the file as it was is kept before. */
+	if (error == 0)
+		error = ce_ics_apply(ics, before, kept, (int64_t)time(NULL));
+	if (error == 0)
+		error = store_keep_original(folder, name);
+	if (error == 0)
+		error = ce_file_write(path, ics);
+	ce_ics_free(ics);
+	ce_ics_free(fresh);
+	if (error != 0) {
+		/* The new file alone is taken back: this call made it. */
+		if (written)
+			(void)unlink(later);
+		return error;
+	}
+
+	/* The items follow the two files. */
+	store_data.stamp += store_path_hash(store_root, folder, name) - old_hash;
+	store_data.stamp += store_path_hash(store_root, folder, later_name);
+	error = store_refresh(index, kept, folder, name);
+	if (error != 0)
+		return error;
+	error = store_refresh(-1, made, folder, later_name);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the later series is the last item. */
+	*new_index = (long)store_data.count - 1L;
+	return 0;
+}
+
+/*
  * Keeps an event: a new one (index -1) gets a UID and is added, an old one
  * is written again (moved to its calendar's folder when its calendar
  * changed).  item->text is the event's DESCRIPTION (NULL or empty for none;
@@ -532,6 +710,12 @@ cal_store_save_event(
 		if (error == 0 && item->text != NULL && item->text[0] != '\0')
 			error = ce_event_text(&made->master->notes, item->text);
 		store_set_when(made->master, NULL, item);
+
+		/* A new event reminds ten minutes before; one of the whole day does not. */
+		if (item->all_day == 0) {
+			made->master->alarms[0] = STORE_NEW_ALARM;
+			made->master->alarm_count = 1U;
+		}
 		if (error == 0 && item->text != NULL && strlen(item->text) > CE_NOTES_MAX)
 			error = EMSGSIZE;
 		if (error == 0)
@@ -635,6 +819,7 @@ cal_store_delete(
 
 	if (index < 0 || (size_t)index >= store_data.count)
 		return EINVAL;
+	store_revision++;
 	item = &store_data.items[index];
 	group = store_data.entries[index].group;
 	folder = store_folder_of(item);
@@ -1117,7 +1302,7 @@ store_stamp_component(
 	struct ce_part *part)
 {
 	struct tm parts;
-	char stamp[32];
+	char stamp[72];
 	time_t now;
 	int error;
 

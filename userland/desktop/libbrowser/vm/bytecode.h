@@ -176,6 +176,19 @@ enum vm_opcode {
 	VM_OP_DIRECT_EVAL,	/* R dst, R source, R this (an arrow function's), R environment, C record of the call's scopes: a direct eval */
 	VM_OP_LOAD_SCRIPT_BASE,	/* R dst: the base URL (a string) of the script or module the running function was made in, undefined when it has none */
 	VM_OP_LOAD_IMPORT_LOADER,	/* R dst: the function the realm's host set to load the modules of import() calls (undefined when none was set) */
+	VM_OP_ITER_SKIP,	/* R iteration: moves one on without reading the value (an array pattern's hole) */
+
+	/*
+	 * The writes and deletions of strict code inside a sloppy function (a
+	 * class's heading), with the operands of those without STRICT.  Kept
+	 * together, from PUT_PROP_STRICT to PUT_SUPER_STRICT.
+	 */
+	VM_OP_PUT_PROP_STRICT,	/* R object, C key, R value */
+	VM_OP_PUT_ELEM_STRICT,	/* R object, R key, R value */
+	VM_OP_PUT_GLOBAL_STRICT,	/* C key, R value */
+	VM_OP_DELETE_PROP_STRICT,	/* R dst, R object, C key */
+	VM_OP_DELETE_ELEM_STRICT,	/* R dst, R object, R key */
+	VM_OP_PUT_SUPER_STRICT,	/* R base, R key, R value, R this */
 
 	/* Wasm (raw values). */
 	VM_OP_I32_CONST,	/* R dst, I value */
@@ -454,6 +467,7 @@ extern const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT];
 /* Code units (code.c). */
 extern const struct vm_cell_type vm_code_type;
 int vm_code_create(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
+int vm_code_create_taking(struct vm_heap *heap, struct vm_code *model, struct vm_code **code, uint32_t *bad_offset);
 int vm_code_create_stub(struct vm_heap *heap, const struct vm_code *model, struct vm_code **code);
 int vm_code_fill(struct vm_heap *heap, struct vm_code *stub, const struct vm_code *model, uint32_t *bad_offset);
 int vm_code_dump(const struct vm_code *code, struct wb_buffer *out);

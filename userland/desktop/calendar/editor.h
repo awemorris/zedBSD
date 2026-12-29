@@ -1,0 +1,99 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Calendar's editor (editor.c): the card that shows an event or a memo,
+ * takes its new values and keeps or removes it, in the panel or over the
+ * months; and what it shares with the view (view.c).
+ */
+
+#ifndef CALENDAR_EDITOR_H
+#define CALENDAR_EDITOR_H
+
+#include "calendar.h"
+
+/* The bar over the months, the editor card's inset and width over them, and a kind card's height. */
+#define CAL_OVER_INSET		12
+#define CAL_OVER_WIDTH		300
+#define CAL_TOPBAR		60
+#define CAL_KIND_HEIGHT		108
+
+/* The new event's hours: from 9 to 10. */
+#define CAL_NEW_START		(9 * 60)
+#define CAL_NEW_END		(10 * 60)
+
+/* The cards' surface. */
+#define CAL_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
+
+/* The editor's widgets (ids above those of the view). */
+#define CAL_ID_EDIT_TITLE	17U
+#define CAL_ID_EDIT_START	18U
+#define CAL_ID_EDIT_END		19U
+#define CAL_ID_EDIT_ALL_DAY	20U
+#define CAL_ID_EDIT_SAVE	22U
+#define CAL_ID_EDIT_DELETE	23U
+#define CAL_ID_EDIT_CANCEL	24U
+#define CAL_ID_EDIT_VEIL	26U
+#define CAL_ID_EDIT_DATE	28U
+#define CAL_ID_EDIT_TEXT	29U
+#define CAL_ID_EDIT_DELETE_ALL	30U
+#define CAL_ID_EDIT_KEEP	31U
+#define CAL_ID_EDIT_ONE		32U
+#define CAL_ID_EDIT_LATER	33U
+#define CAL_ID_EDIT_CONTINUE	34U
+#define CAL_ID_EDIT_END_DATE	40U
+#define CAL_ID_EDIT_PLACE	41U
+#define CAL_ID_EDIT_CALENDAR	42U
+#define CAL_ID_EDIT_REPEAT	43U
+#define CAL_ID_EDIT_ALERT	44U
+#define CAL_ID_EDIT_BACK	45U
+#define CAL_ID_EDIT_INTERVAL	46U
+#define CAL_ID_EDIT_UNTIL	47U
+#define CAL_ID_EDIT_TIMES	48U
+#define CAL_ID_EDIT_SCROLL	49U
+#define CAL_ID_EDIT_OPTION	50U
+#define CAL_ID_EDIT_WEEKDAY	60U
+#define CAL_ID_EDIT_ENDS	70U
+
+/*
+ * One item of a day: an event or a memo kept there (its words), its time
+ * as words (empty for all day or a later day of a long one), its calendar,
+ * and its index in the store.
+ */
+struct view_entry {
+	const char *title;
+	char time[16];
+	enum cal_list list;
+	const char *memo;
+	long index;
+	int start;
+	int end;
+	int all_day;
+	int continued;
+	unsigned marks;
+	struct cal_date first;
+	struct cal_date last;
+	char name[20];
+};
+
+/* The editor (editor.c). */
+const char *editor_title(enum cal_list list);
+void editor_new(struct cal_view *view, enum cal_list list, const struct cal_date *date);
+void editor_open(struct cal_view *view, long index, const struct view_entry *turn, uint64_t now_us);
+void editor_unsaved(struct cal_view *view, const struct cal_item *item);
+void editor_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
+void editor_over(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *main, uint64_t now_us);
+int editor_escape(struct cal_view *view);
+void editor_release(struct cal_view *view);
+
+/* What the editor asks of the view (view.c). */
+void cal_view_notice(struct cal_view *view, const char *message, uint64_t now_us);
+void cal_view_select(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
+void cal_view_reveal(struct cal_view *view, const struct cal_date *date);
+const struct pn_look *cal_view_look(const struct cal_view *view);
+
+#endif

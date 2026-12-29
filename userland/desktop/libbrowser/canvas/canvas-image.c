@@ -83,6 +83,8 @@ static uint32_t canvas_sample(const struct canvas_samples *samples, double x, do
 static double canvas_overlap_span(double low, double high, int pixel);
 static int canvas_samples_prepare(const struct canvas_surface *surface, const struct img_bitmap *source, double low_x, double high_x, double low_y, double high_y, struct canvas_samples *samples, uint32_t **copy);
 static uint32_t canvas_image_shade_pixel(void *context, int x, int y);
+static int canvas_image_places(const struct canvas_surface *surface, const struct img_bitmap *source, const struct canvas_placement *place);
+static void canvas_image_put_area(struct canvas_surface *surface, const struct canvas_samples *samples, const struct canvas_placement *place, double low_x, double high_x, double low_y, double high_y);
 
 /*
  * Draws the rectangle (sx, sy, sw, sh) of a picture into the rectangle
@@ -170,15 +172,14 @@ canvas_image_put(
 	int *note)
 {
 	struct canvas_samples samples;
+	struct canvas_placement place;
 	struct canvas_layer layer;
 	struct img_bitmap mip_bitmap;
+	struct img_bitmap picture;
 	const struct img_bitmap *active_source;
 	const struct img_mip *mip;
 	const struct canvas_clip *clip;
-	const struct canvas_output *out;
 	uint32_t *copy;
-	uint32_t *pixels;
-	const uint32_t *picture;
 	double scale_x;
 	double scale_y;
 	double ratio_x;
@@ -196,49 +197,18 @@ canvas_image_put(
 	double right;
 	double top;
 	double bottom;
-	double cover_y;
-	double ty;
-	struct canvas_image_column stack_columns[256];
-	struct img_area_span stack_xspans[256];
-	uint32_t stack_area_row[256];
-	struct canvas_image_column *columns;
-	struct canvas_image_column *place;
-	struct img_area_span *xspans;
-	struct img_area_span yspan;
-	uint32_t *area_row;
-	uint32_t *dst;
-	const uint32_t *upper;
-	const uint32_t *lower;
-	size_t first_line;
-	size_t second_line;
-	double center_x;
-	double center_y;
-	double u;
-	double v;
-	double u0;
-	double u1;
-	double v0;
-	double v1;
-	double span_low;
-	double span_high;
-	unsigned level;
-	uint32_t color;
 	struct canvas_image_shade shade;
 	double outer[4];
 	int first_row;
 	int last_row;
 	int first_column;
 	int last_column;
-	int col_count;
-	int row;
-	int column;
 	int general;
 	int clearing;
 	int partial;
 	int mip_level;
 	int eligible;
 	int use_area;
-	int whole_row;
 	int error;
 
 	/* A rectangle with no area or no number, or a picture without pixels, draws nothing. */
@@ -446,6 +416,153 @@ canvas_image_put(
 		return;
 	}
 
+	/* The drawing as a placement, which canvas_placed_paint takes. */
+	place.source[0] = samples.left;
+	place.source[1] = samples.top;
+	place.source[2] = samples.right;
+	place.source[3] = samples.bottom;
+	place.dest[0] = left;
+	place.dest[1] = top;
+	place.dest[2] = right;
+	place.dest[3] = bottom;
+	place.area[0] = first_column;
+	place.area[1] = first_row;
+	place.area[2] = last_column;
+	place.area[3] = last_row;
+	place.sx = sx;
+	place.sy = sy;
+	place.dx = dx;
+	place.dy = dy;
+	place.scale_x = scale_x;
+	place.scale_y = scale_y;
+	place.alpha = surface->state.global_alpha;
+	place.smooth = surface->state.smoothing;
+
+	/*
+	 * A record that may point at the picture keeps it and its placement in
+	 * place of pixels drawn here (its smaller copy by the same hold).
+	 */
+	if (use_area == 0 && canvas_image_places(surface, source, &place)) {
+		picture = *source;
+		picture.pixels = active_source->pixels;
+		picture.width = active_source->width;
+		picture.height = active_source->height;
+		picture.record = NULL;
+		picture.drawn = NULL;
+		error = canvas_emit_placed(surface, source, &picture, &place);
+		if (error == 0) {
+			free(copy);
+			return;
+		}
+	}
+
+	/* Pixels drawn from the picture's own (the area averaging has a loop of its own, below). */
+	if (use_area == 0) {
+		error = canvas_layer_begin(surface, first_column, first_row, last_column, last_row, &layer);
+		if (error != 0) {
+			free(copy);
+			return;
+		}
+		canvas_placed_paint(&surface->out, samples.pixels, samples.stride, &place);
+		canvas_layer_end(surface, &layer);
+		free(copy);
+		return;
+	}
+
+	canvas_image_put_area(surface, &samples, &place, source_low_x, source_high_x, source_low_y, source_high_y);
+	free(copy);
+}
+
+/*
+ * Tells whether a record may point at a picture drawImage placed rather than
+ * keep a copy of the pixels: a drawing not apart, a picture whose hold keeps
+ * its pixels as they are (every drawer of pixels another holds draws into
+ * others), not the canvas's own, and a part of it that fits.
+ */
+static int
+canvas_image_places(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	const struct canvas_placement *place)
+{
+	size_t bytes;
+	int width;
+	int height;
+
+	/* A record, with what the GPU draws from it allowed. */
+	if (surface->log == NULL || surface->apart != NULL || surface->spares == NULL || !surface->spares->fills)
+		return 0;
+
+	/* Pixels a hold keeps, which are another picture than the canvas's. */
+	if (source->hold == NULL || source->serial == 0U || source->pixels == surface->bitmap.pixels)
+		return 0;
+
+	/* A part no larger than the store takes, nor than the canvas. */
+	width = place->source[2] - place->source[0];
+	height = place->source[3] - place->source[1];
+	if (width > CANVAS_PLACED_SIDE_MAX || height > CANVAS_PLACED_SIDE_MAX)
+		return 0;
+	bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+	if (bytes > CANVAS_PLACED_BYTES_MAX || bytes > (size_t)surface->width * (size_t)surface->height * sizeof(uint32_t))
+		return 0;
+	return 1;
+}
+
+/*
+ * Draws a picture placed on the canvas by sampling it at each pixel's center
+ * (area averaging not being needed): pixels points at the picture's pixel
+ * (source[0], source[1]), its rows stride apart, and the area of the
+ * placement is cut to the output.
+ */
+void
+canvas_placed_paint(
+	struct canvas_output *out,
+	const uint32_t *pixels,
+	size_t stride,
+	const struct canvas_placement *place)
+{
+	struct canvas_samples samples;
+	struct canvas_image_column stack_columns[256];
+	struct canvas_image_column *columns;
+	struct canvas_image_column *column_place;
+	const uint32_t *picture;
+	const uint32_t *upper;
+	const uint32_t *lower;
+	uint32_t *line;
+	uint32_t color;
+	size_t first_line;
+	size_t second_line;
+	double cover_y;
+	double span_low;
+	double span_high;
+	double center;
+	double u;
+	double v;
+	double ty;
+	unsigned level;
+	int first_column;
+	int first_row;
+	int last_column;
+	int last_row;
+	int row;
+	int column;
+	int whole;
+
+	/* The pixels of the placement the output takes. */
+	first_column = place->area[0] > out->left ? place->area[0] : out->left;
+	first_row = place->area[1] > out->top ? place->area[1] : out->top;
+	last_column = place->area[2] < out->right ? place->area[2] : out->right;
+	last_row = place->area[3] < out->bottom ? place->area[3] : out->bottom;
+	if (last_column <= first_column || last_row <= first_row)
+		return;
+	samples.pixels = pixels;
+	samples.stride = stride;
+	samples.left = place->source[0];
+	samples.top = place->source[1];
+	samples.right = place->source[2];
+	samples.bottom = place->source[3];
+	samples.smooth = place->smooth;
+
 	/*
 	 * A picture drawn at its own size from whole pixels to whole pixels:
 	 * each pixel of the destination is wholly covered and its center maps
@@ -453,190 +570,225 @@ canvas_image_put(
 	 * as it is (nothing when it is transparent).  The bounds keep the
 	 * mapping exact in a double.
 	 */
-	if (scale_x == 1.0 && scale_y == 1.0 && surface->state.global_alpha >= 1.0 && canvas_image_whole(sx, sy, dx, dy) && canvas_image_whole(left, top, right, bottom)) {
-		/* Where the pixels go: the canvas's, or a picture drawn apart. */
-		error = canvas_layer_begin(surface, first_column, first_row, last_column, last_row, &layer);
-		if (error != 0) {
-			free(copy);
-			return;
-		}
-		out = &surface->out;
+	whole = canvas_image_whole(place->sx, place->sy, place->dx, place->dy) && canvas_image_whole(place->dest[0], place->dest[1], place->dest[2], place->dest[3]);
+	if (whole && place->scale_x == 1.0 && place->scale_y == 1.0 && place->alpha >= 1.0) {
 		for (row = first_row; row < last_row; row++) {
-			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
-			picture = samples.pixels + (size_t)((double)row - top) * samples.stride + (size_t)((double)first_column - left);
+			line = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
+			picture = pixels + (size_t)((double)row - place->dest[1]) * stride + (size_t)((double)first_column - place->dest[0]);
 			for (column = first_column; column < last_column; column++) {
 				color = picture[column - first_column];
 				if ((color >> 24) == 0U)
 					continue;
 				if ((color >> 24) == 0xffU)
-					pixels[column - out->left] = color;
+					line[column - out->left] = color;
 				else
-					pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, 255U);
+					line[column - out->left] = canvas_composite_pixel(line[column - out->left], color, 255U);
 			}
 		}
-		canvas_layer_end(surface, &layer);
-		free(copy);
 		return;
 	}
 
-	/* Where each column reads the picture, found once for all the rows: the point its center (cut to the rectangle) maps back to, or its precomputed area span. */
-	col_count = last_column - first_column;
-	columns = NULL;
-	xspans = NULL;
-	area_row = NULL;
-	if (col_count <= 256)
-		columns = stack_columns;
-	else
-		columns = malloc((size_t)col_count * sizeof(*columns));
-	if (columns == NULL) {
-		free(copy);
-		return;
+	/* Where each column reads the picture, found once for all the rows: the point its center (cut to the rectangle) maps back to. */
+	columns = stack_columns;
+	if (last_column - first_column > 256) {
+		columns = malloc((size_t)(last_column - first_column) * sizeof(*columns));
+		if (columns == NULL)
+			return;
 	}
-	if (use_area != 0) {
-		if (col_count <= 256) {
-			xspans = stack_xspans;
-			area_row = stack_area_row;
-		} else {
-			xspans = malloc((size_t)col_count * sizeof(*xspans));
-			area_row = malloc((size_t)col_count * sizeof(*area_row));
+	for (column = first_column; column < last_column; column++) {
+		column_place = &columns[column - first_column];
+		column_place->cover = canvas_overlap_span(place->dest[0], place->dest[2], column);
+		if (column_place->cover <= 0.0)
+			continue;
+		span_low = place->dest[0] > (double)column ? place->dest[0] : (double)column;
+		span_high = place->dest[2] < (double)column + 1.0 ? place->dest[2] : (double)column + 1.0;
+		center = (span_low + span_high) / 2.0;
+		u = place->sx + (center - place->dx) / place->scale_x;
+		canvas_sample_axis(&samples, u, samples.left, samples.right, &column_place->first, &column_place->second, &column_place->far);
+	}
+
+	/* Each pixel of the destination the picture reaches, blended from the two rows its row reads. */
+	for (row = first_row; row < last_row; row++) {
+		cover_y = canvas_overlap_span(place->dest[1], place->dest[3], row);
+		if (cover_y <= 0.0)
+			continue;
+		line = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
+		span_low = place->dest[1] > (double)row ? place->dest[1] : (double)row;
+		span_high = place->dest[3] < (double)row + 1.0 ? place->dest[3] : (double)row + 1.0;
+		center = (span_low + span_high) / 2.0;
+		v = place->sy + (center - place->dy) / place->scale_y;
+		canvas_sample_axis(&samples, v, samples.top, samples.bottom, &first_line, &second_line, &ty);
+		upper = pixels + first_line * stride;
+		lower = pixels + second_line * stride;
+		for (column = first_column; column < last_column; column++) {
+			column_place = &columns[column - first_column];
+			if (column_place->cover <= 0.0)
+				continue;
+			level = (unsigned)(column_place->cover * cover_y * place->alpha * 255.0 + 0.5);
+			if (level == 0U)
+				continue;
+			if (level > 255U)
+				level = 255U;
+			color = canvas_blend(upper[column_place->first], upper[column_place->second], lower[column_place->first], lower[column_place->second], column_place->far, ty);
+			if ((color >> 24) == 0U)
+				continue;
+
+			/* An opaque color covering the pixel wholly replaces it, as the compositing would. */
+			if (level == 255U && (color >> 24) == 0xffU)
+				line[column - out->left] = color;
+			else
+				line[column - out->left] = canvas_composite_pixel(line[column - out->left], color, level);
 		}
-		if (xspans == NULL || area_row == NULL) {
-			if (columns != stack_columns)
-				free(columns);
-			if (xspans != stack_xspans)
-				free(xspans);
-			if (area_row != stack_area_row)
-				free(area_row);
-			free(copy);
+	}
+	if (columns != stack_columns)
+		free(columns);
+}
+
+/*
+ * Draws a picture placed on the canvas whose destination pixels each average
+ * the area of the source they cover (a strong downscale with no smaller copy
+ * of the picture to read).  The source is cut to low_x..high_x,
+ * low_y..high_y.
+ */
+static void
+canvas_image_put_area(
+	struct canvas_surface *surface,
+	const struct canvas_samples *samples,
+	const struct canvas_placement *place,
+	double low_x,
+	double high_x,
+	double low_y,
+	double high_y)
+{
+	struct canvas_layer layer;
+	const struct canvas_output *out;
+	double stack_cover[256];
+	struct img_area_span stack_xspans[256];
+	uint32_t stack_area_row[256];
+	struct img_area_span *xspans;
+	struct img_area_span yspan;
+	double *cover;
+	uint32_t *area_row;
+	uint32_t *pixels;
+	uint32_t *dst;
+	uint32_t color;
+	double cover_y;
+	double u0;
+	double u1;
+	double v0;
+	double v1;
+	unsigned level;
+	int first_column;
+	int first_row;
+	int last_column;
+	int last_row;
+	int col_count;
+	int whole_row;
+	int column;
+	int row;
+	int error;
+
+	/* Each column's share and its span of the source, found once for all the rows. */
+	first_column = place->area[0];
+	first_row = place->area[1];
+	last_column = place->area[2];
+	last_row = place->area[3];
+	col_count = last_column - first_column;
+	cover = stack_cover;
+	xspans = stack_xspans;
+	area_row = stack_area_row;
+	if (col_count > 256) {
+		cover = malloc((size_t)col_count * sizeof(*cover));
+		xspans = malloc((size_t)col_count * sizeof(*xspans));
+		area_row = malloc((size_t)col_count * sizeof(*area_row));
+		if (cover == NULL || xspans == NULL || area_row == NULL) {
+			free(cover);
+			free(xspans);
+			free(area_row);
 			return;
 		}
 	}
 	for (column = first_column; column < last_column; column++) {
-		place = &columns[column - first_column];
-		place->cover = canvas_overlap_span(left, right, column);
-		if (place->cover <= 0.0) {
-			if (use_area != 0)
-				img_area_span_init(&xspans[column - first_column], 0, 0, 0.0, 0.0);
+		cover[column - first_column] = canvas_overlap_span(place->dest[0], place->dest[2], column);
+		if (cover[column - first_column] <= 0.0) {
+			img_area_span_init(&xspans[column - first_column], 0, 0, 0.0, 0.0);
 			continue;
 		}
-		if (use_area != 0) {
-			u0 = sx + ((double)column - dx) / scale_x;
-			u1 = sx + ((double)(column + 1) - dx) / scale_x;
-			if (u0 < source_low_x)
-				u0 = source_low_x;
-			if (u1 > source_high_x)
-				u1 = source_high_x;
-			img_area_span_init(&xspans[column - first_column],
-					   0,
-					   samples.right - samples.left,
-					   u0 - (double)samples.left,
-					   u1 - (double)samples.left);
-			continue;
-		}
-		span_low = left > (double)column ? left : (double)column;
-		span_high = right < (double)column + 1.0 ? right : (double)column + 1.0;
-		center_x = (span_low + span_high) / 2.0;
-		u = sx + (center_x - dx) / scale_x;
-		canvas_sample_axis(&samples, u, samples.left, samples.right, &place->first, &place->second, &place->far);
+		u0 = place->sx + ((double)column - place->dx) / place->scale_x;
+		u1 = place->sx + ((double)(column + 1) - place->dx) / place->scale_x;
+		if (u0 < low_x)
+			u0 = low_x;
+		if (u1 > high_x)
+			u1 = high_x;
+		img_area_span_init(&xspans[column - first_column],
+				   0,
+				   samples->right - samples->left,
+				   u0 - (double)samples->left,
+				   u1 - (double)samples->left);
 	}
 
 	/* Where the pixels go: the canvas's, or a picture drawn apart. */
 	error = canvas_layer_begin(surface, first_column, first_row, last_column, last_row, &layer);
 	if (error != 0) {
-		if (columns != stack_columns)
-			free(columns);
-		if (xspans != stack_xspans)
+		if (col_count > 256) {
+			free(cover);
 			free(xspans);
-		if (area_row != stack_area_row)
 			free(area_row);
-		free(copy);
+		}
 		return;
 	}
 	out = &surface->out;
 
-	/* Each pixel of the destination the picture reaches, blended from the two rows its row reads or averaged over its source footprint. */
-	upper = NULL;
-	lower = NULL;
-	ty = 0.0;
+	/* Each pixel of the destination the picture reaches, averaged over its source footprint. */
 	for (row = first_row; row < last_row; row++) {
-		cover_y = canvas_overlap_span(top, bottom, row);
+		cover_y = canvas_overlap_span(place->dest[1], place->dest[3], row);
 		if (cover_y <= 0.0)
 			continue;
 		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
-		if (use_area != 0) {
-			v0 = sy + ((double)row - dy) / scale_y;
-			v1 = sy + ((double)(row + 1) - dy) / scale_y;
-			if (v0 < source_low_y)
-				v0 = source_low_y;
-			if (v1 > source_high_y)
-				v1 = source_high_y;
-			img_area_span_init(&yspan,
-					   0,
-					   samples.bottom - samples.top,
-					   v0 - (double)samples.top,
-					   v1 - (double)samples.top);
-			img_area_row(samples.pixels,
-				     samples.stride,
-				     xspans,
-				     col_count,
-				     &yspan,
-				     area_row);
-			whole_row = 0;
-			if (cover_y >= 1.0 && surface->state.global_alpha >= 1.0 && left <= (double)first_column && right >= (double)last_column)
-				whole_row = 1;
-			if (whole_row != 0) {
-				dst = pixels + (first_column - out->left);
-				for (column = 0; column < col_count; column++) {
-					color = area_row[column];
-					if ((color >> 24) == 0U)
-						continue;
-					if ((color >> 24) == 0xffU)
-						dst[column] = color;
-					else
-						dst[column] = canvas_composite_pixel(dst[column], color, 255U);
-				}
-				continue;
-			}
-			for (column = first_column; column < last_column; column++) {
-				place = &columns[column - first_column];
-				if (place->cover <= 0.0)
-					continue;
-				level = (unsigned)(place->cover * cover_y * surface->state.global_alpha * 255.0 + 0.5);
-				if (level == 0U)
-					continue;
-				if (level > 255U)
-					level = 255U;
-				color = area_row[column - first_column];
+		v0 = place->sy + ((double)row - place->dy) / place->scale_y;
+		v1 = place->sy + ((double)(row + 1) - place->dy) / place->scale_y;
+		if (v0 < low_y)
+			v0 = low_y;
+		if (v1 > high_y)
+			v1 = high_y;
+		img_area_span_init(&yspan,
+				   0,
+				   samples->bottom - samples->top,
+				   v0 - (double)samples->top,
+				   v1 - (double)samples->top);
+		img_area_row(samples->pixels,
+			     samples->stride,
+			     xspans,
+			     col_count,
+			     &yspan,
+			     area_row);
+		whole_row = 0;
+		if (cover_y >= 1.0 && place->alpha >= 1.0 && place->dest[0] <= (double)first_column && place->dest[2] >= (double)last_column)
+			whole_row = 1;
+		if (whole_row != 0) {
+			dst = pixels + (first_column - out->left);
+			for (column = 0; column < col_count; column++) {
+				color = area_row[column];
 				if ((color >> 24) == 0U)
 					continue;
-				if (level == 255U && (color >> 24) == 0xffU)
-					pixels[column - out->left] = color;
+				if ((color >> 24) == 0xffU)
+					dst[column] = color;
 				else
-					pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, level);
+					dst[column] = canvas_composite_pixel(dst[column], color, 255U);
 			}
 			continue;
 		}
-		span_low = top > (double)row ? top : (double)row;
-		span_high = bottom < (double)row + 1.0 ? bottom : (double)row + 1.0;
-		center_y = (span_low + span_high) / 2.0;
-		v = sy + (center_y - dy) / scale_y;
-		canvas_sample_axis(&samples, v, samples.top, samples.bottom, &first_line, &second_line, &ty);
-		upper = samples.pixels + first_line * samples.stride;
-		lower = samples.pixels + second_line * samples.stride;
 		for (column = first_column; column < last_column; column++) {
-			place = &columns[column - first_column];
-			if (place->cover <= 0.0)
+			if (cover[column - first_column] <= 0.0)
 				continue;
-			level = (unsigned)(place->cover * cover_y * surface->state.global_alpha * 255.0 + 0.5);
+			level = (unsigned)(cover[column - first_column] * cover_y * place->alpha * 255.0 + 0.5);
 			if (level == 0U)
 				continue;
 			if (level > 255U)
 				level = 255U;
-			color = canvas_blend(upper[place->first], upper[place->second], lower[place->first], lower[place->second], place->far, ty);
+			color = area_row[column - first_column];
 			if ((color >> 24) == 0U)
 				continue;
-
-			/* An opaque color covering the pixel wholly replaces it, as the compositing would. */
 			if (level == 255U && (color >> 24) == 0xffU)
 				pixels[column - out->left] = color;
 			else
@@ -644,13 +796,11 @@ canvas_image_put(
 		}
 	}
 	canvas_layer_end(surface, &layer);
-	if (columns != stack_columns)
-		free(columns);
-	if (xspans != stack_xspans)
+	if (col_count > 256) {
+		free(cover);
 		free(xspans);
-	if (area_row != stack_area_row)
 		free(area_row);
-	free(copy);
+	}
 }
 
 /*

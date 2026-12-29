@@ -210,7 +210,10 @@ int rdp_client_tls_established(struct rdp_client *client);
 int rdp_client_feed(struct rdp_client *client, const uint8_t *data,
 		    size_t len);
 int rdp_client_needs_tls(const struct rdp_client *client);
+/* Nonzero while the session is up, a reactivation included. */
 int rdp_client_is_connected(const struct rdp_client *client);
+/* Nonzero while input is taken: connected and not reactivating. */
+int rdp_client_is_ready(const struct rdp_client *client);
 int rdp_client_refusal(const struct rdp_client *client, uint32_t *code);
 /* The protocol the server chose, valid from on_tls_required on. */
 uint32_t rdp_client_selected_protocol(const struct rdp_client *client);

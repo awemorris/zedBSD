@@ -122,6 +122,7 @@ static void loader_abort_marked(struct net_request *request);
 static void loader_test_wait_delay(void);
 #endif
 static void loader_unlink_live(struct net_request *request);
+static void loader_move(struct net_request *request, struct net_loader_client *to);
 static int loader_locks(struct net_loader *loader);
 static void loader_locks_release(struct net_loader *loader);
 static void loader_resolver(void *argument);
@@ -756,6 +757,48 @@ net_request_uncount(
 	request->client->pending--;
 }
 
+/*
+ * Marks a request as one that goes on when what made it goes (Fetch's
+ * keepalive): net_loader_client_keep moves it to the loader's own client
+ * and net_loader_keep_only leaves it alone.  From its client's thread.
+ */
+void
+net_request_keep(
+	struct net_request *request)
+{
+	/* Nothing to mark. */
+	if (request == NULL)
+		return;
+
+	/* It goes on. */
+	request->kept = 1;
+}
+
+/*
+ * Makes a request another client's: its callbacks run from that client's
+ * dispatch from now on.  Called once nothing dispatches the client it
+ * leaves (its thread is over), from the new client's thread.
+ */
+void
+net_request_move(
+	struct net_request *request,
+	struct net_loader_client *client)
+{
+	struct net_loader *loader;
+
+	/* Nothing to move: none, one called back already, or one cancelled. */
+	if (request == NULL || request->delivered || request->dropped)
+		return;
+
+	/* The lists of the two clients, which the network thread reads, change under the lock. */
+	loader = client->loader;
+	wb_mutex_lock(&loader->lock);
+
+	loader_move(request, client);
+
+	wb_mutex_unlock(&loader->lock);
+}
+
 /* Tells how a request ended: 0, or an errno value (EPROTO for TLS, whose reason net_request_reason gives). */
 int
 net_request_error(
@@ -1053,6 +1096,87 @@ net_loader_client_close(
 
 	/* The client. */
 	free(client);
+}
+
+/*
+ * Moves every request of a client that goes on without it (net_request_keep)
+ * to the loader's own client, before the client is closed.  Called once the
+ * client's thread is over, from the loader's own client's thread.
+ */
+void
+net_loader_client_keep(
+	struct net_loader_client *client)
+{
+	struct net_loader *loader;
+	struct net_request *request;
+	struct net_request *following;
+
+	/* Nothing to move: no client, or the own one already. */
+	if (client == NULL || client->own)
+		return;
+
+	/* Each kept one that has not been cancelled. */
+	loader = client->loader;
+	wb_mutex_lock(&loader->lock);
+
+	for (request = client->live; request != NULL; request = following) {
+		following = request->live_next;
+		if (request->kept && !request->dropped)
+			loader_move(request, &loader->own);
+	}
+
+	wb_mutex_unlock(&loader->lock);
+}
+
+/*
+ * Aborts every request of the loader's own client that does not go on
+ * (net_request_keep), the ended ones waiting for their callbacks too, so
+ * that a dispatch from now on calls back only the kept ones.  From the own
+ * client's thread, before the loader is handed to another.
+ */
+void
+net_loader_keep_only(
+	struct net_loader *loader)
+{
+	struct net_request *request;
+
+	/* The marks, under the lock. */
+	wb_mutex_lock(&loader->lock);
+
+	for (request = loader->own.live; request != NULL; request = request->live_next) {
+		if (!request->kept) {
+			request->asked_cancel = 1;
+			loader->cancel_asked = 1;
+		}
+	}
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to close them. */
+	loader_poke(loader);
+}
+
+/*
+ * Has the loader's own client told of its news through another call (the
+ * one before is not called once this returns), for a loader that another
+ * thread is to dispatch.
+ */
+void
+net_loader_set_notify(
+	struct net_loader *loader,
+	net_loader_notify notify,
+	void *context)
+{
+	/* A call of the one before that runs now ends first. */
+	wb_mutex_lock(&loader->lock);
+
+	while (loader->own.telling != 0)
+		wb_cond_wait(&loader->changed, &loader->lock);
+	loader->own.notify = notify;
+	loader->own.notify_context = context;
+	loader->own.notified = 0;
+
+	wb_mutex_unlock(&loader->lock);
 }
 
 /*
@@ -4066,6 +4190,83 @@ loader_abort_marked(
 	/* The network thread closes it at its next round. */
 	request->asked_cancel = 1;
 	request->loader->cancel_asked = 1;
+}
+
+/*
+ * Takes a live request from its client and gives it to another of the same
+ * loader, with what waits for its dispatch, under the loader's lock.
+ */
+static void
+loader_move(
+	struct net_request *request,
+	struct net_loader_client *to)
+{
+	struct net_loader_client *from;
+	struct net_request **link;
+	struct net_request *previous;
+
+	/* Already there. */
+	from = request->client;
+	if (from == to)
+		return;
+
+	/* The live list of each. */
+	loader_unlink_live(request);
+	request->client = to;
+	request->live_prev = NULL;
+	request->live_next = to->live;
+	if (to->live != NULL)
+		to->live->live_prev = request;
+	to->live = request;
+	to->live_count++;
+
+	/* One that ended waits for the new client's dispatch. */
+	previous = NULL;
+	for (link = &from->completed; *link != NULL; link = &(*link)->queue_next) {
+		if (*link == request)
+			break;
+		previous = *link;
+	}
+	if (*link == request) {
+		*link = request->queue_next;
+		if (from->completed_last == request)
+			from->completed_last = previous;
+		request->queue_next = NULL;
+		if (to->completed_last != NULL)
+			to->completed_last->queue_next = request;
+		else
+			to->completed = request;
+		to->completed_last = request;
+		to->tell = 1;
+	}
+
+	/* So does one whose response came in part. */
+	if (request->progress_queued) {
+		previous = NULL;
+		for (link = &from->progressed; *link != NULL; link = &(*link)->progress_next) {
+			if (*link == request)
+				break;
+			previous = *link;
+		}
+		if (*link == request) {
+			*link = request->progress_next;
+			if (from->progressed_last == request)
+				from->progressed_last = previous;
+		}
+		request->progress_next = NULL;
+		if (to->progressed_last != NULL)
+			to->progressed_last->progress_next = request;
+		else
+			to->progressed = request;
+		to->progressed_last = request;
+		to->tell = 1;
+	}
+
+	/* The count of what is waited for goes with it. */
+	if (!request->uncounted) {
+		from->pending--;
+		to->pending++;
+	}
 }
 
 /* Frees a request and what it holds. */

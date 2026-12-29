@@ -96,6 +96,15 @@ xml_document_project(
 
 	/* Caller response policy supplies the content kind; root namespace never invents MIME metadata. */
 	projection.document->content = content;
+	projection.document->xml_standalone = model->standalone.length == 3U && model->standalone.data[0] == 'y';
+	if (model->encoding.length != 0) {
+		projection.document->xml_encoding = vm_string_fixed_units(heap, model->encoding.data, model->encoding.length);
+		if (projection.document->xml_encoding == NULL) {
+			vm_root_remove(heap, projection_visit, &projection);
+			return ENOMEM;
+		}
+		vm_heap_barrier(heap, &projection.document->node.cell, projection.document->xml_encoding);
+	}
 
 	/* Copy every model record while the newly created native Document remains precisely rooted. */
 	error = projection_tree(&projection, model);

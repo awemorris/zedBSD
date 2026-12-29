@@ -258,6 +258,75 @@ bind_replace_children(
 }
 
 /*
+ * Moves a node inside the tree of an Element, a Document or a
+ * DocumentFragment, keeping its state (moveBefore).
+ */
+int
+bind_move_before(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *parent;
+	struct dom_node *node;
+	struct dom_node *reference;
+	const char *interface_name;
+	char message[128];
+	int status;
+
+	/* Only the receivers that have children. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_this_node(realm, this_value, &parent);
+	if (status != 0)
+		return status;
+	if (parent->type != DOM_ELEMENT &&
+	    parent->type != DOM_DOCUMENT &&
+	    parent->type != DOM_DOCUMENT_FRAGMENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Both arguments are required. */
+	interface_name = bind_move_interface(parent);
+	if (count < 2U) {
+		snprintf(message, sizeof(message),
+		    "Failed to execute 'moveBefore' on '%s': 2 arguments required, but only %u present.",
+		    interface_name, count);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* The node to move. */
+	node = bind_node_of(args[0]);
+	if (node == NULL) {
+		snprintf(message, sizeof(message), "Failed to execute 'moveBefore' on '%s': parameter 1 is not of type 'Node'.", interface_name);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* The reference child: null (or undefined) is the end. */
+	reference = NULL;
+	if (args[1] != VM_VALUE_NULL && args[1] != VM_VALUE_UNDEFINED) {
+		reference = bind_node_of(args[1]);
+		if (reference == NULL) {
+			snprintf(message, sizeof(message), "Failed to execute 'moveBefore' on '%s': parameter 2 is not of type 'Node'.", interface_name);
+			status = vm_throw_type_error(realm, message);
+			return status;
+		}
+	}
+
+	/* The move. */
+	status = bind_move(realm, parent, node, reference);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node is in its new place. */
+	return 0;
+}
+
+/*
  * Removes a node from its parent (remove).
  */
 int

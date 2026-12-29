@@ -213,10 +213,14 @@ enum css_value_kind {
 	CSS_VALUE_COUNTERS,
 	/* A quotes list (an empty one is none). */
 	CSS_VALUE_QUOTES,
+	/* cursor with images: the keyword and the images before it. */
+	CSS_VALUE_CURSOR,
 	/* A comma separated list of values of one longhand (a background with several layers). */
 	CSS_VALUE_LAYERS,
 	/* An offset-path other than none. */
-	CSS_VALUE_OFFSET_PATH
+	CSS_VALUE_OFFSET_PATH,
+	/* An image-set() or -webkit-image-set() candidate list. */
+	CSS_VALUE_IMAGE_SET
 };
 
 /* The units a declared length can have (converted to pixels by the cascade). */
@@ -252,16 +256,19 @@ enum css_declared_unit {
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
 	CSS_DUNIT_VB,
-	CSS_DUNIT_Q
+	CSS_DUNIT_Q,
+	/* The advance of an ideograph of the font the text is drawn with (CSS Values 4). */
+	CSS_DUNIT_IC
 };
 
 /*
  * Fallback ratios of font-relative length units to an em when font metrics are
- * not queried: ex/rex/rch use half an em, and cap/rcap use 0.66 of an em.  ch
- * uses half an em only where no font tells the width of the digit 0.
+ * not queried: rex/rch use half an em and rcap 0.66 of an em.  ex and ch use
+ * half an em, cap 0.66 and ic one only where no font tells the measure.
  */
 #define CSS_FONT_EX_RATIO	0.5f
 #define CSS_FONT_CAP_RATIO	0.66f
+#define CSS_FONT_IC_RATIO	1.0f
 
 /*
  * The properties this pass knows (longhands; shorthands expand into
@@ -318,6 +325,7 @@ enum css_property {
 	CSS_PROP_TEXT_DECORATION_THICKNESS,
 	CSS_PROP_LIST_STYLE_TYPE,
 	CSS_PROP_LIST_STYLE_POSITION,
+	CSS_PROP_LIST_STYLE_IMAGE,
 	CSS_PROP_CONTAIN,
 	CSS_PROP_TOP,
 	CSS_PROP_RIGHT,
@@ -757,6 +765,8 @@ struct css_calc_sum {
 	float em;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
 	float rem;
 	float lh;
 	float rlh;
@@ -835,6 +845,8 @@ struct css_value {
 		const struct css_counter_list *counters;
 		/* CSS_VALUE_QUOTES. */
 		const struct css_quotes *quotes;
+		/* CSS_VALUE_CURSOR. */
+		const struct css_cursor_images *cursor_images;
 		/* CSS_VALUE_SHADOWS. */
 		const struct css_shadow_list *shadows;
 		/* CSS_VALUE_FILTERS (the URLs of a sheet's references are resolved in place). */
@@ -859,6 +871,8 @@ struct css_value {
 		struct css_value_layers *layers;
 		/* CSS_VALUE_OFFSET_PATH (the sheet's relative URL is resolved in place). */
 		struct css_declared_offset_path *offset_path;
+		/* CSS_VALUE_IMAGE_SET (the sheet's relative URLs are resolved in place). */
+		struct css_image_set *image_set;
 	};
 };
 
@@ -1056,6 +1070,8 @@ struct css_custom {
 	size_t count;
 	const struct css_custom *next;
 	int invalid;
+	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
+	size_t length;
 };
 
 /* The kinds of node a condition is made of (condition.c). */
@@ -1679,6 +1695,7 @@ int css_condition_parse(struct wb_arena *arena, const struct css_token *tokens, 
 int css_condition_value(const struct css_condition *condition, css_condition_test test, void *context);
 
 /* Media queries (media.c).  features is CSS_MEDIA_FEATURES_PAGE or CSS_MEDIA_FEATURES_CONTAINER. */
+int css_resolution_unit(const struct css_token *token, double *dppx);
 int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, unsigned features, struct css_media **media);
 int css_media_matches(const struct css_media *media, const struct css_media_env *env);
 int css_container_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_container *parent, struct css_container **out);
@@ -1734,7 +1751,7 @@ struct css_custom_metrics {
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */
 	int vertical;
-	/* The engine that tells how wide a ch is (NULL: half an em), and the zoom the lengths above are divided by. */
+	/* The engine that measures a font for ch, ex, cap and ic (NULL: ratios of the em), and the zoom the lengths above are divided by. */
 	struct css_engine *engine;
 	float zoom;
 };

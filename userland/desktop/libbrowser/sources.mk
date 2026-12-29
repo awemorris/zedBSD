@@ -209,6 +209,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/surface-event.c \
 	$(LIBBROWSER_DIR)/bind/surface-group.c \
 	$(LIBBROWSER_DIR)/bind/surface-geometry.c \
+	$(LIBBROWSER_DIR)/bind/highlight.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \
@@ -217,6 +218,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/session.c \
 	$(LIBBROWSER_DIR)/bind/svg-text.c \
 	$(LIBBROWSER_DIR)/bind/svg-length.c \
+	$(LIBBROWSER_DIR)/bind/svg-geometry.c \
 	$(LIBBROWSER_DIR)/bind/svg-reflect.c \
 	$(LIBBROWSER_DIR)/bind/svg-viewport.c \
 	$(LIBBROWSER_DIR)/bind/style-context.c \
@@ -227,6 +229,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
 	$(LIBBROWSER_DIR)/bind/prelude.c \
 	$(LIBBROWSER_DIR)/bind/port.c \
+	$(LIBBROWSER_DIR)/bind/locks.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
@@ -241,12 +244,14 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/image-bitmap.c \
 	$(LIBBROWSER_DIR)/bind/offscreen.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
+	$(LIBBROWSER_DIR)/bind/streams-bytes.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
 	userland/desktop/website/webauthn-rules.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
+	$(LIBBROWSER_DIR)/bind/trusted-types.c \
 	$(LIBBROWSER_DIR)/bind/html-elements.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
@@ -337,10 +342,14 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
 	$(LIBBROWSER_DIR)/page/form.c \
+	$(LIBBROWSER_DIR)/page/calendar.c \
 	$(LIBBROWSER_DIR)/page/datetime.c \
+	$(LIBBROWSER_DIR)/page/bubble.c \
 	$(LIBBROWSER_DIR)/page/picker.c \
+	$(LIBBROWSER_DIR)/page/suggest.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/history-edit.c \
+	$(LIBBROWSER_DIR)/page/drag.c \
 	$(LIBBROWSER_DIR)/page/selecting.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
@@ -349,7 +358,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/frames.c \
 	$(LIBBROWSER_DIR)/view/remote.c \
 	$(LIBBROWSER_DIR)/view/ports.c \
+	$(LIBBROWSER_DIR)/view/locks.c \
 	$(LIBBROWSER_DIR)/view/opener.c \
+	$(LIBBROWSER_DIR)/view/drain.c \
 	$(LIBBROWSER_DIR)/view/worker.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \

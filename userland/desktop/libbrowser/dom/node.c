@@ -647,7 +647,7 @@ dom_insert_before(
 
 	/* Repair live boundaries before any option, layout or host observer sees the insertion. */
 	dom_insertion_notify(parent->document, child);
-	if (parent->document->inserted != NULL)
+	if (parent->document->inserted != NULL && !parent->document->moving)
 		parent->document->inserted(parent->document->inserted_context, child);
 
 	/* Reconcile option owners after the complete incoming subtree has its final links. */
@@ -658,6 +658,36 @@ dom_insert_before(
 
 	/* The slots the node goes into or holds are assigned again. */
 	dom_slots_inserted(parent, child);
+}
+
+/*
+ * Moves a node inside its tree, before reference (NULL for the end; node
+ * itself stands for its next sibling), without taking it out of its document.
+ * The caller has checked that the move keeps the hierarchy.  What the node holds
+ * stays as it is (child documents, focus, the top layer, scroll offsets,
+ * animations and the marks of what has been read), while live ranges and node
+ * iterators, the table of names, slots, the owners of options and the styles
+ * are repaired as for a removal and an insertion.
+ */
+void
+dom_move_before(
+	struct dom_node *parent,
+	struct dom_node *child,
+	struct dom_node *reference)
+{
+	struct dom_document *document;
+	int moving;
+
+	/* A node moved before itself goes before its next sibling. */
+	if (reference == child)
+		reference = child->next;
+
+	/* The removal and the insertion know they are one move; a caller that set the mark keeps it. */
+	document = parent->document;
+	moving = document->moving;
+	document->moving = 1;
+	dom_insert_before(parent, child, reference);
+	document->moving = moving;
 }
 
 /*
@@ -713,19 +743,19 @@ dom_remove(
 	if (parent == NULL)
 		return;
 
-	/* A layout made before may hold it: the document keeps it while asked to. */
-	if (parent->document->keep_removed)
+	/* A layout made before may hold it: the document keeps it while asked to (a moving node stays in the tree). */
+	if (parent->document->keep_removed && !parent->document->moving)
 		node_keep(parent->document, parent, child);
 
 	/* A node taken out of a template's contents stays of their inert document. */
-	if (dom_template_inert(parent))
+	if (dom_template_inert(parent) && !parent->document->moving)
 		child->flags |= DOM_NODE_TEMPLATE_INERT;
 
 	/* Repairs weak traversal positions while every original DOM link remains available. */
 	dom_removal_notify(child->document, child);
 
-	/* Retires any child browsing contexts before their connection disappears. */
-	if (child->document->removed != NULL)
+	/* Retires any child browsing contexts before their connection disappears (a moving node keeps them). */
+	if (child->document->removed != NULL && !child->document->moving)
 		child->document->removed(child->document, child);
 
 	/* Joins its neighbours, or moves the parent's ends past it. */
@@ -750,12 +780,13 @@ dom_remove(
 	child->previous = NULL;
 	child->next = NULL;
 
-	/* Removed styles and their old parent's child-list changes retire current source identities. */
+	/* Removed styles and their old parent's child-list changes retire current source identities (a moving node is not read again). */
 	node_style_reset(parent);
-	node_style_reset_tree(child, 1);
+	node_style_reset_tree(child, !parent->document->moving);
 
-	/* Repair old and new option owners after the complete removed subtree is detached. */
-	dom_select_tree_changed(child);
+	/* Repair old and new option owners after the complete removed subtree is detached; a moving one is repaired once it is in. */
+	if (!parent->document->moving)
+		dom_select_tree_changed(child);
 
 	/* The tree changed: the document's style and layout are out of date (the child's place told while it is recorded). */
 	parent->document->removing = child;
@@ -2228,6 +2259,7 @@ node_trace(
 		/* Loaded metadata survives with any node retaining its owning Document. */
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_mime);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->xml_encoding);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->referrer);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->target);
 
@@ -2290,6 +2322,7 @@ element_trace(
 	struct vm_cell *cell)
 {
 	struct dom_element *element;
+	const struct dom_aria_reference *reference;
 	size_t index;
 
 	/* Marks the links every node has. */
@@ -2359,6 +2392,24 @@ element_trace(
 	if (element->frame_window != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_window);
 
+	/* The elements a script set for ARIA attributes. */
+	for (reference = element->aria_references; reference != NULL; reference = reference->next) {
+		for (index = 0; index < reference->count; index++)
+			vm_visit_fixed(visitor, &reference->elements[index]->node.cell);
+	}
+
+	/* The token lists a script asked for. */
+	for (index = 0; index < DOM_TOKEN_LISTS; index++) {
+		if (element->token_lists[index] != NULL)
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->token_lists[index]);
+	}
+
+	/* A slot keeps the nodes assign() gave it, and an element the slot it was given to. */
+	for (index = 0; index < element->manual_count; index++)
+		vm_visit_fixed(visitor, &element->manual_nodes[index]->cell);
+	if (element->manual_slot != NULL)
+		vm_visit_fixed(visitor, &element->manual_slot->node.cell);
+
 	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->controls_collection);
@@ -2366,6 +2417,10 @@ element_trace(
 	/* A control keeps the list of its labels a script asked for. */
 	if (element->control != NULL && element->control->labels_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->labels_collection);
+
+	/* A file input keeps the list of its chosen files. */
+	if (element->control != NULL && element->control->files != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->files);
 
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
@@ -2472,8 +2527,8 @@ element_finalize(
 	void (*media_lost)(void *record);
 	void *media_record;
 	size_t layout_count;
-	size_t index;
 #endif
+	unsigned index;
 
 	UNUSED_PARAMETER(heap);
 
@@ -2517,6 +2572,7 @@ element_finalize(
 	free(element->child_referrer);
 	free(element->child_rules);
 	free(element->child_post);
+	free(element->child_shape);
 	free(element->frame_blank);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
@@ -2524,6 +2580,9 @@ element_finalize(
 	dom_element_reset_style_imports(element);
 	free(element->transitions);
 	free(element->slot_nodes);
+	free(element->manual_nodes);
+	for (index = 0; index < DOM_ARIA_REFERENCE_COUNT; index++)
+		dom_aria_reference_drop(element, index);
 	if (element->past_names != NULL) {
 		free(element->past_names->entries);
 		free(element->past_names);
@@ -2545,6 +2604,10 @@ character_data_trace(
 	data = (struct dom_character_data *)cell;
 	if (data->target != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, data->target);
+
+	/* A text keeps the slot it was given to. */
+	if (data->manual_slot != NULL)
+		vm_visit_fixed(visitor, &data->manual_slot->node.cell);
 
 	/* Succeeded: the target has no independent permanent root. */
 	return;
@@ -3196,6 +3259,9 @@ node_attribute_changed(
 
 	/* A slot attribute moves its element to another slot; a slot's name takes other nodes. */
 	dom_slots_attribute_changed(element, ns, name);
+
+	/* An ARIA attribute written again drops the elements set for it. */
+	dom_aria_attribute_changed(element, ns, name);
 
 	/* Only a data-* attribute of no namespace on a page that can tell can be quiet. */
 	document = element->node.document;

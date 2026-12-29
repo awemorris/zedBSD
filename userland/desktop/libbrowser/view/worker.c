@@ -263,6 +263,8 @@ static const struct bind_remote_calls worker_remote_calls = {
 	NULL,
 	NULL,
 	NULL,
+	NULL,
+	NULL,
 	NULL
 };
 
@@ -1056,7 +1058,9 @@ worker_reap(
 	if (worker->threaded)
 		wb_thread_join(&worker->thread);
 
-	/* Its client, then what it left that was kept alive (the loader's, or the client's, is gone). */
+	/* What it left that is kept alive goes on on the view's client; then its own goes, and what is left. */
+	if (worker->left.first != NULL)
+		view_take_left(worker->workers->view, &worker->left);
 	if (worker->client != NULL)
 		net_loader_client_close(worker->client);
 	worker->client = NULL;
@@ -1613,6 +1617,9 @@ worker_publish(
 	size_t requests;
 	int preparing;
 	int watched;
+
+	/* A worker lays nothing out, so the fonts' ready is looked at here (its next turn settles it). */
+	page_fonts_check(worker->page);
 
 	/* The next timer, and the requests and scripts on their way. */
 	deadline = worker_deadline(worker);

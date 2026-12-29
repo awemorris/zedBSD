@@ -355,11 +355,12 @@ struct bind_clipboard_pending;
 #define BIND_SANDBOX_NAVIGATION		0x0200U
 #define BIND_SANDBOX_ALL		0x03ffU
 
-/* The features of the permissions policy a document may use: WebAuthn's get and create. */
+/* The features of the permissions policy a document may use: WebAuthn's get and create, the clipboard's reads and full screen. */
 #define BIND_PERMISSION_CREDENTIALS_GET		1U
 #define BIND_PERMISSION_CREDENTIALS_CREATE	2U
 #define BIND_PERMISSION_CLIPBOARD_READ		4U
-#define BIND_PERMISSIONS_ALL			7U
+#define BIND_PERMISSION_FULLSCREEN		8U
+#define BIND_PERMISSIONS_ALL			15U
 
 /* Where a window stands to the window that navigates it (bind_navigation_entry). */
 #define BIND_NAVIGATOR_SELF			0	/* the navigator itself, or a descendant of it */
@@ -527,6 +528,10 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
+	/* The rendering update asked for when a delayed IntersectionObserver is next due: whether one waits, when, and its function. */
+	int intersection_wake_queued;
+	double intersection_wake_due;
+	struct vm_cell *intersection_wake;
 	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
 	size_t resize_count;
@@ -671,6 +676,8 @@ struct bind_window {
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
 	unsigned long next_request;
+	/* How many EventSource objects of the window are not closed. */
+	size_t event_sources;
 	/* The WebAuthn requests under way (webauthn.c) and the number the next one the engine answers itself has. */
 	struct bind_webauthn_pending *webauthn;
 	uint64_t next_webauthn;
@@ -698,6 +705,11 @@ struct bind_window {
 	struct vm_cell *navigation_handoff;
 	/* The prelude's function that fires a securitypolicyviolation event (NULL until the prelude sets it). */
 	struct vm_cell *violation_hook;
+	/*
+	 * The default policy of Trusted Types, as a function of (kind, input, sink) that gives undefined when the policy
+	 * has no callback of the kind, null when the callback gave nothing, and else the string (NULL: none; traced).
+	 */
+	struct vm_cell *trusted_default;
 	/* The prelude's function that carries out a declarative refresh from its content (NULL until the prelude sets it). */
 	struct vm_cell *refresh_hook;
 	/*
@@ -847,6 +859,9 @@ struct bind_window {
 	struct vm_cell *selection_hook;
 	/* The prelude's function that edits an editing host (NULL until the prelude sets it). */
 	struct vm_cell *editing_hook;
+	/* The prelude's function that hands the custom highlights over, and the engine's copy of them (highlight.c; NULL until one changes). */
+	struct vm_cell *highlight_hook;
+	struct bind_highlights *highlights;
 	/* The live Range of the text an input method composes in an editing host of the window (NULL for none), which a paint underlines. */
 	struct vm_cell *composition_range;
 	/* The writes of the clipboard the window's scripts wait for (clipboard.c). */
@@ -865,6 +880,13 @@ struct bind_window {
 	unsigned fullscreen_told_count;
 	/* Whether fullscreen events wait for the next rendering update. */
 	int fullscreen_events;
+	/*
+	 * The frames' requests, in the outermost window of the agent (struct vm_cell *, traced, NULL: none): the iframe
+	 * whose document's enter waits for the program's answer, and the one whose document left full screen and that the
+	 * view has not handled.  The iframe may be one of another agent.
+	 */
+	struct vm_cell *fullscreen_asker;
+	struct vm_cell *fullscreen_leaver;
 	/*
 	 * The elements made fullscreen (struct vm_cell *, traced), watched for their removal from the document by the
 	 * subscription (NULL until the first is made so); fullscreen_removed says one left and the hook has not heard.
@@ -916,6 +938,19 @@ struct bind_window {
 	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/* What byte streams work with (streams-bytes.c), traced; NULL until the prelude gives it. */
+	struct vm_cell *stream_support;
+	/*
+	 * Web Locks (locks.c): the prelude's helpers for the script group,
+	 * the group's function that hears of the window's requests (NULL until
+	 * set), the pair of ends the registry's news comes through (0 until the
+	 * first request) and the window's client id ("" until then).
+	 */
+	struct vm_cell *lock_support;
+	struct vm_cell *lock_hook;
+	uint64_t lock_stay;
+	uint64_t lock_move;
+	char lock_client[BIND_LOCK_CLIENT_SIZE];
 	/*
 	 * Workers (worker.c): the prelude's object of the worker realm's hooks (NULL until it sets it), whether the window
 	 * is a worker's global, and whether its close() was called, after which no task of it runs.
@@ -1494,7 +1529,7 @@ int bind_window_javascript_url(struct bind_window *source, struct bind_window *t
 int bind_run_script_made(struct bind_window *window, const uint16_t *source, size_t length, const char *name, struct wb_units *made, int *string);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
-    struct bind_window **window);
+    const char *base_url, struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
 int bind_frame_blank_later(struct bind_window *parent, const struct dom_element *element);
@@ -1541,6 +1576,10 @@ int bind_platform_brand(struct vm_heap *heap, vm_value target, const char *name)
 int bind_platform_brand_value(struct vm_heap *heap, vm_value target, vm_value name);
 int bind_clone_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* transferKind, transferCopy and transferDetach, for structuredClone and the message writer (environment.c). */
+int bind_clone_transfer_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_transfer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_transfer_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_read_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_make_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clone_read_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1601,6 +1640,9 @@ int bind_run_inline_script_at_covered(struct vm_cover cover, struct bind_window 
 void bind_stream_script_begin(struct bind_window *window);
 int bind_stream_script_end(struct bind_window *window);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
+/* The base element under base-uri: settled before a new policy, and a violation told on the page's thread. */
+int bind_base_policy_settle(struct bind_window *window);
+int bind_base_policy_tell(struct bind_window *window);
 int bind_resolve_css_url(struct vm_heap *heap, const struct net_url *base, const struct vm_string *url, struct vm_string **resolved);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
@@ -1624,6 +1666,7 @@ int bind_reflection_parse_integer(const struct vm_string *text, int *negative, u
 int bind_object_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_window(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 int bind_object_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+int bind_embed_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 void bind_frames_attach(struct bind_window *window);
 void bind_frames_detach(struct bind_window *window);
 int bind_frames_unload(struct dom_node *root, int with_root);
@@ -1644,6 +1687,7 @@ int bind_form_post_take(struct bind_window *source, const char *url, struct bind
 int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules,
     const struct bind_post *post, int *started);
 void bind_frame_navigation_drop(struct bind_window *window);
+void bind_frame_source_take(struct dom_element *element);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;
@@ -1861,9 +1905,20 @@ void bind_surface_release(struct bind_window *window);
 /* The name of a script group by its number; NULL for 0 and for a number the table has no group of. */
 const char *bind_surface_group_name(unsigned group);
 
+/*
+ * The custom highlights (highlight.c): the natives the prelude tells the engine of them with, and the release and the marking of the window's copy.
+ */
+int bind_highlights_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_highlights_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_highlights_range_given(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+void bind_highlights_release(struct bind_window *window);
+void bind_highlights_trace(struct vm_heap *heap, struct bind_window *window);
+
 /* The script groups of the table (surface-group.c). */
 /* Gives a script group's object of functions, evaluating the group when it is not yet (0, EINVAL, ENOMEM or VM_THROWN). */
 int bind_surface_group(struct bind_window *window, unsigned group, struct vm_object **object);
+/* The native that gives the prototype of the table's interface of a name (EINVAL for a name the table has not). */
+int bind_surface_group_prototype(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* What the getters, the setters, the operations and the static operations of a member the group implements call. */
 int bind_surface_script_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_surface_script_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1880,8 +1935,52 @@ struct bind_group_native {
 	vm_native native;
 };
 
+/* Web Locks (locks.c): the natives of the script group "locks" and of the prelude, the news of a request and the window's end. */
+extern const struct bind_group_native bind_lock_group_natives[];
+int bind_lock_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_lock_deliver(struct bind_window *window, const struct bind_tape *tape);
+/* navigator.locks: what the script group "locks" keeps once for the window (surface-group.c). */
+int bind_surface_lock_manager(struct vm_realm *realm, vm_value *result);
+void bind_locks_leave(struct bind_window *window);
+
+/* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
+extern const struct bind_group_native bind_streams_group_natives[];
+int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
+
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];
+/* The natives of the group "svg-values" (svg-geometry.c). */
+extern const struct bind_group_native bind_svg_values_natives[];
+/* Calls a function of the group of an interface with numbers (surface-group.c). */
+int bind_surface_group_call(struct vm_realm *realm, const char *interface, const char *name, const vm_value *args, unsigned count, vm_value *result);
+
+/* The geometry members of SVG elements (svg-geometry.c): those of SVGElement and SVGGraphicsElement, then of SVGSVGElement. */
+int bind_svg_owner_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_viewport_element_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_nearest_viewport_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_farthest_viewport_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_get_bbox(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_get_ctm(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_get_screen_ctm(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_get_element_by_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_create_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_create_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
+
+/* Trusted Types (trusted-types.c): the kinds of trusted values, whose numbers the script group "trusted-types" reads. */
+enum bind_trusted_kind {
+	BIND_TRUSTED_HTML = 1,
+	BIND_TRUSTED_SCRIPT,
+	BIND_TRUSTED_SCRIPT_URL
+};
+/* Whether a value is a trusted value the engine made (1), with its kind and string; runs and allocates nothing. */
+int bind_trusted_value(vm_value value, int *kind, vm_value *string);
+/* The realm's code_like hook: 1 with the string of a TrustedScript, else 0. */
+int bind_trusted_code(struct vm_realm *realm, vm_value value, vm_value *string);
+/* Puts trustedTypes on the window's global object (0 or ENOMEM). */
+int bind_trusted_install(struct bind_window *window);
+/* The natives of the group "trusted-types" (trusted-types.c). */
+extern const struct bind_group_native bind_trusted_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window *window);
@@ -1906,6 +2005,7 @@ void bind_mutation_dropped(struct bind_window *window, int all);
 int bind_mutation_custom(struct vm_realm *realm, vm_value observer, vm_value names);
 int bind_custom_concerns(const struct dom_element *element, const struct vm_string *name);
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
+int bind_mutation_moved(struct dom_node *node);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 int bind_character_data_replace(struct dom_node *node, size_t offset, size_t count, const uint16_t *units, size_t length);
 int bind_mutation_character_interest(struct dom_node *node);
@@ -1975,6 +2075,8 @@ int bind_matches(struct vm_realm *realm, vm_value this_value, const vm_value *ar
 int bind_closest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_part_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_part_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_sandbox_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_sandbox_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_link_rel_list_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2012,6 +2114,7 @@ void bind_element_layout_point(struct bind_window *window, struct dom_element *e
 int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);
 void bind_window_scroll_move(struct bind_window *window, double x, double y);
+void bind_scroll_target_into_view(struct bind_window *window, struct dom_element *element, int stay);
 int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_get_client_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_rect_list_create(struct vm_realm *realm, const vm_value *rects, uint32_t count, vm_value *result);
@@ -2020,6 +2123,7 @@ void bind_geometry_content_size(struct bind_window *window, struct dom_element *
 double bind_geometry_document_position(struct dom_element *element, int top);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_current_css_zoom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_scroll_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_scroll_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2071,7 +2175,7 @@ int bind_event_counts_for_each(struct vm_realm *realm, vm_value this_value, cons
 double bind_epoch_milliseconds(void);
 int bind_document_create_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_location_part(struct bind_window *window, int part, vm_value *value);
-int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *fragment, int *found);
+int bind_scroll_to_fragment(struct bind_window *window, const struct wb_buffer *fragment, int stay, int *found);
 
 /* The window and the shared helpers (window.c). */
 struct bind_window *bind_window_of(struct vm_realm *realm);
@@ -2103,7 +2207,7 @@ int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_scroll_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_list_reveal_later(struct dom_element *select);
-int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
+int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations, uint32_t serial);
 /*
  * The transition events (prelude.c): a pass of the page's layouts begins (the pass number is counted natively), a property of an element
  * changed its value from the last pass (the prelude starts its events), and the pass ends (the prelude drops the transitions of the
@@ -2111,7 +2215,7 @@ int bind_animation_sync(struct bind_window *window, int op, struct dom_element *
  */
 int bind_transition_enabled(const struct bind_window *window);
 uint32_t bind_transition_begin(struct bind_window *window);
-int bind_transition_start(struct bind_window *window, struct dom_element *element, const char *name, int property, double delay, double duration);
+int bind_transition_start(struct bind_window *window, struct dom_element *element, const char *name, int property, double delay, double duration, uint32_t serial);
 int bind_transition_end(struct bind_window *window);
 /* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
 int bind_computed_property(const char *name, const char **canonical);
@@ -2188,11 +2292,14 @@ int bind_replace_all_text(struct vm_realm *realm, struct dom_node *node, const u
 int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node);
 int bind_validate_replace(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+const char *bind_move_interface(const struct dom_node *parent);
+int bind_validate_move(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
 int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, struct dom_node **created);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
+int bind_move(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 
 /*
  * A rooted list of nodes that outlives their tree edges: a node's children, or the node itself (mixin.c).
@@ -2255,9 +2362,15 @@ struct bind_image_bitmap *bind_image_bitmap_of(vm_value value);
 int bind_image_bitmap_make(struct vm_realm *realm, struct img_bitmap *taken, int origin_clean, vm_value *result);
 int bind_image_bitmap_clone(struct vm_realm *realm, const struct bind_image_bitmap *image, vm_value *result);
 void bind_image_bitmap_detach(struct vm_heap *heap, struct bind_image_bitmap *image);
+/* An ImageBitmap's picture held once more, for a message that leaves the heap (image-bitmap.c). */
+int bind_image_bitmap_picture(struct vm_realm *realm, const struct bind_image_bitmap *image, struct img_bitmap *copy);
+/* An OffscreenCanvas of a size without a context (offscreen.c). */
+int bind_canvas_offscreen_make(struct vm_realm *realm, uint64_t width, uint64_t height, vm_value *result);
 int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
+/* A frame's window that held or asked for full screen is retired: its ancestors in this agent put their iframes away (prelude.c). */
+void bind_window_fullscreen_gone(struct bind_window *window);
 /* Tells whether a window's document may use a feature (BIND_PERMISSION_*): its frames give it, and its own declaration does not keep it out (webauthn.c). */
 int bind_window_permitted(struct bind_window *window, unsigned permission);
 /* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardRefusal, clipboardLeave, clipboardCommand, clipboardSelected, clipboardRead, clipboardReadState) to the object the prelude is given (clipboard.c). */
@@ -2284,6 +2397,9 @@ int bind_navigator_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_xml_serialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Adds the natives that make a DOMParser's document (parseDocument) and write a node as XML (serializeXml) to the object the prelude is given (implementation.c). */
 int bind_implementation_natives(struct vm_realm *realm, struct vm_object *natives);
+int bind_get_html(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_aria_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_aria_set_elements(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_array_push_node(struct bind_window *window, struct vm_object *array, struct dom_node *node);
 int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message);
 /* Makes a DOMException of a name with a message, as new DOMException does, in a window that has the interface (exception.c). */
@@ -2303,6 +2419,7 @@ int bind_last_element_child_get(struct vm_realm *realm, vm_value this_value, con
 int bind_child_element_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_append(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_replace_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_move_before(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_prepend(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_remove(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_before(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2367,6 +2484,7 @@ int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_e
 int bind_event_is_mouse(int interface);
 int bind_interface_parent(int interface);
 int bind_event_this(struct vm_realm *realm, vm_value this_value, int interface, struct bind_event **event);
+int bind_event_init_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The modifiers' getters of MouseEvent, and the modifiers of an event's init (input.c). */
 int bind_event_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

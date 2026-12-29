@@ -22,13 +22,13 @@
  * and -._~/ as %XX), the date is local time.
  *
  * An item on another file system than the home trash's goes to the trash
- * at the top of its own volume (ws127-p003, F-041), so that it is renamed
+ * at the top of its own volume, so that it is renamed
  * rather than copied: $topdir/.Trash/$uid when the administrator made a
  * sticky $topdir/.Trash, else $topdir/.Trash-$uid.  Those trashes record
  * the path relative to $topdir, so the volume may be mounted elsewhere
  * later.  When neither can be used the home trash takes the item (a copy).
  *
- * The system's own mounts get no trash of their own (ws127-p008, as GIO
+ * The system's own mounts get no trash of their own (as GIO
  * leaves its system-internal mounts alone): the root, /tmp, /var/tmp and
  * /var, and anything under /dev, /proc, /sys, /run, /boot, /snap and
  * /var/lib.  An item there goes to the home trash.
@@ -994,7 +994,7 @@ trash_list_add(
 
 /*
  * Frees a list of trashes (as fm_paths_free does; this file keeps its own
- * so that Image Viewer can build it without the clipboard, ws128-p005).
+ * so that Image Viewer can build it without the clipboard).
  */
 static void
 trash_list_free(

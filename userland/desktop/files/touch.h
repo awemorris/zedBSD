@@ -6,7 +6,7 @@
  */
 
 /*
- * The touch screen of Files (ws081-p010, plan/ws081/design.md section 5).
+ * The touch screen of Files.
  *
  * Over the items or the sidebar, a finger (or two) drags to scroll, and a
  * flick glides on (libkeiland's scroller; past either end it stretches and
@@ -14,8 +14,8 @@
  * (two quick taps open, as a double click does); a long press is the right
  * button's click (the context menu) when the finger lifts without moving,
  * and a press of the left button held where it pressed when the finger
- * then moves (dragging the items -- a drag and drop with the finger,
- * ws081-p014 -- or a rubber band).  Anywhere else (the toolbar, the tabs,
+ * then moves (dragging the items -- a drag and drop with the finger
+ * -- or a rubber band).  Anywhere else (the toolbar, the tabs,
  * the fields, a dialog) the first finger is the left button: it presses
  * where it touches, moves the pointer and releases where it lifts.
  *
@@ -38,7 +38,7 @@
 #define FM_TOUCH_CANCEL		3U
 
 /*
- * A touch pad's two fingers (ws090-p019): a move of the scroll (y as a
+ * A touch pad's two fingers: a move of the scroll (y as a
  * wheel scrolls, window units; the area under the pointer) and their
  * lift, which libkeiland's scroller turns into the same flight as a
  * finger's on the screen.

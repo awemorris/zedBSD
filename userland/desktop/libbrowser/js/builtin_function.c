@@ -38,6 +38,7 @@ static const unsigned function_kind_prototypes[] = { 0, VM_INTRINSIC_GENERATOR_F
 static int function_source_text(struct vm_realm *realm, const struct vm_code *code, vm_value *result);
 static int function_has_instance(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_call_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int function_code_string(struct vm_realm *realm, vm_value value, vm_value *string);
 static int function_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_apply(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -243,7 +244,7 @@ function_call_constructor(
 		}
 
 		/* Each parameter is converted before the next one is observed. */
-		status = vm_value_to_string(realm, args[index], &part_val);
+		status = function_code_string(realm, args[index], &part_val);
 		if (status != 0)
 			goto cleanup;
 		part_length = vm_text_length(vm_text_of(part_val));
@@ -264,7 +265,7 @@ function_call_constructor(
 
 	/* Appends the function body when provided. */
 	if (count > 0) {
-		status = vm_value_to_string(realm, args[count - 1U], &part_val);
+		status = function_code_string(realm, args[count - 1U], &part_val);
 		if (status != 0)
 			goto cleanup;
 		part_length = vm_text_length(vm_text_of(part_val));
@@ -401,6 +402,38 @@ cleanup:
 		return status;
 
 	/* Succeeded: the function. */
+	return 0;
+}
+
+/* The string of one argument of Function: the code the host says the value stands for (which the argument keeps), else its ToString. */
+static int
+function_code_string(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value *string)
+{
+	vm_value code;
+	int is_string;
+	int is_code;
+	int status;
+
+	/* A value that stands for code gives it as it is, whatever its toString was made. */
+	is_string = vm_value_is_string(value);
+	is_code = 0;
+	code = VM_VALUE_UNDEFINED;
+	if (!is_string && realm->code_like != NULL)
+		is_code = realm->code_like(realm, value, &code);
+	if (is_code) {
+		*string = code;
+		return 0;
+	}
+
+	/* Anything else is converted. */
+	status = vm_value_to_string(realm, value, string);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the string. */
 	return 0;
 }
 

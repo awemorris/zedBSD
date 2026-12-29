@@ -136,6 +136,15 @@ struct css_filter {
 #define CSS_PSEUDO_ELEMENT_PLACEHOLDER 24
 /* The indicator of a date or time input, which opens its picker. */
 #define CSS_PSEUDO_ELEMENT_CALENDAR_PICKER 25
+/* The custom highlight of a name (::highlight()), which makes no box: a paint asks for its style. */
+#define CSS_PSEUDO_ELEMENT_HIGHLIGHT 26
+/* What a highlight's style was given by its rules (css_style.highlight_declared). */
+#define CSS_HIGHLIGHT_COLOR 0x01u
+#define CSS_HIGHLIGHT_BACKGROUND 0x02u
+#define CSS_HIGHLIGHT_DECORATION 0x04u
+#define CSS_HIGHLIGHT_SHADOW 0x08u
+#define CSS_HIGHLIGHT_STROKE 0x10u
+#define CSS_HIGHLIGHT_FILL 0x20u
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -245,6 +254,8 @@ struct css_anchor_expr {
 	float rem;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
 	float lh;
 	float rlh;
 	float vw;
@@ -532,6 +543,14 @@ enum css_display {
  * sets the style's display_root.
  */
 #define CSS_DISPLAY_ROOT 0x100
+
+/*
+ * The flag a parsed display value carries with inline or inline-block when it
+ * is also a list item (display: inline list-item, inline flow-root list-item);
+ * the cascade gives the rest as the display and sets the style's display_item.
+ * A block-level list item is CSS_DISPLAY_LIST_ITEM.
+ */
+#define CSS_DISPLAY_ITEM 0x1000
 
 /*
  * The flags a parsed display value carries with inline or block when its
@@ -1082,6 +1101,9 @@ enum css_language {
 	CSS_LANGUAGE_CHINESE
 };
 
+/* The css_language of a declared language tag (cascade.c). */
+int css_language_kind(const struct vm_string *language);
+
 /* The most arguments a min(), max() or clamp() keeps. */
 #define CSS_CALC_ARGUMENTS 3
 
@@ -1154,6 +1176,9 @@ int css_length_mix_kept(const struct css_length *a, const struct css_length *b, 
 
 /* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept (a mix among them cannot unless freeze is set). */
 int css_length_add_kept(const struct css_length *below, struct css_length *length, int freeze, struct css_calc_holder *holder);
+
+/* Whether any style read so far set a scroll-snap-type, so a page that uses none does no snapping work (values.c). */
+int css_snap_seen(void);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
@@ -1561,6 +1586,30 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_NONE
 };
 
+/* The most candidates an image-set() keeps. */
+#define CSS_IMAGE_SET_OPTIONS	32
+
+/*
+ * One option of an image-set(): its image, the resolution it is made for and
+ * the optional MIME type string this browser checks against its decoders.
+ */
+struct css_image_option {
+	struct vm_string *url;			/* NULL: a gradient */
+	const struct css_gradient *gradient;
+	float resolution;			/* dppx, 0 or more */
+	struct vm_string *type;			/* NULL: no type() */
+};
+
+/*
+ * The parsed or cascaded list of options of an image-set(), kept in the
+ * declaration's arena while parsing and in the style engine's arena once
+ * cascaded.
+ */
+struct css_image_set {
+	size_t count;
+	struct css_image_option options[];	/* as written, all of them */
+};
+
 /*
  * One item of generated content (the atoms are interned): a string, the
  * name of an attribute whose value is shown, a counter's name, or a URL.
@@ -1569,9 +1618,11 @@ struct css_content_item {
 	int kind;			/* CSS_CONTENT_ITEM_*. */
 	int counter_style;		/* CSS_COUNTER_STYLE_* (counter and counters). */
 	int is_alt;			/* 1: after the slash, the alternative text (not drawn). */
+	float density;			/* Resolution of a chosen image-set() option, or 1. */
 	struct vm_string *text;		/* The string, attribute name, counter name or URL. */
 	struct vm_string *separator;	/* The separator of counters(), else NULL. */
 	struct vm_string *style_name;	/* The counter style as written; NULL for decimal or none written. */
+	const struct css_image_set *image_set; /* Whole image-set() for computed serialization; else NULL. */
 };
 
 /*
@@ -1606,6 +1657,22 @@ struct css_quotes {
 	struct vm_string *strings[CSS_QUOTE_STRINGS];
 };
 
+/* The most images of a cursor value kept; the later ones of a longer list are left out. */
+#define CSS_CURSOR_IMAGES 8
+
+/*
+ * The images a cursor value names before its keyword, in order, each with
+ * its hotspot when it gives one.  They are read and computed, not shown: the
+ * pointer takes the keyword.
+ */
+struct css_cursor_images {
+	size_t count;
+	struct vm_string *urls[CSS_CURSOR_IMAGES];
+	float x[CSS_CURSOR_IMAGES];
+	float y[CSS_CURSOR_IMAGES];
+	unsigned char has_hotspot[CSS_CURSOR_IMAGES];
+};
+
 /*
  * The layers of a multiple background beyond the first, with the lists they
  * come from.
@@ -1623,6 +1690,7 @@ struct css_background_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
@@ -1640,6 +1708,7 @@ struct css_background_layer {
 	struct vm_string *image;
 	float density;
 	const struct css_gradient *gradient;
+	const struct css_image_set *image_set;
 	int repeat;
 	int repeat_axes;
 	int clip;
@@ -1712,6 +1781,7 @@ struct css_mask_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1810,6 +1880,8 @@ struct css_border_image {
 	struct vm_string *image;
 	/* The gradient (in the engine's arena; NULL for none or a URL). */
 	const struct css_gradient *gradient;
+	/* Whole image-set() for computed border-image-source; NULL when declared directly. */
+	const struct css_image_set *image_set;
 	float density;
 	/* The slice: CSS_UNIT_NUMBER (the image's pixels) or CSS_UNIT_PERCENT. */
 	struct css_length slice[4];
@@ -1877,6 +1949,8 @@ struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
 	int display_root;
+	/* Whether an inline or inline-block display is also a list item. */
+	int display_item;
 	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
 	int legacy_box;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
@@ -2124,6 +2198,8 @@ struct css_style {
 	float background_density;
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
+	/* Whole image-set() for computed background-image of layer 0; else NULL. */
+	const struct css_image_set *background_image_set;
 	int background_repeat;
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
@@ -2247,6 +2323,7 @@ struct css_style {
 	struct vm_string *mask_image;
 	float mask_density;
 	const struct css_gradient *mask_gradient;
+	const struct css_image_set *mask_image_set;
 	int mask_repeat;
 	int mask_repeat_axes;
 	struct css_length mask_position[2];
@@ -2371,6 +2448,8 @@ struct css_style {
 	int line_break;
 	int overflow_wrap;
 	int cursor;
+	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
+	const struct css_cursor_images *cursor_images;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
@@ -2395,6 +2474,14 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
+	/*
+	 * list-style-image: the URL as written (an atom; NULL for none) with how
+	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
+	 * engine's arena).  A marker shows it in place of its characters.
+	 */
+	struct vm_string *list_style_image;
+	const struct css_gradient *list_style_gradient;
+	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
 
@@ -2413,6 +2500,8 @@ struct css_style {
 	const struct css_counter_list *counter_increment;
 	const struct css_counter_list *counter_set;
 	int pseudo_elements;
+	/* A highlight's style: what its rules and those of the highlights above it gave (CSS_HIGHLIGHT_*); the rest is the text's own. */
+	uint32_t highlight_declared;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
 	 * when the set differs, and on a page with shadow trees when the order of their sheets in a
@@ -2489,6 +2578,9 @@ struct css_style {
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
 
+/* Whether a style is a list item, block-level or inline-level (cascade.c). */
+int css_style_list_item(const struct css_style *style);
+
 /*
  * The style sheets of a document and what the cascade needs: the user
  * agent's sheet and the author's, in document order.
@@ -2525,12 +2617,22 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/* What of a font a font-relative length is measured by. */
+enum css_font_measure {
+	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
+	CSS_FONT_MEASURE_ZERO,
+	CSS_FONT_MEASURE_X,
+	CSS_FONT_MEASURE_CAP,
+	CSS_FONT_MEASURE_IDEOGRAPH
+};
+
 /*
- * What picks the font a style draws text with, and the size its characters
- * are measured at (in device pixels).  It is the key of a width of the digit
- * 0 the engine keeps.
+ * Which measure is asked for, what picks the font a style draws text with,
+ * and the size its characters are measured at (in device pixels).  It is the
+ * key of a measure the engine keeps.
  */
 struct css_zero_font {
+	int measure;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
@@ -2541,7 +2643,7 @@ struct css_zero_font {
 	float size;
 };
 
-/* Tells how wide the digit 0 of a document's font is, in pixels; negative when no font tells it. */
+/* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
 typedef float (*css_zero_lookup)(void *context, const struct dom_document *document, const struct css_zero_font *font);
 
 /*
@@ -2693,7 +2795,8 @@ enum {
 	CSS_WHOLE_MASK,
 	CSS_WHOLE_POSITION,
 	CSS_WHOLE_TRANSITION,
-	CSS_WHOLE_FONT
+	CSS_WHOLE_FONT,
+	CSS_WHOLE_BORDER_IMAGE
 };
 
 struct css_whole {
@@ -2708,6 +2811,7 @@ struct css_whole {
 
 void css_whole_init(struct css_whole *whole);
 void css_whole_release(struct css_whole *whole);
+int css_border_image_tidy(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_whole_split(const struct vm_string *shorthand, const struct vm_string *value, int plain, struct css_whole *whole, int *found);
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
@@ -2868,15 +2972,18 @@ int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
-/* Sets how the engine measures the digit 0 of a font for the ch unit; without it ch is half an em. */
+/*
+ * Sets how the engine measures a font for the ch, ex, cap and ic units; without it
+ * ch and ex are half an em, cap 0.66 of one and ic one.
+ */
 void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup lookup, void *context);
 /*
- * Measures again the widths of the digit 0 the engine keeps when the fonts' serial moved (serial names the faces the text
+ * Measures again the measures of fonts the engine keeps when the fonts' serial moved (serial names the faces the text
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
-/* The width of one ch in pixels for the style being computed at a font size. */
-float css_engine_zero_width(struct css_engine *engine, float font_size);
+/* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
+float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
 /*
  * Keeps the sizes of a document's query containers, ordered by the elements'
  * addresses, for css_engine_container_size; the ones kept before go.  Without
@@ -3125,6 +3232,10 @@ int css_motions_moved(const struct css_motions *motions, const struct dom_elemen
 int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
 double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The serial of the transition that runs on a channel of an element (the one css_motions_control takes); 0 when none runs. */
+uint32_t css_motions_channel_serial(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* The serial of an element's animation (the index of its name in animation-name, not of a pseudo-element); 0 when it has no clock. */
+uint32_t css_motions_clock_serial(const struct css_motions *motions, const struct dom_element *element, int index);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
@@ -3466,6 +3577,12 @@ int css_engine_compute_copy(struct css_engine *engine, struct dom_element *eleme
 int css_engine_compute_pseudo(struct css_engine *engine, struct dom_element *element, int pseudo, const struct css_style *element_style, struct css_style *style);
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void css_engine_forget_pseudo(struct css_engine *engine, const struct dom_element *element, int pseudo);
+/*
+ * Computes the style of an element's ::highlight() of a name from the rules for it.  It inherits from the same highlight of the
+ * element above (parent_highlight, NULL for none); custom properties are the element's.  Only the properties a highlight takes
+ * apply, and highlight_declared tells which the style was given.  0, ENOMEM or another error of the cascade.
+ */
+int css_engine_compute_highlight(struct css_engine *engine, struct dom_element *element, const struct vm_string *name, const struct css_style *element_style, const struct css_style *parent_highlight, struct css_style *style);
 /* The mix-blend-mode keywords after normal and plus-lighter, in the order of the style's mix_blend_mode numbers from 2. */
 extern const char *const css_blend_names[];
 int css_engine_apply_text(struct css_engine *engine, struct css_style *style, const struct css_style *parent, const char *text);

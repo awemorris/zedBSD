@@ -7,9 +7,9 @@
 
 /*
  * What files draws over its window: the question asked before
- * an action that cannot be undone (spec §23: delete for good, empty the
- * trash) or before a removable medium is mounted (ws132-p009), and the list of running operations opened from the titlebar's
- * progress ring (spec §33).
+ * an action that cannot be undone (delete for good, empty the
+ * trash) or before a removable medium is mounted, and the list of running operations opened from the titlebar's
+ * progress ring.
  */
 
 #include "files.h"
@@ -23,7 +23,7 @@
 #define OVERLAY_BUTTON_WIDTH	104
 #define OVERLAY_BUTTON_HEIGHT	32
 
-/* The question about a taken name's card, wider for a folder's four answers (ws035-p115), and the "apply to all" box. */
+/* The question about a taken name's card, wider for a folder's four answers, and the "apply to all" box. */
 #define OVERLAY_COLLISION_WIDTH		460
 #define OVERLAY_MERGE_WIDTH		520
 #define OVERLAY_COLLISION_HEIGHT	200
@@ -37,6 +37,7 @@
 #define OVERLAY_TASK_ROW	58
 
 static void overlay_button(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary);
+static void overlay_button_wide(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, const char *label, int index, int primary);
 static void overlay_card(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, int height);
 static void overlay_collision(struct fm_app *app, struct kl_canvas *canvas);
 static void overlay_mount(struct fm_app *app, struct kl_canvas *canvas);
@@ -105,7 +106,7 @@ fm_overlay_draw(
 		snprintf(detail, sizeof(detail), "They will not go to the Trash and can't be brought back.");
 	}
 
-	/* The card in the middle of the window: libkeiland's white panel (ws090-p023). */
+	/* The card in the middle of the window: libkeiland's white panel. */
 	x = (app->width - OVERLAY_DIALOG_WIDTH) / 2;
 	y = (app->height - OVERLAY_DIALOG_HEIGHT) / 2;
 	overlay_card(app, canvas, x, y, OVERLAY_DIALOG_WIDTH, OVERLAY_DIALOG_HEIGHT);
@@ -200,13 +201,29 @@ overlay_button(
 	int index,
 	int primary)
 {
+	/* Uses the standard dialog button width. */
+	overlay_button_wide(app, canvas, x, y, OVERLAY_BUTTON_WIDTH, label, index, primary);
+}
+
+/* Draws a button of the question with an explicit width. */
+static void
+overlay_button_wide(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int y,
+	int width,
+	const char *label,
+	int index,
+	int primary)
+{
 	struct kl_rect rect;
 	unsigned flags;
 
-	/* libkeiland's button (1: danger, the action that loses something; 2: primary, the default), ws090-p023. */
+	/* libkeiland's button (1: danger, the action that loses something; 2: primary, the default). */
 	rect.x = x;
 	rect.y = y;
-	rect.width = OVERLAY_BUTTON_WIDTH;
+	rect.width = width;
 	rect.height = OVERLAY_BUTTON_HEIGHT;
 	flags = 0U;
 	if (primary == 1)
@@ -217,11 +234,10 @@ overlay_button(
 }
 
 /*
- * Draws the question about a taken name (F-041): which name, where, and
+ * Draws the question about a taken name: which name, where, and
  * the answers Skip, Keep Both (the default, Enter) and Replace (red), with
  * "apply to all" when more names of the operation are taken.  When a
- * folder meets a folder, Merge is offered too and is the default
- * (ws035-p115, F-050).
+ * folder meets a folder, Merge is offered too and is the default.
  */
 static void
 overlay_collision(
@@ -232,6 +248,7 @@ overlay_collision(
 	const char *name;
 	const char *folder;
 	const char *verb;
+	const char *replace_label;
 	char title[FM_PATH_MAX + 32];
 	char where[FM_PATH_MAX + 64];
 	char question[128];
@@ -240,6 +257,7 @@ overlay_collision(
 	int merge;
 	int doubled;
 	int width;
+	int replace_width;
 	int x;
 	int y;
 	int buttons_y;
@@ -262,13 +280,17 @@ overlay_collision(
 	else
 		folder++;
 
-	/* The words: the name, the folder, and what the operation does; two folders can be merged. */
+	/* The words: permanent delete confirmation, or normal collision question. */
 	verb = "copying";
 	if (task->kind == FM_TASK_MOVE)
 		verb = "moving";
 	merge = fm_task_can_merge(task, app->collision_index);
 	doubled = fm_task_doubled(task, app->collision_index);
-	if (doubled != 0) {
+	if (app->collision_forever != 0) {
+		(void)kl_tr_format(title, sizeof(title), kl_tr("\"{1}\" can't be moved to the Trash"), name, (const char *)NULL);
+		snprintf(where, sizeof(where), "%s", kl_tr("The disk it is on has no Trash. Replacing it deletes it now."));
+		snprintf(question, sizeof(question), "%s", kl_tr("This can't be undone."));
+	} else if (doubled != 0) {
 		snprintf(title, sizeof(title), "Two items named \"%s\"", name);
 		snprintf(where, sizeof(where), "Another item you're %s goes into \"%s\" under this name.", verb, folder);
 		snprintf(question, sizeof(question), "Keep both, or skip this one?");
@@ -282,9 +304,9 @@ overlay_collision(
 		snprintf(question, sizeof(question), "Replace it with the one you're %s, or keep both?", verb);
 	}
 
-	/* The card in the middle of the window, wider when there are four answers. */
+	/* The card in the middle of the window, wider for four answers or permanent delete wording. */
 	width = OVERLAY_COLLISION_WIDTH;
-	if (merge != 0)
+	if (merge != 0 || app->collision_forever != 0)
 		width = OVERLAY_MERGE_WIDTH;
 	x = (app->width - width) / 2;
 	y = (app->height - OVERLAY_COLLISION_HEIGHT) / 2;
@@ -303,13 +325,27 @@ overlay_collision(
 	}
 
 	/*
-	 * From the right: for two folders Merge (the default), Replace (red),
-	 * Keep Both and Skip; for two items of the operation Keep Both (the
-	 * default) and Skip; otherwise Replace, Keep Both (the default) and
-	 * Skip.
+	 * From the right: on the permanent-delete confirmation screen Delete and
+	 * Replace (red), Keep Both (the default) and Skip; otherwise for two
+	 * folders Merge (the default), Replace (red), Keep Both and Skip; for
+	 * two items of the operation Keep Both (the default) and Skip;
+	 * otherwise Replace, Keep Both (the default) and Skip.
 	 */
 	buttons_y = y + OVERLAY_COLLISION_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT;
 	right = x + width - 24;
+	if (app->collision_forever != 0) {
+		replace_label = kl_tr("Delete and Replace");
+		replace_width = fm_button_width(app, replace_label);
+		if (replace_width < OVERLAY_BUTTON_WIDTH)
+			replace_width = OVERLAY_BUTTON_WIDTH;
+		overlay_button_wide(app, canvas, right - replace_width, buttons_y, replace_width, replace_label, FM_BUTTON_REPLACE, 1);
+		right -= replace_width + 10;
+		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, kl_tr("Keep Both"), FM_BUTTON_KEEP_BOTH, 2);
+		right -= OVERLAY_BUTTON_WIDTH + 10;
+		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, kl_tr("Skip"), FM_BUTTON_SKIP, 0);
+		return;
+	}
+
 	if (merge != 0) {
 		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Merge", FM_BUTTON_MERGE, 2);
 		right -= OVERLAY_BUTTON_WIDTH + 10;
@@ -486,7 +522,7 @@ overlay_mount(
 	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Mount", FM_BUTTON_CONFIRM, 2);
 }
 
-/* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge (ws090-p023). */
+/* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge. */
 static void
 overlay_card(
 	struct fm_app *app,

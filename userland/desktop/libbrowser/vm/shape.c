@@ -708,12 +708,34 @@ shape_walk(
 	return 0;
 }
 
-/* Mixes a key's bits into a hash (atoms and symbols differ in their cell addresses, indices in their values). */
+/*
+ * Mixes a key into a hash.  An atom gives the hash of its characters (which it
+ * keeps once computed), so that how long a property takes to find does not
+ * depend on where the atoms were allocated; symbols differ in their cell
+ * addresses, indices in their values.
+ */
 static uint32_t
 shape_hash(
 	vm_value key)
 {
+	struct vm_cell *cell;
+	struct vm_string *string;
 	uint64_t mixed;
+	uint32_t hash;
+	int is_cell;
+
+	/* An atom's characters' hash, with the high bits folded into the low ones that pick the entry. */
+	is_cell = vm_value_is_cell(key);
+	if (is_cell) {
+		cell = vm_value_as_cell(key);
+		if (cell->type == &vm_string_type) {
+			string = (struct vm_string *)cell;
+			if ((string->flags & VM_STRING_HASHED) != 0U)
+				return string->hash ^ (string->hash >> 16);
+			hash = vm_string_hash(string);
+			return hash ^ (hash >> 16);
+		}
+	}
 
 	/* A 64-bit finalizer spreads aligned addresses over the low bits. */
 	mixed = key;

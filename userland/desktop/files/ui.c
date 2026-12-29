@@ -45,7 +45,7 @@
 /* The frame's measurements, in units: the tasks' place from the corner. */
 #define UI_MARGIN		12
 
-/* The margin round a region drawn again alone (its edge and shadow, BUG-221, BUG-226). */
+/* The margin round a region drawn again alone (its edge and shadow). */
 #define UI_DAMAGE_MARGIN	6
 
 /*
@@ -153,7 +153,7 @@ fm_app_init(
 
 	/*
 	 * The name the Home page greets: a person's display name, the first
-	 * part of the GECOS field, as the login screen shows it (ws035-p120).
+	 * part of the GECOS field, as the login screen shows it.
 	 * root's GECOS names its role ("System Administrator"), so root keeps
 	 * its account name.
 	 */
@@ -187,7 +187,7 @@ fm_app_init(
 	app->tab_count = 1;
 	app->tab_index = 0;
 
-	/* It shows the start folder, or Today (the dashboard, ws127-p011: Files starts on it). */
+	/* It shows the start folder, or Today (the dashboard Files starts on). */
 	memset(&location, 0, sizeof(location));
 	location.kind = FM_LOCATION_TODAY;
 	(void)fm_path_copy(location.path, sizeof(location.path), app->home);
@@ -327,7 +327,7 @@ fm_ui_tick(
 	(void)fm_actions_tick(app);
 	fm_search_tick(app);
 
-	/* The path's field suggests folders once its typing rests (ws127-p010). */
+	/* The path's field suggests folders once its typing rests. */
 	fm_location_tick(app);
 
 	/* The thumbnails asked for are made, and shown in a new frame. */
@@ -335,7 +335,7 @@ fm_ui_tick(
 	if (made != 0)
 		app->dirty = 1;
 
-	/* Quick Look's picture and the hero's, made without waiting, are shown when they are done (ws177-p010). */
+	/* Quick Look's picture and the hero's, made without waiting, are shown when they are done. */
 	made = fm_peek_tick(&app->peek);
 	if (made != 0)
 		app->dirty = 1;
@@ -346,7 +346,7 @@ fm_ui_tick(
 	/* The information's checksum moves on. */
 	fm_info_tick(app);
 
-	/* A drag springs a folder open or scrolls at an edge (ws127-p002). */
+	/* A drag springs a folder open or scrolls at an edge. */
 	(void)fm_drag_tick(app, now);
 
 	/* A message that has run its time goes. */
@@ -399,9 +399,9 @@ fm_ui_draw(
 	int index;
 
 	/*
-	 * Only the damage is drawn when nothing else changed (BUG-221,
-	 * BUG-226): every call draws, clipped to each part in turn, and the
-	 * rest of the frame keeps the pixels of the last one.
+	 * Only the damage is drawn when nothing else changed: every call
+	 * draws, clipped to each part in turn, and the rest of the frame
+	 * keeps the pixels of the last one.
 	 */
 	part_count = 0;
 	if (app->dirty == 0)
@@ -410,7 +410,7 @@ fm_ui_draw(
 		parts[index] = app->damage[index];
 	app->damage_pending = 0;
 
-	/* What the frame changes, for its showing (BUG-221): the box round the parts, or all of it. */
+	/* What the frame changes, for its showing: the box round the parts, or all of it. */
 	app->frame_partial = 0;
 	memset(&app->frame_part, 0, sizeof(app->frame_part));
 	if (part_count > 0)
@@ -453,7 +453,7 @@ fm_ui_draw(
 /*
  * Adds a region of the window, with UI_DAMAGE_MARGIN round it (an edge or
  * a shadow), to the part the next frame draws alone, and asks for that
- * frame (BUG-221, BUG-226).
+ * frame.
  */
 void
 fm_ui_damage(
@@ -503,7 +503,7 @@ fm_ui_damage(
 
 /*
  * Adds a rectangle, with a margin round it, to what a frame drawn by parts
- * changed (BUG-221): the box around them all.
+ * changed: the box around them all.
  */
 void
 fm_ui_frame_part(
@@ -777,7 +777,7 @@ fm_ui_wait(
 	if (app->thumb_wanted[0][0] != '\0' && free_maker != 0)
 		return 0;
 
-	/* A thumbnail's child running (ws168-p004), or a picture's (ws177-p010): looked at again soon. */
+	/* A thumbnail's child running, or a picture's: looked at again soon. */
 	busy = fm_thumb_busy();
 	if (busy != 0)
 		return 20;
@@ -795,15 +795,15 @@ fm_ui_wait(
 	if (app->search_typed_at != 0U)
 		return 20;
 
-	/* The path's field typed in a moment ago suggests folders soon (ws127-p010). */
+	/* The path's field typed in a moment ago suggests folders soon. */
 	if (app->location_typed_at != 0U)
 		return 50;
 
-	/* A drag waits for a folder to spring open, or scrolls at an edge (ws127-p002). */
+	/* A drag waits for a folder to spring open, or scrolls at an edge. */
 	if (app->drag_wait_ms >= 0 && (app->drag != 0 || app->drop_active != 0))
 		return app->drag_wait_ms;
 
-	/* A new removable device blinks: frames soon (ws132-p005). */
+	/* A new removable device blinks: frames soon. */
 	busy = fm_devices_blinking(app);
 	if (busy != 0) {
 		app->dirty = 1;
@@ -874,7 +874,7 @@ fm_ui_due(
  * The line is made whole and written with one write: standard error is
  * unbuffered, and the desktop's Files and a Files window share the
  * session's log, so a line written in three pieces was cut by the other
- * program's line (BUG-262: "ZFILES ZFILES ACCENT index=0APPEARANCE ...").
+ * program's line if written in separate calls.
  */
 void
 fm_log(
@@ -1294,7 +1294,7 @@ ui_draw_sidebar(
 	int index;
 	int y;
 
-	/* The panel: libkeiland's sidebar panel (a light veil on glass, else with a bright edge, ws090-p023). */
+	/* The panel: libkeiland's sidebar panel (a light veil on glass, else with a bright edge). */
 	fm_style(app, canvas, &style);
 	panel = &app->layout.sidebar;
 	kl_panel(&style, panel, 1);
@@ -1333,7 +1333,7 @@ ui_draw_sidebar(
 		if (place->device > 0 && place->device <= app->places.device_count)
 			device = &app->places.devices[place->device - 1];
 
-		/* A new removable device blinks: its row lit and dimmed three times (ws132-p005). */
+		/* A new removable device blinks: its row lit and dimmed three times. */
 		bright = 1.0f;
 		if (device != NULL)
 			bright = fm_devices_blink(app, device);

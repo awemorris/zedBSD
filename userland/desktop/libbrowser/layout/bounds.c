@@ -781,7 +781,7 @@ bounds_inside_marker_shift(
 	/* Includes the space gap placed between the inside marker and following content. */
 	gap = 0;
 	if (tree != NULL && tree->text != NULL && text_glyph(tree->text, &marker->font, 0x20U, 0, &glyph) == 0)
-		gap = glyph.advance_units;
+		gap = layout_glyph_advance(tree->text, holder, &marker->font, 0x20U, &glyph);
 
 	/* Reports the marker advance plus its trailing space. */
 	return marker->width + gap;

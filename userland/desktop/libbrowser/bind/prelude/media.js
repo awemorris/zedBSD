@@ -130,6 +130,7 @@
     getTrackById(id) { return null; }
   }
   tag(TextTrackList, 'TextTrackList');
+  OBJECT_DEFINE_PROPERTY(TextTrackList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });
   def(g, 'TextTrackList', TextTrackList);
   // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).
   function VideoPlaybackQuality(token = undefined, time, total, dropped) {

@@ -23,7 +23,7 @@
 
 static struct cg_block *block_alloc(struct cg_func *func);
 static int verify_operand(const struct cg_func *func, const struct cg_target_ops *ops, const struct cg_inst *inst, unsigned position, int allocated, struct zc_diag *diag);
-static int verify_class_limit(const struct cg_func *func, const struct cg_inst *inst, const struct cg_operand_info *info, struct zc_diag *diag);
+static int verify_class_limit(const struct cg_func *func, const struct cg_target_ops *ops, const struct cg_inst *inst, const struct cg_operand_info *info, struct zc_diag *diag);
 static void inst_info(const struct cg_target_ops *ops, const struct cg_inst *inst, struct cg_operand_info *info);
 static int register_is_valid(const struct cg_func *func, cg_reg reg);
 static int verify_register(const struct cg_func *func, const struct cg_target_ops *ops, const struct cg_inst *inst, unsigned position, cg_reg reg, int allocated, struct zc_diag *diag);
@@ -405,6 +405,7 @@ cg_opd_mem(
 	operand.u.mem.base = base;
 	operand.u.mem.index = index;
 	operand.u.mem.scale = scale;
+	operand.u.mem.extend = CG_MEM_EXT_NONE;
 	operand.u.mem.disp = disp;
 	operand.u.mem.slot = -1;
 	operand.u.mem.symbol = 0;
@@ -802,6 +803,17 @@ verify_operand(
 			return -1;
 		}
 
+		/* Any index extension must be known and paired with an index register. */
+		if (operand->u.mem.extend > CG_MEM_EXT_UXTW) {
+			zc_error(diag, &inst->loc, "%s: operand %u has an unknown memory extension", func->name, position);
+			return -1;
+		}
+
+		if (operand->u.mem.extend != CG_MEM_EXT_NONE && operand->u.mem.index == CG_REG_NONE) {
+			zc_error(diag, &inst->loc, "%s: operand %u has a memory extension without an index register", func->name, position);
+			return -1;
+		}
+
 		/* A frame slot must exist, and none may remain once the frame is laid out. */
 		if (operand->u.mem.slot < -1 || operand->u.mem.slot >= (int32_t)cg_slot_count(func)) {
 			zc_error(diag, &inst->loc, "%s: operand %u names a frame slot that does not exist", func->name, position);
@@ -840,10 +852,11 @@ verify_operand(
 	return 0;
 }
 
-/* One instruction may read at most two virtual registers of one class (the spill scratch registers are two per class). */
+/* One instruction may read at most two virtual registers of one class, or three when address_code collapses a memory operand's base and index. */
 static int
 verify_class_limit(
 	const struct cg_func *func,
+	const struct cg_target_ops *ops,
 	const struct cg_inst *inst,
 	const struct cg_operand_info *info,
 	struct zc_diag *diag)
@@ -854,6 +867,8 @@ verify_class_limit(
 	unsigned seen_number;
 	unsigned other_number;
 	unsigned same_class_count;
+	unsigned reg_class;
+	unsigned limit;
 	const struct cg_operand *operand;
 	cg_reg candidates[2];
 	unsigned candidate_count;
@@ -862,6 +877,7 @@ verify_class_limit(
 	int already;
 	int counts;
 	int valid;
+	int has_pair_mem;
 
 	/* Collects the distinct virtual registers that need a scratch register: the ones read, the base and index of a memory operand, and the early definitions. */
 	seen_count = 0;
@@ -918,19 +934,52 @@ verify_class_limit(
 		}
 	}
 
-	/* Counts the registers of each class and refuses a class with more than two. */
+	/* Counts the registers of each class and refuses a class past its scratch limit. */
 	for (seen_number = 0;
 	     seen_number < seen_count;
 	     seen_number++) {
+		reg_class = cg_vreg_class(func, seen[seen_number]);
 		same_class_count = 0;
 		for (other_number = 0;
 		     other_number < seen_count;
 		     other_number++) {
-			if (cg_vreg_class(func, seen[other_number]) == cg_vreg_class(func, seen[seen_number]))
+			if (cg_vreg_class(func, seen[other_number]) == reg_class)
 				same_class_count++;
 		}
 
-		if (same_class_count > 2) {
+		limit = 2;
+		if (ops->address_code != NULL) {
+			has_pair_mem = 0;
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				operand = &inst->op[position];
+				if (operand->kind != CG_OPD_MEM)
+					continue;
+
+				if (!cg_reg_is_virtual(operand->u.mem.base) ||
+				    !cg_reg_is_virtual(operand->u.mem.index))
+					continue;
+
+				if (!register_is_valid(func, operand->u.mem.base) ||
+				    !register_is_valid(func, operand->u.mem.index))
+					continue;
+
+				if (operand->u.mem.base == operand->u.mem.index)
+					continue;
+
+				if (cg_vreg_class(func, operand->u.mem.base) == reg_class &&
+				    cg_vreg_class(func, operand->u.mem.index) == reg_class) {
+					has_pair_mem = 1;
+					break;
+				}
+			}
+
+			if (has_pair_mem)
+				limit = 3;
+		}
+
+		if (same_class_count > limit) {
 			zc_error(diag, &inst->loc, "%s: an instruction reads more than two virtual registers of one class", func->name);
 			return -1;
 		}
@@ -1049,8 +1098,8 @@ verify_block(
 				status = -1;
 		}
 
-		/* Checks that the instruction needs no more than two scratch registers of a class. */
-		step = verify_class_limit(func, inst, &info, diag);
+		/* Checks that the instruction needs no more scratch registers than a class can serve. */
+		step = verify_class_limit(func, ops, inst, &info, diag);
 		if (step != 0)
 			status = -1;
 	}

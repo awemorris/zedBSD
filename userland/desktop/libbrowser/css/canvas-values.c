@@ -876,6 +876,7 @@ canvas_filter_pixels(
 		unit = canvas_units[CSS_CANVAS_UNIT_Q].pixels;
 		break;
 	case CSS_DUNIT_EM:
+	case CSS_DUNIT_IC:
 		unit = (double)em;
 		break;
 	case CSS_DUNIT_REM:

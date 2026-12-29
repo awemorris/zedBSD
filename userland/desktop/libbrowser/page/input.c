@@ -483,7 +483,10 @@ page_wheel_turn(
 	/* Nothing listens in a blank document. */
 	if (target != NULL && !blank)
 		error = input_fire_wheel(page, target, pointer, 1, canceled);
-	if (error == 0 && !*canceled) {
+	/* Control with the wheel over a PDF viewer zooms it; nothing scrolls then. */
+	if (error == 0 && !*canceled && (pointer->modifiers & BIND_MOD_CTRL) != 0U && page_pdf_wheel(page, target, pointer))
+		*scrolled = 1;
+	if (error == 0 && !*canceled && !*scrolled) {
 		/* The scrollers are those of the page as the listeners left it. */
 		(void)page_layout_current(page);
 
@@ -671,7 +674,7 @@ input_focus_node(
 
 	/* An iframe that shows a document of the page's agent gives the focus to its document. */
 	shown = NULL;
-	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME))
+	if (node != NULL && node->type == DOM_ELEMENT && page_frame_holds((const struct dom_element *)node))
 		shown = page_frame_document(page, (const struct dom_element *)node);
 	if (shown != NULL) {
 		document = shown;
@@ -1377,7 +1380,14 @@ input_scope_order(
 		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
 		assigned = 0;
 		host = dom_shadow_host(dom_tree_root(scope));
-		if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
+		if (host != NULL && dom_shadow_of(host->shadow_root)->slot_manual) {
+			/* Assigned by hand: the nodes in the slot's order. */
+			for (node = dom_slot_next_assigned((const struct dom_element *)scope, NULL); node != NULL && error == 0;
+			    node = dom_slot_next_assigned((const struct dom_element *)scope, node)) {
+				assigned = 1;
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			}
+		} else if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
 			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
 				if (!dom_slot_assignable((const struct dom_element *)scope, node))
 					continue;
@@ -1431,10 +1441,10 @@ input_scope_order(
 		/* An element that is not an iframe is a stop, and so is an iframe of another agent's document; an iframe's document of the page's agent stands for its own order, or for itself when that is empty. */
 		if ((own[index].kind & INPUT_STOP_FOCUS) != 0) {
 			child = NULL;
-			if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+			if (page_frame_holds(element))
 				child = page_frame_document(page, element);
 			if (child == NULL) {
-				if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME) || input_shows_remote(element)) {
+				if (!page_frame_holds(element) || input_shows_remote(element)) {
 					stops[*count] = own[index];
 					(*count)++;
 				}
@@ -1528,6 +1538,46 @@ page_focus_field(
 
 	/* Succeeded: the control has the focus. */
 	return 1;
+}
+
+/*
+ * Moves the focus to what a drag is dropped into (a text control or an
+ * editing host), as a press there would but without beginning a selection.
+ */
+int
+page_focus_drag(
+	struct page *page,
+	struct dom_element *element)
+{
+	int visible;
+	int error;
+
+	/* A drop is the mouse's doing. */
+	page->focus_by_mouse = 1;
+	page->focus_from_mouse = 1;
+	visible = input_ring_always(element);
+	error = input_set_focus_in(page, element->node.document, element, visible);
+	if (error != 0)
+		return error;
+
+	/* What takes text shows its caret anew. */
+	page->focus_generation++;
+	return 0;
+}
+
+/*
+ * Moves the focus to a control of the page, with its ring.
+ */
+int
+page_focus_control(
+	struct page *page,
+	struct dom_element *element)
+{
+	int error;
+
+	/* As a script's focus() would, shown. */
+	error = input_set_focus(page, element, 1);
+	return error;
 }
 
 /*
@@ -2207,7 +2257,7 @@ page_focus_host(
 
 	/* An iframe that shows a document of the page's agent gives the focus to its document. */
 	document = NULL;
-	if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IFRAME))
+	if (page_frame_holds(element))
 		document = page_frame_document(page, element);
 	if (document != NULL) {
 		if (input_focused(page) == NULL && input_focus_document(page) == document)
@@ -2535,11 +2585,13 @@ input_click_activate(
 			control = element;
 	}
 
-	/* Its activation. */
+	/* Its activation, and the suggestions of the input clicked. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
 	error = page_activate_control(page, control, 0, href, found, activated);
+	if (error == 0)
+		error = page_suggest_click(page, control);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
@@ -3662,8 +3714,10 @@ input_activate_control(
 	if (handled)
 		return 0;
 
-	/* What the control does. */
+	/* What the control does; a color input shows its suggestions. */
 	error = page_activate_control(page, element, 0, href, found, &handled);
+	if (error == 0 && picker)
+		error = page_suggest_click(page, element);
 	if (error != 0)
 		return error;
 
@@ -4727,9 +4781,17 @@ input_move_focus(
 		return 0;
 	}
 
-	/* An open select picker closes when its select loses the focus. */
-	if (old != NULL && old == page->picker.owner)
+	/* Suggestions are for the input that has the focus. */
+	page_suggest_forget(page, old);
+
+	/* An open picker closes when its select or input loses the focus; a calendar's change may move the focus. */
+	if (old != NULL && old == page->picker.owner) {
 		(void)page_picker_close(page, 0);
+		old = input_focused(page);
+		old_document = input_focus_document(page);
+		if (old == element && old_document == document)
+			return 0;
+	}
 
 	/* The last press was elsewhere. */
 	page->press_fixed = 0;
@@ -5028,8 +5090,8 @@ input_focusable_kind(
 		return present;
 	}
 
-	/* An iframe (page_focus_move goes into its document), and the summary that opens its details. */
-	if (element->tag == DOM_TAG_IFRAME)
+	/* An iframe or a PDF's viewer (page_focus_move goes into its document), and the summary that opens its details. */
+	if (page_frame_holds(element))
 		return 1;
 	if (element->tag == DOM_TAG_SUMMARY)
 		return input_details_summary(element);

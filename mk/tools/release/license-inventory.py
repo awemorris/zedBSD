@@ -3,28 +3,28 @@
 """The license inventory of a zedBSD image.
 
 For one or more image configurations (their union is the release), it asks make what the image holds -- the
-userland packages selected after dependencies, the kernel options, the license files each package and the
-root's own lists (mk/rootfs.mk) put under /usr/share/licenses/, the external packages' versions and the sources
-the kernel, the C library and the selected programs are built from -- and checks it against
-mk/tools/release/license-components.json:
+userland packages selected after dependencies, the kernel options, the license files and +LICENSE indexes each
+package and the root's own lists (mk/rootfs.mk) put under /usr/share/licenses/, the package version variables
+and the sources the kernel, the C library and the selected programs are built from -- and checks them using
+mk/tools/rootfs-licenses.py and mk/tools/release/license-components.json:
 
-  * every selected package is either the project's own (its sources say SPDX Zlib) or a listed component;
-  * every non-Zlib SPDX line in the built sources lies under a component's paths;
-  * every notice a present component needs is among the files the image installs (and, with --rootfs, on disk);
+  * every built source with a non-Zlib SPDX line or a third-party copyright line is covered by a prefix in
+    "paths", and any license directory it names is in the image;
+  * every required directory in "directories" is in the image;
+  * every item in "versions" appears once in the indexes and its version matches the make variable;
+  * every +LICENSE index in the image (from --rootfs or from the source paths dumped by make) is valid;
   * with --build, the packages that come into the root because a selected package needs them are part of the
     image too, found from the build's records as mk/tools/rootfs-packages.py finds them;
-  * no component of the image is GPL-family unless it is marked as awaiting a decision ("decision", which fails
-    the run until one is made) or carries the recorded decision ("decided" with its "decision" source);
-  * with --distfiles, the external packages' archives are searched for GPL text (as audit-licenses.sh does).
+  * no directory is GPL-family unless "decisions" marks it as "decided" with its decision source (or "decision",
+    which fails until decided);
+  * with --distfiles, the external packages' archives are searched for GPL text.
 
-It writes the inventory as Markdown (--markdown) and as the plain index the image could carry as
-/usr/share/licenses/INDEX (--index): one line per component, "id<TAB>version<TAB>license<TAB>notice paths".
-The exit status is 0 when nothing is missing, 1 when a gap, an unlisted package, an uncovered source or an
-undecided GPL component remains, and 2 for a usage or make error.
+It writes the inventory as Markdown (--markdown or stdout).  The exit status is 0 when no problem is found,
+1 when any check fails, and 2 for a usage or make error.
 
   mk/tools/release/license-inventory.py --config config.mk \
       [--config OTHER-config.mk] [--build BUILD] [--rootfs BUILD/rootfs] [--distfiles build/distfiles] \
-      [--markdown OUT.md] [--index OUT.txt]
+      [--markdown OUT.md]
 
 --build names the build directory of one configuration after its packages were made (one --config only).
 """
@@ -42,14 +42,17 @@ import tarfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 COMPONENTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "license-components.json")
 ROOTFS_PACKAGES = os.path.join(ROOT, "mk", "tools", "rootfs-packages.py")
+ROOTFS_LICENSES = os.path.join(ROOT, "mk", "tools", "rootfs-licenses.py")
 SPDX = re.compile(r"SPDX-License-Identifier:\s*([^*\n]+?)\s*(?:\*/)?\s*$", re.M)
 GPL_TEXT = re.compile(rb"GNU General Public License|GNU Lesser General Public|SPDX-License-Identifier: *L?GPL")
 GPL_LICENSE = re.compile(r"\bL?GPL\b|GNU General|GNU Lesser")
 SOURCE_SUFFIXES = (".c", ".S", ".h", ".inc", ".cc", ".cpp")
+LICENSE_PREFIX = "/usr/share/licenses/"
 
 # The make fragments that print what an image holds, one record a line, fields split by "|". The top Makefile gives the
 # platform and the variables its platform make needs, the platform make gives the packages, the kernel options and
-# sources and the variables a package make needs, and each package's own make gives its programs, sources and files.
+# sources and the variables a package make needs, and each package's own make gives its programs, sources, installed
+# license files with their sources, and version/archive variables.
 TOP_DUMP = r"""
 zedbsd-license-top:
 	@printf 'platform|%s\n' '$(PLATFORM)'
@@ -75,9 +78,18 @@ zedbsd-license-package:
 	@printf 'target|%s\n' '$(STANDALONE_TARGET_TRIPLE)'
 	@$(foreach v,$(filter STANDALONE_SOURCES_%,$(.VARIABLES)),printf 'program|%s\n' '$(patsubst STANDALONE_SOURCES_%,%,$(v))';)
 	@$(foreach v,$(filter STANDALONE_SOURCES_%,$(.VARIABLES)),$(foreach s,$($(v)),printf 'source|%s|%s\n' '$(patsubst STANDALONE_SOURCES_%,%,$(v))' '$(s)';))
-	@$(foreach v,$(filter STANDALONE_DATA_OUTPUTS_%,$(.VARIABLES)),$(foreach f,$($(v)),printf 'file|%s|%s\n' '$(patsubst STANDALONE_DATA_OUTPUTS_%,%,$(v))' '$(patsubst $(STANDALONE_BUILD_DIR)%,%,$(f))';))
-	@$(foreach v,$(filter %_VERSION %_ARCHIVE,$(.VARIABLES)),$(if $(filter file,$(origin $(v))),printf 'var|%s|%s\n' '$(v)' '$($(v))';))
+	@$(foreach r,$(filter /usr/share/licenses/%,$(STANDALONE_ROOT_FILES)),printf 'license|%s\n' '$(r)';)
+	@$(foreach v,$(filter %_VERSION %_ARCHIVE,$(.VARIABLES)),$(if $(filter file override,$(origin $(v))),printf 'var|%s|%s\n' '$(v)' '$($(v))';))
 """
+
+
+def load_module(name, path):
+	"""Loads a Python module by file path without writing bytecode."""
+	sys.dont_write_bytecode = True
+	specification = importlib.util.spec_from_file_location(name, path)
+	module = importlib.util.module_from_spec(specification)
+	specification.loader.exec_module(module)
+	return module
 
 
 def run_make(arguments, fragment, scratch, what):
@@ -103,10 +115,7 @@ def tree_path(path):
 
 def needed_packages(build, selected, directories):
 	"""The folders of the packages the root takes with the selected ones, by the build's records."""
-	sys.dont_write_bytecode = True
-	specification = importlib.util.spec_from_file_location("rootfs_packages", ROOTFS_PACKAGES)
-	rootfs_packages = importlib.util.module_from_spec(specification)
-	specification.loader.exec_module(rootfs_packages)
+	rootfs_packages = load_module("rootfs_packages", ROOTFS_PACKAGES)
 	names = [os.path.basename(folder.rstrip("/")) for folder in selected]
 	try:
 		live = rootfs_packages.live_packages(build, names)
@@ -156,10 +165,15 @@ def make_dump(config, scratch, built=None):
 		elif kind == "submake":
 			submake = shlex.split(rest)
 	# The licenses the root takes from its own lists, whichever packages it holds.
-	for option, specification in zip(root_words, root_words[1:]):
-		path = specification.split("=", 1)[0]
-		if option == "--file" and path.startswith("/usr/share/licenses/"):
-			image["licenses"][path] = "mk/rootfs.mk"
+	index = 0
+	while index + 1 < len(root_words):
+		option = root_words[index]
+		specification = root_words[index + 1]
+		index += 2
+		if option == "--file" and "=" in specification:
+			destination, source = specification.split("=", 1)
+			if destination.startswith(LICENSE_PREFIX):
+				image["licenses"][destination] = tree_path(source)
 	if built:
 		packages += needed_packages(built, packages, directories)
 	for package in packages:
@@ -176,23 +190,21 @@ def make_dump(config, scratch, built=None):
 				found = True
 			elif fields[0] == "source":
 				image["sources"].setdefault(fields[1], set()).add(tree_path(fields[2]))
-			elif fields[0] == "file" and fields[2].startswith("/usr/share/licenses/"):
-				image["licenses"][fields[2]] = fields[1]
+			elif fields[0] == "license" and len(fields) >= 2:
+				parts = fields[1].split(":", 3)
+				destination = parts[0]
+				source = tree_path(parts[3]) if len(parts) == 4 else ""
+				if destination.startswith(LICENSE_PREFIX):
+					image["licenses"][destination] = source
 			elif fields[0] == "var":
-				# NAME_VERSION and NAME_ARCHIVE of an external package, keyed by NAME.
 				if fields[1].endswith("_VERSION"):
-					image["versions"][fields[1][:-len("_VERSION")]] = fields[2]
+					image["versions"][fields[1]] = fields[2]
 				elif fields[1].endswith("_ARCHIVE"):
-					image["archives"][fields[1][:-len("_ARCHIVE")]] = fields[2]
+					image["archives"][fields[1]] = fields[2]
 		if not found:
 			# A package that lists no program (data, fonts) is named by its folder.
 			image["programs"][os.path.basename(name)] = name
 	return image
-
-
-def external_key(name):
-	"""The make variable stem of an external package's name (libjpeg-turbo gives LIBJPEG_TURBO)."""
-	return name.upper().replace("-", "_")
 
 
 def merge(images):
@@ -211,23 +223,6 @@ def merge(images):
 		union["libc"] |= image["libc"]
 		union["targets"] |= image["targets"]
 	return union
-
-
-def present(component, image):
-	"""Tells whether a component is in an image."""
-	when = component["when"]
-	if when == "always":
-		return True
-	kind, _, name = when.partition(":")
-	if kind == "program":
-		if name not in image["programs"]:
-			return False
-		# A component of one architecture: the program's code for the others does not have it.
-		architecture = component.get("arch")
-		return architecture is None or (architecture, image["programs"][name]) in image["targets"]
-	if kind == "driver":
-		return name in image["drivers"]
-	return False
 
 
 def spdx_lines(path):
@@ -285,6 +280,93 @@ def scan_gpl(archive):
 	return found
 
 
+def resolve_tree(path):
+	"""Turns a repository-relative path into an absolute one, leaving absolute paths as they are."""
+	return path if os.path.isabs(path) else os.path.join(ROOT, path)
+
+
+def read_indexes(image, rootfs, rootfs_licenses, problems):
+	"""Reads every +LICENSE index from rootfs (when given) or from the dumped source paths."""
+	dir_items = {}
+	bad_dirs = set()
+	missing_files = set()
+
+	if rootfs is not None:
+		if not os.path.isdir(rootfs):
+			problems.append("no root tree at %s" % rootfs)
+			return dir_items, bad_dirs, missing_files
+		licenses_dir = os.path.join(rootfs, "usr", "share", "licenses")
+		if os.path.lexists(licenses_dir):
+			if rootfs_licenses.kind_of(licenses_dir) != "directory":
+				problems.append("/usr/share/licenses: is not a directory")
+			else:
+				for name in sorted(os.listdir(licenses_dir)):
+					entry = os.path.join(licenses_dir, name)
+					shown_name = rootfs_licenses.shown(name)
+					if rootfs_licenses.kind_of(entry) != "directory":
+						problems.append("/usr/share/licenses/%s: is not a directory" % shown_name)
+						continue
+					items, faults = rootfs_licenses.read_directory(entry)
+					for error in faults.errors:
+						problems.append("/usr/share/licenses/%s: %s" % (shown_name, error))
+					if faults.errors:
+						bad_dirs.add(name)
+					dir_items[name] = items
+		# Every license file installed by the configuration must exist in the staged root.
+		missing_dirs = set()
+		for destination in sorted(image["licenses"]):
+			disk = os.path.join(rootfs, destination.lstrip("/"))
+			if not os.path.isfile(disk):
+				missing_files.add(destination)
+				relative = destination[len(LICENSE_PREFIX):]
+				dir_name, slash, _ = relative.partition("/")
+				if slash and dir_name not in dir_items and dir_name not in missing_dirs:
+					missing_dirs.add(dir_name)
+					problems.append("missing license directory in rootfs: /usr/share/licenses/%s" % dir_name)
+				elif not slash or dir_name in dir_items:
+					problems.append("missing license file in rootfs: %s" % destination)
+		return dir_items, bad_dirs, missing_files
+
+	dirs = {}
+	for destination, source in sorted(image["licenses"].items()):
+		relative = destination[len(LICENSE_PREFIX):]
+		dir_name, slash, filename = relative.partition("/")
+		if not slash or not filename:
+			problems.append("/usr/share/licenses/%s: is not a directory" % relative)
+			continue
+		dirs.setdefault(dir_name, {})[filename] = source
+
+	for dir_name, files_map in sorted(dirs.items()):
+		if rootfs_licenses.INDEX_NAME not in files_map:
+			problems.append("/usr/share/licenses/%s: no index (%s)" % (dir_name, rootfs_licenses.INDEX_NAME))
+			bad_dirs.add(dir_name)
+			dir_items[dir_name] = []
+			continue
+		index_source = resolve_tree(files_map[rootfs_licenses.INDEX_NAME])
+		kinds = {filename: "file" for filename in files_map}
+		empty = set()
+		for filename, source in files_map.items():
+			if source:
+				source_path = resolve_tree(source)
+				if os.path.isfile(source_path) and os.path.getsize(source_path) == 0:
+					empty.add(filename)
+		items, faults = rootfs_licenses.read_index_file(index_source, kinds=kinds, empty=empty)
+		for error in faults.errors:
+			problems.append("/usr/share/licenses/%s: %s" % (dir_name, error))
+		if faults.errors:
+			bad_dirs.add(dir_name)
+		dir_items[dir_name] = items
+
+	return dir_items, bad_dirs, missing_files
+
+
+def path_rule_owner(rule):
+	"""Returns (directory_or_None, reason_or_None) for an entry in license-components.json paths."""
+	if isinstance(rule, str) or rule is None:
+		return rule, None
+	return rule.get("directory"), rule.get("reason")
+
+
 def main():
 	parser = argparse.ArgumentParser(description="The license inventory of a zedBSD image.")
 	parser.add_argument("--config", action="append", required=True, help="an image configuration (repeat for a union)")
@@ -293,7 +375,6 @@ def main():
 	parser.add_argument("--distfiles", help="the external packages' archives, searched for GPL text")
 	parser.add_argument("--components", default=COMPONENTS)
 	parser.add_argument("--markdown")
-	parser.add_argument("--index")
 	parser.add_argument("--scratch", default=os.path.join(ROOT, "build", "license-inventory"))
 	arguments = parser.parse_args()
 	if arguments.build and len(arguments.config) != 1:
@@ -305,109 +386,154 @@ def main():
 	arguments.scratch = os.path.abspath(arguments.scratch)
 	os.makedirs(arguments.scratch, exist_ok=True)
 	with open(arguments.components) as table:
-		components = json.load(table)["components"]
+		rules = json.load(table)
+	rootfs_licenses = load_module("rootfs_licenses", ROOTFS_LICENSES)
 	built = os.path.abspath(arguments.build) if arguments.build else None
 	image = merge([make_dump(config, arguments.scratch, built) for config in arguments.config])
 	problems = []
 
-	# The components the image holds, and the packages they cover.
-	chosen = [component for component in components if present(component, image)]
-	covered = set()
-	for component in chosen:
-		kind, _, name = component["when"].partition(":")
-		if kind == "program":
-			covered.add(name)
+	# Read the +LICENSE indexes from --rootfs or from the dumped source paths (error 6).
+	dir_items, bad_dirs, missing_files = read_indexes(image, arguments.rootfs, rootfs_licenses, problems)
 
-	# The project's own packages: their sources are Zlib (a package without sources is data or a program of the tree).
-	own = sorted(program for program in image["programs"] if program not in covered)
-	for program in own:
-		package = image["programs"][program]
-		if package.startswith("firmware/"):
-			if not image["sources"].get(program):
-				problems.append("unlisted external package: %s (%s)" % (program, package))
+	# Every required directory must be present (error 3).
+	for dir_name in sorted(rules.get("directories", {})):
+		if dir_name not in dir_items:
+			problems.append("missing required license directory: %s" % dir_name)
 
-	# Every non-Zlib SPDX line of the built sources under a present component's paths.
-	licensed_paths = [(prefix, component["id"]) for component in chosen for prefix in component["paths"]]
+	# Firmware packages with no sources must install their license directory.
+	for program, package in sorted(image["programs"].items()):
+		if package.startswith("firmware/") and not image["sources"].get(program) and program not in dir_items:
+			problems.append("unlisted external package: %s (%s)" % (program, package))
+
+	# Every built source with a non-Zlib SPDX line or third-party copyright must match "paths" (error 1),
+	# and its covering license directory must be in the image (error 2).
+	path_rules = sorted(rules.get("paths", {}).items(), key=lambda item: (-len(item[0]), item[0]))
 	foreign = {}
 	unlabeled = []
+	header_notes = []
+	seen_header_reasons = set()
 	for path in built_files(image):
 		expressions = spdx_lines(path)
-		owner = next((identifier for prefix, identifier in licensed_paths if path.startswith(prefix)), None)
-		if not expressions:
-			# A file under a component's paths is that component's; another with someone else's copyright is a gap.
-			if owner is None and foreign_copyright(path):
-				problems.append("uncovered third-party text without SPDX: %s" % path)
-			elif owner is None:
+		is_foreign = foreign_copyright(path)
+		matched = next(((prefix, rule) for prefix, rule in path_rules if path.startswith(prefix)), None)
+		owner = None
+		if matched is not None:
+			owner, reason = path_rule_owner(matched[1])
+			if owner is not None and owner not in dir_items:
+				problems.append("missing license directory %s for source: %s" % (owner, path))
+			elif owner is None and reason and reason not in seen_header_reasons:
+				seen_header_reasons.add(reason)
+				header_notes.append((matched[0], reason))
+		else:
+			non_zlib = [expression for expression in expressions if expression != "Zlib"]
+			if non_zlib:
+				problems.append("uncovered %s source: %s" % (", ".join(non_zlib), path))
+			elif is_foreign:
+				problems.append("uncovered third-party copyright source: %s" % path)
+			elif not expressions:
 				unlabeled.append(path)
-			continue
 		for expression in expressions:
 			if expression == "Zlib":
 				continue
-			foreign.setdefault((owner, expression), []).append(path)
-			if owner is None:
-				problems.append("uncovered %s source: %s" % (expression, path))
+			label = owner if (matched is not None and owner is not None) else ("(header)" if matched is not None else None)
+			foreign.setdefault((label, expression), []).append(path)
 
-	# The notices each present component needs, in the image (and on disk).
-	rows = []
-	for component in chosen:
-		version = component["version"]
-		if version.startswith("ext:"):
-			version = image["versions"].get(external_key(version[4:]), "?")
-		# Missing from what the packages install, or from the root when it is given.
-		missing = [notice for notice in component["notices"]
-			   if notice not in image["licenses"]
-			   or (arguments.rootfs and not os.path.isfile(os.path.join(arguments.rootfs, notice.lstrip("/"))))]
-		status = component.get("status", "ok")
-		if missing:
-			status = "gap"
-			for notice in missing:
-				problems.append("missing notice of %s: %s" % (component["id"], notice))
-		if GPL_LICENSE.search(component["license"]) and component.get("status") not in ("decision", "decided"):
-			problems.append("GPL-family component without a decision: %s" % component["id"])
-		if component.get("status") == "decision":
-			problems.append("decision pending: %s (%s)" % (component["id"], component["license"]))
-		if component.get("status") == "decided" and not component.get("decision"):
-			problems.append("decided without the decision's source: %s" % component["id"])
-		rows.append((component, version, status, missing))
+	# Version checks against the index items' names and make *_VERSION variables (errors 4 and 5).
+	items_by_name = {}
+	for dir_name, items in sorted(dir_items.items()):
+		for item in items:
+			items_by_name.setdefault(item["name"], []).append((dir_name, item))
+	version_mismatches = set()
+	for item_name, variable_name in sorted(rules.get("versions", {}).items()):
+		matches = items_by_name.get(item_name, [])
+		variable_present = variable_name in image["versions"]
+		if len(matches) > 1:
+			problems.append("duplicate index item for %s: found %d times" % (item_name, len(matches)))
+			for dir_name, _ in matches:
+				version_mismatches.add((dir_name, item_name))
+		elif len(matches) == 0:
+			if variable_present:
+				problems.append("version item %s is not in indexes (%s=%s)" % (item_name, variable_name, image["versions"][variable_name]))
+		else:
+			dir_name, item = matches[0]
+			if not variable_present:
+				problems.append("missing version variable %s for %s (%s)" % (variable_name, item_name, dir_name))
+				version_mismatches.add((dir_name, item_name))
+			elif item.get("version", "") != image["versions"][variable_name]:
+				problems.append("version mismatch for %s (%s): index has %r, %s is %r" % (
+					item_name, dir_name, item.get("version", ""), variable_name, image["versions"][variable_name]))
+				version_mismatches.add((dir_name, item_name))
 
-	# Notices the image installs that no component names (kept, but listed).
-	named = set(notice for component in chosen for notice in component["notices"])
-	stray = sorted(notice for notice in image["licenses"] if notice not in named)
+	# GPL-family directories and recorded decisions.
+	decisions = rules.get("decisions", {})
+	dir_status = {}
+	for dir_name, items in sorted(dir_items.items()):
+		decision = decisions.get(dir_name)
+		has_gpl = any(GPL_LICENSE.search(item.get("license", "")) for item in items)
+		if has_gpl and (not decision or decision.get("status") not in ("decision", "decided")):
+			problems.append("GPL-family component without a decision: %s" % dir_name)
+			dir_status[dir_name] = "gap"
+		elif decision:
+			status = decision.get("status", "ok")
+			if status == "decision":
+				problems.append("decision pending: %s" % dir_name)
+			elif status == "decided" and not decision.get("decision"):
+				problems.append("decided without the decision's source: %s" % dir_name)
+			dir_status[dir_name] = status
+		else:
+			dir_status[dir_name] = "ok"
 
-	# The external archives' GPL text, as audit-licenses.sh reports it.
+	# The external archives' GPL text, when --distfiles is given.
 	gpl_files = {}
 	if arguments.distfiles:
-		for component in chosen:
-			if not component["version"].startswith("ext:"):
-				continue
-			archive = image["archives"].get(external_key(component["version"][4:]))
+		for archive_var, archive in sorted(image["archives"].items()):
 			if not archive or not re.search(r"\.tar(\.[a-z0-9]+)?$|\.tgz$", archive):
 				continue
 			path = os.path.join(arguments.distfiles, archive)
+			label = archive_var[:-len("_ARCHIVE")] if archive_var.endswith("_ARCHIVE") else archive_var
 			if not os.path.isfile(path):
-				gpl_files[component["id"]] = None
-				continue
-			gpl_files[component["id"]] = scan_gpl(path)
+				gpl_files[label] = None
+			else:
+				gpl_files[label] = scan_gpl(path)
 
-	# The Markdown inventory.
+	# Markdown rows: zedbsd first, then sorted by directory name.
+	ordered_dirs = sorted(dir_items.keys(), key=lambda name: (0 if name == "zedbsd" else 1, name))
+	rows = []
+	for dir_name in ordered_dirs:
+		for item in dir_items[dir_name]:
+			notices = [LICENSE_PREFIX + dir_name + "/" + filename for filename in item.get("files", [])]
+			missing = [notice for notice in notices if notice in missing_files]
+			status = dir_status.get(dir_name, "ok")
+			if dir_name in bad_dirs or missing or (dir_name, item["name"]) in version_mismatches:
+				status = "gap"
+			rows.append((dir_name, item, notices, missing, status))
+
 	lines = ["# zedBSD image license inventory", "",
 		 "Generated by `mk/tools/release/license-inventory.py` from %s." % ", ".join("`%s`" % config for config in arguments.config),
 		 "%d userland packages, %d kernel options, %d license files under /usr/share/licenses." %
 		 (len(image["programs"]), len(image["drivers"]), len(image["licenses"])), "",
 		 "| Component | Version | License | Notices in the image | Status |", "| --- | --- | --- | --- | --- |"]
-	for component, version, status, missing in rows:
-		notices = "<br>".join("`%s`%s" % (notice, " (missing)" if notice in missing else "") for notice in component["notices"]) or "—"
-		lines.append("| %s | %s | %s | %s | %s |" % (component["name"], version or "—", component["license"], notices, status))
-	lines += ["", "## Notes", ""]
-	for component, version, status, missing in rows:
-		if component["note"]:
-			lines.append("- **%s**: %s" % (component["id"], component["note"]))
+	for dir_name, item, notices, missing, status in rows:
+		notice_text = "<br>".join("`%s`%s" % (notice, " (missing)" if notice in missing else "") for notice in notices) or "—"
+		lines.append("| %s | %s | %s | %s | %s |" % (
+			item.get("name") or dir_name, item.get("version") or "—", item.get("license") or "—", notice_text, status))
+
+	notes = []
+	for dir_name, description in sorted(rules.get("directories", {}).items()):
+		if dir_name in dir_items:
+			notes.append("- **%s**: %s" % (dir_name, description))
+	for prefix, reason in header_notes:
+		notes.append("- **%s**: %s" % (prefix, reason))
+	for dir_name, item, _, _, _ in rows:
+		if item.get("note"):
+			notes.append("- **%s (%s)**: %s" % (item["name"], dir_name, item["note"]))
+	if notes:
+		lines += ["", "## Notes", ""] + notes
+
 	lines += ["", "## Sources under other licenses than Zlib", "", "| Component | License | Files |", "| --- | --- | --- |"]
 	for (owner, expression), paths in sorted(foreign.items(), key=lambda item: (str(item[0][0]), item[0][1])):
 		lines.append("| %s | %s | %d (%s) |" % (owner or "**none**", expression, len(paths), ", ".join(sorted(set(os.path.dirname(p) for p in paths)))))
 	lines += ["", "%d built source files of the project carry no SPDX line and no other copyright (listed in the run's output)." % len(unlabeled)]
-	if stray:
-		lines += ["", "License files no component names: " + ", ".join("`%s`" % notice for notice in stray)]
 	if arguments.distfiles:
 		lines += ["", "## GPL text in the external archives", "", "| Component | Files naming a GPL |", "| --- | --- |"]
 		for identifier, found in sorted(gpl_files.items()):
@@ -424,13 +550,6 @@ def main():
 	else:
 		sys.stdout.write(text)
 
-	# The plain index the image could carry.
-	if arguments.index:
-		with open(arguments.index, "w") as output:
-			for component, version, status, missing in rows:
-				output.write("%s\t%s\t%s\t%s\n" % (component["id"], version or "-", component["license"], " ".join(component["notices"]) or "-"))
-
-	# The unlabeled files and the problems, for the log.
 	for path in unlabeled:
 		print("license-inventory: no SPDX line: %s" % path, file=sys.stderr)
 	for problem in problems:

@@ -269,6 +269,32 @@ resolving URLs or allocating.
   trees still participate in rendering (`fonts_in_shadow`) but are omitted from
   `document.fonts`.
 
+### Letting fonts go
+
+A face that leaves the page's choice (an unlisted sheet face, a script
+`FontFace` taken away, or a face only loaded under a family no text names)
+keeps its file and its text system slot, so a return needs no fetch. The page
+keeps at most `PAGE_FONTS_KEEP_COUNT` (64) such faces and
+`PAGE_FONTS_KEEP_BYTES` (16 MiB); `page_fonts_collect`, before each layout,
+lets go of the ones that left longest ago. A sheet face let go goes back to
+declared and is fetched again when a rule names it; a script face's table
+entry is removed (its `FontFace` object declares it anew from its source when
+added again).
+
+A glyph run of a layout or a painting names a slot by number, so a slot is not
+closed at once. `text_retire_face` retires a slot no open member draws with,
+under a new select serial, and advances the preparation serial; no box of an
+earlier layout is taken. `text_close_retired` closes a retired slot only once
+every layout tree the page keeps (its own, the one before, a skipped
+content's, the frames') was prepared under that serial or a later one; a view
+transition, or a tree whose serial is unknown, keeps everything. A closed slot
+is used first by the next face that opens; a view that draws with its own text
+system notices the new file in the slot and forgets its glyphs.
+
+When a face finds no free slot, every face that left is let go and the new one
+stays arrived until a later layout has closed their slots; it fails only if
+none is free then.
+
 ## Where an SVG shape is placed
 
 The lengths that place a shape and size it (x, y, cx, cy, r, rx, ry, width and

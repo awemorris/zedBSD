@@ -27,6 +27,11 @@
  * copy).  kl_window_start_drag starts a drag out of the window of the data
  * of a few types (kl_window_drag_text: of text), whose end is an input.
  *
+ * KL_VERSION 136: a window that accepts KL_DROP_ANY takes a drag of any
+ * type.  The names of the offer's types are the window's while the drag is
+ * over it, and the offer is accepted by the first of them when it has none
+ * the window reads; nothing of such a drop is read.
+ *
  * ws189-p002: a picture ("image/png", KL_DROP_IMAGE) is taken after file
  * names and before text; the application answers for each place the drag
  * is over (a repeated answer is not sent again); a drag out of the window
@@ -900,7 +905,7 @@ kl_window_accept_drops(
 	unsigned types)
 {
 	/* A window, and only the types known. */
-	if (window == NULL || (types & ~(KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE)) != 0U)
+	if (window == NULL || (types & ~(KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE | KL_DROP_ANY)) != 0U)
 		return EINVAL;
 
 	/* Taken from the next drag that comes over the window. */
@@ -940,6 +945,14 @@ kl_window_answer_drop(
 
 	/* Its type taken, or none. */
 	mime = clipboard_drop_type(window, &type);
+
+	/* A drag of no type the window reads, taken as any, is accepted by its first name. */
+	if (mime == NULL &&
+	    (window->drop_offered & KL_DROP_ANY) != 0U &&
+	    window->drop_name_count != 0U)
+		mime = window->drop_names[0];
+
+	/* A refusal, with no action, accepts no type. */
 	if (actions == 0U)
 		mime = NULL;
 	wl_data_offer_accept(window->drop_offer, window->drop_serial, mime);
@@ -1056,9 +1069,10 @@ kl_window_finish_drop(
 		wl_data_offer_finish(window->drop_offer);
 	}
 
-	/* The offer goes either way. */
+	/* The offer and its types' names go either way. */
 	wl_data_offer_destroy(window->drop_offer);
 	window->drop_offer = NULL;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	(void)wl_display_flush(window->display);
 }
 
@@ -1331,6 +1345,7 @@ keiui_clipboard_close(
 		wl_data_source_destroy(window->drag_source);
 	window->drop_offer = NULL;
 	window->drag_source = NULL;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	clipboard_drag_free(window);
 	clipboard_icon_free(window);
 	clipboard_copies_free(window->copies, &window->copy_count);
@@ -1389,9 +1404,9 @@ clipboard_offer(
 
 /*
  * A drag comes over a window of the program, named by its surface: taken as
- * a copy when it has a type the window accepts (file names first, then
- * text), refused otherwise; the window hears it came (whether it is its own
- * drag in pressed).
+ * a copy when it has a type the window accepts (file names first, then a
+ * picture, then text, or any type for KL_DROP_ANY), refused otherwise; the
+ * window hears it came (whether it is its own drag in pressed).
  */
 static void
 clipboard_enter(
@@ -1432,6 +1447,7 @@ clipboard_enter(
 	window->drop_offer = NULL;
 	window->drop_pending = 0;
 	window->drop_answered = 0;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	if (offer == NULL)
 		return;
 
@@ -1443,6 +1459,8 @@ clipboard_enter(
 		offered |= KL_DROP_IMAGE;
 	if (record->pending_text)
 		offered |= KL_DROP_TEXT;
+	if (record->pending_type_count != 0U)
+		offered |= KL_DROP_ANY;
 	offered &= window->drop_types;
 	if (offered == 0U) {
 		wl_data_offer_accept(offer, serial, NULL);
@@ -1458,6 +1476,11 @@ clipboard_enter(
 	window->drop_utf8 = record->pending_utf8;
 	window->drop_x = keiui_window_pixels(window, wl_fixed_to_double(x));
 	window->drop_y = keiui_window_pixels(window, wl_fixed_to_double(y));
+
+	/* The names of the offer's types move to the window, before the answer names one. */
+	memcpy(window->drop_names, record->pending_types, sizeof(record->pending_types[0]) * record->pending_type_count);
+	window->drop_name_count = record->pending_type_count;
+	record->pending_type_count = 0U;
 	kl_window_answer_drop(window, KL_DND_COPY, KL_DND_COPY);
 
 	/* Succeeded: the window hears it came, and whether it is its own. */
@@ -1492,9 +1515,10 @@ clipboard_leave(
 	if (window->drop_offer == NULL || window->drop_pending)
 		return;
 
-	/* The offer, and the window hears the drag went. */
+	/* The offer and its types' names, and the window hears the drag went. */
 	wl_data_offer_destroy(window->drop_offer);
 	window->drop_offer = NULL;
+	clipboard_types_free(window->drop_names, &window->drop_name_count);
 	clipboard_drop_input(window, KL_WINDOW_DROP_LEAVE, 0U, window->drop_x, window->drop_y);
 }
 
@@ -1539,8 +1563,10 @@ clipboard_drop(
 	if (window == NULL || window->drop_offer == NULL)
 		return;
 
-	/* The type it is read as. */
+	/* The type it is read as, or any when the window reads none of them. */
 	(void)clipboard_drop_type(window, &type);
+	if (type == 0U && (window->drop_offered & KL_DROP_ANY) != 0U)
+		type = KL_DROP_ANY;
 
 	/* Succeeded: it waits, the drop's serial stands for the press, and the window hears it. */
 	window->drop_pending = 1;

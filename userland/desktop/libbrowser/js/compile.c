@@ -200,7 +200,7 @@ static const struct vm_native_operations module_namespace_native = {
 	module_namespace_own_keys,
 	module_namespace_define,
 	module_namespace_delete,
-	module_namespace_prevent_extensions
+	module_namespace_prevent_extensions, NULL, NULL
 };
 static void compile_release_all(struct js_compiler *compiler);
 static struct js_compiler *compile_begin(struct js_program *program, struct js_syntax_error *error);
@@ -2295,6 +2295,7 @@ js_compile_function(
 	fc->compiler = compiler;
 	fc->parent = parent;
 	fc->info = info;
+	fc->strict = info->strict;
 	fc->scope = info->scope;
 	js_emit_begin(fc);
 	compiler->current = fc;

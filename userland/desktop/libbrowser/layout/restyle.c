@@ -88,9 +88,8 @@ restyle_children(
 		host = dom_shadow_host(dom_tree_root(node));
 		if (host != NULL) {
 			assigned = 0;
-			for (child = host->node.first_child; child != NULL; child = child->next) {
-				if (dom_slot_of(child) != (struct dom_element *)node)
-					continue;
+			for (child = dom_slot_next_assigned((struct dom_element *)node, NULL); child != NULL;
+			    child = dom_slot_next_assigned((struct dom_element *)node, child)) {
 				assigned = 1;
 				if (skip && (child->change & (DOM_CHANGED_RESTYLE | DOM_CHANGED_RESTYLE_BELOW)) == 0U)
 					continue;

@@ -999,7 +999,7 @@ handle_dynvc_pdu(
 	uint32_t rh;
 	int valid;
 	int error = RDP_OK;
-	error = rdp_dynvc_decode(data, len, &msg);
+	error = rdp_dynvc_decode(data, len, RDP_DYNVC_AT_SERVER, &msg);
 	if (error != RDP_OK)
 		return error;
 	if (msg.cmd == 0x05U) {

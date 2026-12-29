@@ -109,6 +109,13 @@ enum js_primordial {
 	JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND,	/* Promise.resolve bound to Promise */
 	JS_PRIMORDIAL_HELPER_NEXT,		/* %IteratorHelperPrototype%.next, a native that runs the part's */
 	JS_PRIMORDIAL_HELPER_RETURN,		/* %IteratorHelperPrototype%.return, likewise */
+	JS_PRIMORDIAL_PROXY,			/* Proxy */
+	JS_PRIMORDIAL_REFLECT_GET,		/* Reflect.get */
+	JS_PRIMORDIAL_REFLECT_SET,		/* Reflect.set */
+	JS_PRIMORDIAL_REFLECT_HAS,		/* Reflect.has */
+	JS_PRIMORDIAL_REFLECT_OWN_KEYS,		/* Reflect.ownKeys */
+	JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY,	/* Reflect.deleteProperty */
+	JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY,	/* Reflect.defineProperty */
 	JS_PRIMORDIALS
 };
 

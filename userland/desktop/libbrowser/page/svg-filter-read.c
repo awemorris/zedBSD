@@ -418,9 +418,7 @@ filter_box_target(
 	char reference[SVG_REF_MAX];
 	const struct dom_node *top;
 	const struct dom_element *filter;
-	struct dom_element *found;
 	int is_filter;
-	int missing;
 
 	/* The id the url's fragment names. */
 	svg_ref_from_atom(reference, element->node.document, url);
@@ -430,14 +428,8 @@ filter_box_target(
 	while (top->parent != NULL)
 		top = top->parent;
 
-	/* The document's table of ids answers for the document's own tree. */
-	missing = 1;
-	if (top == &element->node.document->node)
-		missing = dom_document_first_id(element->node.document, reference, &found);
-	if (missing)
-		filter = svg_find_id(top, reference, 0);
-	else
-		filter = found;
+	/* The element of that id (the document's table of ids answers where it holds the name). */
+	filter = svg_find_id(top, reference, 0);
 
 	/* Only an SVG <filter> is one. */
 	if (filter == NULL || filter->ns != DOM_NS_SVG)

@@ -911,6 +911,9 @@
       self._cssLastAt = PERFORMANCE_NOW();
       self._cssEndTimer = SET_PAGE_TIMEOUT(function () { cssAnimOnTimer(self); }, left);
     }
+    function cssAnimArmLater(self, wait) {
+      self._cssEndTimer = SET_PAGE_TIMEOUT(function () { cssAnimOnTimer(self); }, wait);
+    }
     function cssAnimEffect(self) {
       if (self._cssEffect === null && self._cssTarget !== null) self._cssEffect = new CSSKeyframeEffect(self);
       return self._cssEffect;
@@ -945,6 +948,7 @@
           self._cssPending = false;
           self._ready.resolve(self);
         }
+        cssAnimControlled(self, 'paused', cssAnimLive(self));
         return;
       }
       v = +v;
@@ -966,6 +970,7 @@
         self._ready.resolve(self);
       }
       cssAnimArm(self);
+      cssAnimControlled(self, self._cssState === 'paused' ? 'paused' : 'running', ct);
     }
     function cssAnimCurrentTime(self) {
       var live;
@@ -1017,6 +1022,16 @@
         if (!self._cssPending) self._cssStartTime = timelineNow() - v;
         cssAnimArm(self);
       }
+      cssAnimControlled(self, self._cssState === 'paused' ? 'paused' : 'running', v);
+    }
+    // Tells the events' side (history.js) what a script's control left an animation doing at a time (ms of its current time).
+    function cssAnimControlled(self, how, time) {
+      if (self._serial !== 0 && self._cssTarget && typeof cssMotionControlled === 'function')
+        cssMotionControlled(self._cssTarget, self._serial, how, time);
+    }
+    function cssAnimLive(self) {
+      var live = self._serial !== 0 && typeof native.cssAnimationControl === 'function' ? native.cssAnimationControl(self._cssTarget, self._serial, 0, 0) : null;
+      return typeof live === 'number' ? live : +self._cssCurrentTime;
     }
     function cssAnimPause(self) {
       var r;
@@ -1026,6 +1041,7 @@
       if (self._cssState === 'paused') {
         if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._cssTarget, self._serial, 1, 0);
         self._cssSyncRev = 0;
+        cssAnimControlled(self, 'paused', cssAnimLive(self));
         return;
       }
       cssAnimClearTimer(self);
@@ -1041,6 +1057,7 @@
       self._cssState = 'paused';
       self._cssStartTime = null;
       cssScheduleReady(self);
+      cssAnimControlled(self, 'paused', cssAnimLive(self));
     }
     function cssAnimPlay(self) {
       var wasEnded, r;
@@ -1064,6 +1081,7 @@
       self._cssState = 'running';
       cssScheduleReady(self);
       cssAnimArm(self);
+      cssAnimControlled(self, 'running', wasEnded ? 0 : cssAnimLive(self));
     }
     function cssAnimFinish(self) {
       var r, t, total;
@@ -1093,12 +1111,15 @@
           EVENT_TARGET_DISPATCH(self, ev);
         }, 0);
       });
+      cssAnimControlled(self, 'running', total);
     }
     function cssAnimCancel(self) {
+      var before;
       cssAnimToldRun();
       if (self._cssState === 'idle') return;
       cssAnimCaptureEndpoints(self);
       cssAnimClearTimer(self);
+      before = cssAnimLive(self);
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') native.cssAnimationControl(self._cssTarget, self._serial, 5, 0);
       if (self._cssPending) {
         self._cssPending = false;
@@ -1121,6 +1142,7 @@
           EVENT_TARGET_DISPATCH(self, ev);
         }, 0);
       });
+      cssAnimControlled(self, 'idle', before);
     }
     class CSSAnimation extends Animation {
       constructor(key = undefined) {
@@ -1193,10 +1215,11 @@
       });
     }
     // What history.js tells of an element: that some of its animations are gone ('cancel'), that the time or the play state (flag, undefined if
-    // the same) of the animation of a name changed ('sync'), or that the end of the one of a name (a transition's property when flag is 1) is
-    // about to be told to the page ('end'), whose listeners may remove the element.  The first two are told during a layout, when no style may
-    // be asked for and nothing the page can replace may run: they are only noted (in a list of links, not an array), and done after it, by a
-    // timer or before anything of an animation is read.
+    // the same) of the animation of a name changed ('sync'), that the events' timers of one a script controlled were set again ('rearm'), or
+    // that the end of the one of a name (a transition's property when flag is 1) is about to be told to the page ('end'), whose listeners may
+    // remove the element.  All but 'end' are told during a layout or by the events' step: they are only noted (in a list of links, not an
+    // array), as during a layout no style may be asked for and nothing the page can replace may run, and done after it, by a timer or before
+    // anything of an animation is read.
     var cssTold = null, cssToldLast = null;
     cssAnimLifecycleHook = function cssAnimLifecycle(element, op, flag, name) {
       var note;
@@ -1236,6 +1259,16 @@
           if (live === null) live = v._cssLastLive + PERFORMANCE_NOW() - v._cssLastAt;
           total = cssAnimTotal(v);
           if (NUMBER_IS_FINITE(total) && live >= total - 35) cssAnimSettleFinish(v);
+        } else if (op === 'rearm') {
+          // The events' end timer finishes it, so that the finish event comes after animationend or transitionend: its own comes later.
+          if (v._cssState !== 'running' || v._cssPseudo !== null || v._cssKind !== flag || (flag === 1 ? v._cssProp : v._cssName) !== name) continue;
+          live = cssAnimLive(v);
+          total = cssAnimTotal(v);
+          if (!NUMBER_IS_FINITE(total)) continue;
+          cssAnimClearTimer(v);
+          v._cssLastLive = live;
+          v._cssLastAt = PERFORMANCE_NOW();
+          cssAnimArmLater(v, MATH_MAX(0, total - live) + 50);
         } else if (op === 'sync') {
           v._cssSyncRev = 0;
           if (v._cssKind === 0 && v._cssPseudo === null && v._cssName === name) {

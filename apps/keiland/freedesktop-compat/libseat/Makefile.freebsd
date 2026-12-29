@@ -32,6 +32,7 @@ $(KEILAND_FREEBSD_BUILD)/lib/libseat.so.1 $(KEILAND_FREEBSD_BUILD)/include/libse
 
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_BUILD)/lib/libseat.so.1 $(KEILAND_FREEBSD_BUILD)/share/licenses/libseat/LICENSE
 KEILAND_FREEBSD_INSTALL += lib/libseat.so.1 share/licenses/libseat/LICENSE
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/libseat/+LICENSE,userland/base/licenses/libseat/+LICENSE))
 
 .PHONY: install-libseat-header
 install-headers: install-libseat-header

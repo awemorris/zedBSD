@@ -293,6 +293,7 @@ static int sheets_policy_check_snapshot(struct bind_window *window, struct dom_e
 static int sheets_policy_check(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, int *refused, int *violated, int *by_nonce);
 static int sheets_queue_import_violation(struct page *page, struct bind_window *window, const char *location, const char *reached);
 static int sheets_fire_import_violations(struct page *page);
+static int sheets_tell_base_policies(struct page *page);
 static int sheets_queue_link_event(struct page *page, struct dom_element *element, const struct page_sheet *entry, int failed);
 static int sheets_rules_refuse(const char *rules, const char *reached, int *refused);
 static int sheets_judge_reached(struct page *page, struct page_sheet *entry, const char *reached, int is_eperm);
@@ -4553,6 +4554,11 @@ page_sheets_fire_links(
 	if (page->laying_out || vm_script_depth(page->heap) != 0)
 		return 0;
 
+	/* The base elements the windows' base-uri refused are told of. */
+	error = sheets_tell_base_policies(page);
+	if (error != 0)
+		return error;
+
 	/* Picks up stylesheet links inserted into live same-agent iframes. */
 	error = sheets_collect_frame_links(page);
 	if (error != 0)
@@ -5616,6 +5622,21 @@ sheets_queue_import_violation(
 
 	/* Succeeded: the @import violation is queued. */
 	return 0;
+}
+
+/* Tells each of the page's windows of a violation its base element caused (bind_base_policy_tell).  0 or ENOMEM. */
+static int
+sheets_tell_base_policies(
+	struct page *page)
+{
+	struct bind_window *window;
+	int error;
+
+	/* The page's own window, then every other that lives. */
+	error = bind_base_policy_tell(page->window);
+	for (window = page->windows; window != NULL && error == 0; window = window->list_next)
+		error = bind_base_policy_tell(window);
+	return error;
 }
 
 /*

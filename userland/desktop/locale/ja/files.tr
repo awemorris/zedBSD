@@ -79,3 +79,10 @@ msg	Owner	所有者
 msg	Location	場所
 # userland/desktop/files/ui-list.c:645
 msg	Date Deleted	削除日
+
+msg	"{1}" can't be moved to the Trash	「{1}」をゴミ箱に移動できません
+msg	The disk it is on has no Trash. Replacing it deletes it now.	このディスクにはゴミ箱がありません。置き換えると直ちに削除されます。
+msg	This can't be undone.	この操作は取り消せません。
+msg	Delete and Replace	削除して置き換える
+msg	Keep Both	両方残す
+msg	Skip	スキップ

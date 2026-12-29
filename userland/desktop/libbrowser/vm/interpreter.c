@@ -146,6 +146,9 @@ static PORTABLE_NOINLINE int interpreter_join(struct interpreter *run, const uin
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
 static struct vm_object *interpreter_element(struct vm_heap *heap, vm_value *base, vm_value key, uint32_t *index);
+static struct vm_object *interpreter_hooked(struct vm_heap *heap, vm_value *base, vm_value key, uint32_t *index);
+static int interpreter_get_index(struct vm_heap *heap, vm_value *base, vm_value key, vm_value *result);
+static int interpreter_put_index(struct vm_heap *heap, vm_value *base, vm_value key, vm_value value);
 static int interpreter_step(struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
@@ -210,7 +213,7 @@ static const struct vm_cell_type interpreter_arguments_map_type = {
 };
 
 static const struct vm_native_operations interpreter_arguments_operations = {
-	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL
+	interpreter_arguments_get_own, NULL, interpreter_arguments_define, interpreter_arguments_delete, NULL, NULL, NULL
 };
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static PORTABLE_NOINLINE int interpreter_op_add_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
@@ -2516,6 +2519,107 @@ again:
 }
 
 /*
+ * Finds the object whose own index operations may serve an access with an
+ * int32 key: an object with native operations and a non-negative key, with the
+ * index, or NULL for anything else.  The base's register gets the object in use before
+ * its operations are looked at.
+ */
+static struct vm_object *
+interpreter_hooked(
+	struct vm_heap *heap,
+	vm_value *base,
+	vm_value key,
+	uint32_t *index)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	int32_t number;
+	int is_cell;
+	int stale;
+
+	/* A non-negative key on an ordinary object's cell. */
+	number = vm_value_as_int32(key);
+	if (number < 0)
+		return NULL;
+	is_cell = vm_value_is_cell(*base);
+	if (!is_cell)
+		return NULL;
+	cell = vm_value_as_cell(*base);
+	if (cell->type != &vm_object_type)
+		return NULL;
+
+	/* Only the object in use may be read past its header. */
+	stale = vm_value_is_stale(*base);
+	if (stale) {
+		vm_heap_followed(heap);
+		vm_object_fix(base);
+	}
+	object = (struct vm_object *)vm_value_as_cell(*base);
+	if (object->native_operations == NULL)
+		return NULL;
+
+	/* Succeeded: the object and the index. */
+	*index = (uint32_t)number;
+	return object;
+}
+
+/* Reads base[key] by the object's index operation: 0 with the value in result, INTERPRETER_SLOW with nothing written when the ordinary way has to. */
+static int
+interpreter_get_index(
+	struct vm_heap *heap,
+	vm_value *base,
+	vm_value key,
+	vm_value *result)
+{
+	struct vm_object *object;
+	uint32_t index;
+	int handled;
+
+	/* An object that has the operation. */
+	object = interpreter_hooked(heap, base, key, &index);
+	if (object == NULL)
+		return INTERPRETER_SLOW;
+	if (object->native_operations->get_index == NULL)
+		return INTERPRETER_SLOW;
+
+	/* The operation may leave the access to the ordinary way. */
+	handled = object->native_operations->get_index(object, index, result);
+	if (!handled)
+		return INTERPRETER_SLOW;
+
+	/* Succeeded: the access is done. */
+	return 0;
+}
+
+/* Writes value to base[key] by the object's index operation: 0 when done, INTERPRETER_SLOW with nothing written when the ordinary way has to. */
+static int
+interpreter_put_index(
+	struct vm_heap *heap,
+	vm_value *base,
+	vm_value key,
+	vm_value value)
+{
+	struct vm_object *object;
+	uint32_t index;
+	int handled;
+
+	/* An object that has the operation. */
+	object = interpreter_hooked(heap, base, key, &index);
+	if (object == NULL)
+		return INTERPRETER_SLOW;
+	if (object->native_operations->put_index == NULL)
+		return INTERPRETER_SLOW;
+
+	/* The operation may leave the access to the ordinary way. */
+	handled = object->native_operations->put_index(object, index, value);
+	if (!handled)
+		return INTERPRETER_SLOW;
+
+	/* Succeeded: the access is done. */
+	return 0;
+}
+
+/*
  * Runs one instruction: the shared ones and those that jump here, the others
  * by their group.  interpreter_loop finishes the common instructions itself
  * when it can; what it gives must stay what this step gives, so a change to
@@ -2687,10 +2791,14 @@ interpreter_step_js(
 	case VM_OP_NEW_ARRAY:
 	case VM_OP_GET_PROP:
 	case VM_OP_PUT_PROP:
+	case VM_OP_PUT_PROP_STRICT:
 	case VM_OP_GET_ELEM:
 	case VM_OP_PUT_ELEM:
+	case VM_OP_PUT_ELEM_STRICT:
 	case VM_OP_DELETE_PROP:
+	case VM_OP_DELETE_PROP_STRICT:
 	case VM_OP_DELETE_ELEM:
+	case VM_OP_DELETE_ELEM_STRICT:
 	case VM_OP_DEFINE_PROP:
 	case VM_OP_DEFINE_ELEM:
 	case VM_OP_DEFINE_GETTER:
@@ -2716,6 +2824,7 @@ interpreter_step_js(
 	case VM_OP_ITER_START:
 	case VM_OP_ITER_NEXT:
 	case VM_OP_ITER_REST:
+	case VM_OP_ITER_SKIP:
 	case VM_OP_ITER_CLOSE:
 	case VM_OP_ARRAY_SPREAD:
 	case VM_OP_COPY_DATA:
@@ -2737,6 +2846,7 @@ interpreter_step_js(
 	case VM_OP_GET_SUPER:
 	case VM_OP_LOAD_SUPER_BASE:
 	case VM_OP_PUT_SUPER:
+	case VM_OP_PUT_SUPER_STRICT:
 	case VM_OP_SET_HOME:
 	case VM_OP_SUPER_CONSTRUCT:
 	case VM_OP_SUPER_CONSTRUCT_ARRAY:
@@ -2995,11 +3105,16 @@ interpreter_property_body(
 	vm_key key;
 	int strict;
 	int is_object;
+	int is_index;
 	int status;
 
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
 	realm = run->realm;
 	strict = interpreter_is_strict(run);
+
+	/* A STRICT write or deletion is strict whatever its function is. */
+	if (opcode >= VM_OP_PUT_PROP_STRICT && opcode <= VM_OP_PUT_SUPER_STRICT)
+		strict = 1;
 	switch (opcode) {
 	case VM_OP_NEW_OBJECT:
 		/* A plain object from Object.prototype. */
@@ -3013,6 +3128,7 @@ interpreter_property_body(
 		status = vm_get_cached(realm, run->code, run->pc, &registers[words[2]], run->code->constants[words[3]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_PROP:
+	case VM_OP_PUT_PROP_STRICT:
 		status = vm_set_cached(realm, run->code, run->pc, &registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
 		return status;
 	case VM_OP_GET_ELEM:
@@ -3022,6 +3138,14 @@ interpreter_property_body(
 			return status;
 		}
 
+		/* An element an object reads by its own index operation (a typed array) needs no key. */
+		is_index = vm_value_is_int32(registers[words[3]]);
+		if (is_index) {
+			status = interpreter_get_index(realm->heap, &registers[words[2]], registers[words[3]], &registers[words[1]]);
+			if (status != INTERPRETER_SLOW)
+				return status;
+		}
+
 		/* The key, converted, then the read. */
 		status = interpreter_key(run, registers[words[3]], &key);
 		if (status == 0)
@@ -3029,10 +3153,19 @@ interpreter_property_body(
 		run->slots[1] = VM_VALUE_UNDEFINED;
 		break;
 	case VM_OP_PUT_ELEM:
+	case VM_OP_PUT_ELEM_STRICT:
 		/* The base must have properties before the key is converted. */
 		if (registers[words[1]] == VM_VALUE_UNDEFINED || registers[words[1]] == VM_VALUE_NULL) {
 			status = interpreter_nullish_element(run, &registers[words[1]], registers[words[2]], 1);
 			return status;
+		}
+
+		/* An element an object writes by its own index operation needs no key. */
+		is_index = vm_value_is_int32(registers[words[2]]);
+		if (is_index) {
+			status = interpreter_put_index(realm->heap, &registers[words[1]], registers[words[2]], registers[words[3]]);
+			if (status != INTERPRETER_SLOW)
+				return status;
 		}
 
 		/* The key, converted, then the write. */
@@ -3042,9 +3175,11 @@ interpreter_property_body(
 		run->slots[1] = VM_VALUE_UNDEFINED;
 		return status;
 	case VM_OP_DELETE_PROP:
+	case VM_OP_DELETE_PROP_STRICT:
 		status = vm_delete(realm, registers[words[2]], run->code->constants[words[3]], strict, &run->slots[0]);
 		break;
 	case VM_OP_DELETE_ELEM:
+	case VM_OP_DELETE_ELEM_STRICT:
 		/* The base must have properties before the key is converted. */
 		if (registers[words[2]] == VM_VALUE_UNDEFINED || registers[words[2]] == VM_VALUE_NULL) {
 			status = vm_throw_type_error(realm, "Cannot convert undefined or null to object");
@@ -3357,13 +3492,23 @@ interpreter_direct_eval(
 	struct vm_realm *realm;
 	const struct vm_string *record;
 	vm_value this_value;
+	vm_value source;
+	int is_string;
+	int is_code;
 	int status;
 
-	/* Anything but a string is its own value. */
+	/* Anything but a string is its own value, but one the host says stands for code (which the register keeps). */
 	realm = run->realm;
 	run->slots[0] = registers[words[2]];
-	if (!vm_value_is_string(run->slots[0]))
-		return 0;
+	source = registers[words[2]];
+	is_string = vm_value_is_string(source);
+	if (!is_string) {
+		is_code = 0;
+		if (realm->code_like != NULL)
+			is_code = realm->code_like(realm, source, &source);
+		if (!is_code)
+			return 0;
+	}
 	if (realm->direct_eval == NULL)
 		return EINVAL;
 
@@ -3384,7 +3529,7 @@ interpreter_direct_eval(
 	}
 
 	/* The compiler runs it. */
-	status = realm->direct_eval(realm, registers[words[2]], run->code->constants[words[5]], registers[words[4]], this_value,
+	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value,
 	    interpreter_function(realm, run->base), &run->slots[0]);
 	return status;
 }
@@ -3454,12 +3599,17 @@ interpreter_scope_body(
 	frame = &realm->stack[run->base];
 	function = interpreter_function(realm, run->base);
 	strict = interpreter_is_strict(run);
+
+	/* A STRICT write of a global is strict whatever its function is. */
+	if (opcode == VM_OP_PUT_GLOBAL_STRICT)
+		strict = 1;
 	switch (opcode) {
 	case VM_OP_GET_GLOBAL:
 	case VM_OP_GET_GLOBAL_TYPEOF:
 		status = vm_get_global_cached(realm, run->code, run->pc, run->code->constants[words[2]], opcode == VM_OP_GET_GLOBAL_TYPEOF, &run->slots[0]);
 		break;
 	case VM_OP_PUT_GLOBAL:
+	case VM_OP_PUT_GLOBAL_STRICT:
 		status = vm_put_global_cached(realm, run->code, run->pc, run->code->constants[words[1]], registers[words[2]], strict);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_VAR:
@@ -4531,6 +4681,9 @@ interpreter_spread_body(
 	case VM_OP_ITER_REST:
 		status = vm_iter_rest(realm, registers[words[2]], &run->slots[0]);
 		break;
+	case VM_OP_ITER_SKIP:
+		status = vm_iter_skip(realm, registers[words[1]]);
+		return status;
 	case VM_OP_ITER_CLOSE:
 		status = vm_iter_close(realm, registers[words[1]], (int)words[2]);
 		return status;
@@ -4616,6 +4769,7 @@ interpreter_class_body(
 	struct vm_symbol *symbol;
 	const struct vm_script_source *script;
 	vm_value value;
+	int strict;
 	int status;
 
 	/* Each instruction; one that computes a value has it in the run's slot first. */
@@ -4658,8 +4812,12 @@ interpreter_class_body(
 		status = vm_super_base(realm, registers[words[2]], &run->slots[0]);
 		break;
 	case VM_OP_PUT_SUPER:
-		status = vm_put_super(realm, registers[words[1]], registers[words[2]], registers[words[3]], registers[words[4]],
-		    interpreter_is_strict(run));
+	case VM_OP_PUT_SUPER_STRICT:
+		/* A STRICT write is strict whatever its function is. */
+		strict = 1;
+		if (opcode == VM_OP_PUT_SUPER)
+			strict = interpreter_is_strict(run);
+		status = vm_put_super(realm, registers[words[1]], registers[words[2]], registers[words[3]], registers[words[4]], strict);
 		return status;
 	case VM_OP_SET_HOME:
 		/* Only a bytecode function keeps a home object in its data. */
@@ -5933,6 +6091,12 @@ INTERPRETER_OP2(to_property_key, VM_OP_TO_PROPERTY_KEY, property)
 INTERPRETER_OP2(to_string, VM_OP_TO_STRING, property)
 INTERPRETER_OP3(delete_prop, VM_OP_DELETE_PROP, property)
 INTERPRETER_OP3(delete_elem, VM_OP_DELETE_ELEM, property)
+INTERPRETER_OP3(put_prop_strict, VM_OP_PUT_PROP_STRICT, property)
+INTERPRETER_OP3(put_elem_strict, VM_OP_PUT_ELEM_STRICT, property)
+INTERPRETER_OP2(put_global_strict, VM_OP_PUT_GLOBAL_STRICT, scope)
+INTERPRETER_OP3(delete_prop_strict, VM_OP_DELETE_PROP_STRICT, property)
+INTERPRETER_OP3(delete_elem_strict, VM_OP_DELETE_ELEM_STRICT, property)
+INTERPRETER_OP4(put_super_strict, VM_OP_PUT_SUPER_STRICT, class)
 INTERPRETER_OP3(define_elem, VM_OP_DEFINE_ELEM, property)
 INTERPRETER_OP3(define_getter, VM_OP_DEFINE_GETTER, property)
 INTERPRETER_OP3(define_setter, VM_OP_DEFINE_SETTER, property)
@@ -5964,6 +6128,7 @@ INTERPRETER_OP2(iter_rest, VM_OP_ITER_REST, spread)
 INTERPRETER_OP2(array_spread, VM_OP_ARRAY_SPREAD, spread)
 INTERPRETER_OP2(copy_data, VM_OP_COPY_DATA, spread)
 INTERPRETER_OP2(iter_close, VM_OP_ITER_CLOSE, spread)
+INTERPRETER_OP1(iter_skip, VM_OP_ITER_SKIP, spread)
 INTERPRETER_OP2(delegate_start, VM_OP_DELEGATE_START, spread)
 INTERPRETER_OP2(async_delegate_start, VM_OP_ASYNC_DELEGATE_START, spread)
 INTERPRETER_OP3(object_rest, VM_OP_OBJECT_REST, spread)
@@ -6349,6 +6514,13 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_ARRAY_SPREAD] = { 2U, { .f2 = interpreter_op_array_spread } },
 	[VM_OP_COPY_DATA] = { 2U, { .f2 = interpreter_op_copy_data } },
 	[VM_OP_ITER_CLOSE] = { 2U, { .f2 = interpreter_op_iter_close } },
+	[VM_OP_ITER_SKIP] = { 1U, { .f1 = interpreter_op_iter_skip } },
+	[VM_OP_PUT_PROP_STRICT] = { 3U, { .f3 = interpreter_op_put_prop_strict } },
+	[VM_OP_PUT_ELEM_STRICT] = { 3U, { .f3 = interpreter_op_put_elem_strict } },
+	[VM_OP_PUT_GLOBAL_STRICT] = { 2U, { .f2 = interpreter_op_put_global_strict } },
+	[VM_OP_DELETE_PROP_STRICT] = { 3U, { .f3 = interpreter_op_delete_prop_strict } },
+	[VM_OP_DELETE_ELEM_STRICT] = { 3U, { .f3 = interpreter_op_delete_elem_strict } },
+	[VM_OP_PUT_SUPER_STRICT] = { 4U, { .f4 = interpreter_op_put_super_strict } },
 	[VM_OP_DELEGATE_START] = { 2U, { .f2 = interpreter_op_delegate_start } },
 	[VM_OP_ASYNC_DELEGATE_START] = { 2U, { .f2 = interpreter_op_async_delegate_start } },
 	[VM_OP_OBJECT_REST] = { 3U, { .f3 = interpreter_op_object_rest } },

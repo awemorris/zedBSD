@@ -6,7 +6,7 @@
  */
 
 /*
- * What the menus of files do (spec §36, §37): the action each
+ * What the menus of files do: the action each
  * item reports, carried out on the window, and the state the menus show
  * (which items do something now, which are checked, the names of the ways
  * to open the selection).
@@ -62,7 +62,7 @@ fm_ui_action(
 		return;
 	}
 
-	/* A way made the default of the selection's type, and the selection opened with it (ws093-p003). */
+	/* A way made the default of the selection's type, and the selection opened with it. */
 	if (action >= FM_ACTION_ALWAYS_WITH_FIRST && action < FM_ACTION_ALWAYS_WITH_FIRST + FM_OPENERS) {
 		item = fm_preview_item(app);
 		menu_always(app, item, (int)(action - FM_ACTION_ALWAYS_WITH_FIRST));

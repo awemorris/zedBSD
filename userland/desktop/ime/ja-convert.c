@@ -66,7 +66,6 @@ static size_t convert_build_katakana(const struct ja_text *text, size_t start, s
 static size_t convert_build_half(const struct ja_text *text, size_t start, size_t end, char *out, size_t size);
 static size_t convert_collect_tails(const struct ja_text *text, size_t start, size_t end, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], size_t lengths[CONVERT_TAILS_MAX]);
 static bool convert_matches_tail(const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t lengths[CONVERT_TAILS_MAX], size_t tail_count);
-static bool convert_first_is_choice(const struct ja_user *chosen, const struct ja_text *text, const struct ja_segment *segment, const struct ja_left *left);
 static size_t convert_find_candidate(const struct ja_segment *segment, const char *candidate, size_t length);
 static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
 static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
@@ -661,13 +660,6 @@ ja_convert_candidates(
 			}
 		}
 	}
-
-	/*
-	 * A choice the table already writes first as several words carries no
-	 * mark of its own: compares candidate 0 with the newest choice here.
-	 */
-	if (source == JA_SPAN_EVERYDAY && segment->candidate_count != 0U && !segment->words[0].user_choice)
-		segment->words[0].user_choice = convert_first_is_choice(chosen, text, segment, left);
 
 	/* Stops early when only candidate 0 is needed and nothing later can displace it. */
 	if (limit == 1U &&
@@ -2353,65 +2345,6 @@ convert_matches_tail(
 
 	/* Does not match any tail form. */
 	return false;
-}
-
-/*
- * Tells whether the content of candidate 0 is the newest choice learned after
- * the word on the left, looked up as a commit writes it.
- */
-static bool
-convert_first_is_choice(
-	const struct ja_user *chosen,
-	const struct ja_text *text,
-	const struct ja_segment *segment,
-	const struct ja_left *left)
-{
-	const struct ja_user_entry *learned;
-	const struct ja_candidate_words *words;
-	const char *surface;
-	const char *reading;
-	char key[IME_CANDIDATE_MAX];
-	size_t surface_length;
-	size_t reading_length;
-	size_t key_length;
-	size_t content_units;
-	bool same;
-
-	/* Nothing is learned, or the content runs past the segment. */
-	words = &segment->words[0];
-	content_units = words->content_units;
-	if (chosen == NULL || content_units == 0U || segment->start + content_units > segment->end)
-		return false;
-
-	/* The word on the left; "^" is the start of a sentence. */
-	surface = "^";
-	if (left != NULL && left->surface != NULL)
-		surface = left->surface;
-
-	/* When the key does not fit, nothing was written under it. */
-	surface_length = strlen(surface);
-	reading = text->bytes + text->offsets[segment->start];
-	reading_length = text->offsets[segment->start + content_units] - text->offsets[segment->start];
-	key_length = surface_length + 1U + reading_length;
-	if (reading_length == 0U || key_length >= sizeof(key))
-		return false;
-
-	/* A choice after a word only counts while the reading has its own entry. */
-	learned = ja_user_find(chosen, reading, reading_length);
-	if (learned == NULL)
-		return false;
-
-	/* The choices learned after the word on the left. */
-	memcpy(key, surface, surface_length);
-	key[surface_length] = '\t';
-	memcpy(key + surface_length + 1U, reading, reading_length);
-	learned = ja_user_find(chosen, key, key_length);
-	if (learned == NULL || learned->candidate_count == 0U)
-		return false;
-
-	/* The newest one against the content of candidate 0. */
-	same = ja_bytes_equal(learned->candidates[0], strlen(learned->candidates[0]), segment->candidates[0], words->content_bytes);
-	return same;
 }
 
 /*

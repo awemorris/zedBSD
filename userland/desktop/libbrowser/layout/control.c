@@ -93,6 +93,7 @@ static void range_thumb_size(struct layout_box *thumb, int vertical, layout_unit
 static layout_unit range_ratio_size(const struct layout_box *part, int axis, float ratio);
 static int range_intrinsic(const struct css_length *length);
 static void range_model(struct layout_box *part, layout_unit whole);
+static layout_unit range_tick_room(const struct layout_box *box);
 static layout_unit range_limit(layout_unit value);
 static layout_unit list_length(const struct css_length *length);
 static layout_unit list_collapse(layout_unit above, layout_unit below);
@@ -185,7 +186,7 @@ layout_control_measure(
 		/* Its parts laid out before the slider has a breadth of its own. */
 		length = layout_from_px((float)CONTROL_RANGE_LENGTH * box->style->zoom_eff);
 		range_measure(box, length, -1, 0.0, &range);
-		thickness = range_across(&range.track, range.vertical, 1);
+		thickness = range_across(&range.track, range.vertical, 1) + range_tick_room(box);
 
 		/* The length goes along its axis and the thickness across it. */
 		if (range.vertical) {
@@ -617,12 +618,30 @@ layout_range_place(
 	double ratio,
 	struct layout_range *range)
 {
-	/* The slider's length lies along the width, or along the height in a vertical writing mode. */
+	layout_unit room;
+
+	/* The slider's length lies along the width, or along the height in a vertical writing mode; a ticked one keeps room beside its track. */
+	room = range_tick_room(box);
 	if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
-		range_measure(box, box->width, box->height, ratio, range);
+		range_measure(box, box->width, box->height > room ? box->height - room : box->height, ratio, range);
 	} else {
-		range_measure(box, box->height, box->width, ratio, range);
+		range_measure(box, box->height, box->width > room ? box->width - room : box->width, ratio, range);
 	}
+}
+
+/* The room across a slider for the ticks of its datalist, beside the track; 0 without one. */
+static layout_unit
+range_tick_room(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	if (dom_input_datalist(element) == NULL)
+		return 0;
+	return layout_from_px((float)LAYOUT_RANGE_TICK_ROOM * box->style->zoom_eff);
 }
 
 /*
@@ -1317,7 +1336,7 @@ layout_units_width(
 	/* Each glyph's advance, plus letter-spacing once per grapheme cluster. */
 	*width = 0;
 	letter = (layout_unit)font->letter;
-	text_shape_begin(&walk, text, font, units, length, 0, length, 0);
+	text_shape_begin(&walk, text, font, units, length, 0, length, layout_shape_joins(letter, 0));
 	for (more = text_shape_next(&walk, &shaped);
 	     more > 0;
 	     more = text_shape_next(&walk, &shaped)) {
@@ -1362,7 +1381,7 @@ layout_units_begin(
 	walk->advance = 0;
 
 	/* The glyphs of the line, as the drawing walks them. */
-	text_shape_begin(&walk->shape, text, font, units, length, start, end, 0);
+	text_shape_begin(&walk->shape, text, font, units, length, start, end, layout_shape_joins((layout_unit)font->letter, 0));
 }
 
 /*
@@ -2588,7 +2607,7 @@ layout_text_lines_next(
 		index = start;
 
 		/* The glyphs of the line, as the drawing walks them. */
-		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, 0);
+		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, layout_shape_joins(letter, 0));
 		more = text_shape_next(&walk, &shaped);
 		while (index < hard) {
 			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);
@@ -2844,8 +2863,10 @@ control_datetime_icon(
 		return;
 	edit->icon_size = layout_from_px(side);
 	*box_size = edit->icon_size + 2 * layout_from_px(margin);
+	edit->icon_pad = layout_from_px(margin);
 	if (style != NULL && style->position == CSS_POSITION_ABSOLUTE) {
 		*box_size = 0;
+		edit->icon_whole = 1;
 		return;
 	}
 	*room = *box_size + layout_from_px(gap);

@@ -50,8 +50,8 @@ static void shape_emoji_glyph(struct text_shape_walk *walk, struct text_shaped *
  * length of them) drawn with a font: no ligature reaches past end.  The text,
  * the font and the text system are kept by their pointers and must outlive
  * the walk.  An Arabic letter's joining looks at the units past end, to
- * length, and before start; of joins only TEXT_SHAPE_NO_EMOJI and
- * TEXT_SHAPE_NO_LIGATURES are used.
+ * length, and before start; of joins only TEXT_SHAPE_NO_EMOJI,
+ * TEXT_SHAPE_NO_LIGATURES and TEXT_SHAPE_NO_OPTIONAL_LIGATURES are used.
  */
 void
 text_shape_begin(
@@ -76,6 +76,8 @@ text_shape_begin(
 		walk->no_emoji = 1;
 	if ((joins & TEXT_SHAPE_NO_LIGATURES) != 0U)
 		walk->no_ligatures = 1;
+	if ((joins & TEXT_SHAPE_NO_OPTIONAL_LIGATURES) != 0U)
+		walk->required_only = 1;
 }
 
 /*
@@ -161,7 +163,7 @@ text_shape_next(
 	} else if (walk->position < walk->emoji_end) {
 		shape_emoji_glyph(walk, shaped, used);
 	} else if (!plain && !shape_arabic(walk, shaped, code_point) && !walk->no_ligatures) {
-		found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, &ligature, &ligature_units);
+		found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, walk->required_only, &ligature, &ligature_units);
 		if (found) {
 			shaped->code_point = ligature;
 			shaped->units = ligature_units;

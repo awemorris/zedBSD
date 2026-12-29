@@ -141,6 +141,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "previousElementSibling", bind_previous_element_sibling, NULL },
 	{ "nextElementSibling", bind_next_element_sibling, NULL },
 	{ "classList", bind_class_list, bind_class_list_set },
+	{ "part", bind_part_list_get, bind_part_list_set },
 	{ "clientWidth", bind_client_width, NULL },
 	{ "clientHeight", bind_client_height, NULL },
 	{ "clientTop", bind_client_top, NULL },
@@ -154,6 +155,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "assignedSlot", bind_assigned_slot_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "outerHTML", bind_outer_html_get, bind_outer_html_set },
+	{ "currentCSSZoom", bind_current_css_zoom, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -185,6 +187,7 @@ static const struct bind_operation element_operations[] = {
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },
 	{ "replaceChildren", 0, bind_replace_children },
+	{ "moveBefore", 2, bind_move_before },
 	{ "remove", 0, bind_remove },
 	{ "before", 0, bind_before },
 	{ "after", 0, bind_after },

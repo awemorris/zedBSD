@@ -117,13 +117,18 @@ struct geometry_caret {
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_style_of(struct bind_window *window, struct dom_element *element, struct css_style *style);
 static int geometry_scroll_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
 static int geometry_box_with(struct bind_window *window, struct dom_element *element, struct bind_box *box, int scroll);
 static int geometry_line_rects(struct bind_window *window, struct dom_element *element, struct bind_rect *local, size_t room, struct bind_rect **parts, size_t *lines);
 static void geometry_rects_union(const struct bind_rect *parts, size_t lines, struct bind_rect *rect);
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const struct geometry_caret *caret, const double *part, struct bind_box *box);
 static void geometry_painted(struct bind_box *box);
-static void geometry_reveal(struct bind_window *window, struct dom_element *element, const struct geometry_caret *caret, int block_align, int inline_align, int smooth);
+static void geometry_reveal(struct bind_window *window, struct dom_element *element, const struct geometry_caret *caret, int block_align, int inline_align, int smooth, int stay);
+static void geometry_snap_area(struct bind_box *box);
+static int geometry_focus_align(int align, unsigned snap, double t0, double t1, double s0, double s1);
+static void geometry_port(double *s0, double *s1, double near_pad, double far_pad);
+static void geometry_reveal_document(struct bind_window *window, const struct bind_box *box, int block_align, int inline_align);
 static int geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y, int relative, int smooth, double *ahead);
 static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
@@ -138,7 +143,7 @@ static int geometry_zoom_differs(struct bind_window *window, struct dom_element 
 static int geometry_offset(struct vm_realm *realm, vm_value this_value, int top, vm_value *result);
 static int geometry_scroll_behavior(struct vm_realm *realm, vm_value options, int *smooth);
 static int geometry_scroll_arguments(struct vm_realm *realm, const vm_value *args, unsigned count, double *x, double *y, int *given_x, int *given_y, int *smooth);
-static void geometry_scroll_move(struct bind_window *window, double x, double y);
+static void geometry_scroll_move(struct bind_window *window, double x, double y, unsigned axes, int relative);
 static double geometry_finite(double value);
 static int geometry_stops_offset(const struct dom_node *node);
 static int geometry_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
@@ -202,7 +207,7 @@ static const struct vm_native_operations geometry_rect_list_native = {
 	NULL,
 	geometry_rect_list_define,
 	geometry_rect_list_delete,
-	geometry_rect_list_prevent_extensions
+	geometry_rect_list_prevent_extensions, NULL, NULL
 };
 
 /*
@@ -753,6 +758,53 @@ bind_client_height(
 	return 0;
 }
 
+/*
+ * Reports the zoom the element and those around it give by CSS (currentCSSZoom): 1 when the element has no box.
+ */
+int
+bind_current_css_zoom(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct css_style *style;
+	struct bind_box box;
+	double zoom;
+	int found;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an element has a zoom, and one with no box is not zoomed. */
+	window = bind_window_of(realm);
+	status = geometry_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	zoom = 1.0;
+	found = geometry_box(window, element, &box);
+	if (found) {
+		/* Its style (on the heap: it is large) has the product, over the zoom the whole document is under. */
+		style = malloc(sizeof(*style));
+		if (style == NULL)
+			return ENOMEM;
+		status = geometry_style_of(window, element, style);
+		if (status == 0 && style->zoom_eff > 0.0f && style->zoom_base > 0.0f)
+			zoom = style->zoom_eff / style->zoom_base;
+		free(style);
+		if (status != 0 && status != ENOENT)
+			return status;
+	}
+	*result = vm_value_number(zoom);
+
+	/* Succeeded: the zoom. */
+	return 0;
+}
+
 /* Reports the width of an element's top border (clientTop). */
 int
 bind_client_top(
@@ -924,7 +976,7 @@ bind_scroll_position_set(
 	window = bind_window_of(realm);
 	if (geometry_is_root(window, element)) {
 		geometry_scroll(window, &scroll_x, &scroll_y);
-		geometry_scroll_move(window, geometry_finite(position), scroll_y);
+		geometry_scroll_move(window, geometry_finite(position), scroll_y, 1U, 0);
 		return 0;
 	}
 	(void)geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0, 0, 0, NULL);
@@ -1018,7 +1070,7 @@ bind_scroll_top_set(
 
 	/* Succeeded: the document scrolls down to it. */
 	geometry_scroll(window, &scroll_x, &scroll_y);
-	geometry_scroll_move(window, scroll_x, geometry_finite(position));
+	geometry_scroll_move(window, scroll_x, geometry_finite(position), 2U, 0);
 	return 0;
 }
 
@@ -1168,6 +1220,7 @@ bind_window_scroll_to(
 	int given_x;
 	int given_y;
 	int smooth;
+	unsigned axes;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1185,7 +1238,12 @@ bind_window_scroll_to(
 		y = scroll_y;
 
 	/* Succeeded: the document scrolls there. */
-	geometry_scroll_move(window, x, y);
+	axes = 0U;
+	if (given_x)
+		axes |= 1U;
+	if (given_y)
+		axes |= 2U;
+	geometry_scroll_move(window, x, y, axes, 0);
 	return 0;
 }
 
@@ -1209,6 +1267,7 @@ bind_window_scroll_by(
 	int given_x;
 	int given_y;
 	int smooth;
+	unsigned axes;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1226,7 +1285,12 @@ bind_window_scroll_by(
 
 	/* Succeeded: the document scrolls by it. */
 	geometry_scroll(window, &scroll_x, &scroll_y);
-	geometry_scroll_move(window, scroll_x + x, scroll_y + y);
+	axes = 0U;
+	if (given_x)
+		axes |= 1U;
+	if (given_y)
+		axes |= 2U;
+	geometry_scroll_move(window, scroll_x + x, scroll_y + y, axes, 1);
 	return 0;
 }
 
@@ -1456,7 +1520,7 @@ bind_scroll_into_view(
 	}
 
 	/* Succeeded: the element's scroll containers, document and frames move. */
-	geometry_reveal(window, element, NULL, block_align, inline_align, smooth);
+	geometry_reveal(window, element, NULL, block_align, inline_align, smooth, 0);
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
@@ -1520,8 +1584,10 @@ geometry_painted(
 
 /*
  * Scrolls so that an element is in view, as scrollIntoView and focus() do: the scroll containers around it, nearest first,
- * then its document (down to the block edge; the document does not scroll sideways), then, for an element of an iframe's
+ * then its document, then, for an element of an iframe's
  * document, the same in the document the iframe is in, for the part of the iframe's content box the element is in.  An element without a box moves nothing.
+ * The target is taken with its scroll-margin and each port less its scroll-padding; focus() aligns a target out of view
+ * as its scroll-snap-align says.
  * With a caret, element is a box around it, and the caret is what is brought into view: the element itself may be the
  * scroll container that moves.
  * smooth: the first scroll container that moves goes there by itself, and the ones around it are measured as if it had.
@@ -1533,7 +1599,8 @@ geometry_reveal(
 	const struct geometry_caret *caret,
 	int block_align,
 	int inline_align,
-	int smooth)
+	int smooth,
+	int stay)
 {
 	struct bind_window *parent;
 	struct dom_element *anchor;
@@ -1553,9 +1620,16 @@ geometry_reveal(
 	double top;
 	double right;
 	double bottom;
-	double y;
+	double s0;
+	double s1;
+	double t0;
+	double t1;
 	double dx;
 	double dy;
+	unsigned snap_x;
+	unsigned snap_y;
+	int x_align;
+	int y_align;
 	int depth;
 	int escape;
 	int pinned;
@@ -1617,34 +1691,59 @@ geometry_reveal(
 			/* A scroller no transform draws elsewhere sees the caret where the transforms inside it paint it. */
 			if (caret != NULL && port.drawn.x == port.x && port.drawn.y == port.y && port.drawn.width == port.width && port.drawn.height == port.height)
 				geometry_painted(&box);
+			if (caret == NULL && part == NULL)
+				geometry_snap_area(&box);
 			box.x -= ahead[0];
 			box.y -= ahead[1];
 
 			/* The block axis is the vertical one in a horizontal writing mode. */
-			dx = geometry_align_distance(port.scroll_vertical ? block_align : inline_align, port.scroll_flip_x, box.x, box.x + box.width,
-			    port.x + port.border_left, port.x + port.width - port.border_right);
-			dy = geometry_align_distance(port.scroll_vertical ? inline_align : block_align, port.scroll_flip_y, box.y, box.y + box.height,
-			    port.y + port.border_top, port.y + port.height - port.border_bottom);
+			x_align = port.scroll_vertical ? block_align : inline_align;
+			y_align = port.scroll_vertical ? inline_align : block_align;
+			snap_x = CSS_SNAP_ALIGN_NONE;
+			snap_y = CSS_SNAP_ALIGN_NONE;
+			if (caret == NULL && part == NULL) {
+				snap_x = box.snap_align[port.scroll_vertical ? 0 : 1];
+				snap_y = box.snap_align[port.scroll_vertical ? 1 : 0];
+			}
+
+			/* Across, the port being the padding box less scroll-padding. */
+			t0 = box.x;
+			t1 = box.x + box.width;
+			s0 = port.x + port.border_left;
+			s1 = port.x + port.width - port.border_right;
+			geometry_port(&s0, &s1, port.scroll_padding[3], port.scroll_padding[1]);
+			dx = geometry_align_distance(geometry_focus_align(x_align, snap_x, t0, t1, s0, s1), port.scroll_flip_x, t0, t1, s0, s1);
+
+			/* And down. */
+			t0 = box.y;
+			t1 = box.y + box.height;
+			s0 = port.y + port.border_top;
+			s1 = port.y + port.height - port.border_bottom;
+			geometry_port(&s0, &s1, port.scroll_padding[0], port.scroll_padding[2]);
+			dy = geometry_align_distance(geometry_focus_align(y_align, snap_y, t0, t1, s0, s1), port.scroll_flip_y, t0, t1, s0, s1);
 			taken = geometry_element_scroll(window, scroller, scroller->scroll_x + dx, 1, scroller->scroll_y + dy, 1, 0,
 			    smooth && !moving, ahead);
 			if (taken)
 				moving = 1;
 		}
 
-		/* The document scrolls down to the block edge (not for a target fixed to the viewport, which its scroll does not move). */
+		/* The document scrolls too (not for a target fixed to the viewport, which its scroll does not move). */
 		if (!geometry_target(window, anchor, caret, part, &box))
 			return;
 		if (caret != NULL)
 			geometry_painted(&box);
+		if (caret == NULL && part == NULL)
+			geometry_snap_area(&box);
+		else
+			box.snap_align[0] = box.snap_align[1] = CSS_SNAP_ALIGN_NONE;
 		box.x -= ahead[0];
 		box.y -= ahead[1];
-		geometry_scroll(window, &scroll_x, &scroll_y);
-		if (!pinned) {
-			y = scroll_y + geometry_align_distance(block_align, 0, box.y, box.y + box.height, scroll_y, scroll_y + window->viewport_height);
-			geometry_scroll_move(window, scroll_x, y);
-		}
+		if (!pinned)
+			geometry_reveal_document(window, &box, block_align, inline_align);
 
-		/* An iframe's document: the iframe that shows it, in its own document, takes the target on. */
+		/* An iframe's document: the iframe that shows it, in its own document, takes the target on (unless it stays). */
+		if (stay)
+			return;
 		frame = window->frame;
 		if (frame == NULL || bind_frame_child(&frame->node) != window || frame->node.document == NULL)
 			return;
@@ -1687,13 +1786,144 @@ geometry_reveal(
 	}
 }
 
+/* Grows a target's box by its scroll-margin (negative margins leave no length, not less). */
+static void
+geometry_snap_area(
+	struct bind_box *box)
+{
+	box->x -= box->scroll_margin[3];
+	box->width += box->scroll_margin[3] + box->scroll_margin[1];
+	if (box->width < 0.0)
+		box->width = 0.0;
+	box->y -= box->scroll_margin[0];
+	box->height += box->scroll_margin[0] + box->scroll_margin[2];
+	if (box->height < 0.0)
+		box->height = 0.0;
+}
+
+/*
+ * Gives the alignment an axis takes for focus(): a target not wholly in view (nor over all the port) that has a
+ * scroll-snap-align is aligned as that says; anything else keeps the alignment asked.
+ */
+static int
+geometry_focus_align(
+	int align,
+	unsigned snap,
+	double t0,
+	double t1,
+	double s0,
+	double s1)
+{
+	if (align != ALIGN_CENTER_IF_NEEDED || snap == CSS_SNAP_ALIGN_NONE)
+		return align;
+	if ((t0 >= s0 && t1 <= s1) || (t0 <= s0 && t1 >= s1))
+		return align;
+	if (snap == CSS_SNAP_ALIGN_CENTER)
+		return ALIGN_CENTER;
+	if (snap == CSS_SNAP_ALIGN_END)
+		return ALIGN_END;
+
+	/* Succeeded: the start. */
+	return ALIGN_START;
+}
+
+/* Shrinks a span of a scrollport by the scroll-padding of its two sides; one that turns inside out is its middle. */
+static void
+geometry_port(
+	double *s0,
+	double *s1,
+	double near_pad,
+	double far_pad)
+{
+	*s0 += near_pad;
+	*s1 -= far_pad;
+	if (*s0 > *s1) {
+		*s0 = (*s0 + *s1) / 2.0;
+		*s1 = *s0;
+	}
+}
+
+/*
+ * Scrolls a window's document so that a box of it (in its document's pixels) is in view, in a port that is the viewport
+ * less the root element's scroll-padding; the host keeps the scroll inside what the document can be scrolled.
+ */
+static void
+geometry_reveal_document(
+	struct bind_window *window,
+	const struct bind_box *box,
+	int block_align,
+	int inline_align)
+{
+	struct dom_node *root;
+	struct bind_box held;
+	double scroll_x;
+	double scroll_y;
+	double s0;
+	double s1;
+	double t0;
+	double t1;
+	unsigned axes;
+	double x;
+	double y;
+	int x_align;
+	int y_align;
+
+	/* The root element gives the padding and the way the document scrolls (nothing of either without a box). */
+	for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+		continue;
+	memset(&held, 0, sizeof(held));
+	if (root != NULL && !geometry_box(window, (struct dom_element *)root, &held))
+		memset(&held, 0, sizeof(held));
+	x_align = held.vertical ? block_align : inline_align;
+	y_align = held.vertical ? inline_align : block_align;
+	geometry_scroll(window, &scroll_x, &scroll_y);
+
+	/* Across. */
+	t0 = box->x;
+	t1 = box->x + box->width;
+	s0 = scroll_x;
+	s1 = scroll_x + window->viewport_width;
+	geometry_port(&s0, &s1, held.scroll_padding[3], held.scroll_padding[1]);
+	x = scroll_x + geometry_align_distance(geometry_focus_align(x_align, box->snap_align[held.vertical ? 0 : 1], t0, t1, s0, s1),
+	    held.scroll_flip_x, t0, t1, s0, s1);
+
+	/* And down. */
+	t0 = box->y;
+	t1 = box->y + box->height;
+	s0 = scroll_y;
+	s1 = scroll_y + window->viewport_height;
+	geometry_port(&s0, &s1, held.scroll_padding[0], held.scroll_padding[2]);
+	y = scroll_y + geometry_align_distance(geometry_focus_align(y_align, box->snap_align[held.vertical ? 1 : 0], t0, t1, s0, s1),
+	    held.scroll_flip_y, t0, t1, s0, s1);
+	axes = 0U;
+	if (x != scroll_x)
+		axes |= 1U;
+	if (y != scroll_y)
+		axes |= 2U;
+	geometry_scroll_move(window, x, y, axes, 0);
+}
+
+/*
+ * Brings a fragment's target to the start of its scroll containers and document, as scrollIntoView() does, its
+ * scroll-margin and their scroll-padding and snap positions taken (bind.h); with stay, the frames above the
+ * target's do not move.
+ */
+void
+bind_scroll_target_into_view(
+	struct bind_window *window,
+	struct dom_element *element,
+	int stay)
+{
+	geometry_reveal(window, element, NULL, ALIGN_START, ALIGN_NEAREST, 0, stay);
+}
+
 /* Brings a focused element into view as focus() does (bind.h). */
 void
 bind_scroll_focus_into_view(
 	struct bind_window *window,
 	struct dom_element *element)
 {
-	geometry_reveal(window, element, NULL, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED, 0);
+	geometry_reveal(window, element, NULL, ALIGN_CENTER_IF_NEEDED, ALIGN_CENTER_IF_NEEDED, 0, 0);
 }
 
 /* Brings the caret, the focus end of the selection, into view (bind.h). */
@@ -1734,7 +1964,7 @@ bind_scroll_caret_into_view(
 		return;
 
 	/* The scroll containers, the document and the frames move to the nearer edge. */
-	geometry_reveal(window, (struct dom_element *)walk, &caret, ALIGN_NEAREST, ALIGN_NEAREST, 0);
+	geometry_reveal(window, (struct dom_element *)walk, &caret, ALIGN_NEAREST, ALIGN_NEAREST, 0, 0);
 }
 
 /* Reports how far the document is scrolled across (scrollX and pageXOffset). */
@@ -2250,7 +2480,7 @@ geometry_element_zoom(
 /*
  * Finds how far the document is scrolled once it is laid out as it now is: a
  * place past the start of the scroll range may be past its end, so the layout
- * is brought up to date first (a page at its top needs none).
+ * is brought up to date first (a page at its top needs none, unless it snaps).
  */
 static void
 geometry_scroll_current(
@@ -2260,10 +2490,12 @@ geometry_scroll_current(
 {
 	struct bind_box box;
 	struct dom_node *root;
+	int seen;
 
-	/* The origin is within any range. */
+	/* The origin is within any range; a new layout may still move a viewport that snaps away from it. */
 	geometry_scroll(window, x, y);
-	if (*x == 0.0 && *y == 0.0)
+	seen = css_snap_seen();
+	if (*x == 0.0 && *y == 0.0 && !seen)
 		return;
 
 	/* The root element's box has the page laid out. */
@@ -2313,7 +2545,7 @@ bind_window_scroll_move(
 	double x,
 	double y)
 {
-	geometry_scroll_move(window, x, y);
+	geometry_scroll_move(window, x, y, 0U, 0);
 }
 
 /* Rounds a measure to whole pixels, halves up. */
@@ -3455,13 +3687,31 @@ geometry_scroll_arguments(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
-/* Asks the host to scroll the document to a place (it keeps the place inside the document). */
+/*
+ * Asks the host to scroll the document to a place (it keeps the place inside the document).  The axes the script gave
+ * (1 across, 2 down; relative: the place is a distance from where the scroll is) go to a snap position of the
+ * viewport first when it snaps.
+ */
 static void
 geometry_scroll_move(
 	struct bind_window *window,
 	double x,
-	double y)
+	double y,
+	unsigned axes,
+	int relative)
 {
+	struct dom_node *root;
+	int seen;
+
+	/* A document whose root element snaps its viewport. */
+	seen = css_snap_seen();
+	if (seen && axes != 0U && window->host.snap_place != NULL && window->document != NULL) {
+		for (root = window->document->node.first_child; root != NULL && root->type != DOM_ELEMENT; root = root->next)
+			continue;
+		if (root != NULL)
+			(void)window->host.snap_place(window->host.context, (struct dom_element *)root, &x, &y, axes, relative);
+	}
+
 	/* A frame's document, which the host keeps inside it. */
 	if (window->frame != NULL) {
 		if (window->host.child_scroll_to != NULL)
@@ -3649,7 +3899,7 @@ bind_note_scroll(
 	/* The animations that only turn and were all out of sight may come into it: they are asked to take their step again. */
 	if (window->turns_unseen) {
 		window->turns_unseen = 0;
-		(void)bind_animation_sync(window, 5, NULL, NULL, 0.0, 0.0, 0.0);
+		(void)bind_animation_sync(window, 5, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	}
 	status = geometry_scroll_add(window, target, BIND_SCROLL_EVENT);
 	if (status == 0 && (!user || user == 3)) {

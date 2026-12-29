@@ -689,16 +689,22 @@ global_eval(
 {
 	vm_value source;
 	int is_string;
+	int is_code;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* Anything but a string is its own value. */
+	/* Anything but a string is its own value, but one the host says stands for code (which args[0] keeps). */
 	source = js_argument(args, count, 0);
 	*result = source;
 	is_string = vm_value_is_string(source);
-	if (!is_string)
-		return 0;
+	if (!is_string) {
+		is_code = 0;
+		if (realm->code_like != NULL)
+			is_code = realm->code_like(realm, source, &source);
+		if (!is_code)
+			return 0;
+	}
 
 	/* The string as global code, with the global object as this. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source), NULL, VM_VALUE_UNDEFINED,

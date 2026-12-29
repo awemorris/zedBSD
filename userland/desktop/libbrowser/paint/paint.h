@@ -850,6 +850,12 @@ struct paint_picker_row {
 	int bold;		/* an optgroup's label */
 	int disabled;
 	int active;		/* the highlighted row */
+	const uint16_t *aside;	/* a suggestion's label, at the right in grey (NULL: none) */
+	size_t aside_length;
+	layout_unit aside_width;
+	layout_unit text_width;	/* the text's, which the aside keeps clear of */
+	int has_swatch;		/* a colour's row has a swatch of it before the text */
+	uint32_t swatch;
 };
 
 /*
@@ -873,6 +879,55 @@ struct paint_picker {
 	long count;
 	long first;
 	long total;
+};
+
+/* How one cell of a calendar is drawn. */
+#define PAINT_CALENDAR_ACTIVE	1U	/* the chosen or highlighted one */
+#define PAINT_CALENDAR_HOVER	2U	/* under the pointer, or held down */
+#define PAINT_CALENDAR_DISABLED	4U
+#define PAINT_CALENDAR_DIM	8U	/* a day of another month, a title */
+#define PAINT_CALENDAR_TODAY	16U	/* a thin frame */
+#define PAINT_CALENDAR_FOCUS	32U	/* the keys are on it */
+
+/* The most UTF-16 units a cell shows. */
+#define PAINT_CALENDAR_UNITS	24
+
+/* One cell of the calendar of a date input: its place from the calendar's corner, its text from the cell's left, and how it is drawn. */
+struct paint_calendar_cell {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit text_x;
+	uint16_t text[PAINT_CALENDAR_UNITS];
+	size_t length;
+	unsigned flags;
+};
+
+/*
+ * The bubble of an invalid control's message, as the page placed it: its card,
+ * a line's height, the room around the text, the icon and the gap after it,
+ * the arrow and where it points from, whether the card is above the control,
+ * and the lines of the message.
+ */
+struct paint_bubble {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit row;
+	layout_unit pad;
+	layout_unit icon;
+	layout_unit gap;
+	layout_unit arrow;
+	layout_unit arrow_x;
+	int above;
+	float zoom;
+	struct text_font font;
+	const uint16_t *units;
+	size_t length;
+	const struct layout_text_line *lines;
+	long count;
 };
 
 /* The display list (list.c) and its scenes (scene.c). */
@@ -960,6 +1015,9 @@ int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, 
 int paint_add_box_clip(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box);
 int paint_add_unclip(struct paint_list *list, uint32_t pin);
 int paint_add_select_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker);
+int paint_add_calendar_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker,
+    const struct paint_calendar_cell *cells, size_t count);
+int paint_add_validation_bubble(struct paint_list *list, struct text_system *text, const struct paint_bubble *bubble);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);

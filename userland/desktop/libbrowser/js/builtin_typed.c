@@ -136,11 +136,13 @@ static int typed_get_own(struct vm_object *object, vm_value key, struct vm_prope
 static int typed_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int typed_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int typed_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int typed_get_index(struct vm_object *object, uint32_t index, vm_value *value);
+static int typed_put_index(struct vm_object *object, uint32_t index, vm_value value);
 static int typed_make_buffer(struct vm_realm *realm, size_t length, struct vm_object *prototype, vm_value *result);
 static int typed_alloc_buffer(struct vm_realm *realm, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
 
 static const struct vm_native_operations typed_operations = {
-	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL};
+	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL, typed_get_index, typed_put_index};
 
 /*
  * The page-language half of %TypedArray%.prototype (the walks over elements and the static makers).
@@ -1139,6 +1141,77 @@ typed_define(
 
 	/* Succeeded: one already converted value was stored without executing script. */
 	return 0;
+}
+
+/* Reads an element for a[i] without a property, unless its type needs an allocation for it. */
+static int
+typed_get_index(
+	struct vm_object *object,
+	uint32_t index,
+	vm_value *value)
+{
+	const struct typed_view *view;
+	const unsigned char *bytes;
+	uint32_t length;
+	int error;
+
+	/* A BigInt element is made anew, which only the ordinary way does. */
+	view = (const struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (view->type == TYPED_BIGINT64 || view->type == TYPED_BIGUINT64)
+		return 0;
+
+	/* Past the elements there is nothing to read; a detached or shrunk buffer leaves none. */
+	length = typed_view_length(view);
+	if (index >= length) {
+		*value = VM_VALUE_UNDEFINED;
+		return 1;
+	}
+
+	/* The element itself; a number is made without an allocation. */
+	bytes = view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type];
+	error = typed_load(view->realm->heap, bytes, (int)view->type, value);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the element is read. */
+	return 1;
+}
+
+/* Writes a number to an element for a[i] = v without a property; any other value is the ordinary way's to convert. */
+static int
+typed_put_index(
+	struct vm_object *object,
+	uint32_t index,
+	vm_value value)
+{
+	const struct typed_view *view;
+	unsigned char *bytes;
+	double number;
+	uint32_t length;
+	int is_number;
+
+	/* A BigInt type takes no number, and converting one to it throws. */
+	view = (const struct typed_view *)vm_value_as_cell(vm_object_now(object)->internal);
+	if (view->type == TYPED_BIGINT64 || view->type == TYPED_BIGUINT64)
+		return 0;
+
+	/* Only a number is stored as it is: converting anything else may run script. */
+	is_number = vm_value_is_number(value);
+	if (!is_number)
+		return 0;
+	number = vm_value_as_number(value);
+
+	/* Past the elements nothing is written. */
+	length = typed_view_length(view);
+	if (index >= length)
+		return 1;
+
+	/* The element takes the number, rounded or wrapped to its type. */
+	bytes = view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type];
+	typed_store((int)view->type, bytes, number, 0);
+
+	/* Succeeded: the element is written. */
+	return 1;
 }
 
 static int

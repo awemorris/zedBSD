@@ -332,6 +332,8 @@ static const struct bind_origin *media_document_origin(const struct page_media *
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
 static const struct img_bitmap *media_still_board(struct page_media *media);
 static void media_note_origin(struct page_media *media, const struct net_response *response);
+static int media_policy_hops(const struct page_media *media, struct net_send *send, struct wb_buffer *rules);
+static int media_policy_answered(struct page_media *media, const struct net_request *request, int error);
 static void media_note_origin_url(struct page_media *media, const char *url, int origin_changes);
 static int media_bar_height(int height);
 static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
@@ -1059,8 +1061,8 @@ page_media_picture(
 }
 
 /*
- * Makes the still a bitmap of a size (kept when it is that already): 1 when it is there, 0 when there is no memory
- * (the still then shows nothing).
+ * Makes the still a bitmap of a size whose pixels may be drawn into (kept when it is that already and nobody else
+ * holds them): 1 when it is there, 0 when there is no memory (the still then shows nothing).
  */
 static int
 media_still_size(
@@ -1068,7 +1070,8 @@ media_still_size(
 	int width,
 	int height)
 {
-	if (media->still.pixels != NULL && media->still.width == width && media->still.height == height)
+	if (media->still.pixels != NULL && media->still.width == width && media->still.height == height &&
+	    !img_bitmap_shared(&media->still))
 		return 1;
 	img_bitmap_release(&media->still);
 	media->still_from = MEDIA_STILL_NONE;
@@ -2227,10 +2230,12 @@ media_fetch_start(
 	struct net_send send;
 	struct net_response response;
 	struct wb_buffer final;
+	struct wb_buffer rules;
 	struct page *page;
 	int remote;
 	int own;
 	int given;
+	int refused;
 	int error;
 
 	/* The location kept. */
@@ -2238,6 +2243,18 @@ media_fetch_start(
 	media->location = strdup(location);
 	if (media->location == NULL)
 		return ENOMEM;
+
+	/* The window's media-src is asked, except about the media the page's document was made around. */
+	given = 0;
+	if (!wb_os_path_is_absolute(media->location))
+		given = media_given_wanted(media);
+	if (!given) {
+		refused = media_policy_refused(media, media->location, NULL);
+		if (refused) {
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			return 0;
+		}
+	}
 
 	/* A local file by its path, which only a document of the file profile reads: any other's source fails, whether or not the file exists. */
 	if (wb_os_path_is_absolute(media->location)) {
@@ -2252,7 +2269,6 @@ media_fetch_start(
 	}
 
 	/* The media the page's document was made around is played from the bytes of the page's response: nothing is fetched. */
-	given = media_given_wanted(media);
 	if (given) {
 		media_given(media);
 		return 0;
@@ -2271,9 +2287,13 @@ media_fetch_start(
 		}
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&final);
+		wb_buffer_init(&rules);
 		error = page_referrer_send(page, media_window(media), &final, &send);
 		if (error == 0)
+			error = media_policy_hops(media, &send, &rules);
+		if (error == 0)
 			error = net_loader_client_send(page_client(page), media->location, NET_FETCH_MEDIA, &send, media_arrived, media, &media->request);
+		wb_buffer_release(&rules);
 		wb_buffer_release(&final);
 		if (error != 0)
 			media_element_fail(media, BIND_MEDIA_ERR_NETWORK, "network error");
@@ -2291,6 +2311,16 @@ media_fetch_start(
 	else
 		error = page_fetch(page_cookies(page), page->base, media->location, &response.body, NULL);
 	net_http_set_kind(NET_FETCH_DOCUMENT);
+
+	/* Without the loader a redirect is followed before the policies can be asked: where it came to is judged after. */
+	if (error == 0 && remote && response.url.length != 0U && strcmp(wb_buffer_string(&response.url), media->location) != 0) {
+		refused = media_policy_refused(media, media->location, wb_buffer_string(&response.url));
+		if (refused) {
+			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+			net_response_release(&response);
+			return 0;
+		}
+	}
 	if (error == 0) {
 		media_note_origin(media, &response);
 		media_start(media, response.body.data, response.body.length);
@@ -2436,6 +2466,7 @@ media_fetch_clear(
 	media->local = 0;
 	media->answered = 0;
 	media->foreign = 0;
+	media->policy_told = 0;
 	media->preload = 0U;
 	media->range_started = 0;
 	media->range_mode = MEDIA_RANGE_UNKNOWN;
@@ -2854,6 +2885,111 @@ media_wake(
 }
 
 /*
+ * Asks the media-src of the element's window about a source: location is the
+ * one asked for, reached the one a redirect came to (NULL: none).  A refusal
+ * is told of as the policies report it, and a check that cannot be made
+ * refuses.  1 when the source is refused.
+ */
+int
+media_policy_refused(
+	struct page_media *media,
+	const char *location,
+	const char *reached)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	int allowed;
+	int error;
+
+	/* A window with no policy takes any source. */
+	window = media_window(media);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The source, or where its redirect led. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_MEDIA;
+	request.url = location;
+	if (reached != NULL) {
+		request.asked = location;
+		request.url = reached;
+		request.redirected = 1;
+	}
+	allowed = 0;
+	error = bind_csp_check(window, &request, &allowed, NULL);
+	if (error != 0 || !allowed)
+		return 1;
+
+	/* Succeeded: the source may be had. */
+	return 0;
+}
+
+/*
+ * Gives a request of a media the rules its redirects are asked against
+ * before they are followed; rules holds the text until the request is sent.
+ * 0 or ENOMEM.
+ */
+static int
+media_policy_hops(
+	const struct page_media *media,
+	struct net_send *send,
+	struct wb_buffer *rules)
+{
+	const struct bind_window *window;
+	int error;
+
+	/* A window with no policy asks nothing. */
+	window = media_window(media);
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The rules of media-src, when a policy that is enforced has them. */
+	error = bind_csp_hop_rules(window, BIND_CSP_MEDIA, rules);
+	if (error == 0 && rules->length != 0U) {
+		send->hop_check = bind_csp_hop_refused;
+		send->hop_rules = wb_buffer_string(rules);
+	}
+	return error;
+}
+
+/*
+ * Tells the policies of the redirect an answered request took: one they
+ * stopped, or (once in a fetching, for the policies that only report) one
+ * that was followed.  1 when the source is refused.
+ */
+static int
+media_policy_answered(
+	struct page_media *media,
+	const struct net_request *request,
+	int error)
+{
+	const struct net_response *response;
+	const char *reached;
+	int differs;
+
+	/* A redirect stopped before it was followed. */
+	if (error == EPERM) {
+		reached = net_request_stopped(request);
+		if (reached == NULL)
+			return 0;
+		(void)media_policy_refused(media, media->location, reached);
+		return 1;
+	}
+
+	/* A redirect that was followed. */
+	if (error != 0 || media->policy_told)
+		return 0;
+	response = net_request_response(request);
+	if (response->url.length == 0U)
+		return 0;
+	differs = strcmp(wb_buffer_string(&response->url), media->location);
+	if (differs == 0)
+		return 0;
+	media->policy_told = 1;
+	return media_policy_refused(media, media->location, wb_buffer_string(&response->url));
+}
+
+/*
  * Notes the origin a response of the media came from (the final URL, after
  * the redirects): the media is of the page's origin only while every answer
  * so far was.  What a canvas needs to know of a video it draws.
@@ -2912,11 +3048,17 @@ media_arrived_answer(
 	struct net_request *request)
 {
 	const struct net_response *response;
+	int refused;
 	int error;
 
 	/* A response with the media's bytes. */
 	error = net_request_error(request);
 	response = net_request_response(request);
+	refused = media_policy_answered(media, request, error);
+	if (refused) {
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
 	if (error == 0)
 		media_note_origin(media, response);
 	if (error == 0 && (response->status < 200 || response->status > 299))
@@ -3093,6 +3235,7 @@ media_range_send(
 {
 	struct media_fetch *fetch;
 	struct wb_buffer referrer;
+	struct wb_buffer rules;
 	struct net_send send;
 	char headers[MEDIA_RANGE_HEADERS_MAX];
 	int slot;
@@ -3121,9 +3264,13 @@ media_range_send(
 	send.method = "GET";
 	send.headers = headers;
 	wb_buffer_init(&referrer);
+	wb_buffer_init(&rules);
 	error = page_referrer_send(media->page, media_window(media), &referrer, &send);
 	if (error == 0)
+		error = media_policy_hops(media, &send, &rules);
+	if (error == 0)
 		error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_MEDIA, &send, media_range_arrived, fetch, &fetch->request);
+	wb_buffer_release(&rules);
 	wb_buffer_release(&referrer);
 	if (error != 0) {
 		fetch->busy = 0;
@@ -3175,11 +3322,18 @@ media_range_answer(
 	struct net_request *request)
 {
 	const struct net_response *response;
+	int refused;
 	int error;
 
 	/* Reads the request's result, and the origin of an answer that came. */
 	error = net_request_error(request);
 	response = net_request_response(request);
+	refused = media_policy_answered(media, request, error);
+	if (refused) {
+		media_range_give_up(media);
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
 	if (error == 0)
 		media_note_origin(media, response);
 

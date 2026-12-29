@@ -11,10 +11,11 @@
  *
  * kl_window_accept_drops turns the target on or off for the types the
  * window takes (KL_DROP_URIS as CF_HDROP, KL_DROP_IMAGE as the
- * registered "PNG" format, KL_DROP_TEXT as CF_UNICODETEXT).  DragEnter,
- * DragOver, DragLeave and Drop push KL_WINDOW_DROP_ENTER, _MOTION,
- * _LEAVE and _DROP in content coordinates, and kl_window_answer_drop's
- * reply sets the effect returned to OLE.
+ * registered "PNG" format, KL_DROP_TEXT as CF_UNICODETEXT, and
+ * KL_DROP_ANY for a data object of any format, none of which is read).
+ * DragEnter, DragOver, DragLeave and Drop push KL_WINDOW_DROP_ENTER,
+ * _MOTION, _LEAVE and _DROP in content coordinates, and
+ * kl_window_answer_drop's reply sets the effect returned to OLE.
  *
  * Drop reads and converts the dropped data before returning, because the
  * source's data object may be released as soon as Drop returns, while the
@@ -98,7 +99,7 @@ kl_window_accept_drops(
 	int failed;
 
 	/* A window, and only the types known. */
-	if (window == NULL || (types & ~(KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE)) != 0U)
+	if (window == NULL || (types & ~(KL_DROP_TEXT | KL_DROP_URIS | KL_DROP_IMAGE | KL_DROP_ANY)) != 0U)
 		return EINVAL;
 
 	/* Updates the accepted types. */
@@ -353,6 +354,10 @@ drop_offered_types(
 			offered |= KL_DROP_TEXT;
 	}
 
+	/* A data object always carries some format. */
+	if ((window->drop_types & KL_DROP_ANY) != 0U)
+		offered |= KL_DROP_ANY;
+
 	/* Returns the offered drop types bitmask. */
 	return offered;
 }
@@ -442,6 +447,10 @@ drop_pick_type(
 		return KL_DROP_IMAGE;
 	if ((offered & KL_DROP_TEXT) != 0U)
 		return KL_DROP_TEXT;
+
+	/* Any type: told, and nothing of it read. */
+	if ((offered & KL_DROP_ANY) != 0U)
+		return KL_DROP_ANY;
 	return 0U;
 }
 

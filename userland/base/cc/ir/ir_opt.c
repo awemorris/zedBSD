@@ -295,7 +295,6 @@ static int inst_has_side_effect(const struct ir_inst *inst);
 static unsigned sweep_dead_code(struct ir_func *func);
 static unsigned remove_unreachable(struct ir_func *func);
 static unsigned drop_blocks(struct ir_func *func, const unsigned char *keep);
-static void renumber_blocks(struct ir_func *func, const uint32_t *new_index);
 static unsigned simplify_branches(struct ir_func *func);
 static unsigned thread_empty_blocks(struct ir_func *func);
 static unsigned merge_straight_blocks(struct ir_func *func);
@@ -361,7 +360,9 @@ static const struct {
 	{ "address", IR_PASS_ADDRESS },
 	{ "fold-load", IR_PASS_FOLD_LOAD },
 	{ "loop-test", IR_PASS_LOOP_TEST },
-	{ "schedule", IR_PASS_SCHEDULE }
+	{ "schedule", IR_PASS_SCHEDULE },
+	{ "place-order", IR_PASS_PLACE_ORDER },
+	{ "test-branch", IR_PASS_TEST_BRANCH }
 };
 
 /*
@@ -381,7 +382,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes both -O2 and -Os run. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_SCHEDULE;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER | IR_PASS_TEST_BRANCH;
 
 	/* A copy of a loop's test makes the code larger, so only -O2 runs it. */
 	if (size == 0)
@@ -483,8 +484,14 @@ ir_opt_run(
 			ir_opt_simplify_cfg(symbol->func);
 		}
 
+		/* Folds constant address additions into loads, stores, and chained adds before block placement. */
+		(void)ir_fold_offsets(module, symbol->func);
+
 		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
 			avoid_float_registers(module, symbol->func);
+
+		/* Orders the blocks after all passes that add, remove, or split blocks have finished. */
+		(void)ir_place_blocks(symbol->func);
 	}
 }
 
@@ -1516,6 +1523,47 @@ ir_opt_function(
 	struct ir_func *func)
 {
 	optimize_function(func, module);
+}
+
+/*
+ * Updates every block's index and every terminator target after blocks are
+ * removed or reordered.
+ */
+void
+ir_renumber_blocks(
+	struct ir_func *func,
+	const uint32_t *new_index)
+{
+	struct ir_block *block;
+	struct ir_inst *terminator;
+	uint32_t *target;
+	uint32_t block_count;
+	uint32_t block_number;
+	unsigned target_count;
+	unsigned target_index;
+
+	/* Each block takes its place in the list as its number, and each terminator's targets the number their blocks now have. */
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		block->index = block_number;
+		terminator = ir_block_terminator(block);
+		if (terminator == NULL)
+			continue;
+
+		target_count = terminator_target_count(terminator);
+		for (target_index = 0;
+		     target_index < target_count;
+		     target_index++) {
+			target = terminator_target_at(terminator, target_index);
+			if (new_index[*target] == IR_NONE)
+				zc_internal_error(__FILE__, __LINE__, "a branch to a removed block");
+
+			*target = new_index[*target];
+		}
+	}
 }
 
 /*
@@ -2561,50 +2609,12 @@ drop_blocks(
 	zc_vec_truncate(&func->blocks, kept);
 
 	/* Gives the blocks their new numbers and points every branch at them. */
-	renumber_blocks(func, new_index);
+	ir_renumber_blocks(func, new_index);
 
 	free(new_index);
 
 	/* Reports how many blocks went. */
 	return block_count - kept;
-}
-
-/* Renumbers blocks and every block operand after removals. */
-static void
-renumber_blocks(
-	struct ir_func *func,
-	const uint32_t *new_index)
-{
-	struct ir_block *block;
-	struct ir_inst *terminator;
-	uint32_t *target;
-	uint32_t block_count;
-	uint32_t block_number;
-	unsigned target_count;
-	unsigned target_index;
-
-	/* Each block takes its place in the list as its number, and each terminator's targets the number their blocks now have. */
-	block_count = ir_block_count(func);
-	for (block_number = 0;
-	     block_number < block_count;
-	     block_number++) {
-		block = ir_block_at(func, block_number);
-		block->index = block_number;
-		terminator = ir_block_terminator(block);
-		if (terminator == NULL)
-			continue;
-
-		target_count = terminator_target_count(terminator);
-		for (target_index = 0;
-		     target_index < target_count;
-		     target_index++) {
-			target = terminator_target_at(terminator, target_index);
-			if (new_index[*target] == IR_NONE)
-				zc_internal_error(__FILE__, __LINE__, "a branch to a removed block");
-
-			*target = new_index[*target];
-		}
-	}
 }
 
 /*

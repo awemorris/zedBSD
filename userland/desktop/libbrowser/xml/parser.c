@@ -9,6 +9,8 @@
 
 #include "xml/xml.h"
 
+#include "html/entities.h"
+
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,7 +46,7 @@ struct xml_parser {
 	unsigned entity_depth;
 	int root_seen;
 	int doctype_seen;
-	int xhtml_nbsp;
+	int xhtml_entities;
 	unsigned flags;
 	struct xml_entity *entity_buckets[XML_ENTITY_BUCKETS];
 	size_t entity_expanded;
@@ -69,6 +71,7 @@ static int xml_name(struct xml_parser *parser, struct xml_units *name, struct xm
 static int xml_reference(struct xml_parser *parser, struct wb_units *units, int in_attr, struct xml_entity **deferred);
 static unsigned xml_entity_hash(struct xml_units name);
 static struct xml_entity *xml_entity_find(const struct xml_parser *parser, struct xml_units name);
+static const struct html_entity *xml_xhtml_entity(const struct xml_parser *parser, struct xml_units name);
 static int xml_entity_expand_attr(struct xml_parser *parser, struct xml_entity *entity, struct wb_units *units, unsigned depth);
 static int xml_entity_parse_content(struct xml_parser *parser, struct xml_entity *entity);
 static int xml_entity_value(struct xml_parser *parser, struct xml_units *value);
@@ -710,6 +713,62 @@ xml_name(
 	return 0;
 }
 
+/*
+ * The public identifiers whose documents have the HTML named references (the XHTML parsing rules of the HTML
+ * standard).
+ */
+static const char *const xhtml_public[] = {
+	"-//W3C//DTD XHTML 1.0 Transitional//EN", "-//W3C//DTD XHTML 1.1//EN", "-//W3C//DTD XHTML 1.0 Strict//EN",
+	"-//W3C//DTD XHTML 1.0 Frameset//EN", "-//W3C//DTD XHTML Basic 1.0//EN",
+	"-//W3C//DTD XHTML 1.1 plus MathML 2.0//EN", "-//W3C//DTD XHTML 1.1 plus MathML 2.0 plus SVG 1.1//EN",
+	"-//W3C//DTD MathML 2.0//EN", "-//WAPFORUM//DTD XHTML Mobile 1.0//EN"
+};
+
+/* Finds the HTML named reference of a name (terminated by ';') in an XHTML document, or NULL. */
+static const struct html_entity *
+xml_xhtml_entity(
+	const struct xml_parser *parser,
+	struct xml_units name)
+{
+	const char *entry;
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t at;
+	unsigned wanted;
+	int order;
+
+	if (!parser->xhtml_entities)
+		return NULL;
+	low = 0;
+	high = html_entity_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		entry = html_entities[middle].name;
+
+		/* The entry against the name and its ';', in byte order. */
+		order = 0;
+		for (at = 0; at <= name.length; at++) {
+			wanted = at < name.length ? name.data[at] : ';';
+			if ((unsigned char)entry[at] != wanted) {
+				order = (unsigned char)entry[at] < wanted ? -1 : 1;
+				break;
+			}
+		}
+		if (order == 0 && entry[name.length + 1U] != '\0')
+			order = 1;
+		if (order < 0)
+			low = middle + 1U;
+		else if (order > 0)
+			high = middle;
+		else
+			return &html_entities[middle];
+	}
+
+	/* Succeeded: no such name. */
+	return NULL;
+}
+
 /* Expands predefined/numeric XML references, or general entities (inline for attributes, deferred for content markup). */
 static int
 xml_reference(
@@ -720,6 +779,7 @@ xml_reference(
 {
 	struct xml_units name;
 	struct xml_entity *entity;
+	const struct html_entity *known;
 	const uint16_t *input;
 	size_t length;
 	size_t start;
@@ -809,14 +869,19 @@ xml_reference(
 		matched = xml_ascii(name, "quot", 0);
 		if (matched)
 			point = '"';
-		/* The XHTML 1.0 Strict DTD declares nbsp as U+00A0; other XML profiles do not. */
-		matched = parser->xhtml_nbsp && xml_ascii(name, "nbsp", 0);
-		if (matched)
-			point = 0xa0U;
 		if (point == 0) {
 			entity = xml_entity_find(parser, name);
-			if (entity == NULL)
-				return EINVAL;
+			if (entity == NULL) {
+				/* The XHTML DTDs declare the HTML names; other XML does not. */
+				known = xml_xhtml_entity(parser, name);
+				if (known == NULL)
+					return EINVAL;
+				parser->offset++;
+				status = xml_append_point(units, known->first);
+				if (status == 0 && known->second != 0)
+					status = xml_append_point(units, known->second);
+				return status;
+			}
 			parser->offset++;
 			if (!in_attr && deferred != NULL) {
 				*deferred = entity;
@@ -879,6 +944,7 @@ xml_entity_expand_attr(
 	unsigned depth)
 {
 	struct xml_entity *nested;
+	const struct html_entity *known;
 	struct xml_units name;
 	const uint16_t *data;
 	size_t length;
@@ -985,8 +1051,6 @@ xml_entity_expand_attr(
 			point = '\'';
 		else if (xml_ascii(name, "quot", 0))
 			point = '"';
-		else if (parser->xhtml_nbsp && xml_ascii(name, "nbsp", 0))
-			point = 0xa0U;
 		if (point != 0) {
 			if (parser->entity_expanded >= XML_ENTITY_EXPAND_MAX) {
 				status = EOVERFLOW;
@@ -997,6 +1061,18 @@ xml_entity_expand_attr(
 			continue;
 		}
 		nested = xml_entity_find(parser, name);
+		known = nested == NULL ? xml_xhtml_entity(parser, name) : NULL;
+		if (known != NULL) {
+			if (parser->entity_expanded >= XML_ENTITY_EXPAND_MAX) {
+				status = EOVERFLOW;
+				break;
+			}
+			parser->entity_expanded++;
+			status = xml_append_point(units, known->first);
+			if (status == 0 && known->second != 0)
+				status = xml_append_point(units, known->second);
+			continue;
+		}
 		if (nested == NULL) {
 			status = EINVAL;
 			break;
@@ -2206,6 +2282,7 @@ xml_doctype(
 	size_t length;
 	int public_id;
 	int status;
+	size_t index;
 
 	if (parser->open->type != XML_DOCUMENT || parser->root_seen || parser->doctype_seen)
 		return EINVAL;
@@ -2268,8 +2345,13 @@ xml_doctype(
 	node->prefix = public_name;
 	node->local = system_name;
 	parser->doctype_seen = 1;
-	parser->xhtml_nbsp = public_id && xml_ascii(name, "html", 0) &&
-	    xml_ascii(public_name, "-//W3C//DTD XHTML 1.0 Strict//EN", 0);
+	parser->xhtml_entities = 0;
+	if (public_id && xml_ascii(name, "html", 0)) {
+		for (index = 0; index < sizeof(xhtml_public) / sizeof(xhtml_public[0]); index++) {
+			if (xml_ascii(public_name, xhtml_public[index], 0))
+				parser->xhtml_entities = 1;
+		}
+	}
 	return 0;
 }
 

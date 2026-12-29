@@ -99,6 +99,10 @@ struct img_area_span {
 #define IMG_RAMP_WIDTH		512
 #define IMG_RAMP_ROWS_MAX	256
 
+/* The sides of a vector picture that have no size of their own (img_bitmap's missing_sides). */
+#define IMG_NO_WIDTH	1
+#define IMG_NO_HEIGHT	2
+
 /*
  * A gradient's color ramp, kept in a bitmap of IMG_RAMP_WIDTH by rows texels, and the geometry that gives a place
  * on a drawn rectangle its texel (paint/gradient.c makes it).  A bitmap with kind IMG_RAMP_NONE is a picture.
@@ -146,6 +150,8 @@ struct img_bitmap {
 	int front_row;
 	/* Set for a vector picture that has no size and no ratio of its own (the default size stands in). */
 	int no_ratio;
+	/* For a vector picture with no viewBox, the sides its attributes give no size (IMG_NO_WIDTH, IMG_NO_HEIGHT); 0 for any other. */
+	int missing_sides;
 	/* A vector picture whose width or height attribute is zero, or that is drawn smaller than its attributes' size, has that natural size apart from its bitmap's (has_natural). */
 	int has_natural;
 	int natural_width;
@@ -235,6 +241,7 @@ img_bitmap_drawn(
 /* Decoding (decode.c, and one file per kind). */
 enum img_kind img_sniff(const unsigned char *bytes, size_t length);
 int img_decode(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
+int img_type_supported(const char *type);
 int img_probe(const unsigned char *bytes, size_t length, int *width, int *height);
 int img_probe_webp(const unsigned char *bytes, size_t length, int *width, int *height);
 void img_bitmap_release(struct img_bitmap *bitmap);

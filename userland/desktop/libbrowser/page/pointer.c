@@ -1982,6 +1982,11 @@ page_pointer_touch(
 		error = pointer_touch_down(page, contact, pointer);
 		if (error != 0)
 			return error;
+
+		/* Two fingers on a PDF viewer are its pinch: the second keeps the page from scrolling under them. */
+		state = pointer_touch_find(page, contact);
+		if (state != NULL && state->over != NULL && page_pdf_finger(page, &state->over->node, what, contact, pointer))
+			*actions &= ~CSS_TOUCH_ALLOW_ALL;
 		return 0;
 	}
 
@@ -2009,6 +2014,9 @@ page_pointer_touch(
 	}
 	if (error != 0)
 		return error;
+
+	/* A PDF viewer that follows the finger sees it too (the pointer is gone by now when it was lifted). */
+	(void)page_pdf_finger(page, NULL, what, contact, pointer);
 
 	/* Succeeded: the events are dispatched. */
 	return 0;
@@ -2468,6 +2476,44 @@ page_pointer_put_away(
 	/* Each pointer but the mouse's, which stays. */
 	for (index = 1; index < PAGE_POINTERS_MAX; index++)
 		pointer_touch_free(&page->pointers[index]);
+
+	/* A drag of the page's goes too. */
+	page_drag_forget(page);
+}
+
+/* Gives the mouse's press up for a drag: the page hears pointercancel, then nothing more of the press (page.h). */
+int
+page_pointer_give_up(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct page_pointer_state *state;
+	struct dom_node *target;
+	int canceled;
+	int blank;
+	int fired;
+	int error;
+
+	/* Where the pointer is: the element that captured it, or the one under it. */
+	state = &page->pointers[0];
+	error = pointer_target(page, state, pointer, 0, &target, &blank);
+	if (error != 0)
+		return error;
+
+	/* pointercancel, which cannot be canceled (none in a blank document, where nothing listens). */
+	fired = 0;
+	if (target != NULL && !blank)
+		fired = pointer_event(page, state, target, "pointercancel", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, pointer, 0, 0U, NULL, &canceled);
+
+	/* The press goes even when the event failed. */
+	error = pointer_cancel(page, state, pointer);
+	if (fired != 0)
+		return fired;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the press is given up. */
+	return 0;
 }
 
 /* Finds what the page keeps of the finger that was lifted last with a number, or NULL. */

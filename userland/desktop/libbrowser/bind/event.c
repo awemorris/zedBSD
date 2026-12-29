@@ -4810,6 +4810,70 @@ event_init_ui(
 	return 0;
 }
 
+/*
+ * The prelude's side of initMessageEvent: the event, then the type, bubbles, cancelable, data, origin,
+ * lastEventId, source and ports, which it converted.  An event being dispatched keeps its state.
+ */
+int
+bind_event_init_message(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct vm_string *type;
+	struct vm_string *origin;
+	struct vm_string *last_id;
+	struct vm_cell *root;
+	vm_value kept;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &kept);
+
+	/* The receiver must be a genuine MessageEvent. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_event_this(realm, js_argument(args, count, 0), BIND_MESSAGE_EVENT, &event);
+	if (status != 0)
+		return status;
+
+	/* The strings, the event kept while they are made. */
+	root = vm_value_as_cell(js_argument(args, count, 0));
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = bind_to_atom(realm, js_argument(args, count, 1), 0, &type);
+	if (status == 0)
+		status = bind_to_string(realm, js_argument(args, count, 5), &origin);
+	if (status == 0) {
+		kept = vm_value_cell(origin);
+		status = bind_to_string(realm, js_argument(args, count, 6), &last_id);
+	}
+	if (status == 0 && !event->dispatching) {
+		bind_event_initialize(realm->heap, event, type, vm_to_boolean(js_argument(args, count, 2)), vm_to_boolean(js_argument(args, count, 3)));
+		event->detail = js_argument(args, count, 4);
+		vm_heap_barrier_value(realm->heap, &event->cell, event->detail);
+		event->origin = origin;
+		vm_heap_barrier(realm->heap, &event->cell, origin);
+		event->last_event_id = last_id;
+		vm_heap_barrier(realm->heap, &event->cell, last_id);
+		event->source = js_argument(args, count, 7);
+		vm_heap_barrier_value(realm->heap, &event->cell, event->source);
+		event->ports = js_argument(args, count, 8);
+		vm_heap_barrier_value(realm->heap, &event->cell, event->ports);
+	}
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event may be dispatched. */
+	return 0;
+}
+
 /* Initializes a CustomEvent: the base fields and the detail, after every conversion has succeeded. */
 static int
 event_init_custom(

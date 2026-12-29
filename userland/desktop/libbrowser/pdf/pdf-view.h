@@ -58,10 +58,52 @@ int pdf_view_apply(struct page_pdf *first);
 
 /*
  * Brings the viewers up to where their screens are: whether each shows (for a
- * frame's, seen(context, frame) says so), and the tiles it asks.  Returns 1
- * when a list is to be painted again.
+ * frame's, seen(context, frame) says so), the number of the page at the top
+ * (not written while its field is the focused element), and the tiles it
+ * asks.  Returns 1 when a list is to be painted again.
  */
-int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context);
+int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context, const struct dom_element *focused);
+
+/*
+ * Does what a button of a viewer does, or goes to the page its number's field
+ * holds (Enter in it).  Nothing else of the viewer's controls does anything.
+ */
+void pdf_view_activate(struct page_pdf *pdf, struct dom_element *element);
+
+/* What a finger did, for pdf_view_finger (the numbers of PAGE_TOUCH_*). */
+#define PDF_VIEW_FINGER_DOWN	0
+#define PDF_VIEW_FINGER_MOVE	1
+#define PDF_VIEW_FINGER_UP	2
+#define PDF_VIEW_FINGER_CANCEL	3
+
+/* The password field of a viewer of the page's own document that is to be focused (given once), or NULL. */
+struct dom_element *pdf_view_focus_take(struct page_pdf *first);
+
+/*
+ * Takes what a finger did on a viewer's window, at a place of its viewport in
+ * device pixels; on_pages says that one going down went down on the box of the
+ * pages.  Two fingers pinch (the zoom follows their distance, around the point
+ * between them; taken away, it goes back), and two taps in a row on the pages
+ * switch between the window's width and 200 %.  Returns 1 when another finger
+ * of the viewer's is down too: the fingers are then not to scroll the page.
+ */
+int pdf_view_finger(struct page_pdf *pdf, int what, uint32_t contact, double x, double y, int on_pages);
+
+/* The document whose viewer follows a finger of the number, or NULL. */
+struct dom_document *pdf_view_finger_document(const struct page_pdf *first, uint32_t contact);
+
+/* Zooms for a turn of the wheel under Control, around the pointer (device pixels of the viewport; delta_y as the wheel event's). */
+void pdf_view_wheel(struct page_pdf *pdf, double x, double y, double delta_y);
+
+/* How long in milliseconds until a viewer's zoom has rested and its tiles are asked, or -1. */
+int pdf_view_timeout(const struct page_pdf *first);
+
+/*
+ * Takes a key the viewer of the focused document has an action for: zooming
+ * with Control, and the left and right arrows when the pages are wider than
+ * the window.  modifiers are BIND_MOD_*.  Returns 1 when it took it.
+ */
+int pdf_view_key(struct page_pdf *pdf, const char *key, unsigned modifiers);
 
 /*
  * Whether a viewer's window has a size or scale other than the one its pages

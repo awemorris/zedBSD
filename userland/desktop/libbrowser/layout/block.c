@@ -900,6 +900,35 @@ layout_center_button(
 			continue;
 		}
 		child->y += shift;
+
+		/* An inline box's own place is its lines', but what stands inside it is placed from the button. */
+		if (child->kind == LAYOUT_INLINE)
+			layout_shift_inline_content(child, shift);
+	}
+}
+
+/*
+ * Moves down the floats and the inline blocks inside an inline box, however
+ * deep in inline boxes they are: they are placed from the block that holds the
+ * lines, and move when its lines do.  A box out of the flow is left, as its
+ * static position is found from the lines later.
+ */
+void
+layout_shift_inline_content(
+	struct layout_box *box,
+	layout_unit shift)
+{
+	struct layout_box *child;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+
+		/* One placed from the block carries its own content with it; another inline box is searched through. */
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign)
+			child->y += shift;
+		else if (child->kind == LAYOUT_INLINE)
+			layout_shift_inline_content(child, shift);
 	}
 }
 

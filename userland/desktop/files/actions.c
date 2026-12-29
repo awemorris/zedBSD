@@ -8,7 +8,7 @@
 /*
  * The file operations of files as the user asks for them: cut,
  * copy and paste, duplicate, move to the trash, delete, put back, empty the
- * trash, new folder, rename, undo and redo (spec §15, §22〜§24, §31, §33).
+ * trash, new folder, rename, undo and redo.
  *
  * The keyboard, the menus and the buttons all call these.  The ones that
  * take time start a task (task.c), which the main loop moves on a slice at
@@ -38,14 +38,17 @@
 
 static int actions_start(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing);
 static void actions_queue(struct fm_app *app, struct fm_task *task);
+static int actions_collision_target(const struct fm_task *task, size_t index, char *target, size_t size);
 static size_t actions_collision_next(const struct fm_task *task, size_t from);
 static void actions_collision_ask(struct fm_app *app);
 static void actions_collision_merge(struct fm_app *app, struct fm_task *task);
 static unsigned actions_collision_default(const struct fm_app *app);
 static void actions_collision_go_on(struct fm_app *app, struct fm_task *task, size_t next);
-static void actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
+static struct fm_task *actions_redo_pairs(struct fm_app *app, unsigned kind, char *const *from, char *const *to, size_t count);
 static void actions_finish(struct fm_app *app, struct fm_task *task);
 static void actions_record(struct fm_app *app, struct fm_task *task);
+static void actions_record_folders(struct fm_app *app, const struct fm_task *task, size_t owner, int all_failed);
+static void actions_drop_empty_folder(const char *path);
 static void actions_select_after(struct fm_app *app, char *const *paths, size_t count);
 static void actions_ask(struct fm_app *app, unsigned dialog, char **paths, size_t count);
 static void actions_clear_recents_now(struct fm_app *app);
@@ -53,6 +56,7 @@ static void actions_undo_item(struct fm_app *app, struct fm_undo_item *item, int
 static void actions_undo_replaced(struct fm_app *app, const struct fm_undo_item *item, int redo, const char *trash);
 static int actions_undo_possible(const struct fm_undo_item *item, int redo);
 static void actions_parent(const char *path, char *parent, size_t size);
+static void actions_format_path_message(char *out, size_t out_size, const char *prefix, const char *path, const char *suffix);
 static void actions_error(struct fm_app *app, const char *what, int error, const char *path);
 
 /*
@@ -252,7 +256,7 @@ fm_action_empty_trash(
 	char **paths;
 	size_t index;
 
-	/* The items of every trash (the home trash's and the volumes', ws127-p003). */
+	/* The items of every trash (the home trash's and the volumes'). */
 	memset(&listing, 0, sizeof(listing));
 	(void)fm_dir_read_trash(&listing);
 	if (listing.count == 0) {
@@ -280,8 +284,8 @@ fm_action_empty_trash(
 }
 
 /*
- * Asks whether to empty the desktop's recent list (Clear Recents, q824;
- * ws177-p008: a press by mistake is caught by the question): the answer
+ * Asks whether to empty the desktop's recent list (Clear Recents, so a
+ * press by mistake is caught by the question): the answer
  * comes to fm_action_confirm.
  */
 void
@@ -306,7 +310,7 @@ fm_action_confirm(
 {
 	unsigned dialog;
 
-	/* A question about a taken name: Enter merges two folders or keeps both (ws035-p115), Esc stops the operation. */
+	/* A question about a taken name: Enter merges two folders or keeps both, Esc stops the operation. */
 	if (app->dialog == FM_DIALOG_COLLISION) {
 		if (confirmed != 0)
 			fm_action_collision(app, actions_collision_default(app));
@@ -315,13 +319,13 @@ fm_action_confirm(
 		return;
 	}
 
-	/* A question whether to mount a device: Enter mounts, Esc does not (ws132-p009). */
+	/* A question whether to mount a device: Enter mounts, Esc does not. */
 	if (app->dialog == FM_DIALOG_MOUNT) {
 		fm_devices_mount_answer(app, confirmed);
 		return;
 	}
 
-	/* A question whether to clear Recents: the list emptied only when it is answered yes (ws177-p008). */
+	/* A question whether to clear Recents: the list emptied only when it is answered yes. */
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS) {
 		app->dialog = FM_DIALOG_NONE;
 		app->dialog_count = 0;
@@ -853,6 +857,7 @@ actions_collision_ask(
 
 	/* The question, over the window. */
 	app->dialog = FM_DIALOG_COLLISION;
+	app->collision_forever = 0;
 	app->dirty = 1;
 
 	/* The log line the tests wait for: which name, and how many conflicts are left with it. */
@@ -876,8 +881,12 @@ actions_finish(
 	const char *reason;
 	const char *name;
 	const char *stays;
-	char message[FM_PATH_MAX + 160];
-	char told[FM_PATH_MAX + 224];
+	char prefix[96];
+	char suffix[160];
+	char message[160];
+	char stranded_prefix[64];
+	char told[256];
+	size_t message_limit;
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -885,10 +894,19 @@ actions_finish(
 		state = "cancelled";
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
+	/* Prepares any stranded-trash prefix first so the failure reason still fits in the status pill. */
+	stranded_prefix[0] = '\0';
+	if (task->stranded != 0U) {
+		if (task->stranded == 1U)
+			snprintf(stranded_prefix, sizeof(stranded_prefix), "The replaced item is in the Trash. ");
+		else
+			snprintf(stranded_prefix, sizeof(stranded_prefix), "%u replaced items are in the Trash. ", task->stranded);
+	}
+
 	/*
 	 * A failure is told: what failed first and why, and how many failures
 	 * there were; after a move, that what it did not move is where it was.
-	 * The count and the name come first, since the message is short.
+	 * Long paths are shortened in the middle so the reason stays visible.
 	 */
 	message[0] = '\0';
 	if (task->error != 0) {
@@ -906,21 +924,28 @@ actions_finish(
 		if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
 			stays = ". What was not moved is still in its old place";
 
+		/* Leaves room for any stranded prefix inside the 160-byte status pill. */
+		message_limit = sizeof(app->message);
+		if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
+			message_limit -= strlen(stranded_prefix);
+
 		/* The words for one failure or several. */
-		if (task->error_count > 1U)
-			snprintf(message, sizeof(message), "Couldn't finish: %u problems, first %s: %s%s", task->error_count, name, reason, stays);
-		else if (task->error_changed != 0)
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), name, reason, stays);
-		else
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), task->error_path, reason, stays);
+		snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
+		if (task->error_count > 1U) {
+			snprintf(prefix, sizeof(prefix), "Couldn't finish: %u problems, first ", task->error_count);
+			actions_format_path_message(message, message_limit, prefix, name, suffix);
+		} else if (task->error_changed != 0) {
+			snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+			actions_format_path_message(message, message_limit, prefix, name, suffix);
+		} else {
+			snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+			actions_format_path_message(message, message_limit, prefix, task->error_path, suffix);
+		}
 	}
 
 	/* A replaced item left in the trash is told first; then the failure. */
-	if (task->stranded != 0U) {
-		if (task->stranded == 1U)
-			snprintf(told, sizeof(told), "The replaced item is in the Trash. %s", message);
-		else
-			snprintf(told, sizeof(told), "%u replaced items are in the Trash. %s", task->stranded, message);
+	if (stranded_prefix[0] != '\0') {
+		snprintf(told, sizeof(told), "%s%s", stranded_prefix, message);
 		fm_ui_message(app, told);
 	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
@@ -941,6 +966,7 @@ actions_record(
 	struct fm_app *app,
 	struct fm_task *task)
 {
+	char trash[FM_PATH_MAX];
 	char **from;
 	char **to;
 	char **replaced;
@@ -986,6 +1012,7 @@ actions_record(
 				continue;
 			if (task->kind == FM_TASK_TRASH) {
 				fm_undo_push(&app->undo, FM_UNDO_MOVE, part_count, part_from, part_to);
+				actions_record_folders(app, task, index, 0);
 			} else {
 				for (part_at = 0U; part_at < part_count && count < capacity; part_at++) {
 					from[count] = part_from[part_at];
@@ -1003,6 +1030,11 @@ actions_record(
 		if (task->results[index] == NULL)
 			continue;
 
+		/* A copy onto a disk with no usable trash cannot be undone by moving the copy to the Trash. */
+		if ((task->kind == FM_TASK_COPY || task->kind == FM_TASK_DUPLICATE) &&
+		    fm_trash_for(task->results[index], trash, sizeof(trash)) != 0)
+			continue;
+
 		/* An item already where it was asked to go changed nothing. */
 		stayed = strcmp(task->sources[index], task->results[index]);
 		if (stayed == 0)
@@ -1015,17 +1047,67 @@ actions_record(
 		count++;
 	}
 
-	/* A change with something in it is recorded, with the replaced items when there are any. */
+	/* A change with something in it is recorded, with the replaced items and partial-move folders when any. */
 	if (count != 0) {
 		fm_undo_push(&app->undo, kind, count, from, to);
 		if (replacing != 0)
 			fm_undo_set_replaced(&app->undo, replaced, count);
+		if (task->kind == FM_TASK_MOVE)
+			actions_record_folders(app, task, 0U, 1);
 	}
 
 	/* The tables; the paths in them are the task's. */
 	free(from);
 	free(to);
 	free(replaced);
+}
+
+/* Collects destination folders created by a partially-failed move or trash and attaches them to the newest undo item. */
+static void
+actions_record_folders(
+	struct fm_app *app,
+	const struct fm_task *task,
+	size_t owner,
+	int all_failed)
+{
+	char **folders;
+	size_t folder_count;
+	size_t capacity;
+	size_t index;
+
+	/* Allocates pointer storage bounded by the per-item limit. */
+	capacity = task->step_count;
+	if (capacity > FM_UNDO_FOLDERS_MAX)
+		capacity = FM_UNDO_FOLDERS_MAX;
+	if (capacity == 0U)
+		return;
+	folders = calloc(capacity, sizeof(char *));
+	if (folders == NULL)
+		return;
+
+	/* Records created destination folders in creation order up to FM_UNDO_FOLDERS_MAX. */
+	folder_count = 0U;
+	for (index = 0U; index < task->step_count && folder_count < FM_UNDO_FOLDERS_MAX; index++) {
+		if (task->steps[index].kind != FM_STEP_MKDIR || task->steps[index].done == 0)
+			continue;
+		if (task->steps[index].target == NULL)
+			continue;
+		if (all_failed == 0) {
+			if (task->steps[index].owner != owner)
+				continue;
+		} else {
+			if (fm_task_done(task, task->steps[index].owner) != 0)
+				continue;
+		}
+
+		/* Keeps the step's target pointer until fm_undo_set_folders copies it. */
+		folders[folder_count] = task->steps[index].target;
+		folder_count++;
+	}
+
+	if (folder_count != 0U)
+		fm_undo_set_folders(&app->undo, folders, folder_count);
+	free(folders);
 }
 
 /* Keeps paths to select once the folder is read again (NULL entries are left out). */
@@ -1084,6 +1166,7 @@ actions_undo_item(
 	struct fm_undo_item *item,
 	int redo)
 {
+	struct fm_task *task;
 	char trash[FM_PATH_MAX];
 	char parent[FM_PATH_MAX];
 	char **exdev_from;
@@ -1129,7 +1212,7 @@ actions_undo_item(
 			if (same == 0)
 				continue;
 
-			/* An item goes back into its folder, made again when a merge removed it (ws035-p115). */
+			/* An item goes back into its folder, made again when a merge removed it. */
 			if (redo == 0) {
 				actions_parent(item->from[index], parent, sizeof(parent));
 				(void)fm_ops_mkdir_parents(parent);
@@ -1168,8 +1251,17 @@ actions_undo_item(
 		}
 
 		/* Starts one move task for every cross-device item, regardless of FM_TASKS. */
-		if (exdev_count != 0U)
-			actions_redo_pairs(app, FM_TASK_MOVE, exdev_from, exdev_to, exdev_count);
+		if (exdev_count != 0U) {
+			task = actions_redo_pairs(app, FM_TASK_MOVE, exdev_from, exdev_to, exdev_count);
+			if (task != NULL && redo == 0) {
+				for (index = 0U; index < item->folder_count; index++)
+					(void)fm_task_add_empty_folder(task, item->folders[index]);
+			}
+		} else if (redo == 0 && item->folder_count != 0U) {
+			/* Removes empty created folders deepest-first when all items moved back synchronously. */
+			for (index = item->folder_count; index > 0U; index--)
+				actions_drop_empty_folder(item->folders[index - 1U]);
+		}
 		free(exdev_from);
 		free(exdev_to);
 
@@ -1327,6 +1419,60 @@ actions_parent(
 	(void)fm_path_parent(path, parent, size);
 }
 
+/* Formats prefix + path + suffix into out, middle-truncating path with a UTF-8 ellipsis when needed. */
+static void
+actions_format_path_message(
+	char *out,
+	size_t out_size,
+	const char *prefix,
+	const char *path,
+	const char *suffix)
+{
+	size_t prefix_len;
+	size_t path_len;
+	size_t suffix_len;
+	size_t budget;
+	size_t avail;
+	size_t head;
+	size_t tail;
+	size_t tail_start;
+
+	/* Uses the full path directly whenever the whole message fits in out. */
+	prefix_len = strlen(prefix);
+	path_len = strlen(path);
+	suffix_len = strlen(suffix);
+	if (out_size == 0U)
+		return;
+	if (prefix_len + path_len + suffix_len < out_size) {
+		snprintf(out, out_size, "%s%s%s", prefix, path, suffix);
+		return;
+	}
+
+	/* Computes how many bytes remain for the middle-shortened path. */
+	budget = 0U;
+	if (out_size > 1U + prefix_len + suffix_len)
+		budget = out_size - 1U - prefix_len - suffix_len;
+
+	/* Without enough room for an ellipsis, keeps the prefix and reason without splitting UTF-8. */
+	if (budget < 3U) {
+		snprintf(out, out_size, "%s%s", prefix, suffix);
+		return;
+	}
+
+	/* Splits available path bytes into head and tail on UTF-8 character boundaries around "…". */
+	avail = budget - 3U;
+	head = avail / 3U;
+	tail = avail - head;
+	while (head > 0U && ((unsigned char)path[head] & 0xc0U) == 0x80U)
+		head--;
+	tail_start = path_len - tail;
+	while (tail_start < path_len && ((unsigned char)path[tail_start] & 0xc0U) == 0x80U)
+		tail_start++;
+
+	/* Assembles the shortened message with the full reason suffix preserved. */
+	snprintf(out, out_size, "%s%.*s\xe2\x80\xa6%s%s", prefix, (int)head, path, path + tail_start, suffix);
+}
+
 /* Tells a failure in the status pill: what failed, where, and why. */
 static void
 actions_error(
@@ -1335,13 +1481,18 @@ actions_error(
 	int error,
 	const char *path)
 {
-	char message[FM_PATH_MAX + 128];
+	char prefix[160];
+	char suffix[160];
+	char message[160];
 
 	/* One line: what, the path when there is one, and the reason. */
-	if (path[0] != '\0')
-		snprintf(message, sizeof(message), "%s: %s: %s", what, path, strerror(error));
-	else
+	if (path[0] != '\0') {
+		snprintf(prefix, sizeof(prefix), "%s: ", what);
+		snprintf(suffix, sizeof(suffix), ": %s", strerror(error));
+		actions_format_path_message(message, sizeof(app->message), prefix, path, suffix);
+	} else {
 		snprintf(message, sizeof(message), "%s: %s", what, strerror(error));
+	}
 	fm_ui_message(app, message);
 }
 
@@ -1374,7 +1525,7 @@ fm_action_transfer(
  * Answers the question about a taken name (FM_COLLISION_*): for the source
  * asked about, or with "apply to all" for it and every later source whose
  * name is taken.  A merge puts the folder's contents in its place, asked
- * about in turn (ws035-p115).  The next such source is asked about; when
+ * about in turn.  The next such source is asked about; when
  * none is left the operation starts.
  */
 void
@@ -1383,36 +1534,70 @@ fm_action_collision(
 	unsigned answer)
 {
 	struct fm_task *task;
+	struct stat first_status;
+	struct stat item_status;
+	char target[FM_PATH_MAX];
+	char trash[FM_PATH_MAX];
 	const char *word;
 	size_t index;
 	size_t next;
 	int collides;
 	int can_merge;
 	int doubled;
+	int has_first_dev;
+	int same_dev;
+	int error;
 
 	/* No question about names. */
 	task = app->collision_task;
 	if (task == NULL || app->dialog != FM_DIALOG_COLLISION)
 		return;
 
-	/* A merge of what is not two folders keeps both instead (only a folder's question offers it). */
-	if (answer == FM_COLLISION_MERGE) {
-		can_merge = fm_task_can_merge(task, app->collision_index);
-		if (can_merge == 0)
+	/* On the permanent-delete confirmation screen, Replace means Delete and Replace, and Merge is absent. */
+	if (app->collision_forever != 0) {
+		if (answer == FM_COLLISION_REPLACE)
+			answer = FM_COLLISION_REPLACE_FOREVER;
+		else if (answer == FM_COLLISION_MERGE)
 			answer = FM_COLLISION_KEEP_BOTH;
-	}
+	} else {
+		/* A merge of what is not two folders keeps both instead (only a folder's question offers it). */
+		if (answer == FM_COLLISION_MERGE) {
+			can_merge = fm_task_can_merge(task, app->collision_index);
+			if (can_merge == 0)
+				answer = FM_COLLISION_KEEP_BOTH;
+		}
 
-	/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
-	if (answer == FM_COLLISION_REPLACE) {
-		doubled = fm_task_doubled(task, app->collision_index);
-		if (doubled != 0)
-			answer = FM_COLLISION_KEEP_BOTH;
+		/* Treat a direct permanent-replace request as an ordinary replace so it goes through the trash check. */
+		if (answer == FM_COLLISION_REPLACE_FOREVER)
+			answer = FM_COLLISION_REPLACE;
+
+		/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
+		if (answer == FM_COLLISION_REPLACE) {
+			doubled = fm_task_doubled(task, app->collision_index);
+			if (doubled != 0)
+				answer = FM_COLLISION_KEEP_BOTH;
+		}
+
+		/* Checks whether the replaced item has a Trash; without one, switches to the permanent-delete confirmation. */
+		if (answer == FM_COLLISION_REPLACE) {
+			error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+			if (error == 0)
+				error = fm_trash_for(target, trash, sizeof(trash));
+			if (error != 0) {
+				app->collision_forever = 1;
+				app->dirty = 1;
+				fm_log("DIALOG collision forever index=%lu", (unsigned long)app->collision_index);
+				return;
+			}
+		}
 	}
 
 	/* The words of the answer for the log. */
 	word = "keep";
 	if (answer == FM_COLLISION_REPLACE)
 		word = "replace";
+	else if (answer == FM_COLLISION_REPLACE_FOREVER)
+		word = "replace_forever";
 	else if (answer == FM_COLLISION_SKIP)
 		word = "skip";
 	else if (answer == FM_COLLISION_MERGE)
@@ -1423,6 +1608,19 @@ fm_action_collision(
 	if (answer == FM_COLLISION_MERGE) {
 		actions_collision_merge(app, task);
 		return;
+	}
+
+	/*
+	 * Samples the current conflict's device so "apply to all" with permanent
+	 * replacement only applies without re-asking on the same disk without Trash.
+	 */
+	has_first_dev = 0;
+	if (answer == FM_COLLISION_REPLACE_FOREVER) {
+		error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+		if (error == 0 && lstat(target, &first_status) == 0)
+			has_first_dev = 1;
+		else if (stat(fm_task_folder(task, app->collision_index), &first_status) == 0)
+			has_first_dev = 1;
 	}
 
 	/*
@@ -1440,10 +1638,44 @@ fm_action_collision(
 
 			/* One that cannot replace is left to its own question. */
 			doubled = 0;
-			if (answer == FM_COLLISION_REPLACE)
+			if (answer == FM_COLLISION_REPLACE || answer == FM_COLLISION_REPLACE_FOREVER)
 				doubled = fm_task_doubled(task, index);
 			if (doubled != 0)
 				break;
+
+			/* Checks trash availability per item so disks with a Trash never delete permanently. */
+			if (answer == FM_COLLISION_REPLACE) {
+				error = actions_collision_target(task, index, target, sizeof(target));
+				if (error == 0)
+					error = fm_trash_for(target, trash, sizeof(trash));
+				if (error != 0)
+					break;
+				task->collisions[index] = FM_COLLISION_REPLACE;
+				continue;
+			}
+
+			if (answer == FM_COLLISION_REPLACE_FOREVER) {
+				error = actions_collision_target(task, index, target, sizeof(target));
+				if (error == 0 && fm_trash_for(target, trash, sizeof(trash)) == 0) {
+					task->collisions[index] = FM_COLLISION_REPLACE;
+					continue;
+				}
+
+				/* Permanent replacement applies to later items only on the same disk without Trash. */
+				same_dev = 0;
+				if (has_first_dev != 0) {
+					if (error == 0 && lstat(target, &item_status) == 0 &&
+					    item_status.st_dev == first_status.st_dev)
+						same_dev = 1;
+					else if (stat(fm_task_folder(task, index), &item_status) == 0 &&
+						 item_status.st_dev == first_status.st_dev)
+						same_dev = 1;
+				}
+				if (same_dev == 0)
+					break;
+				task->collisions[index] = FM_COLLISION_REPLACE_FOREVER;
+				continue;
+			}
 
 			/* The same answer for this one. */
 			task->collisions[index] = (unsigned char)answer;
@@ -1455,6 +1687,29 @@ fm_action_collision(
 
 	/* The next question, or the operation. */
 	actions_collision_go_on(app, task, next);
+}
+
+/* Formats the destination path of a colliding source in its target folder. */
+static int
+actions_collision_target(
+	const struct fm_task *task,
+	size_t index,
+	char *target,
+	size_t size)
+{
+	const char *folder;
+	const char *slash;
+	const char *name;
+
+	/* Resolves the folder and the source item's basename. */
+	folder = fm_task_folder(task, index);
+	slash = strrchr(task->sources[index], '/');
+	name = slash != NULL ? slash + 1 : task->sources[index];
+	if (fm_path_join(target, size, folder, name) != 0)
+		return ENAMETOOLONG;
+
+	/* Succeeded: destination path formatted. */
+	return 0;
 }
 
 /*
@@ -1479,6 +1734,7 @@ fm_action_collision_cancel(
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
 	app->collision_cut = 0;
+	app->collision_forever = 0;
 	app->dialog = FM_DIALOG_NONE;
 	app->dirty = 1;
 }
@@ -1584,8 +1840,8 @@ fm_action_remove_favorite(
 }
 
 /*
- * Merges the folder asked about into the folder with its name
- * (ws035-p115): its contents take its place in the operation and are asked
+ * Merges the folder asked about into the folder with its name:
+ * its contents take its place in the operation and are asked
  * about from there on.  With "apply to all", every later folder whose name
  * a folder has merges too, and then the first name that is not two
  * folders' is asked about.  A folder that cannot be merged is skipped, and
@@ -1673,6 +1929,7 @@ actions_collision_go_on(
 	if (next < task->source_count) {
 		app->collision_index = next;
 		app->collision_all = 0;
+		app->collision_forever = 0;
 		actions_collision_ask(app);
 		return;
 	}
@@ -1680,6 +1937,7 @@ actions_collision_go_on(
 	/* Every answer is in: the question is over and the operation starts. */
 	app->dialog = FM_DIALOG_NONE;
 	app->collision_task = NULL;
+	app->collision_forever = 0;
 	app->dirty = 1;
 	actions_queue(app, task);
 
@@ -1690,12 +1948,16 @@ actions_collision_go_on(
 	}
 }
 
-/* Gives the answer Enter chooses for the name asked about: merge for two folders (ws035-p115), else keep both. */
+/* Gives the answer Enter chooses for the name asked about: keep both on permanent delete, merge for two folders, else keep both. */
 static unsigned
 actions_collision_default(
 	const struct fm_app *app)
 {
 	int can_merge;
+
+	/* On the permanent-delete confirmation screen, Keep Both is the safe default. */
+	if (app->collision_forever != 0)
+		return FM_COLLISION_KEEP_BOTH;
 
 	/* Two folders merge. */
 	can_merge = fm_task_can_merge(app->collision_task, app->collision_index);
@@ -1706,12 +1968,35 @@ actions_collision_default(
 	return FM_COLLISION_KEEP_BOTH;
 }
 
+/* Removes an empty folder left after synchronous undo and drops its trashinfo record if in a Trash. */
+static void
+actions_drop_empty_folder(
+	const char *path)
+{
+	char trash[FM_PATH_MAX];
+	char record[2 * FM_PATH_MAX];
+	const char *slash;
+	const char *base;
+
+	/* Ignores non-empty or already-removed folders. */
+	if (rmdir(path) != 0)
+		return;
+
+	/* Removes the corresponding .trashinfo when the folder was top-level in a Trash. */
+	if (fm_trash_of(path, trash, sizeof(trash)) == 0) {
+		slash = strrchr(path, '/');
+		base = slash != NULL ? slash + 1 : path;
+		if (snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, base) < (int)sizeof(record))
+			(void)unlink(record);
+	}
+}
+
 /*
  * Redoes a copy or a move as one task that puts each item where it went
- * the first time: the items of a merge went into several folders
- * (ws035-p115).  The task is not recorded again.
+ * the first time: the items of a merge went into several folders.  The
+ * task is not recorded again; returns the queued task or NULL on failure.
  */
-static void
+static struct fm_task *
 actions_redo_pairs(
 	struct fm_app *app,
 	unsigned kind,
@@ -1730,7 +2015,7 @@ actions_redo_pairs(
 	actions_parent(to[0], destination, sizeof(destination));
 	error = actions_start(app, kind, from, count, destination, 1);
 	if (error != 0)
-		return;
+		return NULL;
 
 	/* The task just queued (an undo or a redo never asks first); each other item into its own folder. */
 	task = app->tasks[app->task_count - 1U];
@@ -1740,6 +2025,9 @@ actions_redo_pairs(
 		if (same != 0)
 			(void)fm_task_set_folder(task, index, parent);
 	}
+
+	/* Succeeded: returns the queued task. */
+	return task;
 }
 
 /*

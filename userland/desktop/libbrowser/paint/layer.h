@@ -253,6 +253,11 @@ struct paint_gpu_job {
 	struct wb_vector commands;
 	struct wb_vector stages;
 	int functions;
+	/*
+	 * Set by layer_filters when a count of the frame's (blocks, quads or pass pictures) refused it: a smaller picture
+	 * would not pass either, so the group is drawn another way rather than shrunk.
+	 */
+	int over_count;
 	uint32_t block;
 	size_t quad;
 	int backdrop;

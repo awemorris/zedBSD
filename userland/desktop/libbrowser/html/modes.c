@@ -387,6 +387,7 @@ modes_template_start(
 	struct dom_shadow_root *root;
 	struct dom_element *template;
 	struct dom_element *host;
+	const struct html_token_attribute *assignment;
 	struct vm_cell *template_root;
 	int closed;
 	int error;
@@ -417,6 +418,8 @@ modes_template_start(
 		}
 		root->clonable = tb_token_attribute(token, "shadowrootclonable") != NULL;
 		root->serializable = tb_token_attribute(token, "shadowrootserializable") != NULL;
+		assignment = tb_token_attribute(token, "shadowrootslotassignment");
+		root->slot_manual = assignment != NULL && tb_units_equal_ascii(assignment->value.data, assignment->value.length, "manual", 1);
 		root->declarative = 1;
 
 		/* The template's contents are the shadow root; the template itself is only on the stack. */

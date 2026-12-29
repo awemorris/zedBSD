@@ -1037,7 +1037,7 @@ paint_gpu_settle(
 	struct paint_gpu *gpu)
 {
 	VkImageMemoryBarrier barriers[TEXTURE_BARRIERS];
-	VkImage images[PAINT_GPU_TEXTURES_MAX + 3U + 2U * PAINT_GPU_VIDEOS_MAX];
+	VkImage images[PAINT_GPU_TEXTURES_MAX + 4U + 2U * PAINT_GPU_VIDEOS_MAX];
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
 	size_t first;
@@ -1051,7 +1051,7 @@ paint_gpu_settle(
 	if (gpu->atlas_fresh && gpu->atlas != VK_NULL_HANDLE)
 		images[count++] = gpu->atlas;
 	count += texture_fresh(gpu, images + count, PAINT_GPU_TEXTURES_MAX);
-	count += canvas_fresh(gpu, images + count, 2U);
+	count += canvas_fresh(gpu, images + count, 3U);
 	count += video_gpu_fresh(gpu, images + count, 2U * PAINT_GPU_VIDEOS_MAX);
 	if (count == 0)
 		return VK_SUCCESS;
@@ -3320,8 +3320,12 @@ retry:
 			if (job.blend > PAINT_BLEND_PLUS_LIGHTER && stager->depth == 0)
 				layer_give_back(gpu, job.under);
 
-			/* A smaller picture leaves more room for the passes, and its shadow's fits the largest picture. */
-			if ((error == ENOMEM || error == EINVAL) && gpu_layer_smaller(gpu, filtered, limit, &cut, &scale))
+			/*
+			 * A smaller picture leaves more room for the passes, and its shadow's fits the largest picture.  One
+			 * a count of the frame's refused would be refused at any size, so the frame's smaller filters keep
+			 * their room.
+			 */
+			if (!job.over_count && (error == ENOMEM || error == EINVAL) && gpu_layer_smaller(gpu, filtered, limit, &cut, &scale))
 				goto retry;
 			if (error == ENOMEM)
 				gpu->layer_short = 1;

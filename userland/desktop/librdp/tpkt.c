@@ -560,6 +560,61 @@ rdp_stream_next_packet(
 }
 
 /*
+ * Extracts one complete TPKT or Fast-Path output packet that a server sent.
+ *
+ * A Fast-Path output header has no event count: its length, one or two bytes,
+ * follows the first byte, whose two low bits are zero; the other bits carry
+ * flags that are not read.  The payload is what follows the length.
+ */
+int
+rdp_stream_next_from_server(
+	struct rdp_buf *rx,
+	struct rdp_packet *pkt,
+	size_t *consumed)
+{
+	uint8_t b0;
+	uint8_t b1;
+	size_t total_len;
+	size_t hdr_len;
+
+	if (rx->len == 0U)
+		return RDP_ERR_SHORT;
+
+	/* A TPKT frame is read as the other side reads it. */
+	b0 = rx->data[0];
+	if (b0 == TPKT_VERSION)
+		return rdp_stream_next_packet(rx, pkt, consumed);
+	if ((b0 & 0x03U) != 0x00U)
+		return RDP_ERR_PROTO;
+
+	/* The length, of one or two bytes. */
+	if (rx->len < 2U)
+		return RDP_ERR_SHORT;
+	b1 = rx->data[1];
+	if ((b1 & 0x80U) == 0U) {
+		total_len = (size_t)b1;
+		hdr_len = 2U;
+	} else {
+		if (rx->len < 3U)
+			return RDP_ERR_SHORT;
+		total_len = (((size_t)(b1 & 0x7FU)) << 8) | (size_t)rx->data[2];
+		hdr_len = 3U;
+	}
+	if (total_len < hdr_len || total_len > RDP_MAX_PDU_SIZE)
+		return RDP_ERR_PROTO;
+	if (rx->len < total_len)
+		return RDP_ERR_SHORT;
+	pkt->is_fastpath = 1;
+	pkt->event_count = 0U;
+	pkt->payload = rx->data + hdr_len;
+	pkt->payload_len = total_len - hdr_len;
+	*consumed = total_len;
+
+	/* Succeeded: complete Fast-Path output packet extracted. */
+	return RDP_OK;
+}
+
+/*
  * Wraps payload in a 4-byte TPKT header into out.
  */
 int

@@ -228,6 +228,7 @@ struct style_priority {
 
 static int style_css_text_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_text_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int style_parent_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -243,6 +244,7 @@ static int style_remove_property(struct vm_realm *realm, vm_value this_value, co
 static const struct bind_attribute style_attributes[] = {
 	{ "cssText", style_css_text_get, style_css_text_set },
 	{ "length", style_length, NULL },
+	{ "parentRule", style_parent_rule, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -300,11 +302,14 @@ static int style_take_covered(struct vm_realm *realm, struct style_list *list, s
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int quirks, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int quirks, int *valid);
 static int style_canonical_quirks(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_border_image(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_misc(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_scroll_snap(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_units_is(const uint16_t *units, size_t length, const char *word);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_contain(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -333,6 +338,7 @@ static int style_expansion_member(const struct style_expansion *expansion, const
 static int style_expansion_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
 static int style_canonical_whole(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_list_style_is_image(const uint16_t *units, size_t length);
 static int style_canonical_list_style(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_whole_longhand(const struct vm_string *name);
 static int style_engine_reads(struct vm_realm *realm, const struct vm_string *name, int *known);
@@ -388,7 +394,7 @@ static const struct vm_native_operations style_native = {
 	style_own_keys,
 	style_define,
 	style_delete,
-	style_prevent_extensions
+	style_prevent_extensions, NULL, NULL
 };
 
 /* Reports whether the style engine reads a property of this CSS name. */
@@ -3611,6 +3617,7 @@ style_canonical_value(
 		style_canonical_overflow,
 		style_canonical_display,
 		style_canonical_decoration_line,
+		style_canonical_scroll_snap,
 		style_canonical_grid_empty_lines,
 		style_canonical_grid_auto_flow,
 		style_canonical_grid_placement,
@@ -3623,6 +3630,7 @@ style_canonical_value(
 		style_canonical_shape,
 		style_canonical_color_url,
 		style_canonical_case,
+		style_canonical_border_image,
 		style_canonical_size,
 		style_canonical_whole,
 		style_canonical_list_style,
@@ -4030,6 +4038,101 @@ style_canonical_decoration_line(
 	return 0;
 }
 
+/*
+ * Writes scroll-snap-align as one keyword when its two are the same, and scroll-snap-type without proximity (the
+ * default), in lowercase; a value of var() or of another property stays.
+ */
+static int
+style_canonical_scroll_snap(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const char *const keywords[] = { "none", "start", "end", "center", "x", "y", "block", "inline", "both", "mandatory", "proximity" };
+	struct wb_units source;
+	struct wb_units made;
+	const char *first;
+	const char *second;
+	size_t space;
+	size_t index;
+	size_t length;
+	int align;
+	int status;
+
+	*out = value;
+	align = vm_string_equal_ascii(name, "scroll-snap-align");
+	if (!align && !vm_string_equal_ascii(name, "scroll-snap-type"))
+		return 0;
+
+	/* The two words, each one of the keywords (anything else, var() too, stays as written). */
+	wb_units_init(&source);
+	status = vm_string_append_units(value, &source);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
+	}
+	for (space = 0; space < source.length && source.data[space] != ' '; space++)
+		continue;
+	first = NULL;
+	second = NULL;
+	for (index = 0; index < sizeof(keywords) / sizeof(keywords[0]); index++) {
+		length = strlen(keywords[index]);
+		if (space == length && style_units_is(source.data, space, keywords[index]))
+			first = keywords[index];
+		if (source.length == space + 1U + length && style_units_is(source.data + space + 1U, length, keywords[index]))
+			second = keywords[index];
+	}
+	wb_units_release(&source);
+	if (first == NULL || second == NULL)
+		return 0;
+	if (align ? first != second : strcmp(second, "proximity") != 0)
+		return 0;
+
+	/* The first word alone. */
+	wb_units_init(&made);
+	for (index = 0; first[index] != '\0'; index++) {
+		uint16_t unit = (unsigned char)first[index];
+
+		status = wb_units_append(&made, &unit, 1);
+		if (status != 0)
+			break;
+	}
+	if (status == 0) {
+		*out = vm_string_fixed_units(realm->heap, made.data, made.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&made);
+	return status;
+}
+
+/* Writes a longhand of border-image shortest, as other browsers do (css_border_image_tidy). */
+static int
+style_canonical_border_image(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units made;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!style_name_starts(name, "border-image-") || style_wide_keyword(value))
+		return 0;
+	wb_units_init(&made);
+	status = css_border_image_tidy(name, value, &made, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_fixed_units(realm->heap, made.data, made.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&made);
+	return status;
+}
+
 /* Puts a flex or flex-flow value in its canonical form (another property's as it is). */
 static int
 style_canonical_flex(
@@ -4434,11 +4537,13 @@ style_canonical_display(
 			else
 				return 0;
 		}
-		if (list && (outer == 1 || inner > 1))
+		if (list && inner > 1)
 			return 0;
 		if (inner < 0)
 			inner = 0;
-		if (list)
+		if (list && outer == 1)
+			canonical = inner == 1 ? "inline flow-root list-item" : "inline list-item";
+		else if (list)
 			canonical = inner == 1 ? "flow-root list-item" : "list-item";
 		else
 			canonical = blocks[inner];
@@ -4797,7 +4902,7 @@ enum style_kind {
 	STYLE_KIND_PLACE,	/* align and justify */
 	STYLE_KIND_RADIUS,	/* the corners, each with a horizontal and a vertical radius */
 	STYLE_KIND_COLUMNS,	/* width and count */
-	STYLE_KIND_LIST,	/* position and type */
+	STYLE_KIND_LIST,	/* position, image and type */
 	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
 	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
 	STYLE_KIND_INTRINSIC,	/* the width and the height, each of them with auto before it or not */
@@ -4895,7 +5000,7 @@ static const struct style_expansion style_expansions[] = {
 	{ "place-items", 11, STYLE_KIND_PLACE, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-items"), STYLE_LONGHAND("justify-items") } },
 	{ "place-self", 10, STYLE_KIND_PLACE, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-self"), STYLE_LONGHAND("justify-self") } },
 	{ "columns", 7, STYLE_KIND_COLUMNS, STYLE_FAMILY_COLUMNS, 2, { STYLE_LONGHAND("column-width"), STYLE_LONGHAND("column-count") } },
-	{ "list-style", 10, STYLE_KIND_LIST, STYLE_FAMILY_LIST, 2, { STYLE_LONGHAND("list-style-position"), STYLE_LONGHAND("list-style-type") } },
+	{ "list-style", 10, STYLE_KIND_LIST, STYLE_FAMILY_LIST, 3, { STYLE_LONGHAND("list-style-position"), STYLE_LONGHAND("list-style-image"), STYLE_LONGHAND("list-style-type") } },
 	{ "position-try", 12, STYLE_KIND_POSITION_TRY, STYLE_FAMILY_POSITION_TRY, 2, { STYLE_LONGHAND("position-try-order"), STYLE_LONGHAND("position-try-fallbacks") } },
 	{ "offset", 6, STYLE_KIND_OFFSET, STYLE_FAMILY_OFFSET, 5, {
 	    STYLE_LONGHAND("offset-position"), STYLE_LONGHAND("offset-path"), STYLE_LONGHAND("offset-distance"),
@@ -5961,7 +6066,11 @@ style_plan_intrinsic(
 	return 1;
 }
 
-/* Shares out list-style: a position and a type (and no image, which the engine does not have), each of them initial when left out. */
+/*
+ * Shares out list-style: a position, an image and a type, each of them
+ * initial when left out; none stands for the image or the type not otherwise
+ * given, both when neither is.
+ */
 static int
 style_plan_list(
 	const struct style_piece *part,
@@ -5970,23 +6079,55 @@ style_plan_list(
 {
 	size_t at;
 	size_t slot;
-	int placed[2];
+	size_t nones;
+	size_t none_at[2];
+	int placed[3];
+	int image;
 
-	if (count > 2U)
+	if (count > 3U)
 		return 0;
-	style_piece_word(&out[0], "initial");
-	style_piece_word(&out[1], "initial");
-	placed[0] = 0;
-	placed[1] = 0;
+	for (slot = 0; slot < 3U; slot++) {
+		style_piece_word(&out[slot], "initial");
+		placed[slot] = 0;
+	}
+
+	/* The position, the image and the type; none waits for the others. */
+	nones = 0;
 	for (at = 0; at < count; at++) {
 		if (style_units_wide(part[at].units, part[at].length))
 			return 0;
-		slot = style_units_is(part[at].units, part[at].length, "inside") ||
-		    style_units_is(part[at].units, part[at].length, "outside") ? 0U : 1U;
+		if (style_units_is(part[at].units, part[at].length, "none")) {
+			if (nones >= 2U)
+				return 0;
+			none_at[nones] = at;
+			nones++;
+			continue;
+		}
+		image = style_list_style_is_image(part[at].units, part[at].length);
+		slot = image ? 1U : 2U;
+		if (style_units_is(part[at].units, part[at].length, "inside") ||
+		    style_units_is(part[at].units, part[at].length, "outside"))
+			slot = 0U;
 		if (placed[slot])
 			return 0;
 		placed[slot] = 1;
 		out[slot] = part[at];
+	}
+
+	/* One none with neither given names both. */
+	if (nones == 1U && !placed[1] && !placed[2]) {
+		out[1] = part[none_at[0]];
+		out[2] = part[none_at[0]];
+		return 1;
+	}
+
+	/* Each none takes the image, then the type. */
+	for (at = 0; at < nones; at++) {
+		slot = placed[1] ? 2U : 1U;
+		if (placed[slot])
+			return 0;
+		placed[slot] = 1;
+		out[slot] = part[none_at[at]];
 	}
 	return 1;
 }
@@ -7074,6 +7215,8 @@ style_join_more(
 	int *ok,
 	int *omitted)
 {
+	size_t at;
+	int both_none;
 	int status;
 
 	*ok = 0;
@@ -7172,15 +7315,16 @@ style_join_more(
 		*ok = status == 0;
 		break;
 	case STYLE_KIND_LIST:
-		/* The position and the type, each unless it is the initial one. */
-		if (!style_view_is(&part[0], "initial"))
-			status = style_append_part(out, base, &part[0]);
-		else if (!style_view_is_exactly(&part[0], "initial"))
-			*omitted = 1;
-		if (status == 0 && !style_view_is(&part[1], "initial"))
-			status = style_append_part(out, base, &part[1]);
-		else if (status == 0 && !style_view_is_exactly(&part[1], "initial"))
-			*omitted = 1;
+		/* The position, the image and the type, each unless it is the initial one; none for both the image and the type once. */
+		both_none = style_view_is(&part[1], "none") && style_view_is(&part[2], "none");
+		for (at = 0; at < 3U && status == 0; at++) {
+			if (at == 1U && both_none)
+				continue;
+			if (!style_view_is(&part[at], "initial"))
+				status = style_append_part(out, base, &part[at]);
+			else if (!style_view_is_exactly(&part[at], "initial"))
+				*omitted = 1;
+		}
 		*ok = status == 0 && out->length != base;
 		break;
 	case STYLE_KIND_OFFSET:
@@ -7993,7 +8137,8 @@ style_whole_longhand(
 	const struct vm_string *name)
 {
 	return style_name_starts(name, "background-") || style_name_starts(name, "font-") || style_name_starts(name, "line-height") ||
-	    style_name_starts(name, "transition-") || style_name_starts(name, "mask-") || style_name_starts(name, "-webkit-mask-");
+	    style_name_starts(name, "transition-") || style_name_starts(name, "mask-") || style_name_starts(name, "-webkit-mask-") ||
+	    style_name_starts(name, "border-image-");
 }
 
 /* Tells whether the engine reads a property (each takes initial). */
@@ -8946,6 +9091,38 @@ style_is_space(
 	}
 
 	/* Anything else. */
+	return 0;
+}
+
+/*
+ * Reports the rule an element's or a computed declaration is of: none.  (A rule's declarations answer with their rule
+ * themselves.)
+ */
+static int
+style_parent_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int computed;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a declaration has a parent rule. */
+	computed = bind_computed_element(this_value, &element);
+	if (!computed) {
+		status = style_element(realm, this_value, &element);
+		if (status != 0)
+			return status;
+	}
+	*result = VM_VALUE_NULL;
+
+	/* Succeeded: no rule. */
 	return 0;
 }
 

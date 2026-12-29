@@ -173,6 +173,45 @@ struct cal_drag_source {
  * the kinds of event, and the pictures of the two pages with their days
  * and the accent they were drawn in (ws179-p002).
  */
+/* How an event repeats, as the editor offers it (KEEP: a rule the editor cannot show, left as it is). */
+#define CAL_REPEAT_KEEP			(-1)
+#define CAL_REPEAT_NEVER		0
+#define CAL_REPEAT_DAILY		1
+#define CAL_REPEAT_WEEKLY		2
+#define CAL_REPEAT_MONTHLY_DAY		3
+#define CAL_REPEAT_MONTHLY_WEEKDAY	4
+#define CAL_REPEAT_YEARLY		5
+
+/* When a repeat stops. */
+#define CAL_ENDS_NEVER			0
+#define CAL_ENDS_DATE			1
+#define CAL_ENDS_COUNT			2
+
+/* What the editor is asking before a repeating event is kept or deleted. */
+#define CAL_ASK_NONE			0
+#define CAL_ASK_SAVE			1
+#define CAL_ASK_DELETE			2
+#define CAL_ASK_LOST			3
+
+/* No alert, and alerts the editor cannot show, left as they are (minutes before the start otherwise). */
+#define CAL_ALARM_NONE			(-2147483647 - 1)
+#define CAL_ALARM_KEEP			(-2147483647)
+
+/*
+ * A repeat as the editor shows it: its kind, the weekdays of a weekly one
+ * (bit 0 Sunday; 0 is the start's weekday), its interval, when it stops,
+ * and whether a monthly one takes the last weekday of the month.
+ */
+struct cal_repeat_form {
+	int kind;
+	unsigned days;
+	int interval;
+	int ends;
+	struct cal_date until;
+	int count;
+	int last;
+};
+
 struct cal_view {
 	struct cal_date today;
 	struct cal_date selected;
@@ -218,6 +257,68 @@ struct cal_view {
 	struct kl_rect edit_card;
 	uint32_t edit_focus;
 
+	/*
+	 * The event the editor opened: its number and its series or event as it
+	 * was (to tell a change made elsewhere), whether it repeats, whether its
+	 * days and times are only shown (and the minutes shown then), and what
+	 * the editor is asking.
+	 */
+	int64_t edit_number;
+	struct ce_group *edit_group;
+
+	/*
+	 * The editor's other fields: the end's day, the place, a repeat's
+	 * numbers, and what the title and the place held when filled.
+	 */
+	struct kl_field edit_end_date;
+	struct kl_field edit_place;
+	struct kl_field edit_interval;
+	struct kl_field edit_until;
+	struct kl_field edit_times;
+	char edit_title_was[KL_FIELD_MAX];
+	char edit_place_was[KL_FIELD_MAX];
+
+	/*
+	 * The turn opened as it was (its values and name), the day its series'
+	 * rule counts from, the start the end last followed, and the end's
+	 * day as filled.
+	 */
+	struct ce_event *edit_values;
+	char edit_name[20];
+	struct cal_date edit_anchor;
+	struct cal_date edit_seen_date;
+	int edit_seen_minute;
+	struct cal_date edit_end_day;
+
+	/* The alert and the repeat chosen, as they were, and words for a repeat left as it is. */
+	int edit_alarm;
+	int edit_alarm_was;
+	int edit_alarm_chosen;
+	struct cal_repeat_form edit_repeat;
+	struct cal_repeat_form edit_repeat_was;
+	char edit_words[48];
+
+	/* The editor's page, its scroll and its content's height, and the widget it last brought into view. */
+	int edit_page;
+	int edit_top;
+	int edit_content;
+	uint32_t edit_shown;
+	struct kl_scroll edit_scroll;
+	int edit_repeats;
+	int edit_fixed;
+	int edit_first;
+	int edit_last;
+	int edit_confirm;
+
+	/*
+	 * The reaches offered for it (bit 1 one, 2 this and later, 3 all),
+	 * the reach chosen, and the changed and removed turns it would lose.
+	 */
+	unsigned edit_offer;
+	unsigned edit_reach;
+	unsigned edit_lost_changed;
+	unsigned edit_lost_gone;
+
 	int text_over;
 	double text_x;
 	double text_y;
@@ -226,7 +327,7 @@ struct cal_view {
 	size_t cell_count;
 	int today_x;
 	int today_y;
-	char notice[128];
+	char notice[256];
 	uint64_t notice_until;
 	int glass;
 	int quit;
@@ -264,7 +365,9 @@ struct cal_view {
  * The events and memos kept (store.c).  cal_store_open reads everything at
  * once; cal_store_begin reads nothing, and cal_store_read (safe on another
  * thread) then cal_store_adopt read and put it in place.  A group belongs to
- * the store; a number names an item across readings.
+ * the store; a number names an item across readings.  The revision changes
+ * whenever what is kept may have changed; cal_store_scan summarizes the files
+ * of a root (safe on another thread) to compare with cal_store_stamp.
  */
 struct cal_data;
 
@@ -274,6 +377,13 @@ struct cal_data *cal_store_read(const char *root);
 void cal_data_free(struct cal_data *data);
 int cal_store_adopt(struct cal_data *data);
 int cal_store_stale(void);
+uint64_t cal_store_revision(void);
+uint64_t cal_store_stamp(void);
+uint64_t cal_store_scan(const char *root);
+const struct cal_data *cal_store_data(void);
+size_t cal_data_count(const struct cal_data *data);
+const struct cal_item *cal_data_item(const struct cal_data *data, size_t index);
+const struct ce_group *cal_data_group(const struct cal_data *data, size_t index);
 const struct ce_group *cal_store_group(long index);
 int64_t cal_store_number(long index);
 long cal_store_index(int64_t number);
@@ -282,6 +392,8 @@ void cal_store_close(void);
 const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
 int cal_store_delete(long index);
+void cal_store_uid(char *uid, size_t size);
+int cal_store_part(long index, const struct ce_group *kept, const struct ce_group *made, long *new_index);
 int cal_store_add_memo(const struct cal_date *date, const char *text);
 const char *cal_store_memo(void);
 int cal_store_set_memo(const char *text);
@@ -292,6 +404,8 @@ kl_color cal_list_color(enum cal_list list);
 int cal_view_init(struct cal_view *view, const struct cal_date *today, uint64_t now_us);
 void cal_view_release(struct cal_view *view);
 void cal_view_action(struct cal_view *view, unsigned action, uint64_t now_us);
+void cal_view_language(struct cal_view *view);
+void cal_view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 void cal_view_key(struct cal_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void cal_view_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 size_t cal_view_panels(const struct cal_view *view, int width, int height, struct kl_glass_panel *panels, size_t capacity);

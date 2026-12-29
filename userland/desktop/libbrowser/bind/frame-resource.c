@@ -399,6 +399,10 @@ bind_frame_retire(
 		vm_keep(&follow_kept, follow_realm);
 	element->child_context = NULL;
 
+	/* The size its SVG document told goes with the document. */
+	if (element->child_shape != NULL)
+		memset(element->child_shape, 0, sizeof(*element->child_shape));
+
 	/* A proxy the element's scripts were given goes on as the frame's window. */
 	if (element->frame_window == NULL && element->frame_proxy != NULL) {
 		element->frame_window = element->frame_proxy;
@@ -407,6 +411,7 @@ bind_frame_retire(
 
 	element->frame_proxy = NULL;
 	if (retired != NULL) {
+		bind_window_fullscreen_gone(retired);
 		retired->frame = NULL;
 		retired->realm->job_target = parent->realm;
 		bind_window_detach(retired);
@@ -424,7 +429,8 @@ bind_frame_retire(
  * its load (policies, bind_csp_carry's lines; NULL: none were) are the
  * document's before it is published, so it is never seen under fewer; a blank
  * or srcdoc document takes its parent's too, but a navigated blank one only
- * when none were carried.  A failure publishes nothing.
+ * when none were carried.  base_url, when given, is the base URL the document
+ * takes in place of its parent's.  A failure publishes nothing.
  */
 int
 bind_frame_install(
@@ -434,6 +440,7 @@ bind_frame_install(
 	const struct bind_origin *initiator,
 	int blocked,
 	const char *policies,
+	const char *base_url,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[5];
@@ -536,6 +543,7 @@ bind_frame_install(
 		host.grid_tracks = parent->host.grid_tracks;
 		host.node_scroll_box = parent->host.node_scroll_box;
 		host.node_local_point = parent->host.node_local_point;
+		host.node_svg_matrix = parent->host.node_svg_matrix;
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
@@ -576,6 +584,7 @@ bind_frame_install(
 		host.authenticator = parent->host.authenticator;
 		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
+		host.program_fullscreen = parent->host.program_fullscreen;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
 		host.link_sheet_state = parent->host.link_sheet_state;
@@ -645,6 +654,7 @@ bind_frame_install(
 
 		/* And stops what its document still does once it is parsed. */
 		host.stop_parser = parent->host.stop_parser;
+		host.stop_loads = parent->host.stop_loads;
 
 		/* And handles javascript: URLs for this frame and its nested iframes. */
 		host.frame_script = parent->host.frame_script;
@@ -679,9 +689,14 @@ bind_frame_install(
 
 	/*
 	 * Blank and srcdoc contexts copy the parent's document base URL as it is now (one kept at the insertion: as it
-	 * was then); its later changes do not follow.
+	 * was then); its later changes do not follow.  A base the caller gives (that of an about: document the new one
+	 * replaces) is taken instead.
 	 */
-	if (error == 0 && kept != NULL) {
+	if (error == 0 && base_url != NULL) {
+		made->base_url = vm_string_from_utf8(heap, base_url, strlen(base_url));
+		if (made->base_url == NULL)
+			error = ENOMEM;
+	} else if (error == 0 && kept != NULL) {
 		made->base_url = vm_string_from_utf8(heap, kept->base, strlen(kept->base));
 		if (made->base_url == NULL)
 			error = ENOMEM;
@@ -753,11 +768,16 @@ bind_frame_install(
 		if (previous != NULL) {
 			retired = previous->host;
 			if (retired != NULL) {
+				bind_window_fullscreen_gone(retired);
 				retired->frame = NULL;
 				retired->realm->job_target = parent->realm;
 				bind_window_detach(retired);
 			}
 		}
+
+		/* The size the last document told goes with it; the new one is measured before the next layout. */
+		if (element->child_shape != NULL)
+			memset(element->child_shape, 0, sizeof(*element->child_shape));
 
 		/* The native element now owns the new actual global and Document pair. */
 		element->child_context = &realm->cell;

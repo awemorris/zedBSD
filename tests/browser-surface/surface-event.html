@@ -149,7 +149,7 @@ document.addEventListener('end', function (e) {
 document.dispatchEvent(made);
 same('composition-init-in-dispatch', seen, ['end', '']);
 same('create-names', [thrown(function () { document.createEvent('InputEvent'); }), thrown(function () { document.createEvent('DragEvent'); })],
-     ['NotSupportedError', 'NotSupportedError']);
+     ['NotSupportedError', 'nothing']);
 
 // A source in a closed shadow tree is seen as its host when no listener runs (HTML: retargeted against currentTarget, and
 // against nothing then); an event from inside the tree ends at the shadow root, as with a relatedTarget, since the host is

@@ -6,7 +6,7 @@
  */
 
 /*
- * libkeiland's widgets in files (ws090-p023): one kl_ui for the window's
+ * libkeiland's widgets in files: one kl_ui for the window's
  * (or the desktop's) frame, which the sidebar's places, the buttons, the
  * field of the name being changed (rename.c) and the other parts drawn
  * with libkeiland record themselves in.  files keeps its own regions

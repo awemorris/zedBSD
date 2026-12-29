@@ -63,6 +63,7 @@
 #include "view/authenticate.h"
 #include "view/clipboard.h"
 #include "view/frames.h"
+#include "view/locks.h"
 #include "view/ports.h"
 #include "view/worker.h"
 #include "view/front.h"
@@ -116,6 +117,9 @@
 #define REMOTE_DEFAULT_WIDTH	300.0f
 #define REMOTE_DEFAULT_HEIGHT	150.0f
 
+/* How long a press or a key in a frame lets it ask for full screen, in nanoseconds (as long as a user's activation). */
+#define REMOTE_PRESS_LASTS_NS	5000000000ULL
+
 /* What waits in a frame's inbox. */
 enum remote_entry_kind {
 	REMOTE_ENTRY_LOAD,
@@ -130,7 +134,8 @@ enum remote_entry_kind {
 	REMOTE_ENTRY_AUTHENTICATOR,
 	REMOTE_ENTRY_FOCUS,
 	REMOTE_ENTRY_TEXT,
-	REMOTE_ENTRY_CLIPBOARD
+	REMOTE_ENTRY_CLIPBOARD,
+	REMOTE_ENTRY_FULLSCREEN
 };
 
 /*
@@ -146,7 +151,7 @@ enum remote_entry_kind {
  * of the view's page and the view its program's (held, focused), and whether Tab goes into the frame (enter: 1 forward,
  * -1 backward), or an authenticator's answer (the request's number in serial), or an input method's text (op, a
  * VIEW_TEXT_; text, begin and cursor for a composing, before and after for a commit; the session of the field it was
- * made for; its number in serial).
+ * made for; its number in serial), or a state of the full screen the frame's document asked for (fullscreen).
  */
 struct remote_entry {
 	int kind;
@@ -200,6 +205,8 @@ struct remote_entry {
 	unsigned modifiers;
 	/* A wheel's, a key's or a scroll gesture's: whether the iframe's scrolling attribute keeps the frame's document where it is. */
 	int still;
+	/* The state of the full screen told to a frame that asked (an enum browser_fullscreen). */
+	int fullscreen;
 	/* The focus, which a response that moves the frame to another agent (moved) gives its document to begin with. */
 	int moved;
 	int held;
@@ -238,7 +245,8 @@ enum remote_up_kind {
 	REMOTE_UP_HISTORY,
 	REMOTE_UP_SCROLL,
 	REMOTE_UP_GESTURE,
-	REMOTE_UP_CLIPBOARD
+	REMOTE_UP_CLIPBOARD,
+	REMOTE_UP_FULLSCREEN
 };
 
 /* What a frame asks of the view's clipboard, or a drag of its selected text (REMOTE_UP_CLIPBOARD). */
@@ -462,6 +470,14 @@ struct view_remote {
 	int screen_height;
 	/* The view is not seen (view_remotes_set_visible; the frames' lock). */
 	int hidden;
+	/*
+	 * Full screen (the holder's): the features the response of the document shown gives it, whether it was told the
+	 * window is fullscreen for it, and, under the frames' lock, when the person last pressed in it or pressed a key to
+	 * it that has not been used for a request (monotonic nanoseconds, 0: never).
+	 */
+	unsigned permissions;
+	int fullscreen_held;
+	uint64_t press_ns;
 	struct page *own;
 	int told;
 	uint64_t epoch_ns;
@@ -574,6 +590,8 @@ struct view_remotes {
 	struct wb_vector up;
 	uint64_t next_number;
 	struct view_ports *ports;
+	/* The registry of locks of the view's instance (locks.c), from view_remotes_set_view on. */
+	struct view_locks *locks;
 	/* The dedicated workers (worker.c), whose numbers are the frames' too. */
 	struct view_workers *workers;
 	/* The frames' places are being worked out (view_remotes_seen does not run again inside). */
@@ -648,6 +666,14 @@ static int remote_port_move(void *context, uint64_t id, int64_t next);
 static int remote_port_claim(void *context, struct bind_window *window, uint64_t id, int64_t *next);
 static void remote_port_close(void *context, uint64_t id);
 static void remote_port_forget(void *context, struct bind_window *window);
+static int remote_locks(void *context, const struct bind_lock_calls **calls, void **calls_context);
+static int child_locks(void *context, const struct bind_lock_calls **calls, void **calls_context);
+static int lock_call_request(void *context, struct bind_window *window, const struct bind_lock_request *request, uint64_t *serial);
+static int lock_call_release(void *context, struct bind_window *window, uint64_t serial);
+static int lock_call_abort(void *context, struct bind_window *window, uint64_t serial);
+static int lock_call_query(void *context, const struct bind_origin *origin, struct bind_lock_info **list, size_t *count);
+static void lock_call_leave(void *context, struct bind_window *window);
+static int lock_call_holds(void *context, struct bind_window *window);
 static int child_port_open(void *context, uint64_t reserve, uint64_t *stay, uint64_t *move);
 static int child_port_send(void *context, uint64_t id, struct bind_tape *tape);
 static int child_port_requeue(void *context, uint64_t id, int64_t seq, struct bind_tape *tape);
@@ -670,6 +696,12 @@ static int remote_move_join(struct view_remote *remote, const struct remote_entr
 static int remote_up(struct view_remote *remote, struct remote_up *up);
 static void remote_up_free(struct remote_up *up);
 static int remote_deliver_open(struct bind_window *window, const struct remote_up *up);
+static void remote_deliver_fullscreen(struct view_remotes *remotes, struct view_remote *remote, struct dom_element *element, const struct remote_up *up);
+static void remote_fullscreen_state(void *context, struct dom_element *element, int state);
+static void remote_fullscreen_send(struct view_remote *remote, int state);
+static void remote_script_fullscreen(struct view_remote *remote);
+static void remote_fullscreen_left(struct view_remote *remote);
+static void remote_fullscreen_up(struct view_remote *remote, int enter, int relayed);
 static void remote_drop_tape(struct view_remotes *remotes, const struct bind_tape *tape);
 static void remote_up_discard(struct view_remotes *remotes, struct remote_up *up);
 static void remote_entry_free(struct remote_entry *entry);
@@ -806,6 +838,16 @@ static const struct page_clipboard_host remote_clipboard_host = {
 	remote_clipboard_read_state
 };
 
+/* The registry of locks as the windows of a view reach it (context is the view's record of frames). */
+static const struct bind_lock_calls remote_lock_calls = {
+	lock_call_request,
+	lock_call_release,
+	lock_call_abort,
+	lock_call_query,
+	lock_call_leave,
+	lock_call_holds
+};
+
 /* How the windows of the view's agent reach the frames (an iframe's proxy). */
 const struct bind_remote_calls view_remote_parent_calls = {
 	remote_post,
@@ -824,7 +866,9 @@ const struct bind_remote_calls view_remote_parent_calls = {
 	remote_slot_none,
 	remote_self_none,
 	NULL,
-	remote_history
+	remote_history,
+	remote_locks,
+	remote_fullscreen_state
 };
 
 /* How the window of a frame's page reaches its parent and its top. */
@@ -845,7 +889,9 @@ static const struct bind_remote_calls remote_child_calls = {
 	child_slot,
 	child_self,
 	child_local,
-	child_history
+	child_history,
+	child_locks,
+	remote_fullscreen_state
 };
 
 /* Where the messages of the message ports that cross agents go once their end is at home (ports.h). */
@@ -914,6 +960,8 @@ view_remotes_set_view(
 
 	/* Records the view and whether the program provided a clipboard callback. */
 	remotes->view = view;
+	if (view != NULL)
+		remotes->locks = view_instance_locks(view);
 	remotes->has_clipboard = 0;
 	remotes->has_drag_text = 0;
 	if (view != NULL) {
@@ -951,6 +999,8 @@ view_remotes_destroy(
 
 	/* A frame still live (none should be) ends, and then the workers. */
 	view_remotes_close_all(remotes);
+	if (remotes->locks != NULL)
+		view_locks_leave_view(remotes->locks, remotes);
 	view_workers_destroy(remotes->workers);
 
 	/* The requests nobody answered (their windows went, which ended them). */
@@ -1117,6 +1167,7 @@ view_remotes_load(
 	remote = element->frame_remote;
 	if (remote != NULL) {
 		remote_slots_refresh(remotes, remote, 1);
+		remote->permissions = response->permissions;
 		cluster = remote->cluster;
 		error = cluster_move(remotes, remote, origin);
 		if (error == 0) {
@@ -1173,6 +1224,7 @@ view_remotes_load(
 	remote->attached = 1;
 	remote->parent_is_top = element->node.document->view == page->window;
 	remote->dark = page->dark;
+	remote->permissions = response->permissions;
 	remote->tally = page->frame_tally;
 	bind_frame_tally_retain(remote->tally);
 	wb_vector_init(&remote->inbox, sizeof(struct remote_entry));
@@ -1280,6 +1332,10 @@ view_remotes_close(
 		return;
 	remotes = remote->remotes;
 	page = remote->page;
+	if (remote->fullscreen_held) {
+		remote->fullscreen_held = 0;
+		(void)bind_window_fullscreen_frame(element, remote->permissions, 0);
+	}
 	remote_focus_lost(remotes, remote, element);
 	element->frame_remote = NULL;
 	element->frame_proxy = NULL;
@@ -1986,6 +2042,9 @@ view_remotes_deliver(
 			if (up->cluster == remote->cluster->number)
 				view_scroll_answered(remotes->view, up->a, up->op);
 			break;
+		case REMOTE_UP_FULLSCREEN:
+			remote_deliver_fullscreen(remotes, remote, element, up);
+			break;
 		case REMOTE_UP_CLIPBOARD:
 			if (up->cluster != remote->cluster->number)
 				break;
@@ -2118,6 +2177,8 @@ view_remotes_pointer(
 
 	remote = remote_find(remotes, frame);
 	if (remote != NULL) {
+		if (press)
+			remote->press_ns = wb_os_monotonic_ns();
 		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = 0;
 		joined = remote_move_join(remote, &entry);
@@ -2528,6 +2589,9 @@ view_remotes_key(
 
 	remote = remote_find(remotes, frame);
 	if (remote != NULL) {
+		/* A key pressed to the frame is the person's doing (Escape leaves full screen rather than granting it). */
+		if (strcmp(entry.type, "keydown") == 0 && strcmp(entry.key, "Escape") != 0)
+			remote->press_ns = wb_os_monotonic_ns();
 		entry.still = remote->element != NULL && dom_iframe_still(remote->element);
 		error = remote_queue(remote, &entry, 1);
 	}
@@ -3758,6 +3822,162 @@ remote_deliver_open(
 	request.height = up->height;
 	request.referrer_policy = up->referrer_policy;
 	return bind_window_request_open(window, &request);
+}
+
+/*
+ * A frame of another agent asked for full screen or left it.  An enter needs
+ * the features the response of its document gave it, and the person's recent
+ * press or key in it (a request the frame passed on from its own frame was
+ * checked where it came from); a refusal is told it.
+ */
+static void
+remote_deliver_fullscreen(
+	struct view_remotes *remotes,
+	struct view_remote *remote,
+	struct dom_element *element,
+	const struct remote_up *up)
+{
+	uint64_t now;
+	int pressed;
+	int refused;
+
+	/* A leave goes through the documents around the iframe. */
+	if (up->op == 0) {
+		(void)bind_window_fullscreen_frame(element, remote->permissions, 0);
+		return;
+	}
+
+	/* The person's doing, used up by this request. */
+	pressed = up->b != 0U;
+	if (!pressed) {
+		now = wb_os_monotonic_ns();
+		wb_mutex_lock(&remotes->lock);
+
+		pressed = remote->press_ns != 0U && now - remote->press_ns <= REMOTE_PRESS_LASTS_NS;
+		remote->press_ns = 0;
+
+		wb_mutex_unlock(&remotes->lock);
+	}
+
+	/* The iframe's part and the documents' around it; the request then waits for the program's answer. */
+	refused = !pressed || up->cluster != remote->cluster->number;
+	if (!refused)
+		refused = bind_window_fullscreen_frame(element, remote->permissions, 1);
+	if (refused)
+		remote_fullscreen_send(remote, BROWSER_FULLSCREEN_REFUSED);
+}
+
+/* A state of the full screen for the frame the iframe element shows (bind_remote_calls, on the thread of its parent's document). */
+static void
+remote_fullscreen_state(
+	void *context,
+	struct dom_element *element,
+	int state)
+{
+	struct view_remote *remote;
+
+	UNUSED_PARAMETER(context);
+	remote = element->frame_remote;
+	if (remote == NULL)
+		return;
+
+	/* A frame that was never granted one hears of no window leaving it. */
+	if (state == BROWSER_FULLSCREEN_NONE || state == BROWSER_FULLSCREEN_WINDOW) {
+		if (!remote->fullscreen_held)
+			return;
+		remote->fullscreen_held = 0;
+	} else if (state == BROWSER_FULLSCREEN_PAGE) {
+		remote->fullscreen_held = 1;
+	}
+	remote_fullscreen_send(remote, state);
+}
+
+/* Queues a state of the full screen for a frame; without memory for it the frame's request waits on. */
+static void
+remote_fullscreen_send(
+	struct view_remote *remote,
+	int state)
+{
+	struct view_remotes *remotes;
+	struct remote_entry entry;
+	int error;
+
+	memset(&entry, 0, sizeof(entry));
+	entry.kind = REMOTE_ENTRY_FULLSCREEN;
+	entry.fullscreen = state;
+	bind_tape_init(&entry.tape);
+	remotes = remote->remotes;
+	error = ENOENT;
+	wb_mutex_lock(&remotes->lock);
+
+	if (remote->attached)
+		error = remote_queue(remote, &entry, 0);
+
+	wb_mutex_unlock(&remotes->lock);
+	if (error != 0)
+		remote_entry_free(&entry);
+}
+
+/* Tells the parent's agent that the frame asks to enter full screen or to leave it. */
+static void
+remote_fullscreen_up(
+	struct view_remote *remote,
+	int enter,
+	int relayed)
+{
+	struct remote_up up;
+
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_FULLSCREEN;
+	up.target = BIND_REMOTE_PARENT;
+	up.op = enter;
+	up.b = relayed != 0;
+	up.cluster = remote->home->number;
+	bind_tape_init(&up.tape);
+	(void)remote_up(remote, &up);
+}
+
+/* What the scripts of the frame's page asked of full screen in the round goes to the parent's agent. */
+static void
+remote_script_fullscreen(
+	struct view_remote *remote)
+{
+	struct vm_agent *agent;
+	int pending;
+	int enter;
+	int taken;
+
+	if (remote->own == NULL || remote->own->window == NULL)
+		return;
+	pending = bind_window_fullscreen_pending(remote->own->window);
+	if (!pending)
+		return;
+
+	/* A leave runs the scripts of the documents between, as one task. */
+	agent = vm_heap_agent(remote->own->heap);
+	vm_agent_task_begin(agent);
+	taken = bind_take_fullscreen(remote->own->window, &enter);
+	vm_agent_task_end(agent);
+	if (taken)
+		remote_fullscreen_up(remote, enter, bind_window_fullscreen_relayed(remote->own->window));
+}
+
+/* The frame leaves its document: what that held or asked of full screen is given up. */
+static void
+remote_fullscreen_left(
+	struct view_remote *remote)
+{
+	struct vm_agent *agent;
+	int held;
+
+	if (remote->own == NULL || remote->own->window == NULL)
+		return;
+	agent = vm_heap_agent(remote->own->heap);
+	vm_agent_task_begin(agent);
+	held = bind_window_fullscreen_left(remote->own->window);
+	vm_agent_task_end(agent);
+	if (held)
+		remote_fullscreen_up(remote, 0, 0);
 }
 
 /*
@@ -5352,7 +5572,9 @@ static void
 cluster_free(
 	struct view_cluster *cluster)
 {
-	/* Its client, then what it holds (the requests its pages left are dropped with the client). */
+	/* The requests its pages left that are kept alive go on on the view's client; then its client and what it holds. */
+	if (cluster->left.first != NULL)
+		view_take_left(cluster->remotes->view, &cluster->left);
 	if (cluster->client != NULL)
 		net_loader_client_close(cluster->client);
 	page_script_left_release(&cluster->left);
@@ -6230,6 +6452,8 @@ remote_round_inbox(
 			remote_focus_set(remote, entry);
 		} else if (entry->kind == REMOTE_ENTRY_TEXT) {
 			remote_text(remote, entry);
+		} else if (entry->kind == REMOTE_ENTRY_FULLSCREEN) {
+			bind_window_set_fullscreen(remote->own->window, entry->fullscreen);
 		} else {
 			remote_input(remote, entry);
 		}
@@ -6364,6 +6588,7 @@ remote_round_page(
 	vm_agent_task_end(agent);
 
 	/* What the round left for the parent's agent. */
+	remote_script_fullscreen(remote);
 	remote_script_navigation(remote);
 	remote_loaded_check(remote);
 }
@@ -6539,6 +6764,9 @@ remote_leave_page(
 	/* Discards any pending paste and its held inputs for the page being left. */
 	remote_paste_discard(remote);
 
+	/* A document that held or asked for full screen gives it up. */
+	remote_fullscreen_left(remote);
+
 	/* Its events. */
 	remote_unload(remote, gone);
 
@@ -6608,6 +6836,7 @@ remote_input(
 	/* A key goes to an open picker, else to the focused element. */
 	if (entry->kind == REMOTE_ENTRY_KEY) {
 		taken = 0;
+		(void)page_suggest_sync(page);
 		if (page_picker_shown(page))
 			(void)page_picker_key(page, entry->key, entry->text, entry->modifiers, strcmp(entry->type, "keydown") == 0, &taken);
 		if (!taken)
@@ -6924,6 +7153,10 @@ remote_key(
 		(void)remote_say(remote, REMOTE_UP_HISTORY, entry->history, 0, entry->navigation);
 		return;
 	}
+
+	/* A PDF's viewer at the focus takes its zoom keys and the arrows across. */
+	if (page_pdf_key(page, entry->key, entry->modifiers))
+		return;
 
 	/* The focus and the activation, with neither Alt nor Meta (Ctrl+Tab belongs to the program around the view). */
 	if ((held & ~BIND_MOD_CTRL) != 0U)
@@ -7984,6 +8217,11 @@ remote_deadline(
 	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
 		media_ns = now + (uint64_t)media * 1000000ULL;
 
+	/* A PDF viewer's zoom that has to rest before its tiles are asked. */
+	media = page_pdf_timeout(remote->own);
+	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(remote->scene);
 	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
@@ -9040,4 +9278,139 @@ remote_strdup(
 	memcpy(copy, text, length);
 	copy[length] = '\0';
 	return copy;
+}
+
+/* The registry of locks of the windows of the view's agent: ENOENT before the view is told of. */
+static int
+remote_locks(
+	void *context,
+	const struct bind_lock_calls **calls,
+	void **calls_context)
+{
+	struct view_remotes *remotes;
+
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL || remotes->locks == NULL)
+		return ENOENT;
+	*calls = &remote_lock_calls;
+	*calls_context = remotes;
+	return 0;
+}
+
+/* The same for the windows of a frame of another agent. */
+static int
+child_locks(
+	void *context,
+	const struct bind_lock_calls **calls,
+	void **calls_context)
+{
+	struct view_remote *remote;
+
+	remote = context;
+	if (remote->remotes->locks == NULL)
+		return ENOENT;
+	*calls = &remote_lock_calls;
+	*calls_context = remote->remotes;
+	return 0;
+}
+
+/* The calls of the registry, on the thread of the window that asks. */
+static int
+lock_call_request(
+	void *context,
+	struct bind_window *window,
+	const struct bind_lock_request *request,
+	uint64_t *serial)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_request(remotes->locks, remotes, window, request, serial);
+}
+
+static int
+lock_call_release(
+	void *context,
+	struct bind_window *window,
+	uint64_t serial)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_release(remotes->locks, remotes, window, serial);
+}
+
+static int
+lock_call_abort(
+	void *context,
+	struct bind_window *window,
+	uint64_t serial)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_abort(remotes->locks, remotes, window, serial);
+}
+
+static int
+lock_call_query(
+	void *context,
+	const struct bind_origin *origin,
+	struct bind_lock_info **list,
+	size_t *count)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_query(remotes->locks, origin, list, count);
+}
+
+static void
+lock_call_leave(
+	void *context,
+	struct bind_window *window)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	view_locks_leave(remotes->locks, remotes, window);
+}
+
+static int
+lock_call_holds(
+	void *context,
+	struct bind_window *window)
+{
+	struct view_remotes *remotes;
+
+	remotes = context;
+	return view_locks_holds(remotes->locks, remotes, window);
+}
+
+/*
+ * Sends the note of a lock request's news from an end of a window's pair to
+ * its other end, the window's (the registry of locks holds its lock: the
+ * frames' lock is taken after it).  Reports 0, ENOENT when the window's end
+ * is gone.
+ */
+int
+view_remotes_post_lock(
+	struct view_remotes *remotes,
+	uint64_t move,
+	struct bind_tape *tape)
+{
+	int alive;
+
+	wb_mutex_lock(&remotes->lock);
+	alive = view_ports_open_end(remotes->ports, move ^ 1U);
+	if (alive) {
+		view_ports_send_last(remotes->ports, move, tape);
+
+		/* A note that could not be queued closed the end: it is lost. */
+		alive = view_ports_open_end(remotes->ports, move ^ 1U);
+	}
+	wb_mutex_unlock(&remotes->lock);
+
+	/* A tape not taken is the caller's to release. */
+	return alive ? 0 : ENOENT;
 }

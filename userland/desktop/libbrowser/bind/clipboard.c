@@ -7,7 +7,9 @@
 
 /*
  * The clipboard's side of the binding: the events of a copy, a cut and a
- * paste, and what a script may ask.
+ * paste, and what a script may ask.  A drag in a page keeps its data and
+ * fires its events through the same hook (bind_drag_begin, bind_drag_fire
+ * and bind_drag_forms).
  *
  * A script gets the clipboard's contents by asking only through the host,
  * which asks the person first (the natives clipboardRead and
@@ -72,6 +74,8 @@ static int clipboard_refuse(struct vm_realm *realm, vm_value this_value, const v
 static int clipboard_leave(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_command(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int clipboard_selected(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int clipboard_latin1(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int clipboard_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* A native of the prelude's: its name, its length and its function. */
 struct clipboard_native {
@@ -89,7 +93,9 @@ static const struct clipboard_native clipboard_natives[] = {
 	{ "clipboardCommand", 1, clipboard_command },
 	{ "clipboardSelected", 1, clipboard_selected },
 	{ "clipboardRead", 2, clipboard_read },
-	{ "clipboardReadState", 0, clipboard_read_state }
+	{ "clipboardReadState", 0, clipboard_read_state },
+	{ "clipboardLatin1", 1, clipboard_latin1 },
+	{ "clipboardBytes", 1, clipboard_bytes }
 };
 
 /* The MIME types of the clipboard's numbers (bind.h), constant for the life of the program. */
@@ -105,7 +111,11 @@ const char *const bind_clipboard_types[BIND_CLIPBOARD_TYPES] = {
 static const char *const clipboard_events[] = { "copy", "cut", "paste" };
 static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL };
 
-/* The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's forms, select all, whether there is a selection, and a form of a paste for the data. */
+/*
+ * The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's forms, select all,
+ * whether there is a selection, and a form of a paste for the data; a drag's new data, one of its events, the end of that event, and the
+ * forms of its data.
+ */
 #define CLIPBOARD_TARGET	0
 #define CLIPBOARD_DATA		1
 #define CLIPBOARD_EVENT		2
@@ -114,6 +124,13 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 #define CLIPBOARD_ALL		5
 #define CLIPBOARD_SELECTED	6
 #define CLIPBOARD_ADD		7
+#define CLIPBOARD_DRAG_NEW	8
+#define CLIPBOARD_DRAG_EVENT	9
+#define CLIPBOARD_DRAG_END	10
+#define CLIPBOARD_DRAG_FORMS	11
+
+/* The bit of a drag event's number for one that goes to what the pointer is over (the mode and the effect are below it). */
+#define CLIPBOARD_DRAG_OVER	256
 
 /* The most arguments a read's answer is told with: why it failed (or null), then a type and its form for each type. */
 #define CLIPBOARD_READ_ARGUMENTS	(1 + 2 * BIND_CLIPBOARD_TYPES)
@@ -351,6 +368,199 @@ bind_clipboard_transfer(
 	*transfer = vm_value_as_cell(data);
 
 	/* Succeeded: the data has the forms. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Makes the data of a drag, which no page is given (bind.h). */
+int
+bind_drag_begin(
+	struct bind_window *window,
+	const struct bind_clipboard_data *forms,
+	struct vm_cell **store)
+{
+	vm_value data;
+	int object;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook has no data to make. */
+	*store = NULL;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	data = VM_VALUE_UNDEFINED;
+	vm_pin_local(window->realm->heap, &data);
+
+	/* The hook makes an empty one. */
+	status = clipboard_call(window, CLIPBOARD_DRAG_NEW, VM_VALUE_NULL, VM_VALUE_NULL, VM_VALUE_NULL, &data);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A hook that gave none leaves the drag without data. */
+	object = vm_value_is_object(data);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* The forms the drag starts with. */
+	if (forms != NULL) {
+		status = clipboard_give(window, &data, forms);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+	*store = vm_value_as_cell(data);
+
+	/* Succeeded: the caller keeps the data alive. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Fires one event of a drag at a node, and takes its data away from the page after it (bind.h). */
+int
+bind_drag_fire(
+	struct bind_window *window,
+	struct dom_node *target,
+	const struct bind_drag_event *event,
+	struct vm_cell *store,
+	unsigned *effect,
+	unsigned *allowed,
+	int *canceled)
+{
+	struct bind_event *made;
+	struct vm_string *name;
+	vm_value target_value;
+	vm_value event_value;
+	vm_value named;
+	vm_value store_value;
+	vm_value related;
+	vm_value returned;
+	unsigned left;
+	int number;
+	int object;
+	int asked;
+	int heard;
+	size_t mark;
+	int status;
+	int ended;
+
+	/* Nothing fired leaves the operation given and every operation allowed. */
+	*canceled = 0;
+	*effect = event->effect;
+	*allowed = 7U;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL || store == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	target_value = VM_VALUE_UNDEFINED;
+	event_value = VM_VALUE_UNDEFINED;
+	named = VM_VALUE_UNDEFINED;
+	related = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
+	vm_pin_local(window->realm->heap, &target_value);
+	vm_pin_local(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &named);
+	vm_pin_local(window->realm->heap, &related);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The target's object and the related target's. */
+	status = bind_wrap(window, target, &target_value);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	related = VM_VALUE_NULL;
+	if (event->related != NULL) {
+		status = bind_wrap(window, event->related, &related);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* The event, with a DataTransfer of its own that has the drag's data. */
+	name = vm_string_from_utf8(window->realm->heap, event->type, strlen(event->type));
+	if (name == NULL)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	named = vm_value_cell(name);
+	number = event->mode | (int)(event->effect << 4);
+	if (event->over)
+		number |= CLIPBOARD_DRAG_OVER;
+	status = clipboard_call(window, CLIPBOARD_DRAG_EVENT, named, store_value, vm_value_int32(number), &event_value);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A hook that gave none fires nothing. */
+	object = vm_value_is_object(event_value);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* Only the event asked for is dispatched, as the person's. */
+	made = bind_event_of(event_value);
+	asked = 0;
+	if (made != NULL && made->interface == BIND_MOUSE_EVENT && !made->dispatching)
+		asked = vm_string_equal_ascii(made->type, event->type);
+	if (asked) {
+		bind_event_set_mouse(window, made, event->mouse);
+		made->detail = vm_value_int32(0);
+		made->related = related;
+		vm_heap_barrier_value(window->realm->heap, &made->cell, related);
+		made->trusted = 1;
+		heard = bind_dispatch(window, target_value, event_value, canceled);
+		status = bind_callback_status(window, heard, "a drag listener");
+	}
+
+	/* Its end, whatever became of it: the data leaves the page, and the hook tells what the listeners left. */
+	ended = clipboard_call(window, CLIPBOARD_DRAG_END, event_value, store_value, VM_VALUE_NULL, &returned);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	if (ended != 0)
+		return vm_pin_return(window->realm->heap, mark, ended);
+
+	/* The operation left and the operations allowed, as one number. */
+	object = vm_value_is_int32(returned);
+	if (object) {
+		left = (unsigned)vm_value_as_int32(returned);
+		*effect = left & 7U;
+		*allowed = (left >> 4) & 7U;
+	}
+
+	/* Succeeded: the page heard of the event. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Takes the data of a drag as the forms another program is given (bind.h). */
+int
+bind_drag_forms(
+	struct bind_window *window,
+	struct vm_cell *store,
+	struct bind_clipboard_data *forms)
+{
+	struct bind_clipboard_data *outer;
+	vm_value store_value;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook, or a drag without data, has none. */
+	bind_clipboard_data_init(forms);
+	if (window == NULL || window->detached || window->clipboard_hook == NULL || store == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	returned = VM_VALUE_UNDEFINED;
+	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The hook leaves the forms through clipboardLeave, as at the end of a copy's event. */
+	outer = window->clipboard_left;
+	window->clipboard_left = forms;
+	status = clipboard_call(window, CLIPBOARD_DRAG_FORMS, store_value, VM_VALUE_NULL, VM_VALUE_NULL, &returned);
+	window->clipboard_left = outer;
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the forms of the data, or none. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -1451,7 +1661,13 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_INSERT_TEXT &&
 	    command != BIND_CLIPBOARD_INSERT_HTML &&
 	    command != BIND_CLIPBOARD_UNDO &&
-	    command != BIND_CLIPBOARD_REDO)
+	    command != BIND_CLIPBOARD_REDO &&
+	    command != BIND_CLIPBOARD_BOLD &&
+	    command != BIND_CLIPBOARD_ITALIC &&
+	    command != BIND_CLIPBOARD_UNDERLINE &&
+	    command != BIND_CLIPBOARD_STRIKE &&
+	    command != BIND_CLIPBOARD_PARAGRAPH &&
+	    command != BIND_CLIPBOARD_LINE_BREAK)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -1534,7 +1750,13 @@ clipboard_selected(
 		   command != BIND_CLIPBOARD_INSERT_TEXT &&
 		   command != BIND_CLIPBOARD_INSERT_HTML &&
 		   command != BIND_CLIPBOARD_UNDO &&
-		   command != BIND_CLIPBOARD_REDO) {
+		   command != BIND_CLIPBOARD_REDO &&
+		   command != BIND_CLIPBOARD_BOLD &&
+		   command != BIND_CLIPBOARD_ITALIC &&
+		   command != BIND_CLIPBOARD_UNDERLINE &&
+		   command != BIND_CLIPBOARD_STRIKE &&
+		   command != BIND_CLIPBOARD_PARAGRAPH &&
+		   command != BIND_CLIPBOARD_LINE_BREAK) {
 		return 0;
 	}
 
@@ -1725,5 +1947,92 @@ clipboard_read_state(
 		return ENOMEM;
 
 	/* Succeeded: the script knows. */
+	return 0;
+}
+
+/*
+ * clipboardLatin1(bytes): a string of one unit for each byte of a typed
+ * array, which is how web data holds a web custom format; null when the bytes
+ * are not there or are longer than a form of the clipboard may be.
+ */
+static int
+clipboard_latin1(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	unsigned char *bytes;
+	size_t length;
+	int typed;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+
+	/* The bytes, within the clipboard's limit. */
+	typed = js_typed_bytes(js_argument(args, count, 0), &bytes, &length);
+	if (!typed || length > BIND_CLIPBOARD_LIMIT)
+		return 0;
+
+	/* The string has a copy of them, a unit for each. */
+	string = vm_string_from_latin1(realm->heap, bytes, length);
+	if (string == NULL)
+		return ENOMEM;
+	*result = vm_value_cell(string);
+
+	/* Succeeded: the text of the bytes. */
+	return 0;
+}
+
+/* clipboardBytes(string): the low byte of each unit of a string as a Uint8Array, the bytes of a web custom format of web data. */
+static int
+clipboard_bytes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct vm_string *string;
+	unsigned char *bytes;
+	vm_value value;
+	size_t index;
+	int text;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	text = vm_value_is_string(value);
+	if (!text)
+		return vm_throw_type_error(realm, "clipboardBytes: the parameter is not a string.");
+
+	/* The string's units. */
+	string = (struct vm_string *)vm_value_as_cell(value);
+	wb_units_init(&units);
+	error = vm_string_append_units(string, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* A byte of each. */
+	bytes = malloc(units.length != 0U ? units.length : 1U);
+	if (bytes == NULL) {
+		wb_units_release(&units);
+		return ENOMEM;
+	}
+	for (index = 0; index < units.length; index++)
+		bytes[index] = (unsigned char)(units.data[index] & 0xffU);
+	error = js_typed_uint8_from(realm, bytes, units.length, result);
+	free(bytes);
+	wb_units_release(&units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the bytes. */
 	return 0;
 }

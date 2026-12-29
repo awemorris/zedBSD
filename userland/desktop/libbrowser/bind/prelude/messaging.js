@@ -227,16 +227,45 @@
       portFlush(port);
     }
   });
+  var CHANNELS = new SAFE_WEAK_MAP();
+  function portsOf(channel) {
+    var pair = WEAK_MAP_GET(CHANNELS, channel);
+    if (pair === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+    return pair;
+  }
   class MessageChannel {
     constructor() {
       var a = new MessagePort(KEY), b = new MessagePort(KEY);
       BRAND_PLATFORM(this, 'MessageChannel');
       stateOf(a).peer = b; stateOf(b).peer = a;
-      this.port1 = a; this.port2 = b;
+      WEAK_MAP_SET(CHANNELS, this, [a, b]);
     }
+    get port1() { return portsOf(this)[0]; }
+    get port2() { return portsOf(this)[1]; }
   }
   tag(MessagePort, 'MessagePort');
   tag(MessageChannel, 'MessageChannel');
+  // The legacy initMessageEvent that browsers still give.
+  if (MESSAGE_EVENT && !Object.getOwnPropertyDescriptor(MESSAGE_EVENT.prototype, 'initMessageEvent')) {
+    var EVENT_TARGET = g.EventTarget, FREEZE_PORTS = Object.freeze;
+    var failInit = function (what) { throw new SAFE_TYPE_ERROR("Failed to execute 'initMessageEvent' on 'MessageEvent': " + what); };
+    def(MESSAGE_EVENT.prototype, 'initMessageEvent', function initMessageEvent(type, bubbles = false, cancelable = false, data = null,
+        origin = '', lastEventId = '', source = null, ports = []) {
+      var list = [], port;
+      if (arguments.length === 0) failInit('1 argument required, but only 0 present.');
+      type = `${type}`;
+      origin = `${origin}`;
+      lastEventId = `${lastEventId}`;
+      if (source !== null && !(typeof source === 'object' && (isPort(source) || source instanceof EVENT_TARGET || source.window === source)))
+        failInit("parameter 7 is not of type 'EventTarget'.");
+      if (ports === null || typeof ports !== 'object') failInit('The provided value cannot be converted to a sequence.');
+      for (port of ports) {
+        if (!isPort(port)) failInit("Failed to convert value to 'MessagePort'.");
+        PORT_PUSH(list, port);
+      }
+      native.initMessage(this, type, !!bubbles, !!cancelable, data, origin, lastEventId, source, FREEZE_PORTS(list));
+    });
+  }
   if (!g.MessageChannel) { def(g, 'MessagePort', MessagePort); def(g, 'MessageChannel', MessageChannel); }
   if (!g.requestIdleCallback) {
     // The deadline an idle callback is given: the end of its idle period, on the clock of performance.now(), and whether it

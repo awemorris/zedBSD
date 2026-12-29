@@ -330,6 +330,18 @@ view_ports_claim(
 	return 0;
 }
 
+/* Whether an end is there and not closed. */
+int
+view_ports_open_end(
+	struct view_ports *ports,
+	uint64_t id)
+{
+	struct view_port_end *end;
+
+	end = ports_find(ports, id);
+	return end != NULL && end->state != PORT_CLOSED;
+}
+
 /* Closes an end. */
 void
 view_ports_close(

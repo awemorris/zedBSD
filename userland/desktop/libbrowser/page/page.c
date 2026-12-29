@@ -219,6 +219,7 @@ struct page_tree_lookups {
 	layout_frame_paint frame_paint;
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
+	layout_clip_cover clip_cover;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
 };
@@ -246,6 +247,7 @@ static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
 static void page_pdf_look(void *argument);
+static void page_pdf_point(struct page *page, const struct dom_document *document, const struct page_pointer *pointer, double *x, double *y);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
 static const char *page_styles_again(struct page *page, unsigned *asks);
@@ -429,7 +431,7 @@ static void page_turn_measure_begin(struct page *page, int alone, int64_t spent)
 static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
-static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *finish);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_script_has_source(const struct dom_element *script);
@@ -835,9 +837,11 @@ page_trace(
 {
 	struct page_pointer_state *pointer;
 	struct page_link_event *events;
+	struct page_snap_record *record;
 	struct page *page;
 	size_t index;
 	size_t chain;
+	int axis;
 
 	/* The document, its realm in a shared heap, and the focus. */
 	page = context;
@@ -852,12 +856,23 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
+	page_trace_slot(heap, &page->drag.store);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
 	page_trace_slot(heap, (struct vm_cell **)&page->snap.scroller);
+	for (record = page->snap_records; record != NULL; record = record->next) {
+		page_trace_slot(heap, (struct vm_cell **)&record->scroller);
+		for (axis = 0; axis < 2; axis++) {
+			for (index = 0; index < record->counts[axis]; index++)
+				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
+		}
+	}
 	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
+	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
@@ -866,6 +881,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.highlight);
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);
+	page_trace_slot(heap, (struct vm_cell **)&page->suggest_for);
 
 	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
 	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
@@ -954,11 +970,13 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
-	/* The document a paste was for is no root of a heap that lasts. */
+	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
+	page_snap_forget(page);
 
-	/* An open select picker's table and text. */
+	/* An open select picker's table and text, and a validation bubble's. */
 	page_picker_release(page);
+	page_bubble_release(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -1189,6 +1207,133 @@ page_frame_pdf(
 }
 
 /*
+ * Does what a control of a PDF viewer does.
+ */
+void
+page_pdf_activate(
+	struct dom_element *element)
+{
+	/* The viewer of the element's document. */
+	pdf_view_activate(element->node.document->pdf, element);
+}
+
+/*
+ * Gives the focused document's PDF viewer a key.
+ */
+int
+page_pdf_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers)
+{
+	struct dom_document *document;
+	int taken;
+
+	/* The keys of a frame's viewer are taken only while the frame has the focus. */
+	document = page_focused_document(page);
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+	taken = pdf_view_key(document->pdf, key, modifiers);
+
+	/* Reports whether the viewer took it. */
+	return taken;
+}
+
+/*
+ * Gives a finger to the PDF viewers of the page.
+ */
+int
+page_pdf_finger(
+	struct page *page,
+	const struct dom_node *node,
+	int what,
+	uint32_t contact,
+	const struct page_pointer *pointer)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+	int on_pages;
+	int others;
+
+	/* A finger that goes down is the viewer's of the document it goes down in; a later one is the viewer's that has it. */
+	if (page->pdfs == NULL)
+		return 0;
+	if (what == PAGE_TOUCH_DOWN)
+		document = node != NULL ? node->document : NULL;
+	else
+		document = pdf_view_finger_document(page->pdfs, contact);
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+
+	/* Its place in the viewer's viewport. */
+	page_pdf_point(page, document, pointer, &x, &y);
+	on_pages = node != NULL && document->pdf_box != NULL && node == &document->pdf_box->node;
+	others = pdf_view_finger(document->pdf, what, contact, x, y, on_pages);
+	return others;
+}
+
+/*
+ * Gives a turn of the wheel under Control to the PDF viewer of a node's
+ * document.
+ */
+int
+page_pdf_wheel(
+	struct page *page,
+	const struct dom_node *node,
+	const struct page_pointer *pointer)
+{
+	struct dom_document *document;
+	double x;
+	double y;
+
+	/* The viewer of the document under the pointer. */
+	document = node != NULL ? node->document : NULL;
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+	page_pdf_point(page, document, pointer, &x, &y);
+	pdf_view_wheel(document->pdf, x, y, pointer->delta_y);
+
+	/* Succeeded: the viewer took the turn. */
+	return 1;
+}
+
+/*
+ * Reports how long until a PDF viewer's zoom has rested.
+ */
+int
+page_pdf_timeout(
+	const struct page *page)
+{
+	int timeout;
+
+	/* The soonest of the viewers'. */
+	timeout = pdf_view_timeout(page->pdfs);
+	return timeout;
+}
+
+/* Places a pointer in the viewport of a document the page shows (its own, or an iframe's), in device pixels. */
+static void
+page_pdf_point(
+	struct page *page,
+	const struct dom_document *document,
+	const struct page_pointer *pointer,
+	double *x,
+	double *y)
+{
+	struct bind_mouse mouse;
+
+	/* The page's own viewport, unless the document is an iframe's. */
+	memset(&mouse, 0, sizeof(mouse));
+	mouse.client_x = (double)pointer->client_x;
+	mouse.client_y = (double)pointer->client_y;
+	if (document->pdf_box != NULL)
+		page_input_frame_point(page, &document->pdf_box->node, pointer->x, pointer->y, &mouse);
+	*x = mouse.client_x;
+	*y = mouse.client_y;
+}
+
+/*
  * Reports whether a PDF is shown in the viewer here.
  */
 int
@@ -1238,6 +1383,7 @@ void
 page_pdf_frame(
 	struct page *page)
 {
+	struct dom_element *field;
 	uint64_t began;
 	int repaint;
 	int resized;
@@ -1249,7 +1395,7 @@ page_pdf_frame(
 	began = wb_os_thread_ns();
 
 	/* The tiles asked for the screen; a list that no longer serves it is painted again. */
-	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
+	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page, page_focused_element(page));
 	if (repaint)
 		page->pdf_generation++;
 
@@ -1257,6 +1403,13 @@ page_pdf_frame(
 	resized = pdf_view_resized(page->pdfs);
 	if (resized)
 		page_wake(page);
+
+	/* A password wanted: its field has the focus, so that it is typed at once. */
+	field = pdf_view_focus_take(page->pdfs);
+	if (field != NULL) {
+		(void)page_focus_control(page, field);
+		page_wake(page);
+	}
 
 	/* A tile still waiting for its frame asks for the next one, once the last shows. */
 	waiting = pdf_view_waiting(page->pdfs);
@@ -2398,9 +2551,11 @@ page_load_worker(
 
 /*
  * Starts loading a document from its bytes as page_load_bytes does, up to
- * where an HTML document would wait for its style sheets: *finish says
- * that page_load_finish is left to do (when page_sheets_blocking says none
- * is on its way), or that the page is loaded (another kind of document).
+ * where the document would wait for its style sheets (an XML document's
+ * scripts have run by then): *finish says that page_load_finish is left to
+ * do (when page_sheets_blocking says none is on its way), or that the page
+ * is loaded (a source shown as text that the XML parser could not read,
+ * or a document whose window went).
  */
 int
 page_load_begin(
@@ -2421,14 +2576,14 @@ page_load_begin(
 	if (error != 0)
 		return error;
 
-	/* An XML document is loaded at once. */
+	/* An XML document is read and its scripts run at once; the rest of its end is the caller's to finish. */
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
 	if (choice.kind == PAGE_DOCUMENT_XML) {
-		error = page_load_xml(page, bytes, length, &choice);
+		error = page_load_xml(page, bytes, length, &choice, finish);
 		if (error != 0)
 			return error;
 
-		/* Succeeded: the document is loaded. */
+		/* Succeeded: the document is loaded, or left to be finished. */
 		return 0;
 	}
 
@@ -3288,8 +3443,8 @@ page_set_scroll(
 	if (moved) {
 		(void)bind_note_scroll(&page->document->node, user);
 
-		/* An open select picker is placed again. */
-		if (page->picker.owner != NULL)
+		/* An open select picker and a validation bubble are placed again. */
+		if (page->picker.owner != NULL || page->bubble.owner != NULL)
 			page->focus_generation++;
 	}
 
@@ -3486,10 +3641,15 @@ page_layout(
 {
 	int64_t started;
 	int error;
+	int seen;
+	int moved;
 
 	/* None inside another (a script the prelude runs asked a geometry question): the tree that stands answers. */
 	if (page->laying_out)
 		return 0;
+
+	/* The boxes of objects and embeds that show SVG documents are sized by what the documents tell now. */
+	page_frame_shapes_sync(page);
 
 	/* The layout, whose time counts for the step of the animations that turn when it is made for that alone. */
 	page_turn_measure_check(page);
@@ -3499,13 +3659,27 @@ page_layout(
 	error = page_layout_run(page, width, height);
 	page->turn_cost_us += wb_stats_now_us() - started;
 
-	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
-	if (error == 0 && !page->layout_gated)
-		page_images_sweep(page);
-
 	/* The scrolls the new layout held at an end are the elements' now. */
 	if (error == 0 && !page->layout_gated && page->laid_out)
 		page_scroll_settle(page, &page->layout);
+
+	/*
+	 * A scroller that rests on a snap position stays with it through a new
+	 * layout; one that moved for it is laid out once more (and not moved again).
+	 */
+	seen = css_snap_seen();
+	if (seen && error == 0 && !page->layout_gated && page->laid_out) {
+		moved = page_snap_settle(page, page->document, &page->layout, (double)page->viewport_width, (double)page->viewport_height, 1.0);
+		if (moved) {
+			error = page_layout_run(page, width, height);
+			if (error == 0 && !page->layout_gated && page->laid_out)
+				page_scroll_settle(page, &page->layout);
+		}
+	}
+
+	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
+	if (error == 0 && !page->layout_gated)
+		page_images_sweep(page);
 	page->laying_out = 0;
 	return error;
 }
@@ -3656,8 +3830,7 @@ page_layout_run(
 	}
 	if (gated) {
 		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-			page->fonts_ready_due = 1;
+		page_fonts_check(page);
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_generation = page->laid_out_generation;
@@ -3786,6 +3959,9 @@ page_layout_run(
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
 	page->motions_none = 0;
 	shape = page->document->shape_generation;
+
+	/* The web fonts that left the choice make room (here, as frames' layouts no longer needed may go). */
+	page_fonts_collect(page);
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -3794,8 +3970,7 @@ page_layout_run(
 		goto cleanup;
 
 	/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-	if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-		page->fonts_ready_due = 1;
+	page_fonts_check(page);
 
 	/* The old layout is no longer needed. */
 	if (page->previous_laid_out) {
@@ -3881,6 +4056,9 @@ cleanup:
 
 	/* The sizes noted may be of a tree that went, so none is known until the next layout. */
 	wb_vector_release(&page->containers);
+
+	/* So may the boxes of the page's index of boxes (a pass made again frees the tree it was made of), which is made again when next asked for. */
+	page_box_index_release(page);
 
 	/* Failed layout attempts consume no new image generation, gathering of styles, web font or judgement of content-visibility auto. */
 	page->laid_out_images = old_laid_out_images;
@@ -4461,6 +4639,7 @@ page_layout_work(
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
+	page->layout.clip_cover = page_svg_clip_cover;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
 	page_layout_count(page);
@@ -4544,6 +4723,7 @@ page_layout_work(
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
+		page->layout.clip_cover = page_svg_clip_cover;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
 		page_layout_count(page);
@@ -5381,6 +5561,7 @@ page_layout_whole(
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
+	whole->clip_cover = page_svg_clip_cover;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
 
@@ -5740,6 +5921,7 @@ page_tree_lookups_plain(
 	kept->frame_paint = tree->frame_paint;
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
+	kept->clip_cover = tree->clip_cover;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
 	tree->image_variant = NULL;
@@ -5747,6 +5929,7 @@ page_tree_lookups_plain(
 	tree->frame_paint = NULL;
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
+	tree->clip_cover = page_svg_clip_cover;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
 }
@@ -5762,6 +5945,7 @@ page_tree_lookups_restore(
 	tree->frame_paint = kept->frame_paint;
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
+	tree->clip_cover = kept->clip_cover;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
 }
@@ -5930,7 +6114,8 @@ page_animations_name(
 		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, animation.name))
 			continue;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
-		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
+		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
+		    css_motions_clock_serial(scope->motions, element, index));
 		sent = 1;
 	}
 	if (sent)
@@ -7054,7 +7239,8 @@ page_transition_report(
 		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
 		shorten = css_motions_channel_shorten(pass->scope->motions, element, entry->motion);
 		status = bind_transition_start(pass->scope->window, element, entry->name, entry->property,
-		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten,
+		    css_motions_channel_serial(pass->scope->motions, element, entry->motion));
 		if (status != 0)
 			break;
 	}
@@ -7665,8 +7851,8 @@ page_child_animations_hidden(
 	css_motions_forget_unshown(state->motions, page_motion_none_shown, NULL);
 
 	/* The events of the ones that went, as a layout showing none of them tells them. */
-	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0);
-	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
+	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	if (bind_transition_enabled(window)) {
 		(void)bind_transition_begin(window);
 		bind_transition_end(window);
@@ -7770,10 +7956,10 @@ page_animations_sync(
 		return;
 	*scope->cancels = css_motions_cancels(scope->motions);
 	*scope->syncing = 1;
-	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	found = 0;
 	page_animations_walk(scope, scope->layout->root, 0, &found);
-	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 
 	pass.cache = bind_transition_enabled(scope->window) ? page_transition_cache_of(scope->page) : NULL;
 	if (pass.cache != NULL) {
@@ -7804,16 +7990,16 @@ page_animations_sync(
 	}
 
 	/* The animations that begin start after the transitions that do: of the events of one time, a transition's come before an animation's. */
-	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 
 	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
 	if (css_motions_running(scope->motions))
-		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
+		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
-		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
+		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	*scope->syncing = 0;
 }
 
@@ -8232,8 +8418,9 @@ page_paint(
 	if (!page->laid_out)
 		return EINVAL;
 
-	/* An open select picker takes its place from the layout, before the style thread is lent the page. */
+	/* An open select picker and a validation bubble take their place from the layout, before the style thread is lent the page. */
 	page_picker_place(page);
+	page_bubble_place(page);
 
 	/* Throws the old display list away. */
 	if (page->painted)
@@ -10171,6 +10358,11 @@ page_paint_work(
 	if (error != 0)
 		return error;
 
+	/* The message of an invalid control, over everything. */
+	error = page_bubble_paint(page);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the page has its display list. */
 	return 0;
 }
@@ -10601,8 +10793,9 @@ page_container_size(
 }
 
 /*
- * Measures the digit 0 of a font of a document's for the ch unit (the
- * context is the page); negative while the page's fonts are not open.
+ * Measures a font of a document's for the ch, ex, cap and ic units (the key
+ * names which; the context is the page); negative while the page's fonts are
+ * not open.
  */
 static float
 page_zero_width(
@@ -10618,16 +10811,19 @@ page_zero_width(
 	if (!page->text_open)
 		return -1.0f;
 
-	/* The font the text would be drawn with. */
-	width = layout_zero_width(&page->text, document->font_scope, font);
+	/* The measure of the font the text would be drawn with. */
+	if (font->measure == CSS_FONT_MEASURE_ZERO)
+		width = layout_zero_width(&page->text, document->font_scope, font);
+	else
+		width = layout_font_measure(&page->text, document->font_scope, font);
 
-	/* Succeeded: the width of its 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */
@@ -12728,7 +12924,8 @@ page_load_xml(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const struct page_document_choice *choice)
+	const struct page_document_choice *choice,
+	int *finish)
 {
 	struct xml_document *model;
 	struct dom_document *parsed;
@@ -12844,8 +13041,22 @@ page_load_xml(
 
 	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
 	error = bind_window_update_ready_state(page->window, "interactive");
-	if (error == 0)
-		error = page_finish_html(page, 0);
+	if (error != 0)
+		return error;
+
+	/* A caller that finishes later does not wait here for the sheets: the styles are computed so far, as after an HTML parse. */
+	if (finish != NULL) {
+		error = page_update_styles(page);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the rest is the caller's to finish. */
+		*finish = 1;
+		return 0;
+	}
+
+	/* A caller that does not finish later has it all done now. */
+	error = page_finish_html(page, 0);
 	if (error != 0)
 		return error;
 
@@ -13063,7 +13274,7 @@ page_load_chosen(
 
 	/* An XML document is loaded whole; HTML and a text go through the HTML parser. */
 	if (choice->kind == PAGE_DOCUMENT_XML)
-		error = page_load_xml(page, bytes, length, choice);
+		error = page_load_xml(page, bytes, length, choice, NULL);
 	else
 		error = page_load_html_typed(page, bytes, length, choice);
 	if (error != 0)

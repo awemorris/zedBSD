@@ -103,6 +103,12 @@ struct net_response {
 	char reason[NET_TLS_REASON_MAX];
 };
 
+/* What holds the document a request loads (struct net_send's frame), which Sec-Fetch-Dest names. */
+#define NET_NESTED_NONE		0
+#define NET_NESTED_IFRAME	1
+#define NET_NESTED_OBJECT	2
+#define NET_NESTED_EMBED	3
+
 /*
  * What a script's request adds to a plain GET: the method
  * (NULL is GET), extra header lines (each "Name: value" ending in CR LF,
@@ -139,7 +145,7 @@ struct net_send {
 	int once;
 	/* The request's mode, what Sec-Fetch-Mode says (a NET_MODE_*; 0 follows from what it is for). */
 	int mode;
-	/* Whether it loads a document nested in another (an iframe). */
+	/* What element of another document holds the document it loads (a NET_NESTED_*; 0: none, a page of its own). */
 	int frame;
 	/* Whether a script started this navigation without a user's activation (no Sec-Fetch-User). */
 	int scripted;
@@ -587,6 +593,16 @@ void net_loader_client_abort_waited(struct net_loader_client *client);
 /* As above, and no request made to be waited for starts on the client any more. */
 void net_loader_client_refuse_waits(struct net_loader_client *client);
 void net_request_abort(struct net_request *request);
+/*
+ * A request that goes on when what made it goes: marked, then moved to another client of its loader (the source's thread
+ * over), or all of a client's to the loader's own; a loader handed to another thread keeps only the marked ones of its own
+ * client and tells that thread of them.
+ */
+void net_request_keep(struct net_request *request);
+void net_request_move(struct net_request *request, struct net_loader_client *client);
+void net_loader_client_keep(struct net_loader_client *client);
+void net_loader_keep_only(struct net_loader *loader);
+void net_loader_set_notify(struct net_loader *loader, net_loader_notify notify, void *context);
 /* A waited request: its client's thread waits for it, reads it, and lets it go. */
 int net_request_wait(struct net_request *request);
 void net_request_release(struct net_request *request);

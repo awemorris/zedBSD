@@ -96,16 +96,35 @@ bind_canvas_offscreen_clone(
 	const struct canvas_offscreen *offscreen,
 	vm_value *result)
 {
+	int status;
+
+	/* One of the same size. */
+	status = bind_canvas_offscreen_make(realm, offscreen->width, offscreen->height, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new canvas. */
+	return 0;
+}
+
+/* Makes an OffscreenCanvas of a size, without a context.  Returns 0, or ENOMEM. */
+int
+bind_canvas_offscreen_make(
+	struct vm_realm *realm,
+	uint64_t width,
+	uint64_t height,
+	vm_value *result)
+{
 	struct bind_window *window;
 	int status;
 
 	/* Of the interface's own prototype. */
 	window = bind_window_of(realm);
-	status = offscreen_make(realm, window->prototypes[BIND_OFFSCREEN_CANVAS], offscreen->width, offscreen->height, result);
+	status = offscreen_make(realm, window->prototypes[BIND_OFFSCREEN_CANVAS], width, height, result);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the new canvas. */
+	/* Succeeded: the canvas. */
 	return 0;
 }
 

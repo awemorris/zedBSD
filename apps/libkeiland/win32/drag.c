@@ -23,7 +23,8 @@
  * "PNG" (what the Windows programs that take a picture read), the text
  * types ("text/plain", "text/plain;charset=utf-8", "UTF8_STRING")
  * CF_UNICODETEXT, "text/uri-list" CF_UNICODETEXT of its first URI and
- * "text/html" CF_HTML (cf-html.c).  A type of none of these is left out.
+ * "text/html" CF_HTML (cf-html.c).  Any other type is a format registered
+ * under its own name, whose bytes are given as they are.
  * The drag's picture is not shown (the system's cursor shows the drag).
  * OLE is started on the application's thread at the first drag.
  */
@@ -48,6 +49,7 @@
 #define DRAG_TEXT		2U
 #define DRAG_URIS		3U
 #define DRAG_HTML		4U
+#define DRAG_RAW		5U
 
 /*
  * One type of a drag: its name, its data (a copy, NULL until filled), and
@@ -383,13 +385,11 @@ drag_begin(
 	drag->window = window;
 	drag->actions = actions;
 
-	/* Each type this backend offers, copied (the first DRAG_TYPES). */
+	/* Each named type, copied (the first DRAG_TYPES). */
 	for (index = 0U; index < count && drag->count < DRAG_TYPES; index++) {
 		if (data[index].type == NULL)
 			continue;
 		kind = drag_kind(data[index].type);
-		if (kind == 0U)
-			continue;
 
 		/* Its name. */
 		type = &drag->types[drag->count];
@@ -419,7 +419,7 @@ drag_begin(
 		}
 	}
 
-	/* No type this backend offers. */
+	/* No named type. */
 	if (drag->count == 0U) {
 		drag_free(drag);
 		return EINVAL;
@@ -433,6 +433,8 @@ drag_begin(
 			type->format = (CLIPFORMAT)RegisterClipboardFormatW(L"PNG");
 		if (type->kind == DRAG_HTML)
 			type->format = (CLIPFORMAT)RegisterClipboardFormatW(L"HTML Format");
+		if (type->kind == DRAG_RAW)
+			type->format = (CLIPFORMAT)RegisterClipboardFormatA(type->name);
 	}
 
 	/* Kept, and the start posted to the frame. */
@@ -470,7 +472,7 @@ drag_free(
 	free(drag);
 }
 
-/* The kind of format a type is offered as (DRAG_*), 0 for none. */
+/* The kind of format a type is offered as (DRAG_*). */
 static unsigned
 drag_kind(
 	const char *type)
@@ -501,8 +503,8 @@ drag_kind(
 	if (same == 0)
 		return DRAG_HTML;
 
-	/* None. */
-	return 0U;
+	/* Any other. */
+	return DRAG_RAW;
 }
 
 /* The index of the drag's type of a format in global memory, or -1. */
@@ -545,8 +547,8 @@ drag_global(
 	void *locked;
 	int error;
 
-	/* A picture: its bytes as they are. */
-	if (type->kind == DRAG_PNG) {
+	/* A picture or another type: its bytes as they are. */
+	if (type->kind == DRAG_PNG || type->kind == DRAG_RAW) {
 		memory = GlobalAlloc(GMEM_MOVEABLE, type->length);
 		if (memory == NULL)
 			return NULL;
@@ -556,7 +558,7 @@ drag_global(
 			return NULL;
 		}
 
-		/* Copies the picture's bytes into the memory. */
+		/* Copies the bytes into the memory. */
 		memcpy(locked, type->data, type->length);
 		(void)GlobalUnlock(memory);
 		return memory;

@@ -159,6 +159,60 @@ bind_inner_html_get(
 }
 
 /*
+ * The native getHTML() of the prelude: an element or a shadow root, whether
+ * serializable shadow roots are written, and then the shadow roots named.
+ */
+int
+bind_get_html(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_serialize_shadows shadows;
+	struct dom_node **roots;
+	struct dom_node *node;
+	struct dom_node *given;
+	struct wb_units units;
+	unsigned index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || (node->type != DOM_ELEMENT && dom_shadow_of(node) == NULL))
+		return bind_throw_illegal(realm);
+
+	/* The shadow roots named. */
+	shadows.serializable = vm_to_boolean(js_argument(args, count, 1));
+	shadows.root_count = count > 2U ? count - 2U : 0U;
+	roots = NULL;
+	if (shadows.root_count != 0) {
+		roots = malloc(shadows.root_count * sizeof(*roots));
+		if (roots == NULL)
+			return ENOMEM;
+	}
+	for (index = 0; index < shadows.root_count; index++) {
+		given = bind_node_of(args[index + 2U]);
+		if (dom_shadow_of(given) == NULL) {
+			free(roots);
+			return vm_throw_type_error(realm, "Failed to execute 'getHTML': Failed to convert value to 'ShadowRoot'.");
+		}
+		roots[index] = given;
+	}
+	shadows.roots = roots;
+
+	/* The markup, as HTML whatever the document's kind. */
+	wb_units_init(&units);
+	status = dom_serialize_html(node, bind_document_scripting(node->document), &shadows, &units);
+	free(roots);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	return status;
+}
+
+/*
  * Replaces an element's children (or a template's contents) with the
  * nodes of an HTML fragment (innerHTML).
  */

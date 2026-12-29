@@ -315,6 +315,48 @@ vm_key_from_text(
 }
 
 /*
+ * Makes the property key of a name given by its units, which no collection
+ * moves, as vm_key_from_text does of a string.  A name that is an atom
+ * already makes no cell, which is what a compiler wants for the names it sees
+ * again and again.
+ */
+int
+vm_key_from_units(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	vm_value *key)
+{
+	const struct vm_string *string;
+	struct vm_string *atom;
+	vm_value made;
+	size_t mark;
+	int error;
+
+	/* A name that starts with a digit may be an index, which the string's own rule tells. */
+	if (length != 0 && units[0] >= '0' && units[0] <= '9') {
+		mark = vm_pin_enter(heap);
+		vm_pin_local(heap, &made);
+		error = vm_string_new_units(heap, units, length, &made);
+		if (error == 0) {
+			string = (const struct vm_string *)(const void *)vm_value_as_cell(made);
+			error = vm_key_from_text(heap, vm_text_of_string(string), key);
+		}
+		vm_pin_leave(heap, mark);
+		return error;
+	}
+
+	/* Any other name is its atom. */
+	atom = vm_atom_from_units(heap, units, length);
+	if (atom == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the key is the atom. */
+	*key = vm_value_cell(atom);
+	return 0;
+}
+
+/*
  * Makes the property key of an ASCII name that is not an index (the
  * engine's own names); VM_VALUE_EMPTY when out of memory.
  */

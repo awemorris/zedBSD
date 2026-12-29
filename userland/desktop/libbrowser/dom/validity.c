@@ -53,11 +53,12 @@ static int validity_read_only_type(int type);
 static int validity_in_datalist(const struct dom_element *element);
 static int validity_mutable(const struct dom_element *element);
 static struct dom_node *validity_next(struct dom_node *node, const struct dom_node *root);
-static int validity_field(const struct dom_element *element, const struct wb_units *value, unsigned *flags, unsigned *unknown);
+static int validity_field(const struct dom_element *element, const struct wb_units *value, int edited, unsigned *flags, unsigned *unknown);
 static int validity_radio_missing(const struct dom_element *element);
 static int validity_select_missing(const struct dom_element *element);
 static int validity_option_empty(const struct dom_element *option);
 static int validity_number_field(const struct dom_element *element, int type, const struct wb_units *value, unsigned *flags);
+static int validity_number_ends(const struct dom_element *element, int type, double number, unsigned *flags);
 static int validity_email(const uint16_t *units, size_t length);
 static int validity_alnum(uint16_t unit);
 static long validity_length_limit(const struct dom_element *element, const char *name);
@@ -67,10 +68,6 @@ static int validity_digits(const uint16_t *units, size_t length, size_t *at, siz
 static int validity_date(const uint16_t *units, size_t length, size_t *at, long *year, long *month, long *day);
 static int validity_time(const uint16_t *units, size_t length, size_t *at, double *out);
 static int validity_leap(long year);
-static long validity_month_days(long year, long month);
-static double validity_days(long year, long month, long day);
-static int validity_weekday(double days);
-static void validity_civil(double days, long *year, long *month, long *day);
 static int validity_step(const struct dom_element *element, int type, double *step, double *base, int *any);
 static void validity_step_place(int type, double number, double base, double step, double *index, int *aligned);
 static int validity_bounds(const struct dom_element *element, int type, double *low, double *high, int *explicit_ends);
@@ -153,7 +150,7 @@ dom_input_number(
 		error = validity_date(units, length, &at, &year, &month, &day);
 		if (error != 0 || at != length)
 			return EINVAL;
-		*out = validity_days(year, month, day) * VALIDITY_DAY_MS;
+		*out = dom_date_days(year, month, day) * VALIDITY_DAY_MS;
 		return *out > VALIDITY_MS_MAX ? EINVAL : 0;
 	case DOM_INPUT_MONTH:
 		error = validity_digits(units, length, &at, 4U, SIZE_MAX, &year);
@@ -179,8 +176,8 @@ dom_input_number(
 			return EINVAL;
 
 		/* A year has 53 weeks when January 1 is a Thursday, or a Wednesday of a leap year. */
-		days = validity_days(year, 1, 1);
-		weekday = validity_weekday(days);
+		days = dom_date_days(year, 1, 1);
+		weekday = dom_date_weekday(days);
 		if (weekday == 4 || (weekday == 3 && validity_leap(year)))
 			month = 53;
 		else
@@ -206,7 +203,7 @@ dom_input_number(
 		error = validity_time(units, length, &at, &time);
 		if (error != 0 || at != length)
 			return EINVAL;
-		*out = validity_days(year, month, day) * VALIDITY_DAY_MS + time;
+		*out = dom_date_days(year, month, day) * VALIDITY_DAY_MS + time;
 		return *out > VALIDITY_MS_MAX ? EINVAL : 0;
 	default:
 		break;
@@ -311,7 +308,7 @@ dom_input_number_text(
 		whole = days * VALIDITY_DAY_MS;
 		if (whole < VALIDITY_MS_MIN || whole > VALIDITY_MS_MAX)
 			return 0;
-		validity_civil(days, &year, &month, &day);
+		dom_date_civil(days, &year, &month, &day);
 		snprintf(local, sizeof(local), "%04ld-%02ld-%02ld", year, month, day);
 		break;
 	case DOM_INPUT_MONTH:
@@ -328,12 +325,12 @@ dom_input_number_text(
 		days = floor(number / VALIDITY_DAY_MS);
 		if (days * VALIDITY_DAY_MS < VALIDITY_MS_MIN || days * VALIDITY_DAY_MS > VALIDITY_MS_MAX + VALIDITY_WEEK_MS)
 			return 0;
-		monday = days - (double)((validity_weekday(days) + 6) % 7);
+		monday = days - (double)((dom_date_weekday(days) + 6) % 7);
 		whole = monday * VALIDITY_DAY_MS;
 		if (whole < VALIDITY_MS_MIN || whole > VALIDITY_MS_MAX)
 			return 0;
-		validity_civil(monday + 3.0, &year, &month, &day);
-		week = (long)((monday + 3.0 - validity_days(year, 1, 1)) / 7.0) + 1;
+		dom_date_civil(monday + 3.0, &year, &month, &day);
+		week = (long)((monday + 3.0 - dom_date_days(year, 1, 1)) / 7.0) + 1;
 		snprintf(local, sizeof(local), "%04ld-W%02ld", year, week);
 		break;
 	case DOM_INPUT_TIME:
@@ -347,7 +344,7 @@ dom_input_number_text(
 		if (whole < VALIDITY_MS_MIN || whole > VALIDITY_MS_MAX)
 			return 0;
 		days = floor(whole / VALIDITY_DAY_MS);
-		validity_civil(days, &year, &month, &day);
+		dom_date_civil(days, &year, &month, &day);
 		validity_time_text(whole - days * VALIDITY_DAY_MS, 1, clock, sizeof(clock));
 		snprintf(local, sizeof(local), "%04ld-%02ld-%02ldT%s", year, month, day, clock);
 		break;
@@ -382,7 +379,7 @@ dom_input_month_ms(
 	month = (long)(months - years * 12.0) + 1;
 
 	/* Succeeded: midnight of its first day. */
-	return validity_days(year, month, 1) * VALIDITY_DAY_MS;
+	return dom_date_days(year, month, 1) * VALIDITY_DAY_MS;
 }
 
 /* Gives the month, counted from January 1970, that a time value falls in (in UTC). */
@@ -397,7 +394,7 @@ dom_input_ms_month(
 
 	/* The calendar date of the day. */
 	days = floor(ms / VALIDITY_DAY_MS);
-	validity_civil(days, &year, &month, &day);
+	dom_date_civil(days, &year, &month, &day);
 
 	/* Succeeded: the months since January 1970. */
 	return (double)((year - 1970) * 12 + month - 1);
@@ -665,13 +662,17 @@ dom_control_validation_value(
 	int dirty;
 	int error;
 
-	/* A file input holds no file of the user's: its value is empty. */
+	/* A file input's value is made of its chosen files, and is empty when it holds none. */
 	wb_units_clear(out);
 	type = -1;
 	if (element->tag == DOM_TAG_INPUT)
 		type = dom_input_type(element);
-	if (type == DOM_INPUT_FILE)
+	if (type == DOM_INPUT_FILE) {
+		error = dom_input_file_value(element, out);
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The value the control shows (a clean one came sanitized; a value of its own is sanitized as a script reads it). */
 	error = dom_control_value((struct dom_element *)element, out);
@@ -778,6 +779,7 @@ dom_control_validity(
 {
 	struct wb_units value;
 	int missing;
+	int edited;
 	int error;
 
 	/* The message setCustomValidity gave. */
@@ -801,9 +803,33 @@ dom_control_validity(
 		return 0;
 	wb_units_init(&value);
 	error = dom_control_validation_value(element, &value);
+	edited = element->control != NULL && element->control->user_edited;
 	if (error == 0)
-		error = validity_field(element, &value, flags, unknown);
+		error = validity_field(element, &value, edited, flags, unknown);
 	wb_units_release(&value);
+
+	/* Succeeded or ran out of memory: the flags found are written. */
+	return error;
+}
+
+/*
+ * Finds the flags an input or a textarea would have with a value the person
+ * gave it, whatever value it holds now (the candidates of a datalist), with
+ * the same parts left in *unknown as dom_control_validity.  Returns 0 or
+ * ENOMEM.
+ */
+int
+dom_control_value_validity(
+	const struct dom_element *element,
+	const struct wb_units *value,
+	unsigned *flags,
+	unsigned *unknown)
+{
+	int error;
+
+	*flags = 0U;
+	*unknown = 0U;
+	error = validity_field(element, value, 1, flags, unknown);
 
 	/* Succeeded or ran out of memory: the flags found are written. */
 	return error;
@@ -957,6 +983,7 @@ static int
 validity_field(
 	const struct dom_element *element,
 	const struct wb_units *value,
+	int edited,
 	unsigned *flags,
 	unsigned *unknown)
 {
@@ -996,7 +1023,7 @@ validity_field(
 	textual = textarea || type == DOM_INPUT_TEXT || type == DOM_INPUT_SEARCH || type == DOM_INPUT_URL ||
 	    type == DOM_INPUT_TEL || type == DOM_INPUT_EMAIL || type == DOM_INPUT_PASSWORD;
 	if (textual) {
-		if (element->control != NULL && element->control->user_edited && value->length != 0) {
+		if (edited && value->length != 0) {
 			limit = validity_length_limit(element, "maxlength");
 			if (limit >= 0 && value->length > (size_t)limit)
 				*flags |= DOM_VALIDITY_TOO_LONG;
@@ -1181,15 +1208,6 @@ validity_number_field(
 	unsigned *flags)
 {
 	double number;
-	double low;
-	double high;
-	double step;
-	double base;
-	double index;
-	int has_low;
-	int has_high;
-	int any;
-	int aligned;
 	int partial;
 	int error;
 
@@ -1211,6 +1229,32 @@ validity_number_field(
 		*flags |= DOM_VALIDITY_BAD_INPUT;
 		return 0;
 	}
+
+	/* The number against min, max and step. */
+	return validity_number_ends(element, type, number, flags);
+}
+
+/*
+ * Finds the flags of a number of an input's number view against its min, max
+ * and step.  0 or ENOMEM.
+ */
+static int
+validity_number_ends(
+	const struct dom_element *element,
+	int type,
+	double number,
+	unsigned *flags)
+{
+	double low;
+	double high;
+	double step;
+	double base;
+	double index;
+	int has_low;
+	int has_high;
+	int any;
+	int aligned;
+	int error;
 
 	/* The ends; a text that is none is no end.  A time whose min is after its max wraps around midnight. */
 	error = dom_input_attribute_number(element, type, "min", &low);
@@ -1241,6 +1285,74 @@ validity_number_field(
 	if (!aligned)
 		*flags |= DOM_VALIDITY_STEP_MISMATCH;
 	return 0;
+}
+
+/*
+ * Tells whether a number of an input's number view is one its min, max and
+ * step allow (without reading the value).  Without memory it is allowed.
+ */
+int
+dom_input_number_fits(
+	const struct dom_element *element,
+	double number)
+{
+	unsigned flags;
+	int type;
+	int error;
+
+	/* The same ends and steps as the validity of a typed value. */
+	flags = 0;
+	type = dom_input_type(element);
+	error = validity_number_ends(element, type, number, &flags);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: says whether no flag was set. */
+	return flags == 0U;
+}
+
+/*
+ * Tells whether an input's min, max and step allow any number from from to to
+ * (the times of one day of a date and a time).  A min past its max allows
+ * none; without memory everything is allowed.
+ */
+int
+dom_input_span_fits(
+	const struct dom_element *element,
+	double from,
+	double to)
+{
+	double low;
+	double high;
+	double number;
+	double step;
+	double base;
+	double first;
+	int type;
+	int any;
+	int error;
+
+	/* The part of the span within the ends. */
+	type = dom_input_type(element);
+	low = from;
+	high = to;
+	error = dom_input_attribute_number(element, type, "min", &number);
+	if (error == 0)
+		low = fmax(low, number);
+	error = dom_input_attribute_number(element, type, "max", &number);
+	if (error == 0)
+		high = fmin(high, number);
+	if (low > high)
+		return 0;
+
+	/* A step must leave a number in it. */
+	error = validity_step(element, type, &step, &base, &any);
+	if (error != 0 || any)
+		return 1;
+	first = base + ceil((low - base) / step) * step;
+
+	/* Succeeded: says whether the first step at or past the low end is in the span. */
+	return first <= high;
 }
 
 /* Tells whether a text is a valid email address, as the HTML Standard's expression has it. */
@@ -1475,7 +1587,7 @@ validity_date(
 	/* A year of the script's range, a month and a day that is in it. */
 	if (*year < 1 || *year > VALIDITY_YEAR_MAX || *month < 1 || *month > 12)
 		return EINVAL;
-	if (*day < 1 || *day > validity_month_days(*year, *month))
+	if (*day < 1 || *day > dom_date_month_days(*year, *month))
 		return EINVAL;
 	return 0;
 }
@@ -1545,8 +1657,8 @@ validity_leap(
 }
 
 /* Tells the days of a month. */
-static long
-validity_month_days(
+long
+dom_date_month_days(
 	long year,
 	long month)
 {
@@ -1568,8 +1680,8 @@ validity_month_days(
  * start at 1, so the year counted from March is never negative), and the
  * count is returned as a double.
  */
-static double
-validity_days(
+double
+dom_date_days(
 	long year,
 	long month,
 	long day)
@@ -1590,8 +1702,8 @@ validity_days(
 }
 
 /* Tells the day of the week (0 is Sunday) of a count of days from January 1, 1970. */
-static int
-validity_weekday(
+int
+dom_date_weekday(
 	double days)
 {
 	long whole;
@@ -1602,7 +1714,7 @@ validity_weekday(
 
 /*
  * Gives the calendar date of a day counted from January 1, 1970, the
- * inverse of validity_days.
+ * inverse of dom_date_days.
  *
  * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
  * Date Algorithms" (2021-09-01), civil_from_days,
@@ -1610,8 +1722,8 @@ validity_weekday(
  * public domain by its author.
  * Unlike the source, the day count comes as a double and is cut to a long.
  */
-static void
-validity_civil(
+void
+dom_date_civil(
 	double days,
 	long *year,
 	long *month,

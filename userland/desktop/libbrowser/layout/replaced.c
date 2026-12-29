@@ -87,6 +87,7 @@ layout_replaced_size(
 	int flex;
 	int sideways;
 	int pages;
+	layout_unit rest;
 	int svg;
 	int svg_numbers;
 	float var_width;
@@ -104,15 +105,17 @@ layout_replaced_size(
 	int64_t canvas_height;
 	layout_unit limit;
 	float shape;
+	const struct img_bitmap *picture;
 
 	/* The image's own size, which gives the ratio too. */
+	picture = layout_replaced_picture(box);
 	natural_width = 0;
 	natural_height = 0;
 	has_ratio = 0;
-	if (box->image != NULL) {
-		natural_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff / layout_image_density(box));
-		natural_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff / layout_image_density(box));
-		has_ratio = !box->image->no_ratio;
+	if (picture != NULL) {
+		natural_width = layout_from_px((float)img_natural_width(picture) * box->style->zoom_eff / layout_image_density(box));
+		natural_height = layout_from_px((float)img_natural_height(picture) * box->style->zoom_eff / layout_image_density(box));
+		has_ratio = !picture->no_ratio;
 	}
 
 	/* A <video> without a picture yet has HTML's default object size. */
@@ -143,6 +146,11 @@ layout_replaced_size(
 			 * page in part.
 			 */
 			natural_width = (natural_width + LAYOUT_UNIT / 2) / LAYOUT_UNIT * LAYOUT_UNIT;
+
+			/* The height the viewer gives is a whole number of device pixels too: the zoom leaves it just past one. */
+			rest = natural_height % LAYOUT_UNIT;
+			if (rest <= (layout_unit)box->style->zoom_eff + 1)
+				natural_height -= rest;
 		} else {
 			natural_width = (layout_unit)((float)canvas_width * box->style->zoom_eff);
 			natural_height = (layout_unit)((float)canvas_height * box->style->zoom_eff);
@@ -153,10 +161,11 @@ layout_replaced_size(
 	}
 
 	/* An <iframe> or loaded <object>/<embed> without a decoded image has a natural size of 300 by 150, and no ratio. */
-	if (box->image == NULL && box->node != NULL && box->node->type == DOM_ELEMENT &&
+	if (picture == NULL && box->node != NULL && box->node->type == DOM_ELEMENT &&
 	    ((((const struct dom_element *)box->node)->ns == DOM_NS_HTML &&
 	    ((const struct dom_element *)box->node)->tag == DOM_TAG_IFRAME) ||
-	    layout_element_loaded_object((const struct dom_element *)box->node))) {
+	    layout_element_loaded_object((const struct dom_element *)box->node) ||
+	    layout_element_sized_embed((const struct dom_element *)box->node))) {
 		natural_width = box->natural_width;
 		natural_height = box->natural_height;
 	}
@@ -279,8 +288,8 @@ layout_replaced_size(
 		has_ratio = 0;
 
 		/* The ratio the viewBox gives a side that has no value of its own, in logical coordinates. */
-		if (box->image != NULL && box->image->view_ratio > 0.0f)
-			view_ratio = box->image->view_ratio;
+		if (picture != NULL && picture->view_ratio > 0.0f)
+			view_ratio = picture->view_ratio;
 		if (sideways && view_ratio > 0.0f)
 			view_ratio = 1.0f / view_ratio;
 
@@ -360,7 +369,7 @@ layout_replaced_size(
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
-			height = (layout_unit)(sideways ? (float)width * box->image->view_ratio : (float)width / box->image->view_ratio);
+			height = (layout_unit)(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
 		} else if (width == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			height = 0;
 		}
@@ -373,7 +382,7 @@ layout_replaced_size(
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
-			width = (layout_unit)(sideways ? (float)height / box->image->view_ratio : (float)height * box->image->view_ratio);
+			width = (layout_unit)(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
 		} else if (height == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			width = 0;
 		}
@@ -392,7 +401,7 @@ layout_replaced_size(
 			if (natural_height <= 0)
 				height = layout_from_px(150.0f * box->style->zoom_eff);
 			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
-			if (box->image != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
+			if (picture != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
 				width = natural_width;
 				height = (layout_unit)((float)width / box->style->aspect_ratio);
 			}
@@ -414,7 +423,7 @@ layout_replaced_size(
 			if (ratio_override)
 				height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 			else
-				height = (layout_unit)(sideways ? (float)width * box->image->view_ratio : (float)width / box->image->view_ratio);
+				height = (layout_unit)(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
 		}
 	}
 
@@ -492,7 +501,7 @@ layout_replaced_size(
 	if (!width_given && !height_given && width == 0 && layout_replaced_fills(box) && (min_width > 0 || min_height > 0)) {
 		shape = box->style->aspect_ratio;
 		if (!ratio_override)
-			shape = sideways ? 1.0f / box->image->view_ratio : box->image->view_ratio;
+			shape = sideways ? 1.0f / picture->view_ratio : picture->view_ratio;
 		width = (layout_unit)((float)(min_height + frame_y) * shape) - frame_x;
 		if (width < min_width)
 			width = min_width;
@@ -573,7 +582,7 @@ layout_replaced_size(
 			if (!width_given && box_height > 0 && (has_ratio || ratio_override))
 				box_width = (layout_unit)replaced_follow(box_width, min_box_height, box_height, view_shape);
 			else if (!width_given && box_height == 0 && !ratio_override && layout_replaced_fills(box))
-				box_width = (layout_unit)((float)min_box_height * box->image->view_ratio);
+				box_width = (layout_unit)((float)min_box_height * picture->view_ratio);
 			box_height = min_box_height;
 
 			/* The width that was not given stays within its own limits, the minimum last. */
@@ -1072,20 +1081,22 @@ layout_replaced_ratio(
 	layout_unit width;
 	int64_t canvas_width;
 	int64_t canvas_height;
+	const struct img_bitmap *picture;
 
 	/* A picture's own size (a width attribute sizes it by itself). */
-	if (box->image != NULL && box->image->width > 0 && box->image->height > 0) {
+	picture = layout_replaced_picture(box);
+	if (picture != NULL && picture->width > 0 && picture->height > 0) {
 		width = 0;
-		if (replaced_attribute(box, "width", &width) || box->image->no_ratio)
+		if (replaced_attribute(box, "width", &width) || picture->no_ratio)
 			return 0;
-		*ratio = (float)box->image->width / (float)box->image->height;
+		*ratio = (float)picture->width / (float)picture->height;
 		if (box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 			*ratio = 1.0f / *ratio;
 		return 1;
 	}
 
 	/* A canvas's natural size. */
-	if (box->image == NULL && layout_replaced_is_canvas(box)) {
+	if (picture == NULL && layout_replaced_is_canvas(box)) {
 		(void)replaced_canvas_size(box, &canvas_width, &canvas_height);
 		if (canvas_width <= 0 || canvas_height <= 0)
 			return 0;
@@ -1108,6 +1119,7 @@ layout_replaced_fills(
 	int svg_given;
 	float var_width;
 	float var_height;
+	const struct img_bitmap *picture;
 
 	/* Only a replaced box that is no control. */
 	if (!box->replaced || box->control != DOM_CONTROL_NONE)
@@ -1126,7 +1138,8 @@ layout_replaced_fills(
 	}
 
 	/* The ratio of a picture's viewBox, or an svg's own aspect-ratio with no natural size. */
-	if (box->image != NULL && box->image->view_ratio > 0.0f)
+	picture = layout_replaced_picture(box);
+	if (picture != NULL && picture->view_ratio > 0.0f)
 		return 1;
 	return box->style->aspect_ratio > 0.0f && replaced_is_svg(box) &&
 	    (!box->style->aspect_auto || box->image == NULL || box->image->no_ratio);

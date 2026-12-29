@@ -197,7 +197,7 @@ expected = {
     'objSlow': ['load:64x64'],
     'embSlow': ['load:64x64'],
     'obj404': ['error'],
-    'emb404': ['error'],
+    'emb404': ['load'],
     'objClr': [],
     'embClr': [],
     'objReins': [],
