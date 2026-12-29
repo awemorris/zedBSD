@@ -424,6 +424,7 @@ static int computed_fallback_value(struct vm_realm *realm, struct dom_element *e
 static int computed_write_grid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int property, struct wb_units *out, int *handled);
 static int computed_write_subgrid(struct bind_window *window, struct dom_element *element, const struct css_style *style, int columns, struct wb_units *out);
 static int computed_write(struct bind_window *window, struct dom_element *element, int property, struct wb_units *out);
+static int computed_style_take(struct bind_window *window, struct dom_element *element, int layout_bound, struct css_style *style);
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
@@ -1722,6 +1723,66 @@ bind_computed_animation_elapsed(
 	if (window->host.animation_elapsed == NULL || window->detached)
 		return 0;
 	return window->host.animation_elapsed(window->host.context, element, index, elapsed);
+}
+
+/*
+ * The shadow root whose style rule wrote animation-name of a computed
+ * declaration's element or pseudo-element, and null when the document's rules
+ * did or it is not known.  A closed root is given too, as only the prelude
+ * asks.
+ */
+int
+bind_computed_animation_root(
+	struct vm_realm *realm,
+	vm_value declaration,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct css_style *style;
+	struct dom_node *tree;
+	int found;
+	int error;
+
+	/* The element of a computed declaration. */
+	*result = VM_VALUE_NULL;
+	found = bind_computed_element(declaration, &element);
+	if (!found || element == NULL)
+		return 0;
+
+	/* In a document without a shadow tree only the document's rules are there. */
+	if (!element->node.document->shadow_attached)
+		return 0;
+
+	/* The element's window, when it computes styles now. */
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+	if (computed_pseudo < 0)
+		return 0;
+	if (window->host.computed_style == NULL && (!window->owned || window->context_depth == 0 || window->detached))
+		return 0;
+
+	/* Its style (on the heap: it is large) keeps the tree, which is looked for in the trees as they are now. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	tree = NULL;
+	bind_style_context_hold(window);
+	error = computed_style_take(window, element, 0, style);
+	if (error == 0)
+		tree = css_element_tree(element, style->animation_tree);
+	bind_style_context_let_go(window);
+	free(style);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	if (tree == NULL)
+		return 0;
+
+	/* The wrapper last: making it may collect. */
+	return bind_wrap(window, tree, result);
 }
 
 /*
@@ -3133,6 +3194,41 @@ computed_write_rotate(
 }
 
 /*
+ * Gets into a caller's style the style of the element or pseudo-element that
+ * bind_computed_element named last: ENOENT when it has none (a pseudo-element
+ * argument that did not parse, an element outside the document or detached).
+ * layout_bound tells that the value wanted is one the layout gives.
+ */
+static int
+computed_style_take(
+	struct bind_window *window,
+	struct dom_element *element,
+	int layout_bound,
+	struct css_style *style)
+{
+	int error;
+
+	/* A pseudo-element argument that did not parse has no values. */
+	if (computed_pseudo < 0)
+		return ENOENT;
+
+	/* Primary pages keep their host path; initial children own their cascade. */
+	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
+		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
+	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
+		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
+	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
+		/* A value the layout does not decide needs no new layout. */
+		error = window->host.cascaded_style(window->host.context, element, style);
+	} else if (window->host.computed_style != NULL) {
+		error = window->host.computed_style(window->host.context, element, style);
+	} else {
+		error = bind_style_context_compute(window, element, style);
+	}
+	return error;
+}
+
+/*
  * Writes the resolved value of a property of an element: nothing for an
  * element outside the document.
  */
@@ -3166,26 +3262,10 @@ computed_write(
 	/* Whether the value is a used one the layout gives. */
 	layout_bound = computed_layout_bound(property);
 
-	/* Primary pages keep their host path; initial children own their cascade. */
-	if (computed_pseudo < 0) {
-		/* A pseudo-element argument that did not parse has no values. */
-		free(style);
-		return 0;
-	}
-	if (computed_pseudo != 0 && window->host.vt_pseudo_style != NULL) {
-		error = window->host.vt_pseudo_style(window->host.context, element, computed_pseudo, computed_pseudo_name(element), style);
-	} else if (computed_pseudo != 0 && window->host.computed_style == NULL) {
-		error = bind_style_context_compute_pseudo(window, element, computed_pseudo, computed_pseudo_name(element), style);
-	} else if (computed_pseudo == 0 && window->host.cascaded_style != NULL && !layout_bound) {
-		/* A value the layout does not decide needs no new layout. */
-		error = window->host.cascaded_style(window->host.context, element, style);
-	} else if (window->host.computed_style != NULL) {
-		error = window->host.computed_style(window->host.context, element, style);
-	} else {
-		error = bind_style_context_compute(window, element, style);
-	}
+	/* The style of the element or its pseudo-element. */
+	error = computed_style_take(window, element, layout_bound, style);
 
-	/* Detached or disconnected elements have empty resolved values. */
+	/* Detached or disconnected elements, and a pseudo-element argument that did not parse, have empty resolved values. */
 	if (error == ENOENT) {
 		free(style);
 		return 0;

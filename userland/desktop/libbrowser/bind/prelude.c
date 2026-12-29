@@ -10152,6 +10152,22 @@ prelude_animation_elapsed(
 	return 0;
 }
 
+/* animationRoot(declaration): the shadow root whose style rule wrote a computed declaration's animation-name; null for the document's. */
+static int
+prelude_animation_root(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	if (count < 1U)
+		return 0;
+	return bind_computed_animation_root(realm, args[0], result);
+}
+
 /* Converts a pseudo-element enum value to its CSS selector string, or NULL for the element itself. */
 static const char *
 prelude_pseudo_name(
@@ -15197,6 +15213,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationElapsed", 2, prelude_animation_elapsed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "animationRoot", 1, prelude_animation_root, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "animationRoot", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "cssAnimations", 2, prelude_css_animations, NULL, &function);
 	if (status == 0)
