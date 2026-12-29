@@ -315,12 +315,14 @@ ce_ics_read(
 					error = EMSGSIZE;
 					goto fail;
 				}
+
 				part = calloc(1U, sizeof(*part));
 				if (part == NULL) {
 					ics_free_name(comp_name, comp_inline);
 					error = ENOMEM;
 					goto fail;
 				}
+
 				part->node.kind = CE_NODE_PART;
 				part->ics = doc;
 				part->depth = (unsigned)(depth + 1U);
@@ -330,6 +332,7 @@ ce_ics_read(
 				} else {
 					part->name = comp_name;
 				}
+
 				part->begin_raw = line_raw;
 				part->begin_raw_length = line_len;
 				ics_link_append(stack[depth], &part->node);
@@ -364,6 +367,7 @@ ce_ics_read(
 						break;
 				}
 			}
+
 			ics_free_name(comp_name, comp_inline);
 			if (match > 0U) {
 				if (match < depth)
@@ -384,6 +388,7 @@ ce_ics_read(
 			error = ENOMEM;
 			goto fail;
 		}
+
 		line->node.kind = CE_NODE_LINE;
 		line->raw = line_raw;
 		line->raw_length = line_len;
@@ -399,8 +404,10 @@ ce_ics_read(
 				free(line);
 				goto fail;
 			}
+
 			line->has_value = hdr.has_value;
 		}
+
 		ics_link_append(stack[depth], &line->node);
 	}
 
@@ -488,6 +495,7 @@ ce_ics_write(
 		free(buffer);
 		return error;
 	}
+
 	buffer[total] = '\0';
 	*text = buffer;
 	if (length != NULL)
@@ -563,9 +571,11 @@ ce_part_next(
 				part_name = ce_part_name(part);
 				matched = ics_name_equal(part_name, name);
 			}
+
 			if (matched != 0)
 				return part;
 		}
+
 		cursor = cursor->next;
 	}
 
@@ -626,6 +636,7 @@ ce_line_next(
 					return line;
 			}
 		}
+
 		cursor = cursor->next;
 	}
 
@@ -689,6 +700,7 @@ ce_line_value(
 			break;
 		}
 	}
+
 	if (found_colon == 0)
 		return "";
 
@@ -701,6 +713,7 @@ ce_line_value(
 			break;
 		value_len++;
 	}
+
 	if (value_len == 0U)
 		return "";
 
@@ -717,6 +730,7 @@ ce_line_value(
 		cache[out_at] = ch;
 		out_at++;
 	}
+
 	cache[out_at] = '\0';
 	line->value_cache = cache;
 
@@ -784,6 +798,7 @@ ce_line_parameter(
 			break;
 		}
 	}
+
 	if (found_semi == 0)
 		return ENOENT;
 
@@ -805,8 +820,10 @@ ce_line_parameter(
 				if (up_ch != up_q)
 					name_ok = 0;
 			}
+
 			matched++;
 		}
+
 		if (ch == ':')
 			return ENOENT;
 		if (ch == ';')
@@ -832,6 +849,7 @@ ce_line_parameter(
 				quoted = !quoted;
 				quotes++;
 			}
+
 			raw_len++;
 		}
 
@@ -862,33 +880,40 @@ ce_line_parameter(
 						if (error == 0)
 							error = ics_param_emit(value, room, &out_len, ch);
 					}
+
 					if (error != 0)
 						return error;
 					continue;
 				}
+
 				if (ch == '^') {
 					caret = 1;
 					continue;
 				}
+
 				error = ics_param_emit(value, room, &out_len, ch);
 				if (error != 0)
 					return error;
 			}
+
 			if (caret != 0) {
 				error = ics_param_emit(value, room, &out_len, '^');
 				if (error != 0)
 					return error;
 			}
+
 			if (out_len >= room) {
 				if (room > 0U)
 					value[0] = '\0';
 				return EMSGSIZE;
 			}
+
 			value[out_len] = '\0';
 
 			/* Succeeded: decoded parameter value is written. */
 			return 0;
 		}
+
 		if (more == 0 || ch == ':')
 			break;
 	}
@@ -976,6 +1001,7 @@ ce_part_set(
 			free(new_raw);
 			return ENOMEM;
 		}
+
 		memcpy(new_cache, value, value_len + 1U);
 	}
 
@@ -1060,6 +1086,7 @@ ce_part_add(
 		ics_free_line(created);
 		return error;
 	}
+
 	params = "";
 	if (parameters != NULL)
 		params = parameters;
@@ -1078,6 +1105,7 @@ ce_part_add(
 		ics_free_line(created);
 		return error;
 	}
+
 	created->raw = new_raw;
 	created->raw_length = new_raw_len;
 	created->owned_raw = 1;
@@ -1087,6 +1115,7 @@ ce_part_add(
 			ics_free_line(created);
 			return ENOMEM;
 		}
+
 		memcpy(new_cache, value, value_len + 1U);
 		created->value_cache = new_cache;
 		created->has_value = 1;
@@ -1109,6 +1138,7 @@ ce_part_add(
 					last_same = cursor;
 			}
 		}
+
 		cursor = cursor->next;
 	}
 
@@ -1202,6 +1232,7 @@ ce_line_replace(
 			free(new_raw);
 			return ENOMEM;
 		}
+
 		memcpy(new_cache, value, value_len + 1U);
 	}
 
@@ -1296,6 +1327,7 @@ ce_part_new(
 		ics_free_part(created);
 		return error;
 	}
+
 	error = ics_format_folded("BEGIN",
 				  5U,
 				  "",
@@ -1309,6 +1341,7 @@ ce_part_new(
 		ics_free_part(created);
 		return error;
 	}
+
 	created->begin_raw = begin_raw;
 	created->begin_raw_length = begin_len;
 	created->owned_begin = 1;
@@ -1325,6 +1358,7 @@ ce_part_new(
 		ics_free_part(created);
 		return error;
 	}
+
 	created->end_raw = end_raw;
 	created->end_raw_length = end_len;
 	created->owned_end = 1;
@@ -1454,6 +1488,7 @@ ce_text_read(
 			if (out == NULL)
 				return ENOMEM;
 		}
+
 		in_at = 0U;
 		out_len = 0U;
 		while (src[in_at] != 0U) {
@@ -1472,6 +1507,7 @@ ce_text_read(
 						free(out);
 						return EMSGSIZE;
 					}
+
 					if (out != NULL)
 						out[out_len] = decoded;
 					out_len++;
@@ -1486,6 +1522,7 @@ ce_text_read(
 					free(out);
 					return EMSGSIZE;
 				}
+
 				if (out != NULL)
 					out[out_len] = (char)byte;
 				out_len++;
@@ -1500,6 +1537,7 @@ ce_text_read(
 					free(out);
 					return EMSGSIZE;
 				}
+
 				if (out != NULL)
 					memcpy(out + out_len, src + in_at, consumed);
 				out_len += consumed;
@@ -1508,18 +1546,23 @@ ce_text_read(
 					free(out);
 					return EMSGSIZE;
 				}
+
 				if (out != NULL) {
 					out[out_len + 0U] = (char)0xef;
 					out[out_len + 1U] = (char)0xbf;
 					out[out_len + 2U] = (char)0xbd;
 				}
+
 				out_len += 3U;
 			}
+
 			in_at += consumed;
 		}
+
 		if (out != NULL)
 			out[out_len] = '\0';
 	}
+
 	*text = out;
 
 	/* Succeeded: caller owns the decoded UTF-8 string. */
@@ -1558,6 +1601,7 @@ ce_text_write(
 			if (out == NULL)
 				return ENOMEM;
 		}
+
 		out_len = 0U;
 		for (in_at = 0U; text[in_at] != '\0'; in_at++) {
 			ch = text[in_at];
@@ -1568,36 +1612,45 @@ ce_text_write(
 					free(out);
 					return EMSGSIZE;
 				}
+
 				if (out != NULL) {
 					out[out_len + 0U] = '\\';
 					out[out_len + 1U] = 'n';
 				}
+
 				out_len += 2U;
 				continue;
 			}
+
 			if (ch == '\\' || ch == ',' || ch == ';') {
 				if (2U > SIZE_MAX - 1U - out_len) {
 					free(out);
 					return EMSGSIZE;
 				}
+
 				if (out != NULL) {
 					out[out_len + 0U] = '\\';
 					out[out_len + 1U] = ch;
 				}
+
 				out_len += 2U;
 				continue;
 			}
+
 			if (out_len >= SIZE_MAX - 1U) {
 				free(out);
 				return EMSGSIZE;
 			}
+
 			if (out != NULL)
 				out[out_len] = ch;
 			out_len++;
 		}
+
 		if (out != NULL)
 			out[out_len] = '\0';
 	}
+
 	*value = out;
 
 	/* Succeeded: caller owns the escaped property value. */
@@ -1648,6 +1701,7 @@ ce_list_next(
 		} else if (quoted == 0 && value[pos] == separator) {
 			break;
 		}
+
 		pos++;
 	}
 
@@ -1714,17 +1768,21 @@ ics_next_byte(
 				at += 3U;
 				continue;
 			}
+
 			*pos = raw_length;
 			return 0;
 		}
+
 		if (raw[at] == '\n') {
 			if (at + 1U < raw_length && (raw[at + 1U] == ' ' || raw[at + 1U] == '\t')) {
 				at += 2U;
 				continue;
 			}
+
 			*pos = raw_length;
 			return 0;
 		}
+
 		*out = raw[at];
 		*pos = at + 1U;
 		return 1;
@@ -1770,6 +1828,7 @@ ics_read_line_span(
 		*pos = at;
 		return 0;
 	}
+
 	if (unfolded > CE_ICS_LINE_MAX)
 		return EMSGSIZE;
 
@@ -1824,16 +1883,19 @@ ics_scan_header(
 				hdr->name_length++;
 			continue;
 		}
+
 		if (quoted == 0 && ch == ':') {
 			hdr->has_colon = 1;
 			hdr->value_pos = pos;
 			break;
 		}
+
 		if (quoted == 0 && in_name != 0 && ch == ';') {
 			hdr->has_params = 1;
 			in_name = 0;
 			continue;
 		}
+
 		if (in_name != 0) {
 			if (ch == '.') {
 				hdr->has_group = 1;
@@ -1902,6 +1964,7 @@ ics_extract_upper(
 		dest[index] = ics_upper(ch);
 		index++;
 	}
+
 	dest[index] = '\0';
 	*out = dest;
 	if (len_out != NULL)
@@ -1970,6 +2033,7 @@ ics_free_children(
 			ics_free_line((struct ce_line *)cursor);
 		cursor = next;
 	}
+
 	part->first_child = NULL;
 	part->last_child = NULL;
 }
@@ -2012,6 +2076,7 @@ ics_write_bytes(
 			eol = "\n";
 			eol_len = 1U;
 		}
+
 		if (eol_len > CE_ICS_MAX - writer->length)
 			return EMSGSIZE;
 		if (writer->out != NULL)
@@ -2061,6 +2126,7 @@ ics_write_part(
 			line = (const struct ce_line *)cursor;
 			error = ics_write_bytes(writer, line->raw, line->raw_length, 1);
 		}
+
 		if (error != 0)
 			return error;
 		cursor = cursor->next;
@@ -2197,6 +2263,7 @@ ics_valid_params(
 			return 0;
 		}
 	}
+
 	if (quoted != 0)
 		return 0;
 
@@ -2244,6 +2311,7 @@ ics_copy_name_upper(
 		if (dest == NULL)
 			return ENOMEM;
 	}
+
 	for (index = 0U; index < length; index++)
 		dest[index] = ics_upper(name[index]);
 	dest[length] = '\0';
@@ -2318,6 +2386,7 @@ ics_format_folded(
 				return ENOMEM;
 			}
 		}
+
 		done = 0U;
 		room = CE_FOLD_WIDTH;
 		out_len = 0U;
@@ -2331,9 +2400,11 @@ ics_format_folded(
 						break;
 					chunk--;
 				}
+
 				if (chunk == 0U)
 					chunk = room;
 			}
+
 			if (folded != NULL)
 				memcpy(folded + out_len, unfolded + done, chunk);
 			out_len += chunk;
@@ -2343,14 +2414,17 @@ ics_format_folded(
 					memcpy(folded + out_len, eol, eol_len);
 					folded[out_len + eol_len] = ' ';
 				}
+
 				out_len += eol_len + 1U;
 				room = CE_FOLD_WIDTH - 1U;
 			}
 		}
+
 		if (folded != NULL) {
 			memcpy(folded + out_len, eol, eol_len);
 			folded[out_len + eol_len] = '\0';
 		}
+
 		out_len += eol_len;
 	}
 
@@ -2394,6 +2468,7 @@ ics_extract_prefix(
 		} else if (quoted == 0 && keep_params == 0 && ch == ';') {
 			break;
 		}
+
 		length++;
 	}
 
@@ -2410,6 +2485,7 @@ ics_extract_prefix(
 		buf[index] = ch;
 		index++;
 	}
+
 	buf[index] = '\0';
 	*prefix_out = buf;
 	*len_out = index;
@@ -2506,8 +2582,10 @@ ics_part_stats(
 		} else {
 			total_lines++;
 		}
+
 		cursor = cursor->next;
 	}
+
 	*height_out = max_child + 1U;
 	*lines_out = total_lines;
 }
@@ -2535,6 +2613,7 @@ ics_clone_line(
 			free(copy);
 			return ENOMEM;
 		}
+
 		memcpy(raw_copy, src->raw, src->raw_length);
 		raw_copy[src->raw_length] = '\0';
 		copy->raw = raw_copy;
@@ -2552,6 +2631,7 @@ ics_clone_line(
 			return error;
 		}
 	}
+
 	copy->has_value = src->has_value;
 	*out = copy;
 
@@ -2592,24 +2672,28 @@ ics_clone_part(
 			return error;
 		}
 	}
+
 	if (src->begin_raw_length > 0U) {
 		raw_copy = malloc(src->begin_raw_length + 1U);
 		if (raw_copy == NULL) {
 			ics_free_part(copy);
 			return ENOMEM;
 		}
+
 		memcpy(raw_copy, src->begin_raw, src->begin_raw_length);
 		raw_copy[src->begin_raw_length] = '\0';
 		copy->begin_raw = raw_copy;
 		copy->begin_raw_length = src->begin_raw_length;
 		copy->owned_begin = 1;
 	}
+
 	if (src->end_raw_length > 0U) {
 		raw_copy = malloc(src->end_raw_length + 1U);
 		if (raw_copy == NULL) {
 			ics_free_part(copy);
 			return ENOMEM;
 		}
+
 		memcpy(raw_copy, src->end_raw, src->end_raw_length);
 		raw_copy[src->end_raw_length] = '\0';
 		copy->end_raw = raw_copy;
@@ -2629,6 +2713,7 @@ ics_clone_part(
 				ics_free_part(copy);
 				return error;
 			}
+
 			ics_link_append(copy, &child_part->node);
 		} else {
 			error = ics_clone_line((const struct ce_line *)cursor, &child_line);
@@ -2636,10 +2721,13 @@ ics_clone_part(
 				ics_free_part(copy);
 				return error;
 			}
+
 			ics_link_append(copy, &child_line->node);
 		}
+
 		cursor = cursor->next;
 	}
+
 	*out = copy;
 
 	/* Succeeded: full component subtree cloned. */
@@ -2667,6 +2755,7 @@ ics_utf8_step(
 			*consumed = 2U;
 			return 1;
 		}
+
 		*consumed = 1U;
 		return 0;
 	}
@@ -2684,11 +2773,13 @@ ics_utf8_step(
 			*consumed = 1U;
 			return 0;
 		}
+
 		b2 = bytes[2];
 		if ((b2 & 0xc0U) == 0x80U) {
 			*consumed = 3U;
 			return 1;
 		}
+
 		*consumed = 2U;
 		return 0;
 	}
@@ -2706,16 +2797,19 @@ ics_utf8_step(
 			*consumed = 1U;
 			return 0;
 		}
+
 		b2 = bytes[2];
 		if ((b2 & 0xc0U) != 0x80U) {
 			*consumed = 2U;
 			return 0;
 		}
+
 		b3 = bytes[3];
 		if ((b3 & 0xc0U) == 0x80U) {
 			*consumed = 4U;
 			return 1;
 		}
+
 		*consumed = 3U;
 		return 0;
 	}

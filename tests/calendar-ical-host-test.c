@@ -260,6 +260,8 @@ test_1_roundtrips_and_broken(void)
 		"BEGIN:VEVENT\r\nUID:one\r\nDTSTART:20270108\r\nSUMMARY:One\r\nEND:VEVENT\r\n";
 	static const char wrong_end[] =
 		"BEGIN:VEVENT\r\nUID:wrong\r\nEND:VTODO\r\nSUMMARY:Kept\r\nEND:VEVENT\r\n";
+	static const char mismatch_end[] =
+		"BEGIN:VEVENT\r\nUID:mismatch\r\nEND:VTODO\r\n";
 	static const char extra_end[] =
 		"BEGIN:VEVENT\r\nUID:extra\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 	static const char cut_begin[] =
@@ -269,7 +271,7 @@ test_1_roundtrips_and_broken(void)
 		const char *text;
 		const char *expected_uid;
 		int in_vcal;
-	} broken_cases[6];
+	} broken_cases[7];
 	char *big;
 	char label[32];
 	struct ce_ics *ics;
@@ -339,8 +341,12 @@ test_1_roundtrips_and_broken(void)
 	broken_cases[5].text = cut_begin;
 	broken_cases[5].expected_uid = "first";
 	broken_cases[5].in_vcal = 1;
+	broken_cases[6].label = "mismatch-end";
+	broken_cases[6].text = mismatch_end;
+	broken_cases[6].expected_uid = "mismatch";
+	broken_cases[6].in_vcal = 0;
 
-	for (i = 0U; i < 6U; i++) {
+	for (i = 0U; i < 7U; i++) {
 		test_roundtrip_one(broken_cases[i].label,
 				   broken_cases[i].text,
 				   strlen(broken_cases[i].text),
@@ -372,6 +378,10 @@ test_1_roundtrips_and_broken(void)
 			CHECK(alarm != NULL);
 			line = ce_line_next(alarm, "SUMMARY", NULL);
 			CHECK(line != NULL && strcmp(ce_line_value(line), "Hidden") == 0);
+		}
+		if (i == 3U) {
+			line = ce_line_next(ev, "SUMMARY", NULL);
+			CHECK(line != NULL && strcmp(ce_line_value(line), "Kept") == 0);
 		}
 		ce_ics_free(ics);
 	}
