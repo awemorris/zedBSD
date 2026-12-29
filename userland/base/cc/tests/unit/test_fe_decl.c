@@ -2490,4 +2490,13 @@ test_decl_auto_type(void)
 	CHECK(errors_of("int f(void) { typedef __auto_type t = 1; return 0; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("void f(__auto_type x) { (void)x; }\n", FE_TEST_NO_CODEGEN) > 0);
 	CHECK(errors_of("int f(void) { return (int)sizeof(__auto_type); }\n", FE_TEST_NO_CODEGEN) > 0);
+
+	/* Automatic objects allow alignments up to 4096; larger requests, VLAs above 16, and aligned parameters fail. */
+	CHECK_U64(errors_of("void f(void) { __attribute__((aligned(64))) char b[128]; __attribute__((aligned(4096))) int p; (void)b; (void)p; }\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("struct __attribute__((aligned(4096))) S { char c; }; void f(void) { struct S s; (void)s; }\n", FE_TEST_NO_CODEGEN), 0);
+	CHECK_U64(errors_of("void f(void) { int x __attribute__((aligned(8192))); (void)x; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(void) { int x __attribute__((aligned(65536))); (void)x; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(int n) { __attribute__((aligned(64))) int a[n]; (void)a; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(int n) { struct __attribute__((aligned(64))) S { char c; }; struct S a[n]; (void)a; }\n", FE_TEST_NO_CODEGEN), 1);
+	CHECK_U64(errors_of("void f(int p __attribute__((aligned(64)))) { (void)p; }\n", FE_TEST_NO_CODEGEN), 1);
 }
