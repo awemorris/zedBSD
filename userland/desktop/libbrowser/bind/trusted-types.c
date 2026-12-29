@@ -9,7 +9,8 @@
  * Trusted Types: the values (TrustedHTML, TrustedScript and
  * TrustedScriptURL), the window's trustedTypes, the table of which element's
  * attributes and properties take which of them, the judgement of a value given
- * to a sink, and the natives of the script group "trusted-types"
+ * to a sink, the native the prelude's own sinks are judged with, and the
+ * natives of the script group "trusted-types"
  * (bind/surface-js/trusted-types.js), which holds the policy factory and the
  * policies.
  *
@@ -70,6 +71,13 @@ struct trusted_value {
 	struct vm_cell cell;
 	int kind;
 	vm_value string;
+};
+
+/* The sinks the prelude judges, which it names. */
+static const struct bind_trusted_sink trusted_named_sinks[] = {
+	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
+	{ BIND_TRUSTED_HTML, "Failed to execute 'parseHTMLUnsafe' on 'Document'", "Document parseHTMLUnsafe", 0 },
+	{ BIND_TRUSTED_HTML, "Failed to execute 'execCommand' on 'Document'", "Document execCommand", 0 }
 };
 
 static int trusted_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
@@ -299,6 +307,83 @@ bind_trusted_apply(
 	/* Any other value is a string the default policy may turn into one. */
 	status = trusted_judge(realm, document, sink, value);
 	return status;
+}
+
+/*
+ * The native trustedString(value, text, name): the string to use at the sink
+ * of the name in this realm's window, from the value the page gave and the
+ * string the prelude made of it.  A realm with no window takes the string as it
+ * is.  Throws when the document refuses it.
+ */
+int
+bind_trusted_string(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct bind_trusted_sink *sink;
+	const struct vm_string *asked;
+	struct bind_window *window;
+	vm_value value;
+	vm_value text;
+	vm_value name;
+	vm_value string;
+	vm_value made;
+	size_t index;
+	size_t mark;
+	int is_text;
+	int is_name;
+	int equal;
+	int given;
+	int kind;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The prelude gives the page's value, its string and the sink's name. */
+	*result = VM_VALUE_UNDEFINED;
+	value = js_argument(args, count, 0);
+	text = js_argument(args, count, 1);
+	name = js_argument(args, count, 2);
+	is_text = vm_value_is_string(text);
+	is_name = vm_value_is_string(name);
+	if (!is_text || !is_name)
+		return EINVAL;
+
+	/* The sink the name stands for. */
+	asked = (const struct vm_string *)vm_value_as_cell(name);
+	sink = NULL;
+	for (index = 0; index < sizeof(trusted_named_sinks) / sizeof(trusted_named_sinks[0]); index++) {
+		equal = vm_string_equal_ascii(asked, trusted_named_sinks[index].name);
+		if (equal) {
+			sink = &trusted_named_sinks[index];
+			break;
+		}
+	}
+	if (sink == NULL)
+		return EINVAL;
+
+	/* A realm with no window takes the string, and a value the engine made of the sink's kind gives its own. */
+	*result = text;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	given = bind_trusted_value(value, &kind, &string);
+	if (given && kind == sink->kind) {
+		*result = string;
+		return 0;
+	}
+
+	/* Any other value is judged by its string, which a slot keeps while the default policy's script runs. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	made = text;
+	status = bind_trusted_apply(realm, window->document, sink, &made);
+	if (status == 0)
+		*result = made;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*

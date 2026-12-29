@@ -2,7 +2,8 @@
 # Checks on the Linux host that the Content-Security-Policy directive
 # require-trusted-types-for 'script' keeps a plain string out of the sinks that
 # make HTML (innerHTML, outerHTML, insertAdjacentHTML, setHTMLUnsafe, a shadow
-# root's and createContextualFragment): trusted values, the default policy,
+# root's, createContextualFragment, document.write, DOMParser, parseHTMLUnsafe
+# and execCommand's insertHTML): trusted values, the default policy,
 # report-only policies, a frame, meta and the directive's forms.  A local
 # server on 127.0.0.1 gives the pages with their policy headers.  Each page
 # prints "TT <name> = <value>" lines and "TT DONE"; the lines are compared with
@@ -39,7 +40,7 @@ cat > "$work/head.js" <<'JS'
 function show(v) {
 	return v && typeof v == 'object' ? Object.prototype.toString.call(v) + String(v) : String(v) + ' (' + typeof v + ')';
 }
-function P(n, v) { console.log('TT ' + n + ' = ' + show(v)); }
+function P(n, v) { console.log(('TT ' + n + ' = ' + show(v)).replace(/\n/g, '~')); }
 function T(n, f) {
 	try { P(n, f()); } catch (e) { P(n, 'THROW ' + e.name + ': ' + e.message); }
 }
@@ -50,7 +51,7 @@ addEventListener('securitypolicyviolation', function (e) {
 function done() {
 	setTimeout(function () {
 		console.log('TT violations = ' + V.length);
-		V.forEach(function (line) { console.log('TT violation ' + line); });
+		V.forEach(function (line) { console.log(('TT violation ' + line).replace(/\n/g, '~')); });
 		console.log('TT DONE');
 	}, 200);
 }
@@ -586,6 +587,294 @@ TT violation require-trusted-types-for|trusted-types-sink|Element innerHTML|<i>1
 TT DONE
 WANT
 
+cat > "$work/write.html" <<'HTML'
+<!DOCTYPE html><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x});
+const h = a.createHTML('<b>T</b>');
+T('write', () => document.write('<i>1</i>'));
+T('write empty', () => document.write(''));
+T('write none', () => document.write());
+T('write value', () => { document.write(h); return document.querySelector('b').outerHTML; });
+T('write values', () => { document.write(h, h); return document.querySelectorAll('b').length; });
+T('write mixed', () => document.write(h, 'x'));
+T('writeln', () => document.writeln('x', 'y'));
+T('writeln value', () => { document.writeln(h); return document.querySelectorAll('b').length; });
+T('writeln none', () => document.writeln());
+T('write wrong', () => document.write(a.createScript('s')));
+const df = t.createPolicy('default', {createHTML: (x, y, z) => { P('called', [x, y, z]); return x === 'no' ? null : '<s>' + x + '</s>'; }});
+T('default write', () => { document.write('p', 'q'); return document.querySelector('s').outerHTML; });
+T('default writeln', () => { document.writeln('r'); return JSON.stringify(document.querySelectorAll('s')[1].outerHTML); });
+T('default write mixed', () => { document.write(h, 'z'); return document.querySelectorAll('s')[2].outerHTML; });
+T('default write no', () => document.write('no'));
+T('default write none', () => document.write());
+done();
+</script>
+HTML
+cat > "$work/write.want" <<'WANT'
+TT write = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT write empty = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT write none = undefined (undefined)
+TT write value = <b>T</b> (string)
+TT write values = 3 (number)
+TT write mixed = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT writeln = THROW TypeError: Failed to execute 'writeln' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT writeln value = 4 (number)
+TT writeln none = undefined (undefined)
+TT write wrong = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT called = [object Array]pq,TrustedHTML,Document write
+TT default write = <s>pq</s> (string)
+TT called = [object Array]r,TrustedHTML,Document writeln
+TT default writeln = "<s>r</s>" (string)
+TT called = [object Array]<b>T</b>z,TrustedHTML,Document write
+TT default write mixed = <s><b>T</b>z</s> (string)
+TT called = [object Array]no,TrustedHTML,Document write
+TT default write no = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT default write none = undefined (undefined)
+TT violations = 6
+TT violation require-trusted-types-for|trusted-types-sink|Document write|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write||enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write|<b>T</b>x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document writeln|xy|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write|s|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document write|no|enforce
+TT DONE
+WANT
+
+cat > "$work/doc.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x, createScriptURL: x => x});
+const h = a.createHTML('<b>T</b>'), wrong = a.createScript('<b>W</b>');
+function sinks(kind, v) {
+	T(kind + ' parse', () => new DOMParser().parseFromString(v, 'text/html').body.innerHTML);
+	T(kind + ' parse xml', () => new DOMParser().parseFromString(v, 'text/xml').documentElement.localName);
+	T(kind + ' parseHTMLUnsafe', () => Document.parseHTMLUnsafe(v).body.innerHTML);
+}
+sinks('text', '<i>1</i>');
+sinks('value', h);
+sinks('wrong', wrong);
+sinks('null', null);
+sinks('number', 7);
+T('type first', () => new DOMParser().parseFromString('<p>', 'text/nothing'));
+T('exec unknown', () => document.execCommand('nothing', false, '<b>'));
+T('exec text', () => document.execCommand('insertText', false, '<b>'));
+T('exec html', () => document.execCommand('insertHTML', false, '<b>'));
+T('exec html case', () => document.execCommand('INSERThtml', false, '<b>'));
+T('exec html none', () => document.execCommand('insertHTML'));
+T('exec value', () => document.execCommand('insertHTML', false, h));
+T('order', () => { let s = []; try { new DOMParser().parseFromString({toString() { s.push('text'); return 'x'; }}, {toString() { s.push('type'); return 'text/html'; }}); } catch (e) { s.push(e.name); } return s.join(); });
+T('one argument', () => new DOMParser().parseFromString('x'));
+T('unsafe none', () => Document.parseHTMLUnsafe());
+T('exec edit', () => { d.contentEditable = true; d.focus(); getSelection().selectAllChildren(d); return document.execCommand('insertHTML', false, h) + d.innerHTML; });
+T('exec edit text', () => { document.execCommand('insertHTML', false, '<u>x</u>'); });
+done();
+</script>
+HTML
+cat > "$work/doc.want" <<'WANT'
+TT text parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT text parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT text parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT value parse = <b>T</b> (string)
+TT value parse xml = b (string)
+TT value parseHTMLUnsafe = <b>T</b> (string)
+TT wrong parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT wrong parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT wrong parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT null parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT null parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT null parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT number parse = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT number parse xml = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment. (string)
+TT number parseHTMLUnsafe = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT type first = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': The provided value 'text/nothing' is not a valid enum value of type SupportedType. (string)
+TT exec unknown = false (boolean)
+TT exec text = false (boolean)
+TT exec html = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT exec html case = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT exec html none = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT exec value = false (boolean)
+TT order = text,type,TypeError (string)
+TT one argument = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 1 present. (string)
+TT unsafe none = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present. (string)
+TT exec edit = true<b>T</b> (string)
+TT exec edit text = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT violations = 17
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<i>1</i>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<b>W</b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|7|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand||enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<u>x</u>|enforce
+TT DONE
+WANT
+
+cp "$work/doc.html" "$work/doc-report.html"
+cat > "$work/doc-report.want" <<'WANT'
+TT text parse = <i>1</i> (string)
+TT text parse xml = i (string)
+TT text parseHTMLUnsafe = <i>1</i> (string)
+TT value parse = <b>T</b> (string)
+TT value parse xml = b (string)
+TT value parseHTMLUnsafe = <b>T</b> (string)
+TT wrong parse = <b>W</b> (string)
+TT wrong parse xml = b (string)
+TT wrong parseHTMLUnsafe = <b>W</b> (string)
+TT null parse = null (string)
+TT null parse xml = html (string)
+TT null parseHTMLUnsafe = null (string)
+TT number parse = 7 (string)
+TT number parse xml = html (string)
+TT number parseHTMLUnsafe = 7 (string)
+TT type first = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': The provided value 'text/nothing' is not a valid enum value of type SupportedType. (string)
+TT exec unknown = false (boolean)
+TT exec text = false (boolean)
+TT exec html = false (boolean)
+TT exec html case = false (boolean)
+TT exec html none = false (boolean)
+TT exec value = false (boolean)
+TT order = text,type (string)
+TT one argument = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 1 present. (string)
+TT unsafe none = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present. (string)
+TT exec edit = true<b>T</b> (string)
+TT exec edit text = undefined (undefined)
+TT violations = 17
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<i>1</i>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<i>1</i>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|<b>W</b>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|<b>W</b>|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|null|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|7|report
+TT violation require-trusted-types-for|trusted-types-sink|Document parseHTMLUnsafe|7|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<b>|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand||report
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|x|report
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|<u>x</u>|report
+TT DONE
+WANT
+
+cp "$work/doc.html" "$work/doc-off.html"
+cat > "$work/doc-off.want" <<'WANT'
+TT text parse = <i>1</i> (string)
+TT text parse xml = i (string)
+TT text parseHTMLUnsafe = <i>1</i> (string)
+TT value parse = <b>T</b> (string)
+TT value parse xml = b (string)
+TT value parseHTMLUnsafe = <b>T</b> (string)
+TT wrong parse = <b>W</b> (string)
+TT wrong parse xml = b (string)
+TT wrong parseHTMLUnsafe = <b>W</b> (string)
+TT null parse = null (string)
+TT null parse xml = html (string)
+TT null parseHTMLUnsafe = null (string)
+TT number parse = 7 (string)
+TT number parse xml = html (string)
+TT number parseHTMLUnsafe = 7 (string)
+TT type first = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': The provided value 'text/nothing' is not a valid enum value of type SupportedType. (string)
+TT exec unknown = false (boolean)
+TT exec text = false (boolean)
+TT exec html = false (boolean)
+TT exec html case = false (boolean)
+TT exec html none = false (boolean)
+TT exec value = false (boolean)
+TT order = text,type (string)
+TT one argument = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only 1 present. (string)
+TT unsafe none = THROW TypeError: Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present. (string)
+TT exec edit = true<b>T</b> (string)
+TT exec edit text = undefined (undefined)
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/doc-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><iframe id=f></iframe><script src=head.js></script><script>
+const t = trustedTypes;
+let act = null;
+T('before', () => { d.innerHTML = 'x'; });
+t.createPolicy('default', {createHTML: function (x, y, z) {
+	P('called', [x, y, z, arguments.length, this === undefined || this === window]);
+	if (act) { let g = act; act = null; g(); }
+	if (x === 'null') return null;
+	if (x === 'undefined') return undefined;
+	if (x === 'throw') throw new RangeError('mine');
+	if (x === 'number') return 5;
+	return x.toUpperCase();
+}});
+T('parse', () => new DOMParser().parseFromString('<p>x</p>', 'text/html').body.innerHTML);
+T('parseHTMLUnsafe', () => Document.parseHTMLUnsafe('<p>x</p>').body.innerHTML);
+T('exec', () => document.execCommand('insertHTML', false, '<b>'));
+T('parse null', () => new DOMParser().parseFromString('null', 'text/html'));
+T('exec null', () => document.execCommand('insertHTML', false, 'null'));
+T('exec edit', () => { d.contentEditable = true; d.focus(); getSelection().selectAllChildren(d); return document.execCommand('insertHTML', false, 'a<b>c</b>') + d.innerHTML; });
+done();
+</script>
+HTML
+cat > "$work/doc-default.want" <<'WANT'
+TT before = THROW TypeError: Failed to set the 'innerHTML' property on 'Element': This document requires 'TrustedHTML' assignment. (string)
+TT called = [object Array]<p>x</p>,TrustedHTML,DOMParser parseFromString,3,true
+TT parse = <p>X</p> (string)
+TT called = [object Array]<p>x</p>,TrustedHTML,Document parseHTMLUnsafe,3,true
+TT parseHTMLUnsafe = <p>X</p> (string)
+TT called = [object Array]<b>,TrustedHTML,Document execCommand,3,true
+TT exec = false (boolean)
+TT called = [object Array]null,TrustedHTML,DOMParser parseFromString,3,true
+TT parse null = THROW TypeError: Failed to execute 'parseFromString' on 'DOMParser': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]null,TrustedHTML,Document execCommand,3,true
+TT exec null = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment and the 'default' policy failed to execute. (string)
+TT called = [object Array]a<b>c</b>,TrustedHTML,Document execCommand,3,true
+TT exec edit = trueA<b>C</b> (string)
+TT violations = 3
+TT violation require-trusted-types-for|trusted-types-sink|Element innerHTML|x|enforce
+TT violation require-trusted-types-for|trusted-types-sink|DOMParser parseFromString|null|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Document execCommand|null|enforce
+TT DONE
+WANT
+
+cat > "$work/doc-frame.html" <<'HTML'
+<!DOCTYPE html><iframe id=f src=plain.html></iframe><iframe id=g></iframe><iframe id=h></iframe><script src=head.js></script><script>
+onload = () => {
+	T('frame parser', () => new f.contentWindow.DOMParser().parseFromString('<p>1</p>', 'text/html').body.innerHTML);
+	T('frame unsafe', () => f.contentWindow.Document.parseHTMLUnsafe('<p>1</p>').body.innerHTML);
+	T('frame write', () => { g.contentDocument.write('x'); });
+	T('plain write', () => { f.contentDocument.write('<p>2</p>'); f.contentDocument.close(); return f.contentDocument.body.innerHTML; });
+	T('borrowed write', () => { f.contentWindow.Document.prototype.write.call(g.contentDocument, 'x'); });
+	T('frame exec', () => f.contentDocument.execCommand('insertHTML', false, '<b>'));
+	T('frame exec blank', () => g.contentDocument.execCommand('insertHTML', false, '<b>'));
+	let w = h.contentWindow, k = h.contentDocument;
+	w.trustedTypes.createPolicy('default', {createHTML: x => { h.remove(); return x; }});
+	T('write gone', () => { k.write('x'); });
+	done();
+};
+</script>
+HTML
+cat > "$work/doc-frame.want" <<'WANT'
+TT frame parser = <p>1</p> (string)
+TT frame unsafe = <p>1</p> (string)
+TT frame write = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT plain write = <p>2</p> (string)
+TT borrowed write = THROW TypeError: Failed to execute 'write' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT frame exec = false (boolean)
+TT frame exec blank = THROW TypeError: Failed to execute 'execCommand' on 'Document': This document requires 'TrustedHTML' assignment. (string)
+TT write gone = undefined (undefined)
+TT violations = 0
+TT DONE
+WANT
+
 # The server: each page with its policy headers.
 : > "$work/port"
 /usr/bin/python3 -I - "$work" 2>"$work/server.log" <<'PY' &
@@ -606,6 +895,11 @@ HEADERS = {
     "/words3.html": [("Content-Security-Policy", "require-trusted-types-for script 'other'")],
     "/words4.html": [("Content-Security-Policy", "Require-Trusted-Types-For 'other' 'script'; trusted-types a")],
     "/words5.html": [("Content-Security-Policy", "require-trusted-types-for 'none', require-trusted-types-for 'script'")],
+    "/write.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/doc.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/doc-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/doc-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/doc-frame.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
 }
 
 
@@ -651,10 +945,10 @@ while [ $tries -lt 100 ]; do
 done
 [ -n "$port" ] || { echo "$name: FAIL (server)"; exit 1; }
 
-for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5; do
+for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5 write doc doc-report doc-off doc-default doc-frame; do
 	log=$work/$page.log
 	# Only a run with asynchronous loading fetches the src of a frame, and it prints the console without a prefix.
-	if [ "$page" = frame ]; then
+	if [ "$page" = frame ] || [ "$page" = doc-frame ]; then
 		(cd "$work" && timeout 120 "$browser" --run --async --settle-ms=1500 "http://127.0.0.1:$port/$page.html" >"$log" 2>&1)
 		grep '^TT ' "$log" > "$work/$page.got"
 	else
