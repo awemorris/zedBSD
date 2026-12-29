@@ -296,7 +296,7 @@ struct ja_candidate_words {
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
 
-	/* Whether a word in that part matches the newest user choice for its left context or a user-only word. */
+	/* Whether a word in that part is a user-only word matching the newest reading-only choice. */
 	bool user_choice;
 };
 
