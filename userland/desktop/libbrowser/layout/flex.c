@@ -3141,7 +3141,7 @@ flex_base_size(
 	scrolls = layout_item_scrolls(child, row);
 	if (row && own->min_width.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
-	if (!row && own->aspect_ratio <= 0.0f && own->writing_mode == box->style->writing_mode &&
+	if (!row && own->aspect_ratio <= 0.0f && (own->writing_mode == box->style->writing_mode || child->turned) &&
 	    own->min_height.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 
@@ -4847,9 +4847,12 @@ flex_min_content(
 		return error;
 	}
 
-	/* The content at no width, with an auto width, while the tree measures (kept in the box once measured). */
+	/*
+	 * The content at no width, with an auto width, while the tree measures (kept in the box once measured).  A turned
+	 * item's lines run across this axis: its narrowest width here is the block size its orthogonal measurement gives.
+	 */
 	if (container->style->flex_direction == CSS_FLEX_ROW || container->style->flex_direction == CSS_FLEX_ROW_REVERSE)
-		error = layout_flex_item_width(tree, container, box, layout_narrowest, width);
+		error = layout_flex_item_width(tree, container, box, box->turned ? layout_min_content : layout_narrowest, width);
 	else
 		error = layout_narrowest(tree, box, width);
 	if (error != 0)

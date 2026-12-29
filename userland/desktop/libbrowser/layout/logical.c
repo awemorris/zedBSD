@@ -66,7 +66,8 @@ static int logical_convert(struct layout_tree *tree, struct layout_box *box, int
 static void logical_unflip(struct layout_box *box, int mode, layout_unit parent_width, layout_unit parent_height, int root);
 static void logical_box_to_physical(struct layout_box *box, int mode, layout_unit parent_width, layout_unit parent_height, int place);
 static void logical_box_to_logical(struct layout_box *box, int mode);
-static void logical_static_to_physical(struct layout_box *child, int mode, layout_unit width);
+static void logical_static_to_physical(struct layout_box *child, int mode, layout_unit width, layout_unit height);
+static void logical_static_mirror_down(struct layout_box *child, layout_unit height);
 static int logical_restore(struct layout_tree *tree, struct layout_box *box);
 
 /* Reports the mode a style lays its box out in (sideways-lr is its own). */
@@ -1003,21 +1004,22 @@ logical_unflip(
 
 		/* A child out of the flow keeps its static place and the area its parent gave it. */
 		if (child->out_of_flow)
-			logical_static_to_physical(child, own, inner_width);
+			logical_static_to_physical(child, own, inner_width, inner_height);
 	}
 }
 
 /*
  * Turns the static place a child out of the flow got in a vertical
  * domain into physical coordinates in its parent's content box (width
- * wide): the point or the area a grid gave it, the area's alignment, and
+ * wide and height high): the point or the area a grid gave it, the area's alignment, and
  * the containing block a grid's lines give it.
  */
 static void
 logical_static_to_physical(
 	struct layout_box *child,
 	int mode,
-	layout_unit width)
+	layout_unit width,
+	layout_unit height)
 {
 	layout_unit left;
 	layout_unit top;
@@ -1077,8 +1079,11 @@ logical_static_to_physical(
 		child->static_x_safe = child->static_x_safe == 1 ? 2 : 1;
 
 	/* The containing block from the grid's lines. */
-	if (!child->cb_set)
+	if (!child->cb_set) {
+		if (mode == LOGICAL_SIDEWAYS_LR)
+			logical_static_mirror_down(child, height);
 		return;
+	}
 	left = child->cb_left;
 	top = child->cb_top;
 	edge = child->cb_right;
@@ -1100,6 +1105,43 @@ logical_static_to_physical(
 		child->cb_left_auto = child->cb_right_auto;
 		child->cb_right_auto = flag;
 	}
+
+	/* sideways-lr starts its lines at the bottom. */
+	if (mode == LOGICAL_SIDEWAYS_LR)
+		logical_static_mirror_down(child, height);
+}
+
+/*
+ * Mirrors down the page the static place and containing block of a child out
+ * of the flow of a sideways-lr domain, whose inline axis starts at the bottom
+ * of its parent's content box (height high).
+ */
+static void
+logical_static_mirror_down(
+	struct layout_box *child,
+	layout_unit height)
+{
+	layout_unit edge;
+	int flag;
+
+	/* The area, and the side of it the box is aligned to. */
+	child->static_y = height - child->static_y - child->static_y_area_height;
+	if (child->static_y_align == CSS_ALIGN_END || child->static_y_align == CSS_ALIGN_SELF_END)
+		child->static_y_align = CSS_ALIGN_AUTO;
+	else if (child->static_y_align != CSS_ALIGN_CENTER)
+		child->static_y_align = CSS_ALIGN_END;
+	if (child->static_y_safe != 0)
+		child->static_y_safe = child->static_y_safe == 1 ? 2 : 1;
+
+	/* The containing block from the grid's lines. */
+	if (!child->cb_set)
+		return;
+	edge = child->cb_top;
+	child->cb_top = height - child->cb_bottom;
+	child->cb_bottom = height - edge;
+	flag = child->cb_top_auto;
+	child->cb_top_auto = child->cb_bottom_auto;
+	child->cb_bottom_auto = flag;
 }
 
 /*
