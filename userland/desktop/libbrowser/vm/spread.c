@@ -363,6 +363,45 @@ cleanup:
 }
 
 /*
+ * Moves an iteration one value on without reading the value (an array
+ * pattern's hole); an ended one stays ended.  A built-in iteration reads the
+ * value all the same, as its next would.
+ */
+int
+vm_iter_skip(
+	struct vm_realm *realm,
+	vm_value iterator)
+{
+	vm_value state;
+	vm_value value;
+	size_t mark;
+	int done;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &state);
+	vm_pin_local(realm->heap, &value);
+
+	/* An ended iteration stays ended. */
+	state = iterator;
+	if (spread_iterator_cast(state)->done)
+		return vm_pin_return(realm->heap, mark, 0);
+
+	/* By the protocol, only done is read; a built-in iteration takes its value and drops it. */
+	if (spread_iterator_cast(state)->protocol) {
+		status = spread_protocol_next(realm, spread_iterator_cast(state), NULL, &done);
+	} else {
+		status = vm_iter_next(realm, state, &value, &done);
+	}
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the iteration moved on. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
  * Takes the next value of an iteration; undefined once it has ended (an
  * array pattern's element past the end).  *done says whether it had.
  */
@@ -1521,7 +1560,8 @@ spread_typed_is_builtin(
 /*
  * Takes the next value of an iteration by the protocol: the iterator's
  * next called, its result's done and value read.  Whatever throws ends the
- * iteration (a loop does not close an iterator whose next failed).
+ * iteration (a loop does not close an iterator whose next failed).  With no
+ * value to report (value NULL: the value is skipped), it is not read.
  */
 static int
 spread_protocol_next(
@@ -1588,6 +1628,12 @@ spread_protocol_next(
 	*done = vm_to_boolean(flag);
 	if (*done)
 		goto cleanup;
+
+	/* A value skipped is not read, and the iteration goes on. */
+	if (value == NULL) {
+		spread_iterator_cast(state_value)->done = 0;
+		goto cleanup;
+	}
 
 	/* Its value. */
 	key = vm_common_key(realm->heap, VM_COMMON_KEY_VALUE);

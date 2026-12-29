@@ -202,6 +202,13 @@ const struct vm_opcode_info vm_opcodes[VM_OPCODE_COUNT] = {
 	{ "direct_eval", 5, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT } },
 	{ "load_script_base", 1, { VM_OPERAND_REGISTER } },
 	{ "load_import_loader", 1, { VM_OPERAND_REGISTER } },
+	{ "iter_skip", 1, { VM_OPERAND_REGISTER } },
+	{ "put_prop_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT, VM_OPERAND_REGISTER } },
+	{ "put_elem_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "put_global_strict", 2, { VM_OPERAND_CONSTANT, VM_OPERAND_REGISTER } },
+	{ "delete_prop_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_CONSTANT } },
+	{ "delete_elem_strict", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
+	{ "put_super_strict", 4, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "i32.const", 2, { VM_OPERAND_REGISTER, VM_OPERAND_IMMEDIATE } },
 	{ "i32.add", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
 	{ "i32.sub", 3, { VM_OPERAND_REGISTER, VM_OPERAND_REGISTER, VM_OPERAND_REGISTER } },
@@ -1226,10 +1233,12 @@ code_cache_sites(
 		switch (opcode) {
 		case VM_OP_GET_PROP:
 		case VM_OP_PUT_PROP:
+		case VM_OP_PUT_PROP_STRICT:
 		case VM_OP_DEFINE_PROP:
 		case VM_OP_GET_GLOBAL:
 		case VM_OP_GET_GLOBAL_TYPEOF:
 		case VM_OP_PUT_GLOBAL:
+		case VM_OP_PUT_GLOBAL_STRICT:
 			if (offsets != NULL)
 				offsets[count] = offset;
 			count++;

@@ -2152,6 +2152,7 @@ js_compile_function(
 	fc->compiler = compiler;
 	fc->parent = parent;
 	fc->info = info;
+	fc->strict = info->strict;
 	fc->scope = info->scope;
 	js_emit_begin(fc);
 	compiler->current = fc;
