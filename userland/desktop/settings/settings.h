@@ -1763,10 +1763,11 @@ struct se_app {
 	int welcome_files_failed;
 
 	/*
-	 * Whether the Welcome offers "Install to this PC": the installer is
-	 * there and the system runs from its install image (media.c, read
-	 * once at the start; 0 when not).
+	 * Install information from the desktop (machine.c) and whether the
+	 * Welcome offers "Install to this PC" (media.c; 0 until known or when
+	 * not running from install media).
 	 */
+	struct kl_machine_install install;
 	int install_offered;
 };
 
@@ -2042,8 +2043,8 @@ void se_welcome_files_failed(struct se_app *app, int error);
 void se_welcome_install_failed(struct se_app *app, int error);
 int se_welcome_offline(const struct se_app *app);
 
-/* Whether the system runs from its install image with the installer in it (media.c). */
-int se_install_offered(void);
+/* Whether the system runs from its install media with the installer in it (media.c). */
+int se_install_offered(const struct kl_machine_install *install);
 int se_soon_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 
 /* The Users page (page-users.c, ws160-p002). */

@@ -54,6 +54,7 @@ static uint32_t machine_query(struct se_app *app, unsigned parts, uint64_t now);
 static uint32_t machine_query_group(struct se_app *app, unsigned parts, uint64_t now);
 static void machine_copy_about(struct se_app *app);
 static int machine_copy_filesystems(struct se_app *app);
+static void machine_copy_install(struct se_app *app);
 static int machine_volume_same(const struct se_volume *volume, const struct kl_machine_filesystem *filesystem);
 
 /*
@@ -227,6 +228,7 @@ se_machine_follow(
 		case KL_MACHINE_TIME_ZONE:
 			break;
 		case KL_MACHINE_INSTALL:
+			machine_copy_install(app);
 			break;
 		default:
 			break;
@@ -547,6 +549,29 @@ machine_copy_about(
 	/* The log line the tests read. */
 	se_log("ABOUT system=%s kernel=%s machine=%s cores=%u host=%s", about->system, about->kernel, about->machine,
 	       about->cores, about->host);
+}
+
+/* Copies the install state and updates whether Welcome offers the installer. */
+static void
+machine_copy_install(
+	struct se_app *app)
+{
+	struct kl_machine_install install;
+	int error;
+	int offered;
+
+	/* The install state of the last answer. */
+	error = kl_system_machine_install(app->system, &install);
+	if (error != 0)
+		return;
+
+	/* Keeps the install state and marks the window dirty if Welcome's offer changed. */
+	app->install = install;
+	offered = se_install_offered(&app->install);
+	if (offered != app->install_offered) {
+		app->install_offered = offered;
+		app->dirty = 1;
+	}
 }
 
 /* Copies the file systems for Home's and Storage's tiles; returns 1 when they differ from the last copy. */
