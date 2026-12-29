@@ -87,7 +87,7 @@ static int mount_rmdir(void *context, struct userfs_call *call, uint64_t directo
 static int mount_rename(void *context, struct userfs_call *call, uint64_t from, const char *name, uint64_t to, const char *new_name, uint32_t flags);
 static void mount_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
 static void mount_content_forget(struct cl_mount *mount, struct cl_open *open_content);
-static int mount_complete(struct cl_open *open_content);
+static int mount_complete(struct cl_mount *mount, struct cl_open *open_content);
 static void mount_content_moved_locked(struct cl_open *open_content, const char *from, const char *to);
 static struct cl_open *mount_adopt(struct cl_mount *mount, uint64_t node);
 static void mount_content_give_up(struct cl_mount *mount, struct cl_open *open_content);
@@ -919,7 +919,7 @@ cl_mount_content_finish(
 	/* The kernel writes it no more, so the rest of the payload goes in. */
 	completed = 0;
 	if (open_content->source >= 0 && open_content->ranges.whole == 0U && open_content->unsound == 0)
-		completed = mount_complete(open_content);
+		completed = mount_complete(mount, open_content);
 
 	/* Records what came, unless the copy is not to be kept. */
 	(void)pthread_mutex_lock(&mount->lock);
@@ -973,6 +973,7 @@ mount_content_forget(
 /* Copies the units a file lacks from its payload; 1 when it is whole now. */
 static int
 mount_complete(
+	struct cl_mount *mount,
 	struct cl_open *open_content)
 {
 	unsigned char *buffer;
@@ -1009,7 +1010,9 @@ mount_complete(
 		written = pwrite(open_content->descriptor, buffer, want, (off_t)offset);
 		if (written != (ssize_t)want)
 			break;
+		(void)pthread_mutex_lock(&mount->lock);
 		error = cl_ranges_add(&open_content->ranges, first, first + 1ULL);
+		(void)pthread_mutex_unlock(&mount->lock);
 		if (error != 0)
 			break;
 	}
@@ -1019,7 +1022,9 @@ mount_complete(
 	error = cl_ranges_missing(&open_content->ranges, 0ULL, units, &first, &last);
 	if (error != ENOENT)
 		return 0;
+	(void)pthread_mutex_lock(&mount->lock);
 	open_content->ranges.whole = 1U;
+	(void)pthread_mutex_unlock(&mount->lock);
 	return 1;
 }
 

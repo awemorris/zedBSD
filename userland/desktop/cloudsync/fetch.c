@@ -1043,7 +1043,7 @@ fetch_step(
 			memcpy(sha256, open_content->sha256, sizeof(sha256));
 		if (error == 0)
 			error = fetch_deliver(worker, open_content, &chunk, bytes, sha256);
-		if (error != 0 && chunk.ahead == 0)
+		if (error == 0 || chunk.ahead == 0)
 			fetch_note(worker->fetch, node, error);
 		if (error == 0)
 			fetch_brought(worker, open_content, &chunk);
