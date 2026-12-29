@@ -1822,10 +1822,14 @@
       protocols = protocols.length === 0 ? undefined : joinProtocols(protocols);
       if (closeEvent === null) closeEvent = g.CloseEvent;
       self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
-      s = { socket: self, url: address, origin: URL_ORIGIN(new SAFE_URL(address)), state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: true };
-      WEAK_MAP_SET(STATES, self, s);
-      native.eventSources(1);
+      s = { socket: self, url: address, origin: URL_ORIGIN(new SAFE_URL(address)), state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: false };
+      // The host calls back only from a task of its own, after s is complete.
       id = native.socketOpen(address, protocols, function (kind, data, code, clean) { hear(s, kind, data, code, clean); });
+      if (id === -2)
+        throw new SAFE_DOM_EXCEPTION(WHERE + 'An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.', 'SecurityError');
+      WEAK_MAP_SET(STATES, self, s);
+      s.counted = true;
+      native.eventSources(1);
       if (id > 0) s.id = id;
       else if (id < 0) {
         // Refused by a policy: an error, and no close.

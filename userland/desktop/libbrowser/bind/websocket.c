@@ -8,7 +8,8 @@
 /*
  * The natives of WebSocket (bind/prelude/net.js): socketOpen(url, protocols,
  * callback) asks the host for a connection and gives its number (-1 when a
- * policy refused it, 0 when it could not start), socketSend(id, value) sends a
+ * policy refused it, -2 when it would be mixed content, 0 when it could not
+ * start), socketSend(id, value) sends a
  * string as a text message and an ArrayBuffer or view as a binary one, and
  * socketClose(id, code, reason) the close frame (code 0 for none);
  * socketSize(value) is the bytes socketSend would send (which it gives too),
@@ -18,10 +19,15 @@
  * ArrayBuffer for a binary message, or the count of bytes written.
  * A failure is also written to the console.  A window that goes drops its
  * sockets.
+ *
+ * A document of an https origin may open ws only to a place near: this
+ * machine, a private or link-local address, or a .local name; anything else
+ * is mixed content.
  */
 
 #include "bind/internal.h"
 #include "js/builtin.h"
+#include "net/net.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -55,6 +61,11 @@ static int websocket_text(const vm_value *args, unsigned count, unsigned index, 
 static int websocket_payload(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *kind);
 static int websocket_data(struct vm_realm *realm, int kind, const unsigned char *bytes, size_t length, vm_value *data);
 static struct bind_socket_pending *websocket_find(struct bind_window *window, const vm_value *args, unsigned count);
+static int websocket_insecure(struct bind_window *window, const char *url);
+static int websocket_near(const char *host);
+static int websocket_near_address(const char *host);
+static int websocket_hex(int c);
+static void websocket_say_mixed(struct bind_window *window, const char *url);
 
 /* Adds the natives of WebSocket to the natives of the network prelude. */
 int
@@ -273,6 +284,7 @@ websocket_open(
 	vm_value asked;
 	void *handle;
 	int has_protocols;
+	int insecure;
 	int status;
 	int error;
 
@@ -302,14 +314,23 @@ websocket_open(
 	if (status == 0 && has_protocols)
 		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(asked), &protocols);
 
+	/* A secure document may not connect in the clear to a place far off, whatever its policies say. */
+	insecure = 0;
+	if (status == 0)
+		insecure = websocket_insecure(window, wb_buffer_string(&url));
+	if (insecure) {
+		websocket_say_mixed(window, wb_buffer_string(&url));
+		*result = vm_value_int32(-2);
+	}
+
 	/* The record, rooted, in the window's list before the host is asked. */
 	pending = NULL;
-	if (status == 0) {
+	if (status == 0 && !insecure) {
 		pending = calloc(1, sizeof(*pending));
 		if (pending == NULL)
 			status = ENOMEM;
 	}
-	if (status == 0) {
+	if (status == 0 && !insecure) {
 		pending->window = window;
 		pending->id = ++window->next_request;
 		pending->callback = callback;
@@ -326,7 +347,7 @@ websocket_open(
 	}
 
 	/* The connection; one refused or not started leaves no record. */
-	if (status == 0) {
+	if (status == 0 && !insecure) {
 		pending->next = window->sockets;
 		window->sockets = pending;
 		handle = NULL;
@@ -606,4 +627,168 @@ websocket_find(
 
 	/* None. */
 	return NULL;
+}
+
+/* Tells whether a socket to url would be mixed content: ws from a document of an https origin, to a place not near. */
+static int
+websocket_insecure(
+	struct bind_window *window,
+	const char *url)
+{
+	const struct bind_origin *origin;
+	struct net_url parsed;
+	int secure;
+	int clear;
+	int near;
+	int error;
+
+	/* Only an https document's connections in the clear are judged. */
+	origin = bind_window_origin(window);
+	secure = strncmp(origin->text, "https://", 8) == 0;
+	clear = strncmp(url, "ws://", 5) == 0;
+	if (!secure || !clear)
+		return 0;
+
+	/* By the host the URL names, as it is read; a URL that cannot be read reaches nothing. */
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error != 0)
+		return 0;
+	near = 0;
+	if (parsed.host != NULL)
+		near = websocket_near(parsed.host);
+	net_url_release(&parsed);
+
+	/* Far off is mixed content. */
+	return !near;
+}
+
+/*
+ * Tells whether a host (as a parsed URL has it) is near: this machine
+ * (localhost and the names below it, 127/8, [::1]), a name of the link
+ * (.local), a private address (10/8, 172.16/12, 192.168/16, fc00::/7) or a
+ * link-local one (169.254/16, fe80::/10).
+ */
+static int
+websocket_near(
+	const char *host)
+{
+	static const char *const suffixes[] = { ".localhost", ".local" };
+	size_t length;
+	size_t suffix;
+	size_t index;
+	int differs;
+	int near;
+
+	/* The names of this machine and of the link. */
+	length = strlen(host);
+	differs = strcmp(host, "localhost");
+	if (differs == 0)
+		return 1;
+	for (index = 0; index < sizeof(suffixes) / sizeof(suffixes[0]); index++) {
+		suffix = strlen(suffixes[index]);
+		if (length <= suffix)
+			continue;
+		differs = strcmp(host + length - suffix, suffixes[index]);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* An address. */
+	near = websocket_near_address(host);
+	return near;
+}
+
+/* Tells whether a host is a near address: an IPv4 address of four numbers, or an IPv6 one in brackets. */
+static int
+websocket_near_address(
+	const char *host)
+{
+	unsigned octets[4];
+	unsigned part;
+	const char *cursor;
+	int differs;
+	int third;
+	int fourth;
+	int digits;
+	int first;
+	int second;
+
+	/* IPv6: the loopback, or a first group of four digits in fc00::/7 or fe80::/10. */
+	if (host[0] == '[') {
+		differs = strcmp(host, "[::1]");
+		if (differs == 0)
+			return 1;
+		if (host[1] != 'f' || host[2] == '\0')
+			return 0;
+		third = websocket_hex(host[3]);
+		if (!third)
+			return 0;
+		fourth = websocket_hex(host[4]);
+		if (!fourth || host[5] != ':')
+			return 0;
+		if (host[2] == 'c' || host[2] == 'd')
+			return 1;
+		return host[2] == 'e' && (host[3] == '8' || host[3] == '9' || host[3] == 'a' || host[3] == 'b');
+	}
+
+	/* IPv4: four numbers of at most 255, dots between, and nothing else. */
+	cursor = host;
+	for (part = 0; part < 4U; part++) {
+		octets[part] = 0;
+		for (digits = 0; *cursor >= '0' && *cursor <= '9' && digits < 3; digits++) {
+			octets[part] = octets[part] * 10U + (unsigned)(*cursor - '0');
+			cursor++;
+		}
+		if (digits == 0 || octets[part] > 255U)
+			return 0;
+		if (part < 3U) {
+			if (*cursor != '.')
+				return 0;
+			cursor++;
+		}
+	}
+	if (*cursor != '\0')
+		return 0;
+
+	/* The loopback, private and link-local ranges. */
+	first = (int)octets[0];
+	second = (int)octets[1];
+	if (first == 127 || first == 10)
+		return 1;
+	if (first == 172 && second >= 16 && second <= 31)
+		return 1;
+	if (first == 192 && second == 168)
+		return 1;
+	return first == 169 && second == 254;
+}
+
+/* Tells whether a character is a hexadecimal digit as a parsed URL writes one. */
+static int
+websocket_hex(
+	int c)
+{
+	/* The digits, lower case. */
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+/* Writes why a mixed connection was refused to the console. */
+static void
+websocket_say_mixed(
+	struct bind_window *window,
+	const char *url)
+{
+	struct wb_buffer page;
+	struct wb_buffer line;
+	int error;
+
+	/* The page's URL, then the line as a browser words it. */
+	wb_buffer_init(&page);
+	wb_buffer_init(&line);
+	error = bind_document_url(window->document, 0, &page);
+	if (error == 0)
+		error = wb_buffer_printf(&line, "Mixed Content: The page at '%s' was loaded over HTTPS, but attempted to connect to the insecure WebSocket endpoint '%s'. This request has been blocked; this endpoint must be available over WSS.", wb_buffer_string(&page), url);
+	if (error == 0)
+		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&page);
+	wb_buffer_release(&line);
 }

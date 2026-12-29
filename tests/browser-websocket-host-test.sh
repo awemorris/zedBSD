@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks WebSocket against a server of its own on 127.0.0.1: the lines each
 # page of tests/browser-websocket writes to the console (the constructor, the
-# handshakes that fail, text messages and closing, frames that break the
-# protocol, a close nobody answers) are those a desktop browser reports, over
-# ws and, with a certificate made here, over wss.
+# handshakes that fail, text and binary messages and closing, frames that
+# break the protocol, a close nobody answers, workers, frames, policies and
+# mixed content) are those a desktop browser reports, over ws and, with a
+# certificate made here, over wss.
 # Last line: browser-websocket-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-websocket-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -43,7 +44,8 @@ until "$python" -I -c 'import socket, sys; socket.create_connection(("127.0.0.1"
 	sleep 0.1
 done
 
-# One page: its name, the settle time, and "tls" for https.
+# One page: its name, the settle time, and "tls" for https or "worker" for a
+# run with dedicated workers.
 failed=0
 page() {
 	label=$1
@@ -55,7 +57,11 @@ page() {
 		option=--ca-file=$work/both.pem
 	fi
 	out=$work/$(echo "$label" | tr ' ' '-').log
-	timeout 120 "$browser" --run --threads --settle-ms="$2" $option "$url" > "$out" 2>&1
+	if [ "${3:-}" = worker ]; then
+		BROWSER_WORKER=1 timeout 120 "$browser" --run --async --threads --follow=1 --settle-ms="$2" "$url" > "$out" 2>&1
+	else
+		timeout 120 "$browser" --run --threads --settle-ms="$2" $option "$url" > "$out" 2>&1
+	fi
 	sed -n 's/^.*\(TT .*\)$/\1/p' "$out" > "$out.got"
 	if cmp -s "$pages/$1.want" "$out.got"; then
 		echo "ok: $label"
@@ -75,6 +81,17 @@ page broken 8000
 page slow 15000
 page stuck 20000
 page binary 15000
+page place 8000 worker
+page mixed 3000 tls
+
+# Each blocked connection of the https page is said on its console.
+lines=$(grep -c 'Mixed Content: The page at' "$work/mixed-tls.log")
+if [ "$lines" = 4 ]; then
+	echo "ok: mixed console"
+else
+	echo "FAIL: mixed console ($lines lines)"
+	failed=1
+fi
 
 if [ "$failed" = 0 ]; then
 	echo "$name: PASS"
