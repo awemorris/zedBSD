@@ -79,19 +79,22 @@
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
  * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
- * frame's corner in its own size, on what is behind the frame).  Its style is inline, and being the browser's own markup
- * it is not asked of the page's style-src (as a text document's <pre style> is not).
+ * frame's corner in its own size, on what is behind the frame; a frame's media stands in the middle of the frame on a
+ * black ground).  Its style is inline, and being the browser's own markup it is not asked of the page's style-src (as
+ * a text document's <pre style> is not).
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
 static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
+static const char page_media_frame_media_body[] = "</title></head><body style=\"background:#000\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
 static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
+static const char page_media_frame_video_close[] = "\" style=\"position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%\"></video>";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -1427,20 +1430,20 @@ page_parse_media(
 			shown = 1;
 	}
 
-	/* A media gets an element unless the response had no byte of it: the element would ask for it again. */
+	/* A picture or a media is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (page->embedder_origins.length != 0)
+		framed = 1;
+
+	/* A media gets an element unless a top-level response had no byte of it: the element would ask for it again. */
 	player = media;
-	if (!local && length == 0U)
+	if (!framed && !local && length == 0U)
 		player = 0;
 
-	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
+	/* The bytes are kept for a picture that can be shown, and for a non-empty media that is not read from its file. */
 	keep = shown;
-	if (player && !local)
+	if (player && !local && length != 0U)
 		keep = 1;
-
-	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
-	framed = 0;
-	if (!media && page->embedder_origins.length != 0)
-		framed = 1;
 
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
@@ -1551,8 +1554,8 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
- * and the type are the only text from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture or media.  The
+ * URL, the name and the type are the only text from outside that goes into it, and each is escaped.
  */
 int
 page_media_markup(
@@ -1569,13 +1572,22 @@ page_media_markup(
 	char size[64];
 	const char *body;
 	const char *close;
+	const char *video_close;
 	const char *space;
+	int frame_player;
 	int error;
 
 	/* How the element stands in the window, or in the frame. */
+	frame_player = 0;
+	if (framed && player)
+		frame_player = 1;
 	body = page_media_body;
 	close = page_media_image_close;
-	if (framed) {
+	video_close = page_media_video_close;
+	if (frame_player) {
+		body = page_media_frame_media_body;
+		video_close = page_media_frame_video_close;
+	} else if (framed) {
 		body = page_media_frame_body;
 		close = page_media_frame_image_close;
 	}
@@ -1584,10 +1596,10 @@ page_media_markup(
 	wb_buffer_init(&name);
 	error = page_media_name(url, &name);
 
-	/* The head: the title, with the picture's size when it is shown. */
+	/* The head: the title, empty for a frame's media, with the picture's size when it is shown. */
 	if (error == 0)
 		error = wb_buffer_append_string(markup, page_media_head);
-	if (error == 0)
+	if (error == 0 && !frame_player)
 		error = page_markup_escape(markup, name.data, name.length);
 	if (error == 0 && shown) {
 		space = "";
@@ -1605,7 +1617,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_video_close);
+			error = wb_buffer_append_string(markup, video_close);
 	} else if (error == 0 && shown) {
 		error = wb_buffer_append_string(markup, page_media_image_open);
 		if (error == 0)
@@ -1618,8 +1630,8 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
 	}
 
-	/* The end of a message's line: a media's is hidden until it fails, a shown picture has none. */
-	if (error == 0 && !shown) {
+	/* The end of a message's line: a top-level media's is hidden until it fails; a shown picture or framed media has none. */
+	if (error == 0 && !shown && !frame_player) {
 		error = page_markup_escape(markup, name.data, name.length);
 		if (error == 0)
 			error = wb_buffer_append_string(markup, " (");
