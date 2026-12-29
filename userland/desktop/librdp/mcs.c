@@ -48,7 +48,7 @@ static int ber_read_len(struct rdp_reader *r, size_t *out_len);
 static int ber_read_tlv(struct rdp_reader *r, uint8_t tag, const uint8_t **val, size_t *val_len);
 static int per_append_len(struct rdp_buf *buf, size_t len);
 static int per_read_len(struct rdp_reader *r, size_t *out_len);
-static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, int want_drdynvc, uint32_t selected_protocol);
+static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, int want_drdynvc, uint32_t selected_protocol, uint32_t keyboard_layout);
 static int append_cs_security(struct rdp_buf *buf);
 static int append_cs_net(struct rdp_buf *buf, int want_drdynvc);
 static int parse_user_data_blocks(const uint8_t *data, size_t len, struct rdp_mcs_connect_info *info);
@@ -62,7 +62,8 @@ rdp_mcs_encode_connect_initial(
 	uint32_t width,
 	uint32_t height,
 	int want_drdynvc,
-	uint32_t selected_protocol)
+	uint32_t selected_protocol,
+	uint32_t keyboard_layout)
 {
 	struct rdp_buf udata;
 	struct rdp_buf gcc;
@@ -77,7 +78,7 @@ rdp_mcs_encode_connect_initial(
 	rdp_buf_init(&body);
 
 	/* Builds the client GCC User Data blocks (Core, Security, Net). */
-	error = append_cs_core(&udata, width, height, want_drdynvc, selected_protocol);
+	error = append_cs_core(&udata, width, height, want_drdynvc, selected_protocol, keyboard_layout);
 	if (error != RDP_OK)
 		goto fail;
 	error = append_cs_security(&udata);
@@ -1112,6 +1113,27 @@ per_read_len(
 	return RDP_OK;
 }
 
+/*
+ * Describes the keyboard of the configured layout: a Japanese layout names the
+ * 106-key keyboard, anything else the 101/102-key one.  A configured 0 is
+ * the United States layout.
+ */
+void
+rdp_mcs_keyboard(
+	uint32_t configured,
+	uint32_t *layout,
+	uint32_t *type,
+	uint32_t *subtype)
+{
+	*layout = configured != 0U ? configured : RDP_KEYBOARD_US;
+	*type = 4U;
+	*subtype = 0U;
+	if (configured == RDP_KEYBOARD_JAPANESE) {
+		*type = 7U;
+		*subtype = 2U;
+	}
+}
+
 /* Appends the Client Core Data (TS_UD_CS_CORE) block. */
 static int
 append_cs_core(
@@ -1119,11 +1141,16 @@ append_cs_core(
 	uint32_t width,
 	uint32_t height,
 	int want_drdynvc,
-	uint32_t selected_protocol)
+	uint32_t selected_protocol,
+	uint32_t keyboard_layout)
 {
+	uint32_t layout;
+	uint32_t type;
+	uint32_t subtype;
 	uint16_t early_caps;
 	uint8_t cname[32];
 	int error;
+	rdp_mcs_keyboard(keyboard_layout, &layout, &type, &subtype);
 	early_caps = RNS_UD_CS_SUPPORT_ERRINFO | RNS_UD_CS_WANT_32BPP;
 	if (want_drdynvc != 0)
 		early_caps |= RNS_UD_CS_SUPPORT_DYNVC_GFX;
@@ -1155,7 +1182,7 @@ append_cs_core(
 	error = rdp_buf_append_u16_le(buf, 0xAA03U);
 	if (error != RDP_OK)
 		return error;
-	error = rdp_buf_append_u32_le(buf, 0x00000409U);
+	error = rdp_buf_append_u32_le(buf, layout);
 	if (error != RDP_OK)
 		return error;
 	error = rdp_buf_append_u32_le(buf, 2600U);
@@ -1164,10 +1191,10 @@ append_cs_core(
 	error = rdp_buf_append(buf, cname, sizeof(cname));
 	if (error != RDP_OK)
 		return error;
-	error = rdp_buf_append_u32_le(buf, 4U);
+	error = rdp_buf_append_u32_le(buf, type);
 	if (error != RDP_OK)
 		return error;
-	error = rdp_buf_append_u32_le(buf, 0U);
+	error = rdp_buf_append_u32_le(buf, subtype);
 	if (error != RDP_OK)
 		return error;
 	error = rdp_buf_append_u32_le(buf, 12U);

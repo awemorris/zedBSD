@@ -36,6 +36,19 @@
 #define RDP_CHANNEL_FLAG_LAST	0x00000002U
 
 /* MCS static channel IDs assigned by the server. */
+/* Keyboard layout identifiers that the connection describes. */
+#define RDP_KEYBOARD_US		0x00000409U
+#define RDP_KEYBOARD_JAPANESE	0x00000411U
+
+/* The Display Control capabilities PDU, after which a layout may be sent. */
+#define RDP_DISP_PDU_CAPS	0x00000005U
+
+/* The smallest and the largest side of a monitor in a layout (MS-RDPEDISP). */
+#define RDP_DISP_MIN_SIDE	200U
+
+/* The share channel assumed when the server names none. */
+#define RDP_SHARE_SERVER_CHANNEL	0x03EAU
+
 #define RDP_MCS_USER_BASE	1001U
 #define RDP_MCS_IO_CHANNEL	1003U
 #define RDP_MCS_DRDYNVC_CHANNEL	1004U
@@ -187,6 +200,7 @@ struct rdp_active_pdu {
 	uint32_t width;
 	uint32_t height;
 	uint32_t max_multifrag_size;
+	uint16_t pdu_source;
 };
 
 /*
@@ -338,7 +352,10 @@ int rdp_x224_decode(const uint8_t *tpdu, size_t tpdu_len,
 /* MCS T.125 and GCC codec (mcs.c). */
 int rdp_mcs_encode_connect_initial(struct rdp_buf *out, uint32_t width,
 				   uint32_t height, int want_drdynvc,
-				   uint32_t selected_protocol);
+				   uint32_t selected_protocol,
+				   uint32_t keyboard_layout);
+void rdp_mcs_keyboard(uint32_t configured, uint32_t *layout, uint32_t *type,
+		      uint32_t *subtype);
 int rdp_mcs_decode_connect_initial(const uint8_t *data, size_t len,
 				   struct rdp_mcs_connect_info *info);
 int rdp_mcs_encode_connect_response(struct rdp_buf *out,
@@ -374,7 +391,8 @@ int rdp_sec_encode_demand_active(struct rdp_buf *out, uint32_t share_id,
 				 uint16_t server_channel);
 int rdp_sec_encode_confirm_active(struct rdp_buf *out, uint32_t share_id,
 				  uint32_t width, uint32_t height,
-				  uint16_t user_channel);
+				  uint16_t user_channel,
+				  uint32_t keyboard_layout);
 int rdp_sec_decode_active_pdu(const uint8_t *data, size_t len,
 			      uint16_t expected_type,
 			      struct rdp_active_pdu *out);

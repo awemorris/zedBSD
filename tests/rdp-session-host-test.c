@@ -426,6 +426,14 @@ media_scaler_free(
 	(void)scaler;
 }
 
+/* The display language of the session under test: the usual keyboard. */
+const char *
+kl_tr_language(
+	void)
+{
+	return "en";
+}
+
 /* Records a post of a session thread. */
 int
 kl_app_post(
@@ -1946,7 +1954,7 @@ test_server_password_wipe(void)
 		struct rdp_buf tmp;
 
 		rdp_buf_init(&tmp);
-		assert(rdp_mcs_encode_connect_initial(&tmp, 640U, 480U, 1, RDP_NEG_PROTO_SSL) == RDP_OK);
+		assert(rdp_mcs_encode_connect_initial(&tmp, 640U, 480U, 1, RDP_NEG_PROTO_SSL, 0U) == RDP_OK);
 		assert(rdp_x224_encode_dt(&mcs_ci, tmp.data, tmp.len) == RDP_OK);
 		rdp_buf_clear(&tmp);
 		assert(rdp_mcs_encode_erect_domain(&tmp) == RDP_OK);

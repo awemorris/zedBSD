@@ -49,6 +49,12 @@ struct rdp_client {
 	uint32_t disp_dynvc_id;
 	int has_gfx_dynvc;
 	int has_disp_dynvc;
+	int disp_caps;		/* The server sent the Display Control capabilities. */
+	uint32_t resize_w;	/* The last size asked for, while resize_pending. */
+	uint32_t resize_h;
+	int resize_pending;
+	uint32_t sent_w;	/* The last size sent to the server. */
+	uint32_t sent_h;
 	uint32_t total_decoded;
 	uint32_t cur_frame_id;
 	uint16_t cur_codec_id;
@@ -82,6 +88,8 @@ static int handle_mcs_pdu(struct rdp_client *c, const uint8_t *data, size_t len)
 static int handle_io_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_dynvc_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_gfx_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
+static int handle_disp_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
+static int send_pending_resize(struct rdp_client *c);
 
 /*
  * Allocates and initializes a new RDP client state machine.
@@ -755,7 +763,12 @@ rdp_client_send_frame_ack(
 }
 
 /*
- * Sends a Display Control monitor layout request to resize the desktop.
+ * Asks the server to resize the desktop over Display Control.
+ *
+ * The width is made even and each side at least 200 pixels, as the protocol
+ * asks.  A size is remembered until the server has sent the Display Control
+ * capabilities, and only the last one is then sent; a server that sends none
+ * is never asked.  The size last sent is not sent again.
  */
 int
 rdp_client_request_resize(
@@ -763,27 +776,63 @@ rdp_client_request_resize(
 	uint32_t width,
 	uint32_t height)
 {
-	struct rdp_buf disp;
 	int valid;
 	int error;
 
 	valid = rdp_dimensions_valid(width, height);
 	if (client == NULL || valid == 0)
 		return RDP_ERR_INVAL;
-	if (client->state != RDP_CLI_CONNECTED || client->has_disp_dynvc == 0)
+	if (client->state != RDP_CLI_CONNECTED)
 		return RDP_ERR_STATE;
-	rdp_buf_init(&disp);
-	error = rdp_disp_encode_monitor_layout(&disp, width, height);
-	if (error != RDP_OK) {
-		rdp_buf_free(&disp);
-		return error;
+
+	/* Rounds the size to one a monitor layout may name. */
+	width &= ~(uint32_t)1U;
+	if (width < RDP_DISP_MIN_SIDE)
+		width = RDP_DISP_MIN_SIDE;
+	if (height < RDP_DISP_MIN_SIDE)
+		height = RDP_DISP_MIN_SIDE;
+
+	/* The size last sent stands: an earlier one still waiting is dropped. */
+	if (width == client->sent_w && height == client->sent_h) {
+		client->resize_pending = 0;
+		return RDP_OK;
 	}
-	error = send_dynvc_msg(client, client->disp_dynvc_id, &disp);
-	rdp_buf_free(&disp);
+
+	client->resize_w = width;
+	client->resize_h = height;
+	client->resize_pending = 1;
+	error = send_pending_resize(client);
 	if (error != RDP_OK)
 		return error;
 
-	/* Succeeded: resize request transmitted over MS-RDPEDISP. */
+	/* Succeeded: the size is sent, or waits for the server. */
+	return RDP_OK;
+}
+
+/* Sends the remembered size when the session and Display Control allow it. */
+static int
+send_pending_resize(
+	struct rdp_client *c)
+{
+	struct rdp_buf disp;
+	int error;
+
+	if (c->resize_pending == 0 || c->state != RDP_CLI_CONNECTED ||
+	    c->has_disp_dynvc == 0 || c->disp_caps == 0)
+		return RDP_OK;
+
+	rdp_buf_init(&disp);
+	error = rdp_disp_encode_monitor_layout(&disp, c->resize_w, c->resize_h);
+	if (error == RDP_OK)
+		error = send_dynvc_msg(c, c->disp_dynvc_id, &disp);
+	rdp_buf_free(&disp);
+	if (error != RDP_OK)
+		return error;
+	c->sent_w = c->resize_w;
+	c->sent_h = c->resize_h;
+	c->resize_pending = 0;
+
+	/* Succeeded: the layout is on its way. */
 	return RDP_OK;
 }
 
@@ -829,7 +878,8 @@ send_mcs_connect_initial(
 
 	rdp_buf_init(&mcs);
 	error = rdp_mcs_encode_connect_initial(&mcs, c->cfg.width, c->cfg.height,
-					       1, c->selected_protocol);
+					       1, c->selected_protocol,
+					       c->cfg.keyboard_layout);
 	if (error != RDP_OK) {
 		rdp_buf_free(&mcs);
 		return error;
@@ -1266,6 +1316,7 @@ handle_io_pdu(
 	uint32_t share_id;
 	const uint8_t *body;
 	size_t body_len;
+	uint16_t target;
 	int error;
 	int valid;
 	int header;
@@ -1305,14 +1356,17 @@ handle_io_pdu(
 		error = rdp_sec_encode_confirm_active(&out, c->share_id,
 						      c->cfg.width,
 						      c->cfg.height,
-						      c->user_id);
+						      c->user_id,
+						      c->cfg.keyboard_layout);
 		if (error == RDP_OK)
 			error = send_io_data(c, &out);
 		rdp_buf_clear(&out);
+		/* The synchronization is addressed to the server's channel. */
+		target = act.pdu_source != 0U ? act.pdu_source : RDP_SHARE_SERVER_CHANNEL;
 		if (error == RDP_OK)
 			error = rdp_sec_encode_share_data_sync(&out, c->share_id,
 							       c->user_id,
-							       RDP_MCS_IO_CHANNEL);
+							       target);
 		if (error == RDP_OK)
 			error = send_io_data(c, &out);
 		rdp_buf_clear(&out);
@@ -1428,8 +1482,45 @@ handle_dynvc_pdu(
 				return error;
 			if (sdata != NULL)
 				return handle_gfx_pdu(c, sdata, slen);
+		} else if (c->has_disp_dynvc != 0 && msg.channel_id == c->disp_dynvc_id) {
+			sdata = NULL;
+			slen = 0U;
+			error = rdp_dynvc_stream_feed(&c->disp_stream, &msg,
+						      &sdata, &slen);
+			if (error != RDP_OK)
+				return error;
+			if (sdata != NULL)
+				return handle_disp_pdu(c, sdata, slen);
 		}
 	}
+	return RDP_OK;
+}
+
+/*
+ * Processes a PDU of the Display Control channel: its capabilities allow the
+ * monitor layout to be sent, and a size asked for before them goes now.
+ */
+static int
+handle_disp_pdu(
+	struct rdp_client *c,
+	const uint8_t *data,
+	size_t len)
+{
+	struct rdp_reader r;
+	uint32_t type;
+	int error;
+
+	rdp_reader_init(&r, data, len);
+	error = rdp_read_u32_le(&r, &type);
+	if (error != RDP_OK || type != RDP_DISP_PDU_CAPS)
+		return RDP_OK;
+
+	c->disp_caps = 1;
+	error = send_pending_resize(c);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: the capabilities are taken. */
 	return RDP_OK;
 }
 
