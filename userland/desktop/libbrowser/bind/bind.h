@@ -1734,6 +1734,8 @@ int bind_media_notify(struct bind_window *window, struct dom_element *element, i
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
+/* The same from the tree of the window top (top's own table first), asking only the windows that viewer may reach. */
+int bind_object_url_bytes_within(struct bind_window *viewer, struct bind_window *top, const char *url, struct wb_buffer *out);
 /* Appends the type of the Blob an object URL names to *out, as bind_object_url_bytes does its bytes. */
 int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /*

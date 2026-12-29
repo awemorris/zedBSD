@@ -1841,7 +1841,10 @@ page_compose_context(
 			error = wb_units_to_utf8(value.data, before, text);
 			if (error == 0) {
 				*caret = text->length;
-				error = wb_units_to_utf8(value.data + before, value.length - before, text);
+
+				/* An empty value has no storage to point into. */
+				if (value.length > before)
+					error = wb_units_to_utf8(value.data + before, value.length - before, text);
 			}
 		}
 
