@@ -2473,14 +2473,24 @@ write_dirty_pages(
 	uint64_t progress_now;
 	uint64_t pages_written;
 	uint64_t batch_start;
+	uint64_t batch_pages;
 	uint64_t failing_ms;
+	uint64_t split_end;
+	uint64_t remaining;
 	unsigned most;
 	unsigned limit;
 	unsigned narrowed;
+	unsigned split_limit;
+	unsigned split_max;
 	int batch_open;
 	int page_io;
 	int stored;
 	int partly;
+	int splitting;
+	int split_wrote;
+	int split_retry;
+	int stop_pass;
+	int marked_failed;
 	int first_error;
 	int error;
 
@@ -2523,6 +2533,12 @@ write_dirty_pages(
 	batch_start = 0;
 	batch_open = 0;
 	partly = 0;
+	splitting = 0;
+	split_end = 0;
+	split_limit = 0;
+	split_max = 0;
+	split_wrote = 0;
+	marked_failed = 0;
 	first_error = 0;
 	failing_ms = 0;
 	progress_started = clock_ticks();
@@ -2542,57 +2558,158 @@ write_dirty_pages(
 		 * how far the write-back has got once in a while, so that a
 		 * write-back that goes on can be told from one that is stuck.
 		 */
+		batch_pages = 0;
+		if (batch_open)
+			batch_pages = (position - batch_start) / PAGE_SIZE;
+
 		if (batch_open && error == 0) {
-			pages_written += (position - batch_start) / PAGE_SIZE;
+			pages_written += batch_pages;
 
 			/* A batch that was written ends a run of failed smaller writes. */
 			irq = spin_lock_irqsave(&object->lock);
 			object->write_fail_run = 0;
 			spin_unlock_irqrestore(&object->lock, irq);
-		} else if (batch_open) {
-			/*
-			 * Notes the pages of the batch that failed, for the count of
-			 * their failures; a failure that says nothing of the medium
-			 * (memory, a busy or interrupted wait, no writer) is not
-			 * counted, nor is a device that did not answer in time or was
-			 * recovering its queues: that passes, and the pages are
-			 * written again later.  A device that is gone for good has its
-			 * mount's dirty pages discarded by the media's revocation
-			 * instead.
-			 */
-			if (error != ENOMEM &&
-			    error != EBUSY &&
-			    error != EAGAIN &&
-			    error != EINTR &&
-			    error != EACCES &&
-			    error != ETIMEDOUT &&
-			    error != ENXIO)
-				mark_write_failed(object, generation, batch_start, position, last_end, error, partly);
 
+			/*
+			 * Inside an ENOSPC/EDQUOT split, a written sub-batch proves
+			 * this batch holds blocks on the volume: grow the local cap
+			 * back toward the original batch size and leave splitting
+			 * once the whole range has been covered.
+			 */
+			if (splitting) {
+				split_wrote = 1;
+				if (split_limit < split_max) {
+					if (split_limit > split_max / 2U)
+						split_limit = split_max;
+					else
+						split_limit *= 2U;
+				}
+				if (position >= split_end)
+					splitting = 0;
+			}
+		} else if (batch_open) {
 			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
 			if (first_error == 0 || error == EROFS)
 				first_error = error;
 
+			split_retry = 0;
+			stop_pass = 0;
+
+			if ((error == ENOSPC || error == EDQUOT) && batch_pages >= 2U) {
+				/*
+				 * A multi-page batch refused for lack of space or quota
+				 * is split in place without marking or counting its pages,
+				 * so pages that already have blocks are still written.
+				 */
+				split_retry = 1;
+			} else if (splitting && (error == ENOSPC || error == EDQUOT)) {
+				/*
+				 * A single page has no room: mark only this page (never
+				 * clearing write_limit across the rest of the pass) and
+				 * move on through the split range.
+				 */
+				mark_write_failed(object, generation, batch_start, position, position, error, 0);
+				marked_failed = 1;
+				if (partly)
+					split_wrote = 1;
+				if (position >= split_end) {
+					splitting = 0;
+					if (!split_wrote) {
+						/*
+						 * Not one page of the split range could be
+						 * written: lift write_limit on the rest of
+						 * the pass once and stop the pass as an
+						 * unsplit ENOSPC does.
+						 */
+						mark_write_failed(object, generation, split_end, split_end, last_end, error, 0);
+						stop_pass = 1;
+					}
+				}
+			} else {
+				/* Any other error ends splitting and follows the existing rules. */
+				splitting = 0;
+
+				/*
+				 * Notes the pages of the batch that failed, for the count of
+				 * their failures; a failure that says nothing of the medium
+				 * (memory, a busy or interrupted wait, no writer) is not
+				 * counted, nor is a device that did not answer in time or was
+				 * recovering its queues: that passes, and the pages are
+				 * written again later.  A device that is gone for good has its
+				 * mount's dirty pages discarded by the media's revocation
+				 * instead.
+				 */
+				if (error != ENOMEM &&
+				    error != EBUSY &&
+				    error != EAGAIN &&
+				    error != EINTR &&
+				    error != EACCES &&
+				    error != ETIMEDOUT &&
+				    error != ENXIO) {
+					mark_write_failed(object, generation, batch_start, position, last_end, error, partly);
+					marked_failed = 1;
+				}
+
+				/*
+				 * Stops at a failure that is not of these bytes alone, except
+				 * past a batch of which a part was taken before the volume or
+				 * a quota ran out of room: the batches behind it may have
+				 * their blocks already.  A pass may go on only past a batch
+				 * whose pages are marked as failed, as the release of the
+				 * pages cleans every unmarked one before written_end.
+				 */
+				if (error != EIO && error != EFBIG &&
+				    !(partly && (error == ENOSPC || error == EDQUOT)))
+					stop_pass = 1;
+			}
+
 			/*
-			 * Stops at a failure that is not of these bytes alone, except
-			 * past a batch of which a part was taken before the volume or
-			 * a quota ran out of room: the batches behind it may have
-			 * their blocks already.  A pass may go on only past a batch
-			 * whose pages are marked as failed, as the release of the
-			 * pages cleans every unmarked one before written_end.
+			 * Whole-pass stop exit: *written_end = 0 leaves the range
+			 * before *written_end empty, so no unwritten, unmarked page
+			 * can be cleaned by the release loop.
 			 */
-			if (error != EIO && error != EFBIG &&
-			    !(partly && (error == ENOSPC || error == EDQUOT))) {
+			if (stop_pass) {
 				*written_end = 0;
 				break;
 			}
 
-			/* Leaves the rest for the next pass once the failures have taken long. */
+			/*
+			 * Time-limit exit: on a split retry, [batch_start, position)
+			 * has not been resolved yet, so *written_end stops at
+			 * batch_start (every page before batch_start was written or
+			 * marked failed), or marks this batch and stops at 0 if no
+			 * page has progressed yet; otherwise [batch_start, position)
+			 * was just marked failed, so every page before position is
+			 * written or marked failed.
+			 */
 			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
 			if (failing_ms >= failing_limit_ms) {
-				*written_end = position;
+				if (split_retry) {
+					if (pages_written == 0 && !marked_failed) {
+						mark_write_failed(object, generation, batch_start, position, last_end, error, 0);
+						*written_end = 0;
+					} else {
+						*written_end = batch_start;
+					}
+				} else {
+					*written_end = position;
+				}
 				break;
 			}
+
+			/* Enters or narrows the local split window and retries from batch_start. */
+			if (split_retry) {
+				if (!splitting) {
+					splitting = 1;
+					split_end = position;
+					split_max = (unsigned)batch_pages;
+					split_wrote = 0;
+				}
+				split_limit = (unsigned)(batch_pages / 2U);
+				position = batch_start;
+			}
+
+			/* Resets the batch error before the next iteration. */
 			error = 0;
 		}
 		batch_open = 0;
@@ -2626,6 +2743,12 @@ write_dirty_pages(
 			if (++skipped == VM_OBJECT_SYNC_SKIP_RUN)
 				break;
 		}
+
+		/*
+		 * Natural end of pass: every page in [first, last_end) was
+		 * visited and either written or marked failed before position
+		 * moved past it, so *written_end = last_end holds.
+		 */
 		if (page == NULL) {
 			spin_unlock_irqrestore(&object->lock, irq);
 			break;
@@ -2654,6 +2777,19 @@ write_dirty_pages(
 		if (run_pages != NULL)
 			most = VM_OBJECT_WRITE_RUN_PAGES;
 		limit = batch_limit(object, page, most);
+		if (splitting) {
+			/*
+			 * Bounds the sub-batch to the local split cap and to
+			 * the remainder of [batch_start, split_end).
+			 */
+			if (limit > split_limit)
+				limit = split_limit;
+			remaining = (split_end - batch_start) / PAGE_SIZE;
+			if (remaining == 0)
+				remaining = 1;
+			if (limit > remaining)
+				limit = (unsigned)remaining;
+		}
 		narrowed = page->write_limit;
 		spin_unlock_irqrestore(&object->lock, irq);
 

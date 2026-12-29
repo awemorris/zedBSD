@@ -31,7 +31,7 @@ TEST = "tests/vm-object-sync-host-test"
 PUT_TEST = "tests/vm-object-put-host-test"
 
 GIVE_UP = "if (first_error == EROFS && (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {"
-TIMED = "\t\t\t\t*written_end = position;\n"
+TIMED = "\t\t\t\t\t*written_end = position;\n"
 SETTLE = "if (error == EROFS &&\n\t\t    recorded &&\n\t\t    given_up)"
 HELD = "\t\t\tif (page->hold_count != page->pin_count) {\n"
 
@@ -64,7 +64,7 @@ MUTATIONS = [
     ("S9", SYNC, "MS_SYNC | VM_OBJECT_SYNC_RECORDED, NULL);",
      "MS_SYNC, NULL);",
      "the mount's sync does not say it reads the record"),
-    ("S10", SYNC, " &&\n\t\t\t    error != ENXIO)",
+    ("S10", SYNC, " &&\n\t\t\t\t    error != ENXIO)",
      ")",
      "a device that recovers its queues counts as a failure"),
     ("S11", SYNC, "\t    object->dirty_pages == NULL &&\n",
@@ -118,8 +118,8 @@ MUTATIONS = [
     ("S27", SYNC, TIMED,
      "",
      "pages a pass cut short did not come to are called clean"),
-    ("S28", SYNC, "\t\t\t\t*written_end = 0;\n",
-     "\t\t\t\t*written_end = batch_start;\n",
+    ("S28", SYNC, "if (stop_pass) {\n\t\t\t\t*written_end = 0;\n",
+     "if (stop_pass) {\n\t\t\t\t*written_end = batch_start;\n",
      "a pass a full volume ends lets go of what it wrote"),
     ("S29", SYNC, "\t\t\tfirst_error = error;\n\t\t\twritten_end = 0;\n",
      "\t\t\tfirst_error = error;\n",
@@ -244,7 +244,7 @@ MUTATIONS = [
     ("S70", CONTENT, "\t\t\tpage->write_failures = 0;\n\t\t\tpage->write_limit = 0;\n",
      "\t\t\tpage->write_failures = 0;\n",
      "the write a change of contents makes keeps the limit"),
-    ("S71", SYNC, "\t\t\t    error != ETIMEDOUT &&\n",
+    ("S71", SYNC, "\t\t\t\t    error != ETIMEDOUT &&\n",
      "",
      "a device that does not answer is counted and narrows"),
     ("S72", OBJECT, "\t\tobject->inode->i_vm_unsettled = 1;\n",
@@ -333,6 +333,27 @@ MUTATIONS = [
     ("S99", SYNC, "\t\tif (first_error == 0 || passes || unrecorded) {\n\t\t\trecorded_error = EIO;\n\t\t\tunrecorded = 0;\n\t\t}",
      "\t\tif (0 && (first_error == 0 || passes || unrecorded)) {\n\t\t\trecorded_error = EIO;\n\t\t\tunrecorded = 0;\n\t\t}",
      "a dropped dirty page under a passing error fails to record EIO"),
+    ("S100", SYNC, "\t\t\t\tsplit_retry = 1;\n",
+     "\t\t\t\tmark_write_failed(object, generation, batch_start, position, position, error, 0);\n\t\t\t\tsplit_retry = 1;\n",
+     "splitting marks and counts the whole batch before splitting"),
+    ("S101", SYNC, "\t\t\t\t\tif (!split_wrote) {",
+     "\t\t\t\t\tif (0 && !split_wrote) {",
+     "split end always advances even when zero pages were written"),
+    ("S102", SYNC, "\t\t\t\t\t} else {\n\t\t\t\t\t\t*written_end = batch_start;\n\t\t\t\t\t}",
+     "\t\t\t\t\t} else {\n\t\t\t\t\t\t*written_end = position;\n\t\t\t\t\t}",
+     "timeout during split advances written_end past the unresolved batch"),
+    ("S103", SYNC, "mark_write_failed(object, generation, batch_start, position, position, error, 0);",
+     "mark_write_failed(object, generation, batch_start, position, last_end, error, 0);",
+     "single-page ENOSPC during split clears write_limit on the rest of the pass"),
+    ("S104", SYNC, "if ((error == ENOSPC || error == EDQUOT) && batch_pages >= 2U) {",
+     "if ((error == ENOSPC) && batch_pages >= 2U) {",
+     "EDQUOT batches are not split in place"),
+    ("S105", SYNC, "\t\t\t\t\tif (split_limit > split_max / 2U)\n\t\t\t\t\t\tsplit_limit = split_max;\n\t\t\t\t\telse\n\t\t\t\t\t\tsplit_limit *= 2U;",
+     "\t\t\t\t\tsplit_limit = 1U;",
+     "split batch size never grows back after a successful sub-batch"),
+    ("S106", SYNC, "mark_write_failed(object, generation, split_end, split_end, last_end, error, 0);",
+     "(void)split_end;",
+     "stopping an all-hole split fails to lift write_limit on later batches"),
 ]
 
 bad = 0
