@@ -247,6 +247,7 @@ static int frame_load_blank(const struct vm_string *source);
 static int frame_load_queue(struct page *page, struct dom_element *element, struct frame_load **made);
 static int frame_load_target_url(struct dom_element *element, struct vm_string *target, struct wb_buffer *location);
 static int frame_load_beside(const char *location, const char *now);
+static int frame_load_replaces(struct dom_element *element, struct vm_string *source);
 static int frame_load_fragment(struct page *page, struct dom_element *element, struct vm_string *target, int attribute, int *taken);
 static void frame_load_fragment_ask(struct page *page, struct dom_element *element, const char *url, struct vm_string *target, int attribute, int *taken);
 static void frame_load_whole(struct dom_element *element, int attribute);
@@ -286,7 +287,7 @@ static int frame_load_metadata(struct frame_load *load, struct dom_document *doc
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_picture(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
 static int frame_load_media(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
-static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
+static int frame_load_inline(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_end(struct frame_load *load, struct bind_window *window);
@@ -949,8 +950,7 @@ page_frames_stop(
 		starts = frame_load_due(element, &source, &target, &same);
 		if (!starts)
 			continue;
-		element->child_attribute = source;
-		dom_node_barrier(&element->node, source);
+		dom_embedder_source_take(element, source);
 		element->child_source = source;
 		element->child_load_seen = 1;
 		element->child_navigation = NULL;
@@ -1054,8 +1054,7 @@ page_frame_script(
 	}
 
 	/* Records the javascript: src as consumed by attribute tracking without changing child_source or child_epoch. */
-	element->child_attribute = source;
-	dom_node_barrier(&element->node, source);
+	dom_embedder_source_take(element, source);
 
 	/* Bounds queued javascript: tasks per iframe so a loop cannot grow the queue unboundedly. */
 	queued = 0;
@@ -1531,9 +1530,8 @@ frame_iframe_inserted(
 
 	/* The scan then sees this source as loaded, as after a load of the blank document. */
 	element->child_loaded_epoch = element->child_epoch;
-	element->child_attribute = source;
+	dom_embedder_source_take(element, source);
 	element->child_source = source;
-	dom_node_barrier(&element->node, source);
 	element->child_load_seen = 1;
 	if (child != NULL) {
 		bind_window_set_load_ended(child);
@@ -1940,6 +1938,10 @@ frame_load_due(
 	}
 	*source = attribute;
 
+	/* A value given since the last load took one is loaded again, the same value too. */
+	if (element->child_load_seen && element->child_set)
+		*same = 0;
+
 	/*
 	 * A javascript: src on an already-seen iframe is queued as a task on
 	 * attribute mutation rather than started as a navigation by the scan.
@@ -1951,8 +1953,7 @@ frame_load_due(
 	    dom_attribute_ascii(element, "srcdoc") == NULL) {
 		script = 0;
 		if (frame_source_script(element, attribute, NULL, &script) == 0 && script) {
-			element->child_attribute = attribute;
-			dom_node_barrier(&element->node, attribute);
+			dom_embedder_source_take(element, attribute);
 			*same = 1;
 		}
 	}
@@ -1975,6 +1976,63 @@ frame_load_due(
 }
 
 /*
+ * Tells whether a load from an element's source attribute (source) takes the
+ * place of the history entry the frame is at: an object's or an embed's always,
+ * an iframe's when it names the URL the document shown has now.
+ */
+static int
+frame_load_replaces(
+	struct dom_element *element,
+	struct vm_string *source)
+{
+	struct bind_window *parent;
+	struct bind_window *child;
+	struct vm_string *srcdoc;
+	struct wb_buffer now;
+	struct wb_buffer location;
+	int reached;
+	int differs;
+	int error;
+
+	/* An object or an embed keeps one entry for what it shows. */
+	if (element->tag != DOM_TAG_IFRAME)
+		return 1;
+
+	/* Only a document this page's thread shows, which the page can reach, tells its URL. */
+	parent = element->node.document->view;
+	if (source == NULL || parent == NULL || element->frame_remote != NULL)
+		return 0;
+	child = bind_frame_child(&element->node);
+	if (child == NULL)
+		return 0;
+	reached = bind_window_reachable(parent, child);
+	if (!reached)
+		return 0;
+
+	/* The document's URL now, and the address the load goes to (an iframe's srcdoc stands over its src). */
+	wb_buffer_init(&now);
+	wb_buffer_init(&location);
+	srcdoc = dom_attribute_ascii(element, "srcdoc");
+	error = bind_document_url(child->document, 0, &now);
+	if (error == 0 && srcdoc != NULL)
+		error = wb_buffer_append_string(&location, "about:srcdoc");
+	else if (error == 0)
+		error = frame_load_target_url(element, source, &location);
+
+	/* An address that cannot be told is another one. */
+	differs = 1;
+	if (error == 0)
+		differs = strcmp(wb_buffer_string(&location), wb_buffer_string(&now));
+	wb_buffer_release(&now);
+	wb_buffer_release(&location);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: the same address is loaded again. */
+	return 1;
+}
+
+/*
  * Starts the load frame_load_due tells of, taking in the attribute it was
  * given.  Returns 0 or an errno value.
  */
@@ -1986,24 +2044,24 @@ frame_load_begin(
 	int same)
 {
 	struct bind_origin unknown;
+	int replaces;
 	int error;
 
 	/* A frame a script navigated before its first load starts at that location: its initial about:blank never loads. */
 	if (!element->child_load_seen && element->child_navigation != NULL) {
-		element->child_attribute = source;
-		dom_node_barrier(&element->node, source);
+		dom_embedder_source_take(element, source);
 		error = frame_load_start(page, element, element->child_navigation, frame_load_scripted(element, &unknown));
 		return error;
 	}
 
 	/* A changed attribute replaces where a script in the child navigated it. */
 	if (!element->child_load_seen || !same) {
-		element->child_attribute = source;
-		dom_node_barrier(&element->node, source);
+		dom_embedder_source_take(element, source);
 		element->child_navigation = NULL;
 		free(element->child_post);
 		element->child_post = NULL;
-		bind_session_ask(element, 0);
+		replaces = frame_load_replaces(element, source);
+		bind_session_ask(element, replaces);
 		error = frame_load_start(page, element, source, NULL);
 		return error;
 	}
@@ -2289,11 +2347,13 @@ frame_load_fragment(
 	load->fragment_replace = 0;
 	if (!attribute)
 		load->fragment_replace = bind_session_asked_replace(element);
-	if (attribute)
-		element->child_attribute = target;
-	else
+	if (attribute) {
+		dom_embedder_source_take(element, target);
+	} else {
 		element->child_source = target;
-	dom_node_barrier(&element->node, target);
+		dom_node_barrier(&element->node, target);
+	}
+
 	*taken = 1;
 
 done:
@@ -2343,11 +2403,13 @@ frame_load_fragment_ask(
 	}
 
 	/* The source is taken in so that the next scan loads nothing. */
-	if (attribute)
-		element->child_attribute = target;
-	else
+	if (attribute) {
+		dom_embedder_source_take(element, target);
+	} else {
 		element->child_source = target;
-	dom_node_barrier(&element->node, target);
+		dom_node_barrier(&element->node, target);
+	}
+
 	*taken = 1;
 }
 
@@ -5670,11 +5732,13 @@ frame_load_media(
  * or, for a deferred one, once its document is parsed.
  *
  * The caller has entered the script's scope and fires load or error: failed
- * tells that the script could not be fetched.  Returns ENOMEM or the
+ * tells that the script could not be fetched.  The script runs with the cover
+ * given (vm/gc.h), or as a piece of the host's work.  Returns ENOMEM or the
  * interpreter's error.
  */
 int
 page_frame_script_run(
+	struct vm_cover cover,
 	struct page *page,
 	struct bind_window *window,
 	struct dom_element *script,
@@ -5692,7 +5756,7 @@ page_frame_script_run(
 	struct wb_buffer rules;
 	struct wb_units units;
 	struct vm_heap *heap;
-	struct vm_cover cover;
+	struct vm_cover task;
 	vm_value kept_realm;
 	size_t mark;
 	int status;
@@ -5777,9 +5841,11 @@ page_frame_script_run(
 		vm_pin_local(heap, &kept_realm);
 		if (window->realm->managed)
 			vm_keep(&kept_realm, window->realm);
-		cover = vm_cover_task_begin(heap);
+		task = vm_cover_task_begin(heap);
+		if (task.segment != 0U)
+			cover = task;
 		error = bind_run_script_external_covered(cover, window, units.data, units.length, wb_buffer_string(&final), trusted, disclosure);
-		vm_cover_task_end(heap, cover);
+		vm_cover_task_end(heap, task);
 		vm_pin_leave(heap, mark);
 	}
 	net_url_release(&base);
@@ -5794,9 +5860,10 @@ page_frame_script_run(
 	return error;
 }
 
-/* Invokes the existing classic inline preparation from the production HTML parser. */
+/* Invokes the existing classic inline preparation from the production HTML parser, with the cover of the script that wrote the element or as a piece of the host's work. */
 static int
 frame_load_inline(
+	struct vm_cover cover,
 	void *context,
 	struct dom_element *script,
 	uint32_t line,
@@ -5808,7 +5875,7 @@ frame_load_inline(
 	struct vm_string *defer;
 	struct vm_string *async;
 	struct bind_script_scope scope;
-	struct vm_cover cover;
+	struct vm_cover task;
 	vm_value kept_realm;
 	size_t mark;
 	char *integrity;
@@ -5944,7 +6011,7 @@ frame_load_inline(
 		if (error == 0) {
 			error = bind_window_enter_script(window, script, &scope);
 			if (error == 0) {
-				error = page_frame_script_run(page, window, script, source, integrity, &failed);
+				error = page_frame_script_run(cover, page, window, script, source, integrity, &failed);
 				bind_window_leave_script(window, &scope);
 			}
 			if (error == 0 && !window->detached) {
@@ -5953,9 +6020,11 @@ frame_load_inline(
 				vm_pin_local(heap, &kept_realm);
 				if (window->realm->managed)
 					vm_keep(&kept_realm, window->realm);
-				cover = vm_cover_task_begin(heap);
+				task = vm_cover_task_begin(heap);
+				if (task.segment != 0U)
+					cover = task;
 				error = bind_fire_event_covered(cover, window, &script->node, failed ? "error" : "load", 0, &canceled);
-				vm_cover_task_end(heap, cover);
+				vm_cover_task_end(heap, task);
 				vm_pin_leave(heap, mark);
 			}
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
@@ -5989,9 +6058,11 @@ frame_load_inline(
 	vm_pin_local(heap, &kept_realm);
 	if (window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
-	cover = vm_cover_task_begin(heap);
+	task = vm_cover_task_begin(heap);
+	if (task.segment != 0U)
+		cover = task;
 	error = bind_run_inline_script_at_covered(cover, window, script, line, column);
-	vm_cover_task_end(heap, cover);
+	vm_cover_task_end(heap, task);
 	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;

@@ -3497,7 +3497,7 @@ interpreter_direct_eval(
 	int is_code;
 	int status;
 
-	/* Anything but a string is its own value, but one the host says stands for code (which the register keeps). */
+	/* Anything but a string is its own value, but one the host says stands for code. */
 	realm = run->realm;
 	run->slots[0] = registers[words[2]];
 	source = registers[words[2]];
@@ -3511,6 +3511,9 @@ interpreter_direct_eval(
 	}
 	if (realm->direct_eval == NULL)
 		return EINVAL;
+
+	/* The code stays in the run's first slot while an object is made for this. */
+	run->slots[0] = source;
 
 	/* The this the code sees: an arrow function's from its register, any other's the frame's (still empty before a derived constructor's super call). */
 	record = (const struct vm_string *)vm_value_as_cell(run->code->constants[words[5]]);
@@ -3529,7 +3532,7 @@ interpreter_direct_eval(
 	}
 
 	/* The compiler runs it. */
-	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value,
+	status = realm->direct_eval(realm, run->slots[0], run->code->constants[words[5]], registers[words[4]], this_value,
 	    is_code, interpreter_function(realm, run->base), &run->slots[0]);
 	return status;
 }
@@ -4046,7 +4049,7 @@ interpreter_call_apart(
 	if (function != NULL && function->realm == run->realm)
 		status = vm_generator_call(function->realm, function, registers[words[3]], &registers[words[4]], words[5], &run->slots[0]);
 	else
-		status = vm_function_call(run->realm, &registers[words[2]], &registers[words[3]], &registers[words[4]], words[5], &run->slots[0]);
+		status = vm_function_call_engine(run->realm, &registers[words[2]], &registers[words[3]], &registers[words[4]], words[5], &run->slots[0]);
 
 	/* What it left on the C stack holds no object. */
 	interpreter_settle_stack(run->realm->heap);
@@ -4252,7 +4255,7 @@ interpreter_construct_apart(
 	if (function != NULL && function->realm == run->realm)
 		status = vm_construct_native_frame(run->realm, function, &registers[words[4]], words[5], registers[words[3]], &run->slots[0]);
 	else
-		status = vm_function_construct(run->realm, &registers[words[2]], &registers[words[4]], words[5], &registers[words[3]], &run->slots[0]);
+		status = vm_function_construct_engine(run->realm, &registers[words[2]], &registers[words[4]], words[5], &registers[words[3]], &run->slots[0]);
 
 	/* What it left on the C stack holds no object. */
 	interpreter_settle_stack(run->realm->heap);
@@ -4699,13 +4702,13 @@ interpreter_spread_body(
 	case VM_OP_CALL_ARRAY:
 		/* The C stack is cleared around it as around a call without a spread (interpreter_call_native). */
 		interpreter_settle_stack(realm->heap);
-		status = vm_call_array(realm, registers[words[2]], registers[words[3]], registers[words[4]], 0, &run->slots[0]);
+		status = vm_call_array_engine(realm, registers[words[2]], registers[words[3]], registers[words[4]], 0, &run->slots[0]);
 		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_CONSTRUCT_ARRAY:
 		/* The same around a construction. */
 		interpreter_settle_stack(realm->heap);
-		status = vm_call_array(realm, registers[words[2]], VM_VALUE_UNDEFINED, registers[words[3]], 1, &run->slots[0]);
+		status = vm_call_array_engine(realm, registers[words[2]], VM_VALUE_UNDEFINED, registers[words[3]], 1, &run->slots[0]);
 		interpreter_settle_stack(realm->heap);
 		break;
 	case VM_OP_CHECK_COERCIBLE:
@@ -4921,7 +4924,7 @@ interpreter_super_construct(
 	}
 
 	/* The construction, with this constructor's new.target; the object takes the parent's place. */
-	status = vm_function_construct(realm, &run->slots[0], args, count, &realm->stack[run->base + FRAME_NEW_TARGET], &run->slots[0]);
+	status = vm_function_construct_engine(realm, &run->slots[0], args, count, &realm->stack[run->base + FRAME_NEW_TARGET], &run->slots[0]);
 	if (status != 0)
 		return status;
 

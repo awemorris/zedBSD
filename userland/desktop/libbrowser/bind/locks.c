@@ -643,6 +643,7 @@ locks_push(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &push);
 	arguments[0] = vm_value_boolean(info->held);
 	arguments[1] = vm_value_int32(info->mode);
 	arguments[2] = VM_VALUE_UNDEFINED;

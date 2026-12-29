@@ -575,6 +575,61 @@ dom_embedder_source(
 	return dom_attribute_ascii(element, "data");
 }
 
+/*
+ * Tells whether an attribute of that name is the one dom_embedder_source reads
+ * of the element now, and the element has it.
+ */
+int
+dom_embedder_source_named(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct vm_string *source;
+	const char *local;
+	int named;
+
+	/* The attribute's name: an iframe's srcdoc stands over its src. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		local = "src";
+		source = dom_attribute_ascii(element, "srcdoc");
+		if (source != NULL)
+			local = "srcdoc";
+	} else if (element->tag == DOM_TAG_EMBED) {
+		local = "src";
+	} else if (element->tag == DOM_TAG_OBJECT) {
+		local = "data";
+	} else {
+		return 0;
+	}
+
+	/* Another name is another attribute. */
+	named = vm_string_equal_ascii(name, local);
+	if (!named)
+		return 0;
+
+	/* An attribute taken away is not read. */
+	source = dom_attribute_ascii(element, local);
+	if (source == NULL)
+		return 0;
+
+	/* Succeeded: the source was named. */
+	return 1;
+}
+
+/*
+ * Notes that source, the value of the element's source attribute (NULL: it has
+ * none), is taken: nothing is left to load from it.
+ */
+void
+dom_embedder_source_take(
+	struct dom_element *element,
+	struct vm_string *source)
+{
+	element->child_set = 0;
+	element->child_attribute = source;
+	dom_node_barrier(&element->node, source);
+}
+
 /* Hashes the units of a string. */
 static uint32_t
 lookup_hash(

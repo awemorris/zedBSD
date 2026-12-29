@@ -140,6 +140,7 @@ static int typed_get_index(struct vm_object *object, uint32_t index, vm_value *v
 static int typed_put_index(struct vm_object *object, uint32_t index, vm_value value);
 static int typed_make_buffer(struct vm_realm *realm, size_t length, struct vm_object *prototype, vm_value *result);
 static int typed_alloc_buffer(struct vm_realm *realm, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
+static int typed_own_buffer(struct vm_realm *realm, unsigned char *data, size_t length, size_t max_length, int resizable, struct vm_object *prototype, vm_value *result);
 
 static const struct vm_native_operations typed_operations = {
 	typed_get_own, typed_own_keys, typed_define, typed_delete, NULL, typed_get_index, typed_put_index};
@@ -826,6 +827,26 @@ js_typed_buffer_from(
 	return vm_pin_return(realm->heap, mark, 0);
 }
 
+/*
+ * Makes a new ArrayBuffer of the realm that owns bytes (from malloc, never
+ * NULL), which are not copied.  A failure leaves them the caller's.
+ */
+int
+js_typed_buffer_adopt(
+	struct vm_realm *realm,
+	unsigned char *bytes,
+	size_t length,
+	vm_value *result)
+{
+	/* A length too large throws a RangeError (VM_THROWN), as a new buffer's does. */
+	*result = VM_VALUE_UNDEFINED;
+	if (length > TYPED_BYTES_MAX)
+		return vm_throw_range_error(realm, "Array buffer allocation failed");
+
+	/* The buffer of the bytes. */
+	return typed_own_buffer(realm, bytes, length, length, 0, NULL, result);
+}
+
 /* Makes a Uint8Array over a new ArrayBuffer holding a copy of some bytes (for the host's own users). */
 int
 js_typed_uint8_from(
@@ -1247,15 +1268,10 @@ typed_alloc_buffer(
 	struct vm_object *prototype,
 	vm_value *result)
 {
-	struct typed_buffer *buffer;
 	unsigned char *data;
 	vm_value prototype_value;
 	size_t mark;
-	struct vm_object *object;
-#if VM_HEAP_NEW
-	vm_value object_value;
-	int error;
-#endif
+	int status;
 
 	/* The result is defined on every path (undefined when the buffer is not made). */
 	*result = VM_VALUE_UNDEFINED;
@@ -1266,9 +1282,6 @@ typed_alloc_buffer(
 	mark = vm_pin_enter(realm->heap);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
-#if VM_HEAP_NEW
-	vm_pin_local(realm->heap, &object_value);
-#endif
 
 	/* Allocates the backing bytes first; on failure, collects dead buffers and retries once. */
 	data = calloc(max_length == 0 ? 1U : max_length, 1U);
@@ -1279,13 +1292,52 @@ typed_alloc_buffer(
 	if (data == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 
+	/* The buffer takes the bytes; a failed one leaves them for this function to free. */
+	if (prototype_value != VM_VALUE_EMPTY)
+		prototype = vm_object_of(prototype_value);
+	status = typed_own_buffer(realm, data, length, max_length, resizable, prototype, result);
+	if (status != 0)
+		free(data);
+
+	/* Gives the answer back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Makes a buffer object that owns data, bytes of max_length from malloc (a
+ * buffer of no bytes still has one).  A failure leaves data the caller's.
+ */
+static int
+typed_own_buffer(
+	struct vm_realm *realm,
+	unsigned char *data,
+	size_t length,
+	size_t max_length,
+	int resizable,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	struct typed_buffer *buffer;
+	vm_value prototype_value;
+	size_t mark;
+	struct vm_object *object;
 #if VM_HEAP_NEW
+	vm_value object_value;
+	int error;
+#endif
+
+	/* Keeps in slots what is read after a call that may collect. */
+	*result = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	prototype_value = vm_value_cell(prototype);
+	vm_pin_argument(realm->heap, &prototype_value);
+#if VM_HEAP_NEW
+	vm_pin_local(realm->heap, &object_value);
+
 	/* Reserves an owned-body slot before allocating the wrapper object. */
 	error = vm_native_room(realm->heap);
-	if (error != 0) {
-		free(data);
+	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
-	}
 #endif
 
 	/* Creates the wrapper object before allocating the fixed body so no collection sees an unowned body. */
@@ -1293,7 +1345,6 @@ typed_alloc_buffer(
 		prototype_value = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE]);
 	object = vm_object_create(realm->heap, vm_object_of(prototype_value));
 	if (object == NULL) {
-		free(data);
 #if VM_HEAP_NEW
 		vm_native_room_end(realm->heap);
 #endif
@@ -1305,7 +1356,6 @@ typed_alloc_buffer(
 	object_value = vm_value_cell(object);
 	buffer = (struct typed_buffer *)vm_native_new(realm->heap, &typed_buffer_class, sizeof(*buffer));
 	if (buffer == NULL) {
-		free(data);
 		vm_native_room_end(realm->heap);
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	}
@@ -1327,10 +1377,8 @@ typed_alloc_buffer(
 #else
 	/* Allocates the fixed buffer body and accounts for its external byte storage. */
 	buffer = vm_heap_alloc(realm->heap, &typed_buffer_type, sizeof(*buffer));
-	if (buffer == NULL) {
-		free(data);
+	if (buffer == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
-	}
 	buffer->length = length;
 	buffer->max_length = max_length;
 	buffer->detached = 0;

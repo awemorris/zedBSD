@@ -4746,10 +4746,8 @@ prelude_frame_attribute_navigate(
 		element = (struct dom_element *)bind_node_of(js_argument(args, count, 0));
 		source = dom_embedder_source(element);
 		unchanged = source != NULL && vm_same_object(kept, vm_value_cell(source));
-		if (unchanged) {
-			element->child_attribute = source;
-			dom_node_barrier(&element->node, source);
-		}
+		if (unchanged)
+			dom_embedder_source_take(element, source);
 		*result = VM_VALUE_FALSE;
 	}
 
@@ -13725,7 +13723,7 @@ prelude_request_headers(
 
 /*
  * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
- * keepalive, blob): starts a
+ * keepalive, blob, eventSource, worker): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -13735,6 +13733,8 @@ prelude_request_headers(
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
  * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
+ * eventSource, when true, is an EventSource's request.  worker, when true, fetches a dedicated worker's script, which
+ * no connect-src is asked about.
  */
 static int
 prelude_send(
@@ -13876,6 +13876,7 @@ prelude_send(
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
 		request.event_source = vm_to_boolean(js_argument(args, count, 16));
+		request.worker = vm_to_boolean(js_argument(args, count, 17));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
@@ -15517,6 +15518,17 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The requests a dedicated worker's script is fetched with. */
+	if (status == 0)
+		status = js_builtin_function(realm, "send", 5, prelude_send, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "send", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_object_url_net_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)

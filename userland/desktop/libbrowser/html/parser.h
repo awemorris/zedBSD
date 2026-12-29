@@ -150,6 +150,8 @@ struct html_parser {
 	/* What runs a script element when its end tag is parsed (NULL: nothing runs). */
 	html_script_hook script_hook;
 	void *script_context;
+	/* The script element whose end the token just processed was, which runs before the next one (NULL: none). */
+	struct dom_element *ended_script;
 	/* What starts loading an img element's image when it is inserted (NULL: nothing). */
 	html_image_hook image_hook;
 	void *image_context;
@@ -193,7 +195,7 @@ struct html_parser {
 /* The token loop and shared algorithms (parser.c). */
 void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_script_started(struct html_parser *p);
-void tb_run_script(struct html_parser *p, struct dom_element *script);
+void tb_script_ended(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
 void tb_style_opened(struct html_parser *p, struct dom_element *element);

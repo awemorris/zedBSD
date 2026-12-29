@@ -490,6 +490,7 @@ bind_window_create(
 	wb_vector_init(&made->registered_sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&made->shared_sheets, sizeof(struct bind_shared_sheet));
 	wb_vector_init(&made->port_carried, sizeof(uint64_t));
+	wb_vector_init(&made->bytes_carried, sizeof(struct bind_tape_item));
 	wb_vector_init(&made->frame_callbacks, sizeof(struct bind_timer));
 	wb_vector_init(&made->layout_pending, sizeof(struct vm_cell *));
 	wb_vector_init(&made->fullscreen_elements, sizeof(struct vm_cell *));
@@ -2559,6 +2560,7 @@ window_report_exception(
 	int promise;
 	int known;
 	int canceled;
+	int told;
 	int error;
 	size_t mark;
 	int dispatched;
@@ -2650,6 +2652,19 @@ window_report_exception(
 		dispatched = window_report_event(window, exception, report_source, &text, site_line, site_column, &canceled);
 		if (dispatched != 0)
 			canceled = 0;
+	}
+
+	/* A worker tells its owner what its global did not cancel; the outermost owner that does not cancel writes it. */
+	if (error == 0 &&
+	    window->worker &&
+	    !window->detached &&
+	    !promise &&
+	    !canceled &&
+	    !saved_reporting &&
+	    window->exception_reports == 1U) {
+		bind_worker_error(window, &text, report_source, site_line, site_column, &told);
+		if (told)
+			canceled = 1;
 	}
 
 	/*
@@ -5239,6 +5254,9 @@ window_release(
 	wb_vector_release(&window->timers);
 	free(window->timer_buckets);
 	wb_vector_release(&window->port_carried);
+	for (index = 0; index < window->bytes_carried.count; index++)
+		free(((struct bind_tape_item *)wb_vector_at(&window->bytes_carried, index))->bytes);
+	wb_vector_release(&window->bytes_carried);
 	wb_buffer_release(&window->embedder_origins);
 	bind_csp_release(window);
 	free(window->declared_policy);

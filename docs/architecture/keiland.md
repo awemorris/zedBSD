@@ -807,8 +807,9 @@ it, canceling `mousemove` does not.
   main button alone, without Shift, drags the selected text out of the window
   when the program takes it (the `drag_start` or else the `drag_text` callback
   of [browser.h](../../include/libc/browser/browser.h); the Browser App takes
-  `drag_text` and offers `text/plain` and `text/html` as a copy, without a
-  picture). Its forms are
+  `drag_start` and offers the text, the HTML and the picture of the data,
+  with its own `application/x-keiland-web-data` always among the types (empty
+  when the page has none), and the operations the source allows). Its forms are
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
@@ -832,10 +833,12 @@ it, canceling `mousemove` does not.
   editing host moves (`deleteByDrag` first) unless Ctrl is held at the drop,
   when it is copied; other text is copied. The program brings the drag back
   to the view with `browser_view_drag_over`, `_leave`, `_drop` and `_end`,
-  and hears what a drop would do from the `drag_answer` callback; the system
-  is told of a copy either way. The window accepts dropped text for this
-  only: another program's drag, a dragged picture and another tab's page are
-  refused. The page's own drags fire `dragstart`, `drag`, `dragenter`,
+  and hears what a drop would do from the `drag_answer` callback. The program
+  answers the system with the page's own action (a link as a copy) and tells
+  the page the action its drag ended with. The window hears a drag of any type
+  (`KL_DROP_ANY`), since a page's own drag may hold only types of its own;
+  another program's drag, a dragged picture and another tab's page are
+  answered with no action. The page's own drags fire `dragstart`, `drag`, `dragenter`,
   `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
   and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
 - **Units**: a second press of the mouse selects the word at the point and a
@@ -1371,6 +1374,15 @@ document afterwards.
 
 A document whose base is inherited (an `about:blank` document) is loaded again,
 as is every source that differs in more than the fragment.
+
+A source attribute given the value it has loads it again: the attribute's
+change is noted on the element (`child_set`) and lasts until a load, a move to
+a fragment, a navigation or the removal of the element takes the source
+(`dom_embedder_source_take`); `document.open()` takes it too, so that the
+reload does not replace what is written. The load's history entry takes the
+place of the current one when the address is the one the document shown has
+(a document of another origin or of another thread does not tell it, and gets
+a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
 
 ## libbrowser: documents inside an object or an embed
 

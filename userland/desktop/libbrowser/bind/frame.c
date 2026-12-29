@@ -36,6 +36,8 @@ static PORTABLE_THREAD_LOCAL void *frame_runner;
 
 static int frame_src_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_src_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int frame_srcdoc_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int frame_srcdoc_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_svg_document(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int frame_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -43,6 +45,7 @@ static int frame_global(struct vm_realm *realm, vm_value this_value, const vm_va
 /* Synchronous child accessors create only an initial, verified blank context. */
 static const struct bind_attribute frame_attributes[] = {
 	{ "src", frame_src_get, frame_src_set },
+	{ "srcdoc", frame_srcdoc_get, frame_srcdoc_set },
 	{ "contentDocument", frame_document, NULL },
 	{ "contentWindow", frame_global, NULL },
 	{ "name", bind_iframe_name_get, bind_iframe_name_set },
@@ -927,8 +930,7 @@ bind_frame_source_take(
 
 	/* The attribute the scan reads for the element. */
 	source = dom_embedder_source(element);
-	element->child_attribute = source;
-	dom_node_barrier(&element->node, source);
+	dom_embedder_source_take(element, source);
 }
 
 /*
@@ -2446,6 +2448,7 @@ frame_remove_subtree(
 			element->child_load_seen = 0;
 			element->child_source = NULL;
 			element->child_attribute = NULL;
+			element->child_set = 0;
 			element->object_data = NULL;
 			element->frame_refused = 0;
 			frame_forget(element);
@@ -2582,6 +2585,73 @@ frame_src_set(
 
 	/* Succeeded: native src controls subsequent resource tasks. */
 	return 0;
+}
+
+/* Reports the iframe's srcdoc attribute, or the empty string (srcdoc). */
+static int
+frame_srcdoc_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The string reflection of the attribute. */
+	error = bind_reflection_get(realm, receiver, DOM_TAG_IFRAME, "srcdoc", result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute is reported. */
+	return 0;
+}
+
+/* Sets the iframe's srcdoc attribute, which a document that requires trusted values judges first. */
+static int
+frame_srcdoc_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	vm_value given;
+	size_t mark;
+	int is_iframe;
+	int error;
+
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A receiver that is no iframe gets the reflection's own exception. */
+	node = bind_node_of(receiver);
+	is_iframe = dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME);
+	if (!is_iframe) {
+		error = bind_reflection_set(realm, receiver, DOM_TAG_IFRAME, "srcdoc", args, count);
+		return error;
+	}
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &receiver);
+	vm_pin_local(realm->heap, &given);
+
+	/* The value given is judged by the rules of the element's window; script may run. */
+	given = js_argument(args, count, 0);
+	error = bind_trusted_property(realm, (struct dom_element *)node, DOM_TAG_IFRAME, "srcdoc", &given);
+
+	/* The string reflection writes it. */
+	if (error == 0)
+		error = bind_reflection_set(realm, receiver, DOM_TAG_IFRAME, "srcdoc", &given, 1U);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+
+	/* Succeeded: the attribute is set. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Reports only a current SVG MIME resource loaded by this iframe. */

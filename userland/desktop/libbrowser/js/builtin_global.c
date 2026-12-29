@@ -805,6 +805,8 @@ global_run_eval(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
+
+	/* The two strings where they are now: the policy may have made cells. */
 	source = (const struct vm_string *)vm_value_as_cell(source_value);
 	if (record != NULL)
 		record = (const struct vm_string *)vm_value_as_cell(record_value);
