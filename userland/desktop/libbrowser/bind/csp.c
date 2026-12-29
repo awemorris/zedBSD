@@ -2783,6 +2783,12 @@ csp_govern(
 	/* The sinks ask one field, not the policies. */
 	window->trusted_required = csp_requires_trusted(window);
 
+	/* The document's parsers keep the text of the scripts they leave unstarted, its templates' parsers too. */
+	if (window->document != NULL) {
+		window->document->script_texts_kept = window->trusted_required;
+		dom_document_hooks_follow(window->document);
+	}
+
 	/* Checks whether any policy covers style attributes or style elements. */
 	attr_governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
 	elem_governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);

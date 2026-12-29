@@ -6,7 +6,7 @@
 # and execCommand's insertHTML), of code (eval, the Function constructors, a
 # timer's string and a Worker's URL) and of the attributes and properties that
 # take them (event handlers, srcdoc, a script's, an embed's and an object's
-# URL, and a script's text and javascript: URLs): trusted values, the default policy, report-only policies, a script-src
+# URL, a script's text and javascript: URLs, and the text a script runs): trusted values, the default policy, report-only policies, a script-src
 # beside it, a frame, meta and the directive's forms.  A local
 # server on 127.0.0.1 gives the pages with their policy headers.  Each page
 # prints "TT <name> = <value>" lines and "TT DONE"; the lines are compared with
@@ -2369,6 +2369,427 @@ TT violation require-trusted-types-for|trusted-types-sink|Location href|void ran
 TT violations = 1
 WANT
 
+# The script a worker of the page text runs.
+printf 'postMessage(1)' > "$work/w.js"
+
+cat > "$work/text.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x, createScriptURL: x => x});
+window.ran = [];
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+const R = n => 'ran.push("' + n + '")';
+function script(ns) { return ns ? document.createElementNS(ns, 'script') : document.createElement('script'); }
+const S = 'http://www.w3.org/2000/svg';
+function go(n, f) { T(n, () => { let s = script(), before = ran.length, r = J(() => f(s)); if (r === 'ok') document.head.append(s); return r + ' ' + (ran.length - before) + ' ' + JSON.stringify(s.text); }); }
+go('text', s => { s.text = R('text'); });
+go('text value', s => { s.text = a.createScript(R('text value')); });
+go('text wrong', s => { s.text = a.createHTML('1'); });
+go('textContent', s => { s.textContent = R('textContent'); });
+go('textContent value', s => { s.textContent = a.createScript(R('tcv')); });
+go('textContent null', s => { s.textContent = null; });
+go('innerText', s => { s.innerText = R('innerText'); });
+go('innerText value', s => { s.innerText = a.createScript(R('itv')); });
+go('innerHTML', s => { s.innerHTML = R('innerHTML'); });
+go('innerHTML value', s => { s.innerHTML = a.createHTML(R('ihv')); });
+go('text node', s => { s.append(R('node')); });
+go('text node api', s => { s.appendChild(document.createTextNode(R('node2'))); });
+go('value then node', s => { s.text = a.createScript(R('vn')); s.append(';' + R('vn2')); });
+go('value then data', s => { s.text = a.createScript(R('vd')); s.firstChild.data = R('vd2'); });
+go('value then same', s => { s.text = a.createScript(R('vs')); s.firstChild.data = R('vs'); });
+go('value split', s => { s.text = a.createScript(R('sp')); s.firstChild.splitText(3); });
+go('value then clear', s => { s.text = a.createScript(R('vc')); s.textContent = ''; });
+go('json', s => { s.type = 'application/json'; s.append('{}'); });
+go('json text', s => { s.type = 'application/json'; s.text = '{}'; });
+go('empty', s => {});
+go('comment', s => { s.append(document.createComment('x')); });
+T('clone parsed', () => { let c = document.scripts[1].cloneNode(true); return c.text.length > 0; });
+T('clone value', () => { let s = script(), n = ran.length; s.text = a.createScript(R('clone')); document.head.append(s.cloneNode(true)); return ran.length - n; });
+T('fragment value', () => { let n = ran.length; document.head.append(document.createRange().createContextualFragment(a.createHTML('<script>' + R('frag') + '<\/script>'))); return ran.length - n; });
+T('write value', () => { let n = ran.length; document.write(a.createHTML('<script>' + R('write') + '<\/script>')); return ran.length - n; });
+T('svg node', () => { let s = script(S), n = ran.length; s.append(R('svg')); document.body.append(s); return ran.length - n; });
+T('svg textContent', () => { let s = script(S), n = ran.length; let r = J(() => { s.textContent = R('svgtc'); }); document.body.append(s); return r + (ran.length - n); });
+T('div textContent', () => J(() => { d.textContent = 'x'; }));
+T('connected', () => { let s = script(), n = ran.length; document.head.append(s); let r = J(() => s.append(R('connected'))); return r + (ran.length - n); });
+T('connected text', () => { let s = script(), n = ran.length; document.head.append(s); let r = J(() => { s.text = a.createScript(R('ctext')); }); return r + (ran.length - n); });
+T('src value', () => { let s = script(); s.src = a.createScriptURL('w.js'); s.append('x'); return J(() => document.head.append(s)); });
+T('ran', () => ran.join());
+done();
+</script>
+HTML
+cat > "$work/text.want" <<'WANT'
+TT text = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT text value = ok 1 "ran.push(\"text value\")" (string)
+TT text wrong = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT textContent = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT textContent value = ok 1 "ran.push(\"tcv\")" (string)
+TT textContent null = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT innerText = TypeError: Failed to set the 'innerText' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT innerText value = ok 1 "ran.push(\"itv\")" (string)
+TT innerHTML = TypeError: Failed to set the 'innerHTML' property on 'Element': This document requires 'TrustedHTML' assignment. 0 "" (string)
+TT innerHTML value = ok 0 "ran.push(\"ihv\")" (string)
+TT text node = ok 0 "ran.push(\"node\")" (string)
+TT text node api = ok 0 "ran.push(\"node2\")" (string)
+TT value then node = ok 0 "ran.push(\"vn\");ran.push(\"vn2\")" (string)
+TT value then data = ok 0 "ran.push(\"vd2\")" (string)
+TT value then same = ok 1 "ran.push(\"vs\")" (string)
+TT value split = ok 1 "ran.push(\"sp\")" (string)
+TT value then clear = TypeError: Failed to set the 'textContent' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "ran.push(\"vc\")" (string)
+TT json = ok 0 "{}" (string)
+TT json text = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. 0 "" (string)
+TT empty = ok 0 "" (string)
+TT comment = ok 0 "" (string)
+TT clone parsed = true (boolean)
+TT clone value = 0 (number)
+TT fragment value = 1 (number)
+TT write value = 1 (number)
+TT svg node = 0 (number)
+TT svg textContent = ok0 (string)
+TT div textContent = ok (string)
+TT connected = ok0 (string)
+TT connected text = ok1 (string)
+TT src value = ok (string)
+TT ran = text value,tcv,itv,vs,sp,frag,write,ctext (string)
+TT violations = 19
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("text")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|ran.push("textContent")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|ran.push("innerText")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|Element innerHTML|ran.push("innerHTML")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("ihv")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("node")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("node2")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("vn");ran.push("vn2")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("vd2")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|{}|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|{}|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("clone")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement text|ran.push("svg")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement text|ran.push("svgtc")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("connected")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x|enforce
+TT DONE
+WANT
+
+cp "$work/text.html" "$work/text-off.html"
+cat > "$work/text-off.want" <<'WANT'
+TT text = ok 1 "ran.push(\"text\")" (string)
+TT text value = ok 1 "ran.push(\"text value\")" (string)
+TT text wrong = ok 0 "1" (string)
+TT textContent = ok 1 "ran.push(\"textContent\")" (string)
+TT textContent value = ok 1 "ran.push(\"tcv\")" (string)
+TT textContent null = ok 0 "" (string)
+TT innerText = ok 1 "ran.push(\"innerText\")" (string)
+TT innerText value = ok 1 "ran.push(\"itv\")" (string)
+TT innerHTML = ok 1 "ran.push(\"innerHTML\")" (string)
+TT innerHTML value = ok 1 "ran.push(\"ihv\")" (string)
+TT text node = ok 1 "ran.push(\"node\")" (string)
+TT text node api = ok 1 "ran.push(\"node2\")" (string)
+TT value then node = ok 2 "ran.push(\"vn\");ran.push(\"vn2\")" (string)
+TT value then data = ok 1 "ran.push(\"vd2\")" (string)
+TT value then same = ok 1 "ran.push(\"vs\")" (string)
+TT value split = ok 1 "ran.push(\"sp\")" (string)
+TT value then clear = ok 0 "" (string)
+TT json = ok 0 "{}" (string)
+TT json text = ok 0 "{}" (string)
+TT empty = ok 0 "" (string)
+TT comment = ok 0 "" (string)
+TT clone parsed = true (boolean)
+TT clone value = 1 (number)
+TT fragment value = 1 (number)
+TT write value = 1 (number)
+TT svg node = 1 (number)
+TT svg textContent = ok1 (string)
+TT div textContent = ok (string)
+TT connected = ok1 (string)
+TT connected text = ok1 (string)
+TT src value = ok (string)
+TT ran = text,text value,textContent,tcv,innerText,itv,innerHTML,ihv,node,node2,vn,vn2,vd2,vs,sp,clone,frag,write,svg,svgtc,connected,ctext (string)
+TT violations = 0
+TT DONE
+WANT
+
+cp "$work/text.html" "$work/text-report.html"
+cat > "$work/text-report.want" <<'WANT'
+TT text = ok 1 "ran.push(\"text\")" (string)
+TT text value = ok 1 "ran.push(\"text value\")" (string)
+TT text wrong = ok 0 "1" (string)
+TT textContent = ok 1 "ran.push(\"textContent\")" (string)
+TT textContent value = ok 1 "ran.push(\"tcv\")" (string)
+TT textContent null = ok 0 "" (string)
+TT innerText = ok 1 "ran.push(\"innerText\")" (string)
+TT innerText value = ok 1 "ran.push(\"itv\")" (string)
+TT innerHTML = ok 1 "ran.push(\"innerHTML\")" (string)
+TT innerHTML value = ok 1 "ran.push(\"ihv\")" (string)
+TT text node = ok 1 "ran.push(\"node\")" (string)
+TT text node api = ok 1 "ran.push(\"node2\")" (string)
+TT value then node = ok 2 "ran.push(\"vn\");ran.push(\"vn2\")" (string)
+TT value then data = ok 1 "ran.push(\"vd2\")" (string)
+TT value then same = ok 1 "ran.push(\"vs\")" (string)
+TT value split = ok 1 "ran.push(\"sp\")" (string)
+TT value then clear = ok 0 "" (string)
+TT json = ok 0 "{}" (string)
+TT json text = ok 0 "{}" (string)
+TT empty = ok 0 "" (string)
+TT comment = ok 0 "" (string)
+TT clone parsed = true (boolean)
+TT clone value = 1 (number)
+TT fragment value = 1 (number)
+TT write value = 1 (number)
+TT svg node = 1 (number)
+TT svg textContent = ok1 (string)
+TT div textContent = ok (string)
+TT connected = ok1 (string)
+TT connected text = ok1 (string)
+TT src value = ok (string)
+TT ran = text,text value,textContent,tcv,innerText,itv,innerHTML,ihv,node,node2,vn,vn2,vd2,vs,sp,clone,frag,write,svg,svgtc,connected,ctext (string)
+TT violations = 20
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("text")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|1|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent|ran.push("textContent")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement innerText|ran.push("innerText")|report
+TT violation require-trusted-types-for|trusted-types-sink|Element innerHTML|ran.push("innerHTML")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("innerHTML")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("ihv")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("node")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("node2")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("vn");ran.push("vn2")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("vd2")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement textContent||report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|{}|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|{}|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("clone")|report
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement text|ran.push("svg")|report
+TT violation require-trusted-types-for|trusted-types-sink|SVGScriptElement text|ran.push("svgtc")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("connected")|report
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|x|report
+TT DONE
+WANT
+
+cat > "$work/text-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+const t = trustedTypes; let act = null;
+window.ran = [];
+const a = t.createPolicy('a', {createScript: x => x});
+const J = f => { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } };
+const R = n => 'ran.push("' + n + '")';
+t.createPolicy('default', {createHTML: x => x, createScript: (x, y, z) => { P('called', [x, y, z]); if (act) { let g = act; act = null; g(); } if (x.includes('null')) return null; if (x.includes('throw')) throw new RangeError('mine'); return x.replace('q', 'Q'); }, createScriptURL: x => x});
+function go(n, f) { T(n, () => { let s = document.createElement('script'), before = ran.length, r = J(() => f(s)); r += J(() => document.head.append(s)); return r + ' ' + (ran.length - before) + ' ' + JSON.stringify(s.text); }); }
+go('text', s => { s.text = R('q1'); });
+go('textContent', s => { s.textContent = R('q2'); });
+go('innerText', s => { s.innerText = R('q3'); });
+go('node', s => { s.append(R('q4')); });
+go('node null', s => { s.append(R('null')); });
+go('node throw', s => { s.append(R('throw')); });
+go('node remove', s => { s.append(R('q5')); act = () => { s.textContent = ''; }; });
+go('node change', s => { s.append(R('q6')); act = () => { s.firstChild.data = R('q7'); }; });
+go('value then node', s => { s.text = a.createScript(R('q8')); s.append(';'); });
+go('text null', s => { s.text = 'null'; });
+go('text throw', s => { s.text = 'throw'; });
+T('ran', () => ran.join());
+done();
+</script>
+HTML
+cat > "$work/text-default.want" <<'WANT'
+TT called = [object Array]ran.push("q1"),TrustedScript,HTMLScriptElement text
+TT text = okok 1 "ran.push(\"Q1\")" (string)
+TT called = [object Array]ran.push("q2"),TrustedScript,HTMLScriptElement textContent
+TT textContent = okok 1 "ran.push(\"Q2\")" (string)
+TT called = [object Array]ran.push("q3"),TrustedScript,HTMLScriptElement innerText
+TT innerText = okok 1 "ran.push(\"Q3\")" (string)
+TT called = [object Array]ran.push("q4"),TrustedScript,HTMLScriptElement text
+TT node = okok 1 "ran.push(\"q4\")" (string)
+TT called = [object Array]ran.push("null"),TrustedScript,HTMLScriptElement text
+TT node null = okok 0 "ran.push(\"null\")" (string)
+TT called = [object Array]ran.push("throw"),TrustedScript,HTMLScriptElement text
+TT node throw = okok 0 "ran.push(\"throw\")" (string)
+TT called = [object Array]ran.push("q5"),TrustedScript,HTMLScriptElement text
+TT called = [object Array],TrustedScript,HTMLScriptElement textContent
+TT node remove = okok 1 "" (string)
+TT called = [object Array]ran.push("q6"),TrustedScript,HTMLScriptElement text
+TT node change = okok 1 "ran.push(\"q7\")" (string)
+TT called = [object Array]ran.push("q8");,TrustedScript,HTMLScriptElement text
+TT value then node = okok 1 "ran.push(\"q8\");" (string)
+TT called = [object Array]null,TrustedScript,HTMLScriptElement text
+TT text null = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment and the 'default' policy failed to execute.ok 0 "" (string)
+TT called = [object Array]throw,TrustedScript,HTMLScriptElement text
+TT text throw = RangeError: mineok 0 "" (string)
+TT ran = Q1,Q2,Q3,Q4,Q5,Q6,Q8 (string)
+TT violations = 2
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push("null")|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|null|enforce
+TT DONE
+WANT
+
+cat > "$work/kept.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script id=j type="application/json">{"a":1}</script><script id=v type="x/y">ran.push('typed')</script><template id=tp><script>ran.push('template')</script></template><script src=head.js></script><script>
+window.ran = [];
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x});
+const J = f => { let n = ran.length; try { f(); return 'ok ' + (ran.length - n); } catch (e) { return e.name + ': ' + e.message; } };
+T('json moved', () => J(() => d.append(j)));
+T('type changed', () => J(() => { v.type = ''; d.append(v); }));
+T('template contents', () => J(() => d.append(tp.content)));
+T('template clone', () => J(() => { let h = document.createElement('template'); h.innerHTML = a.createHTML("<script>ran.push('clone')<\/script>"); d.append(h.content.cloneNode(true)); }));
+T('written json', () => J(() => { document.write(a.createHTML('<script id=k type="application/json">{"b":1}<\/script>')); d.append(k); }));
+T('fragment type', () => J(() => { let f = document.createRange().createContextualFragment(a.createHTML("<script type=x/y>ran.push('fragment')<\/script>")), s = f.firstChild; d.append(f); s.type = ''; d.append(s); }));
+T('inner newline', () => { let s = document.createElement('script'), n = ran.length; s.innerText = a.createScript("ran.push('newline');\n1"); d.append(s); return ran.length - n + ' ' + s.childNodes.length + ' ' + JSON.stringify(s.text); });
+T('kept then typed', () => J(() => { let s = document.createElement('script'); s.type = 'x/y'; s.text = a.createScript("ran.push('late')"); d.append(s); s.type = ''; d.append(s); }));
+T('moved text', () => J(() => { let s = document.createElement('script'), u = document.createElement('script'); s.text = a.createScript("ran.push('moved')"); u.append(s.firstChild); d.append(u); }));
+T('import map', () => J(() => { let s = document.createElement('script'); s.type = 'importmap'; s.append('{}'); d.append(s); }));
+T('adopted', () => J(() => { let o = document.implementation.createHTMLDocument(''), s = o.createElement('script'); s.text = "ran.push('adopted')"; d.append(s); }));
+T('module', () => J(() => { let s = document.createElement('script'); s.type = 'module'; s.append("ran.push('module')"); d.append(s); }));
+setTimeout(() => { T('ran', () => ran.join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/kept.want" <<'WANT'
+TT json moved = ok 0 (string)
+TT type changed = ok 1 (string)
+TT template contents = ok 1 (string)
+TT template clone = ok 0 (string)
+TT written json = ok 0 (string)
+TT fragment type = ok 1 (string)
+TT inner newline = 0 3 "ran.push('newline');1" (string)
+TT kept then typed = ok 1 (string)
+TT moved text = ok 0 (string)
+TT import map = ok 0 (string)
+TT adopted = TypeError: Failed to set the 'text' property on 'HTMLScriptElement': This document requires 'TrustedScript' assignment. (string)
+TT module = ok 0 (string)
+TT ran = typed,template,fragment,late (string)
+TT violations = 5
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push('newline');1|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push('moved')|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|{}|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push('adopted')|enforce
+TT violation require-trusted-types-for|trusted-types-sink|HTMLScriptElement text|ran.push('module')|enforce
+TT DONE
+WANT
+
+cp "$work/kept.html" "$work/kept-off.html"
+cat > "$work/kept-off.want" <<'WANT'
+TT json moved = ok 0 (string)
+TT type changed = ok 1 (string)
+TT template contents = ok 1 (string)
+TT template clone = ok 0 (string)
+TT written json = ok 0 (string)
+TT fragment type = ok 1 (string)
+TT inner newline = 1 3 "ran.push('newline');1" (string)
+TT kept then typed = ok 1 (string)
+TT moved text = ok 1 (string)
+TT import map = ok 0 (string)
+TT adopted = ok 1 (string)
+TT module = ok 0 (string)
+TT ran = typed,template,fragment,newline,late,moved,adopted,module (string)
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/kept-default.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><script src=head.js></script><script>
+window.ran = [];
+let act = null;
+trustedTypes.createPolicy('default', {createHTML: x => x, createScriptURL: x => x, createScript: x => { if (act) { let g = act; act = null; g(); } return x.replace('low', 'HIGH'); }});
+const J = f => { let n = ran.length; try { f(); return 'ok ' + (ran.length - n); } catch (e) { return e.name + ': ' + e.message; } };
+const S = x => { let s = document.createElement('script'); s.append('ran.push("' + x + '")'); return s; };
+T('module', () => J(() => { let s = S('low module'); s.type = 'module'; d.append(s); }));
+T('import map', () => J(() => { let s = document.createElement('script'); s.type = 'importmap'; s.append('{"imports":{"low":"data:text/javascript,parent.ran.push(1)","HIGH":"data:text/javascript,1"}}'); d.append(s); }));
+T('taken out', () => J(() => { let s = S('out'); act = () => s.remove(); d.append(s); }));
+T('typed inside', () => J(() => { let s = S('typed'); act = () => { s.type = 'x/y'; }; d.append(s); }));
+T('src inside', () => J(() => { let s = S('src'); act = () => { s.src = 'data:text/javascript,ran.push("from src")'; }; d.append(s); }));
+T('again inside', () => J(() => { let s = S('again'); act = () => { d.append(s); }; d.append(s); }));
+T('frame gone', () => J(() => { let f = document.createElement('iframe'); d.append(f); let w = f.contentWindow, s = w.document.createElement('script'); s.append('parent.ran.push("gone")'); w.trustedTypes.createPolicy('default', {createScript: x => { f.remove(); return x; }}); w.document.body.append(s); }));
+// The order of a module's task and a data: script's is not what this page tells.
+setTimeout(() => { T('ran', () => ran.sort().join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/kept-default.want" <<'WANT'
+TT module = ok 0 (string)
+TT import map = ok 0 (string)
+TT taken out = ok 0 (string)
+TT typed inside = ok 0 (string)
+TT src inside = ok 0 (string)
+TT again inside = ok 2 (string)
+TT frame gone = ok 0 (string)
+TT ran = HIGH module,again,again,from src,from src (string)
+TT violations = 0
+TT DONE
+WANT
+
+cat > "$work/kept-more.html" <<'HTML'
+<!DOCTYPE html><div id=d></div><template id=tp><script>ran.push('parsed template')</script></template><script src=head.js></script><script>
+window.ran = [];
+addEventListener('error', e => P('error', e.message));
+const t = trustedTypes, a = t.createPolicy('a', {createHTML: x => x, createScript: x => x});
+t.createPolicy('default', {createHTML: x => x, createScript: x => { P('called', x); Promise.resolve().then(() => P('microtask', x)); if (x.includes('throw')) throw new RangeError('mine'); if (x.includes('empty')) return ''; return x; }});
+const J = f => { let n = ran.length; try { f(); return 'ok ' + (ran.length - n); } catch (e) { return e.name + ': ' + e.message; } };
+const S = x => { let s = document.createElement('script'); s.append('ran.push("' + x + '")'); return s; };
+let kept;
+T('throw', () => J(() => { kept = S('throw'); d.append(kept); }));
+T('retried', () => J(() => { kept.firstChild.data = 'ran.push("retried")'; }));
+T('retried again', () => J(() => { d.append(kept); }));
+T('empty', () => J(() => { let s = S('empty'); d.append(s); }));
+T('clone of parsed template', () => J(() => { d.append(tp.content.cloneNode(true)); }));
+T('import of parsed template', () => J(() => { d.append(document.importNode(tp.content, true)); }));
+T('typed later', () => J(() => { let s = S('typed later'); s.type = 'x/y'; d.append(s); s.type = ''; d.append(s); }));
+T('nested', () => J(() => { let b = document.createElement('div'); b.append(S('n1'), S('n2')); d.append(b); }));
+T('two scripts', () => J(() => { let s = S('sib1'), u = S('sib2'); d.append(s, u); }));
+setTimeout(() => { T('ran', () => ran.join()); done(); }, 300);
+</script>
+HTML
+cat > "$work/kept-more.want" <<'WANT'
+TT called = ran.push("throw") (string)
+TT throw = ok 0 (string)
+TT retried = ok 0 (string)
+TT called = ran.push("retried") (string)
+TT retried again = ok 1 (string)
+TT called = ran.push("empty") (string)
+TT empty = ok 0 (string)
+TT called = ran.push('parsed template') (string)
+TT clone of parsed template = ok 1 (string)
+TT called = ran.push('parsed template') (string)
+TT import of parsed template = ok 1 (string)
+TT called = ran.push("typed later") (string)
+TT called = ran.push("typed later") (string)
+TT typed later = ok 1 (string)
+TT called = ran.push("n1") (string)
+TT called = ran.push("n2") (string)
+TT nested = ok 2 (string)
+TT called = ran.push("sib1") (string)
+TT called = ran.push("sib2") (string)
+TT two scripts = ok 2 (string)
+TT microtask = ran.push("throw") (string)
+TT microtask = ran.push("retried") (string)
+TT microtask = ran.push("empty") (string)
+TT microtask = ran.push('parsed template') (string)
+TT microtask = ran.push('parsed template') (string)
+TT microtask = ran.push("typed later") (string)
+TT microtask = ran.push("typed later") (string)
+TT microtask = ran.push("n1") (string)
+TT microtask = ran.push("n2") (string)
+TT microtask = ran.push("sib1") (string)
+TT microtask = ran.push("sib2") (string)
+TT ran = retried,parsed template,parsed template,typed later,n1,n2,sib1,sib2 (string)
+TT violations = 0
+TT DONE
+WANT
+
+cp "$work/kept-more.html" "$work/kept-more-off.html"
+cat > "$work/kept-more-off.want" <<'WANT'
+TT throw = ok 1 (string)
+TT retried = ok 0 (string)
+TT retried again = ok 0 (string)
+TT empty = ok 1 (string)
+TT clone of parsed template = ok 1 (string)
+TT import of parsed template = ok 1 (string)
+TT typed later = ok 1 (string)
+TT nested = ok 2 (string)
+TT two scripts = ok 2 (string)
+TT ran = throw,empty,parsed template,parsed template,typed later,n1,n2,sib1,sib2 (string)
+TT violations = 0
+TT DONE
+WANT
+
 # The server: each page with its policy headers.
 : > "$work/port"
 /usr/bin/python3 -I - "$work" 2>"$work/server.log" <<'PY' &
@@ -2414,6 +2835,12 @@ HEADERS = {
     "/url-both.html": [("Content-Security-Policy", "require-trusted-types-for 'script'; script-src 'nonce-x'")],
     "/url-frame.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
     "/url-more.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/text.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/text-report.html": [("Content-Security-Policy-Report-Only", "require-trusted-types-for 'script'")],
+    "/text-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/kept.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/kept-default.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
+    "/kept-more.html": [("Content-Security-Policy", "require-trusted-types-for 'script'")],
 }
 
 
@@ -2459,7 +2886,7 @@ while [ $tries -lt 100 ]; do
 done
 [ -n "$port" ] || { echo "$name: FAIL (server)"; exit 1; }
 
-for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5 write doc doc-report doc-off doc-default doc-frame code code-report code-off code-default code-default-report code-eval code-evalreport code-frame attr attr-off attr-report attr-default attr-default-report set set-off set-report set-default url url-off url-report url-default url-both url-frame url-more; do
+for page in element element-report element-off default default-report frame hostile meta words words2 words3 words4 words5 write doc doc-report doc-off doc-default doc-frame code code-report code-off code-default code-default-report code-eval code-evalreport code-frame attr attr-off attr-report attr-default attr-default-report set set-off set-report set-default url url-off url-report url-default url-both url-frame url-more text text-off text-report text-default kept kept-off kept-default kept-more kept-more-off; do
 	log=$work/$page.log
 	# Only a run with asynchronous loading fetches the src of a frame.
 	# The pages of code make workers, whose interface a run shows only with threads and when the environment asks.

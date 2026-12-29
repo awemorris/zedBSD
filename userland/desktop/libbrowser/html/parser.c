@@ -30,6 +30,7 @@
 static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct vm_cover cover, struct html_parser *p);
 static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
+static int parser_keep_script_text(struct html_parser *p, struct dom_element *script);
 static void parser_dispatch_characters(struct html_parser *p, const struct html_token *raw);
 static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
@@ -2719,18 +2720,40 @@ parser_run_script(
 	struct html_parser *p,
 	struct dom_element *script)
 {
+	struct vm_cell *root;
 	size_t previous_point;
 	size_t previous_length;
+	int connected;
+	int kept;
 	int error;
 
 	/* A parser without script execution needs no insertion scope. */
-	if (p->script_hook == NULL)
+	if (p->script_hook == NULL) {
+		error = parser_keep_script_text(p, script);
+		if (error != 0)
+			p->failed = 1;
 		return;
+	}
 
 	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
-	if (!parser_script_connected(p, script)) {
+	connected = parser_script_connected(p, script);
+	if (!connected) {
 		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
+		error = parser_keep_script_text(p, script);
+		if (error != 0)
+			p->failed = 1;
 		return;
+	}
+
+	/* The script's run may take the element away, and its text is looked at afterwards. */
+	kept = p->document->script_texts_kept;
+	root = &script->node.cell;
+	if (kept) {
+		error = vm_heap_add_root(p->heap, &root);
+		if (error != 0) {
+			p->failed = 1;
+			return;
+		}
 	}
 
 	/* Publishes the point immediately after this script's end tag. */
@@ -2741,12 +2764,64 @@ parser_run_script(
 	if (error != 0)
 		p->failed = 1;
 
+	/* A script the hook did not start keeps its text. */
+	if (kept) {
+		error = parser_keep_script_text(p, script);
+		if (error != 0)
+			p->failed = 1;
+		vm_heap_remove_root(p->heap, &root);
+	}
+
 	/* Nested text shifted the outer script's still-unread boundary. */
 	if (previous_point != (size_t)-1 && !p->failed)
 		previous_point += p->input.units.length - previous_length;
 
 	/* The outer writer, or normal source parser, owns the input again. */
 	p->insertion_point = previous_point;
+}
+
+/* Keeps the text of a script the parser leaves unstarted, which a document requiring trusted values then does not judge (0 or ENOMEM). */
+static int
+parser_keep_script_text(
+	struct html_parser *p,
+	struct dom_element *script)
+{
+	const struct dom_character_data *data;
+	const struct dom_node *child;
+	struct wb_units units;
+	struct vm_string *text;
+	int error;
+
+	/* Only a document that requires trusted values keeps one, and only for a script that has not started. */
+	if (!p->document->script_texts_kept)
+		return 0;
+	if ((script->node.flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+		return 0;
+
+	/* The text of the script's children. */
+	wb_units_init(&units);
+	error = 0;
+	for (child = script->node.first_child; error == 0 && child != NULL; child = child->next) {
+		if (child->type != DOM_TEXT && child->type != DOM_CDATA_SECTION)
+			continue;
+		data = (const struct dom_character_data *)child;
+		error = wb_units_append(&units, data->data.data, data->data.length);
+	}
+	if (error != 0) {
+		wb_units_release(&units);
+		return error;
+	}
+
+	/* A string that never moves, which the element holds. */
+	text = vm_string_fixed_units(p->heap, units.data, units.length);
+	wb_units_release(&units);
+	if (text == NULL)
+		return ENOMEM;
+	script->script_text = text;
+	dom_node_barrier(&script->node, text);
+
+	/* Succeeded: the element keeps its text. */
+	return 0;
 }
 
 /* Splits a character run into runs of one kind (whitespace, NULs, others) and processes each. */
