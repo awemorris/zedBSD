@@ -69,7 +69,10 @@ struct pthread_tcb {
 	int error;
 	const void *locale_value;
 	uint32_t multibyte_state[8];
+	fenv_t start_environment;
+#ifndef __ZED_FENV_HARDWARE
 	fenv_t floating_environment;
+#endif
 	char ptsname_buffer[32];
 	/*
 	 * The name pthread_setname_np gave the thread, empty when it has none.
@@ -585,6 +588,7 @@ __pthread_mbstate(
 	return &tcb->multibyte_state[which * 2U];
 }
 
+#ifndef __ZED_FENV_HARDWARE
 /*
  * Implements the libc fenv location operation.
  */
@@ -595,22 +599,22 @@ __libc_fenv_location(
 #if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
 	static _Thread_local fenv_t environment;
 
-	/* Returns the computed result. */
+	/* Returns the thread-local environment cell. */
 	return &environment;
 #else
 	static fenv_t bootstrap;
-	struct pthread_tcb *tcb = self_tcb();
+	struct pthread_tcb *tcb;
 
-#ifndef __ZED_FENV_HARDWARE
-	/* Handles the tcb availability. */
-	if (tcb != NULL && tcb->floating_environment.__rounding == 0)
-		tcb->floating_environment.__rounding = FE_TONEAREST;
-#endif
+	/* Resolves the caller's thread control block when one exists. */
+	tcb = self_tcb();
+	if (tcb != NULL)
+		return &tcb->floating_environment;
 
-	/* Returns the computed result. */
-	return tcb != NULL ? &tcb->floating_environment : &bootstrap;
+	/* Falls back to the single-thread bootstrap cell. */
+	return &bootstrap;
 #endif
 }
+#endif
 
 /*
  * Implements the pthread ptsname buffer operation.
@@ -801,6 +805,9 @@ pthread_create(
 	/* From here on the calling thread is no longer the only one. */
 	__atomic_store_n(&threads_created, 1U, __ATOMIC_SEQ_CST);
 	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
+
+	/* Captures the creator's floating-point environment before starting the thread. */
+	(void)fegetenv(&tcb->start_environment);
 
 	/*
 	 * Starts the trampoline with its architecture's ordinary function-entry
@@ -4729,7 +4736,12 @@ thread_trampoline(
 	struct pthread_tcb *tcb;
 	void *result;
 
+	/* Installs the floating-point environment inherited from pthread_create. */
 	tcb = self_tcb();
+	if (tcb != NULL)
+		(void)fesetenv(&tcb->start_environment);
+
+	/* Runs the thread's start routine and exits with its return value. */
 	result = tcb != NULL ? tcb->start(tcb->argument) : NULL;
 	pthread_exit(result);
 }
