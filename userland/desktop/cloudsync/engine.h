@@ -29,5 +29,6 @@ int cl_engine_add(struct cl_account *account, struct ol_change *change, struct c
 int cl_engine_round(struct cl_account *account, struct cl_line *line, int *again, struct ol_outcome *outcome);
 int cl_engine_sender_step(struct cl_account *account, struct cl_line *line, int64_t *next_time, int *again);
 int cl_engine_sender_loop(struct cl_account *account, struct cl_line *line);
+void cl_engine_conflict_name(const struct cl_account *account, const char *base_name, int folder, unsigned index, char out[256]);
 
 #endif
