@@ -616,6 +616,7 @@ int text_emoji_ligature(struct text_system *system, const uint16_t *text, size_t
 unsigned text_emoji_index(struct text_system *system, uint32_t code_point);
 int text_emoji_draws(struct text_system *system, const struct text_font *font, uint32_t code_point, int selected);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
+int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */
 int text_font_cap_height(struct text_system *system, const struct text_font *font, float *cap_height);
 /* How tall a letter of the font's own face stands above the baseline, in pixels; ENOENT when the face lacks it (font.c). */
