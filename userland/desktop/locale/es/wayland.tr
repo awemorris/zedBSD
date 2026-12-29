@@ -430,13 +430,13 @@ msg	Hold the power button to turn off. Recent changes may be lost.	Mantenga puls
 # userland/desktop/wayland/power-dialog.c:630
 msg	Power Off	Apagar
 # userland/desktop/wayland/power-menu.c:494
-msg	Power Mode	
+msg	Power Mode	Modo de energía
 # userland/desktop/wayland/power-menu.c:502, userland/desktop/wayland/power-menu.c:597
-msg	Power Saving	
+msg	Power Saving	Ahorro de energía
 # userland/desktop/wayland/power-menu.c:503, userland/desktop/wayland/power-menu.c:602
-msg	Balanced	
+msg	Balanced	Equilibrado
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
-msg	Performance	
+msg	Performance	Rendimiento
 # userland/desktop/wayland/screenshot.c:489
 msg	{1} A copy is in {2}.	{1} Hay una copia en {2}.
 # userland/desktop/wayland/screenshot.c:571
