@@ -574,6 +574,8 @@ struct svg_frame {
 	struct svg_matrix matrix;
 	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height, view_ratio). */
 	int no_size;
+	/* The sides with no size of their own (IMG_NO_WIDTH, IMG_NO_HEIGHT). */
+	int missing_sides;
 	int natural_set;
 	int natural_width;
 	int natural_height;
@@ -980,6 +982,7 @@ page_svg_measure_at(
 	bitmap->width = frame.pixel_width;
 	bitmap->height = frame.pixel_height;
 	bitmap->no_ratio = frame.no_size;
+	bitmap->missing_sides = frame.missing_sides;
 	bitmap->vector = 1;
 	bitmap->has_natural = frame.natural_set;
 	bitmap->natural_width = frame.natural_width;
@@ -1378,6 +1381,11 @@ svg_size(
 	frame->pixel_height = pixel_height;
 	frame->matrix = matrix;
 	frame->no_size = no_size;
+	frame->missing_sides = 0;
+	if (!have_view && !has_width)
+		frame->missing_sides |= IMG_NO_WIDTH;
+	if (!have_view && !has_height)
+		frame->missing_sides |= IMG_NO_HEIGHT;
 	frame->natural_set = natural_set;
 	frame->natural_width = natural_width;
 	frame->natural_height = natural_height;
@@ -1549,6 +1557,7 @@ svg_render(
 		if (error != 0)
 			return error;
 		bitmap->no_ratio = no_size;
+		bitmap->missing_sides = frame.missing_sides;
 		bitmap->vector = 1;
 		bitmap->blank = 1;
 		bitmap->has_natural = natural_set;
@@ -1691,6 +1700,7 @@ svg_render(
 		return error;
 	}
 	bitmap->no_ratio = no_size;
+	bitmap->missing_sides = frame.missing_sides;
 	bitmap->vector = 1;
 	bitmap->has_natural = natural_set;
 	bitmap->natural_width = natural_width;
