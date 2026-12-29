@@ -108,6 +108,7 @@ static const struct trusted_reflection {
 static int trusted_dom_namespace(int ns);
 static int trusted_type_of(const char *element, const char *name, int element_namespace, int attribute_namespace, int property);
 static int trusted_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);
+static int trusted_keep_script(struct vm_realm *realm, struct dom_element *script, vm_value text);
 static int trusted_ask_default(struct vm_realm *realm, struct bind_window *window, const struct bind_trusted_sink *sink, const vm_value *text, vm_value *returned);
 static size_t trusted_after_anonymous(const struct vm_string *source);
 static int trusted_violation(struct dom_document *document, const struct bind_trusted_sink *sink, vm_value returned, const vm_value *text, size_t skip, int *allowed, struct wb_buffer *requirement);
@@ -453,6 +454,12 @@ bind_trusted_property(
 		if (differs != 0)
 			continue;
 		status = bind_trusted_apply(realm, element->node.document, &reflection->sink, value);
+		if (status != 0)
+			return status;
+
+		/* A script's text that passed is kept, and is not judged again when the script runs. */
+		if (reflection->sink.kind == BIND_TRUSTED_SCRIPT)
+			status = trusted_keep_script(realm, element, *value);
 		return status;
 	}
 
@@ -720,6 +727,27 @@ bind_trusted_url_script(
 
 	/* Succeeded or not: the status is reported. */
 	return vm_pin_return(heap, mark, status);
+}
+
+/* Keeps the text a script element may run without another judgement: a trusted value's, or a judged one (0, VM_THROWN or an error number). */
+static int
+trusted_keep_script(
+	struct vm_realm *realm,
+	struct dom_element *script,
+	vm_value text)
+{
+	struct vm_string *kept;
+	int status;
+
+	/* A string that never moves, which the element holds. */
+	status = bind_to_string(realm, text, &kept);
+	if (status != 0)
+		return status;
+	script->script_text = kept;
+	dom_node_barrier(&script->node, kept);
+
+	/* Succeeded: the element keeps the text. */
+	return 0;
 }
 
 /*
