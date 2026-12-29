@@ -1051,6 +1051,7 @@ run_daemon(
 	struct frame frame;
 	struct frame other_frame;
 	struct ac_user vault_user;
+	const struct ac_account *bob;
 	struct acp_writer writer;
 	char apple_id[33];
 	char apple2_id[33];
@@ -1202,7 +1203,7 @@ run_daemon(
 	CHECK(read_vault_file(daemon.directory, &vault_user) == 0);
 	CHECK(vault_user.account_count == 2U);
 	if (vault_user.account_count == 2U) {
-		const struct ac_account *bob = ac_account_find(&vault_user, apple2_id);
+		bob = ac_account_find(&vault_user, apple2_id);
 		CHECK(bob != NULL && bob->state == KL_ONLINE_SIGN_IN && bob->secret[0] == '\0');
 	}
 	ac_user_free(&vault_user);
