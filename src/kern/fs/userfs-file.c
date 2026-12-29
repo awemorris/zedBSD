@@ -15,6 +15,11 @@
  * of the last.  A directory's list is a local file of records that the
  * kernel reads itself.
  *
+ * The local file may have only part of the bytes.  Before a read or a
+ * mapping, the missing units of the range are asked for with FETCH and are
+ * written by the daemon's FILL.  A FETCH belongs to the content, not to the
+ * thread that asked, and any number of threads wait for it.
+ *
  * The daemon is waited for with no lock held.
  */
 
@@ -28,6 +33,9 @@
 #include <kern/kmem.h>
 #include <kern/lock.h>
 #include <kern/mount.h>
+#include <kern/signal.h>
+#include <kern/thread.h>
+#include <kern/uaccess.h>
 #include <kern/waitq.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -43,8 +51,12 @@
 /* How long an open waits for another open of the same node to be answered. */
 #define USERFS_OPEN_WAIT_MS		30000ULL
 
-/* The largest file whose bytes may be missing, which is what a fetch table covers. */
-#define USERFS_FETCHABLE_MAX		(1ULL << 40)
+/* The most bytes one FETCH asks for, and how long one waits while no FILL comes. */
+#define USERFS_FETCH_MAX		(8ULL << 20)
+#define USERFS_FETCH_STALL_MS		60000ULL
+
+/* The bytes of a file one chunk of the table of present units covers. */
+#define USERFS_CHUNK_SPAN		((uint64_t)USERFS_PRESENT_CHUNK_BYTES * 8U * USERFS_UNIT)
 
 /*
  * A directory's position: 0 is ".", 1 is "..", and the record at byte P of
@@ -65,6 +77,29 @@ struct userfs_listing {
 	struct file *file;
 	uint64_t size;		/* of the list when it was taken */
 	off_t next;		/* where the last read left the position, to tell a seek from a broken list */
+};
+
+/*
+ * One FETCH of a content, on its list until it is answered and no thread
+ * waits for it.  The content's lock keeps everything but content, offset and
+ * length, which are set before it can be seen.
+ */
+struct userfs_fetch {
+	struct userfs_content *content;
+	struct userfs_fetch *next;
+	uint64_t offset;
+	uint64_t length;
+	unsigned waiters;
+	unsigned answered;
+	int error;
+};
+
+/* What a thread waiting for a FETCH looks at. */
+struct userfs_fetch_waiting {
+	struct userfs_content *content;
+	struct userfs_fetch *fetch;
+	uint64_t start;			/* the first byte the thread wants */
+	uint64_t progress;		/* the content's when the thread last looked */
 };
 
 static size_t userfs_keeper_ready(struct file_keeper *keeper, off_t offset, size_t length);
@@ -95,8 +130,20 @@ static int userfs_backing_add(struct userfs_content *content);
 static void userfs_backing_remove(struct userfs_content *content);
 static int userfs_listing_take(struct inode *directory, struct userfs_listing **result);
 static void userfs_listing_free(struct userfs_listing *listing);
+static int userfs_fetch_step(struct userfs_content *content, uint64_t offset, uint64_t end, int *complete);
+static int userfs_fetch_send(struct userfs_content *content, uint64_t start, uint64_t length);
+static int userfs_fetch_wait(struct userfs_content *content, struct userfs_fetch *fetch, uint64_t start, uint64_t seen);
+static int userfs_fetch_ready(void *context, int *error);
+static struct userfs_fetch *userfs_fetch_find(const struct userfs_content *content, uint64_t start, uint64_t length);
+static void userfs_fetch_answer(struct userfs_content *content, struct userfs_fetch *fetch, int error);
+static void userfs_fetch_unlink(struct userfs_content *content, const struct userfs_fetch *fetch);
+static void userfs_content_fetch_done(struct userfs_connection *conn, struct userfs_pending *pending, int error, struct file *reply_file);
+static int userfs_chunks_add(struct userfs_content *content, uint64_t offset, uint64_t end);
+static int userfs_fill_write(struct userfs_connection *conn, uint64_t generation, struct userfs_content *content, const struct userfs_fill *fill, uint64_t end);
+static int userfs_fill_continue(struct userfs_connection *conn, uint64_t generation);
+static void userfs_fill_mark(struct userfs_content *content, uint64_t start, uint64_t end);
 
-/* What the keeper of an inner file does: every byte is there, and the plain file is the VM's. */
+/* What the keeper of an inner file does: it guards the bytes not there yet, and the plain file is the VM's. */
 static const struct file_keeper_ops userfs_keeper_ops = {
 	.ready = userfs_keeper_ready,
 	.plain = userfs_keeper_plain,
@@ -266,18 +313,30 @@ userfs_content_attr(
 	return 0;
 }
 
-/* Tells the generic code how much of a range may be moved: every byte is in the local file. */
+/*
+ * Tells the generic code how much of a range may be moved now: up to the
+ * first unit whose bytes are not in the local file.
+ */
 static size_t
 userfs_keeper_ready(
 	struct file_keeper *keeper,
 	off_t offset,
 	size_t length)
 {
-	(void)keeper;
-	(void)offset;
+	struct userfs_content *content;
+	unsigned long irq;
+	size_t ready;
 
-	/* Reports the whole range. */
-	return length;
+	content = (struct userfs_content *)keeper;
+
+	irq = spin_lock_irqsave(&content->lock);
+
+	ready = userfs_present_ready(&content->present, (uint64_t)offset, length);
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	/* Reports the length whose bytes are there. */
+	return ready;
 }
 
 /* Gives the file of the local file that the VM may keep. */
@@ -304,7 +363,7 @@ userfs_keeper_put(
 	userfs_content_release(content);
 }
 
-/* Makes a range ready: nothing has to be fetched, and nothing may be written. */
+/* Makes the bytes of a range be in the local file before they are read or mapped. */
 static int
 userfs_reg_prepare(
 	struct file *file,
@@ -312,16 +371,55 @@ userfs_reg_prepare(
 	off_t offset,
 	size_t length)
 {
-	(void)file;
-	(void)offset;
-	(void)length;
+	struct userfs_content *content;
+	struct file *inner;
+	uint64_t position;
+	uint64_t size;
+	uint64_t left;
+	uint64_t end;
+	unsigned long irq;
+	int error;
 
 	/* Refuses a preparation for writing. */
 	if (how == FILE_PREPARE_WRITE || how == FILE_PREPARE_MAP_WRITE)
 		return EROFS;
+	if (how != FILE_PREPARE_READ && how != FILE_PREPARE_MAP)
+		return 0;
 
-	/* Succeeded: every byte is in the local file since OPEN. */
-	return 0;
+	/* A file without a content has nothing to fetch. */
+	inner = file->f_inner;
+	if (inner == NULL || inner->f_keeper == NULL)
+		return 0;
+	content = (struct userfs_content *)inner->f_keeper;
+
+	/*
+	 * The shared position is read without its lock: a value that is stale
+	 * by the time of the transfer is caught by the guard of ready().
+	 */
+	if (offset == -1)
+		offset = inner->f_offset;
+	position = 0U;
+	if (offset > 0)
+		position = (uint64_t)offset;
+
+	irq = spin_lock_irqsave(&content->lock);
+
+	size = content->present.size;
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	/* Cuts the range at the end of the file without adding to the position, which could overflow. */
+	if (position >= size)
+		return 0;
+	left = size - position;
+	end = size;
+	if ((uint64_t)length < left)
+		end = position + (uint64_t)length;
+
+	error = userfs_content_fetch(content, position, end);
+
+	/* Reports 0 once every byte of the range is there. */
+	return error;
 }
 
 /* Frees a directory's list at the last close. */
@@ -671,11 +769,19 @@ userfs_content_new(
 	struct userfs_request *message;
 	unsigned long irq;
 	int full;
+	int error;
 
 	/* Takes the memory first. */
 	content = kern_calloc(1U, sizeof(*content));
 	if (content == NULL)
 		return ENOMEM;
+	spin_init(&content->lock, LOCK_RANK_USERFS_STATE, "userfs content");
+	waitq_init(&content->wait, "userfs fetch");
+	error = mutex_init(&content->fill_lock, LOCK_RANK_USERFS_FILL, "userfs fill");
+	if (error != 0) {
+		kern_free(content);
+		return error;
+	}
 
 	/* Counts the content and numbers it, under the mount's limit. */
 	full = 0;
@@ -754,12 +860,11 @@ userfs_content_accept(
 	if (error != 0)
 		return error;
 
-	/* Missing bytes cannot be fetched yet. */
+	/* Notes which units are there; a file past 1 TiB must be complete. */
 	present = answer->flags & USERFS_REPLY_PRESENT;
-	if (present == 0U && size > USERFS_FETCHABLE_MAX)
-		return EFBIG;
-	if (present == 0U && size != 0U)
-		return EOPNOTSUPP;
+	error = userfs_present_init(&content->present, size, present != 0U);
+	if (error != 0)
+		return error;
 
 	/* Opens the local file for the kernel itself, without a keeper. */
 	plain = NULL;
@@ -852,6 +957,7 @@ userfs_content_release(
 	struct inode *inode;
 	struct stat status;
 	const struct stat *figures;
+	uint32_t *chunk;
 	uint64_t sequence;
 	unsigned long irq;
 	int last;
@@ -907,6 +1013,10 @@ userfs_content_release(
 	node->content = NULL;
 
 	mutex_unlock(&node->content_lock);
+
+	/* Nobody waits or fills any more; a late answer only looks at the list of fetches. */
+	while ((chunk = userfs_present_take_chunk(&content->present)) != NULL)
+		kern_free(chunk);
 
 	/* Gives the local file and the node back; the mount may go with the path. */
 	(void)file_close(content->plain);
@@ -1259,4 +1369,630 @@ userfs_listing_free(
 
 	(void)file_close(listing->file);
 	kern_free(listing);
+}
+
+/*
+ * Makes every byte of [offset, end) be in the local file, asking the daemon
+ * for what is missing and waiting for it.
+ *
+ * The caller holds an open of the content, and no lock.
+ */
+int
+userfs_content_fetch(
+	struct userfs_content *content,
+	uint64_t offset,
+	uint64_t end)
+{
+	int complete;
+	int error;
+
+	/* Takes one step at a time until nothing of the range is missing. */
+	complete = 0;
+	while (complete == 0) {
+		error = userfs_fetch_step(content, offset, end, &complete);
+
+		/* A FETCH that could not be queued is asked again. */
+		if (error != 0 && error != EAGAIN)
+			return error;
+	}
+
+	/* Succeeded: the range is there. */
+	return 0;
+}
+
+/*
+ * Waits for the first missing run of the range: it joins a FETCH that asks
+ * for part of it, or sends one.  Sets complete when nothing is missing.
+ */
+static int
+userfs_fetch_step(
+	struct userfs_content *content,
+	uint64_t offset,
+	uint64_t end,
+	int *complete)
+{
+	struct userfs_fetch *fetch;
+	uint64_t start;
+	uint64_t length;
+	uint64_t seen;
+	unsigned long irq;
+	int absent;
+	int error;
+
+	/* Looks at what is missing. */
+	irq = spin_lock_irqsave(&content->lock);
+
+	absent = userfs_present_next_absent(&content->present, offset, end, USERFS_FETCH_MAX, &start, &length);
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	if (absent == 0) {
+		*complete = 1;
+		return 0;
+	}
+
+	/* Refuses the daemon and a thread that must not wait. */
+	error = userfs_may_wait(content->connection);
+	if (error != 0)
+		return error;
+
+	/* Allocates the parts of the table the answer will mark. */
+	error = userfs_chunks_add(content, start, start + length);
+	if (error != 0)
+		return error;
+
+	/* Waits for a FETCH already sent for part of the run. */
+	irq = spin_lock_irqsave(&content->lock);
+
+	fetch = userfs_fetch_find(content, start, length);
+	seen = content->progress;
+	if (fetch != NULL)
+		fetch->waiters++;
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	if (fetch != NULL) {
+		error = userfs_fetch_wait(content, fetch, start, seen);
+		return error;
+	}
+
+	error = userfs_fetch_send(content, start, length);
+
+	/* Reports 0 to look again. */
+	return error;
+}
+
+/* Sends one FETCH for a run of missing units and waits for it. */
+static int
+userfs_fetch_send(
+	struct userfs_content *content,
+	uint64_t start,
+	uint64_t length)
+{
+	struct userfs_connection *conn;
+	struct userfs_fetch *fetch;
+	struct userfs_late late;
+	struct userfs_request request;
+	uint64_t seen;
+	unsigned long irq;
+	int wanted;
+	int error;
+
+	conn = content->connection;
+
+	/* Waits for a free place first, with nothing on the content's list. */
+	error = userfs_wait_room(conn);
+	if (error != 0)
+		return error;
+
+	/* The FETCH keeps the content's memory until it is answered. */
+	fetch = kern_calloc(1U, sizeof(*fetch));
+	if (fetch == NULL)
+		return ENOMEM;
+	fetch->content = content;
+	fetch->offset = start;
+	fetch->length = length;
+	fetch->waiters = 1U;
+	refcount_get(&content->mem_refs);
+
+	/* Another thread may have asked, or a FILL come, in the meantime. */
+	irq = spin_lock_irqsave(&content->lock);
+
+	wanted = 0;
+	if (userfs_present_unit(&content->present, start) == 0 &&
+	    userfs_fetch_find(content, start, length) == NULL)
+		wanted = 1;
+	seen = content->progress;
+	if (wanted != 0) {
+		fetch->next = content->fetches;
+		content->fetches = fetch;
+	}
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	if (wanted == 0) {
+		kern_free(fetch);
+		userfs_content_mem_put(content);
+		return 0;
+	}
+
+	/* Queues the request; the answer comes to userfs_content_fetch_done(). */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = USERFS_FETCH;
+	request.node = (uint64_t)content->node.p_inode->i_ino;
+	request.content = content->id;
+	request.offset = start;
+	request.length = length;
+	kern_memset(&late, 0, sizeof(late));
+	late.open = userfs_content_fetch_done;
+	late.context = fetch;
+	error = userfs_send_detached(conn, &request, &late);
+
+	/* One that was not queued is answered here, for this thread and any that joined it. */
+	if (error != 0)
+		userfs_fetch_answer(content, fetch, error);
+
+	error = userfs_fetch_wait(content, fetch, start, seen);
+
+	/* Reports 0 to look again. */
+	return error;
+}
+
+/*
+ * Waits until the unit at start is there or the FETCH is answered, then gives
+ * it up.  seen is the content's progress when the caller joined.  Gives 0 to
+ * look again, or why the bytes cannot be had: ETIMEDOUT when no FILL came for
+ * 60 seconds, EIO when the answer was good but nothing came.
+ */
+static int
+userfs_fetch_wait(
+	struct userfs_content *content,
+	struct userfs_fetch *fetch,
+	uint64_t start,
+	uint64_t seen)
+{
+	struct userfs_fetch_waiting state;
+	struct userfs_waiting waiting;
+	unsigned long irq;
+	int arrived;
+	int unused;
+	int error;
+
+	state.content = content;
+	state.fetch = fetch;
+	state.start = start;
+	state.progress = seen;
+	waiting.condition_lock = &content->lock;
+	waiting.waitq = &content->wait;
+	waiting.done = userfs_fetch_ready;
+	waiting.context = &state;
+	waiting.timeout_ms = USERFS_FETCH_STALL_MS;
+
+	/* Each FILL starts the 60 seconds again. */
+	for (;;) {
+		error = userfs_wait(&waiting);
+
+		irq = spin_lock_irqsave(&content->lock);
+
+		arrived = userfs_present_unit(&content->present, start);
+		if ((error == 0 || error == ETIMEDOUT) &&
+		    arrived == 0 && fetch->answered == 0U &&
+		    content->progress != state.progress) {
+			state.progress = content->progress;
+			spin_unlock_irqrestore(&content->lock, irq);
+			continue;
+		}
+
+		break;
+	}
+
+	/* The answer matters only when the unit did not come. */
+	if (error == 0 && arrived == 0) {
+		error = fetch->error;
+		if (error == 0 && content->progress == seen)
+			error = EIO;
+	}
+
+	/* The last thread to give up an answered FETCH frees it. */
+	fetch->waiters--;
+	unused = 0;
+	if (fetch->waiters == 0U && fetch->answered != 0U) {
+		unused = 1;
+		userfs_fetch_unlink(content, fetch);
+	}
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	if (unused != 0)
+		kern_free(fetch);
+
+	/* Reports 0 to look again. */
+	return error;
+}
+
+/* Tells a waiting thread that something it looks at changed; the content's lock is held. */
+static int
+userfs_fetch_ready(
+	void *context,
+	int *error)
+{
+	struct userfs_fetch_waiting *state;
+	int arrived;
+
+	state = (struct userfs_fetch_waiting *)context;
+	*error = 0;
+
+	arrived = userfs_present_unit(&state->content->present, state->start);
+	if (arrived != 0 || state->fetch->answered != 0U)
+		return 1;
+	if (state->content->progress != state->progress)
+		return 1;
+
+	/* Keeps waiting. */
+	return 0;
+}
+
+/* Gives the unanswered FETCH that asks for the lowest part of a run; the lock is held. */
+static struct userfs_fetch *
+userfs_fetch_find(
+	const struct userfs_content *content,
+	uint64_t start,
+	uint64_t length)
+{
+	struct userfs_fetch *fetch;
+	struct userfs_fetch *found;
+
+	found = NULL;
+	for (fetch = content->fetches; fetch != NULL; fetch = fetch->next) {
+		if (fetch->answered != 0U)
+			continue;
+		if (fetch->offset >= start + length || start >= fetch->offset + fetch->length)
+			continue;
+		if (found == NULL || fetch->offset < found->offset)
+			found = fetch;
+	}
+
+	/* Reports it, or that the run has none. */
+	return found;
+}
+
+/*
+ * Hands a FETCH its answer and drops the hold it had on the content's
+ * memory; the threads that wait take the answer, and the last one frees it.
+ */
+static void
+userfs_fetch_answer(
+	struct userfs_content *content,
+	struct userfs_fetch *fetch,
+	int error)
+{
+	unsigned long irq;
+	int unused;
+
+	irq = spin_lock_irqsave(&content->lock);
+
+	fetch->answered = 1U;
+	fetch->error = error;
+	waitq_wake_all(&content->wait);
+	unused = 0;
+	if (fetch->waiters == 0U) {
+		unused = 1;
+		userfs_fetch_unlink(content, fetch);
+	}
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	if (unused != 0)
+		kern_free(fetch);
+	userfs_content_mem_put(content);
+}
+
+/* Takes a FETCH off its content's list; the lock is held. */
+static void
+userfs_fetch_unlink(
+	struct userfs_content *content,
+	const struct userfs_fetch *fetch)
+{
+	struct userfs_fetch **link;
+
+	for (link = &content->fetches; *link != NULL; link = &(*link)->next) {
+		if (*link == fetch) {
+			*link = fetch->next;
+			return;
+		}
+	}
+}
+
+/* Takes the daemon's answer to a FETCH, or the end of the mount; no lock is held. */
+static void
+userfs_content_fetch_done(
+	struct userfs_connection *conn,
+	struct userfs_pending *pending,
+	int error,
+	struct file *reply_file)
+{
+	struct userfs_fetch *fetch;
+
+	(void)conn;
+
+	fetch = (struct userfs_fetch *)pending->late_context;
+
+	/* A FETCH has no descriptor; one that came anyway is dropped. */
+	if (reply_file != NULL)
+		(void)file_close(reply_file);
+
+	userfs_fetch_answer(fetch->content, fetch, error);
+}
+
+/* Allocates the chunks of the table that the units of [offset, end) need. */
+static int
+userfs_chunks_add(
+	struct userfs_content *content,
+	uint64_t offset,
+	uint64_t end)
+{
+	uint32_t *chunk;
+	unsigned long irq;
+	unsigned index;
+	int refused;
+
+	/* One chunk at a time, allocated with no lock held. */
+	for (;;) {
+		irq = spin_lock_irqsave(&content->lock);
+
+		index = userfs_present_missing_chunk(&content->present, offset, end, 0U);
+
+		spin_unlock_irqrestore(&content->lock, irq);
+
+		if (index >= USERFS_PRESENT_CHUNKS)
+			return 0;
+
+		chunk = kern_calloc(1U, USERFS_PRESENT_CHUNK_BYTES);
+		if (chunk == NULL)
+			return ENOMEM;
+
+		irq = spin_lock_irqsave(&content->lock);
+
+		refused = userfs_present_give_chunk(&content->present, index, chunk);
+
+		spin_unlock_irqrestore(&content->lock, irq);
+
+		/* Another thread installed this one first. */
+		if (refused != 0)
+			kern_free(chunk);
+	}
+}
+
+/*
+ * Takes one FILL of the daemon that answers for the mount: the bytes are
+ * written into the local file, or are there already when the address is 0.
+ *
+ * The content is held for the FILL, so that one that is under way when the
+ * last file closes finishes before the RELEASE, and never writes into the
+ * local file of a later content.
+ */
+int
+userfs_content_fill(
+	struct userfs_connection *connection,
+	uint64_t generation,
+	const struct userfs_fill *fill)
+{
+	struct userfs_content *content;
+	uint64_t size;
+	uint64_t end;
+	unsigned long irq;
+	int dead;
+	int error;
+
+	/* Finds the live content and holds it. */
+	irq = spin_lock_irqsave(&connection->lock);
+
+	dead = 0;
+	if (generation != connection->channel_generation ||
+	    connection->state != USERFS_CONNECTION_LIVE)
+		dead = 1;
+	content = NULL;
+	if (dead == 0) {
+		for (content = connection->live; content != NULL; content = content->next) {
+			if (content->id == fill->content)
+				break;
+		}
+	}
+	if (content != NULL)
+		content->refs++;
+
+	spin_unlock_irqrestore(&connection->lock, irq);
+
+	if (dead != 0)
+		return ENODEV;
+	if (content == NULL)
+		return ENOENT;
+
+	/* Judges the range against the file's size. */
+	irq = spin_lock_irqsave(&content->lock);
+
+	size = content->present.size;
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	end = 0U;
+	if (fill->address != 0U)
+		error = userfs_check_fill(fill->offset, fill->length, size, &end);
+	else
+		error = userfs_check_present(fill->offset, fill->length, size, &end);
+
+	/* One FILL writes the local file at a time. */
+	if (error == 0) {
+		mutex_lock(&content->fill_lock);
+		error = userfs_fill_write(connection, generation, content, fill, end);
+		mutex_unlock(&content->fill_lock);
+	}
+
+	/* The last holder of a content ends it, whether the FILL worked or not. */
+	userfs_content_release(content);
+
+	/* Reports how the FILL went. */
+	return error;
+}
+
+/*
+ * Writes the units of a FILL that are not there yet, one at a time, and marks
+ * each as it is written; the content's fill_lock is held.  The units written
+ * before a failure stay.
+ */
+static int
+userfs_fill_write(
+	struct userfs_connection *conn,
+	uint64_t generation,
+	struct userfs_content *content,
+	const struct userfs_fill *fill,
+	uint64_t end)
+{
+	unsigned char *buffer;
+	uint64_t start;
+	uint64_t length;
+	uint64_t position;
+	uint64_t step;
+	uint64_t unit_end;
+	unsigned long irq;
+	ssize_t written;
+	size_t count;
+	size_t done;
+	int present;
+	int absent;
+	int error;
+
+	/* Nothing to do when every byte of the range is there. */
+	irq = spin_lock_irqsave(&content->lock);
+
+	absent = userfs_present_next_absent(&content->present, fill->offset, end, USERFS_UNIT, &start, &length);
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	if (absent == 0)
+		return 0;
+
+	error = userfs_chunks_add(content, fill->offset, end);
+	if (error != 0)
+		return error;
+
+	/* Bytes that are in the local file already are only marked, a chunk at a time. */
+	if (fill->address == 0U) {
+		for (position = fill->offset; position < end; position = step) {
+			error = userfs_fill_continue(conn, generation);
+			if (error != 0)
+				return error;
+			step = (position / USERFS_CHUNK_SPAN + 1U) * USERFS_CHUNK_SPAN;
+			if (step > end)
+				step = end;
+			userfs_fill_mark(content, position, step);
+		}
+
+		return 0;
+	}
+
+	buffer = kern_malloc(USERFS_UNIT);
+	if (buffer == NULL)
+		return ENOMEM;
+
+	error = 0;
+	for (position = fill->offset; position < end; position += USERFS_UNIT) {
+		unit_end = end;
+		if (end - position > USERFS_UNIT)
+			unit_end = position + USERFS_UNIT;
+
+		/* A unit that is there is not written again. */
+		irq = spin_lock_irqsave(&content->lock);
+
+		present = userfs_present_unit(&content->present, position);
+
+		spin_unlock_irqrestore(&content->lock, irq);
+
+		if (present != 0)
+			continue;
+
+		error = userfs_fill_continue(conn, generation);
+		if (error != 0)
+			break;
+
+		count = (size_t)(unit_end - position);
+		error = copyin((uintptr_t)(fill->address + (position - fill->offset)), buffer, count);
+		if (error != 0)
+			break;
+
+		/* Carries a short write on. */
+		for (done = 0U; done < count; done += (size_t)written) {
+			written = file_pwrite(content->plain, buffer + done, count - done, (off_t)(position + done));
+			if (written < 0)
+				error = (int)-written;
+			else if (written == 0)
+				error = EIO;
+			if (error != 0)
+				break;
+		}
+		if (error != 0)
+			break;
+
+		userfs_fill_mark(content, position, unit_end);
+	}
+
+	kern_free(buffer);
+
+	/* Reports 0 once every unit of the range is there. */
+	return error;
+}
+
+/* Tells whether a FILL may go on: not once the daemon is to die or the mount is over. */
+static int
+userfs_fill_continue(
+	struct userfs_connection *conn,
+	uint64_t generation)
+{
+	struct thread *thread;
+	enum signal_fatal fatal;
+	unsigned long irq;
+	int terminating;
+	int dead;
+
+	/* Checks the signals with no spinlock held. */
+	thread = curthread;
+	if (thread != NULL) {
+		fatal = signal_fatal_pending(thread);
+		terminating = signal_terminating_pending(thread);
+		if (fatal != SIGNAL_FATAL_NONE || terminating != 0)
+			return EINTR;
+	}
+
+	irq = spin_lock_irqsave(&conn->lock);
+
+	dead = 0;
+	if (generation != conn->channel_generation ||
+	    conn->state != USERFS_CONNECTION_LIVE)
+		dead = 1;
+
+	spin_unlock_irqrestore(&conn->lock, irq);
+
+	if (dead != 0)
+		return ENODEV;
+
+	/* Succeeded: the FILL may write more. */
+	return 0;
+}
+
+/* Marks units as present and wakes the threads that wait for them. */
+static void
+userfs_fill_mark(
+	struct userfs_content *content,
+	uint64_t start,
+	uint64_t end)
+{
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&content->lock);
+
+	userfs_present_mark(&content->present, start, end);
+	content->progress++;
+	waitq_wake_all(&content->wait);
+
+	spin_unlock_irqrestore(&content->lock, irq);
 }

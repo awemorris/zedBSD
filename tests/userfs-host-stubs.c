@@ -1581,6 +1581,18 @@ userfs_file_init(void)
 }
 
 int
+userfs_content_fill(
+	struct userfs_connection *connection,
+	uint64_t generation,
+	const struct userfs_fill *fill)
+{
+	(void)connection;
+	(void)generation;
+	(void)fill;
+	return ENOENT;
+}
+
+int
 userfs_mount_request(
 	struct file *file,
 	uintptr_t argument)
