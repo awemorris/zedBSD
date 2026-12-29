@@ -15,6 +15,10 @@
  *   flip           - 1-byte flip at every byte offset plus .bad- pruning
  *   blocks         - 512B and 4096B block corruptions of the final frame
  *   foreign_header - foreign-nonce frame rejection and header copy corruption
+ *   version        - newer format version rejection (ENOTSUP) without modifying files
+ *   edge_fixes     - multi-frame tail damage, backwards clock .bad- keep, compaction CRC, two writers, zero32, reader refresh
+ *   file_max       - exact OL_DB_FILE_MAX, +1 overflow, and over-limit compaction rejection
+ *   oom            - allocator failure at every allocation number (wrapped malloc/calloc/realloc/strdup)
  *   concurrent     - 10-second multi-process writer and reader across compactions
  *   tsan           - 4-thread concurrent access on shared writer and reader handles
  *   perf           - 100,000-entry throughput and reopen latency measurements
@@ -63,8 +67,16 @@ static int hook_pwrite_calls;
 static int hook_fsync_fail_at;
 static int hook_fsync_errno;
 static int hook_fsync_calls;
+static int hook_fsync_noop;
 static int hook_ftruncate_fail;
 static int hook_rename_calls;
+#endif
+
+#ifdef OL_DB_WRAP_ALLOC
+/* Allocator-wrap controls used only in the OOM sweep build. */
+static long wrap_alloc_armed;
+static long wrap_alloc_count;
+static long wrap_alloc_fail_at;
 #endif
 
 static uint64_t now_ms(void);
@@ -78,6 +90,9 @@ static int scenario_trunc(const char *dir, size_t lo, size_t hi);
 static int scenario_flip(const char *dir);
 static int scenario_blocks(const char *dir);
 static int scenario_foreign_header(const char *dir);
+static int scenario_version(const char *dir);
+static int scenario_edge_fixes(const char *dir);
+static int scenario_file_max(const char *dir);
 static int scenario_concurrent(const char *dir);
 static void *tsan_reader_worker(void *arg);
 static void *tsan_refresh_worker(void *arg);
@@ -89,6 +104,20 @@ static int copy_file(const char *src, const char *dst);
 static void hooks_reset(void);
 static int scenario_compact_kill(const char *dir);
 static int scenario_faults(const char *dir);
+#endif
+#ifdef OL_DB_WRAP_ALLOC
+extern void *__real_malloc(size_t size);
+extern void *__real_calloc(size_t nmemb, size_t size);
+extern void *__real_realloc(void *ptr, size_t size);
+extern char *__real_strdup(const char *s);
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t nmemb, size_t size);
+void *__wrap_realloc(void *ptr, size_t size);
+char *__wrap_strdup(const char *s);
+static int wrap_should_fail(void);
+static void oom_fill_val(unsigned char *buf, int ver, size_t len);
+static int oom_check_model(struct ol_db *db, const int lens[12], const int vers[12], unsigned char *scratch);
+static int scenario_oom(const char *dir);
 #endif
 
 #ifdef OL_DB_TEST_HOOKS
@@ -133,6 +162,8 @@ ol_db_test_fsync(
 		errno = hook_fsync_errno;
 		return -1;
 	}
+	if (hook_fsync_noop != 0)
+		return 0;
 	return fsync(fd);
 }
 
@@ -172,6 +203,68 @@ ol_db_test_compact_stage(
 {
 	if (hook_kill_stage > 0 && stage == hook_kill_stage)
 		(void)kill(getpid(), SIGKILL);
+}
+
+#endif
+
+#ifdef OL_DB_WRAP_ALLOC
+
+/*
+ * Wrapped malloc injecting ENOMEM at wrap_alloc_fail_at when armed.
+ */
+void *
+__wrap_malloc(
+	size_t size)
+{
+	if (wrap_should_fail() != 0) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	return __real_malloc(size);
+}
+
+/*
+ * Wrapped calloc injecting ENOMEM at wrap_alloc_fail_at when armed.
+ */
+void *
+__wrap_calloc(
+	size_t nmemb,
+	size_t size)
+{
+	if (wrap_should_fail() != 0) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	return __real_calloc(nmemb, size);
+}
+
+/*
+ * Wrapped realloc injecting ENOMEM at wrap_alloc_fail_at when armed.
+ */
+void *
+__wrap_realloc(
+	void *ptr,
+	size_t size)
+{
+	if (wrap_should_fail() != 0) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	return __real_realloc(ptr, size);
+}
+
+/*
+ * Wrapped strdup injecting ENOMEM at wrap_alloc_fail_at when armed.
+ */
+char *
+__wrap_strdup(
+	const char *s)
+{
+	if (wrap_should_fail() != 0) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	return __real_strdup(s);
 }
 
 #endif
@@ -237,6 +330,21 @@ main(
 		result = scenario_foreign_header(dir);
 		return result;
 	}
+	cmp = strcmp(name, "version");
+	if (cmp == 0) {
+		result = scenario_version(dir);
+		return result;
+	}
+	cmp = strcmp(name, "edge_fixes");
+	if (cmp == 0) {
+		result = scenario_edge_fixes(dir);
+		return result;
+	}
+	cmp = strcmp(name, "file_max");
+	if (cmp == 0) {
+		result = scenario_file_max(dir);
+		return result;
+	}
 	cmp = strcmp(name, "concurrent");
 	if (cmp == 0) {
 		result = scenario_concurrent(dir);
@@ -261,6 +369,13 @@ main(
 	cmp = strcmp(name, "faults");
 	if (cmp == 0) {
 		result = scenario_faults(dir);
+		return result;
+	}
+#endif
+#ifdef OL_DB_WRAP_ALLOC
+	cmp = strcmp(name, "oom");
+	if (cmp == 0) {
+		result = scenario_oom(dir);
 		return result;
 	}
 #endif
@@ -2070,6 +2185,7 @@ hooks_reset(void)
 	hook_fsync_fail_at = 0;
 	hook_fsync_errno = 0;
 	hook_fsync_calls = 0;
+	hook_fsync_noop = 0;
 	hook_ftruncate_fail = 0;
 	hook_rename_calls = 0;
 }
@@ -2498,4 +2614,1176 @@ scenario_faults(
 	return 0;
 }
 
+#endif
+
+/* Tests newer format version rejection (ENOTSUP) with full directory immutability. */
+static int
+scenario_version(
+	const char *dir)
+{
+	char src_path[512];
+	char sub[512];
+	char db_path[1024];
+	char sib_new[1024];
+	char sib_dmg[1024];
+	char sib_bad[1024];
+	unsigned char *src_bytes;
+	unsigned char *mut_bytes;
+	unsigned char *check_bytes;
+	size_t src_size;
+	size_t mut_size;
+	size_t check_size;
+	struct ol_db *db;
+	struct ol_db *reader;
+	struct ol_batch *batch;
+	DIR *d;
+	struct dirent *e;
+	void *got;
+	size_t got_len;
+	unsigned damaged;
+	unsigned changed;
+	int entry_count;
+	int c;
+	int error;
+
+	/* Creates a valid 2-commit baseline OLDB0001 file. */
+	(void)snprintf(src_path, sizeof(src_path), "%s/src.db", dir);
+	db = NULL;
+	error = ol_db_open(src_path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0)
+		return 1;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k/1", "hello", 5U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	if (error != 0)
+		return 1;
+	if (read_entire_file(src_path, &src_bytes, &src_size) != 0)
+		return 1;
+	mut_bytes = malloc(src_size);
+	if (mut_bytes == NULL) {
+		free(src_bytes);
+		return 1;
+	}
+
+	/*
+	 * Tests 6 newer-version layouts that must return ENOTSUP without touching anything:
+	 *   0: both copies OLDB0002
+	 *   1: both copies OLDB9999
+	 *   2: copy 0 OLDB0002, copy 1 garbage
+	 *   3: copy 0 garbage, copy 1 OLDB9999
+	 *   4: short 8-byte file "OLDB0002"
+	 *   5: short 20-byte file "OLDB9999" + 12 bytes
+	 */
+	for (c = 0; c < 6; c++) {
+		(void)snprintf(sub, sizeof(sub), "%s/ver_%d", dir, c);
+		(void)mkdir(sub, 0700);
+		(void)snprintf(db_path, sizeof(db_path), "%s/data.db", sub);
+		(void)snprintf(sib_new, sizeof(sib_new), "%s/data.db.new", sub);
+		(void)snprintf(sib_dmg, sizeof(sib_dmg), "%s/data.db.damaged", sub);
+		(void)snprintf(sib_bad, sizeof(sib_bad), "%s/data.db.bad-123", sub);
+
+		memcpy(mut_bytes, src_bytes, src_size);
+		mut_size = src_size;
+		if (c == 0) {
+			memcpy(mut_bytes, "OLDB0002", 8U);
+			memcpy(mut_bytes + 16U, "OLDB0002", 8U);
+		} else if (c == 1) {
+			memcpy(mut_bytes, "OLDB9999", 8U);
+			memcpy(mut_bytes + 16U, "OLDB9999", 8U);
+		} else if (c == 2) {
+			memcpy(mut_bytes, "OLDB0002", 8U);
+			memset(mut_bytes + 16U, 0x55, 16U);
+		} else if (c == 3) {
+			memset(mut_bytes, 0xaa, 16U);
+			memcpy(mut_bytes + 16U, "OLDB9999", 8U);
+		} else if (c == 4) {
+			memcpy(mut_bytes, "OLDB0002", 8U);
+			mut_size = 8U;
+		} else {
+			memcpy(mut_bytes, "OLDB9999", 8U);
+			memset(mut_bytes + 8U, 0x33, 12U);
+			mut_size = 20U;
+		}
+		if (write_entire_file(db_path, mut_bytes, mut_size) != 0 ||
+		    write_entire_file(sib_new, (const unsigned char *)"KEEPNEW", 7U) != 0 ||
+		    write_entire_file(sib_dmg, (const unsigned char *)"KEEPDMG", 7U) != 0 ||
+		    write_entire_file(sib_bad, (const unsigned char *)"KEEPBAD", 7U) != 0) {
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+
+		/* Both writer and reader must return ENOTSUP with damaged=0. */
+		db = NULL;
+		damaged = 99U;
+		error = ol_db_open(db_path, OL_DB_WRITE, &db, &damaged);
+		if (error != ENOTSUP || db != NULL || damaged != 0U) {
+			fprintf(stderr, "version: case %d writer err=%d dm=%u\n", c, error, damaged);
+			ol_db_close(db);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		db = NULL;
+		damaged = 99U;
+		error = ol_db_open(db_path, 0U, &db, &damaged);
+		if (error != ENOTSUP || db != NULL || damaged != 0U) {
+			fprintf(stderr, "version: case %d reader err=%d dm=%u\n", c, error, damaged);
+			ol_db_close(db);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+
+		/* Verifies exact 4 files remain in directory with identical byte contents. */
+		entry_count = 0;
+		d = opendir(sub);
+		if (d == NULL) {
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		for (;;) {
+			e = readdir(d);
+			if (e == NULL)
+				break;
+			if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+				continue;
+			entry_count++;
+		}
+		(void)closedir(d);
+		if (entry_count != 4) {
+			fprintf(stderr, "version: case %d dir entry count=%d expected 4\n", c, entry_count);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		if (read_entire_file(db_path, &check_bytes, &check_size) != 0 ||
+		    check_size != mut_size || memcmp(check_bytes, mut_bytes, mut_size) != 0) {
+			fprintf(stderr, "version: case %d data.db modified\n", c);
+			free(check_bytes);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		free(check_bytes);
+		if (read_entire_file(sib_new, &check_bytes, &check_size) != 0 ||
+		    check_size != 7U || memcmp(check_bytes, "KEEPNEW", 7U) != 0) {
+			fprintf(stderr, "version: case %d .new modified or deleted\n", c);
+			free(check_bytes);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		free(check_bytes);
+		if (read_entire_file(sib_dmg, &check_bytes, &check_size) != 0 ||
+		    check_size != 7U || memcmp(check_bytes, "KEEPDMG", 7U) != 0) {
+			fprintf(stderr, "version: case %d .damaged modified\n", c);
+			free(check_bytes);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		free(check_bytes);
+		if (read_entire_file(sib_bad, &check_bytes, &check_size) != 0 ||
+		    check_size != 7U || memcmp(check_bytes, "KEEPBAD", 7U) != 0) {
+			fprintf(stderr, "version: case %d .bad- modified\n", c);
+			free(check_bytes);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		free(check_bytes);
+	}
+
+	/* Reader refresh hitting a replaced OLDB0002 file returns ENOTSUP and stays readable. */
+	(void)snprintf(sub, sizeof(sub), "%s/ver_refresh", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(db_path, sizeof(db_path), "%s/data.db", sub);
+	(void)snprintf(sib_new, sizeof(sib_new), "%s/v2.db", sub);
+	if (write_entire_file(db_path, src_bytes, src_size) != 0) {
+		free(mut_bytes);
+		free(src_bytes);
+		return 1;
+	}
+	reader = NULL;
+	if (ol_db_open(db_path, 0U, &reader, &damaged) != 0) {
+		free(mut_bytes);
+		free(src_bytes);
+		return 1;
+	}
+	memcpy(mut_bytes, src_bytes, src_size);
+	memcpy(mut_bytes, "OLDB0002", 8U);
+	memcpy(mut_bytes + 16U, "OLDB0002", 8U);
+	if (write_entire_file(sib_new, mut_bytes, src_size) != 0 || rename(sib_new, db_path) != 0) {
+		ol_db_close(reader);
+		free(mut_bytes);
+		free(src_bytes);
+		return 1;
+	}
+	changed = 99U;
+	error = ol_db_refresh(reader, &changed);
+	if (error != ENOTSUP || changed != 0U) {
+		fprintf(stderr, "version: refresh expected ENOTSUP got %d changed=%u\n", error, changed);
+		ol_db_close(reader);
+		free(mut_bytes);
+		free(src_bytes);
+		return 1;
+	}
+	got = NULL;
+	got_len = 0U;
+	if (ol_db_get(reader, "k/1", &got, &got_len) != 0 || strcmp((char *)got, "hello") != 0) {
+		fprintf(stderr, "version: reader lost old view after ENOTSUP refresh\n");
+		free(got);
+		ol_db_close(reader);
+		free(mut_bytes);
+		free(src_bytes);
+		return 1;
+	}
+	free(got);
+	ol_db_close(reader);
+
+	/* One copy OLDB0001 and the other copy OLDB0002 -> treated as damaged v1 and recovered. */
+	for (c = 0; c < 2; c++) {
+		(void)snprintf(sub, sizeof(sub), "%s/ver_half_%d", dir, c);
+		(void)mkdir(sub, 0700);
+		(void)snprintf(db_path, sizeof(db_path), "%s/data.db", sub);
+		memcpy(mut_bytes, src_bytes, src_size);
+		if (c == 0)
+			memcpy(mut_bytes + 16U, "OLDB0002", 8U);
+		else
+			memcpy(mut_bytes, "OLDB0002", 8U);
+		if (write_entire_file(db_path, mut_bytes, src_size) != 0) {
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		db = NULL;
+		damaged = 0U;
+		error = ol_db_open(db_path, OL_DB_WRITE, &db, &damaged);
+		if (error != 0 || damaged != 1U || ol_db_count(db, NULL) != 1U) {
+			fprintf(stderr, "version: half-v1 case %d err=%d dm=%u count=%zu\n",
+				c, error, damaged, db != NULL ? ol_db_count(db, NULL) : 0U);
+			ol_db_close(db);
+			free(mut_bytes);
+			free(src_bytes);
+			return 1;
+		}
+		ol_db_close(db);
+	}
+
+	free(mut_bytes);
+	free(src_bytes);
+	return 0;
+}
+
+/* Exercises N1, N3, N4, N6, N7 and N8 edge-case fixes. */
+static int
+scenario_edge_fixes(
+	const char *dir)
+{
+	char sub[512];
+	char path[1024];
+	char bad_path[1024];
+	char key[64];
+	unsigned char zero32[32];
+	unsigned char garbage64[64];
+	unsigned char *bytes;
+	unsigned char *bad_bytes;
+	unsigned char *churn;
+	size_t size;
+	size_t bad_size;
+	size_t off1;
+	size_t off2;
+	size_t page_off;
+	struct stat st0;
+	struct stat st1;
+	struct ol_db *db;
+	struct ol_db *db2;
+	struct ol_db *reader;
+	struct ol_batch *batch;
+	DIR *d;
+	struct dirent *e;
+	void *got;
+	size_t got_len;
+	unsigned damaged;
+	unsigned changed;
+	int found_own_bad;
+	int hit_eio;
+	int wfd;
+	int i;
+	int error;
+
+	/* N1a: 200-entry DB with last 4 KiB flipped -> damaged = 1. */
+	(void)snprintf(sub, sizeof(sub), "%s/n1_4k", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	db = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0)
+		return 1;
+	for (i = 0; i < 200; i++) {
+		(void)snprintf(key, sizeof(key), "q/%03d", i);
+		(void)ol_batch_new(&batch);
+		(void)ol_batch_put(batch, key, "value-of-the-change-which-is-about-this-long", 44U);
+		error = ol_db_commit(db, batch);
+		ol_batch_free(batch);
+		if (error != 0) {
+			ol_db_close(db);
+			return 1;
+		}
+	}
+	ol_db_close(db);
+	if (read_entire_file(path, &bytes, &size) != 0)
+		return 1;
+	page_off = (size / 4096U) * 4096U;
+	for (i = (int)page_off; i < (int)size; i++)
+		bytes[i] ^= 0x5aU;
+	(void)write_entire_file(path, bytes, size);
+	free(bytes);
+	db = NULL;
+	damaged = 0U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 1U) {
+		fprintf(stderr, "edge [N1_4k]: expected damaged=1 got %u\n", damaged);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* N1b: last 2 frames each have 1 byte of value flipped -> damaged = 1; last 1 only -> 0. */
+	(void)snprintf(sub, sizeof(sub), "%s/n1_2f", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	db = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0)
+		return 1;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/0", "0", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	(void)stat(path, &st0);
+	off1 = (size_t)st0.st_size;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/a", "1", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	(void)stat(path, &st0);
+	off2 = (size_t)st0.st_size;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/b", "2", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	if (read_entire_file(path, &bytes, &size) != 0)
+		return 1;
+	bytes[off1 + 35U] ^= 0x5aU;
+	bytes[off2 + 35U] ^= 0x5aU;
+	(void)write_entire_file(path, bytes, size);
+	free(bytes);
+	db = NULL;
+	damaged = 0U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 1U || ol_db_count(db, NULL) != 1U) {
+		fprintf(stderr, "edge [N1_2f]: expected damaged=1 count=1 got dm=%u\n", damaged);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	(void)snprintf(sub, sizeof(sub), "%s/n1_1f", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	db = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0)
+		return 1;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/0", "0", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	(void)stat(path, &st0);
+	off1 = (size_t)st0.st_size;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/last", "9", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	if (read_entire_file(path, &bytes, &size) != 0)
+		return 1;
+	bytes[off1 + 36U] ^= 0x5aU;
+	(void)write_entire_file(path, bytes, size);
+	free(bytes);
+	db = NULL;
+	damaged = 99U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 0U ||
+	    count_bad_files(sub, "data.db") != 0) {
+		fprintf(stderr, "edge [N1_1f]: expected clean truncate got dm=%u\n", damaged);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* N3: 3 future-timestamp .bad- files present -> newly created .bad- is retained (total 3). */
+	(void)snprintf(sub, sizeof(sub), "%s/n3_clock", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	for (i = 0; i < 3; i++) {
+		(void)snprintf(bad_path, sizeof(bad_path), "%s/data.db.bad-999999990%d", sub, i);
+		(void)write_entire_file(bad_path, (const unsigned char *)"OLD", 3U);
+	}
+	db = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0)
+		return 1;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/1", "x", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/2", "y", 1U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	if (read_entire_file(path, &bytes, &size) != 0)
+		return 1;
+	bytes[40] ^= 0x5aU;
+	(void)write_entire_file(path, bytes, size);
+	db = NULL;
+	damaged = 0U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 1U) {
+		free(bytes);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+	if (count_bad_files(sub, "data.db") != 3) {
+		fprintf(stderr, "edge [N3]: expected 3 .bad- files got %d\n", count_bad_files(sub, "data.db"));
+		free(bytes);
+		return 1;
+	}
+	found_own_bad = 0;
+	d = opendir(sub);
+	if (d != NULL) {
+		for (;;) {
+			e = readdir(d);
+			if (e == NULL)
+				break;
+			if (strncmp(e->d_name, "data.db.bad-", 12U) == 0 &&
+			    strncmp(e->d_name, "data.db.bad-99999999", 20U) != 0) {
+				(void)snprintf(bad_path, sizeof(bad_path), "%s/%s", sub, e->d_name);
+				if (read_entire_file(bad_path, &bad_bytes, &bad_size) == 0) {
+					if (bad_size == size && memcmp(bad_bytes, bytes, size) == 0)
+						found_own_bad = 1;
+					free(bad_bytes);
+				}
+			}
+		}
+		(void)closedir(d);
+	}
+	free(bytes);
+	if (found_own_bad == 0) {
+		fprintf(stderr, "edge [N3]: newly created .bad- file was pruned away\n");
+		return 1;
+	}
+
+	/* N4: corrupt 1 byte of a value on disk before compaction -> commit EIO, file intact, reopen damaged=1. */
+	(void)snprintf(sub, sizeof(sub), "%s/n4_compcrc", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	db = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0)
+		return 1;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "i/1", "AAAAAAAA", 8U);
+	(void)ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	(void)stat(path, &st0);
+	if (read_entire_file(path, &bytes, &size) != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	bytes[32U + 24U + 8U + 3U] ^= 0x5aU;
+	wfd = open(path, O_RDWR | O_CLOEXEC);
+	if (wfd < 0 || pwrite(wfd, bytes + 32U + 24U + 8U + 3U, 1U, 32 + 24 + 8 + 3) != 1) {
+		if (wfd >= 0)
+			(void)close(wfd);
+		free(bytes);
+		ol_db_close(db);
+		return 1;
+	}
+	(void)close(wfd);
+	free(bytes);
+
+	churn = malloc(256U * 1024U);
+	if (churn == NULL) {
+		ol_db_close(db);
+		return 1;
+	}
+	memset(churn, 'X', 256U * 1024U);
+	hit_eio = 0;
+	for (i = 0; i < 24; i++) {
+		(void)ol_batch_new(&batch);
+		(void)ol_batch_put(batch, "churn", churn, 256U * 1024U);
+		error = ol_db_commit(db, batch);
+		ol_batch_free(batch);
+		if (error == EIO) {
+			hit_eio = 1;
+			break;
+		}
+		if (error != 0) {
+			free(churn);
+			ol_db_close(db);
+			return 1;
+		}
+	}
+	free(churn);
+	if (hit_eio == 0 || stat(path, &st1) != 0 || st1.st_ino != st0.st_ino) {
+		fprintf(stderr, "edge [N4]: expected compaction EIO without rewrite (hit=%d)\n", hit_eio);
+		ol_db_close(db);
+		return 1;
+	}
+	if (read_entire_file(path, &bytes, &size) != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	db = NULL;
+	damaged = 0U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 1U) {
+		fprintf(stderr, "edge [N4]: reopen expected damaged=1 got %u\n", damaged);
+		free(bytes);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+	found_own_bad = 0;
+	d = opendir(sub);
+	if (d != NULL) {
+		for (;;) {
+			e = readdir(d);
+			if (e == NULL)
+				break;
+			if (strncmp(e->d_name, "data.db.bad-", 12U) == 0) {
+				(void)snprintf(bad_path, sizeof(bad_path), "%s/%s", sub, e->d_name);
+				if (read_entire_file(bad_path, &bad_bytes, &bad_size) == 0) {
+					if (bad_size == size && memcmp(bad_bytes, bytes, size) == 0)
+						found_own_bad = 1;
+					free(bad_bytes);
+				}
+			}
+		}
+		(void)closedir(d);
+	}
+	free(bytes);
+	if (found_own_bad == 0) {
+		fprintf(stderr, "edge [N4]: .bad- did not match original un-compacted file\n");
+		return 1;
+	}
+
+	/* N6: Two writers open -> second writer's commit returns EIO and first commit survives. */
+	(void)snprintf(sub, sizeof(sub), "%s/n6_twowriters", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	db = NULL;
+	db2 = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 ||
+	    ol_db_open(path, OL_DB_WRITE, &db2, &damaged) != 0) {
+		ol_db_close(db);
+		ol_db_close(db2);
+		return 1;
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/A", "aaaa", 4U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != 0) {
+		ol_db_close(db);
+		ol_db_close(db2);
+		return 1;
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "q/B", "bbbb", 4U);
+	error = ol_db_commit(db2, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	ol_db_close(db2);
+	if (error != EIO) {
+		fprintf(stderr, "edge [N6]: second writer commit expected EIO got %d\n", error);
+		return 1;
+	}
+	db = NULL;
+	damaged = 99U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 0U ||
+	    ol_db_count(db, NULL) != 1U ||
+	    ol_db_get(db, "q/A", &got, &got_len) != 0 || strcmp((char *)got, "aaaa") != 0) {
+		fprintf(stderr, "edge [N6]: reopen after two writers mismatch\n");
+		free(got);
+		ol_db_close(db);
+		return 1;
+	}
+	free(got);
+	if (ol_db_get(db, "q/B", &got, &got_len) != ENOENT) {
+		fprintf(stderr, "edge [N6]: q/B unexpectedly persisted\n");
+		free(got);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* N7: 32-byte all-zero file opens cleanly with damaged=0 and no .bad-. */
+	(void)snprintf(sub, sizeof(sub), "%s/n7_zero32", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	memset(zero32, 0, sizeof(zero32));
+	if (write_entire_file(path, zero32, sizeof(zero32)) != 0)
+		return 1;
+	db = NULL;
+	damaged = 99U;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 0U ||
+	    ol_db_count(db, NULL) != 0U || count_bad_files(sub, "data.db") != 0) {
+		fprintf(stderr, "edge [N7]: 32-byte zero file failed dm=%u bad=%d\n",
+			damaged, count_bad_files(sub, "data.db"));
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* N8: Reader refresh on unreadable header returns changed=0 until writer repairs it. */
+	(void)snprintf(sub, sizeof(sub), "%s/n8_badhdr", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/data.db", sub);
+	memset(garbage64, 0x77, sizeof(garbage64));
+	if (write_entire_file(path, garbage64, sizeof(garbage64)) != 0)
+		return 1;
+	reader = NULL;
+	if (ol_db_open(path, 0U, &reader, &damaged) != 0)
+		return 1;
+	for (i = 0; i < 3; i++) {
+		changed = 99U;
+		error = ol_db_refresh(reader, &changed);
+		if (error != 0 || changed != 0U) {
+			fprintf(stderr, "edge [N8]: refresh %d err=%d changed=%u expected 0\n",
+				i, error, changed);
+			ol_db_close(reader);
+			return 1;
+		}
+	}
+	db = NULL;
+	if (ol_db_open(path, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 1U) {
+		ol_db_close(db);
+		ol_db_close(reader);
+		return 1;
+	}
+	ol_db_close(db);
+	changed = 99U;
+	if (ol_db_refresh(reader, &changed) != 0 || changed != 1U) {
+		fprintf(stderr, "edge [N8]: refresh after repair expected changed=1 got %u\n", changed);
+		ol_db_close(reader);
+		return 1;
+	}
+	changed = 99U;
+	if (ol_db_refresh(reader, &changed) != 0 || changed != 0U) {
+		fprintf(stderr, "edge [N8]: second refresh after repair expected changed=0 got %u\n", changed);
+		ol_db_close(reader);
+		return 1;
+	}
+	ol_db_close(reader);
+
+	return 0;
+}
+
+/* Exercises N9: exact OL_DB_FILE_MAX, +1 overflow, and compaction exceeding OL_DB_FILE_MAX. */
+static int
+scenario_file_max(
+	const char *dir)
+{
+	char path1[512];
+	char path2[512];
+	char new_path[512];
+	unsigned char *buf;
+	struct stat st0;
+	struct stat st1;
+	struct ol_db *db;
+	struct ol_batch *batch;
+	void *got;
+	size_t got_len;
+	size_t fill_len;
+	unsigned damaged;
+	int error;
+
+	/* Requires a small test-overridden OL_DB_FILE_MAX (~1.84 MiB). */
+	if (OL_DB_FILE_MAX != 1843330ULL) {
+		fprintf(stderr, "file_max: unexpected OL_DB_FILE_MAX=%llu\n",
+			(unsigned long long)OL_DB_FILE_MAX);
+		return 1;
+	}
+	buf = malloc(1024U * 1024U);
+	if (buf == NULL)
+		return 1;
+	memset(buf, 'M', 1024U * 1024U);
+
+	/* Subtest 1: exact OL_DB_FILE_MAX commit succeeds; +1 byte and post-limit fail ENOSPC. */
+	(void)snprintf(path1, sizeof(path1), "%s/exact.db", dir);
+	db = NULL;
+	if (ol_db_open(path1, OL_DB_WRITE, &db, &damaged) != 0) {
+		free(buf);
+		return 1;
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k1", buf, 1000000U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != 0) {
+		ol_db_close(db);
+		free(buf);
+		return 1;
+	}
+
+	/* Remaining bytes = 1843330 - (32 + 24 + 8 + 2 + 1000000) = 843264. Frame overhead = 34. */
+	fill_len = 843264U - 34U;
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k2", buf, fill_len + 1U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != ENOSPC) {
+		fprintf(stderr, "file_max: +1 byte commit expected ENOSPC got %d\n", error);
+		ol_db_close(db);
+		free(buf);
+		return 1;
+	}
+
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k2", buf, fill_len);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != 0) {
+		fprintf(stderr, "file_max: exact limit commit failed err=%d\n", error);
+		ol_db_close(db);
+		free(buf);
+		return 1;
+	}
+
+	/* Any further commit at file_size == OL_DB_FILE_MAX must fail with ENOSPC (no underflow). */
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "k3", "x", 1U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	if (error != ENOSPC) {
+		fprintf(stderr, "file_max: post-limit commit expected ENOSPC got %d\n", error);
+		free(buf);
+		return 1;
+	}
+
+	/* Reopening the exact-limit database succeeds cleanly. */
+	db = NULL;
+	damaged = 99U;
+	if (ol_db_open(path1, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 0U ||
+	    ol_db_count(db, NULL) != 2U) {
+		fprintf(stderr, "file_max: reopen exact-limit db failed\n");
+		ol_db_close(db);
+		free(buf);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/*
+	 * Subtest 2: 3 x 614,400B entries in 1 frame + 1 deleted key fits in 1,843,329B,
+	 * but compacting into 1 MiB frames needs 3 frame headers (1,843,334B > OL_DB_FILE_MAX).
+	 * Compaction must fail without renaming, commit returns ENOSPC, and reopen succeeds.
+	 */
+	(void)snprintf(path2, sizeof(path2), "%s/compact_over.db", dir);
+	(void)snprintf(new_path, sizeof(new_path), "%s/compact_over.db.new", dir);
+	db = NULL;
+	if (ol_db_open(path2, OL_DB_WRITE, &db, &damaged) != 0) {
+		free(buf);
+		return 1;
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "a0", buf, 614400U);
+	(void)ol_batch_put(batch, "a1", buf, 614400U);
+	(void)ol_batch_put(batch, "a2", buf, 614400U);
+	(void)ol_batch_put(batch, "d", "1", 1U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != 0) {
+		ol_db_close(db);
+		free(buf);
+		return 1;
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_delete(batch, "d");
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	if (error != 0 || stat(path2, &st0) != 0) {
+		ol_db_close(db);
+		free(buf);
+		return 1;
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "x", "1", 1U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	ol_db_close(db);
+	free(buf);
+	if (error != ENOSPC) {
+		fprintf(stderr, "file_max: over-limit compaction expected ENOSPC got %d\n", error);
+		return 1;
+	}
+	if (stat(path2, &st1) != 0 || st1.st_ino != st0.st_ino || stat(new_path, &st1) == 0) {
+		fprintf(stderr, "file_max: over-limit compaction renamed or left .new\n");
+		return 1;
+	}
+
+	/* Reopens cleanly with all three large keys intact. */
+	db = NULL;
+	damaged = 99U;
+	if (ol_db_open(path2, OL_DB_WRITE, &db, &damaged) != 0 || damaged != 0U ||
+	    ol_db_count(db, NULL) != 3U) {
+		fprintf(stderr, "file_max: reopen after over-limit compaction failed\n");
+		ol_db_close(db);
+		return 1;
+	}
+	got = NULL;
+	got_len = 0U;
+	if (ol_db_get(db, "a2", &got, &got_len) != 0 || got_len != 614400U) {
+		fprintf(stderr, "file_max: a2 lost after over-limit compaction\n");
+		free(got);
+		ol_db_close(db);
+		return 1;
+	}
+	free(got);
+	ol_db_close(db);
+
+	return 0;
+}
+
+#ifdef OL_DB_WRAP_ALLOC
+/* Increments the armed allocation counter and returns 1 on the targeted failure number. */
+static int
+wrap_should_fail(void)
+{
+	if (wrap_alloc_armed == 0)
+		return 0;
+	wrap_alloc_count++;
+	if (wrap_alloc_fail_at > 0 && wrap_alloc_count == wrap_alloc_fail_at)
+		return 1;
+	return 0;
+}
+
+/* Generates deterministic value bytes for OOM model verification. */
+static void
+oom_fill_val(
+	unsigned char *buf,
+	int ver,
+	size_t len)
+{
+	memset(buf, (int)('a' + (ver % 26)), len);
+	if (len >= 4U)
+		memcpy(buf, &ver, 4U);
+}
+
+/* Verifies db matches the 12-key OOM reference model exactly. */
+static int
+oom_check_model(
+	struct ol_db *db,
+	const int lens[12],
+	const int vers[12],
+	unsigned char *scratch)
+{
+	char key[16];
+	void *got;
+	size_t got_len;
+	size_t live;
+	int i;
+	int error;
+
+	live = 0U;
+	for (i = 0; i < 12; i++) {
+		(void)snprintf(key, sizeof(key), "k/%02d", i);
+		got = NULL;
+		got_len = 0U;
+		error = ol_db_get(db, key, &got, &got_len);
+		if (lens[i] < 0) {
+			if (error != ENOENT) {
+				free(got);
+				return 1;
+			}
+			continue;
+		}
+		live++;
+		if (error != 0 || got_len != (size_t)lens[i]) {
+			free(got);
+			return 2;
+		}
+		if (got_len > 0U) {
+			oom_fill_val(scratch, vers[i], got_len);
+			if (memcmp(got, scratch, got_len) != 0) {
+				free(got);
+				return 3;
+			}
+		}
+		free(got);
+	}
+	if (ol_db_count(db, "k/") != live)
+		return 4;
+	return 0;
+}
+
+/* M: Injects ENOMEM at every allocation number across 40 commits, compaction, reader and repair. */
+static int
+scenario_oom(
+	const char *dir)
+{
+	char path[600];
+	char sub_dir[544];
+	char bad_seed[640];
+	char key[16];
+	unsigned char *val_buf;
+	unsigned char *chk_buf;
+	struct ol_db *wdb;
+	struct ol_db *rdb;
+	struct ol_batch *batch;
+	struct stat st;
+	int model_len[12];
+	int model_ver[12];
+	int next_len[12];
+	int next_ver[12];
+	uint32_t rng;
+	uint64_t prev_serial;
+	unsigned damaged;
+	unsigned changed;
+	long n;
+	long reached;
+	int s;
+	int j;
+	int q;
+	int idx;
+	int ver;
+	int vlen;
+	int batch_err;
+	int fd;
+	int error;
+
+	/* Uses no-op fsync so every allocation number 1..N completes quickly under ASan. */
+	hooks_reset();
+	hook_fsync_noop = 1;
+	val_buf = malloc(8192U);
+	chk_buf = malloc(8192U);
+	if (val_buf == NULL || chk_buf == NULL) {
+		free(val_buf);
+		free(chk_buf);
+		return 1;
+	}
+
+	/* Sweep 1: 40 commits (triggering multi-frame compaction) + concurrent reader, step=1. */
+	(void)snprintf(path, sizeof(path), "%s/oom_main.db", dir);
+	for (n = 1;; n++) {
+		(void)unlink(path);
+		rng = 12345U + (uint32_t)(n % 3);
+		ver = 0;
+		for (idx = 0; idx < 12; idx++) {
+			model_len[idx] = -1;
+			model_ver[idx] = 0;
+		}
+		wdb = NULL;
+		rdb = NULL;
+		if (ol_db_open(path, OL_DB_WRITE, &wdb, &damaged) != 0)
+			return 1;
+		for (s = 0; s < 6; s++) {
+			(void)ol_batch_new(&batch);
+			idx = (int)(next_rand(&rng) % 12U);
+			ver++;
+			vlen = (int)(next_rand(&rng) % 4096U);
+			(void)snprintf(key, sizeof(key), "k/%02d", idx);
+			oom_fill_val(val_buf, ver, (size_t)vlen);
+			(void)ol_batch_put(batch, key, val_buf, (size_t)vlen);
+			if (ol_db_commit(wdb, batch) != 0)
+				return 1;
+			ol_batch_free(batch);
+			model_len[idx] = vlen;
+			model_ver[idx] = ver;
+		}
+		if (ol_db_open(path, 0U, &rdb, &damaged) != 0)
+			return 1;
+
+		wrap_alloc_count = 0;
+		wrap_alloc_fail_at = n;
+		wrap_alloc_armed = 1;
+		for (s = 0; s < 40; s++) {
+			batch = NULL;
+			if (ol_batch_new(&batch) != 0)
+				continue;
+			memcpy(next_len, model_len, sizeof(model_len));
+			memcpy(next_ver, model_ver, sizeof(model_ver));
+			q = 1 + (int)(next_rand(&rng) % 4U);
+			batch_err = 0;
+			for (j = 0; j < q; j++) {
+				idx = (int)(next_rand(&rng) % 12U);
+				(void)snprintf(key, sizeof(key), "k/%02d", idx);
+				if (next_rand(&rng) % 5U == 0U) {
+					batch_err = ol_batch_delete(batch, key);
+					if (batch_err != 0)
+						break;
+					next_len[idx] = -1;
+				} else {
+					ver++;
+					vlen = (int)(next_rand(&rng) % 4096U);
+					oom_fill_val(val_buf, ver, (size_t)vlen);
+					batch_err = ol_batch_put(batch, key, val_buf, (size_t)vlen);
+					if (batch_err != 0)
+						break;
+					next_len[idx] = vlen;
+					next_ver[idx] = ver;
+				}
+			}
+			if (batch_err != 0) {
+				ol_batch_free(batch);
+				continue;
+			}
+			error = ol_db_commit(wdb, batch);
+			ol_batch_free(batch);
+			wrap_alloc_armed = 0;
+			if (error == 0) {
+				memcpy(model_len, next_len, sizeof(model_len));
+				memcpy(model_ver, next_ver, sizeof(model_ver));
+			} else if (error != ENOMEM) {
+				fprintf(stderr, "oom: n=%ld commit unexpected err=%d\n", n, error);
+				ol_db_close(rdb);
+				ol_db_close(wdb);
+				free(val_buf);
+				free(chk_buf);
+				return 1;
+			}
+			if (oom_check_model(wdb, model_len, model_ver, chk_buf) != 0) {
+				fprintf(stderr, "oom: n=%ld writer model mismatch at step %d\n", n, s);
+				ol_db_close(rdb);
+				ol_db_close(wdb);
+				free(val_buf);
+				free(chk_buf);
+				return 1;
+			}
+			prev_serial = ol_db_serial(rdb);
+			wrap_alloc_armed = 1;
+			error = ol_db_refresh(rdb, &changed);
+			wrap_alloc_armed = 0;
+			if (error != 0) {
+				if (error != ENOMEM || ol_db_refresh(rdb, &changed) != 0) {
+					fprintf(stderr, "oom: n=%ld reader refresh err=%d\n", n, error);
+					ol_db_close(rdb);
+					ol_db_close(wdb);
+					free(val_buf);
+					free(chk_buf);
+					return 1;
+				}
+			}
+			if (ol_db_serial(rdb) < prev_serial ||
+			    oom_check_model(rdb, model_len, model_ver, chk_buf) != 0) {
+				fprintf(stderr, "oom: n=%ld reader model mismatch\n", n);
+				ol_db_close(rdb);
+				ol_db_close(wdb);
+				free(val_buf);
+				free(chk_buf);
+				return 1;
+			}
+			wrap_alloc_armed = 1;
+		}
+		wrap_alloc_armed = 0;
+		reached = wrap_alloc_count;
+		ol_db_close(rdb);
+		ol_db_close(wdb);
+
+		/* Final reopen must cleanly match the last acknowledged state. */
+		wdb = NULL;
+		damaged = 99U;
+		if (ol_db_open(path, OL_DB_WRITE, &wdb, &damaged) != 0 || damaged != 0U ||
+		    oom_check_model(wdb, model_len, model_ver, chk_buf) != 0) {
+			fprintf(stderr, "oom: n=%ld final reopen mismatch dm=%u\n", n, damaged);
+			ol_db_close(wdb);
+			free(val_buf);
+			free(chk_buf);
+			return 1;
+		}
+		ol_db_close(wdb);
+		if (reached < n)
+			break;
+	}
+	if (hook_rename_calls == 0) {
+		fprintf(stderr, "oom: compaction never triggered during 40-commit sweep\n");
+		free(val_buf);
+		free(chk_buf);
+		return 1;
+	}
+
+	/* Sweep 2: Every allocation number on opening a damaged DB (fresh dir per n). */
+	for (n = 1;; n++) {
+		(void)snprintf(sub_dir, sizeof(sub_dir), "%s/dmg_%ld", dir, n);
+		(void)mkdir(sub_dir, 0700);
+		(void)snprintf(path, sizeof(path), "%s/oom_dmg.db", sub_dir);
+		for (s = 0; s < 3; s++) {
+			(void)snprintf(bad_seed, sizeof(bad_seed), "%s/oom_dmg.db.bad-%d", sub_dir, 100 + s);
+			(void)write_entire_file(bad_seed, (const unsigned char *)"old", 3U);
+		}
+		wdb = NULL;
+		if (ol_db_open(path, OL_DB_WRITE, &wdb, &damaged) != 0)
+			return 1;
+		st.st_size = 0;
+		for (s = 0; s < 5; s++) {
+			if (s == 2)
+				(void)stat(path, &st);
+			(void)ol_batch_new(&batch);
+			(void)snprintf(key, sizeof(key), "k%d", s);
+			(void)ol_batch_put(batch, key, "vvvv", 4U);
+			(void)ol_db_commit(wdb, batch);
+			ol_batch_free(batch);
+		}
+		ol_db_close(wdb);
+		fd = open(path, O_RDWR | O_CLOEXEC);
+		if (fd < 0 || pwrite(fd, "#", 1U, st.st_size + 34) != 1) {
+			if (fd >= 0)
+				(void)close(fd);
+			return 1;
+		}
+		(void)close(fd);
+
+		wrap_alloc_count = 0;
+		wrap_alloc_fail_at = n;
+		wrap_alloc_armed = 1;
+		wdb = NULL;
+		damaged = 0U;
+		error = ol_db_open(path, OL_DB_WRITE, &wdb, &damaged);
+		wrap_alloc_armed = 0;
+		reached = wrap_alloc_count;
+
+		if (error == 0) {
+			if (damaged != 1U || ol_db_count(wdb, NULL) != 4U) {
+				fprintf(stderr, "oom_dmg: n=%ld open ok but dm=%u count=%zu\n",
+					n, damaged, ol_db_count(wdb, NULL));
+				ol_db_close(wdb);
+				free(val_buf);
+				free(chk_buf);
+				return 1;
+			}
+			ol_db_close(wdb);
+		} else {
+			wdb = NULL;
+			damaged = 0U;
+			if (ol_db_open(path, OL_DB_WRITE, &wdb, &damaged) != 0 ||
+			    damaged != 1U || ol_db_count(wdb, NULL) != 4U) {
+				fprintf(stderr, "oom_dmg: n=%ld recovery after ENOMEM failed dm=%u\n",
+					n, damaged);
+				ol_db_close(wdb);
+				free(val_buf);
+				free(chk_buf);
+				return 1;
+			}
+			ol_db_close(wdb);
+		}
+		if (reached < n)
+			break;
+	}
+
+	free(val_buf);
+	free(chk_buf);
+	return 0;
+}
 #endif

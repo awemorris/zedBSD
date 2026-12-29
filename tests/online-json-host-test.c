@@ -61,9 +61,13 @@ struct time_case {
 static int test_failures;
 
 static void fail_case(const char *group, const char *name, const char *detail);
+static uint32_t next_rand(uint32_t *state);
+static struct mj_value *build_random_tree(uint32_t *rng, unsigned depth, unsigned *budget);
 static void test_parse_table(void);
+static void test_escape_repairs(void);
 static void test_parse_limits(void);
 static void test_write_and_setters(void);
+static void test_write_validation(void);
 static void test_getters(void);
 static void test_integer_table(void);
 static void test_boolean_cases(void);
@@ -78,8 +82,10 @@ main(void)
 	/* Runs all table-driven and boundary test groups. */
 	test_failures = 0;
 	test_parse_table();
+	test_escape_repairs();
 	test_parse_limits();
 	test_write_and_setters();
+	test_write_validation();
 	test_getters();
 	test_integer_table();
 	test_boolean_cases();
@@ -143,7 +149,7 @@ test_parse_table(void)
 		{ "trailing_comma_root", "{},", 3U, EINVAL },
 		{ "trailing_nul", "{}\0", 3U, EINVAL },
 		{ "embedded_nul_string", "\"a\0b\"", 5U, EINVAL },
-		{ "escaped_nul", "\"\\u0000\"", 8U, EINVAL },
+		{ "escaped_nul", "\"\\u0000\"", 8U, 0 },
 		{ "raw_ctrl_01", "\"\x01\"", 3U, EINVAL },
 		{ "raw_ctrl_1f", "\"\x1f\"", 3U, EINVAL },
 		{ "trailing_comma_obj", "{\"a\":1,}", 8U, EINVAL },
@@ -159,8 +165,9 @@ test_parse_table(void)
 		{ "bad_literal", "tru", 3U, EINVAL },
 		{ "bad_escape", "\"\\x\"", 4U, EINVAL },
 		{ "short_unicode_esc", "\"\\u123\"", 7U, EINVAL },
-		{ "lone_high_surr_esc", "\"\\uD800\"", 8U, EINVAL },
-		{ "lone_low_surr_esc", "\"\\uDC00\"", 8U, EINVAL },
+		{ "lone_high_surr_esc", "\"\\uD800\"", 8U, 0 },
+		{ "lone_low_surr_esc", "\"\\uDC00\"", 8U, 0 },
+		{ "high_then_short_esc", "\"\\uD83D\\u123\"", 13U, EINVAL },
 		{ "utf8_overlong_2", "\"\xc0\xaf\"", 4U, EINVAL },
 		{ "utf8_overlong_c1", "\"\xc1\xbf\"", 4U, EINVAL },
 		{ "utf8_overlong_3", "\"\xe0\x80\xaf\"", 5U, EINVAL },
@@ -210,6 +217,410 @@ test_parse_table(void)
 		if (error != 0 && val != NULL)
 			fail_case("parse", cases[i].name, "returned error with non-NULL value");
 		mj_free(val);
+	}
+}
+
+/* Advances a deterministic 32-bit xorshift PRNG for random JSON tree generation. */
+static uint32_t
+next_rand(
+	uint32_t *state)
+{
+	uint32_t x;
+
+	x = *state;
+	x ^= x << 13U;
+	x ^= x >> 17U;
+	x ^= x << 5U;
+	*state = x;
+	return x;
+}
+
+/* Builds a bounded random mj_value tree for write-parse-write round-trip testing. */
+static struct mj_value *
+build_random_tree(
+	uint32_t *rng,
+	unsigned depth,
+	unsigned *budget)
+{
+	struct mj_value *node;
+	struct mj_value *child;
+	char key_buf[32];
+	char str_buf[64];
+	unsigned kind;
+	unsigned count;
+	unsigned i;
+	size_t len;
+	uint32_t r;
+	int64_t num;
+
+	/* Forces a scalar leaf when reaching max test depth or node budget. */
+	if (depth >= 5U || *budget == 0U)
+		kind = next_rand(rng) % 4U;
+	else
+		kind = next_rand(rng) % 6U;
+
+	if (kind == 0U) {
+		node = mj_new(MJ_LITERAL);
+		if (node == NULL)
+			return NULL;
+		r = next_rand(rng) % 3U;
+		if (r == 0U)
+			node->text = strdup("true");
+		else if (r == 1U)
+			node->text = strdup("false");
+		else
+			node->text = strdup("null");
+		if (node->text == NULL) {
+			mj_free(node);
+			return NULL;
+		}
+		return node;
+	}
+	if (kind == 1U) {
+		node = mj_new(MJ_NUMBER);
+		if (node == NULL)
+			return NULL;
+		r = next_rand(rng) % 5U;
+		if (r == 0U)
+			num = 0;
+		else if (r == 1U)
+			num = INT64_MAX;
+		else if (r == 2U)
+			num = INT64_MIN;
+		else
+			num = (int64_t)(int32_t)next_rand(rng);
+		(void)snprintf(str_buf, sizeof(str_buf), "%lld", (long long)num);
+		node->text = strdup(str_buf);
+		if (node->text == NULL) {
+			mj_free(node);
+			return NULL;
+		}
+		return node;
+	}
+	if (kind == 2U || kind == 3U) {
+		node = mj_new(MJ_STRING);
+		if (node == NULL)
+			return NULL;
+		len = (size_t)(next_rand(rng) % 16U);
+		for (i = 0U; i < len; i++) {
+			r = next_rand(rng) % 10U;
+			if (r == 0U)
+				str_buf[i] = '"';
+			else if (r == 1U)
+				str_buf[i] = '\\';
+			else if (r == 2U)
+				str_buf[i] = '\n';
+			else if (r == 3U)
+				str_buf[i] = '\x01';
+			else
+				str_buf[i] = (char)('a' + (next_rand(rng) % 26U));
+		}
+		if (next_rand(rng) % 3U == 0U) {
+			memcpy(str_buf + len, "\xe6\x97\xa5\xf0\x9f\x98\x80", 7U);
+			len += 7U;
+		}
+		str_buf[len] = '\0';
+		node->text = strdup(str_buf);
+		if (node->text == NULL) {
+			mj_free(node);
+			return NULL;
+		}
+		return node;
+	}
+	if (kind == 4U) {
+		node = mj_new(MJ_ARRAY);
+		if (node == NULL)
+			return NULL;
+		count = next_rand(rng) % 5U;
+		for (i = 0U; i < count && *budget > 0U; i++) {
+			(*budget)--;
+			child = build_random_tree(rng, depth + 1U, budget);
+			if (child == NULL) {
+				mj_free(node);
+				return NULL;
+			}
+			mj_append(node, child);
+		}
+		return node;
+	}
+
+	/* Builds an object with distinct keys so parsing order is preserved verbatim. */
+	node = mj_new(MJ_OBJECT);
+	if (node == NULL)
+		return NULL;
+	count = next_rand(rng) % 5U;
+	for (i = 0U; i < count && *budget > 0U; i++) {
+		(*budget)--;
+		(void)snprintf(key_buf, sizeof(key_buf), "k%u_%u", depth, i);
+		child = build_random_tree(rng, depth + 1U, budget);
+		if (child == NULL) {
+			mj_free(node);
+			return NULL;
+		}
+		if (mj_attach(node, key_buf, child) != 0) {
+			mj_free(child);
+			mj_free(node);
+			return NULL;
+		}
+	}
+	return node;
+}
+
+/* Verifies lone surrogate and \u0000 escape replacement in strings and object keys. */
+static void
+test_escape_repairs(void)
+{
+	static const struct {
+		const char *name;
+		const char *json;
+		const char *expected_key;
+		const char *expected_text;
+	} cases[] = {
+		{ "escaped_nul", "\"\\u0000\"", NULL, "\xef\xbf\xbd" },
+		{ "lone_high", "\"\\ud83d\"", NULL, "\xef\xbf\xbd" },
+		{ "lone_high_upper", "\"\\uD800\"", NULL, "\xef\xbf\xbd" },
+		{ "lone_low", "\"\\uDC00\"", NULL, "\xef\xbf\xbd" },
+		{ "nul_middle", "\"a\\u0000b\"", NULL, "a\xef\xbf\xbd" "b" },
+		{ "lone_at_end", "\"end\\ud83d\"", NULL, "end\xef\xbf\xbd" },
+		{ "valid_pair", "\"\\ud83d\\ude00\"", NULL, "\xf0\x9f\x98\x80" },
+		{ "high_then_pair", "\"\\ud83d\\ud83d\\ude00\"", NULL, "\xef\xbf\xbd\xf0\x9f\x98\x80" },
+		{ "two_lone_high", "\"\\ud83d\\ud83d\"", NULL, "\xef\xbf\xbd\xef\xbf\xbd" },
+		{ "two_lone_low", "\"\\ude00\\udc00\"", NULL, "\xef\xbf\xbd\xef\xbf\xbd" },
+		{ "reversed_pair", "\"\\ude00\\ud83d\"", NULL, "\xef\xbf\xbd\xef\xbf\xbd" },
+		{ "high_then_nul", "\"\\ud83d\\u0000\"", NULL, "\xef\xbf\xbd\xef\xbf\xbd" },
+		{ "escaped_backslash_surr", "\"\\\\ud83d\"", NULL, "\\ud83d" },
+		{ "escaped_backslash_nul", "\"\\\\u0000\"", NULL, "\\u0000" },
+		{ "escaped_bs_then_lone", "\"\\\\\\ud83d\"", NULL, "\\\xef\xbf\xbd" },
+		{ "bom_lone_high", "\xef\xbb\xbf\"\\ud83d\"", NULL, "\xef\xbf\xbd" },
+		{ "key_lone_high", "{\"\\ud83d\":\"v1\"}", "\xef\xbf\xbd", "v1" },
+		{ "key_escaped_nul", "{\"\\u0000\":\"v2\"}", "\xef\xbf\xbd", "v2" },
+		{ "key_high_then_pair", "{\"k\\ud83d\\ud83d\\ude00\":\"v3\"}", "k\xef\xbf\xbd\xf0\x9f\x98\x80", "v3" },
+		{ "key_escaped_bs", "{\"\\\\ud83d\":\"v4\"}", "\\ud83d", "v4" },
+		{ "key_valid_pair", "{\"\\ud83d\\ude00\":\"v5\"}", "\xf0\x9f\x98\x80", "v5" }
+	};
+	struct mj_value *val;
+	const char *got;
+	char *mut_in;
+	size_t i;
+	size_t count;
+	size_t len;
+	int error;
+
+	/* Parses each case from a mutable copy and verifies exact decoded bytes and immutability. */
+	count = sizeof(cases) / sizeof(cases[0]);
+	for (i = 0U; i < count; i++) {
+		len = strlen(cases[i].json);
+		mut_in = malloc(len + 1U);
+		if (mut_in == NULL) {
+			fail_case("escape", cases[i].name, "out of memory");
+			return;
+		}
+		memcpy(mut_in, cases[i].json, len + 1U);
+		val = NULL;
+		error = ol_json_parse(mut_in, len, &val);
+		if (memcmp(mut_in, cases[i].json, len) != 0)
+			fail_case("escape", cases[i].name, "input buffer was modified");
+		free(mut_in);
+		if (error != 0 || val == NULL) {
+			fail_case("escape", cases[i].name, "parse failed");
+			mj_free(val);
+			continue;
+		}
+		if (cases[i].expected_key == NULL) {
+			if (val->type != MJ_STRING || val->text == NULL ||
+			    strcmp(val->text, cases[i].expected_text) != 0)
+				fail_case("escape", cases[i].name, "decoded string mismatch");
+		} else {
+			got = ol_json_text(val, cases[i].expected_key);
+			if (got == NULL || strcmp(got, cases[i].expected_text) != 0)
+				fail_case("escape", cases[i].name, "decoded object key/value mismatch");
+		}
+		mj_free(val);
+	}
+}
+
+/* Exercises UTF-8 checks in ol_json_set_text, ol_json_write limits, and 2,000 random trees. */
+static void
+test_write_validation(void)
+{
+	struct mj_value *root;
+	struct mj_value *cur;
+	struct mj_value *child;
+	struct mj_value *parsed;
+	char *before;
+	char *after;
+	char *text1;
+	char *text2;
+	char *big_str;
+	size_t len_before;
+	size_t len_after;
+	size_t len1;
+	size_t len2;
+	uint32_t rng;
+	unsigned budget;
+	unsigned i;
+	int error;
+
+	/* Rejects Shift_JIS keys and values in ol_json_set_text without mutating object. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL) {
+		fail_case("write_val", "alloc", "out of memory");
+		return;
+	}
+	if (ol_json_set_text(root, "keep", "ok") != 0) {
+		fail_case("write_val", "seed", "set_text failed");
+		mj_free(root);
+		return;
+	}
+	before = NULL;
+	len_before = 0U;
+	if (ol_json_write(root, &before, &len_before) != 0) {
+		fail_case("write_val", "snapshot", "write failed");
+		mj_free(root);
+		return;
+	}
+	if (ol_json_set_text(root, "bad_val", "\x82\xa0\x82\xa2") != EINVAL)
+		fail_case("write_val", "sjis_val", "expected EINVAL");
+	if (ol_json_set_text(root, "\x93\xfa\x96\x7b", "ok") != EINVAL)
+		fail_case("write_val", "sjis_key", "expected EINVAL");
+	if (ol_json_set_text(root, "keep", "\x82\xa0") != EINVAL)
+		fail_case("write_val", "sjis_overwrite", "expected EINVAL");
+	after = NULL;
+	len_after = 0U;
+	if (ol_json_write(root, &after, &len_after) != 0 ||
+	    len_after != len_before ||
+	    memcmp(before, after, len_before) != 0)
+		fail_case("write_val", "object_unchanged", "object mutated after EINVAL");
+	free(before);
+	free(after);
+
+	/* Rejects Shift_JIS bytes inserted directly via mj_set during ol_json_write. */
+	if (mj_set(root, "direct", MJ_STRING, "\x82\xa0") != 0) {
+		fail_case("write_val", "mj_set_val", "mj_set failed");
+		mj_free(root);
+		return;
+	}
+	text1 = (char *)1;
+	len1 = 99U;
+	error = ol_json_write(root, &text1, &len1);
+	if (error != EINVAL || text1 != NULL || len1 != 0U)
+		fail_case("write_val", "write_direct_val", "expected EINVAL and NULL text");
+	mj_free(root);
+
+	root = mj_new(MJ_OBJECT);
+	if (root != NULL) {
+		if (mj_set(root, "\x93\xfa", MJ_STRING, "ok") == 0) {
+			text1 = (char *)1;
+			len1 = 99U;
+			error = ol_json_write(root, &text1, &len1);
+			if (error != EINVAL || text1 != NULL || len1 != 0U)
+				fail_case("write_val", "write_direct_key", "expected EINVAL and NULL text");
+		}
+		mj_free(root);
+	}
+
+	/* Rejects depth 33 tree on ol_json_write with EMSGSIZE and NULL output. */
+	root = mj_new(MJ_ARRAY);
+	cur = root;
+	for (i = 1U; i < OL_JSON_DEPTH_MAX + 1U && cur != NULL; i++) {
+		child = mj_new(MJ_ARRAY);
+		if (child == NULL)
+			break;
+		mj_append(cur, child);
+		cur = child;
+	}
+	text1 = (char *)1;
+	len1 = 99U;
+	error = ol_json_write(root, &text1, &len1);
+	if (error != EMSGSIZE || text1 != NULL || len1 != 0U)
+		fail_case("write_val", "write_depth_33", "expected EMSGSIZE and NULL text");
+	mj_free(root);
+
+	/* Rejects 200,001 values on ol_json_write with EMSGSIZE and NULL output. */
+	root = mj_new(MJ_ARRAY);
+	if (root != NULL) {
+		for (i = 0U; i < OL_JSON_VALUES_MAX; i++) {
+			child = mj_new(MJ_NUMBER);
+			if (child == NULL)
+				break;
+			child->text = strdup("0");
+			if (child->text == NULL) {
+				mj_free(child);
+				break;
+			}
+			mj_append(root, child);
+		}
+		text1 = (char *)1;
+		len1 = 99U;
+		error = ol_json_write(root, &text1, &len1);
+		if (error != EMSGSIZE || text1 != NULL || len1 != 0U)
+			fail_case("write_val", "write_values_200001", "expected EMSGSIZE and NULL text");
+		mj_free(root);
+	}
+
+	/* Rejects serialized output exceeding 16 MiB with EMSGSIZE and NULL output. */
+	big_str = malloc(1024U * 1024U + 1U);
+	root = mj_new(MJ_ARRAY);
+	if (big_str != NULL && root != NULL) {
+		memset(big_str, 'A', 1024U * 1024U);
+		big_str[1024U * 1024U] = '\0';
+		for (i = 0U; i < 17U; i++) {
+			child = mj_new(MJ_STRING);
+			if (child == NULL)
+				break;
+			child->text = strdup(big_str);
+			if (child->text == NULL) {
+				mj_free(child);
+				break;
+			}
+			mj_append(root, child);
+		}
+		text1 = (char *)1;
+		len1 = 99U;
+		error = ol_json_write(root, &text1, &len1);
+		if (error != EMSGSIZE || text1 != NULL || len1 != 0U)
+			fail_case("write_val", "write_over_16m", "expected EMSGSIZE and NULL text");
+	}
+	free(big_str);
+	mj_free(root);
+
+	/* Verifies 2,000 random trees satisfy write -> parse -> write byte equality. */
+	rng = 0x5eed1234U;
+	for (i = 0U; i < 2000U; i++) {
+		budget = 24U;
+		root = build_random_tree(&rng, 0U, &budget);
+		if (root == NULL) {
+			fail_case("write_val", "random_alloc", "out of memory");
+			return;
+		}
+		text1 = NULL;
+		len1 = 0U;
+		error = ol_json_write(root, &text1, &len1);
+		mj_free(root);
+		if (error != 0 || text1 == NULL) {
+			fail_case("write_val", "random_write1", "first write failed");
+			free(text1);
+			return;
+		}
+		parsed = NULL;
+		error = ol_json_parse(text1, len1, &parsed);
+		if (error != 0 || parsed == NULL) {
+			fail_case("write_val", "random_parse", "re-parse failed");
+			free(text1);
+			return;
+		}
+		text2 = NULL;
+		len2 = 0U;
+		error = ol_json_write(parsed, &text2, &len2);
+		mj_free(parsed);
+		if (error != 0 || text2 == NULL || len1 != len2 || memcmp(text1, text2, len1) != 0) {
+			fail_case("write_val", "random_write2", "round-trip text mismatch");
+			free(text1);
+			free(text2);
+			return;
+		}
+		free(text1);
+		free(text2);
 	}
 }
 

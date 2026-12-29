@@ -9,12 +9,17 @@
  * Append-only durable key-value store (db.h).
  *
  * The file starts with two identical 16-byte header copies carrying the magic
- * "OLDB0001" and an 8-byte per-file random nonce.  Every commit appends one
- * frame whose CRC-32 covers the nonce, payload length, strictly increasing
- * serial number and payload bytes, then calls fsync before updating the
- * in-memory sorted key index.  Compaction rewrites live keys in sorted order
- * into "<path>.new" with a fresh nonce and continuing serial numbers, flushes
- * the new file, renames it over the original, and flushes the directory.
+ * "OLDB0001" and an 8-byte per-file random nonce.  Every commit verifies the
+ * on-disk file size, appends one frame whose CRC-32 covers the nonce, payload
+ * length, strictly increasing serial number and payload bytes, calls fsync,
+ * and then updates both the in-memory sorted key index and any open watchers
+ * under the same writer lock.  Writer open checks the format version before
+ * touching any file, refuses newer format versions with ENOTSUP, always
+ * flushes the file and directory on a clean open, and persists damage across
+ * reopens in "<path>.damaged" until ol_db_damage_done clears it.  Compaction
+ * re-verifies every existing frame's CRC before rewriting live keys in sorted
+ * order into "<path>.new" within the file size ceiling, flushes the new file,
+ * renames it over the original, and flushes the directory.
  */
 
 #include "userland/desktop/libonline/db.h"
@@ -48,8 +53,12 @@
 #define DB_OP_DELETE		2U
 
 /* Compaction threshold, target frame size and backup retention limits. */
+#ifndef DB_COMPACT_MIN_SIZE
 #define DB_COMPACT_MIN_SIZE	(4U * 1024U * 1024U)
+#endif
+#ifndef DB_COMPACT_FRAME_TARGET
 #define DB_COMPACT_FRAME_TARGET	(1024U * 1024U)
+#endif
 #define DB_BAD_KEEP_MAX		3U
 
 /* IEEE 802.3 CRC-32 reflected polynomial and streaming buffer size. */
@@ -58,6 +67,10 @@
 
 /* Maximum decimal suffix tries when two backups fall in the same second. */
 #define DB_BAD_SUFFIX_MAX	1000U
+
+/* Per-watch pending limits before coalescing into a full-table rescan. */
+#define DB_WATCH_KEYS_MAX	20000U
+#define DB_WATCH_BYTES_MAX	(4U * 1024U * 1024U)
 
 /*
  * One live entry kept in the handle's sorted in-memory index.
@@ -139,11 +152,39 @@ struct db_bad_entry {
 };
 
 /*
+ * Per-watcher queue of distinct keys committed since the previous take.
+ *
+ * Protected by lock, which is strictly inner to ol_db.lock so take, wait and
+ * stop never touch the database lock.  keys holds NUL-terminated copies whose
+ * ownership transfers directly to ol_db_changes on take without allocating;
+ * buckets is an open-addressed hash table storing (index + 1) into keys for
+ * O(1) deduplication.
+ */
+struct ol_db_watch {
+	struct ol_db *db;
+	struct ol_db_watch *next;
+	struct ol_db_watch *prev;
+	pthread_mutex_t lock;
+	pthread_cond_t cond;
+	char **keys;
+	size_t key_count;
+	size_t key_cap;
+	size_t key_bytes;
+	size_t *buckets;
+	size_t bucket_cap;
+	uint64_t serial;
+	int all;
+	int has_changes;
+	int stopped;
+};
+
+/*
  * An open database handle, safe for concurrent use across threads.
  *
  * lock protects every mutable field and keeps fd open while pread runs.
  * broken becomes 1 after an fsync or ftruncate failure on a writer handle,
  * after which operations fail with EIO until the handle is reopened.
+ * watches lists open ol_db_watch instances linked under lock.
  */
 struct ol_db {
 	pthread_rwlock_t lock;
@@ -164,6 +205,7 @@ struct ol_db {
 	char *base_name;
 	struct db_entry *entries;
 	size_t count;
+	struct ol_db_watch *watches;
 };
 
 /*
@@ -183,6 +225,11 @@ extern int ol_db_test_rename(const char *old_path, const char *new_path);
 extern void ol_db_test_compact_stage(int stage);
 #endif
 
+#ifdef OL_DB_TEST_OPEN_HOOK
+extern int ol_db_test_open(const char *path, int flags, mode_t mode);
+#endif
+
+static int db_sys_open(const char *path, int flags, mode_t mode);
 static ssize_t db_sys_pwrite(int fd, const void *buf, size_t count, off_t offset);
 static int db_sys_fsync(int fd);
 static int db_sys_ftruncate(int fd, off_t length);
@@ -205,7 +252,12 @@ static int db_fsync_dir(const char *dir_path);
 static int db_split_path(const char *path, char **dir_out, char **base_out);
 static char *db_join_suffix(const char *prefix, const char *suffix);
 static void db_build_header(unsigned char header[DB_HEADER_LEN], const unsigned char nonce[DB_NONCE_LEN]);
+static int db_bytes_all_zero(const unsigned char *bytes, size_t length);
+static int db_is_version_magic(const unsigned char magic[DB_HEADER_MAGIC_LEN]);
+static int db_header_is_newer_version(const unsigned char *bytes, size_t length);
 static int db_header_is_truncated_prefix(const unsigned char *bytes, size_t length);
+static int db_check_damaged_marker(const struct ol_db *db, int *exists_out);
+static int db_create_damaged_marker(const struct ol_db *db);
 static void db_entries_free(struct db_entry *entries, size_t count);
 static void db_load_list_free(struct db_load_list *list);
 static int db_load_list_push(struct db_load_list *list, unsigned op, const unsigned char *key, uint16_t key_len, uint64_t val_offset, uint32_t val_len);
@@ -216,12 +268,14 @@ static int db_validate_payload(const unsigned char *payload, size_t payload_len)
 static int db_decode_frame_into(const unsigned char *payload, size_t payload_len, uint64_t payload_offset, struct db_load_list *list);
 static int db_read_valid_frame(int fd, uint64_t pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t min_serial, uint32_t *payload_len_out, uint64_t *serial_out, unsigned char **buf_ptr, size_t *buf_cap);
 static int db_find_next_frame(int fd, uint64_t start_pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t min_serial, uint64_t *found_pos, uint32_t *payload_len_out, uint64_t *serial_out, unsigned char **buf_ptr, size_t *buf_cap);
+static int db_bad_tail_shows_more(int fd, uint64_t pos, uint64_t file_size, uint64_t prev_serial, int *more_out);
+static int db_verify_frames(int fd, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t expected_serial);
 static int db_build_index_from_list(struct db_load_list *list, struct db_entry **entries_out, size_t *count_out, uint64_t *live_bytes_out);
 static int db_merge_list_into_index(struct ol_db *db, struct db_load_list *list);
 static int db_choose_damaged_nonce(int fd, uint64_t file_size, const unsigned char header[DB_HEADER_LEN], unsigned char nonce_out[DB_NONCE_LEN], int *found_out);
 static int db_scan_reader(int fd, uint64_t start_pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t start_serial, struct db_load_list *list, uint64_t *end_pos_out, uint64_t *end_serial_out);
 static int db_backup_bad_file(const struct ol_db *db, int src_fd, uint64_t file_size, char **created_path_out);
-static void db_prune_bad_files(const struct ol_db *db);
+static void db_prune_bad_files(const struct ol_db *db, const char *keep_name);
 static int db_write_compacted(struct ol_db *db, int src_fd, struct db_entry *entries, size_t count, uint64_t start_serial, int write_empty_serial, int *new_fd_out, struct stat *new_st_out, unsigned char new_nonce_out[DB_NONCE_LEN], uint64_t *new_size_out, uint64_t *new_serial_out, uint64_t **new_offsets_out);
 static int db_compact_locked(struct ol_db *db);
 static int db_open_writer(struct ol_db *db, unsigned *damaged_out);
@@ -229,15 +283,24 @@ static int db_open_reader(struct ol_db *db);
 static int db_refresh_reopen_locked(struct ol_db *db);
 static size_t db_lower_bound(const struct db_entry *entries, size_t count, const char *key, size_t key_len);
 static size_t db_upper_bound(const struct db_entry *entries, size_t count, const char *key, size_t key_len);
+static uint64_t db_hash_key(const char *key, size_t key_len);
+static void db_watch_discard_keys_locked(struct ol_db_watch *watch);
+static void db_watch_set_all_locked(struct ol_db_watch *watch);
+static int db_watch_grow_buckets_locked(struct ol_db_watch *watch, size_t need_entries);
+static void db_watch_add_key_locked(struct ol_db_watch *watch, const char *key, size_t key_len);
+static void db_watches_notify_locked(struct ol_db *db, const struct db_batch_item *const *uniq, size_t uniq_count, uint64_t serial);
 
 /*
  * Opens a database file for reading or writing.
  *
- * When OL_DB_WRITE is set, removes any leftover ".new" file, truncates an
- * incomplete or zeroed tail without marking damage, or backs up a damaged
- * file to "<path>.bad-<seconds>" and rewrites all recoverable frames with
- * *damaged set to 1.  Without OL_DB_WRITE, opens read-only and never modifies
- * the file.
+ * Refuses files created by a newer format version with ENOTSUP without
+ * modifying any file.  When OL_DB_WRITE is set, removes any leftover ".new"
+ * file, checks for an existing "<path>.damaged" marker, treats empty or
+ * unfinished headers as new files, truncates an incomplete final frame without
+ * marking damage, always flushes the file and directory before returning on
+ * the clean path, or persists "<path>.damaged", copies the damaged file to
+ * "<path>.bad-<seconds>", and rewrites recoverable frames with *damaged set
+ * to 1.  Without OL_DB_WRITE, opens read-only and never modifies the file.
  */
 int
 ol_db_open(
@@ -323,6 +386,52 @@ fail:
 }
 
 /*
+ * Clears the persistent damage marker once the caller has saved recovery work.
+ *
+ * Removes "<path>.damaged" and flushes the parent directory without taking
+ * the table lock.  Returns 0 when no marker is present, EROFS on a reader
+ * handle, or an errno if unlinking or flushing fails.
+ */
+int
+ol_db_damage_done(
+	struct ol_db *db)
+{
+	char *dmg_path;
+	int unlink_result;
+	int error;
+
+	/* Rejects a NULL handle and read-only handles. */
+	if (db == NULL)
+		return EINVAL;
+	if ((db->flags & OL_DB_WRITE) == 0U)
+		return EROFS;
+
+	/* Builds the sibling marker path "<path>.damaged". */
+	dmg_path = db_join_suffix(db->path, ".damaged");
+	if (dmg_path == NULL)
+		return ENOMEM;
+
+	/* Removes the marker if present; an absent marker is already clear. */
+	unlink_result = unlink(dmg_path);
+	error = 0;
+	if (unlink_result != 0)
+		error = errno;
+	free(dmg_path);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Flushes the parent directory so marker removal survives power loss. */
+	error = db_fsync_dir(db->dir_path);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: subsequent opens will no longer report prior damage. */
+	return 0;
+}
+
+/*
  * Closes a database handle and releases all memory and file descriptors.
  */
 void
@@ -363,6 +472,7 @@ ol_db_refresh(
 	uint64_t file_size;
 	uint64_t new_offset;
 	uint64_t new_serial;
+	int had_header;
 	int stat_result;
 	int error;
 
@@ -403,12 +513,12 @@ ol_db_refresh(
 		return EINVAL;
 	}
 
-	/* Waits without reporting a change if the writer has not finished the initial header. */
+	/* Waits without reporting a change if the file is still too short to hold a magic. */
 	file_size = (uint64_t)path_st.st_size;
 	if (path_st.st_dev == db->dev &&
 	    path_st.st_ino == db->ino &&
 	    db->has_header == 0 &&
-	    file_size < DB_HEADER_LEN) {
+	    file_size < DB_HEADER_MAGIC_LEN) {
 		(void)pthread_rwlock_unlock(&db->lock);
 		return 0;
 	}
@@ -418,13 +528,16 @@ ol_db_refresh(
 	    path_st.st_ino != db->ino ||
 	    file_size < db->read_offset ||
 	    db->has_header == 0) {
+		had_header = db->has_header;
 		error = db_refresh_reopen_locked(db);
 		if (error != 0) {
 			(void)pthread_rwlock_unlock(&db->lock);
 			return error;
 		}
-		if (changed != NULL)
-			*changed = 1U;
+		if (changed != NULL) {
+			if (had_header != 0 || db->has_header != 0)
+				*changed = 1U;
+		}
 		(void)pthread_rwlock_unlock(&db->lock);
 		return 0;
 	}
@@ -963,6 +1076,7 @@ ol_db_commit(
 {
 	const struct db_batch_item **sorted;
 	const struct db_batch_item **uniq;
+	struct stat st;
 	uint64_t *rel_val_offsets;
 	char **new_keys;
 	struct db_entry *new_entries;
@@ -981,6 +1095,7 @@ ol_db_commit(
 	uint64_t dead_bytes;
 	uint32_t crc;
 	int cmp;
+	int stat_result;
 	int trunc_result;
 	int sync_result;
 	int error;
@@ -1100,7 +1215,8 @@ ol_db_commit(
 
 	/* Checks the file size limit, trying compaction first if dead bytes exist. */
 	frame_size = DB_FRAME_HEADER_LEN + payload_len;
-	if ((uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
+	if (db->file_size >= OL_DB_FILE_MAX ||
+	    (uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
 		dead_bytes = 0U;
 		if (db->file_size > DB_HEADER_LEN + db->live_bytes)
 			dead_bytes = db->file_size - DB_HEADER_LEN - db->live_bytes;
@@ -1110,7 +1226,8 @@ ol_db_commit(
 			error = EIO;
 			goto fail;
 		}
-		if ((uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
+		if (db->file_size >= OL_DB_FILE_MAX ||
+		    (uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
 			error = ENOSPC;
 			goto fail;
 		}
@@ -1194,6 +1311,14 @@ ol_db_commit(
 	crc = db_frame_crc(db->nonce, frame_buf, frame_buf + DB_FRAME_HEADER_LEN, payload_len);
 	db_put32(frame_buf + 16U, crc);
 
+	/* Verifies the on-disk file size still matches before appending a frame. */
+	stat_result = fstat(db->fd, &st);
+	if (stat_result != 0 || st.st_size < 0 || (uint64_t)st.st_size != db->file_size) {
+		db->broken = 1;
+		error = EIO;
+		goto fail;
+	}
+
 	/* Appends the frame with pwrite; rolls back the file length on write failure. */
 	frame_offset = db->file_size;
 	error = db_pwrite_all(db->fd, frame_buf, frame_size, frame_offset);
@@ -1274,6 +1399,10 @@ ol_db_commit(
 	db->read_offset = db->file_size;
 	db->serial = new_serial;
 
+	/* Notifies open watches under the same writer lock so commits remain atomic. */
+	if (db->watches != NULL)
+		db_watches_notify_locked(db, uniq, uniq_count, new_serial);
+
 	/* Releases temporary commit buffers. */
 	free(frame_buf);
 	free(rel_val_offsets);
@@ -1317,6 +1446,370 @@ fail:
 
 	/* Reports why the commit did not complete. */
 	return error;
+}
+
+/*
+ * Opens a change watcher on a writer handle.
+ *
+ * The watcher receives every distinct key committed after it is opened; its
+ * first ol_db_watch_take always reports all = 1 so the caller initializes its
+ * in-memory mirror from the full table.  Returns EROFS on a reader handle.
+ */
+int
+ol_db_watch_open(
+	struct ol_db *db,
+	struct ol_db_watch **watch)
+{
+	struct ol_db_watch *created;
+	pthread_condattr_t cond_attr;
+	int attr_ready;
+	int lock_ready;
+	int cond_ready;
+	int error;
+
+	/* Validates arguments and clears output before allocating. */
+	if (watch == NULL)
+		return EINVAL;
+	*watch = NULL;
+	if (db == NULL)
+		return EINVAL;
+
+	/* Allocates the watcher structure. */
+	created = calloc(1U, sizeof(*created));
+	if (created == NULL)
+		return ENOMEM;
+
+	/* Initializes the watcher's private mutex and monotonic condition variable. */
+	lock_ready = 0;
+	cond_ready = 0;
+	attr_ready = 0;
+	error = pthread_mutex_init(&created->lock, NULL);
+	if (error != 0)
+		goto fail;
+	lock_ready = 1;
+
+	error = pthread_condattr_init(&cond_attr);
+	if (error != 0)
+		goto fail;
+	attr_ready = 1;
+
+	error = pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC);
+	if (error != 0)
+		goto fail;
+
+	error = pthread_cond_init(&created->cond, &cond_attr);
+	(void)pthread_condattr_destroy(&cond_attr);
+	attr_ready = 0;
+	if (error != 0)
+		goto fail;
+	cond_ready = 1;
+
+	/* Links the watcher onto the writer handle under db->lock. */
+	error = pthread_rwlock_wrlock(&db->lock);
+	if (error != 0)
+		goto fail;
+
+	/* Refuses watchers on read-only or broken handles. */
+	if ((db->flags & OL_DB_WRITE) == 0U) {
+		(void)pthread_rwlock_unlock(&db->lock);
+		error = EROFS;
+		goto fail;
+	}
+	if (db->broken != 0) {
+		(void)pthread_rwlock_unlock(&db->lock);
+		error = EIO;
+		goto fail;
+	}
+
+	/* Seeds the watcher so the very first take requests a full scan. */
+	created->db = db;
+	created->all = 1;
+	created->has_changes = 1;
+	created->serial = db->serial;
+	created->next = db->watches;
+	created->prev = NULL;
+	if (db->watches != NULL)
+		db->watches->prev = created;
+	db->watches = created;
+
+	(void)pthread_rwlock_unlock(&db->lock);
+
+	*watch = created;
+
+	/* Succeeded: caller owns *watch and closes it before ol_db_close. */
+	return 0;
+
+fail:
+	if (attr_ready != 0)
+		(void)pthread_condattr_destroy(&cond_attr);
+	if (cond_ready != 0)
+		(void)pthread_cond_destroy(&created->cond);
+	if (lock_ready != 0)
+		(void)pthread_mutex_destroy(&created->lock);
+	free(created);
+
+	/* Reports why the watcher could not be created. */
+	return error;
+}
+
+/*
+ * Transfers all pending committed keys from a watcher to the caller without
+ * allocating or waiting on the database lock.
+ *
+ * Returns 1 when changes were transferred (which the caller frees with
+ * ol_db_changes_clear) or 0 when nothing has been committed since the last
+ * take.
+ */
+int
+ol_db_watch_take(
+	struct ol_db_watch *watch,
+	struct ol_db_changes *changes)
+{
+	int error;
+
+	/* Always clears the output structure first. */
+	if (changes != NULL) {
+		changes->keys = NULL;
+		changes->count = 0U;
+		changes->all = 0;
+		changes->serial = 0U;
+	}
+	if (watch == NULL || changes == NULL)
+		return 0;
+
+	/* Takes only the watcher's own mutex, never db->lock. */
+	error = pthread_mutex_lock(&watch->lock);
+	if (error != 0)
+		return 0;
+
+	/* Reports nothing when no commit has arrived since the last take. */
+	if (watch->has_changes == 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return 0;
+	}
+
+	/* Transfers accumulated keys directly to the caller without allocation. */
+	changes->all = watch->all;
+	changes->serial = watch->serial;
+	if (watch->all == 0) {
+		changes->keys = watch->keys;
+		changes->count = watch->key_count;
+		watch->keys = NULL;
+		watch->key_count = 0U;
+		watch->key_cap = 0U;
+		watch->key_bytes = 0U;
+		free(watch->buckets);
+		watch->buckets = NULL;
+		watch->bucket_cap = 0U;
+	}
+	watch->all = 0;
+	watch->has_changes = 0;
+
+	(void)pthread_mutex_unlock(&watch->lock);
+
+	/* Succeeded: caller owns the transferred change set. */
+	return 1;
+}
+
+/*
+ * Waits until a watcher has changes ready to take, the timeout expires, or
+ * ol_db_watch_stop is called.
+ *
+ * Pass milliseconds == -1 to wait without a timeout.  Returns 0 when changes
+ * are ready, ETIMEDOUT on timeout, or ECANCELED once stopped.
+ */
+int
+ol_db_watch_wait(
+	struct ol_db_watch *watch,
+	int64_t milliseconds)
+{
+	struct timespec deadline;
+	int64_t add_sec;
+	int64_t add_nsec;
+	int infinite;
+	int was_stopped;
+	int wait_err;
+	int error;
+
+	/* Validates arguments before locking. */
+	if (watch == NULL || milliseconds < -1)
+		return EINVAL;
+
+	/* Locks only the watcher's own mutex. */
+	error = pthread_mutex_lock(&watch->lock);
+	if (error != 0)
+		return error;
+
+	/* Returns immediately if already stopped or changes are already queued. */
+	if (watch->stopped != 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return ECANCELED;
+	}
+	if (watch->has_changes != 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return 0;
+	}
+	if (milliseconds == 0) {
+		(void)pthread_mutex_unlock(&watch->lock);
+		return ETIMEDOUT;
+	}
+
+	/* Computes the monotonic deadline once for bounded waits. */
+	infinite = 0;
+	if (milliseconds < 0) {
+		infinite = 1;
+	} else {
+		(void)clock_gettime(CLOCK_MONOTONIC, &deadline);
+		add_sec = milliseconds / 1000LL;
+		add_nsec = (milliseconds % 1000LL) * 1000000LL;
+		if (add_sec > (int64_t)(INT64_MAX - (int64_t)deadline.tv_sec - 1LL)) {
+			infinite = 1;
+		} else {
+			deadline.tv_sec += (time_t)add_sec;
+			deadline.tv_nsec += (long)add_nsec;
+			if (deadline.tv_nsec >= 1000000000L) {
+				deadline.tv_sec += 1;
+				deadline.tv_nsec -= 1000000000L;
+			}
+		}
+	}
+
+	/* Waits until stopped, notified of commits, or the deadline passes. */
+	while (watch->stopped == 0 && watch->has_changes == 0) {
+		if (infinite != 0) {
+			wait_err = pthread_cond_wait(&watch->cond, &watch->lock);
+		} else {
+			wait_err = pthread_cond_timedwait(&watch->cond, &watch->lock, &deadline);
+			if (wait_err == ETIMEDOUT) {
+				if (watch->stopped != 0 || watch->has_changes != 0)
+					break;
+				(void)pthread_mutex_unlock(&watch->lock);
+				return ETIMEDOUT;
+			}
+		}
+		if (wait_err != 0 && wait_err != EINTR) {
+			(void)pthread_mutex_unlock(&watch->lock);
+			return wait_err;
+		}
+	}
+
+	was_stopped = watch->stopped;
+	(void)pthread_mutex_unlock(&watch->lock);
+
+	/* Reports cancellation if stop woke or preceded the return. */
+	if (was_stopped != 0)
+		return ECANCELED;
+
+	/* Succeeded: changes are ready for ol_db_watch_take. */
+	return 0;
+}
+
+/*
+ * Permanently wakes all current and future ol_db_watch_wait calls with ECANCELED.
+ */
+void
+ol_db_watch_stop(
+	struct ol_db_watch *watch)
+{
+	int error;
+
+	/* Accepts NULL as a no-op. */
+	if (watch == NULL)
+		return;
+
+	/* Sets stopped under the watcher's mutex and wakes every waiting thread. */
+	error = pthread_mutex_lock(&watch->lock);
+	if (error != 0)
+		return;
+
+	watch->stopped = 1;
+	(void)pthread_cond_broadcast(&watch->cond);
+
+	(void)pthread_mutex_unlock(&watch->lock);
+}
+
+/*
+ * Unlinks and destroys a watcher after all threads using it have finished.
+ *
+ * Must be called before ol_db_close on the owning database handle.
+ */
+void
+ol_db_watch_close(
+	struct ol_db_watch *watch)
+{
+	struct ol_db *db;
+	int error;
+
+	/* Accepts NULL as a no-op. */
+	if (watch == NULL)
+		return;
+
+	/* Unlinks the watcher from its owning database handle under db->lock. */
+	db = watch->db;
+	error = pthread_rwlock_wrlock(&db->lock);
+	if (error == 0) {
+		if (watch->prev != NULL)
+			watch->prev->next = watch->next;
+		else
+			db->watches = watch->next;
+		if (watch->next != NULL)
+			watch->next->prev = watch->prev;
+		watch->prev = NULL;
+		watch->next = NULL;
+		(void)pthread_rwlock_unlock(&db->lock);
+	}
+
+	/* Releases queued keys, hash table and synchronization primitives. */
+	db_watch_discard_keys_locked(watch);
+	(void)pthread_cond_destroy(&watch->cond);
+	(void)pthread_mutex_destroy(&watch->lock);
+	free(watch);
+}
+
+/*
+ * Releases the key array transferred by ol_db_watch_take and resets *changes.
+ */
+void
+ol_db_changes_clear(
+	struct ol_db_changes *changes)
+{
+	size_t i;
+
+	/* Accepts NULL as a no-op. */
+	if (changes == NULL)
+		return;
+
+	/* Frees every owned key string and the pointer array. */
+	if (changes->keys != NULL) {
+		for (i = 0U; i < changes->count; i++)
+			free(changes->keys[i]);
+		free(changes->keys);
+	}
+	changes->keys = NULL;
+	changes->count = 0U;
+	changes->all = 0;
+	changes->serial = 0U;
+}
+
+/* Calls open or the test build's injected replacement. */
+static int
+db_sys_open(
+	const char *path,
+	int flags,
+	mode_t mode)
+{
+	int fd;
+
+#ifdef OL_DB_TEST_OPEN_HOOK
+	/* Delegates to the test build's fault-injecting open. */
+	fd = ol_db_test_open(path, flags, mode);
+#else
+	/* Opens the path directly with the requested flags and mode. */
+	fd = open(path, flags, mode);
+#endif
+
+	/* Reports the opened descriptor or -1 with errno set. */
+	return fd;
 }
 
 /* Calls pwrite or the test build's injected replacement. */
@@ -1875,6 +2368,103 @@ db_build_header(
 	memcpy(header + DB_HEADER_COPY_LEN, header, DB_HEADER_COPY_LEN);
 }
 
+/* Tells whether every byte in bytes[0..length-1] is zero. */
+static int
+db_bytes_all_zero(
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t i;
+
+	/* Scans every byte for any nonzero value. */
+	for (i = 0U; i < length; i++) {
+		if (bytes[i] != 0U)
+			return 0;
+	}
+
+	/* All bytes are zero. */
+	return 1;
+}
+
+/* Tells whether 8 bytes have the form "OLDB" followed by four ASCII digits. */
+static int
+db_is_version_magic(
+	const unsigned char magic[DB_HEADER_MAGIC_LEN])
+{
+	size_t i;
+
+	/* Checks the fixed 4-byte ASCII prefix. */
+	if (magic[0] != 'O' || magic[1] != 'L' || magic[2] != 'D' || magic[3] != 'B')
+		return 0;
+
+	/* Checks that the trailing four version bytes are ASCII digits. */
+	for (i = 4U; i < DB_HEADER_MAGIC_LEN; i++) {
+		if (magic[i] < '0' || magic[i] > '9')
+			return 0;
+	}
+
+	/* Matches the versioned header magic pattern. */
+	return 1;
+}
+
+/*
+ * Tells whether a file header belongs to a format version other than OLDB0001.
+ *
+ * For files of 8 to 31 bytes only the leading 8 bytes are inspected; for files
+ * of 32 bytes or more both 16-byte copies are checked.  If neither copy is
+ * OLDB0001 and at least one copy is "OLDB" plus four digits, returns 1 so the
+ * caller refuses the file with ENOTSUP without modifying it.
+ */
+static int
+db_header_is_newer_version(
+	const unsigned char *bytes,
+	size_t length)
+{
+	int c0_v1;
+	int c1_v1;
+	int c0_ver;
+	int c1_ver;
+	int cmp;
+
+	/* Files shorter than the 8-byte magic cannot identify a format version. */
+	if (length < DB_HEADER_MAGIC_LEN)
+		return 0;
+
+	/* Inspects the first copy's 8-byte magic. */
+	cmp = memcmp(bytes, db_header_magic, DB_HEADER_MAGIC_LEN);
+	c0_v1 = 0;
+	if (cmp == 0)
+		c0_v1 = 1;
+	c0_ver = db_is_version_magic(bytes);
+
+	/* For 8..31 byte files, inspects only the leading 8 bytes. */
+	if (length < DB_HEADER_LEN) {
+		if (c0_v1 != 0)
+			return 0;
+		if (c0_ver != 0)
+			return 1;
+		return 0;
+	}
+
+	/* Inspects the second copy's 8-byte magic for full 32-byte headers. */
+	cmp = memcmp(bytes + DB_HEADER_COPY_LEN, db_header_magic, DB_HEADER_MAGIC_LEN);
+	c1_v1 = 0;
+	if (cmp == 0)
+		c1_v1 = 1;
+	c1_ver = db_is_version_magic(bytes + DB_HEADER_COPY_LEN);
+
+	/* Any OLDB0001 copy means this file is our version (possibly damaged). */
+	if (c0_v1 != 0 || c1_v1 != 0)
+		return 0;
+
+	/* Another OLDBdddd version with no OLDB0001 copy must be left untouched. */
+	if (c0_ver != 0 || c1_ver != 0)
+		return 1;
+
+	/* Not a recognized newer format version. */
+	return 0;
+}
+
 /* Tells whether a short file (< 32 bytes) looks like an unfinished initial header. */
 static int
 db_header_is_truncated_prefix(
@@ -1887,13 +2477,7 @@ db_header_is_truncated_prefix(
 	int second_zero;
 
 	/* Accepts an all-zero partial header. */
-	all_zero = 1;
-	for (i = 0U; i < length; i++) {
-		if (bytes[i] != 0U) {
-			all_zero = 0;
-			break;
-		}
-	}
+	all_zero = db_bytes_all_zero(bytes, length);
 	if (all_zero != 0)
 		return 1;
 
@@ -1908,13 +2492,7 @@ db_header_is_truncated_prefix(
 
 	/* Verifies any bytes present in the second copy match the first copy or are zero. */
 	if (length > DB_HEADER_COPY_LEN) {
-		second_zero = 1;
-		for (i = DB_HEADER_COPY_LEN; i < length; i++) {
-			if (bytes[i] != 0U) {
-				second_zero = 0;
-				break;
-			}
-		}
+		second_zero = db_bytes_all_zero(bytes + DB_HEADER_COPY_LEN, length - DB_HEADER_COPY_LEN);
 		if (second_zero == 0) {
 			for (i = DB_HEADER_COPY_LEN; i < length; i++) {
 				if (bytes[i] != bytes[i - DB_HEADER_COPY_LEN])
@@ -1925,6 +2503,86 @@ db_header_is_truncated_prefix(
 
 	/* Succeeded: bytes are consistent with truncation before the first commit. */
 	return 1;
+}
+
+/* Checks with lstat whether "<path>.damaged" exists, failing on errors other than ENOENT. */
+static int
+db_check_damaged_marker(
+	const struct ol_db *db,
+	int *exists_out)
+{
+	struct stat st;
+	char *dmg_path;
+	int stat_result;
+	int error;
+
+	/* Initializes the output flag before checking the filesystem. */
+	*exists_out = 0;
+
+	/* Builds the sibling marker path "<path>.damaged". */
+	dmg_path = db_join_suffix(db->path, ".damaged");
+	if (dmg_path == NULL)
+		return ENOMEM;
+
+	/* Probes marker existence without following symbolic links. */
+	stat_result = lstat(dmg_path, &st);
+	error = 0;
+	if (stat_result != 0)
+		error = errno;
+	free(dmg_path);
+	if (stat_result == 0) {
+		*exists_out = 1;
+		return 0;
+	}
+	if (error == ENOENT)
+		return 0;
+
+	/* Propagates unexpected filesystem errors so open refuses the table. */
+	return error;
+}
+
+/* Creates and durably flushes the empty "<path>.damaged" marker and its directory. */
+static int
+db_create_damaged_marker(
+	const struct ol_db *db)
+{
+	char *dmg_path;
+	int dmg_fd;
+	int sync_result;
+	int close_result;
+	int error;
+
+	/* Builds the sibling marker path "<path>.damaged". */
+	dmg_path = db_join_suffix(db->path, ".damaged");
+	if (dmg_path == NULL)
+		return ENOMEM;
+
+	/* Opens or creates the empty 0600 marker without truncating an existing one. */
+	dmg_fd = db_sys_open(dmg_path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	error = 0;
+	if (dmg_fd < 0)
+		error = errno;
+	free(dmg_path);
+	if (dmg_fd < 0)
+		return error;
+
+	/* Flushes the marker file and checks both fsync and close. */
+	sync_result = db_sys_fsync(dmg_fd);
+	if (sync_result != 0)
+		error = errno;
+	close_result = close(dmg_fd);
+	if (error == 0 && close_result != 0)
+		error = errno;
+	if (error != 0)
+		return error;
+
+	/* Flushes the parent directory so the marker survives power loss before rename. */
+	error = db_fsync_dir(db->dir_path);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the persistent damage marker is durable on disk. */
+	return 0;
 }
 
 /* Frees a live index array and every key string it owns. */
@@ -2367,6 +3025,120 @@ db_find_next_frame(
 
 	/* Reports that no valid frame follows start_pos. */
 	return ENOENT;
+}
+
+/*
+ * Checks whether a corrupted frame at pos has a readable header whose declared
+ * end lies strictly before file_size, proving further frames followed it.
+ */
+static int
+db_bad_tail_shows_more(
+	int fd,
+	uint64_t pos,
+	uint64_t file_size,
+	uint64_t prev_serial,
+	int *more_out)
+{
+	unsigned char hdr[DB_FRAME_HEADER_LEN];
+	uint32_t magic;
+	uint32_t payload_len;
+	uint64_t serial;
+	uint32_t reserved;
+	uint64_t frame_end;
+	int error;
+
+	/* Defaults to false when fewer than 24 header bytes remain. */
+	*more_out = 0;
+	if (pos > file_size || file_size - pos < DB_FRAME_HEADER_LEN)
+		return 0;
+
+	/* Reads the candidate frame header at pos. */
+	error = db_pread_all(fd, hdr, DB_FRAME_HEADER_LEN, pos);
+	if (error != 0)
+		return error;
+
+	/* Requires a valid magic, zero reserved word, bounded length and next serial. */
+	magic = db_get32(hdr);
+	payload_len = db_get32(hdr + 4U);
+	serial = db_get64(hdr + 8U);
+	reserved = db_get32(hdr + 20U);
+	if (magic != DB_FRAME_MAGIC || reserved != 0U || payload_len > OL_DB_PAYLOAD_MAX)
+		return 0;
+	if (prev_serial == UINT64_MAX || serial != prev_serial + 1U)
+		return 0;
+
+	/* Sets *more_out when bytes remain past this frame's declared end. */
+	frame_end = pos + (uint64_t)DB_FRAME_HEADER_LEN + (uint64_t)payload_len;
+	if (frame_end < file_size)
+		*more_out = 1;
+
+	/* Succeeded: header inspection completed. */
+	return 0;
+}
+
+/*
+ * Re-verifies every frame from the header to file_size before compaction.
+ *
+ * Returns 0 when all frames match their nonce-keyed CRC-32 and end at
+ * file_size with expected_serial, ENOMEM on scratch allocation failure, or
+ * EBADMSG/errno if any frame or size check fails.
+ */
+static int
+db_verify_frames(
+	int fd,
+	uint64_t file_size,
+	const unsigned char nonce[DB_NONCE_LEN],
+	uint64_t expected_serial)
+{
+	struct stat st;
+	unsigned char *buf;
+	size_t buf_cap;
+	uint64_t pos;
+	uint64_t serial;
+	uint64_t frame_serial;
+	uint32_t payload_len;
+	int stat_result;
+	int error;
+
+	/* Confirms the on-disk file length still matches file_size. */
+	stat_result = fstat(fd, &st);
+	if (stat_result != 0)
+		return errno;
+	if (st.st_size < 0 || (uint64_t)st.st_size != file_size)
+		return EBADMSG;
+	if (file_size < DB_HEADER_LEN)
+		return EBADMSG;
+
+	/* Walks every frame in sequence and checks its CRC-32 and record layout. */
+	buf = NULL;
+	buf_cap = 0U;
+	pos = DB_HEADER_LEN;
+	serial = 0U;
+	while (pos < file_size) {
+		error = db_read_valid_frame(fd,
+					    pos,
+					    file_size,
+					    nonce,
+					    serial,
+					    &payload_len,
+					    &frame_serial,
+					    &buf,
+					    &buf_cap);
+		if (error != 0) {
+			free(buf);
+			return error;
+		}
+		serial = frame_serial;
+		pos += (uint64_t)DB_FRAME_HEADER_LEN + (uint64_t)payload_len;
+	}
+	free(buf);
+
+	/* Requires exact coverage up to file_size and the expected final serial. */
+	if (pos != file_size || serial != expected_serial)
+		return EBADMSG;
+
+	/* Succeeded: every frame on disk passed verification. */
+	return 0;
 }
 
 /* Sorts a load list once and builds the deduplicated live sorted index. */
@@ -2871,10 +3643,11 @@ db_backup_bad_file(
 	return 0;
 }
 
-/* Retains at most the three newest "<base>.bad-*" backups in the directory. */
+/* Retains keep_name (if present) and the two newest other "<base>.bad-*" backups. */
 static void
 db_prune_bad_files(
-	const struct ol_db *db)
+	const struct ol_db *db,
+	const char *keep_name)
 {
 	DIR *dir;
 	struct dirent *ent;
@@ -2889,8 +3662,12 @@ db_prune_bad_files(
 	size_t count;
 	size_t cap;
 	size_t i;
+	size_t other_kept;
+	size_t other_limit;
 	long long parsed_sec;
 	unsigned long parsed_sub;
+	int alloc_failed;
+	int keep_found;
 	int cmp;
 	int unlink_result;
 	int removed;
@@ -2912,6 +3689,7 @@ db_prune_bad_files(
 	list = NULL;
 	count = 0U;
 	cap = 0U;
+	alloc_failed = 0;
 	for (;;) {
 		ent = readdir(dir);
 		if (ent == NULL)
@@ -2925,13 +3703,17 @@ db_prune_bad_files(
 			else
 				cap *= 2U;
 			grown = realloc(list, cap * sizeof(*grown));
-			if (grown == NULL)
+			if (grown == NULL) {
+				alloc_failed = 1;
 				break;
+			}
 			list = grown;
 		}
 		list[count].name = strdup(ent->d_name);
-		if (list[count].name == NULL)
+		if (list[count].name == NULL) {
+			alloc_failed = 1;
 			break;
+		}
 		errno = 0;
 		parsed_sec = strtoll(ent->d_name + prefix_len, &end_ptr, 10);
 		if (errno != 0 || end_ptr == ent->d_name + prefix_len)
@@ -2950,11 +3732,34 @@ db_prune_bad_files(
 	(void)closedir(dir);
 	free(prefix);
 
-	/* Unlinks any backups beyond the newest three. */
+	/* Unlinks excess backups while always preserving keep_name. */
 	removed = 0;
-	if (count > DB_BAD_KEEP_MAX) {
+	if (alloc_failed == 0 && count > DB_BAD_KEEP_MAX) {
 		qsort(list, count, sizeof(*list), db_bad_entry_cmp);
-		for (i = DB_BAD_KEEP_MAX; i < count; i++) {
+		keep_found = 0;
+		if (keep_name != NULL) {
+			for (i = 0U; i < count; i++) {
+				cmp = strcmp(list[i].name, keep_name);
+				if (cmp == 0) {
+					keep_found = 1;
+					break;
+				}
+			}
+		}
+		other_limit = DB_BAD_KEEP_MAX;
+		if (keep_found != 0)
+			other_limit = DB_BAD_KEEP_MAX - 1U;
+		other_kept = 0U;
+		for (i = 0U; i < count; i++) {
+			if (keep_found != 0) {
+				cmp = strcmp(list[i].name, keep_name);
+				if (cmp == 0)
+					continue;
+			}
+			if (other_kept < other_limit) {
+				other_kept++;
+				continue;
+			}
 			path_len = strlen(db->dir_path) + 1U + strlen(list[i].name) + 1U;
 			full_path = malloc(path_len);
 			if (full_path != NULL) {
@@ -3059,6 +3864,12 @@ db_write_compacted(
 		goto fail;
 	}
 
+	/* Enforces the file size limit before writing the header. */
+	if (DB_HEADER_LEN > OL_DB_FILE_MAX) {
+		error = ENOSPC;
+		goto fail;
+	}
+
 	/* Writes the duplicated 32-byte header at offset 0. */
 	db_build_header(header, new_nonce_out);
 	error = db_pwrite_all(new_fd, header, DB_HEADER_LEN, 0U);
@@ -3082,6 +3893,13 @@ db_write_compacted(
 				break;
 			payload_len += rec_size;
 			frame_end++;
+		}
+
+		/* Refuses to write a compacted file that exceeds OL_DB_FILE_MAX. */
+		if (file_pos >= OL_DB_FILE_MAX ||
+		    (uint64_t)(DB_FRAME_HEADER_LEN + payload_len) > OL_DB_FILE_MAX - file_pos) {
+			error = ENOSPC;
+			goto fail;
 		}
 
 		/* Ensures the scratch buffer holds the complete frame. */
@@ -3141,6 +3959,11 @@ db_write_compacted(
 
 	/* Preserves monotonic serial progression when all live entries were deleted. */
 	if (count == 0U && write_empty_serial != 0 && serial > 0U) {
+		if (file_pos >= OL_DB_FILE_MAX ||
+		    (uint64_t)DB_FRAME_HEADER_LEN > OL_DB_FILE_MAX - file_pos) {
+			error = ENOSPC;
+			goto fail;
+		}
 		serial++;
 		db_put32(empty_frame, DB_FRAME_MAGIC);
 		db_put32(empty_frame + 4U, 0U);
@@ -3235,6 +4058,17 @@ db_compact_locked(
 	int new_fd;
 	int error;
 
+	/* Re-verifies every existing frame's CRC before rewriting the live table. */
+	error = db_verify_frames(db->fd, db->file_size, db->nonce, db->serial);
+	if (error == ENOMEM) {
+		db->compact_retry_at = db->file_size + DB_COMPACT_MIN_SIZE;
+		return ENOMEM;
+	}
+	if (error != 0) {
+		db->broken = 1;
+		return EIO;
+	}
+
 	/* Rewrites live entries into "<path>.new" and swaps it into place. */
 	new_fd = -1;
 	new_offsets = NULL;
@@ -3307,7 +4141,9 @@ db_open_writer(
 	unsigned char *buf;
 	char *new_path;
 	char *bad_path;
+	const char *keep_base;
 	size_t buf_cap;
+	size_t head_len;
 	size_t entry_count;
 	size_t i;
 	uint64_t file_size;
@@ -3322,27 +4158,25 @@ db_open_writer(
 	uint32_t payload_len;
 	int fd;
 	int new_fd;
+	int is_newer;
+	int had_damaged_marker;
+	int needs_init_header;
 	int header_damaged;
 	int found_corruption;
 	int nonce_found;
 	int cmp_magic;
 	int cmp_copy;
 	int is_prefix;
+	int all_zero;
+	int tail_more;
 	int stat_result;
 	int trunc_result;
 	int sync_result;
 	int write_empty_serial;
 	int error;
 
-	/* Removes any leftover ".new" file from an interrupted compaction. */
+	/* Opens or creates the database file without deleting anything yet. */
 	*damaged_out = 0U;
-	new_path = db_join_suffix(db->path, ".new");
-	if (new_path == NULL)
-		return ENOMEM;
-	(void)unlink(new_path);
-	free(new_path);
-
-	/* Opens or creates the database file with mode 0600 and close-on-exec. */
 	fd = open(db->path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0)
 		return errno;
@@ -3364,8 +4198,55 @@ db_open_writer(
 	}
 	file_size = (uint64_t)st.st_size;
 
-	/* Initializes a brand-new empty file with a fresh duplicated header. */
+	/* Reads header bytes and refuses newer format versions before touching anything. */
+	head_len = 0U;
+	if (file_size > 0U) {
+		head_len = DB_HEADER_LEN;
+		if (file_size < DB_HEADER_LEN)
+			head_len = (size_t)file_size;
+		error = db_pread_all(fd, header, head_len, 0U);
+		if (error != 0) {
+			(void)close(fd);
+			return error;
+		}
+		is_newer = db_header_is_newer_version(header, head_len);
+		if (is_newer != 0) {
+			(void)close(fd);
+			return ENOTSUP;
+		}
+	}
+
+	/* Removes any leftover ".new" file from an interrupted compaction. */
+	new_path = db_join_suffix(db->path, ".new");
+	if (new_path == NULL) {
+		(void)close(fd);
+		return ENOMEM;
+	}
+	(void)unlink(new_path);
+	free(new_path);
+
+	/* Checks whether a persistent ".damaged" marker remains from an earlier open. */
+	had_damaged_marker = 0;
+	error = db_check_damaged_marker(db, &had_damaged_marker);
+	if (error != 0) {
+		(void)close(fd);
+		return error;
+	}
+
+	/* Treats empty, partial-header, or 32-byte all-zero files as unfinished creation. */
+	needs_init_header = 0;
 	if (file_size == 0U) {
+		needs_init_header = 1;
+	} else if (file_size < DB_HEADER_LEN) {
+		is_prefix = db_header_is_truncated_prefix(header, head_len);
+		if (is_prefix != 0)
+			needs_init_header = 1;
+	} else if (file_size == DB_HEADER_LEN) {
+		all_zero = db_bytes_all_zero(header, DB_HEADER_LEN);
+		if (all_zero != 0)
+			needs_init_header = 1;
+	}
+	if (needs_init_header != 0) {
 		error = db_random_bytes(db->nonce, DB_NONCE_LEN);
 		if (error != 0) {
 			(void)close(fd);
@@ -3395,51 +4276,18 @@ db_open_writer(
 		db->file_size = DB_HEADER_LEN;
 		db->read_offset = DB_HEADER_LEN;
 		db->serial = 0U;
+		if (had_damaged_marker != 0)
+			*damaged_out = 1U;
 		return 0;
 	}
 
-	/* Handles a file shorter than the 32-byte header: truncated initial header vs damage. */
+	/* Non-header garbage shorter than 32 bytes is marked damaged, backed up and replaced. */
 	if (file_size < DB_HEADER_LEN) {
-		error = db_pread_all(fd, header, (size_t)file_size, 0U);
+		error = db_create_damaged_marker(db);
 		if (error != 0) {
 			(void)close(fd);
 			return error;
 		}
-		is_prefix = db_header_is_truncated_prefix(header, (size_t)file_size);
-		if (is_prefix != 0) {
-			error = db_random_bytes(db->nonce, DB_NONCE_LEN);
-			if (error != 0) {
-				(void)close(fd);
-				return error;
-			}
-			db_build_header(header, db->nonce);
-			error = db_pwrite_all(fd, header, DB_HEADER_LEN, 0U);
-			if (error != 0) {
-				(void)close(fd);
-				return error;
-			}
-			sync_result = db_sys_fsync(fd);
-			if (sync_result != 0) {
-				error = errno;
-				(void)close(fd);
-				return error;
-			}
-			error = db_fsync_dir(db->dir_path);
-			if (error != 0) {
-				(void)close(fd);
-				return error;
-			}
-			db->fd = fd;
-			db->dev = st.st_dev;
-			db->ino = st.st_ino;
-			db->has_header = 1;
-			db->file_size = DB_HEADER_LEN;
-			db->read_offset = DB_HEADER_LEN;
-			db->serial = 0U;
-			return 0;
-		}
-
-		/* Non-header garbage shorter than 32 bytes is backed up and replaced empty. */
 		bad_path = NULL;
 		error = db_backup_bad_file(db, fd, file_size, &bad_path);
 		if (error != 0) {
@@ -3470,9 +4318,14 @@ db_open_writer(
 			(void)close(fd);
 			return error;
 		}
-		free(bad_path);
+		keep_base = strrchr(bad_path, '/');
+		if (keep_base != NULL)
+			keep_base++;
+		else
+			keep_base = bad_path;
 		(void)close(fd);
-		db_prune_bad_files(db);
+		db_prune_bad_files(db, keep_base);
+		free(bad_path);
 		db->fd = new_fd;
 		db->dev = new_st.st_dev;
 		db->ino = new_st.st_ino;
@@ -3485,12 +4338,7 @@ db_open_writer(
 		return 0;
 	}
 
-	/* Reads and checks the 32-byte duplicated file header. */
-	error = db_pread_all(fd, header, DB_HEADER_LEN, 0U);
-	if (error != 0) {
-		(void)close(fd);
-		return error;
-	}
+	/* Checks the 32-byte duplicated header already read during version detection. */
 	cmp_magic = memcmp(header, db_header_magic, DB_HEADER_MAGIC_LEN);
 	cmp_copy = memcmp(header, header + DB_HEADER_COPY_LEN, DB_HEADER_COPY_LEN);
 	header_damaged = 0;
@@ -3557,8 +4405,25 @@ db_open_writer(
 						   &frame_serial,
 						   &buf,
 						   &buf_cap);
-			if (error == ENOENT)
+			if (error == ENOENT) {
+				if (found_corruption == 0) {
+					tail_more = 0;
+					error = db_bad_tail_shows_more(fd,
+								       pos,
+								       file_size,
+								       last_serial,
+								       &tail_more);
+					if (error != 0) {
+						free(buf);
+						db_load_list_free(&list);
+						(void)close(fd);
+						return error;
+					}
+					if (tail_more != 0)
+						found_corruption = 1;
+				}
 				break;
+			}
 			if (error != 0) {
 				free(buf);
 				db_load_list_free(&list);
@@ -3592,7 +4457,7 @@ db_open_writer(
 		return error;
 	}
 
-	/* Clean path: truncates any incomplete trailing frame without reporting damage. */
+	/* Clean path: truncates any incomplete tail, then always flushes file and directory. */
 	if (found_corruption == 0) {
 		if (good_end < file_size) {
 			trunc_result = db_sys_ftruncate(fd, (off_t)good_end);
@@ -3602,13 +4467,19 @@ db_open_writer(
 				(void)close(fd);
 				return error;
 			}
-			sync_result = db_sys_fsync(fd);
-			if (sync_result != 0) {
-				error = errno;
-				db_entries_free(entries, entry_count);
-				(void)close(fd);
-				return error;
-			}
+		}
+		sync_result = db_sys_fsync(fd);
+		if (sync_result != 0) {
+			error = errno;
+			db_entries_free(entries, entry_count);
+			(void)close(fd);
+			return error;
+		}
+		error = db_fsync_dir(db->dir_path);
+		if (error != 0) {
+			db_entries_free(entries, entry_count);
+			(void)close(fd);
+			return error;
 		}
 		db->fd = fd;
 		db->dev = st.st_dev;
@@ -3620,10 +4491,18 @@ db_open_writer(
 		db->live_bytes = live_bytes;
 		db->entries = entries;
 		db->count = entry_count;
+		if (had_damaged_marker != 0)
+			*damaged_out = 1U;
 		return 0;
 	}
 
-	/* Damaged path: copies the original file to ".bad-<seconds>" before rewriting. */
+	/* Damaged path: persists ".damaged", copies to ".bad-<seconds>", then rewrites. */
+	error = db_create_damaged_marker(db);
+	if (error != 0) {
+		db_entries_free(entries, entry_count);
+		(void)close(fd);
+		return error;
+	}
 	bad_path = NULL;
 	error = db_backup_bad_file(db, fd, file_size, &bad_path);
 	if (error != 0) {
@@ -3661,14 +4540,19 @@ db_open_writer(
 		(void)close(fd);
 		return error;
 	}
-	free(bad_path);
+	keep_base = strrchr(bad_path, '/');
+	if (keep_base != NULL)
+		keep_base++;
+	else
+		keep_base = bad_path;
 
 	/* Updates entry value offsets to point into the freshly written file. */
 	for (i = 0U; i < entry_count; i++)
 		entries[i].val_offset = new_offsets[i];
 	free(new_offsets);
 	(void)close(fd);
-	db_prune_bad_files(db);
+	db_prune_bad_files(db, keep_base);
+	free(bad_path);
 
 	/* Publishes the repaired state and signals damage to the caller. */
 	db->fd = new_fd;
@@ -3697,12 +4581,14 @@ db_open_reader(
 	struct stat st;
 	struct db_load_list list;
 	struct db_entry *entries;
+	size_t head_len;
 	size_t entry_count;
 	uint64_t file_size;
 	uint64_t end_pos;
 	uint64_t end_serial;
 	uint64_t live_bytes;
 	int fd;
+	int is_newer;
 	int cmp_magic;
 	int cmp_copy;
 	int nonce_found;
@@ -3731,6 +4617,23 @@ db_open_reader(
 	}
 	file_size = (uint64_t)st.st_size;
 
+	/* Checks the header version before exposing any empty or partial file. */
+	if (file_size >= DB_HEADER_MAGIC_LEN) {
+		head_len = DB_HEADER_LEN;
+		if (file_size < DB_HEADER_LEN)
+			head_len = (size_t)file_size;
+		error = db_pread_all(fd, header, head_len, 0U);
+		if (error != 0) {
+			(void)close(fd);
+			return error;
+		}
+		is_newer = db_header_is_newer_version(header, head_len);
+		if (is_newer != 0) {
+			(void)close(fd);
+			return ENOTSUP;
+		}
+	}
+
 	/* Keeps an empty or partial-header file open as an empty table for later refresh. */
 	db->fd = fd;
 	db->dev = st.st_dev;
@@ -3743,10 +4646,7 @@ db_open_reader(
 		return 0;
 	}
 
-	/* Reads the 32-byte header and selects a matching nonce if copies differ. */
-	error = db_pread_all(fd, header, DB_HEADER_LEN, 0U);
-	if (error != 0)
-		return error;
+	/* Selects a matching nonce from the 32-byte header already read above. */
 	cmp_magic = memcmp(header, db_header_magic, DB_HEADER_MAGIC_LEN);
 	cmp_copy = memcmp(header, header + DB_HEADER_COPY_LEN, DB_HEADER_COPY_LEN);
 	nonce_found = 0;
@@ -3893,4 +4793,219 @@ db_upper_bound(
 
 	/* Returns the first index > key. */
 	return lo;
+}
+
+/* Computes a 64-bit FNV-1a hash of a key for O(1) watcher deduplication. */
+static uint64_t
+db_hash_key(
+	const char *key,
+	size_t key_len)
+{
+	uint64_t hash;
+	size_t i;
+
+	/* Folds every byte of the key using the standard 64-bit FNV-1a constants. */
+	hash = 14695981039346656037ULL;
+	for (i = 0U; i < key_len; i++) {
+		hash ^= (uint64_t)(unsigned char)key[i];
+		hash *= 1099511628211ULL;
+	}
+
+	/* Returns the 64-bit key hash. */
+	return hash;
+}
+
+/* Frees all queued key strings and hash buckets held by a watcher. */
+static void
+db_watch_discard_keys_locked(
+	struct ol_db_watch *watch)
+{
+	size_t i;
+
+	/* Frees every owned key string before freeing the pointer and bucket arrays. */
+	if (watch->keys != NULL) {
+		for (i = 0U; i < watch->key_count; i++)
+			free(watch->keys[i]);
+		free(watch->keys);
+	}
+	free(watch->buckets);
+	watch->keys = NULL;
+	watch->key_count = 0U;
+	watch->key_cap = 0U;
+	watch->key_bytes = 0U;
+	watch->buckets = NULL;
+	watch->bucket_cap = 0U;
+}
+
+/* Switches a watcher to full-rescan mode and discards individual queued keys. */
+static void
+db_watch_set_all_locked(
+	struct ol_db_watch *watch)
+{
+	/* Releases queued per-key state and records that a full rescan is needed. */
+	db_watch_discard_keys_locked(watch);
+	watch->all = 1;
+	watch->has_changes = 1;
+}
+
+/* Allocates a larger power-of-two bucket table and rehashes all queued keys. */
+static int
+db_watch_grow_buckets_locked(
+	struct ol_db_watch *watch,
+	size_t need_entries)
+{
+	size_t *new_buckets;
+	size_t new_cap;
+	size_t mask;
+	size_t slot;
+	size_t i;
+	uint64_t hash;
+
+	/* Picks the smallest power of two >= 64 keeping load factor at or below 0.5. */
+	new_cap = 64U;
+	while (new_cap < need_entries * 2U)
+		new_cap *= 2U;
+
+	/* Allocates zero-initialized empty buckets (0 marks an unoccupied slot). */
+	new_buckets = calloc(new_cap, sizeof(*new_buckets));
+	if (new_buckets == NULL)
+		return ENOMEM;
+
+	/* Reinserts every currently queued key into the new table. */
+	mask = new_cap - 1U;
+	for (i = 0U; i < watch->key_count; i++) {
+		hash = db_hash_key(watch->keys[i], strlen(watch->keys[i]));
+		slot = (size_t)(hash & (uint64_t)mask);
+		while (new_buckets[slot] != 0U)
+			slot = (slot + 1U) & mask;
+		new_buckets[slot] = i + 1U;
+	}
+
+	free(watch->buckets);
+	watch->buckets = new_buckets;
+	watch->bucket_cap = new_cap;
+
+	/* Succeeded: bucket table has room for need_entries without crowding. */
+	return 0;
+}
+
+/* Adds one distinct key to a watcher, falling back to all = 1 on limit or OOM. */
+static void
+db_watch_add_key_locked(
+	struct ol_db_watch *watch,
+	const char *key,
+	size_t key_len)
+{
+	char **grown;
+	char *key_copy;
+	size_t mask;
+	size_t slot;
+	size_t idx;
+	size_t new_cap;
+	uint64_t hash;
+	int cmp;
+	int error;
+
+	/* Already in full-rescan mode: no per-key tracking is needed. */
+	if (watch->all != 0)
+		return;
+
+	/* Probes the open-addressed hash table for an existing entry in O(1). */
+	hash = db_hash_key(key, key_len);
+	if (watch->bucket_cap > 0U) {
+		mask = watch->bucket_cap - 1U;
+		slot = (size_t)(hash & (uint64_t)mask);
+		while (watch->buckets[slot] != 0U) {
+			idx = watch->buckets[slot] - 1U;
+			cmp = strcmp(watch->keys[idx], key);
+			if (cmp == 0)
+				return;
+			slot = (slot + 1U) & mask;
+		}
+	}
+
+	/* Switches to full-rescan mode when adding this key would exceed the caps. */
+	if (watch->key_count >= DB_WATCH_KEYS_MAX ||
+	    key_len > DB_WATCH_BYTES_MAX - watch->key_bytes) {
+		db_watch_set_all_locked(watch);
+		return;
+	}
+
+	/* Ensures the dense key pointer array has room for one more entry. */
+	if (watch->key_count == watch->key_cap) {
+		new_cap = 32U;
+		if (watch->key_cap > 0U)
+			new_cap = watch->key_cap * 2U;
+		grown = realloc(watch->keys, new_cap * sizeof(*grown));
+		if (grown == NULL) {
+			db_watch_set_all_locked(watch);
+			return;
+		}
+		watch->keys = grown;
+		watch->key_cap = new_cap;
+	}
+
+	/* Ensures the bucket table stays at or below 50% load factor. */
+	if ((watch->key_count + 1U) * 2U > watch->bucket_cap) {
+		error = db_watch_grow_buckets_locked(watch, watch->key_count + 1U);
+		if (error != 0) {
+			db_watch_set_all_locked(watch);
+			return;
+		}
+	}
+
+	/* Copies the key string into watcher-owned memory. */
+	key_copy = malloc(key_len + 1U);
+	if (key_copy == NULL) {
+		db_watch_set_all_locked(watch);
+		return;
+	}
+	memcpy(key_copy, key, key_len);
+	key_copy[key_len] = '\0';
+
+	/* Appends the key and records its index in the bucket table. */
+	idx = watch->key_count;
+	watch->keys[idx] = key_copy;
+	watch->key_count++;
+	watch->key_bytes += key_len;
+	mask = watch->bucket_cap - 1U;
+	slot = (size_t)(hash & (uint64_t)mask);
+	while (watch->buckets[slot] != 0U)
+		slot = (slot + 1U) & mask;
+	watch->buckets[slot] = idx + 1U;
+}
+
+/* Records all keys of a committed batch into every open watcher under db->lock. */
+static void
+db_watches_notify_locked(
+	struct ol_db *db,
+	const struct db_batch_item *const *uniq,
+	size_t uniq_count,
+	uint64_t serial)
+{
+	struct ol_db_watch *watch;
+	size_t j;
+	int error;
+
+	/* Notifies each watcher atomically under its own inner mutex. */
+	for (watch = db->watches; watch != NULL; watch = watch->next) {
+		error = pthread_mutex_lock(&watch->lock);
+		if (error != 0)
+			continue;
+
+		watch->serial = serial;
+		if (watch->all == 0) {
+			for (j = 0U; j < uniq_count; j++) {
+				db_watch_add_key_locked(watch,
+							uniq[j]->key,
+							(size_t)uniq[j]->key_len);
+				if (watch->all != 0)
+					break;
+			}
+		}
+		watch->has_changes = 1;
+		(void)pthread_cond_broadcast(&watch->cond);
+
+		(void)pthread_mutex_unlock(&watch->lock);
+	}
 }
