@@ -667,6 +667,14 @@ struct kl_window {
 	int drop_utf8;
 
 	/*
+	 * The names of the types the drag over the window offers, taken from the
+	 * offer when it came over the window and freed when the offer goes.  A
+	 * drag with none of the types the window reads is accepted by the first.
+	 */
+	char *drop_names[KEIUI_OFFER_TYPES];
+	unsigned drop_name_count;
+
+	/*
 	 * A pen tablet (tablet.c, WS131 p018): the manager and the seat's
 	 * tablets (NULL until kl_window_accept_tablet), and the tools.
 	 */
