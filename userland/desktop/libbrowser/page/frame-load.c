@@ -72,8 +72,6 @@ struct frame_load {
 	int nothing;
 	/* The URL does not parse: nothing is fetched. */
 	int malformed;
-	/* An object or embed asked another origin for its data: only a PDF of it is shown. */
-	int foreign_object;
 	/* The child document shown when a javascript: task was queued (rooted when asked_rooted is set; NULL for none). */
 	struct dom_document *asked_document;
 	int asked_rooted;
@@ -247,7 +245,6 @@ static int frame_load_made(struct page *page, struct dom_element *element, struc
 static int frame_load_made_takes(struct frame_load *load, struct bind_window *window);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
-static int frame_load_viewer_allowed(struct dom_element *element, const struct wb_buffer *location, int *allowed);
 static int frame_load_recursive(struct page *page, struct dom_element *element, const struct wb_buffer *location, int *recursive);
 static int frame_window_key(struct bind_window *window, struct wb_buffer *text, struct wb_buffer *key, int *valid);
 static int frame_ancestor_urls(struct page *page, struct dom_element *element, struct wb_buffer *out);
@@ -2208,7 +2205,6 @@ frame_load_send(
 	int object_url;
 	int nothing;
 	int object;
-	int foreign_object;
 	int error;
 
 	/* Whether this load is a reload, taken by it alone. */
@@ -2279,7 +2275,6 @@ frame_load_send(
 	error = 0;
 	permitted = 1;
 	malformed = 0;
-	foreign_object = 0;
 
 	/*
 	 * A javascript: URL of the element's own attribute runs in the frame on
@@ -2322,18 +2317,10 @@ frame_load_send(
 		if (error != 0)
 			goto release_urls;
 
-		/* Allows only the established native same-origin resource profile. */
-		error = frame_load_allowed(element->node.document, &location, element->tag == DOM_TAG_IFRAME, &allowed);
+		/* Allows the profile of addresses a nested document may come from. */
+		error = frame_load_allowed(element->node.document, &location, 1, &allowed);
 		if (error != 0)
 			goto release_urls;
-
-		/* An object or embed may ask another origin for a PDF. */
-		if (!allowed && object) {
-			error = frame_load_viewer_allowed(element, &location, &allowed);
-			if (error != 0)
-				goto release_urls;
-			foreign_object = allowed;
-		}
 
 		/* A document the frame would show for a second time among its ancestors is not loaded. */
 		if (allowed) {
@@ -2398,7 +2385,6 @@ release_urls:
 	load->script = script;
 	load->nothing = nothing;
 	load->malformed = malformed;
-	load->foreign_object = foreign_object;
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -2518,7 +2504,12 @@ release_urls:
 			error = bind_session_load(element, initiator, wb_buffer_string(&location), post != NULL, &judged);
 		if (judged != NULL && send.cookie_site != NULL)
 			send.cookie_initiator = judged;
-		send.frame = 1;
+		/* What holds the document, which the request's Sec-Fetch-Dest names. */
+		send.frame = NET_NESTED_IFRAME;
+		if (element->tag == DOM_TAG_OBJECT)
+			send.frame = NET_NESTED_OBJECT;
+		else if (element->tag == DOM_TAG_EMBED)
+			send.frame = NET_NESTED_EMBED;
 		if (revalidate)
 			send.cache = NET_CACHE_NO_CACHE;
 		if (error == 0 && send.referrer != NULL) {
@@ -2800,7 +2791,7 @@ frame_load_note_policies(
 
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
- * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
+ * (an iframe, an object or an embed), a web page may also embed a web page of another origin, whose Window its scripts reach
  * only across origins, and any page may embed a data: document, which has an opaque origin.  Any page
  * may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
  * blob: owner of a web origin embeds as a web page of that origin does.
@@ -3220,39 +3211,6 @@ frame_load_refuse(
 	load->response.status = 200;
 
 	/* Succeeded: the frame shows an empty document. */
-	return 0;
-}
-
-/*
- * Tells whether an object or embed may ask a web page of another origin for a
- * PDF its viewer shows: only where PDFs are shown, only a web page, and only
- * from a web page (as an iframe may).
- */
-static int
-frame_load_viewer_allowed(
-	struct dom_element *element,
-	const struct wb_buffer *location,
-	int *allowed)
-{
-	int web;
-	int available;
-	int error;
-
-	/* Only an address on the web, and only where a viewer can be made. */
-	*allowed = 0;
-	web = strncmp(wb_buffer_string(location), "http:", 5U) == 0 ||
-	    strncmp(wb_buffer_string(location), "https:", 6U) == 0;
-	if (!web)
-		return 0;
-	available = page_pdf_available();
-	if (!available)
-		return 0;
-
-	error = frame_load_allowed(element->node.document, location, 1, allowed);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: allowed tells whether it may be asked. */
 	return 0;
 }
 
@@ -4105,12 +4063,7 @@ frame_load_activate(
 	if (load->made)
 		policy = load->made_sandbox;
 	if (!load->blank && !load->srcdoc && !load->blocked && !load->made) {
-		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
-		if (error == 0 && !allowed && frame_load_is_object(load->element)) {
-			error = frame_load_viewer_allowed(load->element, &load->response.url, &allowed);
-			if (error == 0 && allowed)
-				load->foreign_object = 1;
-		}
+		error = frame_load_allowed(load->element->node.document, &load->response.url, 1, &allowed);
 		if (error == 0 && allowed)
 			error = frame_load_mixed(load->page, load->element, &load->response.url, &allowed);
 		if (error != 0)
@@ -4147,14 +4100,6 @@ frame_load_activate(
 			viewed = choice.pdf;
 		}
 
-		/*
-		 * Another origin's data that is no PDF, or one not to be shown, is a load that failed: the page is told the
-		 * same whatever the other origin answered.
-		 */
-		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
-		if (load->foreign_object && (!viewed || attachment))
-			return frame_load_object_failed(load);
-
 		/* An object's data that is a document is asked of the policies on frames too, first where it was asked for and then where a redirect ended. */
 		framed = load->element->tag == DOM_TAG_IFRAME;
 		if (!framed) {
@@ -4186,6 +4131,7 @@ frame_load_activate(
 		}
 
 		/* Nor is a document sent as an attachment shown, which would be saved as a file (an object's picture still is). */
+		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
 		if ((framed || viewed) && attachment) {
 			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);

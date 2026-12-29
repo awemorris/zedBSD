@@ -251,6 +251,8 @@ first = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 second = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 for server in (first, second):
     server.daemon_threads = True
+    # A browser that ends leaves connections behind; a request that went wrong shows as a missing line.
+    server.handle_error = lambda request, address: None
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
@@ -340,8 +342,9 @@ def drawn():
         width, height = map(int, file.readline().split())
         file.readline()
         data = file.read()
-    for x, want in ((20, (255, 0, 0)), (60, (0, 128, 0))):
-        at = (20 * width + x) * 3
+    # A point of each: the picture fills its box, the SVG document draws its own 20x20 at the box's corner.
+    for x, want in ((10, (255, 0, 0)), (50, (0, 128, 0))):
+        at = (10 * width + x) * 3
         got = tuple(data[at:at + 3])
         check(got == want, "drawn pixel %d: %s, want %s" % (x, got, want))
 
