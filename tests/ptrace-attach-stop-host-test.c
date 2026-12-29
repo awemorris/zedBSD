@@ -106,6 +106,9 @@ static int continue_is_late;
 /* The number of the signal the last such stop reports. */
 static int late_stop_status;
 
+/* Optional action run by the stop stub before continuing the target. */
+static void (*stop_action)(void);
+
 /* How often a step and the debug points were taken back, and the IRQ state. */
 static unsigned steps_taken_back;
 static unsigned points_taken_back;
@@ -212,6 +215,42 @@ sched_sleep_locked_notify(uint64_t deadline, struct spinlock *lock,
 		CHECK(!target.stop_requested);
 	if (target.stop_requested && !target.traced)
 		untraced_stops++;
+	if (stop_action != NULL)
+		stop_action();
+	(void)process_continue(&target, 0);
+	CHECK(current_thread->state == THREAD_RUNNING);
+	(void)spin_lock_irqsave(lock);
+}
+
+/*
+ * When a second stop begins while other_thread is still attached, this
+ * simulates other_thread arriving at its safe point, completing the stop for
+ * the tracer, and the tracer continuing the target.
+ */
+void
+sched_sleep_locked(uint64_t deadline, struct spinlock *lock)
+{
+	(void)deadline;
+	CHECK(target.stop_requested);
+	CHECK(other_thread.proc == &target && !other_thread.exit_committed);
+	CHECK(other_thread.stop_generation != target.stop_generation);
+	other_thread.stop_generation = target.stop_generation;
+	target.stop_ack_count++;
+	CHECK(target.stop_ack_count == target.stop_target_count);
+	target.state = PROCESS_STOPPED;
+	target.wait_status = ((target.stop_signo & 0xff) << 8) | 0x7f;
+	target.wait_stopped = 1;
+	target.wait_continued = 0;
+	stops++;
+	current_thread->state = THREAD_SLEEPING;
+	spin_unlock_irqrestore(lock, 0);
+	CHECK(held == 0);
+	if (stop_must_end)
+		CHECK(!target.stop_requested);
+	if (target.stop_requested && !target.traced)
+		untraced_stops++;
+	if (stop_action != NULL)
+		stop_action();
 	(void)process_continue(&target, 0);
 	CHECK(current_thread->state == THREAD_RUNNING);
 	(void)spin_lock_irqsave(lock);
@@ -262,6 +301,7 @@ world_init(void)
 	stop_must_end = 0;
 	continue_is_late = 0;
 	late_stop_status = 0;
+	stop_action = NULL;
 	steps_taken_back = 0;
 	points_taken_back = 0;
 	irq_on = 0;
@@ -477,9 +517,11 @@ other_thread_stops(int signo)
 }
 
 /*
- * The thread that took the attach's SIGSTOP joins a stop that another thread
- * began, with its tracer there or gone.  The signal is spent then: a SIGSTOP
- * of a process that comes later stops the target.
+ * The thread that took the attach's SIGSTOP finishes a stop that another
+ * thread began, with its tracer there or gone.  In a call, a live tracer is
+ * then shown the attach's SIGSTOP as its own stop; if the tracer died during
+ * the open stop, no untraced stop begins.  The mark is spent either way, so a
+ * SIGSTOP of a process that comes later stops the target.
  */
 static void
 test_joined_stop(void)
@@ -499,6 +541,7 @@ test_joined_stop(void)
 			lock_hook = NULL;
 			if (death_countdown != 0)
 				break;
+			CHECK(untraced_stops == 0);
 
 			/* The other thread leaves, and the next stop is this one's. */
 			other_thread.exit_committed = 1;
@@ -509,8 +552,13 @@ test_joined_stop(void)
 			CHECK(stops == 1 && untraced_stops == 1);
 		}
 
-		/* The debugger was there to the end, and the stop was joined. */
-		CHECK(stops == 1 && case_at > 1);
+		/*
+		 * The debugger was there to the end: on user return the open
+		 * stop was joined, and in a call it ended first so the attach
+		 * signal was reported as a second stop.
+		 */
+		CHECK(stops == (in_call ? 2U : 1U) && case_at > 1);
+		CHECK(untraced_stops == 0);
 	}
 	death_countdown = 0;
 	case_at = 0;
@@ -889,6 +937,80 @@ test_late_continue(void)
 	CHECK(late_stop_status == ((SIGCONT << 8) | 0x7f));
 }
 
+/* The tracer passes SIGTSTP on, without a SIGCONT having arrived. */
+static void
+tracer_pass_sigtstp(void)
+{
+	stop_action = NULL;
+	target.trace_signal = SIGTSTP;
+}
+
+/* A SIGCONT arrives during the trace stop while the tracer passes SIGTSTP on. */
+static void
+tracer_pass_sigtstp_after_cont(void)
+{
+	stop_action = NULL;
+	target.trace_signal = SIGTSTP;
+	CHECK(signal_send_process(&target, SIGCONT) == 0);
+}
+
+/* The tracer replaces the attach stop with SIGTERM. */
+static void
+tracer_replace_sigterm(void)
+{
+	stop_action = NULL;
+	target.trace_signal = SIGTERM;
+}
+
+/*
+ * A traced process stopped in a system call receives SIGCONT before the
+ * tracer passes SIGTSTP on: continue_sequence has moved on, so SIGTSTP does
+ * not stop the process again.  Without SIGCONT it does stop again.  In every
+ * outcome of an attach SIGSTOP, trace_attach_taken is cleared.
+ */
+static void
+test_traced_in_call_pass_and_mark(void)
+{
+	/* SIGCONT during the trace stop suppresses a passed-on SIGTSTP. */
+	case_name = "traced cont suppresses SIGTSTP";
+	world_init();
+	attach(&debugger);
+	stop_action = tracer_pass_sigtstp_after_cont;
+	CHECK(signal_stop_before_return(&target_thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(held == 0);
+	CHECK(stops == 1);
+	CHECK(untraced_stops == 0);
+	CHECK(!target_thread.trace_attach_taken);
+	CHECK(target_thread.signal_trace_signo == 0);
+
+	/* Without SIGCONT, passing SIGTSTP on starts the second stop. */
+	case_name = "traced passes SIGTSTP";
+	world_init();
+	attach(&debugger);
+	stop_action = tracer_pass_sigtstp;
+	CHECK(signal_stop_before_return(&target_thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(held == 0);
+	CHECK(stops == 2);
+	CHECK(untraced_stops == 0);
+	CHECK(!target_thread.trace_attach_taken);
+	CHECK(target_thread.signal_trace_signo == 0);
+
+	/* Replacing an attach SIGSTOP with SIGTERM also clears the attach mark. */
+	case_name = "traced replaces attach SIGSTOP";
+	world_init();
+	attach(&debugger);
+	stop_action = tracer_replace_sigterm;
+	CHECK(signal_stop_before_return(&target_thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(held == 0);
+	CHECK(stops == 1);
+	CHECK(untraced_stops == 0);
+	CHECK(!target_thread.trace_attach_taken);
+	CHECK(target_thread.signal_trace_signo == SIGTERM);
+}
+
 int
 main(void)
 {
@@ -908,6 +1030,7 @@ main(void)
 	test_orphaned_joins_stop();
 	test_continue_counted();
 	test_late_continue();
+	test_traced_in_call_pass_and_mark();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }

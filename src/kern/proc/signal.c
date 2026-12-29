@@ -77,6 +77,7 @@ struct signal_frame {
 static int signal_valid(int signo);
 static void signal_log_fault_context(const struct process *process, const struct thread *thread);
 static int signal_stop(int s);
+static void signal_fill_user_info(siginfo_t *user_info, int signo, const struct signal_info *info);
 static int signal_ignored_default(int s);
 static int signal_ignored_disposition_locked(const struct process *process, int signo);
 static int signal_init_spared(const struct process *process, int signo, const struct signal_info *info, int sending);
@@ -201,6 +202,7 @@ signal_stop_before_return(
 	sigset_t pending;
 	unsigned long irq;
 	unsigned continue_sequence;
+	enum signal_job_stop_result job_stop;
 	int interrupt_pending;
 	int claimed;
 	int signo;
@@ -228,6 +230,16 @@ signal_stop_before_return(
 
 	/* A pending kill ends the call without consuming any stop. */
 	if (signal_kill_pending_locked(thread)) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return SIGNAL_STOP_RETURN_INTERRUPT;
+	}
+
+	/*
+	 * A signal the tracer put in place of an earlier stop is waiting to
+	 * reach user mode.  The call ends now, before another stop is
+	 * taken, so that the signal is not overwritten.
+	 */
+	if (thread->signal_trace_signo != 0) {
 		spin_unlock_irqrestore(&process->lock, irq);
 		return SIGNAL_STOP_RETURN_INTERRUPT;
 	}
@@ -290,11 +302,18 @@ signal_stop_before_return(
 	signal_timer_complete_one(process, &ignored_info);
 
 	/*
-	 * Begins the stop for the signal, unless it is to be dropped, and joins
-	 * the stop under way.  This stop is also how a tracer learns of the
-	 * signal, and the tracer ends it, so a traced process always takes it.
+	 * Stops for the signal, offering it to a tracer first when the
+	 * process is traced.
 	 */
-	process_stop_for_signal(signo, continue_sequence, 1);
+	job_stop = signal_job_stop_current(thread, signo, &ignored_info,
+	    continue_sequence);
+
+	/*
+	 * A tracer that replaced the signal, or a kill during the stop, ends
+	 * the call without claiming another signal from the process.
+	 */
+	if (job_stop == SIGNAL_JOB_STOP_INTERRUPT)
+		return SIGNAL_STOP_RETURN_INTERRUPT;
 
 	/* A kill or a retirement that came during the stop ends the call. */
 	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
@@ -325,6 +344,134 @@ signal_stop_before_return(
 
 	/* Succeeded: the stop was all that interrupted the call. */
 	return SIGNAL_STOP_RETURN_REDISPATCH;
+}
+
+/*
+ * Stops the process for a default-action stop signal taken inside a system
+ * call.
+ *
+ * An untraced process stops through process_stop_for_signal().  A traced
+ * process finishes any open stop, offers the signal to its tracer, and acts
+ * on what the tracer chooses to deliver the way the return to user mode does:
+ * zero drops it, a default stop signal stops the process with the saved
+ * SIGCONT count, a blocked signal stays pending on the thread, and any other
+ * signal is left on the thread for the return to user mode.
+ */
+enum signal_job_stop_result
+signal_job_stop_current(
+	struct thread *thread,
+	int signo,
+	const struct signal_info *info,
+	unsigned continue_sequence)
+{
+	struct process *process;
+	struct signal_action action;
+	struct signal_info empty_info;
+	siginfo_t traced_info;
+	unsigned long irq;
+	enum signal_fatal fatal;
+	int stop_requested;
+	int delivered;
+	int ignored;
+	int is_stop;
+	int blocked;
+
+	/* Kernel threads and threads without a process never stop here. */
+	if (thread == NULL)
+		return SIGNAL_JOB_STOP_DONE;
+	process = thread->proc;
+	if (process == NULL || process == &process0)
+		return SIGNAL_JOB_STOP_DONE;
+
+	/* Uses an empty description when the caller provided none. */
+	if (info == NULL) {
+		kern_memset(&empty_info, 0, sizeof(empty_info));
+		info = &empty_info;
+	}
+
+	/* A process nobody traces stops without a report. */
+	if (!process->traced) {
+		process_stop_for_signal(signo, continue_sequence, 0);
+		return SIGNAL_JOB_STOP_DONE;
+	}
+
+	/*
+	 * A stop that is still open ends first, as a stop of its own, so
+	 * that the report below does not join it and take its signal.
+	 */
+	stop_requested = process_stop_requested(thread);
+	if (stop_requested != 0)
+		process_stop_current(0);
+
+	/* Reports the signal to the tracer, which says what to deliver. */
+	signal_fill_user_info(&traced_info, signo, info);
+	delivered = process_trace_stop(PTRACE_STOP_SIGNAL, signo, &traced_info);
+
+	/* A tracer that went away before the report leaves an ordinary stop. */
+	if (delivered < 0) {
+		process_stop_for_signal(signo, continue_sequence, 0);
+		return SIGNAL_JOB_STOP_DONE;
+	}
+
+	/* The tracer chose to deliver nothing, and the call goes on. */
+	if (delivered == 0)
+		return SIGNAL_JOB_STOP_DONE;
+
+	/* A kill or a retirement that came during the stop ends the call. */
+	fatal = signal_fatal_pending(thread);
+	if (fatal != SIGNAL_FATAL_NONE)
+		return SIGNAL_JOB_STOP_INTERRUPT;
+
+	/* Reads how the process takes the signal the tracer chose. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	action = process->signal_actions[delivered];
+	ignored = signal_ignored_disposition_locked(process, delivered);
+	blocked = 0;
+	if (delivered != SIGKILL && delivered != SIGSTOP &&
+	    (thread->signal_mask & SIGNAL_BIT(delivered)) != 0)
+		blocked = 1;
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* An ignored signal is dropped, and the call goes on. */
+	if (ignored != 0)
+		return SIGNAL_JOB_STOP_DONE;
+
+	/* A default stop signal stops the process again, unless superseded. */
+	is_stop = signal_stop(delivered);
+	if (is_stop != 0 &&
+	    (delivered == SIGSTOP || action.handler == (uintptr_t)SIG_DFL)) {
+		process_stop_for_signal(delivered, continue_sequence, 0);
+		return SIGNAL_JOB_STOP_DONE;
+	}
+
+	/* A blocked signal waits in the thread until it is unblocked. */
+	if (blocked != 0) {
+		irq = spin_lock_irqsave(&process->lock);
+
+		if ((thread->signal_pending & SIGNAL_BIT(delivered)) == 0) {
+			thread->signal_info[delivered] = *info;
+			thread->signal_info[delivered].timer_generation = 0;
+		}
+		thread->signal_pending |= SIGNAL_BIT(delivered);
+
+		spin_unlock_irqrestore(&process->lock, irq);
+
+		/* Keeps the stop completed so the call can resume. */
+		return SIGNAL_JOB_STOP_DONE;
+	}
+
+	/* Leaves the signal for the return to user mode, which delivers it. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	thread->signal_trace_signo = delivered;
+	thread->signal_trace_info = *info;
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Ends the call so that the signal reaches user mode. */
+	return SIGNAL_JOB_STOP_INTERRUPT;
 }
 
 /*
@@ -984,6 +1131,9 @@ signal_fork(
 	child_thread->signal_mask = parent_thread->signal_mask;
 	child_thread->signal_pending = 0;
 	kern_memset(child_thread->signal_info, 0, sizeof(child_thread->signal_info));
+	child_thread->signal_trace_signo = 0;
+	kern_memset(&child_thread->signal_trace_info, 0,
+	    sizeof(child_thread->signal_trace_info));
 	child_thread->signal_altstack_base = parent_thread->signal_altstack_base;
 	child_thread->signal_altstack_size = parent_thread->signal_altstack_size;
 	child_thread->signal_altstack_flags = parent_thread->signal_altstack_flags;
@@ -1057,6 +1207,9 @@ signal_exec(
 		kern_memset(curthread->signal_levels, 0,
 		    sizeof(curthread->signal_levels));
 		curthread->signal_suspended = 0;
+		curthread->signal_trace_signo = 0;
+		kern_memset(&curthread->signal_trace_info, 0,
+		    sizeof(curthread->signal_trace_info));
 		curthread->signal_altstack_base = 0;
 		curthread->signal_altstack_size = 0;
 		curthread->signal_altstack_flags = SS_DISABLE;
@@ -1197,6 +1350,7 @@ signal_deliver_on_user_return(
 	int context_error;
 	int offer_stop;
 	int spared;
+	int replaced;
 
 	/* Kernel threads and threads without a process deliver nothing. */
 	thread = curthread;
@@ -1220,6 +1374,9 @@ signal_deliver_on_user_return(
 	restart_valid = thread->syscall_restart_valid;
 	thread->syscall_restart_valid = 0;
 retry:
+	/* Nothing the tracer chose is being delivered yet. */
+	replaced = 0;
+
 	/* Gathers the unblocked pending signals, always including the unmaskable. */
 	irq = spin_lock_irqsave(&process->lock);
 
@@ -1239,8 +1396,11 @@ retry:
 	pending |= (thread->signal_pending | process->signal_pending) &
 	    (SIGNAL_BIT(SIGKILL) | SIGNAL_BIT(SIGSTOP));
 
-	/* With nothing pending, a sigsuspend() restores its mask and returns. */
-	if (pending == 0) {
+	/*
+	 * With nothing pending and no signal left by a tracer, a sigsuspend()
+	 * restores its mask and returns.
+	 */
+	if (pending == 0 && thread->signal_trace_signo == 0) {
 		if (thread->signal_suspended) {
 			thread->signal_mask = thread->signal_suspend_mask;
 			thread->signal_suspended = 0;
@@ -1253,11 +1413,15 @@ retry:
 	/*
 	 * Takes SIGKILL before anything else: a killed thread, or one whose
 	 * process is exiting, must not run another handler on its way out.
-	 * Otherwise takes the lowest pending signal from the thread or the
-	 * process.
+	 * Next takes a signal the tracer put in place of a stop inside a
+	 * system call.  Otherwise takes the lowest pending signal from the
+	 * thread or the process.
 	 */
 	if ((pending & SIGNAL_BIT(SIGKILL)) != 0) {
 		signo = SIGKILL;
+	} else if (thread->signal_trace_signo != 0) {
+		signo = thread->signal_trace_signo;
+		replaced = 1;
 	} else {
 		signo = 1;
 		while (signo < NSIG && (pending & SIGNAL_BIT(signo)) == 0)
@@ -1265,7 +1429,12 @@ retry:
 	}
 
 	action = process->signal_actions[signo];
-	if ((thread->signal_pending & SIGNAL_BIT(signo)) != 0) {
+	if (replaced != 0) {
+		selected_info = thread->signal_trace_info;
+		thread->signal_trace_signo = 0;
+		kern_memset(&thread->signal_trace_info, 0,
+		    sizeof(thread->signal_trace_info));
+	} else if ((thread->signal_pending & SIGNAL_BIT(signo)) != 0) {
 		thread->signal_pending &= ~SIGNAL_BIT(signo);
 		selected_info = thread->signal_info[signo];
 		kern_memset(&thread->signal_info[signo], 0,
@@ -1282,7 +1451,12 @@ retry:
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	signal_timer_complete_one(process, &selected_info);
+	/*
+	 * A signal the tracer put in place of a stop already completed any
+	 * timer notification when that stop was taken.
+	 */
+	if (replaced == 0)
+		signal_timer_complete_one(process, &selected_info);
 
 	/*
 	 * A traced process stops here, before its own disposition is
@@ -1291,13 +1465,16 @@ retry:
 	 * tracer decides what is delivered, and may decide nothing is.
 	 * SIGKILL is not offered, because nothing may refuse it.  A SIGTRAP is
 	 * offered also with no tracer: one that let go just now may have made
-	 * it, which the trace stop finds out under the lock.
+	 * it, which the trace stop finds out under the lock.  A signal the
+	 * tracer chose in place of a stop was offered already.
 	 */
 	offer_stop = 0;
-	if (signo == SIGTRAP)
-		offer_stop = 1;
-	else if (signo != SIGKILL && process->traced)
-		offer_stop = 1;
+	if (replaced == 0) {
+		if (signo == SIGTRAP)
+			offer_stop = 1;
+		else if (signo != SIGKILL && process->traced)
+			offer_stop = 1;
+	}
 
 	/* Stops for the tracer and takes what it says to deliver. */
 	if (offer_stop != 0) {

@@ -200,6 +200,15 @@ struct thread {
 	unsigned signal_depth;
 	struct thread_signal_level signal_levels[SIGNAL_NEST_MAX];
 	unsigned signal_suspended;
+
+	/*
+	 * A signal a tracer put in place of a job-control stop taken inside
+	 * a system call (zero for none), and the description of the signal
+	 * it replaced.  The next return to user mode delivers it without a
+	 * second report to the tracer.
+	 */
+	int signal_trace_signo;
+	struct signal_info signal_trace_info;
 	uintptr_t signal_altstack_base;
 	size_t signal_altstack_size;
 	unsigned signal_altstack_flags;

@@ -93,10 +93,6 @@ mutate dm1 '	if (thread->terminate_requested &&
 # dm2: a thread that exec retires does not let a kill through.
 mutate dm2 '	if (thread->terminate_requested &&
 	    !signal_kill_pending_locked(thread)) {' '	if (thread->terminate_requested) {'
-# ft1: the stop at the end of a call is not how a tracer learns of the signal.
-mutate ft1 '	process_stop_for_signal(signo, continue_sequence, 1);' '	process_stop_for_signal(signo, continue_sequence, 0);'
-# ft2: the stop on the way to user mode is how a tracer learns of the signal.
-mutate ft2 '			process_stop_for_signal(signo, continue_sequence, 0);' '			process_stop_for_signal(signo, continue_sequence, 1);'
 # mk1: the mask of a sigsuspend() is put back before the stop.
 mutate mk1 '			process_stop_for_signal(signo, continue_sequence, 0);' '			irq = spin_lock_irqsave(&process->lock);
 			if (thread->signal_suspended) {
@@ -120,10 +116,20 @@ mutate sq2 '	continue_sequence = process->continue_sequence;
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
-	signal_timer_complete_one(process, &selected_info);' '	spin_unlock_irqrestore(&process->lock, irq);
+	/*
+	 * A signal the tracer put in place of a stop already completed any
+	 * timer notification when that stop was taken.
+	 */
+	if (replaced == 0)
+		signal_timer_complete_one(process, &selected_info);' '	spin_unlock_irqrestore(&process->lock, irq);
 	continue_sequence = process->continue_sequence;
 
-	signal_timer_complete_one(process, &selected_info);'
+	/*
+	 * A signal the tracer put in place of a stop already completed any
+	 * timer notification when that stop was taken.
+	 */
+	if (replaced == 0)
+		signal_timer_complete_one(process, &selected_info);'
 
 # cl1: the signal is not moved to the thread.
 mutate cl1 '	signal_take_process_locked(process, signo, completed);
@@ -173,6 +179,79 @@ mutate cl11 '		if (claimed != 0)
 # cl12: a sigtimedwait() ended by another signal does not note it.
 mutate cl12 '			thread->signal_interrupted = 1;
 ' ''
+
+# jm1: a traced process stops without a report.
+mutate jm1 '	/* A process nobody traces stops without a report. */
+	if (!process->traced) {' '	/* A process nobody traces stops without a report. */
+	if (1) {'
+# jm2: the signal the tracer chose goes back to pending instead of the thread field.
+mutate jm2 '	thread->signal_trace_signo = delivered;
+	thread->signal_trace_info = *info;' '	thread->signal_pending |= SIGNAL_BIT(delivered);'
+# jm3: whatever the tracer chose is dropped.
+mutate jm3 '	if (delivered == 0)
+		return SIGNAL_JOB_STOP_DONE;' '	if (delivered >= 0)
+		return SIGNAL_JOB_STOP_DONE;'
+# jm4: the check for a signal already waiting is removed.
+mutate jm4 '	if (thread->signal_trace_signo != 0) {
+		spin_unlock_irqrestore(&process->lock, irq);' '	if (0) {
+		spin_unlock_irqrestore(&process->lock, irq);'
+# jm5: the signal the tracer chose is taken before a kill.
+mutate jm5 '	if ((pending & SIGNAL_BIT(SIGKILL)) != 0) {
+		signo = SIGKILL;
+	} else if (thread->signal_trace_signo != 0) {
+		signo = thread->signal_trace_signo;
+		replaced = 1;
+	} else {' '	if (thread->signal_trace_signo != 0) {
+		signo = thread->signal_trace_signo;
+		replaced = 1;
+	} else if ((pending & SIGNAL_BIT(SIGKILL)) != 0) {
+		signo = SIGKILL;
+	} else {'
+# jm6: an open stop is not ended before the report.
+mutate jm6 '	if (stop_requested != 0)
+		process_stop_current(0);' '	if (stop_requested != 0 && 0)
+		process_stop_current(0);'
+# jm7: a blocked signal is not left pending.
+mutate jm7 '	if (blocked != 0) {' '	if (blocked != 0 && 0) {'
+# jm8: an ignored signal is not dropped.
+mutate jm8 '	if (ignored != 0)
+		return SIGNAL_JOB_STOP_DONE;' '	if (ignored != 0 && 0)
+		return SIGNAL_JOB_STOP_DONE;'
+# jm9: a kill during the report does not end the call.
+mutate jm9 '	if (fatal != SIGNAL_FATAL_NONE)
+		return SIGNAL_JOB_STOP_INTERRUPT;' '	if (fatal != SIGNAL_FATAL_NONE && 0)
+		return SIGNAL_JOB_STOP_INTERRUPT;'
+# jm10: the signal the tracer chose is offered to the tracer again.
+mutate jm10 '	if (replaced == 0) {
+		if (signo == SIGTRAP)' '	if (1) {
+		if (signo == SIGTRAP)'
+# jm11: a tracer that went away leaves no stop.
+mutate jm11 '	if (delivered < 0) {
+		process_stop_for_signal(signo, continue_sequence, 0);
+		return SIGNAL_JOB_STOP_DONE;' '	if (delivered < 0) {
+		return SIGNAL_JOB_STOP_DONE;'
+# jm12: the same stop signal does not stop the process again.
+mutate jm12 '	if (is_stop != 0 &&' '	if (0 && is_stop != 0 &&'
+# jm13: the interrupt is not passed on to the call.
+mutate jm13 '	if (job_stop == SIGNAL_JOB_STOP_INTERRUPT)
+		return SIGNAL_STOP_RETURN_INTERRUPT;' '	if (job_stop == SIGNAL_JOB_STOP_INTERRUPT && 0)
+		return SIGNAL_STOP_RETURN_INTERRUPT;'
+# jm14: a replaced signal completes its timer notification a second time.
+mutate jm14 '	if (replaced == 0)
+		signal_timer_complete_one(process, &selected_info);' '	if (1)
+		signal_timer_complete_one(process, &selected_info);'
+# jm15: a stop signal passed on by the tracer uses the current continue count.
+mutate jm15 '		process_stop_for_signal(delivered, continue_sequence, 0);' '		process_stop_for_signal(delivered, process->continue_sequence, 0);'
+# jm16: a replaced SIGTRAP is still offered to the tracer a second time.
+mutate jm16 '	if (replaced == 0) {
+		if (signo == SIGTRAP)
+			offer_stop = 1;
+		else if (signo != SIGKILL && process->traced)
+			offer_stop = 1;
+	}' '	if (signo == SIGTRAP)
+		offer_stop = 1;
+	else if (replaced == 0 && signo != SIGKILL && process->traced)
+		offer_stop = 1;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

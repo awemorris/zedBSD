@@ -2499,9 +2499,11 @@ process_stop_locked(
 	/*
 	 * The SIGSTOP of an attach stops the process for its tracer alone.
 	 * When that tracer has let go since the thread took the signal, the
-	 * thread joins a stop under way but starts none.
+	 * thread joins a stop under way but starts none.  A caller that is
+	 * only joining an open stop (signo zero) keeps the mark for the
+	 * signal it still holds.
 	 */
-	if (curthread->trace_attach_taken) {
+	if (signo != 0 && curthread->trace_attach_taken) {
 		curthread->trace_attach_taken = 0;
 		if (!process->traced)
 			signo = 0;

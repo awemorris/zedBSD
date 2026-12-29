@@ -242,6 +242,32 @@ enum signal_stop_return_result
 signal_stop_before_return(
 	struct thread *thread);
 
+enum signal_job_stop_result {
+	SIGNAL_JOB_STOP_DONE = 0,
+	SIGNAL_JOB_STOP_INTERRUPT,
+};
+
+/*
+ * Stops the calling thread's process for a default-action stop signal that
+ * was taken inside a system call.  The thread is curthread, signo is a stop
+ * signal already taken from the pending set, continue_sequence is the
+ * process's SIGCONT count noted when the signal was taken, and the process
+ * lock is not held.  An untraced process stops through
+ * process_stop_for_signal().  A traced process finishes any open stop,
+ * reports the signal to its tracer, and acts on what the tracer chooses to
+ * deliver the way the return to user mode does.
+ *
+ * DONE means the stop is over and the call may go on.  INTERRUPT means the
+ * tracer replaced the signal with one that must reach user mode, or a kill
+ * or retirement ended the stop, so the call returns EINTR.
+ */
+enum signal_job_stop_result
+signal_job_stop_current(
+	struct thread *thread,
+	int signo,
+	const struct signal_info *info,
+	unsigned continue_sequence);
+
 /*
  * Job-control generation decision: 0=default stop, EINTR=caught,
  * EIO=the calling thread blocks it or the process ignores it.
