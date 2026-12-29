@@ -53,8 +53,37 @@
     utcLong: 'Coordinated Universal Time',
     zeroShort: 'GMT',
     zeroLong: 'Greenwich Mean Time',
-    short: {},
-    long: { 'Asia/Tokyo': 'Japan Standard Time' }
+    // The names of the metazones: [standard, daylight saving].  A zone without a short name is written as its offset.
+    short: {
+      'eastern': ['EST', 'EDT'], 'central': ['CST', 'CDT'], 'mountain': ['MST', 'MDT'], 'pacific': ['PST', 'PDT'],
+      'alaska': ['AKST', 'AKDT'], 'hawaii': ['HST', 'HDT']
+    },
+    long: {
+      'alaska': ['Alaska Standard Time', 'Alaska Daylight Time'],
+      'australian-eastern': ['Australian Eastern Standard Time', 'Australian Eastern Daylight Time'],
+      'australian-western': ['Australian Western Standard Time', 'Australian Western Daylight Time'],
+      'brasilia': ['Brasilia Standard Time', 'Brasilia Summer Time'],
+      'central': ['Central Standard Time', 'Central Daylight Time'],
+      'central-european': ['Central European Standard Time', 'Central European Summer Time'],
+      'china': ['China Standard Time', 'China Daylight Time'],
+      'eastern': ['Eastern Standard Time', 'Eastern Daylight Time'],
+      'eastern-european': ['Eastern European Standard Time', 'Eastern European Summer Time'],
+      'gulf': ['Gulf Standard Time', 'Gulf Daylight Time'],
+      'hawaii': ['Hawaii-Aleutian Standard Time', 'Hawaii-Aleutian Daylight Time'],
+      'hong-kong': ['Hong Kong Standard Time', 'Hong Kong Summer Time'],
+      'india': ['India Standard Time', 'India Daylight Time'],
+      'indochina': ['Indochina Time', 'Indochina Time'],
+      'japan': ['Japan Standard Time', 'Japan Daylight Time'],
+      'korea': ['Korean Standard Time', 'Korean Daylight Time'],
+      'london': ['Greenwich Mean Time', 'British Summer Time'],
+      'moscow': ['Moscow Standard Time', 'Moscow Summer Time'],
+      'mountain': ['Mountain Standard Time', 'Mountain Daylight Time'],
+      'new-zealand': ['New Zealand Standard Time', 'New Zealand Daylight Time'],
+      'pacific': ['Pacific Standard Time', 'Pacific Daylight Time'],
+      'singapore': ['Singapore Standard Time', 'Singapore Daylight Time'],
+      'south-africa': ['South Africa Standard Time', 'South Africa Daylight Time'],
+      'taipei': ['Taiwan Standard Time', 'Taiwan Daylight Time']
+    }
   },
   numbers: {
     decimal: '.',

@@ -97,6 +97,7 @@ struct prelude_open_features {
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
 #include "bind/prelude-intl.inc"
+#include "bind/intl-zones.inc"
 #include "bind/prelude-surface.inc"
 
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
@@ -159,6 +160,8 @@ static int prelude_color_scheme(struct vm_realm *realm, vm_value this_value, con
 static int prelude_time_zone(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_language(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_intl_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_zone_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_run_data(struct vm_realm *realm, const struct prelude_piece *pieces, size_t count, vm_value *result);
 static int prelude_frame_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_trusted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_event_uninitialize(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2020,9 +2023,6 @@ prelude_intl_data(
 {
 	struct wb_buffer language;
 	const struct prelude_intl *entry;
-	struct vm_string *source;
-	char *text;
-	size_t size;
 	size_t index;
 	int present;
 	int status;
@@ -2050,28 +2050,61 @@ prelude_intl_data(
 	if (entry == NULL)
 		return 0;
 
+	return prelude_run_data(realm, entry->pieces, entry->count, result);
+}
+
+/* zoneData(): the table of the named time zones as a new object. */
+static int
+prelude_zone_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return prelude_run_data(realm, prelude_intl_zones, sizeof(prelude_intl_zones) / sizeof(prelude_intl_zones[0]), result);
+}
+
+/* Evaluates an object literal of data held in pieces of C text. */
+static int
+prelude_run_data(
+	struct vm_realm *realm,
+	const struct prelude_piece *pieces,
+	size_t count,
+	vm_value *result)
+{
+	struct vm_string *source;
+	char *text;
+	size_t size;
+	size_t index;
+	int status;
+
 	/* The heap keeps the compiled code of a file, which each realm runs without parsing the text again. */
-	status = js_builtin_run_kept(realm, entry->pieces, result);
+	status = js_builtin_run_kept(realm, pieces, result);
 	if (status != ENOENT)
 		return status;
 
 	/* The pieces joined, for the engine reads the source as one text. */
 	size = 0;
-	for (index = 0; index < entry->count; index++)
-		size += entry->pieces[index].size;
+	for (index = 0; index < count; index++)
+		size += pieces[index].size;
 	text = malloc(size + 1U);
 	if (text == NULL)
 		return ENOMEM;
 	size = 0;
-	for (index = 0; index < entry->count; index++) {
-		memcpy(text + size, entry->pieces[index].text, entry->pieces[index].size);
-		size += entry->pieces[index].size;
+	for (index = 0; index < count; index++) {
+		memcpy(text + size, pieces[index].text, pieces[index].size);
+		size += pieces[index].size;
 	}
 	source = vm_string_from_utf8(realm->heap, text, size);
 	free(text);
 	if (source == NULL)
 		return ENOMEM;
-	return js_builtin_evaluate_keep(realm, entry->pieces, source, 0, result);
+	return js_builtin_evaluate_keep(realm, pieces, source, 0, result);
 }
 
 /* frameElement(): the frame element this window is in, or null; unlike the window's own property it works while the window is being made. */
@@ -14751,6 +14784,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "intlData", 1, prelude_intl_data, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "intlData", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "zoneData", 0, prelude_zone_data, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "zoneData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "frameElement", 0, prelude_frame_element, NULL, &function);
 	if (status == 0)

@@ -7,7 +7,7 @@
     (function () {
       var Intl_ = {};
       var DATE = Date, DATE_NOW = Date.now, DATE_VALUE = UNCURRY(Date.prototype.getTime), DATE_ZONE_OFFSET = UNCURRY(Date.prototype.getTimezoneOffset);
-      var MATH_FLOOR = Math.floor, MATH_ABS = Math.abs;
+      var MATH_FLOOR = Math.floor, MATH_ABS = Math.abs, DATE_UTC = Date.UTC, OBJECT_KEYS = Object.keys;
       var DTF_STATE = new SAFE_WEAK_MAP();
 
       // ---- The locale data of a language (an object the engine evaluates from its file the first time; undefined for a language that has none)
@@ -181,14 +181,33 @@
         return systemZone;
       }
       var UTC_NAMES = ' utc etc/utc etc/gmt gmt etc/gmt+0 etc/gmt-0 etc/gmt0 gmt0 greenwich etc/greenwich uct etc/uct zulu etc/zulu universal etc/universal ';
+      // The named zones (bind/intl-zones.inc, made from the C library's zone text), read the first time a zone is named.
+      var zoneTable, zoneNames;
+      function zoneData() {
+        if (zoneTable === undefined) zoneTable = native.zoneData();
+        return zoneTable;
+      }
+      // The zone a name stands for (any case): { id: the name as the table writes it, zone: the zone it is }, or undefined.
+      function namedZone(name) {
+        var table, i, keys;
+        if (zoneNames === undefined) {
+          table = zoneData();
+          zoneNames = OBJECT_CREATE(null);
+          keys = OBJECT_KEYS(table.zones);
+          for (i = 0; i < keys.length; i++) zoneNames[keys[i].toLowerCase()] = { id: keys[i], zone: keys[i] };
+          keys = OBJECT_KEYS(table.aliases);
+          for (i = 0; i < keys.length; i++) zoneNames[keys[i].toLowerCase()] = { id: keys[i], zone: table.aliases[keys[i]] };
+        }
+        return zoneNames[name.toLowerCase()];
+      }
       function pad2(n) { return n < 10 ? '0' + n : String(n); }
-      // A time zone: kind (utc, local for the system's, etc for Etc/GMT+N, fixed for an offset), its identifier as Intl says it, and the offset in minutes east of UTC (not for local, which follows the date).
+      // A time zone: kind (utc, local for the system's, etc for Etc/GMT+N, fixed for an offset, named for one of the table), its identifier as Intl says it, the zone of the table it is (local and named, when the table has it) and the offset in minutes east of UTC (not for local and named, which follow the date).
       function makeZone(timeZone) {
-        var id, lower, m, hours, minutes, local;
+        var id, lower, m, hours, minutes, named;
         if (timeZone === undefined) {
           id = localZone();
           if (UTC_NAMES.indexOf(' ' + id.toLowerCase() + ' ') >= 0) return { kind: 'utc', id: 'UTC', offset: 0 };
-          return { kind: 'local', id: id, offset: 0 };
+          return localZoneState(id);
         }
         id = String(timeZone);
         lower = id.toLowerCase();
@@ -205,12 +224,55 @@
           hours = Number(m[2]);
           if (m[1] === '+' ? hours <= 12 : hours <= 14) return { kind: 'etc', id: 'Etc/GMT' + m[1] + m[2], offset: (m[1] === '+' ? -1 : 1) * hours * 60 };
         }
-        local = localZone();
-        if (lower === local.toLowerCase()) return { kind: 'local', id: local, offset: 0 };
+        if (lower === localZone().toLowerCase()) return localZoneState(localZone());
+        named = namedZone(id);
+        if (named !== undefined) return { kind: 'named', id: named.id, zone: named.zone, offset: 0 };
         throw new RangeError('Invalid time zone specified: ' + id);
       }
-      function zoneOffset(zone, t) {
-        return zone.kind === 'local' ? -DATE_ZONE_OFFSET(new DATE(t)) : zone.offset;
+      function localZoneState(id) {
+        var named = namedZone(id);
+        return { kind: 'local', id: id, zone: named === undefined ? undefined : named.zone, offset: 0 };
+      }
+      function daysBefore(year, month) { return DATE_UTC(year, month - 1, 1) / 86400000; }
+      // The day of the year (from 0) a start or end of a rule falls on.
+      function ruleDay(year, rule) {
+        var kind = rule[0], first = rule[1], start, day;
+        if (kind === 2) return first;
+        if (kind === 1) return first - 1 + (first >= 60 && daysBefore(year, 3) - daysBefore(year, 2) === 29 ? 1 : 0);
+        start = daysBefore(year, first);
+        day = 1 + (rule[3] - (((start + 4) % 7) + 7) % 7 + 7) % 7 + 7 * (rule[2] - 1);
+        if (rule[2] === 5) while (day > daysBefore(year, first + 1) - start) day -= 7;
+        return start - daysBefore(year, 1) + day - 1;
+      }
+      // The kind of local time [minutes east, dst] a last rule gives at an instant (seconds).
+      function ruleKind(rule, s) {
+        var year, start, end, dst;
+        if (rule.length === 1) return [rule[0], 0];
+        year = dateFields(s * 1000, rule[0]).year;
+        start = (daysBefore(year, 1) + ruleDay(year, rule[2])) * 86400 + rule[2][4] - rule[0] * 60;
+        end = (daysBefore(year, 1) + ruleDay(year, rule[3])) * 86400 + rule[3][4] - rule[1] * 60;
+        dst = start < end ? s >= start && s < end : s >= start || s < end;
+        return dst ? [rule[1], 1] : [rule[0], 0];
+      }
+      // The kind of local time [minutes east, dst] of a zone of the table at a time (milliseconds).
+      function tableKind(name, t) {
+        var zone = zoneData().zones[name], s = MATH_FLOOR(t / 1000), changes = zone.changes, low = 0, high = changes.length / 3, middle;
+        if (s >= zone.from) return ruleKind(zone.rule, s);
+        // The number of changes at or before the time.
+        while (low < high) {
+          middle = (low + high) >> 1;
+          if (changes[middle * 3] <= s) low = middle + 1;
+          else high = middle;
+        }
+        return low === 0 ? zone.first : [changes[low * 3 - 2], changes[low * 3 - 1]];
+      }
+      // The offset in minutes east of UTC and the daylight saving flag of a zone at a time.
+      function zoneKind(zone, t) {
+        var kind;
+        if (zone.kind === 'named') return tableKind(zone.zone, t);
+        if (zone.kind !== 'local') return [zone.offset, 0];
+        kind = zone.zone === undefined ? undefined : tableKind(zone.zone, t);
+        return [-DATE_ZONE_OFFSET(new DATE(t)), kind === undefined ? 0 : kind[1]];
       }
 
       // ---- The fields of a time in a zone, from the days since 1970-01-01 (the proleptic Gregorian calendar, by the days of an era of 400 years)
@@ -479,13 +541,28 @@
         text = long ? sign + pad2(hours) + ':' + pad2(minutes) : sign + hours + (minutes !== 0 ? ':' + pad2(minutes) : '');
         return data.zones.gmt.replace('{0}', text);
       }
-      function zoneText(data, zone, offset, c, n) {
-        var z = data.zones, long = n >= 4, named;
+      // The metazone of a zone of the table: the zones that share their names in the languages' data.
+      var METAZONE = {
+        __proto__: null,
+        'Africa/Cairo': 'eastern-european', 'Africa/Johannesburg': 'south-africa', 'America/Anchorage': 'alaska', 'America/Chicago': 'central',
+        'America/Denver': 'mountain', 'America/Los_Angeles': 'pacific', 'America/Mexico_City': 'central', 'America/New_York': 'eastern',
+        'America/Sao_Paulo': 'brasilia', 'America/Toronto': 'eastern', 'Asia/Bangkok': 'indochina', 'Asia/Dubai': 'gulf',
+        'Asia/Hong_Kong': 'hong-kong', 'Asia/Kolkata': 'india', 'Asia/Seoul': 'korea', 'Asia/Shanghai': 'china', 'Asia/Singapore': 'singapore',
+        'Asia/Taipei': 'taipei', 'Asia/Tokyo': 'japan', 'Australia/Perth': 'australian-western', 'Australia/Sydney': 'australian-eastern',
+        'Europe/Berlin': 'central-european', 'Europe/London': 'london', 'Europe/Madrid': 'central-european', 'Europe/Moscow': 'moscow',
+        'Europe/Paris': 'central-european', 'Europe/Rome': 'central-european', 'Pacific/Auckland': 'new-zealand', 'Pacific/Honolulu': 'hawaii'
+      };
+      function zoneText(data, zone, f, c, n) {
+        var z = data.zones, long = n >= 4, offset = f.offset, metazone, names, named;
         if (c === 'O') return gmtOffset(data, offset, long);
         if (zone.kind === 'utc') return c === 'z' ? (long ? z.utcLong : z.utcShort) : gmtOffset(data, 0, long);
         if (zone.kind === 'fixed' && offset === 0) return long ? z.zeroLong : z.zeroShort;
-        named = zone.kind === 'local' ? (long ? z.long : z.short)[zone.id] : undefined;
-        return named !== undefined ? named : gmtOffset(data, offset, long);
+        metazone = zone.zone === undefined ? undefined : METAZONE[zone.zone];
+        names = metazone === undefined ? undefined : (long ? z.long : z.short)[metazone];
+        named = names === undefined ? undefined : names[f.dst];
+        if (named !== undefined) return named;
+        if (zone.zone !== undefined && offset === 0 && !long) return z.zeroShort;
+        return gmtOffset(data, offset, long);
       }
       function fieldText(data, f, zone, c, n) {
         var d = data.dates, hour = f.hour, year;
@@ -505,7 +582,7 @@
           case 'm': return pad(f.minute, n);
           case 's': return pad(f.second, n);
           case 'S': return (pad(f.millisecond, 3) + '000000').slice(0, n);
-          case 'z': case 'O': case 'v': return zoneText(data, zone, f.offset, c, n);
+          case 'z': case 'O': case 'v': return zoneText(data, zone, f, c, n);
         }
         return '';
       }
@@ -661,7 +738,8 @@
         return t < 0 ? -MATH_FLOOR(-t) : MATH_FLOOR(t);
       }
       function formatParts(state, t) {
-        var f = dateFields(t, zoneOffset(state.zone, t)), parts = [], i, token, text, type, last;
+        var kind = zoneKind(state.zone, t), f = dateFields(t, kind[0]), parts = [], i, token, text, type, last;
+        f.dst = kind[1];
         for (i = 0; i < state.tokens.length; i++) {
           token = state.tokens[i];
           if (token.c === '') {
@@ -1467,8 +1545,10 @@
           case 'currency': return CURRENCIES.split(' ');
           case 'numberingSystem': return ['latn'];
           case 'timeZone':
-            zones = [localZone()];
-            if (zones[0] !== 'UTC') zones.push('UTC');
+            // The zones of the table (the two it keeps for UTC are UTC), UTC and the system's own.
+            zones = OBJECT_KEYS(zoneData().zones).filter(function (z) { return z !== 'Etc/UTC' && z !== 'Etc/GMT'; });
+            zones.push('UTC');
+            if (zones.indexOf(localZone()) < 0) zones.push(localZone());
             return zones.sort();
           case 'unit': return [];
         }
