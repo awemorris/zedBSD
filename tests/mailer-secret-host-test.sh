@@ -147,7 +147,8 @@ for scenario in \
 	main-retry-queue-fail main-remove-save-fail main-forget-after-save \
 	main-forget-address-used main-settings-save-fail \
 	main-status-selected main-status-first main-status-retry \
-	main-status-words main-status-form main-status-failed; do
+	main-status-words main-status-form main-status-failed \
+	main-online-account; do
 	scen_dir="$RUN/main/$scenario"
 	mkdir -p "$scen_dir"
 	log="$scen_dir/run.log"
