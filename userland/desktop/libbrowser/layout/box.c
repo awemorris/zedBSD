@@ -2556,8 +2556,8 @@ layout_element_loaded_object(
 
 /*
  * Tells whether an element is an <embed> with something to embed, which is a
- * box of 300 by 150 whatever comes of it, so that a PDF and a load that
- * failed leave the page as it was.  Only where PDFs are shown.
+ * box of 300 by 150 whatever comes of it, so that a load that failed leaves
+ * the page as it was.
  */
 int
 layout_element_sized_embed(
@@ -2565,7 +2565,7 @@ layout_element_sized_embed(
 {
 	struct vm_string *source;
 
-	if (WB_PDF_ENTRY == 0 || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_EMBED)
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_EMBED)
 		return 0;
 	source = dom_attribute_ascii(element, "src");
 	if (source == NULL || source->length == 0U)
@@ -2914,6 +2914,7 @@ box_build_element(
 	int is_bare;
 	int is_iframe;
 	int is_loaded_object;
+	int shows_document;
 	int list_value;
 	size_t saved_counter_floor;
 	int saved_quote_depth;
@@ -2979,6 +2980,7 @@ box_build_element(
 	/* Keep iframe descendants in the DOM without making parent-page boxes for them. */
 	is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
 	is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
+	shows_document = layout_element_loaded_object(element);
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
@@ -3032,7 +3034,7 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 	/* An object or embed that shows a document shows that, not the picture a URL of its own would give. */
-	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL && !is_loaded_object &&
+	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL && !shows_document &&
 	    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED ||
 	    (element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE))) {
 		started = 0;
