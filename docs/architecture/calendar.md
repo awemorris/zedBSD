@@ -37,6 +37,10 @@ as a public system library.
   `common/supplemental/windowsZones.xml`.
 - `userland/desktop/calendar/core/alarm.h`, `alarm.c`: which alarms of the
   events are due, what was told, and the words of the notifications.
+- `userland/desktop/calendar/core/record.h`, `record.c`: the records of
+  accounts' calendars, the names used in the keys of an account's table, and
+  bounded access to JSON fields.  They need the JSON part of `libonline`, so
+  `sources.mk` lists them apart, in `CALENDAR_CORE_JSON_SOURCES`.
 
 ## Time zones
 
@@ -264,3 +268,54 @@ a change, without waiting for the lock.  A click on a notification opens its
 day; `calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
 
 Host test: `tests/calendar-alarm-host-test.sh`.
+
+## Synchronized calendars
+
+The events of accounts are held by the synchronization daemon in one table per
+account (`libonline/db.h`, keys of at most 512 bytes), which the application
+only reads.  Both read and write the records with the functions of
+`core/record.h`, so that they agree on their meaning.
+
+### Keys
+
+- `k/cal/<stream>` holds one calendar's record.
+- `i/<stream>/<id>` holds one item of that calendar.
+
+`<stream>` is the first 16 lowercase hexadecimal digits of the SHA-256 of the
+calendar's id at the service.  `<id>` is the item's id at the service when it
+is at most 200 bytes and does not start with `#`; otherwise it is `#` followed
+by the 64 digits of its SHA-256, so that a key stays within its limit and a
+short id cannot collide with a digest.
+
+### Calendar records
+
+A record is one JSON object.
+
+| Field | Meaning | When missing | Written |
+| --- | --- | --- | --- |
+| `v` | Version of the record, 1. | Refused. | Always. |
+| `id` | Id at the service, 1 to 2,048 bytes. | Refused. | Always. |
+| `name` | Name, at most 1,024 bytes; a longer one is cut at a character's edge. | None. | When set. |
+| `zone` | Time zone, at most 127 bytes. | Not told. | When set. |
+| `etag` | Entity tag, at most 1,024 bytes. | None. | When set. |
+| `color` | `#` and six hexadecimal digits. | No colour. | When the calendar has one. |
+| `first` | 1 for the account's main calendar. | 0. | When 1. |
+| `can_write` | 1 when events can be changed. | 0. | When 1. |
+| `one_alarm` | 1 when an event has at most one alarm. | 0. | When 1. |
+| `selected` | 1 when shown while the user has not chosen. | 1. | Always. |
+| `mode` | `"delta"` when the service tells what changed, `"poll"` when all is asked. An unknown word is `"poll"`. | `"poll"`. | Always. |
+| `from`, `to` | First and last day held, `YYYYMMDD`. | No limit. | When set. |
+| `alarms` | The calendar's own alarms, minutes before the start, at most 10, each within 1,666,666. | None. | When there are any. |
+| `absent` | Lists in a row without the calendar, at most 1,000,000. | 0. | When not 0. |
+| `absent_since` | When the first of those lists was, in seconds. | 0. | When not 0. |
+| `month` | Month the turns were last spread for, `YYYYMM`. | None. | When set. |
+| `order` | Place in the list, at most 1,000,000. | 0. | Always. |
+
+A value of another type or shape refuses the whole record.  A record with a
+greater `v` is from a newer version: it is not read (`ENOTSUP`) and is left as
+it is.  Fields not known here are ignored, and are lost when the record is
+written again.  An id, `zone` or `etag` over its limit is refused when written
+rather than cut, because a cut one would name something else.  The stream is
+not written, because it follows from the id.
+
+Host test: `tests/calendar-record-host-test.sh`.
