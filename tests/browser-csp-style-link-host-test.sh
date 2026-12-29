@@ -95,6 +95,15 @@ CSS_BODIES = {
     '/alt-csp-empty.css': '#p_alt{color:rgb(85,86,87)}',
     '/alt-csp-titled.css': '#p_alt{color:rgb(86,87,88)}',
     '/b-multi-target.css': '#p_multi{color:rgb(90,91,92)}',
+    '/imp-keep-style.css': '#p_ks{color:rgb(255,0,0)}',
+    '/imp-keep-link.css': '@import "/imp-keep-child.css"; #p_kl{color:rgb(10,20,30)}',
+    '/imp-keep-child.css': '#p_kc{color:rgb(255,0,0)}',
+    '/imp-permit.css': '#p_perm{color:rgb(255,0,0)}',
+    '/imp-pre.css': '#p_pre{color:rgb(255,0,0)}',
+    '/imp-mut-before.css': '#p_mut{color:rgb(20,30,40)}',
+    '/imp-mut-after.css': '#p_mut{color:rgb(21,31,41)}',
+    '/imp-reins.css': '#p_reins{color:rgb(30,40,50)}',
+    '/imp-post-new.css': '#p_post{color:rgb(40,50,60)}',
 }
 
 PAGES = {}
@@ -546,6 +555,72 @@ PAGES['/link-redir-rules'] = (
     '});</script>'
 )
 
+# 11. Active @import sheets stay applied after a later <meta> CSP is added.
+PAGES['/import-meta-keep'] = (
+    [],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<style id=st_before>@import "/imp-keep-style.css";</style>'
+    '<link id=lk_before rel=stylesheet href="/imp-keep-link.css">'
+    '<script>void getComputedStyle(document.documentElement).color;</script>'
+    '<meta http-equiv="Content-Security-Policy" content="style-src \'none\'">'
+    '</head><body><p id=p_ks>1</p><p id=p_kl>2</p><p id=p_kc>3</p>'
+    '<script>'
+    'L("after_ks", C("p_ks")); L("after_kc", C("p_kc"));'
+    'setTimeout(function() {'
+    'L("later_ks", C("p_ks")); L("later_kl", C("p_kl")); L("later_kc", C("p_kc"));'
+    'L("spv_count", SPVS.length); L("spvs", SPVS.join(";")); console.log("DONE");'
+    '}, 450);'
+    '</script></body>'
+)
+
+# 12. Adding a permissive <meta> CSP does not drop or re-fetch an already active @import.
+PAGES['/import-meta-permit'] = (
+    [('Content-Security-Policy', "style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'")],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<style id=st_perm>@import "/imp-permit.css";</style>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'L("before", C("p_perm"));'
+    'var m = document.createElement("meta");'
+    'm.httpEquiv = "Content-Security-Policy";'
+    'm.content = "style-src \'self\' \'unsafe-inline\' https:";'
+    'document.head.appendChild(m);'
+    'var s = document.createElement("style"); s.textContent = "b{color:red}"; document.head.appendChild(s);'
+    'L("immediate", C("p_perm"));'
+    'setTimeout(function() {'
+    'L("later", C("p_perm")); L("spv_count", SPVS.length); console.log("DONE");'
+    '}, 450);'
+    '}, 100);'
+    '});</script></head><body><p id=p_perm>1</p></body>'
+)
+
+# 13. Imports added, edited, or re-inserted after a <meta> CSP are judged by the new policy,
+#     while untouched prior imports keep applying.
+PAGES['/import-meta-after'] = (
+    [('Content-Security-Policy', "style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'")],
+    '<!doctype html><meta charset=utf-8><head><script>' + COMMON_JS + '</script>'
+    '<style id=st_keep>@import "/imp-pre.css";</style>'
+    '<style id=st_mut>@import "/imp-mut-before.css";</style>'
+    '<style id=st_reins>@import "/imp-reins.css";</style>'
+    '<script>window.addEventListener("load", function() {'
+    'setTimeout(function() {'
+    'L("before_pre", C("p_pre")); L("before_mut", C("p_mut")); L("before_reins", C("p_reins"));'
+    'var m = document.createElement("meta");'
+    'm.httpEquiv = "Content-Security-Policy";'
+    'm.content = "style-src \'unsafe-inline\'";'
+    'document.head.appendChild(m);'
+    'var sNew = document.createElement("style"); sNew.textContent = "@import \\"/imp-post-new.css\\";"; document.head.appendChild(sNew);'
+    'document.getElementById("st_mut").textContent = "@import \\"/imp-mut-after.css\\";";'
+    'var sRe = document.getElementById("st_reins"); sRe.remove(); document.head.appendChild(sRe);'
+    'L("after_pre", C("p_pre"));'
+    'setTimeout(function() {'
+    'L("later_pre", C("p_pre")); L("later_mut", C("p_mut")); L("later_reins", C("p_reins")); L("later_post", C("p_post"));'
+    'L("spv_count", SPVS.length); L("spvs", SPVS.slice().sort().join(";")); console.log("DONE");'
+    '}, 450);'
+    '}, 100);'
+    '});</script></head><body><p id=p_pre>1</p><p id=p_mut>2</p><p id=p_reins>3</p><p id=p_post>4</p></body>'
+)
+
 
 def make_handler(origin_name):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -832,6 +907,47 @@ run_page('/link-redir-rules', {
     'spv_count': '1',
     'spvs': 'style-src-elem|@A@/redir-multi.css|#document|enforce',
 }, async_mode=True)
+
+run_page('/import-meta-keep', {
+    'after_ks': 'rgb(255, 0, 0)',
+    'after_kc': 'rgb(255, 0, 0)',
+    'later_ks': 'rgb(255, 0, 0)',
+    'later_kl': 'rgb(10, 20, 30)',
+    'later_kc': 'rgb(255, 0, 0)',
+    'spv_count': '0',
+    'spvs': '',
+}, async_mode=True)
+check_eq('hits A /imp-keep-style.css', hits[('A', '/imp-keep-style.css')], 1)
+check_eq('hits A /imp-keep-child.css', hits[('A', '/imp-keep-child.css')], 1)
+
+run_page('/import-meta-permit', {
+    'before': 'rgb(255, 0, 0)',
+    'immediate': 'rgb(255, 0, 0)',
+    'later': 'rgb(255, 0, 0)',
+    'spv_count': '0',
+}, async_mode=True)
+check_eq('hits A /imp-permit.css', hits[('A', '/imp-permit.css')], 1)
+
+run_page('/import-meta-after', {
+    'before_pre': 'rgb(255, 0, 0)',
+    'before_mut': 'rgb(20, 30, 40)',
+    'before_reins': 'rgb(30, 40, 50)',
+    'after_pre': 'rgb(255, 0, 0)',
+    'later_pre': 'rgb(255, 0, 0)',
+    'later_mut': 'rgb(0, 0, 0)',
+    'later_reins': 'rgb(0, 0, 0)',
+    'later_post': 'rgb(0, 0, 0)',
+    'spv_count': '3',
+    'spvs': (
+        'style-src-elem|@A@/imp-mut-after.css|#document|enforce;'
+        'style-src-elem|@A@/imp-post-new.css|#document|enforce;'
+        'style-src-elem|@A@/imp-reins.css|#document|enforce'
+    ),
+}, async_mode=True)
+check_eq('hits A /imp-pre.css', hits[('A', '/imp-pre.css')], 1)
+check_eq('hits A /imp-reins.css', hits[('A', '/imp-reins.css')], 1)
+check_eq('hits A /imp-mut-after.css', hits[('A', '/imp-mut-after.css')], 0)
+check_eq('hits A /imp-post-new.css', hits[('A', '/imp-post-new.css')], 0)
 
 print('checks passed=%d failed=%d' % (passed, len(failures)))
 for f in failures:

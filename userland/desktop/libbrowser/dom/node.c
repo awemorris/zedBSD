@@ -1264,6 +1264,22 @@ dom_element_reset_link_judge(
 }
 
 /*
+ * Releases any cached @import entries attached to a <style> or edited <link> element.
+ */
+void
+dom_element_reset_style_imports(
+	struct dom_element *element)
+{
+	/* Nothing to release when no cached @import table is attached. */
+	if (element == NULL || element->style_imports == NULL)
+		return;
+	if (element->style_imports_free != NULL)
+		element->style_imports_free(element->style_imports);
+	element->style_imports = NULL;
+	element->style_imports_free = NULL;
+}
+
+/*
  * Asks the policy of an element's document about the style attribute it was
  * made with: a parser calls it once the element has all its attributes.  A
  * document under no policy, and an element with no style attribute, ask
@@ -1892,14 +1908,17 @@ node_style_reset_tree(
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
 			is_style = node_is_style_element(walk);
-			if (detaching && is_style)
+			if (detaching && is_style) {
 				walk->flags &= ~(uint32_t)(DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
+				dom_element_reset_style_imports(element);
+			}
 			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK) {
 				/* A link's sheet is made again once the link is in a document again. */
 				element->style_sheet = NULL;
 				if (detaching) {
 					walk->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
 					dom_element_reset_link_judge(element);
+					dom_element_reset_style_imports(element);
 				}
 			}
 		}
@@ -2198,6 +2217,7 @@ element_finalize(
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
 	dom_element_reset_link_judge(element);
+	dom_element_reset_style_imports(element);
 	free(element->transitions);
 	free(element->slot_nodes);
 	if (element->past_names != NULL) {

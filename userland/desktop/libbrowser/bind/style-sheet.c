@@ -222,6 +222,9 @@ bind_style_sheet_note(
 	if (owner->style_sheet != &sheet->cell)
 		return;
 
+	/* Discards remembered @import decisions because the owner's sheet rules changed. */
+	dom_element_reset_style_imports(owner);
+
 	/* A constructed sheet reaches the trees that adopted it, which are not told apart: none before one did. */
 	if (owner->constructed_sheet) {
 		/* An adopted one reaches the whole document. */

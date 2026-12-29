@@ -12318,8 +12318,10 @@ page_transitions_drop_tree(
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			element->node.flags &= ~unloaded;
-			if ((unloaded & DOM_NODE_LINK_LOADED) != 0U)
+			if ((unloaded & DOM_NODE_LINK_LOADED) != 0U) {
 				dom_element_reset_link_judge(element);
+				dom_element_reset_style_imports(element);
+			}
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);

@@ -696,8 +696,10 @@ tb_meta_inserted(
 			open_element = tb_open_at(p, index);
 			if (open_element->tag == DOM_TAG_STYLE) {
 				tb_style_opened(p, open_element);
-				if ((open_element->node.flags & DOM_NODE_STYLE_PENDING) != 0U)
+				if ((open_element->node.flags & DOM_NODE_STYLE_PENDING) != 0U) {
+					dom_element_reset_style_imports(open_element);
 					marked = 1;
+				}
 			}
 		}
 		if (marked)
