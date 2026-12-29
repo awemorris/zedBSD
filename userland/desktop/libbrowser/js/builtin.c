@@ -51,7 +51,14 @@ static const char *const builtin_primordial_paths[JS_PRIMORDIALS] = {
 	[JS_PRIMORDIAL_REFERENCE_ERROR] = "ReferenceError",
 	[JS_PRIMORDIAL_ERROR] = "Error",
 	[JS_PRIMORDIAL_STRING] = "String",
-	[JS_PRIMORDIAL_APPLY] = "Reflect.apply"
+	[JS_PRIMORDIAL_APPLY] = "Reflect.apply",
+	[JS_PRIMORDIAL_PROXY] = "Proxy",
+	[JS_PRIMORDIAL_REFLECT_GET] = "Reflect.get",
+	[JS_PRIMORDIAL_REFLECT_SET] = "Reflect.set",
+	[JS_PRIMORDIAL_REFLECT_HAS] = "Reflect.has",
+	[JS_PRIMORDIAL_REFLECT_OWN_KEYS] = "Reflect.ownKeys",
+	[JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY] = "Reflect.deleteProperty",
+	[JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY] = "Reflect.defineProperty"
 };
 
 /*

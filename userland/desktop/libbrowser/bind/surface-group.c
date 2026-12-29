@@ -118,7 +118,14 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 	{ "TypeError", JS_PRIMORDIAL_TYPE_ERROR },
 	{ "RangeError", JS_PRIMORDIAL_RANGE_ERROR },
 	{ "symbolIterator", JS_PRIMORDIAL_SYMBOL_ITERATOR },
-	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG }
+	{ "symbolToStringTag", JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG },
+	{ "Proxy", JS_PRIMORDIAL_PROXY },
+	{ "reflectGet", JS_PRIMORDIAL_REFLECT_GET },
+	{ "reflectSet", JS_PRIMORDIAL_REFLECT_SET },
+	{ "reflectHas", JS_PRIMORDIAL_REFLECT_HAS },
+	{ "reflectOwnKeys", JS_PRIMORDIAL_REFLECT_OWN_KEYS },
+	{ "reflectDeleteProperty", JS_PRIMORDIAL_REFLECT_DELETE_PROPERTY },
+	{ "reflectDefineProperty", JS_PRIMORDIAL_REFLECT_DEFINE_PROPERTY }
 };
 
 /* The groups and their natives.  Constant for the life of the program. */
