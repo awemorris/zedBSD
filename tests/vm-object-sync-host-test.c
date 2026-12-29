@@ -2255,13 +2255,21 @@ test_short_write(
 	batches = TEST_PAGES / BATCH_PAGES;
 
 	/*
-	 * The rest finds no room: that is told.  A pass goes on past a batch
-	 * taken in part, so the batches behind it are written; a run of the
-	 * page cache ends the pass.
+	 * The rest finds no room: a page written alone tells that.  A pass
+	 * splits the refused batch or run, writes every page of it in smaller
+	 * writes, and so succeeds and records nothing.
 	 */
 	for (index = 0; index < sizeof(errors) / sizeof(errors[0]); index++) {
 		lay_out_short(way, (ssize_t)half, -(ssize_t)errors[index], 2);
-		CHECK(write_by(way) == errors[index]);
+		if (way == 0) {
+			CHECK(write_by(way) == errors[index]);
+		} else {
+			CHECK(write_by(way) == 0);
+			CHECK(file_failures == 0);
+			CHECK(mount_failures == 0);
+			CHECK(object.writeback_error == 0);
+			CHECK(barriers == 1);
+		}
 		check_rest(unit, half);
 		if (way == 1) {
 			CHECK(writes == batches + 3U);
@@ -3059,6 +3067,7 @@ test_split_scattered_hole_groups(
 	unsigned index;
 	unsigned hole_pages;
 	unsigned syncs;
+	unsigned background;
 
 	for (count_index = 0; count_index < sizeof(group_counts) / sizeof(group_counts[0]); count_index++) {
 		groups = group_counts[count_index];
@@ -3095,18 +3104,32 @@ test_split_scattered_hole_groups(
 			}
 		}
 
-		/* Sync 3 drops every hole group, and sync 4 succeeds cleanly (4 syncs total <= 5). */
+		/* Sync 3 drops every hole group, and sync 4 succeeds cleanly. */
 		CHECK(sync_mount() == error);
 		CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 0U);
 		CHECK(written_pages() == VM_OBJECT_WRITE_RUN_PAGES - hole_pages);
 		CHECK(sync_mount() == 0);
-		syncs = 4U;
-		CHECK(syncs <= 5U);
 		for (index = 0; index < VM_OBJECT_WRITE_RUN_PAGES; index++) {
 			if (page_error[index] != 0)
 				CHECK(page_written[index] == 0U);
 			else
 				CHECK(page_written[index] == 1U);
+		}
+
+		/* The same run ends within 5 syncs, waited for and behind, losing the holes alone. */
+		for (background = 0; background < 2U; background++) {
+			lay_out(1, VM_OBJECT_WRITE_RUN_PAGES);
+			for (index = 0; index < groups * 16U; index++) {
+				if ((index / 8U) % 2U == 0U)
+					page_error[index] = error;
+			}
+			if (background != 0U)
+				syncs = background_syncs_to_end();
+			else
+				syncs = syncs_to_end();
+			CHECK(syncs <= 5U);
+			CHECK(dirty_pages(0, VM_OBJECT_WRITE_RUN_PAGES) == 0U);
+			CHECK(written_pages() == VM_OBJECT_WRITE_RUN_PAGES - hole_pages);
 		}
 	}
 
@@ -3174,6 +3197,99 @@ test_split_single_mark_per_pass(
 	CHECK((pages[2].flags & VM_OBJECT_PAGE_DIRTY) != 0);
 	CHECK(pages[2].write_failures == 1U);
 	CHECK(written_pages() == BATCH_PAGES - 3U);
+}
+
+/* Gives the volume its room back once it has refused one write. */
+static void
+room_returns_after_first_write(
+	unsigned first,
+	unsigned count)
+{
+	(void)first;
+	(void)count;
+	if (writes >= 2U)
+		kern_memset(page_error, 0, sizeof(page_error));
+}
+
+/*
+ * A batch refused for lack of room whose pages are all written in smaller
+ * batches is no failure: the sync succeeds and records nothing, whether the
+ * refusal was quick or took longer than a pass may spend on failures.
+ */
+static void
+test_split_success_is_no_failure(
+	int error,
+	int cache_writes)
+{
+	static const uint64_t delays[] = { 0U, 60000U };
+	unsigned delay_index;
+	unsigned index;
+
+	for (delay_index = 0; delay_index < sizeof(delays) / sizeof(delays[0]); delay_index++) {
+		lay_out(cache_writes, BATCH_PAGES);
+		page_error[0] = error;
+		failing_takes = delays[delay_index];
+		during_write = room_returns_after_first_write;
+		CHECK(sync_mount() == 0);
+		during_write = NULL;
+		CHECK(writes >= 2U);
+		CHECK(dirty_pages(0, BATCH_PAGES) == 0U);
+		CHECK(written_pages() == BATCH_PAGES);
+		for (index = 0; index < BATCH_PAGES; index++)
+			CHECK(pages[index].write_failures == 0U);
+		CHECK(file_failures == 0);
+		CHECK(mount_failures == 0);
+		CHECK(object.writeback_error == 0);
+		CHECK(barriers == 1);
+	}
+}
+
+/*
+ * A refusal for lack of room that the split got around does not stand for a
+ * later failure, and a failure inside a split is told as the refusal that
+ * opened it only when the pass stops with the refused pages unwritten.
+ */
+static void
+test_split_report_after_split(
+	int error)
+{
+	unsigned index;
+
+	/* The split gets around the refusal of batch 0; batch 1 then times out. */
+	lay_out_short(1, (ssize_t)(8U * PAGE_SIZE), -(ssize_t)error, 2);
+	page_error[BATCH_PAGES] = ETIMEDOUT;
+	CHECK(sync_mount() == ETIMEDOUT);
+	check_no_silent_clean();
+
+	/* The same, with a failure of the bytes: that is what is recorded. */
+	lay_out_short(1, (ssize_t)(8U * PAGE_SIZE), -(ssize_t)error, 2);
+	page_error[BATCH_PAGES] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(last_failure == EIO);
+	CHECK(object.writeback_error == EIO);
+	check_no_silent_clean();
+
+	/*
+	 * The first half of a refused batch times out before any page was
+	 * marked: the pass stops with every page unwritten, and reports the
+	 * refusal.
+	 */
+	lay_out_short(1, -(ssize_t)error, -(ssize_t)ETIMEDOUT, 2);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(file_failures == 1);
+	CHECK(last_failure == error);
+	for (index = 0; index < TEST_PAGES; index++)
+		CHECK(pages[index].write_failures == 0U);
+
+	/* A failure of the bytes of the first half ends the split and is the one told. */
+	lay_out_short(1, -(ssize_t)error, -(ssize_t)EIO, 2);
+	CHECK(sync_mount() == EIO);
+	CHECK(last_failure == EIO);
+	CHECK(pages[0].write_failures == 1U);
+	CHECK(pages[8].write_failures == 0U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 8U);
+	check_no_silent_clean();
 }
 
 /* Hook state for concurrent modification during split. */
@@ -3453,6 +3569,12 @@ main(void)
 	test_split_scattered_hole_groups(EDQUOT);
 	test_split_single_mark_per_pass(ENOSPC);
 	test_split_single_mark_per_pass(EDQUOT);
+	test_split_success_is_no_failure(ENOSPC, 0);
+	test_split_success_is_no_failure(ENOSPC, 1);
+	test_split_success_is_no_failure(EDQUOT, 0);
+	test_split_success_is_no_failure(EDQUOT, 1);
+	test_split_report_after_split(ENOSPC);
+	test_split_report_after_split(EDQUOT);
 	test_split_repeat_and_concurrent(ENOSPC);
 	test_split_repeat_and_concurrent(EDQUOT);
 	test_split_keeps_other_limits(ENOSPC);
