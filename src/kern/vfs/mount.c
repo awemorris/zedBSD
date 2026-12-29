@@ -2626,7 +2626,23 @@ mount_filesystem_on_disk(
 {
 	const struct filesystem_type *type;
 	unsigned check_flags;
+	unsigned lost;
 	int error;
+
+	/*
+	 * A disk that lost writes takes no writable mount: what is written there
+	 * could never be answered as safe.
+	 */
+	if (disk != NULL &&
+	    (flags & MOUNT_READ_ONLY) == 0 &&
+	    (disk->d_flags & DISK_READ_ONLY) == 0) {
+		lost = disk_flush_lost(disk);
+		if (lost != 0) {
+			kern_logf("mount: %s: not mounted read-write: a cache flush of the disk failed before; attach the disk again or restart the system\n",
+				  disk->d_name);
+			return EROFS;
+		}
+	}
 
 	/* Finds the type; "auto" without a disk has nothing to probe. */
 	type = find_type(type_name, disk, &error);

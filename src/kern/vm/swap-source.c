@@ -1621,7 +1621,7 @@ file_swap_flush(
 	data = argument;
 
 	/* Reports the failure. */
-	error = bio_flush(data->disk);
+	error = bio_flush_device(data->disk);
 	if (error != 0)
 		return error;
 
@@ -1724,7 +1724,7 @@ raw_swap_flush(
 	data = argument;
 
 	/* Reports the failure. */
-	error = bio_flush(data->disk);
+	error = bio_flush_device(data->disk);
 	if (error != 0)
 		return error;
 

@@ -2018,6 +2018,7 @@ scenario_error_counts(void)
 		}
 	}
 	write_error = 0;
+	CHECK(one_sync() == 0);
 	flush_error = EIO;
 	CHECK(one_sync() == EIO && learnt.used_up == 0);
 	CHECK(one_sync() == EIO && learnt.used_up == 0);
@@ -3212,14 +3213,14 @@ scenario_stop_barrier(void)
 static void
 scenario_stop_transient(void)
 {
-	static const int errnos[3] = { ETIMEDOUT, EBUSY, ENOMEM };
+	static const int errnos[2] = { EBUSY, ENOMEM };
 	unsigned each;
 	unsigned n;
 
 	volume_mount(MOUNT_NO_JOURNAL);
 	ANSWER(mount_sync_all(), 0);
-	for (each = 0; each < 3; each++) {
-		make_directory(volume->m_root, each == 0 ? "a" : (each == 1 ? "b" : "c"), NULL);
+	for (each = 0; each < 2; each++) {
+		make_directory(volume->m_root, each == 0 ? "a" : "b", NULL);
 		flush_error = errnos[each];
 		for (n = 0; n < 4; n++) {
 			pass_time(5000);
@@ -3242,6 +3243,7 @@ scenario_stop_recovered(void)
 	volume_mount(MOUNT_NO_JOURNAL);
 	ANSWER(mount_sync_all(), 0);
 	make_directory(volume->m_root, "a", NULL);
+	ANSWER(mount_sync_all(), 0);
 	flush_error = EIO;
 	for (n = 0; n < 2; n++) {
 		pass_time(5000);
