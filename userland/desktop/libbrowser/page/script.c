@@ -7983,6 +7983,10 @@ page_scripts_unfinished(
 		if ((*(struct page_prefetched *const *)wb_vector_at(&page->prefetched, index))->pending)
 			return 1;
 	}
+
+	/* An import() whose module has not run. */
+	if (page_modules_importing(page, 0))
+		return 1;
 	return 0;
 }
 
@@ -9070,6 +9074,10 @@ script_requests_waiting(
 		if (entry->request != NULL)
 			return 1;
 	}
+
+	/* A module import() asked for that is on its way. */
+	if (page_modules_importing(page, 1))
+		return 1;
 
 	/* None. */
 	return 0;

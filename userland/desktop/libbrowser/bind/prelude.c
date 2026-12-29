@@ -9941,7 +9941,7 @@ prelude_view_transition_duration(
 }
 
 /*
- * importModule(specifier, json, referrer): the namespace of the module the specifier names, loaded for import().  The
+ * importModule(specifier, json, referrer): a promise of the namespace of the module the specifier names, for import().  The
  * specifier is resolved against the referrer (the base URL of the script or module the import() is in) or, when that is
  * undefined, the document's base URL.  Whether the module is let in as the script's own is decided here, from the source
  * of the page's script that is running (what the loader's caller could say is not asked).  A failure is thrown.
