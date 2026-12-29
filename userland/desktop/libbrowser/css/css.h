@@ -572,6 +572,21 @@ enum css_display {
  */
 #define CSS_DISPLAY_LEGACY_BOX 0x800
 
+/*
+ * The flags a parsed display value carries with table-row-group when it is
+ * table-header-group or table-footer-group; the cascade gives the rest as
+ * the display and sets the style's table_group.
+ */
+#define CSS_DISPLAY_HEADER_GROUP 0x2000
+#define CSS_DISPLAY_FOOTER_GROUP 0x4000
+
+/* What a style's table_group says: which group of rows a table-row-group display is. */
+enum css_table_group {
+	CSS_TABLE_GROUP_BODY,
+	CSS_TABLE_GROUP_HEADER,
+	CSS_TABLE_GROUP_FOOTER
+};
+
 /* What a style's legacy_box says: whether the display was -webkit-box, and whether its -webkit-line-clamp applies. */
 enum css_legacy_box {
 	CSS_LEGACY_BOX_NONE,
@@ -1982,6 +1997,8 @@ struct css_style {
 	int display_item;
 	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
 	int legacy_box;
+	/* Whether a table-row-group display is a header or a footer group (enum css_table_group). */
+	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
 	int position;

@@ -4925,6 +4925,10 @@ computed_write_keyword(
 			error = computed_ascii("flow-root", out);
 		else if (style->display_root && style->display == CSS_DISPLAY_LIST_ITEM)
 			error = computed_ascii("flow-root list-item", out);
+		else if (style->table_group == CSS_TABLE_GROUP_HEADER && style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+			error = computed_ascii("table-header-group", out);
+		else if (style->table_group == CSS_TABLE_GROUP_FOOTER && style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+			error = computed_ascii("table-footer-group", out);
 		else
 			error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
 		break;
