@@ -417,6 +417,15 @@ MUTATIONS = [
     ("S127", SYNC, "if ((flags & VM_OBJECT_SYNC_RECORDED) != 0 && walk.number == 0)\n\t\tlimited = 1;",
      "if (walk.number == 0)\n\t\tlimited = 1;",
      "background write-back is bounded by the recorded mount failing-time limit"),
+    ("S128", SYNC, "if (page->locked != 0 && !resize_owner)",
+     "if (page->locked != 0 && !resize_owner && 0)",
+     "an invalidating sync drops a locked page"),
+    ("S129", SYNC, "if (page->locked != 0 && !resize_owner)",
+     "if (page->locked != 0)",
+     "a resize keeps a locked page the file no longer holds"),
+    ("S130", SYNC, "page->pin_count == 0 &&\n\t\t    page->locked == 0) {",
+     "page->pin_count == 0) {",
+     "a full cache takes a locked page that was written"),
 ]
 
 bad = 0

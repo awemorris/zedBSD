@@ -31,9 +31,11 @@
 #define PTE_COUNT	8192
 #define SWAP_SLOTS	128
 #define SPACE_COUNT	4096
+#define OBJECT_PAGES	1200
 #include "vmspace-protect-host-test.c"
 
 #include "../src/kern/vm/vm-lock-table.h"
+#include "../src/kern/vm/object-internal.h"
 #include <kern/klog.h>
 #include <kern/process.h>
 #include <kern/resource-limit.h>
@@ -169,6 +171,15 @@ static void wire_by_hand(struct vmspace *vm, struct vm_page *page, int wire);
 static void short_begin(struct vmspace *vm, int answer);
 static void hook_give_memory(void);
 static struct vmspace *short_path_begin(enum short_path path);
+static void file_begin(unsigned resident);
+static void file_end(void);
+static void hook_sync_while_read(void);
+static int sync_pages(struct vmspace *vm, unsigned first, unsigned past, int flags);
+static void hook_enter_object(struct vm_object *object, struct vm_object_page *page);
+static void expect_marks(unsigned first, unsigned past);
+static void expect_marks_but_hole(unsigned past, unsigned hole, unsigned hole_past);
+static void map_shared_file(struct vmspace *vm, unsigned at, unsigned pages, unsigned first);
+static void map_private_file(struct vmspace *vm, unsigned at, unsigned pages, unsigned first);
 
 #define EXPECT_RANGE(vm, index, first, past) \
 	expect_range(vm, index, AT(first), AT(past), __LINE__)
@@ -752,6 +763,54 @@ hook_kill(
 	void)
 {
 	kill_pending = 1;
+}
+
+static void
+hook_expect_eight_marks(
+	void)
+{
+	CHECK(file_object.locked_pages == 8);
+}
+
+static void
+hook_file_unlock(
+	void)
+{
+	/* One batch of pages is marked when the middle is unlocked. */
+	CHECK(file_object.locked_pages == 512);
+	CHECK(unlock_pages(hook_vm, 400, 700) == 0);
+}
+
+static void
+hook_file_unmap(
+	void)
+{
+	CHECK(file_object.locked_pages == 512);
+	CHECK(unmap_pages(hook_vm, 400, 700) == 0);
+}
+
+static void
+hook_file_kill_batch(
+	void)
+{
+	CHECK(file_object.locked_pages == 512);
+	kill_pending = 1;
+}
+
+static void
+hook_file_kill_marked(
+	void)
+{
+	CHECK(file_object.locked_pages == 1100);
+	kill_pending = 1;
+}
+
+static void
+hook_sync_while_read(
+	void)
+{
+	/* The range being locked refuses an invalidation already. */
+	CHECK(sync_pages(hook_vm, 1, 2, MS_SYNC | MS_INVALIDATE) == EBUSY);
 }
 
 static void
@@ -2138,6 +2197,7 @@ random_check(
 	uint64_t pages;
 	uint64_t anon;
 	uint64_t held;
+	unsigned file_locked;
 	unsigned index;
 	size_t n;
 
@@ -2145,6 +2205,7 @@ random_check(
 	pages = 0;
 	anon = 0;
 	held = 0;
+	file_locked = 0;
 	for (index = 0; index < RANDOM_PAGES; index++) {
 		region = vmspace_find_region_locked(vm, AT(index), 1);
 		CHECK((region != NULL) == model[index].mapped);
@@ -2153,6 +2214,8 @@ random_check(
 			count++;
 			pages += model[index].charge;
 			anon += model[index].anon;
+			if (model[index].file)
+				file_locked = 1;
 
 			/* A file page not written stays the file's; others are wired. */
 			if (model[index].file && !model[index].written) {
@@ -2185,6 +2248,11 @@ random_check(
 	CHECK(vm->lock_table.bytes == count * PAGE_SIZE);
 	CHECK_BOOKS(pages, anon);
 	CHECK(stats_wired() == held);
+
+	/* The one page of the file is marked while a range that shows it is locked. */
+	CHECK(file_page.locked == file_locked);
+	CHECK(file_object.locked_pages == file_locked);
+	CHECK((file_object.lock_tree != NULL) == (file_locked != 0));
 }
 
 /* A page of the model that is newly mapped: no lock and no store yet. */
@@ -2202,6 +2270,300 @@ model_map(
 
 	/* Private memory is committed once it can be used, a file's once written to. */
 	model[index].committed = file ? model[index].writable : prot != 0;
+}
+
+/* mlock marks the cached pages of a file, and the last munlock takes the marks off. */
+static void
+run_file_marks(
+	void)
+{
+	struct vmspace *vm;
+
+	file_begin(2);
+	vm = space_new();
+	map_shared_file(vm, 0, 4, 0);
+	map_private_file(vm, 16, 4, 0);
+
+	/* The pages cached before and the pages read in are marked. */
+	CHECK(lock_pages(vm, 0, 4) == 0);
+	expect_marks(0, 4);
+	CHECK(file_object.locked_pages == 4);
+	CHECK(vm->lock_table.count == 1);
+	CHECK(vm->lock_table.ranges[0]->object == &file_object);
+	CHECK(vm->lock_table.ranges[0]->offset == 0);
+	CHECK(vm->lock_table.ranges[0]->counted == 4U * PAGE_SIZE);
+
+	/* The private mapping keeps the same pages of the file. */
+	CHECK(lock_pages(vm, 16, 20) == 0);
+	expect_marks(0, 4);
+	CHECK(file_object.locked_pages == 4);
+	CHECK(vm->lock_table.count == 2);
+	CHECK(vm->lock_table.ranges[1]->object == &file_object);
+	CHECK(vm->lock_table.ranges[1]->counted == 4U * PAGE_SIZE);
+
+	/* One of two mappings keeps the marks. */
+	CHECK(unlock_pages(vm, 0, 4) == 0);
+	expect_marks(0, 4);
+	CHECK(file_object.locked_pages == 4);
+
+	CHECK(unlock_pages(vm, 19, 20) == 0);
+	expect_marks(0, 3);
+	CHECK(file_object.locked_pages == 3);
+
+	CHECK(unlock_pages(vm, 16, 19) == 0);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+	CHECK_BOOKS(0, 0);
+}
+
+/* A mapping that starts inside the file marks the pages it shows. */
+static void
+run_file_offset(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_object_page *page;
+
+	file_begin(8);
+	vm = space_new();
+	map_shared_file(vm, 0, 6, 2);
+	CHECK(lock_pages(vm, 1, 3) == 0);
+	expect_marks(3, 5);
+	CHECK(file_object.locked_pages == 2);
+
+	/* A page that enters the object again is marked as it enters. */
+	page = object_page_at(&file_object, (off_t)3 * PAGE_SIZE);
+	vm_object_page_index_remove(&file_object, page);
+	CHECK(file_object.locked_pages == 1);
+	CHECK(page->locked == 0);
+	vm_object_page_index_insert(&file_object, page);
+	expect_marks(3, 5);
+	CHECK(file_object.locked_pages == 2);
+
+	CHECK(unlock_pages(vm, 1, 3) == 0);
+	expect_marks(0, 0);
+}
+
+/* munmap, MAP_FIXED and the end of the space take the marks off. */
+static void
+run_file_leave(
+	void)
+{
+	struct vmspace *vm;
+
+	file_begin(4);
+	vm = space_new();
+	map_shared_file(vm, 0, 8, 0);
+	CHECK(lock_pages(vm, 0, 8) == 0);
+	expect_marks(0, 8);
+	CHECK(file_object.locked_pages == 8);
+
+	CHECK(unmap_pages(vm, 6, 8) == 0);
+	expect_marks(0, 6);
+	CHECK(file_object.locked_pages == 6);
+
+	CHECK(fixed_pages(vm, 0, 2) == 0);
+	expect_marks(2, 6);
+	CHECK(file_object.locked_pages == 4);
+
+	vmspace_put(vm);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+	CHECK_BOOKS(0, 0);
+}
+
+/* A page two spaces locked stays marked until both let it go. */
+static void
+run_file_two_spaces(
+	void)
+{
+	struct vmspace *first;
+	struct vmspace *second;
+
+	file_begin(5);
+	first = space_new();
+	map_shared_file(first, 0, 4, 0);
+	second = space_new();
+	map_private_file(second, 0, 4, 1);
+	CHECK(lock_pages(first, 0, 4) == 0);
+	CHECK(lock_pages(second, 0, 4) == 0);
+	expect_marks(0, 5);
+	CHECK(file_object.locked_pages == 5);
+
+	vmspace_put(first);
+	expect_marks(1, 5);
+	CHECK(file_object.locked_pages == 4);
+
+	vmspace_put(second);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+	CHECK_BOOKS(0, 0);
+}
+
+/* A file of more pages than one hold of the lock counts is marked whole. */
+static void
+run_file_large(
+	void)
+{
+	struct vmspace *vm;
+
+	file_begin(1100);
+	vm = space_new();
+	map_shared_file(vm, 0, 1200, 0);
+	CHECK(lock_pages(vm, 0, 1200) == 0);
+	expect_marks(0, 1200);
+	CHECK(file_object.locked_pages == 1200);
+	CHECK(vm->lock_table.count == 1);
+	CHECK(vm->lock_table.ranges[0]->counted == 1200U * PAGE_SIZE);
+
+	CHECK(unlock_pages(vm, 0, 1200) == 0);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+}
+
+/* munlock or munmap between two batches leaves the marks of what stays. */
+static void
+run_file_race(
+	void)
+{
+	struct vmspace *vm;
+
+	file_begin(1100);
+	vm = space_new();
+	map_shared_file(vm, 0, 1100, 0);
+	hook_vm = vm;
+	at_batch(2, hook_file_unlock);
+	CHECK(lock_pages(vm, 0, 1100) == 0);
+	expect_marks_but_hole(1100, 400, 700);
+	CHECK(file_object.locked_pages == 800);
+	CHECK(vm->lock_table.count == 2);
+	vmspace_put(vm);
+	expect_marks(0, 0);
+	file_end();
+
+	file_begin(1100);
+	vm = space_new();
+	map_shared_file(vm, 0, 1100, 0);
+	hook_vm = vm;
+	at_batch(2, hook_file_unmap);
+	CHECK(lock_pages(vm, 0, 1100) == 0);
+	expect_marks_but_hole(1100, 400, 700);
+	CHECK(file_object.locked_pages == 800);
+	CHECK(vm->lock_table.count == 2);
+	vmspace_put(vm);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+	CHECK_BOOKS(0, 0);
+}
+
+/* A kill while the pages are marked or read takes back every mark. */
+static void
+run_file_kill(
+	void)
+{
+	struct vmspace *vm;
+
+	file_begin(1100);
+	vm = space_new();
+	map_shared_file(vm, 0, 1100, 0);
+	at_batch(2, hook_file_kill_batch);
+	CHECK(lock_pages(vm, 0, 1100) == EINTR);
+	CHECK(fatal_checks == 2);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+	CHECK(vm->lock_table.count == 0);
+	CHECK(vm->lock_busy == 0);
+	CHECK_BOOKS(0, 0);
+
+	/* Three batches and one that finds no more come before the pages are read. */
+	kill_pending = 0;
+	at_batch(5, hook_file_kill_marked);
+	CHECK(lock_pages(vm, 0, 1100) == EINTR);
+	CHECK(fatal_checks == 5);
+	expect_marks(0, 0);
+	CHECK(file_object.lock_tree == NULL);
+	CHECK(vm->lock_table.count == 0);
+	CHECK(vm->lock_busy == 0);
+	CHECK_BOOKS(0, 0);
+	kill_pending = 0;
+}
+
+/* A failed read takes back the marks of its mlock and keeps the older ones. */
+static void
+run_file_rollback(
+	void)
+{
+	struct vmspace *vm;
+
+	file_begin(8);
+	vm = space_new();
+	map_shared_file(vm, 0, 8, 0);
+	CHECK(lock_pages(vm, 2, 4) == 0);
+	expect_marks(2, 4);
+	CHECK(file_object.locked_pages == 2);
+
+	/* The new ranges are marked before the first read fails. */
+	object_fault_shortage = 1;
+	short_begin(vm, ENOMEM);
+	at_batch(3, hook_expect_eight_marks);
+	CHECK(lock_pages(vm, 0, 8) == EAGAIN);
+	expect_marks(2, 4);
+	CHECK(file_object.locked_pages == 2);
+	CHECK(vm->lock_table.count == 1);
+	EXPECT_RANGE(vm, 0, 2, 4);
+	CHECK_BOOKS(1U * 2U, 0);
+}
+
+/* MS_INVALIDATE refuses a range the space itself locked a page of. */
+static void
+run_sync_locked(
+	void)
+{
+	static const int waits[2] = { MS_SYNC, MS_ASYNC };
+	struct vmspace *vm;
+	struct vmspace *other;
+	unsigned index;
+	int flags;
+
+	/* Shared pages at 0 to 3, private pages of the file at 4 and 5, anonymous at 6 and 7. */
+	file_begin(6);
+	vm = space_new();
+	map_shared_file(vm, 0, 4, 0);
+	map_private_file(vm, 4, 2, 4);
+	CHECK(fixed_pages(vm, 6, 8) == 0);
+	other = space_new();
+	map_shared_file(other, 0, 4, 0);
+	CHECK(lock_pages(vm, 3, 5) == 0);
+	CHECK(lock_pages(vm, 7, 8) == 0);
+
+	for (index = 0; index < 2; index++) {
+		/* Every kind of locked page refuses the call, and nothing is written. */
+		flags = waits[index] | MS_INVALIDATE;
+		object_syncs = 0;
+		CHECK(sync_pages(vm, 2, 4, flags) == EBUSY);
+		CHECK(sync_pages(vm, 4, 5, flags) == EBUSY);
+		CHECK(sync_pages(vm, 6, 8, flags) == EBUSY);
+		CHECK(sync_pages(vm, 7, 10, flags) == EBUSY);
+		CHECK(object_syncs == 0);
+
+		/* Ranges next to locked pages, no invalidation or another space go through. */
+		CHECK(sync_pages(vm, 0, 3, flags) == 0);
+		CHECK(sync_pages(vm, 5, 7, flags) == 0);
+		CHECK(sync_pages(vm, 0, 8, waits[index]) == 0);
+		CHECK(sync_pages(other, 0, 4, flags) == 0);
+		CHECK(object_syncs == 3);
+		CHECK(sync_pages(vm, 9, 10, flags) == ENOMEM);
+	}
+
+	CHECK(unlock_pages(vm, 3, 5) == 0);
+	CHECK(unlock_pages(vm, 7, 8) == 0);
+	CHECK(sync_pages(vm, 0, 8, MS_SYNC | MS_INVALIDATE) == 0);
+
+	/* The third check of an mlock of one range comes before its pages are read. */
+	hook_vm = vm;
+	at_batch(3, hook_sync_while_read);
+	CHECK(lock_pages(vm, 0, 2) == 0);
+	CHECK(batch_hook == NULL);
 }
 
 /*
@@ -2232,6 +2594,7 @@ run_random(
 	file_page.owner = &file_object;
 	file_page.pmem.paddr = (hal_physaddr_t)(uintptr_t)source;
 	file_page.pmem.size = PAGE_SIZE;
+	vm_object_page_index_insert(&file_object, &file_page);
 
 	vm = setup(RANDOM_PAGES);
 	for (index = 0; index < RANDOM_PAGES; index++)
@@ -2932,6 +3295,15 @@ static const struct test_case lock_cases[] = {
 	{ "lock_limit", run_lock_limit },
 	{ "refused_destroy", run_refused_destroy },
 	{ "over_room", run_over_room },
+	{ "file_marks", run_file_marks },
+	{ "file_offset", run_file_offset },
+	{ "file_leave", run_file_leave },
+	{ "file_two_spaces", run_file_two_spaces },
+	{ "file_large", run_file_large },
+	{ "file_race", run_file_race },
+	{ "file_kill", run_file_kill },
+	{ "file_rollback", run_file_rollback },
+	{ "sync_locked", run_sync_locked },
 	{ "random", run_random },
 	{ "short_user_waits", run_short_user_waits },
 	{ "short_nothing_held", run_short_nothing_held },
@@ -3180,4 +3552,168 @@ wire_by_hand(
 		vm_page_unwire(page);
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
+}
+
+/* Puts the first pages of the file in the cache, as reads of them would. */
+static void
+file_begin(
+	unsigned resident)
+{
+	struct vm_object_page *page;
+	unsigned index;
+
+	/* The first page is the one filled by hand. */
+	file_page.owner = &file_object;
+	if (file_page.pmem.size == 0) {
+		file_page.pmem.paddr = (hal_physaddr_t)(uintptr_t)frame_new();
+		file_page.pmem.size = PAGE_SIZE;
+	}
+
+	for (index = 0; index < resident; index++) {
+		page = object_page_at(&file_object, (off_t)index * PAGE_SIZE);
+		vm_object_page_index_insert(&file_object, page);
+	}
+
+	object_fault_hook = hook_enter_object;
+}
+
+/* msync() of the pages [first, past) of a space. */
+static int
+sync_pages(
+	struct vmspace *vm,
+	unsigned first,
+	unsigned past,
+	int flags)
+{
+	return vmspace_sync(vm, AT(first), (size_t)(past - first) * PAGE_SIZE, flags);
+}
+
+/* Takes every page of the file out of the cache. */
+static void
+file_end(
+	void)
+{
+	struct vm_object_page *page;
+
+	page = vm_object_page_at_or_after(&file_object, 0);
+	while (page != NULL) {
+		vm_object_page_index_remove(&file_object, page);
+		page = vm_object_page_at_or_after(&file_object, 0);
+	}
+}
+
+/*
+ * A page a fault reads in enters the cache, and it is marked by then: every
+ * fault of these cases comes from mlock.
+ */
+static void
+hook_enter_object(
+	struct vm_object *object,
+	struct vm_object_page *page)
+{
+	struct vm_object_page *cached;
+
+	cached = vm_object_page_at_or_after(object, (uint64_t)page->offset);
+	if (cached != page)
+		vm_object_page_index_insert(object, page);
+
+	CHECK(page->locked == 1);
+}
+
+/* The cached pages of the file in [first, past) are marked, and no other. */
+static void
+expect_marks(
+	unsigned first,
+	unsigned past)
+{
+	struct vm_object_page *page;
+	uint64_t number;
+	unsigned expected;
+	unsigned marked;
+
+	marked = 0;
+	page = vm_object_page_at_or_after(&file_object, 0);
+	while (page != NULL) {
+		number = (uint64_t)page->offset / PAGE_SIZE;
+		expected = 0;
+		if (number >= first && number < past)
+			expected = 1;
+		if (page->locked != expected) {
+			printf("FAIL: file page %lu mark %u, not %u\n",
+			    (unsigned long)number, page->locked, expected);
+			CHECK(0);
+		}
+		marked += page->locked;
+		page = vm_object_page_at_or_after(&file_object,
+		    (uint64_t)page->offset + 1U);
+	}
+	CHECK(file_object.locked_pages == marked);
+}
+
+/* The cached pages below past are marked but those in [hole, hole_past). */
+static void
+expect_marks_but_hole(
+	unsigned past,
+	unsigned hole,
+	unsigned hole_past)
+{
+	struct vm_object_page *page;
+	uint64_t number;
+	unsigned expected;
+	unsigned marked;
+
+	marked = 0;
+	page = vm_object_page_at_or_after(&file_object, 0);
+	while (page != NULL) {
+		number = (uint64_t)page->offset / PAGE_SIZE;
+		expected = 0;
+		if (number < past && (number < hole || number >= hole_past))
+			expected = 1;
+		if (page->locked != expected) {
+			printf("FAIL: file page %lu mark %u, not %u\n",
+			    (unsigned long)number, page->locked, expected);
+			CHECK(0);
+		}
+		marked += page->locked;
+		page = vm_object_page_at_or_after(&file_object,
+		    (uint64_t)page->offset + 1U);
+	}
+	CHECK(file_object.locked_pages == marked);
+}
+
+/* A shared read-only mapping of the file from its page first. */
+static void
+map_shared_file(
+	struct vmspace *vm,
+	unsigned at,
+	unsigned pages,
+	unsigned first)
+{
+	struct vm_region *region;
+	size_t size;
+	int error;
+
+	size = (size_t)pages * PAGE_SIZE;
+	error = vmspace_map_file_shared(vm, AT(at), size, HAL_SPACE_READ,
+	    &fake_file, (off_t)first * PAGE_SIZE, size, &region);
+	CHECK(error == 0);
+}
+
+/* A private read-only mapping of the file from its page first. */
+static void
+map_private_file(
+	struct vmspace *vm,
+	unsigned at,
+	unsigned pages,
+	unsigned first)
+{
+	struct vm_region *region;
+	size_t size;
+	int error;
+
+	size = (size_t)pages * PAGE_SIZE;
+	error = vmspace_map_file(vm, AT(at), size, HAL_SPACE_READ, &fake_file,
+	    (off_t)first * PAGE_SIZE, AT(at), size, &region);
+	CHECK(error == 0);
+	CHECK(region->object == &file_object);
 }

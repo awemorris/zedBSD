@@ -860,6 +860,34 @@ kl_file_chooser_destroy(
 }
 
 /*
+ * Stub file chooser count of files chosen.
+ */
+size_t
+kl_file_chooser_count(
+	const struct kl_file_chooser *chooser)
+{
+	UNUSED_PARAMETER(chooser);
+
+	/* No chooser ever opens in host tests. */
+	return 0;
+}
+
+/*
+ * Stub file chooser path of a file chosen.
+ */
+const char *
+kl_file_chooser_path(
+	const struct kl_file_chooser *chooser,
+	size_t index)
+{
+	UNUSED_PARAMETER(chooser);
+	UNUSED_PARAMETER(index);
+
+	/* No chooser ever opens in host tests. */
+	return NULL;
+}
+
+/*
  * Stub sign-in code arrival report.
  */
 int

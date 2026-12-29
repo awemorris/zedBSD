@@ -59,6 +59,7 @@ vmspace_sync(
 	struct vm_region *region;
 	uintptr_t overlap_end;
 	off_t offset;
+	int locked;
 	int error;
 
 	/* Rejects a malformed range or an inconsistent flag combination. */
@@ -76,9 +77,24 @@ vmspace_sync(
 	if (!vmspace_range_valid(start, size))
 		return ENOMEM;
 
-	/* Syncs each region's object with no VM lock held. */
 	current = start;
 	end = start + size;
+
+	/*
+	 * An invalidation of a range the space locked a page of is refused
+	 * whole, before any of it is written.
+	 */
+	if ((flags & MS_INVALIDATE) != 0) {
+		vm_metadata_enter();
+		rwlock_wlock(&vm->lock);
+		locked = vmspace_lock_overlaps(vm, start, end);
+		rwlock_wunlock(&vm->lock);
+		vm_metadata_leave();
+		if (locked)
+			return EBUSY;
+	}
+
+	/* Syncs each region's object with no VM lock held. */
 	while (current < end) {
 		object = NULL;
 		offset = 0;

@@ -619,6 +619,8 @@
 		kl_progress;
 		kl_file_chooser_open;
 		kl_file_chooser_destroy;
+		kl_file_chooser_count;
+		kl_file_chooser_path;
 		kl_file_open_dialog;
 		kl_media_picker_open;
 		kl_media_picker_destroy;

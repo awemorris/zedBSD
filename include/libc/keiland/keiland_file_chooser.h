@@ -48,6 +48,12 @@ struct kl_file_chooser;
 #define KL_FILE_CHOOSER_MEDIA 2U
 /* Selects a directory; double clicking a directory still navigates into it. */
 #define KL_FILE_CHOOSER_FOLDER 3U
+/*
+ * Added to _OPEN or _MEDIA: more than one file may be chosen
+ * (KL_VERSION 138).  The listener's path is then the first of them, and
+ * kl_file_chooser_count and kl_file_chooser_path tell them all.
+ */
+#define KL_FILE_CHOOSER_MULTIPLE	0x100U
 
 /* How it ended: a path was chosen, or the user cancelled. */
 #define KL_FILE_CHOOSER_CHOSEN		0U
@@ -70,7 +76,8 @@ struct kl_file_filter {
 /*
  * What a chooser starts with.  Any pointer may be NULL.
  *
- * mode: KL_FILE_CHOOSER_OPEN, _SAVE, _MEDIA or _FOLDER.  title: the window's title ("Open"
+ * mode: KL_FILE_CHOOSER_OPEN, _SAVE, _MEDIA or _FOLDER (KL_FILE_CHOOSER_MULTIPLE added to
+ * _OPEN or _MEDIA).  title: the window's title ("Open"
  * or "Save As" when NULL).  application: the app_id the window gets, so
  * that compositor shows it as the application's.  folder: where it starts
  * (the home folder when NULL or not a folder).  name: the name Save starts
@@ -109,8 +116,9 @@ struct kl_file_chooser_listener {
  * Opens a file chooser over an application's window (parent may be NULL)
  * on the application's connection.
  *
- * Returns NULL with errno set: EINVAL (an unknown mode, too many filters,
- * a filter number past them, no listener), ENOTSUP (a compositor without
+ * Returns NULL with errno set: EINVAL (an unknown mode, _MULTIPLE added to
+ * Save or folder, too many filters, a filter number past them, no
+ * listener), ENOTSUP (a compositor without
  * wl_shm or xdg_wm_base), an errno value of opening the font, ENOMEM.
  */
 struct kl_file_chooser *kl_file_chooser_open(struct wl_display *display, struct xdg_toplevel *parent, const struct kl_file_chooser_options *options, const struct kl_file_chooser_listener *listener, void *data);
@@ -119,6 +127,19 @@ struct kl_file_chooser *kl_file_chooser_open(struct wl_display *display, struct 
  * Closes a chooser; one still open closes without telling.
  */
 void kl_file_chooser_destroy(struct kl_file_chooser *chooser);
+
+/*
+ * The number of files chosen, from the listener's call until the chooser is
+ * destroyed: 0 when cancelled or not answered yet, 1 without _MULTIPLE.
+ */
+size_t kl_file_chooser_count(const struct kl_file_chooser *chooser);
+
+/*
+ * One of the files chosen, by its place from 0, in the list's order: its
+ * absolute path, which lasts until the chooser is destroyed; NULL past the
+ * last.
+ */
+const char *kl_file_chooser_path(const struct kl_file_chooser *chooser, size_t index);
 
 /*
  * Shows a modal file-open dialog owned by owner (may be NULL) and writes

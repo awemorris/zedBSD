@@ -1657,6 +1657,10 @@ object_destroy_now(
 {
 	struct vm_object_page *page;
 
+	/* A locked range holds its object through its region, so none is left here. */
+	if (object->lock_tree != NULL)
+		HAL_FATAL("VM object freed with a locked range");
+
 	/*
 	 * Frees the live pages, taking each out of the page index (and so off
 	 * the clock) and out of the dirty index first.

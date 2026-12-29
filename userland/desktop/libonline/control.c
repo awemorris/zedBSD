@@ -209,7 +209,7 @@ static void control_watch_push_error_locked(struct ol_watch *watch, size_t kind,
 static void control_watch_push_store_locked(struct ol_watch *watch, size_t kind, const char *account);
 static void control_watch_drop_slot_locked(struct ol_watch *watch, size_t idx, int64_t now_ms, int *should_notify);
 static void control_watch_expire_sends_locked(struct ol_watch *watch, int64_t now_ms, int *should_notify);
-static void control_watch_start_connect_locked(struct ol_watch *watch, size_t idx, int64_t now_ms);
+static void control_watch_start_connect_locked(struct ol_watch *watch, size_t idx, int64_t now_ms, int *should_notify);
 static void control_watch_send_pending_locked(struct ol_watch *watch, size_t idx, int64_t now_ms, int *should_notify);
 static void control_watch_handle_frame_locked(struct ol_watch *watch, size_t idx, const struct control_frame_hdr *hdr, const unsigned char *body, int64_t now_ms, int *should_notify);
 static void control_watch_read_slot_locked(struct ol_watch *watch, size_t idx, int64_t now_ms, int *should_notify);
@@ -393,13 +393,19 @@ ol_watch_open(
 	(void)control_set_nonblock_cloexec(made->wake_pipe[1]);
 	pipe_ready = 1;
 
-	/* Starts the single background thread managing all control sockets. */
-	error = pthread_create(&made->thread, NULL, control_watch_thread, made);
-	if (error != 0)
-		goto fail;
-	made->thread_started = 1;
-
+	/*
+	 * Starts the single background thread managing all control sockets.  The
+	 * handle is stored first: notify may run as soon as the thread does, and
+	 * it reads the handle from the caller's record.
+	 */
 	*watch = made;
+	error = pthread_create(&made->thread, NULL, control_watch_thread, made);
+	if (error != 0) {
+		*watch = NULL;
+		goto fail;
+	}
+
+	made->thread_started = 1;
 
 	/* Succeeded: watcher thread is active. */
 	return 0;
@@ -2206,14 +2212,14 @@ static void
 control_watch_start_connect_locked(
 	struct ol_watch *watch,
 	size_t idx,
-	int64_t now_ms)
+	int64_t now_ms,
+	int *should_notify)
 {
 	struct control_watch_slot *slot;
 	struct sockaddr_un addr;
 	size_t plen;
 	int fd;
 	int rc;
-	int dummy;
 
 	slot = &watch->slots[idx];
 	plen = strlen(slot->socket_path);
@@ -2236,8 +2242,9 @@ control_watch_start_connect_locked(
 	if (rc == 0) {
 		slot->fd = fd;
 		slot->connecting = 0;
-		dummy = 0;
-		control_watch_send_pending_locked(watch, idx, now_ms, &dummy);
+
+		/* A daemon that is back reports running again, so the caller must hear of it. */
+		control_watch_send_pending_locked(watch, idx, now_ms, should_notify);
 		return;
 	}
 	if (errno == EINPROGRESS) {
@@ -2247,8 +2254,7 @@ control_watch_start_connect_locked(
 	}
 
 	(void)close(fd);
-	dummy = 0;
-	control_watch_drop_slot_locked(watch, idx, now_ms, &dummy);
+	control_watch_drop_slot_locked(watch, idx, now_ms, should_notify);
 }
 
 /* Queues HELLO, WATCH and pending client frames once slot idx is connected. */
@@ -2578,7 +2584,7 @@ control_watch_thread(
 
 			slot = &watch->slots[i];
 			if (slot->fd < 0 && now_ms >= slot->next_connect_ms)
-				control_watch_start_connect_locked(watch, i, now_ms);
+				control_watch_start_connect_locked(watch, i, now_ms, &should_notify);
 			if (slot->fd >= 0 && slot->connecting == 0)
 				control_watch_send_pending_locked(watch, i, now_ms, &should_notify);
 		}
