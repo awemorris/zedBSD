@@ -329,6 +329,7 @@ s3_get_string_height(int font_type, int font_size, const char *mbs)
 	int mblen, h, h_max;
 
 	/* For all characters. */
+	h = 0;
 	h_max = 0;
 	c = 0; /* warning avoidance on gcc 5.3.1 */
 	while (*mbs != '\0') {

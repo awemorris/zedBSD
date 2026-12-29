@@ -17,6 +17,8 @@
 
 include userland/desktop/libwebp/sources.mk
 include userland/desktop/libstrato/sources.mk
+include userland/desktop/playfield/libplayfield/sources.mk
+include userland/desktop/suika3/sources.mk
 
 $(eval $(call KEILAND_LINUX_LIBRARY,webp,libwebp.so,$(LIBWEBP_SOURCES),,-lm,userland/desktop/libwebp/exports.map))
 
@@ -25,3 +27,38 @@ KEILAND_LINUX_CPPFLAGS_userland_desktop_libstrato_strato_src_ := -DHAL_TARGET_ZE
 	-I$(LIBSTRATO_DIR)/include $(LIBSTRATO_DEFINES)
 
 $(eval $(call KEILAND_LINUX_LIBRARY,strato,libstrato.so,$(LIBSTRATO_SOURCES),libkeiland.so libwayland-client.so libvulkan.so.1 libtruetype.so libpng.so libz.so libjpeg.so libwebp.so,-lm,userland/desktop/libstrato/exports.map))
+
+LIBPLAYFIELD_LINUX_CPPFLAGS := -DHAL_TARGET_ZEDBSD \
+	-I$(LIBPLAYFIELD_DIR)/include \
+	-I$(LIBSTRATO_DIR)/include \
+	-I$(LIBPLAYFIELD_NOCT_DIR)/include \
+	-I$(LIBPLAYFIELD_NOCT_DIR)/include/noct \
+	-I$(LIBPLAYFIELD_NOCT_DIR)/src/core \
+	-I$(LIBPLAYFIELD_NOCT_DIR)/src/optimizer \
+	-I$(LIBPLAYFIELD_NOCT_DIR)/src/cli \
+	$(LIBPLAYFIELD_DEFINES)
+
+KEILAND_LINUX_CPPFLAGS_userland_desktop_playfield_playfield_src_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS)
+KEILAND_LINUX_CPPFLAGS_userland_base_noct_noct_src_core_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS) -Wno-error
+KEILAND_LINUX_CPPFLAGS_userland_base_noct_noct_src_optimizer_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS) -Wno-error
+KEILAND_LINUX_CPPFLAGS_userland_base_noct_noct_src_backend_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS) -Wno-error
+KEILAND_LINUX_CPPFLAGS_userland_base_noct_noct_src_i18n_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS) -Wno-error
+KEILAND_LINUX_CPPFLAGS_userland_base_noct_noct_src_cli_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS) -Wno-error
+KEILAND_LINUX_CPPFLAGS_userland_base_noct_noct_src_api_ := $(LIBPLAYFIELD_LINUX_CPPFLAGS) -Wno-error -U_GNU_SOURCE -D_POSIX_C_SOURCE=200809L
+
+$(eval $(call KEILAND_LINUX_LIBRARY,playfield,libplayfield.so,$(LIBPLAYFIELD_SOURCES),libstrato.so,-lm,userland/desktop/playfield/libplayfield/exports.map))
+
+PLAYFIELD_BIN_SOURCES := \
+	$(LIBPLAYFIELD_DIR)/src/app.c \
+	$(LIBPLAYFIELD_DIR)/src/library.c
+
+$(eval $(call KEILAND_LINUX_PROGRAM,playfield,bin,$(PLAYFIELD_BIN_SOURCES),libplayfield.so libstrato.so,-lm))
+
+KEILAND_LINUX_CPPFLAGS_userland_desktop_suika3_suika3_src_ := -DHAL_TARGET_ZEDBSD \
+	-I$(SUIKA3_DIR)/include \
+	-I$(LIBPLAYFIELD_DIR)/include \
+	-I$(LIBSTRATO_DIR)/include \
+	-I$(LIBPLAYFIELD_NOCT_DIR)/include \
+	$(SUIKA3_DEFINES)
+
+$(eval $(call KEILAND_LINUX_PROGRAM,suika3,bin,$(SUIKA3_SOURCES),libplayfield.so libstrato.so,-lm))

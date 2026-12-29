@@ -144,6 +144,9 @@ struct klmain_language {
 int hal_argc;
 char **hal_argv;
 
+/* Exit status returned when hal_bootstrap_ptr returns false. */
+int hal_exit_status = 1;
+
 /* The program's entry point for starting, set by HAL_DEFINE_MAIN(). */
 HAL_DLL
 bool
@@ -266,6 +269,7 @@ hal_main(
 
 	hal_argc = argc;
 	hal_argv = argv;
+	hal_exit_status = 1;
 
 	/* A program run without its name is called after the library. */
 	program = "strato";
@@ -288,7 +292,7 @@ hal_main(
 	if (hal_bootstrap_ptr == NULL || !hal_bootstrap_ptr(&window_title, &screen_width, &screen_height, &callback)) {
 		cleanup_file();
 		cleanup_save_paths();
-		return 1;
+		return hal_exit_status;
 	}
 
 	/* The program runs without sound if there is none. */

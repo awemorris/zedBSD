@@ -173,6 +173,20 @@ pf_load_texture(
 }
 
 /*
+ * Make a pixel value.
+ */
+PF_DLL
+pf_pixel_t
+pf_make_pixel(
+	uint32_t a,
+	uint32_t r,
+	uint32_t g,
+	uint32_t b)
+{
+	return hal_make_pixel(a, r, g, b);
+}
+
+/*
  * Create a color texture.
  */
 PF_DLL

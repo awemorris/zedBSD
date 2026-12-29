@@ -446,7 +446,7 @@ s3_make_pixel(
 	uint32_t g,
 	uint32_t b)
 {
-	return hal_make_pixel(
+	return pf_make_pixel(
 		(uint32_t)a,
 		(uint32_t)r,
 		(uint32_t)g,
@@ -505,6 +505,8 @@ s3_write_image_hcg(
 	struct s3_image *image,
 	const char *file)
 {
+	UNUSED_PARAMETER(image);
+	UNUSED_PARAMETER(file);
 #if 0
 	if (!pf_write_texture_hcg(image->tex_id, file))
 		return false;

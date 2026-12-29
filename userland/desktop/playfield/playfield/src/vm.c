@@ -65,6 +65,7 @@ static const char *startup_file = STARTUP_FILE;
 
 #if defined(PF_USE_UNSAFE)
 static int arg_start;
+static bool allow_system;
 #endif
 
 /* Forward Declaration */
@@ -108,13 +109,15 @@ pfi_create_vm(
 	noct_init_locale();
 #endif
 
+	/* Initialize the runtime configuration before parsing CLI options. */
+	noct_set_default_config(&config);
+	config.require_resolver = resolve_ray_module;
+
 #if defined(PF_USE_UNSAFE)
+	allow_system = false;
 	if (!parse_cli_options())
 		return false;
 #endif
-
-	noct_set_default_config(&config);
-	config.require_resolver = resolve_ray_module;
 
 	/* Create a language runtime. */
 	if (!noct_create_vm(&vm, &env, &config))
@@ -135,12 +138,33 @@ pfi_create_vm(
 	}
 
 #if defined(PF_USE_UNSAFE)
-	/* Call "setup()" and get a title and window size. */
+	/* Call "setup()" and get a title and window size, or run CLI "main()". */
 	{
 		bool has_main;
+		bool system_allowed;
+#if defined(HAL_HAS_EXIT_STATUS)
+		extern int hal_exit_status;
+#endif
 
 		if (!noct_check_global(env, "main", &has_main))
 			return false;
+
+#if defined(PF_SYSTEM_API_OPT_IN)
+		system_allowed = allow_system;
+#else
+		system_allowed = true;
+#endif
+
+		/* Without --allow-system, ignore main() if setup() exists, or refuse main()-only scripts. */
+		if (!system_allowed && has_main) {
+			if (!noct_check_global(env, "setup", &has_setup))
+				return false;
+			if (!has_setup) {
+				hal_log_error(PF_TR("This script requires --allow-system."));
+				return false;
+			}
+			has_main = false;
+		}
 
 		/* Call "setup()" if "main()" doesn't exist. */
 		if (!has_main) {
@@ -152,25 +176,31 @@ pfi_create_vm(
 		if (!install_api(env))
 			return false;
 
-		/* Install System.* API. */
-		if (!noct_register_api_system(env))
-			return false;
+		if (system_allowed) {
+			/* Install System.* API. */
+			if (!noct_register_api_system(env))
+				return false;
 
-		/* Install File.* API. */
-		if (!noct_register_api_file(env))
-			return false;
-
-		/* Initialize the downstream app by the init hook. */
-		if (pf_init_hook_ptr != NULL)
-			pf_init_hook_ptr(*width, *height);
+			/* Install File.* API. */
+			if (!noct_register_api_file(env))
+				return false;
+		}
 
 		/* Call "main()" if exists. */
 		if (has_main) {
-			call_main();
+			if (call_main()) {
+#if defined(HAL_HAS_EXIT_STATUS)
+				hal_exit_status = 0;
+#endif
+			}
 
 			/* Don't continue. */
 			return false;
 		}
+
+		/* Initialize the downstream app by the init hook. */
+		if (pf_init_hook_ptr != NULL)
+			pf_init_hook_ptr(*width, *height);
 	}
 #else
 	/* Call "setup()". */
@@ -314,6 +344,10 @@ parse_cli_options(void)
 			/* Ignore: for Portal. */
 			continue;
 		}
+		if (strcmp(hal_argv[i], "--allow-system") == 0) {
+			allow_system = true;
+			continue;
+		}
 		if (strcmp(hal_argv[i], "--disable-jit") == 0) {
 			config.jit_enable = false;
 			continue;
@@ -326,16 +360,16 @@ parse_cli_options(void)
 			config.gc_nursery_size = (size_t)atoi(hal_argv[i] + 18);
 			continue;
 		}
-		if (strncmp(hal_argv[i], "--gc-graduate-size=", 21) == 0) {
-			config.gc_graduate_size = (size_t)atoi(hal_argv[i] + 21);
+		if (strncmp(hal_argv[i], "--gc-graduate-size=", 19) == 0) {
+			config.gc_graduate_size = (size_t)atoi(hal_argv[i] + 19);
 			continue;
 		}
 		if (strncmp(hal_argv[i], "--gc-tenure-size=", 17) == 0) {
 			config.gc_tenure_size = (size_t)atoi(hal_argv[i] + 17);
 			continue;
 		}
-		if (strncmp(hal_argv[i], "--gc-lop-threshold=", 18) == 0) {
-			config.gc_lop_threshold = (size_t)atoi(hal_argv[i] + 18);
+		if (strncmp(hal_argv[i], "--gc-lop-threshold=", 19) == 0) {
+			config.gc_lop_threshold = (size_t)atoi(hal_argv[i] + 19);
 			continue;
 		}
 		if (strncmp(hal_argv[i], "--gc-promotion-threshold=", 25) == 0) {
@@ -343,12 +377,13 @@ parse_cli_options(void)
 			continue;
 		}
 
-		pf_log_error(PF_TR("Unknown option %s.\n"), hal_argv[1]);
+		pf_log_error(PF_TR("Unknown option %s.\n"), hal_argv[i]);
 		return false;
 	}
 
 	if (i < hal_argc) {
-		startup_file = hal_argv[i];
+		if (strcmp(hal_argv[i], ".") != 0)
+			startup_file = hal_argv[i];
 		arg_start = i + 1;
 	} else {
 		arg_start = i;
@@ -1567,7 +1602,7 @@ serialize_save_data_recursively(
 	case NOCT_VALUE_FLOAT:
 		if (!noct_get_float(env, value, &fval))
 			return false;
-		ival = *(int *)&fval;
+		memcpy(&ival, &fval, sizeof(ival));
 		if (!ser_put_u8(ctx, SER_TYPE_FLOAT))
 			return false;
 		if (!ser_put_u32(ctx, (uint32_t)ival))
@@ -1671,9 +1706,10 @@ deserialize_save_data_recursively(
 			return false;
 		return true;
 	case SER_TYPE_FLOAT:
+		ival = 0;
 		if (!ser_get_u32(ctx, &ival))
 			return false;
-		fval = *(float *)&ival;
+		memcpy(&fval, &ival, sizeof(fval));
 		if (!noct_make_float(env, value, fval))
 			return false;
 		return true;
