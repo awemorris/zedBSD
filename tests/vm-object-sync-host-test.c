@@ -181,12 +181,17 @@ static int io_locks_held;
 /* Multi-file mount-pass fixture, used when multi_count != 0. */
 #define MULTI_OBJECTS	128U
 #define MULTI_ORDER_MAX	512U
+#define MULTI_PAGES_MAX	512U
 
 static unsigned multi_count;
 static struct vm_object multi_objects[MULTI_OBJECTS];
 static struct inode multi_inodes[MULTI_OBJECTS];
 static struct file multi_writers[MULTI_OBJECTS];
-static struct vm_object_page multi_pages[MULTI_OBJECTS];
+/* Each object's pages stand together: page j of object i is i * multi_per + j. */
+static struct vm_object_page multi_pages[MULTI_PAGES_MAX];
+static unsigned multi_per;
+static unsigned char multi_refused[MULTI_PAGES_MAX];
+static uint64_t multi_refused_ms;
 static int multi_error[MULTI_OBJECTS];
 static uint64_t multi_delay_ms[MULTI_OBJECTS];
 static unsigned multi_writes[MULTI_OBJECTS];
@@ -356,6 +361,14 @@ file_io_transfer(
 		now += multi_delay_ms[idx];
 		if (multi_error[idx] != 0)
 			return -(ssize_t)multi_error[idx];
+		first = idx * multi_per + (unsigned)(io->offset / PAGE_SIZE);
+		wanted = (unsigned)(length / PAGE_SIZE);
+		for (taken = 0; taken < wanted; taken++) {
+			if (multi_refused[first + taken]) {
+				now += multi_refused_ms;
+				return -(ssize_t)ENOSPC;
+			}
+		}
 		multi_writes[idx]++;
 		io->offset += (off_t)length;
 		return (ssize_t)length;
@@ -479,12 +492,15 @@ vm_object_page_at_or_after(
 	uint64_t offset)
 {
 	unsigned index;
+	unsigned page;
 
 	if (multi_count != 0) {
 		index = multi_object_index(owner);
 		CHECK(index < multi_count);
-		if (offset == 0 && multi_pages[index].owner == owner)
-			return &multi_pages[index];
+		for (page = (unsigned)((offset + PAGE_SIZE - 1U) / PAGE_SIZE); page < multi_per; page++) {
+			if (multi_pages[index * multi_per + page].owner == owner)
+				return &multi_pages[index * multi_per + page];
+		}
 		return NULL;
 	}
 	if (offset >= (uint64_t)page_total * PAGE_SIZE)
@@ -514,8 +530,8 @@ vm_object_page_index_remove(
 	if (multi_count != 0) {
 		index = multi_object_index(owner);
 		CHECK(index < multi_count);
-		CHECK(page == &multi_pages[index]);
-		multi_pages[index].owner = NULL;
+		CHECK(page >= &multi_pages[index * multi_per] && page < &multi_pages[(index + 1U) * multi_per]);
+		page->owner = NULL;
 		return;
 	}
 	CHECK(resident[page->offset / PAGE_SIZE] == page);
@@ -3631,15 +3647,23 @@ test_single_page_no_room(
 	CHECK(page_written[2] == 1U);
 }
 
-/* Lays out count independent one-page objects on volume, each dirty. */
+/* Lays out count independent objects of per pages on volume, every page dirty. */
 static void
-multi_lay_out(
-	unsigned count)
+multi_lay_out_pages(
+	unsigned count,
+	unsigned per)
 {
+	struct vm_object_page *page;
 	unsigned index;
+	unsigned within;
+	unsigned slot;
 
 	CHECK(count > 0 && count <= MULTI_OBJECTS);
+	CHECK(per > 0 && count * per <= MULTI_PAGES_MAX);
 	multi_count = count;
+	multi_per = per;
+	multi_refused_ms = 0;
+	kern_memset(multi_refused, 0, sizeof(multi_refused));
 	multi_shutdown_active = 0;
 	multi_shutdown_pass_num = 0;
 	multi_order_count = 0;
@@ -3675,7 +3699,6 @@ multi_lay_out(
 		kern_memset(&multi_objects[index], 0, sizeof(multi_objects[index]));
 		kern_memset(&multi_inodes[index], 0, sizeof(multi_inodes[index]));
 		kern_memset(&multi_writers[index], 0, sizeof(multi_writers[index]));
-		kern_memset(&multi_pages[index], 0, sizeof(multi_pages[index]));
 		multi_error[index] = 0;
 		multi_delay_ms[index] = 0;
 		multi_writes[index] = 0;
@@ -3688,22 +3711,35 @@ multi_lay_out(
 		multi_objects[index].inode = &multi_inodes[index];
 		multi_objects[index].write_file = &multi_writers[index];
 		multi_objects[index].file = &multi_writers[index];
-		multi_objects[index].logical_size = PAGE_SIZE;
+		multi_objects[index].logical_size = (off_t)per * PAGE_SIZE;
 		multi_objects[index].registry_generation = index + 1U;
 		refcount_init(&multi_objects[index].refs, 1);
 
-		multi_pages[index].owner = &multi_objects[index];
-		multi_pages[index].offset = 0;
-		multi_pages[index].pmem.paddr = (hal_physaddr_t)index * PAGE_SIZE;
-		multi_pages[index].pmem.size = PAGE_SIZE;
-		memory[index * PAGE_SIZE] = (char)(0x30U + (index & 0x3fU));
-		vm_object_page_store_mark(&multi_pages[index]);
+		for (within = 0; within < per; within++) {
+			slot = index * per + within;
+			page = &multi_pages[slot];
+			kern_memset(page, 0, sizeof(*page));
+			page->owner = &multi_objects[index];
+			page->offset = (off_t)within * PAGE_SIZE;
+			page->pmem.paddr = (hal_physaddr_t)slot * PAGE_SIZE;
+			page->pmem.size = PAGE_SIZE;
+			memory[slot * PAGE_SIZE] = (char)(0x30U + (slot & 0x3fU));
+			vm_object_page_store_mark(page);
+		}
 
 		multi_objects[index].next = shared_objects;
 		shared_objects = &multi_objects[index];
 		multi_objects[index].hash_next = object_hash[0];
 		object_hash[0] = &multi_objects[index];
 	}
+}
+
+/* Lays out count independent one-page objects on volume, each dirty. */
+static void
+multi_lay_out(
+	unsigned count)
+{
+	multi_lay_out_pages(count, 1U);
 }
 
 /* Re-dirties every object in the multi-file fixture and clears per-pass visit logs. */
@@ -3719,6 +3755,7 @@ multi_reset_pass_trace(
 	for (index = 0; index < multi_count; index++) {
 		multi_visits[index] = 0;
 		if (redirty) {
+			CHECK(multi_per == 1U);
 			multi_pages[index].write_failures = 0;
 			multi_pages[index].write_limit = 0;
 			vm_object_page_store_mark(&multi_pages[index]);
@@ -3979,6 +4016,130 @@ test_mount_shutdown_and_background_unchanged(void)
 	    multi_order[4] == 1U && multi_order[5] == 2U);
 }
 
+/* The count of failures of each page before a sync, and whether it was dirty. */
+static unsigned before_failures[MULTI_PAGES_MAX];
+static unsigned before_dirty[MULTI_PAGES_MAX];
+
+/*
+ * Runs one recorded mount sync and returns how many pages it marked as
+ * failed.  No page may gain more than one mark; a page at its last failure is
+ * let go clean with its count cleared, and that was its one mark.
+ */
+static unsigned
+multi_sync_marks(
+	int error)
+{
+	const struct vm_object_page *page;
+	unsigned marks;
+	unsigned slot;
+	unsigned dirty;
+
+	for (slot = 0; slot < multi_count * multi_per; slot++) {
+		before_failures[slot] = multi_pages[slot].write_failures;
+		before_dirty[slot] = 0;
+		if ((multi_pages[slot].flags & VM_OBJECT_PAGE_DIRTY) != 0)
+			before_dirty[slot] = 1;
+	}
+
+	multi_reset_pass_trace(0);
+	writes = 0;
+	CHECK(sync_mount() == error);
+
+	marks = 0;
+	for (slot = 0; slot < multi_count * multi_per; slot++) {
+		page = &multi_pages[slot];
+		dirty = 0;
+		if ((page->flags & VM_OBJECT_PAGE_DIRTY) != 0)
+			dirty = 1;
+		CHECK((page->flags & (VM_OBJECT_PAGE_WRITE_FAILED | VM_OBJECT_PAGE_BUSY |
+		    VM_OBJECT_PAGE_WRITEBACK)) == 0);
+		if (page->write_failures == before_failures[slot] + 1U) {
+			CHECK(dirty);
+			CHECK(multi_refused[slot]);
+			marks++;
+		} else if (before_dirty[slot] && !dirty && multi_refused[slot]) {
+			CHECK(before_failures[slot] == VM_OBJECT_WRITE_FAILURES_MAX - 1U);
+			CHECK(page->write_failures == 0U);
+			marks++;
+		} else {
+			CHECK(page->write_failures == before_failures[slot]);
+			CHECK(!dirty || before_dirty[slot]);
+		}
+	}
+	return marks;
+}
+
+/*
+ * Several files, each with holes that failed before, on a volume that refuses
+ * them slowly: the pass over a file goes on from hole to hole until its own
+ * time is up, the mount sync stops once those files have used its time, the
+ * next one goes on with the files behind, and no page is marked twice by one
+ * pass.
+ */
+static void
+test_mount_failing_limit_with_advancing_holes(void)
+{
+	/* A refusal's time, and the writes one file's pass makes with it. */
+	static const struct {
+		uint64_t ms;
+		unsigned writes_per_file;
+		uint64_t elapsed;
+	} cases[] = {
+		{ 3000U, 4U, 36000U },
+		{ 11000U, 1U, 33000U },
+	};
+	static const unsigned first_file[] = { 0U, 3U, 6U, 1U };
+	uint64_t started;
+	unsigned which;
+	unsigned round;
+	unsigned slot;
+
+	for (which = 0; which < sizeof(cases) / sizeof(cases[0]); which++) {
+		/* Eight files of 64 pages, with a hole every eighth page. */
+		multi_lay_out_pages(8U, 64U);
+		for (slot = 0; slot < 8U * 64U; slot += 8U)
+			multi_refused[slot] = 1;
+
+		/* Quick refusals: one sync writes all around the holes and marks each once. */
+		CHECK(multi_sync_marks(ENOSPC) == 64U);
+		CHECK(multi_order_count == 8U);
+		CHECK(multi_stop_logs == 0U);
+		for (slot = 0; slot < 8U * 64U; slot++) {
+			CHECK(multi_pages[slot].write_failures == (unsigned)multi_refused[slot]);
+			CHECK(((multi_pages[slot].flags & VM_OBJECT_PAGE_DIRTY) != 0) == (multi_refused[slot] != 0));
+		}
+
+		/* Slow refusals: each sync takes three files, in turn. */
+		multi_refused_ms = cases[which].ms;
+		for (round = 0; round < 4U; round++) {
+			started = now;
+			CHECK(multi_sync_marks(ENOSPC) == 3U * cases[which].writes_per_file);
+			CHECK(writes == 3U * cases[which].writes_per_file);
+			CHECK(now - started == cases[which].elapsed);
+			CHECK(multi_order_count == 3U);
+			CHECK(multi_order[0] == first_file[round]);
+			CHECK(multi_stop_logs == 1U);
+		}
+	}
+
+	/*
+	 * Slow refusals from the start: the split stops at its time, tries the
+	 * leading page alone, and marks that page only.
+	 */
+	multi_lay_out_pages(8U, 64U);
+	for (slot = 0; slot < 8U * 64U; slot += 8U)
+		multi_refused[slot] = 1;
+	multi_refused_ms = 3000U;
+	started = now;
+	CHECK(multi_sync_marks(ENOSPC) == 2U);
+	CHECK(now - started == 30000U);
+	CHECK(writes == 10U);
+	CHECK(multi_order_count == 2U);
+	CHECK(multi_pages[0].write_failures == 1U && multi_pages[64].write_failures == 1U);
+	for (slot = 0; slot < 8U * 64U; slot++)
+		CHECK((multi_pages[slot].flags & VM_OBJECT_PAGE_DIRTY) != 0);
+}
+
 int
 main(void)
 {
@@ -4151,6 +4312,7 @@ main(void)
 	test_mount_failing_resume_reaches_good();
 	test_mount_slow_success_not_counted();
 	test_mount_shutdown_and_background_unchanged();
+	test_mount_failing_limit_with_advancing_holes();
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;
