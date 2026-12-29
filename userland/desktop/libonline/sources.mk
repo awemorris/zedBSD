@@ -22,4 +22,5 @@ LIBONLINE_NET_SOURCES := \
 	userland/desktop/libonline/accounts.c \
 	userland/desktop/libonline/session.c \
 	userland/desktop/libonline/sync.c \
-	userland/desktop/libonline/queue-run.c
+	userland/desktop/libonline/queue-run.c \
+	userland/desktop/libonline/daemon.c
