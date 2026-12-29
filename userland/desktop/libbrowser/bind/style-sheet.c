@@ -22,6 +22,8 @@
 
 
 static int sheet_original(struct dom_element *element, struct wb_units *units);
+static int sheet_import_signature(const struct css_rule_model *model, struct wb_units *out);
+static int sheet_imports_changed(struct bind_style_sheet *sheet);
 static void sheet_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void sheet_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int sheet_link_state(struct dom_element *element, struct bind_link_state *state);
@@ -48,6 +50,7 @@ bind_style_sheet_get(
 	struct bind_style_sheet *made;
 	struct css_rule_model *model;
 	struct wb_units units;
+	struct wb_units signature;
 	int same;
 	int connected;
 	int error;
@@ -100,9 +103,21 @@ bind_style_sheet_get(
 		return error;
 	}
 
+	/* Snapshots the initial active @import rules so non-import CSSOM edits preserve remembered imports. */
+	wb_units_init(&signature);
+	error = sheet_import_signature(model, &signature);
+	if (error != 0) {
+		wb_units_release(&signature);
+		css_rule_model_destroy(model);
+		wb_units_release(&units);
+		vm_heap_remove_root(heap, &root);
+		return error;
+	}
+
 	/* Allocate traced source storage only after all fallible parser work succeeded. */
 	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
 	if (made == NULL) {
+		wb_units_release(&signature);
 		css_rule_model_destroy(model);
 		wb_units_release(&units);
 		vm_heap_remove_root(heap, &root);
@@ -116,6 +131,8 @@ bind_style_sheet_get(
 	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));
 	made->model = model;
 	made->original = units;
+	made->import_signature = signature;
+	made->imports_changed = 0;
 
 	/* Unchanged source retains the original DOM text until a native CSSOM edit is observed. */
 	made->changed = 0;
@@ -206,13 +223,23 @@ void
 bind_style_sheet_note(
 	struct bind_style_sheet *sheet)
 {
+	struct bind_style_sheet *edited;
 	struct dom_element *owner;
 	struct dom_node *top;
 	int connected;
+	int imports_changed;
+	int present;
+
+	/* Checks whether the edited sheet's own @import order or conditions changed. */
+	edited = sheet;
+	imports_changed = sheet_imports_changed(edited);
+	if (imports_changed)
+		edited->imports_changed = 1;
 
 	/* The sheet of an @import reaches the page through the sheets that hold its rule, while they still list the rule. */
 	while (sheet->parent != NULL) {
-		if (!css_rule_model_present(sheet->parent->model, sheet->parent_rule))
+		present = css_rule_model_present(sheet->parent->model, sheet->parent_rule);
+		if (!present)
 			return;
 		sheet = sheet->parent;
 	}
@@ -222,8 +249,9 @@ bind_style_sheet_note(
 	if (owner->style_sheet != &sheet->cell)
 		return;
 
-	/* Discards remembered @import decisions because the owner's sheet rules changed. */
-	dom_element_reset_style_imports(owner);
+	/* Discards remembered @import decisions only when the owner's sheet changed its @import order or conditions. */
+	if (edited == sheet && imports_changed)
+		dom_element_reset_style_imports(owner);
 
 	/* A constructed sheet reaches the trees that adopted it, which are not told apart: none before one did. */
 	if (owner->constructed_sheet) {
@@ -283,6 +311,124 @@ sheet_original(
 	return 0;
 }
 
+/* Serializes the active top-level @import rules of model so order or condition edits change the signature. */
+static int
+sheet_import_signature(
+	const struct css_rule_model *model,
+	struct wb_units *out)
+{
+	const uint16_t *source;
+	uint16_t header[5];
+	uint64_t encoded_length;
+	size_t count;
+	size_t index;
+	size_t length;
+	uint32_t id;
+	int type;
+	int present;
+	int imports_seen;
+	int error;
+
+	/* Walks top-level rules in order while @import rules remain active. */
+	count = css_rule_model_count(model);
+	imports_seen = 0;
+	for (index = 0; index < count; index++) {
+		id = css_rule_model_id(model, index);
+		error = css_rule_model_source(model, id, &source, &length, &type, &present);
+		if (error != 0)
+			return error;
+
+		/* Records each active @import rule with its exact source length and units. */
+		if (type == 3) {
+			imports_seen = 1;
+			encoded_length = (uint64_t)length;
+			header[0] = (uint16_t)type;
+			header[1] = (uint16_t)((encoded_length >> 48) & 0xffffU);
+			header[2] = (uint16_t)((encoded_length >> 32) & 0xffffU);
+			header[3] = (uint16_t)((encoded_length >> 16) & 0xffffU);
+			header[4] = (uint16_t)(encoded_length & 0xffffU);
+			error = wb_units_append(out, header, 5U);
+			if (error != 0)
+				return error;
+			error = wb_units_append(out, source, length);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Allows @namespace rules before or among @import rules. */
+		if (type == 10)
+			continue;
+
+		/* Allows leading @layer statements before the first @import; records any leading @layer block. */
+		if (type == 100 && !imports_seen) {
+			if (length != 0U && source[length - 1U] == ';')
+				continue;
+			encoded_length = (uint64_t)length;
+			header[0] = (uint16_t)type;
+			header[1] = (uint16_t)((encoded_length >> 48) & 0xffffU);
+			header[2] = (uint16_t)((encoded_length >> 32) & 0xffffU);
+			header[3] = (uint16_t)((encoded_length >> 16) & 0xffffU);
+			header[4] = (uint16_t)(encoded_length & 0xffffU);
+			error = wb_units_append(out, header, 5U);
+			if (error != 0)
+				return error;
+			error = wb_units_append(out, source, length);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Stops at the first rule after which no @import rule is active. */
+		break;
+	}
+
+	/* Succeeded: out holds the active @import sequence signature. */
+	return 0;
+}
+
+/* Reports whether sheet's active @import rules changed since its last recorded signature, updating it on change. */
+static int
+sheet_imports_changed(
+	struct bind_style_sheet *sheet)
+{
+	struct wb_units current;
+	int compared;
+	int differs;
+	int error;
+
+	/* Computes the sheet's current active @import signature, failing closed on allocation failure. */
+	wb_units_init(&current);
+	error = sheet_import_signature(sheet->model, &current);
+	if (error != 0) {
+		wb_units_release(&current);
+		return 1;
+	}
+
+	/* Compares the current active @import signature against the previously observed one. */
+	differs = 0;
+	if (current.length != sheet->import_signature.length) {
+		differs = 1;
+	} else if (current.length != 0U) {
+		compared = memcmp(current.data, sheet->import_signature.data, current.length * sizeof(uint16_t));
+		if (compared != 0)
+			differs = 1;
+	}
+
+	/* Leaves the saved signature and remembered imports intact when nothing changed. */
+	if (!differs) {
+		wb_units_release(&current);
+		return 0;
+	}
+
+	/* Replaces the saved signature so later non-import edits keep any newly judged imports. */
+	wb_units_release(&sheet->import_signature);
+	sheet->import_signature = current;
+
+	/* Succeeded: reports that the sheet's active @import rules changed. */
+	return 1;
+}
+
 /* Marks only genuine native owner edges; the CSS model owns no heap-cell references. */
 static void
 sheet_trace(
@@ -338,6 +484,7 @@ sheet_finalize(
 	sheet = (struct bind_style_sheet *)cell;
 	css_rule_model_destroy(sheet->model);
 	wb_units_release(&sheet->original);
+	wb_units_release(&sheet->import_signature);
 	wb_vector_release(&sheet->imports);
 	free(sheet->location);
 
@@ -423,6 +570,7 @@ sheet_link_get(
 	struct bind_style_sheet *current;
 	struct bind_style_sheet *made;
 	struct css_rule_model *model;
+	struct wb_units signature;
 	struct vm_heap *heap;
 	struct vm_cell *root;
 	struct vm_string *href;
@@ -468,9 +616,21 @@ sheet_link_get(
 		return error;
 	}
 
+	/* Snapshots the initial active @import rules so non-import CSSOM edits preserve remembered imports. */
+	wb_units_init(&signature);
+	error = sheet_import_signature(model, &signature);
+	if (error != 0) {
+		wb_units_release(&signature);
+		css_rule_model_destroy(model);
+		free(location);
+		vm_heap_remove_root(heap, &root);
+		return error;
+	}
+
 	/* Allocate traced storage only after all fallible native work succeeded. */
 	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
 	if (made == NULL) {
+		wb_units_release(&signature);
 		css_rule_model_destroy(model);
 		free(location);
 		vm_heap_remove_root(heap, &root);
@@ -480,6 +640,8 @@ sheet_link_get(
 	made->owner = element;
 	made->model = model;
 	wb_units_init(&made->original);
+	made->import_signature = signature;
+	made->imports_changed = 0;
 	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));
 	made->link = 1;
 	made->clean = state.clean;
@@ -613,6 +775,7 @@ sheet_import_build(
 	const struct bind_style_sheet *above;
 	struct bind_style_sheet *made;
 	struct css_rule_model *model;
+	struct wb_units signature;
 	struct vm_heap *heap;
 	struct vm_string *string;
 	char *location;
@@ -630,9 +793,20 @@ sheet_import_build(
 	if (error != 0)
 		return error;
 
+	/* Snapshots the initial active @import rules so non-import CSSOM edits preserve remembered imports. */
+	wb_units_init(&signature);
+	error = sheet_import_signature(model, &signature);
+	if (error != 0) {
+		wb_units_release(&signature);
+		css_rule_model_destroy(model);
+		free(location);
+		return error;
+	}
+
 	/* Traced storage only after the fallible native work; nothing is allocated in the heap before the parent holds it. */
 	made = vm_heap_alloc(heap, &sheet_type, sizeof(*made));
 	if (made == NULL) {
+		wb_units_release(&signature);
 		css_rule_model_destroy(model);
 		free(location);
 		return ENOMEM;
@@ -642,6 +816,8 @@ sheet_import_build(
 	made->parent_rule = rule;
 	wb_vector_init(&made->imports, sizeof(struct bind_style_sheet *));
 	wb_units_init(&made->original);
+	made->import_signature = signature;
+	made->imports_changed = 0;
 	made->model = model;
 	made->location = location;
 

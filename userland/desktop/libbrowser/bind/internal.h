@@ -954,6 +954,9 @@ struct bind_style_sheet {
 	struct wb_vector imports;
 	struct css_rule_model *model;
 	struct wb_units original;
+	/* Serialized active @import rules as last observed, and whether any edit changed them since creation. */
+	struct wb_units import_signature;
+	int imports_changed;
 	/* A genuine model edit selects current rule sources instead of untouched original DOM Text. */
 	int changed;
 	/* CSSStyleSheet.disabled: the sheet gives no rules to the page. */
