@@ -1,0 +1,14 @@
+<!DOCTYPE html><script src=lib.js></script><script>addEventListener('unhandledrejection',e=>{L.push(D(e));e.preventDefault()});addEventListener('rejectionhandled',e=>L.push(D(e)));onerror=(m)=>{L.push('onerror '+m);return true}
+const add=(u,c)=>new Promise(r=>{const s=document.createElement('script');if(c)s.crossOrigin='anonymous';s.src=u;s.onload=()=>r();s.onerror=()=>{L.push('loaderror');r()};document.head.append(s)});
+(async()=>{const X='http://localhost:'+location.port+'/';
+await T('same origin script',async()=>{window.crossNow='same';await add('cross.js')});
+await T('cross script top',async()=>{window.crossNow='cross';await add(X+'cross.js')});window.crossNow='';
+await T('cross function rejects value',()=>{crossReject('v')});
+await T('cross function rejects error',()=>{crossError('ce')});
+await T('cross async throws',()=>{crossAsync('ca')});
+await T('cross function given our error',()=>{crossReject(new Error('ours'))});
+await T('cross calls our function',()=>{crossCall(()=>{Promise.reject(new Error('mine'))})});
+await T('cross then handled',async()=>{const p=crossReject('h');await W(20);p.catch(()=>0)});
+await T('cors script',async()=>{window.crossNow='cors';await add(X+'cors.js',1)});window.crossNow='';
+await T('cors function',()=>{crossError('corsf')});
+P('DONE',1)})()</script>

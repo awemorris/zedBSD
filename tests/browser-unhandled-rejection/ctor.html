@@ -1,0 +1,15 @@
+<!DOCTYPE html><body><script src=lib.js></script><script>
+const C=(n,f)=>{let v;try{v=f()}catch(e){v='THREW '+e.name+': '+e.message}P(n,v)};const p=Promise.resolve();
+C('shape',()=>[PromiseRejectionEvent.length,PromiseRejectionEvent.name,Object.getOwnPropertyNames(PromiseRejectionEvent.prototype),Object.getOwnPropertyNames(PromiseRejectionEvent),Object.getPrototypeOf(PromiseRejectionEvent).name]);
+C('desc',()=>{const x=Object.getOwnPropertyDescriptor(PromiseRejectionEvent.prototype,'promise');return [typeof x.get,typeof x.set,x.enumerable,x.configurable]});
+C('make',()=>{const e=new PromiseRejectionEvent('t',{promise:p,reason:7,cancelable:true});return [e.type,e.promise===p,e.reason,e.cancelable,e.bubbles,e.isTrusted,String(e),Object.getOwnPropertyNames(e)]});
+C('no reason',()=>String(new PromiseRejectionEvent('t',{promise:p}).reason));
+C('value promise',()=>{const e=new PromiseRejectionEvent('t',{promise:3});return Object.prototype.toString.call(e.promise)});
+C('no args',()=>new PromiseRejectionEvent());C('one arg',()=>new PromiseRejectionEvent('t'));C('no promise',()=>new PromiseRejectionEvent('t',{}));C('null init',()=>new PromiseRejectionEvent('t',null));C('number init',()=>new PromiseRejectionEvent('t',4));
+C('no new',()=>PromiseRejectionEvent('t',{promise:p}));C('receiver',()=>Object.getOwnPropertyDescriptor(PromiseRejectionEvent.prototype,'reason').get.call(new Event('x')));
+C('dispatch',()=>{const l=[];addEventListener('unhandledrejection',e=>l.push(e.reason,e.isTrusted));dispatchEvent(new PromiseRejectionEvent('unhandledrejection',{promise:p,reason:'mine'}));return l});
+C('createEvent',()=>document.createEvent('PromiseRejectionEvent'));
+C('handler default',()=>[window.onunhandledrejection,'onunhandledrejection' in window,'onrejectionhandled' in document.body,'onunhandledrejection' in document.createElement('div')]);
+C('subclass',()=>{class M extends PromiseRejectionEvent{};const e=new M('t',{promise:p,reason:1});return [e instanceof M,e.reason]});
+C('order',()=>{const l=[];new PromiseRejectionEvent('t',new Proxy({promise:p},{get(t,k){l.push(k);return t[k]}}));return l});
+P('DONE',1)</script>

@@ -3342,6 +3342,7 @@ loader_finish(
 	int cache_control;
 	int ended;
 	int refused;
+	int hop_policy;
 	int error;
 
 	/* Whether it came whole, was cut short, or cannot be believed (a stream of HTTP/2 has no framing here, and ends with its own error). */
@@ -3568,6 +3569,12 @@ loader_finish(
 			net_http_drop_body_headers(request->headers);
 		request->once = 0;
 	}
+
+	/* Each hop is counted, and whether its response had an opener policy. */
+	request->response.redirects++;
+	hop_policy = net_http_opener_policy_present((const char *)request->response.headers.data, request->response.headers.length);
+	if (hop_policy)
+		request->response.opener_policy_hops++;
 
 	/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 	if (!net_url_same_origin(&request->url, &next))

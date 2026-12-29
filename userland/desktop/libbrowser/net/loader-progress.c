@@ -130,6 +130,8 @@ loader_progress(
 			request->given_url = url;
 			wb_buffer_init(&url);
 			request->given_status = head.status;
+			request->given_redirects = request->response.redirects;
+			request->given_opener_policy_hops = request->response.opener_policy_hops;
 			request->given_timing = request->timing;
 			request->given_head = 1;
 		}
@@ -275,12 +277,16 @@ net_request_take_progress(
 
 	progress->head = 0;
 	progress->status = 0;
+	progress->redirects = 0;
+	progress->opener_policy_hops = 0;
 	progress->sent_moved = request->given_sent_moved;
 	progress->sent = request->given_sent;
 	request->given_sent_moved = 0;
 	if (request->given_head == 1) {
 		progress->head = 1;
 		progress->status = request->given_status;
+		progress->redirects = request->given_redirects;
+		progress->opener_policy_hops = request->given_opener_policy_hops;
 		progress->timing = request->given_timing;
 		request->given_head = 2;
 		wb_buffer_release(&progress->headers);

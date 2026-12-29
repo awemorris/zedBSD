@@ -156,12 +156,16 @@ over the next character instead, so that the user sees before typing that kana
 will come.  The other values keep the bar.  The rules, which every program that
 draws its own caret follows:
 
-- The block is drawn only where a bar would be, with nothing composed and
-  nothing selected, and never in a field that takes no input method (a secret
-  or a plain one).
-- It covers what one press of the Right key moves over, as far as that
-  character is drawn; at the end of the text or of a line it is one full-width
-  character (1 em).  A character of no width keeps the bar.
+- The block is drawn where a bar would be: with nothing composed and nothing
+  selected, and while a text is composed, at the input method's cursor (which
+  takes the selection's place). A segment being converted has no caret, and a
+  field that takes no input method (a secret or a plain one) never has a
+  block.
+- It covers what one press of the Right key moves over in the text as shown
+  (the composed one in it), as far as that character is drawn; at the end of
+  the text or of a line it is one full-width character (1 em).  A character of
+  no width keeps the bar.  So the block keeps its size from one letter typed
+  to the next.
 - It is filled with the caret's colour, and the character shows in it in the
   ground's colour.  Its top and height are the bar's.
 
@@ -173,7 +177,9 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
   starts again when the mode changes.
 - The compositor's own fields, from the mode kept for its drawing: a title
   bar's field in the ink, the character in the ink's opposite; App Home's
-  search, one full-width block after the text typed.
+  search, one full-width block after the text typed and composed.
+  `wayland/compose-text.c` draws the block over a composed character, and the
+  caller the one after the last.
 - Browser: a page's text field, text area and editing host.  The block is of
   the caret's colour (`caret-color`, none when it does not show), the
   character in black or white, whichever contrasts more, and the line of a
@@ -181,9 +187,13 @@ libkeiland's field and text area draw it (rounded by 1.5 px), from
   tells its view with `browser_view_text_mode`, and no page script hears of
   it.
 - Terminal: the block cursor turns blue and covers the next character, two
-  cells where only blanks follow (one at the right edge).  It stays the
-  ordinary cursor while text is composed, something is selected or the search
-  bar takes the keys.
+  cells where only blanks follow (one at the right edge).  While text is
+  composed the block is at the input method's cursor: over the composed
+  character there, or after the last over the grid's cells (two blank cells
+  over the right half of a full-width character and in the search bar; a thin
+  bar past the grid's right edge).  It stays the ordinary cursor while
+  something is selected or the search bar takes the keys with nothing
+  composed.
 
 **These extensions are not an application interface.** An application never
 binds them itself. libkeiland wraps every one of them, and the protocols are
@@ -376,7 +386,8 @@ Every program and the compositor show composed text on a background colour,
 with no underline: one ground for the reading being typed and for the segments
 not being converted, a deeper one for the segment being converted (the range
 between `begin` and `end`; `begin` equal to `end` is the input method's cursor,
-a thin bar, and negative offsets hide it). The ground and the ink of a state
+a thin bar or a kana block, and negative offsets hide it). The ground and the
+ink of a state
 are always used together, so that a theme's or a page's own text colour never
 stays on them:
 
@@ -395,6 +406,15 @@ bar's text field and Home's search) with `wayland/compose-text.c`, which turns
 the choice over where the dark appearance turns a grey ink over. Terminal's
 high-contrast theme keeps its own colours (the selection's background, the
 segment reversed).
+
+A text may also stand on **no ground**: an `end` of -2 (`KA_COMPOSE_BARE`,
+`KL_WINDOW_PREEDIT_BARE` since `KL_VERSION` 139) is a cursor at `begin` in a
+text written in the field's own ink, with no ground and no underline. SKK's
+engine sends it, since its reading's and candidate's marks already show what
+is composed, and its letters of a kana come and go with each key. The
+compositor gives the mark only to a client that has a mode object
+(`kl_input_mode_v1`, so a Keiland one); another client hears `end = begin`.
+The on-screen keyboard's own reading keeps its ground.
 
 ### Clipboard
 
@@ -839,8 +859,12 @@ it, canceling `mousemove` does not.
   (`KL_DROP_ANY`). One from another program, another window or another tab is
   told to the page with the names of its types (`browser_view_drag_offer`),
   and with its text, HTML, URLs and web data once it was dropped; its source is
-  told of a copy, whatever the page answers. A drop of files or of a picture
-  alone is refused. The page's own drags fire `dragstart`, `drag`, `dragenter`,
+  told of a copy, whatever the page answers. Files dropped are given to the page
+  as `File` objects once the engine has read them (`browser_drop.files`,
+  `page/file.c`); the page never sees their paths. A picture alone is refused.
+  Files and web URLs dropped where the page takes nothing open in new tabs, ten
+  at most; a file: URL a page dragged is not opened.
+  The page's own drags fire `dragstart`, `drag`, `dragenter`,
   `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
   and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
 - **Units**: a second press of the mouse selects the word at the point and a
@@ -1661,6 +1685,26 @@ thread. Its `close()` ends it the same way once the task is done.
 A view has at most 64 workers at once. A worker's heap has a limit of its own
 (512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
 starts and ends.
+
+The root script of a module worker (`type: 'module'`) is fetched by its owner,
+as a classic one's is, and what it imports by the worker's own thread, through
+the module graph of its page (`page_run_worker_module` in `page/module.c`,
+with the `credentials` of the options). The pair of ports opens when the call
+that evaluates the root returns, so a top-level `await` does not hold the
+messages back. A graph that does not load (a type that is not JavaScript, a
+syntax error, an import that fails) runs nothing and ends the worker with the
+failed note, which its owner hears as an `error` event; the reason is written
+to the console only.
+
+An object URL is kept by the window that made it, in its script side. Once a
+window makes a worker, or is one, its prelude also gives each of its object
+URLs' Blobs to the view (`objectUrlPut`, `objectUrlDrop`), which keeps a copy
+of the bytes and the type in one table under the frames' lock
+(`view/worker.c`); a window that does not find a URL of its own origin asks
+there (`url_get`), and a URL goes when it is revoked or its window goes. The
+table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
+that a URL works only in the window that made it, and the console says so. A
+page without workers (or without `BROWSER_WORKER=1`) copies nothing.
 
 ## Terminal: the grid of characters
 

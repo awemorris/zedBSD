@@ -699,8 +699,16 @@ struct vm_heap {
 	/* The agent's one microtask queue (struct vm_job), the realms with rejections to report, whether a checkpoint is running, and how often the queue was dropped. */
 	struct wb_vector jobs;
 	struct wb_vector rejecting;
+	/* The last number vm_heap_rejection_number gave. */
+	uint32_t rejection_numbers;
 	int jobs_running;
 	uint64_t jobs_generation;
+
+	/*
+	 * The state of the task whose script runs (VM_VALUE_UNDEFINED for none): a value the embedder puts and reads
+	 * (the scheduler's signal and priority).  A microtask takes the one of when it was asked for, and has it while it runs.
+	 */
+	vm_value task_state;
 
 	/* How many runs of script (any realm's) are on the heap's thread's stack: HTML's JavaScript execution context stack is empty at 0. */
 	unsigned script_depth;
@@ -913,7 +921,8 @@ struct vm_promise {
 	uint32_t state;
 	uint32_t handled;
 	uint32_t resolved;
-	uint32_t reserved;
+	/* The number of the window that told of the rejection as unhandled, or 0. */
+	uint32_t reported;
 	vm_value result;
 	struct vm_promise_job *first;
 	struct vm_promise_job *last;
@@ -948,6 +957,7 @@ struct vm_promise {
  * list (NULL for none), the incumbent of the job once it is queued.  It is
  * marked when the realm is managed; an unmanaged realm is destroyed only
  * just before its heap (the page's, the tool's), so it never outlives a job.
+ * task_state is the heap's of that same moment, which the job runs with.
  */
 struct vm_promise_job {
 	struct vm_cell cell;
@@ -963,6 +973,7 @@ struct vm_promise_job {
 	vm_value reject;
 	struct vm_generator *generator;
 	struct vm_realm *incumbent;
+	vm_value task_state;
 };
 
 /*
@@ -1243,8 +1254,8 @@ extern PORTABLE_THREAD_LOCAL int vm_borrower;
 void vm_borrower_entry(void);
 void vm_borrower_slipped(void);
 
-/* Queues a microtask with an incumbent taken earlier (realm.c). */
-int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent);
+/* Queues a microtask with an incumbent and a task state taken earlier (realm.c). */
+int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent, vm_value task_state);
 /* Lends a realm the stack room kept back from scripts, or takes it back (realm.c). */
 void vm_realm_headroom(struct vm_realm *realm, int on);
 int vm_realm_stack_commit(struct vm_realm *realm, uint32_t need);
@@ -1274,7 +1285,6 @@ int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator
 /* Promises (promise.c). */
 int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator, uint32_t kind);
 int vm_async_generator_return(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int rejected);
-int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
 int vm_promise_unwrap_then(struct vm_realm *realm, vm_value promise, vm_value derived, vm_value iterator, int done, int closes);
 int vm_async_unwrap_run(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
@@ -1284,6 +1294,7 @@ void vm_jobs_init(struct vm_heap *heap);
 void vm_jobs_release(struct vm_heap *heap);
 void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
+int vm_jobs_add_handled(struct vm_realm *realm, vm_value promise, uint32_t window);
 
 /* Says which check failed and where, and ends the program (atom.c). */
 void vm_heap_strings_unheld(const char *file, int line);

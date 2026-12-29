@@ -1,0 +1,11 @@
+TT same origin script = unhandledrejection same [object Promise]
+TT cross script top = 
+TT cross function rejects value = 
+TT cross function rejects error = 
+TT cross async throws = 
+TT cross function given our error = unhandledrejection ours [object Promise]
+TT cross calls our function = unhandledrejection mine [object Promise]
+TT cross then handled = 
+TT cors script = unhandledrejection cors [object Promise]
+TT cors function = unhandledrejection corsf [object Promise]
+TT DONE = 1

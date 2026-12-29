@@ -60,6 +60,8 @@ MUTATIONS = [
     ("M11", CONTROL, "\t\t\tif (error == 0)\n\t\t\t\terror = kern_swap_source_prepare_raw(disk, parameter,\n\t\t\t\t    &source, &reject);",
      "\t\t\tif (error == 0)\n\t\t\t\terror = kern_swap_source_prepare_raw(disk, parameter,\n\t\t\t\t    &source, NULL);",
      "the reason of a refused raw source is thrown away"),
+    ("M12", CONTROL, "if (error == EBUSY && file)", "if (error == EBUSY && !file)",
+     "a busy swap file is called mounted writable"),
     ("S1", SOURCE, "if (kern_memcmp(header_page, \"ZEDSWAP\", 7U) == 0)",
      "if (kern_memcmp(header_page, \"ZEDSWAP\", 7U) != 0)",
      "no header and a damaged header are taken the wrong way round"),

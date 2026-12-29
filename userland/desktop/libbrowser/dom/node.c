@@ -460,6 +460,7 @@ dom_document_hooks_follow(
 	owner->attribute_changed = document->attribute_changed;
 	owner->style_admitted = document->style_admitted;
 	owner->style_elem_governed = document->style_elem_governed;
+	owner->script_texts_kept = document->script_texts_kept;
 	owner->slot_changed = document->slot_changed;
 	owner->context = document->context;
 	owner->template_view = document->view;
@@ -2385,6 +2386,10 @@ element_trace(
 	/* An output keeps the default value a script's setting of its value saved. */
 	if (element->output_default != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->output_default);
+
+	/* A script keeps the text that was judged or parsed. */
+	if (element->script_text != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->script_text);
 
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)

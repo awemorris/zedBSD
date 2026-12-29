@@ -476,7 +476,7 @@ cases_zone(
 	over(view, 20, ZONE_Y);
 	expect_answer("the zone takes a copy", BROWSER_DRAG_COPY);
 	expect_value(view, "the types while over, and no data", "V.join(' ; ')",
-	    "dragenter|all|text/plain,text/html,text/uri-list|||3 ; dragover|all|text/plain,text/html,text/uri-list|||3");
+	    "dragenter|all|text/plain,text/html,text/uri-list,Files|||4 ; dragover|all|text/plain,text/html,text/uri-list,Files|||4");
 	offer_items(view, items, 6U);
 	(void)value_of(view, "V.length=0");
 	drop(view, 20, ZONE_Y);

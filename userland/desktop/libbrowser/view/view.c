@@ -662,6 +662,8 @@ struct browser_view {
 	/* The status code of the document's response (0: none). */
 	int arrived_status;
 	unsigned arrived_sandbox;
+	/* What the window registry is to be told of the document that is arriving (until its response is read, one that a redirect with a policy led to). */
+	struct page_opener arrived_opener;
 	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
 	unsigned open_sandbox;
 	char *open_name;
@@ -854,6 +856,8 @@ static int view_parse_timeout(const struct browser_view *view);
 static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
+static void view_opener_origin(const char *location, struct page_opener *opener);
+static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops);
 static void view_opener_publish(struct browser_view *view, struct page *page);
 static void view_opener_shown(struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
@@ -886,6 +890,7 @@ static int view_drag_keep(struct browser_view *view, struct page *page, const st
 static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
+static void view_drag_round(struct browser_view *view);
 static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
 static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
 static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
@@ -2069,8 +2074,8 @@ browser_view_timeout(
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
 		return 0;
 
-	/* So is the answer to a request for files. */
-	if (page_files_ready(view->page))
+	/* So is the answer to a request for files, and a drop whose files are read. */
+	if (page_files_ready(view->page) || page_drag_ready(view->page))
 		return 0;
 
 	/* So is a script that was prepared on a parse thread. */
@@ -2280,6 +2285,11 @@ view_process_round(
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* A drop whose files are read: the page hears of it. */
+	view_drag_round(view);
+	if (view->page == NULL)
+		return;
 
 	/* A request for files the program answered: its input hears of it. */
 	phase = view_front_unit_begin(view, 1);
@@ -2681,7 +2691,7 @@ browser_view_pointer_move(
 	view_page_time_sync(view);
 
 	/* While the page's drag is under way the program tells where it is (browser_view_drag_over): a move left from before reaches nothing. */
-	if (view->page != NULL && view->drag_page == view->page)
+	if (view->page != NULL && view->drag_page == view->page && !view->page->drag.waiting)
 		return 0;
 
 	/* The place, and the pointer is over the view. */
@@ -2875,7 +2885,7 @@ view_button_effect(
 	 * the drag is over though the program did not end it (no press reaches
 	 * the window during the program's drag): it ends first.
 	 */
-	if (view->page != NULL && view->drag_page == view->page) {
+	if (view->page != NULL && view->drag_page == view->page && !view->page->drag.waiting) {
 		if (!pressed)
 			return 0;
 		error = page_drag_end(view->page, BROWSER_DRAG_NONE);
@@ -8324,6 +8334,14 @@ view_open_page(
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
+
+	/* A page read at once shows no headers, so a web page read so counts as one a redirect with a policy led to. */
+	view_opener_origin(path, &loaded->opener);
+	if (remote) {
+		loaded->opener.redirected = 1;
+		loaded->opener.hop_policy = 1;
+	}
+
 	view_opener_publish(view, loaded);
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
@@ -9152,6 +9170,11 @@ view_start_request(
 	view->arrived_headers = NULL;
 	view->arrived_headers_length = 0;
 
+	/* Until the response is read, the document counts as one a redirect with a policy led to. */
+	memset(&view->arrived_opener, 0, sizeof(view->arrived_opener));
+	view->arrived_opener.redirected = 1;
+	view->arrived_opener.hop_policy = 1;
+
 	/* The request. */
 	free(view->pending_referrer);
 	view->pending_referrer = referrer != NULL ? strdup(referrer) : NULL;
@@ -9332,6 +9355,8 @@ view_document_arrived(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
+	view_opener_note(view, (const char *)response->headers.data, response->headers.length, url,
+	    response->redirects, response->opener_policy_hops);
 
 	/* The headers are kept for the page: its policies are read when it is made. */
 	free(view->arrived_headers);
@@ -9540,6 +9565,7 @@ view_arrival_head(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
+	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops);
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
@@ -9784,22 +9810,141 @@ view_navigation_timing(
 	    view_navigation_type(view->pending_step, view->pending_revalidate));
 }
 
+/*
+ * Fills the origin and the about:blank mark the window registry is told of a
+ * document from the location it comes from.  An origin of the document's own
+ * is left empty.
+ */
+static void
+view_opener_origin(
+	const char *location,
+	struct page_opener *opener)
+{
+	struct bind_origin origin;
+	struct net_url url;
+	int local;
+	int about;
+	int blob;
+	int blank;
+	int error;
+
+	/* Nothing is known of the origin until the location says it. */
+	opener->origin[0] = '\0';
+	opener->blank = 0;
+
+	/* A file the system names is a document of the local files. */
+	local = wb_os_path_is_absolute(location);
+	if (local) {
+		snprintf(opener->origin, sizeof(opener->origin), "file:");
+		return;
+	}
+
+	/* The other locations are addresses. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(location, strlen(location), NULL, &url);
+	if (error != 0)
+		return;
+
+	/* about:blank is marked, a blob: document has an origin of its own, the others have their address's. */
+	about = strcmp(url.scheme, "about") == 0;
+	blob = strcmp(url.scheme, "blob") == 0;
+	if (about) {
+		blank = 0;
+		if (url.host == NULL)
+			blank = page_path_blank(url.path);
+		if (blank)
+			opener->blank = 1;
+	} else if (!blob) {
+		error = bind_origin_of_url(&url, &origin);
+		if (error == 0 && origin.kind == BIND_ORIGIN_FILE) {
+			snprintf(opener->origin, sizeof(opener->origin), "file:");
+		} else if (error == 0 && origin.kind == BIND_ORIGIN_TUPLE) {
+			snprintf(opener->origin, sizeof(opener->origin), "%s", origin.text);
+		}
+	}
+	net_url_release(&url);
+}
+
+/*
+ * Notes what the window registry is to be told of the document a response
+ * brings: its policy, its origin, and what the redirects on the way were.
+ */
+static void
+view_opener_note(
+	struct browser_view *view,
+	const char *headers,
+	size_t length,
+	const char *url,
+	int redirects,
+	int hops)
+{
+	struct net_url parsed;
+	int secure;
+	int error;
+
+	/* The origin of the final address, and whether it is one of a secure context. */
+	view_opener_origin(url, &view->arrived_opener);
+	secure = 0;
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == 0) {
+		secure = page_url_trustworthy(&parsed);
+		net_url_release(&parsed);
+	}
+
+	/* The policy the response gives, and the redirects that led to it. */
+	view->arrived_opener.policy = page_policy_opener(headers, length, secure);
+	view->arrived_opener.redirected = 0;
+	if (redirects != 0)
+		view->arrived_opener.redirected = 1;
+	view->arrived_opener.hop_policy = 0;
+	if (hops != 0)
+		view->arrived_opener.hop_policy = 1;
+}
+
 /* Publishes a new page to the window registry before its first script runs. */
 static void
 view_opener_publish(
 	struct browser_view *view,
 	struct page *page)
 {
+	struct opener_arrival arrival;
 	struct view_frames *frames;
+	int sandboxed;
 
 	/* Only own-thread views join the registry. */
 	if (view->front == NULL)
 		return;
 
+	/* What the registry judges the document by is what its page began with. */
+	memset(&arrival, 0, sizeof(arrival));
+	switch (page->opener.policy) {
+	case PAGE_OPENER_SAME_ORIGIN:
+		arrival.policy = OPENER_POLICY_SAME_ORIGIN;
+		break;
+	case PAGE_OPENER_SAME_ORIGIN_ALLOW_POPUPS:
+		arrival.policy = OPENER_POLICY_SAME_ORIGIN_ALLOW_POPUPS;
+		break;
+	case PAGE_OPENER_NOOPENER_ALLOW_POPUPS:
+		arrival.policy = OPENER_POLICY_NOOPENER_ALLOW_POPUPS;
+		break;
+	case PAGE_OPENER_NONE:
+		arrival.policy = OPENER_POLICY_NONE;
+		break;
+	}
+	arrival.redirected = page->opener.redirected;
+	arrival.hop_policy = page->opener.hop_policy;
+	arrival.blank = page->opener.blank;
+
+	/* A document its headers sandbox has an origin of its own. */
+	sandboxed = page_origin_sandboxed(page);
+	if (!sandboxed)
+		arrival.origin = page->opener.origin;
+
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
-	opener_publish(view->instance->openers, frames);
+	opener_publish(view->instance->openers, frames, &arrival);
 }
 
 /* Marks the published page as shown in the window registry so delivery resumes. */
@@ -9858,6 +10003,7 @@ view_commit_document(
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
+		page->opener = view->arrived_opener;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
@@ -10113,6 +10259,10 @@ view_restore(
 	page_text_mode(kept.page, view->text_mode);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+
+	/* A page kept for back and forward comes without a redirect this time. */
+	kept.page->opener.redirected = 0;
+	kept.page->opener.hop_policy = 0;
 	view_opener_publish(view, kept.page);
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
@@ -10493,6 +10643,7 @@ view_prefetch_page(
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
+		page->opener = view->arrived_opener;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */
@@ -12421,6 +12572,39 @@ view_drag_forget(
 	bind_clipboard_data_release(&view->drag_forms);
 }
 
+/* Carries out a drop of files whose reading is done, and lets the view's drag go with it. */
+static void
+view_drag_round(
+	struct browser_view *view)
+{
+	struct page *page;
+	void *phase;
+	int ready;
+	int error;
+
+	/* Only a drop waiting whose files are read. */
+	page = view->page;
+	ready = page_drag_ready(page);
+	if (!ready)
+		return;
+
+	/* The page's listeners hear it, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	error = page_drag_process(page);
+	view_front_unit_end(phase);
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* The drag is over, unless the listeners left the page. */
+	if (view->page == page && view->drag_page == page && !page->drag.active)
+		view_drag_forget(view);
+	view_changed(view);
+}
+
 /* Tells whether the lists of a drag from outside are there, with their names. */
 static int
 view_offer_valid(
@@ -12428,6 +12612,7 @@ view_offer_valid(
 {
 	const struct browser_clipboard_item *item;
 	size_t index;
+	int absolute;
 
 	/* A list with a count. */
 	if (drop == NULL)
@@ -12439,6 +12624,13 @@ view_offer_valid(
 	/* Each type's name. */
 	for (index = 0; index < drop->type_count; index++) {
 		if (drop->types[index] == NULL)
+			return 0;
+	}
+
+	/* Each file's path, which is absolute. */
+	for (index = 0; index < drop->file_count; index++) {
+		absolute = drop->files[index] != NULL && wb_os_path_is_absolute(drop->files[index]);
+		if (!absolute)
 			return 0;
 	}
 
@@ -12718,8 +12910,10 @@ browser_view_drag_offer(
 	if (view->page != NULL && drop->type_count != 0U)
 		error = view_offer_types(view, drop);
 
-	/* What was dropped, for the drag from outside under way on the page shown. */
-	if (error == 0 && drop->count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
+	/* The files dropped, for the drag from outside under way on the page shown, in place of items. */
+	if (error == 0 && drop->file_count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
+		error = page_drag_offer_files(view->page, drop->files, drop->file_count);
+	} else if (error == 0 && drop->count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
 		error = page_drag_offer_items(view->page, drop->items, drop->count);
 		if (error == 0)
 			error = view_offer_forms(view, drop);
@@ -12807,7 +13001,7 @@ browser_view_drag_leave(
 	outside = page != NULL && page->drag.active && page->drag.outside;
 	if (page != NULL)
 		error = page_drag_leave(page);
-	if (outside && view->page == page && page->drag.outside) {
+	if (outside && view->page == page && page->drag.outside && !page->drag.waiting) {
 		page_drag_forget(page);
 		view_drag_forget(view);
 	}
@@ -12855,6 +13049,12 @@ browser_view_drag_drop(
 	else
 		return 0;
 
+	/* A drop waiting for its files is carried out by a later round (view_drag_round). */
+	if (view->page != NULL && view->drag_page == view->page && view->page->drag.waiting) {
+		view_changed(view);
+		return error;
+	}
+
 	/* The drag is over, and its source told so; the page as the drop left it is drawn again. */
 	ended = 0;
 	if (view->page != NULL)
@@ -12889,7 +13089,9 @@ browser_view_drag_end(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* The drag of the page shown ends; one a drop ended already is gone. */
+	/* The drag of the page shown ends; one a drop ended already is gone, and one waiting for its files goes on. */
+	if (view->page != NULL && view->drag_page == view->page && view->page->drag.waiting)
+		return 0;
 	error = 0;
 	if (view->page != NULL && view->drag_page == view->page)
 		error = page_drag_end(view->page, action);

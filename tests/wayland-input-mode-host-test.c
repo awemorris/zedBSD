@@ -46,6 +46,9 @@
 #define EVENT_MODE			0U
 #define EVENT_SELECT			1U
 
+/* A text input's preedit_string. */
+#define EVENT_PREEDIT			2U
+
 /* The requests of the input method's status. */
 #define STATUS_REQUEST_LANGUAGE		1U
 #define STATUS_REQUEST_COMPOSING	2U
@@ -87,6 +90,7 @@ static struct {
 	uint32_t object;
 	uint32_t opcode;
 	uint32_t word;
+	int32_t pair[2];
 	char text[32];
 } test_events[EVENT_LIMIT];
 static unsigned test_event_count;
@@ -138,6 +142,10 @@ kwl_emit(
 	test_events[test_event_count].text[0] = '\0';
 	if (size >= 4U)
 		memcpy(&test_events[test_event_count].word, payload, 4U);
+
+	/* The last two words, a preedit's begin and end. */
+	if (size >= 8U)
+		memcpy(test_events[test_event_count].pair, (const char *)payload + size - 8U, 8U);
 
 	/* A select's argument is a string: its length and its bytes. */
 	if (client == &test_method_client && test_status_object != NULL && object == test_status_object->id && opcode == EVENT_SELECT) {
@@ -843,6 +851,49 @@ case_objects(void)
 	tick();
 }
 
+/* Checks the offsets of the preedit last sent to an application's text input since the mark. */
+static void
+expect_preedit(
+	struct test_app *app,
+	int32_t begin,
+	int32_t end,
+	const char *what)
+{
+	unsigned index;
+	int good;
+
+	good = 0;
+	for (index = test_mark; index < test_event_count; index++) {
+		if (test_events[index].client != &app->client || test_events[index].object != app->input->id)
+			continue;
+		if (test_events[index].opcode != EVENT_PREEDIT)
+			continue;
+		good = test_events[index].pair[0] == begin && test_events[index].pair[1] == end;
+	}
+
+	check(good, what);
+}
+
+/*
+ * A preedit on no ground goes as it is to a client with a mode object, and
+ * as a plain cursor at begin to one without.
+ */
+static void
+case_bare(void)
+{
+	static struct test_app app_c;
+
+	app_start(&app_c, "c", 4U, 300U);
+
+	mark();
+	kwl_text_input_deliver(kwl_text_input_of(app_a.input), "k", 1, -2, NULL, 0U, 0U);
+	expect_preedit(&app_a, 1, -2, "bare: a client with a mode object hears the mark");
+
+	mark();
+	kwl_text_input_deliver(kwl_text_input_of(app_c.input), "k", 1, -2, NULL, 0U, 0U);
+	expect_preedit(&app_c, 1, 1, "bare: a client without one hears a cursor");
+}
+
 int
 main(void)
 {
@@ -858,6 +909,7 @@ main(void)
 	app_start(&app_b, "b", 3U, 200U);
 
 	case_values();
+	case_bare();
 	case_asked();
 	case_unknown();
 	case_bypass();

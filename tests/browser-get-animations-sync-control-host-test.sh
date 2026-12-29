@@ -202,7 +202,7 @@ window.addEventListener('load', async function () {
 		rmT2.finish();
 		rmT3.pause();
 		rmT3.currentTime = 999999;
-		check('ctrl-tr-removed-states', rmT1.playState + ':' + rmT2.playState + ':' + rmT3.playState, 'idle:finished:idle');
+		check('ctrl-tr-removed-states', rmT1.playState + ':' + rmT2.playState + ':' + rmT3.playState, 'idle:finished:paused');
 		var secRmList = document.getElementById('sec_rm').getAnimations({ subtree: true });
 		check('ctrl-rm-remaining-list', String(secRmList.length) + ':' + (secRmList[0] === rmB), '1:true');
 

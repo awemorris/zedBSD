@@ -1,5 +1,5 @@
 # The settings domain's texts in de (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:604
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:605
 msg	Settings	Einstellungen
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Aussehen und Verhalten von {1} ändern.
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	Bildschirme an
 msg	Languages	Sprachen
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	Die Eingabemethode und die Anzeigesprache.
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1804
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1836
 msg	Storage	Speicher
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	Nutzung von Datenträgern und Ordnern sowie Papierkorb.
@@ -81,7 +81,7 @@ msg	The time zone of this computer.	Die Zeitzone dieses Computers.
 msg	Users	Benutzer
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	Konten auf diesem Computer.
-# userland/desktop/locale/settings.keys:44
+# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
 msg	Cloud	Cloud
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	Die Konten, die Sie für Mail, Kalender und Dateien verwenden.
@@ -249,7 +249,7 @@ msg	Address	Adresse
 msg	Port	Port
 # userland/desktop/locale/settings.keys:137
 msg	Path or queue	Pfad oder Warteschlange
-# userland/desktop/locale/settings.keys:138
+# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-cloud-files.c:1678
 msg	Name	Name
 # userland/desktop/locale/settings.keys:142
 msg	Audio	Audio
@@ -339,6 +339,118 @@ msg	A folder cannot be created in this location.	An diesem Ort kann kein Ordner 
 msg	Check Settings.	Prüfen Sie die Einstellungen.
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	Es gibt zu viele Dateien, daher werden nur einige angezeigt.
+# userland/desktop/locale/settings.keys:190
+msg	The service gave an unexpected reply.	Der Dienst hat unerwartet geantwortet.
+# userland/desktop/locale/settings.keys:191
+msg	Check the details and try again.	Prüfen Sie die Details und versuchen Sie es erneut.
+# userland/desktop/locale/settings.keys:192
+msg	This name cannot be used at the service.	Dieser Name ist beim Dienst nicht zulässig.
+# userland/desktop/locale/settings.keys:193
+msg	Rename it.	Benennen Sie es um.
+# userland/desktop/locale/settings.keys:194
+msg	The folder path and name are too long.	Ordnerpfad und Name sind zu lang.
+# userland/desktop/locale/settings.keys:195
+msg	Shorten the name or move it to a higher folder.	Kürzen Sie den Namen oder verschieben Sie es in einen höheren Ordner.
+# userland/desktop/locale/settings.keys:196
+msg	This is larger than the service allows.	Dies ist größer, als der Dienst erlaubt.
+# userland/desktop/locale/settings.keys:197
+msg	Split it or move it to a local folder.	Teilen Sie es oder verschieben Sie es in einen lokalen Ordner.
+# userland/desktop/locale/settings.keys:198
+msg	Changes cannot be saved in this location.	An diesem Ort können keine Änderungen gespeichert werden.
+# userland/desktop/locale/settings.keys:199
+msg	Move it to another folder.	Verschieben Sie es in einen anderen Ordner.
+# userland/desktop/locale/settings.keys:200
+msg	The destination folder was deleted at the service.	Der Zielordner wurde beim Dienst gelöscht.
+# userland/desktop/locale/settings.keys:201
+msg	The file on this computer cannot be read.	Die Datei auf diesem Computer kann nicht gelesen werden.
+# userland/desktop/locale/settings.keys:202
+msg	Check the original file.	Prüfen Sie die Originaldatei.
+# userland/desktop/locale/settings.keys:203
+msg	This was also changed elsewhere.	Dies wurde auch an anderer Stelle geändert.
+# userland/desktop/locale/settings.keys:204
+msg	Choose which version to keep.	Wählen Sie, welche Version behalten werden soll.
+# userland/desktop/locale/settings.keys:205
+msg	An earlier change this depends on was discarded.	Eine frühere Änderung, von der dies abhängt, wurde verworfen.
+# userland/desktop/locale/settings.keys:206
+msg	Try again or discard this change.	Versuchen Sie es erneut oder verwerfen Sie diese Änderung.
+# userland/desktop/locale/settings.keys:207
+msg	This change was made while the account was removed.	Diese Änderung wurde vorgenommen, während das Konto entfernt war.
+# userland/desktop/locale/settings.keys:208
+msg	Choose whether to send or discard it.	Wählen Sie, ob Sie sie senden oder verwerfen.
+# userland/desktop/locale/settings.keys:209
+msg	It is not known whether it was sent.	Es ist nicht bekannt, ob es gesendet wurde.
+# userland/desktop/locale/settings.keys:210
+msg	Check the service. Sending again may send it twice.	Prüfen Sie den Dienst. Erneutes Senden kann es doppelt senden.
+# userland/desktop/locale/settings.keys:211
+msg	The saved record is damaged.	Der gespeicherte Eintrag ist beschädigt.
+# userland/desktop/locale/settings.keys:212
+msg	Check the contents and save again.	Prüfen Sie den Inhalt und speichern Sie erneut.
+# userland/desktop/locale/settings.keys:213
+msg	The address was refused.	Die Adresse wurde abgelehnt.
+# userland/desktop/locale/settings.keys:214
+msg	Check the address.	Prüfen Sie die Adresse.
+# userland/desktop/locale/settings.keys:215
+msg	This occurrence cannot cross a neighboring one.	Dieser Termin darf einen benachbarten nicht überschneiden.
+# userland/desktop/locale/settings.keys:216
+msg	Choose another date or time.	Wählen Sie ein anderes Datum oder eine andere Uhrzeit.
+# userland/desktop/locale/settings.keys:217
+msg	This repeat rule cannot be used at the service.	Diese Wiederholungsregel ist beim Dienst nicht möglich.
+# userland/desktop/locale/settings.keys:218
+msg	Change how it repeats.	Ändern Sie die Wiederholung.
+# userland/desktop/locale/settings.keys:219
+msg	You are not invited to this event.	Sie sind zu diesem Termin nicht eingeladen.
+# userland/desktop/locale/settings.keys:220
+msg	Check with the organizer.	Wenden Sie sich an den Organisator.
+# userland/desktop/locale/settings.keys:221
+msg	The service will not share this file.	Der Dienst gibt diese Datei nicht frei.
+# userland/desktop/locale/settings.keys:222
+msg	Check it at the service.	Prüfen Sie sie beim Dienst.
+# userland/desktop/locale/settings.keys:223
+msg	No progress for 5 minutes.	Seit 5 Minuten kein Fortschritt.
+# userland/desktop/locale/settings.keys:224
+msg	Sync will try again automatically. You can also start over.	Die Synchronisierung versucht es automatisch erneut. Sie können auch neu beginnen.
+# userland/desktop/locale/settings.keys:225
+msg	Failed repeatedly.	Wiederholt fehlgeschlagen.
+# userland/desktop/locale/settings.keys:226
+msg	This item is still in use.	Dieses Element wird noch verwendet.
+# userland/desktop/locale/settings.keys:227
+msg	Close the application using it to sync.	Schließen Sie zum Synchronisieren die Anwendung, die es verwendet.
+# userland/desktop/locale/settings.keys:228
+msg	Another person has this open.	Eine andere Person hat dies geöffnet.
+# userland/desktop/locale/settings.keys:229
+msg	Sync will continue automatically once it is closed.	Die Synchronisierung wird nach dem Schließen automatisch fortgesetzt.
+# userland/desktop/locale/settings.keys:230
+msg	This computer is out of storage.	Der Speicher dieses Computers ist voll.
+# userland/desktop/locale/settings.keys:231
+msg	Free up some space on this computer.	Schaffen Sie Platz auf diesem Computer.
+# userland/desktop/locale/settings.keys:232, userland/desktop/settings/cloud-sync.c:289
+msg	The service is out of storage.	Der Speicher beim Dienst ist voll
+# userland/desktop/locale/settings.keys:233
+msg	Free up some space.	Schaffen Sie Platz.
+# userland/desktop/locale/settings.keys:234
+msg	You need to sign in again.	Sie müssen sich erneut anmelden.
+# userland/desktop/locale/settings.keys:235
+msg	Sign in.	Melden Sie sich an.
+# userland/desktop/locale/settings.keys:236, userland/desktop/settings/cloud-sync.c:280
+msg	This cannot be used with this account.	Mit diesem Account nicht verwendbar
+# userland/desktop/locale/settings.keys:237
+msg	Check with your administrator.	Wenden Sie sich an Ihren Administrator.
+# userland/desktop/locale/settings.keys:238
+msg	Offline.	Offline.
+# userland/desktop/locale/settings.keys:239
+msg	Sync will continue when connected.	Die Synchronisierung wird bei Verbindung fortgesetzt.
+# userland/desktop/locale/settings.keys:240
+msg	The service is having trouble.	Der Dienst hat Probleme.
+# userland/desktop/locale/settings.keys:241
+msg	Sync will try again automatically.	Die Synchronisierung versucht es automatisch erneut.
+# userland/desktop/locale/settings.keys:243, userland/desktop/settings/page-cloud-files.c:281
+msg	Sync is not running	Synchronisation läuft nicht
+# userland/desktop/locale/settings.keys:245
+msg	This name is already used.	Dieser Name wird bereits verwendet.
+# userland/desktop/locale/settings.keys:246
+msg	The request failed.	Die Anfrage ist fehlgeschlagen.
+# userland/desktop/locale/settings.keys:247
+msg	Files that could not be synced	Nicht synchronisierte Dateien
 # userland/desktop/settings/cloud-dialog.c:262, userland/desktop/settings/cloud-dialog.c:1122, userland/desktop/settings/cloud-dialog.c:1271
 msg	The account could not be removed.	Das Konto konnte nicht entfernt werden.
 # userland/desktop/settings/cloud-dialog.c:505, userland/desktop/settings/cloud-dialog.c:1142
@@ -351,7 +463,7 @@ msg	Choose what to use on this computer. Only the permissions for the chosen thi
 msg	You are done in the browser. Close this page and go back to Settings.	Im Browser ist alles erledigt. Schließen Sie diese Seite und kehren Sie zu den Einstellungen zurück.
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	Melden Sie sich im Browser an
-# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:657, userland/desktop/settings/dialog.c:1048
+# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:658, userland/desktop/settings/dialog.c:1049
 msg	Cancel	Abbrechen
 # userland/desktop/settings/cloud-dialog.c:622
 msg	Getting ready...	Wird vorbereitet...
@@ -387,9 +499,9 @@ msg	Your password is not wrong, and nothing on this computer can change this. Te
 msg	Your organization does not allow this sign-in	Ihre Organisation erlaubt diese Anmeldung nicht
 # userland/desktop/settings/cloud-dialog.c:775, userland/desktop/settings/cloud-dialog.c:1379
 msg	Copy the code	Code kopieren
-# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1511, userland/desktop/settings/page-cloud.c:1515
+# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1543, userland/desktop/settings/page-cloud.c:1547
 msg	Add	Hinzufügen
-# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:509, userland/desktop/settings/page-cloud.c:512
+# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:541, userland/desktop/settings/page-cloud.c:544
 msg	Sign in	Anmelden
 # userland/desktop/settings/cloud-dialog.c:794
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	Geben Sie ein auf account.apple.com erstelltes app-spezifisches Passwort ein. Das Passwort Ihres Apple Account funktioniert nicht.
@@ -409,7 +521,7 @@ msg	The sign-in could not be completed.	Die Anmeldung konnte nicht abgeschlossen
 msg	You did not allow the access, so the account was not added.	Sie haben den Zugriff nicht erlaubt, daher wurde das Konto nicht hinzugefügt.
 # userland/desktop/settings/cloud-dialog.c:890
 msg	You signed in with another account. Sign in as {1}.	Sie haben sich mit einem anderen Konto angemeldet. Melden Sie sich als {1} an.
-# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1631
+# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1663
 msg	This version is not set up for {1}.	Diese Version ist nicht für {1} eingerichtet.
 # userland/desktop/settings/cloud-dialog.c:897
 msg	The sign-in was not finished in time.	Die Anmeldung wurde nicht rechtzeitig abgeschlossen.
@@ -445,7 +557,7 @@ msg	Removing the account...	Konto wird entfernt...
 msg	Permission in the browser is needed	Berechtigung im Browser erforderlich
 # userland/desktop/settings/cloud-dialog.c:1146
 msg	To turn this on, sign in again in the browser and allow it.	Um dies einzuschalten, melden Sie sich im Browser erneut an und erlauben Sie es.
-# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:195
+# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:201
 msg	Reading the accounts...	Konten werden gelesen...
 # userland/desktop/settings/cloud-dialog.c:1207
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple hat Adresse oder Passwort nicht akzeptiert. Verwenden Sie ein app-spezifisches Passwort, nicht das Ihres Apple Account.
@@ -479,7 +591,7 @@ msg	Copy and Remove	Kopieren und entfernen
 msg	Turn Off	Ausschalten
 # userland/desktop/settings/cloud-leave.c:745
 msg	Copy and Turn Off	Kopieren und ausschalten
-# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1243, userland/desktop/settings/page-cloud.c:1296
+# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1275, userland/desktop/settings/page-cloud.c:1328
 msg	Erase the Copy	Kopie löschen
 # userland/desktop/settings/cloud-leave.c:750
 msg	Copy and Erase	Kopieren und löschen
@@ -521,7 +633,7 @@ msg	This computer cannot save, so the account cannot be removed. Free some space
 msg	Copied to: {1}	Kopiert nach: {1}
 # userland/desktop/settings/cloud-leave.c:1324
 msg	The copy stays. You can erase it on this page.	Die Kopie bleibt. Sie können sie auf dieser Seite löschen.
-# userland/desktop/settings/cloud-leave.c:1354
+# userland/desktop/settings/cloud-leave.c:1354, userland/desktop/settings/page-cloud-files.c:534
 msg	Try Again	Erneut versuchen
 # userland/desktop/settings/cloud-leave.c:1361
 msg	Remove and Leave the Copy	Entfernen, Kopie behalten
@@ -529,7 +641,7 @@ msg	Remove and Leave the Copy	Entfernen, Kopie behalten
 msg	Turn Off and Leave the Copy	Ausschalten, Kopie behalten
 # userland/desktop/settings/cloud-leave.c:1364
 msg	Nothing is erased. You can erase the copy later on this page.	Es wird nichts gelöscht. Sie können die Kopie später auf dieser Seite löschen.
-# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1286
+# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1318
 msg	an account not in the list	ein Konto außerhalb der Liste
 # userland/desktop/settings/cloud-leave.c:1559
 msg	Turn off {2} for {1}?	{2} für {1} ausschalten?
@@ -549,10 +661,6 @@ plural	Off · {1} change kept	Off · {1} changes kept	Aus · {1} Änderung wird 
 msg	Files	Dateien
 # userland/desktop/settings/cloud-sync.c:270
 plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	{1} Änderung konnte nicht gespeichert werden. Öffnen Sie {2}, um sie zu prüfen.	{1} Änderungen konnten nicht gespeichert werden. Öffnen Sie {2}, um sie zu prüfen.
-# userland/desktop/settings/cloud-sync.c:280
-msg	This cannot be used with this account.	Mit diesem Account nicht verwendbar
-# userland/desktop/settings/cloud-sync.c:289
-msg	The service is out of storage.	Der Speicher beim Dienst ist voll
 # userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	Der lokale Datensatz war beschädigt und wird neu geladen
 # userland/desktop/settings/cloud-sync.c:308
@@ -571,7 +679,7 @@ msg	Syncing	Synchronisieren
 msg	Not synced yet	Noch nicht synchronisiert
 # userland/desktop/settings/cloud-sync.c:371
 msg	Last synced {1}	Zuletzt synchronisiert: {1}
-# userland/desktop/settings/dialog.c:672, userland/desktop/settings/dialog.c:673, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/dialog.c:673, userland/desktop/settings/dialog.c:674, userland/desktop/settings/page-licenses.c:893
 msg	Back	Zurück
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	Verbindung mit {1} wird hergestellt...
@@ -725,66 +833,122 @@ msg	Messages not connected	Nachrichten nicht verbunden
 msg	Used as phone (messages while you are signed in here)	Als Telefon verwendet (Nachrichten während der Anmeldung)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	Als Telefon verwendet (nicht verbunden)
-# userland/desktop/settings/page-cloud.c:187
+# userland/desktop/settings/page-cloud.c:193
 msg	This version cannot use online accounts.	Diese Version kann keine Online-Accounts verwenden.
-# userland/desktop/settings/page-cloud.c:191
+# userland/desktop/settings/page-cloud.c:197
 msg	The accounts cannot be read.	Die Konten können nicht gelesen werden.
-# userland/desktop/settings/page-cloud.c:202
+# userland/desktop/settings/page-cloud.c:208
 msg	Accounts	Konten
-# userland/desktop/settings/page-cloud.c:235
+# userland/desktop/settings/page-cloud.c:244
 msg	Added accounts	Hinzugefügte Konten
-# userland/desktop/settings/page-cloud.c:501, userland/desktop/settings/page-cloud.c:504, userland/desktop/settings/page-cloud.c:673
+# userland/desktop/settings/page-cloud.c:423
+msg	Other files keep syncing. Their contents stay on this computer.	Andere Dateien werden weiter synchronisiert. Ihr Inhalt bleibt auf diesem Computer.
+# userland/desktop/settings/page-cloud.c:533, userland/desktop/settings/page-cloud.c:536, userland/desktop/settings/page-cloud.c:705
 msg	Details	Details
-# userland/desktop/settings/page-cloud.c:540, userland/desktop/settings/page-cloud.c:628
+# userland/desktop/settings/page-cloud.c:572, userland/desktop/settings/page-cloud.c:660
 msg	Sign in again. Syncing has stopped.	Melden Sie sich erneut an. Die Synchronisierung ist angehalten.
-# userland/desktop/settings/page-cloud.c:556, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:588, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	Die Änderung konnte nicht durchgeführt werden.
-# userland/desktop/settings/page-cloud.c:558
+# userland/desktop/settings/page-cloud.c:590
 msg	The service cannot be reached.	Der Dienst ist nicht erreichbar.
-# userland/desktop/settings/page-cloud.c:1030, userland/desktop/settings/page-cloud.c:1080
+# userland/desktop/settings/page-cloud.c:1062, userland/desktop/settings/page-cloud.c:1112
 msg	Sync Now	Synchronisieren
-# userland/desktop/settings/page-cloud.c:1052, userland/desktop/settings/page-cloud.c:1094
+# userland/desktop/settings/page-cloud.c:1084, userland/desktop/settings/page-cloud.c:1126
 msg	It could not be done.	Nicht möglich
-# userland/desktop/settings/page-cloud.c:1115
+# userland/desktop/settings/page-cloud.c:1147
 msg	Start Syncing	Sync starten
-# userland/desktop/settings/page-cloud.c:1116
+# userland/desktop/settings/page-cloud.c:1148
 msg	Stop Syncing	Sync stoppen
-# userland/desktop/settings/page-cloud.c:1140, userland/desktop/settings/page-cloud.c:1170
+# userland/desktop/settings/page-cloud.c:1172, userland/desktop/settings/page-cloud.c:1202
 msg	Turning one off erases its copy on this computer.	Ausschalten löscht die Kopie auf diesem Computer.
-# userland/desktop/settings/page-cloud.c:1242
+# userland/desktop/settings/page-cloud.c:1274
 msg	A copy is still on this computer.	Auf diesem Computer ist noch eine Kopie.
-# userland/desktop/settings/page-cloud.c:1287
+# userland/desktop/settings/page-cloud.c:1319
 msg	This account is not in the list. Add the same account again to go on with it.	Dieses Konto steht nicht in der Liste. Fügen Sie dasselbe Konto erneut hinzu, um damit weiterzuarbeiten.
-# userland/desktop/settings/page-cloud.c:1372, userland/desktop/settings/page-cloud.c:1434
+# userland/desktop/settings/page-cloud.c:1404, userland/desktop/settings/page-cloud.c:1466
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft und Google melden sich im Browser an. Das Passwort wird nicht auf diesem Computer gespeichert.
-# userland/desktop/settings/page-cloud.c:1375
+# userland/desktop/settings/page-cloud.c:1407
 msg	Add account	Konto hinzufügen
-# userland/desktop/settings/page-cloud.c:1393
+# userland/desktop/settings/page-cloud.c:1425
 msg	Open Mail	Mail öffnen
-# userland/desktop/settings/page-cloud.c:1395
+# userland/desktop/settings/page-cloud.c:1427
 msg	Other mail (IMAP) is added in Mail.	Andere E-Mail-Konten (IMAP) werden in Mail hinzugefügt.
-# userland/desktop/settings/page-cloud.c:1445
+# userland/desktop/settings/page-cloud.c:1477
 msg	Choose a service	Dienst wählen
-# userland/desktop/settings/page-cloud.c:1530
+# userland/desktop/settings/page-cloud.c:1562
 msg	iCloud Mail and Calendar (with an app-specific password)	iCloud Mail und Kalender (mit einem app-spezifischen Passwort)
-# userland/desktop/settings/page-cloud.c:1638
+# userland/desktop/settings/page-cloud.c:1670
 msg	Work or school account	Geschäfts- oder Schulkonto
-# userland/desktop/settings/page-cloud.c:1640
+# userland/desktop/settings/page-cloud.c:1672
 msg	Personal Microsoft account	Persönliches Microsoft-Konto
-# userland/desktop/settings/page-cloud.c:1642
+# userland/desktop/settings/page-cloud.c:1674
 msg	Gmail, Google Calendar, Google Drive	Gmail, Google Kalender, Google Drive
-# userland/desktop/settings/page-cloud.c:1648
+# userland/desktop/settings/page-cloud.c:1680
 msg	iCloud Mail and Calendar	iCloud Mail und Kalender
-# userland/desktop/settings/page-cloud.c:1773
+# userland/desktop/settings/page-cloud.c:1805
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:1775
+# userland/desktop/settings/page-cloud.c:1807
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:1777
+# userland/desktop/settings/page-cloud.c:1809
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1779
+# userland/desktop/settings/page-cloud.c:1811
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1817
+# userland/desktop/settings/page-cloud.c:1849
 msg	Storage is not available	Speicher ist nicht verfügbar
+# userland/desktop/settings/page-cloud-files.c:232
+msg	Files that could not be synced: {1}	Nicht synchronisierte Dateien: {1}
+# userland/desktop/settings/page-cloud-files.c:233, userland/desktop/settings/page-network.c:881
+msg	Show	Anzeigen
+# userland/desktop/settings/page-cloud-files.c:289
+msg	Moved to "{1}"	Nach „{1}“ verschoben
+# userland/desktop/settings/page-cloud-files.c:290
+msg	Open Folder	Ordner öffnen
+# userland/desktop/settings/page-cloud-files.c:305
+msg	Reading the files...	Dateien werden gelesen …
+# userland/desktop/settings/page-cloud-files.c:318
+msg	{1} more	{1} weitere
+# userland/desktop/settings/page-cloud-files.c:530, userland/desktop/settings/page-cloud-files.c:1677
+msg	Rename	Umbenennen
+# userland/desktop/settings/page-cloud-files.c:655
+msg	Every file is synced.	Alle Dateien sind synchronisiert.
+# userland/desktop/settings/page-cloud-files.c:664
+msg	Needs your attention	Aufmerksamkeit erforderlich
+# userland/desktop/settings/page-cloud-files.c:666
+msg	Will be tried again automatically	Wird automatisch erneut versucht
+# userland/desktop/settings/page-cloud-files.c:709
+plural	{1} item	{1} items	{1} Element	{1} Elemente
+# userland/desktop/settings/page-cloud-files.c:717
+msg	Try all again	Alle erneut
+# userland/desktop/settings/page-cloud-files.c:891
+plural	{1} other file is waiting for this one.	{1} other files are waiting for this one.	{1} weitere Datei wartet auf diese.	{1} weitere Dateien warten auf diese.
+# userland/desktop/settings/page-cloud-files.c:962, userland/desktop/settings/page-cloud-files.c:1318
+msg	{1} items	{1} Elemente
+# userland/desktop/settings/page-cloud-files.c:966
+msg	Retrying automatically.	Wird automatisch erneut versucht.
+# userland/desktop/settings/page-cloud-files.c:998
+msg	Start Over	Neu beginnen
+# userland/desktop/settings/page-cloud-files.c:999
+msg	Rename...	Umbenennen …
+# userland/desktop/settings/page-cloud-files.c:1000
+msg	Move to a local folder	In lokalen Ordner verschieben
+# userland/desktop/settings/page-cloud-files.c:1001
+msg	Discard Changes...	Änderungen verwerfen …
+# userland/desktop/settings/page-cloud-files.c:1087
+msg	Copy	Kopieren
+# userland/desktop/settings/page-cloud-files.c:1311
+msg	A file with no known name {1}	Datei mit unbekanntem Namen {1}
+# userland/desktop/settings/page-cloud-files.c:1340
+msg	Google Drive	Google Drive
+# userland/desktop/settings/page-cloud-files.c:1677
+msg	Change	Ändern
+# userland/desktop/settings/page-cloud-files.c:1772
+msg	Discard the changes to "{1}"?	Änderungen an „{1}“ verwerfen?
+# userland/desktop/settings/page-cloud-files.c:1781
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	Es wird auf die Version vom {1} zurückgesetzt. Ihre Änderungen auf diesem Computer gehen verloren.
+# userland/desktop/settings/page-cloud-files.c:1783
+msg	This file is not kept anywhere.	Diese Datei wird nirgends sonst aufbewahrt.
+# userland/desktop/settings/page-cloud-files.c:1789
+msg	Discard	Verwerfen
 # userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	Die Zeitzone wurde geändert. Ab jetzt gestartete Programme verwenden sie.
 # userland/desktop/settings/page-date-time.c:333
@@ -1167,8 +1331,6 @@ msg	Open	Offen
 msg	Secured	Gesichert
 # userland/desktop/settings/page-network.c:784
 msg	Saved	Gespeichert
-# userland/desktop/settings/page-network.c:881
-msg	Show	Anzeigen
 # userland/desktop/settings/page-network.c:883
 msg	Hide	Ausblenden
 # userland/desktop/settings/page-network.c:885, userland/desktop/settings/page-network.c:888
@@ -1515,6 +1677,26 @@ msg	Check for Updates	Nach Aktualisierungen suchen
 msg	Manage users	Benutzer verwalten
 # userland/desktop/settings/page-users-admin.c:160
 msg	Choose a user in the list. Each change asks for your password.	Wählen Sie einen Benutzer aus der Liste. Jede Änderung erfordert Ihr Passwort.
+# userland/desktop/settings/page-users.c:79
+msg	Your account	Ihr Konto
+# userland/desktop/settings/page-users.c:80
+msg	User name	Benutzername
+# userland/desktop/settings/page-users.c:81
+msg	Full name	Vollständiger Name
+# userland/desktop/settings/page-users.c:82
+msg	Home	Persönlicher Ordner
+# userland/desktop/settings/page-users.c:188
+msg	PIN and security keys	PIN und Sicherheitsschlüssel
+# userland/desktop/settings/page-users.c:188
+msg	Sign in and unlock with a PIN or a FIDO2 security key.	Mit einer PIN oder einem FIDO2-Sicherheitsschlüssel anmelden und entsperren.
+# userland/desktop/settings/page-users.c:189
+msg	They are set on the Security Keys page.	Sie werden auf der Seite Sicherheitsschlüssel festgelegt.
+# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
+msg	Security Keys	Sicherheitsschlüssel
+# userland/desktop/settings/page-users.c:359
+msg	Users on this computer	Benutzer auf diesem Computer
+# userland/desktop/settings/page-users.c:361
+msg	No other accounts to show.	Keine weiteren Konten anzuzeigen.
 # userland/desktop/settings/page-users-keys.c:480
 msg	Security keys	Sicherheitsschlüssel
 # userland/desktop/settings/page-users-keys.c:480
@@ -1551,26 +1733,6 @@ msg	Software Security Key	Software-Sicherheitsschlüssel
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	Eine 4- bis 6-stellige PIN zum Anmelden und Entsperren auf diesem Computer.
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	Dieser Desktop kann hier keine PIN festlegen.
-# userland/desktop/settings/page-users.c:79
-msg	Your account	Ihr Konto
-# userland/desktop/settings/page-users.c:80
-msg	User name	Benutzername
-# userland/desktop/settings/page-users.c:81
-msg	Full name	Vollständiger Name
-# userland/desktop/settings/page-users.c:82
-msg	Home	Persönlicher Ordner
-# userland/desktop/settings/page-users.c:188
-msg	PIN and security keys	PIN und Sicherheitsschlüssel
-# userland/desktop/settings/page-users.c:188
-msg	Sign in and unlock with a PIN or a FIDO2 security key.	Mit einer PIN oder einem FIDO2-Sicherheitsschlüssel anmelden und entsperren.
-# userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	Sie werden auf der Seite Sicherheitsschlüssel festgelegt.
-# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	Sicherheitsschlüssel
-# userland/desktop/settings/page-users.c:359
-msg	Users on this computer	Benutzer auf diesem Computer
-# userland/desktop/settings/page-users.c:361
-msg	No other accounts to show.	Keine weiteren Konten anzuzeigen.
 # userland/desktop/settings/page-wired.c:89
 msg	IP ({1})	IP ({1})
 # userland/desktop/settings/page-wired.c:96
@@ -1611,7 +1773,7 @@ msg	The Trash could not be emptied ({1}).	Der Papierkorb konnte nicht geleert we
 msg	Some items could not be removed from the Trash ({1}).	Einige Elemente konnten nicht aus dem Papierkorb entfernt werden ({1}).
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	Einstellungen durchsuchen
-# userland/desktop/settings/ui.c:607
+# userland/desktop/settings/ui.c:608
 msg	Search	Suchen
 # userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	Überspringen

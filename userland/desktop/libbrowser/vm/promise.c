@@ -154,6 +154,37 @@ vm_promise_state(
 }
 
 /*
+ * Tells whether anything handles a promise's rejection.
+ */
+int
+vm_promise_handled(
+	vm_value promise)
+{
+	struct vm_promise *object;
+
+	/* A reaction added to it, or an await of it, handles it. */
+	object = vm_promise_of(promise);
+	return object->handled != 0U;
+}
+
+/*
+ * Records that a window told of a promise's rejection as unhandled.  A
+ * handler added later is then told of to that window (window is its number,
+ * vm_heap_rejection_number).
+ */
+void
+vm_promise_reported(
+	vm_value promise,
+	uint32_t window)
+{
+	struct vm_promise *object;
+
+	/* A plain number: the collector looks at nothing of it. */
+	object = vm_promise_of(promise);
+	object->reported = window;
+}
+
+/*
  * Makes the pair of resolving functions of a promise (what a Promise
  * executor receives): the first call of either settles or resolves the
  * promise, and every later call does nothing.
@@ -527,21 +558,30 @@ vm_promise_run_job_covered(
 }
 
 /*
- * Marks the promises of a realm's list of rejections (the realm's tracer
- * calls this).
+ * Marks the promises and sources of a realm's records of rejections, those
+ * of the checkpoint and those left for the host (the realm's tracer calls
+ * this).
  */
 void
 vm_promise_trace_rejections(
 	struct vm_heap *heap,
 	struct vm_realm *realm)
 {
-	vm_value *promise;
+	struct vm_rejection *record;
 	size_t index;
 
-	/* Each promise rejected while unhandled. */
+	/* Each record the checkpoint takes. */
 	for (index = 0; index < realm->rejections.count; index++) {
-		promise = wb_vector_at(&realm->rejections, index);
-		vm_heap_visit_value(heap, promise);
+		record = wb_vector_at(&realm->rejections, index);
+		vm_heap_visit_value(heap, &record->promise);
+		vm_heap_visit_value(heap, &record->source);
+	}
+
+	/* Each record left for the host. */
+	for (index = 0; index < realm->notices.count; index++) {
+		record = wb_vector_at(&realm->notices, index);
+		vm_heap_visit_value(heap, &record->promise);
+		vm_heap_visit_value(heap, &record->source);
 	}
 }
 
@@ -586,6 +626,7 @@ promise_job_trace(
 	vm_visit_value(visitor, &job->derived);
 	vm_visit_value(visitor, &job->resolve);
 	vm_visit_value(visitor, &job->reject);
+	vm_visit_value(visitor, &job->task_state);
 
 	/* The async function's run. */
 	if (job->generator != NULL)
@@ -629,6 +670,7 @@ promise_job_create(
 	job->derived = VM_VALUE_UNDEFINED;
 	job->resolve = VM_VALUE_EMPTY;
 	job->reject = VM_VALUE_EMPTY;
+	job->task_state = VM_VALUE_UNDEFINED;
 
 	/* Succeeded: the job. */
 	return job;
@@ -745,7 +787,7 @@ promise_settle(
 	for (job = object->first; job != NULL; job = job->next) {
 		if (state == VM_PROMISE_REJECTED)
 			job->rejected = 1;
-		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent);
+		status = vm_enqueue_job_from(realm, vm_value_cell(job), value, job->incumbent, job->task_state);
 		if (status != 0)
 			return status;
 	}
@@ -781,10 +823,20 @@ promise_add_job(
 	/* The promise in use: the caller may have one that was replaced. */
 	promise = vm_promise_now(promise);
 
+	/* A rejection told of as unhandled tells that a handler came, once. */
+	if (!promise->handled && promise->reported != 0U) {
+		status = vm_jobs_add_handled(realm, vm_value_cell(promise), promise->reported);
+		if (status != 0)
+			return status;
+		promise->reported = 0U;
+	}
+
 	/* Any reaction handles the promise (its rejection is not reported); the script that adds it is its incumbent. */
 	promise->handled = 1;
 	job->incumbent = vm_incumbent_realm(realm->heap);
 	vm_heap_barrier(realm->heap, &job->cell, job->incumbent);
+	job->task_state = realm->heap->task_state;
+	vm_heap_barrier_value(realm->heap, &job->cell, job->task_state);
 
 	/* A pending promise keeps the job until it settles. */
 	if (promise->state == VM_PROMISE_PENDING) {
@@ -804,7 +856,7 @@ promise_add_job(
 	/* A settled promise queues the job now, with its value or reason. */
 	if (promise->state == VM_PROMISE_REJECTED)
 		job->rejected = 1;
-	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent);
+	status = vm_enqueue_job_from(realm, vm_value_cell(job), promise->result, job->incumbent, job->task_state);
 	if (status != 0)
 		return status;
 

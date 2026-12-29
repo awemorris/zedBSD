@@ -43,6 +43,8 @@ KEILAND_SETTINGS_SOURCES := \
 	userland/desktop/settings/cloud.c \
 	userland/desktop/settings/cloud-sync.c \
 	userland/desktop/settings/cloud-leave.c \
+	userland/desktop/settings/cloud-files.c \
+	userland/desktop/settings/page-cloud-files.c \
 	userland/desktop/settings/cloud-dialog.c \
 	userland/desktop/settings/page-remote-desktop.c \
 	userland/desktop/settings/page-printers.c \

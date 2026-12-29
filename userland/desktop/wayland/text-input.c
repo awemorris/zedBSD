@@ -21,6 +21,8 @@
  */
 
 #include "ime.h"
+#include "input-mode.h"
+#include "../artwork/compose.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -328,7 +330,9 @@ kwl_text_input_enabled(
  * Sends a text input what the input method made, applied together at the
  * done that follows: the preedit (NULL or empty for none) with its cursor,
  * the text to commit (NULL for none), and the text to delete around the
- * cursor.
+ * cursor.  A preedit on no ground (end KA_COMPOSE_BARE) goes as it is only
+ * to a client with a mode object, which knows the mark; another one hears a
+ * cursor at begin.
  */
 void
 kwl_text_input_deliver(
@@ -343,6 +347,14 @@ kwl_text_input_deliver(
 	unsigned char payload[KWL_IME_TEXT_MAX + 16U];
 	size_t offset;
 	uint32_t words[2];
+	int listening;
+
+	/* A client that does not know the mark for text on no ground (no mode object, so not a Keiland one) hears a plain cursor. */
+	if (end == KA_COMPOSE_BARE) {
+		listening = kwl_input_mode_listening(input);
+		if (!listening)
+			end = begin;
+	}
 
 	/* The preedit, or none, and its cursor. */
 	offset = 0;

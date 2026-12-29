@@ -1208,6 +1208,29 @@ struct vm_join_frame {
 	vm_value object;
 };
 
+/* The kinds of a record of a rejection. */
+#define VM_REJECTION_UNHANDLED	0U
+#define VM_REJECTION_HANDLED	1U
+
+/*
+ * A promise rejected while nothing handled it (VM_REJECTION_UNHANDLED), or
+ * one told of as unhandled that got a handler since (VM_REJECTION_HANDLED),
+ * waiting in a realm's list.  source, line and column are where the reason
+ * was thrown (undefined and 0 when it was not), muted says that the script
+ * the rejection comes from has its errors muted, and window is, for a
+ * handled one, the number of the window that told of it
+ * (vm_heap_rejection_number).  The realm's lists trace promise and source.
+ */
+struct vm_rejection {
+	vm_value promise;
+	vm_value source;
+	uint32_t line;
+	uint32_t column;
+	uint32_t kind;
+	uint32_t muted;
+	uint32_t window;
+};
+
 /*
  * A realm: the global object and the intrinsic objects a script's objects
  * are made from, the exception being thrown, and the VM stack its code
@@ -1234,10 +1257,13 @@ struct vm_join_frame {
  * of the browser's own code that catches a page's exception keeps them,
  * so that what it reports is reported from the page's place.
  * symbols are the well-known symbols (enum vm_well_known).
- * rejections lists the promises rejected while nothing handled them
- * which the end of a checkpoint reports unless a handler
- * came meanwhile; reporting_rejection is set while the report of one runs,
- * so the embedder writes it as a promise's ("Uncaught (in promise)").
+ * rejections lists (struct vm_rejection) the promises rejected while nothing
+ * handled them, and the handlers that came to one already told of.  At the
+ * end of a checkpoint they are reported, unless a handler came meanwhile,
+ * or, with a host that sets rejections_ready, moved to notices, which the
+ * host takes in a task of its own.  reporting_rejection is set while the
+ * report of one runs, so the embedder writes it as a promise's ("Uncaught
+ * (in promise)").
  */
 struct vm_realm {
 	struct vm_cell cell;
@@ -1322,6 +1348,10 @@ struct vm_realm {
 	int rejection_listed;
 	struct wb_vector rejections;
 	int reporting_rejection;
+	/* The records (struct vm_rejection) a checkpoint left, which the host takes (NULL rejections_ready: none are left). */
+	struct wb_vector notices;
+	/* The host's note that notices are there; it runs no script (it is called in the checkpoint). */
+	void (*rejections_ready)(struct vm_realm *realm);
 };
 
 /*
@@ -1331,13 +1361,15 @@ struct vm_realm {
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
  * incumbent is the realm of the script that queued it (NULL for none), the
- * incumbent while it runs unless a script runs in it.
+ * incumbent while it runs unless a script runs in it.  task_state is the
+ * state of the task it was asked for in, the heap's while it runs.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
 	struct vm_realm *incumbent;
+	vm_value task_state;
 };
 
 /*
@@ -1736,6 +1768,8 @@ int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, unsi
 
 /* Realms (realm.c). */
 int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
+/* Gives a window of the heap a number, from 1, by which its rejections are told of again. */
+uint32_t vm_heap_rejection_number(struct vm_heap *heap);
 
 /* Makes a collectible child realm; only the heap destroys its resources. */
 int vm_realm_create_managed(struct vm_heap *heap, struct vm_realm **realm);
@@ -1743,6 +1777,8 @@ void vm_realm_destroy(struct vm_realm *realm);
 /* Puts right the realm's own references to objects that were replaced since they were stored, which a collection does as well. */
 void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
+vm_value vm_task_state(const struct vm_heap *heap);
+void vm_set_task_state(struct vm_heap *heap, vm_value state);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);
@@ -1873,7 +1909,13 @@ int vm_private_in(struct vm_realm *realm, vm_value key, vm_value object, vm_valu
 
 /* Promises (promise.c). */
 int vm_value_is_promise(vm_value value);
+/* Turns a value into a promise of Promise (PromiseResolve): a promise of Promise as it is, any other value in a new one. */
+int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
 int vm_promise_state(vm_value promise, vm_value *result);
+/* Tells whether anything handles a promise's rejection. */
+int vm_promise_handled(vm_value promise);
+/* Records that a window told of a promise's rejection as unhandled, so that a later handler is told of too. */
+void vm_promise_reported(vm_value promise, uint32_t window);
 int vm_promise_resolving_functions(struct vm_realm *realm, vm_value promise, vm_value *resolve, vm_value *reject);
 int vm_promise_resolve(struct vm_realm *realm, vm_value promise, vm_value resolution);
 int vm_promise_reject(struct vm_realm *realm, vm_value promise, vm_value reason);

@@ -411,8 +411,9 @@ static uint64_t write_log[TEST_WRITE_LOG];
 /* How many writes came as a list of pages. */
 static unsigned page_list_writes;
 
-/* The block a claim holds (UINT64_MAX: none), and whether a write reached it. */
+/* The first block of the disk "sda" a claim holds (UINT64_MAX: none), how many it holds, and whether a write reached them. */
 static uint64_t claimed_block = UINT64_MAX;
+static uint64_t claimed_blocks = 1;
 static int claimed_written;
 
 /* How many more questions find that claim before it goes (0: it stays). */
@@ -610,6 +611,31 @@ setup(
 	CHECK(disk_create(volume_disk) == 0);
 }
 
+/* Whether a range of a disk has a block of the claim's. */
+static int
+claim_covers(
+	const struct disk *disk,
+	uint64_t block,
+	uint64_t count)
+{
+	/* Nothing is claimed. */
+	if (claimed_block == UINT64_MAX)
+		return 0;
+
+	/* A partition's blocks are counted from its own start. */
+	if (disk->d_parent != NULL)
+		block += disk->d_parent_offset;
+
+	/* The range lies before the claim's blocks, or after them. */
+	if (block + count <= claimed_block)
+		return 0;
+	if (block >= claimed_block + claimed_blocks)
+		return 0;
+
+	/* They share a block. */
+	return 1;
+}
+
 /* Whether a request moves a sector the table calls bad. */
 static int
 touches_bad(
@@ -763,7 +789,7 @@ image_submit(
 		write_requests++;
 		if (bio->b_pages != NULL)
 			page_list_writes++;
-		if (claimed_block >= sector && claimed_block < sector + bio->b_block_count)
+		if (claim_covers(volume_disk, sector, bio->b_block_count))
 			claimed_written = 1;
 	}
 
@@ -1493,7 +1519,7 @@ backing_mutation_begin_disk(
 	return EBUSY;
 }
 
-/* Admits a write of the file system's, away from the claimed block. */
+/* Admits a write of the file system's, away from the claimed blocks. */
 int
 backing_mutation_begin_disk_filesystem(
 	struct disk *disk,
@@ -1501,9 +1527,8 @@ backing_mutation_begin_disk_filesystem(
 	uint64_t count,
 	struct backing_mutation_guard *guard)
 {
-	/* The claimed block is its owner's to write. */
-	(void)disk;
-	if (claimed_block >= block && claimed_block - block < count)
+	/* The claimed blocks are their owner's to write. */
+	if (claim_covers(disk, block, count))
 		return EBUSY;
 
 	/* Notes the range until the guard ends. */
@@ -1542,7 +1567,7 @@ backing_mutation_end(
 const struct file_ops fifo_file_ops;
 int backing_mutation_begin_inode(struct inode *inode, struct backing_mutation_guard *guard) { (void)inode; (void)guard; return 0; }
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
-int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { void (*run)(void); (void)disk; (void)self; run = during_claim; during_claim = NULL; if (run != NULL) run(); *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
+int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { void (*run)(void); (void)self; run = during_claim; during_claim = NULL; if (run != NULL) run(); *owner = claim_covers(disk, block, count) ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
 int cache_memory_reserve(enum cache_memory_kind kind, size_t bytes, int optional) { (void)kind; (void)bytes; (void)optional; return 0; }
 void cache_memory_commit(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
 void cache_memory_cancel(enum cache_memory_kind kind, size_t bytes) { (void)kind; (void)bytes; }
@@ -1667,6 +1692,7 @@ unsigned long spin_lock_irqsave(struct spinlock *lock) { spin_lock(lock); return
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)enabled; spin_unlock(lock); }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)rank; (void)name; mutex->locked = 0; mutex->owner = NULL; if (kern_strcmp(name, "ufs batched journal") == 0) journal_lock_made = mutex; return 0; }
 int mutex_owned(struct mutex *mutex) { return mutex->owner == &harness_thread; }
+void mutex_set_fair(struct mutex *mutex) { (void)mutex; }
 void mutex_lock(struct mutex *mutex) { harness_lock(&mutex->locked); mutex->owner = &harness_thread; }
 void mutex_unlock(struct mutex *mutex) { mutex->owner = NULL; harness_unlock(&mutex->locked); }
 uint64_t waitq_sequence(const struct wait_queue *queue) { return __atomic_load_n(&queue->sequence, __ATOMIC_SEQ_CST); }
@@ -1677,6 +1703,7 @@ unsigned long spin_lock_irqsave(struct spinlock *lock) { (void)lock; return 0; }
 void spin_unlock_irqrestore(struct spinlock *lock, unsigned long enabled) { (void)lock; (void)enabled; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)rank; if (kern_strcmp(name, "ufs batched journal") == 0) journal_lock_made = mutex; return 0; }
 int mutex_owned(struct mutex *mutex) { return mutex->owner != NULL && mutex->owner == thread_current(); }
+void mutex_set_fair(struct mutex *mutex) { (void)mutex; }
 void mutex_lock(struct mutex *mutex) { lock_event(); mutex->owner = thread_current(); if (mutex == journal_lock_made) journal_lock_takes++; if (mutex == tracked_lock) tracked_depth++; }
 void
 mutex_unlock(

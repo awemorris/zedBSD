@@ -637,6 +637,14 @@ all_idle(void)
 		fake_status(&fakes[index], &e);
 }
 
+/* Leaves the list of files that could not be synced out of the waits, which are its own test's. */
+static void
+files_quiet(void)
+{
+	app.cloud.files.stale = 0U;
+	app.cloud.files.fetching = 0U;
+}
+
 /* The page against the stand-in daemons. */
 static void
 test_page(void)
@@ -697,6 +705,7 @@ test_page(void)
 	CHECK(click(first + PART_SYNC));
 	UNTIL(app.cloud.accounts[0].failed_until != 0U);
 	CHECK(app.cloud.accounts[0].failed_until == app.now + SE_CLOUD_FAILED_MS);
+	files_quiet();
 	CHECK(se_cloud_wait(&app, app.now) == (int)SE_CLOUD_FAILED_MS);
 	CHECK(se_ui_wait(&app, app.now) == (int)SE_CLOUD_FAILED_MS);
 	picture("page-failed");
@@ -704,6 +713,7 @@ test_page(void)
 	CHECK(app.cloud.accounts[0].failed_until != 0U);
 	se_ui_tick(&app, app.now + 2U);
 	CHECK(app.cloud.accounts[0].failed_until == 0U);
+	files_quiet();
 	CHECK(se_cloud_wait(&app, app.now) == -1);
 	fakes[2].error = 0;
 
