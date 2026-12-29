@@ -308,12 +308,16 @@ ac_net_run_with_store(
 	int ended;
 	size_t i;
 
-	/* Keeps the inherited channel and life pipes non-blocking and closed across exec. */
+	/* Keeps the inherited channel closed across exec. */
 	(void)fcntl(channel, F_SETFD, FD_CLOEXEC);
+
+	/* Keeps the store life pipe non-blocking and closed across exec when present. */
 	if (life >= 0) {
 		(void)fcntl(life, F_SETFL, O_NONBLOCK);
 		(void)fcntl(life, F_SETFD, FD_CLOEXEC);
 	}
+
+	/* Keeps the starting process life pipe non-blocking and closed across exec when present. */
 	if (parent_life >= 0) {
 		(void)fcntl(parent_life, F_SETFL, O_NONBLOCK);
 		(void)fcntl(parent_life, F_SETFD, FD_CLOEXEC);

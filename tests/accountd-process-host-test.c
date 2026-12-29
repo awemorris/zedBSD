@@ -49,6 +49,24 @@ static unsigned failures;
 
 static void check(int condition, int line, const char *text);
 static void sleep_milliseconds(int count);
+static int gone_within(pid_t process, int milliseconds);
+#ifndef SLEEPING_WORKER
+static int has_descriptor_link(pid_t process, const char *target);
+static int parent_descriptors_ok(pid_t process, pid_t store, pid_t net);
+static int ask_list_ok(int descriptor, uint32_t request);
+static int send_apple_sign_in(int descriptor, uint32_t request);
+static pid_t wait_worker(pid_t net);
+static void cleanup_pid(pid_t process);
+static void wait_all_gone(const pid_t *pids, int *gone_out, unsigned count, int milliseconds);
+static void wait_children(pid_t daemon, const char *directory, pid_t *store, pid_t *net);
+static void daemon_sigkill_basic(const char *daemon, const char *base);
+static void daemon_sigkill_worker(const char *daemon_sleeping, const char *base);
+static void daemon_sigkill_restart(const char *daemon, const char *base);
+static void daemon_sigkill_client(const char *daemon, const char *base);
+static void daemon_sigkill(const char *daemon, const char *daemon_sleeping, const char *base);
+#else
+static void parent_gone(void);
+#endif
 
 #ifdef SLEEPING_WORKER
 /* A worker that never answers: it waits until it is killed. */
@@ -241,6 +259,7 @@ parent_descriptors_ok(
 	unsigned count;
 	unsigned i;
 	int found_pipe;
+	int differs;
 	int has_store;
 	int has_net;
 
@@ -248,18 +267,24 @@ parent_descriptors_ok(
 	count = descriptors_of(process, links, numbers, 64U);
 	if (count != 4U)
 		return 0;
+
+	/* Inspects every open descriptor number and saves fd 3's pipe target. */
 	found_pipe = 0;
 	life_pipe[0] = '\0';
 	for (i = 0U; i < count; i++) {
 		if (numbers[i] > 3)
 			return 0;
+
 		if (numbers[i] == 3) {
-			if (strncmp(links[i], "pipe:", 5U) != 0)
+			differs = strncmp(links[i], "pipe:", 5U);
+			if (differs != 0)
 				return 0;
 			(void)snprintf(life_pipe, sizeof(life_pipe), "%s", links[i]);
 			found_pipe = 1;
 		}
 	}
+
+	/* Requires fd 3 to be present as a pipe. */
 	if (found_pipe == 0)
 		return 0;
 
@@ -1294,14 +1319,18 @@ wait_all_gone(
 	int round;
 	int status;
 	int remaining;
+	pid_t parent;
 	unsigned i;
 
 	/* Marks invalid PIDs as not gone and polls all valid ones against one shared deadline. */
 	for (i = 0U; i < count; i++)
 		gone_out[i] = 0;
+
 	rounds = (milliseconds + 9) / 10;
 	if (rounds < 1)
 		rounds = 1;
+
+	/* Polls every remaining process every 10 ms until all have ended or time runs out. */
 	for (round = 0; round < rounds; round++) {
 		remaining = 0;
 		for (i = 0U; i < count; i++) {
@@ -1310,7 +1339,12 @@ wait_all_gone(
 			if (pids[i] <= 0)
 				continue;
 			status = kill(pids[i], 0);
-			if ((status != 0 && errno == ESRCH) || parent_of(pids[i]) == -1) {
+			if (status != 0 && errno == ESRCH) {
+				gone_out[i] = 1;
+				continue;
+			}
+			parent = parent_of(pids[i]);
+			if (parent == -1) {
 				gone_out[i] = 1;
 				continue;
 			}
@@ -1634,7 +1668,9 @@ daemon_sigkill_client(
 	CHECK(kill(process, SIGKILL) == 0);
 	status = wait_exit(process);
 	CHECK(status >= 0 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
-	client_ended = client >= 0 ? ends_within(client, 5000) : 0;
+	client_ended = 0;
+	if (client >= 0)
+		client_ended = ends_within(client, 5000);
 	CHECK(client_ended);
 	pids[0] = store;
 	pids[1] = net;

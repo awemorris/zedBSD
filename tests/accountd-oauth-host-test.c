@@ -717,6 +717,13 @@ static pid_t tracked_daemon_pid;
 static pid_t tracked_child_pids[16];
 static unsigned tracked_child_count;
 
+static pid_t parent_of(pid_t process);
+static unsigned children_of(pid_t parent, pid_t *children, unsigned room);
+static int gone_within(pid_t process, int milliseconds);
+static void record_daemon_tree(struct daemon_proc *d);
+static void cleanup_tracked_daemon(void);
+static void on_term_signal(int number);
+
 /* The parent process ID of a living non-zombie process from /proc, or -1. */
 static pid_t
 parent_of(
@@ -957,6 +964,7 @@ daemon_stop(
 	int round;
 	int remaining;
 	int alive_status;
+	pid_t parent;
 	unsigned i;
 	int status;
 
@@ -971,9 +979,14 @@ daemon_stop(
 	if (sig == SIGTERM)
 		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
-	/* Polls all tracked children against a shared 5-second deadline. */
-	for (i = 0U; i < tracked_child_count; i++)
-		vanished[i] = tracked_child_pids[i] <= 0 ? 1 : 0;
+	/* Marks invalid entries as vanished and polls all valid children against one 5-second deadline. */
+	for (i = 0U; i < tracked_child_count; i++) {
+		if (tracked_child_pids[i] <= 0)
+			vanished[i] = 1;
+		else
+			vanished[i] = 0;
+	}
+
 	rounds = 500;
 	for (round = 0; round < rounds; round++) {
 		remaining = 0;
@@ -981,7 +994,12 @@ daemon_stop(
 			if (vanished[i] != 0)
 				continue;
 			alive_status = kill(tracked_child_pids[i], 0);
-			if ((alive_status != 0 && errno == ESRCH) || parent_of(tracked_child_pids[i]) == -1) {
+			if (alive_status != 0 && errno == ESRCH) {
+				vanished[i] = 1;
+				continue;
+			}
+			parent = parent_of(tracked_child_pids[i]);
+			if (parent == -1) {
 				vanished[i] = 1;
 				continue;
 			}

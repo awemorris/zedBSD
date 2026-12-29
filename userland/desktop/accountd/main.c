@@ -164,6 +164,8 @@ main(
 	}
 	(void)fcntl(life[0], F_SETFD, FD_CLOEXEC);
 	(void)fcntl(life[1], F_SETFD, FD_CLOEXEC);
+
+	/* The pipe whose end tells both children that the starting process is gone. */
 	status = pipe(parent_life);
 	if (status != 0) {
 		syslog(LOG_ERR, "no pipe for the starting process's end: %m");
@@ -171,6 +173,8 @@ main(
 	}
 	(void)fcntl(parent_life[0], F_SETFD, FD_CLOEXEC);
 	(void)fcntl(parent_life[1], F_SETFD, FD_CLOEXEC);
+
+	/* The workers' parent is forked before the machine key is read. */
 	net = start_net(channel, life, parent_life, &ids, options.debug);
 	if (net < 0) {
 		syslog(LOG_ERR, "the workers' parent could not start: %m");

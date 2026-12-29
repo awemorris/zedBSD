@@ -96,6 +96,8 @@ ac_store_run(
 	set_flags(listener);
 	set_flags(channel);
 	(void)fcntl(users, F_SETFD, FD_CLOEXEC);
+
+	/* Keeps the starting process's life pipe non-blocking and closed across exec when present. */
 	if (parent_life >= 0)
 		set_flags(parent_life);
 
