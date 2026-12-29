@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 
 #include "lib/zc.h"
+#include "lib/zc_args.h"
 #include "lib/zc_elf.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
@@ -50,6 +51,7 @@ main(
 	char **argv)
 {
 	struct zc_diag diag;
+	struct zc_args args;
 	struct lk_options options;
 	struct zc_vec inputs;
 	struct zc_vec library_dirs;
@@ -57,18 +59,31 @@ main(
 	const struct zc_target *input_target;
 	const struct lk_input *input;
 	const char *word;
+	char expand_error[256];
 	size_t index;
 	int status;
 	int explicit_target;
 	int identity;
+	int options_ready;
 
 	/* Diagnostics go to the standard error under the program's name. */
 	zc_diag_init(&diag, "ld", stderr);
 
+	/* Expands any @file response files before checking arguments; the parsed options point into the expanded strings until the link finishes. */
+	status = zc_args_expand(&args, argc, argv, expand_error, sizeof(expand_error));
+	if (status != 0) {
+		zc_error(&diag, NULL, "%s", expand_error);
+		return 2;
+	}
+	argc = args.count;
+	argv = args.values;
+	options_ready = 0;
+
 	/* Without any word there is nothing to link. */
 	if (argc < 2) {
 		usage();
-		return 2;
+		status = 2;
+		goto finish;
 	}
 
 	/* The target comes from the words --target= and -m, else from the first input (below), else the CPU this tool runs on; it decides the defaults of the other options.  The word --version is looked for on the way. */
@@ -82,19 +97,22 @@ main(
 			target = zc_target_find_triple(word + 9);
 			if (target == NULL) {
 				zc_error(&diag, NULL, "unknown target `%s'", word + 9);
-				return 2;
+				status = 2;
+				goto finish;
 			}
 		} else if (strcmp(word, "-m") == 0 && (int)index + 1 < argc) {
 			target = target_from_emulation(argv[index + 1]);
 			if (target == NULL) {
 				zc_error(&diag, NULL, "unknown emulation `%s'", argv[index + 1]);
-				return 2;
+				status = 2;
+				goto finish;
 			}
 		} else if (strncmp(word, "-m", 2) == 0 && word[2] != '\0') {
 			target = target_from_emulation(word + 2);
 			if (target == NULL) {
 				zc_error(&diag, NULL, "unknown emulation `%s'", word + 2);
-				return 2;
+				status = 2;
+				goto finish;
 			}
 		}
 	}
@@ -105,17 +123,20 @@ main(
 	/* --version prints and stops, whatever else the line holds, even when no target is known. */
 	if (identity != 0) {
 		zc_print_identity(stdout, zc_path_basename(argv[0]), target);
-		return 0;
+		status = 0;
+		goto finish;
 	}
 	if (target == NULL) {
 		zc_error(&diag, NULL, "no default target; use --target");
-		return 2;
+		status = 2;
+		goto finish;
 	}
 
 	/* Reads the words into options and inputs. */
 	lk_options_init(&options, target);
 	zc_vec_init(&inputs, sizeof(struct lk_input));
 	zc_vec_init(&library_dirs, sizeof(const char *));
+	options_ready = 1;
 	status = parse_arguments(argc, argv, &options, &inputs, &library_dirs, &diag);
 	if (status == 0 && inputs.count == 0 && options.verbose == 0) {
 		usage();
@@ -143,15 +164,19 @@ main(
 			status = 1;
 	}
 
-	/* Frees the file names the library search made. */
-	for (index = 0; index < inputs.count; index++) {
-		input = zc_vec_at(&inputs, index);
-		if (input->name != NULL)
-			free((void *)input->path);
+finish:
+	/* Frees the file names the library search made, the parsed options, and then the expanded arguments. */
+	if (options_ready != 0) {
+		for (index = 0; index < inputs.count; index++) {
+			input = zc_vec_at(&inputs, index);
+			if (input->name != NULL)
+				free((void *)input->path);
+		}
+		zc_vec_free(&inputs);
+		zc_vec_free(&library_dirs);
+		lk_options_free(&options);
 	}
-	zc_vec_free(&inputs);
-	zc_vec_free(&library_dirs);
-	lk_options_free(&options);
+	zc_args_free(&args);
 
 	/* Succeeded when the link did: 0, 1 for a link error, 2 for a usage error. */
 	return status;

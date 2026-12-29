@@ -3988,6 +3988,23 @@ test_assembler_words_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "--target arm64 -c -Wa,--64 wa.c -o wb.o");
 	CHECK_I64(status, 1);
 	CHECK_I64(extra_has("err.txt", "option --64 needs the x86_64 target"), 1);
+	status = run_in_extra(host_bin, "cc", "-c -Wa,--32 wa.c -o wb.o");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "option --32 needs the i386 target"), 1);
+	status = run_in_extra(host_bin, "cc", "--target i386 -c -Wa,--32 wa.c -o wb32.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("wb32.o"), 1);
+
+	/* -Wa,-I appends directories for .include and .incbin after -I. */
+	make_directory_in_run("extra/asinc1");
+	make_directory_in_run("extra/asinc2");
+	write_file_in_run("extra/asinc1/a.inc", "\t.byte 0x55\n");
+	write_file_in_run("extra/asinc2/b.inc", "\t.byte 0x66\n");
+	write_file_in_run("extra/asinc2/b.bin", "\x77");
+	write_file_in_run("extra/wainc.s", "\t.data\n\t.include \"a.inc\"\n\t.include \"b.inc\"\n\t.incbin \"b.bin\"\n");
+	status = run_in_extra(host_bin, "cc", "-c -Wa,-Iasinc1 -Wa,-I,asinc2 wainc.s -o wainc.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_exists("wainc.o"), 1);
 
 	/* The words are no matter when nothing is assembled. */
 	for (index = 0; index < ZC_COUNTOF(unused); index++) {

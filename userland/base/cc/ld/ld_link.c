@@ -253,6 +253,20 @@ lk_options_parse_word(
 		return 0;
 	}
 
+	/* Whether an explicit global name in a version script must be defined; the last of the two wins. */
+	matched = is_option_name(word, "no-undefined-version");
+	if (matched != 0) {
+		options->no_undefined_version = 1;
+		*index = position + 1;
+		return 0;
+	}
+	matched = is_option_name(word, "undefined-version");
+	if (matched != 0) {
+		options->no_undefined_version = 0;
+		*index = position + 1;
+		return 0;
+	}
+
 	/* The warnings of the link stop it, or do not. */
 	matched = is_option_name(word, "fatal-warnings");
 	if (matched != 0) {

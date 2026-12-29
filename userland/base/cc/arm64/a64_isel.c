@@ -1943,10 +1943,12 @@ a64_lower_global_address(
 }
 
 /*
- * Tells whether a symbol is defined in this module and bound here.
+ * Tells whether a symbol is bound in this module.
  *
  * Such a symbol cannot be replaced by another module's definition, so its
- * address needs no GOT slot and a call to it needs no PLT entry.
+ * address needs no GOT slot and a call to it needs no PLT entry.  A non-weak
+ * undefined symbol with hidden or internal visibility must be defined in the
+ * same linked output, so it needs no GOT slot either.
  */
 static int
 a64_symbol_is_local(
@@ -1957,9 +1959,14 @@ a64_symbol_is_local(
 
 	definition = ir_symbol_at(module, symbol);
 
-	/* A symbol this module does not define is somebody else's. */
-	if (!definition->defined)
+	/* An undefined symbol is bound here only when it is non-weak and hidden or internal. */
+	if (!definition->defined) {
+		if (definition->weak)
+			return 0;
+		if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_INTERNAL)
+			return 1;
 		return 0;
+	}
 
 	/* A static definition and a definition that is not exported cannot be interposed. */
 	if (definition->linkage == IR_LINK_INTERNAL)

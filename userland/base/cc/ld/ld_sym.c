@@ -634,13 +634,13 @@ lk_symbol_is_dynamic(
 	if (symbol->state != LK_SYM_UNDEFINED)
 		return 0;
 
+	/* Another module's definition does not reach a name that is not visible outside this one, so it is resolved at link time (error when strong, 0 when weak). */
+	if (symbol->visibility != ZC_STV_DEFAULT)
+		return 0;
+
 	/* An undefined name that is needed (strongly referenced) is found at run time. */
 	if (symbol->referenced_strongly != 0)
 		return 1;
-
-	/* Another module's definition does not reach a name that is not visible outside this one, so a weak reference to it is 0. */
-	if (symbol->visibility != ZC_STV_DEFAULT)
-		return 0;
 
 	/* A shared object leaves any other weak name to the program that loads it. */
 	if (ctx->options->kind == LK_OUTPUT_SHARED)
