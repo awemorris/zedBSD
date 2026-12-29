@@ -9,4 +9,5 @@ LIBONLINE_CORE_SOURCES := \
 	userland/desktop/libonline/json.c \
 	userland/desktop/libonline/words.c \
 	userland/desktop/libonline/stall.c \
+	userland/desktop/libonline/detail.c \
 	userland/desktop/mediastorage/json.c
