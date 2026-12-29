@@ -20,6 +20,11 @@ root=$(pwd)
 out=${1:-${TMPDIR:-$root/build/tmp}/browser-indexed-value}
 build=${BUILD:-$root/build/browser-linux}
 cc=${CC:-gcc}
+sanitize=${MIKUSCAPE_LINUX_SANITIZE:-}
+sanitize_flags=
+if [ -n "$sanitize" ]; then
+	sanitize_flags="-fsanitize=$sanitize -fno-omit-frame-pointer"
+fi
 mkdir -p "$out" || exit 1
 name=browser-indexed-value-host-test
 golden=$root/tests/data/browser-indexed-value-1.hex
@@ -76,7 +81,8 @@ fi
 library=$build/lib/libbrowser.so
 if [ ! -f "$library" ]; then
 	ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" make -f apps/browser/linux/Makefile -j4 \
-		CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" browser >"$out/engine-make.log" 2>&1 || {
+		CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
+		browser >"$out/engine-make.log" 2>&1 || {
 		tail -n 40 "$out/engine-make.log"
 		echo "$name: FAIL (libbrowser build)"
 		exit 1
@@ -84,7 +90,7 @@ if [ ! -f "$library" ]; then
 fi
 
 link=$(make -s -f apps/browser/linux/Makefile -n -W "$build/obj/userland/desktop/libbrowser/storage/indexed-value.o" \
-	CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" "$library" 2>/dev/null | grep -- ' -shared ')
+	CC="$cc" MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" "$library" 2>/dev/null | grep -- ' -shared ')
 [ -n "$link" ] || { echo "$name: FAIL (no link command for $library)"; exit 1; }
 objects=
 libraries=
@@ -96,7 +102,7 @@ for word in $link; do
 done
 
 # shellcheck disable=SC2086
-"$cc" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -DINDEXED_TEST_REAL_ENGINE \
+"$cc" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize_flags -DINDEXED_TEST_REAL_ENGINE \
 	-I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	tests/browser-indexed-value-host-test.c userland/tests/browser-threads/threads-posix.c \
 	$objects $libraries -Wl,-rpath,"$build/lib" -o "$out/real-engine" >"$out/real-engine-build.log" 2>&1 || {

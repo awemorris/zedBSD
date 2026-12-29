@@ -171,6 +171,7 @@ static int val_leb128_decode(const unsigned char *bytes, size_t length, size_t *
 static int val_read_item_at(const unsigned char *bytes, size_t length, size_t *at, struct wb_idb_value_item *item);
 static int val_item_equals_ascii(const struct wb_idb_value_item *item, const char *ascii);
 static int val_segment_equals_ascii(const struct val_segment *segment, const char *ascii);
+static int val_segments_equal(const struct val_segment *left, const struct val_segment *right);
 static int val_segment_equals_item(const struct val_segment *segment, const struct wb_idb_value_item *item);
 static int val_item_as_uint(const struct wb_idb_value_item *item, uint64_t limit, uint64_t *out);
 static int val_valid_bigint_string(const struct wb_idb_value_item *item);
@@ -297,6 +298,7 @@ wb_idb_value_put(
 				return error;
 			break;
 		}
+
 		if (9U > WB_IDB_VALUE_BYTES_MAX - out->length)
 			return E2BIG;
 		num_bytes[0] = WB_IDB_VAL_TAG_NUMBER;
@@ -344,6 +346,7 @@ wb_idb_value_put(
 			header[0] = WB_IDB_VAL_TAG_STRING_1;
 			payload_len = item->length;
 		}
+
 		header_len = 1U + val_leb128_encode((uint32_t)item->length, header + 1);
 		if (payload_len > WB_IDB_VALUE_BYTES_MAX - header_len)
 			return E2BIG;
@@ -369,6 +372,7 @@ wb_idb_value_put(
 				out->length++;
 			}
 		}
+
 		out->data[out->length] = '\0';
 		break;
 
@@ -549,6 +553,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			min_bytes--;
 		}
 
@@ -561,6 +566,7 @@ wb_idb_value_open(
 			error = EINVAL;
 			goto fail;
 		}
+
 		min_bytes--;
 		tag = item.bytes[0];
 		pushed_container = 0;
@@ -578,6 +584,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			break;
 
 		case 'd':
@@ -588,6 +595,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			break;
 
 		case 's':
@@ -598,6 +606,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			break;
 
 		case 'i':
@@ -609,6 +618,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			break;
 
 		case 'r':
@@ -619,6 +629,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			error = val_item_as_uint(&item, (uint64_t)(object_count - 1U), &ref_id);
 			if (error != 0)
 				goto fail;
@@ -641,6 +652,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			if (count_u64 == 0U) {
 				objects[obj_id].end = (uint32_t)reader.at;
 			} else {
@@ -650,6 +662,7 @@ wb_idb_value_open(
 				min_bytes += (size_t)count_u64;
 				pushed_container = 1;
 			}
+
 			break;
 
 		case 'o':
@@ -669,6 +682,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			if (count_u64 == 0U) {
 				objects[obj_id].end = (uint32_t)reader.at;
 			} else {
@@ -678,6 +692,7 @@ wb_idb_value_open(
 				min_bytes += (size_t)count_u64 * 2U;
 				pushed_container = 1;
 			}
+
 			break;
 
 		case 'D':
@@ -692,6 +707,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -706,6 +722,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -720,6 +737,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -735,6 +753,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -752,11 +771,13 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			valid = val_valid_regexp_flags(&second);
 			if (!valid) {
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -775,6 +796,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -789,6 +811,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -801,6 +824,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			error = val_open_add_object(&objects, &object_count, &object_cap, (uint32_t)tag_pos, &obj_id);
 			if (error != 0)
 				goto fail;
@@ -823,10 +847,12 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			if (count_u64 > (uint64_t)((buf_length - (size_t)offset_u64) / elem_size)) {
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -869,6 +895,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			if (count_u64 == 0U) {
 				objects[obj_id].end = (uint32_t)reader.at;
 			} else {
@@ -878,6 +905,7 @@ wb_idb_value_open(
 				min_bytes += (size_t)count_u64 * 2U;
 				pushed_container = 1;
 			}
+
 			break;
 
 		case 'T':
@@ -897,6 +925,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			if (count_u64 == 0U) {
 				objects[obj_id].end = (uint32_t)reader.at;
 			} else {
@@ -906,6 +935,7 @@ wb_idb_value_open(
 				min_bytes += (size_t)count_u64;
 				pushed_container = 1;
 			}
+
 			break;
 
 		case 'G':
@@ -926,6 +956,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			for (geom_index = 0; geom_index < (uint32_t)count_u64; geom_index++) {
 				error = wb_idb_value_reader_next(&reader, &third);
 				if (error != 0)
@@ -935,6 +966,7 @@ wb_idb_value_open(
 					goto fail;
 				}
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -954,6 +986,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -981,12 +1014,14 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			memcpy(&bits, &second.number, sizeof(bits));
 			valid = val_double_is_finite(bits);
 			if (!valid) {
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -1016,17 +1051,20 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			valid = val_item_equals_ascii(&third, "srgb");
 			if (!valid) {
 				error = EINVAL;
 				goto fail;
 			}
+
 			if (fourth.type != WB_IDB_ITEM_STRING ||
 			    fourth.width != 1U ||
 			    (fourth.length % 4U) != 0U) {
 				error = EINVAL;
 				goto fail;
 			}
+
 			pixels = fourth.length / 4U;
 			if (width_u64 > (uint64_t)pixels ||
 			    height_u64 > (uint64_t)pixels ||
@@ -1035,6 +1073,7 @@ wb_idb_value_open(
 				error = EINVAL;
 				goto fail;
 			}
+
 			objects[obj_id].end = (uint32_t)reader.at;
 			break;
 
@@ -1055,6 +1094,7 @@ wb_idb_value_open(
 			objects[stack[stack_count - 1U].object_id].end = (uint32_t)reader.at;
 			stack_count--;
 		}
+
 		if (stack_count == 0)
 			break;
 	}
@@ -1239,6 +1279,7 @@ wb_idb_value_keys(
 		if (path->count != 1U)
 			return EINVAL;
 	}
+
 	for (index = 0; index < path->count; index++) {
 		if (path->items[index].units == NULL && path->items[index].length != 0)
 			return EINVAL;
@@ -1262,6 +1303,7 @@ wb_idb_value_keys(
 				wb_idb_key_list_release(out);
 				return error;
 			}
+
 			*result = WB_IDB_KEY_INVALID;
 			return 0;
 		}
@@ -1278,12 +1320,14 @@ wb_idb_value_keys(
 				*result = WB_IDB_KEY_ABSENT;
 				return 0;
 			}
+
 			error = val_write_eval_key(value, &state, &anchor, &writer, &key_status);
 			if (error != 0) {
 				wb_idb_key_writer_release(&writer);
 				wb_idb_key_list_release(out);
 				return error;
 			}
+
 			if (key_status != WB_IDB_KEY_FOUND) {
 				wb_idb_key_writer_release(&writer);
 				*result = key_status;
@@ -1301,15 +1345,18 @@ wb_idb_value_keys(
 				wb_idb_key_list_release(out);
 				return error;
 			}
+
 			*result = WB_IDB_KEY_INVALID;
 			return 0;
 		}
+
 		error = val_key_list_push(out, &writer);
 		if (error != 0) {
 			wb_idb_key_writer_release(&writer);
 			wb_idb_key_list_release(out);
 			return error;
 		}
+
 		*result = WB_IDB_KEY_FOUND;
 		return 0;
 	}
@@ -1335,6 +1382,7 @@ wb_idb_value_keys(
 					wb_idb_key_list_release(out);
 					return error;
 				}
+
 				return 0;
 			}
 		} else if (state.kind == VAL_EVAL_INJECTED_KEY &&
@@ -1344,6 +1392,7 @@ wb_idb_value_keys(
 				wb_idb_key_list_release(out);
 				return error;
 			}
+
 			return 0;
 		}
 	}
@@ -1356,23 +1405,27 @@ wb_idb_value_keys(
 		wb_idb_key_list_release(out);
 		return error;
 	}
+
 	if (key_status != WB_IDB_KEY_FOUND) {
 		wb_idb_key_writer_release(&writer);
 		*result = key_status;
 		return 0;
 	}
+
 	error = wb_idb_key_writer_end(&writer);
 	if (error != 0) {
 		wb_idb_key_writer_release(&writer);
 		wb_idb_key_list_release(out);
 		return error;
 	}
+
 	error = val_key_list_push(out, &writer);
 	if (error != 0) {
 		wb_idb_key_writer_release(&writer);
 		wb_idb_key_list_release(out);
 		return error;
 	}
+
 	*result = WB_IDB_KEY_FOUND;
 
 	/* Succeeded: out holds the extracted key(s). */
@@ -1496,6 +1549,7 @@ val_leb128_decode(
 			*out = value;
 			return 0;
 		}
+
 		value |= (uint32_t)(byte & 0x7fU) << shift;
 		shift += 7U;
 	}
@@ -1618,6 +1672,7 @@ val_read_item_at(
 				break;
 			}
 		}
+
 		if (!has_wide)
 			return EINVAL;
 		item->type = WB_IDB_ITEM_STRING;
@@ -1676,6 +1731,31 @@ val_segment_equals_ascii(
 	}
 
 	/* Succeeded: the segment matches ascii. */
+	return 1;
+}
+
+/* Reports whether two UTF-16 path segments contain the same code units. */
+static int
+val_segments_equal(
+	const struct val_segment *left,
+	const struct val_segment *right)
+{
+	int cmp;
+
+	/* Rejects differing lengths immediately. */
+	if (left->length != right->length)
+		return 0;
+
+	/* Empty segments match without reading pointers. */
+	if (left->length == 0)
+		return 1;
+
+	/* Compares raw UTF-16 code units. */
+	cmp = memcmp(left->units, right->units, left->length * sizeof(uint16_t));
+	if (cmp != 0)
+		return 0;
+
+	/* Succeeded: both segments have identical code units. */
 	return 1;
 }
 
@@ -1757,6 +1837,7 @@ val_valid_bigint_string(
 			return 0;
 		index = 1U;
 	}
+
 	for (; index < item->length; index++) {
 		ch = item->bytes[index];
 		if (ch < '0' || ch > '9')
@@ -1811,10 +1892,12 @@ val_valid_regexp_flags(
 		default:
 			return 0;
 		}
+
 		if ((seen & bit) != 0U)
 			return 0;
 		seen |= bit;
 	}
+
 	if ((seen & 0x60U) == 0x60U)
 		return 0;
 
@@ -2025,6 +2108,7 @@ val_find_object_id(
 			*id_out = (uint32_t)mid;
 			return 1;
 		}
+
 		if (value->objects[mid].start < target)
 			low = mid + 1U;
 		else
@@ -2091,10 +2175,12 @@ val_skip_node(
 	unsigned char tag;
 	uint32_t obj_id;
 	size_t at;
+	int is_object;
 
 	/* Jumps directly to the recorded end offset for any numbered object. */
 	tag = value->bytes[pos];
-	if (val_tag_is_object(tag)) {
+	is_object = val_tag_is_object(tag);
+	if (is_object) {
 		(void)val_find_object_id(value, pos, &obj_id);
 		return (size_t)value->objects[obj_id].end;
 	}
@@ -2203,8 +2289,10 @@ val_lookup_node_property(
 				found = 1;
 				found_pos = prop_pos;
 			}
+
 			at = val_skip_node(value, prop_pos);
 		}
+
 		if (!found)
 			return 0;
 		next->kind = VAL_EVAL_NODE;
@@ -2220,6 +2308,7 @@ val_lookup_node_property(
 			next->number = (double)second.length;
 			return 1;
 		}
+
 		matches = val_segment_equals_ascii(segment, "type");
 		if (matches) {
 			next->kind = VAL_EVAL_STRING;
@@ -2228,6 +2317,7 @@ val_lookup_node_property(
 			next->str_width = item.width;
 			return 1;
 		}
+
 		return 0;
 
 	case 'F':
@@ -2241,6 +2331,7 @@ val_lookup_node_property(
 			next->number = (double)fourth.length;
 			return 1;
 		}
+
 		matches = val_segment_equals_ascii(segment, "type");
 		if (matches) {
 			next->kind = VAL_EVAL_STRING;
@@ -2249,6 +2340,7 @@ val_lookup_node_property(
 			next->str_width = third.width;
 			return 1;
 		}
+
 		matches = val_segment_equals_ascii(segment, "name");
 		if (matches) {
 			next->kind = VAL_EVAL_STRING;
@@ -2257,12 +2349,14 @@ val_lookup_node_property(
 			next->str_width = item.width;
 			return 1;
 		}
+
 		matches = val_segment_equals_ascii(segment, "lastModified");
 		if (matches) {
 			next->kind = VAL_EVAL_NUMBER;
 			next->number = second.number;
 			return 1;
 		}
+
 		return 0;
 
 	case 'E':
@@ -2397,6 +2491,7 @@ val_key_length_property(
 				at += 3U;
 			count++;
 		}
+
 		*length_out = (double)count;
 		return 1;
 	}
@@ -2410,6 +2505,7 @@ val_key_length_property(
 			at += elem_used;
 			count++;
 		}
+
 		*length_out = (double)count;
 		return 1;
 	}
@@ -2465,15 +2561,15 @@ val_eval_single_path(
 				if (obj_id == anchor->anchor_id) {
 					rem_cursor = anchor->rem_offset;
 					(void)val_next_segment(anchor->path, anchor->path_length, &rem_cursor, &expected);
-					if (segment.length == expected.length &&
-					    (segment.length == 0 ||
-					     memcmp(segment.units, expected.units, segment.length * sizeof(uint16_t)) == 0)) {
+					matches = val_segments_equal(&segment, &expected);
+					if (matches) {
 						if (rem_cursor > anchor->path_length) {
 							state->kind = VAL_EVAL_INJECTED_KEY;
 						} else {
 							state->kind = VAL_EVAL_INJECTED_CHAIN;
 							state->chain_offset = rem_cursor;
 						}
+
 						continue;
 					}
 				}
@@ -2502,9 +2598,8 @@ val_eval_single_path(
 			has_segment = val_next_segment(anchor->path, anchor->path_length, &rem_cursor, &expected);
 			if (!has_segment)
 				return 0;
-			if (segment.length != expected.length ||
-			    (segment.length != 0 &&
-			     memcmp(segment.units, expected.units, segment.length * sizeof(uint16_t)) != 0))
+			matches = val_segments_equal(&segment, &expected);
+			if (!matches)
 				return 0;
 			if (rem_cursor > anchor->path_length)
 				state->kind = VAL_EVAL_INJECTED_KEY;
@@ -2555,6 +2650,7 @@ val_write_encoded_key(
 			*result = WB_IDB_KEY_INVALID;
 			return 0;
 		}
+
 		if (token.kind == WB_IDB_KEY_DONE)
 			break;
 
@@ -2582,6 +2678,7 @@ val_write_encoded_key(
 			error = EINVAL;
 			break;
 		}
+
 		if (error != 0) {
 			wb_idb_key_reader_release(&reader);
 			if (error == ENOMEM)
@@ -2649,6 +2746,7 @@ val_write_scalar_node(
 			(void)val_read_item_at(value->bytes, value->length, &at, &item);
 			elem_size = val_view_elem_size(&item);
 		}
+
 		buf_pos = val_resolve_ref(value, at);
 		at = val_skip_node(value, at);
 		(void)val_read_item_at(value->bytes, value->length, &at, &second);
@@ -2675,6 +2773,7 @@ val_write_scalar_node(
 		*result = WB_IDB_KEY_INVALID;
 		return 0;
 	}
+
 	*result = WB_IDB_KEY_FOUND;
 
 	/* Succeeded: the scalar key has been emitted. */
@@ -2714,6 +2813,7 @@ val_write_node_key(
 		*result = WB_IDB_KEY_INVALID;
 		return 0;
 	}
+
 	error = wb_idb_key_writer_array_open(writer);
 	if (error == ENOMEM)
 		return error;
@@ -2721,6 +2821,7 @@ val_write_node_key(
 		*result = WB_IDB_KEY_INVALID;
 		return 0;
 	}
+
 	(void)val_find_object_id(value, target, &obj_id);
 	at = target + 1U;
 	(void)val_read_item_at(value->bytes, value->length, &at, &len_item);
@@ -2739,6 +2840,7 @@ val_write_node_key(
 				*result = WB_IDB_KEY_INVALID;
 				return 0;
 			}
+
 			frame_count--;
 			continue;
 		}
@@ -2765,10 +2867,12 @@ val_write_node_key(
 					return 0;
 				}
 			}
+
 			if (frame_count >= WB_IDB_KEY_DEPTH_MAX || writer->depth >= WB_IDB_KEY_DEPTH_MAX) {
 				*result = WB_IDB_KEY_INVALID;
 				return 0;
 			}
+
 			error = wb_idb_key_writer_array_open(writer);
 			if (error == ENOMEM)
 				return error;
@@ -2776,6 +2880,7 @@ val_write_node_key(
 				*result = WB_IDB_KEY_INVALID;
 				return 0;
 			}
+
 			at = target + 1U;
 			(void)val_read_item_at(value->bytes, value->length, &at, &len_item);
 			frames[frame_count].object_id = obj_id;
@@ -2792,6 +2897,7 @@ val_write_node_key(
 		if (*result != WB_IDB_KEY_FOUND)
 			return 0;
 	}
+
 	*result = WB_IDB_KEY_FOUND;
 
 	/* Succeeded: the full array key has been emitted. */
@@ -2828,6 +2934,7 @@ val_write_eval_key(
 			*result = WB_IDB_KEY_INVALID;
 			return 0;
 		}
+
 		*result = WB_IDB_KEY_FOUND;
 		return 0;
 
@@ -2839,6 +2946,7 @@ val_write_eval_key(
 			*result = WB_IDB_KEY_INVALID;
 			return 0;
 		}
+
 		*result = WB_IDB_KEY_FOUND;
 		return 0;
 
@@ -2856,6 +2964,7 @@ val_write_eval_key(
 			key_length = anchor->original_length;
 			is_original = 1;
 		}
+
 		error = val_write_encoded_key(key_bytes, key_length, is_original, writer, result);
 		if (error != 0)
 			return error;
@@ -2960,6 +3069,7 @@ val_extract_multi_array(
 			*result = WB_IDB_KEY_INVALID;
 			return 0;
 		}
+
 		at = val_skip_node(value, at);
 	}
 
@@ -2975,12 +3085,14 @@ val_extract_multi_array(
 			wb_idb_key_writer_release(&writer);
 			goto fail;
 		}
+
 		if (key_status == WB_IDB_KEY_FOUND) {
 			error = wb_idb_key_writer_end(&writer);
 			if (error != 0) {
 				wb_idb_key_writer_release(&writer);
 				goto fail;
 			}
+
 			if (entry_count == entry_cap) {
 				next_cap = entry_cap * 2U;
 				if (next_cap < 8U)
@@ -2990,21 +3102,25 @@ val_extract_multi_array(
 					error = ENOMEM;
 					goto fail;
 				}
+
 				grown = realloc(entries, next_cap * sizeof(*grown));
 				if (grown == NULL) {
 					wb_idb_key_writer_release(&writer);
 					error = ENOMEM;
 					goto fail;
 				}
+
 				entries = grown;
 				entry_cap = next_cap;
 			}
+
 			entries[entry_count].writer = writer;
 			entries[entry_count].order = (size_t)elem_index;
 			entry_count++;
 		} else {
 			wb_idb_key_writer_release(&writer);
 		}
+
 		at = val_skip_node(value, at);
 	}
 
@@ -3022,6 +3138,7 @@ val_extract_multi_array(
 				continue;
 			}
 		}
+
 		error = val_key_list_push(out, &entries[index].writer);
 		if (error != 0) {
 			for (; index < entry_count; index++)
@@ -3030,6 +3147,7 @@ val_extract_multi_array(
 			return error;
 		}
 	}
+
 	free(entries);
 	*result = WB_IDB_KEY_FOUND;
 
@@ -3092,12 +3210,14 @@ val_extract_multi_injected_array(
 			wb_idb_key_writer_release(&writer);
 			goto fail;
 		}
+
 		if (key_status == WB_IDB_KEY_FOUND) {
 			error = wb_idb_key_writer_end(&writer);
 			if (error != 0) {
 				wb_idb_key_writer_release(&writer);
 				goto fail;
 			}
+
 			if (entry_count == entry_cap) {
 				next_cap = entry_cap * 2U;
 				if (next_cap < 8U)
@@ -3107,21 +3227,25 @@ val_extract_multi_injected_array(
 					error = ENOMEM;
 					goto fail;
 				}
+
 				grown = realloc(entries, next_cap * sizeof(*grown));
 				if (grown == NULL) {
 					wb_idb_key_writer_release(&writer);
 					error = ENOMEM;
 					goto fail;
 				}
+
 				entries = grown;
 				entry_cap = next_cap;
 			}
+
 			entries[entry_count].writer = writer;
 			entries[entry_count].order = index;
 			entry_count++;
 		} else {
 			wb_idb_key_writer_release(&writer);
 		}
+
 		at += used;
 		index++;
 	}
@@ -3140,6 +3264,7 @@ val_extract_multi_injected_array(
 				continue;
 			}
 		}
+
 		error = val_key_list_push(out, &entries[index].writer);
 		if (error != 0) {
 			for (; index < entry_count; index++)
@@ -3148,6 +3273,7 @@ val_extract_multi_injected_array(
 			return error;
 		}
 	}
+
 	free(entries);
 	*result = WB_IDB_KEY_FOUND;
 

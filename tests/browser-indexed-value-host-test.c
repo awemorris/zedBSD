@@ -45,8 +45,10 @@
 static unsigned test_checks;
 static unsigned test_failures;
 
+#ifndef INDEXED_TEST_REAL_ENGINE
 /* Deterministic xorshift64* PRNG state; single-threaded test harness only. */
 static uint64_t test_rng_state = UINT64_C(0x2545f4914f6cdd1d);
+#endif
 
 #ifdef INDEXED_TEST_ALLOC_HOOK
 /*
@@ -209,6 +211,7 @@ check(
 	}
 }
 
+#ifndef INDEXED_TEST_REAL_ENGINE
 /* Returns the next 64-bit pseudo-random number. */
 static uint64_t
 rng_next(void)
@@ -247,6 +250,7 @@ double_to_bits(
 	memcpy(&bits, &value, sizeof(bits));
 	return bits;
 }
+#endif
 
 /* Parses a .hex file (ignoring '#' comments and whitespace) into out. */
 static int
@@ -310,6 +314,7 @@ load_hex_file(
 	return 0;
 }
 
+#ifndef INDEXED_TEST_REAL_ENGINE
 /* Helper appending an ASCII string item to a serialized value buffer. */
 static int
 put_ascii(
@@ -544,7 +549,6 @@ build_golden_sample(
 	return err;
 }
 
-#ifndef INDEXED_TEST_REAL_ENGINE
 #ifndef INDEXED_TEST_ALLOC_HOOK
 
 /*
@@ -2859,9 +2863,9 @@ test_real_engine_values(
 	vm_value js_val;
 	vm_value cases_arr;
 	vm_value len_val;
-	vm_value entry_val;
-	vm_value name_val;
-	vm_value check_fn;
+	struct vm_cell *holder;
+	vm_value read_val;
+	vm_value read_ports;
 	double count_d;
 	size_t count;
 	size_t i;
@@ -2882,6 +2886,7 @@ test_real_engine_values(
 	from.kind = BIND_REMOTE_NOBODY;
 
 	/* Reads the number of JS cases. */
+	count_d = 0.0;
 	check(global_get(page, "__cases", &cases_arr) == 0, "get __cases");
 	check(vm_get(page->realm, cases_arr, vm_value_cell(vm_atom_from_ascii(page->realm->heap, "length")), &len_val) == 0 &&
 	      vm_to_number(page->realm, len_val, &count_d) == 0, "get __cases.length");
@@ -2928,10 +2933,6 @@ test_real_engine_values(
 			}
 			bind_tape_release(&dst_tape);
 		}
-		/* Suppresses unused warnings for locals reserved for future extension. */
-		(void)entry_val;
-		(void)name_val;
-		(void)check_fn;
 	}
 
 	/* Delivers the frozen golden sample to JS and validates all 30 fields. */
@@ -2961,10 +2962,6 @@ test_real_engine_values(
 		flip_bad = 0;
 		if (flip_file != NULL) {
 			while (fread(&flip_len, sizeof(flip_len), 1U, flip_file) == 1U) {
-				struct vm_cell *holder;
-				vm_value read_val;
-				vm_value read_ports;
-
 				if (flip_len > sizeof(flip_buf) || fread(flip_buf, 1U, flip_len, flip_file) != flip_len) {
 					flip_bad++;
 					break;

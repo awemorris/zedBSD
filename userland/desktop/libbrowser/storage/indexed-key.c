@@ -256,6 +256,7 @@ wb_idb_key_writer_string(
 		writer->failed = 1;
 		return E2BIG;
 	}
+
 	total = 2U;
 	for (index = 0; index < length; index++) {
 		step = key_unit_encoded_size(units[index]);
@@ -263,6 +264,7 @@ wb_idb_key_writer_string(
 			writer->failed = 1;
 			return E2BIG;
 		}
+
 		total += step;
 	}
 
@@ -278,6 +280,7 @@ wb_idb_key_writer_string(
 		key_writer_fail_oom(writer);
 		return error;
 	}
+
 	for (index = 0; index < length; index++) {
 		step = key_encode_unit(units[index], encoded_unit);
 		error = wb_buffer_append(&writer->key, encoded_unit, step);
@@ -286,6 +289,7 @@ wb_idb_key_writer_string(
 			return error;
 		}
 	}
+
 	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_END);
 	if (error != 0) {
 		key_writer_fail_oom(writer);
@@ -338,6 +342,7 @@ wb_idb_key_writer_string_raw(
 		writer->failed = 1;
 		return EINVAL;
 	}
+
 	if (data == NULL && length != 0) {
 		writer->failed = 1;
 		return EINVAL;
@@ -349,6 +354,7 @@ wb_idb_key_writer_string_raw(
 		writer->failed = 1;
 		return E2BIG;
 	}
+
 	total = 2U;
 	for (index = 0; index < length; index++) {
 		if (width == 1U) {
@@ -357,11 +363,13 @@ wb_idb_key_writer_string_raw(
 			unit = (uint16_t)((uint16_t)data[index * 2U] |
 					  ((uint16_t)data[index * 2U + 1U] << 8));
 		}
+
 		step = key_unit_encoded_size(unit);
 		if (step > limit - total) {
 			writer->failed = 1;
 			return E2BIG;
 		}
+
 		total += step;
 	}
 
@@ -377,6 +385,7 @@ wb_idb_key_writer_string_raw(
 		key_writer_fail_oom(writer);
 		return error;
 	}
+
 	for (index = 0; index < length; index++) {
 		if (width == 1U) {
 			unit = (uint16_t)data[index];
@@ -384,6 +393,7 @@ wb_idb_key_writer_string_raw(
 			unit = (uint16_t)((uint16_t)data[index * 2U] |
 					  ((uint16_t)data[index * 2U + 1U] << 8));
 		}
+
 		step = key_encode_unit(unit, encoded_unit);
 		error = wb_buffer_append(&writer->key, encoded_unit, step);
 		if (error != 0) {
@@ -391,6 +401,7 @@ wb_idb_key_writer_string_raw(
 			return error;
 		}
 	}
+
 	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_END);
 	if (error != 0) {
 		key_writer_fail_oom(writer);
@@ -447,6 +458,7 @@ wb_idb_key_writer_binary(
 		writer->failed = 1;
 		return E2BIG;
 	}
+
 	total = 2U;
 	for (index = 0; index < length; index++) {
 		step = key_unit_encoded_size((uint16_t)bytes[index]);
@@ -454,6 +466,7 @@ wb_idb_key_writer_binary(
 			writer->failed = 1;
 			return E2BIG;
 		}
+
 		total += step;
 	}
 
@@ -469,6 +482,7 @@ wb_idb_key_writer_binary(
 		key_writer_fail_oom(writer);
 		return error;
 	}
+
 	for (index = 0; index < length; index++) {
 		step = key_encode_unit((uint16_t)bytes[index], encoded_unit);
 		error = wb_buffer_append(&writer->key, encoded_unit, step);
@@ -477,6 +491,7 @@ wb_idb_key_writer_binary(
 			return error;
 		}
 	}
+
 	error = wb_buffer_append_byte(&writer->key, WB_IDB_KEY_TAG_END);
 	if (error != 0) {
 		key_writer_fail_oom(writer);
@@ -541,6 +556,7 @@ wb_idb_key_writer_array_open(
 		key_writer_fail_oom(writer);
 		return error;
 	}
+
 	if (writer->minus_zero) {
 		error = wb_buffer_append_byte(&writer->original, WB_IDB_KEY_TAG_ARRAY);
 		if (error != 0) {
@@ -548,6 +564,7 @@ wb_idb_key_writer_array_open(
 			return error;
 		}
 	}
+
 	writer->depth++;
 
 	/* Succeeded: a new array scope is open. */
@@ -581,6 +598,7 @@ wb_idb_key_writer_array_close(
 		key_writer_fail_oom(writer);
 		return error;
 	}
+
 	if (writer->minus_zero) {
 		error = wb_buffer_append_byte(&writer->original, WB_IDB_KEY_TAG_END);
 		if (error != 0) {
@@ -588,6 +606,7 @@ wb_idb_key_writer_array_close(
 			return error;
 		}
 	}
+
 	writer->depth--;
 
 	/* Marks the root key complete when the outermost array closes. */
@@ -748,9 +767,11 @@ wb_idb_key_reader_next(
 				wb_idb_key_reader_release(reader);
 				return error;
 			}
+
 			key_decode_string_unchecked(reader->bytes, reader->at + 1U, end - 1U, reader->units.data);
 			reader->units.length = count;
 		}
+
 		reader->at = end;
 		if (reader->depth == 0)
 			reader->finished = 1;
@@ -770,10 +791,12 @@ wb_idb_key_reader_next(
 				wb_idb_key_reader_release(reader);
 				return error;
 			}
+
 			key_decode_binary_unchecked(reader->bytes, reader->at + 1U, end - 1U, reader->scratch.data);
 			reader->scratch.length = count;
 			reader->scratch.data[count] = '\0';
 		}
+
 		reader->at = end;
 		if (reader->depth == 0)
 			reader->finished = 1;
@@ -861,6 +884,7 @@ wb_idb_key_measure(
 				*used = at;
 				return 0;
 			}
+
 			break;
 
 		case WB_IDB_KEY_TAG_NUMBER:
@@ -880,6 +904,7 @@ wb_idb_key_measure(
 				*used = at;
 				return 0;
 			}
+
 			break;
 
 		case WB_IDB_KEY_TAG_STRING:
@@ -891,6 +916,7 @@ wb_idb_key_measure(
 				*used = at;
 				return 0;
 			}
+
 			break;
 
 		case WB_IDB_KEY_TAG_BINARY:
@@ -902,6 +928,7 @@ wb_idb_key_measure(
 				*used = at;
 				return 0;
 			}
+
 			break;
 
 		case WB_IDB_KEY_TAG_ARRAY:
@@ -1151,6 +1178,7 @@ key_writer_enable_original(
 			return error;
 		}
 	}
+
 	writer->minus_zero = 1;
 
 	/* Succeeded: original mirrors key up to the current byte. */
@@ -1234,6 +1262,7 @@ key_scan_string(
 			*unit_count = count;
 			return 0;
 		}
+
 		if (lead <= 0x7fU) {
 			at++;
 		} else if (lead < KEY_UNIT_3B_PREFIX) {
@@ -1254,6 +1283,7 @@ key_scan_string(
 		} else {
 			return EINVAL;
 		}
+
 		count++;
 	}
 }
@@ -1288,6 +1318,7 @@ key_scan_binary(
 			*byte_count = count;
 			return 0;
 		}
+
 		if (lead <= 0x7fU) {
 			at++;
 		} else if (lead == KEY_UNIT_2B_PREFIX) {
@@ -1301,6 +1332,7 @@ key_scan_binary(
 		} else {
 			return EINVAL;
 		}
+
 		count++;
 	}
 }
@@ -1334,6 +1366,7 @@ key_decode_string_unchecked(
 			out[index] = (uint16_t)(((uint16_t)bytes[at + 1U] << 8) | (uint16_t)bytes[at + 2U]);
 			at += 3U;
 		}
+
 		index++;
 	}
 }
@@ -1362,6 +1395,7 @@ key_decode_binary_unchecked(
 			out[index] = (unsigned char)(bytes[at + 1U] + KEY_UNIT_1B_MAX + 1U);
 			at += 2U;
 		}
+
 		index++;
 	}
 }
