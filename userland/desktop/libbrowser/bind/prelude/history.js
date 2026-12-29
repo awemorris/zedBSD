@@ -982,7 +982,7 @@
       if (!frame || !native.fullyActive()) return true;
       native.handoverClear();
       pendingJoint = null;
-      fireNavigate({ type: 'push', url: url, navState: null, sameDocument: false, attribute: true });
+      fireNavigate({ type: url === now ? 'replace' : 'push', url: url, navState: null, sameDocument: false, attribute: true });
       return native.handoverPending() || initialBlank();
     }
     class Navigation extends EventTarget {

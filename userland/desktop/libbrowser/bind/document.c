@@ -1568,6 +1568,10 @@ document_load_drop(
 		}
 	}
 
+	/* A value given again since is a source not yet taken, as another one is. */
+	if (element->child_set)
+		same = 0;
+
 	/* Nothing is to replace the document that is shown: its own load goes on. */
 	if (same &&
 	    element->child_loaded_epoch == element->child_epoch &&

@@ -117,7 +117,7 @@ var rows = {
     await step('imoved4', again);
   },
   isrcdoc: async function () {
-    await make('iframe', 'srcdoc', '<script>parent.postMessage("doc", "*"); onpagehide = function () { parent.postMessage("hide", "*"); };<\/script>');
+    await make('iframe', 'srcdoc', '<script>parent.postMessage("doc", "*"); onpagehide = function () { parent.postMessage("hide", "*"); };<\\/script>');
     await step('isrcdoc1', function () { f.srcdoc = f.srcdoc; });
     await step('isrcdoc2', attribute('srcdoc'));
     await step('isrcdoc3', function () { f.src = 'k.html?isrcdoc'; });
