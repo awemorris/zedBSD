@@ -351,7 +351,7 @@ signal_stop_before_return(
  * call.
  *
  * An untraced process stops through process_stop_for_signal().  A traced
- * process finishes any open stop, offers the signal to its tracer, and acts
+ * process offers the signal to its tracer, in a stop of its own, and acts
  * on what the tracer chooses to deliver the way the return to user mode does:
  * zero drops it, a default stop signal stops the process with the saved
  * SIGCONT count, a blocked signal stays pending on the thread, and any other
@@ -370,7 +370,6 @@ signal_job_stop_current(
 	siginfo_t traced_info;
 	unsigned long irq;
 	enum signal_fatal fatal;
-	int stop_requested;
 	int delivered;
 	int ignored;
 	int is_stop;
@@ -394,14 +393,6 @@ signal_job_stop_current(
 		process_stop_for_signal(signo, continue_sequence);
 		return SIGNAL_JOB_STOP_DONE;
 	}
-
-	/*
-	 * A stop that is still open ends first, as a stop of its own, so
-	 * that the report below does not join it and take its signal.
-	 */
-	stop_requested = process_stop_requested(thread);
-	if (stop_requested != 0)
-		process_stop_current(0);
 
 	/* Reports the signal to the tracer, which says what to deliver. */
 	signal_fill_user_info(&traced_info, signo, info);
@@ -458,7 +449,7 @@ signal_job_stop_current(
 
 		spin_unlock_irqrestore(&process->lock, irq);
 
-		/* Keeps the stop completed so the call can resume. */
+		/* The call goes on; the signal is taken when it is unblocked. */
 		return SIGNAL_JOB_STOP_DONE;
 	}
 
@@ -858,6 +849,7 @@ kernel_user_return_handler(
 	/* Settings of a tracer that let go are taken back before user mode. */
 	(void)process_trace_withdraw_current();
 
+	/* A stop holds this thread whether or not it has a signal to take. */
 	if (process_stop_requested(curthread))
 		process_stop_current(0);
 	signal_deliver_on_user_return();

@@ -2478,6 +2478,7 @@ void page_frame_scrolls_note(struct page *page);
 
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
+void page_storage_flush(struct browser_instance *instance);
 void page_storage_release(struct wb_vector *areas);
 /* Copies the session areas of a view into another's (the origin's only, or all when origin is NULL), under the instance's storage lock. */
 int page_storage_copy_session(struct browser_instance *instance, const struct wb_vector *from, const char *origin, struct wb_vector *to);

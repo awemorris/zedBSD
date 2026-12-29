@@ -129,6 +129,7 @@ static struct process *process_adopter_locked(const struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
 static void trace_drop_attach_stop_locked(struct process *process);
 static void trace_withdraw_threads_locked(struct process *process);
+static void process_trace_answer_locked(struct process *process);
 static int process_trace_withdraw_current_locked(void);
 static int process_trace_return_dead_locked(struct process *child);
 static void process_trace_exit(struct process *process);
@@ -150,7 +151,7 @@ static int process_wait_traced_away_locked(const struct process *parent, pid_t s
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
 static void process_exit_notify_locked(struct process *process, struct process *parent);
 static void process_trace_autoreap_locked(struct process *process, struct process *parent);
-static void process_stop_locked(struct process *process, int signo);
+static int process_stop_locked(struct process *process, int signo);
 static void process_stop_begin_locked(struct process *process, int signo, unsigned continue_sequence);
 static void process_stop_notify(void *argument);
 static int process_continue_locked(struct process *process, int report_continued);
@@ -2321,7 +2322,7 @@ process_stop_current(
 	/* Stops, and comes back when the stop has ended. */
 	process_irq = spin_lock_irqsave(&process->lock);
 
-	process_stop_locked(process, signo);
+	(void)process_stop_locked(process, signo);
 
 	spin_unlock_irqrestore(&process->lock, process_irq);
 }
@@ -2470,16 +2471,21 @@ process_stop_begin_locked(
 /*
  * Stops the calling thread's process as process_stop_current() says.  The
  * caller holds the process lock, and holds it again when the stop has ended.
+ * Reports whether what a tracer that let go had set on this thread was taken
+ * back on the way.
  */
-static void
+static int
 process_stop_locked(
 	struct process *process,
 	int signo)
 {
 	struct process_stop_notification notification;
 	int notify;
+	int withdrawn;
+	int taken_back;
 
 	notify = 0;
+	taken_back = 0;
 
 	/*
 	 * A thread with a kill pending neither starts nor joins a stop, and
@@ -2488,7 +2494,7 @@ process_stop_locked(
 	 */
 	if (signal_kill_pending_locked(curthread)) {
 		(void)process_continue_locked(process, 0);
-		return;
+		return 0;
 	}
 
 	/*
@@ -2507,7 +2513,7 @@ process_stop_locked(
 	/* The first arrival starts the generation, unless there is none to start. */
 	if (!process->stop_requested) {
 		if (signo == 0 || process->state != PROCESS_RUNNING)
-			return;
+			return 0;
 
 		process_stop_begin_locked(process, signo,
 		    process->continue_sequence);
@@ -2547,7 +2553,9 @@ process_stop_locked(
 			 * counts: the stop is published only when every thread
 			 * has, so none of the next tracer's settings is taken.
 			 */
-			(void)process_trace_withdraw_current_locked();
+			withdrawn = process_trace_withdraw_current_locked();
+			if (withdrawn != 0)
+				taken_back = 1;
 			process->stop_ack_count++;
 		}
 
@@ -2610,7 +2618,12 @@ process_stop_locked(
 		sched_sleep_locked(0, &process->lock);
 
 	/* A tracer let go while the thread was held here, or in the stop. */
-	(void)process_trace_withdraw_current_locked();
+	withdrawn = process_trace_withdraw_current_locked();
+	if (withdrawn != 0)
+		taken_back = 1;
+
+	/* Succeeded: the stop is over for this thread. */
+	return taken_back;
 }
 
 /*
@@ -2654,6 +2667,14 @@ process_continue_locked(
 		process->stop_ack_count = 0;
 		if (report_continued && continued)
 			process->wait_continued = 1;
+
+		/*
+		 * The stop a thread recorded for its tracer ends here.  The
+		 * answer goes to that thread now, as the process's record is
+		 * free for the next stop, of any thread, from here on.
+		 */
+		if (process->trace_stopped)
+			process_trace_answer_locked(process);
 
 		/*
 		 * A tracer's request writes a thread's registers while it
@@ -4704,6 +4725,32 @@ trace_withdraw_threads_locked(
 }
 
 /*
+ * Gives the signal the tracer chose to the thread the stop was reported for,
+ * if that thread still waits for one, and frees the record.  The caller holds
+ * the process lock.
+ */
+static void
+process_trace_answer_locked(
+	struct process *process)
+{
+	struct thread *thread;
+
+	/* Gives the signal to the thread of the record, when it waits for one. */
+	for (thread = process->threads; thread != NULL;
+	     thread = thread->proc_next) {
+		if (thread->tid != process->trace_thread)
+			continue;
+		if (process->trace_signal >= 0 && thread->trace_answer < 0)
+			thread->trace_answer = process->trace_signal;
+		break;
+	}
+
+	/* The record is free for the next stop. */
+	process->trace_signal = -1;
+	process->trace_stopped = 0;
+}
+
+/*
  * Takes back what a tracer that has let go set on the calling thread, when it
  * is marked for that, and reports whether it was.  The caller holds the
  * process lock.
@@ -4990,6 +5037,17 @@ process_trace_request_end(
 	}
 
 	/*
+	 * A SIGCONT can end a stop after a request to continue it has begun
+	 * and before it has given its signal.  The signal is then given to the
+	 * thread here, while it still waits for this request to end.
+	 */
+	if (process->trace_requests == 0 &&
+	    process->traced &&
+	    !process->trace_stopped &&
+	    process->trace_signal >= 0)
+		process_trace_answer_locked(process);
+
+	/*
 	 * The last request of a stop that ended wakes the threads held in
 	 * process_stop_current().  A process still stopped is left asleep,
 	 * as the tracer's next request expects it.
@@ -5007,6 +5065,9 @@ process_trace_request_end(
 
 /*
  * Stops the calling process for its tracer.
+ *
+ * A stop already under way is finished first, so that each stop has its own
+ * record.  The tracer's answer is kept on the thread, apart from the record.
  */
 int
 process_trace_stop(
@@ -5018,6 +5079,8 @@ process_trace_stop(
 	struct thread *thread;
 	unsigned long irq;
 	int withdrawn;
+	int taken_back;
+	int kill_pending;
 	int delivered;
 
 	thread = curthread;
@@ -5028,7 +5091,7 @@ process_trace_stop(
 		return -1;
 
 	/*
-	 * The lock is held from the test for a tracer until the stop has
+	 * The lock is held from the last test for a tracer until the stop has
 	 * begun.  A tracer that dies then either is gone here, and nothing
 	 * happens, or finds the stop when it lets the process go and ends it.
 	 */
@@ -5038,19 +5101,50 @@ process_trace_stop(
 	withdrawn = process_trace_withdraw_current_locked();
 
 	/*
-	 * A step or a watched point was the doing of the tracer that let go:
-	 * the trap is discarded rather than stop for the next one or kill.
+	 * Finishes the stops under way, and leaves with the lock held and none
+	 * left.  The lock is let go while this thread sleeps in a stop, so what
+	 * allows a stop for the tracer is looked at again after each.  The loop
+	 * goes round again only when a further stop began before this thread
+	 * was done with the one before.  Each round sleeps until its stop is
+	 * ended by its tracer or a SIGCONT, so the loop does not spin, and a
+	 * kill or a retirement leaves it.
 	 */
-	if (withdrawn != 0 &&
-	    (kind == PTRACE_STOP_STEP || kind == PTRACE_STOP_WATCHPOINT)) {
-		spin_unlock_irqrestore(&process->lock, irq);
-		return 0;
-	}
+	for (;;) {
+		/*
+		 * A step or a watched point was the doing of the tracer that let
+		 * go: the trap is discarded rather than stop for the next one or
+		 * kill.
+		 */
+		if (withdrawn != 0 &&
+		    (kind == PTRACE_STOP_STEP || kind == PTRACE_STOP_WATCHPOINT)) {
+			spin_unlock_irqrestore(&process->lock, irq);
+			return 0;
+		}
 
-	/* Reports that nothing happened for a process nobody is tracing. */
-	if (!process->traced) {
-		spin_unlock_irqrestore(&process->lock, irq);
-		return -1;
+		/* Reports that nothing happened for a process nobody is tracing. */
+		if (!process->traced) {
+			spin_unlock_irqrestore(&process->lock, irq);
+			return -1;
+		}
+
+		/* The record is free once no stop is under way. */
+		if (!process->stop_requested)
+			break;
+
+		/* Joins the stop under way until it is over. */
+		taken_back = process_stop_locked(process, 0);
+		if (taken_back != 0)
+			withdrawn = 1;
+
+		/*
+		 * A thread that is to die, or that exec retires, records nothing
+		 * and drops the signal.
+		 */
+		kill_pending = signal_kill_pending_locked(thread);
+		if (kill_pending || thread->terminate_requested) {
+			spin_unlock_irqrestore(&process->lock, irq);
+			return 0;
+		}
 	}
 
 	/* Records why the stop happened, for the tracer to ask about. */
@@ -5058,6 +5152,7 @@ process_trace_stop(
 	process->trace_thread = thread->tid;
 	process->trace_signal = -1;
 	process->trace_stopped = 1;
+	thread->trace_answer = -1;
 
 	/*
 	 * A stop that carries no description of its signal still says which
@@ -5075,12 +5170,21 @@ process_trace_stop(
 	 * that caused the stop, which is what a debugger expects to read
 	 * out of the status.
 	 */
-	process_stop_locked(process, signo);
+	(void)process_stop_locked(process, signo);
+
+	/*
+	 * A stop that never began, or one this thread left before it ended,
+	 * was continued by nobody: the record is still this thread's, and is
+	 * put away here.
+	 */
+	if (process->trace_stopped && process->trace_thread == thread->tid) {
+		process->trace_signal = -1;
+		process->trace_stopped = 0;
+	}
 
 	/* Takes what the tracer said to deliver on the way out. */
-	delivered = process->trace_signal;
-	process->trace_signal = -1;
-	process->trace_stopped = 0;
+	delivered = thread->trace_answer;
+	thread->trace_answer = 0;
 
 	spin_unlock_irqrestore(&process->lock, irq);
 

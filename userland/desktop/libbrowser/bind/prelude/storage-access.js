@@ -92,11 +92,10 @@
 
     // ---- BroadcastChannel: a message goes to the open channels of its name in the windows the storage event is told to, and in this one
     // The open channels of this window in the order they were made, each { name, target: the channel, open }; a channel that closes leaves a new list.
-    var channels = [], BUFFER = ArrayBuffer;
+    var channels = [];
     // [a message as this window's own copy]; one the copy cannot carry goes as it is, and there is none when the window is gone.
-    // Only a message that takes a buffer away is copied: an empty one is given for that.
     function channelCopy(data) {
-      var copied = native.portCopy(data, [new BUFFER(0)], null, 'BroadcastChannel');
+      var copied = native.portCopy(data, null, null, 'BroadcastChannel');
       return copied === null ? [data] : copied;
     }
     // Fires a message at the first count channels of a list that have the name, each with a copy of its own, but not at the one that sent it.

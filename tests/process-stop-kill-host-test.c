@@ -1020,7 +1020,8 @@ test_traced_own_stop_records(void)
 /*
  * H15: a stop that a trace stop joined keeps the record the trace stop wrote:
  * the thread, the kind, the signal and the description are the ones of the
- * trace stop, and the stop that completes it does not replace them.
+ * trace stop, and the stop that completes it does not replace them.  The end of
+ * the stop frees the record for the next one.
  */
 static void
 test_traced_joined_stop_keeps_record(void)
@@ -1052,7 +1053,7 @@ test_traced_joined_stop_keeps_record(void)
 	CHECK(proc.trace_siginfo.si_signo == SIGTRAP);
 	CHECK(proc.trace_siginfo.si_code == 5);
 	CHECK(proc.trace_siginfo.si_pid == 99);
-	CHECK(proc.trace_stopped == 1);
+	CHECK(proc.trace_stopped == 0);
 }
 
 /* H16: a process nobody traces keeps its (unused) record as it was. */

@@ -112,13 +112,17 @@ struct cookie {
 
 /*
  * An instance's cookie jar: the cookies in the order they were first set
- * (one set again keeps its place), under the lock, and the storage queue their
- * records go to.  It lives as long as its instance; the instance's views
- * (and their loaders) are gone before it is closed.
+ * (one set again keeps its place), under the lock, the record keys whose
+ * startup reads failed (up to COOKIE_MAX, dynamically grown), and the
+ * storage queue their records go to.  It lives as long as its instance;
+ * the instance's views (and their loaders) are gone before it is closed.
  */
 struct net_cookie_jar {
 	struct cookie cookies[COOKIE_MAX];
 	size_t count;
+	char **unread_keys;
+	size_t unread_count;
+	size_t unread_capacity;
 	struct wb_mutex lock;
 	struct wb_storage_queue *queue;
 };
@@ -165,7 +169,11 @@ static int cookie_days_in_month(int year, int month);
 static void cookie_record(const struct cookie *cookie, struct wb_storage_cookie *record);
 static void cookie_choose_key(struct net_cookie_jar *jar, struct cookie *cookie);
 static int cookie_key_used(const struct net_cookie_jar *jar, const char *key);
-static void cookie_save(struct net_cookie_jar *jar, const struct cookie *cookie);
+static int cookie_save(struct net_cookie_jar *jar, const struct cookie *cookie);
+static void cookie_unread_add(struct net_cookie_jar *jar, const char *key);
+static size_t cookie_unread_index(const struct net_cookie_jar *jar, const char *key);
+static void cookie_unread_take(struct net_cookie_jar *jar, const char *key);
+static void cookie_unread_remove_for(struct net_cookie_jar *jar, const struct cookie *cookie);
 static char *cookie_copy(const char *text, size_t length);
 static void cookie_free(struct cookie *cookie);
 static void cookie_remove(struct net_cookie_jar *jar, size_t index, int forget);
@@ -188,9 +196,10 @@ static int cookie_shadows_secure(const struct net_cookie_jar *jar, const struct 
  *        nothing); borrowed until net_cookie_jar_close.
  * Records that do not decode, that have expired, that repeat a cookie
  * read before or that would pass the jar's limit are removed from the
- * storage.  A list or a read that fails leaves the jar with what was read
- * (an empty jar at worst).  Waits for the storage; the caller holds no
- * lock.  Returns 0, or ENOMEM (nothing is left open).
+ * storage.  A record whose read fails is skipped without removing it.
+ * A list or a read that fails leaves the jar with what was read (an empty
+ * jar at worst).  Waits for the storage; the caller holds no lock.
+ * Returns 0, or ENOMEM (nothing is left open).
  */
 int
 net_cookie_jar_open(
@@ -244,6 +253,11 @@ net_cookie_jar_close(
 	/* Each cookie's strings. */
 	for (index = 0; index < jar->count; index++)
 		cookie_free(&jar->cookies[index]);
+
+	/* Each remembered unread startup record key. */
+	for (index = 0; index < jar->unread_count; index++)
+		free(jar->unread_keys[index]);
+	free(jar->unread_keys);
 
 	/* Then the lock and the jar. */
 	wb_mutex_destroy(&jar->lock);
@@ -466,10 +480,10 @@ cookie_load_one(
 		return ENOMEM;
 	}
 
-	/* A record that could not be read is taken as absent and removed. */
+	/* A record that could not be read is skipped so a transient I/O error does not erase it, and its key is remembered. */
 	if (error != 0) {
+		cookie_unread_add(jar, key);
 		wb_buffer_release(&bytes);
-		(void)wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
 		return 0;
 	}
 
@@ -752,6 +766,8 @@ cookie_store(
 	int expired;
 	int matches;
 	int found;
+	int replaced;
+	int save_error;
 
 	/* A cookie with a control byte anywhere is ignored (RFC 6265bis, step 1 of the parsing of a Set-Cookie). */
 	if (cookie_has_control(header, length))
@@ -956,6 +972,7 @@ cookie_store(
 	}
 
 	/* A cookie of the same name, domain and path is replaced (or only removed when expired). */
+	replaced = 0;
 	for (index = 0; index < jar->count; index++) {
 		matches = cookie_same(&jar->cookies[index], &cookie);
 		if (!matches)
@@ -981,7 +998,18 @@ cookie_store(
 		} else {
 			cookie_remove(jar, index, 1);
 		}
+		replaced = 1;
 		break;
+	}
+
+	/*
+	 * When no loaded cookie matched and an expired or session cookie arrived,
+	 * remove any unreadable startup record with the same key so it cannot
+	 * come back on the next startup.
+	 */
+	if (replaced == 0 && jar->unread_count > 0) {
+		if (expired != 0 || cookie.expires == COOKIE_SESSION)
+			cookie_unread_remove_for(jar, &cookie);
 	}
 
 	/* An expired cookie is only removed. */
@@ -1007,9 +1035,12 @@ cookie_store(
 	kept = &jar->cookies[index];
 	jar->count++;
 
-	/* Its record is queued (a failure leaves it in memory only). */
-	if (kept->key[0] != '\0')
-		cookie_save(jar, kept);
+	/* Its record is queued (a failure leaves it in memory only); a queued write forgets any remembered unread key. */
+	if (kept->key[0] != '\0') {
+		save_error = cookie_save(jar, kept);
+		if (save_error == 0 && jar->unread_count > 0)
+			cookie_unread_take(jar, kept->key);
+	}
 
 	/* Enforces the per-domain limit, removing excess cookies from memory and storage. */
 	cookie_trim_domain(jar, kept->domain, now);
@@ -1704,9 +1735,9 @@ cookie_key_used(
  * Queues the write of a cookie's record under its key.  A record that
  * cannot be made or queued leaves the cookie in memory (it is written
  * again when it is set again); the queue keeps a backend's error for the
- * view to tell.
+ * view to tell.  Returns 0 when queued, or an errno value on failure.
  */
-static void
+static int
 cookie_save(
 	struct net_cookie_jar *jar,
 	const struct cookie *cookie)
@@ -1722,8 +1753,154 @@ cookie_save(
 
 	/* Queued for the storage thread, which writes it behind. */
 	if (error == 0)
-		(void)wb_storage_queue_write(jar->queue, BROWSER_STORAGE_COOKIES, cookie->key, bytes.data, bytes.length);
+		error = wb_storage_queue_write(jar->queue, BROWSER_STORAGE_COOKIES, cookie->key, bytes.data, bytes.length);
 	wb_buffer_release(&bytes);
+
+	/* Reports why the record could not be encoded or queued. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record write is queued. */
+	return 0;
+}
+
+/*
+ * Remembers the key of a startup cookie record that could not be read,
+ * up to COOKIE_MAX keys.  Out-of-memory skips remembering without failing.
+ */
+static void
+cookie_unread_add(
+	struct net_cookie_jar *jar,
+	const char *key)
+{
+	char **grown;
+	char *copy;
+	size_t index;
+	size_t capacity;
+
+	/* Enforces the jar's cookie count cap on remembered unread keys. */
+	if (jar->unread_count >= COOKIE_MAX)
+		return;
+
+	/* Ignores a key already remembered. */
+	index = cookie_unread_index(jar, key);
+	if (index != jar->unread_count)
+		return;
+
+	/* Grows the key pointer array when full; lack of memory skips remembering. */
+	if (jar->unread_count == jar->unread_capacity) {
+		capacity = 16U;
+		if (jar->unread_capacity > 0)
+			capacity = jar->unread_capacity * 2U;
+		if (capacity > COOKIE_MAX)
+			capacity = COOKIE_MAX;
+		grown = realloc(jar->unread_keys, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return;
+		jar->unread_keys = grown;
+		jar->unread_capacity = capacity;
+	}
+
+	/* Stores a copy of the key string; lack of memory skips remembering. */
+	copy = cookie_copy(key, strlen(key));
+	if (copy == NULL)
+		return;
+	jar->unread_keys[jar->unread_count] = copy;
+	jar->unread_count++;
+}
+
+/* Reports where key is among the jar's remembered unread keys (unread_count when it is not there). */
+static size_t
+cookie_unread_index(
+	const struct net_cookie_jar *jar,
+	const char *key)
+{
+	size_t index;
+	int differs;
+
+	/* The first remembered key that is the same. */
+	for (index = 0; index < jar->unread_count; index++) {
+		differs = strcmp(jar->unread_keys[index], key);
+		if (differs == 0)
+			return index;
+	}
+
+	/* Key was not among the remembered unread records. */
+	return jar->unread_count;
+}
+
+/* Forgets key from the jar's remembered unread keys, if present. */
+static void
+cookie_unread_take(
+	struct net_cookie_jar *jar,
+	const char *key)
+{
+	size_t index;
+
+	/* Nothing to forget for a key that is not remembered. */
+	index = cookie_unread_index(jar, key);
+	if (index == jar->unread_count)
+		return;
+
+	/* The last entry takes the forgotten one's slot. */
+	free(jar->unread_keys[index]);
+	jar->unread_count--;
+	if (index != jar->unread_count)
+		jar->unread_keys[index] = jar->unread_keys[jar->unread_count];
+}
+
+/*
+ * Computes the storage record key for cookie and, if that key was unreadable
+ * at startup and is not held by a loaded cookie, queues its removal.  The
+ * key is forgotten only when the removal is queued, so a refused removal is
+ * asked again by a later call.
+ */
+static void
+cookie_unread_remove_for(
+	struct net_cookie_jar *jar,
+	const struct cookie *cookie)
+{
+	struct wb_storage_cookie record;
+	struct wb_buffer original;
+	char key[BROWSER_STORAGE_KEY_MAX + 1];
+	unsigned collision;
+	unsigned max_collisions;
+	size_t index;
+	int used;
+	int error;
+
+	/* Builds the cookie's original key (domain, path, name). */
+	cookie_record(cookie, &record);
+	wb_buffer_init(&original);
+	error = wb_storage_cookie_original_key(&record, &original);
+	if (error != 0) {
+		wb_buffer_release(&original);
+		return;
+	}
+
+	/* Short keys encode uniquely at collision 0; long hashed keys probe up to COOKIE_COLLISIONS. */
+	max_collisions = COOKIE_COLLISIONS;
+	if (original.length <= BROWSER_STORAGE_KEY_MAX / 2U)
+		max_collisions = 1U;
+
+	/* Removes the first matching remembered unread key not owned by a loaded cookie. */
+	for (collision = 0; collision < max_collisions; collision++) {
+		error = wb_storage_key_text(original.data, original.length, collision, key);
+		if (error != 0)
+			break;
+		used = cookie_key_used(jar, key);
+		if (used != 0)
+			continue;
+		index = cookie_unread_index(jar, key);
+		if (index == jar->unread_count)
+			continue;
+		error = wb_storage_queue_remove(jar->queue, BROWSER_STORAGE_COOKIES, key);
+		if (error == 0)
+			cookie_unread_take(jar, key);
+		break;
+	}
+
+	wb_buffer_release(&original);
 }
 
 /* Copies a text into a new string. */

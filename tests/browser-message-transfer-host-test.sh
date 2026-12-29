@@ -154,7 +154,7 @@ detached | DataCloneError 0 | nothing
 getter | RangeError 4 | nothing
 uncloneable | DataCloneError 4 | nothing
 port | 0 back | port true 1 [1,2,3,4]
-iterable | sent | function function
+iterable | sentDataCloneError | nothing
 iterablebuffer | 0 | [1,2,3,4]
 bitmap | 4 2 | bitmap 2x2 [1,2,3,4]
 bitmaplisted | 4 2 | bitmap 2x2 [1,2,3,4]

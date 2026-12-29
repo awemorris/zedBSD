@@ -125,6 +125,7 @@ static void flex_grow(struct flex_item *items, size_t count, layout_unit availab
 static void flex_shrink(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
 static void flex_resolve(struct flex_item *items, size_t count, layout_unit available, layout_unit gap);
 static int flex_lay_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
+static int flex_lays_for_sizes(const struct layout_tree *tree, const struct layout_box *box, const struct layout_box *child, int row);
 static int flex_lay_sized(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row);
 static int flex_relay_cross(struct layout_tree *tree, struct layout_box *box, struct flex_item *items, size_t count, int row, layout_unit line_cross, layout_unit percentage_basis);
 static int flex_relay_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit line_cross, layout_unit percentage_basis);
@@ -338,8 +339,9 @@ flex_memo_state(
 	copy.reuse_float_entry = 0;
 	copy.rise = 0;
 
-	/* The widths kept of its content are a cache under its own key, whose places change with its use. */
+	/* The widths kept of its content are a cache under their own keys, whose places change with their use. */
 	memset(copy.max_content, 0, sizeof(copy.max_content));
+	memset(copy.min_content, 0, sizeof(copy.min_content));
 	copy.min_content_asked = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
@@ -537,8 +539,9 @@ flex_memo_height_free(
  * items of a flex container or children of display: contents it reaches (the definite main and cross sizes pass
  * on to them; forced says the box is one of those).  Below a block of a height that is auto or a length it does
  * not reach, and a box out of the flow has its containing block the same at the same height.  A size that is a
- * percentage, a replaced box or one with a ratio, or a layout that is not the block and flex layout of the
- * plain horizontal flow in what it reaches reads it.
+ * percentage, a replaced box or one with a ratio that the height reaches (a block of a box that the height does
+ * not pass on to all its children takes its ratio's height from its own width), or a layout that is not the
+ * block and flex layout of the plain horizontal flow in what it reaches reads it.
  */
 static int
 flex_definite_free(
@@ -548,6 +551,7 @@ flex_definite_free(
 {
 	const struct layout_box *child;
 	int passes;
+	int gap_free;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
@@ -584,11 +588,26 @@ flex_definite_free(
 		passes = 2;
 	if (passes == 0)
 		return 1;
+
+	/* A row gap in percentages is of the height the box is given, so a box that passes it to all its children reads it. */
+	if (passes == 2 && box->style->display != CSS_DISPLAY_CONTENTS) {
+		gap_free = flex_memo_length_free(&box->style->row_gap);
+		if (!gap_free)
+			return 0;
+	}
+
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow)
 			continue;
-		if (child->replaced || child->style->aspect_ratio > 0.0f)
+		if (child->replaced)
 			return 0;
+
+		/* A ratio reads the height where the box passes it to all its children; a block of another does not. */
+		if (child->style->aspect_ratio > 0.0f) {
+			if (passes == 2 || child->kind != LAYOUT_BLOCK)
+				return 0;
+		}
+
 		if (!flex_memo_length_free(&child->style->height) || !flex_memo_length_free(&child->style->min_height) ||
 		    !flex_memo_length_free(&child->style->max_height) || !flex_memo_length_free(&child->style->flex_basis))
 			return 0;
@@ -956,17 +975,9 @@ flex_pack_box(
 		copy.y = 0;
 	}
 
-	/* What a box keeps of its intrinsic widths is a cache under its own key, so it may differ without the layout differing. */
+	/* What a box keeps of its intrinsic widths is a cache under its own keys, so it may differ without the layout differing. */
 	memset(copy.max_content, 0, sizeof(copy.max_content));
-	copy.min_content = 0;
-	copy.min_content_known = 0;
-	memset(copy.min_content_sizes, 0, sizeof(copy.min_content_sizes));
-	copy.min_content_sizing = 0;
-	copy.min_content_ratio = 0.0f;
-	copy.min_content_containing = 0;
-	copy.min_content_definite = 0;
-	copy.min_content_indefinite = 0;
-	copy.min_content_box = 0;
+	memset(copy.min_content, 0, sizeof(copy.min_content));
 	copy.min_content_asked = 0;
 
 	/*
@@ -1176,15 +1187,8 @@ flex_memo_out_take(
 	out->table_caption_top = child->table_caption_top;
 	out->table_caption_bottom = child->table_caption_bottom;
 	/* The narrowest width of the content only where this layout measured it: one that does not leaves the box's. */
-	out->min_content = child->min_content;
-	out->min_content_known = child->min_content_asked && child->min_content_known;
-	memcpy(out->min_content_sizes, child->min_content_sizes, sizeof(out->min_content_sizes));
-	out->min_content_sizing = child->min_content_sizing;
-	out->min_content_ratio = child->min_content_ratio;
-	out->min_content_containing = child->min_content_containing;
-	out->min_content_definite = child->min_content_definite;
-	out->min_content_indefinite = child->min_content_indefinite;
-	out->min_content_box = child->min_content_box;
+	out->min_content = child->min_content[0];
+	out->min_content.known = child->min_content_asked && child->min_content[0].known;
 	out->recorded = tree->cached && child->reuse_recorded;
 }
 
@@ -1208,17 +1212,9 @@ flex_memo_out_apply(
 	child->table_caption_bottom = out->table_caption_bottom;
 
 	/* The narrowest width the entry's layout measured; an entry that has none leaves what the box keeps. */
-	if (!out->min_content_known)
+	if (!out->min_content.known)
 		return;
-	child->min_content = out->min_content;
-	child->min_content_known = 1;
-	memcpy(child->min_content_sizes, out->min_content_sizes, sizeof(out->min_content_sizes));
-	child->min_content_sizing = out->min_content_sizing;
-	child->min_content_ratio = out->min_content_ratio;
-	child->min_content_containing = out->min_content_containing;
-	child->min_content_definite = out->min_content_definite;
-	child->min_content_indefinite = out->min_content_indefinite;
-	child->min_content_box = out->min_content_box;
+	child->min_content[0] = out->min_content;
 }
 
 /* Makes the margins across of an item that are auto come out as zero, and tells whether it changed one. */
@@ -1607,11 +1603,12 @@ flex_memo_answer_check(
 	    a->first_baseline == b->first_baseline && a->last_baseline == b->last_baseline && a->grid_content == b->grid_content &&
 	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline &&
 	    a->table_caption_top == b->table_caption_top && a->table_caption_bottom == b->table_caption_bottom &&
-	    (!a->min_content_known || (b->min_content_known && a->min_content == b->min_content && (!table || a->min_content_box == b->min_content_box))))
+	    (!a->min_content.known || (b->min_content.known && a->min_content.width == b->min_content.width &&
+	    (!table || a->min_content.box == b->min_content.box))))
 		return;
 	fprintf(stderr, "layout memo: an answer to a size query differs (%d by %d, base %d %d %u, narrowest %d %d %d; made %d by %d, base %d %d %u, narrowest %d %d %d)\n",
-	    a->width, a->height, a->first_baseline, a->last_baseline, a->baselines, a->min_content_known, a->min_content, a->min_content_box,
-	    b->width, b->height, b->first_baseline, b->last_baseline, b->baselines, b->min_content_known, b->min_content, b->min_content_box);
+	    a->width, a->height, a->first_baseline, a->last_baseline, a->baselines, a->min_content.known, a->min_content.width, a->min_content.box,
+	    b->width, b->height, b->first_baseline, b->last_baseline, b->baselines, b->min_content.known, b->min_content.width, b->min_content.box);
 	abort();
 }
 
@@ -1816,6 +1813,7 @@ flex_layout(
 	int flex;
 	int row;
 	int wrap;
+	int sized;
 	int error;
 
 	/* The children out of the flow have their static place at the content box's corner. */
@@ -1998,7 +1996,16 @@ flex_layout(
 		column_after[0] = column_after[1] = 0;
 		for (index = start; index < end; index++) {
 			began = layout_profile_start(profile);
+
+			/*
+			 * As in a grid (grid_relays), an item sure to be laid out again at
+			 * its line's height is asked only for its sizes, so that a nest is
+			 * not laid out twice at each level.
+			 */
+			sized = flex_lays_for_sizes(tree, box, items[index].box, row);
+			tree->sizing += sized;
 			error = flex_lay_item(tree, box, &items[index], row);
+			tree->sizing -= sized;
 			layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 			if (error != 0) {
 				free(lines);
@@ -3169,7 +3176,7 @@ flex_base_size(
 		error = layout_narrowest(tree, child, &least);
 		if (error != 0)
 			return error;
-		least = child->min_content_box;
+		least = child->min_content[0].box;
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			least += item->frame;
 		if (item->minimum < least - (own->box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0))
@@ -4191,8 +4198,20 @@ flex_ratio_minimum(
 		own->min_height.unit = CSS_UNIT_AUTO;
 		own->max_height.unit = CSS_UNIT_NONE;
 
-		/* Lay out the content with no preferred or constrained main size. */
-		error = layout_block(tree, child, container->width);
+		/*
+		 * Lay out the content with no preferred or constrained main size.
+		 * Only the height is read, so the layout is asked for sizes and
+		 * kept in the item's record.  A width being measured walks the
+		 * content the box holds, which an answer from the record does not
+		 * leave as a layout does, so the box is laid out then.
+		 */
+		if (tree->measuring == 0) {
+			tree->sizing++;
+			error = flex_item_layout(tree, child, 0, container->width, 0, NULL);
+			tree->sizing--;
+		} else {
+			error = layout_block(tree, child, container->width);
+		}
 		least = child->height;
 		own->height = saved_height;
 		own->min_height = saved_minimum;
@@ -4203,6 +4222,10 @@ flex_ratio_minimum(
 	own->aspect_ratio = saved_ratio;
 	if (error != 0)
 		return error;
+
+	/* The width of the content, read once the item has its own style back. */
+	if (!row)
+		flex_memo_keep_inner(tree, child);
 
 	/*
 	 * A column item's height that is a keyword is the one the ratio gives,
@@ -4870,6 +4893,52 @@ flex_lay_item(
 
 	/* Succeeded: the item is laid out at its size. */
 	return 0;
+}
+
+/*
+ * Tells whether a row item's first layout is asked only for its sizes: the
+ * item is sure to be laid out again at its line's height (flex_relay_item),
+ * as it is stretched to it.  The stretch then leaves its layout out only of a
+ * box that is neither sized nor hollow (flex_relay_cross_item), so an item
+ * asked for its sizes is laid out in full there.  Any other item is laid out in
+ * full at once.
+ */
+static int
+flex_lays_for_sizes(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_box *child,
+	int row)
+{
+	const struct css_style *style;
+	int usable;
+	int align;
+
+	/* Only in a row laid out for its content: nothing asking only for sizes or a width, no columns, no replay off. */
+	if (!row)
+		return 0;
+	if (tree->sizing != 0 || tree->measuring != 0 || tree->in_columns != 0 || tree->replay_off != 0)
+		return 0;
+
+	/* Only an item the record holds, which is not a picture. */
+	if (child->replaced)
+		return 0;
+	usable = flex_memo_usable(tree, child);
+	if (!usable)
+		return 0;
+
+	/* Stretched to the line's height: an auto height, stretched across, and no auto margin that takes the room instead. */
+	style = child->style;
+	if (style->height.unit != CSS_UNIT_AUTO)
+		return 0;
+	align = flex_align_of(box, child);
+	if (align != CSS_ALIGN_STRETCH)
+		return 0;
+	if (style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
+		return 0;
+
+	/* Succeeded: it is laid out again at the line's height. */
+	return 1;
 }
 
 /*
