@@ -1143,10 +1143,12 @@ __pthread_fork_prepare(
 
 	/*
 	 * Holds the environment and heap locks across fork() so the child
-	 * inherits consistent tables and allocator state.  Environment precedes
-	 * heap because setenv/putenv allocate under environment_lock.  Only
-	 * leaf libc spin-lock hooks (__stdlib_fork_prepare() and
-	 * __libc_atomic_fork_prepare()) run after heap_lock is taken.
+	 * inherits consistent tables and allocator state.  setenv and putenv
+	 * allocate outside environment_lock, so neither lock nests inside
+	 * the other; environment_lock still precedes heap_lock here to match
+	 * the reverse unlock order below.  Only leaf libc spin-lock hooks
+	 * (__stdlib_fork_prepare() and __libc_atomic_fork_prepare()) run after
+	 * heap_lock is taken.
 	 *
 	 * A process that never created a thread takes neither: nothing changes
 	 * the tables meanwhile, and a signal handler that forks may have

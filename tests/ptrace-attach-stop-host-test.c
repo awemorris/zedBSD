@@ -1564,6 +1564,159 @@ test_left_record(void)
 	CHECK(!target.trace_stopped && target.trace_signal == -1);
 }
 
+/*
+ * Checks that when a tracer exits while holding init (pid 1) attached, either
+ * with no original parent or after init's original parent exited, init is
+ * reparented to process0 rather than to itself, with no waitpid cycle and one
+ * entry in process0's child list.
+ */
+static void
+test_init_traced_exit(void)
+{
+	static struct process init_proc;
+	static struct thread init_thread;
+	struct process *cursor;
+	unsigned long tree_irq;
+	unsigned count;
+
+	/* Case (a): init has process0 as original parent; tracer exits without detaching. */
+	case_name = "init traced exit (a)";
+	world_init();
+	kern_memset(&init_proc, 0, sizeof(init_proc));
+	kern_memset(&init_thread, 0, sizeof(init_thread));
+	kern_memset(&process0, 0, sizeof(process0));
+	init_proc.pid = 1;
+	init_proc.session = 1;
+	init_proc.pgrp = 1;
+	init_proc.state = PROCESS_RUNNING;
+	init_proc.trace_signal = -1;
+	refcount_init(&init_proc.refs, 1000);
+	init_proc.threads = &init_thread;
+	init_thread.proc = &init_proc;
+	init_thread.tid = 100;
+	init_thread.state = THREAD_RUNNING;
+	init_thread.task = (struct task *)&init_thread;
+
+	init_proc.parent = &process0;
+	process0.children = &init_proc;
+	target.all_next = &init_proc;
+	process_test_set_registry(&shell);
+
+	CHECK(process_trace_attach(&init_proc, &debugger, NULL) == 0);
+	CHECK(init_proc.traced && init_proc.parent == &debugger);
+
+	process_trace_exit(&debugger);
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_trace_orphan_locked(&debugger);
+	reparent_children(&debugger);
+	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
+
+	CHECK(!init_proc.traced);
+	CHECK(init_proc.parent == &process0);
+	CHECK(init_proc.children == NULL);
+	CHECK(debugger.children == NULL);
+	count = 0;
+	for (cursor = process0.children; cursor != NULL; cursor = cursor->sibling) {
+		if (cursor == &init_proc)
+			count++;
+		CHECK(count <= 1U);
+	}
+	CHECK(count == 1U);
+	process0.children = NULL;
+
+	/* Case (b): init's original parent exits while init is traced, then tracer exits. */
+	case_name = "init traced exit (b)";
+	world_init();
+	kern_memset(&init_proc, 0, sizeof(init_proc));
+	kern_memset(&init_thread, 0, sizeof(init_thread));
+	kern_memset(&process0, 0, sizeof(process0));
+	init_proc.pid = 1;
+	init_proc.session = 1;
+	init_proc.pgrp = 1;
+	init_proc.state = PROCESS_RUNNING;
+	init_proc.trace_signal = -1;
+	refcount_init(&init_proc.refs, 1000);
+	init_proc.threads = &init_thread;
+	init_thread.proc = &init_proc;
+	init_thread.tid = 100;
+	init_thread.state = THREAD_RUNNING;
+	init_thread.task = (struct task *)&init_thread;
+
+	init_proc.parent = &shell;
+	init_proc.sibling = shell.children;
+	shell.children = &init_proc;
+	target.all_next = &init_proc;
+	process_test_set_registry(&shell);
+
+	CHECK(process_trace_attach(&init_proc, &debugger, NULL) == 0);
+	CHECK(init_proc.trace_parent == &shell);
+
+	/* Original parent exits first while debugger holds init. */
+	process_trace_exit(&shell);
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_trace_orphan_locked(&shell);
+	reparent_children(&shell);
+	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
+	CHECK(init_proc.trace_parent == NULL);
+
+	/* Debugger exits without detaching init. */
+	process_trace_exit(&debugger);
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_trace_orphan_locked(&debugger);
+	reparent_children(&debugger);
+	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
+
+	CHECK(!init_proc.traced);
+	CHECK(init_proc.parent == &process0);
+	CHECK(init_proc.children == &target);
+	CHECK(target.parent == &init_proc);
+	CHECK(target.sibling == NULL);
+	count = 0;
+	for (cursor = process0.children; cursor != NULL; cursor = cursor->sibling) {
+		if (cursor == &init_proc)
+			count++;
+		CHECK(count <= 1U);
+	}
+	CHECK(count == 1U);
+	process0.children = NULL;
+
+	/* Case (c): reparent_children gives init to process0 and normal child to init. */
+	case_name = "reparent mixed init and child";
+	world_init();
+	kern_memset(&init_proc, 0, sizeof(init_proc));
+	kern_memset(&init_thread, 0, sizeof(init_thread));
+	kern_memset(&process0, 0, sizeof(process0));
+	init_proc.pid = 1;
+	init_proc.session = 1;
+	init_proc.pgrp = 1;
+	init_proc.state = PROCESS_RUNNING;
+	init_proc.trace_signal = -1;
+	refcount_init(&init_proc.refs, 1000);
+	init_proc.threads = &init_thread;
+	init_thread.proc = &init_proc;
+	init_thread.tid = 100;
+	init_thread.state = THREAD_RUNNING;
+	init_thread.task = (struct task *)&init_thread;
+
+	shell.children = NULL;
+	target.parent = &debugger;
+	target.sibling = &init_proc;
+	init_proc.parent = &debugger;
+	debugger.children = &target;
+	target.all_next = &init_proc;
+	process_test_set_registry(&shell);
+
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	reparent_children(&debugger);
+	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
+
+	CHECK(init_proc.parent == &process0);
+	CHECK(target.parent == &init_proc);
+	CHECK(process0.children == &init_proc);
+	CHECK(init_proc.children == &target);
+	process0.children = NULL;
+}
+
 int
 main(void)
 {
@@ -1592,6 +1745,7 @@ main(void)
 	test_answers_kept();
 	test_request_answer();
 	test_left_record();
+	test_init_traced_exit();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }
