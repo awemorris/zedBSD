@@ -1,0 +1,63 @@
+.TH LSOF 1
+.SH NAME
+lsof \- list open files
+.SH SYNOPSIS
+\fBlsof\fR [\fB\-a\fR] [\fB\-c\fR \fIcommand\fR] [\fB\-i\fR[\fB4\fR|\fB6\fR][\fBTCP\fR|\fBUDP\fR][\fB@\fR\fIhost\fR][\fB:\fR\fIport\fR]] [\fB\-n\fR] [\fB\-P\fR] [\fB\-p\fR \fIpid\fR] [\fB\-t\fR] [\fB\-u\fR \fIuser\fR] [\fB\-V\fR] [\fB+D\fR \fIdir\fR] [\fB\-h\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+List open files, working and root directories, file\-backed memory mappings, pipes, and sockets held by processes. Only processes whose effective user ID matches the caller, or all processes when run by the super\-user, can be inspected.
+.PP
+The output columns are \fBCOMMAND\fR, \fBPID\fR, \fBUSER\fR, \fBFD\fR, \fBTYPE\fR, \fBDEVICE\fR, \fBSIZE/OFF\fR, \fBNODE\fR, and \fBNAME\fR.
+.PP
+\fBFD\fR is \fBcwd\fR for the current working directory, \fBrtd\fR for the root directory, \fBtxt\fR for an executable file mapping, \fBmem\fR for a non\-executable file mapping, or a descriptor number followed by \fBr\fR (read), \fBw\fR (write), or \fBu\fR (read\-write), and optionally a lock letter: \fBR\fR (whole\-file read lock), \fBr\fR (range read lock), \fBW\fR (whole\-file write lock), or \fBw\fR (range write lock).
+.PP
+\fBTYPE\fR is one of \fBREG\fR, \fBDIR\fR, \fBCHR\fR, \fBBLK\fR, \fBFIFO\fR, \fBunix\fR, \fBIPv4\fR, \fBIPv6\fR, or \fBHANDLE\fR. Control characters in command names and paths are escaped in octal as \fB\\\fR\fIooo\fR.
+.SH OPTIONS
+.TP
+\fB\-a\fR
+Combine active selection options with logical AND instead of logical OR.
+.TP
+\fB\-c\fR \fIcommand\fR
+Select processes whose command name begins with any comma\-separated prefix in \fIcommand\fR.
+.TP
+\fB\-i\fR[\fB4\fR|\fB6\fR][\fBTCP\fR|\fBUDP\fR][\fB@\fR\fIhost\fR][\fB:\fR\fIport\fR]
+Select Internet sockets. \fB4\fR or \fB6\fR chooses IPv4 or IPv6, \fBTCP\fR or \fBUDP\fR chooses the transport protocol, \fB@\fR\fIhost\fR matches a numeric IPv4 or IPv6 address (brackets around IPv6 when followed by a port), and \fB:\fR\fIport\fR matches a numeric port or \fIlow\fR\fB\-\fR\fIhigh\fR range. Host and service name resolution is not performed.
+.TP
+\fB\-n\fR
+Do not resolve host addresses to names (numeric output is already the default).
+.TP
+\fB\-P\fR
+Do not resolve port numbers to service names (numeric output is already the default).
+.TP
+\fB\-p\fR \fIpid\fR
+Select processes matching any comma\-separated process ID in \fIpid\fR.
+.TP
+\fB\-t\fR
+Write only matching process IDs, one per line, without headings.
+.TP
+\fB\-u\fR \fIuser\fR
+Select processes whose user ID matches any comma\-separated user name or numeric UID in \fIuser\fR.
+.TP
+\fB\-V\fR
+Report on standard error how many processes could not be inspected because permission was denied.
+.TP
+\fB+D\fR \fIdir\fR
+Select open files matching entries found recursively under \fIdir\fR without following symbolic links.
+.TP
+\fB\-h\fR
+Write usage information and exit.
+.PP
+File operands match open files with the same device and inode; when an operand is a mount root directory, every open file on that device is matched.
+.SH FILES
+.TP
+\fB/dev/system\fR
+Queried for the process list and each process's open files and mappings.
+.SH EXIT STATUS
+.TP
+0
+At least one matching entry was written, or \fB\-h\fR succeeded.
+.TP
+1
+No matching entries were found, an option or operand was invalid, a collection limit was exceeded, or an error occurred.
+.SH SEE ALSO
+.BR fuser (1),
+.BR ps (1)
