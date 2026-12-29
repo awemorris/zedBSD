@@ -5654,7 +5654,7 @@ drop_start(
 	buf_get_stats(&stats);
 	model->other_buffers = stats.buffers;
 	model->other_dirty = stats.dirty_bytes;
-	model->random = 20261230U;
+	model->random = 12345U;
 }
 
 /* Reads one block of a line through the cache. */
