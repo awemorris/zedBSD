@@ -3758,22 +3758,94 @@ css_engine_sheet(
 }
 
 /*
- * Tells whether one of the engine's sheets belongs to a shadow tree.
+ * Tells whether the @font-face rules of one of the engine's sheets are the
+ * document's: not those of a shadow tree's sheet, and not while one of the
+ * sheet's media lists does not hold (a rule's own @media is its user's to
+ * test).
  */
 int
-css_engine_sheet_in_shadow(
+css_engine_sheet_fonts(
 	const struct css_engine *engine,
 	size_t index)
 {
 	const struct cascade_sheet *entry;
+	struct css_media_env env;
+	size_t list;
+	int holds;
 
-	/* Reads the sheet's tree scope (non-NULL only for a shadow root). */
+	/* A shadow tree's faces are used nowhere. */
 	entry = wb_vector_at(&engine->sheets, index);
 	if (entry->scope != NULL)
+		return 0;
+
+	/* Most sheets have no media list. */
+	if (entry->media_count == 0)
 		return 1;
 
-	/* Reports a document-tree sheet. */
-	return 0;
+	/* Every list of the sheet's (its element's and its imports'). */
+	cascade_media_env(engine, &env);
+	for (list = 0; list < entry->media_count; list++) {
+		holds = css_media_matches(entry->media[list], &env);
+		if (!holds)
+			return 0;
+	}
+
+	/* Succeeded: the sheet's faces are the document's. */
+	return 1;
+}
+
+/*
+ * A mark of what the media that decide the document's @font-face rules answer
+ * now: of the sheets of the document tree with such rules, each sheet's media
+ * lists and each rule's @media.  It differs when an answer changes (short of
+ * a hash collision); 0 when no media decides any.
+ */
+uint64_t
+css_engine_font_media(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *entry;
+	const struct css_font_face *face;
+	uint64_t hash;
+	size_t index;
+	size_t number;
+	size_t faces;
+	int answer;
+	int mixed;
+
+	/* The sheets of the document tree that have faces; most engines have none. */
+	hash = 0xcbf29ce484222325ULL;
+	mixed = 0;
+	for (index = 0; index < engine->sheets.count; index++) {
+		entry = wb_vector_at(&engine->sheets, index);
+		faces = css_sheet_font_face_count(entry->sheet);
+		if (entry->scope != NULL || faces == 0)
+			continue;
+
+		/* The sheet's own answer, when lists decide it. */
+		if (entry->media_count != 0) {
+			answer = css_engine_sheet_fonts(engine, index);
+			hash = (hash ^ (uint64_t)(answer + 1)) * 0x100000001b3ULL;
+			mixed = 1;
+		}
+
+		/* Each rule's @media. */
+		for (number = 0; number < faces; number++) {
+			face = css_sheet_font_face(entry->sheet, number);
+			if (face->media == NULL)
+				continue;
+			answer = css_engine_media_holds(engine, face->media);
+			hash = (hash ^ (uint64_t)(answer + 1)) * 0x100000001b3ULL;
+			mixed = 1;
+		}
+	}
+
+	/* Nothing a media decides. */
+	if (!mixed)
+		return 0;
+
+	/* Succeeded: the answers' mark. */
+	return hash;
 }
 
 /*
