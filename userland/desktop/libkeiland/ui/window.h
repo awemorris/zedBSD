@@ -674,6 +674,9 @@ struct kl_window {
 	char *drop_names[KEIUI_OFFER_TYPES];
 	unsigned drop_name_count;
 
+	/* The milliseconds the reads of the drop have waited for its source, all of them together. */
+	uint64_t drop_read_ms;
+
 	/*
 	 * A pen tablet (tablet.c, WS131 p018): the manager and the seat's
 	 * tablets (NULL until kl_window_accept_tablet), and the tools.
