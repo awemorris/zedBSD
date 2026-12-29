@@ -79,7 +79,7 @@ static void hosts_glass(struct rdp_hosts_window *w);
 static void hosts_present(struct rdp_hosts_window *w, const struct kl_rect *parts, unsigned count);
 static void hosts_act(struct rdp_hosts_window *w, enum hosts_action action);
 static void hosts_connect(struct rdp_hosts_window *w);
-static void hosts_save(struct rdp_hosts_window *w);
+static int hosts_save(struct rdp_hosts_window *w);
 static void hosts_delete(struct rdp_hosts_window *w);
 static void hosts_read_report(struct rdp_hosts_window *w, int error, const struct rdp_host_list *list);
 static void hosts_report(struct rdp_hosts_window *w, const char *words, int error);
@@ -576,13 +576,17 @@ hosts_act(
 	struct rdp_hosts_window *w,
 	enum hosts_action action)
 {
-	/* Each choice; the window is drawn again after it. */
+	int closed;
+
+	/* Each choice; the window is drawn again after it, unless it closed. */
 	switch (action) {
 	case HOSTS_ACTION_CONNECT:
 		hosts_connect(w);
 		break;
 	case HOSTS_ACTION_SAVE:
-		hosts_save(w);
+		closed = hosts_save(w);
+		if (closed != 0)
+			return;
 		break;
 	case HOSTS_ACTION_DELETE:
 		hosts_delete(w);
@@ -634,8 +638,11 @@ hosts_connect(
 	hosts_view_wipe_password(&w->view);
 }
 
-/* Writes the fields' connection into the file, in place of the one shown or at the end. */
-static void
+/*
+ * Writes the fields' connection into the file, in place of the one shown or at
+ * the end.  Returns 1 when the window was closed after saving, else 0.
+ */
+static int
 hosts_save(
 	struct rdp_hosts_window *w)
 {
@@ -649,13 +656,13 @@ hosts_save(
 	error = hosts_view_entry(&w->view, &entry);
 	OPENSSL_cleanse(entry.password, sizeof(entry.password));
 	if (error != 0)
-		return;
+		return 0;
 
 	/* The file as it is now. */
 	error = rdp_store_hosts_load(w->app->folder, &list);
 	if (error != 0 || list.dropped != 0U) {
 		hosts_read_report(w, error, &list);
-		return;
+		return 0;
 	}
 
 	/* The connection shown, as it was read; one no longer there is added again. */
@@ -665,7 +672,7 @@ hosts_save(
 	if (index < 0) {
 		if (list.count >= RDP_HOSTS_MAX) {
 			(void)snprintf(w->view.message, sizeof(w->view.message), "%s", kl_tr("The list of connections is full."));
-			return;
+			return 0;
 		}
 		index = (long)list.count;
 		list.count++;
@@ -676,11 +683,16 @@ hosts_save(
 	error = rdp_store_hosts_save(w->app->folder, &list);
 	if (error != 0) {
 		hosts_report(w, kl_tr("The connections could not be saved: {1}"), error);
-		return;
+		return 0;
 	}
 	action = hosts_view_saved(&w->view, &list, index);
-	if (action == HOSTS_ACTION_CLOSE)
+	if (action == HOSTS_ACTION_CLOSE) {
 		rdp_hosts_window_close(w->app);
+		return 1;
+	}
+
+	/* Succeeded: the window remains open with the saved list. */
+	return 0;
 }
 
 /* Takes the connection shown out of the file. */

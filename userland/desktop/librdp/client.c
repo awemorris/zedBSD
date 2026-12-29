@@ -136,6 +136,8 @@ rdp_client_connect(
 		return RDP_ERR_INVAL;
 	if (client->state != RDP_CLI_INIT)
 		return RDP_ERR_STATE;
+	if (cfg->width > RDP_MAX_DIMENSION || cfg->height > RDP_MAX_DIMENSION)
+		return RDP_ERR_INVAL;
 
 	/* Stores connection configuration strings locally. */
 	copy_str(client->domain_buf, sizeof(client->domain_buf), cfg->domain);
@@ -501,8 +503,11 @@ rdp_client_request_resize(
 	uint32_t height)
 {
 	struct rdp_buf disp;
+	int valid;
 	int error;
-	if (client == NULL || width == 0U || height == 0U)
+
+	valid = rdp_dimensions_valid(width, height);
+	if (client == NULL || valid == 0)
 		return RDP_ERR_INVAL;
 	if (client->state != RDP_CLI_CONNECTED || client->has_disp_dynvc == 0)
 		return RDP_ERR_STATE;
@@ -729,6 +734,8 @@ handle_tpkt_packet(
 	const uint8_t *dt_pay;
 	size_t dt_len;
 	int error;
+	if (c->state == RDP_CLI_DISCONNECTED)
+		return RDP_ERR_STATE;
 	error = rdp_x224_decode(tpdu, len, &neg, &dt_pay, &dt_len);
 	if (error != RDP_OK)
 		return error;
@@ -870,6 +877,7 @@ handle_io_pdu(
 	const uint8_t *body;
 	size_t body_len;
 	int error;
+	int valid;
 	int header;
 	if (c->state == RDP_CLI_WAIT_LICENSE) {
 		error = rdp_sec_decode_license_valid(data, len);
@@ -893,7 +901,13 @@ handle_io_pdu(
 			return error;
 		}
 		c->share_id = act.share_id;
-		if (act.width > 0U && act.height > 0U) {
+		if (act.width != 0U || act.height != 0U) {
+			/* Rejects server desktop dimensions outside the permitted range. */
+			valid = rdp_dimensions_valid(act.width, act.height);
+			if (valid == 0) {
+				c->state = RDP_CLI_DISCONNECTED;
+				return RDP_ERR_PROTO;
+			}
 			c->cfg.width = act.width;
 			c->cfg.height = act.height;
 		}
@@ -944,6 +958,12 @@ handle_io_pdu(
 	UNUSED_PARAMETER(share_id);
 	if (pdu_type == RDP_PDUTYPE_DATAPDU && pdu_type2 == RDP_PDUTYPE2_FONTMAP) {
 		if (c->state == RDP_CLI_WAIT_FINALIZE) {
+			/* Verifies negotiated desktop dimensions before activating the session. */
+			valid = rdp_dimensions_valid(c->cfg.width, c->cfg.height);
+			if (valid == 0) {
+				c->state = RDP_CLI_DISCONNECTED;
+				return RDP_ERR_PROTO;
+			}
 			c->state = RDP_CLI_CONNECTED;
 			if (c->cb.on_connected != NULL)
 				c->cb.on_connected(c->user, c->cfg.width,
@@ -1037,10 +1057,15 @@ handle_gfx_pdu(
 	uint32_t ver;
 	uint32_t w;
 	uint32_t h;
+	uint16_t surf_id;
+	uint16_t surf_w;
+	uint16_t surf_h;
+	uint8_t pix_fmt;
 	uint32_t ts;
 	uint32_t fid;
 	struct rdp_avc_stream avc;
 	struct rdp_buf zgfx_unwrapped;
+	int valid;
 	int error;
 	rdp_buf_init(&zgfx_unwrapped);
 	if (len >= 2U && data[0] == 0xE0U && (data[1] & 0x20U) == 0U) {
@@ -1090,12 +1115,41 @@ handle_gfx_pdu(
 		error = rdp_read_u32_le(&r, &h);
 		if (error != RDP_OK)
 			goto out;
+		/* Rejects display sizes outside the permitted range. */
+		valid = rdp_dimensions_valid(w, h);
+		if (valid == 0) {
+			c->state = RDP_CLI_DISCONNECTED;
+			error = RDP_ERR_PROTO;
+			goto out;
+		}
 		if (w != c->cfg.width || h != c->cfg.height) {
 			c->cfg.width = w;
 			c->cfg.height = h;
 			if (c->cb.on_resize != NULL)
 				c->cb.on_resize(c->user, w, h);
 		}
+		error = RDP_OK;
+		goto out;
+	} else if (cmd_id == RDPGFX_CMD_CREATE_SURFACE) {
+		/* Validates surface dimensions against the permitted range. */
+		rdp_reader_init(&r, body, body_len);
+		error = rdp_read_u16_le(&r, &surf_id);
+		if (error == RDP_OK)
+			error = rdp_read_u16_le(&r, &surf_w);
+		if (error == RDP_OK)
+			error = rdp_read_u16_le(&r, &surf_h);
+		if (error == RDP_OK)
+			error = rdp_read_u8(&r, &pix_fmt);
+		valid = 0;
+		if (error == RDP_OK)
+			valid = rdp_dimensions_valid(surf_w, surf_h);
+		if (error != RDP_OK || valid == 0) {
+			c->state = RDP_CLI_DISCONNECTED;
+			error = RDP_ERR_PROTO;
+			goto out;
+		}
+		UNUSED_PARAMETER(surf_id);
+		UNUSED_PARAMETER(pix_fmt);
 		error = RDP_OK;
 		goto out;
 	} else if (cmd_id == RDPGFX_CMD_START_FRAME) {
@@ -1116,8 +1170,11 @@ handle_gfx_pdu(
 			body, body_len, &c->cur_codec_id, &avc,
 			c->luma_rects, c->luma_quants,
 			c->chroma_rects, c->chroma_quants, RDP_MAX_AVC_RECTS);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			if (error == RDP_ERR_PROTO)
+				c->state = RDP_CLI_DISCONNECTED;
 			goto out;
+		}
 		rdp_buf_clear(&c->frame_copy);
 		c->chroma_off = 0U;
 		if (avc.luma.data != NULL && avc.luma.data_len > 0U) {

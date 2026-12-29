@@ -18,6 +18,10 @@
 /* Default TCP port for RDP connections. */
 #define RDP_DEFAULT_PORT		3389U
 
+/* Permitted desktop width and height range in pixels. */
+#define RDP_MIN_DIMENSION		1U
+#define RDP_MAX_DIMENSION		8192U
+
 /* Return codes shared by all librdp entry points. */
 #define RDP_OK				0
 #define RDP_ERR_INVAL			(-1)

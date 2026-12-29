@@ -85,6 +85,10 @@ static void test_unicode_info_packet(void);
 static int pump_to_client_error(struct rdp_client *c, struct loopback_peer *cp, struct rdp_server *s, struct loopback_peer *sp);
 static void feed_io(struct rdp_client *c, const struct rdp_buf *io);
 static void feed_error_info(struct rdp_client *c, uint32_t value);
+static int feed_gfx_pdu(struct rdp_client *c, const struct rdp_buf *gfx);
+static void test_dimension_bounds(void);
+static void test_gfx_rect_bounds(void);
+static void test_server_dimension_bounds(void);
 
 /*
  * Runs all librdp unit and loopback tests.
@@ -114,6 +118,11 @@ main(
 	/* Tests that names and passwords outside ASCII arrive as typed. */
 	test_unicode_info_packet();
 	test_unicode_logon();
+
+	/* Tests display dimension and rectangle range validation. */
+	test_dimension_bounds();
+	test_gfx_rect_bounds();
+	test_server_dimension_bounds();
 	printf("librdp-host-test: all tests passed\n");
 
 	/* Succeeded: all tests passed. */
@@ -1152,4 +1161,347 @@ pump_to_client_error(
 	}
 	rdp_buf_free(&tmp);
 	return error;
+}
+
+/* Hands the client one RDPEGFX PDU over the graphics dynamic channel. */
+static int
+feed_gfx_pdu(
+	struct rdp_client *c,
+	const struct rdp_buf *gfx)
+{
+	struct rdp_buf dyn;
+	struct rdp_buf vc;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	rdp_buf_init(&dyn);
+	rdp_buf_init(&vc);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_dynvc_encode_data(&dyn, 1U, gfx->data, gfx->len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, (uint32_t)dyn.len) == RDP_OK);
+	assert(rdp_buf_append_u32_le(&vc, RDP_CHANNEL_FLAG_FIRST | RDP_CHANNEL_FLAG_LAST) == RDP_OK);
+	assert(rdp_buf_append(&vc, dyn.data, dyn.len) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_IO_CHANNEL, RDP_MCS_DRDYNVC_CHANNEL, vc.data, vc.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = rdp_client_feed(c, tpkt.data, tpkt.len);
+	rdp_buf_free(&dyn);
+	rdp_buf_free(&vc);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	return error;
+}
+
+/* Advances a client-server pair up to DemandActive and feeds a custom DemandActive size. */
+static int
+demand_active_with_size(
+	uint32_t width,
+	uint32_t height,
+	uint32_t *out_w,
+	uint32_t *out_h)
+{
+	struct loopback_peer cp;
+	struct loopback_peer sp;
+	struct rdp_callbacks ccb;
+	struct rdp_callbacks scb;
+	struct rdp_client *c;
+	struct rdp_server *s;
+	struct rdp_client_config ccfg;
+	struct rdp_buf io;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	int error;
+
+	memset(&cp, 0, sizeof(cp));
+	memset(&sp, 0, sizeof(sp));
+	sp.hold_auth = 1;
+	rdp_buf_init(&cp.tx);
+	rdp_buf_init(&sp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	ccb.on_connected = peer_on_connected;
+	ccb.on_disconnect = peer_on_disconnect;
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	scb.on_auth_request = peer_on_auth;
+	s = rdp_server_create(&scb, &sp, NULL);
+	assert(s != NULL);
+	sp.srv_handle = s;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 1280U;
+	ccfg.height = 720U;
+	ccfg.user_name = "awe";
+	ccfg.password = "pass123";
+	assert(rdp_client_connect(c, &ccfg) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_client_tls_established(c) == RDP_OK);
+	pump_loopback(c, &cp, s, &sp, 0);
+	assert(sp.auth_called == 1);
+
+	/* Sends license valid, then DemandActive with the requested width and height. */
+	rdp_buf_init(&io);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_sec_encode_license_valid(&io) == RDP_OK);
+	feed_io(c, &io);
+	rdp_buf_clear(&io);
+	assert(rdp_sec_encode_demand_active(&io, 0x000103EAU, width, height, RDP_MCS_IO_CHANNEL) == RDP_OK);
+	assert(rdp_mcs_encode_send_data_ind(&mcs, RDP_MCS_USER_BASE, RDP_MCS_IO_CHANNEL, io.data, io.len) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	error = rdp_client_feed(c, tpkt.data, tpkt.len);
+	if (error == RDP_OK) {
+		rdp_buf_clear(&io);
+		assert(rdp_sec_encode_share_data_fontmap(&io, 0x000103EAU, RDP_MCS_IO_CHANNEL) == RDP_OK);
+		feed_io(c, &io);
+		assert(cp.connected == 1);
+		if (out_w != NULL)
+			*out_w = cp.width;
+		if (out_h != NULL)
+			*out_h = cp.height;
+	} else {
+		assert(cp.connected == 0);
+		assert(rdp_client_is_connected(c) == 0);
+	}
+	rdp_buf_free(&io);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	rdp_client_destroy(c);
+	rdp_server_destroy(s);
+	rdp_buf_free(&cp.tx);
+	rdp_buf_free(&sp.tx);
+	return error;
+}
+
+/* Tests dimension range checks on DemandActive, RESET_GRAPHICS, CREATE_SURFACE, and client APIs. */
+static void
+test_dimension_bounds(void)
+{
+	static const uint32_t bad_reset[][2] = {
+		{ 0U, 0U },
+		{ 0U, 720U },
+		{ 1280U, 0U },
+		{ 8193U, 720U },
+		{ 1280U, 8193U },
+		{ 65536U, 65536U },
+		{ 0x80000000U, 0x80000000U }
+	};
+	static const uint32_t bad_active[][2] = {
+		{ 0U, 720U },
+		{ 1280U, 0U },
+		{ 8193U, 720U },
+		{ 1280U, 8193U },
+		{ 65535U, 65535U }
+	};
+	static const uint16_t bad_surf[][2] = {
+		{ 0U, 720U },
+		{ 1280U, 0U },
+		{ 8193U, 720U },
+		{ 1280U, 8193U }
+	};
+	struct ack_ctx x;
+	struct rdp_callbacks ccb;
+	struct rdp_client *c;
+	struct rdp_client_config ccfg;
+	struct loopback_peer cp;
+	struct rdp_buf gfx;
+	uint32_t w;
+	uint32_t h;
+	size_t i;
+
+	/* DemandActive 0x0 keeps the initial dimensions; 1x1 and 8192x8192 succeed. */
+	w = 0U;
+	h = 0U;
+	assert(demand_active_with_size(0U, 0U, &w, &h) == RDP_OK);
+	assert(w == 1280U && h == 720U);
+	assert(demand_active_with_size(1U, 1U, &w, &h) == RDP_OK);
+	assert(w == 1U && h == 1U);
+	assert(demand_active_with_size(8192U, 8192U, &w, &h) == RDP_OK);
+	assert(w == 8192U && h == 8192U);
+
+	/* Out-of-range DemandActive dimensions fail with RDP_ERR_PROTO. */
+	for (i = 0U; i < sizeof(bad_active) / sizeof(bad_active[0]); i++)
+		assert(demand_active_with_size(bad_active[i][0], bad_active[i][1], NULL, NULL) == RDP_ERR_PROTO);
+
+	/* Valid RESET_GRAPHICS boundaries succeed and notify on_resize. */
+	rdp_buf_init(&gfx);
+	ack_open(&x);
+	x.cp.resize_called = 0;
+	assert(rdp_gfx_encode_reset_graphics(&gfx, 1U, 1U) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_OK);
+	assert(rdp_client_is_connected(x.c) == 1);
+	rdp_buf_clear(&gfx);
+	assert(rdp_gfx_encode_reset_graphics(&gfx, 8192U, 8192U) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_OK);
+	assert(rdp_client_is_connected(x.c) == 1);
+	ack_close(&x);
+
+	/* Out-of-range RESET_GRAPHICS dimensions fail with RDP_ERR_PROTO and disconnect. */
+	for (i = 0U; i < sizeof(bad_reset) / sizeof(bad_reset[0]); i++) {
+		ack_open(&x);
+		x.cp.resize_called = 0;
+		rdp_buf_clear(&gfx);
+		assert(rdp_gfx_encode_reset_graphics(&gfx, bad_reset[i][0], bad_reset[i][1]) == RDP_OK);
+		assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+		assert(x.cp.resize_called == 0);
+		assert(rdp_client_is_connected(x.c) == 0);
+		ack_close(&x);
+	}
+
+	/* Out-of-range CREATE_SURFACE dimensions fail with RDP_ERR_PROTO and disconnect. */
+	for (i = 0U; i < sizeof(bad_surf) / sizeof(bad_surf[0]); i++) {
+		ack_open(&x);
+		rdp_buf_clear(&gfx);
+		assert(rdp_gfx_encode_create_surface(&gfx, 0U, bad_surf[i][0], bad_surf[i][1]) == RDP_OK);
+		assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+		assert(rdp_client_is_connected(x.c) == 0);
+		ack_close(&x);
+	}
+
+	/* Out-of-range client API arguments return RDP_ERR_INVAL. */
+	memset(&cp, 0, sizeof(cp));
+	rdp_buf_init(&cp.tx);
+	memset(&ccb, 0, sizeof(ccb));
+	ccb.send_bytes = peer_send_bytes;
+	c = rdp_client_create(&ccb, &cp);
+	assert(c != NULL);
+	memset(&ccfg, 0, sizeof(ccfg));
+	ccfg.width = 8193U;
+	ccfg.height = 720U;
+	assert(rdp_client_connect(c, &ccfg) == RDP_ERR_INVAL);
+	ccfg.width = 1280U;
+	ccfg.height = 8193U;
+	assert(rdp_client_connect(c, &ccfg) == RDP_ERR_INVAL);
+	rdp_client_destroy(c);
+	rdp_buf_free(&cp.tx);
+
+	ack_open(&x);
+	assert(rdp_client_request_resize(x.c, 8193U, 720U) == RDP_ERR_INVAL);
+	assert(rdp_client_request_resize(x.c, 1280U, 8193U) == RDP_ERR_INVAL);
+	ack_close(&x);
+	rdp_buf_free(&gfx);
+}
+
+/* Tests rectangle validation on WIRE_TO_SURFACE_1 destRect and AVC region rectangles. */
+static void
+test_gfx_rect_bounds(void)
+{
+	static const struct rdp_avc_rect bad_rects[] = {
+		{ 10U, 0U, 10U, 20U },
+		{ 20U, 0U, 10U, 20U },
+		{ 0U, 10U, 20U, 10U },
+		{ 0U, 20U, 20U, 10U },
+		{ 0U, 0U, 8193U, 20U },
+		{ 0U, 0U, 20U, 8193U }
+	};
+	struct ack_ctx x;
+	struct rdp_buf gfx;
+	struct rdp_avc_stream avc;
+	struct rdp_avc_quant quant;
+	uint8_t data[16];
+	size_t i;
+
+	rdp_buf_init(&gfx);
+	memset(data, 0x22, sizeof(data));
+	quant.qp = 22U;
+	quant.quality = 100U;
+
+	/* Invalid AVC420 regionRects fail with RDP_ERR_PROTO and disconnect. */
+	for (i = 0U; i < sizeof(bad_rects) / sizeof(bad_rects[0]); i++) {
+		ack_open(&x);
+		memset(&avc, 0, sizeof(avc));
+		avc.luma.rect_count = 1U;
+		avc.luma.rects = &bad_rects[i];
+		avc.luma.quants = &quant;
+		avc.luma.data = data;
+		avc.luma.data_len = sizeof(data);
+		rdp_buf_clear(&gfx);
+		assert(rdp_gfx_encode_wire_to_surface_avc(&gfx, 0U, RDP_GFX_CODEC_AVC420, 1280U, 720U, &avc) == RDP_OK);
+		assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+		assert(rdp_client_is_connected(x.c) == 0);
+		ack_close(&x);
+	}
+
+	/* Invalid destRect (width > 8192) fails with RDP_ERR_PROTO and disconnect. */
+	ack_open(&x);
+	memset(&avc, 0, sizeof(avc));
+	avc.luma.rect_count = 1U;
+	avc.luma.rects = &x.rect;
+	avc.luma.quants = &quant;
+	avc.luma.data = data;
+	avc.luma.data_len = sizeof(data);
+	rdp_buf_clear(&gfx);
+	assert(rdp_gfx_encode_wire_to_surface_avc(&gfx, 0U, RDP_GFX_CODEC_AVC420, 8193U, 720U, &avc) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+	assert(rdp_client_is_connected(x.c) == 0);
+	ack_close(&x);
+
+	/* Invalid destRect (0x0) fails with RDP_ERR_PROTO and disconnect. */
+	ack_open(&x);
+	rdp_buf_clear(&gfx);
+	assert(rdp_gfx_encode_wire_to_surface_avc(&gfx, 0U, RDP_GFX_CODEC_AVC420, 0U, 0U, &avc) == RDP_OK);
+	assert(feed_gfx_pdu(x.c, &gfx) == RDP_ERR_PROTO);
+	assert(rdp_client_is_connected(x.c) == 0);
+	ack_close(&x);
+	rdp_buf_free(&gfx);
+}
+
+/* Tests dimension range validation on the server side (MCS Connect-Initial, RDPEDISP, and APIs). */
+static void
+test_server_dimension_bounds(void)
+{
+	struct loopback_peer sp;
+	struct rdp_callbacks scb;
+	struct rdp_server_config scfg;
+	struct rdp_server *s;
+	struct rdp_buf disp;
+	struct rdp_buf mcs;
+	struct rdp_buf tpkt;
+	struct rdp_buf cr;
+	uint32_t w;
+	uint32_t h;
+
+	/* Server config outside 1..8192 is refused. */
+	memset(&sp, 0, sizeof(sp));
+	rdp_buf_init(&sp.tx);
+	memset(&scb, 0, sizeof(scb));
+	scb.send_bytes = peer_send_bytes;
+	memset(&scfg, 0, sizeof(scfg));
+	scfg.width = 8193U;
+	scfg.height = 720U;
+	assert(rdp_server_create(&scb, &sp, &scfg) == NULL);
+
+	/* RDPEDISP monitor layout decoder rejects 0 and > 8192. */
+	rdp_buf_init(&disp);
+	assert(rdp_disp_encode_monitor_layout(&disp, 0U, 720U) == RDP_OK);
+	assert(rdp_disp_decode_monitor_layout(disp.data, disp.len, &w, &h) == RDP_ERR_PROTO);
+	rdp_buf_clear(&disp);
+	assert(rdp_disp_encode_monitor_layout(&disp, 8193U, 720U) == RDP_OK);
+	assert(rdp_disp_decode_monitor_layout(disp.data, disp.len, &w, &h) == RDP_ERR_PROTO);
+	rdp_buf_clear(&disp);
+	assert(rdp_disp_encode_monitor_layout(&disp, 0x80000000U, 100U) == RDP_OK);
+	assert(rdp_disp_decode_monitor_layout(disp.data, disp.len, &w, &h) == RDP_ERR_PROTO);
+	rdp_buf_free(&disp);
+
+	/* Server rejects MCS Connect-Initial with dimensions > 8192. */
+	s = rdp_server_create(&scb, &sp, NULL);
+	assert(s != NULL);
+	assert(rdp_server_resize(s, 8193U, 720U) == RDP_ERR_INVAL);
+	rdp_buf_init(&cr);
+	rdp_buf_init(&mcs);
+	rdp_buf_init(&tpkt);
+	assert(rdp_x224_encode_cr(&cr, RDP_NEG_PROTO_SSL) == RDP_OK);
+	assert(rdp_server_feed(s, cr.data, cr.len) == RDP_OK);
+	assert(rdp_server_tls_established(s) == RDP_OK);
+	assert(rdp_mcs_encode_connect_initial(&mcs, 8193U, 720U, 1) == RDP_OK);
+	assert(rdp_x224_encode_dt(&tpkt, mcs.data, mcs.len) == RDP_OK);
+	assert(rdp_server_feed(s, tpkt.data, tpkt.len) == RDP_ERR_PROTO);
+	rdp_buf_free(&cr);
+	rdp_buf_free(&mcs);
+	rdp_buf_free(&tpkt);
+	rdp_server_destroy(s);
+	rdp_buf_free(&sp.tx);
 }

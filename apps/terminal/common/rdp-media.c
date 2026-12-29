@@ -14,6 +14,7 @@
 #include "mikuterm.h"
 
 #include "userland/desktop/libmedia/media-decoder.h"
+#include "userland/desktop/librdp/rdp.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -113,6 +114,9 @@ media_decode(
 
 	/* Sends the Annex-B access unit into libmedia. */
 	if (ctx == NULL || data == NULL || len == 0U)
+		return EINVAL;
+	if (out_pixels != NULL &&
+	    (out_w > RDP_MAX_DIMENSION || out_h > RDP_MAX_DIMENSION))
 		return EINVAL;
 	m = (struct rdp_media_ctx *)ctx;
 	memset(&pkt, 0, sizeof(pkt));

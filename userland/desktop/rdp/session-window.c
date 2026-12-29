@@ -643,10 +643,14 @@ session_pointer(
 	uint16_t y;
 
 	x = 0U;
-	if (event->x > 0.0)
+	if (event->x >= 65535.0)
+		x = 65535U;
+	else if (event->x > 0.0)
 		x = (uint16_t)event->x;
 	y = 0U;
-	if (event->y > 0.0)
+	if (event->y >= 65535.0)
+		y = 65535U;
+	else if (event->y > 0.0)
 		y = (uint16_t)event->y;
 
 	if (event->kind == KL_WINDOW_MOTION) {

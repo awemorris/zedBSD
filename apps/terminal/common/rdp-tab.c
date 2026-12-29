@@ -63,6 +63,7 @@ static void tab_queue_input(struct rdp_tab *tab, unsigned kind, uint16_t code, u
 static void rdp_map_coords(struct rdp_tab *tab, int32_t vx, int32_t vy, uint16_t *out_px, uint16_t *out_py);
 static void rdp_handle_touch(struct rdp_tab *tab, const struct terminal_picture_event *event);
 static uint32_t decode_utf8_one(const char *s, size_t len, size_t *step);
+static int tab_size_valid(uint32_t width, uint32_t height);
 
 /* View operations table for RDP tabs. */
 static const struct terminal_view_ops rdp_view_ops = {
@@ -109,6 +110,8 @@ rdp_tab_create(
 	struct rdp_tab *tab;
 	int error;
 	if (host == NULL || out == NULL)
+		return EINVAL;
+	if (width > RDP_MAX_DIMENSION || height > RDP_MAX_DIMENSION)
 		return EINVAL;
 	*out = NULL;
 	tab = (struct rdp_tab *)calloc(1U, sizeof(*tab));
@@ -214,24 +217,34 @@ rdp_tab_put_frame(
 	uint32_t height)
 {
 	size_t count;
+	size_t bytes;
 	uint32_t *buf;
-	if (tab == NULL || pixels == NULL || width == 0U || height == 0U)
+	int valid;
+
+	valid = tab_size_valid(width, height);
+	if (tab == NULL || pixels == NULL || valid == 0)
 		return EINVAL;
 	count = (size_t)width * (size_t)height;
+	if (count > SIZE_MAX / sizeof(*tab->pixels))
+		return EINVAL;
+	bytes = count * sizeof(*tab->pixels);
 	kl_mutex_lock(&tab->lock);
-	if (tab->pixels == NULL || tab->fb_width != width ||
-	    tab->fb_height != height) {
-		buf = (uint32_t *)realloc(tab->pixels,
-					  count * sizeof(*tab->pixels));
+	if (tab->pixels == NULL || tab->pixel_cap < count) {
+		buf = (uint32_t *)realloc(tab->pixels, bytes);
 		if (buf == NULL) {
 			kl_mutex_unlock(&tab->lock);
 			return ENOMEM;
 		}
 		tab->pixels = buf;
-		tab->fb_width = width;
-		tab->fb_height = height;
+		tab->pixel_cap = count;
 	}
-	memcpy(tab->pixels, pixels, count * sizeof(*tab->pixels));
+	if (tab->pixels == NULL || tab->pixel_cap < count) {
+		kl_mutex_unlock(&tab->lock);
+		return ENOMEM;
+	}
+	tab->fb_width = width;
+	tab->fb_height = height;
+	memcpy(tab->pixels, pixels, bytes);
 	tab->has_frame = 1;
 	tab->news = 1;
 	kl_mutex_unlock(&tab->lock);
@@ -427,17 +440,27 @@ rdp_conn_resize(
 	unsigned h)
 {
 	struct rdp_tab *tab;
+	uint32_t clamped_w;
+	uint32_t clamped_h;
 
 	UNUSED_PARAMETER(cols);
 	UNUSED_PARAMETER(rows);
 	tab = (struct rdp_tab *)conn;
 	if (w == 0U || h == 0U)
 		return 0;
+	clamped_w = w > RDP_MAX_DIMENSION ? RDP_MAX_DIMENSION : (uint32_t)w;
+	clamped_h = h > RDP_MAX_DIMENSION ? RDP_MAX_DIMENSION : (uint32_t)h;
+	clamped_w = (clamped_w + 1U) & ~1U;
+	clamped_h = (clamped_h + 1U) & ~1U;
+	if (clamped_w > RDP_MAX_DIMENSION)
+		clamped_w = RDP_MAX_DIMENSION;
+	if (clamped_h > RDP_MAX_DIMENSION)
+		clamped_h = RDP_MAX_DIMENSION;
 	kl_mutex_lock(&tab->lock);
 	if (tab->resize_enabled != 0 &&
-	    (w != tab->fb_width || h != tab->fb_height)) {
-		tab->wanted_width = (w + 1U) & ~1U;
-		tab->wanted_height = (h + 1U) & ~1U;
+	    (clamped_w != tab->fb_width || clamped_h != tab->fb_height)) {
+		tab->wanted_width = clamped_w;
+		tab->wanted_height = clamped_h;
 		tab->wanted_resize = 1;
 	}
 
@@ -571,6 +594,8 @@ rdp_bilinear_scale(
 	uint32_t x;
 	uint32_t step_x;
 	uint32_t step_y;
+	if (src_w == 0U || src_h == 0U || dst_w == 0U || dst_h == 0U)
+		return;
 	if (dst_w == src_w && dst_h == src_h) {
 		for (y = 0U; y < dst_h; y++) {
 			memcpy(dst + (size_t)y * dst_stride,
@@ -656,9 +681,12 @@ rdp_view_draw(
 	uint32_t bg;
 	size_t total;
 	size_t i;
+	int valid;
 
 	UNUSED_PARAMETER(state);
 	tab = (struct rdp_tab *)conn;
+	if (pixels == NULL || width == 0U || height == 0U)
+		return 0;
 	total = (size_t)width * (size_t)height;
 	kl_mutex_lock(&tab->lock);
 	bg = (tab->target_mode != 0 || tab->has_frame != 0) ? RDP_TAB_LETTERBOX_BG : RDP_TAB_BG;
@@ -666,8 +694,10 @@ rdp_view_draw(
 		pixels[i] = bg;
 	tab->view_width = width;
 	tab->view_height = height;
+	valid = tab_size_valid(tab->fb_width, tab->fb_height);
 	if (tab->has_frame != 0 && tab->pixels != NULL &&
-	    tab->fb_width > 0U && tab->fb_height > 0U) {
+	    valid != 0 &&
+	    tab->pixel_cap >= (size_t)tab->fb_width * (size_t)tab->fb_height) {
 		rdp_fit_rect(tab->fb_width, tab->fb_height, width, height,
 			     &dst_x, &dst_y, &dst_w, &dst_h);
 		rdp_bilinear_scale(tab->pixels, tab->fb_width, tab->fb_height,
@@ -979,11 +1009,17 @@ rdp_map_coords(
 			rx = (int32_t)(dst_w - 1U);
 		if ((uint32_t)ry >= dst_h)
 			ry = (int32_t)(dst_h - 1U);
-		*out_px = (uint16_t)(((uint32_t)rx * fb_w) / dst_w);
-		*out_py = (uint16_t)(((uint32_t)ry * fb_h) / dst_h);
+		*out_px = (uint16_t)(((uint64_t)(uint32_t)rx * (uint64_t)fb_w) / dst_w);
+		*out_py = (uint16_t)(((uint64_t)(uint32_t)ry * (uint64_t)fb_h) / dst_h);
 	} else {
-		*out_px = vx > 0 ? (uint16_t)vx : 0U;
-		*out_py = vy > 0 ? (uint16_t)vy : 0U;
+		if (vx > 65535)
+			*out_px = 65535U;
+		else
+			*out_px = vx > 0 ? (uint16_t)vx : 0U;
+		if (vy > 65535)
+			*out_py = 65535U;
+		else
+			*out_py = vy > 0 ? (uint16_t)vy : 0U;
 	}
 }
 
@@ -1194,4 +1230,20 @@ decode_utf8_one(
 	}
 	*step = 1U;
 	return 0U;
+}
+
+/* Reports whether width and height are within the supported pixel range. */
+static int
+tab_size_valid(
+	uint32_t width,
+	uint32_t height)
+{
+	/* Rejects values below the minimum or above the maximum side length. */
+	if (width < RDP_MIN_DIMENSION || width > RDP_MAX_DIMENSION)
+		return 0;
+	if (height < RDP_MIN_DIMENSION || height > RDP_MAX_DIMENSION)
+		return 0;
+
+	/* Succeeded: both dimensions are in range. */
+	return 1;
 }
