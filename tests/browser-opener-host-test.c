@@ -1,0 +1,1617 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host tests for the top-level window opener registry (view/opener.h).
+ *
+ * Build modes:
+ * - default: links only view/opener.c with base/vector.c, base/thread.c, and
+ *   threads-posix.c to verify every public contract, state transition, limit,
+ *   release ownership, and 8-thread concurrency under ASan and TSan.
+ * - OPENER_TEST_ALLOC: wraps malloc/calloc/realloc through a deterministic
+ *   one-shot fault injector to verify every allocation failure path.
+ * - OPENER_TEST_INTERNALS: includes view/opener.c directly to inspect row
+ *   counts, CLOSING transitions, and group-mismatch discarding in opener_take.
+ */
+
+#ifdef OPENER_TEST_ALLOC
+#include <stddef.h>
+
+void *opener_test_malloc(size_t size);
+void *opener_test_calloc(size_t count, size_t size);
+void *opener_test_realloc(void *pointer, size_t size);
+#endif
+
+#ifdef OPENER_TEST_INTERNALS
+#include "view/opener.c"
+#else
+#include "view/opener.h"
+#include "base/thread.h"
+#endif
+
+#include "userland/desktop/portable.h"
+#include "userland/tests/browser-threads/threads-posix.h"
+
+#include <browser/browser.h>
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Number of worker threads in the concurrent registry stress test. */
+#define TEST_THREADS		8U
+
+/* Iterations each worker thread executes in the concurrent stress test. */
+#define TEST_THREAD_ROUNDS	300U
+
+/* Shared ring of recently published window numbers for concurrent workers. */
+#define TEST_SHARED_NUMBERS	32U
+
+/* Total check and failure counters for the current test run. */
+static unsigned test_checks;
+static unsigned test_failures;
+
+/* Active registry queried inside payload release callbacks to detect lock-held releases. */
+static struct view_openers *test_release_probe;
+
+/*
+ * Fake view context passed to the registry as an opaque pointer.
+ *
+ * ring_count tracks how many times the registry woke this context, and left
+ * is set immediately after opener_leave returns so any late wake is caught.
+ */
+struct test_view_ctx {
+	int ring_count;
+	int left;
+	int after_leave;
+};
+
+/*
+ * Tracked payload verifying that every parcel is released exactly once and
+ * always outside the registry lock.
+ */
+struct test_token {
+	int id;
+	int releases;
+	int lock_probe;
+};
+
+/*
+ * Shared state for the 8-thread concurrency stress test.
+ */
+struct test_race_shared {
+	struct view_openers *openers;
+	struct wb_mutex numbers_lock;
+	uint64_t numbers[TEST_SHARED_NUMBERS];
+	size_t next_slot;
+	int ring_after_leave;
+	int unexpected_errors;
+	int release_count;
+	int created_count;
+	int started_threads;
+};
+
+/*
+ * Per-thread argument for the 8-thread concurrency stress test.
+ */
+struct test_race_worker {
+	struct test_race_shared *shared;
+	unsigned index;
+};
+
+/*
+ * Dynamically allocated payload for the concurrency stress test.
+ */
+struct test_race_payload {
+	struct test_race_shared *shared;
+	int freed;
+};
+
+#ifdef OPENER_TEST_ALLOC
+/* Allocation countdown for deterministic fault injection (0 means fail next, < 0 disables). */
+static int test_alloc_fail_in = -1;
+static int test_alloc_calls;
+static int test_alloc_injected;
+#endif
+
+static void test_check(int passed, const char *name, const char *format, ...);
+static void test_fake_ring(void *context);
+static void test_token_init(struct test_token *token, int id, int lock_probe);
+static void test_token_release(void *payload);
+static struct opener_parcel test_make_parcel(struct test_token *token, size_t bytes);
+
+#if !defined(OPENER_TEST_ALLOC) && !defined(OPENER_TEST_INTERNALS)
+static void test_reservation_and_drop(void);
+static void test_isolation_and_closed(void);
+static void test_sender_leave_delivery(void);
+static void test_state_matrix(void);
+static void test_limits(void);
+static void test_release_all_paths(void);
+static void test_race_ring(void *context);
+static void test_race_payload_release(void *payload);
+static uint32_t test_prng_next(uint32_t *state);
+static void test_race_remember(struct test_race_shared *shared, uint64_t number);
+static uint64_t test_race_pick(struct test_race_shared *shared, uint32_t *rng);
+static void test_race_thread(void *argument);
+static void test_concurrency(void);
+#endif
+
+#ifdef OPENER_TEST_ALLOC
+static void test_alloc_arm(int skip);
+static void test_alloc_disarm(void);
+static void test_allocation_failures(void);
+#endif
+
+#ifdef OPENER_TEST_INTERNALS
+static size_t test_openers_row_count(struct view_openers *openers);
+static size_t test_openers_total_bytes(struct view_openers *openers);
+static void test_internal_closing_and_group_filter(void);
+#endif
+
+#ifdef OPENER_TEST_ALLOC
+/*
+ * Wraps malloc for allocation failure injection in the fault-injection build.
+ */
+void *
+opener_test_malloc(
+	size_t size)
+{
+	/* Counts every allocation attempt and injects NULL when the countdown hits zero. */
+	if (test_alloc_fail_in >= 0) {
+		test_alloc_calls++;
+		if (test_alloc_fail_in == 0) {
+			test_alloc_fail_in = -1;
+			test_alloc_injected = 1;
+			return NULL;
+		}
+		test_alloc_fail_in--;
+	}
+
+	/* Delegates ordinary allocation to the C library. */
+	return (malloc)(size);
+}
+
+/*
+ * Wraps calloc for allocation failure injection in the fault-injection build.
+ */
+void *
+opener_test_calloc(
+	size_t count,
+	size_t size)
+{
+	/* Counts every allocation attempt and injects NULL when the countdown hits zero. */
+	if (test_alloc_fail_in >= 0) {
+		test_alloc_calls++;
+		if (test_alloc_fail_in == 0) {
+			test_alloc_fail_in = -1;
+			test_alloc_injected = 1;
+			return NULL;
+		}
+		test_alloc_fail_in--;
+	}
+
+	/* Delegates ordinary zeroed allocation to the C library. */
+	return (calloc)(count, size);
+}
+
+/*
+ * Wraps realloc for allocation failure injection in the fault-injection build.
+ */
+void *
+opener_test_realloc(
+	void *pointer,
+	size_t size)
+{
+	/* Counts every allocation attempt and injects NULL when the countdown hits zero. */
+	if (test_alloc_fail_in >= 0) {
+		test_alloc_calls++;
+		if (test_alloc_fail_in == 0) {
+			test_alloc_fail_in = -1;
+			test_alloc_injected = 1;
+			return NULL;
+		}
+		test_alloc_fail_in--;
+	}
+
+	/* Delegates ordinary resize to the C library. */
+	return (realloc)(pointer, size);
+}
+#endif
+
+/*
+ * Runs all configured host unit tests for the opener registry.
+ */
+int
+main(
+	void)
+{
+	int error;
+
+	/* Installs the POSIX thread table required by base/thread.c. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0 && error != EBUSY) {
+		printf("FAIL threads_set: error=%d\n", error);
+		return 1;
+	}
+
+#ifdef OPENER_TEST_ALLOC
+	/* Runs deterministic allocation failure injection across all fallible calls. */
+	test_allocation_failures();
+#elif defined(OPENER_TEST_INTERNALS)
+	/* Runs internal state, CLOSING, and group-mismatch delivery checks. */
+	test_internal_closing_and_group_filter();
+#else
+	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
+	test_reservation_and_drop();
+	test_isolation_and_closed();
+	test_sender_leave_delivery();
+	test_state_matrix();
+	test_limits();
+	test_release_all_paths();
+	test_concurrency();
+#endif
+
+	/* Reports the summary line and exit status. */
+	printf("browser-opener-host-test: %u checks, %u failed\n", test_checks, test_failures);
+	if (test_failures != 0U)
+		return 1;
+
+	/* Succeeded: every check passed. */
+	return 0;
+}
+
+/* Records one check outcome and prints its diagnostic line. */
+static void
+test_check(
+	int passed,
+	const char *name,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* Updates totals and prints PASS or FAIL with details. */
+	test_checks++;
+	if (!passed)
+		test_failures++;
+	printf("%s %s: ", passed ? "PASS" : "FAIL", name);
+	va_start(arguments, format);
+	vprintf(format, arguments);
+	va_end(arguments);
+	printf("\n");
+	fflush(stdout);
+}
+
+/* Counts wake calls on a fake view context and flags any wake after leave. */
+static void
+test_fake_ring(
+	void *context)
+{
+	struct test_view_ctx *view;
+
+	/* Records the wake on the fake context. */
+	view = context;
+	view->ring_count++;
+	if (view->left)
+		view->after_leave++;
+}
+
+/* Initializes a tracked payload token. */
+static void
+test_token_init(
+	struct test_token *token,
+	int id,
+	int lock_probe)
+{
+	token->id = id;
+	token->releases = 0;
+	token->lock_probe = lock_probe;
+}
+
+/* Tracks payload release count and verifies the registry lock is not held. */
+static void
+test_token_release(
+	void *payload)
+{
+	struct test_token *token;
+
+	/* Increments the release counter for this token. */
+	token = payload;
+	token->releases++;
+
+	/* Re-entering the registry via opener_drop deadlocks immediately if the lock were still held. */
+	if (token->lock_probe && test_release_probe != NULL)
+		opener_drop(test_release_probe, 999999999ULL);
+}
+
+/* Builds a parcel descriptor backed by a tracked token. */
+static struct opener_parcel
+test_make_parcel(
+	struct test_token *token,
+	size_t bytes)
+{
+	struct opener_parcel parcel;
+
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = bytes;
+	parcel.payload = token;
+	parcel.release = test_token_release;
+	return parcel;
+}
+
+#if !defined(OPENER_TEST_ALLOC) && !defined(OPENER_TEST_INTERNALS)
+/* Tests reservation claiming, dropping, double-drop, post-claim drop, and stale-number enter. */
+static void
+test_reservation_and_drop(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct test_view_ctx orphan;
+	struct test_token token_a;
+	struct test_token token_b;
+	struct test_token token_c;
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t num_child;
+	uint64_t num_dropped;
+	int error;
+	int took;
+
+	/* Creates the registry and enters the parent window. */
+	memset(&parent, 0, sizeof(parent));
+	memset(&child, 0, sizeof(child));
+	memset(&orphan, 0, sizeof(orphan));
+	error = view_openers_create(&openers);
+	test_check(error == 0 && openers != NULL, "reserve: create registry", "error=%d", error);
+	test_release_probe = openers;
+
+	/* Parent cannot reserve before entering or while held. */
+	error = opener_reserve(openers, &parent, &num_child);
+	test_check(error == ENOENT && num_child == 0U, "reserve: unknown context returns ENOENT", "error=%d num=%llu", error, (unsigned long long)num_child);
+
+	error = opener_enter(openers, 0U, test_fake_ring, &parent);
+	test_check(error == 0, "reserve: parent enter", "error=%d", error);
+	error = opener_reserve(openers, &parent, &num_child);
+	test_check(error == EAGAIN && num_child == 0U, "reserve: held parent returns EAGAIN", "error=%d", error);
+
+	/* Publishes and shows the parent document so it may reserve children. */
+	opener_publish(openers, &parent);
+	error = opener_reserve(openers, &parent, &num_child);
+	test_check(error == EAGAIN, "reserve: published-not-shown parent returns EAGAIN", "error=%d", error);
+	opener_shown(openers, &parent);
+
+	/* Reserves and claims child; a drop after claim must leave child intact. */
+	error = opener_reserve(openers, &parent, &num_child);
+	test_check(error == 0 && num_child != 0U, "reserve: parent reserves child", "error=%d num=%llu", error, (unsigned long long)num_child);
+	error = opener_enter(openers, num_child, test_fake_ring, &child);
+	test_check(error == 0, "reserve: child claims reservation", "error=%d", error);
+	opener_drop(openers, num_child);
+	opener_publish(openers, &child);
+	opener_shown(openers, &child);
+
+	/* Verifies parent and child share a group after drop-on-claimed. */
+	test_token_init(&token_a, 101, 1);
+	parcel = test_make_parcel(&token_a, 16U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && parcel.payload == NULL && child.ring_count == 1, "reserve: post reaches child after post-claim drop",
+	    "error=%d rings=%d", error, child.ring_count);
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_POST && out.payload == &token_a && out.sender != 0U && out.group != 0U,
+	    "reserve: child takes post from parent", "took=%d sender=%llu group=%llu", took, (unsigned long long)out.sender, (unsigned long long)out.group);
+	out.release(out.payload);
+	test_check(token_a.releases == 1, "reserve: token_a released once", "releases=%d", token_a.releases);
+
+	/* Reserves a second window, queues a navigation, drops it twice, then enters with that stale number. */
+	error = opener_reserve(openers, &parent, &num_dropped);
+	test_check(error == 0 && num_dropped > num_child, "reserve: monotonic reservation number", "num=%llu", (unsigned long long)num_dropped);
+	test_token_init(&token_b, 102, 1);
+	parcel = test_make_parcel(&token_b, 8U);
+	error = opener_send(openers, &parent, num_dropped, &parcel);
+	test_check(error == 0 && token_b.releases == 0, "reserve: send to RESERVED succeeds", "error=%d releases=%d", error, token_b.releases);
+
+	/* First drop releases the queued navigation; second drop is a harmless no-op. */
+	opener_drop(openers, num_dropped);
+	test_check(token_b.releases == 1, "reserve: drop releases RESERVED pending nav", "releases=%d", token_b.releases);
+	opener_drop(openers, num_dropped);
+	opener_drop(openers, 0U);
+	test_check(token_b.releases == 1, "reserve: second drop and zero drop are harmless", "releases=%d", token_b.releases);
+
+	/* Entering with a dropped number creates a new row in a fresh group (unreachable by parent). */
+	error = opener_enter(openers, num_dropped, test_fake_ring, &orphan);
+	test_check(error == 0, "reserve: enter with dropped number succeeds as new row", "error=%d", error);
+	opener_publish(openers, &orphan);
+	opener_shown(openers, &orphan);
+	test_token_init(&token_c, 103, 1);
+	parcel = test_make_parcel(&token_c, 8U);
+	error = opener_post(openers, &parent, num_dropped, &parcel);
+	test_check(error == ENOENT && token_c.releases == 1 && orphan.ring_count == 0,
+	    "reserve: stale number is not reused and unreachable", "error=%d releases=%d rings=%d", error, token_c.releases, orphan.ring_count);
+
+	/* Entering with an already-claimed number also creates a fresh independent group. */
+	opener_leave(openers, &orphan);
+	memset(&orphan, 0, sizeof(orphan));
+	error = opener_enter(openers, num_child, test_fake_ring, &orphan);
+	test_check(error == 0, "reserve: enter with already-claimed number makes fresh row", "error=%d", error);
+
+	/* Cleans up all rows and destroys the registry. */
+	opener_leave(openers, &orphan);
+	opener_leave(openers, &child);
+	opener_leave(openers, &parent);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Tests that unrelated groups, closed windows, and future numbers return ENOENT without growing queues. */
+static void
+test_isolation_and_closed(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx win_a;
+	struct test_view_ctx win_b;
+	struct test_view_ctx child_a;
+	struct test_view_ctx child_b;
+	struct test_token tokens[8];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t num_ca;
+	uint64_t num_cb;
+	int error;
+	int took;
+	size_t i;
+
+	/* Sets up two independent window groups: (win_a, child_a) and (win_b, child_b). */
+	memset(&win_a, 0, sizeof(win_a));
+	memset(&win_b, 0, sizeof(win_b));
+	memset(&child_a, 0, sizeof(child_a));
+	memset(&child_b, 0, sizeof(child_b));
+	error = view_openers_create(&openers);
+	test_check(error == 0, "iso: create", "error=%d", error);
+	test_release_probe = openers;
+
+	(void)opener_enter(openers, 0U, test_fake_ring, &win_a);
+	opener_publish(openers, &win_a);
+	opener_shown(openers, &win_a);
+	(void)opener_reserve(openers, &win_a, &num_ca);
+	(void)opener_enter(openers, num_ca, test_fake_ring, &child_a);
+	opener_publish(openers, &child_a);
+	opener_shown(openers, &child_a);
+
+	(void)opener_enter(openers, 0U, test_fake_ring, &win_b);
+	opener_publish(openers, &win_b);
+	opener_shown(openers, &win_b);
+	(void)opener_reserve(openers, &win_b, &num_cb);
+	(void)opener_enter(openers, num_cb, test_fake_ring, &child_b);
+	opener_publish(openers, &child_b);
+	opener_shown(openers, &child_b);
+
+	for (i = 0U; i < 8U; i++)
+		test_token_init(&tokens[i], (int)(200U + i), 1);
+
+	/* Unrelated group number (post and send) returns ENOENT and rings nothing. */
+	parcel = test_make_parcel(&tokens[0], 32U);
+	error = opener_post(openers, &win_a, num_cb, &parcel);
+	test_check(error == ENOENT && tokens[0].releases == 1, "iso: post to unrelated group returns ENOENT", "error=%d rel=%d", error, tokens[0].releases);
+
+	parcel = test_make_parcel(&tokens[1], 32U);
+	error = opener_send(openers, &win_a, num_cb, &parcel);
+	test_check(error == ENOENT && tokens[1].releases == 1, "iso: send to unrelated group returns ENOENT", "error=%d rel=%d", error, tokens[1].releases);
+	took = opener_take(openers, &child_b, &out);
+	test_check(took == 0 && child_b.ring_count == 0, "iso: unrelated target queue untouched", "took=%d rings=%d", took, child_b.ring_count);
+
+	/* Future number higher than any existing window returns ENOENT. */
+	parcel = test_make_parcel(&tokens[2], 32U);
+	error = opener_post(openers, &win_a, num_cb + 50U, &parcel);
+	test_check(error == ENOENT && tokens[2].releases == 1, "iso: post to future number returns ENOENT", "error=%d rel=%d", error, tokens[2].releases);
+
+	parcel = test_make_parcel(&tokens[3], 32U);
+	error = opener_send(openers, &win_a, num_cb + 50U, &parcel);
+	test_check(error == ENOENT && tokens[3].releases == 1, "iso: send to future number returns ENOENT", "error=%d rel=%d", error, tokens[3].releases);
+
+	/* Number 0 returns ENOENT for both post and send. */
+	parcel = test_make_parcel(&tokens[4], 32U);
+	error = opener_post(openers, &win_a, 0U, &parcel);
+	test_check(error == ENOENT && tokens[4].releases == 1, "iso: post to zero returns ENOENT", "error=%d rel=%d", error, tokens[4].releases);
+
+	parcel = test_make_parcel(&tokens[5], 32U);
+	error = opener_send(openers, &win_a, 0U, &parcel);
+	test_check(error == ENOENT && tokens[5].releases == 1, "iso: send to zero returns ENOENT", "error=%d rel=%d", error, tokens[5].releases);
+
+	/* Closed window number (after leave) returns ENOENT for both post and send. */
+	opener_leave(openers, &child_a);
+	child_a.left = 1;
+	parcel = test_make_parcel(&tokens[6], 32U);
+	error = opener_post(openers, &win_a, num_ca, &parcel);
+	test_check(error == ENOENT && tokens[6].releases == 1 && child_a.after_leave == 0,
+	    "iso: post to closed window returns ENOENT", "error=%d rel=%d late=%d", error, tokens[6].releases, child_a.after_leave);
+
+	parcel = test_make_parcel(&tokens[7], 32U);
+	error = opener_send(openers, &win_a, num_ca, &parcel);
+	test_check(error == ENOENT && tokens[7].releases == 1 && child_a.after_leave == 0,
+	    "iso: send to closed window returns ENOENT", "error=%d rel=%d late=%d", error, tokens[7].releases, child_a.after_leave);
+
+	/* Cleans up remaining rows. */
+	opener_leave(openers, &child_b);
+	opener_leave(openers, &win_b);
+	opener_leave(openers, &win_a);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Tests that a post and navigation still deliver after the sender leaves immediately. */
+static void
+test_sender_leave_delivery(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct test_token tok_post;
+	struct test_token tok_nav;
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t num_child;
+	uint64_t num_parent;
+	int error;
+	int took;
+
+	/* Sets up parent and child in the same group and discovers parent's number via one round-trip. */
+	memset(&parent, 0, sizeof(parent));
+	memset(&child, 0, sizeof(child));
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent);
+	opener_shown(openers, &parent);
+	(void)opener_reserve(openers, &parent, &num_child);
+	(void)opener_enter(openers, num_child, test_fake_ring, &child);
+	opener_publish(openers, &child);
+	opener_shown(openers, &child);
+
+	/* Parent sends one probe post so child learns parent's window number. */
+	test_token_init(&tok_post, 300, 1);
+	parcel = test_make_parcel(&tok_post, 4U);
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	took = opener_take(openers, &child, &out);
+	num_parent = out.sender;
+	out.release(out.payload);
+	test_check(took == 1 && num_parent != 0U, "leave-deliver: learned parent number", "num=%llu", (unsigned long long)num_parent);
+
+	/* Child posts and sends a navigation to parent, then leaves before parent takes them. */
+	test_token_init(&tok_post, 301, 1);
+	test_token_init(&tok_nav, 302, 1);
+	parcel = test_make_parcel(&tok_post, 10U);
+	error = opener_post(openers, &child, num_parent, &parcel);
+	test_check(error == 0, "leave-deliver: child posts to parent", "error=%d", error);
+
+	parcel = test_make_parcel(&tok_nav, 20U);
+	error = opener_send(openers, &child, num_parent, &parcel);
+	test_check(error == 0, "leave-deliver: child sends nav to parent", "error=%d", error);
+
+	/* Child leaves immediately; parent must still receive navigation first, then post. */
+	opener_leave(openers, &child);
+	took = opener_take(openers, &parent, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_NAVIGATE && out.payload == &tok_nav && out.sender == num_child,
+	    "leave-deliver: nav delivered after sender left", "took=%d kind=%d sender=%llu", took, (int)out.kind, (unsigned long long)out.sender);
+	out.release(out.payload);
+
+	took = opener_take(openers, &parent, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_POST && out.payload == &tok_post && out.sender == num_child,
+	    "leave-deliver: post delivered after sender left", "took=%d kind=%d sender=%llu", took, (int)out.kind, (unsigned long long)out.sender);
+	out.release(out.payload);
+
+	took = opener_take(openers, &parent, &out);
+	test_check(took == 0 && tok_post.releases == 1 && tok_nav.releases == 1,
+	    "leave-deliver: queue empty and tokens released once", "took=%d rel=%d,%d", took, tok_post.releases, tok_nav.releases);
+
+	opener_leave(openers, &parent);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Tests all enter/publish/shown/lost state transitions and post/navigation retention rules. */
+static void
+test_state_matrix(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct test_token t[16];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t num_child;
+	int error;
+	int took;
+	size_t i;
+
+	/* Initializes registry, parent (LIVE, shown), and 16 tracked tokens. */
+	memset(&parent, 0, sizeof(parent));
+	memset(&child, 0, sizeof(child));
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+	for (i = 0U; i < 16U; i++)
+		test_token_init(&t[i], (int)(400U + i), 1);
+
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent);
+	opener_shown(openers, &parent);
+	(void)opener_reserve(openers, &parent, &num_child);
+
+	/* 1. RESERVED: post rejected (ENOENT), send replaces earlier nav, no ring. */
+	parcel = test_make_parcel(&t[0], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == ENOENT && t[0].releases == 1, "state: post to RESERVED rejected", "error=%d rel=%d", error, t[0].releases);
+
+	parcel = test_make_parcel(&t[1], 10U);
+	error = opener_send(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && t[1].releases == 0, "state: first send to RESERVED stored", "error=%d", error);
+
+	parcel = test_make_parcel(&t[2], 10U);
+	error = opener_send(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && t[1].releases == 1 && t[2].releases == 0, "state: second send replaces first in RESERVED", "error=%d rel1=%d", error, t[1].releases);
+
+	/* 2. RESERVED -> enter (OPENING, held=1): post rejected, send replaces, take returns 0. */
+	error = opener_enter(openers, num_child, test_fake_ring, &child);
+	test_check(error == 0 && child.ring_count == 0, "state: enter moves to OPENING without ring", "error=%d rings=%d", error, child.ring_count);
+	took = opener_take(openers, &child, &out);
+	test_check(took == 0, "state: take returns 0 in OPENING", "took=%d", took);
+
+	parcel = test_make_parcel(&t[3], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == ENOENT && t[3].releases == 1, "state: post to OPENING rejected", "error=%d rel=%d", error, t[3].releases);
+
+	parcel = test_make_parcel(&t[4], 10U);
+	error = opener_send(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && t[2].releases == 1 && t[4].releases == 0 && child.ring_count == 0,
+	    "state: send in OPENING replaces RESERVED nav without ring", "error=%d rel2=%d rings=%d", error, t[2].releases, child.ring_count);
+
+	/* 3. OPENING -> publish (LIVE, held=1) -> lost(page_left=0): posts dropped, nav kept, reverts to OPENING. */
+	opener_publish(openers, &child);
+	parcel = test_make_parcel(&t[5], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && t[5].releases == 0 && child.ring_count == 0, "state: post accepted while LIVE+held without ring", "error=%d rings=%d", error, child.ring_count);
+	took = opener_take(openers, &child, &out);
+	test_check(took == 0, "state: take returns 0 while held after publish", "took=%d", took);
+
+	opener_lost(openers, &child, 0);
+	test_check(t[5].releases == 1 && t[4].releases == 0 && child.ring_count == 0,
+	    "state: lost(no page) drops post, keeps nav, stays held", "rel5=%d rel4=%d rings=%d", t[5].releases, t[4].releases, child.ring_count);
+
+	/* Verifies state reverted from LIVE back to OPENING (post rejected again). */
+	parcel = test_make_parcel(&t[6], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == ENOENT && t[6].releases == 1, "state: lost(no page) reverted LIVE to OPENING", "error=%d rel=%d", error, t[6].releases);
+
+	/* 4. OPENING -> publish -> post + send (latest wins) -> shown: rings once, takes latest nav then posts in FIFO order. */
+	opener_publish(openers, &child);
+	parcel = test_make_parcel(&t[7], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0, "state: post 1 after second publish", "error=%d", error);
+	parcel = test_make_parcel(&t[8], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0, "state: post 2 after second publish", "error=%d", error);
+	parcel = test_make_parcel(&t[9], 10U);
+	error = opener_send(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && t[4].releases == 1 && child.ring_count == 0, "state: final pre-shown send wins", "error=%d rel4=%d rings=%d", error, t[4].releases, child.ring_count);
+
+	opener_shown(openers, &child);
+	test_check(child.ring_count == 1, "state: shown rings once when queue non-empty", "rings=%d", child.ring_count);
+
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_NAVIGATE && out.payload == &t[9], "state: take yields latest nav first", "took=%d", took);
+	out.release(out.payload);
+
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_POST && out.payload == &t[7], "state: take yields first post in FIFO order", "took=%d", took);
+	out.release(out.payload);
+
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_POST && out.payload == &t[8], "state: take yields second post in FIFO order", "took=%d", took);
+	out.release(out.payload);
+
+	took = opener_take(openers, &child, &out);
+	test_check(took == 0, "state: queue drained", "took=%d", took);
+
+	/* 5. LIVE(shown) -> post for doc1 + nav -> publish(doc2): post for doc1 dropped, nav kept -> post for doc2 -> shown. */
+	parcel = test_make_parcel(&t[10], 10U);
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	parcel = test_make_parcel(&t[11], 10U);
+	(void)opener_send(openers, &parent, num_child, &parcel);
+	test_check(child.ring_count == 3, "state: LIVE+shown post and send each ring", "rings=%d", child.ring_count);
+
+	opener_publish(openers, &child);
+	test_check(t[10].releases == 1 && t[11].releases == 0, "state: publish drops doc1 post and keeps nav", "rel10=%d rel11=%d", t[10].releases, t[11].releases);
+
+	/* 6. LIVE(held) -> post for doc2 -> lost(page_left=1): doc2 post dropped, nav kept, held=0, rings because nav exists. */
+	parcel = test_make_parcel(&t[12], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0, "state: post queued during second publish", "error=%d", error);
+
+	opener_lost(openers, &child, 1);
+	test_check(t[12].releases == 1 && t[11].releases == 0 && child.ring_count == 4,
+	    "state: lost(page_left) drops post, keeps nav, unholds and rings", "rel12=%d rel11=%d rings=%d", t[12].releases, t[11].releases, child.ring_count);
+
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_NAVIGATE && out.payload == &t[11], "state: nav survives lost(page_left)", "took=%d", took);
+	out.release(out.payload);
+
+	/* 7. LIVE(shown) empty queue -> publish -> lost(page_left=1) does NOT ring when nothing is queued. */
+	opener_publish(openers, &child);
+	opener_lost(openers, &child, 1);
+	test_check(child.ring_count == 4, "state: lost(page_left) with empty queue does not ring", "rings=%d", child.ring_count);
+
+	/* Still LIVE after lost(page_left=1): post succeeds and rings, then shown on empty queue does not ring. */
+	parcel = test_make_parcel(&t[13], 10U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && child.ring_count == 5, "state: post works and rings after lost(page_left)", "error=%d rings=%d", error, child.ring_count);
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.payload == &t[13], "state: take post after lost(page_left)", "took=%d", took);
+	out.release(out.payload);
+
+	opener_publish(openers, &child);
+	opener_shown(openers, &child);
+	test_check(child.ring_count == 5, "state: shown with empty queue does not ring", "rings=%d", child.ring_count);
+
+	/* Verifies every used token (0..13) was released exactly once. */
+	for (i = 0U; i <= 13U; i++) {
+		if (t[i].releases != 1)
+			break;
+	}
+	test_check(i == 14U, "state: all tokens released exactly once", "stopped=%zu", i);
+
+	opener_leave(openers, &child);
+	opener_leave(openers, &parent);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Tests per-creator limit (8), instance pending limit (256), per-row count (4096) and bytes (64 MiB / 256 MiB empty), and instance bytes (256 MiB). */
+static void
+test_limits(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parents[33];
+	struct test_view_ctx children[8];
+	struct test_view_ctx independent[10];
+	struct test_token tokens[8];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t reserved[33][8];
+	uint64_t extra;
+	size_t i;
+	size_t j;
+	int error;
+	int took;
+
+	/* Initializes the registry and 33 live parent windows plus 10 independent OPENING windows. */
+	memset(parents, 0, sizeof(parents));
+	memset(children, 0, sizeof(children));
+	memset(independent, 0, sizeof(independent));
+	memset(reserved, 0, sizeof(reserved));
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+
+	/* Creator-less OPENING windows must not count toward either waiting limit. */
+	for (i = 0U; i < 10U; i++)
+		(void)opener_enter(openers, 0U, test_fake_ring, &independent[i]);
+
+	for (i = 0U; i < 33U; i++) {
+		(void)opener_enter(openers, 0U, test_fake_ring, &parents[i]);
+		opener_publish(openers, &parents[i]);
+		opener_shown(openers, &parents[i]);
+	}
+
+	/* 1. Per-creator waiting limit (8): parent 0 reserves 8, 9th fails EAGAIN, while parent 1 still succeeds. */
+	for (j = 0U; j < OPENER_WAITING_PER_CREATOR; j++) {
+		error = opener_reserve(openers, &parents[0], &reserved[0][j]);
+		if (error != 0)
+			break;
+	}
+	test_check(j == OPENER_WAITING_PER_CREATOR, "limits: parent 0 reserves 8 windows", "count=%zu", j);
+	error = opener_reserve(openers, &parents[0], &extra);
+	test_check(error == EAGAIN && extra == 0U, "limits: parent 0 9th reservation returns EAGAIN", "error=%d", error);
+
+	/* Claiming one into OPENING still counts toward the 8-window per-creator cap. */
+	error = opener_enter(openers, reserved[0][0], test_fake_ring, &children[0]);
+	test_check(error == 0, "limits: claim reserved[0][0] into OPENING", "error=%d", error);
+	error = opener_reserve(openers, &parents[0], &extra);
+	test_check(error == EAGAIN, "limits: OPENING child still counts toward creator cap", "error=%d", error);
+
+	/* Another parent can still reserve while parent 0 is at 8. */
+	error = opener_reserve(openers, &parents[1], &reserved[1][0]);
+	test_check(error == 0 && reserved[1][0] != 0U, "limits: parent 1 can reserve while parent 0 is at cap", "error=%d", error);
+
+	/* Publishing child 0 to LIVE frees one slot for parent 0; lost(0) puts it back in OPENING. */
+	opener_publish(openers, &children[0]);
+	error = opener_reserve(openers, &parents[0], &extra);
+	test_check(error == 0, "limits: LIVE child frees creator waiting slot", "error=%d", error);
+	opener_drop(openers, extra);
+	opener_lost(openers, &children[0], 0);
+	error = opener_reserve(openers, &parents[0], &extra);
+	test_check(error == EAGAIN, "limits: lost(0) returns child to OPENING and restores creator cap", "error=%d", error);
+
+	/* 2. Instance waiting limit (256): 32 parents x 8 = 256, 33rd parent gets EAGAIN. */
+	for (j = 1U; j < OPENER_WAITING_PER_CREATOR; j++) {
+		error = opener_reserve(openers, &parents[1], &reserved[1][j]);
+		if (error != 0)
+			break;
+	}
+	for (i = 2U; i < 32U; i++) {
+		for (j = 0U; j < OPENER_WAITING_PER_CREATOR; j++) {
+			error = opener_reserve(openers, &parents[i], &reserved[i][j]);
+			if (error != 0)
+				break;
+		}
+		if (j != OPENER_WAITING_PER_CREATOR)
+			break;
+	}
+	test_check(i == 32U, "limits: 32 parents reserve 256 waiting windows", "parents=%zu", i);
+	error = opener_reserve(openers, &parents[32], &extra);
+	test_check(error == EAGAIN && extra == 0U, "limits: 257th waiting window returns EAGAIN", "error=%d", error);
+
+	/* Dropping one reservation frees an instance slot so parent 32 can reserve. */
+	opener_drop(openers, reserved[31][7]);
+	error = opener_reserve(openers, &parents[32], &reserved[32][0]);
+	test_check(error == 0 && reserved[32][0] != 0U, "limits: dropping one frees instance waiting slot", "error=%d", error);
+
+	/* Drops all excess reservations and publishes 5 children of parent 0 for queue-limit tests. */
+	opener_drop(openers, reserved[32][0]);
+	for (i = 1U; i < 32U; i++) {
+		for (j = 0U; j < OPENER_WAITING_PER_CREATOR; j++)
+			opener_drop(openers, reserved[i][j]);
+	}
+	opener_publish(openers, &children[0]);
+	opener_shown(openers, &children[0]);
+	for (j = 1U; j < 5U; j++) {
+		(void)opener_enter(openers, reserved[0][j], test_fake_ring, &children[j]);
+		opener_publish(openers, &children[j]);
+		opener_shown(openers, &children[j]);
+	}
+	for (j = 5U; j < OPENER_WAITING_PER_CREATOR; j++)
+		opener_drop(openers, reserved[0][j]);
+
+	/* 3. Per-row count limit (4096): 4096 posts succeed, 4097th returns ENOBUFS and releases its payload. */
+	for (i = 0U; i < OPENER_QUEUE_COUNT_MAX; i++) {
+		memset(&parcel, 0, sizeof(parcel));
+		parcel.bytes = 1U;
+		error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+		if (error != 0)
+			break;
+	}
+	test_check(i == OPENER_QUEUE_COUNT_MAX, "limits: 4096 posts fit in one row", "queued=%zu", i);
+
+	test_token_init(&tokens[0], 500, 1);
+	parcel = test_make_parcel(&tokens[0], 1U);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == ENOBUFS && tokens[0].releases == 1, "limits: 4097th post returns ENOBUFS and releases payload", "error=%d rel=%d", error, tokens[0].releases);
+
+	/* Taking one post allows one more post. */
+	took = opener_take(openers, &children[0], &out);
+	test_check(took == 1, "limits: take one from full queue", "took=%d", took);
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = 1U;
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == 0, "limits: post succeeds after taking one", "error=%d", error);
+
+	/* Drains child 0 via publish+shown so byte tests start from empty queues. */
+	opener_publish(openers, &children[0]);
+	opener_shown(openers, &children[0]);
+
+	/* 4. Per-row byte limit (64 MiB) and empty-queue 256 MiB single-post rule. */
+	for (i = 0U; i < 8U; i++)
+		test_token_init(&tokens[i], (int)(510U + i), 1);
+
+	parcel = test_make_parcel(&tokens[0], OPENER_QUEUE_BYTES_MAX / 2U);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == 0, "limits: first 32 MiB post succeeds", "error=%d", error);
+
+	parcel = test_make_parcel(&tokens[1], OPENER_QUEUE_BYTES_MAX / 2U);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == 0, "limits: second 32 MiB post reaches 64 MiB", "error=%d", error);
+
+	parcel = test_make_parcel(&tokens[2], 1U);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == ENOBUFS && tokens[2].releases == 1, "limits: 64 MiB + 1 B returns ENOBUFS", "error=%d rel=%d", error, tokens[2].releases);
+
+	/* Clears child 0 and tests an empty queue accepting a single 256 MiB post. */
+	opener_publish(openers, &children[0]);
+	opener_shown(openers, &children[0]);
+	test_check(tokens[0].releases == 1 && tokens[1].releases == 1, "limits: publish frees 64 MiB posts", "rel=%d,%d", tokens[0].releases, tokens[1].releases);
+
+	parcel = test_make_parcel(&tokens[3], OPENER_INSTANCE_BYTES_MAX + 1U);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == ENOBUFS && tokens[3].releases == 1, "limits: 256 MiB + 1 B rejected even on empty queue", "error=%d rel=%d", error, tokens[3].releases);
+
+	parcel = test_make_parcel(&tokens[4], OPENER_INSTANCE_BYTES_MAX);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == 0 && tokens[4].releases == 0, "limits: empty queue accepts single 256 MiB post", "error=%d", error);
+
+	/* Any second post while at 256 MiB (even 0 B on same row, or 1 B on another row) returns ENOBUFS. */
+	parcel = test_make_parcel(&tokens[5], 0U);
+	error = opener_post(openers, &parents[0], reserved[0][0], &parcel);
+	test_check(error == ENOBUFS && tokens[5].releases == 1, "limits: second post after 256 MiB single post rejected", "error=%d rel=%d", error, tokens[5].releases);
+
+	parcel = test_make_parcel(&tokens[6], 1U);
+	error = opener_post(openers, &parents[0], reserved[0][1], &parcel);
+	test_check(error == ENOBUFS && tokens[6].releases == 1, "limits: another row blocked when instance is at 256 MiB", "error=%d rel=%d", error, tokens[6].releases);
+
+	/* Taking the 256 MiB post restores instance capacity. */
+	took = opener_take(openers, &children[0], &out);
+	test_check(took == 1 && out.payload == &tokens[4], "limits: take 256 MiB post", "took=%d", took);
+	out.release(out.payload);
+
+	/* 5. Instance byte limit across 4 rows of 64 MiB each; 5th row blocked until one leaves. */
+	for (j = 0U; j < 4U; j++) {
+		memset(&parcel, 0, sizeof(parcel));
+		parcel.bytes = OPENER_QUEUE_BYTES_MAX;
+		error = opener_post(openers, &parents[0], reserved[0][j], &parcel);
+		if (error != 0)
+			break;
+	}
+	test_check(j == 4U, "limits: 4 rows x 64 MiB fill 256 MiB instance budget", "rows=%zu", j);
+
+	parcel = test_make_parcel(&tokens[7], 1U);
+	error = opener_post(openers, &parents[0], reserved[0][4], &parcel);
+	test_check(error == ENOBUFS && tokens[7].releases == 1, "limits: 5th row gets ENOBUFS at 256 MiB total", "error=%d rel=%d", error, tokens[7].releases);
+
+	/* Leaving child 3 frees 64 MiB so child 4 accepts a post. */
+	opener_leave(openers, &children[3]);
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = 1024U;
+	error = opener_post(openers, &parents[0], reserved[0][4], &parcel);
+	test_check(error == 0, "limits: leave frees instance byte budget", "error=%d", error);
+
+	/* Cleans up all windows and destroys registry. */
+	for (j = 0U; j < 5U; j++) {
+		if (j != 3U)
+			opener_leave(openers, &children[j]);
+	}
+	for (i = 0U; i < 33U; i++)
+		opener_leave(openers, &parents[i]);
+	for (i = 0U; i < 10U; i++)
+		opener_leave(openers, &independent[i]);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Verifies that every drop/leave/destroy/error path invokes release exactly once outside the lock. */
+static void
+test_release_all_paths(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child_a;
+	struct test_view_ctx child_b;
+	struct test_token tokens[10];
+	struct opener_parcel parcel;
+	uint64_t num_a;
+	uint64_t num_b;
+	size_t i;
+	int error;
+
+	/* Sets up parent, child_a (tested on leave), and child_b (left for destroy). */
+	memset(&parent, 0, sizeof(parent));
+	memset(&child_a, 0, sizeof(child_a));
+	memset(&child_b, 0, sizeof(child_b));
+	for (i = 0U; i < 10U; i++)
+		test_token_init(&tokens[i], (int)(600U + i), 1);
+
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+
+	/* NULL registry / NULL context error paths still release payloads. */
+	parcel = test_make_parcel(&tokens[0], 4U);
+	error = opener_post(NULL, &parent, 1U, &parcel);
+	test_check(error == ENOENT && tokens[0].releases == 1, "release: post with NULL registry", "error=%d rel=%d", error, tokens[0].releases);
+
+	parcel = test_make_parcel(&tokens[1], 4U);
+	error = opener_send(openers, NULL, 1U, &parcel);
+	test_check(error == ENOENT && tokens[1].releases == 1, "release: send with NULL context", "error=%d rel=%d", error, tokens[1].releases);
+
+	/* Enters parent and two live children. */
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent);
+	opener_shown(openers, &parent);
+	(void)opener_reserve(openers, &parent, &num_a);
+	(void)opener_reserve(openers, &parent, &num_b);
+	(void)opener_enter(openers, num_a, test_fake_ring, &child_a);
+	opener_publish(openers, &child_a);
+	opener_shown(openers, &child_a);
+	(void)opener_enter(openers, num_b, test_fake_ring, &child_b);
+	opener_publish(openers, &child_b);
+	opener_shown(openers, &child_b);
+
+	/* Queues posts and nav on child_a, then calls opener_leave (releases all outside lock). */
+	parcel = test_make_parcel(&tokens[2], 12U);
+	(void)opener_post(openers, &parent, num_a, &parcel);
+	parcel = test_make_parcel(&tokens[3], 12U);
+	(void)opener_post(openers, &parent, num_a, &parcel);
+	parcel = test_make_parcel(&tokens[4], 12U);
+	(void)opener_send(openers, &parent, num_a, &parcel);
+	opener_leave(openers, &child_a);
+	test_check(tokens[2].releases == 1 && tokens[3].releases == 1 && tokens[4].releases == 1,
+	    "release: leave frees all queued posts and nav outside lock", "rel=%d,%d,%d",
+	    tokens[2].releases, tokens[3].releases, tokens[4].releases);
+
+	/* Queues posts and nav on child_b and leaves them for view_openers_destroy to release. */
+	parcel = test_make_parcel(&tokens[5], 12U);
+	(void)opener_post(openers, &parent, num_b, &parcel);
+	parcel = test_make_parcel(&tokens[6], 12U);
+	(void)opener_post(openers, &parent, num_b, &parcel);
+	parcel = test_make_parcel(&tokens[7], 12U);
+	(void)opener_send(openers, &parent, num_b, &parcel);
+
+	/* Also tests replacing a nav right before destroy, and a NULL release callback. */
+	parcel = test_make_parcel(&tokens[8], 12U);
+	(void)opener_send(openers, &parent, num_b, &parcel);
+	test_check(tokens[7].releases == 1 && tokens[8].releases == 0, "release: send replacement releases old nav", "rel=%d,%d", tokens[7].releases, tokens[8].releases);
+
+	memset(&parcel, 0, sizeof(parcel));
+	parcel.bytes = 12U;
+	parcel.payload = &tokens[9];
+	parcel.release = NULL;
+	(void)opener_post(openers, &parent, num_b, &parcel);
+
+	/* Avoids probing openers during view_openers_destroy since the lock is about to be destroyed. */
+	tokens[5].lock_probe = 0;
+	tokens[6].lock_probe = 0;
+	tokens[8].lock_probe = 0;
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+	test_check(tokens[5].releases == 1 && tokens[6].releases == 1 && tokens[8].releases == 1 && tokens[9].releases == 0,
+	    "release: destroy frees remaining rows and skips NULL release callback", "rel=%d,%d,%d,%d",
+	    tokens[5].releases, tokens[6].releases, tokens[8].releases, tokens[9].releases);
+
+	/* Destroying NULL is a no-op. */
+	view_openers_destroy(NULL);
+}
+
+/* Concurrency stress ring callback verifying that no ring arrives after leave. */
+static void
+test_race_ring(
+	void *context)
+{
+	struct test_view_ctx *view;
+	int left;
+
+	/* Reads the atomic left flag and increments ring_count. */
+	view = context;
+	left = portable_atomic_load(&view->left, PORTABLE_ACQUIRE);
+	if (left != 0)
+		portable_atomic_fetch_add(&view->after_leave, 1, PORTABLE_RELAXED);
+	portable_atomic_fetch_add(&view->ring_count, 1, PORTABLE_RELAXED);
+}
+
+/* Concurrency stress payload release callback verifying single release per payload. */
+static void
+test_race_payload_release(
+	void *payload)
+{
+	struct test_race_payload *item;
+	int previous;
+
+	/* Ensures no double-release occurs and increments the global release counter. */
+	item = payload;
+	previous = portable_atomic_fetch_add(&item->freed, 1, PORTABLE_RELAXED);
+	if (previous != 0)
+		portable_atomic_fetch_add(&item->shared->unexpected_errors, 1, PORTABLE_RELAXED);
+	portable_atomic_fetch_add(&item->shared->release_count, 1, PORTABLE_RELAXED);
+	free(item);
+}
+
+/* Simple deterministic xorshift32 PRNG for worker threads. */
+static uint32_t
+test_prng_next(
+	uint32_t *state)
+{
+	uint32_t value;
+
+	value = *state;
+	value ^= value << 13;
+	value ^= value >> 17;
+	value ^= value << 5;
+	*state = value;
+	return value;
+}
+
+/* Publishes a reserved window number into the shared ring for other threads to target. */
+static void
+test_race_remember(
+	struct test_race_shared *shared,
+	uint64_t number)
+{
+	/* Writes into the circular buffer under the test's own lock (never under registry lock). */
+	wb_mutex_lock(&shared->numbers_lock);
+
+	shared->numbers[shared->next_slot % TEST_SHARED_NUMBERS] = number;
+	shared->next_slot++;
+
+	wb_mutex_unlock(&shared->numbers_lock);
+}
+
+/* Picks a window number from the shared ring for a concurrent post, send, or enter. */
+static uint64_t
+test_race_pick(
+	struct test_race_shared *shared,
+	uint32_t *rng)
+{
+	uint64_t number;
+	uint32_t pick;
+
+	/* Samples one slot from the shared ring under the test's own lock. */
+	pick = test_prng_next(rng) % TEST_SHARED_NUMBERS;
+	wb_mutex_lock(&shared->numbers_lock);
+
+	number = shared->numbers[pick];
+
+	wb_mutex_unlock(&shared->numbers_lock);
+	return number;
+}
+
+/* Worker thread entry mixing enter, reserve, drop, publish, shown, lost, post, send, take, and leave. */
+static void
+test_race_thread(
+	void *argument)
+{
+	struct test_race_worker *worker;
+	struct test_race_shared *shared;
+	struct test_view_ctx *ctx;
+	struct test_race_payload *payload;
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint32_t rng;
+	uint64_t reserved;
+	uint64_t target;
+	unsigned round;
+	unsigned step;
+	int error;
+	int took;
+
+	/* Initializes thread-local PRNG seeded by thread index. */
+	worker = argument;
+	shared = worker->shared;
+	rng = 0x9e3779b9U ^ (worker->index + 1U) * 2654435761U;
+	portable_atomic_fetch_add(&shared->started_threads, 1, PORTABLE_RELAXED);
+
+	/* Repeatedly creates a fresh heap context, drives the registry, leaves, and frees the context. */
+	for (round = 0U; round < TEST_THREAD_ROUNDS; round++) {
+		ctx = calloc(1U, sizeof(*ctx));
+		if (ctx == NULL) {
+			portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
+			break;
+		}
+
+		/* Half the rounds try to claim a shared reservation; the rest open a new group. */
+		reserved = 0U;
+		if ((test_prng_next(&rng) & 1U) != 0U)
+			reserved = test_race_pick(shared, &rng);
+		error = opener_enter(shared->openers, reserved, test_race_ring, ctx);
+		if (error != 0) {
+			portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
+			free(ctx);
+			break;
+		}
+
+		/* Drives a random sequence of publish, shown, lost, reserve, drop, post, send, and take. */
+		opener_publish(shared->openers, ctx);
+		if ((test_prng_next(&rng) % 5U) == 0U) {
+			opener_lost(shared->openers, ctx, 0);
+			opener_publish(shared->openers, ctx);
+		}
+		opener_shown(shared->openers, ctx);
+
+		for (step = 0U; step < 12U; step++) {
+			uint32_t action;
+
+			action = test_prng_next(&rng) % 7U;
+			if (action == 0U) {
+				error = opener_reserve(shared->openers, ctx, &reserved);
+				if (error == 0) {
+					test_race_remember(shared, reserved);
+					if ((test_prng_next(&rng) % 4U) == 0U)
+						opener_drop(shared->openers, reserved);
+				} else if (error != EAGAIN) {
+					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
+				}
+			} else if (action == 1U || action == 2U) {
+				target = test_race_pick(shared, &rng);
+				payload = calloc(1U, sizeof(*payload));
+				if (payload == NULL) {
+					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
+					continue;
+				}
+				payload->shared = shared;
+				portable_atomic_fetch_add(&shared->created_count, 1, PORTABLE_RELAXED);
+				memset(&parcel, 0, sizeof(parcel));
+				parcel.bytes = 64U;
+				parcel.payload = payload;
+				parcel.release = test_race_payload_release;
+				if (action == 1U)
+					error = opener_post(shared->openers, ctx, target, &parcel);
+				else
+					error = opener_send(shared->openers, ctx, target, &parcel);
+				if (error != 0 && error != ENOENT && error != ENOBUFS)
+					portable_atomic_fetch_add(&shared->unexpected_errors, 1, PORTABLE_RELAXED);
+			} else if (action == 3U) {
+				took = opener_take(shared->openers, ctx, &out);
+				if (took != 0) {
+					if (out.sender != 0U)
+						test_race_remember(shared, out.sender);
+					if (out.release != NULL)
+						out.release(out.payload);
+				}
+			} else if (action == 4U) {
+				opener_publish(shared->openers, ctx);
+				opener_shown(shared->openers, ctx);
+			} else if (action == 5U) {
+				opener_publish(shared->openers, ctx);
+				opener_lost(shared->openers, ctx, 1);
+			} else {
+				target = test_race_pick(shared, &rng);
+				opener_drop(shared->openers, target);
+			}
+		}
+
+		/* Leaves the registry; any subsequent ring would hit left==1 or ASan UAF on free(ctx). */
+		opener_leave(shared->openers, ctx);
+		portable_atomic_store(&ctx->left, 1, PORTABLE_RELEASE);
+		if (portable_atomic_load(&ctx->after_leave, PORTABLE_ACQUIRE) != 0)
+			portable_atomic_fetch_add(&shared->ring_after_leave, 1, PORTABLE_RELAXED);
+		free(ctx);
+	}
+}
+
+/* Runs 8 concurrent threads exercising the registry under ASan and TSan. */
+static void
+test_concurrency(void)
+{
+	struct test_race_shared shared;
+	struct test_race_worker workers[TEST_THREADS];
+	struct wb_thread threads[TEST_THREADS];
+	unsigned i;
+	int error;
+
+	/* Sets up shared state and the registry. */
+	memset(&shared, 0, sizeof(shared));
+	memset(threads, 0, sizeof(threads));
+	error = view_openers_create(&shared.openers);
+	test_check(error == 0, "race: create registry", "error=%d", error);
+	error = wb_mutex_init(&shared.numbers_lock);
+	test_check(error == 0, "race: init numbers lock", "error=%d", error);
+
+	/* Starts 8 worker threads. */
+	for (i = 0U; i < TEST_THREADS; i++) {
+		workers[i].shared = &shared;
+		workers[i].index = i;
+		error = wb_thread_start("opener-race", WB_SCRIPT_STACK_32, test_race_thread, &workers[i], &threads[i]);
+		if (error != 0)
+			break;
+	}
+	test_check(i == TEST_THREADS, "race: started 8 threads", "started=%u", i);
+
+	/* Joins every started thread. */
+	for (i = 0U; i < TEST_THREADS; i++)
+		wb_thread_join(&threads[i]);
+
+	/* Destroys the registry so any leftover RESERVED rows release their payloads. */
+	view_openers_destroy(shared.openers);
+	wb_mutex_destroy(&shared.numbers_lock);
+
+	/* Confirms zero late rings, zero unexpected errors, and exact payload accounting. */
+	test_check(shared.started_threads == (int)TEST_THREADS, "race: all 8 threads ran", "ran=%d", shared.started_threads);
+	test_check(shared.ring_after_leave == 0, "race: zero rings after opener_leave", "late=%d", shared.ring_after_leave);
+	test_check(shared.unexpected_errors == 0, "race: zero unexpected errors or double frees", "errors=%d", shared.unexpected_errors);
+	test_check(shared.created_count > 0 && shared.created_count == shared.release_count,
+	    "race: every allocated payload released exactly once", "created=%d released=%d",
+	    shared.created_count, shared.release_count);
+}
+#endif
+
+#ifdef OPENER_TEST_ALLOC
+/* Arms the allocator wrapper to fail after skip successful allocations. */
+static void
+test_alloc_arm(
+	int skip)
+{
+	test_alloc_calls = 0;
+	test_alloc_injected = 0;
+	test_alloc_fail_in = skip;
+}
+
+/* Disarms allocation failure injection. */
+static void
+test_alloc_disarm(void)
+{
+	test_alloc_fail_in = -1;
+}
+
+/* Exercises every allocation site in opener.c one failure at a time. */
+static void
+test_allocation_failures(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx views[12];
+	struct test_view_ctx extra_view;
+	struct test_token token;
+	struct test_token token2;
+	struct test_token token_nav;
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t numbers[12];
+	uint64_t reserved;
+	int step;
+	int error;
+	int took;
+	size_t i;
+
+	/* 1. view_openers_create: fails calloc of struct view_openers and calloc of mutex. */
+	for (step = 0; step < 10; step++) {
+		openers = NULL;
+		test_alloc_arm(step);
+		error = view_openers_create(&openers);
+		test_alloc_disarm();
+		if (!test_alloc_injected) {
+			test_check(error == 0 && openers != NULL, "alloc: create succeeds once faults stop", "step=%d error=%d", step, error);
+			view_openers_destroy(openers);
+			break;
+		}
+		test_check(error == ENOMEM && openers == NULL, "alloc: create returns ENOMEM on fault", "step=%d error=%d", step, error);
+	}
+	test_check(step >= 2, "alloc: create exercised both registry and mutex allocations", "fault_points=%d", step);
+
+	/* 2. opener_enter initial push: fails vector growth cleanly without advancing counters. */
+	memset(views, 0, sizeof(views));
+	memset(&extra_view, 0, sizeof(extra_view));
+	error = view_openers_create(&openers);
+	test_check(error == 0, "alloc: create for enter initial push", "error=%d", error);
+
+	test_alloc_arm(0);
+	error = opener_enter(openers, 0U, test_fake_ring, &views[0]);
+	test_alloc_disarm();
+	test_check(test_alloc_injected && error == ENOMEM, "alloc: enter initial vector push fails with ENOMEM", "error=%d injected=%d", error, test_alloc_injected);
+
+	/* Retrying enter after failure must succeed cleanly. */
+	error = opener_enter(openers, 0U, test_fake_ring, &views[0]);
+	test_check(error == 0, "alloc: enter succeeds on retry", "error=%d", error);
+
+	/* 3. opener_enter growth push (9th row when capacity doubles from 8 to 16). */
+	for (i = 1U; i < 8U; i++) {
+		error = opener_enter(openers, 0U, test_fake_ring, &views[i]);
+		if (error != 0)
+			break;
+	}
+	test_check(i == 8U, "alloc: filled initial vector capacity of 8", "count=%zu", i);
+
+	test_alloc_arm(0);
+	error = opener_enter(openers, 0U, test_fake_ring, &views[8]);
+	test_alloc_disarm();
+	test_check(test_alloc_injected && error == ENOMEM, "alloc: enter vector growth fails with ENOMEM", "error=%d injected=%d", error, test_alloc_injected);
+
+	/* Existing rows remain intact after growth failure. */
+	opener_publish(openers, &views[0]);
+	opener_shown(openers, &views[0]);
+	error = opener_enter(openers, 0U, test_fake_ring, &views[8]);
+	test_check(error == 0, "alloc: enter growth succeeds on retry", "error=%d", error);
+	view_openers_destroy(openers);
+
+	/* 4. opener_reserve vector growth push: fails cleanly leaving *number == 0 and existing rows intact. */
+	memset(views, 0, sizeof(views));
+	memset(numbers, 0, sizeof(numbers));
+	(void)view_openers_create(&openers);
+	(void)opener_enter(openers, 0U, test_fake_ring, &views[0]);
+	opener_publish(openers, &views[0]);
+	opener_shown(openers, &views[0]);
+	for (i = 0U; i < 7U; i++)
+		(void)opener_reserve(openers, &views[0], &numbers[i]);
+
+	/* Row count is now 8 (parent + 7 reserved); the 8th reservation triggers realloc. */
+	reserved = 777U;
+	test_alloc_arm(0);
+	error = opener_reserve(openers, &views[0], &reserved);
+	test_alloc_disarm();
+	test_check(test_alloc_injected && error == ENOMEM && reserved == 0U,
+	    "alloc: reserve vector growth fails with ENOMEM and zeros number", "error=%d num=%llu", error, (unsigned long long)reserved);
+
+	/* Retry succeeds with the next monotonic number and parent's existing reservations work. */
+	error = opener_reserve(openers, &views[0], &numbers[7]);
+	test_check(error == 0 && numbers[7] == numbers[6] + 1U, "alloc: reserve retry keeps monotonic number", "prev=%llu next=%llu",
+	    (unsigned long long)numbers[6], (unsigned long long)numbers[7]);
+
+	/* 5. opener_post node allocation failure: returns ENOMEM and releases payload outside lock. */
+	test_release_probe = openers;
+	(void)opener_enter(openers, numbers[0], test_fake_ring, &extra_view);
+	opener_publish(openers, &extra_view);
+	opener_shown(openers, &extra_view);
+
+	test_token_init(&token, 700, 1);
+	parcel = test_make_parcel(&token, 4096U);
+	test_alloc_arm(0);
+	error = opener_post(openers, &views[0], numbers[0], &parcel);
+	test_alloc_disarm();
+	test_check(test_alloc_injected && error == ENOMEM && token.releases == 1 && extra_view.ring_count == 0,
+	    "alloc: post node malloc failure returns ENOMEM, releases payload, does not ring",
+	    "error=%d rel=%d rings=%d", error, token.releases, extra_view.ring_count);
+
+	/* Retry post succeeds, then a second post fails malloc leaving the first intact. */
+	test_token_init(&token, 701, 1);
+	parcel = test_make_parcel(&token, 4096U);
+	error = opener_post(openers, &views[0], numbers[0], &parcel);
+	test_check(error == 0 && extra_view.ring_count == 1, "alloc: post retry succeeds", "error=%d rings=%d", error, extra_view.ring_count);
+
+	test_token_init(&token2, 702, 1);
+	parcel = test_make_parcel(&token2, 128U);
+	test_alloc_arm(0);
+	error = opener_post(openers, &views[0], numbers[0], &parcel);
+	test_alloc_disarm();
+	test_check(test_alloc_injected && error == ENOMEM && token2.releases == 1,
+	    "alloc: second post malloc failure leaves first post intact", "error=%d rel2=%d", error, token2.releases);
+
+	/* 6. Zero-allocation operations succeed with fault armed at 0: send, take, publish, shown, lost, drop, leave, destroy. */
+	test_token_init(&token_nav, 703, 1);
+	parcel = test_make_parcel(&token_nav, 64U);
+	test_alloc_arm(0);
+	error = opener_send(openers, &views[0], numbers[0], &parcel);
+	took = opener_take(openers, &extra_view, &out);
+	test_alloc_disarm();
+	test_check(!test_alloc_injected && error == 0 && took == 1 && out.kind == OPENER_PARCEL_NAVIGATE && out.payload == &token_nav,
+	    "alloc: send and take perform zero allocations", "injected=%d error=%d took=%d", test_alloc_injected, error, took);
+	out.release(out.payload);
+
+	test_alloc_arm(0);
+	took = opener_take(openers, &extra_view, &out);
+	test_alloc_disarm();
+	test_check(!test_alloc_injected && took == 1 && out.payload == &token, "alloc: first post survived second-post OOM", "took=%d", took);
+	out.release(out.payload);
+
+	test_alloc_arm(0);
+	opener_publish(openers, &extra_view);
+	opener_lost(openers, &extra_view, 1);
+	opener_publish(openers, &extra_view);
+	opener_shown(openers, &extra_view);
+	opener_drop(openers, numbers[1]);
+	opener_leave(openers, &extra_view);
+	opener_leave(openers, &views[0]);
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+	test_alloc_disarm();
+	test_check(!test_alloc_injected, "alloc: publish/lost/shown/drop/leave/destroy perform zero allocations", "injected=%d", test_alloc_injected);
+}
+#endif
+
+#ifdef OPENER_TEST_INTERNALS
+/* Counts active rows in the registry under its lock (test-only helper). */
+static size_t
+test_openers_row_count(
+	struct view_openers *openers)
+{
+	size_t count;
+
+	wb_mutex_lock(&openers->lock);
+
+	count = openers->windows.count;
+
+	wb_mutex_unlock(&openers->lock);
+	return count;
+}
+
+/* Reads total queued post bytes in the registry under its lock (test-only helper). */
+static size_t
+test_openers_total_bytes(
+	struct view_openers *openers)
+{
+	size_t bytes;
+
+	wb_mutex_lock(&openers->lock);
+
+	bytes = openers->total_bytes;
+
+	wb_mutex_unlock(&openers->lock);
+	return bytes;
+}
+
+/* Verifies CLOSING state semantics and opener_take group-mismatch filtering. */
+static void
+test_internal_closing_and_group_filter(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct opener_window *row;
+	struct test_token t[8];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t num_child;
+	size_t i;
+	int error;
+	int took;
+
+	/* Sets up parent and child in the same group. */
+	memset(&parent, 0, sizeof(parent));
+	memset(&child, 0, sizeof(child));
+	for (i = 0U; i < 8U; i++)
+		test_token_init(&t[i], (int)(800U + i), 1);
+
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent);
+	opener_shown(openers, &parent);
+	(void)opener_reserve(openers, &parent, &num_child);
+	(void)opener_enter(openers, num_child, test_fake_ring, &child);
+	opener_publish(openers, &child);
+	opener_shown(openers, &child);
+	test_check(test_openers_row_count(openers) == 2U, "internal: two rows present", "count=%zu", test_openers_row_count(openers));
+
+	/* Simulates a row moving to CLOSING: post still accepted, send rejected, publish/lost preserve CLOSING. */
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, &child);
+	row->state = OPENER_CLOSING;
+
+	wb_mutex_unlock(&openers->lock);
+
+	parcel = test_make_parcel(&t[0], 100U);
+	error = opener_post(openers, &parent, num_child, &parcel);
+	test_check(error == 0 && t[0].releases == 0, "internal: post accepted in CLOSING", "error=%d", error);
+
+	parcel = test_make_parcel(&t[1], 100U);
+	error = opener_send(openers, &parent, num_child, &parcel);
+	test_check(error == ENOENT && t[1].releases == 1, "internal: send rejected in CLOSING", "error=%d rel=%d", error, t[1].releases);
+
+	/* publish and lost(0) must keep state == OPENER_CLOSING. */
+	opener_publish(openers, &child);
+	test_check(t[0].releases == 1 && test_openers_total_bytes(openers) == 0U, "internal: publish in CLOSING drops posts", "rel=%d bytes=%zu",
+	    t[0].releases, test_openers_total_bytes(openers));
+	opener_lost(openers, &child, 0);
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, &child);
+	error = row->state == OPENER_CLOSING ? 0 : 1;
+	row->state = OPENER_LIVE;
+
+	wb_mutex_unlock(&openers->lock);
+	test_check(error == 0, "internal: publish and lost(0) preserve CLOSING state", "mismatch=%d", error);
+
+	/* Tests opener_take discarding parcels whose group no longer matches the row's current group. */
+	opener_shown(openers, &child);
+	parcel = test_make_parcel(&t[2], 50U);
+	(void)opener_send(openers, &parent, num_child, &parcel);
+	parcel = test_make_parcel(&t[3], 60U);
+	(void)opener_post(openers, &parent, num_child, &parcel);
+	parcel = test_make_parcel(&t[4], 70U);
+	(void)opener_post(openers, &parent, num_child, &parcel);
+
+	/* Advances child's group while leaving t[2] and t[3] tagged with the old group, and re-tags t[4] to the new group. */
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, &child);
+	row->group = 999U;
+	row->post_tail->parcel.group = 999U;
+
+	wb_mutex_unlock(&openers->lock);
+
+	/* opener_take must drop stale nav t[2] and stale post t[3] outside lock, then return matching post t[4]. */
+	took = opener_take(openers, &child, &out);
+	test_check(took == 1 && out.kind == OPENER_PARCEL_POST && out.payload == &t[4] && t[2].releases == 1 && t[3].releases == 1 &&
+	    test_openers_total_bytes(openers) == 0U,
+	    "internal: take drops stale group nav/post outside lock and returns matching post",
+	    "took=%d rel=%d,%d bytes=%zu", took, t[2].releases, t[3].releases, test_openers_total_bytes(openers));
+	out.release(out.payload);
+
+	opener_leave(openers, &child);
+	opener_leave(openers, &parent);
+	test_check(test_openers_row_count(openers) == 0U && test_openers_total_bytes(openers) == 0U,
+	    "internal: zero rows and zero bytes after all leave",
+	    "rows=%zu bytes=%zu", test_openers_row_count(openers), test_openers_total_bytes(openers));
+
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+#endif
