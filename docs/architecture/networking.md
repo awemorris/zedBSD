@@ -1363,6 +1363,22 @@ the reach of the path.  Each step builds and is checked on its own.
   are missing to 1024, and the rest is queued uncopied; when the last
   packet's bytes lie too near its storage's end for that, they are moved to
   the storage's start first (`socket_stream_tail_settle_locked`).
+- **Direct receive into user pages (`recv_user`).**  `read(2)` (for
+  nonzero lengths) and `recv(2)`/`recvfrom(2)` on a `SOCK_STREAM` socket
+  without an address output or flags beyond `MSG_DONTWAIT` copy straight
+  from the receive queue into the caller's pages without a kernel bounce
+  buffer (`SYSCALL_SOCKET_BUFFER_MAX`, 64 KiB, per call).  The system call
+  checks the bounded range first with `user_range_check()` so an invalid
+  destination fails with `EFAULT` before waiting; a `read(2)` longer than
+  64 KiB checks only the first 64 KiB that one call can transfer.  The
+  protocol (`tcp_recv_user`) waits via `socket_wait_stream()`, pins only the
+  pages for `min(queued, remaining)` bytes, takes a matching chain of
+  packets under one `socket->lock` hold via `socket_take_stream()`, copies
+  each packet directly with `copyout_pinned()`, and returns any unread
+  suffix or faulted remainder to the queue head via
+  `socket_return_stream()`.  `recvmsg(2)`, `readv(2)`, `preadv(2)`,
+  address-returning `recvfrom(2)`, and calls with `MSG_PEEK`, `MSG_TRUNC`,
+  or `MSG_WAITALL` keep the buffered `recvfrom` path.
 
 #### 1.3.8 Path and options
 
