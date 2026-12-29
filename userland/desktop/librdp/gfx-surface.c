@@ -46,6 +46,13 @@
 #define GFX_CAPS_FLAG_SMALL_CACHE		0x00000002U
 #define GFX_CAPS_FLAG_AVC420_ENABLED		0x00000010U
 
+/* Bitmap codec identifiers supported in WIRE_TO_SURFACE_1. */
+#define GFX_CODEC_UNCOMPRESSED			0x0000U
+#define GFX_CODEC_CAVIDEO			0x0003U
+#define GFX_CODEC_CLEARCODEC			0x0008U
+#define GFX_CODEC_PLANAR			0x000AU
+#define GFX_CODEC_AVC420			0x000BU
+
 /* Pipeline resource and work limits. */
 #define GFX_MAX_SURFACES			256U
 #define GFX_SURFACE_MIN_DIM			1U
@@ -56,6 +63,7 @@
 #define GFX_MAX_MONITORS			16U
 #define GFX_CACHE_SLOTS				4096U
 #define GFX_MAX_CACHE_BYTES			(16U * 1024U * 1024U)
+#define GFX_MAX_AVC_RECTS			4096U
 #define GFX_MAX_MSG_PIXELS			((uint64_t)1U << 30)
 
 /* Opaque black pixel in 0xAARRGGBB format. */
@@ -113,6 +121,8 @@ struct rdp_gfx {
 	size_t surface_bytes;
 	struct gfx_cache_entry *cache;
 	size_t cache_bytes;
+	uint32_t *avc_work;
+	size_t avc_work_pixels;
 	int in_frame;
 	uint32_t current_frame_id;
 	uint32_t total_frames_decoded;
@@ -131,6 +141,9 @@ static void mark_surface_dirty(struct gfx_surface *surface, uint16_t left, uint1
 static int find_surface_index(const struct rdp_gfx *gfx, uint16_t id, size_t *out_index);
 static struct gfx_surface *find_surface(struct rdp_gfx *gfx, uint16_t id);
 static int clip_blit_to_surface(uint32_t dst_w, uint32_t dst_h, uint32_t src_w, uint32_t src_h, int32_t dst_x, int32_t dst_y, uint32_t *src_off_x, uint32_t *src_off_y, uint32_t *out_dx, uint32_t *out_dy, uint32_t *out_w, uint32_t *out_h);
+static int ensure_avc_work(struct rdp_gfx *gfx, size_t pixel_count);
+static int decode_avc420(struct rdp_gfx *gfx, struct gfx_surface *surface, const uint8_t *bmp, size_t bmp_len);
+static int handle_wire_to_surface_1(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_wire_to_surface_2(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_solidfill(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
 static int handle_surface_to_surface(struct rdp_gfx *gfx, const uint8_t *body, size_t body_len);
@@ -216,7 +229,8 @@ rdp_gfx_free(
 		free(gfx->cache);
 	}
 
-	/* Releases the output framebuffer and pipeline object. */
+	/* Releases the AVC scratch buffer, output framebuffer, and pipeline object. */
+	free(gfx->avc_work);
 	free(gfx->output);
 	free(gfx);
 }
@@ -606,6 +620,384 @@ clip_blit_to_surface(
 
 	/* Succeeded: clipped destination rectangle is non-empty. */
 	return 1;
+}
+
+/* Ensures the reusable AVC420 scratch buffer holds at least pixel_count pixels. */
+static int
+ensure_avc_work(
+	struct rdp_gfx *gfx,
+	size_t pixel_count)
+{
+	uint32_t *buf;
+
+	/* Reuses the existing buffer when it already covers the surface size. */
+	if (pixel_count <= gfx->avc_work_pixels)
+		return RDP_OK;
+
+	/* Allocates a zero-initialized scratch buffer for the surface dimensions. */
+	buf = (uint32_t *)calloc(pixel_count, sizeof(uint32_t));
+	if (buf == NULL)
+		return RDP_ERR_NOMEM;
+
+	/* Replaces the smaller scratch buffer with the new allocation. */
+	free(gfx->avc_work);
+	gfx->avc_work = buf;
+	gfx->avc_work_pixels = pixel_count;
+
+	/* Succeeded: AVC scratch buffer is ready. */
+	return RDP_OK;
+}
+
+/* Decodes an RFX_AVC420_BITMAP_STREAM into only the clipped regionRects of surface. */
+static int
+decode_avc420(
+	struct rdp_gfx *gfx,
+	struct gfx_surface *surface,
+	const uint8_t *bmp,
+	size_t bmp_len)
+{
+	uint32_t num_rects;
+	uint32_t i;
+	const uint8_t *rect_ptr;
+	uint16_t rl;
+	uint16_t rt;
+	uint16_t rr;
+	uint16_t rb;
+	uint16_t crr;
+	uint16_t crb;
+	uint64_t surf_pixels;
+	uint64_t rect_pixels;
+	uint64_t area;
+	uint64_t total_pixels;
+	size_t h264_off;
+	const uint8_t *h264_data;
+	size_t h264_len;
+	uint32_t y;
+	uint32_t x;
+	uint32_t *dst_row;
+	const uint32_t *src_row;
+	int error;
+
+	/* Reports AVC420 unsupported when no H.264 decoder callback was provided. */
+	if (gfx->ops.avc == NULL) {
+		gfx->unsupported_codec = GFX_CODEC_AVC420;
+		return RDP_ERR_UNSUPPORTED;
+	}
+
+	/* Requires the 4-byte numRegionRects count. */
+	if (bmp_len < 4U)
+		return RDP_ERR_PROTO;
+
+	/* Enforces the 1..4096 region rectangle count limit. */
+	num_rects = read_u32_le(bmp + 0U);
+	if (num_rects < 1U || num_rects > GFX_MAX_AVC_RECTS)
+		return RDP_ERR_PROTO;
+
+	/* Verifies that regionRects (8*n) and quantQualityVals (2*n) fit in bmp. */
+	if ((size_t)num_rects * 10U > bmp_len - 4U)
+		return RDP_ERR_PROTO;
+
+	/* Validates every region rectangle and totals clipped copy pixels. */
+	rect_pixels = 0U;
+	for (i = 0U; i < num_rects; i++) {
+		rect_ptr = bmp + 4U + (size_t)i * 8U;
+		rl = read_u16_le(rect_ptr + 0U);
+		rt = read_u16_le(rect_ptr + 2U);
+		rr = read_u16_le(rect_ptr + 4U);
+		rb = read_u16_le(rect_ptr + 6U);
+
+		/* Rejects inverted region rectangles. */
+		if (rl > rr || rt > rb)
+			return RDP_ERR_PROTO;
+
+		/* Skips rectangles entirely outside the surface bounds. */
+		if (rl >= surface->width || rt >= surface->height)
+			continue;
+
+		/* Clips right and bottom to the surface extent. */
+		crr = rr > surface->width ? surface->width : rr;
+		crb = rb > surface->height ? surface->height : rb;
+		area = (uint64_t)(crr - rl) * (uint64_t)(crb - rt);
+
+		/* Guards the accumulated pixel count against exceeding the message cap. */
+		if (area > GFX_MAX_MSG_PIXELS - rect_pixels)
+			return RDP_ERR_PROTO;
+		rect_pixels += area;
+	}
+
+	/* Charges the decoded frame plus region copies against the message budget. */
+	surf_pixels = (uint64_t)surface->width * (uint64_t)surface->height;
+	if (surf_pixels > GFX_MAX_MSG_PIXELS - rect_pixels)
+		return RDP_ERR_PROTO;
+	total_pixels = surf_pixels + rect_pixels;
+	error = charge_pixels(gfx, total_pixels);
+	if (error != RDP_OK)
+		return error;
+
+	/* Ensures the scratch picture buffer matches the full surface size. */
+	error = ensure_avc_work(gfx, (size_t)surf_pixels);
+	if (error != RDP_OK)
+		return error;
+
+	/*
+	 * Pre-populates the scratch buffer with the surface's current pixels inside
+	 * the region rectangles so a decoder call that emits no picture leaves the
+	 * surface unchanged when the regions are copied back.
+	 */
+	for (i = 0U; i < num_rects; i++) {
+		rect_ptr = bmp + 4U + (size_t)i * 8U;
+		rl = read_u16_le(rect_ptr + 0U);
+		rt = read_u16_le(rect_ptr + 2U);
+		rr = read_u16_le(rect_ptr + 4U);
+		rb = read_u16_le(rect_ptr + 6U);
+
+		/* Skips empty or off-surface region rectangles. */
+		if (rl >= rr || rt >= rb)
+			continue;
+		if (rl >= surface->width || rt >= surface->height)
+			continue;
+
+		/* Clips the region rectangle against the surface extent. */
+		crr = rr > surface->width ? surface->width : rr;
+		crb = rb > surface->height ? surface->height : rb;
+
+		/* Copies existing surface pixels into the scratch buffer for this rect. */
+		for (y = (uint32_t)rt; y < (uint32_t)crb; y++) {
+			memcpy(gfx->avc_work + (size_t)y * (size_t)surface->width + rl,
+			       surface->pixels + (size_t)y * (size_t)surface->width + rl,
+			       (size_t)(crr - rl) * sizeof(uint32_t));
+		}
+	}
+
+	/* Locates the H.264 Annex-B bitstream following metadata and quantizers. */
+	h264_off = 4U + (size_t)num_rects * 10U;
+	h264_data = bmp + h264_off;
+	h264_len = bmp_len - h264_off;
+
+	/* Asks the owner to decode the H.264 picture into the scratch buffer. */
+	error = gfx->ops.avc(gfx->user,
+			     surface->id,
+			     h264_data,
+			     h264_len,
+			     gfx->avc_work,
+			     (size_t)surface->width,
+			     (uint32_t)surface->width,
+			     (uint32_t)surface->height);
+	if (error != RDP_OK)
+		return error;
+
+	/* Copies only the clipped region rectangles back into the surface with alpha 0xFF. */
+	for (i = 0U; i < num_rects; i++) {
+		rect_ptr = bmp + 4U + (size_t)i * 8U;
+		rl = read_u16_le(rect_ptr + 0U);
+		rt = read_u16_le(rect_ptr + 2U);
+		rr = read_u16_le(rect_ptr + 4U);
+		rb = read_u16_le(rect_ptr + 6U);
+
+		/* Skips empty or off-surface region rectangles. */
+		if (rl >= rr || rt >= rb)
+			continue;
+		if (rl >= surface->width || rt >= surface->height)
+			continue;
+
+		/* Clips the region rectangle against the surface extent. */
+		crr = rr > surface->width ? surface->width : rr;
+		crb = rb > surface->height ? surface->height : rb;
+
+		/* Copies decoded pixels back while forcing opaque alpha 0xFF. */
+		for (y = (uint32_t)rt; y < (uint32_t)crb; y++) {
+			src_row = gfx->avc_work + (size_t)y * (size_t)surface->width;
+			dst_row = surface->pixels + (size_t)y * (size_t)surface->width;
+			for (x = (uint32_t)rl; x < (uint32_t)crr; x++)
+				dst_row[x] = src_row[x] | GFX_OPAQUE_BLACK;
+		}
+
+		/* Extends the surface dirty bounds to cover this updated region. */
+		mark_surface_dirty(surface, rl, rt, crr, crb);
+	}
+
+	/* Succeeded: AVC420 picture applied to the specified regions. */
+	return RDP_OK;
+}
+
+/* Handles RDPGFX_WIRE_TO_SURFACE_PDU_1 across uncompressed and codec payloads. */
+static int
+handle_wire_to_surface_1(
+	struct rdp_gfx *gfx,
+	const uint8_t *body,
+	size_t body_len)
+{
+	uint16_t surface_id;
+	uint16_t codec_id;
+	uint16_t left;
+	uint16_t top;
+	uint16_t right;
+	uint16_t bottom;
+	uint32_t bmp_len;
+	const uint8_t *bmp;
+	struct gfx_surface *surface;
+	uint32_t rect_w;
+	uint32_t rect_h;
+	uint64_t pixel_count;
+	uint32_t *dest_origin;
+	uint32_t y;
+	uint32_t x;
+	const uint8_t *src_px;
+	uint32_t *dst_row;
+	int error;
+
+	/* Requires surfaceId(2), codecId(2), format(1), destRect(8), length(4). */
+	if (body_len < 17U)
+		return RDP_ERR_PROTO;
+
+	/* Parses the fixed header fields and verifies bitmapDataLength fits. */
+	surface_id = read_u16_le(body + 0U);
+	codec_id = read_u16_le(body + 2U);
+	left = read_u16_le(body + 5U);
+	top = read_u16_le(body + 7U);
+	right = read_u16_le(body + 9U);
+	bottom = read_u16_le(body + 11U);
+	bmp_len = read_u32_le(body + 13U);
+	if ((size_t)bmp_len > body_len - 17U)
+		return RDP_ERR_PROTO;
+	bmp = body + 17U;
+
+	/* Resolves the destination surface. */
+	surface = find_surface(gfx, surface_id);
+	if (surface == NULL)
+		return RDP_ERR_PROTO;
+
+	/* Requires a non-empty destination rectangle that fits inside the surface. */
+	if (left >= right || top >= bottom)
+		return RDP_ERR_PROTO;
+	if (right > surface->width || bottom > surface->height)
+		return RDP_ERR_PROTO;
+
+	/* Computes the rectangle extent and target origin pointer on the surface. */
+	rect_w = (uint32_t)(right - left);
+	rect_h = (uint32_t)(bottom - top);
+	pixel_count = (uint64_t)rect_w * (uint64_t)rect_h;
+	dest_origin = surface->pixels + (size_t)top * (size_t)surface->width + left;
+
+	/* Dispatches decoding by codec identifier. */
+	switch (codec_id) {
+	case GFX_CODEC_UNCOMPRESSED:
+		/* Requires exactly width * height * 4 bytes (BGRX, tightly packed). */
+		if ((uint64_t)bmp_len != pixel_count * 4U)
+			return RDP_ERR_PROTO;
+
+		/* Charges pixel writes against the per-message budget. */
+		error = charge_pixels(gfx, pixel_count);
+		if (error != RDP_OK)
+			return error;
+
+		/* Converts packed BGRX rows into opaque 0xFFRRGGBB pixels. */
+		for (y = 0U; y < rect_h; y++) {
+			src_px = bmp + (size_t)y * (size_t)rect_w * 4U;
+			dst_row = dest_origin + (size_t)y * (size_t)surface->width;
+			for (x = 0U; x < rect_w; x++) {
+				dst_row[x] = GFX_OPAQUE_BLACK |
+					     ((uint32_t)src_px[2] << 16) |
+					     ((uint32_t)src_px[1] << 8) |
+					     (uint32_t)src_px[0];
+				src_px += 4U;
+			}
+		}
+
+		/* Records the modified rectangle on the destination surface. */
+		mark_surface_dirty(surface, left, top, right, bottom);
+		break;
+	case GFX_CODEC_CAVIDEO:
+		/* Fails as unsupported when no RemoteFX decoder was supplied. */
+		if (gfx->codecs.rfx == NULL) {
+			gfx->unsupported_codec = (uint32_t)codec_id;
+			return RDP_ERR_UNSUPPORTED;
+		}
+
+		/* Charges pixel writes before invoking the RemoteFX decoder. */
+		error = charge_pixels(gfx, pixel_count);
+		if (error != RDP_OK)
+			return error;
+
+		/* Decodes the RemoteFX bitmap directly into the surface rectangle. */
+		error = gfx->codecs.rfx(gfx->codecs.rfx_state,
+					bmp,
+					(size_t)bmp_len,
+					rect_w,
+					rect_h,
+					dest_origin,
+					(size_t)surface->width);
+		if (error != RDP_OK)
+			return error;
+
+		/* Records the modified rectangle on the destination surface. */
+		mark_surface_dirty(surface, left, top, right, bottom);
+		break;
+	case GFX_CODEC_CLEARCODEC:
+		/* Fails as unsupported when no ClearCodec decoder was supplied. */
+		if (gfx->codecs.clear == NULL) {
+			gfx->unsupported_codec = (uint32_t)codec_id;
+			return RDP_ERR_UNSUPPORTED;
+		}
+
+		/* Charges pixel writes before invoking the ClearCodec decoder. */
+		error = charge_pixels(gfx, pixel_count);
+		if (error != RDP_OK)
+			return error;
+
+		/* Decodes the ClearCodec bitmap directly into the surface rectangle. */
+		error = gfx->codecs.clear(gfx->codecs.clear_state,
+					  bmp,
+					  (size_t)bmp_len,
+					  rect_w,
+					  rect_h,
+					  dest_origin,
+					  (size_t)surface->width);
+		if (error != RDP_OK)
+			return error;
+
+		/* Records the modified rectangle on the destination surface. */
+		mark_surface_dirty(surface, left, top, right, bottom);
+		break;
+	case GFX_CODEC_PLANAR:
+		/* Fails as unsupported when no Planar decoder was supplied. */
+		if (gfx->codecs.planar == NULL) {
+			gfx->unsupported_codec = (uint32_t)codec_id;
+			return RDP_ERR_UNSUPPORTED;
+		}
+
+		/* Charges pixel writes before invoking the Planar decoder. */
+		error = charge_pixels(gfx, pixel_count);
+		if (error != RDP_OK)
+			return error;
+
+		/* Decodes the Planar bitmap directly into the surface rectangle. */
+		error = gfx->codecs.planar(bmp,
+					   (size_t)bmp_len,
+					   rect_w,
+					   rect_h,
+					   dest_origin,
+					   (size_t)surface->width);
+		if (error != RDP_OK)
+			return error;
+
+		/* Records the modified rectangle on the destination surface. */
+		mark_surface_dirty(surface, left, top, right, bottom);
+		break;
+	case GFX_CODEC_AVC420:
+		/* Decodes the AVC420 stream via the scratch picture and region mask. */
+		error = decode_avc420(gfx, surface, bmp, (size_t)bmp_len);
+		if (error != RDP_OK)
+			return error;
+		break;
+	default:
+		/* Records any other codec identifier and ends the pipeline. */
+		gfx->unsupported_codec = (uint32_t)codec_id;
+		return RDP_ERR_UNSUPPORTED;
+	}
+
+	/* Succeeded: bitmap decoded into the target surface. */
+	return RDP_OK;
 }
 
 /* Records the unsupported progressive codec from WIRE_TO_SURFACE_2 and fails. */
@@ -1490,6 +1882,11 @@ dispatch_pdu(
 
 	/* Routes known commands to their handlers and ignores unsupported advisory PDUs. */
 	switch (cmd_id) {
+	case GFX_CMD_WIRE_TO_SURFACE_1:
+		error = handle_wire_to_surface_1(gfx, body, body_len);
+		if (error != RDP_OK)
+			return error;
+		break;
 	case GFX_CMD_WIRE_TO_SURFACE_2:
 		error = handle_wire_to_surface_2(gfx, body, body_len);
 		if (error != RDP_OK)
