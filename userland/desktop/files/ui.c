@@ -47,18 +47,16 @@
 
 /* The margin round a region drawn again alone (its edge and shadow, BUG-221, BUG-226). */
 #define UI_DAMAGE_MARGIN	6
-#define UI_GAP			10
 
 /*
- * The panels reach the window's edges, so that their outer edges line up
- * with the floating titlebar's and the titlebar's gap above them is
- * the compositor's alone (ws090-p021); on glass they stand apart by the compositor's
- * gap between the titlebar and the window (ws071-p017).
+ * Sidebar width bounds and default, preview width, and minimum main content
+ * width in logical window units.
  */
-#define UI_GLASS_GAP		8
+#define UI_SIDEBAR_MIN		180
 #define UI_SIDEBAR_WIDTH	212
+#define UI_SIDEBAR_MAX		360
+#define UI_MAIN_LEAST		360
 #define UI_PREVIEW_WIDTH	264
-#define UI_PANEL_RADIUS		16.0f
 #define UI_SIDEBAR_ROW		30
 #define UI_SIDEBAR_HEADER	30
 
@@ -68,6 +66,24 @@
 
 /* A second click this soon after the first on the same region is a double click, in milliseconds. */
 #define UI_DOUBLE_CLICK_MS	400U
+
+/*
+ * The gap between panels and their corner radius for the opaque look (index 0)
+ * and the glass look (index 1).  Panels reach the window's outer edges so they
+ * line up with the titlebar.
+ */
+static const struct pn_look ui_looks[2] = {
+	{ 10, 16.0f },
+	{ 8, 16.0f }
+};
+
+/*
+ * The resizable sidebar pane: its settings key, side, and width bounds in
+ * logical window units.
+ */
+static const struct pn_spec ui_pane_specs[1] = {
+	{ "files.pane.places", PN_LEFT, UI_SIDEBAR_MIN, UI_SIDEBAR_MAX }
+};
 
 
 
@@ -104,6 +120,7 @@ fm_app_init(
 
 	/* The defaults: icons by name, sidebar shown, preview hidden, hidden files hidden. */
 	memset(app, 0, sizeof(*app));
+	(void)pn_init(&app->panes, ui_pane_specs, 1U, UI_MAIN_LEAST, 0U);
 	app->drag_wait_ms = -1;
 	app->text = text;
 	app->width = FM_WIDTH;
@@ -125,8 +142,9 @@ fm_app_init(
 	snprintf(app->wallpaper, sizeof(app->wallpaper), "%s", FM_WALLPAPER);
 	app->click_index = -1;
 
-	/* The list's column widths an earlier run kept (BUG-220). */
+	/* The list's column widths and the sidebar's chosen width kept from earlier runs. */
 	fm_list_widths_load(app);
+	pn_keep_load(&app->panes, "files");
 
 	/* The user's account, for the name and the home folder. */
 	account = getpwuid(getuid());
@@ -583,9 +601,15 @@ fm_ui_panels(
 	struct fm_panel *panels,
 	size_t capacity)
 {
+	const struct pn_look *look;
 	const struct kl_rect *cards[3];
 	size_t count;
 	unsigned index;
+
+	/* Selects the corner radius from the active look table. */
+	look = &ui_looks[0];
+	if (app->glass != 0)
+		look = &ui_looks[1];
 
 	/* The three cards of the layout, in the order they are drawn. */
 	cards[0] = &app->layout.sidebar;
@@ -600,7 +624,7 @@ fm_ui_panels(
 		if (count == capacity)
 			break;
 		panels[count].rect = *cards[index];
-		panels[count].radius = (int)UI_PANEL_RADIUS;
+		panels[count].radius = (int)look->radius;
 		panels[count].kind = FM_PANEL_CARD;
 		count++;
 	}
@@ -1176,7 +1200,12 @@ static void
 ui_layout(
 	struct fm_app *app)
 {
+	const struct pn_look *look;
 	struct fm_layout *layout;
+	int normal[1];
+	unsigned shown;
+	int pane_room;
+	int sidebar_width;
 	int margin;
 	int gap;
 	int top;
@@ -1184,11 +1213,22 @@ ui_layout(
 	int right;
 	int row;
 
-	/* No margin around the panels (see UI_GLASS_GAP), and the gap between them: on glass, the titlebar's. */
-	margin = 0;
-	gap = UI_GAP;
+	/* Selects the gap between panels from the active look (opaque or glass). */
+	look = &ui_looks[0];
 	if (app->glass != 0)
-		gap = UI_GLASS_GAP;
+		look = &ui_looks[1];
+	margin = 0;
+	gap = look->gap;
+
+	/* Computes the sidebar's width within the room left after any preview pane. */
+	pane_room = app->width;
+	if (app->show_preview != 0)
+		pane_room -= UI_PREVIEW_WIDTH + gap;
+	normal[0] = UI_SIDEBAR_WIDTH;
+	shown = 0U;
+	if (app->show_sidebar != 0)
+		shown = 1U;
+	pn_layout(&app->panes, pane_room, gap, normal, shown);
 
 	/* The panels start at the top margin (the titlebar is the compositor's, above the window). */
 	layout = &app->layout;
@@ -1199,11 +1239,12 @@ ui_layout(
 	/* The sidebar on the left, when shown. */
 	memset(&layout->sidebar, 0, sizeof(layout->sidebar));
 	if (app->show_sidebar != 0) {
+		sidebar_width = pn_width(&app->panes, 0U);
 		layout->sidebar.x = left;
 		layout->sidebar.y = top;
-		layout->sidebar.width = UI_SIDEBAR_WIDTH;
+		layout->sidebar.width = sidebar_width;
 		layout->sidebar.height = app->height - top - margin;
-		left += UI_SIDEBAR_WIDTH + gap;
+		left += sidebar_width + gap;
 	}
 
 	/* The preview on the right, when shown. */
@@ -1541,6 +1582,10 @@ ui_draw_frame(
 	fm_tabs_draw(app, canvas);
 	if (app->show_preview != 0)
 		fm_preview_draw(app, canvas, &app->layout.preview);
+
+	/* Draws the resizable gap's hover or drag indicator when the sidebar is shown. */
+	if (app->show_sidebar != 0)
+		fm_panes_draw(app, canvas);
 
 	/* The tasks' list at the top right when open (the titlebar's progress control opens it). */
 	if (app->show_tasks != 0 && app->task_count > 0)
