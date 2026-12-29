@@ -3909,11 +3909,6 @@ motion_channel_apply(
 			motion_bump_revision(motions);
 			return 0;
 		}
-	} else if (run->held - run->delay >= run->duration) {
-		motion_run_free(run);
-		channel->run = NULL;
-		motion_bump_revision(motions);
-		return 0;
 	}
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	error = motion_put(intern, style, kind, &from);
@@ -5459,6 +5454,38 @@ css_motions_channel_shorten(
 	return motion_find(motions, element)->channel[channel].run->shorten;
 }
 
+/* Gives the serial of the transition that runs on a channel of an element; 0 when none runs. */
+uint32_t
+css_motions_channel_serial(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int channel)
+{
+	if (!css_motions_channel_runs(motions, element, channel))
+		return 0U;
+	return motion_find(motions, element)->channel[channel].run->serial;
+}
+
+/* Gives the serial of the clock of an element's animation at a position of its animation-name; 0 when it has none. */
+uint32_t
+css_motions_clock_serial(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int index)
+{
+	const struct motion_record *record;
+
+	/* The element may have no record, and the position no clock. */
+	if (motions == NULL || index < 0)
+		return 0U;
+	record = motion_find(motions, element);
+	if (record == NULL ||
+	    index >= record->anim_count ||
+	    record->anim[index].name == NULL)
+		return 0U;
+	return record->anim[index].serial;
+}
+
 /*
  * Copies a style an element's running transitions changed, with the values the cascade gave in place of the transitions' (the copy
  * borrows the table's functions, so it is not to be kept past a change of the table).  Gives 0, and copies nothing, when none runs.
@@ -6394,8 +6421,9 @@ css_motions_list(
 				run = record->channel[kind].run;
 				if (run == NULL || run->cancelled)
 					continue;
+				/* One the script holds past its end stays, as paused. */
 				elapsed = motion_run_elapsed(run, now);
-				if (elapsed >= run->delay + run->duration)
+				if (!run->has_held && elapsed >= run->delay + run->duration)
 					continue;
 				motion_fill_run_listed(record, kind, run, elapsed, &item);
 				error = wb_vector_push(out, &item);
@@ -6491,7 +6519,7 @@ css_motions_query(
 			if (run == NULL || run->cancelled || run->serial != serial)
 				continue;
 			elapsed = motion_run_elapsed(run, now);
-			if (elapsed >= run->delay + run->duration)
+			if (!run->has_held && elapsed >= run->delay + run->duration)
 				return 0;
 			motion_fill_run_listed(record, kind, run, elapsed, out);
 

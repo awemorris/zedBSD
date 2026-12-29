@@ -5924,7 +5924,8 @@ page_animations_name(
 		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, animation.name))
 			continue;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
-		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
+		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
+		    css_motions_clock_serial(scope->motions, element, index));
 		sent = 1;
 	}
 	if (sent)
@@ -7048,7 +7049,8 @@ page_transition_report(
 		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
 		shorten = css_motions_channel_shorten(pass->scope->motions, element, entry->motion);
 		status = bind_transition_start(pass->scope->window, element, entry->name, entry->property,
-		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten,
+		    css_motions_channel_serial(pass->scope->motions, element, entry->motion));
 		if (status != 0)
 			break;
 	}
@@ -7659,8 +7661,8 @@ page_child_animations_hidden(
 	css_motions_forget_unshown(state->motions, page_motion_none_shown, NULL);
 
 	/* The events of the ones that went, as a layout showing none of them tells them. */
-	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0);
-	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
+	bind_animation_sync(window, 2, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	if (bind_transition_enabled(window)) {
 		(void)bind_transition_begin(window);
 		bind_transition_end(window);
@@ -7764,10 +7766,10 @@ page_animations_sync(
 		return;
 	*scope->cancels = css_motions_cancels(scope->motions);
 	*scope->syncing = 1;
-	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 0, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	found = 0;
 	page_animations_walk(scope, scope->layout->root, 0, &found);
-	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 2, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 
 	pass.cache = bind_transition_enabled(scope->window) ? page_transition_cache_of(scope->page) : NULL;
 	if (pass.cache != NULL) {
@@ -7798,16 +7800,16 @@ page_animations_sync(
 	}
 
 	/* The animations that begin start after the transitions that do: of the events of one time, a transition's come before an animation's. */
-	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0);
+	bind_animation_sync(scope->window, 6, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 
 	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
 	if (css_motions_running(scope->motions))
-		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
+		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
-		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
+		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	*scope->syncing = 0;
 }
 
