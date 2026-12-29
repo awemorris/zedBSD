@@ -1404,6 +1404,11 @@ struct page {
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
 	/*
+	 * Set when pictures the display list may have been made into a scene with let their pixels go (images.c): only a list
+	 * painted whole again gives a scene that does not hold them.  page_paint clears it.
+	 */
+	int paint_pixels_dropped;
+	/*
 	 * Whether the display list being made is the page's own (its inline svg pictures far from the viewport wait to be
 	 * drawn), whether some picture waits, and the scroll the waiting ones were last looked at for.
 	 */

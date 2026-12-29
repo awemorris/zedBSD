@@ -10387,6 +10387,7 @@ page_paint_work(
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
 	page->painted_pdf = page->pdf_generation;
+	page->paint_pixels_dropped = 0;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);
