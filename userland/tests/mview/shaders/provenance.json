@@ -77,6 +77,46 @@
       "binary": "pixel-skin.vert.spv",
       "binary_sha256": "2ab12b90f28ddbf34325653bbfa3a8c23c8ed07b30fe51b583014aa03f3e79a4",
       "bytes": 5396
+    },
+    "unlit.vert": {
+      "stage": "vertex",
+      "array": "mview_unlit_vertex_shader",
+      "source_sha256": "e5576b212d37d5ab99641b611a81800357b2d7d19362ca1ae3b73cd5104af623",
+      "binary": "unlit.vert.spv",
+      "binary_sha256": "18c2acade5e5002191f062c0fec791ed28d0c89560154eca1ab4a78eb2aab085",
+      "bytes": 2188
+    },
+    "unlit-skin.vert": {
+      "stage": "vertex",
+      "array": "mview_unlit_skin_vertex_shader",
+      "source_sha256": "2b340175c66c285090c51f252d868b837e40067c19c9733e977dcee9558f3799",
+      "binary": "unlit-skin.vert.spv",
+      "binary_sha256": "4f5c1af623f4c6071f6fdba290d01bf136a94c257b1a5b9b643164b20a4f5598",
+      "bytes": 4340
+    },
+    "unlit.frag": {
+      "stage": "fragment",
+      "array": "mview_unlit_fragment_shader",
+      "source_sha256": "5d984131616b2a0ec5d7d649d5a6d208d1c450ebe1141aea3f83631e4ccbbf4e",
+      "binary": "unlit.frag.spv",
+      "binary_sha256": "49c8ff3e3c9d6f547e47fc019369a46ea4327723658964f613f1ef455ea0c85d",
+      "bytes": 892
+    },
+    "unlit-cutout.frag": {
+      "stage": "fragment",
+      "array": "mview_unlit_cutout_shader",
+      "source_sha256": "29975fbd2baeadc6594c2eff6c818da2315f37a5364242680825cebc3f501f24",
+      "binary": "unlit-cutout.frag.spv",
+      "binary_sha256": "aa3b15a69de618f9fa7bf6bbc16b5cf3ddab2aa992281d70775ca11fcd76b6a1",
+      "bytes": 1400
+    },
+    "unlit-plain.frag": {
+      "stage": "fragment",
+      "array": "mview_unlit_plain_fragment_shader",
+      "source_sha256": "acb1462d7eee1744c53bd18855e78d321559cf029cfc2f0070f59f824f244d4b",
+      "binary": "unlit-plain.frag.spv",
+      "binary_sha256": "3656647b124947c08218cfc5c4a35af899db19ef1bb3970f2b6ae6a968e751d9",
+      "bytes": 684
     }
   }
 }

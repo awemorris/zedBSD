@@ -110,6 +110,11 @@ void mview_renderer_span(struct mview_renderer *renderer, int end);
 /* The most frames in flight (--inflight). */
 #define MVIEW_INFLIGHT_MAX	2U
 
+/* Shading modes passed to mview_renderer_open (0 and 1 match --shading=vertex|pixel). */
+#define MVIEW_SHADING_VERTEX	0
+#define MVIEW_SHADING_PIXEL	1
+#define MVIEW_SHADING_UNLIT	2
+
 struct mview_renderer {
 	/* Cycles spent in each stage since the counters were last cleared, and the frames counted. */
 	uint64_t stage_cycles[MVIEW_STAGE_COUNT];
@@ -154,6 +159,10 @@ struct mview_renderer {
 
 	/* Nonzero for per-pixel lighting (--shading=pixel): the scene block in a uniform buffer, binding 1 of every set. */
 	int pixel_shading;
+
+	/* Nonzero when the model uses unlit shading with sRGB target/texture encoding when supported. */
+	int unlit;
+	VkFormat texture_format;
 	struct mview_buffer scene;
 
 	/* The presentation mode asked for (--present) and the one the swapchain uses (FIFO when the asked one is not offered). */
