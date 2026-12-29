@@ -11,6 +11,15 @@ LIBOPENCL_SOURCES := \
 	userland/desktop/libopencl/front/ocl-pointer.c \
 	userland/desktop/libopencl/front/ocl-lower.c \
 	userland/desktop/libopencl/native/ocl-native.c \
+	userland/desktop/libopencl/api/platform.c \
+	userland/desktop/libopencl/api/device.c \
+	userland/desktop/libopencl/api/context.c \
+	userland/desktop/libopencl/api/memory.c \
+	userland/desktop/libopencl/api/event.c \
+	userland/desktop/libopencl/api/program.c \
+	userland/desktop/libopencl/api/kernel.c \
+	userland/desktop/libopencl/api/queue.c \
+	userland/desktop/libopencl/api/enqueue.c \
 	src/drivers/gpu/compiler/optimize.c \
 	src/drivers/gpu/compiler/spirv.c \
 	src/drivers/gpu/i915/compiler/compile.c \
