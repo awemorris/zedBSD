@@ -22,6 +22,7 @@
 #include <stdint.h>
 
 #include <kern/cdev.h>
+#include <kern/cred.h>
 #include <kern/file.h>
 #include <kern/lock.h>
 #include <kern/mount.h>
@@ -42,6 +43,7 @@ void userfs_stub_reset_all(void);
 void userfs_stub_bind_thread(struct thread *thread, struct process *process);
 void userfs_stub_init_process(struct process *process, pid_t pid, uint64_t generation);
 void userfs_stub_init_thread(struct thread *thread, struct process *process);
+void userfs_stub_set_cred(struct thread *thread, struct ucred *cred);
 void userfs_stub_set_signal_fatal(struct thread *thread, enum signal_fatal fatal);
 void userfs_stub_set_signal_terminating(struct thread *thread, int pending);
 void userfs_stub_set_signal_unblocked(struct thread *thread, int pending);
@@ -50,6 +52,7 @@ void userfs_stub_set_signal_unblocked(struct thread *thread, int pending);
 void userfs_stub_clock_set(uint64_t ms);
 void userfs_stub_clock_advance(uint64_t delta_ms);
 uint64_t userfs_stub_clock_get(void);
+void userfs_stub_realtime_set(int64_t sec, long nsec);
 
 /* copyin/copyout fault and mid-copy hook injection. */
 void userfs_stub_fail_copyin(unsigned nth_call, int error);
@@ -83,5 +86,14 @@ uint64_t userfs_stub_poll_notify_seq(void);
 void userfs_stub_wait_poll_notify(uint64_t seen_seq);
 const struct filesystem_type *userfs_stub_registered_fs(void);
 const struct cdev_ops *userfs_stub_registered_cdev(const char **name_out, dev_t *rdev_out);
+
+/* Host thread, barrier and diagnostic helpers for freestanding kernel host tests. */
+int userfs_stub_thread_create(void **handle_out, void *(*fn)(void *), void *arg);
+void userfs_stub_thread_join(void *handle);
+void userfs_stub_barrier_init(void **handle_out, unsigned count);
+void userfs_stub_barrier_wait(void *handle);
+void userfs_stub_barrier_destroy(void *handle);
+void userfs_stub_printf(const char *fmt, ...);
+void userfs_stub_abort(void);
 
 #endif
