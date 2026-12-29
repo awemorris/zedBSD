@@ -115,6 +115,13 @@ struct geometry_paint {
 	int error;
 };
 
+/* What page_node_svg_matrix asks of a layout: an SVG element's matrices and box (bind_host.node_svg_matrix). */
+struct geometry_svg_query {
+	double near[6];
+	double screen[6];
+	double box[4];
+};
+
 /* A layout of a frame's document lent to a reader: a reference to the record it is in, and its tree. */
 struct geometry_child_lease {
 	struct layout_tree *tree;
@@ -150,7 +157,7 @@ static double geometry_box_zoom(const struct layout_box *box);
 static double geometry_own_zoom(const struct layout_box *box);
 static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
-static int geometry_child_box(struct page *page, struct dom_node *node, int pseudo, struct bind_box *box, int scroll);
+static int geometry_child_box(struct page *page, struct dom_node *node, int pseudo, struct bind_box *box, int scroll, struct geometry_svg_query *svg);
 static const struct layout_box *geometry_pseudo_child(const struct layout_box *first, int pseudo);
 static int geometry_grid_copy(const struct layout_box *box, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
@@ -200,6 +207,8 @@ static void geometry_edges(const struct layout_box *box, layout_unit margin[4], 
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static void geometry_map_rect(const struct layout_box *box, const struct layout_box *end, struct layout_rect *rect);
+static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, int count);
+static int geometry_svg_query(const struct layout_tree *tree, struct dom_node *node, struct geometry_svg_query *query);
 static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
 static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
 static void geometry_box_unzoom(const struct layout_box *first, struct bind_box *box);
@@ -298,7 +307,7 @@ page_pseudo_box(
 
 	/* A frame's node is read in its frame's layout. */
 	if (node->document != page->document) {
-		found = geometry_child_box(page, node, pseudo, box, 0);
+		found = geometry_child_box(page, node, pseudo, box, 0, NULL);
 		return found;
 	}
 
@@ -467,6 +476,121 @@ page_node_local_point(
 	return 1;
 }
 
+/*
+ * Gives an SVG element's matrices and bounding box for
+ * bind_host.node_svg_matrix, in the page's layout made current or in its
+ * frame's: near is the element's space to its nearest viewport's and screen is
+ * it to the document's (CSS pixels, before the document's scroll); box is in the
+ * element's own space.  Returns 0 when the element is in no svg that is shown.
+ */
+int
+page_node_svg_matrix(
+	void *context,
+	struct dom_node *node,
+	double near[6],
+	double screen[6],
+	double box[4])
+{
+	struct page *page;
+	struct geometry_svg_query query;
+	struct bind_box unused;
+	int found;
+
+	/* A frame's node is read in its frame's layout, the page's own made current otherwise. */
+	page = page_of_document(context, node->document);
+	memset(&query, 0, sizeof(query));
+	if (node->document != page->document) {
+		memset(&unused, 0, sizeof(unused));
+		found = geometry_child_box(page, node, 0, &unused, 0, &query);
+	} else {
+		found = geometry_layout(page) && geometry_svg_query(&page->layout, node, &query);
+	}
+	if (!found)
+		return 0;
+
+	/* Copies what the query worked out. */
+	memcpy(near, query.near, sizeof(query.near));
+	memcpy(screen, query.screen, sizeof(query.screen));
+	memcpy(box, query.box, sizeof(query.box));
+
+	/* Succeeded: the element is in a shown svg. */
+	return 1;
+}
+
+/*
+ * Works out an SVG element's matrices in a layout: the picture's pixels are
+ * placed by its svg's content box and mapped as the painting maps the box and
+ * its ancestors, then given in CSS pixels.
+ */
+static int
+geometry_svg_query(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	struct geometry_svg_query *query)
+{
+	const struct dom_element *element;
+	const struct layout_box *box;
+	struct page_svg_place place;
+	layout_unit left;
+	layout_unit top;
+	float xs[3];
+	float ys[3];
+	double map[6];
+	double zoom;
+	double unit;
+	double span;
+	int index;
+	int known;
+
+	/* Only an SVG element is in a picture. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_SVG)
+		return 0;
+	known = page_svg_element_geometry(tree, element, &box, &left, &top, &place);
+	if (!known)
+		return 0;
+
+	/*
+	 * Three points of the picture (its origin and 1024 pixels along each axis,
+	 * which keeps the precision of the differences) mapped as the box is painted.
+	 */
+	unit = (double)layout_from_px(1.0f);
+	span = 1024.0;
+	xs[0] = (float)left;
+	ys[0] = (float)top;
+	xs[1] = (float)((double)left + span * unit);
+	ys[1] = (float)top;
+	xs[2] = (float)left;
+	ys[2] = (float)((double)top + span * unit);
+	geometry_map_points(box, NULL, xs, ys, 3);
+	zoom = geometry_box_zoom(box);
+	map[0] = ((double)xs[1] - (double)xs[0]) / span / unit / zoom;
+	map[1] = ((double)ys[1] - (double)ys[0]) / span / unit / zoom;
+	map[2] = ((double)xs[2] - (double)xs[0]) / span / unit / zoom;
+	map[3] = ((double)ys[2] - (double)ys[0]) / span / unit / zoom;
+	map[4] = (double)xs[0] / unit / zoom;
+	map[5] = (double)ys[0] / unit / zoom;
+
+	/* The element's space through the picture to the document. */
+	query->screen[0] = map[0] * place.placed[0] + map[2] * place.placed[1];
+	query->screen[1] = map[1] * place.placed[0] + map[3] * place.placed[1];
+	query->screen[2] = map[0] * place.placed[2] + map[2] * place.placed[3];
+	query->screen[3] = map[1] * place.placed[2] + map[3] * place.placed[3];
+	query->screen[4] = map[0] * place.placed[4] + map[2] * place.placed[5] + map[4];
+	query->screen[5] = map[1] * place.placed[4] + map[3] * place.placed[5] + map[5];
+
+	/* Near the element the picture's pixels are CSS pixels once the zoom is taken off; a nested viewport's units are already. */
+	for (index = 0; index < 6; index++)
+		query->near[index] = place.nested ? (double)place.near[index] : (double)place.near[index] / zoom;
+	for (index = 0; index < 4; index++)
+		query->box[index] = (double)place.box[index];
+
+	/* Succeeded: the matrices are worked out. */
+	return 1;
+}
+
 /* Finds a node's current geometry, with what a block scrolls over when scroll is nonzero. */
 static int
 geometry_node_box(
@@ -487,7 +611,7 @@ geometry_node_box(
 
 	/* Foreign nodes use their own active child cascade and actual content viewport. */
 	if (node->document != page->document) {
-		found = geometry_child_box(page, node, 0, box, scroll);
+		found = geometry_child_box(page, node, 0, box, scroll, NULL);
 		if (!found)
 			return 0;
 
@@ -4510,7 +4634,8 @@ geometry_child_box(
 	struct dom_node *node,
 	int pseudo,
 	struct bind_box *box,
-	int scroll)
+	int scroll,
+	struct geometry_svg_query *svg)
 {
 	struct bind_window *window;
 	struct dom_document *document;
@@ -4582,6 +4707,13 @@ geometry_child_box(
 		status = geometry_child_lend(page, document, engine, width, height, zoom, &lease);
 		if (status != 0)
 			goto release_roots;
+
+		/* The matrices of an SVG element are read from the same layout in place of its box. */
+		if (svg != NULL) {
+			found = geometry_svg_query(lease.tree, node, svg);
+			geometry_child_return(page, &lease);
+			goto release_roots;
+		}
 
 		/* Copies actual child bounds before giving the layout back. */
 		first = geometry_lease_box(page, &lease, node);
@@ -6234,8 +6366,6 @@ geometry_map_rect(
 	const struct layout_box *end,
 	struct layout_rect *rect)
 {
-	const struct layout_box *up;
-	struct layout_paint_map map;
 	float corner_x[4];
 	float corner_y[4];
 	float left;
@@ -6243,8 +6373,6 @@ geometry_map_rect(
 	float right;
 	float bottom;
 	float limit;
-	float dx;
-	float dy;
 	int index;
 	int mapped;
 
@@ -6259,18 +6387,7 @@ geometry_map_rect(
 	corner_y[3] = (float)((int64_t)rect->y + (int64_t)rect->height);
 
 	/* The box, then each ancestor that maps what is inside it. */
-	mapped = 0;
-	for (up = box; up != NULL && up != end; up = layout_above(up)) {
-		if (!layout_paint_map(up, &map))
-			continue;
-		mapped = 1;
-		for (index = 0; index < 4; index++) {
-			dx = corner_x[index] - (float)map.origin_x;
-			dy = corner_y[index] - (float)map.origin_y;
-			corner_x[index] = (float)map.origin_x + map.a * dx + map.c * dy;
-			corner_y[index] = (float)map.origin_y + map.b * dx + map.d * dy;
-		}
-	}
+	mapped = geometry_map_points(box, end, corner_x, corner_y, 4);
 	if (!mapped)
 		return;
 
@@ -6300,6 +6417,45 @@ geometry_map_rect(
 	rect->y = (layout_unit)lroundf(top);
 	rect->width = (layout_unit)lroundf(right) - rect->x;
 	rect->height = (layout_unit)lroundf(bottom) - rect->y;
+}
+
+/*
+ * Moves points of a box's layout (in layout units) to where they are painted:
+ * each is mapped by the transform of the box and then of each ancestor up to
+ * end (not of end), about each one's origin, as the painting maps them.  Tells
+ * whether any box mapped them.
+ */
+static int
+geometry_map_points(
+	const struct layout_box *box,
+	const struct layout_box *end,
+	float *xs,
+	float *ys,
+	int count)
+{
+	const struct layout_box *up;
+	struct layout_paint_map map;
+	float dx;
+	float dy;
+	int index;
+	int mapped;
+
+	/* The box, then each ancestor that maps what is inside it. */
+	mapped = 0;
+	for (up = box; up != NULL && up != end; up = layout_above(up)) {
+		if (!layout_paint_map(up, &map))
+			continue;
+		mapped = 1;
+		for (index = 0; index < count; index++) {
+			dx = xs[index] - (float)map.origin_x;
+			dy = ys[index] - (float)map.origin_y;
+			xs[index] = (float)map.origin_x + map.a * dx + map.c * dy;
+			ys[index] = (float)map.origin_y + map.b * dx + map.d * dy;
+		}
+	}
+
+	/* Succeeded: whether a transform was applied. */
+	return mapped;
 }
 
 /*

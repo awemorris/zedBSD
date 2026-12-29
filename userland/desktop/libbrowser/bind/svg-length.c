@@ -824,7 +824,10 @@ svg_convert_units(
 		error = svg_length_factor(realm, state, current, &from);
 	if (error == 0)
 		error = svg_length_factor(realm, state, unit, &to);
-	if (error == ENOTSUP)
+	if (error == ENOTSUP && state->detached)
+		error = bind_throw_dom(realm, "NotSupportedError",
+		    "Failed to execute 'convertToSpecifiedUnits' on 'SVGLength': Could not resolve relative length.");
+	else if (error == ENOTSUP)
 		error = bind_throw_dom(realm, "NotSupportedError", "The SVG length cannot be converted.");
 
 	/* The same size in the new unit. */
@@ -969,12 +972,15 @@ svg_length_read(
 	if (error != 0)
 		return error;
 
-	/* A relative unit is worked out now; a unit that is not, or a function, has the value 0. */
+	/* A relative unit is worked out now; a unit that is not, or a function, has the value 0 (a detached length throws). */
 	error = svg_length_current(state, &number, &unit);
 	if (error == 0 && mode == SVG_LENGTH_VALUE) {
 		factor = 0;
 		error = svg_length_factor(realm, state, unit, &factor);
-		if (error == ENOTSUP) {
+		if (error == ENOTSUP && state->detached) {
+			error = bind_throw_dom(realm, "NotSupportedError",
+			    "Failed to read the 'value' property from 'SVGLength': Could not resolve relative length.");
+		} else if (error == ENOTSUP) {
 			error = 0;
 			factor = 0;
 		}
@@ -1085,7 +1091,10 @@ svg_length_write(
 	if (error == 0 && mode == SVG_LENGTH_VALUE) {
 		factor = 0;
 		error = svg_length_factor(realm, state, unit, &factor);
-		if (error == ENOTSUP)
+		if (error == ENOTSUP && state->detached)
+			error = bind_throw_dom(realm, "NotSupportedError",
+			    "Failed to set the 'value' property on 'SVGLength': Could not resolve relative length.");
+		else if (error == ENOTSUP)
 			error = bind_throw_dom(realm, "NotSupportedError", "A relative length has nothing to be measured against here.");
 		if (error == 0)
 			number = svg_length_in_unit(number, factor);
@@ -1112,6 +1121,13 @@ svg_length_current(
 {
 	struct vm_string *attribute;
 	int error;
+
+	/* A detached length holds its own number and unit. */
+	if (state->detached) {
+		*number = state->own[0];
+		*unit = state->own_unit;
+		return 0;
+	}
 
 	/* Parses the attribute the element has now. */
 	attribute = dom_attribute_ascii(state->owner, state->attribute);
@@ -1503,6 +1519,10 @@ svg_length_factor(
 		break;
 	}
 
+	/* A detached length is measured against no element: a relative unit is not worked out. */
+	if (state->detached)
+		return ENOTSUP;
+
 	/* The size the relative unit is a part of now. */
 	error = bind_svg_length_basis(realm, state->owner, state->attribute, basis, factor);
 	if (error != 0)
@@ -1547,6 +1567,13 @@ svg_length_publish(
 {
 	char text[64];
 	int error;
+
+	/* A detached length keeps the number and the unit itself. */
+	if (state->detached) {
+		state->own[0] = number;
+		state->own_unit = unit;
+		return 0;
+	}
 
 	/* Serializes the length. */
 	error = svg_length_format(number, unit, text, sizeof(text));

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The SVG value types and the geometry members of SVG elements keep working on a page that replaced
+  built-ins before using them first: Math, the methods of WeakMap, Map and functions, the iterator of
+  arrays, setters on Array.prototype and Object.prototype, RegExp's exec, String, TypeError and methods
+  of SVGMatrix.  The expected values are worked out by hand.  Prints SURFACE PASS name /
+  SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body style="margin:0">
+<svg id="s" width="100" height="100" style="position:absolute;left:0;top:0"><g transform="translate(10,20)"><rect id="r" x="1" y="2" width="4" height="6"/></g></svg>
+<script>
+var failed = 0, passed = 0;
+var originals = {
+  get: WeakMap.prototype.get, set: WeakMap.prototype.set, mapGet: Map.prototype.get, call: Function.prototype.call,
+  apply: Function.prototype.apply, iterator: Array.prototype[Symbol.iterator], exec: RegExp.prototype.exec,
+  sin: Math.sin, cos: Math.cos, tan: Math.tan, atan2: Math.atan2, fround: Math.fround, string: String,
+  typeError: TypeError
+};
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrower() { throw 'replaced'; }
+
+// Everything is replaced before an SVG value is made for the first time.
+Math.sin = Math.cos = Math.tan = Math.atan2 = Math.fround = thrower;
+WeakMap.prototype.get = thrower;
+WeakMap.prototype.set = thrower;
+Map.prototype.get = thrower;
+Array.prototype[Symbol.iterator] = thrower;
+Object.defineProperty(Array.prototype, '0', { set: thrower, get: function () { return undefined; }, configurable: true });
+Object.defineProperty(Object.prototype, 'kind', { set: thrower, get: function () { return 1; }, configurable: true });
+RegExp.prototype.exec = thrower;
+String = thrower;
+TypeError = thrower;
+SVGMatrix.prototype.multiply = thrower;
+SVGMatrix.prototype.scale = thrower;
+Function.prototype.call = thrower;
+Function.prototype.apply = thrower;
+
+var got = {}, error = null;
+try {
+  var r = document.getElementById('r'), s = document.getElementById('s');
+  var box = r.getBBox();
+  got.box = box.x + ',' + box.y + ',' + box.width + ',' + box.height;
+  var ctm = r.getCTM(), screen = r.getScreenCTM();
+  got.ctm = ctm.a + ',' + ctm.b + ',' + ctm.c + ',' + ctm.d + ',' + ctm.e + ',' + ctm.f;
+  got.screen = screen.e + ',' + screen.f;
+  got.owner = r.ownerSVGElement === s && s.getElementById('r') === r;
+  var m = s.createSVGMatrix();
+  var back = m.translate(3, 4).inverse();
+  got.inverse = back.e + ',' + back.f;
+  var turned = m.rotate(90);
+  got.turned = turned.b === 1 && turned.c === -1;
+  got.skew = m.skewX(45).c;
+  var t = s.createSVGTransform();
+  t.setRotate(90, 1, 2);
+  got.transform = t.type + ',' + t.angle + ',' + t.matrix.e + ',' + t.matrix.f;
+  var from = s.createSVGTransformFromMatrix(ctm);
+  got.from = from.type + ',' + from.matrix.e + ',' + from.matrix.f;
+  var p = s.createSVGPoint();
+  p.x = 1;
+  p.y = 1;
+  var moved = p.matrixTransform(screen);
+  got.point = moved.x + ',' + moved.y;
+  var angle = s.createSVGAngle();
+  angle.valueAsString = '100grad';
+  got.degrees = angle.value;
+  angle.convertToSpecifiedUnits(2);
+  got.angle = angle.unitType + ',' + angle.valueAsString;
+  var number = s.createSVGNumber();
+  number.value = 2.5;
+  got.number = number.value;
+} catch (e) {
+  error = e;
+}
+
+// The page's built-ins come back for the checks.
+delete Array.prototype['0'];
+delete Object.prototype.kind;
+Math.sin = originals.sin; Math.cos = originals.cos; Math.tan = originals.tan;
+Math.atan2 = originals.atan2; Math.fround = originals.fround;
+Function.prototype.call = originals.call;
+Function.prototype.apply = originals.apply;
+WeakMap.prototype.get = originals.get;
+WeakMap.prototype.set = originals.set;
+Map.prototype.get = originals.mapGet;
+Array.prototype[Symbol.iterator] = originals.iterator;
+RegExp.prototype.exec = originals.exec;
+String = originals.string;
+TypeError = originals.typeError;
+
+check('ran', error === null, '' + error);
+if (error === null) {
+  check('box', got.box === '1,2,4,6', got.box);
+  check('ctm', got.ctm === '1,0,0,1,10,20', got.ctm);
+  check('screen', got.screen === '10,20', got.screen);
+  check('owner', got.owner === true);
+  check('inverse', got.inverse === '-3,-4', got.inverse);
+  check('rotate', got.turned === true);
+  check('skew', Math.abs(got.skew - 1) < 1e-12, got.skew);
+  var parts = got.transform.split(',');
+  check('transform', parts[0] === '4' && parts[1] === '90' && Math.abs(parts[2] - 3) < 1e-12 && Math.abs(parts[3] - 1) < 1e-12, got.transform);
+  check('from', got.from === '1,10,20', got.from);
+  check('point', got.point === '11,21', got.point);
+  check('degrees', got.degrees === 90, got.degrees);
+  check('angle', got.angle === '2,90deg', got.angle);
+  check('number', got.number === 2.5, got.number);
+}
+console.log('SURFACE DONE');
+</script>
+</body></html>

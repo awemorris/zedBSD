@@ -506,6 +506,8 @@ struct svg_run {
 	const struct dom_element *find;
 	struct page_svg_place *place;
 	int placed;
+	/* Set when the search also gives the element's matrices, whether or not it is drawn (page_svg_geometry). */
+	int matrices;
 };
 
 struct svg_canvas;
@@ -743,6 +745,7 @@ static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matr
 static int svg_clip_geometry_element(const struct dom_element *element);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static int svg_find_place(struct svg_canvas *canvas, const struct dom_element *svg, const struct svg_matrix *matrix, const struct svg_style *style);
+static void svg_matrix_give(const struct svg_matrix *matrix, float values[6]);
 static void svg_empty_box(const struct dom_element *element, const struct svg_style *style, float box[4]);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -1079,6 +1082,41 @@ page_svg_place(
 
 	/* Succeeded: whether the element has a place. */
 	return hit.placed;
+}
+
+/*
+ * Works out the matrices and the bounding box of an svg element or of one
+ * inside it, in the svg's picture drawn as page_svg_place takes it.  An
+ * element that is not drawn (under a definition or display: none) has its
+ * matrices all the same; the box of one under display: none, or one a switch
+ * does not choose, is zero.  Tells whether the element is in the picture;
+ * place is filled when it is (rect only for one that is drawn).
+ */
+int
+page_svg_geometry(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint,
+	int width,
+	int height,
+	const struct dom_element *element,
+	struct page_svg_place *place)
+{
+	struct svg_run hit;
+	float device_scale;
+
+	/* The walk of page_svg_place, which the matrices also come from. */
+	memset(place, 0, sizeof(*place));
+	memset(&hit, 0, sizeof(hit));
+	hit.hit_mode = 1;
+	hit.find = element;
+	hit.place = place;
+	hit.matrices = 1;
+	device_scale = paint != NULL && paint->page != NULL && paint->page->device_scale > 0.0 ? (float)paint->page->device_scale : 1.0f;
+	if (svg_render(svg, NULL, width, height, 0, 0, device_scale, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+		return 0;
+
+	/* Succeeded: whether the element was reached. */
+	return place->known;
 }
 
 /*
@@ -1950,7 +1988,9 @@ svg_walk(
  * and its bounding box is mapped to the picture's pixels.  run->placed is set,
  * with run->place filled, when the element has a place in the picture: one
  * that is never drawn, one under display: none and one a switch does not
- * choose have none.
+ * choose have none.  With run->matrices set, the element is reached all the
+ * same and run->place also gets its matrices (page_svg_geometry); the svg
+ * itself may be asked for then.
  */
 static int
 svg_find_place(
@@ -1970,6 +2010,7 @@ svg_find_place(
 	struct svg_style current;
 	struct svg_style next;
 	struct svg_matrix placed;
+	struct svg_matrix near;
 	struct svg_matrix step;
 	float rect[4];
 	float box[4];
@@ -1992,10 +2033,28 @@ svg_find_place(
 	int found;
 	int skipped;
 	int viewport;
+	int drawn;
+	int gone;
+	int nested;
 	int error;
 
-	/* The elements from the one looked for up to the svg, which is not among them. */
+	/* The svg asked for itself: the box of what it draws, and its own transform from the viewBox. */
 	run = canvas->run;
+	if (run->matrices && run->find == svg) {
+		found = 0;
+		error = svg_reference_box(run, svg, style, 0, box, &found);
+		if (error != 0)
+			return error;
+		if (!found || run->box_unknown)
+			memset(box, 0, sizeof(box));
+		memcpy(run->place->box, box, sizeof(box));
+		svg_matrix_give(matrix, run->place->placed);
+		svg_matrix_give(matrix, run->place->near);
+		run->place->known = 1;
+		return 0;
+	}
+
+	/* The elements from the one looked for up to the svg, which is not among them. */
 	count = 0;
 	for (up = &run->find->node; up != NULL && up != &svg->node; up = up->parent) {
 		if (up->type != DOM_ELEMENT || count >= SVG_DEPTH)
@@ -2014,6 +2073,10 @@ svg_find_place(
 	saved_height = svg_view_height;
 	current = *style;
 	placed = *matrix;
+	near = *matrix;
+	nested = 0;
+	drawn = 1;
+	gone = 0;
 	holder = svg;
 	copy = NULL;
 	for (index = count - 1; index >= 0; index--) {
@@ -2021,12 +2084,19 @@ svg_find_place(
 
 		/* Nothing inside what is never drawn has a place; the foreignObject looked for has its own. */
 		skipped = svg_never_drawn(element);
-		if (skipped && !(index == 0 && svg_name_is(element, "foreignObject")))
-			break;
+		if (skipped && !(index == 0 && svg_name_is(element, "foreignObject"))) {
+			if (!run->matrices)
+				break;
+			drawn = 0;
+		}
 		if (svg_name_is(holder, "switch")) {
 			chosen = svg_switch_choice(&holder->node);
-			if (chosen != &element->node)
-				break;
+			if (chosen != &element->node) {
+				if (!run->matrices)
+					break;
+				drawn = 0;
+				gone = 1;
+			}
 		}
 
 		/* Its style over its parent's, as the picture's walk makes it. */
@@ -2038,19 +2108,33 @@ svg_find_place(
 		computed = svg_css_of(run, element, current.css, &copy, &next.css);
 		if (computed != NULL)
 			svg_css_apply(&next, element->node.document, computed, &hidden);
-		if (hidden)
-			break;
-		if (svg_transform_of(element, computed, next.font_size, &step))
+		if (hidden) {
+			if (!run->matrices)
+				break;
+			drawn = 0;
+			gone = 1;
+		}
+		if (svg_transform_of(element, computed, next.font_size, &step)) {
 			svg_matrix_multiply(&placed, &placed, &step);
+			svg_matrix_multiply(&near, &near, &step);
+		}
 		current = next;
 		holder = element;
 
 		/* A nested svg around the element moves it into its own viewport. */
 		if (index > 0 && svg_name_is(element, "svg")) {
 			viewport = svg_viewport_transform(element, NULL, current.font_size, rect, &step, &inner_width, &inner_height);
-			if (!viewport)
-				break;
+			if (!viewport) {
+				if (!run->matrices)
+					break;
+				drawn = 0;
+				gone = 1;
+				continue;
+			}
 			svg_matrix_multiply(&placed, &placed, &step);
+			/* The nearest viewport of what is inside is this one: its transform starts near again. */
+			near = step;
+			nested = 1;
 			svg_view_width = inner_width;
 			svg_view_height = inner_height;
 		}
@@ -2064,6 +2148,25 @@ svg_find_place(
 		run->place->view[1] = svg_view_height;
 		found = 0;
 		error = svg_reference_box(run, element, &current, 0, box, &found);
+
+		/* The matrices are the element's own space; a nested svg's includes its viewport. */
+		if (run->matrices) {
+			struct svg_matrix own_placed;
+			struct svg_matrix own_near;
+
+			own_placed = placed;
+			own_near = near;
+			if (svg_name_is(element, "svg") &&
+			    svg_viewport_transform(element, NULL, current.font_size, rect, &step, &inner_width, &inner_height)) {
+				svg_matrix_multiply(&own_placed, &placed, &step);
+				svg_matrix_multiply(&own_near, &near, &step);
+			}
+			svg_matrix_give(&own_placed, run->place->placed);
+			svg_matrix_give(&own_near, run->place->near);
+			run->place->nested = nested;
+			run->place->known = 1;
+		}
+
 		if (!found || run->box_unknown) {
 			svg_empty_box(element, &current, box);
 		} else if (svg_name_is(element, "use")) {
@@ -2101,7 +2204,10 @@ svg_find_place(
 		run->place->rect[2] = right - left;
 		run->place->rect[3] = bottom - top;
 		memcpy(run->place->box, box, sizeof(box));
-		run->placed = 1;
+		if (gone)
+			memset(run->place->box, 0, sizeof(run->place->box));
+		if (drawn)
+			run->placed = 1;
 	}
 
 	/* The viewport and the copied style go. */
@@ -2113,6 +2219,20 @@ svg_find_place(
 
 	/* Succeeded: the place was found, or the element has none. */
 	return 0;
+}
+
+/* Gives a matrix as six numbers (a, b, c, d, e, f). */
+static void
+svg_matrix_give(
+	const struct svg_matrix *matrix,
+	float values[6])
+{
+	values[0] = matrix->a;
+	values[1] = matrix->b;
+	values[2] = matrix->c;
+	values[3] = matrix->d;
+	values[4] = matrix->e;
+	values[5] = matrix->f;
 }
 
 /*

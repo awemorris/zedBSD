@@ -243,6 +243,78 @@ bind_svg_reflect_state(
 	return 0;
 }
 
+/*
+ * Makes a value of no attribute: a record on no element's list, which only its
+ * wrapper keeps.  The element gives the window whose prototype it has.
+ */
+int
+bind_svg_reflect_detached(
+	struct dom_element *element,
+	int kind,
+	const double *parts,
+	struct vm_realm *realm,
+	struct vm_object **object)
+{
+	struct vm_heap *heap;
+	struct svg_reflect *state;
+	struct vm_cell *owner_root;
+	struct vm_cell *state_root;
+	const struct vm_cell_type *type;
+	uint32_t number;
+	int index;
+	int error;
+
+	/* The element lives while the record and the wrapper are allocated. */
+	heap = element->node.document->heap;
+	owner_root = &element->node.cell;
+	error = vm_heap_add_root(heap, &owner_root);
+	if (error != 0)
+		return error;
+
+	/* A record of the kind, with every field the tracer reads set. */
+	type = svg_reflect_type();
+	state = vm_heap_alloc(heap, type, sizeof(*state));
+	if (state == NULL) {
+		vm_heap_remove_root(heap, &owner_root);
+		return ENOMEM;
+	}
+	memset((char *)state + sizeof(state->cell), 0, sizeof(*state) - sizeof(state->cell));
+	state->owner = element;
+	state->attribute = "";
+	state->kind = kind;
+	state->number = SVG_REFLECT_NO_SURFACE;
+	state->detached = 1;
+	state->own_unit = 1;
+	for (index = 0; index < (kind == SVG_REFLECT_RECT ? 4 : 1); index++)
+		state->own[index] = parts[index];
+
+	/* The record lives while its wrapper is allocated. */
+	state_root = &state->cell;
+	error = vm_heap_add_root(heap, &state_root);
+	if (error != 0) {
+		vm_heap_remove_root(heap, &owner_root);
+		return error;
+	}
+
+	/* The one object of the value, which is writable. */
+	number = 0;
+	if (kind == SVG_REFLECT_RECT)
+		error = svg_reflect_wrapper(state, realm, "SVGRect", &number, &state->base);
+	else
+		error = svg_reflect_length_wrapper(state, BIND_SVG_LENGTH, &state->base);
+	if (error == 0)
+		vm_heap_barrier(heap, &state->cell, state->base);
+
+	vm_heap_remove_root(heap, &state_root);
+	vm_heap_remove_root(heap, &owner_root);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the wrapper holds the record. */
+	*object = state->base;
+	return 0;
+}
+
 /* Gives the record a wrapper object holds; any other receiver is a TypeError. */
 int
 bind_svg_reflect_this(
@@ -747,16 +819,18 @@ bind_svg_rect_set(
 	if (error == 0 && readonly)
 		error = bind_throw_dom(realm, "NoModificationAllowedError", "The animated SVG rectangle is read-only.");
 
-	/* The viewBox as the conversion left it, with the part replaced, written back. */
-	if (error == 0)
+	/* A detached rectangle keeps the part itself; the viewBox is written back as the conversion left it, with the part replaced. */
+	if (error == 0 && state->detached) {
+		state->own[part] = number;
+	} else if (error == 0) {
 		error = svg_reflect_read_rect(state, numbers);
-	if (error == 0) {
-		numbers[part] = number;
-		error = svg_reflect_format_rect(numbers, text, sizeof(text));
+		if (error == 0) {
+			numbers[part] = number;
+			error = svg_reflect_format_rect(numbers, text, sizeof(text));
+		}
+		if (error == 0)
+			error = bind_svg_reflect_write(state, text);
 	}
-
-	if (error == 0)
-		error = bind_svg_reflect_write(state, text);
 
 	vm_heap_remove_root(realm->heap, &root);
 	if (error != 0)
@@ -1010,6 +1084,12 @@ svg_reflect_make(
 	state->percentage = request->percentage;
 	state->kind = request->kind;
 	state->number = SVG_REFLECT_NO_SURFACE;
+	state->detached = 0;
+	state->own_unit = 0;
+	state->own[0] = 0;
+	state->own[1] = 0;
+	state->own[2] = 0;
+	state->own[3] = 0;
 	state->animated = NULL;
 	state->base = NULL;
 	state->animation = NULL;
@@ -1918,6 +1998,12 @@ svg_reflect_read_rect(
 	double parsed[4];
 	int index;
 	int error;
+
+	/* A detached rectangle holds its own four numbers. */
+	if (state->detached) {
+		memcpy(numbers, state->own, sizeof(state->own));
+		return 0;
+	}
 
 	/* The missing value. */
 	numbers[0] = 0;

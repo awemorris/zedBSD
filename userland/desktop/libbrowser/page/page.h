@@ -2425,6 +2425,7 @@ int page_node_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_size(void *context, struct dom_node *node, unsigned axes, struct bind_box *box);
 int page_node_scroll_box(void *context, struct dom_node *node, struct bind_box *box);
 int page_node_local_point(void *context, struct dom_node *node, double *x, double *y);
+int page_node_svg_matrix(void *context, struct dom_node *node, double near[6], double screen[6], double box[4]);
 int page_intersections(void *context, struct dom_document *document, struct dom_node *root, const struct bind_margins *margins, const struct bind_margins *scroll_margins, double root_rect[4], int *root_given, struct bind_intersection *items, size_t count);
 /* What of an iframe's content the top-level viewport shows, in the frame's viewport (left, top, right, bottom; *any 0: none of it). */
 void page_frame_seen(struct page *page, const struct dom_element *element, double edges[4], int *any);
@@ -2896,10 +2897,21 @@ struct page_svg_place {
 	float rect[4];
 	float box[4];
 	float view[2];
+	/*
+	 * What page_svg_geometry also tells: the element's space to the picture's pixels (placed) and to the coordinates of
+	 * its nearest viewport (near, a, b, c, d, e, f).  near of an element inside a nested svg (nested set) is in the user
+	 * units of that svg's parent, not in the picture's pixels.  known is set when the matrices were worked out.
+	 */
+	float placed[6];
+	float near[6];
+	int nested;
+	int known;
 };
 
 int page_svg_place(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place);
+int page_svg_geometry(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, const struct dom_element *element, struct page_svg_place *place);
 int page_svg_element_place(const struct layout_tree *tree, const struct dom_element *element, struct layout_rect *rect, const struct layout_box **svg_box, struct page_svg_place *place);
+int page_svg_element_geometry(const struct layout_tree *tree, const struct dom_element *element, const struct layout_box **svg_box, layout_unit *left, layout_unit *top, struct page_svg_place *place);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
