@@ -3272,13 +3272,23 @@ interpreter_direct_eval(
 	struct vm_realm *realm;
 	const struct vm_string *record;
 	vm_value this_value;
+	vm_value source;
+	int is_string;
+	int is_code;
 	int status;
 
-	/* Anything but a string is its own value. */
+	/* Anything but a string is its own value, but one the host says stands for code (which the register keeps). */
 	realm = run->realm;
 	run->slots[0] = registers[words[2]];
-	if (!vm_value_is_string(run->slots[0]))
-		return 0;
+	source = registers[words[2]];
+	is_string = vm_value_is_string(source);
+	if (!is_string) {
+		is_code = 0;
+		if (realm->code_like != NULL)
+			is_code = realm->code_like(realm, source, &source);
+		if (!is_code)
+			return 0;
+	}
 	if (realm->direct_eval == NULL)
 		return EINVAL;
 
@@ -3299,7 +3309,7 @@ interpreter_direct_eval(
 	}
 
 	/* The compiler runs it. */
-	status = realm->direct_eval(realm, registers[words[2]], run->code->constants[words[5]], registers[words[4]], this_value,
+	status = realm->direct_eval(realm, source, run->code->constants[words[5]], registers[words[4]], this_value,
 	    interpreter_function(realm, run->base), &run->slots[0]);
 	return status;
 }
