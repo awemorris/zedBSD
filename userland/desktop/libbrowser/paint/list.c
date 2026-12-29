@@ -265,6 +265,11 @@ struct list_part {
 #define LIST_ARROW_ROWS		5
 #define LIST_ARROW_WIDTH	9
 
+/* An open select picker's frame, ground and scroll thumb. */
+#define LIST_PICKER_FRAME	0xff767676U
+#define LIST_PICKER_GROUND	0xffffffffU
+#define LIST_PICKER_THUMB	0xff9e9e9eU
+
 /* The smallest video, in pixels, that a layer below the window shows. */
 #define LIST_VIDEO_WIDTH_MIN	160.0f
 #define LIST_VIDEO_HEIGHT_MIN	90.0f
@@ -1744,6 +1749,88 @@ paint_item_scroll(
 	/* The box's move at this scroll less the move it was painted with. */
 	shift = layout_pin_shift(pin, scroll->pin_scroll);
 	return scroll->scroll_y - (shift - pin->baked);
+}
+
+/*
+ * Adds the open picker of a select on top of everything painted so far: a
+ * frame, the rows it shows (the highlighted one shaded, a disabled option's
+ * label grey), and a scroll thumb when not all rows show.  It is drawn in the
+ * light scheme on white, whatever the select's colors.
+ */
+int
+paint_add_select_picker(
+	struct paint_list *list,
+	struct text_system *text,
+	const struct paint_picker *picker)
+{
+	struct list_walk walk;
+	struct list_area inner;
+	const struct paint_picker_row *entry;
+	const struct text_font *font;
+	struct layout_units_line ordered;
+	struct text_metrics metrics;
+	layout_unit line;
+	layout_unit top;
+	layout_unit track;
+	layout_unit length;
+	layout_unit at;
+	uint32_t color;
+	long index;
+	long shown;
+	int error;
+
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.text = text;
+
+	/* The frame, and the ground inside it. */
+	list_rect(&walk, picker->x, picker->y, picker->width, picker->height, LIST_PICKER_FRAME);
+	inner.x = picker->x + picker->border;
+	inner.y = picker->y + picker->border;
+	inner.width = picker->width - 2 * picker->border;
+	inner.height = picker->height - 2 * picker->border;
+	list_rect(&walk, inner.x, inner.y, inner.width, inner.height, LIST_PICKER_GROUND);
+
+	/* The rows, clipped to the ground, each as tall as the next. */
+	list_clip_rect(&walk, &inner);
+	line = picker->row - layout_from_px(picker->zoom);
+	error = text_font_metrics(walk.text, &picker->plain, &metrics);
+	for (index = 0; index < picker->count && error == 0; index++) {
+		entry = &picker->rows[index];
+		top = inner.y + (layout_unit)index * picker->row;
+		color = 0xff000000U;
+		if (entry->active) {
+			list_rect(&walk, inner.x, top, inner.width - picker->thumb, picker->row, list_control_light.row_active);
+			color = list_control_light.row_active_text;
+		}
+		if (entry->disabled)
+			color = list_control_light.row_disabled_text;
+		font = entry->bold ? &picker->bold : &picker->plain;
+		error = layout_units_line_begin(&ordered, walk.text, font, entry->text, entry->length, 0, entry->length, picker->rtl);
+		if (error != 0)
+			break;
+		list_units_line(&walk, &ordered, color, inner.x + entry->indent,
+		    top + layout_leading_above(line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
+		    (layout_unit)metrics.ascent * LAYOUT_UNIT);
+		layout_units_line_end(&ordered);
+	}
+
+	/* The thumb, at the right, as far down as the first row is. */
+	shown = picker->count;
+	if (picker->thumb > 0 && picker->total > shown && shown > 0) {
+		track = inner.height;
+		length = (layout_unit)((long long)track * shown / picker->total);
+		if (length < picker->row)
+			length = picker->row;
+		at = (layout_unit)((long long)(track - length) * picker->first / (picker->total - shown));
+		list_rect(&walk, picker->x + picker->width - picker->border - picker->thumb, inner.y + at, picker->thumb, length, LIST_PICKER_THUMB);
+	}
+	list_unclip(&walk);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picker is in the list (or the first error of the walk). */
+	return walk.error;
 }
 
 /*

@@ -3182,8 +3182,13 @@ page_scroll_to(
 	/* The page is there now, and the scroll event is due when it moved. */
 	moved = x != page->scroll_x || y != page->scroll_y;
 	geometry_scroll_place(page, x, y, laid_out);
-	if (moved)
+	if (moved) {
 		(void)bind_note_scroll(&page->document->node, 0);
+
+		/* An open select picker is placed again. */
+		if (page->picker.owner != NULL)
+			page->focus_generation++;
+	}
 
 	/* A box an anchor places in the viewport chooses its position by what the viewport shows: the page is laid out again. */
 	if (moved && laid_out) {

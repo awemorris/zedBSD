@@ -859,6 +859,39 @@ struct paint_around {
 #define PAINT_GRADIENT_ALONG_X	1
 #define PAINT_GRADIENT_ALONG_Y	2
 
+/* One row an open select picker shows: its text (UTF-16, as shown), the room before it, and how it is drawn. */
+struct paint_picker_row {
+	const uint16_t *text;
+	size_t length;
+	layout_unit indent;
+	int bold;		/* an optgroup's label */
+	int disabled;
+	int active;		/* the highlighted row */
+};
+
+/*
+ * The open picker of a select, as the page placed it: its border box, a row's
+ * height, the frame's and the scroll thumb's width (0: every row shows), the
+ * rows that show, and where they are among all (first, total).
+ */
+struct paint_picker {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit row;
+	layout_unit border;
+	layout_unit thumb;
+	float zoom;
+	struct text_font plain;
+	struct text_font bold;
+	int rtl;
+	const struct paint_picker_row *rows;
+	long count;
+	long first;
+	long total;
+};
+
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
@@ -943,6 +976,7 @@ int paint_add_rect(struct paint_list *list, layout_unit x, layout_unit y, layout
 int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, layout_unit width, layout_unit height, layout_unit radius, uint32_t color);
 int paint_add_box_clip(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box);
 int paint_add_unclip(struct paint_list *list, uint32_t pin);
+int paint_add_select_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);
