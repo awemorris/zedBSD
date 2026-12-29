@@ -6241,7 +6241,11 @@ save_runtime_wifi(
 {
 	struct networkd_wifi_state state;
 	size_t index;
+	int saved_errno;
 	int wrote;
+
+	/* Preserves the caller's errno across state-file I/O. */
+	saved_errno = errno;
 
 	/* Captures enabled intent, owner UID, and open login sessions. */
 	networkd_wifi_state_init(&state);
@@ -6266,6 +6270,9 @@ save_runtime_wifi(
 		fprintf(stderr, "networkd: cannot save Wi-Fi runtime state: %s\n",
 			strerror(errno));
 	}
+
+	/* Restores the caller's errno so error paths report their own cause. */
+	errno = saved_errno;
 }
 
 /* Resolves one utmpx login name to its numeric UID. */
@@ -9801,17 +9808,22 @@ wifi_session_close(
 
 	/* The account's store is no longer a candidate. */
 	wifi_session_forget(account);
-	save_runtime_wifi();
 	fprintf(stderr, "networkd: Wi-Fi store of account %u is no candidate (session closed)\n",
 	    (unsigned)account);
 
 	/* The system's store stays; closing root's session ends nothing. */
 	if (account == 0) {
 		wifi_candidates_changed();
+		save_runtime_wifi();
 		return 0;
 	}
 
-	/* A policy the account took with a join goes back to root. */
+	/*
+	 * A policy the account took with a join goes back to root.
+	 * The runtime state file is updated by wifi_policy_take on success; on
+	 * failure both owner and session stay recorded so a restart still sees
+	 * that the owner left.
+	 */
 	owner = networkd_managed_wlan_owner_matches(&managed_wlan, account);
 	if (owner && managed_wlan.state != NETWORKD_WLAN_DISABLED) {
 		error = wifi_policy_take(work, 0);
@@ -9825,12 +9837,15 @@ wifi_session_close(
 	if (connection_from_store(account)) {
 		work->stage = "retire the closed session's Wi-Fi connection";
 		error = retire_managed_connection(NETWORKD_WLAN_AUTO_SEARCHING, 1);
-		if (error != 0)
+		if (error != 0) {
+			save_runtime_wifi();
 			return -1;
+		}
 	}
 
 	/* The search starts over without the account's store. */
 	wifi_candidates_changed();
+	save_runtime_wifi();
 
 	/* Succeeded: the account's store is no longer used. */
 	return 0;

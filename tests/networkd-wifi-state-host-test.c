@@ -61,6 +61,7 @@ static void test_missing_file_enoent(void);
 static void test_wifi_off_blocks_restore(void);
 static void test_disabled_keeps_active_sessions(void);
 static void test_utmpx_matching_and_filtering(void);
+static void test_owner_logout_restore(void);
 static void test_permission_and_symlink_safety(void);
 
 /*
@@ -85,6 +86,7 @@ main(
 	test_wifi_off_blocks_restore();
 	test_disabled_keeps_active_sessions();
 	test_utmpx_matching_and_filtering();
+	test_owner_logout_restore();
 	test_permission_and_symlink_safety();
 
 	/* Reports the summary and exits nonzero if any check failed. */
@@ -527,6 +529,167 @@ test_utmpx_matching_and_filtering(
 		   plan.sessions[0] == (uid_t)1000 &&
 		   plan.sessions[1] == (uid_t)1001,
 		   "inactive UIDs dropped and active UIDs keep oldest-first order", __LINE__);
+}
+
+/* Tests policy owner handling across all recorded-session logout combinations. */
+static void
+test_owner_logout_restore(
+	void)
+{
+	char dir[256];
+	char state_path[320];
+	char off_path[320];
+	struct networkd_wifi_state state;
+	struct networkd_wifi_restore_plan plan;
+	struct fake_active_set active;
+	int wrote;
+	int result;
+
+	/* Prepares shared scratch paths with no /var/db/wifi-off marker. */
+	(void)snprintf(dir, sizeof(dir), "%s/owner-dir", work_root);
+	(void)snprintf(state_path, sizeof(state_path), "%s/wifi-state", dir);
+	(void)snprintf(off_path, sizeof(off_path), "%s/absent-wifi-off", work_root);
+
+	/* Owner 1000 with session 1000 still active on seat0 keeps ownership. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.sessions[0] = (uid_t)1000;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write owner 1000 session 1000 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1000,
+		   "active owner keeps ownership", __LINE__);
+
+	/* Owner 1000 with session 1000 no longer active falls back to uid 0. */
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "logged-out owner falls back to uid 0", __LINE__);
+
+	/* Owner 1000 gone while uid 1001 logged in still falls back to uid 0. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1001;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "logged-out owner falls back to uid 0 when another user logs in", __LINE__);
+
+	/* Owner 1000 who logged out and back in is active again and keeps ownership. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1000,
+		   "re-logged-in owner retains ownership", __LINE__);
+
+	/* NULL session_active treats all sessions as inactive -> owner 0. */
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  NULL,
+						  NULL,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "NULL session callback drops owner recorded in sessions", __LINE__);
+
+	/* Owner 1000 leaving while session 1001 stays resets owner to 0 and keeps 1001. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.sessions[0] = (uid_t)1000;
+	state.sessions[1] = (uid_t)1001;
+	state.session_count = 2U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write owner 1000 sessions 1000 and 1001 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1001;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1001,
+		   "owner leaving resets owner to 0 while keeping remaining session", __LINE__);
+
+	/* Non-owner 1001 leaving while owner 1000 stays keeps owner 1000. */
+	memset(&active, 0, sizeof(active));
+	active.uids[0] = (uid_t)1000;
+	active.count = 1U;
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 &&
+		   plan.session_count == 1U && plan.sessions[0] == (uid_t)1000,
+		   "non-owner leaving keeps owner 1000", __LINE__);
+
+	/* Owner 1000 not listed in sessions (terminal/ssh enable) keeps ownership. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)1000;
+	state.sessions[0] = (uid_t)1001;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write non-session owner 1000 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)1000 && plan.session_count == 0U,
+		   "owner not listed in sessions keeps ownership", __LINE__);
+
+	/* Root owner with root session logged out keeps owner 0. */
+	networkd_wifi_state_init(&state);
+	state.enabled = 1;
+	state.owner_uid = (uid_t)0;
+	state.sessions[0] = (uid_t)0;
+	state.session_count = 1U;
+	wrote = networkd_wifi_state_write_file(dir, state_path, &state);
+	check_cond(wrote == 0, "write owner 0 session 0 state", __LINE__);
+	memset(&active, 0, sizeof(active));
+	result = networkd_wifi_state_plan_restore(state_path,
+						  off_path,
+						  fake_session_active,
+						  &active,
+						  &plan);
+	check_cond(result == 0 && plan.restore_enable == 1 &&
+		   plan.owner_uid == (uid_t)0 && plan.session_count == 0U,
+		   "root logout keeps owner 0", __LINE__);
 }
 
 /* Tests that world/group-accessible files and symlinks are refused. */

@@ -468,6 +468,7 @@ networkd_wifi_state_plan_restore(
 	size_t index;
 	int loaded;
 	int active;
+	int owner_left;
 	int off_present;
 
 	/* Rejects missing paths or plan output. */
@@ -483,6 +484,7 @@ networkd_wifi_state_plan_restore(
 		return -1;
 
 	/* Keeps only recorded sessions that still match an active seat0 session. */
+	owner_left = 0;
 	for (index = 0U; index < state.session_count; index++) {
 		active = 0;
 		if (session_active != NULL)
@@ -490,6 +492,9 @@ networkd_wifi_state_plan_restore(
 		if (active != 0) {
 			plan->sessions[plan->session_count] = state.sessions[index];
 			plan->session_count++;
+		} else if (state.sessions[index] == state.owner_uid &&
+			   state.owner_uid != (uid_t)0) {
+			owner_left = 1;
 		}
 	}
 
@@ -505,7 +510,11 @@ networkd_wifi_state_plan_restore(
 		}
 		if (!off_present) {
 			plan->restore_enable = 1;
-			plan->owner_uid = state.owner_uid;
+			if (owner_left) {
+				plan->owner_uid = (uid_t)0;
+			} else {
+				plan->owner_uid = state.owner_uid;
+			}
 		}
 	}
 
