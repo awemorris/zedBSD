@@ -747,6 +747,14 @@ void *opener_test_realloc(void *pointer, size_t size);
 /* Shared ring of recently published window numbers for concurrent workers. */
 #define TEST_SHARED_NUMBERS	32U
 
+/* Threads and rounds of the navigation stress test. */
+#define TEST_HAMMER_SENDERS	4U
+#define TEST_HAMMER_WINDOWS	4U
+#define TEST_HAMMER_ROUNDS	2000U
+
+/* The mark a live window of the navigation stress test carries, cleared once it left. */
+#define TEST_HAMMER_MARK	0x77a1U
+
 /* Total check and failure counters for the current test run. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -807,6 +815,42 @@ struct test_race_payload {
 	int freed;
 };
 
+/* A window of the navigation stress test, which the ring callback is given. */
+struct test_hammer_window {
+	struct test_hammer *shared;
+	unsigned mark;
+};
+
+/*
+ * Shared state of the navigation stress test.  The ring counters are plain: the
+ * registry rings only under its lock, which TSan holds it to.
+ */
+struct test_hammer {
+	struct view_openers *openers;
+	struct test_hammer_window parent;
+	uint64_t numbers[TEST_HAMMER_WINDOWS];
+	int stop;
+	unsigned rings;
+	unsigned stray_rings;
+	int made;
+	int freed;
+	int posts;
+	int navigations;
+	int takes;
+	int errors;
+};
+
+/* Per-thread argument of the navigation stress test. */
+struct test_hammer_worker {
+	struct test_hammer *shared;
+	unsigned index;
+};
+
+/* The payload of one parcel of the navigation stress test. */
+struct test_hammer_payload {
+	struct test_hammer *shared;
+};
+
 #ifdef OPENER_TEST_ALLOC
 /* Allocation countdown for deterministic fault injection (0 means fail next, < 0 disables). */
 static int test_alloc_fail_in = -1;
@@ -834,6 +878,12 @@ static void test_race_remember(struct test_race_shared *shared, uint64_t number)
 static uint64_t test_race_pick(struct test_race_shared *shared, uint32_t *rng);
 static void test_race_thread(void *argument);
 static void test_concurrency(void);
+static void test_hammer_ring(void *context);
+static void test_hammer_release(void *payload);
+static void test_hammer_sender(void *argument);
+static void test_hammer_take(struct test_hammer *shared, struct test_hammer_window *window);
+static void test_hammer_child(void *argument);
+static void test_navigation_concurrency(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -954,6 +1004,9 @@ main(
 	test_limits();
 	test_release_all_paths();
 	test_concurrency();
+
+	/* Runs windows that come and go while other threads post and navigate to them. */
+	test_navigation_concurrency();
 #endif
 
 	/* Reports the summary line and exit status. */
@@ -2009,6 +2062,209 @@ test_concurrency(void)
 	test_check(shared.created_count > 0 && shared.created_count == shared.release_count,
 	    "race: every allocated payload released exactly once", "created=%d released=%d",
 	    shared.created_count, shared.release_count);
+}
+
+/* Counts a wake under the registry lock and flags one for a window that left. */
+static void
+test_hammer_ring(
+	void *context)
+{
+	struct test_hammer_window *window;
+
+	/* A plain increment: the registry's lock is what orders these. */
+	window = context;
+	if (window->mark != TEST_HAMMER_MARK)
+		window->shared->stray_rings++;
+	window->shared->rings++;
+}
+
+/* Counts one released payload and frees it. */
+static void
+test_hammer_release(
+	void *payload)
+{
+	struct test_hammer_payload *item;
+
+	/* A second release of the same payload is a use after free, which the sanitizers report. */
+	item = payload;
+	portable_atomic_fetch_add(&item->shared->freed, 1, PORTABLE_RELAXED);
+	free(item);
+}
+
+/* Posts and navigates to the windows that come and go, one navigation for four posts. */
+static void
+test_hammer_sender(
+	void *argument)
+{
+	struct test_hammer_worker *worker;
+	struct test_hammer *shared;
+	struct test_hammer_payload *item;
+	struct opener_parcel parcel;
+	uint64_t number;
+	unsigned round;
+	int navigate;
+	int stop;
+	int error;
+
+	/* Runs until the windows are done. */
+	worker = argument;
+	shared = worker->shared;
+	for (round = worker->index;; round++) {
+		stop = portable_atomic_load(&shared->stop, PORTABLE_ACQUIRE);
+		if (stop != 0)
+			break;
+
+		/* A parcel of 64 bytes for one of the windows' latest numbers. */
+		item = malloc(sizeof(*item));
+		if (item == NULL) {
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+			break;
+		}
+		item->shared = shared;
+		portable_atomic_fetch_add(&shared->made, 1, PORTABLE_RELAXED);
+		memset(&parcel, 0, sizeof(parcel));
+		parcel.bytes = 64U;
+		parcel.payload = item;
+		parcel.release = test_hammer_release;
+		number = portable_atomic_load(&shared->numbers[round % TEST_HAMMER_WINDOWS], PORTABLE_ACQUIRE);
+		navigate = round % 5U == 4U;
+		if (navigate)
+			error = opener_send(shared->openers, &shared->parent, number, &parcel);
+		else
+			error = opener_post(shared->openers, &shared->parent, number, &parcel);
+
+		/* A gone window and a full queue are the only refusals. */
+		if (error == 0 && navigate)
+			portable_atomic_fetch_add(&shared->navigations, 1, PORTABLE_RELAXED);
+		else if (error == 0)
+			portable_atomic_fetch_add(&shared->posts, 1, PORTABLE_RELAXED);
+		else if (error != ENOENT && error != ENOBUFS)
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+	}
+}
+
+/* Takes four items of a window's queues, releasing each. */
+static void
+test_hammer_take(
+	struct test_hammer *shared,
+	struct test_hammer_window *window)
+{
+	struct opener_parcel out;
+	unsigned step;
+	int took;
+
+	for (step = 0U; step < 4U; step++) {
+		took = opener_take(shared->openers, window, &out);
+		if (took == 0)
+			continue;
+		portable_atomic_fetch_add(&shared->takes, 1, PORTABLE_RELAXED);
+		out.release(out.payload);
+	}
+}
+
+/* Opens a window again and again, changes its documents, and leaves. */
+static void
+test_hammer_child(
+	void *argument)
+{
+	struct test_hammer_worker *worker;
+	struct test_hammer *shared;
+	struct test_hammer_window *window;
+	uint64_t number;
+	unsigned round;
+	int error;
+
+	worker = argument;
+	shared = worker->shared;
+	for (round = 0U; round < TEST_HAMMER_ROUNDS; round++) {
+		/* A reservation whose number the senders see at once. */
+		error = opener_reserve(shared->openers, &shared->parent, &number);
+		if (error != 0) {
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+			continue;
+		}
+		portable_atomic_store(&shared->numbers[worker->index], number, PORTABLE_RELEASE);
+		window = calloc(1U, sizeof(*window));
+		if (window == NULL) {
+			opener_drop(shared->openers, number);
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+			break;
+		}
+		window->shared = shared;
+		window->mark = TEST_HAMMER_MARK;
+		error = opener_enter(shared->openers, number, test_hammer_ring, window);
+		if (error != 0)
+			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
+
+		/* A first document, one that is lost before it shows, and another that shows. */
+		opener_publish(shared->openers, window);
+		opener_shown(shared->openers, window);
+		test_hammer_take(shared, window);
+		opener_publish(shared->openers, window);
+		opener_lost(shared->openers, window, 1);
+		test_hammer_take(shared, window);
+		opener_publish(shared->openers, window);
+		opener_shown(shared->openers, window);
+		test_hammer_take(shared, window);
+
+		/* No wake can come after leave, so the mark is cleared and the window freed. */
+		opener_leave(shared->openers, window);
+		window->mark = 0U;
+		free(window);
+	}
+}
+
+/* Runs four senders against four windows that come and go, under ASan and TSan as the other tests. */
+static void
+test_navigation_concurrency(void)
+{
+	struct test_hammer shared;
+	struct test_hammer_worker workers[TEST_HAMMER_SENDERS + TEST_HAMMER_WINDOWS];
+	struct wb_thread threads[TEST_HAMMER_SENDERS + TEST_HAMMER_WINDOWS];
+	unsigned total;
+	unsigned i;
+	int error;
+
+	/* A parent window that is shown, so it may reserve and send. */
+	memset(&shared, 0, sizeof(shared));
+	memset(threads, 0, sizeof(threads));
+	error = view_openers_create(&shared.openers);
+	test_check(error == 0, "hammer: create registry", "error=%d", error);
+	shared.parent.shared = &shared;
+	shared.parent.mark = TEST_HAMMER_MARK;
+	error = opener_enter(shared.openers, 0U, test_hammer_ring, &shared.parent);
+	test_check(error == 0, "hammer: parent enter", "error=%d", error);
+	opener_publish(shared.openers, &shared.parent);
+	opener_shown(shared.openers, &shared.parent);
+
+	/* The senders first, then the windows. */
+	total = TEST_HAMMER_SENDERS + TEST_HAMMER_WINDOWS;
+	for (i = 0U; i < total; i++) {
+		workers[i].shared = &shared;
+		workers[i].index = i < TEST_HAMMER_SENDERS ? i : i - TEST_HAMMER_SENDERS;
+		error = wb_thread_start("opener-hammer", WB_SCRIPT_STACK_32,
+		    i < TEST_HAMMER_SENDERS ? test_hammer_sender : test_hammer_child, &workers[i], &threads[i]);
+		if (error != 0)
+			break;
+	}
+	test_check(i == total, "hammer: started the threads", "started=%u", i);
+
+	/* The windows end, then the senders are told to. */
+	for (i = TEST_HAMMER_SENDERS; i < total; i++)
+		wb_thread_join(&threads[i]);
+	portable_atomic_store(&shared.stop, 1, PORTABLE_RELEASE);
+	for (i = 0U; i < TEST_HAMMER_SENDERS; i++)
+		wb_thread_join(&threads[i]);
+	opener_leave(shared.openers, &shared.parent);
+	view_openers_destroy(shared.openers);
+
+	/* Only the allowed refusals, no late wake, every payload released, and every kind of step taken. */
+	test_check(shared.errors == 0 && shared.stray_rings == 0U, "hammer: no unexpected error or late wake",
+	    "errors=%d stray=%u", shared.errors, shared.stray_rings);
+	test_check(shared.made == shared.freed, "hammer: every payload released once", "made=%d freed=%d", shared.made, shared.freed);
+	test_check(shared.posts > 0 && shared.navigations > 0 && shared.takes > 0 && shared.rings > 0U,
+	    "hammer: posts, navigations, takes and wakes all happened",
+	    "posts=%d navigations=%d takes=%d rings=%u", shared.posts, shared.navigations, shared.takes, shared.rings);
 }
 #endif
 
