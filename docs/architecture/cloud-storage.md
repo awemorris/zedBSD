@@ -111,6 +111,42 @@ implements `OL_HOW_REPEAT | OL_HOW_JOINS` execution, `engine_child` ownership
 checks, `ol_stall_*` progress monitoring, and `cl_order_waits`/`cl_order_join`
 integration.
 
+## Writing to OneDrive
+
+`onedrive-write.c` implements `make`, `content`, `change` and `bin` of the
+OneDrive adapter; `upload.[ch]` keeps a resumable upload session and is not tied
+to one service.
+
+- A folder is created with `POST .../children` and conflict behavior `fail`.
+- A file is sent through an upload session in fragments of 8,192,000 bytes; a
+  file of no bytes is sent with one `PUT .../content`.  A new file is opened
+  with `fail`, a replacement with `replace` and `If-Match` on the entity tag the
+  engine looked at.  A 400 that may come from `fileSystemInfo` is tried once
+  more without it.
+- The session is saved before the first fragment (URL, expiry, confirmed offset,
+  and what it was opened for: target, entity tag, sent version, size, time and
+  the identity of the payload file) and again every 32 MiB.  A state saved for
+  anything else is never resumed, so the bytes of two uploads are not joined.
+  The session URL is never logged and is removed from error text.
+- Before the last fragment the remote item is checked again; a change made
+  meanwhile ends the session and is a conflict.  `If-Match` covers the time
+  after the check.
+- After a lost reply the session is asked where it stands.  When the session is
+  gone at the last fragment, a new file is looked up by name (the engine then
+  compares it) and a replacement by fingerprint and size, only if the
+  fingerprint differs from the one replaced; otherwise the bytes are sent again.
+- After the last fragment the item is read back.  When its fingerprint differs
+  from the one in the reply to the write, someone wrote in between, and the
+  reply's state is kept so that the other version arrives as a change.
+- A rename or move is a `PATCH` of only the changed fields, without `If-Match`.
+  Deleting a file carries `If-Match`; when only the tag moved (same version and
+  size) it is tried once more.  `permanentDelete` is never used.  Deleting a
+  folder moves it and its contents to the recycle bin, so something added after
+  the engine found it empty can be restored from there.
+- A name the service cannot hold is refused as `name`, 413 as `large`, 423 as
+  `locked`, 403 `accessDenied` as `read_only`, 507 as `full`, other refusals as
+  `refused`.
+
 ## Conflicts
 
 Conflicts are resolved automatically without blocking for user prompts:
@@ -222,6 +258,12 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   damaged-database recovery and `rescue` retries, 300-seed × 1,000-step
   randomized durability and eviction checks, mid-hash cancellation/races,
   10 GiB sparse recovery latency, and two-thread TSan concurrency.
+- `tests/cloud-onedrive-host-test.{c,sh}`: the OneDrive adapter with the
+  engine against the fake Graph service in `tests/online-fake`: reading, and
+  writing with replies lost after each kind of write, changes and deletions at
+  the service before, during and after an upload, refusals, interrupted
+  uploads, a rewriting service, secrets in error messages and two machines
+  replacing one file.
 - `tests/cloud-engine-host-test.{c,sh}` and `tests/cloud-remote-model.[ch]`:
   test `remote.h`, `account.[ch]`, and `engine.[ch]` under ASan+UBSan and TSan
   against a configurable fake service (`'q'`/`'s'`/`'e'` hashes, pagination,
