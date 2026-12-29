@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -91,6 +92,7 @@ main(
 	struct ac_options options;
 	struct ac_ids ids;
 	struct sigaction action;
+	struct rlimit core_limit;
 	unsigned char key[AC_KEY_SIZE];
 	sigset_t blocked;
 	int channel[2];
@@ -117,6 +119,13 @@ main(
 	}
 	ac_providers_set_path(options.providers);
 	openlog("accountd", LOG_PID | (options.debug ? LOG_PERROR : 0), LOG_DAEMON);
+
+	/* Prevents core dumps from being created by any daemon process. */
+	core_limit.rlim_cur = 0;
+	core_limit.rlim_max = 0;
+	status = setrlimit(RLIMIT_CORE, &core_limit);
+	if (status != 0)
+		syslog(LOG_WARNING, "could not set core size limit to zero: %m");
 
 	/* A peer that went does not end a process. */
 	(void)signal(SIGPIPE, SIG_IGN);

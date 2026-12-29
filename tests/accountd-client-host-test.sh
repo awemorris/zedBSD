@@ -32,11 +32,12 @@ for sanitizer in address,undefined thread; do
 	name=$(echo "$sanitizer" | tr ',' '-')
 	directory=$OUT/$name
 	mkdir -p "$directory"
-	# pipe2 and the thread names are GNU's on the host.
+	# pipe2, thread names and SO_PEERCRED are GNU's on the host.
 	$CC $CFLAGS -D_GNU_SOURCE -fsanitize=$sanitizer -c "$KEILAND/platform/platform-posix.c" -o "$directory/platform-posix.o"
+	$CC $CFLAGS -D_GNU_SOURCE -fsanitize=$sanitizer -c "$KEILAND/online-account/connection.c" -o "$directory/connection.o"
 	$CC $CFLAGS -fsanitize=$sanitizer -pthread \
 		"$ROOT/tests/accountd-client-host-test.c" \
-		"$KEILAND/online-account/online-account.c" "$KEILAND/online-account/connection.c" \
+		"$KEILAND/online-account/online-account.c" "$directory/connection.o" \
 		"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 		"$ROOT/userland/desktop/accountd/protocol.c" "$directory/platform-posix.o" \
 		-o "$directory/test"
