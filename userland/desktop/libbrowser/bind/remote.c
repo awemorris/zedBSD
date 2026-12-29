@@ -116,7 +116,6 @@ static const char remote_builtins_source[] =
 	"    boolValue: U(g.Boolean.prototype.valueOf), numValue: U(g.Number.prototype.valueOf),\n"
 	"    strValue: U(g.String.prototype.valueOf), bigintValue: U(g.BigInt.prototype.valueOf),\n"
 	"    bigintToString: U(g.BigInt.prototype.toString),\n"
-	"    abSlice: U(g.ArrayBuffer.prototype.slice),\n"
 	"    taTag: get(taProto, g.Symbol.toStringTag), taBuffer: get(taProto, 'buffer'),\n"
 	"    taByteOffset: get(taProto, 'byteOffset'), taByteLength: get(taProto, 'byteLength'), taLength: get(taProto, 'length'),\n"
 	"    dvBuffer: get(g.DataView.prototype, 'buffer'), dvByteOffset: get(g.DataView.prototype, 'byteOffset'),\n"
@@ -156,7 +155,6 @@ static const char remote_source_head[] =
 	"    return s;\n"
 	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
-	"  // true is a window's message, copied only when it takes an ArrayBuffer away; 2 is a port's, copied whatever it takes.\n"
 	"  function write(value, transfer, source, what, keep) {\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
@@ -164,11 +162,6 @@ static const char remote_source_head[] =
 	"      if (typeof transfer !== 'object' || typeof transfer[B.symbolIterator] !== 'function')\n"
 	"        throw new B.TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
 	"      list = B.ArrayFrom(transfer);\n"
-	"    }\n"
-	"    // Only a window's message that takes an ArrayBuffer away is copied there.\n"
-	"    if (keep === true) {\n"
-	"      for (i = 0; i < list.length && brand(list[i]) !== BUFFER; i++);\n"
-	"      if (i === list.length) return null;\n"
 	"    }\n"
 	"    for (i = 0; i < list.length; i++) {\n"
 	"      t = list[i];\n"
@@ -189,9 +182,9 @@ static const char remote_source_head[] =
 	"      if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
 	"      if (native.detached(t)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"    }\n"
-	"    // A view without frames of its own threads cannot carry a port to another agent, so a port's message that transfers only\n"
+	"    // A view without frames of its own threads cannot carry a port to another agent, so a kept message that transfers only\n"
 	"    // ports is checked here and then goes as it is (the receiver sees what the sender changes afterwards).\n"
-	"    if (keep === 2 && ports.length !== 0 && ports.length === list.length && !native.portsCross()) kept = true;\n"
+	"    if (keep && ports.length !== 0 && ports.length === list.length && !native.portsCross()) kept = true;\n"
 	"    function put(x) {\n"
 	"      var keys, i, n, is, name, s, v, p, info;\n"
 	"      if (x === undefined) { push(tape, 'u'); return; }\n"
@@ -2463,7 +2456,7 @@ bind_remote_write(
 
 /*
  * Writes a message between windows of one heap, whose writer's arguments ask it to keep what it may (the fifth is
- * true, or 2 for a port's message): *kept says that the message is to go as it is, with the tape left empty and nothing taken from the sender.
+ * true): *kept says that the message is to go as it is, with the tape left empty and nothing taken from the sender.
  * Otherwise as bind_remote_write.
  */
 int

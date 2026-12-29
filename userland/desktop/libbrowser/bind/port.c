@@ -776,7 +776,7 @@ port_copy(
 	arguments[1] = js_argument(args, count, 1);
 	arguments[2] = js_argument(args, count, 2);
 	arguments[3] = js_argument(args, count, 3);
-	arguments[4] = vm_value_int32(2);
+	arguments[4] = VM_VALUE_TRUE;
 	items[0] = VM_VALUE_UNDEFINED;
 	items[1] = VM_VALUE_UNDEFINED;
 	vm_pin_local_values(realm->heap, arguments, 5U);

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks structuredClone, Worker.postMessage, MessageChannel.postMessage (in one
+# Checks structuredClone, Worker.postMessage, window.postMessage (to the page
+# itself and to a same-origin frame), MessageChannel.postMessage (in one
 # heap: with and without a transferred ArrayBuffer, through a port given to a
 # same-origin frame, with transferred ports, on a view with and without threads
 # of its own) and history.state across built-in types,
@@ -407,6 +408,11 @@ function runPorts(xwin, done) {
     value.list.push(2);
     port.postMessage({ n: 'end' });
   }
+  // What a frame received is made of the frame's own objects; the copy made here has this page's, for the checks.
+  function of(where, child, x) {
+    if (x !== null && typeof x === 'object' && !(x instanceof child.contentWindow.Object)) fail(where, 'realm');
+    return structuredClone(x);
+  }
   function onePage(next) {
     var c = new MessageChannel();
     tables('page', c.port1, function (handler) { c.port2.onmessage = function (e) { handler(e.data); }; }, next);
@@ -419,7 +425,7 @@ function runPorts(xwin, done) {
       ' try { port.postMessage(function () {}); return "sent"; } catch (e) { return e; } }' +
       '<\/script>';
     window.__portReady = function () {
-      tables('frame', c.port1, function (handler) { window.__portGot = handler; }, function () {
+      tables('frame', c.port1, function (handler) { window.__portGot = function (x) { handler(of('frame', child, x)); }; }, function () {
         c.port1.onmessage = function (e) {
           if (e.data.k !== 'before') fail('frame', 'reply-change-seen');
           next();
@@ -500,7 +506,33 @@ function runPorts(xwin, done) {
       next();
     }, 200);
   }
-  var steps = [onePage, sameOriginFrame, moved, waiting, own, replaced];
+  // A window's message is copied as it is sent, by the page to itself and to a same-origin frame.
+  function ownWindow(next) {
+    var hear = null, sender = { postMessage: function (x) { window.postMessage(x, '*'); } };
+    onmessage = function (e) { hear(e.data); };
+    tables('window', sender, function (handler) { hear = handler; }, function () { onmessage = null; next(); });
+  }
+  function frameWindow(next) {
+    var child = document.createElement('iframe');
+    child.srcdoc = '<script>onmessage = function (e) { parent.__windowGot(e.data, e.ports); };<\/script>';
+    child.onload = function () {
+      var target = child.contentWindow, sender = { postMessage: function (x) { target.postMessage(x, '*', []); } };
+      tables('frame-window', sender, function (handler) { window.__windowGot = function (x) { handler(of('frame-window', child, x)); }; }, function () {
+        var c = new MessageChannel(), value = { k: 1, p: c.port2 };
+        window.__windowGot = function (d, ports) {
+          if (d.k !== 1) fail('frame-window', 'port-change-seen');
+          if (ports.length !== 1 || d.p !== ports[0]) fail('frame-window', 'ports');
+          next();
+        };
+        target.postMessage(value, '*', [c.port2]);
+        value.k = 2;
+        refused('frame-window:twice', function () { target.postMessage(1, '*', [c.port2]); });
+        refused('frame-window:other-origin', function () { target.postMessage(function () {}, 'https://other.example'); });
+      });
+    };
+    document.body.append(child);
+  }
+  var steps = [onePage, sameOriginFrame, ownWindow, frameWindow, moved, waiting, own, replaced];
   (function next() {
     var step = steps.shift();
     if (!step) { done(failures); return; }
