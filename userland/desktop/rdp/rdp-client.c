@@ -56,9 +56,15 @@
 #ifndef RDP_SEND_TIMEOUT_MS
 #define RDP_SEND_TIMEOUT_MS	5000
 #endif
+#ifndef RDP_REACTIVATE_TIMEOUT_MS
+#define RDP_REACTIVATE_TIMEOUT_MS	30000
+#endif
 
 /* The longest the thread sleeps before it looks at its inputs again. */
 #define RDP_POLL_MS		200
+
+/* A size the window keeps this long is the one asked of the server. */
+#define RDP_RESIZE_QUIET_MS	250
 
 /* Set Error Info: the server denied the connection (MS-RDPBCGR 2.2.5.1.1). */
 #define RDP_ERRINFO_DENIED		0x00000007U
@@ -117,17 +123,23 @@ struct rdp_app_session {
 	uint32_t wanted_w;
 	uint32_t wanted_h;
 	int wanted_resize;
+	uint32_t keyboard_layout;	/* Of the language shown; 0 for the usual one. */
+	uint32_t resize_w;		/* The thread's: the size waiting to be asked. */
+	uint32_t resize_h;
+	int64_t resize_due;		/* The thread's: when it is asked, or 0. */
 	struct rdp_app_end end;		/* Under lock: the first cause. */
 	int ended;			/* Under lock: the thread is done. */
 	int connected;			/* Under lock: the desktop arrived. */
 	int64_t deadline;		/* The thread's: when this step is too late, or 0. */
 	int logon_sent;			/* The thread's: the logon's time limit runs. */
+	int reactivating;		/* The thread's: the reactivation's time limit runs. */
 };
 
 static void rdp_thread_entry(void *arg);
 static void session_run(struct rdp_app_session *s);
 static void session_receive(struct rdp_app_session *s);
 static void session_feed_failed(struct rdp_app_session *s, int feed_error);
+static void session_watch_reactivation(struct rdp_app_session *s);
 static void session_closed(struct rdp_app_session *s, uint32_t error_info);
 static void session_end(struct rdp_app_session *s, enum rdp_end_reason reason, uint32_t error_info, const char *fingerprint);
 static int session_stopped(struct rdp_app_session *s);
@@ -156,6 +168,8 @@ rdp_app_session_start(
 {
 	struct rdp_app_session *s;
 	struct kl_thread_options opts;
+	const char *language;
+	int differs;
 	int error;
 	if (app == NULL || window == NULL || target == NULL || out == NULL)
 		return EINVAL;
@@ -181,6 +195,11 @@ rdp_app_session_start(
 	s->target = *target;
 	s->width = target->width > 0U ? target->width : 1280U;
 	s->height = target->height > 0U ? target->height : 720U;
+
+	/* A Japanese display means a Japanese keyboard (layout 0x411). */
+	language = kl_tr_language();
+	differs = strcmp(language, "ja");
+	s->keyboard_layout = differs == 0 ? 0x411U : 0U;
 	memset(&opts, 0, sizeof(opts));
 	opts.run = rdp_thread_entry;
 	opts.argument = s;
@@ -511,6 +530,7 @@ session_run(
 	cfg.user_name = s->target.user;
 	cfg.password = s->target.password;
 	cfg.client_name = "zedbsd-rdp";
+	cfg.keyboard_layout = s->keyboard_layout;
 	if (s->target.verify == RDP_VERIFY_PIN) {
 		cfg.security = RDP_SECURITY_NLA_OR_TLS;
 		cfg.server_name = s->target.host;
@@ -543,6 +563,15 @@ session_run(
 				session_end(s, RDP_END_TIMEOUT, 0U, NULL);
 				break;
 			}
+			if (left < timeout)
+				timeout = (int)left;
+		}
+
+		/* A size waiting to be asked wakes the thread when it is due. */
+		if (s->resize_due != 0) {
+			left = s->resize_due - session_now();
+			if (left < 0)
+				left = 0;
 			if (left < timeout)
 				timeout = (int)left;
 		}
@@ -620,10 +649,40 @@ session_receive(
 			return;
 		}
 
+		session_watch_reactivation(s);
+
 		/* Records once credentials have been handed to the transport. */
 		sent = rdp_client_credentials_sent(s->client);
 		if (sent != 0 && s->logon_sent == 0)
 			s->logon_sent = 1;
+	}
+}
+
+/*
+ * Gives a server that deactivated the session a time limit to activate it
+ * again, and takes the limit away once it has.
+ */
+static void
+session_watch_reactivation(
+	struct rdp_app_session *s)
+{
+	int connected;
+	int ready;
+
+	connected = rdp_client_is_connected(s->client);
+	if (connected == 0)
+		return;
+	ready = rdp_client_is_ready(s->client);
+	if (ready != 0) {
+		if (s->reactivating != 0) {
+			s->reactivating = 0;
+			s->deadline = 0;
+		}
+		return;
+	}
+	if (s->reactivating == 0) {
+		s->reactivating = 1;
+		s->deadline = session_now() + RDP_REACTIVATE_TIMEOUT_MS;
 	}
 }
 
@@ -1276,6 +1335,7 @@ session_drain_inputs(
 	unsigned i;
 	uint32_t rw;
 	uint32_t rh;
+	int64_t now;
 	int do_resize;
 	if (rdp_client_is_connected(s->client) == 0)
 		return;
@@ -1302,8 +1362,18 @@ session_drain_inputs(
 						    batch[i].x, batch[i].y);
 		}
 	}
-	if (do_resize != 0)
-		(void)rdp_client_request_resize(s->client, rw, rh);
+
+	/* Each new size restarts the wait, so that a window being dragged asks once. */
+	now = session_now();
+	if (do_resize != 0) {
+		s->resize_w = rw;
+		s->resize_h = rh;
+		s->resize_due = now + RDP_RESIZE_QUIET_MS;
+	}
+	if (s->resize_due != 0 && now >= s->resize_due) {
+		s->resize_due = 0;
+		(void)rdp_client_request_resize(s->client, s->resize_w, s->resize_h);
+	}
 }
 
 /* Appends one input event to the bounded queue and wakes the RDP thread. */

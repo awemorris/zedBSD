@@ -111,7 +111,8 @@ PYEOF
 
 # Short time limits, so that each is reached.
 limits="-DRDP_CONNECT_TIMEOUT_MS=1000 -DRDP_TLS_TIMEOUT_MS=1500
-	-DRDP_LOGON_TIMEOUT_MS=1500 -DRDP_SEND_TIMEOUT_MS=1000"
+	-DRDP_LOGON_TIMEOUT_MS=1500 -DRDP_SEND_TIMEOUT_MS=1000
+	-DRDP_REACTIVATE_TIMEOUT_MS=1500"
 
 # Built and run with the address and undefined checkers, and with the thread checker.
 for check in address,undefined thread; do

@@ -20,6 +20,9 @@
 #define INFO_LOGONNOTIFY		0x00000040U
 #define INFO_AUTOLOGON			0x00000008U
 #define INFO_ENABLEWINDOWSKEY		0x00000100U
+#define INFO_DISABLECTRLALTDEL		0x00000002U
+#define INFO_MOUSE_HAS_WHEEL		0x00020000U
+#define INFO_NOAUDIOPLAYBACK		0x00080000U
 
 /* Capability set type identifiers. */
 #define CAPSTYPE_GENERAL		0x0001U
@@ -34,6 +37,15 @@
 #define CAPSTYPE_MULTIFRAGMENTUPDATE	0x001AU
 #define CAPSTYPE_LARGE_POINTER		0x001BU
 #define CAPSTYPE_FRAME_ACKNOWLEDGE	0x001EU
+#define CAPSTYPE_BITMAPCACHE		0x0004U
+#define CAPSTYPE_SOUND			0x000CU
+#define CAPSTYPE_BRUSH			0x000FU
+#define CAPSTYPE_GLYPHCACHE		0x0010U
+#define CAPSTYPE_OFFSCREENCACHE		0x0011U
+
+/* The order flags: support is negotiated, and bounds may be left out. */
+#define ORDERFLAGS_NEGOTIATE		0x0002U
+#define ORDERFLAGS_ZEROBOUNDSDELTAS	0x0008U
 
 static int append_utf16le_z(struct rdp_buf *buf, const char *utf8, size_t *out_cb);
 static int read_utf16le_z(struct rdp_reader *r, size_t cb, char *out, size_t out_sz);
@@ -47,6 +59,9 @@ static int append_capset_vc(struct rdp_buf *buf);
 static int append_capset_surfcmds(struct rdp_buf *buf);
 static int append_capset_multifrag(struct rdp_buf *buf, uint32_t max_size);
 static int append_capset_frame_ack(struct rdp_buf *buf);
+static int append_capset_client_order(struct rdp_buf *buf);
+static int append_capset_client_input(struct rdp_buf *buf, uint32_t keyboard_layout);
+static int append_capset_empty(struct rdp_buf *buf, uint16_t type, uint16_t length);
 static int encode_share_data_hdr(struct rdp_buf *buf, uint32_t share_id, uint16_t src_ch, uint8_t pdu_type2, size_t body_len);
 
 /*
@@ -101,7 +116,8 @@ rdp_sec_encode_info_pkt(
 
 	/* Sets INFO_AUTOLOGON when a non-empty password is supplied. */
 	flags = INFO_MOUSE | INFO_UNICODE | INFO_LOGONNOTIFY |
-		INFO_ENABLEWINDOWSKEY;
+		INFO_ENABLEWINDOWSKEY | INFO_DISABLECTRLALTDEL |
+		INFO_MOUSE_HAS_WHEEL | INFO_NOAUDIOPLAYBACK;
 	if (cb_pass > 0U)
 		flags |= INFO_AUTOLOGON;
 
@@ -302,12 +318,46 @@ rdp_sec_encode_license_valid(
 }
 
 /*
- * Validates a LICENSE_ERROR_ALERT PDU from the server.
+ * Tells whether a PDU of the I/O channel is a licensing PDU.
+ *
+ * A licensing PDU starts with a security header that has SEC_LICENSE_PKT.  A
+ * Share PDU starts with its total length and its type, whose protocol version
+ * makes the second word 0x001X, which no security header's high word is; so
+ * a Share PDU whose length happens to have that bit is not taken for one.
  */
 int
-rdp_sec_decode_license_valid(
+rdp_sec_license_packet(
 	const uint8_t *data,
 	size_t len)
+{
+	uint16_t flags;
+	uint16_t second;
+
+	if (len < 4U)
+		return 0;
+	flags = (uint16_t)(data[0] | (data[1] << 8));
+	second = (uint16_t)(data[2] | (data[3] << 8));
+	if ((flags & RDP_SEC_LICENSE_PKT) == 0U)
+		return 0;
+	if ((second & 0xFFF0U) == 0x0010U)
+		return 0;
+
+	/* Succeeded: a licensing PDU. */
+	return 1;
+}
+
+/*
+ * Reads a licensing PDU from the server.
+ *
+ * RDP_OK means the server asks for no license (STATUS_VALID_CLIENT).
+ * RDP_ERR_UNSUPPORTED means it asks for one or refuses, with *code taking the
+ * error of its alert, or 0x10000 plus the message type of a license exchange.
+ */
+int
+rdp_sec_decode_license(
+	const uint8_t *data,
+	size_t len,
+	uint32_t *code)
 {
 	struct rdp_reader r;
 	uint16_t sec_flags;
@@ -316,9 +366,11 @@ rdp_sec_decode_license_valid(
 	uint8_t preamble_flags;
 	uint16_t msg_size;
 	uint32_t err_code;
+	uint32_t transition;
 	int error;
 
 	/* Initializes the reader and checks SEC_LICENSE_PKT. */
+	*code = 0U;
 	rdp_reader_init(&r, data, len);
 	error = rdp_read_u16_le(&r, &sec_flags);
 	if (error != RDP_OK)
@@ -331,7 +383,7 @@ rdp_sec_decode_license_valid(
 	if ((sec_flags & RDP_SEC_LICENSE_PKT) == 0U)
 		return RDP_ERR_PROTO;
 
-	/* Reads LICENSE_PREAMBLE and verifies ERROR_ALERT + STATUS_VALID_CLIENT. */
+	/* Reads LICENSE_PREAMBLE. */
 	error = rdp_read_u8(&r, &msg_type);
 	if (error != RDP_OK)
 		return error;
@@ -344,13 +396,28 @@ rdp_sec_decode_license_valid(
 
 	UNUSED_PARAMETER(preamble_flags);
 	UNUSED_PARAMETER(msg_size);
+
+	/* A license request or challenge means a license is needed. */
+	if (msg_type >= 0x01U && msg_type <= 0x04U) {
+		*code = 0x10000U | msg_type;
+		return RDP_ERR_UNSUPPORTED;
+	}
 	if (msg_type != 0xFFU)
 		return RDP_ERR_PROTO;
+
+	/* The error alert: the server's error and what it asks of the state. */
 	error = rdp_read_u32_le(&r, &err_code);
 	if (error != RDP_OK)
 		return error;
-	if (err_code != 7U)
-		return RDP_ERR_PROTO;
+	error = rdp_read_u32_le(&r, &transition);
+	if (error != RDP_OK)
+		return error;
+
+	UNUSED_PARAMETER(transition);
+	if (err_code != 7U) {
+		*code = err_code;
+		return RDP_ERR_UNSUPPORTED;
+	}
 
 	/* Succeeded: server granted valid client license status. */
 	return RDP_OK;
@@ -458,47 +525,76 @@ rdp_sec_encode_confirm_active(
 	uint32_t share_id,
 	uint32_t width,
 	uint32_t height,
-	uint16_t user_channel)
+	uint16_t user_channel,
+	uint32_t keyboard_layout)
 {
 	struct rdp_buf caps;
 	size_t total_len;
+	uint16_t count;
 	int error;
 
-	/* Encodes the client capability sets into a temporary buffer. */
+	/*
+	 * Encodes the client capability sets into a temporary buffer, counting
+	 * them: the empty caches and sound say that drawing orders, bitmap,
+	 * glyph and offscreen caches and audio are not used.
+	 */
 	rdp_buf_init(&caps);
+	count = 0U;
 	error = append_capset_general(&caps);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_bitmap(&caps, width, height);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_order(&caps);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_pointer(&caps);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_share(&caps, user_channel);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_input(&caps);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_vc(&caps);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_surfcmds(&caps);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_multifrag(&caps, RDP_MAX_PDU_SIZE);
-	if (error != RDP_OK)
-		goto fail;
-	error = append_capset_frame_ack(&caps);
+	count++;
+	if (error == RDP_OK) {
+		error = append_capset_bitmap(&caps, width, height);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_client_order(&caps);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_empty(&caps, CAPSTYPE_BITMAPCACHE, 40U);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_pointer(&caps);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_share(&caps, user_channel);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_client_input(&caps, keyboard_layout);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_empty(&caps, CAPSTYPE_BRUSH, 8U);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_empty(&caps, CAPSTYPE_GLYPHCACHE, 52U);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_empty(&caps, CAPSTYPE_OFFSCREENCACHE, 12U);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_vc(&caps);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_empty(&caps, CAPSTYPE_SOUND, 8U);
+		count++;
+	}
+	if (error == RDP_OK) {
+		error = append_capset_multifrag(&caps, RDP_MAX_PDU_SIZE);
+		count++;
+	}
 	if (error != RDP_OK)
 		goto fail;
 
 	/* Writes the Share Control Header and ConfirmActivePDU fields. */
-	total_len = 6U + 4U + 2U + 2U + 4U + 4U + caps.len;
+	total_len = 6U + 4U + 2U + 2U + 2U + 4U + 2U + 2U + caps.len;
 	error = rdp_buf_append_u16_le(out, (uint16_t)total_len);
 	if (error != RDP_OK)
 		goto fail;
@@ -523,7 +619,7 @@ rdp_sec_encode_confirm_active(
 	error = rdp_buf_append(out, "RDP", 4U);
 	if (error != RDP_OK)
 		goto fail;
-	error = rdp_buf_append_u16_le(out, 10U);
+	error = rdp_buf_append_u16_le(out, count);
 	if (error != RDP_OK)
 		goto fail;
 	error = rdp_buf_append_u16_le(out, 0U);
@@ -585,7 +681,7 @@ rdp_sec_decode_active_pdu(
 		return error;
 
 	UNUSED_PARAMETER(total_len);
-	UNUSED_PARAMETER(pdu_src);
+	out->pdu_source = pdu_src;
 	if (pdu_type != expected_type)
 		return RDP_ERR_PROTO;
 
@@ -619,6 +715,10 @@ rdp_sec_decode_active_pdu(
 		return error;
 
 	UNUSED_PARAMETER(pad);
+
+	/* A peer sends a few dozen sets at most. */
+	if (num_caps > RDP_MAX_CAPSETS)
+		return RDP_ERR_PROTO;
 
 	/* Scans capability sets for Bitmap dimensions and MultifragmentUpdate. */
 	for (i = 0; i < num_caps; i++) {
@@ -1147,6 +1247,115 @@ append_capset_order(
 	if (error != RDP_OK)
 		return error;
 	return rdp_buf_append_zeros(buf, 84U);
+}
+
+/*
+ * Appends the client's Order Capability Set (88 bytes).  No drawing order is
+ * supported: the orderSupport bytes stay zero.
+ */
+static int
+append_capset_client_order(
+	struct rdp_buf *buf)
+{
+	int error;
+	error = rdp_buf_append_u16_le(buf, CAPSTYPE_ORDER);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, 88U);
+	if (error != RDP_OK)
+		return error;
+
+	/* The terminal descriptor and pad4OctetsA. */
+	error = rdp_buf_append_zeros(buf, 20U);
+	if (error != RDP_OK)
+		return error;
+
+	/* desktopSaveXGranularity, desktopSaveYGranularity, pad2OctetsA. */
+	error = rdp_buf_append_u16_le(buf, 1U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, 20U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, 0U);
+	if (error != RDP_OK)
+		return error;
+
+	/* maximumOrderLevel (ORD_LEVEL_1_ORDERS), numberFonts, orderFlags. */
+	error = rdp_buf_append_u16_le(buf, 1U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, 0U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, ORDERFLAGS_NEGOTIATE | ORDERFLAGS_ZEROBOUNDSDELTAS);
+	if (error != RDP_OK)
+		return error;
+
+	/* orderSupport and the fields after it. */
+	return rdp_buf_append_zeros(buf, 52U);
+}
+
+/* Appends the client's Input Capability Set (88 bytes), naming the keyboard. */
+static int
+append_capset_client_input(
+	struct rdp_buf *buf,
+	uint32_t keyboard_layout)
+{
+	uint32_t layout;
+	uint32_t type;
+	uint32_t subtype;
+	int error;
+
+	rdp_mcs_keyboard(keyboard_layout, &layout, &type, &subtype);
+	error = rdp_buf_append_u16_le(buf, CAPSTYPE_INPUT);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, 88U);
+	if (error != RDP_OK)
+		return error;
+
+	/* INPUT_FLAG_SCANCODES | MOUSEX | FASTPATH_INPUT2 | UNICODE, pad2OctetsA. */
+	error = rdp_buf_append_u16_le(buf, 0x0035U);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, 0U);
+	if (error != RDP_OK)
+		return error;
+
+	/* keyboardLayout, keyboardType, keyboardSubType, keyboardFunctionKey. */
+	error = rdp_buf_append_u32_le(buf, layout);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u32_le(buf, type);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u32_le(buf, subtype);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u32_le(buf, 12U);
+	if (error != RDP_OK)
+		return error;
+
+	/* imeFileName. */
+	return rdp_buf_append_zeros(buf, 64U);
+}
+
+/* Appends a capability set of length bytes, its header included, whose body is zero. */
+static int
+append_capset_empty(
+	struct rdp_buf *buf,
+	uint16_t type,
+	uint16_t length)
+{
+	int error;
+	error = rdp_buf_append_u16_le(buf, type);
+	if (error != RDP_OK)
+		return error;
+	error = rdp_buf_append_u16_le(buf, length);
+	if (error != RDP_OK)
+		return error;
+	return rdp_buf_append_zeros(buf, (size_t)length - 4U);
 }
 
 /* Appends the Pointer Capability Set (10 bytes). */
