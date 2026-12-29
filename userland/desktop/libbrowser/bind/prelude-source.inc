@@ -14620,12 +14620,12 @@ static const char prelude_source_50[] =
 	"      try { BUFFER_LENGTH(v); } catch (e) { return null; }\n"
 	"      return new SAFE_U8(v);\n"
 	"    }\n"
-	"    // Whether bytes start as a font file this browser reads (TrueType, WOFF or WOFF 2.0), as the text system decides.\n"
+	"    // Whether bytes start as a font file this browser reads (TrueType, OpenType with CFF outlines, WOFF or WOFF 2.0), as the text system decides.\n"
 	"    function fontSignature(bytes) {\n"
 	"      var tag;\n"
 	"      if (bytes.length < 4) return false;\n"
 	"      tag = FROM_CHAR_CODE(bytes[0], bytes[1], bytes[2], bytes[3]);\n"
-	"      return tag === 'wOFF' || tag === 'wOF2' || tag === 'true' || tag === '\\u0000\\u0001\\u0000\\u0000';\n"
+	"      return tag === 'wOFF' || tag === 'wOF2' || tag === 'OTTO' || tag === 'true' || tag === '\\u0000\\u0001\\u0000\\u0000';\n"
 	"    }\n"
 	"    function base64(bytes) {\n"
 	"      var i, text = '';\n"
@@ -14823,11 +14823,11 @@ static const char prelude_source_50[] =
 	"        PROMISE_THEN(s.loaded, undefined, function () {});\n"
 	"        WEAK_MAP_SET(REGISTRY, this, { __proto__: null, fontFace: s });\n"
 	"        if (error !== null) fail(s, syntaxError(error));\n"
-	"        else if (s.buffer && !fontSignature(bytes)) fail(s, syntaxError('Invalid font data in ArrayBuffer.'));\n"
+	"        else if (s.buffer && !fontSignature(bytes)) fail(s, syntaxError('Invalid font data in ArrayBuffer.'));\n";
+static const char prelude_source_51[] =
 	"        else if (s.buffer) start(s);\n"
 	"      }\n"
-	"      load() {\n";
-static const char prelude_source_51[] =
+	"      load() {\n"
 	"        var s = faceState(this), state;\n"
 	"        if (s === null) return PROMISE_REJECT(contextTypeError(\"Failed to execute 'load' on 'FontFace': \", 'Illegal invocation'));\n"
 	"        s.observed = true;\n"
@@ -15174,10 +15174,10 @@ static const char prelude_source_51[] =
 	"            s = { __proto__: null, face: face, doc: doc, status: 'unloaded', family: info ? info[2] : '', shown: info ? info[2] : '',\n"
 	"              values: { __proto__: null }, src: info ? info[1] : '', buffer: false, loaded: null, resolve: null, reject: null,\n"
 	"              sets: [], pending: false, observed: false, watching: false, watchDoc: null, css: id, home: stRef };\n"
-	"            for (i = 0; i < NAMES.length; i++) s.values[NAMES[i]] = DEFAULTS[NAMES[i]];\n"
-	"            if (info && info[0] && fontDescriptors !== null) {\n"
-	"              decls = fontDescriptors(info[0]);\n";
+	"            for (i = 0; i < NAMES.length; i++) s.values[NAMES[i]] = DEFAULTS[NAMES[i]];\n";
 static const char prelude_source_52[] =
+	"            if (info && info[0] && fontDescriptors !== null) {\n"
+	"              decls = fontDescriptors(info[0]);\n"
 	"              for (i = 0; i < decls.length; i++) {\n"
 	"                if (decls[i][2]) continue;\n"
 	"                prop = CSS_DESCRIPTORS[decls[i][0]];\n"
@@ -15502,10 +15502,10 @@ static const char prelude_source_52[] =
 	"        if (to > from) add(node, from, to);\n"
 	"      }\n"
 	"      return out;\n"
-	"    }\n"
-	"    def(g.Range.prototype, 'getClientRects', function getClientRects() { return native.rectList ? native.rectList(rects(this)) : rects(this); });\n"
-	"    def(g.Range.prototype, 'getBoundingClientRect', function getBoundingClientRect() {\n";
+	"    }\n";
 static const char prelude_source_53[] =
+	"    def(g.Range.prototype, 'getClientRects', function getClientRects() { return native.rectList ? native.rectList(rects(this)) : rects(this); });\n"
+	"    def(g.Range.prototype, 'getBoundingClientRect', function getBoundingClientRect() {\n"
 	"      var list = rects(this), x0 = 0, y0 = 0, x1 = 0, y1 = 0, i;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        if (i === 0) { x0 = list[i].left; y0 = list[i].top; x1 = list[i].right; y1 = list[i].bottom; continue; }\n"
@@ -15738,13 +15738,13 @@ static const char prelude_source_53[] =
 	"    }\n"
 	"    function offset(v) { return v === undefined ? 0 : v >>> 0; }\n"
 	"    // A node of any window (the getter of Node refuses everything else).\n"
-	"    function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }\n"
+	"    function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }\n";
+static const char prelude_source_54[] =
 	"    function isRange(v) { try { COMMON_ANCESTOR(v); } catch (e) { return false; } return true; }\n"
 	"    function Selection(token = undefined, tree, st) {\n"
 	"      var allowed = new SAFE_SET();\n"
 	"      if (token !== TOKEN) throw new TypeError('Illegal constructor');\n"
-	"      if (tree !== st.doc) SET_ADD(allowed, tree);\n";
-static const char prelude_source_54[] =
+	"      if (tree !== st.doc) SET_ADD(allowed, tree);\n"
 	"      WEAK_MAP_SET(states, this, st);\n"
 	"      WEAK_MAP_SET(scopes, this, { tree: tree, allowed: allowed });\n"
 	"    }\n"
@@ -15985,14 +15985,14 @@ static const char prelude_source_54[] =
 	"    };\n"
 	"    // Focusing an editing host puts the caret at its start unless the selection is in it already.  The engine tells of the\n"
 	"    // element before it fires focus: a listener at the window would see only the host of a shadow tree, and none at all for\n"
-	"    // a focus that moves within one.\n"
+	"    // a focus that moves within one.\n";
+static const char prelude_source_55[] =
 	"    function focused(host) {\n"
 	"      var s, st, r, n;\n"
 	"      if (!host || NODE_TYPE(host) !== 1 || !isEditingHost(host) || !(s = selectionOf(OWNER(host)))) return;\n"
 	"      st = state(s);\n"
 	"      r = live(st);\n"
-	"      if (r && hostOf(START_NODE(r)) === host) return;\n";
-static const char prelude_source_55[] =
+	"      if (r && hostOf(START_NODE(r)) === host) return;\n"
 	"      // A press with shift extends from where the selection started instead.\n"
 	"      if (native.pressExtends(host)) return;\n"
 	"      for (n = host; FIRST_CHILD(n) && NODE_TYPE(n) === 1; n = FIRST_CHILD(n));\n"
@@ -16270,11 +16270,11 @@ static const char prelude_source_55[] =
 	"  // popover each are one.  A press outside an auto popover or a dialog closedby any closes it (popover.js, dialog.js).\n"
 	"  var closeGroups = [], closeAllowed = 1, closeNextActivationAllows = true, closeSeen = 0, closeHistorySeen = 0;\n"
 	"  var closeDialogs = [];   // the dialogs shown, in the order they were (dialog.js)\n"
-	"  var closePopoverCount = 0;   // how many auto and hint popovers popover.js lists as shown\n"
+	"  var closePopoverCount = 0;   // how many auto and hint popovers popover.js lists as shown\n";
+static const char prelude_source_56[] =
 	"  // Assigned by popover.js and dialog.js: what a press (up false) or a release (up true) on target closes.\n"
 	"  var lightDismissPopover = null, lightDismissDialog = null;\n"
-	"  var CLOSE_SPLICE = UNCURRY(Array.prototype.splice), CLOSE_SLICE = UNCURRY(Array.prototype.slice);\n";
-static const char prelude_source_56[] =
+	"  var CLOSE_SPLICE = UNCURRY(Array.prototype.splice), CLOSE_SLICE = UNCURRY(Array.prototype.slice);\n"
 	"  var CLOSE_ASSIGNED_SLOT = g.Element ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'assignedSlot').get) : null;\n"
 	"  var CLOSE_SHADOW_HOST = g.ShadowRoot ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;\n"
 	"  // The parent of a node in the flat tree: its slot, else its parent, and for a shadow root its host; null at the top.\n"
@@ -16589,12 +16589,12 @@ static const char prelude_source_56[] =
 	"    // Closes those of the popovers listed above the last one stop accepts that wanted accepts, the last first.\n"
 	"    function closeAbove(stop, wanted) {\n"
 	"      var closing = [], index;\n"
-	"      unlist(null);\n"
+	"      unlist(null);\n";
+static const char prelude_source_57[] =
 	"      for (index = listed.length - 1; index >= 0 && !stop(listed[index]); index--)\n"
 	"        if (wanted(listed[index])) closing[closing.length] = listed[index];\n"
 	"      for (index = 0; index < closing.length; index++) close(closing[index], null);\n"
-	"    }\n";
-static const char prelude_source_57[] =
+	"    }\n"
 	"    closePopovers = function (element) { closeAbove(function (popover) { return within(popover, element); }, function () { return true; }); };\n"
 	"    // The test of the popovers that stay when element is shown from source: those that either of them is in.\n"
 	"    function around(element, source) {\n"
@@ -16874,13 +16874,13 @@ static const char prelude_source_57[] =
 	"          var first = src.slice(i, j), prefix = null, local = first;\n"
 	"          if (j < n && src[j] === ':' && !(j + 1 < n && src[j + 1] === ':')) {\n"
 	"            if (j + 1 < n && src[j + 1] === '*') { prefix = first; local = '*'; j += 2; }\n"
-	"            else if (j + 1 < n && isNameStart(src[j + 1])) {\n"
+	"            else if (j + 1 < n && isNameStart(src[j + 1])) {\n";
+static const char prelude_source_58[] =
 	"              var e = j + 2;\n"
 	"              while (e < n && isNameChar(src[e])) e++;\n"
 	"              prefix = first; local = src.slice(j + 1, e); j = e;\n"
 	"            } else throw syntaxError(src);\n"
-	"          }\n";
-static const char prelude_source_58[] =
+	"          }\n"
 	"          toks.push({ k: 'name', v: src.slice(i, j), prefix: prefix, local: local });\n"
 	"          i = j;\n"
 	"        } else throw syntaxError(src);\n"
@@ -17266,13 +17266,13 @@ static const char prelude_source_58[] =
 	"        if (typeof other === 'boolean') return flip ? compareAtoms(op, other, toBool(set)) : compareAtoms(op, toBool(set), other);\n"
 	"        for (i = 0; i < set.length; i++) {\n"
 	"          var x = eq && typeof other === 'string' ? stringValue(set[i]) : toNum(stringValue(set[i]));\n"
-	"          var y = eq && typeof other === 'string' ? other : toNum(other);\n"
+	"          var y = eq && typeof other === 'string' ? other : toNum(other);\n";
+static const char prelude_source_59[] =
 	"          if (flip ? compareAtoms(op, y, x) : compareAtoms(op, x, y)) return true;\n"
 	"        }\n"
 	"        return false;\n"
 	"      }\n"
-	"      if (eq) {\n";
-static const char prelude_source_59[] =
+	"      if (eq) {\n"
 	"        if (typeof a === 'boolean' || typeof b === 'boolean') return compareAtoms(op, toBool(a), toBool(b));\n"
 	"        if (typeof a === 'number' || typeof b === 'number') return compareAtoms(op, toNum(a), toNum(b));\n"
 	"        return compareAtoms(op, toStr(a), toStr(b));\n"
@@ -17571,10 +17571,10 @@ static const char prelude_source_59[] =
 	"      if (sr !== undefined) return sr;\n"
 	"      return SHADOW_ROOT_GET ? SHADOW_ROOT_GET(element) : null;\n"
 	"    };\n"
-	"    var slottedSet = function (sr) {\n"
-	"      var set = new SAFE_SET(), stack = bare([]), cur, i, nodes;\n"
-	"      if (!SLOT_ASSIGNED) return set;\n";
+	"    var slottedSet = function (sr) {\n";
 static const char prelude_source_60[] =
+	"      var set = new SAFE_SET(), stack = bare([]), cur, i, nodes;\n"
+	"      if (!SLOT_ASSIGNED) return set;\n"
 	"      for (cur = FIRST_CHILD(sr); cur; cur = NEXT_SIBLING(cur)) stack[stack.length] = cur;\n"
 	"      while (stack.length > 0) {\n"
 	"        cur = stack[stack.length - 1];\n"
@@ -17863,11 +17863,11 @@ static const char prelude_source_60[] =
 	"      }\n"
 	"      if (d === 'table-row') {\n"
 	"        frame.rowFrame = frame;\n"
-	"        if (limits && node === limits.startNode && !hasInertAncestor(node)) frame.rowStarted = true;\n"
+	"        if (limits && node === limits.startNode && !hasInertAncestor(node)) frame.rowStarted = true;\n";
+static const char prelude_source_61[] =
 	"      }\n"
 	"      return frame;\n"
-	"    };\n";
-static const char prelude_source_61[] =
+	"    };\n"
 	"    // Iteratively collects the items of root's children using an explicit stack (safe at depth 20000+).\n"
 	"    var collectChildren = function (root, items, cache, limits) {\n"
 	"      var rootD = NODE_KIND(root) === 1 ? styleOf(root, cache).display : '';\n"
