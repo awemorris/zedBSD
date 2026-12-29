@@ -429,10 +429,13 @@ opener_drop(
 void
 opener_publish(
 	struct view_openers *openers,
-	void *context)
+	void *context,
+	const struct opener_arrival *arrival)
 {
 	struct opener_window *window;
 	struct opener_post_node *trash_posts;
+
+	UNUSED_PARAMETER(arrival);
 
 	/* Ignores a missing registry or context. */
 	if (openers == NULL || context == NULL)

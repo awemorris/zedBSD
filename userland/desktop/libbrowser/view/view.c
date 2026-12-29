@@ -9793,7 +9793,7 @@ view_opener_publish(
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
-	opener_publish(view->instance->openers, frames);
+	opener_publish(view->instance->openers, frames, NULL);
 }
 
 /* Marks the published page as shown in the window registry so delivery resumes. */

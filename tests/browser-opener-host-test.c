@@ -1675,7 +1675,7 @@ test_reservation_and_drop(void)
 	test_check(error == EAGAIN && num_child == 0U, "reserve: held parent returns EAGAIN", "error=%d", error);
 
 	/* Publishes and shows the parent document so it may reserve children. */
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	error = opener_reserve(openers, &parent, &num_child);
 	test_check(error == EAGAIN, "reserve: published-not-shown parent returns EAGAIN", "error=%d", error);
 	opener_shown(openers, &parent);
@@ -1686,7 +1686,7 @@ test_reservation_and_drop(void)
 	error = opener_enter(openers, num_child, test_fake_ring, &child);
 	test_check(error == 0, "reserve: child claims reservation", "error=%d", error);
 	opener_drop(openers, num_child);
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 
 	/* Verifies parent and child share a group after drop-on-claimed. */
@@ -1719,7 +1719,7 @@ test_reservation_and_drop(void)
 	/* Entering with a dropped number creates a new row in a fresh group (unreachable by parent). */
 	error = opener_enter(openers, num_dropped, test_fake_ring, &orphan);
 	test_check(error == 0, "reserve: enter with dropped number succeeds as new row", "error=%d", error);
-	opener_publish(openers, &orphan);
+	opener_publish(openers, &orphan, NULL);
 	opener_shown(openers, &orphan);
 	test_token_init(&token_c, 103, 1);
 	parcel = test_make_parcel(&token_c, 8U);
@@ -1769,19 +1769,19 @@ test_isolation_and_closed(void)
 	test_release_probe = openers;
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &win_a);
-	opener_publish(openers, &win_a);
+	opener_publish(openers, &win_a, NULL);
 	opener_shown(openers, &win_a);
 	(void)opener_reserve(openers, &win_a, &num_ca);
 	(void)opener_enter(openers, num_ca, test_fake_ring, &child_a);
-	opener_publish(openers, &child_a);
+	opener_publish(openers, &child_a, NULL);
 	opener_shown(openers, &child_a);
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &win_b);
-	opener_publish(openers, &win_b);
+	opener_publish(openers, &win_b, NULL);
 	opener_shown(openers, &win_b);
 	(void)opener_reserve(openers, &win_b, &num_cb);
 	(void)opener_enter(openers, num_cb, test_fake_ring, &child_b);
-	opener_publish(openers, &child_b);
+	opener_publish(openers, &child_b, NULL);
 	opener_shown(openers, &child_b);
 
 	for (i = 0U; i < 8U; i++)
@@ -1860,11 +1860,11 @@ test_sender_leave_delivery(void)
 	test_release_probe = openers;
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_child);
 	(void)opener_enter(openers, num_child, test_fake_ring, &child);
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 
 	/* Parent sends one probe post so child learns parent's window number. */
@@ -1932,7 +1932,7 @@ test_state_matrix(void)
 		test_token_init(&t[i], (int)(400U + i), 1);
 
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_child);
 
@@ -1965,7 +1965,7 @@ test_state_matrix(void)
 	    "state: send in OPENING replaces RESERVED nav without ring", "error=%d rel2=%d rings=%d", error, t[2].releases, child.ring_count);
 
 	/* 3. OPENING -> publish (LIVE, held=1) -> lost(page_left=0): posts dropped, nav kept, reverts to OPENING. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	parcel = test_make_parcel(&t[5], 10U);
 	error = opener_post(openers, &parent, num_child, &parcel);
 	test_check(error == 0 && t[5].releases == 0 && child.ring_count == 0, "state: post accepted while LIVE+held without ring", "error=%d rings=%d", error, child.ring_count);
@@ -1982,7 +1982,7 @@ test_state_matrix(void)
 	test_check(error == ENOENT && t[6].releases == 1, "state: lost(no page) reverted LIVE to OPENING", "error=%d rel=%d", error, t[6].releases);
 
 	/* 4. OPENING -> publish -> post + send (latest wins) -> shown: rings once, takes latest nav then posts in FIFO order. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	parcel = test_make_parcel(&t[7], 10U);
 	error = opener_post(openers, &parent, num_child, &parcel);
 	test_check(error == 0, "state: post 1 after second publish", "error=%d", error);
@@ -2018,7 +2018,7 @@ test_state_matrix(void)
 	(void)opener_send(openers, &parent, num_child, &parcel);
 	test_check(child.ring_count == 3, "state: LIVE+shown post and send each ring", "rings=%d", child.ring_count);
 
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	test_check(t[10].releases == 1 && t[11].releases == 0, "state: publish drops doc1 post and keeps nav", "rel10=%d rel11=%d", t[10].releases, t[11].releases);
 
 	/* 6. LIVE(held) -> post for doc2 -> lost(page_left=1): doc2 post dropped, nav kept, held=0, rings because nav exists. */
@@ -2035,7 +2035,7 @@ test_state_matrix(void)
 	out.release(out.payload);
 
 	/* 7. LIVE(shown) empty queue -> publish -> lost(page_left=1) does NOT ring when nothing is queued. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_lost(openers, &child, 1);
 	test_check(child.ring_count == 4, "state: lost(page_left) with empty queue does not ring", "rings=%d", child.ring_count);
 
@@ -2047,7 +2047,7 @@ test_state_matrix(void)
 	test_check(took == 1 && out.payload == &t[13], "state: take post after lost(page_left)", "took=%d", took);
 	out.release(out.payload);
 
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 	test_check(child.ring_count == 5, "state: shown with empty queue does not ring", "rings=%d", child.ring_count);
 
@@ -2096,7 +2096,7 @@ test_limits(void)
 
 	for (i = 0U; i < 33U; i++) {
 		(void)opener_enter(openers, 0U, test_fake_ring, &parents[i]);
-		opener_publish(openers, &parents[i]);
+		opener_publish(openers, &parents[i], NULL);
 		opener_shown(openers, &parents[i]);
 	}
 
@@ -2121,7 +2121,7 @@ test_limits(void)
 	test_check(error == 0 && reserved[1][0] != 0U, "limits: parent 1 can reserve while parent 0 is at cap", "error=%d", error);
 
 	/* Publishing child 0 to LIVE frees one slot for parent 0; lost(0) puts it back in OPENING. */
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	error = opener_reserve(openers, &parents[0], &extra);
 	test_check(error == 0, "limits: LIVE child frees creator waiting slot", "error=%d", error);
 	opener_drop(openers, extra);
@@ -2159,11 +2159,11 @@ test_limits(void)
 		for (j = 0U; j < OPENER_WAITING_PER_CREATOR; j++)
 			opener_drop(openers, reserved[i][j]);
 	}
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	opener_shown(openers, &children[0]);
 	for (j = 1U; j < 5U; j++) {
 		(void)opener_enter(openers, reserved[0][j], test_fake_ring, &children[j]);
-		opener_publish(openers, &children[j]);
+		opener_publish(openers, &children[j], NULL);
 		opener_shown(openers, &children[j]);
 	}
 	for (j = 5U; j < OPENER_WAITING_PER_CREATOR; j++)
@@ -2193,7 +2193,7 @@ test_limits(void)
 	test_check(error == 0, "limits: post succeeds after taking one", "error=%d", error);
 
 	/* Drains child 0 via publish+shown so byte tests start from empty queues. */
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	opener_shown(openers, &children[0]);
 
 	/* 4. Per-row byte limit (64 MiB) and empty-queue 256 MiB single-post rule. */
@@ -2213,7 +2213,7 @@ test_limits(void)
 	test_check(error == ENOBUFS && tokens[2].releases == 1, "limits: 64 MiB + 1 B returns ENOBUFS", "error=%d rel=%d", error, tokens[2].releases);
 
 	/* Clears child 0 and tests an empty queue accepting a single 256 MiB post. */
-	opener_publish(openers, &children[0]);
+	opener_publish(openers, &children[0], NULL);
 	opener_shown(openers, &children[0]);
 	test_check(tokens[0].releases == 1 && tokens[1].releases == 1, "limits: publish frees 64 MiB posts", "rel=%d,%d", tokens[0].releases, tokens[1].releases);
 
@@ -2309,15 +2309,15 @@ test_release_all_paths(void)
 
 	/* Enters parent and two live children. */
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_a);
 	(void)opener_reserve(openers, &parent, &num_b);
 	(void)opener_enter(openers, num_a, test_fake_ring, &child_a);
-	opener_publish(openers, &child_a);
+	opener_publish(openers, &child_a, NULL);
 	opener_shown(openers, &child_a);
 	(void)opener_enter(openers, num_b, test_fake_ring, &child_b);
-	opener_publish(openers, &child_b);
+	opener_publish(openers, &child_b, NULL);
 	opener_shown(openers, &child_b);
 
 	/* Queues posts and nav on child_a, then calls opener_leave (releases all outside lock). */
@@ -2492,10 +2492,10 @@ test_race_thread(
 		}
 
 		/* Drives a random sequence of publish, shown, lost, reserve, drop, post, send, and take. */
-		opener_publish(shared->openers, ctx);
+		opener_publish(shared->openers, ctx, NULL);
 		if ((test_prng_next(&rng) % 5U) == 0U) {
 			opener_lost(shared->openers, ctx, 0);
-			opener_publish(shared->openers, ctx);
+			opener_publish(shared->openers, ctx, NULL);
 		}
 		opener_shown(shared->openers, ctx);
 
@@ -2540,10 +2540,10 @@ test_race_thread(
 						out.release(out.payload);
 				}
 			} else if (action == 4U) {
-				opener_publish(shared->openers, ctx);
+				opener_publish(shared->openers, ctx, NULL);
 				opener_shown(shared->openers, ctx);
 			} else if (action == 5U) {
-				opener_publish(shared->openers, ctx);
+				opener_publish(shared->openers, ctx, NULL);
 				opener_lost(shared->openers, ctx, 1);
 			} else {
 				target = test_race_pick(shared, &rng);
@@ -2738,13 +2738,13 @@ test_hammer_child(
 			portable_atomic_fetch_add(&shared->errors, 1, PORTABLE_RELAXED);
 
 		/* A first document, one that is lost before it shows, and another that shows. */
-		opener_publish(shared->openers, window);
+		opener_publish(shared->openers, window, NULL);
 		opener_shown(shared->openers, window);
 		test_hammer_take(shared, window);
-		opener_publish(shared->openers, window);
+		opener_publish(shared->openers, window, NULL);
 		opener_lost(shared->openers, window, 1);
 		test_hammer_take(shared, window);
-		opener_publish(shared->openers, window);
+		opener_publish(shared->openers, window, NULL);
 		opener_shown(shared->openers, window);
 		test_hammer_take(shared, window);
 
@@ -2775,7 +2775,7 @@ test_navigation_concurrency(void)
 	shared.parent.mark = TEST_HAMMER_MARK;
 	error = opener_enter(shared.openers, 0U, test_hammer_ring, &shared.parent);
 	test_check(error == 0, "hammer: parent enter", "error=%d", error);
-	opener_publish(shared.openers, &shared.parent);
+	opener_publish(shared.openers, &shared.parent, NULL);
 	opener_shown(shared.openers, &shared.parent);
 
 	/* The senders first, then the windows. */
@@ -2890,7 +2890,7 @@ test_allocation_failures(void)
 	test_check(test_alloc_injected && error == ENOMEM, "alloc: enter vector growth fails with ENOMEM", "error=%d injected=%d", error, test_alloc_injected);
 
 	/* Existing rows remain intact after growth failure. */
-	opener_publish(openers, &views[0]);
+	opener_publish(openers, &views[0], NULL);
 	opener_shown(openers, &views[0]);
 	error = opener_enter(openers, 0U, test_fake_ring, &views[8]);
 	test_check(error == 0, "alloc: enter growth succeeds on retry", "error=%d", error);
@@ -2901,7 +2901,7 @@ test_allocation_failures(void)
 	memset(numbers, 0, sizeof(numbers));
 	(void)view_openers_create(&openers);
 	(void)opener_enter(openers, 0U, test_fake_ring, &views[0]);
-	opener_publish(openers, &views[0]);
+	opener_publish(openers, &views[0], NULL);
 	opener_shown(openers, &views[0]);
 	for (i = 0U; i < 7U; i++)
 		(void)opener_reserve(openers, &views[0], &numbers[i]);
@@ -2922,7 +2922,7 @@ test_allocation_failures(void)
 	/* 5. opener_post node allocation failure: returns ENOMEM and releases payload outside lock. */
 	test_release_probe = openers;
 	(void)opener_enter(openers, numbers[0], test_fake_ring, &extra_view);
-	opener_publish(openers, &extra_view);
+	opener_publish(openers, &extra_view, NULL);
 	opener_shown(openers, &extra_view);
 
 	test_token_init(&token, 700, 1);
@@ -2966,9 +2966,9 @@ test_allocation_failures(void)
 	out.release(out.payload);
 
 	test_alloc_arm(0);
-	opener_publish(openers, &extra_view);
+	opener_publish(openers, &extra_view, NULL);
 	opener_lost(openers, &extra_view, 1);
-	opener_publish(openers, &extra_view);
+	opener_publish(openers, &extra_view, NULL);
 	opener_shown(openers, &extra_view);
 	opener_drop(openers, numbers[1]);
 	opener_leave(openers, &extra_view);
@@ -3036,11 +3036,11 @@ test_internal_closing_and_group_filter(void)
 	(void)view_openers_create(&openers);
 	test_release_probe = openers;
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	(void)opener_reserve(openers, &parent, &num_child);
 	(void)opener_enter(openers, num_child, test_fake_ring, &child);
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	opener_shown(openers, &child);
 	test_check(test_openers_row_count(openers) == 2U, "internal: two rows present", "count=%zu", test_openers_row_count(openers));
 
@@ -3061,7 +3061,7 @@ test_internal_closing_and_group_filter(void)
 	test_check(error == ENOENT && t[1].releases == 1, "internal: send rejected in CLOSING", "error=%d rel=%d", error, t[1].releases);
 
 	/* publish and lost(0) must keep state == OPENER_CLOSING. */
-	opener_publish(openers, &child);
+	opener_publish(openers, &child, NULL);
 	test_check(t[0].releases == 1 && test_openers_total_bytes(openers) == 0U, "internal: publish in CLOSING drops posts", "rel=%d bytes=%zu",
 	    t[0].releases, test_openers_total_bytes(openers));
 	opener_lost(openers, &child, 0);
@@ -3160,12 +3160,12 @@ test_internal_navigation_bytes(void)
 	(void)view_openers_create(&openers);
 	test_release_probe = openers;
 	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
-	opener_publish(openers, &parent);
+	opener_publish(openers, &parent, NULL);
 	opener_shown(openers, &parent);
 	for (i = 0U; i < 2U; i++) {
 		(void)opener_reserve(openers, &parent, &number[i]);
 		(void)opener_enter(openers, number[i], test_fake_ring, &child[i]);
-		opener_publish(openers, &child[i]);
+		opener_publish(openers, &child[i], NULL);
 		opener_shown(openers, &child[i]);
 	}
 

@@ -13,7 +13,9 @@
  * outlives individual documents, from its reservation or view entry until the
  * view leaves.  A window is named by a monotonically increasing 64-bit number
  * that is never reused, so a number that is no longer present names a closed
- * window.  Windows that may reach one another share a group number.
+ * window.  Windows that may reach one another share a group number.  A
+ * document whose policy parts its window from the others gives the window a
+ * new number and a new group.
  *
  * This module does not include view or binding headers.  A view supplies a
  * wake callback ring(context) and an opaque context pointer used only for
@@ -58,12 +60,39 @@
 /* Most queued post bytes and remembered navigation bytes across every window of one instance. */
 #define OPENER_INSTANCE_BYTES_MAX	((size_t)256U * 1024U * 1024U)
 
+/* Bytes of a document's origin as the registry keeps it, its end included. */
+#define OPENER_ORIGIN_MAX		512U
+
 struct view_openers;
 
 /* Kind of item queued in a window's row of the registry. */
 enum opener_parcel_kind {
 	OPENER_PARCEL_POST,
 	OPENER_PARCEL_NAVIGATE
+};
+
+/* What a document's Cross-Origin-Opener-Policy says of the windows it may share a group with. */
+enum opener_policy {
+	OPENER_POLICY_NONE,
+	OPENER_POLICY_SAME_ORIGIN,
+	OPENER_POLICY_SAME_ORIGIN_ALLOW_POPUPS,
+	OPENER_POLICY_NOOPENER_ALLOW_POPUPS
+};
+
+/*
+ * The document a window begins, told to opener_publish.
+ *
+ * origin is a text equal for two documents of one origin; NULL or an empty
+ * one is an origin of the document's own, equal to no other.  redirected says
+ * a redirect led to the document, hop_policy that a response on the way had
+ * a policy, and blank that the document is about:blank.
+ */
+struct opener_arrival {
+	enum opener_policy policy;
+	const char *origin;
+	int redirected;
+	int hop_policy;
+	int blank;
 };
 
 /*
@@ -98,8 +127,12 @@ void opener_leave(struct view_openers *openers, void *context);
 int opener_reserve(struct view_openers *openers, void *context, uint64_t *number);
 void opener_drop(struct view_openers *openers, uint64_t number);
 
-/* Updates a window's document lifecycle state in the registry. */
-void opener_publish(struct view_openers *openers, void *context);
+/*
+ * Updates a window's document lifecycle state in the registry.  In
+ * opener_publish, arrival NULL is a document with no policy and an origin of
+ * its own; the window may get a new number and group.
+ */
+void opener_publish(struct view_openers *openers, void *context, const struct opener_arrival *arrival);
 void opener_shown(struct view_openers *openers, void *context);
 void opener_lost(struct view_openers *openers, void *context, int page_left);
 
