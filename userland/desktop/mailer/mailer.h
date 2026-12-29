@@ -225,6 +225,7 @@ int ml_accounts_passwords(const char *folder, struct ml_account_config *accounts
 int ml_accounts_save(const char *folder, const struct ml_account_config *accounts, size_t count);
 int ml_secret_load(const char *folder, const char *address, char *password, size_t size);
 int ml_secret_save(const char *folder, const char *address, const char *password);
+void ml_secret_tidy(const char *folder);
 
 /* The view (view.c). */
 int ml_view_init(struct ml_view *view);

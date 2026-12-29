@@ -93,6 +93,9 @@ ml_accounts_load(
 	int same;
 	int error;
 
+	/* A plain-text password file a stopped removal left goes first. */
+	ml_secret_tidy(folder);
+
 	/* The file; none is no account. */
 	*count = 0;
 	(void)snprintf(path, sizeof(path), "%s/%s", folder, ACCOUNT_NAME);
