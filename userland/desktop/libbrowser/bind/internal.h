@@ -527,6 +527,10 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
+	/* The rendering update asked for when a delayed IntersectionObserver is next due: whether one waits, when, and its function. */
+	int intersection_wake_queued;
+	double intersection_wake_due;
+	struct vm_cell *intersection_wake;
 	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
 	size_t resize_count;
@@ -2027,6 +2031,7 @@ void bind_geometry_content_size(struct bind_window *window, struct dom_element *
 double bind_geometry_document_position(struct dom_element *element, int top);
 int bind_client_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_current_css_zoom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_client_left(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_scroll_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_scroll_height(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2374,6 +2379,7 @@ int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_e
 int bind_event_is_mouse(int interface);
 int bind_interface_parent(int interface);
 int bind_event_this(struct vm_realm *realm, vm_value this_value, int interface, struct bind_event **event);
+int bind_event_init_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* The modifiers' getters of MouseEvent, and the modifiers of an event's init (input.c). */
 int bind_event_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

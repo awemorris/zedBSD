@@ -2260,6 +2260,7 @@ int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, int all, struct wb_vector *elements, struct dom_node **target);
+int layout_rect_covered(const struct layout_tree *tree, const struct layout_box *target, const struct layout_rect *rect);
 struct dom_node *layout_hit_made_summary(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit *y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);

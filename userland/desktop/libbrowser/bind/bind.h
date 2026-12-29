@@ -788,7 +788,8 @@ struct bind_margins {
 /*
  * One target of an IntersectionObserver: in, the target; out, whether it has a box, whether it meets the root
  * (edges touching count) through the clipping boxes on the way, its border box and the intersection, in the viewport
- * of the document (x, y, width, height; the intersection all zero when it does not meet).
+ * of the document (x, y, width, height; the intersection all zero when it does not meet).  want_visible asks (of a
+ * target that meets the root) whether it is seen: nothing drawn over it, not faded, filtered or turned (visible).
  */
 struct bind_intersection {
 	struct dom_node *target;
@@ -796,6 +797,8 @@ struct bind_intersection {
 	int intersects;
 	double target_rect[4];
 	double rect[4];
+	int want_visible;
+	int visible;
 };
 
 /*

@@ -253,6 +253,7 @@
       changed(s);
     });
     tag(DataTransferItemList, 'DataTransferItemList');
+    OBJECT_DEFINE_PROPERTY(DataTransferItemList.prototype, ITERATOR, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });
     def(g, 'DataTransferItemList', DataTransferItemList);
 
     var ClipboardEvent = class ClipboardEvent extends SAFE_EVENT {

@@ -212,17 +212,19 @@
     tag(NavigationDestination, 'NavigationDestination');
 
     class NavigationTransition {
-      constructor(key = undefined, type, from) {
+      constructor(key = undefined, type, from, to) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         BRAND_PLATFORM(this, 'NavigationTransition');
         hidden(this, '_type', type);
         hidden(this, '_from', from);
+        hidden(this, '_to', to);
         hidden(this, '_c', deferred());
         hidden(this, '_f', deferred());
         markHandled(this._f.promise);
       }
       get navigationType() { return this._type; }
       get from() { return this._from; }
+      get to() { return this._to; }
       get committed() { return this._c.promise; }
       get finished() { return this._f.promise; }
     }
@@ -722,7 +724,7 @@
       }
       if (intercepted) {
         from = nhe(entries[current]);
-        transition = new NavigationTransition(KEY, o.type, from);
+        transition = new NavigationTransition(KEY, o.type, from, event.destination);
         if (o.type === 'traverse') suppressScroll = true;
         if (o.type === 'push' || o.type === 'replace') updateURLAndHistory(o.url, o.classic || serialize(null), o.type);
         else if (o.type === 'reload') entriesChanged(from, 'reload', []);

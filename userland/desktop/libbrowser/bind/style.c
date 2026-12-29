@@ -228,6 +228,7 @@ struct style_priority {
 
 static int style_css_text_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_css_text_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int style_parent_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -243,6 +244,7 @@ static int style_remove_property(struct vm_realm *realm, vm_value this_value, co
 static const struct bind_attribute style_attributes[] = {
 	{ "cssText", style_css_text_get, style_css_text_set },
 	{ "length", style_length, NULL },
+	{ "parentRule", style_parent_rule, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -9044,6 +9046,38 @@ style_is_space(
 	}
 
 	/* Anything else. */
+	return 0;
+}
+
+/*
+ * Reports the rule an element's or a computed declaration is of: none.  (A rule's declarations answer with their rule
+ * themselves.)
+ */
+static int
+style_parent_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int computed;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a declaration has a parent rule. */
+	computed = bind_computed_element(this_value, &element);
+	if (!computed) {
+		status = style_element(realm, this_value, &element);
+		if (status != 0)
+			return status;
+	}
+	*result = VM_VALUE_NULL;
+
+	/* Succeeded: no rule. */
 	return 0;
 }
 

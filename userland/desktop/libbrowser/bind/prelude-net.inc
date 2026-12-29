@@ -29,7 +29,7 @@ static const char prelude_net_source_0[] =
 	"  var BRAND_PLATFORM = native.shared.brandPlatform;\n"
 	"  var REGISTRY = native.shared.registry;\n"
 	"  var CLONE_HELPERS = native.shared.clone;\n"
-	"  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now;\n"
+	"  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;\n"
 	"  var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);\n"
 	"  var NET_TA_BUFFER = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'buffer').get);\n"
 	"  var NET_TA_BYTE_OFFSET = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteOffset').get);\n"
@@ -449,6 +449,7 @@ static const char prelude_net_source_1[] =
 	"    }\n"
 	"    get name() { return this._name; }\n"
 	"    get lastModified() { return this._modified; }\n"
+	"    get lastModifiedDate() { return new NET_DATE(this._modified); }\n"
 	"  }\n"
 	"  tag(File, 'File');\n"
 	"  tag(Blob, 'Blob');\n"
@@ -518,10 +519,10 @@ static const char prelude_net_source_1[] =
 	"  function lowerOf(s) { return STRING_LOWER(SAFE_STRING(s)); }\n"
 	"  // A form's listed controls in tree order as an array (the native getter: a control named \"elements\" hides the form's own\n"
 	"  // member); null for anything that is not a form.\n"
-	"  function controlsOf(form) {\n"
-	"    var c, n, i, out = [];\n"
-	"    try { c = FORM_ELEMENTS(form); } catch (e) { return null; }\n";
+	"  function controlsOf(form) {\n";
 static const char prelude_net_source_2[] =
+	"    var c, n, i, out = [];\n"
+	"    try { c = FORM_ELEMENTS(form); } catch (e) { return null; }\n"
 	"    if (c === null || c === undefined) return null;\n"
 	"    n = COLLECTION_LENGTH(c);\n"
 	"    for (i = 0; i < n; i++) out[i] = c[i];\n"
@@ -802,10 +803,10 @@ static const char prelude_net_source_2[] =
 	"  // Makes a response's body the live one: it is empty until the end, when it becomes the whole body.\n"
 	"  function attachLive(resp, l) {\n"
 	"    resp._live = l;\n"
-	"    resp._body = new Uint8Array(0);\n"
-	"    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });\n"
-	"  }\n";
+	"    resp._body = new Uint8Array(0);\n";
 static const char prelude_net_source_3[] =
+	"    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });\n"
+	"  }\n"
 	"  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.\n"
 	"  function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }\n"
 	"  function bodyMixin(C) {\n"
@@ -1074,9 +1075,9 @@ static const char prelude_net_source_3[] =
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body\");\n"
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))\n"
-	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCredentials + \"' is not a valid enum value of type RequestCredentials.\");\n"
-	"      if (givenCache !== undefined && !oneOf(CACHES, givenCache))\n";
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCredentials + \"' is not a valid enum value of type RequestCredentials.\");\n";
 static const char prelude_net_source_4[] =
+	"      if (givenCache !== undefined && !oneOf(CACHES, givenCache))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCache + \"' is not a valid enum value of type RequestCache.\");\n"
 	"      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src._cache) : 'default');\n"
 	"      if (cache === 'only-if-cached' && mode !== 'same-origin')\n"
