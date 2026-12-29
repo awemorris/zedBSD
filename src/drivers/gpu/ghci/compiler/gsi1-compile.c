@@ -1959,6 +1959,10 @@ prepare(
 
 	/* A native kernel is a standalone compute program without bound resources or private space. */
 	if (ir->native_abi != 0U) {
+		if (ir->native_abi != 1U) {
+			error = gsi1_refuse(lowering, ENOTSUP, "native ABI version is not supported by GSI1");
+			return error;
+		}
 		if (ir->stage != DRV_GPU_STAGE_COMPUTE) {
 			error = gsi1_refuse(lowering, EINVAL, "a native program outside the compute stage");
 			return error;
@@ -2207,6 +2211,25 @@ check_instructions(
 				}
 				if (raw_size != 4U) {
 					error = gsi1_refuse(lowering, ENOTSUP, "narrow raw stores are not compiled for GSI1");
+					return error;
+				}
+			} else {
+				/* Validates the raw atomic operation tag before lowering. */
+				switch (instruction->immediate) {
+				case DRV_GPU_IR_ATOMIC_AND:
+				case DRV_GPU_IR_ATOMIC_OR:
+				case DRV_GPU_IR_ATOMIC_XOR:
+				case DRV_GPU_IR_ATOMIC_XCHG:
+				case DRV_GPU_IR_ATOMIC_ADD:
+				case DRV_GPU_IR_ATOMIC_SUB:
+				case DRV_GPU_IR_ATOMIC_SMAX:
+				case DRV_GPU_IR_ATOMIC_SMIN:
+				case DRV_GPU_IR_ATOMIC_UMAX:
+				case DRV_GPU_IR_ATOMIC_UMIN:
+				case DRV_GPU_IR_ATOMIC_CMPXCHG:
+					break;
+				default:
+					error = gsi1_refuse(lowering, EINVAL, "an atomic operation that is not one of the IR's");
 					return error;
 				}
 			}

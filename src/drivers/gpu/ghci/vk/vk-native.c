@@ -708,9 +708,11 @@ native_create(
 
 	/* Computes the code-heap allocation (code plus 8 trailing nops) and total scratch bytes. */
 	code_bytes = program.code_bytes + GHCI_NATIVE_TAIL_NOPS * 8U;
-	warps = session->device->caps.resident_warps;
-	if (warps == 0U)
-		warps = 1U;
+	warps = session->device->caps.resident_warps & 0xffffU;
+	if (program.scratch_bytes != 0U && warps == 0U) {
+		ghci_vk_reply_created(reply, requested, (uint32_t)VK_ERROR_FEATURE_NOT_PRESENT, 0U);
+		return 0;
+	}
 	scratch_total = (uint64_t)program.scratch_bytes * (uint64_t)warps;
 	if (scratch_total > GHCI_VK_HEAP_BLOCK_MAX) {
 		ghci_vk_reply_created(reply, requested, (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY, 0U);

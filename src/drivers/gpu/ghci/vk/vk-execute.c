@@ -1690,20 +1690,30 @@ code_temp_take(
 {
 	struct ghci_vk_submission *submission;
 	struct ghci_vk_temp *grown;
+	uint64_t base_va;
+	uint64_t aligned_va;
 	uint64_t start;
 	uint64_t chunk;
+	uint32_t chunk_align;
 	uint32_t capacity;
 	int error;
 
 	/* No more than one block of the heap holds, aligned. */
+	if (alignment == 0U)
+		alignment = 1U;
 	if (bytes > TEMP_BYTES_MAX) {
 		refuse(exec, ENOMEM, "temporary code memory past a block of the heap");
 		return ENOMEM;
 	}
 
-	/* Room in the code chunk currently being filled. */
+	/* Room in the code chunk currently being filled, aligned on virtual address. */
 	submission = exec->submission;
-	start = ((uint64_t)submission->code_chunk_used + alignment - 1U) & ~(uint64_t)(alignment - 1U);
+	start = 0U;
+	if (exec->code_chunk_block != NULL) {
+		base_va = exec->code_chunk_block->mapping->va + exec->code_chunk_offset;
+		aligned_va = (base_va + (uint64_t)submission->code_chunk_used + alignment - 1U) & ~(uint64_t)(alignment - 1U);
+		start = aligned_va - base_va;
+	}
 	if (exec->code_chunk_block == NULL || start + bytes > submission->code_chunk_bytes) {
 		/* Grows the submission's temporary-run list if full. */
 		if (submission->temp_count == submission->temp_capacity) {
@@ -1722,11 +1732,14 @@ code_temp_take(
 			submission->temp_capacity = capacity;
 		}
 
-		/* Takes a new chunk from the read-only executable code heap. */
+		/* Takes a new chunk aligned at least to the caller's requested alignment. */
+		chunk_align = DESC_ALIGN;
+		if (alignment > chunk_align)
+			chunk_align = alignment;
 		chunk = CODE_TEMP_CHUNK_BYTES;
 		while (chunk < bytes)
 			chunk <<= 1;
-		error = ghci_vk_heap_take(exec->session, exec->device, GHCI_VK_HEAP_CODE, (uint32_t)chunk, DESC_ALIGN, &exec->code_chunk_block, &exec->code_chunk_offset);
+		error = ghci_vk_heap_take(exec->session, exec->device, GHCI_VK_HEAP_CODE, (uint32_t)chunk, chunk_align, &exec->code_chunk_block, &exec->code_chunk_offset);
 		if (error != 0) {
 			exec->code_chunk_block = NULL;
 			if (error == ENOMEM || error == ENOSPC)
@@ -1743,7 +1756,13 @@ code_temp_take(
 		submission->code_chunk_used = 0U;
 		submission->code_chunk_bytes = (uint32_t)chunk;
 		submission->temp_bytes += chunk;
-		start = 0U;
+		base_va = exec->code_chunk_block->mapping->va + exec->code_chunk_offset;
+		aligned_va = (base_va + alignment - 1U) & ~(uint64_t)(alignment - 1U);
+		start = aligned_va - base_va;
+		if (start + bytes > submission->code_chunk_bytes) {
+			refuse(exec, ENOMEM, "temporary code memory past aligned chunk");
+			return ENOMEM;
+		}
 	}
 
 	/* Returns the cleared slice inside the code chunk. */
