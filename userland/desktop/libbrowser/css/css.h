@@ -853,6 +853,12 @@ enum css_object_fit {
 	CSS_OBJECT_FIT_SCALE_DOWN
 };
 
+/* The keywords of overflow-anchor. */
+enum css_overflow_anchor {
+	CSS_OVERFLOW_ANCHOR_AUTO,
+	CSS_OVERFLOW_ANCHOR_NONE
+};
+
 /* The four CSS2 text-transform computed keywords retained by each native style. */
 enum css_text_transform {
 	CSS_TEXT_TRANSFORM_NONE,
@@ -2464,6 +2470,8 @@ struct css_style {
 	/* object-fit and object-position (pixels or a percentage of the free room; initially 50% 50%). */
 	int object_fit;
 	struct css_length object_position[2];
+	/* overflow-anchor: whether the element and what is inside may hold the scroll in place (css_overflow_anchor). */
+	int overflow_anchor;
 	int background_size_keyword;
 	struct css_length background_size[2];
 	/* The layers past the first of a multiple background (NULL when every list has one entry). */

@@ -197,6 +197,8 @@ static const struct layout_tree *geometry_unskipped_tree(struct page *page, cons
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
 static int geometry_anchor_find(const struct layout_box *box, const double view[4], int depth, const struct dom_node **found);
+static uint64_t geometry_anchor_path(const struct layout_box *box);
+static uint64_t geometry_anchor_mix(uint64_t hash, const void *bytes, size_t count);
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static void geometry_scroll_keep(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
@@ -2099,7 +2101,6 @@ page_rendering(
 	void *context)
 {
 	struct page *page;
-	struct page_anchor anchor;
 	int laid_out;
 	int judged;
 	int moved;
@@ -2115,17 +2116,12 @@ page_rendering(
 		page_auto_remember(page);
 
 	/* What came near the viewport or went far with content-visibility auto is shown or skipped, and laid out so; where that moved things to is judged in the next update. */
-	anchor.node = NULL;
-	if (laid_out)
-		page_auto_anchor(page, &anchor);
 	judged = page_auto_judge(page, 0);
 	if (judged) {
-		/* Lays it out as judged, keeps the sizes of what is now shown and the scroll where it was in the content, and asks for the next update. */
+		/* Lays it out as judged (the layout keeps the scroll where it was in the content), keeps the sizes of what is now shown, and asks for the next update. */
 		laid_out = geometry_layout_whole(page);
-		if (laid_out) {
+		if (laid_out)
 			page_auto_remember(page);
-			page_auto_hold(page, &anchor);
-		}
 		if (page->window != NULL)
 			(void)bind_rendering_request(page->window);
 	}
@@ -2221,9 +2217,9 @@ page_paint_for_timing(
 }
 
 /*
- * Finds the element that is to stay where it is in the viewport while the page is laid out again as judged: what is shown
- * above it for the first time has another size than it was given, and would move all that the person sees
- * (css-scroll-anchoring).  A page at its top has none: what is added there comes into view.
+ * Finds the element that is to stay where it is in the viewport while the page is laid out again: what is added, taken out
+ * or sized otherwise above it would move all that the person sees (css-scroll-anchoring).  A page at its top has none:
+ * what is added there comes into view.
  */
 void
 page_auto_anchor(
@@ -2233,10 +2229,15 @@ page_auto_anchor(
 	const struct layout_box *box;
 	double view[4];
 
-	/* None for a page at its top, or one no judgement lays out again. */
+	/* None for a page at its top, or one not laid out yet. */
 	anchor->node = NULL;
 	anchor->top = 0;
-	if (!page->laid_out || page->auto_count == 0 || !(page->scroll_y > 0.0))
+	anchor->path = 0U;
+	if (!page->laid_out || !(page->scroll_y > 0.0))
+		return;
+
+	/* None when the scale changed since the layout: its boxes do not measure the scroll. */
+	if (page->laid_out_scale != page->device_scale)
 		return;
 
 	/* What the viewport shows. */
@@ -2248,12 +2249,14 @@ page_auto_anchor(
 	if (anchor->node == NULL)
 		return;
 
-	/* Its top, of the box the next layout is asked for. */
+	/* Its top, of the box the next layout is asked for, and what of the styles would make a move the page's own. */
 	box = geometry_first_box(page, anchor->node);
-	if (box == NULL)
+	if (box == NULL) {
 		anchor->node = NULL;
-	else
+	} else {
 		anchor->top = box->y;
+		anchor->path = geometry_anchor_path(box);
+	}
 }
 
 /*
@@ -2276,9 +2279,11 @@ geometry_anchor_find(
 	if (box == NULL || depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
-	/* Each child, but for what stays with the viewport. */
+	/* Each child, but for what stays with the viewport and what opts out of anchoring (overflow-anchor: none, and all inside). */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->style == NULL || child->style->position == CSS_POSITION_FIXED || child->style->position == CSS_POSITION_STICKY)
+			continue;
+		if (child->node_element && child->style->overflow_anchor == CSS_OVERFLOW_ANCHOR_NONE)
 			continue;
 
 		/* An element's own box that meets the viewport is the one unless one inside it is nearer (not one whose content is skipped: its size is a guess). */
@@ -2305,6 +2310,74 @@ geometry_anchor_find(
 }
 
 /*
+ * Mixes what places or sizes an element and each one around it into one value, which is another one when the page changed
+ * any of that (css-scroll-anchoring, the suppression triggers).
+ */
+static uint64_t
+geometry_anchor_path(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct layout_box *up;
+	uint64_t hash;
+
+	/* The FNV-1a offset basis. */
+	hash = UINT64_C(14695981039346656037);
+
+	/* Each element's box from the anchor's to the root's (an anonymous box has no element of its own). */
+	for (up = box; up != NULL; up = up->parent) {
+		if (!up->node_element || up->style == NULL)
+			continue;
+		style = up->style;
+
+		/* Which element it is, and how it is positioned. */
+		hash = geometry_anchor_mix(hash, &up->node, sizeof(up->node));
+		hash = geometry_anchor_mix(hash, &style->position, sizeof(style->position));
+		hash = geometry_anchor_mix(hash, style->offset, sizeof(style->offset));
+
+		/* Its sizes and their bounds. */
+		hash = geometry_anchor_mix(hash, &style->width, sizeof(style->width));
+		hash = geometry_anchor_mix(hash, &style->height, sizeof(style->height));
+		hash = geometry_anchor_mix(hash, &style->min_width, sizeof(style->min_width));
+		hash = geometry_anchor_mix(hash, &style->max_width, sizeof(style->max_width));
+		hash = geometry_anchor_mix(hash, &style->min_height, sizeof(style->min_height));
+		hash = geometry_anchor_mix(hash, &style->max_height, sizeof(style->max_height));
+
+		/* The space around it and inside it, and whether it has a transform. */
+		hash = geometry_anchor_mix(hash, style->margin, sizeof(style->margin));
+		hash = geometry_anchor_mix(hash, style->padding, sizeof(style->padding));
+		hash = geometry_anchor_mix(hash, &style->transform_set, sizeof(style->transform_set));
+
+		/* Whether it opts out: an anchor found before it did holds no more. */
+		hash = geometry_anchor_mix(hash, &style->overflow_anchor, sizeof(style->overflow_anchor));
+	}
+
+	/* The hash of the whole path. */
+	return hash;
+}
+
+/* Mixes bytes into a 64-bit FNV-1a hash. */
+static uint64_t
+geometry_anchor_mix(
+	uint64_t hash,
+	const void *bytes,
+	size_t count)
+{
+	const unsigned char *byte;
+	size_t index;
+
+	/* Each byte, taken in and multiplied by the FNV prime. */
+	byte = bytes;
+	for (index = 0; index < count; index++) {
+		hash ^= byte[index];
+		hash *= UINT64_C(1099511628211);
+	}
+
+	/* The hash with the bytes. */
+	return hash;
+}
+
+/*
  * Moves the page's scroll by as much as the layout made since page_auto_anchor moved the element it found, so that the
  * element stays where it was in the viewport.  The scroll event is due: the scripts see another scroll position.
  */
@@ -2319,6 +2392,7 @@ page_auto_hold(
 	double low_y;
 	double high_y;
 	double y;
+	uint64_t path;
 	int moved;
 
 	/* Nothing to hold, or the element lost its box. */
@@ -2326,6 +2400,11 @@ page_auto_hold(
 		return;
 	box = geometry_first_box(page, anchor->node);
 	if (box == NULL || box->y == anchor->top)
+		return;
+
+	/* The page moved it itself when it changed how the element or one around it is placed or sized. */
+	path = geometry_anchor_path(box);
+	if (path != anchor->path)
 		return;
 
 	/* The place it is at now less where it was, on the scroll the view counts, within the document. */

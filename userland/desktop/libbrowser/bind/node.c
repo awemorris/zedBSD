@@ -2623,6 +2623,10 @@ node_clone(
 		clone->flags |= DOM_NODE_TEMPLATE_INERT;
 	status = bind_images_adopted(clone);
 
+	/* The custom elements of the copy are built before the call returns. */
+	if (status == 0)
+		status = bind_mutation_made(clone);
+
 	/* Current native ownership determines the wrapper even through a borrowed method. */
 	if (status == 0)
 		status = bind_wrap(window, clone, result);

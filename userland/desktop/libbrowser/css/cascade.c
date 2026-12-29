@@ -9645,6 +9645,7 @@ css_initial_style(
 	style->aspect_ratio = 0.0f;
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
+	style->overflow_anchor = CSS_OVERFLOW_ANCHOR_AUTO;
 	style->object_position[0].unit = CSS_UNIT_PERCENT;
 	style->object_position[0].value = 50.0f;
 	style->object_position[0].offset = 0;
@@ -19954,10 +19955,13 @@ cascade_control_validity(
 	int barred;
 	int error;
 
-	/* What the document alone tells. */
+	/* What the document alone tells.  A form-associated custom element kept out of validation still matches :valid. */
 	barred = dom_control_barred(element);
-	if (barred)
+	if (barred) {
+		if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+			return 1;
 		return 0;
+	}
 	error = dom_control_validity(element, &flags, &unknown);
 	if (error != 0)
 		return -1;
@@ -20360,7 +20364,10 @@ cascade_disabled(
 	case DOM_TAG_FIELDSET:
 		break;
 	default:
-		return 0;
+		/* A form-associated custom element can be disabled too. */
+		if ((element->node.flags & DOM_NODE_FORM_CUSTOM) == 0U)
+			return 0;
+		break;
 	}
 
 	/* Its own attribute, or a disabled fieldset above it. */
@@ -22000,6 +22007,10 @@ cascade_validity_mark(
 		cascade_validity_named(pass, element);
 		break;
 	default:
+		/* A form-associated custom element's validity is a control's. */
+		if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U && relevant)
+			break;
+
 		/* The id of a form, which controls name it by, is looked at apart (cascade_form_ids). */
 		return;
 	}
@@ -25980,6 +25991,9 @@ cascade_apply(
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = value->keyword;
 		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		style->overflow_anchor = value->keyword;
+		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
 		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
@@ -27432,6 +27446,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = parent->object_fit;
+		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		style->overflow_anchor = parent->overflow_anchor;
 		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
@@ -38070,6 +38087,10 @@ cascade_state_scope(
 			pseudos |= (uint64_t)1 << CSS_PSEUDO_CHECKED;
 		if (element->tag == DOM_TAG_BUTTON)
 			pseudos |= ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID);
+		if ((element->node.flags & DOM_NODE_FORM_CUSTOM) != 0U)
+			pseudos |= ((uint64_t)1 << CSS_PSEUDO_VALID) | ((uint64_t)1 << CSS_PSEUDO_INVALID) |
+			    ((uint64_t)1 << CSS_PSEUDO_USER_VALID) | ((uint64_t)1 << CSS_PSEUDO_USER_INVALID) |
+			    ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED);
 	}
 	return cascade_pseudos_scope(engine, element, pseudos, features, scope);
 }

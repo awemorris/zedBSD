@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+var hex = b => Array.from(new Uint8Array(b)).join(' ');
+steps([
+  n => { var s = new WebSocket(W + 'echo'); s.binaryType = 'arraybuffer'; var got = []; s.onopen = () => {
+      s.send(new Uint8Array([1, 2, 3])); s.send(new Uint8Array([9, 8, 7, 6]).subarray(1, 3)); s.send(new Uint8Array([5, 6]).buffer); s.send(new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 2)); s.send(new Blob(['ab', new Uint8Array([255])])); s.send('t'); s.send(new Uint16Array([258])); s.send(new Blob([])); s.send([1, 2]); s.send(new Uint8Array(0)); };
+    s.onmessage = e => { got.push(typeof e.data === 'string' ? JSON.stringify(e.data) : e.data.constructor.name + '(' + hex(e.data) + ')'); if (got.length === 10) { s.close(); out('arraybuffer', got.join(' ')); n(); } }; },
+  n => { var s = new WebSocket(W + 'echo'); s.onopen = () => s.send(new Uint8Array([1, 2])); s.onmessage = e => { out('blob', [e.data.constructor.name, e.data.size, JSON.stringify(e.data.type)]); s.binaryType = 'arraybuffer'; s.onmessage = e => { out('switched', e.data.constructor.name); s.close(); n(); }; s.send(new Uint8Array([3])); }; },
+  n => { var s = new WebSocket(W + 'slowread'), a = [s.bufferedAmount]; s.onopen = () => { s.send('é'); a.push(s.bufferedAmount); s.send(new Uint8Array(1000)); a.push(s.bufferedAmount); s.send(new Blob(['abc'])); a.push(s.bufferedAmount); s.send('x'.repeat(8000000)); a.push(s.bufferedAmount); setTimeout(() => { a.push(s.bufferedAmount > 0); }, 0); }; var c = 0; s.onmessage = e => { if (++c === 4) { a.push(s.bufferedAmount); out('buffered', a); s.close(); n(); } }; },
+  n => watch('fragments', W + 'frag?k=fr', undefined, { message: (s, e) => { if (e.data.size === 0) setTimeout(() => s.close(), 50); } }, n),
+  n => { var l = new WebSocket(W + 'log?of=fr'); l.onmessage = e => { out('pong of fragments', e.data); l.close(); n(); }; },
+  n => watch('byte by byte', W + 'bytes?k=by', undefined, null, n),
+  n => { var l = new WebSocket(W + 'log?of=by'); l.onmessage = e => { out('client of bytes', e.data); l.close(); n(); }; },
+  n => { var s = new WebSocket(W + 'big?n=5000000&k=big'); s.onmessage = e => { out('big', e.data.length + ' ' + (e.data === 'z'.repeat(5000000))); s.close(4999); n(); }; },
+  n => { var c = 0, s = new WebSocket(W + 'many?n=20000'), ok = true; s.onmessage = e => { ok = ok && e.data === String(c); if (++c === 20000) { out('many', ok); s.close(); n(); } }; },
+  n => watch('surrogate sent', W + 'echo', undefined, { open: s => s.send('a\ud800b'), message: (s, e) => { out('surrogate', escape(e.data)); s.close(); } }, n)
+]);
+</script>

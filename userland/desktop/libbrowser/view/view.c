@@ -11566,7 +11566,6 @@ view_update_content(
 	int repaint;
 	int sticky;
 	int kept;
-	struct page_anchor anchor;
 	int judged;
 	int error;
 
@@ -11618,17 +11617,17 @@ view_update_content(
 		return error;
 
 	/* Judges the elements with content-visibility auto not judged yet, and lays out again with the content of the near ones. */
-	page_auto_anchor(view->page, &anchor);
 	judged = page_auto_judge(view->page, 1);
 	if (judged) {
-		/* Lays it out with what is shown, the scroll kept where it was in the content. */
+		/* Lays it out with what is shown (the layout keeps the scroll where it was in the content). */
 		error = page_layout(view->page, (int)view->width, (int)view->height);
 		if (error != 0)
 			return error;
-		page_auto_hold(view->page, &anchor);
-		if (view->page->scroll_requested)
-			view_take_scroll(view);
 	}
+
+	/* A scroll a layout moved with the content is the view's too. */
+	if (view->page->scroll_requested)
+		view_take_scroll(view);
 
 	/* A box a view transition shows that this layout gave another size or place: laid out once more, for the tree of the transition. */
 	if (page_view_transition_follow(view->page)) {
