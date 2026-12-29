@@ -149,6 +149,11 @@ print_operand(
 			zc_buf_printf(out, "$%s", symbol->name);
 		} else {
 			print_register(out, operand->u.mem.base);
+			if (operand->u.mem.index != CG_REG_NONE) {
+				zc_buf_putc(out, '+');
+				print_register(out, operand->u.mem.index);
+				zc_buf_printf(out, "*%u", operand->u.mem.scale);
+			}
 		}
 
 		zc_buf_printf(out, "%+ld", (long)operand->u.mem.disp);
@@ -5249,6 +5254,272 @@ test_lower_load_extend_fusion(void)
 	fixture_close(&fx);
 }
 
+/* Checks x86_64 base + index * scale + disp address folding and its negative conditions. */
+static void
+test_lower_address_mem_form(void)
+{
+	static const char indexed_load_ir[] =
+	    "func $p_index global (i64 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = sext.i64.i32 v2\n"
+	    "  v4 = shl.i64 v3, 2\n"
+	    "  v5 = add.i64 v1, v4\n"
+	    "  v6 = load.i32 [v5+0] align 4\n"
+	    "  ret v6\n"
+	    "}\n";
+	static const char scales_and_variants_ir[] =
+	    "func $scales global (i64 v1, i64 v2) -> i64 {\n"
+	    "b0:\n"
+	    "  v3 = shl.i64 v2, 1\n"
+	    "  v4 = add.i64 v1, v3\n"
+	    "  v5 = load.i16 [v4+2] align 2\n"
+	    "  v6 = mul.i64 v2, 8\n"
+	    "  v7 = add.i64 v6, v1\n"
+	    "  v8 = load.i64 [v7+8] align 8\n"
+	    "  v9 = add.i64 v1, v2\n"
+	    "  v10 = load.i8 [v9+1] align 1\n"
+	    "  store.i8 [v9+2], v10 align 1\n"
+	    "  v11 = zext.i64.i16 v5\n"
+	    "  v12 = add.i64 v11, v8\n"
+	    "  ret v12\n"
+	    "}\n";
+	static const char slot_base_ir[] =
+	    "func $slot_base global (i64 v1) -> i32 {\n"
+	    "  slot s0 size 32 align 4 local\n"
+	    "b0:\n"
+	    "  v2 = slotaddr s0\n"
+	    "  v3 = shl.i64 v1, 2\n"
+	    "  v4 = add.i64 v2, v3\n"
+	    "  v5 = load.i32 [v4+0] align 4\n"
+	    "  ret v5\n"
+	    "}\n";
+	static const char f80_ir[] =
+	    "func $f80_no_fold global (i64 v1, i64 v2) -> f80 {\n"
+	    "b0:\n"
+	    "  v3 = shl.i64 v2, 3\n"
+	    "  v4 = add.i64 v1, v3\n"
+	    "  v5 = load.f80 [v4+0] align 16\n"
+	    "  ret v5\n"
+	    "}\n";
+	static const char multi_def_a_ir[] =
+	    "func $multi_def global (i64 v1, i64 v2, i32 v3) -> i32 {\n"
+	    "b0:\n"
+	    "  v4 = add.i64 v1, v2\n"
+	    "  cbr v3, b1, b2\n"
+	    "b1:\n"
+	    "  v4 = add.i64 v1, v2\n"
+	    "  v5 = load.i32 [v4+0] align 4\n"
+	    "  ret v5\n"
+	    "b2:\n"
+	    "  ret 0\n"
+	    "}\n";
+	static const char cross_block_a_ir[] =
+	    "func $cross_block global (i64 v1, i64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i64 v1, v2\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = load.i32 [v3+0] align 4\n"
+	    "  ret v4\n"
+	    "}\n";
+	static const char stored_val_a_ir[] =
+	    "func $stored_val global (i64 v1, i64 v2, i64 v3) -> i32 {\n"
+	    "b0:\n"
+	    "  v4 = add.i64 v1, v2\n"
+	    "  store.i64 [v3+0], v4 align 8\n"
+	    "  ret 0\n"
+	    "}\n";
+	static const char redef_b_ir[] =
+	    "func $redef_b global (i64 v1, i64 v2, i64 v9) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i64 v1, v2\n"
+	    "  v4 = load.i32 [v3+0] align 4\n"
+	    "  v1 = copy.i64 v9\n"
+	    "  v5 = load.i32 [v3+4] align 4\n"
+	    "  v6 = add.i32 v4, v5\n"
+	    "  ret v6\n"
+	    "}\n";
+	static const char redef_i_between_shift_and_add_ir[] =
+	    "func $redef_i_shift global (i64 v1, i64 v2, i64 v9) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = shl.i64 v2, 2\n"
+	    "  v2 = copy.i64 v9\n"
+	    "  v4 = add.i64 v1, v3\n"
+	    "  v5 = load.i32 [v4+0] align 4\n"
+	    "  ret v5\n"
+	    "}\n";
+	struct fixture fx;
+	struct zc_buf text;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned shl_count;
+	unsigned add_count;
+	unsigned mem_indexed_count;
+	unsigned lea_slot_count;
+	const char *cases[6];
+	const char *names[6];
+	size_t idx;
+	int status;
+
+	/* 1. p[i] load: fails 2-instruction expectation without IR_PASS_ADDRESS, passes with it. */
+	zc_diag_init(&fx.diag, "test_x64_isel", stderr);
+	zc_arena_init(&fx.arena, 0);
+	ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
+	status = ir_parse(indexed_load_ir, strlen(indexed_load_ir), "p_index.ir", &fx.module);
+	CHECK_I64(status, 0);
+	fx.ir = fixture_function(&fx, "p_index");
+	fx.ir->passes = 0;
+	cg_func_init(&fx.func, &fx.arena, "p_index");
+	CHECK_I64(x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag), 0);
+	block = cg_block_at(&fx.func, 1);
+	shl_count = 0;
+	mem_indexed_count = 0;
+	for (inst_number = 0; inst_number < cg_inst_count(block); inst_number++) {
+		inst = cg_inst_at(block, inst_number);
+		if (inst->opcode == X64_SHL)
+			shl_count++;
+		if (inst->opcode == X64_MOV && inst->op[1].kind == CG_OPD_MEM && inst->op[1].u.mem.index != CG_REG_NONE)
+			mem_indexed_count++;
+	}
+	CHECK_U64(shl_count, 1);
+	CHECK_U64(mem_indexed_count, 0);
+	cg_func_free(&fx.func);
+	zc_arena_free(&fx.arena);
+	ir_module_free(&fx.module);
+
+	/* Now with IR_PASS_ADDRESS: only MOVSX + MOV [b+i*4] + MOV ret + RET (2 instructions for the load). */
+	zc_diag_init(&fx.diag, "test_x64_isel", stderr);
+	zc_arena_init(&fx.arena, 0);
+	ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
+	status = ir_parse(indexed_load_ir, strlen(indexed_load_ir), "p_index.ir", &fx.module);
+	CHECK_I64(status, 0);
+	fx.ir = fixture_function(&fx, "p_index");
+	fx.ir->passes = IR_PASS_ADDRESS;
+	cg_func_init(&fx.func, &fx.arena, "p_index");
+	CHECK_I64(x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag), 0);
+	CHECK_I64(cg_verify(&fx.func, &x64_cg_target_ops, 0, &fx.diag), 0);
+	block = cg_block_at(&fx.func, 1);
+	shl_count = 0;
+	add_count = 0;
+	mem_indexed_count = 0;
+	for (inst_number = 0; inst_number < cg_inst_count(block); inst_number++) {
+		inst = cg_inst_at(block, inst_number);
+		if (inst->opcode == X64_SHL)
+			shl_count++;
+		if (inst->opcode == X64_ADD)
+			add_count++;
+		if (inst->opcode == X64_MOV && inst->op[1].kind == CG_OPD_MEM &&
+		    inst->op[1].u.mem.index != CG_REG_NONE && inst->op[1].u.mem.scale == 4)
+			mem_indexed_count++;
+	}
+	CHECK_U64(shl_count, 0);
+	CHECK_U64(add_count, 0);
+	CHECK_U64(mem_indexed_count, 1);
+	cg_func_free(&fx.func);
+	zc_arena_free(&fx.arena);
+	ir_module_free(&fx.module);
+
+	/* 2. Scales 2, 8 (swapped mul), and 1 shared across load + store. */
+	zc_diag_init(&fx.diag, "test_x64_isel", stderr);
+	zc_arena_init(&fx.arena, 0);
+	ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
+	CHECK_I64(ir_parse(scales_and_variants_ir, strlen(scales_and_variants_ir), "scales.ir", &fx.module), 0);
+	fx.ir = fixture_function(&fx, "scales");
+	fx.ir->passes = IR_PASS_ADDRESS;
+	cg_func_init(&fx.func, &fx.arena, "scales");
+	CHECK_I64(x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag), 0);
+	CHECK_I64(cg_verify(&fx.func, &x64_cg_target_ops, 0, &fx.diag), 0);
+	zc_buf_init(&text);
+	print_function(&text, &fx.module, &fx.func);
+	CHECK(strstr((const char *)text.data, "*2+2].2") != NULL);
+	CHECK(strstr((const char *)text.data, "*8+8].8") != NULL);
+	CHECK(strstr((const char *)text.data, "*1+1].1") != NULL);
+	CHECK(strstr((const char *)text.data, "*1+2].1") != NULL);
+	zc_buf_free(&text);
+	cg_func_free(&fx.func);
+	zc_arena_free(&fx.arena);
+	ir_module_free(&fx.module);
+
+	/* 3. Slotaddr as base with index keeps LEA of slot into a register. */
+	zc_diag_init(&fx.diag, "test_x64_isel", stderr);
+	zc_arena_init(&fx.arena, 0);
+	ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
+	CHECK_I64(ir_parse(slot_base_ir, strlen(slot_base_ir), "slot.ir", &fx.module), 0);
+	fx.ir = fixture_function(&fx, "slot_base");
+	fx.ir->passes = IR_PASS_ADDRESS;
+	cg_func_init(&fx.func, &fx.arena, "slot_base");
+	CHECK_I64(x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag), 0);
+	CHECK_I64(cg_verify(&fx.func, &x64_cg_target_ops, 0, &fx.diag), 0);
+	block = cg_block_at(&fx.func, 1);
+	lea_slot_count = 0;
+	mem_indexed_count = 0;
+	for (inst_number = 0; inst_number < cg_inst_count(block); inst_number++) {
+		inst = cg_inst_at(block, inst_number);
+		if (inst->opcode == X64_LEA && inst->op[1].kind == CG_OPD_MEM && inst->op[1].u.mem.slot >= 0)
+			lea_slot_count++;
+		if (inst->opcode == X64_MOV && inst->op[1].kind == CG_OPD_MEM &&
+		    inst->op[1].u.mem.slot < 0 && inst->op[1].u.mem.index != CG_REG_NONE)
+			mem_indexed_count++;
+	}
+	CHECK_U64(lea_slot_count, 1);
+	CHECK_U64(mem_indexed_count, 1);
+	cg_func_free(&fx.func);
+	zc_arena_free(&fx.arena);
+	ir_module_free(&fx.module);
+
+	/* 4. Negative cases: F80, multi-def, cross-block, stored value, redef of b, and redef of i between shift and add (falls back to scale 1). */
+	cases[0] = f80_ir;
+	names[0] = "f80_no_fold";
+	cases[1] = multi_def_a_ir;
+	names[1] = "multi_def";
+	cases[2] = cross_block_a_ir;
+	names[2] = "cross_block";
+	cases[3] = stored_val_a_ir;
+	names[3] = "stored_val";
+	cases[4] = redef_b_ir;
+	names[4] = "redef_b";
+	cases[5] = redef_i_between_shift_and_add_ir;
+	names[5] = "redef_i_shift";
+
+	for (idx = 0; idx < 6; idx++) {
+		zc_diag_init(&fx.diag, "test_x64_isel", stderr);
+		zc_arena_init(&fx.arena, 0);
+		ir_module_init(&fx.module, &zc_target_x86_64, &fx.diag);
+		CHECK_I64(ir_parse(cases[idx], strlen(cases[idx]), "neg.ir", &fx.module), 0);
+		fx.ir = fixture_function(&fx, names[idx]);
+		fx.ir->passes = IR_PASS_ADDRESS;
+		cg_func_init(&fx.func, &fx.arena, names[idx]);
+		CHECK_I64(x64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag), 0);
+		CHECK_I64(cg_verify(&fx.func, &x64_cg_target_ops, 0, &fx.diag), 0);
+		mem_indexed_count = 0;
+		shl_count = 0;
+		for (block_number = 0; block_number < cg_block_count(&fx.func); block_number++) {
+			block = cg_block_at(&fx.func, block_number);
+			for (inst_number = 0; inst_number < cg_inst_count(block); inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode == X64_SHL)
+					shl_count++;
+				if (inst->op[0].kind == CG_OPD_MEM && inst->op[0].u.mem.index != CG_REG_NONE)
+					mem_indexed_count++;
+				if (inst->op[1].kind == CG_OPD_MEM && inst->op[1].u.mem.index != CG_REG_NONE)
+					mem_indexed_count++;
+			}
+		}
+		if (idx < 5) {
+			CHECK_U64(mem_indexed_count, 0);
+		} else {
+			/* redef_i_shift keeps the SHL and folds the ADD with scale 1. */
+			CHECK_U64(shl_count, 1);
+			CHECK_U64(mem_indexed_count, 1);
+		}
+		cg_func_free(&fx.func);
+		zc_arena_free(&fx.arena);
+		ir_module_free(&fx.module);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -5307,6 +5578,7 @@ main(void)
 	test_lower_wide_copy();
 	test_lower_drop_extend();
 	test_lower_load_extend_fusion();
+	test_lower_address_mem_form();
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
