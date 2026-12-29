@@ -1525,6 +1525,7 @@ int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value 
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
 int bind_run_inline_script_at(struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column);
+int bind_run_inline_script_at_covered(struct vm_cover cover, struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column);
 /*
  * Around a script that a script-created parser stopped at and waited for: it runs between the two with the parser's
  * insertion point where the parser stopped, and the parser goes on after it (and ends its input when a close waits).
@@ -2264,6 +2265,7 @@ int bind_event_create(struct bind_window *window, int interface, struct vm_strin
 int bind_event_install(struct bind_window *window);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
 int bind_click(struct bind_window *window, struct dom_element *element);
+int bind_click_covered(struct vm_cover cover, struct bind_window *window, struct dom_element *element);
 struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);
 int bind_click_dispatch(struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
 int bind_click_dispatch_covered(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);

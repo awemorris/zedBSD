@@ -47,7 +47,7 @@ struct string_entry {
 #define STRING_TRIM_START	1
 #define STRING_TRIM_END		2
 
-static int string_delegate(struct vm_realm *realm, vm_value this_value, vm_value argument, int which, const vm_value *extra, unsigned extra_count, int *done, vm_value *result);
+static int string_delegate(struct vm_cover cover, struct vm_realm *realm, vm_value this_value, vm_value argument, int which, const vm_value *extra, unsigned extra_count, int *done, vm_value *result);
 static int string_invoke(struct vm_realm *realm, vm_value regexp, int which, vm_value string, vm_value *result);
 static int string_require_global(struct vm_realm *realm, vm_value regexp, const char *method);
 static int string_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -100,7 +100,7 @@ static int string_replace(struct vm_realm *realm, vm_value this_value, const vm_
 static int string_replace_all(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_search(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int string_split(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int string_replace_text(struct vm_realm *realm, vm_value string, vm_value search_value, vm_value replace_value, int all, vm_value *result);
+static int string_replace_text(struct vm_cover cover, struct vm_realm *realm, vm_value string, vm_value search_value, vm_value replace_value, int all, vm_value *result);
 static int string_append_range(struct wb_units *units, const struct vm_text *string, uint32_t start, uint32_t end);
 static int string_push(struct vm_realm *realm, vm_value array, vm_value value);
 static int string_position(struct vm_realm *realm, vm_value value, uint32_t length, uint32_t fallback, uint32_t *position);
@@ -2004,7 +2004,7 @@ string_match(
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.match does the work. */
-	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_MATCH, NULL, 0, &done, result);
+	status = string_delegate(VM_COVER_NONE, realm, this_value, js_argument(args, count, 0), VM_SYMBOL_MATCH, NULL, 0, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2123,7 +2123,7 @@ string_replace(
 
 	/* An object's Symbol.replace does the work. */
 	replacement = js_argument(args, count, 1);
-	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
+	status = string_delegate(vm_cover_native(realm, string_replace), realm, this_value, js_argument(args, count, 0), VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2131,7 +2131,7 @@ string_replace(
 	status = string_this(realm, this_value, "replace", &string);
 	if (status != 0)
 		return status;
-	status = string_replace_text(realm, string, js_argument(args, count, 0), js_argument(args, count, 1), 0, result);
+	status = string_replace_text(vm_cover_native(realm, string_replace), realm, string, js_argument(args, count, 0), js_argument(args, count, 1), 0, result);
 	if (status != 0)
 		return status;
 
@@ -2183,7 +2183,7 @@ string_replace_all(
 
 	/* An object's Symbol.replace does the work. */
 	replacement = js_argument(args, count, 1);
-	status = string_delegate(realm, this_value, search, VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
+	status = string_delegate(vm_cover_native(realm, string_replace_all), realm, this_value, search, VM_SYMBOL_REPLACE, &replacement, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2191,7 +2191,7 @@ string_replace_all(
 	status = string_this(realm, this_value, "replaceAll", &string);
 	if (status != 0)
 		return status;
-	status = string_replace_text(realm, string, search, replacement, 1, result);
+	status = string_replace_text(vm_cover_native(realm, string_replace_all), realm, string, search, replacement, 1, result);
 	if (status != 0)
 		return status;
 
@@ -2219,7 +2219,7 @@ string_search(
 	vm_pin_argument(realm->heap, &this_value);
 
 	/* An object's Symbol.search does the work. */
-	status = string_delegate(realm, this_value, js_argument(args, count, 0), VM_SYMBOL_SEARCH, NULL, 0, &done, result);
+	status = string_delegate(VM_COVER_NONE, realm, this_value, js_argument(args, count, 0), VM_SYMBOL_SEARCH, NULL, 0, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2281,7 +2281,7 @@ string_split(
 	/* An object's Symbol.split does the work. */
 	separator_value = js_argument(args, count, 0);
 	limit_value = js_argument(args, count, 1);
-	status = string_delegate(realm, this_value, separator_value, VM_SYMBOL_SPLIT, &limit_value, 1, &done, result);
+	status = string_delegate(VM_COVER_NONE, realm, this_value, separator_value, VM_SYMBOL_SPLIT, &limit_value, 1, &done, result);
 	if (status != 0 || done)
 		return status;
 
@@ -2379,6 +2379,7 @@ string_split(
  */
 static int
 string_replace_text(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value string,
 	vm_value search_value,
@@ -2486,7 +2487,7 @@ string_replace_text(
 			arguments[0] = search;
 			arguments[1] = vm_value_number((double)*position);
 			arguments[2] = string;
-			status = vm_call(realm, replace_value, VM_VALUE_UNDEFINED, arguments, 3, &replaced);
+			status = vm_function_call_covered(cover, realm, &replace_value, &vm_undefined_slot, arguments, 3, &replaced);
 			if (status == 0)
 				status = vm_value_to_string(realm, replaced, &replaced);
 		} else {
@@ -2610,6 +2611,7 @@ string_position(
  */
 static int
 string_delegate(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value this_value,
 	vm_value argument,
@@ -2657,7 +2659,7 @@ string_delegate(
 	if (extra_count > 0)
 		arguments[1] = extra[0];
 	*done = 1;
-	status = vm_call(realm, method, argument, arguments, extra_count + 1U, result);
+	status = vm_function_call_covered(cover, realm, &method, &argument, arguments, extra_count + 1U, result);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

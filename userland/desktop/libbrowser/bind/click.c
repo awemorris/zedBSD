@@ -21,7 +21,7 @@ static struct dom_element *click_target(struct dom_node *node, int bubbles, int 
 static int click_activates(struct dom_element *element, struct dom_node *origin, int composed);
 static int click_input_activates(struct dom_element *element);
 static int click_input_picker(struct dom_element *element);
-static int click_element(struct bind_window *window, struct dom_element *element, const struct click_place *place);
+static int click_element(struct vm_cover cover, struct bind_window *window, struct dom_element *element, const struct click_place *place);
 static struct dom_element *click_label_control(struct dom_element *label, struct dom_node *origin, int composed);
 static int click_interactive(struct dom_element *element);
 static struct dom_element *click_summary_details(struct dom_element *summary, struct dom_node *origin);
@@ -91,7 +91,16 @@ bind_click(
 	struct bind_window *window,
 	struct dom_element *element)
 {
-	return click_element(window, element, NULL);
+	return bind_click_covered(VM_COVER_NONE, window, element);
+}
+
+int
+bind_click_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	return click_element(cover, window, element, NULL);
 }
 
 /*
@@ -100,15 +109,18 @@ bind_click(
  */
 static int
 click_element(
+	struct vm_cover cover,
 	struct bind_window *window,
 	struct dom_element *element,
 	const struct click_place *place)
 {
+	struct vm_heap *heap;
 	struct bind_window *view;
 	struct bind_event *event;
 	struct vm_cell *roots[2];
 	vm_value value;
 	vm_value target;
+	vm_value kept_realm;
 	int disabled;
 	int canceled;
 	size_t mark;
@@ -120,24 +132,28 @@ click_element(
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &target);
-	vm_pin_local(window->realm->heap, &value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &target);
+	vm_pin_local(heap, &value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The click event, rooted with the element until its dispatch ends. */
 	status = bind_event_prepare(window, &element->node, BIND_POINTER_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 	bind_event_set_pointer(event, NULL);
 	roots[0] = &element->node.cell;
 	roots[1] = vm_value_as_cell(value);
-	status = vm_heap_add_root(window->realm->heap, &roots[0]);
+	status = vm_heap_add_root(heap, &roots[0]);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-	status = vm_heap_add_root(window->realm->heap, &roots[1]);
+		return vm_pin_return(heap, mark, status);
+	status = vm_heap_add_root(heap, &roots[1]);
 	if (status != 0) {
-		vm_heap_remove_root(window->realm->heap, &roots[0]);
-		return vm_pin_return(window->realm->heap, mark, status);
+		vm_heap_remove_root(heap, &roots[0]);
+		return vm_pin_return(heap, mark, status);
 	}
 
 	/* A script's click is untrusted and has no place; one that stands for another is as trusted as it, at its place. */
@@ -156,20 +172,20 @@ click_element(
 	view = element->node.document->view;
 	if (view != NULL) {
 		event->view = vm_value_cell(view->realm->global);
-		vm_heap_barrier(window->realm->heap, &event->cell, view->realm->global);
+		vm_heap_barrier(heap, &event->cell, view->realm->global);
 	}
 
 	/* The guard covers click, cancellation and the activation's listeners. */
 	element->click_in_progress = 1;
-	status = bind_click_dispatch(window, target, value, &canceled);
+	status = bind_click_dispatch_covered(cover, window, target, value, &canceled);
 	element->click_in_progress = 0;
-	vm_heap_remove_root(window->realm->heap, &roots[1]);
-	vm_heap_remove_root(window->realm->heap, &roots[0]);
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the click is dispatched and its activation done. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -197,10 +213,12 @@ bind_click_dispatch_covered(
 	int *canceled)
 {
 	struct click_activation activation;
+	struct vm_heap *heap;
 	struct bind_window *owner;
 	struct bind_event *event;
 	struct dom_element *element;
 	struct dom_node *node;
+	vm_value kept_realm;
 	size_t mark;
 	int status;
 
@@ -223,27 +241,31 @@ bind_click_dispatch_covered(
 		owner = element->node.document->view;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(node->document->heap);
-	vm_pin_argument(node->document->heap, &event_value);
-	vm_pin_argument(node->document->heap, &target);
+	heap = node->document->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &event_value);
+	vm_pin_argument(heap, &target);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The activation before, the dispatch, and the activation after. */
 	status = click_begin(owner, &activation, element, node, event->composed);
 	if (status != 0)
-		return vm_pin_return(node->document->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 	activation.place.trusted = event->trusted;
 	activation.place.scaled = 1;
 	activation.place.mouse = event->mouse;
 	activation.place.screen_x = event->screen_x;
 	activation.place.screen_y = event->screen_y;
 	*canceled = 1;
-	status = bind_dispatch(window, target, event_value, canceled);
+	status = bind_dispatch_covered(cover, window, target, event_value, canceled);
 	status = click_end(owner, &activation, *canceled, status);
 	if (status != 0)
-		return vm_pin_return(node->document->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched and the element activated. */
-	return vm_pin_return(node->document->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -455,7 +477,7 @@ click_label(
 	if (window->host.focus != NULL && control->node.document == window->document)
 		status = window->host.focus(window->host.context, control, how);
 	if (status == 0)
-		status = click_element(window, control, place);
+		status = click_element(VM_COVER_NONE, window, control, place);
 	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&control);
 	return status;
 }

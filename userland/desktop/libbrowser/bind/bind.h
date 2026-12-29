@@ -1978,7 +1978,9 @@ int bind_fire_composition_event(struct bind_window *window, struct dom_node *tar
 int bind_event_skip(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_event_wanted(struct bind_window *window, struct dom_node *target, const char *type);
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
+int bind_fire_mouse_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
+int bind_fire_mouse_event_ex_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_made_summary(struct bind_window *window, struct dom_element *details);
@@ -2008,13 +2010,16 @@ int bind_element_disabled(struct dom_element *element);
 
 /* The events of the keyboard, the wheel and the focus (input.c). */
 int bind_fire_key_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
+int bind_fire_key_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_key *key, int *canceled);
 int bind_fire_wheel_event(struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
+int bind_fire_wheel_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const struct bind_mouse *mouse, int cancelable, int *canceled);
 /* Tells whether the page may cancel a wheel turned over a node (a listener that is not passive on the way up to the window). */
 int bind_wheel_held(struct bind_window *window, struct dom_node *target);
 int bind_fire_focus_event(struct bind_window *window, struct dom_node *target, const char *type, int bubbles, struct dom_node *related);
 
 /* The pointer events (pointer.c); related is the other target of an enter, leave, over or out, or NULL. */
 int bind_fire_pointer_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
+int bind_fire_pointer_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, const struct bind_pointer *pointer, struct dom_node *related, int *canceled);
 
 /*
  * What the loader knew of a fetch that ended, for the window's performance buffer.  The times are the loader's

@@ -267,9 +267,13 @@ input_mouse_event_at(
 	int *canceled)
 {
 	struct bind_click_state state;
+	struct bind_window *window;
 	struct dom_element *control;
 	struct bind_pointer from;
 	struct bind_mouse mouse;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int ignored;
 	int error;
 	int ended;
@@ -312,8 +316,17 @@ input_mouse_event_at(
 			page->focus_generation++;
 	}
 	page_pointer_click(page, pointer->contact, &from);
-	if (error == 0)
-		error = bind_fire_pointer_event(page_input_window(page, target), target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
+	if (error == 0) {
+		window = page_input_window(page, target);
+		mark = vm_pin_enter(page->heap);
+		vm_pin_local(page->heap, &kept_realm);
+		if (window != NULL && window->realm->managed)
+			vm_keep(&kept_realm, window->realm);
+		cover = vm_cover_task_begin(page->heap);
+		error = bind_fire_pointer_event_covered(cover, window, target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
+		vm_cover_task_end(page->heap, cover);
+		vm_pin_leave(page->heap, mark);
+	}
 	if (state.element != NULL) {
 		ended = bind_click_post_activate(page_input_window(page, &state.element->node), &state, error != 0 || *canceled);
 		if (error == 0)
@@ -326,8 +339,17 @@ input_mouse_event_at(
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&state.element);
 
 	/* The second click in a row is a double click (the third is not). */
-	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
-		error = bind_fire_mouse_event(page_input_window(page, target), target, "dblclick", &mouse, &ignored);
+	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0) {
+		window = page_input_window(page, target);
+		mark = vm_pin_enter(page->heap);
+		vm_pin_local(page->heap, &kept_realm);
+		if (window != NULL && window->realm->managed)
+			vm_keep(&kept_realm, window->realm);
+		cover = vm_cover_task_begin(page->heap);
+		error = bind_fire_mouse_event_covered(cover, window, target, "dblclick", &mouse, &ignored);
+		vm_cover_task_end(page->heap, cover);
+		vm_pin_leave(page->heap, mark);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
@@ -345,7 +367,11 @@ input_fire_wheel(
 	int cancelable,
 	int *canceled)
 {
+	struct bind_window *window;
 	struct bind_mouse mouse;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int error;
 
 	/* The event, with the pointer's place, the modifiers and the distances. */
@@ -359,7 +385,15 @@ input_fire_wheel(
 	mouse.delta_x = pointer->delta_x;
 	mouse.delta_y = pointer->delta_y;
 	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
-	error = bind_fire_wheel_event(page_input_window(page, target), target, &mouse, cancelable, canceled);
+	window = page_input_window(page, target);
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
+	if (window != NULL && window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_wheel_event_covered(cover, window, target, &mouse, cancelable, canceled);
+	vm_cover_task_end(page->heap, cover);
+	vm_pin_leave(page->heap, mark);
 	if (error != 0)
 		return error;
 
@@ -460,7 +494,11 @@ page_key_event(
 	struct dom_node *target;
 	struct dom_element *focused;
 	struct dom_element *editing;
+	struct bind_window *window;
 	struct bind_key told;
+	struct vm_cover cover;
+	vm_value kept_realm;
+	size_t mark;
 	int chord;
 	int differs;
 	int error;
@@ -506,7 +544,15 @@ page_key_event(
 	}
 
 	/* The event, in the window of the target's document. */
-	error = bind_fire_key_event(page_input_window(page, target), target, type, &told, canceled);
+	window = page_input_window(page, target);
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept_realm);
+	if (window != NULL && window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_key_event_covered(cover, window, target, type, &told, canceled);
+	vm_cover_task_end(page->heap, cover);
+	vm_pin_leave(page->heap, mark);
 	if (error != 0)
 		return error;
 

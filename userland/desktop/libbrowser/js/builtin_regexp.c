@@ -97,7 +97,7 @@ static int regexp_symbol_search_method(struct vm_realm *realm, vm_value this_val
 static int regexp_symbol_split_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_symbol_match_all_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int regexp_symbol_match(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value *result);
-static int regexp_symbol_replace(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value replace_value, vm_value *result);
+static int regexp_symbol_replace(struct vm_cover cover, struct vm_realm *realm, vm_value regexp, vm_value string, vm_value replace_value, vm_value *result);
 static int regexp_symbol_search(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value *result);
 static int regexp_symbol_split(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value limit, vm_value *result);
 static int regexp_substitution(struct vm_realm *realm, vm_value matched, vm_value string, size_t position, const vm_value *captures, uint32_t capture_count, vm_value named, vm_value replacement, vm_value *result);
@@ -153,7 +153,7 @@ static int regexp_escape_source(struct vm_realm *realm, const struct vm_string *
 static int regexp_replace_plain(struct vm_realm *realm, vm_value regexp);
 static int regexp_method_is(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_native native);
 static int regexp_replace_matches(struct vm_realm *realm, vm_value regexp, const struct js_regexp_program *program, vm_value string, struct regexp_spans *spans);
-static int regexp_replace_fast(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value replace_value, int functional, vm_value *result);
+static int regexp_replace_fast(struct vm_cover cover, struct vm_realm *realm, vm_value regexp, vm_value string, vm_value replace_value, int functional, vm_value *result);
 static int regexp_substitute_array(struct vm_realm *realm, vm_value matched, vm_value string, size_t position, vm_value array, vm_value named, vm_value replacement, vm_value *result);
 static int regexp_groups(struct vm_realm *realm, const struct js_regexp_program *program, const vm_value *captures, vm_value *result);
 static int regexp_exec_plain(struct vm_realm *realm, vm_value regexp);
@@ -542,7 +542,7 @@ js_regexp_symbol_replace(
 	int error;
 
 	/* Runs the replace algorithm over the fixed string as a value. */
-	error = regexp_symbol_replace(realm, regexp, vm_value_cell(string), replace_value, result);
+	error = regexp_symbol_replace(VM_COVER_NONE, realm, regexp, vm_value_cell(string), replace_value, result);
 	if (error != 0)
 		return error;
 
@@ -553,6 +553,7 @@ js_regexp_symbol_replace(
 /* Replaces a regular expression's matches in a string value (RegExp.prototype[@@replace]). */
 static int
 regexp_symbol_replace(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value regexp,
 	vm_value string,
@@ -604,7 +605,7 @@ regexp_symbol_replace(
 
 	/* Where exec, flags and lastIndex are the built-in ones, the matches come from the matcher itself. */
 	if (regexp_replace_plain(realm, regexp)) {
-		error = regexp_replace_fast(realm, regexp, string, replace_value, functional, result);
+		error = regexp_replace_fast(cover, realm, regexp, string, replace_value, functional, result);
 		return vm_pin_return(realm->heap, mark, error);
 	}
 
@@ -704,7 +705,7 @@ regexp_symbol_replace(
 			if (error == 0 && named != VM_VALUE_UNDEFINED)
 				error = regexp_push_value(realm, arguments_value, named);
 			if (error == 0)
-				error = vm_call_array(realm, replace_value, VM_VALUE_UNDEFINED, arguments_value, 0, &replaced);
+				error = vm_function_call_array_covered(cover, realm, &replace_value, &vm_undefined_slot, &arguments_value, 0, &replaced);
 			if (error == 0)
 				error = vm_value_to_string(realm, replaced, &replaced);
 			if (error != 0)
@@ -1044,6 +1045,7 @@ regexp_replace_matches(
  */
 static int
 regexp_replace_fast(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value regexp,
 	vm_value string,
@@ -1176,7 +1178,7 @@ regexp_replace_fast(
 					values[filled] = named;
 					filled++;
 				}
-				error = vm_call(realm, replace_value, VM_VALUE_UNDEFINED, values + 1, (unsigned)(filled - 1U),
+				error = vm_function_call_covered(cover, realm, &replace_value, &vm_undefined_slot, values + 1, (unsigned)(filled - 1U),
 				    &replaced);
 				if (error == 0)
 					error = vm_value_to_string(realm, replaced, &replaced);
@@ -4467,7 +4469,7 @@ regexp_symbol_replace_method(
 	*result = VM_VALUE_UNDEFINED;
 	status = regexp_symbol_string(realm, this_value, args, count, &string);
 	if (status == 0)
-		status = regexp_symbol_replace(realm, this_value, string, js_argument(args, count, 1), result);
+		status = regexp_symbol_replace(vm_cover_native(realm, regexp_symbol_replace_method), realm, this_value, string, js_argument(args, count, 1), result);
 	if (status != 0)
 		return status;
 

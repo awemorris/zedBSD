@@ -403,7 +403,6 @@ static int event_invoke(struct vm_cover cover, struct bind_window *window, vm_va
 static int event_legacy_type(struct bind_window *window, vm_value current, const struct bind_event *event, struct vm_string **type);
 static int event_call_listener(struct vm_cover cover, struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
-static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 static int event_fire_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
 
 /*
@@ -1745,6 +1744,18 @@ bind_fire_mouse_event(
 	const struct bind_mouse *mouse,
 	int *canceled)
 {
+	return bind_fire_mouse_event_covered(VM_COVER_NONE, window, target, type, mouse, canceled);
+}
+
+int
+bind_fire_mouse_event_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	const struct bind_mouse *mouse,
+	int *canceled)
+{
 	int status;
 
 	/* A press is the user's activation. */
@@ -1752,7 +1763,7 @@ bind_fire_mouse_event(
 		bind_window_activate(window);
 
 	/* A MouseEvent at the pointer's place. */
-	status = event_fire(window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
+	status = event_fire_covered(cover, window, target, BIND_MOUSE_EVENT, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, mouse, VM_VALUE_NULL, canceled);
 	if (status != 0)
 		return status;
 
@@ -1775,20 +1786,40 @@ bind_fire_mouse_event_ex(
 	struct dom_node *related,
 	int *canceled)
 {
+	return bind_fire_mouse_event_ex_covered(VM_COVER_NONE, window, target, type, flags, mouse, related, canceled);
+}
+
+int
+bind_fire_mouse_event_ex_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	unsigned flags,
+	const struct bind_mouse *mouse,
+	struct dom_node *related,
+	int *canceled)
+{
+	struct vm_heap *heap;
 	vm_value related_value;
+	vm_value kept_realm;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &related_value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &related_value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The other target's object, when there is one. */
 	related_value = VM_VALUE_NULL;
 	if (related != NULL) {
 		status = bind_wrap(window, related, &related_value);
 		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
+			return vm_pin_return(heap, mark, status);
 	}
 
 	/* A press is the user's activation. */
@@ -1796,12 +1827,12 @@ bind_fire_mouse_event_ex(
 		bind_window_activate(window);
 
 	/* A MouseEvent at the pointer's place. */
-	status = event_fire(window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);
+	status = event_fire_covered(cover, window, target, BIND_MOUSE_EVENT, type, flags, mouse, related_value, canceled);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /* Reports whether an interface is a MouseEvent or derives from it. */
@@ -6432,20 +6463,6 @@ event_call_listener(
 
 /* Makes and dispatches a trusted event of an interface at a node, or at the window for NULL. */
 static int
-event_fire(
-	struct bind_window *window,
-	struct dom_node *target,
-	int interface,
-	const char *type,
-	unsigned flags,
-	const struct bind_mouse *mouse,
-	vm_value related,
-	int *canceled)
-{
-	return event_fire_covered(VM_COVER_NONE, window, target, interface, type, flags, mouse, related, canceled);
-}
-
-static int
 event_fire_covered(
 	struct vm_cover cover,
 	struct bind_window *window,
@@ -6457,23 +6474,29 @@ event_fire_covered(
 	vm_value related,
 	int *canceled)
 {
+	struct vm_heap *heap;
 	struct bind_event *event;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value kept_realm;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &event_value);
-	vm_pin_argument(window->realm->heap, &related);
-	vm_pin_local(window->realm->heap, &target_value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &event_value);
+	vm_pin_argument(heap, &related);
+	vm_pin_local(heap, &target_value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The event and its target. */
 	*canceled = 0;
 	status = bind_event_prepare(window, target, interface, type, flags, &event_value, &target_value, &event);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* The pointer and the count of the clicks, for a mouse event. */
 	if (mouse != NULL) {
@@ -6481,13 +6504,13 @@ event_fire_covered(
 		event->detail = vm_value_int32(mouse->detail);
 	}
 	event->related = related;
-	vm_heap_barrier_value(window->realm->heap, &event->cell, related);
+	vm_heap_barrier_value(heap, &event->cell, related);
 
 	/* The dispatch. */
 	status = bind_dispatch_covered(cover, window, target_value, event_value, canceled);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }

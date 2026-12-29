@@ -2759,7 +2759,7 @@ view_pointer_button_run(
 	uint32_t contact)
 {
 	struct page_pointer pointer;
-	const struct dom_element *focused;
+	struct dom_element *focused;
 	float distance_x;
 	float distance_y;
 	const char *type;
@@ -2841,6 +2841,9 @@ view_pointer_button_run(
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
 		focused = page_focused_element(view->page);
+		error = vm_heap_add_root(view->page->heap, (struct vm_cell **)&focused);
+		if (error != 0)
+			return error;
 		if (contact != 0U) {
 			/* A tap's press or release: the mouse events only (the finger's pointer events were told). */
 			error = page_pointer_compat(view->page, pressed ? PAGE_POINTER_PRESS : PAGE_POINTER_RELEASE, contact, &pointer, &canceled);
@@ -2853,6 +2856,7 @@ view_pointer_button_run(
 		/* A listener of the press that moved the focus moved the keys, whatever a frame says of a press before. */
 		if (pressed && view->front != NULL && page_focused_element(view->page) != focused)
 			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
+		vm_heap_remove_root(view->page->heap, (struct vm_cell **)&focused);
 		if (error != 0)
 			return error;
 	}

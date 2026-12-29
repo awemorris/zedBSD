@@ -615,6 +615,17 @@ bind_run_inline_script_at(
 	uint32_t line,
 	uint32_t column)
 {
+	return bind_run_inline_script_at_covered(VM_COVER_NONE, window, script, line, column);
+}
+
+int
+bind_run_inline_script_at_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
+{
 	struct dom_attribute *attribute;
 	struct dom_attribute *type_attr;
 	struct dom_attribute *lang_attr;
@@ -727,7 +738,7 @@ bind_run_inline_script_at(
 	if (status == 0 && allowed)
 		status = bind_window_enter_script(window, script, &scope);
 	if (status == 0 && allowed) {
-		status = bind_run_script_at(window, text.data, text.length, "(document stream)", 1, trusted, line, column);
+		status = bind_run_script_at_covered(cover, window, text.data, text.length, "(document stream)", 1, trusted, line, column);
 		bind_window_leave_script(window, &scope);
 	}
 	wb_units_release(&text);

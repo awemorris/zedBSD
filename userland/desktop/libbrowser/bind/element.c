@@ -2619,7 +2619,7 @@ element_click(
 	/* Use the target document realm when a method is borrowed across windows (a template's contents, that of the document they are for). */
 	if (bind_document_window(element->node.document) != NULL)
 		window = bind_document_window(element->node.document);
-	status = bind_click(window, element);
+	status = bind_click_covered(vm_cover_native(realm, element_click), window, element);
 	if (status != 0)
 		return status;
 

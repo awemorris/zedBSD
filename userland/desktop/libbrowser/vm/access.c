@@ -179,7 +179,9 @@ static int access_descriptor_compatible(int extensible, int found, const struct 
 static int access_descriptor_allowed(const struct vm_object *object, int found, const struct vm_descriptor *current, const struct vm_descriptor *descriptor);
 static int access_descriptor_field(struct vm_realm *realm, const vm_value *object, unsigned which, uint32_t flag, struct vm_descriptor *descriptor, vm_value *value);
 static int access_descriptor_put(struct vm_realm *realm, const vm_value *object, unsigned which, const vm_value *value);
-static int access_get_receiver(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result);
+static int access_get_receiver(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result, int engine);
+static int access_property_get_as(struct vm_realm *realm, const vm_value *base, vm_key key, const vm_value *receiver, vm_value *result, int engine);
+static int access_get_global(struct vm_realm *realm, vm_key key, int for_typeof, vm_value *result, int engine);
 static int access_get_plain(vm_value base, vm_key key, vm_value *result);
 static PORTABLE_NOINLINE int access_get_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value *result);
 static PORTABLE_NOINLINE int access_set_general(struct vm_realm *realm, vm_value base, vm_key key, vm_value value, int strict);
@@ -438,6 +440,19 @@ vm_property_get_as(
 	const vm_value *receiver,
 	vm_value *result)
 {
+	return access_property_get_as(realm, base, key, receiver, result, 0);
+}
+
+/* Reads a property while counting native recursion depth; engine is nonzero only for bytecode/JIT reads holding no unpinned cells. */
+static int
+access_property_get_as(
+	struct vm_realm *realm,
+	const vm_value *base,
+	vm_key key,
+	const vm_value *receiver,
+	vm_value *result,
+	int engine)
+{
 	int is_object;
 	int status;
 
@@ -455,7 +470,7 @@ vm_property_get_as(
 
 	/* This native frame owns one property-operation depth until it returns. */
 	realm->property_depth++;
-	status = access_get_receiver(realm, base, key, receiver, result);
+	status = access_get_receiver(realm, base, key, receiver, result, engine);
 	realm->property_depth--;
 	if (status != 0) {
 		/* A failed read has no value. */
@@ -718,7 +733,7 @@ access_get_general(
 	/* A getter or a trap may run. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &base);
-	status = vm_property_get(realm, &base, key, result);
+	status = access_property_get_as(realm, &base, key, &base, result, 1);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -1108,7 +1123,7 @@ access_global_getter(
 	vm_pin_argument(realm->heap, &getter);
 	receiver = vm_value_cell(realm->global);
 	vm_pin_argument(realm->heap, &receiver);
-	status = vm_function_call(realm, &getter, &receiver, NULL, 0, result);
+	status = vm_function_call_engine(realm, &getter, &receiver, NULL, 0, result);
 	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
@@ -1145,7 +1160,7 @@ vm_get_global_cached(
 	/* A unit without a table reads the general way. */
 	cache = vm_code_cache(code, offset);
 	if (cache == NULL) {
-		status = vm_get_global(realm, key, for_typeof, result);
+		status = access_get_global(realm, key, for_typeof, result, 1);
 		return status;
 	}
 	heap = realm->heap;
@@ -1182,7 +1197,7 @@ vm_get_global_cached(
 	/* An instruction that has found nothing to remember again and again stops looking. */
 	if (access_global_given_up(cache, offset)) {
 		heap->ic_global_counts[2]++;
-		status = vm_get_global(realm, key, for_typeof, result);
+		status = access_get_global(realm, key, for_typeof, result, 1);
 		return status;
 	}
 	heap->ic_global_counts[1]++;
@@ -1199,7 +1214,7 @@ vm_get_global_cached(
 	}
 
 	/* A name the cache cannot hold: the general read. */
-	status = vm_get_global(realm, key, for_typeof, result);
+	status = access_get_global(realm, key, for_typeof, result, 1);
 	return status;
 }
 
@@ -2015,6 +2030,18 @@ vm_get_global(
 	int for_typeof,
 	vm_value *result)
 {
+	return access_get_global(realm, key, for_typeof, result, 0);
+}
+
+/* Reads a global name; engine is nonzero only for bytecode/JIT reads holding no unpinned cells. */
+static int
+access_get_global(
+	struct vm_realm *realm,
+	vm_key key,
+	int for_typeof,
+	vm_value *result,
+	int engine)
+{
 	struct vm_property property;
 	vm_value global;
 	size_t mark;
@@ -2054,7 +2081,7 @@ vm_get_global(
 	}
 
 	/* The property's value (through a getter). */
-	status = vm_property_get(realm, &global, key, result);
+	status = access_property_get_as(realm, &global, key, &global, result, engine);
 
 cleanup:
 	/* The realm alone holds its global object again. */
@@ -4478,7 +4505,8 @@ access_get_receiver(
 	const vm_value *base,
 	vm_key key,
 	const vm_value *receiver,
-	vm_value *result)
+	vm_value *result,
+	int engine)
 {
 	struct vm_property property;
 	struct vm_object *holder;
@@ -4569,7 +4597,10 @@ access_get_receiver(
 	if (callee == VM_VALUE_UNDEFINED) {
 		*result = VM_VALUE_UNDEFINED;
 	} else if (!access_fixed_getter(callee, *receiver, result)) {
-		status = vm_function_call(realm, &callee, receiver, NULL, 0, result);
+		if (engine)
+			status = vm_function_call_engine(realm, &callee, receiver, NULL, 0, result);
+		else
+			status = vm_function_call(realm, &callee, receiver, NULL, 0, result);
 	}
 
 cleanup:

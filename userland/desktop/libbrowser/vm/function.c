@@ -679,6 +679,30 @@ vm_function_call_from(
 }
 
 /*
+ * Calls a function from the engine's own bytecode or JIT instruction paths,
+ * which hold no unpinned fixed cell across the call, without altering the
+ * caller's cover or uncovered call count.
+ */
+int
+vm_function_call_engine(
+	struct vm_realm *realm,
+	const vm_value *callee,
+	const vm_value *this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	status = function_call(realm, callee, this_value, args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has what the function returned. */
+	return 0;
+}
+
+/*
  * Constructs an object for C code, counted as vm_function_call_from counts a
  * call.  Returns 0, VM_THROWN or an errno value.
  */
