@@ -1062,6 +1062,14 @@ vulkan_content_commit(
 	const VkSubmitInfo *submits);
 
 /* WSI helpers are called outside wire locks and own only presentation state. */
+int
+vulkan_wsi_display_prepare(
+	void);
+
+int
+vulkan_wsi_swapchain_prepare(
+	void);
+
 VkResult
 vulkan_wsi_queue_idle(
 	struct VkQueue_T *queue);

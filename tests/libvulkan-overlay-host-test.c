@@ -167,6 +167,15 @@ int
 main(
 	void)
 {
+	int error;
+
+	/* Initializes the monotonic overlay condition variable before running display cases. */
+	error = vulkan_wsi_display_prepare();
+	if (error != 0) {
+		printf("libvulkan-overlay-host-test: prepare failed (%d)\n", error);
+		return 1;
+	}
+
 	/* The cases, each from a fresh claim. */
 	case_primary_kept_until_adopted();
 	case_refused_overlay_reported();

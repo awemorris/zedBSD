@@ -413,8 +413,9 @@ static pthread_mutex_t display_overlay_mutex = PTHREAD_MUTEX_INITIALIZER;
  * Signals, under display_overlay_mutex, that a held change was made,
  * replaced, made ready or dropped, or that a watcher is to stop: primary
  * presents waiting for ready changes and the watchers wait on it.
+ * Initialized once with CLOCK_MONOTONIC by vulkan_wsi_display_prepare().
  */
-static pthread_cond_t display_overlay_condition = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t display_overlay_condition;
 
 /*
  * Nonzero once an overlay surface was claimed while the overlay log's
@@ -514,6 +515,40 @@ const struct vulkan_wsi_platform_ops vulkan_wsi_display_platform = {
 	NULL, NULL, NULL,
 	NULL, display_layouts
 };
+
+/*
+ * Initializes the overlay condition variable with the monotonic clock.
+ *
+ * Must be called once before any overlay wait or broadcast runs.
+ */
+int
+vulkan_wsi_display_prepare(
+	void)
+{
+	pthread_condattr_t attributes;
+	int error;
+
+	/* Allocates condition-variable attributes so the clock can be configured. */
+	error = pthread_condattr_init(&attributes);
+	if (error != 0)
+		return error;
+
+	/* Binds timed waits on the overlay condition variable to the monotonic clock. */
+	error = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
+	if (error != 0) {
+		pthread_condattr_destroy(&attributes);
+		return error;
+	}
+
+	/* Initializes the overlay condition variable using the monotonic-clock attributes. */
+	error = pthread_cond_init(&display_overlay_condition, &attributes);
+	pthread_condattr_destroy(&attributes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: timed overlay waits use the monotonic clock. */
+	return 0;
+}
 
 /*
  * Gives the placement an exported image needs for an overlay plane of a
@@ -4470,7 +4505,7 @@ display_overlay_ready_wait_locked(
 		/* Sleeps until a change is made ready, replaced or dropped, or the second ends. */
 		deadline.tv_sec = (time_t)(limit / 1000000000ULL);
 		deadline.tv_nsec = (long)(limit % 1000000000ULL);
-		status = pthread_cond_clockwait(&display_overlay_condition, &display_overlay_mutex, CLOCK_MONOTONIC, &deadline);
+		status = pthread_cond_timedwait(&display_overlay_condition, &display_overlay_mutex, &deadline);
 		if (status != 0 &&
 		    status != ETIMEDOUT &&
 		    status != EINTR)
@@ -4848,7 +4883,7 @@ display_overlay_watch(
 		} else {
 			deadline.tv_sec = (time_t)(earliest / 1000000000ULL);
 			deadline.tv_nsec = (long)(earliest % 1000000000ULL);
-			(void)pthread_cond_clockwait(&display_overlay_condition, &display_overlay_mutex, CLOCK_MONOTONIC, &deadline);
+			(void)pthread_cond_timedwait(&display_overlay_condition, &display_overlay_mutex, &deadline);
 		}
 	}
 

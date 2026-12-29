@@ -277,6 +277,7 @@ vulkan_wsi_display_node_hotplug(
 		}
 
 		/* Asks the node for a fence its next topology change signals. */
+		fd = -1;
 		native_error = node_hotplug_register(node, &fd);
 		if (native_error == EOPNOTSUPP || native_error == ENODEV) {
 			/* A node without topology events, or a withdrawn one, reports no hotplug. */
@@ -371,6 +372,7 @@ vulkan_wsi_display_node_overlay_lost(
 		}
 
 		/* An open of the node of the fence's own, its topology acknowledged. */
+		fd = -1;
 		native_error = node_overlay_open(node, &fd);
 		if (native_error == EOPNOTSUPP || native_error == ENODEV || native_error == ENOENT) {
 			/* A node without display events, or a withdrawn one, tells of no lost overlay. */
