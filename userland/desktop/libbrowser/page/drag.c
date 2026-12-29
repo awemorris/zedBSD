@@ -90,6 +90,7 @@ page_drag_start(
 	unsigned left;
 	int connected;
 	int canceled;
+	int answer;
 	int error;
 
 	/* Only a program that takes drags, and one drag at a time. */
@@ -113,6 +114,17 @@ page_drag_start(
 	if (error != 0 || page->drag.store == NULL) {
 		page_drag_forget(page);
 		return error;
+	}
+
+	/* A selection dragged is kept as a range, for a move to take out and a drop not to land in. */
+	if (forms != NULL) {
+		window = page_input_window(page, node);
+		error = bind_selection_point(window, node, 0, node, BIND_SELECT_DRAG_KEEP, &answer);
+		if (error != 0) {
+			page_drag_forget(page);
+			return error;
+		}
+		page->drag.kept = answer == BIND_SELECT_DONE;
 	}
 
 	/* dragstart, whose listeners may write the data. */
@@ -548,7 +560,7 @@ drag_last(
 /*
  * Finds what a drop at the pointer would go into, and the action: a text
  * control that takes typing, or the editing host under the pointer when the
- * point is outside the selection dragged.  For a host, the point is kept as
+ * point is outside what is dragged.  For a host, the point is kept as
  * where the drop lands (BIND_SELECT_DRAG_POINT).
  */
 static int
@@ -608,7 +620,7 @@ drag_target_at(
 		if (plain == NULL && (!rich || markup == NULL))
 			return 0;
 
-		/* Not into the selection dragged. */
+		/* Not into what is dragged. */
 		error = drag_outside_selection(page, pointer, host, &outside);
 		if (error != 0 || !outside)
 			return error;
@@ -627,7 +639,8 @@ drag_target_at(
 
 /*
  * Finds the boundary point of an editing host nearest the pointer and keeps
- * it as where a drop would land; *outside says it is not inside the selection.
+ * it as where a drop would land; *outside says it is not inside what is
+ * dragged.
  */
 static int
 drag_outside_selection(
@@ -636,6 +649,8 @@ drag_outside_selection(
 	struct dom_element *host,
 	int *outside)
 {
+	struct bind_window *window;
+	struct bind_window *dragging;
 	struct dom_node *node;
 	struct layout_tree *tree;
 	layout_unit left;
@@ -645,6 +660,7 @@ drag_outside_selection(
 	size_t offset;
 	int found;
 	int answer;
+	int how;
 	int error;
 
 	/* The layout of the host's document (an iframe's is placed on the page apart). */
@@ -666,8 +682,17 @@ drag_outside_selection(
 	if (offset > 0xffffffffU)
 		return 0;
 
-	/* The prelude keeps it, and tells whether it is in the selection. */
-	error = bind_selection_point(page_input_window(page, node), node, (uint32_t)offset, node, BIND_SELECT_DRAG_POINT, &answer);
+	/* What was dragged out of the point's window is not dropped into. */
+	window = page_input_window(page, node);
+	how = BIND_SELECT_DRAG_POINT;
+	if (page->drag.kept && page->drag.node != NULL) {
+		dragging = page_input_window(page, page->drag.node);
+		if (dragging == window)
+			how |= BIND_SELECT_DRAG_OWN;
+	}
+
+	/* The prelude keeps the point, and tells whether it is in what is dragged. */
+	error = bind_selection_point(window, node, (uint32_t)offset, node, how, &answer);
 	if (error != 0)
 		return error;
 	*outside = answer == BIND_SELECT_DONE;
@@ -772,11 +797,19 @@ drag_move_out(
 	struct page *page,
 	unsigned action)
 {
+	struct bind_window *window;
+	int answer;
 	int error;
 
-	/* Only a move out of a host. */
-	if (action != BROWSER_DRAG_MOVE || page->drag.source == NULL)
+	/* Only a move out of a host, of the selection kept at the start. */
+	if (action != BROWSER_DRAG_MOVE || page->drag.source == NULL || !page->drag.kept)
 		return 0;
+
+	/* What was dragged is selected again; nothing of it left takes nothing out. */
+	window = page_input_window(page, &page->drag.source->node);
+	error = bind_selection_point(window, &page->drag.source->node, 0, &page->drag.source->node, BIND_SELECT_DRAG_TAKE, &answer);
+	if (error != 0 || answer != BIND_SELECT_DONE)
+		return error;
 	error = page_editing_drag_out(page, page->drag.source);
 	if (error != 0)
 		return error;

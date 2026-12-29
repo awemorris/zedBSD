@@ -834,7 +834,9 @@ struct page_selecting {
  * data its events give (NULL: it fires none); the operations the source
  * allows (BROWSER_DRAG_* together); a number that changes with each session
  * and is never cleared; and the place of the pointer the drag saw last, in
- * struct page_pointer's units.  source, node and store are roots of the heap.
+ * struct page_pointer's units; and whether the selection dragged is kept by
+ * the prelude of the node's window (BIND_SELECT_DRAG_KEEP).  source, node and
+ * store are roots of the heap.
  */
 struct page_drag {
 	int active;
@@ -848,6 +850,7 @@ struct page_drag {
 	int client_x;
 	int client_y;
 	unsigned modifiers;
+	int kept;
 };
 
 /* What a drag in a text control takes at a time. */
