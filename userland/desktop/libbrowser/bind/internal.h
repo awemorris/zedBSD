@@ -1998,6 +1998,10 @@ int bind_trusted_apply(struct vm_realm *realm, struct dom_document *document, co
 int bind_trusted_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Judges a string that eval or a Function constructor makes into code: 0 lets it be compiled, VM_THROWN has thrown the EvalError. */
 int bind_trusted_compile(struct vm_realm *realm, struct dom_document *document, const struct vm_string *source, int function);
+/* Judges the value given to an attribute of an element (its namespace a DOM_NS_*, its local name) by the rules of the element's window; prefix starts the exception's message.  The caller has pinned value. */
+int bind_trusted_attribute(struct vm_realm *realm, struct dom_element *element, int ns, const struct vm_string *name, const char *prefix, vm_value *value);
+/* The same for a property that reflects the attribute; one that takes a plain string is left. */
+int bind_trusted_property(struct vm_realm *realm, struct dom_element *element, int tag, const char *attribute, vm_value *value);
 /* Puts trustedTypes on the window's global object (0 or ENOMEM). */
 int bind_trusted_install(struct bind_window *window);
 /* The natives of the group "trusted-types" (trusted-types.c). */

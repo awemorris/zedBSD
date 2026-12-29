@@ -80,7 +80,8 @@ static int element_remove_attribute(struct vm_realm *realm, vm_value this_value,
 static int element_has_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_has_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_get_attribute_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int element_attribute_put(struct vm_realm *realm, struct dom_element *element, vm_value name, vm_value value);
+static int element_attribute_put(struct vm_realm *realm, struct dom_element *element, vm_value name, vm_value value, int judge);
+static int element_attribute_judge(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value given, vm_value *value);
 static int element_attribute_drop(struct vm_realm *realm, struct dom_element *element, vm_value name);
 static int element_attribute_toggle(struct vm_realm *realm, struct dom_element *element, vm_value name, int given, int force, int *present);
 static int element_toggle_attribute(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1157,7 +1158,7 @@ element_hidden_set(
 	if (remove)
 		status = element_attribute_drop(realm, element, pair[0]);
 	else
-		status = element_attribute_put(realm, element, pair[0], pair[1]);
+		status = element_attribute_put(realm, element, pair[0], pair[1], 0);
 
 cleanup:
 	/* Both temporary arguments leave the root set on every outcome. */
@@ -2105,7 +2106,7 @@ details_open_set(
 		goto cleanup;
 	registered++;
 	if (open)
-		status = element_attribute_put(realm, element, pair[0], pair[1]);
+		status = element_attribute_put(realm, element, pair[0], pair[1], 0);
 	else
 		status = element_attribute_drop(realm, element, pair[0]);
 	if (status == 0 && was_open != open)
@@ -2174,7 +2175,7 @@ element_set_attribute(
 	status = element_this(realm, this_value, &element);
 	if (status != 0)
 		return status;
-	status = element_attribute_put(realm, element, js_argument(args, count, 0), js_argument(args, count, 1));
+	status = element_attribute_put(realm, element, js_argument(args, count, 0), js_argument(args, count, 1), 1);
 	if (status != 0)
 		return status;
 
@@ -2185,24 +2186,30 @@ element_set_attribute(
 /*
  * Sets an attribute of an element, adding it when needed.  The name and the
  * value are any values, converted in this order; a name that is empty throws.
+ * judge is nonzero for setAttribute, whose value a document that requires
+ * trusted values judges.
  */
 static int
 element_attribute_put(
 	struct vm_realm *realm,
 	struct dom_element *element,
 	vm_value name,
-	vm_value value)
+	vm_value value,
+	int judge)
 {
 	struct dom_attribute *attribute;
 	struct vm_string *atom;
 	struct vm_string *text;
+	vm_value given;
 	size_t mark;
 	int status;
 
-	/* The two values, and in their places what they are converted to. */
+	/* The two values, and in their places what they are converted to; the value given is kept for a sink. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_argument(realm->heap, &name);
 	vm_pin_argument(realm->heap, &value);
+	vm_pin_local(realm->heap, &given);
+	given = value;
 	status = element_attribute_name(realm, element, name, &atom);
 	if (status != 0)
 		goto cleanup;
@@ -2236,6 +2243,14 @@ element_attribute_put(
 		goto cleanup;
 	}
 
+	/* A document that requires trusted values judges what setAttribute gives an attribute that takes one; script may run. */
+	if (judge) {
+		status = element_attribute_judge(realm, element, atom, given, &value);
+		if (status != 0)
+			goto cleanup;
+		text = (struct vm_string *)vm_value_as_cell(value);
+	}
+
 	/* An attribute of a namespace that this qualified name names takes the value in place; else the element's own does. */
 	attribute = dom_element_find_attribute_qualified(element, atom, 0);
 	if (attribute != NULL && attribute->ns != DOM_NS_NONE)
@@ -2247,6 +2262,64 @@ cleanup:
 	/* Succeeded or failed: the values are the caller's again. */
 	vm_pin_leave(realm->heap, mark);
 	return status;
+}
+
+/*
+ * Judges the value setAttribute gives the attribute of a qualified name, for a
+ * window that requires trusted values: the attribute of that name the element
+ * has, else one of no namespace, is judged with the value given (a trusted
+ * value) or the string it was converted to, which *value holds, and the string
+ * to set takes its place.  value is a slot the caller has pinned.  Returns 0,
+ * VM_THROWN or an error number.
+ */
+static int
+element_attribute_judge(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct vm_string *name,
+	vm_value given,
+	vm_value *value)
+{
+	const struct vm_string *local;
+	struct dom_attribute *attribute;
+	struct bind_window *window;
+	vm_value judged;
+	vm_value string;
+	size_t mark;
+	int is_trusted;
+	int is_string;
+	int kind;
+	int ns;
+	int status;
+
+	/* A window that requires nothing is not asked, and nothing is looked up for it. */
+	window = bind_document_window(element->node.document);
+	if (window == NULL || !window->trusted_required)
+		return 0;
+
+	/* The attribute the name stands for. */
+	local = name;
+	ns = DOM_NS_NONE;
+	attribute = dom_element_find_attribute_qualified(element, name, 0);
+	if (attribute != NULL && attribute->ns != DOM_NS_NONE) {
+		local = attribute->name;
+		ns = attribute->ns;
+	}
+
+	/* A trusted value is judged as it is; anything else by the string it was converted to, once. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &judged);
+	judged = *value;
+	is_trusted = bind_trusted_value(given, &kind, &string);
+	if (is_trusted)
+		judged = given;
+	status = bind_trusted_attribute(realm, element, ns, local, "Failed to execute 'setAttribute' on 'Element'", &judged);
+
+	/* An attribute that takes a plain string leaves a trusted value as it is, and the converted string stands. */
+	is_string = vm_value_is_string(judged);
+	if (status == 0 && is_string)
+		*value = judged;
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* Removes an attribute (removeAttribute). */
@@ -2510,7 +2583,7 @@ element_attribute_toggle(
 	/* Otherwise the attribute is added with an empty value. */
 	status = bind_string(realm, "", &empty);
 	if (status == 0)
-		status = element_attribute_put(realm, element, name, empty);
+		status = element_attribute_put(realm, element, name, empty, 0);
 
 cleanup:
 	/* Succeeded or failed: the name is the caller's again. */
@@ -2983,7 +3056,7 @@ script_async_set(
 
 	/* The requested Boolean chooses addition or removal. */
 	if (asynchronous) {
-		status = element_attribute_put(realm, element, pair[0], pair[1]);
+		status = element_attribute_put(realm, element, pair[0], pair[1], 0);
 	} else {
 		status = element_attribute_drop(realm, element, pair[0]);
 	}

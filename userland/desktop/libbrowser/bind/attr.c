@@ -400,7 +400,16 @@ bind_set_attribute_ns(
 	struct vm_string *fixed_local;
 	struct vm_cell *roots[5];
 	vm_value given;
+	vm_value judged;
+	vm_value held;
+	vm_value string;
+	size_t mark;
 	unsigned registered;
+	int is_trusted;
+	int is_string;
+	int equal;
+	int kind;
+	int ns;
 	int status;
 
 	/* The element and the three arguments the IDL requires. */
@@ -464,6 +473,39 @@ bind_set_attribute_ns(
 		goto cleanup;
 	}
 	roots[4] = &fixed_local->cell;
+
+	/*
+	 * A document that requires trusted values judges what an attribute that takes one is given: a trusted value as it
+	 * is, anything else by its string.  Script may run, so the namespace is taken from its root again after.
+	 */
+	ns = DOM_NS_NONE;
+	if (uri != NULL) {
+		ns = DOM_NS_OTHER;
+		equal = vm_string_equal_ascii(uri, "http://www.w3.org/1999/xlink");
+		if (equal)
+			ns = DOM_NS_XLINK;
+	}
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &judged);
+	vm_pin_local(realm->heap, &held);
+	held = args[2];
+	judged = vm_value_cell(value);
+	is_trusted = bind_trusted_value(held, &kind, &string);
+	if (is_trusted)
+		judged = held;
+	status = bind_trusted_attribute(realm, element, ns, fixed_local, "Failed to execute 'setAttributeNS' on 'Element'", &judged);
+
+	/* An attribute that takes a plain string leaves a trusted value as it is, and the converted string stands. */
+	is_string = vm_value_is_string(judged);
+	if (status == 0 && is_string) {
+		value = (struct vm_string *)vm_value_as_cell(judged);
+		roots[2] = &value->cell;
+	}
+	vm_pin_leave(realm->heap, mark);
+	if (status != 0)
+		goto cleanup;
+	if (uri != NULL)
+		uri = (struct vm_string *)roots[0];
 
 	/* The attribute is set, or added with the prefix. */
 	status = dom_element_set_attribute_uri(element, uri, fixed_prefix, fixed_local, value);
