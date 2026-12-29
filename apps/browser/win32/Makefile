@@ -55,8 +55,8 @@ WIN32_COMMON_CFLAGS := -std=gnu11 -O2 -g -Wall -Wextra -MMD -MP \
 	-D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE \
 	-I. -Iapps/keiland/include -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	-I$(MIKUSCAPE_WIN32_OBJ)/include
-# LIBBROWSER_HEAP=new builds the engine with the heap of vm/cell.h; old, which it is without it, with the one of vm/heap.c.
-ifeq ($(LIBBROWSER_HEAP),new)
+# LIBBROWSER_HEAP=old builds the engine with the heap of vm/heap.c; new, which it is without it, with the one of vm/cell.h.
+ifneq ($(LIBBROWSER_HEAP),old)
 WIN32_COMMON_CFLAGS += -DVM_HEAP_NEW=1
 endif
 WIN32_CFLAGS := $(WIN32_COMMON_CFLAGS) -Wno-unknown-warning-option -Wno-maybe-uninitialized -Werror
@@ -599,7 +599,7 @@ $(MIKUSCAPE_WIN32_OBJ)/build-commit: FORCE
 $(LIBBROWSER_CORE_OBJECTS) $(JIT_UNWIND_TEST_OBJECTS): $(MIKUSCAPE_WIN32_OBJ)/engine-heap
 $(MIKUSCAPE_WIN32_OBJ)/engine-heap: FORCE
 	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(if $(filter new,$(LIBBROWSER_HEAP)),new,old)' > $@.new
+	@printf '%s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),old,new)' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
 -include $(MIKUSCAPE_WIN32_LAYER_OBJECTS:.o=.d) $(LIBBROWSER_CORE_OBJECTS:.o=.d) $(LIBMEDIA_CORE_OBJECTS:.o=.d) \
