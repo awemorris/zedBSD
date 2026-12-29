@@ -1259,6 +1259,8 @@ struct page {
 	size_t fonts_expected;
 	/* Set while gathering sheets for a scratch engine so the page's active web font list stays unchanged. */
 	int fonts_apart;
+	/* Set while gathering a sheet inside a shadow tree so its @font-face rules stay out of document.fonts. */
+	int fonts_in_shadow;
 	/* Set when the listed web faces or their order changed and must be pushed to the text system. */
 	int fonts_reorder;
 	uint32_t styling;
@@ -1909,7 +1911,10 @@ int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
 int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
-int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id, int start);
+int page_fonts_list(void *context, struct dom_document *document, struct wb_vector *faces);
+int page_fonts_describe(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
+int page_fonts_matching(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, struct wb_vector *ids);
 int page_fonts_watch(void *context, struct dom_document *document);
 int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);

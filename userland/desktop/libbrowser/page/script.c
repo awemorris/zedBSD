@@ -2106,6 +2106,9 @@ page_start_scripts(
 	host.fonts_declare = page_fonts_declare;
 	host.fonts_drop = page_fonts_drop;
 	host.fonts_state = page_fonts_state;
+	host.fonts_list = page_fonts_list;
+	host.fonts_describe = page_fonts_describe;
+	host.fonts_matching = page_fonts_matching;
 	host.fonts_watch = page_fonts_watch;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
