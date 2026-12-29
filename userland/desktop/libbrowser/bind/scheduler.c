@@ -35,6 +35,8 @@ static int scheduler_native_enqueue(struct vm_realm *realm, vm_value this_value,
 static int scheduler_native_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_reprioritise(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_native_priority_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int scheduler_native_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int scheduler_native_set_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int scheduler_before(const struct bind_task *first, const struct bind_task *second);
 static int scheduler_push(struct bind_window *window, const struct bind_task *task);
@@ -48,6 +50,8 @@ const struct bind_group_native bind_scheduler_group_natives[] = {
 	{ "active", 0, scheduler_native_active },
 	{ "reprioritise", 2, scheduler_native_reprioritise },
 	{ "priorityEvent", 1, scheduler_native_priority_event },
+	{ "state", 0, scheduler_native_state },
+	{ "setState", 1, scheduler_native_set_state },
 	{ NULL, 0, NULL }
 };
 
@@ -200,6 +204,9 @@ bind_scheduler_run_covered(
 	if (realm->managed)
 		vm_keep(&kept_realm, realm);
 	status = vm_function_call_covered(cover, realm, &run, &this_value, NULL, 0U, &returned);
+
+	/* The task's state was for its script alone: the microtasks it asked for have their own copy, and what runs next has none. */
+	vm_set_task_state(realm->heap, VM_VALUE_UNDEFINED);
 	status = bind_callback_status(window, status, "a scheduled task");
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
@@ -494,6 +501,45 @@ scheduler_native_priority_event(
 
 	/* Succeeded: the event is made. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* state(): the state of the task whose script runs, undefined for none. */
+static int
+scheduler_native_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The engine carries it with each microtask. */
+	*result = vm_task_state(realm->heap);
+
+	/* Succeeded: the state is read. */
+	return 0;
+}
+
+/* setState(value): the state the script that runs now, and the microtasks it asks for, have. */
+static int
+scheduler_native_set_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	/* The heap's trace marks what it holds. */
+	*result = VM_VALUE_UNDEFINED;
+	vm_set_task_state(realm->heap, js_argument(args, count, 0));
+
+	/* Succeeded: the state is put. */
+	return 0;
 }
 
 /* Whether a task runs before another: the higher rank, and the older one of the same rank. */

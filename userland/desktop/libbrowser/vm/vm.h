@@ -1331,13 +1331,15 @@ struct vm_realm {
  * argument.  realm is the realm the job runs in (the one of the handler
  * it calls), and VM_VALUE_EMPTY as callback marks a job that was dropped.
  * incumbent is the realm of the script that queued it (NULL for none), the
- * incumbent while it runs unless a script runs in it.
+ * incumbent while it runs unless a script runs in it.  task_state is the
+ * state of the task it was asked for in, the heap's while it runs.
  */
 struct vm_job {
 	vm_value callback;
 	vm_value argument;
 	struct vm_realm *realm;
 	struct vm_realm *incumbent;
+	vm_value task_state;
 };
 
 /*
@@ -1743,6 +1745,8 @@ void vm_realm_destroy(struct vm_realm *realm);
 /* Puts right the realm's own references to objects that were replaced since they were stored, which a collection does as well. */
 void vm_realm_follow(struct vm_realm *realm);
 int vm_enqueue_job(struct vm_realm *realm, vm_value callback, vm_value argument);
+vm_value vm_task_state(const struct vm_heap *heap);
+void vm_set_task_state(struct vm_heap *heap, vm_value state);
 int vm_run_jobs(struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 size_t vm_jobs_pending(const struct vm_heap *heap);
 int vm_jobs_running(const struct vm_heap *heap);

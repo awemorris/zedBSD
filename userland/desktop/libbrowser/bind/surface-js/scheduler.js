@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Zlib
 
 (function (host) {
-  // Prioritized task scheduling: the Scheduler object (Scheduler.postTask), TaskController and TaskSignal.  The queue
+  // Prioritized task scheduling: the Scheduler object (Scheduler.postTask and Scheduler.yield), TaskController and TaskSignal.  The queue
   // of waiting tasks and their order against the timers are the engine's (bind/scheduler.c, bind/timer.c); this group
   // reads a call's options as Chromium does, queues the task, runs the page's function when its turn comes, and keeps
   // each TaskSignal's priority.  The source names no global and calls no method of a built-in prototype: the promises
@@ -11,6 +11,10 @@
   //
   // The records are in one WeakMap for all the frames of a page: a signal of one frame's controller is read by
   // another's postTask, and a change of its priority reaches the tasks every frame queued with it.
+  //
+  // While a task's function runs, the engine holds the task's state ({ signal, priority }, priority null when it is the
+  // signal's and follows it) and gives it to each microtask asked for meanwhile: so a yield after an await still knows
+  // its task.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -147,7 +151,8 @@
     entry.onAbort = undefined;
   }
 
-  // Runs a task whose turn has come: the page's function, then the promise.
+  // Runs an entry whose turn has come: the page's function and then the promise, or (a continuation, which has no
+  // function: undefined) the promise alone.
   function runEntry(entry) {
     var callback = entry.callback;
     var value;
@@ -158,7 +163,13 @@
       entry.reject(support.reason(entry.signal));
       return;
     }
+    if (callback === undefined) {
+      unlisten(entry);
+      entry.resolve(undefined);
+      return;
+    }
     try {
+      host.setState(entry.state);
       value = support.callAs(entry.by, callback, undefined);
     } catch (error) {
       unlisten(entry);
@@ -173,7 +184,7 @@
   // Queues an entry in the queue: with the priority a signal it follows has now.
   function enqueue(entry, run) {
     var rank = entry.rank;
-    if (entry.follows !== undefined) rank = RANKS[entry.follows.priority];
+    if (entry.follows !== undefined) rank = RANKS[entry.follows.priority] + entry.step;
     host.enqueue(run, rank, entry.group);
   }
 
@@ -187,6 +198,25 @@
       return;
     }
     enqueue(entry, run);
+  }
+
+  // Gives an entry the priority of its TaskSignal, whose changes it then follows.
+  function follow(entry, signal, followed) {
+    entry.follows = followed;
+    entry.group = groupOf(signal, followed);
+  }
+
+  // Listens to an entry's signal, which ends it at once, and queues it.
+  function submit(entry, delay) {
+    var signal = entry.signal;
+    if (signal !== undefined) {
+      entry.onAbort = function () {
+        entry.callback = null;
+        entry.reject(support.reason(signal));
+      };
+      support.addAbort(signal, entry.onAbort);
+    }
+    queueEntry(entry, delay);
   }
 
   // postTask for the tasks of this group.
@@ -211,24 +241,49 @@
       reject: reject,
       rank: RANKS[chosen.priority === undefined ? 'user-visible' : chosen.priority],
       follows: undefined,
-      group: 0
+      group: 0,
+      step: 0,
+      state: { __proto__: null, signal: signal, priority: chosen.priority === undefined ? 'user-visible' : chosen.priority }
     };
     // Without a priority of its own the task has its TaskSignal's, and follows its changes.
     if (chosen.priority === undefined && signal !== undefined) {
       followed = signalRecord(signal);
       if (followed !== undefined) {
-        entry.follows = followed;
-        entry.group = groupOf(signal, followed);
+        follow(entry, signal, followed);
+        entry.state.priority = null;
       }
     }
-    if (signal !== undefined) {
-      entry.onAbort = function () {
-        entry.callback = null;
-        reject(support.reason(signal));
-      };
-      support.addAbort(signal, entry.onAbort);
+    submit(entry, chosen.delay);
+  }
+
+  // yield for this group: the rest of the script that called it, with its task's priority and signal, ahead of the
+  // new tasks of that priority.
+  function resume(resolve, reject) {
+    var state, signal, priority, entry;
+    if (!host.active()) throw host.domException('NotSupportedError', `${prefix('yield')}${support.detached}`);
+    state = host.state();
+    signal = state === undefined ? undefined : state.signal;
+    if (signal !== undefined && support.aborted(signal)) {
+      reject(support.reason(signal));
+      return;
     }
-    queueEntry(entry, chosen.delay);
+    priority = state === undefined ? 'user-visible' : state.priority;
+    entry = {
+      __proto__: null,
+      callback: undefined,
+      by: undefined,
+      signal: signal,
+      onAbort: undefined,
+      resolve: resolve,
+      reject: reject,
+      rank: RANKS[priority === null ? 'user-visible' : priority] + 1,
+      follows: undefined,
+      group: 0,
+      step: 1,
+      state: undefined
+    };
+    if (priority === null) follow(entry, signal, signalRecord(signal));
+    submit(entry, 0);
   }
 
   // The signals of a WebIDL sequence<AbortSignal>.
@@ -310,7 +365,7 @@
   function getScheduler() {
     if (scheduler === null) {
       scheduler = create(host.prototype('Scheduler'));
-      call(weakMapSet, records, scheduler, { __proto__: null, kind: 'scheduler', post: post });
+      call(weakMapSet, records, scheduler, { __proto__: null, kind: 'scheduler', post: post, resume: resume });
       host.brand(scheduler, 'Scheduler');
     }
     return scheduler;
@@ -327,6 +382,11 @@
         var given = arguments.length - 1;
         return new support.Promise(function (resolve, reject) {
           need(receiver, 'postTask').post(resolve, reject, given, callback, value);
+        });
+      },
+      yield: function (receiver) {
+        return new support.Promise(function (resolve, reject) {
+          need(receiver, 'yield').resume(resolve, reject);
         });
       }
     },

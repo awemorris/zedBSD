@@ -1,0 +1,27 @@
+<!DOCTYPE html><div id=d></div><iframe id=fr></iframe><script>
+function show(v){return Array.isArray(v)?v.join():String(v)}
+const P=(n,v)=>console.log('TT '+n+' = '+show(v)),W=ms=>new Promise(r=>setTimeout(r,ms)),s=scheduler;
+const T=async(n,f)=>{let v;try{v=await f()}catch(e){v='REJECT '+(e&&e.name||typeof e)+': '+(e&&e.message!==undefined?e.message:e)}P(n,v)};
+let ord=[];const X=n=>()=>{ord.push(n)};
+const O=async(n,f)=>{ord=[];await f();await W(40);P(n,ord)};
+(async()=>{
+await T('names',()=>Object.getOwnPropertyNames(Scheduler.prototype)+Scheduler.prototype.yield.length);await T('receiver yield',()=>Scheduler.prototype.yield.call({}));await T('yield val',()=>s.yield());
+await O('yield order',async()=>{await s.postTask(async()=>{s.postTask(X('ub'),{priority:'user-blocking'});s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});ord.push('y0');await s.yield();ord.push('y1');await s.yield();ord.push('y2')})});
+await O('yield top',async()=>{setTimeout(X('t0'));await s.yield();ord.push('yielded')});
+await T('inherit abort',async()=>{const k=new TaskController();let q;const w=s.postTask(async()=>{setTimeout(()=>k.abort('zz'),5);await W(10);await s.yield();q=1},{signal:k.signal});await w;return q});await T('inherit abort2',async()=>{const k=new TaskController();return s.postTask(async()=>{const y=s.yield();k.abort('zz');await y;return 'done'},{signal:k.signal})});
+await T('no state left',async()=>{const k=new AbortController();await s.postTask(()=>{k.abort('zz')},{signal:k.signal}).catch(()=>0);await s.yield();return 'free'});
+await O('two at once',async()=>{const f=async n=>{for(let i=0;i<3;i++){await s.yield();ord.push(n+i)}};await Promise.all([s.postTask(()=>f('a')),s.postTask(()=>f('b'),{priority:'background'}),s.postTask(()=>f('c'),{priority:'user-blocking'})])});
+await T('frame between yields',async()=>{let end=performance.now()+300,f=0,on=true;const r=()=>{f++;if(on)requestAnimationFrame(r)};requestAnimationFrame(r);while(performance.now()<end){const t=performance.now();while(performance.now()-t<4);await s.yield()}on=false;return f>=3});
+await O('yield many',async()=>{const f=async n=>{for(let i=0;i<3;i++){ord.push(n+i);await s.yield()}};s.postTask(()=>f('a'));s.postTask(()=>f('b'))});
+await O('yield bg in queueMicrotask',async()=>{s.postTask(()=>{s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});queueMicrotask(async()=>{await s.yield();ord.push('y')})},{priority:'background'})});
+await O('yield bg in then',async()=>{s.postTask(()=>{s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});Promise.resolve().then(async()=>{await s.yield();ord.push('y')})},{priority:'background'})});
+await O('yield bg in timer',async()=>{s.postTask(()=>{setTimeout(async()=>{s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});await s.yield();ord.push('y')})},{priority:'background'})});
+await O('yield bg in event',async()=>{s.postTask(()=>{d.onclick=async()=>{await s.yield();ord.push('y')};s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});d.click()},{priority:'background'})});
+await O('yield bg after timer await',async()=>{s.postTask(async()=>{await W(5);s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});await s.yield();ord.push('y')},{priority:'background'})});
+await O('yield bg after fetch await',async()=>{s.postTask(async()=>{await fetch('x.txt').catch(()=>0);s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});await s.yield();ord.push('y')},{priority:'background'});await W(100)});
+await O('yield bg nested task',async()=>{s.postTask(()=>{s.postTask(async()=>{s.postTask(X('uv'));s.postTask(X('bg'),{priority:'background'});await s.yield();ord.push('y')})},{priority:'background'})});
+await O('yield signal priority changed',async()=>{const c=new TaskController({priority:'background'});s.postTask(async()=>{s.postTask(X('uv'));c.setPriority('user-blocking');await s.yield();ord.push('y')},{signal:c.signal})});
+await O('continuation reprioritised',async()=>{const c=new TaskController({priority:'user-blocking'});s.postTask(async()=>{const y=s.yield();s.postTask(X('uv'));c.setPriority('background');await y;ord.push('y')},{signal:c.signal})});
+await T('yield aborted already',async()=>{const c=new TaskController();return s.postTask(async()=>{c.abort('gone');await s.yield();return 'no'},{signal:c.signal})});
+await T('yield aborted caught',async()=>{const c=new AbortController();let q;await s.postTask(async()=>{c.abort('gone');try{await s.yield()}catch(e){q='caught '+e}},{signal:c.signal}).catch(()=>0);return q});
+console.log('TT DONE')})()</script>
