@@ -157,7 +157,7 @@ PAGES = {
     "twice": "<script nonce=stub>var to = %s; location.href = to; setTimeout(function () { location.href = to; }, 0);"
              "</script>",
     "keys": "<script nonce=stub>console.log('page ' + location.pathname.replace(/[/][0-9]+$/, ''));"
-            " addEventListener('keydown', function (e) {" if (e.key === 'n') location.href = %s; if (e.key === 'b') history.back(); });</script>",
+            " addEventListener('keydown', function (e) { if (e.key === 'n') location.href = %s; if (e.key === 'b') history.back(); });</script>",
 }
 
 
