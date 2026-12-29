@@ -46,8 +46,34 @@
     utcLong: '協定世界時',
     zeroShort: 'GMT+0',
     zeroLong: 'グリニッジ標準時',
-    short: { 'Asia/Tokyo': 'JST' },
-    long: { 'Asia/Tokyo': '日本標準時' }
+    // The names of the metazones: [standard, daylight saving].  A zone without a short name is written as its offset.
+    short: { 'japan': ['JST', 'JDT'] },
+    long: {
+      'alaska': ['アラスカ標準時', 'アラスカ夏時間'],
+      'australian-eastern': ['オーストラリア東部標準時', 'オーストラリア東部夏時間'],
+      'australian-western': ['オーストラリア西部標準時', 'オーストラリア西部夏時間'],
+      'brasilia': ['ブラジリア標準時', 'ブラジリア夏時間'],
+      'central': ['米国中部標準時', '米国中部夏時間'],
+      'central-european': ['中央ヨーロッパ標準時', '中央ヨーロッパ夏時間'],
+      'china': ['中国標準時', '中国夏時間'],
+      'eastern': ['米国東部標準時', '米国東部夏時間'],
+      'eastern-european': ['東ヨーロッパ標準時', '東ヨーロッパ夏時間'],
+      'gulf': ['湾岸標準時', '湾岸夏時間'],
+      'hawaii': ['ハワイ・アリューシャン標準時', 'ハワイ・アリューシャン夏時間'],
+      'hong-kong': ['香港標準時', '香港夏時間'],
+      'india': ['インド標準時', 'インド夏時間'],
+      'indochina': ['インドシナ時間', 'インドシナ時間'],
+      'japan': ['日本標準時', '日本夏時間'],
+      'korea': ['韓国標準時', '韓国夏時間'],
+      'london': ['グリニッジ標準時', '英国夏時間'],
+      'moscow': ['モスクワ標準時', 'モスクワ夏時間'],
+      'mountain': ['米国山岳標準時', '米国山岳夏時間'],
+      'new-zealand': ['ニュージーランド標準時', 'ニュージーランド夏時間'],
+      'pacific': ['米国太平洋標準時', '米国太平洋夏時間'],
+      'singapore': ['シンガポール標準時', 'シンガポール夏時間'],
+      'south-africa': ['南アフリカ標準時', '南アフリカ夏時間'],
+      'taipei': ['台湾標準時', '台湾夏時間']
+    }
   },
   numbers: {
     decimal: '.',
