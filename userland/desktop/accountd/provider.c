@@ -35,6 +35,14 @@
  */
 static const char *providers_conf_path;
 
+/* Optional Microsoft Graph URI prefix ignored when comparing scope names. */
+#define AC_MS_GRAPH_PREFIX	"https://graph.microsoft.com/"
+
+static int ascii_lower(int ch);
+static void strip_graph_prefix(const char **text, size_t *length);
+static int scope_token_equal(const char *left, size_t left_length, const char *right, size_t right_length);
+static int scopes_have_token(const char *scopes, const char *token, size_t token_length);
+static int scopes_cover_use(const char *scopes, const char *required);
 static int value_valid(const char *text, size_t length);
 static int read_line(FILE *file, char *buffer, size_t size, int *truncated);
 static void parse_entry(const char *path, const char *line, int truncated, const char *id_key, const char *secret_key, struct ac_client *client);
@@ -85,6 +93,42 @@ ac_provider_find(
 
 	/* Reports that the service is not in the table. */
 	return NULL;
+}
+
+/*
+ * Computes the bitmask of KL_ONLINE_USE_* uses whose required scopes are all
+ * present in scopes for provider.
+ *
+ * Comparisons are ASCII case-insensitive and ignore an optional
+ * "https://graph.microsoft.com/" prefix so short and fully qualified
+ * Microsoft Graph scopes match equivalently.
+ */
+unsigned
+ac_uses_of_scopes(
+	const struct ac_provider *provider,
+	const char *scopes)
+{
+	unsigned uses;
+	int covered;
+
+	/* Without a provider or scope list no use is covered. */
+	if (provider == NULL || scopes == NULL || scopes[0] == '\0')
+		return 0U;
+
+	/* Checks each use independently against the provider's required scope set. */
+	uses = 0U;
+	covered = scopes_cover_use(scopes, provider->scope_mail);
+	if (covered != 0)
+		uses |= KL_ONLINE_USE_MAIL;
+	covered = scopes_cover_use(scopes, provider->scope_calendar);
+	if (covered != 0)
+		uses |= KL_ONLINE_USE_CALENDAR;
+	covered = scopes_cover_use(scopes, provider->scope_storage);
+	if (covered != 0)
+		uses |= KL_ONLINE_USE_STORAGE;
+
+	/* Succeeded: the uses covered by scopes. */
+	return uses;
 }
 
 /*
@@ -175,6 +219,151 @@ ac_client_read(
 
 	/* Succeeded: the client settings are ready. */
 	return 0;
+}
+
+/* Lowercases one ASCII letter without depending on locale. */
+static int
+ascii_lower(
+	int ch)
+{
+	/* Maps 'A'..'Z' to 'a'..'z'. */
+	if (ch >= 'A' && ch <= 'Z')
+		return ch + ('a' - 'A');
+
+	/* Leaves every other byte unchanged. */
+	return ch;
+}
+
+/* Strips an optional case-insensitive Microsoft Graph URL prefix from a scope token. */
+static void
+strip_graph_prefix(
+	const char **text,
+	size_t *length)
+{
+	static const char prefix[] = AC_MS_GRAPH_PREFIX;
+	size_t prefix_length;
+	size_t index;
+	int left_ch;
+	int right_ch;
+
+	/* Leaves tokens shorter than the prefix untouched. */
+	prefix_length = sizeof(prefix) - 1U;
+	if (*length <= prefix_length)
+		return;
+
+	/* Compares the leading bytes case-insensitively. */
+	for (index = 0U; index < prefix_length; index++) {
+		left_ch = ascii_lower((unsigned char)(*text)[index]);
+		right_ch = ascii_lower((unsigned char)prefix[index]);
+		if (left_ch != right_ch)
+			return;
+	}
+
+	/* Advances past the prefix when matched. */
+	*text += prefix_length;
+	*length -= prefix_length;
+}
+
+/* Compares two scope tokens case-insensitively after stripping any Microsoft Graph prefix. */
+static int
+scope_token_equal(
+	const char *left,
+	size_t left_length,
+	const char *right,
+	size_t right_length)
+{
+	size_t index;
+	int left_ch;
+	int right_ch;
+
+	/* Normalizes optional Microsoft Graph URL prefixes on both sides. */
+	strip_graph_prefix(&left, &left_length);
+	strip_graph_prefix(&right, &right_length);
+	if (left_length != right_length)
+		return 0;
+
+	/* Compares every byte case-insensitively in ASCII. */
+	for (index = 0U; index < left_length; index++) {
+		left_ch = ascii_lower((unsigned char)left[index]);
+		right_ch = ascii_lower((unsigned char)right[index]);
+		if (left_ch != right_ch)
+			return 0;
+	}
+
+	/* Succeeded: scope tokens match. */
+	return 1;
+}
+
+/* Reports whether a space-delimited scope list contains token. */
+static int
+scopes_have_token(
+	const char *scopes,
+	const char *token,
+	size_t token_length)
+{
+	const char *cursor;
+	const char *end;
+	int matched;
+
+	/* Walks every space-delimited word in scopes. */
+	cursor = scopes;
+	while (*cursor != '\0') {
+		while (*cursor == ' ')
+			cursor++;
+		if (*cursor == '\0')
+			break;
+		end = cursor;
+		while (*end != '\0' && *end != ' ')
+			end++;
+		matched = scope_token_equal(cursor, (size_t)(end - cursor), token, token_length);
+		if (matched != 0)
+			return 1;
+		cursor = end;
+	}
+
+	/* Token was not found. */
+	return 0;
+}
+
+/* Reports whether every space-delimited scope in required is present in scopes. */
+static int
+scopes_cover_use(
+	const char *scopes,
+	const char *required)
+{
+	const char *cursor;
+	const char *end;
+	int found_any;
+	int present;
+
+	/* A use with no defined required scopes is not offered. */
+	if (required == NULL || required[0] == '\0')
+		return 0;
+
+	/* Verifies that every required scope token appears in scopes. */
+	found_any = 0;
+	cursor = required;
+	while (*cursor != '\0') {
+		while (*cursor == ' ')
+			cursor++;
+		if (*cursor == '\0')
+			break;
+		end = cursor;
+		while (*end != '\0' && *end != ' ')
+			end++;
+		found_any = 1;
+		present = scopes_have_token(scopes, cursor, (size_t)(end - cursor));
+		if (present == 0)
+			return 0;
+		cursor = end;
+	}
+
+	/* Reports whether at least one required scope was checked and all matched. */
+	if (found_any == 0)
+		return 0;
+
+	/* Succeeded: every required scope is granted. */
+	return 1;
 }
 
 /* Checks that a setting value is within 256 bytes and uses only ASCII letters, digits and "-._~". */

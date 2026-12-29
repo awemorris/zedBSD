@@ -36,7 +36,7 @@ else
 	A="$ROOT/userland/desktop/accountd"
 	FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 	INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-	OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $ROOT/userland/desktop/mediastorage/json.c"
+	OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 	# The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o" ||

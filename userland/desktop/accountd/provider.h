@@ -66,6 +66,9 @@ struct ac_provider {
 extern const struct ac_provider ac_providers[];
 extern const unsigned ac_provider_count;
 
+/* The Apple IMAP endpoint used to verify app-specific passwords (provider-table.c or a test table). */
+extern const struct ac_endpoint ac_apple_imap;
+
 /*
  * The local client identifier (and optional client secret) read from
  * account-providers.conf for one service.  Wiped by the caller after use.
@@ -83,6 +86,9 @@ const char *ac_providers_path(void);
 
 /* Finds a provider entry by KL_ONLINE_SERVICE_* number, or returns NULL. */
 const struct ac_provider *ac_provider_find(unsigned service);
+
+/* Returns the bitmask of KL_ONLINE_USE_* uses completely covered by scopes for provider. */
+unsigned ac_uses_of_scopes(const struct ac_provider *provider, const char *scopes);
 
 /* Reads the client identifier (and secret when used) for a service: 0, ENOENT when not set up, or errno. */
 int ac_client_read(const char *path, unsigned service, struct ac_client *client);

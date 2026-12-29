@@ -6,22 +6,24 @@
  */
 
 /*
- * Store-side OAuth token refresh scheduling, coalescing and result ingestion
- * (state.h).
+ * Store-side worker job scheduling, coalescing and result ingestion (state.h).
  *
- * At most one refresh job runs or waits per account; concurrent token requests
- * for the same account (regardless of use) attach as waiters and receive the
- * same result.  Across the whole daemon at most AC_JOBS_MAX (8) jobs run at
- * once and at most AC_JOBS_USER_MAX (4) per user; additional jobs wait in a
- * FIFO queue of up to AC_JOBS_QUEUE_MAX (64) entries, beyond which new jobs
- * fail with KL_ONLINE_SERVER (retry_after 60).
+ * Handles OAuth token refreshes (ACP_OP_JOB_REFRESH), Apple rejected-password
+ * re-verifications (ACP_OP_JOB_PASSWORD) and Apple password sign-ins
+ * (ACP_OP_JOB_PASSWORD).  At most one refresh or re-verification job runs or
+ * waits per account (concurrent token requests coalesce onto it), and at most
+ * one sign-in job runs per user (a new sign-in cancels any earlier one).
+ * Across the whole daemon at most AC_JOBS_MAX (8) jobs run at once and at most
+ * AC_JOBS_USER_MAX (4) per user; additional jobs wait in a FIFO queue of up to
+ * AC_JOBS_QUEUE_MAX (64) entries, beyond which new jobs fail with
+ * KL_ONLINE_SERVER (retry_after 60).
  *
- * When a worker finishes, the store verifies that the user's file and the
- * account's version still match the state captured when the job started.  If
- * either changed, the worker's result is discarded and every waiting request
- * is re-evaluated from the beginning.  Otherwise, any rotated refresh token is
- * saved to the user's file BEFORE the access token is cached and handed to
- * waiting clients.
+ * When a worker finishes a refresh or Apple re-check, the store verifies that
+ * the user's file and the account's version still match the state captured
+ * when the job started.  If either changed, the worker's result is discarded
+ * and every waiting request is re-evaluated from the beginning.  Otherwise,
+ * any rotated refresh token is saved to the user's file BEFORE the access
+ * token is cached and handed to waiting clients.
  */
 
 #include "ops.h"
@@ -47,14 +49,21 @@
 /* Poll retry delay when the store-to-net channel temporarily returns EAGAIN. */
 #define AC_RETRY_SEND_MS	100
 
-/* Lifecycle state of one refresh job entry. */
+/* Purpose of one worker job tracked by the store. */
+enum ac_job_kind {
+	AC_JOB_KIND_REFRESH,
+	AC_JOB_KIND_APPLE_CHECK,
+	AC_JOB_KIND_APPLE_SIGN_IN
+};
+
+/* Lifecycle state of one worker job entry. */
 enum ac_job_state {
 	AC_JOB_QUEUED,
 	AC_JOB_RUNNING
 };
 
 /*
- * One client request waiting for a refresh job to finish.  Stored on the job's
+ * One client request waiting for a worker job to finish.  Stored on the job's
  * linked list until answered, cancelled or dropped on disconnect.
  */
 struct ac_waiter {
@@ -67,15 +76,23 @@ struct ac_waiter {
 };
 
 /*
- * One OAuth token refresh job tracked by the store.  Queued jobs hold no
- * secret bytes until launched.  Running jobs own their non-blocking job socket
- * and outgoing/incoming frame buffers, all wiped before release.
+ * One worker job tracked by the store (OAuth refresh, Apple password check,
+ * or Apple sign-in).  Running jobs own their non-blocking job socket and
+ * outgoing/incoming frame buffers; sign-in jobs hold the password only while
+ * queued.  All secret-bearing buffers are wiped before release.
  */
 struct ac_refresh_job {
+	enum ac_job_kind kind;
 	enum ac_job_state state;
 	uint32_t serial;
 	uid_t uid;
 	char account_id[ACP_ID_LEN + 1U];
+	int has_target_id;
+	uint32_t sign_in_uses;
+	char address[ACP_ADDRESS_MAX + 1U];
+	char subject[ACP_SUBJECT_MAX + 1U];
+	char *password;
+	size_t password_length;
 	uint64_t live_generation;
 	uint32_t account_version;
 	int for_rejected;
@@ -92,7 +109,7 @@ struct ac_refresh_job {
 
 /*
  * Decoded fields from one worker ACP_OP_JOB_RESULT frame.  Allocated briefly
- * while applying a finished refresh and wiped immediately afterwards.
+ * while applying a finished job and wiped immediately afterwards.
  */
 struct ac_job_outcome {
 	uint32_t result;
@@ -101,6 +118,8 @@ struct ac_job_outcome {
 	uint32_t valid;
 	char refresh[8193];
 	int has_refresh;
+	char user[ACP_USER_MAX + 1U];
+	int has_user;
 	char claims[4097];
 	int has_claims;
 	char detail[129];
@@ -110,6 +129,10 @@ struct ac_job_outcome {
 
 /*
  * Per-store job table owning all running and queued refresh jobs.
+ *
+ * launching is 1 while an outer launch_queued pass is active; any nested
+ * launch_queued call sets launch_again and returns so the outer pass rescans
+ * from head without holding pointers across job_launch.
  */
 struct ac_jobs {
 	struct ac_refresh_job *head;
@@ -118,10 +141,13 @@ struct ac_jobs {
 	size_t polled_count;
 	uint32_t next_serial;
 	int channel_busy;
+	int launching;
+	int launch_again;
 };
 
 static struct ac_jobs *jobs_ensure(struct ac_store *store);
 static struct ac_refresh_job *job_find(struct ac_jobs *jobs, uid_t uid, const char *account_id);
+static struct ac_refresh_job *job_find_sign_in(struct ac_jobs *jobs, uid_t uid);
 static unsigned count_running_total(const struct ac_jobs *jobs);
 static unsigned count_running_uid(const struct ac_jobs *jobs, uid_t uid);
 static unsigned count_queued(const struct ac_jobs *jobs);
@@ -131,15 +157,19 @@ static void job_close_io(struct ac_refresh_job *job);
 static void job_free_waiters(struct ac_waiter *waiters);
 static void job_free(struct ac_refresh_job *job);
 static void answer_waiters_end(struct ac_waiter *waiters, uint32_t result, const char *detail, uint32_t retry_after);
+static void answer_waiters_end_id(struct ac_waiter *waiters, uint32_t result, const char *id);
 static void answer_waiters_secret(struct ac_waiter *waiters, const char *secret, size_t length, uint64_t serial, uint32_t valid);
 static void retry_waiters(struct ac_store *store, struct ac_waiter *waiters);
 static int build_job_frame(uint32_t serial, const struct ac_account *account, unsigned char **out_buf, size_t *out_length);
+static int build_password_job_frame(uint32_t serial, const char *address, const char *password, unsigned char **out_buf, size_t *out_length);
 static int job_flush_out(struct ac_refresh_job *job);
 static void job_launch(struct ac_store *store, struct ac_refresh_job *job);
 static void launch_queued(struct ac_store *store);
-static int parse_outcome(const void *body, size_t length, struct ac_job_outcome *outcome);
+static int parse_outcome(enum ac_job_kind kind, const void *body, size_t length, struct ac_job_outcome *outcome);
 static void finish_job_offline(struct ac_store *store, struct ac_refresh_job *job, int set_hold);
 static void finish_job_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
+static void finish_apple_check_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
+static void finish_apple_sign_in_outcome(struct ac_store *store, struct ac_refresh_job *job, const struct ac_job_outcome *outcome);
 static void job_read_in(struct ac_store *store, struct ac_refresh_job *job);
 
 /*
@@ -216,6 +246,7 @@ ac_refresh_request(
 	jobs->next_serial++;
 	if (jobs->next_serial == 0U)
 		jobs->next_serial++;
+	job->kind = AC_JOB_KIND_REFRESH;
 	job->state = AC_JOB_QUEUED;
 	job->serial = jobs->next_serial;
 	job->uid = live->user.uid;
@@ -243,7 +274,277 @@ ac_refresh_request(
 }
 
 /*
- * Removes one cancelled request from any refresh job it was waiting on.
+ * Starts an Apple IMAP password re-verification job for a rejected serial, or
+ * attaches the client's request to an existing check job for that account.
+ */
+void
+ac_apple_check_request(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	struct ac_live *live,
+	size_t index,
+	uint32_t use,
+	uint64_t rejected)
+{
+	struct ac_jobs *jobs;
+	struct ac_refresh_job *job;
+	const struct ac_account *account;
+	unsigned running_total;
+	unsigned running_uid;
+	unsigned queued;
+	int error;
+
+	/* Rejects a client that already has the maximum pending requests. */
+	error = ac_connection_wait(connection, request);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Initializes the store's job tracker on first use. */
+	jobs = jobs_ensure(store);
+	if (jobs == NULL) {
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Coalesces onto an existing running or queued check for the same account. */
+	account = &live->user.accounts[index];
+	job = job_find(jobs, live->user.uid, account->id);
+	if (job != NULL) {
+		error = job_add_waiter(job, connection, request, account->id, use, rejected);
+		if (error != 0) {
+			(void)ac_connection_done(connection, request);
+			op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		}
+		return;
+	}
+
+	/* Enforces the global 64-entry job waiting queue cap when no worker slot is free now. */
+	running_total = count_running_total(jobs);
+	running_uid = count_running_uid(jobs, live->user.uid);
+	if (running_total >= AC_JOBS_MAX || running_uid >= AC_JOBS_USER_MAX) {
+		queued = count_queued(jobs);
+		if (queued >= AC_JOBS_QUEUE_MAX) {
+			(void)ac_connection_done(connection, request);
+			op_send_end(connection, request, KL_ONLINE_SERVER, NULL, 60U);
+			return;
+		}
+	}
+
+	/* Allocates and appends the new Apple password check job. */
+	job = calloc(1U, sizeof(*job));
+	if (job == NULL) {
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	jobs->next_serial++;
+	if (jobs->next_serial == 0U)
+		jobs->next_serial++;
+	job->kind = AC_JOB_KIND_APPLE_CHECK;
+	job->state = AC_JOB_QUEUED;
+	job->serial = jobs->next_serial;
+	job->uid = live->user.uid;
+	memcpy(job->account_id, account->id, sizeof(job->account_id));
+	job->live_generation = live->generation;
+	job->account_version = account->version;
+	job->for_rejected = 1;
+	job->descriptor = -1;
+
+	error = job_add_waiter(job, connection, request, account->id, use, rejected);
+	if (error != 0) {
+		free(job);
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	if (jobs->tail == NULL)
+		jobs->head = job;
+	else
+		jobs->tail->next = job;
+	jobs->tail = job;
+
+	/* Launches immediately when a worker slot is available. */
+	launch_queued(store);
+}
+
+/*
+ * Starts an Apple password sign-in job, cancelling any earlier in-flight
+ * sign-in belonging to the same user.
+ */
+void
+ac_apple_sign_in_request(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *target_id,
+	uint32_t uses,
+	const char *address,
+	const char *subject,
+	const char *password)
+{
+	struct ac_jobs *jobs;
+	struct ac_refresh_job *existing;
+	struct ac_refresh_job *job;
+	struct ac_waiter *waiters;
+	size_t pass_length;
+	unsigned running_total;
+	unsigned running_uid;
+	unsigned queued;
+	int error;
+
+	/* Rejects a client that already has the maximum pending requests. */
+	error = ac_connection_wait(connection, request);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Initializes the store's job tracker on first use. */
+	jobs = jobs_ensure(store);
+	if (jobs == NULL) {
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* At most one sign-in runs per user: cancel any earlier one immediately. */
+	existing = job_find_sign_in(jobs, connection->uid);
+	if (existing != NULL) {
+		waiters = existing->waiters;
+		existing->waiters = NULL;
+		existing->waiters_tail = NULL;
+		job_unlink(jobs, existing);
+		job_free(existing);
+		answer_waiters_end(waiters, KL_ONLINE_CANCELLED, NULL, 0U);
+	}
+
+	/* Enforces the global 64-entry job waiting queue cap when no worker slot is free now. */
+	running_total = count_running_total(jobs);
+	running_uid = count_running_uid(jobs, connection->uid);
+	if (running_total >= AC_JOBS_MAX || running_uid >= AC_JOBS_USER_MAX) {
+		queued = count_queued(jobs);
+		if (queued >= AC_JOBS_QUEUE_MAX) {
+			(void)ac_connection_done(connection, request);
+			op_send_end(connection, request, KL_ONLINE_SERVER, NULL, 60U);
+			return;
+		}
+	}
+
+	/* Allocates the sign-in job and copies the validated credentials. */
+	job = calloc(1U, sizeof(*job));
+	if (job == NULL) {
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	pass_length = strlen(password);
+	job->password = malloc(pass_length + 1U);
+	if (job->password == NULL) {
+		free(job);
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	memcpy(job->password, password, pass_length + 1U);
+	job->password_length = pass_length;
+
+	jobs->next_serial++;
+	if (jobs->next_serial == 0U)
+		jobs->next_serial++;
+	job->kind = AC_JOB_KIND_APPLE_SIGN_IN;
+	job->state = AC_JOB_QUEUED;
+	job->serial = jobs->next_serial;
+	job->uid = connection->uid;
+	if (target_id != NULL && target_id[0] != '\0') {
+		job->has_target_id = 1;
+		memcpy(job->account_id, target_id, ACP_ID_LEN + 1U);
+	}
+	job->sign_in_uses = uses;
+	memcpy(job->address, address, strlen(address) + 1U);
+	memcpy(job->subject, subject, strlen(subject) + 1U);
+	job->descriptor = -1;
+
+	error = job_add_waiter(job, connection, request, job->account_id, uses, 0U);
+	if (error != 0) {
+		job_free(job);
+		(void)ac_connection_done(connection, request);
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	if (jobs->tail == NULL)
+		jobs->head = job;
+	else
+		jobs->tail->next = job;
+	jobs->tail = job;
+
+	/* Launches immediately when a worker slot is available. */
+	launch_queued(store);
+}
+
+/*
+ * Closes every running or queued job targeting an account being removed and
+ * answers all waiting client requests immediately with KL_ONLINE_GONE.
+ */
+void
+ac_refresh_remove_account(
+	struct ac_store *store,
+	uid_t uid,
+	const char *account_id)
+{
+	struct ac_jobs *jobs;
+	struct ac_refresh_job *job;
+	struct ac_refresh_job *next;
+	struct ac_waiter *waiters;
+	int match;
+	int differs;
+	int closed_any;
+
+	/* Nothing to cancel when no jobs exist. */
+	jobs = store->jobs;
+	if (jobs == NULL)
+		return;
+
+	/* Closes every matching refresh, Apple check, or re-sign-in job for this account. */
+	closed_any = 0;
+	job = jobs->head;
+	while (job != NULL) {
+		next = job->next;
+		match = 0;
+		if (job->uid == uid) {
+			if (job->kind == AC_JOB_KIND_REFRESH || job->kind == AC_JOB_KIND_APPLE_CHECK) {
+				differs = strcmp(job->account_id, account_id);
+				if (differs == 0)
+					match = 1;
+			} else if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN && job->has_target_id != 0) {
+				differs = strcmp(job->account_id, account_id);
+				if (differs == 0)
+					match = 1;
+			}
+		}
+		if (match != 0) {
+			waiters = job->waiters;
+			job->waiters = NULL;
+			job->waiters_tail = NULL;
+			job_unlink(jobs, job);
+			job_free(job);
+			answer_waiters_end(waiters, KL_ONLINE_GONE, NULL, 0U);
+			closed_any = 1;
+		}
+		job = next;
+	}
+
+	/* Launches queued jobs into any worker slots just freed. */
+	if (closed_any != 0)
+		launch_queued(store);
+}
+
+/*
+ * Removes one cancelled request from any job it was waiting on; a cancelled
+ * sign-in job closes its worker socket immediately.
  */
 void
 ac_refresh_cancel_request(
@@ -252,6 +553,7 @@ ac_refresh_cancel_request(
 	uint32_t request)
 {
 	struct ac_refresh_job *job;
+	struct ac_refresh_job *next;
 	struct ac_waiter **link;
 	struct ac_waiter *waiter;
 	struct ac_waiter *prev;
@@ -261,7 +563,9 @@ ac_refresh_cancel_request(
 		return;
 
 	/* Walks every job's waiter list and unlinks the matching request. */
-	for (job = store->jobs->head; job != NULL; job = job->next) {
+	job = store->jobs->head;
+	while (job != NULL) {
+		next = job->next;
 		prev = NULL;
 		link = &job->waiters;
 		while (*link != NULL) {
@@ -271,17 +575,25 @@ ac_refresh_cancel_request(
 				if (job->waiters_tail == waiter)
 					job->waiters_tail = prev;
 				free(waiter);
+				if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
+					/* Closes the sign-in worker socket so no account is created after cancel. */
+					job_unlink(store->jobs, job);
+					job_free(job);
+					launch_queued(store);
+				}
 				return;
 			}
 			prev = waiter;
 			link = &waiter->next;
 		}
+		job = next;
 	}
 }
 
 /*
- * Removes every waiter belonging to a closing connection while allowing active
- * refresh jobs to finish for other clients and for refresh-token persistence.
+ * Removes every waiter belonging to a closing connection; active sign-in jobs
+ * of that connection are cancelled immediately, while refresh and check jobs
+ * keep running for other clients.
  */
 void
 ac_refresh_drop_connection(
@@ -289,16 +601,23 @@ ac_refresh_drop_connection(
 	struct ac_connection *connection)
 {
 	struct ac_refresh_job *job;
+	struct ac_refresh_job *next;
 	struct ac_waiter **link;
 	struct ac_waiter *waiter;
 	struct ac_waiter *prev;
+	int dropped_sign_in;
+	int closed_any;
 
 	/* Nothing to detach when no jobs exist. */
 	if (store->jobs == NULL)
 		return;
 
 	/* Removes all waiters owned by connection from every job. */
-	for (job = store->jobs->head; job != NULL; job = job->next) {
+	closed_any = 0;
+	job = store->jobs->head;
+	while (job != NULL) {
+		next = job->next;
+		dropped_sign_in = 0;
 		prev = NULL;
 		link = &job->waiters;
 		while (*link != NULL) {
@@ -308,12 +627,24 @@ ac_refresh_drop_connection(
 				if (job->waiters_tail == waiter)
 					job->waiters_tail = prev;
 				free(waiter);
+				if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN)
+					dropped_sign_in = 1;
 				continue;
 			}
 			prev = waiter;
 			link = &waiter->next;
 		}
+		if (dropped_sign_in != 0) {
+			job_unlink(store->jobs, job);
+			job_free(job);
+			closed_any = 1;
+		}
+		job = next;
 	}
+
+	/* Launches queued jobs if a cancelled sign-in freed a slot. */
+	if (closed_any != 0)
+		launch_queued(store);
 }
 
 /*
@@ -482,7 +813,7 @@ jobs_ensure(
 	return store->jobs;
 }
 
-/* Finds a running or queued refresh job for (uid, account_id), or NULL. */
+/* Finds a running or queued refresh or Apple check job for (uid, account_id), or NULL. */
 static struct ac_refresh_job *
 job_find(
 	struct ac_jobs *jobs,
@@ -492,12 +823,32 @@ job_find(
 	struct ac_refresh_job *job;
 	int differs;
 
-	/* Scans the list for a job on the same user and account. */
+	/* Scans the list for a token-servicing job on the same user and account. */
 	for (job = jobs->head; job != NULL; job = job->next) {
 		if (job->uid != uid)
 			continue;
+		if (job->kind != AC_JOB_KIND_REFRESH && job->kind != AC_JOB_KIND_APPLE_CHECK)
+			continue;
 		differs = strcmp(job->account_id, account_id);
 		if (differs == 0)
+			return job;
+	}
+
+	/* Reports none found. */
+	return NULL;
+}
+
+/* Finds a running or queued sign-in job belonging to uid, or NULL. */
+static struct ac_refresh_job *
+job_find_sign_in(
+	struct ac_jobs *jobs,
+	uid_t uid)
+{
+	struct ac_refresh_job *job;
+
+	/* Scans for an active sign-in job of uid. */
+	for (job = jobs->head; job != NULL; job = job->next) {
+		if (job->uid == uid && job->kind == AC_JOB_KIND_APPLE_SIGN_IN)
 			return job;
 	}
 
@@ -594,7 +945,7 @@ job_add_waiter(
 	return 0;
 }
 
-/* Removes job from jobs->head..tail without freeing it. */
+/* Removes job from jobs->head..tail and clears any polled slot referencing it. */
 static void
 job_unlink(
 	struct ac_jobs *jobs,
@@ -602,6 +953,13 @@ job_unlink(
 {
 	struct ac_refresh_job **link;
 	struct ac_refresh_job *prev;
+	size_t i;
+
+	/* Clears any active poll reference so an unlinked job is never touched again. */
+	for (i = 0U; i < jobs->polled_count; i++) {
+		if (jobs->polled[i] == job)
+			jobs->polled[i] = NULL;
+	}
 
 	/* Walks the singly-linked list and updates head/tail pointers. */
 	prev = NULL;
@@ -661,11 +1019,21 @@ job_free_waiters(
 	}
 }
 
-/* Closes I/O, frees waiters and frees job itself. */
+/* Closes I/O, wipes credentials, frees waiters and frees job itself. */
 static void
 job_free(
 	struct ac_refresh_job *job)
 {
+	/* Wipes any queued sign-in password and metadata. */
+	if (job->password != NULL) {
+		pk_crypto_wipe(job->password, job->password_length + 1U);
+		free(job->password);
+		job->password = NULL;
+		job->password_length = 0U;
+	}
+	pk_crypto_wipe(job->address, sizeof(job->address));
+	pk_crypto_wipe(job->subject, sizeof(job->subject));
+
 	/* Releases socket, buffers, waiters and struct. */
 	job_close_io(job);
 	job_free_waiters(job->waiters);
@@ -690,6 +1058,29 @@ answer_waiters_end(
 		if (waiter->connection->descriptor >= 0 && !waiter->connection->broken) {
 			(void)ac_connection_done(waiter->connection, waiter->request);
 			op_send_end(waiter->connection, waiter->request, result, detail, retry_after);
+		}
+		free(waiter);
+		waiter = next;
+	}
+}
+
+/* Sends an ACP_OP_END answer with an account id to every waiting client request and frees the list. */
+static void
+answer_waiters_end_id(
+	struct ac_waiter *waiters,
+	uint32_t result,
+	const char *id)
+{
+	struct ac_waiter *waiter;
+	struct ac_waiter *next;
+
+	/* Answers each connected waiter with the saved account id. */
+	waiter = waiters;
+	while (waiter != NULL) {
+		next = waiter->next;
+		if (waiter->connection->descriptor >= 0 && !waiter->connection->broken) {
+			(void)ac_connection_done(waiter->connection, waiter->request);
+			op_send_end_id(waiter->connection, waiter->request, result, id);
 		}
 		free(waiter);
 		waiter = next;
@@ -778,6 +1169,41 @@ build_job_frame(
 	return 0;
 }
 
+/* Encodes an ACP_OP_JOB_PASSWORD frame into an allocated buffer. */
+static int
+build_password_job_frame(
+	uint32_t serial,
+	const char *address,
+	const char *password,
+	unsigned char **out_buf,
+	size_t *out_length)
+{
+	struct acp_writer writer;
+	unsigned char *buffer;
+	size_t length;
+
+	/* Allocates one protocol frame buffer for the outgoing password check job. */
+	buffer = malloc(ACP_FRAME_MAX);
+	if (buffer == NULL)
+		return ENOMEM;
+
+	/* Encodes ADDRESS and SECRET as required by the job protocol. */
+	acp_begin(&writer, buffer, ACP_FRAME_MAX, ACP_OP_JOB_PASSWORD, serial);
+	acp_put_text(&writer, ACP_TAG_ADDRESS, address);
+	acp_put_bytes(&writer, ACP_TAG_SECRET, password, strlen(password));
+	length = acp_end(&writer);
+	if (length == 0U) {
+		pk_crypto_wipe(buffer, ACP_FRAME_MAX);
+		free(buffer);
+		return ENOSPC;
+	}
+
+	/* Succeeded: outgoing job frame ready. */
+	*out_buf = buffer;
+	*out_length = length;
+	return 0;
+}
+
 /* Writes remaining bytes of job->out_buf non-blockingly, wiping it once sent; 0 or errno. */
 static int
 job_flush_out(
@@ -813,7 +1239,7 @@ job_flush_out(
 	return 0;
 }
 
-/* Starts one queued refresh job by sending a new worker socket over store->channel. */
+/* Starts one queued worker job by sending a new worker socket over store->channel. */
 static void
 job_launch(
 	struct ac_store *store,
@@ -826,7 +1252,7 @@ job_launch(
 	int status;
 	int error;
 
-	/* Re-verifies that the user's file and account version still match before spawning a worker. */
+	/* Loads current user state before building the worker request. */
 	error = ac_live_get(store, job->uid, &live);
 	if (error != 0) {
 		waiters = job->waiters;
@@ -837,23 +1263,54 @@ job_launch(
 		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
 		return;
 	}
-	account = ac_account_find(&live->user, job->account_id);
-	if (live->generation != job->live_generation ||
-	    account == NULL ||
-	    account->version != job->account_version ||
-	    account->state != KL_ONLINE_OK ||
-	    account->secret[0] == '\0') {
-		waiters = job->waiters;
-		job->waiters = NULL;
-		job->waiters_tail = NULL;
-		job_unlink(store->jobs, job);
-		job_free(job);
-		retry_waiters(store, waiters);
-		return;
-	}
 
-	/* Encodes the refresh job request frame and allocates the worker's reply buffer. */
-	error = build_job_frame(job->serial, account, &job->out_buf, &job->out_length);
+	/* Builds the outgoing job frame according to the job kind. */
+	if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
+		if (job->has_target_id != 0) {
+			account = ac_account_find(&live->user, job->account_id);
+			if (account == NULL || account->service != KL_ONLINE_SERVICE_APPLE) {
+				waiters = job->waiters;
+				job->waiters = NULL;
+				job->waiters_tail = NULL;
+				job_unlink(store->jobs, job);
+				job_free(job);
+				answer_waiters_end(waiters, account == NULL ? KL_ONLINE_GONE : KL_ONLINE_FAILED, NULL, 0U);
+				return;
+			}
+		} else {
+			account = ac_account_match(&live->user, KL_ONLINE_SERVICE_APPLE, job->subject);
+			if (account == NULL && live->user.account_count >= AC_ACCOUNTS_MAX) {
+				waiters = job->waiters;
+				job->waiters = NULL;
+				job->waiters_tail = NULL;
+				job_unlink(store->jobs, job);
+				job_free(job);
+				answer_waiters_end(waiters, KL_ONLINE_FULL, NULL, 0U);
+				return;
+			}
+		}
+		error = build_password_job_frame(job->serial, job->address, job->password, &job->out_buf, &job->out_length);
+	} else {
+		/* Re-verifies that the user's file and account version still match before spawning a worker. */
+		account = ac_account_find(&live->user, job->account_id);
+		if (live->generation != job->live_generation ||
+		    account == NULL ||
+		    account->version != job->account_version ||
+		    account->state != KL_ONLINE_OK ||
+		    account->secret[0] == '\0') {
+			waiters = job->waiters;
+			job->waiters = NULL;
+			job->waiters_tail = NULL;
+			job_unlink(store->jobs, job);
+			job_free(job);
+			retry_waiters(store, waiters);
+			return;
+		}
+		if (job->kind == AC_JOB_KIND_APPLE_CHECK)
+			error = build_password_job_frame(job->serial, account->address, account->secret, &job->out_buf, &job->out_length);
+		else
+			error = build_job_frame(job->serial, account, &job->out_buf, &job->out_length);
+	}
 	if (error != 0) {
 		finish_job_offline(store, job, 0);
 		return;
@@ -890,6 +1347,14 @@ job_launch(
 		return;
 	}
 
+	/* Wipes the queued sign-in password copy now that the worker frame owns it. */
+	if (job->password != NULL) {
+		pk_crypto_wipe(job->password, job->password_length + 1U);
+		free(job->password);
+		job->password = NULL;
+		job->password_length = 0U;
+	}
+
 	/* Marks the job running and writes the job frame right away. */
 	store->jobs->channel_busy = 0;
 	job->descriptor = pair[0];
@@ -906,46 +1371,79 @@ launch_queued(
 {
 	struct ac_jobs *jobs;
 	struct ac_refresh_job *job;
-	struct ac_refresh_job *next;
 	unsigned running_total;
 	unsigned running_uid;
+	int launched;
 
 	/* Nothing to start when no jobs exist. */
 	jobs = store->jobs;
 	if (jobs == NULL)
 		return;
+
+	/* Defers nested launches to the active pass so no job pointer is kept across job_launch. */
+	if (jobs->launching != 0) {
+		jobs->launch_again = 1;
+		return;
+	}
+
+	/*
+	 * Marks a launch pass in progress so re-entrant calls from retry_waiters
+	 * only request another scan, and clears any earlier channel backpressure.
+	 */
+	jobs->launching = 1;
 	jobs->channel_busy = 0;
 
-	/* Scans queued jobs; launching a stale job may unlink it, so save next first. */
-	job = jobs->head;
-	while (job != NULL) {
-		next = job->next;
-		if (job->state != AC_JOB_QUEUED) {
-			job = next;
-			continue;
-		}
+	/* Scans from the head after every launch attempt until nothing eligible remains. */
+	for (;;) {
+		/* Clears any pending re-scan mark before inspecting the queue from its head. */
+		jobs->launch_again = 0;
+		launched = 0;
+
+		/* Stops immediately once all global worker slots are occupied. */
 		running_total = count_running_total(jobs);
 		if (running_total >= AC_JOBS_MAX)
 			break;
-		running_uid = count_running_uid(jobs, job->uid);
-		if (running_uid < AC_JOBS_USER_MAX) {
-			job_launch(store, job);
-			if (jobs->channel_busy != 0)
+
+		/* Picks the first queued job whose user has a free worker slot. */
+		for (job = jobs->head; job != NULL; job = job->next) {
+			/* Running jobs already hold a worker slot. */
+			if (job->state != AC_JOB_QUEUED)
+				continue;
+
+			/* Launches the earliest eligible queued job and restarts from head afterwards. */
+			running_uid = count_running_uid(jobs, job->uid);
+			if (running_uid < AC_JOBS_USER_MAX) {
+				job_launch(store, job);
+				launched = 1;
 				break;
+			}
 		}
-		job = next;
+
+		/* Yields to the poll loop while the worker channel refuses new descriptors. */
+		if (jobs->channel_busy != 0)
+			break;
+
+		/* Finishes when a complete scan found no eligible job and no nested call asked to rescan. */
+		if (launched == 0 && jobs->launch_again == 0)
+			break;
 	}
+
+	/* Clears the active launch marks before returning to the caller. */
+	jobs->launch_again = 0;
+	jobs->launching = 0;
 }
 
 /* Decodes a checked ACP_OP_JOB_RESULT body into outcome; 0 or EPROTO. */
 static int
 parse_outcome(
+	enum ac_job_kind kind,
 	const void *body,
 	size_t length,
 	struct ac_job_outcome *outcome)
 {
 	struct acp_reader reader;
 	struct acp_item item;
+	const void *nul_byte;
 	uint32_t value;
 	int status;
 	int error;
@@ -960,7 +1458,7 @@ parse_outcome(
 		if (status == 0)
 			break;
 
-		/* Extracts each tag relevant to a refresh result. */
+		/* Extracts each tag relevant to refresh and password worker results. */
 		switch (item.tag) {
 		case ACP_TAG_RESULT:
 			error = acp_u32(&item, &outcome->result);
@@ -985,6 +1483,13 @@ parse_outcome(
 				return error;
 			if (outcome->refresh[0] != '\0')
 				outcome->has_refresh = 1;
+			break;
+		case ACP_TAG_USER:
+			error = acp_text(&item, outcome->user, sizeof(outcome->user));
+			if (error != 0)
+				return error;
+			if (outcome->user[0] != '\0')
+				outcome->has_user = 1;
 			break;
 		case ACP_TAG_CLAIMS:
 			error = acp_text(&item, outcome->claims, sizeof(outcome->claims));
@@ -1014,15 +1519,27 @@ parse_outcome(
 		}
 	}
 
-	/* A successful refresh result must carry an access token and positive validity. */
-	if (outcome->result == KL_ONLINE_OK && (outcome->access_length == 0U || outcome->valid == 0U))
-		return EPROTO;
+	/* Enforces required fields for a successful result according to job kind. */
+	if (outcome->result == KL_ONLINE_OK) {
+		if (kind == AC_JOB_KIND_REFRESH) {
+			if (outcome->access_length == 0U || outcome->valid == 0U)
+				return EPROTO;
+		} else {
+			if (outcome->access_length == 0U ||
+			    outcome->access_length > ACP_NAMED_SECRET_MAX ||
+			    outcome->has_user == 0)
+				return EPROTO;
+			nul_byte = memchr(outcome->access, '\0', outcome->access_length);
+			if (nul_byte != NULL)
+				return EPROTO;
+		}
+	}
 
 	/* Succeeded: worker result decoded. */
 	return 0;
 }
 
-/* Finishes a job as OFFLINE (e.g. worker socket closed before delivering a result). */
+/* Finishes a job when the worker socket closes prematurely (OFFLINE for refresh/check, FAILED for sign-in). */
 static void
 finish_job_offline(
 	struct ac_store *store,
@@ -1031,6 +1548,17 @@ finish_job_offline(
 {
 	struct ac_job_outcome outcome;
 	struct ac_waiter *waiters;
+
+	/* Premature EOF on a sign-in job always finishes as FAILED without recording a hold. */
+	if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN) {
+		waiters = job->waiters;
+		job->waiters = NULL;
+		job->waiters_tail = NULL;
+		job_unlink(store->jobs, job);
+		job_free(job);
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
 
 	/* Synthesizes an OFFLINE outcome; when set_hold is 0, skips storing the hold. */
 	if (set_hold == 0) {
@@ -1044,7 +1572,10 @@ finish_job_offline(
 	}
 	memset(&outcome, 0, sizeof(outcome));
 	outcome.result = KL_ONLINE_OFFLINE;
-	finish_job_outcome(store, job, &outcome);
+	if (job->kind == AC_JOB_KIND_APPLE_CHECK)
+		finish_apple_check_outcome(store, job, &outcome);
+	else
+		finish_job_outcome(store, job, &outcome);
 }
 
 /* Applies a decoded refresh job outcome to the account state and answers all waiters. */
@@ -1229,6 +1760,312 @@ finish_job_outcome(
 	answer_waiters_end(waiters, outcome->result, outcome->detail[0] != '\0' ? outcome->detail : NULL, retry_after);
 }
 
+/* Applies a decoded Apple password re-verification outcome after a rejected serial. */
+static void
+finish_apple_check_outcome(
+	struct ac_store *store,
+	struct ac_refresh_job *job,
+	const struct ac_job_outcome *outcome)
+{
+	struct ac_live *live;
+	struct ac_account *account;
+	struct ac_token *token;
+	struct ac_hold *hold;
+	struct ac_waiter *waiters;
+	struct timespec now;
+	time_t real_now;
+	uid_t uid;
+	uint64_t generation;
+	uint32_t version;
+	uint32_t retry_after;
+	size_t index;
+	int need_save;
+	int changed;
+	int clock_status;
+	int error;
+
+	/* Detaches job and waiters before touching state or retrying waiters. */
+	uid = job->uid;
+	generation = job->live_generation;
+	version = job->account_version;
+	waiters = job->waiters;
+	job->waiters = NULL;
+	job->waiters_tail = NULL;
+	job_unlink(store->jobs, job);
+
+	/* Re-checks that the user's file and account version still match. */
+	error = ac_live_get(store, uid, &live);
+	if (error != 0) {
+		job_free(job);
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	account = ac_account_find(&live->user, job->account_id);
+	if (live->generation != generation || account == NULL || account->version != version) {
+		job_free(job);
+		retry_waiters(store, waiters);
+		return;
+	}
+	index = (size_t)(account - live->user.accounts);
+	token = &live->tokens[index];
+	hold = &live->holds[index];
+	job_free(job);
+
+	/* Samples clocks for the 5-minute check cooldown and failure holds. */
+	clock_status = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (clock_status != 0) {
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+	real_now = time(NULL);
+
+	/* IMAP accepted the password: start the 5-minute cooldown and return SERVER (300s). */
+	if (outcome->result == KL_ONLINE_OK) {
+		account->used = (int64_t)real_now;
+		token->checked = now;
+		token->has_checked = 1;
+		hold->result = 0U;
+		hold->detail[0] = '\0';
+		answer_waiters_end(waiters, KL_ONLINE_SERVER, NULL, AC_REJECT_HOLD);
+		return;
+	}
+
+	/* IMAP refused the password: wipe it, move the account to SIGN_IN, save and broadcast CHANGED. */
+	if (outcome->result == KL_ONLINE_BAD_PASSWORD) {
+		ac_token_clear(token);
+		hold->result = 0U;
+		hold->detail[0] = '\0';
+		changed = 0;
+		need_save = 0;
+		if (account->state != KL_ONLINE_SIGN_IN) {
+			account->state = KL_ONLINE_SIGN_IN;
+			changed = 1;
+			need_save = 1;
+		}
+		if (account->secret[0] != '\0') {
+			pk_crypto_wipe(account->secret, sizeof(account->secret));
+			need_save = 1;
+		}
+		if (need_save != 0) {
+			error = ac_live_save(store, live, 0);
+			if (error == ESTALE) {
+				retry_waiters(store, waiters);
+				return;
+			}
+			if (error != 0) {
+				syslog(LOG_ERR, "could not save account state for user %lu: %s", (unsigned long)uid, strerror(error));
+				live->dirty[index] = 1;
+			}
+		}
+		if (changed != 0)
+			ac_changed(store, uid);
+		answer_waiters_end(waiters, KL_ONLINE_SIGN_IN, NULL, 0U);
+		return;
+	}
+
+	/* Transport or IMAP server error: keep the password and state intact and apply hold. */
+	retry_after = 0U;
+	if (outcome->result == KL_ONLINE_OFFLINE) {
+		hold->result = KL_ONLINE_OFFLINE;
+		hold->until = now;
+		hold->until.tv_sec += AC_OFFLINE_HOLD;
+		hold->detail[0] = '\0';
+	} else if (outcome->result == KL_ONLINE_SERVER) {
+		retry_after = outcome->retry_after;
+		if (retry_after < ACP_RETRY_AFTER_MIN)
+			retry_after = 60U;
+		if (retry_after > ACP_RETRY_AFTER_MAX)
+			retry_after = ACP_RETRY_AFTER_MAX;
+		hold->result = KL_ONLINE_SERVER;
+		hold->until = now;
+		hold->until.tv_sec += (time_t)retry_after;
+		hold->detail[0] = '\0';
+	}
+	answer_waiters_end(waiters, outcome->result, NULL, retry_after);
+}
+
+/* Applies a decoded Apple sign-in worker outcome, saving the account atomically on success. */
+static void
+finish_apple_sign_in_outcome(
+	struct ac_store *store,
+	struct ac_refresh_job *job,
+	const struct ac_job_outcome *outcome)
+{
+	struct ac_live *live;
+	struct ac_account *account;
+	struct ac_account *backup;
+	struct ac_waiter *waiters;
+	char target_id[ACP_ID_LEN + 1U];
+	char saved_id[ACP_ID_LEN + 1U];
+	char address[ACP_ADDRESS_MAX + 1U];
+	char subject[ACP_SUBJECT_MAX + 1U];
+	uid_t uid;
+	uint32_t uses;
+	uint32_t retry_after;
+	size_t index;
+	size_t name_length;
+	time_t real_now;
+	int has_target_id;
+	int is_new;
+	int differs;
+	int error;
+
+	/* Detaches job and copies metadata before releasing job. */
+	uid = job->uid;
+	has_target_id = job->has_target_id;
+	uses = job->sign_in_uses;
+	memcpy(target_id, job->account_id, sizeof(target_id));
+	memcpy(address, job->address, sizeof(address));
+	memcpy(subject, job->subject, sizeof(subject));
+	waiters = job->waiters;
+	job->waiters = NULL;
+	job->waiters_tail = NULL;
+	job_unlink(store->jobs, job);
+	job_free(job);
+
+	/* On verification failure, leave existing accounts and files untouched. */
+	if (outcome->result != KL_ONLINE_OK) {
+		retry_after = 0U;
+		if (outcome->result == KL_ONLINE_SERVER) {
+			retry_after = outcome->retry_after;
+			if (retry_after < ACP_RETRY_AFTER_MIN)
+				retry_after = 60U;
+			if (retry_after > ACP_RETRY_AFTER_MAX)
+				retry_after = ACP_RETRY_AFTER_MAX;
+		}
+		pk_crypto_wipe(address, sizeof(address));
+		pk_crypto_wipe(subject, sizeof(subject));
+		answer_waiters_end(waiters, outcome->result, NULL, retry_after);
+		return;
+	}
+
+	/* Loads current user state for adding or updating the Apple account. */
+	error = ac_live_get(store, uid, &live);
+	if (error != 0) {
+		pk_crypto_wipe(address, sizeof(address));
+		pk_crypto_wipe(subject, sizeof(subject));
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Allocates rollback storage off the stack before mutating memory. */
+	backup = malloc(sizeof(*backup));
+	if (backup == NULL) {
+		pk_crypto_wipe(address, sizeof(address));
+		pk_crypto_wipe(subject, sizeof(subject));
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Selects the existing account (re-sign-in or same subject) or creates a new one. */
+	is_new = 0;
+	if (has_target_id != 0) {
+		account = ac_account_find(&live->user, target_id);
+		if (account == NULL) {
+			free(backup);
+			pk_crypto_wipe(address, sizeof(address));
+			pk_crypto_wipe(subject, sizeof(subject));
+			answer_waiters_end(waiters, KL_ONLINE_GONE, NULL, 0U);
+			return;
+		}
+		if (account->service != KL_ONLINE_SERVICE_APPLE) {
+			free(backup);
+			pk_crypto_wipe(address, sizeof(address));
+			pk_crypto_wipe(subject, sizeof(subject));
+			answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+			return;
+		}
+		if (account->subject[0] != '\0') {
+			differs = strcmp(account->subject, subject);
+			if (differs != 0) {
+				free(backup);
+				pk_crypto_wipe(address, sizeof(address));
+				pk_crypto_wipe(subject, sizeof(subject));
+				answer_waiters_end(waiters, KL_ONLINE_OTHER_ACCOUNT, NULL, 0U);
+				return;
+			}
+		}
+		memcpy(backup, account, sizeof(*backup));
+	} else {
+		account = ac_account_match(&live->user, KL_ONLINE_SERVICE_APPLE, subject);
+		if (account != NULL) {
+			memcpy(backup, account, sizeof(*backup));
+		} else {
+			if (live->user.account_count >= AC_ACCOUNTS_MAX) {
+				free(backup);
+				pk_crypto_wipe(address, sizeof(address));
+				pk_crypto_wipe(subject, sizeof(subject));
+				answer_waiters_end(waiters, KL_ONLINE_FULL, NULL, 0U);
+				return;
+			}
+			error = ac_account_add(&live->user, &account);
+			if (error != 0) {
+				free(backup);
+				pk_crypto_wipe(address, sizeof(address));
+				pk_crypto_wipe(subject, sizeof(subject));
+				answer_waiters_end(waiters, error == ENOSPC ? KL_ONLINE_FULL : KL_ONLINE_FAILED, NULL, 0U);
+				return;
+			}
+			is_new = 1;
+		}
+	}
+
+	/* Fills in the Apple account fields: subject is lowercased address, name is address (capped at ACP_NAME_MAX). */
+	real_now = time(NULL);
+	account->service = KL_ONLINE_SERVICE_APPLE;
+	account->uses = uses;
+	account->state = KL_ONLINE_OK;
+	if (is_new != 0)
+		account->created = (int64_t)real_now;
+	account->used = (int64_t)real_now;
+	memcpy(account->subject, subject, strlen(subject) + 1U);
+	memcpy(account->address, address, strlen(address) + 1U);
+	name_length = strlen(address);
+	if (name_length > ACP_NAME_MAX)
+		name_length = ACP_NAME_MAX;
+	memcpy(account->name, address, name_length);
+	account->name[name_length] = '\0';
+	memcpy(account->user, outcome->user, strlen(outcome->user) + 1U);
+	pk_crypto_wipe(account->secret, sizeof(account->secret));
+	memcpy(account->secret, outcome->access, outcome->access_length + 1U);
+	pk_crypto_wipe(account->claims, sizeof(account->claims));
+
+	/* Saves the user's file (creating it if first account); rolls back memory on save failure. */
+	error = ac_live_save(store, live, 1);
+	if (error != 0) {
+		if (error != ESTALE) {
+			if (is_new != 0)
+				ac_account_remove(&live->user, account);
+			else
+				memcpy(account, backup, sizeof(*backup));
+		}
+		pk_crypto_wipe(backup, sizeof(*backup));
+		free(backup);
+		pk_crypto_wipe(address, sizeof(address));
+		pk_crypto_wipe(subject, sizeof(subject));
+		answer_waiters_end(waiters, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* Commits the new version, clears old serial/cooldown/holds and broadcasts CHANGED. */
+	pk_crypto_wipe(backup, sizeof(*backup));
+	free(backup);
+	pk_crypto_wipe(address, sizeof(address));
+	pk_crypto_wipe(subject, sizeof(subject));
+	account->version++;
+	if (account->version == 0U)
+		account->version++;
+	index = (size_t)(account - live->user.accounts);
+	ac_token_clear(&live->tokens[index]);
+	live->tokens[index].serial = 0U;
+	live->holds[index].result = 0U;
+	live->holds[index].detail[0] = '\0';
+	live->dirty[index] = 0;
+	memcpy(saved_id, account->id, sizeof(saved_id));
+	ac_changed(store, uid);
+	answer_waiters_end_id(waiters, KL_ONLINE_OK, saved_id);
+}
+
 /* Reads incoming bytes from one running worker socket and applies a complete JOB_RESULT. */
 static void
 job_read_in(
@@ -1291,14 +2128,19 @@ job_read_in(
 		finish_job_offline(store, job, 1);
 		return;
 	}
-	error = parse_outcome(job->in_buf + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE, outcome);
+	error = parse_outcome(job->kind, job->in_buf + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE, outcome);
 	if (error != 0) {
 		pk_crypto_wipe(outcome, sizeof(*outcome));
 		free(outcome);
 		finish_job_offline(store, job, 1);
 		return;
 	}
-	finish_job_outcome(store, job, outcome);
+	if (job->kind == AC_JOB_KIND_APPLE_CHECK)
+		finish_apple_check_outcome(store, job, outcome);
+	else if (job->kind == AC_JOB_KIND_APPLE_SIGN_IN)
+		finish_apple_sign_in_outcome(store, job, outcome);
+	else
+		finish_job_outcome(store, job, outcome);
 	pk_crypto_wipe(outcome, sizeof(*outcome));
 	free(outcome);
 }

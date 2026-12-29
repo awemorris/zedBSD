@@ -23,6 +23,10 @@
 #define AC_TEST_PORT	443U
 #endif
 
+#ifndef AC_TEST_IMAP_PORT
+#define AC_TEST_IMAP_PORT	AC_TEST_PORT
+#endif
+
 #ifndef AC_TEST_CA
 #define AC_TEST_CA	NULL
 #endif
@@ -86,3 +90,11 @@ const struct ac_provider ac_providers[] = {
  * The number of rows in the test provider table.
  */
 const unsigned ac_provider_count = (unsigned)(sizeof(ac_providers) / sizeof(ac_providers[0]));
+
+/*
+ * Loopback Apple IMAP endpoint directed at accountd-stub-imap.py (or an
+ * unbound port in tests that do not start an IMAP stub).
+ */
+const struct ac_endpoint ac_apple_imap = {
+	"127.0.0.1", AC_TEST_IMAP_PORT, NULL, AC_TEST_CA
+};

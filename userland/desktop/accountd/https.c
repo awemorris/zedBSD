@@ -52,13 +52,22 @@
 #define AC_STREAM_CHUNK		4096U
 
 /*
+ * An established, verified TLS 1.2+ connection over a non-blocking TCP socket.
+ * Owned by the caller of ac_tls_connect until released with ac_tls_close.
+ */
+struct ac_tls {
+	int descriptor;
+	SSL_CTX *ctx;
+	SSL *ssl;
+};
+
+/*
  * Buffered TLS reader used after the response headers are parsed so that
  * bytes already read past the header boundary are consumed before reading
  * more from the TLS session.
  */
 struct ac_tls_reader {
-	SSL *ssl;
-	int descriptor;
+	struct ac_tls *tls;
 	int64_t deadline;
 	unsigned char buffer[AC_STREAM_CHUNK];
 	size_t offset;
@@ -79,7 +88,6 @@ struct ac_http_meta {
 	char type[64];
 };
 
-static int64_t clock_now_ms(void);
 static int remaining_ms(int64_t deadline);
 static int wait_socket(int descriptor, short events, int64_t deadline);
 static int text_has_controls(const char *text, int allow_space);
@@ -92,7 +100,7 @@ static int tls_open(int descriptor, const struct ac_endpoint *to, int64_t deadli
 static int tls_write_all(SSL *ssl, int descriptor, const unsigned char *bytes, size_t length, int64_t deadline);
 static int tls_read_some(SSL *ssl, int descriptor, unsigned char *bytes, size_t room, int64_t deadline, size_t *got, int *clean_eof);
 static int build_request(const struct ac_endpoint *to, const char *method, const char *path, const char *authorization, const char *form, size_t form_length, unsigned char **out_bytes, size_t *out_length);
-static int read_header_block(SSL *ssl, int descriptor, int64_t deadline, unsigned char *buffer, size_t *header_end, size_t *total_read, int *clean_eof);
+static int read_header_block(struct ac_tls *tls, int64_t deadline, unsigned char *buffer, size_t *header_end, size_t *total_read, int *clean_eof);
 static int parse_status_line(const char *line, size_t length, int *status);
 static int parse_decimal_size(const char *text, size_t length, size_t max_value, size_t *out_value);
 static int parse_retry_after(const char *text, size_t length, unsigned *out_seconds);
@@ -107,6 +115,156 @@ static int parse_chunk_size(const char *line, size_t length, size_t *out_size);
 static int read_body_length(struct ac_tls_reader *reader, size_t content_length, char **out_body, size_t *out_length);
 static int read_body_chunked(struct ac_tls_reader *reader, char **out_body, size_t *out_length);
 static int read_body_eof(struct ac_tls_reader *reader, char **out_body, size_t *out_length);
+
+/*
+ * Returns the current monotonic clock timestamp in milliseconds.
+ */
+int64_t
+ac_clock_now_ms(
+	void)
+{
+	struct timespec now;
+	int status;
+
+	/* Falls back to zero if the clock cannot be read so deadlines expire immediately. */
+	status = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (status != 0)
+		return 0;
+
+	/* Succeeded: monotonic milliseconds. */
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/*
+ * Resolves to->host, connects to the first reachable address (up to 10 seconds
+ * per address within deadline_ms) and completes a verified TLS 1.2+ handshake.
+ *
+ * Returns 0 with *out_tls set on success, or an errno value (never EPROTO or
+ * EMSGSIZE) on transport, DNS, TLS, verification or timeout failure.
+ */
+int
+ac_tls_connect(
+	const struct ac_endpoint *to,
+	int64_t deadline_ms,
+	struct ac_tls **out_tls)
+{
+	struct ac_tls *tls;
+	int bad_host;
+	int error;
+
+	/* Refuses missing or malformed endpoint parameters. */
+	if (to == NULL || to->host == NULL || to->port == 0U || to->port > 65535U || out_tls == NULL)
+		return EINVAL;
+	*out_tls = NULL;
+	bad_host = text_has_controls(to->host, 0);
+	if (bad_host != 0)
+		return EINVAL;
+
+	/* Allocates the TLS connection handle. */
+	tls = calloc(1U, sizeof(*tls));
+	if (tls == NULL)
+		return ENOMEM;
+	tls->descriptor = -1;
+
+	/* Connects TCP across resolved addresses within the overall deadline. */
+	error = connect_host(to->host, to->port, deadline_ms, &tls->descriptor);
+	if (error != 0) {
+		free(tls);
+		return error;
+	}
+
+	/* Completes the verified TLS 1.2+ handshake before handing the session back. */
+	error = tls_open(tls->descriptor, to, deadline_ms, &tls->ctx, &tls->ssl);
+	if (error != 0) {
+		(void)close(tls->descriptor);
+		free(tls);
+		return error;
+	}
+
+	/* Succeeded: the verified TLS connection is ready. */
+	*out_tls = tls;
+	return 0;
+}
+
+/*
+ * Writes all length bytes over a connected TLS session before deadline_ms.
+ *
+ * Returns 0 on success, or an errno value on timeout or connection failure.
+ */
+int
+ac_tls_write(
+	struct ac_tls *tls,
+	const void *bytes,
+	size_t length,
+	int64_t deadline_ms)
+{
+	int error;
+
+	/* Refuses invalid arguments. */
+	if (tls == NULL || tls->ssl == NULL || (bytes == NULL && length != 0U))
+		return EINVAL;
+
+	/* Sends all bytes across non-blocking retries. */
+	error = tls_write_all(tls->ssl, tls->descriptor, (const unsigned char *)bytes, length, deadline_ms);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: all bytes were written. */
+	return 0;
+}
+
+/*
+ * Reads up to room bytes from a connected TLS session before deadline_ms.
+ *
+ * Sets *got to the bytes read, or 0 with *clean_eof set on clean TLS close.
+ * Returns 0 on data or clean EOF, or an errno value on timeout or failure.
+ */
+int
+ac_tls_read(
+	struct ac_tls *tls,
+	void *bytes,
+	size_t room,
+	int64_t deadline_ms,
+	size_t *got,
+	int *clean_eof)
+{
+	int error;
+
+	/* Refuses invalid arguments. */
+	if (tls == NULL || tls->ssl == NULL || bytes == NULL || room == 0U || got == NULL || clean_eof == NULL)
+		return EINVAL;
+
+	/* Reads available bytes across non-blocking retries. */
+	error = tls_read_some(tls->ssl, tls->descriptor, (unsigned char *)bytes, room, deadline_ms, got, clean_eof);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: data or clean EOF recorded. */
+	return 0;
+}
+
+/*
+ * Shuts down the TLS session, closes the underlying socket and releases tls.
+ */
+void
+ac_tls_close(
+	struct ac_tls *tls)
+{
+	/* Ignores a missing handle. */
+	if (tls == NULL)
+		return;
+
+	/* Releases TLS state, context, socket and handle in order. */
+	if (tls->ssl != NULL) {
+		(void)SSL_shutdown(tls->ssl);
+		SSL_free(tls->ssl);
+	}
+	if (tls->ctx != NULL)
+		SSL_CTX_free(tls->ctx);
+	if (tls->descriptor >= 0)
+		(void)close(tls->descriptor);
+	free(tls);
+}
 
 /*
  * Performs one HTTPS/1.1 exchange against to and populates response.
@@ -127,6 +285,7 @@ ac_https_exchange(
 {
 	struct ac_tls_reader reader;
 	struct ac_http_meta meta;
+	struct ac_tls *tls;
 	const char *request_path;
 	unsigned char *request_bytes;
 	unsigned char *header_buffer;
@@ -135,9 +294,6 @@ ac_https_exchange(
 	size_t total_read;
 	size_t extra_length;
 	int64_t deadline;
-	SSL_CTX *ctx;
-	SSL *ssl;
-	int descriptor;
 	int clean_eof;
 	int bad_host;
 	int bad_method;
@@ -173,28 +329,21 @@ ac_https_exchange(
 	request_bytes = NULL;
 	request_length = 0U;
 	header_buffer = NULL;
-	ctx = NULL;
-	ssl = NULL;
-	descriptor = -1;
+	tls = NULL;
 	error = build_request(to, method, request_path, authorization, form, form_length, &request_bytes, &request_length);
 	if (error != 0)
 		return error;
 
 	/* Establishes the overall 30-second deadline for the whole exchange. */
-	deadline = clock_now_ms() + AC_HTTPS_TOTAL_MS;
+	deadline = ac_clock_now_ms() + AC_HTTPS_TOTAL_MS;
 
-	/* Resolves and connects to the host, trying each address for up to 10 seconds. */
-	error = connect_host(to->host, to->port, deadline, &descriptor);
-	if (error != 0)
-		goto cleanup;
-
-	/* Completes the TLS handshake and verifies the server's certificate and host name. */
-	error = tls_open(descriptor, to, deadline, &ctx, &ssl);
+	/* Connects TCP and completes the verified TLS 1.2+ handshake. */
+	error = ac_tls_connect(to, deadline, &tls);
 	if (error != 0)
 		goto cleanup;
 
 	/* Sends the request and immediately wipes the request buffer. */
-	error = tls_write_all(ssl, descriptor, request_bytes, request_length, deadline);
+	error = ac_tls_write(tls, request_bytes, request_length, deadline);
 	pk_crypto_wipe(request_bytes, request_length);
 	free(request_bytes);
 	request_bytes = NULL;
@@ -211,7 +360,7 @@ ac_https_exchange(
 	header_end = 0U;
 	total_read = 0U;
 	clean_eof = 0;
-	error = read_header_block(ssl, descriptor, deadline, header_buffer, &header_end, &total_read, &clean_eof);
+	error = read_header_block(tls, deadline, header_buffer, &header_end, &total_read, &clean_eof);
 	if (error != 0)
 		goto cleanup;
 
@@ -222,8 +371,7 @@ ac_https_exchange(
 
 	/* Feeds any bytes already read past the headers into the streaming body reader. */
 	memset(&reader, 0, sizeof(reader));
-	reader.ssl = ssl;
-	reader.descriptor = descriptor;
+	reader.tls = tls;
 	reader.deadline = deadline;
 	reader.clean_eof = clean_eof;
 	extra_length = total_read - header_end;
@@ -269,7 +417,7 @@ ac_https_exchange(
 	memcpy(response->type, meta.type, sizeof(response->type));
 
 cleanup:
-	/* Wipes and releases every temporary buffer, TLS session and socket. */
+	/* Wipes and releases every temporary buffer and the TLS connection. */
 	if (request_bytes != NULL) {
 		pk_crypto_wipe(request_bytes, request_length);
 		free(request_bytes);
@@ -278,14 +426,7 @@ cleanup:
 		pk_crypto_wipe(header_buffer, AC_HTTPS_HEADER_MAX);
 		free(header_buffer);
 	}
-	if (ssl != NULL) {
-		(void)SSL_shutdown(ssl);
-		SSL_free(ssl);
-	}
-	if (ctx != NULL)
-		SSL_CTX_free(ctx);
-	if (descriptor >= 0)
-		(void)close(descriptor);
+	ac_tls_close(tls);
 	if (error != 0) {
 		ac_response_free(response);
 		return error;
@@ -316,23 +457,6 @@ ac_response_free(
 	pk_crypto_wipe(response, sizeof(*response));
 }
 
-/* Returns the monotonic clock in milliseconds. */
-static int64_t
-clock_now_ms(
-	void)
-{
-	struct timespec now;
-	int status;
-
-	/* Falls back to zero if the clock cannot be read so deadlines expire immediately. */
-	status = clock_gettime(CLOCK_MONOTONIC, &now);
-	if (status != 0)
-		return 0;
-
-	/* Succeeded: monotonic milliseconds. */
-	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 /* Returns the milliseconds remaining until deadline, or 0 once expired. */
 static int
 remaining_ms(
@@ -342,7 +466,7 @@ remaining_ms(
 	int64_t left;
 
 	/* Computes the remaining window clamped to int range. */
-	now = clock_now_ms();
+	now = ac_clock_now_ms();
 	if (now >= deadline)
 		return 0;
 	left = deadline - now;
@@ -575,7 +699,7 @@ connect_host(
 	/* Tries each returned address for up to 10 seconds within the overall 30-second budget. */
 	last_error = EHOSTUNREACH;
 	for (cursor = list; cursor != NULL; cursor = cursor->ai_next) {
-		now = clock_now_ms();
+		now = ac_clock_now_ms();
 		if (now >= total_deadline) {
 			last_error = ETIMEDOUT;
 			break;
@@ -952,8 +1076,7 @@ build_request(
 /* Reads the response header block (up to AC_HTTPS_HEADER_MAX bytes) until "\r\n\r\n". */
 static int
 read_header_block(
-	SSL *ssl,
-	int descriptor,
+	struct ac_tls *tls,
 	int64_t deadline,
 	unsigned char *buffer,
 	size_t *header_end,
@@ -1001,7 +1124,7 @@ read_header_block(
 		room = AC_HTTPS_HEADER_MAX - have;
 		if (room > AC_STREAM_CHUNK)
 			room = AC_STREAM_CHUNK;
-		error = tls_read_some(ssl, descriptor, buffer + have, room, deadline, &got, &eof);
+		error = ac_tls_read(tls, buffer + have, room, deadline, &got, &eof);
 		if (error != 0)
 			return error;
 		have += got;
@@ -1428,7 +1551,7 @@ reader_refill(
 	reader->available = 0U;
 	got = 0U;
 	eof = 0;
-	error = tls_read_some(reader->ssl, reader->descriptor, reader->buffer, sizeof(reader->buffer), reader->deadline, &got, &eof);
+	error = ac_tls_read(reader->tls, reader->buffer, sizeof(reader->buffer), reader->deadline, &got, &eof);
 	if (error != 0)
 		return error;
 	reader->available = got;

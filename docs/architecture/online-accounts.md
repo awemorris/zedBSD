@@ -7,10 +7,11 @@ programs can use them, and of the per-user store of named secrets.
 State of the tree: the public headers, the protocol module
 (`userland/desktop/accountd/protocol.c`), the library's side
 (`userland/desktop/libkeiland/online-account/`), the daemon and the page in
-Settings exist. The daemon keeps the named secrets and serves the list of
-accounts, cached tokens and Apple passwords. It does not yet sign in, renew a
-token, change an account's uses or remove an account, and it offers no
-service to add. On a system without the daemon the library's calls answer
+Settings exist. The daemon keeps the named secrets, lists the accounts,
+changes an account's uses, removes an account, signs in to Apple and gives its
+password, and gives and renews the tokens of Microsoft and Google accounts. It
+does not yet sign in to Microsoft or Google, so Apple is the only service it
+offers to add. On a system without the daemon the library's calls answer
 `ENOTSUP`.
 
 ## Scope

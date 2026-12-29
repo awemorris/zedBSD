@@ -158,6 +158,81 @@ ac_live_save(
 }
 
 /*
+ * Removes the account at index from live and saves the updated user file.
+ *
+ * If saving fails with an error other than ESTALE, the account array is
+ * restored to its exact prior state and none of the parallel token, hold or
+ * dirty entries are touched.  On success, the removed account's cached token
+ * and secret material are wiped and the parallel arrays shift to match.
+ */
+int
+ac_live_remove_account(
+	struct ac_store *store,
+	struct ac_live *live,
+	size_t index)
+{
+	struct ac_account *backup;
+	size_t after;
+	int error;
+
+	/* Refuses an out-of-range account slot. */
+	if (live == NULL || index >= live->user.account_count)
+		return EINVAL;
+
+	/* Backs up the account off the stack so a save failure restores memory cleanly. */
+	backup = malloc(sizeof(*backup));
+	if (backup == NULL)
+		return ENOMEM;
+	memcpy(backup, &live->user.accounts[index], sizeof(*backup));
+
+	/* Temporarily removes the account from live->user and writes the file. */
+	after = live->user.account_count - index - 1U;
+	if (after != 0U)
+		memmove(&live->user.accounts[index], &live->user.accounts[index + 1U], after * sizeof(*live->user.accounts));
+	live->user.account_count--;
+	pk_crypto_wipe(&live->user.accounts[live->user.account_count], sizeof(*live->user.accounts));
+
+	error = ac_live_save(store, live, 0);
+	if (error == ESTALE) {
+		/* ac_live_save already dropped live and notified listed clients. */
+		pk_crypto_wipe(backup, sizeof(*backup));
+		free(backup);
+		return ESTALE;
+	}
+	if (error != 0) {
+		/* Restores the account array identically because the file kept the old state. */
+		if (after != 0U)
+			memmove(&live->user.accounts[index + 1U], &live->user.accounts[index], after * sizeof(*live->user.accounts));
+		memcpy(&live->user.accounts[index], backup, sizeof(*backup));
+		live->user.account_count++;
+		pk_crypto_wipe(backup, sizeof(*backup));
+		free(backup);
+		return error;
+	}
+
+	/* Wipes the backup now that the removal is durable on disk. */
+	pk_crypto_wipe(backup, sizeof(*backup));
+	free(backup);
+
+	/* Wipes the removed account's cached token and shifts parallel per-account metadata down. */
+	ac_token_clear(&live->tokens[index]);
+	pk_crypto_wipe(&live->tokens[index], sizeof(live->tokens[index]));
+	pk_crypto_wipe(&live->holds[index], sizeof(live->holds[index]));
+	live->dirty[index] = 0;
+	if (after != 0U) {
+		memmove(&live->tokens[index], &live->tokens[index + 1U], after * sizeof(live->tokens[0]));
+		memmove(&live->holds[index], &live->holds[index + 1U], after * sizeof(live->holds[0]));
+		memmove(&live->dirty[index], &live->dirty[index + 1U], after * sizeof(live->dirty[0]));
+	}
+	pk_crypto_wipe(&live->tokens[live->user.account_count], sizeof(live->tokens[0]));
+	pk_crypto_wipe(&live->holds[live->user.account_count], sizeof(live->holds[0]));
+	live->dirty[live->user.account_count] = 0;
+
+	/* Succeeded: account removed from disk and memory. */
+	return 0;
+}
+
+/*
  * Sends one CHANGED to each client of a user that has asked for a list, unless
  * one was sent since that list.
  */
@@ -284,6 +359,9 @@ ac_token_clear(
 	token->given.tv_sec = 0;
 	token->given.tv_nsec = 0;
 	token->renewed = 0;
+	token->checked.tv_sec = 0;
+	token->checked.tv_nsec = 0;
+	token->has_checked = 0;
 }
 
 /*
@@ -337,6 +415,32 @@ ac_token_refused_recently_at(
 	/* Whole seconds elapsed on the monotonic clock since the replacement was stored. */
 	elapsed = (long)(steady_now->tv_sec - token->given.tv_sec);
 	if (steady_now->tv_nsec < token->given.tv_nsec)
+		elapsed--;
+	if (elapsed < AC_REJECT_HOLD)
+		return 1;
+
+	/* Cooldown has passed. */
+	return 0;
+}
+
+/*
+ * Reports whether an Apple account's password was verified valid over IMAP
+ * fewer than AC_REJECT_HOLD seconds before steady_now.
+ */
+int
+ac_token_checked_recently_at(
+	const struct ac_token *token,
+	const struct timespec *steady_now)
+{
+	long elapsed;
+
+	/* No cooldown before a verification has succeeded. */
+	if (token == NULL || token->has_checked == 0 || steady_now == NULL)
+		return 0;
+
+	/* Whole seconds elapsed on the monotonic clock since the verification succeeded. */
+	elapsed = (long)(steady_now->tv_sec - token->checked.tv_sec);
+	if (steady_now->tv_nsec < token->checked.tv_nsec)
 		elapsed--;
 	if (elapsed < AC_REJECT_HOLD)
 		return 1;

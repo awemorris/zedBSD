@@ -10,12 +10,13 @@
  *
  * Each worker runs in its own short-lived process with only its job socket
  * open, reads one job frame from the store, executes that single network
- * operation (currently token refresh via ACP_OP_JOB_REFRESH), replies with one
- * ACP_OP_JOB_RESULT frame and exits.  All secret-bearing buffers are wiped
- * before returning.
+ * operation (token refresh via ACP_OP_JOB_REFRESH or Apple IMAP password
+ * verification via ACP_OP_JOB_PASSWORD), replies with one ACP_OP_JOB_RESULT
+ * frame and exits.  All secret-bearing buffers are wiped before returning.
  */
 
 #include "worker.h"
+#include "apple.h"
 #include "oauth.h"
 #include "protocol.h"
 #include "provider.h"
@@ -36,9 +37,12 @@ static int send_all(int job, const unsigned char *bytes, size_t length);
 static int read_job_frame(int job, unsigned char *buffer, struct acp_header *header);
 static int find_item(const void *body, size_t length, uint16_t tag, struct acp_item *item);
 static int run_refresh_job(int job, uint32_t request, const void *body, size_t length);
+static int run_password_job(int job, uint32_t request, const void *body, size_t length);
 static int send_simple_result(int job, uint32_t request, uint32_t result);
 static int send_refresh_ok(int job, uint32_t request, const struct ac_grant *grant);
 static int send_refresh_failure(int job, uint32_t request, const struct ac_failure *failure);
+static int send_password_ok(int job, uint32_t request, const char *user, const char *password);
+static int send_password_failure(int job, uint32_t request, const struct ac_failure *failure);
 
 /*
  * Executes one job read from the job socket and returns 0 when its result
@@ -69,8 +73,10 @@ ac_worker_run(
 	/* Dispatches the job operation. */
 	if (header.op == ACP_OP_JOB_REFRESH) {
 		status = run_refresh_job(job, header.request, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
+	} else if (header.op == ACP_OP_JOB_PASSWORD) {
+		status = run_password_job(job, header.request, frame + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
 	} else {
-		/* Sign-in, password verification and unknown jobs are not implemented yet. */
+		/* Sign-in and unknown jobs are not implemented yet. */
 		status = send_simple_result(job, header.request, KL_ONLINE_FAILED);
 	}
 
@@ -309,6 +315,110 @@ cleanup:
 	return 0;
 }
 
+/* Runs one ACP_OP_JOB_PASSWORD job against Apple IMAP TLS and sends ACP_OP_JOB_RESULT back. */
+static int
+run_password_job(
+	int job,
+	uint32_t request,
+	const void *body,
+	size_t length)
+{
+	struct acp_item item;
+	struct ac_failure *failure;
+	char address[ACP_ADDRESS_MAX + 1U];
+	char user[ACP_USER_MAX + 1U];
+	char *password;
+	char *accepted_password;
+	const void *nul_byte;
+	int found;
+	int error;
+	int send_error;
+
+	/* Allocates working storage for the passwords and failure off the stack. */
+	password = calloc(1U, ACP_NAMED_SECRET_MAX + 1U);
+	if (password == NULL) {
+		send_error = send_simple_result(job, request, KL_ONLINE_FAILED);
+		if (send_error != 0)
+			return send_error;
+		return 0;
+	}
+	accepted_password = calloc(1U, ACP_NAMED_SECRET_MAX + 1U);
+	if (accepted_password == NULL) {
+		free(password);
+		send_error = send_simple_result(job, request, KL_ONLINE_FAILED);
+		if (send_error != 0)
+			return send_error;
+		return 0;
+	}
+	failure = calloc(1U, sizeof(*failure));
+	if (failure == NULL) {
+		free(accepted_password);
+		free(password);
+		send_error = send_simple_result(job, request, KL_ONLINE_FAILED);
+		if (send_error != 0)
+			return send_error;
+		return 0;
+	}
+	memset(address, 0, sizeof(address));
+	memset(user, 0, sizeof(user));
+
+	/* Decodes the required ADDRESS item from the validated job body. */
+	found = find_item(body, length, ACP_TAG_ADDRESS, &item);
+	error = EPROTO;
+	if (found != 0)
+		error = acp_text(&item, address, sizeof(address));
+	if (error != 0) {
+		send_error = send_simple_result(job, request, KL_ONLINE_FAILED);
+		goto cleanup;
+	}
+
+	/* Decodes raw SECRET bytes and rejects embedded NUL locally as BAD_PASSWORD. */
+	found = find_item(body, length, ACP_TAG_SECRET, &item);
+	if (found == 0 || item.length == 0U || item.length > ACP_NAMED_SECRET_MAX) {
+		send_error = send_simple_result(job, request, KL_ONLINE_BAD_PASSWORD);
+		goto cleanup;
+	}
+	nul_byte = memchr(item.data, '\0', item.length);
+	if (nul_byte != NULL) {
+		send_error = send_simple_result(job, request, KL_ONLINE_BAD_PASSWORD);
+		goto cleanup;
+	}
+	memcpy(password, item.data, item.length);
+	password[item.length] = '\0';
+
+	/* Verifies the password over IMAP TLS and delivers the outcome to the store. */
+	error = ac_apple_check_ex(&ac_apple_imap,
+				  address,
+				  password,
+				  user,
+				  sizeof(user),
+				  accepted_password,
+				  ACP_NAMED_SECRET_MAX + 1U,
+				  failure);
+	if (error == 0)
+		send_error = send_password_ok(job, request, user, accepted_password);
+	else
+		send_error = send_password_failure(job, request, failure);
+
+cleanup:
+	/* Wipes every secret buffer before exiting. */
+	pk_crypto_wipe(address, sizeof(address));
+	pk_crypto_wipe(user, sizeof(user));
+	pk_crypto_wipe(password, ACP_NAMED_SECRET_MAX + 1U);
+	free(password);
+	pk_crypto_wipe(accepted_password, ACP_NAMED_SECRET_MAX + 1U);
+	free(accepted_password);
+	pk_crypto_wipe(failure, sizeof(*failure));
+	free(failure);
+
+	/* Reports whether the result reached the store. */
+	if (send_error != 0)
+		return send_error;
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Sends an ACP_OP_JOB_RESULT carrying only a result code. */
 static int
 send_simple_result(
@@ -418,6 +528,77 @@ send_refresh_failure(
 	error = send_all(job, frame, length);
 	pk_crypto_wipe(frame, ACP_FRAME_MAX);
 	free(frame);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Sends a successful password verification ACP_OP_JOB_RESULT carrying accepted user and password. */
+static int
+send_password_ok(
+	int job,
+	uint32_t request,
+	const char *user,
+	const char *password)
+{
+	struct acp_writer writer;
+	unsigned char *frame;
+	size_t length;
+	int error;
+
+	/* Allocates one frame buffer off the stack. */
+	frame = malloc(ACP_FRAME_MAX);
+	if (frame == NULL)
+		return ENOMEM;
+
+	/* Encodes RESULT, USER and the exact accepted password bytes in SECRET. */
+	acp_begin(&writer, frame, ACP_FRAME_MAX, ACP_OP_JOB_RESULT, request);
+	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_OK);
+	acp_put_text(&writer, ACP_TAG_USER, user);
+	acp_put_bytes(&writer, ACP_TAG_SECRET, password, strlen(password));
+	length = acp_end(&writer);
+	if (length == 0U) {
+		pk_crypto_wipe(frame, ACP_FRAME_MAX);
+		free(frame);
+		return ENOSPC;
+	}
+
+	/* Delivers the result and wipes the frame buffer immediately. */
+	error = send_all(job, frame, length);
+	pk_crypto_wipe(frame, ACP_FRAME_MAX);
+	free(frame);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Sends a failed password verification ACP_OP_JOB_RESULT carrying result and optional retry_after. */
+static int
+send_password_failure(
+	int job,
+	uint32_t request,
+	const struct ac_failure *failure)
+{
+	struct acp_writer writer;
+	unsigned char frame[ACP_HEADER_SIZE + 2U * (ACP_ITEM_HEADER_SIZE + 4U)];
+	size_t length;
+	int error;
+
+	/* Encodes the classified failure code and optional retry_after delay. */
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_JOB_RESULT, request);
+	acp_put_u32(&writer, ACP_TAG_RESULT, failure->result);
+	if (failure->retry_after >= ACP_RETRY_AFTER_MIN && failure->retry_after <= ACP_RETRY_AFTER_MAX)
+		acp_put_u32(&writer, ACP_TAG_RETRY_AFTER, failure->retry_after);
+	length = acp_end(&writer);
+	if (length == 0U)
+		return ENOSPC;
+
+	/* Delivers the frame over the job socket. */
+	error = send_all(job, frame, length);
 	if (error != 0)
 		return error;
 

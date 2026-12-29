@@ -143,7 +143,7 @@ CLOSED_PORT=$("$PYTHON" -I -c "import socket; s=socket.socket(); s.bind(('127.0.
 A="$ROOT/userland/desktop/accountd"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
-COMMON="$A/https.c $A/provider.c $A/oauth.c $A/records.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
+COMMON="$A/https.c $A/provider.c $A/oauth.c $A/apple.c $A/records.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # Compile store.c (SO_PEERCRED needs _GNU_SOURCE on host) and test-table.c pinned to the stub port and CA.
 # shellcheck disable=SC2086
