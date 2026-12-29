@@ -34,6 +34,10 @@ run() {
 cat > "$work/common.js" <<'JS'
 function check(what, ok, detail) { if (!ok) print('FAIL ' + what + (detail === undefined ? '' : ': ' + detail)); }
 function same(what, got, want) { check(what, got === want, 'got ' + String(got) + ', want ' + String(want)); }
+
+// Every bound is in bytes, for a heap need not count its cells.  A shape is a cell of 80 bytes on a machine of 64-bit
+// pointers, and a short key a string of 40 bytes, 48 in a heap that rounds it up.
+var SHAPE = 80, KEY = 48;
 JS
 
 # Deleting every property from the first: few cells (not one shape for each key after each one), and a small heap.
@@ -44,9 +48,9 @@ gc(); before = heapstats();
 for (i = 0; i < n; i++) delete o['k' + i];
 gc(); after = heapstats();
 same('no key left', Object.keys(o).length, 0);
-check('cells added below 4 a key', after.live_cells - before.live_cells < 4 * n, after.live_cells - before.live_cells);
+check('below 4 shapes a key added', after.live_bytes - before.live_bytes < 4 * SHAPE * n, after.live_bytes - before.live_bytes);
 check('heap below a hundredth of the limit', after.live_bytes < 1073741824 / 100, after.live_bytes);
-print('cells added ' + (after.live_cells - before.live_cells) + ', live bytes ' + after.live_bytes);
+print('bytes added ' + (after.live_bytes - before.live_bytes) + ', live bytes ' + after.live_bytes);
 print('done');
 JS
 began=$(date +%s%3N)
@@ -54,13 +58,13 @@ run delete-all "$work/all.js"
 ended=$(date +%s%3N)
 echo "delete-all took $((ended - began)) ms"
 
-# How the cells grow with adding and deleting by turns: the same key, a new key deleted at once, and a new key
+# How the heap grows with adding and deleting by turns: the same key, a new key deleted at once, and a new key
 # with the oldest one deleted.
 cat "$work/common.js" - > "$work/growth.js" <<'JS'
 function grow(size, n, mode) {
 	var o = {}, i, before, added;
 	for (i = 0; i < size; i++) o['b' + i] = i;
-	gc(); before = heapstats().live_cells;
+	gc(); before = heapstats().live_bytes;
 	for (i = 0; i < n; i++) {
 		if (mode === 'same') {
 			o.x = 1;
@@ -73,8 +77,8 @@ function grow(size, n, mode) {
 			delete o[i < size ? 'b' + i : 'q' + size + '_' + (i - size)];
 		}
 	}
-	gc(); added = heapstats().live_cells - before;
-	print(mode + ' size ' + size + ', ' + n + ' turns: ' + added + ' cells');
+	gc(); added = heapstats().live_bytes - before;
+	print(mode + ' size ' + size + ', ' + n + ' turns: ' + added + ' bytes');
 	same(mode + ' ' + size + ' keys', Object.keys(o).length, size);
 	if (mode === 'oldest') {
 		same(mode + ' ' + size + ' newest', o['q' + size + '_' + (n - 1)], 1);
@@ -84,12 +88,19 @@ function grow(size, n, mode) {
 	return added;
 }
 [8, 100].forEach(function (size) {
-	check('same key makes nothing ' + size, grow(size, 100000, 'same') < 10);
-	check('a key deleted at once ' + size, grow(size, 100000, 'last') / 100000 < 2.1);
+	// The shape with the key and the one without it are made once, and found again.
+	check('same key makes nothing ' + size, grow(size, 100000, 'same') < 10 * SHAPE);
+
+	// A turn leaves its key and the shape that has it, and not a second shape.
+	check('a key deleted at once ' + size, grow(size, 100000, 'last') / 100000 < SHAPE + KEY + SHAPE / 4);
 });
-check('oldest key deleted 100', grow(100, 100000, 'oldest') / 100000 < 6);
+
+// A large object does not make the shapes of its hundred keys again at each turn (8000 bytes), but few.
+check('oldest key deleted 100', grow(100, 100000, 'oldest') / 100000 < 5 * SHAPE + KEY);
+
+// A small one does: a shape for each of its eight keys, one more on the way, and the new key.
 var small = grow(8, 10000, 'oldest') / 10000;
-check('a small object still makes its path again', small > 9 && small < 11, small);
+check('a small object still makes its path again', small > 8 * SHAPE + KEY && small < 10 * SHAPE + KEY, small);
 print('done');
 JS
 run growth "$work/growth.js"
