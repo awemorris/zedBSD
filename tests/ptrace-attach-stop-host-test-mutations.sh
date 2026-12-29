@@ -5,6 +5,8 @@
 #
 # It covers how a stop for a signal is begun: what forbids it, what counts a
 # SIGCONT, when the group is judged, and which stops a late SIGCONT leaves.
+# It also covers two stops that meet: how the one under way is ended before the
+# next is recorded, and how each thread gets its own answer from the tracer.
 # Each mutation changes one thing in a copy of src/kern/proc/process.c or
 # src/kern/proc/signal.c; the test, built against the copy, must FAIL (its log
 # holds a "FAIL" line; a build that fails does not count as killed).  Prints
@@ -151,6 +153,55 @@ mutate pm14 process '	if (start && process->continue_sequence == continue_sequen
 mutate pm15 process '	if (signo != 0 && curthread->trace_attach_taken) {' '	if (curthread->trace_attach_taken) {'
 # pm16: a stop signal passed on by the tracer ignores a SIGCONT during the report.
 mutate pm16 signal '		process_stop_for_signal(delivered, continue_sequence);' '		process_stop_for_signal(delivered, process->continue_sequence);'
+
+# pm17: the stop under way is waited for once; a further one is recorded over.
+mutate pm17 process '	for (;;) {
+		/*
+		 * A step' '	taken_back = -1;
+	for (;;) {
+		/*
+		 * A step' '		if (!process->stop_requested)
+			break;
+
+		/* Joins' '		if (!process->stop_requested || taken_back >= 0)
+			break;
+
+		/* Joins'
+# pm18: the tracer is not looked for again after the wait.
+mutate pm18 process '	for (;;) {
+		/*
+		 * A step' '	taken_back = -1;
+	for (;;) {
+		/*
+		 * A step' '		if (!process->traced) {
+			spin_unlock_irqrestore' '		if (!process->traced && taken_back < 0) {
+			spin_unlock_irqrestore'
+# pm19: a kill that came during the wait is not looked for.
+mutate pm19 process '		if (kill_pending || thread->terminate_requested) {' '		(void)kill_pending;
+		if (thread->terminate_requested) {'
+# pm20: a retirement that came during the wait is not looked for.
+mutate pm20 process '		if (kill_pending || thread->terminate_requested) {' '		if (kill_pending) {'
+# pm21: what was taken back during the wait is forgotten.
+mutate pm21 process '		if (taken_back != 0)
+			withdrawn = 1;' '		if (taken_back != 0 && 0)
+			withdrawn = 1;'
+# pm22: the end of a stop does not give the answer to its thread.
+mutate pm22 process '		if (process->trace_stopped)
+			process_trace_answer_locked(process);' '		if (0)
+			process_trace_answer_locked(process);'
+# pm23: a signal given after a SIGCONT ended the stop is not passed on.
+mutate pm23 process '	if (process->trace_requests == 0 &&
+	    process->traced &&' '	if (0 && process->trace_requests == 0 &&
+	    process->traced &&'
+# pm24: it is passed on also when the tracer has let go.
+mutate pm24 process '	    process->traced &&
+	    !process->trace_stopped &&' '	    !process->trace_stopped &&'
+# pm25: a later signal takes the place of an answer already given.
+mutate pm25 process '		if (process->trace_signal >= 0 && thread->trace_answer < 0)' '		if (process->trace_signal >= 0)'
+# pm26: a record left without a continue is not put away.
+mutate pm26 process '	if (process->trace_stopped && process->trace_thread == thread->tid) {' '	if (0) {'
+# pm27: a record is not marked as waiting for its answer.
+mutate pm27 process '	thread->trace_answer = -1;' '	thread->trace_answer = 0;'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

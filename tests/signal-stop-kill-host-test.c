@@ -36,7 +36,7 @@
  * a signal it blocks is still taken after it (C3).  Whether a stop is begun
  * at all is checked in tests/ptrace-attach-stop-host-test.c.
  *
- * signal_job_stop_current() is run too (J1-J15): a stop signal taken inside a
+ * signal_job_stop_current() is run too (J1-J17): a stop signal taken inside a
  * system call of a traced process is reported to the tracer, and what the
  * tracer chooses decides what happens, as it does at the return to user mode.
  *
@@ -239,13 +239,6 @@ process_stop_current(int signo)
 	event_add(signo);
 	if (open_stop_hook != NULL)
 		open_stop_hook();
-}
-
-/* An open stop ends when process_stop_current() runs. */
-static void
-hook_end_open_stop(void)
-{
-	stop_open = 0;
 }
 
 /* What the stop stub saw, and what the test makes happen during the stop. */
@@ -832,19 +825,20 @@ test_job_stop_traced(void)
 	CHECK(stop_calls == 0);
 	CHECK(held_lock == NULL);
 
-	/* J8: a stop that is still open ends before the report begins. */
+	/*
+	 * J8: a stop that is still open is left to process_trace_stop(), which
+	 * ends it before the report under the lock the report is made under.
+	 */
 	reset();
 	process.traced = 1;
 	send_process(SIGTSTP);
 	stop_open = 1;
-	open_stop_hook = hook_end_open_stop;
 	trace_result = 0;
 	CHECK(signal_stop_before_return(&thread) ==
 	    SIGNAL_STOP_RETURN_REDISPATCH);
-	CHECK(open_stop_calls == 1);
-	CHECK(event_count == 2);
-	CHECK(events[0] == 0);
-	CHECK(events[1] == EVENT_TRACE);
+	CHECK(open_stop_calls == 0);
+	CHECK(event_count == 1);
+	CHECK(events[0] == EVENT_TRACE);
 	CHECK(held_lock == NULL);
 
 	/* J9: a kill outranks the signal the tracer chose. */
@@ -951,6 +945,39 @@ test_job_stop_traced(void)
 	signal_deliver_on_user_return();
 	CHECK(trace_calls == 1);
 	CHECK(thread.signal_trace_signo == 0);
+	CHECK(held_lock == NULL);
+
+	/*
+	 * J16: the tracer passes on a stop signal the process handles: no stop
+	 * begins, and the signal waits for the handler.
+	 */
+	reset();
+	process.traced = 1;
+	send_process(SIGSTOP);
+	process.signal_actions[SIGTSTP].handler = (uintptr_t)0x1000U;
+	trace_result = SIGTSTP;
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 0);
+	CHECK(thread.signal_trace_signo == SIGTSTP);
+	CHECK(held_lock == NULL);
+
+	/*
+	 * J17: the blocked signal the tracer chose is pending on the thread
+	 * already: the record of the one pending is kept.
+	 */
+	reset();
+	process.traced = 1;
+	send_process(SIGTSTP);
+	process.signal_info[SIGTSTP].pid = 79;
+	thread.signal_mask = SIGNAL_BIT(SIGUSR1);
+	thread.signal_pending = SIGNAL_BIT(SIGUSR1);
+	thread.signal_info[SIGUSR1].pid = 6;
+	trace_result = SIGUSR1;
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK((thread.signal_pending & SIGNAL_BIT(SIGUSR1)) != 0);
+	CHECK(thread.signal_info[SIGUSR1].pid == 6);
 	CHECK(held_lock == NULL);
 }
 
@@ -1129,7 +1156,7 @@ main(void)
 	test_claim_after_stop();
 	test_claim_waits();
 
-	/* J1 to J15: traced stops inside a system call. */
+	/* J1 to J17: traced stops inside a system call. */
 	test_job_stop_traced();
 
 	printf("signal-stop-kill-host-test: PASS\n");
