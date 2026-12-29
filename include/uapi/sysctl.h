@@ -284,6 +284,12 @@ _Static_assert(sizeof(struct gpu_telemetry_entry) == 88U,
  * or before it has started its engine.
  */
 #define HW_GPU_V3D_POOL	13
+/*
+ * hw.fdt (binary FDT blob, read only): the flattened device tree passed to
+ * the kernel at boot, with /chosen/rng-seed and /chosen/kaslr-seed zeroed.
+ * Readable by all users.  ENOENT on platforms without a device tree.
+ */
+#define HW_FDT		14
 
 /*
  * net.tcpstats: each TCP socket's state and what it has done since it was

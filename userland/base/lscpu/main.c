@@ -196,6 +196,9 @@ static unsigned int read_hw_count(int item);
 static int read_thermal_cpus(struct lscpu_cpu *cpus, size_t capacity, size_t *count);
 static void read_domain_rates(int descriptor, struct lscpu_cpu *cpus, size_t count, const uint32_t *domain_of, struct lscpu_domains *domains);
 static void read_cpus(struct lscpu_machine *machine);
+#if defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
+static void read_fdt_identity(struct lscpu_identity *identity);
+#endif
 static void read_identity(struct lscpu_identity *identity);
 static void read_machine(struct lscpu_machine *machine);
 static struct lstable_row *new_row(struct lstable *table);
@@ -610,6 +613,39 @@ read_cpus(
 	machine->cpu_count = count;
 }
 
+#if defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
+/*
+ * Reads the boot device tree from sysctl hw.fdt and fills the FDT-backed
+ * fields of identity, leaving op_modes untouched when hw.fdt is absent.
+ */
+static void
+read_fdt_identity(
+	struct lscpu_identity *identity)
+{
+	static const int name[2] = { CTL_HW, HW_FDT };
+	void *blob;
+	size_t length;
+	int status;
+
+	/* Queries the blob length first; absence (ENOENT) is normal on other machines. */
+	length = 0U;
+	status = sysctl(name, 2U, NULL, &length, NULL, 0U);
+	if (status != 0 || length == 0U)
+		return;
+
+	/* Reads the sanitized device tree copy into a temporary buffer. */
+	blob = malloc(length);
+	if (blob == NULL)
+		return;
+
+	status = sysctl(name, 2U, blob, &length, NULL, 0U);
+	if (status == 0 && length > 0U)
+		(void)lscpu_fdt_decode(blob, length, identity);
+
+	free(blob);
+}
+#endif
+
 /*
  * Reads the identity of the processors from the architecture's own source.
  */
@@ -647,6 +683,7 @@ read_identity(
 	/* These processors run 64-bit programs only. */
 	identity->op_modes = LSCPU_OP_MODE_64;
 	identity->known |= LSCPU_KNOWN_OP_MODES;
+	read_fdt_identity(identity);
 #endif
 }
 
@@ -933,7 +970,12 @@ build_summary(
 			summary_row(table, json, 1U, "CPU op-mode(s)", "32-bit");
 	}
 	if ((identity->known & LSCPU_KNOWN_ADDRESS_SIZES) != 0U) {
-		snprintf(text, sizeof(text), "%u bits physical, %u bits virtual", identity->physical_bits, identity->virtual_bits);
+		if (identity->physical_bits != 0U && identity->virtual_bits != 0U)
+			snprintf(text, sizeof(text), "%u bits physical, %u bits virtual", identity->physical_bits, identity->virtual_bits);
+		else if (identity->virtual_bits != 0U)
+			snprintf(text, sizeof(text), "%u bits virtual", identity->virtual_bits);
+		else
+			snprintf(text, sizeof(text), "%u bits physical", identity->physical_bits);
 		summary_row(table, json, 1U, "Address sizes", text);
 	}
 

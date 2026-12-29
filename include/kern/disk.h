@@ -528,9 +528,21 @@ disk_count(void);
 unsigned
 disk_inflight_count(void);
 
+struct system_block_info;
+
 struct disk *
 disk_at(
 	unsigned index);
+
+struct disk *
+disk_at_generation(
+	unsigned index,
+	uint32_t *generation);
+
+int
+block_table_describe(
+	const struct system_block_info *request,
+	struct system_block_info *response);
 
 /*
  * Collects referenced pointers to up to capacity live disks in registration

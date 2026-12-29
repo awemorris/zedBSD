@@ -17,9 +17,14 @@ shows the memory the system runs on as a table with one row for each range
 of physical memory, and under the table the total of the memory that is
 online and of the memory that is offline.
 .PP
-The kernel does not yet tell an ordinary user where the ranges of physical
-memory lie, only how much memory there is.
-Until it does,
+On platforms whose firmware supplies a device tree through
+.BR hw.fdt
+(arm64 and riscv64),
+.B lsmem
+reads the
+.B /memory
+nodes to list each physical range and its size.
+On platforms without a device tree, or when no ranges are present,
 .B lsmem
 shows a single row that stands for all the memory: its
 .B RANGE
@@ -102,7 +107,7 @@ Show the usage and the list of columns, and exit.
 The first and the last byte of the range, as
 .BR 0x\fIfirst\fB\-0x\fIlast .
 .B \-
-while the ranges are not known (see above).
+when the platform provides no ranges (see above).
 .TP
 .B SIZE
 The size of the range.

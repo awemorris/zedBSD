@@ -280,3 +280,15 @@ not promised as a stable ABI across releases.
   so chrooted callers cannot observe paths outside their root. Inode
   attributes for external mounts read only cached kernel fields without
   issuing external requests.
+
+The base inspection utilities read kernel state through read-only sysctl nodes
+and `/dev/system` ioctls that are reserved for base tools and are not a stable
+ABI:
+
+- `lsblk(8)` falls back to `KERN_SYSTEM_GET_BLOCK` on `/dev/system` when opening
+  a mode-0600 block device node fails with `EACCES`. Readable by all users;
+  identity fields (`UUID`, `LABEL`, `FSTYPE`, `PARTUUID`, `PARTLABEL`) come only
+  from the kernel's cache without triggering disk I/O.
+- `lscpu(1)` and `lsmem(1)` read `hw.fdt` via `sysctl(2)` on platforms that pass
+  a flattened device tree at boot. Readable by all users; `/chosen/rng-seed`
+  and `/chosen/kaslr-seed` are zeroed before leaving the kernel.
