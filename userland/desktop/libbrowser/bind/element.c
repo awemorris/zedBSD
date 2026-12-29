@@ -141,6 +141,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "previousElementSibling", bind_previous_element_sibling, NULL },
 	{ "nextElementSibling", bind_next_element_sibling, NULL },
 	{ "classList", bind_class_list, bind_class_list_set },
+	{ "part", bind_part_list_get, bind_part_list_set },
 	{ "clientWidth", bind_client_width, NULL },
 	{ "clientHeight", bind_client_height, NULL },
 	{ "clientTop", bind_client_top, NULL },

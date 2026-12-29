@@ -544,6 +544,18 @@ struct dom_transition_record {
  * control is a form control's state once it has one (control.c; NULL
  * otherwise), which the element owns.
  */
+/*
+ * The ARIA attributes that reflect elements (aria-activedescendant and the lists of IDs), numbered, and the elements a
+ * script set for one of them (ariaControlsElements and the like), which the attribute's next change drops (shadow.c).
+ */
+#define DOM_ARIA_REFERENCE_COUNT 8U
+struct dom_aria_reference {
+	struct dom_aria_reference *next;
+	unsigned kind;
+	struct dom_element **elements;
+	size_t count;
+};
+
 struct dom_element {
 	struct dom_node node;
 	struct vm_string *local_name;
@@ -722,6 +734,10 @@ struct dom_element {
 	 */
 	const struct dom_node **slot_nodes;
 	size_t slot_node_count;
+	/* The elements a script set for ARIA attributes (NULL: none). */
+	struct dom_aria_reference *aria_references;
+	/* The DOMTokenList of the part attribute a script asked for (NULL until then). */
+	struct vm_object *part_list;
 	/*
 	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
 	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
@@ -1307,9 +1323,20 @@ void dom_lookup_named_seen(struct dom_document *document);
 int dom_document_first_id(struct dom_document *document, const char *name, struct dom_element **element);
 void dom_lookup_release(struct dom_document *document);
 
+/*
+ * The shadow trees getHTML() writes as declarative shadow roots: every serializable one when serializable is set,
+ * and those named.
+ */
+struct dom_serialize_shadows {
+	int serializable;
+	struct dom_node *const *roots;
+	size_t root_count;
+};
+
 /* The HTML serialization of nodes (serialize.c). */
 int dom_serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);
 int dom_serialize_node(const struct dom_node *node, int scripting, struct wb_units *out);
+int dom_serialize_html(const struct dom_node *node, int scripting, const struct dom_serialize_shadows *shadows, struct wb_units *out);
 int dom_element_is_void(const struct dom_element *element);
 
 /* The XML serialization of a node, or with self 0 of its children (serialize-xml.c). */
@@ -1498,6 +1525,13 @@ int dom_adopted_set(struct dom_node *root, struct dom_element *const *elements, 
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
 int dom_slot_assign(struct dom_element *slot, struct dom_node *const *nodes, size_t count);
+const char *dom_aria_attribute(unsigned kind);
+const struct dom_aria_reference *dom_aria_reference_of(const struct dom_element *element, unsigned kind);
+int dom_aria_reference_set(struct dom_element *element, unsigned kind, struct dom_element *const *elements, size_t count);
+void dom_aria_reference_drop(struct dom_element *element, unsigned kind);
+void dom_aria_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
+int dom_aria_visible(const struct dom_element *element, const struct dom_element *target);
+struct dom_element *dom_tree_element_by_id(const struct dom_node *root, const struct vm_string *value, size_t start, size_t end);
 void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
 void dom_slots_removed(struct dom_node *parent, struct dom_node *child);
 void dom_slots_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
