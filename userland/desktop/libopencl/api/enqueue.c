@@ -358,6 +358,7 @@ clEnqueueNDRangeKernel(
 	cmd->kind = OCL_CMD_NDRANGE;
 	cmd->event = ev;
 	cmd->program = kernel->program;
+	cmd->kernel = kernel;
 	cmd->pipeline = pk->pipeline;
 	for (index = 0U; index < 3U; index++) {
 		cmd->local_size[index] = local_sz[index];
@@ -368,6 +369,7 @@ clEnqueueNDRangeKernel(
 	cmd->shared_bytes = shared_bytes;
 	cmd->push_bytes = info->push_bytes;
 	(void)clRetainProgram(kernel->program);
+	(void)clRetainKernel(kernel);
 
 	if (event != NULL) {
 		(void)clRetainEvent(ev);

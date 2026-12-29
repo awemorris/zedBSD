@@ -161,13 +161,13 @@ clGetDeviceInfo(
 		str = "0.1";
 		return ocl_copy_info(str, strlen(str) + 1U, param_value_size, param_value, param_value_size_ret);
 	case CL_DEVICE_PROFILE:
-		str = "FULL_PROFILE";
+		str = "EMBEDDED_PROFILE";
 		return ocl_copy_info(str, strlen(str) + 1U, param_value_size, param_value, param_value_size_ret);
 	case CL_DEVICE_VERSION:
 		str = "OpenCL 3.0 zedBSD";
 		return ocl_copy_info(str, strlen(str) + 1U, param_value_size, param_value, param_value_size_ret);
 	case CL_DEVICE_OPENCL_C_VERSION:
-		str = "OpenCL C 1.2 ";
+		str = "";
 		return ocl_copy_info(str, strlen(str) + 1U, param_value_size, param_value, param_value_size_ret);
 	case CL_DEVICE_IL_VERSION:
 		str = "SPIR-V_1.5";

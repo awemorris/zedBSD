@@ -38,6 +38,8 @@ ocl_event_create(
 	pthread_cond_init(&ev->cond, NULL);
 	if (context != NULL)
 		(void)clRetainContext(context);
+	if (queue != NULL)
+		(void)clRetainCommandQueue(queue);
 	return ev;
 }
 
@@ -220,12 +222,16 @@ clReleaseEvent(
 
 	if (remaining == 0U) {
 		cl_context ctx;
+		cl_command_queue queue;
 
 		ctx = event->context;
+		queue = event->queue;
 		event->magic = 0U;
 		pthread_cond_destroy(&event->cond);
 		pthread_mutex_destroy(&event->lock);
 		free(event);
+		if (queue != NULL)
+			(void)clReleaseCommandQueue(queue);
 		if (ctx != NULL)
 			(void)clReleaseContext(ctx);
 	}

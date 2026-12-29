@@ -35,9 +35,19 @@ clCreateKernel(
 		return NULL;
 	}
 
+	/* Allocates the kernel record before taking the program lock. */
+	kern = calloc(1U, sizeof(*kern));
+	if (kern == NULL) {
+		if (errcode_ret != NULL)
+			*errcode_ret = CL_OUT_OF_HOST_MEMORY;
+		return NULL;
+	}
+
+	/* Looks up the named kernel and attaches it atomically under program->lock. */
 	pthread_mutex_lock(&program->lock);
 	if (program->build_status != CL_BUILD_SUCCESS || program->kernel_count == 0U) {
 		pthread_mutex_unlock(&program->lock);
+		free(kern);
 		if (errcode_ret != NULL)
 			*errcode_ret = CL_INVALID_PROGRAM_EXECUTABLE;
 		return NULL;
@@ -50,26 +60,23 @@ clCreateKernel(
 			break;
 		}
 	}
-	pthread_mutex_unlock(&program->lock);
-
 	if (found == UINT32_MAX) {
+		pthread_mutex_unlock(&program->lock);
+		free(kern);
 		if (errcode_ret != NULL)
 			*errcode_ret = CL_INVALID_KERNEL_NAME;
 		return NULL;
 	}
 
-	kern = calloc(1U, sizeof(*kern));
-	if (kern == NULL) {
-		if (errcode_ret != NULL)
-			*errcode_ret = CL_OUT_OF_HOST_MEMORY;
-		return NULL;
-	}
+	program->attached_kernels++;
+	program->refcount++;
+	pthread_mutex_unlock(&program->lock);
+
 	kern->magic = OCL_MAGIC_KERNEL;
 	kern->refcount = 1U;
 	kern->program = program;
 	kern->kernel_index = found;
 	pthread_mutex_init(&kern->lock, NULL);
-	(void)clRetainProgram(program);
 
 	if (errcode_ret != NULL)
 		*errcode_ret = CL_SUCCESS;
@@ -118,7 +125,10 @@ clSetKernelArg(
 		} else {
 			addr64 = 0ULL;
 		}
-		if (arg->push_offset + arg->size > OCL_MAX_PUSH_BYTES) {
+		if (arg->push_offset > OCL_MAX_PUSH_BYTES ||
+		    arg->size > OCL_MAX_PUSH_BYTES - arg->push_offset ||
+		    arg->push_offset > info->push_bytes ||
+		    arg->size > info->push_bytes - arg->push_offset) {
 			pthread_mutex_unlock(&kernel->lock);
 			return CL_INVALID_VALUE;
 		}
@@ -153,7 +163,10 @@ clSetKernelArg(
 			return CL_INVALID_ARG_VALUE;
 		}
 		if (arg_size != (size_t)arg->size ||
-		    arg->push_offset + arg->size > OCL_MAX_PUSH_BYTES) {
+		    arg->push_offset > OCL_MAX_PUSH_BYTES ||
+		    arg->size > OCL_MAX_PUSH_BYTES - arg->push_offset ||
+		    arg->push_offset > info->push_bytes ||
+		    arg->size > info->push_bytes - arg->push_offset) {
 			pthread_mutex_unlock(&kernel->lock);
 			return CL_INVALID_ARG_SIZE;
 		}
@@ -207,6 +220,10 @@ clReleaseKernel(
 		}
 		pthread_mutex_destroy(&kernel->lock);
 		free(kernel);
+		pthread_mutex_lock(&prog->lock);
+		if (prog->attached_kernels > 0U)
+			prog->attached_kernels--;
+		pthread_mutex_unlock(&prog->lock);
 		(void)clReleaseProgram(prog);
 	}
 	return CL_SUCCESS;
