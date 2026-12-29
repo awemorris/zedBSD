@@ -194,6 +194,24 @@ wb_os_file_read_regular(
 }
 
 /*
+ * Refuses to tell what a path names: this system walks no chosen folders.
+ */
+int
+wb_os_file_kind(
+	const char *path,
+	int *kind)
+{
+	/* Refuses a call that names no file or has nowhere to answer. */
+	if (path == NULL || kind == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* This system has no walking of chosen folders. */
+	return ENOTSUP;
+}
+
+/*
  * Maps a whole file for reading.
  */
 int

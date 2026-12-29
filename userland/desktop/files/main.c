@@ -258,6 +258,7 @@ static void main_mounts_ask(void);
 static void main_mounts_take(void);
 static void main_devices_ask(unsigned request);
 static void main_devices_result(uint32_t request, int error);
+static void main_cloud_wake(void *context);
 
 /*
  * Runs the file manager.
@@ -362,6 +363,7 @@ main(
 		kl_text_close(&main_text);
 		return 1;
 	}
+	fm_cloud_set_wake(&main_app, main_cloud_wake, NULL);
 
 	/* The dashboard's picture, when another was asked for. */
 	main_startup.app = fm_clock();
@@ -470,7 +472,16 @@ main(
 	return 0;
 }
 
-/* Reads the command line into the options; returns nonzero for a malformed one. */
+/* Wakes the compositor event loop when the cloud watcher receives an update. */
+static void
+main_cloud_wake(
+	void *context)
+{
+	/* Posts a wake event to kl_app_dispatch from the watcher thread. */
+	(void)context;
+	if (main_window.app != NULL)
+		(void)kl_app_post(main_window.app, 0U, NULL);
+}
 static int
 main_parse(
 	int argc,

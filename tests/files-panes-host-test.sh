@@ -49,7 +49,7 @@ compile test "$FILES_FLAGS -Wdeclaration-after-statement" \
 	tests/files-panes-host-test.c
 compile fm "$FILES_FLAGS" \
 	"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" \
-	"$F/mime.c" "$F/places.c" "$F/devices.c" "$F/mounts.c" \
+	"$F/mime.c" "$F/places.c" "$F/cloud-none.c" "$F/devices.c" "$F/mounts.c" \
 	"$F/ui-input.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 	"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
 	"$F/ui-preview.c" "$F/ui-info.c" "$F/ui-help.c" "$F/ui-home.c" \

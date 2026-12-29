@@ -65,13 +65,14 @@
 #define STATUS_SLIDER_KNOB	28
 #define STATUS_TITLE_LINE	36
 
-/* The most rows: Wi-Fi, Bluetooth, the sound, the input method, the battery and Settings. */
-#define STATUS_ROWS_MAX		6U
+/* The most rows: Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery and Settings. */
+#define STATUS_ROWS_MAX		7U
 
 /* What a row is. */
 enum status_row_kind {
 	STATUS_ROW_WIFI,
 	STATUS_ROW_BLUETOOTH,
+	STATUS_ROW_CLOUD,
 	STATUS_ROW_SOUND,
 	STATUS_ROW_INPUT,
 	STATUS_ROW_BATTERY,
@@ -139,7 +140,7 @@ static unsigned status_slider_value(const struct status_row *row, int32_t x);
 static const struct status_row *status_sound_row(void);
 static void status_log_layout(void);
 static void status_draw_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row);
-static void status_draw_switch_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row, const char *name, const char *state, unsigned on, unsigned usable);
+static void status_draw_switch_row(struct kwl_server *server, struct kwl_list *command, const struct status_row *row, const char *name, const char *state, unsigned on, unsigned usable, unsigned alert);
 static void status_draw_sound(struct kwl_server *server, struct kwl_list *command, const struct status_row *row);
 static void status_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, unsigned on, float fade);
 
@@ -407,6 +408,15 @@ kwl_status_panel_open_output(
 	return status_view.output;
 }
 
+/* Opens the status panel on the named output slot. */
+void
+kwl_status_panel_open(
+	struct kwl_server *server,
+	unsigned slot)
+{
+	status_open(server, slot);
+}
+
 /*
  * Dismisses every open bar popup except the one named by keep.
  */
@@ -612,6 +622,8 @@ status_layout(
 	status_add_row(STATUS_ROW_WIFI, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 1U) != 0U)
 		status_add_row(STATUS_ROW_BLUETOOTH, &top, STATUS_ROW_HEIGHT);
+	if ((shows & 8U) != 0U)
+		status_add_row(STATUS_ROW_CLOUD, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_SOUND, &top, STATUS_SOUND_HEIGHT);
 	if ((shows & 2U) != 0U)
 		status_add_row(STATUS_ROW_INPUT, &top, STATUS_ROW_HEIGHT);
@@ -621,10 +633,10 @@ status_layout(
 	status_view.height = top - STATUS_GAP + STATUS_PADDING - status_view.y;
 
 	/* What shows changed: the rows are logged again for the tests. */
-	if (status_view.layout_key != (shows | 8U)) {
+	if (status_view.layout_key != (shows | 16U)) {
 		if (status_view.layout_key != 0U)
 			status_log_layout();
-		status_view.layout_key = shows | 8U;
+		status_view.layout_key = shows | 16U;
 	}
 }
 
@@ -654,6 +666,11 @@ status_shows(
 	/* The battery, on a machine with one. */
 	if (server->power.percent >= 0)
 		shows |= 4U;
+
+	/* Cloud storage, while configured, installed and unlocked. */
+	width = kwl_online_bar_width(server);
+	if (width > 0)
+		shows |= 8U;
 
 	/* Succeeded: the rows that show. */
 	return shows;
@@ -779,6 +796,7 @@ status_act(
 	switch (row->kind) {
 	case STATUS_ROW_WIFI:
 	case STATUS_ROW_BLUETOOTH:
+	case STATUS_ROW_CLOUD:
 		/* The switch, a little larger than drawn for a finger. */
 		status_switch_place(row, &switch_x, &switch_y);
 		if (x >= switch_x - 8 &&
@@ -788,9 +806,12 @@ status_act(
 			if (row->kind == STATUS_ROW_WIFI) {
 				printf("KWL STATUS act name=wifi\n");
 				kwl_network_panel_switch(server);
-			} else {
+			} else if (row->kind == STATUS_ROW_BLUETOOTH) {
 				printf("KWL STATUS act name=bluetooth\n");
 				kwl_bluetooth_panel_switch(server);
+			} else {
+				printf("KWL STATUS act name=cloud\n");
+				kwl_online_bar_panel_switch(server);
 			}
 
 			/* The panel shows the switch's new position at once. */
@@ -803,9 +824,12 @@ status_act(
 		if (row->kind == STATUS_ROW_WIFI) {
 			printf("KWL STATUS act name=wifi-more\n");
 			kwl_network_panel_open(server, status_view.output);
-		} else {
+		} else if (row->kind == STATUS_ROW_BLUETOOTH) {
 			printf("KWL STATUS act name=bluetooth-more\n");
 			kwl_bluetooth_panel_open(server, status_view.output);
+		} else {
+			printf("KWL STATUS act name=cloud-more\n");
+			kwl_online_bar_panel_open(server);
 		}
 
 		break;
@@ -980,7 +1004,7 @@ static void
 status_log_layout(
 	void)
 {
-	static const char *const names[] = { "wifi", "bluetooth", "sound", "input", "battery", "settings" };
+	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "settings" };
 	const struct status_row *row;
 	unsigned index;
 	int32_t x;
@@ -994,7 +1018,7 @@ status_log_layout(
 		printf("KWL STATUS item name=%s x=%d y=%d width=%d height=%d\n", names[row->kind], row->x, row->y, row->width, row->height);
 
 		/* A radio's switch. */
-		if (row->kind == STATUS_ROW_WIFI || row->kind == STATUS_ROW_BLUETOOTH) {
+		if (row->kind == STATUS_ROW_WIFI || row->kind == STATUS_ROW_BLUETOOTH || row->kind == STATUS_ROW_CLOUD) {
 			status_switch_place(row, &x, &y);
 			printf("KWL STATUS item name=%s-switch x=%d y=%d width=%d height=%d\n", names[row->kind], x, y, STATUS_SWITCH_WIDTH, STATUS_SWITCH_HEIGHT);
 		}
@@ -1024,6 +1048,7 @@ status_draw_row(
 	char percent[48];
 	unsigned on;
 	unsigned usable;
+	unsigned alert;
 	int32_t width;
 
 	/* The card the row's controls stand on. */
@@ -1037,12 +1062,17 @@ status_draw_row(
 		(void)snprintf(name, sizeof(name), "%s", kl_tr("Wi-Fi"));
 		if (!usable)
 			(void)snprintf(name, sizeof(name), "%s", kl_tr("Network"));
-		status_draw_switch_row(server, command, row, name, state, on, usable);
+		status_draw_switch_row(server, command, row, name, state, on, usable, 0U);
 		break;
 	case STATUS_ROW_BLUETOOTH:
 		/* Bluetooth's switch and its state. */
 		kwl_bluetooth_panel_state(&usable, &on, state, sizeof(state));
-		status_draw_switch_row(server, command, row, kl_tr("Bluetooth"), state, on, usable);
+		status_draw_switch_row(server, command, row, kl_tr("Bluetooth"), state, on, usable, 0U);
+		break;
+	case STATUS_ROW_CLOUD:
+		/* Cloud Storage switch and 1-line status. */
+		kwl_online_bar_panel_state(&usable, &on, &alert, state, sizeof(state));
+		status_draw_switch_row(server, command, row, kl_tr("Cloud Storage"), state, on, usable, alert);
 		break;
 	case STATUS_ROW_SOUND:
 		/* The sound's title, mute button and slider. */
@@ -1087,10 +1117,13 @@ status_draw_switch_row(
 	const char *name,
 	const char *state,
 	unsigned on,
-	unsigned usable)
+	unsigned usable,
+	unsigned alert)
 {
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float soft[4] = { 0.34f, 0.38f, 0.46f, 1.0f };
+	static const float warning[4] = { 0.72f, 0.12f, 0.10f, 1.0f };
+	const float *state_color;
 	int32_t limit;
 	int32_t x;
 	int32_t y;
@@ -1098,7 +1131,10 @@ status_draw_switch_row(
 	/* The name and the state, short of the switch. */
 	limit = row->width - STATUS_MORE_WIDTH - STATUS_SWITCH_WIDTH - 28;
 	glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 24, name, limit, dark);
-	glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, limit, soft);
+	state_color = soft;
+	if (alert != 0U)
+		state_color = warning;
+	glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, limit, state_color);
 
 	/* The switch, faded when the radio cannot be switched. */
 	status_switch_place(row, &x, &y);
