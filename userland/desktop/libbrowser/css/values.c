@@ -8270,6 +8270,49 @@ cleanup:
 	return status;
 }
 
+/*
+ * Reads the share of -webkit-cross-fade()'s second image: one percentage or number, held within 0 and 1.  The tokens
+ * are the whole last argument; EINVAL when it is not one of those alone.
+ */
+int
+css_cross_fade_share(
+	const struct css_token *tokens,
+	size_t count,
+	double *share)
+{
+	const struct css_token *number;
+	double value;
+	size_t first;
+	size_t end;
+
+	/* One token between the whitespace. */
+	first = 0;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	end = count;
+	while (end > first && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (end != first + 1U)
+		return EINVAL;
+
+	/* A percentage or a number. */
+	number = &tokens[first];
+	if (number->type == CSS_TOKEN_PERCENTAGE)
+		value = number->number / 100.0;
+	else if (number->type == CSS_TOKEN_NUMBER)
+		value = number->number;
+	else
+		return EINVAL;
+	if (!(value > 0.0))
+		value = 0.0;
+	if (value > 1.0)
+		value = 1.0;
+
+	/* Succeeded: the share. */
+	*share = value;
+	return 0;
+}
+
 /* Appends text as a quoted CSS string: the quote and the backslash escaped, a control as its code point. */
 static int
 values_quoted_append(
@@ -11612,49 +11655,6 @@ values_components(
 
 	/* Reports how many components there are. */
 	return made;
-}
-
-/*
- * Reads the share of -webkit-cross-fade()'s second image: one percentage or number, held within 0 and 1.  The tokens
- * are the whole last argument; EINVAL when it is not one of those alone.
- */
-int
-css_cross_fade_share(
-	const struct css_token *tokens,
-	size_t count,
-	double *share)
-{
-	const struct css_token *number;
-	double value;
-	size_t first;
-	size_t end;
-
-	/* One token between the whitespace. */
-	first = 0;
-	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
-		first++;
-	end = count;
-	while (end > first && tokens[end - 1U].type == CSS_TOKEN_WHITESPACE)
-		end--;
-	if (end != first + 1U)
-		return EINVAL;
-
-	/* A percentage or a number. */
-	number = &tokens[first];
-	if (number->type == CSS_TOKEN_PERCENTAGE)
-		value = number->number / 100.0;
-	else if (number->type == CSS_TOKEN_NUMBER)
-		value = number->number;
-	else
-		return EINVAL;
-	if (!(value > 0.0))
-		value = 0.0;
-	if (value > 1.0)
-		value = 1.0;
-
-	/* Succeeded: the share. */
-	*share = value;
-	return 0;
 }
 
 /* Whether a token opens -webkit-cross-fade(). */
