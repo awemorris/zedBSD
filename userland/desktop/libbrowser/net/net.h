@@ -332,6 +332,7 @@ struct net_loader_client;
 
 /* An instance's cookie jar (cookie.c) and the storage queue it keeps its persistent cookies in (storage/queue.h). */
 struct net_cookie_jar;
+struct net_cookie_watch;
 struct wb_storage_queue;
 
 /* An instance's persistent HTTP cache (cache.c), and the record of one stored response (storage/records.h). */
@@ -680,6 +681,11 @@ int net_cookie_header(struct net_cookie_jar *jar, const struct net_url *url, int
 int net_cookie_store_script(struct net_cookie_jar *jar, const struct net_url *url, int context, const char *text, size_t length);
 int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
 int net_cookie_list(struct net_cookie_jar *jar, const struct net_url *url, int context, struct wb_buffer *out);
+/* The changes of a jar's cookies, for those that watch it (cookie.c). */
+int net_cookie_watch_add(struct net_cookie_jar *jar, void (*wake)(void *context), void *context, struct net_cookie_watch **watch);
+void net_cookie_watch_remove(struct net_cookie_jar *jar, struct net_cookie_watch *watch);
+uint64_t net_cookie_changed(struct net_cookie_jar *jar);
+int net_cookie_changes(struct net_cookie_jar *jar, const struct net_url *url, int context, uint64_t *since, struct wb_buffer *out);
 int net_cookie_context(const struct net_url *url, const struct net_send *send);
 int net_site_same(const char *text, const struct net_url *url);
 
