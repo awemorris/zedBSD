@@ -960,6 +960,8 @@ struct bind_window {
 	struct vm_cell *worker_hooks;
 	int worker;
 	int scope_closed;
+	/* A worker's script's URL (NULL until the window is made a worker's global), freed with the window. */
+	char *worker_url;
 	/* The numbers of the ends the writes that run in this window carried, in order (each write takes its own off the end). */
 	struct wb_vector port_carried;
 	/* The blocks of bytes (struct bind_tape_item) the writes that run in this window copied, taken off the end likewise. */

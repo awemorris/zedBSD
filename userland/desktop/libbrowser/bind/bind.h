@@ -1491,11 +1491,14 @@ int bind_window_set_embedder_origins(struct bind_window *window, const char *ori
  * make workers (NULL calls: the window makes none, and has no Worker);
  * bind_worker_forget ends the workers of a window that goes.
  * bind_worker_scope makes a window a worker's global, with the end of its
- * pair its messages come to, and bind_worker_open lets them be delivered.
+ * pair its messages come to, its name (UTF-8) and its script's URL, and
+ * bind_worker_open lets the messages be delivered.
  */
 int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
 void bind_worker_forget(struct bind_window *window);
-int bind_worker_scope(struct bind_window *window, uint64_t move);
+int bind_worker_scope(struct bind_window *window, uint64_t move, const char *name, const char *url);
+/* A worker's script's UTF-8 as UTF-16 units, without a byte order mark (a bad sequence is U+FFFD).  0 or ENOMEM. */
+int bind_worker_script_units(const unsigned char *bytes, size_t length, struct wb_units *units);
 int bind_worker_open(struct bind_window *window);
 int bind_remote_deliver(struct bind_window *window, struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);

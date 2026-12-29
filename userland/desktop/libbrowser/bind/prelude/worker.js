@@ -111,7 +111,7 @@
       state.request = 0;
       if (state.ended) return;
       var url = address.protocol === 'data:' || !finalUrl ? address.href : finalUrl;
-      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) || !native.workerStart(state.number, url, buffer))
+      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) || !native.workerStart(state.number, url, buffer, state.name))
         workerRefused(self, state);
     }
     id = native.send('GET', address.href, '', null, done, 'same-origin', 'same-origin', undefined, '', 'follow', 'default', undefined, undefined, false, false, undefined, false, true);
@@ -128,7 +128,7 @@
       var text = native.trustedString(url, SAFE_STRING(url), 'Worker constructor'), read = workerOptions(options), address = workerAddress(text);
       super();
       var self = this, made = native.workerOpen(), state;
-      state = { number: 0, stay: 0, port: null, request: 0, ended: made === null };
+      state = { number: 0, stay: 0, port: null, request: 0, name: '', ended: made === null };
       this.#state = state;
       if (made === null) { workerFailed(this); return; }
       state.number = made[0];
@@ -148,7 +148,8 @@
       portStart(state.port);
       MAP_SET(workers, state.number, this);
       // A module worker is not run yet, and a blob: URL of the window's own origin that names nothing fails.
-      if (read.type !== 'classic' || (address.protocol === 'blob:' && (address.record === null || !native.workerStart(state.number, address.href, address.record[0])))) {
+      state.name = read.name;
+      if (read.type !== 'classic' || (address.protocol === 'blob:' && (address.record === null || !native.workerStart(state.number, address.href, address.record[0], read.name)))) {
         workerEnd(state, true);
         workerFailed(this);
         return;

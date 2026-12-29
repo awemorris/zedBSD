@@ -3395,7 +3395,7 @@ static const char prelude_source_11[] =
 	"      state.request = 0;\n"
 	"      if (state.ended) return;\n"
 	"      var url = address.protocol === 'data:' || !finalUrl ? address.href : finalUrl;\n"
-	"      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) || !native.workerStart(state.number, url, buffer))\n"
+	"      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) || !native.workerStart(state.number, url, buffer, state.name))\n"
 	"        workerRefused(self, state);\n"
 	"    }\n"
 	"    id = native.send('GET', address.href, '', null, done, 'same-origin', 'same-origin', undefined, '', 'follow', 'default', undefined, undefined, false, false, undefined, false, true);\n"
@@ -3412,7 +3412,7 @@ static const char prelude_source_11[] =
 	"      var text = native.trustedString(url, SAFE_STRING(url), 'Worker constructor'), read = workerOptions(options), address = workerAddress(text);\n"
 	"      super();\n"
 	"      var self = this, made = native.workerOpen(), state;\n"
-	"      state = { number: 0, stay: 0, port: null, request: 0, ended: made === null };\n"
+	"      state = { number: 0, stay: 0, port: null, request: 0, name: '', ended: made === null };\n"
 	"      this.#state = state;\n"
 	"      if (made === null) { workerFailed(this); return; }\n"
 	"      state.number = made[0];\n"
@@ -3432,7 +3432,8 @@ static const char prelude_source_11[] =
 	"      portStart(state.port);\n"
 	"      MAP_SET(workers, state.number, this);\n"
 	"      // A module worker is not run yet, and a blob: URL of the window's own origin that names nothing fails.\n"
-	"      if (read.type !== 'classic' || (address.protocol === 'blob:' && (address.record === null || !native.workerStart(state.number, address.href, address.record[0])))) {\n"
+	"      state.name = read.name;\n"
+	"      if (read.type !== 'classic' || (address.protocol === 'blob:' && (address.record === null || !native.workerStart(state.number, address.href, address.record[0], read.name)))) {\n"
 	"        workerEnd(state, true);\n"
 	"        workerFailed(this);\n"
 	"        return;\n"
@@ -3485,10 +3486,10 @@ static const char prelude_source_11[] =
 	"  // A list's text is tested by the native mediaMatches; the lists that have a change listener (or onchange) are asked\n"
 	"  // again, in the order they were made, when the window's viewport or color scheme changed (the native hook).\n"
 	"  var mqlState = new SAFE_WEAK_MAP();\n"
-	"  var mqlSerial = 0, mqlLive = [], mqlSweepAt = 16;\n"
-	"  class MediaQueryListEvent extends Event {\n"
-	"    constructor(type, init = undefined) {\n";
+	"  var mqlSerial = 0, mqlLive = [], mqlSweepAt = 16;\n";
 static const char prelude_source_12[] =
+	"  class MediaQueryListEvent extends Event {\n"
+	"    constructor(type, init = undefined) {\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to construct 'MediaQueryListEvent': 1 argument required, but only 0 present.\");\n"
 	"      super(type, init);\n"
 	"      WEAK_MAP_SET(mqlState, this, { media: init && init.media !== undefined ? String(init.media) : '', matches: !!(init && init.matches) });\n"
@@ -3773,10 +3774,10 @@ static const char prelude_source_12[] =
 	"      get id() { var e = this.#e; return active() ? e.id : ''; }\n"
 	"      get index() { var e = this.#e; return active() ? apiIndex(e) : -1; }\n"
 	"      get sameDocument() { var e = this.#e; return active() && e.docId === docId; }\n"
-	"      getState() { return deserialize(this.#e.navState); }\n"
-	"      static { entryOf = function (h) { return h.#e; }; }\n"
-	"    }\n";
+	"      getState() { return deserialize(this.#e.navState); }\n";
 static const char prelude_source_13[] =
+	"      static { entryOf = function (h) { return h.#e; }; }\n"
+	"    }\n"
 	"    handlerAttribute(NavigationHistoryEntry.prototype, 'dispose');\n"
 	"    tag(NavigationHistoryEntry, 'NavigationHistoryEntry');\n"
 	"    function nhe(entry) {\n"
@@ -4077,9 +4078,9 @@ static const char prelude_source_13[] =
 	"      leave(old);\n"
 	"      entry = makeEntry(url, null, classic !== null ? classic : old.classic, old);\n"
 	"      entry.rewritten = true;\n"
-	"      disposed = putEntry(entry, handling);\n"
-	"      nhe(entry);\n";
+	"      disposed = putEntry(entry, handling);\n";
 static const char prelude_source_14[] =
+	"      nhe(entry);\n"
 	"      if (classic !== null) classicState = deserialize(classic);\n"
 	"      native.setURL(url);\n"
 	"      entriesChanged(from, handling, disposed);\n"

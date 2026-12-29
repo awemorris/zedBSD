@@ -20,13 +20,14 @@
  * - workerShown(): whether the Worker interface is shown.
  * - workerOpen(): [number, stay, move] of a new worker (its number and the
  *   ends of its pair), or null when none can be made.
- * - workerStart(number, url, bytes): gives the worker its script, the bytes
- *   read from url (the last URL of its fetch); true when it was taken.
+ * - workerStart(number, url, bytes, name): gives the worker its script, the
+ *   bytes read from url (the last URL of its fetch), and its name; true when
+ *   it was taken.
  * - workerTerminate(number): ends a worker.
  * - workerClosing(): the close() of the worker the window is in.
  * - workerReport(text): writes an uncaught error of a worker of the window's
  *   that no one canceled to the console.
- * - workerHooks(hooks): the prelude's functions scope(end), open() and
+ * - workerHooks(hooks): the prelude's functions scope(end, name), open() and
  *   error(message, filename, lineno, colno) of a worker's window.
  */
 
@@ -45,7 +46,8 @@ static int worker_closing(struct vm_realm *realm, vm_value this_value, const vm_
 static int worker_report(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int worker_number(struct vm_realm *realm, const vm_value *args, unsigned count, uint64_t *number);
-static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const unsigned char *bytes, size_t length, int *started);
+static int worker_start_bytes(struct bind_window *window, uint64_t number, const char *url, const char *name, const unsigned char *bytes, size_t length,
+    int *started);
 static int worker_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count, int report, int *ran);
 
 /* A native of the table below: its name, the arguments it takes and its function. */
@@ -59,7 +61,7 @@ struct worker_native {
 static const struct worker_native worker_natives[] = {
 	{ "workerShown", 0, worker_shown },
 	{ "workerOpen", 0, worker_open },
-	{ "workerStart", 3, worker_start },
+	{ "workerStart", 4, worker_start },
 	{ "workerTerminate", 1, worker_terminate },
 	{ "workerClosing", 0, worker_closing },
 	{ "workerReport", 1, worker_report },
@@ -138,18 +140,57 @@ bind_worker_forget(
 	window->host.worker->forget(window->host.worker_context, window);
 }
 
-/* Makes a window a worker's global, whose end of the pair is move. */
+/* Makes a window a worker's global, whose end of the pair is move, with its name and its script's URL. */
 int
 bind_worker_scope(
 	struct bind_window *window,
-	uint64_t move)
+	uint64_t move,
+	const char *name,
+	const char *url)
 {
-	vm_value argument;
+	struct vm_string *string;
+	vm_value arguments[2];
+	size_t mark;
+	int status;
 
-	/* The prelude's scope hook takes the end. */
+	/* The window keeps the script's URL, which the worker's URLs are read against. */
 	window->worker = 1;
-	argument = vm_value_number((double)move);
-	return worker_call(window, "scope", &argument, 1, 1, NULL);
+	free(window->worker_url);
+	window->worker_url = strdup(url);
+	if (window->worker_url == NULL)
+		return ENOMEM;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	arguments[0] = vm_value_number((double)move);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 2U);
+
+	/* The prelude's scope hook takes the end and the name. */
+	string = vm_string_from_utf8(window->realm->heap, name, strlen(name));
+	if (string == NULL)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	arguments[1] = vm_value_cell(string);
+	status = worker_call(window, "scope", arguments, 2U, 1, NULL);
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/* A worker's script as UTF-16 units, without a byte order mark. */
+int
+bind_worker_script_units(
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_units *units)
+{
+	int error;
+
+	/* A byte order mark at the start is not part of the script. */
+	if (length >= 3U && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
+		bytes += 3;
+		length -= 3U;
+	}
+	error = wb_utf8_to_units(bytes, length, units);
+	return error;
 }
 
 /* Lets the messages of a worker's end be delivered. */
@@ -346,7 +387,7 @@ worker_open(
 	return js_builtin_array(realm, numbers, 3, result);
 }
 
-/* workerStart(number, url, bytes): gives a worker its script; true when it was taken. */
+/* workerStart(number, url, bytes, name): gives a worker its script; true when it was taken. */
 static int
 worker_start(
 	struct vm_realm *realm,
@@ -358,6 +399,7 @@ worker_start(
 	struct bind_window *window;
 	struct vm_string *string;
 	struct wb_buffer address;
+	struct wb_buffer name;
 	unsigned char *bytes;
 	size_t length;
 	uint64_t number;
@@ -383,17 +425,30 @@ worker_start(
 		return status;
 	}
 
+	/* Its name. */
+	wb_buffer_init(&name);
+	status = bind_to_string(realm, js_argument(args, count, 3), &string);
+	if (status == 0)
+		status = vm_string_to_utf8(string, &name);
+	if (status != 0) {
+		wb_buffer_release(&name);
+		wb_buffer_release(&address);
+		return status;
+	}
+
 	/* Its script's bytes, which stay with the arguments until they are copied (a detached buffer has none). */
 	bytes = NULL;
 	length = 0;
 	typed = js_typed_bytes(js_argument(args, count, 2), &bytes, &length);
 	if (!typed) {
+		wb_buffer_release(&name);
 		wb_buffer_release(&address);
 		return vm_throw_type_error(realm, "workerStart: the script is not bytes.");
 	}
 
 	/* The worker takes it. */
-	status = worker_start_bytes(window, number, wb_buffer_string(&address), bytes, length, &started);
+	status = worker_start_bytes(window, number, wb_buffer_string(&address), wb_buffer_string(&name), bytes, length, &started);
+	wb_buffer_release(&name);
 	wb_buffer_release(&address);
 	if (status != 0)
 		return status;
@@ -412,6 +467,7 @@ worker_start_bytes(
 	struct bind_window *window,
 	uint64_t number,
 	const char *url,
+	const char *name,
 	const unsigned char *bytes,
 	size_t length,
 	int *started)
@@ -429,6 +485,7 @@ worker_start_bytes(
 	/* A data: URL's script has an origin of its own; any other has the window's. */
 	memset(&script, 0, sizeof(script));
 	script.url = url;
+	script.name = name;
 	script.insecure = window->insecure;
 	script.bytes = bytes;
 	script.length = length;
