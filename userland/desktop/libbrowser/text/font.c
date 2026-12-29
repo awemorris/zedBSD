@@ -259,7 +259,6 @@ static int font_face_bold(const struct text_system *system, const struct text_fo
 static unsigned font_composite_find(struct text_system *system, int composite, int weight, uint32_t code_point, int *face_index, int *waiting);
 static unsigned font_face_find(struct text_system *system, int face, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
-static int font_ignorable_is(uint32_t code_point);
 static void font_lock(struct text_system *system);
 static void font_unlock(struct text_system *system);
 static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
@@ -1988,7 +1987,7 @@ font_want_point(
 	int entry;
 
 	/* A font without a chain, and a character drawn as nothing, look at no member. */
-	if (font->composite <= 0 || font->composite - 1 >= system->chain_count || font_ignorable_is(code_point))
+	if (font->composite <= 0 || font->composite - 1 >= system->chain_count || text_ignorable(code_point))
 		return;
 
 	/* The emoji font's glyph of an emoji's picture, which a generic family's place gives way to. */
@@ -3455,7 +3454,7 @@ font_find(
 	}
 
 	/* A default ignorable code point is drawn as nothing: the font's own space. */
-	if (font_ignorable_is(code_point)) {
+	if (text_ignorable(code_point)) {
 		*bold = font_face_bold(system, font);
 		return truetype_glyph_index(system->faces[*face_index].face, 0x20U);
 	}
@@ -3661,8 +3660,8 @@ font_space_of(
 }
 
 /* Tells whether a code point is default ignorable (drawn as nothing, with no width). */
-static int
-font_ignorable_is(
+int
+text_ignorable(
 	uint32_t code_point)
 {
 	size_t index;
@@ -3670,10 +3669,14 @@ font_ignorable_is(
 	/* None comes before the soft hyphen (the first of the table). */
 	if (code_point < font_ignorables[0].first)
 		return 0;
+
+	/* In one of the table's ranges. */
 	for (index = 0; index < sizeof(font_ignorables) / sizeof(font_ignorables[0]); index++) {
 		if (code_point >= font_ignorables[index].first && code_point <= font_ignorables[index].last)
 			return 1;
 	}
+
+	/* Any other is drawn. */
 	return 0;
 }
 
@@ -3908,7 +3911,7 @@ font_measure(
 	}
 
 	/* A default ignorable code point takes no width and has no ink, as a glyph of a face scaled to nothing does. */
-	if (font_ignorable_is(code_point) || size == 0.0f) {
+	if (text_ignorable(code_point) || size == 0.0f) {
 		entry->glyph.advance_units = 0;
 		advance = 0;
 		measured.width = 0;

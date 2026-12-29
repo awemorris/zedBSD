@@ -5783,7 +5783,9 @@ list_fit_prefix(
 	layout_unit cluster;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit after;
 	layout_unit word;
+	uint32_t code_point;
 	size_t offset;
 	size_t end;
 	size_t base;
@@ -5800,7 +5802,12 @@ list_fit_prefix(
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
-		cluster = list_pen_clamp(letter);
+		after = 0;
+		if (letter != 0) {
+			(void)wb_utf16_decode(fragment->text + offset, fragment->length - offset, &code_point);
+			after = layout_letter_after(letter, code_point);
+		}
+		cluster = list_pen_clamp(after);
 
 		/* Its glyphs; a ligature is the whole of the characters it covers. */
 		for (;
@@ -7078,6 +7085,7 @@ list_fragment(
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit after;
 	layout_unit word;
 	uint8_t *starts;
 	size_t count;
@@ -7151,6 +7159,7 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
+	after = 0;
 	count = 0;
 	pen = 0;
 	hidden = 0;
@@ -7159,8 +7168,12 @@ list_fragment(
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
-		if (letter != 0 && shaped.starts && shaped.offset != base)
-			pen = layout_pen_advance(pen, letter);
+		if (shaped.starts) {
+			/* The letter-spacing follows the cluster before, as the character it starts with has it. */
+			if (shaped.offset != base)
+				pen = layout_pen_advance(pen, after);
+			after = layout_letter_after(letter, shaped.code_point);
+		}
 
 		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */
 		code_point = shaped.code_point;

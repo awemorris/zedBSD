@@ -2160,6 +2160,7 @@ int layout_margins_collapse_through(const struct layout_box *box);
 
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
+layout_unit layout_letter_after(layout_unit letter, uint32_t code_point);
 unsigned layout_shape_joins(layout_unit letter, int upright);
 int layout_stands_upright(const struct layout_box *box);
 layout_unit layout_glyph_advance(struct text_system *text, const struct layout_box *box, const struct text_font *font, uint32_t code_point, const struct text_glyph *glyph);
