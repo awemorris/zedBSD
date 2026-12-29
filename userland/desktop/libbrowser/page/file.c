@@ -12,7 +12,8 @@
  * files and hears of them in a later turn of the page (page_files_process).
  * A page has one request out at a time.  A webkitdirectory input asks for a
  * folder, which is walked on the parse thread; its files are read with their
- * paths from the folder.
+ * paths from the folder.  The paths of a drop of files are read the same way
+ * (page_file_job_start, drag.c).
  */
 
 #include "page/page.h"

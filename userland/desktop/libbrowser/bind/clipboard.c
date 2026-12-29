@@ -10,7 +10,7 @@
  * paste, and what a script may ask.  A drag in a page keeps its data and
  * fires its events through the same hook (bind_drag_begin, bind_drag_fire
  * and bind_drag_forms), and so are the Files of the files a person chose
- * made (bind_input_files_choose).
+ * made (bind_input_files_choose) and of the files dropped (bind_drag_add_file).
  *
  * A script gets the clipboard's contents by asking only through the host,
  * which asks the person first (the natives clipboardRead and
