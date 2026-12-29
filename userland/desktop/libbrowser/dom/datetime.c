@@ -54,7 +54,7 @@
  * whether the time has 12 hours, what stands between a date and a time,
  * whether the month of a month input shows as a number, the month and weekday
  * names, the day a week starts on (0 Sunday, 1 Monday) and the words of the
- * calendar's buttons.
+ * calendar's buttons (today, clear, and now for a time).
  */
 struct datetime_language {
 	const char *tag;
@@ -72,28 +72,29 @@ struct datetime_language {
 	int week_start;
 	const char *today;
 	const char *clear;
+	const char *now;
 };
 
 /* The languages.  Constant for the life of the program; the first is English, which any other language takes. */
 static const struct datetime_language datetime_languages[DATETIME_LANGUAGES] = {
 	{ "en", "%M/%D/%Y", "%M %Y", "Week %W, %Y", "yyyy", "mm", "dd", 1, ", ", 0,
 	  { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" },
-	  { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }, 0, "Today", "Clear" },
+	  { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" }, 0, "Today", "Clear", "Now" },
 	{ "ja", "%Y/%M/%D", "%Y\xe5\xb9\xb4%M\xe6\x9c\x88", "%Y\xe5\xb9\xb4\xe7\xac\xac%W\xe9\x80\xb1", "\xe5\xb9\xb4", "\xe6\x9c\x88", "\xe6\x97\xa5", 0, " ", 1,
 	  { "1\xe6\x9c\x88", "2\xe6\x9c\x88", "3\xe6\x9c\x88", "4\xe6\x9c\x88", "5\xe6\x9c\x88", "6\xe6\x9c\x88", "7\xe6\x9c\x88", "8\xe6\x9c\x88", "9\xe6\x9c\x88", "10\xe6\x9c\x88", "11\xe6\x9c\x88", "12\xe6\x9c\x88" },
-	  { "\xe6\x97\xa5", "\xe6\x9c\x88", "\xe7\x81\xab", "\xe6\xb0\xb4", "\xe6\x9c\xa8", "\xe9\x87\x91", "\xe5\x9c\x9f" }, 0, "\xe4\xbb\x8a\xe6\x97\xa5", "\xe5\x89\x8a\xe9\x99\xa4" },
+	  { "\xe6\x97\xa5", "\xe6\x9c\x88", "\xe7\x81\xab", "\xe6\xb0\xb4", "\xe6\x9c\xa8", "\xe9\x87\x91", "\xe5\x9c\x9f" }, 0, "\xe4\xbb\x8a\xe6\x97\xa5", "\xe5\x89\x8a\xe9\x99\xa4", "\xe7\x8f\xbe\xe5\x9c\xa8" },
 	{ "zh", "%Y/%M/%D", "%Y\xe5\xb9\xb4%M\xe6\x9c\x88", "%Y\xe5\xb9\xb4\xe7\xac\xac%W\xe5\x91\xa8", "\xe5\xb9\xb4", "\xe6\x9c\x88", "\xe6\x97\xa5", 0, " ", 1,
 	  { "1\xe6\x9c\x88", "2\xe6\x9c\x88", "3\xe6\x9c\x88", "4\xe6\x9c\x88", "5\xe6\x9c\x88", "6\xe6\x9c\x88", "7\xe6\x9c\x88", "8\xe6\x9c\x88", "9\xe6\x9c\x88", "10\xe6\x9c\x88", "11\xe6\x9c\x88", "12\xe6\x9c\x88" },
-	  { "\xe6\x97\xa5", "\xe4\xb8\x80", "\xe4\xba\x8c", "\xe4\xb8\x89", "\xe5\x9b\x9b", "\xe4\xba\x94", "\xe5\x85\xad" }, 1, "\xe4\xbb\x8a\xe5\xa4\xa9", "\xe6\xb8\x85\xe9\x99\xa4" },
+	  { "\xe6\x97\xa5", "\xe4\xb8\x80", "\xe4\xba\x8c", "\xe4\xb8\x89", "\xe5\x9b\x9b", "\xe4\xba\x94", "\xe5\x85\xad" }, 1, "\xe4\xbb\x8a\xe5\xa4\xa9", "\xe6\xb8\x85\xe9\x99\xa4", "\xe7\x8e\xb0\xe5\x9c\xa8" },
 	{ "de", "%D.%M.%Y", "%M %Y", "Woche %W, %Y", "JJJJ", "MM", "TT", 0, ", ", 0,
 	  { "Januar", "Februar", "M\xc3\xa4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" },
-	  { "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa" }, 1, "Heute", "L\xc3\xb6schen" },
+	  { "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa" }, 1, "Heute", "L\xc3\xb6schen", "Jetzt" },
 	{ "es", "%D/%M/%Y", "%M de %Y", "Semana %W, %Y", "aaaa", "mm", "dd", 0, ", ", 0,
 	  { "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre" },
-	  { "dom", "lun", "mar", "mi\xc3\xa9", "jue", "vie", "s\xc3\xa1" "b" }, 1, "Hoy", "Borrar" },
+	  { "dom", "lun", "mar", "mi\xc3\xa9", "jue", "vie", "s\xc3\xa1" "b" }, 1, "Hoy", "Borrar", "Ahora" },
 	{ "fr", "%D/%M/%Y", "%M %Y", "Semaine %W, %Y", "aaaa", "mm", "jj", 0, ", ", 0,
 	  { "janvier", "f\xc3\xa9vrier", "mars", "avril", "mai", "juin", "juillet", "ao\xc3\xbbt", "septembre", "octobre", "novembre", "d\xc3\xa9" "cembre" },
-	  { "dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam." }, 1, "Aujourd'hui", "Effacer" }
+	  { "dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam." }, 1, "Aujourd'hui", "Effacer", "Maintenant" }
 };
 
 static int datetime_is_type(int type);
@@ -348,6 +349,67 @@ dom_datetime_language(
 
 	/* Succeeded: any other language reads as English. */
 	return 0;
+}
+
+/* Gives the names and words a calendar of a language shows. */
+void
+dom_datetime_words(
+	unsigned long language,
+	struct dom_datetime_words *words)
+{
+	const struct datetime_language *entry;
+
+	/* A number past the table reads as English. */
+	entry = &datetime_languages[language < DATETIME_LANGUAGES ? language : 0];
+	words->months = entry->months;
+	words->weekdays = entry->weekdays;
+	words->month_pattern = entry->month;
+	words->month_numeric = entry->month_numeric;
+	words->week_start = entry->week_start;
+	words->today = entry->today;
+	words->clear = entry->clear;
+	words->now = entry->now;
+}
+
+/*
+ * Writes the title of a month, such as December 2026, in the order a month
+ * input of the language shows it.
+ */
+void
+dom_datetime_month_title(
+	unsigned long language,
+	long year,
+	int month,
+	char *text,
+	size_t size)
+{
+	const struct datetime_language *entry;
+	const char *pattern;
+	size_t at;
+	int written;
+
+	/* Each part of the month pattern, the month by its name or its number. */
+	entry = &datetime_languages[language < DATETIME_LANGUAGES ? language : 0];
+	at = 0;
+	text[0] = '\0';
+	for (pattern = entry->month; *pattern != '\0' && at + 1U < size; pattern++) {
+		written = 0;
+		if (pattern[0] == '%' && pattern[1] == 'Y') {
+			written = snprintf(text + at, size - at, "%ld", year);
+			pattern++;
+		} else if (pattern[0] == '%' && pattern[1] == 'M') {
+			if (entry->month_numeric)
+				written = snprintf(text + at, size - at, "%d", month);
+			else
+				written = snprintf(text + at, size - at, "%s", entry->months[month - 1]);
+			pattern++;
+		} else {
+			written = snprintf(text + at, size - at, "%c", *pattern);
+		}
+		if (written < 0)
+			break;
+		at += (size_t)written;
+	}
 }
 
 /*

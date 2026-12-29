@@ -28,6 +28,10 @@
  * with the moves and the wheel, and a press or a wheel outside it closes it.
  * Releasing a row, or a finger's tap on one, chooses it; the select then gets
  * pointerup, mouseup and click.
+ *
+ * The calendar of a date or time input (page/calendar.c) is the other kind of
+ * picker: it is placed, framed, closed by a press outside and given the keys,
+ * the pointer and the finger the same way, and what is in it is its own.
  */
 
 #include "page/page.h"
@@ -53,6 +57,9 @@
 #define PICKER_GROUP_WEIGHT	700
 
 static int picker_sync(struct page *page);
+static int picker_close_calendar(struct page *page);
+static void picker_position(struct page *page, struct layout_tree *tree, const struct layout_box *box, const struct layout_rect *rect,
+    layout_unit width, layout_unit height, int upward);
 static int picker_rows_build(struct page *page);
 static int picker_rows_add(struct page *page, struct dom_element *element, int group, int nested);
 static long picker_index(const struct page *page, const struct dom_element *element);
@@ -80,9 +87,10 @@ page_picker_shown(
 }
 
 /*
- * Opens the picker of a select, closing another's first.  Nothing opens for
- * what is not a menu list select in the document, a disabled one, or one with
- * no row to show.  Returns 0 or an error number.
+ * Opens the picker of a select, closing another's first (a date or time input
+ * gets its calendar).  Nothing opens for what is not a menu list select in the
+ * document, a disabled one, or one with no row to show.  Returns 0 or an error
+ * number.
  */
 int
 page_picker_open(
@@ -92,6 +100,10 @@ page_picker_open(
 	struct dom_element *chosen;
 	long index;
 	int error;
+
+	/* An input's picker is its calendar. */
+	if (select != NULL && dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_INPUT))
+		return page_calendar_open(page, select);
 
 	/* It is open already, or another is (which is closed first). */
 	if (page->picker.owner == select)
@@ -137,8 +149,9 @@ page_picker_open(
 
 /*
  * Closes the picker.  With commit, the option the keys chose becomes the
- * select's value, with input and change (no click).  Returns 0 or an error
- * number.
+ * select's value, with input and change (no click); a calendar's value is the
+ * input's already, and change follows when it is another one than when it
+ * opened.  Returns 0 or an error number.
  */
 int
 page_picker_close(
@@ -155,6 +168,8 @@ page_picker_close(
 	select = page->picker.owner;
 	if (select == NULL)
 		return 0;
+	if (page->picker.kind == PAGE_PICKER_CALENDAR)
+		return picker_close_calendar(page);
 	pending = page->picker.pending;
 
 	/* The select and the choice stay while the picker is cleared and the page hears of the change. */
@@ -215,6 +230,8 @@ page_picker_key(
 	*taken = open;
 	if (!open || !pressed)
 		return 0;
+	if (page->picker.kind == PAGE_PICKER_CALENDAR)
+		return page_calendar_key(page, key, modifiers);
 
 	/* Alt with Up or Down chooses the highlighted row; any other key with Ctrl, Alt or Meta is dropped. */
 	vertical = strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowUp") == 0;
@@ -330,7 +347,9 @@ page_picker_button(
 			return 0;
 		if (open) {
 			inside = page_picker_hit(page, pointer->x, pointer->y);
-			if (inside) {
+			if (inside && page->picker.kind == PAGE_PICKER_CALENDAR) {
+				page_calendar_press(page, pointer);
+			} else if (inside) {
 				row = picker_row_at(page, pointer->x, pointer->y);
 				if (row != NULL && row != page->picker.highlight) {
 					page->picker.highlight = row;
@@ -358,6 +377,8 @@ page_picker_button(
 		open = picker_sync(page);
 		if (!open)
 			return 0;
+		if (page->picker.kind == PAGE_PICKER_CALENDAR)
+			return page_calendar_release(page, pointer);
 		row = picker_row_at(page, pointer->x, pointer->y);
 		if (row == NULL)
 			return 0;
@@ -399,6 +420,10 @@ page_picker_move(
 	if (!open)
 		return 0;
 	*taken = 1;
+	if (page->picker.kind == PAGE_PICKER_CALENDAR) {
+		page_calendar_hover(page, pointer);
+		return 0;
+	}
 	row = picker_row_at(page, pointer->x, pointer->y);
 	if (row != NULL && row != page->picker.highlight) {
 		page->picker.highlight = row;
@@ -434,6 +459,8 @@ page_picker_wheel(
 	inside = page_picker_hit(page, pointer->x, pointer->y);
 	if (!inside)
 		return page_picker_close(page, 1);
+	if (page->picker.kind == PAGE_PICKER_CALENDAR)
+		return page_calendar_wheel(page, pointer);
 
 	/* The distance, in rows; the rest is kept for the next turn. */
 	picker = &page->picker;
@@ -494,6 +521,8 @@ page_picker_touch(
 		inside = page_picker_hit(page, pointer->x, pointer->y);
 		if (!inside)
 			return page_picker_close(page, 1);
+		if (page->picker.kind == PAGE_PICKER_CALENDAR)
+			return page_calendar_touch(page, kind, pointer);
 		return 0;
 	}
 
@@ -502,6 +531,8 @@ page_picker_touch(
 		*taken = 1;
 		if (kind == PAGE_TOUCH_CANCEL)
 			page->picker_touch = 0;
+		if (page->picker.owner != NULL && page->picker.kind == PAGE_PICKER_CALENDAR)
+			return page_calendar_touch(page, kind, pointer);
 	}
 	return 0;
 }
@@ -522,8 +553,10 @@ page_picker_press_default(
 	if (pointer->button != BROWSER_BUTTON_PRIMARY)
 		return 0;
 
-	/* The select the press is on (an option or a group of one stands for it). */
+	/* The select the press is on (an option or a group of one stands for it), or a date input. */
 	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_INPUT))
+		return page_calendar_press_default(page, pointer, (struct dom_element *)node);
 	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION))
 		node = dom_option_select(node);
 	else if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTGROUP))
@@ -542,9 +575,9 @@ page_picker_press_default(
 }
 
 /*
- * Places the open picker against its select, on the page's thread, before the
- * page is painted: it closes when the select can no longer have it, or has
- * left the part of the page the view shows.
+ * Places the open picker against its select or input, on the page's thread,
+ * before the page is painted: it closes when its element can no longer have
+ * it, or has left the part of the page the view shows.
  */
 void
 page_picker_place(
@@ -569,44 +602,45 @@ page_picker_place(
 	layout_unit need;
 	layout_unit height;
 	layout_unit width;
-	layout_unit x;
-	layout_unit y;
 	float zoom;
 	long rows;
 	long total;
 	long shown;
+	int calendar;
 	int monospace;
 	int found;
 	int open;
 	int upward;
 	int error;
 
-	/* Only an open picker is placed, and only while its select still has one. */
-	open = picker_sync(page);
+	/* Only an open picker is placed, and only while its element still has one (a calendar's change waits for the blur then). */
+	picker = &page->picker;
+	calendar = picker->owner != NULL && picker->kind == PAGE_PICKER_CALENDAR;
+	if (calendar) {
+		open = page_calendar_ready(page);
+		if (!open)
+			picker_clear(page);
+	} else {
+		open = picker_sync(page);
+	}
 	if (!open)
 		return;
-	picker = &page->picker;
 	select = picker->owner;
 	found = page_frame_tree(page, select->node.document, &tree, &left, &top);
 	box = found ? layout_box_of(tree, &select->node) : NULL;
 	if (box == NULL || box->style == NULL || !layout_node_bounds(tree, &select->node, &rect)) {
-		(void)page_picker_close(page, 0);
+		picker_clear(page);
 		return;
 	}
 	style = box->style;
 
-	/* A view of another size closes it, and so does a row that cannot be measured. */
+	/* A view of another size closes it. */
 	if (picker->placed && (page->viewport_width != picker->viewport_width || page->viewport_height != picker->viewport_height)) {
-		(void)page_picker_close(page, 0);
-		return;
-	}
-	error = layout_control_list_row(tree, style, &row);
-	if (error != 0 || row <= 0) {
-		(void)page_picker_close(page, 0);
+		picker_clear(page);
 		return;
 	}
 
-	/* The select's box and the part of the page the view shows, in the page's document. */
+	/* The element's box and the part of the page the view shows, in the page's document. */
 	rect.x += left;
 	rect.y += top;
 	view_x = layout_from_px((float)page->scroll_x);
@@ -614,25 +648,46 @@ page_picker_place(
 	view_width = (layout_unit)page->viewport_width * LAYOUT_UNIT;
 	view_height = (layout_unit)page->viewport_height * LAYOUT_UNIT;
 
-	/* A select wholly out of the view has no picker. */
+	/* An element wholly out of the view has no picker. */
 	if (rect.x + rect.width <= view_x || rect.x >= view_x + view_width ||
 	    rect.y + rect.height <= view_y || rect.y >= view_y + view_height) {
-		(void)page_picker_close(page, 0);
+		picker_clear(page);
 		return;
 	}
-
-	/* The height: up to 20 rows, below the select, or above it where there is more room. */
 	zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
 	border = layout_from_px((float)PICKER_BORDER * zoom);
-	total = (long)picker->row_count;
-	rows = total < PAGE_PICKER_SHOWN_MAX ? total : PAGE_PICKER_SHOWN_MAX;
-	need = (layout_unit)rows * row + 2 * border;
 	below = view_y + view_height - (rect.y + rect.height);
 	if (below < 0)
 		below = 0;
 	above = rect.y - view_y;
 	if (above < 0)
 		above = 0;
+
+	/* A calendar keeps its size (its days are squeezed into a small view), below the input or where there is more room. */
+	if (calendar) {
+		error = page_calendar_layout(page, tree, style, zoom, view_height, &width, &height);
+		if (error != 0) {
+			picker_clear(page);
+			return;
+		}
+		picker->zoom = zoom;
+		picker->plain = picker->calendar->font;
+		picker->border = border;
+		upward = below < height && above > below;
+		picker->placed = 1;
+		picker_position(page, tree, box, &rect, width, height, upward);
+		return;
+	}
+
+	/* A select's rows: up to 20, below the select, or above it where there is more room. */
+	error = layout_control_list_row(tree, style, &row);
+	if (error != 0 || row <= 0) {
+		picker_clear(page);
+		return;
+	}
+	total = (long)picker->row_count;
+	rows = total < PAGE_PICKER_SHOWN_MAX ? total : PAGE_PICKER_SHOWN_MAX;
+	need = (layout_unit)rows * row + 2 * border;
 	upward = 0;
 	height = need;
 	if (below < need) {
@@ -649,14 +704,7 @@ page_picker_place(
 		shown = 1;
 	height = (layout_unit)shown * row + 2 * border;
 
-	/* Its top, kept within the view. */
-	y = upward ? rect.y - height : rect.y + rect.height;
-	if (y > view_y + view_height - height)
-		y = view_y + view_height - height;
-	if (y < view_y)
-		y = view_y;
-
-	/* The fonts, and the width: the select's, or the widest row's with the thumb and a little room, within the view. */
+	/* The fonts, and the width: the select's, or the widest row's with the thumb and a little room. */
 	monospace = 0;
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
@@ -674,11 +722,6 @@ page_picker_place(
 	width = picker->widest + layout_from_px((float)PICKER_END_ROOM * zoom) + picker->thumb + 2 * border;
 	if (width < rect.width)
 		width = rect.width;
-	x = rect.x;
-	if (x + width > view_x + view_width)
-		x = view_x + view_width - width;
-	if (x < view_x)
-		x = view_x;
 
 	/* The first row shown: at first the least that shows the highlight, later within the list. */
 	picker->shown = shown;
@@ -692,28 +735,14 @@ page_picker_place(
 		picker->first = total - shown;
 	if (picker->first < 0)
 		picker->first = 0;
-
-	/* A fixed header's select keeps its picker with it as the page scrolls. */
-	picker->pin = 0;
-	if (tree == &page->layout)
-		picker->pin = layout_pin_of(tree, box);
-
-	/* The place. */
-	picker->anchor = rect;
-	picker->viewport_width = page->viewport_width;
-	picker->viewport_height = page->viewport_height;
-	picker->x = x;
-	picker->y = y;
-	picker->width = width;
-	picker->height = height;
 	picker->row = row;
 	picker->border = border;
-	picker->rtl = style->direction == CSS_DIRECTION_RTL;
+	picker_position(page, tree, box, &rect, width, height, upward);
 
 	/* The rows that show, for the painting; without them it cannot be drawn. */
 	error = picker_view_rows(page, style);
 	if (error != 0)
-		(void)page_picker_close(page, 0);
+		picker_clear(page);
 }
 
 /*
@@ -750,9 +779,12 @@ page_picker_paint(
 	drawing.first = picker->first;
 	drawing.total = picker->total;
 
-	/* The items, pinned with the select's box. */
+	/* The items, pinned with the element's box. */
 	first = page->paint.items.count;
-	error = paint_add_select_picker(&page->paint, page->layout.text, &drawing);
+	if (picker->kind == PAGE_PICKER_CALENDAR)
+		error = paint_add_calendar_picker(&page->paint, page->layout.text, &drawing, picker->calendar->cells, picker->calendar->count);
+	else
+		error = paint_add_select_picker(&page->paint, page->layout.text, &drawing);
 	if (error != 0)
 		return error;
 	paint_pin_items(&page->paint, first, picker->pin);
@@ -788,6 +820,16 @@ picker_sync(
 	select = page->picker.owner;
 	if (select == NULL)
 		return 0;
+
+	/* A calendar closes when its input can no longer have it. */
+	if (page->picker.kind == PAGE_PICKER_CALENDAR) {
+		error = page_calendar_ready(page);
+		if (!error) {
+			(void)page_picker_close(page, 0);
+			return 0;
+		}
+		return 1;
+	}
 
 	/* A select out of the document, made a list box, or disabled has none. */
 	if (!dom_is_connected(&select->node) || dom_select_list_rows(select) != 0 || bind_element_disabled(select)) {
@@ -1285,5 +1327,90 @@ picker_clear(
 	free(picker->rows);
 	for (index = 0; index < PAGE_PICKER_SHOWN_MAX; index++)
 		layout_shown_release(&picker->view_text[index]);
+	page_calendar_free(picker->calendar);
 	memset(picker, 0, sizeof(*picker));
+}
+
+/*
+ * Closes a calendar: change follows when the input's value is another than
+ * the one it opened with, unless the input left the document.
+ */
+static int
+picker_close_calendar(
+	struct page *page)
+{
+	struct dom_element *element;
+	int connected;
+	int error;
+
+	element = page->picker.owner;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0) {
+		picker_clear(page);
+		return error;
+	}
+	picker_clear(page);
+	page->focus_generation++;
+	connected = dom_is_connected(&element->node);
+	if (connected)
+		error = page_edit_commit(page, element);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	return error;
+}
+
+/*
+ * Puts the picker of a width and height below its element (above it with
+ * upward), within the view, pinned with a fixed element, and remembers where
+ * the element was.
+ */
+static void
+picker_position(
+	struct page *page,
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct layout_rect *rect,
+	layout_unit width,
+	layout_unit height,
+	int upward)
+{
+	struct page_picker *picker;
+	layout_unit view_x;
+	layout_unit view_y;
+	layout_unit view_width;
+	layout_unit view_height;
+	layout_unit x;
+	layout_unit y;
+
+	picker = &page->picker;
+	view_x = layout_from_px((float)page->scroll_x);
+	view_y = layout_from_px((float)page->scroll_y);
+	view_width = (layout_unit)page->viewport_width * LAYOUT_UNIT;
+	view_height = (layout_unit)page->viewport_height * LAYOUT_UNIT;
+
+	/* Its top, kept within the view, and its left. */
+	y = upward ? rect->y - height : rect->y + rect->height;
+	if (y > view_y + view_height - height)
+		y = view_y + view_height - height;
+	if (y < view_y)
+		y = view_y;
+	x = rect->x;
+	if (x + width > view_x + view_width)
+		x = view_x + view_width - width;
+	if (x < view_x)
+		x = view_x;
+
+	/* A fixed header's element keeps its picker with it as the page scrolls. */
+	picker->pin = 0;
+	if (tree == &page->layout)
+		picker->pin = layout_pin_of(tree, box);
+
+	/* The place. */
+	picker->anchor = *rect;
+	picker->viewport_width = page->viewport_width;
+	picker->viewport_height = page->viewport_height;
+	picker->x = x;
+	picker->y = y;
+	picker->width = width;
+	picker->height = height;
+	picker->rtl = box->style->direction == CSS_DIRECTION_RTL;
 }

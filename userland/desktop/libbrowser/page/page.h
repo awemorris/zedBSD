@@ -836,6 +836,80 @@ struct page_text_drag {
 
 /* What a picker is open for. */
 #define PAGE_PICKER_SELECT	1
+#define PAGE_PICKER_CALENDAR	2
+
+/* What a calendar shows: the days of a month, the months of a year, some years, or a time alone. */
+#define PAGE_CALENDAR_DAYS	0
+#define PAGE_CALENDAR_MONTHS	1
+#define PAGE_CALENDAR_YEARS	2
+#define PAGE_CALENDAR_TIMES	3
+
+/* The parts of a calendar the keys and the pointer go to; the time columns are HOUR to MERIDIEM. */
+#define PAGE_CALENDAR_NOTHING	0
+#define PAGE_CALENDAR_GRID	1	/* a day, a month or a year */
+#define PAGE_CALENDAR_HOUR	2
+#define PAGE_CALENDAR_MINUTE	3
+#define PAGE_CALENDAR_SECOND	4
+#define PAGE_CALENDAR_MERIDIEM	5
+#define PAGE_CALENDAR_CLEAR	6
+#define PAGE_CALENDAR_TODAY	7
+#define PAGE_CALENDAR_HEADING	8
+#define PAGE_CALENDAR_PREVIOUS	9
+#define PAGE_CALENDAR_NEXT	10
+
+/* The days of a month's grid (six weeks), and the most cells a calendar draws. */
+#define PAGE_CALENDAR_GRID_DAYS	42
+#define PAGE_CALENDAR_CELLS	100
+
+/* What a press on a cell of a calendar does: its part, the number in the grid, and the way of a time column's button (-1 or 1, 0 elsewhere). */
+struct page_calendar_hit {
+	int part;
+	int index;
+	int direction;
+};
+
+/*
+ * The calendar of a date or time input (page/calendar.c), which an open picker
+ * of that kind points to.  Dates are counted in days from January 1, 1970.
+ */
+struct page_calendar {
+	int view;				/* PAGE_CALENDAR_DAYS and so on */
+	int type;				/* the input's (enum dom_input_type) */
+	unsigned long language;			/* dom_datetime_language's number */
+	int week_start;				/* 0 Sunday, 1 Monday (always for a week input) */
+	long year;				/* the month shown (in the lists, where the keys are) */
+	long month;
+	double day;				/* the highlighted day; a week's Monday, a month input's first */
+	int has_day;				/* a day is highlighted */
+	long time;				/* the highlighted time of the day, in ms */
+	double today;
+	long now;				/* the time of the day now, in whole minutes, as ms */
+
+	/* The grid's first day and which of its days can be chosen, made for a month and a document generation. */
+	double first;
+	unsigned char choosable[PAGE_CALENDAR_GRID_DAYS];
+	int filled;
+	long filled_year;
+	long filled_month;
+	uint32_t filled_generation;
+
+	/* The value the input had when this opened, and whether a value was written since. */
+	struct wb_units opened;
+	int moved;
+
+	int part;				/* the part the keys are in */
+	struct page_calendar_hit press;		/* a press that has not been released (part NOTHING: none) */
+	struct page_calendar_hit hover;
+	double touch_x;				/* where a finger went down, in the page's pixels */
+	double touch_y;
+	double wheel_at;			/* the page's time of the last turn of the wheel */
+
+	/* The cells the last page_paint made, from the picker's corner, and what a press on each does. */
+	struct paint_calendar_cell cells[PAGE_CALENDAR_CELLS];
+	struct page_calendar_hit hits[PAGE_CALENDAR_CELLS];
+	size_t count;
+	struct text_font font;
+};
 
 /*
  * One row of an open picker: an option or an optgroup's label.  element is not
@@ -851,7 +925,8 @@ struct page_picker_row {
 };
 
 /*
- * The picker of a select shown as a menu list (page/picker.c): the select it
+ * The picker of a select shown as a menu list, or of a date or time input
+ * (page/picker.c): the select it
  * is open for (NULL: closed), its rows, the row shown highlighted, and the one
  * the keys chose (a close that is not an acceptance keeps it); where the last
  * page_paint placed it, in the page's document in layout units, and the rows
@@ -859,7 +934,8 @@ struct page_picker_row {
  */
 struct page_picker {
 	struct dom_element *owner;		/* traced; NULL: closed */
-	int kind;				/* PAGE_PICKER_SELECT */
+	int kind;				/* PAGE_PICKER_SELECT or PAGE_PICKER_CALENDAR */
+	struct page_calendar *calendar;		/* a calendar picker's state */
 	struct dom_element *highlight;		/* traced; NULL: no row can be */
 	struct dom_element *pending;		/* traced; the keys' choice (the hover does not change it) */
 
@@ -1445,8 +1521,10 @@ struct page {
 	double list_scroll_due;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
-	/* The picker of a select shown as a menu list (page/picker.c). */
+	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
 	struct page_picker picker;
+	/* Which calendar is open: one more for each that opens, so that one a listener replaced is told apart. */
+	unsigned long calendar_serial;
 	/* The button of a mouse press the picker took, whose release it takes too (-1: none), and the finger it took (its moves, up, cancel and tap; 0: none). */
 	int picker_press;
 	uint32_t picker_touch;
@@ -2163,6 +2241,22 @@ int page_picker_move(struct page *page, const struct page_pointer *pointer, int 
 int page_picker_wheel(struct page *page, const struct page_pointer *pointer, int *taken);
 int page_picker_touch(struct page *page, int kind, uint32_t contact, const struct page_pointer *pointer, int *taken);
 int page_picker_press_default(struct page *page, const struct page_pointer *pointer);
+
+/* The calendar of a date or time input (calendar.c), drawn and placed by the picker. */
+int page_calendar_open(struct page *page, struct dom_element *element);
+int page_datetime_set(struct page *page, struct dom_element *element, const uint16_t *units, size_t length);
+int page_datetime_indicator(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int *on);
+void page_calendar_fill(struct page_calendar *calendar, const struct dom_element *element);
+void page_calendar_free(struct page_calendar *calendar);
+int page_calendar_ready(const struct page *page);
+int page_calendar_layout(struct page *page, struct layout_tree *tree, const struct css_style *style, float zoom, layout_unit room, layout_unit *width, layout_unit *height);
+int page_calendar_key(struct page *page, const char *key, unsigned modifiers);
+void page_calendar_press(struct page *page, const struct page_pointer *pointer);
+int page_calendar_release(struct page *page, const struct page_pointer *pointer);
+void page_calendar_hover(struct page *page, const struct page_pointer *pointer);
+int page_calendar_wheel(struct page *page, const struct page_pointer *pointer);
+int page_calendar_touch(struct page *page, int kind, const struct page_pointer *pointer);
+int page_calendar_press_default(struct page *page, const struct page_pointer *pointer, struct dom_element *element);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);

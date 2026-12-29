@@ -2364,6 +2364,9 @@ struct layout_datetime {
 	layout_unit icon_y;
 	layout_unit icon_size;
 	uint32_t icon_color;
+	/* The room around the square, and whether a press anywhere in the box is on it (an indicator positioned out of the flow). */
+	layout_unit icon_pad;
+	int icon_whole;
 	/* The size the content takes of itself. */
 	layout_unit natural_width;
 	layout_unit natural_height;

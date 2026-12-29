@@ -4615,9 +4615,14 @@ input_move_focus(
 		return 0;
 	}
 
-	/* An open select picker closes when its select loses the focus. */
-	if (old != NULL && old == page->picker.owner)
+	/* An open picker closes when its select or input loses the focus; a calendar's change may move the focus. */
+	if (old != NULL && old == page->picker.owner) {
 		(void)page_picker_close(page, 0);
+		old = input_focused(page);
+		old_document = input_focus_document(page);
+		if (old == element && old_document == document)
+			return 0;
+	}
 
 	/* The last press was elsewhere. */
 	page->press_fixed = 0;

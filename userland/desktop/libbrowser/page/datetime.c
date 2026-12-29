@@ -14,6 +14,10 @@
  * The value follows the fields after every change of them: once they name a
  * date it is the input's value, and until then the value is empty.  The page
  * hears input and then change each time the value becomes another one.
+ *
+ * The calendar (calendar.c) writes the value with page_datetime_set, which
+ * fires input alone; the keys that open it and Tab to its indicator, which is
+ * a stop after the last field, are here too.
  */
 
 #include "page/page.h"
@@ -25,6 +29,9 @@ static struct dom_datetime *datetime_of_input(struct dom_element *element);
 static int datetime_done(struct page *page, struct dom_element *element, const struct dom_datetime *datetime, const struct dom_datetime_field *before);
 static int datetime_commit(struct page *page, struct dom_element *element);
 static int datetime_tell(struct page *page, struct dom_element *element);
+static int datetime_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, struct layout_datetime *edit,
+    layout_unit *x, int *found);
+static int datetime_has_indicator(struct page *page, struct dom_element *element);
 
 /* What a key does to the fields. */
 #define DATETIME_KEY_MOVE 1
@@ -75,9 +82,9 @@ page_datetime_key(
 	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_META)) != 0U)
 		return 0;
 
-	/* The keys that open the picker are taken, so they do not scroll the page; of those with Alt only Alt+Down is one. */
+	/* The keys that open the calendar (Enter too on the indicator) are taken, so they do not scroll the page; of those with Alt only Alt+Down is one. */
 	opening = 0;
-	if (strcmp(key, "F4") == 0 || strcmp(key, " ") == 0)
+	if (strcmp(key, "F4") == 0 || strcmp(key, " ") == 0 || (datetime->current == datetime->count && strcmp(key, "Enter") == 0))
 		opening = 1;
 	if ((modifiers & BIND_MOD_ALT) != 0U) {
 		if (strcmp(key, "ArrowDown") != 0)
@@ -136,6 +143,12 @@ page_datetime_key(
 	if (read_only != NULL && action != DATETIME_KEY_MOVE)
 		return 0;
 
+	/* The calendar opens, and the fields stay as they are. */
+	if (opening) {
+		*handled = 1;
+		return page_calendar_open(page, element);
+	}
+
 	/* The keys go to the first field when none is current; an arrow from the indicator goes to an end of the fields. */
 	memcpy(before, datetime->fields, sizeof(before));
 	if (datetime->current < 0 || (datetime->current >= datetime->count && action != DATETIME_KEY_MOVE)) {
@@ -190,22 +203,35 @@ page_datetime_tab(
 	struct dom_datetime *datetime;
 	struct dom_datetime_field before[DOM_DATETIME_FIELD_MAX];
 
-	/* Only a date input with a current field. */
+	/* Only a date input with a current field or the indicator. */
 	*moved = 0;
 	element = page_focused_element(page);
 	datetime = datetime_of_input(element);
-	if (datetime == NULL || datetime->current < 0 || datetime->current >= datetime->count)
+	if (datetime == NULL || datetime->current < 0 || datetime->current > datetime->count)
 		return 0;
 
-	/* The next field, if there is one; the number typed is ended either way. */
+	/* Back from the indicator to the last field; forward from it, out. */
 	memcpy(before, datetime->fields, sizeof(before));
+	if (datetime->current == datetime->count) {
+		if (!backward)
+			return 0;
+		datetime->current = -1;
+		*moved = dom_datetime_move(datetime, -1);
+		return datetime_done(page, element, datetime, before);
+	}
+
+	/* The next field, if there is one (after the last, the indicator); the number typed is ended either way. */
 	*moved = dom_datetime_move(datetime, backward ? -1 : 1);
+	if (!*moved && !backward && datetime_has_indicator(page, element)) {
+		datetime->current = datetime->count;
+		*moved = 1;
+	}
 
 	/* Succeeded: the value follows. */
 	return datetime_done(page, element, datetime, before);
 }
 
-/* Makes the first field of a date input that got the focus current, or the last one for a backward Tab. */
+/* Makes the first field of a date input that got the focus current; for a backward Tab, the indicator, or the last field without one. */
 void
 page_datetime_enter(
 	struct page *page,
@@ -221,6 +247,8 @@ page_datetime_enter(
 	datetime->typed = 0;
 	datetime->letter_count = 0;
 	(void)dom_datetime_move(datetime, backward ? -1 : 1);
+	if (backward && datetime_has_indicator(page, element))
+		datetime->current = datetime->count;
 	page->focus_generation++;
 }
 
@@ -287,16 +315,9 @@ page_datetime_press(
 	struct dom_datetime_field before[DOM_DATETIME_FIELD_MAX];
 	struct layout_datetime edit;
 	const struct layout_datetime_part *part;
-	struct layout_tree *tree;
-	const struct layout_box *box;
-	layout_unit left;
-	layout_unit top;
-	layout_unit content_x;
-	layout_unit content_y;
 	layout_unit x;
-	layout_unit y;
 	int disabled;
-	int placed;
+	int found;
 	int field;
 	int index;
 	int error;
@@ -312,31 +333,11 @@ page_datetime_press(
 		return 0;
 
 	/* The point from the content box's corner, as the page is laid out now. */
-	(void)page_layout_current(page);
-	x = (layout_unit)pointer->x * LAYOUT_UNIT;
-	y = (layout_unit)pointer->y * LAYOUT_UNIT;
-	placed = page_frame_tree_at(page, element->node.document, x, y, &tree, &left, &top);
-	if (!placed)
-		return 0;
-	box = layout_box_of(tree, &element->node);
-	if (box == NULL || box->style == NULL)
-		return 0;
-	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
-	if (!placed)
-		return 0;
-	x -= left;
-	y -= top;
-	placed = layout_point_into(box, &x, &y);
-	if (!placed)
-		return 0;
-	x -= content_x;
+	error = datetime_point(page, element, pointer, &edit, &x, &found);
+	if (error != 0 || !found)
+		return error;
 
 	/* The field the point is over, among those the box shows. */
-	error = layout_control_datetime(tree, tree->text, box, &edit);
-	if (error == ENOENT)
-		return 0;
-	if (error != 0)
-		return error;
 	field = -1;
 	for (index = 0; index < edit.count; index++) {
 		part = &edit.parts[index];
@@ -355,6 +356,166 @@ page_datetime_press(
 
 	/* Succeeded: the value follows. */
 	return datetime_done(page, element, datetime, before);
+}
+
+/*
+ * Gives the input a value the calendar chose, and fires input when it is
+ * another one (change waits for page_edit_commit).  An empty value empties
+ * the fields too.  Returns 0 or an error number.
+ */
+int
+page_datetime_set(
+	struct page *page,
+	struct dom_element *element,
+	const uint16_t *units,
+	size_t length)
+{
+	struct wb_units current;
+	int canceled;
+	int same;
+	int error;
+
+	/* The element is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&element);
+	if (error != 0)
+		return error;
+	wb_units_init(&current);
+	error = dom_control_value(element, &current);
+	same = 0;
+	if (error == 0 && current.length == length)
+		same = length == 0U || memcmp(current.data, units, length * sizeof(uint16_t)) == 0;
+	wb_units_release(&current);
+	if (error == 0 && !same)
+		error = dom_control_set_value(element, units, length);
+
+	/* The fields take the value's numbers, or lose a part typed for none. */
+	if (error == 0 && (!same || length == 0U)) {
+		dom_datetime_read(element);
+		page->focus_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+	}
+	if (error == 0 && !same) {
+		/* No undo of an earlier edit reaches past a value chosen. */
+		element->control->text_serial++;
+		error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input",
+		    BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
+	}
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&element);
+	return error;
+}
+
+/*
+ * Tells whether a point is on the indicator of a date input that can open its
+ * calendar (on the whole box when the indicator is positioned out of the flow).
+ */
+int
+page_datetime_indicator(
+	struct page *page,
+	struct dom_element *element,
+	const struct page_pointer *pointer,
+	int *on)
+{
+	struct layout_datetime edit;
+	layout_unit x;
+	int found;
+	int error;
+
+	*on = 0;
+	if (datetime_of_input(element) == NULL || dom_element_disabled(element) || dom_attribute_ascii(element, "readonly") != NULL)
+		return 0;
+	error = datetime_point(page, element, pointer, &edit, &x, &found);
+	if (error != 0 || !found || edit.icon_size <= 0)
+		return error;
+
+	/* The indicator's square and the room around it. */
+	if (edit.icon_whole)
+		*on = 1;
+	else
+		*on = x >= edit.icon_x - edit.icon_pad && x < edit.icon_x + edit.icon_size + edit.icon_pad;
+
+	return 0;
+}
+
+/*
+ * Lays out what a date input's box holds, as the page is laid out now, and
+ * gives a point's distance from the content box's left; *found says the input
+ * has a box with its fields.
+ */
+static int
+datetime_point(
+	struct page *page,
+	struct dom_element *element,
+	const struct page_pointer *pointer,
+	struct layout_datetime *edit,
+	layout_unit *at,
+	int *found)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+	int placed;
+	int error;
+
+	*found = 0;
+	(void)page_layout_current(page);
+	x = (layout_unit)pointer->x * LAYOUT_UNIT;
+	y = (layout_unit)pointer->y * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, element->node.document, x, y, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+	placed = page_box_content_origin(tree, box, &element->node, &content_x, &content_y);
+	if (!placed)
+		return 0;
+	x -= left;
+	y -= top;
+	placed = layout_point_into(box, &x, &y);
+	if (!placed)
+		return 0;
+	error = layout_control_datetime(tree, tree->text, box, edit);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the point is measured from the content box. */
+	*at = x - content_x;
+	*found = 1;
+	return 0;
+}
+
+/* Tells whether a date input shows an indicator, which is then a Tab stop. */
+static int
+datetime_has_indicator(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct layout_datetime edit;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	int found;
+	int error;
+
+	if (dom_element_disabled(element) || dom_attribute_ascii(element, "readonly") != NULL)
+		return 0;
+	(void)page_layout_current(page);
+	found = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	box = found ? layout_box_of(tree, &element->node) : NULL;
+	if (box == NULL || box->style == NULL)
+		return 0;
+	error = layout_control_datetime(tree, tree->text, box, &edit);
+
+	/* Succeeded: says whether the indicator is there (one positioned out of the flow too). */
+	return error == 0 && edit.icon_size > 0;
 }
 
 /* Gives the fields of an element that is a date or time input, or NULL. */

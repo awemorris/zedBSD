@@ -875,6 +875,29 @@ struct paint_picker {
 	long total;
 };
 
+/* How one cell of a calendar is drawn. */
+#define PAINT_CALENDAR_ACTIVE	1U	/* the chosen or highlighted one */
+#define PAINT_CALENDAR_HOVER	2U	/* under the pointer, or held down */
+#define PAINT_CALENDAR_DISABLED	4U
+#define PAINT_CALENDAR_DIM	8U	/* a day of another month, a title */
+#define PAINT_CALENDAR_TODAY	16U	/* a thin frame */
+#define PAINT_CALENDAR_FOCUS	32U	/* the keys are on it */
+
+/* The most UTF-16 units a cell shows. */
+#define PAINT_CALENDAR_UNITS	24
+
+/* One cell of the calendar of a date input: its place from the calendar's corner, its text from the cell's left, and how it is drawn. */
+struct paint_calendar_cell {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit text_x;
+	uint16_t text[PAINT_CALENDAR_UNITS];
+	size_t length;
+	unsigned flags;
+};
+
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
@@ -960,6 +983,8 @@ int paint_add_round_rect(struct paint_list *list, layout_unit x, layout_unit y, 
 int paint_add_box_clip(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box);
 int paint_add_unclip(struct paint_list *list, uint32_t pin);
 int paint_add_select_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker);
+int paint_add_calendar_picker(struct paint_list *list, struct text_system *text, const struct paint_picker *picker,
+    const struct paint_calendar_cell *cells, size_t count);
 int paint_around_begin(struct paint_list *list, const struct layout_tree *tree, const struct layout_box *box, int own, struct paint_around *around);
 int paint_around_end(struct paint_list *list, struct paint_around *around, uint32_t pin);
 int paint_gradient_render(struct wb_arena *arena, const struct css_gradient *gradient, int width, int height, struct img_bitmap *bitmap);

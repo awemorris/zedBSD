@@ -273,6 +273,11 @@ struct list_part {
 #define LIST_PICKER_GROUND	0xffffffffU
 #define LIST_PICKER_THUMB	0xff9e9e9eU
 
+/* A calendar's ground under the pointer, a day of another month and one that cannot be chosen. */
+#define LIST_CALENDAR_HOVER	0xffe6e6e6U
+#define LIST_CALENDAR_DIM	0xff767676U
+#define LIST_CALENDAR_DISABLED	0xffbdbdbdU
+
 /* The smallest video, in pixels, that a layer below the window shows. */
 #define LIST_VIDEO_WIDTH_MIN	160.0f
 #define LIST_VIDEO_HEIGHT_MIN	90.0f
@@ -1839,6 +1844,100 @@ paint_add_select_picker(
 		return error;
 
 	/* Succeeded: the picker is in the list (or the first error of the walk). */
+	return walk.error;
+}
+
+/*
+ * Adds the open calendar of a date input on top of everything painted so far:
+ * a frame and its cells, each a ground, a frame for today or for the keys, and
+ * its text, cut to the cell.  It is drawn in the light scheme, as a select's
+ * picker is.
+ */
+int
+paint_add_calendar_picker(
+	struct paint_list *list,
+	struct text_system *text,
+	const struct paint_picker *picker,
+	const struct paint_calendar_cell *cells,
+	size_t count)
+{
+	struct list_walk walk;
+	struct list_area area;
+	const struct paint_calendar_cell *cell;
+	struct layout_units_line ordered;
+	struct text_metrics metrics;
+	layout_unit pixel;
+	layout_unit baseline;
+	layout_unit x;
+	layout_unit y;
+	uint32_t color;
+	uint32_t ring;
+	size_t index;
+	int error;
+
+	memset(&walk, 0, sizeof(walk));
+	walk.list = list;
+	walk.text = text;
+
+	/* The frame, and the ground inside it; the cells stay within it. */
+	list_rect(&walk, picker->x, picker->y, picker->width, picker->height, LIST_PICKER_FRAME);
+	area.x = picker->x + picker->border;
+	area.y = picker->y + picker->border;
+	area.width = picker->width - 2 * picker->border;
+	area.height = picker->height - 2 * picker->border;
+	list_rect(&walk, area.x, area.y, area.width, area.height, LIST_PICKER_GROUND);
+	list_clip_rect(&walk, &area);
+
+	/* Each cell. */
+	pixel = layout_from_px(picker->zoom);
+	if (pixel < 1)
+		pixel = 1;
+	error = text_font_metrics(walk.text, &picker->plain, &metrics);
+	for (index = 0; index < count && error == 0; index++) {
+		cell = &cells[index];
+		x = picker->x + cell->x;
+		y = picker->y + cell->y;
+		color = 0xff000000U;
+		if ((cell->flags & PAINT_CALENDAR_DIM) != 0U)
+			color = LIST_CALENDAR_DIM;
+		if ((cell->flags & PAINT_CALENDAR_DISABLED) != 0U)
+			color = LIST_CALENDAR_DISABLED;
+		if ((cell->flags & PAINT_CALENDAR_ACTIVE) != 0U) {
+			list_rect(&walk, x, y, cell->width, cell->height, list_control_light.row_active);
+			color = list_control_light.row_active_text;
+		} else if ((cell->flags & PAINT_CALENDAR_HOVER) != 0U) {
+			list_rect(&walk, x, y, cell->width, cell->height, LIST_CALENDAR_HOVER);
+		}
+
+		/* Today's thin frame, and a thicker one where the keys are. */
+		ring = 0;
+		if ((cell->flags & PAINT_CALENDAR_TODAY) != 0U)
+			ring = LIST_PICKER_FRAME;
+		if ((cell->flags & PAINT_CALENDAR_FOCUS) != 0U)
+			ring = list_control_light.row_active;
+		if (ring != 0U) {
+			list_rect(&walk, x, y, cell->width, pixel, ring);
+			list_rect(&walk, x, y + cell->height - pixel, cell->width, pixel, ring);
+			list_rect(&walk, x, y, pixel, cell->height, ring);
+			list_rect(&walk, x + cell->width - pixel, y, pixel, cell->height, ring);
+		}
+		if (cell->length == 0U)
+			continue;
+
+		/* The text, in the middle of the cell's height. */
+		error = layout_units_line_begin(&ordered, walk.text, &picker->plain, cell->text, cell->length, 0, cell->length, 0);
+		if (error != 0)
+			break;
+		baseline = y + layout_leading_above(cell->height - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
+		    (layout_unit)metrics.ascent * LAYOUT_UNIT;
+		list_units_line(&walk, &ordered, color, x + cell->text_x, baseline);
+		layout_units_line_end(&ordered);
+	}
+	list_unclip(&walk);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the calendar is in the list (or the first error of the walk). */
 	return walk.error;
 }
 
@@ -9615,8 +9714,11 @@ list_datetime(
 	if (clipped)
 		list_unclip(walk);
 
-	/* The indicator of the picker. */
+	/* The indicator of the picker, on a ground while the keys are on it. */
 	if (edit.icon_drawn) {
+		if (focused && datetime->current == datetime->count)
+			list_rect(walk, content->x + edit.icon_x - edit.icon_pad, content->y + edit.icon_y - edit.icon_pad,
+			    edit.icon_size + 2 * edit.icon_pad, edit.icon_size + 2 * edit.icon_pad, LIST_FIELD_HIGHLIGHT);
 		zoom = 1.0f;
 		if (box->style->zoom_eff > 0.0f)
 			zoom = box->style->zoom_eff;
