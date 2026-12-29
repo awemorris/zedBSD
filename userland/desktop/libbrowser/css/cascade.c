@@ -4986,6 +4986,7 @@ css_engine_commit(
 	int ticked;
 	int above;
 	int came;
+	int has_starting;
 	int transition_started;
 	int same;
 	int error;
@@ -5018,6 +5019,7 @@ css_engine_commit(
 	 * A running transition of the element's transform, opacity or a length shows its value now in place of the cascade's.  Not when a
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
+	starting = NULL;
 	transition_started = 0;
 	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
 		/*
@@ -5025,7 +5027,6 @@ css_engine_commit(
 		 * transition starts from.
 		 */
 		before = NULL;
-		starting = NULL;
 		above = CSS_MOTION_SHOWN;
 		if (style->transition_duration != NULL || style->transition_delay != NULL) {
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
@@ -5038,8 +5039,9 @@ css_engine_commit(
 				before = NULL;
 
 			/* One that had none (a new element, or one not displayed) changes from its starting style, unless an ancestor is not displayed. */
-			if (above != CSS_MOTION_HIDDEN && (before == NULL || before->display == CSS_DISPLAY_NONE) && style->display != CSS_DISPLAY_NONE &&
-			    (parent == NULL || parent->display != CSS_DISPLAY_NONE) && css_engine_has_starting(engine)) {
+			has_starting = css_engine_has_starting(engine);
+			if (has_starting && above != CSS_MOTION_HIDDEN && (before == NULL || before->display == CSS_DISPLAY_NONE) &&
+			    style->display != CSS_DISPLAY_NONE && (parent == NULL || parent->display != CSS_DISPLAY_NONE)) {
 				if (before == NULL && above == CSS_MOTION_SHOWN)
 					above = cascade_shown_above(engine, element);
 				if (above != CSS_MOTION_HIDDEN) {
@@ -5058,18 +5060,23 @@ css_engine_commit(
 		/* Drops remembered transition state when an ancestor is hidden or just became displayed. */
 		if (above != CSS_MOTION_SHOWN)
 			css_motions_unshown(engine->motions, element);
+
+		/* Runs the transition table against the resolved previous style and the cascade's new style. */
 		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked,
 		    starting != NULL, &transition_started);
-		free(starting);
-		if (error != 0)
+		if (error != 0) {
+			free(starting);
 			return error;
+		}
 		cascade_style_hold(engine, style);
 
 		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
 		if (style->font_size != em_size) {
 			error = cascade_font_shown(engine, element, parent, style, record->font_animated > 0.0f ? record->font_animated : style->font_size);
-			if (error != 0)
+			if (error != 0) {
+				free(starting);
 				return error;
+			}
 		}
 	}
 	engine->work.root_kept = NULL;
@@ -5147,14 +5154,14 @@ css_engine_commit(
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
 						calls |= CASCADE_LOG_CALL_RESTYLING;
-						engine->restyling(engine->restyling_context, element, cached->style, style, ticked);
+						engine->restyling(engine->restyling_context, element, starting != NULL ? starting : cached->style, style, ticked);
 					}
 				}
 				*cached->style = *style;
 			} else if (transition_started && !ticked && engine->restyling != NULL) {
 				/* The style shows the same values as before, but a transition has started: the painting side has to run its clock. */
 				calls |= CASCADE_LOG_CALL_RESTYLING;
-				engine->restyling(engine->restyling_context, element, cached->style, style, 0);
+				engine->restyling(engine->restyling_context, element, starting != NULL ? starting : cached->style, style, 0);
 			}
 			cached->contained = engine->compute_contained;
 			cached->contained_reach = record->contained_reach;
@@ -5173,7 +5180,7 @@ css_engine_commit(
 				before = cascade_style_before(engine, element);
 				if (before != NULL) {
 					calls |= CASCADE_LOG_CALL_RESTYLING;
-					engine->restyling(engine->restyling_context, element, before, style, 0);
+					engine->restyling(engine->restyling_context, element, starting != NULL ? starting : before, style, 0);
 				}
 			}
 			/*
@@ -5210,6 +5217,9 @@ css_engine_commit(
 			engine->changed(engine->changed_context, element);
 		}
 	}
+
+	/* Releases any temporary starting style allocated for this commit. */
+	free(starting);
 
 	/* The entry the log holds of this commit, with how many styles it retired. */
 	cascade_log_entry(engine, element, outcome, calls, (uint32_t)(engine->stat_dropped - dropped), engine->compute_contained);

@@ -6711,10 +6711,12 @@ page_transition_report(
 			record->born = pass->number;
 
 		/*
-		 * A value with no record whose transition the motions run: the element's style was computed before any layout showed it
-		 * (a script read it), the motions started the transition from that style, and its events start as the change's would.
+		 * A value with no record from the previous layout whose transition the motions run: the element's style was computed
+		 * before any layout showed it (a script read it, or @starting-style began when it appeared), the motions started the
+		 * transition from that style, and its events start as the change's would.
 		 */
-		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->scope->motions, element, entry->motion);
+		started = (added || record->pass + 1U != pass->number) && entry->motion >= 0 && !moving &&
+		    css_motions_channel_runs(pass->scope->motions, element, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;

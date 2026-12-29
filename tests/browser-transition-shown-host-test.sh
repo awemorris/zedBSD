@@ -367,10 +367,12 @@ onload = async () => {
   await sample('shadow-close', shp, null, () => { sh.className = 'wrap'; shp.className = 'p'; }, 'stay0', '', 5);
   await sample('shadow-show-read', shp, null, () => { sh.className = 'wrap on'; opOf(shp); shp.className = 'p on'; }, 'up', 'run,start,end', 5);
 
-  // @starting-style on child whose hidden parent becomes shown (with and without prior read).
+  // @starting-style on child whose hidden parent becomes shown (with and without prior read, and a second reveal).
   await sample('starting-noread', sp, null, () => { sw.className = 'wrap on'; }, 'up', 'run,start,end', 5);
   await sample('starting-hide', sp, null, () => { sw.className = 'wrap'; }, 'stay1', '', 5);
   await sample('starting-readhidden', sp, null, () => { opOf(sp); sw.className = 'wrap on'; }, 'up', 'run,start,end', 5);
+  await sample('starting-hide-2', sp, null, () => { sw.className = 'wrap'; }, 'stay1', '', 5);
+  await sample('starting-noread-2', sp, null, () => { sw.className = 'wrap on'; }, 'up', 'run,start,end', 5);
   await sample('starting-still-hidden', sn, null, () => { opOf(sn); si.className = 'wrap on'; }, 'stay1', '', 5);
 
   // ::before transitions across hidden/shown parent (value checks).
@@ -445,7 +447,7 @@ run_page idle-repeat-nolisten 8000 8
 run_page idle-repeat-timeline 8000 8
 run_page keyframes-waapi 12000 6
 run_page containers 18000 21
-run_page shadow-starting-pseudo 10000 12
+run_page shadow-starting-pseudo 12000 14
 run_page iframe-shown 8000 7
 run_page bulk-5000 3000 1
 
