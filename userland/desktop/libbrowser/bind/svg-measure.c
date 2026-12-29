@@ -501,34 +501,33 @@ svg_measure_point(
 {
 	vm_value given;
 	int is_object;
+	size_t mark;
 	int error;
 
 	/* Nothing given is the origin. */
 	*x = 0;
 	*y = 0;
-	given = VM_VALUE_UNDEFINED;
-	if (count > 0)
-		given = args[0];
-	if (given == VM_VALUE_UNDEFINED || given == VM_VALUE_NULL)
+	if (count == 0 || args[0] == VM_VALUE_UNDEFINED || args[0] == VM_VALUE_NULL)
 		return 0;
 
 	/* Only an object is a dictionary. */
-	is_object = vm_value_is_object(given);
+	is_object = vm_value_is_object(args[0]);
 	if (!is_object) {
 		error = vm_throw_type_error(realm, refused);
 		return error;
 	}
 
+	/* The object is kept, as its getters run a page's script. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = args[0];
+
 	/* Its x, then its y. */
 	error = svg_measure_member(realm, given, "x", x);
-	if (error != 0)
-		return error;
-	error = svg_measure_member(realm, given, "y", y);
-	if (error != 0)
-		return error;
+	if (error == 0)
+		error = svg_measure_member(realm, given, "y", y);
 
-	/* Succeeded: the point. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, error);
 }
 
 /* Gives a dictionary's member as a number; number is unchanged when it is missing. */
@@ -546,7 +545,6 @@ svg_measure_member(
 
 	/* The member, kept while its conversion to a number runs a page's script. */
 	mark = vm_pin_enter(realm->heap);
-	value = VM_VALUE_UNDEFINED;
 	vm_pin_local(realm->heap, &value);
 	present = 0;
 	error = bind_get_option(realm, dictionary, name, &present, &value);
