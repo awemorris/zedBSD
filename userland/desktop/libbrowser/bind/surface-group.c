@@ -515,12 +515,12 @@ surface_group_run(
 
 	/* Takes the C stack's list, or allocates one that is long enough. */
 	if (total <= SURFACE_GROUP_ARGUMENTS) {
+		for (index = 0; index < SURFACE_GROUP_ARGUMENTS; index++)
+			fixed[index] = VM_VALUE_UNDEFINED;
 		if (first != NULL)
 			fixed[0] = *first;
 		for (index = 0; index < count; index++)
 			fixed[offset + index] = args[index];
-		for (index = total; index < SURFACE_GROUP_ARGUMENTS; index++)
-			fixed[index] = VM_VALUE_UNDEFINED;
 
 		/* Pins the C stack's argument array across the call. */
 		mark = vm_pin_enter(realm->heap);
