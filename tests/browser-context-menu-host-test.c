@@ -12,11 +12,13 @@
  * told the place and what can be done with the text (the context_menu
  * callback) unless the page canceled contextmenu; in a paragraph, a text
  * field, a read-only and a password field, an editing host, a button, a link,
- * a frame and, in a view of its own threads, a frame of another agent.
+ * a frame and, in a view of its own threads, a sandboxed frame and a frame of
+ * another origin (which runs in an agent of its own).
  *
  * Run from the repository's root by tests/browser-context-menu-host-test.sh,
  * which builds libbrowser first and passes it the directory for the pages
- * (with the font web.ttf in it).  The page's face is the tree's JetBrains
+ * (with the font web.ttf in it) and, served over HTTP, the address of the page
+ * that holds the frame of another origin.  The page's face is the tree's JetBrains
  * Mono, 9.6px a character at 16px, on lines 20px high.  Prints one line per
  * check and a summary; the last line is PASS or FAIL.
  */
@@ -41,8 +43,8 @@
 #define A		BROWSER_EDIT_SELECT_ALL
 
 /*
- * The page.  Each block's top is written out; the frame of another agent
- * selects its words when it loads.  A keyup of "eval:..." tells what the
+ * The page.  Each block's top is written out; the sandboxed frame selects its
+ * words when it loads.  A keyup of "eval:..." tells what the
  * script evaluates to, and reset() puts the page back as a case begins it.
  */
 static const char page_text[] =
@@ -77,6 +79,9 @@ static const char page_text[] =
 static char result_line[512];
 static char clipboard_plain[512];
 
+/* Whether the frame of another origin said that it is loaded. */
+static int frame_ready;
+
 /* What the context_menu callback was told last, and how many times since a case began. */
 static int menu_calls;
 static float menu_x;
@@ -99,12 +104,14 @@ static void wait_ms(struct browser_view *view, int ms);
 static void start(struct browser_view *view, const char *script);
 static void right(struct browser_view *view, float x, float y);
 static void finger(struct browser_view *view, float x, float y);
+static void expect_copy(struct browser_view *view, const char *what, const char *wanted);
 static const char *value_of(struct browser_view *view, const char *script);
 static void expect_value(struct browser_view *view, const char *what, const char *script, const char *wanted);
 static void expect_menu(const char *what, int calls, float x, float y, unsigned edits);
 static void check(int ok, const char *what, const char *got, const char *wanted);
 static int make(int threaded, const char *path, void *stack_base, struct browser_view **out);
 static void cases(struct browser_view *view, int threaded);
+static void remote_cases(struct browser_view *view);
 
 /* Keeps what the page writes to its console. */
 static void
@@ -121,6 +128,8 @@ console_line(
 
 	if (length >= 2 && text[0] == 'R' && text[1] == ' ')
 		keep(result_line, sizeof(result_line), text + 2, length - 2);
+	if (length == 7 && memcmp(text, "F READY", 7) == 0)
+		frame_ready = 1;
 }
 
 /* Takes what is written to the clipboard and answers that it is done. */
@@ -255,6 +264,20 @@ finger(
 {
 	(void)browser_view_touch_tap(view, 1, x, y, BROWSER_BUTTON_SECONDARY, 0);
 	turn(view);
+}
+
+/* Copies with Control+C and checks the text written. */
+static void
+expect_copy(
+	struct browser_view *view,
+	const char *what,
+	const char *wanted)
+{
+	clipboard_plain[0] = '\0';
+	(void)browser_view_key(view, "c", "KeyC", "", 1, 0, BROWSER_MOD_CTRL);
+	(void)browser_view_key(view, "c", "KeyC", "", 0, 0, BROWSER_MOD_CTRL);
+	wait_ms(view, 400);
+	check(strcmp(clipboard_plain, wanted) == 0, what, clipboard_plain, wanted);
 }
 
 /* Asks the page for the value of an expression. */
@@ -504,17 +527,38 @@ cases(
 	right(view, 22, 290);
 	expect_menu("F1", 1, 22, 290, C | A);
 
-	/* G1 and G2: a frame of another agent, which only a view of its own threads has; the keys go to it. */
+	/* G1 and G2: a sandboxed frame, in a view of its own threads; the keys go to it. */
 	if (threaded) {
 		start(view, NULL);
 		right(view, 22, 350);
 		expect_menu("G1", 1, 22, 350, C | A);
-		clipboard_plain[0] = '\0';
-		(void)browser_view_key(view, "c", "KeyC", "", 1, 0, BROWSER_MOD_CTRL);
-		(void)browser_view_key(view, "c", "KeyC", "", 0, 0, BROWSER_MOD_CTRL);
-		wait_ms(view, 400);
-		check(strcmp(clipboard_plain, "inner words here") == 0, "G2: Control+C copies the frame's selection", clipboard_plain, "inner words here");
+		expect_copy(view, "G2: Control+C copies the frame's selection", "inner words here");
 	}
+}
+
+/* The cases of a frame of another origin, which the page holds at the place (0, 340); its agent is its own. */
+static void
+remote_cases(
+	struct browser_view *view)
+{
+	check(frame_ready, "H: the frame of another origin is loaded", "not loaded", "loaded");
+
+	/* H1 and H2: inside the frame's selection (its first word), which stays, and the keys go to the frame. */
+	menu_calls = 0;
+	right(view, 22, 350);
+	expect_menu("H1", 1, 22, 350, C | A);
+	expect_copy(view, "H2: Control+C copies the frame's selection", "inner");
+
+	/* H3: on the letters outside the selection, a caret there. */
+	menu_calls = 0;
+	right(view, 135, 350);
+	expect_menu("H3", 1, 135, 350, A);
+
+	/* H4: a finger takes the word in the frame. */
+	menu_calls = 0;
+	finger(view, 80, 350);
+	expect_menu("H4", 1, 80, 350, C | A);
+	expect_copy(view, "H4: the word at the point", "words");
 }
 
 int
@@ -529,8 +573,8 @@ main(
 	int threaded;
 
 	/* The page. */
-	if (argc < 2) {
-		fprintf(stderr, "usage: %s BUILD_DIR\n", argv[0]);
+	if (argc < 3) {
+		fprintf(stderr, "usage: %s BUILD_DIR REMOTE_URL\n", argv[0]);
 		return 2;
 	}
 	snprintf(path, sizeof(path), "%s/page.html", argv[1]);
@@ -552,6 +596,16 @@ main(
 		cases(view, threaded);
 		browser_view_destroy(view);
 	}
+
+	/* A frame of another origin, which only a view of its own threads gives an agent of its own. */
+	printf("-- a frame of another origin\n");
+	error = make(1, argv[2], __builtin_frame_address(0), &view);
+	if (error != 0) {
+		printf("FAIL (view of the remote page %d)\n", error);
+		return 1;
+	}
+	remote_cases(view);
+	browser_view_destroy(view);
 
 	/* The summary. */
 	printf("%d of %d checks failed\n", failures, checks);
