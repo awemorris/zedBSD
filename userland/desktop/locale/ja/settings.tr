@@ -1,5 +1,5 @@
 # Settings' texts in Japanese (domain settings, WS158 p004). mk/tools/tr.py update keeps the translations.
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:604
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:605
 msg	Settings	設定
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	{1} の見た目と動きを変えます。
@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	ディスプ�
 msg	Languages	言語
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	入力方式と表示の言語。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1804
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1836
 msg	Storage	ストレージ
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	ディスクとフォルダの使用量、ゴミ箱。
@@ -81,7 +81,7 @@ msg	The time zone of this computer.	このコンピューターの時間帯。
 msg	Users	ユーザー
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	このコンピューターのアカウント。
-# userland/desktop/locale/settings.keys:44
+# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
 msg	Cloud	クラウド
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
@@ -249,7 +249,7 @@ msg	Address	アドレス
 msg	Port	ポート
 # userland/desktop/locale/settings.keys:137
 msg	Path or queue	パスまたはキュー
-# userland/desktop/locale/settings.keys:138
+# userland/desktop/locale/settings.keys:138, userland/desktop/settings/page-cloud-files.c:1678
 msg	Name	名前
 # userland/desktop/locale/settings.keys:142
 msg	Audio	オーディオ
@@ -339,6 +339,118 @@ msg	A folder cannot be created in this location.	この場所にフォルダを�
 msg	Check Settings.	Settings で確かめてください。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
+# userland/desktop/locale/settings.keys:190
+msg	The service gave an unexpected reply.	サービスから想定外の応答がありました。
+# userland/desktop/locale/settings.keys:191
+msg	Check the details and try again.	詳細を確認して、もう一度試してください。
+# userland/desktop/locale/settings.keys:192
+msg	This name cannot be used at the service.	この名前はサービスで使えません。
+# userland/desktop/locale/settings.keys:193
+msg	Rename it.	名前を変えてください。
+# userland/desktop/locale/settings.keys:194
+msg	The folder path and name are too long.	フォルダのパスと名前が長すぎます。
+# userland/desktop/locale/settings.keys:195
+msg	Shorten the name or move it to a higher folder.	名前を短くするか、上のフォルダに移してください。
+# userland/desktop/locale/settings.keys:196
+msg	This is larger than the service allows.	サービスで許される大きさを超えています。
+# userland/desktop/locale/settings.keys:197
+msg	Split it or move it to a local folder.	分割するか、ローカルフォルダに移してください。
+# userland/desktop/locale/settings.keys:198
+msg	Changes cannot be saved in this location.	この場所には変更を保存できません。
+# userland/desktop/locale/settings.keys:199
+msg	Move it to another folder.	別のフォルダに移してください。
+# userland/desktop/locale/settings.keys:200
+msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
+# userland/desktop/locale/settings.keys:201
+msg	The file on this computer cannot be read.	このコンピューターのファイルを読めません。
+# userland/desktop/locale/settings.keys:202
+msg	Check the original file.	元のファイルを確認してください。
+# userland/desktop/locale/settings.keys:203
+msg	This was also changed elsewhere.	ほかの場所でも変更されました。
+# userland/desktop/locale/settings.keys:204
+msg	Choose which version to keep.	残す版を選んでください。
+# userland/desktop/locale/settings.keys:205
+msg	An earlier change this depends on was discarded.	前提となる以前の変更が破棄されました。
+# userland/desktop/locale/settings.keys:206
+msg	Try again or discard this change.	もう一度試すか、この変更を破棄してください。
+# userland/desktop/locale/settings.keys:207
+msg	This change was made while the account was removed.	この変更はアカウントが削除されている間に行われました。
+# userland/desktop/locale/settings.keys:208
+msg	Choose whether to send or discard it.	送るか破棄するかを選んでください。
+# userland/desktop/locale/settings.keys:209
+msg	It is not known whether it was sent.	送れたかどうか分かりません。
+# userland/desktop/locale/settings.keys:210
+msg	Check the service. Sending again may send it twice.	サービスを確認してください。もう一度送ると二重になることがあります。
+# userland/desktop/locale/settings.keys:211
+msg	The saved record is damaged.	保存した記録が壊れています。
+# userland/desktop/locale/settings.keys:212
+msg	Check the contents and save again.	内容を確認して、もう一度保存してください。
+# userland/desktop/locale/settings.keys:213
+msg	The address was refused.	アドレスが拒否されました。
+# userland/desktop/locale/settings.keys:214
+msg	Check the address.	アドレスを確認してください。
+# userland/desktop/locale/settings.keys:215
+msg	This occurrence cannot cross a neighboring one.	この回は前後の回をまたげません。
+# userland/desktop/locale/settings.keys:216
+msg	Choose another date or time.	別の日付か時刻を選んでください。
+# userland/desktop/locale/settings.keys:217
+msg	This repeat rule cannot be used at the service.	この繰り返しの決まりはサービスで使えません。
+# userland/desktop/locale/settings.keys:218
+msg	Change how it repeats.	繰り返し方を変えてください。
+# userland/desktop/locale/settings.keys:219
+msg	You are not invited to this event.	この予定に招待されていません。
+# userland/desktop/locale/settings.keys:220
+msg	Check with the organizer.	主催者に確認してください。
+# userland/desktop/locale/settings.keys:221
+msg	The service will not share this file.	サービスがこのファイルを渡しません。
+# userland/desktop/locale/settings.keys:222
+msg	Check it at the service.	サービスで確認してください。
+# userland/desktop/locale/settings.keys:223
+msg	No progress for 5 minutes.	5 分間進んでいません。
+# userland/desktop/locale/settings.keys:224
+msg	Sync will try again automatically. You can also start over.	同期は自動でもう一度試します。最初からやり直すこともできます。
+# userland/desktop/locale/settings.keys:225
+msg	Failed repeatedly.	何度も失敗しました。
+# userland/desktop/locale/settings.keys:226
+msg	This item is still in use.	この項目はまだ使われています。
+# userland/desktop/locale/settings.keys:227
+msg	Close the application using it to sync.	同期するには、使っているアプリを閉じてください。
+# userland/desktop/locale/settings.keys:228
+msg	Another person has this open.	ほかの人が開いています。
+# userland/desktop/locale/settings.keys:229
+msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
+# userland/desktop/locale/settings.keys:230
+msg	This computer is out of storage.	このコンピューターの空きがありません。
+# userland/desktop/locale/settings.keys:231
+msg	Free up some space on this computer.	このコンピューターの空きを増やしてください。
+# userland/desktop/locale/settings.keys:232, userland/desktop/settings/cloud-sync.c:289
+msg	The service is out of storage.	サービスの容量がいっぱいです
+# userland/desktop/locale/settings.keys:233
+msg	Free up some space.	空きを増やしてください。
+# userland/desktop/locale/settings.keys:234
+msg	You need to sign in again.	もう一度サインインする必要があります。
+# userland/desktop/locale/settings.keys:235
+msg	Sign in.	サインインしてください。
+# userland/desktop/locale/settings.keys:236, userland/desktop/settings/cloud-sync.c:280
+msg	This cannot be used with this account.	このアカウントでは使えません
+# userland/desktop/locale/settings.keys:237
+msg	Check with your administrator.	管理者に確認してください。
+# userland/desktop/locale/settings.keys:238
+msg	Offline.	オフラインです。
+# userland/desktop/locale/settings.keys:239
+msg	Sync will continue when connected.	接続すると同期が続きます。
+# userland/desktop/locale/settings.keys:240
+msg	The service is having trouble.	サービスで問題が起きています。
+# userland/desktop/locale/settings.keys:241
+msg	Sync will try again automatically.	同期は自動でもう一度試します。
+# userland/desktop/locale/settings.keys:243, userland/desktop/settings/page-cloud-files.c:281
+msg	Sync is not running	同期が動いていません
+# userland/desktop/locale/settings.keys:245
+msg	This name is already used.	この名前はすでに使われています。
+# userland/desktop/locale/settings.keys:246
+msg	The request failed.	できませんでした。
+# userland/desktop/locale/settings.keys:247
+msg	Files that could not be synced	同期できないファイル
 # userland/desktop/settings/cloud-dialog.c:262, userland/desktop/settings/cloud-dialog.c:1122, userland/desktop/settings/cloud-dialog.c:1271
 msg	The account could not be removed.	アカウントを削除できませんでした。
 # userland/desktop/settings/cloud-dialog.c:505, userland/desktop/settings/cloud-dialog.c:1142
@@ -351,7 +463,7 @@ msg	Choose what to use on this computer. Only the permissions for the chosen thi
 msg	You are done in the browser. Close this page and go back to Settings.	ブラウザでの操作は終わりました。このページを閉じて、設定に戻ってください。
 # userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	ブラウザでサインインしてください
-# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:657, userland/desktop/settings/dialog.c:1048
+# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:658, userland/desktop/settings/dialog.c:1049
 msg	Cancel	キャンセル
 # userland/desktop/settings/cloud-dialog.c:622
 msg	Getting ready...	準備しています...
@@ -387,9 +499,9 @@ msg	Your password is not wrong, and nothing on this computer can change this. Te
 msg	Your organization does not allow this sign-in	組織の方針でサインインできません
 # userland/desktop/settings/cloud-dialog.c:775, userland/desktop/settings/cloud-dialog.c:1379
 msg	Copy the code	番号をコピー
-# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1511, userland/desktop/settings/page-cloud.c:1515
+# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1543, userland/desktop/settings/page-cloud.c:1547
 msg	Add	追加
-# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:509, userland/desktop/settings/page-cloud.c:512
+# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:541, userland/desktop/settings/page-cloud.c:544
 msg	Sign in	サインイン
 # userland/desktop/settings/cloud-dialog.c:794
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	account.apple.com で作った「App 用パスワード」を入れてください。Apple Account のパスワードは使えません。
@@ -409,7 +521,7 @@ msg	The sign-in could not be completed.	サインインできませんでした�
 msg	You did not allow the access, so the account was not added.	許可されなかったので、アカウントは追加されませんでした。
 # userland/desktop/settings/cloud-dialog.c:890
 msg	You signed in with another account. Sign in as {1}.	別のアカウントでサインインしました。{1} でサインインしてください。
-# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1631
+# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1663
 msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
 # userland/desktop/settings/cloud-dialog.c:897
 msg	The sign-in was not finished in time.	時間内にサインインが終わりませんでした。
@@ -445,7 +557,7 @@ msg	Removing the account...	アカウントを削除しています...
 msg	Permission in the browser is needed	ブラウザでの許可が要ります
 # userland/desktop/settings/cloud-dialog.c:1146
 msg	To turn this on, sign in again in the browser and allow it.	これをオンにするには、ブラウザでもう一度サインインして許可してください。
-# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:195
+# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:201
 msg	Reading the accounts...	アカウントを読み込んでいます...
 # userland/desktop/settings/cloud-dialog.c:1207
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	アドレスかパスワードが受け付けられませんでした。Apple Account のパスワードではなく、App 用パスワードを入れてください。
@@ -479,7 +591,7 @@ msg	Copy and Remove	コピーして削除
 msg	Turn Off	オフにする
 # userland/desktop/settings/cloud-leave.c:745
 msg	Copy and Turn Off	コピーしてオフにする
-# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1243, userland/desktop/settings/page-cloud.c:1296
+# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1275, userland/desktop/settings/page-cloud.c:1328
 msg	Erase the Copy	写しを消す
 # userland/desktop/settings/cloud-leave.c:750
 msg	Copy and Erase	コピーして消す
@@ -521,7 +633,7 @@ msg	This computer cannot save, so the account cannot be removed. Free some space
 msg	Copied to: {1}	コピーしました: {1}
 # userland/desktop/settings/cloud-leave.c:1324
 msg	The copy stays. You can erase it on this page.	写しは残っています。この頁から消せます。
-# userland/desktop/settings/cloud-leave.c:1354
+# userland/desktop/settings/cloud-leave.c:1354, userland/desktop/settings/page-cloud-files.c:534
 msg	Try Again	もう一度
 # userland/desktop/settings/cloud-leave.c:1361
 msg	Remove and Leave the Copy	写しを残したまま削除
@@ -529,7 +641,7 @@ msg	Remove and Leave the Copy	写しを残したまま削除
 msg	Turn Off and Leave the Copy	写しを残したままオフにする
 # userland/desktop/settings/cloud-leave.c:1364
 msg	Nothing is erased. You can erase the copy later on this page.	何も消えません。残った写しは、後でこの頁から消せます。
-# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1286
+# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1318
 msg	an account not in the list	一覧にないアカウント
 # userland/desktop/settings/cloud-leave.c:1559
 msg	Turn off {2} for {1}?	{1} の{2}をオフにしますか？
@@ -549,10 +661,6 @@ plural	Off · {1} change kept	Off · {1} changes kept	オフ・{1} 件の変更�
 msg	Files	ファイル
 # userland/desktop/settings/cloud-sync.c:270
 plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	{1} 件の変更を反映できませんでした。{2} を開いて確かめてください
-# userland/desktop/settings/cloud-sync.c:280
-msg	This cannot be used with this account.	このアカウントでは使えません
-# userland/desktop/settings/cloud-sync.c:289
-msg	The service is out of storage.	サービスの容量がいっぱいです
 # userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	手元の記録が傷んでいたため、取り直しています
 # userland/desktop/settings/cloud-sync.c:308
@@ -571,7 +679,7 @@ msg	Syncing	同期しています
 msg	Not synced yet	まだ同期していません
 # userland/desktop/settings/cloud-sync.c:371
 msg	Last synced {1}	最後の同期 {1}
-# userland/desktop/settings/dialog.c:672, userland/desktop/settings/dialog.c:673, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/dialog.c:673, userland/desktop/settings/dialog.c:674, userland/desktop/settings/page-licenses.c:893
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	{1} に接続中...
@@ -725,66 +833,122 @@ msg	Messages not connected	メッセージ未接続
 msg	Used as phone (messages while you are signed in here)	電話として使用中 (サインイン中のメッセージ)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	電話として使用中 (未接続)
-# userland/desktop/settings/page-cloud.c:187
+# userland/desktop/settings/page-cloud.c:193
 msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
-# userland/desktop/settings/page-cloud.c:191
+# userland/desktop/settings/page-cloud.c:197
 msg	The accounts cannot be read.	アカウントを読み取れません。
-# userland/desktop/settings/page-cloud.c:202
+# userland/desktop/settings/page-cloud.c:208
 msg	Accounts	アカウント
-# userland/desktop/settings/page-cloud.c:235
+# userland/desktop/settings/page-cloud.c:244
 msg	Added accounts	追加したアカウント
-# userland/desktop/settings/page-cloud.c:501, userland/desktop/settings/page-cloud.c:504, userland/desktop/settings/page-cloud.c:673
+# userland/desktop/settings/page-cloud.c:423
+msg	Other files keep syncing. Their contents stay on this computer.	ほかのファイルは同期を続けます。中身はこのコンピューターに残ります。
+# userland/desktop/settings/page-cloud.c:533, userland/desktop/settings/page-cloud.c:536, userland/desktop/settings/page-cloud.c:705
 msg	Details	詳細
-# userland/desktop/settings/page-cloud.c:540, userland/desktop/settings/page-cloud.c:628
+# userland/desktop/settings/page-cloud.c:572, userland/desktop/settings/page-cloud.c:660
 msg	Sign in again. Syncing has stopped.	もう一度サインインが必要です。同期は止まっています。
-# userland/desktop/settings/page-cloud.c:556, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:588, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	変更できませんでした。
-# userland/desktop/settings/page-cloud.c:558
+# userland/desktop/settings/page-cloud.c:590
 msg	The service cannot be reached.	サービスに接続できません。
-# userland/desktop/settings/page-cloud.c:1030, userland/desktop/settings/page-cloud.c:1080
+# userland/desktop/settings/page-cloud.c:1062, userland/desktop/settings/page-cloud.c:1112
 msg	Sync Now	今すぐ同期
-# userland/desktop/settings/page-cloud.c:1052, userland/desktop/settings/page-cloud.c:1094
+# userland/desktop/settings/page-cloud.c:1084, userland/desktop/settings/page-cloud.c:1126
 msg	It could not be done.	できませんでした
-# userland/desktop/settings/page-cloud.c:1115
+# userland/desktop/settings/page-cloud.c:1147
 msg	Start Syncing	同期を始める
-# userland/desktop/settings/page-cloud.c:1116
+# userland/desktop/settings/page-cloud.c:1148
 msg	Stop Syncing	同期を止める
-# userland/desktop/settings/page-cloud.c:1140, userland/desktop/settings/page-cloud.c:1170
+# userland/desktop/settings/page-cloud.c:1172, userland/desktop/settings/page-cloud.c:1202
 msg	Turning one off erases its copy on this computer.	オフにすると、このコンピューターの写しを消します。
-# userland/desktop/settings/page-cloud.c:1242
+# userland/desktop/settings/page-cloud.c:1274
 msg	A copy is still on this computer.	写しが残っています。
-# userland/desktop/settings/page-cloud.c:1287
+# userland/desktop/settings/page-cloud.c:1319
 msg	This account is not in the list. Add the same account again to go on with it.	このアカウントは一覧にありません。同じアカウントを追加すると、続きから使えます。
-# userland/desktop/settings/page-cloud.c:1372, userland/desktop/settings/page-cloud.c:1434
+# userland/desktop/settings/page-cloud.c:1404, userland/desktop/settings/page-cloud.c:1466
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft と Google はブラウザでサインインします。パスワードはこのコンピュータに残りません。
-# userland/desktop/settings/page-cloud.c:1375
+# userland/desktop/settings/page-cloud.c:1407
 msg	Add account	アカウントを追加
-# userland/desktop/settings/page-cloud.c:1393
+# userland/desktop/settings/page-cloud.c:1425
 msg	Open Mail	Mail を開く
-# userland/desktop/settings/page-cloud.c:1395
+# userland/desktop/settings/page-cloud.c:1427
 msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
-# userland/desktop/settings/page-cloud.c:1445
+# userland/desktop/settings/page-cloud.c:1477
 msg	Choose a service	サービスを選ぶ
-# userland/desktop/settings/page-cloud.c:1530
+# userland/desktop/settings/page-cloud.c:1562
 msg	iCloud Mail and Calendar (with an app-specific password)	iCloud メール、カレンダー（App 用パスワードを使います）
-# userland/desktop/settings/page-cloud.c:1638
+# userland/desktop/settings/page-cloud.c:1670
 msg	Work or school account	会社や学校のアカウント
-# userland/desktop/settings/page-cloud.c:1640
+# userland/desktop/settings/page-cloud.c:1672
 msg	Personal Microsoft account	個人の Microsoft アカウント
-# userland/desktop/settings/page-cloud.c:1642
+# userland/desktop/settings/page-cloud.c:1674
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
-# userland/desktop/settings/page-cloud.c:1648
+# userland/desktop/settings/page-cloud.c:1680
 msg	iCloud Mail and Calendar	iCloud メール、カレンダー
-# userland/desktop/settings/page-cloud.c:1773
+# userland/desktop/settings/page-cloud.c:1805
 msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
-# userland/desktop/settings/page-cloud.c:1775
+# userland/desktop/settings/page-cloud.c:1807
 msg	Outlook.com · OneDrive	Outlook.com・OneDrive
-# userland/desktop/settings/page-cloud.c:1777
+# userland/desktop/settings/page-cloud.c:1809
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1779
+# userland/desktop/settings/page-cloud.c:1811
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1817
+# userland/desktop/settings/page-cloud.c:1849
 msg	Storage is not available	ストレージは使えません
+# userland/desktop/settings/page-cloud-files.c:232
+msg	Files that could not be synced: {1}	同期できないファイル {1}
+# userland/desktop/settings/page-cloud-files.c:233, userland/desktop/settings/page-network.c:881
+msg	Show	表示
+# userland/desktop/settings/page-cloud-files.c:289
+msg	Moved to "{1}"	「{1}」へ移しました
+# userland/desktop/settings/page-cloud-files.c:290
+msg	Open Folder	フォルダを開く
+# userland/desktop/settings/page-cloud-files.c:305
+msg	Reading the files...	ファイルを読み込んでいます…
+# userland/desktop/settings/page-cloud-files.c:318
+msg	{1} more	ほか {1} 件
+# userland/desktop/settings/page-cloud-files.c:530, userland/desktop/settings/page-cloud-files.c:1677
+msg	Rename	名前を変える
+# userland/desktop/settings/page-cloud-files.c:655
+msg	Every file is synced.	すべてのファイルが同期されています。
+# userland/desktop/settings/page-cloud-files.c:664
+msg	Needs your attention	確かめてください
+# userland/desktop/settings/page-cloud-files.c:666
+msg	Will be tried again automatically	自動でまた試します
+# userland/desktop/settings/page-cloud-files.c:709
+plural	{1} item	{1} items	{1} 件
+# userland/desktop/settings/page-cloud-files.c:717
+msg	Try all again	すべてもう一度
+# userland/desktop/settings/page-cloud-files.c:891
+plural	{1} other file is waiting for this one.	{1} other files are waiting for this one.	ほかの {1} 件が、この反映を待っています
+# userland/desktop/settings/page-cloud-files.c:962, userland/desktop/settings/page-cloud-files.c:1318
+msg	{1} items	{1} 個の項目
+# userland/desktop/settings/page-cloud-files.c:966
+msg	Retrying automatically.	自動でまた試しています。
+# userland/desktop/settings/page-cloud-files.c:998
+msg	Start Over	最初からやり直す
+# userland/desktop/settings/page-cloud-files.c:999
+msg	Rename...	名前を変える…
+# userland/desktop/settings/page-cloud-files.c:1000
+msg	Move to a local folder	ローカルフォルダへ移す
+# userland/desktop/settings/page-cloud-files.c:1001
+msg	Discard Changes...	変更を破棄…
+# userland/desktop/settings/page-cloud-files.c:1087
+msg	Copy	コピー
+# userland/desktop/settings/page-cloud-files.c:1311
+msg	A file with no known name {1}	名前の分からないファイル {1}
+# userland/desktop/settings/page-cloud-files.c:1340
+msg	Google Drive	Google ドライブ
+# userland/desktop/settings/page-cloud-files.c:1677
+msg	Change	変える
+# userland/desktop/settings/page-cloud-files.c:1772
+msg	Discard the changes to "{1}"?	「{1}」の変更を破棄しますか？
+# userland/desktop/settings/page-cloud-files.c:1781
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピューターでの変更は無くなります。
+# userland/desktop/settings/page-cloud-files.c:1783
+msg	This file is not kept anywhere.	このファイルはどこにも残りません。
+# userland/desktop/settings/page-cloud-files.c:1789
+msg	Discard	破棄
 # userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	時間帯を変更しました。これから起動するプログラムに反映されます。
 # userland/desktop/settings/page-date-time.c:333
@@ -1167,8 +1331,6 @@ msg	Open	オープン
 msg	Secured	保護済み
 # userland/desktop/settings/page-network.c:784
 msg	Saved	保存済み
-# userland/desktop/settings/page-network.c:881
-msg	Show	表示
 # userland/desktop/settings/page-network.c:883
 msg	Hide	隠す
 # userland/desktop/settings/page-network.c:885, userland/desktop/settings/page-network.c:888
@@ -1515,6 +1677,26 @@ msg	Check for Updates	アップデートを確認
 msg	Manage users	ユーザーの管理
 # userland/desktop/settings/page-users-admin.c:160
 msg	Choose a user in the list. Each change asks for your password.	一覧からユーザーを選びます。変更ごとにパスワードが必要です。
+# userland/desktop/settings/page-users.c:79
+msg	Your account	あなたのアカウント
+# userland/desktop/settings/page-users.c:80
+msg	User name	ユーザー名
+# userland/desktop/settings/page-users.c:81
+msg	Full name	氏名
+# userland/desktop/settings/page-users.c:82
+msg	Home	ホーム
+# userland/desktop/settings/page-users.c:188
+msg	PIN and security keys	PIN とセキュリティキー
+# userland/desktop/settings/page-users.c:188
+msg	Sign in and unlock with a PIN or a FIDO2 security key.	PIN または FIDO2 セキュリティキーでサインインとロック解除を行います。
+# userland/desktop/settings/page-users.c:189
+msg	They are set on the Security Keys page.	セキュリティキーのページで設定します。
+# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
+msg	Security Keys	セキュリティキー
+# userland/desktop/settings/page-users.c:359
+msg	Users on this computer	このコンピュータのユーザー
+# userland/desktop/settings/page-users.c:361
+msg	No other accounts to show.	表示できる他のアカウントはありません。
 # userland/desktop/settings/page-users-keys.c:480
 msg	Security keys	セキュリティキー
 # userland/desktop/settings/page-users-keys.c:480
@@ -1551,26 +1733,6 @@ msg	Software Security Key	ソフトウェアセキュリティキー
 msg	A PIN of four to six digits that signs in and unlocks on this computer's screen.	このコンピュータの画面でサインインやロック解除に使う 4〜6 桁の PIN です。
 # userland/desktop/settings/page-users-pin.c:92
 msg	This desktop cannot set a PIN here.	このデスクトップではここで PIN を設定できません。
-# userland/desktop/settings/page-users.c:79
-msg	Your account	あなたのアカウント
-# userland/desktop/settings/page-users.c:80
-msg	User name	ユーザー名
-# userland/desktop/settings/page-users.c:81
-msg	Full name	氏名
-# userland/desktop/settings/page-users.c:82
-msg	Home	ホーム
-# userland/desktop/settings/page-users.c:188
-msg	PIN and security keys	PIN とセキュリティキー
-# userland/desktop/settings/page-users.c:188
-msg	Sign in and unlock with a PIN or a FIDO2 security key.	PIN または FIDO2 セキュリティキーでサインインとロック解除を行います。
-# userland/desktop/settings/page-users.c:189
-msg	They are set on the Security Keys page.	セキュリティキーのページで設定します。
-# userland/desktop/settings/page-users.c:190, userland/desktop/settings/page-users.c:191
-msg	Security Keys	セキュリティキー
-# userland/desktop/settings/page-users.c:359
-msg	Users on this computer	このコンピュータのユーザー
-# userland/desktop/settings/page-users.c:361
-msg	No other accounts to show.	表示できる他のアカウントはありません。
 # userland/desktop/settings/page-wired.c:89
 msg	IP ({1})	IP ({1})
 # userland/desktop/settings/page-wired.c:96
@@ -1611,7 +1773,7 @@ msg	The Trash could not be emptied ({1}).	ゴミ箱を空にできませんで�
 msg	Some items could not be removed from the Trash ({1}).	ゴミ箱から一部の項目を削除できませんでした ({1})。
 # userland/desktop/settings/titlebar.c:231
 msg	Search settings	設定を検索
-# userland/desktop/settings/ui.c:607
+# userland/desktop/settings/ui.c:608
 msg	Search	検索
 # userland/desktop/settings/welcome.c:180, userland/desktop/settings/welcome.c:181
 msg	Skip	スキップ
