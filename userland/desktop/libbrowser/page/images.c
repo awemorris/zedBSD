@@ -350,6 +350,18 @@ struct images_candidate {
 	int width;
 };
 
+/* The most composed pictures a page keeps, and the largest side of one. */
+#define IMAGES_CROSS_FADES 64
+#define IMAGES_CROSS_FADE_SIDE 4096
+
+/* The picture composed for one -webkit-cross-fade() value, from the pictures of these lineages. */
+struct images_cross_fade {
+	const struct vm_string *url;
+	uint64_t from;
+	uint64_t to;
+	struct img_bitmap bitmap;
+};
+
 /* An <img> (a root of the page's heap while it is watched) and the location whose event it waits for. */
 struct page_image_watch {
 	struct dom_element *element;
@@ -453,6 +465,10 @@ static void images_classify(struct page *page);
 static void images_urge(struct page *page, int every);
 static int images_urge_places(struct page *page);
 static int images_hold(struct page_image *image, const unsigned char *bytes, size_t length, int *near, size_t *near_bytes);
+static const struct img_bitmap *images_cross_fade(struct page *page, const struct dom_document *document, const struct vm_string *url);
+static int images_cross_fade_parts(struct page *page, const struct vm_string *url, const struct vm_string **from, const struct vm_string **to, float *share);
+static int images_cross_fade_compose(const struct img_bitmap *from, const struct img_bitmap *to, float share, struct img_bitmap *out);
+static void images_sample(const struct img_bitmap *image, float u, float v, float *premultiplied);
 static void images_release(struct page *page, struct page_image *image, int near);
 static void images_release_all(struct page *page);
 static int images_unqueue(struct page *page, struct page_image *image);
@@ -516,6 +532,7 @@ page_images_init(
 	page->images_urge_scroll = 0.0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
+	wb_vector_init(&page->cross_fades, sizeof(struct images_cross_fade *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
 	wb_vector_init(&page->svg_resources, sizeof(struct page_svg_resource *));
@@ -909,6 +926,10 @@ page_image_by_url(
 	if (page->base == NULL)
 		return NULL;
 
+	/* -webkit-cross-fade()'s picture is composed from its two. */
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return images_cross_fade(page, document, url);
+
 	/* A URL that names an element of the document itself names no image (the page is not asked for as one). */
 	element_named = images_names_element(document, url);
 	if (element_named)
@@ -1007,6 +1028,7 @@ page_images_release(
 	struct page_svg_resource *resource;
 	struct page_image *image;
 	struct images_deferred *deferred;
+	struct images_cross_fade *fade;
 	size_t index;
 
 	/* The locations nobody fetched. */
@@ -1022,6 +1044,14 @@ page_images_release(
 	while (page->image_watches.count != 0)
 		images_unwatch(page, *(struct page_image_watch **)wb_vector_at(&page->image_watches, 0));
 	wb_vector_release(&page->image_watches);
+
+	/* The composed pictures. */
+	for (index = 0; index < page->cross_fades.count; index++) {
+		fade = *(struct images_cross_fade **)wb_vector_at(&page->cross_fades, index);
+		img_bitmap_release(&fade->bitmap);
+		free(fade);
+	}
+	wb_vector_release(&page->cross_fades);
 
 	/* Each image's location and pixels, then the table. */
 	for (index = 0; index < page->images.count; index++) {
@@ -8827,4 +8857,209 @@ page_images_tiers_check(
 		moved = -moved;
 	if (page->images_tiers_dirty || moved * 8.0 >= (double)page->viewport_height)
 		images_classify(page);
+}
+
+/*
+ * Finds the picture of a -webkit-cross-fade() value: its two pictures, once
+ * both have come, mixed by the share of the second, and kept for the page.
+ * Its size is between theirs.  NULL until then, or when it cannot be made.
+ */
+static const struct img_bitmap *
+images_cross_fade(
+	struct page *page,
+	const struct dom_document *document,
+	const struct vm_string *url)
+{
+	const struct vm_string *from_url;
+	const struct vm_string *to_url;
+	const struct img_bitmap *from;
+	const struct img_bitmap *to;
+	struct images_cross_fade *fade;
+	uint64_t from_key;
+	uint64_t to_key;
+	float share;
+	size_t index;
+	int error;
+
+	/* The two pictures, loaded as any a style names. */
+	error = images_cross_fade_parts(page, url, &from_url, &to_url, &share);
+	if (error != 0)
+		return NULL;
+	from = page_image_by_url(page, document, from_url);
+	to = page_image_by_url(page, document, to_url);
+	if (from == NULL || to == NULL || from->waiting || to->waiting || from->pixels == NULL || to->pixels == NULL)
+		return NULL;
+
+	/* One composed before of the same pictures. */
+	from_key = from->lineage != 0 ? from->lineage : from->serial;
+	to_key = to->lineage != 0 ? to->lineage : to->serial;
+	for (index = 0; index < page->cross_fades.count; index++) {
+		fade = *(struct images_cross_fade **)wb_vector_at(&page->cross_fades, index);
+		if (fade->url == url && fade->from == from_key && fade->to == to_key)
+			return &fade->bitmap;
+	}
+
+	/* A new one, while the page keeps few enough. */
+	if (page->cross_fades.count >= IMAGES_CROSS_FADES)
+		return NULL;
+	fade = calloc(1, sizeof(*fade));
+	if (fade == NULL)
+		return NULL;
+	fade->url = url;
+	fade->from = from_key;
+	fade->to = to_key;
+	error = images_cross_fade_compose(from, to, share, &fade->bitmap);
+	if (error == 0)
+		error = wb_vector_push(&page->cross_fades, &fade);
+	if (error != 0) {
+		img_bitmap_release(&fade->bitmap);
+		free(fade);
+		return NULL;
+	}
+	return &fade->bitmap;
+}
+
+/* Reads the share and the two URLs out of a -webkit-cross-fade() value's text (values.c writes it). */
+static int
+images_cross_fade_parts(
+	struct page *page,
+	const struct vm_string *url,
+	const struct vm_string **from,
+	const struct vm_string **to,
+	float *share)
+{
+	struct wb_units text;
+	char fraction[32];
+	size_t marks[3];
+	size_t found;
+	size_t at;
+	int error;
+
+	/* Where the NULs are. */
+	wb_units_init(&text);
+	error = vm_string_append_units(url, &text);
+	found = 0;
+	for (at = 0; error == 0 && at < text.length && found < 3U; at++) {
+		if (text.data[at] != 0)
+			continue;
+		marks[found] = at;
+		found++;
+	}
+	if (error == 0 && (found != 3U || marks[1] - marks[0] > sizeof(fraction)))
+		error = EINVAL;
+
+	/* The fraction, and the URLs as atoms. */
+	if (error == 0) {
+		for (at = marks[0] + 1U; at < marks[1]; at++)
+			fraction[at - marks[0] - 1U] = (char)text.data[at];
+		fraction[marks[1] - marks[0] - 1U] = '\0';
+		*share = (float)strtod(fraction, NULL);
+		*from = vm_atom_from_units(page->heap, text.data + marks[1] + 1U, marks[2] - marks[1] - 1U);
+		*to = vm_atom_from_units(page->heap, text.data + marks[2] + 1U, text.length - marks[2] - 1U);
+		if (*from == NULL || *to == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&text);
+	return error;
+}
+
+/*
+ * Makes the picture of two mixed: at a size between theirs, each stretched to
+ * it, the second's share of each pixel, mixed with the alpha weighting the
+ * colors.
+ */
+static int
+images_cross_fade_compose(
+	const struct img_bitmap *from,
+	const struct img_bitmap *to,
+	float share,
+	struct img_bitmap *out)
+{
+	float a[4];
+	float b[4];
+	float mixed[4];
+	uint32_t pixel;
+	int width;
+	int height;
+	int channel;
+	int x;
+	int y;
+	int error;
+
+	/* The size between theirs, within the bounds. */
+	width = (int)((float)from->width * (1.0f - share) + (float)to->width * share + 0.5f);
+	height = (int)((float)from->height * (1.0f - share) + (float)to->height * share + 0.5f);
+	if (width <= 0 || height <= 0 || width > IMAGES_CROSS_FADE_SIDE || height > IMAGES_CROSS_FADE_SIDE)
+		return EINVAL;
+	error = img_bitmap_create(out, width, height);
+	if (error != 0)
+		return error;
+
+	/* Each pixel, from the two at the same place of their own sizes. */
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			images_sample(from, ((float)x + 0.5f) * (float)from->width / (float)width - 0.5f,
+			    ((float)y + 0.5f) * (float)from->height / (float)height - 0.5f, a);
+			images_sample(to, ((float)x + 0.5f) * (float)to->width / (float)width - 0.5f,
+			    ((float)y + 0.5f) * (float)to->height / (float)height - 0.5f, b);
+			for (channel = 0; channel < 4; channel++)
+				mixed[channel] = a[channel] * (1.0f - share) + b[channel] * share;
+
+			/* Back to straight alpha. */
+			pixel = (uint32_t)(mixed[0] + 0.5f) << 24;
+			for (channel = 1; channel < 4 && mixed[0] > 0.0f; channel++)
+				pixel |= (uint32_t)(mixed[channel] * 255.0f / mixed[0] + 0.5f) << (8 * (3 - channel));
+			out->pixels[(size_t)y * (size_t)width + (size_t)x] = pixel;
+		}
+	}
+
+	/* Succeeded: the composed picture. */
+	return 0;
+}
+
+/* Reads a picture at (u, v) between its pixels: alpha, and red, green and blue premultiplied by it, each 0 to 255. */
+static void
+images_sample(
+	const struct img_bitmap *image,
+	float u,
+	float v,
+	float *premultiplied)
+{
+	uint32_t pixel;
+	float weight;
+	float alpha;
+	float fx;
+	float fy;
+	int x0;
+	int y0;
+	int x;
+	int y;
+	int corner;
+	int channel;
+
+	/* The four pixels around the place, held within the picture. */
+	if (u < 0.0f)
+		u = 0.0f;
+	if (v < 0.0f)
+		v = 0.0f;
+	x0 = (int)u;
+	y0 = (int)v;
+	fx = u - (float)x0;
+	fy = v - (float)y0;
+	for (channel = 0; channel < 4; channel++)
+		premultiplied[channel] = 0.0f;
+	for (corner = 0; corner < 4; corner++) {
+		x = x0 + (corner & 1);
+		y = y0 + (corner >> 1);
+		if (x >= image->width)
+			x = image->width - 1;
+		if (y >= image->height)
+			y = image->height - 1;
+		weight = ((corner & 1) != 0 ? fx : 1.0f - fx) * ((corner >> 1) != 0 ? fy : 1.0f - fy);
+		pixel = image->pixels[(size_t)y * (size_t)image->width + (size_t)x];
+		alpha = (float)(pixel >> 24);
+		premultiplied[0] += alpha * weight;
+		for (channel = 1; channel < 4; channel++)
+			premultiplied[channel] += (float)((pixel >> (8 * (3 - channel))) & 0xffU) * alpha / 255.0f * weight;
+	}
 }

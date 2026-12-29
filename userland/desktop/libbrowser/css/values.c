@@ -1996,6 +1996,8 @@ static int values_offset_path(struct css_parse *parse, const struct css_token *t
 static int values_offset(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
+static int values_cross_fade_function(const struct css_token *token);
+static int values_cross_fade(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_cursor_list(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_cursor_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_cursor_images *images);
 static int values_list_style_shorthand(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -9237,6 +9239,10 @@ values_single(
 			return 0;
 		}
 
+		/* -webkit-cross-fade(). */
+		if (count > 0 && values_cross_fade_function(&tokens[0]))
+			return values_cross_fade(parse, tokens, count, value);
+
 		/* image-set(): the first image with its resolution. */
 		if (count > 0 && tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "image-set"))
 			return values_image_set(parse, tokens, count, value);
@@ -11322,6 +11328,125 @@ values_components(
 	return made;
 }
 
+/* Whether a token opens -webkit-cross-fade(). */
+static int
+values_cross_fade_function(
+	const struct css_token *token)
+{
+	int named;
+
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	named = css_ident_equal(token, "-webkit-cross-fade");
+	return named;
+}
+
+/*
+ * Parses -webkit-cross-fade(<url>, <url>, <percentage or number>) into the
+ * URL value that stands for it: a text that starts with a NUL, which no URL
+ * of a sheet can hold, then the fraction and the two URLs, each after a NUL.
+ * The page composes the picture of such a URL from the two (page_image_by_url).
+ */
+static int
+values_cross_fade(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_value images[2];
+	const struct css_token *inner;
+	const struct css_token *number;
+	struct wb_units text;
+	char fraction[32];
+	double share;
+	size_t length;
+	size_t start;
+	size_t comma;
+	size_t first;
+	size_t end;
+	size_t image;
+	size_t at;
+	uint16_t zero;
+	uint16_t unit;
+	int error;
+
+	/* The arguments, between the parentheses. */
+	inner = tokens + 1;
+	length = count - 1U;
+	if (length > 0 && inner[length - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		length--;
+
+	/* Two images, each before a comma. */
+	start = 0;
+	for (image = 0; image < 2U; image++) {
+		comma = start + values_split_at(inner + start, length - start, CSS_TOKEN_COMMA, 0);
+		if (comma >= length)
+			return EINVAL;
+		first = start;
+		while (first < comma && inner[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		end = comma;
+		while (end > first && inner[end - 1U].type == CSS_TOKEN_WHITESPACE)
+			end--;
+		if (first == end)
+			return EINVAL;
+		error = values_url(parse, inner + first, end - first, &images[image]);
+		if (error != 0)
+			return error;
+		if (images[image].kind != CSS_VALUE_URL)
+			return EINVAL;
+		start = comma + 1U;
+	}
+
+	/* The share of the second image: one percentage or number, held within 0 and 1. */
+	first = start;
+	while (first < length && inner[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	end = length;
+	while (end > first && inner[end - 1U].type == CSS_TOKEN_WHITESPACE)
+		end--;
+	if (end != first + 1U)
+		return EINVAL;
+	number = &inner[first];
+	if (number->type == CSS_TOKEN_PERCENTAGE)
+		share = number->number / 100.0;
+	else if (number->type == CSS_TOKEN_NUMBER)
+		share = number->number;
+	else
+		return EINVAL;
+	if (!(share > 0.0))
+		share = 0.0;
+	if (share > 1.0)
+		share = 1.0;
+
+	/* The text that stands for the whole. */
+	snprintf(fraction, sizeof(fraction), "%.6g", share);
+	wb_units_init(&text);
+	zero = 0;
+	error = wb_units_append(&text, &zero, 1U);
+	for (at = 0; error == 0 && fraction[at] != '\0'; at++) {
+		unit = (uint16_t)fraction[at];
+		error = wb_units_append(&text, &unit, 1U);
+	}
+	for (image = 0; error == 0 && image < 2U; image++) {
+		error = wb_units_append(&text, &zero, 1U);
+		if (error == 0)
+			error = vm_string_append_units(images[image].url, &text);
+	}
+	if (error == 0) {
+		memset(value, 0, sizeof(*value));
+		value->url = css_atom_from_units(parse->heap, text.data, text.length);
+		if (value->url == NULL)
+			error = ENOMEM;
+		value->kind = CSS_VALUE_URL;
+	}
+	wb_units_release(&text);
+
+	/* Succeeded: the image's URL value. */
+	return error;
+}
+
 /*
  * Parses a cursor value with images: each image, with its hotspot's two
  * numbers or without, and a comma, then the keyword the pointer takes (CSS
@@ -13208,6 +13333,18 @@ values_layer_of(
 			if (error != 0)
 				return error;
 			layer->image.kind = CSS_VALUE_GRADIENT;
+			image_seen = 1;
+			index += rest;
+			continue;
+		}
+
+		/* A cross-fade of two images is an image. */
+		if (values_cross_fade_function(&tokens[index])) {
+			if (image_seen)
+				return EINVAL;
+			error = values_cross_fade(parse, tokens + index, rest, &layer->image);
+			if (error != 0)
+				return error;
 			image_seen = 1;
 			index += rest;
 			continue;
@@ -18456,6 +18593,16 @@ values_content_component(
 	if (css_ident_equal(&tokens[0], "counters")) {
 		item->kind = CSS_CONTENT_ITEM_COUNTERS;
 		return values_content_counter(parse, tokens, used, 1, item);
+	}
+
+	/* A cross-fade of two images is a picture, as a url() is. */
+	if (!alt && values_cross_fade_function(&tokens[0])) {
+		error = values_cross_fade(parse, tokens, used, &url);
+		if (error != 0)
+			return error;
+		item->kind = CSS_CONTENT_ITEM_URL;
+		item->text = url.url;
+		return 0;
 	}
 
 	/* An image function is valid and draws nothing. */

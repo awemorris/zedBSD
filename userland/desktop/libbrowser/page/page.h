@@ -1242,6 +1242,8 @@ struct page {
 	uint32_t images_svg_note;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
+	/* The pictures composed for -webkit-cross-fade() values (struct images_cross_fade *, images.c). */
+	struct wb_vector cross_fades;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
 	struct wb_vector images_deferred;
 	/*

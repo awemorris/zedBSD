@@ -482,6 +482,9 @@ static void computed_calc_gather(const struct css_calc_kept *calc, int index, do
 static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
+static int computed_write_quoted_unit(uint16_t unit, struct wb_units *out);
+static int computed_write_cross_fade(const struct vm_string *url, struct wb_units *out);
+static int computed_write_url_units(const uint16_t *units, size_t length, struct wb_units *out);
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
 static int computed_grid_template(struct bind_window *window, struct dom_element *element, const struct css_style *style, struct wb_units *out);
@@ -7516,6 +7519,10 @@ computed_write_url(
 	struct wb_buffer location;
 	int error;
 
+	/* The image of -webkit-cross-fade() is written as the function. */
+	if (url->length > 0 && vm_string_at(url, 0) == 0)
+		return computed_write_cross_fade(url, out);
+
 	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
 	wb_buffer_init(&text);
 	wb_buffer_init(&location);
@@ -7539,6 +7546,86 @@ computed_write_url(
 	}
 	if (error == 0)
 		error = computed_ascii(")", out);
+	wb_buffer_release(&text);
+	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes the URL value of -webkit-cross-fade() (a NUL, the fraction, and the two URLs each after a NUL) as the function. */
+static int
+computed_write_cross_fade(
+	const struct vm_string *url,
+	struct wb_units *out)
+{
+	struct wb_units text;
+	size_t marks[3];
+	size_t found;
+	size_t at;
+	int error;
+
+	/* The text's units, and where its NULs are. */
+	wb_units_init(&text);
+	error = vm_string_append_units(url, &text);
+	found = 0;
+	for (at = 0; error == 0 && at < text.length && found < 3U; at++) {
+		if (text.data[at] != 0)
+			continue;
+		marks[found] = at;
+		found++;
+	}
+
+	/* -webkit-cross-fade(url, url, fraction). */
+	if (error == 0 && found == 3U) {
+		error = computed_ascii("-webkit-cross-fade(", out);
+		if (error == 0)
+			error = computed_write_url_units(text.data + marks[1] + 1U, marks[2] - marks[1] - 1U, out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_write_url_units(text.data + marks[2] + 1U, text.length - marks[2] - 1U, out);
+		if (error == 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = wb_units_append(out, text.data + marks[0] + 1U, marks[1] - marks[0] - 1U);
+		if (error == 0)
+			error = computed_ascii(")", out);
+	}
+	wb_units_release(&text);
+	return error;
+}
+
+/* Writes url("...") of a URL's code units, the file: URL of a path as computed_write_url does. */
+static int
+computed_write_url_units(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out)
+{
+	struct wb_buffer text;
+	struct wb_buffer location;
+	size_t at;
+	int error;
+
+	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = wb_units_to_utf8(units, length, &text);
+	if (error == 0 && wb_os_path_is_absolute(wb_buffer_string(&text)))
+		error = net_url_from_file_path(wb_buffer_string(&text), &location);
+	if (error != ENOMEM)
+		error = 0;
+
+	/* The function around the quoted URL. */
+	if (error == 0)
+		error = computed_ascii("url(\"", out);
+	if (error == 0 && location.length != 0) {
+		error = wb_utf8_to_units((const unsigned char *)location.data, location.length, out);
+	} else {
+		for (at = 0; error == 0 && at < length; at++)
+			error = computed_write_quoted_unit(units[at], out);
+	}
+	if (error == 0)
+		error = computed_ascii("\")", out);
 	wb_buffer_release(&text);
 	wb_buffer_release(&location);
 	return error;
@@ -8009,7 +8096,6 @@ computed_write_url_quoted(
 	const struct vm_string *text,
 	struct wb_units *out)
 {
-	char esc[16];
 	size_t index;
 	uint16_t unit;
 	int error;
@@ -8018,23 +8104,37 @@ computed_write_url_quoted(
 	error = computed_ascii("\"", out);
 	for (index = 0; error == 0 && index < text->length; index++) {
 		unit = vm_string_at(text, index);
-		if (unit == 0U) {
-			uint16_t rep = 0xfffdU;
-			error = wb_units_append(out, &rep, 1U);
-		} else if (unit <= 0x1fU || unit == 0x7fU) {
-			snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
-			error = computed_ascii(esc, out);
-		} else if (unit == '"' || unit == '\\') {
-			error = computed_ascii("\\", out);
-			if (error == 0)
-				error = wb_units_append(out, &unit, 1U);
-		} else {
-			error = wb_units_append(out, &unit, 1U);
-		}
+		error = computed_write_quoted_unit(unit, out);
 	}
 	if (error == 0)
 		error = computed_ascii("\"", out);
 	return error;
+}
+
+/* Writes one code unit of a quoted string: a NUL as U+FFFD, a control character and a quote or backslash escaped. */
+static int
+computed_write_quoted_unit(
+	uint16_t unit,
+	struct wb_units *out)
+{
+	char esc[16];
+	uint16_t replacement;
+	int error;
+
+	if (unit == 0U) {
+		replacement = 0xfffdU;
+		return wb_units_append(out, &replacement, 1U);
+	}
+	if (unit <= 0x1fU || unit == 0x7fU) {
+		snprintf(esc, sizeof(esc), "\\%x ", (unsigned)unit);
+		return computed_ascii(esc, out);
+	}
+	if (unit == '"' || unit == '\\') {
+		error = computed_ascii("\\", out);
+		if (error != 0)
+			return error;
+	}
+	return wb_units_append(out, &unit, 1U);
 }
 
 /* Tells whether a font family's name cannot be written as an unquoted CSS identifier. */
