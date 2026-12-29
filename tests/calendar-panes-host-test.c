@@ -1354,6 +1354,7 @@ test_check_baseline_case(
 	uint32_t *pixels;
 	uint64_t now;
 	char hex[65];
+	int differ;
 	int error;
 	int i;
 
@@ -1441,9 +1442,10 @@ test_check_baseline_case(
 
 	/* Compares the rendered framebuffer SHA-256 against the pre-change baseline. */
 	test_sha256((const uint8_t *)pixels, (size_t)width * (size_t)TEST_HEIGHT * sizeof(pixels[0]), hex);
-	if (strcmp(hex, expected_hex) != 0)
+	differ = strcmp(hex, expected_hex);
+	if (differ != 0)
 		printf("  %s got=%s expected=%s\n", name, hex, expected_hex);
-	test_expect(name, strcmp(hex, expected_hex) == 0);
+	test_expect(name, differ == 0);
 
 	/* Releases temporary rendering resources. */
 	cal_view_release(&view);
