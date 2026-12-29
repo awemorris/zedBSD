@@ -113,7 +113,8 @@ enum shell_event_type {
  * data.  A drag over the window (SHELL_EVENT_DRAG_ENTER, whose pressed says
  * it is the window's own; _MOTION, _LEAVE and _DROP) is at the pointer's
  * place, and the window's own drag's end (SHELL_EVENT_DRAG_DONE) says in
- * pressed whether it was dropped.
+ * pressed whether it was dropped and in begin the action (KL_DND_*, 0 when
+ * it is not known).
  */
 struct shell_event {
 	int type;
@@ -1130,6 +1131,25 @@ void shell_clipboard_paste(struct shell_clipboard *clipboard, struct kl_window *
 void shell_clipboard_close(struct shell_clipboard *clipboard, struct kl_window *window);
 void shell_clipboard_fail(struct shell_clipboard *clipboard, struct kl_window *window);
 void shell_clipboard_drop(struct shell_clipboard *clipboard, struct kl_window *window, const struct browser_view *view);
+
+/*
+ * The drag one of the window's pages started (drag.c): the view it was taken
+ * from (NULL: none), whether the drag over the window is that one, whether
+ * the view was told it is over its page, and the page's last answer
+ * (BROWSER_DRAG_*).
+ */
+struct shell_drag {
+	struct browser_view *view;
+	int own;
+	int on_page;
+	unsigned answer;
+};
+
+/* The drags of the window's pages (drag.c). */
+int shell_drag_begin(struct shell_drag *drag, struct kl_window *window, struct browser_view *view, const struct browser_drag *wanted);
+void shell_drag_input(struct shell_drag *drag, struct kl_window *window, struct browser_view *under, const struct shell_event *event, float y, uint32_t modifiers);
+void shell_drag_answer(struct shell_drag *drag, struct kl_window *window, const struct browser_view *view, unsigned action);
+void shell_drag_forget(struct shell_drag *drag);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);
