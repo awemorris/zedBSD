@@ -114,6 +114,61 @@ EOF
 }
 run_bin alloc-asan "$work/alloc-asan" "ASAN_OPTIONS=detect_leaks=1"
 
+# 7. Two-view 200-cycle lifecycle stress test (optional via VIEW_TEST=1, default 1).
+run_view_variant() {
+	variant=$1
+	sanitize=$2
+	build_dir=$3
+	env_prefix=$4
+	echo "== building engine for view-$variant ($sanitize)"
+	ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
+	    make -f apps/browser/linux/Makefile -j4 CC="$cc_san" \
+	    MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
+	    browser >"$work/make-view-$variant.log" 2>&1 || {
+		echo "FAIL build-engine-$variant (see $work/make-view-$variant.log)"
+		failed=1
+		return
+	}
+	objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
+	    make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
+	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
+	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/view/opener\.o$')
+	if [ -z "$objects" ]; then
+		echo "FAIL objects-$variant"
+		failed=1
+		return
+	fi
+	"$cc_san" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
+	    -fsanitize="$sanitize" -fno-omit-frame-pointer -DOPENER_VIEW_TEST \
+	    -I. -Iapps/keiland/include -I"$build_dir/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
+	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
+	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 \
+	    -Wl,-rpath,"$root/$build_dir/lib" -Wl,-rpath-link,"$build_dir/lib" \
+	    -lm -ldl -lpthread -o "$work/view-$variant" 2>"$work/link-view-$variant.log" || {
+		echo "FAIL link-view-$variant (see $work/link-view-$variant.log)"
+		failed=1
+		return
+	}
+	if [ -n "$env_prefix" ]; then
+		eval "$env_prefix timeout 600 \"\$work/view-\$variant\"" >"$work/view-$variant.out" 2>&1
+	else
+		timeout 600 "$work/view-$variant" >"$work/view-$variant.out" 2>&1
+	fi
+	rc=$?
+	tail -n 12 "$work/view-$variant.out"
+	if [ "$rc" -ne 0 ]; then
+		echo "FAIL view-$variant (exit $rc, see $work/view-$variant.out)"
+		failed=1
+	else
+		echo "PASS view-$variant"
+	fi
+}
+
+if [ "${VIEW_TEST:-1}" -ne 0 ]; then
+	run_view_variant asan "address,undefined" "build/browser-linux-asan" "ASAN_OPTIONS=detect_leaks=0"
+	run_view_variant tsan "thread" "build/browser-linux-tsan" ""
+fi
+
 if [ "$failed" -eq 0 ]; then
 	echo "$name: PASS"
 	exit 0

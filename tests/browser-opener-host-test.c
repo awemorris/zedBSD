@@ -16,7 +16,700 @@
  *   one-shot fault injector to verify every allocation failure path.
  * - OPENER_TEST_INTERNALS: includes view/opener.c directly to inspect row
  *   counts, CLOSING transitions, and group-mismatch discarding in opener_take.
+ * - OPENER_VIEW_TEST: links with the engine objects (with opener.c included
+ *   here for a static test row-counter) to stress two own-thread views in one
+ *   instance across 200 cycles each of navigation, back, stop, 204, broken PDF,
+ *   and close under ASan and TSan.
  */
+
+#ifdef OPENER_VIEW_TEST
+
+#include "view/opener.c"
+#include "storage/instance.h"
+#include "view/front.h"
+#include "userland/desktop/portable.h"
+#include "userland/tests/browser-threads/threads-posix.h"
+
+#include <browser/browser.h>
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+/* Iterations for each of the six two-view lifecycle stress scenarios. */
+#define VIEW_STRESS_CYCLES	200U
+
+/* Maximum pending slow HTTP connections tracked by the single-thread poll server. */
+#define VIEW_SERVER_PENDING_MAX	64U
+
+/* Milliseconds a slow response waits before writing its body. */
+#define VIEW_SERVER_DELAY_MS	30LL
+
+/* Maximum wait for one navigation, stop, 204, or PDF step, in milliseconds. */
+#define VIEW_STEP_TIMEOUT_MS	8000LL
+
+/* Total check and failure counters for the view test run. */
+static unsigned test_view_checks;
+static unsigned test_view_failures;
+
+/*
+ * Per-view callback counters observed on the main thread during browser_view_process.
+ */
+struct test_view_probe {
+	unsigned committed;
+	unsigned started;
+	unsigned stopped;
+	unsigned failed;
+};
+
+/*
+ * One delayed HTTP response held by the test's single-thread loopback server.
+ */
+struct test_server_pending {
+	int fd;
+	int64_t ready_ms;
+	const char *response;
+	size_t length;
+};
+
+/*
+ * State of the loopback HTTP server serving pages, 204s, slow responses, and broken PDFs.
+ */
+struct test_server {
+	int listener;
+	unsigned short port;
+	int stop;
+	struct wb_thread thread;
+	struct test_server_pending pending[VIEW_SERVER_PENDING_MAX];
+	size_t pending_count;
+};
+
+static void test_view_check(int passed, const char *name, const char *format, ...);
+static size_t test_view_openers_count(struct view_openers *openers);
+static int64_t test_view_now_ms(void);
+static void test_view_sleep_ms(int ms);
+static void test_view_wake(void *context);
+static void test_view_committed(void *context, struct browser_view *view);
+static void test_view_load(void *context, struct browser_view *view, enum browser_load_state state, const char *url, int error, const char *reason);
+static int test_view_make(struct browser_instance *instance, struct test_view_probe *probe, struct browser_view **view);
+static void test_view_pump_ms(struct browser_view *v0, struct browser_view *v1, int ms);
+static int test_view_wait_committed(struct browser_view *view, struct test_view_probe *probe, unsigned target, struct browser_view *other);
+static int test_view_wait_load_end(struct browser_view *view, struct test_view_probe *probe, unsigned stopped_before, unsigned failed_before, unsigned committed_before, struct browser_view *other);
+static void test_server_write_all(int fd, const char *bytes, size_t length);
+static void test_server_handle(struct test_server *server, int client);
+static void test_server_run(void *argument);
+static int test_server_start(struct test_server *server);
+static void test_server_stop(struct test_server *server);
+
+/* Counts active rows in the instance's window registry under its lock (test-only static helper). */
+static size_t
+test_view_openers_count(
+	struct view_openers *openers)
+{
+	size_t count;
+
+	wb_mutex_lock(&openers->lock);
+
+	count = openers->windows.count;
+
+	wb_mutex_unlock(&openers->lock);
+	return count;
+}
+
+/* Records one check outcome and prints its line. */
+static void
+test_view_check(
+	int passed,
+	const char *name,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	test_view_checks++;
+	if (!passed)
+		test_view_failures++;
+	printf("%s %s: ", passed ? "PASS" : "FAIL", name);
+	va_start(arguments, format);
+	vprintf(format, arguments);
+	va_end(arguments);
+	printf("\n");
+	fflush(stdout);
+}
+
+/* Returns monotonic time in milliseconds. */
+static int64_t
+test_view_now_ms(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (int64_t)now.tv_sec * 1000LL + (int64_t)(now.tv_nsec / 1000000L);
+}
+
+/* Sleeps for the requested number of milliseconds. */
+static void
+test_view_sleep_ms(
+	int ms)
+{
+	struct timespec delay;
+
+	delay.tv_sec = ms / 1000;
+	delay.tv_nsec = (long)(ms % 1000) * 1000000L;
+	nanosleep(&delay, NULL);
+}
+
+/* No-op wake callback; the main loop pumps browser_view_process directly. */
+static void
+test_view_wake(
+	void *context)
+{
+	UNUSED_PARAMETER(context);
+}
+
+/* Records a committed page notification. */
+static void
+test_view_committed(
+	void *context,
+	struct browser_view *view)
+{
+	struct test_view_probe *probe;
+
+	UNUSED_PARAMETER(view);
+	probe = context;
+	probe->committed++;
+}
+
+/* Records load lifecycle state notifications. */
+static void
+test_view_load(
+	void *context,
+	struct browser_view *view,
+	enum browser_load_state state,
+	const char *url,
+	int error,
+	const char *reason)
+{
+	struct test_view_probe *probe;
+
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(url);
+	UNUSED_PARAMETER(error);
+	UNUSED_PARAMETER(reason);
+	probe = context;
+	if (state == BROWSER_LOAD_STARTED)
+		probe->started++;
+	else if (state == BROWSER_LOAD_STOPPED)
+		probe->stopped++;
+	else if (state == BROWSER_LOAD_FAILED)
+		probe->failed++;
+}
+
+/* Creates an own-thread view belonging to instance. */
+static int
+test_view_make(
+	struct browser_instance *instance,
+	struct test_view_probe *probe,
+	struct browser_view **view)
+{
+	static const struct browser_fonts fonts = {
+		"userland/desktop/fonts/mahora/Mahora-Regular.ttf",
+		"userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",
+		"userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf",
+		"userland/desktop/fonts/mahora/Mahora-Bold.ttf",
+		"userland/desktop/fonts/mahora/Mahora-Mono.ttf"
+	};
+	struct browser_callbacks callbacks;
+	struct browser_view_options options;
+
+	memset(probe, 0, sizeof(*probe));
+	memset(&callbacks, 0, sizeof(callbacks));
+	callbacks.committed = test_view_committed;
+	callbacks.load = test_view_load;
+	callbacks.context = probe;
+	memset(&options, 0, sizeof(options));
+	options.version = BROWSER_API_VERSION;
+	options.instance = instance;
+	options.fonts = &fonts;
+	options.callbacks = &callbacks;
+	options.stack_base = PORTABLE_FRAME_ADDRESS();
+	options.width = 480U;
+	options.height = 360U;
+	options.fetch = BROWSER_FETCH_BACKGROUND;
+	options.wake = test_view_wake;
+	options.threading = BROWSER_THREADING_OWN;
+	return browser_view_create(&options, view);
+}
+
+/* Pumps notifications on up to two views for ms milliseconds. */
+static void
+test_view_pump_ms(
+	struct browser_view *v0,
+	struct browser_view *v1,
+	int ms)
+{
+	int64_t end;
+
+	end = test_view_now_ms() + (int64_t)ms;
+	while (test_view_now_ms() < end) {
+		if (v0 != NULL)
+			browser_view_process(v0);
+		if (v1 != NULL)
+			browser_view_process(v1);
+		test_view_sleep_ms(1);
+	}
+}
+
+/* Waits until probe->committed reaches target while pumping both views. */
+static int
+test_view_wait_committed(
+	struct browser_view *view,
+	struct test_view_probe *probe,
+	unsigned target,
+	struct browser_view *other)
+{
+	int64_t deadline;
+
+	deadline = test_view_now_ms() + VIEW_STEP_TIMEOUT_MS;
+	while (test_view_now_ms() < deadline) {
+		browser_view_process(view);
+		if (other != NULL)
+			browser_view_process(other);
+		if (probe->committed >= target)
+			return 1;
+		test_view_sleep_ms(1);
+	}
+	return 0;
+}
+
+/* Waits until a load finishes via stop, fail, or commit while pumping both views. */
+static int
+test_view_wait_load_end(
+	struct browser_view *view,
+	struct test_view_probe *probe,
+	unsigned stopped_before,
+	unsigned failed_before,
+	unsigned committed_before,
+	struct browser_view *other)
+{
+	int64_t deadline;
+
+	deadline = test_view_now_ms() + VIEW_STEP_TIMEOUT_MS;
+	while (test_view_now_ms() < deadline) {
+		browser_view_process(view);
+		if (other != NULL)
+			browser_view_process(other);
+		if (probe->stopped > stopped_before ||
+		    probe->failed > failed_before ||
+		    probe->committed > committed_before)
+			return 1;
+		test_view_sleep_ms(1);
+	}
+	return 0;
+}
+
+/* Writes a complete HTTP response to a connected socket and ignores peer reset. */
+static void
+test_server_write_all(
+	int fd,
+	const char *bytes,
+	size_t length)
+{
+	size_t sent;
+	ssize_t wrote;
+
+	sent = 0U;
+	while (sent < length) {
+		wrote = write(fd, bytes + sent, length - sent);
+		if (wrote <= 0)
+			break;
+		sent += (size_t)wrote;
+	}
+}
+
+/* Parses one HTTP request line and either replies immediately or queues a delayed reply. */
+static void
+test_server_handle(
+	struct test_server *server,
+	int client)
+{
+	static const char resp_a[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 43\r\nConnection: close\r\n\r\n"
+		"<!DOCTYPE html><title>A</title><p>pageA</p>";
+	static const char resp_b[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 43\r\nConnection: close\r\n\r\n"
+		"<!DOCTYPE html><title>B</title><p>pageB</p>";
+	static const char resp_sheet[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: 79\r\nConnection: close\r\n\r\n"
+		"<!DOCTYPE html><title>S</title><link rel=stylesheet href=/slow.css><p>sheet</p>";
+	static const char resp_slow_css[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 19\r\nConnection: close\r\n\r\n"
+		"body { margin: 0; }";
+	static const char resp_204[] =
+		"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+	static const char resp_bad_pdf[] =
+		"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nCache-Control: no-store\r\nContent-Length: 24\r\nConnection: close\r\n\r\n"
+		"%PDF-1.4\nBROKEN-CONTENT\n";
+	char request[1024];
+	const char *reply;
+	size_t length;
+	ssize_t got;
+	int delayed;
+
+	/* Reads the request header (short non-blocking poll so a silent peer never stalls). */
+	got = read(client, request, sizeof(request) - 1U);
+	if (got <= 0) {
+		close(client);
+		return;
+	}
+	request[got] = '\0';
+
+	/* Selects the canned response matching the requested path. */
+	delayed = 0;
+	reply = resp_a;
+	length = sizeof(resp_a) - 1U;
+	if (strstr(request, "GET /b.html") != NULL) {
+		reply = resp_b;
+		length = sizeof(resp_b) - 1U;
+	} else if (strstr(request, "GET /sheet.html") != NULL) {
+		reply = resp_sheet;
+		length = sizeof(resp_sheet) - 1U;
+	} else if (strstr(request, "GET /slow.html") != NULL) {
+		reply = resp_b;
+		length = sizeof(resp_b) - 1U;
+		delayed = 1;
+	} else if (strstr(request, "GET /slow.css") != NULL) {
+		reply = resp_slow_css;
+		length = sizeof(resp_slow_css) - 1U;
+		delayed = 1;
+	} else if (strstr(request, "GET /204") != NULL) {
+		reply = resp_204;
+		length = sizeof(resp_204) - 1U;
+	} else if (strstr(request, "GET /bad.pdf") != NULL) {
+		reply = resp_bad_pdf;
+		length = sizeof(resp_bad_pdf) - 1U;
+	}
+
+	/* Queues delayed replies when capacity allows, else answers immediately. */
+	if (delayed && server->pending_count < VIEW_SERVER_PENDING_MAX) {
+		server->pending[server->pending_count].fd = client;
+		server->pending[server->pending_count].ready_ms = test_view_now_ms() + VIEW_SERVER_DELAY_MS;
+		server->pending[server->pending_count].response = reply;
+		server->pending[server->pending_count].length = length;
+		server->pending_count++;
+		return;
+	}
+
+	/* Sends the immediate response and closes the socket. */
+	test_server_write_all(client, reply, length);
+	close(client);
+}
+
+/* Single-thread loopback HTTP server serving immediate and delayed endpoints. */
+static void
+test_server_run(
+	void *argument)
+{
+	struct test_server *server;
+	struct pollfd fds[1];
+	int64_t now;
+	size_t i;
+	int client;
+	int ready;
+
+	server = argument;
+	while (!portable_atomic_load(&server->stop, PORTABLE_ACQUIRE)) {
+		fds[0].fd = server->listener;
+		fds[0].events = POLLIN;
+		fds[0].revents = 0;
+		ready = poll(fds, 1U, 5);
+		if (ready > 0 && (fds[0].revents & POLLIN) != 0) {
+			client = accept(server->listener, NULL, NULL);
+			if (client >= 0)
+				test_server_handle(server, client);
+		}
+
+		/* Flushes any delayed responses whose deadline has passed. */
+		now = test_view_now_ms();
+		i = 0U;
+		while (i < server->pending_count) {
+			if (now >= server->pending[i].ready_ms) {
+				test_server_write_all(server->pending[i].fd, server->pending[i].response, server->pending[i].length);
+				close(server->pending[i].fd);
+				server->pending_count--;
+				server->pending[i] = server->pending[server->pending_count];
+			} else {
+				i++;
+			}
+		}
+	}
+
+	/* Closes any delayed client sockets left at shutdown. */
+	for (i = 0U; i < server->pending_count; i++)
+		close(server->pending[i].fd);
+	server->pending_count = 0U;
+}
+
+/* Starts the loopback HTTP server on an ephemeral port. */
+static int
+test_server_start(
+	struct test_server *server)
+{
+	struct sockaddr_in address;
+	socklen_t length;
+	int error;
+
+	memset(server, 0, sizeof(*server));
+	server->listener = socket(AF_INET, SOCK_STREAM, 0);
+	if (server->listener < 0)
+		return errno;
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(server->listener, (struct sockaddr *)&address, sizeof(address)) != 0 ||
+	    listen(server->listener, 128) != 0) {
+		close(server->listener);
+		return errno;
+	}
+	length = sizeof(address);
+	if (getsockname(server->listener, (struct sockaddr *)&address, &length) != 0) {
+		close(server->listener);
+		return errno;
+	}
+	server->port = ntohs(address.sin_port);
+
+	/* Starts the single server thread. */
+	error = wb_thread_start("opener-srv", WB_SCRIPT_STACK_32, test_server_run, server, &server->thread);
+	if (error != 0) {
+		close(server->listener);
+		return error;
+	}
+	return 0;
+}
+
+/* Stops and joins the loopback HTTP server. */
+static void
+test_server_stop(
+	struct test_server *server)
+{
+	portable_atomic_store(&server->stop, 1, PORTABLE_RELEASE);
+	wb_thread_join(&server->thread);
+	close(server->listener);
+}
+
+/* Runs the two-view 200-cycle lifecycle stress test in one shared instance. */
+int
+main(
+	void)
+{
+	struct test_server server;
+	struct browser_instance_options inst_opts;
+	struct browser_instance *instance;
+	struct browser_view *views[2];
+	struct test_view_probe probes[2];
+	char url[256];
+	size_t rows;
+	unsigned i;
+	unsigned idx;
+	unsigned before_c;
+	unsigned before_s;
+	unsigned before_f;
+	unsigned ok_count;
+	int error;
+	int done;
+
+	/* Ignores SIGPIPE when a view stops a load and closes its socket mid-response. */
+	signal(SIGPIPE, SIG_IGN);
+
+	/* Installs the POSIX thread table and starts the local test server. */
+	error = browser_threads_set(browser_threads_posix());
+	if (error != 0 && error != EBUSY) {
+		printf("FAIL view: threads_set error=%d\n", error);
+		return 1;
+	}
+	error = test_server_start(&server);
+	if (error != 0) {
+		printf("FAIL view: server_start error=%d\n", error);
+		return 1;
+	}
+
+	/* Creates one browser_instance shared by both views. */
+	memset(&inst_opts, 0, sizeof(inst_opts));
+	inst_opts.version = BROWSER_API_VERSION;
+	error = browser_instance_create(&inst_opts, &instance);
+	test_view_check(error == 0 && instance != NULL, "view: create shared instance", "error=%d", error);
+	if (error != 0) {
+		test_server_stop(&server);
+		return 1;
+	}
+	rows = test_view_openers_count(instance->openers);
+	test_view_check(rows == 0U, "view: empty registry before views", "rows=%zu", rows);
+
+	/* Creates two own-thread views in the same instance. */
+	error = test_view_make(instance, &probes[0], &views[0]);
+	test_view_check(error == 0, "view: create view 0", "error=%d", error);
+	error = test_view_make(instance, &probes[1], &views[1]);
+	test_view_check(error == 0, "view: create view 1", "error=%d", error);
+	rows = test_view_openers_count(instance->openers);
+	test_view_check(rows == 2U, "view: registry has 2 rows for 2 views", "rows=%zu", rows);
+
+	/* 1. Navigate 200 times across both views. */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		idx = i & 1U;
+		before_c = probes[idx].committed;
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s?n=%u",
+		    (unsigned)server.port, (i & 2U) == 0U ? "a.html" : "b.html", i);
+		error = browser_view_load(views[idx], url);
+		if (error == 0 && test_view_wait_committed(views[idx], &probes[idx], before_c + 1U, views[idx ^ 1U]))
+			ok_count++;
+	}
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
+	    "view: navigate 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+
+	/* 2. Back 200 times across both views (navigate forward then go(-1)). */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		idx = i & 1U;
+		before_c = probes[idx].committed;
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/b.html?back=%u", (unsigned)server.port, i);
+		error = browser_view_load(views[idx], url);
+		if (error != 0 || !test_view_wait_committed(views[idx], &probes[idx], before_c + 1U, views[idx ^ 1U]))
+			continue;
+		before_c = probes[idx].committed;
+		error = browser_view_go(views[idx], -1);
+		if (error == 0 && test_view_wait_committed(views[idx], &probes[idx], before_c + 1U, views[idx ^ 1U]))
+			ok_count++;
+	}
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
+	    "view: back 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+
+	/* 3. Stop load 200 times (alternating slow response and slow-stylesheet published page). */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		idx = i & 1U;
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s?stop=%u",
+		    (unsigned)server.port, (i & 2U) == 0U ? "slow.html" : "sheet.html", i);
+		error = browser_view_load(views[idx], url);
+		if (error == 0) {
+			test_view_pump_ms(views[0], views[1], (i & 2U) == 0U ? 2 : 5);
+			browser_view_stop(views[idx]);
+			test_view_pump_ms(views[0], views[1], 2);
+			ok_count++;
+		}
+	}
+	/* Confirms both views remain responsive after 200 stops. */
+	for (idx = 0U; idx < 2U; idx++) {
+		before_c = probes[idx].committed;
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/a.html?afterstop=%u", (unsigned)server.port, idx);
+		(void)browser_view_load(views[idx], url);
+		done = test_view_wait_committed(views[idx], &probes[idx], before_c + 1U, views[idx ^ 1U]);
+		if (!done)
+			ok_count = 0U;
+	}
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
+	    "view: stop load 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+
+	/* 4. HTTP 204 No Content 200 times across both views. */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		idx = i & 1U;
+		before_s = probes[idx].stopped;
+		before_f = probes[idx].failed;
+		before_c = probes[idx].committed;
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/204?n=%u", (unsigned)server.port, i);
+		error = browser_view_load(views[idx], url);
+		if (error == 0 && test_view_wait_load_end(views[idx], &probes[idx], before_s, before_f, before_c, views[idx ^ 1U]))
+			ok_count++;
+	}
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
+	    "view: HTTP 204 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+
+	/* 5. Broken PDF 200 times across both views. */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		idx = i & 1U;
+		before_s = probes[idx].stopped;
+		before_f = probes[idx].failed;
+		before_c = probes[idx].committed;
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/bad.pdf?n=%u", (unsigned)server.port, i);
+		error = browser_view_load(views[idx], url);
+		if (error == 0 && test_view_wait_load_end(views[idx], &probes[idx], before_s, before_f, before_c, views[idx ^ 1U]))
+			ok_count++;
+	}
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && test_view_openers_count(instance->openers) == 2U,
+	    "view: broken PDF 200 times", "ok=%u rows=%zu", ok_count, test_view_openers_count(instance->openers));
+
+	/* Destroys the long-lived pair and checks that the registry drops to zero rows. */
+	browser_view_destroy(views[0]);
+	browser_view_destroy(views[1]);
+	rows = test_view_openers_count(instance->openers);
+	test_view_check(rows == 0U, "view: registry empty after closing initial pair", "rows=%zu", rows);
+
+	/* 6. Create and close two views in the shared instance 200 times (mixing loaded and mid-load closes). */
+	ok_count = 0U;
+	for (i = 0U; i < VIEW_STRESS_CYCLES; i++) {
+		views[0] = NULL;
+		views[1] = NULL;
+		error = test_view_make(instance, &probes[0], &views[0]);
+		if (error != 0)
+			break;
+		error = test_view_make(instance, &probes[1], &views[1]);
+		if (error != 0) {
+			browser_view_destroy(views[0]);
+			break;
+		}
+		if (test_view_openers_count(instance->openers) != 2U) {
+			browser_view_destroy(views[0]);
+			browser_view_destroy(views[1]);
+			break;
+		}
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s?close=%u",
+		    (unsigned)server.port, (i & 1U) == 0U ? "a.html" : "slow.html", i);
+		(void)browser_view_load(views[0], url);
+		snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s?close2=%u",
+		    (unsigned)server.port, (i & 1U) == 0U ? "sheet.html" : "b.html", i);
+		(void)browser_view_load(views[1], url);
+		if ((i & 1U) == 0U)
+			(void)test_view_wait_committed(views[0], &probes[0], 1U, views[1]);
+		else
+			test_view_pump_ms(views[0], views[1], 2);
+		browser_view_destroy(views[0]);
+		browser_view_destroy(views[1]);
+		if (test_view_openers_count(instance->openers) != 0U)
+			break;
+		ok_count++;
+	}
+	rows = test_view_openers_count(instance->openers);
+	test_view_check(ok_count == VIEW_STRESS_CYCLES && rows == 0U,
+	    "view: open and close 2-view pairs 200 times with 0 rows left", "ok=%u rows=%zu", ok_count, rows);
+
+	/* Destroys the shared instance and stops the test server. */
+	error = browser_instance_destroy(instance);
+	test_view_check(error == 0, "view: destroy shared instance", "error=%d", error);
+	test_server_stop(&server);
+
+	/* Reports the summary and exit status. */
+	printf("browser-opener-view-test: %u checks, %u failed\n", test_view_checks, test_view_failures);
+	if (test_view_failures != 0U)
+		return 1;
+
+	/* Succeeded: all two-view stress checks passed with zero rows remaining. */
+	return 0;
+}
+
+#else /* !OPENER_VIEW_TEST */
 
 #ifdef OPENER_TEST_ALLOC
 #include <stddef.h>
@@ -1615,3 +2308,5 @@ test_internal_closing_and_group_filter(void)
 	view_openers_destroy(openers);
 }
 #endif
+
+#endif /* !OPENER_VIEW_TEST */
