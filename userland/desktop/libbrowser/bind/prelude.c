@@ -13306,6 +13306,8 @@ prelude_sync_get(
 	struct wb_buffer final_url;
 	struct wb_buffer origin;
 	vm_value parts[2];
+	struct bind_csp_request check;
+	int allowed;
 	int given;
 	int present;
 	int status;
@@ -13330,7 +13332,17 @@ prelude_sync_get(
 		status = bind_window_request_origin(window, &origin, &given);
 	if (status == 0 && given && strncmp(wb_buffer_string(&href), "data:", 5U) != 0)
 		status = EACCES;
-	else if (status == 0 && present && window->host.fetch_sync != NULL)
+
+	/* The connect-src of the window asks about it too (a web URL is asked about where the request is made). */
+	if (status == 0 && present && window->csp_count != 0) {
+		memset(&check, 0, sizeof(check));
+		check.kind = BIND_CSP_CONNECT;
+		check.url = wb_buffer_string(&href);
+		status = bind_csp_check(window, &check, &allowed, NULL);
+		if (status == 0 && !allowed)
+			status = EACCES;
+	}
+	if (status == 0 && present && window->host.fetch_sync != NULL)
 		status = window->host.fetch_sync(window->host.context, wb_buffer_string(&href), &bytes, &final_url);
 	else if (status == 0)
 		status = ENOSYS;

@@ -211,6 +211,13 @@ struct script_hop {
 	int tainted;
 	int origin_null;
 	int opaque_redirect;
+
+	/*
+	 * The connect-src of the window that asked, as it was at the start: the rules each next location is asked
+	 * against before it is followed (NULL: none), and the one they stopped (NULL: none did).
+	 */
+	char *rules;
+	char *stopped;
 };
 
 /* Where a synchronous GET copies its response: the error, the body and the final URL (NULL: not wanted). */
@@ -246,6 +253,9 @@ struct page_fetch_request {
 
 	/* Whether the page's own document asked (a frame's request is its frame's, and not the page's resource timeline's). */
 	int timing_own;
+
+	/* The window that asked, whose policies are told of its redirects (read only while page is set: a window that goes lets its requests go). */
+	struct bind_window *window;
 
 	/*
 	 * What tells the script of a response as it comes (NULL when it asked for none), whether it was told of the
@@ -400,7 +410,7 @@ static void script_fetch_sync_done(void *context, int error, int status, const c
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static int script_local_headers(const char *url, const char *mime, struct wb_buffer *out);
 static int script_blob_range(const char *value, size_t length, size_t *first, size_t *count);
-static int script_request_blob(struct page *page, const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
+static int script_request_blob(const struct bind_request *request, const char *location, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
 static void script_fetch_progress(void *context, struct net_request *request);
 static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
@@ -433,6 +443,9 @@ static int script_request_origin(struct page *page, struct bind_window *window, 
 static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
+static int script_connect_refused(struct bind_window *window, const char *location, const char *reached);
+static int script_hop_govern(const struct bind_window *window, struct script_hop *hop);
+static int script_hop_tell(struct bind_window *window, const struct script_hop *hop);
 static void script_hop_release(struct script_hop *hop);
 static int script_hop_origin(struct page *page, const struct script_access *access, const struct script_hop *hop, struct wb_buffer *out);
 static int script_hop_build(struct page *page, const struct script_access *access, struct script_hop *hop, struct wb_buffer *lines, struct wb_buffer *names, struct net_send *send, int *preflight);
@@ -3654,7 +3667,109 @@ script_hop_release(
 	free(hop->method);
 	free(hop->lines);
 	free(hop->body);
+	free(hop->rules);
+	free(hop->stopped);
 	memset(hop, 0, sizeof(*hop));
+}
+
+/*
+ * Asks the connect-src of the window that makes a request about its location
+ * (reached: where a redirect came to, or NULL), telling of a refusal as the
+ * policies report it; a check that cannot be made refuses.  1 when the
+ * request is refused.
+ */
+static int
+script_connect_refused(
+	struct bind_window *window,
+	const char *location,
+	const char *reached)
+{
+	struct bind_csp_request check;
+	struct wb_buffer from_path;
+	int allowed;
+	int error;
+
+	/* A window with no policy asks nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* A local file's path is named by its file: URL. */
+	wb_buffer_init(&from_path);
+	memset(&check, 0, sizeof(check));
+	check.kind = BIND_CSP_CONNECT;
+	check.url = location;
+	error = 0;
+	if (wb_os_path_is_absolute(location)) {
+		error = net_url_from_file_path(location, &from_path);
+		if (error == 0)
+			check.url = wb_buffer_string(&from_path);
+	}
+
+	/* After a redirect the URL reached is judged, and the report shows the one asked for. */
+	if (reached != NULL) {
+		check.asked = check.url;
+		check.url = reached;
+		check.redirected = 1;
+	}
+	allowed = 0;
+	if (error == 0)
+		error = bind_csp_check(window, &check, &allowed, NULL);
+	wb_buffer_release(&from_path);
+	if (error != 0 || !allowed)
+		return 1;
+
+	/* Succeeded: the request may be made. */
+	return 0;
+}
+
+/*
+ * Gives a request's hops the rules of the window's connect-src for its
+ * redirects.  0 or ENOMEM.
+ */
+static int
+script_hop_govern(
+	const struct bind_window *window,
+	struct script_hop *hop)
+{
+	struct wb_buffer rules;
+	int error;
+
+	/* A window with no policy asks nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The rules of the enforced policies, when they have any. */
+	wb_buffer_init(&rules);
+	error = bind_csp_hop_rules(window, BIND_CSP_CONNECT, &rules);
+	if (error == 0 && rules.length != 0) {
+		hop->rules = strdup(wb_buffer_string(&rules));
+		if (hop->rules == NULL)
+			error = ENOMEM;
+	}
+	wb_buffer_release(&rules);
+	return error;
+}
+
+/*
+ * Tells the policies of the redirects a request took, once it has ended: one
+ * they stopped, or where it came to (for the policies that only report).
+ * 1 when the response is refused.
+ */
+static int
+script_hop_tell(
+	struct bind_window *window,
+	const struct script_hop *hop)
+{
+	/* A redirect stopped before it was followed. */
+	if (hop->stopped != NULL) {
+		(void)script_connect_refused(window, hop->first, hop->stopped);
+		return 1;
+	}
+
+	/* A request that was not redirected, or whose redirect is its response, was asked about at its start. */
+	if (hop->redirects == 0 || hop->opaque_redirect)
+		return 0;
+	return script_connect_refused(window, hop->first, hop->location);
 }
 
 /* Writes the origin a hop of a script's request goes out from: "null" once a redirect has crossed origins away from the request's. */
@@ -3949,6 +4064,11 @@ script_hop_redirect(
 		script_access_refused(page, access, hop->location, "the redirect location includes credentials");
 		error = EACCES;
 	}
+	/* A location the connect-src of the request refuses is not followed: nothing is sent to it. */
+	if (error == 0 && hop->rules != NULL && bind_csp_hop_refused(hop->rules, &next)) {
+		hop->stopped = strdup(wb_buffer_string(&text));
+		error = hop->stopped == NULL ? ENOMEM : EACCES;
+	}
 	same = net_url_same_origin(&current, &next);
 	net_url_release(&next);
 	net_url_release(&current);
@@ -4196,21 +4316,18 @@ script_blob_range(
 
 /*
  * Answers a script's request of an object URL (blob:...) with the Blob it
- * captured when the request was constructed: only a GET, which the connect-src
- * of the document that asks has to allow, and with an optional single byte
+ * captured when the request was constructed: only a GET (the caller has asked
+ * the connect-src of the document that asks), with an optional single byte
  * Range header answered as 206 Partial Content.  Any other location is left to
  * the caller.  Returns whether done was called.
  */
 static int
 script_request_blob(
-	struct page *page,
 	const struct bind_request *request,
 	const char *location,
 	bind_request_done done,
 	void *done_context)
 {
-	struct bind_csp_request check;
-	struct bind_window *window;
 	struct wb_buffer headers;
 	struct wb_buffer range;
 	struct wb_buffer url;
@@ -4220,7 +4337,6 @@ script_request_blob(
 	size_t count;
 	size_t url_length;
 	int differs;
-	int allowed;
 	int ranged;
 	int status;
 	int error;
@@ -4230,17 +4346,9 @@ script_request_blob(
 	if (differs != 0)
 		return 0;
 
-	/* Checks the requesting document's connect-src policy. */
-	window = request->window != NULL ? request->window : page->window;
-	memset(&check, 0, sizeof(check));
-	check.kind = BIND_CSP_CONNECT;
-	check.url = location;
-	error = bind_csp_check(window, &check, &allowed, NULL);
-	if (error == 0 && !allowed)
-		error = EACCES;
-
 	/* Only GET may read an object URL. */
-	if (error == 0 && request->method != NULL) {
+	error = 0;
+	if (request->method != NULL) {
 		differs = strcmp(request->method, "GET");
 		if (differs != 0)
 			error = ENOTSUP;
@@ -4329,10 +4437,12 @@ script_request_sync(
 	struct net_send send;
 	struct script_access access;
 	struct script_hop hop;
+	struct bind_window *window;
 	struct wb_buffer location;
 	struct wb_buffer exposed;
 	int64_t begun;
 	int answered;
+	int refused;
 	int opaque;
 	int cors;
 	int remote;
@@ -4345,15 +4455,24 @@ script_request_sync(
 	wb_buffer_init(&location);
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	window = request->window != NULL ? request->window : page->window;
+	refused = error == 0 && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	if (refused) {
+		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
+		wb_buffer_release(&location);
+		return 0;
+	}
 	memset(&access, 0, sizeof(access));
 	memset(&hop, 0, sizeof(hop));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
 	if (error == 0 && remote)
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
+	if (error == 0 && remote)
+		error = script_hop_govern(window, &hop);
 	answered = 0;
 	if (error == 0)
-		answered = script_request_blob(page, request, wb_buffer_string(&location), done, done_context);
+		answered = script_request_blob(request, wb_buffer_string(&location), done, done_context);
 	if (error != 0 || answered) {
 		wb_buffer_release(&location);
 		return error;
@@ -4376,6 +4495,11 @@ script_request_sync(
 	}
 	opaque = 0;
 	cors = 0;
+	if (remote) {
+		refused = (error == 0 || hop.stopped != NULL) && script_hop_tell(window, &hop);
+		if (refused)
+			error = EACCES;
+	}
 	if (error == 0 && remote) {
 		error = script_access_check(page, &access, &hop, wb_buffer_string(&location), wb_buffer_string(&response.url),
 		    wb_buffer_string(&response.headers), response.headers.length, &opaque, &cors);
@@ -4421,10 +4545,12 @@ script_request(
 	struct page *page;
 	struct page_fetch_request *entry;
 	struct script_access access;
+	struct bind_window *window;
 	struct wb_buffer location;
 	struct net_response local_response;
 	const char *response_url;
 	int response_status;
+	int refused;
 	int answered;
 	int kept;
 	int remote;
@@ -4440,6 +4566,13 @@ script_request(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
+	window = request->window != NULL ? request->window : page->window;
+	refused = error == 0 && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	if (refused) {
+		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
+		wb_buffer_release(&location);
+		return 0;
+	}
 	memset(&access, 0, sizeof(access));
 	if (error == 0 && remote)
 		error = script_access_start(page, request, wb_buffer_string(&location), &access);
@@ -4447,7 +4580,7 @@ script_request(
 	/* An object URL's Blob is read at once, so that one revoked after the script asked still answers. */
 	answered = 0;
 	if (error == 0)
-		answered = script_request_blob(page, request, wb_buffer_string(&location), done, done_context);
+		answered = script_request_blob(request, wb_buffer_string(&location), done, done_context);
 	if (answered) {
 		wb_buffer_release(&location);
 		return 0;
@@ -4468,10 +4601,13 @@ script_request(
 			entry->sent = request->sent;
 			entry->access = access;
 			entry->timing_own = request->window == NULL || request->window == page->window;
+			entry->window = window;
 			entry->began = wb_os_monotonic_ns();
 			if (request->keepalive)
 				entry->keepalive = script_access_keep(page, &entry->access);
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
+			if (error == 0)
+				error = script_hop_govern(window, &entry->hop);
 			if (error == 0)
 				error = wb_vector_push(&page->fetches, &entry);
 			if (error == 0) {
@@ -4504,9 +4640,14 @@ script_request(
 		begun = wb_stats_now_us();
 		error = script_hop_init(&hop, wb_buffer_string(&location), request);
 		if (error == 0)
+			error = script_hop_govern(window, &hop);
+		if (error == 0)
 			error = script_hops_now(page, &access, &hop, &response);
 		else
 			net_response_init(&response);
+		refused = (error == 0 || hop.stopped != NULL) && script_hop_tell(window, &hop);
+		if (refused)
+			error = EACCES;
 		opaque = 0;
 		cors = 0;
 		if (error == 0 && !hop.opaque_redirect) {
@@ -4674,6 +4815,10 @@ script_fetch_arrived(
 		script_fetch_left_drop(entry);
 		return;
 	}
+
+	/* The policies of the window that asked hear of its redirects. */
+	if ((error == 0 || entry->hop.stopped != NULL) && script_hop_tell(entry->window, &entry->hop))
+		error = EACCES;
 
 	/* The last response of the request is a resource of the page's own document. */
 	if (entry->timing_own)
