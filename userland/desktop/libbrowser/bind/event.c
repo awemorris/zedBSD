@@ -1413,7 +1413,9 @@ bind_event_wanted(
  *
  * It does not see a handler attribute of the body whose handler is the
  * window's (onblur, onscroll, ...) and is no listener yet, so it is not for
- * the types of those: it is asked about the events of an edit only.
+ * the types of those, unless the event does not bubble (the window's handler
+ * is not run for it): it is asked about the events of an edit, and the load
+ * and error events of a sheet's element.
  */
 int
 bind_event_skip(
