@@ -25,7 +25,22 @@ make -f apps/keiland/linux-ikvf/Makefile KEILAND_PREFIX=/opt/keiland-ikvf instal
 | `AR` | `ar` | static library を作る archiver |
 | `KEILAND_LINUX_BUILD` | `build/keiland-linux-ikvf` | build の出力先 |
 | `KEILAND_PREFIX` | `/opt/keiland-ikvf` | install 先の prefix（RUNPATH にも入る） |
+| `KEILAND_LINUX_OPT` | `-O2 -g` | 最適化・debug 情報などの compile option |
+| `KEILAND_LINUX_EXTRA_CPPFLAGS` | 空 | 全 translation unit へ追加で渡す preprocessor option |
 | `DESTDIR` | 空 | staging 用の root directory |
+
+### RV64G・musl の cross build
+
+共有 musl 用の cross compiler を `CC` で渡し、対象 kernel の `headers_install` で生成した header は musl の標準 header を隠さないよう `-idirafter` で渡す。static library 用の archiver は `AR` で指定する。`keiland-preview` の seccomp filter（`userland/desktop/preview/linux/confine.c`）は既定で x86_64 と arm64 だけを判別するため、RISC-V では `KEILAND_LINUX_EXTRA_CPPFLAGS` に `-DCONFINE_ARCH=AUDIT_ARCH_RISCV64` を渡す。
+
+```sh
+make -j4 -f apps/keiland/linux-ikvf/Makefile KEILAND_LINUX_BUILD=<dir> \
+  CC="<OUT>/bin/mp1-linux-cc-shared -idirafter <OUT>/linux-headers/include" \
+  AR=riscv64-linux-gnu-ar \
+  KEILAND_LINUX_EXTRA_CPPFLAGS=-DCONFINE_ARCH=AUDIT_ARCH_RISCV64 all
+```
+
+`libvulkan.mk` は全 library・program の link に `-Wl,-z,stack-size=0x100000`（`PT_GNU_STACK` 1 MiB）を付与する。compositor と `libkeiland` の thread の多くが C library の既定 stack 大きさで動くため、musl の既定 128 KiB を zedBSD と同じ 1 MiB に引き上げている（glibc はこの flag を無視する）。
 
 ## 起動
 
