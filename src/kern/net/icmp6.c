@@ -736,7 +736,7 @@ icmp6_error_number(
 		return ENETUNREACH;
 	case 1U:
 		return EACCES;
-	case 4U:
+	case ICMP6_UNREACHABLE_PORT:
 		return ECONNREFUSED;
 	default:
 		break;
