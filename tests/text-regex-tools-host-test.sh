@@ -44,7 +44,7 @@ for program in sed awk grep; do
 	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
 ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
-ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/ed/substitute.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
 $CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
 # The ed whose calls in main.c are the test's (see text-regex-tools-host-ed.c).
 STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
@@ -480,6 +480,76 @@ baz' "$(printf 'g/foo/.,/baz/p\nQ\n' | run ed -s ea)"
 check ed-global-sub-skip 'foo
 bar
 baQ' "$(printf 'g/./s/z/Q/\n,p\nQ\n' | run ed -s ea)"
+check ed-s-cur-last-changed '3' "$(printf ',s/a/A/\n.=\nQ\n' | run ed -s ea | tail -n 1)"
+check ed-s-cur-last-changed-2 '2' "$(printf '1,3s/bar/BAR/\n.=\nQ\n' | run ed -s ea)"
+check ed-addr-0a 'top
+foo
+bar
+baz' "$(printf '0a\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0i 'top
+foo
+bar
+baz' "$(printf '0i\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0c 'top
+bar
+baz' "$(printf '0c\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0eq '0' "$(printf '0=\nQ\n' | run ed -s ea)"
+check ed-neg-0p '?' "$(printf '0p\nQ\n' | run ed -s ea)"
+check ed-neg-0d '?' "$(printf '0d\nQ\n' | run ed -s ea)"
+check ed-neg-0s '?' "$(printf '0s/a/b/\nQ\n' | run ed -s ea)"
+check ed-neg-unset-mark '?' "$(printf "'ap\nQ\n" | run ed -s ea)"
+check ed-neg-bad-re-keeps-prev 'bar
+?
+bar' "$(printf '/bar/p\n/[/p\n//p\nQ\n' | run ed -s ea)"
+
+# Stage B: j, k, l, m, t, P, h, H, u, s flags/%/split, suffixes, and negative guards.
+check ed-b-j 'foobar
+baz' "$(printf '1,2j\n,p\nQ\n' | run ed -s ea)"
+check ed-b-j-single 'foo
+bar
+baz' "$(printf '2j\n,p\nQ\n' | run ed -s ea)"
+check ed-b-m-before 'baz
+foo
+bar' "$(printf '3m0\n,p\nQ\n' | run ed -s ea)"
+check ed-b-m-after 'bar
+baz
+foo' "$(printf '1m$\n,p\nQ\n' | run ed -s ea)"
+check ed-b-m-inside '?' "$(printf '1,3m2\nQ\n' | run ed -s ea)"
+check ed-b-m-noop 'foo
+bar
+baz' "$(printf '1,$m0\n,p\nQ\n' | run ed -s ea)"
+check ed-b-t 'foo
+bar
+foo
+bar
+baz' "$(printf '1,2t2\n,p\nQ\n' | run ed -s ea)"
+check ed-b-k-move 'bar
+bar
+baz
+foo' "$(printf '2ka\n1m$\n'\''ap\n,p\nQ\n' | run ed -s ea)"
+check ed-b-k-del-undo '?
+bar' "$(printf '2ka\n2d\n'\''ap\nu\n'\''ap\nQ\n' | run ed -s ea)"
+check ed-b-u-twice 'bar
+baz' "$(printf '1d\nu\nu\n,p\nQ\n' | run ed -s ea)"
+check ed-b-l 'a\tb\\c\$d$' "$(printf 'a\na\tb\\c$d\n.\n1l\nQ\n' | run ed -s)"
+check ed-b-s-2g 'aXaaX' "$(printf 'a\naaaaa\n.\n1s/a/X/2\n1s/a/X/4g\n1p\nQ\n' | run ed -s)"
+check ed-b-s-noclose 'fXo' "$(printf '1s/o/X\nQ\n' | run ed -s ea)"
+check ed-b-s-percent 'fXo
+bXr
+baz' "$(printf '1s/o/X/\n2s/a/%%\n,p\nQ\n' | run ed -s ea | tail -n 3)"
+check ed-b-s-split 'a
+b' "$(printf 'a\na,b\n.\n1s/,/\\\n/\n,p\nQ\n' | run ed -s)"
+check ed-b-suffix-d 'baz' "$(printf '2dp\nQ\n' | run ed -s ea)"
+check ed-b-P '*foo
+*' "$(printf 'P\n1p\nQ\n' | run ed -s ea)"
+check ed-b-h-H '?
+address out of range
+address out of range
+?
+address out of range' "$(printf '99p\nh\nH\n99p\nQ\n' | run ed -s ea)"
+check ed-b-neg-garbage '?
+?
+?' "$(printf '1px\n1dx\nkA\nQ\n' | run ed -s ea)"
 
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
@@ -725,6 +795,11 @@ check_ed_nul() {
 	check "$tag-ed-nul-sub-tail" "$(printf 'X\000foo\n' | hex)" "$(printf '1s/bar/X/\n1p\nQ\n' | run ed -s nul-after | hex)"
 	check "$tag-ed-nul-sub-backref" "$(printf '[bar\000foo]\n' | hex)" "$(printf '1s/\\(bar.foo\\)/[\\1]/\n1p\nQ\n' | run ed -s nul-after | hex)"
 	check "$tag-ed-nul-sub-empty" "$(printf 'XaX\000XbX\n' | hex)" "$(printf 'a\na\000b\n.\n1s/x*/X/g\n1p\nQ\n' | run ed -s | hex)"
+	check "$tag-ed-nul-sub-split" "$(printf 'a\000\n\000foo\n' | hex)" "$(printf '1s/\\(.\\)\\(.\\)foo/\\1\\\n\\2foo/\n,p\nQ\n' | run ed -s nul-two | hex)"
+	check "$tag-ed-nul-m" "$(printf 'no\000hit\na\000\000foo\nbar\000foo\n' | hex)" "$(printf '1m$\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-t" "$(printf 'bar\000foo\nno\000hit\na\000\000foo\nbar\000foo\n' | hex)" "$(printf '1t$\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-j" "$(printf 'bar\000foono\000hit\na\000\000foo\n' | hex)" "$(printf '1,2j\n,p\nQ\n' | run ed -s ed-nul-lines | hex)"
+	check "$tag-ed-nul-l" 'bar\000foo$' "$(printf '1l\nQ\n' | run ed -s nul-after)"
 
 	# g and v match across embedded NULs.
 	printf 'bar\000foo\nno\000hit\na\000\000foo\n' >ed-nul-lines
