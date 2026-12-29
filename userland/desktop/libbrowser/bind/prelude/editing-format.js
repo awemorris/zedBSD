@@ -358,11 +358,32 @@
     // What the text an edit puts in is to be formatted as, read before the range is taken out: at a caret what is held there,
     // else the format of the first shown text of the range; null for no say.  Nothing is held after it.
     function wanted(host, t) {
-      var values = null;
-      if (t[0] === t[2] && t[1] === t[3]) values = current(host);
+      var values = null, list, k;
+      if (t[0] === t[2] && t[1] === t[3]) {
+        values = current(host);
+      } else {
+        list = texts(host, t);
+        if (list.length > 0) {
+          values = { __proto__: null };
+          for (k = BOLD; k <= STRIKE; k++) values[k] = state(host, list[0], FORMATS[k]);
+        }
+      }
       pending = null;
       return values;
     }
+    // Holds the values for the caret an edit left, unless what is typed there would have them anyway.
+    function expect(host, values) {
+      var ends = SELECTION.ends(g.document), k;
+      pending = null;
+      if (ends === null) return;
+      for (k = BOLD; k <= STRIKE; k++) {
+        if (values[k] !== undefined && state(host, ends[0], FORMATS[k]) !== values[k]) {
+          hold(host, values);
+          return;
+        }
+      }
+    }
+    function forget() { pending = null; }
     // Puts the values on the size characters typed before a boundary and gives the boundary after them.
     function dress(host, at, size, values) {
       var t = [at[0], at[1] - size, at[0], at[1]], k, list, last;
@@ -411,7 +432,7 @@
 
     EDITING.format = format;
     // What an edit that types or takes out text (editing.js) does with the held format.
-    EDITING.wanted = wanted; EDITING.dress = dress;
+    EDITING.wanted = wanted; EDITING.dress = dress; EDITING.expect = expect; EDITING.forget = forget;
     // What typing with a format held and execCommand use of this part.
     EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change, pending: current };
   })();

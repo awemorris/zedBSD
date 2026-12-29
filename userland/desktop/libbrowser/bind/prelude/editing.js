@@ -920,6 +920,8 @@
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
       if (collapsed && (kind === BACKWARD || kind === WORD_BACKWARD)) {
+        // A join of lines takes no text whose format could be held, and lets go of what was held.
+        if (EDITING.forget) EDITING.forget();
         at = EDITING.start(host, t[0], t[1]);
         if (at) SELECTION.put(g.document, at[0], at[1]);
         return at !== undefined;
@@ -952,6 +954,8 @@
         if (wanted) placed = at = EDITING.dress(host, at, text.length, wanted);
       } else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
+      // An edit that typed no text holds the format for the caret it left (after the caret is put there).
+      if (wanted && at && (kind !== INSERT || text === '')) EDITING.expect(host, wanted);
       return true;
     }
 
