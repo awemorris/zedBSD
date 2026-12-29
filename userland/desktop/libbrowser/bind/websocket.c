@@ -8,17 +8,20 @@
 /*
  * The natives of WebSocket (bind/prelude/net.js): socketOpen(url, protocols,
  * callback) asks the host for a connection and gives its number (-1 when a
- * policy refused it, 0 when it could not start), socketSend(id, text) sends a
- * text message and socketClose(id, code, reason) the close frame (code 0 for
- * none), socketSize(text) is the bytes a text is as UTF-8 (which socketSend
- * gives too), and socketDrop(id) ends one.
+ * policy refused it, 0 when it could not start), socketSend(id, value) sends a
+ * string as a text message and an ArrayBuffer or view as a binary one, and
+ * socketClose(id, code, reason) the close frame (code 0 for none);
+ * socketSize(value) is the bytes socketSend would send (which it gives too),
+ * -1 for another value; and socketDrop(id) ends one.
  * The host tells the news of each socket to bind_socket_told, which hands it
- * to the script's callback(kind, data, code, clean) with data as a string.
+ * to the script's callback(kind, data, code, clean): data is a string, an
+ * ArrayBuffer for a binary message, or the count of bytes written.
  * A failure is also written to the console.  A window that goes drops its
  * sockets.
  */
 
 #include "bind/internal.h"
+#include "js/builtin.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -49,6 +52,8 @@ static int websocket_send(struct vm_realm *realm, vm_value this_value, const vm_
 static int websocket_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int websocket_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int websocket_text(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out);
+static int websocket_payload(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *kind);
+static int websocket_data(struct vm_realm *realm, int kind, const unsigned char *bytes, size_t length, vm_value *data);
 static struct bind_socket_pending *websocket_find(struct bind_window *window, const vm_value *args, unsigned count);
 
 /* Adds the natives of WebSocket to the natives of the network prelude. */
@@ -213,7 +218,7 @@ websocket_told(
 	/* The callback and its arguments. */
 	callback = pending->callback;
 	arguments[0] = vm_value_int32(kind);
-	arguments[1] = vm_value_cell(vm_string_from_utf8(realm->heap, bytes == NULL ? "" : (const char *)bytes, bytes == NULL ? 0U : length));
+	result = websocket_data(realm, kind, bytes, length, &arguments[1]);
 	arguments[2] = vm_value_int32(code);
 	arguments[3] = vm_value_int32(clean);
 
@@ -222,7 +227,10 @@ websocket_told(
 		websocket_unlink(pending);
 		websocket_free(pending);
 	}
-	result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 4, &returned);
+
+	/* A message too large to make is reported, not handed on. */
+	if (result == 0)
+		result = vm_call(realm, callback, vm_value_cell(realm->global), arguments, 4, &returned);
 	(void)bind_callback_status(window, result, "a WebSocket callback");
 
 	/* Gives the slots back. */
@@ -339,7 +347,7 @@ websocket_open(
 	return status;
 }
 
-/* socketSend(id, text): sends a text message on a socket; the bytes its UTF-8 is. */
+/* socketSend(id, value): sends a text or binary message on a socket; the bytes of its payload. */
 static int
 websocket_send(
 	struct vm_realm *realm,
@@ -350,27 +358,29 @@ websocket_send(
 {
 	struct bind_socket_pending *pending;
 	struct bind_window *window;
-	struct wb_buffer text;
+	struct wb_buffer payload;
+	int kind;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = vm_value_int32(0);
 	window = bind_window_of(realm);
 
-	/* The text as UTF-8. */
-	wb_buffer_init(&text);
-	status = websocket_text(args, count, 1, &text);
+	/* The payload, copied out of the heap before anything else is made in it. */
+	wb_buffer_init(&payload);
+	kind = BIND_SOCKET_TEXT;
+	status = websocket_payload(args, count, 1, &payload, &kind);
 	if (status != 0) {
-		wb_buffer_release(&text);
-		return status;
+		wb_buffer_release(&payload);
+		return status == ENOENT ? 0 : status;
 	}
-	*result = vm_value_number((double)text.length);
+	*result = vm_value_number((double)payload.length);
 
 	/* To the host; one that is over, or whose host cannot send, takes nothing. */
 	pending = websocket_find(window, args, count);
 	if (pending != NULL && pending->handle != NULL && window->host.socket_send != NULL)
-		(void)window->host.socket_send(window->host.context, pending->handle, BIND_SOCKET_TEXT, text.data, text.length);
-	wb_buffer_release(&text);
+		(void)window->host.socket_send(window->host.context, pending->handle, kind, payload.data, payload.length);
+	wb_buffer_release(&payload);
 
 	/* Succeeded: it is queued. */
 	return 0;
@@ -414,7 +424,7 @@ websocket_close(
 	return 0;
 }
 
-/* socketSize(text): the bytes a text is as UTF-8. */
+/* socketSize(value): the bytes of a string as UTF-8 or of an ArrayBuffer or view; -1 for another value. */
 static int
 websocket_size(
 	struct vm_realm *realm,
@@ -423,20 +433,106 @@ websocket_size(
 	unsigned count,
 	vm_value *result)
 {
-	struct wb_buffer text;
+	struct wb_buffer payload;
+	int kind;
 	int status;
 
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
-	*result = vm_value_int32(0);
+	*result = vm_value_int32(-1);
 
 	/* Converted to count. */
-	wb_buffer_init(&text);
-	status = websocket_text(args, count, 0, &text);
+	wb_buffer_init(&payload);
+	kind = BIND_SOCKET_TEXT;
+	status = websocket_payload(args, count, 0, &payload, &kind);
 	if (status == 0)
-		*result = vm_value_number((double)text.length);
-	wb_buffer_release(&text);
-	return status;
+		*result = vm_value_number((double)payload.length);
+	wb_buffer_release(&payload);
+	return status == ENOENT ? 0 : status;
+}
+
+/*
+ * Appends the payload an argument gives to out, with its kind: a string's
+ * UTF-8 (BIND_SOCKET_TEXT) or the bytes of an ArrayBuffer or view
+ * (BIND_SOCKET_BINARY).  ENOENT for another value.
+ */
+static int
+websocket_payload(
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_buffer *out,
+	int *kind)
+{
+	unsigned char *bytes;
+	size_t length;
+	vm_value value;
+	int typed;
+	int status;
+
+	/* A string is text. */
+	value = js_argument(args, count, index);
+	if (vm_value_is_string(value)) {
+		*kind = BIND_SOCKET_TEXT;
+		status = websocket_text(args, count, index, out);
+		return status;
+	}
+
+	/* Bytes go as they are: copied at once, before the heap can move or collect them. */
+	bytes = NULL;
+	length = 0;
+	typed = js_typed_bytes(value, &bytes, &length);
+	if (!typed)
+		return ENOENT;
+	*kind = BIND_SOCKET_BINARY;
+	if (length != 0) {
+		status = wb_buffer_append(out, bytes, length);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the bytes are copied. */
+	return 0;
+}
+
+/* Makes the data argument of one news in *data: a string, an ArrayBuffer, or the count of bytes written. */
+static int
+websocket_data(
+	struct vm_realm *realm,
+	int kind,
+	const unsigned char *bytes,
+	size_t length,
+	vm_value *data)
+{
+	const char *text;
+	size_t size;
+	int status;
+
+	/* A count is a number. */
+	if (kind == BIND_SOCKET_SENT) {
+		*data = vm_value_number((double)length);
+		return 0;
+	}
+
+	/* A binary message is a new ArrayBuffer of the window's. */
+	if (kind == BIND_SOCKET_BINARY) {
+		status = js_typed_buffer_from(realm, bytes, length, data);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* The rest are text. */
+	text = "";
+	size = 0;
+	if (bytes != NULL) {
+		text = (const char *)bytes;
+		size = length;
+	}
+	*data = vm_value_cell(vm_string_from_utf8(realm->heap, text, size));
+
+	/* Succeeded: the data is made. */
+	return 0;
 }
 
 /* Appends an argument that is a string to out as UTF-8 (an unpaired surrogate as U+FFFD); any other value as nothing. */

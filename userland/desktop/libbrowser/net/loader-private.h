@@ -348,8 +348,10 @@ struct loader_decode {
  * (close_sent) and came (close_got, with its code, 0 for none, and reason),
  * whether a close is waiting to be written (closing), asked: the client
  * queued something since the network thread looked, and close_asked: a close
- * among it.  out, asked, close_asked, the news and opened are under the
- * loader's lock; the rest is
+ * among it.  news_bytes is how many bytes of messages the client has not
+ * taken yet, and paused: there are too many, so nothing is read until it
+ * takes them.  out, asked, close_asked, the news, news_bytes, paused and
+ * opened are under the loader's lock; the rest is
  * the network thread's once the request is handed over, and read by the
  * callback of the request's end.
  */
@@ -373,6 +375,8 @@ struct loader_socket {
 	struct loader_socket_chunk *out_last;
 	int asked;
 	int close_asked;
+	size_t news_bytes;
+	int paused;
 };
 
 /* One frame on its way out: its bytes, how much of a message's payload it holds, and whether it is the close frame. */
@@ -729,8 +733,9 @@ struct net_loader {
 	struct net_loader_client *clients;
 	size_t client_count;
 	int cancel_asked;
-	/* Whether a client queued something to write on a WebSocket. */
+	/* Whether a client queued something to write on a WebSocket, or asked for news it has left to be told again. */
 	int socket_asked;
+	int news_asked;
 	int urge_asked;
 	int expiry_asked;
 	int rung;
