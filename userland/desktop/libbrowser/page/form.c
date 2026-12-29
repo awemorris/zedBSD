@@ -1050,6 +1050,15 @@ page_edit_key(
 	if (*handled)
 		return 0;
 
+	/* The arrows open the list of a field's (or a color input's) suggestions, when it has a row to show. */
+	if (key != NULL && held == 0U && (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowUp") == 0)) {
+		error = page_suggest_arrow(page, page_focused_element(page), handled);
+		if (error != 0)
+			return error;
+		if (*handled)
+			return 0;
+	}
+
 	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
@@ -2180,6 +2189,36 @@ page_edit_commit(
 		return error;
 
 	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/*
+ * Replaces a text control's whole value with a choice of the person's (a
+ * suggestion), as one edit undo takes back; no event is fired.  Returns 0 or
+ * an error number.
+ */
+int
+page_control_replace_value(
+	struct page *page,
+	struct dom_element *element,
+	const uint16_t *units,
+	size_t length)
+{
+	struct wb_units value;
+	int error;
+
+	/* The value it has, which goes. */
+	if (dom_control_of(element) == NULL)
+		return ENOMEM;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error == 0)
+		error = form_replace(page, element, BIND_EDIT_PASTE, &value, 0, value.length, units, length);
+	wb_units_release(&value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the control holds the new value. */
 	return 0;
 }
 
@@ -5253,8 +5292,10 @@ form_changed(
 
 	/* input is told when somebody hears it. */
 	skipped = bind_event_skip(window, &element->node, "input");
-	if (skipped)
+	if (skipped) {
+		page_suggest_edited(page, element);
 		return 0;
+	}
 
 	/* input, which bubbles, is composed and cannot be canceled. */
 	memset(&input, 0, sizeof(input));
@@ -5266,6 +5307,9 @@ form_changed(
 	error = bind_fire_input_event(window, &element->node, &input, &canceled);
 	if (error != 0)
 		return error;
+
+	/* The field's suggestions follow what it holds now. */
+	page_suggest_edited(page, element);
 
 	/* Succeeded: the page heard of it. */
 	return 0;

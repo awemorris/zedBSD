@@ -2481,11 +2481,13 @@ input_click_activate(
 			control = element;
 	}
 
-	/* Its activation. */
+	/* Its activation, and the suggestions of the input clicked. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
 	error = page_activate_control(page, control, 0, href, found, activated);
+	if (error == 0)
+		error = page_suggest_click(page, control);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
@@ -3608,8 +3610,10 @@ input_activate_control(
 	if (handled)
 		return 0;
 
-	/* What the control does. */
+	/* What the control does; a color input shows its suggestions. */
 	error = page_activate_control(page, element, 0, href, found, &handled);
+	if (error == 0 && picker)
+		error = page_suggest_click(page, element);
 	if (error != 0)
 		return error;
 
@@ -4672,6 +4676,9 @@ input_move_focus(
 		/* The focus stays where it was. */
 		return 0;
 	}
+
+	/* Suggestions are for the input that has the focus. */
+	page_suggest_forget(page, old);
 
 	/* An open picker closes when its select or input loses the focus; a calendar's change may move the focus. */
 	if (old != NULL && old == page->picker.owner) {

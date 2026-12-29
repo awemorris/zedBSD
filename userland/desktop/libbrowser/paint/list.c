@@ -694,6 +694,8 @@ static double list_linear_channel(uint32_t channel);
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, size_t start, size_t end, layout_unit x, layout_unit baseline, int turned);
 static void list_units_line(struct list_walk *walk, const struct layout_units_line *line, uint32_t color, layout_unit x, layout_unit baseline);
+static int list_picker_aside(struct list_walk *walk, const struct paint_picker *picker, const struct paint_picker_row *entry,
+    const struct list_area *inner, layout_unit top, layout_unit baseline);
 static float list_magnify(const struct layout_box *box);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_broken_icon(struct list_walk *walk, layout_unit x, layout_unit y, float zoom);
@@ -1808,6 +1810,9 @@ paint_add_select_picker(
 	layout_unit track;
 	layout_unit length;
 	layout_unit at;
+	layout_unit baseline;
+	layout_unit x;
+	layout_unit y;
 	uint32_t color;
 	long index;
 	long shown;
@@ -1843,10 +1848,21 @@ paint_add_select_picker(
 		error = layout_units_line_begin(&ordered, walk.text, font, entry->text, entry->length, 0, entry->length, picker->rtl);
 		if (error != 0)
 			break;
-		list_units_line(&walk, &ordered, color, inner.x + entry->indent,
-		    top + layout_leading_above(line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
-		    (layout_unit)metrics.ascent * LAYOUT_UNIT);
+		baseline = top + layout_leading_above(line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
+		    (layout_unit)metrics.ascent * LAYOUT_UNIT;
+		list_units_line(&walk, &ordered, color, inner.x + entry->indent, baseline);
 		layout_units_line_end(&ordered);
+
+		/* A colour's swatch before its text, in a thin frame. */
+		if (entry->has_swatch) {
+			x = inner.x + layout_from_px((float)LAYOUT_LIST_START * picker->zoom);
+			y = top + (picker->row - layout_from_px(12.0f * picker->zoom)) / 2;
+			list_rect(&walk, x, y, layout_from_px(16.0f * picker->zoom), layout_from_px(12.0f * picker->zoom), LIST_PICKER_FRAME);
+			list_rect(&walk, x + layout_from_px(picker->zoom), y + layout_from_px(picker->zoom), layout_from_px(14.0f * picker->zoom),
+			    layout_from_px(10.0f * picker->zoom), entry->swatch);
+		}
+		if (entry->aside != NULL)
+			error = list_picker_aside(&walk, picker, entry, &inner, top, baseline);
 	}
 
 	/* The thumb, at the right, as far down as the first row is. */
@@ -1865,6 +1881,51 @@ paint_add_select_picker(
 
 	/* Succeeded: the picker is in the list (or the first error of the walk). */
 	return walk.error;
+}
+
+/*
+ * Draws a row's label at its right in grey, clear of the row's text: a label
+ * too long for the room starts after the text and is cut at the end.
+ */
+static int
+list_picker_aside(
+	struct list_walk *walk,
+	const struct paint_picker *picker,
+	const struct paint_picker_row *entry,
+	const struct list_area *inner,
+	layout_unit top,
+	layout_unit baseline)
+{
+	struct layout_units_line ordered;
+	struct list_area area;
+	layout_unit right;
+	layout_unit left;
+	layout_unit x;
+	int error;
+
+	/* Where it goes: ending at the row's right, but not over the text. */
+	right = inner->x + inner->width - picker->thumb - layout_from_px(8.0f * picker->zoom);
+	left = inner->x + entry->indent + entry->text_width + layout_from_px(16.0f * picker->zoom);
+	x = right - entry->aside_width;
+	if (x < left)
+		x = left;
+	if (x >= right)
+		return 0;
+
+	/* The label, cut to that room. */
+	error = layout_units_line_begin(&ordered, walk->text, &picker->plain, entry->aside, entry->aside_length, 0, entry->aside_length,
+	    picker->rtl);
+	if (error != 0)
+		return error;
+	area.x = x;
+	area.y = top;
+	area.width = right - x;
+	area.height = picker->row;
+	list_clip_rect(walk, &area);
+	list_units_line(walk, &ordered, 0xff757575U, x, baseline);
+	list_unclip(walk);
+	layout_units_line_end(&ordered);
+	return 0;
 }
 
 /*

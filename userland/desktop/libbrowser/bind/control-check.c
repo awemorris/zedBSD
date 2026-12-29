@@ -71,47 +71,64 @@ bind_control_check(
 	struct dom_element *element,
 	unsigned *flags)
 {
+	struct wb_units value;
+	int error;
+
+	UNUSED_PARAMETER(context);
+
+	/* The value the control holds. */
+	wb_units_init(&value);
+	error = dom_control_validation_value(element, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		*flags = 0U;
+		return error;
+	}
+	error = bind_control_check_value(element, &value, flags);
+	wb_units_release(&value);
+	return error;
+}
+
+/*
+ * Judges the same bits of a value the control might be given (a candidate of
+ * its datalist).  Returns 0 or ENOMEM.
+ */
+int
+bind_control_check_value(
+	struct dom_element *element,
+	const struct wb_units *value,
+	unsigned *flags)
+{
 	struct control_check *check;
 	struct vm_string *attribute;
-	struct wb_units value;
 	unsigned asked;
 	int listed;
 	int mismatch;
 	int error;
 
-	UNUSED_PARAMETER(context);
-
 	/* Nothing is judged of an empty value. */
 	asked = *flags;
 	*flags = 0U;
-	wb_units_init(&value);
-	error = dom_control_validation_value(element, &value);
-	if (error != 0 || value.length == 0) {
-		wb_units_release(&value);
-		return error;
-	}
+	if (value->length == 0)
+		return 0;
 
 	/* What the control keeps, of this value and of this pattern from here on. */
 	check = control_check_of(element);
-	if (check == NULL) {
-		wb_units_release(&value);
+	if (check == NULL)
 		return ENOMEM;
-	}
 	listed = dom_control_value_listed(element);
-	error = control_check_value(check, &value, listed);
+	error = control_check_value(check, value, listed);
 	attribute = NULL;
 	if (error == 0 && (asked & DOM_VALIDITY_PATTERN_MISMATCH) != 0U)
 		attribute = dom_attribute_ascii(element, "pattern");
 	if (attribute != NULL)
 		error = control_pattern_compile(check, attribute);
-	if (error != 0) {
-		wb_units_release(&value);
+	if (error != 0)
 		return error;
-	}
 
 	/* A URL input's value must be a URL. */
 	if ((asked & ~check->judged & DOM_VALIDITY_TYPE_MISMATCH) != 0U) {
-		error = control_url_mismatch(&value, &mismatch);
+		error = control_url_mismatch(value, &mismatch);
 		if (error == 0) {
 			check->judged |= DOM_VALIDITY_TYPE_MISMATCH;
 			if (mismatch)
@@ -121,14 +138,13 @@ bind_control_check(
 
 	/* Each value must match the pattern. */
 	if (error == 0 && attribute != NULL && (check->judged & DOM_VALIDITY_PATTERN_MISMATCH) == 0U) {
-		error = control_pattern_mismatch(element, check->program, &value, &mismatch);
+		error = control_pattern_mismatch(element, check->program, value, &mismatch);
 		if (error == 0) {
 			check->judged |= DOM_VALIDITY_PATTERN_MISMATCH;
 			if (mismatch)
 				check->found |= DOM_VALIDITY_PATTERN_MISMATCH;
 		}
 	}
-	wb_units_release(&value);
 	if (error != 0)
 		return error;
 

@@ -1685,6 +1685,7 @@ long dom_date_month_days(long year, long month);
 #define DOM_VALIDITY_CUSTOM_ERROR	0x200U
 
 int dom_control_validity(const struct dom_element *element, unsigned *flags, unsigned *unknown);
+int dom_control_value_validity(const struct dom_element *element, const struct wb_units *value, unsigned *flags, unsigned *unknown);
 int dom_control_validation_value(const struct dom_element *element, struct wb_units *out);
 int dom_control_value_listed(const struct dom_element *element);
 int dom_control_value_item(const struct dom_element *element, const struct wb_units *value, size_t *at, size_t *start, size_t *length);
@@ -1837,6 +1838,8 @@ void dom_control_selection(const struct dom_control *control, size_t length, siz
 int dom_control_composed(const struct dom_control *control, size_t length, size_t *start, size_t *end);
 int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
+int dom_option_value(const struct dom_element *option, struct wb_units *out);
+struct dom_element *dom_input_datalist(const struct dom_element *input);
 struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);
