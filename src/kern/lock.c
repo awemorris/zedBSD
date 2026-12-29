@@ -340,10 +340,24 @@ mutex_init(
 	spin_init(&mutex->guard, rank, name);
 	mutex->owner = NULL;
 	mutex->locked = MUTEX_FREE;
+	mutex->fair = 0U;
+	mutex->starved = 0U;
+	mutex->heir = NULL;
 	waitq_init(&mutex->waiters, name);
 
 	/* Reports the initialized mutex. */
 	return 0;
+}
+
+/*
+ * Marks a mutex as one that hands itself over to a starved waiter.
+ */
+void
+mutex_set_fair(
+	struct mutex *mutex)
+{
+	/* Not yet implemented. */
+	(void)mutex;
 }
 
 /*
