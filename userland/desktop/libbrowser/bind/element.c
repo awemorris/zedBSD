@@ -2935,7 +2935,7 @@ script_src_get(
 	return 0;
 }
 
-/* Sets the script's src attribute. */
+/* Sets the script's src attribute, which a document that requires trusted values judges first. */
 static int
 script_src_set(
 	struct vm_realm *realm,
@@ -2944,7 +2944,15 @@ script_src_set(
 	unsigned count,
 	vm_value *result)
 {
-	return vm_native_run(realm, image_src_set, this_value, args, count, result);
+	int status;
+
+	/* The URL reflection of the attribute. */
+	status = bind_reflect_url_set(realm, this_value, DOM_TAG_SCRIPT, "src", args, count, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
 }
 
 /* Reports the script's type attribute. */
