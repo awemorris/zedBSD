@@ -89,6 +89,13 @@ def at(label, data, points):
              for x, y, color in points if not near(pixel(data, x, y), color)]
     check(label, not wrong, "; ".join(wrong[:4]))
 
+def beside(label, data, reference, edges):
+    # As same, but for the columns at the edges between the parts, where a neighbour's stroke is cut.
+    wrong = [i // 3 % W for i in range(0, len(data), 3)
+             if max(abs(data[i + k] - reference[i + k]) for k in range(3)) > 8
+             and not any(abs(i // 3 % W - e) <= 2 for e in edges)]
+    check(label, not wrong and len(data) == len(reference), "differs at columns %r" % sorted(set(wrong))[:8])
+
 def count(data, left, right, top, bottom, wanted):
     return sum(1 for y in range(int(top), int(bottom)) for x in range(int(left), int(right))
                if wanted(pixel(data, x, y)))
@@ -183,14 +190,14 @@ at("10 element's line", render("c10", '<p id="t" style="text-decoration:underlin
 
 # 11. A background alone takes away the element's stroke and fill color.
 stroked = '<p id="t" style="%s">XXXXXXXXXX</p>' % STROKE
-same("11 stroke under a ground", render("c11", stroked, one('b', 1, 6), YELLOW_GROUND),
-     render("r11", '<p style="%s">X' % STROKE +
-            i("-webkit-text-stroke:0;-webkit-text-fill-color:#000;background:#ff0", 'XXXXX') + 'XXXX</p>'))
+beside("11 stroke under a ground", render("c11", stroked, one('b', 1, 6), YELLOW_GROUND),
+       render("r11", '<p style="%s">X' % STROKE +
+              i("-webkit-text-stroke:0;-webkit-text-fill-color:#000;background:#ff0", 'XXXXX') + 'XXXX</p>'), [cw, 6 * cw])
 
 # 12. A color over a stroked text has no stroke.
-same("12 stroke under a color", render("c12", stroked, one('a', 1, 6), A),
-     render("r12", '<p style="%s">X' % STROKE +
-            i("-webkit-text-stroke:0;-webkit-text-fill-color:#f00;" + red, 'XXXXX') + 'XXXX</p>'))
+beside("12 stroke under a color", render("c12", stroked, one('a', 1, 6), A),
+       render("r12", '<p style="%s">X' % STROKE +
+              i("-webkit-text-stroke:0;-webkit-text-fill-color:#f00;" + red, 'XXXXX') + 'XXXX</p>'), [cw, 6 * cw])
 
 # 13. A wavy line runs on unbroken where one highlight ends and the next begins.
 same("13 wavy", render("c13", X10, one('w', 1, 6) + one('v', 6, 9), WAVY),
