@@ -46,6 +46,12 @@ struct paint_list;
 /* A script of a frame's parser waited for the sheet the element names, whose media held then: it waits on, whatever they do later. */
 #define DOM_NODE_SHEET_AWAITED 0x400000U
 
+/* A style element whose inline sheet was refused by its document's Content-Security-Policy (cleared when re-admitted or removed from the document). */
+#define DOM_NODE_STYLE_REFUSED 0x800000U
+
+/* A parser-created style element in a policy-governed document awaiting initial judgment when closed (cleared when judged or removed from the document). */
+#define DOM_NODE_STYLE_PENDING 0x1000000U
+
 /* A script moved the node into a template's contents, or took it out of them, whose inert document it stays of until it moves out again: a script element runs no more there. */
 #define DOM_NODE_TEMPLATE_INERT 0x0010U
 
@@ -577,6 +583,12 @@ struct dom_element {
 	struct vm_object *inline_style_cache;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */
 	struct vm_cell *style_sheet;
+	/* Cached stylesheet request decision for a <link> element (owned by the page layer; NULL until judged). */
+	void *link_sheet_judge;
+	void (*link_sheet_judge_free)(void *judge);
+	/* Cached @import entries for a <style> or CSSOM-edited <link> element (owned by the page layer; NULL until judged). */
+	void *style_imports;
+	void (*style_imports_free)(void *imports);
 	/* The binding's records of the SVG attributes scripts have asked for (a list), or NULL. */
 	struct vm_cell *svg_reflect;
 	/* A canvas keeps the 2D context object a script made for it (SameObject), which owns the picture. */
@@ -1193,6 +1205,10 @@ struct dom_document {
 	 * violation, but runs no script.
 	 */
 	int (*style_admitted)(struct dom_document *document, struct dom_element *element, const struct vm_string *text, int *admitted);
+	/* Nonzero once the document's window holds a Content-Security-Policy that governs style elements. */
+	int style_elem_governed;
+	/* Nonzero while document-order XML script and meta execution is walking this document. */
+	int xml_scripts_running;
 	/*
 	 * Told of a slot whose assigned nodes changed (the DOM standard's signal a slot change); NULL: nobody.  It is
 	 * called in the middle of a change of the tree: it may not allocate a VM cell, collect, run a script or change a tree.
@@ -1306,6 +1322,8 @@ void dom_document_hooks_follow(struct dom_document *document);
 
 /* The style attribute of an element the parser made is asked of the document's policy, and the declarations an element has are read. */
 int dom_element_style_made(struct dom_element *element);
+void dom_element_reset_link_judge(struct dom_element *element);
+void dom_element_reset_style_imports(struct dom_element *element);
 const struct vm_string *dom_element_style_text(const struct dom_element *element);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
