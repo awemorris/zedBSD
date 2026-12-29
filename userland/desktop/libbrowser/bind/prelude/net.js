@@ -58,8 +58,12 @@
     return SAFE_ABORT_SIGNAL_ANY(list);
   }
   function lower(s) { return STRING_LOWER(SAFE_STRING(s)); }
-  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or the location in a worker.
-  function apiBase() { return g.document ? g.document.baseURI : g.location.href; }
+  // The base URL a relative URL of a script's request resolves against: the document's (its <base> counted), or a worker's script's.
+  function apiBase() {
+    var base = native.scopeBase();
+    if (base !== null) return base;
+    return g.document ? g.document.baseURI : g.location.href;
+  }
   // The URL class and its getters as they are before a page's scripts run (a page may replace the global and the members of its prototype):
   // the address a request goes to is made and read through them.
   var SAFE_URL = g.URL, URL_HREF = SAFE_URL ? Function.prototype.call.bind(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'href').get) : null,
@@ -1804,7 +1808,10 @@
     get responseType() { return this._responseType; }
     set responseType(v) {
       if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.", 'InvalidStateError');
-      this._responseType = String(v);
+      var type = String(v);
+      // A worker makes no documents, so it keeps the type it had.
+      if (type === 'document' && native.scopeBase() !== null) return;
+      this._responseType = type;
     }
     // The response as text, read from the bytes the first time it is asked for.
     _textOf() {
@@ -2104,7 +2111,7 @@
       }
       if (!this._async) {
         // A web resource, or an object URL's Blob, is requested with its method, headers and body, and its status and headers are reported.
-        if (native.syncSend && (isWebURL(this._url, g.location.href) || REGEXP_TEST(/^blob:/i, this._url))) {
+        if (native.syncSend && (isWebURL(this._url, apiBase()) || REGEXP_TEST(/^blob:/i, this._url))) {
           got = native.syncSend(this._method, this._url, lines, b.src, this._withCredentials ? 'include' : 'same-origin', 'cors', this._blob);
           if (got === null) { this._finish(1); throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + this._url + "'.", 'NetworkError'); }
           this._finish(0, got[0], got[1], got[2], got[3]);

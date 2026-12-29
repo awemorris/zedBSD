@@ -177,7 +177,9 @@ subtle_core_pbkdf2(
 	size_t salt_size,
 	uint32_t iterations,
 	uint8_t *out,
-	size_t out_size)
+	size_t out_size,
+	int (*stopped)(void *context),
+	void *context)
 {
 	struct cryc_hmac base;
 	struct cryc_hmac work;
@@ -191,6 +193,9 @@ subtle_core_pbkdf2(
 	size_t index;
 	uint32_t number;
 	uint32_t round;
+	uint32_t steps;
+	int asked;
+	int ended;
 	int error;
 
 	/* The hash, and the arguments RFC 8018 5.2 refuses. */
@@ -212,6 +217,8 @@ subtle_core_pbkdf2(
 
 	/* Each block T_i = U_1 xor ... xor U_c, U_1 = HMAC(password, salt || INT(i)), U_j = HMAC(password, U_(j-1)). */
 	done = 0;
+	steps = 0;
+	ended = 0;
 	for (number = 1U; done < out_size; number++) {
 		counter[0] = (uint8_t)(number >> 24);
 		counter[1] = (uint8_t)(number >> 16);
@@ -228,7 +235,20 @@ subtle_core_pbkdf2(
 			cryc_hmac_final(&work, chain);
 			for (index = 0; index < length; index++)
 				block[index] = (uint8_t)(block[index] ^ chain[index]);
+
+			/* A long derivation is left when the caller says so, asked every 1024 rounds. */
+			steps++;
+			if (steps >= 1024U && stopped != NULL) {
+				steps = 0;
+				asked = stopped(context);
+				if (asked != 0) {
+					ended = 1;
+					break;
+				}
+			}
 		}
+		if (ended)
+			break;
 
 		/* The block's bytes the output has room for. */
 		take = out_size - done;
@@ -243,6 +263,12 @@ subtle_core_pbkdf2(
 	cryc_wipe(&work, sizeof(work));
 	cryc_wipe(block, sizeof(block));
 	cryc_wipe(chain, sizeof(chain));
+
+	/* A derivation that was left keeps none of its output. */
+	if (ended) {
+		cryc_wipe(out, done);
+		return ECANCELED;
+	}
 
 	/* Succeeded: the output is made. */
 	return 0;

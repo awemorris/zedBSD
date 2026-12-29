@@ -1983,8 +1983,13 @@
       blur: 0, brightness: 1, contrast: 1, grayscale: 0, invert: 0, opacity: 1, saturate: 1, sepia: 0, 'hue-rotate': 0
     };
     function parseColor(text) {
-      var m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(text.trim());
-      return m ? { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] } : null;
+      var t = text.trim(), m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(t), packed;
+      if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+      // A color written in a space of its own (lab(), oklch(), color()) blends as the 8-bit color it draws with.
+      if (!/^(?:lab|lch|oklab|oklch|color)\(/.test(t) || typeof native.cssColor !== 'function') return null;
+      packed = native.cssColor(t);
+      if (packed === undefined) return null;
+      return { r: (packed >>> 16) & 255, g: (packed >>> 8) & 255, b: packed & 255, a: (packed >>> 24) / 255 };
     }
     // The text of a color as the engine writes a computed one (the alpha as the shortest fraction of up to three decimals with its byte).
     function colorText(c) {

@@ -100,6 +100,12 @@ kwl_network_is_open(void)
 }
 
 int
+kwl_cloud_is_open(void)
+{
+	return 0;
+}
+
+int
 kwl_bluetooth_is_open(void)
 {
 	return 0;

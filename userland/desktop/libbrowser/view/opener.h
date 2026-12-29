@@ -20,6 +20,11 @@
  * identity and wake calls, and parcels carry opaque payloads with a release
  * callback.
  *
+ * ring rings only when something that can be taken is queued, and when
+ * opener_shown or opener_lost makes what waits takeable.  Items left after an
+ * opener_take do not ring again: the receiver takes until 0 comes back, or
+ * wakes itself if it stops before that.
+ *
  * Lock ordering:
  *   registry lock (struct view_openers) -> frames/front lock (via ring).
  * Never call any function of this registry while holding any view lock
@@ -50,7 +55,7 @@
 /* Most queued post bytes in one window's queue (an empty queue accepts one post up to the instance limit). */
 #define OPENER_QUEUE_BYTES_MAX		((size_t)64U * 1024U * 1024U)
 
-/* Most queued post bytes across every window of one instance. */
+/* Most queued post bytes and remembered navigation bytes across every window of one instance. */
 #define OPENER_INSTANCE_BYTES_MAX	((size_t)256U * 1024U * 1024U)
 
 struct view_openers;
@@ -68,7 +73,9 @@ enum opener_parcel_kind {
  * or opener_send, including when the call refuses or drops the item, and
  * transfers back to the caller when opener_take returns 1.  The registry
  * invokes release outside its lock.  sender and group are populated by the
- * registry from the sending window's row.
+ * registry from the sending window's row.  release may be called on any thread
+ * (the sender's, the receiver's, or the one that destroys the instance), so a
+ * payload must not depend on a JavaScript heap or on a particular thread.
  */
 struct opener_parcel {
 	enum opener_parcel_kind kind;

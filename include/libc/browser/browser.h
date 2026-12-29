@@ -1581,8 +1581,8 @@ int browser_view_cancel_press(struct browser_view *view);
  * browser_view_drag_end when the drag is over, with what was done with it
  * (BROWSER_DRAG_NONE: it was not dropped, or was not started).  flags has
  * BROWSER_DRAG_OWN for the drag the view itself started, still on the same
- * page; the page takes no other drag yet.  Each call reports 0, or an errno
- * value as the calls above do.  (BROWSER_API_VERSION 15: these calls.)
+ * page; any other drag is told of first with browser_view_drag_offer.  Each
+ * call reports 0, or an errno value as the calls above do.  (BROWSER_API_VERSION 15: these calls.)
  */
 #define BROWSER_DRAG_NONE	0U
 #define BROWSER_DRAG_COPY	1U
@@ -1592,6 +1592,39 @@ int browser_view_cancel_press(struct browser_view *view);
 /* A flag of browser_view_drag_over and browser_view_drag_drop. */
 #define BROWSER_DRAG_OWN	1U
 
+/*
+ * What a drag from outside the view's page brings.  Every pointer is valid
+ * during the call only.
+ *
+ * - types, type_count: the names of the types the drag offers, as its
+ *   source gives them, told when it comes over the view.  The page sees the
+ *   ones it can be given, without what they hold.
+ * - items, count: what was dropped, told before browser_view_drag_drop.
+ * - files, file_count: the absolute paths of the files dropped; not taken
+ *   yet.
+ */
+struct browser_drop {
+	const char *const *types;
+	size_t type_count;
+	const struct browser_clipboard_item *items;
+	size_t count;
+	const char *const *files;
+	size_t file_count;
+};
+
+/*
+ * Tells the view of a drag from outside its page (another program's, or
+ * another view's): with types when it comes over the view, before the first
+ * browser_view_drag_over (each time it comes back too), and with items when
+ * it was dropped, before browser_view_drag_drop.  The calls that follow for
+ * it have no BROWSER_DRAG_OWN.  It is over when it leaves the view or was
+ * dropped; browser_view_drag_end is not called for it.  What the page
+ * answers is a copy for the source whatever the page says, since the page
+ * cannot take the source's data away.  Reports 0, EINVAL (a NULL list with a
+ * count), ENOMEM, or an errno value as the calls below do.  The view's
+ * options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+int browser_view_drag_offer(struct browser_view *view, const struct browser_drop *drop);
 int browser_view_drag_over(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
 int browser_view_drag_leave(struct browser_view *view);
 int browser_view_drag_drop(struct browser_view *view, float x, float y, uint32_t modifiers, unsigned flags);
