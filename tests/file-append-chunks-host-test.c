@@ -70,6 +70,7 @@
 #include "kern/lock.h"
 #include "kern/mount.h"
 #include "kern/vm-object.h"
+#include "kern/vm-reclaim.h"
 #include "kern/waitq.h"
 #include "vm/object-internal.h"
 
@@ -861,6 +862,19 @@ vfs_clear_setid_on_writeback(
 {
 	(void)file_inode;
 	return 0;
+}
+
+/* No case here runs short of memory: a wait gives up at once. */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	(void)started;
+	(void)site;
+	(void)flags;
+	return ENOMEM;
 }
 
 /* The counters, the clock and the reports. */

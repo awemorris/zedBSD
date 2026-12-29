@@ -42,6 +42,7 @@
 #include "kern/vm-commit.h"
 #include "kern/vm-object.h"
 #include "kern/vm-phys.h"
+#include "kern/vm-reclaim.h"
 #include "kern/waitq.h"
 #include "object-internal.h"
 #include <hal/hal.h>
@@ -654,6 +655,19 @@ vm_phys_kernel_freed(
 	size_t pages)
 {
 	(void)pages;
+}
+
+/* No case here runs short of memory: a wait gives up at once. */
+int
+vm_reclaim_wait_retry(
+	uint64_t *started,
+	enum vm_stall_site site,
+	unsigned flags)
+{
+	(void)started;
+	(void)site;
+	(void)flags;
+	return ENOMEM;
 }
 
 int
