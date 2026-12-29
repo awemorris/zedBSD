@@ -2186,6 +2186,7 @@ int page_datetime_leave(struct page *page, struct dom_element *element);
 int page_datetime_finish(struct page *page, struct dom_element *element);
 int page_datetime_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int *taken);
 int page_radio_key(struct page *page, const char *key, unsigned modifiers, int *handled);
+int page_close_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
