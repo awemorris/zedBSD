@@ -671,6 +671,8 @@ struct bind_window {
 	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
 	unsigned long next_request;
+	/* How many EventSource objects of the window are not closed. */
+	size_t event_sources;
 	/* The WebAuthn requests under way (webauthn.c) and the number the next one the engine answers itself has. */
 	struct bind_webauthn_pending *webauthn;
 	uint64_t next_webauthn;

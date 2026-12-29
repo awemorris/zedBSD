@@ -5,13 +5,14 @@
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
-// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
+// referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
 // type) is called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; progress(0, status, url, headerLines,
 // type) tells of the head of a response that is still coming and progress(1, buffer) of the next part of its body, before callback,
 // which still has the whole body (the parts are its start); the body
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
 // for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
-// cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
+// cancel(id) drops it, eventSources(delta) counts the window's EventSource objects that are not closed,
+// refusedError is the callback's error of a request a policy refused, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
 // objectUrlRecord(url) returns the [bytes, type] record of the Blob an object URL names or null, and
 // decode(buffer) reads bytes as UTF-8 text (a byte order mark at the start is dropped),
@@ -1175,14 +1176,14 @@
   // for each part of its body, before callback, which has the whole body (a request completed at once is told of its end alone).
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
-  // keepalive (optional) lets the request go on when the page goes.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob) {
+  // keepalive (optional) lets the request go on when the page goes.  eventSource (optional) marks an EventSource's request.
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
@@ -1350,6 +1351,274 @@
       } catch (e) { keptGoing -= length; throw e; }
       return true;
     } }.sendBeacon);
+  })();
+
+  // ---- EventSource (HTML, server-sent events): the response of a GET, read as it comes.  The lines are split on the
+  // bytes (CR, LF and CRLF are single bytes of UTF-8, so no character is cut), each whole line is decoded, and each
+  // event is a task of its own.  An open source keeps its page from being kept for the history.
+  if (g.document) (function () {
+    var WHERE = "Failed to construct 'EventSource': ";
+    var CONNECTING = 0, OPEN = 1, CLOSED = 2;
+    // The most bytes of one line, and of one event's data; the first delay before a reconnection, and the most the
+    // delay doubles to after failures that follow one another (a longer retry of the server's is kept).
+    var LIMIT = 67108864, FIRST_DELAY = 3000, MOST_DELAY = 60000, MOST_RETRY = 2147483647;
+    var STATES = new WeakMap(), SAFE_MESSAGE_EVENT = g.MessageEvent, SET_PAGE_TIMER = native.setOwnPageTimer;
+    var SUBARRAY = UNCURRY(NET_TA_PROTO.subarray), SET = UNCURRY(NET_TA_PROTO.set), ARRAY_JOIN = UNCURRY(Array.prototype.join),
+        URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct,
+        SAFE_EVENT_TARGET = EventTarget, SAFE_NUMBER = Number;
+    function stateOf(self) {
+      var s = WEAK_MAP_GET(STATES, self);
+      if (s === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    // A task of the source's own: the events it queues run in the order they were queued.
+    function queue(run) { SET_TIMEOUT(run, 0); }
+    function setClosed(s) {
+      s.state = CLOSED;
+      native.eventSources(-1);
+    }
+    // Ends the connection under way and the wait for the next one.
+    function stop(s) {
+      var id = s.id;
+      s.id = 0;
+      s.connection = null;
+      if (id !== 0) native.cancel(id);
+      if (s.timer !== 0) { CLEAR_TIMEOUT(s.timer); s.timer = 0; }
+    }
+    // The source fails: it closes for good and tells the page.
+    function fail(s) {
+      stop(s);
+      queue(function () {
+        if (s.state === CLOSED) return;
+        setClosed(s);
+        native.fire(s.source, new SAFE_EVENT('error'), 'error');
+      });
+    }
+    // The connection is lost: the page is told, and after the delay the source connects again.
+    function lost(s) {
+      stop(s);
+      queue(function () {
+        var delay, i;
+        if (s.state === CLOSED) return;
+        s.state = CONNECTING;
+        native.fire(s.source, new SAFE_EVENT('error'), 'error');
+        if (s.state === CLOSED) return;
+        delay = s.retry;
+        for (i = 1; i < s.failures && delay < MOST_DELAY; i++) delay *= 2;
+        if (s.failures > 1 && delay > MOST_DELAY && s.retry < MOST_DELAY) delay = MOST_DELAY;
+        s.timer = SET_PAGE_TIMER(function () {
+          s.timer = 0;
+          if (s.state === CONNECTING) connect(s);
+        }, delay);
+      });
+    }
+    // The value of the first header of a name (lower case) in the lines of a response, or null.
+    function headerValue(lines, name) {
+      var at = 0, end, colon, n = lines.length;
+      while (at < n) {
+        end = STRING_INDEX_OF(lines, '\n', at);
+        if (end < 0) end = n;
+        colon = STRING_INDEX_OF(lines, ':', at);
+        if (colon > at && colon < end && STRING_LOWER(STRING_SLICE(lines, at, colon)) === name)
+          return trimHTTP(STRING_SLICE(lines, colon + 1, end));
+        at = end + 1;
+      }
+      return null;
+    }
+    // Whether the head of a response is an event stream's: 200, and a type of text/event-stream (parameters aside).
+    function isStream(status, lines) {
+      var type = headerValue(lines, 'content-type'), semi;
+      if (status !== 200 || type === null) return false;
+      semi = STRING_INDEX_OF(type, ';');
+      if (semi >= 0) type = STRING_SLICE(type, 0, semi);
+      return STRING_LOWER(trimHTTP(type)) === 'text/event-stream';
+    }
+    // The event of the lines since the last empty one.
+    function dispatch(s, c) {
+      var data, type, id, origin;
+      s.lastId = s.idBuffer;
+      type = c.type;
+      c.type = '';
+      if (c.data.length === 0) return;
+      data = ARRAY_JOIN(c.data, '\n');
+      c.data = [];
+      c.dataBytes = 0;
+      if (type === '') type = 'message';
+      id = s.lastId;
+      origin = c.origin;
+      queue(function () {
+        if (s.state === CLOSED) return;
+        native.fire(s.source, new SAFE_MESSAGE_EVENT(type, { __proto__: null, data: data, origin: origin, lastEventId: id }), type);
+      });
+    }
+    // Takes one line of bytes bytes of the stream.  Returns false when the source failed on it.
+    function line(s, c, text, bytes) {
+      var colon, field, value;
+      if (text === '') { dispatch(s, c); return true; }
+      colon = STRING_INDEX_OF(text, ':');
+      if (colon === 0) return true;
+      field = text; value = '';
+      if (colon > 0) {
+        field = STRING_SLICE(text, 0, colon);
+        value = STRING_SLICE(text, colon + 1);
+        if (STRING_CHAR_CODE_AT(value, 0) === 32) value = STRING_SLICE(value, 1);
+      }
+      if (field === 'event') c.type = value;
+      else if (field === 'data') {
+        c.dataBytes += bytes;
+        if (c.dataBytes > LIMIT) return false;
+        c.data[c.data.length] = value;
+      } else if (field === 'id') {
+        if (STRING_INDEX_OF(value, '\0') < 0) s.idBuffer = value;
+      } else if (field === 'retry') {
+        if (value !== '' && REGEXP_TEST(/^[0-9]+$/, value)) {
+          s.retry = SAFE_NUMBER(value);
+          if (s.retry > MOST_RETRY) s.retry = MOST_RETRY;
+        }
+      }
+      return true;
+    }
+    // Keeps a part of a line that has not ended.  Returns false when the line is too long.
+    function keep(c, bytes) {
+      c.length += bytes.length;
+      if (c.length > LIMIT) return false;
+      if (bytes.length !== 0) c.pieces[c.pieces.length] = bytes;
+      return true;
+    }
+    // Ends the line that is being read: its parts put together and decoded (the first line's byte order mark goes).
+    function endLine(s, c) {
+      var whole, at = 0, i, length = c.length, pieces = c.pieces, text;
+      if (pieces.length === 1) whole = pieces[0];
+      else {
+        whole = new NET_UINT8_ARRAY(length);
+        for (i = 0; i < pieces.length; i++) { SET(whole, pieces[i], at); at += pieces[i].length; }
+      }
+      c.pieces = [];
+      c.length = 0;
+      if (length === 0) text = '';
+      else if (!c.first && length >= 3 && whole[0] === 0xef && whole[1] === 0xbb && whole[2] === 0xbf) text = '﻿' + native.decode(SUBARRAY(whole, 3));
+      else text = native.decode(whole);
+      c.first = false;
+      return line(s, c, text, length);
+    }
+    // Reads the next bytes of a connection's stream.
+    function feed(s, c, bytes) {
+      var i, b, start = 0, n = bytes.length;
+      for (i = 0; i < n; i++) {
+        b = bytes[i];
+        if (c.skipLF) {
+          c.skipLF = false;
+          if (b === 10) { start = i + 1; continue; }
+        }
+        if (b !== 10 && b !== 13) continue;
+        if (!keep(c, SUBARRAY(bytes, start, i)) || !endLine(s, c)) { fail(s); return; }
+        start = i + 1;
+        if (b === 13) c.skipLF = true;
+        if (s.connection !== c) return;
+      }
+      if (!keep(c, SUBARRAY(bytes, start, n))) fail(s);
+    }
+    // One connection of the source: a GET whose response is read as it comes, to its end or the next connection.
+    function connect(s) {
+      var c = { pieces: [], length: 0, skipLF: false, first: true, data: [], dataBytes: 0, type: '', origin: '' },
+          headed = false, fed = 0, lines, id;
+      s.connection = c;
+      // Whether the head is a stream's: then the source opens, else it fails.
+      function head(status, finalUrl, headerText) {
+        headed = true;
+        if (!isStream(status, headerText)) { fail(s); return false; }
+        s.failures = 0;
+        try { c.origin = URL_ORIGIN(new SAFE_URL(finalUrl)); } catch (e) { c.origin = ''; }
+        queue(function () {
+          if (s.state === CLOSED) return;
+          s.state = OPEN;
+          native.fire(s.source, new SAFE_EVENT('open'), 'open');
+        });
+        return true;
+      }
+      try {
+        lines = native.headerLine('Accept', 'text/event-stream');
+        if (s.lastId !== '') lines += native.headerLine('Last-Event-ID', s.lastId);
+      } catch (e) { lines = native.headerLine('Accept', 'text/event-stream'); }
+      id = startRequest('GET', s.url, lines, null, function (error, status, finalUrl, headerText, buffer) {
+        var bytes;
+        if (s.connection !== c) return;
+        s.id = 0;
+        if (!headed) {
+          if (error !== 0) {
+            if (error === native.refusedError) { fail(s); return; }
+            s.failures++;
+            lost(s);
+            return;
+          }
+          if (!head(status, finalUrl, headerText)) return;
+        }
+        if (error === 0) {
+          bytes = new NET_UINT8_ARRAY(buffer);
+          if (bytes.length > fed) feed(s, c, SUBARRAY(bytes, fed));
+        }
+        if (s.connection === c) lost(s);
+      }, s.withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, 'no-store', function (kind, a, b, d, type) {
+        var bytes;
+        if (s.connection !== c) return;
+        if (kind === 0) {
+          if (!headed && type !== 2 && type !== 3) head(a, b, d);
+          return;
+        }
+        if (!headed) return;
+        bytes = new NET_UINT8_ARRAY(a);
+        fed += bytes.length;
+        feed(s, c, bytes);
+      }, undefined, false, false, /^blob:/i.test(s.url) ? native.objectUrlRecord(s.url) : null, true);
+      // A request that ended inside the call has its callback still to come; one refused at its head is cancelled.
+      if (s.connection === c) s.id = id;
+      else if (id !== undefined) native.cancel(id);
+    }
+    function EventSource(url) {
+      var self, s, init, text, address, protocol;
+      if (new.target === undefined) throw new SAFE_TYPE_ERROR(WHERE + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(WHERE + '1 argument required, but only 0 present.');
+      text = SAFE_STRING(url);
+      init = arguments[1];
+      if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR(WHERE + "The provided value is not of type 'EventSourceInit'.");
+      try { address = absoluteURL(text, apiBase()); } catch (e) {
+        throw new SAFE_DOM_EXCEPTION(WHERE + "Cannot open an EventSource to '" + text + "'. The URL is invalid.", 'SyntaxError');
+      }
+      self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
+      s = { source: self, url: address, withCredentials: !!(init && init.withCredentials), state: CONNECTING, id: 0, timer: 0,
+            connection: null, retry: FIRST_DELAY, failures: 0, lastId: '', idBuffer: '' };
+      WEAK_MAP_SET(STATES, self, s);
+      native.eventSources(1);
+      protocol = URL_PROTOCOL(new SAFE_URL(address));
+      if (protocol === 'http:' || protocol === 'https:' || protocol === 'data:' || protocol === 'blob:') connect(s);
+      else fail(s);
+      return self;
+    }
+    var proto = OBJECT_CREATE(SAFE_EVENT_TARGET.prototype);
+    var members = {
+      url: function () { return stateOf(this).url; },
+      withCredentials: function () { return stateOf(this).withCredentials; },
+      readyState: function () { return stateOf(this).state; }
+    };
+    ['url', 'withCredentials', 'readyState'].forEach(function (name) {
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, get: members[name], enumerable: true, configurable: true });
+    });
+    ownHandlers(proto, ['open', 'message', 'error']);
+    ['CONNECTING', 'OPEN', 'CLOSED'].forEach(function (name, i) {
+      OBJECT_DEFINE_PROPERTY(EventSource, name, { __proto__: null, value: i, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(proto, name, { __proto__: null, value: i, enumerable: true });
+    });
+    def(proto, 'close', { close() {
+      var s = stateOf(this);
+      if (s.state === CLOSED) return;
+      setClosed(s);
+      stop(s);
+    } }.close);
+    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: EventSource, writable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(EventSource, 'prototype', { __proto__: null, value: proto, writable: false });
+    Object.setPrototypeOf(EventSource, SAFE_EVENT_TARGET);
+    tag(EventSource, 'EventSource');
+    def(g, 'EventSource', EventSource);
   })();
 
   // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)

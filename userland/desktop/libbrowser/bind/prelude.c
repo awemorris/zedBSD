@@ -144,6 +144,7 @@ static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2340,7 +2341,8 @@ prelude_fire_event(
 		matches = vm_value_is_string(type) && vm_string_equal(event->type, (struct vm_string *)vm_value_as_cell(type));
 	if (!matches)
 		return vm_throw_type_error(realm, "fire: the event is not of the type the browser fires.");
-	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT)
+	if (event->interface != BIND_EVENT && event->interface != BIND_ERROR_EVENT && event->interface != BIND_SUBMIT_EVENT &&
+	    event->interface != BIND_MESSAGE_EVENT)
 		return vm_throw_type_error(realm, "fire: the event is not of an interface the browser fires.");
 
 	/* The browser's event is trusted. */
@@ -13175,6 +13177,7 @@ prelude_send(
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
+		request.event_source = vm_to_boolean(js_argument(args, count, 16));
 		request.blob = has_blob;
 		request.blob_bytes = blob_bytes;
 		request.blob_length = blob_length;
@@ -13221,6 +13224,33 @@ prelude_send(
 	wb_buffer_release(&policy);
 	wb_buffer_release(&blob_type);
 	return status;
+}
+
+/* eventSources(delta): counts an EventSource of the window that is opened (1) or closed (-1), for the page to keep. */
+static int
+prelude_event_sources(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int delta;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	delta = vm_value_as_int32(js_argument(args, count, 0));
+
+	/* The count never goes below none. */
+	if (delta > 0)
+		window->event_sources++;
+	else if (delta < 0 && window->event_sources != 0U)
+		window->event_sources--;
+
+	/* Succeeded: counted. */
+	return 0;
 }
 
 /* cancel(id): ends a request whose callback has not been called (the callback is dropped). */
@@ -14923,6 +14953,13 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "syncGet", 1, prelude_sync_get, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "syncGet", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "eventSources", 1, prelude_event_sources, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "eventSources", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The error of a request a policy refused, as the request's callback gets it. */
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "refusedError", vm_value_int32(EACCES), JS_BUILTIN_METHOD);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 	status = js_builtin_function(realm, "syncSend", 4, prelude_sync_send, NULL, &function);
