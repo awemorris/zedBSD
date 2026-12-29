@@ -37,6 +37,35 @@
 #define RDP_NEG_PROTO_RDP		0x00000000U
 #define RDP_NEG_PROTO_SSL		0x00000001U
 #define RDP_NEG_PROTO_HYBRID		0x00000002U
+#define RDP_NEG_PROTO_HYBRID_EX		0x00000008U
+
+/* Client security policy modes for rdp_client_config.security. */
+#define RDP_SECURITY_TLS		0U	/* TLS alone, as before */
+#define RDP_SECURITY_NLA_OR_TLS		1U	/* network level authentication when the server has it */
+#define RDP_SECURITY_NLA		2U	/* network level authentication only */
+
+/*
+ * High-level protocol failure categories reported by rdp_client_failure().
+ */
+enum rdp_failure_kind {
+	RDP_FAIL_NONE,
+	RDP_FAIL_NEGOTIATION,
+	RDP_FAIL_CREDSSP_VERSION,
+	RDP_FAIL_SERVER_KEY,
+	RDP_FAIL_SIGN_IN,
+	RDP_FAIL_ACCESS,
+	RDP_FAIL_LICENSE,
+	RDP_FAIL_GRAPHICS,
+	RDP_FAIL_PROTOCOL
+};
+
+/*
+ * First protocol failure recorded by the client, together with its wire code.
+ */
+struct rdp_failure {
+	enum rdp_failure_kind kind;
+	uint32_t code;
+};
 
 /* Graphics pipeline codec identifiers from MS-RDPEGFX. */
 #define RDP_GFX_CODEC_AVC420		0x000BU
@@ -150,6 +179,9 @@ struct rdp_client_config {
 	const char *user_name;
 	const char *password;
 	const char *client_name;
+	uint32_t security;
+	const char *server_name;	/* for the name of the service in the sign-in; NULL is empty */
+	uint32_t keyboard_layout;	/* 0 is 0x409 */
 };
 
 /*
@@ -171,12 +203,20 @@ struct rdp_client *rdp_client_create(const struct rdp_callbacks *cb,
 void rdp_client_destroy(struct rdp_client *client);
 int rdp_client_connect(struct rdp_client *client,
 		       const struct rdp_client_config *cfg);
+/* The server's certificate's public key, given before rdp_client_tls_established when NLA may be chosen. */
+int rdp_client_set_server_key(struct rdp_client *client,
+			      const uint8_t *certificate, size_t len);
 int rdp_client_tls_established(struct rdp_client *client);
 int rdp_client_feed(struct rdp_client *client, const uint8_t *data,
 		    size_t len);
 int rdp_client_needs_tls(const struct rdp_client *client);
 int rdp_client_is_connected(const struct rdp_client *client);
 int rdp_client_refusal(const struct rdp_client *client, uint32_t *code);
+/* The protocol the server chose, valid from on_tls_required on. */
+uint32_t rdp_client_selected_protocol(const struct rdp_client *client);
+/* The first failure that this side found. */
+void rdp_client_failure(const struct rdp_client *client,
+			struct rdp_failure *failure);
 int rdp_client_credentials_sent(const struct rdp_client *client);
 int rdp_client_disconnect(struct rdp_client *client);
 

@@ -335,6 +335,8 @@ API_HTML = '''<!DOCTYPE html><meta charset="utf-8"><script>
   // Exact 64 KiB succeeds; 64 KiB + 1 byte and multibyte UTF-8 over 64 KiB fail with TypeError.
   try {
     var ok64 = await fetch('/a', { method: 'POST', body: 'x'.repeat(65536), keepalive: true });
+    // The response comes out at its head; the budget is given back once its body has ended.
+    await ok64.arrayBuffer();
     report('exact-65536', ok64.status);
   } catch (e) {
     report('exact-65536', e.name);
@@ -364,7 +366,7 @@ API_HTML = '''<!DOCTYPE html><meta charset="utf-8"><script>
   } catch (e) {
     report('shared-second-fetch', e.name);
   }
-  await pSlow;
+  await (await pSlow).arrayBuffer();
   await new Promise(function (r) { setTimeout(r, 150); });
   try {
     var rAfter = await fetch('/a', { method: 'POST', body: 'x'.repeat(60000), keepalive: true });

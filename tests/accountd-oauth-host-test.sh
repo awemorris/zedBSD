@@ -147,7 +147,7 @@ COMMON="$A/https.c $A/provider.c $A/oauth.c $A/apple.c $A/records.c $A/key.c $A/
 
 # Compile store.c (SO_PEERCRED needs _GNU_SOURCE on host) and test-table.c pinned to the stub port and CA.
 # shellcheck disable=SC2086
-"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o"
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${OAUTH_PORT}U" "-DAC_TEST_CA=\"$C/ca.pem\"" \
 	-c "$ROOT/tests/accountd-test-table.c" -o "$RUN/test-table.o"

@@ -7,8 +7,8 @@
 
 /*
  * The library's operating system on zedBSD, Linux and FreeBSD (POSIX): the
- * wake is a pipe whose read end the dispatch polls, the lock a mutex, and
- * the threads POSIX threads.
+ * wake is a pipe whose read end the dispatch polls, the lock a mutex, the
+ * threads POSIX threads, and local socket peer credential queries.
  */
 
 #include "platform.h"
@@ -18,6 +18,8 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 #if defined(__FreeBSD__)
@@ -293,5 +295,61 @@ keiui_thread_name(
 	(void)pthread_setname_np(pthread_self(), name);
 #else
 	(void)name;
+#endif
+}
+
+/*
+ * Reports the effective user at the other end of a connected local socket.
+ *
+ * Returns 0 on success with *uid set, or an errno value on failure.
+ */
+int
+keiui_peer_uid(
+	int descriptor,
+	uid_t *uid)
+{
+#if defined(__linux__)
+	struct ucred credentials;
+	socklen_t size;
+	int status;
+	int error;
+
+	/* Queries the peer credentials recorded by the kernel for the socket. */
+	size = sizeof(credentials);
+	status = getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size);
+	if (status != 0) {
+		/* Falls back to EIO when the system left errno unset. */
+		error = errno;
+		if (error == 0)
+			error = EIO;
+
+		/* Reports why the peer's credentials could not be read. */
+		return error;
+	}
+
+	/* Stores the peer's effective user for the caller. */
+	*uid = credentials.uid;
+
+	/* Succeeded: the peer's effective user was read. */
+	return 0;
+#else
+	gid_t gid;
+	int status;
+	int error;
+
+	/* Queries the peer's effective user recorded by the kernel. */
+	status = getpeereid(descriptor, uid, &gid);
+	if (status != 0) {
+		/* Falls back to EIO when the system left errno unset. */
+		error = errno;
+		if (error == 0)
+			error = EIO;
+
+		/* Reports why the peer's effective user could not be read. */
+		return error;
+	}
+
+	/* Succeeded: the peer's effective user was read. */
+	return 0;
 #endif
 }

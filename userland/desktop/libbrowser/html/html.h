@@ -182,6 +182,13 @@ typedef int (*html_image_hook)(void *context, struct dom_element *image);
  */
 typedef int (*html_meta_hook)(void *context, struct dom_element *meta);
 
+/*
+ * What the parser calls when it closes a style element in the document's tree,
+ * its child text complete: the page judges it against Content-Security-Policy
+ * and queues its load or error event.  Runs no script.  Returns zero or ENOMEM.
+ */
+typedef int (*html_style_hook)(void *context, struct dom_element *style);
+
 /* The input stream (input.c). */
 void html_input_init(struct html_input *input);
 int html_input_append(struct html_input *input, const uint16_t *units, size_t length);
@@ -203,6 +210,7 @@ struct dom_element *html_parser_fragment_root(const struct html_parser *parser);
 void html_parser_set_script_hook(struct html_parser *parser, html_script_hook hook, void *context);
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);
+void html_parser_set_style_hook(struct html_parser *parser, html_style_hook hook, void *context);
 /* Marks the input as markup the browser made itself, whose own style attributes no policy is asked about. */
 void html_parser_set_own_markup(struct html_parser *parser);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);

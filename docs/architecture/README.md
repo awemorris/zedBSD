@@ -73,6 +73,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's style engine and shadow trees](browser-style.md): When a kept
   style engine is brought up to a document's changes and when it is made again,
   and the rules a change to it must keep.
+- [Calendar](calendar.md):
+  Calendar's standalone core library (time zones, recurrence, iCalendar
+  preservation, event models and alarms) and desktop/sync boundaries.
 
 ---
 

@@ -1270,6 +1270,10 @@ static const struct x64_form x64_forms[] = {
 	{ "fucomip", 2, { X64F_STI, X64F_ST0, X64F_NONE }, 0, 0x00, 0, 2, { 0xDF, 0xE8, 0x00 }, X64_PLUS_I, 0, -1, -1 },
 	{ "fnstcw", 1, { X64F_M16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD9, 0x00, 0x00 }, 7, -1, 0, -1 },
 	{ "fldcw", 1, { X64F_M16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD9, 0x00, 0x00 }, 5, -1, 0, -1 },
+	/* Values referenced: [SDM2] Vol.2 FNSTENV, FLDENV and FNCLEX instruction pages, Opcode tables (D9 /6, D9 /4, DB E2). */
+	{ "fnstenv", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD9, 0x00, 0x00 }, 6, -1, 0, -1 },
+	{ "fldenv", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xD9, 0x00, 0x00 }, 4, -1, 0, -1 },
+	{ "fnclex", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0xDB, 0xE2, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 
 	/* The terminating row. */
 	{ NULL, 0, { 0, 0, 0 }, 0, 0, 0, 0, { 0, 0, 0 }, 0, 0, 0, 0 }

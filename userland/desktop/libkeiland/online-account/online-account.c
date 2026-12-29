@@ -80,6 +80,7 @@ kl_online_accounts_open(
 
 	/* Where the daemon is, and whether the system has one at all. */
 	keiui_online_socket_path(made->path, sizeof(made->path), &overridden);
+	made->overridden = overridden;
 	missing = keiui_online_missing(made->path, overridden);
 	if (missing) {
 		free(made);

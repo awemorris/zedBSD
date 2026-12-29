@@ -53,6 +53,7 @@ static int gone_within(pid_t process, int milliseconds);
 #ifndef SLEEPING_WORKER
 static int has_descriptor_link(pid_t process, const char *target);
 static int parent_descriptors_ok(pid_t process, pid_t store, pid_t net);
+static int core_limit_zero(pid_t process);
 static int ask_list_ok(int descriptor, uint32_t request);
 static int send_apple_sign_in(int descriptor, uint32_t request);
 static pid_t wait_worker(pid_t net);
@@ -297,6 +298,52 @@ parent_descriptors_ok(
 		return 0;
 
 	/* Succeeded: descriptor layout matches the life pipe contract. */
+	return 1;
+}
+
+/* Reports whether /proc/<pid>/limits shows soft and hard core file size limits both equal to 0. */
+static int
+core_limit_zero(
+	pid_t process)
+{
+	char path[64];
+	char line[256];
+	char soft[32];
+	char hard[32];
+	FILE *file;
+	int parsed;
+	int soft_diff;
+	int hard_diff;
+	int match;
+
+	/* Opens the process limits table in /proc. */
+	(void)snprintf(path, sizeof(path), "/proc/%ld/limits", (long)process);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+
+	/* Searches for the Max core file size row and checks both soft and hard fields. */
+	match = 0;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		soft_diff = strncmp(line, "Max core file size", 18U);
+		if (soft_diff != 0)
+			continue;
+		parsed = sscanf(line + 18, " %31s %31s", soft, hard);
+		if (parsed == 2) {
+			soft_diff = strcmp(soft, "0");
+			hard_diff = strcmp(hard, "0");
+			if (soft_diff == 0 && hard_diff == 0)
+				match = 1;
+		}
+		break;
+	}
+	(void)fclose(file);
+
+	/* Reports whether both core limits were zero. */
+	if (match == 0)
+		return 0;
+
+	/* Succeeded: soft and hard core limits are both 0. */
 	return 1;
 }
 
@@ -1173,6 +1220,9 @@ daemon_life(
 		sleep_milliseconds(200);
 		find_children(process, directory, &store, &net);
 		CHECK(parent_descriptors_ok(process, store, net));
+		CHECK(core_limit_zero(process));
+		CHECK(core_limit_zero(store));
+		CHECK(core_limit_zero(net));
 		CHECK(waitpid(process, &status, WNOHANG) == 0);
 
 		/*

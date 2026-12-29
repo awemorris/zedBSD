@@ -295,6 +295,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/storage/files.c \
 	$(LIBBROWSER_DIR)/storage/queue.c \
 	$(LIBBROWSER_DIR)/storage/instance.c \
+	$(LIBBROWSER_DIR)/storage/indexed-key.c \
+	$(LIBBROWSER_DIR)/storage/indexed-value.c \
 	$(LIBBROWSER_DIR)/page/page.c \
 	$(LIBBROWSER_DIR)/page/transition.c \
 	$(LIBBROWSER_DIR)/page/link.c \
@@ -333,6 +335,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/frames.c \
 	$(LIBBROWSER_DIR)/view/remote.c \
 	$(LIBBROWSER_DIR)/view/ports.c \
+	$(LIBBROWSER_DIR)/view/opener.c \
 	$(LIBBROWSER_DIR)/view/worker.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \

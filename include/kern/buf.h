@@ -170,6 +170,8 @@ struct buf_reserve_use {
 	enum buf_reserve_share share;
 	/* The lines taken since the use began. */
 	unsigned taken;
+	/* The leaf disk whose lines the thread does not wait for memory for, or NULL. */
+	const struct disk *no_wait;
 	/* The thread's use before this one. */
 	struct buf_reserve_use *outer;
 };
@@ -207,6 +209,15 @@ buf_reserve_enter(
 	struct buf_reserve_use *use,
 	struct buf_reserve *reserve,
 	enum buf_reserve_share share);
+
+/*
+ * Enters what the thread could take before, waiting for memory for no line
+ * of this one disk; for a caller that can read the disk without a line.
+ */
+void
+buf_reserve_no_wait(
+	struct buf_reserve_use *use,
+	struct disk *disk);
 
 /* Ends a use buf_reserve_enter() began and restores the one before it. */
 void

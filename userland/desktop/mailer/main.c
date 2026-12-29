@@ -61,6 +61,22 @@
 /* The desktop's setting that lets the browser hear the sign-in codes (ws169-p002). */
 #define ML_CODES_SETTING	"mail.codes.browser"
 
+/* First and subsequent delays before retrying unreadable saved passwords, in us. */
+#define ML_PASSWORD_RETRY_FIRST_US	(30ULL * 1000000ULL)
+#define ML_PASSWORD_RETRY_NEXT_US	(5ULL * 60ULL * 1000000ULL)
+
+/* Status shown while one or more accounts have an unreadable saved password. */
+#define ML_PASSWORDS_UNREAD_TEXT	"The saved passwords could not be read. Mail will try again."
+
+/* Status shown while one or more accounts have no saved password. */
+#define ML_PASSWORD_MISSING_TEXT	"The account has no saved password. Enter it in Edit Account."
+
+/* Notice shown when an account's password could not be saved. */
+#define ML_PASSWORD_SAVE_FAILED_TEXT	"The password could not be saved. Mail will ask for it again after it is closed."
+
+/* Notice shown when removing an account failed to erase its saved password. */
+#define ML_PASSWORD_ERASE_FAILED_TEXT	"The account is removed, but its saved password could not be erased."
+
 /*
  * The window's state: the application, the window and its input, the
  * frame (its pixels, size and canvas), the text and the style, the view,
@@ -105,11 +121,14 @@ struct ml_window {
 	/*
 	 * The servers: the thread (NULL when it could not start), the folder
 	 * the accounts are kept in, the account a Sign In tried (taken when it
-	 * works), and the desktop's settings (NULL without them).
+	 * works), the next monotonic time (kl_clock_us) to retry unreadable
+	 * saved passwords (0 when none is scheduled), and the desktop's
+	 * settings (NULL without them).
 	 */
 	struct ml_sync *sync;
 	char folder[ML_PATH_MAX];
 	struct ml_account_config pending;
+	uint64_t password_retry_at;
 	struct kl_settings *settings;
 
 	/*
@@ -160,6 +179,8 @@ static double ml_units(unsigned scale, double pixels);
 static int ml_pixel(int units, unsigned scale);
 static void ml_logical_size(struct ml_window *mailer);
 static void ml_part_pixels(const struct ml_window *mailer, const struct kl_rect *logical, unsigned count, struct kl_rect *pixels);
+static void ml_panes_report(struct ml_window *mailer);
+static void ml_panes_save(struct ml_window *mailer, uint64_t now_us, int all);
 static void ml_draw(struct ml_window *mailer, uint64_t now_us);
 static int ml_wait(const struct ml_window *mailer, uint64_t now_us);
 static void ml_servers_start(struct ml_window *mailer);
@@ -170,6 +191,9 @@ static void ml_request_send(struct ml_window *mailer);
 static void ml_request_move(struct ml_window *mailer, long index, enum ml_folder to_folder);
 static void ml_request_sign_in(struct ml_window *mailer);
 static void ml_refresh_all(struct ml_window *mailer);
+static int ml_retry_passwords(struct ml_window *mailer, int *recovered_accounts);
+static int ml_any_password_unread(void);
+static int ml_any_password_missing(void);
 static void ml_status_time(struct ml_window *mailer, const char *what);
 static void ml_codes_changed(void *data, const char *key, const char *value, unsigned flags);
 static void ml_sync_begin(struct ml_window *mailer);
@@ -305,8 +329,15 @@ main(
 	/* The accounts, the desktop's settings and the thread that gets the mail. */
 	ml_servers_start(&mailer);
 
+	/* Loads saved pane widths before the first frame is drawn. */
+	pn_keep_load(&mailer.view.panes, "mailer");
+
 	/* The loop until the window closes. */
 	status = ml_loop(&mailer, timeout);
+
+	/* Logs any remaining drag report and saves pending pane widths before exit. */
+	ml_panes_report(&mailer);
+	ml_panes_save(&mailer, kl_clock_us(), 1);
 
 	/* Everything goes: the thread first (it ends its sessions), the chooser, then the window. */
 	ml_sync_stop(mailer.sync);
@@ -322,6 +353,7 @@ main(
 	kl_app_close(mailer.app);
 	ml_view_release(&mailer.view);
 	kl_text_close(&mailer.text);
+	explicit_bzero(&mailer.pending, sizeof(mailer.pending));
 	ml_store_release();
 
 	/* Reports how the loop ended. */
@@ -416,6 +448,7 @@ ml_loop(
 	struct kl_app_event event;
 	uint64_t started;
 	uint64_t now;
+	unsigned pane_flags;
 	int redated;
 	int status;
 	int taken;
@@ -519,8 +552,23 @@ ml_loop(
 			mailer->dirty = 1;
 		}
 
+		/* Advances pane timers (delayed saves, watch timeout, Enter/Space redraw). */
+		pane_flags = pn_tick(&mailer->view.panes, mailer->ui, now);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			mailer->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			mailer->lit_changed = 1;
+
+		/* Retries unreadable saved passwords once the scheduled delay elapses. */
+		if (mailer->password_retry_at != 0U && now >= mailer->password_retry_at)
+			(void)ml_retry_passwords(mailer, NULL);
+
 		/* A frame. */
 		ml_draw(mailer, now);
+
+		/* Logs any completed drag report and saves due pane widths. */
+		ml_panes_report(mailer);
+		ml_panes_save(mailer, kl_clock_us(), 0);
 
 		/* What the frame's buttons asked. */
 		ml_requests(mailer);
@@ -537,8 +585,24 @@ ml_input(
 	const struct kl_window_event *event)
 {
 	struct kl_ui *ui;
+	unsigned pane_flags;
 	int redraw;
 	int taken;
+
+	/* Lets the panes handle gap input first; ends any active drag while a question shows. */
+	if (mailer->view.question != ML_QUESTION_NONE) {
+		pane_flags = pn_let_go(&mailer->view.panes, mailer->ui);
+	} else {
+		pane_flags = pn_input(&mailer->view.panes, mailer->ui, event, mailer->scale);
+	}
+
+	/* Applies pane redraw requests and stops early if the panes consumed the event. */
+	if ((pane_flags & PN_WHOLE) != 0U)
+		mailer->dirty = 1;
+	if ((pane_flags & PN_PART) != 0U)
+		mailer->lit_changed = 1;
+	if ((pane_flags & PN_TOOK) != 0U)
+		return;
 
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
@@ -712,9 +776,13 @@ ml_draw(
 	struct kl_glass_panel panels[ML_PANELS_MAX];
 	struct kl_event event;
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
+	uint64_t draw_started;
+	uint64_t draw_ended;
+	unsigned pane_flags;
 	unsigned part_count;
 	unsigned index;
 	size_t count;
+	int whole;
 	int status;
 	int error;
 	int taken;
@@ -752,6 +820,12 @@ ml_draw(
 			part_count = 0;
 	}
 	mailer->lit_changed = 0;
+
+	/* Records when drawing begins and whether this frame draws the whole window. */
+	draw_started = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U)
+		whole = 1;
 
 	/* The view, all of it. */
 	mailer->dirty = 0;
@@ -816,11 +890,24 @@ ml_draw(
 	if (mailer->present_busy)
 		mailer->dirty = 1;
 
+	/* Reports frame duration from before drawing through present for drag pacing. */
+	draw_ended = kl_clock_us();
+	pn_drawn(&mailer->view.panes, draw_started, draw_ended, whole);
+
 	/* The keys no widget took, and the input that met no widget. */
 	for (;;) {
 		taken = kl_ui_take(mailer->ui, &event);
 		if (!taken)
 			break;
+
+		/* Lets a focused pane gap take navigation and reset keys before the view. */
+		pane_flags = pn_key(&mailer->view.panes, mailer->ui, &event, draw_ended);
+		if ((pane_flags & PN_WHOLE) != 0U)
+			mailer->dirty = 1;
+		if ((pane_flags & PN_PART) != 0U)
+			mailer->lit_changed = 1;
+		if ((pane_flags & PN_TOOK) != 0U)
+			continue;
 
 		/* A key is the view's; it draws again. */
 		if (event.kind == KL_EVENT_KEY) {
@@ -840,7 +927,9 @@ ml_wait(
 	const struct ml_window *mailer,
 	uint64_t now_us)
 {
+	uint64_t retry_left;
 	int pace;
+	int pane_wait;
 	int wait;
 
 	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes, ws210-p014 F2.6). */
@@ -862,6 +951,20 @@ ml_wait(
 	wait = ml_view_wait(&mailer->view, now_us);
 	if (wait < 0 || wait > ML_IDLE_MS)
 		wait = ML_IDLE_MS;
+
+	/* Wakes in time for a pending pane redraw or delayed keyboard save. */
+	pane_wait = pn_wait(&mailer->view.panes, now_us);
+	if (pane_wait >= 0 && pane_wait < wait)
+		wait = pane_wait;
+
+	/* Wakes promptly when a scheduled password retry is due. */
+	if (mailer->password_retry_at != 0U) {
+		if (now_us >= mailer->password_retry_at)
+			return 0;
+		retry_left = (mailer->password_retry_at - now_us + 999U) / 1000U;
+		if (retry_left < (uint64_t)wait)
+			wait = (int)retry_left;
+	}
 
 	/* The compositor's answer, waited for at most so long. */
 	if (pace > 0 && pace < wait)
@@ -894,6 +997,7 @@ ml_servers_start(
 		ml_log("ACCOUNTS failed error=%d", error);
 	for (index = 0; index < count; index++)
 		(void)ml_store_add_account(&accounts[index]);
+	explicit_bzero(accounts, sizeof(accounts));
 	ml_log("ACCOUNTS count=%zu", count);
 	if (count == 0U)
 		mailer->view.adding = 1;
@@ -917,6 +1021,8 @@ ml_sync_begin(
 {
 	const struct ml_account_config *accounts;
 	size_t count;
+	int unread;
+	int missing;
 	int error;
 
 	/* The thread. */
@@ -929,9 +1035,21 @@ ml_sync_begin(
 		return;
 	}
 
-	/* The thread gets every account's mail first by itself. */
-	if (count != 0U)
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
+	/* Shows the password status while any account lacks a usable saved password. */
+	unread = ml_any_password_unread();
+	missing = ml_any_password_missing();
+	if (unread) {
+		if (mailer->password_retry_at == 0U)
+			mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_FIRST_US;
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
+	} else {
+		mailer->password_retry_at = 0U;
+		if (missing) {
+			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
+		} else if (count != 0U) {
+			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
+		}
+	}
 }
 
 /*
@@ -988,6 +1106,8 @@ ml_results(
 	size_t count;
 	int taken;
 	int index;
+	int unread;
+	int missing;
 	int error;
 
 	/* Each result. */
@@ -1004,7 +1124,15 @@ ml_results(
 			break;
 		case ML_RESULT_REFRESHED:
 			ml_log("REFRESHED account=%d", result.account);
-			ml_status_time(mailer, "Updated");
+			unread = ml_any_password_unread();
+			missing = ml_any_password_missing();
+			if (unread) {
+				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
+			} else if (missing) {
+				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
+			} else {
+				ml_status_time(mailer, "Updated");
+			}
 			break;
 		case ML_RESULT_SENT:
 			ml_log("SENT account=%d", result.account);
@@ -1016,21 +1144,32 @@ ml_results(
 			/* The account that worked: kept, shown, and its mail got. */
 			config = mailer->pending;
 			index = ml_store_add_account(&config);
+			explicit_bzero(&config, sizeof(config));
 			ml_log("SIGNED-IN account=%d", index);
 			(void)ml_accounts(&count);
 			if (index >= 0) {
 				error = ml_accounts_save(mailer->folder, ml_accounts(&count), count);
-				if (error != 0)
+				if (error != 0) {
 					ml_log("ACCOUNTS save-failed error=%d", error);
+					ml_view_notice(&mailer->view, ML_PASSWORD_SAVE_FAILED_TEXT, kl_clock_us());
+				}
 				mailer->view.account = index;
 				mailer->view.folder = ML_INBOX;
 				mailer->view.selected = -1;
 				mailer->view.adding = 0;
-				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
+				unread = ml_any_password_unread();
+				missing = ml_any_password_missing();
+				if (unread) {
+					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
+				} else if (missing) {
+					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
+				} else {
+					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
+				}
 			}
 
 			/* The tried account is not needed after (its password goes). */
-			memset(&mailer->pending, 0, sizeof(mailer->pending));
+			explicit_bzero(&mailer->pending, sizeof(mailer->pending));
 			break;
 		case ML_RESULT_CHECKED:
 			/* An account's new settings work: taken. */
@@ -1323,8 +1462,8 @@ ml_request_sign_in(
 	job.config = config;
 	mailer->pending = config;
 	error = ml_sync_queue(mailer->sync, &job);
-	memset(&config, 0, sizeof(config));
-	memset(&job, 0, sizeof(job));
+	explicit_bzero(&config, sizeof(config));
+	explicit_bzero(&job, sizeof(job));
 	if (error != 0)
 		return;
 	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Signing in...");
@@ -1368,8 +1507,8 @@ ml_request_check(
 	job.config = config;
 	mailer->pending = config;
 	error = ml_sync_queue(mailer->sync, &job);
-	memset(&config, 0, sizeof(config));
-	memset(&job, 0, sizeof(job));
+	explicit_bzero(&config, sizeof(config));
+	explicit_bzero(&job, sizeof(job));
 	if (error != 0)
 		return;
 	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Checking the account...");
@@ -1456,17 +1595,19 @@ ml_edited(
 	/* Its new settings, its old messages gone. */
 	(void)ml_store_set_account(index, &mailer->pending);
 	ml_store_drop_messages(index);
-	memset(&mailer->pending, 0, sizeof(mailer->pending));
+	explicit_bzero(&mailer->pending, sizeof(mailer->pending));
 
-	/* Kept on the disk; a changed address's password forgotten. */
+	/* Kept on the disk; a changed address's password forgotten only when the save succeeded. */
 	accounts = ml_accounts(&count);
 	error = ml_accounts_save(mailer->folder, accounts, count);
-	if (error != 0)
+	if (error != 0) {
 		ml_log("ACCOUNTS save-failed error=%d", error);
-	same = strcmp(old.address, accounts[index].address);
-	if (same != 0)
-		(void)ml_secret_save(mailer->folder, old.address, "");
-	memset(&old, 0, sizeof(old));
+	} else {
+		same = strcmp(old.address, accounts[index].address);
+		if (same != 0)
+			(void)ml_secret_save(mailer->folder, old.address, "");
+	}
+	explicit_bzero(&old, sizeof(old));
 
 	/* The view: the form closed and emptied (the password goes from it), the account's inbox. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
@@ -1474,7 +1615,13 @@ ml_edited(
 	mailer->view.folder = ML_INBOX;
 	mailer->view.selected = -1;
 	ml_log("EDITED account=%d", index);
-	ml_view_notice(&mailer->view, "The account is changed.", kl_clock_us());
+
+	/* Notifies the user whether the updated account and its password were saved. */
+	if (error != 0) {
+		ml_view_notice(&mailer->view, ML_PASSWORD_SAVE_FAILED_TEXT, kl_clock_us());
+	} else {
+		ml_view_notice(&mailer->view, "The account is changed.", kl_clock_us());
+	}
 
 	/* Its mail got again. */
 	ml_servers_restart(mailer);
@@ -1493,6 +1640,7 @@ ml_remove_account(
 	const struct ml_account_config *accounts;
 	size_t count;
 	int error;
+	int erase_error;
 
 	/* The account. */
 	accounts = ml_accounts(&count);
@@ -1510,7 +1658,9 @@ ml_remove_account(
 	error = ml_accounts_save(mailer->folder, accounts, count);
 	if (error != 0)
 		ml_log("ACCOUNTS save-failed error=%d", error);
-	(void)ml_secret_save(mailer->folder, address, "");
+	erase_error = ml_secret_save(mailer->folder, address, "");
+	if (erase_error != 0)
+		ml_log("ACCOUNTS secret-erase-failed error=%d", erase_error);
 
 	/* The view: the form closed and emptied, the first account's inbox, or the form of a new one when none is left. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
@@ -1520,7 +1670,13 @@ ml_remove_account(
 	if (count == 0U)
 		mailer->view.adding = 1;
 	ml_log("REMOVED account=%d count=%zu", index, count);
-	ml_view_notice(&mailer->view, "The account is removed.", kl_clock_us());
+
+	/* Notifies the user whether the removed account's saved password was erased. */
+	if (erase_error != 0) {
+		ml_view_notice(&mailer->view, ML_PASSWORD_ERASE_FAILED_TEXT, kl_clock_us());
+	} else {
+		ml_view_notice(&mailer->view, "The account is removed.", kl_clock_us());
+	}
 
 	/* The thread without it. */
 	ml_servers_restart(mailer);
@@ -1623,7 +1779,7 @@ ml_trust(
 		error = 0;
 		if (mailer->sync != NULL)
 			error = ml_sync_queue(mailer->sync, &job);
-		memset(&job, 0, sizeof(job));
+		explicit_bzero(&job, sizeof(job));
 		mailer->trust_fingerprint[0] = '\0';
 		ml_log("TRUST trusted=1 account=-1 error=%d", error);
 		return;
@@ -1641,7 +1797,7 @@ ml_trust(
 
 	/* Kept, on the disk too. */
 	(void)ml_store_set_account(mailer->trust_account, &config);
-	memset(&config, 0, sizeof(config));
+	explicit_bzero(&config, sizeof(config));
 	accounts = ml_accounts(&count);
 	error = ml_accounts_save(mailer->folder, accounts, count);
 	if (error != 0)
@@ -1690,27 +1846,178 @@ ml_draw_question(
 		mailer->dirty = 1;
 }
 
-/* Asks the thread for every account's mail. */
+/* Asks the thread for every account's mail, retrying unread passwords first. */
 static void
 ml_refresh_all(
 	struct ml_window *mailer)
 {
+	int recovered[ML_ACCOUNTS_MAX];
 	struct ml_job job;
 	size_t count;
 	size_t index;
+	int unread;
+	int missing;
 
-	/* Each account. */
+	/* Retries loading saved passwords first; recovered accounts receive ML_JOB_PASSWORD directly. */
+	(void)ml_retry_passwords(mailer, recovered);
+
+	/* Refreshes each account that was not already handed a recovered password. */
 	(void)ml_accounts(&count);
 	for (index = 0; index < count; index++) {
+		if (recovered[index])
+			continue;
 		memset(&job, 0, sizeof(job));
 		job.kind = ML_JOB_REFRESH;
 		job.account = (int)index;
 		(void)ml_sync_queue(mailer->sync, &job);
 	}
 
-	/* The status while it works. */
-	if (count != 0U)
+	/* Preserves the password status message while any account lacks a usable password. */
+	unread = ml_any_password_unread();
+	missing = ml_any_password_missing();
+	if (unread) {
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
+	} else if (missing) {
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
+	} else if (count != 0U) {
 		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
+	}
+}
+
+/*
+ * Retries loading saved passwords for accounts marked unreadable and hands
+ * recovered accounts to the sync thread via ML_JOB_PASSWORD without restarting
+ * it.  Returns 1 if at least one account recovered, 0 otherwise.
+ */
+static int
+ml_retry_passwords(
+	struct ml_window *mailer,
+	int *recovered_accounts)
+{
+	const struct ml_account_config *accounts;
+	struct ml_account_config retry[ML_ACCOUNTS_MAX];
+	int indices[ML_ACCOUNTS_MAX];
+	struct ml_job job;
+	size_t count;
+	size_t retry_count;
+	size_t index;
+	int recovered;
+	int unread;
+	int missing;
+	int error;
+
+	/* Clears the caller's optional recovered-account table. */
+	if (recovered_accounts != NULL) {
+		for (index = 0; index < ML_ACCOUNTS_MAX; index++)
+			recovered_accounts[index] = 0;
+	}
+
+	/* Stops periodic retries once no account has password_unread set. */
+	unread = ml_any_password_unread();
+	if (!unread) {
+		mailer->password_retry_at = 0U;
+		return 0;
+	}
+
+	/* Collects only accounts currently marked unreadable so working passwords stay untouched. */
+	accounts = ml_accounts(&count);
+	retry_count = 0;
+	for (index = 0; index < count && retry_count < ML_ACCOUNTS_MAX; index++) {
+		if (!accounts[index].password_unread)
+			continue;
+		retry[retry_count] = accounts[index];
+		indices[retry_count] = (int)index;
+		retry_count++;
+	}
+
+	/* Attempts to read the missing passwords again. */
+	error = ml_accounts_passwords(mailer->folder, retry, retry_count);
+	if (error != 0)
+		ml_log("ACCOUNTS passwords-failed error=%d", error);
+
+	/* Stores recovered accounts and hands them to the running sync thread without restarting it. */
+	recovered = 0;
+	for (index = 0; index < retry_count; index++) {
+		if (retry[index].password_unread)
+			continue;
+		(void)ml_store_set_account(indices[index], &retry[index]);
+		recovered = 1;
+		if (recovered_accounts != NULL)
+			recovered_accounts[indices[index]] = 1;
+		if (mailer->sync != NULL) {
+			memset(&job, 0, sizeof(job));
+			job.kind = ML_JOB_PASSWORD;
+			job.account = indices[index];
+			job.config = retry[index];
+			error = ml_sync_queue(mailer->sync, &job);
+			explicit_bzero(&job, sizeof(job));
+			if (error != 0)
+				ml_log("SYNC password-queue error=%d", error);
+		}
+	}
+
+	/* Wipes the temporary password copies. */
+	explicit_bzero(retry, sizeof(retry));
+
+	/* Schedules the next periodic retry while any account stays unreadable and updates status. */
+	unread = ml_any_password_unread();
+	missing = ml_any_password_missing();
+	if (unread) {
+		mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_NEXT_US;
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
+	} else {
+		mailer->password_retry_at = 0U;
+		if (missing) {
+			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
+		} else if (recovered) {
+			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
+		}
+	}
+
+	/* Redraws the window when at least one account recovered. */
+	if (recovered)
+		mailer->dirty = 1;
+
+	/* Reports whether any account recovered. */
+	return recovered;
+}
+
+/* Reports whether any account in the store has an unreadable saved password. */
+static int
+ml_any_password_unread(void)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	size_t index;
+
+	/* Inspects every stored account's flag. */
+	accounts = ml_accounts(&count);
+	for (index = 0; index < count; index++) {
+		if (accounts[index].password_unread)
+			return 1;
+	}
+
+	/* Every account's password is available or confirmed absent. */
+	return 0;
+}
+
+/* Reports whether any account in the store has no saved password (confirmed absent). */
+static int
+ml_any_password_missing(void)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	size_t index;
+
+	/* Inspects every stored account that is not marked unreadable. */
+	accounts = ml_accounts(&count);
+	for (index = 0; index < count; index++) {
+		if (!accounts[index].password_unread && accounts[index].password[0] == '\0')
+			return 1;
+	}
+
+	/* Every readable account has a non-empty password. */
+	return 0;
 }
 
 /* Sets the status to a word and the time now ("Updated 09:41"). */
@@ -2227,4 +2534,43 @@ ml_part_pixels(
 		pixels[index].width = right > left ? right - left : 0;
 		pixels[index].height = bottom > top ? bottom - top : 0;
 	}
+}
+
+/* Logs one summary line when a pane drag has finished. */
+static void
+ml_panes_report(
+	struct ml_window *mailer)
+{
+	struct pn_report report;
+	int ready;
+
+	/* Takes at most one pending drag summary. */
+	ready = pn_take_report(&mailer->view.panes, &report);
+	if (ready == 0)
+		return;
+
+	/* Writes the drag timing summary to the application log. */
+	ml_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+	       report.index,
+	       report.from,
+	       report.to,
+	       report.way,
+	       report.frames,
+	       (unsigned long long)report.longest_us,
+	       (unsigned long long)report.whole_us);
+}
+
+/* Saves due pane width changes to the application's settings file, logging any failure. */
+static void
+ml_panes_save(
+	struct ml_window *mailer,
+	uint64_t now_us,
+	int all)
+{
+	int error;
+
+	/* Writes due widths; returns immediately when nothing is pending. */
+	error = pn_keep_save(&mailer->view.panes, "mailer", now_us, all);
+	if (error != 0)
+		ml_log("PANES save-failed error=%d", error);
 }

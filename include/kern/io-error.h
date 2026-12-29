@@ -16,6 +16,7 @@
 struct io_error_state {
 	atomic_uint_t guard;
 	uint64_t sequence;
+	uint64_t seen;
 	int error;
 };
 
@@ -29,6 +30,9 @@ struct io_error_snapshot {
 void io_error_record(struct io_error_state *state, int error);
 void io_error_snapshot(struct io_error_state *state, struct io_error_snapshot *snapshot);
 int io_error_observe(const struct io_error_snapshot *snapshot, volatile uint64_t *cursor);
+void io_error_told(struct io_error_state *state, uint64_t sequence);
+uint64_t io_error_open(struct io_error_state *state);
+int io_error_passes(int error);
 #endif
 
 #endif

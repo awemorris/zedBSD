@@ -55,6 +55,34 @@ struct rdp_buf;
 #define RDP_NTLM_AV_MAX_BYTES		(16U * 1024U)
 #define RDP_NTLM_AV_MAX_COUNT		64U
 
+/* Negotiate flags advertised by the NTLMv2 client (MS-NLMP 2.2.2.5). */
+#define RDP_NTLM_CLIENT_NEG_FLAGS	0xE2088235U
+
+/* Minimum flags required in a server CHALLENGE_MESSAGE. */
+#define RDP_NTLM_REQUIRED_CHAL_FLAGS	(RDP_NTLM_FLAG_UNICODE | \
+					 RDP_NTLM_FLAG_SIGN | \
+					 RDP_NTLM_FLAG_SEAL | \
+					 RDP_NTLM_FLAG_NTLM | \
+					 RDP_NTLM_FLAG_EXT_SESSION_SEC | \
+					 RDP_NTLM_FLAG_TARGET_INFO | \
+					 RDP_NTLM_FLAG_128 | \
+					 RDP_NTLM_FLAG_KEY_EXCH)
+
+/*
+ * Decoded NTLMv2 CHALLENGE_MESSAGE fields (MS-NLMP 2.2.1.2).
+ *
+ * target_info references the validated AV_PAIR bytes (up to MsvAvEOL) inside
+ * the caller's CHALLENGE message buffer.
+ */
+struct rdp_ntlm_challenge {
+	uint32_t flags;
+	uint8_t server_challenge[8];
+	const uint8_t *target_info;
+	size_t target_info_len;
+	int has_timestamp;
+	uint8_t timestamp[8];
+};
+
 /*
  * Direction of an NTLM2 sealed message stream (MS-NLMP 3.4.5).
  */
@@ -115,5 +143,19 @@ void rdp_ntlm_seal_wipe(struct rdp_ntlm_seal *seal);
 int rdp_ntlm_read_secbuf(const uint8_t *msg, size_t msg_len, size_t hdr_off,
 			 const uint8_t **out_ptr, size_t *out_len);
 int rdp_ntlm_validate_av_pairs(const uint8_t *av, size_t av_len, size_t *out_consumed);
+int rdp_ntlm_encode_negotiate(struct rdp_buf *out);
+int rdp_ntlm_decode_challenge(const uint8_t *msg, size_t len,
+			      struct rdp_ntlm_challenge *out);
+void rdp_ntlm_split_user(const char *domain, const char *user,
+			 char *out_domain, size_t domain_cap,
+			 char *out_user, size_t user_cap);
+int rdp_ntlm_encode_authenticate(const struct rdp_ntlm_challenge *chal,
+				 const char *domain, const char *user,
+				 const char *password, const char *server_name,
+				 const uint8_t channel_binding[16],
+				 const uint8_t *neg_msg, size_t neg_len,
+				 const uint8_t *chal_msg, size_t chal_len,
+				 struct rdp_buf *out,
+				 uint8_t out_exported_key[16]);
 
 #endif

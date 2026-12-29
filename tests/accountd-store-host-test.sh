@@ -39,13 +39,19 @@ OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/oauth.c $A/apple.c $ROOT/userlan
 
 # The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 # shellcheck disable=SC2086
-"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o"
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store.o"
+# Short frame limit build for the incomplete-frame timeout scenario.
+# shellcheck disable=SC2086
+"$CC" $FLAGS -D_GNU_SOURCE -DAC_FRAME_MS=300 $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store-short.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${CLOSED_PORT}U" "-DAC_TEST_IMAP_PORT=${CLOSED_PORT}U" \
 	-c "$ROOT/tests/accountd-test-table.c" -o "$OUT/test-table.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH "$OUT/test-table.o" $FILES \
 	-o "$OUT/accountd" -lssl -lcrypto
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store-short.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH "$OUT/test-table.o" $FILES \
+	-o "$OUT/accountd-short-frame" -lssl -lcrypto
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-seed.c" $FILES -o "$OUT/accountd-seed" -lcrypto
 # shellcheck disable=SC2086
@@ -55,7 +61,7 @@ OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/oauth.c $A/apple.c $ROOT/userlan
 
 # A short path: a socket's name has little room.
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
-mkdir "$RUN/d" "$RUN/s" "$RUN/a" "$RUN/c" "$RUN/f"
+mkdir "$RUN/d" "$RUN/s" "$RUN/a" "$RUN/c" "$RUN/t" "$RUN/f"
 failed=0
 # A little quarantine, so that the fuzz run's memory shows growth of the daemon's own.
 ASAN_OPTIONS=quarantine_size_mb=4
@@ -70,6 +76,7 @@ scenario direct "$RUN/d"
 scenario secrets "$OUT/accountd" "$RUN/s"
 scenario accounts "$OUT/accountd" "$OUT/accountd-seed" "$RUN/a"
 scenario connections "$OUT/accountd" "$RUN/c"
+scenario frame_timeout "$OUT/accountd-short-frame" "$RUN/t"
 scenario fuzz "$OUT/accountd" "$RUN/f"
 
 # No daemon reported a fault, and no secret of the tests reached a log.

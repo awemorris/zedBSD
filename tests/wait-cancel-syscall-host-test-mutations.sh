@@ -123,6 +123,27 @@ mutate wm10 '			curthread->signal_interrupted = 1;
 
 			/* Waits on' '
 			/* Waits on'
+# wm11: a sigreturn killed while it waited for memory returns to user mode.
+mutate wm11 '	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+' ''
+# wm12: a system call starts with what the one before it slept for memory.
+mutate wm12 '		thread->vm_shortage_slept = 0;
+' '		thread->vm_shortage_slept += 0;
+'
+# wm13: a call restarted after its handler keeps what the sigreturn slept.
+mutate wm13 '			thread->vm_shortage_slept = 0;
+			continue;' '			continue;'
+# wm14: a call run again after the stop of another thread starts afresh.
+mutate wm14 '			if (result == -EINTR) {
+				syscall_restart_prepare_stop(thread);' '			if (result == -EINTR) {
+				thread->vm_shortage_slept = 0;
+				syscall_restart_prepare_stop(thread);'
+# wm15: a call run again after its own stop starts afresh.
+mutate wm15 '			    thread->signal_interrupted) {
+				syscall_restart_prepare_stop(thread);' '			    thread->signal_interrupted) {
+				thread->vm_shortage_slept = 0;
+				syscall_restart_prepare_stop(thread);'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

@@ -27,6 +27,54 @@ static const uint8_t NTLM_OID[10] = {
 	0x2BU, 0x06U, 0x01U, 0x04U, 0x01U, 0x82U, 0x37U, 0x02U, 0x02U, 0x0AU
 };
 
+/*
+ * X.509 signature algorithm OID to RFC 5929 section 4.1 digest mapping.
+ *
+ * Digest selector values: 256 = SHA-256 (also used for MD5 and SHA-1
+ * signatures per RFC 5929 section 4.1), 384 = SHA-384, 512 = SHA-512.
+ */
+struct sig_oid_entry {
+	uint8_t oid[10];
+	size_t oid_len;
+	unsigned digest_bits;
+};
+
+/* Signature OIDs recognized for tls-server-end-point channel bindings. */
+static const struct sig_oid_entry CERT_SIG_OIDS[] = {
+	/* md5WithRSAEncryption: 1.2.840.113549.1.1.4 */
+	{ { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x04U }, 9U, 256U },
+	/* sha1WithRSAEncryption: 1.2.840.113549.1.1.5 */
+	{ { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x05U }, 9U, 256U },
+	/* sha256WithRSAEncryption: 1.2.840.113549.1.1.11 */
+	{ { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0BU }, 9U, 256U },
+	/* sha384WithRSAEncryption: 1.2.840.113549.1.1.12 */
+	{ { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0CU }, 9U, 384U },
+	/* sha512WithRSAEncryption: 1.2.840.113549.1.1.13 */
+	{ { 0x2AU, 0x86U, 0x48U, 0x86U, 0xF7U, 0x0DU, 0x01U, 0x01U, 0x0DU }, 9U, 512U },
+	/* ecdsa-with-SHA1: 1.2.840.10045.4.1 */
+	{ { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x01U }, 7U, 256U },
+	/* ecdsa-with-SHA256: 1.2.840.10045.4.3.2 */
+	{ { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x02U }, 8U, 256U },
+	/* ecdsa-with-SHA384: 1.2.840.10045.4.3.3 */
+	{ { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x03U }, 8U, 384U },
+	/* ecdsa-with-SHA512: 1.2.840.10045.4.3.4 */
+	{ { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x3DU, 0x04U, 0x03U, 0x04U }, 8U, 512U },
+	/* dsa-with-sha1: 1.2.840.10040.4.3 */
+	{ { 0x2AU, 0x86U, 0x48U, 0xCEU, 0x38U, 0x04U, 0x03U }, 7U, 256U },
+	/* dsa-with-sha256: 2.16.840.1.101.3.4.3.2 */
+	{ { 0x60U, 0x86U, 0x48U, 0x01U, 0x65U, 0x03U, 0x04U, 0x03U, 0x02U }, 9U, 256U }
+};
+
+/* Prefix of RFC 5929 tls-server-end-point application data (21 bytes, no NUL). */
+static const uint8_t CB_ENDPOINT_PREFIX[21] = {
+	't', 'l', 's', '-', 's', 'e', 'r', 'v', 'e', 'r', '-',
+	'e', 'n', 'd', '-', 'p', 'o', 'i', 'n', 't', ':'
+};
+
+static uint64_t rotr64(uint64_t x, unsigned n);
+static void sha384_compress(uint64_t state[8], const uint8_t block[128]);
+static void sha384_digest(const uint8_t *data, size_t len, uint8_t out[48]);
+static unsigned lookup_sig_digest_bits(const uint8_t *oid, size_t oid_len);
 static int der_read_len(struct rdp_reader *r, size_t *out_len);
 static int der_read_tlv(struct rdp_reader *r, uint8_t expected_tag, const uint8_t **val, size_t *val_len);
 static int der_read_any(struct rdp_reader *r, uint8_t *out_tag, const uint8_t **val, size_t *val_len);
@@ -884,6 +932,295 @@ rdp_credssp_binding(
 
 	/* Succeeded: 32-byte binding hash written to out. */
 	return RDP_OK;
+}
+
+/*
+ * Computes the 16-byte GSS channel bindings MD5 hash (RFC 5929 section 4.1)
+ * from a DER-encoded X.509 server certificate.
+ *
+ * Returns 1 when out was computed, or 0 if the certificate cannot be parsed
+ * or uses an unsupported signature algorithm OID.
+ */
+int
+rdp_credssp_channel_binding(
+	const uint8_t *certificate,
+	size_t len,
+	uint8_t out[16])
+{
+	static const uint8_t addr_zeros[16] = { 0U };
+	struct rdp_reader r;
+	struct rdp_reader cr;
+	struct rdp_reader ar;
+	const uint8_t *cert_body;
+	const uint8_t *tbs;
+	const uint8_t *alg;
+	const uint8_t *oid;
+	size_t cert_blen;
+	size_t tbs_len;
+	size_t alg_len;
+	size_t oid_len;
+	uint8_t tag;
+	unsigned digest_bits;
+	uint8_t cert_hash[64];
+	unsigned int hash_len;
+	uint8_t app_len_le[4];
+	uint32_t app_len;
+	struct rdp_ntlm_part parts[4];
+	int ok;
+	int error;
+
+	/* Rejects missing inputs. */
+	if (certificate == NULL || len == 0U || out == NULL)
+		return 0;
+
+	/* Unwraps Certificate ::= SEQUENCE { tbsCertificate, signatureAlgorithm, ... }. */
+	rdp_reader_init(&r, certificate, len);
+	error = der_read_any(&r, &tag, &cert_body, &cert_blen);
+	if (error != RDP_OK || tag != 0x30U || rdp_reader_rem(&r) != 0U)
+		return 0;
+	rdp_reader_init(&cr, cert_body, cert_blen);
+	error = der_read_any(&cr, &tag, &tbs, &tbs_len);
+	if (error != RDP_OK || tag != 0x30U)
+		return 0;
+	error = der_read_any(&cr, &tag, &alg, &alg_len);
+	if (error != RDP_OK || tag != 0x30U)
+		return 0;
+
+	/* Extracts the signature AlgorithmIdentifier OID and selects the RFC 5929 hash. */
+	rdp_reader_init(&ar, alg, alg_len);
+	error = der_read_any(&ar, &tag, &oid, &oid_len);
+	if (error != RDP_OK || tag != 0x06U)
+		return 0;
+	digest_bits = lookup_sig_digest_bits(oid, oid_len);
+	if (digest_bits == 0U)
+		return 0;
+
+	/* Hashes the entire DER certificate with the selected digest algorithm. */
+	hash_len = 0U;
+	if (digest_bits == 256U) {
+		ok = EVP_Digest(certificate, len, cert_hash, &hash_len, EVP_sha256(), NULL);
+		if (ok != 1 || hash_len != 32U)
+			return 0;
+	} else if (digest_bits == 384U) {
+		sha384_digest(certificate, len, cert_hash);
+		hash_len = 48U;
+	} else if (digest_bits == 512U) {
+		ok = EVP_Digest(certificate, len, cert_hash, &hash_len, EVP_sha512(), NULL);
+		if (ok != 1 || hash_len != 64U)
+			return 0;
+	} else {
+		return 0;
+	}
+
+	/* Computes MD5(0x00*16 || u32_le(app_len) || "tls-server-end-point:" || cert_hash). */
+	app_len = (uint32_t)(sizeof(CB_ENDPOINT_PREFIX) + (size_t)hash_len);
+	app_len_le[0] = (uint8_t)(app_len & 0xFFU);
+	app_len_le[1] = (uint8_t)((app_len >> 8) & 0xFFU);
+	app_len_le[2] = (uint8_t)((app_len >> 16) & 0xFFU);
+	app_len_le[3] = (uint8_t)((app_len >> 24) & 0xFFU);
+	parts[0].data = addr_zeros;
+	parts[0].len = sizeof(addr_zeros);
+	parts[1].data = app_len_le;
+	parts[1].len = sizeof(app_len_le);
+	parts[2].data = CB_ENDPOINT_PREFIX;
+	parts[2].len = sizeof(CB_ENDPOINT_PREFIX);
+	parts[3].data = cert_hash;
+	parts[3].len = (size_t)hash_len;
+	rdp_md5(parts, 4U, out);
+	OPENSSL_cleanse(cert_hash, sizeof(cert_hash));
+
+	/* Succeeded: 16-byte channel binding digest computed. */
+	return 1;
+}
+
+/* Rotates a 64-bit word right by n bits. */
+static uint64_t
+rotr64(
+	uint64_t x,
+	unsigned n)
+{
+	/* Combines shifted low bits with wrapped high bits. */
+	return (x >> n) | (x << (64U - n));
+}
+
+/* Processes one 128-byte SHA-384/SHA-512 compression block (FIPS 180-4 6.4.2). */
+static void
+sha384_compress(
+	uint64_t state[8],
+	const uint8_t block[128])
+{
+	static const uint64_t k[80] = {
+		0x428A2F98D728AE22ULL, 0x7137449123EF65CDULL, 0xB5C0FBCFEC4D3B2FULL, 0xE9B5DBA58189DBBCULL,
+		0x3956C25BF348B538ULL, 0x59F111F1B605D019ULL, 0x923F82A4AF194F9BULL, 0xAB1C5ED5DA6D8118ULL,
+		0xD807AA98A3030242ULL, 0x12835B0145706FBEULL, 0x243185BE4EE4B28CULL, 0x550C7DC3D5FFB4E2ULL,
+		0x72BE5D74F27B896FULL, 0x80DEB1FE3B1696B1ULL, 0x9BDC06A725C71235ULL, 0xC19BF174CF692694ULL,
+		0xE49B69C19EF14AD2ULL, 0xEFBE4786384F25E3ULL, 0x0FC19DC68B8CD5B5ULL, 0x240CA1CC77AC9C65ULL,
+		0x2DE92C6F592B0275ULL, 0x4A7484AA6EA6E483ULL, 0x5CB0A9DCBD41FBD4ULL, 0x76F988DA831153B5ULL,
+		0x983E5152EE66DFABULL, 0xA831C66D2DB43210ULL, 0xB00327C898FB213FULL, 0xBF597FC7BEEF0EE4ULL,
+		0xC6E00BF33DA88FC2ULL, 0xD5A79147930AA725ULL, 0x06CA6351E003826FULL, 0x142929670A0E6E70ULL,
+		0x27B70A8546D22FFCULL, 0x2E1B21385C26C926ULL, 0x4D2C6DFC5AC42AEDULL, 0x53380D139D95B3DFULL,
+		0x650A73548BAF63DEULL, 0x766A0ABB3C77B2A8ULL, 0x81C2C92E47EDAEE6ULL, 0x92722C851482353BULL,
+		0xA2BFE8A14CF10364ULL, 0xA81A664BBC423001ULL, 0xC24B8B70D0F89791ULL, 0xC76C51A30654BE30ULL,
+		0xD192E819D6EF5218ULL, 0xD69906245565A910ULL, 0xF40E35855771202AULL, 0x106AA07032BBD1B8ULL,
+		0x19A4C116B8D2D0C8ULL, 0x1E376C085141AB53ULL, 0x2748774CDF8EEB99ULL, 0x34B0BCB5E19B48A8ULL,
+		0x391C0CB3C5C95A63ULL, 0x4ED8AA4AE3418ACBULL, 0x5B9CCA4F7763E373ULL, 0x682E6FF3D6B2B8A3ULL,
+		0x748F82EE5DEFB2FCULL, 0x78A5636F43172F60ULL, 0x84C87814A1F0AB72ULL, 0x8CC702081A6439ECULL,
+		0x90BEFFFA23631E28ULL, 0xA4506CEBDE82BDE9ULL, 0xBEF9A3F7B2C67915ULL, 0xC67178F2E372532BULL,
+		0xCA273ECEEA26619CULL, 0xD186B8C721C0C207ULL, 0xEADA7DD6CDE0EB1EULL, 0xF57D4F7FEE6ED178ULL,
+		0x06F067AA72176FBAULL, 0x0A637DC5A2C898A6ULL, 0x113F9804BEF90DAEULL, 0x1B710B35131C471BULL,
+		0x28DB77F523047D84ULL, 0x32CAAB7B40C72493ULL, 0x3C9EBE0A15C9BEBCULL, 0x431D67C49C100D4CULL,
+		0x4CC5D4BECB3E42B6ULL, 0x597F299CFC657E2AULL, 0x5FCB6FAB3AD6FAECULL, 0x6C44198C4A475817ULL
+	};
+	uint64_t w[80];
+	uint64_t a;
+	uint64_t b;
+	uint64_t c;
+	uint64_t d;
+	uint64_t e;
+	uint64_t f;
+	uint64_t g;
+	uint64_t h;
+	uint64_t s0;
+	uint64_t s1;
+	uint64_t t1;
+	uint64_t t2;
+	size_t i;
+
+	/* Unpacks the 16 big-endian 64-bit words and expands the 80-word schedule. */
+	for (i = 0U; i < 16U; i++) {
+		w[i] = ((uint64_t)block[i * 8U] << 56) |
+		       ((uint64_t)block[i * 8U + 1U] << 48) |
+		       ((uint64_t)block[i * 8U + 2U] << 40) |
+		       ((uint64_t)block[i * 8U + 3U] << 32) |
+		       ((uint64_t)block[i * 8U + 4U] << 24) |
+		       ((uint64_t)block[i * 8U + 5U] << 16) |
+		       ((uint64_t)block[i * 8U + 6U] << 8) |
+		       (uint64_t)block[i * 8U + 7U];
+	}
+	for (i = 16U; i < 80U; i++) {
+		s0 = rotr64(w[i - 15U], 1U) ^ rotr64(w[i - 15U], 8U) ^ (w[i - 15U] >> 7);
+		s1 = rotr64(w[i - 2U], 19U) ^ rotr64(w[i - 2U], 61U) ^ (w[i - 2U] >> 6);
+		w[i] = w[i - 16U] + s0 + w[i - 7U] + s1;
+	}
+
+	/* Initializes working registers and runs all 80 compression rounds. */
+	a = state[0];
+	b = state[1];
+	c = state[2];
+	d = state[3];
+	e = state[4];
+	f = state[5];
+	g = state[6];
+	h = state[7];
+	for (i = 0U; i < 80U; i++) {
+		s1 = rotr64(e, 14U) ^ rotr64(e, 18U) ^ rotr64(e, 41U);
+		t1 = h + s1 + ((e & f) ^ ((~e) & g)) + k[i] + w[i];
+		s0 = rotr64(a, 28U) ^ rotr64(a, 34U) ^ rotr64(a, 39U);
+		t2 = s0 + ((a & b) ^ (a & c) ^ (b & c));
+		h = g;
+		g = f;
+		f = e;
+		e = d + t1;
+		d = c;
+		c = b;
+		b = a;
+		a = t1 + t2;
+	}
+
+	/* Adds compressed working registers back into the chaining state. */
+	state[0] += a;
+	state[1] += b;
+	state[2] += c;
+	state[3] += d;
+	state[4] += e;
+	state[5] += f;
+	state[6] += g;
+	state[7] += h;
+	OPENSSL_cleanse(w, sizeof(w));
+}
+
+/* Computes the 48-byte FIPS 180-4 SHA-384 digest of data[0..len). */
+static void
+sha384_digest(
+	const uint8_t *data,
+	size_t len,
+	uint8_t out[48])
+{
+	uint64_t state[8];
+	uint8_t blk[128];
+	uint64_t hi_bits;
+	uint64_t lo_bits;
+	size_t off;
+	size_t rem;
+	size_t i;
+
+	/* Sets the FIPS 180-4 section 5.3.4 SHA-384 initial hash values. */
+	state[0] = 0xCBBB9D5DC1059ED8ULL;
+	state[1] = 0x629A292A367CD507ULL;
+	state[2] = 0x9159015A3070DD17ULL;
+	state[3] = 0x152FECD8F70E5939ULL;
+	state[4] = 0x67332667FFC00B31ULL;
+	state[5] = 0x8EB44A8768581511ULL;
+	state[6] = 0xDB0C2E0D64F98FA7ULL;
+	state[7] = 0x47B5481DBEFA4FA4ULL;
+
+	/* Compresses every complete 128-byte block. */
+	off = 0U;
+	while (len - off >= 128U) {
+		sha384_compress(state, data + off);
+		off += 128U;
+	}
+
+	/* Pads the final partial block and appends the 128-bit big-endian bit length. */
+	memset(blk, 0, sizeof(blk));
+	rem = len - off;
+	if (rem > 0U)
+		memcpy(blk, data + off, rem);
+	blk[rem] = 0x80U;
+	if (rem >= 112U) {
+		sha384_compress(state, blk);
+		memset(blk, 0, sizeof(blk));
+	}
+	hi_bits = ((uint64_t)len) >> 61;
+	lo_bits = ((uint64_t)len) << 3;
+	for (i = 0U; i < 8U; i++) {
+		blk[112U + i] = (uint8_t)((hi_bits >> (56U - i * 8U)) & 0xFFU);
+		blk[120U + i] = (uint8_t)((lo_bits >> (56U - i * 8U)) & 0xFFU);
+	}
+	sha384_compress(state, blk);
+
+	/* Serializes the first 6 state words (48 bytes) in big-endian order. */
+	for (i = 0U; i < 6U; i++) {
+		out[i * 8U] = (uint8_t)((state[i] >> 56) & 0xFFU);
+		out[i * 8U + 1U] = (uint8_t)((state[i] >> 48) & 0xFFU);
+		out[i * 8U + 2U] = (uint8_t)((state[i] >> 40) & 0xFFU);
+		out[i * 8U + 3U] = (uint8_t)((state[i] >> 32) & 0xFFU);
+		out[i * 8U + 4U] = (uint8_t)((state[i] >> 24) & 0xFFU);
+		out[i * 8U + 5U] = (uint8_t)((state[i] >> 16) & 0xFFU);
+		out[i * 8U + 6U] = (uint8_t)((state[i] >> 8) & 0xFFU);
+		out[i * 8U + 7U] = (uint8_t)(state[i] & 0xFFU);
+	}
+	OPENSSL_cleanse(state, sizeof(state));
+	OPENSSL_cleanse(blk, sizeof(blk));
+}
+
+/* Maps a DER signature algorithm OID to its RFC 5929 digest size in bits, or 0 if unknown. */
+static unsigned
+lookup_sig_digest_bits(
+	const uint8_t *oid,
+	size_t oid_len)
+{
+	size_t i;
+	size_t count;
+
+	/* Searches the fixed table of known X.509 signature algorithm OIDs. */
+	count = sizeof(CERT_SIG_OIDS) / sizeof(CERT_SIG_OIDS[0]);
+	for (i = 0U; i < count; i++) {
+		if (CERT_SIG_OIDS[i].oid_len == oid_len &&
+		    memcmp(CERT_SIG_OIDS[i].oid, oid, oid_len) == 0)
+			return CERT_SIG_OIDS[i].digest_bits;
+	}
+	return 0U;
 }
 
 /* Decodes a definite ASN.1 DER length up to 3 long-form octets, refusing indefinite form. */

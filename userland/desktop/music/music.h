@@ -26,6 +26,7 @@
 #define MUSIC_MUSIC_H
 
 #include <keiland/keiland.h>
+#include "userland/desktop/panes/panes.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -174,6 +175,9 @@ struct mu_view {
 	 */
 	uint32_t bar_pressed;
 	uint64_t bar_pressed_us;
+
+	/* Resizable albums sidebar width state and divider interaction. */
+	struct pn_panes panes;
 };
 
 /* The tags of a file (tags.c). */

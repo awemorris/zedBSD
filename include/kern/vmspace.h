@@ -663,8 +663,23 @@ vmspace_check(
 	size_t size,
 	uint32_t required);
 
+/*
+ * Resolves a fault of a kernel path that reaches user memory.  A shortage of
+ * memory is waited for, and reported as ENOMEM when the wait gives up.
+ */
 int
 vmspace_fault(
+	struct vmspace *vm,
+	uintptr_t address,
+	uint32_t required);
+
+/*
+ * Resolves a fault of a user instruction.  A shortage of memory is waited
+ * for as long as the thread may go on, and 0 is reported when the wait ends
+ * for another reason: the instruction faults again after what is pending.
+ */
+int
+vmspace_fault_user(
 	struct vmspace *vm,
 	uintptr_t address,
 	uint32_t required);

@@ -1,0 +1,29 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+# SPDX-License-Identifier: Zlib
+#
+# Frozen samples of the version 1 IndexedDB key encoding.  Keys are stored on
+# disk, so once this file is in the main branch its lines are never changed,
+# only added to.
+#
+# One key per line: a name, then its bytes.  The lines are in ascending key
+# order.  A line whose name ends in ".original" holds the original bytes of
+# the key above it (the form that keeps -0) and takes no part in the order.
+#
+neg-infinity 10 00 0f ff ff ff ff ff ff
+minus-one 10 40 0f ff ff ff ff ff ff
+minus-zero 10 80 00 00 00 00 00 00 00
+minus-zero.original 10 7f ff ff ff ff ff ff ff
+one 10 bf f0 00 00 00 00 00 00
+infinity 10 ff f0 00 00 00 00 00 00
+date 20 c0 fe 24 00 00 00 00 00
+string-empty 30 00
+string-units 30 62 01 7f 80 00 af c3 bf ff c0 40 7f c0 d8 00 00
+binary-empty 40 00
+binary-edges 40 01 7f 80 00 80 80 00
+view-int16 40 04 05 00
+view-data 40 06 07 00
+array-empty 50 00
+array-nested 50 50 00 10 80 00 00 00 00 00 00 00 00
+array-nested.original 50 50 00 10 7f ff ff ff ff ff ff ff 00
+array-deep 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00

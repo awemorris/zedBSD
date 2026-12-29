@@ -27,6 +27,15 @@ struct rdp_client {
 	char user_buf[128];
 	char pass_buf[128];
 	char cname_buf[128];
+	char server_name_buf[256];
+	uint32_t requested_protocols;
+	uint32_t selected_protocol;
+	struct rdp_failure failure;
+	uint8_t *server_pubkey;
+	size_t server_pubkey_len;
+	uint8_t channel_binding[16];
+	int has_channel_binding;
+	struct rdp_nla_client *nla;
 	struct rdp_buf rx;
 	struct rdp_vc_reasm vc_reasm;
 	struct rdp_dynvc_stream gfx_stream;
@@ -58,12 +67,16 @@ struct rdp_client {
 
 static int send_raw(struct rdp_client *c, const struct rdp_buf *buf);
 static int send_mcs_dt(struct rdp_client *c, const struct rdp_buf *mcs);
+static int send_mcs_connect_initial(struct rdp_client *c);
 static int send_io_data(struct rdp_client *c, const struct rdp_buf *sec_pdu);
 static int send_info_packet(struct rdp_client *c);
+static int handle_post_nla_ts_error(struct rdp_client *c);
+static void record_failure(struct rdp_client *c, enum rdp_failure_kind kind, uint32_t code);
 static int handle_error_info(struct rdp_client *c, const uint8_t *body, size_t body_len);
 static int send_dynvc_chunk_cb(void *ctx, const uint8_t *chunk, size_t len);
 static int send_dynvc_msg(struct rdp_client *c, uint32_t chan_id, const struct rdp_buf *payload);
 static int copy_str(char *dst, size_t dst_sz, const char *src);
+static int handle_x224_cc(struct rdp_client *c, const uint8_t *tpdu, size_t len, size_t consumed);
 static int handle_tpkt_packet(struct rdp_client *c, const uint8_t *tpdu, size_t len);
 static int handle_mcs_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
 static int handle_io_pdu(struct rdp_client *c, const uint8_t *data, size_t len);
@@ -111,11 +124,20 @@ rdp_client_destroy(
 	/* Allows NULL pointers safely. */
 	if (client == NULL)
 		return;
-	rdp_buf_free(&client->rx);
+	rdp_nla_client_free(client->nla);
+	client->nla = NULL;
+	if (client->server_pubkey != NULL) {
+		OPENSSL_cleanse(client->server_pubkey, client->server_pubkey_len);
+		free(client->server_pubkey);
+	}
+	OPENSSL_cleanse(client->channel_binding, sizeof(client->channel_binding));
+	rdp_buf_wipe(&client->rx);
 	rdp_vc_reasm_reset(&client->vc_reasm);
 	rdp_dynvc_stream_reset(&client->gfx_stream);
 	rdp_dynvc_stream_reset(&client->disp_stream);
 	rdp_buf_free(&client->frame_copy);
+	OPENSSL_cleanse(client->domain_buf, sizeof(client->domain_buf));
+	OPENSSL_cleanse(client->user_buf, sizeof(client->user_buf));
 	OPENSSL_cleanse(client->pass_buf, sizeof(client->pass_buf));
 	free(client);
 }
@@ -129,6 +151,7 @@ rdp_client_connect(
 	const struct rdp_client_config *cfg)
 {
 	struct rdp_buf out;
+	uint32_t requested;
 	int error;
 
 	/* Validates arguments and initial state. */
@@ -138,22 +161,42 @@ rdp_client_connect(
 		return RDP_ERR_STATE;
 	if (cfg->width > RDP_MAX_DIMENSION || cfg->height > RDP_MAX_DIMENSION)
 		return RDP_ERR_INVAL;
+	if (cfg->security != RDP_SECURITY_TLS &&
+	    cfg->security != RDP_SECURITY_NLA_OR_TLS &&
+	    cfg->security != RDP_SECURITY_NLA)
+		return RDP_ERR_INVAL;
 
 	/* Stores connection configuration strings locally. */
 	copy_str(client->domain_buf, sizeof(client->domain_buf), cfg->domain);
 	copy_str(client->user_buf, sizeof(client->user_buf), cfg->user_name);
 	copy_str(client->pass_buf, sizeof(client->pass_buf), cfg->password);
 	copy_str(client->cname_buf, sizeof(client->cname_buf), cfg->client_name);
+	copy_str(client->server_name_buf, sizeof(client->server_name_buf), cfg->server_name);
 	client->cfg.width = cfg->width > 0U ? cfg->width : 1280U;
 	client->cfg.height = cfg->height > 0U ? cfg->height : 720U;
 	client->cfg.domain = client->domain_buf;
 	client->cfg.user_name = client->user_buf;
 	client->cfg.password = client->pass_buf;
 	client->cfg.client_name = client->cname_buf;
+	client->cfg.security = cfg->security;
+	client->cfg.server_name = client->server_name_buf;
+	client->cfg.keyboard_layout = cfg->keyboard_layout;
 
-	/* Encodes and sends X.224 Connection Request requesting PROTOCOL_SSL. */
+	/* Selects the requestedProtocols mask from the configured security policy. */
+	requested = RDP_NEG_PROTO_SSL;
+	if (cfg->security != RDP_SECURITY_TLS) {
+		requested = RDP_NEG_PROTO_SSL |
+			    RDP_NEG_PROTO_HYBRID |
+			    RDP_NEG_PROTO_HYBRID_EX;
+	}
+	client->requested_protocols = requested;
+	client->selected_protocol = 0U;
+	client->failure.kind = RDP_FAIL_NONE;
+	client->failure.code = 0U;
+
+	/* Encodes and sends X.224 Connection Request. */
 	rdp_buf_init(&out);
-	error = rdp_x224_encode_cr(&out, RDP_NEG_PROTO_SSL);
+	error = rdp_x224_encode_cr(&out, requested);
 	if (error != RDP_OK) {
 		rdp_buf_free(&out);
 		return error;
@@ -169,13 +212,60 @@ rdp_client_connect(
 }
 
 /*
+ * Records the server's certificate public key and channel binding before NLA starts.
+ */
+int
+rdp_client_set_server_key(
+	struct rdp_client *client,
+	const uint8_t *certificate,
+	size_t len)
+{
+	const uint8_t *pk;
+	size_t pk_len;
+	uint8_t *copy;
+	int error;
+
+	/* Validates arguments and state. */
+	if (client == NULL || certificate == NULL || len == 0U)
+		return RDP_ERR_INVAL;
+	if (client->state > RDP_CLI_WAIT_TLS)
+		return RDP_ERR_STATE;
+
+	/* Extracts the SubjectPublicKey BIT STRING bytes from the DER certificate. */
+	pk = NULL;
+	pk_len = 0U;
+	error = rdp_credssp_extract_pubkey(certificate, len, &pk, &pk_len);
+	if (error != RDP_OK || pk_len == 0U) {
+		record_failure(client, RDP_FAIL_PROTOCOL, 0U);
+		return RDP_ERR_PROTO;
+	}
+	copy = (uint8_t *)malloc(pk_len);
+	if (copy == NULL)
+		return RDP_ERR_NOMEM;
+	memcpy(copy, pk, pk_len);
+
+	/* Replaces any earlier stored key and computes the optional RFC 5929 channel binding. */
+	if (client->server_pubkey != NULL) {
+		OPENSSL_cleanse(client->server_pubkey, client->server_pubkey_len);
+		free(client->server_pubkey);
+	}
+	client->server_pubkey = copy;
+	client->server_pubkey_len = pk_len;
+	client->has_channel_binding = rdp_credssp_channel_binding(certificate, len, client->channel_binding);
+
+	/* Succeeded: server public key ready for CredSSP NLA. */
+	return RDP_OK;
+}
+
+/*
  * Notifies the client state machine that the TLS handshake completed.
  */
 int
 rdp_client_tls_established(
 	struct rdp_client *client)
 {
-	struct rdp_buf mcs;
+	struct rdp_buf out;
+	const uint8_t *cb_ptr;
 	int error;
 
 	/* Validates that the client is waiting for TLS completion. */
@@ -184,17 +274,42 @@ rdp_client_tls_established(
 	if (client->state != RDP_CLI_WAIT_TLS)
 		return RDP_ERR_STATE;
 
-	/* Sends MCS Connect-Initial with client core, security, and drdynvc. */
-	rdp_buf_init(&mcs);
-	error = rdp_mcs_encode_connect_initial(&mcs, client->cfg.width,
-					       client->cfg.height, 1);
-	if (error != RDP_OK) {
-		rdp_buf_free(&mcs);
-		return error;
+	/* Starts CredSSP NLA when HYBRID or HYBRID_EX was selected. */
+	if (client->selected_protocol == RDP_NEG_PROTO_HYBRID ||
+	    client->selected_protocol == RDP_NEG_PROTO_HYBRID_EX) {
+		if (client->server_pubkey == NULL || client->server_pubkey_len == 0U)
+			return RDP_ERR_STATE;
+		cb_ptr = NULL;
+		if (client->has_channel_binding != 0)
+			cb_ptr = client->channel_binding;
+		client->nla = rdp_nla_client_new(client->cfg.domain,
+						 client->cfg.user_name,
+						 client->cfg.password,
+						 client->cfg.server_name,
+						 client->server_pubkey,
+						 client->server_pubkey_len,
+						 cb_ptr);
+		if (client->nla == NULL)
+			return RDP_ERR_NOMEM;
+		rdp_buf_init(&out);
+		error = rdp_nla_client_start(client->nla, &out);
+		if (error == RDP_OK) {
+			client->state = RDP_CLI_NLA;
+			error = send_raw(client, &out);
+		}
+		rdp_buf_wipe(&out);
+		if (error != RDP_OK) {
+			rdp_nla_client_free(client->nla);
+			client->nla = NULL;
+			return error;
+		}
+
+		/* Succeeded: CredSSP NLA NEGOTIATE transmitted over TLS. */
+		return RDP_OK;
 	}
-	client->state = RDP_CLI_WAIT_MCS_CONNECT_RSP;
-	error = send_mcs_dt(client, &mcs);
-	rdp_buf_free(&mcs);
+
+	/* Pure TLS path: sends MCS Connect-Initial immediately. */
+	error = send_mcs_connect_initial(client);
 	if (error != RDP_OK)
 		return error;
 
@@ -212,7 +327,13 @@ rdp_client_feed(
 	size_t len)
 {
 	struct rdp_packet pkt;
+	struct rdp_buf out;
+	struct rdp_failure fail;
+	enum rdp_nla_step step;
+	size_t pdu_len;
 	size_t consumed;
+	uint32_t authz;
+	int rc;
 	int error;
 
 	/* Validates inputs. */
@@ -224,14 +345,118 @@ rdp_client_feed(
 	if (error != RDP_OK)
 		return error;
 
-	/* Processes every complete TPKT packet currently in rx. */
+	/* Drives CredSSP TSRequest framing, HYBRID_EX early result, and TPKT packets. */
 	for (;;) {
+		if (client->state == RDP_CLI_NLA) {
+			pdu_len = 0U;
+			rc = rdp_credssp_pdu_len(client->rx.data, client->rx.len, &pdu_len);
+			if (rc == 0)
+				break;
+			if (rc < 0) {
+				record_failure(client, RDP_FAIL_PROTOCOL, 0U);
+				rdp_nla_client_free(client->nla);
+				client->nla = NULL;
+				return RDP_ERR_PROTO;
+			}
+			rdp_buf_init(&out);
+			memset(&fail, 0, sizeof(fail));
+			step = RDP_NLA_SEND;
+			error = rdp_nla_client_feed(client->nla, client->rx.data, pdu_len,
+						    &out, &step, &fail);
+			rdp_buf_consume(&client->rx, pdu_len);
+			if (error != RDP_OK) {
+				if (fail.kind != RDP_FAIL_NONE)
+					record_failure(client, fail.kind, fail.code);
+				else if (error != RDP_ERR_NOMEM)
+					record_failure(client, RDP_FAIL_PROTOCOL, 0U);
+				rdp_nla_client_free(client->nla);
+				client->nla = NULL;
+				rdp_buf_wipe(&out);
+				return error;
+			}
+			if (step == RDP_NLA_DONE) {
+				client->credentials_sent = 1;
+				rdp_nla_client_free(client->nla);
+				client->nla = NULL;
+				error = send_raw(client, &out);
+				rdp_buf_wipe(&out);
+				if (error != RDP_OK)
+					return error;
+				if (client->selected_protocol == RDP_NEG_PROTO_HYBRID_EX) {
+					client->state = RDP_CLI_NLA_RESULT;
+				} else {
+					error = send_mcs_connect_initial(client);
+					if (error != RDP_OK)
+						return error;
+				}
+				continue;
+			}
+			error = send_raw(client, &out);
+			rdp_buf_wipe(&out);
+			if (error != RDP_OK) {
+				rdp_nla_client_free(client->nla);
+				client->nla = NULL;
+				return error;
+			}
+			continue;
+		}
+
+		if (client->state == RDP_CLI_NLA_RESULT) {
+			if (client->rx.len == 0U)
+				break;
+			if (client->rx.data[0] == 0x30U) {
+				error = handle_post_nla_ts_error(client);
+				if (error == RDP_ERR_SHORT)
+					break;
+				return error;
+			}
+			if (client->rx.len < 4U)
+				break;
+			authz = (uint32_t)client->rx.data[0] |
+				((uint32_t)client->rx.data[1] << 8) |
+				((uint32_t)client->rx.data[2] << 16) |
+				((uint32_t)client->rx.data[3] << 24);
+			rdp_buf_consume(&client->rx, 4U);
+			if (authz != 0U) {
+				record_failure(client, RDP_FAIL_ACCESS, authz);
+				return RDP_ERR_AUTH;
+			}
+			error = send_mcs_connect_initial(client);
+			if (error != RDP_OK)
+				return error;
+			continue;
+		}
+
+		/* For HYBRID (2), a trailing CredSSP TSRequest errorCode (0x30) may precede MCS. */
+		if (client->state == RDP_CLI_WAIT_MCS_CONNECT_RSP &&
+		    client->selected_protocol == RDP_NEG_PROTO_HYBRID &&
+		    client->rx.len > 0U &&
+		    client->rx.data[0] == 0x30U) {
+			error = handle_post_nla_ts_error(client);
+			if (error == RDP_ERR_SHORT)
+				break;
+			return error;
+		}
+
 		consumed = 0U;
 		error = rdp_stream_next_packet(&client->rx, &pkt, &consumed);
 		if (error == RDP_ERR_SHORT)
 			break;
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			record_failure(client, RDP_FAIL_PROTOCOL, 0U);
 			return error;
+		}
+		if (client->state == RDP_CLI_WAIT_X224_CC) {
+			if (pkt.is_fastpath != 0 || consumed != client->rx.len) {
+				record_failure(client, RDP_FAIL_PROTOCOL, 0U);
+				rdp_buf_clear(&client->rx);
+				return RDP_ERR_PROTO;
+			}
+			error = handle_x224_cc(client, pkt.payload, pkt.payload_len, consumed);
+			if (error != RDP_OK)
+				return error;
+			break;
+		}
 		if (pkt.is_fastpath != 0) {
 			rdp_buf_consume(&client->rx, consumed);
 			continue;
@@ -297,6 +522,38 @@ rdp_client_refusal(
 }
 
 /*
+ * Returns the protocol chosen by the server in X.224 Connection Confirm.
+ */
+uint32_t
+rdp_client_selected_protocol(
+	const struct rdp_client *client)
+{
+	if (client == NULL)
+		return 0U;
+
+	/* Succeeded: selected protocol value. */
+	return client->selected_protocol;
+}
+
+/*
+ * Writes the first failure recorded by the client into *failure.
+ */
+void
+rdp_client_failure(
+	const struct rdp_client *client,
+	struct rdp_failure *failure)
+{
+	if (failure == NULL)
+		return;
+	if (client == NULL) {
+		failure->kind = RDP_FAIL_NONE;
+		failure->code = 0U;
+		return;
+	}
+	*failure = client->failure;
+}
+
+/*
  * Returns nonzero once the user's name and password were handed to
  * send_bytes.
  */
@@ -324,6 +581,10 @@ rdp_client_disconnect(
 		return RDP_ERR_INVAL;
 	if (client->state == RDP_CLI_DISCONNECTED)
 		return RDP_OK;
+
+	/* Releases any active NLA state immediately upon disconnect. */
+	rdp_nla_client_free(client->nla);
+	client->nla = NULL;
 
 	/* Sends MCS Disconnect if TLS/MCS has started. */
 	if (client->state >= RDP_CLI_WAIT_MCS_CONNECT_RSP) {
@@ -558,6 +819,72 @@ send_mcs_dt(
 	return error;
 }
 
+/* Encodes and transmits MCS Connect-Initial with the server's selected protocol. */
+static int
+send_mcs_connect_initial(
+	struct rdp_client *c)
+{
+	struct rdp_buf mcs;
+	int error;
+
+	rdp_buf_init(&mcs);
+	error = rdp_mcs_encode_connect_initial(&mcs, c->cfg.width, c->cfg.height,
+					       1, c->selected_protocol);
+	if (error != RDP_OK) {
+		rdp_buf_free(&mcs);
+		return error;
+	}
+	c->state = RDP_CLI_WAIT_MCS_CONNECT_RSP;
+	error = send_mcs_dt(c, &mcs);
+	rdp_buf_free(&mcs);
+	if (error != RDP_OK)
+		return error;
+
+	/* Succeeded: MCS Connect-Initial sent. */
+	return RDP_OK;
+}
+
+/* Decodes a trailing CredSSP TSRequest errorCode PDU after authInfo has been sent. */
+static int
+handle_post_nla_ts_error(
+	struct rdp_client *c)
+{
+	struct rdp_ts_request ts;
+	size_t pdu_len;
+	int rc;
+	int error;
+
+	pdu_len = 0U;
+	rc = rdp_credssp_pdu_len(c->rx.data, c->rx.len, &pdu_len);
+	if (rc == 0)
+		return RDP_ERR_SHORT;
+	if (rc < 0) {
+		record_failure(c, RDP_FAIL_PROTOCOL, 0U);
+		return RDP_ERR_PROTO;
+	}
+	error = rdp_ts_request_decode(c->rx.data, pdu_len, &ts);
+	rdp_buf_consume(&c->rx, pdu_len);
+	if (error == RDP_OK && ts.has_error_code != 0) {
+		record_failure(c, RDP_FAIL_SIGN_IN, ts.error_code);
+		return RDP_ERR_AUTH;
+	}
+	record_failure(c, RDP_FAIL_PROTOCOL, 0U);
+	return RDP_ERR_PROTO;
+}
+
+/* Records the first failure encountered on this client connection. */
+static void
+record_failure(
+	struct rdp_client *c,
+	enum rdp_failure_kind kind,
+	uint32_t code)
+{
+	if (c->failure.kind == RDP_FAIL_NONE) {
+		c->failure.kind = kind;
+		c->failure.code = code;
+	}
+}
+
 /* Wraps a security or Share PDU in MCS SendDataRequest on io_channel. */
 static int
 send_io_data(
@@ -723,6 +1050,76 @@ copy_str(
 	return RDP_OK;
 }
 
+/* Decodes X.224 Connection Confirm, consumes rx before on_tls_required, and validates protocol selection. */
+static int
+handle_x224_cc(
+	struct rdp_client *c,
+	const uint8_t *tpdu,
+	size_t len,
+	size_t consumed)
+{
+	struct rdp_x224_neg neg;
+	const uint8_t *dt_pay;
+	size_t dt_len;
+	uint32_t sel;
+	int error;
+
+	error = rdp_x224_decode(tpdu, len, &neg, &dt_pay, &dt_len);
+	rdp_buf_consume(&c->rx, consumed);
+	if (error != RDP_OK) {
+		record_failure(c, RDP_FAIL_PROTOCOL, 0U);
+		return error;
+	}
+	if (neg.tpdu_code != 0xD0U) {
+		record_failure(c, RDP_FAIL_PROTOCOL, 0U);
+		return RDP_ERR_UNSUPPORTED;
+	}
+	if (neg.neg_type == 0x03U) {
+		c->refused = 1;
+		c->refusal_code = neg.protocols;
+		record_failure(c, RDP_FAIL_NEGOTIATION, neg.protocols);
+		return RDP_ERR_UNSUPPORTED;
+	}
+	if (neg.neg_type != 0x02U) {
+		c->refused = 1;
+		c->refusal_code = 0U;
+		record_failure(c, RDP_FAIL_NEGOTIATION, 0U);
+		return RDP_ERR_UNSUPPORTED;
+	}
+
+	/* Requires exactly one of SSL, HYBRID, or HYBRID_EX that was offered. */
+	sel = neg.protocols;
+	if (sel != RDP_NEG_PROTO_SSL &&
+	    sel != RDP_NEG_PROTO_HYBRID &&
+	    sel != RDP_NEG_PROTO_HYBRID_EX) {
+		c->refused = 1;
+		c->refusal_code = 0U;
+		record_failure(c, RDP_FAIL_NEGOTIATION, 0U);
+		return RDP_ERR_UNSUPPORTED;
+	}
+	if ((sel & c->requested_protocols) != sel) {
+		c->refused = 1;
+		c->refusal_code = 0U;
+		record_failure(c, RDP_FAIL_NEGOTIATION, 0U);
+		return RDP_ERR_UNSUPPORTED;
+	}
+	if (c->cfg.security == RDP_SECURITY_NLA && sel == RDP_NEG_PROTO_SSL) {
+		c->refused = 1;
+		c->refusal_code = 5U;
+		record_failure(c, RDP_FAIL_NEGOTIATION, 5U);
+		return RDP_ERR_UNSUPPORTED;
+	}
+
+	/* Advances to TLS wait before notifying the caller so TLS may complete synchronously. */
+	c->selected_protocol = sel;
+	c->state = RDP_CLI_WAIT_TLS;
+	if (c->cb.on_tls_required != NULL)
+		c->cb.on_tls_required(c->user);
+
+	/* Succeeded: X.224 protocol negotiated. */
+	return RDP_OK;
+}
+
 /* Dispatches a decoded TPKT payload to X.224 or MCS handlers. */
 static int
 handle_tpkt_packet(
@@ -737,28 +1134,14 @@ handle_tpkt_packet(
 	if (c->state == RDP_CLI_DISCONNECTED)
 		return RDP_ERR_STATE;
 	error = rdp_x224_decode(tpdu, len, &neg, &dt_pay, &dt_len);
-	if (error != RDP_OK)
+	if (error != RDP_OK) {
+		record_failure(c, RDP_FAIL_PROTOCOL, 0U);
 		return error;
-	if (c->state == RDP_CLI_WAIT_X224_CC) {
-		if (neg.tpdu_code != 0xD0U)
-			return RDP_ERR_UNSUPPORTED;
-
-		/* A refusal is kept so that the caller can name its reason. */
-		if (neg.neg_type != 0x02U ||
-		    (neg.protocols & RDP_NEG_PROTO_SSL) == 0U) {
-			c->refused = 1;
-			c->refusal_code = 0U;
-			if (neg.neg_type == 0x03U)
-				c->refusal_code = neg.protocols;
-			return RDP_ERR_UNSUPPORTED;
-		}
-		c->state = RDP_CLI_WAIT_TLS;
-		if (c->cb.on_tls_required != NULL)
-			c->cb.on_tls_required(c->user);
-		return RDP_OK;
 	}
-	if (neg.tpdu_code != 0xF0U)
+	if (neg.tpdu_code != 0xF0U) {
+		record_failure(c, RDP_FAIL_PROTOCOL, 0U);
 		return RDP_ERR_PROTO;
+	}
 	return handle_mcs_pdu(c, dt_pay, dt_len);
 }
 
@@ -777,8 +1160,15 @@ handle_mcs_pdu(
 	int error;
 	if (c->state == RDP_CLI_WAIT_MCS_CONNECT_RSP) {
 		error = rdp_mcs_decode_connect_response(data, len, &ci);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			record_failure(c, RDP_FAIL_PROTOCOL, 0U);
 			return error;
+		}
+		if (ci.has_client_requested_protocols != 0 &&
+		    ci.client_requested_protocols != c->requested_protocols) {
+			record_failure(c, RDP_FAIL_SERVER_KEY, 1U);
+			return RDP_ERR_AUTH;
+		}
 		c->io_channel = ci.io_channel != 0U ? ci.io_channel : RDP_MCS_IO_CHANNEL;
 		c->drdynvc_channel = ci.drdynvc_channel;
 		c->has_drdynvc = ci.has_drdynvc;

@@ -37,6 +37,12 @@
  */
 #define PARSER_RULES_DEPTH_MAX	256U
 
+/* The deepest nesting of pseudo-class selector lists, and of parent selectors expanded through &, that is read. */
+#define PARSER_SELECTOR_DEPTH_MAX	128U
+
+/* The deepest nesting of style rules in one another that is read. */
+#define PARSER_STYLE_DEPTH_MAX	64
+
 /*
  * A run of tokens: where it starts and how many there are.
  */
@@ -117,6 +123,14 @@ static PORTABLE_THREAD_LOCAL int parser_strict;
 
 /* Nesting depth inside :has(): nested :has() is disallowed by Selectors 4. */
 static PORTABLE_THREAD_LOCAL int parser_in_has;
+
+/*
+ * How many pseudo-class selector argument lists are being read around the
+ * current one on this thread.  Zero outside parser_pseudo_arguments(); each
+ * call increments it before reading and decrements it on return, so parsing
+ * refuses nesting past PARSER_SELECTOR_DEPTH_MAX before overflowing the stack.
+ */
+static PORTABLE_THREAD_LOCAL unsigned parser_arguments_depth;
 
 /*
  * Nonzero while the rules of the user agent's sheet are read (parser_sheet_back): its selectors alone may name
@@ -366,6 +380,7 @@ static int parser_font_tech_list(const struct css_token *tokens, size_t count);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
+static uint32_t parser_selector_depth(const struct css_selector *selector);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
 static int parser_layer_name(struct parser_state *state, int parent, struct vm_string *name, const struct css_media *media, int *layer);
 static int parser_layer_path(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media, int *layer);
@@ -397,6 +412,7 @@ static int parser_nested_scope(struct parser_state *state, const struct css_sele
 static int parser_nested_selectors(struct parser_state *state, const struct css_selector *parents, size_t parent_count, struct token_range prelude, struct css_selector **selectors, size_t *count);
 static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *selector, const struct parser_nest *nest, int combinator);
 static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, int forgiving, struct css_simple *simple, uint32_t *specificity);
+static int parser_arguments_read(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, int forgiving, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, int quirks, struct css_declaration **declarations, size_t *count);
 static int parser_all(struct wb_vector *list, struct token_range value, int important);
@@ -3425,7 +3441,7 @@ parser_style_rule(
 	}
 	kept.count = 0;
 	index = 0;
-	while (index < block.count && depth < 8) {
+	while (index < block.count && depth < PARSER_STYLE_DEPTH_MAX) {
 		if (block.tokens[index].type == CSS_TOKEN_WHITESPACE || block.tokens[index].type == CSS_TOKEN_SEMICOLON) {
 			index++;
 			continue;
@@ -3529,7 +3545,7 @@ parser_style_rule(
 		kept.count += end - start;
 		index = end;
 	}
-	if (depth >= 8) {
+	if (depth >= PARSER_STYLE_DEPTH_MAX) {
 		memcpy(kept_tokens, block.tokens, block.count * sizeof(struct css_token));
 		kept.count = block.count;
 	}
@@ -3783,7 +3799,47 @@ parser_prepend_nest(
 	selector->compounds = compounds;
 	selector->count++;
 	selector->specificity += nest->specificity;
+
+	/* Computes the combined nesting depth now that the parent selectors are attached. */
+	selector->depth = parser_selector_depth(selector);
+	if (selector->depth > PARSER_SELECTOR_DEPTH_MAX)
+		return EINVAL;
+
+	/* Succeeded: the parent selectors precede the nested selector. */
 	return 0;
+}
+
+/* Computes how deeply the selector lists inside a selector's pseudo-classes nest. */
+static uint32_t
+parser_selector_depth(
+	const struct css_selector *selector)
+{
+	const struct css_compound *compound;
+	const struct css_simple *simple;
+	uint32_t depth;
+	size_t compound_index;
+	size_t simple_index;
+	size_t argument;
+
+	/* Each argument's own depth is already known, so one flat pass finds the deepest level. */
+	depth = 0U;
+	for (compound_index = 0U; compound_index < selector->count; compound_index++) {
+		compound = &selector->compounds[compound_index];
+
+		/* Checks every simple selector of this compound. */
+		for (simple_index = 0U; simple_index < compound->count; simple_index++) {
+			simple = &compound->simples[simple_index];
+
+			/* Each argument list adds one level above its deepest argument selector. */
+			for (argument = 0U; argument < simple->argument_count; argument++) {
+				if (simple->arguments[argument].depth >= depth)
+					depth = simple->arguments[argument].depth + 1U;
+			}
+		}
+	}
+
+	/* Reports the maximum pseudo-class selector nesting depth of this selector. */
+	return depth;
 }
 
 /* Parses a selector list (comma separated). */
@@ -3964,6 +4020,11 @@ parser_selector(
 	memcpy(selector->compounds, compounds.items, compounds.count * sizeof(struct css_compound));
 	selector->count = compounds.count;
 	wb_vector_release(&compounds);
+
+	/* Records how deeply this selector's pseudo-classes nest and refuses excess depth. */
+	selector->depth = parser_selector_depth(selector);
+	if (selector->depth > PARSER_SELECTOR_DEPTH_MAX)
+		return EINVAL;
 
 	/* Succeeded: the selector is complete. */
 	return 0;
@@ -4938,6 +4999,36 @@ parser_view_transition_argument(
 	return 0;
 }
 
+/* Bounds recursive reading of functional pseudo-class selector lists to PARSER_SELECTOR_DEPTH_MAX. */
+static int
+parser_pseudo_arguments(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	struct token_range arguments,
+	int relative,
+	int forgiving,
+	struct css_simple *simple,
+	uint32_t *specificity)
+{
+	int error;
+
+	/* Refuses selector argument lists nested past the stack-safe depth bound. */
+	if (parser_arguments_depth >= PARSER_SELECTOR_DEPTH_MAX)
+		return EINVAL;
+
+	/* Tracks active argument-list recursion on this thread while reading the list. */
+	parser_arguments_depth++;
+	error = parser_arguments_read(heap, arena, arguments, relative, forgiving, simple, specificity);
+	parser_arguments_depth--;
+
+	/* Propagates an allocation failure or an invalid argument list. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the simple selector now holds the parsed argument selectors. */
+	return 0;
+}
+
 /*
  * Reads the selector list of :not(), :is(), :where() or (relative) :has()
  * into the simple selector, and adds the most specific one's specificity
@@ -4948,7 +5039,7 @@ parser_view_transition_argument(
  * none is left (or, in selector() of @supports, at any it cannot read).
  */
 static int
-parser_pseudo_arguments(
+parser_arguments_read(
 	struct vm_heap *heap,
 	struct wb_arena *arena,
 	struct token_range arguments,
@@ -5885,6 +5976,8 @@ parser_font_face(
 	size_t value_end;
 	size_t span_start;
 	size_t span_end;
+	int depth;
+	int type;
 	int is_src;
 	int error;
 
@@ -5903,12 +5996,27 @@ parser_font_face(
 	/* Gathers non-src descriptors as written so FontFace objects can expose them. */
 	wb_units_init(&descriptors);
 
-	/* Each descriptor runs to a semicolon. */
+	/* Each descriptor runs to a top-level semicolon outside (), [] and {} blocks. */
 	start = 0;
 	while (start < count) {
-		index = start;
-		while (index < count && tokens[index].type != CSS_TOKEN_SEMICOLON)
-			index++;
+		/* Tracks block nesting so semicolons inside unclosed blocks stay in the descriptor. */
+		depth = 0;
+		for (index = start; index < count; index++) {
+			type = tokens[index].type;
+			if (type == CSS_TOKEN_FUNCTION ||
+			    type == CSS_TOKEN_OPEN_PAREN ||
+			    type == CSS_TOKEN_OPEN_SQUARE ||
+			    type == CSS_TOKEN_OPEN_CURLY) {
+				depth++;
+			} else if ((type == CSS_TOKEN_CLOSE_PAREN ||
+				    type == CSS_TOKEN_CLOSE_SQUARE ||
+				    type == CSS_TOKEN_CLOSE_CURLY) &&
+				   depth > 0) {
+				depth--;
+			} else if (depth == 0 && type == CSS_TOKEN_SEMICOLON) {
+				break;
+			}
+		}
 
 		/* Its name, a colon, then its value. */
 		name = start;
@@ -7047,10 +7155,18 @@ parser_syntax_matches_single(
 	size_t functions;
 	int matched;
 	int is_math;
+	int too_deep;
 	int status;
 	int error;
 
 	*matched_out = 0;
+
+	/* A value that nests too deeply matches no syntax other than the universal one. */
+	if (component->kind != CSS_SYNTAX_ANY && component->kind != CSS_SYNTAX_OTHER) {
+		too_deep = css_value_nests_too_deeply(tokens, count);
+		if (too_deep)
+			return 0;
+	}
 
 	/* Trims leading and trailing whitespace around the single component. */
 	while (count > 0U && tokens[0].type == CSS_TOKEN_WHITESPACE) {

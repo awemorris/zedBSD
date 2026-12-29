@@ -119,9 +119,9 @@ ja_core_commit_char(
 	/* Keeps the committed character as the word before what remains, or clears it when nothing remains. */
 	if (core->unit_count != 0U && !overflow) {
 		lexeme = ja_convert_text_lexeme(committed, committed_length);
-		ja_engine_set_left(core, lexeme, committed, committed_length);
+		ja_engine_set_left(core, lexeme, committed, committed_length, committed, committed_length);
 	} else {
-		ja_engine_set_left(core, 0U, NULL, 0U);
+		ja_engine_set_left(core, 0U, NULL, 0U, NULL, 0U);
 	}
 
 	/* The cursor stays where it was among the rest. */
@@ -210,7 +210,7 @@ ja_core_commit_edge(
 
 	/* Keeps the committed character's class before any remaining segments, then drops the segment. */
 	lexeme = ja_convert_text_lexeme(shown + at, used);
-	ja_engine_set_left(core, lexeme, shown + at, used);
+	ja_engine_set_left(core, lexeme, shown + at, used, shown + at, used);
 	ja_core_delete_focus(core);
 	ja_undo_end(core, record, out, start, 0, complete);
 }
@@ -355,7 +355,7 @@ edit_take_first(
 
 		/* Keeps the committed character's class before what remains. */
 		lexeme = ja_convert_text_lexeme(shown, first);
-		ja_engine_set_left(core, lexeme, shown, first);
+		ja_engine_set_left(core, lexeme, shown, first, shown, first);
 	}
 
 	/* What the segment in focus and those after it hold, for what of the former is left. */
@@ -551,6 +551,7 @@ edit_rest_shown(
 	segment->form_count = 0;
 	segment->unchosen = true;
 	segment->chosen = false;
+	segment->resized = false;
 	(void)ja_convert_add_candidate(core, NULL, segment, rest, length);
 }
 

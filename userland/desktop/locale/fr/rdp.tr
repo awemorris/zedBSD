@@ -14,30 +14,52 @@ msg	{1} did not answer.	{1} n'a pas répondu.
 # userland/desktop/locale/rdp.keys:9
 msg	A secure connection to {1} could not be made.	Impossible d'établir une connexion sécurisée avec {1}.
 # userland/desktop/locale/rdp.keys:10
-msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} demande l'authentification au niveau du réseau (NLA), que cette version ne prend pas encore en charge.
+msg	{1} asks for a sign-in method this program does not support.	
 # userland/desktop/locale/rdp.keys:11
 msg	{1} does not offer a secure connection, so nothing was sent to it.	{1} ne propose pas de connexion sécurisée ; rien ne lui a donc été envoyé.
 # userland/desktop/locale/rdp.keys:12
-msg	This computer could not start its video decoder.	Cet ordinateur n'a pas pu démarrer son décodeur vidéo.
+msg	Your password on {1} has expired. Change it on that computer, then connect again.	
 # userland/desktop/locale/rdp.keys:13
-msg	{1} sent something this program does not understand.	{1} a envoyé des données que ce programme ne comprend pas.
+msg	Your account on {1} is locked. Wait a while or ask its administrator.	
 # userland/desktop/locale/rdp.keys:14
-msg	There is not enough memory.	La mémoire est insuffisante.
+msg	Your account on {1} is disabled or has expired.	
 # userland/desktop/locale/rdp.keys:15
-msg	{1} closed the connection.	{1} a fermé la connexion.
-# userland/desktop/locale/rdp.keys:17, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
-msg	Cancel	Annuler
+msg	{1} does not let this account sign in this way. An account without a password cannot be used.	
+# userland/desktop/locale/rdp.keys:16
+msg	{1} did not accept the sign-in.	
+# userland/desktop/locale/rdp.keys:17
+msg	This account is not allowed to use Remote Desktop on {1}.	
 # userland/desktop/locale/rdp.keys:18
-msg	Close	Fermer
+msg	{1} uses an old, unsafe sign-in method. Update that computer. Your password was not sent.	
 # userland/desktop/locale/rdp.keys:19
-msg	Try Again	Réessayer
-# userland/desktop/locale/rdp.keys:20, userland/desktop/rdp/hosts-view.c:1079
-msg	Connect	Se connecter
+msg	The connection to {1} may have been tampered with. Your password was not sent.	
+# userland/desktop/locale/rdp.keys:20
+msg	The connection to {1} may have been tampered with. Your password was sent. If you did not expect this, change it.	
 # userland/desktop/locale/rdp.keys:21
-msg	Remember and Connect	Mémoriser et se connecter
+msg	{1} needs a Remote Desktop license that this program cannot provide.	
 # userland/desktop/locale/rdp.keys:22
-msg	Remember the New Certificate and Connect	Mémoriser le nouveau certificat et se connecter
+msg	{1} sends its screen in a form this program does not support.	
 # userland/desktop/locale/rdp.keys:23
+msg	This computer could not start its video decoder.	Cet ordinateur n'a pas pu démarrer son décodeur vidéo.
+# userland/desktop/locale/rdp.keys:24
+msg	{1} sent something this program does not understand.	{1} a envoyé des données que ce programme ne comprend pas.
+# userland/desktop/locale/rdp.keys:25
+msg	There is not enough memory.	La mémoire est insuffisante.
+# userland/desktop/locale/rdp.keys:26
+msg	{1} closed the connection.	{1} a fermé la connexion.
+# userland/desktop/locale/rdp.keys:28, userland/desktop/rdp/hosts-view.c:1233, userland/desktop/rdp/hosts-view.c:1240
+msg	Cancel	Annuler
+# userland/desktop/locale/rdp.keys:29
+msg	Close	Fermer
+# userland/desktop/locale/rdp.keys:30
+msg	Try Again	Réessayer
+# userland/desktop/locale/rdp.keys:31, userland/desktop/rdp/hosts-view.c:1079
+msg	Connect	Se connecter
+# userland/desktop/locale/rdp.keys:32
+msg	Remember and Connect	Mémoriser et se connecter
+# userland/desktop/locale/rdp.keys:33
+msg	Remember the New Certificate and Connect	Mémoriser le nouveau certificat et se connecter
+# userland/desktop/locale/rdp.keys:34
 msg	Do Not Connect	Ne pas se connecter
 # userland/desktop/rdp/hosts-view.c:335
 msg	This text has characters that cannot be used.	Ce texte contient des caractères qui ne peuvent pas être utilisés.
@@ -83,17 +105,17 @@ msg	Discard	Abandonner
 msg	Enter an address.	Saisissez une adresse.
 # userland/desktop/rdp/hosts-view.c:1474, userland/desktop/rdp/hosts-view.c:1484, userland/desktop/rdp/hosts-view.c:1489
 msg	The address cannot be used.	Cette adresse ne peut pas être utilisée.
-# userland/desktop/rdp/hosts-window.c:625
-msg	Up to {1} connections can be open at once.	Jusqu'à {1} connexions peuvent être ouvertes en même temps.
 # userland/desktop/rdp/hosts-window.c:629
+msg	Up to {1} connections can be open at once.	Jusqu'à {1} connexions peuvent être ouvertes en même temps.
+# userland/desktop/rdp/hosts-window.c:633
 msg	The connection could not be opened: {1}	Impossible d'ouvrir la connexion : {1}
-# userland/desktop/rdp/hosts-window.c:667
+# userland/desktop/rdp/hosts-window.c:674
 msg	The list of connections is full.	La liste des connexions est pleine.
-# userland/desktop/rdp/hosts-window.c:678, userland/desktop/rdp/hosts-window.c:715
+# userland/desktop/rdp/hosts-window.c:685, userland/desktop/rdp/hosts-window.c:727
 msg	The connections could not be saved: {1}	Impossible d'enregistrer les connexions : {1}
-# userland/desktop/rdp/hosts-window.c:732
+# userland/desktop/rdp/hosts-window.c:744
 msg	The connections could not be read: {1}	Impossible de lire les connexions : {1}
-# userland/desktop/rdp/hosts-window.c:738
+# userland/desktop/rdp/hosts-window.c:750
 msg	The list has more connections than this program can keep, so it cannot be changed.	La liste contient plus de connexions que ce programme ne peut en conserver ; elle ne peut donc pas être modifiée.
 # userland/desktop/rdp/session-view.c:279
 msg	Connecting to {1}...	Connexion à {1}...
@@ -121,7 +143,10 @@ msg	Before: {1}	Avant : {1}
 msg	Now: {1}	Maintenant : {1}
 # userland/desktop/rdp/session-view.c:408
 msg	Your password has not been sent.	Votre mot de passe n'a pas été envoyé.
-# userland/desktop/rdp/session-view.c:431
+# userland/desktop/rdp/session-view.c:433
 msg	The remembered certificates could not be read or written: {1}	Impossible de lire ou d'écrire les certificats mémorisés : {1}
-# userland/desktop/rdp/session-view.c:482
+# userland/desktop/rdp/session-view.c:528
 msg	Code: {1}	Code : {1}
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	{1} asks for Network Level Authentication, which this version does not support yet.	{1} demande l'authentification au niveau du réseau (NLA), que cette version ne prend pas encore en charge.

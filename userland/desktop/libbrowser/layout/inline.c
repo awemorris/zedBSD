@@ -1998,6 +1998,7 @@ inline_add_atomic(
 	layout_unit baseline;
 	layout_unit width;
 	int found;
+	int box_clips;
 	int clips;
 	int error;
 	int wrap;
@@ -2013,10 +2014,15 @@ inline_add_atomic(
 		return;
 	}
 
-	/* Its baseline is its last line's, unless it clips its overflow (then its bottom margin edge stands on the line's). */
+	/* Its baseline is its last line's, unless it is a scroll container (overflow hidden, scroll, or auto). */
 	box->has_baseline = 0;
 	box->control_baseline = 0;
-	clips = layout_clips(box);
+	box_clips = layout_clips(box);
+	clips = 0;
+	if (box_clips != 0 &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
+		clips = 1;
 	/* An orthogonal inline block has no baseline along the line: its bottom margin edge stands on it. */
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB && cutter->tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)
 		clips = 1;
@@ -3868,6 +3874,7 @@ inline_finish_pieces(
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
+	layout_unit aligned_width;
 	layout_unit room;
 	size_t count;
 	size_t piece_count;
@@ -4286,7 +4293,10 @@ inline_finish_pieces(
 	}
 
 	/* Aligns the line in the room the floats leave it: start and end are the right and the left in a right-to-left block. */
-	room = inline_pen_sub(line_width, x);
+	aligned_width = x;
+	if (aligned_width < 0)
+		aligned_width = 0;
+	room = inline_pen_sub(line_width, aligned_width);
 	line.left = line_left;
 	align = box->style->text_align;
 	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY) {
@@ -6960,6 +6970,10 @@ inline_shift(
 		/* The piece's middle goes to half the parent's x-height above the baseline. */
 		half_x = inline_half_x_height(tree, box->style);
 		shift = (reach->above - reach->below) / 2 - half_x;
+		break;
+	case CSS_VALIGN_WEBKIT_BASELINE_MIDDLE:
+		/* The piece's middle goes to the parent's baseline. */
+		shift = (reach->above - reach->below) / 2;
 		break;
 	case CSS_VALIGN_TEXT_TOP:
 	case CSS_VALIGN_TEXT_BOTTOM:

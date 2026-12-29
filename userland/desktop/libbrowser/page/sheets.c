@@ -51,6 +51,22 @@
 #define SHEETS_IMPORT_DEPTH	8U
 
 /*
+ * Remembered @import resolution slots for an importing sheet.
+ *
+ * Each slot caches the external page_sheet chosen when that @import rule was
+ * first judged, along with the owning window number at judgment time.
+ * External sheets embed this directly; <style> and CSSOM-edited <link>
+ * elements attach one to the element so elements sharing parsed sheet text
+ * keep separate decisions.
+ */
+struct sheets_import_cache {
+	struct page_sheet **entries;
+	uint64_t *windows;
+	size_t count;
+	int is_element;
+};
+
+/*
  * One sheet of the page: an external one's location (NULL for a <style>
  * element's), or a <style> element's text and its hash; the parsed sheet
  * (NULL while it is fetched, or when it failed); whether it failed; the
@@ -114,8 +130,26 @@ struct page_sheet {
 	size_t headers_length;
 	/* The referrer policy of its request (a NET_REFERRER_*; 0: the document's): the link's referrerpolicy that first named it. */
 	int referrer_policy;
-	/* Until its request is sent, the window of the frame document that first named it, its referrer (NULL: the page's). */
-	struct bind_window *window;
+	/* The window number of the document that first named it (0 when none); resolved through page->windows without keeping a raw pointer. */
+	uint64_t owner_window;
+	/* The window number under whose style-src-elem policy this sheet was judged (bind_csp_governs; 0: shared across ungoverned documents). */
+	uint64_t governed;
+	/* The governing window's policy count when this sheet was judged (0 when ungoverned). */
+	size_t policies;
+	/* Nonzero when a matching nonce on the linking element exempted the sheet from at least one policy. */
+	int admitted_by_nonce;
+	/* Nonzero when Content-Security-Policy refused the sheet at its initial URL before fetching (immutable cache key). */
+	int initial_refused;
+	/* Nonzero when Content-Security-Policy refused the sheet initially or on redirect. */
+	int refused;
+	/* Nonzero when any Content-Security-Policy (report-only included) was violated for this sheet. */
+	int violated;
+	/* Nonzero when an @import violation for this entry has already been queued. */
+	int import_told;
+	/* Where a redirect stopped or violated a report-only policy (NULL when the initial URL violated or none). */
+	char *refused_url;
+	/* Redirect hop rules written by bind_csp_element_rules or bind_csp_hop_rules (NULL when none). */
+	char *rules;
 	/* The page's preload of it it waits for, which has not ended (NULL for none). */
 	struct page_prefetched *waiting_on;
 	/*
@@ -126,6 +160,8 @@ struct page_sheet {
 	const struct page_sheet *same;
 	/* An external sheet's URLs resolve alike against a location that differs only in its query and fragment (none was empty or a fragment alone). */
 	int path_resolved;
+	/* Remembered @import entries for an external sheet (location != NULL), populated once per @import index. */
+	struct sheets_import_cache imports;
 };
 
 /*
@@ -168,6 +204,29 @@ struct sheets_pending {
 };
 
 /*
+ * The one-time stylesheet request decision cached on a connected <link>
+ * element: resolved URL, CORS mode and origin, integrity metadata, referrer
+ * policy, governing window number, policy snapshot, and redirect hop rules.
+ */
+struct sheets_link_judge {
+	char *location;
+	int mode;
+	int has_origin;
+	struct bind_origin origin;
+	char *integrity;
+	int referrer_policy;
+	uint64_t governed;
+	uint64_t owner_window;
+	size_t policies;
+	int has_nonce;
+	char *nonce;
+	int admitted_by_nonce;
+	int initial_refused;
+	int violated;
+	char *rules;
+};
+
+/*
  * One walk of the page's document that collects sheets: all of them into a new engine, or those of the shadow trees whose
  * sets changed since the engine's were collected.
  */
@@ -198,23 +257,50 @@ static int sheets_style_entry(struct page *page, struct dom_element *element, st
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_style_preload(const struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
-static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom);
-static int sheets_add_imports(struct page *page, struct css_engine *engine, const struct css_sheet *sheet, const char *base, int blocking, const struct css_media **chain, size_t depth, size_t layered, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom);
-static int sheets_add_imported(struct page *page, struct css_engine *engine, struct bind_style_sheet *cssom, size_t start, struct page_sheet *imported, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits);
+static int sheets_is_alternate_stylesheet(const struct dom_element *element);
+static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, struct page_sheet *import_entry, struct dom_element *owner, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom, struct bind_window *window);
+static int sheets_add_imports(struct page *page, struct css_engine *engine, struct page_sheet *parent_entry, struct dom_element *owner, const struct css_sheet *sheet, const char *base, int blocking, const struct css_media **chain, size_t depth, size_t layered, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom, struct bind_window *window);
+static int sheets_add_imported(struct page *page, struct css_engine *engine, struct bind_style_sheet *cssom, size_t start, struct page_sheet *imported, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_window *window);
+static void sheets_import_cache_release(struct sheets_import_cache *cache);
+static void sheets_import_cache_free(void *ptr);
+static struct page_sheet *sheets_import_cache_get(const struct sheets_import_cache *cache, size_t count, size_t index, uint64_t window_number);
+static int sheets_import_cache_put(struct sheets_import_cache *cache, size_t count, size_t index, struct page_sheet *imported, uint64_t window_number);
+static int sheets_element_import_cache(struct dom_element *owner, int create, struct sheets_import_cache **out);
+static int sheets_seed_element_imports(struct dom_element *element, const struct sheets_import_cache *source, struct bind_window *window);
+static int sheets_import_url(const struct css_sheet *sheet, size_t index, const char *base, struct wb_buffer *location);
+static int sheets_import_resolve(struct page *page, struct page_sheet *parent_entry, struct dom_element *owner, const struct css_sheet *sheet, size_t index, const char *base, struct bind_window *window, int blocking, struct page_sheet **found);
+static struct page_sheet *sheets_import_find_remembered(const struct page *page, struct dom_element *element, const char *base, const char *location, struct bind_window *window);
 static int sheets_import_base(struct page *page, const struct dom_element *element, const char *base, struct wb_buffer *out);
 static int sheets_import_location(const char *base, const char *url, struct wb_buffer *location);
 static int sheets_import_href(const char *location, struct wb_buffer *href);
 static int sheets_readable(const struct page_sheet *entry, const struct dom_document *document);
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
-static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
+static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, struct dom_element *owner, struct bind_window *window, size_t depth, int *failed);
 static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
-static int sheets_external(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, struct bind_window *window, const char *initiator, int blocking, struct page_sheet **found);
+static int sheets_external_entry(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, uint64_t owner_window, uint64_t governed, size_t policies, int admitted_by_nonce, int refused, int violated, const char *rules_text, int own_page, struct bind_window *window, struct dom_element *element, const char *initiator, int blocking, struct page_sheet **found);
+static int sheets_external(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, struct bind_window *window, struct dom_element *element, const char *initiator, int blocking, struct page_sheet **found);
+static void sheets_link_judge_free(void *ptr);
+static int sheets_link_build_judge(struct page *page, struct dom_element *element, const char *location, struct bind_window *window, struct sheets_link_judge **out);
+static int sheets_link_imports_before_meta(struct page *page, struct dom_element *element);
+static int sheets_style_imports_before_meta(struct page *page, struct dom_element *element, const struct dom_element *meta);
+static int sheets_links_walk_before_meta(struct page *page, struct dom_node *root, const struct dom_element *meta, struct dom_element *stop_at, int *stopped);
 static int sheets_link_mode(struct page *page, const struct dom_element *element, const struct bind_origin **origin);
 static struct bind_window *sheets_element_window(const struct page *page, const struct dom_element *element);
+static struct bind_window *sheets_window_by_number(const struct page *page, uint64_t number);
+static struct bind_window *sheets_governing_window(const struct page *page, const struct page_sheet *entry);
+static int sheets_policy_url(const char *location, struct wb_buffer *buf, const char **out);
+static int sheets_policy_check_snapshot(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, size_t policies, int has_nonce, const char *nonce, int *refused, int *violated, int *by_nonce);
+static int sheets_policy_check(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, int *refused, int *violated, int *by_nonce);
+static int sheets_queue_import_violation(struct page *page, struct bind_window *window, const char *location, const char *reached);
+static int sheets_fire_import_violations(struct page *page);
+static int sheets_queue_link_event(struct page *page, struct dom_element *element, const struct page_sheet *entry, int failed);
+static int sheets_rules_refuse(const char *rules, const char *reached, int *refused);
+static int sheets_judge_reached(struct page *page, struct page_sheet *entry, const char *reached, int is_eperm);
 static const struct net_send *sheets_send(const struct page_sheet *entry, struct net_send *send, char *header, size_t size);
 static int sheets_cors_check(struct page *page, struct page_sheet *entry);
-static struct page_sheet *sheets_find_location(const struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity);
-static int sheets_link_external(struct page *page, const struct dom_element *element, const char *location, struct bind_window *window, int blocking, struct page_sheet **found);
+static struct page_sheet *sheets_find_location(const struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, uint64_t governed, size_t policies, int admitted_by_nonce, int refused, const char *rules, int match_rules);
+static int sheets_link_external(struct page *page, struct dom_element *element, const char *location, struct bind_window *window, int blocking, struct page_sheet **found);
+static int sheets_link_find(struct page *page, struct dom_element *element, const char *location, struct bind_window *window, struct page_sheet **found);
 static int sheets_integrity_check(struct page *page, const struct page_sheet *entry, const unsigned char *bytes, size_t length);
 static int sheets_parse(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
 static int sheets_share(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
@@ -229,20 +315,23 @@ static int sheets_parse_prepared(struct page *page, struct page_sheet *entry, st
 static int sheets_css_mime(const struct wb_buffer *content_type);
 static int sheets_type_taken(const struct page *page, const struct wb_buffer *headers, const struct wb_buffer *content_type);
 static int sheets_css_mime_headers(const char *headers, size_t headers_length, const struct wb_buffer *content_type);
-static void sheets_fetch_imports(struct page *page, struct page_sheet *entry, struct bind_window *window);
+static void sheets_fetch_imports(struct page *page, struct page_sheet *entry, struct dom_element *owner, struct bind_window *window);
 static void sheets_drop_unused(struct page *page);
 static void sheets_free(struct page_sheet *entry);
 static const char *sheets_base_url(const struct page_sheet *entry);
 static const char *sheets_key_base(const struct page *page, const char *location);
 static void sheets_origin(struct page_sheet *entry, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static int sheets_edited_entry(struct page *page, struct wb_units *units, const char *base, struct page_sheet **found);
-static int sheets_add_edited_owned(struct page *page, struct css_engine *engine, const char *location, const struct wb_units *units, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom);
+static int sheets_add_edited_owned(struct page *page, struct css_engine *engine, struct page_sheet *import_entry, struct dom_element *owner, const char *location, const struct wb_units *units, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits, struct bind_style_sheet *cssom, struct bind_window *window);
 static int sheets_link_location(const struct dom_element *element, const char *base, struct wb_buffer *location);
 static int sheets_collect_frame_links(struct page *page);
+static int sheets_link_event_follows(const struct page *page, const struct dom_document *document, size_t left, size_t index, int loading);
 static int sheets_frame_links_scan(struct page *page, struct dom_document *document);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
-static int sheets_start_imports(struct page *page, struct page_sheet *entry, size_t depth);
+static int sheets_start_imports(struct page *page, struct page_sheet *entry, struct dom_element *owner, struct bind_window *window, size_t depth);
+static int sheets_frame_style(struct page *page, struct dom_element *element, const char *base, struct page_sheet **found);
 static int sheets_frame_media_holds(struct dom_document *document, const struct dom_element *element);
+static int sheets_style_changed(struct page *page, struct dom_element *element, int prior_removed);
 
 /*
  * Starts a page's table of sheets empty.
@@ -254,6 +343,7 @@ page_sheets_init(
 	/* No sheet yet. */
 	wb_vector_init(&page->sheets, sizeof(struct page_sheet *));
 	wb_vector_init(&page->link_events, sizeof(struct page_link_event));
+	wb_vector_init(&page->sheet_violations, sizeof(struct page_sheet_violation));
 	page->sheets_generation = 0;
 	page->frame_sheets_generation = 0;
 	page->frame_links_stamp = 0;
@@ -496,6 +586,8 @@ page_sheets_release(
 	struct page *page)
 {
 	struct page_sheet *entry;
+	struct page_link_event *event;
+	struct page_sheet_violation *violation;
 	size_t index;
 
 	/* Each entry. */
@@ -504,10 +596,24 @@ page_sheets_release(
 		sheets_free(entry);
 	}
 
+	/* Queued link event strings and @import violation strings. */
+	for (index = 0; index < page->link_events.count; index++) {
+		event = wb_vector_at(&page->link_events, index);
+		free(event->url);
+		free(event->asked);
+		free(event->nonce);
+	}
+	for (index = 0; index < page->sheet_violations.count; index++) {
+		violation = wb_vector_at(&page->sheet_violations, index);
+		free(violation->location);
+		free(violation->reached);
+	}
+
 	/* The table itself, and that of the shadow trees. */
 	bind_style_trees_release(&page->style_trees);
 	wb_vector_release(&page->sheets);
 	wb_vector_release(&page->link_events);
+	wb_vector_release(&page->sheet_violations);
 }
 
 /* Walks the document's tree and its shadow trees, and collects the sheets the walk takes. */
@@ -598,6 +704,10 @@ sheets_walk(
 		/* Another type contributes nothing. */
 		css = bind_style_type_css(element);
 		if (!css)
+			return 0;
+
+		/* A style element refused or awaiting initial Content-Security-Policy judgment gives no rules and fetches no @import. */
+		if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
 			return 0;
 
 		/* Its sheet. */
@@ -760,6 +870,8 @@ sheets_add_style(
 	error = sheets_style_entry(page, element, &entry);
 	if (error != 0)
 		return error;
+	if (entry == NULL)
+		return 0;
 
 	/* The element's media list. */
 	error = sheets_element_media(page->css, element, chain);
@@ -803,15 +915,19 @@ sheets_put_style(
 {
 	struct dom_element *element;
 	struct page_sheet *entry;
+	struct bind_window *window;
 	struct dom_shadow_root *shadow;
 	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
 	size_t first;
 	int saved_shadow;
+	int failed;
+	int settled;
 	int error;
 
 	/* The sheet after its imports. */
 	element = pending->element;
 	entry = pending->entry;
+	window = sheets_element_window(page, element);
 	chain[0] = pending->media;
 	first = css_engine_sheet_count(page->css);
 
@@ -823,7 +939,7 @@ sheets_put_style(
 	page->fonts_in_shadow = 0;
 	if (shadow != NULL)
 		page->fonts_in_shadow = 1;
-	error = sheets_add_loaded(page, page->css, entry, chain, 1, 0, 0, NULL, (struct bind_style_sheet *)element->style_sheet);
+	error = sheets_add_loaded(page, page->css, entry, NULL, element, chain, 1, 0, 0, NULL, (struct bind_style_sheet *)element->style_sheet, window);
 	page->fonts_in_shadow = saved_shadow;
 	if (error != 0)
 		return error;
@@ -837,18 +953,11 @@ sheets_put_style(
 
 	/* A <style> has its load (or error) event queued, once, when its imports (if it has any) have all arrived (or failed). */
 	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && entry->sheet != NULL) {
-		int failed;
-
-		/* Queued when nothing it imports is still on its way. */
 		failed = 0;
-		if (css_sheet_import_count(entry->sheet) == 0 || sheets_imports_settled(page, entry, 1, &failed)) {
-			struct page_link_event event;
-
-			/* The event waits for page_sheets_fire_links. */
-			event.element = element;
-			event.failed = failed;
-			element->node.flags |= DOM_NODE_LINK_LOADED;
-			error = wb_vector_push(&page->link_events, &event);
+		settled = css_sheet_import_count(entry->sheet) == 0 ||
+		    sheets_imports_settled(page, entry, element, window, 1, &failed);
+		if (settled) {
+			error = sheets_queue_link_event(page, element, NULL, failed);
 			if (error != 0)
 				return error;
 		}
@@ -877,6 +986,12 @@ sheets_style_entry(
 	size_t index;
 	int differs;
 	int error;
+
+	/* A style element refused or awaiting initial Content-Security-Policy judgment yields an empty entry without parsing its text. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U) {
+		*found = NULL;
+		return 0;
+	}
 
 	/* The base URL the element's URLs belong to (NULL for a frame's document, or when it is not noted: they stand as written). */
 	style_base = page_base_of(page, element);
@@ -977,6 +1092,425 @@ sheets_style_entry(
 	return 0;
 }
 
+/* Releases arrays held by an @import cache without freeing the struct itself. */
+static void
+sheets_import_cache_release(
+	struct sheets_import_cache *cache)
+{
+	/* Frees slot arrays and resets slot count to zero. */
+	if (cache == NULL)
+		return;
+	free(cache->entries);
+	free(cache->windows);
+	cache->entries = NULL;
+	cache->windows = NULL;
+	cache->count = 0U;
+}
+
+/* Releases an element-owned @import cache struct. */
+static void
+sheets_import_cache_free(
+	void *ptr)
+{
+	struct sheets_import_cache *cache;
+
+	/* Releases the slot arrays and frees the wrapper struct. */
+	cache = ptr;
+	if (cache == NULL)
+		return;
+	sheets_import_cache_release(cache);
+	free(cache);
+}
+
+/* Looks up a remembered external entry for an @import slot if valid for window_number. */
+static struct page_sheet *
+sheets_import_cache_get(
+	const struct sheets_import_cache *cache,
+	size_t count,
+	size_t index,
+	uint64_t window_number)
+{
+	struct page_sheet *imported;
+
+	/* Rejects unallocated or mismatched slot tables. */
+	if (cache == NULL || cache->count != count || index >= cache->count)
+		return NULL;
+
+	/* Returns NULL when this import index has not been judged yet. */
+	imported = cache->entries[index];
+	if (imported == NULL)
+		return NULL;
+
+	/* Element-owned caches belong exclusively to that element. */
+	if (cache->is_element)
+		return imported;
+
+	/* Ungoverned imports and same-window imports are reused directly. */
+	if (imported->governed == 0U)
+		return imported;
+	if (window_number == 0U || cache->windows[index] == window_number)
+		return imported;
+
+	/* Another window's governed decision is not reused across windows. */
+	return NULL;
+}
+
+/* Stores a remembered external entry for an @import slot on first judgment. */
+static int
+sheets_import_cache_put(
+	struct sheets_import_cache *cache,
+	size_t count,
+	size_t index,
+	struct page_sheet *imported,
+	uint64_t window_number)
+{
+	struct page_sheet **entries;
+	uint64_t *windows;
+
+	/* Guards against empty or out-of-range slots. */
+	if (cache == NULL || count == 0U || index >= count)
+		return 0;
+
+	/* Allocates the slot arrays once per sheet import count. */
+	if (cache->count != count) {
+		sheets_import_cache_release(cache);
+		entries = calloc(count, sizeof(*entries));
+		if (entries == NULL)
+			return ENOMEM;
+		windows = calloc(count, sizeof(*windows));
+		if (windows == NULL) {
+			free(entries);
+			return ENOMEM;
+		}
+		cache->entries = entries;
+		cache->windows = windows;
+		cache->count = count;
+	}
+
+	/* Preserves the first recorded decision for this slot. */
+	if (cache->entries[index] == NULL) {
+		cache->entries[index] = imported;
+		cache->windows[index] = window_number;
+	}
+
+	/* Succeeded: the slot holds a remembered entry. */
+	return 0;
+}
+
+/* Retrieves or allocates the @import cache owned by an element. */
+static int
+sheets_element_import_cache(
+	struct dom_element *owner,
+	int create,
+	struct sheets_import_cache **out)
+{
+	struct sheets_import_cache *cache;
+
+	/* Reports no cache when no owner element was supplied. */
+	*out = NULL;
+	if (owner == NULL)
+		return 0;
+
+	/* Allocates an element-owned import cache on demand. */
+	if (owner->style_imports == NULL && create) {
+		cache = calloc(1, sizeof(*cache));
+		if (cache == NULL)
+			return ENOMEM;
+		cache->is_element = 1;
+		owner->style_imports = cache;
+		owner->style_imports_free = sheets_import_cache_free;
+	}
+
+	/* Succeeded: returns the element's cache pointer (or NULL if not created). */
+	*out = owner->style_imports;
+	return 0;
+}
+
+/* Copies remembered @import entries valid for window from an external sheet into an edited <link> element's cache. */
+static int
+sheets_seed_element_imports(
+	struct dom_element *element,
+	const struct sheets_import_cache *source,
+	struct bind_window *window)
+{
+	struct sheets_import_cache *dest;
+	struct page_sheet *imported;
+	uint64_t window_number;
+	size_t index;
+	int error;
+
+	/* Skips seeding when the source cache is empty or the element already owns a cache. */
+	if (element == NULL || source == NULL || source->count == 0U || element->style_imports != NULL)
+		return 0;
+
+	/* Copies each remembered slot valid for window, allocating the element cache on the first hit. */
+	window_number = 0U;
+	if (window != NULL && !window->detached)
+		window_number = window->number;
+	dest = NULL;
+	for (index = 0; index < source->count; index++) {
+		imported = sheets_import_cache_get(source, source->count, index, window_number);
+		if (imported == NULL)
+			continue;
+
+		/* Allocates the element-owned cache once the first reusable slot is found. */
+		if (dest == NULL) {
+			error = sheets_element_import_cache(element, 1, &dest);
+			if (error != 0)
+				return error;
+		}
+
+		/* Records the remembered external sheet in the matching slot. */
+		error = sheets_import_cache_put(dest, source->count, index, imported, window_number);
+		if (error != 0) {
+			dom_element_reset_style_imports(element);
+			return error;
+		}
+	}
+
+	/* Succeeded: the element's cache holds every remembered import valid for window. */
+	return 0;
+}
+
+/* Resolves the URL of an @import rule at index against base (EINVAL for blank or invalid URLs). */
+static int
+sheets_import_url(
+	const struct css_sheet *sheet,
+	size_t index,
+	const char *base,
+	struct wb_buffer *location)
+{
+	struct wb_buffer text;
+	int blank;
+	int error;
+
+	/* Decodes the rule's URL string to UTF-8. */
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(css_sheet_import(sheet, index), &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return error;
+	}
+
+	/* Skips blank import URLs. */
+	blank = page_url_blank(wb_buffer_string(&text));
+	if (blank) {
+		wb_buffer_release(&text);
+		return EINVAL;
+	}
+
+	/* Resolves relative URLs against base when present. */
+	if (base != NULL) {
+		error = page_resolve_location(base, wb_buffer_string(&text), location);
+	} else {
+		error = wb_buffer_append_string(location, wb_buffer_string(&text));
+	}
+	wb_buffer_release(&text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: location holds the resolved URL. */
+	return 0;
+}
+
+/*
+ * Returns the remembered external sheet for an @import slot, or judges and
+ * fetches it once under window and remembers the resulting entry on the
+ * importing external sheet (or on owner for a <style> / edited <link>).
+ */
+static int
+sheets_import_resolve(
+	struct page *page,
+	struct page_sheet *parent_entry,
+	struct dom_element *owner,
+	const struct css_sheet *sheet,
+	size_t index,
+	const char *base,
+	struct bind_window *window,
+	int blocking,
+	struct page_sheet **found)
+{
+	struct sheets_import_cache *cache;
+	struct page_sheet *imported;
+	struct wb_buffer location;
+	uint64_t window_number;
+	size_t count;
+	int error;
+
+	/* Computes the governing window number and locates any existing import cache. */
+	*found = NULL;
+	count = css_sheet_import_count(sheet);
+	window_number = 0U;
+	if (window != NULL && !window->detached)
+		window_number = window->number;
+	cache = NULL;
+	if (parent_entry != NULL && parent_entry->location != NULL) {
+		cache = &parent_entry->imports;
+	} else if (owner != NULL) {
+		cache = owner->style_imports;
+	}
+
+	/* Reuses the remembered import entry without re-evaluating policy. */
+	imported = sheets_import_cache_get(cache, count, index, window_number);
+	if (imported != NULL) {
+		if (blocking && !imported->refused)
+			imported->blocking = 1;
+		*found = imported;
+		return 0;
+	}
+
+	/* Resolves the import URL on first evaluation. */
+	wb_buffer_init(&location);
+	error = sheets_import_url(sheet, index, base, &location);
+	if (error != 0) {
+		wb_buffer_release(&location);
+		return error;
+	}
+
+	/* Evaluates policy and starts or finds the imported sheet once. */
+	error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, 0, window, NULL, "css", blocking, &imported);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* Remembers the chosen entry on the external importing sheet or owning element. */
+	if (parent_entry != NULL && parent_entry->location != NULL) {
+		error = sheets_import_cache_put(&parent_entry->imports, count, index, imported, window_number);
+		if (error != 0)
+			return error;
+	} else if (owner != NULL) {
+		error = sheets_element_import_cache(owner, 1, &cache);
+		if (error != 0)
+			return error;
+		error = sheets_import_cache_put(cache, count, index, imported, window_number);
+		if (error != 0)
+			return error;
+	}
+	if (blocking && !imported->refused)
+		imported->blocking = 1;
+
+	/* Succeeded: *found holds the resolved external entry. */
+	*found = imported;
+	return 0;
+}
+
+/* Finds a remembered @import entry matching location for CSSOM import_sheet_state lookups. */
+static struct page_sheet *
+sheets_import_find_remembered(
+	const struct page *page,
+	struct dom_element *element,
+	const char *base,
+	const char *location,
+	struct bind_window *window)
+{
+	const struct sheets_import_cache *cache;
+	const struct page_sheet *parent_entry;
+	const struct sheets_link_judge *judge;
+	const struct bind_style_sheet *cssom;
+	struct page_sheet *imported;
+	uint64_t window_number;
+	size_t i;
+	size_t j;
+	int same_link;
+	int differs;
+
+	/* Computes the owning window number for cross-window cache matching. */
+	window_number = 0U;
+	if (window != NULL && !window->detached)
+		window_number = window->number;
+
+	/* For a <style> element's own @import rule, searches the element's remembered import slots. */
+	if (base == NULL) {
+		if (element == NULL || element->style_imports == NULL)
+			return NULL;
+		cache = element->style_imports;
+		for (i = 0; i < cache->count; i++) {
+			imported = cache->entries[i];
+			if (imported == NULL || imported->location == NULL)
+				continue;
+			differs = strcmp(imported->location, location);
+			if (differs == 0)
+				return imported;
+		}
+		return NULL;
+	}
+
+	/* For a CSSOM-edited <link> sheet, prefers the element's own remembered imports and skips unedited entries after import changes. */
+	if (element != NULL && element->style_sheet != NULL) {
+		cssom = (const struct bind_style_sheet *)element->style_sheet;
+		if (cssom->link && cssom->changed && cssom->location != NULL) {
+			differs = strcmp(cssom->location, base);
+			if (differs == 0) {
+				/* Searches the element's own remembered imports before consulting shared external entries. */
+				if (element->style_imports != NULL) {
+					cache = element->style_imports;
+					for (i = 0; i < cache->count; i++) {
+						imported = cache->entries[i];
+						if (imported == NULL || imported->location == NULL)
+							continue;
+						differs = strcmp(imported->location, location);
+						if (differs == 0)
+							return imported;
+					}
+				}
+
+				/* Stops here once CSSOM edits changed the link's @import rules so unedited entries are not reused. */
+				if (cssom->imports_changed != 0)
+					return NULL;
+			}
+		}
+	}
+
+	/* Resolves any cached link judgment so policy-count-partitioned external entries are matched accurately. */
+	judge = NULL;
+	same_link = 0;
+	if (element != NULL && element->link_sheet_judge != NULL) {
+		judge = element->link_sheet_judge;
+		if (judge->location != NULL) {
+			differs = strcmp(judge->location, base);
+			if (differs == 0)
+				same_link = 1;
+		}
+	}
+
+	/* For an external sheet's @import rule, searches external entries matching base for a remembered import. */
+	for (i = 0; i < page->sheets.count; i++) {
+		parent_entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, i);
+		if (parent_entry->location == NULL)
+			continue;
+		differs = strcmp(parent_entry->location, base);
+		if (differs != 0)
+			continue;
+		if (same_link) {
+			if (parent_entry->governed != judge->governed)
+				continue;
+			if (judge->governed != 0U &&
+			    (parent_entry->policies != judge->policies ||
+			     parent_entry->admitted_by_nonce != judge->admitted_by_nonce))
+				continue;
+		} else {
+			if (parent_entry->governed != 0U && parent_entry->governed != window_number)
+				continue;
+			if (judge != NULL && judge->governed != 0U &&
+			    parent_entry->governed == judge->governed &&
+			    parent_entry->policies < judge->policies)
+				continue;
+		}
+		cache = &parent_entry->imports;
+		for (j = 0; j < cache->count; j++) {
+			imported = sheets_import_cache_get(cache, cache->count, j, window_number);
+			if (imported == NULL || imported->location == NULL)
+				continue;
+			differs = strcmp(imported->location, location);
+			if (differs == 0)
+				return imported;
+		}
+	}
+
+	/* No remembered import entry matched this base and location. */
+	return NULL;
+}
+
 /*
  * Tells whether every sheet a sheet imports (and the ones those import) has arrived or failed; failed is set when one failed.
  */
@@ -984,16 +1518,22 @@ static int
 sheets_imports_settled(
 	struct page *page,
 	const struct page_sheet *entry,
+	struct dom_element *owner,
+	struct bind_window *window,
 	size_t depth,
 	int *failed)
 {
+	const struct sheets_import_cache *cache;
 	const struct page_sheet *imported;
 	struct wb_buffer held;
-	struct wb_buffer text;
 	struct wb_buffer location;
 	const char *base;
+	uint64_t window_number;
+	uint64_t governed;
+	size_t policies;
 	size_t count;
 	size_t index;
+	int child_settled;
 	int error;
 	int settled;
 
@@ -1001,44 +1541,59 @@ sheets_imports_settled(
 	if (entry->sheet == NULL)
 		return entry->failed ? 1 : 0;
 	count = css_sheet_import_count(entry->sheet);
-	base = sheets_base_url(entry);
+	if (count == 0U || depth >= SHEETS_IMPORT_DEPTH)
+		return 1;
 
-	/* Otherwise the document's base URL, copied: the walk below may ask for it again. */
-	wb_buffer_init(&held);
-	if (base == NULL && count > 0) {
-		error = page_document_base(page, &base);
-		if (error == 0 && base != NULL) {
-			error = wb_buffer_append_string(&held, base);
-			base = wb_buffer_string(&held);
-		}
-		if (error != 0) {
-			wb_buffer_release(&held);
-			return 0;
-		}
+	/* Selects the remembered import cache for an external sheet or owning element. */
+	cache = NULL;
+	if (entry->location != NULL) {
+		cache = &entry->imports;
+	} else if (owner != NULL) {
+		cache = owner->style_imports;
 	}
-	settled = 1;
-	for (index = 0; index < count && depth < SHEETS_IMPORT_DEPTH && base != NULL && settled; index++) {
-		wb_buffer_init(&text);
-		wb_buffer_init(&location);
-		error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &text);
+	window_number = 0U;
+	if (window != NULL && !window->detached)
+		window_number = window->number;
 
-		/* An import that names nothing, or no URL, is not waited for. */
-		if (error == 0 && page_url_blank(wb_buffer_string(&text)))
-			error = EINVAL;
-		if (error == 0)
-			error = page_resolve_location(base, wb_buffer_string(&text), &location);
-		wb_buffer_release(&text);
-		if (error == EINVAL) {
-			wb_buffer_release(&location);
-			continue;
-		}
-		imported = NULL;
-		if (error == 0)
-			imported = sheets_find_location(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL);
-		wb_buffer_release(&location);
+	/* Resolves the fallback base URL only if an unremembered slot must check for blank/invalid URLs. */
+	base = sheets_base_url(entry);
+	wb_buffer_init(&held);
+	settled = 1;
+	for (index = 0; index < count && settled; index++) {
+		imported = sheets_import_cache_get(cache, count, index, window_number);
 		if (imported == NULL) {
-			settled = 0;
-			continue;
+			/* Loads document base lazily when checking whether an uncached import is blank or another window's. */
+			if (base == NULL) {
+				error = page_document_base(page, &base);
+				if (error == 0 && base != NULL) {
+					error = wb_buffer_append_string(&held, base);
+					base = wb_buffer_string(&held);
+				}
+				if (error != 0) {
+					wb_buffer_release(&held);
+					return 0;
+				}
+			}
+			if (base == NULL)
+				break;
+			wb_buffer_init(&location);
+			error = sheets_import_url(entry->sheet, index, base, &location);
+			if (error == EINVAL) {
+				wb_buffer_release(&location);
+				continue;
+			}
+			if (error == 0 && cache != NULL && cache->count == count && cache->entries[index] != NULL) {
+				governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+				policies = 0U;
+				if (governed != 0U && window != NULL)
+					policies = window->csp_count;
+				imported = sheets_find_location(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, governed, policies, 0, -1, NULL, 0);
+			}
+			wb_buffer_release(&location);
+			if (imported == NULL) {
+				settled = 0;
+				continue;
+			}
 		}
 		if (imported->failed)
 			*failed = 1;
@@ -1046,18 +1601,21 @@ sheets_imports_settled(
 			settled = 0;
 			continue;
 		}
-		if (!sheets_imports_settled(page, imported, depth + 1U, failed))
+		child_settled = sheets_imports_settled(page, imported, NULL, window, depth + 1U, failed);
+		if (!child_settled)
 			settled = 0;
 	}
 	wb_buffer_release(&held);
+
+	/* Reports whether every imported sheet has arrived or failed. */
 	return settled;
 }
 
 /*
  * Adds the sheet a <link rel=stylesheet href> names, fetching it the first
- * time.  A <link rel=preload as=style href> only fetches its sheet, which
- * joins no cascade, and has its load or error event when it is in: a page
- * may wait for that event to make the link a stylesheet one.
+ * time.  A <link rel=preload as=style href> or <link rel="alternate stylesheet">
+ * is checked against Content-Security-Policy and fetched without joining the
+ * cascade, queuing its load or error event once settled.
  */
 static int
 sheets_add_link(
@@ -1065,22 +1623,26 @@ sheets_add_link(
 	struct dom_element *element)
 {
 	struct page_sheet *entry;
+	struct bind_window *window;
 	struct dom_attribute *attribute;
 	struct vm_string *href_name;
 	struct wb_buffer href;
 	struct wb_buffer location;
 	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
-	struct page_link_event event;
 	int blocking;
 	size_t first;
 	int is_sheet;
 	int is_preload;
+	int is_alternate;
+	int settled;
+	int failed;
 	int error;
 
-	/* Only a link to a style sheet, or the preload of one, counts. */
+	/* Only a link to a style sheet, alternate stylesheet, or style preload counts. */
 	is_sheet = sheets_is_stylesheet_link(element);
 	is_preload = !is_sheet && sheets_is_style_preload(element);
-	if ((!is_sheet && !is_preload) || page->base == NULL)
+	is_alternate = !is_sheet && !is_preload && sheets_is_alternate_stylesheet(element);
+	if ((!is_sheet && !is_preload && !is_alternate) || page->base == NULL)
 		return 0;
 
 	/* Its href. */
@@ -1116,18 +1678,19 @@ sheets_add_link(
 			blocking = 1;
 	}
 
-	/* The location's sheet as the link asks for it, fetched when it is new. */
+	/* The location's sheet as the link asks for it, judged and fetched when new. */
+	window = sheets_element_window(page, element);
 	if (error == 0)
-		error = sheets_link_external(page, element, wb_buffer_string(&location), NULL, blocking, &entry);
+		error = sheets_link_external(page, element, wb_buffer_string(&location), window, blocking, &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
 
-	/* A stylesheet link's sheet joins the cascade; a preload's joins none and blocks no script. */
-	if (is_preload)
+	/* A stylesheet link's sheet joins the cascade; preloads and alternates join none and block no script. */
+	if (is_preload || is_alternate)
 		entry->preload = 1;
 	if (is_sheet) {
-		if (blocking)
+		if (blocking && !entry->refused)
 			entry->blocking = 1;
 
 		/* The sheet after its imports, once it is there. */
@@ -1138,18 +1701,55 @@ sheets_add_link(
 		css_engine_set_owner_from(page->css, first, element);
 	}
 
-	/* A link whose sheet is in (or failed) has its load or error event queued, once. */
+	/* A link whose sheet (and for stylesheets, its @import tree) is in or failed queues its load or error event once. */
 	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && (entry->sheet != NULL || entry->failed)) {
-		event.element = element;
-		event.failed = entry->failed;
-		element->node.flags |= DOM_NODE_LINK_LOADED;
-		error = wb_vector_push(&page->link_events, &event);
-		if (error != 0)
-			return error;
+		settled = 1;
+		failed = entry->failed;
+		if (is_sheet && !entry->failed && entry->sheet != NULL && css_sheet_import_count(entry->sheet) != 0U) {
+			failed = 0;
+			settled = sheets_imports_settled(page, entry, NULL, window, 1, &failed);
+		}
+		if (settled) {
+			error = sheets_queue_link_event(page, element, entry, failed);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the link's sheet is in the engine, or on its way. */
 	return 0;
+}
+
+/* Tells whether a <link> is an alternate stylesheet (rel has both alternate and stylesheet, non-empty title, not disabled). */
+static int
+sheets_is_alternate_stylesheet(
+	const struct dom_element *element)
+{
+	struct vm_string *rel;
+	struct vm_string *title;
+	struct vm_string *disabled;
+	int has_sheet;
+	int has_alternate;
+
+	/* Must name both stylesheet and alternate with a non-empty title and without disabled. */
+	rel = dom_attribute_ascii(element, "rel");
+	if (rel == NULL)
+		return 0;
+	has_sheet = page_word_in(rel, "stylesheet");
+	if (!has_sheet)
+		return 0;
+	has_alternate = page_word_in(rel, "alternate");
+	if (!has_alternate)
+		return 0;
+	title = dom_attribute_ascii(element, "title");
+	if (title == NULL || title->length == 0U)
+		return 0;
+	disabled = dom_attribute_ascii(element, "disabled");
+	if (disabled != NULL)
+		return 0;
+
+	/* Succeeded: alternate stylesheet link. */
+	return 1;
 }
 
 /* Tells whether a <link> preloads a style sheet: its rel has the word preload, and its as is style. */
@@ -1312,6 +1912,8 @@ static int
 sheets_add_imports(
 	struct page *page,
 	struct css_engine *engine,
+	struct page_sheet *parent_entry,
+	struct dom_element *owner,
 	const struct css_sheet *sheet,
 	const char *base,
 	int blocking,
@@ -1319,12 +1921,11 @@ sheets_add_imports(
 	size_t depth,
 	size_t layered,
 	struct bind_sheet_waits *waits,
-	struct bind_style_sheet *cssom)
+	struct bind_style_sheet *cssom,
+	struct bind_window *window)
 {
 	struct page_sheet *imported;
 	struct wb_buffer held;
-	struct wb_buffer text;
-	struct wb_buffer location;
 	size_t count;
 	size_t index;
 	int error;
@@ -1344,36 +1945,22 @@ sheets_add_imports(
 		}
 	}
 	for (index = 0; index < count && depth < SHEETS_IMPORT_DEPTH && base != NULL; index++) {
-		wb_buffer_init(&text);
-		wb_buffer_init(&location);
 		error = css_engine_layers_import(engine, layered, index);
-		if (error == 0)
-			error = vm_string_to_utf8(css_sheet_import(sheet, index), &text);
 
-		/* An import that names nothing is skipped. */
-		if (error == 0 && page_url_blank(wb_buffer_string(&text)))
-			error = EINVAL;
-		if (error == 0)
-			error = page_resolve_location(base, wb_buffer_string(&text), &location);
-		wb_buffer_release(&text);
-
-		/* The import's sheet, fetched when it is new (blocking as its importer does). */
+		/* Uses the remembered import entry or judges and fetches it once. */
 		imported = NULL;
 		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, 0, NULL, "css", blocking, &imported);
-		wb_buffer_release(&location);
+			error = sheets_import_resolve(page, parent_entry, owner, sheet, index, base, window, blocking, &imported);
 		if (error == EINVAL)
 			continue;
 		if (error != 0) {
 			wb_buffer_release(&held);
 			return error;
 		}
-		if (blocking)
-			imported->blocking = 1;
 
 		/* Its own imports and rules, under the import's media list too, as the CSSOM left its sheet when it has one. */
 		chain[depth] = css_sheet_import_media(sheet, index);
-		error = sheets_add_imported(page, engine, cssom, css_sheet_import_start(sheet, index), imported, chain, depth, layered, index, waits);
+		error = sheets_add_imported(page, engine, cssom, css_sheet_import_start(sheet, index), imported, chain, depth, layered, index, waits, window);
 		if (error != 0) {
 			wb_buffer_release(&held);
 			return error;
@@ -1398,13 +1985,18 @@ sheets_add_loaded(
 	struct page *page,
 	struct css_engine *engine,
 	struct page_sheet *entry,
+	struct page_sheet *import_entry,
+	struct dom_element *owner,
 	const struct css_media **chain,
 	size_t depth,
 	size_t within,
 	size_t import,
 	struct bind_sheet_waits *waits,
-	struct bind_style_sheet *cssom)
+	struct bind_style_sheet *cssom,
+	struct bind_window *window)
 {
+	struct page_sheet *cache_entry;
+	struct bind_window *import_window;
 	size_t layered;
 	int error;
 
@@ -1425,9 +2017,17 @@ sheets_add_loaded(
 	error = css_engine_layers_begin(engine, entry->sheet, chain, depth, within, import, &layered);
 	if (error != 0)
 		return error;
-	error = sheets_add_imports(page, engine, entry->sheet, sheets_base_url(entry), entry->blocking, chain, depth, layered, waits, cssom);
-	if (error != 0)
-		return error;
+	cache_entry = import_entry != NULL ? import_entry : entry;
+	import_window = entry->governed != 0U ? sheets_governing_window(page, entry) : window;
+	if (import_window != NULL && !import_window->detached) {
+		error = sheets_add_imports(page, engine, cache_entry, owner, entry->sheet, sheets_base_url(entry), entry->blocking, chain, depth, layered, waits, cssom, import_window);
+		if (error != 0)
+			return error;
+	} else if (entry->governed == 0U && entry->owner_window == 0U && page->window == NULL) {
+		error = sheets_add_imports(page, engine, cache_entry, owner, entry->sheet, sheets_base_url(entry), entry->blocking, chain, depth, layered, waits, cssom, NULL);
+		if (error != 0)
+			return error;
+	}
 
 	/* Then the sheet's own rules. */
 	error = css_engine_add_layered(engine, entry->sheet, chain, depth, layered);
@@ -1464,9 +2064,11 @@ sheets_add_imported(
 	size_t depth,
 	size_t within,
 	size_t import,
-	struct bind_sheet_waits *waits)
+	struct bind_sheet_waits *waits,
+	struct bind_window *window)
 {
 	struct page_sheet *edited;
+	struct page_sheet *import_entry;
 	struct bind_style_sheet *child;
 	struct wb_units units;
 	enum bind_sheet_use use;
@@ -1474,7 +2076,7 @@ sheets_add_imported(
 
 	/* A sheet not there yet, or failed, is recorded as waited for and gives no rules. */
 	if (imported->sheet == NULL) {
-		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U, within, import, waits, NULL);
+		error = sheets_add_loaded(page, engine, imported, NULL, NULL, chain, depth + 1U, within, import, waits, NULL, window);
 		return error;
 	}
 
@@ -1487,7 +2089,7 @@ sheets_add_imported(
 	}
 	if (use == BIND_SHEET_ORIGINAL) {
 		wb_units_release(&units);
-		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U, within, import, waits, child);
+		error = sheets_add_loaded(page, engine, imported, NULL, NULL, chain, depth + 1U, within, import, waits, child, window);
 		return error;
 	}
 
@@ -1502,9 +2104,14 @@ sheets_add_imported(
 		return 0;
 	}
 
+	/* Preserves remembered nested @import decisions when CSSOM edits left this sheet's @import rules intact. */
+	import_entry = NULL;
+	if (child != NULL && !child->imports_changed)
+		import_entry = imported;
+
 	/* A frame's edited sheet is its engine's own. */
 	if (engine != page->css) {
-		error = sheets_add_edited_owned(page, engine, sheets_base_url(imported), &units, chain, depth + 1U, within, import, waits, child);
+		error = sheets_add_edited_owned(page, engine, import_entry, NULL, sheets_base_url(imported), &units, chain, depth + 1U, within, import, waits, child, window);
 		wb_units_release(&units);
 		return error;
 	}
@@ -1514,25 +2121,32 @@ sheets_add_imported(
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
-	error = sheets_add_loaded(page, engine, edited, chain, depth + 1U, within, import, waits, child);
+	error = sheets_add_loaded(page, engine, edited, import_entry, NULL, chain, depth + 1U, within, import, waits, child, window);
 	return error;
 }
 
 /*
- * Finds an external sheet by its location (with the CORS mode, origin and
- * integrity metadata asked), or starts loading it into a new entry: from
- * what the view fetched ahead when it fetched it, through the loader for
- * another http or https location, read at once otherwise.
+ * Finds or creates an external sheet entry using precomputed policy and hop
+ * rule parameters (shared by @import checks and cached <link> judgments).
  */
 static int
-sheets_external(
+sheets_external_entry(
 	struct page *page,
 	const char *location,
 	int mode,
 	const struct bind_origin *origin,
 	const char *integrity,
 	int policy,
+	uint64_t owner_window,
+	uint64_t governed,
+	size_t policies,
+	int admitted_by_nonce,
+	int refused,
+	int violated,
+	const char *rules_text,
+	int own_page,
 	struct bind_window *window,
+	struct dom_element *element,
 	const char *initiator,
 	int blocking,
 	struct page_sheet **found)
@@ -1548,13 +2162,19 @@ sheets_external(
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int64_t begun;
 	int remote;
-	int refused;
+	int nosniff_refused;
 	int blob;
 	int error;
 
-	/* A location loaded before in the same mode for the same origin and integrity, well or not, is not fetched again. */
-	entry = sheets_find_location(page, location, mode, origin, integrity);
+	/* A location loaded before in the same mode, origin, integrity, policy partition, and hop rules is not fetched again. */
+	entry = sheets_find_location(page, location, mode, origin, integrity, governed, policies, admitted_by_nonce, refused, rules_text, 1);
 	if (entry != NULL) {
+		if (element == NULL && (entry->refused || entry->violated) && !entry->import_told) {
+			error = sheets_queue_import_violation(page, window, entry->location, entry->refused_url);
+			if (error != 0)
+				return error;
+			entry->import_told = 1;
+		}
 		*found = entry;
 		return 0;
 	}
@@ -1565,9 +2185,17 @@ sheets_external(
 		return ENOMEM;
 	entry->page = page;
 	entry->referrer_policy = policy;
-	entry->window = window;
+	entry->owner_window = owner_window;
+	entry->governed = governed;
+	entry->policies = 0U;
+	if (governed != 0U)
+		entry->policies = policies;
+	entry->admitted_by_nonce = admitted_by_nonce;
+	entry->initial_refused = refused;
+	entry->refused = refused;
+	entry->violated = violated;
 	entry->initiator = initiator;
-	entry->blocking = blocking;
+	entry->blocking = refused ? 0 : blocking;
 	entry->number = ++page->sheet_numbers;
 	entry->mode = origin != NULL ? mode : PAGE_CORS_NONE;
 	if (origin != NULL && (entry->mode != PAGE_CORS_NONE || integrity != NULL))
@@ -1585,18 +2213,60 @@ sheets_external(
 		}
 	}
 
-	/* A sheet fetched ahead in the same mode (a CORS one asked from the same origin) is checked as one that arrived would be, and parsed now. */
-	if (entry->mode == PAGE_CORS_NONE)
-		ahead = page_prefetched_find(page, entry->location);
-	else
-		ahead = page_prefetched_find_cors(page, entry->location, entry->mode, entry->origin.text);
+	/* Refused by Content-Security-Policy: record as failed without reading prefetch, preload, blob, data, or network. */
+	if (refused) {
+		entry->failed = 1;
+		error = wb_vector_push(&page->sheets, &entry);
+		if (error != 0) {
+			sheets_free(entry);
+			return error;
+		}
+		if (element == NULL) {
+			error = sheets_queue_import_violation(page, window, entry->location, NULL);
+			if (error != 0)
+				return error;
+			entry->import_told = 1;
+		}
+		*found = entry;
+		return 0;
+	}
 
-	/* Else a preload of the sheet in its mode (one still on its way is waited for). */
+	/* Keeps redirect hop rules computed above and queues any report-only @import violation. */
+	if (rules_text != NULL) {
+		entry->rules = strdup(rules_text);
+		if (entry->rules == NULL) {
+			sheets_free(entry);
+			return ENOMEM;
+		}
+	}
+	if (governed != 0U && violated && element == NULL) {
+		error = sheets_queue_import_violation(page, window, entry->location, NULL);
+		if (error != 0) {
+			sheets_free(entry);
+			return error;
+		}
+		entry->import_told = 1;
+	}
+
+	/* Only the page's own document reuses the view's prefetches or preloads; a redirect-stopped prefetch is retried. */
+	ahead = NULL;
 	taken = NULL;
-	if (ahead == NULL)
-		taken = page_preload_take(page, entry->location, NET_FETCH_STYLE, entry->mode, entry->mode != PAGE_CORS_NONE ? entry->origin.text : NULL, 1);
-	if (taken != NULL)
-		ahead = taken;
+	if (own_page) {
+		if (entry->mode == PAGE_CORS_NONE)
+			ahead = page_prefetched_find(page, entry->location);
+		else
+			ahead = page_prefetched_find_cors(page, entry->location, entry->mode, entry->origin.text);
+		if (ahead != NULL && ahead->error == EPERM)
+			ahead = NULL;
+		if (ahead == NULL)
+			taken = page_preload_take(page, entry->location, NET_FETCH_STYLE, entry->mode, entry->mode != PAGE_CORS_NONE ? entry->origin.text : NULL, 1);
+		if (taken != NULL && !taken->pending && taken->error == EPERM) {
+			wb_buffer_release(&taken->bytes);
+			taken = NULL;
+		}
+		if (taken != NULL)
+			ahead = taken;
+	}
 	remote = net_loader_takes(entry->location);
 	blob = strncmp(entry->location, "blob:", 5U) == 0;
 	with = sheets_send(entry, &send, header, sizeof(header));
@@ -1629,7 +2299,12 @@ sheets_external(
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = net_http_fetch_send(page_cookies(page), entry->location, with, &response);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
-		if (error == 0 && (entry->window == NULL || entry->window == page->window))
+		if (error == EPERM && entry->governed != 0U) {
+			(void)sheets_judge_reached(page, entry, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location, 1);
+		} else if (error == 0 && entry->governed != 0U && response.url.length != 0) {
+			error = sheets_judge_reached(page, entry, wb_buffer_string(&response.url), 0);
+		}
+		if (error == 0 && own_page)
 			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&response.url), response.origin_changes, response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, entry->blocking);
@@ -1641,9 +2316,9 @@ sheets_external(
 		if (error == 0)
 			error = sheets_cors_check(page, entry);
 		if (error == 0) {
-			refused = page_nosniff_judge(page->window, NET_FETCH_STYLE, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
+			nosniff_refused = page_nosniff_judge(page->window, NET_FETCH_STYLE, response.url.length != 0 ? wb_buffer_string(&response.url) : entry->location,
 			    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
-			if (refused)
+			if (nosniff_refused)
 				error = EINVAL;
 		}
 		if (error == 0 && !sheets_type_taken(page, &response.headers, &response.content_type))
@@ -1667,7 +2342,7 @@ sheets_external(
 		net_http_set_kind(NET_FETCH_STYLE);
 		error = page_fetch(page_cookies(page), page->base, entry->location, &bytes, &final_url);
 		net_http_set_kind(NET_FETCH_DOCUMENT);
-		if (error == 0 && (entry->window == NULL || entry->window == page->window))
+		if (error == 0 && own_page)
 			page_resource_timing_sync(page, entry->initiator, entry->location, wb_buffer_string(&final_url), 0, 200,
 			    NULL, 0, NULL, 0, bytes.length, begun, entry->blocking);
 		sheets_origin(entry, final_url.length != 0 ? wb_buffer_string(&final_url) : entry->location, 0, 0, NULL, 0);
@@ -1687,10 +2362,6 @@ sheets_external(
 			entry->failed = 1;
 	}
 
-	/* Only a request still to be sent needs the window. */
-	if (!entry->deferred)
-		entry->window = NULL;
-
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->sheets, &entry);
 	if (error != 0) {
@@ -1707,16 +2378,100 @@ sheets_external(
 	return 0;
 }
 
-/* Finds an external sheet of the table by its location. */
+/*
+ * Finds an external sheet by its location (with the CORS mode, origin,
+ * integrity metadata, and governing policy state asked), or starts loading it
+ * into a new entry: judged quietly against Content-Security-Policy first, then
+ * from what the view fetched ahead when it fetched it, through the loader for
+ * another http or https location, read at once otherwise.
+ */
+static int
+sheets_external(
+	struct page *page,
+	const char *location,
+	int mode,
+	const struct bind_origin *origin,
+	const char *integrity,
+	int policy,
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *initiator,
+	int blocking,
+	struct page_sheet **found)
+{
+	struct wb_buffer rules;
+	const char *rules_text;
+	uint64_t governed;
+	uint64_t owner_window;
+	size_t policies;
+	int refused;
+	int violated;
+	int admitted_by_nonce;
+	int own_page;
+	int error;
+
+	/* Quiet Content-Security-Policy check before cache lookup, prefetch reuse, or any fetch. */
+	governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+	policies = 0U;
+	if (governed != 0U && window != NULL)
+		policies = window->csp_count;
+	refused = 0;
+	violated = 0;
+	admitted_by_nonce = 0;
+	if (governed != 0U) {
+		error = sheets_policy_check(window, element, location, NULL, 1, &refused, &violated, &admitted_by_nonce);
+		if (error != 0)
+			return error;
+	}
+
+	/* Builds redirect hop rules before cache lookup so entries with different redirect rules never share a slot. */
+	wb_buffer_init(&rules);
+	rules_text = NULL;
+	if (governed != 0U && !refused) {
+		if (element != NULL)
+			error = bind_csp_element_rules(window, BIND_CSP_STYLE_ELEM, element, &rules);
+		else
+			error = bind_csp_hop_rules(window, BIND_CSP_STYLE_ELEM, &rules);
+		if (error != 0) {
+			wb_buffer_release(&rules);
+			return error;
+		}
+		if (rules.length != 0U)
+			rules_text = wb_buffer_string(&rules);
+	}
+
+	/* Delegates table lookup and entry creation to the shared helper. */
+	owner_window = (window != NULL && !window->detached) ? window->number : 0U;
+	own_page = (window == NULL || window == page->window);
+	error = sheets_external_entry(page, location, mode, origin, integrity, policy, owner_window,
+	    governed, policies, admitted_by_nonce, refused, violated, rules_text, own_page, window, element,
+	    initiator, blocking, found);
+	wb_buffer_release(&rules);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the entry is in *found. */
+	return 0;
+}
+
+/* Finds an external sheet of the table by its location, CORS/integrity parameters, policy partition, and hop rules. */
 static struct page_sheet *
 sheets_find_location(
 	const struct page *page,
 	const char *location,
 	int mode,
 	const struct bind_origin *origin,
-	const char *integrity)
+	const char *integrity,
+	uint64_t governed,
+	size_t policies,
+	int admitted_by_nonce,
+	int initial_refused,
+	const char *rules,
+	int match_rules)
 {
 	struct page_sheet *entry;
+	const char *entry_rules;
+	const char *want_rules;
 	size_t index;
 	int differs;
 
@@ -1725,6 +2480,18 @@ sheets_find_location(
 		entry = *(struct page_sheet **)wb_vector_at(&page->sheets, index);
 		if (entry->location == NULL)
 			continue;
+		if (entry->governed != governed || entry->admitted_by_nonce != admitted_by_nonce)
+			continue;
+		if (governed != 0U && entry->policies != policies)
+			continue;
+		if (initial_refused >= 0 && entry->initial_refused != initial_refused)
+			continue;
+		if (match_rules && !entry->initial_refused) {
+			entry_rules = entry->rules != NULL ? entry->rules : "";
+			want_rules = rules != NULL ? rules : "";
+			if (strcmp(entry_rules, want_rules) != 0)
+				continue;
+		}
 		differs = strcmp(entry->location, location);
 		if (differs != 0 || entry->mode != (origin != NULL ? mode : PAGE_CORS_NONE))
 			continue;
@@ -1744,6 +2511,125 @@ sheets_find_location(
 	return NULL;
 }
 
+/* Frees a cached stylesheet request judgment owned by a <link> element. */
+static void
+sheets_link_judge_free(
+	void *ptr)
+{
+	struct sheets_link_judge *judge;
+
+	/* Releases every duplicated string owned by the judgment record. */
+	judge = ptr;
+	if (judge == NULL)
+		return;
+	free(judge->location);
+	free(judge->integrity);
+	free(judge->nonce);
+	free(judge->rules);
+	free(judge);
+}
+
+/*
+ * Computes the one-time request judgment (location, CORS mode/origin,
+ * integrity, referrer policy, CSP decision, nonce snapshot, and hop rules)
+ * for a <link> element and caches it on element->link_sheet_judge.
+ */
+static int
+sheets_link_build_judge(
+	struct page *page,
+	struct dom_element *element,
+	const char *location,
+	struct bind_window *window,
+	struct sheets_link_judge **out)
+{
+	struct sheets_link_judge *judge;
+	const struct bind_origin *origin;
+	struct wb_buffer nonce_buf;
+	struct wb_buffer rules_buf;
+	char *integrity;
+	int error;
+
+	/* Reuses an existing cached judgment without re-evaluating policy or reading live nonce. */
+	if (element->link_sheet_judge != NULL) {
+		*out = element->link_sheet_judge;
+		return 0;
+	}
+
+	/* Allocates the judgment record and copies request parameters. */
+	judge = calloc(1, sizeof(*judge));
+	if (judge == NULL)
+		return ENOMEM;
+	judge->location = strdup(location);
+	if (judge->location == NULL) {
+		sheets_link_judge_free(judge);
+		return ENOMEM;
+	}
+	judge->mode = sheets_link_mode(page, element, &origin);
+	if (origin != NULL) {
+		judge->has_origin = 1;
+		judge->origin = *origin;
+	}
+	integrity = NULL;
+	error = page_integrity_attribute(element, &integrity);
+	if (error != 0) {
+		sheets_link_judge_free(judge);
+		return error;
+	}
+	judge->integrity = integrity;
+	judge->referrer_policy = bind_element_referrer_policy(element);
+	judge->owner_window = (window != NULL && !window->detached) ? window->number : 0U;
+	judge->governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+
+	/* Evaluates style-src-elem policy and redirect hop rules once using a single nonce read. */
+	if (judge->governed != 0U) {
+		judge->policies = window->csp_count;
+		wb_buffer_init(&nonce_buf);
+		error = bind_csp_element_nonce(window, element, &nonce_buf);
+		if (error == 0) {
+			judge->has_nonce = 1;
+			if (nonce_buf.length != 0U) {
+				judge->nonce = strdup(wb_buffer_string(&nonce_buf));
+				if (judge->nonce == NULL)
+					error = ENOMEM;
+			}
+		}
+		wb_buffer_release(&nonce_buf);
+		if (error != 0) {
+			sheets_link_judge_free(judge);
+			return error;
+		}
+		error = sheets_policy_check_snapshot(window, element, judge->location, NULL, 1,
+		    judge->policies, 1, judge->nonce, &judge->initial_refused, &judge->violated,
+		    &judge->admitted_by_nonce);
+		if (error != 0) {
+			sheets_link_judge_free(judge);
+			return error;
+		}
+		if (!judge->initial_refused) {
+			wb_buffer_init(&rules_buf);
+			error = bind_csp_element_rules_nonce(window, BIND_CSP_STYLE_ELEM, 1, judge->nonce, &rules_buf);
+			if (error == 0 && rules_buf.length != 0U) {
+				judge->rules = strdup(wb_buffer_string(&rules_buf));
+				if (judge->rules == NULL)
+					error = ENOMEM;
+			}
+			wb_buffer_release(&rules_buf);
+			if (error != 0) {
+				sheets_link_judge_free(judge);
+				return error;
+			}
+		}
+	}
+
+	/* Attaches the immutable judgment to the element until detach or request-attribute change. */
+	element->link_sheet_judge = judge;
+	element->link_sheet_judge_free = sheets_link_judge_free;
+	*out = judge;
+
+	/* Succeeded: the link's request decision is cached on element. */
+	return 0;
+}
+
 /*
  * Finds or starts the sheet of the location a <link> names, in the CORS mode
  * and with the integrity metadata the link asks for.  Returns 0, or the
@@ -1752,27 +2638,90 @@ sheets_find_location(
 static int
 sheets_link_external(
 	struct page *page,
-	const struct dom_element *element,
+	struct dom_element *element,
 	const char *location,
 	struct bind_window *window,
 	int blocking,
 	struct page_sheet **found)
 {
+	struct sheets_link_judge *judge;
+	const struct bind_origin *origin;
+	char *integrity;
+	int mode;
+	int own_page;
+	int error;
+
+	/* Policy-governed links judge once and reuse the cached element decision thereafter. */
+	judge = element->link_sheet_judge;
+	if (judge == NULL && bind_csp_governs(window, BIND_CSP_STYLE_ELEM) != 0U) {
+		error = sheets_link_build_judge(page, element, location, window, &judge);
+		if (error != 0)
+			return error;
+	}
+	if (judge != NULL) {
+		origin = judge->has_origin ? &judge->origin : NULL;
+		own_page = (element->node.document == page->document);
+		error = sheets_external_entry(page, judge->location, judge->mode, origin, judge->integrity,
+		    judge->referrer_policy, judge->owner_window, judge->governed, judge->policies,
+		    judge->admitted_by_nonce, judge->initial_refused, judge->violated, judge->rules,
+		    own_page, window, element, "link", blocking, found);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: reused the link's cached request judgment. */
+		return 0;
+	}
+
+	/* Ungoverned link without a pre-meta snapshot: fast path with no extra allocation. */
+	mode = sheets_link_mode(page, element, &origin);
+	error = page_integrity_attribute(element, &integrity);
+	if (error != 0)
+		return error;
+	error = sheets_external(page, location, mode, origin, integrity, bind_element_referrer_policy(element), window, element, "link", blocking, found);
+	free(integrity);
+	return error;
+}
+
+/* Finds an already-created external entry for a <link> element using its cached request judgment. */
+static int
+sheets_link_find(
+	struct page *page,
+	struct dom_element *element,
+	const char *location,
+	struct bind_window *window,
+	struct page_sheet **found)
+{
+	struct sheets_link_judge *judge;
 	const struct bind_origin *origin;
 	char *integrity;
 	int mode;
 	int error;
 
-	/* What the link asks for. */
+	/* Uses the element's cached request judgment (computing once if governed and not yet cached). */
+	*found = NULL;
+	judge = element->link_sheet_judge;
+	if (judge == NULL && bind_csp_governs(window, BIND_CSP_STYLE_ELEM) != 0U) {
+		error = sheets_link_build_judge(page, element, location, window, &judge);
+		if (error != 0)
+			return error;
+	}
+	if (judge != NULL) {
+		origin = judge->has_origin ? &judge->origin : NULL;
+		*found = sheets_find_location(page, judge->location, judge->mode, origin, judge->integrity,
+		    judge->governed, judge->policies, judge->admitted_by_nonce, judge->initial_refused, judge->rules, 1);
+		return 0;
+	}
+
+	/* Ungoverned link without a pre-meta snapshot: direct table lookup without policy checks. */
 	mode = sheets_link_mode(page, element, &origin);
 	error = page_integrity_attribute(element, &integrity);
 	if (error != 0)
 		return error;
-
-	/* The table keeps its own copy of the metadata. */
-	error = sheets_external(page, location, mode, origin, integrity, bind_element_referrer_policy(element), window, "link", blocking, found);
+	*found = sheets_find_location(page, location, mode, origin, integrity, 0U, 0U, 0, 0, NULL, 1);
 	free(integrity);
-	return error;
+
+	/* Succeeded: *found is the matching entry or NULL. */
+	return 0;
 }
 
 /*
@@ -2073,19 +3022,20 @@ sheets_request(
 	struct page *page,
 	struct page_sheet *entry)
 {
+	struct bind_window *window;
 	struct net_send send;
 	struct wb_buffer text;
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int error;
 
-	/* What a CORS sheet adds; a no-cors one adds nothing. */
+	/* Populates CORS options and CSP redirect hop rules when present. */
 	memset(&send, 0, sizeof(send));
 	sheets_send(entry, &send, header, sizeof(header));
 
-	/* The document the sheet is linked from; the window is not kept past the request. */
+	/* Resolves the originating document's window by number for referrer and cookies. */
+	window = sheets_window_by_number(page, entry->owner_window);
 	wb_buffer_init(&text);
-	error = page_referrer_send(page, entry->window, &text, &send);
-	entry->window = NULL;
+	error = page_referrer_send(page, window, &text, &send);
 	if (entry->referrer_policy != 0)
 		send.referrer_policy = entry->referrer_policy;
 	if (error == 0)
@@ -2113,9 +3063,8 @@ sheets_read_blob(
 	int status;
 	int error;
 
-	/* The window whose object URLs are read. */
-	window = entry->window != NULL ? entry->window : page->window;
-	entry->window = NULL;
+	/* Resolves the live window whose object URLs are read. */
+	window = sheets_governing_window(page, entry);
 	if (window == NULL)
 		return ENOENT;
 
@@ -2150,6 +3099,7 @@ sheets_arrived(
 	struct net_request *request)
 {
 	const struct net_response *response;
+	const char *stopped;
 	struct page_sheet *entry;
 	int refused;
 	int error;
@@ -2162,39 +3112,53 @@ sheets_arrived(
 	error = net_request_error(request);
 	response = net_request_response(request);
 
-	/* The page's own document sees the fetch in its resource timeline (a frame's sheet is its frame's). */
-	if (entry->top || entry->preload)
-		page_resource_timing_request(entry->page, entry->initiator, entry->location, 0, request, entry->blocking);
-
-	/* Where it came from is kept before its rules can be seen. */
-	sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-	    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
-	if (error == 0 && !page_status_ok(response->status))
-		error = EINVAL;
-	if (error == 0)
-		error = sheets_cors_check(entry->page, entry);
-
-	/* A response that forbids sniffing its type is a style sheet only as CSS. */
-	if (error == 0) {
-		refused = page_nosniff_judge(entry->page->window, NET_FETCH_STYLE, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
-		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
-		if (refused)
-			error = EINVAL;
-	}
-
-	/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
-	if (error == 0 && !sheets_type_taken(entry->page, &response->headers, &response->content_type))
-		error = EINVAL;
-	if (error == 0)
-		error = sheets_integrity_check(entry->page, entry, response->body.data, response->body.length);
-	if (error == 0)
-		error = sheets_parse(entry->page, entry, response->body.data, response->body.length);
-	if (error != 0)
+	/* Checks Content-Security-Policy on redirect stops (EPERM) or redirected final URLs before recording origin. */
+	if (error == EPERM && entry->governed != 0U) {
+		stopped = net_request_stopped(request);
+		if (stopped == NULL || stopped[0] == '\0')
+			stopped = response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location;
+		(void)sheets_judge_reached(entry->page, entry, stopped, 1);
 		entry->failed = 1;
+	} else {
+		if (error == 0 && entry->governed != 0U && response->url.length != 0)
+			error = sheets_judge_reached(entry->page, entry, wb_buffer_string(&response->url), 0);
 
-	/* The sheets it imports start on their way now, not at the next styling. */
-	if (error == 0)
-		sheets_fetch_imports(entry->page, entry, NULL);
+		/* The page's own document sees the fetch in its resource timeline (a frame's sheet is its frame's). */
+		if (error != EPERM && (entry->top || entry->preload))
+			page_resource_timing_request(entry->page, entry->initiator, entry->location, 0, request, entry->blocking);
+
+		/* Where it came from is kept before its rules can be seen (left NULL when refused by policy). */
+		if (error != EPERM) {
+			sheets_origin(entry, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+			    response->origin_changes, response->origin_tainted, (const char *)response->headers.data, response->headers.length);
+		}
+		if (error == 0 && !page_status_ok(response->status))
+			error = EINVAL;
+		if (error == 0)
+			error = sheets_cors_check(entry->page, entry);
+
+		/* A response that forbids sniffing its type is a style sheet only as CSS. */
+		if (error == 0) {
+			refused = page_nosniff_judge(entry->page->window, NET_FETCH_STYLE, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+			    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+			if (refused)
+				error = EINVAL;
+		}
+
+		/* In a standards-mode HTML document a type it has is CSS; one that forbids sniffing was judged above. */
+		if (error == 0 && !sheets_type_taken(entry->page, &response->headers, &response->content_type))
+			error = EINVAL;
+		if (error == 0)
+			error = sheets_integrity_check(entry->page, entry, response->body.data, response->body.length);
+		if (error == 0)
+			error = sheets_parse(entry->page, entry, response->body.data, response->body.length);
+		if (error != 0)
+			entry->failed = 1;
+
+		/* The sheets it imports start on their way now, not at the next styling. */
+		if (error == 0)
+			sheets_fetch_imports(entry->page, entry, NULL, sheets_governing_window(entry->page, entry));
+	}
 
 	/* The page is styled and laid out again with it; a sheet a frame uses lays out the frames again. */
 	if (entry->frame) {
@@ -2237,7 +3201,7 @@ page_sheets_preload_end(
 		error = sheets_take_ahead(page, entry, ahead);
 		wb_buffer_release(&ahead->bytes);
 		if (error == 0)
-			sheets_fetch_imports(page, entry, NULL);
+			sheets_fetch_imports(page, entry, NULL, sheets_governing_window(page, entry));
 	}
 	if (error != 0)
 		entry->failed = 1;
@@ -2257,7 +3221,7 @@ page_sheets_preload_end(
  * one's response lets the asking origin read it, and in a standards-mode
  * HTML document a Content-Type it has is CSS (a response that forbids sniffing
  * has to be CSS in any document).  Returns EINVAL (EACCES for
- * CORS) for a sheet that fails them, or the parse's error.
+ * CORS, EPERM for CSP) for a sheet that fails them, or the parse's error.
  */
 static int
 sheets_take_ahead(
@@ -2268,12 +3232,17 @@ sheets_take_ahead(
 	int refused;
 	int error;
 
+	/* How the fetch ended, and Content-Security-Policy on any redirected final URL. */
+	error = ahead->error;
+	if (error == 0 && entry->governed != 0U && ahead->final_url != NULL) {
+		error = sheets_judge_reached(page, entry, ahead->final_url, 0);
+		if (error != 0)
+			return error;
+	}
+
 	/* Where it came from, and its response's headers. */
 	sheets_origin(entry, ahead->final_url != NULL ? ahead->final_url : entry->location,
 	    ahead->origin_changes, ahead->origin_tainted, (const char *)ahead->headers.data, ahead->headers.length);
-
-	/* How the fetch ended. */
-	error = ahead->error;
 	if (error == 0 && !page_status_ok(ahead->status))
 		error = EINVAL;
 	if (error == 0)
@@ -2674,38 +3643,6 @@ sheets_css_mime_headers(
 }
 
 /*
- * Writes the location of a sheet's import, by which the styling and the wait
- * for the imports find it: resolved against the URL the sheet's are written
- * against, or as it is for a sheet with none.  EINVAL for an import that
- * names nothing, or no URL there.
- */
-static int
-sheets_imported_location(
-	const struct page_sheet *entry,
-	size_t index,
-	struct wb_buffer *location)
-{
-	struct wb_buffer text;
-	const char *base;
-	int error;
-
-	/* What the rule names. */
-	base = sheets_base_url(entry);
-	wb_buffer_init(&text);
-	error = vm_string_to_utf8(css_sheet_import(entry->sheet, index), &text);
-	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
-		error = EINVAL;
-
-	/* Where it is. */
-	if (error == 0 && base != NULL)
-		error = page_resolve_location(base, wb_buffer_string(&text), location);
-	else if (error == 0)
-		error = wb_buffer_append_string(location, wb_buffer_string(&text));
-	wb_buffer_release(&text);
-	return error;
-}
-
-/*
  * Starts fetching the sheets a sheet that arrived imports, so that a chain of
  * imports arrives in one wait; a failure only leaves an import for the next styling to try.
  */
@@ -2713,33 +3650,51 @@ static void
 sheets_fetch_imports(
 	struct page *page,
 	struct page_sheet *entry,
+	struct dom_element *owner,
 	struct bind_window *window)
 {
 	struct page_sheet *imported;
-	struct wb_buffer location;
+	struct wb_buffer held;
+	const char *base;
 	size_t count;
 	size_t index;
 	int error;
 
-	/* Each import's location, fetched when it is new. */
+	/* Never starts imports when a governed or window-owned entry's window is unknown or detached. */
+	if ((entry->governed != 0U || entry->owner_window != 0U || page->window != NULL) &&
+	    (window == NULL || window->detached))
+		return;
+
+	/* Resolves the base URL for relative @import URLs. */
 	count = css_sheet_import_count(entry->sheet);
+	base = sheets_base_url(entry);
+	wb_buffer_init(&held);
+	if (base == NULL && count > 0) {
+		error = page_document_base(page, &base);
+		if (error == 0 && base != NULL) {
+			error = wb_buffer_append_string(&held, base);
+			base = wb_buffer_string(&held);
+		}
+		if (error != 0) {
+			wb_buffer_release(&held);
+			return;
+		}
+	}
+
+	/* Each import's location, remembered or judged and fetched when it is new. */
 	for (index = 0; index < count; index++) {
-		wb_buffer_init(&location);
-		error = sheets_imported_location(entry, index, &location);
-		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, 0, window, "css", entry->blocking, &imported);
-		wb_buffer_release(&location);
+		imported = NULL;
+		error = sheets_import_resolve(page, entry, owner, entry->sheet, index, base, window, entry->blocking, &imported);
 		if (error == EINVAL)
 			continue;
 		if (error != 0)
 			break;
-		if (entry->blocking)
-			imported->blocking = 1;
 		if (entry->top)
 			imported->top = 1;
 		if (entry->frame)
 			imported->frame = 1;
 	}
+	wb_buffer_release(&held);
 }
 
 /*
@@ -2797,6 +3752,9 @@ sheets_free(
 	free(entry->bytes);
 	free(entry->final_url);
 	free(entry->headers);
+	free(entry->refused_url);
+	free(entry->rules);
+	sheets_import_cache_release(&entry->imports);
 	free(entry);
 }
 
@@ -2817,8 +3775,10 @@ sheets_frame_links_scan(
 	struct wb_buffer location;
 	struct dom_node *walk;
 	struct dom_element *element;
+	struct bind_window *elem_window;
 	struct page_sheet *entry;
-	struct page_link_event event;
+	int settled;
+	int failed;
 	int error;
 
 	if (document == NULL)
@@ -2841,16 +3801,28 @@ sheets_frame_links_scan(
 			    (element->node.flags & DOM_NODE_LINK_LOADED) == 0U) {
 				wb_buffer_init(&location);
 				entry = NULL;
+				elem_window = sheets_element_window(page, element);
 				error = sheets_link_location(element, wb_buffer_string(&base), &location);
 				if (error == 0) {
-					error = sheets_link_external(page, element, wb_buffer_string(&location), sheets_element_window(page, element), 0, &entry);
+					error = sheets_link_external(page, element, wb_buffer_string(&location), elem_window, 0, &entry);
 					if (error == 0 && entry != NULL) {
 						entry->frame = 1;
 						if (entry->sheet != NULL || entry->failed) {
-							event.element = element;
-							event.failed = entry->failed;
-							element->node.flags |= DOM_NODE_LINK_LOADED;
-							error = wb_vector_push(&page->link_events, &event);
+							settled = 1;
+							failed = entry->failed;
+							if (!entry->failed && entry->sheet != NULL && css_sheet_import_count(entry->sheet) != 0U) {
+								failed = 0;
+								settled = sheets_imports_settled(page, entry, NULL, elem_window, 1, &failed);
+								if (!settled) {
+									error = sheets_start_imports(page, entry, NULL, elem_window, 1);
+									if (error == 0) {
+										failed = 0;
+										settled = sheets_imports_settled(page, entry, NULL, elem_window, 1, &failed);
+									}
+								}
+							}
+							if (error == 0 && settled)
+								error = sheets_queue_link_event(page, element, entry, failed);
 						}
 					}
 				}
@@ -2953,43 +3925,195 @@ sheets_is_style_element(
 	    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "style"));
 }
 
+/* Evaluates a connected <style> element's block and queues its load or error event. */
+static int
+sheets_style_changed(
+	struct page *page,
+	struct dom_element *element,
+	int prior_removed)
+{
+	struct bind_window *window;
+	struct dom_node *top;
+	struct page_link_event event;
+	int was_blocked;
+	int is_blocked;
+	int admitted;
+	int connected;
+	int has_import;
+	int error;
+
+	/* Only a connected HTML or SVG <style> element with a CSS type updates a style block. */
+	if (page == NULL || element == NULL || !sheets_is_style_element(&element->node))
+		return 0;
+	if (!bind_style_type_css(element)) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
+		return 0;
+	}
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+
+	/* Discards remembered @import decisions because this style element's block is being rebuilt. */
+	dom_element_reset_style_imports(element);
+
+	/* Records whether the element was held out of sheets before this judgment. */
+	was_blocked = 0;
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+		was_blocked = 1;
+
+	/* Evaluates inline style policy against the owning document's live window. */
+	window = element->node.document->view;
+	admitted = 1;
+	if (window != NULL && !window->detached && window->csp_count != 0U) {
+		error = bind_csp_style_element(window, element, &admitted);
+		if (error != 0) {
+			element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
+			element->node.flags |= DOM_NODE_STYLE_REFUSED;
+			element->style_sheet = NULL;
+			if (!was_blocked) {
+				top = dom_tree_root(&element->node);
+				if (dom_shadow_of(top) != NULL)
+					dom_note_change(top, DOM_CHANGE_SHADOW_SHEETS, NULL, NULL);
+				else
+					dom_note_change(&element->node.document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+				if (element->node.document == page->document)
+					page->sheets_generation++;
+				else
+					page->frame_sheets_generation++;
+			}
+			return error;
+		}
+	}
+
+	/* Clears the pending-judgment state and applies the new refusal decision. */
+	element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
+	if (!admitted) {
+		element->node.flags |= DOM_NODE_STYLE_REFUSED;
+		element->style_sheet = NULL;
+	} else {
+		element->node.flags &= ~(uint32_t)DOM_NODE_STYLE_REFUSED;
+	}
+
+	/* Notifies the style engines and advances sheet generations when sheet availability flipped. */
+	is_blocked = 0;
+	if ((element->node.flags & DOM_NODE_STYLE_REFUSED) != 0U)
+		is_blocked = 1;
+	if (was_blocked != is_blocked) {
+		top = dom_tree_root(&element->node);
+		if (dom_shadow_of(top) != NULL)
+			dom_note_change(top, DOM_CHANGE_SHADOW_SHEETS, NULL, NULL);
+		else
+			dom_note_change(&element->node.document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+		if (element->node.document == page->document)
+			page->sheets_generation++;
+		else
+			page->frame_sheets_generation++;
+	}
+
+	/* A refused style element queues an error event immediately and fetches no imports. */
+	if (!admitted) {
+		memset(&event, 0, sizeof(event));
+		event.element = element;
+		event.failed = 1;
+		element->node.flags |= DOM_NODE_LINK_LOADED;
+		error = wb_vector_push(&page->link_events, &event);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the style element was refused and its error event queued. */
+		return 0;
+	}
+
+	/* Queues the removal-phase load event when previously admitted children were replaced by admitted content. */
+	if (prior_removed != 0 && !was_blocked) {
+		memset(&event, 0, sizeof(event));
+		event.element = element;
+		event.failed = 0;
+		error = wb_vector_push(&page->link_events, &event);
+		if (error != 0)
+			return error;
+	}
+
+	/* Admitted sheets with @import fire load or error once their imports settle. */
+	has_import = sheets_style_has_import(element);
+	if (has_import) {
+		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+		return 0;
+	}
+
+	/* Queues a load event for the admitted inline style sheet. */
+	memset(&event, 0, sizeof(event));
+	event.element = element;
+	event.failed = 0;
+	element->node.flags |= DOM_NODE_LINK_LOADED;
+	error = wb_vector_push(&page->link_events, &event);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style element was admitted and its load event queued. */
+	return 0;
+}
+
 /*
- * Queues a load event for a connected <style> element whose children changed
- * or which was just inserted (HTML update a style block).  Sheets with @import
- * wait for sheets_put_style so load/error fires once their imports settle.
+ * Updates a connected <style> element's block: judges it against the owning
+ * window's Content-Security-Policy (style-src-elem), clears
+ * DOM_NODE_STYLE_PENDING, sets or clears DOM_NODE_STYLE_REFUSED, advances
+ * sheet generations when availability changes, and queues its load or error
+ * event.  Admitted sheets with @import wait for sheets_put_style so load/error
+ * fires once their imports settle; refused sheets queue error immediately and
+ * fetch no imports.
  */
 int
 page_sheets_style_changed(
 	struct page *page,
 	struct dom_element *element)
 {
-	struct page_link_event event;
 	int error;
 
-	if (page == NULL || element == NULL || !sheets_is_style_element(&element->node))
-		return 0;
-	if (!bind_style_type_css(element))
-		return 0;
-	if (sheets_style_has_import(element)) {
-		element->node.flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
-		return 0;
-	}
-	event.element = element;
-	event.failed = 0;
-	element->node.flags |= DOM_NODE_LINK_LOADED;
-	error = wb_vector_push(&page->link_events, &event);
-	return error;
+	/* Runs a single style-block update without a separate removal-phase load event. */
+	error = sheets_style_changed(page, element, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style element was updated. */
+	return 0;
 }
 
-/* Queues load events for connected <style> elements in a newly inserted subtree. */
+/*
+ * Updates a connected <style> element whose prior children were removed before
+ * replacement children were inserted, queuing the removal-phase load event
+ * without duplicating policy checks or adding load events for refused content.
+ */
+int
+page_sheets_style_replaced(
+	struct page *page,
+	struct dom_element *element)
+{
+	int error;
+
+	/* Runs a replacement style-block update with one policy check. */
+	error = sheets_style_changed(page, element, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the replaced style element was updated. */
+	return 0;
+}
+
+/*
+ * Updates connected <style> elements in a newly inserted subtree, including
+ * any shadow trees attached to elements in that subtree.
+ */
 int
 page_sheets_style_inserted(
 	struct page *page,
 	struct dom_node *root)
 {
 	struct dom_node *node;
+	struct dom_element *element;
 	int error;
 
+	/* Walks the subtree, skipping inert template contents and descending into attached shadow roots. */
 	if (page == NULL || root == NULL)
 		return 0;
 	node = root;
@@ -2999,6 +4123,14 @@ page_sheets_style_inserted(
 			if (error != 0)
 				return error;
 		}
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				error = page_sheets_style_inserted(page, element->shadow_root);
+				if (error != 0)
+					return error;
+			}
+		}
 		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
 			node = node->first_child;
 			continue;
@@ -3007,6 +4139,396 @@ page_sheets_style_inserted(
 			node = node->parent;
 		node = node == root ? NULL : node->next;
 	}
+
+	/* Succeeded: every style element in the subtree was updated. */
+	return 0;
+}
+
+/*
+ * Captures the one-time request judgment for a connected <link> element if it
+ * currently names an eligible stylesheet, alternate stylesheet, or style
+ * preload and has not already been judged.
+ */
+int
+page_sheets_link_judge(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct sheets_link_judge *judge;
+	struct bind_window *window;
+	struct dom_attribute *attribute;
+	struct vm_string *href_name;
+	struct net_url url;
+	struct wb_buffer base;
+	struct wb_buffer href;
+	struct wb_buffer location;
+	int is_sheet;
+	int is_preload;
+	int is_alternate;
+	int connected;
+	int error;
+
+	/* Only connected HTML <link> elements without an existing judgment are evaluated. */
+	if (page == NULL || element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LINK))
+		return 0;
+	if (element->link_sheet_judge != NULL || page->base == NULL)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+
+	/* Checks whether this link currently names a stylesheet, alternate stylesheet, or style preload. */
+	is_sheet = sheets_is_stylesheet_link(element);
+	is_preload = 0;
+	is_alternate = 0;
+	if (!is_sheet && element->node.document == page->document) {
+		is_preload = sheets_is_style_preload(element);
+		if (!is_preload)
+			is_alternate = sheets_is_alternate_stylesheet(element);
+	}
+	if (!is_sheet && !is_preload && !is_alternate)
+		return 0;
+
+	/* Resolves the link's href against its document's current base URL. */
+	wb_buffer_init(&location);
+	if (element->node.document == page->document) {
+		href_name = vm_atom_from_ascii(page->heap, "href");
+		if (href_name == NULL) {
+			wb_buffer_release(&location);
+			return ENOMEM;
+		}
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, href_name);
+		if (attribute == NULL) {
+			wb_buffer_release(&location);
+			return 0;
+		}
+		wb_buffer_init(&href);
+		error = vm_string_to_utf8(attribute->value, &href);
+		if (error == 0 && page_url_blank(wb_buffer_string(&href)))
+			error = EINVAL;
+		if (error == 0)
+			error = page_resolve_href(page, wb_buffer_string(&href), &location);
+		wb_buffer_release(&href);
+	} else {
+		wb_buffer_init(&base);
+		error = bind_reflection_base(element->node.document, &url);
+		if (error == 0) {
+			error = net_url_serialize(&url, 1, &base);
+			net_url_release(&url);
+		}
+		if (error == 0)
+			error = sheets_link_location(element, wb_buffer_string(&base), &location);
+		wb_buffer_release(&base);
+	}
+	if (error != 0) {
+		wb_buffer_release(&location);
+		if (error == ENOMEM)
+			return error;
+		return 0;
+	}
+
+	/* Snapshots and caches the link's request and policy decision on the element. */
+	window = sheets_element_window(page, element);
+	judge = NULL;
+	error = sheets_link_build_judge(page, element, wb_buffer_string(&location), window, &judge);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link's request judgment is cached. */
+	return 0;
+}
+
+/*
+ * Captures one-time request judgments for connected <link> elements inside a
+ * newly inserted subtree, including any attached shadow trees.
+ */
+int
+page_sheets_link_inserted(
+	struct page *page,
+	struct dom_node *root)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int error;
+
+	/* Walks the subtree, skipping inert template contents and descending into attached shadow roots. */
+	if (page == NULL || root == NULL)
+		return 0;
+	node = root;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK)) {
+			error = page_sheets_link_judge(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+		}
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				error = page_sheets_link_inserted(page, element->shadow_root);
+				if (error != 0)
+					return error;
+			}
+		}
+		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+
+	/* Succeeded: every eligible link in the subtree was judged. */
+	return 0;
+}
+
+/* Starts and remembers imports for an already-loaded <link> sheet before a <meta> policy applies. */
+static int
+sheets_link_imports_before_meta(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	struct page_sheet *entry;
+	struct sheets_link_judge *judge;
+	const struct bind_origin *origin;
+	size_t count;
+	int error;
+
+	/* Only links that captured a request judgment can already have a loaded sheet to inspect. */
+	judge = element->link_sheet_judge;
+	if (judge == NULL || judge->initial_refused)
+		return 0;
+
+	/* Looks up the existing external sheet without starting a new link fetch. */
+	origin = NULL;
+	if (judge->has_origin)
+		origin = &judge->origin;
+	entry = sheets_find_location(page, judge->location, judge->mode, origin, judge->integrity, judge->governed, judge->policies, judge->admitted_by_nonce, judge->initial_refused, judge->rules, 1);
+	if (entry == NULL || entry->sheet == NULL)
+		return 0;
+	count = css_sheet_import_count(entry->sheet);
+	if (count == 0U)
+		return 0;
+
+	/* Records its imports under the policies currently in force. */
+	window = sheets_element_window(page, element);
+	error = sheets_start_imports(page, entry, NULL, window, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: loaded link imports are recorded. */
+	return 0;
+}
+
+/* Starts and remembers @import entries of an admitted connected <style> element before a <meta> policy applies. */
+static int
+sheets_style_imports_before_meta(
+	struct page *page,
+	struct dom_element *element,
+	const struct dom_element *meta)
+{
+	struct dom_node *ancestor;
+	struct bind_window *window;
+	struct page_sheet *entry;
+	struct net_url url;
+	struct wb_buffer base;
+	size_t count;
+	int is_style;
+	int is_css;
+	int connected;
+	int has_import;
+	int error;
+
+	/* Skips disconnected, refused, pending, or non-CSS style elements. */
+	if (page == NULL || element == NULL)
+		return 0;
+	is_style = sheets_is_style_element(&element->node);
+	if (!is_style)
+		return 0;
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+		return 0;
+	is_css = bind_style_type_css(element);
+	if (!is_css)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+
+	/* Skips an open ancestor <style> enclosing the <meta> element itself. */
+	if (meta != NULL) {
+		for (ancestor = meta->node.parent; ancestor != NULL; ancestor = ancestor->parent) {
+			if (ancestor == &element->node)
+				return 0;
+		}
+	}
+
+	/* Skips style elements that contain no @import rule. */
+	has_import = sheets_style_has_import(element);
+	if (!has_import)
+		return 0;
+
+	/* Resolves and remembers imports for a top-level document's style element. */
+	window = sheets_element_window(page, element);
+	if (element->node.document == page->document) {
+		entry = NULL;
+		error = sheets_style_entry(page, element, &entry);
+		if (error != 0)
+			return error;
+		if (entry == NULL || entry->sheet == NULL)
+			return 0;
+		count = css_sheet_import_count(entry->sheet);
+		if (count == 0U)
+			return 0;
+		entry->top = 1;
+		error = sheets_start_imports(page, entry, element, window, 1);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: top-level style element imports are recorded. */
+		return 0;
+	}
+
+	/* Resolves and remembers imports for a frame document's style element. */
+	wb_buffer_init(&base);
+	error = bind_reflection_base(element->node.document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 1, &base);
+		net_url_release(&url);
+	}
+	if (error != 0) {
+		wb_buffer_release(&base);
+		if (error == ENOMEM)
+			return error;
+		return 0;
+	}
+	entry = NULL;
+	error = sheets_frame_style(page, element, wb_buffer_string(&base), &entry);
+	wb_buffer_release(&base);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: frame style element imports are recorded. */
+	return 0;
+}
+
+/* Walks a tree snapshotting unjudged <link> elements and @import rules before a <meta> policy applies (stopping at stop_at when set). */
+static int
+sheets_links_walk_before_meta(
+	struct page *page,
+	struct dom_node *root,
+	const struct dom_element *meta,
+	struct dom_element *stop_at,
+	int *stopped)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int error;
+
+	/* Walks tree order, skipping inert templates and descending into shadow trees. */
+	node = root;
+	while (node != NULL && !*stopped) {
+		if (stop_at != NULL && node == &stop_at->node) {
+			*stopped = 1;
+			return 0;
+		}
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK)) {
+			error = page_sheets_link_judge(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+			error = sheets_link_imports_before_meta(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+		} else if (sheets_is_style_element(node)) {
+			error = sheets_style_imports_before_meta(page, (struct dom_element *)node, meta);
+			if (error != 0)
+				return error;
+		}
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				error = sheets_links_walk_before_meta(page, element->shadow_root, meta, stop_at, stopped);
+				if (error != 0 || *stopped)
+					return error;
+			}
+		}
+		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+
+	/* Succeeded: tree walk completed. */
+	return 0;
+}
+
+/*
+ * Snapshots connected <link> elements and active @import rules under the
+ * policies currently in force before a <meta> Content-Security-Policy element
+ * adds a new policy.
+ */
+int
+page_sheets_links_before_meta(
+	struct page *page,
+	struct dom_document *document,
+	struct dom_element *meta)
+{
+	struct dom_element *stop_at;
+	int stopped;
+	int error;
+
+	/* Skips quickly when the document contains neither style/link elements nor shadow roots. */
+	if (page == NULL || document == NULL || page->base == NULL)
+		return 0;
+	if ((document->node.flags & DOM_NODE_HAS_STYLE) == 0U && !document->shadow_attached)
+		return 0;
+
+	/* During XML document-order execution, stop at meta so later links see the new policy. */
+	stop_at = NULL;
+	if (document->xml_scripts_running)
+		stop_at = meta;
+	stopped = 0;
+	error = sheets_links_walk_before_meta(page, &document->node, meta, stop_at, &stopped);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: prior links and imports were frozen under the pre-meta policies. */
+	return 0;
+}
+
+/*
+ * Parser hook called when an HTML or SVG <style> element closes or a
+ * policy-governed <link> element is inserted in a live document.
+ */
+int
+page_style_parsed(
+	void *context,
+	struct dom_element *style)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page that owns the parsed document. */
+	if (context == NULL || style == NULL)
+		return 0;
+	page = page_of_document(context, style->node.document);
+	if (dom_element_is(&style->node, DOM_NS_HTML, DOM_TAG_LINK)) {
+		error = page_sheets_link_judge(page, style);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the parsed link element captured its one-time judgment. */
+		return 0;
+	}
+	error = page_sheets_style_changed(page, style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the parsed style element was judged once. */
 	return 0;
 }
 
@@ -3016,10 +4538,15 @@ page_sheets_fire_links(
 {
 	struct page_link_event *events;
 	struct page_link_event event;
+	struct bind_window *target_window;
+	struct vm_cell *root;
 	size_t count;
 	size_t skip;
 	int loading;
 	int canceled;
+	int dummy_refused;
+	int unheard;
+	const char *type;
 	int error;
 
 	/* This is not the time for a handler. */
@@ -3028,6 +4555,11 @@ page_sheets_fire_links(
 
 	/* Picks up stylesheet links inserted into live same-agent iframes. */
 	error = sheets_collect_frame_links(page);
+	if (error != 0)
+		return error;
+
+	/* Emits queued @import Content-Security-Policy violations before any link events. */
+	error = sheets_fire_import_violations(page);
 	if (error != 0)
 		return error;
 
@@ -3047,8 +4579,6 @@ page_sheets_fire_links(
 	skip = 0;
 	error = 0;
 	while (count > 0 && skip < page->link_events.count && error == 0) {
-		struct bind_window *target_window;
-
 		events = page->link_events.items;
 		event = events[skip];
 		count--;
@@ -3060,13 +4590,43 @@ page_sheets_fire_links(
 		memmove(events + skip, events + skip + 1, (page->link_events.count - skip) * sizeof(*events));
 		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
 		    ? event.element->node.document->view : page->window;
-		if (target_window == NULL || target_window->detached)
-			continue;
-		error = bind_fire_event(target_window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
-		if (error == 0)
-			error = bind_checkpoint(target_window);
-		if (error == 0 && target_window != page->window && page->window != NULL)
-			error = bind_checkpoint(page->window);
+		if (target_window != NULL && !target_window->detached) {
+			/* Roots the element across violation reporting and event dispatch once popped from link_events. */
+			root = &event.element->node.cell;
+			error = vm_heap_add_root(page->heap, &root);
+			if (error == 0) {
+				if (event.tell && event.url != NULL) {
+					error = sheets_policy_check_snapshot(target_window, event.element,
+					    event.asked != NULL ? event.asked : event.url,
+					    event.redirected ? event.url : NULL,
+					    0, event.policies, event.has_nonce, event.nonce,
+					    &dummy_refused, NULL, NULL);
+				}
+
+				/* Delivers any queued CSP violation events before the element's load or error event. */
+				if (error == 0 && !target_window->detached)
+					error = bind_run_style_violations(target_window);
+				unheard = 0;
+				if (error == 0 && !target_window->detached) {
+					type = event.failed ? "error" : "load";
+					unheard = bind_event_skip(target_window, &event.element->node, type);
+					if (!unheard)
+						error = bind_fire_event(target_window, &event.element->node, type, 0, &canceled);
+				}
+
+				/* An event nobody hears left no work: its checkpoint is the next event's of the same document, if one follows. */
+				if (!unheard || !sheets_link_event_follows(page, event.element->node.document, count, skip, loading)) {
+					if (error == 0 && !target_window->detached)
+						error = bind_checkpoint(target_window);
+					if (error == 0 && target_window != page->window && page->window != NULL && !page->window->detached)
+						error = bind_checkpoint(page->window);
+				}
+				vm_heap_remove_root(page->heap, &root);
+			}
+		}
+		free(event.url);
+		free(event.asked);
+		free(event.nonce);
 	}
 
 	/* A handler (or its microtasks) may have inserted new stylesheet links into an iframe. */
@@ -3075,6 +4635,35 @@ page_sheets_fire_links(
 	return error;
 }
 
+/*
+ * Tells whether the next event of a pass over the page's link events (left
+ * of them, the one at index first) is fired in this pass and is of an
+ * element of document.
+ */
+static int
+sheets_link_event_follows(
+	const struct page *page,
+	const struct dom_document *document,
+	size_t left,
+	size_t index,
+	int loading)
+{
+	const struct page_link_event *next;
+
+	/* The pass ends with none left. */
+	if (left == 0U || index >= page->link_events.count)
+		return 0;
+
+	/* A preload's event waits for the end of the parse, and another document's is of another window. */
+	next = (const struct page_link_event *)page->link_events.items + index;
+	if (loading && sheets_is_style_preload(next->element))
+		return 0;
+	if (next->element->node.document != document)
+		return 0;
+
+	/* The next event is fired after this one. */
+	return 1;
+}
 
 /*
  * Tells the location a <link> of a document names against base (the
@@ -3122,12 +4711,15 @@ sheets_frame_style(
 	const char *base,
 	struct page_sheet **found)
 {
+	struct bind_window *window;
 	struct wb_units units;
 	int error;
 
 	/* Most style elements import nothing: the frame's window keeps their sheets. */
 	*found = NULL;
-	if (!sheets_is_style_element(&element->node) || !bind_style_type_css(element) || !sheets_style_has_import(element))
+	if (!sheets_is_style_element(&element->node) ||
+	    (element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U ||
+	    !bind_style_type_css(element) || !sheets_style_has_import(element))
 		return 0;
 
 	/* The entry of its text, as the CSSOM left it. */
@@ -3139,11 +4731,12 @@ sheets_frame_style(
 	if (error != 0)
 		return error;
 
-	/* Its imports are the frame's document's requests; the ones those import follow. */
+	/* Its imports are judged and fetched under the frame element's own window. */
+	window = sheets_element_window(page, element);
 	(*found)->frame = 1;
 	if ((*found)->sheet != NULL)
-		sheets_fetch_imports(page, *found, sheets_element_window(page, element));
-	return sheets_start_imports(page, *found, 1);
+		sheets_fetch_imports(page, *found, element, window);
+	return sheets_start_imports(page, *found, element, window, 1);
 }
 
 /* Puts the sheet of a frame's <style> element with @import rules into the frame's engine after the sheets it imports (ENOENT: it has none). */
@@ -3161,6 +4754,8 @@ sheets_frame_add_style(
 	int error;
 
 	/* The element's sheet and media list, then the sheet after its imports. */
+	if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+		return ENOENT;
 	error = sheets_frame_style(page, element, base, &entry);
 	if (error == 0 && entry == NULL)
 		return ENOENT;
@@ -3168,7 +4763,7 @@ sheets_frame_add_style(
 		error = sheets_element_media(engine, element, chain);
 	first = css_engine_sheet_count(engine);
 	if (error == 0)
-		error = sheets_add_loaded(page, engine, entry, chain, 1, 0, 0, waits, (struct bind_style_sheet *)element->style_sheet);
+		error = sheets_add_loaded(page, engine, entry, NULL, element, chain, 1, 0, 0, waits, (struct bind_style_sheet *)element->style_sheet, sheets_element_window(page, element));
 	if (error != 0)
 		return error;
 	css_engine_set_owner_from(engine, first, element);
@@ -3197,6 +4792,8 @@ page_sheets_link(
 	struct wb_buffer location;
 	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
 	size_t first;
+	int settled;
+	int failed;
 	int error;
 
 	/* A style element's own sheet. */
@@ -3229,16 +4826,19 @@ page_sheets_link(
 		return error;
 	css_engine_set_owner_from(engine, first, element);
 
-	/* A link whose sheet is in (or failed) has its load or error event queued, once. */
+	/* A link whose sheet (and its @import tree) is in or failed has its load or error event queued, once. */
 	if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U && (entry->sheet != NULL || entry->failed)) {
-		struct page_link_event event;
-
-		event.element = element;
-		event.failed = entry->failed;
-		element->node.flags |= DOM_NODE_LINK_LOADED;
-		error = wb_vector_push(&page->link_events, &event);
-		if (error != 0)
-			return error;
+		settled = 1;
+		failed = entry->failed;
+		if (!entry->failed && entry->sheet != NULL && css_sheet_import_count(entry->sheet) != 0U) {
+			failed = 0;
+			settled = sheets_imports_settled(page, entry, NULL, sheets_element_window(page, element), 1, &failed);
+		}
+		if (settled) {
+			error = sheets_queue_link_event(page, element, entry, failed);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Succeeded: the link's sheet is in the engine, or on its way. */
@@ -3338,10 +4938,10 @@ page_sheets_fetch_deferred(
 		entry->deferred = 0;
 		blob = strncmp(entry->location, "blob:", 5U) == 0;
 		if (blob) {
-			window = entry->window;
+			window = sheets_governing_window(page, entry);
 			error = sheets_read_blob(page, entry);
 			if (error == 0)
-				sheets_fetch_imports(page, entry, window);
+				sheets_fetch_imports(page, entry, NULL, window);
 		} else {
 			entry->client = page_client(page);
 			error = sheets_request(page, entry);
@@ -3373,10 +4973,14 @@ static int
 sheets_start_imports(
 	struct page *page,
 	struct page_sheet *entry,
+	struct dom_element *owner,
+	struct bind_window *window,
 	size_t depth)
 {
+	struct bind_window *import_window;
 	struct page_sheet *imported;
-	struct wb_buffer location;
+	struct wb_buffer held;
+	const char *base;
 	size_t count;
 	size_t index;
 	int error;
@@ -3385,26 +4989,55 @@ sheets_start_imports(
 	if (entry->sheet == NULL || depth >= SHEETS_IMPORT_DEPTH)
 		return 0;
 
-	/* Each import, fetched when it is new (one that names no URL is skipped). */
+	/* Uses the entry's governing window when policy-governed, else the caller's window. */
+	if (entry->governed != 0U)
+		import_window = sheets_governing_window(page, entry);
+	else
+		import_window = window;
+
+	/* Without a live window to judge against, starts no imports. */
+	if (import_window == NULL || import_window->detached)
+		return 0;
+
+	/* Resolves the base URL for relative @import rules. */
 	count = css_sheet_import_count(entry->sheet);
-	for (index = 0; index < count; index++) {
-		wb_buffer_init(&location);
-		error = sheets_imported_location(entry, index, &location);
-		imported = NULL;
-		if (error == 0)
-			error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, 0, NULL, "css", entry->blocking, &imported);
-		wb_buffer_release(&location);
-		if (error == ENOMEM)
+	base = sheets_base_url(entry);
+	wb_buffer_init(&held);
+	if (base == NULL && count > 0) {
+		error = page_document_base(page, &base);
+		if (error == 0 && base != NULL) {
+			error = wb_buffer_append_string(&held, base);
+			base = wb_buffer_string(&held);
+		}
+		if (error != 0) {
+			wb_buffer_release(&held);
 			return error;
-		if (error == 0 && entry->frame)
+		}
+	}
+
+	/* Each import, remembered or judged and fetched when it is new (one that names no URL is skipped). */
+	for (index = 0; index < count; index++) {
+		imported = NULL;
+		error = sheets_import_resolve(page, entry, owner, entry->sheet, index, base, import_window, entry->blocking, &imported);
+		if (error == ENOMEM) {
+			wb_buffer_release(&held);
+			return error;
+		}
+		if (error != 0)
+			continue;
+		if (entry->top)
+			imported->top = 1;
+		if (entry->frame)
 			imported->frame = 1;
 
 		/* Its own imports. */
-		if (error == 0)
-			error = sheets_start_imports(page, imported, depth + 1U);
-		if (error == ENOMEM)
+		error = sheets_start_imports(page, imported, NULL, import_window, depth + 1U);
+		if (error == ENOMEM) {
+			wb_buffer_release(&held);
 			return error;
+		}
 	}
+	wb_buffer_release(&held);
 
 	/* Succeeded: what could start has. */
 	return 0;
@@ -3439,22 +5072,30 @@ sheets_frame_walk(
 	struct wb_buffer location;
 	struct dom_node *walk;
 	struct dom_element *element;
+	struct bind_window *elem_window;
+	struct sheets_link_judge *judge;
 	struct page_sheet *entry;
-	const struct bind_origin *origin;
-	char *integrity;
 	int failed;
+	int settled;
 	int canceled;
 	int style;
 	int skipped;
 	int imports;
 	int asked;
 	int on_way;
+	int dummy_refused;
 	uint32_t generation;
-	int cors;
 	int error;
 
-	/* The document's base URL, which the links' hrefs resolve against. */
+	/* Emits queued @import violations before firing frame link events. */
 	*pending = 0;
+	if (mode == SHEETS_FRAME_FIRE) {
+		error = sheets_fire_import_violations(page);
+		if (error != 0)
+			return error;
+	}
+
+	/* The document's base URL, which the links' hrefs resolve against. */
 	wb_buffer_init(&base);
 	error = bind_reflection_base(document, &url);
 	if (error == 0) {
@@ -3491,17 +5132,14 @@ sheets_frame_walk(
 		if (style && (error != 0 || entry != NULL))
 			imports = 1;
 		if (error == 0 && !style && (mode == SHEETS_FRAME_START || mode == SHEETS_FRAME_BLOCKING)) {
-			error = sheets_link_external(page, element, wb_buffer_string(&location), sheets_element_window(page, element), 0, &entry);
+			elem_window = sheets_element_window(page, element);
+			error = sheets_link_external(page, element, wb_buffer_string(&location), elem_window, 0, &entry);
 			if (error == 0) {
 				entry->frame = 1;
-				error = sheets_start_imports(page, entry, 1);
+				error = sheets_start_imports(page, entry, NULL, elem_window, 1);
 			}
 		} else if (error == 0 && !style) {
-			cors = sheets_link_mode(page, element, &origin);
-			error = page_integrity_attribute(element, &integrity);
-			if (error == 0)
-				entry = sheets_find_location(page, wb_buffer_string(&location), cors, origin, integrity);
-			free(integrity);
+			error = sheets_link_find(page, element, wb_buffer_string(&location), sheets_element_window(page, element), &entry);
 		}
 		wb_buffer_release(&location);
 		if (error == ENOMEM) {
@@ -3522,7 +5160,8 @@ sheets_frame_walk(
 			asked = 1;
 		if (asked) {
 			failed = 0;
-			on_way = entry->request != NULL || entry->deferred || entry->waiting_on != NULL || !sheets_imports_settled(page, entry, 1, &failed);
+			on_way = entry->request != NULL || entry->deferred || entry->waiting_on != NULL ||
+			    !sheets_imports_settled(page, entry, style ? element : NULL, sheets_element_window(page, element), 1, &failed);
 
 			/*
 			 * A sheet whose media do not hold when a script first asks blocks none, then or later, and one whose media held
@@ -3539,14 +5178,39 @@ sheets_frame_walk(
 				*pending = 1;
 		}
 
-		/* In, or failed: the link's event, once (the next node is taken first, a handler may change the document). */
+		/* In, or failed: the link's violation and event, once (the next node is taken first, a handler may change the document). */
 		if (mode == SHEETS_FRAME_FIRE && (element->node.flags & DOM_NODE_LINK_LOADED) == 0U &&
 		    (entry->sheet != NULL || entry->failed)) {
-			element->node.flags |= DOM_NODE_LINK_LOADED;
-			error = bind_fire_event(window, &element->node, entry->failed ? "error" : "load", 0, &canceled);
-			if (error != 0 || window->detached) {
-				wb_buffer_release(&base);
-				return error;
+			settled = 1;
+			failed = entry->failed;
+			if (!entry->failed && entry->sheet != NULL && css_sheet_import_count(entry->sheet) != 0U) {
+				failed = 0;
+				settled = sheets_imports_settled(page, entry, NULL, window, 1, &failed);
+			}
+			if (settled) {
+				element->node.flags |= DOM_NODE_LINK_LOADED;
+				if (entry->refused || entry->violated) {
+					judge = element->link_sheet_judge;
+					error = sheets_policy_check_snapshot(window, element, entry->location, entry->refused_url, 0,
+					    judge != NULL ? judge->policies : 0U,
+					    judge != NULL ? judge->has_nonce : 0,
+					    judge != NULL ? judge->nonce : NULL,
+					    &dummy_refused, NULL, NULL);
+					if (error != 0) {
+						wb_buffer_release(&base);
+						return error;
+					}
+				}
+				error = bind_run_style_violations(window);
+				if (error != 0 || window->detached) {
+					wb_buffer_release(&base);
+					return error;
+				}
+				error = bind_fire_event(window, &element->node, failed ? "error" : "load", 0, &canceled);
+				if (error != 0 || window->detached) {
+					wb_buffer_release(&base);
+					return error;
+				}
 			}
 		}
 	}
@@ -3667,7 +5331,7 @@ sheets_link_mode(
 	return page_cors_mode(element);
 }
 
-/* Tells the window an element's document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
+/* Tells the live window an element's document makes its requests from (NULL when absent or detached). */
 static struct bind_window *
 sheets_element_window(
 	const struct page *page,
@@ -3675,16 +5339,549 @@ sheets_element_window(
 {
 	struct bind_window *window;
 
-	window = element->node.document->view;
-	if (window == NULL || window->detached || element->node.document == page->document)
+	if (element == NULL)
+		return page->window != NULL && !page->window->detached ? page->window : NULL;
+	window = element->node.document != NULL ? element->node.document->view : NULL;
+	if (window == NULL || window->detached)
 		return NULL;
 	return window;
 }
 
+/* Finds a live window of the page by its unique window number (NULL when absent or detached). */
+static struct bind_window *
+sheets_window_by_number(
+	const struct page *page,
+	uint64_t number)
+{
+	struct bind_window *window;
+
+	/* Zero names no window. */
+	if (number == 0U)
+		return NULL;
+
+	/* Searches the page's window list for a live matching window. */
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (!window->detached && window->number == number)
+			return window;
+	}
+
+	/* Falls back to the top-level window when it matches directly. */
+	if (page->window != NULL && !page->window->detached && page->window->number == number)
+		return page->window;
+
+	/* Not found among live windows. */
+	return NULL;
+}
+
 /*
- * What a CORS sheet's request adds to a plain one (NULL for a no-cors one):
- * the asking origin in an Origin header, and for an anonymous one no cookies
- * unless the location is of that origin.  header holds the header's line.
+ * Resolves the live window governing an external sheet entry: by entry->governed
+ * when policy-governed, else by entry->owner_window (returning NULL if detached
+ * or unknown; never falls back to another window).
+ */
+static struct bind_window *
+sheets_governing_window(
+	const struct page *page,
+	const struct page_sheet *entry)
+{
+	struct bind_window *window;
+
+	/* A governed entry resolves strictly to its governing window (or NULL if detached). */
+	if (entry->governed != 0U) {
+		window = sheets_window_by_number(page, entry->governed);
+		return window;
+	}
+
+	/* An entry with an originating window resolves strictly to that window. */
+	if (entry->owner_window != 0U) {
+		window = sheets_window_by_number(page, entry->owner_window);
+		return window;
+	}
+
+	/* No originating window is known for this entry. */
+	return NULL;
+}
+
+/* Converts a sheet location into a URL suitable for CSP evaluation (absolute file paths become file: URLs). */
+static int
+sheets_policy_url(
+	const char *location,
+	struct wb_buffer *buf,
+	const char **out)
+{
+	int local;
+	int error;
+
+	/* Keeps non-path URLs as written; converts local absolute paths to file: URLs. */
+	*out = location;
+	if (location == NULL)
+		return 0;
+	local = wb_os_path_is_absolute(location);
+	if (!local)
+		return 0;
+	error = net_url_from_file_path(location, buf);
+	if (error != 0)
+		return error;
+	*out = wb_buffer_string(buf);
+
+	/* Succeeded: *out names a URL string. */
+	return 0;
+}
+
+/*
+ * Checks a stylesheet URL (or a redirect from location to reached) against
+ * window's style-src-elem Content-Security-Policy, optionally using a saved
+ * policy count and nonce snapshot captured at request time.  When quiet is
+ * zero, reports violations with document as the event target.  Returns 0, or
+ * ENOMEM (failing closed with *refused = 1).
+ */
+static int
+sheets_policy_check_snapshot(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *location,
+	const char *reached,
+	int quiet,
+	size_t policies,
+	int has_nonce,
+	const char *nonce,
+	int *refused,
+	int *violated,
+	int *by_nonce)
+{
+	struct bind_csp_request request;
+	struct wb_buffer loc_buf;
+	struct wb_buffer reach_buf;
+	struct vm_heap *heap;
+	struct vm_cell *root;
+	const char *loc_url;
+	const char *reach_url;
+	int allowed;
+	int did_violate;
+	int rooted;
+	int error;
+
+	/* Defaults to allowed when no live window carries policies. */
+	if (refused != NULL)
+		*refused = 0;
+	if (violated != NULL)
+		*violated = 0;
+	if (by_nonce != NULL)
+		*by_nonce = 0;
+	if (window == NULL || window->detached || window->csp_count == 0 || location == NULL)
+		return 0;
+
+	/* Normalizes local file paths to file: URLs before asking the policy engine. */
+	wb_buffer_init(&loc_buf);
+	wb_buffer_init(&reach_buf);
+	loc_url = NULL;
+	reach_url = NULL;
+	error = sheets_policy_url(location, &loc_buf, &loc_url);
+	if (error == 0 && reached != NULL)
+		error = sheets_policy_url(reached, &reach_buf, &reach_url);
+	if (error != 0) {
+		wb_buffer_release(&reach_buf);
+		wb_buffer_release(&loc_buf);
+		if (refused != NULL)
+			*refused = 1;
+		return error;
+	}
+
+	/* Roots element across non-quiet violation event allocation. */
+	heap = NULL;
+	root = NULL;
+	rooted = 0;
+	if (!quiet && element != NULL && element->node.document != NULL) {
+		heap = element->node.document->heap;
+		root = &element->node.cell;
+		error = vm_heap_add_root(heap, &root);
+		if (error != 0) {
+			wb_buffer_release(&reach_buf);
+			wb_buffer_release(&loc_buf);
+			if (refused != NULL)
+				*refused = 1;
+			return error;
+		}
+		rooted = 1;
+	}
+
+	/* Evaluates style-src-elem against the policy set with document as the violation target. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_STYLE_ELEM;
+	request.element = element;
+	request.target_document = 1;
+	request.quiet = quiet;
+	request.policies = policies;
+	request.has_nonce = has_nonce;
+	request.nonce = nonce;
+	did_violate = 0;
+	request.violated = &did_violate;
+	request.by_nonce = by_nonce;
+	if (reach_url != NULL) {
+		request.url = reach_url;
+		request.asked = loc_url;
+		request.redirected = 1;
+	} else {
+		request.url = loc_url;
+	}
+	allowed = 0;
+	error = bind_csp_check(window, &request, &allowed, NULL);
+	if (rooted)
+		vm_heap_remove_root(heap, &root);
+	wb_buffer_release(&reach_buf);
+	wb_buffer_release(&loc_buf);
+	if (error != 0) {
+		if (refused != NULL)
+			*refused = 1;
+		return error;
+	}
+	if (refused != NULL)
+		*refused = !allowed;
+	if (violated != NULL)
+		*violated = did_violate;
+
+	/* Succeeded: decision recorded. */
+	return 0;
+}
+
+/*
+ * Checks a stylesheet URL (or a redirect from location to reached) against
+ * window's current style-src-elem Content-Security-Policy.
+ */
+static int
+sheets_policy_check(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *location,
+	const char *reached,
+	int quiet,
+	int *refused,
+	int *violated,
+	int *by_nonce)
+{
+	int error;
+
+	/* Evaluates against all current policies using the element's live nonce when needed. */
+	error = sheets_policy_check_snapshot(window, element, location, reached, quiet, 0U, 0, NULL, refused, violated, by_nonce);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: decision recorded. */
+	return 0;
+}
+
+/*
+ * Queues an @import Content-Security-Policy violation for delivery on the page
+ * thread (up to PAGE_SHEET_VIOLATIONS_MAX; past that limit logs to console only).
+ */
+static int
+sheets_queue_import_violation(
+	struct page *page,
+	struct bind_window *window,
+	const char *location,
+	const char *reached)
+{
+	struct page_sheet_violation item;
+	struct wb_buffer message;
+	int error;
+
+	/* Nothing to queue without a live governed window. */
+	if (window == NULL || window->detached || window->csp_count == 0 || location == NULL)
+		return 0;
+
+	/* Caps queued @import violation events to bound memory; reports overflow to console only. */
+	if (page->sheet_violations.count >= PAGE_SHEET_VIOLATIONS_MAX) {
+		wb_buffer_init(&message);
+		error = wb_buffer_printf(&message, "Refused to load the stylesheet '%s' because it violates Content Security Policy.", location);
+		if (error == 0)
+			bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
+		wb_buffer_release(&message);
+		return 0;
+	}
+
+	/* Duplicates the URLs so the queued entry owns its storage until drained. */
+	item.window_number = window->number;
+	item.location = strdup(location);
+	item.reached = reached != NULL ? strdup(reached) : NULL;
+	if (item.location == NULL || (reached != NULL && item.reached == NULL)) {
+		free(item.location);
+		free(item.reached);
+		return ENOMEM;
+	}
+	error = wb_vector_push(&page->sheet_violations, &item);
+	if (error != 0) {
+		free(item.location);
+		free(item.reached);
+		return error;
+	}
+
+	/* Succeeded: the @import violation is queued. */
+	return 0;
+}
+
+/*
+ * Drains queued @import Content-Security-Policy violations on the page thread,
+ * reporting each to its governing window's console and dispatching its
+ * securitypolicyviolation event.
+ */
+static int
+sheets_fire_import_violations(
+	struct page *page)
+{
+	struct page_sheet_violation *items;
+	struct page_sheet_violation violation;
+	struct bind_window *window;
+	size_t count;
+	int dummy_refused;
+	int error;
+
+	/* Nothing queued. */
+	count = page->sheet_violations.count;
+	if (count == 0)
+		return 0;
+
+	/* Pops each entry from the front before firing so listeners cannot replay it. */
+	error = 0;
+	while (count > 0 && page->sheet_violations.count != 0 && error == 0) {
+		items = page->sheet_violations.items;
+		violation = items[0];
+		count--;
+		page->sheet_violations.count--;
+		if (page->sheet_violations.count != 0)
+			memmove(items, items + 1, page->sheet_violations.count * sizeof(*items));
+		window = sheets_window_by_number(page, violation.window_number);
+		if (window != NULL && !window->detached) {
+			error = sheets_policy_check(window, NULL, violation.location, violation.reached, 0, &dummy_refused, NULL, NULL);
+			if (error == 0 && !window->detached)
+				error = bind_run_style_violations(window);
+			if (error == 0 && !window->detached)
+				error = bind_checkpoint(window);
+			if (error == 0 && window != page->window && page->window != NULL && !page->window->detached)
+				error = bind_checkpoint(page->window);
+		}
+		free(violation.location);
+		free(violation.reached);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: queued @import violations were delivered. */
+	return 0;
+}
+
+/*
+ * Marks a <link> or <style> element as settled and queues its load or error
+ * event, carrying violation metadata when its external entry broke CSP.
+ */
+static int
+sheets_queue_link_event(
+	struct page *page,
+	struct dom_element *element,
+	const struct page_sheet *entry,
+	int failed)
+{
+	struct sheets_link_judge *judge;
+	struct page_link_event event;
+	int error;
+
+	/* Fills event fields; entries that violated CSP also record URLs and request-time snapshot to report before load/error. */
+	memset(&event, 0, sizeof(event));
+	event.element = element;
+	event.failed = failed;
+	if (entry != NULL && (entry->refused || entry->violated) && entry->location != NULL) {
+		event.tell = 1;
+		if (entry->refused_url != NULL) {
+			event.redirected = 1;
+			event.url = strdup(entry->refused_url);
+			event.asked = strdup(entry->location);
+			if (event.url == NULL || event.asked == NULL) {
+				free(event.url);
+				free(event.asked);
+				return ENOMEM;
+			}
+		} else {
+			event.url = strdup(entry->location);
+			if (event.url == NULL)
+				return ENOMEM;
+		}
+		if (element != NULL && element->link_sheet_judge != NULL) {
+			judge = element->link_sheet_judge;
+			event.policies = judge->policies;
+			event.has_nonce = judge->has_nonce;
+			if (judge->nonce != NULL) {
+				event.nonce = strdup(judge->nonce);
+				if (event.nonce == NULL) {
+					free(event.url);
+					free(event.asked);
+					return ENOMEM;
+				}
+			}
+		}
+	}
+
+	/* Pushes before setting DOM_NODE_LINK_LOADED so OOM does not lose the event. */
+	error = wb_vector_push(&page->link_events, &event);
+	if (error != 0) {
+		free(event.url);
+		free(event.asked);
+		free(event.nonce);
+		return error;
+	}
+	element->node.flags |= DOM_NODE_LINK_LOADED;
+
+	/* Succeeded: the event is queued. */
+	return 0;
+}
+
+/* Evaluates saved CSP hop rules against a reached URL string, failing closed on parse error. */
+static int
+sheets_rules_refuse(
+	const char *rules,
+	const char *reached,
+	int *refused)
+{
+	struct wb_buffer url_buf;
+	struct net_url parsed;
+	const char *check_url;
+	int error;
+
+	/* Empty rules refuse nothing. */
+	*refused = 0;
+	if (rules == NULL || rules[0] == '\0')
+		return 0;
+
+	/* Normalizes and parses the reached URL before evaluating hop rules. */
+	wb_buffer_init(&url_buf);
+	check_url = NULL;
+	error = sheets_policy_url(reached, &url_buf, &check_url);
+	if (error != 0) {
+		wb_buffer_release(&url_buf);
+		*refused = 1;
+		return error;
+	}
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(check_url, strlen(check_url), NULL, &parsed);
+	wb_buffer_release(&url_buf);
+	if (error != 0) {
+		net_url_release(&parsed);
+		*refused = 1;
+		return 0;
+	}
+	*refused = bind_csp_hop_refused(rules, &parsed);
+	net_url_release(&parsed);
+
+	/* Succeeded: *refused says whether the saved hop rules reject reached. */
+	return 0;
+}
+
+/*
+ * Judges the URL an external sheet's redirects stopped at or reached against
+ * its governing window's Content-Security-Policy (style-src-elem).
+ *
+ * When is_eperm is nonzero the network layer already stopped the redirect
+ * against entry->rules.  Otherwise a reached URL that differs from
+ * entry->location is checked against entry->rules (for nonce-exempted links)
+ * or the governing window's policies (including report-only).  Records
+ * refusal/violation metadata on entry and queues an @import violation when
+ * entry originated from CSS.  Returns 0, EPERM when refused, or ENOMEM.
+ */
+static int
+sheets_judge_reached(
+	struct page *page,
+	struct page_sheet *entry,
+	const char *reached,
+	int is_eperm)
+{
+	struct bind_window *window;
+	char *copy;
+	int differs;
+	int is_css;
+	int refused;
+	int violated;
+	int error;
+
+	/* Ungoverned entries and empty URLs need no redirect check. */
+	if (entry->governed == 0U || reached == NULL || reached[0] == '\0') {
+		if (is_eperm)
+			return EPERM;
+		return 0;
+	}
+
+	/* When the request was not stopped by hop_check, ignore non-redirected arrivals. */
+	if (!is_eperm) {
+		differs = strcmp(entry->location, reached);
+		if (differs == 0)
+			return 0;
+	}
+
+	/* Evaluates refusal and violation state according to stop reason, nonce exemption, and window state. */
+	window = sheets_governing_window(page, entry);
+	refused = 0;
+	violated = 0;
+	if (is_eperm) {
+		refused = 1;
+		violated = 1;
+	} else if (entry->admitted_by_nonce) {
+		error = sheets_rules_refuse(entry->rules, reached, &refused);
+		if (error != 0) {
+			entry->refused = 1;
+			return error;
+		}
+		if (refused)
+			violated = 1;
+
+		/* With multiple policies, another (e.g. report-only) policy may still violate on redirect. */
+		if (!violated && window != NULL && window->csp_count > 1U)
+			violated = 1;
+	} else if (window != NULL) {
+		/* Non-nonce entry: check both enforced and report-only policies quietly. */
+		error = sheets_policy_check(window, NULL, entry->location, reached, 1, &refused, &violated, NULL);
+		if (error != 0) {
+			entry->refused = 1;
+			return error;
+		}
+	} else {
+		/* Governing window detached: still enforce saved hop rules against prefetched redirects. */
+		error = sheets_rules_refuse(entry->rules, reached, &refused);
+		if (error != 0) {
+			entry->refused = 1;
+			return error;
+		}
+	}
+
+	/* Records refusal and/or violation metadata and queues @import violations when applicable. */
+	if (refused)
+		entry->refused = 1;
+	if (violated)
+		entry->violated = 1;
+	if (refused || violated) {
+		copy = strdup(reached);
+		if (copy == NULL)
+			return ENOMEM;
+		free(entry->refused_url);
+		entry->refused_url = copy;
+		is_css = 0;
+		if (entry->initiator != NULL)
+			is_css = strcmp(entry->initiator, "css") == 0;
+		if (is_css && !entry->import_told && window != NULL) {
+			error = sheets_queue_import_violation(page, window, entry->location, entry->refused_url);
+			if (error != 0)
+				return error;
+			entry->import_told = 1;
+		}
+	}
+
+	/* Refused by policy. */
+	if (refused)
+		return EPERM;
+
+	/* Succeeded: the redirect target is allowed. */
+	return 0;
+}
+
+/*
+ * Populates a sheet request's CORS options and Content-Security-Policy
+ * redirect rules (NULL when neither applies): for CORS, the asking origin
+ * and credentials; for governed sheets, hop_check and hop_rules.
  */
 static const struct net_send *
 sheets_send(
@@ -3693,17 +5890,32 @@ sheets_send(
 	char *header,
 	size_t size)
 {
-	/* A no-cors fetch is a plain one. */
-	if (entry->mode == PAGE_CORS_NONE)
+	int has_rules;
+	int same_origin;
+
+	/* Neither CORS nor redirect rules: a plain no-cors fetch. */
+	has_rules = entry->rules != NULL && entry->rules[0] != '\0';
+	if (entry->mode == PAGE_CORS_NONE && !has_rules)
 		return NULL;
 
-	/* The origin that asks; an anonymous request sends cookies only within it. */
+	/* Populates CORS headers/credentials and/or CSP redirect hop rules while preserving NET_FETCH_STYLE. */
 	memset(send, 0, sizeof(*send));
-	snprintf(header, size, "Origin: %s\r\n", entry->origin.text);
-	send->headers = header;
-	send->mode = NET_MODE_CORS;
-	if (entry->mode == PAGE_CORS_ANONYMOUS)
-		send->credentials = bind_origin_owns_url(&entry->origin, entry->location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
+	send->keep_kind = 1;
+	if (entry->mode != PAGE_CORS_NONE) {
+		snprintf(header, size, "Origin: %s\r\n", entry->origin.text);
+		send->headers = header;
+		send->mode = NET_MODE_CORS;
+		if (entry->mode == PAGE_CORS_ANONYMOUS) {
+			same_origin = bind_origin_owns_url(&entry->origin, entry->location);
+			send->credentials = same_origin ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
+		}
+	}
+	if (has_rules) {
+		send->hop_check = bind_csp_hop_refused;
+		send->hop_rules = entry->rules;
+	}
+
+	/* Succeeded: send options populated. */
 	return send;
 }
 
@@ -3909,6 +6121,8 @@ static int
 sheets_add_edited_owned(
 	struct page *page,
 	struct css_engine *engine,
+	struct page_sheet *import_entry,
+	struct dom_element *owner,
 	const char *location,
 	const struct wb_units *units,
 	const struct css_media **chain,
@@ -3916,7 +6130,8 @@ sheets_add_edited_owned(
 	size_t within,
 	size_t import,
 	struct bind_sheet_waits *waits,
-	struct bind_style_sheet *cssom)
+	struct bind_style_sheet *cssom,
+	struct bind_window *window)
 {
 	struct sheets_resolving resolving;
 	struct css_sheet *sheet;
@@ -3940,7 +6155,7 @@ sheets_add_edited_owned(
 	layered = 0;
 	error = css_engine_layers_begin(engine, sheet, chain, depth, within, import, &layered);
 	if (error == 0)
-		error = sheets_add_imports(page, engine, sheet, location, 0, chain, depth, layered, waits, cssom);
+		error = sheets_add_imports(page, engine, import_entry, owner, sheet, location, 0, chain, depth, layered, waits, cssom, window);
 	if (error == 0)
 		error = css_engine_add_owned(engine, sheet, chain, depth, layered);
 	if (error != 0) {
@@ -3969,11 +6184,13 @@ sheets_add_link_sheet(
 {
 	struct page_sheet *edited;
 	struct bind_style_sheet *cssom;
+	struct bind_window *window;
 	struct wb_units units;
 	enum bind_sheet_use use;
 	int error;
 
 	/* What the CSSOM made of the link's sheet. */
+	window = sheets_element_window(page, element);
 	wb_units_init(&units);
 	error = bind_link_sheet_use(element, entry->location, &units, &use, &cssom);
 	if (error != 0) {
@@ -3989,12 +6206,21 @@ sheets_add_link_sheet(
 	}
 	if (use == BIND_SHEET_ORIGINAL) {
 		wb_units_release(&units);
-		return sheets_add_loaded(page, engine, entry, chain, 1, 0, 0, waits, cssom);
+		return sheets_add_loaded(page, engine, entry, NULL, NULL, chain, 1, 0, 0, waits, cssom, window);
+	}
+
+	/* Preserves remembered @import decisions from the original external sheet when CSSOM edits kept them intact. */
+	if (element->style_imports == NULL && cssom != NULL && !cssom->imports_changed && entry->imports.count != 0U) {
+		error = sheets_seed_element_imports(element, &entry->imports, window);
+		if (error != 0) {
+			wb_units_release(&units);
+			return error;
+		}
 	}
 
 	/* A frame's edited sheet is its engine's own. */
 	if (engine != page->css) {
-		error = sheets_add_edited_owned(page, engine, sheets_base_url(entry), &units, chain, 1, 0, 0, waits, cssom);
+		error = sheets_add_edited_owned(page, engine, NULL, element, sheets_base_url(entry), &units, chain, 1, 0, 0, waits, cssom, window);
 		wb_units_release(&units);
 		return error;
 	}
@@ -4004,7 +6230,7 @@ sheets_add_link_sheet(
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
-	return sheets_add_loaded(page, engine, edited, chain, 1, 0, 0, NULL, cssom);
+	return sheets_add_loaded(page, engine, edited, NULL, element, chain, 1, 0, 0, NULL, cssom, window);
 }
 
 /*
@@ -4021,6 +6247,7 @@ page_sheets_link_state(
 	struct bind_link_state *state)
 {
 	struct page *page;
+	struct bind_window *elem_window;
 	struct page_sheet *entry;
 	struct net_url url;
 	struct wb_buffer base;
@@ -4061,7 +6288,8 @@ page_sheets_link_state(
 
 	/* The location's sheet, fetched when it is new. */
 	entry = NULL;
-	error = sheets_link_external(page, element, wb_buffer_string(&location), sheets_element_window(page, element), 0, &entry);
+	elem_window = sheets_element_window(page, element);
+	error = sheets_link_external(page, element, wb_buffer_string(&location), elem_window, 0, &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;
@@ -4072,13 +6300,13 @@ page_sheets_link_state(
 		return 0;
 	failed = 0;
 	if (entry->sheet != NULL) {
-		settled = sheets_imports_settled(page, entry, 1, &failed);
+		settled = sheets_imports_settled(page, entry, NULL, elem_window, 1, &failed);
 		if (!settled) {
-			error = sheets_start_imports(page, entry, 1);
+			error = sheets_start_imports(page, entry, NULL, elem_window, 1);
 			if (error != 0)
 				return error;
 			failed = 0;
-			settled = sheets_imports_settled(page, entry, 1, &failed);
+			settled = sheets_imports_settled(page, entry, NULL, elem_window, 1, &failed);
 		}
 		if (!settled)
 			return 0;
@@ -4134,9 +6362,11 @@ page_sheets_import_state(
 		return error == ENOMEM ? error : 0;
 	}
 
-	/* The location's sheet (a no-cors fetch, as every import's), fetched when it is new. */
-	entry = NULL;
-	error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, 0, sheets_element_window(page, element), "css", 0, &entry);
+	/* The location's sheet (a no-cors fetch, as every import's), reusing a remembered import or judging once when new. */
+	entry = sheets_import_find_remembered(page, element, base, wb_buffer_string(&location), sheets_element_window(page, element));
+	error = 0;
+	if (entry == NULL)
+		error = sheets_external(page, wb_buffer_string(&location), PAGE_CORS_NONE, NULL, NULL, 0, sheets_element_window(page, element), NULL, "css", 0, &entry);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;

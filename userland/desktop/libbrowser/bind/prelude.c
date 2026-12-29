@@ -189,6 +189,7 @@ static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, 
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_brand_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_publish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static uint32_t prelude_publish_attributes(void *context, vm_value key, uint32_t attributes);
@@ -2746,6 +2747,29 @@ prelude_registry(
 
 	/* Succeeded: the registry. */
 	*result = vm_value_cell(top->prelude_registry);
+	return 0;
+}
+
+/* brandPlatform(object, name): marks a prelude-constructed platform object with its interface name. */
+static int
+prelude_brand_platform(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Stamps the object with the platform kind and interface name atom. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_platform_brand_value(realm->heap, js_argument(args, count, 0), js_argument(args, count, 1));
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object is branded. */
 	return 0;
 }
 
@@ -11120,6 +11144,8 @@ bind_javascript_url_allowed(
 /*
  * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
  * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ * When a framed window's script ends with a string and the same document still stands, the string replaces that
+ * frame's document; top-level windows intentionally leave their document unchanged.
  */
 static int
 prelude_javascript_url_run(
@@ -11130,19 +11156,50 @@ prelude_javascript_url_run(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_document *before_document;
+	struct vm_cell *root;
 	struct wb_units source;
+	struct wb_units made;
+	int string;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
 
-	/* The script's text. */
+	/* Pins the current document across script execution so we only replace if it did not change. */
+	before_document = window->document;
+	root = &before_document->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Runs the script; only a framed window captures a string return value (top-level keeps its document). */
 	wb_units_init(&source);
+	wb_units_init(&made);
+	string = 0;
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
-	if (status == 0)
-		status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	if (status == 0) {
+		if (window->frame != NULL && window->host.frame_made != NULL)
+			status = bind_javascript_url_run(window, source.data, source.length, &made, &string);
+		else
+			status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	}
 	wb_units_release(&source);
+
+	/* Replaces the frame's document when a string was returned and the same window and document remain active. */
+	before_document = (struct dom_document *)root;
+	if (status == 0 && string &&
+	    !window->detached &&
+	    window->frame != NULL &&
+	    window->document == before_document &&
+	    bind_frame_child(&window->frame->node) == window &&
+	    window->host.frame_made != NULL)
+		status = window->host.frame_made(window->host.context, window, made.data, made.length);
+	wb_units_release(&made);
+	vm_heap_remove_root(realm->heap, &root);
 
 	/* The script was stopped, or memory ran out. */
 	if (status != 0)
@@ -13474,11 +13531,13 @@ bind_install_prelude(
 	struct vm_function *function;
 	vm_value natives;
 	vm_value shared;
+	vm_value clone_helpers;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &clone_helpers);
 	vm_pin_local(window->realm->heap, &natives);
 	vm_pin_local(window->realm->heap, &shared);
 
@@ -13492,7 +13551,17 @@ bind_install_prelude(
 	shared = vm_value_cell(vm_object_create(realm->heap, NULL));
 	if (shared == VM_VALUE_EMPTY)
 		return vm_pin_return(window->realm->heap, mark, ENOMEM);
-	status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
+	clone_helpers = vm_value_cell(vm_object_create(realm->heap, NULL));
+	if (clone_helpers == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	window->clone_prelude = vm_value_as_cell(clone_helpers);
+	status = js_builtin_value(realm, vm_object_of(shared), "clone", clone_helpers, JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "brandPlatform", 2, prelude_brand_platform, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(shared), "brandPlatform", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
 	if (status == 0)

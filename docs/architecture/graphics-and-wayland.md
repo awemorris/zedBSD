@@ -371,6 +371,36 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      video, draws the whole output with the shown buffer composed, and puts
      the video on the overlay again once it is stable.
 
+### Software video decoding that falls behind
+
+Where no GPU decodes a video, `libmedia` decodes it on the CPU. Pictures that
+later pictures are predicted from (reference pictures) are always decoded and
+deblocked according to the standard, so prediction errors never accumulate
+across pictures until the next key frame. When decoding falls behind the clock,
+work is shed only on pictures that nothing predicts from, and on presentation:
+
+- **Non-reference deblocking**: after pictures accumulate lateness, the
+  deblocking filter moves from exact to fast, leaving reference pictures
+  filtered as the standard specifies and skipping deblocking only on
+  non-reference pictures. Skipping deblocking on every picture (`OFF`) is never
+  chosen automatically and exists only for comparisons.
+- **Non-reference decode skipping**: without waiting for the deblocking step,
+  whenever decoded pictures are coming out late (or nearly so), an H.264 avcC
+  packet whose picture nothing predicts from (`nal_ref_idc` zero) is passed
+  over without decoding, up to the decoder's observed reorder depth plus a
+  small margin (capped at 0.3 seconds ahead of the clock).
+- **Late picture presentation**: every reference picture is still decoded. A
+  CPU-decoded picture that arrives up to 0.3 seconds late is shown whenever no
+  other picture waits in the ring; of even later pictures, about ten a second
+  are shown so the video keeps moving.
+
+When pictures come in time for a calm period (starting at 10 seconds and
+doubling up to 160 seconds on relapse within 30 seconds of stepping back), the
+deblocking filter returns to exact; decode skipping stops as soon as pictures
+stop arriving late. Skipped and dropped pictures are counted in `dropped`,
+which the page's player may read to choose a lower quality; the engine never
+switches stream quality on its own.
+
 ---
 
 ## 5. Software Rendering Fallback (`wl_shm`)
@@ -532,7 +562,19 @@ Rules that keep type 1 coherent with devices that do not snoop the CPU's caches:
 - A thread may move to another CPU between its cleans and its `dsb`, so the context switch completes the departing CPU's maintenance first.
 - libvulkan shows noncoherent host-visible types only where it can clean the caches itself (zedBSD on arm64); elsewhere it hides them.
 
-## 9. Related Documents
+---
+
+## 9. VideoCore Shader Compiler Register Policy
+
+The VideoCore shader compiler (`src/drivers/gpu/videocore/compiler/`) lowers scalar IR directly to QPU instructions without a register-spilling path:
+
+- **Register budget**: In two-thread mode, each QPU thread has 64 physical registers—4 payload registers (`rf0`–`rf3`), 56 expression registers (`rf4`–`rf59`), and 4 materialization scratch registers (`rf60`–`rf63`). In four-thread mode, each thread has 32 registers—24 expression registers (`rf4`–`rf27`) and 4 scratch registers (`rf28`–`rf31`). Fragment and compute programs try four threads first and fall back to two threads on `E2BIG`.
+- **Fragment input lifetime**: Preloaded fragment varyings arrive once before the shader body. On V3D 7.1, each varying register is released after its final reader rather than pinned for the whole program (unread varyings are released once the FIFO is drained). Because preloaded varyings originate before every loop, any fragment `LOAD_INPUT` read inside a loop stays live through the loop's `LOOP_END` so later iterations never read a recycled register. Point coordinates (`gl_PointCoord`), vertex inputs, hardware IDs, and V3D 4.2 inputs remain pinned.
+- **Indirect uniform block reads and clamping**: V3D 7.1 enables `DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS` through `bcm2711_shader_spirv_features()`, lowering dynamically indexed uniform block arrays to `DRV_GPU_IR_LOAD_UBO_INDIRECT` reads through the general memory TMU rather than constant selection ladders (V3D 4.2 keeps the base feature set). Every indirect block address is clamped twice—first to the array length by the shared SPIR-V frontend, and again in native lowering as `base + umin(offset, limit)` (`BCM2711_SHADER_BLOCK_BASE` and `BCM2711_SHADER_BLOCK_LIMIT`)—so an out-of-range index cannot read outside the bound descriptor range on the shared GPU page table. Uniform buffer descriptors remain retained in the prepared job snapshot through DMA retirement, and the job runner invalidates L2T and slice caches before bin, render, and compute jobs.
+- **Sinking indirect block reads**: Before lowering, `sink_block_loads()` moves each `LOAD_UBO_INDIRECT` forward (bounded to 1,024 instructions per load) to immediately before its first reader (using the same operand, contiguous-run, and guard rules as analysis), loop or skippable-block boundary, discard, barrier, fence, or loop-variable `MOVE` redefining its offset. Keeping loads adjacent to their consumers shortens live ranges without altering immutable uniform reads.
+- **No register spilling**: The compiler does not spill registers to memory. A program whose live values still exceed the two-thread register window is refused with `E2BIG` instead of emitting invalid code; when the browser's fragment pipeline is refused, the browser falls back to CPU rendering for that group.
+
+## 10. Related Documents
 
 - [Kernel, HAL and driver boundaries](kernel-and-hal.md)
 - [Session management and graphical login](session-management.md)

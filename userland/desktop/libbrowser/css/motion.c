@@ -660,8 +660,6 @@ struct css_motions {
 	size_t count;
 	double (*clock)(void *context);
 	void *clock_context;
-	int (*shown)(void *context, const struct dom_element *element);
-	void *shown_context;
 	double turn_at;
 	struct css_turn_pace turn_pace;
 	/* Whether the last step was taken with none that turns known to be in sight (CSS_MOTIONS_SEEN_UNSURE). */
@@ -705,6 +703,8 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 };
 
 static void motion_bump_revision(struct css_motions *motions);
+static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
+static int motion_channels_take(struct css_calc_holder *holder, struct motion_record *record, const struct css_style *before, const struct css_style *style, const struct motion_item *items, int ticked);
 static double motion_clock_span(const struct motion_clock *clock);
 static double motion_clock_end_time(const struct motion_clock *clock);
 static double motion_clock_elapsed(const struct motion_clock *clock, double now);
@@ -3342,17 +3342,6 @@ css_motions_set_clock(
 	motions->clock_context = context;
 }
 
-/* Sets the test of whether the last layout showed an element (without one, every element is taken as shown). */
-void
-css_motions_set_shown(
-	struct css_motions *motions,
-	int (*shown)(void *context, const struct dom_element *element),
-	void *context)
-{
-	motions->shown = shown;
-	motions->shown_context = context;
-}
-
 /* Frees the table and what it keeps. */
 void
 css_motions_destroy(
@@ -4260,24 +4249,52 @@ motion_rezoom(
 	motion_forget(record);
 }
 
+/* Counts live non-animated runs on a record that are about to be dropped so the event side emits transitioncancel. */
+static void
+motion_count_cancels(
+	struct css_motions *motions,
+	const struct motion_record *record)
+{
+	const struct motion_channel *channel;
+	const struct motion_run *run;
+	double now;
+	int kind;
+
+	/* Without channels there are no running transitions to count. */
+	if (record == NULL || record->channel == NULL)
+		return;
+
+	/* Inspects every active transition channel against the current motion clock. */
+	now = motion_now(motions);
+	for (kind = motion_mask_next(&record->runs, 0);
+	     kind < MOTION_CHANNELS_ALL;
+	     kind = motion_mask_next(&record->runs, kind + 1)) {
+		channel = &record->channel[kind];
+		run = channel->run;
+		if (!channel->animated && run != NULL && !run->cancelled &&
+		    (run->has_held || run->pending || now - run->start - run->delay < run->duration)) {
+			/* The page watches cancels to synchronize events even on gated layouts. */
+			motions->cancels++;
+		}
+	}
+}
+
 /*
  * Gives a record that has no channels the ones the computation under way needs, with the values of the style the element had before
  * (NULL: none), or notes which values changed when it needs none.  A style of display: none is no style to take.  The record's first
- * computation takes the style only when it is one to change from: not of another zoom (its lengths are other device pixels), or of
- * an element the last layout did not show; a later one takes it as it is, as it holds the values the cascade gave last (the
- * channels went only after a computation that showed those).  The channels are needed when a transition may start (a value with a transition changed, not
- * only by an animation's step), when the zoom changed (the values are scaled first) and while an animation gives a value.
+ * computation takes the style only when it is of the same zoom (its lengths are the same device pixels); a later one takes it as it
+ * is, as it holds the values the cascade gave last (the channels went only after a computation that showed those).  The channels are
+ * needed when a transition may start (a value with a transition changed, not only by an animation's step), when the zoom changed
+ * (the values are scaled first) and while an animation gives a value.
  */
 static int
 motion_channels_take(
-	const struct css_motions *motions,
 	struct css_calc_holder *holder,
 	struct motion_record *record,
 	const struct css_style *before,
 	const struct css_style *style,
 	const struct motion_item *items,
-	int ticked,
-	int starting)
+	int ticked)
 {
 	struct motion_value was;
 	struct motion_value value;
@@ -4290,8 +4307,7 @@ motion_channels_take(
 
 	usable = before != NULL && before->display != CSS_DISPLAY_NONE;
 	if (usable && !record->looked)
-		usable = before->zoom_base == style->zoom_base &&
-		    (starting || motions->shown == NULL || motions->shown(motions->shown_context, record->element));
+		usable = before->zoom_base == style->zoom_base;
 	memset(&moved, 0, sizeof(moved));
 	memset(&eligible, 0, sizeof(eligible));
 	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
@@ -4331,6 +4347,88 @@ motion_channels_take(
 }
 
 /*
+ * Reports whether a transition of an element began since the last frame.
+ *
+ * A pending run has not been committed to a frame's start time yet.
+ */
+int
+css_motions_begun(
+	struct css_motions *motions,
+	const struct dom_element *element)
+{
+	struct motion_record *record;
+	struct motion_run *run;
+	int kind;
+
+	/* No transition can be pending without a table. */
+	if (motions == NULL)
+		return 0;
+
+	/* Looks up the element's motion record. */
+	record = motion_find_pseudo(motions, (struct dom_element *)element, CSS_PSEUDO_ELEMENT_NONE);
+	if (record == NULL || record->channel == NULL)
+		return 0;
+
+	/* Checks active transition channels for a run waiting for its first frame. */
+	for (kind = motion_mask_next(&record->runs, 0);
+	     kind < MOTION_CHANNELS_ALL;
+	     kind = motion_mask_next(&record->runs, kind + 1)) {
+		run = record->channel[kind].run;
+		if (run != NULL && run->pending)
+			return 1;
+	}
+
+	/* Succeeded: no transition of the element is waiting for its first frame. */
+	return 0;
+}
+
+/*
+ * Ends the transitions of an element that is not shown, and forgets the values a change would start from.
+ *
+ * Live runs dropped here increment the cancellation counter so the event side emits transitioncancel.
+ */
+void
+css_motions_unshown(
+	struct css_motions *motions,
+	struct dom_element *element)
+{
+	struct motion_record *record;
+	int has_animated;
+	int kind;
+
+	/* Nothing to forget without a table. */
+	if (motions == NULL)
+		return;
+
+	/* Looks up the element's motion record. */
+	record = motion_find_pseudo(motions, element, CSS_PSEUDO_ELEMENT_NONE);
+	if (record == NULL || record->channel == NULL)
+		return;
+
+	/* Counts live transitions being cancelled before forgetting the channels. */
+	motion_count_cancels(motions, record);
+
+	/* Drops non-animated transitions and remembered cascade values. */
+	motion_forget(record);
+
+	/* Checks whether any channel still holds an animation value. */
+	has_animated = 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		if (record->channel[kind].animated) {
+			has_animated = 1;
+			break;
+		}
+	}
+
+	/* Releases an empty channel table so a following starting-style pass can seed fresh values. */
+	if (!has_animated)
+		motion_channels_free(record);
+
+	/* Advances the motion revision so cached animation views see the dropped runs. */
+	motion_bump_revision(motions);
+}
+
+/*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
  * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a change
@@ -4360,6 +4458,8 @@ css_motions_apply(
 	int idle;
 	int kind;
 	int error;
+
+	UNUSED_PARAMETER(starting);
 
 	if (started != NULL)
 		*started = 0;
@@ -4393,7 +4493,7 @@ css_motions_apply(
 		if (record->channel == NULL)
 			return ENOMEM;
 	} else if (record->channel == NULL) {
-		error = motion_channels_take(motions, &motions->calc_holder, record, before, style, items, ticked, starting);
+		error = motion_channels_take(&motions->calc_holder, record, before, style, items, ticked);
 		if (error != 0)
 			return error;
 	}
@@ -4755,7 +4855,9 @@ css_motions_mark(
 			if (run == NULL || run->cancelled || run->has_held)
 				continue;
 			touched = 1;
-			if (now - run->start - run->delay >= run->duration) {
+
+			/* One no frame has shown yet has not begun: the clock may have stood still for longer than it lasts. */
+			if (!run->pending && now - run->start - run->delay >= run->duration) {
 				motion_run_free(run);
 				record->channel[kind].run = NULL;
 				changed = 1;
@@ -5025,6 +5127,8 @@ css_motions_forget_pseudo(
 		return;
 	slot = motion_find_slot(motions, element, pseudo);
 	if (motions->slots[slot] != NULL) {
+		/* Counts live pseudo-element runs before dropping the slot. */
+		motion_count_cancels(motions, motions->slots[slot]);
 		motion_remove_slot(motions, slot);
 		motion_bump_revision(motions);
 	}

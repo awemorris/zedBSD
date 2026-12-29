@@ -124,11 +124,17 @@ int
 main(
 	void)
 {
+	struct sigaction action;
 	time_t now;
 	time_t last_minute;
 
-	(void)signal(SIGTERM, stop);
-	(void)signal(SIGINT, stop);
+	/* Ends waits on termination or interrupt without restarting syscalls. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = stop;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = 0;
+	(void)sigaction(SIGTERM, &action, NULL);
+	(void)sigaction(SIGINT, &action, NULL);
 
 	/* Names the daemon in what it logs about the spools. */
 	openlog("cron", LOG_PID, LOG_CRON);

@@ -7,4 +7,12 @@
 LIBONLINE_CORE_SOURCES := \
 	userland/desktop/libonline/db.c \
 	userland/desktop/libonline/json.c \
+	userland/desktop/libonline/words.c \
+	userland/desktop/libonline/stall.c \
+	userland/desktop/libonline/detail.c \
 	userland/desktop/mediastorage/json.c
+
+# Network sources of libonline that depend on libssl and libcrypto.
+LIBONLINE_NET_SOURCES := \
+	userland/desktop/libonline/tls.c \
+	userland/desktop/libonline/http.c

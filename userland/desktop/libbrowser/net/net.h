@@ -602,7 +602,11 @@ int net_cookie_string(struct net_cookie_jar *jar, const struct net_url *url, int
 int net_cookie_context(const struct net_url *url, const struct net_send *send);
 int net_site_same(const char *text, const struct net_url *url);
 
-/* The persistent HTTP cache (cache.c): an instance's index of the responses its storage keeps. */
+/*
+ * The persistent HTTP cache (cache.c): an instance's index of the responses
+ * its storage keeps.  net_cache_store never waits and returns EAGAIN without
+ * evicting older responses when the storage queue is full.
+ */
 int net_cache_open(struct wb_storage_queue *queue, size_t limit, struct net_cache **cache);
 void net_cache_close(struct net_cache *cache);
 int net_cache_read(struct net_cache *cache, const char *url, size_t length, struct wb_buffer *record, int *found);

@@ -21,6 +21,7 @@ static int prepare_word(const struct bcm2711_vulkan_prepared_event *draw, uint32
 static int resolve_descriptor(const struct bcm2711_vulkan_prepared_event *draw, const struct bcm2711_shader_uniform *uniform, VkDescriptorType type, const struct bcm2711_vulkan_descriptor **descriptor, uint32_t *slot);
 static int texture_size(const struct bcm2711_vulkan_descriptor *descriptor, uint32_t axis, uint32_t *word);
 static int storage_word(const struct bcm2711_vulkan_descriptor *descriptor, const struct bcm2711_shader_uniform *uniform, uint32_t *word);
+static int block_address_word(const struct bcm2711_vulkan_descriptor *descriptor, const struct bcm2711_shader_uniform *uniform, uint32_t *word);
 static int read_block(const struct bcm2711_vulkan_descriptor *descriptor, const struct bcm2711_shader_uniform *uniform, uint32_t *word);
 
 /*
@@ -241,6 +242,15 @@ prepare_word(
 		if (error != 0)
 			return error;
 		error = read_block(descriptor, uniform, word);
+		if (error != 0)
+			return error;
+		break;
+	case BCM2711_SHADER_BLOCK_BASE:
+	case BCM2711_SHADER_BLOCK_LIMIT:
+		error = resolve_descriptor(draw, uniform, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &descriptor, &slot);
+		if (error != 0)
+			return error;
+		error = block_address_word(descriptor, uniform, word);
 		if (error != 0)
 			return error;
 		break;
@@ -519,6 +529,48 @@ storage_word(
 	}
 
 	/* Succeeded: the word is the program's. */
+	return 0;
+}
+
+/*
+ * Makes the word of an indirect uniform block uniform: the bound range's
+ * device address plus static byte `offset`, or the largest dynamic byte
+ * offset from there a four-byte word read may start at.
+ */
+static int
+block_address_word(
+	const struct bcm2711_vulkan_descriptor *descriptor,
+	const struct bcm2711_shader_uniform *uniform,
+	uint32_t *word)
+{
+	struct bcm2711_v3d_view *view;
+	void *cpu;
+	uint32_t address;
+	int error;
+
+	/* Exact typed buffer ownership and an aligned static offset inside the bound range are required. */
+	if (descriptor->buffer == NULL || (uniform->offset & 3U) != 0)
+		return EINVAL;
+	if (descriptor->buffer->kind != I915_VK_OBJ_BUFFER || descriptor->buffer->payload == NULL)
+		return EINVAL;
+	if (descriptor->bytes > 0xffffffffU)
+		return EINVAL;
+	if (uniform->offset > descriptor->bytes || 4U > descriptor->bytes - uniform->offset)
+		return EINVAL;
+
+	/* Current coherent backing must cover the whole bound range for clamped TMU reads. */
+	error = bcm2711_vulkan_resource_backing(descriptor->buffer->payload, descriptor->offset, descriptor->bytes, &view, &address, &cpu);
+	if (error != 0)
+		return error;
+
+	/* The base address at `offset`, or the largest safe dynamic offset from there. */
+	if (uniform->kind == BCM2711_SHADER_BLOCK_BASE) {
+		*word = address + uniform->offset;
+	} else {
+		*word = (uint32_t)(descriptor->bytes - uniform->offset - 4U);
+	}
+
+	/* Succeeded: the word addresses or bounds the uniform buffer range. */
 	return 0;
 }
 

@@ -28,6 +28,7 @@
 #include "sync.h"
 
 #include <keiland/keiland.h>
+#include "userland/desktop/panes/panes.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -150,6 +151,10 @@ struct ml_view {
 	struct kl_scroll reader_scroll;
 	struct kl_scroll sidebar_scroll;
 	int sidebar_height;
+	struct pn_panes panes;
+	long reader_message;
+	int reader_width;
+	int reader_height;
 	size_t *shown;
 	size_t shown_capacity;
 
@@ -216,6 +221,7 @@ void ml_store_release(void);
 /* The accounts on the disk (account.c, secret.c). */
 int ml_config_folder(char *folder, size_t size);
 int ml_accounts_load(const char *folder, struct ml_account_config *accounts, size_t capacity, size_t *count);
+int ml_accounts_passwords(const char *folder, struct ml_account_config *accounts, size_t count);
 int ml_accounts_save(const char *folder, const struct ml_account_config *accounts, size_t count);
 int ml_secret_load(const char *folder, const char *address, char *password, size_t size);
 int ml_secret_save(const char *folder, const char *address, const char *password);

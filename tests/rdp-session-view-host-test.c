@@ -62,9 +62,31 @@ static const char *const texts[][2] = {
 	{ "{1} cannot be reached. Check the network.", "{1} に届きません。ネットワークを確かめてください。" },
 	{ "{1} did not answer.", "{1} から応答がありません。" },
 	{ "A secure connection to {1} could not be made.", "{1} との安全な接続を作れませんでした。" },
-	{ "{1} asks for Network Level Authentication, which this version does not support yet.",
-	  "{1} はネットワークレベル認証を求めています。この版はまだ対応していません。" },
+	{ "{1} asks for a sign-in method this program does not support.",
+	  "{1} は、このプログラムが対応していないサインインの方法を求めています。" },
 	{ "{1} does not offer a secure connection, so nothing was sent to it.", "{1} は安全な接続を提供しないので、何も送っていません。" },
+	{ "Your password on {1} has expired. Change it on that computer, then connect again.",
+	  "{1} のパスワードの期限が切れています。そのコンピュータで変えてから、もう一度接続してください。" },
+	{ "Your account on {1} is locked. Wait a while or ask its administrator.",
+	  "{1} のアカウントがロックされています。しばらく待つか、管理者に聞いてください。" },
+	{ "Your account on {1} is disabled or has expired.",
+	  "{1} のアカウントは無効か、期限が切れています。" },
+	{ "{1} does not let this account sign in this way. An account without a password cannot be used.",
+	  "{1} は、このアカウントでの接続を許していません。パスワードの無いアカウントは使えません。" },
+	{ "{1} did not accept the sign-in.",
+	  "{1} はサインインを受け付けませんでした。" },
+	{ "This account is not allowed to use Remote Desktop on {1}.",
+	  "このアカウントは、{1} のリモート デスクトップの使用を許されていません。" },
+	{ "{1} uses an old, unsafe sign-in method. Update that computer. Your password was not sent.",
+	  "{1} は古く安全でないサインインの方法を使っています。そのコンピュータを更新してください。パスワードは送っていません。" },
+	{ "The connection to {1} may have been tampered with. Your password was not sent.",
+	  "{1} への接続が途中で書き換えられた可能性があります。パスワードは送っていません。" },
+	{ "The connection to {1} may have been tampered with. Your password was sent. If you did not expect this, change it.",
+	  "{1} への接続が途中で書き換えられた可能性があります。パスワードは送信済みです。心当たりが無ければ、パスワードを変えてください。" },
+	{ "{1} needs a Remote Desktop license that this program cannot provide.",
+	  "{1} には、このプログラムでは用意できないリモート デスクトップのライセンスが必要です。" },
+	{ "{1} sends its screen in a form this program does not support.",
+	  "{1} の画面の送り方に、このプログラムは対応していません。" },
 	{ "This computer could not start its video decoder.", "このコンピュータの動画の decoder を始められませんでした。" },
 	{ "{1} sent something this program does not understand.", "{1} がこのアプリの分からないものを送りました。" },
 	{ "There is not enough memory.", "メモリが足りません。" },
@@ -80,6 +102,7 @@ struct scene {
 	enum session_card card;
 	enum rdp_end_reason reason;
 	uint32_t error_info;
+	int credentials_sent;
 	int refused;
 	int connected;
 	int store_error;
@@ -87,25 +110,36 @@ struct scene {
 };
 
 static const struct scene scenes[] = {
-	{ "connecting", SESSION_CARD_CONNECTING, RDP_END_NONE, 0U, 0, 0, 0, 0 },
-	{ "sign-in", SESSION_CARD_SIGN_IN, RDP_END_NONE, 0U, 0, 0, 0, 0 },
-	{ "sign-in-no-user", SESSION_CARD_SIGN_IN, RDP_END_NONE, 0U, 0, 0, 0, 1 },
-	{ "sign-in-refused", SESSION_CARD_SIGN_IN, RDP_END_AUTH, 0U, 1, 0, 0, 0 },
-	{ "cert-new", SESSION_CARD_CERT_NEW, RDP_END_CERT_UNKNOWN, 0U, 0, 0, 0, 0 },
-	{ "cert-changed", SESSION_CARD_CERT_CHANGED, RDP_END_CERT_CHANGED, 0U, 0, 0, 0, 0 },
-	{ "resolve", SESSION_CARD_ENDED, RDP_END_RESOLVE, 0U, 0, 0, 0, 0 },
-	{ "refused", SESSION_CARD_ENDED, RDP_END_REFUSED, 0U, 0, 0, 0, 0 },
-	{ "unreachable", SESSION_CARD_ENDED, RDP_END_UNREACHABLE, 0U, 0, 0, 0, 0 },
-	{ "timeout", SESSION_CARD_ENDED, RDP_END_TIMEOUT, 0U, 0, 0, 0, 0 },
-	{ "tls", SESSION_CARD_ENDED, RDP_END_TLS, 0U, 0, 0, 0, 0 },
-	{ "need-nla", SESSION_CARD_ENDED, RDP_END_NEED_NLA, 0U, 0, 0, 0, 0 },
-	{ "no-tls", SESSION_CARD_ENDED, RDP_END_NO_TLS, 0U, 0, 0, 0, 0 },
-	{ "decoder", SESSION_CARD_ENDED, RDP_END_DECODER, 0U, 0, 0, 0, 0 },
-	{ "protocol", SESSION_CARD_ENDED, RDP_END_PROTOCOL, 0U, 0, 0, 0, 0 },
-	{ "memory", SESSION_CARD_ENDED, RDP_END_MEMORY, 0U, 0, 0, 0, 0 },
-	{ "closed-code", SESSION_CARD_ENDED, RDP_END_CLOSED, 0x10U, 0, 0, 0, 0 },
-	{ "ended", SESSION_CARD_ENDED, RDP_END_CLOSED, 0U, 0, 1, 0, 0 },
-	{ "store-error", SESSION_CARD_ENDED, RDP_END_NONE, 0U, 0, 0, EACCES, 0 },
+	{ "connecting", SESSION_CARD_CONNECTING, RDP_END_NONE, 0U, 0, 0, 0, 0, 0 },
+	{ "sign-in", SESSION_CARD_SIGN_IN, RDP_END_NONE, 0U, 0, 0, 0, 0, 0 },
+	{ "sign-in-no-user", SESSION_CARD_SIGN_IN, RDP_END_NONE, 0U, 0, 0, 0, 0, 1 },
+	{ "sign-in-refused", SESSION_CARD_SIGN_IN, RDP_END_AUTH, 0U, 0, 1, 0, 0, 0 },
+	{ "cert-new", SESSION_CARD_CERT_NEW, RDP_END_CERT_UNKNOWN, 0U, 0, 0, 0, 0, 0 },
+	{ "cert-changed", SESSION_CARD_CERT_CHANGED, RDP_END_CERT_CHANGED, 0U, 0, 0, 0, 0, 0 },
+	{ "resolve", SESSION_CARD_ENDED, RDP_END_RESOLVE, 0U, 0, 0, 0, 0, 0 },
+	{ "refused", SESSION_CARD_ENDED, RDP_END_REFUSED, 0U, 0, 0, 0, 0, 0 },
+	{ "unreachable", SESSION_CARD_ENDED, RDP_END_UNREACHABLE, 0U, 0, 0, 0, 0, 0 },
+	{ "timeout", SESSION_CARD_ENDED, RDP_END_TIMEOUT, 0U, 0, 0, 0, 0, 0 },
+	{ "tls", SESSION_CARD_ENDED, RDP_END_TLS, 0U, 0, 0, 0, 0, 0 },
+	{ "need-nla", SESSION_CARD_ENDED, RDP_END_NEED_NLA, 0U, 0, 0, 0, 0, 0 },
+	{ "no-tls", SESSION_CARD_ENDED, RDP_END_NO_TLS, 0U, 0, 0, 0, 0, 0 },
+	{ "account-expired", SESSION_CARD_ENDED, RDP_END_ACCOUNT, 0xC0000071U, 0, 0, 0, 0, 0 },
+	{ "account-locked", SESSION_CARD_ENDED, RDP_END_ACCOUNT, 0xC0000234U, 0, 0, 0, 0, 0 },
+	{ "account-disabled", SESSION_CARD_ENDED, RDP_END_ACCOUNT, 0xC0000072U, 0, 0, 0, 0, 0 },
+	{ "account-disallowed", SESSION_CARD_ENDED, RDP_END_ACCOUNT, 0xC000006EU, 0, 0, 0, 0, 0 },
+	{ "account-other", SESSION_CARD_ENDED, RDP_END_ACCOUNT, 0xC0000418U, 0, 0, 0, 0, 0 },
+	{ "denied", SESSION_CARD_ENDED, RDP_END_DENIED, 5U, 1, 0, 0, 0, 0 },
+	{ "old-security", SESSION_CARD_ENDED, RDP_END_OLD_SECURITY, 4U, 0, 0, 0, 0, 0 },
+	{ "not-genuine-unsent", SESSION_CARD_ENDED, RDP_END_NOT_GENUINE, 0U, 0, 0, 0, 0, 0 },
+	{ "not-genuine-sent", SESSION_CARD_ENDED, RDP_END_NOT_GENUINE, 1U, 1, 0, 0, 0, 0 },
+	{ "license", SESSION_CARD_ENDED, RDP_END_LICENSE, 0x100U, 1, 0, 0, 0, 0 },
+	{ "graphics", SESSION_CARD_ENDED, RDP_END_GRAPHICS, 0U, 1, 0, 0, 0, 0 },
+	{ "decoder", SESSION_CARD_ENDED, RDP_END_DECODER, 0U, 0, 0, 0, 0, 0 },
+	{ "protocol", SESSION_CARD_ENDED, RDP_END_PROTOCOL, 0U, 0, 0, 0, 0, 0 },
+	{ "memory", SESSION_CARD_ENDED, RDP_END_MEMORY, 0U, 0, 0, 0, 0, 0 },
+	{ "closed-code", SESSION_CARD_ENDED, RDP_END_CLOSED, 0x10U, 0, 0, 0, 0, 0 },
+	{ "ended", SESSION_CARD_ENDED, RDP_END_CLOSED, 0U, 0, 0, 1, 0, 0 },
+	{ "store-error", SESSION_CARD_ENDED, RDP_END_NONE, 0U, 0, 0, 0, EACCES, 0 },
 };
 #define SCENES (sizeof(scenes) / sizeof(scenes[0]))
 
@@ -236,6 +270,7 @@ scene_show(struct session_view *view, const struct scene *scene, uint64_t now)
 	view->target = &shown;
 	view->end.reason = scene->reason;
 	view->end.error_info = scene->error_info;
+	view->end.credentials_sent = scene->credentials_sent;
 	view->refused = scene->refused;
 	view->connected = scene->connected;
 	view->store_error = scene->store_error;
@@ -459,6 +494,302 @@ kl_appearance_get(const struct kl_appearance *appearance)
 	return KL_APPEARANCE_LIGHT;
 }
 
+/* Stand-ins for session-window.c state and password-wipe tests. */
+static char sw_win_storage;
+static char sw_sess_storage;
+static unsigned sw_session_starts;
+static struct rdp_app_end sw_next_end;
+static char sw_last_start_password[128];
+static int sw_frame_ready;
+
+struct kl_window *
+kl_app_window_create(struct kl_app *app, const struct kl_window_options *options)
+{
+	(void)app;
+	(void)options;
+	return (struct kl_window *)(void *)&sw_win_storage;
+}
+
+void
+kl_window_close(struct kl_window *window)
+{
+	(void)window;
+}
+
+int
+kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height)
+{
+	(void)window;
+	(void)width;
+	(void)height;
+	return 0;
+}
+
+int
+kl_window_present(struct kl_window *window, const uint32_t *pixels_in, size_t stride)
+{
+	(void)window;
+	(void)pixels_in;
+	(void)stride;
+	return 0;
+}
+
+void
+kl_window_text_input(struct kl_window *window, int enabled)
+{
+	(void)window;
+	(void)enabled;
+}
+
+int
+kl_ui_window_input(struct kl_ui *u, const struct kl_window_event *event)
+{
+	(void)u;
+	(void)event;
+	return 0;
+}
+
+void
+kl_ui_window_text(struct kl_ui *u, struct kl_window *window)
+{
+	(void)u;
+	(void)window;
+}
+
+int
+rdp_store_known_load(const char *folder, const char *host, uint16_t port, char *fingerprint, size_t size)
+{
+	(void)folder;
+	(void)host;
+	(void)port;
+	if (size > 0U)
+		fingerprint[0] = '\0';
+	return 0;
+}
+
+int
+rdp_store_known_save(const char *folder, const char *host, uint16_t port, const char *fingerprint)
+{
+	(void)folder;
+	(void)host;
+	(void)port;
+	(void)fingerprint;
+	return 0;
+}
+
+int
+rdp_evdev_to_scancode(uint32_t evdev_code, uint16_t *scancode, uint16_t *flags)
+{
+	(void)evdev_code;
+	*scancode = 0U;
+	*flags = 0U;
+	return 0;
+}
+
+int
+rdp_app_session_start(struct kl_app *app, struct kl_window *window, const struct rdp_app_target *t, struct rdp_app_session **out)
+{
+	(void)app;
+	(void)window;
+	sw_session_starts++;
+	(void)snprintf(sw_last_start_password, sizeof(sw_last_start_password), "%s", t->password);
+	*out = (struct rdp_app_session *)(void *)&sw_sess_storage;
+	return 0;
+}
+
+void
+rdp_app_session_stop(struct rdp_app_session *session)
+{
+	(void)session;
+}
+
+void
+rdp_app_session_cancel(struct rdp_app_session *session)
+{
+	(void)session;
+}
+
+int
+rdp_app_session_end(struct rdp_app_session *session, struct rdp_app_end *end)
+{
+	(void)session;
+	*end = sw_next_end;
+	return 1;
+}
+
+int
+rdp_app_session_connected(struct rdp_app_session *session)
+{
+	(void)session;
+	return 0;
+}
+
+void
+rdp_app_session_send_key(struct rdp_app_session *session, uint16_t scancode, uint16_t flags)
+{
+	(void)session;
+	(void)scancode;
+	(void)flags;
+}
+
+void
+rdp_app_session_send_mouse(struct rdp_app_session *session, uint16_t flags, uint16_t x, uint16_t y)
+{
+	(void)session;
+	(void)flags;
+	(void)x;
+	(void)y;
+}
+
+void
+rdp_app_session_request_resize(struct rdp_app_session *session, uint32_t width, uint32_t height)
+{
+	(void)session;
+	(void)width;
+	(void)height;
+}
+
+int
+rdp_app_session_copy_frame(struct rdp_app_session *session, uint32_t *dst, uint32_t width, uint32_t height)
+{
+	(void)session;
+	(void)dst;
+	(void)width;
+	(void)height;
+	return 0;
+}
+
+int
+rdp_app_session_frame_size(struct rdp_app_session *session, uint32_t *width, uint32_t *height)
+{
+	(void)session;
+	if (width != NULL)
+		*width = 640U;
+	if (height != NULL)
+		*height = 480U;
+	return sw_frame_ready;
+}
+
+#include "userland/desktop/rdp/session-window.c"
+
+static int
+bytes_all_zero(const void *ptr, size_t len)
+{
+	const unsigned char *p;
+	size_t i;
+
+	p = (const unsigned char *)ptr;
+	for (i = 0U; i < len; i++) {
+		if (p[i] != 0U)
+			return 0;
+	}
+	return 1;
+}
+
+/* Verifies that session-window wipes password and routes Try Again to SIGN_IN on all non-cert ends. */
+static void
+test_session_window_policy(void)
+{
+	static const struct {
+		const char *name;
+		enum rdp_end_reason reason;
+		uint32_t code;
+		int sent;
+	} cases[] = {
+		{ "ACCOUNT expired", RDP_END_ACCOUNT, 0xC0000071U, 0 },
+		{ "ACCOUNT locked", RDP_END_ACCOUNT, 0xC0000234U, 0 },
+		{ "DENIED", RDP_END_DENIED, 5U, 1 },
+		{ "OLD_SECURITY", RDP_END_OLD_SECURITY, 4U, 0 },
+		{ "NOT_GENUINE unsent", RDP_END_NOT_GENUINE, 0U, 0 },
+		{ "NOT_GENUINE sent", RDP_END_NOT_GENUINE, 1U, 1 },
+		{ "LICENSE", RDP_END_LICENSE, 0x100U, 1 },
+		{ "GRAPHICS", RDP_END_GRAPHICS, 0U, 1 },
+	};
+	struct rdp_app app;
+	struct rdp_host_entry entry;
+	struct rdp_session_window *w;
+	unsigned starts_before;
+	size_t i;
+
+	memset(&app, 0, sizeof(app));
+	for (i = 0U; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		entry = target;
+		entry.width = 640U;
+		entry.height = 480U;
+		(void)snprintf(entry.password, sizeof(entry.password), "%s", "WindowSecret99");
+		sw_session_starts = 0U;
+		sw_frame_ready = 0;
+		assert(rdp_session_window_open(&app, &entry) == 0);
+		w = app.sessions[0];
+		assert(w != NULL && w->session != NULL);
+		memset(&sw_next_end, 0, sizeof(sw_next_end));
+		sw_next_end.reason = cases[i].reason;
+		sw_next_end.error_info = cases[i].code;
+		sw_next_end.credentials_sent = cases[i].sent;
+		rdp_session_window_post(&app, RDP_APP_POST_END, w->session);
+
+		check(w->view.card == SESSION_CARD_ENDED, "ended card shown", cases[i].name);
+		check(bytes_all_zero(w->target.password, sizeof(w->target.password)) == 1,
+		      "window password wiped", cases[i].name);
+		check(bytes_all_zero(w->view.password.text, sizeof(w->view.password.text)) == 1 &&
+		      w->view.password.length == 0U,
+		      "view password wiped", cases[i].name);
+
+		/* Pressing Try Again must go to SIGN_IN and must NOT silently reconnect. */
+		starts_before = sw_session_starts;
+		session_act(w, SESSION_ACTION_RETRY);
+		check(sw_session_starts == starts_before, "Try Again does not reconnect silently", cases[i].name);
+		check(w->view.card == SESSION_CARD_SIGN_IN, "Try Again opens SIGN_IN card", cases[i].name);
+		check(w->view.refused == 0, "Try Again clears refused flag", cases[i].name);
+		session_close(w);
+		check(app.sessions[0] == NULL, "window freed on close", cases[i].name);
+	}
+
+	/* CERT_UNKNOWN preserves password until Trust reconnects, then wipes immediately. */
+	entry = target;
+	entry.width = 640U;
+	entry.height = 480U;
+	(void)snprintf(entry.password, sizeof(entry.password), "%s", "WindowSecret99");
+	sw_session_starts = 0U;
+	sw_last_start_password[0] = '\0';
+	assert(rdp_session_window_open(&app, &entry) == 0);
+	w = app.sessions[0];
+	memset(&sw_next_end, 0, sizeof(sw_next_end));
+	sw_next_end.reason = RDP_END_CERT_UNKNOWN;
+	(void)snprintf(sw_next_end.fingerprint, sizeof(sw_next_end.fingerprint),
+		       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+	rdp_session_window_post(&app, RDP_APP_POST_END, w->session);
+	check(w->view.card == SESSION_CARD_CERT_NEW, "CERT_UNKNOWN shows cert card", "cert-trust");
+	check(strcmp(w->target.password, "WindowSecret99") == 0, "CERT_UNKNOWN retains password until user decides", "cert-trust");
+	sw_last_start_password[0] = '\0';
+	session_act(w, SESSION_ACTION_TRUST);
+	check(strcmp(sw_last_start_password, "WindowSecret99") == 0, "Trust passes password to new session", "cert-trust");
+	check(bytes_all_zero(w->target.password, sizeof(w->target.password)) == 1,
+	      "Trust wipes window password once handed off", "cert-trust");
+	memset(&sw_next_end, 0, sizeof(sw_next_end));
+	sw_next_end.reason = RDP_END_CANCELLED;
+	rdp_session_window_post(&app, RDP_APP_POST_END, w->session);
+	check(app.sessions[0] == NULL, "window freed after cancel", "cert-trust");
+
+	/* Receiving the first frame also wipes the window password immediately. */
+	entry = target;
+	entry.width = 640U;
+	entry.height = 480U;
+	(void)snprintf(entry.password, sizeof(entry.password), "%s", "WindowSecret99");
+	sw_frame_ready = 1;
+	assert(rdp_session_window_open(&app, &entry) == 0);
+	w = app.sessions[0];
+	rdp_session_window_post(&app, RDP_APP_POST_FRAME, w->session);
+	check(w->picture == 1, "first frame switches to picture", "frame-wipe");
+	check(bytes_all_zero(w->target.password, sizeof(w->target.password)) == 1,
+	      "first frame wipes window password", "frame-wipe");
+	memset(&sw_next_end, 0, sizeof(sw_next_end));
+	sw_next_end.reason = RDP_END_CANCELLED;
+	rdp_session_window_post(&app, RDP_APP_POST_END, w->session);
+	check(app.sessions[0] == NULL, "window freed after frame test", "frame-wipe");
+	OPENSSL_cleanse(sw_last_start_password, sizeof(sw_last_start_password));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -486,6 +817,7 @@ main(int argc, char **argv)
 	test_pictures(catalogs);
 	test_keys();
 	test_widgets();
+	test_session_window_policy();
 
 	kl_canvas_release(&canvas);
 	kl_ui_destroy(ui);

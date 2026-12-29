@@ -3,6 +3,12 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# Raise the default thread stack size (PT_GNU_STACK) to 1 MiB to match zedBSD.
+# Many compositor and libkeiland threads use the C library's default stack
+# size, and musl's 128 KiB default can overflow on deep call paths; glibc
+# ignores this flag.
+KEILAND_LINUX_LDFLAGS += -Wl,-z,stack-size=0x100000
+
 # Link the prebuilt hidden compatibility object into every library and program.
 KEILAND_LINUX_LDFLAGS += $(KEILAND_LINUX_BUILD)/obj/apps/keiland/linux-ikvf/compat/compat.o
 

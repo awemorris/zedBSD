@@ -33,6 +33,7 @@ C=$U/calendar
 timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	-I"$WORK/inc" -I. -I$K -I$U/libtruetype \
 	tests/calendar-text-drop-host-test.c $C/view.c $C/store.c $C/date.c $C/event-text.c $C/scene.c $C/render3d.c \
+	$U/panes/panes.c \
 	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
 	$K/text-touch.c $K/text-bar.c $K/text-select.c $K/ui.c $K/widgets.c $K/field.c $K/text-area.c $K/list.c $K/cards.c \
 	$L/gesture.c $L/motion.c $L/scroll.c \

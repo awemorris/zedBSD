@@ -167,6 +167,14 @@ layout_replaced_size(
 		natural_height = box->natural_height;
 	}
 
+	/* A broken image's natural size is 16px square; its 1:1 ratio does not override an explicit aspect-ratio. */
+	if (box->image == NULL && box->broken != 0) {
+		natural_width = box->natural_width;
+		natural_height = box->natural_height;
+		if (box->style->aspect_ratio <= 0.0f)
+			has_ratio = 1;
+	}
+
 	/* In a vertical domain's logical coordinates the picture's width is the block size. */
 	sideways = box->physical_style != NULL && box->physical_style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 	if (sideways) {
@@ -333,6 +341,12 @@ layout_replaced_size(
 	if (svg_numbers && !svg_given && !ratio_override && !has_ratio && view_ratio > 0.0f && width_given != height_given) {
 		has_ratio = 1;
 		view_shaped = 1;
+	}
+
+	/* In standards mode, a broken image with only one explicit side ignores it and stays 16px square. */
+	if (box->image == NULL && box->broken == 1 && !ratio_override && width_given != height_given) {
+		width_given = 0;
+		height_given = 0;
 	}
 
 	/* What is not given comes from the other side through the ratio, or from the image. */

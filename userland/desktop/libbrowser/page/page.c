@@ -79,19 +79,22 @@
 /*
  * The markup of the document made around a picture or a media, before the title's text, after it, and around the
  * element: it stands in the middle of the window, made no larger than it, on a dark ground (a frame's picture is at the
- * frame's corner in its own size, on what is behind the frame).  Its style is inline, and being the browser's own markup
- * it is not asked of the page's style-src (as a text document's <pre style> is not).
+ * frame's corner in its own size, on what is behind the frame; a frame's media stands in the middle of the frame on a
+ * black ground).  Its style is inline, and being the browser's own markup it is not asked of the page's style-src (as
+ * a text document's <pre style> is not).
  */
 static const char page_media_head[] = "<head><meta name=\"viewport\" content=\"width=device-width\"><title>";
 static const char page_media_body[] = "</title></head><body style=\"margin:0;height:100vh;background:#0e0e0e;color:#ccc;"
     "display:grid;place-content:center;justify-items:center\">";
 static const char page_media_frame_body[] = "</title></head><body style=\"margin:0px;height:100%\">";
+static const char page_media_frame_media_body[] = "</title></head><body style=\"background:#000\">";
 static const char page_media_image_open[] = "<img src=\"";
 static const char page_media_image_close[] = "\" style=\"max-width:100vw;max-height:100vh\">";
 static const char page_media_frame_image_close[] = "\" style=\"display:block\">";
 static const char page_media_video_open[] = "<video controls autoplay src=\"";
 static const char page_media_video_close[] = "\" style=\"max-width:100vw;max-height:100vh\"></video>"
     "<p hidden>This file cannot be played: ";
+static const char page_media_frame_video_close[] = "\" style=\"position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%\"></video>";
 
 /* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
@@ -112,9 +115,6 @@ static int page_pdf_found;
 /* The most bytes the values the engine keeps may take in an engine kept across changes, and the most styles it may keep, before it is made again. */
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
-
-/* The pass (transition_box_pass) of an element no layout has shown whose style came from display: none since the last one. */
-#define PAGE_TRANSITION_CAME	UINT32_MAX
 
 /* The engines kept between two layouts for what the styles changed from. */
 #define PAGE_STYLE_RETIRED_MAX	3
@@ -351,8 +351,6 @@ static void page_change_removed(void *context, struct dom_node *node);
 static struct bind_motions *page_child_motions_make(struct page *page, struct bind_window *window);
 static void page_child_motion_scope(struct bind_motions *state, struct css_engine *engine, const struct layout_tree *layout, int *none, struct page_motion_scope *scope);
 static void page_child_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
-static int page_motion_unseen(struct css_engine *css, const struct dom_element *element, uint32_t pass);
-static int page_child_motion_was_shown(void *context, const struct dom_element *element);
 static int page_motion_none_shown(void *context, const struct dom_element *element);
 static void page_transitions_drop_tree(struct dom_node *root, unsigned depth, uint32_t unloaded);
 static int page_control_validity(void *context, struct dom_element *element);
@@ -824,6 +822,8 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->tab_from);
+	page_trace_slot(heap, (struct vm_cell **)&page->tab_from_prev);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
@@ -1117,6 +1117,7 @@ page_load_pdf(
 
 	/* The viewer's styles are the browser's own, so no policy is asked about them. */
 	page->document->style_admitted = NULL;
+	page->document->style_elem_governed = 0;
 	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
@@ -1427,20 +1428,20 @@ page_parse_media(
 			shown = 1;
 	}
 
-	/* A media gets an element unless the response had no byte of it: the element would ask for it again. */
+	/* A picture or a media is laid out otherwise in a frame, whose page has the documents around it above. */
+	framed = 0;
+	if (page->embedder_origins.length != 0)
+		framed = 1;
+
+	/* A media gets an element unless a top-level response had no byte of it: the element would ask for it again. */
 	player = media;
-	if (!local && length == 0U)
+	if (!framed && !local && length == 0U)
 		player = 0;
 
-	/* The bytes are kept for a picture that can be shown, and for a media that is not read from its file. */
+	/* The bytes are kept for a picture that can be shown, and for a non-empty media that is not read from its file. */
 	keep = shown;
-	if (player && !local)
+	if (player && !local && length != 0U)
 		keep = 1;
-
-	/* A picture is laid out otherwise in a frame, whose page has the documents around it above. */
-	framed = 0;
-	if (!media && page->embedder_origins.length != 0)
-		framed = 1;
 
 	/* The markup around the URL the document is at. */
 	wb_buffer_init(&url);
@@ -1551,8 +1552,8 @@ page_media_name(
 }
 
 /*
- * Writes the markup of the document made around a picture or a media; framed tells a frame's picture.  The URL, the name
- * and the type are the only text from outside that goes into it, and each is escaped.
+ * Writes the markup of the document made around a picture or a media; framed tells a frame's picture or media.  The
+ * URL, the name and the type are the only text from outside that goes into it, and each is escaped.
  */
 int
 page_media_markup(
@@ -1569,13 +1570,22 @@ page_media_markup(
 	char size[64];
 	const char *body;
 	const char *close;
+	const char *video_close;
 	const char *space;
+	int frame_player;
 	int error;
 
 	/* How the element stands in the window, or in the frame. */
+	frame_player = 0;
+	if (framed && player)
+		frame_player = 1;
 	body = page_media_body;
 	close = page_media_image_close;
-	if (framed) {
+	video_close = page_media_video_close;
+	if (frame_player) {
+		body = page_media_frame_media_body;
+		video_close = page_media_frame_video_close;
+	} else if (framed) {
 		body = page_media_frame_body;
 		close = page_media_frame_image_close;
 	}
@@ -1584,10 +1594,10 @@ page_media_markup(
 	wb_buffer_init(&name);
 	error = page_media_name(url, &name);
 
-	/* The head: the title, with the picture's size when it is shown. */
+	/* The head: the title, empty for a frame's media, with the picture's size when it is shown. */
 	if (error == 0)
 		error = wb_buffer_append_string(markup, page_media_head);
-	if (error == 0)
+	if (error == 0 && !frame_player)
 		error = page_markup_escape(markup, name.data, name.length);
 	if (error == 0 && shown) {
 		space = "";
@@ -1605,7 +1615,7 @@ page_media_markup(
 		if (error == 0)
 			error = page_markup_escape(markup, (const unsigned char *)url, strlen(url));
 		if (error == 0)
-			error = wb_buffer_append_string(markup, page_media_video_close);
+			error = wb_buffer_append_string(markup, video_close);
 	} else if (error == 0 && shown) {
 		error = wb_buffer_append_string(markup, page_media_image_open);
 		if (error == 0)
@@ -1618,8 +1628,8 @@ page_media_markup(
 		error = wb_buffer_append_string(markup, "<p>This picture cannot be shown: ");
 	}
 
-	/* The end of a message's line: a media's is hidden until it fails, a shown picture has none. */
-	if (error == 0 && !shown) {
+	/* The end of a message's line: a top-level media's is hidden until it fails; a shown picture or framed media has none. */
+	if (error == 0 && !shown && !frame_player) {
 		error = page_markup_escape(markup, name.data, name.length);
 		if (error == 0)
 			error = wb_buffer_append_string(markup, " (");
@@ -1764,6 +1774,7 @@ page_parse_start(
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 	page->parser = parser;
 
 	/* The markup the browser made around a picture or a media keeps its own style. */
@@ -2606,21 +2617,27 @@ page_xml_scripts_run(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
+	struct dom_node **later_entry;
 	struct dom_element *element;
 	struct vm_cell **roots;
 	struct vm_heap *heap;
 	unsigned char *ready;
 	size_t index;
+	size_t later;
 	size_t registered;
 	size_t total;
 	int eligible;
 	int meta;
+	int style;
+	int link;
+	int later_style;
 	int module;
 	int classic;
 	int source;
 	int connected;
 	int inert;
 	int governed;
+	int style_governed;
 	int error;
 
 	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
@@ -2692,6 +2709,22 @@ page_xml_scripts_run(
 			(*entry)->flags |= DOM_NODE_META_PENDING;
 			continue;
 		}
+
+		/* A style element awaits its turn in document order so prior meta policies apply to it. */
+		style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+		    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+		    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+		if (style) {
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			if (document->style_elem_governed)
+				(*entry)->flags |= DOM_NODE_STYLE_PENDING;
+			continue;
+		}
+
+		/* A link element captures its request judgment in document order when policy-governed. */
+		link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
+		if (link)
+			continue;
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 
 		/* A module is marked started: an XML document never runs one. */
@@ -2708,6 +2741,7 @@ page_xml_scripts_run(
 
 	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
 	if (error == 0) {
+		document->xml_scripts_running = 1;
 		for (index = 0; index < scripts.count; index++) {
 			/* A script that retired this owner cannot trigger further old-document execution. */
 			if (window->detached)
@@ -2716,6 +2750,10 @@ page_xml_scripts_run(
 			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
 			entry = wb_vector_at(&scripts, index);
 			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+			    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+			    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+			link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
 			eligible = page_xhtml_eligible(*entry, document);
 			if (!eligible) {
 				/*
@@ -2727,6 +2765,14 @@ page_xml_scripts_run(
 					(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 					continue;
 				}
+				if (style) {
+					connected = dom_is_connected(*entry);
+					if (!connected)
+						(*entry)->flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
+					continue;
+				}
+				if (link)
+					continue;
 				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
@@ -2748,6 +2794,7 @@ page_xml_scripts_run(
 				governed = 0;
 				if (document->style_admitted != NULL)
 					governed = 1;
+				style_governed = document->style_elem_governed;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
@@ -2755,6 +2802,38 @@ page_xml_scripts_run(
 				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
 				if (!governed && document->style_admitted != NULL) {
 					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
+
+				/* Later unjudged XML style elements wait for their document-order turn under the new style-elem policy. */
+				if (!style_governed && document->style_elem_governed) {
+					for (later = index + 1U; later < scripts.count; later++) {
+						later_entry = wb_vector_at(&scripts, later);
+						later_style = dom_element_is(*later_entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+						    (dom_element_is(*later_entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+						    vm_string_equal_ascii(((struct dom_element *)*later_entry)->local_name, "style"));
+						if (later_style)
+							(*later_entry)->flags |= DOM_NODE_STYLE_PENDING;
+					}
+				}
+				continue;
+			}
+
+			/* A style element updates its style block in document order, under the policies in force at its place. */
+			if (style) {
+				if (window->host.context != NULL) {
+					error = page_sheets_style_changed(page_of_document(window->host.context, document), (struct dom_element *)*entry);
+					if (error != 0)
+						break;
+				}
+				continue;
+			}
+
+			/* A link element captures its one-time request judgment in document order when policy-governed. */
+			if (link) {
+				if (document->style_elem_governed && window->host.context != NULL) {
+					error = page_sheets_link_judge(page_of_document(window->host.context, document), (struct dom_element *)*entry);
 					if (error != 0)
 						break;
 				}
@@ -2778,6 +2857,7 @@ page_xml_scripts_run(
 			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
 				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 		}
+		document->xml_scripts_running = 0;
 	}
 
 	/* Clears any pending meta flag left if execution stopped early. */
@@ -6716,10 +6796,12 @@ page_transition_report(
 			record->born = pass->number;
 
 		/*
-		 * A value with no record whose transition the motions run: the element's style was computed before any layout showed it
-		 * (a script read it), the motions started the transition from that style, and its events start as the change's would.
+		 * A value with no record from the previous layout whose transition the motions run: the element's style was computed
+		 * before any layout showed it (a script read it, or @starting-style began when it appeared), the motions started the
+		 * transition from that style, and its events start as the change's would.
 		 */
-		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->scope->motions, element, entry->motion);
+		started = (added || record->pass + 1U != pass->number) && entry->motion >= 0 && !moving &&
+		    css_motions_channel_runs(pass->scope->motions, element, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
@@ -6860,10 +6942,8 @@ page_restyle_note(
 	int zoomed;
 	int moved;
 	int added;
-
-	/* What is below an element that begins to be displayed was not, and has no style to change from (page_motion_unseen). */
-	if (element->transition_box_pass == 0U && before->display == CSS_DISPLAY_NONE && after->display != CSS_DISPLAY_NONE)
-		element->transition_box_pass = PAGE_TRANSITION_CAME;
+	int gated;
+	int begun;
 
 	/* A change the animations alone made (their own or inherited) starts no transition. */
 	if (scope->window != NULL) {
@@ -6880,9 +6960,20 @@ page_restyle_note(
 	if (scope->window == NULL || !bind_transition_enabled(scope->window))
 		return;
 	pass = scope->window->transition_pass;
-	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME) ||
-	    *scope->syncing)
+
+	/* Skips recording while the layout pass itself is synchronizing transition records. */
+	if (*scope->syncing)
 		return;
+
+	/* Elements not shown by the previous layout pass only record properties whose motions already began a pending run. */
+	gated = 0;
+	if (element->transition_box_pass != pass && element->transition_box_pass != 0U)
+		gated = 1;
+	if (gated) {
+		begun = css_motions_begun(scope->motions, element);
+		if (!begun)
+			return;
+	}
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
 
@@ -6901,6 +6992,10 @@ page_restyle_note(
 		return;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
+
+		/* Properties outside the motion table keep the previous layout-pass gate. */
+		if (gated && entry->motion < 0)
+			continue;
 
 		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
 		moved = entry->motion >= 0 ? css_motions_moved(scope->motions, element, entry->motion) : -1;
@@ -7114,62 +7209,6 @@ page_motion_shown(
 	return 0;
 }
 
-/*
- * Whether an element is one no layout has shown yet (pass: the last one's, 0 for none) whose style, computed for a script, is one to
- * change from: every element above it, up to one the last layout showed or the document, is displayed and was so when that style was
- * computed.  An element above that has a shadow tree, or a parent that is not an element, gives no answer and counts as not.
- */
-static int
-page_motion_unseen(
-	struct css_engine *css,
-	const struct dom_element *element,
-	uint32_t pass)
-{
-	const struct css_style *kept;
-	const struct dom_node *up;
-	int depth;
-
-	if (element->transition_box_pass != 0U && element->transition_box_pass != PAGE_TRANSITION_CAME)
-		return 0;
-	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
-		up = element->node.parent;
-		if (up != NULL && up->type == DOM_DOCUMENT)
-			return 1;
-		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
-			return 0;
-		element = (const struct dom_element *)up;
-		if (pass != 0U && element->transition_box_pass == pass)
-			return 1;
-		kept = css_engine_kept_style(css, element);
-		if (element->transition_box_pass != 0U || kept == NULL || kept->display == CSS_DISPLAY_NONE)
-			return 0;
-	}
-	return 0;
-}
-
-/*
- * Whether an element has a style to change from (the motions' test): the last layout showed it, or none has yet and a script read its
- * style (page_motion_unseen).  Without the transition events' walk, every element has.
- */
-static int
-page_motion_was_shown(
-	void *context,
-	const struct dom_element *element)
-{
-	struct page_transition_pass pass;
-	struct page_motion_scope scope;
-
-	page_motion_scope_of(context, &scope);
-	memset(&pass, 0, sizeof(pass));
-	pass.scope = &scope;
-	if (scope.window == NULL || !bind_transition_enabled(scope.window))
-		return 1;
-	pass.number = scope.window->transition_pass;
-	if (pass.number != 0U && page_motion_shown(&pass, element))
-		return 1;
-	return page_motion_unseen(scope.css, element, pass.number);
-}
-
 /* The scope of the page's own document. */
 static void
 page_motion_scope_of(
@@ -7271,9 +7310,8 @@ page_child_motions_make(
 	if (window->document != NULL)
 		state->doc_generation = window->document->generation - window->document->quiet_generation;
 
-	/* Connects the frame's motions table to the page clock and shown-state callback. */
+	/* Connects the frame's motions table to the page clock. */
 	css_motions_set_clock(state->motions, page_motion_clock, page);
-	css_motions_set_shown(state->motions, page_child_motion_was_shown, state);
 	window->motions_state = state;
 
 	/* Succeeded: the window keeps it. */
@@ -7339,36 +7377,6 @@ page_child_restyling(
 		state->wake = 1;
 	page_child_motion_scope(state, NULL, NULL, &none, &scope);
 	page_restyle_note(&scope, element, before, after, ticked);
-}
-
-/* Whether the last layout of a frame showed an element (page_motion_was_shown for the frame's window). */
-static int
-page_child_motion_was_shown(
-	void *context,
-	const struct dom_element *element)
-{
-	struct page_transition_pass pass;
-	struct page_motion_scope scope;
-	struct bind_motions *state;
-	struct css_engine *engine;
-	int none;
-
-	/* Without the transition events' walk every element is taken as shown. */
-	state = context;
-	if (!bind_transition_enabled(state->window))
-		return 1;
-	engine = bind_style_context_current(state->window);
-	page_child_motion_scope(state, engine, NULL, &none, &scope);
-	memset(&pass, 0, sizeof(pass));
-	pass.scope = &scope;
-	pass.number = state->window->transition_pass;
-
-	/* Without an engine only the walk's marks tell. */
-	if (engine == NULL)
-		return pass.number != 0U && element->transition_box_pass == pass.number;
-	if (pass.number != 0U && page_motion_shown(&pass, element))
-		return 1;
-	return page_motion_unseen(engine, element, pass.number);
 }
 
 /*
@@ -7490,10 +7498,9 @@ page_child_node_removed(
 	struct dom_node *node)
 {
 	UNUSED_PARAMETER(context);
-	if (window->motions_state == NULL)
-		return;
-	css_motions_drop_tree(window->motions_state->motions, node);
-	page_transitions_drop_tree(node, 0U, 0U);
+	if (window->motions_state != NULL)
+		css_motions_drop_tree(window->motions_state->motions, node);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -11819,12 +11826,26 @@ page_img_patchable(
 	const struct img_bitmap *image;
 	const struct layout_box *up;
 	float density;
+	float broken_flag;
 	int display;
 
 	/* Only an <img>'s box shows a picture its element finds. */
-	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || !box->replaced || tree->image_lookup == NULL)
+	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || tree->image_lookup == NULL)
 		return 1;
+
+	/* A broken image box or a non-replaced alt-text box always lays out anew. */
+	if (!box->replaced || box->broken != 0)
+		return 0;
+
+	/* Checks whether the decoded picture and density are unchanged. */
 	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
+	if (image == NULL) {
+		/* An image that became broken needs a full relayout to build its fallback box. */
+		broken_flag = 0.0f;
+		(void)tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, LAYOUT_IMAGE_BROKEN, &broken_flag);
+		if (broken_flag > 0.0f)
+			return 0;
+	}
 	if (image == box->image && !(density < box->image_density) && !(density > box->image_density))
 		return 1;
 
@@ -12248,6 +12269,10 @@ page_transitions_drop_tree(
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			element->node.flags &= ~unloaded;
+			if ((unloaded & DOM_NODE_LINK_LOADED) != 0U) {
+				dom_element_reset_link_judge(element);
+				dom_element_reset_style_imports(element);
+			}
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);
@@ -12280,7 +12305,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
@@ -12604,10 +12629,14 @@ page_xhtml_eligible(
 	if (!html && element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Uppercase script-looking tags are not script elements, and only an HTML meta gives a pragma. */
+	/* Uppercase script-looking tags are not script elements, and only HTML meta or link elements join document order. */
 	same = vm_string_equal_ascii(element->local_name, "script");
-	if (!same && html)
-		same = vm_string_equal_ascii(element->local_name, "meta");
+	if (!same && html) {
+		same = vm_string_equal_ascii(element->local_name, "meta") ||
+		    vm_string_equal_ascii(element->local_name, "link");
+	}
+	if (!same)
+		same = vm_string_equal_ascii(element->local_name, "style");
 	if (!same)
 		return 0;
 
@@ -12783,10 +12812,8 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0) {
+		if (css_motions_create(&page->motions) == 0)
 			css_motions_set_clock(page->motions, page_motion_clock, page);
-			css_motions_set_shown(page->motions, page_motion_was_shown, page);
-		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

@@ -62,7 +62,7 @@ static unsigned stub_reclaims;
 static unsigned stub_reclaim_budget;
 static unsigned stub_wakes;
 
-static int vm_reclaim_one(void *avoid);
+static int vm_reclaim_one(void);
 static size_t vm_free_pages_exact(void);
 static int pageout_pass(void);
 
@@ -90,9 +90,8 @@ hal_get_memstat(
 /* Reclaims one page, which frees 100 pages, until the budget is spent. */
 static int
 vm_reclaim_one(
-	void *avoid)
+	void)
 {
-	(void)avoid;
 	if (stub_reclaim_budget == 0)
 		return 1;
 	stub_reclaim_budget--;

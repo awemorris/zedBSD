@@ -5750,7 +5750,8 @@ page_node_shows(
 
 	/* The node's box, and the picture it was made with. */
 	box = geometry_first_box(page, node);
-	return box != NULL && box->image == image && !(box->image_density < density) && !(box->image_density > density);
+	return box != NULL && box->replaced && box->broken == 0 && box->image == image &&
+	    !(box->image_density < density) && !(box->image_density > density);
 }
 
 /* Tells whether a box and the boxes below it are all visibility: hidden (a box past the budget counts as shown). */
@@ -7204,11 +7205,11 @@ geometry_paint_walk(
 
 	/*
 	 * A block of an element takes the text of its lines (and its anonymous and generated blocks') as its own; once
-	 * found, none of it is a candidate again.
+	 * found, none of it is a candidate again.  A broken <img>'s fallback alt text is not a DOM text candidate.
 	 */
 	use = holder;
 	element = NULL;
-	if (box->kind == LAYOUT_BLOCK && box->pseudo == 0 && box->node != NULL && box->node->type == DOM_ELEMENT && !layout_inline_split(box)) {
+	if (box->kind == LAYOUT_BLOCK && box->pseudo == 0 && box->broken == 0 && box->node != NULL && box->node->type == DOM_ELEMENT && !layout_inline_split(box)) {
 		element = (struct dom_element *)box->node;
 		use = NULL;
 		if (!element->paint_seen_text) {
@@ -7225,10 +7226,12 @@ geometry_paint_walk(
 		geometry_paint_background(paint, box);
 	else if (box->kind == LAYOUT_REPLACED && (box->parent == NULL || !box->parent->children_inline))
 		geometry_paint_replaced(paint, box, box->x, box->y);
-	if (box->children_inline)
+	if (box->children_inline && box->broken == 0)
 		geometry_paint_lines(paint, box, use);
-	for (child = box->first_child; child != NULL; child = child->next)
-		geometry_paint_walk(paint, child, use, depth + 1);
+	if (box->broken == 0) {
+		for (child = box->first_child; child != NULL; child = child->next)
+			geometry_paint_walk(paint, child, use, depth + 1);
+	}
 
 	/* The block's text, once all of it is joined: found now, whether it is a candidate or not. */
 	if (element != NULL && use == &own && paint->error == 0 && own.has) {

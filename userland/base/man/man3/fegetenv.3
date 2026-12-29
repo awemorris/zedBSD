@@ -13,15 +13,21 @@ Standard C Library (libc)
 .BI "int feupdateenv(const fenv_t *" envp );
 .fi
 .SH DESCRIPTION
-The floating-point environment is the set of the exception flags and the
-rounding mode.
+The floating-point environment is the set of the exception flags, the
+rounding mode, and any architecture-defined floating-point control state.
 The type
 .B fenv_t
-is a structure of two members, an
-.I unsigned int
-with the flags and an
-.I int
-with the rounding mode.
+is opaque; a program must not inspect or construct its contents directly.
+Only a value previously written by
+.B fegetenv
+or
+.BR feholdexcept ,
+or the macro
+.BR FE_DFL_ENV ,
+may be passed to
+.B fesetenv
+or
+.BR feupdateenv .
 .TP
 .B fegetenv
 stores the current environment in the object pointed to by
@@ -35,17 +41,18 @@ Instead of a pointer to a saved environment,
 .I envp
 may be the macro
 .BR FE_DFL_ENV ,
-which selects the default environment: no flag set and round to nearest.
-The flags are stored as they are saved; no exception is raised.
+which selects the default environment: no flag set, round to nearest, and
+all floating-point exception traps masked.
+The flags are installed as saved without raising an exception.
 .TP
 .B feholdexcept
 saves the current environment in the object pointed to by
-.I envp
-and then clears all the exception flags.
-There is no mode in which an exception traps, so nothing else is done.
+.IR envp ,
+clears all floating-point exception flags, and installs non-stop mode so
+that floating-point exceptions do not trap.
 .TP
 .B feupdateenv
-saves the exception flags that are set, makes the environment saved in
+saves the currently raised exception flags, makes the environment saved in
 .I envp
 the current one, and then raises the saved flags again.
 .I envp
@@ -62,14 +69,16 @@ return \-1 if
 .I envp
 is NULL.
 .B fesetenv
-returns \-1 if
+returns \-1, leaving the environment unchanged, if
 .I envp
-is NULL, if the rounding mode saved in it is not
-.BR FE_TONEAREST ,
-or if its flags contain a bit that is not one of the five exception
-macros; the environment does not change.
+is NULL or if the object it points to does not hold a valid environment
+(for example, a zero-filled
+.B fenv_t
+on x86_64, reserved processor bits, trap-enable bits on arm64, a reserved
+rounding field on riscv64, or unknown flags or unsupported rounding mode on
+software-environment platforms).
 .B feupdateenv
-returns \-1 if
+returns \-1, leaving the environment unchanged, if
 .B fesetenv
 fails.
 .PP
@@ -78,8 +87,19 @@ The functions do not set
 .SH STANDARDS
 C99, POSIX.1-2008.
 .SH NOTES
-The environment is kept by the library in software, not read from or
-written to the floating-point unit, and it is separate for each thread.
+On x86_64, arm64, and riscv64, these functions read and write the
+hardware floating-point control and status registers directly (both x87 and
+SSE MXCSR on x86_64, FPCR and FPSR on arm64, and
+.I fcsr
+on riscv64).
+On all other architectures, the environment is kept by the library in a
+per-thread software cell rather than in hardware registers.
+.PP
+A program that accesses the floating-point environment alongside
+floating-point arithmetic should include
+.B #pragma STDC FENV_ACCESS ON
+so the compiler does not reorder floating-point operations across calls to
+these functions.
 .SH SEE ALSO
 .BR feclearexcept (3),
 .BR fegetround (3)

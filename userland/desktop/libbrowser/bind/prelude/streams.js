@@ -135,6 +135,7 @@
     class ReadableStreamDefaultController {
       constructor(token = undefined, stream) {
         if (token !== TOKEN) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'ReadableStreamDefaultController');
         hidden(this, '_stream', stream);
         hidden(this, '_queue', []);
         hidden(this, '_queueTotalSize', 0);
@@ -163,6 +164,7 @@
         if (!(stream instanceof ReadableStream)) throw new TypeError("Failed to construct 'ReadableStreamDefaultReader': parameter 1 is not of type 'ReadableStream'");
         if (stream._reader) throw new TypeError("Failed to construct 'ReadableStreamDefaultReader': The stream is locked: another reader holds it");
         var self = this;
+        BRAND_PLATFORM(this, 'ReadableStreamDefaultReader');
         hidden(this, '_stream', stream);
         hidden(this, '_requests', []);
         hidden(this, '_closedResolve', undefined);
@@ -199,6 +201,7 @@
         pull = method(source, 'pull');
         cancel = method(source, 'cancel');
         by = native.incumbent();
+        BRAND_PLATFORM(this, 'ReadableStream');
         hidden(this, '_state', 'readable');
         hidden(this, '_reader', null);
         hidden(this, '_disturbed', false);
@@ -492,6 +495,7 @@
         hidden(this, '_started', false);
         hidden(this, '_hwm', 1);
         hidden(this, '_abort', new AbortController());
+        BRAND_PLATFORM(this, 'WritableStreamDefaultController');
         brand(this, B_WS_CONTROLLER);
       }
       get signal() { checkBrand(this, B_WS_CONTROLLER); return this._abort._s; }
@@ -509,6 +513,7 @@
         if (!isBrand(stream, B_WS)) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': parameter 1 is not of type 'WritableStream'");
         if (stream._writer) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': The stream is locked: another writer holds it");
         hidden(this, '_stream', stream);
+        BRAND_PLATFORM(this, 'WritableStreamDefaultWriter');
         brand(this, B_WS_WRITER);
         stream._writer = this;
         state = stream._state;
@@ -558,6 +563,7 @@
         st = strategyOf(strategy, 1, 'WritableStream');
         start = sinkMethod(sink, 'start', 'WritableStream');
         by = native.incumbent();
+        BRAND_PLATFORM(this, 'WritableStream');
         brand(this, B_WS);
         hidden(this, '_state', 'writable');
         hidden(this, '_storedError', undefined);
@@ -691,6 +697,7 @@
     class TransformStreamDefaultController {
       constructor(token = undefined, stream) {
         if (token !== TOKEN) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'TransformStreamDefaultController');
         hidden(this, '_stream', stream);
         hidden(this, '_transformer', undefined);
         hidden(this, '_t', undefined);
@@ -724,6 +731,7 @@
         ws = strategyOf(writableStrategy, 1, 'TransformStream');
         rs = strategyOf(readableStrategy, 0, 'TransformStream');
         by = native.incumbent();
+        BRAND_PLATFORM(this, 'TransformStream');
         brand(this, B_TS);
         c = new TransformStreamDefaultController(TOKEN, this);
         c._transformer = obj;

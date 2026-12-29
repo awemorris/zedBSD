@@ -146,17 +146,21 @@ keiui_online_missing(
 }
 
 /*
- * Connects to the daemon's socket without blocking.
+ * Connects to the daemon's socket without blocking and checks the peer's user.
  */
 int
 keiui_online_connect(
 	const char *path,
+	int overridden,
 	int *descriptor)
 {
 	struct sockaddr_un address;
 	size_t length;
+	uid_t peer;
+	uid_t effective;
 	int opened;
 	int status;
+	int allowed;
 	int error;
 
 	/* Nothing connected yet. */
@@ -181,6 +185,30 @@ keiui_online_connect(
 		error = errno;
 		(void)close(opened);
 		return error;
+	}
+
+	/* Reads the listening peer's effective user before sending any bytes. */
+	peer = (uid_t)-1;
+	error = keiui_peer_uid(opened, &peer);
+	if (error != 0) {
+		(void)close(opened);
+		return error;
+	}
+
+	/* Accepts root, and the caller's own effective user on an overridden socket. */
+	allowed = 0;
+	if (peer == 0) {
+		allowed = 1;
+	} else if (overridden != 0) {
+		effective = geteuid();
+		if (peer == effective)
+			allowed = 1;
+	}
+
+	/* Closes the socket when the listening peer is not allowed. */
+	if (!allowed) {
+		(void)close(opened);
+		return EPERM;
 	}
 
 	/* Succeeded: the caller owns the connection. */
@@ -430,7 +458,7 @@ link_try(
 	int again;
 
 	/* A failed try waits longer for the next. */
-	error = keiui_online_connect(accounts->path, &descriptor);
+	error = keiui_online_connect(accounts->path, accounts->overridden, &descriptor);
 	if (error != 0) {
 		link_later(accounts, now);
 		return;

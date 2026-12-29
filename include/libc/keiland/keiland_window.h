@@ -465,6 +465,22 @@ int kl_window_set_opaque(struct kl_window *window, int opaque);
 void kl_window_set_cursor_hidden(struct kl_window *window, int hidden);
 
 /*
+ * KL_VERSION 134: the pointer's cursor shape over the window: the arrow, or a
+ * resize arrow for an edge that moves left and right or up and down.  Values
+ * are sequential; 3 and above are reserved for future shapes (such as text
+ * I-beam, pointing hand and diagonal resize arrows).  Returns 0 (unchanged
+ * values send nothing), EINVAL without a window or for an unknown value
+ * (sending nothing and keeping the current shape), or ENOTSUP when the
+ * compositor has no cursor shape protocol or the seat has no pointer.  When
+ * the pointer is outside the window, the shape is kept and sent on the next
+ * enter.
+ */
+#define KL_CURSOR_ARROW		0U
+#define KL_CURSOR_RESIZE_WIDTH	1U	/* an edge that moves left and right */
+#define KL_CURSOR_RESIZE_HEIGHT	2U	/* an edge that moves up and down */
+int kl_window_set_cursor(struct kl_window *window, unsigned cursor);
+
+/*
  * An application that waits for other descriptors too (a terminal's shells)
  * waits for them with the compositor, at most KL_WINDOW_FDS_MAX of them;
  * ready[i] says fds[i] has something to read or has hung up.

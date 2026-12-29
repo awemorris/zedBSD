@@ -333,6 +333,7 @@ static void script_share_symbols(struct page *page);
 static int script_settle_network(struct page *page, double wait, double *elapsed);
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
+static int script_motions_running(const struct page *page);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
@@ -443,6 +444,9 @@ static void script_fetch_unlink(struct page_fetch_request *entry);
 static void script_fetch_end(struct page_fetch_request *entry, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_node_inserted(void *context, struct dom_node *node);
 static void script_node_removed(void *context, struct dom_node *node);
+static int script_style_changed(void *context, struct dom_element *element, int prior_removed);
+static int script_link_changed(void *context, struct dom_element *element);
+static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
@@ -862,6 +866,8 @@ page_scan_feed(
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
 					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes, &scan->refused, &scan->rules);
+				if (error == 0)
+					error = script_scan_refuse(scan, bytes, length, attributes, count, known, cors, NET_FETCH_STYLE);
 			}
 			if (error != 0)
 				break;
@@ -1273,11 +1279,21 @@ script_scan_refuse(
 	int has_nonce;
 	int has_unused;
 	int allowed;
+	enum bind_csp_kind csp_kind;
 	int error;
 
-	/* Only a script is asked of a policy that is there. */
-	if (scan->csp == NULL || kind != NET_FETCH_SCRIPT)
+	/* Only scripts, stylesheets, and preloaded fonts are checked against pre-parse policies. */
+	if (scan->csp == NULL)
 		return 0;
+	if (kind == NET_FETCH_SCRIPT) {
+		csp_kind = BIND_CSP_SCRIPT_ELEM;
+	} else if (kind == NET_FETCH_STYLE) {
+		csp_kind = BIND_CSP_STYLE_ELEM;
+	} else if (kind == NET_FETCH_FONT) {
+		csp_kind = BIND_CSP_FONT;
+	} else {
+		return 0;
+	}
 
 	/* The one added, or the refused one named again in the same mode. */
 	index = count;
@@ -1287,16 +1303,19 @@ script_scan_refuse(
 		index = known;
 	}
 
-	/* The tag's nonce, and what the policy says of the script with it. */
+	/* The tag's nonce (for script/style), and what the policy says of the resource with it. */
 	wb_buffer_init(&nonce);
 	wb_buffer_init(&unused);
 	wb_buffer_init(&rules);
-	at = attributes;
-	error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	error = 0;
+	if (kind == NET_FETCH_SCRIPT || kind == NET_FETCH_STYLE) {
+		at = attributes;
+		error = script_scan_tag(bytes, length, &at, "nonce", &nonce, &has_nonce, "nonce", &unused, &has_unused);
+	}
 	location = *(const char *const *)wb_vector_at(&scan->locations, index);
 	allowed = 1;
 	if (error == 0)
-		error = bind_csp_set_script(scan->csp, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
+		error = bind_csp_set_check(scan->csp, csp_kind, location, wb_buffer_string(&nonce), nonce.length, &allowed, &rules);
 	wb_buffer_release(&nonce);
 	wb_buffer_release(&unused);
 
@@ -2051,6 +2070,9 @@ page_start_scripts(
 	host.frame_tally = page->frame_tally;
 	host.node_inserted = script_node_inserted;
 	host.node_removed = script_node_removed;
+	host.style_changed = script_style_changed;
+	host.link_changed = script_link_changed;
+	host.links_before_meta = script_links_before_meta;
 	host.checkpoint = script_checkpoint;
 	host.script_time = script_time;
 	host.request = script_request;
@@ -2079,6 +2101,8 @@ page_start_scripts(
 	host.document_stream_start = script_document_stream_start;
 	host.document_stream_end = script_document_stream_end;
 	host.stop_parser = script_stop_parser;
+	host.frame_script = page_frame_script;
+	host.frame_made = page_frame_made;
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
@@ -5283,9 +5307,78 @@ script_node_removed(
 	page = (struct page *)context;
 	if (page == NULL || node == NULL)
 		return;
-	if (node->parent != NULL && node->parent->type == DOM_ELEMENT && dom_is_connected(node))
-		(void)page_sheets_style_changed(page, (struct dom_element *)node->parent);
 	page_focus_node_removed(page, node);
+}
+
+/* Updates a connected <style> element after its children, text, or type changed. */
+static int
+script_style_changed(
+	void *context,
+	struct dom_element *element,
+	int prior_removed)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the element's document. */
+	if (context == NULL || element == NULL)
+		return 0;
+
+	/* Uses the replacement entry point when prior children were removed before inserting new ones. */
+	page = page_of_document(context, element->node.document);
+	if (prior_removed != 0) {
+		error = page_sheets_style_replaced(page, element);
+	} else {
+		error = page_sheets_style_changed(page, element);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style element was re-evaluated. */
+	return 0;
+}
+
+/* Re-judges a connected <link> element after its request attributes changed. */
+static int
+script_link_changed(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the element's document. */
+	if (context == NULL || element == NULL)
+		return 0;
+	page = page_of_document(context, element->node.document);
+	error = page_sheets_link_judge(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link's request decision was updated. */
+	return 0;
+}
+
+/* Freezes connected <link> elements under the current policies before a <meta> policy takes effect. */
+static int
+script_links_before_meta(
+	void *context,
+	struct dom_document *document,
+	struct dom_element *meta)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the document. */
+	if (context == NULL || document == NULL)
+		return 0;
+	page = page_of_document(context, document);
+	error = page_sheets_links_before_meta(page, document, meta);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: existing links were snapshotted under the pre-meta policies. */
+	return 0;
 }
 
 /* A DOM operation inserted a subtree; connected script elements in it are prepared in tree order. */
@@ -5347,15 +5440,17 @@ script_node_inserted(
 	if (window != NULL && document != page->document && window->frame == NULL)
 		return 0;
 
-	/* A node inserted into a script element prepares that script first: its children changed. */
-	if (node->parent != NULL && node->parent->type == DOM_ELEMENT) {
-		error = page_sheets_style_changed(page, (struct dom_element *)node->parent);
-		if (error != 0)
-			return error;
-	}
+	/* Any <style> elements inside the newly inserted subtree update their style blocks. */
 	error = page_sheets_style_inserted(page, node);
 	if (error != 0)
 		return error;
+
+	/* In policy-governed documents, newly inserted <link> elements capture their one-time request judgment now. */
+	if (document->style_elem_governed) {
+		error = page_sheets_link_inserted(page, node);
+		if (error != 0)
+			return error;
+	}
 	script = 0;
 	if (node->parent != NULL)
 		script = script_element_node(node->parent);
@@ -5452,6 +5547,7 @@ script_document_stream_start(
 	/* Its scripts and images go as the page's own parser's do. */
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 
 	/* Opened while the window's load is being dispatched, the end of its input fires no load of its own. */
 	page->stream_in_load = !page->window->load_ended && strcmp(page->window->ready_state, "complete") == 0;
@@ -7679,9 +7775,11 @@ page_stream_drop(
 }
 
 /*
- * Stops what the window's document still does after its parse has no parser:
- * the page's own parse, or a frame's wait for what runs after its parse.  1
- * when something was stopped.
+ * Stops what the window's document still does after its parse has no parser
+ * (the page's own parse, or a frame's wait for what runs after its parse),
+ * drops queued deferred scripts and modules when stopped, and cancels pending
+ * fetches of its document's child frames.  Returns 1 when this window's own
+ * parse or end was stopped.
  */
 static int
 script_stop_parser(
@@ -7689,19 +7787,24 @@ script_stop_parser(
 	struct bind_window *window)
 {
 	struct page *page;
-	int waits;
+	int stopped;
 
-	/* A child window shares the host, but its parse is not the page's. */
+	/* Top-level document: aborts its own parse, drops queued scripts if stopped, and stops child fetches. */
 	page = context;
-	if (window == page->window)
-		return page_parse_abort(page);
-	waits = page_frame_stop(page, window);
-	if (!waits)
-		return 0;
+	if (window == page->window) {
+		stopped = page_parse_abort(page);
+		if (stopped || window->parser_aborted)
+			(void)page_stream_drop(page, window);
+		page_frames_stop(page, window);
+		return stopped;
+	}
 
-	/* Its deferred scripts and modules go with it (without memory they are given up at the next checkpoint). */
-	(void)page_stream_drop(page, window);
-	return 1;
+	/* Child window: stops its frame wait, drops queued deferred scripts and modules if stopped, and stops nested fetches. */
+	stopped = page_frame_stop(page, window);
+	if (stopped || window->parser_aborted)
+		(void)page_stream_drop(page, window);
+	page_frames_stop(page, window);
+	return stopped;
 }
 
 /* Releases one dynamic script entry. */
@@ -8312,7 +8415,7 @@ page_next_timer(
 	}
 
 	/* What a layout or queued module script left for page_set_time is due at once. */
-	if (page->link_events.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
+	if (page->link_events.count != 0 || page->sheet_violations.count != 0 || page->fonts_ready_due || page->frame_fonts_due ||
 	    page->fonts_held || page->fonts_start_due || page->scripts_queued != 0) {
 		if (!found || *due > page->now)
 			*due = page->now;
@@ -8374,6 +8477,36 @@ page_settle(
 	return error;
 }
 
+/* Reports whether the page or any live child frame has a running animation or transition. */
+static int
+script_motions_running(
+	const struct page *page)
+{
+	const struct bind_window *window;
+	int running;
+
+	/* Checks the page's own motions table first. */
+	if (page->motions != NULL) {
+		running = css_motions_running(page->motions);
+		if (running != 0)
+			return 1;
+	}
+
+	/* Checks each live child frame's motions table as well. */
+	for (window = page->windows;
+	     window != NULL;
+	     window = window->list_next) {
+		if (window->detached || window->motions_state == NULL)
+			continue;
+		running = css_motions_running(window->motions_state->motions);
+		if (running != 0)
+			return 1;
+	}
+
+	/* Succeeded: neither the page nor any child frame has a running motion. */
+	return 0;
+}
+
 /* Runs the rounds of page_settle. */
 static int
 script_settle_rounds(
@@ -8392,6 +8525,7 @@ script_settle_rounds(
 	int images;
 	int requests;
 	int opening;
+	int motions_running;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
@@ -8419,11 +8553,14 @@ script_settle_rounds(
 		 * the next frame, as the window's frames lay it out: the clock leaps from timer to timer, so without a frame
 		 * of its own what a script set would wait for the next layout a script forces.  One whose last layout had
 		 * neither, with no @keyframes rule nor any rule inside @starting-style, is left to the layouts asked for, unless its sheets
-		 * changed or came since or it has web fonts (only a layout tells which fonts its text wants, to fetch them).  A page whose
+		 * changed or came since, a transition or animation is already running, or it has web fonts (only a layout tells which fonts its text wants, to fetch them).  A page whose
 		 * frames follow the presents of a drawing thread has its frames already.
 		 */
+		motions_running = 0;
+		if (!page->frames_presented && page->window != NULL && page->css != NULL)
+			motions_running = script_motions_running(page);
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
-		    (!page->motions_none || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
+		    (!page->motions_none || motions_running || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
 		     css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)
@@ -10545,9 +10682,9 @@ script_deferred_advance(
 		if (next == SIZE_MAX)
 			return 0;
 
-		/* One that opened the document or removed its frame ends the run. */
+		/* One that opened the document, stopped loading, or removed its frame ends the run. */
 		error = page_modules_run_before(page, window, next + 1U);
-		if (error != 0 || window->detached || window->stream_opens != opens)
+		if (error != 0 || window->detached || window->parser_aborted || window->stream_opens != opens)
 			return error;
 	}
 }
@@ -10630,17 +10767,17 @@ page_deferred_run(
 	own = window == page->window;
 	opens = window->stream_opens;
 	waits = 0;
-	for (index = 0; error == 0 && !window->detached && index < m->deferred.count; index++) {
+	for (index = 0; error == 0 && !window->detached && !window->parser_aborted && index < m->deferred.count; index++) {
 		entry = *(struct page_deferred **)wb_vector_at(&m->deferred, index);
 		if (entry->dropped)
 			continue;
 
-		/* The modules the parser queued before it run first; one that opened the document stops the run. */
+		/* The modules the parser queued before it run first; one that opened or stopped the document ends the run. */
 		if (waiting == NULL)
 			error = page_modules_run_before(page, window, entry->modules_before);
 		else
 			error = script_deferred_advance(page, m, window, entry, entry->modules_before, opens, &waits);
-		if (error != 0 || window->detached || window->stream_opens != opens || waits)
+		if (error != 0 || window->detached || window->parser_aborted || window->stream_opens != opens || waits)
 			break;
 		script = entry->element;
 		entry->dropped = 1;
@@ -10658,7 +10795,7 @@ page_deferred_run(
 				continue;
 			entry->fetch->running = 1;
 			error = script_finish(entry->fetch, window);
-			if (window->stream_opens != opens)
+			if (window->stream_opens != opens || window->parser_aborted)
 				break;
 			if (error != ENOMEM)
 				error = 0;
@@ -10687,8 +10824,8 @@ page_deferred_run(
 		if (own)
 			page->ignore_writes--;
 
-		/* One that opened the document stops the run (the end of that parse may have let the entries go). */
-		if (window->stream_opens != opens)
+		/* One that opened or stopped the document ends the run (the end of that parse may have let the entries go). */
+		if (window->stream_opens != opens || window->parser_aborted)
 			break;
 		if (error == 0 && !window->detached)
 			error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
@@ -10699,7 +10836,7 @@ page_deferred_run(
 	}
 
 	/* The modules the parser queued after the last of them. */
-	if (error == 0 && !waits && !window->detached && window->stream_opens == opens) {
+	if (error == 0 && !waits && !window->detached && !window->parser_aborted && window->stream_opens == opens) {
 		if (waiting == NULL)
 			error = page_modules_run(page, window);
 		else

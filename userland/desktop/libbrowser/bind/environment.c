@@ -1322,6 +1322,8 @@ bind_environment_attribute_mutation(
 {
 	struct bind_window *window;
 	struct bind_window *toggle_window;
+	struct vm_cell *roots[4];
+	unsigned registered;
 	int handler_type;
 	int existed;
 	int toggled;
@@ -1442,6 +1444,46 @@ bind_environment_attribute_mutation(
 			return status;
 	}
 
+	/*
+	 * A connected iframe whose src attribute was set without srcdoc notifies
+	 * the host so a javascript: URL queues a task without advancing child_epoch
+	 * or running script synchronously.  All borrowed snapshots stay rooted in
+	 * case queuing allocates (console warning or pending-load policy check).
+	 */
+	if (window != NULL && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_IFRAME &&
+	    window->host.frame_script != NULL &&
+	    vm_string_equal_ascii(name, "src") &&
+	    dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL &&
+	    dom_attribute_ascii(element, "srcdoc") == NULL &&
+	    element->node.document == window->document &&
+	    dom_is_connected(&element->node)) {
+		roots[0] = &element->node.cell;
+		roots[1] = &name->cell;
+		roots[2] = namespace_uri != NULL ? &namespace_uri->cell : NULL;
+		roots[3] = old_value != NULL ? &old_value->cell : NULL;
+		status = 0;
+		for (registered = 0; registered < 4U; registered++) {
+			status = vm_heap_add_root(document->heap, &roots[registered]);
+			if (status != 0)
+				break;
+		}
+		if (status == 0)
+			status = window->host.frame_script(window->host.context, (struct dom_element *)roots[0], (struct vm_string *)roots[3]);
+		while (registered != 0U) {
+			registered--;
+			vm_heap_remove_root(document->heap, &roots[registered]);
+		}
+		element = (struct dom_element *)roots[0];
+		name = (struct vm_string *)roots[1];
+		namespace_uri = (struct vm_string *)roots[2];
+		old_value = (struct vm_string *)roots[3];
+		document = element->node.document;
+		if (status != 0)
+			return status;
+	}
+
 	/* The observers registered on the element and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_attribute(document, element, name, ns, namespace_uri, old_value);
 	if (status != 0)
@@ -1452,6 +1494,32 @@ bind_environment_attribute_mutation(
 	    (vm_string_equal_ascii(name, "http-equiv") || vm_string_equal_ascii(name, "content"))) {
 		element->node.flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 		status = bind_csp_meta(window, element);
+		if (status != 0)
+			return status;
+	}
+
+	/* A style element whose type attribute changed re-evaluates its style block. */
+	if (window != NULL && ns == DOM_NS_NONE && element->tag == DOM_TAG_STYLE &&
+	    vm_string_equal_ascii(name, "type")) {
+		status = bind_notify_style_parent(&element->node);
+		if (status != 0)
+			return status;
+	}
+
+	/* A connected link in a policy-governed document whose request attributes changed judges its resource anew. */
+	if (window != NULL && !window->detached && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
+	    document->style_elem_governed && window->host.link_changed != NULL &&
+	    dom_is_connected(&element->node) &&
+	    (vm_string_equal_ascii(name, "href") ||
+	     vm_string_equal_ascii(name, "rel") ||
+	     vm_string_equal_ascii(name, "as") ||
+	     vm_string_equal_ascii(name, "disabled") ||
+	     vm_string_equal_ascii(name, "crossorigin") ||
+	     vm_string_equal_ascii(name, "integrity") ||
+	     vm_string_equal_ascii(name, "referrerpolicy") ||
+	     (vm_string_equal_ascii(name, "title") && element->link_sheet_judge == NULL))) {
+		status = window->host.link_changed(window->host.context, element);
 		if (status != 0)
 			return status;
 	}
@@ -1993,123 +2061,163 @@ environment_install_factory(
 }
 
 /*
- * structuredClone (the clone of the plain data a page keeps): written in the page's own language.  It is a function of
- * the natives that detach an ArrayBuffer and tell whether one is detached, and of those of the transferable platform
- * objects: transferKind (0 for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a closed or
- * transferred one, 4 for an OffscreenCanvas with a context, 5 for an ImageBitmap of another origin), transferCopy and
- * transferDetach.
+ * structuredClone (the clone of the plain data a page keeps): written in the
+ * page's own language.  It is a function of a prototype-less table of natives
+ * (detach, detached, transferKind, transferCopy, transferDetach, brand,
+ * platform, readRect, makeRect, readException, readGeometry, makeGeometry and
+ * clonePrelude) and the realm's captured built-ins.  transferKind reports 0
+ * for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a
+ * closed or transferred one, 4 for an OffscreenCanvas with a context, 5 for an
+ * ImageBitmap of another origin.
  */
 static const char environment_structured_clone[] =
-	"(function (detach, detached, transferKind, transferCopy, transferDetach) {\n"
-	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
-	"  var AB = ArrayBuffer, DV = DataView, pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
-	"  var VIEWS = { Int8Array: typeof Int8Array === 'function' ? Int8Array : null, Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : null,\n"
-	"    Uint8ClampedArray: typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : null, Int16Array: typeof Int16Array === 'function' ? Int16Array : null,\n"
-	"    Uint16Array: typeof Uint16Array === 'function' ? Uint16Array : null, Int32Array: typeof Int32Array === 'function' ? Int32Array : null,\n"
-	"    Uint32Array: typeof Uint32Array === 'function' ? Uint32Array : null, Float32Array: typeof Float32Array === 'function' ? Float32Array : null,\n"
-	"    Float64Array: typeof Float64Array === 'function' ? Float64Array : null, BigInt64Array: typeof BigInt64Array === 'function' ? BigInt64Array : null,\n"
-	"    BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : null };\n"
+	"(function (native, B) {\n"
+	"  'use strict';\n"
+	"  var brand = native.brand, indexOf = B.ArrayIndexOf;\n"
+	"  var NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
+	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14;\n"
+	"  var pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
+	"  function fail(what) { return new B.DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
+	"  function own(o, k, v) { B.ObjectDefineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }\n"
 	"  return function structuredClone(value) {\n"
 	"    var options = arguments[1];\n"
-	"    var seen = new Map(), list = [], i, t;\n"
+	"    var seen = new B.Map(), list = [], i, t;\n"
 	"    function copy(x) {\n"
-	"      var r, tag, i, keys, C;\n"
-	"      if (typeof x === 'function') throw fail(String(x));\n"
+	"      var r, is, kind, name, i, n, keys, C, b, v, p, info;\n"
+	"      if (typeof x === 'function') throw fail(B.String(x));\n"
 	"      if (typeof x === 'symbol') throw fail('Symbol()');\n"
-	"      if (Object(x) !== x) return x;\n"
-	"      if (seen.has(x)) return seen.get(x);\n"
-	"      // An ImageBitmap is copied; an OffscreenCanvas only goes where it is transferred.\n"
-	"      var kind = transferKind(x);\n"
-	"      if (kind !== 0) {\n"
-	"        if (kind === 3) throw new DOMException(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
-	"        if (kind === 5) throw new DOMException(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
-	"        if (kind !== 1 && list.indexOf(x) < 0) throw fail('#<OffscreenCanvas>');\n"
-	"        r = transferCopy(x); seen.set(x, r); return r;\n"
-	"      }\n"
-	"      tag = Object.prototype.toString.call(x);\n"
-	"      if (Array.isArray(x)) {\n"
-	"        r = new Array(x.length); seen.set(x, r);\n"
-	"        for (i = 0; i < x.length; i++) if (i in x) r[i] = copy(x[i]);\n"
+	"      if (x === null || typeof x !== 'object') return x;\n"
+	"      if (B.mapHas(seen, x)) return B.mapGet(seen, x);\n"
+	"      is = brand(x);\n"
+	"      if (is === ARRAY) {\n"
+	"        n = x.length; r = new B.Array(n); B.mapSet(seen, x, r);\n"
+	"        for (i = 0; i < n; i++) if (B.hasOwn(x, i)) own(r, i, copy(x[i]));\n"
 	"        return r;\n"
 	"      }\n"
-	"      if (tag === '[object Date]') { r = new Date(x.getTime()); seen.set(x, r); return r; }\n"
-	"      if (tag === '[object RegExp]') { r = new RegExp(x.source, x.flags); seen.set(x, r); return r; }\n"
-	"      if (tag === '[object Boolean]' || tag === '[object Number]' || tag === '[object String]') {\n"
-	"        r = Object(x.valueOf()); seen.set(x, r); return r;\n"
+	"      if (is === DATE) { r = new B.Date(B.dateGetTime(x)); B.mapSet(seen, x, r); return r; }\n"
+	"      if (is === REGEXP) { r = new B.RegExp(B.reSource(x), B.reFlags(x)); B.mapSet(seen, x, r); return r; }\n"
+	"      if (is === BOOLEAN) { r = B.Object(B.boolValue(x)); B.mapSet(seen, x, r); return r; }\n"
+	"      if (is === NUMBER) { r = B.Object(B.numValue(x)); B.mapSet(seen, x, r); return r; }\n"
+	"      if (is === STRING) { r = B.Object(B.strValue(x)); B.mapSet(seen, x, r); return r; }\n"
+	"      if (is === BIGINT) { r = B.Object(B.bigintValue(x)); B.mapSet(seen, x, r); return r; }\n"
+	"      if (is === BUFFER) {\n"
+	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        r = B.taBuffer(new B.Uint8Array(new B.Uint8Array(x))); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
-	"      if (x instanceof AB) {\n"
-	"        if (detached(x)) throw new DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
-	"        r = x.slice(0); seen.set(x, r); return r;\n"
+	"      if (is === DATA_VIEW) {\n"
+	"        b = B.dvBuffer(x);\n"
+	"        if (native.detached(b)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        r = new B.DataView(copy(b), B.dvByteOffset(x), B.dvByteLength(x)); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
-	"      if (AB.isView(x)) {\n"
-	"        if (x instanceof DV) { r = new DV(copy(x.buffer), x.byteOffset, x.byteLength); seen.set(x, r); return r; }\n"
-	"        C = VIEWS[tag.slice(8, -1)];\n"
-	"        if (!C) throw fail('#<' + tag.slice(8, -1) + '>');\n"
-	"        r = new C(copy(x.buffer), x.byteOffset, x.length); seen.set(x, r); return r;\n"
+	"      if (is === TYPED) {\n"
+	"        name = B.taTag(x); C = B.VIEWS[name];\n"
+	"        if (!C) throw fail('#<' + name + '>');\n"
+	"        b = B.taBuffer(x);\n"
+	"        if (native.detached(b)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
+	"        r = new C(copy(b), B.taByteOffset(x), B.taLength(x)); B.mapSet(seen, x, r); return r;\n"
 	"      }\n"
-	"      if (x instanceof Map) {\n"
-	"        r = new Map(); seen.set(x, r);\n"
-	"        x.forEach(function (v, k) { r.set(copy(k), copy(v)); });\n"
+	"      if (is === MAP) {\n"
+	"        r = new B.Map(); B.mapSet(seen, x, r);\n"
+	"        B.mapForEach(x, function (val, key) { B.mapSet(r, copy(key), copy(val)); });\n"
 	"        return r;\n"
 	"      }\n"
-	"      if (x instanceof Set) {\n"
-	"        r = new Set(); seen.set(x, r);\n"
-	"        x.forEach(function (v) { r.add(copy(v)); });\n"
+	"      if (is === SET) {\n"
+	"        r = new B.Set(); B.mapSet(seen, x, r);\n"
+	"        B.setForEach(x, function (val) { B.setAdd(r, copy(val)); });\n"
 	"        return r;\n"
 	"      }\n"
-	"      if (x instanceof Error) {\n"
-	"        r = Object.create(Object.getPrototypeOf(x)); seen.set(x, r);\n"
-	"        Object.defineProperty(r, 'message', { value: x.message, writable: true, configurable: true });\n"
-	"        if (x.stack !== undefined) Object.defineProperty(r, 'stack', { value: x.stack, writable: true, configurable: true });\n"
+	"      if (is === ERROR) {\n"
+	"        name = B.String(x.name);\n"
+	"        C = B.hasOwn(B.ERRORS, name) ? B.ERRORS[name] : B.Error;\n"
+	"        r = B.hasOwn(x, 'message') ? new C(B.String(x.message)) : new C();\n"
+	"        B.mapSet(seen, x, r);\n"
+	"        if (x.stack !== undefined) B.ObjectDefineProperty(r, 'stack', { __proto__: null, value: x.stack, writable: true, configurable: true });\n"
 	"        return r;\n"
 	"      }\n"
-	"      if (tag === '[object DOMRect]' || tag === '[object DOMRectReadOnly]') {\n"
-	"        r = new (tag === '[object DOMRect]' ? DOMRect : DOMRectReadOnly)(x.x, x.y, x.width, x.height); seen.set(x, r); return r;\n"
+	"      if (is === PLATFORM) {\n"
+	"        // An ImageBitmap is copied; an OffscreenCanvas only goes where it is transferred.\n"
+	"        kind = native.transferKind(x);\n"
+	"        if (kind !== 0) {\n"
+	"          if (kind === 3) throw new B.DOMException(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
+	"          if (kind === 5) throw new B.DOMException(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
+	"          if (kind !== 1 && indexOf(list, x) < 0) throw fail('#<OffscreenCanvas>');\n"
+	"          r = native.transferCopy(x); B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        name = native.platform(x);\n"
+	"        if (name === 'DOMException') {\n"
+	"          v = native.readException(x);\n"
+	"          if (v === null) throw fail('#<DOMException>');\n"
+	"          r = new B.DOMException(v[0], v[1]); B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        if (name === 'Blob' || name === 'File') {\n"
+	"          p = native.clonePrelude(); info = p && p.readBlob ? p.readBlob(x) : null;\n"
+	"          if (!info || brand(info.bytes) !== TYPED || B.taTag(info.bytes) !== 'Uint8Array') throw fail('#<' + name + '>');\n"
+	"          if (name === 'File') {\n"
+	"            n = B.mathTrunc(info.modified);\n"
+	"            r = p.makeFile(info.bytes, B.String(info.name), B.String(info.type), B.isFinite(n) ? n : 0);\n"
+	"          } else {\n"
+	"            r = p.makeBlob(info.bytes, B.String(info.type));\n"
+	"          }\n"
+	"          B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        if (name === 'ImageData') {\n"
+	"          p = native.clonePrelude(); info = p && p.readImageData ? p.readImageData(x) : null;\n"
+	"          if (!info || native.detached(B.taBuffer(info.data)) || B.taLength(info.data) !== info.width * info.height * 4) throw fail('#<ImageData>');\n"
+	"          r = p.makeImageData(info.data, info.width, info.height, info.space);\n"
+	"          B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        if (name === 'DOMRect' || name === 'DOMRectReadOnly') {\n"
+	"          v = native.readRect(x);\n"
+	"          if (v === null) throw fail('#<' + name + '>');\n"
+	"          r = native.makeRect(name === 'DOMRect', v[0], v[1], v[2], v[3]);\n"
+	"          if (r === null) throw fail('#<' + name + '>');\n"
+	"          B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        if (name === 'DOMPoint' || name === 'DOMPointReadOnly' || name === 'DOMQuad' || name === 'DOMMatrix' || name === 'DOMMatrixReadOnly') {\n"
+	"          v = native.readGeometry(x);\n"
+	"          if (v === null) throw fail('#<' + name + '>');\n"
+	"          r = native.makeGeometry(name, v);\n"
+	"          if (r === null) throw fail('#<' + name + '>');\n"
+	"          B.mapSet(seen, x, r); return r;\n"
+	"        }\n"
+	"        throw fail('#<' + (name || 'Object') + '>');\n"
 	"      }\n"
-	"      if (tag === '[object DOMPoint]' || tag === '[object DOMPointReadOnly]') {\n"
-	"        r = new (tag === '[object DOMPoint]' ? DOMPoint : DOMPointReadOnly)(x.x, x.y, x.z, x.w); seen.set(x, r); return r;\n"
-	"      }\n"
-	"      if (tag === '[object DOMQuad]') { r = new DOMQuad(x.p1, x.p2, x.p3, x.p4); seen.set(x, r); return r; }\n"
-	"      if (tag === '[object DOMMatrix]' || tag === '[object DOMMatrixReadOnly]') {\n"
-	"        r = new (tag === '[object DOMMatrix]' ? DOMMatrix : DOMMatrixReadOnly)(x.is2D ? [x.a, x.b, x.c, x.d, x.e, x.f] : Array.from(x.toFloat64Array()));\n"
-	"        seen.set(x, r); return r;\n"
-	"      }\n"
-	"      if (tag === '[object Blob]') { r = new Blob([x], { type: x.type }); seen.set(x, r); return r; }\n"
-	"      if ((typeof x.addEventListener === 'function' && typeof x.dispatchEvent === 'function') || (typeof x.preventDefault === 'function' && typeof x.stopPropagation === 'function')) throw fail('#<' + (x.constructor && x.constructor.name || 'Object') + '>');\n"
-	"      if (tag !== '[object Object]') throw fail('#<' + tag.slice(8, -1) + '>');\n"
-	"      r = {}; seen.set(x, r);\n"
-	"      keys = Object.keys(x);\n"
-	"      for (i = 0; i < keys.length; i++) r[keys[i]] = copy(x[keys[i]]);\n"
+	"      if (is !== NONE) throw fail('#<Object>');\n"
+	"      r = {}; B.mapSet(seen, x, r);\n"
+	"      keys = B.ObjectKeys(x);\n"
+	"      for (i = 0; i < keys.length; i++) own(r, keys[i], copy(x[keys[i]]));\n"
 	"      return r;\n"
 	"    }\n"
-	"    if (arguments.length === 0) throw new TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
+	"    if (arguments.length === 0) throw new B.TypeError(\"Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.\");\n"
 	"    if (options !== undefined && options !== null) {\n"
-	"      if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(pre + \"The provided value is not of type 'StructuredSerializeOptions'.\");\n"
+	"      if (typeof options !== 'object' && typeof options !== 'function') throw new B.TypeError(pre + \"The provided value is not of type 'StructuredSerializeOptions'.\");\n"
 	"      t = options.transfer;\n"
 	"      if (t !== undefined) {\n"
-	"        if (t === null || (typeof t !== 'object' && typeof t !== 'function') || typeof t[Symbol.iterator] !== 'function') throw new TypeError(pre + \"The provided value cannot be converted to a sequence.\");\n"
-	"        list = Array.from(t);\n"
+	"        if (t === null || (typeof t !== 'object' && typeof t !== 'function') || typeof t[B.symbolIterator] !== 'function') throw new B.TypeError(pre + \"The provided value cannot be converted to a sequence.\");\n"
+	"        list = B.ArrayFrom(t);\n"
 	"      }\n"
 	"    }\n"
 	"    // What may not be transferred is refused before anything is copied, and again before anything is detached: a getter\n"
 	"    // the copying runs may close, transfer or give a context to what is listed.\n"
 	"    function check() {\n"
-	"    for (var i = 0; i < list.length; i++) {\n"
-	"      var item = list[i], kind = item instanceof AB ? -1 : transferKind(item);\n"
-	"      if (kind === 0) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
-	"      if (list.indexOf(item) !== i) throw new DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
-	"      if (kind === -1 && detached(item)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
-	"      if (kind === 3) throw new DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
-	"      if (kind === 4) throw new DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
-	"      if (kind === 5) throw new DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
-	"    }\n"
+	"      var i, item, kind;\n"
+	"      for (i = 0; i < list.length; i++) {\n"
+	"        item = list[i];\n"
+	"        kind = brand(item) === BUFFER ? -1 : native.transferKind(item);\n"
+	"        if (kind === 0) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"        if (indexOf(list, item) !== i) throw new B.DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
+	"        if (kind === -1 && native.detached(item)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"        if (kind === 3) throw new B.DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"        if (kind === 4) throw new B.DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
+	"        if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
+	"      }\n"
 	"    }\n"
 	"    check();\n"
 	"    t = copy(value);\n"
 	"    check();\n"
 	"    for (i = 0; i < list.length; i++) {\n"
-	"      if (list[i] instanceof AB) detach(list[i]);\n"
-	"      else transferDetach(list[i]);\n"
+	"      if (brand(list[i]) === BUFFER) native.detach(list[i]);\n"
+	"      else native.transferDetach(list[i]);\n"
 	"    }\n"
 	"    return t;\n"
 	"  };\n"
@@ -2348,6 +2456,7 @@ environment_install_crypto(
 	crypto = vm_object_create(realm->heap, realm->object_prototype);
 	if (crypto == NULL)
 		return ENOMEM;
+	crypto->kind = VM_KIND_PLATFORM;
 	window->crypto_object = crypto;
 	error = bind_window_global_value(realm, "crypto", vm_value_cell(crypto), VM_PROPERTY_CONFIGURABLE, 0);
 	return error;
@@ -2358,70 +2467,89 @@ static int
 environment_install_structured_clone(
 	struct bind_window *window)
 {
+	static const struct {
+		const char *name;
+		unsigned length;
+		vm_native native;
+	} natives[] = {
+		{ "detach", 1, environment_clone_detach },
+		{ "detached", 1, environment_clone_detached },
+		{ "transferKind", 1, environment_clone_transfer_kind },
+		{ "transferCopy", 1, environment_clone_transfer_copy },
+		{ "transferDetach", 1, environment_clone_transfer_detach },
+		{ "brand", 1, bind_clone_brand },
+		{ "platform", 1, bind_clone_platform },
+		{ "readRect", 1, bind_clone_read_rect },
+		{ "makeRect", 5, bind_clone_make_rect },
+		{ "readException", 1, bind_clone_read_exception },
+		{ "readGeometry", 1, bind_clone_read_geometry },
+		{ "makeGeometry", 2, bind_clone_make_geometry },
+		{ "clonePrelude", 0, bind_clone_prelude_get },
+	};
 	struct vm_realm *realm;
-	vm_value detach;
-	struct vm_function *detached;
-	struct vm_function *kind;
-	struct vm_function *copy;
-	struct vm_function *release;
-	vm_value maker;
-	vm_value arguments[5];
-	vm_value function;
+	struct vm_object *table;
 	struct vm_function *made;
+	vm_value object;
+	vm_value helper;
+	vm_value maker;
+	vm_value arguments[2];
+	vm_value function;
+	size_t index;
 	size_t mark;
-	size_t slot;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	for (slot = 0; slot < 5U; slot++)
-		arguments[slot] = VM_VALUE_UNDEFINED;
-	vm_pin_local_values(window->realm->heap, arguments, 5U);
-	vm_pin_local(window->realm->heap, &detach);
-	vm_pin_local(window->realm->heap, &function);
-	vm_pin_local(window->realm->heap, &maker);
-
-	/* The maker made by running its source. */
 	realm = window->realm;
-	status = js_builtin_evaluate_static(realm, environment_structured_clone, environment_structured_clone, sizeof(environment_structured_clone) - 1U, 0, &maker);
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &function);
+	vm_pin_local(realm->heap, &helper);
+	vm_pin_local(realm->heap, &maker);
+	vm_pin_local(realm->heap, &object);
+
+	/* Captures the realm's built-ins before any page script runs. */
+	status = bind_clone_builtins_install(window);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_evaluate_static(realm, environment_structured_clone, environment_structured_clone, sizeof(environment_structured_clone) - 1U, 1, &maker);
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
 		realm->exception = VM_VALUE_UNDEFINED;
-		return vm_pin_return(window->realm->heap, mark, 0);
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 
-	/* The natives it uses. */
-	status = js_builtin_function(realm, "detach", 1, environment_clone_detach, NULL, &made);
-	if (status == 0)
-		detach = vm_value_cell(made);
-	if (status == 0)
-		status = js_builtin_function(realm, "detached", 1, environment_clone_detached, NULL, &detached);
-	if (status == 0)
-		status = js_builtin_function(realm, "transferKind", 1, environment_clone_transfer_kind, NULL, &kind);
-	if (status == 0)
-		status = js_builtin_function(realm, "transferCopy", 1, environment_clone_transfer_copy, NULL, &copy);
-	if (status == 0)
-		status = js_builtin_function(realm, "transferDetach", 1, environment_clone_transfer_detach, NULL, &release);
-	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-	arguments[0] = detach;
-	arguments[1] = vm_value_cell(detached);
-	arguments[2] = vm_value_cell(kind);
-	arguments[3] = vm_value_cell(copy);
-	arguments[4] = vm_value_cell(release);
+	/* The natives it uses, in a prototype-less table. */
+	table = vm_object_create(realm->heap, NULL);
+	if (table == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+	object = vm_value_cell(table);
+	for (index = 0; index < sizeof(natives) / sizeof(natives[0]); index++) {
+		status = js_builtin_function(realm, natives[index].name, natives[index].length, natives[index].native, NULL, &made);
+		if (status == 0) {
+			helper = vm_value_cell(made);
+			status = js_builtin_value(realm, vm_object_of(object), natives[index].name, helper, JS_BUILTIN_METHOD);
+		}
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+	arguments[0] = object;
+	arguments[1] = vm_value_cell(window->clone_builtins);
 
 	/* The function the maker returns. */
-	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 5, &function);
+	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 2U, &function);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
-		return vm_pin_return(window->realm->heap, mark, 0);
+		return vm_pin_return(realm->heap, mark, 0);
 	}
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* The window keeps it for the detail of its marks and measures. */
 	window->structured_clone = vm_value_as_cell(function);
 	status = js_builtin_value(realm, realm->global, "structuredClone", function, VM_PROPERTY_DEFAULT);
-	return vm_pin_return(window->realm->heap, mark, status);
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /*
@@ -2526,6 +2654,7 @@ environment_instance(
 		vm_heap_remove_root(realm->heap, &root);
 		return ENOMEM;
 	}
+	(*object)->kind = VM_KIND_PLATFORM;
 
 	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
 	root = &vm_object_now(*object)->cell;

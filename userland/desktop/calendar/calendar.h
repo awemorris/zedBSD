@@ -26,6 +26,8 @@
 #include "date.h"
 #include "scene.h"
 
+#include "userland/desktop/panes/panes.h"
+
 #include <keiland/keiland.h>
 
 #include <stddef.h>
@@ -98,6 +100,10 @@ struct cal_item {
 
 /* The colours the picture of the ground and the cards is made of (the window's ground, the cards' veils, shadow, ground and edge). */
 #define CAL_GROUND_COLORS	7U
+
+/* The resizable panes in shrink order: the right-hand panel, then the left-hand calendars sidebar. */
+#define CAL_PANE_PANEL		0U
+#define CAL_PANE_CALENDARS	1U
 
 /*
  * A cell of the frame drawn: where it is, its day (the drop of a drag
@@ -235,6 +241,9 @@ struct cal_view {
 	unsigned ground_scale;
 	struct kl_rect ground_cards[3];
 	kl_color ground_colors[CAL_GROUND_COLORS];
+
+	/* The resizable side panes (panel on the right, calendars on the left). */
+	struct pn_panes panes;
 
 	struct r3_target target;
 	struct kl_image picture;

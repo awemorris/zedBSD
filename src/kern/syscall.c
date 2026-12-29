@@ -130,6 +130,17 @@ _Static_assert(sizeof(struct tcp_info) <= SYSCALL_SOCKET_OPTION_MAX,
 #define SYSCALL_POLL_INLINE 32U
 /* The most directory records one getdents(2) call fills. */
 #define GETDENTS_RECORDS_MAX 64U
+/* The largest byte range prepared in one step on a filesystem with prepare. */
+#define SYSCALL_PREPARE_CHUNK (8U * 1024U * 1024U)
+/* How many prepare-and-transfer attempts run before EAGAIN becomes EIO. */
+#define SYSCALL_PREPARE_EAGAIN_ATTEMPTS 8U
+/* How many times an external path operation retries ESTALE from lookup. */
+#define SYSCALL_EXTERNAL_ESTALE_RETRIES 8U
+#ifdef KERN_USER_ABI_LP64
+#define SYSCALL_OFF_T_MAX ((off_t)INT64_MAX)
+#else
+#define SYSCALL_OFF_T_MAX ((off_t)INT32_MAX)
+#endif
 #define SYSCALL_EXT __attribute__((section(".hightext")))
 #define SYSCALL_SYSCTL_VALUE_MAX 512U
 #define SYSCALL_SYSCTL_OUTPUT_MAX (1024U * 1024U)
@@ -231,12 +242,18 @@ static void syscall_context_release(struct cwdinfo *temporary, struct file *held
 static int syscall_context_at(struct process *process, int dirfd, struct cwdinfo *temporary, struct cwdinfo **context, struct file **held);
 static intptr_t sys_open_call(const uintptr_t args[6], int at);
 static intptr_t sys_close_call(const uintptr_t args[6]);
+static int syscall_mount_is_external(const struct mount *mountp);
+static int syscall_file_needs_content_enter(const struct file *file);
+static SYSCALL_EXT intptr_t syscall_read_once(struct file *file, uintptr_t address, size_t length, int *stop_out);
+static SYSCALL_EXT intptr_t syscall_read_prepared(struct file *outer, uintptr_t address, size_t length);
 static SYSCALL_EXT intptr_t sys_read_call(const uintptr_t args[6]);
 static uint8_t *syscall_io_buffer(struct file *file, size_t length, uint8_t *fallback, size_t *capacity);
 static void syscall_io_buffer_release(struct file *file, uint8_t *buffer, uint8_t *fallback, size_t capacity);
 static int syscall_takes_reserved(struct file *file);
 static intptr_t syscall_write_reserved(struct process *process, struct file *file, const struct syscall_iovec *vectors, int count, enum file_io_kind kind, off_t offset, const struct ucred *credential, struct uaccess_pin *pins, uint8_t *buffer, size_t capacity);
 static int syscall_write_pinned(struct file_io *io, const struct uaccess_pin *pins, int count, uint8_t *buffer, size_t capacity, intptr_t *written);
+static SYSCALL_EXT intptr_t syscall_write_once(struct process *process, struct file *file, uintptr_t address, size_t length, const struct ucred *cred, int *stop_out);
+static SYSCALL_EXT intptr_t syscall_write_prepared(struct process *process, struct file *outer, uintptr_t address, size_t length, const struct ucred *cred);
 static SYSCALL_EXT intptr_t sys_write_call(const uintptr_t args[6]);
 static intptr_t sys_lseek_call(const uintptr_t args[6]);
 static intptr_t sys_fstat_call(const uintptr_t args[6]);
@@ -277,7 +294,11 @@ static intptr_t sys_quotactl_call(const uintptr_t args[6]);
 static intptr_t sys_snapshotctl_call(const uintptr_t args[6]);
 static intptr_t sys_nanosleep_call(const uintptr_t args[6]);
 static int file_cannot_seek(struct file *file);
+static SYSCALL_EXT intptr_t syscall_positional_once(struct process *process, struct file *file, uintptr_t address, size_t length, off_t offset, int writing, const struct ucred *cred, int *stop_out);
+static SYSCALL_EXT intptr_t syscall_positional_prepared(struct process *process, struct file *outer, uintptr_t address, size_t length, off_t offset, int writing, const struct ucred *cred);
 static SYSCALL_EXT intptr_t sys_positional_call(const uintptr_t args[6], int writing);
+static SYSCALL_EXT intptr_t syscall_vector_once(struct process *process, struct file *file, const struct syscall_iovec *vectors, int count, size_t total_length, int writing, const struct ucred *cred, int *stop_out);
+static SYSCALL_EXT intptr_t syscall_vector_prepared(struct process *process, struct file *outer, const struct syscall_iovec *vectors, int count, size_t total_length, int writing, const struct ucred *cred);
 static SYSCALL_EXT intptr_t sys_vector_call(const uintptr_t args[6], int writing);
 static intptr_t sys_fsync_call(const uintptr_t args[6]);
 static intptr_t sys_stat_path_call(const uintptr_t args[6], int at, int nofollow);
@@ -3344,41 +3365,65 @@ syscall_write_pinned(
 	return 0;
 }
 
-/* Handles read(2) through a bounce buffer. */
-static SYSCALL_EXT intptr_t
-sys_read_call(
-	const uintptr_t args[6])
+/* Reports whether a mount belongs to an external filesystem type. */
+static int
+syscall_mount_is_external(
+	const struct mount *mountp)
 {
-	struct process *process;
-	struct file *file;
+	/* Rejects a missing mount or filesystem type. */
+	if (mountp == NULL || mountp->m_type == NULL)
+		return 0;
+
+	/* External filesystems carry FILESYSTEM_EXTERNAL on their type. */
+	if ((mountp->m_type->fs_flags & FILESYSTEM_EXTERNAL) != 0U)
+		return 1;
+
+	/* Any other mount runs inside the kernel. */
+	return 0;
+}
+
+/* Reports whether a file needs preparation or inner-file entry before I/O. */
+static int
+syscall_file_needs_content_enter(
+	const struct file *file)
+{
+	/* Delegated handles and prepared files enter content before pinning. */
+	if (file->f_inner != NULL)
+		return 1;
+	if (file->f_ops != NULL && file->f_ops->prepare != NULL)
+		return 1;
+
+	/* Ordinary files move bytes directly without preparation or splitting. */
+	return 0;
+}
+
+/* Performs one unsplit read transfer on a ready file handle. */
+static SYSCALL_EXT intptr_t
+syscall_read_once(
+	struct file *file,
+	uintptr_t address,
+	size_t length,
+	int *stop_out)
+{
 	struct file_io io;
 	struct uaccess_pin pin;
 	uint8_t small_buffer[SYSCALL_IO_CHUNK];
 	uint8_t *buffer = small_buffer;
 	size_t capacity = sizeof(small_buffer);
 	size_t done;
-	size_t length;
 	intptr_t result;
 	int error;
 	int direct;
 	size_t chunk;
 	ssize_t count;
 
-	process = current_process();
 	done = 0;
-	length = (size_t)args[2];
+	*stop_out = 0;
 
-	/* Pins the user buffer and starts the transfer. */
-	if (process == NULL)
-		return -EBADF;
-	file = filedesc_get_ref(process->fd, (int)args[0]);
-	if (file == NULL)
-		return -EBADF;
-	error = uaccess_pin(args[1], length, HAL_SPACE_WRITE, &pin);
-	if (error != 0) {
-		(void)file_close(file);
+	/* Pins the user buffer before taking any file lock. */
+	error = uaccess_pin(address, length, HAL_SPACE_WRITE, &pin);
+	if (error != 0)
 		return -error;
-	}
 
 	/* Takes a staging buffer, unless the data goes straight to the pages, and opens the transfer. */
 	direct = file_io_direct(file);
@@ -3388,7 +3433,6 @@ sys_read_call(
 	if (error != 0) {
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 		uaccess_unpin(&pin);
-		(void)file_close(file);
 		return -error;
 	}
 
@@ -3396,6 +3440,8 @@ sys_read_call(
 	if (direct) {
 		io_stats_record(IO_SYSCALL_READ, length);
 		result = file_io_transfer_pinned(&io, &pin, 0, length);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
 		goto out;
 	}
 
@@ -3412,24 +3458,31 @@ sys_read_call(
 				result = (intptr_t)done;
 			else
 				result = count;
+			*stop_out = 1;
 			goto out;
 		}
 
 		/* Stops at end of file, and copies each chunk out through the pin. */
-		if (count == 0)
+		if (count == 0) {
+			*stop_out = 1;
 			break;
+		}
+
 		error = copyout_pinned(&pin, done, buffer, (size_t)count);
 		if (error != 0) {
 			if (done != 0)
 				result = (intptr_t)done;
 			else
 				result = -error;
+			*stop_out = 1;
 			goto out;
 		}
 
 		done += (size_t)count;
-		if ((size_t)count < chunk)
+		if ((size_t)count < chunk) {
+			*stop_out = 1;
 			break;
+		}
 
 		/*
 		 * A stream/device read completes after the first successful
@@ -3442,10 +3495,15 @@ sys_read_call(
 		if (file->f_inode == NULL ||
 		    (file->f_inode->i_type != INODE_REG &&
 		     file->f_inode->i_type != INODE_BLOCK &&
-		     !cdev_file_read_never_waits(file)))
+		     !cdev_file_read_never_waits(file))) {
+			*stop_out = 1;
 			break;
-		if (curthread != NULL && signal_pending_unblocked(curthread))
+		}
+
+		if (curthread != NULL && signal_pending_unblocked(curthread)) {
+			*stop_out = 1;
 			break;
+		}
 	}
 
 	/* Closes the transfer and releases everything it held. */
@@ -3454,17 +3512,148 @@ out:
 	result = file_io_complete(&io, result);
 	syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 	uaccess_unpin(&pin);
-	(void)file_close(file);
 	return result;
 }
 
-/* Handles write(2) through a bounce buffer. */
+/* Prepares and transfers read(2) on a prepared or delegated file, consuming outer. */
 static SYSCALL_EXT intptr_t
-sys_write_call(
+syscall_read_prepared(
+	struct file *outer,
+	uintptr_t address,
+	size_t length)
+{
+	struct file *content;
+	size_t done;
+	size_t piece;
+	unsigned attempt;
+	int split;
+	int has_keeper;
+	int stop;
+	int error;
+	intptr_t piece_result;
+	intptr_t result;
+
+	/* Checks read access on the outer handle before any prepare or pin. */
+	if (!file_access_readable(file_status_flags_get(outer))) {
+		(void)file_close(outer);
+		return -EBADF;
+	}
+
+	/* Directories cannot be read as byte streams. */
+	if (outer->f_inode != NULL && outer->f_inode->i_type == INODE_DIR) {
+		(void)file_close(outer);
+		return -EISDIR;
+	}
+
+	/* Splits requests larger than one prepare chunk when prepare is present. */
+	split = outer->f_ops != NULL && outer->f_ops->prepare != NULL;
+	done = 0;
+	result = 0;
+	do {
+		if (done > UINTPTR_MAX - address) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = -EFAULT;
+			break;
+		}
+
+		piece = length - done;
+		if (split && piece > SYSCALL_PREPARE_CHUNK)
+			piece = SYSCALL_PREPARE_CHUNK;
+
+		/* Prepares before pinning and retries keeper EAGAIN up to the cap. */
+		piece_result = 0;
+		stop = 0;
+		for (attempt = 0U; attempt < SYSCALL_PREPARE_EAGAIN_ATTEMPTS;
+		     attempt++) {
+			content = outer;
+			file_ref(content);
+			error = file_content_enter(&content, FILE_PREPARE_READ,
+						   (off_t)-1, piece);
+			if (error != 0) {
+				(void)file_close(content);
+				piece_result = -error;
+				break;
+			}
+
+			has_keeper = content->f_keeper != NULL;
+			stop = 0;
+			piece_result = syscall_read_once(content,
+							 address + done,
+							 piece,
+							 &stop);
+			(void)file_close(content);
+			if (piece_result != -EAGAIN || !has_keeper)
+				break;
+		}
+
+		/* Exhausted keeper retries report EIO. */
+		if (attempt == SYSCALL_PREPARE_EAGAIN_ATTEMPTS &&
+		    piece_result == -EAGAIN)
+			piece_result = -EIO;
+		if (piece_result < 0) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = piece_result;
+			break;
+		}
+
+		done += (size_t)piece_result;
+		result = (intptr_t)done;
+		if (stop || (size_t)piece_result < piece)
+			break;
+		if (done < length && curthread != NULL &&
+		    signal_pending_unblocked(curthread))
+			break;
+	} while (done < length);
+
+	(void)file_close(outer);
+	return result;
+}
+
+/* Handles read(2) through a bounce buffer. */
+static SYSCALL_EXT intptr_t
+sys_read_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
 	struct file *file;
+	size_t length;
+	intptr_t result;
+	int stop;
+
+	process = current_process();
+	length = (size_t)args[2];
+
+	/* Resolves the open file once from the descriptor table. */
+	if (process == NULL)
+		return -EBADF;
+	file = filedesc_get_ref(process->fd, (int)args[0]);
+	if (file == NULL)
+		return -EBADF;
+
+	/* Prepared or delegated files enter content before pinning. */
+	if (syscall_file_needs_content_enter(file))
+		return syscall_read_prepared(file, args[1], length);
+
+	/* Ordinary files transfer directly without splitting or retry. */
+	result = syscall_read_once(file, args[1], length, &stop);
+	(void)file_close(file);
+	return result;
+}
+
+/* Performs one unsplit write transfer on a ready file handle. */
+static SYSCALL_EXT intptr_t
+syscall_write_once(
+	struct process *process,
+	struct file *file,
+	uintptr_t address,
+	size_t length,
+	const struct ucred *cred,
+	int *stop_out)
+{
 	struct file_io io;
 	struct uaccess_pin pin;
 	struct syscall_iovec vector;
@@ -3472,7 +3661,6 @@ sys_write_call(
 	uint8_t *buffer = small_buffer;
 	size_t capacity = sizeof(small_buffer);
 	size_t done;
-	size_t length;
 	intptr_t result;
 	int error;
 	int direct;
@@ -3480,36 +3668,27 @@ sys_write_call(
 	size_t chunk;
 	int limited;
 	ssize_t count;
-	const struct ucred *cred;
 
-	process = current_process();
-	cred = cred_current();
 	done = 0;
-	length = (size_t)args[2];
+	*stop_out = 0;
 
-	/* Pins the user buffer and starts the transfer under the size limit. */
-	if (process == NULL)
-		return -EBADF;
-	file = filedesc_get_ref(process->fd, (int)args[0]);
-	if (file == NULL)
-		return -EBADF;
-	error = uaccess_pin(args[1], length, HAL_SPACE_READ, &pin);
-
-	/* Without memory to pin it, a regular file's write goes a piece at a time. */
+	/* Pins the user buffer; without heap records, writes in reserved pieces. */
+	error = uaccess_pin(address, length, HAL_SPACE_READ, &pin);
 	if (error == ENOMEM && syscall_takes_reserved(file)) {
-		vector.base = args[1];
-		vector.length = args[2];
+		vector.base = address;
+		vector.length = length;
 		buffer = syscall_io_buffer(file, length, small_buffer, &capacity);
-		result = syscall_write_reserved(process, file, &vector, 1, FILE_IO_WRITE, 0,
-		    cred, &pin, buffer, capacity);
+		result = syscall_write_reserved(process, file, &vector, 1,
+						FILE_IO_WRITE, 0, cred, &pin,
+						buffer, capacity);
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
-		(void)file_close(file);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
 		return result;
 	}
-	if (error != 0) {
-		(void)file_close(file);
+
+	if (error != 0)
 		return -error;
-	}
 
 	/*
 	 * Takes a staging buffer, unless the data goes straight from the pages
@@ -3525,7 +3704,6 @@ sys_write_call(
 	if (error != 0) {
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 		uaccess_unpin(&pin);
-		(void)file_close(file);
 		return -error;
 	}
 
@@ -3536,6 +3714,8 @@ sys_write_call(
 	if (direct) {
 		io_stats_record(IO_SYSCALL_WRITE, length);
 		result = file_io_transfer_pinned(&io, &pin, 0, length);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
 		goto out;
 	}
 
@@ -3543,6 +3723,8 @@ sys_write_call(
 	if (to_socket) {
 		io_stats_record(IO_SYSCALL_WRITE, length);
 		result = socket_file_write_pinned(file, &pin, length);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
 		goto out;
 	}
 
@@ -3558,6 +3740,7 @@ sys_write_call(
 				result = (intptr_t)done;
 			else
 				result = -error;
+			*stop_out = 1;
 			goto out;
 		}
 
@@ -3572,18 +3755,27 @@ sys_write_call(
 				result = (intptr_t)done;
 			else
 				result = count;
+			*stop_out = 1;
 			goto out;
 		}
 
 		/* Stops on a limit, a short write, or a terminating signal. */
 		done += (size_t)count;
-		if (limited)
+		if (limited) {
+			*stop_out = 1;
 			break;
-		if ((size_t)count < chunk)
+		}
+
+		if ((size_t)count < chunk) {
+			*stop_out = 1;
 			break;
+		}
+
 		if (done < length && curthread != NULL &&
-		    signal_terminating_pending(curthread))
+		    signal_terminating_pending(curthread)) {
+			*stop_out = 1;
 			break;
+		}
 	}
 
 	/* Closes the transfer and releases everything it held. */
@@ -3592,6 +3784,143 @@ out:
 	result = file_io_complete(&io, result);
 	syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 	uaccess_unpin(&pin);
+	return result;
+}
+
+/* Prepares and transfers write(2) on a prepared or delegated file, consuming outer. */
+static SYSCALL_EXT intptr_t
+syscall_write_prepared(
+	struct process *process,
+	struct file *outer,
+	uintptr_t address,
+	size_t length,
+	const struct ucred *cred)
+{
+	struct file *content;
+	size_t done;
+	size_t piece;
+	unsigned attempt;
+	int split;
+	int has_keeper;
+	int stop;
+	int error;
+	intptr_t piece_result;
+	intptr_t result;
+
+	/* Checks write access on the outer handle before any prepare or pin. */
+	if (!file_access_writable(file_status_flags_get(outer))) {
+		(void)file_close(outer);
+		return -EBADF;
+	}
+
+	/* Directories cannot be written as byte streams. */
+	if (outer->f_inode != NULL && outer->f_inode->i_type == INODE_DIR) {
+		(void)file_close(outer);
+		return -EISDIR;
+	}
+
+	/* Splits requests larger than one prepare chunk when prepare is present. */
+	split = outer->f_ops != NULL && outer->f_ops->prepare != NULL;
+	done = 0;
+	result = 0;
+	do {
+		if (done > UINTPTR_MAX - address) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = -EFAULT;
+			break;
+		}
+
+		piece = length - done;
+		if (split && piece > SYSCALL_PREPARE_CHUNK)
+			piece = SYSCALL_PREPARE_CHUNK;
+
+		/* Prepares before pinning and retries keeper EAGAIN up to the cap. */
+		piece_result = 0;
+		stop = 0;
+		for (attempt = 0U; attempt < SYSCALL_PREPARE_EAGAIN_ATTEMPTS;
+		     attempt++) {
+			content = outer;
+			file_ref(content);
+			error = file_content_enter(&content, FILE_PREPARE_WRITE,
+						   (off_t)-1, piece);
+			if (error != 0) {
+				(void)file_close(content);
+				piece_result = -error;
+				break;
+			}
+
+			has_keeper = content->f_keeper != NULL;
+			stop = 0;
+			piece_result = syscall_write_once(process,
+							  content,
+							  address + done,
+							  piece,
+							  cred,
+							  &stop);
+			(void)file_close(content);
+			if (piece_result != -EAGAIN || !has_keeper)
+				break;
+		}
+
+		/* Exhausted keeper retries report EIO. */
+		if (attempt == SYSCALL_PREPARE_EAGAIN_ATTEMPTS &&
+		    piece_result == -EAGAIN)
+			piece_result = -EIO;
+		if (piece_result < 0) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = piece_result;
+			break;
+		}
+
+		done += (size_t)piece_result;
+		result = (intptr_t)done;
+		if (stop || (size_t)piece_result < piece)
+			break;
+		if (done < length && curthread != NULL &&
+		    signal_terminating_pending(curthread))
+			break;
+	} while (done < length);
+
+	(void)file_close(outer);
+	return result;
+}
+
+/* Handles write(2) through a bounce buffer. */
+static SYSCALL_EXT intptr_t
+sys_write_call(
+	const uintptr_t args[6])
+{
+	struct process *process;
+	struct file *file;
+	size_t length;
+	intptr_t result;
+	int stop;
+	const struct ucred *cred;
+
+	process = current_process();
+	cred = cred_current();
+	length = (size_t)args[2];
+
+	/* Resolves the open file once from the descriptor table. */
+	if (process == NULL)
+		return -EBADF;
+	file = filedesc_get_ref(process->fd, (int)args[0]);
+	if (file == NULL)
+		return -EBADF;
+
+	/* Prepared or delegated files enter content before pinning. */
+	if (syscall_file_needs_content_enter(file)) {
+		return syscall_write_prepared(process, file, args[1], length,
+					      cred);
+	}
+
+	/* Ordinary files transfer directly without splitting or retry. */
+	result = syscall_write_once(process, file, args[1], length, cred,
+				    &stop);
 	(void)file_close(file);
 	return result;
 }
@@ -3604,6 +3933,7 @@ sys_lseek_call(
 	struct process *process;
 	struct file *file;
 	off_t result;
+	int error;
 
 	process = current_process();
 	if (process != NULL)
@@ -3613,6 +3943,14 @@ sys_lseek_call(
 
 	if (file == NULL)
 		return -EBADF;
+
+	/* Resolves to the inner file without triggering any preparation. */
+	error = file_content_enter(&file, FILE_PREPARE_NONE, 0, 0);
+	if (error != 0) {
+		(void)file_close(file);
+		return -error;
+	}
+
 	result = file_seek(file, (off_t)args[1], (int)args[2]);
 	(void)file_close(file);
 	return result;
@@ -3910,6 +4248,7 @@ sys_getdents_call(
 	struct getdents_output output;
 	size_t limit;
 	size_t count;
+	unsigned attempt;
 	int error;
 
 	process = current_process();
@@ -3930,6 +4269,56 @@ sys_getdents_call(
 	limit = args[2] / sizeof(struct dirent_record);
 	if (limit > GETDENTS_RECORDS_MAX)
 		limit = GETDENTS_RECORDS_MAX;
+	count = 0;
+
+	/*
+	 * Prepares the directory listing outside uaccess_pin when the
+	 * filesystem provides a prepare hook, retrying EAGAIN up to the cap.
+	 */
+	if (file->f_ops != NULL && file->f_ops->prepare != NULL) {
+		if (file->f_inode == NULL || file->f_inode->i_type != INODE_DIR) {
+			(void)file_close(file);
+			return -ENOTDIR;
+		}
+
+		if (!file_access_readable(file_status_flags_get(file))) {
+			(void)file_close(file);
+			return -EBADF;
+		}
+
+		if (file->f_ops->readdir == NULL) {
+			(void)file_close(file);
+			return -EOPNOTSUPP;
+		}
+
+		error = EAGAIN;
+		for (attempt = 0U; attempt < SYSCALL_PREPARE_EAGAIN_ATTEMPTS;
+		     attempt++) {
+			error = file_prepare(file, FILE_PREPARE_READDIR, 0, 0);
+			if (error != 0)
+				break;
+			error = uaccess_pin(args[1],
+					    limit * sizeof(struct dirent_record),
+					    HAL_SPACE_WRITE,
+					    &output.pin);
+			if (error != 0)
+				break;
+			error = file_readdir_many(file, getdents_emit, &output,
+						  limit, &count);
+			uaccess_unpin(&output.pin);
+			if (error != EAGAIN)
+				break;
+		}
+
+		if (error == EAGAIN)
+			error = EIO;
+		(void)file_close(file);
+		if (error != 0)
+			return -error;
+
+		/* Succeeded: reports the bytes written into the caller buffer. */
+		return (intptr_t)(count * sizeof(struct dirent_record));
+	}
 
 	error = uaccess_pin(args[1], limit * sizeof(struct dirent_record),
 			    HAL_SPACE_WRITE, &output.pin);
@@ -4195,6 +4584,8 @@ sys_mmap_call(
 	struct file *file;
 	struct vm_device_mapping *device_mapping;
 	int access_mode;
+	int outer_flags;
+	unsigned prepare_how;
 	int device_placement;
 	int placement;
 	uintptr_t mapped;
@@ -4336,21 +4727,49 @@ sys_mmap_call(
 			return -ENODEV;
 		}
 
-		/* A file not open for reading cannot be mapped. */
-		if (!file_access_readable(file_status_flags_get(file))) {
+		/* Checks mapping permissions against the outer handle before entering content. */
+		outer_flags = file_status_flags_get(file);
+		if (!file_access_readable(outer_flags)) {
 			(void)file_close(file);
 			return -EACCES;
 		}
 
-		/* Refuses a shared writable mapping of a handle that cannot write back. */
 		if (shared && (args[2] & PROT_WRITE) != 0 &&
-		    (!file_access_writable(file_status_flags_get(file)) ||
-		     file->f_ops == NULL || file->f_ops->pwrite == NULL)) {
+		    !file_access_writable(outer_flags)) {
 			(void)file_close(file);
 			return -EACCES;
 		}
 
-		/* Clamps the mapped data to what the file actually holds. */
+		/*
+		 * Prepares the unrounded mapping range and switches to the
+		 * inner backing file.  Any shared mapping of a writable
+		 * descriptor prepares for writes so a later mprotect need not
+		 * wait.
+		 */
+		if (shared && file_access_writable(outer_flags))
+			prepare_how = FILE_PREPARE_MAP_WRITE;
+		else
+			prepare_how = FILE_PREPARE_MAP;
+		error = file_content_enter(&file, prepare_how, (off_t)args[5],
+					   (size_t)args[1]);
+		if (error != 0) {
+			(void)file_close(file);
+			return -error;
+		}
+
+		/* Refuses a shared writable mapping when the content handle cannot write back. */
+		if (shared && (args[2] & PROT_WRITE) != 0 &&
+		    (file->f_ops == NULL || file->f_ops->pwrite == NULL)) {
+			(void)file_close(file);
+			return -EACCES;
+		}
+
+		/* Clamps the mapped data to what the content file actually holds. */
+		if (file->f_inode == NULL) {
+			(void)file_close(file);
+			return -EIO;
+		}
+
 		if (file->f_inode->i_size > (off_t)args[5])
 			data_size = (size_t)(file->f_inode->i_size -
 			    (off_t)args[5]);
@@ -5385,14 +5804,18 @@ file_cannot_seek(
 	return 0;
 }
 
-/* Handles pread(2) and pwrite(2) through a bounce buffer. */
+/* Performs one unsplit positional read or write on a ready file handle. */
 static SYSCALL_EXT intptr_t
-sys_positional_call(
-	const uintptr_t args[6],
-	int writing)
+syscall_positional_once(
+	struct process *process,
+	struct file *file,
+	uintptr_t address,
+	size_t length,
+	off_t offset,
+	int writing,
+	const struct ucred *cred,
+	int *stop_out)
 {
-	struct process *process;
-	struct file *file;
 	struct file_io io;
 	struct uaccess_pin pin;
 	struct syscall_iovec vector;
@@ -5400,8 +5823,6 @@ sys_positional_call(
 	uint8_t *buffer = small_buffer;
 	size_t capacity = sizeof(small_buffer);
 	size_t done;
-	size_t length;
-	off_t offset;
 	uint32_t access;
 	enum file_io_kind operation;
 	const struct ucred *credential;
@@ -5411,60 +5832,33 @@ sys_positional_call(
 	size_t chunk;
 	int limited;
 	ssize_t count;
-	const struct ucred *cred;
 
-	process = current_process();
-	cred = cred_current();
 	done = 0;
-	length = (size_t)args[2];
-	offset = (off_t)args[3];
-
-	/* Pins the user buffer and starts the transfer at the offset. */
-	if (process == NULL)
-		return -EBADF;
-	file = filedesc_get_ref(process->fd, (int)args[0]);
-	if (file == NULL)
-		return -EBADF;
-
-	/*
-	 * A file that cannot seek, such as a pipe or a socket, has no position
-	 * to read or write at.  A file that can seek but has no positional
-	 * operation is left to the transfer to refuse as it always has.
-	 */
-	if ((file->f_ops == NULL ||
-	     (!writing && file->f_ops->pread == NULL) ||
-	     (writing && file->f_ops->pwrite == NULL)) &&
-	    file_cannot_seek(file)) {
-		(void)file_close(file);
-		return -ESPIPE;
-	}
-	if (offset < 0) {
-		(void)file_close(file);
-		return -EINVAL;
-	}
+	*stop_out = 0;
 
 	/* Pins the caller's buffer for the direction of this transfer. */
 	if (writing)
 		access = HAL_SPACE_READ;
 	else
 		access = HAL_SPACE_WRITE;
-	error = uaccess_pin(args[1], length, access, &pin);
+	error = uaccess_pin(address, length, access, &pin);
 
 	/* Without memory to pin it, a regular file's write goes a piece at a time. */
 	if (error == ENOMEM && writing && syscall_takes_reserved(file)) {
-		vector.base = args[1];
-		vector.length = args[2];
+		vector.base = address;
+		vector.length = length;
 		buffer = syscall_io_buffer(file, length, small_buffer, &capacity);
-		result = syscall_write_reserved(process, file, &vector, 1, FILE_IO_PWRITE, offset,
-		    cred, &pin, buffer, capacity);
+		result = syscall_write_reserved(process, file, &vector, 1,
+						FILE_IO_PWRITE, offset, cred,
+						&pin, buffer, capacity);
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
-		(void)file_close(file);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
 		return result;
 	}
-	if (error != 0) {
-		(void)file_close(file);
+
+	if (error != 0)
 		return -error;
-	}
 
 	/* Selects the operation and the credentials it runs under. */
 	if (writing) {
@@ -5483,7 +5877,6 @@ sys_positional_call(
 	if (error != 0) {
 		syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 		uaccess_unpin(&pin);
-		(void)file_close(file);
 		return -error;
 	}
 
@@ -5495,6 +5888,8 @@ sys_positional_call(
 	if (direct) {
 		io_stats_record(writing ? IO_SYSCALL_WRITE : IO_SYSCALL_READ, length);
 		result = file_io_transfer_pinned(&io, &pin, 0, length);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
 		goto out;
 	}
 
@@ -5525,12 +5920,16 @@ sys_positional_call(
 				result = (intptr_t)done;
 			else
 				result = count;
+			*stop_out = 1;
 			goto out;
 		}
 
 		/* Stops at end of file, and copies a read chunk out through the pin. */
-		if (count == 0)
+		if (count == 0) {
+			*stop_out = 1;
 			break;
+		}
+
 		if (!writing) {
 			error = copyout_pinned(&pin, done, buffer, (size_t)count);
 			if (error != 0)
@@ -5539,13 +5938,21 @@ sys_positional_call(
 
 		/* Stops on a limit, a short transfer, or a terminating signal. */
 		done += (size_t)count;
-		if (limited)
+		if (limited) {
+			*stop_out = 1;
 			break;
-		if ((size_t)count < chunk)
+		}
+
+		if ((size_t)count < chunk) {
+			*stop_out = 1;
 			break;
+		}
+
 		if (done < length && curthread != NULL &&
-		    signal_terminating_pending(curthread))
+		    signal_terminating_pending(curthread)) {
+			*stop_out = 1;
 			break;
+		}
 	}
 
 	/* Closes the transfer and releases everything it held. */
@@ -5556,29 +5963,219 @@ copy_error:
 		result = (intptr_t)done;
 	else
 		result = -error;
+	*stop_out = 1;
 out:
 	result = file_io_complete(&io, result);
 	syscall_io_buffer_release(file, buffer, small_buffer, capacity);
 	uaccess_unpin(&pin);
+	return result;
+}
+
+/* Prepares and transfers pread(2) or pwrite(2) on a prepared or delegated file, consuming outer. */
+static SYSCALL_EXT intptr_t
+syscall_positional_prepared(
+	struct process *process,
+	struct file *outer,
+	uintptr_t address,
+	size_t length,
+	off_t offset,
+	int writing,
+	const struct ucred *cred)
+{
+	struct file *content;
+	size_t done;
+	size_t piece;
+	off_t piece_offset;
+	unsigned how;
+	unsigned attempt;
+	int outer_flags;
+	int split;
+	int has_keeper;
+	int stop;
+	int error;
+	intptr_t piece_result;
+	intptr_t result;
+
+	/* Checks read or write access on the outer handle before any prepare or pin. */
+	outer_flags = file_status_flags_get(outer);
+	if (writing) {
+		if (!file_access_writable(outer_flags)) {
+			(void)file_close(outer);
+			return -EBADF;
+		}
+
+		how = FILE_PREPARE_WRITE;
+	} else {
+		if (!file_access_readable(outer_flags)) {
+			(void)file_close(outer);
+			return -EBADF;
+		}
+
+		how = FILE_PREPARE_READ;
+	}
+
+	/* Directories cannot be read or written positionally. */
+	if (outer->f_inode != NULL && outer->f_inode->i_type == INODE_DIR) {
+		(void)file_close(outer);
+		return -EISDIR;
+	}
+
+	/* Splits requests larger than one prepare chunk when prepare is present. */
+	split = outer->f_ops != NULL && outer->f_ops->prepare != NULL;
+	done = 0;
+	result = 0;
+	do {
+		if (done > UINTPTR_MAX - address) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = -EFAULT;
+			break;
+		}
+
+		if ((uint64_t)done > (uint64_t)(SYSCALL_OFF_T_MAX - offset)) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = -EFBIG;
+			break;
+		}
+
+		piece = length - done;
+		if (split && piece > SYSCALL_PREPARE_CHUNK)
+			piece = SYSCALL_PREPARE_CHUNK;
+		piece_offset = offset + (off_t)done;
+
+		/* Prepares before pinning and retries keeper EAGAIN up to the cap. */
+		piece_result = 0;
+		stop = 0;
+		for (attempt = 0U; attempt < SYSCALL_PREPARE_EAGAIN_ATTEMPTS;
+		     attempt++) {
+			content = outer;
+			file_ref(content);
+			error = file_content_enter(&content, how, piece_offset,
+						   piece);
+			if (error != 0) {
+				(void)file_close(content);
+				piece_result = -error;
+				break;
+			}
+
+			has_keeper = content->f_keeper != NULL;
+			stop = 0;
+			piece_result = syscall_positional_once(process,
+							       content,
+							       address + done,
+							       piece,
+							       piece_offset,
+							       writing,
+							       cred,
+							       &stop);
+			(void)file_close(content);
+			if (piece_result != -EAGAIN || !has_keeper)
+				break;
+		}
+
+		/* Exhausted keeper retries report EIO. */
+		if (attempt == SYSCALL_PREPARE_EAGAIN_ATTEMPTS &&
+		    piece_result == -EAGAIN)
+			piece_result = -EIO;
+		if (piece_result < 0) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = piece_result;
+			break;
+		}
+
+		done += (size_t)piece_result;
+		result = (intptr_t)done;
+		if (stop || (size_t)piece_result < piece)
+			break;
+		if (done < length && curthread != NULL &&
+		    signal_terminating_pending(curthread))
+			break;
+	} while (done < length);
+
+	(void)file_close(outer);
+	return result;
+}
+
+/* Handles pread(2) and pwrite(2) through a bounce buffer. */
+static SYSCALL_EXT intptr_t
+sys_positional_call(
+	const uintptr_t args[6],
+	int writing)
+{
+	struct process *process;
+	struct file *file;
+	size_t length;
+	off_t offset;
+	intptr_t result;
+	int stop;
+	const struct ucred *cred;
+
+	process = current_process();
+	cred = cred_current();
+	length = (size_t)args[2];
+	offset = (off_t)args[3];
+
+	/* Resolves the open file once from the descriptor table. */
+	if (process == NULL)
+		return -EBADF;
+	file = filedesc_get_ref(process->fd, (int)args[0]);
+	if (file == NULL)
+		return -EBADF;
+
+	/*
+	 * A file that cannot seek, such as a pipe or a socket, has no position
+	 * to read or write at.  A file that can seek but has no positional
+	 * operation is left to the transfer to refuse as it always has.
+	 */
+	if ((file->f_ops == NULL ||
+	     (!writing && file->f_ops->pread == NULL) ||
+	     (writing && file->f_ops->pwrite == NULL)) &&
+	    file_cannot_seek(file)) {
+		(void)file_close(file);
+		return -ESPIPE;
+	}
+
+	if (offset < 0) {
+		(void)file_close(file);
+		return -EINVAL;
+	}
+
+	/* Prepared or delegated files enter content before pinning. */
+	if (syscall_file_needs_content_enter(file)) {
+		return syscall_positional_prepared(process, file, args[1],
+						   length, offset, writing,
+						   cred);
+	}
+
+	/* Ordinary files transfer directly without splitting or retry. */
+	result = syscall_positional_once(process, file, args[1], length,
+					 offset, writing, cred, &stop);
 	(void)file_close(file);
 	return result;
 }
 
-/* Handles readv(2) and writev(2) through a bounce buffer. */
+/* Performs one unsplit vectored read or write on a ready file handle. */
 static SYSCALL_EXT intptr_t
-sys_vector_call(
-	const uintptr_t args[6],
-	int writing)
+syscall_vector_once(
+	struct process *process,
+	struct file *file,
+	const struct syscall_iovec *vectors,
+	int count,
+	size_t total_length,
+	int writing,
+	const struct ucred *cred,
+	int *stop_out)
 {
-	struct syscall_iovec vectors[SYSCALL_VECTORS];
 	struct uaccess_pin pins[SYSCALL_VECTORS];
-	struct process *process;
-	struct file *file;
 	struct file_io io;
 	uint8_t small_buffer[SYSCALL_IO_CHUNK];
 	uint8_t *buffer = small_buffer;
 	size_t capacity = sizeof(small_buffer);
-	int count;
 	int i;
 	int pinned;
 	intptr_t total;
@@ -5595,75 +6192,46 @@ sys_vector_call(
 	const struct ucred *credential;
 	int direct;
 	int reserved;
-	const struct ucred *cred;
 
-	/* Starts with nothing pinned and no bytes transferred. */
-	process = current_process();
-	cred = cred_current();
-	file = NULL;
-	count = (int)args[2];
 	pinned = 0;
 	total = 0;
 	io_started = 0;
 	reserved = 0;
+	*stop_out = 0;
 
-	/* Copies the vector and pins every element. */
-	if (process == NULL || process->fd == NULL)
-		return -EBADF;
-	if (count < 0 || count > SYSCALL_VECTORS)
-		return -EINVAL;
-	if (count == 0)
-		return 0;
-	if ((size_t)count > SIZE_MAX / sizeof(vectors[0]))
-		return -EOVERFLOW;
-	error = copyin(args[1], vectors, (size_t)count * sizeof(vectors[0]));
-	if (error != 0)
-		return -error;
+	/* Pins every vector element, falling back to reserved records on ENOMEM write. */
 	if (writing)
 		access = HAL_SPACE_READ;
 	else
 		access = HAL_SPACE_WRITE;
 	for (i = 0; i < count; i++) {
-		if (vectors[i].length > (uint64_t)SSIZE_MAX - (uint64_t)total) {
-			error = EINVAL;
-			goto fail;
-		}
-
-		/* Counts the bytes one element adds, and pins it. */
-		total += (intptr_t)vectors[i].length;
-		if (reserved)
-			continue;
 		error = uaccess_pin((uintptr_t)vectors[i].base,
 		    (size_t)vectors[i].length, access, &pins[i]);
 
 		/* Without memory to pin it, a regular file's write goes a piece at a time. */
-		if (error == ENOMEM && writing) {
-			file = filedesc_get_ref(process->fd, (int)args[0]);
-			if (file != NULL && syscall_takes_reserved(file)) {
-				reserved = 1;
-				while (pinned != 0) {
-					pinned--;
-					uaccess_unpin(&pins[pinned]);
-				}
-				continue;
+		if (error == ENOMEM && writing && syscall_takes_reserved(file)) {
+			reserved = 1;
+			while (pinned != 0) {
+				pinned--;
+				uaccess_unpin(&pins[pinned]);
 			}
+
+			break;
 		}
+
 		if (error != 0)
 			goto fail;
 		pinned++;
 	}
-	if (reserved) {
-		buffer = syscall_io_buffer(file, (size_t)total, small_buffer, &capacity);
-		total = syscall_write_reserved(process, file, vectors, count, FILE_IO_WRITE, 0,
-		    cred, pins, buffer, capacity);
-		goto out;
-	}
 
-	/* Starts the transfer under the size limit. */
-	file = filedesc_get_ref(process->fd, (int)args[0]);
-	if (file == NULL) {
-		error = EBADF;
-		goto fail;
+	if (reserved) {
+		buffer = syscall_io_buffer(file, total_length, small_buffer,
+		    &capacity);
+		total = syscall_write_reserved(process, file, vectors, count,
+		    FILE_IO_WRITE, 0, cred, pins, buffer, capacity);
+		if (total >= 0 && (size_t)total < total_length)
+			*stop_out = 1;
+		goto out;
 	}
 
 	/* Selects the operation and the credentials it runs under. */
@@ -5678,7 +6246,7 @@ sys_vector_call(
 	/* Takes a staging buffer, unless the data goes straight through the pages, and opens the transfer. */
 	direct = file_io_direct(file);
 	if (!direct)
-		buffer = syscall_io_buffer(file, (size_t)total, small_buffer,
+		buffer = syscall_io_buffer(file, total_length, small_buffer,
 		    &capacity);
 	error = file_io_begin_cred(file, operation, 0, 0, credential, &io);
 	if (error != 0)
@@ -5701,15 +6269,23 @@ sys_vector_call(
 			if (result < 0) {
 				if (total == 0)
 					total = result;
+				*stop_out = 1;
 				goto out;
 			}
+
 			total += result;
-			if ((size_t)result < length)
+			if ((size_t)result < length) {
+				*stop_out = 1;
 				goto out;
+			}
+
 			if (total != 0 && i + 1 < count && curthread != NULL &&
-			    signal_terminating_pending(curthread))
+			    signal_terminating_pending(curthread)) {
+				*stop_out = 1;
 				goto out;
+			}
 		}
+
 		goto out;
 	}
 
@@ -5719,13 +6295,14 @@ sys_vector_call(
 	 * call.
 	 */
 	if (writing && pipe_file_is_pipe(file) &&
-	    (uint64_t)total <= KERN_PIPE_BUF) {
+	    (uint64_t)total_length <= KERN_PIPE_BUF) {
 		amount = 0;
 		for (i = 0; i < count; i++) {
 			length = (size_t)vectors[i].length;
 			error = copyin_pinned(&pins[i], 0, buffer + amount, length);
 			if (error != 0) {
 				total = -error;
+				*stop_out = 1;
 				goto out;
 			}
 
@@ -5734,6 +6311,8 @@ sys_vector_call(
 
 		io_stats_record(IO_SYSCALL_WRITE, amount);
 		total = file_io_transfer(&io, buffer, amount);
+		if (total >= 0 && (size_t)total < amount)
+			*stop_out = 1;
 		goto out;
 	}
 
@@ -5753,6 +6332,7 @@ sys_vector_call(
 				if (error != 0) {
 					if (total == 0)
 						total = -error;
+					*stop_out = 1;
 					goto out;
 				}
 			}
@@ -5769,18 +6349,23 @@ sys_vector_call(
 			if (result < 0) {
 				if (total == 0)
 					total = result;
+				*stop_out = 1;
 				goto out;
 			}
 
 			/* Stops at end of file, and copies a read chunk out through the pin. */
-			if (result == 0)
+			if (result == 0) {
+				*stop_out = 1;
 				goto out;
+			}
+
 			if (!writing) {
 				error = copyout_pinned(&pins[i], done, buffer,
 				    (size_t)result);
 				if (error != 0) {
 					if (total == 0)
 						total = -error;
+					*stop_out = 1;
 					goto out;
 				}
 			}
@@ -5788,18 +6373,29 @@ sys_vector_call(
 			/* Stops on a limit, a short transfer, or a non-seekable file. */
 			done += (size_t)result;
 			total += result;
-			if (limited)
+			if (limited) {
+				*stop_out = 1;
 				goto out;
-			if ((size_t)result < chunk)
+			}
+
+			if ((size_t)result < chunk) {
+				*stop_out = 1;
 				goto out;
+			}
+
 			if (!writing && (file->f_inode == NULL ||
 			    (file->f_inode->i_type != INODE_REG &&
-			     file->f_inode->i_type != INODE_BLOCK)))
+			     file->f_inode->i_type != INODE_BLOCK))) {
+				*stop_out = 1;
 				goto out;
+			}
+
 			if ((done < length || i + 1 < count) &&
 			    curthread != NULL &&
-			    signal_terminating_pending(curthread))
+			    signal_terminating_pending(curthread)) {
+				*stop_out = 1;
 				goto out;
+			}
 		}
 	}
 
@@ -5808,17 +6404,237 @@ sys_vector_call(
 /* Closes the transfer and releases every pin and buffer it held. */
 fail:
 	total = -error;
+	*stop_out = 1;
 out:
 	if (io_started)
 		total = file_io_complete(&io, total);
 	syscall_io_buffer_release(file, buffer, small_buffer, capacity);
-	if (file != NULL)
-		(void)file_close(file);
 	while (pinned != 0) {
 		pinned--;
 		uaccess_unpin(&pins[pinned]);
 	}
 
+	return total;
+}
+
+/* Prepares and transfers readv(2) or writev(2) on a prepared or delegated file, consuming outer. */
+static SYSCALL_EXT intptr_t
+syscall_vector_prepared(
+	struct process *process,
+	struct file *outer,
+	const struct syscall_iovec *vectors,
+	int count,
+	size_t total_length,
+	int writing,
+	const struct ucred *cred)
+{
+	struct syscall_iovec piece_vecs[SYSCALL_VECTORS];
+	struct file *content;
+	size_t done;
+	size_t vec_offset;
+	size_t next_offset;
+	size_t piece_len;
+	size_t avail;
+	size_t take;
+	unsigned how;
+	unsigned attempt;
+	int outer_flags;
+	int split;
+	int vec_index;
+	int next_index;
+	int piece_count;
+	int has_keeper;
+	int stop;
+	int error;
+	intptr_t piece_result;
+	intptr_t result;
+
+	/* Checks read or write access on the outer handle before any prepare or pin. */
+	outer_flags = file_status_flags_get(outer);
+	if (writing) {
+		if (!file_access_writable(outer_flags)) {
+			(void)file_close(outer);
+			return -EBADF;
+		}
+
+		how = FILE_PREPARE_WRITE;
+	} else {
+		if (!file_access_readable(outer_flags)) {
+			(void)file_close(outer);
+			return -EBADF;
+		}
+
+		how = FILE_PREPARE_READ;
+	}
+
+	/* Directories cannot be read or written as byte streams. */
+	if (outer->f_inode != NULL && outer->f_inode->i_type == INODE_DIR) {
+		(void)file_close(outer);
+		return -EISDIR;
+	}
+
+	/* Splits requests larger than one prepare chunk when prepare is present. */
+	split = outer->f_ops != NULL && outer->f_ops->prepare != NULL;
+	done = 0;
+	result = 0;
+	vec_index = 0;
+	vec_offset = 0;
+	do {
+		/* Builds the next vector slice of at most one prepare chunk. */
+		piece_count = 0;
+		piece_len = 0;
+		next_index = vec_index;
+		next_offset = vec_offset;
+		while (next_index < count) {
+			avail = (size_t)vectors[next_index].length - next_offset;
+			if (avail == 0) {
+				if (total_length == 0) {
+					piece_vecs[piece_count].base =
+					    vectors[next_index].base;
+					piece_vecs[piece_count].length = 0;
+					piece_count++;
+				}
+
+				next_index++;
+				next_offset = 0;
+				continue;
+			}
+
+			if (split && piece_len == SYSCALL_PREPARE_CHUNK)
+				break;
+			take = avail;
+			if (split && take > SYSCALL_PREPARE_CHUNK - piece_len)
+				take = SYSCALL_PREPARE_CHUNK - piece_len;
+			piece_vecs[piece_count].base =
+			    vectors[next_index].base + next_offset;
+			piece_vecs[piece_count].length = take;
+			piece_count++;
+			piece_len += take;
+			next_offset += take;
+			if (next_offset == (size_t)vectors[next_index].length) {
+				next_index++;
+				next_offset = 0;
+			}
+
+			if (split && piece_len == SYSCALL_PREPARE_CHUNK)
+				break;
+		}
+
+		/* Prepares before pinning and retries keeper EAGAIN up to the cap. */
+		piece_result = 0;
+		stop = 0;
+		for (attempt = 0U; attempt < SYSCALL_PREPARE_EAGAIN_ATTEMPTS;
+		     attempt++) {
+			content = outer;
+			file_ref(content);
+			error = file_content_enter(&content, how, (off_t)-1,
+						   piece_len);
+			if (error != 0) {
+				(void)file_close(content);
+				piece_result = -error;
+				break;
+			}
+
+			has_keeper = content->f_keeper != NULL;
+			stop = 0;
+			piece_result = syscall_vector_once(process,
+							   content,
+							   piece_vecs,
+							   piece_count,
+							   piece_len,
+							   writing,
+							   cred,
+							   &stop);
+			(void)file_close(content);
+			if (piece_result != -EAGAIN || !has_keeper)
+				break;
+		}
+
+		/* Exhausted keeper retries report EIO. */
+		if (attempt == SYSCALL_PREPARE_EAGAIN_ATTEMPTS &&
+		    piece_result == -EAGAIN)
+			piece_result = -EIO;
+		if (piece_result < 0) {
+			if (done != 0)
+				result = (intptr_t)done;
+			else
+				result = piece_result;
+			break;
+		}
+
+		done += (size_t)piece_result;
+		result = (intptr_t)done;
+		if (stop || (size_t)piece_result < piece_len)
+			break;
+		vec_index = next_index;
+		vec_offset = next_offset;
+		if (done < total_length && curthread != NULL &&
+		    signal_terminating_pending(curthread))
+			break;
+	} while (done < total_length);
+
+	(void)file_close(outer);
+	return result;
+}
+
+/* Handles readv(2) and writev(2) through a bounce buffer. */
+static SYSCALL_EXT intptr_t
+sys_vector_call(
+	const uintptr_t args[6],
+	int writing)
+{
+	struct syscall_iovec vectors[SYSCALL_VECTORS];
+	struct process *process;
+	struct file *file;
+	size_t total_length;
+	int count;
+	int i;
+	int stop;
+	int error;
+	intptr_t total;
+	const struct ucred *cred;
+
+	process = current_process();
+	cred = cred_current();
+	count = (int)args[2];
+
+	/* Validates the descriptor table and vector arguments before lookup. */
+	if (process == NULL || process->fd == NULL)
+		return -EBADF;
+	if (count < 0 || count > SYSCALL_VECTORS)
+		return -EINVAL;
+	if (count == 0)
+		return 0;
+	if ((size_t)count > SIZE_MAX / sizeof(vectors[0]))
+		return -EOVERFLOW;
+	error = copyin(args[1], vectors, (size_t)count * sizeof(vectors[0]));
+	if (error != 0)
+		return -error;
+
+	/* Sums the requested length and rejects an SSIZE_MAX overflow. */
+	total_length = 0;
+	for (i = 0; i < count; i++) {
+		if (vectors[i].length >
+		    (uint64_t)SSIZE_MAX - (uint64_t)total_length)
+			return -EINVAL;
+		total_length += (size_t)vectors[i].length;
+	}
+
+	/* Resolves the open file once before any prepare or pin. */
+	file = filedesc_get_ref(process->fd, (int)args[0]);
+	if (file == NULL)
+		return -EBADF;
+
+	/* Prepared or delegated files enter content before pinning. */
+	if (syscall_file_needs_content_enter(file)) {
+		return syscall_vector_prepared(process, file, vectors, count,
+					       total_length, writing, cred);
+	}
+
+	/* Ordinary files pin and transfer directly without splitting or retry. */
+	total = syscall_vector_once(process, file, vectors, count, total_length,
+				    writing, cred, &stop);
+	(void)file_close(file);
 	return total;
 }
 
@@ -5871,6 +6687,8 @@ sys_stat_path_call(
 	uintptr_t status_address;
 	int descriptor;
 	int dirfd;
+	int external;
+	unsigned attempt;
 	unsigned namei_flags;
 	int error;
 
@@ -5898,7 +6716,7 @@ sys_stat_path_call(
 	if (pathname == NULL)
 		return -ENOMEM;
 
-	/* Resolves the path in the requested context. */
+	/* Resolves the lookup context once for the path. */
 	error = copyinstr(pathname_address, pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0 && pathname[0] == '/') {
 		context = process->cwdi;
@@ -5908,36 +6726,57 @@ sys_stat_path_call(
 		    &held);
 	}
 
-	/* Walks to the path, following the final link unless told not to. */
+	/* Walks to the path and queries attributes, retrying ESTALE on external mounts. */
 	if (error == 0) {
 		if (nofollow ||
 		    (at && ((int)args[3] & AT_SYMLINK_NOFOLLOW) != 0))
 			namei_flags = NAMEI_NOFOLLOW_FINAL;
-		error = namei_path_flags_at(context, pathname, namei_flags, &path);
+		for (attempt = 0U; attempt <= SYSCALL_EXTERNAL_ESTALE_RETRIES;
+		     attempt++) {
+			error = namei_path_flags_at(context, pathname,
+						    namei_flags, &path);
+			if (error != 0)
+				break;
+
+			/*
+			 * A /dev/fd node reports the file its descriptor holds
+			 * unless the link is not followed, when it reports
+			 * itself as a link; anything else reports its own
+			 * attributes.
+			 */
+			external = 0;
+			if (path.p_inode->i_descriptor_alias != 0U &&
+			    namei_flags == NAMEI_NOFOLLOW_FINAL) {
+				error = descriptor_link_getattr(process,
+								path.p_inode,
+								&status);
+			} else if (path.p_inode->i_descriptor_alias != 0U) {
+				descriptor =
+				    (int)(path.p_inode->i_rdev & 0xffffU);
+				error = descriptor_getattr(process, descriptor,
+							   &status);
+			} else {
+				external = syscall_mount_is_external(
+				    path.p_mount);
+				error = inode_getattr(path.p_inode, &status);
+			}
+
+			path_release(&path);
+			if (error == ESTALE && external) {
+				if (attempt == SYSCALL_EXTERNAL_ESTALE_RETRIES) {
+					error = ENOENT;
+					break;
+				}
+
+				continue;
+			}
+
+			break;
+		}
 	}
 
 	/* Gives the buffer back. */
 	kern_path_buffer_put(pathname);
-
-	/*
-	 * A /dev/fd node reports the file its descriptor holds, as fstat of
-	 * the descriptor would (BUG-054), unless the link is not to be
-	 * followed, when it reports itself as a link (BUG-061); anything
-	 * else, its own attributes.
-	 */
-	if (error == 0) {
-		if (path.p_inode->i_descriptor_alias != 0U &&
-		    namei_flags == NAMEI_NOFOLLOW_FINAL) {
-			error = descriptor_link_getattr(process, path.p_inode,
-			    &status);
-		} else if (path.p_inode->i_descriptor_alias != 0U) {
-			descriptor = (int)(path.p_inode->i_rdev & 0xffffU);
-			error = descriptor_getattr(process, descriptor, &status);
-		} else {
-			error = inode_getattr(path.p_inode, &status);
-		}
-		path_release(&path);
-	}
 
 	if (error == 0)
 		error = copyout(&status, status_address, sizeof(status));
@@ -5963,21 +6802,21 @@ sys_truncate_call(
 	struct file *file;
 	char *pathname;
 	off_t length;
+	unsigned attempt;
+	int external;
 	int error;
 	int limit_exceeded;
 	const struct ucred *cred;
 
 	process = current_process();
 	cred = cred_current();
-	inode = NULL;
-	file = NULL;
 	length = (off_t)args[1];
 	limit_exceeded = 0;
 
 	if (process == NULL || length < 0)
 		return -EINVAL;
 
-	/* Finds the inode by descriptor or by path. */
+	/* Descriptor-based ftruncate delegates through the open file description. */
 	if (by_fd) {
 		file = filedesc_get_ref(process->fd, (int)args[0]);
 		if (file == NULL)
@@ -5987,61 +6826,87 @@ sys_truncate_call(
 			return -EINVAL;
 		}
 
-		/* Resolves the file from the path when no descriptor was given. */
-		inode = file->f_inode;
-	} else {
-		/* Takes the buffer the path is read into. */
-		pathname = kern_path_buffer_get();
-		if (pathname == NULL)
-			return -ENOMEM;
-
-		/* Reads the path from the caller. */
-		error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
-		if (error != 0) {
-			kern_path_buffer_put(pathname);
-			return -error;
-		}
-
-		/* Walks to the file and gives the buffer back. */
-		error = namei_path_at(process->cwdi, pathname, &path);
-		kern_path_buffer_put(pathname);
+		error = file_truncate_limited_cred(
+		    file,
+		    length,
+		    resource_limit_current(process, RLIMIT_FSIZE),
+		    cred,
+		    &limit_exceeded);
+		if (limit_exceeded)
+			(void)signal_send_thread(curthread, SIGXFSZ);
+		(void)file_close(file);
 		if (error != 0)
 			return -error;
+
+		/* Succeeded. */
+		return 0;
+	}
+
+	/* Takes the buffer the path is read into. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		return -ENOMEM;
+
+	/* Reads the path from the caller. */
+	error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error != 0) {
+		kern_path_buffer_put(pathname);
+		return -error;
+	}
+
+	/* Walks to the path and truncates, retrying ESTALE on external mounts. */
+	for (attempt = 0U; attempt <= SYSCALL_EXTERNAL_ESTALE_RETRIES;
+	     attempt++) {
+		limit_exceeded = 0;
+		error = namei_path_at(process->cwdi, pathname, &path);
+		if (error != 0)
+			break;
+		external = syscall_mount_is_external(path.p_mount);
 		inode = path.p_inode;
-	}
 
-	/* Truncates a writable regular file under the size limit. */
-	if (inode == NULL || inode->i_type != INODE_REG) {
-		if (inode != NULL && inode->i_type == INODE_DIR)
-			error = EISDIR;
-		else
-			error = EINVAL;
-	} else {
-		/*
-		 * A path holds no write access of its own, so it takes it for
-		 * the call: a file an exec image maps is refused.
-		 */
-		error = 0;
-		if (!by_fd)
+		/* Truncates a writable regular file under the size limit. */
+		if (inode == NULL || inode->i_type != INODE_REG) {
+			if (inode != NULL && inode->i_type == INODE_DIR)
+				error = EISDIR;
+			else
+				error = EINVAL;
+		} else {
+			/*
+			 * A path holds no write access of its own, so it takes
+			 * it for the call: a file an exec image maps is refused.
+			 */
 			error = vfs_access(inode, cred, W_OK);
-		if (error == 0 && !by_fd)
-			error = inode_write_access_begin(inode);
-		if (error == 0) {
-			error = inode_truncate_limited_cred(inode, length,
-			    resource_limit_current(process, RLIMIT_FSIZE),
-			    cred, &limit_exceeded);
-			if (!by_fd)
+			if (error == 0)
+				error = inode_write_access_begin(inode);
+			if (error == 0) {
+				error = inode_truncate_limited_cred(
+				    inode,
+				    length,
+				    resource_limit_current(process,
+							   RLIMIT_FSIZE),
+				    cred,
+				    &limit_exceeded);
 				inode_write_access_end(inode);
+			}
 		}
+
+		path_release(&path);
+		if (error == ESTALE && external) {
+			if (attempt == SYSCALL_EXTERNAL_ESTALE_RETRIES) {
+				error = ENOENT;
+				break;
+			}
+
+			continue;
+		}
+
+		break;
 	}
 
-	/* Signals a caller that hit the size limit, and releases the file. */
+	/* Gives the buffer back and signals a caller that hit the size limit. */
+	kern_path_buffer_put(pathname);
 	if (limit_exceeded)
 		(void)signal_send_thread(curthread, SIGXFSZ);
-	if (!by_fd)
-		path_release(&path);
-	else
-		(void)file_close(file);
 
 	/* Reports the outcome of the call. */
 	if (error != 0)
@@ -6162,8 +7027,13 @@ sys_mutation_common(
 	char storage[NAME_MAX + 1U];
 	char other_storage[NAME_MAX + 1U];
 	mode_t process_umask;
+	unsigned attempt;
 	int error;
 	int other_valid;
+	int other_context_ready;
+	int tx_entered;
+	int external;
+	int post_lookup;
 	struct inode *victim;
 	int target_error;
 	int same_file;
@@ -6173,12 +7043,10 @@ sys_mutation_common(
 	credential = NULL;
 	pathname = NULL;
 	other_pathname = NULL;
+	other_context = NULL;
 	held = NULL;
 	other_held = NULL;
-	created = NULL;
-	source = NULL;
-	target = NULL;
-	other_valid = 0;
+	other_context_ready = 0;
 
 	/* Refuses the call without a current directory to walk from. */
 	if (process == NULL || process->cwdi == NULL)
@@ -6198,10 +7066,11 @@ sys_mutation_common(
 		error = copyinstr(old_address, pathname,
 		    KERN_PATH_BUFFER_BYTES, NULL);
 	}
+
 	if (error != 0)
 		goto out_held;
 
-	/* Resolves the parent of the first path. */
+	/* Resolves the lookup context of the first path once. */
 	if (pathname[0] == '/') {
 		context = process->cwdi;
 	} else {
@@ -6211,164 +7080,244 @@ sys_mutation_common(
 			goto out_held;
 	}
 
-	error = namei_parent_path_at(context, pathname, &parent, &name,
-	    storage);
+	/* Resolves parents and performs the mutation, retrying ESTALE on external mounts. */
+	for (attempt = 0U; attempt <= SYSCALL_EXTERNAL_ESTALE_RETRIES;
+	     attempt++) {
+		created = NULL;
+		source = NULL;
+		target = NULL;
+		other_valid = 0;
+		tx_entered = 0;
+		external = 0;
+		post_lookup = 0;
 
-	/*
-	 * mkdir of the root, . or .. names a directory that is there: EEXIST, as
-	 * POSIX says.  unlink answers EPERM for it, as for any other directory.
-	 */
-	if (error == EINVAL && (number == KERN_SYS_mkdir || number == KERN_SYS_unlink))
-		error = taken_dot_error(context, pathname);
-	if (error == EEXIST && number == KERN_SYS_unlink)
-		error = EPERM;
-	if (error != 0)
-		goto out_held;
-
-	/* Performs the operation under the mount's namespace transaction. */
-	if (number == KERN_SYS_mkdir) {
-		mount_vfs_transaction_enter(parent.p_mount);
+		error = namei_parent_path_at(context, pathname, &parent, &name,
+		    storage);
 
 		/*
-		 * A name that is there already is EEXIST before the parent's
-		 * write permission is asked, as POSIX systems answer: mkdir -p
-		 * and every "make the folders down to here" loop pass over
-		 * /home as a user who may not write it (BUG-097, ws035-p120).
+		 * mkdir of the root, . or .. names a directory that is there:
+		 * EEXIST, as POSIX says.  unlink answers EPERM for it, as for
+		 * any other directory.
 		 */
-		error = inode_lookup(parent.p_inode, &name, &victim);
-		if (error == 0) {
-			inode_release(victim);
-			error = EEXIST;
-		} else if (error == ENOENT) {
-			error = 0;
-		}
+		if (error == EINVAL &&
+		    (number == KERN_SYS_mkdir || number == KERN_SYS_unlink))
+			error = taken_dot_error(context, pathname);
+		if (error == EEXIST && number == KERN_SYS_unlink)
+			error = EPERM;
+		if (error != 0)
+			break;
+		external = syscall_mount_is_external(parent.p_mount);
 
-		/* A name that is not there yet is made, when the caller may write the parent. */
-		if (error == 0) {
-			error = inode_creation_request_user(parent.p_inode,
-			    credential, INODE_DIR,
-			    ((mode_t)option & 07777U) & ~process_umask, 0, NULL,
-			    &creation);
-		}
-		if (error == 0)
-			error = inode_mkdir(parent.p_inode, &name, &creation,
-			    &created);
-		mount_vfs_transaction_leave(parent.p_mount);
-	} else if (number == KERN_SYS_unlink ||
-	    number == KERN_SYS_rmdir) {
-		mount_vfs_transaction_enter(parent.p_mount);
-		error = mount_namespace_check_name(parent.p_inode, &name);
-		if (error == 0)
-			error = inode_lookup(parent.p_inode, &name, &victim);
-		if (error == 0) {
-			error = vfs_may_remove(parent.p_inode, victim, credential);
-			inode_release(victim);
-		}
-
-		/* Removes the name, as a file or as a directory. */
-		if (error == 0) {
-			if (number == KERN_SYS_unlink)
-				error = inode_unlink(parent.p_inode, &name);
-			else
-				error = inode_rmdir(parent.p_inode, &name);
-		}
-
-		mount_vfs_transaction_leave(parent.p_mount);
-	} else {
-		/* Takes the buffer the second path is read into, then reads it. */
-		other_pathname = kern_path_buffer_get();
-		if (other_pathname == NULL) {
-			error = ENOMEM;
-		} else {
-			error = copyinstr(new_address, other_pathname,
-			    KERN_PATH_BUFFER_BYTES, NULL);
-		}
-
-		/* A rename resolves the second parent on the same mount. */
-		if (error == 0 && other_pathname[0] == '/')
-			other_context = process->cwdi;
-		else if (error == 0)
-			error = syscall_context_at(process, new_dirfd,
-			    &other_temporary, &other_context, &other_held);
-		if (error == 0) {
-			error = namei_parent_path_at(other_context, other_pathname,
-			    &other_parent, &other_name, other_storage);
-			if (error == 0)
-				other_valid = 1;
-
-			/* A rename that may not replace finds the root, . and .. taken. */
-			if (error == EINVAL && (option & RENAME_NOREPLACE) != 0)
-				error = taken_dot_error(other_context, other_pathname);
-		}
-
-		/* Gives the second path's buffer back. */
-		kern_path_buffer_put(other_pathname);
-
-		/* Resolves both ends of a rename inside one file system. */
-		if (error == 0 && parent.p_mount != other_parent.p_mount)
-			error = EXDEV;
-		if (error == 0)
+		/* Performs the operation under the mount's namespace transaction. */
+		if (number == KERN_SYS_mkdir) {
+			post_lookup = 1;
 			mount_vfs_transaction_enter(parent.p_mount);
-		if (error == 0)
-			error = mount_namespace_check_name(parent.p_inode, &name);
-		if (error == 0)
-			error = mount_namespace_check_name(other_parent.p_inode,
-			    &other_name);
-		if (error == 0)
-			error = inode_lookup(parent.p_inode, &name, &source);
-		if (error == 0) {
-			target_error = inode_lookup(other_parent.p_inode,
-			    &other_name, &target);
-			if (target_error != 0 && target_error != ENOENT)
-				error = target_error;
-		}
 
-		/* Two names of one file leave nothing to remove or replace, so the directories need not be writable. */
-		same_file = 0;
-		if (error == 0 && target != NULL &&
-		    target->i_mount == source->i_mount &&
-		    target->i_ino == source->i_ino)
-			same_file = 1;
-
-		/* Checks the rename against the caller's credentials; a taken name that may not be replaced is said first. */
-		if (error == 0 && !same_file) {
-			error = vfs_may_rename(parent.p_inode, source,
-			    other_parent.p_inode, target, credential);
-			if (error != 0 && target != NULL && (option & RENAME_NOREPLACE) != 0)
+			/*
+			 * A name that is there already is EEXIST before the
+			 * parent's write permission is asked, as POSIX systems
+			 * answer: mkdir -p passes over read-only ancestors.
+			 */
+			error = inode_lookup(parent.p_inode, &name, &victim);
+			if (error == 0) {
+				inode_release(victim);
 				error = EEXIST;
-		}
+			} else if (error == ENOENT) {
+				error = 0;
+			}
 
-		/* Performs the rename. */
-		if (error == 0) {
-			error = inode_rename(parent.p_inode, &name,
-			    other_parent.p_inode, &other_name, (unsigned)option);
-			if (error == 0)
-				namecache_remove(other_parent.p_inode, &other_name);
-		}
+			/* A name that is not there yet is made, when the caller may write the parent. */
+			if (error == 0) {
+				error = inode_creation_request_user(
+				    parent.p_inode,
+				    credential,
+				    INODE_DIR,
+				    ((mode_t)option & 07777U) & ~process_umask,
+				    0,
+				    NULL,
+				    &creation);
+			}
 
-		/* Releases everything the rename resolved. */
-		if (target != NULL)
-			inode_release(target);
-		if (source != NULL)
-			inode_release(source);
-		if (other_valid && parent.p_mount == other_parent.p_mount)
+			if (error == 0) {
+				error = inode_mkdir(parent.p_inode, &name,
+						    &creation, &created);
+			}
+
 			mount_vfs_transaction_leave(parent.p_mount);
-		if (other_valid)
-			path_release(&other_parent);
-		syscall_context_release(&other_temporary, other_held);
-		if (other_held != NULL)
-			(void)file_close(other_held);
+		} else if (number == KERN_SYS_unlink ||
+		    number == KERN_SYS_rmdir) {
+			post_lookup = 1;
+			mount_vfs_transaction_enter(parent.p_mount);
+			error = mount_namespace_check_name(parent.p_inode,
+							   &name);
+			if (error == 0)
+				error = inode_lookup(parent.p_inode, &name,
+						     &victim);
+			if (error == 0) {
+				error = vfs_may_remove(parent.p_inode, victim,
+						       credential);
+				inode_release(victim);
+			}
+
+			/* Removes the name, as a file or as a directory. */
+			if (error == 0) {
+				if (number == KERN_SYS_unlink)
+					error = inode_unlink(parent.p_inode,
+							     &name);
+				else
+					error = inode_rmdir(parent.p_inode,
+							    &name);
+			}
+
+			mount_vfs_transaction_leave(parent.p_mount);
+		} else {
+			/* Reads the second path once on the first attempt. */
+			if (other_pathname == NULL) {
+				other_pathname = kern_path_buffer_get();
+				if (other_pathname == NULL) {
+					error = ENOMEM;
+				} else {
+					error = copyinstr(
+					    new_address,
+					    other_pathname,
+					    KERN_PATH_BUFFER_BYTES,
+					    NULL);
+				}
+			}
+
+			/* Resolves the second lookup context once. */
+			if (error == 0 && !other_context_ready) {
+				if (other_pathname[0] == '/') {
+					other_context = process->cwdi;
+					other_context_ready = 1;
+				} else {
+					error = syscall_context_at(
+					    process,
+					    new_dirfd,
+					    &other_temporary,
+					    &other_context,
+					    &other_held);
+					if (error == 0)
+						other_context_ready = 1;
+				}
+			}
+
+			/* A rename resolves the second parent on the same mount. */
+			if (error == 0) {
+				error = namei_parent_path_at(other_context,
+							     other_pathname,
+							     &other_parent,
+							     &other_name,
+							     other_storage);
+				if (error == 0)
+					other_valid = 1;
+
+				/* A rename that may not replace finds the root, . and .. taken. */
+				if (error == EINVAL &&
+				    (option & RENAME_NOREPLACE) != 0)
+					error = taken_dot_error(other_context,
+								other_pathname);
+			}
+
+			/* Resolves both ends of a rename inside one file system. */
+			if (error == 0 && parent.p_mount != other_parent.p_mount)
+				error = EXDEV;
+			if (error == 0) {
+				post_lookup = 1;
+				mount_vfs_transaction_enter(parent.p_mount);
+				tx_entered = 1;
+				error = mount_namespace_check_name(
+				    parent.p_inode, &name);
+			}
+
+			if (error == 0) {
+				error = mount_namespace_check_name(
+				    other_parent.p_inode, &other_name);
+			}
+
+			if (error == 0) {
+				error = inode_lookup(parent.p_inode, &name,
+						     &source);
+			}
+
+			if (error == 0) {
+				target_error = inode_lookup(
+				    other_parent.p_inode, &other_name, &target);
+				if (target_error != 0 && target_error != ENOENT)
+					error = target_error;
+			}
+
+			/* Two names of one file leave nothing to remove or replace, so the directories need not be writable. */
+			same_file = 0;
+			if (error == 0 && target != NULL &&
+			    target->i_mount == source->i_mount &&
+			    target->i_ino == source->i_ino)
+				same_file = 1;
+
+			/* Checks the rename against the caller's credentials; a taken name that may not be replaced is said first. */
+			if (error == 0 && !same_file) {
+				error = vfs_may_rename(parent.p_inode,
+						       source,
+						       other_parent.p_inode,
+						       target,
+						       credential);
+				if (error != 0 && target != NULL &&
+				    (option & RENAME_NOREPLACE) != 0)
+					error = EEXIST;
+			}
+
+			/* Performs the rename. */
+			if (error == 0) {
+				error = inode_rename(parent.p_inode,
+						     &name,
+						     other_parent.p_inode,
+						     &other_name,
+						     (unsigned)option);
+				if (error == 0) {
+					namecache_remove(other_parent.p_inode,
+							 &other_name);
+				}
+			}
+
+			/* Releases everything this rename attempt resolved. */
+			if (target != NULL)
+				inode_release(target);
+			if (source != NULL)
+				inode_release(source);
+			if (tx_entered)
+				mount_vfs_transaction_leave(parent.p_mount);
+			if (other_valid)
+				path_release(&other_parent);
+		}
+
+		/* Releases what this attempt created or held and invalidates the name. */
+		if (created != NULL)
+			inode_release(created);
+		if (error == 0)
+			namecache_remove(parent.p_inode, &name);
+		path_release(&parent);
+
+		if (error == ESTALE && external && post_lookup) {
+			if (attempt == SYSCALL_EXTERNAL_ESTALE_RETRIES) {
+				error = ENOENT;
+				break;
+			}
+
+			continue;
+		}
+
+		break;
 	}
 
-	/* Releases what the mutation created or held and invalidates the name. */
-	if (created != NULL)
-		inode_release(created);
-	if (error == 0)
-		namecache_remove(parent.p_inode, &name);
-	path_release(&parent);
 out_held:
 
-	/* Gives the buffer back. */
+	/* Gives the path buffers and lookup contexts back. */
+	if (other_pathname != NULL)
+		kern_path_buffer_put(other_pathname);
+	if (other_context_ready)
+		syscall_context_release(&other_temporary, other_held);
+	if (other_held != NULL)
+		(void)file_close(other_held);
 	kern_path_buffer_put(pathname);
 	syscall_context_release(&temporary, held);
 	if (held != NULL)
@@ -7508,13 +8457,18 @@ sys_chmod_common(
 	int flags)
 {
 	struct process *process;
+	struct cwdinfo temporary;
+	struct cwdinfo *context;
 	struct file *file;
 	struct file *held;
 	struct path path;
 	struct inode *inode;
 	struct stat status;
+	char *path_copy;
+	unsigned attempt;
 	unsigned namei_flags;
 	int by_fd;
+	int external;
 	int error;
 	const struct ucred *cred;
 
@@ -7529,9 +8483,7 @@ sys_chmod_common(
 	    (flags & ~AT_SYMLINK_NOFOLLOW) != 0)
 		return -EINVAL;
 
-	/* Finds the inode by descriptor or by path. */
-
-	/* Releases whichever handle resolved the file. */
+	/* Descriptor-based fchmod works on the outer inode without ESTALE retry. */
 	if (by_fd) {
 		file = filedesc_get_ref(process->fd, fd);
 		if (file == NULL || file->f_inode == NULL) {
@@ -7540,42 +8492,97 @@ sys_chmod_common(
 			return -EBADF;
 		}
 
-		/* Resolves the file from the path when no descriptor was given. */
 		inode = file->f_inode;
-	} else {
-		if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
-			namei_flags = NAMEI_NOFOLLOW_FINAL;
-		else
-			namei_flags = 0;
-		error = sys_resolve_path_at(process, dirfd, pathname, namei_flags,
-			&path, &held);
+		if (!inode_chmod_allowed(inode, cred)) {
+			error = EPERM;
+		} else {
+			error = inode_getattr(inode, &status);
+			if (error == 0) {
+				status.st_mode =
+				    (status.st_mode & S_IFMT) | (mode & 07777U);
+				if (!cred_is_superuser(cred) &&
+				    !cred_in_group(cred, inode->i_gid))
+					status.st_mode &= ~(mode_t)S_ISGID;
+				error = inode_setattr(inode, &status,
+						      INODE_ATTR_MODE);
+			}
+		}
+
+		(void)file_close(file);
 		if (error != 0)
 			return -error;
-		inode = path.p_inode;
+
+		/* Succeeded. */
+		return 0;
 	}
 
-	/* A non-member owner cannot set the set-group-id bit. */
-	if (!inode_chmod_allowed(inode, cred)) {
-		error = EPERM;
-	} else {
-		error = inode_getattr(inode, &status);
-		if (error == 0) {
-			status.st_mode = (status.st_mode & S_IFMT) | (mode & 07777U);
-			if (!cred_is_superuser(cred) &&
-			    !cred_in_group(cred, inode->i_gid))
-				status.st_mode &= ~(mode_t)S_ISGID;
-			error = inode_setattr(inode, &status, INODE_ATTR_MODE);
+	if (process->cwdi == NULL)
+		return -EINVAL;
+	if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
+		namei_flags = NAMEI_NOFOLLOW_FINAL;
+	else
+		namei_flags = 0;
+
+	/* Copies the user path and resolves the lookup context once. */
+	path_copy = kern_path_buffer_get();
+	if (path_copy == NULL)
+		return -ENOMEM;
+	error = copyinstr(pathname, path_copy, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error == 0 && path_copy[0] == '/') {
+		context = process->cwdi;
+	} else if (error == 0) {
+		error = syscall_context_at(process, dirfd, &temporary, &context,
+		    &held);
+	}
+
+	/* Resolves the path and applies mode, retrying ESTALE on external mounts. */
+	if (error == 0) {
+		for (attempt = 0U; attempt <= SYSCALL_EXTERNAL_ESTALE_RETRIES;
+		     attempt++) {
+			error = namei_path_flags_at(context, path_copy,
+						    namei_flags, &path);
+			if (error != 0)
+				break;
+			external = syscall_mount_is_external(path.p_mount);
+			inode = path.p_inode;
+
+			/* A non-member owner cannot set the set-group-id bit. */
+			if (!inode_chmod_allowed(inode, cred)) {
+				error = EPERM;
+			} else {
+				error = inode_getattr(inode, &status);
+				if (error == 0) {
+					status.st_mode =
+					    (status.st_mode & S_IFMT) |
+					    (mode & 07777U);
+					if (!cred_is_superuser(cred) &&
+					    !cred_in_group(cred, inode->i_gid))
+						status.st_mode &=
+						    ~(mode_t)S_ISGID;
+					error = inode_setattr(inode, &status,
+							      INODE_ATTR_MODE);
+				}
+			}
+
+			path_release(&path);
+			if (error == ESTALE && external) {
+				if (attempt == SYSCALL_EXTERNAL_ESTALE_RETRIES) {
+					error = ENOENT;
+					break;
+				}
+
+				continue;
+			}
+
+			break;
 		}
 	}
 
-	/* Releases whichever handle resolved the file. */
-	if (by_fd) {
-		(void)file_close(file);
-	} else {
-		path_release(&path);
-		if (held != NULL)
-			(void)file_close(held);
-	}
+	/* Releases the path buffer and lookup context. */
+	kern_path_buffer_put(path_copy);
+	syscall_context_release(&temporary, held);
+	if (held != NULL)
+		(void)file_close(held);
 
 	/* Reports the outcome of the call. */
 	if (error != 0)
@@ -7594,14 +8601,19 @@ sys_chown_common(
 	int flags)
 {
 	struct process *process;
+	struct cwdinfo temporary;
+	struct cwdinfo *context;
 	struct file *file;
 	struct file *held;
 	struct path path;
 	struct inode *inode;
 	struct stat status;
+	char *path_copy;
+	unsigned attempt;
 	unsigned mask;
 	unsigned namei_flags;
 	int by_fd;
+	int external;
 	int error;
 	const struct ucred *cred;
 
@@ -7609,7 +8621,6 @@ sys_chown_common(
 	cred = cred_current();
 	file = NULL;
 	held = NULL;
-	mask = 0;
 	by_fd = fd >= 0;
 
 	if (process == NULL ||
@@ -7617,9 +8628,7 @@ sys_chown_common(
 	    (flags & ~AT_SYMLINK_NOFOLLOW) != 0)
 		return -EINVAL;
 
-	/* Finds the inode by descriptor or by path. */
-
-	/* Releases whichever handle resolved the file. */
+	/* Descriptor-based fchown works on the outer inode without ESTALE retry. */
 	if (by_fd) {
 		file = filedesc_get_ref(process->fd, fd);
 		if (file == NULL || file->f_inode == NULL) {
@@ -7628,59 +8637,128 @@ sys_chown_common(
 			return -EBADF;
 		}
 
-		/* Resolves the file from the path when no descriptor was given. */
 		inode = file->f_inode;
-	} else {
-		if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
-			namei_flags = NAMEI_NOFOLLOW_FINAL;
-		else
-			namei_flags = 0;
-		error = sys_resolve_path_at(process, dirfd, pathname, namei_flags,
-			&path, &held);
+		mask = 0;
+		error = vfs_may_chown(inode, cred, uid, gid);
+		if (error == 0) {
+			error = inode_getattr(inode, &status);
+			if (error == 0 && uid != (uid_t)-1) {
+				status.st_uid = uid;
+				mask |= INODE_ATTR_UID;
+			}
+
+			if (error == 0 && gid != (gid_t)-1) {
+				status.st_gid = gid;
+				mask |= INODE_ATTR_GID;
+			}
+
+			if (error == 0 &&
+			    (status.st_mode & (S_ISUID | S_ISGID)) != 0 &&
+			    (!cred_is_superuser(cred) || uid != (uid_t)-1 ||
+			     gid != (gid_t)-1)) {
+				status.st_mode &= ~(mode_t)(S_ISUID | S_ISGID);
+				mask |= INODE_ATTR_MODE;
+			}
+
+			if (error == 0 && mask != 0)
+				error = inode_setattr(inode, &status, mask);
+		}
+
+		(void)file_close(file);
 		if (error != 0)
 			return -error;
-		inode = path.p_inode;
+
+		/* Succeeded. */
+		return 0;
 	}
 
-	/* Applies the requested ids and clears set-id where required. */
-	error = vfs_may_chown(inode, cred, uid, gid);
+	if (process->cwdi == NULL)
+		return -EINVAL;
+	if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
+		namei_flags = NAMEI_NOFOLLOW_FINAL;
+	else
+		namei_flags = 0;
+
+	/* Copies the user path and resolves the lookup context once. */
+	path_copy = kern_path_buffer_get();
+	if (path_copy == NULL)
+		return -ENOMEM;
+	error = copyinstr(pathname, path_copy, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error == 0 && path_copy[0] == '/') {
+		context = process->cwdi;
+	} else if (error == 0) {
+		error = syscall_context_at(process, dirfd, &temporary, &context,
+		    &held);
+	}
+
+	/* Resolves the path and applies ownership, retrying ESTALE on external mounts. */
 	if (error == 0) {
-		error = inode_getattr(inode, &status);
-		if (error == 0 && uid != (uid_t)-1) {
-			status.st_uid = uid;
-			mask |= INODE_ATTR_UID;
-		}
+		for (attempt = 0U; attempt <= SYSCALL_EXTERNAL_ESTALE_RETRIES;
+		     attempt++) {
+			mask = 0;
+			error = namei_path_flags_at(context, path_copy,
+						    namei_flags, &path);
+			if (error != 0)
+				break;
+			external = syscall_mount_is_external(path.p_mount);
+			inode = path.p_inode;
 
-		if (error == 0 && gid != (gid_t)-1) {
-			status.st_gid = gid;
-			mask |= INODE_ATTR_GID;
-		}
+			/* Applies the requested ids and clears set-id where required. */
+			error = vfs_may_chown(inode, cred, uid, gid);
+			if (error == 0) {
+				error = inode_getattr(inode, &status);
+				if (error == 0 && uid != (uid_t)-1) {
+					status.st_uid = uid;
+					mask |= INODE_ATTR_UID;
+				}
 
-		/*
-		 * A successful unprivileged chown clears set-id even when
-		 * both requested IDs are unchanged (or both are the -1
-		 * sentinel).  A privileged caller retains the historical
-		 * behavior of clearing on an explicit ownership request.
-		 */
-		if (error == 0 && (status.st_mode & (S_ISUID | S_ISGID)) != 0 &&
-		    (!cred_is_superuser(cred) || uid != (uid_t)-1 ||
-		     gid != (gid_t)-1)) {
-			status.st_mode &= ~(mode_t)(S_ISUID | S_ISGID);
-			mask |= INODE_ATTR_MODE;
-		}
+				if (error == 0 && gid != (gid_t)-1) {
+					status.st_gid = gid;
+					mask |= INODE_ATTR_GID;
+				}
 
-		if (error == 0 && mask != 0)
-			error = inode_setattr(inode, &status, mask);
+				/*
+				 * A successful unprivileged chown clears set-id
+				 * even when both requested IDs are unchanged
+				 * (or both are the -1 sentinel).  A privileged
+				 * caller retains clearing on an explicit
+				 * ownership request.
+				 */
+				if (error == 0 &&
+				    (status.st_mode & (S_ISUID | S_ISGID)) != 0 &&
+				    (!cred_is_superuser(cred) ||
+				     uid != (uid_t)-1 ||
+				     gid != (gid_t)-1)) {
+					status.st_mode &=
+					    ~(mode_t)(S_ISUID | S_ISGID);
+					mask |= INODE_ATTR_MODE;
+				}
+
+				if (error == 0 && mask != 0) {
+					error = inode_setattr(inode, &status,
+							      mask);
+				}
+			}
+
+			path_release(&path);
+			if (error == ESTALE && external) {
+				if (attempt == SYSCALL_EXTERNAL_ESTALE_RETRIES) {
+					error = ENOENT;
+					break;
+				}
+
+				continue;
+			}
+
+			break;
+		}
 	}
 
-	/* Releases whichever handle resolved the file. */
-	if (by_fd) {
-		(void)file_close(file);
-	} else {
-		path_release(&path);
-		if (held != NULL)
-			(void)file_close(held);
-	}
+	/* Releases the path buffer and lookup context. */
+	kern_path_buffer_put(path_copy);
+	syscall_context_release(&temporary, held);
+	if (held != NULL)
+		(void)file_close(held);
 
 	/* Reports the outcome of the call. */
 	if (error != 0)
@@ -7712,15 +8790,20 @@ sys_utimens_common(
 	int flags)
 {
 	struct process *process;
+	struct cwdinfo temporary;
+	struct cwdinfo *context;
 	struct file *file;
 	struct file *held;
 	struct path path;
 	struct inode *inode;
 	struct stat status;
 	struct timespec times[2];
+	char *path_copy;
+	unsigned attempt;
 	unsigned mask;
 	unsigned namei_flags;
 	int by_fd;
+	int external;
 	int explicit_time;
 	int error;
 	const struct ucred *cred;
@@ -7730,9 +8813,7 @@ sys_utimens_common(
 	cred = cred_current();
 	file = NULL;
 	held = NULL;
-	mask = 0;
 	by_fd = fd >= 0;
-	explicit_time = 0;
 
 	if (process == NULL ||
 	    cred == NULL ||
@@ -7753,7 +8834,7 @@ sys_utimens_common(
 			return -EINVAL;
 	}
 
-	/* Finds the inode by descriptor or by path. */
+	/* Descriptor-based futimens works on the outer inode without ESTALE retry. */
 	if (by_fd) {
 		file = filedesc_get_ref(process->fd, fd);
 		if (file == NULL || file->f_inode == NULL) {
@@ -7762,62 +8843,133 @@ sys_utimens_common(
 			return -EBADF;
 		}
 
-		/* Resolves the file from the path when no descriptor was given. */
 		inode = file->f_inode;
-	} else {
-		if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
-			namei_flags = NAMEI_NOFOLLOW_FINAL;
-		else
-			namei_flags = 0;
-		error = sys_resolve_path_at(process, dirfd, pathname, namei_flags,
-			&path, &held);
+		mask = 0;
+		explicit_time = 0;
+		error = inode_getattr(inode, &status);
+		if (error == 0 && times[0].tv_nsec != UTIME_OMIT) {
+			if (times[0].tv_nsec == UTIME_NOW) {
+				mask |= INODE_ATTR_ATIME_NOW;
+			} else {
+				status.st_atim = times[0];
+				mask |= INODE_ATTR_ATIME;
+				explicit_time = 1;
+			}
+		}
+
+		if (error == 0 && times[1].tv_nsec != UTIME_OMIT) {
+			if (times[1].tv_nsec == UTIME_NOW) {
+				mask |= INODE_ATTR_MTIME_NOW;
+			} else {
+				status.st_mtim = times[1];
+				mask |= INODE_ATTR_MTIME;
+				explicit_time = 1;
+			}
+		}
+
+		if (error == 0 && mask != 0 &&
+		    !inode_chmod_allowed(inode, cred)) {
+			if (explicit_time)
+				error = EPERM;
+			else if (vfs_access(inode, cred, W_OK) != 0)
+				error = EACCES;
+		}
+
+		if (error == 0 && mask != 0)
+			error = inode_setattr(inode, &status, mask);
+		(void)file_close(file);
 		if (error != 0)
 			return -error;
-		inode = path.p_inode;
+
+		/* Succeeded. */
+		return 0;
 	}
 
-	/* Builds the attribute mask from the two timestamps. */
-	error = inode_getattr(inode, &status);
-	if (error == 0 && times[0].tv_nsec != UTIME_OMIT) {
-		if (times[0].tv_nsec == UTIME_NOW) {
-			mask |= INODE_ATTR_ATIME_NOW;
-		} else {
-			status.st_atim = times[0];
-			mask |= INODE_ATTR_ATIME;
-			explicit_time = 1;
+	if (process->cwdi == NULL)
+		return -EINVAL;
+	if ((flags & AT_SYMLINK_NOFOLLOW) != 0)
+		namei_flags = NAMEI_NOFOLLOW_FINAL;
+	else
+		namei_flags = 0;
+
+	/* Copies the user path and resolves the lookup context once. */
+	path_copy = kern_path_buffer_get();
+	if (path_copy == NULL)
+		return -ENOMEM;
+	error = copyinstr(pathname, path_copy, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error == 0 && path_copy[0] == '/') {
+		context = process->cwdi;
+	} else if (error == 0) {
+		error = syscall_context_at(process, dirfd, &temporary, &context,
+		    &held);
+	}
+
+	/* Resolves the path and applies times, retrying ESTALE on external mounts. */
+	if (error == 0) {
+		for (attempt = 0U; attempt <= SYSCALL_EXTERNAL_ESTALE_RETRIES;
+		     attempt++) {
+			mask = 0;
+			explicit_time = 0;
+			error = namei_path_flags_at(context, path_copy,
+						    namei_flags, &path);
+			if (error != 0)
+				break;
+			external = syscall_mount_is_external(path.p_mount);
+			inode = path.p_inode;
+
+			/* Builds the attribute mask from the two timestamps. */
+			error = inode_getattr(inode, &status);
+			if (error == 0 && times[0].tv_nsec != UTIME_OMIT) {
+				if (times[0].tv_nsec == UTIME_NOW) {
+					mask |= INODE_ATTR_ATIME_NOW;
+				} else {
+					status.st_atim = times[0];
+					mask |= INODE_ATTR_ATIME;
+					explicit_time = 1;
+				}
+			}
+
+			/* Adds the modification time to the mask, as an explicit time or as now. */
+			if (error == 0 && times[1].tv_nsec != UTIME_OMIT) {
+				if (times[1].tv_nsec == UTIME_NOW) {
+					mask |= INODE_ATTR_MTIME_NOW;
+				} else {
+					status.st_mtim = times[1];
+					mask |= INODE_ATTR_MTIME;
+					explicit_time = 1;
+				}
+			}
+
+			/* An explicit time needs ownership; "now" needs write access. */
+			if (error == 0 && mask != 0 &&
+			    !inode_chmod_allowed(inode, cred)) {
+				if (explicit_time)
+					error = EPERM;
+				else if (vfs_access(inode, cred, W_OK) != 0)
+					error = EACCES;
+			}
+
+			if (error == 0 && mask != 0)
+				error = inode_setattr(inode, &status, mask);
+			path_release(&path);
+			if (error == ESTALE && external) {
+				if (attempt == SYSCALL_EXTERNAL_ESTALE_RETRIES) {
+					error = ENOENT;
+					break;
+				}
+
+				continue;
+			}
+
+			break;
 		}
 	}
 
-	/* Adds the modification time to the mask, as an explicit time or as now. */
-	if (error == 0 && times[1].tv_nsec != UTIME_OMIT) {
-		if (times[1].tv_nsec == UTIME_NOW) {
-			mask |= INODE_ATTR_MTIME_NOW;
-		} else {
-			status.st_mtim = times[1];
-			mask |= INODE_ATTR_MTIME;
-			explicit_time = 1;
-		}
-	}
-
-	/* An explicit time needs ownership; "now" needs write access. */
-	if (error == 0 && mask != 0 &&
-	    !inode_chmod_allowed(inode, cred)) {
-		if (explicit_time)
-			error = EPERM;
-		else if (vfs_access(inode, cred, W_OK) != 0)
-			error = EACCES;
-	}
-
-	/* Applies the timestamps and releases whichever handle resolved the file. */
-	if (error == 0 && mask != 0)
-		error = inode_setattr(inode, &status, mask);
-	if (by_fd) {
-		(void)file_close(file);
-	} else {
-		path_release(&path);
-		if (held != NULL)
-			(void)file_close(held);
-	}
+	/* Releases the path buffer and lookup context. */
+	kern_path_buffer_put(path_copy);
+	syscall_context_release(&temporary, held);
+	if (held != NULL)
+		(void)file_close(held);
 
 	/* Reports the outcome of the call. */
 	if (error != 0)
@@ -9319,7 +10471,9 @@ sys_sigreturn_call(
 	unsigned long irq;
 	unsigned index;
 	int restart;
+	int copy_again;
 	int error;
+	enum signal_fatal fatal;
 
 	/* Refuses a return without a token, a context or a handler to leave. */
 	if (curthread == NULL ||
@@ -9339,7 +10493,22 @@ sys_sigreturn_call(
 
 	/* Reads the context the handler hands back. */
 	level = &curthread->signal_levels[index];
-	error = copyin(args[1], &context, sizeof(context));
+
+	/* The copy waits for memory as long as it takes, counted from here. */
+	curthread->vm_shortage_slept = 0;
+	do {
+		error = copyin(args[1], &context, sizeof(context));
+		copy_again = signal_copy_again(error, &fatal);
+	} while (copy_again != 0);
+
+	/*
+	 * A kill that ended the wait for memory ends the process here: another
+	 * thread may have taken it by the time the call returns.
+	 */
+	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+
+	/* A context that cannot be read leaves the handler level as it is. */
 	if (error != 0)
 		return -error;
 
@@ -11709,6 +12878,10 @@ kernel_syscall_handler(
 	syscall_restart_state_begin(thread);
 	process_cred_sync(thread);
 
+	/* The call's waits for memory are counted from here. */
+	if (thread != NULL)
+		thread->vm_shortage_slept = 0;
+
 	/*
 	 * Runs the handler, redispatching after a sigreturn, a transparent stop,
 	 * or a signal that another thread took.
@@ -11742,6 +12915,9 @@ kernel_syscall_handler(
 			    sizeof(dispatch_args));
 			thread->syscall_redispatch_valid = 0;
 			syscall_restart_state_begin(thread);
+
+			/* The handler ran in user mode: the call made again counts its waits anew. */
+			thread->vm_shortage_slept = 0;
 			continue;
 		}
 

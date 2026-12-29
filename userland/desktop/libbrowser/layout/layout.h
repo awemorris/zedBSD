@@ -67,13 +67,20 @@ enum layout_box_kind {
 };
 
 /*
+ * Special mask_layer value for layout_image_lookup: asks whether the element's
+ * picture is missing or failed (*density receives 1.0f when broken and 0.0f
+ * otherwise; the call always returns NULL).
+ */
+#define LAYOUT_IMAGE_BROKEN	(-1)
+
+/*
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
- */
-/*
- * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of
- * element that has none other than 1).  mask_layer is the number of the style's mask layer a <mask> element is asked for
- * (0 for any other element).
+ *
+ * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the
+ * element has no picture, or for a kind of element that has none other than 1).
+ * mask_layer is the number of the style's mask layer a <mask> element is asked
+ * for (0 for any other element, or LAYOUT_IMAGE_BROKEN to query broken state).
  */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 
@@ -267,6 +274,32 @@ struct layout_margin_collapse {
 	layout_unit neg;
 };
 
+/*
+ * How many min-content widths a box keeps.  A ratio box is measured in turn with
+ * its ratio and with it set aside, and a keyword limit sets a box's limits aside
+ * for one measurement; were fewer kept, each would measure another's away, at
+ * every level of a nest.
+ */
+#define LAYOUT_KEPT_NARROW	3
+
+/*
+ * A min-content width a box was measured to have, with what it was measured
+ * under: the box's own sizes that the measurement keeps, its box-sizing and
+ * aspect-ratio, and the containing block's height.  box is the box's own width
+ * as the measurement left it (a table's is at least its columns' least).
+ */
+struct layout_kept_narrow {
+	int known;
+	layout_unit width;
+	struct css_length sizes[5];
+	int sizing;
+	float ratio;
+	layout_unit containing;
+	int definite;
+	int indefinite;
+	layout_unit box;
+};
+
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -288,18 +321,10 @@ struct layout_memo_out {
 	layout_unit table_caption_top;
 	layout_unit table_caption_bottom;
 	/*
-	 * The narrowest width of the content and what it was measured under (layout_box.min_content and after): a layout
+	 * The narrowest width of the content and what it was measured under (layout_box.min_content[0]): a layout
 	 * that shrinks the box to fit measures it, and the width an aspect-ratio carries over is floored by it.
 	 */
-	layout_unit min_content;
-	int min_content_known;
-	struct css_length min_content_sizes[5];
-	int min_content_sizing;
-	float min_content_ratio;
-	layout_unit min_content_containing;
-	int min_content_definite;
-	int min_content_indefinite;
-	layout_unit min_content_box;
+	struct layout_kept_narrow min_content;
 	/* Whether the layout was recorded for a later tree (layout_reuse_record), so that a later tree may put it back. */
 	int recorded;
 };
@@ -710,6 +735,8 @@ struct layout_box {
 	const struct img_bitmap *image;
 	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
 	float image_density;
+	/* Nonzero when a box stands for a broken image (1 in standards mode, 2 in quirks mode). */
+	unsigned char broken;
 
 	/*
 	 * A form control's box (control.c): its kind (DOM_CONTROL_*, NONE for
@@ -827,25 +854,14 @@ struct layout_box {
 	struct layout_kept_width max_content[LAYOUT_KEPT_WIDTHS];
 
 	/*
-	 * The width of the box's content laid out in no room (its min-content
-	 * width before a flex row's sum of its items), once it has been
-	 * measured, with what it was measured under: the box's own sizes that
-	 * the measurement keeps, its aspect-ratio and the containing block's
-	 * height.  Nested
+	 * The widths of the box's content laid out in no room (its min-content
+	 * width before a flex row's sum of its items), once measured, the last
+	 * measured or used first.  The first is the one read.  Nested
 	 * shrink-to-fit boxes each measure their content again while their
-	 * ancestors are measured; without the kept width that is exponential in
+	 * ancestors are measured; without the kept widths that is exponential in
 	 * their depth.
 	 */
-	layout_unit min_content;
-	int min_content_known;
-	struct css_length min_content_sizes[5];
-	int min_content_sizing;
-	float min_content_ratio;
-	layout_unit min_content_containing;
-	int min_content_definite;
-	int min_content_indefinite;
-	/* The box's own width as that measurement left it (a table's is at least its columns' least). */
-	layout_unit min_content_box;
+	struct layout_kept_narrow min_content[LAYOUT_KEPT_NARROW];
 	/* Set when the width is measured or taken; a flex container's record of an item clears it before a layout of the item, to tell whether that layout measures it. */
 	unsigned char min_content_asked;
 

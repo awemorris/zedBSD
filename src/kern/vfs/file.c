@@ -211,6 +211,9 @@ extern void disk_cache_release(struct disk *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 extern void io_error_snapshot(struct io_error_state *, struct io_error_snapshot *) __attribute__((weak));
 extern int io_error_observe(const struct io_error_snapshot *, volatile uint64_t *) __attribute__((weak));
+extern void io_error_told(struct io_error_state *, uint64_t) __attribute__((weak));
+extern uint64_t io_error_open(struct io_error_state *) __attribute__((weak));
+extern int io_error_passes(int) __attribute__((weak));
 extern int writeback_mount_admit(struct mount *, struct writeback_ticket *) __attribute__((weak));
 extern void writeback_pressure(struct writeback_budget *) __attribute__((weak));
 extern void writeback_ticket_release(struct writeback_ticket *) __attribute__((weak));
@@ -291,6 +294,7 @@ static int file_openat_once(struct cwdinfo *context, const struct ucred *cred, c
 static int file_open_lookup_or_create(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct path *found, int *created, int *external_stale);
 static int file_openat_common(struct cwdinfo *context, const struct ucred *cred, const char *path, int flags, mode_t mode, struct file **result, int exec_image);
 static int file_open_create_locked(const struct path *parent, const struct componentname *last, const struct ucred *cred, int flags, mode_t mode, struct path *found);
+static void file_init_error_cursors(struct file *file);
 
 /*
  * Reserves fixed-size formatting through an existing FAT file description.
@@ -739,6 +743,9 @@ file_openat_once(
 		return 0;
 	}
 
+	/* Starts error cursors past failures already reported to another opener. */
+	file_init_error_cursors(file);
+
 	*file_owned = 0;
 	*result = file;
 	return 0;
@@ -836,6 +843,9 @@ file_open_resolved_class(
 		*result = substitute;
 		return 0;
 	}
+
+	/* Starts error cursors past failures already reported to another opener. */
+	file_init_error_cursors(file);
 
 	*result = file;
 	return 0;
@@ -3514,6 +3524,7 @@ file_fsync(
 	struct io_error_snapshot snapshot;
 	int error;
 	int observed;
+	int passes;
 
 	/* Serializes one open-description drain and its error acknowledgement. */
 	if (file == NULL)
@@ -3567,9 +3578,12 @@ file_fsync(
 	if (error == 0)
 		error = file_fsync_backend_locked(file);
 
-	/* Records storage failures without converting unsupported operations to history. */
+	/* Records storage failures without converting unsupported or passing errors to history. */
+	passes = 0;
+	if (error != 0 && io_error_passes != NULL)
+		passes = io_error_passes(error);
 	if (inode != NULL && error != 0 && error != EINVAL && error != EBADF &&
-	    error != EOPNOTSUPP && io_error_record != NULL) {
+	    error != EOPNOTSUPP && !passes && io_error_record != NULL) {
 		io_error_record(&inode->i_write_error, error);
 		if (inode->i_mount != NULL)
 			io_error_record(&inode->i_mount->m_write_error, error);
@@ -3580,6 +3594,8 @@ file_fsync(
 		io_error_snapshot(&inode->i_write_error, &snapshot);
 		if (error == 0 || error == snapshot.error) {
 			observed = io_error_observe(&snapshot, &file->f_write_error_cursor);
+			if (observed != 0 && io_error_told != NULL)
+				io_error_told(&inode->i_write_error, snapshot.sequence);
 			if (error == 0)
 				error = observed;
 		}
@@ -3591,6 +3607,8 @@ file_fsync(
 		io_error_snapshot(&inode->i_mount->m_metadata_error, &snapshot);
 		if (error == 0 || error == snapshot.error) {
 			observed = io_error_observe(&snapshot, &file->f_metadata_error_cursor);
+			if (observed != 0 && io_error_told != NULL)
+				io_error_told(&inode->i_mount->m_metadata_error, snapshot.sequence);
 			if (error == 0)
 				error = observed;
 		}
@@ -4545,6 +4563,38 @@ file_free(
 	file_pool_put(file);
 }
 
+/*
+ * Sets a newly opened file's error cursors to the failures already told to
+ * some open file description.  Runs after f_ops->open so stacking filesystems
+ * that redirect f_vm_inode to an underlying inode initialize from that inode.
+ */
+static void
+file_init_error_cursors(
+	struct file *file)
+{
+	struct inode *inode;
+	uint64_t seen;
+
+	/* Leaves zero cursors when the failure ledger is not linked in. */
+	if (io_error_open == NULL)
+		return;
+
+	/* Leaves zero cursors for a file with no backing inode. */
+	inode = file_vm_inode(file);
+	if (inode == NULL)
+		return;
+
+	/* Skips file write-back failures another description has already reported. */
+	seen = io_error_open(&inode->i_write_error);
+	atomic_u64_store_release(&file->f_write_error_cursor, seen);
+
+	/* Skips mount metadata failures another description has already reported. */
+	if (inode->i_mount != NULL) {
+		seen = io_error_open(&inode->i_mount->m_metadata_error);
+		atomic_u64_store_release(&file->f_metadata_error_cursor, seen);
+	}
+}
+
 /* Tests whether an operation carries its own offset. */
 static int
 file_io_is_positional(
@@ -4759,9 +4809,17 @@ file_io_allocation_undo(
 	if (inode == NULL || inode->i_op == NULL || inode->i_op->truncate == NULL)
 		return;
 	error = inode->i_op->truncate(inode, old_size);
-	if (error != 0)
+	if (error != 0) {
 		kern_logf("file: a write that failed after allocating could not cut its file back (error %d)\n",
 		    error);
+
+		/*
+		 * The file ends where it did all the same, so that no block the
+		 * write never filled lies inside it.
+		 */
+		if (inode->i_size > old_size)
+			inode->i_size = old_size;
+	}
 }
 
 /*

@@ -22,6 +22,7 @@
 
 #ifndef _WIN32
 #include <pthread.h>
+#include <sys/types.h>
 #endif
 #include <stddef.h>
 
@@ -118,5 +119,13 @@ int keiui_thread_start(void *(*run)(void *), void *argument);
 int keiui_thread_start_joined(void *(*run)(void *), void *argument, keiui_thread_id *thread);
 void keiui_thread_join(keiui_thread_id thread);
 void keiui_thread_name(const char *name);
+
+#ifndef _WIN32
+/*
+ * The effective user of the peer on a connected local socket (platform-posix.c
+ * only; Windows has no POSIX user IDs).  Returns 0 or an errno value.
+ */
+int keiui_peer_uid(int descriptor, uid_t *uid);
+#endif
 
 #endif

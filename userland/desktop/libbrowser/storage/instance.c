@@ -29,6 +29,7 @@
 #include "net/net.h"
 #include "page/page.h"
 #include "pdf/pdf-view.h"
+#include "view/opener.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -419,6 +420,17 @@ instance_make(
 		}
 	}
 
+	/* Its registry of top-level windows and cross-window queues. */
+	error = view_openers_create(&made->openers);
+	if (error != 0) {
+		net_cache_close(made->cache);
+		wb_storage_queue_close(made->queue);
+		net_cookie_jar_close(made->cookies);
+		wb_mutex_destroy(&made->storage_lock);
+		free(made);
+		return error;
+	}
+
 	/* Succeeded: the instance is made. */
 	*instance = made;
 	return 0;
@@ -430,6 +442,9 @@ instance_free(
 	struct browser_instance *instance)
 {
 	size_t i;
+
+	/* localStorage areas with unsaved changes are tried once more (an unread one reads and merges first) before the queue closes. */
+	page_storage_flush(instance);
 
 	/* The cache's index record, if a use changed it, is queued before the queue is closed. */
 	net_cache_close(instance->cache);
@@ -446,5 +461,6 @@ instance_free(
 	page_storage_release(&instance->storage_areas);
 	wb_vector_release(&instance->storage_areas);
 	wb_mutex_destroy(&instance->storage_lock);
+	view_openers_destroy(instance->openers);
 	free(instance);
 }

@@ -27,6 +27,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,8 @@
 
 static void set_flags(int descriptor);
 static int peer_uid(int descriptor, uid_t *uid);
+static int64_t timespec_ms(const struct timespec *now);
+static int expire_frames(struct ac_store *store, const struct timespec *now);
 static void accept_client(struct ac_store *store);
 static void close_client(struct ac_store *store, struct ac_connection *connection);
 static void close_broken(struct ac_store *store);
@@ -80,6 +83,7 @@ ac_store_run(
 	size_t count;
 	size_t i;
 	int timeout;
+	int live_timeout;
 	int status;
 	int error;
 
@@ -111,11 +115,17 @@ ac_store_run(
 
 	/* One round for each event. */
 	for (;;) {
-		/* Forgets the users gone long enough, and waits no longer than the next one. */
+		/* Closes timed-out partial frames, forgets idle users, and picks the soonest poll timeout. */
 		status = clock_gettime(CLOCK_MONOTONIC, &now);
 		timeout = -1;
-		if (status == 0)
-			timeout = ac_live_expire(&store, &now);
+		if (status == 0) {
+			timeout = expire_frames(&store, &now);
+			live_timeout = ac_live_expire(&store, &now);
+			if (live_timeout >= 0 && (timeout < 0 || live_timeout < timeout))
+				timeout = live_timeout;
+		}
+
+		/* Shortens poll when queued worker jobs are retrying submission. */
 		timeout = ac_refresh_poll_timeout(&store, timeout);
 
 		/* The listener, the starting process's pipe, every client, and every running worker job socket. */
@@ -296,19 +306,6 @@ peer_uid(
 	int descriptor,
 	uid_t *uid)
 {
-#ifdef __linux__
-	struct ucred credentials;
-	socklen_t size;
-	int status;
-
-	/* Linux (the host tests): SO_PEERCRED. */
-	size = sizeof(credentials);
-	status = getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size);
-	if (status != 0)
-		return errno;
-	*uid = credentials.uid;
-	return 0;
-#else
 	gid_t gid;
 	int status;
 
@@ -319,7 +316,60 @@ peer_uid(
 
 	/* Succeeded: the user. */
 	return 0;
-#endif
+}
+
+/* Converts a CLOCK_MONOTONIC timestamp to milliseconds. */
+static int64_t
+timespec_ms(
+	const struct timespec *now)
+{
+	/* Combines whole seconds and whole milliseconds. */
+	return (int64_t)now->tv_sec * 1000 + (int64_t)(now->tv_nsec / 1000000L);
+}
+
+/*
+ * Closes clients whose incomplete frame exceeded AC_FRAME_MS, and returns the
+ * milliseconds until the next partial frame expires, or -1 when none is open.
+ */
+static int
+expire_frames(
+	struct ac_store *store,
+	const struct timespec *now)
+{
+	struct ac_connection *connection;
+	int64_t now_ms;
+	int64_t elapsed;
+	int64_t left;
+	int next;
+	size_t i;
+
+	/* Scans every connected client currently holding an incomplete frame. */
+	now_ms = timespec_ms(now);
+	next = -1;
+	for (i = 0U; i < AC_CONNECTIONS_MAX; i++) {
+		connection = &store->connections[i];
+		if (connection->descriptor < 0 || connection->have == 0U || connection->frame_started < 0)
+			continue;
+
+		/* Closes the connection silently once its incomplete frame exceeds the limit. */
+		elapsed = now_ms - connection->frame_started;
+		if (elapsed < 0)
+			elapsed = 0;
+		if (elapsed >= (int64_t)AC_FRAME_MS) {
+			close_client(store, connection);
+			continue;
+		}
+
+		/* Tracks the soonest remaining deadline across all open partial frames. */
+		left = (int64_t)AC_FRAME_MS - elapsed;
+		if (left > (int64_t)INT_MAX)
+			left = (int64_t)INT_MAX;
+		if (next < 0 || (int)left < next)
+			next = (int)left;
+	}
+
+	/* Succeeded: returns the soonest remaining wait, or -1 when none is active. */
+	return next;
 }
 
 /* Takes one new client into a free slot, or closes it at once. */
@@ -408,6 +458,7 @@ close_client(
 	(void)close(connection->descriptor);
 	connection->descriptor = -1;
 	connection->have = 0;
+	connection->frame_started = 0;
 	connection->queued = 0;
 	connection->waiting_count = 0;
 	connection->listed = 0;
@@ -460,8 +511,11 @@ read_client(
 	struct ac_connection *connection)
 {
 	struct acp_header header;
+	struct timespec started;
 	size_t wanted;
 	ssize_t got;
+	int was_empty;
+	int clock_status;
 	int error;
 
 	/* The header first, then the rest of the frame it announces. */
@@ -474,6 +528,11 @@ read_client(
 		}
 		wanted = header.length;
 	}
+
+	/* Reads the next bytes of the current frame and notes whether it just started. */
+	was_empty = 0;
+	if (connection->have == 0U)
+		was_empty = 1;
 	got = read(connection->descriptor, connection->input + connection->have, wanted - connection->have);
 	if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
 		return;
@@ -482,6 +541,17 @@ read_client(
 		return;
 	}
 	connection->have += (size_t)got;
+
+	/* Notes when the first byte of this frame arrived; unreadable clock leaves it untimed. */
+	if (was_empty != 0) {
+		clock_status = clock_gettime(CLOCK_MONOTONIC, &started);
+		if (clock_status == 0)
+			connection->frame_started = timespec_ms(&started);
+		else
+			connection->frame_started = -1;
+	}
+
+	/* Waits until the whole header has arrived. */
 	if (connection->have < ACP_HEADER_SIZE)
 		return;
 
@@ -503,6 +573,7 @@ read_client(
 	op_run(store, connection, &header, connection->input + ACP_HEADER_SIZE, header.length - ACP_HEADER_SIZE);
 	pk_crypto_wipe(connection->input, header.length);
 	connection->have = 0;
+	connection->frame_started = 0;
 }
 
 /* Sends what waits for a client, as much as the socket takes. */

@@ -8,8 +8,10 @@
 /*
  * The table of the locked ranges of an address space (struct vm_lock_table
  * of struct vmspace): ranges sorted by address that never overlap, each with
- * what one of its pages is booked as.  The table takes no lock and knows
- * nothing of the commit accounting; its callers do both.
+ * what one of its pages is booked as.  The table takes no lock of its own
+ * and knows nothing of the commit accounting; its callers do both.  A record
+ * that keeps pages of an object gives them up through the object, which takes
+ * the object lock (object-internal.h).
  *
  * Internal VM API: used only between the files in src/kern/vm/.  Its
  * compatibility is not guaranteed and it may change at any time.  None of
@@ -22,6 +24,9 @@
 #include "kern/vmspace.h"
 #include <stddef.h>
 #include <stdint.h>
+
+/* A locked range may keep the pages of an object, which the table only names. */
+struct vm_object;
 
 /* The most ranges one table holds; a split at that number may add one. */
 #define VM_LOCK_RANGES_MAX	65536U
@@ -40,6 +45,19 @@ struct vm_lock_range {
 	unsigned charge;		/* pinned pages booked per page: 1 or 2 */
 	unsigned anon;			/* of those, already in the anonymous book: 0 or 1 */
 	struct vm_lock_range *next;	/* links records that are not in a table */
+
+	/*
+	 * The pages of an object the range keeps.  A record that has counted
+	 * any is in the object's tree (vm-lock-tree.h), and all the fields
+	 * below are written under the object's lock.
+	 */
+	struct vm_object *object;	/* whose pages it keeps, or NULL */
+	uint64_t offset;		/* of its first page in the object */
+	uint64_t counted;		/* bytes from the offset that are kept so far */
+	struct vm_lock_range *tree_left;	/* the object's tree */
+	struct vm_lock_range *tree_right;
+	uint64_t tree_end;		/* the highest end in the subtree */
+	unsigned tree_height;
 };
 
 /* What ranges are booked as: the sums over their pages. */

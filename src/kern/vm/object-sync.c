@@ -55,6 +55,7 @@ extern void *io_pool_borrow(size_t, size_t *) __attribute__((weak));
 extern void io_pool_release(void *) __attribute__((weak));
 extern int vmspace_object_page_revoke(struct vm_object_page *, uint32_t *) __attribute__((weak));
 extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
+extern int io_error_passes(int) __attribute__((weak));
 extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((weak));
 
 /*
@@ -67,7 +68,6 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  * at the record: the mount's next sync still reports the failure.
  */
 #define VM_OBJECT_SYNC_NO_BARRIER	0x10000000
-#define VM_OBJECT_SYNC_TRY		0x20000000
 #define VM_OBJECT_SYNC_RECORDED		0x40000000
 
 /* How many pages a pass passes over under one hold of the object lock. */
@@ -98,6 +98,13 @@ extern void cache_memory_get_stats(struct cache_memory_stats *) __attribute__((w
  */
 #define VM_OBJECT_SYNC_FAILING_MS	10000ULL
 #define VM_OBJECT_SYNC_FAILING_BRIEF_MS	1000ULL
+
+/*
+ * How long the failed files of one recorded mount sync pass outside a
+ * shutdown may take together, in milliseconds, before the pass stops and
+ * leaves the remaining files for the next sync.
+ */
+#define VM_OBJECT_SYNC_MOUNT_FAILING_MS	30000ULL
 
 /*
  * One walk of a shutdown over the files of a mount.
@@ -234,6 +241,27 @@ vm_object_sync_inode(
 }
 
 /*
+ * Writes back an inode's object for a caller nobody waits on, as the reaper
+ * of retired objects: a lack of memory is not recorded.
+ */
+int
+vm_object_sync_inode_background(
+	struct inode *inode)
+{
+	int error;
+
+	/* Writes everything back and makes it durable. */
+	error = sync_inode_flags(inode, NULL, 0, MS_SYNC | VM_OBJECT_SYNC_BACKGROUND);
+
+	/* Reports why the writeback failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Writes back the dirty pages of a range of an inode's object, without the
  * file's durability barrier: for a journal that has the data on the disk
  * before it seals the commit that makes new blocks reachable, and makes
@@ -284,8 +312,8 @@ vm_object_write_inode_range(
 	if (object == NULL)
 		return 0;
 
-	/* Writes the range back, without the barrier. */
-	flags = MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER;
+	/* Writes the range back, without the barrier; the journal that asks reads no failure. */
+	flags = MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_BACKGROUND;
 	if (try_lock)
 		flags |= VM_OBJECT_SYNC_TRY;
 	error = vm_object_sync_range_buffer(object, offset, size, flags, 0, 0, 0, NULL, 0);
@@ -327,9 +355,10 @@ vm_object_sync_inode_buffer(
 
 /*
  * Drains one inode with the sync flags given (MS_SYNC, and
- * VM_OBJECT_SYNC_NO_BARRIER or VM_OBJECT_SYNC_TRY).  With
- * VM_OBJECT_SYNC_TRY an inode whose I/O lock or object is busy is left as
- * it is and EBUSY reported, without recording a write-back error.
+ * VM_OBJECT_SYNC_NO_BARRIER, VM_OBJECT_SYNC_TRY or
+ * VM_OBJECT_SYNC_BACKGROUND).  With VM_OBJECT_SYNC_TRY an inode whose I/O
+ * lock or object is busy is left as it is and EBUSY reported, without
+ * recording a write-back error.
  */
 static int
 sync_inode_flags(
@@ -342,6 +371,7 @@ sync_inode_flags(
 	bool enabled;
 	int error;
 	uint64_t sequence;
+	int unrecorded;
 
 retry_lookup:
 	/* Holds the object as an operation, waiting out teardown and resize. */
@@ -410,8 +440,18 @@ retry_lookup:
 		return EBUSY;
 	}
 
-	/* Settles the idle object, then ends this sync's operation and reference. */
-	vm_object_sync_inode_end(object, error);
+	/*
+	 * Settles the idle object, then ends this sync's operation and
+	 * reference.  A lack of memory in a write-back nobody waits for keeps
+	 * the object for another pass without a record.
+	 */
+	unrecorded = 0;
+	if ((flags & VM_OBJECT_SYNC_BACKGROUND) != 0 && error == ENOMEM)
+		unrecorded = 1;
+	if (unrecorded)
+		vm_object_sync_inode_end_unrecorded(object, error);
+	else
+		vm_object_sync_inode_end(object, error);
 
 	/* Reports why the writeback failed. */
 	if (error != 0)
@@ -894,12 +934,14 @@ vm_object_writeback_mount(
 	/* Writes the files nobody is using now. */
 	busy = 0;
 	error = sync_mount_pass(mount, scratch, capacity,
-	    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY, &busy);
+	    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY |
+	    VM_OBJECT_SYNC_BACKGROUND, &busy);
 
 	/* Comes back for the files that were busy, waiting for them this time. */
 	if (busy != 0) {
 		second = sync_mount_pass(mount, scratch, capacity,
-		    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER, NULL);
+		    MS_SYNC | VM_OBJECT_SYNC_NO_BARRIER |
+		    VM_OBJECT_SYNC_BACKGROUND, NULL);
 		if (error == 0)
 			error = second;
 	}
@@ -961,8 +1003,10 @@ vm_object_mount_dirty_pages(
  * ones, when mount is NULL) published before it starts, with the sync
  * flags given.  A pass that may skip busy files (VM_OBJECT_SYNC_TRY) also
  * skips the objects with nothing to write and counts the busy files in
- * *busy.  A recorded pass that a shutdown's preparation makes takes the files
- * in its walk's order and tells the limit what it took.
+ * *busy.  A recorded pass outside a shutdown bounds the time spent on
+ * failing files and remembers where to resume on the next pass so every file
+ * is visited across calls.  A recorded pass that a shutdown's preparation
+ * makes takes the files in its walk's order and tells the limit what it took.
  */
 static int
 sync_mount_pass(
@@ -976,8 +1020,11 @@ sync_mount_pass(
 	struct vm_object *object;
 	struct inode *inode;
 	uint64_t cutoff;
+	uint64_t resume;
 	uint64_t cursor;
+	uint64_t upper;
 	uint64_t next;
+	uint64_t failing_ms;
 	unsigned long irq;
 	uint64_t started;
 	uint64_t took_ms;
@@ -985,25 +1032,57 @@ sync_mount_pass(
 	bool enabled;
 	unsigned what;
 	int lean;
+	int limited;
+	int wrapped;
 	int idle;
 	int ends;
 	int over;
 	int error;
 	int first_error;
 
-	/* Captures a finite publication frontier before any sleeping I/O. */
-	lean = (flags & VM_OBJECT_SYNC_TRY) != 0;
-	enabled = vm_object_registry_lock();
-	cutoff = object_registry_generation;
-	vm_object_registry_unlock(enabled);
-	cursor = 0;
-	first_error = 0;
-
 	/* A shutdown's preparation numbers its walk, which takes the files in its own order. */
+	lean = (flags & VM_OBJECT_SYNC_TRY) != 0;
 	kern_memset(&walk, 0, sizeof(walk));
 	walk.retries = 2;
 	if ((flags & VM_OBJECT_SYNC_RECORDED) != 0 && shutdown_limit_pass != NULL)
 		walk.number = shutdown_limit_pass(mount, &walk.retry_first);
+
+	/* A recorded pass outside a shutdown bounds the time spent on failing files. */
+	limited = 0;
+	if ((flags & VM_OBJECT_SYNC_RECORDED) != 0 && walk.number == 0)
+		limited = 1;
+
+	/* Captures a finite publication frontier and any resume point before sleeping I/O. */
+	enabled = vm_object_registry_lock();
+
+	cutoff = object_registry_generation;
+	resume = 0;
+	if (limited && mount != NULL)
+		resume = mount->m_sync_resume;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Discards a stale resume point at or past the captured frontier. */
+	if (resume >= cutoff)
+		resume = 0;
+
+	/*
+	 * A pass with a saved resume point below cutoff visits (resume, cutoff]
+	 * first and then (0, resume], visiting each published object at most once.
+	 */
+	if (resume != 0) {
+		cursor = resume;
+		upper = cutoff;
+		wrapped = 0;
+	} else {
+		cursor = 0;
+		upper = cutoff;
+		wrapped = 1;
+	}
+
+	/* Initializes the pass counters before inspecting any file. */
+	failing_ms = 0;
+	first_error = 0;
 
 	/*
 	 * Pins only the next inode, allowing each completed object to retire
@@ -1032,9 +1111,9 @@ sync_mount_pass(
 			}
 		} else {
 			for (object = shared_objects; object != NULL; object = object->next) {
-				/* Skips what this pass has done, or published too late. */
+				/* Skips what this pass has done, or outside this interval. */
 				if (object->registry_generation <= cursor ||
-				    object->registry_generation > cutoff ||
+				    object->registry_generation > upper ||
 				    object->registry_generation > next || object->inode == NULL)
 					continue;
 
@@ -1062,12 +1141,22 @@ sync_mount_pass(
 			}
 		}
 
-		/* Pins the chosen inode, and stops when none is left. */
+		/* Pins the chosen inode, wraps to the first interval, or stops when none is left. */
 		if (inode != NULL)
 			inode_ref(inode);
 		vm_object_registry_unlock(enabled);
-		if (inode == NULL)
+		if (inode == NULL) {
+			/* Wraps to the first interval once the tail past resume finishes. */
+			if (!wrapped) {
+				wrapped = 1;
+				cursor = 0;
+				upper = resume;
+				continue;
+			}
+
+			/* Ends the pass once every interval is exhausted. */
 			break;
+		}
 
 		/*
 		 * Retains the first failure while independent owners still get
@@ -1117,6 +1206,42 @@ sync_mount_pass(
 		if (error != 0 && first_error == 0)
 			first_error = error;
 
+		/*
+		 * A recorded pass outside a shutdown stops once failing files
+		 * have spent its budget, saving where to resume on the next pass.
+		 */
+		if (limited && error != 0) {
+			/* Adds the time spent on this failed file without overflowing. */
+			if (took_ms >= UINT64_MAX - failing_ms)
+				failing_ms = UINT64_MAX;
+			else
+				failing_ms += took_ms;
+
+			/* Ends the pass once failing files have used up the budget. */
+			if (failing_ms >= VM_OBJECT_SYNC_MOUNT_FAILING_MS) {
+				/* Records the last file examined so the next sync resumes past it. */
+				if (mount != NULL) {
+					enabled = vm_object_registry_lock();
+
+					mount->m_sync_resume = cursor;
+
+					vm_object_registry_unlock(enabled);
+				}
+
+				/* Logs once that this mount sync stopped short. */
+				mount_path = "none";
+				if (mount != NULL)
+					mount_path = mount->m_path;
+				kern_logf("vm: the sync of %s stopped after %llu ms of failing files (error %d)\n",
+					  mount_path,
+					  (unsigned long long)failing_ms,
+					  first_error);
+
+				/* Reports the first failure seen before the budget ran out. */
+				return first_error;
+			}
+		}
+
 		/* Says what the walk knows of the file it synced. */
 		if (walk.number != 0)
 			what = walk_marks(mount, cutoff, &walk, what, error);
@@ -1127,6 +1252,15 @@ sync_mount_pass(
 			over = shutdown_limit_file(mount, error, what);
 		if (over)
 			return first_error;
+	}
+
+	/* A full recorded pass resets the resume point so the next sync starts at the beginning. */
+	if (limited && mount != NULL) {
+		enabled = vm_object_registry_lock();
+
+		mount->m_sync_resume = 0;
+
+		vm_object_registry_unlock(enabled);
 	}
 
 	/* Reports the first failure. */
@@ -1661,6 +1795,10 @@ vm_object_sync_range_buffer(
 	int barrier;
 	int try_lock;
 	int recorded;
+	int unrecorded;
+	int background;
+	int passes;
+	int recorded_error;
 	int given_up;
 	int durable;
 	int lean;
@@ -1703,7 +1841,9 @@ vm_object_sync_range_buffer(
 	barrier = (flags & VM_OBJECT_SYNC_NO_BARRIER) == 0;
 	try_lock = (flags & VM_OBJECT_SYNC_TRY) != 0;
 	recorded = (flags & VM_OBJECT_SYNC_RECORDED) != 0;
-	flags &= ~(VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY | VM_OBJECT_SYNC_RECORDED);
+	background = (flags & VM_OBJECT_SYNC_BACKGROUND) != 0;
+	flags &= ~(VM_OBJECT_SYNC_NO_BARRIER | VM_OBJECT_SYNC_TRY | VM_OBJECT_SYNC_RECORDED |
+	    VM_OBJECT_SYNC_BACKGROUND);
 
 	/* Rejects a call that names no object to sync. */
 	if (object == NULL)
@@ -2162,9 +2302,6 @@ vm_object_sync_range_buffer(
 	/* Releases the pages, orphaning or retiring the ones a caller asked for. */
 	irq = spin_lock_irqsave(&object->lock);
 
-	if (first_error != 0)
-		vm_object_record_writeback_error_locked(object, first_error);
-
 	/* A barrier that went well covers what had gone clean before it. */
 	if (durable && object->settled < settling)
 		object->settled = settling;
@@ -2327,9 +2464,32 @@ vm_object_sync_range_buffer(
 		}
 	}
 
+	/*
+	 * Records the failure once page retirement has run, so the outcome is
+	 * strictly either: every unwritten page stayed dirty (a passing error
+	 * or background shortage is not recorded against the file or mount),
+	 * or dirty pages were given up (recorded as EIO if the error itself
+	 * would otherwise pass or go unrecorded, so the loss is never silent).
+	 */
+	unrecorded = 0;
+	if (background && first_error == ENOMEM)
+		unrecorded = 1;
+	recorded_error = first_error;
+	if (dropped != 0) {
+		passes = 0;
+		if (io_error_passes != NULL)
+			passes = io_error_passes(first_error);
+		if (first_error == 0 || passes || unrecorded) {
+			recorded_error = EIO;
+			unrecorded = 0;
+		}
+	}
+	if (recorded_error != 0 && !unrecorded)
+		vm_object_record_writeback_error_locked(object, recorded_error);
+
 	/* Keeps the loss for the msync() of a mapping, which reads no record. */
 	if (dropped != 0 && object->store_mapped != 0)
-		object->lost_error = first_error;
+		object->lost_error = recorded_error;
 
 	/* An object with nothing left to write starts its count of failed writes again. */
 	if (object->dirty_pages == NULL)
@@ -2376,9 +2536,10 @@ vm_object_sync_range_buffer(
  * A batch that fails for its own bytes, or that was taken in part before the
  * room ran out, does not keep the ones behind it from the disk: the pass goes
  * on until its failures have taken failing_limit_ms.  It reports the first
- * failure.  Every page of the pass before *written_end is on the volume or
- * marked as failed; it is 0 after any other failure, which leaves every page
- * as it was.
+ * failure; a batch refused for lack of room or quota whose pages are all
+ * written in smaller batches is not one.  Every page of the pass before
+ * *written_end is on the volume or marked as failed; it is 0 after any other
+ * failure, which leaves every page as it was.
  */
 static int
 write_dirty_pages(
@@ -2412,15 +2573,29 @@ write_dirty_pages(
 	uint64_t progress_now;
 	uint64_t pages_written;
 	uint64_t batch_start;
+	uint64_t batch_pages;
 	uint64_t failing_ms;
+	uint64_t split_end;
+	uint64_t remaining;
 	unsigned most;
 	unsigned limit;
 	unsigned narrowed;
+	unsigned split_limit;
+	unsigned split_max;
 	int batch_open;
 	int page_io;
 	int stored;
 	int partly;
+	int splitting;
+	int split_wrote;
+	int split_failed_before;
+	int split_retry;
+	int stop_pass;
+	int marked_failed;
+	int batch_failed_before;
+	int last_try;
 	int first_error;
+	int split_error;
 	int error;
 
 	/*
@@ -2462,7 +2637,16 @@ write_dirty_pages(
 	batch_start = 0;
 	batch_open = 0;
 	partly = 0;
+	splitting = 0;
+	split_end = 0;
+	split_limit = 0;
+	split_max = 0;
+	split_wrote = 0;
+	split_failed_before = 0;
+	marked_failed = 0;
+	batch_failed_before = 0;
 	first_error = 0;
+	split_error = 0;
 	failing_ms = 0;
 	progress_started = clock_ticks();
 	progress_now = progress_started;
@@ -2481,57 +2665,201 @@ write_dirty_pages(
 		 * how far the write-back has got once in a while, so that a
 		 * write-back that goes on can be told from one that is stuck.
 		 */
+		batch_pages = 0;
+		if (batch_open)
+			batch_pages = (position - batch_start) / PAGE_SIZE;
+
 		if (batch_open && error == 0) {
-			pages_written += (position - batch_start) / PAGE_SIZE;
+			pages_written += batch_pages;
 
 			/* A batch that was written ends a run of failed smaller writes. */
 			irq = spin_lock_irqsave(&object->lock);
 			object->write_fail_run = 0;
 			spin_unlock_irqrestore(&object->lock, irq);
+
+			/*
+			 * Inside an ENOSPC/EDQUOT split, a written sub-batch proves
+			 * this batch holds blocks on the volume: grow the local cap
+			 * back toward the original batch size and leave splitting
+			 * once the whole range has been covered.
+			 */
+			if (splitting) {
+				split_wrote = 1;
+				if (split_limit < split_max) {
+					if (split_limit > split_max / 2U)
+						split_limit = split_max;
+					else
+						split_limit *= 2U;
+				}
+				if (position >= split_end)
+					splitting = 0;
+			}
 		} else if (batch_open) {
-			/*
-			 * Notes the pages of the batch that failed, for the count of
-			 * their failures; a failure that says nothing of the medium
-			 * (memory, a busy or interrupted wait, no writer) is not
-			 * counted, nor is a device that did not answer in time or was
-			 * recovering its queues: that passes, and the pages are
-			 * written again later.  A device that is gone for good has its
-			 * mount's dirty pages discarded by the media's revocation
-			 * instead.
-			 */
-			if (error != ENOMEM &&
-			    error != EBUSY &&
-			    error != EAGAIN &&
-			    error != EINTR &&
-			    error != EACCES &&
-			    error != ETIMEDOUT &&
-			    error != ENXIO)
-				mark_write_failed(object, generation, batch_start, position, last_end, error, partly);
+			split_retry = 0;
+			stop_pass = 0;
 
-			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
-			if (first_error == 0 || error == EROFS)
-				first_error = error;
+			if ((error == ENOSPC || error == EDQUOT) && batch_pages >= 2U) {
+				/*
+				 * A multi-page batch refused for lack of space or quota
+				 * is split in place without marking or counting its pages,
+				 * so pages that already have blocks are still written.  The
+				 * refusal is not reported while every page of the batch may
+				 * still be written.
+				 */
+				split_retry = 1;
+			} else if (splitting && (error == ENOSPC || error == EDQUOT)) {
+				/*
+				 * A single page has no room: mark only this page (never
+				 * clearing write_limit across the rest of the pass) and
+				 * move on through the split range.
+				 */
+				mark_write_failed(object, generation, batch_start, position, position, error, 0);
+				marked_failed = 1;
+
+				/* A page marked as failed is a failure the caller has to hear of. */
+				if (first_error == 0)
+					first_error = error;
+
+				/* Notes a partial transfer as progress inside the split range. */
+				if (partly)
+					split_wrote = 1;
+
+				/* Leaves splitting once the entire original batch is covered. */
+				if (position >= split_end) {
+					splitting = 0;
+
+					/*
+					 * Not one page of the split range could be
+					 * written: lift write_limit on the rest of
+					 * the pass once, and stop only on a first-time
+					 * failure so previously failed hole groups can
+					 * advance in a single pass.
+					 */
+					if (!split_wrote) {
+						mark_write_failed(object, generation, split_end, split_end, last_end, error, 0);
+
+						/* Stops on a first-time all-hole batch; advances on a repeated one. */
+						if (!split_failed_before)
+							stop_pass = 1;
+					}
+				}
+			} else {
+				/*
+				 * Notes the pages of the batch that failed, for the count of
+				 * their failures; a failure that says nothing of the medium
+				 * (memory, a busy or interrupted wait, no writer) is not
+				 * counted, nor is a device that did not answer in time or was
+				 * recovering its queues: that passes, and the pages are
+				 * written again later.  A device that is gone for good has its
+				 * mount's dirty pages discarded by the media's revocation
+				 * instead.
+				 */
+				if (error != ENOMEM &&
+				    error != EBUSY &&
+				    error != EAGAIN &&
+				    error != EINTR &&
+				    error != EACCES &&
+				    error != ETIMEDOUT &&
+				    error != ENXIO) {
+					mark_write_failed(object, generation, batch_start, position, last_end, error, partly);
+					marked_failed = 1;
+				}
+
+				/*
+				 * Stops at a failure that is not of these bytes alone, except
+				 * past a batch of which a part was taken before the volume or
+				 * a quota ran out of room (the batches behind it may have
+				 * their blocks already), or past a batch whose leading page
+				 * already failed in an earlier pass (scattered holes advance
+				 * together).  A pass may go on only past a batch whose pages
+				 * are marked as failed, as the release of the pages cleans
+				 * every unmarked one before written_end.
+				 */
+				if (error != EIO && error != EFBIG &&
+				    !((partly || batch_failed_before) &&
+				      (error == ENOSPC || error == EDQUOT)))
+					stop_pass = 1;
+
+				/*
+				 * A pass that stops inside a split leaves pages refused for
+				 * lack of room unwritten, so that refusal came first.
+				 */
+				if (stop_pass && splitting && first_error == 0)
+					first_error = split_error;
+
+				/* Any other error ends splitting. */
+				splitting = 0;
+
+				/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
+				if (first_error == 0 || error == EROFS)
+					first_error = error;
+			}
 
 			/*
-			 * Stops at a failure that is not of these bytes alone, except
-			 * past a batch of which a part was taken before the volume or
-			 * a quota ran out of room: the batches behind it may have
-			 * their blocks already.  A pass may go on only past a batch
-			 * whose pages are marked as failed, as the release of the
-			 * pages cleans every unmarked one before written_end.
+			 * Whole-pass stop exit: *written_end = 0 leaves the range
+			 * before *written_end empty, so no unwritten, unmarked page
+			 * can be cleaned by the release loop.
 			 */
-			if (error != EIO && error != EFBIG &&
-			    !(partly && (error == ENOSPC || error == EDQUOT))) {
+			if (stop_pass) {
 				*written_end = 0;
 				break;
 			}
 
-			/* Leaves the rest for the next pass once the failures have taken long. */
+			/*
+			 * Measures the failed write and checks whether the pass
+			 * must still probe the leading page alone before stopping:
+			 * when a slow split refusal reaches the time limit with
+			 * nothing resolved yet, trying one page resolves at least
+			 * that page without marking pages that still have room.
+			 */
 			failing_ms += kern_ticks_to_ms(slow_report_ticks(progress_now, clock_ticks()));
-			if (failing_ms >= failing_limit_ms) {
-				*written_end = position;
+			last_try = 0;
+			if (split_retry && pages_written == 0 && !marked_failed)
+				last_try = 1;
+
+			/*
+			 * Time-limit exit: on a split retry, [batch_start, position)
+			 * has not been resolved yet, so *written_end stops at
+			 * batch_start (every page before batch_start was written or
+			 * marked failed); otherwise [batch_start, position) was just
+			 * marked failed, so every page before position is written or
+			 * marked failed.
+			 */
+			if (failing_ms >= failing_limit_ms && !last_try) {
+				if (split_retry) {
+					/* The refused pages stay unwritten, so the refusal is reported. */
+					if (first_error == 0)
+						first_error = error;
+
+					/* Keeps *written_end before the unresolved split retry. */
+					*written_end = batch_start;
+				} else {
+					*written_end = position;
+				}
+
 				break;
 			}
+
+			/* Enters or narrows the local split window and retries from batch_start. */
+			if (split_retry) {
+				if (!splitting) {
+					splitting = 1;
+					split_error = error;
+					split_end = position;
+					split_max = (unsigned)batch_pages;
+					split_wrote = 0;
+					split_failed_before = batch_failed_before;
+				}
+				split_limit = (unsigned)(batch_pages / 2U);
+
+				/* Probes only the leading page once the failure budget is spent. */
+				if (failing_ms >= failing_limit_ms)
+					split_limit = 1U;
+
+				position = batch_start;
+			}
+
+			/* Resets the batch error before the next iteration. */
 			error = 0;
 		}
 		batch_open = 0;
@@ -2565,6 +2893,12 @@ write_dirty_pages(
 			if (++skipped == VM_OBJECT_SYNC_SKIP_RUN)
 				break;
 		}
+
+		/*
+		 * Natural end of pass: every page in [first, last_end) was
+		 * visited and either written or marked failed before position
+		 * moved past it, so *written_end = last_end holds.
+		 */
 		if (page == NULL) {
 			spin_unlock_irqrestore(&object->lock, irq);
 			break;
@@ -2588,11 +2922,29 @@ write_dirty_pages(
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
 			stored = 1;
 
+		/* Remembers whether the leading page already failed in an earlier pass. */
+		batch_failed_before = 0;
+		if (page->write_failures != 0)
+			batch_failed_before = 1;
+
 		/* Limits the batch to what a write that failed before allows. */
 		most = (unsigned)(capacity / PAGE_SIZE);
 		if (run_pages != NULL)
 			most = VM_OBJECT_WRITE_RUN_PAGES;
 		limit = batch_limit(object, page, most);
+		if (splitting) {
+			/*
+			 * Bounds the sub-batch to the local split cap and to
+			 * the remainder of [batch_start, split_end).
+			 */
+			if (limit > split_limit)
+				limit = split_limit;
+			remaining = (split_end - batch_start) / PAGE_SIZE;
+			if (remaining == 0)
+				remaining = 1;
+			if (limit > remaining)
+				limit = (unsigned)remaining;
+		}
 		narrowed = page->write_limit;
 		spin_unlock_irqrestore(&object->lock, irq);
 
@@ -2943,9 +3295,10 @@ run_stored(
  * the pass up to last_end, so that a volume that fails for another reason is
  * not tried page by page.
  *
- * Smaller writes change only the size of a batch: every failed pass still
- * counts a failure against its batch's first page at least, and a page is
- * given up at its last one, so a volume that keeps refusing comes to an end.
+ * Smaller writes change only the size of a batch: every pass over a volume
+ * that keeps refusing writes at least one page or counts a failure against
+ * one, and a page is given up at its last failure, so such a volume comes to
+ * an end.
  */
 static void
 mark_write_failed(
@@ -3147,6 +3500,15 @@ record_failure(
 	struct vm_object *object,
 	int error)
 {
+	int passes;
+
+	/* A passing error says nothing was lost, so it does not overwrite an earlier failure. */
+	passes = 0;
+	if (io_error_passes != NULL)
+		passes = io_error_passes(error);
+	if (passes)
+		return;
+
 	/* A kernel without the records, or an object without a file, has nowhere to put it. */
 	if (object->inode != NULL && io_error_record != NULL) {
 		/* Records the failure against the file itself. */

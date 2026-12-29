@@ -43,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* How many of the latest messages of a folder are got the first time. */
 #define SYNC_LATEST		50U
@@ -55,6 +56,12 @@
 
 /* How long the thread waits before it tries an account that failed again, in ms. */
 #define SYNC_RETRY_MS		(5 * 60 * 1000)
+
+/* Failure message reported when an account's saved password could not be read. */
+#define SYNC_PASSWORDS_UNREAD_TEXT	"The saved passwords could not be read. Mail will try again."
+
+/* Failure message reported when an account has no saved password. */
+#define SYNC_PASSWORD_MISSING_TEXT	"The account has no saved password. Enter it in Edit Account."
 
 /*
  * One account as the thread keeps it: its settings, its session (open or
@@ -246,6 +253,7 @@ ml_sync_stop(
 		job = sync->jobs;
 		sync->jobs = job->next;
 		free(job->raw);
+		explicit_bzero(&job->config, sizeof(job->config));
 		free(job);
 	}
 
@@ -257,10 +265,11 @@ ml_sync_stop(
 		ml_sync_release(&result);
 	}
 
-	/* The waker and the state. */
+	/* The waker and the state, with all copied account passwords wiped. */
 	if (sync->waker != NULL)
 		kl_socket_waker_close(sync->waker);
 	kl_mutex_destroy(&sync->lock);
+	explicit_bzero(sync->accounts, sizeof(sync->accounts));
 	free(sync);
 }
 
@@ -388,6 +397,7 @@ sync_run(
 			sync_idle_stop_all(sync);
 			sync_do(sync, job);
 			free(job->raw);
+			explicit_bzero(&job->config, sizeof(job->config));
 			free(job);
 			continue;
 		}
@@ -542,6 +552,15 @@ sync_do(
 		return;
 	account = &sync->accounts[job->account];
 
+	/* A recovered password: replaces the account's settings and refreshes it without restarting. */
+	if (job->kind == ML_JOB_PASSWORD) {
+		explicit_bzero(&account->config, sizeof(account->config));
+		account->config = job->config;
+		account->retry_ms = 0;
+		sync_refresh_account(sync, job->account);
+		return;
+	}
+
 	/* Get mail: each folder's new messages. */
 	if (job->kind == ML_JOB_REFRESH) {
 		sync_refresh_account(sync, job->account);
@@ -638,8 +657,20 @@ sync_send(
 	size_t index;
 	int error;
 
-	/* The receivers. */
+	/* Refuses to send with an empty password when the saved password could not be read. */
 	account = &sync->accounts[job->account];
+	if (account->config.password_unread) {
+		sync_failed(sync, job->account, NULL, EIO, NULL, &account->config.smtp);
+		return;
+	}
+
+	/* Refuses to send with an empty password when no password is saved for the account. */
+	if (account->config.password[0] == '\0') {
+		sync_failed(sync, job->account, NULL, ENOENT, NULL, &account->config.smtp);
+		return;
+	}
+
+	/* The receivers. */
 	error = ml_mime_address_list(job->receivers, addresses, 32U, &count);
 	if (error == 0 && count == 0U)
 		error = EINVAL;
@@ -698,6 +729,20 @@ sync_open(
 	kept = &sync->accounts[account];
 	if (kept->open)
 		return 0;
+
+	/* Refuses to connect with an empty password when the saved password could not be read. */
+	if (kept->config.password_unread) {
+		kept->retry_ms = sync_now_ms() + SYNC_RETRY_MS;
+		(void)snprintf(kept->imap.error, sizeof(kept->imap.error), "%s", SYNC_PASSWORDS_UNREAD_TEXT);
+		return EIO;
+	}
+
+	/* Refuses to connect with an empty password when no password is saved for the account. */
+	if (kept->config.password[0] == '\0') {
+		kept->retry_ms = sync_now_ms() + SYNC_RETRY_MS;
+		(void)snprintf(kept->imap.error, sizeof(kept->imap.error), "%s", SYNC_PASSWORD_MISSING_TEXT);
+		return ENOENT;
+	}
 
 	/* The login. */
 	error = ml_imap_open(&kept->imap, &kept->config);
@@ -831,6 +876,15 @@ sync_refresh_account(
 {
 	struct ml_result *result;
 	int folder;
+	int error;
+
+	/* Refuses to connect when the saved password could not be read or is missing, without reporting updated. */
+	if (sync->accounts[account].config.password_unread ||
+	    sync->accounts[account].config.password[0] == '\0') {
+		error = sync_open(sync, account);
+		sync_failed(sync, account, NULL, error, NULL, &sync->accounts[account].config.imap);
+		return;
+	}
 
 	/* Each folder. */
 	for (folder = 0; folder < ML_FOLDERS; folder++)
@@ -945,6 +999,10 @@ sync_idle_all(
 		if (kept->idling)
 			continue;
 
+		/* Skips accounts whose saved password could not be read or is missing. */
+		if (kept->config.password_unread || kept->config.password[0] == '\0')
+			continue;
+
 		/* An account that failed waits for its time. */
 		if (!kept->open && kept->retry_ms != 0U && now < kept->retry_ms)
 			continue;
@@ -1013,8 +1071,18 @@ sync_failed(
 	result->error = error;
 
 	/* Why, in words. */
-	sync_reason(error, words, reason, sizeof(reason));
-	(void)snprintf(result->text, sizeof(result->text), "%s %.80s: %.150s.", what, server->host, reason);
+	if (account >= 0 &&
+	    (size_t)account < sync->account_count &&
+	    sync->accounts[account].config.password_unread) {
+		(void)snprintf(result->text, sizeof(result->text), "%s", SYNC_PASSWORDS_UNREAD_TEXT);
+	} else if (account >= 0 &&
+		   (size_t)account < sync->account_count &&
+		   sync->accounts[account].config.password[0] == '\0') {
+		(void)snprintf(result->text, sizeof(result->text), "%s", SYNC_PASSWORD_MISSING_TEXT);
+	} else {
+		sync_reason(error, words, reason, sizeof(reason));
+		(void)snprintf(result->text, sizeof(result->text), "%s %.80s: %.150s.", what, server->host, reason);
+	}
 
 	/* The server: the account's SMTP one, or its IMAP one (a new account's is always IMAP). */
 	(void)snprintf(result->host, sizeof(result->host), "%s", server->host);

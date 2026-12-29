@@ -21,6 +21,7 @@
 #include "userland/desktop/libwayland/content-type-v1-client-protocol.h"
 
 #include "model.h"
+#include "rig.h"
 
 /* One configured fullscreen role, owned until Vulkan surface destruction. */
 struct mview_window {
@@ -109,6 +110,11 @@ void mview_renderer_span(struct mview_renderer *renderer, int end);
 /* The most frames in flight (--inflight). */
 #define MVIEW_INFLIGHT_MAX	2U
 
+/* Shading modes passed to mview_renderer_open (0 and 1 match --shading=vertex|pixel). */
+#define MVIEW_SHADING_VERTEX	0
+#define MVIEW_SHADING_PIXEL	1
+#define MVIEW_SHADING_UNLIT	2
+
 struct mview_renderer {
 	/* Cycles spent in each stage since the counters were last cleared, and the frames counted. */
 	uint64_t stage_cycles[MVIEW_STAGE_COUNT];
@@ -153,6 +159,10 @@ struct mview_renderer {
 
 	/* Nonzero for per-pixel lighting (--shading=pixel): the scene block in a uniform buffer, binding 1 of every set. */
 	int pixel_shading;
+
+	/* Nonzero when the model uses unlit shading with sRGB target/texture encoding when supported. */
+	int unlit;
+	VkFormat texture_format;
 	struct mview_buffer scene;
 
 	/* The presentation mode asked for (--present) and the one the swapchain uses (FIFO when the asked one is not offered). */
@@ -270,6 +280,24 @@ struct mview_renderer {
 	/* The text a physical device's name must contain (--device), NULL for the first usable one, and the name of the one chosen. */
 	const char *device_match;
 	char device_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
+
+	/*
+	 * Nonzero when GPU skinning is enabled (--animate): binding 2 carries
+	 * per-vertex joints and weights, set 1 binding 0 carries one bone UBO
+	 * per in-flight slot so the CPU never overwrites matrices the GPU is
+	 * reading, and separate shaders and pipelines draw animated frames
+	 * while static frames keep the original ones untouched.
+	 */
+	int animate;
+	uint32_t bone_count;
+	struct mview_buffer skin;
+	struct mview_buffer bones[MVIEW_INFLIGHT_MAX];
+	VkDescriptorSetLayout bone_set_layout;
+	VkDescriptorPool bone_pool;
+	VkDescriptorSet bone_sets[MVIEW_INFLIGHT_MAX];
+	VkPipelineLayout skinned_layout;
+	VkShaderModule skinned_vertex_shader;
+	VkPipeline skinned_pipelines[MVIEW_PIPELINE_COUNT];
 };
 
 /* Window lifetime encloses all renderer use of the borrowed native surface. */
@@ -278,9 +306,9 @@ int mview_window_dispatch(struct mview_window *window, int timeout);
 void mview_window_close(struct mview_window *window);
 
 /* Renderer cleanup releases Vulkan ownership before the native window closes. */
-VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device, int direct, int depth_load, int color_load, int gpu_times);
-VkResult mview_renderer_load(struct mview_renderer *renderer, const struct mview_model *model);
-VkResult mview_renderer_draw(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera);
+VkResult mview_renderer_open(struct mview_renderer *renderer, struct mview_window *window, uint32_t width, uint32_t height, int pixel_shading, VkPresentModeKHR present_mode, uint32_t copies, int each_draw, uint32_t submits, uint32_t inflight, int cull_all, uint32_t images, int plain, const char *device, int direct, int depth_load, int color_load, int gpu_times, int animate);
+VkResult mview_renderer_load(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_rig *rig);
+VkResult mview_renderer_draw(struct mview_renderer *renderer, const struct mview_model *model, const struct mview_camera *camera, const struct mview_bone_matrix *bones);
 VkResult mview_renderer_recreate(struct mview_renderer *renderer, uint32_t width, uint32_t height);
 VkResult mview_renderer_close(struct mview_renderer *renderer);
 int mview_renderer_gpu_times(struct mview_renderer *renderer, double *clear_ms, double *draw_ms, double *end_ms);

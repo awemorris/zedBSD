@@ -34,21 +34,21 @@
 /* The width under which the window shows the contacts or the timeline, not both. */
 #define PH_VIEW_NARROW		680
 
-/* The contacts' column: its width's share of the window and its limits, the title's band, a row's height. */
+/* The contacts' column: its default share and limits, resizable bounds, the title's band, a row's height. */
 #define PH_VIEW_SIDEBAR_SHARE	0.34
 #define PH_VIEW_SIDEBAR_MIN	260
 #define PH_VIEW_SIDEBAR_MAX	340
+#define PH_VIEW_PANE_MIN	220
+#define PH_VIEW_PANE_MAX	420
+#define PH_VIEW_MAIN_MIN	400
 #define PH_VIEW_TITLE		96
 #define PH_VIEW_ROW		68
 
 /*
- * The cards on glass: the margin round them, the gap between, their corner.
- * As Settings has them (BUG-218): no margin, the window's own edges and the
- * titlebar's gap being the space round them, and the titlebar's gap between.
+ * The cards on glass: the margin round them (0, using the window edges and
+ * the titlebar's gap).
  */
 #define PH_VIEW_MARGIN		0
-#define PH_VIEW_GAP		8
-#define PH_VIEW_CARD_RADIUS	16.0f
 
 /* The timeline's header, the field's band, a bubble's margins and corner, and its widest share. */
 #define PH_VIEW_HEADER		64
@@ -100,6 +100,7 @@
 #define PH_ID_CALL_SWAP		21U
 #define PH_ID_CALL_KEYS		22U	/* to 33: the keypad's twelve keys */
 #define PH_ID_CALL_CARD		40U
+#define PH_ID_PANES		0xfd00U
 
 /*
  * The colors: the person's bubbles and cards (on glass, see-through
@@ -158,11 +159,29 @@ static struct view_media_picture view_media_pictures[VIEW_MEDIA_KEPT];
 /* The next bounded preview slot to replace; advanced only on a cache miss. */
 static size_t view_media_next;
 
+/*
+ * The gap between cards and the cards' corner radius for the opaque (0) and
+ * glass (1) looks, read by both layout and glass panel reporting.
+ */
+static const struct pn_look view_looks[2] = {
+	{ 0, 16.0f },
+	{ 8, 16.0f }
+};
+
+/*
+ * The resizable contacts column specification kept for the lifetime of the view.
+ */
+static const struct pn_spec view_pane_specs[1] = {
+	{ "phone.pane.contacts", PN_LEFT, PH_VIEW_PANE_MIN, PH_VIEW_PANE_MAX }
+};
+
 static const struct kl_image *view_media_picture(const char *path, int *loading);
 static void view_media_start(void);
 static void view_media_forget(struct view_media_picture *kept);
 static int view_media(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw, struct ph_view *view, struct kl_ui *ui, size_t slot, const struct kl_rect *viewport);
 
+static const struct pn_look *view_look(const struct ph_view *view);
+static int view_sidebar_default(int width);
 static void view_layout(const struct ph_view *view, int width, int height, struct kl_rect *sidebar, struct kl_rect *conversation);
 static size_t view_filtered(const struct ph_view *view, size_t *indices, size_t size);
 static int view_contains(const char *text, const char *part);
@@ -214,6 +233,14 @@ ph_view_init(
 	/* The timeline's scroll, down only. */
 	error = kl_scroll_init(&view->timeline_scroll, KL_SCROLL_Y);
 	if (error != 0) {
+		kl_scroll_release(&view->contacts_scroll);
+		return error;
+	}
+
+	/* Initializes the resizable contacts column with its width limits. */
+	error = pn_init(&view->panes, view_pane_specs, 1U, PH_VIEW_MAIN_MIN, PH_ID_PANES);
+	if (error != 0) {
+		kl_scroll_release(&view->timeline_scroll);
 		kl_scroll_release(&view->contacts_scroll);
 		return error;
 	}
@@ -270,6 +297,7 @@ ph_view_select(
 	view->selected = index;
 	view->attachment_page = 0U;
 	view->to_end = 1;
+	view->timeline_valid = 0;
 	view->adding = 0;
 	kl_field_set(&view->message, "");
 	ph_log("SELECT contact=%ld", index);
@@ -446,9 +474,24 @@ ph_view_draw(
 	int height,
 	uint64_t now_us)
 {
+	const struct pn_look *look;
 	struct kl_rect whole;
 	struct kl_rect sidebar;
 	struct kl_rect conversation;
+	struct kl_rect between;
+	unsigned shown;
+	int normal;
+
+	/* Resolves narrow mode and the contacts column width before laying out cards. */
+	view->narrow = 0;
+	if (width < PH_VIEW_NARROW)
+		view->narrow = 1;
+	look = view_look(view);
+	normal = view_sidebar_default(width);
+	shown = 1U;
+	if (view->narrow)
+		shown = 0U;
+	pn_layout(&view->panes, width, look->gap, &normal, shown);
 
 	/* The ground: clear on glass (the desktop shows between the cards), else white. */
 	whole.x = 0;
@@ -462,20 +505,24 @@ ph_view_draw(
 	}
 
 	/* Where the contacts and the timeline go (a narrow window shows one of them). */
-	view->narrow = 0;
-	if (width < PH_VIEW_NARROW)
-		view->narrow = 1;
 	view_layout(view, width, height, &sidebar, &conversation);
 
 	/* On glass, each stands on a card of its own. */
 	if (view->glass && sidebar.width > 0)
-		kl_canvas_round(style->canvas, (float)sidebar.x, (float)sidebar.y, (float)sidebar.width, (float)sidebar.height, PH_VIEW_CARD_RADIUS, style->theme->glass_sidebar);
+		kl_canvas_round(style->canvas, (float)sidebar.x, (float)sidebar.y, (float)sidebar.width, (float)sidebar.height, look->radius, style->theme->glass_sidebar);
 	if (view->glass && conversation.width > 0)
-		kl_canvas_round(style->canvas, (float)conversation.x, (float)conversation.y, (float)conversation.width, (float)conversation.height, PH_VIEW_CARD_RADIUS, style->theme->glass_content);
+		kl_canvas_round(style->canvas, (float)conversation.x, (float)conversation.y, (float)conversation.width, (float)conversation.height, look->radius, style->theme->glass_content);
 
-	/* The contacts and the timeline, those shown. */
+	/* The contacts column, its divider handle when side by side, and the timeline. */
 	if (sidebar.width > 0)
 		view_sidebar(view, ui, style, &sidebar, now_us);
+	if (!view->narrow && sidebar.width > 0 && conversation.width > 0) {
+		between.x = sidebar.x + sidebar.width;
+		between.y = sidebar.y;
+		between.width = conversation.x - between.x;
+		between.height = sidebar.height;
+		pn_handle(&view->panes, ui, style, 0U, &between);
+	}
 	if (conversation.width > 0)
 		view_conversation(view, ui, style, &conversation, now_us);
 
@@ -492,6 +539,10 @@ ph_view_draw(
 	/* The paired phone's call over everything, while there is one (ws197-p006). */
 	if (view->call_count != 0U)
 		view_call_card(view, ui, style, width, now_us);
+
+	/* Draws any hover bar, keyboard focus ring, or drag line when no call card covers the window. */
+	if (view->call_count == 0U)
+		pn_over(&view->panes, style);
 }
 
 /*
@@ -507,30 +558,16 @@ ph_view_panels(
 	struct kl_glass_panel *panels,
 	size_t capacity)
 {
+	const struct pn_look *look;
 	struct kl_rect cards[2];
 	size_t count;
-	size_t i;
 
-	/* The two cards, as the frame draws them. */
+	/* Builds glass panels from the same card layout and corner radius used to draw. */
+	look = view_look(view);
 	view_layout(view, width, height, &cards[0], &cards[1]);
-	count = 0;
-	for (i = 0; i < 2U && count < capacity; i++) {
-		/* A card not shown has no panel. */
-		if (cards[i].width <= 0 || cards[i].height <= 0)
-			continue;
+	count = pn_glass(cards, 2U, look->radius, panels, capacity);
 
-		/* The card's panel. */
-		memset(&panels[count], 0, sizeof(panels[count]));
-		panels[count].x = cards[i].x;
-		panels[count].y = cards[i].y;
-		panels[count].width = cards[i].width;
-		panels[count].height = cards[i].height;
-		panels[count].radius = (int32_t)PH_VIEW_CARD_RADIUS;
-		panels[count].kind = KL_GLASS_CARD;
-		count++;
-	}
-
-	/* The panels listed. */
+	/* Reports the number of glass panels listed. */
 	return count;
 }
 
@@ -565,6 +602,37 @@ ph_view_wait(
 	return (int)(left / 1000U) + 1;
 }
 
+/* Returns the card gap and corner radius for the current opaque or glass look. */
+static const struct pn_look *
+view_look(
+	const struct ph_view *view)
+{
+	/* Glass uses the second table entry; opaque uses the first. */
+	if (view->glass)
+		return &view_looks[1];
+
+	/* Reports the opaque look. */
+	return &view_looks[0];
+}
+
+/* Computes the default contacts column width for a window width. */
+static int
+view_sidebar_default(
+	int width)
+{
+	int share;
+
+	/* Scales with the window width within the default bounds. */
+	share = (int)((double)width * PH_VIEW_SIDEBAR_SHARE);
+	if (share < PH_VIEW_SIDEBAR_MIN)
+		share = PH_VIEW_SIDEBAR_MIN;
+	else if (share > PH_VIEW_SIDEBAR_MAX)
+		share = PH_VIEW_SIDEBAR_MAX;
+
+	/* Reports the default width in logical units. */
+	return share;
+}
+
 /*
  * Lays out the contacts and the timeline in a window of a size: side by
  * side, the contacts a third of the width within limits, or in a narrow
@@ -579,17 +647,17 @@ view_layout(
 	struct kl_rect *sidebar,
 	struct kl_rect *conversation)
 {
+	const struct pn_look *look;
 	int margin;
 	int gap;
 	int share;
 
-	/* The margin and the gap: only cards on glass have them. */
+	/* Reads the gap from the shared look table and applies margin on glass. */
+	look = view_look(view);
 	margin = 0;
-	gap = 0;
-	if (view->glass) {
+	if (view->glass)
 		margin = PH_VIEW_MARGIN;
-		gap = PH_VIEW_GAP;
-	}
+	gap = look->gap;
 
 	/* Both across the window within the margin, to begin with. */
 	sidebar->x = margin;
@@ -607,12 +675,13 @@ view_layout(
 		return;
 	}
 
-	/* The contacts at the left, a third of the window within limits; the timeline the rest. */
-	share = (int)((double)width * PH_VIEW_SIDEBAR_SHARE);
-	if (share < PH_VIEW_SIDEBAR_MIN)
-		share = PH_VIEW_SIDEBAR_MIN;
-	else if (share > PH_VIEW_SIDEBAR_MAX)
-		share = PH_VIEW_SIDEBAR_MAX;
+	/* Uses the width computed by pn_layout, falling back to the default before the first frame. */
+	if (view->panes.has_layout)
+		share = pn_width(&view->panes, 0U);
+	else
+		share = view_sidebar_default(width);
+
+	/* Places the contacts column on the left and the conversation in the remaining width. */
 	sidebar->width = share - margin;
 	conversation->x = share + gap;
 	conversation->width = width - share - gap - margin;
@@ -1194,16 +1263,75 @@ view_timeline(
 	const struct ph_item *previous;
 	int *grown;
 	double limit;
+	double old_y;
+	double old_limit;
+	double anchor_frac;
+	double target_y;
+	size_t anchor_index;
 	size_t i;
 	int content;
 	int height;
 	int kept;
 	int y;
+	int preserve;
+	int at_end;
+	int have_item_anchor;
+	int old_content;
+	int pos;
+	int item_height;
+	int new_anchor_pos;
+	int new_anchor_height;
 
 	/* A timeline with nothing in it. */
 	if (contact->item_count == 0U) {
+		view->timeline_valid = 0;
 		view_empty(style, area, "No messages yet", "Write a message or call to start.");
 		return;
+	}
+
+	/* Checks whether only the width changed for the same conversation and item count. */
+	preserve = 0;
+	if (!view->to_end &&
+	    view->timeline_valid &&
+	    view->timeline_contact == view->selected &&
+	    view->timeline_count == contact->item_count &&
+	    view->timeline_width != area->width)
+		preserve = 1;
+
+	/* Samples scroll position and the top visible item from previous item_heights before re-measuring. */
+	at_end = 0;
+	have_item_anchor = 0;
+	old_y = 0.0;
+	old_content = 0;
+	anchor_index = 0U;
+	anchor_frac = 0.0;
+	if (preserve) {
+		old_y = view->timeline_scroll.y;
+		old_limit = kl_scroll_limit_y(&view->timeline_scroll);
+		old_content = view->timeline_content;
+		if (old_limit > 0.0 && old_limit - old_y <= 2.0) {
+			at_end = 1;
+		} else if (view->timeline_has_heights &&
+			   view->item_heights != NULL &&
+			   view->item_heights_room >= contact->item_count) {
+			/* Walks the previous widths' heights to find the first visible item and its offset fraction. */
+			pos = 0;
+			anchor_index = contact->item_count - 1U;
+			anchor_frac = 1.0;
+			for (i = 0U; i < contact->item_count; i++) {
+				item_height = view->item_heights[i];
+				if ((double)(pos + item_height) > old_y) {
+					anchor_index = i;
+					if (item_height > 0 && old_y > (double)pos)
+						anchor_frac = (old_y - (double)pos) / (double)item_height;
+					else
+						anchor_frac = 0.0;
+					break;
+				}
+				pos += item_height;
+			}
+			have_item_anchor = 1;
+		}
 	}
 
 	/* Room to keep each item's height, so that it is measured once in the frame (without it, measured twice). */
@@ -1219,6 +1347,8 @@ view_timeline(
 		kept = 1;
 
 	/* The items' height, measured without drawing. */
+	new_anchor_pos = 0;
+	new_anchor_height = 0;
 	content = 0;
 	previous = NULL;
 	for (i = 0; i < contact->item_count; i++) {
@@ -1234,20 +1364,43 @@ view_timeline(
 				   ui,
 				   i,
 				   area);
+		if (have_item_anchor && i == anchor_index) {
+			new_anchor_pos = content;
+			new_anchor_height = height;
+		}
 		if (kept)
 			view->item_heights[i] = height;
 		content += height;
 		previous = &contact->items[i];
 	}
 
-	/* The scroll's sizes, and its end after a contact was chosen. */
+	/* The scroll's sizes, and its end or preserved visible item after resizing. */
 	content += PH_VIEW_SIDE;
 	kl_scroll_set_size(&view->timeline_scroll, (double)area->width, (double)content, (double)area->width, (double)area->height);
 	if (view->to_end) {
 		view->to_end = 0;
 		limit = kl_scroll_limit_y(&view->timeline_scroll);
 		kl_scroll_move_to(&view->timeline_scroll, 0.0, limit, 0, now_us);
+	} else if (preserve) {
+		if (at_end) {
+			limit = kl_scroll_limit_y(&view->timeline_scroll);
+			kl_scroll_move_to(&view->timeline_scroll, 0.0, limit, 0, 0);
+		} else if (have_item_anchor) {
+			target_y = (double)new_anchor_pos + anchor_frac * (double)new_anchor_height;
+			kl_scroll_move_to(&view->timeline_scroll, 0.0, target_y, 0, 0);
+		} else if (old_content > 0) {
+			target_y = old_y * (double)content / (double)old_content;
+			kl_scroll_move_to(&view->timeline_scroll, 0.0, target_y, 0, 0);
+		}
 	}
+
+	/* Remembers this frame's timeline layout for the next width change. */
+	view->timeline_valid = 1;
+	view->timeline_contact = view->selected;
+	view->timeline_count = contact->item_count;
+	view->timeline_width = area->width;
+	view->timeline_content = content;
+	view->timeline_has_heights = kept;
 
 	/* The viewport takes the wheel and a finger's drag. */
 	kl_ui_scroll_region(ui, PH_ID_TIMELINE, area, &view->timeline_scroll);

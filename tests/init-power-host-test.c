@@ -76,9 +76,11 @@ static pid_t killed_pids[RECORD_MAX];
 static int killed_signals[RECORD_MAX];
 static int kill_count;
 
-/* The calls of signal, in order. */
+/* The calls of sigaction, in order. */
 static int installed_signals[RECORD_MAX];
 static test_handler installed_handlers[RECORD_MAX];
+static int installed_flags[RECORD_MAX];
+static int installed_mask_empty[RECORD_MAX];
 static int installed_count;
 
 /* The calls that would start a program. */
@@ -117,7 +119,8 @@ static int test_pause(void);
 static pid_t test_waitpid(pid_t pid, int *status, int options);
 static pid_t test_fork(void);
 static int test_execv(const char *path, char *const arguments[]);
-static test_handler test_signal(int number, test_handler handler);
+static int mask_is_empty(const sigset_t *mask);
+static int test_sigaction(int number, const struct sigaction *action, struct sigaction *old_action);
 static int test_unlink(const char *path);
 static int test_mkdir(const char *path, mode_t mode);
 static void reset(void);
@@ -296,19 +299,42 @@ test_execv(
 	return -1;
 }
 
-/* Records a handler without installing it. */
-static test_handler
-test_signal(
-	int number,
-	test_handler handler)
+/* Reports whether a signal mask has no signals set. */
+static int
+mask_is_empty(
+	const sigset_t *mask)
 {
-	/* Keeps the calls that fit the record; all of them are counted. */
-	if (installed_count < RECORD_MAX) {
-		installed_signals[installed_count] = number;
-		installed_handlers[installed_count] = handler;
+	int signo;
+
+	/* Checks every signal number the host defines. */
+	for (signo = 1; signo < NSIG; signo++) {
+		if (sigismember(mask, signo) == 1)
+			return 0;
 	}
-	installed_count++;
-	return handler;
+	return 1;
+}
+
+/* Records a sigaction call without installing it. */
+static int
+test_sigaction(
+	int number,
+	const struct sigaction *action,
+	struct sigaction *old_action)
+{
+	if (old_action != NULL)
+		memset(old_action, 0, sizeof(*old_action));
+
+	/* Keeps the calls that fit the record; all of them are counted. */
+	if (action != NULL) {
+		if (installed_count < RECORD_MAX) {
+			installed_signals[installed_count] = number;
+			installed_handlers[installed_count] = action->sa_handler;
+			installed_flags[installed_count] = action->sa_flags;
+			installed_mask_empty[installed_count] = mask_is_empty(&action->sa_mask);
+		}
+		installed_count++;
+	}
+	return 0;
 }
 
 /* Removes nothing. */
@@ -344,7 +370,7 @@ test_mkdir(
 #define waitpid test_waitpid
 #define fork test_fork
 #define execv test_execv
-#define signal test_signal
+#define sigaction(number, action, old_action) test_sigaction((number), (action), (old_action))
 #define unlink test_unlink
 #define mkdir test_mkdir
 #define main init_main
@@ -412,9 +438,12 @@ installed(
 {
 	int index;
 
-	/* Looks through the recorded calls for the signal with init's handler. */
+	/* Looks through the recorded calls for the signal with init's handler, sa_flags == 0, and empty sa_mask. */
 	for (index = 0; index < installed_count && index < RECORD_MAX; index++) {
-		if (installed_signals[index] == number && installed_handlers[index] == signal_handler)
+		if (installed_signals[index] == number &&
+		    installed_handlers[index] == signal_handler &&
+		    installed_flags[index] == 0 &&
+		    installed_mask_empty[index] == 1)
 			return 1;
 	}
 
