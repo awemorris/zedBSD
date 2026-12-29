@@ -1672,6 +1672,16 @@ syntax error, an import that fails) runs nothing and ends the worker with the
 failed note, which its owner hears as an `error` event; the reason is written
 to the console only.
 
+An object URL is kept by the window that made it, in its script side. Once a
+window makes a worker, or is one, its prelude also gives each of its object
+URLs' Blobs to the view (`objectUrlPut`, `objectUrlDrop`), which keeps a copy
+of the bytes and the type in one table under the frames' lock
+(`view/worker.c`); a window that does not find a URL of its own origin asks
+there (`url_get`), and a URL goes when it is revoked or its window goes. The
+table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
+that a URL works only in the window that made it, and the console says so. A
+page without workers (or without `BROWSER_WORKER=1`) copies nothing.
+
 ## Terminal: the grid of characters
 
 The terminal keeps a grid of cells, one character with its colours in each; a

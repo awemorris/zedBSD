@@ -3387,6 +3387,10 @@ images_fetch_as(
 			}
 			if (viewer != NULL)
 				error = bind_object_url_bytes_within(viewer, page->window, image->location, &bytes);
+
+			/* A viewer is set only when its origin is the requester's (above), so what another agent of that origin shared is the requester's to read. */
+			if (viewer != NULL && error == ENOENT)
+				error = bind_object_url_bytes(viewer, image->location, &bytes);
 		}
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
