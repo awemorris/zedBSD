@@ -59,7 +59,7 @@ struct ol_daemon_kind {
 	int64_t front_ms, back_ms, battery_ms;
 	const char *background;			/* a settings key: 1 keeps the daemon although no account needs it; NULL: none */
 	const char *program;			/* started when a notification is pressed and notified is NULL */
-	struct ol_extra *(*extra)(size_t *count);	/* accounts accountd does not know (IMAP by hand), one malloc'd block; NULL: none */
+	struct ol_extra *(*extra)(size_t *count);	/* accounts accountd does not know (IMAP by hand), one malloc'd block; the daemon frees the block and each settings; NULL: none */
 	int (*urgent)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* a kind's op, on the main thread and at once; ENOTSUP: goes to command */
 	int64_t (*tick)(struct ol_daemon *daemon, struct kl_system *system, int64_t now);	/* on the main thread, no account needed; returns when to be called next */
 	void (*notified)(struct ol_daemon *daemon, const struct kl_notify_event *event);	/* on the main thread */
