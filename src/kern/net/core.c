@@ -98,6 +98,7 @@ net_input_enqueue(
 {
 	struct thread *worker;
 	unsigned long irq;
+	int was_empty;
 
 	(void)device;
 
@@ -116,6 +117,7 @@ net_input_enqueue(
 	}
 
 	/* Appends the packet and publishes the new work. */
+	was_empty = input_head == NULL;
 	packet->next = NULL;
 	if (input_tail != NULL)
 		input_tail->next = packet;
@@ -128,8 +130,13 @@ net_input_enqueue(
 
 	spin_unlock_irqrestore(&input_lock, irq);
 
-	/* Wakes the worker outside the lock. */
-	if (worker != NULL)
+	/*
+	 * Wakes the worker outside the lock only when the queue was empty.
+	 * The worker sleeps only under input_lock after observing
+	 * input_head == NULL, so while the queue is non-empty it cannot
+	 * sleep and drains every packet added after the empty transition.
+	 */
+	if (was_empty && worker != NULL)
 		sched_wakeup(worker);
 
 	/* Reports the queued packet. */
@@ -616,6 +623,7 @@ input_dequeue(
 		packet->next = NULL;
 		if (input_count != 0)
 			input_count--;
+		network_stats.input_packets++;
 	}
 
 	spin_unlock_irqrestore(&input_lock, irq);
@@ -757,11 +765,11 @@ network_worker(
 			if (packet == NULL)
 				break;
 			error = ethernet_input(packet);
-			irq = spin_lock_irqsave(&input_lock);
-			network_stats.input_packets++;
-			if (error != 0)
+			if (error != 0) {
+				irq = spin_lock_irqsave(&input_lock);
 				network_stats.input_errors++;
-			spin_unlock_irqrestore(&input_lock, irq);
+				spin_unlock_irqrestore(&input_lock, irq);
+			}
 			work++;
 		}
 
