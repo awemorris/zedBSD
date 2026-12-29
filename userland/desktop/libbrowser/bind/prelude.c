@@ -199,6 +199,8 @@ static int prelude_name_accessor(struct vm_realm *realm, vm_value accessor, cons
 static void prelude_trace_descriptor(struct vm_heap *heap, void *context);
 static int prelude_adopt_children(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_validator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_validate_submission(struct bind_window *window, struct dom_element *form, int *valid);
 static int prelude_set_refresh_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -4223,6 +4225,75 @@ prelude_set_submitter(
 	window = bind_window_of(realm);
 	window->submit_form = vm_value_as_cell(submitter);
 	return 0;
+}
+
+/*
+ * setFormValidator(function): the function bind_submit_form calls with a form
+ * before its submit event.  It fires invalid at the controls that do not
+ * satisfy their constraints, reports them, and returns whether there were
+ * none.
+ */
+static int
+prelude_set_validator(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value validator;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can check forms. */
+	*result = VM_VALUE_UNDEFINED;
+	validator = js_argument(args, count, 0);
+	if (!vm_value_is_callable(validator))
+		return vm_throw_type_error(realm, "setFormValidator: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->validate_form = vm_value_as_cell(validator);
+	return 0;
+}
+
+/* Checks a form's constraints before a submission through the prelude's function; *valid says no control refused it. */
+static int
+prelude_validate_submission(
+	struct bind_window *window,
+	struct dom_element *form,
+	int *valid)
+{
+	struct vm_realm *realm;
+	vm_value argument;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	*valid = 1;
+	realm = window->realm;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	argument = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &argument);
+	vm_pin_local(realm->heap, &returned);
+
+	/* The function, with the form's object. */
+	status = bind_wrap(window, &form->node, &argument);
+	if (status == 0)
+		status = vm_call(realm, vm_value_cell(window->validate_form), VM_VALUE_UNDEFINED, &argument, 1, &returned);
+	if (status == 0)
+		*valid = vm_to_boolean(returned);
+
+	/* A script's exception is the console's, not a refusal of the submission. */
+	if (status == VM_THROWN) {
+		bind_report_exception(window, realm->exception);
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return vm_pin_return(realm->heap, mark, status);
 }
 
 /* setViolationHook(function): the function that fires a securitypolicyviolation event; it is called as a task with the event's target (or null for the document) and the event's fields. */
@@ -13736,9 +13807,10 @@ bind_follow_hyperlink(
 }
 
 /*
- * Submits a form the user activated in a window: fires submit at it (a
- * SubmitEvent with the submitter, NULL for none) and, unless a listener
- * cancels it, hands the form to the prelude, which navigates the window
+ * Submits a form the user activated in a window: checks its controls'
+ * constraints unless novalidate or the submitter's formnovalidate says not
+ * to, then fires submit at it (a SubmitEvent with the submitter, NULL for
+ * none) and, unless a control is invalid or a listener cancels it, hands the form to the prelude, which navigates the window
  * its target names.  user says the user started it.  *canceled says the
  * submission was canceled.
  */
@@ -13756,6 +13828,8 @@ bind_submit_form(
 	vm_value returned;
 	size_t mark;
 	size_t slot;
+	int valid;
+	int checks;
 	int status;
 
 	/* The window of the form's document, whose prelude submits it. */
@@ -13783,13 +13857,30 @@ bind_submit_form(
 		dom_form_set_user_validity(form);
 
 	/*
+	 * The constraints of the form's controls, unless novalidate or
+	 * formnovalidate skips them; an invalid control stops the submission.
+	 * The guard keeps a listener of invalid from submitting the form again.
+	 */
+	valid = 1;
+	checks = (window->sandbox & BIND_SANDBOX_FORMS) == 0U && window->validate_form != NULL;
+	if (form->firing_submission_events || form->constructing_entry_list)
+		checks = 0;
+	if (dom_attribute_ascii(form, "novalidate") != NULL || (submitter != NULL && dom_attribute_ascii(submitter, "formnovalidate") != NULL))
+		checks = 0;
+	if (checks) {
+		form->firing_submission_events = 1;
+		status = prelude_validate_submission(window, form, &valid);
+		form->firing_submission_events = 0;
+	}
+
+	/*
 	 * The submit event, which a listener may cancel.  A form in a sandbox that
 	 * allows no forms fires none: the submission says why it is refused, as
 	 * other browsers do.
 	 */
 	if ((window->sandbox & BIND_SANDBOX_FORMS) != 0U)
 		*canceled = 0;
-	else
+	else if (status == 0 && valid)
 		status = bind_submit_event(window, form, submitter, canceled);
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -14275,6 +14366,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setFormSubmitter", 1, prelude_set_submitter, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFormSubmitter", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setFormValidator", 1, prelude_set_validator, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setFormValidator", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setViolationHook", 1, prelude_set_violation_hook, NULL, &function);
 	if (status == 0)
