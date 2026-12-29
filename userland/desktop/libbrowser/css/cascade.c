@@ -1719,6 +1719,7 @@ static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_blockify_part(struct css_style *style);
+static void cascade_blockify_item(struct css_style *style, const struct css_style *parent);
 static void cascade_inlinify(struct css_style *style);
 static void cascade_clamp_box(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
@@ -1960,6 +1961,7 @@ static const struct css_try_rule *cascade_try_rule(const struct css_engine *engi
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
 static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
+static const struct css_cursor_images *cascade_keep_cursor(struct css_engine *engine, const struct css_cursor_images *images);
 static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
@@ -5501,6 +5503,8 @@ css_style_display(
 	display = style->display;
 	if (style->display_root)
 		display |= CSS_DISPLAY_ROOT;
+	if (style->display_item)
+		display |= CSS_DISPLAY_ITEM;
 
 	/* A -webkit-box, whether or not its line clamp applies. */
 	if (style->legacy_box != CSS_LEGACY_BOX_NONE)
@@ -5525,12 +5529,17 @@ css_style_display_set(
 	int display)
 {
 	/* The display without the flags. */
-	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_ITEM | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
 
 	/* Whether its inner type is flow-root. */
 	style->display_root = 0;
 	if ((display & CSS_DISPLAY_ROOT) != 0)
 		style->display_root = 1;
+
+	/* Whether an inline-level display is a list item. */
+	style->display_item = 0;
+	if ((display & CSS_DISPLAY_ITEM) != 0)
+		style->display_item = 1;
 
 	/* Whether it is -webkit-box (the line clamp is decided once the other properties are known). */
 	style->legacy_box = CSS_LEGACY_BOX_NONE;
@@ -8021,6 +8030,7 @@ cascade_compute(
 		style->line_break = parent->line_break;
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
+		style->cursor_images = parent->cursor_images;
 		style->pointer_events = parent->pointer_events;
 		style->user_select = parent->user_select;
 		style->image_rendering = parent->image_rendering;
@@ -8033,6 +8043,9 @@ cascade_compute(
 		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		style->list_style_image = parent->list_style_image;
+		style->list_style_gradient = parent->list_style_gradient;
+		style->list_style_density = parent->list_style_density;
 		if ((parent->flex_keywords & 0x4000000u) != 0U) {
 			style->justify_items = parent->justify_items;
 			style->flex_keywords |= 0x4000000u;
@@ -8543,6 +8556,10 @@ cascade_compute(
 	    style->position == CSS_POSITION_FIXED))
 		cascade_blockify_part(style);
 
+	/* An inline list item that is blockified is a block one (its flow-root kept): its marker then stands as a list item's. */
+	if (style->display_item && parent != NULL)
+		cascade_blockify_item(style, parent);
+
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 	    style->display == CSS_DISPLAY_TABLE_COLUMN)) {
@@ -8590,6 +8607,7 @@ cascade_compute(
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_LIST_ITEM)
 			style->display = CSS_DISPLAY_BLOCK;
+		style->display_item = 0;
 	}
 
 	/* A textarea's visible overflow computes to auto on each axis. */
@@ -8698,6 +8716,32 @@ cascade_blockify_part(
 	default:
 		break;
 	}
+}
+
+/* Turns an inline list item into a block list item where its box is blockified (CSS Display 3). */
+static void
+cascade_blockify_item(
+	struct css_style *style,
+	const struct css_style *parent)
+{
+	int blockified;
+
+	/* A float, a box out of the flow, and a flex or grid item. */
+	blockified = 0;
+	if (style->float_side != CSS_FLOAT_NONE ||
+	    style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED)
+		blockified = 1;
+	if (parent->display == CSS_DISPLAY_FLEX || parent->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent->display == CSS_DISPLAY_GRID || parent->display == CSS_DISPLAY_INLINE_GRID)
+		blockified = 1;
+	if (!blockified)
+		return;
+
+	/* inline list-item becomes list-item, inline flow-root list-item flow-root list-item. */
+	style->display_root = style->display == CSS_DISPLAY_INLINE_BLOCK;
+	style->display = CSS_DISPLAY_LIST_ITEM;
+	style->display_item = 0;
 }
 
 /* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
@@ -9351,6 +9395,7 @@ css_initial_style(
 	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
+	style->list_style_density = 1.0f;
 	style->z_index_auto = 1;
 
 	/* The flexible box's initial values that are not zero. */
@@ -24745,6 +24790,7 @@ cascade_apply(
 		    property == CSS_PROP_BORDER_COLLAPSE ||
 		    property == CSS_PROP_CAPTION_SIDE ||
 		    property == CSS_PROP_LIST_STYLE_TYPE ||
+		    property == CSS_PROP_LIST_STYLE_IMAGE ||
 		    property == CSS_PROP_QUOTES ||
 		    property == CSS_PROP_LIST_STYLE_POSITION)
 			inherited = 1;
@@ -25462,6 +25508,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_CURSOR:
 		style->cursor = value->keyword;
+		style->cursor_images = NULL;
+		if (value->kind == CSS_VALUE_CURSOR)
+			style->cursor_images = cascade_keep_cursor(engine, value->cursor_images);
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
@@ -25567,6 +25616,18 @@ cascade_apply(
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = value->color == CSS_CURRENT_COLOR;
 		style->text_decoration_color = value->color;
+		break;
+	case CSS_PROP_LIST_STYLE_IMAGE:
+		style->list_style_image = NULL;
+		style->list_style_gradient = NULL;
+		style->list_style_density = 1.0f;
+		if (value->kind == CSS_VALUE_URL) {
+			style->list_style_image = value->url;
+			if (value->number > 0.0f)
+				style->list_style_density = value->number;
+		}
+		if (value->kind == CSS_VALUE_GRADIENT)
+			style->list_style_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = value->keyword;
@@ -26070,6 +26131,7 @@ cascade_inherit(
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
 		style->display_root = parent->display_root;
+		style->display_item = parent->display_item;
 		style->ruby = parent->ruby;
 		/* A parent that clamps shows flow-root, so only a -webkit-box that does not passes on. */
 		style->legacy_box = CSS_LEGACY_BOX_NONE;
@@ -26811,6 +26873,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_CURSOR:
 		style->cursor = parent->cursor;
+		style->cursor_images = parent->cursor_images;
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
@@ -26903,6 +26966,11 @@ cascade_inherit(
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = parent->text_decoration_current_color;
 		style->text_decoration_color = parent->text_decoration_color;
+		break;
+	case CSS_PROP_LIST_STYLE_IMAGE:
+		style->list_style_image = parent->list_style_image;
+		style->list_style_gradient = parent->list_style_gradient;
+		style->list_style_density = parent->list_style_density;
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = parent->list_style;
@@ -34820,6 +34888,27 @@ cascade_keep_quotes(
 	return cascade_keep(engine, &made, sizeof(made));
 }
 
+/* Keeps a cursor value's images in the engine. */
+static const struct css_cursor_images *
+cascade_keep_cursor(
+	struct css_engine *engine,
+	const struct css_cursor_images *images)
+{
+	struct css_cursor_images made;
+	size_t index;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = images->count > CSS_CURSOR_IMAGES ? CSS_CURSOR_IMAGES : images->count;
+	for (index = 0; index < made.count; index++) {
+		made.urls[index] = images->urls[index];
+		made.x[index] = images->x[index];
+		made.y[index] = images->y[index];
+		made.has_hotspot[index] = images->has_hotspot[index];
+	}
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
 /* Keeps the counter list of a declared value (NULL for none) in the engine's arena (one copy of each distinct list). */
 static const struct css_counter_list *
 cascade_keep_counters(
@@ -35603,6 +35692,20 @@ cascade_generic_is(
 
 	/* Every unit agrees. */
 	return 1;
+}
+
+/*
+ * Tells whether a style is a list item: a block-level one, or an inline-level
+ * one (display: inline list-item).
+ */
+int
+css_style_list_item(
+	const struct css_style *style)
+{
+	/* A block-level list item's display says so; an inline one's flag. */
+	if (style->display == CSS_DISPLAY_LIST_ITEM || style->display_item)
+		return 1;
+	return 0;
 }
 
 /*

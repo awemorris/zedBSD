@@ -549,7 +549,7 @@ which would say that the person had refused or closed the question.
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
-  `DataTransfer`, `navigator.clipboard` and `execCommand`.
+  `DataTransfer`, `navigator.clipboard`, `execCommand` and `DragEvent`.
 - **A paste** reaches scripts through the `clipboardData` of that one trusted
   `paste` event, which is emptied when the dispatch ends, and through the
   `dataTransfer` of the input events of a rich editing host.

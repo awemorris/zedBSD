@@ -338,6 +338,7 @@ static int style_expansion_member(const struct style_expansion *expansion, const
 static int style_expansion_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
 static int style_canonical_whole(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_list_style_is_image(const uint16_t *units, size_t length);
 static int style_canonical_list_style(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_whole_longhand(const struct vm_string *name);
 static int style_engine_reads(struct vm_realm *realm, const struct vm_string *name, int *known);
@@ -4520,11 +4521,13 @@ style_canonical_display(
 			else
 				return 0;
 		}
-		if (list && (outer == 1 || inner > 1))
+		if (list && inner > 1)
 			return 0;
 		if (inner < 0)
 			inner = 0;
-		if (list)
+		if (list && outer == 1)
+			canonical = inner == 1 ? "inline flow-root list-item" : "inline list-item";
+		else if (list)
 			canonical = inner == 1 ? "flow-root list-item" : "list-item";
 		else
 			canonical = blocks[inner];
@@ -4883,7 +4886,7 @@ enum style_kind {
 	STYLE_KIND_PLACE,	/* align and justify */
 	STYLE_KIND_RADIUS,	/* the corners, each with a horizontal and a vertical radius */
 	STYLE_KIND_COLUMNS,	/* width and count */
-	STYLE_KIND_LIST,	/* position and type */
+	STYLE_KIND_LIST,	/* position, image and type */
 	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
 	STYLE_KIND_OFFSET,	/* position, path, distance, rotate and anchor */
 	STYLE_KIND_INTRINSIC,	/* the width and the height, each of them with auto before it or not */
@@ -4981,7 +4984,7 @@ static const struct style_expansion style_expansions[] = {
 	{ "place-items", 11, STYLE_KIND_PLACE, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-items"), STYLE_LONGHAND("justify-items") } },
 	{ "place-self", 10, STYLE_KIND_PLACE, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-self"), STYLE_LONGHAND("justify-self") } },
 	{ "columns", 7, STYLE_KIND_COLUMNS, STYLE_FAMILY_COLUMNS, 2, { STYLE_LONGHAND("column-width"), STYLE_LONGHAND("column-count") } },
-	{ "list-style", 10, STYLE_KIND_LIST, STYLE_FAMILY_LIST, 2, { STYLE_LONGHAND("list-style-position"), STYLE_LONGHAND("list-style-type") } },
+	{ "list-style", 10, STYLE_KIND_LIST, STYLE_FAMILY_LIST, 3, { STYLE_LONGHAND("list-style-position"), STYLE_LONGHAND("list-style-image"), STYLE_LONGHAND("list-style-type") } },
 	{ "position-try", 12, STYLE_KIND_POSITION_TRY, STYLE_FAMILY_POSITION_TRY, 2, { STYLE_LONGHAND("position-try-order"), STYLE_LONGHAND("position-try-fallbacks") } },
 	{ "offset", 6, STYLE_KIND_OFFSET, STYLE_FAMILY_OFFSET, 5, {
 	    STYLE_LONGHAND("offset-position"), STYLE_LONGHAND("offset-path"), STYLE_LONGHAND("offset-distance"),
@@ -6047,7 +6050,11 @@ style_plan_intrinsic(
 	return 1;
 }
 
-/* Shares out list-style: a position and a type (and no image, which the engine does not have), each of them initial when left out. */
+/*
+ * Shares out list-style: a position, an image and a type, each of them
+ * initial when left out; none stands for the image or the type not otherwise
+ * given, both when neither is.
+ */
 static int
 style_plan_list(
 	const struct style_piece *part,
@@ -6056,23 +6063,55 @@ style_plan_list(
 {
 	size_t at;
 	size_t slot;
-	int placed[2];
+	size_t nones;
+	size_t none_at[2];
+	int placed[3];
+	int image;
 
-	if (count > 2U)
+	if (count > 3U)
 		return 0;
-	style_piece_word(&out[0], "initial");
-	style_piece_word(&out[1], "initial");
-	placed[0] = 0;
-	placed[1] = 0;
+	for (slot = 0; slot < 3U; slot++) {
+		style_piece_word(&out[slot], "initial");
+		placed[slot] = 0;
+	}
+
+	/* The position, the image and the type; none waits for the others. */
+	nones = 0;
 	for (at = 0; at < count; at++) {
 		if (style_units_wide(part[at].units, part[at].length))
 			return 0;
-		slot = style_units_is(part[at].units, part[at].length, "inside") ||
-		    style_units_is(part[at].units, part[at].length, "outside") ? 0U : 1U;
+		if (style_units_is(part[at].units, part[at].length, "none")) {
+			if (nones >= 2U)
+				return 0;
+			none_at[nones] = at;
+			nones++;
+			continue;
+		}
+		image = style_list_style_is_image(part[at].units, part[at].length);
+		slot = image ? 1U : 2U;
+		if (style_units_is(part[at].units, part[at].length, "inside") ||
+		    style_units_is(part[at].units, part[at].length, "outside"))
+			slot = 0U;
 		if (placed[slot])
 			return 0;
 		placed[slot] = 1;
 		out[slot] = part[at];
+	}
+
+	/* One none with neither given names both. */
+	if (nones == 1U && !placed[1] && !placed[2]) {
+		out[1] = part[none_at[0]];
+		out[2] = part[none_at[0]];
+		return 1;
+	}
+
+	/* Each none takes the image, then the type. */
+	for (at = 0; at < nones; at++) {
+		slot = placed[1] ? 2U : 1U;
+		if (placed[slot])
+			return 0;
+		placed[slot] = 1;
+		out[slot] = part[none_at[at]];
 	}
 	return 1;
 }
@@ -7160,6 +7199,8 @@ style_join_more(
 	int *ok,
 	int *omitted)
 {
+	size_t at;
+	int both_none;
 	int status;
 
 	*ok = 0;
@@ -7258,15 +7299,16 @@ style_join_more(
 		*ok = status == 0;
 		break;
 	case STYLE_KIND_LIST:
-		/* The position and the type, each unless it is the initial one. */
-		if (!style_view_is(&part[0], "initial"))
-			status = style_append_part(out, base, &part[0]);
-		else if (!style_view_is_exactly(&part[0], "initial"))
-			*omitted = 1;
-		if (status == 0 && !style_view_is(&part[1], "initial"))
-			status = style_append_part(out, base, &part[1]);
-		else if (status == 0 && !style_view_is_exactly(&part[1], "initial"))
-			*omitted = 1;
+		/* The position, the image and the type, each unless it is the initial one; none for both the image and the type once. */
+		both_none = style_view_is(&part[1], "none") && style_view_is(&part[2], "none");
+		for (at = 0; at < 3U && status == 0; at++) {
+			if (at == 1U && both_none)
+				continue;
+			if (!style_view_is(&part[at], "initial"))
+				status = style_append_part(out, base, &part[at]);
+			else if (!style_view_is_exactly(&part[at], "initial"))
+				*omitted = 1;
+		}
 		*ok = status == 0 && out->length != base;
 		break;
 	case STYLE_KIND_OFFSET:

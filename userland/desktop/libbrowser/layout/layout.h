@@ -723,6 +723,15 @@ struct layout_box {
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
 	size_t marker_length;
+	/*
+	 * The picture a marker shows in place of its characters
+	 * (list-style-image): a loaded image, or a gradient, at this size; the
+	 * width is 0 when the characters show.
+	 */
+	const struct img_bitmap *marker_image;
+	const struct css_gradient *marker_gradient;
+	layout_unit marker_picture_width;
+	layout_unit marker_picture_height;
 	/* The ::marker pseudo-element style of a list item when specified, or NULL to use the list item's own style. */
 	const struct css_style *marker_style;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */

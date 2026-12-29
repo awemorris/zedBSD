@@ -4719,8 +4719,9 @@ inline_finish_pieces(
 		fragment->color = marker_style->text_fill_set ? marker_style->text_fill_color : marker_style->paint_color;
 		fragment->width = 0;
 
-		/* The marker is as wide as its characters. */
-		for (index = 0; index < box->marker_length; index++) {
+		/* The marker is as wide as its picture, or else its characters. */
+		fragment->width = box->marker_picture_width;
+		for (index = 0; index < box->marker_length && box->marker_picture_width == 0; index++) {
 			error = text_glyph(tree->text, &font, box->marker[index], 0, &glyph);
 			if (error != 0) {
 				free(reach);
@@ -4767,6 +4768,12 @@ inline_finish_pieces(
 		/* In layout units. */
 		fragment->ascent = (layout_unit)metrics.ascent * LAYOUT_UNIT;
 		fragment->descent = (layout_unit)metrics.descent * LAYOUT_UNIT;
+
+		/* A picture stands on the baseline. */
+		if (box->marker_picture_width != 0) {
+			fragment->ascent = box->marker_picture_height;
+			fragment->descent = 0;
+		}
 	}
 
 	/*
@@ -4862,6 +4869,10 @@ inline_finish_pieces(
 	free(reach);
 	if (error != 0)
 		return error;
+
+	/* The line holds a marker's picture over its baseline too. */
+	if (has_marker && box->marker_picture_width != 0 && box->marker_picture_height > above)
+		above = box->marker_picture_height;
 
 	/* The ruby annotations are laid out at the width their bases have on the line, and stacked over and under them. */
 	columns = NULL;
