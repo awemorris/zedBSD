@@ -17,6 +17,7 @@ CONFIG_DRIVER_LOOP                := y
 CONFIG_DRIVER_FS_UFS              := y
 CONFIG_DRIVER_FS_FAT              := y
 CONFIG_DRIVER_FS_OVERLAYFS        := y
+CONFIG_DRIVER_FS_USERFS           := y
 CONFIG_KERN_NET                   := y
 CONFIG_KERN_NET_IPV4              := y
 CONFIG_KERN_NET_IPV6              := y
