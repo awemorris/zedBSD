@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
