@@ -632,6 +632,10 @@ bind_frame_install(
 		/* And stops what its document still does once it is parsed. */
 		host.stop_parser = parent->host.stop_parser;
 
+		/* And handles javascript: URLs for this frame and its nested iframes. */
+		host.frame_script = parent->host.frame_script;
+		host.frame_made = parent->host.frame_made;
+
 		/* Where frames have threads of their own, its frames get threads too. */
 		if (parent->host.frame_attach != NULL) {
 			host.frame_attach = parent->host.frame_attach;

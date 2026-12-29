@@ -11120,6 +11120,8 @@ bind_javascript_url_allowed(
 /*
  * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
  * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
+ * When a framed window's script ends with a string and the same document still stands, the string replaces that
+ * frame's document; top-level windows intentionally leave their document unchanged.
  */
 static int
 prelude_javascript_url_run(
@@ -11130,19 +11132,50 @@ prelude_javascript_url_run(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_document *before_document;
+	struct vm_cell *root;
 	struct wb_units source;
+	struct wb_units made;
+	int string;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 	window = bind_window_of(realm);
+	if (window == NULL || window->detached || window->document == NULL)
+		return 0;
 
-	/* The script's text. */
+	/* Pins the current document across script execution so we only replace if it did not change. */
+	before_document = window->document;
+	root = &before_document->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* Runs the script; only a framed window captures a string return value (top-level keeps its document). */
 	wb_units_init(&source);
+	wb_units_init(&made);
+	string = 0;
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
-	if (status == 0)
-		status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	if (status == 0) {
+		if (window->frame != NULL && window->host.frame_made != NULL)
+			status = bind_javascript_url_run(window, source.data, source.length, &made, &string);
+		else
+			status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
+	}
 	wb_units_release(&source);
+
+	/* Replaces the frame's document when a string was returned and the same window and document remain active. */
+	before_document = (struct dom_document *)root;
+	if (status == 0 && string &&
+	    !window->detached &&
+	    window->frame != NULL &&
+	    window->document == before_document &&
+	    bind_frame_child(&window->frame->node) == window &&
+	    window->host.frame_made != NULL)
+		status = window->host.frame_made(window->host.context, window, made.data, made.length);
+	wb_units_release(&made);
+	vm_heap_remove_root(realm->heap, &root);
 
 	/* The script was stopped, or memory ran out. */
 	if (status != 0)
