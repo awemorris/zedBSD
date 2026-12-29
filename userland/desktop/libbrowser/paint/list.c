@@ -512,6 +512,7 @@ static int list_filter_bounds(struct list_walk *walk, size_t start, layout_unit 
 static void list_filter_unpainted(const struct layout_box *box, const float scale[2], const float offset[2], layout_unit bounds[4], int *found, int depth);
 static void list_filter_cover(layout_unit bounds[4], int *found, layout_unit left, layout_unit top, layout_unit right, layout_unit bottom);
 static void list_filter_scale(const struct layout_box *box, int layered, float scale[2], float offset[2]);
+static void list_group_lengths(struct list_walk *walk, size_t start, const struct layout_box *box, int layered);
 static void list_program_grow(struct svg_filter_program *program, const struct paint_item *group, float origin_x, float origin_y);
 static int list_filter_lengths(const struct css_filter *filters, int count);
 static void list_filter_stretch(struct css_filter *filter, float scale_x, float scale_y);
@@ -13658,6 +13659,11 @@ list_group_end(
 		return;
 	list_group_fit(walk, start, walk->list->items.count);
 
+	/* The lengths of the box's own filter are scaled as what it draws is. */
+	list_group_lengths(walk, start, box, layered);
+	if (walk->error != 0)
+		return;
+
 	/* A url()'s program is made now that what its box draws is known. */
 	programmed = 0;
 	url = box != NULL && list_filter_url(box);
@@ -13683,6 +13689,64 @@ list_group_end(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/*
+ * Gives a box's own filter group the lengths of its blurs and shadows under the scales its items are painted under
+ * (layered as list_filter_scale has it).  They are made anew from the style's values: a group opened by the loop over
+ * the layers was already scaled once by the boxes around it.
+ */
+static void
+list_group_lengths(
+	struct list_walk *walk,
+	size_t start,
+	const struct layout_box *box,
+	int layered)
+{
+	const struct css_filter *styled;
+	struct css_filter *filters;
+	struct paint_item *group;
+	float scale[2];
+	float offset[2];
+	int grouped;
+	int lengths;
+	int index;
+
+	/* Only a group a box's filter made, with a length in it. */
+	if (box == NULL)
+		return;
+	grouped = list_filter_grouped(box);
+	if (!grouped)
+		return;
+	group = wb_vector_at(&walk->list->items, start);
+	if (group->filter_count != box->style->filter_count)
+		return;
+	lengths = list_filter_lengths(box->style->filters, box->style->filter_count);
+	if (!lengths)
+		return;
+
+	/* The scales it is painted under; without one, or with one that takes a side to nothing, the lengths stay. */
+	list_filter_scale(box, layered, scale, offset);
+	if (!(scale[0] > 0.0f) || !(scale[1] > 0.0f))
+		return;
+	if (scale[0] == 1.0f && scale[1] == 1.0f)
+		return;
+
+	/* The group's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(&walk->list->arena, group->filters, group->filter_count);
+	if (filters == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	for (index = 0; index < group->filter_count; index++) {
+		styled = &box->style->filters[index];
+		filters[index].amount = styled->amount;
+		filters[index].dx = styled->dx;
+		filters[index].dy = styled->dy;
+		filters[index].blur = styled->blur;
+		list_filter_stretch(&filters[index], scale[0], scale[1]);
+	}
+	group->filters = filters;
 }
 
 /* Tells whether a box's filter has a url() and makes a group of its painting. */
