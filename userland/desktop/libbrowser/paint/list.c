@@ -11181,7 +11181,7 @@ list_text_run(
 	reach = 0.0f;
 	colored = 0;
 	hidden = 0;
-	text_shape_begin(&shape, walk->text, font, units, length, start, end, 0);
+	text_shape_begin(&shape, walk->text, font, units, length, start, end, layout_shape_joins(letter));
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {

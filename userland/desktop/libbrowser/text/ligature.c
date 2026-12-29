@@ -76,9 +76,9 @@ static int ligature_u16(const struct wb_buffer *data, size_t at, unsigned *value
 static int ligature_u32(const struct wb_buffer *data, size_t at, uint32_t *value);
 static void ligature_read(const struct text_system *system, struct text_face *face);
 static void ligature_parse(const struct text_system *system, struct text_face *face);
-static int ligature_search(struct text_face *face, const uint16_t *text, size_t length, size_t offset, size_t used, unsigned first, int selectors, unsigned *glyph, size_t *units);
+static int ligature_search(struct text_face *face, const uint16_t *text, size_t length, size_t offset, size_t used, unsigned first, int selectors, int required_only, unsigned *glyph, size_t *units);
 static size_t ligature_lang_sys(const struct wb_buffer *data, size_t scripts);
-static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int vertical);
+static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int vertical, int optional);
 static void ligature_vertical_read(struct text_face *face, size_t feature_list, size_t lookup_list);
 static int ligature_coverage(const struct wb_buffer *data, size_t coverage, unsigned glyph, unsigned *index);
 static void ligature_first_add(struct text_face *face, size_t table);
@@ -92,7 +92,8 @@ static int ligature_single_find(const struct wb_buffer *data, size_t table, unsi
  * (UTF-16 units, length of them): the glyph it draws, as the code
  * point text_glyph takes (TEXT_GLYPH_NUMBERED + its index), and how many
  * units it covers.  A ligature covers no white space and does not reach
- * past length.  Reports 1 when one starts there, 0 otherwise.
+ * past length; with required_only the optional ones are passed over.
+ * Reports 1 when one starts there, 0 otherwise.
  */
 int
 text_ligature(
@@ -101,6 +102,7 @@ text_ligature(
 	const uint16_t *text,
 	size_t length,
 	size_t offset,
+	int required_only,
 	uint32_t *glyph,
 	size_t *units)
 {
@@ -132,7 +134,7 @@ text_ligature(
 		return 0;
 
 	/* A ligature of the characters from it. */
-	if (!ligature_search(face, text, length, offset, used, first, 0, &found, units))
+	if (!ligature_search(face, text, length, offset, used, first, 0, required_only, &found, units))
 		return 0;
 
 	/* Succeeded: a ligature starts there. */
@@ -181,7 +183,7 @@ text_emoji_ligature(
 		return 0;
 
 	/* A ligature of the characters from it. */
-	if (!ligature_search(face, text, length, offset, used, first, 1, &found, units))
+	if (!ligature_search(face, text, length, offset, used, first, 1, 0, &found, units))
 		return 0;
 
 	/* Succeeded: a sequence's picture starts there. */
@@ -204,6 +206,7 @@ ligature_search(
 	size_t used,
 	unsigned first,
 	int selectors,
+	int required_only,
 	unsigned *glyph,
 	size_t *units)
 {
@@ -226,6 +229,9 @@ ligature_search(
 
 	/* The first subtable with a ligature that matches, its glyph changed by the single substitutions in turn. */
 	for (index = 0; index < face->ligature_count; index++) {
+		/* An optional ligature is not tried where only the required ones are formed. */
+		if (required_only && face->ligature_table_optional[index] != 0U)
+			continue;
 		if (!ligature_match(&face->bytes->data, face->ligature_tables[index], first, &run, &found, &end)) {
 			/* A search that used up its tries finds no ligature. */
 			if (run.spent)
@@ -234,6 +240,8 @@ ligature_search(
 		}
 		for (single = 0; single < face->ligature_single_count; single++) {
 			if (face->ligature_single_lookups[single] <= face->ligature_table_lookups[index])
+				continue;
+			if (required_only && face->ligature_single_optional[single] != 0U)
 				continue;
 			found = ligature_single(&face->bytes->data, face->ligature_singles[single], found);
 		}
@@ -358,6 +366,7 @@ ligature_parse(
 	uint32_t table_count;
 	int composes;
 	int wanted;
+	int optional;
 
 	/* The emoji face's composition makes the pictures of the sequences; other faces' is left alone. */
 	composes = 0;
@@ -437,7 +446,11 @@ ligature_parse(
 			return;
 		tag = (const unsigned char *)data->data + record;
 		wanted = 0;
-		if (memcmp(tag, "liga", 4U) == 0 || memcmp(tag, "rlig", 4U) == 0 || memcmp(tag, "rclt", 4U) == 0)
+		optional = 0;
+		if (memcmp(tag, "liga", 4U) == 0) {
+			wanted = 1;
+			optional = 1;
+		} else if (memcmp(tag, "rlig", 4U) == 0 || memcmp(tag, "rclt", 4U) == 0)
 			wanted = 1;
 		else if (composes && memcmp(tag, "ccmp", 4U) == 0)
 			wanted = 1;
@@ -448,11 +461,11 @@ ligature_parse(
 		for (at = 0; at < lookups_in && lookup_count < LIGATURE_LOOKUPS; at++) {
 			if (!ligature_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
 				return;
-			lookup_indices[lookup_count++] = value;
+			lookup_indices[lookup_count++] = value * 2U + (unsigned)optional;
 		}
 	}
 
-	/* They apply in the order of the lookup list, each once. */
+	/* They apply in the order of the lookup list, each once: one a required feature names too sorts first, so is required. */
 	for (index = 1; index < lookup_count; index++) {
 		for (at = index; at > 0 && lookup_indices[at - 1U] > lookup_indices[at]; at--) {
 			swap = lookup_indices[at];
@@ -461,9 +474,9 @@ ligature_parse(
 		}
 	}
 	for (index = 0; index < lookup_count; index++) {
-		if (index > 0 && lookup_indices[index] == lookup_indices[index - 1U])
+		if (index > 0 && lookup_indices[index] / 2U == lookup_indices[index - 1U] / 2U)
 			continue;
-		ligature_add_lookup(face, lookup_list, lookup_indices[index], 0);
+		ligature_add_lookup(face, lookup_list, lookup_indices[index] / 2U, 0, (int)(lookup_indices[index] % 2U));
 	}
 }
 
@@ -539,7 +552,7 @@ ligature_vertical_read(
 	for (index = 0; index < lookup_count; index++) {
 		if (index > 0 && lookup_indices[index] == lookup_indices[index - 1U])
 			continue;
-		ligature_add_lookup(face, lookup_list, lookup_indices[index], 1);
+		ligature_add_lookup(face, lookup_list, lookup_indices[index], 1, 0);
 	}
 }
 
@@ -642,7 +655,8 @@ ligature_add_lookup(
 	struct text_face *face,
 	size_t lookups,
 	unsigned lookup,
-	int vertical)
+	int vertical,
+	int optional)
 {
 	const struct wb_buffer *data;
 	unsigned count;
@@ -696,11 +710,13 @@ ligature_add_lookup(
 		/* A ligature substitution of format 1, or a single substitution of format 1 or 2. */
 		if (kind == 4U && format == 1U && face->ligature_count < TEXT_LIGATURE_TABLES) {
 			face->ligature_table_lookups[face->ligature_count] = (uint16_t)lookup;
+			face->ligature_table_optional[face->ligature_count] = (uint8_t)optional;
 			face->ligature_tables[face->ligature_count++] = (uint32_t)subtable;
 			ligature_first_add(face, subtable);
 		}
 		if (kind == 1U && (format == 1U || format == 2U) && face->ligature_single_count < TEXT_LIGATURE_TABLES) {
 			face->ligature_single_lookups[face->ligature_single_count] = (uint16_t)lookup;
+			face->ligature_single_optional[face->ligature_single_count] = (uint8_t)optional;
 			face->ligature_singles[face->ligature_single_count++] = (uint32_t)subtable;
 		}
 	}

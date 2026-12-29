@@ -231,6 +231,7 @@ layout_fragment_shape(
 	const uint16_t *text;
 	size_t length;
 	size_t base;
+	unsigned joins;
 
 	/* The fragment's own text, unless it lies where the box's text has it. */
 	box = fragment->box;
@@ -246,7 +247,8 @@ layout_fragment_shape(
 		length = box->text_length;
 		base = fragment->unit;
 	}
-	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, 0);
+	joins = layout_shape_joins(layout_letter_spacing(fragment->box->style));
+	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, joins);
 	return base;
 }
 

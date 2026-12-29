@@ -2094,6 +2094,7 @@ int layout_margins_collapse_through(const struct layout_box *box);
 
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
+unsigned layout_shape_joins(layout_unit letter);
 layout_unit layout_word_spacing(const struct css_style *style);
 int layout_word_separator(uint32_t code_point);
 void layout_context_begin(struct layout_tree *tree, struct layout_context *context, struct wb_vector *floats);

@@ -2398,7 +2398,7 @@ inline_cut_text(
 	/* Walks the code points (none is inside a ligature yet), and the glyphs of the text beside them. */
 	offset = 0;
 	ligature_end = 0;
-	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, 0);
+	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, layout_shape_joins(letter));
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -3638,11 +3638,11 @@ inline_split_point(
 		length = piece->box->text_length;
 		base = piece->unit;
 	}
-	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, 0);
+	letter = layout_letter_spacing(piece->box->style);
+	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, layout_shape_joins(letter));
 	more = text_shape_next(&shape, &shaped);
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
-	letter = layout_letter_spacing(piece->box->style);
 	word = layout_word_spacing(piece->box->style);
 	walk = piece->cluster;
 	used = wb_utf16_decode(piece->text, piece->length, &code_point);
@@ -8174,6 +8174,22 @@ layout_letter_spacing(
 	if (css_length_relative(length))
 		return layout_from_px(css_length_at(length, style->font_size));
 	return layout_from_px(length->value);
+}
+
+/*
+ * Gives the joins text_shape_begin takes for text set with a letter-spacing: a
+ * spacing other than none takes the face's optional ligatures apart.  Every
+ * walk that measures or draws CSS text asks here, so that they agree.
+ * https://drafts.csswg.org/css-text-3/#letter-spacing-property
+ */
+unsigned
+layout_shape_joins(
+	layout_unit letter)
+{
+	/* The letters kept apart form no optional ligature. */
+	if (letter != 0)
+		return TEXT_SHAPE_NO_OPTIONAL_LIGATURES;
+	return 0U;
 }
 
 /*
