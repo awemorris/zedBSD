@@ -163,7 +163,9 @@ enum css_pseudo_class {
 	CSS_PSEUDO_ACTIVE,
 	CSS_PSEUDO_FOCUS,
 	CSS_PSEUDO_FOCUS_VISIBLE,
-	CSS_PSEUDO_FOCUS_WITHIN
+	CSS_PSEUDO_FOCUS_WITHIN,
+	/* A custom element's state, by the name its CustomStateSet holds. */
+	CSS_PSEUDO_STATE
 };
 
 /*

@@ -221,6 +221,7 @@ static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_internals_element(const vm_value *args, unsigned count);
 static int prelude_custom_forms(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_states(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_internals_flags(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_internals_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_internals_shadow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -12287,6 +12288,53 @@ prelude_custom_forms(
 	return 0;
 }
 
+/*
+ * setCustomStates(element, joined): the states of a custom element's CustomStateSet, joined with U+0000 before, between and
+ * after them ("" for none); the page is styled again where :state() is read when they changed.
+ */
+static int
+prelude_set_custom_states(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct vm_string *string;
+	vm_value given;
+	int same;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	node = bind_node_of(js_argument(args, count, 0));
+	given = js_argument(args, count, 1);
+	if (node == NULL || node->type != DOM_ELEMENT || !vm_value_is_string(given))
+		return 0;
+	element = (struct dom_element *)node;
+	status = bind_to_string(realm, given, &string);
+	if (status != 0)
+		return status;
+	if (string->length == 0)
+		string = NULL;
+
+	/* The same states leave the style as it is. */
+	same = string == NULL && element->custom_states == NULL;
+	if (string != NULL && element->custom_states != NULL)
+		same = vm_string_equal(string, element->custom_states);
+	if (same)
+		return 0;
+	element->custom_states = string;
+	if (string != NULL)
+		dom_node_barrier(node, string);
+	dom_note_change(node, DOM_CHANGE_STATE, NULL, NULL);
+
+	/* Succeeded: the element has its new states. */
+	return 0;
+}
+
 /* Finds the form-associated custom element an argument is, or NULL when it is none. */
 static struct dom_element *
 prelude_internals_element(
@@ -15443,6 +15491,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCustomState", 3, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCustomStates", 2, prelude_set_custom_states, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomStates", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customForms", 0, prelude_custom_forms, NULL, &function);
 	if (status == 0)
