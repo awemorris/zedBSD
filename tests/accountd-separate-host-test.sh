@@ -152,19 +152,26 @@ grep -q "no user _accountnet in /etc/passwd: using 83" /mnt/daemon.log || fail "
 separated "$store" 82 "the store"
 separated "$net" 83 "the workers' parent"
 
-[ "$(standard_numbers "$daemon")" = "0 1 2 " ] || fail "the starting process holds $(standard_numbers "$daemon")"
+[ "$(standard_numbers "$daemon")" = "0 1 2 3 " ] || fail "the starting process holds $(standard_numbers "$daemon")"
+parent_life=$(above_two "$daemon" | awk '$1 == 3 { print $2 }')
+case "$parent_life" in
+pipe:*) ;;
+*) fail "the starting process's fd 3 is not a pipe: $parent_life" ;;
+esac
 above_two "$net" > /mnt/net.fds
-[ "$(grep -c . /mnt/net.fds)" = 4 ] && [ "$(grep -c ' socket:' /mnt/net.fds)" = 1 ] &&
-	[ "$(grep -c ' pipe:' /mnt/net.fds)" = 3 ] || fail "the workers' parent holds: $(tr '\n' ' ' < /mnt/net.fds)"
+[ "$(grep -c . /mnt/net.fds)" = 5 ] && [ "$(grep -c ' socket:' /mnt/net.fds)" = 1 ] &&
+	[ "$(grep -c ' pipe:' /mnt/net.fds)" = 4 ] || fail "the workers' parent holds: $(tr '\n' ' ' < /mnt/net.fds)"
 above_two "$store" > /mnt/store.fds
 # The listening socket, the channel and the client, and perhaps the log's socket; the users'
-# directory; the write end of the pipe whose read end the workers' parent has.
+# directory; the write end of the store's life pipe and the read end of the starting process's pipe.
 sockets=$(grep -c ' socket:' /mnt/store.fds)
 [ "$sockets" -ge 3 ] && [ "$sockets" -le 4 ] && [ "$(grep -c ' /mnt/db/users$' /mnt/store.fds)" = 1 ] &&
-	[ "$(grep -c ' pipe:' /mnt/store.fds)" = 1 ] &&
-	[ "$(grep -c . /mnt/store.fds)" = $((sockets + 2)) ] || fail "the store holds: $(tr '\n' ' ' < /mnt/store.fds)"
+	[ "$(grep -c ' pipe:' /mnt/store.fds)" = 2 ] &&
+	[ "$(grep -c . /mnt/store.fds)" = $((sockets + 3)) ] || fail "the store holds: $(tr '\n' ' ' < /mnt/store.fds)"
 
-life=$(grep ' pipe:' /mnt/store.fds | awk '{ print $2 }')
+[ -n "$parent_life" ] && grep -qF " $parent_life" /mnt/store.fds || fail "the store does not have the starting process's pipe"
+[ -n "$parent_life" ] && grep -qF " $parent_life" /mnt/net.fds || fail "the workers' parent does not have the starting process's pipe"
+life=$(grep ' pipe:' /mnt/store.fds | awk -v p="$parent_life" '$2 != p { print $2 }')
 [ -n "$life" ] && grep -qF " $life" /mnt/net.fds || fail "the workers' parent does not have the store's pipe"
 
 [ "$(stat -c '%a %u %g' /mnt/db/users)" = "700 82 82" ] || fail "users is $(stat -c '%a %u %g' /mnt/db/users)"

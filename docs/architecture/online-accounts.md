@@ -60,7 +60,10 @@ The net side is forked before the key is read, so the key is never in its
 memory. Each child closes every descriptor but its job's and the standard
 three. The store holds the only write end of a pipe whose read end the net
 parent watches, so the net parent and its children end when the store does,
-even if the starting process is not there to end them. A job has a time limit (60 seconds; a sign-in 900), and at most 8 jobs
+even if the starting process is not there to end them. The starting process
+likewise holds the only write end of a pipe whose read end both the store and
+the net parent watch, so all remaining processes end if the starting process
+ends unexpectedly. A job has a time limit (60 seconds; a sign-in 900), and at most 8 jobs
 run at once, 4 for one user.
 
 ## What is protected

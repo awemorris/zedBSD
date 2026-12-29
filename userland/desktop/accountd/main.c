@@ -15,14 +15,17 @@
  * that the key is never in the memory of a process that handles bytes from the
  * network, and no copy of it is inherited by a worker.  Then it reads or makes
  * the key, opens the socket and forks the store.  After that it holds no
- * descriptor but the standard three, keeps no key, and only waits: when either
- * child ends it ends the other and fails, so that the service manager starts
- * the daemon again.
+ * descriptor but the standard three and the write end of its life pipe, keeps
+ * no key, and only waits: when either child ends it ends the other and fails,
+ * so that the service manager starts the daemon again.
  *
- * Besides the channel, a pipe is made before the two forks: the store alone
- * keeps its write end and the workers' parent alone its read end, so that the
- * parent and its workers end when the store does, even if the starting
- * process is not there to end them.
+ * Besides the channel, two pipes are made before the two forks: the store
+ * alone keeps the write end of the first and the workers' parent alone its
+ * read end, so that the parent and its workers end when the store does, even
+ * if the starting process is not there to end them; and the starting process
+ * alone keeps the write end of the second while both the store and the
+ * workers' parent watch its read end, so that neither remains if the starting
+ * process ends unexpectedly.
  */
 
 #include "key.h"
@@ -66,8 +69,8 @@ static void standard_descriptors(void);
 static int parse_options(int argc, char **argv, struct ac_options *options);
 static int prepare_directories(const char *directory, const struct ac_ids *ids, int *base, int *users);
 static int open_socket(const char *path);
-static pid_t start_net(int *channel, const int *life, const struct ac_ids *ids, int debug);
-static pid_t start_store(int *descriptors, const unsigned char *key, const struct ac_ids *ids, int debug);
+static pid_t start_net(int *channel, const int *life, const int *parent_life, const struct ac_ids *ids, int debug);
+static pid_t start_store(int *descriptors, unsigned char *key, const struct ac_ids *ids, int debug);
 static void child_signals(void);
 static void wake(int number);
 static int supervise(pid_t store, pid_t net);
@@ -92,7 +95,9 @@ main(
 	sigset_t blocked;
 	int channel[2];
 	int life[2];
-	int kept[4];
+	int parent_life[2];
+	int kept[5];
+	int kept_parent;
 	int base;
 	int users;
 	int listener;
@@ -142,9 +147,10 @@ main(
 	}
 
 	/*
-	 * The channel between the store and the workers' parent, and the pipe
-	 * whose end tells that parent that the store is gone; the parent is
-	 * forked first.
+	 * The channel between the store and the workers' parent, the pipe
+	 * whose end tells that parent that the store is gone, and the pipe
+	 * whose end tells both children that the starting process is gone;
+	 * the workers' parent is forked first.
 	 */
 	status = socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, channel);
 	if (status != 0) {
@@ -158,7 +164,14 @@ main(
 	}
 	(void)fcntl(life[0], F_SETFD, FD_CLOEXEC);
 	(void)fcntl(life[1], F_SETFD, FD_CLOEXEC);
-	net = start_net(channel, life, &ids, options.debug);
+	status = pipe(parent_life);
+	if (status != 0) {
+		syslog(LOG_ERR, "no pipe for the starting process's end: %m");
+		return 1;
+	}
+	(void)fcntl(parent_life[0], F_SETFD, FD_CLOEXEC);
+	(void)fcntl(parent_life[1], F_SETFD, FD_CLOEXEC);
+	net = start_net(channel, life, parent_life, &ids, options.debug);
 	if (net < 0) {
 		syslog(LOG_ERR, "the workers' parent could not start: %m");
 		return 1;
@@ -180,11 +193,16 @@ main(
 		return 1;
 	}
 
-	/* The store, with the socket, its end of the channel, the users' directory and the pipe's write end. */
+	/*
+	 * The store, with the socket, its end of the channel, the users'
+	 * directory, the store life pipe's write end and the starting
+	 * process's life pipe read end.
+	 */
 	kept[0] = listener;
 	kept[1] = channel[0];
 	kept[2] = users;
 	kept[3] = life[1];
+	kept[4] = parent_life[0];
 	store = start_store(kept, key, &ids, options.debug);
 	pk_crypto_wipe(key, sizeof(key));
 	if (store < 0) {
@@ -193,9 +211,12 @@ main(
 		return 1;
 	}
 
-	/* The starting process keeps nothing: it only waits. */
+	/* The starting process keeps only the write end of its life pipe and waits. */
 	closelog();
-	(void)closefrom(3);
+	kept_parent = parent_life[1];
+	ac_keep_with_standard(&kept_parent, 1U);
+	(void)fcntl(kept_parent, F_SETFD, FD_CLOEXEC);
+	openlog("accountd", LOG_PID | (options.debug ? LOG_PERROR : 0), LOG_DAEMON);
 	status = supervise(store, net);
 
 	/* Succeeded or not. */
@@ -382,10 +403,11 @@ static pid_t
 start_net(
 	int *channel,
 	const int *life,
+	const int *parent_life,
 	const struct ac_ids *ids,
 	int debug)
 {
-	int kept[2];
+	int kept[3];
 	pid_t child;
 
 	child = fork();
@@ -393,31 +415,34 @@ start_net(
 		return child;
 
 	/*
-	 * The workers' parent: its end of the channel and the pipe's read end,
-	 * and nothing else; the write end goes, or the pipe would never end.
+	 * The workers' parent: its end of the channel, the store's life pipe
+	 * read end and the starting process's life pipe read end, and nothing
+	 * else; neither write end is kept, or the pipes would never end.
 	 */
 	closelog();
 	kept[0] = channel[1];
 	kept[1] = life[0];
+	kept[2] = parent_life[0];
 	if (debug)
-		ac_keep_with_standard(kept, 2U);
+		ac_keep_with_standard(kept, 3U);
 	else
-		ac_keep_only(kept, 2U);
+		ac_keep_only(kept, 3U);
 	if (ids->drop)
 		ac_drop(ids->net_uid, ids->net_gid);
-	ac_net_run_with_store(kept[0], kept[1]);
+	openlog("accountd", LOG_PID | (debug ? LOG_PERROR : 0), LOG_DAEMON);
+	ac_net_run_with_store(kept[0], kept[1], kept[2]);
 	_exit(0);
 }
 
 /*
- * Forks the store with its four descriptors (the socket, the channel, the
- * users' directory and the pipe's write end, which it only holds); the parent
- * process gets its ID, or -1.
+ * Forks the store with its five descriptors (the socket, the channel, the
+ * users' directory, the store life pipe's write end and the starting process's
+ * life pipe read end); the parent process gets its ID, or -1.
  */
 static pid_t
 start_store(
 	int *descriptors,
-	const unsigned char *key,
+	unsigned char *key,
 	const struct ac_ids *ids,
 	int debug)
 {
@@ -427,16 +452,19 @@ start_store(
 	if (child != 0)
 		return child;
 
-	/* The store: its four descriptors and nothing else. */
+	/* The store: its five descriptors and nothing else; the starting process's write end is not kept. */
 	closelog();
 	if (debug)
-		ac_keep_with_standard(descriptors, 4U);
+		ac_keep_with_standard(descriptors, 5U);
 	else
-		ac_keep_only(descriptors, 4U);
+		ac_keep_only(descriptors, 5U);
+	(void)fcntl(descriptors[3], F_SETFD, FD_CLOEXEC);
 	if (ids->drop)
 		ac_drop(ids->store_uid, ids->store_gid);
+	openlog("accountd", LOG_PID | (debug ? LOG_PERROR : 0), LOG_DAEMON);
 	child_signals();
-	ac_store_run(descriptors[0], descriptors[1], descriptors[2], key);
+	ac_store_run(descriptors[0], descriptors[1], descriptors[2], descriptors[4], key);
+	pk_crypto_wipe(key, AC_KEY_SIZE);
 	_exit(1);
 }
 
