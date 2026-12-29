@@ -78,7 +78,8 @@ static const struct bind_trusted_sink trusted_function_sink = {
 static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseHTMLUnsafe' on 'Document'", "Document parseHTMLUnsafe", 0 },
-	{ BIND_TRUSTED_HTML, "Failed to execute 'execCommand' on 'Document'", "Document execCommand", 0 }
+	{ BIND_TRUSTED_HTML, "Failed to execute 'execCommand' on 'Document'", "Document execCommand", 0 },
+	{ BIND_TRUSTED_SCRIPT_URL, "Failed to construct 'Worker'", "Worker constructor", 0 }
 };
 
 static int trusted_judge(struct vm_realm *realm, struct dom_document *document, const struct bind_trusted_sink *sink, vm_value *value);

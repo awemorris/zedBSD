@@ -3324,7 +3324,7 @@ static const char prelude_source_11[] =
 	"        throw new TypeError(\"Failed to construct 'Worker': 1 argument required, but only 0 present.\");\n"
 	"      super();\n"
 	"      // The address is read before the worker is reserved: a toString that throws leaves nothing behind.\n"
-	"      var self = this, address = SAFE_STRING(url), made = native.workerOpen(), state;\n"
+	"      var self = this, address = native.trustedString(url, SAFE_STRING(url), 'Worker constructor'), made = native.workerOpen(), state;\n"
 	"      state = { number: 0, stay: 0, port: null, ended: made === null };\n"
 	"      this.#state = state;\n"
 	"      if (made === null) { workerFailed(this); return; }\n"
@@ -3514,9 +3514,9 @@ static const char prelude_source_11[] =
 	"    function deserialize(s) { return s ? structuredClone(s.v) : undefined; }\n"
 	"    function uuid() {\n"
 	"      if (g.crypto && typeof g.crypto.randomUUID === 'function') return g.crypto.randomUUID();\n"
-	"      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {\n"
-	"        var r = Math.random() * 16 | 0;\n";
+	"      return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {\n";
 static const char prelude_source_12[] =
+	"        var r = Math.random() * 16 | 0;\n"
 	"        return (c === 'x' ? r : (r & 3 | 8)).toString(16);\n"
 	"      });\n"
 	"    }\n"
