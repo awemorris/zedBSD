@@ -5,6 +5,8 @@ music \- music player of the desktop
 \fBmusic\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile\fR]
 .SH DESCRIPTION
 \fBmusic\fR plays the songs of the library, which are the \fB.m4a\fR and \fB.mp4\fR files under the \fBMusic\fR folder of the home directory, found when it starts, with their tags and cover pictures. A \fIfile\fR named on the command line (as \fBfiles\fR does for Open With) is played at once. The view shows the library, the song playing and its controls; a song played to its end goes on to the next. The File menu has Quit Music (\fBCtrl+Q\fR), and the Playback menu has Play or Pause, Next and Previous. If the sound service restarts, the lost stream is opened again for up to 10 seconds. What happens is logged to standard error as \fBMUSIC\fR lines, which are for tests.
+.PP
+The divider between the albums column and the song list can be dragged horizontally with the pointer or a finger to resize the column, and double\-clicked or double\-tapped to return it to the default width. Pressing \fBTab\fR moves keyboard focus to the divider, where \fBLeft\fR and \fBRight\fR adjust the width (\fBShift\fR for larger steps), \fBHome\fR and \fBEnd\fR jump to the narrowest and widest bounds, \fBEnter\fR or \fBSpace\fR restores the default width, and \fBEsc\fR leaves focus. The chosen width is saved as \fBmusic.pane.albums\fR in \fB~/.config/keiland/music.conf\fR.
 .SH OPTIONS
 .TP
 \fB\-\-width=\fR\fIn\fR, \fB\-\-height=\fR\fIn\fR
