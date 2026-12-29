@@ -881,6 +881,13 @@ struct bind_window {
 	int turns_unseen;
 	/* The prelude's function that tells the media query lists whose result changed (NULL until the prelude sets it). */
 	struct vm_cell *media_query_hook;
+	/*
+	 * The prelude's function that fires cookieStore's change events (NULL until the prelude sets it), whether the
+	 * window watches the cookies (the host counts it) and the number of the last change it has read.
+	 */
+	struct vm_cell *cookie_hook;
+	uint64_t cookie_seen;
+	int cookie_watched;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
 	struct vm_cell *viewport_hook;
 	/* The prelude's function of the fullscreen elements (NULL until the prelude sets it): it takes the window's states, fires the events, and is told a document is left. */
@@ -2320,6 +2327,10 @@ void bind_sockets_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
 int bind_viewport_steps_pending(const struct bind_window *window);
 int bind_viewport_steps(struct bind_window *window);
+/* The steps of cookieStore's change events (prelude.c): whether changes wait, firing them, and the end of the window's watch. */
+int bind_cookie_steps_pending(const struct bind_window *window);
+int bind_cookie_steps(struct bind_window *window);
+void bind_cookie_watch_end(struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
 int bind_scroll_waiting(const struct bind_window *window);
@@ -2528,6 +2539,10 @@ int bind_throw_dom(struct vm_realm *realm, const char *name, const char *message
 int bind_dom_exception(struct bind_window *window, struct vm_string *name, struct vm_string *message, vm_value *exception);
 int bind_navigation_entry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_navigation_refusal(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The natives of cookieStore (document.c): the cookies of the window's document, and one written to it. */
+int bind_cookie_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_cookie_write(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_cookie_changes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Makes a DOMRect (geometry.c). */
 int bind_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
 struct dom_node *bind_following(const struct dom_node *node, const struct dom_node *root);

@@ -99,6 +99,46 @@
       enumerable: true, configurable: true
     });
   })();
+  // ---- navigator.userActivation (UserActivation): whether the person's action of the last seconds is still unused, and whether
+  // the window has had one at all.  Reading either uses nothing up.
+  if (g.navigator) (function () {
+    var activation = null;
+    function UserActivation() { throw illegalConstructor('UserActivation', new.target); }
+    function state(self) {
+      var s = WEAK_MAP_GET(REGISTRY, self);
+      if (s === undefined || s.kind !== 'UserActivation') throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    var members = {
+      get hasBeenActive() { return state(this).been(); },
+      get isActive() { return state(this).active(); }
+    };
+    var names = REFLECT_OWN_KEYS(members), i, d;
+    REFLECT_DELETE_PROPERTY(UserActivation.prototype, 'constructor');
+    for (i = 0; i < names.length; i++) {
+      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(members, names[i]);
+      OBJECT_DEFINE_PROPERTY(UserActivation.prototype, names[i], d);
+    }
+    OBJECT_DEFINE_PROPERTY(UserActivation.prototype, 'constructor', { __proto__: null, value: UserActivation, writable: true, configurable: true, enumerable: false });
+    OBJECT_DEFINE_PROPERTY(UserActivation, 'prototype', { __proto__: null, writable: false });
+    tag(UserActivation, 'UserActivation');
+    def(g, 'UserActivation', UserActivation);
+    // The getter answers for the navigator it is called on, with the one object of its window.
+    NAVIGATOR_STATE.userActivation = function () {
+      if (activation === null) {
+        activation = OBJECT_CREATE(UserActivation.prototype);
+        WEAK_MAP_SET(REGISTRY, activation, { kind: 'UserActivation',
+          active: function () { return native.takeActivation(false); },
+          been: function () { return native.activated(); } });
+      }
+      return activation;
+    };
+    OBJECT_DEFINE_PROPERTY(g.Navigator ? g.Navigator.prototype : REFLECT_GET_PROTOTYPE_OF(g.navigator), 'userActivation', {
+      __proto__: null,
+      get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get userActivation() { return navigatorState(this).userActivation(); } }, 'userActivation').get,
+      enumerable: true, configurable: true
+    });
+  })();
   // ---- navigator.plugins and navigator.mimeTypes (PluginArray, MimeTypeArray, Plugin and MimeType): the PDF viewer's five plugins
   // and its two types, as Chrome reports them, when navigator.pdfViewerEnabled says a page can show a PDF.  Both are empty when it
   // says it cannot, as HTML has them, so that a page falls back to a link or to a viewer of its own.

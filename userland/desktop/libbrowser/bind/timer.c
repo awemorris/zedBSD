@@ -151,6 +151,13 @@ bind_next_timer(
 		found = 1;
 	}
 
+	/* So are the changes of the cookies cookieStore listens for. */
+	waits = bind_cookie_steps_pending(window);
+	if (waits) {
+		*due = window->now;
+		found = 1;
+	}
+
 	/* A scheduled task that waits runs in the next round, also where the window is not seen. */
 	waits = bind_scheduler_waits(window);
 	if (waits) {
@@ -433,6 +440,14 @@ bind_run_timers_covered(
 
 	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
 	status = bind_viewport_steps(window);
+	if (status != 0) {
+		if (owner != NULL)
+			vm_heap_remove_root(window->realm->heap, &owner);
+		return status;
+	}
+
+	/* The changes of the cookies cookieStore listens for. */
+	status = bind_cookie_steps(window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);
