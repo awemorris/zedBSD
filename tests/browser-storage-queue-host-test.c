@@ -377,6 +377,7 @@ test_limits_split(void)
 	struct wb_crash_store *store;
 	struct wb_storage_queue *queue;
 	unsigned char *chunk;
+	unsigned char *oversize;
 	unsigned char *got;
 	size_t got_length;
 	char key[16];
@@ -404,8 +405,13 @@ test_limits_split(void)
 	check_cond(error == 0, "limits_split", "open queue", __LINE__);
 
 	/* A cache record larger than the 48 MiB cache cap is rejected with EFBIG even when the queue is empty. */
-	error = wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "cc0", chunk, WB_STORAGE_QUEUE_CACHE_LIMIT + 1UL);
-	check_cond(error == EFBIG, "limits_split", "cache record above 48 MiB returns EFBIG", __LINE__);
+	oversize = calloc(1, WB_STORAGE_QUEUE_CACHE_LIMIT + 1UL);
+	check_cond(oversize != NULL, "limits_split", "allocate over-limit record", __LINE__);
+	if (oversize != NULL) {
+		error = wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "cc0", oversize, WB_STORAGE_QUEUE_CACHE_LIMIT + 1UL);
+		check_cond(error == EFBIG, "limits_split", "cache record above 48 MiB returns EFBIG", __LINE__);
+		free(oversize);
+	}
 
 	/* Holds the storage thread in one 0-byte cache write so queued writes pile up. */
 	wb_crash_store_set_gate(store, 1);
@@ -2260,26 +2266,26 @@ test_accounting_refill(void)
 	    "accounting_refill", "cache write c1", __LINE__);
 	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_CACHE, "c1", chunk, 2UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "cache merge c1", __LINE__);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "u1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "e1", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "user write u1", __LINE__);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "u1", chunk, 1UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "e1", chunk, 1UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "user merge u1", __LINE__);
 	wb_crash_store_set_gate(store, 0);
 	wb_storage_queue_flush(queue);
 
 	/* Phase 2: failed retries dropped immediately in queue_add (write, remove, clear). */
 	wb_crash_store_fail_always(store, EIO);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "r1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "f1", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "fail r1", __LINE__);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "r2", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "f2", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "fail r2", __LINE__);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "r3", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "f3", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "fail r3", __LINE__);
 	wb_storage_queue_flush(queue);
 	wb_crash_store_fail_always(store, 0);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "r1", "x", 1) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "f1", "x", 1) == 0,
 	    "accounting_refill", "drop retry r1 on enqueue", __LINE__);
-	check_cond(wb_storage_queue_remove(queue, BROWSER_STORAGE_LOCAL, "r2") == 0,
+	check_cond(wb_storage_queue_remove(queue, BROWSER_STORAGE_LOCAL, "f2") == 0,
 	    "accounting_refill", "drop retry r2 on enqueue", __LINE__);
 	check_cond(wb_storage_queue_clear(queue, BROWSER_STORAGE_LOCAL) == 0,
 	    "accounting_refill", "drop retry r3 on enqueue clear", __LINE__);
@@ -2287,9 +2293,9 @@ test_accounting_refill(void)
 
 	/* Phase 3: failed retries dropped on dequeue in queue_thread_main while a waiter is pending. */
 	wb_crash_store_fail_always(store, EIO);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "w1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "d1", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "fail w1", __LINE__);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "w2", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "d2", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "fail w2", __LINE__);
 	wb_storage_queue_flush(queue);
 
@@ -2303,7 +2309,7 @@ test_accounting_refill(void)
 	job.queue = queue;
 	job.is_list = 0;
 	job.space = BROWSER_STORAGE_COOKIES;
-	job.key = "w1";
+	job.key = "d1";
 	pthread_mutex_init(&job.lock, NULL);
 	pthread_cond_init(&job.ready, NULL);
 	created = pthread_create(&thread, NULL, waiter_thread_main, &job);
@@ -2317,7 +2323,7 @@ test_accounting_refill(void)
 		pthread_mutex_unlock(&job.lock);
 		sleep_ms(30);
 	}
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "w1", "y", 1) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "d1", "y", 1) == 0,
 	    "accounting_refill", "drop retry w1 on dequeue", __LINE__);
 	check_cond(wb_storage_queue_clear(queue, BROWSER_STORAGE_LOCAL) == 0,
 	    "accounting_refill", "drop retry w2 on dequeue clear", __LINE__);
@@ -2334,7 +2340,7 @@ test_accounting_refill(void)
 	attempts_before = wb_crash_store_attempts(store);
 	completed_before = wb_crash_store_completed(store);
 	wb_crash_store_fail_at(store, attempts_before, 1, EIO);
-	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "t1", chunk, 4UL * 1024UL * 1024UL) == 0,
+	check_cond(wb_storage_queue_write(queue, BROWSER_STORAGE_COOKIES, "b1", chunk, 4UL * 1024UL * 1024UL) == 0,
 	    "accounting_refill", "single-fail write t1", __LINE__);
 	wb_storage_queue_flush(queue);
 	wb_crash_store_wait_completed(store, completed_before + 1U, 1500);
@@ -2356,11 +2362,11 @@ test_accounting_refill(void)
 	check_cond(error == EAGAIN, "accounting_refill", "1 byte past 48 MiB cache cap returns EAGAIN", __LINE__);
 
 	for (i = 0; i < 10U; i++) {
-		snprintf(key, sizeof(key), "bu%u", i);
+		snprintf(key, sizeof(key), "be%u", i);
 		error = wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, key, chunk, 8UL * 1024UL * 1024UL);
 		check_cond(error == 0, "accounting_refill", "user accepts remaining 80 MiB up to 128 MiB", __LINE__);
 	}
-	error = wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "bu99", chunk, 1U);
+	error = wb_storage_queue_write(queue, BROWSER_STORAGE_LOCAL, "be99", chunk, 1U);
 	check_cond(error == EAGAIN, "accounting_refill", "1 byte past 128 MiB total cap returns EAGAIN", __LINE__);
 
 	wb_crash_store_set_gate(store, 0);

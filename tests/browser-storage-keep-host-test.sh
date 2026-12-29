@@ -125,6 +125,7 @@ BIG_8M = b"/*" + b"x" * (8 << 20) + b"*/"
 BIG_1M = BIG_8M[:1000000]
 
 failures = 0
+run_count = 0
 
 
 def start_server(routes, told_list, told_event=None):
@@ -168,7 +169,12 @@ def start_server(routes, told_list, told_event=None):
 
 
 def run_browser(home_dir, run_name, url, settle_ms, extra_env=None, on_running=None, timeout_s=90):
-    rt_dir = os.path.join(WORK, "rt-" + run_name)
+    global run_count
+
+    # The compositor's socket path must fit a unix socket address (108
+    # bytes), so its directory and name are numbers, not the run's name.
+    run_count += 1
+    rt_dir = os.path.join(WORK, f"r{run_count}")
     tmp_dir = os.path.join(WORK, "tmp-" + run_name)
     os.makedirs(rt_dir, exist_ok=True)
     os.makedirs(tmp_dir, exist_ok=True)
@@ -179,7 +185,7 @@ def run_browser(home_dir, run_name, url, settle_ms, extra_env=None, on_running=N
     with open(ap_path, "w") as f:
         f.write(f"wait-load 30000\nsettle {settle_ms}\nquit\n")
 
-    display = f"keep-{os.getpid()}-{run_name}"
+    display = f"w{os.getpid()}"
     env = dict(os.environ)
     env.update({
         "XDG_RUNTIME_DIR": rt_dir,
