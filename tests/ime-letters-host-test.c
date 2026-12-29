@@ -114,6 +114,15 @@ main(
 			fprintf(stderr, "FAIL %s: \"%s\", expected \"%s\"\n", test_cases[index].name, out.preedit, test_cases[index].expected);
 		}
 	}
+	/* The Japanese engine's reading keeps its ground: a cursor, its offsets the same. */
+	engine.ops->reset(&engine, false, &out);
+	send_keys(&engine, "ka", &out);
+	checks++;
+	if (out.cursor_begin != out.cursor_end || out.cursor_end < 0) {
+		failures++;
+		fprintf(stderr, "FAIL the reading keeps its ground: %d %d\n", (int)out.cursor_begin, (int)out.cursor_end);
+	}
+
 	engine.ops->destroy(&engine);
 
 	/* Reports the summary and exits with failure if any case failed. */

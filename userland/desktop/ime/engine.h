@@ -120,7 +120,9 @@ struct ime_key {
  * popup, pass_key into giving the key back on the virtual keyboard, and
  * no_repeat into not repeating the key.
  * The preedit is the whole of what is being composed after this key, not
- * a change to the last one.
+ * a change to the last one.  cursor_begin and cursor_end are its cursor's or
+ * segment's byte offsets; an end of KA_COMPOSE_BARE (artwork/compose.h) is
+ * a cursor at cursor_begin in text on no ground.
  */
 struct ime_output {
 	char commit[IME_TEXT_MAX];

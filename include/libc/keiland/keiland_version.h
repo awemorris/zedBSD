@@ -213,6 +213,7 @@ extern "C" {
  *      kl_window_drop_offer_types and kl_window_receive_drop_type (<keiland/keiland_window.h>)
  * 138: more than one file chosen in the file chooser, KL_FILE_CHOOSER_MULTIPLE,
  *      kl_file_chooser_count and kl_file_chooser_path (<keiland/keiland_file_chooser.h>)
+ * 139: composed text on no ground, KL_WINDOW_PREEDIT_BARE (<keiland/keiland_window.h>)
  *
  * The file chooser of KL_VERSION 12 moved to the widgets with KL_VERSION 16:
  * kl_file_chooser_* of <keiland/keiland_file_chooser.h>, made of the
@@ -222,7 +223,7 @@ extern "C" {
  * are kl_settings_* of <keiland/keiland_settings.h>, and desktop.conf is the
  * compositor's own file.
  */
-#define KL_VERSION 138U
+#define KL_VERSION 139U
 
 /*
  * Reports the interface version of the library that was loaded.

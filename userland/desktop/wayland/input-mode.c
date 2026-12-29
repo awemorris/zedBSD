@@ -90,6 +90,26 @@ kwl_input_mode_request(
 }
 
 /*
+ * Tells whether a text input's client has a mode object for it
+ * (get_mode), as libkeiland's windows do: 1, or 0.
+ */
+int
+kwl_input_mode_listening(
+	const struct kwl_text_input *input)
+{
+	const struct input_mode *mode;
+
+	/* Each mode object, its text input being this one. */
+	for (mode = modes; mode != NULL; mode = mode->next) {
+		if (mode->input == input)
+			return 1;
+	}
+
+	/* Succeeded: none asked for it. */
+	return 0;
+}
+
+/*
  * Follows an object that goes: a mode object's record goes with it, and the
  * mode objects of a text input that goes speak of nothing.  Called before
  * the text input's own record is freed (input-method.c).

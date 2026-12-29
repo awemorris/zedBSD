@@ -1785,6 +1785,12 @@ int browser_view_focus_field(struct browser_view *view, const char *autocomplete
 #define BROWSER_TEXT_HINT_MULTILINE	0x200U
 
 int browser_view_text_context(struct browser_view *view, char *text, size_t size, size_t *cursor, int *purpose, unsigned *hints);
+
+/*
+ * The composed text at the focus: its cursor or segment (byte offsets, -1
+ * when hidden); an end of -2 (KL_WINDOW_PREEDIT_BARE) is a cursor at begin
+ * in text shown without a ground.
+ */
 int browser_view_compose(struct browser_view *view, const char *preedit, int begin, int end);
 int browser_view_commit_text(struct browser_view *view, const char *text, uint32_t delete_before, uint32_t delete_after);
 
