@@ -126,6 +126,7 @@ static PROCESS_EXT void process_wait_vm_commit(struct process *process);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
 static struct process *process_adopter_locked(const struct process *process);
+static struct process *process_adopter_for_locked(const struct process *process, const struct process *child);
 static void trace_reparent_locked(struct process *process, struct process *parent);
 static void trace_drop_attach_stop_locked(struct process *process);
 static void trace_withdraw_threads_locked(struct process *process);
@@ -3607,17 +3608,21 @@ reparent_children(
 	struct process *process)
 {
 	struct process *adopter;
+	struct process *init_adopter;
 	struct process *child;
 	int wake_reaper;
+	int woke_process0;
 	pid_t child_session;
 	pid_t child_pgrp;
 
 	wake_reaper = 0;
-	adopter = process_adopter_locked(process);
+	woke_process0 = 0;
+	init_adopter = NULL;
 
-	/* Moves each child, rechecking its group around the move. */
+	/* Moves each child, choosing its adopter per child and rechecking its group. */
 	child = process->children;
 	while (child != NULL) {
+		adopter = process_adopter_for_locked(process, child);
 		child_session = child->session;
 		child_pgrp = child->pgrp;
 		process_group_recheck_locked(child_session, child_pgrp, 0);
@@ -3625,15 +3630,22 @@ reparent_children(
 		child->parent = adopter;
 		child->sibling = adopter->children;
 		adopter->children = child;
-		if (adopter == &process0)
+		if (adopter == &process0) {
+			woke_process0 = 1;
 			child->flags |= PROCESS_AUTOREAP;
-		if (adopter == &process0 && child->state == PROCESS_ZOMBIE)
-			wake_reaper = 1;
+			if (child->state == PROCESS_ZOMBIE)
+				wake_reaper = 1;
+		} else {
+			init_adopter = adopter;
+		}
 		process_group_recheck_locked(child_session, child_pgrp, 1);
 		child = process->children;
 	}
 
-	child_waiters_wake(adopter);
+	if (init_adopter != NULL)
+		child_waiters_wake(init_adopter);
+	if (woke_process0)
+		child_waiters_wake(&process0);
 	if (wake_reaper)
 		process_reaper_notify();
 }
@@ -3662,6 +3674,21 @@ process_adopter_locked(
 
 	/* Without one the kernel process takes over. */
 	return &process0;
+}
+
+/* Picks who takes CHILD over from PROCESS, falling back to process0 if it would be CHILD itself. */
+static struct process *
+process_adopter_for_locked(
+	const struct process *process,
+	const struct process *child)
+{
+	struct process *adopter;
+
+	adopter = process_adopter_locked(process);
+	if (adopter == child)
+		return &process0;
+
+	return adopter;
 }
 
 /* Joins every thread of a zombie; claim and commit share waitpid()'s EXITED reservation. */
@@ -4265,9 +4292,9 @@ process_trace_release_locked(
 		trace_reparent_locked(child, original);
 		child_waiters_wake(original);
 	} else {
-		/* Init takes it over, and may be waiting for one that has ended. */
-		adopter = process_adopter_locked(process);
-		if (adopter != &process0) {
+		/* Init takes it over, or process0 when init itself was traced. */
+		adopter = process_adopter_for_locked(process, child);
+		if (adopter != &process0 || child->pid == 1) {
 			trace_reparent_locked(child, adopter);
 			child_waiters_wake(adopter);
 		}
@@ -4322,15 +4349,13 @@ process_trace_orphan_locked(
 	struct process *other;
 	struct process *adopter;
 
-	/* The same one that takes the children; the kernel process takes none back. */
-	adopter = process_adopter_locked(process);
-	if (adopter == &process0)
-		adopter = NULL;
-
 	/* Names the adopter in every process that was taken from the dying parent, which may orphan its group. */
 	for (other = all_processes; other != NULL; other = other->all_next) {
 		if (!other->traced || other->trace_parent != process)
 			continue;
+		adopter = process_adopter_for_locked(process, other);
+		if (adopter == &process0)
+			adopter = NULL;
 		other->trace_parent = adopter;
 		process_group_recheck_locked(other->session, other->pgrp, 1);
 	}
