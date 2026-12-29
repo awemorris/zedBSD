@@ -578,6 +578,7 @@ accounts_account(
 	struct acp_item item;
 	uint32_t state;
 	uint32_t uses;
+	uint32_t service;
 	int found;
 	int error;
 
@@ -585,6 +586,7 @@ accounts_account(
 	memset(account, 0, sizeof(*account));
 	state = KL_ONLINE_OK;
 	uses = 0U;
+	service = 0U;
 	error = 0;
 	acp_read(&reader, body, length);
 	for (;;) {
@@ -599,12 +601,15 @@ accounts_account(
 			error = acp_u32(&item, &uses);
 		else if (item.tag == ACP_TAG_STATE)
 			error = acp_u32(&item, &state);
+		else if (item.tag == ACP_TAG_SERVICE)
+			error = acp_u32(&item, &service);
 		if (error != 0)
 			return error;
 	}
 
-	/* Enabled use bits and whether the account waits for the user to sign in. */
+	/* Enabled use bits, service provider and whether the account waits for sign-in. */
 	account->uses = (unsigned)uses;
+	account->service = (unsigned)service;
 	if (state == KL_ONLINE_SIGN_IN)
 		account->sign_in = 1;
 
