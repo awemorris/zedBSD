@@ -254,8 +254,9 @@ struct engine_queued {
  * last looked, the clock's anchor (clock_time at the frames clock_frames
  * the sink had heard), the rate of playing, the inner sink's state, the
  * requests (a seek, the end of the thread), the numbers of pictures
- * decoded and dropped, the number of the latest picture taken, and the
- * size of each picture waiting.
+ * decoded, dropped, skipped, placed in the ring, and taken, the size of
+ * each picture waiting, and the deblocking filter mode and skip-ahead
+ * window published for the MEDIA AV trace line.
  *
  * The pictures the GPU holds (media_engine_set_gpu): gpu_managed says that
  * the engine chooses the video decoder's number of pictures the caller
@@ -401,14 +402,17 @@ struct media_engine {
 	int quit;
 	uint64_t decoded;
 	uint64_t dropped;
+	uint64_t skipped;
+	uint64_t placed;
 	uint64_t taken;
 
 	/* When the wait now counted began (ns of the monotonic clock), 0 when none is. */
 	uint64_t wait_began_ns;
 
 	/*
-	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), and what the
-	 * pictures taken since then were late by (ms): how many, their sum, the least and the most.
+	 * The diagnostic line of MEDIA_AV_TRACE: whether it is on, when it was last written (ns), what the
+	 * pictures taken since then were late by (ms): how many, their sum, the least and the most, and the
+	 * deblocking mode and skip-ahead length (ms) published by the engine thread under engine->lock.
 	 */
 	int av_trace;
 	uint64_t av_last_ns;
@@ -416,6 +420,8 @@ struct media_engine {
 	double av_sum_ms;
 	double av_min_ms;
 	double av_max_ms;
+	unsigned av_deblock;
+	unsigned av_ahead_ms;
 };
 
 /* The library's log: the caller's function and its context (media_set_log). */
@@ -1072,6 +1078,10 @@ engine_pick(
 	double line_clock;
 	uint64_t line_decoded;
 	uint64_t line_dropped;
+	uint64_t line_skipped;
+	uint64_t line_shown;
+	unsigned line_deblock;
+	unsigned line_ahead_ms;
 	uint64_t now_ns;
 
 	/* The latest due: it replaces the ones before it. */
@@ -1087,6 +1097,10 @@ engine_pick(
 	line_clock = 0.0;
 	line_decoded = 0U;
 	line_dropped = 0U;
+	line_skipped = 0U;
+	line_shown = 0U;
+	line_deblock = 0U;
+	line_ahead_ms = 0U;
 	*next = -1.0;
 	media_os_mutex_lock(&engine->lock);
 	clock = engine_clock(engine);
@@ -1159,6 +1173,10 @@ engine_pick(
 			line_clock = clock;
 			line_decoded = engine->decoded;
 			line_dropped = engine->dropped;
+			line_skipped = engine->skipped;
+			line_shown = engine->placed;
+			line_deblock = engine->av_deblock;
+			line_ahead_ms = engine->av_ahead_ms;
 			engine->av_last_ns = now_ns;
 			engine->av_count = 0U;
 			engine->av_sum_ms = 0.0;
@@ -1180,10 +1198,22 @@ engine_pick(
 	}
 
 	/* Writes the diagnostic line, outside the lock, as one call. */
-	if (write_line)
-		fprintf(stderr, "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu\n",
-		    (unsigned long long)(now_ns / 1000000ULL), (unsigned long long)line_count, line_min_ms, line_mean_ms,
-		    line_max_ms, line_clock, (unsigned long long)line_decoded, (unsigned long long)line_dropped);
+	if (write_line) {
+		fprintf(stderr,
+		    "MEDIA AV t_ms=%llu n=%llu late_min=%.1f late_mean=%.1f late_max=%.1f clock=%.3f decoded=%llu dropped=%llu skipped=%llu shown=%llu deblock=%u ahead_ms=%u\n",
+		    (unsigned long long)(now_ns / 1000000ULL),
+		    (unsigned long long)line_count,
+		    line_min_ms,
+		    line_mean_ms,
+		    line_max_ms,
+		    line_clock,
+		    (unsigned long long)line_decoded,
+		    (unsigned long long)line_dropped,
+		    (unsigned long long)line_skipped,
+		    (unsigned long long)line_shown,
+		    line_deblock,
+		    line_ahead_ms);
+	}
 
 	/* Succeeded: the picture due, or none. */
 	*frame = taken;
@@ -1623,8 +1653,8 @@ engine_create(
 	made->calm_since = -1.0;
 	made->calm_needed = ENGINE_CALM_SECONDS;
 	made->stepped_back = -1.0;
-	engine_skip_reset(made);
 	(void)media_os_mutex_init(&made->lock);
+	engine_skip_reset(made);
 
 	/* A developer's trace: MEDIA_AV_TRACE makes the taking of pictures write a line for each and one a second of how late they were. */
 	if (getenv("MEDIA_AV_TRACE") != NULL)
@@ -3248,6 +3278,7 @@ engine_picture_put(
 	/* The picture is counted, and the clock it is judged against is read. */
 	media_os_mutex_lock(&engine->lock);
 	engine->decoded++;
+	engine->av_ahead_ms = (unsigned)(engine->skip_ahead * 1000.0 + 0.5);
 	playing = 0;
 	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted && !sought)
 		playing = 1;
@@ -3393,6 +3424,7 @@ engine_place(
 	engine->picture_widths[slot] = engine->held_width;
 	engine->picture_heights[slot] = engine->held_height;
 	engine->picture_count++;
+	engine->placed++;
 	media_os_mutex_unlock(&engine->lock);
 
 	/* Succeeded: the ring owns the picture now, and the caller hears of it. */
@@ -3589,6 +3621,11 @@ engine_skip_reset(
 	engine->skip_ahead = ENGINE_LATE_MAX;
 	engine->skip_slot = 0U;
 	engine->skip_count = 0U;
+
+	/* Publishes the reset skip-ahead window for the MEDIA AV diagnostic line. */
+	media_os_mutex_lock(&engine->lock);
+	engine->av_ahead_ms = (unsigned)(ENGINE_LATE_MAX * 1000.0 + 0.5);
+	media_os_mutex_unlock(&engine->lock);
 }
 
 /*
@@ -3638,10 +3675,11 @@ engine_late_skip(
 	if (time + length > engine->last_picture_end)
 		engine->last_picture_end = time + length;
 
-	/* It is counted as decoded and dropped. */
+	/* It is counted as decoded, dropped, and skipped. */
 	media_os_mutex_lock(&engine->lock);
 	engine->decoded++;
 	engine->dropped++;
+	engine->skipped++;
 	media_os_mutex_unlock(&engine->lock);
 
 	/* Succeeded: the packet is not decoded. */
@@ -4096,6 +4134,11 @@ engine_deblock_choose(
 	/* Succeeded: the filter is the one chosen from the next picture on. */
 	media_log("MEDIA deblock mode=%u time_ms=%lld", deblock, (long long)(clock * 1000.0));
 	engine->deblock = deblock;
+
+	/* Publishes the active filter mode for the MEDIA AV diagnostic line. */
+	media_os_mutex_lock(&engine->lock);
+	engine->av_deblock = deblock;
+	media_os_mutex_unlock(&engine->lock);
 }
 
 /* Reports how long a picture lasts (microseconds): its decoder's frame, or 25 pictures a second. */
