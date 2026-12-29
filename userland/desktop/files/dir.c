@@ -78,8 +78,8 @@ fm_dir_read(
 
 /*
  * Reads the items of every trash of the user into a listing (emptied
- * first): the home trash's and those at the tops of the mounted volumes
- * (ws127-p003), each with where it was (its folder, as detail) and when
+ * first): the home trash's and those at the tops of the mounted volumes,
+ * each with where it was (its folder, as detail) and when
  * it was trashed (extra_time) from its record.
  *
  * Returns 0, or the errno value of a list of trashes that cannot be made.
@@ -642,7 +642,7 @@ dir_read_into(
 
 /*
  * Gives the items of one trash, from the entry first on, what their
- * records say: the name each had (BUG-140), the folder it was in and when
+ * records say: the name each had, the folder it was in and when
  * it was trashed.
  */
 static void
@@ -667,7 +667,7 @@ dir_trash_details(
 			continue;
 
 		/*
-		 * The item shows under the name it had (BUG-140): a second item
+		 * The item shows under the name it had: a second item
 		 * of the same name is kept in the trash's files as "NAME.2", but
 		 * it is still NAME, of NAME's kind.  The path stays the one in
 		 * the trash, which is what Put Back and Delete Immediately use.

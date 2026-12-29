@@ -10,7 +10,7 @@
  *
  * Favorites are Today (the dashboard), the home folder and the user's
  * favorite folders (by default the usual ones under the home folder);
- * Devices are the removable devices the desktop tells (ws132-p005), mounted
+ * Devices are the removable devices the desktop tells, mounted
  * or not; Locations are the recent files, the trash and the computer's
  * root.  A favorite whose folder does not exist is kept (pale), so the
  * sidebar keeps its shape on a new account.
@@ -45,7 +45,7 @@ static const struct places_folder places_folders[] = {
 
 /*
  * The file systems whose mounts are not shown as places: the desktop tells
- * every file system with files (ws188-p004), and memory, overlays and
+ * every file system with files, and memory, overlays and
  * images are no volume of the user's to show (a tmpfs still keeps its
  * Trash, trash.c).
  */
@@ -92,7 +92,7 @@ fm_places_init(
 
 	/*
 	 * Favorites: Today (the dashboard) at the top and the home folder under
-	 * it (ws127-p011, the user's decision of 2026-10-05), fixed, then the
+	 * it, fixed, then the
 	 * user's folders.
 	 */
 	place = places_add(places, FM_SECTION_FAVORITES, KL_ICON_TODAY, "Today", FM_LOCATION_TODAY, home);
@@ -103,7 +103,7 @@ fm_places_init(
 		place->fixed = 1;
 	places_favorites(places, home);
 
-	/* Devices: the removable devices (ws132-p005). */
+	/* Devices: the removable devices. */
 	places_devices(places);
 
 	/* Locations: the recent files, the trash, the computer's root and the volumes. */
@@ -229,7 +229,7 @@ fm_location_name(
 	/* Places that are not folders have names of their own. */
 	switch (location->kind) {
 	case FM_LOCATION_TODAY:
-		/* The dashboard has its own stable sidebar name (ws127-p011). */
+		/* The dashboard has its own stable sidebar name. */
 		return "Today";
 	case FM_LOCATION_RECENTS:
 		/* The recent-file query is a named virtual location. */
@@ -481,7 +481,7 @@ places_mounts(
 	int error;
 	int available;
 
-	/* The mounts as the desktop last told them (mounts.c, ws188-p004); none before its first answer. */
+	/* The mounts as the desktop last told them (mounts.c); none before its first answer. */
 	table = NULL;
 	error = fm_mounts_open(&table);
 	if (error != 0)
@@ -514,7 +514,7 @@ places_mounts(
 				hidden = 1;
 		}
 
-		/* A removable device's mount is shown under Devices (ws132-p005). */
+		/* A removable device's mount is shown under Devices. */
 		match = places_device_path(places, mount.path);
 		if (match != 0)
 			hidden = 1;

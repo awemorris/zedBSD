@@ -94,7 +94,7 @@ fm_peek_read(
 /*
  * Asks for the picture of the file read, shrunk to fit a square of a
  * side, once; a file that is not a picture, or cannot be read as one, has
- * none.  The picture is made without waiting (ws177-p010): the window
+ * none.  The picture is made without waiting: the window
  * draws on, and fm_peek_tick takes it when it is done.
  */
 void

@@ -6,8 +6,8 @@
  */
 
 /*
- * The window's titlebar in the compositor (WS070's CONTROLS presentation,
- * plan/ws070/titlebar-design.md §11): back, forward, home, the path, the
+ * The window's titlebar in the compositor:
+ * back, forward, home, the path, the
  * search field, the view (icons or list), the preview and, while
  * operations run, their progress.
  *
@@ -15,7 +15,7 @@
  * system bar while the window is maximized), makes them give way when the
  * room runs short (into its "..." popup, which also holds the menus), and
  * edits the text fields.  This file gives libkeiland's window the table of
- * the controls (kl_window_set_controls, WS131 p020; the progress in it
+ * the controls (kl_window_set_controls; the progress in it
  * while operations run) and the window's state (made by
  * fm_ui_titlebar_state), sending the state only when it changed, and
  * queues what the compositor tells the window (a control chosen and a field's
@@ -338,7 +338,7 @@ titlebar_state(
 			fm_log("TITLEBAR focus-failed id=%u errno=%d", state->focus, error);
 	}
 
-	/* The path's field's suggestions, once for each list made (ws127-p010). */
+	/* The path's field's suggestions, once for each list made. */
 	if (state->suggest_serial != titlebar->shown.suggest_serial)
 		titlebar_suggest(titlebar, state);
 

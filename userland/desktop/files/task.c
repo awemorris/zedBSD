@@ -6,7 +6,7 @@
  */
 
 /*
- * The background tasks of files (spec §33): copy, move, move to
+ * The background tasks of files: copy, move, move to
  * the trash, put back, delete, duplicate and link.
  *
  * A task runs inside the main loop a slice of time at a time, so the
@@ -822,7 +822,7 @@ fm_task_doubled(
 
 /*
  * Tells whether a source of a copy or a move can be merged into what has
- * its name in the destination (ws035-p115): both are folders (not links to
+ * its name in the destination: both are folders (not links to
  * folders), and neither holds the other.  1 when it can, 0 otherwise.
  */
 int
@@ -881,7 +881,7 @@ fm_task_can_merge(
 
 /*
  * Merges a source folder into the folder with its name in the source's
- * destination (ws035-p115): at its place in the task the source is
+ * destination: at its place in the task the source is
  * replaced by the items it holds, sorted by name, each going into that
  * folder and keeping both until an answer says otherwise.  A move also
  * keeps the source folder to remove once it is empty.
@@ -1022,7 +1022,7 @@ fm_task_merge(
 
 /*
  * Returns the folder a source of a task goes into: its own when it has one
- * (a merged folder's items, a redo's pairs; ws035-p115), else the task's
+ * (a merged folder's items, a redo's pairs), else the task's
  * destination.
  */
 const char *
@@ -1042,7 +1042,7 @@ fm_task_folder(
 
 /*
  * Gives a source of a task a folder of its own to go into, in place of the
- * destination (ws035-p115: a redo puts each item where it first went).
+ * destination (a redo puts each item where it first went).
  * Returns 0, or an errno value.
  */
 int
@@ -1408,8 +1408,8 @@ task_plan_source(
 		break;
 	case FM_TASK_TRASH:
 		/*
-		 * The item into its trash: its volume's, or the home trash
-		 * (ws127-p003); the destination when neither is there.
+		 * The item into its trash: its volume's, or the home trash;
+		 * the destination when neither is there.
 		 */
 		error = fm_trash_for(source, trash, sizeof(trash));
 		if (error != 0)
@@ -1424,7 +1424,7 @@ task_plan_source(
 		/* The move into the trash is planned. */
 		break;
 	case FM_TASK_RESTORE:
-		/* The trash the item is in (a volume's, ws127-p003), else the destination. */
+		/* The trash the item is in (a volume's), else the destination. */
 		error = fm_trash_of(source, trash, sizeof(trash));
 		if (error != 0)
 			error = fm_path_copy(trash, sizeof(trash), task->destination);
@@ -4143,7 +4143,7 @@ task_compare_names(
 
 /*
  * Plans the removal of the folders a move merged into others, once their
- * contents have moved (ws035-p115): the deepest first, and each only when
+ * contents have moved: the deepest first, and each only when
  * it is empty then (an item left behind keeps its folder).
  */
 static int
@@ -4172,7 +4172,7 @@ task_plan_merged(
 }
 
 /*
- * Builds the tables of a merged folder's items (ws035-p115): each item's
+ * Builds the tables of a merged folder's items: each item's
  * path in the source folder, and a copy of the folder it merges into for
  * each.  Returns 0 with both tables, or ENOMEM with neither.
  */

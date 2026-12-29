@@ -6,7 +6,7 @@
  */
 
 /*
- * The pointer and the keyboard of files (spec §13, §14, §35).
+ * The pointer and the keyboard of files.
  *
  * A press on an item selects it (Ctrl adds or removes it, Shift selects
  * the range from the anchor); a press on the panel's empty ground starts a
@@ -103,7 +103,7 @@ static const struct input_shortcut input_shortcuts[] = {
 };
 #define INPUT_KEY_SPACE		57U
 
-/* How long after the last key the path's field suggests folders, in milliseconds (ws127-p010: "about a second"). */
+/* How long after the last key the path's field suggests folders, in milliseconds. */
 #define INPUT_SUGGEST_MS	1000U
 
 /* The most entries of a folder looked at for the suggestions, so that a huge folder does not stop the window. */
@@ -170,7 +170,7 @@ fm_input_motion(
 	if (dragging != 0)
 		return;
 
-	/* A drag of a list column's edge changes the columns' widths (BUG-220). */
+	/* A drag of a list column's edge changes the columns' widths. */
 	if (app->pressing != 0) {
 		dragging = fm_list_edge_motion(app, event->x);
 		if (dragging != 0)
@@ -201,7 +201,7 @@ fm_input_motion(
 
 /*
  * The pointer leaves the window: the region under it goes dark, and only
- * it is drawn again (BUG-226).
+ * it is drawn again.
  */
 void
 fm_input_leave(
@@ -218,9 +218,8 @@ fm_input_leave(
  * Turns the change of the region under the pointer since the last frame
  * into the parts the next frame draws: the region lit when that frame was
  * drawn and the one lit now, and only those of them that light under the
- * pointer (BUG-226).  The regions crossed in between are not drawn: the
- * pointer crossing a pane while a slow frame was drawn made the next one
- * draw every row it crossed (2026-10-12, the Pi 4).  Called once before
+ * pointer, because the pointer crossing a pane while a slow frame was
+ * drawn would otherwise redraw every crossed row.  Called once before
  * each frame is decided.
  */
 void
@@ -847,7 +846,7 @@ input_click(
 		if (index < 0 || index >= app->places.count)
 			break;
 
-		/* A removable device not mounted is mounted by a double click, and then opened (ws132-p005). */
+		/* A removable device not mounted is mounted by a double click, and then opened. */
 		device = app->places.items[index].device;
 		if (device > 0 && device <= app->places.device_count && !app->places.devices[device - 1].mounted) {
 			if (double_click != 0)
@@ -971,7 +970,7 @@ input_release(
 	int edged;
 	int open;
 
-	/* A drag of a list column's edge ends where it is (BUG-220). */
+	/* A drag of a list column's edge ends where it is. */
 	edged = fm_list_edge_release(app);
 	if (edged != 0) {
 		app->pressing = 0;
@@ -1070,7 +1069,7 @@ input_band_update(
 	int touches;
 	int selected;
 
-	/* The band as it was drawn, which the next frame draws again (BUG-221: only the band and what it changed). */
+	/* The band as it was drawn, which the next frame draws again so only the band and what it changed are redrawn. */
 	tab = fm_ui_tab(app);
 	input_band_rect(app, tab, &band);
 	fm_ui_damage(app, &band);
@@ -1215,8 +1214,8 @@ fm_input_location_go(
 }
 
 /*
- * Makes the path's field's suggestions a second after its last key
- * (ws127-p010): the folders in the folder the typed path names whose names
+ * Makes the path's field's suggestions a second after its last key:
+ * the folders in the folder the typed path names whose names
  * start with what follows its last slash.
  */
 void
@@ -1612,7 +1611,7 @@ input_button(
 	} else if (index >= FM_BUTTON_OPENER && index < FM_BUTTON_OPENER + FM_OPENERS) {
 		fm_info_button(app, index);
 	} else if (index >= FM_BUTTON_EJECT_PLACE) {
-		/* A mounted removable device's eject button (ws132-p005). */
+		/* A mounted removable device's eject button. */
 		place = index - FM_BUTTON_EJECT_PLACE;
 		if (place < app->places.count && app->places.items[place].device > 0)
 			fm_devices_eject(app, app->places.items[place].device - 1);

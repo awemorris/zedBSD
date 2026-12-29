@@ -6,7 +6,7 @@
  */
 
 /*
- * The list view of files (spec §12): a header of columns and one
+ * The list view of files: a header of columns and one
  * row an item.
  *
  * The name column takes what the others leave.  Which columns show is the
@@ -14,7 +14,7 @@
  * many folders (search, recent files, the trash) add where each item is.
  * Clicking a column's title sorts by it, clicking again reverses.
  * Dragging the edge before a column changes the widths of the columns on
- * either side of it (BUG-220); the widths are kept for the next run in
+ * either side of it; the widths are kept for the next run in
  * Files' own settings (files.column-width.<column>, libkeiland's
  * kl_settings_* in ~/.config/keiland/files.conf; 0 is the column's own
  * width).
@@ -212,7 +212,7 @@ fm_list_sort_at(
 }
 
 /*
- * Starts a drag of the edge before a column (a press on it, BUG-220): the
+ * Starts a drag of the edge before a column: the
  * widths of the columns on either side of it then.
  */
 void
@@ -307,7 +307,7 @@ fm_list_edge_release(
 }
 
 /*
- * Reads the widths kept by an earlier run (BUG-220); a width under the
+ * Reads the widths kept by an earlier run; a width under the
  * least a dragged column keeps, or none, leaves the column at its own.
  */
 void
@@ -425,7 +425,7 @@ list_layout(
 	return count;
 }
 
-/* Draws the header with libkeiland's (ws090-p024): each column's title, the sorted one with its direction; records the titles and the edges. */
+/* Draws the header with libkeiland's: each column's title, the sorted one with its direction; records the titles and the edges. */
 static void
 list_header(
 	struct fm_app *app,
@@ -510,7 +510,7 @@ list_row(
 	int column;
 	int width;
 
-	/* The ground for the row's state (libkeiland's, ws090-p024), with the inks of its text. */
+	/* The ground for the row's state (from libkeiland), with the inks of its text. */
 	state = 0U;
 	if (entry->selected != 0)
 		state |= KL_ITEM_SELECTED;

@@ -7,7 +7,7 @@
 
 /*
  * Dragging the desktop's items, and the drops on the desktop (files
- * --desktop, ws094-p006, plan/ws094/design.md §4).
+ * --desktop).
  *
  * A left press held on an item that moves a few pixels drags the
  * selection as the compositor's drag and drop (dnd.c), from the start: the
@@ -176,7 +176,7 @@ fm_desktop_drop_event(
 		app->drop_files = event->focused;
 		app->drop_kinds = event->button;
 
-		/* A picture or text without file names becomes a new file on the desktop (ws189-p003). */
+		/* A picture or text without file names becomes a new file on the desktop. */
 		app->drop_content = 0;
 		if (!app->drop_self &&
 		    !app->drop_files &&
@@ -220,7 +220,7 @@ fm_desktop_drop_event(
 			app->drop_operation = FM_TASK_COPY;
 		app->request = FM_REQUEST_DROP;
 
-		/* A picture or text becomes a new file, a copy, with no choice to ask (ws189-p003). */
+		/* A picture or text becomes a new file, a copy, with no choice to ask. */
 		if (app->drop_content) {
 			app->drop_operation = FM_TASK_COPY;
 			fm_log("DESKTOP drop content kinds=%u column=%d row=%d", app->drop_kinds, desk->drop_column, desk->drop_row);

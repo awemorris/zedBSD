@@ -6,9 +6,9 @@
  */
 
 /*
- * The window of files (WS131 p020): a window of libkeiland's application,
- * or the desktop's surface under every window (files --desktop,
- * ws094-p003), whose input becomes fm_event values in a queue the main
+ * The window of files: a window of libkeiland's application,
+ * or the desktop's surface under every window (files --desktop),
+ * whose input becomes fm_event values in a queue the main
  * loop hands to the interface.
  *
  * A window follows the compositor's scale: its frames are drawn in its
@@ -20,9 +20,9 @@
  * The application repeats a held key (its repeats come as presses).  The
  * pointer's buttons carry their serial, which a context menu is opened
  * with.  The wheel scrolls three units a step (the compositor sends fifteen
- * a notch); a touch pad's fingers scroll as fingers do (ws090-p019):
+ * a notch); a touch pad's fingers scroll as fingers do:
  * their moves and their lift join the touch inputs, which queue for
- * touch.c with the touch screen's (ws081-p010).  The menus' choices join
+ * touch.c with the touch screen's.  The menus' choices join
  * the queue as FM_EVENT_ACTION; the titlebar's controls and fields go to
  * its queue (titlebar.c), the context menu's choices to the menus
  * (menu.c), and drag and drop's inputs become the drop events (dnd.c).
@@ -124,7 +124,7 @@ fm_window_open_desktop(
 	if (status != 0)
 		return status;
 
-	/* The desktop takes pictures and text dropped on it as new files too (ws189-p003). */
+	/* The desktop takes pictures and text dropped on it as new files too. */
 	status = kl_window_accept_drops(window->kui, KL_DROP_URIS | KL_DROP_IMAGE | KL_DROP_TEXT);
 	if (status != 0)
 		fm_log("DND none errno=%d", status);
@@ -424,7 +424,7 @@ window_event(
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		/* An input method's text, for the name being changed (ws090-p022). */
+		/* An input method's text, for the name being changed. */
 		window_text(window, event);
 		break;
 	case KL_WINDOW_FOCUS:
@@ -519,7 +519,7 @@ window_axis(
 	/* The compositor's time, in milliseconds. */
 	time = (uint32_t)(event->time_us / 1000U);
 
-	/* The fingers lifted: the scroll flies on (ws090-p019). */
+	/* The fingers lifted: the scroll flies on. */
 	if (event->kind == KL_WINDOW_AXIS_STOP) {
 		window_pad_push(window, FM_TOUCH_PAD_STOP, time, 0.0);
 		return;
@@ -563,7 +563,7 @@ window_drop(
 		input->y = (int)window_units(window, event->y);
 		input->pressed = event->pressed;
 
-		/* Whether it carries file names, and what it carries that the window takes (KL_DROP_*, ws189-p003). */
+		/* Whether it carries file names, and what it carries that the window takes (KL_DROP_*). */
 		input->focused = 0;
 		if ((event->code & KL_DROP_URIS) != 0U)
 			input->focused = 1;
@@ -634,7 +634,7 @@ window_desktop_log(
 }
 
 /*
- * Queues a touch pad's scrolling among the touch inputs (ws090-p019), in
+ * Queues a touch pad's scrolling among the touch inputs, in
  * their order: the move (as a wheel scrolls) or the fingers' lift, at the
  * compositor's time; a full queue drops it.
  */
@@ -714,7 +714,7 @@ window_modifiers(
 	return bits;
 }
 
-/* Queues an input method's text, the bytes it deletes before the caret, or the text it composes (ws090-p022). */
+/* Queues an input method's text, the bytes it deletes before the caret, or the text it composes. */
 static void
 window_text(
 	struct fm_window *window,

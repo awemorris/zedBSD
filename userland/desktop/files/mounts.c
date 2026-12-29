@@ -6,9 +6,8 @@
  */
 
 /*
- * The mounted file systems as the desktop last told them (ws188-p004): the
- * file manager reads no mount table itself (Guardrail "app と設定"; the
- * user's decision of 2026-10-08), the compositor does (libkeiland's
+ * The mounted file systems as the desktop last told them: the
+ * file manager reads no mount table itself, the compositor does (libkeiland's
  * kl_system_machine_mounts, asked by main.c).  main.c puts each answer
  * here (fm_mounts_set); Places and the Trash go through it with the
  * iterator of mounts.h, each over a copy taken when it starts.  Until the

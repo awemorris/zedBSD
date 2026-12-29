@@ -6,7 +6,7 @@
  */
 
 /*
- * What the information card (Get Info, spec §21) shows of one file or
+ * What the information card (Get Info) shows of one file or
  * folder: its status as lstat sees it, the target of a link, its type,
  * extended attributes and the ways it can be opened, and, when asked
  * for, its SHA-256 checksum.
@@ -322,7 +322,7 @@ fm_mode_text(
 	snprintf(text, size, "%s (%o)", letters, (unsigned)(mode & 07777));
 }
 
-/* Reads the names of the file's extended attributes (the names only, WS131 D14). */
+/* Reads the names of the file's extended attributes (the names only). */
 static void
 info_attributes(
 	struct fm_info *info)

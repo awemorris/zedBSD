@@ -6,7 +6,7 @@
  */
 
 /*
- * The undo history of files (spec §31): what the window changed
+ * The undo history of files: what the window changed
  * (a move, a copy, a move to the trash, a put back, a rename, a new
  * folder), newest last, with the paths needed to change it back.
  *

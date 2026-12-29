@@ -6,10 +6,10 @@
  */
 
 /*
- * The window's glass in the compositor (ws071-p015): the sidebar, the content
+ * The window's glass in the compositor: the sidebar, the content
  * (with its tabs) and the preview float as cards on the compositor's frosted glass,
  * and the desktop shows between them.  The compositor draws the glass, its rim
- * and the cards' shadows (through libkeiland's window, WS131 p020); the frame
+ * and the cards' shadows through libkeiland's window; the frame
  * leaves its ground clear and only tints the cards.
  *
  * The window is glass when its swapchain is see-through and the compositor has

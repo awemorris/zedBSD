@@ -10,15 +10,14 @@
  * preview, Quick Look and the Today page show, and the fitting of a
  * picture into a box.
  *
- * ws168-p004 (plan/ws168/preview-sandbox-design.md section 5): Files decodes no
- * picture itself.  keiland-preview makes each one in a sandbox (on
+ * Files decodes no picture itself.  keiland-preview makes each one in a sandbox (on
  * zedBSD sandbox_spawn, on Linux a process that confines itself with
  * seccomp; on FreeBSD, until it confines itself with Capsicum, in this
  * process: userland/desktop/preview/client.h), and Files reads back only
  * the binary PPM it wrote.
  *
  * Thumbnails are made when an item is drawn and not yet kept: the drawing
- * asks, up to FM_THUMB_MAKERS children are started (ws177-p010), and the
+ * asks, up to FM_THUMB_MAKERS children are started, and the
  * main loop looks at them each round until they end (the window keeps
  * answering meanwhile); a child writes the thumbnail's record in the
  * cache (thumb-cache.c) beside its place, renamed into it when it
@@ -28,7 +27,7 @@
  * first; a file changed since it was read is read again.
  *
  * Quick Look's picture and the Today page's hero are made the same way
- * without waiting (fm_picture_begin, ws177-p010): the window draws on
+ * without waiting (fm_picture_begin): the window draws on
  * while the child works and is drawn again when the picture is there.
  */
 
@@ -291,8 +290,8 @@ fm_thumb_release(
 }
 
 /*
- * Starts making a picture of a file within a size without waiting
- * (ws177-p010), as one of FM_PICTURE_* (one given up if it was still
+ * Starts making a picture of a file within a size without waiting,
+ * as one of FM_PICTURE_* (one given up if it was still
  * being made).  Returns 0, or an errno value (no picture is then made).
  */
 int
@@ -471,14 +470,14 @@ thumb_take_wanted(
 	memmove(&app->thumb_wanted_modified[0], &app->thumb_wanted_modified[1], sizeof(app->thumb_wanted_modified) - sizeof(app->thumb_wanted_modified[0]));
 	app->thumb_wanted[FM_THUMB_MAKERS - 1][0] = '\0';
 
-	/* Reads the thumbnail kept on disk for the file as it is now (ws127-p002). */
+	/* Reads the thumbnail kept on disk for the file as it is now. */
 	error = fm_thumb_cache_read(thumb->path, &thumb->image);
 	if (error == 0) {
 		fm_log("THUMB path=%s error=0 width=%d height=%d cached=1", thumb->path, thumb->image.width, thumb->image.height);
 		return 1;
 	}
 
-	/* A failure kept for the file as it is now: not tried again (ws177-p010). */
+	/* A failure kept for the file as it is now: not tried again. */
 	if (error == EINVAL) {
 		thumb->failed = 1;
 		fm_log("THUMB path=%s error=%d width=0 height=0 cached=1 failed=1", thumb->path, error);
@@ -538,7 +537,7 @@ thumb_start(
 	making->thumb = thumb;
 	thumb->pending = 1;
 
-	/* The log line the tests read: the child's start (two run at once, ws177-p010). */
+	/* The log line the tests read: the child's start (two run at once). */
 	fm_log("THUMB start path=%s", thumb->path);
 
 	/* Succeeded: the child makes it. */
@@ -585,7 +584,7 @@ thumb_follow(
 		thumb->failed = 1;
 	}
 
-	/* A file to blame for the failure is remembered as one on disk (ws177-p010). */
+	/* A file to blame for the failure is remembered as one on disk. */
 	kept = thumb_failure_kept(status, error);
 	if (kept)
 		(void)fm_thumb_cache_fail(thumb->path);

@@ -6,15 +6,14 @@
  */
 
 /*
- * Today, the dashboard of files (spec §5, §19, §28): not a listing
- * of the home folder but a place to start work from.  It was the place
- * called Home until ws127-p011 (the user's decision of 2026-10-04/05):
- * Home is now the home folder itself, and the dashboard is Today, at the
- * top of the sidebar, where Files starts.
+ * Today, the dashboard of files: not a listing
+ * of the home folder but a place to start work from.  Home is the home
+ * folder itself, and the dashboard is Today at the top of the sidebar,
+ * where Files starts.
  *
  * At the top a hero card shows the desktop's wallpaper (the picture the
  * system carries under /usr/share/keiland, or --wallpaper=, read as any
- * picture Files shows, ws138-p001; without it a quiet landscape is drawn) with a greeting and a line about the files.  Below
+ * picture Files shows; without it a quiet landscape is drawn) with a greeting and a line about the files.  Below
  * it the usual folders as cards with their item counts, the recent files
  * (the desktop's recent list, newest first) and the folders opened lately
  * (the file manager's own list).  Everything is gathered when the
@@ -236,7 +235,7 @@ fm_home_gather(
 	/*
 	 * The line about the files, with the space left on the home's file
 	 * system as the desktop last read it; a new reading is asked for (the
-	 * main loop asks the desktop, ws188-p002), and its answer writes the
+	 * main loop asks the desktop), and its answer writes the
 	 * line again.
 	 */
 	board->opened_today = opened_today;
@@ -352,7 +351,7 @@ fm_home_draw(
 	home_hero(app, canvas, x, y, width);
 	y += HOME_HERO_HEIGHT + HOME_SECTION_GAP;
 
-	/* The removable devices, while there are some (ws132-p005). */
+	/* The removable devices, while there are some. */
 	if (app->places.device_count > 0) {
 		y = home_section(app, canvas, x, y, width, "Devices", -1);
 		y = home_devices(app, canvas, x, y, width) + HOME_SECTION_GAP;
@@ -397,7 +396,7 @@ fm_home_click(
 	char *slash;
 	int found;
 
-	/* A removable device: a mounted one opens, one not mounted is mounted by a double click (ws132-p005). */
+	/* A removable device: a mounted one opens, one not mounted is mounted by a double click. */
 	if (kind == FM_HIT_CARD && index >= HOME_DEVICE_CARD && index - HOME_DEVICE_CARD < app->places.device_count) {
 		if (app->places.devices[index - HOME_DEVICE_CARD].mounted || double_click != 0)
 			fm_devices_mount(app, index - HOME_DEVICE_CARD);
@@ -455,8 +454,8 @@ home_hero(
 	int error;
 
 	/*
-	 * Asks for the picture the first time, without waiting for it
-	 * (ws177-p010): fm_home_tick takes it; the card is a gradient
+	 * Asks for the picture the first time, without waiting for it:
+	 * fm_home_tick takes it; the card is a gradient
 	 * meanwhile.
 	 */
 	if (app->hero_source.pixels == NULL && app->hero_tried == 0) {

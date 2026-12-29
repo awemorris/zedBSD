@@ -47,10 +47,10 @@ enum fm_task_kind {
 };
 
 /*
- * What a copy or a move does with a name its destination already has
- * (ws071 spec §5.3): keep both (the next free name, the default), replace
+ * What a copy or a move does with a name its destination already has:
+ * keep both (the next free name, the default), replace
  * the item there, or skip the source.  A folder whose name a folder has
- * may instead be merged into it (ws035-p115, F-050): its contents go into
+ * may instead be merged into it: its contents go into
  * that folder, each asked about again when its own name is taken there.
  */
 enum fm_collision {
@@ -249,12 +249,12 @@ struct fm_task {
 	 * The folder each source goes into when it is not the destination
 	 * (NULL for the destination), in the sources' order: the contents of a
 	 * merged folder go into the folder they merge with, and a redo puts
-	 * each item back where it went (ws035-p115).
+	 * each item back where it went.
 	 */
 	char **folders;
 
 	/*
-	 * The folders a move merged into others (ws035-p115), in the order
+	 * The folders a move merged into others, in the order
 	 * they were merged: once their contents have moved they are removed
 	 * when empty, the deepest first.  Whether that removal is planned.
 	 */
@@ -293,7 +293,7 @@ enum fm_undo_kind {
  * pairs (where from, where to).  For a rename, the old and the new path.  A copy or a
  * move that replaced items keeps, per pair, where the replaced item went
  * in the trash (NULL for none; the table is NULL when nothing was
- * replaced), so that undo puts it back (ws035-p110).
+ * replaced), so that undo puts it back.
  */
 struct fm_undo_item {
 	unsigned kind;

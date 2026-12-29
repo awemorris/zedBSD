@@ -8,7 +8,7 @@
 /*
  * The file operations of files as the user asks for them: cut,
  * copy and paste, duplicate, move to the trash, delete, put back, empty the
- * trash, new folder, rename, undo and redo (spec §15, §22〜§24, §31, §33).
+ * trash, new folder, rename, undo and redo.
  *
  * The keyboard, the menus and the buttons all call these.  The ones that
  * take time start a task (task.c), which the main loop moves on a slice at
@@ -256,7 +256,7 @@ fm_action_empty_trash(
 	char **paths;
 	size_t index;
 
-	/* The items of every trash (the home trash's and the volumes', ws127-p003). */
+	/* The items of every trash (the home trash's and the volumes'). */
 	memset(&listing, 0, sizeof(listing));
 	(void)fm_dir_read_trash(&listing);
 	if (listing.count == 0) {
@@ -284,8 +284,8 @@ fm_action_empty_trash(
 }
 
 /*
- * Asks whether to empty the desktop's recent list (Clear Recents, q824;
- * ws177-p008: a press by mistake is caught by the question): the answer
+ * Asks whether to empty the desktop's recent list (Clear Recents, so a
+ * press by mistake is caught by the question): the answer
  * comes to fm_action_confirm.
  */
 void
@@ -310,7 +310,7 @@ fm_action_confirm(
 {
 	unsigned dialog;
 
-	/* A question about a taken name: Enter merges two folders or keeps both (ws035-p115), Esc stops the operation. */
+	/* A question about a taken name: Enter merges two folders or keeps both, Esc stops the operation. */
 	if (app->dialog == FM_DIALOG_COLLISION) {
 		if (confirmed != 0)
 			fm_action_collision(app, actions_collision_default(app));
@@ -319,13 +319,13 @@ fm_action_confirm(
 		return;
 	}
 
-	/* A question whether to mount a device: Enter mounts, Esc does not (ws132-p009). */
+	/* A question whether to mount a device: Enter mounts, Esc does not. */
 	if (app->dialog == FM_DIALOG_MOUNT) {
 		fm_devices_mount_answer(app, confirmed);
 		return;
 	}
 
-	/* A question whether to clear Recents: the list emptied only when it is answered yes (ws177-p008). */
+	/* A question whether to clear Recents: the list emptied only when it is answered yes. */
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS) {
 		app->dialog = FM_DIALOG_NONE;
 		app->dialog_count = 0;
@@ -1212,7 +1212,7 @@ actions_undo_item(
 			if (same == 0)
 				continue;
 
-			/* An item goes back into its folder, made again when a merge removed it (ws035-p115). */
+			/* An item goes back into its folder, made again when a merge removed it. */
 			if (redo == 0) {
 				actions_parent(item->from[index], parent, sizeof(parent));
 				(void)fm_ops_mkdir_parents(parent);
@@ -1525,7 +1525,7 @@ fm_action_transfer(
  * Answers the question about a taken name (FM_COLLISION_*): for the source
  * asked about, or with "apply to all" for it and every later source whose
  * name is taken.  A merge puts the folder's contents in its place, asked
- * about in turn (ws035-p115).  The next such source is asked about; when
+ * about in turn.  The next such source is asked about; when
  * none is left the operation starts.
  */
 void
@@ -1840,8 +1840,8 @@ fm_action_remove_favorite(
 }
 
 /*
- * Merges the folder asked about into the folder with its name
- * (ws035-p115): its contents take its place in the operation and are asked
+ * Merges the folder asked about into the folder with its name:
+ * its contents take its place in the operation and are asked
  * about from there on.  With "apply to all", every later folder whose name
  * a folder has merges too, and then the first name that is not two
  * folders' is asked about.  A folder that cannot be merged is skipped, and

@@ -7,9 +7,9 @@
 
 /*
  * What files draws over its window: the question asked before
- * an action that cannot be undone (spec §23: delete for good, empty the
- * trash) or before a removable medium is mounted (ws132-p009), and the list of running operations opened from the titlebar's
- * progress ring (spec §33).
+ * an action that cannot be undone (delete for good, empty the
+ * trash) or before a removable medium is mounted, and the list of running operations opened from the titlebar's
+ * progress ring.
  */
 
 #include "files.h"
@@ -23,7 +23,7 @@
 #define OVERLAY_BUTTON_WIDTH	104
 #define OVERLAY_BUTTON_HEIGHT	32
 
-/* The question about a taken name's card, wider for a folder's four answers (ws035-p115), and the "apply to all" box. */
+/* The question about a taken name's card, wider for a folder's four answers, and the "apply to all" box. */
 #define OVERLAY_COLLISION_WIDTH		460
 #define OVERLAY_MERGE_WIDTH		520
 #define OVERLAY_COLLISION_HEIGHT	200
@@ -106,7 +106,7 @@ fm_overlay_draw(
 		snprintf(detail, sizeof(detail), "They will not go to the Trash and can't be brought back.");
 	}
 
-	/* The card in the middle of the window: libkeiland's white panel (ws090-p023). */
+	/* The card in the middle of the window: libkeiland's white panel. */
 	x = (app->width - OVERLAY_DIALOG_WIDTH) / 2;
 	y = (app->height - OVERLAY_DIALOG_HEIGHT) / 2;
 	overlay_card(app, canvas, x, y, OVERLAY_DIALOG_WIDTH, OVERLAY_DIALOG_HEIGHT);
@@ -234,11 +234,10 @@ overlay_button_wide(
 }
 
 /*
- * Draws the question about a taken name (F-041): which name, where, and
+ * Draws the question about a taken name: which name, where, and
  * the answers Skip, Keep Both (the default, Enter) and Replace (red), with
  * "apply to all" when more names of the operation are taken.  When a
- * folder meets a folder, Merge is offered too and is the default
- * (ws035-p115, F-050).
+ * folder meets a folder, Merge is offered too and is the default.
  */
 static void
 overlay_collision(
@@ -523,7 +522,7 @@ overlay_mount(
 	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Mount", FM_BUTTON_CONFIRM, 2);
 }
 
-/* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge (ws090-p023). */
+/* Draws a question's or the operations' card: libkeiland's white panel with its shadow and edge. */
 static void
 overlay_card(
 	struct fm_app *app,

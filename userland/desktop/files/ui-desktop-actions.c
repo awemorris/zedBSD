@@ -7,7 +7,7 @@
 
 /*
  * What the desktop's context menus and keys do to its items (files
- * --desktop, ws094-p005, plan/ws094/design.md §4).
+ * --desktop).
  *
  * Most actions are the file manager's own (fm_ui_action: the ways to
  * open, the clipboard, Duplicate, the trash, New Folder, undo);
