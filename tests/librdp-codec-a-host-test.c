@@ -912,7 +912,9 @@ encode_planar_bitmap(
 	}
 
 	/* Appends the optional 1-byte pad when requested for raw streams. */
-	if (err == 0 && rle == 0 && add_pad != 0)
+	if (err == 0 &&
+	    rle == 0 &&
+	    add_pad != 0)
 		err = enc_buf_push(out, 0x5AU);
 
 	/* Releases staging planes. */
@@ -1497,7 +1499,9 @@ test_planar_spec_vectors(
 	consumed = 0U;
 	err = rdp_planar_plane(vec1, sizeof(vec1), 6U, 3U, 1, out1, &consumed);
 	cmp = memcmp(out1, want1, sizeof(want1));
-	if (err != RDP_OK || consumed != sizeof(vec1) || cmp != 0) {
+	if (err != RDP_OK ||
+	    consumed != sizeof(vec1) ||
+	    cmp != 0) {
 		fprintf(stderr, "FAIL planar spec vec1: err=%d consumed=%lu\n",
 			err, (unsigned long)consumed);
 		failures++;
@@ -1528,7 +1532,9 @@ test_planar_spec_vectors(
 	consumed = 0U;
 	err = rdp_planar_plane(vec3, sizeof(vec3), 6U, 3U, 1, out3, &consumed);
 	cmp = memcmp(out3, want3, sizeof(want3));
-	if (err != RDP_OK || consumed != sizeof(vec3) || cmp != 0) {
+	if (err != RDP_OK ||
+	    consumed != sizeof(vec3) ||
+	    cmp != 0) {
 		fprintf(stderr, "FAIL planar spec vec3: err=%d consumed=%lu\n",
 			err, (unsigned long)consumed);
 		failures++;
@@ -1960,8 +1966,10 @@ test_nsc_handwritten_vectors(
 				}
 			}
 
-			if (c.pixels[255] != 0xFF414141U || c.pixels[256] != 0xFF424242U ||
-			    c.pixels[257] != 0xFF434343U || c.pixels[258] != 0xFF444444U) {
+			if (c.pixels[255] != 0xFF414141U ||
+			    c.pixels[256] != 0xFF424242U ||
+			    c.pixels[257] != 0xFF434343U ||
+			    c.pixels[258] != 0xFF444444U) {
 				fprintf(stderr, "FAIL nsc seq_b255 tail\n");
 				failures++;
 			}
@@ -1977,7 +1985,9 @@ test_nsc_handwritten_vectors(
 	init_err = canvas_init(&c, 260U, 1U, STRIDE_PAD);
 	if (init_err == 0) {
 		err = rdp_nsc_decode(seq_b256_short, sizeof(seq_b256_short), 260U, 1U, c.pixels, c.stride);
-		if (err != RDP_OK || c.pixels[255] != 0xFF404040U || c.pixels[256] != 0xFF414141U ||
+		if (err != RDP_OK ||
+		    c.pixels[255] != 0xFF404040U ||
+		    c.pixels[256] != 0xFF414141U ||
 		    c.pixels[259] != 0xFF444444U) {
 			fprintf(stderr, "FAIL nsc seq_b256_short: err=%d\n", err);
 			failures++;
@@ -1986,8 +1996,11 @@ test_nsc_handwritten_vectors(
 		(void)canvas_check_guards(&c, "nsc-seq-b256-short");
 
 		err = rdp_nsc_decode(seq_b256_long, sizeof(seq_b256_long), 260U, 1U, c.pixels, c.stride);
-		if (err != RDP_OK || c.pixels[0] != 0xFF404040U || c.pixels[255] != 0xFF404040U ||
-		    c.pixels[256] != 0xFF414141U || c.pixels[259] != 0xFF444444U) {
+		if (err != RDP_OK ||
+		    c.pixels[0] != 0xFF404040U ||
+		    c.pixels[255] != 0xFF404040U ||
+		    c.pixels[256] != 0xFF414141U ||
+		    c.pixels[259] != 0xFF444444U) {
 			fprintf(stderr, "FAIL nsc seq_b256_long: err=%d\n", err);
 			failures++;
 		}
@@ -2002,8 +2015,11 @@ test_nsc_handwritten_vectors(
 	init_err = canvas_init(&c, 261U, 1U, STRIDE_PAD);
 	if (init_err == 0) {
 		err = rdp_nsc_decode(seq_b257_long, sizeof(seq_b257_long), 261U, 1U, c.pixels, c.stride);
-		if (err != RDP_OK || c.pixels[0] != 0xFF404040U || c.pixels[256] != 0xFF404040U ||
-		    c.pixels[257] != 0xFF414141U || c.pixels[260] != 0xFF444444U) {
+		if (err != RDP_OK ||
+		    c.pixels[0] != 0xFF404040U ||
+		    c.pixels[256] != 0xFF404040U ||
+		    c.pixels[257] != 0xFF414141U ||
+		    c.pixels[260] != 0xFF444444U) {
 			fprintf(stderr, "FAIL nsc seq_b257_long: err=%d\n", err);
 			failures++;
 		}

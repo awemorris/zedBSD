@@ -75,7 +75,9 @@ rdp_nsc_decode(
 	int error;
 
 	/* Rejects missing buffers or streams shorter than the 20-byte header. */
-	if (data == NULL || pixels == NULL || len < NSC_HDR_LEN)
+	if (data == NULL ||
+	    pixels == NULL ||
+	    len < NSC_HDR_LEN)
 		return RDP_ERR_PROTO;
 
 	/* Validates bitmap width, height, total pixel cap, and output stride. */
@@ -104,7 +106,9 @@ rdp_nsc_decode(
 		return RDP_ERR_PROTO;
 
 	/* Luma and chroma planes must be non-empty; alpha may be zero. */
-	if (y_len == 0U || co_len == 0U || cg_len == 0U)
+	if (y_len == 0U ||
+	    co_len == 0U ||
+	    cg_len == 0U)
 		return RDP_ERR_PROTO;
 
 	/* Verifies that all four plane payloads fit within the stream by subtraction. */

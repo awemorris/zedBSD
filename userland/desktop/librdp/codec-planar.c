@@ -74,7 +74,9 @@ rdp_planar_decode(
 	int error;
 
 	/* Rejects missing buffers, empty streams, and out-of-range geometry. */
-	if (data == NULL || pixels == NULL || len < 1U)
+	if (data == NULL ||
+	    pixels == NULL ||
+	    len < 1U)
 		return RDP_ERR_PROTO;
 
 	/* Validates bitmap width, height, total pixel limit, and row stride. */
