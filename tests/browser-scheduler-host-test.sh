@@ -24,7 +24,7 @@ import functools, http.server, os, subprocess, sys, threading
 
 work, browser = sys.argv[1], sys.argv[2]
 
-PAGES = ['post']
+PAGES = ['post', 'control']
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):

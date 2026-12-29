@@ -999,6 +999,17 @@ X	Scheduler	lazy	script:scheduler	wrap
 R	Scheduler	object
 M	Scheduler	postTask	script:scheduler
 M	Scheduler	yield	absent
+X	TaskSignal	lazy	script:scheduler	wrap
+R	TaskSignal	global:AbortSignal
+M	TaskSignal	priority	script:scheduler
+M	TaskSignal	onprioritychange	script:scheduler
+M	TaskSignal	any	script:scheduler
+X	TaskController	lazy	script:scheduler	wrap
+R	TaskController	global:AbortController
+M	TaskController	setPriority	script:scheduler
+X	TaskPriorityChangeEvent	lazy	event:Event	wrap
+R	TaskPriorityChangeEvent	bind:BIND_EVENT
+M	TaskPriorityChangeEvent	previousPriority	native:bind_surface_event_get
 
 # Byte streams: the controller, the BYOB reader and its request are made by the script group "streams-bytes" (bind/surface-js/streams-bytes.js).
 X	ReadableByteStreamController	lazy	script:streams-bytes	wrap
