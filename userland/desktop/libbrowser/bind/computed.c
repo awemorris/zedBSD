@@ -302,6 +302,7 @@ enum computed_property {
 	COMPUTED_DOMINANT_BASELINE,
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
+	COMPUTED_OVERFLOW_ANCHOR,
 	COMPUTED_STROKE_LINECAP,
 	COMPUTED_STROKE_LINEJOIN,
 	COMPUTED_TEXT_ANCHOR,
@@ -906,6 +907,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "dominant-baseline", COMPUTED_DOMINANT_BASELINE },
 	{ "fill-rule", COMPUTED_FILL_RULE },
 	{ "object-fit", COMPUTED_OBJECT_FIT },
+	{ "overflow-anchor", COMPUTED_OVERFLOW_ANCHOR },
 	{ "stroke-linecap", COMPUTED_STROKE_LINECAP },
 	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
 	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
@@ -936,6 +938,9 @@ static const char *const computed_shape_boxes[] = {
 
 /* The names of object-fit, by enum css_object_fit. */
 static const char *const computed_object_fits[] = { "fill", "contain", "cover", "none", "scale-down" };
+
+/* The names of overflow-anchor, by enum css_overflow_anchor. */
+static const char *const computed_overflow_anchors[] = { "auto", "none" };
 
 /* The names of transform-box, by enum css_transform_box. */
 static const char *const computed_transform_boxes[] = { "view-box", "content-box", "border-box", "fill-box", "stroke-box" };
@@ -6241,6 +6246,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OBJECT_FIT:
 		error = computed_name(computed_object_fits, 5, style->object_fit, out);
+		break;
+	case COMPUTED_OVERFLOW_ANCHOR:
+		error = computed_name(computed_overflow_anchors, 2, style->overflow_anchor, out);
 		break;
 	case COMPUTED_STROKE_LINECAP:
 		error = computed_name(computed_linecaps, 3, style->stroke_linecap, out);

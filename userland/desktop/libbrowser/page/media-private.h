@@ -212,6 +212,7 @@ struct page_media {
 	int paused;
 	int seeking;
 	int autoplaying;
+	int poster_done;		/* it played or was sought since the load: the poster is shown no more once there is a picture */
 	int loaded_data;		/* loadeddata fired since the load */
 	int ended_seen;			/* the engine ended and no seek or load came since (the ended attribute) */
 	double current_time;		/* the official playback position */
@@ -336,5 +337,6 @@ void media_engine_rate(struct page_media *media);
 struct page_media *media_find(const struct page *page, const struct dom_element *element);
 int media_open_feed(struct page_media *media, const struct media_feed *feed);
 int media_seek_pictured(struct page_media *media);
+void media_poster_end(struct page_media *media);
 
 #endif

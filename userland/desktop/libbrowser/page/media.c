@@ -303,6 +303,7 @@ static int media_sounds(const struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
+static void media_poster_changed(struct page_media *media);
 static uint32_t *media_target(struct page_media *media);
 static void media_spares_release(struct page_media *media);
 static void media_target_done(struct page_media *media, const uint32_t *pixels);
@@ -1005,6 +1006,45 @@ page_media_bitmap(
 	/* The layout keeps the bitmap's address: a record lost later waits until nothing draws it (the layout's threads call this). */
 	portable_atomic_store(&media->shown, 1, PORTABLE_RELAXED);
 	return &media->bitmap;
+}
+
+/* Tells the poster a <video> shows now: its attribute's, until the video plays or is sought and has a picture to show. */
+const struct vm_string *
+page_media_poster(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	const struct page_media *media;
+	const struct vm_string *value;
+	int pictured;
+
+	/* One that names something. */
+	value = dom_attribute_ascii(element, "poster");
+	if (value == NULL || value->length == 0)
+		return NULL;
+
+	/* An element with nothing loaded yet shows it. */
+	media = media_find(page, element);
+	if (media == NULL)
+		return value;
+
+	/*
+	 * A picture is there once one was drawn into the bitmap, or once the display's layer holds them (the bitmap is then
+	 * a stand-in without pixels; a video the view can show in a layer has its number from the start).
+	 */
+	pictured = 0;
+	if (media->bitmap.pixels != NULL && !media->bitmap.blank) {
+		pictured = 1;
+	} else if (media->bitmap.pixels == NULL && media->bitmap.layer != 0U) {
+		pictured = 1;
+	}
+
+	/* One that began to play shows its pictures from the first one on. */
+	if (media->poster_done && pictured)
+		return NULL;
+
+	/* Succeeded: the poster is shown. */
+	return value;
 }
 
 /*
@@ -1758,8 +1798,8 @@ page_media_click(
 		return found;
 	}
 
-	/* A <video> requires an active engine and a non-empty picture bitmap. */
-	if (media == NULL || media->engine == NULL || media->bitmap.width <= 0 || media->bitmap.height <= 0)
+	/* A <video> requires a record; one with nothing loaded yet has its poster's controls. */
+	if (media == NULL)
 		return 0;
 
 	/* Locates the video's layout tree and box, accounting for same-agent iframes. */
@@ -1792,8 +1832,10 @@ page_media_click(
 	if (width <= 0.0 || height <= 0.0)
 		return 0;
 
-	/* The bar's height in the box, as drawn in the picture. */
-	bar = height * (double)media_bar_height(media->bitmap.height) / (double)media->bitmap.height;
+	/* The bar's height in the box, as drawn in the picture the box shows (nothing is drawn without one). */
+	if (box->image == NULL || box->image->height <= 0)
+		return 0;
+	bar = height * (double)media_bar_height(box->image->height) / (double)box->image->height;
 
 	/* Above the bar, or on its button: play or pause. */
 	if (at_y < top + height - bar || at_x < left + bar) {
@@ -4077,14 +4119,42 @@ media_sized_layout(
 	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
+/* Notes that a video played or was sought since its load: its poster gives way to its pictures. */
+void
+media_poster_end(
+	struct page_media *media)
+{
+	/* Once since the load. */
+	if (media->poster_done)
+		return;
+	media->poster_done = 1;
+	media_poster_changed(media);
+}
+
+/* Lays the box of a video with a poster out again, for it to take the picture shown now. */
+static void
+media_poster_changed(
+	struct page_media *media)
+{
+	const struct vm_string *value;
+
+	/* Without a poster the box has the media's picture already. */
+	value = dom_attribute_ascii(media->element, "poster");
+	if (value != NULL)
+		media_sized_layout(media);
+}
+
 /* Finishes a picture drawn into the bitmap: a serial the GPU takes it anew by.  Returns 1 (drawn). */
 static int
 media_picture_done(
 	struct page_media *media)
 {
-	/* Clears the unrendered marker once a video frame has been drawn into the bitmap. */
-	if (media->pictures != 0U)
+	/* The first picture drawn into the bitmap is one to show, in place of the poster. */
+	if (media->pictures != 0U && media->bitmap.blank) {
 		media->bitmap.blank = 0;
+		if (media->poster_done)
+			media_poster_changed(media);
+	}
 
 	/* The new serial. */
 	img_bitmap_renew(&media->bitmap);
@@ -4264,6 +4334,7 @@ media_take_gpu(
 	struct browser_video_picture *picture;
 	int width;
 	int height;
+	int blank;
 	int drawn;
 
 	/* Pictures after the engine was asked for the CPU's again are not wanted. */
@@ -4285,6 +4356,7 @@ media_take_gpu(
 	if (media->bitmap.pixels != NULL) {
 		width = media->bitmap.width;
 		height = media->bitmap.height;
+		blank = media->bitmap.blank;
 		img_bitmap_release(&media->bitmap);
 		media_spares_release(media);
 		media->bitmap.width = width;
@@ -4292,6 +4364,10 @@ media_take_gpu(
 		media->bitmap.layer = media->layer_id;
 		img_bitmap_renew(&media->bitmap);
 		drawn = 1;
+
+		/* The first picture of one that plays takes the poster's place. */
+		if (blank && media->poster_done)
+			media_poster_changed(media);
 	}
 	media->route = PAGE_MEDIA_LAYER;
 	media->ineligible_since_us = wb_stats_now_us();

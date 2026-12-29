@@ -437,6 +437,8 @@ static int images_is_input(const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+static const char *images_initiator(const struct dom_element *element);
+static const struct img_bitmap *images_poster(struct page *page, const struct dom_element *element);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, int origin_changes, int origin_tainted, const char *headers, size_t headers_length);
@@ -778,10 +780,14 @@ page_image_of(
 		return NULL;
 	}
 
-	/* A <video>'s picture is its media's. */
+	/* A <video>'s picture is its poster until it plays, then its media's. */
 	*density = 1.0f;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
-		return page_media_bitmap(page, element);
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO) {
+		bitmap = images_poster(page, element);
+		if (bitmap == NULL)
+			bitmap = page_media_bitmap(page, element);
+		return bitmap;
+	}
 
 	/* A <canvas> shows the picture its 2D context drew, when it has drawn one. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
@@ -821,6 +827,58 @@ page_image_of(
 	if (images_picture(page, element, NULL, NULL, &bitmap, density) != 0)
 		return NULL;
 	return bitmap;
+}
+
+/*
+ * Finds the picture of the poster a <video> shows now, fetching it the first time; NULL when the video shows its media,
+ * or while the poster cannot be drawn.
+ */
+static const struct img_bitmap *
+images_poster(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct page_image *image;
+	const struct vm_string *value;
+	struct bind_window *window;
+	struct wb_buffer location;
+	uint64_t governed;
+	int on_way;
+	int found;
+	int error;
+
+	/* The attribute, while the poster is what is shown. */
+	value = page_media_poster(page, element);
+	if (value == NULL)
+		return NULL;
+
+	/* Its location; one that names nothing shows nothing. */
+	wb_buffer_init(&location);
+	error = images_source_value(page, element, value, &location, &found);
+	if (error != 0 || !found) {
+		wb_buffer_release(&location);
+		return NULL;
+	}
+
+	/* The location's image, fetched when it is new. */
+	window = images_element_window(page, element);
+	governed = images_document_governed(page, element->node.document);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, images_element_origin(page, element), 0, window, window, governed,
+	    images_initiator(element), &image);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return NULL;
+
+	/* No watch tells the layout when it comes. */
+	image->unwatched_use = 1;
+
+	/* One that failed, or is still on its way, has nothing to draw yet. */
+	on_way = images_on_way(image);
+	if (image->failed || on_way)
+		return NULL;
+
+	/* Succeeded: the poster's picture. */
+	return &image->bitmap;
 }
 
 /*

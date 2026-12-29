@@ -18,6 +18,7 @@ MAILER_SOURCES := \
 	userland/desktop/mailer/imap.c \
 	userland/desktop/mailer/smtp.c \
 	userland/desktop/mailer/mime.c \
+	userland/desktop/mailer/parts.c \
 	userland/desktop/mailer/jis.c \
 	userland/desktop/mailer/structure.c \
 	userland/desktop/mailer/compose.c \
