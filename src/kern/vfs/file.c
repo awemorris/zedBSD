@@ -724,8 +724,18 @@ file_openat_once(
 			file->f_keeper = NULL;
 			file->f_offset = 0;
 			atomic_store_release(&file->f_flags, 0U);
-			if (error == ESTALE && external_mount != 0)
-				*external_stale_out = 1;
+			/*
+			 * An exclusive creation is not tried again: the name the
+			 * next attempt would find taken may be the one this open
+			 * made, so a file that left before it was opened is
+			 * reported as gone.
+			 */
+			if (error == ESTALE && external_mount != 0) {
+				if (created != 0 && (flags & O_EXCL) != 0)
+					error = ENOENT;
+				else
+					*external_stale_out = 1;
+			}
 			goto fail_file;
 		}
 	}
