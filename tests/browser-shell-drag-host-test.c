@@ -14,7 +14,8 @@
  * page, what is read of its drop and what the system is answered.  Each call
  * of a stand-in adds to one line (the trace), which the checks compare: the
  * view's calls name the other view "2", and those with no BROWSER_DRAG_OWN
- * end in "0".
+ * end in "0".  The paths a dropped list of files gives are checked on their
+ * own (shell_drag_paths).
  *
  * Run it with browser-shell-drag-host-test.sh.
  */
@@ -57,6 +58,9 @@ static size_t fake_type_count;
 static struct fake_read fake_reads[FAKE_TYPES];
 static size_t fake_read_count;
 static struct fake_drag fake_offered;
+/* The paths of the files the view was last given. */
+static char fake_paths[FAKE_TYPES][128];
+static size_t fake_path_count;
 
 /* The answer the stand-in view gives from inside browser_view_drag_over (-1: none then). */
 static int fake_over_answer;
@@ -88,6 +92,10 @@ static void test_answers(void);
 static void test_pages(void);
 static void test_reads(void);
 static void test_views(void);
+static void test_paths(void);
+static void test_files(void);
+static void expect_paths(const char *list, const char *wanted, const char *what);
+static void offer_list(const char *list);
 static void offer_text(void);
 static void read_type(const char *type, const char *data, int error);
 static void reset_reads(void);
@@ -287,6 +295,13 @@ browser_view_drag_offer(
 	size_t index;
 
 	note(view == fake_view ? "offer " : "offer2 ", 0U, 0U);
+	if (drop->file_count != 0U) {
+		note("f%u i%u;", (unsigned)drop->file_count, (unsigned)drop->count);
+		fake_path_count = drop->file_count;
+		for (index = 0; index < drop->file_count && index < FAKE_TYPES; index++)
+			snprintf(fake_paths[index], sizeof(fake_paths[0]), "%s", drop->files[index]);
+		return 0;
+	}
 	if (drop->type_count != 0U) {
 		note("t%u;", (unsigned)drop->type_count, 0U);
 		return 0;
@@ -700,10 +715,9 @@ test_reads(void)
 		{ E2BIG, 0, NULL, "read text/plain;charset=utf-8;read text/html;offer i1;drop0 1 2;finish 1;" },
 		{ ETIMEDOUT, 0, NULL, "read text/plain;charset=utf-8;leave;finish 0;" },
 		{ E2BIG, E2BIG, NULL, "read text/plain;charset=utf-8;read text/html;leave;finish 0;" },
-		{ ENOENT, ENOENT, "# files\r\nFILE:///home/a\r\n\r\nfile:///home/b\r\n",
-		    "read text/plain;charset=utf-8;read text/html;read text/uri-list;leave;finish 0;" },
-		{ ENOENT, ENOENT, "file:///home/a\r\nhttps://a/\r\n",
-		    "read text/plain;charset=utf-8;read text/html;read text/uri-list;offer i1;drop0 1 2;finish 1;" }
+		{ 0, 0, "# files\r\nFILE:///home/a\r\n\r\nfile:///home/b\r\n", "read text/uri-list;offer f2 i0;drop0 1 2;finish 1;" },
+		{ 0, 0, "https://a/\r\n",
+		    "read text/uri-list;read text/plain;charset=utf-8;read text/html;offer i3;drop0 1 2;finish 1;" }
 	};
 	struct shell_drag drag;
 	size_t index;
@@ -726,6 +740,136 @@ test_reads(void)
 		fake_over_answer = -1;
 		input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
 		check_trace(cases[index].expected, "what a drop reads and does");
+	}
+}
+
+/* The paths a list names, joined with "|", or "einval". */
+static void
+expect_paths(
+	const char *list,
+	const char *wanted,
+	const char *what)
+{
+	char joined[512];
+	char **paths;
+	size_t count;
+	size_t index;
+	size_t used;
+	int error;
+
+	error = shell_drag_paths(list, strlen(list), "me", &paths, &count);
+	joined[0] = '\0';
+	if (error == EINVAL)
+		snprintf(joined, sizeof(joined), "einval");
+	used = strlen(joined);
+	for (index = 0; error == 0 && index < count; index++) {
+		snprintf(joined + used, sizeof(joined) - used, "%s%s", index == 0U ? "" : "|", paths[index]);
+		used = strlen(joined);
+	}
+	check(strcmp(joined, wanted) == 0, what);
+	if (strcmp(joined, wanted) != 0)
+		printf("  got \"%s\", expected \"%s\"\n", joined, wanted);
+	if (error == 0)
+		free(paths);
+}
+
+/* Each form of a line, and the lines that are not paths of this machine. */
+static void
+test_paths(void)
+{
+	static const char nul_list[] = "file:///a\0b\r\nfile:///c";
+	char *list;
+	char **paths;
+	size_t count;
+	size_t length;
+	size_t at;
+	int error;
+
+	expect_paths("file:///a/b%20c.txt\r\n", "/a/b c.txt", "three slashes and an escape");
+	expect_paths("file:/a/x", "/a/x", "one slash");
+	expect_paths("file://localhost/a/x", "/a/x", "localhost");
+	expect_paths("FILE://ME/a/x", "/a/x", "this machine's name, whatever the case");
+	expect_paths("# c\r\n\r\nfile:///a\nfile:///b", "/a|/b", "comments and empty lines are passed over");
+	expect_paths("file://other/x", "einval", "another machine");
+	expect_paths("file:///a%00b", "einval", "an escaped NUL");
+	expect_paths("file:///a%2Fb", "einval", "an escaped slash");
+	expect_paths("file:///a%2", "einval", "an escape cut short");
+	expect_paths("file:///a%zz", "einval", "an escape that is none");
+	expect_paths("file:a", "einval", "no path from the root");
+	expect_paths("file://", "einval", "no path at all");
+	expect_paths("file:///a?x=1", "/a", "a query goes");
+	expect_paths("file:///a#top", "/a", "a fragment goes");
+	expect_paths("file:///a%23b", "/a#b", "an escaped mark stays");
+	expect_paths("file:///a\r\nfile://other/b", "einval", "one line that is not one");
+	expect_paths("https://a/\r\nfile:///b", "/b", "other schemes are passed over");
+	expect_paths("https://a/", "", "no file line");
+	expect_paths("", "", "an empty list");
+	expect_paths("# only\r\n", "", "a comment alone");
+
+	/* A NUL byte in a line, which strlen would cut at. */
+	error = shell_drag_paths(nul_list, sizeof(nul_list) - 1U, "me", &paths, &count);
+	check(error == EINVAL, "a NUL in a line");
+	if (error == 0)
+		free(paths);
+
+	/* A list of a mebibyte, its lines of 20 bytes. */
+	length = 1024U * 1024U;
+	list = malloc(length);
+	if (list == NULL) {
+		check(0, "memory for a long list");
+		return;
+	}
+	for (at = 0U; at + 20U <= length; at += 20U)
+		memcpy(list + at, "file:///abcdefghij\r\n", 20U);
+	memset(list + at, '#', length - at);
+	error = shell_drag_paths(list, length, "me", &paths, &count);
+	check(error == 0 && count == length / 20U && strcmp(paths[count - 1U], "/abcdefghij") == 0, "a list of a mebibyte");
+	if (error == 0)
+		free(paths);
+	free(list);
+}
+
+/* A drag from outside that offers a list, and text and HTML beside it. */
+static void
+offer_list(
+	const char *list)
+{
+	offer_text();
+	fake_types[2] = "text/uri-list";
+	fake_type_count = 3U;
+	read_type("text/uri-list", list, 0);
+}
+
+/* A drop of files and of a URL: what is read, what the view is given and what the source is told. */
+static void
+test_files(void)
+{
+	static const struct {
+		const char *list;
+		const char *expected;
+	} cases[] = {
+		{ "file:///a/b%20c\r\nfile:///d\r\n", "read text/uri-list;offer f2 i0;drop0 1 2;finish 1;" },
+		{ "https://a/\r\n", "read text/uri-list;read text/plain;charset=utf-8;read text/html;offer i3;drop0 1 2;finish 1;" },
+		{ "file://other/x", "read text/uri-list;leave;finish 0;" },
+		{ "file:///a%00b", "read text/uri-list;leave;finish 0;" },
+		{ "file:///a\r\nhttps://b/\r\n", "read text/uri-list;offer f1 i0;drop0 1 2;finish 1;" }
+	};
+	struct shell_drag drag;
+	size_t index;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		memset(&drag, 0, sizeof(drag));
+		fake_drag_of_over = &drag;
+		offer_list(cases[index].list);
+		fake_over_answer = BROWSER_DRAG_COPY;
+		input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+		fake_trace[0] = '\0';
+		fake_over_answer = -1;
+		fake_path_count = 0U;
+		input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+		check_trace(cases[index].expected, "a drop with a list");
+		if (index == 0U)
+			check(fake_path_count == 2U && strcmp(fake_paths[0], "/a/b c") == 0 && strcmp(fake_paths[1], "/d") == 0, "the paths given");
 	}
 }
 
@@ -778,6 +922,8 @@ main(void)
 	test_answers();
 	test_pages();
 	test_reads();
+	test_paths();
+	test_files();
 	test_views();
 
 	printf("%d of %d checks failed\n", failures, checks);

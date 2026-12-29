@@ -266,6 +266,23 @@ shell_drag_forget(
 	memset(drag, 0, sizeof(*drag));
 }
 
+/* The files a dropped list names (internal.h). */
+int
+shell_drag_paths(
+	const char *list,
+	size_t length,
+	const char *host,
+	char ***paths,
+	size_t *count)
+{
+	(void)list;
+	(void)length;
+	(void)host;
+	*paths = NULL;
+	*count = 0U;
+	return 0;
+}
+
 /*
  * Gives the data of a drag the types it is offered as: the text under both of
  * its names, the HTML, the picture, and the program's own data last, empty
