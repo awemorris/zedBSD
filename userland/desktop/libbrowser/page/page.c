@@ -429,7 +429,7 @@ static void page_turn_measure_begin(struct page *page, int alone, int64_t spent)
 static void page_turn_measure_check(struct page *page);
 static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
-static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
+static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice, int *finish);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_script_has_source(const struct dom_element *script);
@@ -2392,9 +2392,11 @@ page_load_worker(
 
 /*
  * Starts loading a document from its bytes as page_load_bytes does, up to
- * where an HTML document would wait for its style sheets: *finish says
- * that page_load_finish is left to do (when page_sheets_blocking says none
- * is on its way), or that the page is loaded (another kind of document).
+ * where the document would wait for its style sheets (an XML document's
+ * scripts have run by then): *finish says that page_load_finish is left to
+ * do (when page_sheets_blocking says none is on its way), or that the page
+ * is loaded (a source shown as text that the XML parser could not read,
+ * or a document whose window went).
  */
 int
 page_load_begin(
@@ -2415,14 +2417,14 @@ page_load_begin(
 	if (error != 0)
 		return error;
 
-	/* An XML document is loaded at once. */
+	/* An XML document is read and its scripts run at once; the rest of its end is the caller's to finish. */
 	page_document_choose(mime, mime_length, page->window->nosniff, bytes, length, &choice);
 	if (choice.kind == PAGE_DOCUMENT_XML) {
-		error = page_load_xml(page, bytes, length, &choice);
+		error = page_load_xml(page, bytes, length, &choice, finish);
 		if (error != 0)
 			return error;
 
-		/* Succeeded: the document is loaded. */
+		/* Succeeded: the document is loaded, or left to be finished. */
 		return 0;
 	}
 
@@ -12730,7 +12732,8 @@ page_load_xml(
 	struct page *page,
 	const unsigned char *bytes,
 	size_t length,
-	const struct page_document_choice *choice)
+	const struct page_document_choice *choice,
+	int *finish)
 {
 	struct xml_document *model;
 	struct dom_document *parsed;
@@ -12846,8 +12849,22 @@ page_load_xml(
 
 	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
 	error = bind_window_update_ready_state(page->window, "interactive");
-	if (error == 0)
-		error = page_finish_html(page, 0);
+	if (error != 0)
+		return error;
+
+	/* A caller that finishes later does not wait here for the sheets: the styles are computed so far, as after an HTML parse. */
+	if (finish != NULL) {
+		error = page_update_styles(page);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the rest is the caller's to finish. */
+		*finish = 1;
+		return 0;
+	}
+
+	/* A caller that does not finish later has it all done now. */
+	error = page_finish_html(page, 0);
 	if (error != 0)
 		return error;
 
@@ -13065,7 +13082,7 @@ page_load_chosen(
 
 	/* An XML document is loaded whole; HTML and a text go through the HTML parser. */
 	if (choice->kind == PAGE_DOCUMENT_XML)
-		error = page_load_xml(page, bytes, length, choice);
+		error = page_load_xml(page, bytes, length, choice, NULL);
 	else
 		error = page_load_html_typed(page, bytes, length, choice);
 	if (error != 0)
