@@ -87,7 +87,7 @@ static int box_build_contents(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
-static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url, float density);
 static int box_img_has_source(const struct dom_element *element, const struct css_style *style);
 static int box_build_broken_alt(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct vm_string *text);
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
@@ -5049,7 +5049,7 @@ box_build_pseudo(
 		if (item->kind == CSS_CONTENT_ITEM_URL) {
 			error = box_pseudo_text(tree, generated, style, &text);
 			if (error == 0)
-				error = box_pseudo_image(tree, generated, style, item->text);
+				error = box_pseudo_image(tree, generated, style, item->text, item->density);
 			continue;
 		}
 
@@ -5158,7 +5158,8 @@ box_pseudo_image(
 	struct layout_tree *tree,
 	struct layout_box *generated,
 	const struct css_style *style,
-	const struct vm_string *url)
+	const struct vm_string *url,
+	float density)
 {
 	struct css_style made;
 	struct layout_box *picture;
@@ -5173,10 +5174,10 @@ box_pseudo_image(
 	if (picture == NULL)
 		return ENOMEM;
 
-	/* It shows the image, one of its pixels to a CSS pixel. */
+	/* It shows the image at its selected resolution (1x when not from image-set). */
 	picture->replaced = 1;
-	picture->image_density = 1.0f;
-	if (tree->url_lookup != NULL)
+	picture->image_density = density > 0.0f ? density : 1.0f;
+	if (tree->url_lookup != NULL && url != NULL)
 		picture->image = tree->url_lookup(tree->image_context, tree->document, url);
 	box_append(generated, picture);
 
