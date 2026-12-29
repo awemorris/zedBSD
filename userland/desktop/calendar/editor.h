@@ -34,7 +34,6 @@
 #define CAL_ID_EDIT_START	18U
 #define CAL_ID_EDIT_END		19U
 #define CAL_ID_EDIT_ALL_DAY	20U
-#define CAL_ID_EDIT_LIST	21U
 #define CAL_ID_EDIT_SAVE	22U
 #define CAL_ID_EDIT_DELETE	23U
 #define CAL_ID_EDIT_CANCEL	24U
@@ -43,6 +42,19 @@
 #define CAL_ID_EDIT_TEXT	29U
 #define CAL_ID_EDIT_DELETE_ALL	30U
 #define CAL_ID_EDIT_KEEP	31U
+#define CAL_ID_EDIT_END_DATE	40U
+#define CAL_ID_EDIT_PLACE	41U
+#define CAL_ID_EDIT_CALENDAR	42U
+#define CAL_ID_EDIT_REPEAT	43U
+#define CAL_ID_EDIT_ALERT	44U
+#define CAL_ID_EDIT_BACK	45U
+#define CAL_ID_EDIT_INTERVAL	46U
+#define CAL_ID_EDIT_UNTIL	47U
+#define CAL_ID_EDIT_TIMES	48U
+#define CAL_ID_EDIT_SCROLL	49U
+#define CAL_ID_EDIT_OPTION	50U
+#define CAL_ID_EDIT_WEEKDAY	60U
+#define CAL_ID_EDIT_ENDS	70U
 
 /*
  * One item of a day: an event or a memo kept there (its words), its time
@@ -62,6 +74,7 @@ struct view_entry {
 	unsigned marks;
 	struct cal_date first;
 	struct cal_date last;
+	char name[20];
 };
 
 /* The editor (editor.c). */
@@ -71,6 +84,8 @@ void editor_open(struct cal_view *view, long index, const struct view_entry *tur
 void editor_unsaved(struct cal_view *view, const struct cal_item *item);
 void editor_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 void editor_over(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *main, uint64_t now_us);
+int editor_escape(struct cal_view *view);
+void editor_release(struct cal_view *view);
 
 /* What the editor asks of the view (view.c). */
 void cal_view_notice(struct cal_view *view, const char *message, uint64_t now_us);

@@ -76,6 +76,9 @@ struct store_reading {
 	int folder;
 };
 
+/* The minutes before its start a new event reminds at. */
+#define STORE_NEW_ALARM		10
+
 static const char *const store_folders[STORE_FOLDERS] = { "Work", "Personal", "Family", "Study", "Memos" };
 static const kl_color store_colors[CAL_LISTS] = {
 	KL_RGB(0x3b82f6),
@@ -563,6 +566,17 @@ cal_store_put(
 }
 
 /*
+ * Makes a UID no other made by this program has, for a new series.
+ */
+void
+cal_store_uid(
+	char *uid,
+	size_t size)
+{
+	store_new_uid(uid, size, "");
+}
+
+/*
  * Keeps an event: a new one (index -1) gets a UID and is added, an old one
  * is written again (moved to its calendar's folder when its calendar
  * changed).  item->text is the event's DESCRIPTION (NULL or empty for none;
@@ -607,6 +621,12 @@ cal_store_save_event(
 		if (error == 0 && item->text != NULL && item->text[0] != '\0')
 			error = ce_event_text(&made->master->notes, item->text);
 		store_set_when(made->master, NULL, item);
+
+		/* A new event reminds ten minutes before; one of the whole day does not. */
+		if (item->all_day == 0) {
+			made->master->alarms[0] = STORE_NEW_ALARM;
+			made->master->alarm_count = 1U;
+		}
 		if (error == 0 && item->text != NULL && strlen(item->text) > CE_NOTES_MAX)
 			error = EMSGSIZE;
 		if (error == 0)

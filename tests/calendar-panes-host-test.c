@@ -55,8 +55,8 @@ static const char *const test_sha_1600_opaque = "c15e40f7c4a2a68c4f5f941ca9659f3
 static const char *const test_sha_1600_glass = "26f3578e95dc1c245c1de2535b3db3598900a27636276e944efbf6741948cb60";
 static const char *const test_sha_1019_opaque = "f7f4969fa75932df8051cf2be97349d51ec6d969f3eb9ee7d811ea5f46019cde";
 static const char *const test_sha_1019_glass = "71918e61bcc941311bc904352e912a9652133bfaed5b4b213e15319074696502";
-static const char *const test_sha_1019_opaque_editor = "02d4e560baad21f0eab356f79a2bd25d885f6bbf295765a34af9e5896454ff7e";
-static const char *const test_sha_1019_glass_editor = "4b73fdb4364e731ef8b1d17dc765b394e6399255ff69041d8ff5a009a83044de";
+static const char *const test_sha_1019_opaque_editor = "d8e6511831e9ac7489f79133aeb04848aa4bc4e592ee5a2d8536010df35db99d";
+static const char *const test_sha_1019_glass_editor = "377dec6ae7f694710e760ae054368bb95f996a7513cfa4073be3f429a5f396d7";
 static const char *const test_sha_759_opaque = "854890d14e60ee63501b48b6ecce2f2ea1d14df767932427cf10aa46a895b1f9";
 static const char *const test_sha_759_glass = "e0d6f2e4d0b40be9e22d0ed80abc94673d1cc6581fda2fbbc2d84b01d6b10e6e";
 
@@ -1768,10 +1768,7 @@ test_narrow_panel(
 	int all_day_right;
 	int switch_x;
 	int switch_right;
-	int time_w;
-	int start_x;
-	int to_x;
-	int end_x;
+	int time_x;
 	int save_x;
 	int cancel_x;
 	int delete_x;
@@ -1803,24 +1800,21 @@ test_narrow_panel(
 	editor_w = panel.width - 28;
 	inner_x = editor_x + 4;
 	inner_right = editor_x + editor_w - 4;
-	all_day_right = inner_x + 112 + 12 + kl_text_width(&test_text, "All day", 7U, 13U, 0);
+	all_day_right = inner_x + kl_text_width(&test_text, "All day", 7U, 13U, 0);
 	switch_x = inner_x + editor_w - 60;
 	switch_right = switch_x + kl_theme_default()->switch_width;
 	test_expect("narrow-editor-allday-gap", all_day_right < switch_x);
 	test_expect("narrow-editor-switch-in-panel", switch_right <= editor_x + editor_w);
 
-	time_w = (editor_w - 8 - 44 - 36) / 2;
-	start_x = inner_x + 44;
-	to_x = start_x + time_w + 10;
-	end_x = start_x + time_w + 36;
-	test_expect("narrow-editor-time-width", time_w >= 64);
-	test_expect("narrow-editor-to-gap", to_x + kl_text_width(&test_text, "to", 2U, 13U, 0) < end_x);
-	test_expect("narrow-editor-end-in-panel", end_x + time_w <= inner_right);
+	/* The start's and end's date and time fields, side by side. */
+	time_x = inner_x + 48 + 122 + 8;
+	test_expect("narrow-editor-time-in-panel", time_x + 66 <= inner_right);
 
+	/* Delete at the left, Cancel and Save at the right. */
 	save_x = editor_x + editor_w - 4 - 72;
 	cancel_x = save_x - (72 + 6);
-	delete_x = cancel_x - (72 + 6);
-	test_expect("narrow-editor-buttons-in-panel", delete_x >= inner_x && save_x + 72 <= inner_right);
+	delete_x = inner_x;
+	test_expect("narrow-editor-buttons-in-panel", delete_x + 72 < cancel_x && save_x + 72 <= inner_right);
 
 	/* Opens the editor on a timed event inside the 280 panel, saves, reopens, and checks Delete. */
 	cell = test_find_cell(&cal.view, 2026, 12, 29, 1);
@@ -1837,9 +1831,9 @@ test_narrow_panel(
 
 		/* Clicks Save, then clicks the saved item in the day card to open with all 3 buttons. */
 		stub_now_us += 1000000ULL;
-		test_send_motion(&cal, (double)(save_x + 36), 360.0);
-		test_send_button(&cal, KL_BUTTON_LEFT, 1, (double)(save_x + 36), 360.0);
-		test_send_button(&cal, KL_BUTTON_LEFT, 0, (double)(save_x + 36), 360.0);
+		test_send_motion(&cal, (double)(save_x + 36), 770.0);
+		test_send_button(&cal, KL_BUTTON_LEFT, 1, (double)(save_x + 36), 770.0);
+		test_send_button(&cal, KL_BUTTON_LEFT, 0, (double)(save_x + 36), 770.0);
 		test_window_step(&cal, 16000ULL);
 		test_window_step(&cal, 16000ULL);
 		test_expect("narrow-panel-editor-saved", cal.view.editing == 0);
@@ -1855,9 +1849,9 @@ test_narrow_panel(
 
 		/* Clicks Delete at its computed narrow-panel x coordinate to verify it is hit cleanly. */
 		stub_now_us += 1000000ULL;
-		test_send_motion(&cal, (double)(delete_x + 36), 360.0);
-		test_send_button(&cal, KL_BUTTON_LEFT, 1, (double)(delete_x + 36), 360.0);
-		test_send_button(&cal, KL_BUTTON_LEFT, 0, (double)(delete_x + 36), 360.0);
+		test_send_motion(&cal, (double)(delete_x + 36), 770.0);
+		test_send_button(&cal, KL_BUTTON_LEFT, 1, (double)(delete_x + 36), 770.0);
+		test_send_button(&cal, KL_BUTTON_LEFT, 0, (double)(delete_x + 36), 770.0);
 		test_window_step(&cal, 16000ULL);
 		test_window_step(&cal, 16000ULL);
 		test_expect("narrow-panel-delete-worked", cal.view.editing == 0);

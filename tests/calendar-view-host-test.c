@@ -15,8 +15,8 @@
  * has no item opening a new event in the months, the week and the day and in
  * a window too narrow for the panel (the editor over the months), the next
  * month, a calendar hidden, the motion reduced, the cards on glass, and a
- * weekly and a three day event: a turn of the series opened and its title
- * alone saved, its date not editable, and Delete asking first.  The
+ * weekly and a three day event: a turn of the series opened, its title and
+ * time saved on every turn, and Delete asking first.  The
  * "CALENDAR" lines the view logs are checked.
  *
  *     calendar-view-host-test FONT FALLBACK PREFIX FOLDER
@@ -43,19 +43,19 @@
 #define TEST_COLUMN		99
 #define TEST_ROW		105
 
-/* The editor's Save in the panel (x 980, the editor inset 14; its buttons under the title, all day, the times and the calendars). */
+/* The editor's Save in the panel (x 980, the editor inset 14; its buttons at the panel's bottom). */
 #define TEST_SAVE_X		1226
-#define TEST_SAVE_Y		360
+#define TEST_SAVE_Y		770
 #define TEST_CANCEL_X		(TEST_SAVE_X - 78)
 
 /*
  * The narrower window, with no room for the panel, and its editor's Save
  * over the months (the months' card 676 wide from 224 less the gap, the
- * card 300 wide under the bar, the editor inset 14).
+ * card 300 wide at its right, the editor inset 14, its buttons at the bottom).
  */
 #define TEST_NARROW_WIDTH	900
 #define TEST_NARROW_SAVE_X	834
-#define TEST_NARROW_SAVE_Y	420
+#define TEST_NARROW_SAVE_Y	758
 
 /* The week's and the day's band (the months' card at 224, 744 wide, under the bar and the days' row). */
 #define TEST_LIST_X		224
@@ -585,8 +585,8 @@ test_type(
 /*
  * A weekly event on Thursdays from the 8th and a three day event from the
  * 12th: the month's picture; the second turn opened by a double click, its
- * date not editable and its title alone saved on the series; Delete asks,
- * Cancel keeps and Delete All removes.
+ * title and start saved on the series (the end follows the start); Delete
+ * asks, Cancel keeps and Delete All removes.
  */
 static void
 test_repeats(
@@ -601,6 +601,7 @@ test_repeats(
 	char root[1024];
 	char filled[512];
 	size_t count;
+	size_t series;
 	int date_y;
 	int cell_x;
 	int cell_y;
@@ -626,7 +627,7 @@ test_repeats(
 	date_y = 0;
 	for (y = 110; y < 220 && date_y == 0; y += 8) {
 		(void)snprintf(filled, sizeof(filled), "%s", view->edit_date.text);
-		test_type(view, ui, style, 1040, y);
+		test_type(view, ui, style, 1100, y);
 		if (strcmp(filled, view->edit_date.text) != 0)
 			date_y = y;
 	}
@@ -641,28 +642,27 @@ test_repeats(
 	test_log[0] = '\0';
 	test_double(view, ui, style, cell_x, cell_y, 0);
 	test_check("turn-open", "EDIT open index=");
-	test_expect("turn-fixed", view->editing && view->edit_repeats && view->edit_fixed);
+	test_expect("turn-editable", view->editing && view->edit_repeats && !view->edit_fixed);
 	test_expect("turn-date", strcmp(view->edit_date.text, "2026-10-15") == 0);
 	test_expect("turn-notice", strstr(view->notice, "repeats") != NULL);
 	(void)test_save(view, style->canvas, prefix, "repeats-editor", 0);
-	test_type(view, ui, style, 1040, date_y);
-	test_expect("date-not-editable", strcmp(view->edit_date.text, "2026-10-15") == 0);
-
-	/* Its title alone saved: the series keeps its days and times. */
+	/* A new title and start saved: every turn takes them, the end following. */
 	kl_field_set(&view->edit_title, "Standup");
+	kl_field_set(&view->edit_start, "11:00");
 	test_log_length = 0;
 	test_log[0] = '\0';
 	test_click(view, ui, style, TEST_SAVE_X, TEST_SAVE_Y);
-	test_check("turn-save", "list=Work date=2026-10-08 all_day=0 start=600 end=660 error=0");
+	test_check("turn-save", "list=Work date=2026-10-15 all_day=0 start=660 end=720 error=0");
 	items = cal_items(&count);
-	test_expect("turn-saved-title", count == 2 && (strcmp(items[0].title, "Standup") == 0 || strcmp(items[1].title, "Standup") == 0));
+	series = count == 2 && strcmp(items[0].title, "Standup") == 0 ? 0 : 1;
+	test_expect("turn-saved-series", count == 2 && strcmp(items[series].title, "Standup") == 0 && items[series].date.day == 8 && items[series].start == 660 && items[series].end == 720);
 
 	/* Delete asks first; Cancel keeps everything. */
 	test_frame(view, ui, style);
 	test_double(view, ui, style, cell_x, cell_y, 0);
 	test_log_length = 0;
 	test_log[0] = '\0';
-	test_click(view, ui, style, TEST_SAVE_X - 156, TEST_SAVE_Y);
+	test_click(view, ui, style, TEST_SAVE_X - 192, TEST_SAVE_Y);
 	test_frame(view, ui, style);
 	test_expect("delete-asks", view->editing && view->edit_confirm);
 	test_absent("delete-not-yet", "EVENT deleted");
@@ -673,7 +673,7 @@ test_repeats(
 	test_expect("delete-cancel", view->editing && !view->edit_confirm && count == 2);
 
 	/* Delete All removes the series. */
-	test_click(view, ui, style, TEST_SAVE_X - 156, TEST_SAVE_Y);
+	test_click(view, ui, style, TEST_SAVE_X - 192, TEST_SAVE_Y);
 	test_frame(view, ui, style);
 	test_log_length = 0;
 	test_log[0] = '\0';
@@ -722,9 +722,18 @@ test_frame(
 	int taken;
 
 	/* The frame. */
+	view->again = 0;
 	kl_ui_begin(ui, test_now);
 	cal_view_draw(view, ui, style, test_width, TEST_HEIGHT, test_now);
 	(void)kl_ui_end(ui, test_now);
+
+	/* Once more when the view asks, as the window draws it. */
+	if (view->again) {
+		view->again = 0;
+		kl_ui_begin(ui, test_now);
+		cal_view_draw(view, ui, style, test_width, TEST_HEIGHT, test_now);
+		(void)kl_ui_end(ui, test_now);
+	}
 
 	/* The keys no widget took. */
 	for (;;) {

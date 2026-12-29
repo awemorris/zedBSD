@@ -275,9 +275,17 @@ cal_view_init(
 	if (error != 0)
 		return error;
 
+	/* The editor's scroll, down only. */
+	error = kl_scroll_init(&view->edit_scroll, KL_SCROLL_Y);
+	if (error != 0) {
+		kl_scroll_release(&view->scroll);
+		return error;
+	}
+
 	/* The mesh the 3D things are made in. */
 	view->mesh = malloc(sizeof(view->mesh[0]));
 	if (view->mesh == NULL) {
+		kl_scroll_release(&view->edit_scroll);
 		kl_scroll_release(&view->scroll);
 		return ENOMEM;
 	}
@@ -345,10 +353,10 @@ cal_view_release(
 	free(view->mesh);
 	view->mesh = NULL;
 	kl_scroll_release(&view->scroll);
+	kl_scroll_release(&view->edit_scroll);
 
 	/* The event the editor opened. */
-	ce_group_free(view->edit_group);
-	view->edit_group = NULL;
+	editor_release(view);
 }
 
 /*
@@ -418,6 +426,10 @@ cal_view_key(
 	struct cal_date date;
 	int days;
 	int index;
+
+	/* Esc on one of the editor's pages goes back to the event. */
+	if (key == KL_KEY_ESC && view->editing && editor_escape(view))
+		return;
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -1743,19 +1755,19 @@ view_panel(
 	int bottom;
 	int top;
 
-	/* An event being edited: the editor in place of the kinds. */
+	/* An event being edited: the editor in the whole panel. */
 	if (view->editing) {
 		editor.x = area->x + 14;
 		editor.y = area->y + 14;
 		editor.width = area->width - 28;
-		editor.height = 92 + 2 * (CAL_KIND_HEIGHT + 8) + 52 - 14;
+		editor.height = area->height - 28;
 		editor_draw(view, ui, style, &editor, now_us);
-		bottom = editor.y + editor.height;
+		memset(&view->day_card, 0, sizeof(view->day_card));
+		return;
 	}
 
 	/* Otherwise the kinds of event to drag. */
-	if (!view->editing)
-		bottom = view_kind_cards(view, ui, style, area, now_us);
+	bottom = view_kind_cards(view, ui, style, area, now_us);
 
 	/*
 	 * The memo below, as tall as it may be while the day chosen keeps the
@@ -2626,6 +2638,7 @@ view_day(
 		entry->marks = turns[i].marks;
 		entry->first = turns[i].first;
 		entry->last = turns[i].last;
+		(void)snprintf(entry->name, sizeof(entry->name), "%s", turns[i].name);
 		entry->continued = !cal_same_day(&turns[i].first, date);
 		if (entry->memo == NULL && !entry->all_day && !entry->continued)
 			(void)snprintf(entry->time, sizeof(entry->time), "%02d:%02d", entry->start / 60, entry->start % 60);
