@@ -573,9 +573,10 @@ test_split(void)
 	ce_group_free(old);
 	new = test_lay(NULL, create, 1, &marks);
 	CHECK(marks == CE_WAITING);
-	CHECK(new != NULL && new->gone_count == 0 && new->change_count == 0);
+	CHECK(new != NULL && new->gone_count == 1 && new->change_count == 0);
+	CHECK(new != NULL && new->gone_count == 1 && strcmp(new->gone[0], "20270126T100000") == 0);
 	test_list(new, &hits);
-	CHECK(hits.count == 6);
+	CHECK(hits.count == 5);
 	for (at = 0; at < hits.count; at++)
 		CHECK(strcmp(hits.title[at], "Sync") == 0);
 	CHECK(hits.count != 0 && strcmp(hits.name[0], "20270119T100000") == 0);
