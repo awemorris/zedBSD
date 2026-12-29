@@ -1439,6 +1439,12 @@ static size_t test_openers_total_bytes(struct view_openers *openers);
 static void test_internal_closing_and_group_filter(void);
 static size_t test_openers_post_volume(struct view_openers *openers, const struct test_view_ctx *view, size_t *count);
 static void test_internal_navigation_bytes(void);
+static void test_arrival_fill(struct opener_arrival *arrival, enum opener_policy policy, const char *origin);
+static void test_openers_row(struct view_openers *openers, const struct test_view_ctx *view, struct opener_window *row);
+static void test_policy_pair(struct view_openers **openers, struct test_view_ctx *parent, struct test_view_ctx *child, const struct opener_arrival *first, uint64_t *number);
+static void test_policy_end(struct view_openers *openers, struct test_view_ctx *parent, struct test_view_ctx *child);
+static void test_internal_policy_matrix(void);
+static void test_internal_policy_cases(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -1536,6 +1542,12 @@ main(
 
 	/* Runs the checks of the bytes a remembered navigation holds against the instance limit. */
 	test_internal_navigation_bytes();
+
+	/* Runs every pair of policies against the table of which windows stay together. */
+	test_internal_policy_matrix();
+
+	/* Runs the checks of what parting a window from its group does to its queues and limits. */
+	test_internal_policy_cases();
 #else
 	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
 	test_reservation_and_drop();
@@ -3246,6 +3258,354 @@ test_internal_navigation_bytes(void)
 	opener_leave(openers, &parent);
 	test_release_probe = NULL;
 	view_openers_destroy(openers);
+}
+
+/* Fills an arrival with a policy and an origin, reached by no redirect and not about:blank. */
+static void
+test_arrival_fill(
+	struct opener_arrival *arrival,
+	enum opener_policy policy,
+	const char *origin)
+{
+	memset(arrival, 0, sizeof(*arrival));
+	arrival->policy = policy;
+	arrival->origin = origin;
+}
+
+/* Copies one window's row under the registry lock (test-only helper). */
+static void
+test_openers_row(
+	struct view_openers *openers,
+	const struct test_view_ctx *view,
+	struct opener_window *row)
+{
+	const struct opener_window *found;
+
+	wb_mutex_lock(&openers->lock);
+
+	found = opener_row_of(openers, view);
+	*row = *found;
+
+	wb_mutex_unlock(&openers->lock);
+}
+
+/* Makes a registry with a parent showing first and a child that joined the window the parent reserved. */
+static void
+test_policy_pair(
+	struct view_openers **openers,
+	struct test_view_ctx *parent,
+	struct test_view_ctx *child,
+	const struct opener_arrival *first,
+	uint64_t *number)
+{
+	memset(parent, 0, sizeof(*parent));
+	memset(child, 0, sizeof(*child));
+	(void)view_openers_create(openers);
+	(void)opener_enter(*openers, 0U, test_fake_ring, parent);
+	opener_publish(*openers, parent, first);
+	opener_shown(*openers, parent);
+	(void)opener_reserve(*openers, parent, number);
+	(void)opener_enter(*openers, *number, test_fake_ring, child);
+}
+
+/* Takes both windows out of a registry made by test_policy_pair and destroys it. */
+static void
+test_policy_end(
+	struct view_openers *openers,
+	struct test_view_ctx *parent,
+	struct test_view_ctx *child)
+{
+	opener_leave(openers, child);
+	opener_leave(openers, parent);
+	view_openers_destroy(openers);
+}
+
+/*
+ * Publishes every pair of policies, with every origin and redirect, as a
+ * window's first document and as a later one, and compares whether the window
+ * keeps its number and group with the table.  K keeps, C parts; a row of the
+ * table is the earlier policy, a letter of it the arriving one.
+ */
+static void
+test_internal_policy_matrix(void)
+{
+	static const enum opener_policy policies[4] = {
+		OPENER_POLICY_NONE,
+		OPENER_POLICY_SAME_ORIGIN,
+		OPENER_POLICY_SAME_ORIGIN_ALLOW_POPUPS,
+		OPENER_POLICY_NOOPENER_ALLOW_POPUPS
+	};
+	static const char *const table[7][4] = {
+		{ "KCCC", "CKCC", "KCKC", "KCCC" },	/* first, no redirect, same origin */
+		{ "KCCC", "CCCC", "KCCC", "KCCC" },	/* first, no redirect, another or empty origin */
+		{ "KCCC", "CCCC", "KCCC", "KCCC" },	/* first, redirected */
+		{ "KCCC", "CKCC", "CCKC", "CCCK" },	/* later, no redirect, same origin */
+		{ "KCCC", "CCCC", "CCCC", "CCCC" },	/* later, no redirect, another or empty origin */
+		{ "KCCC", "CCCC", "CCCC", "CCCC" },	/* later, redirected */
+		{ "CCCC", "CCCC", "CCCC", "CCCC" }	/* any, a response on the way had a policy */
+	};
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct opener_window above;
+	struct opener_window before;
+	struct opener_window after;
+	struct opener_arrival earlier;
+	struct opener_arrival arriving;
+	uint64_t number;
+	unsigned cells;
+	unsigned wrong;
+	unsigned prior;
+	unsigned next;
+	unsigned origin;
+	unsigned redirect;
+	unsigned later;
+	unsigned line;
+	int kept;
+	int parted;
+	int passed;
+
+	/* One fresh registry for each combination of the five choices. */
+	cells = 0U;
+	wrong = 0U;
+	for (prior = 0U; prior < 4U; prior++) {
+		for (next = 0U; next < 4U; next++) {
+			for (origin = 0U; origin < 3U; origin++) {
+				for (redirect = 0U; redirect < 3U; redirect++) {
+					for (later = 0U; later < 2U; later++) {
+						/* The same origin, another one, or two empty ones. */
+						test_arrival_fill(&earlier, policies[prior], "https://a");
+						test_arrival_fill(&arriving, policies[next], "https://a");
+						if (origin == 1U) {
+							arriving.origin = "https://b";
+						} else if (origin == 2U) {
+							earlier.origin = NULL;
+							arriving.origin = "";
+						}
+
+						/* No redirect, a redirect, or a redirect through a response with a policy. */
+						if (redirect == 1U) {
+							arriving.redirected = 1;
+						} else if (redirect == 2U) {
+							arriving.redirected = 1;
+							arriving.hop_policy = 1;
+						}
+
+						/* The first document is judged against what the parent showed; a later one against its own. */
+						if (later == 0U) {
+							test_policy_pair(&openers, &parent, &child, &earlier, &number);
+						} else {
+							test_policy_pair(&openers, &parent, &child, NULL, &number);
+							opener_publish(openers, &child, &earlier);
+							opener_shown(openers, &child);
+						}
+						test_openers_row(openers, &parent, &above);
+						test_openers_row(openers, &child, &before);
+						opener_publish(openers, &child, &arriving);
+						test_openers_row(openers, &child, &after);
+
+						/* Kept is the same number and group; parted is a number and a group never used. */
+						kept = 0;
+						if (after.number == before.number && after.group == before.group)
+							kept = 1;
+						parted = 0;
+						if (after.number > before.number && after.number > above.number &&
+						    after.group > before.group && after.group > above.group)
+							parted = 1;
+
+						/* Picks the table's line for this case and compares with its letter. */
+						if (redirect == 2U) {
+							line = 6U;
+						} else if (redirect == 1U) {
+							line = 2U + later * 3U;
+						} else {
+							line = later * 3U;
+							if (origin != 0U)
+								line++;
+						}
+						if (table[line][prior][next] == 'K') {
+							passed = kept;
+						} else {
+							passed = parted;
+						}
+						if (!passed) {
+							printf("wrong cell: later=%u redirect=%u origin=%u prior=%u next=%u kept=%d parted=%d\n",
+							    later, redirect, origin, prior, next, kept, parted);
+							wrong++;
+						}
+						cells++;
+						test_policy_end(openers, &parent, &child);
+					}
+				}
+			}
+		}
+	}
+	test_check(cells == 288U && wrong == 0U, "internal: opener policy matrix", "cells=%u wrong=%u", cells, wrong);
+}
+
+/* Verifies what parting a window does to its queues, its limits and its later documents. */
+static void
+test_internal_policy_cases(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child;
+	struct opener_window above;
+	struct opener_window row;
+	struct opener_window after;
+	struct opener_arrival own;
+	struct opener_arrival same;
+	struct opener_arrival blank;
+	struct test_token t[8];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t number;
+	uint64_t reserved;
+	size_t i;
+	int error;
+	int second;
+	int third;
+	int took;
+	int kept;
+
+	/* The documents used below: a policy of the same origin, and about:blank. */
+	test_arrival_fill(&own, OPENER_POLICY_SAME_ORIGIN, NULL);
+	test_arrival_fill(&same, OPENER_POLICY_SAME_ORIGIN, "https://a");
+	test_arrival_fill(&blank, OPENER_POLICY_NONE, NULL);
+	blank.blank = 1;
+	for (i = 0U; i < 8U; i++)
+		test_token_init(&t[i], (int)(1000U + i), 1);
+
+	/* A parted window gives up its queues, and its old number reaches nobody. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &parent, &above);
+	parcel = test_make_parcel(&t[0], 100U);
+	(void)opener_send(openers, &parent, number, &parcel);
+	parcel = test_make_parcel(&t[1], 100U);
+	(void)opener_post(openers, &parent, number, &parcel);
+	opener_publish(openers, &child, &own);
+	test_check(t[0].releases == 1 && t[1].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "coop: parting releases the navigation and the posts once",
+	    "rel=%d,%d total=%zu", t[0].releases, t[1].releases, test_openers_total_bytes(openers));
+	parcel = test_make_parcel(&t[2], 10U);
+	error = opener_post(openers, &parent, number, &parcel);
+	parcel = test_make_parcel(&t[3], 10U);
+	second = opener_send(openers, &parent, number, &parcel);
+	parcel = test_make_parcel(&t[4], 10U);
+	third = opener_post(openers, &child, above.number, &parcel);
+	test_openers_row(openers, &child, &row);
+	test_check(error == ENOENT && second == ENOENT && third == ENOENT &&
+	    row.creator == 0U && row.opener == 0U && row.made == 1 && row.held == 1,
+	    "coop: a parted window and its former group cannot reach each other",
+	    "post=%d send=%d back=%d creator=%llu opener=%llu made=%d held=%d", error, second, third,
+	    (unsigned long long)row.creator, (unsigned long long)row.opener, row.made, row.held);
+	test_policy_end(openers, &parent, &child);
+
+	/* A parted window no longer counts among the windows its former opener waits for. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	for (i = 1U; i < OPENER_WAITING_PER_CREATOR; i++)
+		(void)opener_reserve(openers, &parent, &reserved);
+	error = opener_reserve(openers, &parent, &reserved);
+	opener_publish(openers, &child, &own);
+	opener_lost(openers, &child, 0);
+	second = opener_reserve(openers, &parent, &reserved);
+	test_check(error == EAGAIN && second == 0, "coop: a parted window is not waited for", "before=%d after=%d", error, second);
+	test_policy_end(openers, &parent, &child);
+
+	/* What a window sent before it parted still arrives. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &parent, &above);
+	parcel = test_make_parcel(&t[5], 10U);
+	(void)opener_post(openers, &child, above.number, &parcel);
+	opener_publish(openers, &child, &own);
+	took = opener_take(openers, &parent, &out);
+	test_check(took == 1 && out.payload == &t[5] && t[5].releases == 0,
+	    "coop: a post sent before parting arrives", "took=%d rel=%d", took, t[5].releases);
+	if (took == 1)
+		out.release(out.payload);
+	test_policy_end(openers, &parent, &child);
+
+	/* A document lost before it was shown leaves the earlier one to judge by, and the parted group stays parted. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, NULL);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, &own);
+	test_openers_row(openers, &child, &above);
+	opener_lost(openers, &child, 1);
+	test_openers_row(openers, &child, &after);
+	error = after.held;
+	opener_publish(openers, &child, NULL);
+	test_openers_row(openers, &child, &after);
+	kept = 0;
+	if (after.number == above.number && after.group == above.group)
+		kept = 1;
+	test_check(above.number != row.number && above.group != row.group && error == 0 && kept == 1,
+	    "coop: a lost document does not become the earlier one",
+	    "parted=%d held=%d kept=%d", above.group != row.group, error, kept);
+	test_policy_end(openers, &parent, &child);
+
+	/* about:blank of a window that has shown nothing else is not judged, twice over, and the first real one is. */
+	test_policy_pair(&openers, &parent, &child, &same, &number);
+	test_release_probe = openers;
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	parcel = test_make_parcel(&t[6], 10U);
+	error = opener_post(openers, &parent, number, &parcel);
+	took = opener_take(openers, &child, &out);
+	if (took == 1)
+		out.release(out.payload);
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &above);
+	opener_publish(openers, &child, &same);
+	test_openers_row(openers, &child, &after);
+	test_check(error == 0 && took == 1 && above.number == row.number && above.group == row.group &&
+	    after.number == row.number && after.group == row.group,
+	    "coop: about:blank before the first document keeps the window with its opener",
+	    "post=%d took=%d group=%llu,%llu,%llu", error, took,
+	    (unsigned long long)row.group, (unsigned long long)above.group, (unsigned long long)after.group);
+	test_policy_end(openers, &parent, &child);
+
+	/* After about:blank, a document without the policy parts from a parent that has it. */
+	test_policy_pair(&openers, &parent, &child, &same, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	opener_publish(openers, &child, &blank);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, NULL);
+	test_openers_row(openers, &child, &after);
+	test_check(after.number != row.number && after.group != row.group,
+	    "coop: a document without the policy parts after about:blank",
+	    "number=%llu,%llu group=%llu,%llu", (unsigned long long)row.number, (unsigned long long)after.number,
+	    (unsigned long long)row.group, (unsigned long long)after.group);
+	test_policy_end(openers, &parent, &child);
+
+	/* An arrival that is not told counts as one without a policy. */
+	test_policy_pair(&openers, &parent, &child, NULL, &number);
+	test_release_probe = openers;
+	opener_publish(openers, &child, &same);
+	opener_shown(openers, &child);
+	test_openers_row(openers, &child, &row);
+	opener_publish(openers, &child, NULL);
+	test_openers_row(openers, &child, &after);
+	test_check(after.number != row.number && after.group != row.group,
+	    "coop: a document told nothing of parts from the policy before it",
+	    "group=%llu,%llu", (unsigned long long)row.group, (unsigned long long)after.group);
+	test_policy_end(openers, &parent, &child);
+
+	test_release_probe = NULL;
 }
 #endif
 
