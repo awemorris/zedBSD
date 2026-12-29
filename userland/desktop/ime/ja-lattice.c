@@ -307,7 +307,7 @@ static void lattice_list(struct ja_segment *segment, const char *text, const str
 static void lattice_place_flipped(struct ja_segment *segment, const char *flipped, size_t limit);
 static bool lattice_pair_writing(const struct ja_model_word *word, const char *reading, size_t reading_length, char *buffer, size_t size, const char **writing, size_t *length);
 static uint32_t lattice_attached_cost(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, uint32_t attached_class, const char *surface, size_t surface_length);
-static bool lattice_find_word(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const char *candidate, uint32_t *lexeme);
+static bool lattice_find_word(const struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t candidate_length, uint32_t *lexeme);
 
 /*
  * Makes a lattice that converts with a table of words.
@@ -596,7 +596,7 @@ ja_lattice_describe(
 	}
 
 	/* A word of the table written so. */
-	found = lattice_find_word(lattice, text, segment->start, segment->end, candidate, &lexeme);
+	found = lattice_find_word(lattice, text, segment->start, segment->end, candidate, length, &lexeme);
 	if (found) {
 		words->last_lexeme = lexeme;
 		words->content_known = true;
@@ -620,6 +620,18 @@ ja_lattice_describe(
 				words->last_start = (uint8_t)(length - (zero_length - first->last_start));
 				words->content_bytes = (uint8_t)(length - attached);
 				words->content_units = first->content_units;
+
+				/* The word before the last is candidate 0's, unless that is the one word before its attached one. */
+				words->before_lexeme = first->before_lexeme;
+				if (first->last_start == first->content_bytes) {
+					words->before_lexeme = 0;
+
+					/* It is this candidate's part before the attached word, when the table has it so. */
+					found = lattice_find_word(lattice, text, segment->start, segment->start + first->content_units, candidate, length - attached, &lexeme);
+					if (found)
+						words->before_lexeme = lexeme;
+				}
+
 				return;
 			}
 		}
@@ -2571,6 +2583,7 @@ lattice_text(
 	struct ja_candidate_words *words)
 {
 	const struct lattice_entry *entry;
+	const struct lattice_entry *previous;
 	size_t length;
 	size_t word_start;
 	size_t content_bytes;
@@ -2599,6 +2612,7 @@ lattice_text(
 	chosen_any = false;
 	content_chosen = false;
 	words->last_lexeme = 0;
+	previous = &lattice->entries[0];
 	at = link;
 	while (at != LATTICE_NONE) {
 		entry = &lattice->entries[lattice->links[at].entry];
@@ -2630,6 +2644,13 @@ lattice_text(
 		}
 
 		words->last_lexeme = entry->lexeme;
+
+		/* The word before it; one of the user's own has no number of the table. */
+		words->before_lexeme = 0;
+		if (!previous->extra)
+			words->before_lexeme = previous->lexeme;
+		previous = entry;
+
 		at = lattice->links[at].next;
 	}
 
@@ -2880,7 +2901,7 @@ lattice_attached_cost(
 
 /*
  * Finds the first word of the table, in its node's order, whose reading is the
- * whole range and whose writing is the candidate.
+ * whole range and whose writing is the candidate's first candidate_length bytes.
  */
 static bool
 lattice_find_word(
@@ -2889,6 +2910,7 @@ lattice_find_word(
 	size_t start,
 	size_t end,
 	const char *candidate,
+	size_t candidate_length,
 	uint32_t *lexeme)
 {
 	struct ja_model_word found;
@@ -2897,7 +2919,6 @@ lattice_find_word(
 	char katakana[IME_CANDIDATE_MAX];
 	size_t reading_length;
 	size_t writing_length;
-	size_t candidate_length;
 	size_t unit;
 	uint32_t node;
 	uint32_t code;
@@ -2920,7 +2941,6 @@ lattice_find_word(
 
 	reading = text->bytes + text->offsets[start];
 	reading_length = text->offsets[end] - text->offsets[start];
-	candidate_length = strlen(candidate);
 
 	/* Compares each word of the node, as it would be written, with the candidate. */
 	ja_model_pairs(lattice->model, node, &first, &last);

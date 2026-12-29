@@ -1,0 +1,585 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the kana-kanji conversion with a small table of words: the
+ * number of the word before the last one, as the candidates of the lattice,
+ * the candidates written from outside it and the context kept after a
+ * partial commit carry it.  The words and their numbers are those of
+ * tests/ime-across-model.txt; the runner builds it without its particle and
+ * across lines (v1.model) in the working directory.
+ */
+
+#include "engine.h"
+#include "ja.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Path buffer length for the files of the working directory. */
+#define TEST_PATH_MAX		1024U
+
+/* The numbers of the table's words. */
+#define LEXEME_FUKU_CLOTHES	16U
+#define LEXEME_WO		17U
+#define LEXEME_KIRU_CUT		19U
+#define LEXEME_FUKU_LUCK	20U
+#define LEXEME_MO		23U
+
+/* The readings and writings of the cases, in UTF-8. */
+#define KANA_WO			"\xe3\x82\x92"
+#define KANA_FUKUWO		"\xe3\x81\xb5\xe3\x81\x8f\xe3\x82\x92"
+#define KANA_FUKUWOKIRU		"\xe3\x81\xb5\xe3\x81\x8f\xe3\x82\x92\xe3\x81\x8d\xe3\x82\x8b"
+#define WORD_LUCK_WO		"\xe7\xa6\x8f\xe3\x82\x92"
+#define WORD_CLOTHES_WO		"\xe6\x9c\x8d\xe3\x82\x92"
+#define WORD_VICE_WO		"\xe5\x89\xaf\xe3\x82\x92"
+#define WORD_LUCK_WOMO		"\xe7\xa6\x8f\xe3\x82\x92\xe3\x82\x82"
+#define WORD_CLOTHES_WOMO	"\xe6\x9c\x8d\xe3\x82\x92\xe3\x82\x82"
+#define WORD_CUT		"\xe5\x88\x87\xe3\x82\x8b"
+#define WORD_LUCK_WO_CUT	WORD_LUCK_WO WORD_CUT
+#define WORD_FUKUWO_CUT		KANA_FUKUWO WORD_CUT
+
+/* Working directory passed by the runner script. */
+static const char *test_workdir;
+
+/* Total assertions checked and total assertions failed across the run. */
+static unsigned test_checks;
+static unsigned test_failures;
+
+static void check(bool condition, const char *what);
+static void build_text(struct ja_text *text, const uint32_t *codes, size_t count);
+static void list_candidates(struct ja_lattice *lattice, const struct ja_text *text, const struct ja_left *left, uint32_t right, size_t limit, struct ja_segment *segment);
+static size_t find_candidate(const struct ja_segment *segment, const char *written);
+static uint32_t before_of(const struct ja_segment *segment, const char *written);
+static bool has_before(const struct ja_segment *segment, const char *written, uint32_t before);
+static void add_candidate(struct ja_segment *segment, const char *written);
+static void case_lattice_words(struct ja_lattice *lattice);
+static void case_lattice_left(struct ja_lattice *lattice);
+static void case_described_words(struct ja_lattice *lattice);
+static void case_described_attached(struct ja_lattice *lattice);
+static bool open_core(struct ja_core *core, const char *user_name, bool learning);
+static bool convert_typed(struct ja_core *core, const char *letters);
+static bool choose(struct ja_core *core, const char *written);
+static void case_engine_candidates(void);
+static void case_engine_commit(const char *user_name, const char *choice, uint32_t before);
+static void case_engine_commit_character(void);
+static void case_engine_without_learning(void);
+static void case_engine_long(void);
+
+/*
+ * Runs every case against the version 1 table of the working directory.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	struct ja_model model;
+	struct ja_lattice *lattice;
+	char path[TEST_PATH_MAX];
+	int written;
+	int error;
+
+	/* Requires the working directory with the table and the dictionary. */
+	if (argc < 2 || argv[1][0] == '\0') {
+		fprintf(stderr, "usage: %s WORKDIR\n", argv[0]);
+		return 2;
+	}
+	test_workdir = argv[1];
+
+	/* The table of words and a lattice over it. */
+	written = snprintf(path, sizeof(path), "%s/v1.model", test_workdir);
+	if (written <= 0 || (size_t)written >= sizeof(path)) {
+		fprintf(stderr, "FAIL workdir path too long\n");
+		return 2;
+	}
+	memset(&model, 0, sizeof(model));
+	error = ja_model_open(&model, path);
+	if (error != 0) {
+		fprintf(stderr, "FAIL cannot open %s\n", path);
+		return 2;
+	}
+	lattice = NULL;
+	error = ja_lattice_create(&lattice, &model);
+	if (error != 0) {
+		fprintf(stderr, "FAIL cannot make the lattice\n");
+		return 2;
+	}
+
+	/* The lattice alone. */
+	case_lattice_words(lattice);
+	case_lattice_left(lattice);
+	case_described_words(lattice);
+	case_described_attached(lattice);
+	ja_lattice_free(lattice);
+	ja_model_close(&model);
+
+	/* The engine's core. */
+	case_engine_candidates();
+	case_engine_commit("user-first", WORD_LUCK_WO, LEXEME_FUKU_LUCK);
+	case_engine_commit("user-clothes", WORD_CLOTHES_WO, LEXEME_FUKU_CLOTHES);
+	case_engine_commit("user-vice", WORD_VICE_WO, 0U);
+	case_engine_commit_character();
+	case_engine_without_learning();
+	case_engine_long();
+
+	/* Says how the run went. */
+	printf("%u checks, %u failed\n", test_checks, test_failures);
+	if (test_failures != 0U)
+		return 1;
+
+	/* Succeeded: every check held. */
+	return 0;
+}
+
+/* Counts a check and prints it when it does not hold. */
+static void
+check(
+	bool condition,
+	const char *what)
+{
+	test_checks++;
+	if (condition)
+		return;
+	test_failures++;
+	fprintf(stderr, "FAIL %s\n", what);
+}
+
+/* Builds the text of a reading given as kana code points. */
+static void
+build_text(
+	struct ja_text *text,
+	const uint32_t *codes,
+	size_t count)
+{
+	struct ja_unit units[16];
+	size_t index;
+
+	/* One kana unit for each code point. */
+	memset(units, 0, sizeof(units));
+	for (index = 0; index < count; index++) {
+		units[index].code = codes[index];
+		units[index].kind = JA_UNIT_KANA;
+	}
+	ja_text_build(text, units, count);
+}
+
+/* Lists the lattice's candidates of the whole text into an empty segment. */
+static void
+list_candidates(
+	struct ja_lattice *lattice,
+	const struct ja_text *text,
+	const struct ja_left *left,
+	uint32_t right,
+	size_t limit,
+	struct ja_segment *segment)
+{
+	/* The segment is the whole text. */
+	memset(segment, 0, sizeof(*segment));
+	segment->start = 0;
+	segment->end = text->unit_count;
+	ja_lattice_candidates(lattice, text, 0, text->unit_count, left, right, NULL, limit, segment);
+}
+
+/* Gives the place of a written candidate; candidate_count when it is not listed. */
+static size_t
+find_candidate(
+	const struct ja_segment *segment,
+	const char *written)
+{
+	size_t index;
+	int differs;
+
+	/* The candidates are looked for by their writing, not their order. */
+	for (index = 0; index < segment->candidate_count; index++) {
+		differs = strcmp(segment->candidates[index], written);
+		if (differs == 0)
+			break;
+	}
+
+	/* Succeeded: the place, or candidate_count. */
+	return index;
+}
+
+/* Gives the before number of a written candidate; UINT32_MAX when it is not listed. */
+static uint32_t
+before_of(
+	const struct ja_segment *segment,
+	const char *written)
+{
+	size_t index;
+
+	/* A missing candidate matches no expected number. */
+	index = find_candidate(segment, written);
+	if (index >= segment->candidate_count) {
+		fprintf(stderr, "missing candidate %s\n", written);
+		return UINT32_MAX;
+	}
+
+	/* Succeeded: the number recorded with it. */
+	return segment->words[index].before_lexeme;
+}
+
+/* Tells whether a written candidate carries a before number. */
+static bool
+has_before(
+	const struct ja_segment *segment,
+	const char *written,
+	uint32_t before)
+{
+	uint32_t found;
+
+	/* Prints what was found when it differs. */
+	found = before_of(segment, written);
+	if (found != before) {
+		fprintf(stderr, "%s: before %u, expected %u\n", written, (unsigned)found, (unsigned)before);
+		return false;
+	}
+
+	/* Succeeded: the number is the one expected. */
+	return true;
+}
+
+/* Adds a written candidate as one from outside the lattice. */
+static void
+add_candidate(
+	struct ja_segment *segment,
+	const char *written)
+{
+	size_t index;
+
+	/* The candidate goes to the next free place. */
+	index = segment->candidate_count;
+	(void)snprintf(segment->candidates[index], sizeof(segment->candidates[index]), "%s", written);
+	segment->candidate_count++;
+}
+
+/* The words before the last one, over a whole reading with nothing left of it. */
+static void
+case_lattice_words(
+	struct ja_lattice *lattice)
+{
+	static const uint32_t codes[] = { 0x3075U, 0x304fU, 0x3092U, 0x304dU, 0x308bU };
+	static struct ja_segment segment;
+	struct ja_text text;
+	bool holds;
+
+	/* The reading of the clothes being cut. */
+	build_text(&text, codes, 5U);
+	list_candidates(lattice, &text, NULL, 0U, 12U, &segment);
+
+	/* The particle, one unknown word with it, and one unknown word alone. */
+	holds = has_before(&segment, WORD_LUCK_WO_CUT, LEXEME_WO);
+	check(holds, "lattice: the word before the last is the particle");
+	holds = has_before(&segment, WORD_FUKUWO_CUT, 1U);
+	check(holds, "lattice: an unknown word before the last gives number 1");
+	holds = has_before(&segment, KANA_FUKUWOKIRU, 0U);
+	check(holds, "lattice: a candidate of one unknown word with nothing left gives 0");
+}
+
+/* The word left of the range is the one before a candidate of one word. */
+static void
+case_lattice_left(
+	struct ja_lattice *lattice)
+{
+	static const uint32_t codes[] = { 0x304dU, 0x308bU };
+	static struct ja_segment segment;
+	struct ja_text text;
+	struct ja_left left;
+	bool holds;
+
+	/* With the particle left of the range. */
+	build_text(&text, codes, 2U);
+	memset(&left, 0, sizeof(left));
+	left.lexeme = LEXEME_WO;
+	left.surface = KANA_WO;
+	left.clause = KANA_WO;
+	list_candidates(lattice, &text, &left, 0U, 12U, &segment);
+	holds = has_before(&segment, WORD_CUT, LEXEME_WO);
+	check(holds, "lattice: the word left of the range is before the only word");
+
+	/* With nothing left of the range. */
+	list_candidates(lattice, &text, NULL, 0U, 12U, &segment);
+	holds = has_before(&segment, WORD_CUT, 0U);
+	check(holds, "lattice: the start of a sentence gives 0");
+}
+
+/* Candidates written from outside the lattice that end with the same particle. */
+static void
+case_described_words(
+	struct ja_lattice *lattice)
+{
+	static const uint32_t codes[] = { 0x3075U, 0x304fU, 0x3092U };
+	static struct ja_segment segment;
+	struct ja_text text;
+	bool holds;
+
+	/* The lattice's first candidate, before the cutting word on the right. */
+	build_text(&text, codes, 3U);
+	list_candidates(lattice, &text, NULL, LEXEME_KIRU_CUT, 1U, &segment);
+	holds = has_before(&segment, WORD_LUCK_WO, LEXEME_FUKU_LUCK);
+	check(holds, "describe: the first candidate is luck, with its word before");
+	check(segment.candidate_count == 1U, "describe: one candidate was asked for");
+
+	/* A writing the table has and one it has not. */
+	add_candidate(&segment, WORD_CLOTHES_WO);
+	add_candidate(&segment, WORD_VICE_WO);
+	ja_lattice_describe(lattice, &text, &segment, 1U);
+	ja_lattice_describe(lattice, &text, &segment, 2U);
+	check(segment.words[1].last_lexeme == LEXEME_WO, "describe: the clothes end with the particle");
+	check(segment.words[2].last_lexeme == LEXEME_WO, "describe: the other writing ends with the particle");
+	holds = has_before(&segment, WORD_CLOTHES_WO, LEXEME_FUKU_CLOTHES);
+	check(holds, "describe: the word before is looked up in the table");
+	holds = has_before(&segment, WORD_VICE_WO, 0U);
+	check(holds, "describe: a word the table has not gives 0");
+}
+
+/* With two attached words the word before the last is the first candidate's. */
+static void
+case_described_attached(
+	struct ja_lattice *lattice)
+{
+	static const uint32_t codes[] = { 0x3075U, 0x304fU, 0x3092U, 0x3082U };
+	static struct ja_segment segment;
+	struct ja_text text;
+	bool holds;
+
+	/* Two particles after the noun. */
+	build_text(&text, codes, 4U);
+	list_candidates(lattice, &text, NULL, 0U, 1U, &segment);
+	holds = has_before(&segment, WORD_LUCK_WOMO, LEXEME_WO);
+	check(holds, "describe: the word before the last attached word is the other one");
+	check(segment.words[0].last_lexeme == LEXEME_MO, "describe: the last word is the second particle");
+
+	/* The same attached words after another noun. */
+	add_candidate(&segment, WORD_CLOTHES_WOMO);
+	ja_lattice_describe(lattice, &text, &segment, 1U);
+	holds = has_before(&segment, WORD_CLOTHES_WOMO, LEXEME_WO);
+	check(holds, "describe: two attached words keep the first candidate's number");
+}
+
+/* Opens a core over the table and the dictionary, with a user dictionary of its own. */
+static bool
+open_core(
+	struct ja_core *core,
+	const char *user_name,
+	bool learning)
+{
+	static char dictionary[TEST_PATH_MAX];
+	static char user[TEST_PATH_MAX];
+	static char table[TEST_PATH_MAX];
+	struct ja_config config;
+	int error;
+
+	/* The files of the working directory. */
+	(void)snprintf(dictionary, sizeof(dictionary), "%s/dict.skk", test_workdir);
+	(void)snprintf(user, sizeof(user), "%s/%s", test_workdir, user_name);
+	(void)snprintf(table, sizeof(table), "%s/v1.model", test_workdir);
+
+	memset(&config, 0, sizeof(config));
+	config.system_dictionary = dictionary;
+	config.user_dictionary = user;
+	config.model = table;
+	memset(core, 0, sizeof(*core));
+	error = ja_core_open(core, &config);
+	if (error != 0)
+		return false;
+	ja_core_set_learning(core, learning);
+
+	/* Succeeded: the core can be typed into. */
+	return true;
+}
+
+/* Types the letters and converts them, with the focus on the first segment. */
+static bool
+convert_typed(
+	struct ja_core *core,
+	const char *letters)
+{
+	size_t index;
+	bool converted;
+
+	/* One letter for each key. */
+	for (index = 0; letters[index] != '\0'; index++)
+		(void)ja_core_type(core, letters[index]);
+
+	converted = ja_core_convert(core);
+	if (!converted)
+		return false;
+	ja_core_move_focus(core, -(int)core->segment_count);
+
+	/* Succeeded: the composition is converted. */
+	return true;
+}
+
+/* Turns the focused segment's candidate to a written one. */
+static bool
+choose(
+	struct ja_core *core,
+	const char *written)
+{
+	const struct ja_segment *segment;
+	size_t turn;
+	int differs;
+
+	/* At most one whole turn over the candidates. */
+	segment = &core->segments[core->focus];
+	for (turn = 0; turn <= segment->candidate_count; turn++) {
+		differs = strcmp(segment->candidates[segment->selected], written);
+		if (differs == 0)
+			return true;
+		ja_core_next_candidate(core, 1);
+	}
+
+	/* The writing is not among the candidates. */
+	fprintf(stderr, "no candidate %s\n", written);
+	return false;
+}
+
+/* The candidates of the engine carry the word before the last one. */
+static void
+case_engine_candidates(void)
+{
+	static struct ja_core core;
+	bool ready;
+	bool holds;
+
+	/* Fuku wo kiru, two segments. */
+	ready = open_core(&core, "user-list", true);
+	check(ready, "engine: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwokiru");
+	check(ready && core.segment_count == 2U, "engine: two segments");
+	if (!ready || core.segment_count != 2U) {
+		ja_core_close(&core);
+		return;
+	}
+
+	/* The first segment's writings, and the second's. */
+	holds = has_before(&core.segments[0], WORD_LUCK_WO, LEXEME_FUKU_LUCK);
+	check(holds, "engine: luck is before the particle");
+	holds = has_before(&core.segments[0], WORD_CLOTHES_WO, LEXEME_FUKU_CLOTHES);
+	check(holds, "engine: clothes are before the particle");
+	holds = has_before(&core.segments[0], WORD_VICE_WO, 0U);
+	check(holds, "engine: a word the table has not gives 0");
+	holds = has_before(&core.segments[0], KANA_FUKUWO, 0U);
+	check(holds, "engine: the reading as it is gives 0");
+	holds = has_before(&core.segments[1], WORD_CUT, LEXEME_WO);
+	check(holds, "engine: the particle is before the verb");
+
+	ja_core_close(&core);
+}
+
+/* Committing the first segment keeps the word before its last one. */
+static void
+case_engine_commit(
+	const char *user_name,
+	const char *choice,
+	uint32_t before)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	bool ready;
+
+	/* The first segment with the chosen writing. */
+	ready = open_core(&core, user_name, true);
+	check(ready, "commit: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwokiru");
+	ready = ready && choose(&core, choice);
+	check(ready, "commit: choose the writing");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit_focus(&core, &out);
+		check(core.left.present, "commit: the context is kept");
+		check(core.left.lexeme == LEXEME_WO, "commit: the particle is kept");
+		if (core.left.before != before)
+			fprintf(stderr, "%s: kept before %u, expected %u\n", choice, (unsigned)core.left.before, (unsigned)before);
+		check(core.left.before == before, "commit: the word before the particle is kept");
+	}
+
+	ja_core_close(&core);
+}
+
+/* Committing one character keeps no word before it. */
+static void
+case_engine_commit_character(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	bool ready;
+
+	/* The first character of the first segment. */
+	ready = open_core(&core, "user-character", true);
+	check(ready, "character: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwokiru");
+	check(ready, "character: convert");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit_char(&core, &out);
+		check(core.left.present, "character: the context is kept");
+		check(core.left.lexeme == 1U, "character: an unknown word is kept");
+		check(core.left.before == 0U, "character: nothing is before it");
+	}
+
+	ja_core_close(&core);
+}
+
+/* Without learning no context is kept, so none is added to it. */
+static void
+case_engine_without_learning(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	bool ready;
+
+	/* The same commit as before, with learning off. */
+	ready = open_core(&core, "user-private", false);
+	check(ready, "private: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwokiru");
+	check(ready, "private: convert");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit_focus(&core, &out);
+		check(!core.left.present, "private: no context is kept");
+		check(core.left.before == 0U, "private: no word before is kept");
+	}
+
+	ja_core_close(&core);
+}
+
+/* The word before the particle is the noun of the committed segment only. */
+static void
+case_engine_long(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	bool ready;
+
+	/* Three segments; the first is committed. */
+	ready = open_core(&core, "user-long", true);
+	check(ready, "long: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "fukuwofukuwokiru");
+	check(ready, "long: convert");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit_focus(&core, &out);
+		check(core.left.lexeme == LEXEME_WO, "long: the particle is kept");
+		check(core.left.before == LEXEME_FUKU_LUCK, "long: the noun before it is kept");
+	}
+
+	ja_core_close(&core);
+}
