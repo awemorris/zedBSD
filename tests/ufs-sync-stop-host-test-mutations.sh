@@ -50,6 +50,12 @@ mutate() {
 	file=$2
 	expr=$3
 	shift 3
+	if [ -n "${MUTATIONS:-}" ]; then
+		case " $MUTATIONS " in
+		*" $id "*) ;;
+		*) return ;;
+		esac
+	fi
 	n=$((n + 1))
 	if ! perl -0pi -e "$expr" "$COPY/$file" || cmp -s "$ROOT/$file" "$COPY/$file"; then
 		echo "$id: NOT APPLIED"
@@ -175,10 +181,10 @@ mutate short-no-backpressure-bound $U 's/if \(clock_ticks\(\) - origin >= kern_m
     short-backpressure short-unmount
 
 # Unwritten-block checks disabled.
-mutate unwritten-no-map $U 's/(ufs_unwritten_map\([\s\S]*?\{\n\tstruct ufs_j3 \*j3;\n\tuint32_t map;\n)/${1}\t(void)ms; (void)ino; (void)fragment; (void)j3; (void)map; return 0;\n/' \
-    unwritten-read unwritten-write unwritten-truncate unwritten-reload unwritten-seal-fail
-mutate unwritten-no-find $U 's/(ufs_unwritten_find\([\s\S]*?\{\n\tstruct ufs_j3 \*j3;\n\tuint64_t found;\n)/${1}\t(void)ms; (void)ino; (void)fragment; (void)limit; (void)j3; (void)found; return 0;\n/' \
-    unwritten-read unwritten-readahead
+mutate unwritten-no-map $U 's/mutex_lock\(&j3->lock\);\n\tmap = j3_ordered_unwritten_map\(j3, sector, sectors\);\n\tmutex_unlock\(&j3->lock\);/mutex_lock(\&j3->lock);\n\tmap = 0; (void)sector; (void)sectors;\n\tmutex_unlock(\&j3->lock);/' \
+    unwritten-read unwritten-write unwritten-truncate unwritten-reload unwritten-seal-fail unwritten-readahead
+mutate unwritten-no-find $U 's/\tufs_ordered_unwritten_stretch\(j3->ordered, j3->ordered_count, sector, sectors, skip, length\);\n\tufs_ordered_unwritten_stretch\(j3->closed_ordered, j3->closed_ordered_count, sector, sectors, skip, length\);/\t(void)sector; (void)skip; (void)length;/' \
+    unwritten-read
 mutate unwritten-always-lock $U 's/if \(!__atomic_load_n\(&j3->ordered_pages, __ATOMIC_ACQUIRE\)\)\n\t\treturn 0;/if (0 \&\& !__atomic_load_n(\&j3->ordered_pages, __ATOMIC_ACQUIRE))\n\t\treturn 0;/' \
     unwritten-fast
 

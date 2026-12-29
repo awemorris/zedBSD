@@ -274,7 +274,7 @@ static void refill(void);
 static void queue_behind(void);
 static void write_behind(void);
 static ssize_t write_short(const char *name, const char *big_name, uint64_t bytes, off_t offset, size_t length);
-static void write_read_short(char letter, uint64_t bytes, off_t offset, size_t length);
+static void write_read_short(char letter, uint64_t bytes, off_t offset, size_t length, int same_mount);
 static void allocate_short(char letter, int deep, int evict, uint64_t length);
 static struct inode *make_bytes(const char *name, uint64_t bytes);
 static void check_written(struct inode *file, off_t old_size, off_t offset, ssize_t answer);
@@ -2511,8 +2511,10 @@ scenario_short_close_replay(void)
 			hit = fail_after < 0;
 			fail_after = -1;
 			during_join = NULL;
-			if (error == 0)
+			if (error == 0) {
+				CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
 				volume_mount(0);
+			}
 
 			/* What a volume that writes on takes is kept. */
 			wrote = 0;
@@ -2527,6 +2529,7 @@ scenario_short_close_replay(void)
 				refused_after++;
 			}
 			unmount_ends();
+			CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
 			volume_mount(0);
 			file = find_file(old);
 			check_pattern(file, 65536);
@@ -2596,8 +2599,10 @@ scenario_short_append_cross(void)
 static void
 scenario_short_append_read(void)
 {
-	write_read_short('r', 4096, 4096, 1000);
-	write_read_short('s', 9000, 8500, 1000);
+	write_read_short('r', 4096, 4096, 1000, 0);
+	write_read_short('s', 9000, 8500, 1000, 0);
+	write_read_short('t', 4096, 4096, 1000, 1);
+	write_read_short('u', 9000, 8500, 1000, 1);
 }
 
 /*
@@ -3184,7 +3189,8 @@ write_read_short(
 	char letter,
 	uint64_t bytes,
 	off_t offset,
-	size_t length)
+	size_t length,
+	int same_mount)
 {
 	static uint8_t data[4096];
 	struct file open_file;
@@ -3220,15 +3226,38 @@ write_read_short(
 		if (answer < (ssize_t)length)
 			refused++;
 		check_written(file, (off_t)bytes, offset, answer);
-		ANSWER(mount_sync_all(), 0);
-		inode_release(file);
-		ANSWER(unmount("/vol", 0), 0);
-		volume_mount(0);
-		file = find_file(name);
-		check_written(file, (off_t)bytes, offset, answer);
-		check_grows_zero(file, file->i_size, file->i_size + 20000);
-		inode_release(file);
-		ANSWER(unmount("/vol", 0), 0);
+		if (same_mount) {
+			struct inode_data_extent extent;
+			off_t tail_block;
+			size_t tail_within;
+			size_t tail_check;
+			size_t idx;
+
+			ANSWER(mount_sync_all(), 0);
+			tail_block = (file->i_size / 8192) * 8192;
+			tail_within = (size_t)(file->i_size - tail_block);
+			if (tail_within != 0U && answer < (ssize_t)length) {
+				ANSWER(file->i_op->data_map(file, tail_block, 4096, INODE_DATA_READ, NULL, &extent), 0);
+				CHECK(extent.kind == INODE_DATA_MAPPED);
+				tail_check = 8192U - tail_within;
+				for (idx = 0; idx < tail_check; idx++)
+					CHECK(image[extent.sector * TEST_SECTOR + tail_within + idx] == 0);
+			}
+			check_grows_zero(file, file->i_size, file->i_size + 20000);
+			ANSWER(mount_sync_all(), 0);
+			inode_release(file);
+			ANSWER(unmount("/vol", 0), 0);
+		} else {
+			ANSWER(mount_sync_all(), 0);
+			inode_release(file);
+			ANSWER(unmount("/vol", 0), 0);
+			volume_mount(0);
+			file = find_file(name);
+			check_written(file, (off_t)bytes, offset, answer);
+			check_grows_zero(file, file->i_size, file->i_size + 20000);
+			inode_release(file);
+			ANSWER(unmount("/vol", 0), 0);
+		}
 		if (!hit)
 			break;
 	}
