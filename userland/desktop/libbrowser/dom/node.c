@@ -2387,6 +2387,10 @@ element_trace(
 	if (element->output_default != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->output_default);
 
+	/* A custom element keeps the names of the states :state() matches. */
+	if (element->custom_states != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->custom_states);
+
 	/* A script keeps the text that was judged or parsed. */
 	if (element->script_text != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->script_text);

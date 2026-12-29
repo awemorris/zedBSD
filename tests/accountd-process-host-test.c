@@ -746,9 +746,9 @@ send_datagram(
 	CHECK(sendmsg(channel, &message, 0) == (ssize_t)bytes);
 }
 
-/* Sends an unimplemented JOB_SIGN_IN request to a worker socket. */
+/* Sends a JOB_SIGN_IN request to a worker socket; no client is set up on the host. */
 static void
-send_unimplemented_job(
+send_sign_in_job(
 	int job,
 	uint32_t request)
 {
@@ -764,7 +764,7 @@ send_unimplemented_job(
 	CHECK(send(job, frame, length, MSG_NOSIGNAL) == (ssize_t)length);
 }
 
-/* One job through the parent: its worker answers "failed" and the socket ends. */
+/* One job through the parent: its worker answers "not set up" and the socket ends. */
 static void
 job_result(
 	void)
@@ -781,9 +781,9 @@ job_result(
 
 	parent = start_parent(channel);
 	job = send_job(channel[0], 3U, 60U);
-	send_unimplemented_job(job, 3U);
+	send_sign_in_job(job, 3U);
 	CHECK(read_answer(job, &header, &result, &number) == 0);
-	CHECK(header.op == ACP_OP_JOB_RESULT && result == 6 && number == -1);
+	CHECK(header.op == ACP_OP_JOB_RESULT && result == 26 && number == -1);
 	CHECK(ends_within(job, 2000));
 	(void)close(job);
 
@@ -801,8 +801,8 @@ job_result(
 
 	/* The parent still serves, and ends when told. */
 	job = send_job(channel[0], 4U, 60U);
-	send_unimplemented_job(job, 4U);
-	CHECK(read_answer(job, &header, &result, &number) == 0 && result == 6);
+	send_sign_in_job(job, 4U);
+	CHECK(read_answer(job, &header, &result, &number) == 0 && result == 26);
 	(void)close(job);
 	(void)kill(parent, SIGTERM);
 	status = wait_exit(parent);

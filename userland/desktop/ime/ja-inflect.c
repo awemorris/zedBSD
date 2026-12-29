@@ -6,8 +6,7 @@
  */
 
 /*
- * How verbs and adjectives end, and the particles after a word
- * (plan/ws095/design.md sections 7.2 and 7.2.1).
+ * How verbs and adjectives end, and the particles after a word.
  *
  * The SKK dictionary's headwords are built from the dictionary form alone
  * (書く is かk, 食べる たb, 見る みr, 高い たかi and たかk), so the other

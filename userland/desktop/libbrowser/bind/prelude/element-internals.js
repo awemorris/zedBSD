@@ -88,11 +88,77 @@
       }
       return FREEZE(list);
     }
+    // The states a custom element's selectors read with :state() (https://html.spec.whatwg.org/multipage/custom-elements.html
+    // #custom-state-pseudo-class): a set of strings, kept in a real Set whose methods are taken before the page's scripts run.
+    var SET_CLEAR = UNCURRY(Set.prototype.clear), SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries),
+      STATE_INDEX_OF = UNCURRY(String.prototype.indexOf), STATES = new SAFE_WEAK_MAP();
+    // The Set and element a CustomStateSet receiver stands for.
+    function statesOf(value) {
+      var state = WEAK_MAP_GET(STATES, value);
+      if (state === undefined) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return state;
+    }
+    function statesArgument(value, given, name) {
+      var state = statesOf(value);
+      if (given < 1) throw new SAFE_TYPE_ERROR("Failed to execute '" + name + "' on 'CustomStateSet': 1 argument required, but only 0 present.");
+      return state;
+    }
+    // The element keeps the names joined, each between U+0000 characters, for the selectors to read.  A name with U+0000 in it
+    // can be no identifier, so it is left out.
+    function publishStates(state) {
+      var joined = '\0', any = false;
+      SET_FOR_EACH(state.set, function (v) { if (STATE_INDEX_OF(v, '\0') < 0) { joined += v + '\0'; any = true; } });
+      native.setCustomStates(state.element, any ? joined : '');
+    }
+    class CustomStateSet {
+      constructor(token = undefined) {
+        if (token !== KEY) throw illegalConstructor('CustomStateSet', new.target);
+      }
+      add(value) {
+        var state = statesArgument(this, arguments.length, 'add'), text = `${value}`;
+        if (!SET_HAS(state.set, text)) { SET_ADD(state.set, text); publishStates(state); }
+        return this;
+      }
+      delete(value) {
+        var state = statesArgument(this, arguments.length, 'delete'), removed = SET_DELETE(state.set, `${value}`);
+        if (removed) publishStates(state);
+        return removed;
+      }
+      has(value) { var state = statesArgument(this, arguments.length, 'has'); return SET_HAS(state.set, `${value}`); }
+      clear() {
+        var state = statesOf(this);
+        if (SET_SIZE(state.set) === 0) return;
+        SET_CLEAR(state.set);
+        publishStates(state);
+      }
+      get size() { return SET_SIZE(statesOf(this).set); }
+      entries() { return SET_ENTRIES(statesOf(this).set); }
+      values() { return SET_VALUES(statesOf(this).set); }
+      forEach(callbackFn, thisArg = undefined) {
+        var state = statesArgument(this, arguments.length, 'forEach'), self = this;
+        if (typeof callbackFn !== 'function')
+          throw new SAFE_TYPE_ERROR("Failed to execute 'forEach' on 'CustomStateSet': The callback provided as parameter 1 is not a function.");
+        SET_FOR_EACH(state.set, function (v) { REFLECT_APPLY(callbackFn, thisArg, [v, v, self]); });
+      }
+    }
+    // keys and the iterator of a setlike are its values.
+    def(CustomStateSet.prototype, 'keys', CustomStateSet.prototype.values);
+    def(CustomStateSet.prototype, Symbol.iterator, CustomStateSet.prototype.values);
+    tag(CustomStateSet, 'CustomStateSet');
+    def(g, 'CustomStateSet', CustomStateSet);
     class ElementInternals {
       constructor(token = undefined) {
         if (token !== KEY) throw illegalConstructor('ElementInternals', new.target);
       }
       get shadowRoot() { return native.internalsShadow(stateOf(this).element); }
+      get states() {
+        var own = stateOf(this);
+        if (own.states === null) {
+          own.states = new CustomStateSet(KEY);
+          WEAK_MAP_SET(STATES, own.states, { __proto__: null, set: new SAFE_SET(), element: own.element });
+        }
+        return own.states;
+      }
       get form() { return native.internalsForm(read(this, 'form').element); }
       get labels() { return native.internalsLabels(read(this, 'labels').element); }
       get willValidate() { return native.shared.validation.willValidate(read(this, 'willValidate').element); }
@@ -150,7 +216,7 @@
       if (definition.noInternals) throw new SAFE_DOM_EXCEPTION(refused + 'ElementInternals is disabled by disabledFeature static field.', 'NotSupportedError');
       if (WEAK_MAP_GET(ATTACHED, this) !== undefined) throw new SAFE_DOM_EXCEPTION(refused + 'ElementInternals for the specified element was already attached.', 'NotSupportedError');
       internals = new ElementInternals(KEY);
-      WEAK_MAP_SET(INTERNALS, internals, { __proto__: null, element: this, definition: definition, aria: OBJECT_CREATE(null) });
+      WEAK_MAP_SET(INTERNALS, internals, { __proto__: null, element: this, definition: definition, aria: OBJECT_CREATE(null), states: null });
       WEAK_MAP_SET(ATTACHED, this, { __proto__: null, value: null, message: '', anchor: null });
       return internals;
     } }.attachInternals);

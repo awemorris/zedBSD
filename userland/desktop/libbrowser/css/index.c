@@ -1039,6 +1039,7 @@ index_has_arguments(
 				case CSS_PSEUDO_READ_WRITE:
 				case CSS_PSEUDO_READ_ONLY:
 				case CSS_PSEUDO_DEFINED:
+				case CSS_PSEUDO_STATE:
 				case CSS_PSEUDO_LANG:
 				case CSS_PSEUDO_POPOVER_OPEN:
 				case CSS_PSEUDO_MODAL:
@@ -1365,6 +1366,7 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_READ_WRITE:
 	case CSS_PSEUDO_READ_ONLY:
 	case CSS_PSEUDO_DEFINED:
+	case CSS_PSEUDO_STATE:
 	case CSS_PSEUDO_LANG:
 	case CSS_PSEUDO_DIR:
 	case CSS_PSEUDO_TARGET:
