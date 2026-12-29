@@ -125,6 +125,7 @@ static void queue_signal(int stop, int reopen);
 static void *writer_main(void *argument);
 static void writer_take(time_t deadline, struct log_message **list, uint64_t *dropped, int *reopen, int *stop);
 static int writer_write(int output, struct log_message *list, uint64_t dropped, int *durable);
+static size_t truncate_message(char *message, size_t length);
 
 /*
  * Runs the syslogd command.
@@ -141,7 +142,7 @@ main(
 	ssize_t length;
 	struct sockaddr_un address;
 	struct pollfd waiting;
-	char message[2048];
+	char message[4096];
 	int socket_descriptor, output;
 	int ready;
 	int error;
@@ -231,6 +232,10 @@ main(
 		/* Refuses a message with a NUL inside, which no line can hold. */
 		if (memchr(message, '\0', (size_t)length) != NULL)
 			continue;
+
+		/* Marks a message that filled the buffer, as recv may have cut it. */
+		if ((size_t)length == sizeof(message) - 1U)
+			length = (ssize_t)truncate_message(message, (size_t)length);
 
 		/* Hands it to the writer. */
 		queue_add(message, (size_t)length);
@@ -902,4 +907,33 @@ writer_write(
 
 	/* Succeeded: the messages are in the file. */
 	return 0;
+}
+
+/*
+ * Replaces the end of a filled receive buffer with an ellipsis.
+ *
+ * Continuation bytes at the cut point are dropped so a truncated UTF-8
+ * character is not left incomplete.  Returns the resulting length in bytes.
+ */
+static size_t
+truncate_message(
+	char *message,
+	size_t length)
+{
+	size_t cut;
+
+	/* Leaves a tiny buffer untouched when the ellipsis cannot fit. */
+	if (length < 3U)
+		return length;
+
+	/* Drops trailing UTF-8 continuation bytes so no character is split. */
+	cut = length - 3U;
+	while (cut > 0U && ((unsigned char)message[cut] & 0xc0U) == 0x80U)
+		cut--;
+
+	/* Appends the ellipsis and terminator at the character boundary. */
+	memcpy(message + cut, "...", 4U);
+
+	/* Succeeded: reports the resulting length without the terminator. */
+	return cut + 3U;
 }
