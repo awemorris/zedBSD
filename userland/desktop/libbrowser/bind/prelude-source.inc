@@ -24322,7 +24322,7 @@ static const char prelude_source_82[] =
 	"    var OWN = 0, WRITE = 1, READ = 2, GONE = 3, PROTECTED = 4;\n"
 	"    var COPY = 0, CUT = 1, PASTE = 2, SELECT_ALL = 3, DELETE = 4, FORWARD_DELETE = 5, INSERT_TEXT = 6, INSERT_HTML = 7, HISTORY_UNDO = 8, HISTORY_REDO = 9;\n"
 	"    var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();\n"
-	"    var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP();\n"
+	"    var CLIPS = new SAFE_WEAK_MAP(), DRAGS = new SAFE_WEAK_MAP(), FILES = new SAFE_WEAK_MAP();\n"
 	"    var MOUSE_EVENT = g.MouseEvent;\n"
 	"    // The operations of a drag as effectAllowed and dropEffect name them, and their bits: 1 copy, 2 move, 4 link.\n"
 	"    var EFFECT_BITS = { __proto__: null, none: 0, copy: 1, move: 2, link: 4, copyLink: 5, copyMove: 3, linkMove: 6, all: 7, uninitialized: 7 };\n"
@@ -24449,6 +24449,57 @@ static const char prelude_source_82[] =
 	"    // The end of the event: the data goes, for whoever kept the object, its list or an item.\n"
 	"    function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }\n"
 	"\n"
+	"    // ---- FileList: the files a file input or a DataTransfer holds.  A list never changes once it is made; FILES has its files.\n"
+	"    function FileList() { throw illegalConstructor('FileList', new.target); }\n"
+	"    accessor(FileList, 'length', function () { return of(FILES, this).length; }, undefined);\n"
+	"    def(FileList.prototype, 'item', function item(index) {\n"
+	"      var files = of(FILES, this), file;\n"
+	"      need(arguments, 1, 'item', 'FileList');\n"
+	"      file = own(files, index >>> 0);\n"
+	"      return file === undefined ? null : file;\n"
+	"    });\n"
+	"    tag(FileList, 'FileList');\n"
+	"    OBJECT_DEFINE_PROPERTY(FileList.prototype, ITERATOR, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });\n"
+	"    def(g, 'FileList', FileList);\n"
+	"    // The list of an array of Files, which the caller gives up.\n"
+	"    function fileList(files) {\n"
+	"      var list = OBJECT_CREATE(FileList.prototype), i;\n"
+	"      for (i = 0; i < files.length; i++)\n"
+	"        REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: files[i], writable: false, enumerable: true, configurable: false });\n"
+	"      WEAK_MAP_SET(FILES, list, files);\n"
+	"      return FREEZE(list);\n"
+	"    }\n"
+	"    // What a file input holds.  The type is read with the getter taken here, which refuses an object that is no input.  The input\n"
+	"    // itself keeps the list; the first one's name goes with it, for the value and what draws the control.\n"
+	"    var INPUT_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'type').get);\n"
+	"    var NO_LIST = \"Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.\";\n"
+	"    accessor(g.HTMLInputElement, 'files', function () {\n"
+	"      var list;\n"
+	"      if (INPUT_TYPE(this) !== 'file') return null;\n"
+	"      list = native.inputFiles(this);\n"
+	"      if (list === null) {\n"
+	"        list = fileList([]);\n"
+	"        native.setInputFiles(this, list, 0, '');\n"
+	"      }\n"
+	"      return list;\n"
+	"    }, function (value) {\n"
+	"      var type = INPUT_TYPE(this), files, first;\n"
+	"      if (value === null || value === undefined) return;\n"
+	"      files = WEAK_MAP_GET(FILES, value);\n"
+	"      if (files === undefined) throw new SAFE_TYPE_ERROR(NO_LIST);\n"
+	"      if (type !== 'file') return;\n"
+	"      // A File the page made of the prototype alone has no contents, and no name.\n"
+	"      first = files.length === 0 ? null : native.shared.clone.readBlob(files[0]);\n"
+	"      native.setInputFiles(this, value, files.length, first === null ? '' : first.name);\n"
+	"    });\n"
+	"    // The Files a file input holds, as an array (empty for none): what a form sends of it.\n";
+static const char prelude_source_83[] =
+	"    native.shared.inputFiles = function (element) {\n"
+	"      var list = native.inputFiles(element), files = [], file;\n"
+	"      if (list !== null) while ((file = own(list, files.length)) !== undefined) push(files, file);\n"
+	"      return files;\n"
+	"    };\n"
+	"\n"
 	"    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, state(OWN)); } };\n"
 	"    function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }\n"
 	"    accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {\n"
@@ -24487,7 +24538,7 @@ static const char prelude_source_82[] =
 	"        for (i = 0; s.mode !== PROTECTED && i < s.entries.length; i++) {\n"
 	"          if (s.entries[i].kind === 'file') push(a, s.entries[i].file);\n"
 	"        }\n"
-	"        s.files = FREEZE(a);\n"
+	"        s.files = fileList(a);\n"
 	"      }\n"
 	"      return s.files;\n"
 	"    }, undefined);\n"
@@ -24506,8 +24557,7 @@ static const char prelude_source_82[] =
 	"    def(DataTransfer.prototype, 'getData', function getData(format) {\n"
 	"      var s = of(TRANSFERS, this), i;\n"
 	"      need(arguments, 1, 'getData', 'DataTransfer');\n"
-	"      format = kind(format);\n";
-static const char prelude_source_83[] =
+	"      format = kind(format);\n"
 	"      if (s.mode === PROTECTED) return '';\n"
 	"      i = find(s, format);\n"
 	"      return i < 0 ? '' : s.entries[i].text;\n"
@@ -24722,7 +24772,8 @@ static const char prelude_source_83[] =
 	"    }\n"
 	"    function ClipboardItem(items, options = undefined) {\n"
 	"      var prefix = \"Failed to construct 'ClipboardItem': \", keys, d, i, value, types = [], values = [];\n"
-	"      if (new.target === undefined)\n"
+	"      if (new.target === undefined)\n";
+static const char prelude_source_84[] =
 	"        throw new SAFE_TYPE_ERROR(prefix + \"Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"      if (arguments.length < 1) throw new SAFE_TYPE_ERROR(prefix + '1 argument required, but only 0 present.');\n"
 	"      if (items === null || (typeof items !== 'object' && typeof items !== 'function'))\n"
@@ -24762,8 +24813,7 @@ static const char prelude_source_83[] =
 	"    var URL_ATTRIBUTES = { __proto__: null, href: 1, 'xlink:href': 1, action: 1, formaction: 1, src: 1 };\n"
 	"    // The SVG elements that set another element's attribute over time: one that sets a link's URL goes.\n"
 	"    var SETTERS = { __proto__: null, animate: 1, animatemotion: 1, animatetransform: 1, set: 1 };\n"
-	"    // The elements whose content a parse reads as text: inside math or svg, one whose text holds \"<\" goes, for another parse may read\n";
-static const char prelude_source_84[] =
+	"    // The elements whose content a parse reads as text: inside math or svg, one whose text holds \"<\" goes, for another parse may read\n"
 	"    // it as elements.  A comment inside math or svg goes too, for such an element may end inside it.\n"
 	"    var TEXT_ELEMENTS = { __proto__: null, style: 1, xmp: 1, noembed: 1, noframes: 1, iframe: 1 };\n"
 	"    // The elements whose parse drops a newline at their start.\n"
@@ -24999,7 +25049,8 @@ static const char prelude_source_84[] =
 	"          blob = blobs[i];\n"
 	"          if (STRING_SLICE(type, 0, 4) === 'web ') {\n"
 	"            bytes = blob !== null ? blob.bytes : blobData(native.shared.makeBlob(`${values[i]}`, type)).bytes;\n"
-	"            text = native.clipboardLatin1(bytes);\n"
+	"            text = native.clipboardLatin1(bytes);\n";
+static const char prelude_source_85[] =
 	"            if (text === null) { settle('Write permission denied.'); return; }\n"
 	"            if (web === null) web = { __proto__: null };\n"
 	"            web[type] = text;\n"
@@ -25048,8 +25099,7 @@ static const char prelude_source_84[] =
 	"      var values = [], left = item.types.length, i;\n"
 	"      function take(at) {\n"
 	"        PROMISE_THEN(item.values[at], function (v) {\n"
-	"          REFLECT_DEFINE_PROPERTY(values, at, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });\n";
-static const char prelude_source_85[] =
+	"          REFLECT_DEFINE_PROPERTY(values, at, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });\n"
 	"          if (--left === 0) { try { writeChecked(item.types, values, resolve, reject); } catch (e) { reject(e); } }\n"
 	"        }, reject);\n"
 	"      }\n"
@@ -25312,7 +25362,8 @@ static const char prelude_source_85[] =
 	"      get closed() { return this._closedPromise; }\n"
 	"      read() { return rsRead(this); }\n"
 	"      releaseLock() { rsReleaseReader(this); }\n"
-	"      cancel(reason = undefined) {\n"
+	"      cancel(reason = undefined) {\n";
+static const char prelude_source_86[] =
 	"        if (!this._stream) return rsReject(new TypeError('This reader has released its stream, and cannot cancel it'));\n"
 	"        return rsCancel(this._stream, reason);\n"
 	"      }\n"
@@ -25363,8 +25414,7 @@ static const char prelude_source_85[] =
 	"        WEAK_MAP_SET(SOURCES, c, { source: source, pull: pull, cancel: cancel, size: size, t: by });\n"
 	"        PROMISE_THEN(PROMISE_RESOLVE(start ? native.callAs(by, start, source, c) : undefined), function () {\n"
 	"          c._started = true;\n"
-	"          callPullIfNeeded(c);\n";
-static const char prelude_source_86[] =
+	"          callPullIfNeeded(c);\n"
 	"        }, function (e) { rcError(c, e); });\n"
 	"      }\n"
 	"      get locked() { return this._reader !== null && this._reader !== undefined; }\n"
@@ -25614,7 +25664,8 @@ static const char prelude_source_86[] =
 	"      var s = w._stream, c, size, state, d;\n"
 	"      if (!s) return rsReject(new TypeError('Failed to execute \\'write\\' on \\'WritableStreamDefaultWriter\\': This writer has released its stream, and cannot write to it'));\n"
 	"      c = s._controller;\n"
-	"      size = wcChunkSize(c, chunk);\n"
+	"      size = wcChunkSize(c, chunk);\n";
+static const char prelude_source_87[] =
 	"      if (s !== w._stream) return rsReject(new TypeError('Failed to execute \\'write\\' on \\'WritableStreamDefaultWriter\\': This writer has released its stream, and cannot write to it'));\n"
 	"      state = s._state;\n"
 	"      if (state === 'errored') return rsReject(s._storedError);\n"
@@ -25675,8 +25726,7 @@ static const char prelude_source_86[] =
 	"        state = stream._state;\n"
 	"        if (state === 'writable') {\n"
 	"          hidden(this, '_ready', dNew());\n"
-	"          if (wsCloseQueuedOrInFlight(stream) || !stream._backpressure) dResolve(this._ready, undefined);\n";
-static const char prelude_source_87[] =
+	"          if (wsCloseQueuedOrInFlight(stream) || !stream._backpressure) dResolve(this._ready, undefined);\n"
 	"          hidden(this, '_closed', dNew());\n"
 	"        } else if (state === 'erroring') {\n"
 	"          hidden(this, '_ready', rejectedD(stream._storedError));\n"
@@ -25930,7 +25980,8 @@ static const char prelude_source_87[] =
 	"      o.abort = !!options.preventAbort;\n"
 	"      o.cancel = !!options.preventCancel;\n"
 	"      o.close = !!options.preventClose;\n"
-	"      o.signal = options.signal;\n"
+	"      o.signal = options.signal;\n";
+static const char prelude_source_88[] =
 	"      if (o.signal !== undefined && !IS_SIGNAL(o.signal)) throw new TypeError(\"Failed to execute '\" + who + \"' on 'ReadableStream': Failed to read the 'signal' property from 'StreamPipeOptions': Failed to convert value to 'AbortSignal'.\");\n"
 	"      return o;\n"
 	"    }\n"
@@ -25999,8 +26050,7 @@ static const char prelude_source_87[] =
 	"        onAbort = function () {\n"
 	"          var e = signal.reason;\n"
 	"          shutdownWithAction(function () {\n"
-	"            var actions = [];\n";
-static const char prelude_source_88[] =
+	"            var actions = [];\n"
 	"            if (!o.abort) actions.push(dest._state === 'writable' ? wsAbort(dest, e) : PROMISE_RESOLVE(undefined));\n"
 	"            if (!o.cancel) actions.push(source._state === 'readable' ? rsCancel(source, e) : PROMISE_RESOLVE(undefined));\n"
 	"            return pAll(actions);\n"
@@ -26258,7 +26308,8 @@ static const char prelude_source_88[] =
 	"        return true;\n"
 	"      } catch (e) { return false; }\n"
 	"    }\n"
-	"\n"
+	"\n";
+static const char prelude_source_89[] =
 	"    // ---- What the script group \"streams-bytes\" uses of this part and of the built-ins (taken before a page's scripts)\n"
 	"    var SAFE_ARRAY_BUFFER = ArrayBuffer,\n"
 	"        TYPED_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype),\n"
@@ -26307,8 +26358,7 @@ static const char prelude_source_88[] =
 	"      isStream: function (v) { return v instanceof ReadableStream; },\n"
 	"      callAs: native.callAs,\n"
 	"      resolve: PROMISE_RESOLVE,\n"
-	"      then: function (promise, fulfilled, rejected) { return PROMISE_THEN(promise, fulfilled, rejected); },\n";
-static const char prelude_source_89[] =
+	"      then: function (promise, fulfilled, rejected) { return PROMISE_THEN(promise, fulfilled, rejected); },\n"
 	"      promise: function (executor) { return new SAFE_PROMISE(executor); },\n"
 	"      view: viewOf,\n"
 	"      detached: function (buffer) { return AB_DETACHED(buffer); },\n"
@@ -26561,7 +26611,8 @@ static const char prelude_source_89[] =
 	"      throw new DOMException(\"Failed to execute '\" + which + \"' on 'TimeRanges': There is no range at index \" + index + ', as the number of ranges is ' + ranges._r.length / 2 + '.', 'IndexSizeError');\n"
 	"    }\n"
 	"    return index;\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_source_90[] =
 	"  mediaMethod(TimeRanges.prototype, 'start', function start(index) { return this._r[mediaRangeIndex(this, arguments, 'start') * 2]; });\n"
 	"  mediaMethod(TimeRanges.prototype, 'end', function end(index) { return this._r[mediaRangeIndex(this, arguments, 'end') * 2 + 1]; });\n"
 	"  tag(TimeRanges, 'TimeRanges');\n"
@@ -26607,8 +26658,7 @@ static const char prelude_source_89[] =
 	"  tag(VideoPlaybackQuality, 'VideoPlaybackQuality');\n"
 	"  def(g, 'VideoPlaybackQuality', VideoPlaybackQuality);\n"
 	"  (function () {\n"
-	"    var P = g.HTMLMediaElement.prototype, V = g.HTMLVideoElement.prototype;\n";
-static const char prelude_source_90[] =
+	"    var P = g.HTMLMediaElement.prototype, V = g.HTMLVideoElement.prototype;\n"
 	"    mediaAccessor(P, 'src', function () { return mediaResolve(this, 'src'); }, function (value) { this.setAttribute('src', String(value)); });\n"
 	"    mediaAccessor(P, 'currentSrc', function () { return native.mediaCurrentSrc(this); });\n"
 	"    mediaAccessor(P, 'srcObject',\n"
@@ -26831,7 +26881,8 @@ static const char prelude_source_90[] =
 	"    OBJECT_DEFINE_PROPERTY(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });\n"
 	"  })();\n"
 	"  function Audio(src = undefined) {\n"
-	"    var audio;\n"
+	"    var audio;\n";
+static const char prelude_source_91[] =
 	"    if (!new.target) throw new TypeError(\"Failed to construct 'Audio': Please use the 'new' operator, this DOM object constructor cannot be called as a function.\");\n"
 	"    audio = document.createElement('audio');\n"
 	"    audio.preload = 'auto';\n"
@@ -26895,8 +26946,7 @@ static const char prelude_source_90[] =
 	"  }\n"
 	"  function mseUpdating(ms) {\n"
 	"    var i;\n"
-	"    for (i = 0; i < ms._sb._items.length; i++) {\n";
-static const char prelude_source_91[] =
+	"    for (i = 0; i < ms._sb._items.length; i++) {\n"
 	"      if (ms._sb._items[i]._updating) return true;\n"
 	"    }\n"
 	"    return false;\n"
@@ -27123,7 +27173,8 @@ static const char prelude_source_91[] =
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': 1 argument required, but only 0 present.\");\n"
 	"      text = String(type);\n"
 	"      if (text === '') throw new TypeError(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided is empty.\");\n"
-	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n"
+	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n";
+static const char prelude_source_92[] =
 	"      if (this._sb._items.length >= MSE_BUFFERS_MAX) native.mseFull();\n"
 	"      if (this._state !== 'open') throw mseDOM(\"Failed to execute 'addSourceBuffer' on 'MediaSource': The MediaSource's readyState is not 'open'.\", 'InvalidStateError');\n"
 	"      id = native.mseAdd(this._id, text);\n"
@@ -27169,8 +27220,7 @@ static const char prelude_source_91[] =
 	"      if (this._state !== 'open') throw mseDOM(\"Failed to execute 'clearLiveSeekableRange' on 'MediaSource': The MediaSource's readyState is not 'open'.\", 'InvalidStateError');\n"
 	"      native.mseLive(this._id, 0, 0, 0);\n"
 	"    }\n"
-	"    static isTypeSupported(type) {\n";
-static const char prelude_source_92[] =
+	"    static isTypeSupported(type) {\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'isTypeSupported' on 'MediaSource': 1 argument required, but only 0 present.\");\n"
 	"      return native.mediaType(String(type), 1) === 2;\n"
 	"    }\n"
@@ -27442,7 +27492,8 @@ static const char prelude_source_92[] =
 	"\n"
 	"  // The request's record from the options of a get.\n"
 	"  function waGetRecord(pk, out) {\n"
-	"    var ext;\n"
+	"    var ext;\n";
+static const char prelude_source_93[] =
 	"    if (pk.challenge === undefined) throw new TypeError(\"The 'challenge' member of PublicKeyCredentialRequestOptions is required.\");\n"
 	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n"
 	"    if (pk.rpId !== undefined) waItem(out, 1, waUtf8(waText(pk.rpId)));\n"
@@ -27485,8 +27536,7 @@ static const char prelude_source_92[] =
 	"    else if (algs.length === 0) throw waError('NotSupportedError', 'No pubKeyCredParams has the type public-key.');\n"
 	"    for (i = 0; i < algs.length; i++) waInt(out, 8, algs[i] >>> 0);\n"
 	"    if (pk.excludeCredentials !== undefined) waDescriptors(out, pk.excludeCredentials, 'excludeCredentials');\n"
-	"    sel = waDictionary(pk.authenticatorSelection, 'authenticatorSelection');\n";
-static const char prelude_source_93[] =
+	"    sel = waDictionary(pk.authenticatorSelection, 'authenticatorSelection');\n"
 	"    if (sel.authenticatorAttachment !== undefined && sel.authenticatorAttachment !== null)\n"
 	"      waItem(out, 7, [waEnum(sel.authenticatorAttachment, waAttachments, 0)]);\n"
 	"    rk = waEnum(sel.residentKey, waVerification, -1);\n"
@@ -27723,7 +27773,8 @@ static const char prelude_source_93[] =
 	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n"
 	"    get(options) {\n"
 	"      var o, pk, signal, mediation, extras = {};\n"
-	"      try {\n"
+	"      try {\n";
+static const char prelude_source_94[] =
 	"        o = waDictionary(options, 'options');\n"
 	"        mediation = waMediation(o, 'CredentialRequestOptions');\n"
 	"        signal = o.signal;\n"
@@ -27783,8 +27834,7 @@ static const char prelude_source_93[] =
 	"    } }, 'credentials').get,\n"
 	"    enumerable: true, configurable: true\n"
 	"  });\n"
-	"  // ---- Web Locks: navigator.locks\n";
-static const char prelude_source_94[] =
+	"  // ---- Web Locks: navigator.locks\n"
 	"  // The interfaces LockManager and Lock are the script group \"locks\"'s (bind/surface-js/locks.js); this part gives the\n"
 	"  // group the built-ins it needs, taken before a page can change them, and navigator.locks, which is undefined where\n"
 	"  // the program has no registry of locks (native.locksAvailable(); an insecure context has it removed).\n"

@@ -193,10 +193,8 @@ R	SVGAnimatedBoolean	object
 R	SVGAnimatedAngle	object
 R	SVGAngle	object
 
-# Miscellaneous: interfaces only; nothing in the page creates an object of them.
-X	FileList	lazy	illegal	none
+# Miscellaneous: an interface only; nothing in the page creates an object of it.
 X	DOMStringList	lazy	illegal	none
-R	FileList	object
 R	DOMStringList	object
 
 # Web Crypto: the window's crypto object (made with the window; bind/subtle.c gives it Crypto's prototype), the keys and the SubtleCrypto
