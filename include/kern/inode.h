@@ -366,6 +366,13 @@ struct inode {
 	off_t i_vm_content_end;
 
 	/*
+	 * Set while a write that has already written a part of its bytes
+	 * waits for the readers of the cache with the I/O lock dropped.
+	 * Nobody else begins a read, a write or a resize until it is clear.
+	 */
+	unsigned i_vm_write_held;
+
+	/*
 	 * The exec images that map this file's pages, and the opens and
 	 * truncations that may change its content.  Each excludes the
 	 * other; i_vm_lock protects both counts.
