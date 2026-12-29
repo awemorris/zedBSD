@@ -3008,6 +3008,7 @@ int kwl_scanout_cursor_hidden(struct kwl_server *server);
 /* Hardware NV12 overlay routing (overlay.c). */
 int kwl_overlay_pass(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
 int kwl_overlay_video_boxes(struct kwl_server *server, struct kwl_object *top, struct kwl_object *surface, struct kwl_overlay_box *source, struct kwl_overlay_box *destination);
+int kwl_overlay_window_covered(struct kwl_server *server, struct kwl_object *top, const struct kwl_overlay_box *area);
 void kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin);
 void kwl_overlay_init_buffer(struct kwl_object *object);
 void kwl_overlay_buffer_gone(struct kwl_server *server, struct kwl_object *buffer);
@@ -3025,6 +3026,7 @@ void kwl_overlay_buffer_returned(struct kwl_server *server, struct kwl_object *b
 int kwl_overlay_quiesce(struct kwl_server *server, enum kwl_overlay_why why, uint64_t now_ms);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);
+void kwl_glass_window_over(struct kwl_server *server, struct kwl_object *surface, struct kwl_overlay_cover *cover);
 int kwl_ime_popup_showing(const struct kwl_server *server);
 int kwl_ime_popup_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_shot_open(struct kwl_server *server);
