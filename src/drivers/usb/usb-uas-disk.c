@@ -177,6 +177,7 @@ uas_command(
 	int error;
 	unsigned timeout;
 	unsigned deferred_retried;
+	int retry;
 
 	deferred_retried = 0;
 
@@ -223,11 +224,12 @@ uas_command(
 			uas_record_lost_write(owner, &decoded);
 
 			/* Retries once when a deferred sense interrupted an eligible command. */
-			if (deferred_retried == 0 && cdb_length != 0 &&
-			    drv_usb_scsi_deferred_retry_allowed(&decoded,
-								((const uint8_t *)cdb)[0])) {
-				deferred_retried = 1;
-				continue;
+			if (deferred_retried == 0 && cdb_length != 0) {
+				retry = drv_usb_scsi_deferred_retry_allowed(&decoded, ((const uint8_t *)cdb)[0]);
+				if (retry) {
+					deferred_retried = 1;
+					continue;
+				}
 			}
 		}
 

@@ -75,7 +75,7 @@ static int ready_sent;
 static int stall_next_read;
 static int stale_iu_pending;
 static uint8_t stale_scsi_status;
-static uint8_t stale_sense[32];
+static uint8_t stale_sense[320];
 static size_t stale_sense_len;
 static int stale_bad_length;
 static int abort_should_fail;
@@ -102,6 +102,7 @@ static void scenario_recover_recovered_error(void);
 static void scenario_recover_current_70(void);
 static void scenario_recover_non_check_condition(void);
 static void scenario_recover_bad_length(void);
+static void scenario_recover_long_sense(void);
 
 static const struct scenario scenarios[] = {
 	{ "recover-lost-71", scenario_recover_lost_71 },
@@ -110,7 +111,8 @@ static const struct scenario scenarios[] = {
 	{ "recover-recovered-error", scenario_recover_recovered_error },
 	{ "recover-current-70", scenario_recover_current_70 },
 	{ "recover-non-check-condition", scenario_recover_non_check_condition },
-	{ "recover-bad-length", scenario_recover_bad_length }
+	{ "recover-bad-length", scenario_recover_bad_length },
+	{ "recover-long-sense", scenario_recover_long_sense }
 };
 
 /*
@@ -570,6 +572,34 @@ scenario_recover_bad_length(void)
 	CHECK(owner_state.transport.recovered_sense_length == 0);
 	CHECK(owner_state.flush_error == 0);
 	CHECK(forgot_persistence == 0);
+}
+
+/* A stale sense longer than the kept record is truncated to it and still read. */
+static void
+scenario_recover_long_sense(void)
+{
+	uint8_t buf[TEST_BLOCK_SIZE];
+	int error;
+
+	reset_env();
+	kern_memset(buf, 0, sizeof(buf));
+
+	stall_next_read = 1;
+	error = submit_bio(BIO_READ, 0, 1, buf);
+	CHECK(error != 0);
+
+	/* A 71h deferred MEDIUM ERROR with 282 bytes after the fixed part. */
+	stale_iu_pending = 1;
+	stale_scsi_status = 2;
+	kern_memset(stale_sense, 0xff, sizeof(stale_sense));
+	fill_fixed_sense(stale_sense, &stale_sense_len, 0x71U, 0x03U, 0x0cU, 0x00U);
+	stale_sense_len = 300;
+
+	error = submit_bio(BIO_READ, 0, 1, buf);
+	CHECK(error == 0);
+	CHECK(owner_state.transport.recovered_sense_length == 252U);
+	CHECK(owner_state.flush_error == EIO);
+	CHECK(forgot_persistence == 1);
 }
 
 /*

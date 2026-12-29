@@ -231,6 +231,12 @@ static unsigned refusals_said;
 static unsigned proofs_forgotten;
 static unsigned bad_writes_said;
 
+#ifdef TEST_DRIVER_BOT
+/* The clock the Bulk-Only driver reads, and how long each REQUEST SENSE takes on it. */
+static uint64_t test_ticks = 1;
+static uint64_t sense_ticks;
+#endif
+
 /* The disks published one after the other, and how many there were. */
 static struct disk disks[4];
 static unsigned disks_used;
@@ -259,6 +265,9 @@ static void scenario_nothing_lost(void);
 static void scenario_lost_attention(void);
 static void scenario_lost_before(void);
 static void scenario_deferred_retry(void);
+#ifdef TEST_DRIVER_BOT
+static void scenario_deferred_deadline(void);
+#endif
 #ifdef TEST_DRIVER_UAS
 static void scenario_lost_recovery(void);
 static void scenario_uncertain_write(void);
@@ -297,6 +306,9 @@ static const struct scenario scenarios[] = {
 	{ "lost-attention", scenario_lost_attention, 0 },
 	{ "lost-before", scenario_lost_before, 1 },
 	{ "deferred-retry", scenario_deferred_retry, 0 },
+#ifdef TEST_DRIVER_BOT
+	{ "deferred-deadline", scenario_deferred_deadline, 0 },
+#endif
 #ifdef TEST_DRIVER_UAS
 	{ "lost-recovery", scenario_lost_recovery, 0 },
 	{ "uncertain-write", scenario_uncertain_write, 0 },
@@ -871,6 +883,25 @@ scenario_deferred_retry(void)
 	CHECK(target.seen[TARGET_READY] == before + 1U);
 	CHECK(device_state.disk->d_media_revoked != 0);
 }
+
+#ifdef TEST_DRIVER_BOT
+/* A deferred sense that comes back after the command's time is up is not retried. */
+static void
+scenario_deferred_deadline(void)
+{
+	static const struct refusal def_rec = { 2U, 0x71U, 0x01U, 0x17U, 0x00U, 0, 0 };
+	unsigned before;
+	int error;
+
+	/* The sense arrives after the deadline of the read it belongs to. */
+	sense_ticks = UINT32_MAX;
+	before = target.seen[TEST_OPCODE_READ];
+	error = bring(TEST_OPCODE_READ, &def_rec);
+	CHECK(error == EIO);
+	CHECK(target.seen[TEST_OPCODE_READ] == before + 1U);
+	CHECK(device_state.flush_error == 0);
+}
+#endif
 
 #ifdef TEST_DRIVER_UAS
 /* A flush whose transport is brought back by a reset does not succeed when the probe tells of a lost write. */
@@ -1890,6 +1921,10 @@ drv_usb_urb_submit(
 		}
 	}
 
+	/* A REQUEST SENSE takes its time as its status arrives, after its last transfer was given one. */
+	if (current_cbw.command[0] == TARGET_SENSE)
+		test_ticks += sense_ticks;
+
 	/* The status closes the command. */
 	put_le32(csw.signature, BOT_CSW_SIGNATURE);
 	kern_memcpy(csw.tag, current_cbw.tag, sizeof(csw.tag));
@@ -1993,11 +2028,11 @@ waitq_wake_all(
 	(void)queue;
 }
 
-/* Time stands still: the driver's deadlines are never reached. */
+/* Time stands still, unless a scenario lets a REQUEST SENSE take some. */
 uint64_t
 clock_ticks(void)
 {
-	return 1;
+	return test_ticks;
 }
 
 uint64_t

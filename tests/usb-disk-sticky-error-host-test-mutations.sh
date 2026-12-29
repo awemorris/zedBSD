@@ -156,16 +156,16 @@ mutate lost-current-descriptor "$SCSI" 's/ && sense->response_code != 0x73U/ && 
 # A write that was saved after all counts as lost.
 mutate lost-recovered "$SCSI" 's/sense->key == 0x01U \|\| //' bot:nothing-lost uas:nothing-lost
 # The driver does not look at the sense.
-mutate blind-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' \
+mutate blind-uas "$UAS" 's/\t\t\tuas_record_lost_write\(owner, &decoded\);\n//' \
     uas:lost-write uas:lost-recovery
 mutate blind-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' bot:lost-write
 # What the probe is told before the disk is published counts too.
-mutate before-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
+mutate before-uas "$UAS" 's/(\nuas_record_lost_write\(.*?)\tif \(owner->disk == NULL\)\n\t\treturn;\n/$1/s' \
     uas:lost-before
 mutate before-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
     bot:lost-before
 # The line is logged for a disk that is closed at once.
-mutate said-attention-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (owner->disk != NULL)/' \
+mutate said-attention-uas "$UAS" 's/if \(action == DRV_USB_SCSI_RECOVERY_NONE\) \{/if (1) {/' \
     uas:lost-attention
 mutate said-attention-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (storage->disk != NULL)/' \
     bot:lost-attention
@@ -193,7 +193,7 @@ mutate block-cut-read "$UAS" 's/\t\tif \(size > end - offset\)\n\t\t\treturn 0;\
 mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO_READ\)/if (0)/' uas:lost-recovery
 # A lost write leaves the last flush standing for it.
 mutate keep-proof-bot "$BOT" 's/\t\t\t\tdisk_persistence_forget\(storage->disk\);\n//' bot:lost-write
-mutate keep-proof-uas "$UAS" 's/\t\t\tdisk_persistence_forget\(owner->disk\);\n//' uas:lost-write
+mutate keep-proof-uas "$UAS" 's/\t\tdisk_persistence_forget\(owner->disk\);\n//' uas:lost-write
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then
