@@ -51,6 +51,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -174,6 +175,7 @@ static void clipboard_write_end(struct clipboard_write *write_job);
 static void clipboard_add(char *text, size_t length);
 static void clipboard_wipe(char *text, size_t length);
 static uint32_t clipboard_sum(const char *text, size_t length);
+static void clipboard_reader_gone(int signal_number);
 
 /*
  * Hears a new selection a client set (data.c): its text is read into the
@@ -404,13 +406,38 @@ kwl_clipboard_offer_write(
 }
 
 /*
- * Keeps a reader that closed its end from ending the compositor.
+ * Keeps a reader that closed its end of a pipe from ending the compositor:
+ * the write then fails with EPIPE and only that paste ends.  A handler goes
+ * back to the default at exec, so a started program behaves as before; an
+ * ignored signal is inherited, so the compositor never ignores it itself,
+ * and one already ignored is left alone.  Returns 0 or an errno value.
  */
 int
 kwl_clipboard_pipe_guard(
 	void)
 {
-	/* Nothing is guarded yet. */
+	struct sigaction action;
+	int status;
+
+	/* What the compositor was started with. */
+	status = sigaction(SIGPIPE, NULL, &action);
+	if (status != 0)
+		return errno;
+
+	/* Ignored already: the writes fail with EPIPE as they are. */
+	if (action.sa_handler == SIG_IGN)
+		return 0;
+
+	/* A handler that does nothing, with interrupted calls restarted. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = clipboard_reader_gone;
+	(void)sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
+	status = sigaction(SIGPIPE, &action, NULL);
+	if (status != 0)
+		return errno;
+
+	/* Succeeded: a closed reader ends one write. */
 	return 0;
 }
 
@@ -1117,4 +1144,12 @@ clipboard_due_fired(
 
 	/* The next end of a time. */
 	clipboard_pace(server);
+}
+
+/* SIGPIPE's handler: nothing to do, the write itself reports the reader gone. */
+static void
+clipboard_reader_gone(
+	int signal_number)
+{
+	(void)signal_number;
 }
