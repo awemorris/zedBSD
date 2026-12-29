@@ -397,10 +397,13 @@ struct gpu_session {
 	unsigned display_claims;
 
 	/*
-	 * Protects the resource list and every resource's pins: ungated display
-	 * operations walk the list without the admission, so every walk and
-	 * every change of it takes this lock.  pin_waitq wakes a destruction
-	 * waiting for the last pin to go.
+	 * Protects the resource list, every resource's pins, and mapping token
+	 * publication and hold acquisition: ungated display operations and
+	 * gpu_mmap walk the list without session admission, so every walk and
+	 * change takes this lock.  gpu_mmap increments mapping_count under it,
+	 * and destruction checks pins and mapping_count are zero under it
+	 * before unlinking.  pin_waitq wakes a destruction waiting for the
+	 * last pin to go.
 	 */
 	struct spinlock table_lock;
 	struct wait_queue pin_waitq;
@@ -4871,10 +4874,11 @@ gpu_destroy_ioctl(
 		return EBUSY;
 
 	/*
-	 * Unlinks the resource once no ungated display callback pins it, so
-	 * none can find it afterwards.  Admission keeps every other operation of
-	 * this open away; a pinned callback holds no admission, so waiting here
-	 * cannot deadlock with it.
+	 * Unlinks the resource once no ungated display callback pins it and no
+	 * mapping holds it.  gpu_mmap acquires mapping_count under table_lock
+	 * without holding session admission, so destruction rechecks the count
+	 * under the same lock before unlinking; a pinned callback holds no
+	 * admission, so waiting here cannot deadlock with it.
 	 */
 	irq = spin_lock_irqsave(&session->table_lock);
 
@@ -4892,6 +4896,13 @@ gpu_destroy_ioctl(
 	if (error != 0) {
 		spin_unlock_irqrestore(&session->table_lock, irq);
 		return error;
+	}
+
+	/* A concurrent gpu_mmap may have taken a hold before or during the pin wait. */
+	mapping_count = atomic_raw_load_acquire(&resource->mapping_count);
+	if (mapping_count != 0U) {
+		spin_unlock_irqrestore(&session->table_lock, irq);
+		return EBUSY;
 	}
 
 	/* The resource leaves the list: no lookup finds it from now on. */
@@ -5724,6 +5735,7 @@ gpu_map_ioctl(
 	struct drv_gpu_device *device;
 	struct drv_gpu_mapping view;
 	uint64_t offset;
+	unsigned long irq;
 	int error;
 
 	/* Mapping discovery requires read authority and advertised support. */
@@ -5796,10 +5808,17 @@ gpu_map_ioctl(
 		if (offset > INT64_MAX || view.bytes > INT64_MAX - offset)
 			return EOVERFLOW;
 
-		/* Advancing this session watermark prevents stale tokens from naming future resources. */
+		/*
+		 * Publishes the view and token under the table lock so concurrent
+		 * gpu_mmap walks never observe a partially written mapping.
+		 */
+		irq = spin_lock_irqsave(&session->table_lock);
+
 		resource->mapping = view;
 		resource->mapping_offset = offset;
 		session->next_mapping_offset = offset + view.bytes;
+
+		spin_unlock_irqrestore(&session->table_lock, irq);
 	}
 
 	/* A failed copyout can be retried with the same live resource handle. */
@@ -5824,9 +5843,11 @@ gpu_mmap(
 {
 	struct gpu_session *session;
 	struct gpu_resource *resource;
+	struct drv_gpu_mapping view;
 	uint64_t displacement;
 	uint32_t maximum;
 	uint32_t attributes;
+	unsigned long irq;
 	unsigned mapping_count;
 	int error;
 
@@ -5860,12 +5881,27 @@ gpu_mmap(
 	if ((prot & ~maximum) != 0)
 		return EACCES;
 
-	/* Admission excludes resource destruction until its mapping hold is acquired. */
-	error = gpu_session_enter(session);
+	/*
+	 * Checks device withdrawal and session health without waiting on
+	 * session admission, so callers that hold an address space lock across
+	 * mmap cannot deadlock with an ioctl copying user memory.
+	 */
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	error = gpu_session_error_locked(session);
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* Refuses mappings once the device is withdrawn or the open has failed. */
 	if (error != 0)
 		return error;
 
-	/* Search only resources owned by this open file description. */
+	/*
+	 * Looks up the token and acquires the mapping count under table_lock;
+	 * destruction checks mapping_count under the same lock before unlinking.
+	 */
+	irq = spin_lock_irqsave(&session->table_lock);
+
 	resource = session->resources;
 	while (resource != NULL) {
 		/* A token names any whole-page subrange within one already discovered view. */
@@ -5878,38 +5914,46 @@ gpu_mmap(
 		resource = resource->next;
 	}
 
-	/* Unknown or stale tokens must leave session admission without a storage hold. */
+	/* Unknown or stale tokens leave the table lock without a storage hold. */
 	if (resource == NULL) {
-		gpu_session_leave(session);
+		spin_unlock_irqrestore(&session->table_lock, irq);
 		return EINVAL;
 	}
 
 	/* Bound the requested pages within the token's retained resource view. */
 	displacement = (uint64_t)offset - resource->mapping_offset;
 	if (bytes > resource->mapping.bytes - displacement) {
-		gpu_session_leave(session);
+		spin_unlock_irqrestore(&session->table_lock, irq);
 		return EINVAL;
 	}
 
 	/* Refuse reference exhaustion before a new VM owner could wrap the counter. */
 	mapping_count = atomic_raw_load_acquire(&resource->mapping_count);
 	if (mapping_count == UINT_MAX) {
-		gpu_session_leave(session);
+		spin_unlock_irqrestore(&session->table_lock, irq);
 		return EOVERFLOW;
 	}
 
-	/* The VM owner retains the file; its final callback drops this resource hold. */
+	/*
+	 * Counts this mapping while still holding table_lock so destruction
+	 * cannot unlink the resource, and snapshots the view for use unlocked.
+	 */
 	(void)atomic_raw_fetch_add_relaxed(&resource->mapping_count, 1U);
+	view = resource->mapping;
+
+	spin_unlock_irqrestore(&session->table_lock, irq);
+
+	/* Translates the resource's backend memory attributes for the VM layer. */
 	attributes = 0U;
-	if ((resource->mapping.attributes & DRV_GPU_MAPPING_DEVICE) != 0)
+	if ((view.attributes & DRV_GPU_MAPPING_DEVICE) != 0)
 		attributes = VM_DEVICE_MMIO;
 
 	/* Device memory the backend asked to write-combine keeps that policy in the user translation. */
-	if ((resource->mapping.attributes & DRV_GPU_MAPPING_WRITE_COMBINE) != 0)
+	if ((view.attributes & DRV_GPU_MAPPING_WRITE_COMBINE) != 0)
 		attributes |= VM_DEVICE_WRITE_COMBINE;
 
 	/* Normal uncached RAM keeps the backend's cache policy in every user translation. */
-	if ((resource->mapping.attributes & DRV_GPU_MAPPING_UNCACHED_RAM) != 0)
+	if ((view.attributes & DRV_GPU_MAPPING_UNCACHED_RAM) != 0)
 		attributes = VM_DEVICE_UNCACHED_RAM;
 
 	/*
@@ -5922,21 +5966,18 @@ gpu_mmap(
 	/* A successful VM owner consumes the release callback and independently retains the file. */
 	error = vm_device_create(
 		file,
-		resource->mapping.physical + displacement,
-		(uint8_t *)resource->mapping.address + (size_t)displacement,
+		view.physical + displacement,
+		(uint8_t *)view.address + (size_t)displacement,
 		bytes,
 		attributes,
 		maximum,
 		gpu_mapping_release,
 		resource,
 		result);
-	if (error != 0)
+	if (error != 0) {
 		gpu_mapping_release(resource);
-
-	/* Resource creation and destruction may resume after the VM hold has been settled. */
-	gpu_session_leave(session);
-	if (error != 0)
 		return error;
+	}
 
 	/* Succeeded: the caller owns a VM backing with immutable access rights and storage. */
 	return 0;
