@@ -418,14 +418,16 @@ bind_run_timers(
 }
 
 /*
- * Runs any queued securitypolicyviolation event tasks of a window ahead of a
- * resource's load or error event so that violation observers see the violation
- * before the element's error event.  Other timers stay queued.
+ * Runs the queued securitypolicyviolation event tasks of a window's style
+ * elements and style sheets ahead of a sheet's load or error event, so that
+ * violation observers see the violation before the element's error event.
+ * The violations of other resources (an image the parser met before the script
+ * that listens for them) and other timers stay queued for their own turn.
  *
  * Returns 0, or ENOMEM.
  */
 int
-bind_run_violations(
+bind_run_style_violations(
 	struct bind_window *window)
 {
 	struct vm_cell *owner;
@@ -460,7 +462,7 @@ bind_run_violations(
 	vm_pin_local(window->realm->heap, &timer.arguments);
 	vm_pin_local(window->realm->heap, &timer.callback);
 
-	/* Runs only violation tasks that were queued before this flush, in sequence order. */
+	/* Runs only style violation tasks that were queued before this flush, in sequence order. */
 	limit = window->next_sequence;
 	status = 0;
 	for (;;) {
@@ -471,7 +473,7 @@ bind_run_violations(
 		best = 0U;
 		for (index = 0; index < window->timers.count; index++) {
 			queued = wb_vector_at(&window->timers, index);
-			if (queued->id != 0U || queued->animation || queued->callback != hook)
+			if (queued->id != 0U || queued->animation || queued->callback != hook || !queued->style_violation)
 				continue;
 			if (queued->sequence >= limit)
 				continue;
@@ -502,7 +504,7 @@ bind_run_violations(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: all queued violation tasks ran before the caller's event. */
+	/* Succeeded: all queued style violation tasks ran before the caller's event. */
 	return 0;
 }
 

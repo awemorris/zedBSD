@@ -4475,7 +4475,7 @@ page_sheets_fire_links(
 
 				/* Delivers any queued CSP violation events before the element's load or error event. */
 				if (error == 0 && !target_window->detached)
-					error = bind_run_violations(target_window);
+					error = bind_run_style_violations(target_window);
 				if (error == 0 && !target_window->detached)
 					error = bind_fire_event(target_window, &event.element->node, event.failed ? "error" : "load", 0, &canceled);
 				if (error == 0 && !target_window->detached)
@@ -5033,7 +5033,7 @@ sheets_frame_walk(
 						return error;
 					}
 				}
-				error = bind_run_violations(window);
+				error = bind_run_style_violations(window);
 				if (error != 0 || window->detached) {
 					wb_buffer_release(&base);
 					return error;
@@ -5484,7 +5484,7 @@ sheets_fire_import_violations(
 		if (window != NULL && !window->detached) {
 			error = sheets_policy_check(window, NULL, violation.location, violation.reached, 0, &dummy_refused, NULL, NULL);
 			if (error == 0 && !window->detached)
-				error = bind_run_violations(window);
+				error = bind_run_style_violations(window);
 			if (error == 0 && !window->detached)
 				error = bind_checkpoint(window);
 			if (error == 0 && window != page->window && page->window != NULL && !page->window->detached)
