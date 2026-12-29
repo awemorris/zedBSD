@@ -1412,6 +1412,15 @@ void ir_opt_run(struct ir_module *module, int level);
 unsigned ir_copy_loop_tests(struct ir_func *func);
 
 /*
+ * Folds constant address additions within each basic block into subsequent
+ * additions and scalar load/store offsets when the combined offset fits the
+ * target; returns how many instructions were rewritten.
+ *
+ * Only runs when func->passes includes IR_PASS_ADDRESS.
+ */
+unsigned ir_fold_offsets(const struct ir_module *module, struct ir_func *func);
+
+/*
  * Reorders the blocks of func to turn branches into fallthroughs and place
  * loop tests at the bottom of loops; returns how many blocks changed place.
  *

@@ -125,8 +125,32 @@ const struct cg_target_ops cg_fake_ops = {
 	fake_finish_frame,
 	fake_emit_body,
 	fake_register_name,
+	NULL,
 	NULL
 };
+
+/*
+ * Appends a FAKE_LEA instruction computing memory's effective address into reg.
+ */
+void
+cg_fake_address_code(
+	struct cg_func *func,
+	struct zc_vec *insts,
+	cg_reg reg,
+	const struct cg_operand *memory)
+{
+	struct cg_inst *inst;
+
+	ZC_UNUSED_PARAMETER(func);
+
+	/* Computes memory's effective address into reg. */
+	inst = zc_vec_push(insts);
+	inst->opcode = FAKE_LEA;
+	inst->operand_count = 2;
+	inst->op[0] = cg_opd_reg(reg, 8);
+	inst->op[1] = *memory;
+	inst->op[1].size = 8;
+}
 
 /*
  * Runs a machine function before or after allocation with args in registers 1 and 2 and collects the FAKE_OUT values.
@@ -286,6 +310,13 @@ cg_fake_run(
 					run.memory[address + value_number] = (unsigned char)(((uint64_t)first >> (8 * value_number)) & 0xffU);
 			}
 
+			inst_number++;
+			break;
+
+		case FAKE_LEA:
+			status = run_address(&run, &inst->op[1], &address);
+			if (status == 0)
+				run.regs[inst->op[0].u.reg] = (int64_t)address;
 			inst_number++;
 			break;
 
@@ -769,6 +800,7 @@ fake_operand_info(
 		break;
 
 	case FAKE_LD:
+	case FAKE_LEA:
 		info->flags[0] = CG_DEF;
 		break;
 
@@ -994,6 +1026,9 @@ fake_emit_body(
 				break;
 			case FAKE_ST:
 				mnemonic = "st";
+				break;
+			case FAKE_LEA:
+				mnemonic = "lea";
 				break;
 			case FAKE_CALL:
 				mnemonic = "call";

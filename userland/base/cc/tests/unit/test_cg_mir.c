@@ -540,6 +540,7 @@ test_verify_rules(void)
 	struct cg_func func;
 	struct cg_block *block;
 	struct cg_inst *inst;
+	struct cg_target_ops addr_ops;
 	cg_reg first;
 	cg_reg second;
 	cg_reg third;
@@ -753,6 +754,10 @@ test_verify_rules(void)
 	status = run_verify(&func, &cg_fake_ops, 0, &errors);
 	CHECK_I64(status, -1);
 	CHECK(strstr(verify_message, "more than two virtual registers") != NULL);
+	addr_ops = cg_fake_ops;
+	addr_ops.address_code = cg_fake_address_code;
+	status = run_verify(&func, &addr_ops, 0, &errors);
+	CHECK_I64(status, 0);
 	inst->op[0] = cg_opd_mem(first, first, 8, 0, 8);
 	inst->op[1] = cg_opd_reg(second, 8);
 	status = run_verify(&func, &cg_fake_ops, 0, &errors);

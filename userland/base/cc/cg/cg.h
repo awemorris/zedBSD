@@ -233,8 +233,9 @@ struct cg_target_ops {
 	 * Lowers one IR function (calling convention + instruction selection) into MIR with virtual registers.
 	 * Values that need a fixed register are copied into it,
 	 * tied operands use the same virtual register, and one instruction reads at most two virtual
-	 * registers of one class (the spill scratch registers are two per class; a def-only register
-	 * reuses one of them after the reads).
+	 * registers of one class, or three when address_code is provided and two of them are the base
+	 * and index of one memory operand (the spill scratch registers are two per class; a def-only
+	 * register reuses one of them after the reads).
 	 */
 	int (*lower_function)(struct cg_func *out, const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
 	void (*operand_info)(const struct cg_inst *inst, struct cg_operand_info *info);
@@ -249,6 +250,8 @@ struct cg_target_ops {
 	const char *(*register_name)(cg_reg reg, unsigned size);
 	/* Reorders the instructions inside the blocks of an allocated function for the CPU tune names; NULL when the target has no such pass. */
 	void (*schedule)(struct cg_func *func, enum zc_tune tune);
+	/* Appends instructions that compute the effective address of memory into reg; NULL when not needed. */
+	void (*address_code)(struct cg_func *func, struct zc_vec *insts, cg_reg reg, const struct cg_operand *memory);
 };
 
 
