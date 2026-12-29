@@ -46,14 +46,19 @@
       if (ELEMENT_MATCHES(element, ':popover-open')) return 'The element is already open as a Popover.';
       return null;
     }
-    // Drops the elements no longer fullscreen (removed, moved, or moved to another document).
+    // Drops the elements no longer fullscreen (removed, moved, or moved to another document).  When the innermost one went,
+    // the change is told at the document; with none left the window is asked to leave.
     function prune() {
-      var index;
+      var index, innermost = stack.length === 0 ? null : stack[stack.length - 1], gone = false;
       for (index = stack.length - 1; index >= 0; index--) {
         if (held(stack[index].element)) continue;
+        if (stack[index] === innermost) gone = true;
         release(stack[index].element);
         ARRAY_SPLICE(stack, index, 1);
       }
+      if (!gone) return;
+      note(innermost.prefixed, 'fullscreenchange', g.document);
+      if (stack.length === 0 && shown && running === null && asks.length === 0) native.askFullscreen(false);
     }
     // Takes the request's element in: the auto popovers it is not in close first, and the requests their listeners make wait.  An
     // element already fullscreen further out moves to the top, with this request's spelling.
@@ -143,7 +148,7 @@
       }
     }
     // op 0: the program told the window's state (0 not fullscreen, 1 fullscreen by itself, 2 fullscreen for the page, 3 the
-    // request refused); 1: the rendering update's events; 2: the document is left.
+    // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document.
     function hook(op, state) {
       var ask = running, list, index, target, why;
       if (op === 0) {
@@ -172,6 +177,8 @@
           target = inDocument(list[index][1]) ? list[index][1] : g.document;
           native.fire(target, new SAFE_EVENT(list[index][0], { __proto__: null, bubbles: true, composed: true }), list[index][0]);
         }
+      } else if (op === 3) {
+        prune();
       } else {
         while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);
         asks = [];

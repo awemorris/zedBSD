@@ -717,6 +717,7 @@ bind_frame_install(
 		/* Initialize the child with the parent's current viewport and time base before publication. */
 		bind_window_set_viewport(made, parent->viewport_width, parent->viewport_height);
 		bind_window_set_color_scheme(made, parent->dark);
+		bind_window_set_window_fullscreen(made, parent->window_fullscreen);
 		bind_window_set_device_scale(made, parent->device_scale);
 		bind_window_set_screen(made, parent->screen_width, parent->screen_height);
 		bind_window_set_time(made, parent->now);

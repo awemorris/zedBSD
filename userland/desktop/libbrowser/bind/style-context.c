@@ -1009,6 +1009,7 @@ style_context_tell(
 	css_engine_set_viewport(context->engine, style_context_viewport(window->viewport_exact_width, window->device_scale),
 	    style_context_viewport(window->viewport_exact_height, window->device_scale));
 	css_engine_set_color_scheme(context->engine, window->dark);
+	css_engine_set_window_fullscreen(context->engine, window->window_fullscreen);
 	css_engine_set_page_color_scheme(context->engine, context->scheme_bits);
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
@@ -1147,6 +1148,7 @@ bind_style_context_query_engine(
 
 	/* What a selector may ask of the window, as the cascade is told it. */
 	css_engine_set_color_scheme(window->query_css, window->dark);
+	css_engine_set_window_fullscreen(window->query_css, window->window_fullscreen);
 	css_engine_set_screen(window->query_css, (float)window->screen_width, (float)window->screen_height);
 	css_engine_set_base_zoom(window->query_css, (float)window->device_scale);
 	*engine = window->query_css;

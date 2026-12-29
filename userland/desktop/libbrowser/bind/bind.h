@@ -1570,6 +1570,9 @@ void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element 
 /* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
 void bind_scroll_caret_into_view(struct bind_window *window);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
+/* Tells the window, and the frames nested in its document, whether the program's window is fullscreen (timer.c). */
+void bind_window_set_window_fullscreen(struct bind_window *window, int fullscreen);
+void bind_window_set_window_fullscreen_tree(struct bind_window *window, int fullscreen);
 void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);

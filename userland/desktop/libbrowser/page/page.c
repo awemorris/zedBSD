@@ -3028,6 +3028,30 @@ page_set_device_scale(
 }
 
 /*
+ * Tells the page whether its view's window is fullscreen (for the page or
+ * by itself): its display-mode media queries, its frames' and its scripts'
+ * matchMedia see it, and the styles computed in the other mode are
+ * forgotten.
+ */
+void
+page_set_window_fullscreen(
+	struct page *page,
+	int fullscreen)
+{
+	/* As 0 or 1, the window objects' too. */
+	page->window_fullscreen = 0;
+	if (fullscreen)
+		page->window_fullscreen = 1;
+	bind_window_set_window_fullscreen_tree(page->window, page->window_fullscreen);
+
+	/* The engines made already test the new mode. */
+	if (page->css != NULL)
+		css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
+	if (page->query_css != NULL)
+		css_engine_set_window_fullscreen(page->query_css, page->window_fullscreen);
+}
+
+/*
  * Tells the page its view's color scheme (dark nonzero for the dark one):
  * its media queries and its scripts' matchMedia see it, and the styles
  * computed in the other scheme are forgotten.
@@ -5007,6 +5031,7 @@ page_engine_fresh(
 		css_engine_set_control_check(page->css, bind_control_check, NULL);
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
+		css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
 		page_update_color_scheme(page);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_base_zoom(page->css, (float)page->device_scale);
@@ -12800,6 +12825,7 @@ page_gather_styles(
 	css_engine_set_control_check(page->css, bind_control_check, NULL);
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
+	css_engine_set_window_fullscreen(page->css, page->window_fullscreen);
 	page_update_color_scheme(page);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);

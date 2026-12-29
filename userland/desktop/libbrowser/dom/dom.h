@@ -747,7 +747,8 @@ struct dom_element {
 	/* Whether the element is in the top layer as a modal dialog (showModal), not as a popover. */
 	int dialog_modal;
 	/*
-	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes.  Any but the document element holds its place in
+	 * Whether the element is fullscreen (requestFullscreen): 0 no, 1 yes, or 2 the document element of a document with a
+	 * fullscreen element below it, whose root does not scroll.  Any but the document element holds its place in
 	 * the top layer in popover_open while it is, as neither a shown popover nor a dialog can be made fullscreen.
 	 */
 	int fullscreen;
