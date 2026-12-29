@@ -3,8 +3,9 @@
 #
 # SPDX-License-Identifier: Zlib
 
-# Core sources of Calendar that do not depend on libkeiland or network libraries.
+# Core sources of Calendar that do not depend on libkeiland, the UI or network libraries.
 CALENDAR_CORE_SOURCES := \
 	userland/desktop/calendar/core/zone.c \
 	userland/desktop/calendar/core/zone-data.c \
-	userland/desktop/calendar/core/windows-zones.c
+	userland/desktop/calendar/core/windows-zones.c \
+	userland/desktop/calendar/core/ical.c
