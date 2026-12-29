@@ -119,6 +119,17 @@ void vkrender_reap(void);
 /* Chooses the VkFormat matching a pixel byte order and host endianness. */
 VkFormat vkrender_choose_texture_format(int order_rgba, int big_endian);
 
+/*
+ * Cumulative counters for texture copies and VkImage creations, used by tests.
+ */
+struct vkdraw_stats {
+	uint64_t copy_count;
+	uint64_t image_create_count;
+};
+
+/* Returns cumulative texture upload and image creation statistics. */
+void vkdraw_get_stats(struct vkdraw_stats *stats);
+
 /* The 2D sprite rendering layer implemented in vkdraw.c. */
 extern const struct vkrender_layer vkdraw_layer;
 
