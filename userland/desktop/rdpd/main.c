@@ -62,6 +62,9 @@ static volatile sig_atomic_t rdpd_stop;
 
 static void on_sig(int sig);
 static int cb_send_bytes(void *user, const uint8_t *data, size_t len);
+static int hex_nibble(char c);
+static int ntlm_users_scan(const char *wanted_user, uint8_t out_nt_hash[16]);
+static int cb_on_ntlm_lookup(void *user, const char *domain, const char *user_name, uint8_t out_nt_hash[16]);
 static void cb_on_auth_request(void *user, const char *domain, const char *user_name, const char *password);
 static void cb_on_connected(void *user, uint32_t width, uint32_t height);
 static void cb_on_resize(void *user, uint32_t width, uint32_t height);
@@ -115,9 +118,10 @@ cb_send_bytes(
 	return 0;
 }
 
-/* Looks up an NTLM NT hash from RDPD_NTLM_USERS_PATH (user:password or user:ntlm:<hex32>). */
+/* Decodes one ASCII hexadecimal digit to 0..15, or -1 if invalid. */
 static int
-hex_nibble(char c)
+hex_nibble(
+	char c)
 {
 	if (c >= '0' && c <= '9')
 		return c - '0';
@@ -128,6 +132,7 @@ hex_nibble(char c)
 	return -1;
 }
 
+/* Scans RDPD_NTLM_USERS_PATH for a usable entry (or wanted_user's NT hash). */
 static int
 ntlm_users_scan(
 	const char *wanted_user,
@@ -136,18 +141,24 @@ ntlm_users_scan(
 	FILE *fp;
 	char fbuf[4096];
 	char line[512];
+	size_t len;
+	size_t i;
+	char *sep;
+	char *val;
+	int hi;
+	int lo;
+	int ok;
 	int found;
 
+	/* Opens the NTLM users file using a caller-owned stdio buffer that can be wiped. */
 	found = 0;
 	fp = fopen(RDPD_NTLM_USERS_PATH, "r");
 	if (fp == NULL)
 		return 0;
 	(void)setvbuf(fp, fbuf, _IOFBF, sizeof(fbuf));
-	while (fgets(line, (int)sizeof(line), fp) != NULL) {
-		size_t len;
-		char *sep;
-		char *val;
 
+	/* Reads user:password or user:ntlm:<hex32> lines until a matching usable entry is found. */
+	while (fgets(line, (int)sizeof(line), fp) != NULL) {
 		len = strlen(line);
 		while (len > 0U && (line[len - 1U] == '\n' || line[len - 1U] == '\r'))
 			line[--len] = '\0';
@@ -158,6 +169,8 @@ ntlm_users_scan(
 			continue;
 		*sep = '\0';
 		val = sep + 1;
+
+		/* Skips internal +extend entries when probing for NLA availability. */
 		if (wanted_user == NULL) {
 			if (strstr(line, "+extend") != NULL)
 				continue;
@@ -165,15 +178,11 @@ ntlm_users_scan(
 			if (strcmp(line, wanted_user) != 0)
 				continue;
 		}
-		if (strncmp(val, "ntlm:", 5U) == 0 && strlen(val + 5U) == 32U) {
-			size_t i;
-			int ok;
 
+		/* Parses pre-hashed ntlm:<hex32> entries without falling back to plaintext on bad hex. */
+		if (strncmp(val, "ntlm:", 5U) == 0 && strlen(val + 5U) == 32U) {
 			ok = 1;
 			for (i = 0U; i < 16U; i++) {
-				int hi;
-				int lo;
-
 				hi = hex_nibble(val[5U + i * 2U]);
 				lo = hex_nibble(val[5U + i * 2U + 1U]);
 				if (hi < 0 || lo < 0) {
@@ -191,21 +200,26 @@ ntlm_users_scan(
 				break;
 			continue;
 		}
+
+		/* Hashes a plaintext password entry when requested. */
 		if (out_nt_hash != NULL)
 			rdp_ntlm_nt_hash(val, out_nt_hash);
 		found = 1;
 		break;
 	}
+
+	/* Closes the file and erases both the line buffer and stdio buffer before returning. */
 	fclose(fp);
 	OPENSSL_cleanse(line, sizeof(line));
 	OPENSSL_cleanse(fbuf, sizeof(fbuf));
 	if (found == 0 && out_nt_hash != NULL)
 		OPENSSL_cleanse(out_nt_hash, 16U);
 
-	/* Returns 1 when a usable entry (or wanted_user) was found, 0 otherwise. */
+	/* Reports whether a usable entry (or wanted_user) was found. */
 	return found;
 }
 
+/* Looks up an NTLM NT hash for either an extended display user or an ntlm.users entry. */
 static int
 cb_on_ntlm_lookup(
 	void *user,
@@ -213,6 +227,8 @@ cb_on_ntlm_lookup(
 	const char *user_name,
 	uint8_t out_nt_hash[16])
 {
+	int found;
+
 	(void)user;
 	(void)domain;
 	if (user_name == NULL || user_name[0] == '\0')
@@ -226,7 +242,12 @@ cb_on_ntlm_lookup(
 		fprintf(stderr, "RDPD: extend lookup ok user=%s\n", user_name);
 		return 0;
 	}
-	return ntlm_users_scan(user_name, out_nt_hash) != 0 ? 0 : -1;
+	found = ntlm_users_scan(user_name, out_nt_hash);
+	if (found != 0)
+		return 0;
+
+	/* User was not found or entry was malformed. */
+	return -1;
 }
 
 /* Authenticates client credentials via passkey and accepts or rejects. */
