@@ -181,7 +181,7 @@ kl_file_chooser_open(
 	}
 
 	/* A media selector asks for only metadata through the compositor; the window shows "Loading…" until it comes. */
-	if (options->mode == KL_FILE_CHOOSER_MEDIA)
+	if (chooser->model.mode == KL_FILE_CHOOSER_MEDIA)
 		chooser_media_begin(chooser);
 
 	/* The fonts, the application's or the system's. */
@@ -268,6 +268,52 @@ kl_file_chooser_destroy(
 		kl_text_close(&chooser->text);
 	keiui_chooser_fini(&chooser->model);
 	free(chooser);
+}
+
+/*
+ * Reports the number of files chosen: 0 when cancelled or not answered
+ * yet, 1 for a single path answered.
+ */
+size_t
+kl_file_chooser_count(
+	const struct kl_file_chooser *chooser)
+{
+	/* Nothing is chosen until a path is answered. */
+	if (chooser == NULL ||
+	    !chooser->model.answered ||
+	    chooser->model.result != KL_FILE_CHOOSER_CHOSEN)
+		return 0;
+
+	/* One path, not listed apart. */
+	if (chooser->model.answer_count == 0U)
+		return 1;
+
+	/* Succeeded: the files marked. */
+	return chooser->model.answer_count;
+}
+
+/*
+ * Reports one of the files chosen by its place from 0, or NULL past the
+ * last.
+ */
+const char *
+kl_file_chooser_path(
+	const struct kl_file_chooser *chooser,
+	size_t index)
+{
+	size_t count;
+
+	/* Only a place that there is. */
+	count = kl_file_chooser_count(chooser);
+	if (index >= count)
+		return NULL;
+
+	/* The file of the list, when the answer is one. */
+	if (chooser->model.answers != NULL)
+		return chooser->model.answers[index];
+
+	/* Succeeded: the one path answered. */
+	return chooser->model.answer;
 }
 
 /*
@@ -402,6 +448,12 @@ chooser_event(
 		} else if (chooser->buttons_held != 0U) {
 			chooser->buttons_held--;
 		}
+	}
+
+	/* The modifiers held at the last key or button pressed, which the list's clicks and arrows are read with. */
+	if (event->kind == KL_WINDOW_BUTTON || event->kind == KL_WINDOW_KEY) {
+		if (event->pressed)
+			chooser->model.modifiers = event->modifiers;
 	}
 
 	/* Any other input may change the window. */

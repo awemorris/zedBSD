@@ -343,6 +343,16 @@ When Text Editor opens a dialog or the file chooser, it first puts the text
 being composed into the document as one step of undo. It then turns the text
 input off once, so that the input method ends its composition.
 
+### Choosing more than one file
+
+`KL_FILE_CHOOSER_MULTIPLE` (`KL_VERSION` 138), added to Open or Media, lets
+the user choose several files of one folder: a click chooses one, Control adds
+or takes away, Shift chooses a range, a finger's tap adds or takes away, and
+Control+A chooses all. The main button counts them and answers them all in the
+list's order, which `kl_file_chooser_count` and `kl_file_chooser_path` report.
+A double click answers its file alone, a double tap all those chosen. Another
+folder or filter forgets the choice, which never spans folders.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the

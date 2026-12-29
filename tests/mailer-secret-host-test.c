@@ -3489,6 +3489,24 @@ kl_file_chooser_destroy(
 	UNUSED_PARAMETER(chooser);
 }
 
+size_t
+kl_file_chooser_count(
+	const struct kl_file_chooser *chooser)
+{
+	UNUSED_PARAMETER(chooser);
+	return 0;
+}
+
+const char *
+kl_file_chooser_path(
+	const struct kl_file_chooser *chooser,
+	size_t index)
+{
+	UNUSED_PARAMETER(chooser);
+	UNUSED_PARAMETER(index);
+	return NULL;
+}
+
 /* Minimal ml_view_* stubs; ml_view_notice and ML_ACTION_CANCEL match view.c behavior. */
 int
 ml_view_init(
