@@ -8,10 +8,12 @@
 
 import base64
 import datetime
+import functools
 import json
 import os
 import re
 import threading
+import time
 import urllib.parse
 
 
@@ -24,6 +26,7 @@ RESERVED_NAMES = {
 BAD_CHARS = set('"*:<>?/\\|')
 
 
+@functools.lru_cache(maxsize=64)
 def quickxor_b64(data: bytes) -> str:
     width_bits = 160
     width_bytes = 20
@@ -35,17 +38,13 @@ def quickxor_b64(data: bytes) -> str:
     if length < width_bits:
         chunks = [data]
     else:
-        acc = [0] * width_bytes
+        acc = 0
         full_blocks = length // width_bits
         off = 0
         for _ in range(full_blocks):
-            for idx in range(width_bytes):
-                word = int.from_bytes(data[off + idx * 8 : off + idx * 8 + 8], "little")
-                acc[idx] ^= word
+            acc ^= int.from_bytes(data[off : off + width_bits], "little")
             off += width_bits
-        folded = bytearray()
-        for idx in range(width_bytes):
-            folded.extend(acc[idx].to_bytes(8, "little"))
+        folded = bytearray(acc.to_bytes(width_bits, "little"))
         rem = length - off
         for idx in range(rem):
             folded[idx] ^= data[off + idx]
@@ -153,6 +152,11 @@ class GraphDriveStore:
         self.changes = []
         self.delta_sessions = {}
         self.upload_sessions = {}
+        self.upload_bytes = 0
+        self.sessions_opened = 0
+        self.session_ttl = int(data.get("session_ttl", 3600))
+        self.reject_file_time = bool(data.get("reject_file_time", False))
+        self.echo_upload_url = bool(data.get("echo_upload_url", False))
         self.next_item_seq = 1
         self.next_sess_seq = 1
         self.next_dl_seq = 1
@@ -387,6 +391,9 @@ class GraphDriveStore:
             if op == "expire_marks":
                 self.mark_epoch += 1
                 return
+            if op == "expire_upload_sessions":
+                self.upload_sessions = {}
+                return
             if op == "expire_download_urls":
                 if "status" in payload:
                     self.dl_expired_status = int(payload["status"])
@@ -408,6 +415,12 @@ class GraphDriveStore:
                     self.dl_base = payload["dl_base"]
                 if "resync_code" in payload:
                     self.resync_code = str(payload["resync_code"])
+                if "session_ttl" in payload:
+                    self.session_ttl = int(payload["session_ttl"])
+                if "echo_upload_url" in payload:
+                    self.echo_upload_url = bool(payload["echo_upload_url"])
+                if "reject_file_time" in payload:
+                    self.reject_file_time = bool(payload["reject_file_time"])
                 if "dl_expired_status" in payload:
                     self.dl_expired_status = int(payload["dl_expired_status"])
                 return
@@ -534,6 +547,8 @@ class GraphDriveStore:
                 "change_count": len(self.changes),
                 "mark_epoch": self.mark_epoch,
                 "auth_on_plain": self.auth_on_plain,
+                "upload_bytes": self.upload_bytes,
+                "sessions_opened": self.sessions_opened,
                 "quota_total": self.quota_total,
                 "quota_used": self.quota_used,
             }
@@ -899,6 +914,8 @@ class GraphDriveStore:
         file_size = item_cfg.get("fileSize")
 
         with self.lock:
+            if self.reject_file_time and "fileSystemInfo" in item_cfg:
+                return self._err(400, "invalidRequest", "property not writable")
             parent = self.items.get(parent_id)
             if parent is None or parent["deleted"]:
                 return self._err(404, "itemNotFound", "parent missing")
@@ -909,6 +926,7 @@ class GraphDriveStore:
                 return self._err(409, "nameAlreadyExists", "exists")
             sid = f"u{self.next_sess_seq}"
             self.next_sess_seq += 1
+            self.sessions_opened += 1
             self.upload_sessions[sid] = {
                 "mode": "create",
                 "parent": parent_id,
@@ -923,7 +941,7 @@ class GraphDriveStore:
             dl_base = self.dl_base if self.dl_base else f"https://localhost:{port}"
             resp = {
                 "uploadUrl": f"{dl_base}/up/{sid}",
-                "expirationDateTime": fmt_rfc3339(self.now_sec + 3600),
+                "expirationDateTime": fmt_rfc3339(time.time() + self.session_ttl),
                 "nextExpectedRanges": ["0-"],
             }
         return self._json_ok(200, resp)
@@ -941,6 +959,8 @@ class GraphDriveStore:
             fs_mod = parse_rfc3339_to_epoch(str(fs_info["lastModifiedDateTime"]), self.now_sec)
 
         with self.lock:
+            if self.reject_file_time and "fileSystemInfo" in item_cfg:
+                return self._err(400, "invalidRequest", "property not writable")
             rec = self.items.get(item_id)
             if rec is None or rec["deleted"]:
                 return self._err(404, "itemNotFound", "missing")
@@ -948,6 +968,7 @@ class GraphDriveStore:
                 return self._err(412, "preconditionFailed", "etag mismatch")
             sid = f"u{self.next_sess_seq}"
             self.next_sess_seq += 1
+            self.sessions_opened += 1
             self.upload_sessions[sid] = {
                 "mode": "replace",
                 "parent": rec["parent"],
@@ -962,7 +983,7 @@ class GraphDriveStore:
             dl_base = self.dl_base if self.dl_base else f"https://localhost:{port}"
             resp = {
                 "uploadUrl": f"{dl_base}/up/{sid}",
-                "expirationDateTime": fmt_rfc3339(self.now_sec + 3600),
+                "expirationDateTime": fmt_rfc3339(time.time() + self.session_ttl),
                 "nextExpectedRanges": ["0-"],
             }
         return self._json_ok(200, resp)
@@ -982,6 +1003,8 @@ class GraphDriveStore:
             sess = self.upload_sessions.get(sid)
             if sess is None or sess["done"]:
                 return self._err(404, "itemNotFound", "upload session not found")
+            if self.echo_upload_url:
+                return self._err(400, "invalidRequest", f"bad https://localhost:{port}/up/{sid} path /up/{sid}")
             if sess["total"] is not None and sess["total"] != total:
                 return self._err(400, "invalidRequest", "total mismatch")
             sess["total"] = total
@@ -991,9 +1014,10 @@ class GraphDriveStore:
             if start > cur_len:
                 return self._err(416, "invalidRange", "non-sequential fragment")
             sess["buf"].extend(body)
+            self.upload_bytes += len(body)
             if len(sess["buf"]) < total:
                 return self._json_ok(202, {
-                    "expirationDateTime": fmt_rfc3339(self.now_sec + 3600),
+                    "expirationDateTime": fmt_rfc3339(time.time() + self.session_ttl),
                     "nextExpectedRanges": [f"{len(sess['buf'])}-"],
                 })
 
@@ -1046,7 +1070,7 @@ class GraphDriveStore:
                 return self._err(404, "itemNotFound", "session not found")
             cur_len = len(sess["buf"])
         return self._json_ok(200, {
-            "expirationDateTime": fmt_rfc3339(self.now_sec + 3600),
+            "expirationDateTime": fmt_rfc3339(time.time() + self.session_ttl),
             "nextExpectedRanges": [f"{cur_len}-"],
         })
 
@@ -1147,8 +1171,14 @@ class GraphDriveStore:
                 return self._err(404, "itemNotFound", "missing")
             if if_match is not None and if_match != "*" and if_match != rec["etag"]:
                 return self._err(412, "preconditionFailed", "etag mismatch")
-            if rec["kind"] == "folder" and self._count_children_locked(item_id) > 0:
-                return self._err(409, "resourceModified", "folder not empty")
+            if rec["kind"] == "folder":
+                for ch in self._collect_subtree_locked(item_id):
+                    if ch["kind"] == "file":
+                        self.quota_used = max(0, self.quota_used - len(ch["content"]))
+                    ch["deleted"] = True
+                    ch["version"] += 1
+                    ch["etag"] = f'"{ch["id"]},{ch["version"]}"'
+                    self._append_change_locked(ch["id"], True)
             if rec["kind"] == "file":
                 self.quota_used = max(0, self.quota_used - len(rec["content"]))
             rec["deleted"] = True

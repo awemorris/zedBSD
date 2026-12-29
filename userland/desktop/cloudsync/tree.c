@@ -197,10 +197,10 @@ struct tree_obj {
 	int in_service_ring;
 	int in_suppressed_list;
 	int in_ring_list;
-	int reachable_from_root;
+	int reachable_from_root;	/* 2: through a folder made here that shows at the top */
 	int subtree_removed_locally;
 	int was_removed;
-	int was_stopped;
+	int was_stopped;		/* 1: nothing below shows through it; 2: it has local content */
 	uint64_t visit_gen;
 	uint64_t work_gen;
 	uint64_t bfs_gen;
@@ -3060,6 +3060,7 @@ tree_recompute_placement(
 	uint64_t gen;
 	int hit_removed;
 	int reached_root;
+	int under_local;
 
 	if (obj == tree->root) {
 		obj->reachable_from_root = 1;
@@ -3072,7 +3073,12 @@ tree_recompute_placement(
 	reached_root = 0;
 	hit_removed = obj->removed_locally;
 
-	/* Determines whether obj can reach root cleanly or has an ancestor removed locally. */
+	/*
+	 * Determines whether obj can reach root cleanly or has an ancestor removed
+	 * locally.  A folder made here whose own parent is gone shows at the top,
+	 * and what lies under it is reached through it.
+	 */
+	under_local = 0;
 	tree->visit_gen++;
 	gen = tree->visit_gen;
 	if (obj->exists != 0 && obj->replaced_by_count == 0U) {
@@ -3082,8 +3088,10 @@ tree_recompute_placement(
 				reached_root = 1;
 				break;
 			}
-			if (cur->visit_gen == gen)
+			if (cur->visit_gen == gen) {
+				under_local = 0;
 				break;
+			}
 			cur->visit_gen = gen;
 			if (cur->removed_locally != 0) {
 				hit_removed = 1;
@@ -3091,8 +3099,12 @@ tree_recompute_placement(
 			}
 			if (cur->exists == 0 || cur->replaced_by_count > 0U || cur->in_service_ring != 0)
 				break;
+			if (cur->has_local_content != 0)
+				under_local = 1;
 			cur = cur->eff_parent_obj;
 		}
+		if (reached_root == 0 && hit_removed == 0 && under_local != 0)
+			reached_root = 2;
 		if (reached_root != 0)
 			new_shown_parent = obj->eff_parent_obj;
 		else if (hit_removed == 0 && obj->has_local_content != 0)
@@ -3170,6 +3182,8 @@ tree_propagate_subtree(
 		old_stopped = cur->was_stopped;
 		tree_recompute_placement(tree, cur);
 		new_stopped = (cur->exists == 0 || cur->replaced_by_count > 0U || cur->in_service_ring != 0) ? 1 : 0;
+		if (cur->has_local_content != 0)
+			new_stopped |= 2;
 		cur->was_removed = cur->removed_locally;
 		cur->was_stopped = new_stopped;
 		if (cur->shown_parent != NULL && cur->node == 0ULL) {
@@ -3297,6 +3311,8 @@ tree_update_after_mutation(
 		old_stopped = obj->was_stopped;
 		tree_recompute_placement(tree, obj);
 		new_stopped = (obj->exists == 0 || obj->replaced_by_count > 0U || obj->in_service_ring != 0) ? 1 : 0;
+		if (obj->has_local_content != 0)
+			new_stopped |= 2;
 		obj->was_removed = obj->removed_locally;
 		obj->was_stopped = new_stopped;
 		if (obj->shown_parent != NULL && obj->node == 0ULL && obj != tree->root) {

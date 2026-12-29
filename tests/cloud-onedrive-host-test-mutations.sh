@@ -52,6 +52,8 @@ mutate() {
 	    -I"$dir" -I"$ROOT" \
 	    "$dir/tests/cloud-onedrive-host-test.c" \
 	    "$dir/userland/desktop/cloudsync/onedrive.c" \
+	    "$dir/userland/desktop/cloudsync/onedrive-write.c" \
+	    "$dir/userland/desktop/cloudsync/upload.c" \
 	    "$dir/userland/desktop/cloudsync/account.c" \
 	    "$dir/userland/desktop/cloudsync/engine.c" \
 	    "$dir/userland/desktop/cloudsync/store.c" \

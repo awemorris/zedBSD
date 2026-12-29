@@ -5183,7 +5183,8 @@ view_text_target_of(
  * editing host takes it into its document (editing.c).  A frame of another
  * agent that has the keys composes it in its own field.  An empty text ends it.  begin and end are
  * its cursor's byte offsets, -1 when hidden (the caret is drawn at end, or
- * at the text's end when hidden).
+ * at the text's end when hidden).  An end of KA_COMPOSE_BARE puts the cursor
+ * at begin and shows the text with no ground and no underline.
  */
 int
 browser_view_compose(
@@ -5240,8 +5241,8 @@ browser_view_compose(
 	if (begin < 0)
 		begin = end;
 
-	/* So is a begin given alone. */
-	if (end < 0)
+	/* So is a begin given alone; the end that marks text composed bare is no offset. */
+	if (end < 0 && end != KA_COMPOSE_BARE)
 		end = begin;
 
 	/*
@@ -5257,6 +5258,10 @@ browser_view_compose(
 		begin = (int)range.begin;
 		cursor = (int)range.end;
 	}
+
+	/* Text composed bare keeps its mark for the page to see (page_compose). */
+	if (range.bare && range.caret)
+		cursor = KA_COMPOSE_BARE;
 
 	/* A frame of another agent that has the keys composes it: it is not the page's. */
 	if (frame != 0) {

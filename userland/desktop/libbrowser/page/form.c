@@ -49,6 +49,7 @@
 
 #include "page/page.h"
 #include "text/emoji.h"
+#include "userland/desktop/artwork/compose.h"
 
 #include <errno.h>
 #include <float.h>
@@ -1856,7 +1857,8 @@ page_paint_caret_in(
  * text field or textarea that takes typing (not a password's, which takes no
  * input method), or the editing host that takes an input method's text; NULL
  * when the caret is the usual line, as when the view has not its program's
- * focus, something is selected or composed, or the keys type something else.
+ * focus, something is selected, the keys type something else, or composed
+ * text shows no cursor (the input method hides it, or a part of it is chosen).
  */
 struct dom_element *
 form_caret_block(
@@ -1879,7 +1881,7 @@ form_caret_block(
 	if (!page->window_focused || page->text_mode != PAGE_TEXT_MODE_KANA)
 		return NULL;
 
-	/* A text field or a textarea that takes typing, with nothing selected or composed. */
+	/* A text field or a textarea that takes typing, with nothing selected, and a cursor shown in what is composed. */
 	element = page_focused_element(page);
 	if (element != NULL) {
 		kind = dom_control_kind(element);
@@ -1890,15 +1892,17 @@ form_caret_block(
 
 			/* A field not yet drawn has no state yet, which is one with the caret alone. */
 			control = dom_control_of(element);
-			if (control == NULL || control->compose_length != 0 || control->caret != control->anchor)
+			if (control == NULL || control->caret != control->anchor)
+				return NULL;
+			if (control->compose_length != 0 && !control->compose_caret)
 				return NULL;
 			return element;
 		}
 	}
 
-	/* Else the editing host, with nothing composed in it. */
+	/* Else the editing host, with a cursor shown in what is composed. */
 	host = page_editing_host(page);
-	if (host == NULL || page->editing.composing)
+	if (host == NULL || (page->editing.composing && !page->editing.caret))
 		return NULL;
 
 	/* Its document's selection, collapsed. */
@@ -2655,7 +2659,8 @@ form_edit_key(
  * Shows the text an input method composes in a control (page_compose): it
  * stands in the value, in place of what was composed before or else of what is
  * selected, with its cursor and its chosen part selected. The page hears of
- * it between the keydown and keyup of the key an input method takes.
+ * it between the keydown and keyup of the key an input method takes.  A
+ * cursor of KA_COMPOSE_BARE is at begin, in text composed bare.
  */
 static int
 form_compose(
@@ -2677,8 +2682,16 @@ form_compose(
 	size_t end;
 	int found;
 	int caret;
+	int bare;
 	int differs;
 	int error;
+
+	/* Text composed bare has its cursor at begin. */
+	bare = 0;
+	if (begin >= 0 && cursor == KA_COMPOSE_BARE) {
+		cursor = begin;
+		bare = 1;
+	}
 
 	/* The text as UTF-16, without line breaks (it shows on one line). */
 	control = dom_control_of(element);
@@ -2724,9 +2737,10 @@ form_compose(
 		return error;
 	}
 
-	/* Whether the cursor shows is only drawn: a change of it alone tells the page nothing. */
-	if (control->compose_caret != caret) {
+	/* Whether the cursor shows, and whether the text is bare, are only drawn: a change of them alone tells the page nothing. */
+	if (control->compose_caret != caret || control->compose_bare != bare) {
 		control->compose_caret = caret;
+		control->compose_bare = bare;
 		page->focus_generation++;
 	}
 

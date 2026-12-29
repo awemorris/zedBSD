@@ -124,6 +124,11 @@
  *                    a journal header write failure stops the volume
  *   open-hook-fail   a journal whose hook fails closes without committing
  *   rename-undo      a rename whose undo fails stops the volume
+ *   home-race        a commit's homes are written although a later change
+ *                    holds their line, on a partition that shares lines
+ *   home-next        the same, with the power gone during the next commit
+ *   home-race-aligned, home-next-aligned
+ *                    the same on a volume that starts on a page of its disk
  *
  * Build and run it with tests/ufs-sync-stop-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -176,6 +181,10 @@ static int evict_after_pinned = -1;
 
 int __real_buf_write_pinned(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
 int __wrap_buf_write_pinned(struct disk *disk, uint64_t block, uint32_t count, const void *data, uint64_t pin);
+int __real_buf_writeback_range(struct disk *disk, uint64_t block, uint32_t count);
+int __wrap_buf_writeback_range(struct disk *disk, uint64_t block, uint32_t count);
+int __real_buf_unpin(struct disk *disk, uint64_t block, uint32_t count, uint64_t pin, unsigned *kept);
+int __wrap_buf_unpin(struct disk *disk, uint64_t block, uint32_t count, uint64_t pin, unsigned *kept);
 
 static void scenario_healthy(void);
 static void scenario_commit_sync(void);
@@ -264,6 +273,12 @@ static void scenario_close_fail_busy(void);
 static void scenario_record_applied_eio(void);
 static void scenario_open_hook_fail(void);
 static void scenario_rename_undo(void);
+static void scenario_home_race(void);
+static void keep_medium(void);
+static void change_second(void);
+static void change_third(void);
+static void change_mode(unsigned which);
+static unsigned mode_of(unsigned which);
 static void other_sync(void);
 static void readonly_later(int flags);
 static void writes_refused(int flags);
@@ -357,6 +372,24 @@ static char late_name[16];
 
 /* The cache line held across a failed last commit in close-fail-busy. */
 static struct buf *held_line;
+
+/*
+ * What runs once before the next write-back or unpin of a range (NULL:
+ * nothing); whether the next unpin answers ENOMEM instead, and how many
+ * did; the three files the home scenarios change, and the media the
+ * flushes of a commit left.
+ */
+#define HOME_FILES	3U
+#define CUT_MEDIA	16U
+static void (*before_home)(void);
+static void (*before_unpin)(void);
+static int refuse_unpin;
+static unsigned refused_unpins;
+static char home_file[HOME_FILES][8];
+static uint8_t *cut_media[CUT_MEDIA];
+static size_t cut_bytes;
+static unsigned cut_count;
+static int home_next;
 
 /* The waits for memory a map made, and after how many of them memory is back (0: never). */
 static unsigned memory_waits;
@@ -452,7 +485,11 @@ static const struct scenario scenarios[] = {
 	{ "close-fail-busy", scenario_close_fail_busy },
 	{ "record-applied-eio", scenario_record_applied_eio },
 	{ "open-hook-fail", scenario_open_hook_fail },
-	{ "rename-undo", scenario_rename_undo }
+	{ "rename-undo", scenario_rename_undo },
+	{ "home-race", scenario_home_race },
+	{ "home-race-aligned", scenario_home_race },
+	{ "home-next", scenario_home_race },
+	{ "home-next-aligned", scenario_home_race }
 };
 
 /*
@@ -468,6 +505,16 @@ main(
 	/* One scenario has its volume on a partition. */
 	if (argc > 1 && kern_strcmp(argv[1], "short-map-partition") == 0)
 		partition_shift = 8;
+
+	/* The home scenarios have theirs begin inside a page of the disk, unless the name says otherwise. */
+	if (argc > 1 &&
+	    (kern_strcmp(argv[1], "home-race") == 0 ||
+	    kern_strcmp(argv[1], "home-next") == 0))
+		partition_shift = 4;
+	if (argc > 1 &&
+	    (kern_strcmp(argv[1], "home-next") == 0 ||
+	    kern_strcmp(argv[1], "home-next-aligned") == 0))
+		home_next = 1;
 
 	status = run_scenarios(scenarios, sizeof(scenarios) / sizeof(scenarios[0]), argc, argv);
 	return status;
@@ -4043,4 +4090,197 @@ dump_volume(void)
 	CHECK(write(fd, image, image_bytes) == (long)image_bytes);
 	(void)close(fd);
 	image[SUPERBLOCK_CLEAN] = mark;
+}
+
+/* Runs what a scenario wants to happen before a range is written back, once. */
+int
+__wrap_buf_writeback_range(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count)
+{
+	void (*step)(void);
+
+	step = before_home;
+	before_home = NULL;
+	if (step != NULL)
+		step();
+	return __real_buf_writeback_range(disk, block, count);
+}
+
+/*
+ * The same before a range is unpinned, which answers ENOMEM without doing
+ * anything when a scenario asked for that once.
+ */
+int
+__wrap_buf_unpin(
+	struct disk *disk,
+	uint64_t block,
+	uint32_t count,
+	uint64_t pin,
+	unsigned *kept)
+{
+	void (*step)(void);
+
+	step = before_unpin;
+	before_unpin = NULL;
+	if (step != NULL)
+		step();
+
+	/* Refuses this unpin when asked. */
+	if (refuse_unpin) {
+		refuse_unpin = 0;
+		refused_unpins++;
+		return ENOMEM;
+	}
+
+	return __real_buf_unpin(disk, block, count, pin, kept);
+}
+
+/* Keeps the medium as a flush leaves it. */
+static void
+keep_medium(void)
+{
+	if (cut_count == CUT_MEDIA)
+		return;
+	cut_media[cut_count] = malloc(cut_bytes);
+	CHECK(cut_media[cut_count] != NULL);
+	kern_memcpy(cut_media[cut_count], medium, cut_bytes);
+	cut_count++;
+}
+
+/* Changes the mode of one of the home scenarios' files. */
+static void
+change_mode(
+	unsigned which)
+{
+	struct inode *inode;
+	struct stat status;
+
+	inode = find_file(home_file[which]);
+	kern_memset(&status, 0, sizeof(status));
+	status.st_mode = 0600;
+	ANSWER(inode->i_op->setattr(inode, &status, INODE_ATTR_MODE), 0);
+	inode_release(inode);
+}
+
+/* The mode of one of the home scenarios' files. */
+static unsigned
+mode_of(
+	unsigned which)
+{
+	struct inode *inode;
+	unsigned mode;
+
+	inode = find_file(home_file[which]);
+	mode = inode->i_mode & 07777U;
+	inode_release(inode);
+	return mode;
+}
+
+/*
+ * The second change, made before the first commit writes its home; the unpin
+ * that follows that write answers ENOMEM.
+ */
+static void
+change_second(void)
+{
+	change_mode(1);
+	refuse_unpin = 1;
+}
+
+/* The third change, made before the second commit unpins. */
+static void
+change_third(void)
+{
+	change_mode(2);
+}
+
+/*
+ * A commit unpins a line and is about to write it home when another change
+ * pins the line again.  The power then goes after each flush of the commit
+ * that takes the first one's slot, or (home-next) of the next commit, whose
+ * record is then the only one replay applies.  The unpin after that write
+ * fails, so the line counts as held.  What the first commit made
+ * durable is still there.  The files' inodes share a line when the volume
+ * starts inside a page of its disk.
+ */
+static void
+scenario_home_race(void)
+{
+	struct inode *file;
+	uint8_t *start;
+	uint64_t line;
+	char name[8];
+	unsigned found;
+	unsigned n;
+	unsigned wrong;
+
+	start = image - (size_t)partition_shift * TEST_SECTOR;
+	cut_bytes = image_bytes + (size_t)(partition_shift + partition_tail) * TEST_SECTOR;
+	volume_mount(0);
+	ANSWER(unmount("/vol", 0), 0);
+	sleeps_move_clock = 1;
+	volume_mount(0);
+
+	/* Three files whose inodes lie in one line of the unaligned volume. */
+	line = 0;
+	found = 0;
+	for (n = 0; n < 90U && found < HOME_FILES; n++) {
+		name[0] = 'h';
+		name[1] = (char)('0' + n / 10U);
+		name[2] = (char)('0' + n % 10U);
+		name[3] = '\0';
+		file = make_pattern(name, 512);
+		if (found == 0 && file->i_ino % 32U == 28U)
+			line = file->i_ino;
+		if (line != 0 && (file->i_ino == line || file->i_ino == line + 6U || file->i_ino == line + 8U))
+			kern_memcpy(home_file[found++], name, sizeof(name));
+		inode_release(file);
+	}
+	CHECK(found == HOME_FILES);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(mode_of(0) == 0644U);
+	medium = calloc(1, cut_bytes);
+	CHECK(medium != NULL);
+	kern_memcpy(medium, start, cut_bytes);
+	cache_count = 0;
+
+	/* The first commit, whose line is pinned again before its home is written. */
+	change_mode(0);
+	before_home = change_second;
+	hook(hook_argument);
+	CHECK(before_home == NULL);
+
+	if (home_next) {
+		/* The next commit: its record is in place before its homes. */
+		after_flush = keep_medium;
+		hook(hook_argument);
+	} else {
+		/* The second one finds the line pinned by the third, which takes the first one's slot. */
+		before_unpin = change_third;
+		hook(hook_argument);
+		CHECK(before_unpin == NULL);
+		after_flush = keep_medium;
+		hook(hook_argument);
+	}
+	after_flush = NULL;
+	CHECK(refused_unpins == 1U);
+	CHECK(cut_count != 0);
+	unmount_ends();
+
+	wrong = 0;
+	for (n = 0; n < cut_count; n++) {
+		kern_memcpy(start, cut_media[n], cut_bytes);
+		kern_memcpy(medium, cut_media[n], cut_bytes);
+		cache_count = 0;
+		CHECK(buf_direct_prepare(volume_disk, 0, (uint32_t)volume_disk->d_block_count, 1) == 0);
+		volume_mount(0);
+		printf("cut %u: modes %o %o %o\n", n, mode_of(0), mode_of(1), mode_of(2));
+		if (mode_of(0) != 0600U || (!home_next && mode_of(1) != 0600U))
+			wrong++;
+		ANSWER(unmount("/vol", 0), 0);
+	}
+	CHECK(wrong == 0);
 }
