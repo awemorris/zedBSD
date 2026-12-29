@@ -54,6 +54,37 @@ shadow_slot_element_name(
 	return dom_attribute_ascii(slot, "name");
 }
 
+/* The field that holds the slot assign() gave an element or a text to (NULL for a node that is neither). */
+static struct dom_element **
+shadow_manual_field(
+	const struct dom_node *node)
+{
+	if (node->type == DOM_ELEMENT)
+		return &((struct dom_element *)node)->manual_slot;
+	if (node->type == DOM_TEXT || node->type == DOM_CDATA_SECTION)
+		return &((struct dom_character_data *)node)->manual_slot;
+	return NULL;
+}
+
+/*
+ * The slot of a host's shadow tree a child of the host goes to, or NULL: the one assign() gave it when the tree
+ * assigns by hand (and the slot is still in it), otherwise the first slot with the child's slot name.
+ */
+static struct dom_element *
+shadow_slot_for(
+	const struct dom_element *host,
+	const struct dom_node *node)
+{
+	struct dom_element **field;
+
+	if (!dom_shadow_of(host->shadow_root)->slot_manual)
+		return dom_slot_first(host->shadow_root, dom_slot_name(node), NULL);
+	field = shadow_manual_field(node);
+	if (field == NULL || *field == NULL || dom_tree_root(&(*field)->node) != host->shadow_root)
+		return NULL;
+	return *field;
+}
+
 /*
  * Reports the name of the slot a node of a host asks for: the slot
  * attribute of an element, and the default (NULL) for text.
@@ -122,7 +153,7 @@ dom_slot_of(
 	host = (const struct dom_element *)node->parent;
 	if (host->shadow_root == NULL)
 		return NULL;
-	return dom_slot_first(host->shadow_root, dom_slot_name(node), NULL);
+	return shadow_slot_for(host, node);
 }
 
 /* Tells whether a slot of a shadow tree is the one the nodes of its name are assigned to (the first with that name). */
@@ -172,10 +203,27 @@ dom_slot_next_assigned(
 {
 	struct dom_shadow_root *shadow;
 	struct dom_node *node;
+	size_t index;
 
 	shadow = dom_shadow_of(dom_tree_root(&slot->node));
 	if (shadow == NULL)
 		return NULL;
+
+	/* Assigned by hand: the slot's own list, in its order, those that are the host's children. */
+	if (shadow->slot_manual) {
+		index = 0;
+		if (after != NULL) {
+			while (index < slot->manual_count && slot->manual_nodes[index] != after)
+				index++;
+			index++;
+		}
+		for (; index < slot->manual_count; index++) {
+			if (slot->manual_nodes[index]->parent == &shadow->host->node)
+				return slot->manual_nodes[index];
+		}
+		return NULL;
+	}
+
 	node = after != NULL ? after->next : shadow->host->node.first_child;
 	for (; node != NULL; node = node->next) {
 		if (dom_slot_of(node) == slot)
@@ -296,6 +344,84 @@ shadow_host_of_parent(
 	return element->shadow_root != NULL ? element : NULL;
 }
 
+/*
+ * HTMLSlotElement.assign(): gives a slot these nodes (elements and texts), in this order, taking each from the slot
+ * that had it, and assigns the slots of the slot's shadow tree again.  Returns zero or ENOMEM.
+ * https://html.spec.whatwg.org/multipage/scripting.html#dom-slot-assign
+ */
+int
+dom_slot_assign(
+	struct dom_element *slot,
+	struct dom_node *const *nodes,
+	size_t count)
+{
+	struct dom_node **kept;
+	struct dom_element **field;
+	struct dom_shadow_root *shadow;
+	struct dom_shadow_root *other;
+	struct dom_element *previous;
+	struct dom_node *root;
+	size_t kept_count;
+	size_t index;
+	size_t from;
+	size_t to;
+
+	/* The new list's room first, so that nothing changes when there is none. */
+	kept = NULL;
+	if (count != 0) {
+		kept = malloc(count * sizeof(*kept));
+		if (kept == NULL)
+			return ENOMEM;
+	}
+
+	/* The nodes the slot had lose it. */
+	for (index = 0; index < slot->manual_count; index++)
+		*shadow_manual_field(slot->manual_nodes[index]) = NULL;
+	free(slot->manual_nodes);
+	slot->manual_nodes = NULL;
+	slot->manual_count = 0;
+
+	/* Each node is taken from its slot, and is the slot's once however often it was named. */
+	root = dom_tree_root(&slot->node);
+	kept_count = 0;
+	for (index = 0; index < count; index++) {
+		field = shadow_manual_field(nodes[index]);
+		previous = *field;
+		if (previous == slot)
+			continue;
+		if (previous != NULL) {
+			to = 0;
+			for (from = 0; from < previous->manual_count; from++) {
+				if (previous->manual_nodes[from] != nodes[index])
+					previous->manual_nodes[to++] = previous->manual_nodes[from];
+			}
+			previous->manual_count = to;
+
+			/* Another shadow tree that showed it is out of date. */
+			other = dom_shadow_of(dom_tree_root(&previous->node));
+			if (other != NULL && &other->node != root)
+				dom_note_change(&other->host->node, DOM_CHANGE_SHADOW, NULL, NULL);
+		}
+		*field = slot;
+		dom_node_barrier(nodes[index], slot);
+		kept[kept_count++] = nodes[index];
+		dom_node_barrier(&slot->node, nodes[index]);
+	}
+	slot->manual_nodes = kept;
+	slot->manual_count = kept_count;
+
+	/* The slots of the tree take their nodes again, and what the host shows is laid out anew. */
+	shadow = dom_shadow_of(root);
+	if (shadow == NULL)
+		return 0;
+	shadow_assign_tree(root);
+	if (shadow->slot_manual)
+		dom_note_change(&shadow->host->node, DOM_CHANGE_SHADOW, NULL, NULL);
+
+	/* Succeeded: the slot holds the nodes. */
+	return 0;
+}
+
 /* Signals a slot of a shadow tree whose fallback content changed while nothing is assigned to it. */
 static void
 shadow_fallback_changed(
@@ -355,7 +481,7 @@ dom_slots_removed(
 	/* A node taken from a host leaves the slot it was assigned to. */
 	host = shadow_host_of_parent(parent);
 	if (host != NULL && (child->type == DOM_ELEMENT || child->type == DOM_TEXT)) {
-		slot = dom_slot_first(host->shadow_root, dom_slot_name(child), NULL);
+		slot = shadow_slot_for(host, child);
 		if (slot != NULL)
 			shadow_slot_assign(slot);
 	}

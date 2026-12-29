@@ -1313,7 +1313,14 @@ input_scope_order(
 		/* A slot: the host's children that ask for its name when it is the first with that name, otherwise its own. */
 		assigned = 0;
 		host = dom_shadow_host(dom_tree_root(scope));
-		if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
+		if (host != NULL && dom_shadow_of(host->shadow_root)->slot_manual) {
+			/* Assigned by hand: the nodes in the slot's order. */
+			for (node = dom_slot_next_assigned((const struct dom_element *)scope, NULL); node != NULL && error == 0;
+			    node = dom_slot_next_assigned((const struct dom_element *)scope, node)) {
+				assigned = 1;
+				error = input_scope_gather(page, tree, node, &own, &own_count, &own_room, &position);
+			}
+		} else if (host != NULL && dom_slot_is_first((const struct dom_element *)scope)) {
 			for (node = host->node.first_child; node != NULL && error == 0; node = node->next) {
 				if (!dom_slot_assignable((const struct dom_element *)scope, node))
 					continue;

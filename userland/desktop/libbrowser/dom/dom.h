@@ -722,6 +722,13 @@ struct dom_element {
 	 */
 	const struct dom_node **slot_nodes;
 	size_t slot_node_count;
+	/*
+	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
+	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
+	 */
+	struct dom_node **manual_nodes;
+	size_t manual_count;
+	struct dom_element *manual_slot;
 	/* The tally of the page's frames the element holds one of (NULL: none). */
 	void *frame_tally;
 	/* The browsing context of another agent the iframe shows (the embedder's; NULL for none), whose number the frame's window proxy names. */
@@ -837,6 +844,8 @@ struct dom_character_data {
 	struct dom_node node;
 	struct wb_units data;
 	struct vm_string *target;
+	/* The slot HTMLSlotElement.assign() last gave a text to (NULL: none). */
+	struct dom_element *manual_slot;
 };
 
 /*
@@ -1488,6 +1497,7 @@ const struct dom_adopted *dom_adopted_sheets(const struct dom_node *root);
 int dom_adopted_set(struct dom_node *root, struct dom_element *const *elements, size_t count);
 int dom_assigned_to(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_slot_next_assigned(const struct dom_element *slot, const struct dom_node *after);
+int dom_slot_assign(struct dom_element *slot, struct dom_node *const *nodes, size_t count);
 void dom_slots_inserted(struct dom_node *parent, struct dom_node *child);
 void dom_slots_removed(struct dom_node *parent, struct dom_node *child);
 void dom_slots_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name);
