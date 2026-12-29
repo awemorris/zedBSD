@@ -223,6 +223,7 @@ static unsigned font_emoji_index(struct text_system *system, uint32_t code_point
 static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
 static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
+static void font_widen(uint8_t *line, size_t step, int count, int before, int after, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
 static int font_stroke(uint8_t *pixels, int width, int height, int radius);
 static int font_open_face(struct text_face *face, const char *path, int mapped);
@@ -4082,6 +4083,8 @@ font_draw(
 	int margin;
 	int width;
 	int height;
+	int wider;
+	int taller;
 	int x;
 	int y;
 	int error;
@@ -4126,17 +4129,24 @@ font_draw(
 		return error;
 	}
 
-	/* Emboldens it (not a glyph of the bold face): every edge moves out by the radius, along the rows and then the columns. */
+	/*
+	 * Emboldens it (not a glyph of the bold face): its strokes get wider by whole pixels, so that an edge on a pixel's
+	 * border stays sharp; a horizontal one only when that is a pixel or more, which leaves the gaps of a dense glyph.
+	 */
 	if (radius > 0) {
 		copy = malloc((size_t)(width > height ? width : height));
 		if (copy == NULL) {
 			free(pixels);
 			return ENOMEM;
 		}
+		wider = (2 * radius + 128) >> 8;
+		if (wider < 1)
+			wider = 1;
+		taller = (2 * radius) >> 8;
 		for (y = 0; y < height; y++)
-			font_spread(pixels + (size_t)y * stride, 1U, width - 1, radius, copy);
-		for (x = 0; x < width - 1; x++)
-			font_spread(pixels + (size_t)x, stride, height, radius, copy);
+			font_widen(pixels + (size_t)y * stride, 1U, width - 1, wider / 2, wider - wider / 2, copy);
+		for (x = 0; x < width - 1 && taller > 0; x++)
+			font_widen(pixels + (size_t)x, stride, height, taller - taller / 2, taller / 2, copy);
 		free(copy);
 	}
 
@@ -4162,7 +4172,8 @@ font_draw(
 
 /*
  * How far each edge of a glyph drawn bold without a bold face moves out, in
- * 1/256 pixels (0 for another glyph): half a stroke of 1/24 of the em at 9
+ * 1/256 pixels (0 for another glyph; font_draw rounds the two edges of a
+ * stroke to whole pixels): half a stroke of 1/24 of the em at 9
  * pixels and below, of 1/32 at 36 and above, and in proportion between.
  */
 static int
@@ -4323,6 +4334,39 @@ font_spread(
 			next = copy[k];
 		if (next > value)
 			value += ((next - value) * (radius & 255) + 128) >> 8;
+		line[(size_t)x * step] = (uint8_t)value;
+	}
+}
+
+/*
+ * Widens a line of coverage (count pixels, step bytes apart) by whole
+ * pixels, before toward its start and after toward its end: each pixel
+ * becomes the strongest that reaches it.  copy holds count bytes.
+ */
+static void
+font_widen(
+	uint8_t *line,
+	size_t step,
+	int count,
+	int before,
+	int after,
+	uint8_t *copy)
+{
+	int value;
+	int k;
+	int x;
+
+	/* The line as it was. */
+	for (x = 0; x < count; x++)
+		copy[x] = line[(size_t)x * step];
+
+	/* Each pixel, from the line as it was. */
+	for (x = 0; x < count; x++) {
+		value = 0;
+		for (k = x - after; k <= x + before; k++) {
+			if (k >= 0 && k < count && copy[k] > value)
+				value = copy[k];
+		}
 		line[(size_t)x * step] = (uint8_t)value;
 	}
 }
