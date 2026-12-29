@@ -230,6 +230,8 @@ layout_control_measure(
 		/* Negative letter-spacing cannot give a button a negative natural width. */
 		if (width < 0)
 			width = 0;
+
+		/* Publishes the button's measured box size and text baseline. */
 		box->natural_width = width;
 		box->natural_height = line;
 		box->control_baseline = ascent;
@@ -1210,12 +1212,16 @@ layout_units_to(
 					walk->pen = layout_pen_advance(walk->pen, letter);
 					walk->seen = 0;
 				}
+
+				/* Stops at the end of the line. */
 				break;
 			}
 
 			/* A new cluster finishes the preceding one, whose letter-spacing precedes this glyph. */
 			if (letter != 0 && walk->seen && shaped.starts)
 				walk->pen = layout_pen_advance(walk->pen, letter);
+
+			/* Holds this glyph until a requested place moves past it. */
 			walk->seen = 1;
 			walk->held = 1;
 			walk->offset = shaped.offset;
@@ -2415,6 +2421,8 @@ layout_text_lines_next(
 				/* Includes letter-spacing once for the glyph starting each grapheme cluster. */
 				if (letter != 0 && shaped.starts)
 					advance = layout_pen_advance(advance, letter);
+
+				/* Sums the advances of this glyph and any trailing reordered glyphs for the same units. */
 				do {
 					error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
 					if (error != 0)

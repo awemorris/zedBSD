@@ -10381,6 +10381,7 @@ list_text_run(
 		if (letter != 0 && shaped.starts && count > 0U)
 			pen = layout_pen_advance(pen, letter);
 
+		/* Measures the glyph for this code point or ligature. */
 		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
 		if (error != 0) {
 			walk->error = error;

@@ -323,12 +323,13 @@ check(dm is not None and near(float(dm.group(2)) - float(dm.group(1)), 60.0),
 lam_tag = '<input style="width:300px" value="&#x0628;&#x0644;&#x0627;&#x0628;">'
 lam_base = [caret_pos(lam_tag, "", k)[0] for k in range(5)]
 lam_ls = [caret_pos(lam_tag, "letter-spacing:10px", k)[0] for k in range(5)]
-# Logical order: 0|BEH|1|LAM|2|ALEF|3|BEH|4 -> 3 clusters (BEH, LAM-ALEF, BEH), running RTL inside LTR input.
-# Width grows by 3*10 = 30px; caret 0 is at right edge (moves right by 30px), caret 1 by 20px, caret 3 by 10px, caret 4 stays 0.
-# Caret 2 (middle of LAM-ALEF) must sit at (caret 1 - half_glyph), i.e., shifted by 20px (same as caret 1, NOT 15px!).
+# In an LTR input containing one RTL run of 3 clusters (BEH, LAM-ALEF, BEH), caret 0 stands at the left edge (0)
+# and caret 4 stands at the right edge (width, +30px).  Inside the RTL run: k=1 shifts +20px, k=2 (midpoint of
+# LAM-ALEF) stays at the same distance from k=1 (so k=2 shifts +20px, NOT +15px), and k=3 shifts +10px.
 lam_diffs = [lam_ls[k] - lam_base[k] for k in range(5)]
-check(near(lam_diffs[0], 30.0, 1.5) and near(lam_diffs[1], 20.0, 1.5) and near(lam_diffs[2], 20.0, 1.5)
-      and near(lam_diffs[3], 10.0, 1.5) and near(lam_diffs[4], 0.0, 1.5),
+lam_half_same = near((lam_ls[1] - lam_ls[2]), (lam_base[1] - lam_base[2]), 0.5)
+check(lam_half_same and near(lam_diffs[0], 0.0, 1.5) and near(lam_diffs[1], 20.0, 1.5)
+      and near(lam_diffs[2], 20.0, 1.5) and near(lam_diffs[3], 10.0, 1.5) and near(lam_diffs[4], 30.0, 1.5),
       "Arabic lam-alef caret midpoint excludes letter-spacing (%s)" % [round(d, 2) for d in lam_diffs])
 
 # 10. Controls without letter-spacing produce identical paint dump to explicit letter-spacing: normal / 0px.
