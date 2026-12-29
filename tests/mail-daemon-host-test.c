@@ -1,0 +1,710 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of Mail's resident: mailsync runs against accountd-fake and the
+ * fake Microsoft Graph, and the test reads the account's table the way the
+ * window does, and talks to the daemon on its control socket.
+ */
+
+#include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/db.h"
+#include "userland/desktop/libonline/json.h"
+#include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/mailsync/mailbox.h"
+#include "userland/desktop/mailsync/waiting.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ID_A		"11111111111111111111111111111111"
+#define ID_B		"22222222222222222222222222222222"
+#define ID_C		"33333333333333333333333333333333"
+
+#define TOKEN_A		"MB_TOK_SECRET_A"
+#define TOKEN_B		"MB_TOK_SECRET_B"
+
+#define CHECK(cond)	do_check((cond) != 0, __LINE__, #cond)
+
+/* A running daemon with its account daemon and its socket. */
+struct world {
+	char home[256];
+	char acct_sock[300];
+	char acct_file[300];
+	const char *binary;
+	pid_t acct;
+	pid_t daemon;
+	struct ol_watch *watch;
+};
+
+/* A buffer that grows while a request's JSON is written. */
+struct text {
+	char *bytes;
+	size_t length;
+	size_t room;
+};
+
+static int test_failures;
+static const char *binary_long;
+static const char *binary_short;
+static const char *binary_cut;
+static const char *acct_binary;
+static const char *homes_dir;
+static unsigned service_port;
+static unsigned control_port;
+static const char *ca_file;
+static const char *daemon_log;
+static unsigned world_count;
+
+static void do_check(int cond, int line, const char *expr);
+static int64_t mono_ms(void);
+static void sleep_ms(int ms);
+static void mkdir_p(const char *path);
+static void text_add(struct text *text, const char *format, ...);
+static int ctrl_http(const char *method, const char *path, const char *body, char **out_body);
+static void server_change(const char *json);
+static void server_plan(const char *json);
+static void server_tokens(const char *json);
+static void server_reset(void);
+static int64_t server_requests(const char *part);
+static void acct_write(const struct world *world, const char *accounts);
+static void world_start(struct world *world, const char *binary, const char *accounts, const char *data);
+static void world_daemon(struct world *world);
+static int world_stop_daemon(struct world *world, int signal_number);
+static void world_end(struct world *world);
+static void on_watch_notify(void *context);
+static int status_of(struct world *world, const char *id, struct ol_status_account *account);
+static int wait_phase(struct world *world, const char *id, const char *phase, const char *error, int timeout_ms);
+static size_t db_count(const struct world *world, const char *id, const char *prefix);
+static int db_text(const struct world *world, const char *id, const char *key, char *value, size_t room);
+static int wait_count(const struct world *world, const char *id, const char *prefix, size_t count, int timeout_ms);
+static void item_prefix(const char *folder_id, char *prefix, size_t room);
+static void add_message(struct text *text, int *first, const char *folder, const char *id, int age);
+static char *mailbox_data(unsigned inbox, unsigned sent, unsigned projects);
+static void test_first_fill(void);
+
+static const char *const account_a =
+	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n";
+
+int
+main(
+	int argc,
+	char **argv)
+{
+	if (argc != 10) {
+		fprintf(stderr, "usage: %s LONG SHORT CUT ACCT HOMES PORT CTRL CA LOG\n", argv[0]);
+		return 2;
+	}
+	binary_long = argv[1];
+	binary_short = argv[2];
+	binary_cut = argv[3];
+	acct_binary = argv[4];
+	homes_dir = argv[5];
+	service_port = (unsigned)atoi(argv[6]);
+	control_port = (unsigned)atoi(argv[7]);
+	ca_file = argv[8];
+	daemon_log = argv[9];
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	(void)setvbuf(stdout, NULL, _IOLBF, 0);
+
+	test_first_fill();
+
+	if (test_failures != 0) {
+		printf("mail-daemon: FAIL (%d)\n", test_failures);
+		return 1;
+	}
+	printf("mail-daemon: all tests passed\n");
+	return 0;
+}
+
+/* The inbox, the sent items and a folder of the user's are read; the latter only when it is in front. */
+static void
+test_first_fill(void)
+{
+	struct world world;
+	struct ol_status_account account;
+	char inbox[MB_KEY_ROOM];
+	char sent[MB_KEY_ROOM];
+	char projects[MB_KEY_ROOM];
+	char *data;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	item_prefix("F-SENT", sent, sizeof(sent));
+	item_prefix("F-PROJ", projects, sizeof(projects));
+	data = mailbox_data(120U, 3U, 5U);
+	world_start(&world, binary_long, account_a, data);
+	free(data);
+
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(wait_count(&world, ID_A, inbox, 120U, 10000));
+	CHECK(wait_count(&world, ID_A, sent, 3U, 10000));
+	CHECK(db_count(&world, ID_A, "k/folder/") == 3U);
+	CHECK(db_count(&world, ID_A, projects) == 0U);
+	CHECK(status_of(&world, ID_A, &account) == 1);
+	CHECK(account.error[0] == '\0');
+
+	world_end(&world);
+	printf("D1 done\n");
+}
+
+static void
+do_check(
+	int cond,
+	int line,
+	const char *expr)
+{
+	if (cond != 0)
+		return;
+	test_failures++;
+	printf("FAIL line %d: %s\n", line, expr);
+}
+
+static int64_t
+mono_ms(void)
+{
+	struct timespec ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void
+sleep_ms(
+	int ms)
+{
+	(void)poll(NULL, 0, ms);
+}
+
+/* Makes a directory and what leads to it. */
+static void
+mkdir_p(
+	const char *path)
+{
+	char copy[512];
+	char *slash;
+
+	(void)snprintf(copy, sizeof(copy), "%s", path);
+	for (slash = copy + 1; *slash != '\0'; slash++) {
+		if (*slash != '/')
+			continue;
+		*slash = '\0';
+		(void)mkdir(copy, 0700);
+		*slash = '/';
+	}
+	(void)mkdir(copy, 0700);
+}
+
+/* Appends formatted text to a growing buffer. */
+static void
+text_add(
+	struct text *text,
+	const char *format,
+	...)
+{
+	va_list arguments;
+	char piece[1024];
+	char *grown;
+	int length;
+
+	va_start(arguments, format);
+	length = vsnprintf(piece, sizeof(piece), format, arguments);
+	va_end(arguments);
+	if (length < 0 || (size_t)length >= sizeof(piece))
+		abort();
+	while (text->length + (size_t)length + 1U > text->room) {
+		text->room = text->room * 2U + 4096U;
+		grown = realloc(text->bytes, text->room);
+		if (grown == NULL)
+			abort();
+		text->bytes = grown;
+	}
+	memcpy(text->bytes + text->length, piece, (size_t)length + 1U);
+	text->length += (size_t)length;
+}
+
+/* Asks the fake service's control port; the answer's body is the caller's. */
+static int
+ctrl_http(
+	const char *method,
+	const char *path,
+	const char *body,
+	char **out_body)
+{
+	struct sockaddr_in address;
+	char head[512];
+	struct text reply;
+	char piece[4096];
+	const char *start;
+	size_t length;
+	size_t done;
+	ssize_t got;
+	int fd;
+
+	if (out_body != NULL)
+		*out_body = NULL;
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return -1;
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address.sin_port = htons((uint16_t)control_port);
+	if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {
+		(void)close(fd);
+		return -1;
+	}
+	length = body != NULL ? strlen(body) : 0U;
+	(void)snprintf(head, sizeof(head),
+		"%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+		method, path, length);
+	if (write(fd, head, strlen(head)) != (ssize_t)strlen(head))
+		abort();
+	done = 0U;
+	while (done < length) {
+		got = write(fd, body + done, length - done);
+		if (got <= 0)
+			abort();
+		done += (size_t)got;
+	}
+	memset(&reply, 0, sizeof(reply));
+	for (;;) {
+		got = read(fd, piece, sizeof(piece) - 1U);
+		if (got <= 0)
+			break;
+		piece[got] = '\0';
+		while (reply.length + (size_t)got + 1U > reply.room) {
+			reply.room = reply.room * 2U + 8192U;
+			reply.bytes = realloc(reply.bytes, reply.room);
+			if (reply.bytes == NULL)
+				abort();
+		}
+		memcpy(reply.bytes + reply.length, piece, (size_t)got + 1U);
+		reply.length += (size_t)got;
+	}
+	(void)close(fd);
+	if (out_body != NULL && reply.bytes != NULL) {
+		start = strstr(reply.bytes, "\r\n\r\n");
+		if (start != NULL)
+			*out_body = strdup(start + 4);
+	}
+	free(reply.bytes);
+	return 0;
+}
+
+static void
+server_change(
+	const char *json)
+{
+	CHECK(ctrl_http("POST", "/change", json, NULL) == 0);
+}
+
+static void
+server_plan(
+	const char *json)
+{
+	CHECK(ctrl_http("POST", "/plan", json, NULL) == 0);
+}
+
+static void
+server_tokens(
+	const char *json)
+{
+	CHECK(ctrl_http("POST", "/tokens", json, NULL) == 0);
+}
+
+static void
+server_reset(void)
+{
+	CHECK(ctrl_http("POST", "/reset", "{}", NULL) == 0);
+}
+
+/* The requests the service has had whose "METHOD path" holds part. */
+static int64_t
+server_requests(
+	const char *part)
+{
+	struct mj_value *root;
+	struct mj_value *counts;
+	struct mj_value *entry;
+	char *body;
+	int64_t total;
+
+	body = NULL;
+	root = NULL;
+	total = 0;
+	if (ctrl_http("GET", "/stats", NULL, &body) != 0 || body == NULL)
+		return -1;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return -1;
+	}
+	free(body);
+	counts = ol_json_object(root, "counts");
+	if (counts != NULL) {
+		for (entry = counts->child; entry != NULL; entry = entry->next) {
+			if (entry->key != NULL && strstr(entry->key, part) != NULL && entry->text != NULL)
+				total += strtoll(entry->text, NULL, 10);
+		}
+	}
+	mj_free(root);
+	return total;
+}
+
+static void
+acct_write(
+	const struct world *world,
+	const char *accounts)
+{
+	FILE *file;
+
+	file = fopen(world->acct_file, "w");
+	if (file == NULL)
+		abort();
+	fputs(accounts, file);
+	fclose(file);
+}
+
+/* Loads the service's data, starts the account daemon and mailsync, and watches it. */
+static void
+world_start(
+	struct world *world,
+	const char *binary,
+	const char *accounts,
+	const char *data)
+{
+	static const char *const kinds[1] = { "mail" };
+	struct stat status;
+	size_t need;
+	char *load;
+	pid_t pid;
+	int at;
+
+	memset(world, 0, sizeof(*world));
+	world->binary = binary;
+	world_count++;
+	(void)snprintf(world->home, sizeof(world->home), "%s/%u", homes_dir, world_count);
+	(void)snprintf(world->acct_sock, sizeof(world->acct_sock), "%s/a%u.sock", homes_dir, world_count);
+	(void)snprintf(world->acct_file, sizeof(world->acct_file), "%s/a%u.txt", homes_dir, world_count);
+	mkdir_p(world->home);
+	acct_write(world, accounts);
+
+	/* The service's data, with no plan and every token good. */
+	need = strlen(data) + 32U;
+	load = malloc(need);
+	if (load == NULL)
+		abort();
+	(void)snprintf(load, need, "{\"op\":\"load\",\"data\":%s}", data);
+	server_change(load);
+	free(load);
+	server_plan("{\"rules\":[]}");
+	server_tokens("{\"valid\":null,\"reject\":[]}");
+	server_reset();
+
+	pid = fork();
+	if (pid == 0) {
+		execl(acct_binary, acct_binary, "-s", world->acct_sock, "-f", world->acct_file, (char *)NULL);
+		_exit(127);
+	}
+	world->acct = pid;
+	for (at = 0; at < 100; at++) {
+		if (stat(world->acct_sock, &status) == 0)
+			break;
+		sleep_ms(20);
+	}
+	world_daemon(world);
+	(void)setenv("HOME", world->home, 1);
+	CHECK(ol_watch_open(kinds, 1U, "test", on_watch_notify, NULL, &world->watch) == 0);
+}
+
+/* Starts mailsync, its log going to the daemon's log file. */
+static void
+world_daemon(
+	struct world *world)
+{
+	char base[64];
+	pid_t pid;
+	int fd;
+
+	pid = fork();
+	if (pid == 0) {
+		(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u/v1.0", service_port);
+		(void)setenv("HOME", world->home, 1);
+		(void)setenv("KL_ACCOUNTD_SOCKET", world->acct_sock, 1);
+		(void)setenv("MAIL_TEST_BASE", base, 1);
+		(void)setenv("MAIL_TEST_HOST", "127.0.0.1", 1);
+		(void)setenv("MAIL_TEST_CA", ca_file, 1);
+		(void)unsetenv("WAYLAND_DISPLAY");
+		(void)unsetenv("WAYLAND_SOCKET");
+		fd = open(daemon_log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+		if (fd >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execl(world->binary, world->binary, (char *)NULL);
+		_exit(127);
+	}
+	world->daemon = pid;
+}
+
+/* Stops mailsync; the milliseconds it took, or -1 when it did not end by itself in 5 s. */
+static int
+world_stop_daemon(
+	struct world *world,
+	int signal_number)
+{
+	int64_t start;
+	int status;
+	pid_t done;
+
+	if (world->daemon <= 0)
+		return 0;
+	start = mono_ms();
+	(void)kill(world->daemon, signal_number);
+	for (;;) {
+		done = waitpid(world->daemon, &status, WNOHANG);
+		if (done == world->daemon)
+			break;
+		if (mono_ms() - start >= 5000) {
+			(void)kill(world->daemon, SIGKILL);
+			(void)waitpid(world->daemon, &status, 0);
+			world->daemon = 0;
+			return -1;
+		}
+		sleep_ms(10);
+	}
+	world->daemon = 0;
+	return (int)(mono_ms() - start);
+}
+
+static void
+world_end(
+	struct world *world)
+{
+	if (world->watch != NULL)
+		ol_watch_close(world->watch);
+	CHECK(world_stop_daemon(world, SIGTERM) >= 0);
+	if (world->acct > 0) {
+		(void)kill(world->acct, SIGTERM);
+		(void)waitpid(world->acct, NULL, 0);
+	}
+}
+
+static void
+on_watch_notify(
+	void *context)
+{
+	(void)context;
+}
+
+/* 1 and the account's status when the daemon tells it. */
+static int
+status_of(
+	struct world *world,
+	const char *id,
+	struct ol_status_account *account)
+{
+	struct ol_status status;
+	size_t at;
+
+	(void)ol_watch_get(world->watch, 0U, &status);
+	if (status.running == 0)
+		return 0;
+	for (at = 0U; at < status.count; at++) {
+		if (strcmp(status.accounts[at].id, id) != 0)
+			continue;
+		*account = status.accounts[at];
+		return 1;
+	}
+	return 0;
+}
+
+/* Waits until the account is in the phase (with a time of its last sync) and, when given, the error. */
+static int
+wait_phase(
+	struct world *world,
+	const char *id,
+	const char *phase,
+	const char *error,
+	int timeout_ms)
+{
+	struct ol_status_account account;
+	int64_t end;
+	int found;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		found = status_of(world, id, &account);
+		if (found != 0 && strcmp(account.phase, phase) == 0 &&
+		    (strcmp(phase, "idle") != 0 || account.last > 0) &&
+		    (error == NULL || strcmp(account.error, error) == 0))
+			return 1;
+		if (mono_ms() >= end) {
+			if (found != 0)
+				printf("phase %s error %s, wanted %s\n", account.phase, account.error, phase);
+			return 0;
+		}
+		sleep_ms(20);
+	}
+}
+
+/* The records of the account's table under prefix, read the way the window reads them. */
+static size_t
+db_count(
+	const struct world *world,
+	const char *id,
+	const char *prefix)
+{
+	char path[600];
+	struct ol_db *db;
+	size_t count;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/%s/data.db", world->home, id);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return 0U;
+	count = ol_db_count(db, prefix);
+	ol_db_close(db);
+	return count;
+}
+
+/* 1 and the record's value when the table has key. */
+static int
+db_text(
+	const struct world *world,
+	const char *id,
+	const char *key,
+	char *value,
+	size_t room)
+{
+	char path[600];
+	struct ol_db *db;
+	void *bytes;
+	size_t length;
+	int error;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/%s/data.db", world->home, id);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return 0;
+	bytes = NULL;
+	length = 0U;
+	error = ol_db_get(db, key, &bytes, &length);
+	ol_db_close(db);
+	if (error != 0)
+		return 0;
+	(void)snprintf(value, room, "%s", (const char *)bytes);
+	free(bytes);
+	return 1;
+}
+
+static int
+wait_count(
+	const struct world *world,
+	const char *id,
+	const char *prefix,
+	size_t count,
+	int timeout_ms)
+{
+	int64_t end;
+	size_t have;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		have = db_count(world, id, prefix);
+		if (have == count)
+			return 1;
+		if (mono_ms() >= end) {
+			printf("%zu records, wanted %zu\n", have, count);
+			return 0;
+		}
+		sleep_ms(50);
+	}
+}
+
+/* The prefix of the items of a folder, "i/<stream>/". */
+static void
+item_prefix(
+	const char *folder_id,
+	char *prefix,
+	size_t room)
+{
+	char stream[MB_STREAM_ROOM];
+
+	CHECK(mb_stream(folder_id, stream) == 0);
+	(void)snprintf(prefix, room, "i/%s/", stream);
+}
+
+/* One message of the fake, age seconds old. */
+static void
+add_message(
+	struct text *text,
+	int *first,
+	const char *folder,
+	const char *id,
+	int age)
+{
+	long long date;
+
+	date = (long long)time(NULL) - age;
+	text_add(text, "%s{\"id\":\"%s\",\"folder\":\"%s\",\"subject\":\"SECRET_SUBJECT_91 %s\","
+		"\"from\":[\"Writer\",\"secret93@example.com\"],\"to\":[[\"Me\",\"secret93@example.com\"]],"
+		"\"date\":%lld,\"read\":false,\"mid\":\"<%s@example.com>\",\"preview\":\"words of %s\"}",
+		*first != 0 ? "" : ",", id, folder, id, date, id, id);
+	*first = 0;
+}
+
+/* The inbox, the sent items, and a folder of the user's with mail in it. */
+static char *
+mailbox_data(
+	unsigned inbox,
+	unsigned sent,
+	unsigned projects)
+{
+	struct text text;
+	char id[32];
+	unsigned at;
+	int first;
+
+	memset(&text, 0, sizeof(text));
+	text_add(&text, "{\"mail_page\":100,\"folders\":["
+		"{\"id\":\"F-INBOX\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"unread\":2},"
+		"{\"id\":\"F-SENT\",\"name\":\"Sent\",\"well_known\":\"sentitems\",\"unread\":0},"
+		"{\"id\":\"F-PROJ\",\"name\":\"SECRET_FOLDER_92\",\"unread\":5}"
+		"],\"messages\":[");
+	first = 1;
+	for (at = 0U; at < inbox; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		add_message(&text, &first, "F-INBOX", id, (int)at + 60);
+	}
+	for (at = 0U; at < sent; at++) {
+		(void)snprintf(id, sizeof(id), "OUT%04u", at);
+		add_message(&text, &first, "F-SENT", id, (int)at + 60);
+	}
+	for (at = 0U; at < projects; at++) {
+		(void)snprintf(id, sizeof(id), "PR%04u", at);
+		add_message(&text, &first, "F-PROJ", id, (int)at + 60);
+	}
+	text_add(&text, "]}");
+	return text.bytes;
+}
