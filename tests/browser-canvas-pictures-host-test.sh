@@ -50,7 +50,7 @@ function picture(w, h, seed, step) {
 function url(w, h, seed) {
   var c = document.createElement('canvas');
   c.width = w; c.height = h;
-  paint(c.getContext('2d'), w, h, seed, 6);
+  paint(c.getContext('2d', { willReadFrequently: true }), w, h, seed, 6);
   return c.toDataURL();
 }
 function canvas(w, h, options) {
