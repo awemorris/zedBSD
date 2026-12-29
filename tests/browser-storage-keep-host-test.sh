@@ -408,6 +408,19 @@ def test_mode000_preserved():
 
 
 # Test 3: Slow disk (RATE=10 and RATE=30) with LS=2000000 NN=40 keeps new value and preserves cache files.
+def preload_with_asan(slow_so):
+    try:
+        out = subprocess.check_output(["ldd", BROWSER], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return slow_so
+    for line in out.splitlines():
+        if "libasan.so" in line and "=>" in line:
+            parts = line.split("=>", 1)[1].strip().split()
+            if parts and os.path.exists(parts[0]):
+                return parts[0] + ":" + slow_so
+    return slow_so
+
+
 def test_slow_disk(rate):
     home = os.path.join(WORK, f"home-slow-{rate}")
     store_root = os.path.join(home, "data", "keiland", "browser")
@@ -439,7 +452,7 @@ def test_slow_disk(rate):
                         "/check": (check_page, "text/html", "no-store")}, told)
     port = srv.server_port
     try:
-        extra = {"LD_PRELOAD": SLOW_SO, "RATE": str(rate)}
+        extra = {"LD_PRELOAD": preload_with_asan(SLOW_SO), "RATE": str(rate)}
         rc1, log1 = run_browser(home, f"slow-{rate}-1", f"http://127.0.0.1:{port}/", 9000, extra_env=extra, timeout_s=120)
         cache_unlinks = [line for line in log1.splitlines() if line.startswith("UNLINK ") and "cache/" in line]
         cache_dir = os.path.join(store_root, "cache")
