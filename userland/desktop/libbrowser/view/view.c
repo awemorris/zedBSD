@@ -9751,7 +9751,8 @@ view_keep(
 	 * more script, so it goes without its unload.
 	 */
 	stopped = bind_window_was_terminated(page->window);
-	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page)) {
+	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
+	    bind_windows_event_sources(page->window, page->windows)) {
 		if (!stopped) {
 			(void)page_unload(page);
 			view_left_hold(view, page, index);

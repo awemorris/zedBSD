@@ -755,6 +755,31 @@ bind_windows_retire(
 	}
 }
 
+/*
+ * Tells whether an EventSource that is not closed is in the host's own window
+ * or in a window of its list that is not detached.
+ */
+int
+bind_windows_event_sources(
+	const struct bind_window *own,
+	const struct bind_window *windows)
+{
+	const struct bind_window *window;
+
+	/* The host's own window first. */
+	if (own != NULL && !own->detached && own->event_sources != 0U)
+		return 1;
+
+	/* Then the windows of its frames. */
+	for (window = windows; window != NULL; window = window->list_next) {
+		if (!window->detached && window->event_sources != 0U)
+			return 1;
+	}
+
+	/* Succeeded: none is open. */
+	return 0;
+}
+
 /* Takes a window off its host's list, when it is on one. */
 static void
 window_unlist(

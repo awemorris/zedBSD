@@ -465,6 +465,8 @@ struct bind_request {
 	bind_request_sent sent;
 	int preflight;
 	int keepalive;
+	/* An EventSource's request: its Last-Event-ID is the browser's header (no preflight), and a refused head ends it at once. */
+	int event_source;
 	int blob;
 	const unsigned char *blob_bytes;
 	size_t blob_length;
@@ -1422,6 +1424,9 @@ void bind_window_destroy(struct bind_window *window);
 void bind_window_detach(struct bind_window *window);
 /* Ends a host's own window and every other on its list (bind_host.windows), as it goes before their heap: they stay as detached windows that ask no host. */
 void bind_windows_retire(struct bind_window *own, struct bind_window **windows);
+
+/* Whether an open EventSource is in a host's own window or in a live window of its list (bind_host.windows). */
+int bind_windows_event_sources(const struct bind_window *own, const struct bind_window *windows);
 
 /* Whether a live window of a host's list (bind_host.windows) has a listener, a handler or its body's attribute for beforeunload (handler.c). */
 int bind_windows_hear_unload(struct bind_window *windows);

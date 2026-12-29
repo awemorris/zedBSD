@@ -184,6 +184,8 @@ struct script_access {
 	int credentials;
 	int redirect;
 	int cache;
+	/* An EventSource's request. */
+	int event_source;
 	char origin[SCRIPT_ORIGIN_MAX];
 	/* The site for cookies of a frame's document that makes the request ("": the page's). */
 	char site[SCRIPT_ORIGIN_MAX];
@@ -432,7 +434,7 @@ static int script_no_cors_lines(const char *lines, struct wb_buffer *out);
 static int script_name_equal(const char *left, const char *right, size_t length);
 static int script_lines_joined(const char *lines, const char *line, size_t name_length, struct wb_buffer *out);
 static int script_lines_repeat(const char *lines, const char *line, size_t name_length);
-static int script_preflight_names(const char *lines, struct wb_buffer *names);
+static int script_preflight_names(const char *lines, int event_source, struct wb_buffer *names);
 static int script_preflight_lines(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, struct wb_buffer *out);
 static int script_cors_method_listed(const char *method, const char *list, size_t list_length);
 static int script_preflight_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, const struct net_response *response);
@@ -2435,6 +2437,7 @@ script_access_start(
 	}
 	access->mode = request->mode;
 	access->preflight = request->preflight != 0;
+	access->event_source = request->event_source != 0;
 	access->redirect = request->redirect;
 	/* The BIND_CACHE_* and the NET_CACHE_* modes have the same values. */
 	access->cache = request->cache;
@@ -3078,11 +3081,12 @@ script_no_cors_lines(
  * Writes into names the CORS-unsafe request-header names of a script's header lines (each "Name: value" ending in
  * CR LF; NULL for none): those of the lines that are not CORS-safelisted, and those of all the safelisted ones when
  * their values together pass 1024 bytes; in lower case, sorted, each once, joined by commas ("" for none).  The
- * Referer the binding added is not the script's.  Returns 0 or ENOMEM.
+ * Referer the binding added is not the script's, nor the Last-Event-ID of an EventSource.  Returns 0 or ENOMEM.
  */
 static int
 script_preflight_names(
 	const char *lines,
+	int event_source,
 	struct wb_buffer *names)
 {
 	struct wb_buffer folded;
@@ -3119,7 +3123,8 @@ script_preflight_names(
 		length = end != NULL ? (size_t)(end - line) : strlen(line);
 		value_length = length != 0 && line[length - 1U] == '\r' ? length - 1U : length;
 		colon = memchr(line, ':', value_length);
-		if (colon != NULL && colon != line && !script_cors_listed(line, (size_t)(colon - line), "referer", 7U)) {
+		if (colon != NULL && colon != line && !script_cors_listed(line, (size_t)(colon - line), "referer", 7U) &&
+		    !(event_source && script_cors_listed(line, (size_t)(colon - line), "last-event-id", 13U))) {
 			name_length = (size_t)(colon - line);
 			token.bytes = (const char *)folded.data + (line - lines);
 			token.length = name_length;
@@ -3843,7 +3848,7 @@ script_hop_build(
 
 	/* A tainted CORS hop with an unsafe method or header, or of a request that asked for it, asks leave first. */
 	if (error == 0 && access->mode == BIND_MODE_CORS && hop->tainted) {
-		error = script_preflight_names(hop->lines, names);
+		error = script_preflight_names(hop->lines, access->event_source, names);
 		*preflight = error == 0 && (access->preflight || !script_method_safelisted(hop->method) || names->length != 0);
 	}
 
@@ -4942,6 +4947,17 @@ script_fetch_progress(
 		if (error != 0 || opaque) {
 			entry->progress_off = 1;
 			wb_buffer_release(&exposed);
+
+			/* A refused EventSource stream may never end, so it ends here with the refusal, which the console is told of. */
+			if (error != 0 && entry->access.event_source) {
+				(void)script_access_check(page, &entry->access, &entry->hop, entry->hop.location, wb_buffer_string(&progress.url),
+				    wb_buffer_string(&progress.headers), progress.headers.length, &opaque, &cors);
+				net_progress_release(&progress);
+				net_request_cancel(request);
+				entry->request = NULL;
+				script_fetch_end(entry, EACCES, 0, NULL, "", NULL, 0U, BIND_RESPONSE_BASIC);
+				return;
+			}
 			net_progress_release(&progress);
 			if (told)
 				(void)bind_checkpoint(page->window);
