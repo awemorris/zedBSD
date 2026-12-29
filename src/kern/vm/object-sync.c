@@ -2488,9 +2488,11 @@ write_dirty_pages(
 	int partly;
 	int splitting;
 	int split_wrote;
+	int split_failed_before;
 	int split_retry;
 	int stop_pass;
 	int marked_failed;
+	int batch_failed_before;
 	int last_try;
 	int first_error;
 	int error;
@@ -2539,7 +2541,9 @@ write_dirty_pages(
 	split_limit = 0;
 	split_max = 0;
 	split_wrote = 0;
+	split_failed_before = 0;
 	marked_failed = 0;
+	batch_failed_before = 0;
 	first_error = 0;
 	failing_ms = 0;
 	progress_started = clock_ticks();
@@ -2611,19 +2615,28 @@ write_dirty_pages(
 				 */
 				mark_write_failed(object, generation, batch_start, position, position, error, 0);
 				marked_failed = 1;
+
+				/* Notes a partial transfer as progress inside the split range. */
 				if (partly)
 					split_wrote = 1;
+
+				/* Leaves splitting once the entire original batch is covered. */
 				if (position >= split_end) {
 					splitting = 0;
+
+					/*
+					 * Not one page of the split range could be
+					 * written: lift write_limit on the rest of
+					 * the pass once, and stop only on a first-time
+					 * failure so previously failed hole groups can
+					 * advance in a single pass.
+					 */
 					if (!split_wrote) {
-						/*
-						 * Not one page of the split range could be
-						 * written: lift write_limit on the rest of
-						 * the pass once and stop the pass as an
-						 * unsplit ENOSPC does.
-						 */
 						mark_write_failed(object, generation, split_end, split_end, last_end, error, 0);
-						stop_pass = 1;
+
+						/* Stops on a first-time all-hole batch; advances on a repeated one. */
+						if (!split_failed_before)
+							stop_pass = 1;
 					}
 				}
 			} else {
@@ -2654,13 +2667,16 @@ write_dirty_pages(
 				/*
 				 * Stops at a failure that is not of these bytes alone, except
 				 * past a batch of which a part was taken before the volume or
-				 * a quota ran out of room: the batches behind it may have
-				 * their blocks already.  A pass may go on only past a batch
-				 * whose pages are marked as failed, as the release of the
-				 * pages cleans every unmarked one before written_end.
+				 * a quota ran out of room (the batches behind it may have
+				 * their blocks already), or past a batch whose leading page
+				 * already failed in an earlier pass (scattered holes advance
+				 * together).  A pass may go on only past a batch whose pages
+				 * are marked as failed, as the release of the pages cleans
+				 * every unmarked one before written_end.
 				 */
 				if (error != EIO && error != EFBIG &&
-				    !(partly && (error == ENOSPC || error == EDQUOT)))
+				    !((partly || batch_failed_before) &&
+				      (error == ENOSPC || error == EDQUOT)))
 					stop_pass = 1;
 			}
 
@@ -2711,6 +2727,7 @@ write_dirty_pages(
 					split_end = position;
 					split_max = (unsigned)batch_pages;
 					split_wrote = 0;
+					split_failed_before = batch_failed_before;
 				}
 				split_limit = (unsigned)(batch_pages / 2U);
 
@@ -2783,6 +2800,11 @@ write_dirty_pages(
 		stored = 0;
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
 			stored = 1;
+
+		/* Remembers whether the leading page already failed in an earlier pass. */
+		batch_failed_before = 0;
+		if (page->write_failures != 0)
+			batch_failed_before = 1;
 
 		/* Limits the batch to what a write that failed before allows. */
 		most = (unsigned)(capacity / PAGE_SIZE);
