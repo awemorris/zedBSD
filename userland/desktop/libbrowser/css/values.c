@@ -315,6 +315,7 @@ static const struct values_name values_names[] = {
 	{ "color-scheme", CSS_PROP_COLOR_SCHEME },
 	{ "list-style-type", CSS_PROP_LIST_STYLE_TYPE },
 	{ "list-style-position", CSS_PROP_LIST_STYLE_POSITION },
+	{ "list-style-image", CSS_PROP_LIST_STYLE_IMAGE },
 	{ "top", CSS_PROP_TOP },
 	{ "right", CSS_PROP_RIGHT },
 	{ "bottom", CSS_PROP_BOTTOM },
@@ -1995,6 +1996,7 @@ static int values_offset_path(struct css_parse *parse, const struct css_token *t
 static int values_offset(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
+static int values_list_style_shorthand(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -2553,7 +2555,6 @@ css_parse_property(
 	struct css_value value;
 	int error;
 	int first;
-	int position;
 	int wide;
 	int too_deep;
 
@@ -2676,26 +2677,7 @@ css_parse_property(
 	case SHORT_TEXT_EMPHASIS:
 		return values_text_emphasis(parse, tokens, count, out, out_count);
 	case SHORT_LIST_STYLE:
-		position = 0;
-		for (first = 0; first < (int)count; first++) {
-			error = values_single(parse, CSS_PROP_LIST_STYLE_POSITION, &tokens[first], 1, &value);
-			if (error == 0) {
-				values_add(out, out_count, CSS_PROP_LIST_STYLE_POSITION, &value);
-				position = 1;
-			}
-		}
-		for (first = 0; first < (int)count; first++) {
-			error = values_single(parse, CSS_PROP_LIST_STYLE_TYPE, &tokens[first], 1, &value);
-			if (error == 0) {
-				values_add(out, out_count, CSS_PROP_LIST_STYLE_TYPE, &value);
-				return 0;
-			}
-		}
-
-		/* A list style without a type keeps the type. */
-		if (position)
-			return 0;
-		return EINVAL;
+		return values_list_style_shorthand(parse, tokens, count, out, out_count);
 	case SHORT_FONT:
 		return css_parse_font(parse, tokens, count, out, out_count);
 	case SHORT_FONT_VARIANT: {
@@ -8814,8 +8796,8 @@ values_single(
 		break;
 	}
 
-	/* A border image's source is one image, read in the background's grammar. */
-	if (property == CSS_PROP_BORDER_IMAGE_SOURCE) {
+	/* A border image's source and a list style's image are one image, read in the background's grammar. */
+	if (property == CSS_PROP_BORDER_IMAGE_SOURCE || property == CSS_PROP_LIST_STYLE_IMAGE) {
 		if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) != count)
 			return EINVAL;
 		property = CSS_PROP_BACKGROUND_IMAGE;
@@ -11334,6 +11316,142 @@ values_components(
 	return made;
 }
 
+/*
+ * Parses the list-style shorthand: a position, an image and a type, in any
+ * order; a longhand left out takes its initial value, and none stands for
+ * whichever of the image and the type is not otherwise given (both, when
+ * neither is).  A type this engine does not draw (a counter style's name, a
+ * string, symbols()) leaves the type as it was.
+ */
+static int
+values_list_style_shorthand(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value position;
+	struct css_value image;
+	struct css_value type;
+	struct css_value value;
+	size_t starts[4];
+	size_t lengths[4];
+	size_t components;
+	size_t index;
+	const struct css_token *first;
+	int have_position;
+	int have_image;
+	int have_type;
+	int unknown_type;
+	int nones;
+	int named;
+	int error;
+
+	/* At most one of each. */
+	components = values_components(tokens, count, starts, lengths, 4U);
+	if (components == 0 || components > 3U)
+		return EINVAL;
+
+	/* Each component is a position, none, an image or a type. */
+	have_position = 0;
+	have_image = 0;
+	have_type = 0;
+	unknown_type = 0;
+	nones = 0;
+	for (index = 0; index < components; index++) {
+		first = &tokens[starts[index]];
+
+		/* none is given to the image or the type afterwards. */
+		named = css_ident_equal(first, "none");
+		if (named && lengths[index] == 1) {
+			nones++;
+			continue;
+		}
+
+		/* inside or outside. */
+		error = values_single(parse, CSS_PROP_LIST_STYLE_POSITION, first, lengths[index], &value);
+		if (error == 0) {
+			if (have_position)
+				return EINVAL;
+			position = value;
+			have_position = 1;
+			continue;
+		}
+
+		/* A url(), a gradient or image-set(). */
+		named = first->type == CSS_TOKEN_FUNCTION && css_ident_equal(first, "symbols");
+		if (first->type == CSS_TOKEN_URL || (first->type == CSS_TOKEN_FUNCTION && !named)) {
+			error = values_single(parse, CSS_PROP_LIST_STYLE_IMAGE, first, lengths[index], &value);
+			if (error != 0)
+				return error;
+			if (have_image)
+				return EINVAL;
+			image = value;
+			have_image = 1;
+			continue;
+		}
+
+		/* A type the engine draws, or the name, string or symbols() of one it does not. */
+		if (have_type || unknown_type)
+			return EINVAL;
+		error = values_single(parse, CSS_PROP_LIST_STYLE_TYPE, first, lengths[index], &value);
+		if (error == 0) {
+			type = value;
+			have_type = 1;
+		} else if (first->type == CSS_TOKEN_IDENT || first->type == CSS_TOKEN_STRING || named) {
+			unknown_type = 1;
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* none takes what is left: the image, then the type; one alone is both. */
+	if (nones == 1 && !have_image && !have_type && !unknown_type)
+		nones = 2;
+	if (nones > 0 && !have_image) {
+		memset(&image, 0, sizeof(image));
+		image.kind = CSS_VALUE_KEYWORD;
+		have_image = 1;
+		nones--;
+	}
+	if (nones > 0 && !have_type && !unknown_type) {
+		memset(&type, 0, sizeof(type));
+		type.kind = CSS_VALUE_KEYWORD;
+		type.keyword = CSS_LIST_NONE;
+		have_type = 1;
+		nones--;
+	}
+	if (nones > 0)
+		return EINVAL;
+
+	/* A type that is not drawn alone says nothing this engine can use. */
+	if (unknown_type && !have_position && !have_image)
+		return EINVAL;
+
+	/* The longhands left out are initial: outside, none and disc. */
+	if (!have_position) {
+		memset(&position, 0, sizeof(position));
+		position.kind = CSS_VALUE_KEYWORD;
+	}
+	if (!have_image) {
+		memset(&image, 0, sizeof(image));
+		image.kind = CSS_VALUE_KEYWORD;
+	}
+	if (!have_type) {
+		memset(&type, 0, sizeof(type));
+		type.kind = CSS_VALUE_KEYWORD;
+		type.keyword = CSS_LIST_DISC;
+	}
+
+	/* The declarations. */
+	values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, &position);
+	values_add(out, made, CSS_PROP_LIST_STYLE_IMAGE, &image);
+	if (!unknown_type)
+		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, &type);
+	return 0;
+}
+
 /* Parses a four-sided shorthand (margin, padding, border-width/style/color). */
 static int
 values_four(
@@ -12313,6 +12431,7 @@ values_wide_keyword(
 		return;
 	case SHORT_LIST_STYLE:
 		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);
+		values_add(out, made, CSS_PROP_LIST_STYLE_IMAGE, value);
 		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, value);
 		return;
 	case SHORT_FLEX:

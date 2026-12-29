@@ -8041,6 +8041,9 @@ cascade_compute(
 		style->visibility_collapse = parent->visibility_collapse;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		style->list_style_image = parent->list_style_image;
+		style->list_style_gradient = parent->list_style_gradient;
+		style->list_style_density = parent->list_style_density;
 		if ((parent->flex_keywords & 0x4000000u) != 0U) {
 			style->justify_items = parent->justify_items;
 			style->flex_keywords |= 0x4000000u;
@@ -9390,6 +9393,7 @@ css_initial_style(
 	style->overflow_wrap = CSS_OVERFLOW_WRAP_NORMAL;
 	style->cursor = CSS_CURSOR_AUTO;
 	style->list_style = CSS_LIST_DISC;
+	style->list_style_density = 1.0f;
 	style->z_index_auto = 1;
 
 	/* The flexible box's initial values that are not zero. */
@@ -24784,6 +24788,7 @@ cascade_apply(
 		    property == CSS_PROP_BORDER_COLLAPSE ||
 		    property == CSS_PROP_CAPTION_SIDE ||
 		    property == CSS_PROP_LIST_STYLE_TYPE ||
+		    property == CSS_PROP_LIST_STYLE_IMAGE ||
 		    property == CSS_PROP_QUOTES ||
 		    property == CSS_PROP_LIST_STYLE_POSITION)
 			inherited = 1;
@@ -25606,6 +25611,18 @@ cascade_apply(
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = value->color == CSS_CURRENT_COLOR;
 		style->text_decoration_color = value->color;
+		break;
+	case CSS_PROP_LIST_STYLE_IMAGE:
+		style->list_style_image = NULL;
+		style->list_style_gradient = NULL;
+		style->list_style_density = 1.0f;
+		if (value->kind == CSS_VALUE_URL) {
+			style->list_style_image = value->url;
+			if (value->number > 0.0f)
+				style->list_style_density = value->number;
+		}
+		if (value->kind == CSS_VALUE_GRADIENT)
+			style->list_style_gradient = cascade_gradient(engine, value->gradient, style->font_size);
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = value->keyword;
@@ -26943,6 +26960,11 @@ cascade_inherit(
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = parent->text_decoration_current_color;
 		style->text_decoration_color = parent->text_decoration_color;
+		break;
+	case CSS_PROP_LIST_STYLE_IMAGE:
+		style->list_style_image = parent->list_style_image;
+		style->list_style_gradient = parent->list_style_gradient;
+		style->list_style_density = parent->list_style_density;
 		break;
 	case CSS_PROP_LIST_STYLE_TYPE:
 		style->list_style = parent->list_style;

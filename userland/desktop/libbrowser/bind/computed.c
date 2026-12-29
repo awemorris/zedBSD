@@ -111,6 +111,7 @@ enum computed_property {
 	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
+	COMPUTED_LIST_STYLE_IMAGE,
 	COMPUTED_LIST_STYLE_POSITION,
 	COMPUTED_BORDER_COLLAPSE,
 	COMPUTED_CAPTION_SIDE,
@@ -559,7 +560,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "transform-style", "flat" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
-	{ "list-style-image", "none" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -778,6 +778,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
+	{ "list-style-image", COMPUTED_LIST_STYLE_IMAGE },
 	{ "list-style-position", COMPUTED_LIST_STYLE_POSITION },
 	{ "border-collapse", COMPUTED_BORDER_COLLAPSE },
 	{ "caption-side", COMPUTED_CAPTION_SIDE },
@@ -2249,6 +2250,7 @@ static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "border-inline-end", 3, { "border-inline-end-width", "border-inline-end-style", "border-inline-end-color" } },
 	{ "border-block-start", 3, { "border-block-start-width", "border-block-start-style", "border-block-start-color" } },
 	{ "border-block-end", 3, { "border-block-end-width", "border-block-end-style", "border-block-end-color" } },
+	{ "list-style", 3, { "list-style-position", "list-style-image", "list-style-type" } },
 	{ NULL, 0, { NULL } }
 };
 
@@ -5573,6 +5575,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_LIST_STYLE_TYPE:
 		error = computed_name(computed_list_styles, 7, style->list_style, out);
+		break;
+	case COMPUTED_LIST_STYLE_IMAGE:
+		/* A gradient, the URL in quotes, or none. */
+		if (style->list_style_gradient != NULL)
+			error = computed_gradient(style->list_style_gradient, out);
+		else if (style->list_style_image != NULL)
+			error = computed_write_url(style->list_style_image, out);
+		else
+			error = computed_ascii("none", out);
 		break;
 	case COMPUTED_LIST_STYLE_POSITION:
 		error = computed_name(computed_list_positions, 2, style->list_style_inside, out);

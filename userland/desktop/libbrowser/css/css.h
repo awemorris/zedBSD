@@ -2417,6 +2417,14 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
+	/*
+	 * list-style-image: the URL as written (an atom; NULL for none) with how
+	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
+	 * engine's arena).  A marker shows it in place of its characters.
+	 */
+	struct vm_string *list_style_image;
+	const struct css_gradient *list_style_gradient;
+	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
 
