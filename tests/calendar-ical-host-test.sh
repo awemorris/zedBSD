@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds tests/calendar-ical-host-test.c over Calendar's iCalendar core
-# (userland/desktop/calendar/core/ical.c) and runs it under AddressSanitizer
-# and UndefinedBehaviorSanitizer.
+# Builds and runs tests/calendar-ical-host-test.c against Calendar's iCalendar
+# core (userland/desktop/calendar/core/ical.c) under AddressSanitizer and
+# UndefinedBehaviorSanitizer, including an OOM injection pass.
 #
 #   sh tests/calendar-ical-host-test.sh [OUTDIR]
 #
@@ -22,4 +22,11 @@ $CC -std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror \
 	"$ROOT/userland/desktop/calendar/core/ical.c" \
 	-o "$OUT/calendar-ical-host-test" || exit 2
 
+$CC -std=c11 -D_DEFAULT_SOURCE -DTEST_OOM_MODE -g -O1 -Wall -Wextra -Werror \
+	-fsanitize=address,undefined -fno-sanitize-recover=all \
+	-I"$ROOT" \
+	"$ROOT/tests/calendar-ical-host-test.c" \
+	-o "$OUT/calendar-ical-oom-test" || exit 2
+
+timeout 60 "$OUT/calendar-ical-oom-test" || exit $?
 exec timeout 60 "$OUT/calendar-ical-host-test"

@@ -19,6 +19,7 @@
 #include "userland/desktop/calendar/core/ical.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -156,6 +157,7 @@ static void ics_unlink(struct ce_node *node);
 static void ics_part_stats(const struct ce_part *part, unsigned *height_out, size_t *lines_out);
 static int ics_clone_line(const struct ce_line *src, struct ce_line **out);
 static int ics_clone_part(struct ce_ics *target_ics, unsigned depth, const struct ce_part *src, struct ce_part **out);
+static int ics_utf8_step(const unsigned char *bytes, size_t *consumed);
 
 /*
  * Parses an iCalendar byte buffer into an owned tree of components and lines.
@@ -1414,6 +1416,247 @@ ce_part_remove(
 	ics_free_part(part);
 }
 
+/*
+ * Decodes an iCalendar TEXT value into a newly allocated UTF-8 string.
+ *
+ * Undoes \\, \,, \;, \n and \N escapes and replaces any ill-formed UTF-8
+ * byte sequence with U+FFFD so the returned text is always valid UTF-8.
+ */
+int
+ce_text_read(
+	const char *value,
+	char **text)
+{
+	const unsigned char *src;
+	char *out;
+	size_t in_at;
+	size_t out_len;
+	size_t consumed;
+	unsigned char byte;
+	char next_ch;
+	char decoded;
+	int valid;
+	int pass;
+
+	/* Clears output and validates required pointers. */
+	if (text != NULL)
+		*text = NULL;
+	if (value == NULL || text == NULL)
+		return EINVAL;
+
+	/* Pass 0 computes exact UTF-8 output length; pass 1 writes decoded bytes. */
+	src = (const unsigned char *)value;
+	out = NULL;
+	out_len = 0U;
+	for (pass = 0; pass < 2; pass++) {
+		if (pass == 1) {
+			out = malloc(out_len + 1U);
+			if (out == NULL)
+				return ENOMEM;
+		}
+		in_at = 0U;
+		out_len = 0U;
+		while (src[in_at] != 0U) {
+			byte = src[in_at];
+
+			/* Handles the five RFC 5545 TEXT escape sequences. */
+			if (byte == (unsigned char)'\\') {
+				next_ch = (char)src[in_at + 1U];
+				decoded = '\0';
+				if (next_ch == '\\' || next_ch == ',' || next_ch == ';')
+					decoded = next_ch;
+				else if (next_ch == 'n' || next_ch == 'N')
+					decoded = '\n';
+				if (decoded != '\0') {
+					if (out_len >= SIZE_MAX - 1U) {
+						free(out);
+						return EMSGSIZE;
+					}
+					if (out != NULL)
+						out[out_len] = decoded;
+					out_len++;
+					in_at += 2U;
+					continue;
+				}
+			}
+
+			/* Passes plain ASCII bytes directly through. */
+			if (byte < 0x80U) {
+				if (out_len >= SIZE_MAX - 1U) {
+					free(out);
+					return EMSGSIZE;
+				}
+				if (out != NULL)
+					out[out_len] = (char)byte;
+				out_len++;
+				in_at++;
+				continue;
+			}
+
+			/* Validates multi-byte UTF-8 and replaces ill-formed subparts with U+FFFD. */
+			valid = ics_utf8_step(src + in_at, &consumed);
+			if (valid != 0) {
+				if (consumed > SIZE_MAX - 1U - out_len) {
+					free(out);
+					return EMSGSIZE;
+				}
+				if (out != NULL)
+					memcpy(out + out_len, src + in_at, consumed);
+				out_len += consumed;
+			} else {
+				if (3U > SIZE_MAX - 1U - out_len) {
+					free(out);
+					return EMSGSIZE;
+				}
+				if (out != NULL) {
+					out[out_len + 0U] = (char)0xef;
+					out[out_len + 1U] = (char)0xbf;
+					out[out_len + 2U] = (char)0xbd;
+				}
+				out_len += 3U;
+			}
+			in_at += consumed;
+		}
+		if (out != NULL)
+			out[out_len] = '\0';
+	}
+	*text = out;
+
+	/* Succeeded: caller owns the decoded UTF-8 string. */
+	return 0;
+}
+
+/*
+ * Encodes plain text into an escaped iCalendar TEXT property value.
+ *
+ * Escapes backslash, comma, semicolon and LF (\n); strips CR so CRLF
+ * becomes \n and the output never contains raw line breaks.
+ */
+int
+ce_text_write(
+	const char *text,
+	char **value)
+{
+	char *out;
+	size_t in_at;
+	size_t out_len;
+	char ch;
+	int pass;
+
+	/* Clears output and validates required pointers. */
+	if (value != NULL)
+		*value = NULL;
+	if (text == NULL || value == NULL)
+		return EINVAL;
+
+	/* Pass 0 measures escaped length; pass 1 writes the escaped value. */
+	out = NULL;
+	out_len = 0U;
+	for (pass = 0; pass < 2; pass++) {
+		if (pass == 1) {
+			out = malloc(out_len + 1U);
+			if (out == NULL)
+				return ENOMEM;
+		}
+		out_len = 0U;
+		for (in_at = 0U; text[in_at] != '\0'; in_at++) {
+			ch = text[in_at];
+			if (ch == '\r')
+				continue;
+			if (ch == '\n') {
+				if (2U > SIZE_MAX - 1U - out_len) {
+					free(out);
+					return EMSGSIZE;
+				}
+				if (out != NULL) {
+					out[out_len + 0U] = '\\';
+					out[out_len + 1U] = 'n';
+				}
+				out_len += 2U;
+				continue;
+			}
+			if (ch == '\\' || ch == ',' || ch == ';') {
+				if (2U > SIZE_MAX - 1U - out_len) {
+					free(out);
+					return EMSGSIZE;
+				}
+				if (out != NULL) {
+					out[out_len + 0U] = '\\';
+					out[out_len + 1U] = ch;
+				}
+				out_len += 2U;
+				continue;
+			}
+			if (out_len >= SIZE_MAX - 1U) {
+				free(out);
+				return EMSGSIZE;
+			}
+			if (out != NULL)
+				out[out_len] = ch;
+			out_len++;
+		}
+		if (out != NULL)
+			out[out_len] = '\0';
+	}
+	*value = out;
+
+	/* Succeeded: caller owns the escaped property value. */
+	return 0;
+}
+
+/*
+ * Splits value on separator outside double quotes one item at a time.
+ *
+ * Start with at == 0.  Sets *item and *length for the current item and
+ * returns the next position to pass in, or sets *item to NULL and returns 0
+ * after the last item (and on an empty string).
+ */
+size_t
+ce_list_next(
+	const char *value,
+	size_t at,
+	char separator,
+	const char **item,
+	size_t *length)
+{
+	size_t pos;
+	int quoted;
+
+	/* Clears outputs and validates required pointers. */
+	if (item != NULL)
+		*item = NULL;
+	if (length != NULL)
+		*length = 0U;
+	if (value == NULL || item == NULL || length == NULL || separator == '\0')
+		return 0U;
+
+	/* Stops on an empty string at start or once the prior call reached NUL. */
+	if (at == 0U) {
+		if (value[0] == '\0')
+			return 0U;
+	} else {
+		if (value[at - 1U] == '\0')
+			return 0U;
+	}
+
+	/* Advances until separator outside double quotes or end of string. */
+	pos = at;
+	quoted = 0;
+	while (value[pos] != '\0') {
+		if (value[pos] == '"') {
+			quoted = !quoted;
+		} else if (quoted == 0 && value[pos] == separator) {
+			break;
+		}
+		pos++;
+	}
+
+	/* Publishes the item slice and the cursor for the next call. */
+	*item = value + at;
+	*length = pos - at;
+	return pos + 1U;
+}
+
 /* Converts one ASCII lowercase letter to uppercase without locale dependence. */
 static char
 ics_upper(
@@ -2400,5 +2643,84 @@ ics_clone_part(
 	*out = copy;
 
 	/* Succeeded: full component subtree cloned. */
+	return 0;
+}
+
+/* Validates one multi-byte UTF-8 sequence and reports its maximal subpart length. */
+static int
+ics_utf8_step(
+	const unsigned char *bytes,
+	size_t *consumed)
+{
+	unsigned char b0;
+	unsigned char b1;
+	unsigned char b2;
+	unsigned char b3;
+	unsigned char lo;
+	unsigned char hi;
+
+	/* Inspects the lead byte according to RFC 3629 UTF-8 byte ranges. */
+	b0 = bytes[0];
+	if (b0 >= 0xc2U && b0 <= 0xdfU) {
+		b1 = bytes[1];
+		if ((b1 & 0xc0U) == 0x80U) {
+			*consumed = 2U;
+			return 1;
+		}
+		*consumed = 1U;
+		return 0;
+	}
+
+	/* Three-byte sequences exclude overlong U+0000..U+07FF and UTF-16 surrogates. */
+	if (b0 >= 0xe0U && b0 <= 0xefU) {
+		lo = 0x80U;
+		hi = 0xbfU;
+		if (b0 == 0xe0U)
+			lo = 0xa0U;
+		else if (b0 == 0xedU)
+			hi = 0x9fU;
+		b1 = bytes[1];
+		if (b1 < lo || b1 > hi) {
+			*consumed = 1U;
+			return 0;
+		}
+		b2 = bytes[2];
+		if ((b2 & 0xc0U) == 0x80U) {
+			*consumed = 3U;
+			return 1;
+		}
+		*consumed = 2U;
+		return 0;
+	}
+
+	/* Four-byte sequences exclude overlong encodings and code points above U+10FFFF. */
+	if (b0 >= 0xf0U && b0 <= 0xf4U) {
+		lo = 0x80U;
+		hi = 0xbfU;
+		if (b0 == 0xf0U)
+			lo = 0x90U;
+		else if (b0 == 0xf4U)
+			hi = 0x8fU;
+		b1 = bytes[1];
+		if (b1 < lo || b1 > hi) {
+			*consumed = 1U;
+			return 0;
+		}
+		b2 = bytes[2];
+		if ((b2 & 0xc0U) != 0x80U) {
+			*consumed = 2U;
+			return 0;
+		}
+		b3 = bytes[3];
+		if ((b3 & 0xc0U) == 0x80U) {
+			*consumed = 4U;
+			return 1;
+		}
+		*consumed = 3U;
+		return 0;
+	}
+
+	/* Stray continuation byte or out-of-range lead byte. */
+	*consumed = 1U;
 	return 0;
 }
