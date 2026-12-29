@@ -29,8 +29,6 @@
 #include <wctype.h>
 
 static void usage(void);
-static int read_file_at(struct ed_editor *editor, const char *path, size_t after_line);
-static void print_byte_count(const struct ed_editor *editor, size_t bytes);
 static int editor_loop(struct ed_editor *editor, struct ed_input *input);
 static int parse_suffix(const char *cursor, char *suffix);
 static int execute_command(struct ed_editor *editor, struct ed_input *input, char *line, int *quit);
@@ -41,7 +39,6 @@ static int print_line_number(const struct ed_editor *editor, const struct ed_ran
 static int join_lines(struct ed_editor *editor, size_t first, size_t last);
 static int global_print(struct ed_editor *editor, const char *command);
 static int global_command(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int invert);
-static int write_file(struct ed_editor *editor, const char *path, size_t first, size_t last);
 
 /*
  * Records an error message on editor and returns -1.
@@ -246,31 +243,18 @@ main(
 	}
 
 	/* Loads the initial file when one was specified on the command line. */
-	if (initial != NULL) {
-		editor.filename = strdup(initial);
-
-		/* Fails startup when the initial file cannot be read. */
-		if (editor.filename == NULL ||
-		    read_file_at(&editor, initial, 0) != 0) {
-			fprintf(stderr, "ed: %s: %s\n", initial,
-				strerror(errno));
-			ed_buffer_free(&editor.buffer);
-			free(editor.filename);
-
-			/* Reports operation failure. */
-			return 1;
-		}
-		editor.modified = 0;
-	}
+	if (initial != NULL)
+		(void)ed_edit_file(&editor, initial, 1);
 
 	memset(&input, 0, sizeof(input));
 	input.stream = stdin;
 	status = editor_loop(&editor, &input);
 
-	/* Releases the remembered regular expression and replacement string. */
+	/* Releases the remembered regular expression, replacement, and shell strings. */
 	if (editor.pattern_valid)
 		regfree(&editor.pattern);
 	free(editor.last_replacement);
+	free(editor.last_shell);
 
 	ed_buffer_free(&editor.buffer);
 	ed_buffer_free(&editor.undo);
@@ -291,85 +275,6 @@ usage(
 	void)
 {
 	fprintf(stderr, "usage: ed [-s] [-p string] [file]\n");
-}
-
-/* Reads path into the buffer after 1-based line after_line. */
-static int
-read_file_at(
-	struct ed_editor *editor,
-	const char *path,
-	size_t after_line)
-{
-	FILE *stream;
-	char *line;
-	size_t capacity;
-	size_t bytes;
-	long length;
-	int status;
-	int read_error;
-	int closed;
-
-	stream = fopen(path, "r");
-	line = NULL;
-	capacity = 0;
-	bytes = 0;
-	status = 0;
-
-	/* Fails when the file cannot be opened. */
-	if (stream == NULL)
-		return ed_editor_fail(editor, strerror(errno));
-
-	/* Reads and inserts each line while preserving embedded NUL bytes. */
-	while ((length = command_read_line(stream, &line, &capacity)) > 0) {
-		/* Counts what the file holds, its newlines included. */
-		bytes += (size_t)length;
-
-		/* Strips the trailing newline before storing the line. */
-		if (line[length - 1] == '\n')
-			line[--length] = '\0';
-
-		/* Inserts the line with its exact byte length, preserving NULs. */
-		if (ed_buffer_insert(&editor->buffer, after_line++, line, (size_t)length) != 0) {
-			status = -1;
-			break;
-		}
-
-		/* The line stays in the buffer also when a later one fails. */
-		editor->modified = 1;
-	}
-
-	/* A line that cannot be read fails the whole read. */
-	read_error = ferror(stream);
-	if (length < 0 || read_error != 0)
-		status = -1;
-
-	/* Closes the stream after a failure too, so that it is not lost. */
-	closed = fclose(stream);
-	if (closed != 0)
-		status = -1;
-	free(line);
-
-	/* Reports the size of a file that was read to its end. */
-	if (status == 0)
-		print_byte_count(editor, bytes);
-	else if (editor->last_error[0] == '\0')
-		(void)ed_editor_fail(editor, strerror(errno));
-
-	/* Returns the computed result. */
-	return status;
-}
-
-/* Writes the number of bytes read or written, unless -s was given. */
-static void
-print_byte_count(
-	const struct ed_editor *editor,
-	size_t bytes)
-{
-	/* With -s nothing is reported. */
-	if (editor->silent)
-		return;
-
-	printf("%zu\n", bytes);
 }
 
 /* Runs the main command read-eval loop. */
@@ -396,9 +301,14 @@ editor_loop(
 		}
 		length = ed_input_line(input, &line, &capacity);
 
-		/* Stops on EOF or read error. */
-		if (length <= 0)
+		/* Stops on EOF or read error, warning once if modified at EOF. */
+		if (length <= 0) {
+			if (length == 0 && editor->modified) {
+				(void)ed_editor_fail(editor, "warning: file modified");
+				editor_report_error(editor);
+			}
 			break;
+		}
 
 		/* Strips the trailing newline from the command line. */
 		if (line[length - 1] == '\n')
@@ -482,6 +392,7 @@ execute_command(
 
 	/* Empty line without address prints .+1; addressed line with no command prints range.last. */
 	if (*cursor == '\0') {
+		editor->warned_cmd = 0;
 		if (!range.addressed) {
 			if (editor->buffer.current == 0 ||
 			    editor->buffer.current >= editor->buffer.count) {
@@ -503,14 +414,18 @@ execute_command(
 	/* Takes the command letter. */
 	command = *cursor++;
 
+	/* Resets the modified-warning latch for any command other than e or q. */
+	if (command != 'e' && command != 'q')
+		editor->warned_cmd = 0;
+
 	/* Refuses wq, which would be read as a write to a file named q. */
 	if (command == 'w' && *cursor == 'q') {
 		errno = EINVAL;
 		return ed_editor_fail(editor, "invalid command");
 	}
 
-	/* Skips spaces before arguments for commands that take filenames or shell commands. */
-	if (strchr("frweE!", command) != NULL) {
+	/* Skips spaces before arguments for commands that take filenames. */
+	if (strchr("frweE", command) != NULL) {
 		while (*cursor == ' ' || *cursor == '\t')
 			cursor++;
 	}
@@ -524,7 +439,7 @@ execute_command(
 
 	/* Rejects unaddressed commands that require a non-empty buffer. */
 	if (!range.addressed && editor->buffer.current == 0 &&
-	    strchr("aiQqHhPfrweE=u", command) == NULL) {
+	    strchr("aiQqHhPfrweE=u!", command) == NULL) {
 		errno = EINVAL;
 		return ed_editor_fail(editor, "invalid address");
 	}
@@ -745,49 +660,70 @@ execute_command(
 			return ed_print_lines(editor, editor->buffer.current,
 					      editor->buffer.current, suffix);
 		return 0;
-	case 'r':
-		if (*cursor == '!') {
+	case 'e':
+	case 'E':
+		if (range.addressed) {
+			editor->warned_cmd = 0;
 			errno = EINVAL;
-			return ed_editor_fail(editor, "invalid command");
+			return ed_editor_fail(editor, "unexpected address");
 		}
+		if (command == 'e' && editor->modified &&
+		    editor->warned_cmd != 'e') {
+			editor->warned_cmd = 'e';
+			return ed_editor_fail(editor, "warning: file modified");
+		}
+		editor->warned_cmd = 0;
+		path = *cursor == '\0' ? editor->filename : cursor;
+		if (path == NULL) {
+			errno = EINVAL;
+			return ed_editor_fail(editor, "no current filename");
+		}
+		return ed_edit_file(editor, path, 0);
+	case 'r':
 		path = *cursor == '\0' ? editor->filename : cursor;
 		after_line = range.addressed ? range.last : editor->buffer.count;
 		if (path == NULL) {
 			errno = EINVAL;
 			return ed_editor_fail(editor, "no current filename");
 		}
-		if (ed_editor_snapshot(editor) != 0 ||
-		    read_file_at(editor, path, after_line) != 0)
-			return -1;
-		editor->modified = 1;
-		return 0;
+		return ed_read_file_at(editor, path, after_line);
 	case 'w':
-		if (*cursor == '!') {
-			errno = EINVAL;
-			return ed_editor_fail(editor, "invalid command");
-		}
 		path = *cursor == '\0' ? editor->filename : cursor;
-		first = range.addressed ? range.first : 1;
-		last = range.addressed ? range.last : editor->buffer.count;
 		if (path == NULL) {
 			errno = EINVAL;
 			return ed_editor_fail(editor, "no current filename");
 		}
 		if (editor->buffer.count == 0) {
-			errno = EINVAL;
-			return ed_editor_fail(editor, "empty buffer");
+			if (range.addressed) {
+				errno = EINVAL;
+				return ed_editor_fail(editor, "invalid address");
+			}
+			first = 0;
+			last = 0;
+		} else {
+			first = range.addressed ? range.first : 1;
+			last = range.addressed ? range.last : editor->buffer.count;
 		}
-		if (write_file(editor, path, first, last) != 0)
-			return ed_editor_fail(editor, strerror(errno));
-		if (!range.addressed) {
-			name = strdup(path);
-			if (name == NULL)
-				return ed_editor_fail(editor, "out of memory");
-			free(editor->filename);
-			editor->filename = name;
-			editor->modified = 0;
+		if (ed_write_file(editor, path, first, last) != 0)
+			return -1;
+		if (path[0] != '!') {
+			if (editor->filename == NULL) {
+				name = strdup(path);
+				if (name == NULL)
+					return ed_editor_fail(editor, "out of memory");
+				editor->filename = name;
+			}
+			if (!range.addressed ||
+			    (first == 1 && last == editor->buffer.count))
+				editor->modified = 0;
 		}
 		return 0;
+	case '!':
+		if (range.addressed) {
+			errno = EINVAL;
+			return ed_editor_fail(editor, "unexpected address");
+		}
+		return ed_shell_command(editor, cursor);
 	case 'f':
 		if (range.addressed) {
 			errno = EINVAL;
@@ -848,11 +784,15 @@ execute_command(
 		while (*cursor == ' ' || *cursor == '\t')
 			cursor++;
 		if (range.addressed || *cursor != '\0') {
+			editor->warned_cmd = 0;
 			errno = EINVAL;
 			return ed_editor_fail(editor, "invalid command");
 		}
-		if (editor->modified)
+		if (editor->modified && editor->warned_cmd != 'q') {
+			editor->warned_cmd = 'q';
 			return ed_editor_fail(editor, "warning: file modified");
+		}
+		editor->warned_cmd = 0;
 		*quit = 1;
 		return 0;
 	case 'Q':
@@ -1313,142 +1253,4 @@ fail:
 
 	/* Reports a failed global command. */
 	return -1;
-}
-
-/*
- * Writes a 1-based inclusive range of lines to a file and reports the number of bytes.
- *
- * The file itself is opened and truncated, not replaced by a new one, so that
- * its owner, mode and links stay as they are and a device can be written.  A
- * file that cannot be opened is not touched; an error after that leaves it
- * short, so the buffer then counts as modified.  A name such as /dev/stdout,
- * which gives a descriptor that is held already, is written where that stands.
- *
- * SIGINT, SIGHUP and SIGTERM wait until a regular file is whole.  They do not
- * wait for another kind of file, whose writing may never end.  A pipe without
- * a reader and the limit of the file size are errors of the write.
- */
-static int
-write_file(
-	struct ed_editor *editor,
-	const char *path,
-	size_t first,
-	size_t last)
-{
-	struct stat information;
-	struct sigaction ignore;
-	struct sigaction previous_pipe;
-	struct sigaction previous_size;
-	sigset_t blocked;
-	sigset_t previous_mask;
-	int descriptor;
-	int regular;
-	int error;
-	int saved;
-	int closed;
-	int fresh;
-	int flags;
-	off_t offset;
-	size_t line_no;
-	size_t length;
-	size_t bytes;
-
-	/* Sends what was printed so far first, as the file may be the same place. */
-	(void)fflush(stdout);
-
-	/* Opens the file, which is made when there is none, and leaves its contents for now. */
-	descriptor = open(path, O_WRONLY | O_CREAT, 0666);
-	if (descriptor < 0)
-		return -1;
-
-	/* Asks what kind of file it is, before anything in it changes. */
-	error = fstat(descriptor, &information);
-	if (error != 0) {
-		saved = errno;
-		(void)close(descriptor);
-		errno = saved;
-		return -1;
-	}
-	regular = S_ISREG(information.st_mode);
-
-	/*
-	 * Only a regular file that was opened afresh is emptied.  The open of a
-	 * name such as /dev/stdout or /dev/fd/N may give a descriptor that is held
-	 * already: its offset or append mode says where the text goes, and what
-	 * its file holds before that is to be kept.  When that cannot be asked,
-	 * nothing is written, and the file stays as it is.
-	 */
-	fresh = 0;
-	if (regular) {
-		offset = lseek(descriptor, 0, SEEK_CUR);
-		if (offset < 0) {
-			error = -1;
-		} else if (offset == 0) {
-			flags = fcntl(descriptor, F_GETFL);
-			if (flags < 0)
-				error = -1;
-			else if ((flags & O_APPEND) == 0)
-				fresh = 1;
-		}
-	}
-
-	/* Holds the signals that end ed back while a regular file is not whole. */
-	(void)sigemptyset(&blocked);
-	if (regular) {
-		(void)sigaddset(&blocked, SIGINT);
-		(void)sigaddset(&blocked, SIGHUP);
-		(void)sigaddset(&blocked, SIGTERM);
-	}
-	(void)sigprocmask(SIG_BLOCK, &blocked, &previous_mask);
-
-	/* Makes a lost reader and a file size limit errors of the write, not the end of ed. */
-	memset(&ignore, 0, sizeof(ignore));
-	ignore.sa_handler = SIG_IGN;
-	(void)sigaction(SIGPIPE, &ignore, &previous_pipe);
-	(void)sigaction(SIGXFSZ, &ignore, &previous_size);
-
-	/* Takes the old contents out of the file. */
-	if (fresh)
-		error = ftruncate(descriptor, 0);
-
-	/* Writes each line and its newline, as long as nothing failed. */
-	bytes = 0;
-	for (line_no = first; error == 0 && line_no <= last; line_no++) {
-		length = editor->buffer.lines[line_no - 1].length;
-		error = command_write_all(descriptor, editor->buffer.lines[line_no - 1].text, length);
-		if (error == 0)
-			error = command_write_all(descriptor, "\n", 1);
-		bytes += length + 1;
-	}
-
-	/* Puts it on the disk; EINVAL is from a file that has none, such as a device. */
-	if (error == 0) {
-		error = fsync(descriptor);
-		if (error != 0 && errno == EINVAL)
-			error = 0;
-	}
-
-	/* Closes the file; an error that is only known at the close counts too. */
-	saved = errno;
-	closed = close(descriptor);
-	if (closed != 0 && error == 0) {
-		error = -1;
-		saved = errno;
-	}
-
-	/* Gives the signals back; one that was held back arrives here. */
-	(void)sigaction(SIGXFSZ, &previous_size, NULL);
-	(void)sigaction(SIGPIPE, &previous_pipe, NULL);
-	(void)sigprocmask(SIG_SETMASK, &previous_mask, NULL);
-
-	/* The buffer may now hold the only copy of the text. */
-	if (error != 0) {
-		editor->modified = 1;
-		errno = saved;
-		return -1;
-	}
-
-	/* Succeeded: reports the size. */
-	print_byte_count(editor, bytes);
-	return 0;
 }

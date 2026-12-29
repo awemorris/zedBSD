@@ -90,6 +90,8 @@ struct ed_editor {
 	int pattern_valid;
 	char *last_replacement;
 	int have_replacement;
+	char *last_shell;
+	char warned_cmd;
 	unsigned long marks[26];
 	unsigned long undo_marks[26];
 	char last_error[256];
@@ -115,6 +117,12 @@ int ed_parse_range(struct ed_editor *editor, const char **cursor, struct ed_rang
 int ed_substitute_range(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int snapshot);
 int ed_editor_snapshot(struct ed_editor *editor);
 int ed_print_lines(struct ed_editor *editor, size_t first, size_t last, char mode);
+
+void ed_print_byte_count(const struct ed_editor *editor, size_t bytes);
+int ed_edit_file(struct ed_editor *editor, const char *path, int is_startup);
+int ed_read_file_at(struct ed_editor *editor, const char *path, size_t after_line);
+int ed_write_file(struct ed_editor *editor, const char *path, size_t first, size_t last);
+int ed_shell_command(struct ed_editor *editor, const char *raw);
 
 long ed_input_line(struct ed_input *input, char **line, size_t *capacity);
 int ed_editor_fail(struct ed_editor *editor, const char *message);
