@@ -23,6 +23,7 @@
 #include "kern/fs/userfs-queue.h"
 
 struct file;
+struct filesystem_type;
 struct process;
 struct userfs_content;
 struct userfs_connection;
@@ -58,6 +59,9 @@ struct userfs_connection {
 	uid_t owner_uid;		/* fixed when it is made, with the one below */
 	gid_t owner_gid;
 	unsigned flags;
+	char label[32];			/* mount source name shown by mount(8); guarded by userfs_mounts_lock */
+	struct userfs_connection *list_next;	/* active mount list; guarded by userfs_list_lock */
+	unsigned listed;		/* nonzero while linked on userfs_list_lock list */
 	struct mutex node_lock;		/* rank USERFS_NODE: finding and making an inode is one step */
 };
 
@@ -116,7 +120,17 @@ struct userfs_pending {
 	uint64_t timeout_ms;
 };
 
+extern const struct filesystem_type userfs_fs_type;
+
 int userfs_init(void);
+int userfs_mount_init(void);
+int userfs_mount_request(struct file *file, uintptr_t argument);
+int userfs_ioctl_space(struct file *file, uintptr_t argument);
+void userfs_mount_channel_close(struct userfs_connection *connection, uint64_t generation);
+int userfs_channel_begin_mount(struct file *file);
+void userfs_channel_finish_mount(struct file *file, struct userfs_connection *connection, uint64_t generation);
+int userfs_channel_snapshot(struct file *file, struct userfs_connection **conn_out, uint64_t *generation_out);
+int userfs_connection_gone_generation(struct userfs_connection *connection, uint64_t generation);
 int userfs_connection_create(uid_t owner_uid, gid_t owner_gid, unsigned flags, struct userfs_connection **result);
 void userfs_connection_ref(struct userfs_connection *connection);
 void userfs_connection_release(struct userfs_connection *connection);

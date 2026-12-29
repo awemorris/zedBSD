@@ -16,6 +16,7 @@
  */
 
 #include "kern/mount.h"
+#include "kern/cred.h"
 #include "kern/vfs.h"
 #include "kern/clock.h"
 #include "kern/sched.h"
@@ -1729,47 +1730,127 @@ unmount_context(
 	struct cwdinfo *context,
 	const char *directory)
 {
-	return unmount_context_flags(context, directory, 0);
+	int error;
+
+	/* Forwards internal unmounts with no credential restriction. */
+	error = unmount_context_flags(context, directory, 0, NULL);
+	return error;
 }
 
+/*
+ * Unmounts the mount root named by directory, enforcing owner or superuser
+ * privilege when cred is provided.
+ */
 int
 unmount_context_flags(
 	struct cwdinfo *context,
 	const char *directory,
-	int flags)
+	int flags,
+	const struct ucred *cred)
 {
 	struct cwdinfo *snapshot;
 	struct path target;
 	struct mount *mountp;
+	const char *lookup_path;
+	char *trimmed;
+	size_t length;
+	int superuser;
+	int stripped;
+	int external;
+	int allowed;
 	int error;
 
-	if ((flags & ~(int)MNT_FORCE) != 0)
+	/* Rejects unknown unmount flags or a missing path string. */
+	if ((flags & ~(int)MNT_FORCE) != 0 || directory == NULL)
 		return EINVAL;
 
-	/* Resolve under one process root/cwd snapshot, including symbolic links. */
+	/* Internal callers pass cred == NULL; otherwise only euid 0 is superuser. */
+	superuser = 0;
+	if (cred == NULL || cred->euid == 0U)
+		superuser = 1;
+
+	/* Drops trailing slashes on paths of length 2+ so root does not trigger X_OK on userfs. */
+	trimmed = NULL;
+	stripped = 0;
+	lookup_path = directory;
+	length = kern_strlen(directory);
+	if (length >= 2U &&
+	    directory[length - 1U] == '/' &&
+	    length < KERN_PATH_BUFFER_BYTES) {
+		trimmed = kern_path_buffer_get();
+		if (trimmed == NULL)
+			return ENOMEM;
+		kern_memcpy(trimmed, directory, length + 1U);
+		while (length >= 2U && trimmed[length - 1U] == '/') {
+			length--;
+			trimmed[length] = '\0';
+		}
+		lookup_path = trimmed;
+		stripped = 1;
+	}
+
+	/* Resolves the mount point under a single root/cwd snapshot. */
 	snapshot = NULL;
 	mountp = NULL;
 	path_init(&target);
 	error = cwdinfo_clone(context, &snapshot);
-	if (error != 0)
+	if (error != 0) {
+		if (trimmed != NULL)
+			kern_path_buffer_put(trimmed);
 		return error;
-	error = namei_path_at(snapshot, directory, &target);
-	if (error == 0 && !same_inode(target.p_inode, target.p_mount->m_root))
-		error = EINVAL;
-	if (error == 0) {
-		mountp = target.p_mount;
-		mount_ref(mountp);
 	}
 
-	/* Drop temporary inode/context owners, retaining the mount throughout teardown. */
+	error = namei_path_at(snapshot, lookup_path, &target);
+	if (trimmed != NULL)
+		kern_path_buffer_put(trimmed);
+	if (error == 0 && stripped != 0 && target.p_inode->i_type != INODE_DIR)
+		error = ENOTDIR;
+	if (error == 0 && !same_inode(target.p_inode, target.p_mount->m_root))
+		error = EINVAL;
+
+	/* Checks privilege against the resolved mount; non-superuser path errors stay EPERM. */
+	if (error == 0) {
+		mountp = target.p_mount;
+		external = mount_is_external(mountp);
+		allowed = 0;
+		if (superuser != 0) {
+			allowed = 1;
+		} else if (external != 0 &&
+			   mountp->m_owner_set != 0U &&
+			   cred->euid == mountp->m_owner_uid) {
+			allowed = 1;
+		}
+
+		if (allowed == 0) {
+			error = EPERM;
+			mountp = NULL;
+		} else {
+			mount_ref(mountp);
+		}
+	} else if (superuser == 0) {
+		error = EPERM;
+	}
+
+	/* Drops temporary inode/context owners while retaining the mount through teardown. */
 	path_release(&target);
 	cwdinfo_release(snapshot);
 	if (error != 0)
 		return error;
-	if (flags & MNT_FORCE)
-		error = unmount_revoked_owned(mountp);
-	else
+
+	/* Forced unmount stops external filesystems before normal unmount_owned teardown. */
+	if ((flags & MNT_FORCE) != 0) {
+		external = mount_is_external(mountp);
+		if (external != 0) {
+			if (mountp->m_type != NULL && mountp->m_type->stop != NULL)
+				mountp->m_type->stop(mountp, "force unmount", EIO);
+			error = unmount_owned(mountp);
+		} else {
+			error = unmount_revoked_owned(mountp);
+		}
+	} else {
 		error = unmount_owned(mountp);
+	}
+
 	if (error != 0)
 		return error;
 
@@ -2090,10 +2171,17 @@ unmount(
 	mountp = mount_find_ref(dir);
 	if (mountp == NULL)
 		return ENOENT;
-	if (flags & MNT_FORCE)
-		error = unmount_revoked_owned(mountp);
-	else
+	if (flags & MNT_FORCE) {
+		if (mount_is_external(mountp)) {
+			if (mountp->m_type != NULL && mountp->m_type->stop != NULL)
+				mountp->m_type->stop(mountp, "force unmount", EIO);
+			error = unmount_owned(mountp);
+		} else {
+			error = unmount_revoked_owned(mountp);
+		}
+	} else {
 		error = unmount_owned(mountp);
+	}
 	if (error != 0)
 		return error;
 
