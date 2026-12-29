@@ -427,6 +427,15 @@ enum vm_object_kind {
 #define VM_HEAP_NEW	0
 #endif
 
+#if defined(__has_include)
+#if __has_include("browser-heap-stamp.h")
+#include "browser-heap-stamp.h"
+#if VM_HEAP_NEW != VM_HEAP_BUILT_NEW
+#error "VM_HEAP_NEW does not match this build's engine-heap"
+#endif
+#endif
+#endif
+
 /* The test of moving is that of the heap of vm/heap.c, which looks at the C stack; the other has its own (VM_GC_MOVE). */
 #if VM_HEAP_NEW && VM_GC_TEST_STACK
 #error "VM_GC_TEST_STACK is not for the heap of vm/cell.h"

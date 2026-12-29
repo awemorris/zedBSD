@@ -27,5 +27,14 @@ LIBBROWSER_IMAGE_DATA := \
 
 $(eval $(call USERLAND_PACKAGE,libbrowser,libbrowser,x86_64,n,library,$(LIBBROWSER_SOURCES),y,desktop,desktop/libbrowser,desktop/libwoff desktop/libbrotli desktop/libtruetype desktop/libvulkan desktop/libmedia desktop/libjpeg desktop/libpng base/libz desktop/libgif desktop/libwebp base/libssl base/libcrypto,,shared-library,$(LIBBROWSER_IMAGE_DATA),include/libc/browser/browser.h include/libc/browser/storage.h,usr/lib))
 
+ifndef TOPLEVEL_BUILD
+# The heap the engine's objects were built with (LIBBROWSER_HEAP): all of them are built again for the other one, for their structures differ.
+$(STANDALONE_WORK_DIR_libbrowser)/engine-heap: FORCE
+	$(Q)mkdir -p "$(@D)"
+	$(Q)printf '%s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),old,new)' > $@.tmp
+	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+$(STANDALONE_OBJECTS_libbrowser): $(STANDALONE_WORK_DIR_libbrowser)/engine-heap
+endif
+
 # https goes through libssl and libcrypto, zedBSD's own TLS library: net/tls.c calls them
 # directly, and libbrowser.so links them (libssl.so, libcrypto.so).  OpenSSL is never used.
