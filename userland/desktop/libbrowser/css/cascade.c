@@ -29428,6 +29428,8 @@ cascade_animation_shape(
 	struct css_shape_command *commands;
 	struct css_length zero;
 	struct css_length center[2];
+	char *data;
+	size_t length;
 	unsigned index;
 	int ok;
 	int axis;
@@ -29473,6 +29475,18 @@ cascade_animation_shape(
 	case CSS_SHAPE_POLYGON:
 		if (a->point_count == 0 || a->point_count != b->point_count)
 			return NULL;
+
+		/* Two path()s of the same commands mix their data (kept as a polygon of the rectangle around it); any other pair does not mix. */
+		if (a->path_data != NULL || b->path_data != NULL) {
+			if (a->path_data == NULL || b->path_data == NULL || a->evenodd != b->evenodd || add)
+				return NULL;
+			if (css_offset_path_data_mix(a->path_data, b->path_data, share, &data, &length) != 0)
+				return NULL;
+			shape.path_data = cascade_keep(engine, data, length + 1U);
+			free(data);
+			if (shape.path_data == NULL)
+				return NULL;
+		}
 		points = calloc(a->point_count, sizeof(*points));
 		if (points == NULL)
 			return NULL;

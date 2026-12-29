@@ -2777,6 +2777,9 @@ uint64_t page_svg_definition_digest(const struct dom_element *definition, const 
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
+/* Draws what of an area of a box the clipPath a url() names shows (layout_tree.clip_cover). */
+int page_svg_clip_cover(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom,
+    const float area[4], int pixel_width, int pixel_height, uint32_t *pixels);
 /* The program of a box's filter: url() (layout_filter_lookup; context is the struct page; page/svg-filter-read.c). */
 int page_svg_filter_lookup(void *context, const struct dom_element *element, const struct vm_string *url, const float box[4], const float view[2], float zoom, float scale_x, float scale_y, struct svg_filter_program **program);
 

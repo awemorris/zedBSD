@@ -20,6 +20,7 @@
  */
 
 #include "layout/layout.h"
+#include "svg/svg-pathdata.h"
 #include "vector/vec-flatten.h"
 #include "vector/vec-path.h"
 
@@ -80,6 +81,9 @@ struct layout_shape {
 static float shape_length(const struct css_length *length, float reference);
 static void shape_point(int mode, float width, float height, float x, float y, float *out_x, float *out_y);
 static void shape_clip_corners(struct layout_clip_shape *out, const float *radius_x, const float *radius_y);
+static int shape_clip_reference(const struct layout_box *box, const struct css_shape *spec, float width, float height, float *left, float *top, float *right, float *bottom);
+static int shape_clip_lines(const struct css_shape *spec, float left, float top, float width, float height, float zoom, struct vec_lines *lines);
+static void shape_lines_bounds(const struct vec_lines *lines, struct layout_clip_shape *out);
 static void shape_set_rounded(struct layout_shape *shape, int mode, float width, float height, float left, float top, float right, float bottom, const float *radius_x, const float *radius_y);
 static void shape_box_radii(const struct css_style *style, const layout_unit border[4], const layout_unit padding[4], int reference, float border_width, float border_height, float *radius_x, float *radius_y);
 static void shape_clamp_radii(float width, float height, float *radius_x, float *radius_y);
@@ -1182,6 +1186,7 @@ layout_clip_path_shape(
 	float corner_y[4];
 	struct vec_path_view view;
 	struct vec_path path;
+	struct vec_lines lines;
 	struct vec_rect bounds;
 	unsigned index;
 	int reference;
@@ -1204,40 +1209,11 @@ layout_clip_path_shape(
 		return tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff, out);
 	}
 
-	/*
-	 * The reference box: the border box, or the margin, padding or content box (fill-box is the content box, stroke-box
-	 * and view-box the border box).
-	 */
+	/* The reference box the shape's lengths are of. */
 	spec = style->clip_shape;
-	reference = spec->box;
-	if (reference == CSS_SHAPE_FILL_BOX)
-		reference = CSS_SHAPE_CONTENT_BOX;
-	else if (reference == CSS_SHAPE_STROKE_BOX || reference == CSS_SHAPE_VIEW_BOX)
-		reference = CSS_SHAPE_BORDER_BOX;
 	radius_x = 0.0f;
 	radius_y = 0.0f;
-	left = 0.0f;
-	top = 0.0f;
-	right = width;
-	bottom = height;
-	if (reference == CSS_SHAPE_MARGIN_BOX) {
-		left -= layout_to_px(box->margin[CSS_LEFT]);
-		top -= layout_to_px(box->margin[CSS_TOP]);
-		right += layout_to_px(box->margin[CSS_RIGHT]);
-		bottom += layout_to_px(box->margin[CSS_BOTTOM]);
-	}
-	if (reference == CSS_SHAPE_PADDING_BOX || reference == CSS_SHAPE_CONTENT_BOX) {
-		left += layout_to_px(box->border[CSS_LEFT]);
-		top += layout_to_px(box->border[CSS_TOP]);
-		right -= layout_to_px(box->border[CSS_RIGHT]);
-		bottom -= layout_to_px(box->border[CSS_BOTTOM]);
-	}
-	if (reference == CSS_SHAPE_CONTENT_BOX) {
-		left += layout_to_px(box->padding[CSS_LEFT]);
-		top += layout_to_px(box->padding[CSS_TOP]);
-		right -= layout_to_px(box->padding[CSS_RIGHT]);
-		bottom -= layout_to_px(box->padding[CSS_BOTTOM]);
-	}
+	reference = shape_clip_reference(box, spec, width, height, &left, &top, &right, &bottom);
 	reference_width = fmaxf(right - left, 0.0f);
 	reference_height = fmaxf(bottom - top, 0.0f);
 
@@ -1334,6 +1310,16 @@ layout_clip_path_shape(
 		out->height = bounds.bottom - bounds.top;
 		return 1;
 	case CSS_SHAPE_POLYGON:
+		/* path() is kept as a polygon: the rectangle around its path, which may have been interpolated. */
+		if (spec->path_data != NULL) {
+			vec_lines_init(&lines);
+			error = shape_clip_lines(spec, left, top, reference_width, reference_height, style->zoom_eff, &lines);
+			if (error == 0)
+				shape_lines_bounds(&lines, out);
+			vec_lines_release(&lines);
+			return error == 0;
+		}
+
 		/* The rectangle around the vertices. */
 		min_x = 0.0f;
 		min_y = 0.0f;
@@ -1361,6 +1347,197 @@ layout_clip_path_shape(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Finds the outline a box's clip-path clips its painting to when it is polygon(), path() or shape(), which is more
+ * than the rectangle layout_clip_path_shape gives: polylines in pixels from its border box's top left and their
+ * fill rule (found is 0 and no lines for any other clip-path).  Returns 0 or ENOMEM; the caller releases lines.
+ */
+int
+layout_clip_path_outline(
+	const struct layout_box *box,
+	struct vec_lines *lines,
+	int *evenodd,
+	int *found)
+{
+	const struct css_style *style;
+	const struct css_shape *spec;
+	float width;
+	float height;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	int error;
+
+	/* A url() is the clipPath's to draw; only these shapes have an outline here. */
+	style = box->style;
+	spec = style->clip_shape;
+	*found = 0;
+	*evenodd = 0;
+	if (style->clip_url != NULL || spec == NULL || (spec->kind != CSS_SHAPE_POLYGON && spec->kind != CSS_SHAPE_PATH))
+		return 0;
+
+	/* The outline in the reference box. */
+	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
+	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+	shape_clip_reference(box, spec, width, height, &left, &top, &right, &bottom);
+	error = shape_clip_lines(spec, left, top, fmaxf(right - left, 0.0f), fmaxf(bottom - top, 0.0f), style->zoom_eff, lines);
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* One that cannot be made is left to the rectangle. */
+	if (error != 0)
+		return 0;
+	*evenodd = spec->evenodd;
+	*found = 1;
+
+	/* Succeeded: the outline is made. */
+	return 0;
+}
+
+/*
+ * Finds the reference box of a clip-path's shape in a box whose border box is width by height: its edges from the
+ * border box's top left, and which box it is (fill-box is the content box, stroke-box and view-box the border box).
+ */
+static int
+shape_clip_reference(
+	const struct layout_box *box,
+	const struct css_shape *spec,
+	float width,
+	float height,
+	float *left,
+	float *top,
+	float *right,
+	float *bottom)
+{
+	int reference;
+
+	reference = spec->box;
+	if (reference == CSS_SHAPE_FILL_BOX)
+		reference = CSS_SHAPE_CONTENT_BOX;
+	else if (reference == CSS_SHAPE_STROKE_BOX || reference == CSS_SHAPE_VIEW_BOX)
+		reference = CSS_SHAPE_BORDER_BOX;
+	*left = 0.0f;
+	*top = 0.0f;
+	*right = width;
+	*bottom = height;
+	if (reference == CSS_SHAPE_MARGIN_BOX) {
+		*left -= layout_to_px(box->margin[CSS_LEFT]);
+		*top -= layout_to_px(box->margin[CSS_TOP]);
+		*right += layout_to_px(box->margin[CSS_RIGHT]);
+		*bottom += layout_to_px(box->margin[CSS_BOTTOM]);
+	}
+	if (reference == CSS_SHAPE_PADDING_BOX || reference == CSS_SHAPE_CONTENT_BOX) {
+		*left += layout_to_px(box->border[CSS_LEFT]);
+		*top += layout_to_px(box->border[CSS_TOP]);
+		*right -= layout_to_px(box->border[CSS_RIGHT]);
+		*bottom -= layout_to_px(box->border[CSS_BOTTOM]);
+	}
+	if (reference == CSS_SHAPE_CONTENT_BOX) {
+		*left += layout_to_px(box->padding[CSS_LEFT]);
+		*top += layout_to_px(box->padding[CSS_TOP]);
+		*right -= layout_to_px(box->padding[CSS_RIGHT]);
+		*bottom -= layout_to_px(box->padding[CSS_BOTTOM]);
+	}
+
+	/* Succeeded: the box used. */
+	return reference;
+}
+
+/*
+ * Makes the polylines of a polygon(), a path() or a shape() in a reference box (its top left and size in pixels, a
+ * path()'s data zoomed).  A polygon's round corners are left sharp.  Returns 0 or the error the path met.
+ */
+static int
+shape_clip_lines(
+	const struct css_shape *spec,
+	float left,
+	float top,
+	float width,
+	float height,
+	float zoom,
+	struct vec_lines *lines)
+{
+	struct vec_matrix matrix;
+	struct vec_path_view view;
+	struct vec_path path;
+	unsigned index;
+	float x;
+	float y;
+	int complete;
+	int error;
+
+	/* The path: path()'s data, shape()'s commands, or the polygon's vertices. */
+	vec_path_init(&path);
+	memset(&matrix, 0, sizeof(matrix));
+	matrix.a = 1.0f;
+	matrix.d = 1.0f;
+	error = 0;
+	if (spec->path_data != NULL) {
+		error = svg_path_data_parse(spec->path_data, &path, &complete);
+		matrix.a = zoom > 0.0f ? zoom : 1.0f;
+		matrix.d = matrix.a;
+		matrix.e = left;
+		matrix.f = top;
+	} else if (spec->kind == CSS_SHAPE_PATH) {
+		error = layout_shape_path(spec, left, top, width, height, &path);
+	} else {
+		for (index = 0; index < spec->point_count; index++) {
+			x = left + shape_length(&spec->points[index][0], width);
+			y = top + shape_length(&spec->points[index][1], height);
+			if (index == 0)
+				vec_path_move_to(&path, x, y);
+			else
+				vec_path_line_to(&path, x, y);
+		}
+		if (spec->point_count != 0)
+			vec_path_close(&path);
+		error = vec_path_error(&path);
+	}
+
+	/* Flattened finely enough to be drawn at several times this size. */
+	if (error == 0) {
+		vec_path_view_of(&path, &view);
+		error = vec_flatten(&view, &matrix, 0.1f, lines);
+	}
+	vec_path_release(&path);
+	return error;
+}
+
+/* Gives the rectangle around polylines as a clip shape of no round corners (empty when there are none). */
+static void
+shape_lines_bounds(
+	const struct vec_lines *lines,
+	struct layout_clip_shape *out)
+{
+	size_t index;
+	float low_x;
+	float low_y;
+	float high_x;
+	float high_y;
+
+	low_x = 0.0f;
+	low_y = 0.0f;
+	high_x = 0.0f;
+	high_y = 0.0f;
+	for (index = 0; index < lines->vertex_count; index++) {
+		if (index == 0) {
+			low_x = lines->vertices[index].x;
+			low_y = lines->vertices[index].y;
+			high_x = low_x;
+			high_y = low_y;
+		}
+		low_x = fminf(low_x, lines->vertices[index].x);
+		low_y = fminf(low_y, lines->vertices[index].y);
+		high_x = fmaxf(high_x, lines->vertices[index].x);
+		high_y = fmaxf(high_y, lines->vertices[index].y);
+	}
+	out->x = low_x;
+	out->y = low_y;
+	out->width = high_x - low_x;
+	out->height = high_y - low_y;
 }
 
 /*

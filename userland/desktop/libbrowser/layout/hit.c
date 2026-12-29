@@ -46,6 +46,7 @@
 #include "base/base.h"
 #include "base/thread.h"
 #include "layout/layout.h"
+#include "vector/vec-flatten.h"
 #include "userland/desktop/portable.h"
 
 #if defined(__clang__) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
@@ -147,6 +148,7 @@ static int hit_clipped_out(const struct layout_box *box, layout_unit x, layout_u
 static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_shape_out(const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y, layout_unit x, layout_unit y);
+static int hit_outline_out(const struct layout_box *box, float x, float y);
 static int hit_inline_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *from, layout_unit x, layout_unit y, int whole);
 static int hit_piece_holds(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *piece, layout_unit x, layout_unit y);
 static int hit_inline_reach(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *node, layout_unit *top, layout_unit *bottom);
@@ -663,10 +665,64 @@ hit_clip_path_out(
 	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
 		return 0;
 
-	/* The shape, as the painting clips to it. */
+	/* The shape's rectangle, as the painting clips to it, then its outline when it is more than that. */
 	if (!layout_clip_path_shape(tree, box, &shape))
 		return 0;
-	return hit_shape_out(&shape, box->x, box->y, x, y);
+	if (hit_shape_out(&shape, box->x, box->y, x, y))
+		return 1;
+	return hit_outline_out(box, layout_to_px(x - box->x), layout_to_px(y - box->y));
+}
+
+/* Tells whether a point (in pixels from a box's border box's top left) is outside the outline of its polygon(), path() or shape(). */
+static int
+hit_outline_out(
+	const struct layout_box *box,
+	float x,
+	float y)
+{
+	struct vec_lines lines;
+	const struct vec_contour *contour;
+	const struct vec_vertex *from;
+	const struct vec_vertex *to;
+	size_t index;
+	size_t at;
+	int evenodd;
+	int found;
+	int winding;
+	int crossings;
+	int out;
+	float cross;
+
+	/* An outline that cannot be had (or none) leaves the rectangle's answer. */
+	vec_lines_init(&lines);
+	out = 0;
+	if (layout_clip_path_outline(box, &lines, &evenodd, &found) != 0 || !found) {
+		vec_lines_release(&lines);
+		return 0;
+	}
+
+	/* The edges crossing the ray to the right of the point, each contour closed. */
+	winding = 0;
+	crossings = 0;
+	for (index = 0; index < lines.contour_count; index++) {
+		contour = &lines.contours[index];
+		for (at = 0; at < contour->count; at++) {
+			from = &lines.vertices[contour->first + at];
+			to = &lines.vertices[contour->first + (at + 1U) % contour->count];
+			if ((from->y <= y) == (to->y <= y))
+				continue;
+			cross = from->x + (y - from->y) * (to->x - from->x) / (to->y - from->y);
+			if (cross <= x)
+				continue;
+			crossings++;
+			winding += to->y > from->y ? 1 : -1;
+		}
+	}
+	out = evenodd ? (crossings & 1) == 0 : winding == 0;
+	vec_lines_release(&lines);
+
+	/* Succeeded: whether it is outside. */
+	return out;
 }
 
 /* Tells whether a point is outside a clip shape that stands from a point (outside its rectangle or its round corners). */
