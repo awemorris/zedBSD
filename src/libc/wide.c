@@ -17,6 +17,7 @@
 #include "src/libc/locale-ctype.h"
 #include <errno.h>
 #include <locale.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -867,20 +868,24 @@ fputwc(wchar_t character, FILE *stream)
 wint_t putwc(wchar_t c, FILE *s) { return fputwc(c, s); }
 wint_t putwchar(wchar_t c) { return fputwc(c, stdout); }
 
-wint_t
-fgetwc(FILE *stream)
+/* Reads one wide character while the stream lock is held. */
+static wint_t
+fgetwc_locked(
+	FILE *stream)
 {
 	mbstate_t state;
 	wchar_t result;
 	int initial;
 	int ended;
+	char byte;
+	int value;
+	size_t status;
+
 	memset(&state, 0, sizeof(state));
-	if (stream == NULL || fwide(stream, 1) < 0)
-		return WEOF;
+
+	/* Reads bytes until a wide character completes, fails, or ends. */
 	for (;;) {
-		char byte;
-		int value = fgetc(stream);
-		size_t status;
+		value = fgetc(stream);
 		if (value == EOF) {
 			/*
 			 * An input that ends inside a character is a bad sequence.  A read
@@ -890,6 +895,7 @@ fgetwc(FILE *stream)
 			ended = feof(stream);
 			if (initial == 0 && ended != 0)
 				errno = EILSEQ;
+
 			return WEOF;
 		}
 		byte = (char)value;
@@ -899,6 +905,39 @@ fgetwc(FILE *stream)
 		if (status != (size_t)-2)
 			return (wint_t)result;
 	}
+}
+
+/*
+ * Implements the fgetwc operation.
+ *
+ * Reads bytes under one stream lock so a concurrent reader cannot turn a
+ * failed read into a truncated sequence at end of file.
+ */
+wint_t
+fgetwc(
+	FILE *stream)
+{
+	int cancel_state;
+	int saved_errno;
+	wint_t result;
+
+	/* Refuses a missing or byte-oriented stream. */
+	if (stream == NULL || fwide(stream, 1) < 0)
+		return WEOF;
+
+	/* Holds the stream lock across the byte reads and the feof check. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+	flockfile(stream);
+
+	result = fgetwc_locked(stream);
+	saved_errno = errno;
+
+	funlockfile(stream);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+	errno = saved_errno;
+
+	/* Returns the wide character or WEOF. */
+	return result;
 }
 
 wint_t getwc(FILE *stream) { return fgetwc(stream); }
