@@ -30,6 +30,8 @@
     var INPUT_FORM_GET = INPUT_FORM_DESC && INPUT_FORM_DESC.get ? UNCURRY(INPUT_FORM_DESC.get) : null;
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     var PENDING_TOGGLE = new SAFE_WEAK_MAP();
+    var CLOSE_OF = new SAFE_WEAK_MAP();   // the close watcher of an auto or hint popover shown
+    var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
     var TARGET_ELEM = new SAFE_WEAK_MAP();
     function open(element) { return ELEMENT_MATCHES(element, ':popover-open'); }
     function need(element) {
@@ -66,15 +68,67 @@
       if (!open(element)) return;
       EVENT_TARGET_DISPATCH(element, toggleEvent('beforetoggle', { __proto__: null, oldState: 'open', newState: 'closed', source: source || null }));
       if (!open(element)) return;
-      unlist(element);
+      unwatch(element);
       native.setPopover(element, false);
+      unlist(element);
       toggled(element, 'open', 'closed', source || null);
     }
     function unlist(element) {
       var index;
       for (index = listed.length - 1; index >= 0; index--)
         if (listed[index] === element || !open(listed[index])) ARRAY_SPLICE(listed, index, 1);
+      closePopoverCount = listed.length;
+      closeSync();
     }
+    function unwatch(element) {
+      var watcher = WEAK_MAP_GET(CLOSE_OF, element);
+      if (watcher) {
+        WEAK_MAP_DELETE(CLOSE_OF, element);
+        closeDestroy(watcher);
+      }
+    }
+    // A popover shown is one a close request hides.
+    function watch(element) {
+      WEAK_MAP_SET(CLOSE_OF, element, closeWatch(function () { return true; }, function () { hideWithSource(element, null); }, null,
+          function () { return element.isConnected && open(element); }));
+    }
+    // The nearest open auto or hint popover around node in the flat tree, or null; and the one a button around it shows.
+    function nearestOpen(node) {
+      for (; node; node = closeFlatParent(node))
+        if (NODE_KIND(node) === 1 && ARRAY_INDEX_OF(listed, node) >= 0 && open(node)) return node;
+      return null;
+    }
+    function nearestShown(node) {
+      var target;
+      for (; node; node = closeFlatParent(node)) {
+        if (NODE_KIND(node) !== 1 || !(ELEMENT_MATCHES(node, 'button') || ELEMENT_MATCHES(node, 'input'))) continue;
+        target = targetOf(node);
+        if (target && ARRAY_INDEX_OF(listed, target) >= 0 && open(target)) return target;
+      }
+      return null;
+    }
+    // The popover of the two that is shown the latest, which a press on a button of another popover is on.
+    function pressedOn(node) {
+      var inside = nearestOpen(node), shown = nearestShown(node);
+      if (!inside) return shown;
+      if (!shown) return inside;
+      return ARRAY_INDEX_OF(listed, inside) > ARRAY_INDEX_OF(listed, shown) ? inside : shown;
+    }
+    // A press and a release on the same popover (or on none) close the popovers shown after it.
+    lightDismissPopover = function (up, target) {
+      var ancestor, pressed;
+      unlist(null);
+      if (!up) {
+        pressedPopover = listed.length ? pressedOn(target) : null;
+        return;
+      }
+      pressed = pressedPopover;
+      pressedPopover = null;
+      if (!listed.length) return;
+      ancestor = pressedOn(target);
+      if (ancestor !== pressed) return;
+      closeAbove(function (popover) { return popover === ancestor; }, function () { return true; });
+    };
     // The host of a shadow root, or null for what is none (a document, or the top of a tree taken out of one).  Only the browser's
     // own getter is asked: a page may give any of those a host of its own.
     function hostOf(root) { try { return SHADOW_HOST(root); } catch (e) { return null; } }
@@ -109,8 +163,13 @@
       // The listeners of those events may have opened it, or taken it away.
       if (open(element) || !element.isConnected || kind(element) !== type) return;
       native.setPopover(element, true);
+      unwatch(element);
       unlist(element);
-      if (type !== 'manual') listed[listed.length] = element;
+      if (type !== 'manual') {
+        listed[listed.length] = element;
+        closePopoverCount = listed.length;
+        watch(element);
+      }
       toggled(element, 'closed', 'open', source || null);
       native.focus(element, 5);
     }
