@@ -8149,13 +8149,13 @@ layout_text_indent(
 	if (box->kind == LAYOUT_ANONYMOUS_BLOCK && box->parent != NULL && box->parent->first_child != box)
 		return 0;
 
-	/* Pixels, or a percentage of the width. */
+	/* Pixels, or a percentage (or a calculation with one) of the width. */
 	length = &box->style->text_indent;
-	if (length->unit != CSS_UNIT_PERCENT)
+	if (!css_length_relative(length))
 		return layout_from_px(length->value);
 	if (!percent)
 		return 0;
-	return layout_percent(box->width, length->value, length->offset);
+	return layout_length_percent(box->width, length);
 }
 
 /*
@@ -8171,8 +8171,8 @@ layout_letter_spacing(
 	const struct css_length *length;
 
 	length = &style->letter_spacing;
-	if (length->unit == CSS_UNIT_PERCENT)
-		return layout_from_px(style->font_size * length->value / 100.0f + length->offset);
+	if (css_length_relative(length))
+		return layout_from_px(css_length_at(length, style->font_size));
 	return layout_from_px(length->value);
 }
 
@@ -8188,8 +8188,8 @@ layout_word_spacing(
 	const struct css_length *length;
 
 	length = &style->word_spacing;
-	if (length->unit == CSS_UNIT_PERCENT)
-		return layout_from_px(style->font_size * length->value / 100.0f + length->offset);
+	if (css_length_relative(length))
+		return layout_from_px(css_length_at(length, style->font_size));
 	return layout_from_px(length->value);
 }
 

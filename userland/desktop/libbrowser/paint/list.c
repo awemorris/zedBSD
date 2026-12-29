@@ -4690,6 +4690,10 @@ list_border_image_length(
 	if (length->unit == CSS_UNIT_PERCENT)
 		return length->value / 100.0f * whole;
 
+	/* A calculation whose percentages are of that area. */
+	if (css_length_relative(length))
+		return (float)layout_length_percent((layout_unit)whole, length);
+
 	/* The image's own size. */
 	if (length->unit == CSS_UNIT_AUTO)
 		return automatic;
@@ -7722,8 +7726,8 @@ list_text_decoration(
 		if (style->text_decoration_thickness_kind == 2) {
 			length = &style->text_decoration_thickness;
 			thickness = length->value + length->offset;
-			if (length->unit == CSS_UNIT_PERCENT)
-				thickness = length->value * fragment->font.size / 100.0f + length->offset;
+			if (css_length_relative(length))
+				thickness = css_length_at(length, fragment->font.size);
 		}
 		/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
 		if (!(thickness >= 1.0f))
@@ -9156,10 +9160,8 @@ list_control_text(
 	content.width = box->width;
 	content.height = box->height;
 	indent = layout_from_px(box->style->text_indent.value);
-	if (box->style->text_indent.unit == CSS_UNIT_PERCENT) {
-		indent = (layout_unit)((float)content.width * box->style->text_indent.value / 100.0f) +
-		    layout_from_px(box->style->text_indent.offset);
-	}
+	if (css_length_relative(&box->style->text_indent))
+		indent = layout_length_percent(content.width, &box->style->text_indent);
 
 	/* The font and the line the text is set in. */
 	list_style_font(walk, box->style, &font);
@@ -12339,8 +12341,8 @@ list_background_size(
 
 	/* Each side given, or auto. */
 	sizes = layer->size;
-	width_auto = sizes[0].unit != CSS_UNIT_PX && sizes[0].unit != CSS_UNIT_PERCENT;
-	height_auto = sizes[1].unit != CSS_UNIT_PX && sizes[1].unit != CSS_UNIT_PERCENT;
+	width_auto = sizes[0].unit != CSS_UNIT_PX && !css_length_relative(&sizes[0]);
+	height_auto = sizes[1].unit != CSS_UNIT_PX && !css_length_relative(&sizes[1]);
 	if (width_auto && height_auto && image->vector && image->view_ratio > 0.0f) {
 		scale = (float)area->width / natural_width;
 		scale_height = (float)area->height / natural_height;
@@ -12396,6 +12398,10 @@ list_background_length(
 		value = (layout_unit)((float)whole * length->value / 100.0f) + layout_from_px(length->offset);
 		return value;
 	}
+
+	/* A calculation whose percentages are measured here. */
+	if (css_length_relative(length))
+		return layout_length_percent(whole, length);
 
 	/* Pixels. */
 	value = layout_from_px(length->value);
