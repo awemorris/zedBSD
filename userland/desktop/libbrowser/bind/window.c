@@ -1877,6 +1877,12 @@ bind_checkpoint(
 		window->host.frames_note(window->host.context, window, BIND_FRAMES_CHANGED);
 	}
 
+#if VM_HEAP_NEW
+	/* Collects the young cells once a top-level callback and its microtasks finish. */
+	if (vm_script_depth(window->realm->heap) == 0U && !vm_jobs_running(window->realm->heap))
+		vm_heap_callback_end(window->realm->heap);
+#endif
+
 	/* Reports how the checkpoint ended. */
 	if (status != 0)
 		return status;

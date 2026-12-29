@@ -27,13 +27,20 @@
 
 /* Trace declarations are required by the cell-type initializers below. */
 static void function_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void function_visit_stale(struct vm_visitor *visitor, struct vm_cell *cell);
+#endif
 static void function_env_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void function_import_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void function_script_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 
 /* The cell type of functions: objects that also hold their realm's objects through the realm's tracer. */
 const struct vm_cell_type vm_function_type = {
+#if VM_HEAP_NEW
+	"function", function_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT, NULL, function_visit_stale, NULL
+#else
 	"function", function_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
+#endif
 };
 
 /* The cell type of environments: they hold their parent and their slots. */
@@ -1726,6 +1733,21 @@ function_trace(
 	/* Succeeded: the function's owned graph was marked. */
 	return;
 }
+
+#if VM_HEAP_NEW
+/* Visits what a stale function still answers for: its closure environment, which a running frame may read. */
+static void
+function_visit_stale(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell)
+{
+	struct vm_function *function;
+
+	function = (struct vm_function *)cell;
+	if (function->env != NULL)
+		VM_HEAP_VISIT_FIELD(visitor->heap, function->env);
+}
+#endif
 
 /* Marks the URLs a source metadata cell holds. */
 static void

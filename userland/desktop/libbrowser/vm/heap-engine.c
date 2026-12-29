@@ -150,6 +150,13 @@ vm_heap_destroy(
 	/* A realm that its owner has not ended would be left without its record. */
 	assert(heap->realms_owned == 0U);
 
+	/* Releases any body-collection count this heap still held on its agent. */
+	if (heap->body_counted) {
+		heap->body_counted = 0;
+		if (heap->agent != NULL && heap->agent->body_heaps != 0U)
+			heap->agent->body_heaps--;
+	}
+
 	/* The cells go first: a finalize may give back what the engine keeps for it below. */
 	heap_space_destroy(&heap->space);
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, -(int64_t)heap->stats_live_bytes);
@@ -213,12 +220,66 @@ vm_heap_collect(
 
 	/* The next place that may free everything does it. */
 	heap_due_raise(&heap->space, HEAP_DUE_SIZE);
-	if (heap->round_only || heap->space.collecting || heap->space.lent != 0U || heap->space.no_gc != 0U)
+	if (heap->space.collecting || heap->space.lent != 0U || heap->space.no_gc != 0U)
 		return;
 
 	/* What the functions that run hold by its address stays: nobody has said that they hold nothing. */
 	heap_collect(&heap->space, 1, 0);
 	engine_count(heap);
+	engine_count_collections(heap, 0);
+}
+
+/*
+ * Looks at a loop head or function entry when agent->terminate is not 0:
+ * ends the task if termination or deadline arrived, otherwise runs an old
+ * collection if one is due and allowed, and clears LOOK when nothing remains
+ * due for this cover state.
+ */
+int
+vm_loop_look(
+	struct vm_heap *heap)
+{
+	struct vm_agent *agent;
+	uint32_t expected;
+	int release;
+	int wanted;
+	int status;
+
+	/* A termination request or passed deadline always wins. */
+	status = vm_termination_poll(heap);
+	if (status != 0)
+		return status;
+
+	/* While collection is forbidden, leave LOOK set so the next eligible point runs it. */
+	if (heap->space.collecting || heap->space.lent != 0U || heap->space.no_gc != 0U)
+		return 0;
+
+	/* Fixed cells may be freed only when every C activation on the stack is covered. */
+	agent = heap->agent;
+	release = 0;
+	if (agent->uncovered == 0U)
+		release = 1;
+
+	/* Counts the safe place for the mode that frees fixed cells often. */
+	if (release)
+		heap_place_count(&heap->space);
+
+	/* Collects when an eligible reason is pending. */
+	wanted = heap_due_look(&heap->space, release);
+	if (wanted) {
+		heap_collect(&heap->space, 1, release);
+		engine_count(heap);
+		engine_count_collections(heap, 0);
+	}
+
+	/* Clears LOOK unless another eligible reason or covered pending bodies remain. */
+	if (!heap_due_look(&heap->space, release) && !(agent->uncovered == 0U && agent->body_heaps != 0U)) {
+		expected = VM_AGENT_LOOK;
+		(void)portable_atomic_compare_exchange(&agent->terminate, &expected, 0U, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
+	}
+
+	/* Succeeded: the script goes on. */
+	return 0;
 }
 
 /*
@@ -450,7 +511,6 @@ engine_create(
 {
 	struct heap_hooks hooks;
 	struct vm_heap *made;
-	const char *text;
 	int error;
 
 	/* The record, all zero. */
@@ -473,16 +533,6 @@ engine_create(
 		free(made);
 		return ENOMEM;
 	}
-
-	/* The engine's own C code holds addresses of cells that move, so that the heap collects between the rounds alone, unless a test asks for more. */
-	made->round_only = 1;
-	text = getenv("VM_GC_ANYWHERE");
-	if (text != NULL && text[0] == '1' && text[1] == '\0')
-		made->round_only = 0;
-
-	/* The first round begins here. */
-	if (made->round_only)
-		vm_no_gc_begin(made);
 
 	/* The engine's part; vm_heap_destroy takes it as far as it came. */
 	vm_agent_init(&made->own_agent);
@@ -555,15 +605,40 @@ engine_roots(
 	heap_bridge_roots(visitor);
 }
 
-/* Notes that a collection is wanted, or no longer: the end of the round asks the heap itself. */
+/* Notes that a collection is wanted, or no longer, and signals the agent's loop look word. */
 static void
 engine_due(
 	void *context,
 	int raise)
 {
-	/* No running code looks yet. */
-	(void)context;
-	(void)raise;
+	struct vm_heap *heap;
+	uint32_t expected;
+	int has_body;
+
+	/* Tracks whether this heap holds deferred dead fixed cells for its agent. */
+	heap = context;
+	if (heap->agent == NULL)
+		return;
+	has_body = (heap->space.due & HEAP_DUE_BODY) != 0U;
+	if (has_body && !heap->body_counted) {
+		heap->body_counted = 1;
+		heap->agent->body_heaps++;
+	} else if (!has_body && heap->body_counted) {
+		heap->body_counted = 0;
+		if (heap->agent->body_heaps != 0U)
+			heap->agent->body_heaps--;
+	}
+
+	/* Only a raise asks running code to look; deferred bodies alone wait until uncovered drops to zero. */
+	if (!raise)
+		return;
+	if (heap->space.due == HEAP_DUE_BODY && heap->agent->uncovered != 0U)
+		return;
+
+	/* Raises LOOK only from 0, so a termination request or deadline is never overwritten. */
+	expected = 0U;
+	(void)portable_atomic_compare_exchange(&heap->agent->terminate, &expected, VM_AGENT_LOOK, 0, PORTABLE_RELAXED,
+	    PORTABLE_RELAXED);
 }
 
 /* Has the embedder let go of what it keeps to save work: 1 when there is one that may. */
@@ -643,10 +718,6 @@ engine_turn(
 	uint64_t before;
 	size_t used;
 
-	/* This is the place the engine's own stretch leaves out; one of a caller's holds all the same. */
-	if (heap->round_only)
-		vm_no_gc_end(heap);
-
 	/* No function runs that holds the address of a fixed cell. */
 	heap->release = 1;
 	before = heap->space.counts.olds;
@@ -659,8 +730,6 @@ engine_turn(
 
 	/* The next round begins. */
 	heap->release = 0;
-	if (heap->round_only)
-		vm_no_gc_begin(heap);
 
 	/* The process's sums. */
 	engine_count(heap);

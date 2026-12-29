@@ -440,6 +440,15 @@ vm_segment_leave(
 	agent->calls = call->calls;
 	agent->uncovered = call->uncovered;
 	agent->segment = call->segment;
+
+	/* Deferred dead fixed cells may be freed once no uncovered call remains on the stack. */
+	if (agent->uncovered == 0U && agent->body_heaps != 0U) {
+		uint32_t expected;
+
+		expected = 0U;
+		(void)portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_LOOK, 0, PORTABLE_RELAXED,
+		    PORTABLE_RELAXED);
+	}
 }
 
 #if !VM_HEAP_NEW

@@ -69,6 +69,9 @@ struct object_room {
 #define OBJECT_STALE_FILL	0x5A5A5A5AU
 
 static int object_key_is_private(vm_value key);
+#if VM_HEAP_NEW
+static void object_visit_range(struct vm_visitor *visitor, struct vm_cell *cell, size_t from, size_t to);
+#endif
 static void object_proxy_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void object_symbol_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void object_accessor_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -77,12 +80,20 @@ static void object_make_stale(struct vm_heap *heap, struct vm_object *old, struc
 
 /* The cell type of plain objects: they hold their shape, prototype, slots and elements. */
 const struct vm_cell_type vm_object_type = {
+#if VM_HEAP_NEW
+	"object", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT, object_visit_range, NULL, NULL
+#else
 	"object", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
+#endif
 };
 
 /* The cell type of arrays: plain objects whose length follows their elements. */
 const struct vm_cell_type vm_array_type = {
+#if VM_HEAP_NEW
+	"array", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT, object_visit_range, NULL, NULL
+#else
 	"array", vm_object_trace, NULL, VM_CELL_SIZED | VM_CELL_OBJECT
+#endif
 };
 
 /* The cell type of symbols: they hold their description. */
@@ -977,6 +988,11 @@ vm_object_replace(
 	uint64_t room;
 	uint32_t slot_base;
 	int young;
+#if VM_HEAP_NEW
+	struct vm_native *native;
+	int owned_native;
+	int error;
+#endif
 
 	/* The places in a cell are 32-bit numbers, and its size is one the machine can say. */
 	old = vm_object_of(*slot);
@@ -989,6 +1005,20 @@ vm_object_replace(
 	if (room > SIZE_MAX / 2U)
 		return ENOMEM;
 
+#if VM_HEAP_NEW
+	/* Reserves a slot in the young owned-body list before allocating when an owned body will be re-tied. */
+	owned_native = 0;
+	if ((old->cell.gc & VM_GC_NATIVE) != 0U) {
+		native = ((struct vm_object_head *)(void *)old)->body.native;
+		if (vm_cell_is_owned(&native->cell)) {
+			error = vm_native_room(heap);
+			if (error != 0)
+				return ENOMEM;
+			owned_native = 1;
+		}
+	}
+#endif
+
 	/* The new cell, zeroed, which is empty for every slot and element; an old object's is old, for C code may keep the object by its address. */
 	young = vm_heap_is_young(heap, old);
 	if (!young)
@@ -996,8 +1026,13 @@ vm_object_replace(
 	made = vm_heap_alloc(heap, type, (size_t)room);
 	if (!young)
 		vm_heap_pretenure_end(heap);
-	if (made == NULL)
+	if (made == NULL) {
+#if VM_HEAP_NEW
+		if (owned_native)
+			vm_native_room_end(heap);
+#endif
 		return ENOMEM;
+	}
 
 	/* The object may have moved, or have been made old, as the cell was made. */
 	old = vm_object_of(*slot);
@@ -1007,6 +1042,14 @@ vm_object_replace(
 	made->elements_at = slot_base + slots * (uint32_t)sizeof(vm_value);
 	made->element_capacity = elements;
 	memcpy(vm_object_elements(made), vm_object_elements(old), (size_t)old->element_capacity * sizeof(vm_value));
+
+#if VM_HEAP_NEW
+	/* Re-ties any native body to the replacement before the old cell becomes stale. */
+	if ((old->cell.gc & VM_GC_NATIVE) != 0U) {
+		native = ((struct vm_object_head *)(void *)old)->body.native;
+		vm_native_tie(heap, native, &made->cell);
+	}
+#endif
 
 	/* The old cell stands for the new one; no shape or element of it is found any more. */
 	object_make_stale(heap, old, made);
@@ -2429,9 +2472,66 @@ vm_object_trace(
 	/* The elements. */
 	vm_visit_values(visitor, vm_object_elements(object), object->element_capacity);
 
-	/* The value a wrapper holds. */
+	/* The value a wrapper holds, when the field is not a tied native body pointer. */
+#if VM_HEAP_NEW
+	if ((cell->gc & VM_GC_NATIVE) == 0U)
+		vm_visit_value(visitor, &object->internal);
+#else
 	vm_visit_value(visitor, &object->internal);
+#endif
 }
+
+#if VM_HEAP_NEW
+/* Visits the slots of a large plain object or array whose byte offsets fall in [from, to). */
+static void
+object_visit_range(
+	struct vm_visitor *visitor,
+	struct vm_cell *cell,
+	size_t from,
+	size_t to)
+{
+	struct vm_object *object;
+	size_t slot_base;
+	size_t slots_end;
+	size_t elem_start;
+	size_t elem_end;
+	size_t begin;
+	size_t finish;
+	uint32_t count;
+	uint32_t capacity;
+
+	/* An object without a shape is still being initialized. */
+	object = (struct vm_object *)cell;
+	if (object->shape == NULL)
+		return;
+
+	/* The prototype and non-native internal slots live in the object header. */
+	if (offsetof(struct vm_object, link.prototype) >= from && offsetof(struct vm_object, link.prototype) < to)
+		vm_visit_value(visitor, &object->link.prototype);
+	if (offsetof(struct vm_object, internal) >= from && offsetof(struct vm_object, internal) < to && (cell->gc & VM_GC_NATIVE) == 0U)
+		vm_visit_value(visitor, &object->internal);
+
+	/* Named property slots intersecting [from, to). */
+	slot_base = vm_shape_slot_base(object->shape);
+	count = vm_shape_slot_count(object->shape);
+	capacity = object_slot_capacity(object);
+	if (count > capacity)
+		count = capacity;
+	slots_end = slot_base + (size_t)count * sizeof(vm_value);
+	begin = slot_base > from ? slot_base : from;
+	finish = slots_end < to ? slots_end : to;
+	if (begin < finish)
+		vm_visit_values(visitor, (vm_value *)(void *)((unsigned char *)object + begin), (finish - begin) / sizeof(vm_value));
+
+	/* Indexed element slots intersecting [from, to). */
+	elem_start = object->elements_at;
+	elem_end = elem_start + (size_t)object->element_capacity * sizeof(vm_value);
+	begin = elem_start > from ? elem_start : from;
+	finish = elem_end < to ? elem_end : to;
+	if (begin < finish)
+		vm_visit_values(visitor, (vm_value *)(void *)((unsigned char *)object + begin), (finish - begin) / sizeof(vm_value));
+}
+#endif
 
 /*
  * Reports an object's identity: a number that is not 0 and stays the
@@ -3476,10 +3576,13 @@ object_make_stale(
 		vm_heap_fill_stale(heap, &old->cell, vm_object_slots(old), (size_t)object_slot_capacity(old) + old->element_capacity);
 #endif
 
-	/* The old cell stands for the new one; no shape or element of it is found any more. */
+	/* The old cell stands for the new one; no shape, native body, or element of it is found any more. */
 	old->shape = &vm_shape_stale;
 	old->element_capacity = 0U;
 	old->link.newer = vm_value_cell(newer);
+#if VM_HEAP_NEW
+	old->cell.gc &= ~VM_GC_NATIVE;
+#endif
 	old->cell.gc |= VM_GC_STALE;
 
 #if VM_GC_TEST_STACK

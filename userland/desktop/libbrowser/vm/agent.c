@@ -454,10 +454,10 @@ vm_agent_task_begin(
 	uint64_t since;
 	uint32_t task;
 
-	/* The process's next number; 0 means no task and the deadline's mark is no task's, so the count skips them when it wraps. */
+	/* The process's next number; 0 means no task and the deadline and look marks are no task's, so the count skips them when it wraps. */
 	do {
 		task = portable_atomic_add_fetch(&heap_task_last, 1U, PORTABLE_RELAXED);
-	} while (task == 0U || task == VM_AGENT_DEADLINE);
+	} while (task == 0U || task == VM_AGENT_DEADLINE || task == VM_AGENT_LOOK);
 	agent->deadline_ns = 0;
 
 	/* When it began, with its number, for the threads that ask how long it runs (vm_agent_task_since). */
@@ -639,7 +639,7 @@ vm_agent_request_termination(
 	uint32_t task)
 {
 	/* No task is no request. */
-	if (task == 0U || task == VM_AGENT_DEADLINE)
+	if (task == 0U || task == VM_AGENT_DEADLINE || task == VM_AGENT_LOOK)
 		return;
 
 	/* The request, which the agent's thread reads at its next look. */
@@ -659,11 +659,14 @@ vm_agent_set_deadline(
 {
 	uint32_t expected;
 
-	/* The moment, and the mark that sends the engine's looks to it (unless a request is there already). */
+	/* The moment, and the mark that sends the engine's looks to it (replacing 0 or LOOK, never a termination request). */
 	agent->deadline_ns = wb_os_monotonic_ns() + (uint64_t)milliseconds * 1000000U;
 	expected = 0U;
-	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_DEADLINE, 0, PORTABLE_RELAXED,
-	    PORTABLE_RELAXED);
+	if (!portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_DEADLINE, 0, PORTABLE_RELAXED,
+	    PORTABLE_RELAXED) && expected == VM_AGENT_LOOK) {
+		(void)portable_atomic_compare_exchange(&agent->terminate, &expected, VM_AGENT_DEADLINE, 0, PORTABLE_RELAXED,
+		    PORTABLE_RELAXED);
+	}
 }
 
 /*
@@ -675,11 +678,15 @@ vm_agent_clear_deadline(
 	struct vm_agent *agent)
 {
 	uint32_t expected;
+	uint32_t next;
 
-	/* No deadline, and the mark goes unless a request replaced it. */
+	/* No deadline, and the mark goes unless a request replaced it; restore LOOK if covered bodies wait. */
 	agent->deadline_ns = 0;
+	next = 0U;
+	if (agent->body_heaps != 0U && agent->uncovered == 0U)
+		next = VM_AGENT_LOOK;
 	expected = VM_AGENT_DEADLINE;
-	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, 0U, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
+	(void)portable_atomic_compare_exchange(&agent->terminate, &expected, next, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
 }
 
 /*
@@ -715,10 +722,22 @@ vm_heap_set_agent(
 	struct vm_heap *heap,
 	struct vm_agent *agent)
 {
+	struct vm_agent *target;
+
 	/* The shared agent, or the heap's own. */
-	heap->agent = &heap->own_agent;
+	target = &heap->own_agent;
 	if (agent != NULL)
-		heap->agent = agent;
+		target = agent;
+
+#if VM_HEAP_NEW
+	/* Moves any pending body-collection count from the old agent to the new one. */
+	if (heap->body_counted && heap->agent != target) {
+		if (heap->agent->body_heaps != 0U)
+			heap->agent->body_heaps--;
+		target->body_heaps++;
+	}
+#endif
+	heap->agent = target;
 }
 
 /* Reports the agent the heap's tasks run in. */

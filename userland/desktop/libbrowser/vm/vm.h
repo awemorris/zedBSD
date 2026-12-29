@@ -181,6 +181,9 @@ struct vm_agent {
 /* What terminate holds while the running task has a deadline and nobody asked it to end: no task has this number. */
 #define VM_AGENT_DEADLINE	0xFFFFFFFFU
 
+/* What terminate holds while a heap in this agent asks the running script to look for a collection: no task has this number. */
+#define VM_AGENT_LOOK		0xFFFFFFFEU
+
 /* The object's flags: array identity, nonextensibility, and immutable BigInt TypedArray content. */
 #define VM_OBJECT_ARRAY 0x1U
 #define VM_OBJECT_NOT_EXTENSIBLE 0x2U

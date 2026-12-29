@@ -759,14 +759,9 @@ struct vm_heap {
 	size_t later_bytes;
 
 #if VM_HEAP_NEW
-	/*
-	 * Whether the heap collects only at the end of a round (0 when the
-	 * environment has it collect wherever it may, VM_GC_ANYWHERE), for the
-	 * engine's own C code still holds the addresses of cells that move; and
-	 * whether the place that asks now may free fixed cells.
-	 */
-	int round_only;
+	/* Whether the place that asks now may free fixed cells, and whether this heap is counted in agent->body_heaps. */
 	int release;
+	int body_counted;
 
 	/* What the space had counted when the process's counters were last brought up to it. */
 	struct heap_counts counted;
@@ -981,6 +976,22 @@ vm_termination_poll(
 	/* The task that runs is asked to end. */
 	return VM_TERMINATED;
 }
+
+#if VM_HEAP_NEW
+/*
+ * Looks at a loop head or function entry when agent->terminate is not 0:
+ * returns VM_TERMINATED when the task was asked to end or its deadline passed,
+ * else runs an old collection when one is due and allowed, and clears LOOK.
+ */
+int vm_loop_look(struct vm_heap *heap);
+#else
+static __inline int
+vm_loop_look(
+	struct vm_heap *heap)
+{
+	return vm_termination_poll(heap);
+}
+#endif
 
 /*
  * Tells whether an object stores its properties itself: neither a Proxy nor

@@ -439,15 +439,17 @@ compile_program_code(
 		compiler->eval_record = site->record;
 	}
 
-	/* The constants of the code being written are the collector's to see. */
+	/* The constants of the code being written are the collector's to see, and compilation must not collect across setjmp. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
 	if (status != 0)
 		return status;
+	vm_no_gc_begin(realm->heap);
 
 	/* A failure comes back here. */
 	jumped = setjmp(compiler->failure);
 	if (jumped) {
 		compile_release_all(compiler);
+		vm_no_gc_end(realm->heap);
 		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 		wb_vector_release(&compiler->records);
 		return compiler->status;
@@ -495,6 +497,7 @@ compile_program_code(
 			module->meta_slot = meta->location;
 		}
 	}
+	vm_no_gc_end(realm->heap);
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 	wb_vector_release(&compiler->records);
 
@@ -2384,17 +2387,19 @@ compile_stub_code(
 	compiler->source_string = stub->source;
 	compiler->source_length = stub->source->length;
 
-	/* The constants of the code being written are the collector's to see. */
+	/* The constants of the code being written are the collector's to see, and compilation must not collect across setjmp. */
 	status = vm_heap_add_tracer(realm->heap, compile_trace, compiler);
 	if (status != 0) {
 		wb_vector_release(&compiler->records);
 		return status;
 	}
+	vm_no_gc_begin(realm->heap);
 
 	/* A failure comes back here. */
 	jumped = setjmp(compiler->failure);
 	if (jumped) {
 		compile_release_all(compiler);
+		vm_no_gc_end(realm->heap);
 		vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 		wb_vector_release(&compiler->records);
 		return compiler->status;
@@ -2407,6 +2412,7 @@ compile_stub_code(
 	outer = js_scope_restore(compiler, record);
 	info = js_scope_analyze_stub(compiler, outer, program->root);
 	js_compile_function(compiler, NULL, info->node, NULL, 0);
+	vm_no_gc_end(realm->heap);
 	vm_heap_remove_tracer(realm->heap, compile_trace, compiler);
 	wb_vector_release(&compiler->records);
 
