@@ -164,6 +164,7 @@ struct sim {
 	unsigned crst_stuck;	/* how many times the controller's reset is not left */
 	unsigned last_hp;
 	unsigned last_spk;
+	unsigned last_chen;
 	unsigned spk_silent;	/* the tweeter amplifiers never report their start or stop */
 	unsigned run_rises;	/* how many times the DMA was started */
 	uint64_t entry0;	/* the first entry of the list at the last start */
@@ -278,8 +279,10 @@ static void
 codec_react(void)
 {
 	uint32_t word;
+	unsigned pll_on;
 	unsigned hp;
 	unsigned spk;
+	unsigned chen;
 
 	/* The clock enable is answered by the ready bit, and its disable clears it. */
 	word = sdwmodel_peripheral_get_word(&manager, 0, 0x14000);
@@ -288,19 +291,37 @@ codec_react(void)
 	if ((word & 1U) == 0U)
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B30C, 0);
 
+	/* The amplifiers only complete their start-up while the PLL feeds MCLK. */
+	pll_on = 0;
+	if ((word & 1U) != 0U && sdwmodel_peripheral_get_word(&manager, 0, 0x7004) == 1U)
+		pll_on = 1;
+
 	/* The amplifier enable and disable are answered by the start and stop bits. */
 	hp = sdwmodel_peripheral_get_word(&manager, 0, 0x1011C) & 1U;
 	if (hp != sim.last_hp) {
 		sim.last_hp = hp;
-		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, hp != 0U ? 0x800U : 0x400U);
+		if (hp == 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0x400U);
+		} else if (pll_on != 0U) {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0x800U);
+		} else {
+			sdwmodel_peripheral_set_word(&manager, 0, 0x1B318, 0);
+		}
 	}
 
 	/* The tweeter amplifiers' enable and disable are answered by their start and stop bits. */
 	spk = sdwmodel_peripheral_get_word(&manager, 0, 0x10124) & 3U;
 	if (spk != sim.last_spk) {
 		sim.last_spk = spk;
-		if (sim.spk_silent == 0U)
-			sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, spk != 0U ? 0xC0U : 0x300U);
+		if (sim.spk_silent == 0U) {
+			if (spk == 0U) {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0x300U);
+			} else if (pll_on != 0U) {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0xC0U);
+			} else {
+				sdwmodel_peripheral_set_word(&manager, 0, 0x1B330, 0);
+			}
+		}
 	}
 
 	/* The type detect reports its end as soon as its mode is selected. */
@@ -308,13 +329,16 @@ codec_react(void)
 		sdwmodel_peripheral_set_word(&manager, 0, 0x1B318,
 					     sdwmodel_peripheral_get_word(&manager, 0, 0x1B318) | 0x200U);
 
-	/* After the first channel enable, the codec leaves the next command unanswered. */
-	if (sim.nak_after_chen != 0U &&
-	    (sdwmodel_peripheral_get_byte(&manager, 0, 0x520) != 0U ||
-	     sdwmodel_peripheral_get_byte(&manager, 0, 0x530) != 0U)) {
-		sim.nak_after_chen = 0;
+	/* After the channel enable rises, the codec leaves the next command unanswered. */
+	chen = 0;
+	if (sdwmodel_peripheral_get_byte(&manager, 0, 0x520) != 0U ||
+	    sdwmodel_peripheral_get_byte(&manager, 0, 0x530) != 0U)
+		chen = 1;
+	if (chen != 0U && sim.last_chen == 0U && sim.nak_after_chen != 0U) {
+		sim.nak_after_chen--;
 		manager.peripheral[0].nak_count = 1;
 	}
+	sim.last_chen = chen;
 	if (sim.nak_after_cap_chen != 0U &&
 	    (sdwmodel_peripheral_get_byte(&manager, 0, 0x120) != 0U ||
 	     sdwmodel_peripheral_get_byte(&manager, 0, 0x130) != 0U)) {
