@@ -4713,6 +4713,63 @@ test_depth_and_oom(
 		check(n > 1U && oom_wrong_err == 0 && oom_leaks == 0,
 		      "OOM injection on wb_idb_value_keys multiEntry (all N): ENOMEM and 0 leaks");
 
+		/* The same over an injected array key holding -0, which is split from its original bytes. */
+		{
+			static const uint16_t id[2] = { 'i', 'd' };
+			struct wb_idb_injected injected;
+			struct wb_idb_key_writer source;
+
+			wb_idb_key_writer_begin(&source);
+			(void)wb_idb_key_writer_array_open(&source);
+			(void)wb_idb_key_writer_number(&source, double_from_bits(UINT64_C(0x8000000000000000)));
+			(void)wb_idb_key_writer_string(&source, s_units, 8U);
+			(void)wb_idb_key_writer_number(&source, 1.0);
+			(void)wb_idb_key_writer_array_close(&source);
+			(void)wb_idb_key_writer_end(&source);
+			memset(&injected, 0, sizeof(injected));
+			injected.path = id;
+			injected.path_length = 2U;
+			injected.key = source.key.data;
+			injected.key_length = source.key.length;
+			injected.original = source.original.data;
+			injected.original_length = source.original.length;
+			wb_buffer_init(&out_buf);
+			(void)put_begin(&out_buf);
+			(void)put_ascii(&out_buf, "o");
+			(void)put_number(&out_buf, 0.0);
+			check(wb_idb_value_open(out_buf.data, out_buf.length, &val) == 0, "open object for OOM injected keys");
+			ps_ar[0].units = id;
+			ps_ar[0].length = 2U;
+			kpath.items = ps_ar;
+			kpath.count = 1U;
+			kpath.is_sequence = 0;
+			kpath.multi_entry = 1;
+			for (n = 1U; ; n++) {
+				base_cnt = alloc_live_count;
+				base_bytes = alloc_live_bytes;
+				wb_idb_key_list_init(&keys);
+				st = -1;
+				alloc_reset(n);
+				err = wb_idb_value_keys(&val, &kpath, &injected, &keys, &st);
+				alloc_pause();
+				if (err == 0)
+					check(st == WB_IDB_KEY_FOUND && keys.count == 3U, "injected multiEntry keys once memory holds");
+				wb_idb_key_list_release(&keys);
+				if (alloc_live_count != base_cnt || alloc_live_bytes != base_bytes)
+					oom_leaks++;
+				if (err == 0)
+					break;
+				if (err != ENOMEM)
+					oom_wrong_err++;
+			}
+
+			wb_idb_value_close(&val);
+			wb_buffer_release(&out_buf);
+			wb_idb_key_writer_release(&source);
+			check(n > 1U && oom_wrong_err == 0 && oom_leaks == 0,
+			      "OOM injection on injected multiEntry (all N): ENOMEM and 0 leaks");
+		}
+
 		/* 4. wb_idb_key_writer (with -0 shadow buffer) + reader for every N. */
 		for (n = 1U; ; n++) {
 			base_cnt = alloc_live_count;
