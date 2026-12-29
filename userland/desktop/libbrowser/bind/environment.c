@@ -2348,6 +2348,7 @@ environment_install_crypto(
 	crypto = vm_object_create(realm->heap, realm->object_prototype);
 	if (crypto == NULL)
 		return ENOMEM;
+	crypto->kind = VM_KIND_PLATFORM;
 	window->crypto_object = crypto;
 	error = bind_window_global_value(realm, "crypto", vm_value_cell(crypto), VM_PROPERTY_CONFIGURABLE, 0);
 	return error;
@@ -2383,6 +2384,9 @@ environment_install_structured_clone(
 
 	/* The maker made by running its source. */
 	realm = window->realm;
+	status = bind_clone_builtins_install(window);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
 	status = js_builtin_evaluate_static(realm, environment_structured_clone, environment_structured_clone, sizeof(environment_structured_clone) - 1U, 0, &maker);
 	if (status != 0) {
 		/* A failure to build it leaves the global without it. */
@@ -2526,6 +2530,7 @@ environment_instance(
 		vm_heap_remove_root(realm->heap, &root);
 		return ENOMEM;
 	}
+	(*object)->kind = VM_KIND_PLATFORM;
 
 	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
 	root = &vm_object_now(*object)->cell;

@@ -92,7 +92,12 @@
   })();
   // ---- ImageData and the 2D context's pixel operations (getImageData, putImageData, createImageData, getContextAttributes)
   if (typeof g.CanvasRenderingContext2D === 'function') (function () {
-    var imageState = new WeakMap();
+    var SAFE_CLAMPED = Uint8ClampedArray;
+    var IMG_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+    var IMG_TA_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(IMG_TA_PROTO, 'buffer').get);
+    var IMG_TA_BYTE_OFFSET = UNCURRY(Object.getOwnPropertyDescriptor(IMG_TA_PROTO, 'byteOffset').get);
+    var IMG_TA_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(IMG_TA_PROTO, 'byteLength').get);
+    var IMG_AB_SLICE = UNCURRY(ArrayBuffer.prototype.slice);
     var PIXEL_BYTES_MAX = 2147483647;
     function canvasDOM(message, name) { return new DOMException(message, name); }
     // A [EnforceRange] long (or unsigned long) argument: a number that is whole after truncation and in range, else a TypeError.
@@ -132,7 +137,10 @@
       if (bytes > PIXEL_BYTES_MAX) throw new RangeError("Failed to execute '" + method + "' on '" + owner + "': The requested image is too large.");
       return new Uint8ClampedArray(bytes);
     }
-    function imageOf(value) { return imageState.get(value); }
+    function imageOf(value) {
+      var entry = value !== null && (typeof value === 'object' || typeof value === 'function') ? WEAK_MAP_GET(REGISTRY, value) : undefined;
+      return entry !== undefined ? entry.imageData : undefined;
+    }
     // createImageBitmap (image-bitmap.js) reads an ImageData's pixels through this.
     native.shared.imageDataOf = imageOf;
     class ImageData {
@@ -140,7 +148,7 @@
         var third = rest[0], fourth = rest[1];
         var data, width, height, settings, space;
         if (arguments.length < 2) throw new TypeError("Failed to construct 'ImageData': 2 arguments required, but only " + arguments.length + " present.");
-        if (first instanceof Uint8ClampedArray) {
+        if (first instanceof SAFE_CLAMPED) {
           data = first;
           width = plainULong(second);
           if (third !== undefined) height = plainULong(third);
@@ -159,7 +167,8 @@
           if (width === 0 || height === 0) throw canvasDOM("Failed to construct 'ImageData': The source width or height is zero or not a number.", 'IndexSizeError');
           data = pixelArray(width, height, 'ImageData', 'constructor');
         }
-        imageState.set(this, { width: width, height: height, data: data, space: space });
+        BRAND_PLATFORM(this, 'ImageData');
+        WEAK_MAP_SET(REGISTRY, this, { __proto__: null, imageData: { __proto__: null, width: width, height: height, data: data, space: space } });
       }
       get width() { return imageOf(this) === undefined ? illegal() : imageOf(this).width; }
       get height() { return imageOf(this) === undefined ? illegal() : imageOf(this).height; }
@@ -175,6 +184,12 @@
     });
     tag(ImageData, 'ImageData');
     if (!g.ImageData) def(g, 'ImageData', ImageData);
+    native.shared.clone.readImageData = function (x) { return imageOf(x) || null; };
+    native.shared.clone.makeImageData = function (bytes, width, height, space) {
+      var off = IMG_TA_BYTE_OFFSET(bytes);
+      var copied = new SAFE_CLAMPED(IMG_AB_SLICE(IMG_TA_BUFFER(bytes), off, off + IMG_TA_BYTE_LENGTH(bytes)));
+      return new ImageData(copied, width, height, { __proto__: null, colorSpace: space });
+    };
 
     // A TextMetrics: twelve read-only numbers a context's measureText measured; a script cannot make one.
     var metricsState = new WeakMap();
@@ -183,6 +198,7 @@
     class TextMetrics {
       constructor(token = undefined, numbers) {
         if (token !== metricsToken) throw new TypeError('Illegal constructor');
+        BRAND_PLATFORM(this, 'TextMetrics');
         metricsState.set(this, numbers);
       }
     }

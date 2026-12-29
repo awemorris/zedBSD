@@ -749,6 +749,10 @@ struct bind_window {
 	uint32_t *event_counts;
 	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
 	struct vm_cell *structured_clone;
+	/* Built-in functions and accessors captured before page scripts run for structuredClone and message serialization; NULL when not made; traced. */
+	struct vm_cell *clone_builtins;
+	/* Prelude helpers for reading and making Blob, File and ImageData during structured cloning; NULL until prelude runs; traced. */
+	struct vm_cell *clone_prelude;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -1404,8 +1408,36 @@ int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
 /* The Window a value is the global of (NULL for any other value), found without running any script. */
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
+/* What bind_clone_brand tells structuredClone and the message writer of an object's internal kind. */
+#define BIND_BRAND_NONE		0
+#define BIND_BRAND_ARRAY	1
+#define BIND_BRAND_DATE		2
+#define BIND_BRAND_REGEXP	3
+#define BIND_BRAND_BOOLEAN	4
+#define BIND_BRAND_NUMBER	5
+#define BIND_BRAND_STRING	6
+#define BIND_BRAND_BIGINT	7
+#define BIND_BRAND_ERROR	8
+#define BIND_BRAND_BUFFER	9
+#define BIND_BRAND_TYPED	10
+#define BIND_BRAND_DATA_VIEW	11
+#define BIND_BRAND_MAP		12
+#define BIND_BRAND_SET		13
+#define BIND_BRAND_PLATFORM	14
+#define BIND_BRAND_FUNCTION	15
+#define BIND_BRAND_PROXY	16
+#define BIND_BRAND_ARGUMENTS	17
+#define BIND_BRAND_PROMISE	18
+#define BIND_BRAND_WEAK_MAP	19
+#define BIND_BRAND_WEAK_SET	20
+#define BIND_BRAND_SYMBOL	21
+#define BIND_BRAND_GENERATOR	22
+#define BIND_BRAND_EXOTIC	23
+
 /* The live window whose global object an object is (its document still has it as its view), or NULL; nothing of the page runs. */
 struct bind_window *bind_window_of_object(const struct vm_object *object);
+/* Whether an object is a Window global object, live or detached; nothing of the page runs. */
+int bind_window_is_global(const struct vm_object *object);
 /* Puts on the global object an accessor whose getter gives a value fixed for the window (and a setter that replaces it when replaceable). */
 int bind_window_global_value(struct vm_realm *realm, const char *name, vm_value value, uint32_t attributes, int replaceable);
 /* Records a user's activation of the window, and of its ancestors of this agent. */
@@ -1469,6 +1501,22 @@ int bind_remote_parent_of(struct bind_window *asker, struct bind_window *root, v
 int bind_remote_lookup(struct bind_window *window, uint64_t number, int via, vm_value *result);
 void bind_remote_trace(struct vm_heap *heap, struct bind_window *window);
 int bind_remote_ready(struct bind_window *window);
+int bind_clone_builtins_install(struct bind_window *window);
+int bind_platform_brand(struct vm_heap *heap, vm_value target, const char *name);
+int bind_platform_brand_value(struct vm_heap *heap, vm_value target, vm_value name);
+int bind_clone_brand(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_read_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_make_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_read_exception(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_read_geometry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_make_geometry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_clone_prelude_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_surface_geometry_read(struct vm_realm *realm, vm_value value, vm_value *result);
+int bind_surface_geometry_make(struct vm_realm *realm, vm_value name, vm_value values, vm_value *result);
+int bind_dom_rect_info(vm_value value, int *is_mutable, double coords[4]);
+int bind_rect_readonly_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
+int bind_dom_exception_info(vm_value value, struct vm_string **name, struct vm_string **message);
 /* A frame's session history, kept by its element (session.c). */
 struct bind_session;
 int bind_session_install(struct vm_realm *realm, struct vm_object *natives);

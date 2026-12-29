@@ -217,6 +217,7 @@
   class MessageChannel {
     constructor() {
       var a = new MessagePort(KEY), b = new MessagePort(KEY);
+      BRAND_PLATFORM(this, 'MessageChannel');
       stateOf(a).peer = b; stateOf(b).peer = a;
       this.port1 = a; this.port2 = b;
     }
@@ -234,6 +235,7 @@
       #end; #timedOut;
       constructor() {
         if (arguments[0] !== KEY) throw new TypeError("Failed to construct 'IdleDeadline': Illegal constructor");
+        BRAND_PLATFORM(this, 'IdleDeadline');
         this.#end = arguments[1]; this.#timedOut = arguments[2];
       }
       get didTimeout() { if (!(#end in this)) throw new TypeError('Illegal invocation'); return this.#timedOut; }

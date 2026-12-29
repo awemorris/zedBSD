@@ -238,6 +238,35 @@ bind_dom_exception(
 	return exception_create_named(window, name, message, exception);
 }
 
+/*
+ * Reads the name and message strings of a DOMException directly from its
+ * native state without running script.
+ *
+ * Returns 1 when value is a DOMException, or 0 otherwise.
+ */
+int
+bind_dom_exception_info(
+	vm_value value,
+	struct vm_string **name,
+	struct vm_string **message)
+{
+	struct exception_state *state;
+
+	/* Resolves the internal DOMException payload cell. */
+	state = exception_state_of(value);
+	if (state == NULL)
+		return 0;
+
+	/* Copies the strings requested by the caller. */
+	if (name != NULL)
+		*name = state->name;
+	if (message != NULL)
+		*message = state->message;
+
+	/* Succeeded: value is a DOMException. */
+	return 1;
+}
+
 /* Makes a QuotaExceededError from new QuotaExceededError(message, options). */
 int
 bind_quota_exceeded_construct(
