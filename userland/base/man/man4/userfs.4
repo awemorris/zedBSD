@@ -145,6 +145,35 @@ A new daemon mounts on the same directory and takes over a mount the earlier
 one left; while files opened from it remain open it gets
 .B EBUSY
 and tries again.
+.SH WRITING
+What a program using the mount can rely on:
+.IP \(bu 2
+The bytes of
+.BR write (2)
+and of a shared mapping go to the backing, a local file.
+.BR close (2)
+does not wait for the daemon to carry them further.
+.IP \(bu 2
+Once
+.BR fsync (2)
+of a file has returned 0, its bytes are on the local disk (with a backing on
+UFS) and the daemon has recorded the change.
+It does not promise that they reached a place far away.
+A new name is kept after
+.BR fsync (2)
+of the file and of its directory.
+.IP \(bu 2
+What was not synced may be lost when the machine stops, as on any file system.
+The daemon then keeps what the backing holds apart from the old version, so a
+half written file never takes its place; where it puts the copy is the
+daemon's choice.
+.IP \(bu 2
+When only the daemon dies, a file that was already written to takes further
+writes into its backing, and the next daemon puts them in place.
+The first write of another file, and
+.BR fsync (2),
+fail with
+.BR EIO .
 .SH ERRORS
 What a program using the mount sees:
 .TP
