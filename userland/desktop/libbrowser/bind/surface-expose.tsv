@@ -458,7 +458,7 @@ M	SVGPolygonElement	points	absent
 M	SVGPolygonElement	animatedPoints	absent
 M	SVGPatternElement	patternUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternContentUnits	native:bind_svg_reflect_enumeration
-M	SVGPatternElement	patternTransform	absent
+M	SVGPatternElement	patternTransform	native:bind_svg_reflect_transforms
 M	SVGPatternElement	x	native:bind_svg_reflect_length
 M	SVGPatternElement	y	native:bind_svg_reflect_length
 M	SVGPatternElement	width	native:bind_svg_reflect_length
@@ -497,7 +497,7 @@ M	SVGLineElement	y1	native:bind_svg_reflect_length
 M	SVGLineElement	x2	native:bind_svg_reflect_length
 M	SVGLineElement	y2	native:bind_svg_reflect_length
 M	SVGGradientElement	gradientUnits	native:bind_svg_reflect_enumeration
-M	SVGGradientElement	gradientTransform	absent
+M	SVGGradientElement	gradientTransform	native:bind_svg_reflect_transforms
 M	SVGGradientElement	spreadMethod	native:bind_svg_reflect_enumeration
 M	SVGGradientElement	href	absent
 M	SVGForeignObjectElement	x	native:bind_svg_reflect_length
@@ -690,7 +690,7 @@ M	SVGComponentTransferFunctionElement	amplitude	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	exponent	native:bind_svg_reflect_number
 M	SVGComponentTransferFunctionElement	offset	native:bind_svg_reflect_number
 M	SVGClipPathElement	clipPathUnits	native:bind_svg_reflect_enumeration
-M	SVGClipPathElement	transform	absent
+M	SVGClipPathElement	transform	native:bind_svg_reflect_transforms
 M	SVGCircleElement	cx	native:bind_svg_reflect_length
 M	SVGCircleElement	cy	native:bind_svg_reflect_length
 M	SVGCircleElement	r	native:bind_svg_reflect_length
@@ -856,18 +856,18 @@ M	SVGRect	width	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGRect	height	native:bind_svg_rect_get,bind_svg_rect_set
 M	SVGPreserveAspectRatio	align	native:bind_svg_aspect_get,bind_svg_aspect_set
 M	SVGPreserveAspectRatio	meetOrSlice	native:bind_svg_aspect_get,bind_svg_aspect_set
-M	SVGTransformList	length	native:bind_svg_transform_count
-M	SVGTransformList	numberOfItems	native:bind_svg_transform_count
+M	SVGTransformList	length	script:svg-values
+M	SVGTransformList	numberOfItems	script:svg-values
 M	SVGTransformList	appendItem	absent
 M	SVGTransformList	clear	absent
 M	SVGTransformList	consolidate	absent
 M	SVGTransformList	createSVGTransformFromMatrix	absent
-M	SVGTransformList	getItem	absent
+M	SVGTransformList	getItem	script:svg-values
 M	SVGTransformList	initialize	absent
 M	SVGTransformList	insertItemBefore	absent
 M	SVGTransformList	removeItem	absent
 M	SVGTransformList	replaceItem	absent
-M	SVGTransformList	@@iterator	absent
+M	SVGTransformList	@@iterator	script:svg-values
 
 # Geometry: the values are made by the script group "geometry" (bind/surface-js/geometry.js).
 X	DOMPointReadOnly	lazy	script:geometry	wrap

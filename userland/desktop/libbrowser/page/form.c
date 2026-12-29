@@ -1208,7 +1208,7 @@ page_edit_key(
 	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
-		error = page_editing_key(page, key, text, modifiers, handled);
+		error = page_editing_key(page, key, letter, text, modifiers, handled);
 		if (error != 0)
 			return error;
 

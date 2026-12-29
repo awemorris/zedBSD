@@ -127,6 +127,7 @@ static void case_compositor_fields(void);
 static void case_secret_roundtrip(void);
 static void case_ime_restart(void);
 static void case_dropped_pending_cleared(void);
+static void case_lost_pending(void);
 static void case_wraparound(void);
 
 /* Fakes of compositor helpers reached by text-input.c and input-method.c. */
@@ -458,6 +459,7 @@ main(void)
 	case_secret_roundtrip();
 	case_ime_restart();
 	case_dropped_pending_cleared();
+	case_lost_pending();
 	case_wraparound();
 	cleanup_case();
 
@@ -1299,6 +1301,41 @@ case_dropped_pending_cleared(void)
 	ime_set_preedit("clean", 0, 5);
 	ime_commit(new_done);
 	check_text(test_said1, "preedit(clean)done(5)", "dropped commit and delete do not leak into next preedit");
+}
+
+/* What the input method set and never committed goes with it, whether its connection or only its object goes. */
+static void
+case_lost_pending(void)
+{
+	start_case(0U);
+	test_input1 = create_text_input(&test_text_manager1, 40U);
+	input_enable(test_input1);
+
+	/* The whole connection of the input method goes with a preedit and a deletion still pending. */
+	ime_set_preedit("old", 1, 2);
+	ime_delete_surrounding(3U, 0U);
+	kwl_ime_client_gone(&test_ime_client1);
+	bind_input_method(&test_ime_client2, 31U);
+
+	/* Only the new commit reaches the application. */
+	ime_commit_string("a");
+	ime_commit(1U);
+	check_text(test_said1, "preedit()commit(a)done(1)", "pending deletion of a lost connection does not reach the application");
+
+	/* The input method's object alone goes, with a commit, a preedit and a deletion pending, and it is made again. */
+	start_case(0U);
+	test_input1 = create_text_input(&test_text_manager1, 40U);
+	input_enable(test_input1);
+	ime_commit_string("OLD");
+	ime_set_preedit("old", 1, 2);
+	ime_delete_surrounding(3U, 0U);
+	kwl_ime_object_gone(test_ime.method);
+	bind_input_method(&test_ime_client1, 31U);
+
+	/* Only the new preedit reaches the application. */
+	ime_set_preedit("b", 0, 1);
+	ime_commit(1U);
+	check_text(test_said1, "preedit(b)done(1)", "pending state of a gone input method object does not reach the application");
 }
 
 /* Serial comparison remains accurate when done_count wraps past UINT32_MAX. */

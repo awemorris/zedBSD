@@ -8483,6 +8483,10 @@ prelude_fullscreen_removed(
 	size_t index;
 	int inside;
 
+	/* A node that only moves keeps its full screen. */
+	if (removed->document->moving)
+		return;
+
 	/* Each fullscreen element the node takes out. */
 	window = context;
 	index = 0;
