@@ -845,8 +845,8 @@ struct page_selecting {
  * prelude of the node's window (BIND_SELECT_DRAG_KEEP); the element the
  * pointer is over (NULL: none); and the operation the last move over the page
  * answered.  A drag from outside (outside) has no source node, and moved says
- * it has moved over the page.  source, node, store and target are roots of the
- * heap.
+ * it has moved over the page; its files are read at its drop (file.c).
+ * source, node, store and target are roots of the heap.
  */
 struct page_drag {
 	int active;
@@ -865,6 +865,11 @@ struct page_drag {
 	unsigned action;
 	int outside;
 	int moved;
+	/* Of a drag from outside: "Files" shows, the last dragover was canceled, the files dropped being read (NULL: none), and whether the drop waits for them. */
+	int has_files;
+	int claimed;
+	struct page_file_job *job;
+	int waiting;
 };
 
 /* What a drag in a text control takes at a time. */
@@ -1126,14 +1131,13 @@ struct page_file_calls {
 	void (*cancel)(void *context, uint64_t id);
 };
 
-/* The reading of the files of an answer (file.c). */
+/* The reading of the files of an answer or a drop (file.c). */
 struct page_file_job;
 
 /*
  * The request for files of a page: the input that asked (rooted; NULL:
- * none), its number, whether a folder was asked for, whether the answer came,
- * the reading of its paths (NULL: none) and why they are not read at all (0
- * when they are).
+ * none), its number, whether a folder was asked for, whether the answer came
+ * and the reading of its paths (NULL: none).
  */
 struct page_files {
 	const struct page_file_calls *calls;
@@ -1143,7 +1147,6 @@ struct page_files {
 	int folder;
 	int answered;
 	struct page_file_job *job;
-	int error;
 };
 
 struct page {
@@ -2708,6 +2711,14 @@ int page_drag_drop(struct page *page, const struct page_pointer *pointer, const 
  */
 int page_drag_offer_types(struct page *page, const char *const *types, size_t count, int *taken);
 int page_drag_offer_items(struct page *page, const struct browser_clipboard_item *items, size_t count);
+/*
+ * The files dropped, in place of items: read from now on off the page's thread,
+ * and the drop that follows waits for them.  page_drag_ready tells that it may
+ * be carried out, and page_drag_process carries it out.
+ */
+int page_drag_offer_files(struct page *page, const char *const *paths, size_t count);
+int page_drag_process(struct page *page);
+int page_drag_ready(const struct page *page);
 const char *page_drag_type(const char *name);
 
 /*
@@ -3086,6 +3097,18 @@ int page_files_ready(const struct page *page);
 int page_files_process(struct page *page);
 void page_files_abandon(struct page *page);
 const char *page_file_type(const char *name);
+/*
+ * The reading of files off the page's thread (file.c), which the request for
+ * files and a drop of files share: page_file_job_files gives what was read, in
+ * the order of the paths, or the errno that stopped it, with the console told,
+ * and the job keeps it until page_file_job_drop.  page_file_put puts files into
+ * a file input and tells it input and change when they differ.
+ */
+int page_file_job_start(struct page *page, const char *const *paths, size_t count, int folder, struct page_file_job **job);
+int page_file_job_done(struct page_file_job *job);
+int page_file_job_files(struct page_file_job *job, const struct bind_file **files, size_t *count);
+void page_file_job_drop(struct page_file_job *job);
+int page_file_put(struct page *page, struct dom_element *element, const struct bind_file *files, size_t count);
 int page_media_type_at(size_t index, const char **extension, const char **type);
 
 /* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */

@@ -2101,6 +2101,8 @@ struct bind_file {
  * already.  Returns 0 or an error number.
  */
 int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
+/* Gives a drag's data a file (NULL: one whose name and contents are not known yet), which DataTransfer.files and "Files" then show. */
+int bind_drag_add_file(struct bind_window *window, struct vm_cell *store, const struct bind_file *file);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).

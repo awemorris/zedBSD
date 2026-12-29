@@ -974,6 +974,9 @@ page_destroy(
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
 
+	/* A drag's files being read would tell a page that is gone. */
+	page_drag_forget(page);
+
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
 	page_snap_forget(page);

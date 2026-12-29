@@ -886,6 +886,7 @@ static int view_drag_keep(struct browser_view *view, struct page *page, const st
 static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
+static void view_drag_round(struct browser_view *view);
 static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
 static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
 static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
@@ -2069,8 +2070,8 @@ browser_view_timeout(
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
 		return 0;
 
-	/* So is the answer to a request for files. */
-	if (page_files_ready(view->page))
+	/* So is the answer to a request for files, and a drop whose files are read. */
+	if (page_files_ready(view->page) || page_drag_ready(view->page))
 		return 0;
 
 	/* So is a script that was prepared on a parse thread. */
@@ -2280,6 +2281,11 @@ view_process_round(
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* A drop whose files are read: the page hears of it. */
+	view_drag_round(view);
+	if (view->page == NULL)
+		return;
 
 	/* A request for files the program answered: its input hears of it. */
 	phase = view_front_unit_begin(view, 1);
@@ -2681,7 +2687,7 @@ browser_view_pointer_move(
 	view_page_time_sync(view);
 
 	/* While the page's drag is under way the program tells where it is (browser_view_drag_over): a move left from before reaches nothing. */
-	if (view->page != NULL && view->drag_page == view->page)
+	if (view->page != NULL && view->drag_page == view->page && !view->page->drag.waiting)
 		return 0;
 
 	/* The place, and the pointer is over the view. */
@@ -2875,7 +2881,7 @@ view_button_effect(
 	 * the drag is over though the program did not end it (no press reaches
 	 * the window during the program's drag): it ends first.
 	 */
-	if (view->page != NULL && view->drag_page == view->page) {
+	if (view->page != NULL && view->drag_page == view->page && !view->page->drag.waiting) {
 		if (!pressed)
 			return 0;
 		error = page_drag_end(view->page, BROWSER_DRAG_NONE);
@@ -12421,6 +12427,39 @@ view_drag_forget(
 	bind_clipboard_data_release(&view->drag_forms);
 }
 
+/* Carries out a drop of files whose reading is done, and lets the view's drag go with it. */
+static void
+view_drag_round(
+	struct browser_view *view)
+{
+	struct page *page;
+	void *phase;
+	int ready;
+	int error;
+
+	/* Only a drop waiting whose files are read. */
+	page = view->page;
+	ready = page_drag_ready(page);
+	if (!ready)
+		return;
+
+	/* The page's listeners hear it, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	error = page_drag_process(page);
+	view_front_unit_end(phase);
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* The drag is over, unless the listeners left the page. */
+	if (view->page == page && view->drag_page == page && !page->drag.active)
+		view_drag_forget(view);
+	view_changed(view);
+}
+
 /* Tells whether the lists of a drag from outside are there, with their names. */
 static int
 view_offer_valid(
@@ -12428,6 +12467,7 @@ view_offer_valid(
 {
 	const struct browser_clipboard_item *item;
 	size_t index;
+	int absolute;
 
 	/* A list with a count. */
 	if (drop == NULL)
@@ -12439,6 +12479,13 @@ view_offer_valid(
 	/* Each type's name. */
 	for (index = 0; index < drop->type_count; index++) {
 		if (drop->types[index] == NULL)
+			return 0;
+	}
+
+	/* Each file's path, which is absolute. */
+	for (index = 0; index < drop->file_count; index++) {
+		absolute = drop->files[index] != NULL && wb_os_path_is_absolute(drop->files[index]);
+		if (!absolute)
 			return 0;
 	}
 
@@ -12718,8 +12765,10 @@ browser_view_drag_offer(
 	if (view->page != NULL && drop->type_count != 0U)
 		error = view_offer_types(view, drop);
 
-	/* What was dropped, for the drag from outside under way on the page shown. */
-	if (error == 0 && drop->count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
+	/* The files dropped, for the drag from outside under way on the page shown, in place of items. */
+	if (error == 0 && drop->file_count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
+		error = page_drag_offer_files(view->page, drop->files, drop->file_count);
+	} else if (error == 0 && drop->count != 0U && view->page != NULL && view->drag_page == view->page && view->page->drag.outside) {
 		error = page_drag_offer_items(view->page, drop->items, drop->count);
 		if (error == 0)
 			error = view_offer_forms(view, drop);
@@ -12807,7 +12856,7 @@ browser_view_drag_leave(
 	outside = page != NULL && page->drag.active && page->drag.outside;
 	if (page != NULL)
 		error = page_drag_leave(page);
-	if (outside && view->page == page && page->drag.outside) {
+	if (outside && view->page == page && page->drag.outside && !page->drag.waiting) {
 		page_drag_forget(page);
 		view_drag_forget(view);
 	}
@@ -12855,6 +12904,12 @@ browser_view_drag_drop(
 	else
 		return 0;
 
+	/* A drop waiting for its files is carried out by a later round (view_drag_round). */
+	if (view->page != NULL && view->drag_page == view->page && view->page->drag.waiting) {
+		view_changed(view);
+		return error;
+	}
+
 	/* The drag is over, and its source told so; the page as the drop left it is drawn again. */
 	ended = 0;
 	if (view->page != NULL)
@@ -12889,7 +12944,9 @@ browser_view_drag_end(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
-	/* The drag of the page shown ends; one a drop ended already is gone. */
+	/* The drag of the page shown ends; one a drop ended already is gone, and one waiting for its files goes on. */
+	if (view->page != NULL && view->drag_page == view->page && view->page->drag.waiting)
+		return 0;
 	error = 0;
 	if (view->page != NULL && view->drag_page == view->page)
 		error = page_drag_end(view->page, action);

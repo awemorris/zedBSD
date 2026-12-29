@@ -37,7 +37,7 @@
 /* The most folders deep below a chosen one that are walked. */
 #define FILE_FOLDER_DEPTH	64U
 
-/* The warnings of files that are not put into the input; neither names a file. */
+/* The warnings of files that are not given to the page; neither names a file. */
 #define FILE_NOT_READ		"The chosen files could not be read."
 #define FILE_TOO_LARGE		"The chosen files are too large for a page."
 
@@ -57,15 +57,16 @@ struct page_file_step {
 };
 
 /*
- * The reading of an answer's paths, done off the page's thread.  queued is
- * set when a parse thread has the job; a job that could not be queued was
- * done on the page's thread.  A folder's job starts with the folder's path
- * alone and replaces it with the files it finds.  error is why the reading
- * stopped (0: none).
+ * The reading of the paths of an answer or of a drop, done off the page's
+ * thread.  queued is set when a parse thread has the job; a job that could not
+ * be queued was done on the page's thread.  A folder's job starts with the
+ * folder's path alone and replaces it with the files it finds.  error is why
+ * the reading stopped (0: none), and told what is told of each file.
  */
 struct page_file_job {
 	struct wb_job job;
 	struct page_file_read *files;
+	struct bind_file *told;
 	size_t count;
 	int folder;
 	int queued;
@@ -109,11 +110,9 @@ static const struct file_type file_types[] = {
 	{ "ttf", "font/ttf" },
 };
 
-static int file_job_start(struct page *page, const char *const *paths, size_t count);
 static void file_job_work(struct wb_job *job);
 static void file_job_free(struct wb_job *job);
 static void file_job_ended(void *context);
-static void file_job_release(struct page_file_job *reading);
 static int file_job_walk(struct page_file_job *reading);
 static int file_walk_list(struct page_file_job *reading, const struct page_file_step *folder, struct wb_vector *steps);
 static int file_walk_keep(struct page_file_step *step, struct wb_vector *found);
@@ -123,8 +122,9 @@ static int file_name_add(void *context, const char *name);
 static int file_name_order(const void *left, const void *right);
 static char *file_copy(const char *text, size_t length);
 static char *file_join(const char *folder, const char *name);
-static int file_choose(struct page *page, struct dom_element *element, const struct page_file_job *reading, int *changed);
-static int file_announce(struct page *page, struct dom_element *element, int changed, int failure);
+static int file_choose(struct page *page, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
+static int file_announce(struct page *page, struct dom_element *element, int changed);
+static void file_warn(struct page *page, int failure);
 static int file_hold(struct page *page, struct dom_element **slot, struct dom_element *element);
 static void file_let_go(struct page *page, struct dom_element **slot);
 static int file_extensions(const struct dom_element *element, struct wb_buffer *out);
@@ -271,11 +271,9 @@ page_file_answer(
 			count = 1;
 	}
 
-	/* Too many are not read; the chosen ones are read off the page's thread. */
-	if (count > FILE_COUNT_MAX) {
-		page->files.error = EFBIG;
-	} else if (count > 0) {
-		error = file_job_start(page, paths, count);
+	/* The chosen ones are read off the page's thread; too many are not read at all. */
+	if (count > 0) {
+		error = page_file_job_start(page, paths, count, page->files.folder, &page->files.job);
 		if (error != 0)
 			return error;
 	}
@@ -301,12 +299,8 @@ page_files_ready(
 	if (page->files.job == NULL)
 		return 1;
 
-	/* A job done on the page's thread is done. */
-	if (!page->files.job->queued)
-		return 1;
-
-	/* Succeeded: whether the parse thread is done with it. */
-	done = wb_job_done(&page->files.job->job);
+	/* Succeeded: whether the reading is done. */
+	done = page_file_job_done(page->files.job);
 	return done;
 }
 
@@ -321,8 +315,10 @@ int
 page_files_process(
 	struct page *page)
 {
+	const struct bind_file *files;
 	struct dom_element *element;
 	struct page_file_job *reading;
+	size_t count;
 	int ready;
 	int changed;
 	int failure;
@@ -338,23 +334,24 @@ page_files_process(
 	if (error != 0)
 		return error;
 	reading = page->files.job;
-	failure = page->files.error;
 	file_let_go(page, &page->files.element);
 	page->files.job = NULL;
-	page->files.error = 0;
 	page->files.answered = 0;
 
 	/* The files that were read go into the input, and the job's bytes go before any listener runs. */
 	changed = 0;
 	if (reading != NULL) {
-		failure = reading->error;
-		if (failure == 0)
-			failure = file_choose(page, element, reading, &changed);
-		file_job_release(reading);
+		failure = page_file_job_files(reading, &files, &count);
+		if (failure == 0) {
+			failure = file_choose(page, element, files, count, &changed);
+			if (failure != 0)
+				file_warn(page, failure);
+		}
+		page_file_job_drop(reading);
 	}
 
 	/* The input hears how it ended. */
-	error = file_announce(page, element, changed, failure);
+	error = file_announce(page, element, changed);
 	file_let_go(page, &element);
 	if (error != 0)
 		return error;
@@ -385,12 +382,11 @@ page_files_abandon(
 	reading = page->files.job;
 	file_let_go(page, &page->files.element);
 	page->files.job = NULL;
-	page->files.error = 0;
 	page->files.answered = 0;
 
 	/* A reading still running tells nobody once it is dropped. */
 	if (reading != NULL)
-		file_job_release(reading);
+		page_file_job_drop(reading);
 
 	/* The program is told when it has not answered. */
 	if (waiting && page->files.calls != NULL)
@@ -443,31 +439,48 @@ page_file_type(
 }
 
 /*
- * Starts reading the paths of an answer, copied, on a parse thread; when none
- * can take it, they are read here.  Returns 0 or ENOMEM.
+ * Starts reading paths, copied, on a parse thread; when none can take them,
+ * they are read here.  folder says the one path is a folder to walk.  More
+ * than an answer may hold are not read: the job ends with EFBIG.  Returns 0 or
+ * ENOMEM.
  */
-static int
-file_job_start(
+int
+page_file_job_start(
 	struct page *page,
 	const char *const *paths,
-	size_t count)
+	size_t count,
+	int folder,
+	struct page_file_job **job)
 {
 	struct page_file_job *reading;
 	size_t index;
 	size_t size;
 	int error;
 
-	/* The job and a place for each file. */
+	/* The job, which wakes the page when it ends. */
 	reading = calloc(1, sizeof(*reading));
 	if (reading == NULL)
 		return ENOMEM;
+	reading->job.work = file_job_work;
+	reading->job.free = file_job_free;
+	reading->job.ended = file_job_ended;
+	reading->job.ended_context = page;
+
+	/* Too many are not read. */
+	if (count > FILE_COUNT_MAX) {
+		reading->error = EFBIG;
+		*job = reading;
+		return 0;
+	}
+
+	/* A place for each file. */
 	reading->files = calloc(count, sizeof(*reading->files));
 	if (reading->files == NULL) {
 		free(reading);
 		return ENOMEM;
 	}
 	reading->count = count;
-	reading->folder = page->files.folder;
+	reading->folder = folder;
 
 	/* Its own copy of each path, which the program may let go. */
 	for (index = 0; index < count; index++) {
@@ -482,18 +495,123 @@ file_job_start(
 	}
 
 	/* Queued, or done here when no thread can take it. */
-	reading->job.work = file_job_work;
-	reading->job.free = file_job_free;
-	reading->job.ended = file_job_ended;
-	reading->job.ended_context = page;
 	error = wb_job_queue(&reading->job);
 	if (error == 0)
 		reading->queued = 1;
 	else
 		file_job_work(&reading->job);
-	page->files.job = reading;
+	*job = reading;
 
 	/* Succeeded: the paths are read or being read. */
+	return 0;
+}
+
+/* Tells whether the reading of a job is done. */
+int
+page_file_job_done(
+	struct page_file_job *job)
+{
+	int done;
+
+	/* A job done on the page's thread is done. */
+	if (!job->queued)
+		return 1;
+
+	/* Succeeded: whether the parse thread is done with it. */
+	done = wb_job_done(&job->job);
+	return done;
+}
+
+/*
+ * Gives what was read of a job that is done, in the order of the paths; the
+ * job keeps it.  Returns 0, or the errno that stopped it, with the console
+ * told.
+ */
+int
+page_file_job_files(
+	struct page_file_job *job,
+	const struct bind_file **files,
+	size_t *count)
+{
+	const char *name;
+	const char *slash;
+	size_t index;
+	int failure;
+
+	/* What stopped the reading, or what is told of each file (an empty folder has none). */
+	*files = NULL;
+	*count = 0;
+	failure = job->error;
+	if (failure == 0 && job->count != 0) {
+		job->told = calloc(job->count, sizeof(*job->told));
+		if (job->told == NULL)
+			failure = ENOMEM;
+	}
+	if (failure != 0) {
+		file_warn(job->job.ended_context, failure);
+		return failure;
+	}
+	for (index = 0; index < job->count; index++) {
+		name = job->files[index].path;
+		slash = strrchr(name, '/');
+		if (slash != NULL)
+			name = slash + 1;
+		job->told[index].name = name;
+		job->told[index].type = page_file_type(name);
+		job->told[index].modified_ms = job->files[index].modified_ms;
+		job->told[index].data = job->files[index].bytes.data;
+		job->told[index].length = job->files[index].bytes.length;
+		job->told[index].relative = job->files[index].relative;
+	}
+	*files = job->told;
+	*count = job->count;
+
+	/* Succeeded: the files are given. */
+	return 0;
+}
+
+/* Lets a job go: a queued one is dropped (and freed once it is not running), one done here is freed. */
+void
+page_file_job_drop(
+	struct page_file_job *job)
+{
+	if (job->queued)
+		wb_job_drop(&job->job);
+	else
+		file_job_free(&job->job);
+}
+
+/*
+ * Puts files into a file input, in place of those it had, and tells it input
+ * and change when they differ; an input that takes one file takes none of
+ * several.  Returns 0 or an error number.
+ */
+int
+page_file_put(
+	struct page *page,
+	struct dom_element *element,
+	const struct bind_file *files,
+	size_t count)
+{
+	struct vm_string *multiple;
+	int changed;
+	int error;
+
+	/* Only an input that takes this many. */
+	multiple = dom_attribute_ascii(element, "multiple");
+	if (multiple == NULL && count > 1)
+		return 0;
+
+	/* The files, then their events. */
+	changed = 0;
+	error = file_choose(page, element, files, count, &changed);
+	if (error != 0 || !changed)
+		return error;
+	error = file_announce(page, element, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the input has the files. */
 	return 0;
 }
 
@@ -545,6 +663,7 @@ file_job_free(
 
 	reading = (struct page_file_job *)job;
 	file_reads_free(reading->files, reading->count);
+	free(reading->told);
 	free(reading);
 }
 
@@ -554,17 +673,6 @@ file_job_ended(
 	void *context)
 {
 	page_wake(context);
-}
-
-/* Lets a job go: a queued one is dropped (and freed once it is not running), one done here is freed. */
-static void
-file_job_release(
-	struct page_file_job *reading)
-{
-	if (reading->queued)
-		wb_job_drop(&reading->job);
-	else
-		file_job_free(&reading->job);
 }
 
 /*
@@ -855,70 +963,38 @@ file_join(
 	return joined;
 }
 
-/* Puts the files a job read into the input, by the name after each path's last slash. */
+/* Makes the Files of what was read in the window of the input's document, and gives them to the input. */
 static int
 file_choose(
 	struct page *page,
 	struct dom_element *element,
-	const struct page_file_job *reading,
+	const struct bind_file *files,
+	size_t count,
 	int *changed)
 {
 	struct bind_window *window;
-	struct bind_file *files;
-	const char *name;
-	const char *slash;
-	size_t index;
 	int error;
 
-	/* What is told of each file (an empty folder has none). */
-	files = NULL;
-	if (reading->count != 0) {
-		files = calloc(reading->count, sizeof(*files));
-		if (files == NULL)
-			return ENOMEM;
-	}
-	for (index = 0; index < reading->count; index++) {
-		name = reading->files[index].path;
-		slash = strrchr(name, '/');
-		if (slash != NULL)
-			name = slash + 1;
-		files[index].name = name;
-		files[index].type = page_file_type(name);
-		files[index].modified_ms = reading->files[index].modified_ms;
-		files[index].data = reading->files[index].bytes.data;
-		files[index].length = reading->files[index].bytes.length;
-		files[index].relative = reading->files[index].relative;
-	}
-
-	/* The Files are made in the window of the input's document. */
 	window = page_input_window(page, &element->node);
-	error = bind_input_files_choose(window, element, files, reading->count, changed);
-	free(files);
+	error = bind_input_files_choose(window, element, files, count, changed);
 
 	/* Succeeded or not, as the binding answered. */
 	return error;
 }
 
-/* Tells the input how its request ended: a warning when the files are not put into it, then its events. */
+/* Tells the input how its request ended: cancel when nothing changed, else input, then change. */
 static int
 file_announce(
 	struct page *page,
 	struct dom_element *element,
-	int changed,
-	int failure)
+	int changed)
 {
 	struct bind_window *window;
 	int canceled;
 	int error;
 
-	/* Why the files are not in the input. */
-	window = page_input_window(page, &element->node);
-	if (failure == EFBIG)
-		bind_console(window, BIND_CONSOLE_WARN, FILE_TOO_LARGE);
-	else if (failure != 0)
-		bind_console(window, BIND_CONSOLE_WARN, FILE_NOT_READ);
-
 	/* Nothing changed: the input hears cancel. */
+	window = page_input_window(page, &element->node);
 	if (!changed) {
 		error = bind_fire_event(window, &element->node, "cancel", BIND_EVENT_BUBBLES, &canceled);
 		return error;
@@ -933,6 +1009,24 @@ file_announce(
 
 	/* Succeeded or not, as the last event was fired. */
 	return error;
+}
+
+/* Writes why files are not given to the page to its console. */
+static void
+file_warn(
+	struct page *page,
+	int failure)
+{
+	struct bind_window *window;
+
+	/* A page with no document has no console to tell. */
+	if (page->document == NULL)
+		return;
+	window = page_input_window(page, &page->document->node);
+	if (failure == EFBIG)
+		bind_console(window, BIND_CONSOLE_WARN, FILE_TOO_LARGE);
+	else
+		bind_console(window, BIND_CONSOLE_WARN, FILE_NOT_READ);
 }
 
 /* Keeps an element in a slot as a root of the page's heap (the only place this file adds one). */

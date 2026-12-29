@@ -241,7 +241,7 @@
         a = [];
         // A drag under way shows no file.
         for (i = 0; s.mode !== PROTECTED && i < s.entries.length; i++) {
-          if (s.entries[i].kind === 'file') push(a, s.entries[i].file);
+          if (s.entries[i].kind === 'file' && s.entries[i].file !== null) push(a, s.entries[i].file);
         }
         s.files = fileList(a);
       }
@@ -392,7 +392,7 @@
     // the dropEffect left and the operations allowed; and the store's forms, left through clipboardLeave.
     var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;
     var DRAG_NEW = 8, DRAG_EVENT = 9, DRAG_END = 10, DRAG_FORMS = 11;
-    var FILE_ADD = 12, FILE_ABOUT = 13, FILES_SET = 14, FILE_PATH = 15;
+    var FILE_ADD = 12, FILE_ABOUT = 13, FILES_SET = 14, FILE_PATH = 15, DRAG_FILES = 16;
     // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     native.setClipboardHook(function (step, value, data, form) {
@@ -442,6 +442,7 @@
       }
       if (step === FILE_PATH) { value[value.length - 1].path = data; return null; }
       if (step === FILES_SET) return chooseFiles(value, data === undefined ? [] : data);
+      if (step === DRAG_FILES) { addDragFile(value, data); return null; }
       if (step === EVENT) {
         e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);
         WEAK_MAP_SET(DATA, e, { data: data });
@@ -472,6 +473,15 @@
         push(files, native.shared.clone.makeFile(chosen[i].bytes, chosen[i].name, chosen[i].type, chosen[i].modified, chosen[i].path));
       native.setInputFiles(input, fileList(files), files.length, files.length === 0 ? '' : chosen[0].name);
       return true;
+    }
+    // Gives a drag's data the File of a dropped file (its name, bytes, type and time), or, for null, an entry that only shows
+    // that files come with the drag: it is no File, and files and getAsFile give none for it.
+    function addDragFile(s, chosen) {
+      var one, file;
+      if (chosen === null) { append(s, { kind: 'file', type: '', text: '', file: null, item: null }); return; }
+      one = chosen[0];
+      file = native.shared.clone.makeFile(one.bytes, one.name, one.type, one.modified, one.path);
+      append(s, { kind: 'file', type: STRING_TO_LOWER_CASE(one.type), text: '', file: file, item: null });
     }
     // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a
     // picture in it, and one whose text the clipboard does not take gives no HTML either.
