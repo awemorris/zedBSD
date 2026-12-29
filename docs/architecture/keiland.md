@@ -559,10 +559,9 @@ which would say that the person had refused or closed the question.
   `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
-  the user's edits of the document's text controls, whatever has the focus,
-  and fire `input` but no `beforeinput`. An editing host's edits are not in
-  that history, so they do nothing while the newest edit of the document was
-  in a host (the keys, while a host has the focus).
+  the user's edits of the document's text controls and editing hosts, whatever
+  has the focus, and fire `input` but no `beforeinput`. The edits of both go
+  into one list, so the newest is taken back first.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of
@@ -643,8 +642,14 @@ which would say that the person had refused or closed the question.
 - **One edit, one step.** The DOM is changed only by the three recorded
   functions (`put`, `pull`, `write`); an element whose attributes would change
   is replaced by a changed copy, so that one undo takes one formatting back.
-- **Where.** `bind/prelude/editing-format.js` holds the edit and the held
-  format; `page/editing.c` turns the keys into it.
+- **For scripts.** `execCommand` of `bold`, `italic`, `underline`,
+  `strikeThrough`, `insertParagraph` and `insertLineBreak` fires no
+  `beforeinput`, only `input`, and that only when the DOM changed.
+  `queryCommandState` answers for all of the selected text (`queryCommandIndeterm`
+  says that only a part has the format); at a caret it answers with the held
+  format, or with the one around the caret.
+- **Where.** `bind/prelude/editing-format.js` holds the edit, the held format
+  and what the queries ask; `page/editing.c` turns the keys into it.
 
 #### The clipboard in the title bar's field
 
@@ -758,8 +763,8 @@ it, canceling `mousemove` does not.
   and hears what a drop would do from the `drag_answer` callback; the system
   is told of a copy either way. The window accepts dropped text for this
   only: another program's drag, a dragged picture and another tab's page are
-  refused. The page gets no drag events (no `dragstart`, `dragover` or
-  `drop`).
+  refused. The page hears `dragstart` (canceled, a new selection begins) and
+  `dragend`, but no event of the drag's way yet.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift

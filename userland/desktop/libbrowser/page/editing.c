@@ -1761,14 +1761,15 @@ page_editing_target_host(
 }
 
 /*
- * Executes a script-initiated backward or forward deletion in an editing host.
+ * Executes a script-initiated edit that takes no text (a deletion, a
+ * formatting of the selection, a paragraph or line break) in an editing host.
  *
  * Ends any active IME composition first, skips beforeinput, applies the edit,
  * and fires input only when the DOM changed.  Sets *done to 1 when the host
- * remains editable with a selection inside it even if nothing was deleted.
+ * remains editable with a selection inside it even if nothing changed.
  */
 int
-page_editing_exec_delete(
+page_editing_exec_edit(
 	struct page *page,
 	struct dom_element *host,
 	int edit,
@@ -1794,13 +1795,13 @@ page_editing_exec_delete(
 	if (target != host)
 		return 0;
 
-	/* Applies the deletion and fires input if the DOM changed. */
+	/* Applies the edit and fires input if the DOM changed. */
 	*done = 1;
 	error = editing_change(page, host, edit, NULL, NULL, 0);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the script deletion completed. */
+	/* Succeeded: the script's edit completed. */
 	return 0;
 }
 

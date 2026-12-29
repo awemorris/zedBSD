@@ -595,7 +595,7 @@
   // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off
   // whatever happens there (a script the browser stops runs no finally clause).
   function entryList(form, submitter, charset) {
-    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;
+    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files;
     if (native.entryListBusy(form)) return null;
     controls = controlsOf(form) || [];
     // An image button is not among the listed controls: its entries go before the first control that follows it.
@@ -626,7 +626,10 @@
         value = GET_ATTRIBUTE(el, 'value');
         add(list, name, value === null ? 'on' : value);
       } else if (local === 'input' && type === 'file') {
-        add(list, name, emptyFile());
+        // The chosen files in order, or the empty File when none was chosen.
+        files = native.shared.inputFiles(el);
+        if (files.length === 0) add(list, name, emptyFile());
+        for (j = 0; j < files.length; j++) add(list, name, files[j]);
       } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {
         add(list, name, charset);
       } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {

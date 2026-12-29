@@ -872,7 +872,8 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static int view_drag_text(void *context, struct page *page, const struct bind_clipboard_data *data);
+static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
+static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
 static void view_drag_forget(struct browser_view *view);
 static int view_drag_at(struct browser_view *view, float x, float y, uint32_t modifiers, struct page_pointer *pointer);
 static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
@@ -2639,6 +2640,10 @@ browser_view_pointer_move(
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
 
+	/* While the page's drag is under way the program tells where it is (browser_view_drag_over): a move left from before reaches nothing. */
+	if (view->page != NULL && view->drag_page == view->page)
+		return 0;
+
 	/* The place, and the pointer is over the view. */
 	view->pointer_x = x;
 	view->pointer_y = y;
@@ -2813,6 +2818,20 @@ view_button_effect(
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
+
+	/*
+	 * Under a drag of the page's, a release is not the page's.  A press says
+	 * the drag is over though the program did not end it (no press reaches
+	 * the window during the program's drag): it ends first.
+	 */
+	if (view->page != NULL && view->drag_page == view->page) {
+		if (!pressed)
+			return 0;
+		error = page_drag_end(view->page, BROWSER_DRAG_NONE);
+		view_drag_forget(view);
+		if (error != 0)
+			return error;
+	}
 
 	/* What a release can change (the document, or the page shown) is read before the button is carried out. */
 	generation = view_document_generation(view);
@@ -8027,7 +8046,7 @@ view_make_page(
 	page_set_authenticator(made, &view_authenticator_calls, view);
 	page_set_clipboard(made, &view_clipboard_host, view);
 	if (view->callbacks.drag_text != NULL)
-		page_set_drag_text(made, view_drag_text, view);
+		page_set_drag_start(made, view_drag_start, 0, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
@@ -12034,22 +12053,16 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
-/* Gives the program the selected text the page's pointer drags out (page_set_drag_text). */
+/* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
 static int
-view_drag_text(
-	void *context,
+view_drag_keep(
+	struct browser_view *view,
 	struct page *page,
 	const struct bind_clipboard_data *data)
 {
-	struct browser_view *view;
 	const struct browser_clipboard_item *item;
 	size_t index;
 	int error;
-
-	/* Only the page shown has a person dragging. */
-	view = context;
-	if (page != view->page || view->callbacks.drag_text == NULL)
-		return 0;
 
 	/* The forms are kept for a drop into the page, copied before the program hears of them. */
 	view_drag_forget(view);
@@ -12064,11 +12077,42 @@ view_drag_text(
 	}
 	view->drag_page = page;
 
-	/* The drag has the pointer from now on: no button of the page's is held, and no release is a click. */
-	if (view->press_frame == 0) {
-		view->press_button = -1;
-		view->buttons_down = 0U;
-	}
+	/* The drag has the pointer from now on: a frame of another agent lets its press go, no button of the page's is held, and no release is a click. */
+	if (view->press_frame != 0)
+		view_route_cancel(view);
+	view->press_button = -1;
+	view->buttons_down = 0U;
+	view->press_frame = 0;
+
+	/* Succeeded: the view has the forms. */
+	return 0;
+}
+
+/* Gives the program a drag the page's pointer began (page_set_drag_start). */
+static int
+view_drag_start(
+	void *context,
+	struct page *page,
+	const struct bind_clipboard_data *data,
+	unsigned allowed)
+{
+	struct browser_view *view;
+	const struct browser_clipboard_item *plain;
+	int error;
+
+	/* The program's drag is of text, and is not told what may be done with it. */
+	UNUSED_PARAMETER(allowed);
+
+	/* Only the page shown has a person dragging. */
+	view = context;
+	if (page != view->page || view->callbacks.drag_text == NULL)
+		return ENOTSUP;
+	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	if (plain == NULL)
+		return ENOTSUP;
+	error = view_drag_keep(view, page, data);
+	if (error != 0)
+		return error;
 
 	/* The program starts its drag, while the button is held. */
 	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
@@ -12084,10 +12128,22 @@ view_remote_drag_text(
 	struct page *page,
 	const struct bind_clipboard_data *data)
 {
-	/* A frame of a page the view shows no more drags nothing; the page's drag is of no editing host of its own. */
-	if (page == view->page && view->callbacks.drag_text != NULL)
-		page_drag_begin(page, NULL);
-	(void)view_drag_text(view, page, data);
+	int error;
+
+	/* A frame of a page the view shows no more drags nothing. */
+	if (page != view->page || view->callbacks.drag_text == NULL)
+		return;
+
+	/* The page's drag is of no editing host of its own, and fires no event. */
+	error = page_drag_take(page, data);
+	if (error == 0)
+		error = view_drag_keep(view, page, data);
+	if (error != 0) {
+		page_drag_forget(page);
+		view_drag_forget(view);
+		return;
+	}
+	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
 }
 
 /* Lets the view's own drag go. */
@@ -12212,6 +12268,7 @@ browser_view_drag_drop(
 	struct page_pointer pointer;
 	unsigned action;
 	int windowed;
+	int ended;
 	int error;
 	int at;
 
@@ -12231,13 +12288,16 @@ browser_view_drag_drop(
 		return 0;
 	error = page_drag_drop(view->page, &pointer, &view->drag_forms, (flags & BROWSER_DRAG_OWN) != 0U, &action);
 
-	/* The page as the drop left it is drawn again, and the drag is over. */
-	view_changed(view);
+	/* The drag is over, and its source told so; the page as the drop left it is drawn again. */
+	ended = 0;
 	if (view->page != NULL)
-		page_drag_end(view->page);
+		ended = page_drag_end(view->page, action);
 	view_drag_forget(view);
+	view_changed(view);
 	if (error != 0)
 		return error;
+	if (ended != 0)
+		return ended;
 
 	/* Succeeded: the page has what was dropped, or took nothing. */
 	return 0;
@@ -12259,10 +12319,17 @@ browser_view_drag_end(
 		return error;
 	}
 
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
 	/* The drag of the page shown ends; one a drop ended already is gone. */
+	error = 0;
 	if (view->page != NULL && view->drag_page == view->page)
-		page_drag_end(view->page);
+		error = page_drag_end(view->page, action);
 	view_drag_forget(view);
+	view_changed(view);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: nothing is dragged. */
 	return 0;

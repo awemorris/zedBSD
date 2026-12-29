@@ -595,7 +595,7 @@ static const char prelude_net_source_2[] =
 	"  // submission and requestSubmit() ask too); the mark is held by the native that fires the formdata event, which takes it off\n"
 	"  // whatever happens there (a script the browser stops runs no finally clause).\n"
 	"  function entryList(form, submitter, charset) {\n"
-	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd;\n"
+	"    var list = [], controls, image, i, el, name, type, local, options, n, j, o, value, dirname, fd, files;\n"
 	"    if (native.entryListBusy(form)) return null;\n"
 	"    controls = controlsOf(form) || [];\n"
 	"    // An image button is not among the listed controls: its entries go before the first control that follows it.\n"
@@ -626,7 +626,10 @@ static const char prelude_net_source_2[] =
 	"        value = GET_ATTRIBUTE(el, 'value');\n"
 	"        add(list, name, value === null ? 'on' : value);\n"
 	"      } else if (local === 'input' && type === 'file') {\n"
-	"        add(list, name, emptyFile());\n"
+	"        // The chosen files in order, or the empty File when none was chosen.\n"
+	"        files = native.shared.inputFiles(el);\n"
+	"        if (files.length === 0) add(list, name, emptyFile());\n"
+	"        for (j = 0; j < files.length; j++) add(list, name, files[j]);\n"
 	"      } else if (local === 'input' && type === 'hidden' && lowerOf(name) === '_charset_') {\n"
 	"        add(list, name, charset);\n"
 	"      } else if (local === 'input' && type === 'submit' && !HAS_ATTRIBUTE(el, 'value')) {\n"
@@ -797,14 +800,14 @@ static const char prelude_net_source_2[] =
 	"    l.chunks = [];\n"
 	"    sinks.forEach(function (s) { s.fail(error); });\n"
 	"  }\n"
-	"  function liveRemove(l, sink) {\n"
+	"  function liveRemove(l, sink) {\n";
+static const char prelude_net_source_3[] =
 	"    var at = l.sinks.indexOf(sink);\n"
 	"    if (at >= 0) l.sinks.splice(at, 1);\n"
 	"  }\n"
 	"  // Makes a response's body the live one: it is empty until the end, when it becomes the whole body.\n"
 	"  function attachLive(resp, l) {\n"
-	"    resp._live = l;\n";
-static const char prelude_net_source_3[] =
+	"    resp._live = l;\n"
 	"    resp._body = new Uint8Array(0);\n"
 	"    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });\n"
 	"  }\n"
@@ -1076,10 +1079,10 @@ static const char prelude_net_source_3[] =
 	"        b = { src: null, type: null };\n"
 	"      }\n"
 	"      if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request with GET/HEAD method cannot have body.\");\n"
-	"      if (stream !== null && givenDuplex === undefined)\n"
-	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body\");\n"
-	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n";
+	"      if (stream !== null && givenDuplex === undefined)\n";
 static const char prelude_net_source_4[] =
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body\");\n"
+	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCredentials + \"' is not a valid enum value of type RequestCredentials.\");\n"
 	"      if (givenCache !== undefined && !oneOf(CACHES, givenCache))\n"
@@ -1345,11 +1348,11 @@ static const char prelude_net_source_4[] =
 	"      url = SAFE_STRING(url);\n"
 	"      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');\n"
 	"      body = extractBody(data);\n"
-	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n"
+	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n";
+static const char prelude_net_source_5[] =
 	"      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');\n"
 	"      length = body.src === null ? 0 : sentLength(body.src);\n"
-	"      if (keptGoing + length > KEEPALIVE_LIMIT) return false;\n";
-static const char prelude_net_source_5[] =
+	"      if (keptGoing + length > KEEPALIVE_LIMIT) return false;\n"
 	"      // A type a form could not send asks the other origin's leave first.\n"
 	"      if (body.type) {\n"
 	"        headers.set('content-type', body.type);\n"
@@ -1681,12 +1684,12 @@ static const char prelude_net_source_5[] =
 	"  var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];\n"
 	"  class FileReader extends EventTarget {\n"
 	"    constructor() {\n"
-	"      super();\n"
+	"      super();\n";
+static const char prelude_net_source_6[] =
 	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
 	"    }\n"
 	"    get readyState() { return this._state; }\n"
-	"    get result() { return this._result; }\n";
-static const char prelude_net_source_6[] =
+	"    get result() { return this._result; }\n"
 	"    get error() { return this._error; }\n"
 	"    _read(blob, kind, label) {\n"
 	"      var self = this, run;\n"
@@ -1991,13 +1994,13 @@ static const char prelude_net_source_6[] =
 	"      if (this._id !== id) return;\n"
 	"      this._headed = true;\n"
 	"      this._head(status, finalUrl, lines);\n"
-	"      this._chunks = [];\n"
+	"      this._chunks = [];\n";
+static const char prelude_net_source_7[] =
 	"      this._received = 0;\n"
 	"      this._lastBeat = -Infinity;\n"
 	"      setState(this, 2);\n"
 	"    }\n"
-	"    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n";
-static const char prelude_net_source_7[] =
+	"    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n"
 	"    // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state\n"
 	"    // staying LOADING after the first (sites read responseText in it as the body comes).\n"
 	"    _onChunk(id, bytes) {\n"
