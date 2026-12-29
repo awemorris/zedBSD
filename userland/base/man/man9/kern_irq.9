@@ -81,9 +81,18 @@ The registration does not unmask the line on x86_64 and riscv64, and the
 drivers in the tree unmask the line explicitly with
 .B kern_irq_unmask
 when the handler and everything it uses are ready.
-On x86_64 a line has one handler: registering a second returns
-.BR EBUSY .
-On arm64 and riscv64 a second registration replaces the first.
+On every port but i386 a line has one handler: registering a second returns
+.BR EBUSY
+(on x86_64 also while its removal has not finished).
+On i386 a second registration replaces the first.
+A call of
+.B kern_irq_register
+or
+.B kern_irq_unregister
+for an irq, handler and argument for which another of these calls has not
+returned yet returns
+.B EBUSY
+at once; it does not wait.
 .TP
 .B kern_irq_unregister
 Removes the handler of
@@ -167,11 +176,23 @@ tick, which cannot be registered), or, for
 the handler or argument is not the pair that is installed.
 .TP
 .B EBUSY
-x86_64: for
+On every port but i386, for
 .BR kern_irq_register ,
-the line already has a handler or its removal has not finished; for
+the line already has a handler (on x86_64 also while its removal has not
+finished).
+On x86_64, for
 .BR kern_irq_unregister ,
 the caller is the line's own handler or a task owns the line.
+On every port, another call of
+.B kern_irq_register
+or
+.B kern_irq_unregister
+for the same
+.IR irq ,
+.I handler
+and
+.I argument
+has not returned yet.
 .SH EXAMPLES
 A driver installs the handler of its device at attach time and removes it at
 detach.

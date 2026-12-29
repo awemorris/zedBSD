@@ -145,9 +145,18 @@ static long frees;
 static void *last_freed;
 static long fail_after = -1;
 
+/* A call another thread makes while kern_malloc() runs (set by a test). */
+static void (*hook_malloc)(void);
+
 void *
 kern_malloc(size_t size)
 {
+	if (hook_malloc != NULL) {
+		void (*hook)(void) = hook_malloc;
+
+		hook_malloc = NULL;
+		hook();
+	}
 	if (fail_after == 0)
 		return NULL;
 	if (fail_after > 0)
@@ -209,9 +218,17 @@ static hal_irq_ack_t hal_eoi_last;
 static int hal_detach_status;
 
 /* A call another thread makes while the HAL is inside a call (set by a test). */
+static void (*hook_register)(void);
 static void (*hook_unregister)(void);
 static void (*hook_unregister_msi)(int);
+static void (*hook_attach)(void);
 static void (*hook_detach)(void);
+
+/*
+ * When not 0, a registration or attach of a number the HAL already holds is
+ * refused as busy, as every port but i386 does.
+ */
+static int hal_busy_on_taken;
 
 static struct hal_registration *
 hal_find(int irq)
@@ -241,8 +258,16 @@ hal_take(int irq, hal_irq_handler_t handler, void *argument)
 int
 hal_irq_register(int irq, hal_irq_handler_t func, void *argument)
 {
+	if (hook_register != NULL) {
+		void (*hook)(void) = hook_register;
+
+		hook_register = NULL;
+		hook();
+	}
 	if (hal_status != HAL_OK)
 		return hal_status;
+	if (hal_busy_on_taken && hal_find(irq) != NULL)
+		return HAL_ERR_BUSY;
 	(void)hal_take(irq, func, argument);
 	return HAL_OK;
 }
@@ -252,14 +277,14 @@ hal_irq_unregister(int irq, hal_irq_handler_t func, void *argument)
 {
 	struct hal_registration *slot;
 
-	if (hal_status != HAL_OK)
-		return hal_status;
 	if (hook_unregister != NULL) {
 		void (*hook)(void) = hook_unregister;
 
 		hook_unregister = NULL;
 		hook();
 	}
+	if (hal_status != HAL_OK)
+		return hal_status;
 	slot = hal_find(irq);
 	if (slot == NULL || slot->handler != func || slot->argument != argument)
 		return HAL_ERR_INVALID;
@@ -316,8 +341,16 @@ hal_irq_alloc_msi(const char *source, int *mapped_irq,
 int
 hal_irq_attach_msi(int mapped_irq, hal_irq_handler_t handler, void *argument)
 {
+	if (hook_attach != NULL) {
+		void (*hook)(void) = hook_attach;
+
+		hook_attach = NULL;
+		hook();
+	}
 	if (hal_status != HAL_OK)
 		return hal_status;
+	if (hal_busy_on_taken && hal_find(mapped_irq) != NULL)
+		return HAL_ERR_BUSY;
 	(void)hal_take(mapped_irq, handler, argument);
 	return HAL_OK;
 }
@@ -953,7 +986,11 @@ race_register_msi(int mapped_irq)
 static void
 race_register(void)
 {
-	CHECK(kern_irq_register(race_irq, handler_a, &race_value) == 0);
+	/* The registration has ended before the HAL is asked: a delivery now only ends the interrupt. */
+	handler_calls = 0;
+	deliver(race_irq, 1);
+	CHECK(handler_calls == 0);
+	CHECK(kern_irq_register(race_irq, handler_a, &race_value) == EBUSY);
 }
 
 static void
@@ -1007,17 +1044,15 @@ test_races(void)
 	CHECK(handler_calls == 1);
 	CHECK(kern_irq_unregister_msi(number) == 0);
 
-	/* A registration of the same names while kern_irq_unregister() waits for the HAL stays. */
+	/* A registration of the same names while kern_irq_unregister() waits for the HAL is refused. */
 	race_irq = 40;
 	CHECK(kern_irq_register(40, handler_a, &race_value) == 0);
 	record = irq_record_find_locked(40, handler_a, &race_value);
 	hook_unregister = race_register;
 	CHECK(kern_irq_unregister(40, handler_a, &race_value) == 0);
-	CHECK(record->valid == 1);
+	CHECK(record->valid == 0 && record->busy == 0);
 	slot = hal_find(40);
-	CHECK(slot != NULL && slot->argument == record);
-	CHECK(kern_irq_unregister(40, handler_a, &race_value) == 0);
-	CHECK(record->valid == 0);
+	CHECK(slot == NULL);
 
 	/* A refused unregister keeps the registration. */
 	CHECK(kern_irq_register(41, handler_a, &race_value) == 0);
@@ -1057,6 +1092,196 @@ test_races(void)
 	CHECK(record->valid == 1);
 	CHECK(kern_irq_detach_msi_sync(number, handler_a, &first_arg) == 0);
 	(void)race_argument;
+}
+
+/*
+ * Calls for the same (irq, handler, argument) while another one is inside
+ * the HAL: the later one is refused with EBUSY, and the record is neither
+ * freed nor left invalid under a HAL slot.
+ */
+static int busy_value;
+static int busy_value5;	/* only T5 uses it, so no other idle record matches */
+static int busy_inner;
+static struct irq_record *busy_held;
+static unsigned busy_held_was_valid;
+static int busy_held_created;
+static int busy_number;
+static int busy_msi_number;
+
+static void
+busy_register_50(void)
+{
+	busy_inner = kern_irq_register(50, handler_a, &busy_value);
+}
+
+static void
+busy_unregister_60(void)
+{
+	busy_inner = kern_irq_unregister(60, handler_a, &busy_value);
+}
+
+static void
+busy_unregister_61_refused(void)
+{
+	busy_inner = kern_irq_unregister(61, handler_a, &busy_value);
+	hal_status = HAL_ERR_BUSY;	/* the outer registration's HAL call */
+}
+
+static void
+busy_detach(void)
+{
+	busy_inner = kern_irq_detach_msi_sync(busy_number, handler_a, &busy_value);
+}
+
+static void
+busy_register_msi(void)
+{
+	uint64_t address;
+	uint32_t event;
+
+	busy_inner = kern_irq_register_msi("PCI 0000:00:08.0", handler_a,
+	    &busy_value5, &busy_msi_number, &address, &event);
+}
+
+static void
+busy_register_msi_refused(void)
+{
+	busy_register_msi();
+	hal_status = HAL_ERR_BUSY;	/* the outer unregister's HAL call */
+}
+
+static void
+busy_acquire_63(void)
+{
+	CHECK(irq_record_acquire(63, handler_a, &busy_value, &busy_held,
+	    &busy_held_was_valid, &busy_held_created) == 0);
+	CHECK(busy_held_created == 1 && busy_held->busy == 1);
+}
+
+static void
+test_busy(void)
+{
+	struct irq_record *record;
+	struct hal_registration *slot;
+	unsigned records;
+	long blocks;
+	long freed;
+	int outer;
+	uint64_t address;
+	uint32_t event;
+
+	reset_depths();
+	handler_inner = NULL;
+	hal_busy_on_taken = 1;
+
+	/* T1: two first registrations at once: the later one is refused, nothing is freed. */
+	freed = frees;
+	hook_register = busy_register_50;
+	outer = kern_irq_register(50, handler_a, &busy_value);
+	CHECK(busy_inner == EBUSY);
+	CHECK(outer == 0);
+	CHECK(frees == freed);
+	record = irq_record_find_locked(50, handler_a, &busy_value);
+	slot = hal_find(50);
+	CHECK(record != NULL && slot != NULL && slot->argument == record);
+	CHECK(record->valid == 1 && record->busy == 0);
+	handler_calls = 0;
+	deliver(50, 1);
+	CHECK(handler_calls == 1);
+	CHECK(kern_irq_unregister(50, handler_a, &busy_value) == 0);
+
+	/* T2: an unregister inside a second registration's HAL call is refused; the first stands. */
+	CHECK(kern_irq_register(60, handler_a, &busy_value) == 0);
+	record = irq_record_find_locked(60, handler_a, &busy_value);
+	hook_register = busy_unregister_60;
+	outer = kern_irq_register(60, handler_a, &busy_value);
+	CHECK(busy_inner == EBUSY);
+	CHECK(outer == EBUSY);
+	slot = hal_find(60);
+	CHECK(slot != NULL && slot->argument == record);
+	CHECK(record->valid == 1 && record->busy == 0);
+	handler_calls = 0;
+	deliver(60, 1);
+	CHECK(handler_calls == 1);
+	CHECK(kern_irq_unregister(60, handler_a, &busy_value) == 0);
+
+	/* T3: an unregister inside a new registration's HAL call is refused; the refused record goes. */
+	blocks = live_blocks;
+	records = kern_irq_trampoline_records();
+	hook_register = busy_unregister_61_refused;
+	outer = kern_irq_register(61, handler_a, &busy_value);
+	hal_status = HAL_OK;
+	CHECK(busy_inner == EBUSY);
+	CHECK(outer == EBUSY);
+	CHECK(irq_record_find_locked(61, handler_a, &busy_value) == NULL);
+	CHECK(hal_find(61) == NULL);
+	CHECK(live_blocks == blocks);
+	CHECK(kern_irq_trampoline_records() == records);
+
+	/* T4: a detach inside a second attach's HAL call is refused; nothing is freed. */
+	CHECK(kern_irq_alloc_msi("PCI 0000:00:09.0", &busy_number, &address, &event) == 0);
+	CHECK(kern_irq_attach_msi(busy_number, handler_a, &busy_value) == 0);
+	record = irq_record_find_locked(busy_number, handler_a, &busy_value);
+	freed = frees;
+	hook_attach = busy_detach;
+	outer = kern_irq_attach_msi(busy_number, handler_a, &busy_value);
+	CHECK(busy_inner == EBUSY);
+	CHECK(outer == EBUSY);
+	CHECK(frees == freed);
+	CHECK(irq_record_find_locked(busy_number, handler_a, &busy_value) == record);
+	slot = hal_find(busy_number);
+	CHECK(slot != NULL && slot->argument == record);
+	CHECK(record->valid == 1 && record->busy == 0);
+	handler_calls = 0;
+	deliver(busy_number, 1);
+	CHECK(handler_calls == 1);
+	CHECK(kern_irq_detach_msi_sync(busy_number, handler_a, &busy_value) == 0);
+	CHECK(frees == freed + 1);
+	CHECK(kern_irq_free_msi(busy_number) == 0);
+
+	/* T5: kern_irq_register_msi() inside an unregister's HAL call does not take the busy record. */
+	CHECK(kern_irq_register(62, handler_a, &busy_value5) == 0);
+	record = irq_record_find_locked(62, handler_a, &busy_value5);
+	records = kern_irq_trampoline_records();
+	hook_unregister = busy_register_msi;
+	CHECK(kern_irq_unregister(62, handler_a, &busy_value5) == 0);
+	CHECK(busy_inner == 0);
+	CHECK(kern_irq_trampoline_records() == records + 1);
+	CHECK(hal_find(busy_msi_number)->argument != record);
+	CHECK(irq_record_find_locked(62, handler_a, &busy_value5) == record);
+	CHECK(record->valid == 0 && record->busy == 0);
+	CHECK(kern_irq_unregister_msi(busy_msi_number) == 0);
+
+	/* T5b: the same, with the unregister refused: the INTx registration stays where it was. */
+	CHECK(kern_irq_register(62, handler_a, &busy_value5) == 0);
+	CHECK(irq_record_find_locked(62, handler_a, &busy_value5) == record);
+	hook_unregister = busy_register_msi_refused;
+	outer = kern_irq_unregister(62, handler_a, &busy_value5);
+	hal_status = HAL_OK;
+	CHECK(outer == EBUSY);
+	CHECK(busy_inner == 0);
+	CHECK(hal_find(busy_msi_number)->argument != record);
+	CHECK(irq_record_find_locked(62, handler_a, &busy_value5) == record);
+	CHECK(record->valid == 1 && record->busy == 0);
+	CHECK(kern_irq_unregister(62, handler_a, &busy_value5) == 0);
+	CHECK(kern_irq_unregister_msi(busy_msi_number) == 0);
+
+	/* T6: a record made meanwhile by a call still inside the HAL: refused, and the new one given back. */
+	blocks = live_blocks;
+	records = kern_irq_trampoline_records();
+	hook_malloc = busy_acquire_63;
+	CHECK(kern_irq_register(63, handler_a, &busy_value) == EBUSY);
+	CHECK(live_blocks == blocks + 1);
+	CHECK(kern_irq_trampoline_records() == records + 1);
+	CHECK(irq_record_find_locked(63, handler_a, &busy_value) == busy_held);
+	irq_record_finish(busy_held, HAL_ERR_BUSY, busy_held_was_valid,
+	    busy_held_created);
+	CHECK(live_blocks == blocks);
+	CHECK(kern_irq_trampoline_records() == records);
+	CHECK(irq_record_find_locked(63, handler_a, &busy_value) == NULL);
+
+	hal_busy_on_taken = 0;
+	CHECK(irq_depth[0] == 0);
 }
 
 /* The notice at 4096 records. */
@@ -1320,6 +1545,7 @@ main(void)
 	test_msi();
 	test_arguments();
 	test_races();
+	test_busy();
 	test_notice();
 	test_entries();
 	test_act();

@@ -99,6 +99,16 @@ struct irq_record {
 	 * again meanwhile is not taken with them.
 	 */
 	volatile unsigned retiring;
+
+	/*
+	 * Set, under the table's lock, while one kern_irq_register(),
+	 * kern_irq_unregister() or kern_irq_attach_msi() of the record is
+	 * between its change of valid and the end of its HAL call.  Another
+	 * of those calls, and kern_irq_detach_msi_sync(), for the same record
+	 * is refused with EBUSY meanwhile, and kern_irq_register_msi() does
+	 * not take the record.
+	 */
+	unsigned busy;
 };
 
 /* The records, by interrupt number. */
@@ -202,6 +212,7 @@ irq_record_take_idle_locked(
 		while (record != NULL) {
 			if (record->handler == handler &&
 			    record->argument == argument &&
+			    record->busy == 0U &&
 			    atomic_raw_load_acquire(&record->valid) == 0U) {
 				irq_record_unlink_locked(record);
 				return record;
@@ -235,6 +246,7 @@ irq_record_make(
 	record->argument = argument;
 	record->valid = 0;
 	record->retiring = 0;
+	record->busy = 0;
 
 	/* Counts it, and writes one line when the count gets large. */
 	flags = spin_lock_irqsave(&irq_table_lock);
@@ -247,23 +259,26 @@ irq_record_make(
 }
 
 /*
- * Reports the record for a registration, using the one a removed
- * registration of the same (irq, handler, argument) left, and marks it
- * valid.  *was_valid tells whether it already was, which only a driver
- * that registers the same thing twice causes, and *created whether the
- * record is a new one.  Returns NULL when memory is short.
+ * Finds the record for a registration, using the one a removed registration
+ * of the same (irq, handler, argument) left, or makes one; marks it valid
+ * and busy.  *was_valid tells whether it already was valid, which only a
+ * driver that registers the same thing twice causes, and *created whether
+ * the record is a new one.  Returns 0, ENOMEM when memory is short, or
+ * EBUSY while another call for the same record has not finished.
  */
-static struct irq_record *
+static int
 irq_record_acquire(
 	int irq,
 	kern_irq_handler_t handler,
 	void *argument,
+	struct irq_record **result,
 	unsigned *was_valid,
 	int *created)
 {
 	struct irq_record *record;
 	struct irq_record *fresh;
 	unsigned long flags;
+	int error;
 
 	/* Looks for the registration's record, and makes one when there is none. */
 	fresh = NULL;
@@ -278,8 +293,14 @@ irq_record_acquire(
 			*created = 1;
 		}
 		if (record != NULL) {
-			*was_valid = atomic_raw_load_acquire(&record->valid);
-			atomic_raw_store_release(&record->valid, 1U);
+			error = EBUSY;
+			if (record->busy == 0U) {
+				record->busy = 1U;
+				*was_valid = atomic_raw_load_acquire(&record->valid);
+				atomic_raw_store_release(&record->valid, 1U);
+				*result = record;
+				error = 0;
+			}
 			spin_unlock_irqrestore(&irq_table_lock, flags);
 			if (fresh != NULL) {
 				/* Another thread made it meanwhile. */
@@ -288,12 +309,18 @@ irq_record_acquire(
 				irq_record_count--;
 				spin_unlock_irqrestore(&irq_table_lock, flags);
 			}
-			return record;
+
+			/* Reports a concurrent call on the same record. */
+			if (error != 0)
+				return error;
+
+			/* Succeeded: the record is valid and marked busy. */
+			return 0;
 		}
 		spin_unlock_irqrestore(&irq_table_lock, flags);
 		fresh = irq_record_make(irq, handler, argument);
 		if (fresh == NULL)
-			return NULL;
+			return ENOMEM;
 	}
 }
 
@@ -319,25 +346,31 @@ irq_record_discard(
 }
 
 /*
- * Ends a registration the HAL refused.  A record the HAL never held is
- * given back; an older one stays for a later registration, ended unless it
- * was valid already.
+ * Ends the call that irq_record_acquire() began, with the HAL's status.  A
+ * record this call made that the HAL refused is given back; otherwise a
+ * refusal puts valid back as it was, and the record is no longer busy.
  */
 static void
-irq_record_refused(
+irq_record_finish(
 	struct irq_record *record,
+	int status,
 	unsigned was_valid,
 	int created)
 {
-	/* The HAL never held a record this call made. */
-	if (created) {
+	unsigned long flags;
+
+	/* The HAL never held a record this call made; nobody else has touched it. */
+	if (status != HAL_OK && created) {
 		irq_record_discard(record, 1);
 		return;
 	}
 
-	/* A record somebody else registered is theirs still. */
-	if (was_valid == 0U)
-		atomic_raw_store_release(&record->valid, 0U);
+	/* Puts valid back when the HAL refused, and lets the next call in. */
+	flags = spin_lock_irqsave(&irq_table_lock);
+	if (status != HAL_OK)
+		atomic_raw_store_release(&record->valid, was_valid);
+	record->busy = 0U;
+	spin_unlock_irqrestore(&irq_table_lock, flags);
 }
 
 /*
@@ -513,20 +546,24 @@ kern_irq_register(
 	unsigned was_valid;
 	int created;
 	int status;
+	int error;
 
 	/* A line without a handler is a mistake the HAL used to refuse. */
 	if (handler == NULL)
 		return EINVAL;
 
 	/* The HAL runs the trampoline, with the record as its argument. */
-	record = irq_record_acquire(irq, handler, argument, &was_valid,
-				    &created);
-	if (record == NULL)
-		return ENOMEM;
+	error = irq_record_acquire(irq, handler, argument, &record, &was_valid,
+				   &created);
+	if (error != 0)
+		return error;
 	status = hal_irq_register(irq, irq_trampoline, record);
+	irq_record_finish(record, status, was_valid, created);
 	if (status != HAL_OK)
-		irq_record_refused(record, was_valid, created);
-	return irq_error(status);
+		return irq_error(status);
+
+	/* Succeeded: the trampoline is installed for this line. */
+	return 0;
 }
 
 /*
@@ -543,25 +580,40 @@ kern_irq_unregister(
 	unsigned was_valid;
 	int status;
 
-	/* Removal must name the registration it owns. */
+	/*
+	 * Removal must name the registration it owns.  The registration ends
+	 * before the HAL is asked; if the HAL refuses, it stands.  While the
+	 * HAL is asked the record is busy, so another call for it is refused
+	 * with EBUSY rather than crossing this one.  The record stays: a
+	 * handler on another CPU may still read it.
+	 */
 	flags = spin_lock_irqsave(&irq_table_lock);
 	record = irq_record_find_locked(irq, handler, argument);
-	spin_unlock_irqrestore(&irq_table_lock, flags);
-	if (record == NULL)
+	if (record == NULL) {
+		spin_unlock_irqrestore(&irq_table_lock, flags);
 		return EINVAL;
-
-	/*
-	 * The registration ends before the HAL is asked, so a registration of
-	 * the same names that the HAL accepts right after is not ended by this
-	 * call; if the HAL refuses, the registration stands.  The record
-	 * stays: a handler on another CPU may still read it.
-	 */
+	}
+	if (record->busy != 0U) {
+		spin_unlock_irqrestore(&irq_table_lock, flags);
+		return EBUSY;
+	}
+	record->busy = 1U;
 	was_valid = atomic_raw_load_acquire(&record->valid);
 	atomic_raw_store_release(&record->valid, 0U);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+
+	/* Asks the HAL, then puts valid back if it refused. */
 	status = hal_irq_unregister(irq, irq_trampoline, record);
+	flags = spin_lock_irqsave(&irq_table_lock);
 	if (status != HAL_OK)
 		atomic_raw_store_release(&record->valid, was_valid);
-	return irq_error(status);
+	record->busy = 0U;
+	spin_unlock_irqrestore(&irq_table_lock, flags);
+	if (status != HAL_OK)
+		return irq_error(status);
+
+	/* Succeeded: the registration is removed. */
+	return 0;
 }
 
 /*
@@ -723,21 +775,21 @@ kern_irq_attach_msi(
 	unsigned was_valid;
 	int created;
 	int status;
+	int error;
 
 	/* A vector without a handler is a mistake the HAL used to refuse. */
 	if (handler == NULL)
 		return EINVAL;
 
 	/* The HAL runs the trampoline, with the record as its argument. */
-	record = irq_record_acquire(mapped_irq, handler, argument, &was_valid,
-				    &created);
-	if (record == NULL)
-		return ENOMEM;
+	error = irq_record_acquire(mapped_irq, handler, argument, &record,
+				   &was_valid, &created);
+	if (error != 0)
+		return error;
 	status = hal_irq_attach_msi(mapped_irq, irq_trampoline, record);
-	if (status != HAL_OK) {
-		irq_record_refused(record, was_valid, created);
+	irq_record_finish(record, status, was_valid, created);
+	if (status != HAL_OK)
 		return irq_error(status);
-	}
 
 	/* Succeeded: the next message runs the handler. */
 	return 0;
@@ -760,15 +812,21 @@ kern_irq_detach_msi_sync(
 	 * Removal must name the handler and argument that were attached.  The
 	 * record leaves the table first, so an attach of the same names that
 	 * comes while the HAL waits makes a record of its own and does not
-	 * find the one that is about to be freed.
+	 * find the one that is about to be freed.  A busy record belongs to a
+	 * concurrent attach and is refused with EBUSY.
 	 */
 	flags = spin_lock_irqsave(&irq_table_lock);
 	record = irq_record_find_locked(mapped_irq, handler, argument);
-	if (record != NULL)
-		irq_record_unlink_locked(record);
-	spin_unlock_irqrestore(&irq_table_lock, flags);
-	if (record == NULL)
+	if (record == NULL) {
+		spin_unlock_irqrestore(&irq_table_lock, flags);
 		return EINVAL;
+	}
+	if (record->busy != 0U) {
+		spin_unlock_irqrestore(&irq_table_lock, flags);
+		return EBUSY;
+	}
+	irq_record_unlink_locked(record);
+	spin_unlock_irqrestore(&irq_table_lock, flags);
 	status = hal_irq_detach_msi_sync(mapped_irq, irq_trampoline, record);
 	if (status != HAL_OK) {
 		/* Still attached: the record goes back. */
