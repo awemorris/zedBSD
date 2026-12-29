@@ -33217,8 +33217,8 @@ j3_gate_close(
  * refused (read_poisoned): the cache may hold some of the discarded lines
  * and not others.  A line that still waits to write a block of the
  * neighbouring partition, or of an earlier commit, stays unpinned, and only
- * the transactions' blocks in it are given up (buf_discard_range).  No lock of the volume is held, and no
- * operation is in flight.
+ * the transactions' blocks in it are given up (buf_discard_range).  No lock
+ * of the volume is held, and no operation is in flight.
  */
 static int
 j3_discard(

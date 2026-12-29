@@ -665,6 +665,7 @@ static void release_returned(struct buf *returned);
 static int busy_acquire(struct buf *buffer);
 static void drop_caller_reference(struct buf *buffer);
 static int read_buffer(struct buf *buffer);
+static int read_skipped(struct buf *buffer, uint64_t offset, uint64_t count);
 static int acquire_line(struct disk *disk, uint64_t block, int read_data, struct buf **result);
 static int reference_line(struct disk *disk, uint64_t block, int needed, struct buf **result);
 static int direct_claims_locked(const struct disk *disk, uint64_t block);
@@ -1321,6 +1322,11 @@ buf_read(
 		amount_blocks = buffer->b_block_count - offset_blocks;
 		if (amount_blocks > end - mapped)
 			amount_blocks = end - mapped;
+		error = read_skipped(buffer, offset_blocks, amount_blocks);
+		if (error != 0) {
+			buf_release(buffer);
+			return error;
+		}
 		kern_memcpy_ram(out, (uint8_t *)buffer->b_data +
 		    offset_blocks * leaf->d_block_size,
 		    (size_t)(amount_blocks * leaf->d_block_size));
@@ -4557,6 +4563,46 @@ read_buffer(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads from the disk the blocks of count from offset whose copy in a valid
+ * line may be older than the disk's (b_skipped).  They stay marked: a claim's
+ * owner may write them again, and the line is written without them.  The
+ * caller is the line's busy owner.
+ */
+static int
+read_skipped(
+	struct buf *buffer,
+	uint64_t offset,
+	uint64_t count)
+{
+	uint8_t *data;
+	uint32_t skipped;
+	uint32_t first;
+	uint32_t run;
+	int error;
+
+	/* Most lines have none. */
+	if (buffer->b_skipped == 0)
+		return 0;
+
+	/* Reads each run into its place; none of these blocks waits to be written. */
+	skipped = buffer->b_skipped & buf_unjournaled_bits(offset, count);
+	first = 0;
+	for (;;) {
+		run = buf_unjournaled_next_run(skipped, &first);
+		if (run == 0)
+			break;
+		data = (uint8_t *)buffer->b_data + (size_t)first * buffer->b_disk->d_block_size;
+		error = disk_read_direct(buffer->b_disk, buffer->b_block + first, run, data);
+		if (error != 0)
+			return error;
+		first += run;
+	}
+
+	/* Succeeded: the blocks read as the disk has them. */
 	return 0;
 }
 
@@ -9437,8 +9483,9 @@ readahead_now_ns(
  * BUF_RUN_LINES of them, and reports the blocks copied.
  *
  * The lines are looked up and given back under one hold of the cache lock
- * each; a line that is missing, not valid, or in use ends the run without
- * waiting, and zero leaves the range to the paths that read and wait.
+ * each; a line that is missing, not valid, holding blocks that may be older
+ * than the disk's (b_skipped), or in use ends the run without waiting, and
+ * zero leaves the range to the paths that read and wait.
  */
 static uint32_t
 copy_cached_lines(
@@ -9490,6 +9537,7 @@ copy_cached_lines(
 		if (!lines[index]->b_busy &&
 		    !lines[index]->b_io_inflight &&
 		    (lines[index]->b_flags & BUF_VALID) != 0 &&
+		    lines[index]->b_skipped == 0 &&
 		    lines[index]->b_block_count == line_blocks &&
 		    lines[index]->b_memory.size == KERN_PAGE_SIZE) {
 			lines[index]->b_busy = 1;

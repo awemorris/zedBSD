@@ -2417,16 +2417,6 @@ page_finish_html(
 	return 0;
 }
 
-/* Tells whether a document at a URL is in a secure context: about:blank and about:srcdoc are (they take their parent's), https, a file, and http to the machine itself are. */
-static int
-page_url_trustworthy(
-	const struct net_url *url)
-{
-	if (strcmp(url->scheme, "about") == 0)
-		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
-	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
-}
-
 /*
  * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
  * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
@@ -3153,6 +3143,20 @@ page_origin_sandboxed(
 	const struct page *page)
 {
 	return page->window != NULL && (page->window->sandbox & BIND_SANDBOX_ORIGIN) != 0;
+}
+
+/*
+ * Tells whether a document at a URL is in a secure context: about:blank and
+ * about:srcdoc are (they take their parent's), https, a file, and http to the
+ * machine itself are.
+ */
+int
+page_url_trustworthy(
+	const struct net_url *url)
+{
+	if (strcmp(url->scheme, "about") == 0)
+		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
+	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
 }
 
 /*

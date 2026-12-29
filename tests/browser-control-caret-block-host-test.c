@@ -101,6 +101,10 @@ static void test_fields(void);
 static void test_hosts(void);
 static void test_frames(void);
 static void test_plain(void);
+static int block_or_wide(const char *color, struct item *block);
+static size_t count_lines(void);
+static void check_composing(const char *label, const char *html, const char *setup);
+static void test_composing(void);
 static void test_modes(void);
 static void test_scrolled(void);
 static void test_new_pages(void);
@@ -109,6 +113,7 @@ static void pump(double duration);
 static int wait_target(int wanted, double limit_ms);
 static size_t count_red(unsigned *lowest, unsigned *highest);
 static size_t count_red_pixels(void);
+static size_t count_ground_pixels(void);
 
 /*
  * The page every case loads: its controls, then a script that focuses the
@@ -215,6 +220,7 @@ run_suites(
 	test_hosts();
 	test_frames();
 	test_plain();
+	test_composing();
 	test_modes();
 	test_scrolled();
 	test_new_pages();
@@ -555,44 +561,201 @@ test_plain(void)
 	check_plain("plain-host", "<div class=h tabindex=0>abc</div>", "0");
 }
 
-/* Tests composed text and the other modes, and that telling a mode lays nothing out again. */
-static void
-test_modes(void)
+/* Finds a kana input's block of a color: the block over a character, or else a wide rectangle where there is none. */
+static int
+block_or_wide(
+	const char *color,
+	struct item *block)
 {
-	struct item block;
-	struct item caret;
-	char first[DUMP_MAX];
-	long before;
-	long after;
+	size_t index;
 	int found;
 
-	/* While text is composed the caret is the line; once it is committed, the block comes back. */
+	/* A block over a character, its text in white. */
+	found = caret_block(color, block, WHITE);
+	if (found)
+		return 1;
+
+	/* At a line's end of an editing host, a rectangle wider than a line. */
+	for (index = 0; index < item_count; index++) {
+		if (items[index].kind != ITEM_RECT || strcmp(items[index].color, color) != 0)
+			continue;
+		if (items[index].width <= 1.5f || items[index].height < 10.0f)
+			continue;
+		*block = items[index];
+		found++;
+	}
+
+	/* Succeeded: whether there is just one. */
+	return found == 1;
+}
+
+/* Counts the usual carets of any color: rectangles a pixel wide and as tall as text. */
+static size_t
+count_lines(void)
+{
+	size_t index;
+	size_t found;
+
+	found = 0;
+	for (index = 0; index < item_count; index++) {
+		if (items[index].kind != ITEM_RECT || items[index].height < 10.0f)
+			continue;
+		if (items[index].width >= 0.5f && items[index].width <= 1.5f)
+			found++;
+	}
+
+	/* Succeeded: the carets are counted. */
+	return found;
+}
+
+/*
+ * Tests the block while text is composed: over the character after the input
+ * method's cursor, in the composed text or past it, and no caret while a part
+ * is chosen or the cursor is hidden.  The page has its focus on the element
+ * h, its caret before the letter b of "abc" (setup).
+ */
+static void
+check_composing(
+	const char *label,
+	const char *html,
+	const char *setup)
+{
+	struct item letter;
+	struct item block;
+	char script[512];
+	char name[96];
+	int found;
+
+	/* The block over b before anything is composed. */
+	snprintf(script, sizeof(script), "steps=[function(){%s}];", setup);
+	load(html, script);
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	read_list();
+	found = block_or_wide(PAGE_INK, &letter);
+	snprintf(name, sizeof(name), "%s-before", label);
+	truth(name, found);
+
+	/* A kana composed with the cursor after it: the block stays over b, moved past the kana. */
+	(void)browser_view_compose(view, "\xe3\x81\x8b", 3, 3);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	snprintf(name, sizeof(name), "%s-composed-end", label);
+	truth(name, found && block.x > letter.x + letter.width - 0.1f && block.width > letter.width - 0.1f &&
+	      block.width < letter.width + 0.1f && block.y == letter.y && count_lines() == 0);
+
+	/* The cursor inside the composed text, before a narrow letter and then before a kana. */
+	(void)browser_view_compose(view, "\xe3\x81\x8bx", 3, 3);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	snprintf(name, sizeof(name), "%s-inside-narrow", label);
+	truth(name, found && block.width > letter.width - 0.1f && block.width < letter.width + 0.1f && count_lines() == 0);
+	(void)browser_view_compose(view, "x\xe3\x81\x8b", 1, 1);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	snprintf(name, sizeof(name), "%s-inside-wide", label);
+	truth(name, found && block.width > letter.width + 1.0f && count_lines() == 0);
+
+	/* A chosen part shows the place: no caret.  A hidden cursor shows none either. */
+	(void)browser_view_compose(view, "\xe3\x81\x8b\xe3\x81\xaa", 0, 6);
+	settle();
+	read_list();
+	snprintf(name, sizeof(name), "%s-chosen-part", label);
+	truth(name, count_blocks(PAGE_INK) == 0 && count_lines() == 0);
+	(void)browser_view_compose(view, "\xe3\x81\x8b", -1, -1);
+	settle();
+	read_list();
+	snprintf(name, sizeof(name), "%s-hidden-cursor", label);
+	truth(name, count_blocks(PAGE_INK) == 0 && count_lines() == 0);
+
+	/* Committed, the block is over b again. */
+	(void)browser_view_commit_text(view, "\xe3\x81\x8b", 0U, 0U);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	snprintf(name, sizeof(name), "%s-committed", label);
+	truth(name, found && block.x > letter.x + 1.0f && block.width > letter.width - 0.1f && block.width < letter.width + 0.1f);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+}
+
+/* Tests the block while text is composed in a field, a textarea and an editing host, and at a line's end. */
+static void
+test_composing(void)
+{
+	struct item block;
+	int found;
+
+	check_composing("composing-field", FIELD "value=abc>", "at(1)");
+	check_composing("composing-area", AREA ">abc</textarea>", "at(1)");
+	check_composing("composing-host", HOST ">abc</div>", "co(h.firstChild,1)");
+
+	/* At a line's end the block is one character wide, past the composed text. */
 	load(FIELD "value=abc>", "steps=[function(){at(3)}];");
 	named("F2");
 	mode(BROWSER_TEXT_MODE_KANA);
 	(void)browser_view_compose(view, "\xe3\x81\x8b", 3, 3);
 	settle();
 	read_list();
-	truth("composed-line", count_blocks(PAGE_INK) == 0);
-	(void)browser_view_commit_text(view, "\xe3\x81\x8b", 0U, 0U);
-	settle();
-	read_list();
-	found = caret_block(PAGE_INK, &block, WHITE);
-	truth("composed-committed-block", found);
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-field-line-end", found && block.width > EM - 0.1f && block.width < EM + 0.1f && count_lines() == 0);
+	mode(BROWSER_TEXT_MODE_DIRECT);
 
-	/* The same in an editing host. */
-	load(HOST ">abc</div>", "steps=[function(){co(h.firstChild,1)}];");
+	load(HOST ">abc</div>", "steps=[function(){co(h.firstChild,3)}];");
 	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
 	(void)browser_view_compose(view, "\xe3\x81\x8b", 3, 3);
 	settle();
 	read_list();
-	truth("composed-host-line", count_blocks(PAGE_INK) == 0);
-	(void)browser_view_commit_text(view, "\xe3\x81\x8b", 0U, 0U);
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-host-line-end", found && block.width > EM - 0.1f && block.width < EM + 0.1f && count_lines() == 0);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* Text composed bare (its end is -2) keeps the block over the next character, on no ground. */
+	load(FIELD "value=abc>", "steps=[function(){at(1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	(void)browser_view_compose(view, "k", 1, -2);
 	settle();
 	read_list();
-	found = caret_block(PAGE_INK, &block, WHITE);
-	truth("composed-host-block", found);
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-field-bare", found && block.width > 9.0f && block.width < 10.2f && block.x > 18.0f && count_lines() == 0 &&
+	      strstr(dump_now, "#ffb6d2f5") == NULL);
 	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	load(HOST ">abc</div>", "steps=[function(){co(h.firstChild,1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	(void)browser_view_compose(view, "k", 1, -2);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-host-bare", found && block.width > 9.0f && block.width < 10.2f && block.x > 18.0f && count_lines() == 0 &&
+	      strstr(dump_now, "#ffb6d2f5") == NULL);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+
+	/* Before a full-width character the block is its width. */
+	load(FIELD "value='a\xe6\x9c\xac'>", "steps=[function(){at(1)}];");
+	named("F2");
+	mode(BROWSER_TEXT_MODE_KANA);
+	(void)browser_view_compose(view, "x", 1, 1);
+	settle();
+	read_list();
+	found = block_or_wide(PAGE_INK, &block);
+	truth("composing-field-before-wide", found && block.width > EM - 0.1f && count_lines() == 0);
+	mode(BROWSER_TEXT_MODE_DIRECT);
+}
+
+/* Tests the other modes, and that telling a mode lays nothing out again. */
+static void
+test_modes(void)
+{
+	struct item caret;
+	char first[DUMP_MAX];
+	long before;
+	long after;
 
 	/* Another language's composing and a value not known keep the line. */
 	load(FIELD "value=abc>", "steps=[function(){at(1)}];");
@@ -757,6 +920,10 @@ test_remote(
 	unsigned high;
 	size_t direct;
 	size_t kana;
+	size_t composing;
+	size_t grounded;
+	size_t bare;
+	size_t ungrounded;
 	size_t back;
 	size_t switched;
 	size_t navigated;
@@ -790,12 +957,26 @@ test_remote(
 	mode(BROWSER_TEXT_MODE_KANA);
 	pump(800.0);
 	kana = count_red(&low, &high);
+	(void)browser_view_compose(view, "\xe3\x81\x8b", 3, 3);
+	pump(800.0);
+	composing = count_red(&low, &high);
+	grounded = count_ground_pixels();
+	(void)browser_view_compose(view, "k", 1, -2);
+	pump(800.0);
+	bare = count_red(&low, &high);
+	ungrounded = count_ground_pixels();
+	(void)browser_view_compose(view, "", -1, -1);
+	pump(800.0);
 	mode(BROWSER_TEXT_MODE_DIRECT);
 	pump(800.0);
 	back = count_red(&low, &high);
-	printf("  remote red pixels target %d direct %zu kana %zu back %zu\n", target, direct, kana, back);
+	printf("  remote red pixels target %d direct %zu kana %zu composing %zu back %zu\n", target, direct, kana, composing, back);
 	truth("remote-direct-line", target == 1 && direct > 0U && direct < 60U);
 	truth("remote-kana-block", kana > direct * 3U);
+	truth("remote-composing-block", composing > direct * 3U);
+	printf("  remote ground pixels composed %zu bare %zu (red %zu)\n", grounded, ungrounded, bare);
+	truth("remote-composing-ground", grounded > 0U);
+	truth("remote-bare", bare > direct * 3U && ungrounded == 0U);
 	truth("remote-back", back == direct);
 
 	/* Switching to kana while the parent has the focus, then clicking into the frame: the frame gets the block. */
@@ -869,6 +1050,31 @@ count_red_pixels(void)
 	found = count_red(&low, &high);
 
 	/* Reports the count. */
+	return found;
+}
+
+/* Counts the pixels of the light ground of composed text in the view as drawn now. */
+static size_t
+count_ground_pixels(void)
+{
+	static uint32_t pixels[VIEW_WIDTH * VIEW_HEIGHT];
+	size_t found;
+	size_t index;
+	int error;
+
+	/* The picture of the view. */
+	error = browser_view_draw_pixels(view, pixels, VIEW_WIDTH, VIEW_HEIGHT, VIEW_WIDTH * 4U);
+	if (error != 0)
+		return 0;
+
+	/* Each pixel of the ground's color. */
+	found = 0;
+	for (index = 0; index < VIEW_WIDTH * VIEW_HEIGHT; index++) {
+		if ((pixels[index] & 0x00ffffffU) == 0x00b6d2f5U)
+			found++;
+	}
+
+	/* Succeeded: how many there are. */
 	return found;
 }
 

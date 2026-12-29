@@ -662,6 +662,8 @@ struct browser_view {
 	/* The status code of the document's response (0: none). */
 	int arrived_status;
 	unsigned arrived_sandbox;
+	/* What the window registry is to be told of the document that is arriving (until its response is read, one that a redirect with a policy led to). */
+	struct page_opener arrived_opener;
 	/* A view opened for a page's request: the sandboxing flags its documents are born in, and the name its first document's window takes (NULL once taken, or for none). */
 	unsigned open_sandbox;
 	char *open_name;
@@ -854,6 +856,8 @@ static int view_parse_timeout(const struct browser_view *view);
 static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
+static void view_opener_origin(const char *location, struct page_opener *opener);
+static void view_opener_note(struct browser_view *view, const char *headers, size_t length, const char *url, int redirects, int hops);
 static void view_opener_publish(struct browser_view *view, struct page *page);
 static void view_opener_shown(struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length, struct wb_buffer *pdf);
@@ -5179,7 +5183,8 @@ view_text_target_of(
  * editing host takes it into its document (editing.c).  A frame of another
  * agent that has the keys composes it in its own field.  An empty text ends it.  begin and end are
  * its cursor's byte offsets, -1 when hidden (the caret is drawn at end, or
- * at the text's end when hidden).
+ * at the text's end when hidden).  An end of KA_COMPOSE_BARE puts the cursor
+ * at begin and shows the text with no ground and no underline.
  */
 int
 browser_view_compose(
@@ -5236,8 +5241,8 @@ browser_view_compose(
 	if (begin < 0)
 		begin = end;
 
-	/* So is a begin given alone. */
-	if (end < 0)
+	/* So is a begin given alone; the end that marks text composed bare is no offset. */
+	if (end < 0 && end != KA_COMPOSE_BARE)
 		end = begin;
 
 	/*
@@ -5253,6 +5258,10 @@ browser_view_compose(
 		begin = (int)range.begin;
 		cursor = (int)range.end;
 	}
+
+	/* Text composed bare keeps its mark for the page to see (page_compose). */
+	if (range.bare && range.caret)
+		cursor = KA_COMPOSE_BARE;
 
 	/* A frame of another agent that has the keys composes it: it is not the page's. */
 	if (frame != 0) {
@@ -8330,6 +8339,14 @@ view_open_page(
 
 	/* The location: an object URL is the page shown's to read, or the Blob the view was opened at; else it is fetched. */
 	loaded->navigation_type = view_navigation_type(step, view->navigation_revalidate);
+
+	/* A page read at once shows no headers, so a web page read so counts as one a redirect with a policy led to. */
+	view_opener_origin(path, &loaded->opener);
+	if (remote) {
+		loaded->opener.redirected = 1;
+		loaded->opener.hop_policy = 1;
+	}
+
 	view_opener_publish(view, loaded);
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
@@ -9158,6 +9175,11 @@ view_start_request(
 	view->arrived_headers = NULL;
 	view->arrived_headers_length = 0;
 
+	/* Until the response is read, the document counts as one a redirect with a policy led to. */
+	memset(&view->arrived_opener, 0, sizeof(view->arrived_opener));
+	view->arrived_opener.redirected = 1;
+	view->arrived_opener.hop_policy = 1;
+
 	/* The request. */
 	free(view->pending_referrer);
 	view->pending_referrer = referrer != NULL ? strdup(referrer) : NULL;
@@ -9338,6 +9360,8 @@ view_document_arrived(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = response->status;
 	view->arrived_sandbox = page_policy_sandbox((const char *)response->headers.data, response->headers.length);
+	view_opener_note(view, (const char *)response->headers.data, response->headers.length, url,
+	    response->redirects, response->opener_policy_hops);
 
 	/* The headers are kept for the page: its policies are read when it is made. */
 	free(view->arrived_headers);
@@ -9546,6 +9570,7 @@ view_arrival_head(
 	view->arrived_posted = net_request_posted(request);
 	view->arrived_status = progress->status;
 	view->arrived_sandbox = page_policy_sandbox(headers, length);
+	view_opener_note(view, headers, length, wb_buffer_string(&progress->url), progress->redirects, progress->opener_policy_hops);
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
@@ -9790,22 +9815,141 @@ view_navigation_timing(
 	    view_navigation_type(view->pending_step, view->pending_revalidate));
 }
 
+/*
+ * Fills the origin and the about:blank mark the window registry is told of a
+ * document from the location it comes from.  An origin of the document's own
+ * is left empty.
+ */
+static void
+view_opener_origin(
+	const char *location,
+	struct page_opener *opener)
+{
+	struct bind_origin origin;
+	struct net_url url;
+	int local;
+	int about;
+	int blob;
+	int blank;
+	int error;
+
+	/* Nothing is known of the origin until the location says it. */
+	opener->origin[0] = '\0';
+	opener->blank = 0;
+
+	/* A file the system names is a document of the local files. */
+	local = wb_os_path_is_absolute(location);
+	if (local) {
+		snprintf(opener->origin, sizeof(opener->origin), "file:");
+		return;
+	}
+
+	/* The other locations are addresses. */
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(location, strlen(location), NULL, &url);
+	if (error != 0)
+		return;
+
+	/* about:blank is marked, a blob: document has an origin of its own, the others have their address's. */
+	about = strcmp(url.scheme, "about") == 0;
+	blob = strcmp(url.scheme, "blob") == 0;
+	if (about) {
+		blank = 0;
+		if (url.host == NULL)
+			blank = page_path_blank(url.path);
+		if (blank)
+			opener->blank = 1;
+	} else if (!blob) {
+		error = bind_origin_of_url(&url, &origin);
+		if (error == 0 && origin.kind == BIND_ORIGIN_FILE) {
+			snprintf(opener->origin, sizeof(opener->origin), "file:");
+		} else if (error == 0 && origin.kind == BIND_ORIGIN_TUPLE) {
+			snprintf(opener->origin, sizeof(opener->origin), "%s", origin.text);
+		}
+	}
+	net_url_release(&url);
+}
+
+/*
+ * Notes what the window registry is to be told of the document a response
+ * brings: its policy, its origin, and what the redirects on the way were.
+ */
+static void
+view_opener_note(
+	struct browser_view *view,
+	const char *headers,
+	size_t length,
+	const char *url,
+	int redirects,
+	int hops)
+{
+	struct net_url parsed;
+	int secure;
+	int error;
+
+	/* The origin of the final address, and whether it is one of a secure context. */
+	view_opener_origin(url, &view->arrived_opener);
+	secure = 0;
+	memset(&parsed, 0, sizeof(parsed));
+	error = net_url_parse(url, strlen(url), NULL, &parsed);
+	if (error == 0) {
+		secure = page_url_trustworthy(&parsed);
+		net_url_release(&parsed);
+	}
+
+	/* The policy the response gives, and the redirects that led to it. */
+	view->arrived_opener.policy = page_policy_opener(headers, length, secure);
+	view->arrived_opener.redirected = 0;
+	if (redirects != 0)
+		view->arrived_opener.redirected = 1;
+	view->arrived_opener.hop_policy = 0;
+	if (hops != 0)
+		view->arrived_opener.hop_policy = 1;
+}
+
 /* Publishes a new page to the window registry before its first script runs. */
 static void
 view_opener_publish(
 	struct browser_view *view,
 	struct page *page)
 {
+	struct opener_arrival arrival;
 	struct view_frames *frames;
+	int sandboxed;
 
 	/* Only own-thread views join the registry. */
 	if (view->front == NULL)
 		return;
 
+	/* What the registry judges the document by is what its page began with. */
+	memset(&arrival, 0, sizeof(arrival));
+	switch (page->opener.policy) {
+	case PAGE_OPENER_SAME_ORIGIN:
+		arrival.policy = OPENER_POLICY_SAME_ORIGIN;
+		break;
+	case PAGE_OPENER_SAME_ORIGIN_ALLOW_POPUPS:
+		arrival.policy = OPENER_POLICY_SAME_ORIGIN_ALLOW_POPUPS;
+		break;
+	case PAGE_OPENER_NOOPENER_ALLOW_POPUPS:
+		arrival.policy = OPENER_POLICY_NOOPENER_ALLOW_POPUPS;
+		break;
+	case PAGE_OPENER_NONE:
+		arrival.policy = OPENER_POLICY_NONE;
+		break;
+	}
+	arrival.redirected = page->opener.redirected;
+	arrival.hop_policy = page->opener.hop_policy;
+	arrival.blank = page->opener.blank;
+
+	/* A document its headers sandbox has an origin of its own. */
+	sandboxed = page_origin_sandboxed(page);
+	if (!sandboxed)
+		arrival.origin = page->opener.origin;
+
 	/* Remembers the page address until it is shown or settles as lost. */
 	view->opener_page = page;
 	frames = view_front_frames(view->front);
-	opener_publish(view->instance->openers, frames);
+	opener_publish(view->instance->openers, frames, &arrival);
 }
 
 /* Marks the published page as shown in the window registry so delivery resumes. */
@@ -9864,6 +10008,7 @@ view_commit_document(
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
+		page->opener = view->arrived_opener;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The Content-Security-Policies its response's headers carry, read before its first script runs. */
@@ -10119,6 +10264,10 @@ view_restore(
 	page_text_mode(kept.page, view->text_mode);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+
+	/* A page kept for back and forward comes without a redirect this time. */
+	kept.page->opener.redirected = 0;
+	kept.page->opener.hop_policy = 0;
 	view_opener_publish(view, kept.page);
 	view_opener_shown(view);
 	view_clipboard_shown(&view->clipboard);
@@ -10499,6 +10648,7 @@ view_prefetch_page(
 	if (error == 0) {
 		page->no_store = view->arrived_no_store;
 		page->posted = view->arrived_posted;
+		page->opener = view->arrived_opener;
 		page_sandbox_add(page, view->arrived_sandbox);
 
 		/* The entries around the document in the history, and the Content-Security-Policies its response's headers carry and its referrer, before its first script runs. */

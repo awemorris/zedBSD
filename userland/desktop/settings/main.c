@@ -36,6 +36,9 @@
 /* Files, which the Welcome opens at its end (ws164-p002). */
 #define MAIN_FILES		KEILAND_BINDIR "/files"
 
+/* The word a later start hands over for the Cloud page's files view. */
+#define MAIN_CLOUD_FILES	"cloud files"
+
 /* The installer, started as App Home's Installer entry starts it: klsudo asks the person to allow it as the administrator. */
 #define MAIN_KLSUDO		KEILAND_BINDIR "/klsudo"
 
@@ -71,6 +74,7 @@ struct main_options {
 	const char *fallback;
 	unsigned page;
 	unsigned page_given;
+	unsigned files;
 	int welcome;
 	unsigned width;
 	unsigned height;
@@ -188,7 +192,7 @@ main(
 	/* The command line. */
 	status = main_parse(argc, argv, &options);
 	if (status != 0) {
-		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE]\n");
+		fprintf(stderr, "usage: settings [--display=NAME] [--font=PATH] [--fallback-font=PATH] [--width=N] [--height=N] [--timeout-s=N] [--welcome] [PAGE [files]]\n");
 		return 2;
 	}
 
@@ -196,6 +200,8 @@ main(
 	page_word = "";
 	if (options.page_given)
 		page_word = se_pages[options.page].word;
+	if (options.files)
+		page_word = MAIN_CLOUD_FILES;
 	if (options.welcome)
 		page_word = "welcome";
 	error = kl_instance_open("settings", page_word, &main_instance);
@@ -261,6 +267,10 @@ main(
 	/* Starts the Welcome when requested (install availability arrives from the desktop). */
 	if (options.welcome)
 		se_welcome_start(&main_app);
+
+	/* The Cloud page's files view, asked for on the command line. */
+	if (options.files)
+		se_cloud_files_show(&main_app);
 
 	/* The desktop's system (the network and the sound follow it), and the desktop's settings. */
 	se_system_open(&main_app, main_window.display);
@@ -417,6 +427,13 @@ main_parse(
 		/* An unknown option refuses the command line. */
 		if (argv[index][0] == '-')
 			return -1;
+
+		/* The Cloud page's view of the files that could not be synced ("cloud files"). */
+		status = strcmp(argv[index], "files");
+		if (status == 0 && options->page_given != 0 && options->page == SE_PAGE_CLOUD) {
+			options->files = 1;
+			continue;
+		}
 
 		/* The page to open, which must be one of the pages' words. */
 		page = se_page_find(argv[index]);
@@ -1102,6 +1119,7 @@ main_handed_over(void)
 	const struct se_page *page;
 	int activated;
 	int welcome;
+	int files;
 	int known;
 	int taken;
 
@@ -1118,6 +1136,14 @@ main_handed_over(void)
 			page = se_page_find(request);
 		if (page != NULL) {
 			se_ui_go(&main_app, page->id);
+			known = 1;
+		}
+
+		/* The Cloud page's files view asked of the one that runs. */
+		files = strcmp(request, MAIN_CLOUD_FILES);
+		if (files == 0) {
+			se_ui_go(&main_app, SE_PAGE_CLOUD);
+			se_cloud_files_show(&main_app);
 			known = 1;
 		}
 

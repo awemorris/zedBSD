@@ -1194,6 +1194,83 @@ net_http_referrer_policy_header(
 	return policy;
 }
 
+/*
+ * Tells whether a response's header lines give it a Cross-Origin-Opener-Policy
+ * other than the single value unsafe-none: an unknown value and more than one
+ * line count as one.  headers is the response's header lines ("Name: value",
+ * LF each).
+ */
+int
+net_http_opener_policy_present(
+	const char *headers,
+	size_t length)
+{
+	static const char name[] = "cross-origin-opener-policy:";
+	static const char unsafe[] = "unsafe-none";
+	const char *line;
+	const char *end;
+	const char *value;
+	size_t line_length;
+	size_t value_length;
+	size_t count;
+	int named;
+	int differ;
+	int unsafe_value;
+
+	/* Counts the header's lines and remembers whether the last one says unsafe-none. */
+	count = 0U;
+	unsafe_value = 0;
+	line = headers;
+	while (line != NULL && length != 0U) {
+		end = memchr(line, '\n', length);
+		if (end == NULL) {
+			line_length = length;
+		} else {
+			line_length = (size_t)(end - line);
+		}
+
+		/* The header's name, whatever its case. */
+		named = 0;
+		if (line_length >= sizeof(name) - 1U)
+			named = http_policy_word(line, sizeof(name) - 1U, name);
+		if (named) {
+			/* The value without the blanks around it. */
+			value = line + sizeof(name) - 1U;
+			value_length = line_length - (sizeof(name) - 1U);
+			while (value_length != 0U && (*value == ' ' || *value == '\t')) {
+				value++;
+				value_length--;
+			}
+			while (value_length != 0U && (value[value_length - 1U] == ' ' || value[value_length - 1U] == '\t'))
+				value_length--;
+
+			/* The value is compared with its case. */
+			unsafe_value = 0;
+			if (value_length == sizeof(unsafe) - 1U) {
+				differ = memcmp(value, unsafe, value_length);
+				if (differ == 0)
+					unsafe_value = 1;
+			}
+			count++;
+		}
+
+		/* The next line. */
+		if (end == NULL)
+			break;
+		length -= line_length + 1U;
+		line = end + 1;
+	}
+
+	/* No header at all, or the single value unsafe-none, is no policy. */
+	if (count == 0U)
+		return 0;
+	if (count == 1U && unsafe_value)
+		return 0;
+
+	/* Succeeded: the response has a policy. */
+	return 1;
+}
+
 /* Tells whether a scheme is one HTTP fetches: http or https. */
 int
 net_http_is_web(
@@ -1882,6 +1959,7 @@ http_follow(
 	int redirects;
 	int is_web;
 	int redirected;
+	int hop_policy;
 	int same;
 	int error;
 
@@ -1976,6 +2054,12 @@ http_follow(
 				error = EPERM;
 			break;
 		}
+
+		/* Each hop is counted, and whether its response had an opener policy. */
+		response->redirects++;
+		hop_policy = net_http_opener_policy_present((const char *)response->headers.data, response->headers.length);
+		if (hop_policy)
+			response->opener_policy_hops++;
 
 		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
 		if (!net_url_same_origin(&url, &next))

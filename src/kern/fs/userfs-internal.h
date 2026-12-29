@@ -22,6 +22,7 @@
 #include "kern/lock.h"
 #include "kern/mount.h"
 #include "kern/waitq.h"
+#include "kern/fs/userfs-present.h"
 #include "kern/fs/userfs-queue.h"
 
 struct file_ops;
@@ -31,6 +32,7 @@ struct inode_ops;
 struct process;
 struct userfs_content;
 struct userfs_connection;
+struct userfs_fetch;
 struct userfs_pending;
 
 /* The largest size off_t holds. */
@@ -131,6 +133,7 @@ struct userfs_pending {
 	struct userfs_notice *late_release;
 	void *late_context;
 	unsigned late_has_content;
+	unsigned detached;		/* no caller waits: late_open runs when it is done */
 	uint64_t timeout_ms;
 };
 
@@ -161,7 +164,8 @@ enum userfs_modify {
  * list of the mount's live contents, are under the connection's lock, and
  * refs is only brought down with node->content_lock held.  The memory is
  * counted apart from the use: one reference for the content until its
- * RELEASE is finished, and one for each caller that still looks at it.
+ * RELEASE is finished, one for each caller that still looks at it, and one
+ * for each FETCH that is not answered.
  */
 struct userfs_content {
 	struct file_keeper keeper;	/* first, so that a keeper is the content */
@@ -169,11 +173,17 @@ struct userfs_content {
 	struct path node;		/* the userfs mount and inode, held until the content ends */
 	uint64_t id;			/* made by the kernel, never used again on the connection */
 	struct userfs_content *next;	/* in the connection's list of live contents */
-	unsigned refs;			/* the inner files, and an open under way */
+	unsigned refs;			/* the inner files, and an open or a FILL under way */
 	refcount_t mem_refs;
-	struct file *plain;		/* read and write, no keeper; for the VM */
+	struct file *plain;		/* read and write, no keeper; for the VM and FILL */
 	struct inode *backing;		/* plain's inode, while it is on the list of backings */
 	struct userfs_content *backing_next;	/* under the lock of that list */
+	struct mutex fill_lock;		/* rank USERFS_FILL: one FILL writes the local file at a time */
+	struct spinlock lock;		/* rank USERFS_STATE: present, progress and fetches; never held over a sleep */
+	struct userfs_present present;	/* the units of the local file that have their bytes */
+	uint64_t progress;		/* counts every FILL that marked units */
+	struct wait_queue wait;		/* woken by a FILL and by the answer to a FETCH */
+	struct userfs_fetch *fetches;	/* asked and not yet given up by all */
 	enum userfs_modify modify;
 	struct userfs_notice release;	/* the RELEASE message, part of the content so that it cannot fail */
 };
@@ -203,6 +213,8 @@ int userfs_init(void);
 void userfs_file_init(void);
 int userfs_content_open(struct file *file);
 int userfs_content_attr(struct userfs_content *content, struct userfs_attr *attr);
+int userfs_content_fetch(struct userfs_content *content, uint64_t offset, uint64_t end);
+int userfs_content_fill(struct userfs_connection *connection, uint64_t generation, const struct userfs_fill *fill);
 int userfs_mount_init(void);
 int userfs_mount_request(struct file *file, uintptr_t argument);
 int userfs_ioctl_space(struct file *file, uintptr_t argument);
@@ -217,6 +229,8 @@ void userfs_connection_release(struct userfs_connection *connection);
 int userfs_call(struct userfs_connection *connection, const struct userfs_request *request, const char *name, const char *name2, struct userfs_result *result);
 int userfs_call_late(struct userfs_connection *connection, const struct userfs_request *request, const struct userfs_late *late, struct userfs_result *result, int *kept);
 int userfs_may_wait(struct userfs_connection *connection);
+int userfs_wait_room(struct userfs_connection *connection);
+int userfs_send_detached(struct userfs_connection *connection, const struct userfs_request *request, const struct userfs_late *late);
 int userfs_wait(struct userfs_waiting *waiting);
 void userfs_post(struct userfs_connection *connection, struct userfs_event *event);
 void userfs_connection_unmount(struct userfs_connection *connection);

@@ -64,6 +64,7 @@ bind_surface_event_construct(
 	char text[192];
 	uint32_t number;
 	uint32_t index;
+	int is_object;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -81,6 +82,16 @@ bind_surface_event_construct(
 		snprintf(text, sizeof(text), "Failed to construct '%s': %u arguments required, but only %u present.", entry->name, (unsigned)entry->length, count);
 		status = vm_throw_type_error(realm, text);
 		return status;
+	}
+
+	/* A required member's init is an object: null and undefined are not one either. */
+	if (entry->length >= 2U) {
+		is_object = vm_value_is_object(args[1]);
+		if (!is_object) {
+			snprintf(text, sizeof(text), "Failed to construct '%s': The provided value is not of type '%sInit'.", entry->name, entry->name);
+			status = vm_throw_type_error(realm, text);
+			return status;
+		}
 	}
 
 	/* The event, as any other use makes it. */
@@ -395,6 +406,63 @@ bind_surface_event_attach(
 
 	/* Succeeded: the event is of the interface. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Makes a trusted PromiseRejectionEvent of a window, unhandledrejection or
+ * rejectionhandled by its type, with its promise and reason.  The caller
+ * keeps the slot of *value the event is put in alive (pinned); *event is
+ * the event's state, good while the value is.  Nothing is dispatched.
+ */
+int
+bind_surface_rejection_event(
+	struct bind_window *window,
+	const char *type,
+	int cancelable,
+	vm_value promise,
+	vm_value reason,
+	vm_value *value,
+	struct bind_event **event)
+{
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &promise);
+	vm_pin_argument(heap, &reason);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("PromiseRejectionEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, type);
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, value, event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	(*event)->trusted = 1;
+	(*event)->cancelable = cancelable;
+	status = bind_surface_event_attach(window, number, *value, *event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* What was rejected, and why. */
+	status = surface_event_put(window, *event, "promise", promise);
+	if (status == 0)
+		status = surface_event_put(window, *event, "reason", reason);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -954,8 +1022,8 @@ surface_event_init_entry(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		if (!present) {
-			/* A TaskPriority member of an init is a required one. */
-			if (next->idl == SURFACE_IDL_TASK_PRIORITY) {
+			/* A TaskPriority or a promise member of an init is a required one. */
+			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE) {
 				snprintf(text, sizeof(text), "Failed to construct '%s': Failed to read the '%s' property from '%sInit': Required member is undefined.",
 				    entry->name, next->name, entry->name);
 				status = vm_throw_type_error(realm, text);
@@ -1021,6 +1089,15 @@ surface_event_convert(
 		break;
 	case SURFACE_IDL_TASK_PRIORITY:
 		status = surface_event_task_priority(realm, entry, member, given, value);
+		if (status != 0)
+			return status;
+		break;
+	case SURFACE_IDL_ANY:
+		*value = given;
+		break;
+	case SURFACE_IDL_PROMISE:
+		/* The engine's own Promise, never the one a page may have put in its place. */
+		status = vm_promise_coerce(realm, given, value);
 		if (status != 0)
 			return status;
 		break;
@@ -1145,6 +1222,10 @@ surface_event_default(
 		break;
 	case SURFACE_IDL_UNSIGNED_SHORT:
 		*value = vm_value_int32(0);
+		break;
+	case SURFACE_IDL_ANY:
+	case SURFACE_IDL_PROMISE:
+		*value = VM_VALUE_UNDEFINED;
 		break;
 	default:
 		return EINVAL;

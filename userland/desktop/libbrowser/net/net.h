@@ -100,6 +100,9 @@ struct net_response {
 	int origin_changes;
 	/* Set when a CORS redirect tainted the request origin to opaque ("null"). */
 	int origin_tainted;
+	/* The redirects the fetch followed, and how many of their responses had a Cross-Origin-Opener-Policy. */
+	int redirects;
+	int opener_policy_hops;
 	char reason[NET_TLS_REASON_MAX];
 };
 
@@ -379,6 +382,9 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
 struct net_progress {
 	int head;
 	int status;
+	/* With the head: the redirects followed, and how many of their responses had a Cross-Origin-Opener-Policy. */
+	int redirects;
+	int opener_policy_hops;
 	int sent_moved;
 	size_t sent;
 	struct wb_buffer headers;
@@ -493,6 +499,8 @@ int net_http_cors_redirect_allowed(const struct net_url *url, const char *req_he
 /* Tells whether a CORS redirect from current to next is refused because next includes credentials. */
 int net_http_cors_redirect_credentials_refused(const struct net_url *current, const struct net_url *next, const char *req_headers, int origin_changes, int origin_tainted);
 int net_http_referrer_policy_header(const char *headers, size_t length);
+/* Tells whether response headers give a Cross-Origin-Opener-Policy other than the single value unsafe-none. */
+int net_http_opener_policy_present(const char *headers, size_t length);
 void net_response_release(struct net_response *response);
 
 /* TLS for https (tls.c): libssl and libcrypto, linked. */
