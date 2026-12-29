@@ -267,11 +267,12 @@ int js_compile(struct vm_realm *realm, struct js_program *program, struct vm_fun
 /*
  * Where an eval's code is compiled: the record of the scopes around a
  * direct eval's call (NULL for an indirect eval) and the environment of
- * the call (NULL for none).
+ * the call (VM_VALUE_EMPTY for none).  The environment is read after the
+ * code is compiled, so it is in a slot the caller pinned.
  */
 struct js_eval_site {
 	const struct vm_string *record;
-	struct vm_env *env;
+	vm_value env;
 };
 
 int js_compile_eval(struct vm_realm *realm, struct js_program *program, const struct js_eval_site *site, struct vm_function **function, struct js_syntax_error *error);

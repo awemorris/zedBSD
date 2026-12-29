@@ -215,7 +215,7 @@ EXPECTED = {
     "bad": ((0, "error", "none"), LEFT, (0, "load", "none")),
     "scheme": (LEFT, LEFT, (1, "", "same")),
     "img": ((0, "load", "none"), (0, "load", "none"), (0, "load", "new")),
-    "zip": (LEFT, LEFT, (1, "", "same")),
+    "zip": ((0, "error", "none"), LEFT, (1, "", "same")),
     "none204": (LEFT, LEFT, (1, "", "same")),
     "csp": ((0, "error", "none"), (0, "load", "none"), (0, "load", "none")),
     "hidden": ((1, "", "same"),) * 3,

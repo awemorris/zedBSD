@@ -254,6 +254,12 @@ struct css_anchor_expr {
 	float rem;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
+	float rex;
+	float rcap;
+	float rch;
+	float ric;
 	float lh;
 	float rlh;
 	float vw;
@@ -1111,19 +1117,24 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
 	CSS_CALC_KEPT_CLAMP,
-	CSS_CALC_KEPT_MIX
+	CSS_CALC_KEPT_MIX,
+	CSS_CALC_KEPT_ROUND,
+	CSS_CALC_KEPT_MOD,
+	CSS_CALC_KEPT_REM
 };
 
 /*
- * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * A min(), max(), clamp(), round(), mod() or rem() with a percentage, kept for the layout to measure against the containing block (calckept.c).
  * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
  * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * round_strategy chooses nearest/up/down/to-zero when operation is CSS_CALC_KEPT_ROUND.
  * nested is the number of an entry kept before this one, or 0 for none.
  */
 struct css_calc_kept {
 	int operation;
 	int count;
 	int nonnegative;
+	int round_strategy;
 	float px[CSS_CALC_ARGUMENTS];
 	float percent[CSS_CALC_ARGUMENTS];
 	uint32_t nested[CSS_CALC_ARGUMENTS];
@@ -1552,6 +1563,16 @@ struct css_grid_areas {
 	int rows;
 	int columns;
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+};
+
+/*
+ * An explicit grid area's edges inherited by a subgrid along one axis,
+ * clamped to the subgrid's lines (1 to track count + 1).
+ */
+struct css_grid_area_edge {
+	struct vm_string *name;
+	int start;
+	int end;
 };
 
 /* The kinds of a generated content item. */
@@ -2479,6 +2500,7 @@ struct css_style {
 	 */
 	struct vm_string *list_style_image;
 	const struct css_gradient *list_style_gradient;
+	const struct css_image_set *list_style_image_set;
 	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
@@ -2543,10 +2565,11 @@ struct css_style {
 	const char *column_declared;
 	const char *row_declared;
 	const struct css_grid_areas *areas;
-	/* A subgrid: the areas of the grid it sits in (named lines it inherits), and how many lines each axis's first is below theirs. */
-	const struct css_grid_areas *outer_areas;
-	int outer_area_columns;
-	int outer_area_rows;
+	/* A subgrid: area edges inherited from ancestor grids on each axis (in the layout tree's arena). */
+	const struct css_grid_area_edge *column_outer_areas;
+	int column_outer_area_count;
+	const struct css_grid_area_edge *row_outer_areas;
+	int row_outer_area_count;
 	const struct css_track *auto_columns;
 	int auto_column_count;
 	const struct css_track *auto_rows;
@@ -2615,12 +2638,22 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/* What of a font a font-relative length is measured by. */
+enum css_font_measure {
+	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
+	CSS_FONT_MEASURE_ZERO,
+	CSS_FONT_MEASURE_X,
+	CSS_FONT_MEASURE_CAP,
+	CSS_FONT_MEASURE_IDEOGRAPH
+};
+
 /*
- * What picks the font a style draws text with, and the size its characters
- * are measured at (in device pixels).  It is the key of a width of the digit
- * 0 the engine keeps.
+ * Which measure is asked for, what picks the font a style draws text with,
+ * and the size its characters are measured at (in device pixels).  It is the
+ * key of a measure the engine keeps.
  */
 struct css_zero_font {
+	int measure;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
@@ -2631,7 +2664,7 @@ struct css_zero_font {
 	float size;
 };
 
-/* Tells how wide the digit 0 of a document's font is, in pixels; negative when no font tells it. */
+/* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
 typedef float (*css_zero_lookup)(void *context, const struct dom_document *document, const struct css_zero_font *font);
 
 /*
@@ -2919,6 +2952,12 @@ struct css_media_env {
 	float viewport_height;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
+	/*
+	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
+	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 */
+	float (*measure)(void *context, int measure, int root);
+	void *measure_context;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -2960,15 +2999,20 @@ int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
-/* Sets how the engine measures the digit 0 of a font for the ch unit; without it ch is half an em. */
+/*
+ * Sets how the engine measures a font for the ch, ex, cap and ic units; without it
+ * ch and ex are half an em, cap 0.66 of one and ic one.
+ */
 void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup lookup, void *context);
 /*
- * Measures again the widths of the digit 0 the engine keeps when the fonts' serial moved (serial names the faces the text
+ * Measures again the measures of fonts the engine keeps when the fonts' serial moved (serial names the faces the text
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
-/* The width of one ch in pixels for the style being computed at a font size. */
-float css_engine_zero_width(struct css_engine *engine, float font_size);
+/* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
+float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
+/* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
+float css_engine_root_measure(struct css_engine *engine, int measure);
 /*
  * Keeps the sizes of a document's query containers, ordered by the elements'
  * addresses, for css_engine_container_size; the ones kept before go.  Without

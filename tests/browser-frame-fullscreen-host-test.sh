@@ -2,8 +2,8 @@
 # Checks full screen asked from a document in an iframe: the permissions
 # (allow, allowfullscreen, Permissions-Policy, the chain of iframes), enter
 # and leave with each document's fullscreenElement and change events, a
-# request without a press, and an iframe that is removed or navigates while
-# fullscreen.  The frames of another origin run in agents of their own
+# request without a press, a finger's tap, and an iframe that is removed or
+# navigates while fullscreen.  The frames of another origin run in agents of their own
 # (--threads).
 # Last line: browser-frame-fullscreen-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-frame-fullscreen-host-test.sh [WORK_DIR]
@@ -38,6 +38,8 @@ document.addEventListener('fullscreenchange', function () {
 function ask() { d.requestFullscreen().then(function () { say('resolved'); }, function (error) { say('refused ' + error.message); }); }
 b.onclick = function () { if (document.fullscreenElement) document.exitFullscreen(); else ask(); };
 if (act === 'timer') setTimeout(ask, 50);
+if (act === 'down') b.onpointerdown = ask;
+if (act === 'cancel') b.onpointercancel = ask;
 var child = params.get('child');
 if (child) {
 	var inner = document.createElement('iframe');
@@ -171,6 +173,19 @@ page('deep.html', '<iframe id=f src="%s&child=%s" allow="fullscreen"></iframe>' 
 got = events(run('deep.html', 'press@20:20,press@20:20'))
 check('deep', sorted(got), sorted(['TOP change f at f w=1600', 'M change inner', 'I change d', 'I resolved',
 	'TOP change null at f w=800', 'M change null', 'I change null']))
+
+# A finger's tap lets the frame ask, by itself and after the finger's own events.
+finger = 'touch:1,20,20,down;touch:1,20,20,up'
+for label in ('same', 'other'):
+	for steps in ('tap:1,20,20', finger + ';tap:1,20,20'):
+		got = events(run(label + '.html', '', ['--steps=' + steps]))
+		check('%s %s' % (label, steps), sorted(got), sorted(['TOP change f at f w=1600', 'F change d', 'F resolved']))
+
+# A finger that only went down, or was taken away, does not: it may be a scroll.
+for act, steps in (('down', 'touch:1,20,20,down'), ('cancel', 'touch:1,20,20,down;touch:1,20,20,cancel')):
+	page(act + '.html', '<iframe id=f src="%s" allow="fullscreen"></iframe>' % frame_src(there, 'F', '&act=' + act))
+	got = events(run(act + '.html', '', ['--steps=' + steps]))
+	check('finger ' + act, got, ['F refused Permissions check failed'])
 
 # A request with no press of the person, and one with no permission.
 page('timer.html', '<iframe id=f src="%s" allow="fullscreen"></iframe>' % frame_src(there, 'F', '&act=timer'))

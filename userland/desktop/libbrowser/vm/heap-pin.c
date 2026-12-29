@@ -28,6 +28,8 @@
  * takes more pins between two checks than any function nests.
  */
 
+#if !VM_HEAP_NEW
+
 #include "vm/internal.h"
 #include "base/os-system.h"
 #include "userland/desktop/portable.h"
@@ -482,3 +484,5 @@ heap_pins_short(
 	heap->pins_short = 0;
 	return 0;
 }
+
+#endif

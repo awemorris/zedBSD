@@ -5,7 +5,7 @@
 # CSS1Compat, an empty title, a black body with 8px margin, a single centered
 # <video controls autoplay> child (with no hidden fallback paragraph), inline
 # styles unaffected by the response's Content-Security-Policy, and the same
-# document for broken, empty, blob: and data: media; <object> stays unchanged.
+# document for broken, empty, blob: and data: media; an <object> shows the same document.
 # Last line: browser-iframe-media-document-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-iframe-media-document-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -116,7 +116,7 @@ function check() {
     L(oid, 'load=' + loads[oid], 'doc=' + String(od));
   }
   var obj = document.getElementById('obj');
-  L('object', 'doc=' + String(obj.contentDocument));
+  L('object', 'ct=' + (obj.contentDocument ? obj.contentDocument.contentType : 'none'));
   L('end');
 }
 var tries = 0;
@@ -187,7 +187,7 @@ CHK csp load=1 ct=audio/x-wav mode=CSS1Compat title=empty children=1 ctl=true/tr
 CHK blob load=1 ct=audio/wav mode=CSS1Compat title=empty children=1 ctl=true/true body=8px/rgb(0, 0, 0) pos=absolute/100%/100% box=50,25,300,150
 CHK data load=1 doc=null
 CHK other load=1 doc=null
-CHK object doc=null
+CHK object ct=audio/x-wav
 CHK end
 EOF
 sed 's/box=168,76,64,48/box=50,25,300,150/' "$work/expected-threads" > "$work/expected-one-thread"

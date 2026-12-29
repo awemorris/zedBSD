@@ -17,8 +17,10 @@
  */
 
 #include "dom/dom.h"
+#include "net/net.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -31,6 +33,26 @@ struct control_type {
 	const char *name;
 	int kind;
 };
+
+/*
+ * What a file input says in one language: its button for one file and for
+ * several, what stands while nothing is chosen, and what follows the number of
+ * several chosen files.  The texts are UTF-8.
+ */
+struct control_file_words {
+	const char *button;
+	const char *button_several;
+	const char *none;
+	const char *several;
+};
+
+/* The words in English, which any other language takes, then in Japanese.  Constant for the life of the program. */
+static const struct control_file_words control_file_languages[] = {
+    {"Choose File", "Choose Files", "No file chosen", " files"},
+    {"\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab\xe3\x82\x92\xe9\x81\xb8\xe6\x8a\x9e",
+    "\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab\xe3\x82\x92\xe9\x81\xb8\xe6\x8a\x9e",
+    "\xe9\x81\xb8\xe6\x8a\x9e\xe3\x81\x95\xe3\x82\x8c\xe3\x81\xa6\xe3\x81\x84\xe3\x81\xbe\xe3\x81\x9b\xe3\x82\x93",
+    " \xe5\x80\x8b\xe3\x81\xae\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab"}};
 
 /*
  * The input types by their names in lower case.  The table is constant for
@@ -59,6 +81,9 @@ static int control_range_constraint_name(const struct vm_string *name);
 static int control_text_of(const struct dom_node *node, struct wb_units *out);
 static int control_collapse(const struct wb_units *text, struct wb_units *out);
 static void control_normalize_newlines(struct wb_units *units);
+static void control_files_clear(struct dom_control *control);
+static const struct control_file_words *control_words(void);
+static int control_utf8(const char *text, struct wb_units *out);
 static int control_selected_by(struct dom_element *element);
 static int control_validity(struct dom_element *element);
 
@@ -164,6 +189,7 @@ dom_control_of(
 	wb_units_init(&control->unedited);
 	wb_units_init(&control->compose_replaced);
 	wb_units_init(&control->composed);
+	wb_units_init(&control->file_name);
 
 	/* The element owns it from now on. */
 	element->control = control;
@@ -961,6 +987,7 @@ dom_control_free(
 	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->compose_replaced);
 	wb_units_release(&element->control->composed);
+	wb_units_release(&element->control->file_name);
 	free(element->control->datetime);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
@@ -1143,6 +1170,17 @@ dom_input_clone_value(
 	if (!matched)
 		return 0;
 
+	/* A file input's chosen files go with its clone; a list never changes, so the two share it. */
+	if (source->control != NULL && source->control->file_count != 0) {
+		status = dom_input_set_files(destination,
+					     source->control->files,
+					     source->control->file_count,
+					     source->control->file_name.data,
+					     source->control->file_name.length);
+		if (status != 0)
+			return status;
+	}
+
 	/* Clean controls follow copied attributes or child text unless a range constraint initialized their value. */
 	if (source->control == NULL || (!source->control->dirty && !source->control->value_initialized))
 		return 0;
@@ -1232,6 +1270,7 @@ dom_input_range_after_attribute(
 	struct dom_control *control;
 	struct wb_units sanitized;
 	int status;
+	int type;
 
 	/* Only HTML input elements with control state need updating. */
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
@@ -1255,6 +1294,12 @@ dom_input_range_after_attribute(
 
 	/* Leaving the range state while clean discards the cached range value. */
 	if (vm_string_equal_ascii(name, "type")) {
+		/* An input that is no file input any more forgets its chosen files. */
+		type = dom_input_type(element);
+		if (type != DOM_INPUT_FILE)
+			control_files_clear(control);
+
+		/* A clean range value is dropped by an input that is no slider any more. */
 		if (!control->dirty && control->value_initialized && dom_input_type(element) != DOM_INPUT_RANGE) {
 			control->value_initialized = 0;
 			wb_units_clear(&control->value);
@@ -1283,6 +1328,206 @@ dom_input_range_after_attribute(
 	}
 }
 
+/*
+ * Keeps the files a file input holds: the page's FileList of count files (NULL
+ * with count 0: none), the first named by the units.  The styles and the layout
+ * that show them are made again when what they show changed; an element that
+ * is no file input is left alone.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_set_files(
+	struct dom_element *element,
+	struct vm_object *files,
+	size_t count,
+	const uint16_t *name,
+	size_t length)
+{
+	struct dom_control *control;
+	struct wb_units copy;
+	int validity;
+	int now;
+	int type;
+	int same;
+	int differs;
+	int error;
+
+	/* Only an HTML input of the file type holds files. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_FILE)
+		return 0;
+
+	/* An input without state holds no file to take out. */
+	if (files == NULL && element->control == NULL)
+		return 0;
+
+	/* Copies the name before anything changes, so that a failure leaves the input as it was. */
+	wb_units_init(&copy);
+	error = wb_units_append(&copy, name, length);
+	if (error != 0) {
+		wb_units_release(&copy);
+		return error;
+	}
+
+	/* The state that holds the files. */
+	control = dom_control_of(element);
+	if (control == NULL) {
+		wb_units_release(&copy);
+		return ENOMEM;
+	}
+
+	/* What the input shows is the number of files and the first one's name. */
+	same = 0;
+	if (control->file_count == count && control->file_name.length == copy.length) {
+		differs = 0;
+		if (copy.length != 0)
+			differs = memcmp(control->file_name.data, copy.data, copy.length * sizeof(uint16_t));
+		if (differs == 0)
+			same = 1;
+	}
+
+	/* Publishes the list, its count and the first name. */
+	validity = control_validity(element);
+	control->files = files;
+	control->file_count = count;
+	wb_units_release(&control->file_name);
+	control->file_name = copy;
+	if (files != NULL)
+		dom_node_barrier(&element->node, files);
+
+	/* Has what shows them made again, or else what reads the validity. */
+	now = control_validity(element);
+	if (!same)
+		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	else if (now != validity || now < 0)
+		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+
+	/* Succeeded: the input holds the files. */
+	return 0;
+}
+
+/*
+ * Writes the value a script reads of a file input into cleared output storage:
+ * empty, or "C:\fakepath\" and the first file's name.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_file_value(
+	const struct dom_element *element,
+	struct wb_units *out)
+{
+	static const uint16_t prefix[] = {'C', ':', '\\', 'f', 'a', 'k', 'e', 'p', 'a', 't', 'h', '\\'};
+	const struct dom_control *control;
+	int error;
+
+	/* Without a chosen file the value is empty. */
+	wb_units_clear(out);
+	control = element->control;
+	if (control == NULL || control->file_count == 0)
+		return 0;
+
+	/* The path a page is told in place of the real one, then the name. */
+	error = wb_units_append(out, prefix, sizeof(prefix) / sizeof(prefix[0]));
+	if (error != 0)
+		return error;
+	error = wb_units_append(out, control->file_name.data, control->file_name.length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is written. */
+	return 0;
+}
+
+/*
+ * Writes the label of a file input's button into cleared output storage, in the
+ * user's language; an input that takes several files says so.  Returns 0 or
+ * ENOMEM.
+ */
+int
+dom_input_file_button(
+	const struct dom_element *element,
+	struct wb_units *out)
+{
+	const struct control_file_words *words;
+	const char *button;
+	struct vm_string *multiple;
+	int error;
+
+	/* The words of the user's language. */
+	wb_units_clear(out);
+	words = control_words();
+
+	/* The label for one file or several. */
+	button = words->button;
+	multiple = dom_attribute_ascii(element, "multiple");
+	if (multiple != NULL)
+		button = words->button_several;
+	error = control_utf8(button, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the label is written. */
+	return 0;
+}
+
+/*
+ * Writes what a file input shows beside its button into cleared output storage:
+ * with none set, or while nothing is chosen, the words for that; the one file's
+ * name; or how many files there are.  Returns 0 or ENOMEM.
+ */
+int
+dom_input_file_shown(
+	const struct dom_element *element,
+	int none,
+	struct wb_units *out)
+{
+	const struct control_file_words *words;
+	const struct dom_control *control;
+	char number[32];
+	size_t count;
+	int error;
+
+	/* The number of chosen files; none asked means the words for nothing chosen. */
+	wb_units_clear(out);
+	words = control_words();
+	control = element->control;
+	count = 0;
+	if (!none && control != NULL)
+		count = control->file_count;
+
+	/* Nothing chosen. */
+	if (count == 0) {
+		error = control_utf8(words->none, out);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the words for nothing chosen are written. */
+		return 0;
+	}
+
+	/* One file is named as it is. */
+	if (count == 1) {
+		error = wb_units_append(out, control->file_name.data, control->file_name.length);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the name is written. */
+		return 0;
+	}
+
+	/* Several are counted. */
+	snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+	error = control_utf8(number, out);
+	if (error != 0)
+		return error;
+	error = control_utf8(words->several, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the count is written. */
+	return 0;
+}
+
 /* Tells whether an attribute name is one of a range input's constraint attributes. */
 static int
 control_range_constraint_name(
@@ -1296,6 +1541,53 @@ control_range_constraint_name(
 		return 1;
 
 	return 0;
+}
+
+/* Picks the words a file input shows in the user's language. */
+static const struct control_file_words *
+control_words(void)
+{
+	unsigned long language;
+	unsigned long japanese;
+
+	/* The language of the user, as the date inputs' tables number it. */
+	language = dom_datetime_language(net_language());
+	japanese = dom_datetime_language("ja");
+	if (language == japanese)
+		return &control_file_languages[1];
+
+	/* Succeeded: any other language reads as English. */
+	return &control_file_languages[0];
+}
+
+/* Appends a UTF-8 text to units as UTF-16.  Returns 0 or ENOMEM. */
+static int
+control_utf8(
+	const char *text,
+	struct wb_units *out)
+{
+	size_t length;
+	int error;
+
+	/* The bytes of the text. */
+	length = strlen(text);
+	error = wb_utf8_to_units((const unsigned char *)text, length, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is at the end. */
+	return 0;
+}
+
+/* Takes the chosen files out of the state of an input that is no file input any more. */
+static void
+control_files_clear(
+	struct dom_control *control)
+{
+	/* No list, no file and no name. */
+	control->files = NULL;
+	control->file_count = 0;
+	wb_units_clear(&control->file_name);
 }
 
 /* Tells whether a string is an ASCII word in any case (the word is in lower case). */

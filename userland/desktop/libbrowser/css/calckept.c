@@ -158,9 +158,14 @@ css_calc_keep(
 	/* Refuses what no calculation is made of. */
 	if (calc->count < 1 || calc->count > CSS_CALC_ARGUMENTS)
 		return 0;
-	if (calc->operation < CSS_CALC_KEPT_SUM || calc->operation > CSS_CALC_KEPT_MIX)
+	if (calc->operation < CSS_CALC_KEPT_SUM || calc->operation > CSS_CALC_KEPT_REM)
 		return 0;
 	if (calc->operation == CSS_CALC_KEPT_MIX && calc->count != 2)
+		return 0;
+	if ((calc->operation == CSS_CALC_KEPT_ROUND || calc->operation == CSS_CALC_KEPT_MOD ||
+	    calc->operation == CSS_CALC_KEPT_REM) && calc->count != 2)
+		return 0;
+	if (calc->operation == CSS_CALC_KEPT_ROUND && (calc->round_strategy < 0 || calc->round_strategy > 3))
 		return 0;
 	if (calc->operation == CSS_CALC_KEPT_CLAMP && calc->count != 3)
 		return 0;
@@ -170,6 +175,8 @@ css_calc_keep(
 	made.operation = calc->operation;
 	made.count = calc->count;
 	made.nonnegative = calc->nonnegative != 0;
+	if (calc->operation == CSS_CALC_KEPT_ROUND)
+		made.round_strategy = calc->round_strategy;
 	for (index = 0; index < calc->count; index++) {
 		made.px[index] = calc->px[index];
 		made.percent[index] = calc->percent[index];
@@ -759,22 +766,25 @@ calc_kept_raw(
 		return values[0];
 	}
 
-	/* min() takes the least, max() the greatest. */
-	least = values[0];
-	for (index = 1; index < calc->count; index++) {
-		if (calc->operation == CSS_CALC_KEPT_MIN && values[index] < least)
-			least = values[index];
-		if (calc->operation != CSS_CALC_KEPT_MIN && values[index] > least)
-			least = values[index];
-	}
-
-	/* clamp(low, preferred, high) is the preferred one held below the high bound, and the low bound wins over both. */
-	if (calc->operation == CSS_CALC_KEPT_CLAMP) {
+	/* Evaluates nonlinear operations according to the kept operation kind. */
+	if (calc->operation == CSS_CALC_KEPT_ROUND) {
+		least = (float)css_math_round(calc->round_strategy, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_KEPT_MOD || calc->operation == CSS_CALC_KEPT_REM) {
+		least = (float)css_math_modulo(calc->operation == CSS_CALC_KEPT_MOD, values[0], values[1]);
+	} else if (calc->operation == CSS_CALC_KEPT_CLAMP) {
 		least = values[1];
 		if (least > values[2])
 			least = values[2];
 		if (least < values[0])
 			least = values[0];
+	} else {
+		least = values[0];
+		for (index = 1; index < calc->count; index++) {
+			if (calc->operation == CSS_CALC_KEPT_MIN && values[index] < least)
+				least = values[index];
+			if (calc->operation == CSS_CALC_KEPT_MAX && values[index] > least)
+				least = values[index];
+		}
 	}
 
 	/* A NaN in any argument makes the result NaN. */

@@ -22,17 +22,26 @@ enum row_action {
 	ROW_CELL_DELETE
 };
 
+/* Fixed DOM nodes kept alive across allocations in one row or cell mutation. */
+struct row_roots {
+	struct dom_node *owner;
+	struct dom_node *row;
+	struct dom_node *body;
+	struct dom_node *reference;
+	struct dom_node *parent;
+};
+
 static int row_html(const struct dom_node *node, int tag);
 static int row_section(const struct dom_node *node);
 static struct dom_node *row_next(struct dom_node *owner, struct dom_node *previous, int table);
 static struct dom_node *row_next_cell(struct dom_node *owner, struct dom_node *previous);
 static struct dom_node *row_last_body(struct dom_node *table);
 static int row_mutate(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, enum row_action action, vm_value *result);
-static int row_execute(struct vm_realm *realm, struct dom_node *owner, const vm_value *args, unsigned count, enum row_action action, struct vm_cell **roots, vm_value *result);
-static int row_create(struct vm_realm *realm, struct dom_node *owner, int tag, struct vm_cell **slot, struct dom_node **created);
-static int row_insert(struct vm_realm *realm, struct dom_node *owner, struct dom_node *reference, struct dom_node *last, int table, int tag, struct vm_cell **roots, vm_value *result);
+static int row_execute(struct vm_realm *realm, struct dom_node *owner, const vm_value *args, unsigned count, enum row_action action, struct row_roots *roots, vm_value *result);
+static int row_create(struct vm_realm *realm, struct dom_node *owner, int tag, struct dom_node **slot, struct dom_node **created);
+static int row_insert(struct vm_realm *realm, struct dom_node *owner, struct dom_node *reference, struct dom_node *last, int table, int tag, struct row_roots *roots, vm_value *result);
 static int row_get_index(struct vm_realm *realm, vm_value receiver, int section, vm_value *result);
-static void row_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
+static void row_visit(struct vm_visitor *visitor, void *context);
 
 /*
  * Creates a fresh tbody after the last actual direct tbody.
@@ -383,11 +392,8 @@ row_mutate(
 	vm_value *result)
 {
 	struct dom_node *owner;
-	struct vm_cell *roots[6];
-	vm_value argument;
-	unsigned index;
+	struct row_roots roots;
 	int matches;
-	int cell;
 	int status;
 
 	/* Branding precedes required-argument checks and all user numeric conversion. */
@@ -417,30 +423,19 @@ row_mutate(
 		return status;
 	}
 
-	/* Owner, new row/body, reference/parent and argument must survive arbitrary conversion/host GC. */
-	roots[0] = &owner->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	roots[3] = NULL;
-	roots[4] = NULL;
-	roots[5] = NULL;
-	argument = js_argument(args, count, 0);
-	cell = vm_value_is_cell(argument);
-	if (cell)
-		roots[5] = vm_value_as_cell(argument);
-
-	/* Every successful root registration is removed on partial registration failure. */
-	for (index = 0; index < 6U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0) {
-			row_unroot(realm->heap, roots, index);
-			return status;
-		}
-	}
+	/* Owner, new row/body and reference/parent survive arbitrary conversion/host GC; args are held by the caller. */
+	roots.owner = owner;
+	roots.row = NULL;
+	roots.body = NULL;
+	roots.reference = NULL;
+	roots.parent = NULL;
+	status = vm_root_add(realm->heap, row_visit, &roots, VM_ROOT_FIXED_ONLY);
+	if (status != 0)
+		return status;
 
 	/* User conversion and native mutation share exactly one complete temporary-root cleanup. */
-	status = row_execute(realm, owner, args, count, action, roots, result);
-	row_unroot(realm->heap, roots, 6U);
+	status = row_execute(realm, owner, args, count, action, &roots, result);
+	vm_root_remove(realm->heap, row_visit, &roots);
 	if (status != 0)
 		return status;
 
@@ -456,7 +451,7 @@ row_execute(
 	const vm_value *args,
 	unsigned count,
 	enum row_action action,
-	struct vm_cell **roots,
+	struct row_roots *roots,
 	vm_value *result)
 {
 	struct bind_window *window;
@@ -479,9 +474,8 @@ row_execute(
 		reference = NULL;
 		if (last != NULL)
 			reference = last->next;
-		if (reference != NULL)
-			roots[3] = &reference->cell;
-		status = row_create(realm, owner, DOM_TAG_TBODY, &roots[1], &node);
+		roots->reference = reference;
+		status = row_create(realm, owner, DOM_TAG_TBODY, &roots->row, &node);
 		if (status != 0)
 			return status;
 		status = bind_insert(realm, owner, node, reference);
@@ -556,8 +550,8 @@ row_execute(
 	if (selected == NULL)
 		return 0;
 	parent = selected->parent;
-	roots[1] = &selected->cell;
-	roots[4] = &parent->cell;
+	roots->row = selected;
+	roots->parent = parent;
 	window = bind_window_of(realm);
 	if (parent->document->view != NULL)
 		window = parent->document->view;
@@ -575,24 +569,23 @@ row_create(
 	struct vm_realm *realm,
 	struct dom_node *owner,
 	int tag,
-	struct vm_cell **slot,
+	struct dom_node **slot,
 	struct dom_node **created)
 {
 	struct dom_element *element;
 	struct vm_string *name;
 	const char *local;
 
-	/* A temporary atom is retained until the new native node traces its name. */
+	/* Atoms live as long as the heap, so only the new element needs temporary retention. */
 	local = dom_tag_name(tag);
 	name = vm_atom_from_ascii(realm->heap, local);
 	if (name == NULL)
 		return ENOMEM;
-	*slot = &name->cell;
 	element = dom_element_create(owner->document, DOM_NS_HTML, name, NULL);
 	if (element == NULL)
 		return ENOMEM;
 	*created = &element->node;
-	*slot = &element->node.cell;
+	*slot = &element->node;
 
 	/* Succeeded: the caller's registered slot retains a complete unpublished native element. */
 	return 0;
@@ -607,7 +600,7 @@ row_insert(
 	struct dom_node *last,
 	int table,
 	int tag,
-	struct vm_cell **roots,
+	struct row_roots *roots,
 	vm_value *result)
 {
 	struct dom_node *row;
@@ -618,7 +611,7 @@ row_insert(
 	int status;
 
 	/* New rows always use the current owner after any numeric conversion callback. */
-	status = row_create(realm, owner, tag, &roots[1], &row);
+	status = row_create(realm, owner, tag, &roots->row, &row);
 	if (status != 0)
 		return status;
 	parent = owner;
@@ -628,7 +621,7 @@ row_insert(
 	if (table == 1 && last == NULL) {
 		body = row_last_body(owner);
 		if (body == NULL) {
-			status = row_create(realm, owner, DOM_TAG_TBODY, &roots[2], &body);
+			status = row_create(realm, owner, DOM_TAG_TBODY, &roots->body, &body);
 			if (status != 0)
 				return status;
 
@@ -648,9 +641,8 @@ row_insert(
 	}
 
 	/* Parent and anchor survive a host callback which removes the new subtree and its siblings. */
-	roots[4] = &parent->cell;
-	if (reference != NULL)
-		roots[3] = &reference->cell;
+	roots->parent = parent;
+	roots->reference = reference;
 	status = bind_insert(realm, parent, insertion, reference);
 	if (status != 0)
 		return status;
@@ -727,19 +719,19 @@ row_get_index(
 	return 0;
 }
 
-/* Removes every temporary slot registered by one native row invocation. */
+/* Visits the fixed DOM nodes retained by one native row invocation. */
 static void
-row_unroot(
-	struct vm_heap *heap,
-	struct vm_cell **roots,
-	unsigned count)
+row_visit(
+	struct vm_visitor *visitor,
+	void *context)
 {
-	unsigned index;
+	struct row_roots *roots;
 
-	/* No conversion or host failure leaves a pointer into an expired native stack. */
-	for (index = 0; index < count; index++)
-		vm_heap_remove_root(heap, &roots[index]);
-
-	/* Succeeded: no temporary row mutation root remains registered. */
-	return;
+	/* Every slot holds either NULL or a fixed DOM node. */
+	roots = context;
+	vm_visit_fixed(visitor, roots->owner);
+	vm_visit_fixed(visitor, roots->row);
+	vm_visit_fixed(visitor, roots->body);
+	vm_visit_fixed(visitor, roots->reference);
+	vm_visit_fixed(visitor, roots->parent);
 }

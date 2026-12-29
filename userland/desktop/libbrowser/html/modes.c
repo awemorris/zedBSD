@@ -1795,7 +1795,7 @@ modes_doctype(
 	}
 
 	/* Makes the node with the name and identifiers (empty when missing). */
-	name = vm_string_from_units(p->heap, raw->name.data, raw->name.length);
+	name = vm_string_fixed_units(p->heap, raw->name.data, raw->name.length);
 	if (name == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -1805,7 +1805,7 @@ modes_doctype(
 	roots[0] = &name->cell;
 
 	/* The public identifier stays live while creating the system identifier. */
-	public_id = vm_string_from_units(p->heap, raw->public_id.data, raw->public_id.length);
+	public_id = vm_string_fixed_units(p->heap, raw->public_id.data, raw->public_id.length);
 	if (public_id == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -1815,7 +1815,7 @@ modes_doctype(
 	roots[1] = &public_id->cell;
 
 	/* All three identifiers remain live until the Document owns their node. */
-	system_id = vm_string_from_units(p->heap, raw->system_id.data, raw->system_id.length);
+	system_id = vm_string_fixed_units(p->heap, raw->system_id.data, raw->system_id.length);
 	if (system_id == NULL) {
 		error = ENOMEM;
 		goto cleanup;

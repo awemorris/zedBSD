@@ -6,14 +6,28 @@
  */
 
 /*
- * Host test for drop-pipe reading deadlines and limits in clipboard.c.
+ * Host test for drop-pipe reading deadlines and limits in clipboard.c, and
+ * for the reading of a drop by the name of its type.
  */
+
+/* poll of clipboard.c waits on the test's clock while a case runs one of its own; <poll.h> is taken in before the name changes. */
+#include <poll.h>
+
+static int test_poll(struct pollfd *descriptors, nfds_t count, int timeout);
+#define poll(descriptors, count, timeout) test_poll((descriptors), (count), (timeout))
 
 #include "userland/desktop/libkeiland/ui/clipboard.c"
 
+#include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <time.h>
+
+/* The offered types a case's source answers, and what it sends for each. */
+struct drop_type {
+	const char *name;
+	const char *payload;
+};
 
 /* Parameters passed to a pipe writer thread. */
 struct drop_writer {
@@ -37,6 +51,31 @@ static int case_drip_total_timeout(void);
 static int case_short_eof(void);
 static int case_over_limit(void);
 static int case_delayed_1k(void);
+static int case_offer_types(void);
+static int case_read_by_name(void);
+static int case_read_deadline(void);
+static int case_read_own(void);
+static void window_begin(void);
+static void window_end(void);
+static void drag_in(const struct drop_type *types, unsigned count);
+static int read_is(const char *type, size_t limit, int wanted, const char *bytes);
+static int names_are(const struct drop_type *types, unsigned count);
+static unsigned open_descriptors(void);
+static int expect(int holds, const char *what);
+
+/* The window of the cases that read by name, what its source sends, and the clock while it is the test's own. */
+static struct kl_window window;
+static const struct drop_type *source_types;
+static unsigned source_count;
+static int source_silent;
+static int held[8];
+static unsigned held_count;
+static unsigned receive_count;
+static int clock_own;
+static uint64_t clock_now;
+static char surface_token;
+static char offer_token;
+static char source_token;
 
 /*
  * Supplies the monotonic millisecond clock used by clipboard_drop_read.
@@ -45,6 +84,10 @@ uint64_t
 keiui_clock_ms(void)
 {
 	uint64_t now;
+
+	/* A case's own clock moves only as its waits do. */
+	if (clock_own)
+		return clock_now;
 
 	/* Reads the host monotonic clock in milliseconds. */
 	now = monotonic_ms();
@@ -169,6 +212,58 @@ wl_proxy_get_version(
 	return 0U;
 }
 
+/* Records a request to read the offer: the source writes what it has for the type, or holds the pipe and writes nothing. */
+void
+wl_data_offer_receive(
+	struct wl_data_offer *wl_data_offer,
+	const char *mime_type,
+	int32_t fd)
+{
+	unsigned index;
+	int same;
+
+	(void)wl_data_offer;
+	receive_count++;
+	if (source_silent) {
+		if (held_count < sizeof(held) / sizeof(held[0])) {
+			held[held_count] = dup(fd);
+			held_count++;
+		}
+		return;
+	}
+
+	/* What the source has for the type; the pipe holds these short payloads. */
+	for (index = 0U; index < source_count; index++) {
+		same = strcmp(source_types[index].name, mime_type);
+		if (same == 0)
+			write_all(fd, source_types[index].payload, strlen(source_types[index].payload));
+	}
+}
+
+/* Stubs the end of a drop. */
+void
+wl_data_offer_finish(
+	struct wl_data_offer *wl_data_offer)
+{
+	(void)wl_data_offer;
+}
+
+/* Stubs the data device's release at the window's close. */
+void
+wl_data_device_release(
+	struct wl_data_device *wl_data_device)
+{
+	(void)wl_data_device;
+}
+
+/* Stubs the data device manager's destruction at the window's close. */
+void
+wl_data_device_manager_destroy(
+	struct wl_data_device_manager *wl_data_device_manager)
+{
+	(void)wl_data_device_manager;
+}
+
 /*
  * Runs all drop-pipe reading test cases and reports pass or fail.
  */
@@ -227,6 +322,38 @@ main(void)
 
 	/* Case (f): 1 KB arriving after a 1.5 second pause succeeds. */
 	ok = case_delayed_1k();
+	if (ok) {
+		passed++;
+	} else {
+		failed++;
+	}
+
+	/* Case (g): the names of a drag's types, while it is over the window. */
+	ok = case_offer_types();
+	if (ok) {
+		passed++;
+	} else {
+		failed++;
+	}
+
+	/* Case (h): types read by their names, with their limits. */
+	ok = case_read_by_name();
+	if (ok) {
+		passed++;
+	} else {
+		failed++;
+	}
+
+	/* Case (i): five seconds for all the reads of one drop together. */
+	ok = case_read_deadline();
+	if (ok) {
+		passed++;
+	} else {
+		failed++;
+	}
+
+	/* Case (j): the program's own drag is read without waiting. */
+	ok = case_read_own();
 	if (ok) {
 		passed++;
 	} else {
@@ -458,7 +585,7 @@ case_bulk_100k(void)
 	/* Reads the dropped stream through clipboard_drop_read. */
 	data = NULL;
 	length = 0U;
-	error = clipboard_drop_read(pipes[0], 1024U * 1024U, &data, &length);
+	error = clipboard_drop_read(pipes[0], 1024U * 1024U, CLIPBOARD_DROP_MS, &data, &length);
 	close(pipes[0]);
 	(void)pthread_join(thread, NULL);
 
@@ -533,7 +660,7 @@ case_silent_timeout(void)
 	data = NULL;
 	length = 0U;
 	start = monotonic_ms();
-	error = clipboard_drop_read(pipes[0], 65536U, &data, &length);
+	error = clipboard_drop_read(pipes[0], 65536U, CLIPBOARD_DROP_MS, &data, &length);
 	elapsed = monotonic_ms() - start;
 
 	/* Stops the writer and frees any partial allocation. */
@@ -602,7 +729,7 @@ case_drip_total_timeout(void)
 	data = NULL;
 	length = 0U;
 	start = monotonic_ms();
-	error = clipboard_drop_read(pipes[0], 65536U, &data, &length);
+	error = clipboard_drop_read(pipes[0], 65536U, CLIPBOARD_DROP_MS, &data, &length);
 	elapsed = monotonic_ms() - start;
 
 	/* Stops the writer and frees partial data. */
@@ -663,7 +790,7 @@ case_short_eof(void)
 	/* Reads the 3 bytes until EOF. */
 	data = NULL;
 	length = 0U;
-	error = clipboard_drop_read(pipes[0], 65536U, &data, &length);
+	error = clipboard_drop_read(pipes[0], 65536U, CLIPBOARD_DROP_MS, &data, &length);
 	close(pipes[0]);
 	(void)pthread_join(thread, NULL);
 
@@ -726,7 +853,7 @@ case_over_limit(void)
 	/* Reads with a 100-byte limit. */
 	data = NULL;
 	length = 0U;
-	error = clipboard_drop_read(pipes[0], 100U, &data, &length);
+	error = clipboard_drop_read(pipes[0], 100U, CLIPBOARD_DROP_MS, &data, &length);
 	close(pipes[0]);
 	(void)pthread_join(thread, NULL);
 	free(data);
@@ -786,7 +913,7 @@ case_delayed_1k(void)
 	/* Reads the delayed 1 KB payload. */
 	data = NULL;
 	length = 0U;
-	error = clipboard_drop_read(pipes[0], 65536U, &data, &length);
+	error = clipboard_drop_read(pipes[0], 65536U, CLIPBOARD_DROP_MS, &data, &length);
 	close(pipes[0]);
 	(void)pthread_join(thread, NULL);
 
@@ -807,4 +934,355 @@ case_delayed_1k(void)
 
 	/* Succeeded: delayed 1 KB transfer passed. */
 	return 1;
+}
+
+/* Waits on the test's clock while a case runs one (nothing is ready, and the whole wait passes), else polls. */
+static int
+test_poll(
+	struct pollfd *descriptors,
+	nfds_t count,
+	int timeout)
+{
+	int ready;
+
+	/* What is ready now; a silent source has nothing. */
+	if (clock_own) {
+		ready = (poll)(descriptors, count, 0);
+		if (ready == 0 && timeout > 0)
+			clock_now += (uint64_t)timeout;
+		return ready;
+	}
+
+	/* The host's own wait. */
+	ready = (poll)(descriptors, count, timeout);
+	return ready;
+}
+
+/* A window of its own record that takes text and any type, with no drag yet. */
+static void
+window_begin(void)
+{
+	int error;
+
+	/* The window and its record. */
+	memset(&window, 0, sizeof(window));
+	window.data = &window.own_data;
+	window.own_data.window = &window;
+	window.surface = (struct wl_surface *)&surface_token;
+	error = kl_window_accept_drops(&window, KL_DROP_TEXT | KL_DROP_ANY);
+	(void)expect(error == 0, "the types are accepted");
+
+	/* A source that writes, and nothing asked of it yet. */
+	source_types = NULL;
+	source_count = 0U;
+	source_silent = 0;
+	held_count = 0U;
+	receive_count = 0U;
+}
+
+/* Closes the window and the pipes a silent source held. */
+static void
+window_end(void)
+{
+	unsigned index;
+
+	for (index = 0U; index < held_count; index++)
+		close(held[index]);
+	held_count = 0U;
+	keiui_clipboard_close(&window);
+}
+
+/* A drag with the types comes over the window. */
+static void
+drag_in(
+	const struct drop_type *types,
+	unsigned count)
+{
+	struct wl_data_offer *offer;
+	unsigned index;
+
+	/* The offer, each of its types, and its enter. */
+	source_types = types;
+	source_count = count;
+	offer = (struct wl_data_offer *)&offer_token;
+	clipboard_offer(&window.own_data, NULL, offer);
+	for (index = 0U; index < count; index++)
+		clipboard_type(&window.own_data, offer, types[index].name);
+	clipboard_enter(&window.own_data, NULL, 1U, window.surface, 256, 512, offer);
+}
+
+/* Whether a read of the type gives the error wanted, and with 0 the bytes (NUL-ended), else no data. */
+static int
+read_is(
+	const char *type,
+	size_t limit,
+	int wanted,
+	const char *bytes)
+{
+	const char *name;
+	char sentinel;
+	char *data;
+	size_t length;
+	size_t size;
+	int error;
+	int difference;
+	int same;
+
+	/* Values a read must replace. */
+	data = &sentinel;
+	length = 99U;
+	error = kl_window_receive_drop_type(&window, type, limit, &data, &length);
+	if (error != wanted) {
+		name = type;
+		if (name == NULL)
+			name = "(null)";
+		fprintf(stderr, "read %s: error=%d wanted=%d\n", name, error, wanted);
+		if (error == 0)
+			free(data);
+		return 0;
+	}
+
+	/* A failure gives nothing. */
+	if (wanted != 0)
+		return expect(data == NULL && length == 0U, "a failed read gives no data");
+
+	/* The bytes, and the NUL after them. */
+	size = strlen(bytes);
+	same = 0;
+	if (data != NULL && length == size) {
+		difference = memcmp(data, bytes, size + 1U);
+		same = difference == 0;
+	}
+	free(data);
+	return expect(same, "the bytes read");
+}
+
+/* Whether the names of the drag over the window are the types', in their order. */
+static int
+names_are(
+	const struct drop_type *types,
+	unsigned count)
+{
+	const char *const *names;
+	size_t listed;
+	unsigned index;
+	int same;
+
+	/* Values the call must replace. */
+	listed = 99U;
+	names = kl_window_drop_offer_types(&window, &listed);
+	if (count == 0U)
+		return expect(names == NULL && listed == 0U, "no names without a drag");
+	if (names == NULL || listed != count)
+		return expect(0, "as many names as types");
+	for (index = 0U; index < count; index++) {
+		same = strcmp(names[index], types[index].name);
+		if (same != 0)
+			return expect(0, "the names in the source's order");
+	}
+	return 1;
+}
+
+/* How many descriptors the process has open (the directory's own among them each time). */
+static unsigned
+open_descriptors(void)
+{
+	DIR *directory;
+	struct dirent *entry;
+	unsigned count;
+
+	count = 0U;
+	directory = opendir("/proc/self/fd");
+	if (directory == NULL)
+		return 0U;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		count++;
+	}
+	(void)closedir(directory);
+	return count;
+}
+
+/* Reports what does not hold; returns whether it does. */
+static int
+expect(
+	int holds,
+	const char *what)
+{
+	if (!holds)
+		fprintf(stderr, "expected: %s\n", what);
+	return holds;
+}
+
+/* The names are told from a drag's enter until it leaves. */
+static int
+case_offer_types(void)
+{
+	static const struct drop_type types[] = {
+		{ "application/x-page", "" },
+		{ "text/html", "" },
+		{ "text/plain", "" }
+	};
+	int ok;
+
+	window_begin();
+	ok = names_are(NULL, 0U);
+	drag_in(types, 3U);
+	ok &= names_are(types, 3U);
+	clipboard_leave(&window.own_data, NULL);
+	ok &= names_are(NULL, 0U);
+	window_end();
+	return ok;
+}
+
+/* Types read one after another by their names. */
+static int
+case_read_by_name(void)
+{
+	static const struct drop_type types[] = {
+		{ "text/html", "<b>hi</b>" },
+		{ "text/plain", "hi" },
+		{ "application/x-empty", "" }
+	};
+	unsigned before;
+	unsigned after;
+	int ok;
+
+	/* No drag yet. */
+	window_begin();
+	ok = read_is("text/plain", 100U, ENOENT, NULL);
+
+	/* Two in a row, then what cannot be read. */
+	before = open_descriptors();
+	drag_in(types, 3U);
+	clipboard_drop(&window.own_data, NULL);
+	ok &= read_is("text/html", 100U, 0, "<b>hi</b>");
+	ok &= read_is("text/plain", 100U, 0, "hi");
+	ok &= read_is("image/png", 100U, ENOENT, NULL);
+	ok &= read_is("text/plain", 0U, EINVAL, NULL);
+	ok &= read_is(NULL, 100U, EINVAL, NULL);
+
+	/* The limit, one short of it, an empty one, and a read after a failed one. */
+	ok &= read_is("text/html", 9U, 0, "<b>hi</b>");
+	ok &= read_is("text/html", 8U, E2BIG, NULL);
+	ok &= read_is("application/x-empty", 100U, 0, "");
+	ok &= read_is("text/plain", 100U, 0, "hi");
+
+	/* The drop's end takes the types with it, and no pipe is left. */
+	kl_window_finish_drop(&window, KL_DND_COPY);
+	ok &= read_is("text/plain", 100U, ENOENT, NULL);
+	ok &= names_are(NULL, 0U);
+	after = open_descriptors();
+	ok &= expect(after == before, "no descriptor is left open");
+	window_end();
+	return ok;
+}
+
+/* A source that writes nothing: 2, 2 and 1 seconds, then nothing is asked of it. */
+static int
+case_read_deadline(void)
+{
+	static const struct drop_type types[] = {
+		{ "text/html", "<b>hi</b>" },
+		{ "text/plain", "hi" }
+	};
+	static const uint64_t waits[] = { 2000U, 2000U, 1000U, 0U };
+	uint64_t start;
+	char *data;
+	size_t length;
+	unsigned type;
+	unsigned index;
+	int error;
+	int ok;
+
+	window_begin();
+	clock_own = 1;
+	clock_now = 1000U;
+	source_silent = 1;
+	drag_in(types, 2U);
+	clipboard_drop(&window.own_data, NULL);
+
+	/* Each read waits what is left of the five seconds, the silence's two at the most. */
+	ok = 1;
+	for (index = 0U; index < 4U; index++) {
+		start = clock_now;
+		ok &= read_is("text/plain", 100U, ETIMEDOUT, NULL);
+		if (clock_now - start != waits[index]) {
+			fprintf(stderr, "read %u waited %llu ms\n", index, (unsigned long long)(clock_now - start));
+			ok = 0;
+		}
+	}
+	ok &= expect(receive_count == 3U, "nothing is asked once the time is used");
+
+	/* The drop's own reading counts with them. */
+	error = kl_window_receive_drop(&window, &data, &length, &type);
+	ok &= expect(error == ETIMEDOUT && data == NULL && receive_count == 3U, "the drop is not read past the time");
+
+	/* A new drag has its own five seconds. */
+	drag_in(types, 2U);
+	source_silent = 0;
+	ok &= read_is("text/plain", 100U, 0, "hi");
+	clock_own = 0;
+	window_end();
+	return ok;
+}
+
+/* The program's own drag, the window's or another window's: its data is copied, and nothing is asked. */
+static int
+case_read_own(void)
+{
+	static const struct drop_type types[] = {
+		{ "text/html", "<i>own</i>" },
+		{ "text/plain", "own" }
+	};
+	static struct kl_window other;
+	static struct kl_app app;
+	struct kl_window *owner;
+	unsigned before;
+	unsigned after;
+	unsigned index;
+	int pass;
+	int ok;
+
+	ok = 1;
+	for (pass = 0; pass < 2; pass++) {
+		window_begin();
+		memset(&other, 0, sizeof(other));
+		memset(&app, 0, sizeof(app));
+
+		/* The window's drag, then another window's of the same program. */
+		if (pass == 1) {
+			app.windows = &window;
+			window.app = &app;
+			window.app_next = &other;
+		}
+		drag_in(types, 2U);
+		owner = &window;
+		if (pass == 1)
+			owner = &other;
+		owner->drag_source = (struct wl_data_source *)&source_token;
+		for (index = 0U; index < 2U; index++) {
+			owner->drag_types[index] = strdup(types[index].name);
+			owner->drag_data[index] = strdup(types[index].payload);
+			owner->drag_lengths[index] = strlen(types[index].payload);
+		}
+		owner->drag_count = 2U;
+		clipboard_drop(&window.own_data, NULL);
+
+		before = open_descriptors();
+		ok &= read_is("text/html", 100U, 0, "<i>own</i>");
+		ok &= read_is("text/plain", 3U, 0, "own");
+		ok &= read_is("text/plain", 2U, E2BIG, NULL);
+		after = open_descriptors();
+		ok &= expect(after == before, "no descriptor is left open");
+		ok &= expect(receive_count == 0U, "the source is not asked");
+
+		/* The other window's copies are the test's to free. */
+		clipboard_drag_free(&other);
+		window.app = NULL;
+		window_end();
+	}
+	return ok;
 }

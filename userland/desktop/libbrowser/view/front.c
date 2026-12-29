@@ -122,7 +122,8 @@ enum front_kind {
 	FRONT_DRAG_OVER,
 	FRONT_DRAG_LEAVE,
 	FRONT_DRAG_DROP,
-	FRONT_DRAG_END
+	FRONT_DRAG_END,
+	FRONT_FILES
 };
 
 /* What a notification tells the program. */
@@ -142,6 +143,7 @@ enum front_note_kind {
 	FRONT_NOTE_FOCUS_LEFT,
 	FRONT_NOTE_DRAG_TEXT,
 	FRONT_NOTE_DRAG_ANSWER,
+	FRONT_NOTE_FILES,
 	FRONT_NOTE_DRAG_START
 };
 
@@ -199,6 +201,9 @@ struct front_item {
 	char *typed;
 	struct front_call *call;
 	struct browser_authenticator_result *answer;
+	/* The paths of an answer about files, in one block, and how many. */
+	const char **paths;
+	size_t path_count;
 	struct bind_clipboard_data *clipboard;
 	struct browser_open_request *open;
 	int64_t pushed_us;
@@ -228,6 +233,7 @@ struct front_note {
 	char *reason;
 	struct browser_image *image;
 	struct browser_authenticator_request *authentication;
+	struct browser_file_request *files;
 	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
 	float caret[4];
@@ -381,6 +387,7 @@ static void front_run(void *argument);
 static void front_enter(void *context);
 static void front_loop(struct view_front *front);
 static int front_idle(struct view_front *front);
+static int front_free_time(struct view_front *front, int timeout);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_show(struct view_front *front, int visible);
@@ -420,6 +427,7 @@ static enum browser_policy front_link(void *context, struct browser_view *view, 
 static void front_console(void *context, struct browser_view *view, int level, const char *text, size_t length);
 static void front_script_error(void *context, struct browser_view *view, int error);
 static void front_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
+static void front_choose_file(void *context, struct browser_view *view, const struct browser_file_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
 static void front_focus_left(void *context, struct browser_view *view, int backward);
@@ -493,6 +501,8 @@ view_front_create(
 		front->inner.drag_start = front_drag_start;
 	if (front->program.drag_answer != NULL)
 		front->inner.drag_answer = front_drag_answer;
+	if (front->program.choose_file != NULL)
+		front->inner.choose_file = front_choose_file;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -1465,6 +1475,35 @@ view_front_authenticator_answer(
 	item.answer = view_authenticator_result_copy(result);
 	if (item.answer == NULL)
 		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues the program's answer to a request for files, for the script thread, with a copy of its paths. */
+int
+view_front_files_answer(
+	struct browser_view *view,
+	uint64_t id,
+	const char *const *paths,
+	size_t count)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the paths (none for a cancel). */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FILES;
+	item.sequence = id;
+	item.path_count = count;
+	if (count != 0) {
+		item.paths = view_file_paths_copy(paths, count);
+		if (item.paths == NULL)
+			return ENOMEM;
+	}
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -2471,6 +2510,7 @@ front_loop(
 	int changed;
 	int chained;
 	int timeout;
+	int free_time;
 	int ending;
 	int idle;
 	int found;
@@ -2687,11 +2727,14 @@ front_loop(
 		/*
 		 * Nothing queued and no timer soon: a collection the page's
 		 * allocations will soon start runs now, not at the next input
-		 * (the time it took is then taken off the wait).
+		 * (the time it took is then taken off the wait).  It is told
+		 * how long nothing is held up by it: the next frame, or an
+		 * iframe's thread, may come before the wait ends.
 		 */
 		if (timeout < 0 || timeout >= FRONT_IDLE_COLLECT_MS) {
 			idle = front_idle(front);
-			if (idle && view_idle_collect(front->view, timeout)) {
+			free_time = front_free_time(front, timeout);
+			if (idle && view_idle_collect(front->view, free_time)) {
 				timeout = browser_view_timeout(front->view);
 				if (front->settling != NULL)
 					front_settled(front, &timeout);
@@ -2720,6 +2763,61 @@ front_idle(
 	idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
 	wb_mutex_unlock(&front->lock);
 	return idle;
+}
+
+/*
+ * Reports how long the script thread has before something is held up by it, in
+ * milliseconds and at least 1: the time it would wait (timeout; negative: no
+ * bound), the time until an iframe's thread needs the agent, or the time until
+ * the page's next frame, whichever is the least.  The wait says nothing of the
+ * iframes' threads, which keep their own timers, nor of a present, which comes
+ * about a frame's time after the last one.
+ */
+static int
+front_free_time(
+	struct view_front *front,
+	int timeout)
+{
+	int64_t last;
+	int64_t left;
+	int waiting;
+	int hidden;
+	int frames;
+	int wait;
+
+	/* The wait itself, and what the iframes' threads have to do sooner. */
+	wait = timeout;
+	frames = view_frames_wait(front->frames);
+	if (frames >= 0 && (wait < 0 || frames < wait))
+		wait = frames;
+
+	/* The last present for the page's animation frames, or the last commit for a frame that is owed; a view that is not seen has no frames. */
+	last = 0;
+	hidden = view_hidden(front->view);
+	if (!hidden) {
+		waiting = view_animation_waiting(front->view);
+		if (waiting)
+			last = front->chance_us;
+		else if (front->dirty && front->latest != NULL)
+			last = front->commit_us;
+	}
+
+	/* The frame after it, unless no present came for so long that none is counted on. */
+	if (last != 0) {
+		left = last + FRONT_FRAME_US - wb_stats_now_us();
+		if (left >= -(int64_t)FRONT_COMMIT_WAIT_US) {
+			left /= 1000;
+			if (left < 0)
+				left = 0;
+			if (wait < 0 || left < wait)
+				wait = (int)left;
+		}
+	}
+
+	/* What is due already comes at any moment, which is no end of a round. */
+	if (wait == 0)
+		wait = 1;
+	return wait;
 }
 
 /*
@@ -2971,6 +3069,10 @@ front_execute(
 	case FRONT_AUTHENTICATE:
 		/* The answer to a request of the page, which the script takes (the request may be over by now: nothing to tell). */
 		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
+		break;
+	case FRONT_FILES:
+		/* The answer to a request for files (one over by now takes nothing). */
+		(void)browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
 		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
@@ -4117,6 +4219,8 @@ front_note_free(
 	free(note->reason);
 	free(note->authentication);
 	note->authentication = NULL;
+	free(note->files);
+	note->files = NULL;
 	free(note->clipboard);
 	note->clipboard = NULL;
 	free(note->open);
@@ -4143,6 +4247,8 @@ front_item_free(
 	free(item->typed);
 	free(item->answer);
 	item->answer = NULL;
+	free(item->paths);
+	item->paths = NULL;
 	if (item->clipboard != NULL)
 		bind_clipboard_data_release(item->clipboard);
 
@@ -4513,6 +4619,26 @@ front_authenticate(
 	note.kind = FRONT_NOTE_AUTHENTICATE;
 	note.authentication = view_authenticator_request_copy(request);
 	if (note.authentication == NULL)
+		return;
+	(void)front_note(context, &note);
+}
+
+/* A page asks for files (on the script thread): the program gets a copy of the request on its thread. */
+static void
+front_choose_file(
+	void *context,
+	struct browser_view *view,
+	const struct browser_file_request *request)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The request, copied. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FILES;
+	note.files = view_file_request_copy(request);
+	if (note.files == NULL)
 		return;
 	(void)front_note(context, &note);
 }
@@ -4911,6 +5037,10 @@ front_tell(
 	case FRONT_NOTE_AUTHENTICATE:
 		if (calls->authenticate != NULL)
 			calls->authenticate(calls->context, view, note->authentication);
+		break;
+	case FRONT_NOTE_FILES:
+		if (calls->choose_file != NULL)
+			calls->choose_file(calls->context, view, note->files);
 		break;
 	case FRONT_NOTE_OPEN:
 		if (calls->open_window != NULL)

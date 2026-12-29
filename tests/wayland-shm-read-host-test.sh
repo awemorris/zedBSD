@@ -14,11 +14,22 @@ CC=${CC:-cc}
 mkdir -p "$WORK"
 cd "$ROOT"
 
-# The test takes shm.c itself; what the copy does not reach is left unresolved.
+# The test takes shm.c itself with the Linux backend; what the copy does not reach is left unresolved.
+$CC -std=gnu11 -D_GNU_SOURCE -DTEST_SHM_HUGE_CHECK -O1 -g -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
+    -I. -Iuserland/desktop/wayland -Iapps/keiland/include \
+    -no-pie -Wl,--unresolved-symbols=ignore-all -Wl,--wrap=fstatfs \
+    tests/wayland-shm-read-host-test.c \
+    apps/keiland/linux/backend/shared-memory-linux.c \
+    -o "$WORK/shm-read"
+"$WORK/shm-read"
+
+# The same check with the POSIX backend.
 $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -pthread \
     -I. -Iuserland/desktop/wayland -Iapps/keiland/include \
     -no-pie -Wl,--unresolved-symbols=ignore-all \
     tests/wayland-shm-read-host-test.c \
-    -o "$WORK/shm-read"
-"$WORK/shm-read"
+    userland/desktop/wayland/backend/shared-memory/shared-memory-posix.c \
+    -o "$WORK/shm-read-posix"
+"$WORK/shm-read-posix"

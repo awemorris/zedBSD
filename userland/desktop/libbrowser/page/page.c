@@ -588,7 +588,15 @@ page_make_heap(
 	int error;
 
 	/* The heap and its limit. */
+#if VM_HEAP_NEW
+	if (small) {
+		error = vm_heap_create_small(heap, limit);
+	} else {
+		error = vm_heap_create(heap, limit);
+	}
+#else
 	error = vm_heap_create(heap, limit);
+#endif
 	if (error != 0)
 		return error;
 
@@ -961,6 +969,9 @@ page_destroy(
 	/* A document that stays in a shared heap keeps its URL as its own record. */
 	if (page->shared != NULL)
 		page_record_url(page);
+
+	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
+	page_files_abandon(page);
 
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
@@ -4740,6 +4751,12 @@ page_layout_work(
 		if (error != 0)
 			return error;
 	}
+
+	/*
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone, and the serial
+	 * that tells so moves only once the layout is complete: what asks for a box from here on has it made of this tree.
+	 */
+	page_box_index_release(page);
 
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
@@ -10785,8 +10802,9 @@ page_container_size(
 }
 
 /*
- * Measures the digit 0 of a font of a document's for the ch unit (the
- * context is the page); negative while the page's fonts are not open.
+ * Measures a font of a document's for the ch, ex, cap and ic units (the key
+ * names which; the context is the page); negative while the page's fonts are
+ * not open.
  */
 static float
 page_zero_width(
@@ -10802,16 +10820,19 @@ page_zero_width(
 	if (!page->text_open)
 		return -1.0f;
 
-	/* The font the text would be drawn with. */
-	width = layout_zero_width(&page->text, document->font_scope, font);
+	/* The measure of the font the text would be drawn with. */
+	if (font->measure == CSS_FONT_MEASURE_ZERO)
+		width = layout_zero_width(&page->text, document->font_scope, font);
+	else
+		width = layout_font_measure(&page->text, document->font_scope, font);
 
-	/* Succeeded: the width of its 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */

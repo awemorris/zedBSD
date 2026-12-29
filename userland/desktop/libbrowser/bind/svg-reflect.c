@@ -417,7 +417,7 @@ bind_svg_reflect_write(
 	name = vm_atom_from_ascii(heap, state->attribute);
 	if (name == NULL)
 		return ENOMEM;
-	value = vm_string_from_utf8(heap, text, strlen(text));
+	value = vm_string_fixed_utf8(heap, text, strlen(text));
 	if (value == NULL)
 		return ENOMEM;
 
@@ -1092,6 +1092,63 @@ bind_svg_transforms_read(
 		return error;
 
 	/* Succeeded: the transforms. */
+	return 0;
+}
+
+/*
+ * The native "transformWrite" of the group "svg-values": writes the second
+ * argument's string to the attribute of a transform list's object, or removes
+ * the attribute when it is null.
+ */
+int
+bind_svg_transforms_write(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct svg_reflect *state;
+	struct vm_string *name;
+	struct vm_string *text;
+	vm_value given;
+	int readonly;
+	int string;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A transform list. */
+	state = NULL;
+	error = svg_reflect_value_this(realm, js_argument(args, count, 0), SVG_REFLECT_TRANSFORMS, &state, &readonly);
+	if (error != 0)
+		return error;
+
+	/* The attribute's name. */
+	name = vm_atom_from_ascii(state->owner->node.document->heap, state->attribute);
+	if (name == NULL)
+		return ENOMEM;
+
+	/* Null takes the attribute away, which is done when it has none. */
+	*result = VM_VALUE_UNDEFINED;
+	given = js_argument(args, count, 1);
+	if (given == VM_VALUE_NULL) {
+		dom_element_remove_attribute(state->owner, name);
+		return 0;
+	}
+
+	/* The text, read after the name was made (an argument keeps it). */
+	string = vm_value_is_string(given);
+	if (!string)
+		return EINVAL;
+	text = (struct vm_string *)vm_value_as_cell(given);
+
+	/* Sets it, which tells the observers and the layout. */
+	error = dom_element_set_attribute(state->owner, name, text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute holds the text. */
 	return 0;
 }
 

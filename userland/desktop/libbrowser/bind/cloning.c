@@ -25,10 +25,17 @@ struct clone_frame {
 	int shadow_pending;
 };
 
-static int clone_shallow(struct dom_document *document, struct dom_node *source, struct vm_cell **pending, struct dom_node **created);
-static int clone_descendants(struct dom_node *source, struct dom_node *copy, struct vm_cell **pending, int deep);
+/* Fixed DOM nodes kept alive across allocations while copying a node graph. */
+struct clone_roots {
+	struct dom_node *source;
+	struct dom_node *copy;
+	struct dom_node *pending;
+};
+
+static int clone_shallow(struct dom_document *document, struct dom_node *source, struct dom_node **pending, struct dom_node **created);
+static int clone_descendants(struct dom_node *source, struct dom_node *copy, struct dom_node **pending, int deep);
 static int clone_shadow(struct dom_node *source, struct dom_node *copy, struct dom_node **destination, struct dom_node **first);
-static void clone_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
+static void clone_visit(struct vm_visitor *visitor, void *context);
 
 /*
  * Copies a supported node and optionally its complete ordinary and template subtrees.
@@ -46,9 +53,8 @@ bind_clone_node(
 	struct dom_node **created)
 {
 	struct dom_node *copy;
+	struct clone_roots roots;
 	struct dom_element *element;
-	struct vm_cell *roots[3];
-	unsigned index;
 	int descend;
 	int error;
 
@@ -63,28 +69,22 @@ bind_clone_node(
 		return EINVAL;
 
 	/* Source, linked copy and pending unlinked copy survive every native allocation. */
-	roots[0] = &source->cell;
-	roots[1] = NULL;
-	roots[2] = NULL;
-
-	/* Registers each stack slot before any shallow node factory may collect. */
-	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root(realm->heap, &roots[index]);
-		if (error != 0) {
-			clone_unroot(realm->heap, roots, index);
-			return error;
-		}
-	}
+	roots.source = source;
+	roots.copy = NULL;
+	roots.pending = NULL;
+	error = vm_root_add(realm->heap, clone_visit, &roots, VM_ROOT_FIXED_ONLY);
+	if (error != 0)
+		return error;
 
 	/* The first complete node becomes the strongly traced root of the destination graph. */
-	error = clone_shallow(document, source, &roots[2], &copy);
+	error = clone_shallow(document, source, &roots.pending, &copy);
 	if (error != 0) {
-		clone_unroot(realm->heap, roots, 3);
+		vm_root_remove(realm->heap, clone_visit, &roots);
 		return error;
 	}
 
 	/* The top copy now traces every child linked during descent. */
-	roots[1] = &copy->cell;
+	roots.copy = copy;
 
 	/* A shallow copy still descends into a shadow tree. */
 	descend = deep;
@@ -95,16 +95,16 @@ bind_clone_node(
 
 	/* Iterative descent cannot silently omit a deep suffix or overflow the C call stack. */
 	if (descend) {
-		error = clone_descendants(source, copy, &roots[2], deep);
+		error = clone_descendants(source, copy, &roots.pending, deep);
 		if (error != 0) {
-			clone_unroot(realm->heap, roots, 3);
+			vm_root_remove(realm->heap, clone_visit, &roots);
 			return error;
 		}
 	}
 
 	/* Publish only the complete graph while it is still retained by this invocation. */
 	*created = copy;
-	clone_unroot(realm->heap, roots, 3);
+	vm_root_remove(realm->heap, clone_visit, &roots);
 
 	/* Succeeded: ownership passes to the caller without an intervening allocation. */
 	return 0;
@@ -115,7 +115,7 @@ static int
 clone_shallow(
 	struct dom_document *document,
 	struct dom_node *source,
-	struct vm_cell **pending,
+	struct dom_node **pending,
 	struct dom_node **created)
 {
 	struct dom_element *element;
@@ -138,7 +138,7 @@ clone_shallow(
 
 		/* Pending ownership covers initialization before the node joins the copy graph. */
 		copy = &copy_element->node;
-		*pending = &copy->cell;
+		*pending = copy;
 		copy_element->namespace_uri = element->namespace_uri;
 
 		/* A script copy keeps whether the script has started, so a copy of a run or inert script never runs. */
@@ -245,7 +245,7 @@ clone_shallow(
 		return ENOMEM;
 
 	/* A complete shallow copy is retained before the next factory or template allocation. */
-	*pending = &copy->cell;
+	*pending = copy;
 	*created = copy;
 
 	/* Succeeded: the native node has independently initialized data and control state. */
@@ -257,7 +257,7 @@ static int
 clone_descendants(
 	struct dom_node *source,
 	struct dom_node *copy,
-	struct vm_cell **pending,
+	struct dom_node **pending,
 	int deep)
 {
 	struct wb_vector frames;
@@ -424,19 +424,17 @@ clone_shadow(
 	return 0;
 }
 
-/* Releases exactly the temporary graph slots registered by this invocation. */
+/* Visits the fixed DOM nodes retained while copying a node graph. */
 static void
-clone_unroot(
-	struct vm_heap *heap,
-	struct vm_cell **roots,
-	unsigned count)
+clone_visit(
+	struct vm_visitor *visitor,
+	void *context)
 {
-	/* Reverse removal also covers partially registered root arrays. */
-	while (count != 0) {
-		count--;
-		vm_heap_remove_root(heap, &roots[count]);
-	}
+	struct clone_roots *roots;
 
-	/* Succeeded: no temporary graph slot points into this invocation's expired stack. */
-	return;
+	/* Every slot holds either NULL or a fixed DOM node. */
+	roots = context;
+	vm_visit_fixed(visitor, roots->source);
+	vm_visit_fixed(visitor, roots->copy);
+	vm_visit_fixed(visitor, roots->pending);
 }
