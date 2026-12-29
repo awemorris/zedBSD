@@ -143,6 +143,8 @@ static int cal_loop(struct cal_window *calendar, unsigned timeout);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
 static int cal_button_cell(struct cal_window *calendar, const struct kl_window_event *event, struct kl_rect *rect);
 static void cal_dirty(struct cal_window *calendar, const char *why);
+static void cal_pane_redraw(struct cal_window *calendar, unsigned flags);
+static void cal_pane_flush(struct cal_window *calendar, uint64_t now_us, int all);
 static unsigned cal_add_part(struct kl_rect *parts, unsigned count, const struct kl_rect *rect);
 static int cal_resize(struct cal_window *calendar);
 static void cal_draw(struct cal_window *calendar, uint64_t now_us);
@@ -198,8 +200,9 @@ main(
 		return 1;
 	}
 
-	/* The motion, reduced when asked. */
+	/* The motion, reduced when asked, and any saved pane widths. */
 	calendar.view.reduce_motion = reduce_motion;
+	pn_keep_load(&calendar.view.panes, "calendar");
 
 	/* The application. */
 	memset(&app_options, 0, sizeof(app_options));
@@ -270,8 +273,9 @@ main(
 	calendar.style.glass = 0;
 	calendar.view.glass = 0;
 
-	/* The loop until the window closes. */
+	/* The loop until the window closes, then flush any pending pane width saves. */
 	status = cal_loop(&calendar, timeout);
+	cal_pane_flush(&calendar, kl_clock_us(), 1);
 
 	/* Everything goes. */
 	kl_ui_destroy(calendar.ui);
@@ -384,6 +388,7 @@ cal_loop(
 	struct kl_app_event event;
 	uint64_t started;
 	uint64_t now;
+	unsigned pane_flags;
 	int animating;
 	int status;
 	int taken;
@@ -463,13 +468,18 @@ cal_loop(
 		/* The events that start now. */
 		cal_remind(calendar);
 
+		/* Advances pane timers (delayed keyboard saves and reset redraws). */
+		pane_flags = pn_tick(&calendar->view.panes, calendar->ui, now);
+		cal_pane_redraw(calendar, pane_flags);
+
 		/* Something of the view moving by itself (a page turning, a cell sinking, a drag): a frame at its pace; a notice waiting to go is no motion. */
 		animating = cal_view_animating(&calendar->view);
 		if (animating)
 			calendar->animating = 1;
 
-		/* A frame. */
+		/* A frame, followed by saving due pane widths and logging any completed drag report. */
 		cal_draw(calendar, now);
+		cal_pane_flush(calendar, now, 0);
 	}
 }
 
@@ -483,9 +493,23 @@ cal_input(
 	const struct kl_window_event *event)
 {
 	struct kl_rect cell;
+	unsigned pane_flags;
+	double tx;
+	double ty;
 	int on_cell;
 	int redraw;
 	int taken;
+
+	/* Lets the panes handle gap drags first, or releases pane state during a card drag. */
+	if (calendar->touch_drag || calendar->view.dragging >= 0) {
+		pane_flags = pn_let_go(&calendar->view.panes, calendar->ui);
+		cal_pane_redraw(calendar, pane_flags);
+	} else {
+		pane_flags = pn_input(&calendar->view.panes, calendar->ui, event, calendar->scale);
+		cal_pane_redraw(calendar, pane_flags);
+		if ((pane_flags & PN_TOOK) != 0U)
+			return;
+	}
 
 	/*
 	 * Any input may change the view, but a motion of the pointer only when
@@ -586,29 +610,33 @@ cal_input(
 		if (taken == KL_UI_AXIS_FLUNG)
 			cal_log("KINETIC fling source=finger");
 		break;
-	case KL_WINDOW_TOUCH_DOWN: {
-		double tx = cal_units(calendar->scale, event->x);
-		double ty = cal_units(calendar->scale, event->y);
-		if (!calendar->touch_drag && cal_view_drag_begin(&calendar->view, tx, ty)) {
+	case KL_WINDOW_TOUCH_DOWN:
+		tx = cal_units(calendar->scale, event->x);
+		ty = cal_units(calendar->scale, event->y);
+		taken = 0;
+		if (!calendar->touch_drag)
+			taken = cal_view_drag_begin(&calendar->view, tx, ty);
+		if (taken) {
 			calendar->touch_drag = 1;
 			calendar->touch_id = event->id;
+			pane_flags = pn_let_go(&calendar->view.panes, calendar->ui);
+			cal_pane_redraw(calendar, pane_flags);
 			cal_dirty(calendar, "touch_drag");
 		} else {
 			(void)kl_ui_touch_down(calendar->ui, event->id, event->time_us, event->arrival_us, tx, ty);
 		}
 		break;
-	}
-	case KL_WINDOW_TOUCH_MOTION: {
-		double tx = cal_units(calendar->scale, event->x);
-		double ty = cal_units(calendar->scale, event->y);
+	case KL_WINDOW_TOUCH_MOTION:
+		tx = cal_units(calendar->scale, event->x);
+		ty = cal_units(calendar->scale, event->y);
 		if (calendar->touch_drag && event->id == calendar->touch_id) {
-			if (cal_view_drag_move(&calendar->view, tx, ty))
+			taken = cal_view_drag_move(&calendar->view, tx, ty);
+			if (taken)
 				cal_dirty(calendar, "touch_drag");
 		} else {
 			(void)kl_ui_touch_motion(calendar->ui, event->id, event->time_us, event->arrival_us, tx, ty);
 		}
 		break;
-	}
 	case KL_WINDOW_TOUCH_UP:
 		if (calendar->touch_drag && event->id == calendar->touch_id) {
 			cal_view_drag_end(&calendar->view, calendar->view.drag_x, calendar->view.drag_y, event->arrival_us, 0);
@@ -713,6 +741,53 @@ cal_dirty(
 
 	/* The whole window. */
 	calendar->dirty = 1;
+}
+
+/* Applies pane redraw flags: a whole-window redraw, or a partial damage update. */
+static void
+cal_pane_redraw(
+	struct cal_window *calendar,
+	unsigned flags)
+{
+	/* A width change requires drawing the whole window. */
+	if ((flags & PN_WHOLE) != 0U) {
+		cal_dirty(calendar, "pane");
+		return;
+	}
+
+	/* An indicator or guide-line change redraws only its damaged bands. */
+	if ((flags & PN_PART) != 0U)
+		calendar->lit_changed = 1;
+}
+
+/* Saves due pane width changes and logs any completed drag timing report. */
+static void
+cal_pane_flush(
+	struct cal_window *calendar,
+	uint64_t now_us,
+	int all)
+{
+	struct pn_report report;
+	int error;
+	int has_report;
+
+	/* Writes due chosen widths to calendar.conf, logging once on failure. */
+	error = pn_keep_save(&calendar->view.panes, "calendar", now_us, all);
+	if (error != 0)
+		cal_log("PANE save-failed error=%d", error);
+
+	/* Logs the timing summary once a pane drag finishes. */
+	has_report = pn_take_report(&calendar->view.panes, &report);
+	if (has_report) {
+		cal_log("PANE index=%u from=%d to=%d way=%s frames=%u longest_us=%llu whole_us=%llu",
+			report.index,
+			report.from,
+			report.to,
+			report.way,
+			report.frames,
+			(unsigned long long)report.longest_us,
+			(unsigned long long)report.whole_us);
+	}
 }
 
 /*
@@ -824,13 +899,16 @@ cal_draw(
 	const char *why;
 	uint64_t started;
 	uint64_t drawn;
+	uint64_t ended;
 	unsigned part_count;
+	unsigned pane_flags;
 	unsigned index;
 	size_t redraw_count;
 	size_t count;
 	int desk_only;
 	int animating_before;
 	int partial;
+	int whole;
 	int need;
 	int pace;
 	int status;
@@ -875,18 +953,18 @@ cal_draw(
 		calendar->present_busy = (status == EBUSY);
 		if (calendar->present_busy)
 			calendar->dirty = 1;
+		ended = kl_clock_us();
+		pn_drawn(&calendar->view.panes, started, ended, 0);
 		cal_slow_frame(calendar, started, drawn, &calendar->view.desk_area, 1U, "desk");
 		return;
 	}
 
 	/*
 	 * Only another widget lit: the frame is drawn within the parts the
-	 * widgets tell alone, the rest keeping its pixels (BUG-226,
-	 * ws210-p014: the widget lit when the last frame was drawn and the one
-	 * lit now; none when the pointer came back; the whole window when the
-	 * parts cannot be told).  While the desk calendar's page turns, its
-	 * area is one more part; while anything else moves, the whole window
-	 * is drawn.
+	 * widgets tell alone, the rest keeping its pixels.  While the desk
+	 * calendar's page turns, its area is one more part; while a guide
+	 * drag holds a pane gap, partial drawing stays enabled even if an
+	 * animation is running.
 	 */
 	partial = 0;
 	if (!calendar->dirty &&
@@ -895,6 +973,8 @@ cal_draw(
 		if (!animating_before)
 			partial = 1;
 		if (desk_only)
+			partial = 1;
+		if (calendar->view.panes.dragging && calendar->view.panes.drag_guide)
 			partial = 1;
 	}
 	if (partial && desk_only)
@@ -1012,6 +1092,11 @@ cal_draw(
 	calendar->present_busy = (status == EBUSY);
 	if (calendar->present_busy)
 		calendar->dirty = 1;
+	ended = kl_clock_us();
+	whole = 0;
+	if (part_count == 0U && !desk_only)
+		whole = 1;
+	pn_drawn(&calendar->view.panes, started, ended, whole);
 	if (redraw_count != 0U && part_count != 0U)
 		why = "day";
 	cal_slow_frame(calendar, started, drawn, parts, part_count, why);
@@ -1026,8 +1111,12 @@ cal_draw(
 		if (!taken)
 			break;
 
-		/* A key is the view's; it draws again. */
+		/* A key goes to a focused pane gap first, else to the view. */
 		if (event.kind == KL_EVENT_KEY) {
+			pane_flags = pn_key(&calendar->view.panes, calendar->ui, &event, now_us);
+			cal_pane_redraw(calendar, pane_flags);
+			if ((pane_flags & PN_TOOK) != 0U)
+				continue;
 			cal_view_key(&calendar->view, event.code, event.modifiers, now_us);
 			cal_dirty(calendar, "key");
 		}
@@ -1085,6 +1174,7 @@ cal_wait(
 {
 	int animating;
 	int pace;
+	int pane_wait;
 	int view;
 	int wait;
 
@@ -1112,6 +1202,11 @@ cal_wait(
 		view = cal_view_wait(&calendar->view, now_us);
 	if (view >= 0 && view < wait)
 		wait = view;
+
+	/* Pending pane timers (delayed keyboard save or reset redraw). */
+	pane_wait = pn_wait(&calendar->view.panes, now_us);
+	if (pane_wait >= 0 && pane_wait < wait)
+		wait = pane_wait;
 
 	/* The compositor's answer, waited for at most so long. */
 	if (pace > 0 && pace < wait)
