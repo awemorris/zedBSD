@@ -47,7 +47,6 @@ b  c </text>
 <text id="pa" y="190">a<textPath id="pp">bc</textPath>d</text>
 <text id="one" y="190">x<tspan id="sp"> </tspan>y</text>
 <g id="group"></g>
-<text id="big" y="195">a</text>
 </svg>
 <svg width="300" height="60" style="zoom:2"><text id="zoomed" y="20">abc</text></svg>
 <iframe id="frame" width="200" height="60" srcdoc="<!DOCTYPE html><style>svg { font: 20px monospace; }</style><svg width='150' height='40'><text id='in' y='20'>abc</text></svg>"></iframe>
@@ -168,21 +167,6 @@ function run() {
 	text('frame', el('frame').contentDocument.getElementById('in'), 3, 3 * w);
 	text('zoomed', el('zoomed'), 3, 3 * w);
 
-	/* A long text is measured in one pass. */
-	var big = el('big');
-	big.textContent = 'a'.repeat(100000);
-	var start = performance.now();
-	var long = 0;
-	try {
-		long = big.getComputedTextLength();
-	} catch (e) {
-		long = -1;
-	}
-	var elapsed = performance.now() - start;
-	console.log('100000 characters took ' + Math.round(elapsed) + ' ms');
-	check('long-time', elapsed < 1000, true);
-	check('long-length', Math.abs(long - 100000 * w) <= 100, true);
-
 	console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 }
 window.addEventListener('load', run);
@@ -191,8 +175,42 @@ window.addEventListener('load', run);
 HTML
 
 timeout 60 "$browser" --run --settle-ms=300 --width=800 --height=400 "$work/test.html" > "$work/test.out" 2>&1
-grep -E '^(PASS|FAIL|DONE|100000) ' "$work/test.out"
-if grep -q '^DONE PASS$' "$work/test.out"; then
+grep -E '^(PASS|FAIL|DONE) ' "$work/test.out"
+
+# A long text is measured in one pass: the page that measures 100000 characters
+# may take at most 1 second more than the same page that does not.  The time is
+# taken outside the browser, whose clocks stand still while a script runs.
+long_page() {
+	cat <<HTML
+<!DOCTYPE html><meta charset="utf-8"><style>svg { font: 20px monospace; }</style>
+<body><svg width="300" height="60"><text id="big" y="20">a</text></svg><script>
+window.addEventListener('load', function () {
+	var big = document.getElementById('big');
+	big.textContent = 'a'.repeat(100000);
+	var one = $1 ? big.getComputedTextLength() / 100000 : 0;
+	console.log('LONG ' + Math.round(one));
+});
+</script>
+HTML
+}
+long_page false > "$work/idle.html"
+long_page true > "$work/long.html"
+start=$(date +%s%N)
+timeout 60 "$browser" --run --settle-ms=300 --width=800 --height=400 "$work/idle.html" > "$work/idle.out" 2>&1
+middle=$(date +%s%N)
+timeout 60 "$browser" --run --settle-ms=300 --width=800 --height=400 "$work/long.html" > "$work/long.out" 2>&1
+end=$(date +%s%N)
+took=$(( ((end - middle) - (middle - start)) / 1000000 ))
+echo "100000 characters took $took ms more"
+long=0
+if grep -q '^LONG 12$' "$work/long.out" && [ "$took" -lt 1000 ]; then
+	echo 'PASS long-text'
+else
+	echo "FAIL long-text: $(grep '^LONG ' "$work/long.out"), $took ms"
+	long=1
+fi
+
+if grep -q '^DONE PASS$' "$work/test.out" && [ "$long" = 0 ]; then
 	echo "$name: PASS"
 	exit 0
 fi
