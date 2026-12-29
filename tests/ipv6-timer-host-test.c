@@ -30,6 +30,8 @@
 #include "kern/net/route.h"
 #include "kern/net/socket.h"
 #include "kern/lock.h"
+#include <kern/random.h>
+#include <kern/random-crypto.h>
 #include "src/kern/net/internal.h"
 #include "src/kern/net/ipv6.h"
 #include "src/kern/net/wire.h"
@@ -924,6 +926,75 @@ packet_buf_alloc(
 	packet->data = packet->storage + headroom;
 	packets_held++;
 	return packet;
+}
+
+/* A packet sized for a caller's payload after headroom. */
+struct packet_buf *
+packet_buf_alloc_for(
+	size_t headroom,
+	size_t length,
+	unsigned flags,
+	int *error)
+{
+	(void)length;
+	(void)flags;
+	*error = 0;
+	return packet_buf_alloc(headroom);
+}
+
+/* Stubs for RNG, BLAKE2s and explicit scrub used by ipv6.c fragment ID generation. */
+int
+kern_random_seeded(
+	void)
+{
+	return 1;
+}
+
+int
+kern_random_read(
+	void *buffer,
+	size_t length,
+	unsigned flags)
+{
+	(void)flags;
+	memset(buffer, 0x42, length);
+	return 0;
+}
+
+void
+blake2s_init(
+	struct blake2s_state *state)
+{
+	memset(state, 0, sizeof(*state));
+}
+
+void
+blake2s_update(
+	struct blake2s_state *state,
+	const void *data,
+	size_t length)
+{
+	(void)state;
+	(void)data;
+	(void)length;
+}
+
+void
+blake2s_final(
+	struct blake2s_state *state,
+	uint8_t digest[BLAKE2S_DIGEST_BYTES])
+{
+	(void)state;
+	memset(digest, 0, BLAKE2S_DIGEST_BYTES);
+}
+
+void *
+kern_memset_explicit(
+	void *pointer,
+	int value,
+	size_t length)
+{
+	return memset(pointer, value, length);
 }
 
 /* Bytes at the end of a packet. */

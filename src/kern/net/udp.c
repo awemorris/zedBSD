@@ -43,6 +43,9 @@
 /* The most data one datagram carries over IPv4: its total length less the IPv4 and UDP headers. */
 #define UDP_IPV4_PAYLOAD_MAX (65535U - 20U - 8U)
 
+/* The most data one datagram carries over IPv6: the reassembled limit less the IPv6 and UDP headers. */
+#define UDP_IPV6_PAYLOAD_MAX (65535U - 40U - 8U)
+
 struct udp_endpoint {
 	struct inet_socket inet;
 	struct udp_endpoint *next;
@@ -915,7 +918,6 @@ udp_send_ipv6(
 	struct in6_addr source;
 	struct in6_addr chosen;
 	unsigned ifindex;
-	unsigned mtu;
 	uint16_t checksum;
 	void *payload;
 	int unspecified;
@@ -954,8 +956,8 @@ udp_send_ipv6(
 			return -ENXIO;
 	}
 
-	/* The way there: the source it would be sent from, and the path MTU. */
-	error = ipv6_route_source(device, destination, &chosen, &mtu);
+	/* The way there: the source it would be sent from. */
+	error = ipv6_route_source(device, destination, &chosen, NULL);
 	if (error != 0)
 		goto fail;
 
@@ -965,9 +967,11 @@ udp_send_ipv6(
 	if (!unspecified)
 		source = endpoint->inet.local6;
 
-	/* Refuses a datagram that cannot fit the path with its headers (no fragments are made). */
-	if (length > 0xffffU - sizeof(*udp) ||
-	    length + sizeof(*udp) + IPV6_HEADER_LENGTH > mtu) {
+	/*
+	 * Rejects a datagram no IPv6 packet holds with its headers; IPv6
+	 * sends one larger than the MTU in fragments.
+	 */
+	if (length > UDP_IPV6_PAYLOAD_MAX) {
 		error = EMSGSIZE;
 		goto fail;
 	}
