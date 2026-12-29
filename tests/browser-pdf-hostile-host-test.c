@@ -49,8 +49,21 @@ struct hostile {
 
 static const struct hostile hostile_pdfs[] = {
 	{ "good", NULL, 1, 1 },
-	{ "empty", "\"damaged.\"", 0, 1 },
+	{ "count", NULL, 1, 1 },
+	{ "xrefloop", NULL, 1, 1 },
+	{ "deeparray", NULL, 0, 1 },
 	{ "bomb", "\"drawn.\"", 0, 3 },
+	{ "ops", "\"drawn.\"", 0, 3 },
+	{ "forms", "\"drawn.\"", 0, 3 },
+	{ "huge", "\"drawn.\"", 0, 1 },
+	{ "zero", "\"drawn.\"", 0, 1 },
+	{ "deepdict", "\"damaged.\"", 0, 1 },
+	{ "deeppages", "\"damaged.\"", 0, 1 },
+	{ "empty", "\"damaged.\"", 0, 1 },
+	{ "cut", "\"damaged.\"", 0, 1 },
+	{ "junk", "\"damaged.\"", 0, 1 },
+	{ "loop", "\"pages.\"", 0, 1 },
+	{ "big", NULL, 0, 0 },
 };
 
 /* A word of each note, none of which a page without one may show. */
