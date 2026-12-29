@@ -19,7 +19,7 @@
  *
  * The areas move here one at a time: the
  * network first, then the sound, the power, the seat and the session, the
- * input devices, the display and the GPU buffers.  An area an operating
+ * input devices, the display, shared memory and the GPU buffers.  An area an operating
  * system does not offer answers ENOTSUP.
  */
 
@@ -1830,6 +1830,30 @@ size_t kl_backend_users_read(struct kl_backend_user *list, size_t capacity, unsi
  */
 int kl_backend_mounts_read(struct kl_backend_mount *list, size_t capacity, size_t *count, unsigned *skipped);
 
+#define KL_BACKEND_TIME_ZONE		65U
+#define KL_BACKEND_RELEASE		128U
+#define KL_BACKEND_INSTALL_MEDIUM	0x1U
+
+/* The installed release tag (empty when none is known) and KL_BACKEND_INSTALL_* flags. */
+struct kl_backend_install {
+	char release[KL_BACKEND_RELEASE];
+	unsigned flags;
+};
+
+/*
+ * Reads the system's time zone (Olson name, or empty when none is set)
+ * into name (size bytes with its NUL).  The compositor calls this on its
+ * machine thread.  Returns 0, EINVAL or ERANGE.
+ */
+int kl_backend_time_zone_read(char *name, size_t size);
+
+/*
+ * Reads the installed release tag and whether the system runs from
+ * install media.  The compositor calls this on its machine thread.
+ * Returns 0, or EINVAL.
+ */
+int kl_backend_install_read(struct kl_backend_install *install);
+
 /*
  * The peer of a client's connection: which user runs the process at the
  * other end of a connected local socket, so that the compositor shows its
@@ -2731,5 +2755,15 @@ void kl_backend_notify_activated(struct kl_backend *backend, uint32_t id);
 
 /* Stops serving the bus's notifications; nothing happens when they are not served. */
 void kl_backend_notify_close(struct kl_backend *backend);
+
+/*
+ * Shared memory pools and stand-in pages.
+ */
+
+/* Tells whether a client's regular file may be mapped for reading rows whose lost pages are replaced one by one.  0, or an errno value. */
+int kl_backend_shared_memory_check(int descriptor);
+
+/* Makes a shared object without a name, closed on exec, of size bytes of zeros whose memory is taken now, and that can be mapped shared.  Returns 0 or an errno value. */
+int kl_backend_shared_memory_zeros(size_t size, int *descriptor);
 
 #endif

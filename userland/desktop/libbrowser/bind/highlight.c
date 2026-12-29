@@ -88,6 +88,40 @@ bind_highlights_release(
 }
 
 /*
+ * Marks what the window's copy refers to: the names, the live ranges (whose
+ * objects may move) and the nodes of the others.
+ */
+void
+bind_highlights_trace(
+	struct vm_heap *heap,
+	struct bind_window *window)
+{
+	struct highlight_entry *entry;
+	struct highlight_range *range;
+	size_t index;
+
+	/* A window whose highlights never changed has no copy. */
+	if (window->highlights == NULL)
+		return;
+
+	/* The names, which nothing else need keep. */
+	for (index = 0; index < window->highlights->entries.count; index++) {
+		entry = wb_vector_at(&window->highlights->entries, index);
+		VM_HEAP_VISIT_FIELD(heap, entry->name);
+	}
+
+	/* The ranges: an object, or the nodes of the two ends. */
+	for (index = 0; index < window->highlights->ranges.count; index++) {
+		range = wb_vector_at(&window->highlights->ranges, index);
+		vm_heap_visit(heap, &range->live);
+		if (range->start != NULL)
+			vm_heap_mark(heap, &range->start->cell);
+		if (range->end != NULL)
+			vm_heap_mark(heap, &range->end->cell);
+	}
+}
+
+/*
  * highlightsChanged(snapshot): the registry or a highlight changed.  Keeps the
  * function that hands the highlights over, marks the copy old and has what is
  * painted over the page painted again.

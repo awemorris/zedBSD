@@ -140,7 +140,10 @@ bind_document_window(
 	struct dom_document *document)
 {
 	struct vm_object *global;
+	struct vm_realm *realm;
 	vm_value entry;
+	size_t mark;
+	int status;
 
 	/* A document with a view makes its objects in its own realm. */
 	if (document->view != NULL)
@@ -153,14 +156,25 @@ bind_document_window(
 	/* A factory's document has none either; its snapshot keeps, past the prototypes, the anchor of their window. */
 	if (document->binding_prototypes == NULL)
 		return NULL;
-	if (vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
+
+	/* Pins the slot that receives the window anchor across the lookup. */
+	mark = vm_pin_enter(document->heap);
+	vm_pin_local(document->heap, &entry);
+	status = vm_object_get(document->heap, document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry);
+	if (status != 0 || !vm_value_is_object(entry)) {
+		vm_pin_leave(document->heap, mark);
 		return NULL;
+	}
 	global = vm_object_of(entry);
-	if (!vm_value_is_cell(global->internal))
+	if (!vm_value_is_cell(global->internal)) {
+		vm_pin_leave(document->heap, mark);
 		return NULL;
+	}
+	realm = (struct vm_realm *)vm_value_as_cell(global->internal);
+	vm_pin_leave(document->heap, mark);
 
 	/* Succeeded: the window of the anchor's realm (NULL once it released its host). */
-	return bind_window_of((struct vm_realm *)vm_value_as_cell(global->internal));
+	return bind_window_of(realm);
 }
 
 /*
@@ -252,10 +266,17 @@ bind_wrap(
 	int index;
 
 	/* A node keeps its object once it has one. */
+#if VM_HEAP_NEW
+	if (node->native_object != VM_VALUE_EMPTY) {
+		*value = vm_value_newest(node->native_object);
+		return 0;
+	}
+#else
 	if (node->wrapper != NULL) {
 		*value = vm_value_cell(node->wrapper);
 		return 0;
 	}
+#endif
 
 	/* Callee ownership retains the actual node, target and Document through wrapper allocation. */
 	heap = node->document->heap;
@@ -289,7 +310,9 @@ bind_wrap(
 
 	/* It stands for the node, and the node keeps it. */
 	vm_object_of(wrapper)->kind = VM_KIND_PLATFORM;
+#if !VM_HEAP_NEW
 	vm_object_of(wrapper)->internal = vm_value_cell(node);
+#endif
 	if (index == BIND_HTML_FORM_ELEMENT)
 		vm_object_of(wrapper)->native_operations = &bind_form_native;
 	if (index == BIND_HTML_SELECT_ELEMENT)
@@ -310,11 +333,22 @@ bind_wrap(
 		if (((struct dom_document *)node)->named_seen)
 			vm_object_now(vm_object_of(wrapper))->native_operations = &bind_document_named_native;
 	}
+
+#if VM_HEAP_NEW
+	/* Ties the DOM node body to the newest wrapper object so each retains the other. */
+	vm_native_tie(heap, (struct vm_native *)(void *)node, &vm_object_of(wrapper)->cell);
+	node->wrapper = vm_object_of(wrapper);
+	dom_node_barrier(node, node->wrapper);
+
+	/* Succeeded: the value is the node's newest wrapper object. */
+	*value = vm_value_newest(node->native_object);
+#else
 	node->wrapper = vm_object_of(wrapper);
 	dom_node_barrier(node, vm_object_of(wrapper));
 
 	/* Succeeded: the value is the node's object. */
 	*value = wrapper;
+#endif
 	vm_heap_remove_root(heap, &node_root);
 	return vm_pin_return(heap, mark, 0);
 }
@@ -404,6 +438,17 @@ struct dom_node *
 bind_node_of(
 	vm_value value)
 {
+#if VM_HEAP_NEW
+	struct vm_native *native;
+
+	/* Follows any replaced wrapper and verifies that its body inherits from dom_node_class. */
+	native = vm_native_of(value, &dom_node_class);
+	if (native == NULL)
+		return NULL;
+
+	/* Succeeded: returns the DOM node behind the wrapper. */
+	return (struct dom_node *)(void *)native;
+#else
 	struct vm_object *object;
 	struct vm_cell *cell;
 	int is_object;
@@ -429,6 +474,7 @@ bind_node_of(
 
 	/* The node. */
 	return (struct dom_node *)cell;
+#endif
 }
 
 /*
@@ -2454,6 +2500,7 @@ node_clone(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct dom_node *clone;
+	struct dom_shadow_root *shadow;
 	struct vm_cell *source_root;
 	struct vm_cell *copy_root;
 	int deep;
@@ -2481,6 +2528,15 @@ node_clone(
 	/* Document cloning remains outside the existing supported node kinds. */
 	if (node->type == DOM_DOCUMENT) {
 		status = bind_throw_dom(realm, "NotSupportedError", "Cloning a document is not supported.");
+		vm_heap_remove_root(realm->heap, &copy_root);
+		vm_heap_remove_root(realm->heap, &source_root);
+		return status;
+	}
+
+	/* A shadow root is not copied by itself. */
+	shadow = dom_shadow_of(node);
+	if (shadow != NULL) {
+		status = bind_throw_dom(realm, "NotSupportedError", "Failed to execute 'cloneNode' on 'Node': ShadowRoot nodes are not clonable.");
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);
 		return status;
@@ -2650,33 +2706,26 @@ node_attr_value_set(
 	vm_value value)
 {
 	struct vm_string *string;
-	vm_value empty;
-	size_t mark;
 	int status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &empty);
-
-	/* The value as a string. */
+	/* The value as a fixed string. */
 	if (value == VM_VALUE_NULL) {
-		status = bind_string(realm, "", &empty);
-		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
-		string = (struct vm_string *)vm_value_as_cell(empty);
+		string = vm_string_fixed_utf8(realm->heap, "", 0U);
+		if (string == NULL)
+			return ENOMEM;
 	} else {
 		status = bind_to_string(realm, value, &string);
 		if (status != 0)
-			return vm_pin_return(realm->heap, mark, status);
+			return status;
 	}
 
 	/* The Attr (and the element it is on) takes it. */
 	status = dom_attr_set_value((struct dom_attr *)node, string);
 	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
+		return status;
 
 	/* Succeeded: the value is set. */
-	return vm_pin_return(realm->heap, mark, 0);
+	return 0;
 }
 
 /*

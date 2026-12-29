@@ -48,11 +48,9 @@ expect_sequence() {
 	fi
 }
 
-zonedir="$out/zone"
-mkdir -p "$zonedir" "$out/home"
+mkdir -p "$out/home"
 
-EXTRA_CFLAGS="-DSE_TIMEZONE_FILE=\"$zonedir/timezone\"" \
-	sh tests/settings-host-build.sh "$out/build" tests/settings-welcome-timezone-host-stubs.c \
+sh tests/settings-host-build.sh "$out/build" tests/settings-welcome-timezone-host-stubs.c \
 	> "$out/build.log" 2>&1 || {
 	cat "$out/build.log" >&2
 	echo "FAIL build (see $out/build.log)"
@@ -76,8 +74,7 @@ expect "$out/apply.log" "HOST admin action=system-timezone" "apply: the admin ac
 expect "$out/apply.log" "HOST admin request=system-timezone|Europe/London|" "apply: the request is two lines"
 
 # 3. The zone the system holds is chosen and its region listed; Apply on it does nothing.
-printf 'Asia/Tokyo\n' > "$zonedir/timezone"
-HOST_ADMIN=1 $render --page=about scroll=200 control=9003 control=9001 control=9001 draw="$out/3-tokyo.ppm" control=60 > "$out/now.log" 2>&1 && { echo "FAIL now: Apply is clickable on the zone now"; status=1; } || echo "ok now: no Apply on the zone the system holds"
+HOST_ADMIN=1 HOST_TIMEZONE=Asia/Tokyo $render --page=about scroll=200 control=9003 control=9001 control=9001 draw="$out/3-tokyo.ppm" control=60 > "$out/now.log" 2>&1 && { echo "FAIL now: Apply is clickable on the zone now"; status=1; } || echo "ok now: no Apply on the zone the system holds"
 expect "$out/now.log" "no control 60" "now: the renderer found no Apply control"
 refuse "$out/now.log" "TIMEZONE apply" "now: nothing is applied"
 

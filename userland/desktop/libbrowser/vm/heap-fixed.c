@@ -32,6 +32,8 @@
  * still reads it finds it poisoned.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-system.h"
 
@@ -163,6 +165,10 @@ heap_fixed_take(
 		cell = fixed_take_block(space, bytes);
 	else
 		cell = fixed_take_large(space, (bytes + 7U) & ~(size_t)7U);
+
+	/* The next copy has something to look at. */
+	if (cell != NULL)
+		space->made_outside++;
 
 	/* The caller goes on without it, or writes its type. */
 	return cell;
@@ -806,3 +812,5 @@ fixed_each_block(
 			each(space, cell, context);
 	}
 }
+
+#endif

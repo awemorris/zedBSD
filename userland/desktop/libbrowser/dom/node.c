@@ -15,8 +15,15 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if VM_HEAP_NEW
+/* Every DOM node begins with the header and tied-object slot of a native body. */
+_Static_assert(offsetof(struct dom_node, cell) == offsetof(struct vm_native, cell), "a DOM node begins with its cell header");
+_Static_assert(offsetof(struct dom_node, native_object) == offsetof(struct vm_native, object), "a DOM node native_object matches struct vm_native.object");
+#endif
 
 static void node_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void document_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -26,17 +33,103 @@ static void character_data_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void character_data_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void doctype_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void attr_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void template_content_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+static void shadow_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void document_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static void element_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static void character_data_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t character_data_external(const struct vm_native *native);
 
+/* Base shared native body class for every DOM node kind. */
+const struct vm_native_class dom_node_class = {
+	{ "dom-node", node_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	NULL,
+	NULL,
+	0U
+};
+
+/* A document, which refers to its children like any node; its finalizer unregisters it from the always-scanned list. */
+static const struct vm_native_class document_class = {
+	{ "document", node_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	document_finalize_native,
+	NULL,
+	0U
+};
+
+/* A document fragment (a fragment being parsed or created by script). */
+static const struct vm_native_class fragment_class = {
+	{ "document-fragment", node_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	NULL,
+	NULL,
+	0U
+};
+
+/* A template's contents fragment, which also refers to its host template element. */
+static const struct vm_native_class template_content_class = {
+	{ "template-content", template_content_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	NULL,
+	NULL,
+	0U
+};
+
+/* A shadow root, which also refers to its host and adopted sheets. */
+static const struct vm_native_class shadow_class = {
+	{ "shadow-root", shadow_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	NULL,
+	NULL,
+	0U
+};
+
+/* An element, which also refers to its names, attributes, template contents, media source and layout observers. */
+static const struct vm_native_class element_class = {
+	{ "element", element_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	element_finalize_native,
+	NULL,
+	0U
+};
+
+/* A native character node owns its C data buffer, reports its external size, and traces its optional PI target. */
+static const struct vm_native_class character_data_class = {
+	{ "character-data", character_data_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	character_data_finalize_native,
+	character_data_external,
+	0U
+};
+
+/* A DOCTYPE node, which also refers to its strings. */
+static const struct vm_native_class doctype_class = {
+	{ "document-type", doctype_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	NULL,
+	NULL,
+	0U
+};
+
+/* An Attr, which also refers to its owner element and its names and value. */
+static const struct vm_native_class attr_class = {
+	{ "attr", attr_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	&dom_node_class,
+	NULL,
+	NULL,
+	0U
+};
+#else
 /* A document, which refers to its children like any node; its finalizer is eager (no lazy sweep), as it edits the heap's list of the cells scanned always. */
 static const struct vm_cell_type document_type = { "document", node_trace, document_finalize, VM_CELL_PRETENURE };
 
 /* A document fragment (a template's contents, a fragment being parsed). */
 static const struct vm_cell_type fragment_type = { "document-fragment", node_trace, NULL, VM_CELL_PRETENURE };
-static void template_content_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static const struct vm_cell_type template_content_type = { "template-content", template_content_trace, NULL, VM_CELL_PRETENURE };
 
 /* A shadow root, which also refers to its host. */
-static void shadow_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static const struct vm_cell_type shadow_type = { "shadow-root", shadow_trace, NULL, VM_CELL_PRETENURE };
 
 /* An element, which also refers to its names, attributes and template contents. */
@@ -50,13 +143,18 @@ static const struct vm_cell_type doctype_type = { "document-type", doctype_trace
 
 /* An Attr, which also refers to its owner element and its names and value. */
 static const struct vm_cell_type attr_type = { "attr", attr_trace, NULL, VM_CELL_PRETENURE };
+#endif
 
 static int node_is_style_element(const struct dom_node *node);
 static void node_style_reset(struct dom_node *node);
 static void node_style_text_changed(struct dom_node *node);
 static void node_style_reset_tree(struct dom_node *root, int detaching);
 static void node_note_text(struct dom_node *node, size_t old_length);
+#if VM_HEAP_NEW
+static struct dom_node *node_alloc(struct dom_document *document, const struct vm_native_class *node_class, size_t size, int node_type);
+#else
 static struct dom_node *node_alloc(struct dom_document *document, const struct vm_cell_type *type, size_t size, int node_type);
+#endif
 static struct dom_node *character_data_create(struct dom_document *document, int node_type, const uint16_t *units, size_t length);
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
@@ -89,7 +187,11 @@ dom_document_create(
 	struct dom_document *document;
 
 	/* Allocates the document's cell. */
+#if VM_HEAP_NEW
+	document = (struct dom_document *)(void *)vm_native_new(heap, &document_class, sizeof(*document));
+#else
 	document = vm_heap_alloc(heap, &document_type, sizeof(*document));
+#endif
 	if (document == NULL)
 		return NULL;
 
@@ -130,7 +232,11 @@ dom_element_create(
 	int error;
 
 	/* Allocates the element's cell. */
+#if VM_HEAP_NEW
+	element = (struct dom_element *)node_alloc(document, &element_class, sizeof(*element), DOM_ELEMENT);
+#else
 	element = (struct dom_element *)node_alloc(document, &element_type, sizeof(*element), DOM_ELEMENT);
+#endif
 	if (element == NULL)
 		return NULL;
 	wb_stats_memory_add(WB_MEMORY_DOM, (int64_t)sizeof(*element));
@@ -254,7 +360,11 @@ dom_doctype_create(
 	}
 
 	/* Allocates the node's cell. */
+#if VM_HEAP_NEW
+	doctype = (struct dom_doctype *)node_alloc(document, &doctype_class, sizeof(*doctype), DOM_DOCUMENT_TYPE);
+#else
 	doctype = (struct dom_doctype *)node_alloc(document, &doctype_type, sizeof(*doctype), DOM_DOCUMENT_TYPE);
+#endif
 	if (doctype == NULL) {
 		error = ENOMEM;
 		goto cleanup;
@@ -290,7 +400,11 @@ dom_fragment_create(
 	struct dom_node *fragment;
 
 	/* Allocates the fragment's cell. */
+#if VM_HEAP_NEW
+	fragment = node_alloc(document, &fragment_class, sizeof(*fragment), DOM_DOCUMENT_FRAGMENT);
+#else
 	fragment = node_alloc(document, &fragment_type, sizeof(*fragment), DOM_DOCUMENT_FRAGMENT);
+#endif
 	if (fragment == NULL)
 		return NULL;
 
@@ -370,8 +484,13 @@ dom_template_content_create(
 		return NULL;
 	owner = dom_template_owner(host->node.document);
 	content = NULL;
-	if (owner != NULL)
+	if (owner != NULL) {
+#if VM_HEAP_NEW
+		content = (struct dom_template_content *)node_alloc(owner, &template_content_class, sizeof(*content), DOM_DOCUMENT_FRAGMENT);
+#else
 		content = (struct dom_template_content *)node_alloc(owner, &template_content_type, sizeof(*content), DOM_DOCUMENT_FRAGMENT);
+#endif
+	}
 	vm_heap_remove_root(host->node.document->heap, &host_root);
 	if (content == NULL)
 		return NULL;
@@ -420,8 +539,13 @@ dom_attr_create(
 
 	/* Allocates the node's cell. */
 	attr = NULL;
-	if (error == 0)
+	if (error == 0) {
+#if VM_HEAP_NEW
+		attr = (struct dom_attr *)node_alloc(document, &attr_class, sizeof(*attr), DOM_ATTRIBUTE);
+#else
 		attr = (struct dom_attr *)node_alloc(document, &attr_type, sizeof(*attr), DOM_ATTRIBUTE);
+#endif
+	}
 
 	/* Records what the attribute is, while it belongs to no element. */
 	if (attr != NULL) {
@@ -993,6 +1117,24 @@ dom_is_node(
 	const struct vm_cell *cell)
 {
 	/* The node types are the cell types of this file. */
+#if VM_HEAP_NEW
+	if (cell->type == &document_class.cell)
+		return 1;
+	if (cell->type == &fragment_class.cell)
+		return 1;
+	if (cell->type == &template_content_class.cell)
+		return 1;
+	if (cell->type == &shadow_class.cell)
+		return 1;
+	if (cell->type == &element_class.cell)
+		return 1;
+	if (cell->type == &character_data_class.cell)
+		return 1;
+	if (cell->type == &doctype_class.cell)
+		return 1;
+	if (cell->type == &attr_class.cell)
+		return 1;
+#else
 	if (cell->type == &document_type)
 		return 1;
 	if (cell->type == &fragment_type)
@@ -1009,10 +1151,97 @@ dom_is_node(
 		return 1;
 	if (cell->type == &attr_type)
 		return 1;
+#endif
 
 	/* Another kind of cell. */
 	return 0;
 }
+
+#if VM_HEAP_NEW
+/*
+ * Registers a layout observer on an element so the element keeps the observer
+ * alive and detaches it upon finalization.
+ */
+int
+dom_element_watch_layout(
+	struct dom_element *element,
+	struct vm_cell *observer,
+	void (*detach)(struct vm_cell *observer, struct dom_element *element))
+{
+	struct vm_cell **observers;
+	size_t capacity;
+	size_t index;
+
+	/* Rejects missing element or observer arguments. */
+	if (element == NULL || observer == NULL)
+		return EINVAL;
+
+	/* Updates the detach hook without duplicating an observer already watching this element. */
+	for (index = 0; index < element->layout_observer_count; index++) {
+		if (element->layout_observers[index] == observer) {
+			element->layout_observer_detach = detach;
+			return 0;
+		}
+	}
+
+	/* Grows the observer list when it is full. */
+	if (element->layout_observer_count == element->layout_observer_capacity) {
+		if (element->layout_observer_capacity > SIZE_MAX / 2U)
+			return ENOMEM;
+		capacity = element->layout_observer_capacity * 2U;
+		if (capacity < 4U)
+			capacity = 4U;
+		if (capacity > SIZE_MAX / sizeof(*observers))
+			return ENOMEM;
+
+		/* Moves the observer list to larger storage. */
+		observers = realloc(element->layout_observers, capacity * sizeof(*observers));
+		if (observers == NULL)
+			return ENOMEM;
+
+		/* Publishes the larger list. */
+		element->layout_observers = observers;
+		element->layout_observer_capacity = capacity;
+	}
+
+	/* Appends the observer and records the detach callback for element finalization. */
+	element->layout_observers[element->layout_observer_count] = observer;
+	element->layout_observer_count++;
+	element->layout_observer_detach = detach;
+
+	/* Succeeded: the element retains the observer until unwatched or finalized. */
+	return 0;
+}
+
+/*
+ * Removes a layout observer from an element's retention list.
+ */
+void
+dom_element_unwatch_layout(
+	struct dom_element *element,
+	const struct vm_cell *observer)
+{
+	size_t index;
+	size_t last;
+
+	/* Nothing to remove when the element has no registered observers. */
+	if (element == NULL || observer == NULL || element->layout_observer_count == 0U)
+		return;
+
+	/* Finds the observer from the end and closes the gap with the last entry. */
+	index = element->layout_observer_count;
+	while (index > 0U) {
+		index--;
+		if (element->layout_observers[index] == observer) {
+			last = element->layout_observer_count - 1U;
+			element->layout_observers[index] = element->layout_observers[last];
+			element->layout_observers[last] = NULL;
+			element->layout_observer_count = last;
+			return;
+		}
+	}
+}
+#endif
 
 /*
  * Sets an element's attribute of no namespace (name is an atom), adding
@@ -1821,6 +2050,18 @@ dom_is_inclusive_ancestor(
 	return 0;
 }
 
+#if VM_HEAP_NEW
+/* Releases native resources owned by a dead document body. */
+static void
+document_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	/* Delegates to the document finalizer shared with the legacy collector. */
+	document_finalize(heap, &native->cell);
+}
+#endif
+
 /* Releases C registry ownership without accessing already finalized GC subscribers. */
 static void
 document_finalize(
@@ -1992,7 +2233,7 @@ node_trace(
 	/* Marks the script's object for the node and its listeners. */
 	node = (struct dom_node *)cell;
 	if (node->wrapper != NULL)
-		VM_HEAP_TRACE_FIELD(visitor->heap, node->wrapper);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->wrapper);
 	vm_heap_visit(visitor->heap, &node->listeners);
 
 	/* Registered mutation observers live and die with the node they watch. */
@@ -2089,13 +2330,13 @@ element_trace(
 
 	/* Marks the names and the template contents. */
 	element = (struct dom_element *)cell;
-	vm_heap_mark(visitor->heap, &element->local_name->cell);
+	VM_HEAP_TRACE_FIELD(visitor->heap, element->local_name);
 	if (element->prefix != NULL)
-		vm_heap_mark(visitor->heap, &element->prefix->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->prefix);
 
 	/* Arbitrary script namespace URIs remain alive with their element graph. */
 	if (element->namespace_uri != NULL)
-		vm_heap_mark(visitor->heap, &element->namespace_uri->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->namespace_uri);
 
 	/* Template and frame ownership remain independent of namespace identity. */
 	if (element->content != NULL)
@@ -2107,21 +2348,21 @@ element_trace(
 
 	/* Pending source identity is independent of the published child context. */
 	if (element->child_source != NULL)
-		vm_heap_mark(visitor->heap, &element->child_source->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->child_source);
 	if (element->child_attribute != NULL)
-		vm_heap_mark(visitor->heap, &element->child_attribute->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->child_attribute);
 	if (element->object_data != NULL)
-		vm_heap_mark(visitor->heap, &element->object_data->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->object_data);
 	if (element->child_navigation != NULL)
-		vm_heap_mark(visitor->heap, &element->child_navigation->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->child_navigation);
 	if (element->frame_listeners != NULL)
-		vm_heap_mark(visitor->heap, element->frame_listeners);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_listeners);
 	if (element->frame_listeners_origin != NULL)
-		vm_heap_mark(visitor->heap, &element->frame_listeners_origin->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_listeners_origin);
 
 	/* The exact inline source remains live with its Element, independently of the rounded attribute. */
 	if (element->inline_style_source != NULL)
-		vm_heap_mark(visitor->heap, &element->inline_style_source->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_source);
 	if (element->inline_style_cache != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->inline_style_cache);
 
@@ -2139,11 +2380,11 @@ element_trace(
 
 	/* A frame element keeps the target name of its browsing context. */
 	if (element->frame_name != NULL)
-		vm_heap_mark(visitor->heap, &element->frame_name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->frame_name);
 
 	/* An output keeps the default value a script's setting of its value saved. */
 	if (element->output_default != NULL)
-		vm_heap_mark(visitor->heap, &element->output_default->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->output_default);
 
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
@@ -2157,9 +2398,11 @@ element_trace(
 			vm_visit_fixed(visitor, &reference->elements[index]->node.cell);
 	}
 
-	/* The part list a script asked for. */
-	if (element->part_list != NULL)
-		VM_HEAP_TRACE_FIELD(visitor->heap, element->part_list);
+	/* The token lists a script asked for. */
+	for (index = 0; index < DOM_TOKEN_LISTS; index++) {
+		if (element->token_lists[index] != NULL)
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->token_lists[index]);
+	}
 
 	/* A slot keeps the nodes assign() gave it, and an element the slot it was given to. */
 	for (index = 0; index < element->manual_count; index++)
@@ -2175,10 +2418,14 @@ element_trace(
 	if (element->control != NULL && element->control->labels_collection != NULL)
 		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->labels_collection);
 
+	/* A file input keeps the list of its chosen files. */
+	if (element->control != NULL && element->control->files != NULL)
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->control->files);
+
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
 		for (index = 0; index < element->past_names->count; index++) {
-			vm_heap_mark(visitor->heap, &element->past_names->entries[index].name->cell);
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->past_names->entries[index].name);
 			vm_visit_fixed(visitor, &element->past_names->entries[index].element->node.cell);
 		}
 	}
@@ -2205,17 +2452,27 @@ element_trace(
 
 	/* Marks each attribute's strings. */
 	for (index = 0; index < element->attribute_count; index++) {
-		vm_heap_mark(visitor->heap, &element->attributes[index].name->cell);
-		vm_heap_mark(visitor->heap, &element->attributes[index].value->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].name);
+		VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].value);
 		if (element->attributes[index].prefix != NULL)
-			vm_heap_mark(visitor->heap, &element->attributes[index].prefix->cell);
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].prefix);
 		if (element->attributes[index].namespace_uri != NULL)
-			vm_heap_mark(visitor->heap, &element->attributes[index].namespace_uri->cell);
+			VM_HEAP_TRACE_FIELD(visitor->heap, element->attributes[index].namespace_uri);
 
 		/* An Attr a script has seen lives as long as the element does. */
 		if (element->attributes[index].attr != NULL)
 			vm_visit_fixed(visitor, &element->attributes[index].attr->node.cell);
 	}
+#if VM_HEAP_NEW
+
+	/* Keeps the <source> child a media record's choice last passed alive with this element. */
+	if (element->media_source != NULL)
+		vm_visit_fixed(visitor, &element->media_source->cell);
+
+	/* Keeps every layout observer watching this element alive with it. */
+	for (index = 0; index < element->layout_observer_count; index++)
+		vm_visit_fixed(visitor, element->layout_observers[index]);
+#endif
 }
 
 /* Marks what an Attr refers to: its owner and the strings of its own record. */
@@ -2236,14 +2493,26 @@ attr_trace(
 
 	/* The strings of the Attr's own record. */
 	if (attr->self.name != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.name->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.name);
 	if (attr->self.value != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.value->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.value);
 	if (attr->self.prefix != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.prefix->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.prefix);
 	if (attr->self.namespace_uri != NULL)
-		vm_heap_mark(visitor->heap, &attr->self.namespace_uri->cell);
+		VM_HEAP_TRACE_FIELD(visitor->heap, attr->self.namespace_uri);
 }
+
+#if VM_HEAP_NEW
+/* Releases native resources owned by a dead element body. */
+static void
+element_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	/* Delegates to the element finalizer shared with the legacy collector. */
+	element_finalize(heap, &native->cell);
+}
+#endif
 
 /* Frees the attribute array of a dead element. */
 static void
@@ -2252,12 +2521,52 @@ element_finalize(
 	struct vm_cell *cell)
 {
 	struct dom_element *element;
+#if VM_HEAP_NEW
+	struct vm_cell **layout_observers;
+	void (*layout_detach)(struct vm_cell *observer, struct dom_element *element);
+	void (*media_lost)(void *record);
+	void *media_record;
+	size_t layout_count;
+#endif
 	unsigned index;
 
 	UNUSED_PARAMETER(heap);
 
 	/* The strings are cells of their own; only the array and a control's state are the element's. */
 	element = (struct dom_element *)cell;
+#if VM_HEAP_NEW
+
+	/* Tells an attached media record that this element died before releasing storage. */
+	if (element->media_lost != NULL) {
+		media_lost = element->media_lost;
+		media_record = element->media_record;
+		element->media_lost = NULL;
+		element->media_record = NULL;
+		element->media_source = NULL;
+		media_lost(media_record);
+	}
+
+	/* Detaches every layout observer still watching this element and frees the retention list. */
+	if (element->layout_observers != NULL) {
+		layout_observers = element->layout_observers;
+		layout_count = element->layout_observer_count;
+		layout_detach = element->layout_observer_detach;
+		element->layout_observers = NULL;
+		element->layout_observer_count = 0U;
+		element->layout_observer_capacity = 0U;
+		element->layout_observer_detach = NULL;
+		if (layout_detach != NULL) {
+			/* Notifies each observer so it drops its reference to this element. */
+			for (index = 0; index < layout_count; index++)
+				layout_detach(layout_observers[index], element);
+		}
+
+		/* Releases the element's layout observer retention table. */
+		free(layout_observers);
+	}
+#endif
+
+	/* Frees the element's owned attribute array and auxiliary C records. */
 	free(element->attributes);
 	free(element->child_initiator);
 	free(element->child_referrer);
@@ -2294,15 +2603,39 @@ character_data_trace(
 	node_trace(visitor, cell);
 	data = (struct dom_character_data *)cell;
 	if (data->target != NULL)
-		vm_heap_mark(visitor->heap, &data->target->cell);
-
-	/* Succeeded: the target has no independent permanent root. */
-	return;
+		VM_HEAP_TRACE_FIELD(visitor->heap, data->target);
 
 	/* A text keeps the slot it was given to. */
 	if (data->manual_slot != NULL)
 		vm_visit_fixed(visitor, &data->manual_slot->node.cell);
+
+	/* Succeeded: the target has no independent permanent root. */
+	return;
 }
+
+#if VM_HEAP_NEW
+/* Releases the character buffer owned by a dead character-data body. */
+static void
+character_data_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	/* Delegates to the character-data finalizer shared with the legacy collector. */
+	character_data_finalize(heap, &native->cell);
+}
+
+/* Reports the external UTF-16 buffer capacity owned by a character-data body. */
+static size_t
+character_data_external(
+	const struct vm_native *native)
+{
+	const struct dom_character_data *text;
+
+	/* Counts the allocated UTF-16 storage held outside the heap. */
+	text = (const struct dom_character_data *)(const void *)native;
+	return text->data.capacity * sizeof(uint16_t);
+}
+#endif
 
 /* Frees the C character buffer of a dead Text, CDATA, Comment or PI node. */
 static void
@@ -2367,7 +2700,11 @@ dom_fragment_host(
 
 	if (node == NULL || node->type != DOM_DOCUMENT_FRAGMENT)
 		return NULL;
+#if VM_HEAP_NEW
+	if (node->cell.type == &template_content_class.cell) {
+#else
 	if (node->cell.type == &template_content_type) {
+#endif
 		content = (const struct dom_template_content *)node;
 		return content->host;
 	}
@@ -2392,7 +2729,11 @@ dom_shadow_attach(
 	error = vm_heap_add_root(host->node.document->heap, &host_root);
 	if (error != 0)
 		return NULL;
+#if VM_HEAP_NEW
+	root = (struct dom_shadow_root *)node_alloc(host->node.document, &shadow_class, sizeof(*root), DOM_DOCUMENT_FRAGMENT);
+#else
 	root = (struct dom_shadow_root *)node_alloc(host->node.document, &shadow_type, sizeof(*root), DOM_DOCUMENT_FRAGMENT);
+#endif
 	vm_heap_remove_root(host->node.document->heap, &host_root);
 	if (root == NULL)
 		return NULL;
@@ -2416,8 +2757,13 @@ struct dom_shadow_root *
 dom_shadow_of(
 	const struct dom_node *node)
 {
+#if VM_HEAP_NEW
+	if (node == NULL || node->type != DOM_DOCUMENT_FRAGMENT || node->cell.type != &shadow_class.cell)
+		return NULL;
+#else
 	if (node == NULL || node->type != DOM_DOCUMENT_FRAGMENT || node->cell.type != &shadow_type)
 		return NULL;
+#endif
 	return (struct dom_shadow_root *)node;
 }
 
@@ -2584,6 +2930,29 @@ doctype_trace(
 }
 
 /* Allocates a node of a kind in its document's heap. */
+#if VM_HEAP_NEW
+static struct dom_node *
+node_alloc(
+	struct dom_document *document,
+	const struct vm_native_class *node_class,
+	size_t size,
+	int node_type)
+{
+	struct dom_node *node;
+
+	/* Allocates the shared native body cell, zeroed. */
+	node = (struct dom_node *)(void *)vm_native_new(document->heap, node_class, size);
+	if (node == NULL)
+		return NULL;
+
+	/* Records the kind and the document. */
+	node->type = (uint16_t)node_type;
+	node->document = document;
+
+	/* Succeeded: the node is detached. */
+	return node;
+}
+#else
 static struct dom_node *
 node_alloc(
 	struct dom_document *document,
@@ -2605,6 +2974,7 @@ node_alloc(
 	/* Succeeded: the node is detached. */
 	return node;
 }
+#endif
 
 /* Makes a text or comment node holding length units. */
 static struct dom_node *
@@ -2618,7 +2988,11 @@ character_data_create(
 	int error;
 
 	/* Allocates the node's cell. */
+#if VM_HEAP_NEW
+	text = (struct dom_character_data *)node_alloc(document, &character_data_class, sizeof(*text), node_type);
+#else
 	text = (struct dom_character_data *)node_alloc(document, &character_data_type, sizeof(*text), node_type);
+#endif
 	if (text == NULL)
 		return NULL;
 	wb_stats_memory_add(WB_MEMORY_DOM, (int64_t)sizeof(*text));

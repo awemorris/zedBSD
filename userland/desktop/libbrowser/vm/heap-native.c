@@ -27,6 +27,8 @@
  * the remember set, so that it can be freed without a look at that.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 
 #include <assert.h>
@@ -459,3 +461,5 @@ native_copied(
 	/* It is where it was before the copy, or tenured. */
 	return 0;
 }
+
+#endif

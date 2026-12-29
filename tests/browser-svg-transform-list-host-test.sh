@@ -100,8 +100,9 @@ check('descriptor', [d.writable, d.enumerable, d.configurable].join(), 'true,tru
 check('delete', (delete list[0]) + ' ' + (delete list[9]), 'false true');
 list.foo = 3;
 check('expando', list.foo, 3);
-list[0] = 'x';
-check('index-write-ignored', list[0].type, 2);
+check('index-write-type', thrown(function () { list[0] = 'x'; }),
+	"TypeError: Failed to set an indexed property [0] on 'SVGTransformList': parameter 2 is not of type 'SVGTransform'.");
+check('index-write-kept', list[0].type, 2);
 check('spread', [...list].length, 2);
 var seen = [];
 for (var item of list) seen.push(item.type);

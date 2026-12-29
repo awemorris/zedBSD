@@ -240,7 +240,15 @@ int media_frame_gpu_scanout(const struct media_frame *frame, struct media_gpu_sc
  * (the description's colour bits are the export's, 0 for now).  0, or
  * ENOTSUP without a scanout capability.
  */
-struct gpu_image_descriptor;
-int media_frame_gpu_scanout_image(const struct media_frame *frame, struct gpu_image_descriptor *image);
+/* The most bytes of an image's description. */
+#define MEDIA_GPU_DESCRIPTION_MAX	128U
+
+/* The kernel's description of an exported image, handed on unchanged: its bytes, of which size are used. */
+struct media_gpu_description {
+	size_t size;
+	uint64_t data[MEDIA_GPU_DESCRIPTION_MAX / sizeof(uint64_t)];
+};
+
+int media_frame_gpu_scanout_image(const struct media_frame *frame, struct media_gpu_description *description);
 
 #endif

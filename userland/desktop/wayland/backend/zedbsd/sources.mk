@@ -10,6 +10,8 @@ KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/wayland/backend/backend.c userland
 	userland/desktop/wayland/backend/machine/users.c \
 	userland/desktop/wayland/backend/machine/mounts.c \
 	userland/desktop/wayland/backend/machine/mounts-mntent.c \
+	userland/desktop/wayland/backend/machine/time-zone.c \
+	userland/desktop/wayland/backend/zedbsd/install-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/network-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/network-link-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/monitor-zedbsd.c \
@@ -36,4 +38,5 @@ KL_BACKEND_ZEDBSD_SOURCES := userland/desktop/wayland/backend/backend.c userland
 	userland/desktop/wayland/backend/zedbsd/peer-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.c \
 	userland/desktop/wayland/backend/zedbsd/gpu-buffer-zedbsd.c \
-	userland/desktop/wayland/backend/zedbsd/overlay-zedbsd.c
+	userland/desktop/wayland/backend/zedbsd/overlay-zedbsd.c \
+	userland/desktop/wayland/backend/shared-memory/shared-memory-posix.c

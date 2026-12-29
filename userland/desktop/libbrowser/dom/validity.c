@@ -662,13 +662,17 @@ dom_control_validation_value(
 	int dirty;
 	int error;
 
-	/* A file input holds no file of the user's: its value is empty. */
+	/* A file input's value is made of its chosen files, and is empty when it holds none. */
 	wb_units_clear(out);
 	type = -1;
 	if (element->tag == DOM_TAG_INPUT)
 		type = dom_input_type(element);
-	if (type == DOM_INPUT_FILE)
+	if (type == DOM_INPUT_FILE) {
+		error = dom_input_file_value(element, out);
+		if (error != 0)
+			return error;
 		return 0;
+	}
 
 	/* The value the control shows (a clean one came sanitized; a value of its own is sanitized as a script reads it). */
 	error = dom_control_value((struct dom_element *)element, out);

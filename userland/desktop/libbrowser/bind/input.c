@@ -261,10 +261,24 @@ bind_fire_key_event(
 	const struct bind_key *key,
 	int *canceled)
 {
+	return bind_fire_key_event_covered(VM_COVER_NONE, window, target, type, key, canceled);
+}
+
+int
+bind_fire_key_event_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	const struct bind_key *key,
+	int *canceled)
+{
+	struct vm_heap *heap;
 	struct bind_event *event;
 	struct vm_string *name;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value kept_realm;
 	int differs;
 	size_t mark;
 	int status;
@@ -274,9 +288,13 @@ bind_fire_key_event(
 		bind_window_activate(window);
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &event_value);
-	vm_pin_local(window->realm->heap, &target_value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &event_value);
+	vm_pin_local(heap, &target_value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The event and its target. */
 	*canceled = 0;
@@ -290,21 +308,21 @@ bind_fire_key_event(
 		&target_value,
 		&event);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* The key's value. */
-	name = vm_string_from_utf8(window->realm->heap, key->key, strlen(key->key));
+	name = vm_string_from_utf8(heap, key->key, strlen(key->key));
 	if (name == NULL)
-		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+		return vm_pin_return(heap, mark, ENOMEM);
 	event->key = name;
-	vm_heap_barrier(window->realm->heap, &event->cell, name);
+	vm_heap_barrier(heap, &event->cell, name);
 
 	/* The key's code. */
-	name = vm_string_from_utf8(window->realm->heap, key->code, strlen(key->code));
+	name = vm_string_from_utf8(heap, key->code, strlen(key->code));
 	if (name == NULL)
-		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+		return vm_pin_return(heap, mark, ENOMEM);
 	event->code = name;
-	vm_heap_barrier(window->realm->heap, &event->cell, name);
+	vm_heap_barrier(heap, &event->cell, name);
 
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
@@ -330,12 +348,12 @@ bind_fire_key_event(
 	event->mouse.modifiers = key->modifiers;
 
 	/* The dispatch. */
-	status = bind_dispatch(window, target_value, event_value, canceled);
+	status = bind_dispatch_covered(cover, window, target_value, event_value, canceled);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -350,17 +368,35 @@ bind_fire_wheel_event(
 	int cancelable,
 	int *canceled)
 {
+	return bind_fire_wheel_event_covered(VM_COVER_NONE, window, target, mouse, cancelable, canceled);
+}
+
+int
+bind_fire_wheel_event_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_node *target,
+	const struct bind_mouse *mouse,
+	int cancelable,
+	int *canceled)
+{
+	struct vm_heap *heap;
 	struct bind_event *event;
 	vm_value event_value;
 	vm_value target_value;
+	vm_value kept_realm;
 	unsigned flags;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &event_value);
-	vm_pin_local(window->realm->heap, &target_value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &event_value);
+	vm_pin_local(heap, &target_value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The event and its target. */
 	*canceled = 0;
@@ -377,7 +413,7 @@ bind_fire_wheel_event(
 		&target_value,
 		&event);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* The pointer and the distances, and the legacy ones: 120 to a notch of 100 pixels, the other way. */
 	bind_event_set_mouse(window, event, mouse);
@@ -385,12 +421,12 @@ bind_fire_wheel_event(
 	event->wheel_delta_y = input_wheel_from_delta(-event->mouse.delta_y * 120.0 / 100.0);
 
 	/* The dispatch. */
-	status = bind_dispatch(window, target_value, event_value, canceled);
+	status = bind_dispatch_covered(cover, window, target_value, event_value, canceled);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*

@@ -407,9 +407,11 @@ HOST_WEAK int kl_system_displays_set_shown(struct kl_system *s, const char *k, u
 
 HOST_WEAK int kl_system_machine_about(const struct kl_system *s, struct kl_machine_about *a) { (void)s; if (a) memset(a, 0, sizeof(*a)); return ENOTSUP; }
 HOST_WEAK size_t kl_system_machine_filesystems(const struct kl_system *s, struct kl_machine_filesystem *l, size_t cap) { (void)s; (void)l; (void)cap; return 0U; }
+HOST_WEAK int kl_system_machine_install(const struct kl_system *s, struct kl_machine_install *i) { (void)s; if (i) memset(i, 0, sizeof(*i)); return ENOTSUP; }
 HOST_WEAK int kl_system_machine_login_language(const struct kl_system *s, char *code, size_t sz) { (void)s; if (code && sz > 0) code[0] = '\0'; return ENOENT; }
 HOST_WEAK int kl_system_machine_query(struct kl_system *s, unsigned w, uint32_t *r) { (void)s; (void)w; (void)r; return ENOTSUP; }
 HOST_WEAK uint32_t kl_system_machine_serial(const struct kl_system *s, unsigned part) { (void)s; (void)part; return 0U; }
+HOST_WEAK int kl_system_machine_time_zone(const struct kl_system *s, char *name, size_t sz) { (void)s; if (name && sz > 0) name[0] = '\0'; return ENOENT; }
 HOST_WEAK size_t kl_system_machine_users(const struct kl_system *s, struct kl_machine_user *l, size_t cap) { (void)s; (void)l; (void)cap; return 0U; }
 
 HOST_WEAK struct kl_system_monitor *kl_system_monitor_open(struct kl_system *s, unsigned p) { (void)s; (void)p; return NULL; }

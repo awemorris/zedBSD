@@ -377,16 +377,6 @@ int x64_encode(const struct x64_asm_inst *inst, struct x64_encoded *out, const c
 int x64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct x64_asm_operand *operand);
 
 /*
- * Base, index, scale and displacement folded into one memory instruction.
- */
-struct x64_mem_form {
-	ir_vreg base;
-	ir_vreg index;
-	unsigned scale;			/* 0 when not folded; else 1, 2, 4, or 8 */
-	int64_t disp;
-};
-
-/*
  * The state of lowering one IR function into MIR, shared by the integer and
  * floating parts of instruction selection.
  */
@@ -412,7 +402,7 @@ struct x64_isel {
 	uint64_t max_call_stack;	/* largest outgoing argument area */
 	unsigned jump_table_count;
 	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr that defines it when its one use is the address of a load or store and is folded into it, else NULL */
-	struct x64_mem_form *mem_form;	/* flat IR instruction index -> folded base + index * scale + disp */
+	struct cg_mem_form *mem_form;	/* flat IR instruction index -> folded base + index * scale + disp */
 	unsigned char *folded_inst;	/* flat IR instruction index -> 1 when folded and not emitted */
 	const struct ir_inst **folded_load;	/* flat IR instruction index -> IR_LOAD folded into it, else NULL */
 	uint32_t *folded_load_id;	/* flat IR instruction index -> flat index of that IR_LOAD */

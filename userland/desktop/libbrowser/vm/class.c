@@ -249,13 +249,11 @@ vm_set_function_name(
 	struct vm_property property;
 	struct vm_symbol *symbol;
 	struct vm_code *code;
-	struct vm_string *name;
-	struct vm_string *head;
-	struct vm_cell *roots[2];
+	vm_value name;
+	vm_value head;
 	vm_value object;
 	vm_value name_key;
 	vm_value original;
-	unsigned registered;
 	int is_object;
 	int is_cell;
 	int is_int32;
@@ -265,7 +263,9 @@ vm_set_function_name(
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &head);
 	vm_pin_argument(realm->heap, &key);
+	vm_pin_local(realm->heap, &name);
 	vm_pin_local(realm->heap, &object);
 
 	/* Only a bytecode function is named. */
@@ -308,75 +308,41 @@ vm_set_function_name(
 	if (!is_int32 && type != &vm_string_type && symbol == NULL)
 		return vm_pin_return(realm->heap, mark, 0);
 
-	/* The parts being joined stay alive while the next one is allocated. */
-	roots[0] = NULL;
-	roots[1] = NULL;
-	registered = 0;
-	while (registered < 2U) {
-		status = vm_heap_add_root_fast(realm->heap, &roots[registered]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
 	/* The base name: an index's numeral, a string, a private name's description, or a symbol's in brackets ("" without one). */
-	name = NULL;
 	status = 0;
 	if (is_int32) {
-		status = vm_to_string(realm, key, &name);
+		status = vm_value_to_string(realm, key, &name);
 	} else if (symbol == NULL) {
-		name = (struct vm_string *)vm_value_as_cell(key);
+		name = key;
 	} else if (symbol->description == VM_VALUE_UNDEFINED) {
-		name = vm_string_from_utf8(realm->heap, "", 0);
+		status = vm_string_new_utf8(realm->heap, "", 0, &name);
 	} else if (symbol->private_name) {
-		name = (struct vm_string *)vm_value_as_cell(symbol->description);
+		name = symbol->description;
 	} else {
-		head = vm_string_from_utf8(realm->heap, "[", 1);
-		if (head == NULL) {
-			status = ENOMEM;
-		} else {
-			roots[0] = &head->cell;
-			status = vm_concat(realm, head, (struct vm_string *)vm_value_as_cell(symbol->description), &head);
-		}
-		if (status == 0) {
-			roots[0] = &head->cell;
-			name = vm_string_from_utf8(realm->heap, "]", 1);
-			if (name == NULL)
-				status = ENOMEM;
-		}
+		name = symbol->description;
+		status = vm_string_new_utf8(realm->heap, "[", 1, &head);
 		if (status == 0)
-			status = vm_concat(realm, head, name, &name);
+			status = vm_value_concat(realm, head, name, &head);
+		if (status == 0)
+			status = vm_string_new_utf8(realm->heap, "]", 1, &name);
+		if (status == 0)
+			status = vm_value_concat(realm, head, name, &name);
 	}
 	if (status != 0)
-		goto cleanup;
-	if (name == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* An accessor's half: "get " or "set " before it. */
 	if (prefix != 0U) {
 		head = name;
-		roots[0] = &head->cell;
-		name = vm_string_from_utf8(realm->heap, prefix == 1U ? "get " : "set ", 4);
-		if (name == NULL)
-			status = ENOMEM;
-		else
-			status = vm_concat(realm, name, head, &name);
+		status = vm_string_new_utf8(realm->heap, prefix == 1U ? "get " : "set ", 4, &name);
+		if (status == 0)
+			status = vm_value_concat(realm, name, head, &name);
 		if (status != 0)
-			goto cleanup;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* The name, configurable and neither writable nor enumerable. */
-	roots[1] = &name->cell;
-	status = vm_object_define(realm->heap, vm_object_of(object), name_key, vm_value_cell(name), VM_PROPERTY_CONFIGURABLE);
-
-cleanup:
-	/* The parts are owned by the function's name, or no longer needed. */
-	while (registered != 0U) {
-		registered--;
-		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
-	}
+	status = vm_object_define(realm->heap, vm_object_of(object), name_key, name, VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

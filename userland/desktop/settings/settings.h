@@ -867,15 +867,16 @@ struct se_languages {
 
 /*
  * The Time zone card's state (page-date-time.c), shared by the Date & Time
- * page and the Welcome's step: whether /etc/timezone was read (it is read
- * again after a change), the name it held ("" when none), the region whose
- * zones are listed, the zone an administrator chose (its index in
- * se_timezone_zones, -1 for none), the admin action's process while a
- * change is under way with the answer line it wrote, and the last message
- * (red for a failure).
+ * page and the Welcome's step: whether the card was initialized (or a
+ * desktop answer was copied), whether the user has picked a zone row yet,
+ * the name the desktop reported ("" when none), the region whose zones are
+ * listed, the zone an administrator chose (its index in se_timezone_zones,
+ * -1 for none), the admin action's process while a change is under way
+ * with the answer line it wrote, and the last message (red for a failure).
  */
 struct se_timezone {
 	int loaded;
+	int picked;
 	char now[SE_TIMEZONE_NAME_MAX + 1];
 	int region;
 	int chosen;
@@ -1102,17 +1103,18 @@ struct se_keys {
 };
 
 /*
- * The readings of the computer Settings asks the desktop for (machine.c,
- * ws188-p002, plan/ws188/phase001/phase.md section D6), one slot a part
- * (About's names, the file systems, the users, the login screen's
- * language): the request asked and when (0: none asked), when the last
- * one failed (0: it did not), when the part was last copied and its serial
- * then.  wanted has the KL_MACHINE_* parts the pages want known, and
+ * The readings of the computer Settings asks the desktop for (machine.c),
+ * one slot a part (About's names, the file systems, the users, the login
+ * screen's language, the time zone, and the install state): the request
+ * asked and when (0: none asked), when the last one failed (0: it did
+ * not), when the part was last copied and its serial then.  wanted has the
+ * KL_MACHINE_* parts the pages want known, unsupported has the parts the
+ * compositor refused with ENOTSUP so they are not asked again, and
  * filesystems_ms when Home or Storage last wanted the file systems.
  * recent keeps the last queries' numbers, so that an answer to one a
  * newer query replaced is still recognised as the computer's.
  */
-#define SE_MACHINE_PARTS	4
+#define SE_MACHINE_PARTS	6
 #define SE_MACHINE_RECENT	8
 struct se_machine {
 	uint32_t asked[SE_MACHINE_PARTS];
@@ -1121,6 +1123,7 @@ struct se_machine {
 	uint64_t copied_ms[SE_MACHINE_PARTS];
 	uint32_t serials[SE_MACHINE_PARTS];
 	unsigned wanted;
+	unsigned unsupported;
 	uint64_t filesystems_ms;
 	uint32_t recent[SE_MACHINE_RECENT];
 	unsigned recent_next;
@@ -1761,10 +1764,11 @@ struct se_app {
 	int welcome_files_failed;
 
 	/*
-	 * Whether the Welcome offers "Install to this PC": the installer is
-	 * there and the system runs from its install image (media.c, read
-	 * once at the start; 0 when not).
+	 * Install information from the desktop (machine.c) and whether the
+	 * Welcome offers "Install to this PC" (media.c; 0 until known or when
+	 * not running from install media).
 	 */
+	struct kl_machine_install install;
 	int install_offered;
 };
 
@@ -1878,6 +1882,7 @@ int se_date_time_draw(struct se_app *app, struct kl_canvas *canvas, int x, int t
 void se_date_time_press(struct se_app *app, int index);
 int se_timezone_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_timezone_press(struct se_app *app, int index);
+void se_timezone_copy(struct se_app *app);
 void se_timezone_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_timezone_close(struct se_app *app);
 void se_sharing_poll(struct se_app *app);
@@ -2040,8 +2045,8 @@ void se_welcome_files_failed(struct se_app *app, int error);
 void se_welcome_install_failed(struct se_app *app, int error);
 int se_welcome_offline(const struct se_app *app);
 
-/* Whether the system runs from its install image with the installer in it (media.c). */
-int se_install_offered(void);
+/* Whether the system runs from its install media with the installer in it (media.c). */
+int se_install_offered(const struct kl_machine_install *install);
 int se_soon_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 
 /* The Users page (page-users.c, ws160-p002). */
@@ -2128,6 +2133,7 @@ int se_machine_wait(const struct se_app *app);
 /* The Updates page (page-updates.c). */
 int se_updates_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_updates_press(struct se_app *app, int index);
+void se_updates_copy(struct se_app *app);
 void se_updates_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_updates_close(struct se_app *app);
 

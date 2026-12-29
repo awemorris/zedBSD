@@ -56,6 +56,7 @@ static int secret_read(const char *folder, struct secret_line *lines, size_t *co
 static void secret_take_line(const char *line, size_t line_length, struct secret_line *lines, size_t *count);
 static int secret_write(const char *folder, const struct secret_line *lines, size_t count);
 static int secret_remove_file(const char *folder);
+static int secret_folder_sync(const char *folder);
 static size_t secret_drop_address(struct secret_line *lines, size_t count, const char *address);
 
 /*
@@ -718,7 +719,45 @@ secret_write(
 	return 0;
 }
 
-/* Removes the legacy password file and any leftover temporary rewrite once no entries remain. */
+/*
+ * Removes a temporary rewrite that stands without the legacy file, as a
+ * removal stopped part way by an older program may have left it: it holds
+ * passwords in plain text and nothing else would take it away.  The next
+ * start tries again when it cannot.
+ */
+void
+ml_secret_tidy(
+	const char *folder)
+{
+	char path[ML_PATH_MAX];
+	char fresh[ML_PATH_MAX];
+	struct stat information;
+	int written;
+	int status;
+
+	/* The paths of the legacy file and its temporary rewrite. */
+	written = snprintf(path, sizeof(path), "%s/%s", folder, SECRET_NAME);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return;
+	written = snprintf(fresh, sizeof(fresh), "%s/%s", folder, SECRET_NEW_NAME);
+	if (written < 0 || (size_t)written >= sizeof(fresh))
+		return;
+
+	/* Only a rewrite without the legacy file beside it. */
+	status = lstat(path, &information);
+	if (status == 0 || errno != ENOENT)
+		return;
+
+	/* It goes, and the folder is written out. */
+	(void)unlink(fresh);
+	(void)secret_folder_sync(folder);
+}
+
+/*
+ * Removes the legacy password file and any leftover temporary rewrite once no
+ * entries remain.  The rewrite goes first: stopped between the two, the
+ * legacy file is left and the next load removes it again.
+ */
 static int
 secret_remove_file(
 	const char *folder)
@@ -736,18 +775,48 @@ secret_remove_file(
 	if (written < 0 || (size_t)written >= sizeof(fresh))
 		return ENAMETOOLONG;
 
-	/* Deletes the legacy file; absence is already the desired state. */
-	status = unlink(path);
-	if (status != 0 && errno != ENOENT)
-		return errno;
-
-	/* Deletes any leftover temporary file from an interrupted rewrite. */
+	/* Deletes any leftover temporary file from an interrupted rewrite; absence is already the desired state. */
 	status = unlink(fresh);
 	if (status != 0 && errno != ENOENT)
 		return errno;
 
+	/* Deletes the legacy file, likewise. */
+	status = unlink(path);
+	if (status != 0 && errno != ENOENT)
+		return errno;
+
+	/* The removals are written out with the folder. */
+	status = secret_folder_sync(folder);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the legacy file and any temporary rewrite are gone. */
 	return 0;
+}
+
+/* Writes the folder's entries out to the disk; a file system that cannot sync a folder (EINVAL) is let be. */
+static int
+secret_folder_sync(
+	const char *folder)
+{
+	int fd;
+	int status;
+	int error;
+
+	/* The folder itself. */
+	fd = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+
+	/* Synced, then closed whatever came of it. */
+	error = 0;
+	status = fsync(fd);
+	if (status != 0 && errno != EINVAL)
+		error = errno;
+	(void)close(fd);
+
+	/* Reports why the entries may not be on the disk. */
+	return error;
 }
 
 /* Drops every entry matching address from lines, wipes vacated slots, and returns the new count. */

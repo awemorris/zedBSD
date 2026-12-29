@@ -7,11 +7,11 @@
 
 /*
  * The system's time zone as Settings knows it (timezone.h): the zones it
- * offers, the rule that makes a name safe to write to /etc/timezone, the
- * reading of that file, and the zone a display language suggests.  The
- * rule is account-admin's (edit.c admin_timezone_valid) and is no wider
- * than the check of the Chromium wrapper that reads the file, so a name
- * written is always a name every reader takes.
+ * offers, the rule that makes a name safe to write, and the zone a display
+ * language suggests.  The rule is account-admin's (edit.c
+ * admin_timezone_valid) and is no wider than the check of the Chromium
+ * wrapper that reads the file, so a name written is always a name every
+ * reader takes.
  */
 
 #include "timezone.h"
@@ -120,61 +120,6 @@ se_timezone_valid(
 		return 0;
 
 	/* Reports a name that is safe to write. */
-	return 1;
-}
-
-/*
- * Reads the system's zone from the first line of SE_TIMEZONE_FILE into
- * name (size bytes at least SE_TIMEZONE_NAME_MAX + 1), without the line's
- * end.  Returns 1 when a name that passes se_timezone_valid was read, and
- * 0 with an empty name when the file is missing, empty, or holds anything
- * else.
- */
-int
-se_timezone_read(
-	char *name,
-	size_t size)
-{
-	char line[SE_TIMEZONE_NAME_MAX + 4];
-	FILE *file;
-	char *got;
-	size_t length;
-	int valid;
-
-	/* An empty answer until a name is read. */
-	name[0] = '\0';
-
-	/* The file, which a system that was never set does not have. */
-	file = fopen(SE_TIMEZONE_FILE, "r");
-	if (file == NULL)
-		return 0;
-
-	/* The first line, a few bytes longer than a name may be so that a long one is seen as long. */
-	got = fgets(line, sizeof(line), file);
-	fclose(file);
-	if (got == NULL)
-		return 0;
-
-	/* The line's end, a line feed and a carriage return before it. */
-	length = strlen(line);
-	if (length > 0U && line[length - 1U] == '\n')
-		line[--length] = '\0';
-	if (length > 0U && line[length - 1U] == '\r')
-		line[--length] = '\0';
-
-	/* A name the rule refuses is not a zone. */
-	valid = se_timezone_valid(line);
-	if (!valid)
-		return 0;
-
-	/* A name that does not fit the caller's room is not read either. */
-	if (length + 1U > size)
-		return 0;
-
-	/* The name. */
-	memcpy(name, line, length + 1U);
-
-	/* Succeeded: the system's zone. */
 	return 1;
 }
 

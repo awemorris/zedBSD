@@ -26,6 +26,10 @@
  * A second press of the mouse selects the word there and a third the
  * paragraph, which a drag then extends by; a press with shift extends from
  * where the selection started; text of user-select all is taken whole.
+ *
+ * A drag held at or beyond an edge of the page, or of a scroller or frame that
+ * holds the press, scrolls it while the pointer waits, the innermost that can
+ * move first, and the selection follows.
  */
 
 #include "page/page.h"
@@ -36,6 +40,9 @@
 
 /* How far the pointer may move, in pixels of the view, from a press inside the selection before a new selection begins. */
 #define SELECTING_SLOP	4
+
+/* How many pixels inside an edge a drag held there begins to scroll from (a quarter of a small box at most). */
+#define SELECTING_BELT	20
 
 /* What a press on a node may do with the selection: leave it, empty it (a text field), or select. */
 enum selecting_press {
@@ -52,6 +59,10 @@ static int selecting_at(struct page *page, int x, int y, int how, int *answer);
 static int selecting_shown(struct page *page);
 static int selecting_drag_out(struct page *page, const struct page_pointer *pointer, int *dragged);
 static void selecting_clamp(const struct page *page, const struct page_pointer *pointer, int *x, int *y);
+static void selecting_arm(struct page *page);
+static double selecting_past(double place, double size);
+static int selecting_box_past(struct page *page, struct dom_node *scroller, double *past_x, double *past_y);
+static int selecting_scroll_axis(struct page *page, int across, double sign);
 
 /*
  * Begins to select for the main button's press or a tap, after it moved the
@@ -119,6 +130,9 @@ page_selecting_press(
 	page->selecting.press_y = pointer->y;
 	page->selecting.last_x = pointer->x;
 	page->selecting.last_y = pointer->y;
+	page->selecting.client_x = pointer->client_x;
+	page->selecting.client_y = pointer->client_y;
+	page->selecting.shift_x = pointer->x - pointer->client_x;
 
 	/* The mouse's shift extends, its second press takes the word and its third the paragraph. */
 	how = BIND_SELECT_START;
@@ -214,6 +228,11 @@ page_selecting_drag(
 		return 0;
 	}
 
+	/* Where the pointer is in the view, outside it too, for the scroll of a drag held there. */
+	page->selecting.client_x = pointer->client_x;
+	page->selecting.client_y = pointer->client_y;
+	page->selecting.shift_x = pointer->x - pointer->client_x;
+
 	/* The place, within the view; the same place as before changes nothing. */
 	selecting_clamp(page, pointer, &x, &y);
 	if (x == page->selecting.last_x && y == page->selecting.last_y)
@@ -244,6 +263,15 @@ page_selecting_drag(
 			return 0;
 		}
 
+		/* A listener of dragstart may have changed the page under the press. */
+		shown = 0;
+		if (page->selecting.node != NULL)
+			shown = selecting_shown(page);
+		if (!shown) {
+			page_selecting_forget(page);
+			return 0;
+		}
+
 		error = selecting_begin(page, BIND_SELECT_START);
 		if (error != 0)
 			return error;
@@ -255,6 +283,9 @@ page_selecting_drag(
 	error = selecting_extend(page, x, y);
 	if (error != 0)
 		return error;
+
+	/* A drag held at an edge scrolls on. */
+	selecting_arm(page);
 
 	/* Succeeded: the selection follows the pointer. */
 	return 0;
@@ -310,6 +341,75 @@ page_selecting_release(
 	return 0;
 }
 
+/*
+ * Takes one step of the scroll of a drag held at an edge (scroll_due came):
+ * what holds the press scrolls that way and the selection goes on to the
+ * place now under the pointer.  The next step is due while something moved;
+ * with nothing to move, the pointer's next move asks again.  Returns 0 or an
+ * errno.
+ */
+int
+page_selecting_scroll(
+	struct page *page)
+{
+	struct page_pointer pointer;
+	int shown;
+	int found;
+	int moved;
+	int step;
+	int x;
+	int y;
+	int error;
+
+	/* Only while a press drags, and not while it waits inside the selection. */
+	page->selecting.scroll_due = 0.0;
+	if (page->selecting.node == NULL || page->selecting.pending)
+		return 0;
+
+	/* The node pressed must still be shown, and the page laid out. */
+	shown = selecting_shown(page);
+	if (!shown) {
+		page_selecting_forget(page);
+		return 0;
+	}
+	found = page_layout_current(page);
+	if (!found)
+		return 0;
+
+	/* Up, down, left and right. */
+	moved = 0;
+	step = selecting_scroll_axis(page, 0, -1.0);
+	moved |= step;
+	step = selecting_scroll_axis(page, 0, 1.0);
+	moved |= step;
+	step = selecting_scroll_axis(page, 1, -1.0);
+	moved |= step;
+	step = selecting_scroll_axis(page, 1, 1.0);
+	moved |= step;
+	if (!moved)
+		return 0;
+
+	/* The pointer's place in the document as it has scrolled, within the view. */
+	memset(&pointer, 0, sizeof(pointer));
+	pointer.client_x = page->selecting.client_x;
+	pointer.client_y = page->selecting.client_y;
+	pointer.x = page->selecting.client_x + page->selecting.shift_x;
+	pointer.y = page->selecting.client_y + (int)page->scroll_y;
+	selecting_clamp(page, &pointer, &x, &y);
+	page->selecting.last_x = x;
+	page->selecting.last_y = y;
+	error = selecting_extend(page, x, y);
+	if (error != 0)
+		return error;
+
+	/* The drag goes on, unless the page's selection ended it. */
+	if (page->selecting.node != NULL)
+		page->selecting.scroll_due = page->now + PAGE_LIST_SCROLL_MS;
+
+	/* Succeeded: the step is taken. */
+	return 0;
+}
+
 /* Ends the drag, keeping the selection as it is. */
 void
 page_selecting_forget(
@@ -332,10 +432,12 @@ page_set_drag_text(
 }
 
 /*
- * Gives the selected text to the program to drag, for a move of the mouse's
- * main button alone, without Shift, from a press still inside the selection
- * it was in.  *dragged says whether it was given: its forms are those a copy
- * would give, which is not one, so no event fires and the clipboard stays.
+ * Drags the selected text out, for a move of the mouse's main button alone,
+ * without Shift, from a press still inside the selection it was in.  *dragged
+ * says whether the press became a drag.  The text's forms are those a copy
+ * would give, which is not one, so the clipboard stays.  A page that fires
+ * the events of its drags starts one (dragstart); the page of a frame of
+ * another agent gives the forms to the program and fires none.
  */
 static int
 selecting_drag_out(
@@ -345,12 +447,13 @@ selecting_drag_out(
 {
 	struct bind_clipboard_data data;
 	const struct browser_clipboard_item *plain;
+	struct page_pointer press;
 	int answer;
 	int error;
 
 	/* Only a program that takes drags, and only the mouse's main button alone. */
 	*dragged = 0;
-	if (page->drag_text == NULL || pointer->contact != 0U)
+	if ((page->drag_text == NULL && page->drag_start == NULL) || pointer->contact != 0U)
 		return 0;
 	if (pointer->buttons != 1U || (pointer->modifiers & BIND_MOD_SHIFT) != 0U)
 		return 0;
@@ -374,8 +477,20 @@ selecting_drag_out(
 		return 0;
 	}
 
-	/* The drag is under way from here, a move only out of an editing host. */
-	page_drag_begin(page, page_editing_host_of_node(page->selecting.node));
+	/* A page that fires the events of its drags starts one at the node pressed, from the press. */
+	if (page->drag_start != NULL) {
+		memset(&press, 0, sizeof(press));
+		press.x = page->selecting.press_x;
+		press.y = page->selecting.press_y;
+		press.client_x = page->selecting.press_client_x;
+		press.client_y = page->selecting.press_client_y;
+		press.modifiers = pointer->modifiers;
+		error = page_drag_start(page, page->selecting.node, &data, &press, pointer, dragged);
+		bind_clipboard_data_release(&data);
+		if (error != 0)
+			return error;
+		return 0;
+	}
 
 	/* The program takes them. */
 	error = page->drag_text(page->drag_context, page, &data);
@@ -690,4 +805,203 @@ selecting_clamp(
 	/* In the document, scrolled as the pointer's place is. */
 	*x = pointer->x + (client_x - pointer->client_x);
 	*y = pointer->y + (client_y - pointer->client_y);
+}
+
+/*
+ * Sets the next step of a drag's scroll, once the pointer has moved from the
+ * press: a press near an edge alone scrolls nothing, and a step already due
+ * is not put off.
+ */
+static void
+selecting_arm(
+	struct page *page)
+{
+	int moved_x;
+	int moved_y;
+
+	/* Only a drag under way, with no step waiting. */
+	if (page->selecting.node == NULL || page->selecting.pending || page->selecting.scroll_due != 0.0)
+		return;
+
+	/* Away from where it was pressed. */
+	moved_x = abs(page->selecting.client_x - page->selecting.press_client_x);
+	moved_y = abs(page->selecting.client_y - page->selecting.press_client_y);
+	if (moved_x <= SELECTING_SLOP && moved_y <= SELECTING_SLOP)
+		return;
+	page->selecting.scroll_due = page->now + PAGE_LIST_SCROLL_MS;
+}
+
+/*
+ * Reports how far a point at place (from the start of something size long) is
+ * past the belt inside its near edge (negative) or its far edge (positive), in
+ * pixels; 0 between the belts.
+ */
+static double
+selecting_past(
+	double place,
+	double size)
+{
+	double belt;
+
+	if (size <= 0.0)
+		return 0.0;
+
+	/* The belts of a small thing are a quarter of it, so that they never meet. */
+	belt = SELECTING_BELT;
+	if (belt > size / 4.0)
+		belt = size / 4.0;
+	if (place < belt)
+		return place - belt;
+	if (place + belt + 1.0 > size)
+		return place + belt + 1.0 - size;
+
+	return 0.0;
+}
+
+/*
+ * Reports how far the pointer is past the belts of a scroller, sideways and
+ * down, in pixels: the padding box of an element, or the content box of the
+ * iframe that shows a frame's document.  Returns 0 when it cannot be told.
+ */
+static int
+selecting_box_past(
+	struct page *page,
+	struct dom_node *scroller,
+	double *past_x,
+	double *past_y)
+{
+	struct dom_node *node;
+	struct dom_element *owner;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	int shown;
+	int placed;
+	int found;
+
+	*past_x = 0.0;
+	*past_y = 0.0;
+
+	/* What is seen of a frame's document is its iframe. */
+	node = scroller;
+	if (scroller->type != DOM_ELEMENT) {
+		owner = page_frame_owner(page, scroller->document, &shown);
+		if (owner == NULL)
+			return 0;
+		node = &owner->node;
+	}
+
+	/* The pointer's point in the document that holds it. */
+	x = (layout_unit)(page->selecting.client_x + page->selecting.shift_x) * LAYOUT_UNIT;
+	y = (layout_unit)(page->selecting.client_y + (int)page->scroll_y) * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, node->document, x, y, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	x -= left;
+	y -= top;
+
+	/* Its box, and the point as the box is laid out. */
+	box = layout_box_of(tree, node);
+	if (box == NULL)
+		return 0;
+	found = page_box_content_origin(tree, box, node, &content_x, &content_y);
+	if (!found)
+		return 0;
+	found = layout_point_into(box, &x, &y);
+	if (!found)
+		return 0;
+
+	/* The point from the box's start, and the box's size. */
+	x -= content_x;
+	y -= content_y;
+	width = box->width;
+	height = box->height;
+	if (scroller->type == DOM_ELEMENT) {
+		x += box->padding[CSS_LEFT];
+		y += box->padding[CSS_TOP];
+		width += box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
+		height += box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
+	}
+
+	/* Succeeded: the two distances. */
+	*past_x = selecting_past((double)layout_to_px(x), (double)layout_to_px(width));
+	*past_y = selecting_past((double)layout_to_px(y), (double)layout_to_px(height));
+	return 1;
+}
+
+/*
+ * Scrolls one way (across 1: sideways; sign -1 or 1) what the pointer is past
+ * the edge of: the innermost scroller around the press that can move that way
+ * and the pointer is past, else those around it, the page last.  Returns
+ * whether one moved.
+ */
+static int
+selecting_scroll_axis(
+	struct page *page,
+	int across,
+	double sign)
+{
+	struct dom_node *node;
+	struct dom_node *scroller;
+	struct dom_element *owner;
+	double height;
+	double past_x;
+	double past_y;
+	double past;
+	int found;
+	int shown;
+	int moved;
+
+	/* From the node pressed, one scroller further out each time round. */
+	node = page->selecting.node;
+	while (node != NULL) {
+		/* The next scroller that can move this way, out from here. */
+		scroller = page_scroll_find(page, node, across ? sign : 0.0, across ? 0.0 : sign, NULL);
+		if (scroller == NULL) {
+			/* Only the page is left, which the view shows no sideways scroll of. */
+			if (across)
+				return 0;
+			height = (double)(int)layout_to_px(page->layout.viewport_height);
+			past = selecting_past(page->selecting.client_y, height);
+			if (past * sign <= 0.0)
+				return 0;
+			moved = page_scroll_own(page, 1, 0.0, past);
+			if (!moved)
+				return 0;
+
+			/* The view takes the page's scroll from here. */
+			page->scroll_requested = 1;
+			return 1;
+		}
+
+		/* It moves when the pointer is past its edge on that side. */
+		found = selecting_box_past(page, scroller, &past_x, &past_y);
+		past = 0.0;
+		if (found)
+			past = across ? past_x : past_y;
+		if (past * sign > 0.0) {
+			moved = page_scroll_move(page, scroller, across ? past : 0.0, across ? 0.0 : past, NULL);
+			return moved;
+		}
+
+		/* Out of it: the element around a scroller, or the iframe that shows a frame's document. */
+		if (scroller->type == DOM_ELEMENT) {
+			node = dom_flat_parent(scroller);
+		} else {
+			node = NULL;
+			owner = page_frame_owner(page, scroller->document, &shown);
+			if (owner != NULL)
+				node = &owner->node;
+		}
+	}
+
+	/* Nothing moves that way. */
+	return 0;
 }

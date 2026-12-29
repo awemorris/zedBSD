@@ -2045,6 +2045,27 @@ sys_recvfrom_call(
 		return result;
 	}
 
+	/* Stream receives without an address or special flags copy directly to user pages. */
+	if (socket->type == SOCK_STREAM &&
+	    socket->ops->recv_user != NULL &&
+	    args[4] == 0 &&
+	    ((int)args[3] & ~MSG_DONTWAIT) == 0) {
+		if (args[2] > SYSCALL_SOCKET_BUFFER_MAX)
+			capacity = SYSCALL_SOCKET_BUFFER_MAX;
+		else
+			capacity = (size_t)args[2];
+		error = user_range_check(args[1], capacity, HAL_SPACE_WRITE);
+		if (error != 0) {
+			result = socket_result(&reference, -error);
+			return result;
+		}
+
+		result = socket->ops->recv_user(socket, args[1], capacity,
+		    (int)socket_file_effective_flags(&reference, (int)args[3]));
+		result = socket_result(&reference, result);
+		return result;
+	}
+
 	/* Pins the outputs and allocates a bounded buffer. */
 	if (socket->type == SOCK_STREAM) {
 		if (args[2] > SYSCALL_SOCKET_BUFFER_MAX)
@@ -3414,11 +3435,39 @@ syscall_read_once(
 	intptr_t result;
 	int error;
 	int direct;
+	int from_socket;
 	size_t chunk;
 	ssize_t count;
 
 	done = 0;
 	*stop_out = 0;
+
+	/* Stream sockets pin only the queued pages after checking the bounded range. */
+	from_socket = socket_file_takes_user_reads(file);
+	if (length != 0 && from_socket) {
+		if (length > SYSCALL_SOCKET_BUFFER_MAX)
+			chunk = SYSCALL_SOCKET_BUFFER_MAX;
+		else
+			chunk = length;
+		error = user_range_check(address, chunk, HAL_SPACE_WRITE);
+		if (error != 0)
+			return -error;
+
+		error = file_io_begin(file, FILE_IO_READ, 0, 0, &io);
+		if (error != 0)
+			return -error;
+
+		io_stats_record(IO_SYSCALL_READ, chunk);
+		result = socket_file_read_user(file, address, chunk);
+		if (result >= 0 && (size_t)result < length)
+			*stop_out = 1;
+		result = file_io_complete(&io, result);
+		if (result < 0)
+			return result;
+
+		/* Succeeded: reports the bytes transferred. */
+		return result;
+	}
 
 	/* Pins the user buffer before taking any file lock. */
 	error = uaccess_pin(address, length, HAL_SPACE_WRITE, &pin);
@@ -3572,6 +3621,8 @@ syscall_read_prepared(
 			error = file_content_enter(&content, FILE_PREPARE_READ,
 						   (off_t)-1, piece);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;
@@ -3846,6 +3897,8 @@ syscall_write_prepared(
 			error = file_content_enter(&content, FILE_PREPARE_WRITE,
 						   (off_t)-1, piece);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;
@@ -4741,6 +4794,20 @@ sys_mmap_call(
 		}
 
 		/*
+		 * Rejects invalid or W|X protections before preparing a
+		 * delegated or prepared file range; ordinary files keep their
+		 * existing error order below.
+		 */
+		if (file->f_inner != NULL ||
+		    (file->f_ops != NULL && file->f_ops->prepare != NULL)) {
+			error = vm_prot((int)args[2], 0, &prot);
+			if (error != 0) {
+				(void)file_close(file);
+				return -error;
+			}
+		}
+
+		/*
 		 * Prepares the unrounded mapping range and switches to the
 		 * inner backing file.  Any shared mapping of a writable
 		 * descriptor prepares for writes so a later mprotect need not
@@ -4753,6 +4820,8 @@ sys_mmap_call(
 		error = file_content_enter(&file, prepare_how, (off_t)args[5],
 					   (size_t)args[1]);
 		if (error != 0) {
+			if (error == EAGAIN)
+				error = EIO;
 			(void)file_close(file);
 			return -error;
 		}
@@ -6056,6 +6125,8 @@ syscall_positional_prepared(
 			error = file_content_enter(&content, how, piece_offset,
 						   piece);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;
@@ -6530,6 +6601,8 @@ syscall_vector_prepared(
 			error = file_content_enter(&content, how, (off_t)-1,
 						   piece_len);
 			if (error != 0) {
+				if (error == EAGAIN)
+					error = EIO;
 				(void)file_close(content);
 				piece_result = -error;
 				break;

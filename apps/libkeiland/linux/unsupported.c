@@ -1909,6 +1909,19 @@ kl_system_machine_filesystems(
 }
 
 /* Not on Linux. */
+int
+kl_system_machine_install(
+	const struct kl_system *system,
+	struct kl_machine_install *install)
+{
+	(void)system;
+	(void)install;
+
+	/* Not on Linux. */
+	return ENOTSUP;
+}
+
+/* Not on Linux. */
 unsigned
 kl_system_machine_known(
 	const struct kl_system *system)
@@ -1975,6 +1988,21 @@ kl_system_machine_serial(
 
 	/* Not on Linux. */
 	return 0;
+}
+
+/* Not on Linux. */
+int
+kl_system_machine_time_zone(
+	const struct kl_system *system,
+	char *name,
+	size_t size)
+{
+	(void)system;
+	(void)name;
+	(void)size;
+
+	/* Not on Linux. */
+	return ENOTSUP;
 }
 
 /* Not on Linux. */

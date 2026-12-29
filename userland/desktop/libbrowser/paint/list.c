@@ -214,6 +214,19 @@ struct list_control_colors {
 	uint32_t row_active_text;
 };
 
+/* The colors of a file input's button: its ground, its frame and its label. */
+struct list_file_colors {
+	uint32_t ground;
+	uint32_t frame;
+	uint32_t label;
+};
+
+/* Those colors in the light and in the dark scheme, then the same ones disabled (at three tenths of their alpha). */
+static const struct list_file_colors list_file_palette[2][2] = {
+	{ { 0xffefefefU, 0xff767676U, 0xff000000U }, { 0xff6b6b6bU, 0xff6b6b6bU, 0xffffffffU } },
+	{ { 0x4defefefU, 0x4d767676U, 0x4d101010U }, { 0x4d6b6b6bU, 0x4d6b6b6bU, 0x4dffffffU } }
+};
+
 /* The controls' colors in the light scheme and in the dark one. */
 static const struct list_control_colors list_control_light = {
 	0xff767676U, 0xffffffffU, 0xff0075ffU, 0xffffffffU, 0xffc5c5c5U, 0xfff5f5f5U, 0xffcbcbcbU,
@@ -512,8 +525,11 @@ static int list_filter_bounds(struct list_walk *walk, size_t start, layout_unit 
 static void list_filter_unpainted(const struct layout_box *box, const float scale[2], const float offset[2], layout_unit bounds[4], int *found, int depth);
 static void list_filter_cover(layout_unit bounds[4], int *found, layout_unit left, layout_unit top, layout_unit right, layout_unit bottom);
 static void list_filter_scale(const struct layout_box *box, int layered, float scale[2], float offset[2]);
+static void list_group_lengths(struct list_walk *walk, size_t start, const struct layout_box *box, int layered);
 static void list_program_grow(struct svg_filter_program *program, const struct paint_item *group, float origin_x, float origin_y);
-static int list_program_scale(struct wb_arena *arena, struct paint_item *group, float scale_x, float scale_y);
+static int list_filter_lengths(const struct css_filter *filters, int count);
+static void list_filter_stretch(struct css_filter *filter, float scale_x, float scale_y);
+static int list_item_filters_scale(struct wb_arena *arena, struct paint_item *item, float scale_x, float scale_y);
 static struct css_filter *list_filters_copy(struct wb_arena *arena, const struct css_filter *filters, int count);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
@@ -681,6 +697,8 @@ static void list_suggest_indicator(struct list_walk *walk, const struct layout_b
     struct list_area *content);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_datetime(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static int list_file(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
+static void list_file_text(struct list_walk *walk, const struct text_font *font, const struct wb_units *units, int rtl, uint32_t color, layout_unit x, layout_unit baseline);
 static void list_calendar_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static void list_clock_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color, int *hinted);
@@ -9819,6 +9837,7 @@ list_control_text(
 	int grounded;
 	int blocked;
 	int hinted;
+	int drawn;
 	int empty;
 	int rtl;
 	int error;
@@ -9850,6 +9869,13 @@ list_control_text(
 	if (box->control == DOM_CONTROL_TEXT) {
 		input_type = list_datetime(walk, box, element, &content, &font, list_control_color(box->style));
 		if (input_type != 0)
+			return;
+	}
+
+	/* A file input draws its button and what is chosen. */
+	if (box->control == DOM_CONTROL_TEXT) {
+		drawn = list_file(walk, box, element, &content, &font, list_control_color(box->style));
+		if (drawn != 0)
 			return;
 	}
 
@@ -10375,6 +10401,109 @@ list_datetime(
 
 	/* Succeeded: the input is drawn. */
 	return 1;
+}
+
+/*
+ * Draws a file input: its button with its label, and beside it the chosen
+ * file's name or the words for none, all cut to the content box.  Returns 0
+ * when the box is not a file input (it is then drawn as a text field), and 1
+ * when it is drawn.
+ */
+static int
+list_file(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content,
+	const struct text_font *font,
+	uint32_t color)
+{
+	const struct list_file_colors *colors;
+	struct layout_file file;
+	layout_unit left;
+	layout_unit baseline;
+	layout_unit pixel;
+	int disabled;
+	int dark;
+	int pixels;
+	int rtl;
+	int error;
+
+	/* Where the layout puts everything. */
+	error = layout_control_file(walk->source != NULL ? walk->source : walk->tree, walk->text, box, &file);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0) {
+		walk->error = error;
+		return 1;
+	}
+
+	/* The button's colors, by the scheme and whether the input can be used. */
+	disabled = dom_element_disabled(element);
+	if (disabled != 0)
+		disabled = 1;
+	dark = 0;
+	if (box->style->scheme_dark)
+		dark = 1;
+	colors = &list_file_palette[disabled][dark];
+
+	/* The frame is a whole number of pixels, one at least, at the box's zoom. */
+	pixels = (int)box->style->zoom_eff;
+	if (pixels < 1)
+		pixels = 1;
+	pixel = (layout_unit)pixels * LAYOUT_UNIT;
+
+	/* Nothing shows past the content box. */
+	list_clip_rect(walk, content);
+
+	/* The button's ground, then its frame: the top and bottom whole, the sides between them. */
+	left = content->x + file.button_x;
+	list_rect(walk, left, content->y, file.button_width, file.button_height, colors->ground);
+	list_rect(walk, left, content->y, file.button_width, pixel, colors->frame);
+	list_rect(walk, left, content->y + file.button_height - pixel, file.button_width, pixel, colors->frame);
+	list_rect(walk, left, content->y + pixel, pixel, file.button_height - 2 * pixel, colors->frame);
+	list_rect(walk, left + file.button_width - pixel, content->y + pixel, pixel, file.button_height - 2 * pixel, colors->frame);
+
+	/* The label on the button and the name beside it, on one baseline. */
+	rtl = 0;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		rtl = 1;
+	baseline = content->y + file.baseline;
+	list_file_text(walk, font, &file.label, rtl, colors->label, content->x + file.label_x, baseline);
+	list_file_text(walk, font, &file.shown, rtl, color, content->x + file.shown_x, baseline);
+	list_unclip(walk);
+	layout_file_release(&file);
+
+	/* Succeeded: the input is drawn. */
+	return 1;
+}
+
+/* Draws one text of a file input at a place, its runs in the order they show for the input's direction. */
+static void
+list_file_text(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct wb_units *units,
+	int rtl,
+	uint32_t color,
+	layout_unit x,
+	layout_unit baseline)
+{
+	struct layout_units_line ordered;
+	int error;
+
+	/* Nothing to add after an error. */
+	if (walk->error != 0)
+		return;
+
+	/* The runs of the line, then their glyphs. */
+	error = layout_units_line_begin(&ordered, walk->text, font, units->data, units->length, 0, units->length, rtl);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	list_units_line(walk, &ordered, color, x, baseline);
+	layout_units_line_end(&ordered);
 }
 
 /* Draws a calendar in a square: a frame with a band at its top, and two rows of days. */
@@ -13656,6 +13785,11 @@ list_group_end(
 		return;
 	list_group_fit(walk, start, walk->list->items.count);
 
+	/* The lengths of the box's own filter are scaled as what it draws is. */
+	list_group_lengths(walk, start, box, layered);
+	if (walk->error != 0)
+		return;
+
 	/* A url()'s program is made now that what its box draws is known. */
 	programmed = 0;
 	url = box != NULL && list_filter_url(box);
@@ -13681,6 +13815,64 @@ list_group_end(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/*
+ * Gives a box's own filter group the lengths of its blurs and shadows under the scales its items are painted under
+ * (layered as list_filter_scale has it).  They are made anew from the style's values: a group opened by the loop over
+ * the layers was already scaled once by the boxes around it.
+ */
+static void
+list_group_lengths(
+	struct list_walk *walk,
+	size_t start,
+	const struct layout_box *box,
+	int layered)
+{
+	const struct css_filter *styled;
+	struct css_filter *filters;
+	struct paint_item *group;
+	float scale[2];
+	float offset[2];
+	int grouped;
+	int lengths;
+	int index;
+
+	/* Only a group a box's filter made, with a length in it. */
+	if (box == NULL)
+		return;
+	grouped = list_filter_grouped(box);
+	if (!grouped)
+		return;
+	group = wb_vector_at(&walk->list->items, start);
+	if (group->filter_count != box->style->filter_count)
+		return;
+	lengths = list_filter_lengths(box->style->filters, box->style->filter_count);
+	if (!lengths)
+		return;
+
+	/* The scales it is painted under; without one, or with one that takes a side to nothing, the lengths stay. */
+	list_filter_scale(box, layered, scale, offset);
+	if (!(scale[0] > 0.0f) || !(scale[1] > 0.0f))
+		return;
+	if (scale[0] == 1.0f && scale[1] == 1.0f)
+		return;
+
+	/* The group's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(&walk->list->arena, group->filters, group->filter_count);
+	if (filters == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	for (index = 0; index < group->filter_count; index++) {
+		styled = &box->style->filters[index];
+		filters[index].amount = styled->amount;
+		filters[index].dx = styled->dx;
+		filters[index].dy = styled->dy;
+		filters[index].blur = styled->blur;
+		list_filter_stretch(&filters[index], scale[0], scale[1]);
+	}
+	group->filters = filters;
 }
 
 /* Tells whether a box's filter has a url() and makes a group of its painting. */
@@ -14101,11 +14293,61 @@ list_program_grow(
 	svg_filter_program_seal(program);
 }
 
-/* Scales the programs of a group's filters with what they filter, into new copies in an arena; 0 or ENOMEM. */
+/* Tells whether a filter list has a function with a length, which a scale stretches: blur() or drop-shadow(). */
 static int
-list_program_scale(
+list_filter_lengths(
+	const struct css_filter *filters,
+	int count)
+{
+	int index;
+
+	/* Only those two hold lengths. */
+	for (index = 0; index < count; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR || filters[index].kind == CSS_FILTER_DROP_SHADOW)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/*
+ * Stretches the lengths of one filter function by a scale: a drop-shadow's offsets each along its axis, and a blur
+ * radius, which is one for both axes, by their geometric mean (the same whether the scales are applied at once or one
+ * after another).
+ */
+static void
+list_filter_stretch(
+	struct css_filter *filter,
+	float scale_x,
+	float scale_y)
+{
+	float mean;
+
+	/* The other functions' amounts are ratios and angles, which a scale leaves. */
+	mean = sqrtf(fabsf(scale_x * scale_y));
+	switch (filter->kind) {
+	case CSS_FILTER_BLUR:
+		filter->amount *= mean;
+		break;
+	case CSS_FILTER_DROP_SHADOW:
+		filter->dx *= scale_x;
+		filter->dy *= scale_y;
+		filter->blur *= mean;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Scales a group's or a backdrop's filters with what they filter: the lengths of its blurs and shadows and its url()s'
+ * programs, in new copies in an arena; 0 or ENOMEM.
+ */
+static int
+list_item_filters_scale(
 	struct wb_arena *arena,
-	struct paint_item *group,
+	struct paint_item *item,
 	float scale_x,
 	float scale_y)
 {
@@ -14114,10 +14356,14 @@ list_program_scale(
 	struct css_filter *filters;
 	int index;
 
-	filters = list_filters_copy(arena, group->filters, group->filter_count);
+	/* The item's list may be another's too: the lengths are written to a copy. */
+	filters = list_filters_copy(arena, item->filters, item->filter_count);
 	if (filters == NULL)
 		return ENOMEM;
-	for (index = 0; index < group->filter_count; index++) {
+
+	/* Each function, and the program a url() has. */
+	for (index = 0; index < item->filter_count; index++) {
+		list_filter_stretch(&filters[index], scale_x, scale_y);
 		if (filters[index].program == NULL)
 			continue;
 		scaled = svg_filter_program_scaled(filters[index].program, scale_x, scale_y);
@@ -14132,11 +14378,11 @@ list_program_scale(
 		free(scaled);
 		filters[index].program = own;
 	}
-	group->filters = filters;
-	group->filter_x = (layout_unit)((float)group->filter_x * scale_x);
-	group->filter_y = (layout_unit)((float)group->filter_y * scale_y);
+	item->filters = filters;
+	item->filter_x = (layout_unit)((float)item->filter_x * scale_x);
+	item->filter_y = (layout_unit)((float)item->filter_y * scale_y);
 
-	/* Succeeded: the programs are scaled. */
+	/* Succeeded: the filters are scaled. */
 	return 0;
 }
 
@@ -14340,6 +14586,8 @@ list_scale(
 	size_t index;
 	size_t glyph;
 	int corner;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* Only a box with a plain scale, about its origin in the document. */
@@ -14380,12 +14628,16 @@ list_scale(
 			item->shadow_y = shadow_y - item->y;
 		}
 
-		/* A group's filter program is scaled with what it filters. */
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
-			error = list_program_scale(&walk->list->arena, item, scale_x, scale_y);
-			if (error != 0) {
-				walk->error = error;
-				return;
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&walk->list->arena, item, scale_x, scale_y);
+				if (error != 0) {
+					walk->error = error;
+					return;
+				}
 			}
 		}
 
@@ -16647,6 +16899,8 @@ list_vt_remap(
 	size_t index;
 	float scale_x;
 	float scale_y;
+	int programmed;
+	int lengths;
 	int error;
 
 	/* The scale on each axis (a map goes through it as list_scale has it). */
@@ -16677,10 +16931,16 @@ list_vt_remap(
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
 		}
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count) && scale_x > 0.0f && scale_y > 0.0f) {
-			error = list_program_scale(&list->arena, item, scale_x, scale_y);
-			if (error != 0)
-				return error;
+
+		/* A group's and a backdrop's filter lengths and programs are scaled with what they filter. */
+		if ((item->kind == PAINT_GROUP || item->kind == PAINT_BACKDROP) && scale_x > 0.0f && scale_y > 0.0f) {
+			programmed = paint_filters_programmed(item->filters, item->filter_count);
+			lengths = list_filter_lengths(item->filters, item->filter_count);
+			if (programmed || lengths) {
+				error = list_item_filters_scale(&list->arena, item, scale_x, scale_y);
+				if (error != 0)
+					return error;
+			}
 		}
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);

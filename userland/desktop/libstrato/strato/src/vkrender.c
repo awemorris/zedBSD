@@ -101,6 +101,8 @@ struct vkrender_retired {
  */
 struct vkrender {
 	struct vkrender_ctx ctx;
+	void *host_context;
+	int (*create_surface)(void *context, VkInstance instance, VkSurfaceKHR *surface);
 	VkSurfaceKHR surface;
 	VkSwapchainKHR swapchain;
 	struct vkrender_target targets[VKRENDER_IMAGES_MAX];
@@ -130,6 +132,23 @@ struct vkrender {
 	/* Set once a suboptimal swapchain has been made again. */
 	int suboptimal_done;
 
+	/* Number of device/surface recoveries attempted in this init lifetime. */
+	int recovery_count;
+
+	/* Set when a fence wait timed out so cleanup leaves Vulkan handles intact. */
+	int hung;
+
+	/* Snapshot metadata for skipping identical frames when all layers agree. */
+	int last_shown_valid;
+	int last_screen_w;
+	int last_screen_h;
+	uint32_t last_extent_w;
+	uint32_t last_extent_h;
+	int last_view_x;
+	int last_view_y;
+	int last_view_w;
+	int last_view_h;
+
 	/* What became of the last frame. */
 	struct vkrender_frame frame;
 };
@@ -150,6 +169,9 @@ static int render_context_epoch;
 /* The one renderer of the process. */
 static struct vkrender render;
 
+/* Optional Vulkan call overrides installed by host tests. */
+static struct vkrender_ops render_ops;
+
 static int create_instance(const struct vkrender_host *host);
 static int choose_device(void);
 static int create_device(void);
@@ -161,16 +183,30 @@ static int create_targets(void);
 static void destroy_targets(void);
 static int create_offscreen(void);
 static void destroy_offscreen(void);
-static int wait_slot(struct vkrender_slot *slot);
+static int wait_slot_result(struct vkrender_slot *slot, VkResult *result_out);
+static int wait_all_slots_result(VkResult *result_out);
 static int wait_all_slots(void);
 static void poll_other_slots(void);
+static int is_device_lost(void);
+static int recover_device(void);
+static int all_layers_same(void);
+static void remember_shown_frame(void);
+static void destroy_device_objects(void);
 static int record_frame(struct vkrender_slot *slot, VkFramebuffer framebuffer);
 static int submit_surface_frame(struct vkrender_slot *slot, uint32_t image);
 static int submit_offscreen_frame(struct vkrender_slot *slot);
-static int present_frame(uint32_t image);
+static int present_frame(uint32_t image, int *lost_out);
 static int create_layers(void);
 static void destroy_layers(void);
 static uint64_t clock_us(void);
+static VkResult call_create_instance(const VkInstanceCreateInfo *info, VkInstance *out);
+static VkResult call_create_device(VkPhysicalDevice physical, const VkDeviceCreateInfo *info, VkDevice *out);
+static VkResult call_wait_for_fences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 wait_all, uint64_t timeout);
+static VkResult call_acquire_next_image(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout, VkSemaphore semaphore, VkFence fence, uint32_t *image);
+static VkResult call_queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFence fence);
+static VkResult call_queue_present(VkQueue queue, const VkPresentInfoKHR *info);
+static VkResult call_queue_wait_idle(VkQueue queue);
+static VkResult call_device_wait_idle(VkDevice device);
 
 /*
  * Makes the Vulkan objects for the caller's surface or an off-screen target.
@@ -198,6 +234,8 @@ vulkan_init(
 	if (render_context_epoch <= 0)
 		render_context_epoch = 1;
 	render.ctx.context_id = render_context_epoch;
+	render.host_context = host->context;
+	render.create_surface = host->create_surface;
 
 	/* Records logical and physical sizes; viewport fills the target by default. */
 	render.ctx.screen_w = screen_w;
@@ -288,49 +326,37 @@ vulkan_init(
 void
 vulkan_cleanup(void)
 {
-	uint32_t i;
+	VkResult wait_res;
 	int error;
+
+	/* Leaves Vulkan objects untouched after a GPU hang so exit reclaims them. */
+	if (render.hung != 0)
+		return;
 
 	/* Releases device-owned resources once no submitted frame remains in flight. */
 	if (render.ctx.device != VK_NULL_HANDLE) {
 		/* A hung GPU keeps its objects so the kernel reclaims them on exit. */
-		error = wait_all_slots();
-		if (error != 0)
+		wait_res = VK_SUCCESS;
+		error = wait_all_slots_result(&wait_res);
+		if (error != 0 && wait_res == VK_TIMEOUT) {
+			render.hung = 1;
 			return;
+		}
 
-		/* Waits for any pending presentation before destroying semaphores. */
-		(void)vkDeviceWaitIdle(render.ctx.device);
+		/* Waits for any pending presentation unless the device is already lost. */
+		if (error == 0)
+			(void)call_device_wait_idle(render.ctx.device);
 
-		/* Reaps every retired resource now that the GPU is idle. */
-		render.ctx.done_serial = render.ctx.submit_serial;
+		/* Reaps every retired resource now that the GPU is idle or lost. */
+		render.ctx.done_serial = UINT64_MAX;
 		vkrender_reap();
 		free(render.retired);
 		render.retired = NULL;
 		render.retired_count = 0U;
 		render.retired_cap = 0U;
 
-		/* Tears down rendering layers before destroying the pass and device. */
-		destroy_layers();
-
-		/* Destroys swapchain or off-screen targets. */
-		destroy_targets();
-		if (render.swapchain != VK_NULL_HANDLE)
-			vkDestroySwapchainKHR(render.ctx.device, render.swapchain, NULL);
-		destroy_offscreen();
-
-		/* Destroys per-slot command pools and synchronization objects. */
-		for (i = 0U; i < VKRENDER_FRAMES; i++) {
-			if (render.slots[i].acquired != VK_NULL_HANDLE)
-				vkDestroySemaphore(render.ctx.device, render.slots[i].acquired, NULL);
-			if (render.slots[i].fence != VK_NULL_HANDLE)
-				vkDestroyFence(render.ctx.device, render.slots[i].fence, NULL);
-			if (render.slots[i].pool != VK_NULL_HANDLE)
-				vkDestroyCommandPool(render.ctx.device, render.slots[i].pool, NULL);
-		}
-
-		if (render.ctx.pass != VK_NULL_HANDLE)
-			vkDestroyRenderPass(render.ctx.device, render.ctx.pass, NULL);
-		vkDestroyDevice(render.ctx.device, NULL);
+		/* Tears down rendering layers and device objects. */
+		destroy_device_objects();
 	} else {
 		/* Frees CPU-side retirement array if cleanup ran after a partial init. */
 		free(render.retired);
@@ -360,6 +386,7 @@ vulkan_resize(
 	render.ctx.pixel_h = pixel_h;
 	render.stale = 1;
 	render.suboptimal_done = 0;
+	render.last_shown_valid = 0;
 
 	/* Succeeded: the size is taken. */
 	return 0;
@@ -375,6 +402,13 @@ vulkan_set_viewport(
 	int w,
 	int h)
 {
+	/* Invalidates the remembered frame only when the viewport rectangle changes. */
+	if (x != render.ctx.view_x ||
+	    y != render.ctx.view_y ||
+	    w != render.ctx.view_w ||
+	    h != render.ctx.view_h)
+		render.last_shown_valid = 0;
+
 	render.ctx.view_x = x;
 	render.ctx.view_y = y;
 	render.ctx.view_w = w;
@@ -388,18 +422,32 @@ int
 vulkan_begin(void)
 {
 	struct vkrender_slot *slot;
+	VkResult wait_res;
 	size_t i;
 	int error;
 
-	/* Nothing is drawn without a device. */
-	if (render.ctx.device == VK_NULL_HANDLE)
-		return EINVAL;
+	/* Refuses to draw without a device or after a GPU hang. */
+	if (render.ctx.device == VK_NULL_HANDLE || render.hung != 0)
+		return render.hung != 0 ? EIO : EINVAL;
 
 	/* Waits for the previous submission on this slot before reusing its buffers. */
 	slot = &render.slots[render.ctx.frame_index];
-	error = wait_slot(slot);
-	if (error != 0)
-		return error;
+	wait_res = VK_SUCCESS;
+	error = wait_slot_result(slot, &wait_res);
+	if (error != 0) {
+		render.last_shown_valid = 0;
+		if (wait_res == VK_TIMEOUT) {
+			render.hung = 1;
+			return EIO;
+		}
+		if (wait_res == VK_ERROR_DEVICE_LOST || is_device_lost() != 0) {
+			error = recover_device();
+			if (error != 0)
+				return error;
+		} else {
+			return EIO;
+		}
+	}
 
 	/* Checks whether the other slot has finished without blocking on it. */
 	poll_other_slots();
@@ -409,26 +457,49 @@ vulkan_begin(void)
 
 	/* Recreates the swapchain or off-screen target after a resize or out-of-date. */
 	if (render.stale != 0) {
-		error = wait_all_slots();
-		if (error != 0)
-			return error;
-		vkrender_reap();
-
-		render.stale = 0;
-		if (render.ctx.offscreen == 0) {
-			error = create_swapchain();
-		} else {
-			error = create_offscreen();
-		}
-		if (error != 0)
-			return error;
-
-		/* Notifies each layer of the new target dimensions. */
-		for (i = 0U; i < VKRENDER_LAYER_COUNT; i++) {
-			if (render_layers[i]->resize != NULL) {
-				error = render_layers[i]->resize(&render.ctx, render.ctx.extent.width, render.ctx.extent.height);
+		render.last_shown_valid = 0;
+		wait_res = VK_SUCCESS;
+		error = wait_all_slots_result(&wait_res);
+		if (error != 0) {
+			if (wait_res == VK_TIMEOUT) {
+				render.hung = 1;
+				return EIO;
+			}
+			if (wait_res == VK_ERROR_DEVICE_LOST || is_device_lost() != 0) {
+				error = recover_device();
 				if (error != 0)
 					return error;
+			} else {
+				return EIO;
+			}
+		} else {
+			vkrender_reap();
+
+			render.stale = 0;
+			if (render.ctx.offscreen == 0) {
+				error = create_swapchain();
+			} else {
+				error = create_offscreen();
+			}
+			if (error != 0) {
+				if (is_device_lost() != 0) {
+					error = recover_device();
+					if (error != 0)
+						return error;
+				} else {
+					return error;
+				}
+			} else {
+				/* Notifies each layer of the new target dimensions. */
+				for (i = 0U; i < VKRENDER_LAYER_COUNT; i++) {
+					if (render_layers[i]->resize != NULL) {
+						error = render_layers[i]->resize(&render.ctx,
+										 render.ctx.extent.width,
+										 render.ctx.extent.height);
+						if (error != 0)
+							return error;
+					}
+				}
 			}
 		}
 	}
@@ -460,6 +531,7 @@ vulkan_end(void)
 	uint64_t before;
 	uint32_t image;
 	size_t i;
+	int lost;
 	int error;
 
 	/* Marks the end of draw collection and defaults the report to dropped. */
@@ -467,11 +539,35 @@ vulkan_end(void)
 	memset(&render.frame, 0, sizeof(render.frame));
 	render.frame.outcome = VKRENDER_DROPPED;
 
+	/* Refuses to proceed after a GPU hang. */
+	if (render.hung != 0 || render.ctx.device == VK_NULL_HANDLE)
+		return EIO;
+
 	/* A zero-sized target has nothing to render into. */
-	if (render.ctx.offscreen == 0 && render.swapchain == VK_NULL_HANDLE)
+	if (render.ctx.offscreen == 0 && render.swapchain == VK_NULL_HANDLE) {
+		render.last_shown_valid = 0;
 		return 0;
-	if (render.ctx.offscreen != 0 && render.offscreen_image == VK_NULL_HANDLE)
+	}
+	if (render.ctx.offscreen != 0 && render.offscreen_image == VK_NULL_HANDLE) {
+		render.last_shown_valid = 0;
 		return 0;
+	}
+
+	/* Skips GPU work when all layers match the last cleanly presented frame. */
+	if (render.last_shown_valid != 0 &&
+	    render.stale == 0 &&
+	    render.ctx.screen_w == render.last_screen_w &&
+	    render.ctx.screen_h == render.last_screen_h &&
+	    render.ctx.extent.width == render.last_extent_w &&
+	    render.ctx.extent.height == render.last_extent_h &&
+	    render.ctx.view_x == render.last_view_x &&
+	    render.ctx.view_y == render.last_view_y &&
+	    render.ctx.view_w == render.last_view_w &&
+	    render.ctx.view_h == render.last_view_h &&
+	    all_layers_same() != 0) {
+		render.frame.outcome = VKRENDER_SKIPPED;
+		return 0;
+	}
 
 	slot = &render.slots[render.ctx.frame_index];
 	image = 0U;
@@ -479,26 +575,34 @@ vulkan_end(void)
 	/* Acquires the next swapchain image when drawing on-screen. */
 	if (render.ctx.offscreen == 0) {
 		before = clock_us();
-		result = vkAcquireNextImageKHR(render.ctx.device,
-					       render.swapchain,
-					       VKRENDER_ACQUIRE_TIMEOUT,
-					       slot->acquired,
-					       VK_NULL_HANDLE,
-					       &image);
+		result = call_acquire_next_image(render.ctx.device,
+						 render.swapchain,
+						 VKRENDER_ACQUIRE_TIMEOUT,
+						 slot->acquired,
+						 VK_NULL_HANDLE,
+						 &image);
 		render.frame.acquire_us = (uint32_t)(clock_us() - before);
 		if (result == VK_TIMEOUT || result == VK_NOT_READY) {
 			render.frame.timed_out = true;
+			render.last_shown_valid = 0;
 			return 0;
 		}
 
 		/* A stale swapchain is rebuilt at the next vulkan_begin(). */
 		if (result == VK_ERROR_OUT_OF_DATE_KHR) {
 			render.stale = 1;
+			render.last_shown_valid = 0;
 			return 0;
 		}
 
-		if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+		if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+			render.last_shown_valid = 0;
+			if (result == VK_ERROR_DEVICE_LOST ||
+			    result == VK_ERROR_SURFACE_LOST_KHR ||
+			    is_device_lost() != 0)
+				return recover_device();
 			return EIO;
+		}
 
 		framebuffer = render.targets[image].framebuffer;
 	} else {
@@ -507,8 +611,12 @@ vulkan_end(void)
 
 	/* Records texture copies and all layer draws into the slot's command buffer. */
 	error = record_frame(slot, framebuffer);
-	if (error != 0)
+	if (error != 0) {
+		render.last_shown_valid = 0;
+		if (is_device_lost() != 0)
+			return recover_device();
 		return error;
+	}
 
 	/* Submits the recorded frame to the graphics queue. */
 	if (render.ctx.offscreen == 0) {
@@ -522,20 +630,30 @@ vulkan_end(void)
 		if (render_layers[i]->commit != NULL)
 			render_layers[i]->commit(&render.ctx, error == 0);
 	}
-	if (error != 0)
-		return error;
+
+	/* Any submission failure enters recovery because the fence and semaphore state is broken. */
+	if (error != 0) {
+		render.last_shown_valid = 0;
+		return recover_device();
+	}
 
 	/* Off-screen frames are complete as soon as the submission is accepted. */
 	if (render.ctx.offscreen != 0) {
 		render.frame.outcome = VKRENDER_SHOWN;
 		render.offscreen_drawn = 1;
+		remember_shown_frame();
 		return 0;
 	}
 
 	/* Presents the swapchain image to the compositor. */
-	error = present_frame(image);
-	if (error != 0)
+	lost = 0;
+	error = present_frame(image, &lost);
+	if (error != 0) {
+		render.last_shown_valid = 0;
+		if (lost != 0)
+			return recover_device();
 		return error;
+	}
 
 	/* Succeeded: the frame is on its way to the screen. */
 	return 0;
@@ -569,7 +687,9 @@ vulkan_read_pixels(
 	size_t bytes;
 	int error;
 
-	/* Rejects uninitialized renderer or surface mode. */
+	/* Rejects uninitialized renderer, hung state, or surface mode. */
+	if (render.hung != 0)
+		return EIO;
 	if (render.ctx.device == VK_NULL_HANDLE)
 		return EINVAL;
 	if (render.ctx.offscreen == 0)
@@ -622,11 +742,11 @@ vulkan_read_pixels(
 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submit.commandBufferCount = 1U;
 	submit.pCommandBuffers = &slot->command;
-	result = vkQueueSubmit(render.ctx.queue, 1U, &submit, slot->fence);
+	result = call_queue_submit(render.ctx.queue, 1U, &submit, slot->fence);
 	if (result != VK_SUCCESS)
 		return EIO;
 
-	result = vkWaitForFences(render.ctx.device, 1U, &slot->fence, VK_TRUE, VKRENDER_FENCE_TIMEOUT);
+	result = call_wait_for_fences(render.ctx.device, 1U, &slot->fence, VK_TRUE, VKRENDER_FENCE_TIMEOUT);
 	if (result != VK_SUCCESS)
 		return EIO;
 
@@ -636,6 +756,23 @@ vulkan_read_pixels(
 
 	/* Succeeded: pixels reflect the last off-screen frame. */
 	return 0;
+}
+
+/*
+ * Installs replaceable Vulkan entry points for host fault-injection tests.
+ *
+ * Passing NULL clears all overrides back to the real Vulkan functions.
+ */
+void
+vkrender_set_ops(
+	const struct vkrender_ops *ops)
+{
+	if (ops == NULL) {
+		memset(&render_ops, 0, sizeof(render_ops));
+		return;
+	}
+
+	render_ops = *ops;
 }
 
 /*
@@ -771,7 +908,7 @@ create_instance(
 	info.pApplicationInfo = &application;
 	info.enabledExtensionCount = host->extension_count;
 	info.ppEnabledExtensionNames = host->extensions;
-	result = vkCreateInstance(&info, NULL, &render.ctx.instance);
+	result = call_create_instance(&info, &render.ctx.instance);
 	if (result != VK_SUCCESS)
 		return EIO;
 
@@ -857,7 +994,7 @@ create_device(void)
 		info.enabledExtensionCount = 1U;
 		info.ppEnabledExtensionNames = extensions;
 	}
-	result = vkCreateDevice(render.ctx.physical, &info, NULL, &render.ctx.device);
+	result = call_create_device(render.ctx.physical, &info, &render.ctx.device);
 	if (result != VK_SUCCESS)
 		return EIO;
 
@@ -1067,7 +1204,7 @@ create_swapchain(void)
 	 * swapchain targets.
 	 */
 	if (render.target_count != 0U) {
-		result = vkQueueWaitIdle(render.ctx.queue);
+		result = call_queue_wait_idle(render.ctx.queue);
 		if (result != VK_SUCCESS)
 			return EIO;
 	}
@@ -1367,18 +1504,22 @@ destroy_offscreen(void)
 	render.offscreen_drawn = 0;
 }
 
-/* Waits up to the timeout until the given slot's submitted frame completes. */
+/* Waits up to the timeout until the given slot's submitted frame completes, reporting the VkResult. */
 static int
-wait_slot(
-	struct vkrender_slot *slot)
+wait_slot_result(
+	struct vkrender_slot *slot,
+	VkResult *result_out)
 {
 	VkResult result;
+
+	*result_out = VK_SUCCESS;
 
 	/* Nothing was submitted on this slot since it was last waited. */
 	if (slot->submitted == 0)
 		return 0;
 
-	result = vkWaitForFences(render.ctx.device, 1U, &slot->fence, VK_TRUE, VKRENDER_FENCE_TIMEOUT);
+	result = call_wait_for_fences(render.ctx.device, 1U, &slot->fence, VK_TRUE, VKRENDER_FENCE_TIMEOUT);
+	*result_out = result;
 	if (result != VK_SUCCESS)
 		return EIO;
 
@@ -1390,20 +1531,242 @@ wait_slot(
 	return 0;
 }
 
-/* Waits for all submitted slots across the ring. */
+/* Waits for all submitted slots across the ring and records the failing VkResult if any. */
 static int
-wait_all_slots(void)
+wait_all_slots_result(
+	VkResult *result_out)
 {
 	uint32_t i;
 	int error;
 
+	*result_out = VK_SUCCESS;
 	for (i = 0U; i < VKRENDER_FRAMES; i++) {
-		error = wait_slot(&render.slots[i]);
+		error = wait_slot_result(&render.slots[i], result_out);
 		if (error != 0)
 			return error;
 	}
 
 	return 0;
+}
+
+/* Waits for all submitted slots across the ring. */
+static int
+wait_all_slots(void)
+{
+	VkResult wait_res;
+
+	return wait_all_slots_result(&wait_res);
+}
+
+/* Checks whether the device has been lost by waiting on the queue. */
+static int
+is_device_lost(void)
+{
+	VkResult result;
+
+	if (render.ctx.device == VK_NULL_HANDLE || render.ctx.queue == VK_NULL_HANDLE)
+		return 0;
+
+	result = call_queue_wait_idle(render.ctx.queue);
+	if (result == VK_ERROR_DEVICE_LOST)
+		return 1;
+
+	return 0;
+}
+
+/* Tears down device-owned objects while keeping the instance and CPU retirement array. */
+static void
+destroy_device_objects(void)
+{
+	uint32_t i;
+
+	destroy_layers();
+
+	destroy_targets();
+	if (render.swapchain != VK_NULL_HANDLE) {
+		vkDestroySwapchainKHR(render.ctx.device, render.swapchain, NULL);
+		render.swapchain = VK_NULL_HANDLE;
+	}
+	destroy_offscreen();
+
+	for (i = 0U; i < VKRENDER_FRAMES; i++) {
+		if (render.slots[i].acquired != VK_NULL_HANDLE)
+			vkDestroySemaphore(render.ctx.device, render.slots[i].acquired, NULL);
+		if (render.slots[i].fence != VK_NULL_HANDLE)
+			vkDestroyFence(render.ctx.device, render.slots[i].fence, NULL);
+		if (render.slots[i].pool != VK_NULL_HANDLE)
+			vkDestroyCommandPool(render.ctx.device, render.slots[i].pool, NULL);
+		memset(&render.slots[i], 0, sizeof(render.slots[i]));
+	}
+
+	if (render.ctx.pass != VK_NULL_HANDLE) {
+		vkDestroyRenderPass(render.ctx.device, render.ctx.pass, NULL);
+		render.ctx.pass = VK_NULL_HANDLE;
+	}
+
+	vkDestroyDevice(render.ctx.device, NULL);
+	render.ctx.device = VK_NULL_HANDLE;
+	render.ctx.physical = VK_NULL_HANDLE;
+	render.ctx.queue = VK_NULL_HANDLE;
+}
+
+/*
+ * Rebuilds surface and device after a lost device/surface or failed submit.
+ *
+ * Allowed once per renderer init lifetime; a second failure returns EIO.
+ */
+static int
+recover_device(void)
+{
+	VkResult wait_res;
+	uint64_t saved_frame_serial;
+	size_t i;
+	int error;
+
+	render.last_shown_valid = 0;
+
+	/* Gives up permanently once one recovery has already been used. */
+	if (render.recovery_count >= 1)
+		return EIO;
+
+	render.recovery_count++;
+	saved_frame_serial = render.ctx.frame_serial;
+
+	/* Drains any other in-flight slot before destroying the old device. */
+	if (render.ctx.device != VK_NULL_HANDLE) {
+		wait_res = VK_SUCCESS;
+		error = wait_all_slots_result(&wait_res);
+		if (error != 0 && wait_res == VK_TIMEOUT) {
+			render.hung = 1;
+			return EIO;
+		}
+		if (is_device_lost() == 0)
+			(void)call_device_wait_idle(render.ctx.device);
+
+		/* Reaps all retired handles tied to the dying device. */
+		render.ctx.done_serial = UINT64_MAX;
+		vkrender_reap();
+
+		/* Notifies layers of device loss before tearing down the device. */
+		for (i = VKRENDER_LAYER_COUNT; i > 0U; i--) {
+			if (render_layers[i - 1U]->lost != NULL)
+				render_layers[i - 1U]->lost(&render.ctx);
+		}
+
+		destroy_device_objects();
+	}
+
+	/* Drops the old surface so recovery rebuilds cleanly from the surface up. */
+	if (render.surface != VK_NULL_HANDLE) {
+		vkDestroySurfaceKHR(render.ctx.instance, render.surface, NULL);
+		render.surface = VK_NULL_HANDLE;
+	}
+
+	/* Advances the context epoch so all cached textures re-upload on the new device. */
+	render_context_epoch++;
+	if (render_context_epoch <= 0)
+		render_context_epoch = 1;
+	render.ctx.context_id = render_context_epoch;
+	render.ctx.frame_index = 0U;
+	render.ctx.frame_serial = saved_frame_serial;
+	render.ctx.submit_serial = 0U;
+	render.ctx.done_serial = 0U;
+	render.stale = 0;
+	render.suboptimal_done = 0;
+
+	/* Re-creates the surface when rendering on-screen. */
+	if (render.ctx.offscreen == 0) {
+		if (render.create_surface == NULL) {
+			vulkan_cleanup();
+			return EIO;
+		}
+		error = render.create_surface(render.host_context, render.ctx.instance, &render.surface);
+		if (error != 0) {
+			vulkan_cleanup();
+			return EIO;
+		}
+	}
+
+	/* Re-selects the physical device and creates a fresh logical device and targets. */
+	error = choose_device();
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	error = create_device();
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	error = choose_format();
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	error = create_pass();
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	error = create_commands();
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	if (render.ctx.offscreen == 0) {
+		error = create_swapchain();
+	} else {
+		error = create_offscreen();
+	}
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	error = create_layers();
+	if (error != 0) {
+		vulkan_cleanup();
+		return EIO;
+	}
+
+	/* Succeeded: the frame that failed was dropped and the next frame can draw. */
+	return 0;
+}
+
+/* Returns non-zero only when every layer reports the current frame matches the previous shown frame. */
+static int
+all_layers_same(void)
+{
+	size_t i;
+
+	for (i = 0U; i < VKRENDER_LAYER_COUNT; i++) {
+		if (render_layers[i]->same == NULL)
+			return 0;
+		if (render_layers[i]->same(&render.ctx) == 0)
+			return 0;
+	}
+
+	return 1;
+}
+
+/* Saves viewport and size metadata after a frame is cleanly presented or drawn off-screen. */
+static void
+remember_shown_frame(void)
+{
+	render.last_shown_valid = 1;
+	render.last_screen_w = render.ctx.screen_w;
+	render.last_screen_h = render.ctx.screen_h;
+	render.last_extent_w = render.ctx.extent.width;
+	render.last_extent_h = render.ctx.extent.height;
+	render.last_view_x = render.ctx.view_x;
+	render.last_view_y = render.ctx.view_y;
+	render.last_view_w = render.ctx.view_w;
+	render.last_view_h = render.ctx.view_h;
 }
 
 /* Checks non-current slots without waiting so completed retirements are reaped promptly. */
@@ -1510,7 +1873,7 @@ submit_surface_frame(
 	submit.pCommandBuffers = &slot->command;
 	submit.signalSemaphoreCount = 1U;
 	submit.pSignalSemaphores = &render.targets[image].rendered;
-	result = vkQueueSubmit(render.ctx.queue, 1U, &submit, slot->fence);
+	result = call_queue_submit(render.ctx.queue, 1U, &submit, slot->fence);
 	if (result != VK_SUCCESS)
 		return EIO;
 
@@ -1539,7 +1902,7 @@ submit_offscreen_frame(
 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
 	submit.commandBufferCount = 1U;
 	submit.pCommandBuffers = &slot->command;
-	result = vkQueueSubmit(render.ctx.queue, 1U, &submit, slot->fence);
+	result = call_queue_submit(render.ctx.queue, 1U, &submit, slot->fence);
 	if (result != VK_SUCCESS)
 		return EIO;
 
@@ -1555,11 +1918,14 @@ submit_offscreen_frame(
 /* Presents the image once it is drawn. */
 static int
 present_frame(
-	uint32_t image)
+	uint32_t image,
+	int *lost_out)
 {
 	VkPresentInfoKHR info;
 	VkResult result;
 	uint64_t before;
+
+	*lost_out = 0;
 
 	memset(&info, 0, sizeof(info));
 	info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -1569,18 +1935,20 @@ present_frame(
 	info.pSwapchains = &render.swapchain;
 	info.pImageIndices = &image;
 	before = clock_us();
-	result = vkQueuePresentKHR(render.ctx.queue, &info);
+	result = call_queue_present(render.ctx.queue, &info);
 	render.frame.present_us = (uint32_t)(clock_us() - before);
 
 	/* A chain the surface has moved past is made again before the next frame. */
 	if (result == VK_ERROR_OUT_OF_DATE_KHR) {
 		render.stale = 1;
+		render.last_shown_valid = 0;
 		return 0;
 	}
 
-	/* A suboptimal chain is made again once; the image was shown. */
+	/* A suboptimal chain is made again once; the image was shown and invalidates frame skip. */
 	if (result == VK_SUBOPTIMAL_KHR) {
 		render.frame.outcome = VKRENDER_SHOWN;
+		render.last_shown_valid = 0;
 		if (render.suboptimal_done == 0) {
 			render.suboptimal_done = 1;
 			render.stale = 1;
@@ -1588,10 +1956,17 @@ present_frame(
 		return 0;
 	}
 
-	if (result != VK_SUCCESS)
+	if (result != VK_SUCCESS) {
+		render.last_shown_valid = 0;
+		if (result == VK_ERROR_DEVICE_LOST ||
+		    result == VK_ERROR_SURFACE_LOST_KHR ||
+		    is_device_lost() != 0)
+			*lost_out = 1;
 		return EIO;
+	}
 
 	render.frame.outcome = VKRENDER_SHOWN;
+	remember_shown_frame();
 
 	/* Succeeded: the image is on its way to the screen. */
 	return 0;
@@ -1637,4 +2012,108 @@ clock_us(void)
 
 	/* The time in microseconds. */
 	return (uint64_t)now.tv_sec * 1000000U + (uint64_t)(now.tv_nsec / 1000);
+}
+
+/* Calls vkCreateInstance or the installed test override. */
+static VkResult
+call_create_instance(
+	const VkInstanceCreateInfo *info,
+	VkInstance *out)
+{
+	if (render_ops.create_instance != NULL)
+		return render_ops.create_instance(info, NULL, out);
+
+	return vkCreateInstance(info, NULL, out);
+}
+
+/* Calls vkCreateDevice or the installed test override. */
+static VkResult
+call_create_device(
+	VkPhysicalDevice physical,
+	const VkDeviceCreateInfo *info,
+	VkDevice *out)
+{
+	if (render_ops.create_device != NULL)
+		return render_ops.create_device(physical, info, NULL, out);
+
+	return vkCreateDevice(physical, info, NULL, out);
+}
+
+/* Calls vkWaitForFences or the installed test override. */
+static VkResult
+call_wait_for_fences(
+	VkDevice device,
+	uint32_t count,
+	const VkFence *fences,
+	VkBool32 wait_all,
+	uint64_t timeout)
+{
+	if (render_ops.wait_for_fences != NULL)
+		return render_ops.wait_for_fences(device, count, fences, wait_all, timeout);
+
+	return vkWaitForFences(device, count, fences, wait_all, timeout);
+}
+
+/* Calls vkAcquireNextImageKHR or the installed test override. */
+static VkResult
+call_acquire_next_image(
+	VkDevice device,
+	VkSwapchainKHR swapchain,
+	uint64_t timeout,
+	VkSemaphore semaphore,
+	VkFence fence,
+	uint32_t *image)
+{
+	if (render_ops.acquire_next_image != NULL)
+		return render_ops.acquire_next_image(device, swapchain, timeout, semaphore, fence, image);
+
+	return vkAcquireNextImageKHR(device, swapchain, timeout, semaphore, fence, image);
+}
+
+/* Calls vkQueueSubmit or the installed test override. */
+static VkResult
+call_queue_submit(
+	VkQueue queue,
+	uint32_t count,
+	const VkSubmitInfo *submits,
+	VkFence fence)
+{
+	if (render_ops.queue_submit != NULL)
+		return render_ops.queue_submit(queue, count, submits, fence);
+
+	return vkQueueSubmit(queue, count, submits, fence);
+}
+
+/* Calls vkQueuePresentKHR or the installed test override. */
+static VkResult
+call_queue_present(
+	VkQueue queue,
+	const VkPresentInfoKHR *info)
+{
+	if (render_ops.queue_present != NULL)
+		return render_ops.queue_present(queue, info);
+
+	return vkQueuePresentKHR(queue, info);
+}
+
+/* Calls vkQueueWaitIdle or the installed test override. */
+static VkResult
+call_queue_wait_idle(
+	VkQueue queue)
+{
+	if (render_ops.queue_wait_idle != NULL)
+		return render_ops.queue_wait_idle(queue);
+
+	return vkQueueWaitIdle(queue);
+}
+
+/* Calls vkDeviceWaitIdle or the installed test override. */
+static VkResult
+call_device_wait_idle(
+	VkDevice device)
+{
+	if (render_ops.device_wait_idle != NULL)
+		return render_ops.device_wait_idle(device);
+
+	return vkDeviceWaitIdle(device);
 }

@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
-/* Copies of the records of the program's authenticators (view/authenticate.h). */
+/* Copies of the records of the program's authenticators and file chooser (view/authenticate.h). */
 
 #include "view/authenticate.h"
 
@@ -180,5 +180,60 @@ view_authenticator_result_copy(
 	block.base = (unsigned char *)copy;
 	block.used = 0;
 	(void)authenticate_result_fill(&block, result, copy);
+	return copy;
+}
+
+/* Copies a request for files, with its extensions, in one block; NULL when memory is short. */
+struct browser_file_request *
+view_file_request_copy(
+	const struct browser_file_request *request)
+{
+	struct authenticate_block block;
+	struct browser_file_request *copy;
+
+	/* The size: the record, then the text. */
+	block.base = NULL;
+	block.used = sizeof(*copy);
+	(void)authenticate_text(&block, request->extensions);
+	copy = malloc(block.used);
+	if (copy == NULL)
+		return NULL;
+
+	/* The record, and the text after it. */
+	*copy = *request;
+	block.base = (unsigned char *)copy;
+	block.used = sizeof(*copy);
+	copy->extensions = authenticate_text(&block, request->extensions);
+
+	/* Succeeded: the copy. */
+	return copy;
+}
+
+/* Copies the paths of an answer (at least one) and their array, in one block; NULL when memory is short. */
+const char **
+view_file_paths_copy(
+	const char *const *paths,
+	size_t count)
+{
+	struct authenticate_block block;
+	const char **copy;
+	size_t index;
+
+	/* The size: the array, then each path. */
+	block.base = NULL;
+	block.used = count * sizeof(*copy);
+	for (index = 0; index < count; index++)
+		(void)authenticate_text(&block, paths[index]);
+	copy = malloc(block.used);
+	if (copy == NULL)
+		return NULL;
+
+	/* The paths, after the array that names them. */
+	block.base = (unsigned char *)copy;
+	block.used = count * sizeof(*copy);
+	for (index = 0; index < count; index++)
+		copy[index] = authenticate_text(&block, paths[index]);
+
+	/* Succeeded: the copy. */
 	return copy;
 }

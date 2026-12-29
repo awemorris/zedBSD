@@ -78,6 +78,7 @@ static void back_to_reading(struct skk_frame *frame);
 static void frame_clear(struct skk_frame *frame);
 static size_t lookup_key(const struct skk_frame *frame, char *key, size_t size);
 static void learn(struct skk_state *state, const struct skk_frame *frame, const char *word, size_t length);
+static const char *learned_form(const struct ja_user *user, const char *key, size_t key_length, const char *word, size_t length);
 static bool composing(const struct skk_state *state);
 static void learning_settle(struct skk_state *state);
 static bool text_append(char *buffer, size_t size, size_t *length, const char *text, size_t text_length);
@@ -971,10 +972,12 @@ collect(
 	if (state->user_open)
 		learned = ja_user_find(&state->user, key, key_length);
 
-	/* Added in the user's order. */
+	/* Added in the user's order, without the notes (a note alone is empty, and not added). */
 	if (learned != NULL) {
-		for (i = 0; i < learned->candidate_count; i++)
-			add_candidate(frame, learned->candidates[i], strlen(learned->candidates[i]));
+		for (i = 0; i < learned->candidate_count; i++) {
+			length = strcspn(learned->candidates[i], ";");
+			add_candidate(frame, learned->candidates[i], length);
+		}
 	}
 
 	/* Each dictionary's, in order. */
@@ -1333,6 +1336,7 @@ learn(
 {
 	char key[SKK_TEXT_MAX + 2U];
 	char copy[IME_CANDIDATE_MAX];
+	const char *held;
 	size_t key_length;
 	int error;
 
@@ -1345,10 +1349,47 @@ learn(
 	memcpy(copy, word, length);
 	copy[length] = '\0';
 
-	/* Learned; saved later. */
-	error = ja_user_learn(&state->user, key, key_length, copy, NULL);
+	/* Learned as the entry already holds it, so that a note stays with its word; saved later. */
+	held = learned_form(&state->user, key, key_length, copy, length);
+	error = ja_user_learn(&state->user, key, key_length, held, NULL);
 	if (error == 0)
 		state->user_unsaved = true;
+}
+
+/*
+ * Gives the form of a word that the reading's learned entry holds (the first
+ * whose part before the note is the word), or the word itself.
+ */
+static const char *
+learned_form(
+	const struct ja_user *user,
+	const char *key,
+	size_t key_length,
+	const char *word,
+	size_t length)
+{
+	const struct ja_user_entry *entry;
+	size_t held_length;
+	size_t i;
+	int differs;
+
+	/* Nothing held for the reading. */
+	entry = ja_user_find(user, key, key_length);
+	if (entry == NULL)
+		return word;
+
+	/* The first candidate with the same word. */
+	for (i = 0; i < entry->candidate_count; i++) {
+		held_length = strcspn(entry->candidates[i], ";");
+		if (held_length != length)
+			continue;
+		differs = memcmp(entry->candidates[i], word, length);
+		if (differs == 0)
+			return entry->candidates[i];
+	}
+
+	/* A word the entry does not hold yet. */
+	return word;
 }
 
 /*
