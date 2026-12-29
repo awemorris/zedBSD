@@ -276,6 +276,15 @@ shell_drag_forget(
 	memset(drag, 0, sizeof(*drag));
 }
 
+/* The URLs a drop left for the window to open (internal.h). */
+char *
+shell_drag_take_urls(
+	struct shell_drag *drag)
+{
+	(void)drag;
+	return NULL;
+}
+
 /* The files a dropped list names (internal.h). */
 int
 shell_drag_paths(

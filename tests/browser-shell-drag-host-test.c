@@ -94,8 +94,12 @@ static void test_reads(void);
 static void test_views(void);
 static void test_paths(void);
 static void test_files(void);
+static void open_drop(struct shell_drag *drag, struct browser_view *under, int pressed, unsigned answer);
 static void expect_paths(const char *list, const char *wanted, const char *what);
 static void offer_list(const char *list);
+static void offer_urls(const char *list);
+static void test_open(void);
+static void check_urls(struct shell_drag *drag, const char *wanted, const char *what);
 static void offer_text(void);
 static void read_type(const char *type, const char *data, int error);
 static void reset_reads(void);
@@ -840,6 +844,142 @@ offer_list(
 	read_type("text/uri-list", list, 0);
 }
 
+/* A drag from outside that offers a list of URLs alone. */
+static void
+offer_urls(
+	const char *list)
+{
+	reset_reads();
+	fake_types[0] = "text/uri-list";
+	fake_type_count = 1U;
+	if (list != NULL)
+		read_type("text/uri-list", list, 0);
+}
+
+/* Compares the URLs a drop left to open, joined with "|", and frees them. */
+static void
+check_urls(
+	struct shell_drag *drag,
+	const char *wanted,
+	const char *what)
+{
+	char joined[1024];
+	char *urls;
+	const char *url;
+	size_t used;
+
+	joined[0] = '\0';
+	urls = shell_drag_take_urls(drag);
+	used = 0U;
+	for (url = urls; url != NULL && *url != '\0'; url += strlen(url) + 1U) {
+		snprintf(joined + used, sizeof(joined) - used, "%s%s", used == 0U ? "" : "|", url);
+		used = strlen(joined);
+	}
+	free(urls);
+	check(strcmp(joined, wanted) == 0, what);
+	if (strcmp(joined, wanted) != 0)
+		printf("  got \"%s\", expected \"%s\"\n", joined, wanted);
+	check(shell_drag_take_urls(drag) == NULL, "taken once");
+}
+
+/* A drag over a page with an answer, dropped there: the trace from the drop. */
+static void
+open_drop(
+	struct shell_drag *drag,
+	struct browser_view *under,
+	int pressed,
+	unsigned answer)
+{
+	fake_drag_of_over = drag;
+	fake_over_answer = (int)answer;
+	input(drag, under, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, pressed, 0);
+	fake_over_answer = -1;
+	input(drag, under, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+}
+
+/* What is dropped where the page takes nothing: the URLs left to open. */
+static void
+test_open(void)
+{
+	static const char twelve[] = "http://1/\r\nhttp://2/\r\nhttp://3/\r\nhttp://4/\r\nhttp://5/\r\nhttp://6/\r\n"
+	    "http://7/\r\nhttp://8/\r\nhttp://9/\r\nhttp://10/\r\nhttp://11/\r\nhttp://12/\r\n";
+	struct shell_drag drag;
+
+	/* Files of another program: a copy is answered, and both open in order. */
+	memset(&drag, 0, sizeof(drag));
+	offer_urls("file:///a\r\nfile:///b%20c\r\n");
+	fake_drag_of_over = &drag;
+	fake_over_answer = BROWSER_DRAG_NONE;
+	input(&drag, fake_view, SHELL_EVENT_DRAG_ENTER, 1, 2.0f, 0, 0);
+	check_trace("offer t1;over0 1 2;answer 1;", "nothing taken by the page is answered as a copy");
+	fake_over_answer = -1;
+	input(&drag, fake_view, SHELL_EVENT_DRAG_DROP, 1, 2.0f, 0, 0);
+	check_trace("read text/uri-list;leave;finish 1;", "the list is read, the page left, the source told");
+	check_urls(&drag, "file:///a|file:///b%20c", "both files");
+
+	/* Only web URLs and files of this machine. */
+	memset(&drag, 0, sizeof(drag));
+	offer_urls("https://a/\r\njavascript:alert(1)\r\ndata:text/html,x\r\nfile://other/x\r\nHTTP://B/\r\nabout:blank\r\nblob:x\r\n");
+	open_drop(&drag, fake_view, 0, BROWSER_DRAG_NONE);
+	fake_trace[0] = '\0';
+	check_urls(&drag, "https://a/|HTTP://B/", "other schemes are passed over");
+
+	/* The program's own page's file: URL is not opened. */
+	memset(&drag, 0, sizeof(drag));
+	(void)begin(&drag, NULL, 0U, BROWSER_DRAG_COPY);
+	offer_urls("file:///etc/x\r\n");
+	open_drop(&drag, fake_other_view, 1, BROWSER_DRAG_NONE);
+	check(strstr(fake_trace, "finish 0;") != NULL, "a page's file: URL alone is given up");
+	fake_trace[0] = '\0';
+	check_urls(&drag, "", "and nothing opens");
+
+	memset(&drag, 0, sizeof(drag));
+	(void)begin(&drag, NULL, 0U, BROWSER_DRAG_COPY);
+	offer_urls("file:///etc/x\r\nhttps://c/\r\n");
+	open_drop(&drag, fake_other_view, 1, BROWSER_DRAG_NONE);
+	fake_trace[0] = '\0';
+	check_urls(&drag, "https://c/", "the web URL alone");
+
+	/* Ten at most. */
+	memset(&drag, 0, sizeof(drag));
+	offer_urls(twelve);
+	open_drop(&drag, fake_view, 0, BROWSER_DRAG_NONE);
+	fake_trace[0] = '\0';
+	check_urls(&drag, "http://1/|http://2/|http://3/|http://4/|http://5/|http://6/|http://7/|http://8/|http://9/|http://10/", "ten");
+
+	/* An empty list, one that cannot be read, and a text drag. */
+	memset(&drag, 0, sizeof(drag));
+	offer_urls("# nothing\r\n");
+	open_drop(&drag, fake_view, 0, BROWSER_DRAG_NONE);
+	check_trace("offer t1;over0 1 2;answer 1;read text/uri-list;leave;finish 0;", "an empty list is given up");
+	check_urls(&drag, "", "and opens nothing");
+
+	memset(&drag, 0, sizeof(drag));
+	offer_urls(NULL);
+	open_drop(&drag, fake_view, 0, BROWSER_DRAG_NONE);
+	check_trace("offer t1;over0 1 2;answer 1;read text/uri-list;leave;finish 0;", "a list that cannot be read is given up");
+
+	memset(&drag, 0, sizeof(drag));
+	offer_text();
+	open_drop(&drag, fake_view, 0, BROWSER_DRAG_NONE);
+	check_trace("offer t2;over0 1 2;answer 0;leave;finish 0;", "a text drag the page does not take");
+	check_urls(&drag, "", "opens nothing");
+
+	/* A page that takes the files gets them as before. */
+	memset(&drag, 0, sizeof(drag));
+	offer_urls("file:///a\r\n");
+	open_drop(&drag, fake_view, 0, BROWSER_DRAG_COPY);
+	check_trace("offer t1;over0 1 2;answer 1;read text/uri-list;offer f1 i0;drop0 1 2;finish 1;", "a page that takes them");
+	check_urls(&drag, "", "and no tab");
+
+	/* A drop off the page opens nothing. */
+	memset(&drag, 0, sizeof(drag));
+	offer_urls("https://a/\r\n");
+	open_drop(&drag, NULL, 0, BROWSER_DRAG_NONE);
+	check_urls(&drag, "", "a drop off the page");
+	fake_trace[0] = '\0';
+}
+
 /* A drop of files and of a URL: what is read, what the view is given and what the source is told. */
 static void
 test_files(void)
@@ -924,6 +1064,7 @@ main(void)
 	test_reads();
 	test_paths();
 	test_files();
+	test_open();
 	test_views();
 
 	printf("%d of %d checks failed\n", failures, checks);

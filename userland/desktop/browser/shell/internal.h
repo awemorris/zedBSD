@@ -1136,8 +1136,9 @@ void shell_clipboard_drop(struct shell_clipboard *clipboard, struct kl_window *w
  * The drags over the window (drag.c): the view the drag one of its pages
  * started was taken from (NULL: none), whether the drag over the window is
  * that one; the view told of the drag over its page, the page's own drag or
- * one from outside (NULL: none), on_page saying it is over it now; and the
- * page's last answer (BROWSER_DRAG_*).
+ * one from outside (NULL: none), on_page saying it is over it now; the page's
+ * last answer (BROWSER_DRAG_*); whether the drag names URLs and whether it is
+ * from another program; and what a drop left the window to open.
  */
 struct shell_drag {
 	struct browser_view *view;
@@ -1145,6 +1146,9 @@ struct shell_drag {
 	struct browser_view *over;
 	int on_page;
 	unsigned answer;
+	int has_urls;
+	int foreign;
+	char *open_urls;
 };
 
 /* The drags over the window (drag.c). */
@@ -1159,6 +1163,11 @@ void shell_drag_view_gone(struct shell_drag *drag, const struct browser_view *vi
  * 0, EINVAL when a file: line is not a path of this machine, or ENOMEM.
  */
 int shell_drag_paths(const char *list, size_t length, const char *host, char ***paths, size_t *count);
+/*
+ * The URLs a drop left for the window to open: NUL-terminated ones one after
+ * another, ended by an empty one, freed by the caller; NULL when there are none.
+ */
+char *shell_drag_take_urls(struct shell_drag *drag);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);
