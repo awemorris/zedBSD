@@ -103,8 +103,8 @@ for pair in $pairs; do
 done
 
 # Collects the objects without a main into one library.
-if ! ar rcs "$outdir/libzcc.a.tmp" $library_objects || ! mv -f "$outdir/libzcc.a.tmp" "$outdir/libzcc.a"; then
-	echo "build-host-tools: FAIL (libzcc.a)"
+if ! ar rcs "$outdir/libcctools.a.tmp" $library_objects || ! mv -f "$outdir/libcctools.a.tmp" "$outdir/libcctools.a"; then
+	echo "build-host-tools: FAIL (libcctools.a)"
 	exit 1
 fi
 
@@ -112,7 +112,7 @@ fi
 for pair in cc:driver_ccd_main.o c89:driver_ccd_c89.o cpp:cpp_pp_main.o as:as_as_main.o ld:ld_ld_main.o; do
 	program=${pair%%:*}
 	object=${pair#*:}
-	if ! $compiler $flags -o "$outdir/$program" "$outdir/obj/$object" "$outdir/libzcc.a"; then
+	if ! $compiler $flags -o "$outdir/$program" "$outdir/obj/$object" "$outdir/libcctools.a"; then
 		echo "build-host-tools: FAIL (link of $program)"
 		exit 1
 	fi
