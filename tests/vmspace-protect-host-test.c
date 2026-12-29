@@ -166,6 +166,15 @@ static int fail_map_status;
 /* How many object faults report a lack of memory before one succeeds. */
 static unsigned object_fault_shortage;
 
+/*
+ * A model of the physical memory, off unless a case turns it on: the free
+ * pages and the floors a page is taken above.
+ */
+static int phys_modelled;
+static size_t phys_free_pages;
+static size_t phys_floor_frame;
+static size_t phys_floor_kernel;
+
 /* The most bytes one read gives, 0 for all asked, and an errno one read reports. */
 static size_t pread_short;
 static int pread_error;
@@ -860,8 +869,17 @@ vm_phys_take(
 	size_t pages,
 	enum vm_phys_floor floor)
 {
-	(void)pages;
-	(void)floor;
+	size_t keep;
+
+	/* Takes anything unless a case models the memory. */
+	if (!phys_modelled)
+		return 0;
+
+	/* Refuses, as the kernel does, what would reach under the floor. */
+	keep = floor == VM_PHYS_FLOOR_FRAME ? phys_floor_frame : phys_floor_kernel;
+	if (phys_free_pages < keep + pages)
+		return ENOMEM;
+	phys_free_pages -= pages;
 	return 0;
 }
 
@@ -900,6 +918,8 @@ size_t
 vm_free_pages(
 	void)
 {
+	if (phys_modelled)
+		return phys_free_pages;
 	return 100000;
 }
 

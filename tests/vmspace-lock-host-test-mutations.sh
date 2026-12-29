@@ -34,6 +34,7 @@ TRACK = "page-track.c"
 RECLAIM = "reclaim.c"
 UNMAP = "vmspace-unmap.c"
 FAULT = "vmspace-fault.c"
+PRIVATE = "private-page.c"
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -284,6 +285,33 @@ MUTATIONS = [
      "\tif (count == -(ssize_t)ENOMEM)\n\t\treturn ENOMEM;\n",
      "",
      "a file read short of memory is reported as a device error"),
+    ("C2", RECLAIM,
+     "\t/* Nothing could be taken. */\n",
+     "\t(void)waitq_sleep(&free_waitq, &pageout_lock, 0, 0, 0);\n"
+     "\n\t/* Nothing could be taken. */\n",
+     "a frame allocation sleeps with what its caller holds"),
+    ("C3", RECLAIM,
+     "error = vm_reclaim_direct(avoid);",
+     "error = vm_reclaim_one(avoid);",
+     "a frame allocation may write back a file's page"),
+    ("C4", RECLAIM,
+     "owned = vm_metadata_owned();\n\tif (owned) {",
+     "owned = vm_metadata_owned();\n\tif (owned && 0) {",
+     "a caller inside the metadata lock reclaims"),
+    ("C5", RECLAIM,
+     "\t\tif (backing->queue_kind == VM_QUEUE_RECLAIM) {\n"
+     "\t\t\tvm_reclaim_queue_remove(backing);\n",
+     "\t\tif (backing->queue_kind == VM_QUEUE_RECLAIM && 0) {\n"
+     "\t\t\tvm_reclaim_queue_remove(backing);\n",
+     "a page that could not be written is taken again at once"),
+    ("C6", PRIVATE,
+     "if (owned || ending)",
+     "if (owned || (ending && 0))",
+     "an ending thread stops at the floor of the frames"),
+    ("C7", RECLAIM,
+     "if (thread != NULL && thread->vm_exit_deadline != 0) {",
+     "if (thread != NULL && thread->vm_exit_deadline != 0 && 0) {",
+     "an ending thread does not try below the reserve"),
 ]
 
 

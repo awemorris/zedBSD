@@ -166,13 +166,11 @@ vm_reclaim_get_shortage_stats(
 	struct vm_shortage_stats *output);
 
 /*
- * Allocates one page frame for a fault, reclaiming until one is free.
+ * Allocates one page frame, reclaiming private pages while it can.
  *
- * Commit is charged before a page is faulted, so a frame always exists in
- * memory or swap; a single reclaim can still lose its frame to another CPU
- * or find every candidate busy with swap I/O.  This retries, waiting a
- * little between attempts when reclaim made no progress, and fails only
- * after a bounded time.  The avoided mapping is the one being faulted.
+ * It does not sleep: a shortage it cannot reclaim its way out of is ENOMEM,
+ * and the outermost caller, which holds nothing, waits and tries again
+ * (vm_reclaim_wait_retry()).  The avoided mapping is the one being faulted.
  */
 int
 vm_reclaim_frame(
@@ -180,14 +178,18 @@ vm_reclaim_frame(
 	struct vm_page *avoid);
 
 /*
- * Waits until memory has been freed or a short time has passed, waking the
- * page-out worker first.  For a fault that could not map for lack of
- * page-table memory.
+ * Allocates one page frame for file system data, as vm_reclaim_frame()
+ * does, for a caller inside a write path: it writes no file back and does
+ * not sleep.
  */
 int
 vm_reclaim_frame_private(
 	struct kern_pmem *memory);
 
+/*
+ * Waits until memory has been freed or a short time has passed, waking the
+ * page-out worker first.
+ */
 void
 vm_reclaim_wait_free(void);
 

@@ -20,6 +20,11 @@
  * limit with one report, and that a wait made while free memory is already
  * at the worker's target sleeps its whole time on a queue nothing wakes.
  *
+ * It also checks the wait of a thread marked as ending: it sleeps past a
+ * kill and a retirement, to a deadline its process shares, takes a new one
+ * only a time limit after the last has passed, and reports a stall only when
+ * it did sleep.
+ *
  * VM_SHORTAGE_TEST_SOURCE names another copy of pageout.c (the mutation
  * check uses it).  Build and run through tests/vm-shortage-host-test.sh.
  * The last line is "vm-shortage-host-test: PASS".
@@ -52,6 +57,7 @@ void abort(void);
 static struct thread waiter;
 static struct thread worker;
 static struct thread *current;
+static struct process process;
 
 /* The clock and what the models say. */
 static uint64_t clock_now;
@@ -220,53 +226,6 @@ thread_start(
 	CHECK(thread == &worker);
 }
 
-/* Nothing is killed for want of memory, and no process is looked at. */
-struct process *
-process_find_next_ref(
-	pid_t pid)
-{
-	(void)pid;
-	CHECK(0);
-	return NULL;
-}
-
-void
-process_release(
-	struct process *process)
-{
-	(void)process;
-	CHECK(0);
-}
-
-int
-signal_process_kill_pending_locked(
-	const struct process *process)
-{
-	(void)process;
-	CHECK(0);
-	return 0;
-}
-
-void
-kern_logf(
-	const char *format,
-	...)
-{
-	(void)format;
-	CHECK(0);
-}
-
-int
-signal_send_process(
-	struct process *process,
-	int signo)
-{
-	(void)process;
-	(void)signo;
-	CHECK(0);
-	return 0;
-}
-
 /* The worker is never run, so it reclaims and pauses nowhere. */
 int
 vm_reclaim_one(
@@ -293,7 +252,11 @@ begin(void)
 {
 	static const struct thread clean;
 
+	static const struct process quiet;
+
 	waiter = clean;
+	process = quiet;
+	waiter.proc = &process;
 	current = &waiter;
 	pageout_thread = NULL;
 	clock_now = 1000;
@@ -486,6 +449,83 @@ run_interruptible(void)
 	CHECK(wait_once(&started, WAITQ_INTERRUPTIBLE) == 0);
 }
 
+/* Marks the waiter as ending, before it has waited. */
+static void
+begin_ending(void)
+{
+	begin();
+	waiter.vm_exit_deadline = UINT64_MAX;
+}
+
+/* An ending thread waits past a kill and a retirement, and then gives up. */
+static void
+run_ending_ignores_kill(void)
+{
+	uint64_t started;
+	unsigned tries;
+	int result;
+
+	begin_ending();
+	kill_pending = 1;
+	waiter.terminate_requested = 1;
+	started = 0;
+	result = 0;
+	for (tries = 0; tries < 2000 && result == 0; tries++) {
+		result = wait_once(&started, 0);
+		if (result == 0)
+			CHECK(slept_flags == 0);
+	}
+	CHECK(result == ENOMEM);
+	CHECK(sleeps == VM_STALL_REPORT_MS / VM_FREE_WAIT_MS);
+	CHECK(process.robust_deadline == 1000 + VM_STALL_REPORT_MS);
+	CHECK(waiter.vm_exit_deadline == process.robust_deadline);
+	CHECK(stall_notes == 1);
+	CHECK(stall_ms >= VM_STALL_REPORT_MS);
+}
+
+/*
+ * The threads of a process share one deadline: a second thread waits to the
+ * first's, one that comes after it gives up without sleeping or reporting,
+ * and one that comes a limit later takes a new one.
+ */
+static void
+run_ending_shares_deadline(void)
+{
+	struct vm_shortage_stats before;
+	struct vm_shortage_stats after;
+	uint64_t started;
+
+	begin_ending();
+	started = 0;
+	CHECK(wait_once(&started, 0) == 0);
+	CHECK(process.robust_deadline == 1000 + VM_STALL_REPORT_MS);
+
+	clock_now = 5000;
+	waiter.vm_exit_deadline = UINT64_MAX;
+	started = 0;
+	CHECK(wait_once(&started, 0) == 0);
+	CHECK(waiter.vm_exit_deadline == 1000 + VM_STALL_REPORT_MS);
+
+	vm_reclaim_get_shortage_stats(&before);
+	clock_now = 1000 + VM_STALL_REPORT_MS + 5000;
+	waiter.vm_exit_deadline = UINT64_MAX;
+	sleeps = 0;
+	stall_notes = 0;
+	started = 0;
+	CHECK(wait_once(&started, 0) == ENOMEM);
+	CHECK(sleeps == 0);
+	CHECK(stall_notes == 0);
+	vm_reclaim_get_shortage_stats(&after);
+	CHECK(after.timeouts - before.timeouts == 1);
+
+	clock_now = 1000 + 2 * VM_STALL_REPORT_MS;
+	waiter.vm_exit_deadline = UINT64_MAX;
+	started = 0;
+	CHECK(wait_once(&started, 0) == 0);
+	CHECK(process.robust_deadline == 1000 + 3 * VM_STALL_REPORT_MS);
+	CHECK(sleeps == 1);
+}
+
 int
 main(void)
 {
@@ -495,6 +535,8 @@ main(void)
 	run_no_sleep();
 	run_leaves();
 	run_interruptible();
+	run_ending_ignores_kill();
+	run_ending_shares_deadline();
 
 	printf("vm-shortage-host-test: PASS\n");
 	return 0;

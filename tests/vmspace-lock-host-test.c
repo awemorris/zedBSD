@@ -141,6 +141,9 @@ static unsigned short_outer_active;
 /* The waits left before a hook gives the memory back, and what gave it. */
 static unsigned short_left;
 
+/* The calls to write a file's page back. */
+static unsigned object_reclaims;
+
 /* Whether a refused frame was asked for with the thread marked as faulting. */
 static unsigned short_active_seen;
 
@@ -527,7 +530,6 @@ vm_object_page_count(
 	return 0;
 }
 
-/* A wait for a free frame ends at once: the thread counts as killed. */
 uint64_t
 kern_ms_to_ticks(
 	uint64_t milliseconds)
@@ -535,19 +537,12 @@ kern_ms_to_ticks(
 	return milliseconds;
 }
 
-/* Nothing is killed for memory. */
-int
-vm_oom_kill(
-	void)
-{
-	return 0;
-}
-
-/* No object page can be reclaimed. */
+/* No object page can be reclaimed, and the calls are counted. */
 int
 vm_object_reclaim_one(
 	void)
 {
+	object_reclaims++;
 	return EAGAIN;
 }
 
@@ -2626,6 +2621,136 @@ run_short_file_read(
 	file_uncached = 0;
 }
 
+/* A fault that finds no frame never writes a file's page back. */
+static void
+run_short_no_object_reclaim(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	short_begin(vm, EINTR);
+	alloc_refuse = 1;
+	swap_absent = 1;
+	CHECK(vmspace_fault_user(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	CHECK(short_waits == 1);
+	CHECK(object_reclaims == 0);
+}
+
+/*
+ * A fork that copies a pinned page at once holds the locks, and takes a
+ * frame or gives up without reclaiming.
+ */
+static void
+run_short_fork_owned(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	int error;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	backing_at(vm, 0)->pin_count = 1;
+	short_begin(vm, ENOMEM);
+	phys_modelled = 1;
+	phys_free_pages = 0;
+	child = NULL;
+	error = vmspace_fork(vm, &child);
+	CHECK(error == ENOMEM);
+	CHECK(child == NULL);
+	CHECK(swap_writes == 0);
+	CHECK(object_reclaims == 0);
+	CHECK(vm_depth == 0 && metadata_depth == 0 && reclaim_depth == 0);
+	phys_modelled = 0;
+	backing_at(vm, 0)->pin_count = 0;
+}
+
+/* A page that cannot be written is passed over by the next reclaim. */
+static void
+run_write_fails_moves_on(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	swap_write_error = EIO;
+	CHECK(vm_reclaim_private_one(NULL) == EIO);
+	swap_write_error = 0;
+	CHECK(vm_reclaim_private_one(NULL) == 0);
+	CHECK((backing_at(vm, 0)->flags & VM_PAGE_RESIDENT) != 0);
+	CHECK((backing_at(vm, 1)->flags & VM_PAGE_SWAPPED) != 0);
+}
+
+/* A frame allocation with nothing to take back reports it and never sleeps. */
+static void
+run_short_frame_no_sleep(
+	void)
+{
+	struct kern_pmem memory;
+	unsigned sleeps;
+
+	(void)setup(2);
+	swap_absent = 1;
+	alloc_refuse = 1;
+	sleeps = sleep_calls;
+	CHECK(vm_reclaim_frame(&memory, NULL) == ENOMEM);
+	CHECK(sleep_calls == sleeps);
+	alloc_refuse = 0;
+}
+
+/* Inside the metadata lock a frame allocation takes no page back. */
+static void
+run_short_frame_metadata_owned(
+	void)
+{
+	struct kern_pmem memory;
+	struct vmspace *vm;
+
+	vm = setup(2);
+	fault_pages(vm, 0, 2);
+	phys_modelled = 1;
+	phys_free_pages = 0;
+	vm_metadata_enter();
+	CHECK(vm_reclaim_frame(&memory, NULL) == ENOMEM);
+	vm_metadata_leave();
+	CHECK(swap_writes == 0);
+	CHECK((backing_at(vm, 0)->flags & VM_PAGE_RESIDENT) != 0);
+	phys_modelled = 0;
+}
+
+/*
+ * A thread marked as ending takes a page under the floor of the frames, down
+ * to the floor of the kernel, and no other thread does.
+ */
+static void
+run_short_ending_floor(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = setup(2);
+	short_begin(vm, ENOMEM);
+	swap_absent = 1;
+	/*
+	 * Under the floor of the frames, and under the count the reclaim
+	 * takes a frame at (vm_free_min_pages()), with room for the page
+	 * tables above the floor of the kernel.
+	 */
+	phys_floor_frame = 20;
+	phys_floor_kernel = 2;
+	phys_free_pages = 15;
+	phys_modelled = 1;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == ENOMEM);
+	fake_thread.vm_exit_deadline = UINT64_MAX;
+	CHECK(vmspace_fault(vm, AT(0), HAL_SPACE_WRITE) == 0);
+	phys_free_pages = 2;
+	CHECK(vmspace_fault(vm, AT(1), HAL_SPACE_WRITE) == ENOMEM);
+	fake_thread.vm_exit_deadline = 0;
+	phys_modelled = 0;
+}
+
 static const struct test_case lock_cases[] = {
 	{ "queue_skips_wired", run_queue_skips_wired },
 	{ "two_mappings", run_two_mappings },
@@ -2679,6 +2804,12 @@ static const struct test_case lock_cases[] = {
 	{ "map_other_error", run_map_other_error },
 	{ "fault_flag_nested", run_fault_flag_nested },
 	{ "short_file_read", run_short_file_read },
+	{ "short_no_object_reclaim", run_short_no_object_reclaim },
+	{ "short_fork_owned", run_short_fork_owned },
+	{ "write_fails_moves_on", run_write_fails_moves_on },
+	{ "short_ending_floor", run_short_ending_floor },
+	{ "short_frame_no_sleep", run_short_frame_no_sleep },
+	{ "short_frame_metadata_owned", run_short_frame_metadata_owned },
 };
 
 /*

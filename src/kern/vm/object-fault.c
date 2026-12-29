@@ -433,6 +433,16 @@ fault_around_prepare(
 	off_t next;
 	unsigned count;
 	unsigned long irq;
+	struct thread *thread;
+
+	/*
+	 * A thread marked as ending takes the one page it needs: its frames
+	 * come from below the floor of the faults, and pages read ahead would
+	 * stay in the cache.
+	 */
+	thread = thread_current();
+	if (thread != NULL && thread->vm_exit_deadline != 0)
+		return 1;
 
 	/* Adds one page after another while it is missing and memory is to spare. */
 	for (count = 1; count < VM_OBJECT_FAULT_AROUND; count++) {

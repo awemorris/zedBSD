@@ -306,6 +306,13 @@ struct thread {
 	 */
 	unsigned vm_fault_active;
 
+	/*
+	 * Nonzero while the thread is marked as ending, walking what it holds:
+	 * UINT64_MAX before it has waited for memory, after that the tick its
+	 * waits end at.  Only the thread itself reads and writes it.
+	 */
+	uint64_t vm_exit_deadline;
+
 #if CONFIG_KERN_DESKTOP_BALANCER
 	/*
 	 * What the desktop thread balancer remembers of the thread between its

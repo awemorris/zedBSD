@@ -112,7 +112,7 @@ EXTRA = [
     ("private page: the floor of the kernel is dropped", "src/kern/vm/private-page.c",
      "\t\tfloor = VM_PHYS_FLOOR_KERNEL;", "\t\tfloor = VM_PHYS_FLOOR_FRAME;"),
     ("private page: the metadata test is dropped", "src/kern/vm/private-page.c",
-     "\tif (vm_metadata_owned())\n\t\tfloor = VM_PHYS_FLOOR_KERNEL;", ""),
+     "\tif (owned || ending)\n", "\tif (ending)\n"),
     ("rollback: a refused claim is forgiven", "src/kern/vm/vmspace-unmap.c",
      "\t\t\t\t    VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\t\t\tHAL_FATAL(\"VM protection rollback claim refused\");",
      "\t\t\t\t    VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\t\t\tcontinue;"),

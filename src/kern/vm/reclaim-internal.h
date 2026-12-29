@@ -272,12 +272,15 @@ void vm_reclaim_swapped_insert(struct vm_private_page *backing);
 unsigned vm_reclaim_object_fault_reserve(void);
 
 /*
- * Defined in pageout.c, part of the free-page estimate, the page-out
- * worker and the out-of-memory killer.
+ * Defined in pageout.c, part of the free-page estimate and the page-out
+ * worker.
  */
 size_t vm_free_pages(void);
 void vm_reclaim_pageout_kick(void);
+#if 0
+/* The out-of-memory killer, compiled out (see pageout.c). */
 int vm_oom_kill(void);
+#endif
 
 /*
  * Defined in private-page.c, part of the private pages that back anonymous

@@ -46,15 +46,8 @@
 #define VM_OBJECT_FAULT_RESERVE_PAGES	4U
 
 /*
- * How long a fault waits with no frame at all before the out-of-memory
- * killer runs, in seconds.  Commit guarantees the memory exists in RAM or
- * swap, so this is reached only when swap cannot be written.
- */
-#define VM_OOM_WAIT_SECONDS		10U
-
-/*
- * How many pages a file system's data allocation reclaims before it gives
- * up (vm_reclaim_frame_private()); each pass frees one page or stops.
+ * How many pages a frame allocation reclaims before it gives up
+ * (vm_reclaim_frame()); each pass frees one page or stops.
  */
 #define VM_PRIVATE_FRAME_ATTEMPTS	64U
 
@@ -226,113 +219,42 @@ vm_reclaim_one(
 }
 
 /*
- * Allocates one page frame for a fault, reclaiming until one is free.
+ * Allocates one page frame, reclaiming private pages until one is free.
  *
- * A user frame is taken only while the free count is above the reserve,
- * so the page tables and records the same fault needs next can still be
- * allocated.  Below it the fault wakes the page-out worker, reclaims a
- * page itself, and when nothing could be reclaimed sleeps until memory is
- * freed.  It does not give up: commit guarantees the memory.  After a long
- * wait with nothing freed the out-of-memory killer picks a victim.
+ * A frame is taken only while the free count is above the reserve, so the
+ * page tables and records the same fault needs next can still be
+ * allocated.  Below it the caller wakes the page-out worker and gives back
+ * disposable cache or swaps out one private page itself.  It never writes
+ * back a file's page, which could need a lock the caller holds, and it
+ * never sleeps: when nothing can be reclaimed it reports ENOMEM, and the
+ * outermost caller, which holds nothing, waits and tries again.
  */
 int
 vm_reclaim_frame(
 	struct kern_pmem *memory,
 	struct vm_page *avoid)
 {
-	uint64_t started;
-	uint64_t now;
-	uint64_t oom_wait;
+	struct thread *thread;
 	size_t free_pages;
 	size_t minimum;
-	unsigned long irq;
-	uint64_t sequence;
-	int error;
-	int owned;
-	int killed;
-
-	/*
-	 * A caller inside the metadata lock must not sleep while others wait
-	 * on it.  The wait is timed from the first time nothing could be
-	 * reclaimed, so a frame taken at once costs no read of the clock.
-	 */
-	owned = vm_metadata_owned();
-	minimum = vm_free_min_pages();
-	started = 0;
-
-	/* Tries, reclaims and waits until a frame is taken. */
-	for (;;) {
-		/* Takes a free frame while the reserve stays intact. */
-		free_pages = vm_free_pages();
-		if (free_pages > minimum || owned) {
-			error = vm_private_page_alloc(memory);
-			if (error == HAL_OK) {
-				if (free_pages < 2U * minimum)
-					vm_reclaim_pageout_kick();
-				return 0;
-			}
-		}
-
-		/* Asks the worker to refill and reclaims a page directly. */
-		vm_reclaim_pageout_kick();
-		error = vm_reclaim_one(avoid);
-		if (error == 0)
-			continue;
-
-		/* A caller that cannot sleep reports the shortage. */
-		if (owned)
-			return ENOMEM;
-
-		/* Starts timing the wait. */
-		if (started == 0)
-			started = sched_ticks();
-
-		/* Sleeps until the worker or a free makes room, briefly. */
-		irq = spin_lock_irqsave(&pageout_lock);
-		sequence = waitq_sequence(&free_waitq);
-		(void)waitq_sleep(&free_waitq, &pageout_lock, sequence,
-		    sched_ticks() + kern_ms_to_ticks(VM_FREE_WAIT_MS), 0);
-		spin_unlock_irqrestore(&pageout_lock, irq);
-
-		/* A thread that was killed while waiting stops waiting. */
-		killed = signal_kill_pending(thread_current());
-		if (killed)
-			return ENOMEM;
-
-		/* Kills the largest process when nothing has been freed for long. */
-		now = sched_ticks();
-		oom_wait = kern_ms_to_ticks((uint64_t)VM_OOM_WAIT_SECONDS * 1000U);
-		if (now - started < oom_wait)
-			continue;
-		killed = vm_oom_kill();
-		if (!killed)
-			return ENOMEM;
-		started = now;
-	}
-}
-
-/*
- * Allocates one page frame for file system data, reclaiming private pages.
- *
- * It is vm_reclaim_frame() for a caller inside a file system's write path:
- * the frame is taken only while the free count is above the reserve the
- * faults need, and below it the caller gives back disposable cache or swaps
- * out one private page itself.  It never writes back a file's page, which
- * could need the very inode lock the caller holds, and it never sleeps:
- * when nothing can be reclaimed it reports ENOMEM, having asked the
- * page-out worker to refill.
- */
-int
-vm_reclaim_frame_private(
-	struct kern_pmem *memory)
-{
-	size_t free_pages;
-	size_t minimum;
-	size_t released;
 	unsigned attempt;
 	int error;
+	int owned;
 
-	/* The reserve a data frame must leave for the faults. */
+	/*
+	 * A caller inside the metadata lock takes a page or gives up: reclaim
+	 * needs that lock.
+	 */
+	owned = vm_metadata_owned();
+	if (owned) {
+		error = vm_private_page_alloc(memory);
+		if (error == HAL_OK)
+			return 0;
+		vm_reclaim_pageout_kick();
+		return ENOMEM;
+	}
+
+	/* The reserve a frame must leave for what the same fault needs next. */
 	minimum = vm_free_min_pages();
 
 	/* Tries, then reclaims one page, a bounded number of times. */
@@ -348,24 +270,47 @@ vm_reclaim_frame_private(
 			}
 		}
 
-		/* Asks the worker to refill. */
+		/* Asks the worker to refill and reclaims a page directly. */
 		vm_reclaim_pageout_kick();
-
-		/* Disposable cache is given back first. */
-		released = 0;
-		if (cache_memory_reclaim != NULL)
-			released = cache_memory_reclaim(PAGE_SIZE);
-		if (released != 0)
-			continue;
-
-		/* Then one private page is swapped out; none left ends the attempts. */
-		error = vm_reclaim_private_one(NULL);
+		error = vm_reclaim_direct(avoid);
 		if (error != 0)
 			break;
 	}
 
-	/* Nothing could be reclaimed without writing back a file. */
+	/*
+	 * A thread that is ending may take below the reserve, down to the
+	 * floor of the kernel: what it needs is what lets the others that
+	 * wait on it go on.
+	 */
+	thread = thread_current();
+	if (thread != NULL && thread->vm_exit_deadline != 0) {
+		error = vm_private_page_alloc(memory);
+		if (error == HAL_OK)
+			return 0;
+	}
+
+	/* Nothing could be taken. */
 	return ENOMEM;
+}
+
+/*
+ * Allocates one page frame for file system data, reclaiming private pages.
+ *
+ * It is vm_reclaim_frame() for a caller inside a file system's write path.
+ */
+int
+vm_reclaim_frame_private(
+	struct kern_pmem *memory)
+{
+	int error;
+
+	/* Takes a frame as a fault does: the reclaim writes no file back. */
+	error = vm_reclaim_frame(memory, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame is the caller's. */
+	return 0;
 }
 
 /*
@@ -1238,6 +1183,15 @@ swap_out_backing_owned(
 
 		if (error != ENOSPC)
 			stats.io_errors++;
+
+		/*
+		 * A page that could not be written goes to the newest end, so
+		 * that the next reclaim takes another one.
+		 */
+		if (backing->queue_kind == VM_QUEUE_RECLAIM) {
+			vm_reclaim_queue_remove(backing);
+			vm_reclaim_queue_insert(backing);
+		}
 
 		mutex_unlock(&reclaim_lock);
 		vm_metadata_leave();

@@ -1295,18 +1295,16 @@ map_error(
 /*
  * Reclaims a small reserve of private pages for page-table growth.
  *
- * Reports nonzero when the fault should try again.  A reclaim that finds
- * every candidate busy, typically with swap writes of its own, waits a
- * little instead of failing the fault: commit is charged before a page is
- * faulted, so the memory exists and only has to be written out.  The
- * callers bound the retries.
+ * Reports the pages taken, nonzero when the fault should try again.  It does
+ * not wait, since the fault holds its mapping: with nothing to take, the
+ * fault reports the shortage and the outermost caller waits.  The callers
+ * bound the retries.
  */
 static unsigned
 reclaim_page_map_reserve(
 	struct vm_page *avoid)
 {
 	unsigned reclaimed;
-	int owned;
 
 	/*
 	 * A page-table miss can require more than the one page returned by
@@ -1321,20 +1319,11 @@ reclaim_page_map_reserve(
 			break;
 	}
 
-	/* Waits for busy candidates when nothing could be taken at once. */
-	if (reclaimed == 0) {
-		owned = vm_metadata_owned();
-		if (owned)
-			return 0;
-		vm_reclaim_wait_free();
-		return 1;
-	}
-
 	/* Reports the reserve taken. */
 	return reclaimed;
 }
 
-/* Allocates a frame for a private backing, reclaiming one page on failure. */
+/* Allocates a frame for a private backing, reclaiming private pages while it can. */
 static int
 allocate_page_frame(
 	struct vm_private_page *backing,
@@ -1342,7 +1331,7 @@ allocate_page_frame(
 {
 	int error;
 
-	/* Takes a frame, reclaiming until one is free. */
+	/* Takes a frame, reclaiming while it can; a shortage is the fault's to report. */
 	error = vm_reclaim_frame(&backing->pmem, avoid);
 	if (error != 0)
 		return error;

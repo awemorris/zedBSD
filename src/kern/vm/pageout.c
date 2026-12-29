@@ -6,8 +6,8 @@
  */
 
 /*
- * The free-page estimate, the page-out worker and the out-of-memory
- * killer.
+ * The free-page estimate, the page-out worker and the wait of a caller that
+ * ran short of memory.
  */
 
 #include "kern/vm-object.h"
@@ -34,25 +34,10 @@
 #include "kern/thread.h"
 #include "kern/process.h"
 #include "kern/signal.h"
-#include "kern/klog.h"
-#include <uapi/signal.h>
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
 
 #define stats				vm_reclaim_counters
-
-/*
- * How long one out-of-memory decision stands, in seconds.  Within it no
- * other process is killed, so the memory of the last victim has time to
- * come back.
- */
-#define VM_OOM_DECISION_SECONDS		10U
-
-/*
- * How many decisions in a row wait for a process that is already dying and
- * still holds memory, before the killer gives up on it and kills another.
- */
-#define VM_OOM_DYING_WAITS		3U
 
 /*
  * Guards the page-out worker's state and the wait queues below.
@@ -114,19 +99,10 @@ static size_t free_snapshot_taken;
 static uint32_t shortage_waits;
 static uint32_t shortage_timeouts;
 
-/*
- * When the out-of-memory killer last decided, in scheduler ticks, whether
- * it has decided at all, and how many decisions in a row waited for a
- * dying process instead of killing.  Guarded by pageout_lock.
- */
-static uint64_t oom_decided_ticks;
-static int oom_decided;
-static unsigned oom_dying_waits;
-
 static size_t vm_free_pages_exact(void);
-static void vm_oom_sample(struct process *process, uint64_t *mapped, int *dying);
 static void pageout_worker(void *argument);
 static int pageout_pass(void);
+static int vm_exit_deadline_passed(struct thread *thread, uint64_t now, uint64_t limit);
 
 /*
  * Waits until memory has been freed or a short time has passed.
@@ -168,6 +144,10 @@ vm_reclaim_wait_free(
  * ENOMEM when the caller must give up: inside the metadata lock, without a
  * thread, inside a fault, in the page-out worker, for a thread that is going
  * to die or be retired, and after the time limit.
+ *
+ * A thread marked as ending (vm_exit_deadline) is the exception to the last
+ * two: it waits even with a kill pending, since what it does lets others go
+ * on, and until a deadline the threads of its process share.
  */
 int
 vm_reclaim_wait_retry(
@@ -187,6 +167,9 @@ vm_reclaim_wait_retry(
 	int owned;
 	int worker;
 	int killed;
+	int exiting;
+	int slept;
+	int expired;
 	int error;
 
 	/* A caller inside the metadata lock must not sleep while others wait on it. */
@@ -208,19 +191,35 @@ vm_reclaim_wait_retry(
 	if (worker)
 		return ENOMEM;
 
-	/* A thread on its way out does not wait, so that its memory comes back. */
-	killed = signal_kill_pending(thread);
-	if (killed || thread->terminate_requested)
-		return ENOMEM;
+	/*
+	 * A thread on its way out does not wait, so that its memory comes back,
+	 * unless it is marked as ending.
+	 */
+	exiting = thread->vm_exit_deadline != 0;
+	if (!exiting) {
+		killed = signal_kill_pending(thread);
+		if (killed || thread->terminate_requested)
+			return ENOMEM;
+	}
 
-	/* Times the operation from its first try and gives up after the limit. */
+	/* Times the operation from its first try, which made no sleep yet. */
 	now = sched_ticks();
-	if (*started == 0)
+	slept = *started != 0;
+	if (!slept)
 		*started = now;
+
+	/* Gives up after the limit, or at the deadline of an ending thread. */
 	limit = kern_ms_to_ticks(VM_STALL_REPORT_MS);
-	if (now - *started >= limit) {
+	if (exiting)
+		expired = vm_exit_deadline_passed(thread, now, limit);
+	else
+		expired = now - *started >= limit;
+	if (expired) {
 		__atomic_fetch_add(&shortage_timeouts, 1U, __ATOMIC_RELAXED);
-		vm_commit_stall_note(site, kern_ticks_to_ms(now - *started));
+
+		/* A stall is reported when the caller did sleep for it. */
+		if (slept)
+			vm_commit_stall_note(site, kern_ticks_to_ms(now - *started));
 		return ENOMEM;
 	}
 
@@ -256,9 +255,11 @@ vm_reclaim_wait_retry(
 		return EINTR;
 
 	/* A thread killed or retired while it slept stops here. */
-	killed = signal_kill_pending(thread);
-	if (killed || thread->terminate_requested)
-		return ENOMEM;
+	if (!exiting) {
+		killed = signal_kill_pending(thread);
+		if (killed || thread->terminate_requested)
+			return ENOMEM;
+	}
 
 	/* Succeeded: the caller may try again. */
 	return 0;
@@ -401,6 +402,179 @@ vm_reclaim_pageout_kick(
 	thread_start(thread);
 }
 
+/* Reads the allocator's free page count and starts a fresh estimate from it. */
+static size_t
+vm_free_pages_exact(
+	void)
+{
+	struct hal_memstat stats;
+
+	/* Reads the allocator's free count. */
+	hal_get_memstat(&stats);
+
+	/* The reading becomes the snapshot the estimate counts down from. */
+	free_snapshot_pages = stats.physical_free / PAGE_SIZE;
+	free_snapshot_taken = 0;
+
+	/* Reports the exact count. */
+	return free_snapshot_pages;
+}
+
+/*
+ * Keeps free memory between the low and high marks.
+ *
+ * It sleeps until woken or a tenth of a second passes, reclaims until the
+ * high mark (three times the reserve) or until nothing more can be taken,
+ * and wakes the faults waiting for memory.
+ */
+static void
+pageout_worker(
+	void *argument)
+{
+	unsigned long irq;
+	uint64_t sequence;
+	int failed;
+
+	/* The worker takes no argument. */
+	(void)argument;
+
+	/* Names itself, so that a wait for memory inside its own reclaim does not wait for it. */
+	__atomic_store_n(&pageout_thread, thread_current(), __ATOMIC_RELEASE);
+
+	/* Runs for the life of the kernel. */
+	for (;;) {
+		/* Sleeps until asked, or checks again after a tenth of a second. */
+		irq = spin_lock_irqsave(&pageout_lock);
+		sequence = waitq_sequence(&pageout_waitq);
+		if (!pageout_requested) {
+			(void)waitq_sleep(&pageout_waitq, &pageout_lock, sequence,
+			    sched_ticks() + kern_ms_to_ticks(100U), 0);
+		}
+
+		/* Consumes the request it is about to serve. */
+		pageout_requested = 0;
+		spin_unlock_irqrestore(&pageout_lock, irq);
+
+		/* Reclaims to the high mark. */
+		failed = pageout_pass();
+
+		/* Wakes every fault waiting for memory. */
+		irq = spin_lock_irqsave(&pageout_lock);
+		waitq_wake_all(&free_waitq);
+		spin_unlock_irqrestore(&pageout_lock, irq);
+
+		/* Leaves the CPU alone for a moment when nothing could be reclaimed. */
+		if (failed)
+			kern_usleep_range(5000U, 10000U);
+	}
+}
+
+/*
+ * Reclaims until free memory reaches the high mark, and reports whether it
+ * stopped because nothing more could be reclaimed.
+ *
+ * The high mark is read at every pass: the reserve is published when the
+ * commit books start, which may be after the worker was made, and a worker
+ * that kept the value of its start would go on with the old reserve.
+ */
+static int
+pageout_pass(
+	void)
+{
+	unsigned long irq;
+	size_t target;
+	size_t free_pages;
+	unsigned taken;
+	int error;
+
+	/* Reads the high mark afresh. */
+	target = 3U * vm_free_min_pages();
+
+	/* Reclaims to the high mark, waking waiters as memory frees. */
+	taken = 0;
+	for (;;) {
+		free_pages = vm_free_pages_exact();
+		if (free_pages >= target)
+			return 0;
+		error = vm_reclaim_one(NULL);
+		if (error != 0)
+			return 1;
+		taken++;
+		if ((taken % 16U) == 0) {
+			irq = spin_lock_irqsave(&pageout_lock);
+			waitq_wake_all(&free_waitq);
+			spin_unlock_irqrestore(&pageout_lock, irq);
+		}
+	}
+}
+
+/*
+ * Gives an ending thread the deadline that the threads of its process share,
+ * and reports whether it has passed.  The first of them to wait sets it, to
+ * the limit from now, and so does one that waits a further limit after it:
+ * threads retired one after another do not each take the whole time.
+ */
+static int
+vm_exit_deadline_passed(
+	struct thread *thread,
+	uint64_t now,
+	uint64_t limit)
+{
+	struct process *process;
+	unsigned long irq;
+
+	/* Takes the deadline at the first wait of this walk. */
+	if (thread->vm_exit_deadline == UINT64_MAX) {
+		process = thread->proc;
+
+		irq = spin_lock_irqsave(&process->lock);
+
+		if (process->robust_deadline == 0 ||
+		    now >= process->robust_deadline + limit)
+			process->robust_deadline = now + limit;
+		thread->vm_exit_deadline = process->robust_deadline;
+
+		spin_unlock_irqrestore(&process->lock, irq);
+	}
+
+	/* Reports a deadline that has passed. */
+	if (now >= thread->vm_exit_deadline)
+		return 1;
+
+	/* Succeeded: there is time left. */
+	return 0;
+}
+
+/*
+ * The out-of-memory killer.  Strict commit never needs it: no fault waits
+ * for memory that was not promised.  It is kept for a configuration that
+ * overcommits, which would have to call it again and test it anew.
+ */
+#if 0
+/*
+ * How long one out-of-memory decision stands, in seconds.  Within it no
+ * other process is killed, so the memory of the last victim has time to
+ * come back.
+ */
+#define VM_OOM_DECISION_SECONDS		10U
+
+/*
+ * How many decisions in a row wait for a process that is already dying and
+ * still holds memory, before the killer gives up on it and kills another.
+ */
+#define VM_OOM_DYING_WAITS		3U
+
+/*
+ * When the out-of-memory killer last decided, in scheduler ticks, whether
+ * it has decided at all, and how many decisions in a row waited for a
+ * dying process instead of killing.  Guarded by pageout_lock.
+ */
+static uint64_t oom_decided_ticks;
+static int oom_decided;
+static unsigned oom_dying_waits;
+
+static void vm_oom_sample(struct process *process, uint64_t *mapped, int *dying);
+
 /*
  * Kills the process with the most mapped memory, sparing init and the
  * kernel.  Reports whether memory is on its way back: a process was killed,
@@ -513,112 +687,6 @@ vm_oom_kill(
 	return 1;
 }
 
-/* Reads the allocator's free page count and starts a fresh estimate from it. */
-static size_t
-vm_free_pages_exact(
-	void)
-{
-	struct hal_memstat stats;
-
-	/* Reads the allocator's free count. */
-	hal_get_memstat(&stats);
-
-	/* The reading becomes the snapshot the estimate counts down from. */
-	free_snapshot_pages = stats.physical_free / PAGE_SIZE;
-	free_snapshot_taken = 0;
-
-	/* Reports the exact count. */
-	return free_snapshot_pages;
-}
-
-/*
- * Keeps free memory between the low and high marks.
- *
- * It sleeps until woken or a tenth of a second passes, reclaims until the
- * high mark (three times the reserve) or until nothing more can be taken,
- * and wakes the faults waiting for memory.
- */
-static void
-pageout_worker(
-	void *argument)
-{
-	unsigned long irq;
-	uint64_t sequence;
-	int failed;
-
-	/* The worker takes no argument. */
-	(void)argument;
-
-	/* Names itself, so that a wait for memory inside its own reclaim does not wait for it. */
-	__atomic_store_n(&pageout_thread, thread_current(), __ATOMIC_RELEASE);
-
-	/* Runs for the life of the kernel. */
-	for (;;) {
-		/* Sleeps until asked, or checks again after a tenth of a second. */
-		irq = spin_lock_irqsave(&pageout_lock);
-		sequence = waitq_sequence(&pageout_waitq);
-		if (!pageout_requested) {
-			(void)waitq_sleep(&pageout_waitq, &pageout_lock, sequence,
-			    sched_ticks() + kern_ms_to_ticks(100U), 0);
-		}
-
-		/* Consumes the request it is about to serve. */
-		pageout_requested = 0;
-		spin_unlock_irqrestore(&pageout_lock, irq);
-
-		/* Reclaims to the high mark. */
-		failed = pageout_pass();
-
-		/* Wakes every fault waiting for memory. */
-		irq = spin_lock_irqsave(&pageout_lock);
-		waitq_wake_all(&free_waitq);
-		spin_unlock_irqrestore(&pageout_lock, irq);
-
-		/* Leaves the CPU alone for a moment when nothing could be reclaimed. */
-		if (failed)
-			kern_usleep_range(5000U, 10000U);
-	}
-}
-
-/*
- * Reclaims until free memory reaches the high mark, and reports whether it
- * stopped because nothing more could be reclaimed.
- *
- * The high mark is read at every pass: the reserve is published when the
- * commit books start, which may be after the worker was made, and a worker
- * that kept the value of its start would go on with the old reserve.
- */
-static int
-pageout_pass(
-	void)
-{
-	unsigned long irq;
-	size_t target;
-	size_t free_pages;
-	unsigned taken;
-	int error;
-
-	/* Reads the high mark afresh. */
-	target = 3U * vm_free_min_pages();
-
-	/* Reclaims to the high mark, waking waiters as memory frees. */
-	taken = 0;
-	for (;;) {
-		free_pages = vm_free_pages_exact();
-		if (free_pages >= target)
-			return 0;
-		error = vm_reclaim_one(NULL);
-		if (error != 0)
-			return 1;
-		taken++;
-		if ((taken % 16U) == 0) {
-			irq = spin_lock_irqsave(&pageout_lock);
-			waitq_wake_all(&free_waitq);
-			spin_unlock_irqrestore(&pageout_lock, irq);
-		}
-	}
-}
-
 /*
  * Reads, under the process lock, how much a process maps and whether it is
  * already on its way out: exiting, a zombie, or with a SIGKILL pending.
@@ -650,3 +718,4 @@ vm_oom_sample(
 
 	spin_unlock_irqrestore(&process->lock, irq);
 }
+#endif
