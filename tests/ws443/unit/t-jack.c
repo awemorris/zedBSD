@@ -874,6 +874,125 @@ test_jack_route_idle(void)
 	down();
 }
 
+/* The codec's operations with one of them failing, and the calls made of them. */
+static struct ace_codec_ops failing_ops;
+static const struct ace_codec_ops *codec_ops;
+static unsigned clock_gets;
+static unsigned failed_writes;
+
+static int
+counting_clock_get(
+	void *priv,
+	const struct ace_cancel *cancel)
+{
+	A_ADD(clock_gets, 1);
+	return codec_ops->clock_get(priv, cancel);
+}
+
+static int
+failing_route_set(
+	void *priv,
+	enum ace_out out,
+	enum ace_in in,
+	const struct ace_cancel *cancel)
+{
+	(void)priv;
+	(void)out;
+	(void)in;
+	(void)cancel;
+	A_ADD(failed_writes, 1);
+	return EIO;
+}
+
+static int
+failing_volume_set(
+	void *priv,
+	const struct audio_volume *volume)
+{
+	(void)priv;
+	(void)volume;
+	A_ADD(failed_writes, 1);
+	return EIO;
+}
+
+/* Makes the codec's route write fail, or else its volume write. */
+static void
+ops_fail(
+	unsigned route)
+{
+	struct ace_controller *ctl;
+
+	ctl = controller();
+	mutex_lock(&ctl->ctl_mutex);
+	codec_ops = ctl->fn[0].ops;
+	failing_ops = *codec_ops;
+	failing_ops.clock_get = counting_clock_get;
+	if (route != 0U)
+		failing_ops.route_set = failing_route_set;
+	else
+		failing_ops.volume_set = failing_volume_set;
+	ctl->fn[0].ops = &failing_ops;
+	mutex_unlock(&ctl->ctl_mutex);
+}
+
+static void
+ops_restore(void)
+{
+	struct ace_controller *ctl;
+
+	ctl = controller();
+	mutex_lock(&ctl->ctl_mutex);
+	ctl->fn[0].ops = codec_ops;
+	mutex_unlock(&ctl->ctl_mutex);
+}
+
+/*
+ * A plug while nothing plays whose route write, or volume write, fails
+ * leaves no reference on the codec's clock, which the write had taken.
+ */
+static void
+test_jack_route_idle_failure(void)
+{
+	struct snapshot s;
+	enum ace_out out;
+	enum ace_in in;
+	enum ace_jack jack;
+	unsigned waited;
+	unsigned route;
+
+	up();
+	CHECK(wait_route_out(ACE_OUT_SPEAKER, 5000));
+
+	for (route = 0; route < 2U; route++) {
+		A_SET(clock_gets, 0);
+		A_SET(failed_writes, 0);
+		ops_fail(route);
+		jack_event(1, TYPE_HEADPHONE, MSM_PLUG);
+		CHECK(wait_jack_is(ACE_JACK_HEADPHONE, 20000));
+		for (waited = 0; waited < 20000 && A_GET(failed_writes) == 0; waited++)
+			usleep(1000);
+		CHECK(A_GET(failed_writes) != 0);
+
+		/* The snapshot waits for the write to end under the controller's mutex. */
+		snap(&s);
+		CHECK(A_GET(clock_gets) != 0);
+		CHECK_EQ_U32(s.pll_refs, 0);
+		CHECK_EQ_U32(codec_word(0x14000) & 1U, 0);
+
+		/* The route is held only when its own write worked. */
+		route_get(&out, &in, &jack);
+		CHECK_EQ_INT(out, route != 0U ? ACE_OUT_SPEAKER : ACE_OUT_HEADPHONE);
+
+		ops_restore();
+		jack_event(0, 0, MSM_UNPLUG);
+		CHECK(wait_jack_is(ACE_JACK_NONE, 20000));
+		CHECK(wait_route_out(ACE_OUT_SPEAKER, 20000));
+	}
+
+	CHECK_EQ_INT(fake_log_count("cs42l43: clock put without a reference"), 0);
+	down();
+}
+
 /* The name of the entry point, which a test that includes this one replaces. */
 #ifndef JACK_MAIN
 #define JACK_MAIN main
@@ -890,6 +1009,7 @@ JACK_MAIN(void)
 	test_capture_park();
 	test_jack_route();
 	test_jack_route_idle();
+	test_jack_route_idle_failure();
 	test_jack_headphone_input();
 	test_jack_detect_done();
 	test_jack_read_failure();
