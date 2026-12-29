@@ -87,6 +87,7 @@ layout_replaced_size(
 	int flex;
 	int sideways;
 	int pages;
+	layout_unit rest;
 	int svg;
 	int svg_numbers;
 	float var_width;
@@ -143,6 +144,11 @@ layout_replaced_size(
 			 * page in part.
 			 */
 			natural_width = (natural_width + LAYOUT_UNIT / 2) / LAYOUT_UNIT * LAYOUT_UNIT;
+
+			/* The height the viewer gives is a whole number of device pixels too: the zoom leaves it just past one. */
+			rest = natural_height % LAYOUT_UNIT;
+			if (rest <= (layout_unit)box->style->zoom_eff + 1)
+				natural_height -= rest;
 		} else {
 			natural_width = (layout_unit)((float)canvas_width * box->style->zoom_eff);
 			natural_height = (layout_unit)((float)canvas_height * box->style->zoom_eff);

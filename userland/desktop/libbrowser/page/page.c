@@ -1166,6 +1166,39 @@ page_frame_pdf(
 }
 
 /*
+ * Does what a control of a PDF viewer does.
+ */
+void
+page_pdf_activate(
+	struct dom_element *element)
+{
+	/* The viewer of the element's document. */
+	pdf_view_activate(element->node.document->pdf, element);
+}
+
+/*
+ * Gives the focused document's PDF viewer a key.
+ */
+int
+page_pdf_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers)
+{
+	struct dom_document *document;
+	int taken;
+
+	/* The keys of a frame's viewer are taken only while the frame has the focus. */
+	document = page_focused_document(page);
+	if (document == NULL || document->pdf == NULL)
+		return 0;
+	taken = pdf_view_key(document->pdf, key, modifiers);
+
+	/* Reports whether the viewer took it. */
+	return taken;
+}
+
+/*
  * Reports whether a PDF is shown in the viewer here.
  */
 int
@@ -1226,7 +1259,7 @@ page_pdf_frame(
 	began = wb_os_thread_ns();
 
 	/* The tiles asked for the screen; a list that no longer serves it is painted again. */
-	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
+	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page, page_focused_element(page));
 	if (repaint)
 		page->pdf_generation++;
 

@@ -187,10 +187,10 @@ void wb_pdf_tiles_forget_previous(struct wb_pdf_tiles *tiles);
 struct wb_pdf_tile_record *wb_pdf_tiles_hold(struct wb_pdf_tiles *tiles, const struct wb_pdf_tile_place *place);
 
 /*
- * Holds, for a list, up to capacity records of page at the scale before that
- * have pixels; returns how many.
+ * Holds, for a list, up to capacity records of a place's page at the scale
+ * before that have pixels and reach into the place; returns how many.
  */
-size_t wb_pdf_tiles_previous(struct wb_pdf_tiles *tiles, uint32_t page, struct wb_pdf_tile_record **records, size_t capacity);
+size_t wb_pdf_tiles_previous(struct wb_pdf_tiles *tiles, const struct wb_pdf_tile_place *place, struct wb_pdf_tile_record **records, size_t capacity);
 
 /* A list lets a record go (on any thread). */
 void wb_pdf_tiles_drop(void *record);

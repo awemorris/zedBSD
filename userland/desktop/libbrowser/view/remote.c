@@ -6834,6 +6834,10 @@ remote_key(
 		return;
 	}
 
+	/* A PDF's viewer at the focus takes its zoom keys and the arrows across. */
+	if (page_pdf_key(page, entry->key, entry->modifiers))
+		return;
+
 	/* The focus and the activation, with neither Alt nor Meta (Ctrl+Tab belongs to the program around the view). */
 	if ((held & ~BIND_MOD_CTRL) != 0U)
 		return;

@@ -13795,6 +13795,15 @@ view_key_default(
 		return 0;
 	}
 
+	/* A PDF's viewer at the focus takes its zoom keys and the arrows across. */
+	if (view->page != NULL) {
+		handled = page_pdf_key(view->page, key, view_bind_modifiers(modifiers));
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
 	/* The rest need a page, and neither Alt nor Meta. */
 	if (view->page == NULL)
 		return 0;
