@@ -272,20 +272,46 @@
         WEAK_MAP_SET(REGISTRY, this, { __proto__: null, customValidity: text });
       });
     });
-    // A form checks each of its submittable elements in tree order; reportValidity focuses the first whose invalid was not canceled.
-    if (g.HTMLFormElement && !('checkValidity' in g.HTMLFormElement.prototype)) {
-      var formCheck = function (form, report) {
-        var list = Array.from(form.elements), ok = true, first = null, i, r;
-        for (i = 0; i < list.length; i++) {
-          if (/^(fieldset|output|object)$/.test(local(list[i]))) continue;
-          r = check(list[i]);
-          if (!r[0]) { ok = false; if (r[1] && first === null) first = list[i]; }
+    // A form's controls that do not satisfy their constraints are all found, in tree order, before any invalid is fired at them; whether there
+    // were none, and those whose invalid was not canceled.
+    function formInvalid(form) {
+      var list = FORM_ELEMENTS(form), bad = [], unhandled = [], i, el;
+      for (i = 0; i < list.length; i++) {
+        el = list[i];
+        if (/^(fieldset|output|object)$/.test(local(el))) continue;
+        if (candidate(el) && !valid(el)) bad[bad.length] = el;
+      }
+      for (i = 0; i < bad.length; i++)
+        if (native.fire(bad[i], new SAFE_EVENT('invalid', { __proto__: null, cancelable: true }), 'invalid')) unhandled[unhandled.length] = bad[i];
+      return { __proto__: null, ok: bad.length === 0, unhandled: unhandled };
+    }
+    // Reports the first of the controls that takes the focus and brings it into view (one that is not drawn takes none).
+    function report(list) {
+      var i, at;
+      for (i = 0; i < list.length; i++) {
+        try { list[i].focus(); } catch (e) { /* An element that cannot take the focus is passed over. */ }
+        at = native.focused();
+        if (at === undefined || at === list[i]) {
+          try { list[i].scrollIntoView({ __proto__: null, block: 'nearest', inline: 'nearest' }); } catch (e) { /* Nothing to scroll. */ }
+          return;
         }
-        if (report && first !== null) { try { first.focus(); } catch (e) { /* As for a control. */ } }
-        return ok;
-      };
-      def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formCheck(this, false); });
-      def(g.HTMLFormElement.prototype, 'reportValidity', function reportValidity() { return formCheck(this, true); });
+      }
+    }
+    if (g.HTMLFormElement && !('checkValidity' in g.HTMLFormElement.prototype)) {
+      var FORM_ELEMENTS = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLFormElement.prototype, 'elements').get);
+      def(g.HTMLFormElement.prototype, 'checkValidity', function checkValidity() { return formInvalid(this).ok; });
+      def(g.HTMLFormElement.prototype, 'reportValidity', function reportValidity() {
+        var r = formInvalid(this);
+        report(r.unhandled);
+        return r.ok;
+      });
+      // A submission the user or requestSubmit() asked for checks the form before its submit event and reports the first invalid control.
+      native.setFormValidator(function (form) {
+        var r = formInvalid(form);
+        if (r.ok) return true;
+        report(r.unhandled);
+        return false;
+      });
     }
     // The reflected constraint attributes.
     function bool(P, prop, a) {
