@@ -50,7 +50,7 @@ no moment in which it is nowhere; at most eight marks are followed one after
 another.  Writing a mark from one key to another removes the mark of the
 opposite way, so marks never go round.
 
-A body without a record was not asked for, and so is one with an unknown word.
+A body without a record, or with an unknown word, reads as not asked for.
 The results of other searches are deleted when a new one is stored.
 
 ### Rules of the records
