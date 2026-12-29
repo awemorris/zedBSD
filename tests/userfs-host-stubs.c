@@ -879,7 +879,11 @@ stub_spin_acquire(
 	}
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_spin_find_or_alloc(lock, 1);
+#else
 	slot = stub_spin_find_or_alloc(lock, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL)
 		abort();
@@ -973,7 +977,11 @@ mutex_lock(
 	struct stub_mutex_slot *slot;
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_mutex_find_or_alloc(mutex, 1);
+#else
 	slot = stub_mutex_find_or_alloc(mutex, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL)
 		abort();
@@ -989,7 +997,11 @@ mutex_unlock(
 	struct stub_mutex_slot *slot;
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_mutex_find_or_alloc(mutex, 1);
+#else
 	slot = stub_mutex_find_or_alloc(mutex, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL || slot->held == 0)
 		abort();
@@ -1613,7 +1625,11 @@ spin_trylock(
 
 	st = stub_thread_state_get();
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_spin_find_or_alloc(lock, 1);
+#else
 	slot = stub_spin_find_or_alloc(lock, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL)
 		return 0;
@@ -1636,7 +1652,11 @@ mutex_trylock(
 	struct stub_mutex_slot *slot;
 
 	(void)pthread_mutex_lock(&stub_global_mtx);
+#ifdef USERFS_MOUNT_HOST_TEST
+	slot = stub_mutex_find_or_alloc(mutex, 1);
+#else
 	slot = stub_mutex_find_or_alloc(mutex, 0);
+#endif
 	(void)pthread_mutex_unlock(&stub_global_mtx);
 	if (slot == NULL)
 		return 0;
@@ -1653,115 +1673,6 @@ mutex_lock_interruptible(
 {
 	mutex_lock(mutex);
 	return 0;
-}
-
-void *
-kern_memset(
-	void *dst,
-	int value,
-	size_t length)
-{
-	return memset(dst, value, length);
-}
-
-void *
-kern_memcpy(
-	void *dst,
-	const void *src,
-	size_t length)
-{
-	return memcpy(dst, src, length);
-}
-
-void *
-kern_memmove(
-	void *dst,
-	const void *src,
-	size_t length)
-{
-	return memmove(dst, src, length);
-}
-
-int
-kern_memcmp(
-	const void *left,
-	const void *right,
-	size_t length)
-{
-	return memcmp(left, right, length);
-}
-
-size_t
-kern_strlen(
-	const char *text)
-{
-	return strlen(text);
-}
-
-size_t
-kern_strnlen(
-	const char *text,
-	size_t limit)
-{
-	return strnlen(text, limit);
-}
-
-int
-kern_strcmp(
-	const char *left,
-	const char *right)
-{
-	return strcmp(left, right);
-}
-
-int
-kern_strncmp(
-	const char *left,
-	const char *right,
-	size_t limit)
-{
-	return strncmp(left, right, limit);
-}
-
-char *
-kern_strcpy(
-	char *dst,
-	const char *src)
-{
-	return strcpy(dst, src);
-}
-
-char *
-kern_strncpy(
-	char *dst,
-	const char *src,
-	size_t limit)
-{
-	return strncpy(dst, src, limit);
-}
-
-char *
-kern_strcat(
-	char *dst,
-	const char *src)
-{
-	return strcat(dst, src);
-}
-
-char *
-kern_strchr(
-	const char *text,
-	int ch)
-{
-	return strchr(text, ch);
-}
-
-char *
-kern_strrchr(
-	const char *text,
-	int ch)
-{
-	return strrchr(text, ch);
 }
 
 void
@@ -1877,8 +1788,8 @@ sched_sleep(
 
 int
 backing_mutation_begin_inode(
-	void *inode,
-	void *guard)
+	struct inode *inode,
+	struct backing_mutation_guard *guard)
 {
 	(void)inode;
 	(void)guard;
@@ -1887,21 +1798,23 @@ backing_mutation_begin_inode(
 
 int
 backing_mutation_begin_inode_claimed(
-	void *inode,
-	void *guard)
+	struct inode *inode,
+	const struct backing_claim *claim,
+	struct backing_mutation_guard *guard)
 {
 	(void)inode;
+	(void)claim;
 	(void)guard;
 	return 0;
 }
 
 int
 backing_mutation_begin_disk(
-	void *disk,
+	struct disk *disk,
 	uint64_t start,
 	uint64_t count,
-	void *claim,
-	void *guard)
+	const struct backing_claim *claim,
+	struct backing_mutation_guard *guard)
 {
 	(void)disk;
 	(void)start;
@@ -1913,14 +1826,14 @@ backing_mutation_begin_disk(
 
 void
 backing_mutation_end(
-	void *guard)
+	struct backing_mutation_guard *guard)
 {
 	(void)guard;
 }
 
 int
 backing_claim_check_mount(
-	void *disk,
+	struct disk *disk,
 	unsigned flags)
 {
 	(void)disk;
@@ -1930,7 +1843,7 @@ backing_claim_check_mount(
 
 void
 backing_claim_release(
-	void *claim)
+	struct backing_claim *claim)
 {
 	(void)claim;
 }
@@ -1962,7 +1875,7 @@ fifo_file_ops(void)
 	return NULL;
 }
 
-void *
+struct disk *
 disk_find(
 	const char *name)
 {
@@ -1972,14 +1885,14 @@ disk_find(
 
 void
 disk_release(
-	void *disk)
+	struct disk *disk)
 {
 	(void)disk;
 }
 
 int
 disk_open(
-	void *disk)
+	struct disk *disk)
 {
 	(void)disk;
 	return 13;
@@ -1987,14 +1900,14 @@ disk_open(
 
 void
 disk_close(
-	void *disk)
+	struct disk *disk)
 {
 	(void)disk;
 }
 
 int
 disk_media_status(
-	void *disk)
+	const struct disk *disk)
 {
 	(void)disk;
 	return 0;
@@ -2002,10 +1915,10 @@ disk_media_status(
 
 int
 disk_resolve_range(
-	void *disk,
+	struct disk *disk,
 	uint64_t start,
-	uint64_t count,
-	void **leaf,
+	uint32_t count,
+	struct disk **leaf,
 	uint64_t *out_start)
 {
 	(void)disk;
@@ -2018,7 +1931,7 @@ disk_resolve_range(
 
 int
 cdev_file_can_seek(
-	void *file)
+	struct file *file)
 {
 	(void)file;
 	return 0;
@@ -2026,7 +1939,7 @@ cdev_file_can_seek(
 
 int
 cdev_file_read_never_waits(
-	void *file)
+	struct file *file)
 {
 	(void)file;
 	return 0;
@@ -2100,40 +2013,39 @@ socket_poll_common(
 	return 0;
 }
 
-void *
+int
 filedesc_get_file(
-	void *table,
-	int fd)
+	struct filedesc *table,
+	int fd,
+	struct file **result)
 {
 	(void)table;
 	(void)fd;
-	return NULL;
-}
-
-void *
-fd_object_get(
-	void *table,
-	int fd)
-{
-	(void)table;
-	(void)fd;
-	return NULL;
+	if (result != NULL)
+		*result = NULL;
+	return 19; /* EBADF */
 }
 
 void
-fd_object_put(
-	void *obj)
+fd_object_get(
+	const struct fd_object *obj)
 {
 	(void)obj;
 }
 
+int
+fd_object_put(
+	struct fd_object *obj)
+{
+	(void)obj;
+	return 0;
+}
+
 void
 fd_object_clear(
-	void *table,
-	int fd)
+	struct fd_object *obj)
 {
-	(void)table;
-	(void)fd;
+	(void)obj;
 }
 
 int
@@ -2307,31 +2219,164 @@ slow_report_end(
 
 void
 shutdown_limit_begin(
-	void *limit)
+	uint64_t limit_ms)
 {
-	(void)limit;
+	(void)limit_ms;
+}
+
+void
+shutdown_limit_volume(
+	struct mount *mountp)
+{
+	(void)mountp;
 }
 
 int
-shutdown_limit_record(
-	void *limit,
-	uint64_t elapsed,
-	int failed)
+shutdown_limit_failed(
+	const struct mount *mountp)
 {
-	(void)limit;
-	(void)elapsed;
-	(void)failed;
+	(void)mountp;
 	return 0;
 }
 
 int
-shutdown_limit_expired(
-	void *limit)
+shutdown_limit_settle(
+	struct mount *mountp,
+	int error)
 {
-	(void)limit;
+	(void)mountp;
+	return error;
+}
+
+int
+shutdown_limit_gave_up(
+	const struct mount *mountp)
+{
+	(void)mountp;
 	return 0;
+}
+
+void
+shutdown_limit_tell(
+	struct mount *mountp)
+{
+	(void)mountp;
 }
 #endif
+
+struct stub_thread_wrap {
+	pthread_t thread;
+};
+
+struct stub_barrier_wrap {
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	unsigned target;
+	unsigned arrived;
+	unsigned phase;
+};
+
+int
+userfs_stub_thread_create(
+	void **handle_out,
+	void *(*fn)(void *),
+	void *arg)
+{
+	struct stub_thread_wrap *wrap;
+
+	wrap = (struct stub_thread_wrap *)calloc(1U, sizeof(*wrap));
+	if (wrap == NULL)
+		return ENOMEM;
+	if (pthread_create(&wrap->thread, NULL, fn, arg) != 0) {
+		free(wrap);
+		return ENOMEM;
+	}
+	*handle_out = wrap;
+	return 0;
+}
+
+void
+userfs_stub_thread_join(
+	void *handle)
+{
+	struct stub_thread_wrap *wrap;
+
+	if (handle == NULL)
+		return;
+	wrap = (struct stub_thread_wrap *)handle;
+	(void)pthread_join(wrap->thread, NULL);
+	free(wrap);
+}
+
+void
+userfs_stub_barrier_init(
+	void **handle_out,
+	unsigned count)
+{
+	struct stub_barrier_wrap *bar;
+
+	bar = (struct stub_barrier_wrap *)calloc(1U, sizeof(*bar));
+	if (bar == NULL)
+		abort();
+	(void)pthread_mutex_init(&bar->mutex, NULL);
+	(void)pthread_cond_init(&bar->cond, NULL);
+	bar->target = count;
+	*handle_out = bar;
+}
+
+void
+userfs_stub_barrier_wait(
+	void *handle)
+{
+	struct stub_barrier_wrap *bar;
+	unsigned phase;
+
+	bar = (struct stub_barrier_wrap *)handle;
+	(void)pthread_mutex_lock(&bar->mutex);
+	phase = bar->phase;
+	bar->arrived++;
+	if (bar->arrived == bar->target) {
+		bar->arrived = 0U;
+		bar->phase++;
+		(void)pthread_cond_broadcast(&bar->cond);
+	} else {
+		while (bar->phase == phase)
+			(void)pthread_cond_wait(&bar->cond, &bar->mutex);
+	}
+	(void)pthread_mutex_unlock(&bar->mutex);
+}
+
+void
+userfs_stub_barrier_destroy(
+	void *handle)
+{
+	struct stub_barrier_wrap *bar;
+
+	if (handle == NULL)
+		return;
+	bar = (struct stub_barrier_wrap *)handle;
+	(void)pthread_cond_destroy(&bar->cond);
+	(void)pthread_mutex_destroy(&bar->mutex);
+	free(bar);
+}
+
+void
+userfs_stub_printf(
+	const char *fmt,
+	...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	(void)vprintf(fmt, ap);
+	va_end(ap);
+}
+
+void
+userfs_stub_abort(void)
+{
+	abort();
+}
 
 void
 poll_wait_object(

@@ -87,4 +87,13 @@ void userfs_stub_wait_poll_notify(uint64_t seen_seq);
 const struct filesystem_type *userfs_stub_registered_fs(void);
 const struct cdev_ops *userfs_stub_registered_cdev(const char **name_out, dev_t *rdev_out);
 
+/* Host thread, barrier and diagnostic helpers for freestanding kernel host tests. */
+int userfs_stub_thread_create(void **handle_out, void *(*fn)(void *), void *arg);
+void userfs_stub_thread_join(void *handle);
+void userfs_stub_barrier_init(void **handle_out, unsigned count);
+void userfs_stub_barrier_wait(void *handle);
+void userfs_stub_barrier_destroy(void *handle);
+void userfs_stub_printf(const char *fmt, ...);
+void userfs_stub_abort(void);
+
 #endif
