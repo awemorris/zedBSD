@@ -196,6 +196,60 @@ kwl_online_daemons_has_use(
 }
 
 /*
+ * Copies up to capacity readable online accounts into list and returns the
+ * number copied.
+ */
+size_t
+kwl_online_daemons_get_accounts(
+	struct kl_backend_online_account *list,
+	size_t capacity)
+{
+	size_t count;
+
+	if (list == NULL || capacity == 0U || online_daemons_state.accounts_known == 0U)
+		return 0U;
+
+	count = online_daemons_state.account_count;
+	if (count > capacity)
+		count = capacity;
+	if (count > 0U)
+		memcpy(list, online_daemons_state.accounts, count * sizeof(list[0]));
+
+	/* Succeeded: copied known accounts. */
+	return count;
+}
+
+/*
+ * Clears any restart backoff wait for the daemon handling use and re-evaluates
+ * launching it immediately.
+ */
+void
+kwl_online_daemons_kick(
+	struct kwl_server *server,
+	unsigned use)
+{
+	uint64_t now;
+	size_t index;
+
+	if (server == NULL || !server->session || server->greeter || server->role != KWL_ROLE_NORMAL)
+		return;
+
+	online_daemons_ensure_init();
+	now = kwl_milliseconds();
+
+	/* Resets backoff and missing flag for each daemon matching use. */
+	for (index = 0U; index < online_daemons_state.spec_count; index++) {
+		if ((online_daemons_state.daemons[index].spec->use & use) == 0U)
+			continue;
+		online_daemons_state.daemons[index].wait_until = 0ULL;
+		online_daemons_state.daemons[index].missing_logged = 0U;
+		online_daemon_step(server, &online_daemons_state.daemons[index], now);
+	}
+
+	online_daemons_arm_timer(server, now);
+}
+
+/*
  * Evaluates start, stop and escalation timers for every managed sync daemon.
  */
 void

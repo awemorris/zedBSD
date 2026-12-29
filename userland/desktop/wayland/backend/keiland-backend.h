@@ -886,6 +886,7 @@ struct kl_backend_online_account {
 	char address[KL_BACKEND_ACCOUNT_ADDRESS_MAX];
 	int sign_in;
 	unsigned uses;
+	unsigned service;
 };
 
 struct kl_backend_online_accounts;
@@ -926,6 +927,29 @@ size_t kl_backend_online_accounts_get(const struct kl_backend_online_accounts *a
 /* What kl_backend_online_status_update found (bits). */
 #define KL_BACKEND_ONLINE_CHANGED_STATUS	1U
 #define KL_BACKEND_ONLINE_CHANGED_PAUSE		2U
+#define KL_BACKEND_ONLINE_CHANGED_FILES		4U
+#define KL_BACKEND_ONLINE_CHANGED_ACTION	8U
+#define KL_BACKEND_ONLINE_CHANGED_STORE		16U
+
+/* Maximum total file entries kept in one backend cloud snapshot. */
+#define KL_BACKEND_ONLINE_FILES_MAX		24U
+
+/* File list sections returned by cloudsync FILES requests. */
+#define KL_BACKEND_ONLINE_SECTION_FAILED	0U
+#define KL_BACKEND_ONLINE_SECTION_MOVING	1U
+#define KL_BACKEND_ONLINE_SECTION_RECENT	2U
+
+/* Action capability flags parsed from a file entry's can array. */
+#define KL_BACKEND_ONLINE_CAN_RETRY		1U
+#define KL_BACKEND_ONLINE_CAN_RENAME		2U
+#define KL_BACKEND_ONLINE_CAN_MOVE		4U
+#define KL_BACKEND_ONLINE_CAN_DISCARD		8U
+
+/* Cloud daemon file action opcodes forwarded by kl_backend_online_cloud_action. */
+#define KL_BACKEND_ONLINE_OP_RENAME		260U
+#define KL_BACKEND_ONLINE_OP_MOVE_LOCAL		261U
+#define KL_BACKEND_ONLINE_OP_AGAIN		264U
+#define KL_BACKEND_ONLINE_OP_DROP		265U
 
 /*
  * Summary counts for one online service kind, carrying no addresses or IDs.
@@ -990,6 +1014,105 @@ int kl_backend_online_status_pause(struct kl_backend_online_status_watch *watch,
  * Returns 1 when an answer was taken, or 0 when none is pending.
  */
 int kl_backend_online_status_take_pause(struct kl_backend_online_status_watch *watch, int *error);
+
+/*
+ * Per-account status summary reported by the cloud daemon over STATUS.
+ */
+struct kl_backend_online_account_info {
+	char id[33];
+	char phase[12];
+	char error[33];
+	int64_t last;
+	uint32_t pending;
+	uint32_t blocked;
+	int64_t total;
+	int64_t done;
+	int paused;
+};
+
+/*
+ * One file row parsed on the backend thread from a cloudsync FILES reply.
+ *
+ * All strings are UTF-8 truncated to bounded lengths and detail_lines carries
+ * the sanitized text produced by ol_detail_lines.
+ */
+struct kl_backend_online_file {
+	unsigned section;
+	char account[33];
+	char key[65];
+	char name[160];
+	char place[192];
+	char word[33];
+	char detail_lines[768];
+	char behind[128];
+	char kind[16];
+	int64_t size;
+	int64_t done;
+	int64_t total;
+	int64_t old;
+	int64_t time;
+	uint32_t count;
+	unsigned can;
+	unsigned trying;
+	unsigned dir;
+	unsigned up;
+	unsigned holding;
+};
+
+/*
+ * Combined snapshot of failed, moving and recent files for the cloud popup.
+ */
+struct kl_backend_online_files {
+	unsigned ready;
+	unsigned failed_total;
+	unsigned moving_total;
+	unsigned recent_total;
+	unsigned count;
+	struct kl_backend_online_file items[KL_BACKEND_ONLINE_FILES_MAX];
+};
+
+/*
+ * Completed reply for one file action sent via kl_backend_online_cloud_action.
+ */
+struct kl_backend_online_action_result {
+	unsigned op;
+	int error;
+	char account[33];
+	char key[65];
+	char word[33];
+	char path[256];
+	uint32_t count;
+};
+
+/*
+ * Copies up to capacity per-account status summaries into accounts and returns
+ * the count copied.
+ */
+size_t kl_backend_online_status_accounts(const struct kl_backend_online_status_watch *watch, struct kl_backend_online_account_info *accounts, size_t capacity);
+
+/*
+ * Queues FILES queries for the failed, moving and recent sections on the
+ * backend thread.  Returns 0 or an errno value.
+ */
+int kl_backend_online_files_request(struct kl_backend_online_status_watch *watch);
+
+/*
+ * Copies the latest parsed file snapshot into files.  Returns 0, EINVAL or
+ * ENOTSUP.
+ */
+int kl_backend_online_files_get(const struct kl_backend_online_status_watch *watch, struct kl_backend_online_files *files);
+
+/*
+ * Queues one file action (KL_BACKEND_ONLINE_OP_*) identified by account and
+ * key (and name for RENAME).  Returns 0 or an errno value.
+ */
+int kl_backend_online_cloud_action(struct kl_backend_online_status_watch *watch, unsigned op, const char *account, const char *key, const char *name);
+
+/*
+ * Pops the next completed file action result into *result.  Returns 1 if one
+ * was popped, or 0 otherwise.
+ */
+int kl_backend_online_action_take(struct kl_backend_online_status_watch *watch, struct kl_backend_online_action_result *result);
 
 /*
  * Bluetooth: the

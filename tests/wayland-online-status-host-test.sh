@@ -62,7 +62,7 @@ for sanitizer in address,undefined thread; do
 		tests/wayland-online-status-host-test.c \
 		"$BACKEND/accounts-zedbsd.c" "$BACKEND/online-zedbsd.c" "$BACKEND/daemon-link-zedbsd.c" \
 		userland/desktop/accountd/protocol.c \
-		"$OUT/control-$label.o" "$ONLINE/json.c" userland/desktop/mediastorage/json.c \
+		"$OUT/control-$label.o" "$ONLINE/json.c" "$ONLINE/detail.c" userland/desktop/mediastorage/json.c \
 		-o "$OUT/$label"
 	run "$label" "$OUT/$label" "$OUT/accountd-fake" "$OUT"
 done
