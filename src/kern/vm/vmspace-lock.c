@@ -235,6 +235,29 @@ vmspace_lock_covers(
 }
 
 /*
+ * Tells whether any address of [start, end) lies in a locked range, one
+ * that an mlock is still bringing in included.
+ *
+ * The caller holds the metadata lock or the VM lock.
+ */
+int
+vmspace_lock_overlaps(
+	const struct vmspace *vm,
+	uintptr_t start,
+	uintptr_t end)
+{
+	const struct vm_lock_range *range;
+
+	/* The first record ending past start overlaps if it begins before end. */
+	range = vm_lock_table_from(&vm->lock_table, start);
+	if (range == NULL || range->start >= end)
+		return 0;
+
+	/* Succeeded: the range holds a locked address. */
+	return 1;
+}
+
+/*
  * Gets the record a removal of [start, end) would need, before the point
  * of no return; *spare is NULL when it needs none.
  *

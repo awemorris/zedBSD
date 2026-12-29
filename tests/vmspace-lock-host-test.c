@@ -173,6 +173,8 @@ static void hook_give_memory(void);
 static struct vmspace *short_path_begin(enum short_path path);
 static void file_begin(unsigned resident);
 static void file_end(void);
+static void hook_sync_while_read(void);
+static int sync_pages(struct vmspace *vm, unsigned first, unsigned past, int flags);
 static void hook_enter_object(struct vm_object *object, struct vm_object_page *page);
 static void expect_marks(unsigned first, unsigned past);
 static void expect_marks_but_hole(unsigned past, unsigned hole, unsigned hole_past);
@@ -801,6 +803,14 @@ hook_file_kill_marked(
 {
 	CHECK(file_object.locked_pages == 1100);
 	kill_pending = 1;
+}
+
+static void
+hook_sync_while_read(
+	void)
+{
+	/* The range being locked refuses an invalidation already. */
+	CHECK(sync_pages(hook_vm, 1, 2, MS_SYNC | MS_INVALIDATE) == EBUSY);
 }
 
 static void
@@ -2504,6 +2514,58 @@ run_file_rollback(
 	CHECK_BOOKS(1U * 2U, 0);
 }
 
+/* MS_INVALIDATE refuses a range the space itself locked a page of. */
+static void
+run_sync_locked(
+	void)
+{
+	static const int waits[2] = { MS_SYNC, MS_ASYNC };
+	struct vmspace *vm;
+	struct vmspace *other;
+	unsigned index;
+	int flags;
+
+	/* Shared pages at 0 to 3, private pages of the file at 4 and 5, anonymous at 6 and 7. */
+	file_begin(6);
+	vm = space_new();
+	map_shared_file(vm, 0, 4, 0);
+	map_private_file(vm, 4, 2, 4);
+	CHECK(fixed_pages(vm, 6, 8) == 0);
+	other = space_new();
+	map_shared_file(other, 0, 4, 0);
+	CHECK(lock_pages(vm, 3, 5) == 0);
+	CHECK(lock_pages(vm, 7, 8) == 0);
+
+	for (index = 0; index < 2; index++) {
+		/* Every kind of locked page refuses the call, and nothing is written. */
+		flags = waits[index] | MS_INVALIDATE;
+		object_syncs = 0;
+		CHECK(sync_pages(vm, 2, 4, flags) == EBUSY);
+		CHECK(sync_pages(vm, 4, 5, flags) == EBUSY);
+		CHECK(sync_pages(vm, 6, 8, flags) == EBUSY);
+		CHECK(sync_pages(vm, 7, 10, flags) == EBUSY);
+		CHECK(object_syncs == 0);
+
+		/* Ranges next to locked pages, no invalidation or another space go through. */
+		CHECK(sync_pages(vm, 0, 3, flags) == 0);
+		CHECK(sync_pages(vm, 5, 7, flags) == 0);
+		CHECK(sync_pages(vm, 0, 8, waits[index]) == 0);
+		CHECK(sync_pages(other, 0, 4, flags) == 0);
+		CHECK(object_syncs == 3);
+		CHECK(sync_pages(vm, 9, 10, flags) == ENOMEM);
+	}
+
+	CHECK(unlock_pages(vm, 3, 5) == 0);
+	CHECK(unlock_pages(vm, 7, 8) == 0);
+	CHECK(sync_pages(vm, 0, 8, MS_SYNC | MS_INVALIDATE) == 0);
+
+	/* The third check of an mlock of one range comes before its pages are read. */
+	hook_vm = vm;
+	at_batch(3, hook_sync_while_read);
+	CHECK(lock_pages(vm, 0, 2) == 0);
+	CHECK(batch_hook == NULL);
+}
+
 /*
  * Random calls against a model: anonymous and private file mappings, with
  * protections that commit memory after the mapping.
@@ -3241,6 +3303,7 @@ static const struct test_case lock_cases[] = {
 	{ "file_race", run_file_race },
 	{ "file_kill", run_file_kill },
 	{ "file_rollback", run_file_rollback },
+	{ "sync_locked", run_sync_locked },
 	{ "random", run_random },
 	{ "short_user_waits", run_short_user_waits },
 	{ "short_nothing_held", run_short_nothing_held },
@@ -3512,6 +3575,17 @@ file_begin(
 	}
 
 	object_fault_hook = hook_enter_object;
+}
+
+/* msync() of the pages [first, past) of a space. */
+static int
+sync_pages(
+	struct vmspace *vm,
+	unsigned first,
+	unsigned past,
+	int flags)
+{
+	return vmspace_sync(vm, AT(first), (size_t)(past - first) * PAGE_SIZE, flags);
 }
 
 /* Takes every page of the file out of the cache. */

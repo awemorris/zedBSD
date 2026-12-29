@@ -40,7 +40,6 @@
 #include <kern/kcrt.h>
 #include "reclaim-internal.h"
 #include "object-internal.h"
-#include "vmspace-internal.h"
 
 /*
  * Optional collaborators.
@@ -586,8 +585,8 @@ vm_object_clock_reclaim(
  * The page comes from the clock, whose hand moves on with every page it
  * offers, so a page that could not be written does not stop the next call.
  * A file whose inode is busy is left and another file's page is tried, a
- * bounded number of times.  Reports 0 when a page was freed and ENOMEM
- * when none could be.
+ * bounded number of times.  Reports 0 when a page was chosen and written
+ * back (one locked meanwhile stays) and ENOMEM when none could be.
  */
 int
 vm_object_reclaim_one(
@@ -1624,7 +1623,7 @@ object_page_idle_clean(
 
 /*
  * Picks the page the next write-back frees: offered by the clock, on an
- * object that is staying, neither busy nor held nor wired by a mapping.
+ * object that is staying, neither busy nor held nor locked.
  * The object's operation is counted and referenced for the caller.  The
  * object busy_object names is passed over; it is only compared, never
  * followed.  Reports 0 when the budget or the clock is spent.
@@ -1649,8 +1648,6 @@ object_reclaim_select(
 
 	found = 0;
 
-	/* The mappings are read, which the metadata lock keeps still. */
-	vm_metadata_enter();
 	enabled = vm_object_registry_lock();
 
 	/* Takes the pages the hand offers until one can be written back. */
@@ -1694,39 +1691,28 @@ object_reclaim_select(
 
 	vm_object_registry_unlock(enabled);
 
-	vm_metadata_leave();
-
 	/* Reports whether a page was taken. */
 	return found;
 }
 
 /*
- * Tests, under the object lock and the metadata lock, whether a page may be
- * written back and dropped: not held or under I/O, and no mapping of it is
- * wired or lies in a locked range.
+ * Tests, under the object lock, whether a page may be written back and
+ * dropped: not held or under I/O, and no locked range of any space covers
+ * it.
  */
 static int
 object_page_writable_back(
 	const struct vm_object_page *page)
 {
-	const struct vm_page *mapping;
-	int locked;
-
 	/* Passes over a page that is held or under I/O. */
 	if ((page->flags & (VM_OBJECT_PAGE_BUSY |
 	    VM_OBJECT_PAGE_WRITEBACK)) != 0 ||
 	    page->hold_count != 0)
 		return 0;
 
-	/* Passes over a page that any mapping wires down or locks. */
-	for (mapping = page->mappings; mapping != NULL;
-	     mapping = mapping->object_next) {
-		if (mapping->wire_count != 0)
-			return 0;
-		locked = vmspace_lock_covers(mapping->vm, mapping->address);
-		if (locked)
-			return 0;
-	}
+	/* Passes over a locked page, mapped at the moment or not. */
+	if (page->locked != 0)
+		return 0;
 
 	/* Reports a page that may go. */
 	return 1;
