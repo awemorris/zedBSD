@@ -1439,10 +1439,11 @@ top_up_file_pages(
 
 	spin_unlock_irqrestore(&file_reclaim_lock, irq);
 
-	/* Reserves and commits the missing bytes when needed. */
+	/* Returns early when mandatory file pages are already at full level. */
 	if (missing == 0)
 		return;
 
+	/* Reserves and commits the missing mandatory file-page bytes. */
 	error = cache_memory_reserve(CACHE_MEMORY_FILE_DATA, (size_t)missing, 0);
 	CHECK(error == 0);
 	cache_memory_commit(CACHE_MEMORY_FILE_DATA, (size_t)missing);
@@ -1574,12 +1575,13 @@ test_below_floor_preserves_cache(
 	CHECK(takes_after == takes_before);
 	total_checks += 5;
 
-	/* Verifies optional read-ahead below the floor admits nothing and evicts nothing. */
+	/* Captures baseline counters and enables optional floor checks below floor. */
 	vector_before = atomic_u64_load_acquire(&stub_vector_read_bytes);
 	takes_before = atomic_u64_load_acquire(&stub_phys_takes);
 	finished_before = atomic_u64_load_acquire(&stub_ra_jobs_finished);
 	atomic_int_store_release(&stub_expect_optional_only, 1);
 
+	/* Queues one read-ahead job below the floor and waits for completion. */
 	queued = buf_prefetch(disk, TEST_RACE_START_SECTOR, TEST_SINGLE_RA_SECTORS);
 	CHECK(queued == TEST_SINGLE_RA_SECTORS);
 	wait_for_ra_jobs(finished_before + 1U);
@@ -1641,6 +1643,7 @@ test_optional_floor_race(
 	uint64_t triggered_before;
 	uint64_t triggered_after;
 	uint64_t finished_before;
+	uint64_t free_before;
 	uint64_t buf_resident_before;
 	uint64_t buf_resident_after;
 	uint32_t queued;
@@ -1649,7 +1652,8 @@ test_optional_floor_race(
 	top_up_file_pages();
 
 	/* Verifies free memory starts well above the floor and BUF_DATA fills its share. */
-	CHECK(vm_free_bytes_estimate() > TEST_FLOOR_BYTES + KERN_PAGE_SIZE);
+	free_before = vm_free_bytes_estimate();
+	CHECK(free_before > TEST_FLOOR_BYTES + KERN_PAGE_SIZE);
 	cache_memory_get_stats(&cache_before);
 	buf_resident_before = cache_before.usage[CACHE_MEMORY_BUF_DATA].resident_bytes;
 	CHECK(buf_resident_before == TEST_FLOOR_BYTES);
