@@ -930,8 +930,7 @@ bind_frame_source_take(
 
 	/* The attribute the scan reads for the element. */
 	source = dom_embedder_source(element);
-	element->child_attribute = source;
-	dom_node_barrier(&element->node, source);
+	dom_embedder_source_take(element, source);
 }
 
 /*
@@ -2449,6 +2448,7 @@ frame_remove_subtree(
 			element->child_load_seen = 0;
 			element->child_source = NULL;
 			element->child_attribute = NULL;
+			element->child_set = 0;
 			element->object_data = NULL;
 			element->frame_refused = 0;
 			frame_forget(element);

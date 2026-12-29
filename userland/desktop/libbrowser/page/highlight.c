@@ -74,20 +74,12 @@ struct highlight_memo {
 
 /*
  * What the elements below a style of the table inherit from it beyond what
- * the style itself holds; the one at a place goes with the style there.
+ * the style itself holds (the color as computed, which its painting color is
+ * made of); the one at a place goes with the style there.
  */
 struct highlight_kept {
 	uint32_t color;
 	uint32_t color_target;
-	uint32_t paint_color;
-	struct css_shadow text_shadows[CSS_SHADOWS];
-	int text_shadow_count;
-	int text_decoration_line;
-	int text_decoration_style;
-	uint32_t text_decoration_color;
-	int text_decoration_current_color;
-	int text_decoration_thickness_kind;
-	struct css_length text_decoration_thickness;
 };
 
 /* What the making of one table holds. */
@@ -769,8 +761,19 @@ highlight_compute(
 	}
 
 	/* The style as it paints. */
+	memset(&made, 0, sizeof(made));
 	made.declared = making->scratch->highlight_declared;
 	made.background = making->scratch->background_color;
+	made.color = making->scratch->paint_color;
+	memcpy(made.shadows, making->scratch->text_shadows, sizeof(made.shadows));
+	made.shadow_count = making->scratch->text_shadow_count;
+	made.lines = making->scratch->text_decoration_line;
+	made.line_style = making->scratch->text_decoration_style;
+	made.line_color = making->scratch->text_decoration_color;
+	made.line_current = making->scratch->text_decoration_current_color;
+	made.line_thickness_kind = making->scratch->text_decoration_thickness_kind;
+	made.line_thickness = making->scratch->text_decoration_thickness;
+	made.line_offset = making->scratch->text_underline_offset;
 	error = wb_vector_push(&making->table->styles, &made);
 	if (error != 0)
 		return error;
@@ -779,15 +782,6 @@ highlight_compute(
 	memset(&kept, 0, sizeof(kept));
 	kept.color = making->scratch->color;
 	kept.color_target = making->scratch->color_target;
-	kept.paint_color = making->scratch->paint_color;
-	memcpy(kept.text_shadows, making->scratch->text_shadows, sizeof(kept.text_shadows));
-	kept.text_shadow_count = making->scratch->text_shadow_count;
-	kept.text_decoration_line = making->scratch->text_decoration_line;
-	kept.text_decoration_style = making->scratch->text_decoration_style;
-	kept.text_decoration_color = making->scratch->text_decoration_color;
-	kept.text_decoration_current_color = making->scratch->text_decoration_current_color;
-	kept.text_decoration_thickness_kind = making->scratch->text_decoration_thickness_kind;
-	kept.text_decoration_thickness = making->scratch->text_decoration_thickness;
 	error = wb_vector_push(&making->kept, &kept);
 	if (error != 0)
 		return error;
@@ -820,15 +814,15 @@ highlight_inherited(
 	inherited->background_color = made->background;
 	inherited->color = kept->color;
 	inherited->color_target = kept->color_target;
-	inherited->paint_color = kept->paint_color;
-	memcpy(inherited->text_shadows, kept->text_shadows, sizeof(inherited->text_shadows));
-	inherited->text_shadow_count = kept->text_shadow_count;
-	inherited->text_decoration_line = kept->text_decoration_line;
-	inherited->text_decoration_style = kept->text_decoration_style;
-	inherited->text_decoration_color = kept->text_decoration_color;
-	inherited->text_decoration_current_color = kept->text_decoration_current_color;
-	inherited->text_decoration_thickness_kind = kept->text_decoration_thickness_kind;
-	inherited->text_decoration_thickness = kept->text_decoration_thickness;
+	inherited->paint_color = made->color;
+	memcpy(inherited->text_shadows, made->shadows, sizeof(inherited->text_shadows));
+	inherited->text_shadow_count = made->shadow_count;
+	inherited->text_decoration_line = made->lines;
+	inherited->text_decoration_style = made->line_style;
+	inherited->text_decoration_color = made->line_color;
+	inherited->text_decoration_current_color = made->line_current;
+	inherited->text_decoration_thickness_kind = made->line_thickness_kind;
+	inherited->text_decoration_thickness = made->line_thickness;
 
 	/* Succeeded: the style above. */
 	return inherited;

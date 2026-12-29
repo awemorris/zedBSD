@@ -467,6 +467,46 @@ struct list_area {
 };
 
 /*
+ * How one line of a text's decoration looks: its style (CSS_DECORATION_*), its
+ * color already faded, its thickness (the kind and the length, as
+ * css_style's) and the distance of an underline from the baseline
+ * (text-underline-offset).
+ */
+struct list_line_look {
+	int style;
+	uint32_t color;
+	int thickness_kind;
+	struct css_length thickness;
+	struct css_length offset;
+};
+
+/*
+ * A part of a highlighted fragment's text that is drawn one way, over the units
+ * [start, end) of its node's data: as the element draws it, or, where the
+ * highlights change that, in the color ink (0 when not).
+ */
+struct list_piece {
+	size_t start;
+	size_t end;
+	int recolored;
+	uint32_t ink;
+};
+
+/*
+ * The spans of the custom highlights over one fragment, and where each of
+ * their edges falls along its line, measured once for all that draws them: the
+ * unit offsets[i] of the node's data is distances[i] from the fragment's left
+ * (its start in a vertical line), for the start and the end of each span's part
+ * in the fragment, in order.
+ */
+struct list_reach {
+	const struct layout_highlight_span *spans;
+	size_t count;
+	size_t *offsets;
+	layout_unit *distances;
+};
+
+/*
  * One of the nine parts of a border image: the area of the border image area
  * it is drawn in (layout units, as floats so that scaled sums stay exact) and
  * the rectangle of the image's pixels it shows.
@@ -654,10 +694,29 @@ static int list_push_text(struct list_walk *walk, const struct paint_item *item)
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
+static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
-static void list_highlight_area(const struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, size_t start, size_t end, struct list_area *area);
-static void list_highlight_grounds(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, float opacity, const struct layout_highlight_span *spans, size_t count);
+static int list_highlight_measure(struct list_walk *walk, const struct layout_fragment *fragment, struct list_reach *reach);
+static layout_unit list_highlight_edge(const struct layout_fragment *fragment, const struct list_reach *reach, size_t offset);
+static void list_highlight_along(const struct layout_fragment *fragment, const struct list_reach *reach, size_t start, size_t end, layout_unit *from, layout_unit *to);
+static void list_highlight_area(const struct layout_fragment *fragment, const struct list_reach *reach, layout_unit x, layout_unit baseline, int vertical, size_t start, size_t end, struct list_area *area);
+static void list_highlight_grounds(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, float opacity, const struct list_reach *reach,
+    const struct paint_item *item, int hidden);
+static void list_highlight_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct list_reach *reach, const struct paint_item *item, const struct layout_highlight_span *span,
+    const struct layout_highlight_style *style, float opacity);
+static const struct layout_highlights *list_highlights(const struct list_walk *walk);
+static int list_highlight_rank(const struct layout_highlights *highlights, const struct layout_highlight_span *spans, size_t count, int after, uint32_t painted, uint32_t *rank);
+static const struct layout_highlight_style *list_highlight_of(const struct layout_highlights *highlights, const struct layout_highlight_span *span, uint32_t rank);
+static int list_highlight_ink(const struct layout_highlights *highlights, const struct layout_highlight_span *span, uint32_t *ink);
+static void list_highlight_part(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span *spans, size_t count, int lines, size_t at, size_t *index, struct list_piece *part);
+static int list_highlight_piece(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span *spans, size_t count, int lines, size_t at, size_t *index, struct list_piece *piece);
+static int list_highlight_cut(const struct layout_fragment *fragment, const struct list_reach *reach, layout_unit x, layout_unit baseline, int vertical, size_t start, size_t end, struct list_area *area);
+static void list_highlight_narrow(const struct layout_fragment *fragment, int vertical, layout_unit x, const struct list_area *area, size_t *first, struct paint_item *item);
+static uint32_t list_highlight_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, layout_unit x, layout_unit baseline, int vertical, int hidden, float opacity,
+    const struct list_reach *reach);
+static void list_highlight_lines(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit x, layout_unit baseline, uint32_t color, float opacity, int vertical,
+    const struct list_reach *reach);
 static int list_emphasis(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *text, const uint8_t *starts, float opacity, struct paint_item *marks);
 static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point);
@@ -674,7 +733,9 @@ static int list_glyph_ink(struct text_system *text, const struct text_font *font
 static void list_deco_skipping(struct list_walk *walk, const struct list_deco *deco, const struct layout_fragment *fragment,
     const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
 static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
-    layout_unit x, layout_unit baseline, uint32_t color, float opacity, int vertical, layout_unit middle);
+    layout_unit x, layout_unit baseline, uint32_t color, float opacity, int vertical, layout_unit middle, const uint32_t *forced);
+static void list_deco_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
+    layout_unit x, layout_unit baseline, int vertical, layout_unit middle, int line, const struct list_line_look *look);
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -7092,7 +7153,6 @@ list_fragment(
 	int vertical)
 {
 	struct paint_item item;
-	struct paint_item stroke;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
 	struct text_shape_walk shape;
@@ -7110,11 +7170,12 @@ list_fragment(
 	size_t room;
 	size_t base;
 	float opacity;
-	float width;
 	uint32_t decoration;
 	struct paint_item marks;
-	const struct layout_highlight_span *spans;
+	const struct paint_item *emphasis;
+	struct list_reach reach;
 	size_t highlighted;
+	int measured;
 	int marked;
 	int joined;
 	int more;
@@ -7317,34 +7378,84 @@ list_fragment(
 	}
 
 	/* The grounds of the custom highlights over the text go over its shadow and under its glyphs (while its font is waited for too). */
-	highlighted = list_highlight_spans(walk, fragment, &spans);
+	highlighted = list_highlight_spans(walk, fragment, &reach.spans);
+	if (highlighted != 0) {
+		reach.count = highlighted;
+		measured = list_highlight_measure(walk, fragment, &reach);
+		if (measured != 0)
+			return;
+		list_highlight_grounds(walk, fragment, x, baseline, vertical, opacity, &reach, &item, hidden);
+	}
+
+	/* The glyphs, their emphasis marks and their stroke; the text's lines take the color drawn over it. */
+	emphasis = NULL;
+	if (marked)
+		emphasis = &marks;
 	if (highlighted != 0)
-		list_highlight_grounds(walk, fragment, x, baseline, vertical, opacity, spans, highlighted);
+		decoration = list_highlight_draw(walk, fragment, &item, emphasis, x, baseline, vertical, hidden, opacity, &reach);
+	else
+		decoration = list_glyphs_draw(walk, fragment, &item, emphasis, hidden, opacity);
+	if (walk->error != 0)
+		return;
+
+	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
+	if (!vertical)
+		list_fragment_marks(walk, fragment, &item, opacity, hidden);
+
+	/* The lines of its text decoration, and those of its highlights. */
+	if (highlighted != 0)
+		list_highlight_lines(walk, fragment, &item, x, baseline, decoration, opacity, vertical, &reach);
+	else if (fragment->underline != 0)
+		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle, NULL);
+
+	/* Where the box's next fragment on the line may join the layers of the shadows. */
+	if (joined)
+		walk->blur_tail = walk->list->items.count;
+}
+
+/*
+ * Draws a fragment's glyphs, its emphasis marks (NULL for none) and the
+ * stroke over them.  Gives the color the text's lines take: an outline's over
+ * an outlined text, else the glyphs'.
+ */
+static uint32_t
+list_glyphs_draw(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *item,
+	const struct paint_item *marks,
+	int hidden,
+	float opacity)
+{
+	struct paint_item stroke;
+	uint32_t decoration;
+	float width;
+	int error;
 
 	/* Glyphs without alpha are not drawn. */
-	if ((item.color >> 24) != 0U && !hidden) {
-		error = list_push_text(walk, &item);
+	if ((item->color >> 24) != 0U && !hidden) {
+		error = list_push_text(walk, item);
 		if (error != 0) {
 			walk->error = error;
-			return;
+			return item->color;
 		}
 	}
-	if (marked && (marks.color >> 24) != 0U) {
-		error = list_push_text(walk, &marks);
+	if (marks != NULL && (marks->color >> 24) != 0U) {
+		error = list_push_text(walk, marks);
 		if (error != 0) {
 			walk->error = error;
-			return;
+			return item->color;
 		}
 	}
 
 	/* The stroke over them: the glyphs drawn as their outlines, in the stroke color when it is set and the color otherwise. */
 	width = fragment->box->style->text_stroke_width;
-	decoration = item.color;
+	decoration = item->color;
 	if (width > 0.0f) {
 		/* No wider than the outline a glyph is drawn with (a NaN is no width at all). */
 		if (width > (float)(TEXT_STROKE_MAX / 256U))
 			width = (float)(TEXT_STROKE_MAX / 256U);
-		stroke = item;
+		stroke = *item;
 		stroke.font.stroke = (unsigned)(width * 256.0f + 0.5f);
 		stroke.color = fragment->color;
 		if (fragment->box->style->text_stroke_set)
@@ -7358,23 +7469,14 @@ list_fragment(
 				error = list_push_text(walk, &stroke);
 				if (error != 0) {
 					walk->error = error;
-					return;
+					return decoration;
 				}
 			}
 		}
 	}
 
-	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
-	if (!vertical)
-		list_fragment_marks(walk, fragment, &item, opacity, hidden);
-
-	/* The lines of its text decoration. */
-	if (fragment->underline != 0)
-		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
-
-	/* Where the box's next fragment on the line may join the layers of the shadows. */
-	if (joined)
-		walk->blur_tail = walk->list->items.count;
+	/* Succeeded: the lines' color. */
+	return decoration;
 }
 
 /*
@@ -7547,11 +7649,127 @@ list_highlight_spans(
 	return count;
 }
 
+/*
+ * Measures where the edges of each span's part in a fragment fall along its
+ * line.  0, or ENOMEM (also set as the walk's error).
+ */
+static int
+list_highlight_measure(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	struct list_reach *reach)
+{
+	const struct layout_tree *tree;
+	layout_unit from;
+	layout_unit to;
+	size_t index;
+	size_t start;
+	size_t end;
+
+	reach->offsets = wb_arena_alloc(&walk->list->arena, 2U * reach->count * sizeof(*reach->offsets));
+	reach->distances = wb_arena_alloc(&walk->list->arena, 2U * reach->count * sizeof(*reach->distances));
+	if (reach->offsets == NULL || reach->distances == NULL) {
+		walk->error = ENOMEM;
+		return ENOMEM;
+	}
+
+	/* Each span's part, cut to the fragment; at a right-to-left level its start is at its right. */
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	for (index = 0; index < reach->count; index++) {
+		start = reach->spans[index].from;
+		if (start < fragment->source)
+			start = fragment->source;
+		end = reach->spans[index].to;
+		if (end > fragment->source + fragment->source_length)
+			end = fragment->source + fragment->source_length;
+		layout_fragment_part(tree, fragment, start, end, &from, &to);
+		reach->offsets[2U * index] = start;
+		reach->offsets[2U * index + 1U] = end;
+		reach->distances[2U * index] = from;
+		reach->distances[2U * index + 1U] = to;
+		if ((fragment->level & 1) != 0) {
+			reach->distances[2U * index] = to;
+			reach->distances[2U * index + 1U] = from;
+		}
+	}
+
+	/* Succeeded: the edges are measured. */
+	return 0;
+}
+
+/* Gives where a place in a fragment's text falls along its line: an end of the fragment, or a measured edge of a span. */
+static layout_unit
+list_highlight_edge(
+	const struct layout_fragment *fragment,
+	const struct list_reach *reach,
+	size_t offset)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+	int turned;
+
+	/* The fragment's own ends, the start at the right at a right-to-left level. */
+	turned = fragment->level & 1;
+	if (offset <= fragment->source) {
+		if (turned)
+			return fragment->width;
+		return 0;
+	}
+	if (offset >= fragment->source + fragment->source_length) {
+		if (turned)
+			return 0;
+		return fragment->width;
+	}
+
+	/* A span's edge, found among them (the spans are in order and apart). */
+	low = 0;
+	high = 2U * reach->count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (reach->offsets[middle] < offset)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+	return reach->distances[low];
+}
+
+/*
+ * Gives the part of the line the units [start, end) of a fragment's text take,
+ * from its left (its start in a vertical line); each end is one of the
+ * fragment's or an edge of a span.
+ */
+static void
+list_highlight_along(
+	const struct layout_fragment *fragment,
+	const struct list_reach *reach,
+	size_t start,
+	size_t end,
+	layout_unit *from,
+	layout_unit *to)
+{
+	/* A collapsed run of white space is all one. */
+	if (fragment->unit == SIZE_MAX) {
+		*from = 0;
+		*to = fragment->width;
+		return;
+	}
+	*from = list_highlight_edge(fragment, reach, start);
+	*to = list_highlight_edge(fragment, reach, end);
+
+	/* At a right-to-left level the part runs from the right. */
+	if ((fragment->level & 1) != 0) {
+		*from = list_highlight_edge(fragment, reach, end);
+		*to = list_highlight_edge(fragment, reach, start);
+	}
+}
+
 /* Gives the area of a fragment's content box over the units [start, end) of its text node's data. */
 static void
 list_highlight_area(
-	const struct list_walk *walk,
 	const struct layout_fragment *fragment,
+	const struct list_reach *reach,
 	layout_unit x,
 	layout_unit baseline,
 	int vertical,
@@ -7559,13 +7777,11 @@ list_highlight_area(
 	size_t end,
 	struct list_area *area)
 {
-	const struct layout_tree *tree;
 	layout_unit from;
 	layout_unit to;
 
 	/* How far along the line the part is. */
-	tree = walk->source != NULL ? walk->source : walk->tree;
-	layout_fragment_part(tree, fragment, start, end, &from, &to);
+	list_highlight_along(fragment, reach, start, end, &from, &to);
 
 	/* A horizontal line: the baseline is under the ascent. */
 	if (vertical == 0) {
@@ -7589,9 +7805,10 @@ list_highlight_area(
 }
 
 /*
- * Paints the grounds of the custom highlights over a fragment, one
- * highlight after another in their painting order; the neighbouring parts
- * of one highlight make one rectangle.
+ * Paints the grounds and the shadows of the custom highlights over a
+ * fragment, one highlight after another in their painting order; the
+ * neighbouring parts of one highlight make one rectangle.  A hidden fragment
+ * gets the grounds alone.
  */
 static void
 list_highlight_grounds(
@@ -7601,60 +7818,45 @@ list_highlight_grounds(
 	layout_unit baseline,
 	int vertical,
 	float opacity,
-	const struct layout_highlight_span *spans,
-	size_t count)
+	const struct list_reach *reach,
+	const struct paint_item *item,
+	int hidden)
 {
-	const struct layout_tree *tree;
 	const struct layout_highlights *highlights;
-	const struct layout_highlight_layer *layers;
+	const struct layout_highlight_span *spans;
 	const struct layout_highlight_style *style;
 	const struct layout_highlight_style *run_style;
 	struct list_area area;
 	uint32_t painted;
 	uint32_t rank;
 	size_t index;
-	size_t layer;
 	size_t run_start;
 	size_t run_end;
+	size_t count;
 	int found;
-	int first;
+	int after;
 
-	tree = walk->source != NULL ? walk->source : walk->tree;
-	highlights = tree->highlights;
-	layers = highlights->layers.items;
+	highlights = list_highlights(walk);
+	spans = reach->spans;
+	count = reach->count;
 
 	/* Each rank over the fragment, the lowest first. */
 	painted = 0;
-	first = 1;
+	after = 0;
 	while (walk->error == 0) {
-		/* The lowest rank above the one painted last. */
-		found = 0;
-		rank = 0;
-		for (index = 0; index < count; index++) {
-			for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
-				if (!first && layers[layer].rank <= painted)
-					continue;
-				if (!found || layers[layer].rank < rank)
-					rank = layers[layer].rank;
-				found = 1;
-				break;
-			}
-		}
+		/* The next rank above the one painted last. */
+		found = list_highlight_rank(highlights, spans, count, after, painted, &rank);
 		if (!found)
 			return;
 		painted = rank;
-		first = 0;
+		after = 1;
 
 		/* Its parts, the neighbouring ones of one style made one. */
 		run_style = NULL;
 		run_start = 0;
 		run_end = 0;
 		for (index = 0; index < count; index++) {
-			style = NULL;
-			for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
-				if (layers[layer].rank == rank)
-					style = (const struct layout_highlight_style *)highlights->styles.items + layers[layer].style;
-			}
+			style = list_highlight_of(highlights, &spans[index], rank);
 			if (style != NULL && (style->declared & CSS_HIGHLIGHT_BACKGROUND) == 0U)
 				style = NULL;
 
@@ -7666,7 +7868,7 @@ list_highlight_grounds(
 
 			/* The run before is painted, and a new one begins. */
 			if (run_style != NULL) {
-				list_highlight_area(walk, fragment, x, baseline, vertical, run_start, run_end, &area);
+				list_highlight_area(fragment, reach, x, baseline, vertical, run_start, run_end, &area);
 				list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(run_style->background, opacity));
 			}
 			run_style = style;
@@ -7674,8 +7876,547 @@ list_highlight_grounds(
 			run_end = spans[index].to;
 		}
 		if (run_style != NULL) {
-			list_highlight_area(walk, fragment, x, baseline, vertical, run_start, run_end, &area);
+			list_highlight_area(fragment, reach, x, baseline, vertical, run_start, run_end, &area);
 			list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(run_style->background, opacity));
+		}
+
+		/* Its shadows go over its grounds, under the glyphs. */
+		for (index = 0; index < count && !hidden && walk->error == 0; index++) {
+			style = list_highlight_of(highlights, &spans[index], rank);
+			if (style != NULL && (style->declared & CSS_HIGHLIGHT_SHADOW) != 0U)
+				list_highlight_shadows(walk, fragment, reach, item, &spans[index], style, opacity);
+		}
+	}
+}
+
+/*
+ * Puts a highlight's text shadows under the glyphs of one span of a fragment,
+ * the last of the list drawn first: a sharp one as the glyphs moved and in its
+ * color, a blurred one in a group of its own that blurs it.  The glyphs are
+ * those of the span, not cut to it: a shadow reaches past its glyph.
+ */
+static void
+list_highlight_shadows(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct list_reach *reach,
+	const struct paint_item *item,
+	const struct layout_highlight_span *span,
+	const struct layout_highlight_style *style,
+	float opacity)
+{
+	const struct css_shadow *given;
+	struct paint_item shadow;
+	struct paint_glyph *glyphs;
+	layout_unit from;
+	layout_unit to;
+	size_t start;
+	size_t count;
+	size_t at;
+	uint32_t color;
+	int index;
+	int error;
+
+	/* The span's glyphs: those whose places fall in its part of the line. */
+	list_highlight_along(fragment, reach, span->from, span->to, &from, &to);
+	glyphs = wb_arena_alloc(&walk->list->arena, item->glyph_count * sizeof(*glyphs) + 1U);
+	if (glyphs == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	count = 0;
+	for (at = 0; at < item->glyph_count; at++) {
+		if (item->glyphs[at].x >= from - 1 && item->glyphs[at].x < to - 1)
+			glyphs[count++] = item->glyphs[at];
+	}
+	if (count == 0)
+		return;
+
+	/* The shadows that show, each moved, in its color (currentcolor the highlight's) and faded. */
+	for (index = style->shadow_count - 1; index >= 0 && walk->error == 0; index--) {
+		given = &style->shadows[index];
+		color = given->color;
+		if (color == CSS_CURRENT_COLOR)
+			color = style->color;
+		shadow = *item;
+		shadow.colored = 0;
+		shadow.glyphs = glyphs;
+		shadow.glyph_count = count;
+		shadow.x += layout_from_px(given->x);
+		shadow.y += layout_from_px(given->y);
+		shadow.color = list_faded_color(color, opacity);
+		if ((shadow.color >> 24) == 0U)
+			continue;
+
+		/* A sharp one is the glyphs; a blurred one stands in a group that blurs it. */
+		start = walk->list->items.count;
+		if (given->blur > 0.0f)
+			list_blur_begin(walk, &shadow, given->blur);
+		if (walk->error != 0)
+			return;
+		error = list_push_text(walk, &shadow);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
+		if (given->blur > 0.0f)
+			list_group_end(walk, start, NULL, NULL, 0, 1.0f, 1.0f);
+	}
+}
+
+/* Gives the custom highlights of the tree the walk paints. */
+static const struct layout_highlights *
+list_highlights(
+	const struct list_walk *walk)
+{
+	const struct layout_tree *tree;
+
+	tree = walk->source != NULL ? walk->source : walk->tree;
+	return tree->highlights;
+}
+
+/* Finds the lowest rank over some of the spans above painted (any rank before the first is painted, after 0). */
+static int
+list_highlight_rank(
+	const struct layout_highlights *highlights,
+	const struct layout_highlight_span *spans,
+	size_t count,
+	int after,
+	uint32_t painted,
+	uint32_t *rank)
+{
+	const struct layout_highlight_layer *layers;
+	size_t index;
+	size_t layer;
+	int found;
+
+	/* A span's layers are in ascending ranks: its first one above is its lowest. */
+	layers = highlights->layers.items;
+	found = 0;
+	*rank = 0;
+	for (index = 0; index < count; index++) {
+		for (layer = spans[index].first; layer < spans[index].first + spans[index].count; layer++) {
+			if (after && layers[layer].rank <= painted)
+				continue;
+			if (!found || layers[layer].rank < *rank)
+				*rank = layers[layer].rank;
+			found = 1;
+			break;
+		}
+	}
+
+	/* Succeeded: tells whether there is one. */
+	return found;
+}
+
+/* Gives the style the highlight of a rank has over a span, or NULL when it does not cover it. */
+static const struct layout_highlight_style *
+list_highlight_of(
+	const struct layout_highlights *highlights,
+	const struct layout_highlight_span *span,
+	uint32_t rank)
+{
+	const struct layout_highlight_layer *layers;
+	size_t layer;
+
+	layers = highlights->layers.items;
+	for (layer = span->first; layer < span->first + span->count; layer++) {
+		if (layers[layer].rank == rank)
+			return (const struct layout_highlight_style *)highlights->styles.items + layers[layer].style;
+	}
+
+	/* The highlight of the rank is not over the span. */
+	return NULL;
+}
+
+/* Finds the color of a span's text: that of its highest highlight that declares one.  0 when none does. */
+static int
+list_highlight_ink(
+	const struct layout_highlights *highlights,
+	const struct layout_highlight_span *span,
+	uint32_t *ink)
+{
+	const struct layout_highlight_layer *layers;
+	const struct layout_highlight_style *style;
+	size_t layer;
+
+	/* From the highest layer down. */
+	layers = highlights->layers.items;
+	for (layer = span->first + span->count; layer > span->first; layer--) {
+		style = (const struct layout_highlight_style *)highlights->styles.items + layers[layer - 1U].style;
+		if ((style->declared & CSS_HIGHLIGHT_COLOR) != 0U) {
+			*ink = style->color;
+			return 1;
+		}
+	}
+
+	/* No highlight over the span declares a color. */
+	return 0;
+}
+
+/*
+ * Gives the part of a fragment's text from at on that is drawn one way: up to
+ * the next span, or the span over it.  Its glyphs are recolored by a highlight
+ * that declares a color, and over an element whose text is filled or stroked
+ * of its own by any highlight; its lines (lines) only by a declared color.
+ * *index is the first span that may reach past at.
+ */
+static void
+list_highlight_part(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct layout_highlight_span *spans,
+	size_t count,
+	int lines,
+	size_t at,
+	size_t *index,
+	struct list_piece *part)
+{
+	const struct css_style *style;
+	uint32_t ink;
+	size_t end;
+	int declared;
+	int recolored;
+
+	end = fragment->source + fragment->source_length;
+	while (*index < count && spans[*index].to <= at)
+		(*index)++;
+	part->start = at;
+	part->recolored = 0;
+	part->ink = 0;
+
+	/* A stretch no span covers, up to the next one, is drawn as the element's. */
+	if (*index >= count || spans[*index].from > at) {
+		part->end = end;
+		if (*index < count && spans[*index].from < end)
+			part->end = spans[*index].from;
+		return;
+	}
+
+	/* The span's, in the color a highlight declares, else the text's own. */
+	part->end = spans[*index].to;
+	if (part->end > end)
+		part->end = end;
+	ink = fragment->color;
+	declared = list_highlight_ink(list_highlights(walk), &spans[*index], &ink);
+	recolored = declared;
+	style = fragment->box->style;
+	if (!lines && (style->text_fill_set || style->text_stroke_width > 0.0f))
+		recolored = 1;
+	if (recolored) {
+		part->recolored = 1;
+		part->ink = ink;
+	}
+}
+
+/* Gives the piece of a fragment's text from at on, the neighbouring parts drawn alike made one.  0 past the fragment's end. */
+static int
+list_highlight_piece(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct layout_highlight_span *spans,
+	size_t count,
+	int lines,
+	size_t at,
+	size_t *index,
+	struct list_piece *piece)
+{
+	struct list_piece next;
+	size_t end;
+
+	end = fragment->source + fragment->source_length;
+	if (at >= end)
+		return 0;
+	list_highlight_part(walk, fragment, spans, count, lines, at, index, piece);
+
+	/* Goes on while the part after is drawn alike. */
+	while (piece->end < end) {
+		list_highlight_part(walk, fragment, spans, count, lines, piece->end, index, &next);
+		if (next.recolored != piece->recolored || next.ink != piece->ink)
+			break;
+		piece->end = next.end;
+	}
+
+	/* Succeeded: the piece is given. */
+	return 1;
+}
+
+/*
+ * Gives the area a fragment is cut to for the units [start, end) of its text:
+ * that part of the line, wider across it for the ink of the glyphs and the
+ * lines, and past the fragment's ends where it reaches them (the inner edges
+ * are the part's own, each pixel going to one side).  0 when the part is empty.
+ */
+static int
+list_highlight_cut(
+	const struct layout_fragment *fragment,
+	const struct list_reach *reach,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	size_t start,
+	size_t end,
+	struct list_area *area)
+{
+	layout_unit size;
+	layout_unit top;
+
+	list_highlight_area(fragment, reach, x, baseline, vertical, start, end, area);
+	size = layout_from_px(fragment->font.size);
+
+	/* A horizontal line. */
+	if (vertical == 0) {
+		if (area->width <= 0 && fragment->width > 0)
+			return 0;
+		area->y -= 2 * size;
+		area->height += 4 * size;
+		if (area->x <= x) {
+			area->x -= size;
+			area->width += size;
+		}
+		if (area->x + area->width >= x + fragment->width)
+			area->width += size;
+		return 1;
+	}
+
+	/* A vertical one, whose line starts at the baseline's place going down, or ends there going up. */
+	if (area->height <= 0 && fragment->width > 0)
+		return 0;
+	area->x -= 2 * size;
+	area->width += 4 * size;
+	top = baseline;
+	if (vertical == 2)
+		top = baseline - fragment->width;
+	if (area->y <= top) {
+		area->y -= size;
+		area->height += size;
+	}
+	if (area->y + area->height >= top + fragment->width)
+		area->height += size;
+	return 1;
+}
+
+/*
+ * Narrows a text item to the glyphs that may reach into an area, from the
+ * glyph *first on: those of a horizontal left-to-right fragment are in the
+ * order of their places, and the pieces come in order.  Another fragment's are
+ * all kept.
+ */
+static void
+list_highlight_narrow(
+	const struct layout_fragment *fragment,
+	int vertical,
+	layout_unit x,
+	const struct list_area *area,
+	size_t *first,
+	struct paint_item *item)
+{
+	layout_unit reach;
+	layout_unit from;
+	layout_unit to;
+	size_t last;
+
+	if (vertical != 0 || (fragment->level & 1) != 0)
+		return;
+	reach = 2 * layout_from_px(fragment->font.size);
+	from = area->x - x - reach;
+	to = area->x + area->width - x + reach;
+	while (*first < item->glyph_count && item->glyphs[*first].x < from)
+		(*first)++;
+	for (last = *first; last < item->glyph_count && item->glyphs[last].x <= to; last++)
+		continue;
+	item->glyphs += *first;
+	item->glyph_count = last - *first;
+}
+
+/*
+ * Draws the glyphs, the emphasis marks and the stroke of a fragment with
+ * custom highlights: each piece cut to its part and drawn once, as the
+ * element's or in the highlights' color without a stroke.  A hidden fragment
+ * draws none of them.  Gives the color the element's own lines take.
+ */
+static uint32_t
+list_highlight_draw(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *item,
+	const struct paint_item *marks,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	int hidden,
+	float opacity,
+	const struct list_reach *reach)
+{
+	struct list_piece piece;
+	struct list_area area;
+	struct paint_item part;
+	struct paint_item marked;
+	uint32_t decoration;
+	size_t index;
+	size_t first;
+	size_t at;
+	size_t end;
+	int found;
+	int error;
+
+	/* The color the element's own lines take: a hidden drawing gives it and draws nothing. */
+	decoration = list_glyphs_draw(walk, fragment, item, NULL, 1, opacity);
+
+	end = fragment->source + fragment->source_length;
+	index = 0;
+	first = 0;
+	for (at = fragment->source; walk->error == 0; at = piece.end) {
+		found = list_highlight_piece(walk, fragment, reach->spans, reach->count, 0, at, &index, &piece);
+		if (!found)
+			break;
+
+		/* The whole fragment drawn as the element's is drawn uncut. */
+		if (!piece.recolored && piece.start == fragment->source && piece.end >= end) {
+			(void)list_glyphs_draw(walk, fragment, item, marks, hidden, opacity);
+			break;
+		}
+
+		/* The piece's part of the line, and the glyphs that may reach into it. */
+		found = list_highlight_cut(fragment, reach, x, baseline, vertical, piece.start, piece.end, &area);
+		if (!found)
+			continue;
+		part = *item;
+		list_highlight_narrow(fragment, vertical, x, &area, &first, &part);
+
+		/* As the element's, or in the highlights' color. */
+		list_clip_rect(walk, &area);
+		if (!piece.recolored) {
+			(void)list_glyphs_draw(walk, fragment, &part, marks, hidden, opacity);
+		} else if (!hidden) {
+			part.color = list_faded_color(piece.ink, opacity);
+			if ((part.color >> 24) != 0U) {
+				error = list_push_text(walk, &part);
+				if (error != 0)
+					walk->error = error;
+			}
+			if (marks != NULL && (part.color >> 24) != 0U && walk->error == 0) {
+				marked = *marks;
+				marked.color = part.color;
+				error = list_push_text(walk, &marked);
+				if (error != 0)
+					walk->error = error;
+			}
+		}
+		list_unclip(walk);
+	}
+
+	/* Succeeded: the lines' color. */
+	return decoration;
+}
+
+/*
+ * Draws the lines over a highlighted fragment: the element's own, in the color
+ * a highlight declares where one does, then those of the highlights, the
+ * lowest first.  color is the one the element's own lines take elsewhere.
+ */
+static void
+list_highlight_lines(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *item,
+	layout_unit x,
+	layout_unit baseline,
+	uint32_t color,
+	float opacity,
+	int vertical,
+	const struct list_reach *reach)
+{
+	static const int lines[3] = { CSS_DECORATION_UNDERLINE, CSS_DECORATION_OVERLINE, CSS_DECORATION_LINE_THROUGH };
+	const struct layout_highlights *highlights;
+	const struct layout_highlight_style *style;
+	struct list_line_look look;
+	struct list_piece piece;
+	struct list_area area;
+	struct paint_item part;
+	const uint32_t *forced;
+	uint32_t faded;
+	uint32_t painted;
+	uint32_t rank;
+	uint32_t ink;
+	size_t index;
+	size_t first;
+	size_t at;
+	size_t end;
+	size_t count;
+	const struct layout_highlight_span *spans;
+	int kind;
+	int after;
+	int found;
+
+	highlights = list_highlights(walk);
+	spans = reach->spans;
+	count = reach->count;
+	end = fragment->source + fragment->source_length;
+
+	/* The element's own lines, cut where the highlights give their color. */
+	index = 0;
+	first = 0;
+	for (at = fragment->source; fragment->underline != 0 && walk->error == 0; at = piece.end) {
+		found = list_highlight_piece(walk, fragment, spans, count, 1, at, &index, &piece);
+		if (!found)
+			break;
+		if (!piece.recolored && piece.start == fragment->source && piece.end >= end) {
+			list_text_decoration(walk, fragment, item->glyphs, item->glyph_count, x, baseline, color, opacity, vertical, item->middle, NULL);
+			break;
+		}
+		found = list_highlight_cut(fragment, reach, x, baseline, vertical, piece.start, piece.end, &area);
+		if (!found)
+			continue;
+		part = *item;
+		list_highlight_narrow(fragment, vertical, x, &area, &first, &part);
+		faded = list_faded_color(piece.ink, opacity);
+		forced = NULL;
+		if (piece.recolored)
+			forced = &faded;
+		list_clip_rect(walk, &area);
+		list_text_decoration(walk, fragment, part.glyphs, part.glyph_count, x, baseline, color, opacity, vertical, item->middle, forced);
+		list_unclip(walk);
+	}
+
+	/* The highlights' lines, rank by rank, each cut to its spans. */
+	painted = 0;
+	after = 0;
+	while (walk->error == 0) {
+		found = list_highlight_rank(highlights, spans, count, after, painted, &rank);
+		if (!found)
+			return;
+		painted = rank;
+		after = 1;
+		first = 0;
+		for (index = 0; index < count && walk->error == 0; index++) {
+			style = list_highlight_of(highlights, &spans[index], rank);
+			if (style == NULL || (style->declared & CSS_HIGHLIGHT_DECORATION) == 0U || style->lines == 0)
+				continue;
+			found = list_highlight_cut(fragment, reach, x, baseline, vertical, spans[index].from, spans[index].to, &area);
+			if (!found)
+				continue;
+			part = *item;
+			list_highlight_narrow(fragment, vertical, x, &area, &first, &part);
+
+			/* The line's look; without a color of its own it takes the text's where it is. */
+			look.style = style->line_style;
+			look.color = style->line_color;
+			if (style->line_current) {
+				ink = fragment->color;
+				(void)list_highlight_ink(highlights, &spans[index], &ink);
+				look.color = ink;
+			}
+			look.color = list_faded_color(look.color, opacity);
+			look.thickness_kind = style->line_thickness_kind;
+			look.thickness = style->line_thickness;
+			look.offset = style->line_offset;
+			list_clip_rect(walk, &area);
+			for (kind = 0; kind < 3; kind++) {
+				if ((style->lines & lines[kind]) != 0)
+					list_deco_draw(walk, fragment, part.glyphs, part.glyph_count, x, baseline, vertical, item->middle, lines[kind], &look);
+			}
+			list_unclip(walk);
 		}
 	}
 }
@@ -8506,7 +9247,8 @@ list_deco_skipping(
 }
 
 /*
- * Paints a fragment's text decoration: each line it carries, in the style,
+ * Paints a fragment's text decoration (in *forced, when not NULL, instead of
+ * the lines' colors): each line it carries, in the style,
  * the colour and the thickness of the box that set the line.  The thickness
  * is the length given (a percentage is of the font size), else a tenth of the
  * font size, at least a pixel.  An underline keeps a gap of half of it (at
@@ -8528,41 +9270,14 @@ list_text_decoration(
 	uint32_t color,
 	float opacity,
 	int vertical,
-	layout_unit middle)
+	layout_unit middle,
+	const uint32_t *forced)
 {
 	static const int lines[3] = { CSS_DECORATION_UNDERLINE, CSS_DECORATION_OVERLINE, CSS_DECORATION_LINE_THROUGH };
 	const struct layout_box *box;
 	const struct css_style *style;
-	const struct css_length *length;
-	struct list_deco deco;
-	layout_unit edge;
-	layout_unit start;
-	layout_unit line;
-	layout_unit half;
-	layout_unit below;
-	float thickness;
-	float offset;
-	int upright;
+	struct list_line_look look;
 	int index;
-	int away;
-
-	/*
-	 * The inline start and the baseline in the decoration's own axes (list_deco_rect): a
-	 * vertical line's turn with the glyphs; one whose glyphs may stand upright is
-	 * decorated about the em box centred on its middle, as its upright glyphs stand.
-	 */
-	start = x;
-	line = baseline;
-	if (vertical == 1) {
-		start = baseline;
-		line = -x;
-	} else if (vertical == 2) {
-		start = -baseline;
-		line = x;
-	}
-	upright = vertical == 1 && fragment->box->style->writing_sideways == 0 &&
-	    fragment->box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
-	half = layout_from_px(fragment->font.size) / 2;
 
 	for (index = 0; index < 3 && walk->error == 0; index++) {
 		if ((fragment->underline & lines[index]) == 0)
@@ -8571,80 +9286,144 @@ list_text_decoration(
 		/* The style that set the line, and its colour (the text's own when that is the fragment's currentcolor). */
 		box = list_deco_box(fragment, lines[index]);
 		style = box->style;
-		memset(&deco, 0, sizeof(deco));
-		deco.style = style->text_decoration_style;
-		deco.color = color;
+		look.style = style->text_decoration_style;
+		look.color = color;
 		if (!style->text_decoration_current_color || box != fragment->box) {
-			deco.color = style->text_decoration_current_color ? style->paint_color : style->text_decoration_color;
+			look.color = style->text_decoration_current_color ? style->paint_color : style->text_decoration_color;
 			if (opacity < 1.0f)
-				deco.color = (deco.color & 0x00ffffffU) | ((uint32_t)((float)(deco.color >> 24) * opacity + 0.5f) << 24);
+				look.color = (look.color & 0x00ffffffU) | ((uint32_t)((float)(look.color >> 24) * opacity + 0.5f) << 24);
 		}
 
-		/* The thickness, and from it the line, the dot, the gap of a double line and the wave. */
-		thickness = fragment->font.size / 10.0f;
-		if (style->text_decoration_thickness_kind == 2) {
-			length = &style->text_decoration_thickness;
-			thickness = length->value + length->offset;
-			if (css_length_relative(length))
-				thickness = css_length_at(length, fragment->font.size);
-		}
-		/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
-		if (!(thickness >= 1.0f))
-			thickness = 1.0f;
-		if (thickness > 4096.0f)
-			thickness = 4096.0f;
-		deco.thickness = thickness;
-		deco.line = (layout_unit)floorf(thickness) * LAYOUT_UNIT;
-		deco.dot = (layout_unit)floorf(thickness + 0.5f) * LAYOUT_UNIT;
-		deco.gap = (layout_unit)floorf(thickness + 1.5f) * LAYOUT_UNIT;
-		deco.wavelength = 4.0f * thickness + 3.0f;
-		deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
-		deco.turn = vertical;
+		/* A color a highlight forces over the line's (faded already). */
+		if (forced != NULL)
+			look.color = *forced;
 
-		/* How far below the baseline an underline's top is: the offset given, rounded to a pixel, else half the thickness. */
-		below = (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
-		if (style->text_underline_offset.unit != CSS_UNIT_AUTO) {
-			length = &style->text_underline_offset;
-			offset = length->value + length->offset;
-			if (length->unit == CSS_UNIT_PERCENT)
-				offset = length->value * fragment->font.size / 100.0f + length->offset;
-			/* A NaN is none, and no more than a size the layout units can hold either way. */
-			if (isnan(offset))
-				offset = 0.0f;
-			if (offset > 4096.0f)
-				offset = 4096.0f;
-			if (offset < -4096.0f)
-				offset = -4096.0f;
-			below = (layout_unit)roundf(offset) * LAYOUT_UNIT;
-		}
-
-		/* Where the line keeps to the text. */
-		if (upright && lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = line - middle + half + below;
-			away = 1;
-		} else if (upright && lines[index] == CSS_DECORATION_OVERLINE) {
-			edge = line - middle - half;
-			away = -1;
-		} else if (upright) {
-			edge = line - middle;
-			away = 0;
-		} else if (lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = line + below;
-			away = 1;
-		} else if (lines[index] == CSS_DECORATION_OVERLINE) {
-			edge = line - fragment->ascent;
-			away = -1;
-		} else {
-			edge = line - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
-			    deco.line / 2;
-			away = 0;
-		}
-		/* An underline and an overline skip the ink of the glyphs they cross, unless the style keeps them whole. */
-		if (away != 0 && fragment->box->style->text_decoration_skip_ink != CSS_DECORATION_SKIP_NONE)
-			list_deco_skipping(walk, &deco, fragment, glyphs, count, start, line, edge, away);
-		else
-			list_deco_line(walk, &deco, start, start + fragment->width, edge, away);
+		/* Its thickness and an underline's offset, and the line drawn so. */
+		look.thickness_kind = style->text_decoration_thickness_kind;
+		look.thickness = style->text_decoration_thickness;
+		look.offset = style->text_underline_offset;
+		list_deco_draw(walk, fragment, glyphs, count, x, baseline, vertical, middle, lines[index], &look);
 	}
+}
+
+/*
+ * Draws one line of a fragment's decoration, the kind line (CSS_DECORATION_*)
+ * as look has it, along the fragment: an underline below the baseline, an
+ * overline on the font's ascent, and a line-through a third of the ascent up.
+ * An underline and an overline are cut where the glyphs cross them
+ * (list_deco_skipping) unless text-decoration-skip-ink is none.
+ */
+static void
+list_deco_draw(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_glyph *glyphs,
+	size_t count,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	layout_unit middle,
+	int line,
+	const struct list_line_look *look)
+{
+	const struct css_length *length;
+	struct list_deco deco;
+	layout_unit edge;
+	layout_unit start;
+	layout_unit base;
+	layout_unit half;
+	layout_unit below;
+	float thickness;
+	float offset;
+	int upright;
+	int away;
+
+	/*
+	 * The inline start and the baseline in the decoration's own axes (list_deco_rect): a
+	 * vertical line's turn with the glyphs; one whose glyphs may stand upright is
+	 * decorated about the em box centred on its middle, as its upright glyphs stand.
+	 */
+	start = x;
+	base = baseline;
+	if (vertical == 1) {
+		start = baseline;
+		base = -x;
+	} else if (vertical == 2) {
+		start = -baseline;
+		base = x;
+	}
+	upright = vertical == 1 && fragment->box->style->writing_sideways == 0 &&
+	    fragment->box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+	half = layout_from_px(fragment->font.size) / 2;
+	memset(&deco, 0, sizeof(deco));
+	deco.style = look->style;
+	deco.color = look->color;
+
+	/* The thickness, and from it the line, the dot, the gap of a double line and the wave. */
+	thickness = fragment->font.size / 10.0f;
+	if (look->thickness_kind == 2) {
+		length = &look->thickness;
+		thickness = length->value + length->offset;
+		if (css_length_relative(length))
+			thickness = css_length_at(length, fragment->font.size);
+	}
+	/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
+	if (!(thickness >= 1.0f))
+		thickness = 1.0f;
+	if (thickness > 4096.0f)
+		thickness = 4096.0f;
+	deco.thickness = thickness;
+	deco.line = (layout_unit)floorf(thickness) * LAYOUT_UNIT;
+	deco.dot = (layout_unit)floorf(thickness + 0.5f) * LAYOUT_UNIT;
+	deco.gap = (layout_unit)floorf(thickness + 1.5f) * LAYOUT_UNIT;
+	deco.wavelength = 4.0f * thickness + 3.0f;
+	deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
+	deco.turn = vertical;
+
+	/* How far below the baseline an underline's top is: the offset given, rounded to a pixel, else half the thickness. */
+	below = (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+	if (look->offset.unit != CSS_UNIT_AUTO) {
+		length = &look->offset;
+		offset = length->value + length->offset;
+		if (length->unit == CSS_UNIT_PERCENT)
+			offset = length->value * fragment->font.size / 100.0f + length->offset;
+		/* A NaN is none, and no more than a size the layout units can hold either way. */
+		if (isnan(offset))
+			offset = 0.0f;
+		if (offset > 4096.0f)
+			offset = 4096.0f;
+		if (offset < -4096.0f)
+			offset = -4096.0f;
+		below = (layout_unit)roundf(offset) * LAYOUT_UNIT;
+	}
+
+	/* Where the line keeps to the text. */
+	if (upright && line == CSS_DECORATION_UNDERLINE) {
+		edge = base - middle + half + below;
+		away = 1;
+	} else if (upright && line == CSS_DECORATION_OVERLINE) {
+		edge = base - middle - half;
+		away = -1;
+	} else if (upright) {
+		edge = base - middle;
+		away = 0;
+	} else if (line == CSS_DECORATION_UNDERLINE) {
+		edge = base + below;
+		away = 1;
+	} else if (line == CSS_DECORATION_OVERLINE) {
+		edge = base - fragment->ascent;
+		away = -1;
+	} else {
+		edge = base - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
+		    deco.line / 2;
+		away = 0;
+	}
+
+	/* An underline and an overline skip the ink of the glyphs they cross, unless the style keeps them whole. */
+	if (away != 0 && fragment->box->style->text_decoration_skip_ink != CSS_DECORATION_SKIP_NONE)
+		list_deco_skipping(walk, &deco, fragment, glyphs, count, start, base, edge, away);
+	else
+		list_deco_line(walk, &deco, start, start + fragment->width, edge, away);
 }
 
 /*

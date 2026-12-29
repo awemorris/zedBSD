@@ -48,10 +48,8 @@ bool hal_atomic_runtime_compare_exchange_4(volatile void *object, void *expected
 uint32_t hal_atomic_runtime_fetch_add_4(volatile void *object, uint32_t operand, int order) __asm__("__atomic_fetch_add_4");
 uint32_t hal_atomic_runtime_fetch_sub_4(volatile void *object, uint32_t operand, int order) __asm__("__atomic_fetch_sub_4");
 uint32_t hal_atomic_runtime_fetch_or_4(volatile void *object, uint32_t operand, int order) __asm__("__atomic_fetch_or_4");
-void hal_atomic_runtime_load(size_t size, const volatile void *object, void *result, int order) __asm__("__atomic_load");
 void hal_atomic_runtime_store(size_t size, volatile void *object, const void *value, int order) __asm__("__atomic_store");
 void hal_atomic_runtime_exchange(size_t size, volatile void *object, const void *value, void *result, int order) __asm__("__atomic_exchange");
-bool hal_atomic_runtime_compare_exchange(size_t size, volatile void *object, void *expected, const void *desired, int success_order, int failure_order) __asm__("__atomic_compare_exchange");
 uint8_t hal_atomic_runtime_load_1(const volatile void *object, int order) __asm__("__atomic_load_1");
 void hal_atomic_runtime_store_1(volatile void *object, uint8_t value, int order) __asm__("__atomic_store_1");
 uint16_t hal_atomic_runtime_load_2(const volatile void *object, int order) __asm__("__atomic_load_2");
@@ -59,6 +57,16 @@ void hal_atomic_runtime_store_2(volatile void *object, uint16_t value, int order
 uint64_t hal_atomic_runtime_load_8(const volatile void *object, int order) __asm__("__atomic_load_8");
 void hal_atomic_runtime_store_8(volatile void *object, uint64_t value, int order) __asm__("__atomic_store_8");
 uint64_t hal_atomic_runtime_fetch_add_8(volatile void *object, uint64_t operand, int order) __asm__("__atomic_fetch_add_8");
+#endif
+
+#if !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
+/*
+ * The part of the runtime that a 486 needs too.  It has CMPXCHG but not
+ * CMPXCHG8B, so the compiler calls these for a 64-bit object, whose
+ * alignment on the i386 is only 4 bytes.
+ */
+void hal_atomic_runtime_load(size_t size, const volatile void *object, void *result, int order) __asm__("__atomic_load");
+bool hal_atomic_runtime_compare_exchange(size_t size, volatile void *object, void *expected, const void *desired, int success_order, int failure_order) __asm__("__atomic_compare_exchange");
 
 static void runtime_bytes_copy(volatile uint8_t *destination, const volatile uint8_t *source, size_t size);
 static bool runtime_bytes_equal(const volatile uint8_t *left, const volatile uint8_t *right, size_t size);
@@ -537,26 +545,6 @@ hal_atomic_runtime_fetch_or_4(
 }
 
 /*
- * Loads an atomic object of any size.
- */
-void
-hal_atomic_runtime_load(
-	size_t size,
-	const volatile void *object,
-	void *result,
-	int order)
-{
-	uintptr_t cookie;
-
-	UNUSED_PARAMETER(order);
-
-	/* Copies the object out while no other atomic operation can touch it. */
-	cookie = hal_atomic_enter();
-	runtime_bytes_copy(result, object, size);
-	hal_atomic_leave(cookie);
-}
-
-/*
  * Stores an atomic object of any size.
  */
 void
@@ -596,45 +584,6 @@ hal_atomic_runtime_exchange(
 	runtime_bytes_copy(result, object, size);
 	runtime_bytes_copy(object, value, size);
 	hal_atomic_leave(cookie);
-}
-
-/*
- * Stores a value into an atomic object of any size that holds an expected
- * value.
- *
- * When the object holds another value, that value is copied to the expected
- * value instead.
- */
-bool
-hal_atomic_runtime_compare_exchange(
-	size_t size,
-	volatile void *object,
-	void *expected,
-	const void *desired,
-	int success_order,
-	int failure_order)
-{
-	uintptr_t cookie;
-	bool exchanged;
-
-	UNUSED_PARAMETER(success_order);
-	UNUSED_PARAMETER(failure_order);
-
-	/* Compares and then stores or reports, as one operation. */
-	cookie = hal_atomic_enter();
-	exchanged = runtime_bytes_equal(object, expected, size);
-	if (exchanged)
-		runtime_bytes_copy(object, desired, size);
-	else
-		runtime_bytes_copy(expected, object, size);
-	hal_atomic_leave(cookie);
-
-	/* Reports a caller whose expectation failed. */
-	if (!exchanged)
-		return false;
-
-	/* Succeeded: the object now holds the desired value. */
-	return true;
 }
 
 /*
@@ -752,6 +701,67 @@ hal_atomic_runtime_fetch_add_8(
 
 	/* Reports the value the object held before. */
 	return previous;
+}
+#endif
+
+#if !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8)
+/*
+ * Loads an atomic object of any size.
+ */
+void
+hal_atomic_runtime_load(
+	size_t size,
+	const volatile void *object,
+	void *result,
+	int order)
+{
+	uintptr_t cookie;
+
+	UNUSED_PARAMETER(order);
+
+	/* Copies the object out while no other atomic operation can touch it. */
+	cookie = hal_atomic_enter();
+	runtime_bytes_copy(result, object, size);
+	hal_atomic_leave(cookie);
+}
+
+/*
+ * Stores a value into an atomic object of any size that holds an expected
+ * value.
+ *
+ * When the object holds another value, that value is copied to the expected
+ * value instead.
+ */
+bool
+hal_atomic_runtime_compare_exchange(
+	size_t size,
+	volatile void *object,
+	void *expected,
+	const void *desired,
+	int success_order,
+	int failure_order)
+{
+	uintptr_t cookie;
+	bool exchanged;
+
+	UNUSED_PARAMETER(success_order);
+	UNUSED_PARAMETER(failure_order);
+
+	/* Compares and then stores or reports, as one operation. */
+	cookie = hal_atomic_enter();
+	exchanged = runtime_bytes_equal(object, expected, size);
+	if (exchanged)
+		runtime_bytes_copy(object, desired, size);
+	else
+		runtime_bytes_copy(expected, object, size);
+	hal_atomic_leave(cookie);
+
+	/* Reports a caller whose expectation failed. */
+	if (!exchanged)
+		return false;
+
+	/* Succeeded: the object now holds the desired value. */
+	return true;
 }
 
 /* Copies an object's bytes inside the serialization region. */
