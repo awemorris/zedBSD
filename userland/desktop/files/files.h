@@ -1455,6 +1455,7 @@ struct fm_app {
 	struct fm_task *collision_task;
 	size_t collision_index;
 	int collision_all;
+	int collision_forever;
 
 	/*
 	 * Whether the held task is the paste of a cut: the clipboard is

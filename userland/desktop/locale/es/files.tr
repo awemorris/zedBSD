@@ -86,3 +86,10 @@ msg	Owner	Propietario
 msg	Location	Ubicación
 # userland/desktop/files/ui-list.c:627
 msg	Date Deleted	Fecha de eliminación
+
+msg	"{1}" can't be moved to the Trash	No se puede mover «{1}» a la Papelera
+msg	The disk it is on has no Trash. Replacing it deletes it now.	El disco en el que está no tiene Papelera. Reemplazarlo lo elimina ahora.
+msg	This can't be undone.	Esta acción no se puede deshacer.
+msg	Delete and Replace	Eliminar y reemplazar
+msg	Keep Both	Conservar ambos
+msg	Skip	Omitir

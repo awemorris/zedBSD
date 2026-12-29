@@ -54,6 +54,7 @@ static void check_stayed(void);
 static void check_failures_told(void);
 static void check_pair_answers(void);
 static void check_release_replace(void);
+static void check_replace_forever_dialog(void);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -244,6 +245,7 @@ main(
 	check_failures_told();
 	check_pair_answers();
 	check_release_replace();
+	check_replace_forever_dialog();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -475,6 +477,70 @@ check_release_replace(void)
 	free(sources[0]);
 	free(app);
 	app = NULL;
+}
+
+/* Replacing without a trash prompts a permanent-delete dialog, keeps both on Enter, and deletes on confirmation. */
+static void
+check_replace_forever_dialog(void)
+{
+	char *sources[2];
+	struct stat st;
+
+	/* First confirm Enter defaults to Keep Both on the second dialog screen. */
+	begin("replace-forever-enter");
+	put("dst/x", "old enter");
+	put("a/x", "new enter");
+	chmod(at("home"), 0500);
+	sources[0] = strdup(at("a/x"));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 1U, at("dst"));
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_forever == 0, "first screen shown");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->dialog == FM_DIALOG_COLLISION && app->collision_forever == 1 && app->task_count == 0, "second screen shown before starting");
+	fm_action_confirm(app, 1);
+	finish();
+	chmod(at("home"), 0755);
+	expect(holds("dst/x", "old enter") && holds("dst/x 2", "new enter"), "Enter keeps both on second screen");
+	free(sources[0]);
+
+	/* Confirm Delete and Replace on move, and undo moves new back without restoring deleted old. */
+	begin("replace-forever-move-undo");
+	put("dst/x", "old move");
+	put("a/x", "new move");
+	chmod(at("home"), 0500);
+	sources[0] = strdup(at("a/x"));
+	fm_action_transfer(app, FM_TASK_MOVE, sources, 1U, at("dst"));
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->collision_forever == 1, "switched to permanent-delete screen");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	finish();
+	chmod(at("home"), 0755);
+	expect(holds("dst/x", "new move"), "moved item replaced old");
+	expect(app->undo.undo_count == 1 && app->undo.undo[0].replaced == NULL, "move recorded without replaced item");
+	fm_action_undo(app, 0);
+	finish();
+	expect(holds("a/x", "new move") && lstat(at("dst/x"), &st) != 0, "undo moves item back and does not restore deleted");
+	free(sources[0]);
+
+	/* Copy onto a disk with no trash records no undo when no trash exists anywhere. */
+	begin("replace-forever-copy-no-undo");
+	put("dst/x", "old copy");
+	put("dst/y", "old y");
+	put("a/x", "new copy");
+	put("a/y", "new y");
+	chmod(at("home"), 0500);
+	sources[0] = strdup(at("a/x"));
+	sources[1] = strdup(at("a/y"));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 2U, at("dst"));
+	fm_action_collision_all(app);
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	expect(app->collision_forever == 1 && app->collision_all == 1, "apply-to-all kept on second screen");
+	fm_action_collision(app, FM_COLLISION_REPLACE);
+	finish();
+	chmod(at("home"), 0755);
+	expect(holds("dst/x", "new copy") && holds("dst/y", "new y"), "apply-to-all replaced both items");
+	expect(app->undo.undo_count == 0, "copy without trash records no undo");
+	free(sources[0]);
+	free(sources[1]);
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

@@ -56,7 +56,8 @@ enum fm_collision {
 	FM_COLLISION_KEEP_BOTH,
 	FM_COLLISION_REPLACE,
 	FM_COLLISION_SKIP,
-	FM_COLLISION_MERGE
+	FM_COLLISION_MERGE,
+	FM_COLLISION_REPLACE_FOREVER
 };
 
 /*
@@ -113,8 +114,9 @@ struct fm_step {
 	int moved;
 	size_t copied;
 
-	/* Whether the step succeeded. */
+	/* Whether the step succeeded, and whether it is skipped if its owner failed. */
 	int done;
+	int guarded;
 
 	/* The link a moved symbolic link's copy was read from (its source is the link's text). */
 	char *link_source;
@@ -143,6 +145,7 @@ struct fm_walk {
 
 	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
 	int had_error;
+	int guarded;
 };
 
 /*
@@ -215,10 +218,21 @@ struct fm_task {
 
 	/*
 	 * Where the item each source replaced went in the trash (NULL when it
-	 * replaced nothing), in the sources' order; undo puts these back
-	 * (ws035-p110).
+	 * replaced nothing), in the sources' order; undo puts these back.
+	 * backups holds the temporary path of an item moved aside during a
+	 * permanent replacement when there is no trash, so a failure before
+	 * the new item arrives can restore it.
 	 */
 	char **replaced;
+	char **backups;
+
+	/* State of a permanent replacement's second planning phase (after the source tree is copied). */
+	int replace_pending;
+	size_t replace_owner;
+	int replace_is_dir;
+	char *replace_target;
+	char *replace_staging;
+	char *replace_backup;
 
 	/*
 	 * The folder each source goes into when it is not the destination

@@ -38,6 +38,7 @@
 
 static int actions_start(struct fm_app *app, unsigned kind, char *const *sources, size_t count, const char *destination, int undoing);
 static void actions_queue(struct fm_app *app, struct fm_task *task);
+static int actions_collision_target(const struct fm_task *task, size_t index, char *target, size_t size);
 static size_t actions_collision_next(const struct fm_task *task, size_t from);
 static void actions_collision_ask(struct fm_app *app);
 static void actions_collision_merge(struct fm_app *app, struct fm_task *task);
@@ -853,6 +854,7 @@ actions_collision_ask(
 
 	/* The question, over the window. */
 	app->dialog = FM_DIALOG_COLLISION;
+	app->collision_forever = 0;
 	app->dirty = 1;
 
 	/* The log line the tests wait for: which name, and how many conflicts are left with it. */
@@ -941,6 +943,7 @@ actions_record(
 	struct fm_app *app,
 	struct fm_task *task)
 {
+	char trash[FM_PATH_MAX];
 	char **from;
 	char **to;
 	char **replaced;
@@ -1001,6 +1004,11 @@ actions_record(
 		}
 
 		if (task->results[index] == NULL)
+			continue;
+
+		/* A copy onto a disk with no usable trash cannot be undone by moving the copy to the Trash. */
+		if ((task->kind == FM_TASK_COPY || task->kind == FM_TASK_DUPLICATE) &&
+		    fm_trash_for(task->results[index], trash, sizeof(trash)) != 0)
 			continue;
 
 		/* An item already where it was asked to go changed nothing. */
@@ -1383,36 +1391,70 @@ fm_action_collision(
 	unsigned answer)
 {
 	struct fm_task *task;
+	struct stat first_status;
+	struct stat item_status;
+	char target[FM_PATH_MAX];
+	char trash[FM_PATH_MAX];
 	const char *word;
 	size_t index;
 	size_t next;
 	int collides;
 	int can_merge;
 	int doubled;
+	int has_first_dev;
+	int same_dev;
+	int error;
 
 	/* No question about names. */
 	task = app->collision_task;
 	if (task == NULL || app->dialog != FM_DIALOG_COLLISION)
 		return;
 
-	/* A merge of what is not two folders keeps both instead (only a folder's question offers it). */
-	if (answer == FM_COLLISION_MERGE) {
-		can_merge = fm_task_can_merge(task, app->collision_index);
-		if (can_merge == 0)
+	/* On the permanent-delete confirmation screen, Replace means Delete and Replace, and Merge is absent. */
+	if (app->collision_forever != 0) {
+		if (answer == FM_COLLISION_REPLACE)
+			answer = FM_COLLISION_REPLACE_FOREVER;
+		else if (answer == FM_COLLISION_MERGE)
 			answer = FM_COLLISION_KEEP_BOTH;
-	}
+	} else {
+		/* A merge of what is not two folders keeps both instead (only a folder's question offers it). */
+		if (answer == FM_COLLISION_MERGE) {
+			can_merge = fm_task_can_merge(task, app->collision_index);
+			if (can_merge == 0)
+				answer = FM_COLLISION_KEEP_BOTH;
+		}
 
-	/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
-	if (answer == FM_COLLISION_REPLACE) {
-		doubled = fm_task_doubled(task, app->collision_index);
-		if (doubled != 0)
-			answer = FM_COLLISION_KEEP_BOTH;
+		/* Treat a direct permanent-replace request as an ordinary replace so it goes through the trash check. */
+		if (answer == FM_COLLISION_REPLACE_FOREVER)
+			answer = FM_COLLISION_REPLACE;
+
+		/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
+		if (answer == FM_COLLISION_REPLACE) {
+			doubled = fm_task_doubled(task, app->collision_index);
+			if (doubled != 0)
+				answer = FM_COLLISION_KEEP_BOTH;
+		}
+
+		/* Checks whether the replaced item has a Trash; without one, switches to the permanent-delete confirmation. */
+		if (answer == FM_COLLISION_REPLACE) {
+			error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+			if (error == 0)
+				error = fm_trash_for(target, trash, sizeof(trash));
+			if (error != 0) {
+				app->collision_forever = 1;
+				app->dirty = 1;
+				fm_log("DIALOG collision forever index=%lu", (unsigned long)app->collision_index);
+				return;
+			}
+		}
 	}
 
 	/* The words of the answer for the log. */
 	word = "keep";
 	if (answer == FM_COLLISION_REPLACE)
 		word = "replace";
+	else if (answer == FM_COLLISION_REPLACE_FOREVER)
+		word = "replace_forever";
 	else if (answer == FM_COLLISION_SKIP)
 		word = "skip";
 	else if (answer == FM_COLLISION_MERGE)
@@ -1423,6 +1465,19 @@ fm_action_collision(
 	if (answer == FM_COLLISION_MERGE) {
 		actions_collision_merge(app, task);
 		return;
+	}
+
+	/*
+	 * Samples the current conflict's device so "apply to all" with permanent
+	 * replacement only applies without re-asking on the same disk without Trash.
+	 */
+	has_first_dev = 0;
+	if (answer == FM_COLLISION_REPLACE_FOREVER) {
+		error = actions_collision_target(task, app->collision_index, target, sizeof(target));
+		if (error == 0 && lstat(target, &first_status) == 0)
+			has_first_dev = 1;
+		else if (stat(fm_task_folder(task, app->collision_index), &first_status) == 0)
+			has_first_dev = 1;
 	}
 
 	/*
@@ -1440,10 +1495,44 @@ fm_action_collision(
 
 			/* One that cannot replace is left to its own question. */
 			doubled = 0;
-			if (answer == FM_COLLISION_REPLACE)
+			if (answer == FM_COLLISION_REPLACE || answer == FM_COLLISION_REPLACE_FOREVER)
 				doubled = fm_task_doubled(task, index);
 			if (doubled != 0)
 				break;
+
+			/* Checks trash availability per item so disks with a Trash never delete permanently. */
+			if (answer == FM_COLLISION_REPLACE) {
+				error = actions_collision_target(task, index, target, sizeof(target));
+				if (error == 0)
+					error = fm_trash_for(target, trash, sizeof(trash));
+				if (error != 0)
+					break;
+				task->collisions[index] = FM_COLLISION_REPLACE;
+				continue;
+			}
+
+			if (answer == FM_COLLISION_REPLACE_FOREVER) {
+				error = actions_collision_target(task, index, target, sizeof(target));
+				if (error == 0 && fm_trash_for(target, trash, sizeof(trash)) == 0) {
+					task->collisions[index] = FM_COLLISION_REPLACE;
+					continue;
+				}
+
+				/* Permanent replacement applies to later items only on the same disk without Trash. */
+				same_dev = 0;
+				if (has_first_dev != 0) {
+					if (error == 0 && lstat(target, &item_status) == 0 &&
+					    item_status.st_dev == first_status.st_dev)
+						same_dev = 1;
+					else if (stat(fm_task_folder(task, index), &item_status) == 0 &&
+						 item_status.st_dev == first_status.st_dev)
+						same_dev = 1;
+				}
+				if (same_dev == 0)
+					break;
+				task->collisions[index] = FM_COLLISION_REPLACE_FOREVER;
+				continue;
+			}
 
 			/* The same answer for this one. */
 			task->collisions[index] = (unsigned char)answer;
@@ -1455,6 +1544,29 @@ fm_action_collision(
 
 	/* The next question, or the operation. */
 	actions_collision_go_on(app, task, next);
+}
+
+/* Formats the destination path of a colliding source in its target folder. */
+static int
+actions_collision_target(
+	const struct fm_task *task,
+	size_t index,
+	char *target,
+	size_t size)
+{
+	const char *folder;
+	const char *slash;
+	const char *name;
+
+	/* Resolves the folder and the source item's basename. */
+	folder = fm_task_folder(task, index);
+	slash = strrchr(task->sources[index], '/');
+	name = slash != NULL ? slash + 1 : task->sources[index];
+	if (fm_path_join(target, size, folder, name) != 0)
+		return ENAMETOOLONG;
+
+	/* Succeeded: destination path formatted. */
+	return 0;
 }
 
 /*
@@ -1479,6 +1591,7 @@ fm_action_collision_cancel(
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
 	app->collision_cut = 0;
+	app->collision_forever = 0;
 	app->dialog = FM_DIALOG_NONE;
 	app->dirty = 1;
 }
@@ -1673,6 +1786,7 @@ actions_collision_go_on(
 	if (next < task->source_count) {
 		app->collision_index = next;
 		app->collision_all = 0;
+		app->collision_forever = 0;
 		actions_collision_ask(app);
 		return;
 	}
@@ -1680,6 +1794,7 @@ actions_collision_go_on(
 	/* Every answer is in: the question is over and the operation starts. */
 	app->dialog = FM_DIALOG_NONE;
 	app->collision_task = NULL;
+	app->collision_forever = 0;
 	app->dirty = 1;
 	actions_queue(app, task);
 
@@ -1690,12 +1805,16 @@ actions_collision_go_on(
 	}
 }
 
-/* Gives the answer Enter chooses for the name asked about: merge for two folders (ws035-p115), else keep both. */
+/* Gives the answer Enter chooses for the name asked about: keep both on permanent delete, merge for two folders, else keep both. */
 static unsigned
 actions_collision_default(
 	const struct fm_app *app)
 {
 	int can_merge;
+
+	/* On the permanent-delete confirmation screen, Keep Both is the safe default. */
+	if (app->collision_forever != 0)
+		return FM_COLLISION_KEEP_BOTH;
 
 	/* Two folders merge. */
 	can_merge = fm_task_can_merge(app->collision_task, app->collision_index);
