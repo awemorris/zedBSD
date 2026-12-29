@@ -543,6 +543,14 @@ enum css_display {
 #define CSS_DISPLAY_ROOT 0x100
 
 /*
+ * The flag a parsed display value carries with inline or inline-block when it
+ * is also a list item (display: inline list-item, inline flow-root list-item);
+ * the cascade gives the rest as the display and sets the style's display_item.
+ * A block-level list item is CSS_DISPLAY_LIST_ITEM.
+ */
+#define CSS_DISPLAY_ITEM 0x1000
+
+/*
  * The flags a parsed display value carries with inline or block when its
  * inner type is ruby (a ruby container), and with inline for ruby-text (an
  * annotation).  The cascade gives the rest as the display, so what is not
@@ -1889,6 +1897,8 @@ struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
 	int display_root;
+	/* Whether an inline or inline-block display is also a list item. */
+	int display_item;
 	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
 	int legacy_box;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
@@ -2502,6 +2512,9 @@ struct css_style {
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
+
+/* Whether a style is a list item, block-level or inline-level (cascade.c). */
+int css_style_list_item(const struct css_style *style);
 
 /*
  * The style sheets of a document and what the cascade needs: the user

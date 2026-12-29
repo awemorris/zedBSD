@@ -1719,6 +1719,7 @@ static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static void cascade_blockify_part(struct css_style *style);
+static void cascade_blockify_item(struct css_style *style, const struct css_style *parent);
 static void cascade_inlinify(struct css_style *style);
 static void cascade_clamp_box(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
@@ -5501,6 +5502,8 @@ css_style_display(
 	display = style->display;
 	if (style->display_root)
 		display |= CSS_DISPLAY_ROOT;
+	if (style->display_item)
+		display |= CSS_DISPLAY_ITEM;
 
 	/* A -webkit-box, whether or not its line clamp applies. */
 	if (style->legacy_box != CSS_LEGACY_BOX_NONE)
@@ -5525,12 +5528,17 @@ css_style_display_set(
 	int display)
 {
 	/* The display without the flags. */
-	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_ITEM | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT | CSS_DISPLAY_LEGACY_BOX);
 
 	/* Whether its inner type is flow-root. */
 	style->display_root = 0;
 	if ((display & CSS_DISPLAY_ROOT) != 0)
 		style->display_root = 1;
+
+	/* Whether an inline-level display is a list item. */
+	style->display_item = 0;
+	if ((display & CSS_DISPLAY_ITEM) != 0)
+		style->display_item = 1;
 
 	/* Whether it is -webkit-box (the line clamp is decided once the other properties are known). */
 	style->legacy_box = CSS_LEGACY_BOX_NONE;
@@ -8543,6 +8551,10 @@ cascade_compute(
 	    style->position == CSS_POSITION_FIXED))
 		cascade_blockify_part(style);
 
+	/* An inline list item that is blockified is a block one (its flow-root kept): its marker then stands as a list item's. */
+	if (style->display_item && parent != NULL)
+		cascade_blockify_item(style, parent);
+
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
 	    style->display == CSS_DISPLAY_TABLE_COLUMN)) {
@@ -8590,6 +8602,7 @@ cascade_compute(
 			style->display = CSS_DISPLAY_INLINE_BLOCK;
 		else if (style->display == CSS_DISPLAY_LIST_ITEM)
 			style->display = CSS_DISPLAY_BLOCK;
+		style->display_item = 0;
 	}
 
 	/* A textarea's visible overflow computes to auto on each axis. */
@@ -8698,6 +8711,32 @@ cascade_blockify_part(
 	default:
 		break;
 	}
+}
+
+/* Turns an inline list item into a block list item where its box is blockified (CSS Display 3). */
+static void
+cascade_blockify_item(
+	struct css_style *style,
+	const struct css_style *parent)
+{
+	int blockified;
+
+	/* A float, a box out of the flow, and a flex or grid item. */
+	blockified = 0;
+	if (style->float_side != CSS_FLOAT_NONE ||
+	    style->position == CSS_POSITION_ABSOLUTE ||
+	    style->position == CSS_POSITION_FIXED)
+		blockified = 1;
+	if (parent->display == CSS_DISPLAY_FLEX || parent->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent->display == CSS_DISPLAY_GRID || parent->display == CSS_DISPLAY_INLINE_GRID)
+		blockified = 1;
+	if (!blockified)
+		return;
+
+	/* inline list-item becomes list-item, inline flow-root list-item flow-root list-item. */
+	style->display_root = style->display == CSS_DISPLAY_INLINE_BLOCK;
+	style->display = CSS_DISPLAY_LIST_ITEM;
+	style->display_item = 0;
 }
 
 /* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
@@ -26070,6 +26109,7 @@ cascade_inherit(
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
 		style->display_root = parent->display_root;
+		style->display_item = parent->display_item;
 		style->ruby = parent->ruby;
 		/* A parent that clamps shows flow-root, so only a -webkit-box that does not passes on. */
 		style->legacy_box = CSS_LEGACY_BOX_NONE;
@@ -35603,6 +35643,20 @@ cascade_generic_is(
 
 	/* Every unit agrees. */
 	return 1;
+}
+
+/*
+ * Tells whether a style is a list item: a block-level one, or an inline-level
+ * one (display: inline list-item).
+ */
+int
+css_style_list_item(
+	const struct css_style *style)
+{
+	/* A block-level list item's display says so; an inline one's flag. */
+	if (style->display == CSS_DISPLAY_LIST_ITEM || style->display_item)
+		return 1;
+	return 0;
 }
 
 /*

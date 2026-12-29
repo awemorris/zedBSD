@@ -8578,8 +8578,7 @@ values_keyword(
 /*
  * Reads display written as more than one keyword: an outer type (block
  * or inline), an inner type, and list-item, each at most once and in any
- * order.  list-item takes only a flow or flow-root inner type, and no
- * inline one, which has no value here.
+ * order.  list-item takes only a flow or flow-root inner type.
  */
 static int
 values_display_words(
@@ -8622,14 +8621,16 @@ values_display_words(
 		}
 	}
 	if (words < 2U ||
-	    (item && (outer == 1 || inner > 1)))
+	    (item && inner > 1))
 		return EINVAL;
 
 	/* The value the pair is, flow when no inner type is written. */
 	value->kind = CSS_VALUE_KEYWORD;
 	if (inner < 0)
 		inner = 0;
-	if (item)
+	if (item && outer == 1)
+		value->keyword = values_display_inner[inner].inline_value | CSS_DISPLAY_ITEM;
+	else if (item)
 		value->keyword = CSS_DISPLAY_LIST_ITEM | (inner == 1 ? CSS_DISPLAY_ROOT : 0);
 	else if (outer == 1)
 		value->keyword = values_display_inner[inner].inline_value;

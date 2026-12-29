@@ -4866,7 +4866,11 @@ computed_write_keyword(
 	switch (property) {
 	case COMPUTED_DISPLAY:
 		/* A -webkit-box that clamps shows flow-root or inline-block; one that does not keeps its name. */
-		if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
+		if (style->display_item && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("inline flow-root list-item", out);
+		else if (style->display_item && style->display == CSS_DISPLAY_INLINE)
+			error = computed_ascii("inline list-item", out);
+		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("-webkit-box", out);
 		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
 			error = computed_ascii("-webkit-inline-box", out);

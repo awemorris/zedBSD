@@ -4520,11 +4520,13 @@ style_canonical_display(
 			else
 				return 0;
 		}
-		if (list && (outer == 1 || inner > 1))
+		if (list && inner > 1)
 			return 0;
 		if (inner < 0)
 			inner = 0;
-		if (list)
+		if (list && outer == 1)
+			canonical = inner == 1 ? "inline flow-root list-item" : "inline list-item";
+		else if (list)
 			canonical = inner == 1 ? "flow-root list-item" : "list-item";
 		else
 			canonical = blocks[inner];
