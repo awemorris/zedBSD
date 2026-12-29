@@ -61,6 +61,7 @@ static int selecting_drag_out(struct page *page, const struct page_pointer *poin
 static void selecting_clamp(const struct page *page, const struct page_pointer *pointer, int *x, int *y);
 static void selecting_arm(struct page *page);
 static double selecting_past(double place, double size);
+static int selecting_box_past(struct page *page, struct dom_node *scroller, double *past_x, double *past_y);
 static int selecting_scroll_axis(struct page *page, int across, double sign);
 
 /*
@@ -796,6 +797,84 @@ selecting_past(
 }
 
 /*
+ * Reports how far the pointer is past the belts of a scroller, sideways and
+ * down, in pixels: the padding box of an element, or the content box of the
+ * iframe that shows a frame's document.  Returns 0 when it cannot be told.
+ */
+static int
+selecting_box_past(
+	struct page *page,
+	struct dom_node *scroller,
+	double *past_x,
+	double *past_y)
+{
+	struct dom_node *node;
+	struct dom_element *owner;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	int shown;
+	int placed;
+	int found;
+
+	*past_x = 0.0;
+	*past_y = 0.0;
+
+	/* What is seen of a frame's document is its iframe. */
+	node = scroller;
+	if (scroller->type != DOM_ELEMENT) {
+		owner = page_frame_owner(page, scroller->document, &shown);
+		if (owner == NULL)
+			return 0;
+		node = &owner->node;
+	}
+
+	/* The pointer's point in the document that holds it. */
+	x = (layout_unit)(page->selecting.client_x + page->selecting.shift_x) * LAYOUT_UNIT;
+	y = (layout_unit)(page->selecting.client_y + (int)page->scroll_y) * LAYOUT_UNIT;
+	placed = page_frame_tree_at(page, node->document, x, y, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	x -= left;
+	y -= top;
+
+	/* Its box, and the point as the box is laid out. */
+	box = layout_box_of(tree, node);
+	if (box == NULL)
+		return 0;
+	found = page_box_content_origin(tree, box, node, &content_x, &content_y);
+	if (!found)
+		return 0;
+	found = layout_point_into(box, &x, &y);
+	if (!found)
+		return 0;
+
+	/* The point from the box's start, and the box's size. */
+	x -= content_x;
+	y -= content_y;
+	width = box->width;
+	height = box->height;
+	if (scroller->type == DOM_ELEMENT) {
+		x += box->padding[CSS_LEFT];
+		y += box->padding[CSS_TOP];
+		width += box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
+		height += box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
+	}
+
+	/* Succeeded: the two distances. */
+	*past_x = selecting_past((double)layout_to_px(x), (double)layout_to_px(width));
+	*past_y = selecting_past((double)layout_to_px(y), (double)layout_to_px(height));
+	return 1;
+}
+
+/*
  * Scrolls one way (across 1: sideways; sign -1 or 1) what the pointer is past
  * the edge of: the innermost scroller around the press that can move that way
  * and the pointer is past, else those around it, the page last.  Returns
@@ -811,11 +890,16 @@ selecting_scroll_axis(
 	struct dom_node *scroller;
 	struct dom_element *owner;
 	double height;
+	double past_x;
+	double past_y;
 	double past;
+	int found;
 	int shown;
 	int moved;
 
-	for (node = page->selecting.node; node != NULL; node = owner == NULL ? NULL : &owner->node) {
+	/* From the node pressed, one scroller further out each time round. */
+	node = page->selecting.node;
+	while (node != NULL) {
 		/* The next scroller that can move this way, out from here. */
 		scroller = page_scroll_find(page, node, across ? sign : 0.0, across ? 0.0 : sign, NULL);
 		if (scroller == NULL) {
@@ -835,12 +919,24 @@ selecting_scroll_axis(
 			return 1;
 		}
 
+		/* It moves when the pointer is past its edge on that side. */
+		found = selecting_box_past(page, scroller, &past_x, &past_y);
+		past = 0.0;
+		if (found)
+			past = across ? past_x : past_y;
+		if (past * sign > 0.0) {
+			moved = page_scroll_move(page, scroller, across ? past : 0.0, across ? 0.0 : past, NULL);
+			return moved;
+		}
+
 		/* Out of it: the element around a scroller, or the iframe that shows a frame's document. */
 		if (scroller->type == DOM_ELEMENT) {
 			node = dom_flat_parent(scroller);
-			owner = (struct dom_element *)node;
 		} else {
+			node = NULL;
 			owner = page_frame_owner(page, scroller->document, &shown);
+			if (owner != NULL)
+				node = &owner->node;
 		}
 	}
 
