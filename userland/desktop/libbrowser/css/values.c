@@ -457,6 +457,7 @@ static const struct values_name values_names[] = {
 	{ "word-break", CSS_PROP_WORD_BREAK },
 	{ "line-break", CSS_PROP_LINE_BREAK },
 	{ "-webkit-line-break", CSS_PROP_WEBKIT_LINE_BREAK },
+	{ "hyphens", CSS_PROP_HYPHENS },
 	{ "overflow-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "word-wrap", CSS_PROP_OVERFLOW_WRAP },
 	{ "ruby-position", CSS_PROP_RUBY_POSITION },
@@ -1458,6 +1459,14 @@ static const struct values_keyword values_webkit_line_break[] = {
 	{ "normal", CSS_LINE_BREAK_NORMAL },
 	{ "strict", CSS_LINE_BREAK_STRICT },
 	{ "after-white-space", CSS_LINE_BREAK_AUTO },
+	{ NULL, 0 }
+};
+
+/* The keywords of hyphens. */
+static const struct values_keyword values_hyphens[] = {
+	{ "none", CSS_HYPHENS_NONE },
+	{ "manual", CSS_HYPHENS_MANUAL },
+	{ "auto", CSS_HYPHENS_AUTO },
 	{ NULL, 0 }
 };
 
@@ -10696,6 +10705,9 @@ values_single(
 		break;
 	case CSS_PROP_WEBKIT_LINE_BREAK:
 		table = values_webkit_line_break;
+		break;
+	case CSS_PROP_HYPHENS:
+		table = values_hyphens;
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		table = values_overflow_wrap;
