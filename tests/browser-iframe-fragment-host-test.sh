@@ -217,7 +217,88 @@ OBJECTS = COMMON + """(async function () {
 })();
 </script>"""
 
-PAGES = {"/moves.html": MOVES, "/listeners.html": LISTENERS, "/hundred.html": HUNDRED, "/objects.html": OBJECTS}
+# A document inside that says what it hears of a move of its own, for a parent that may be of another origin; asked to
+# 'prevent', it cancels the next one.
+HEARS = """<!DOCTYPE html><body style="margin:0;height:3000px"><p id=q style="position:absolute;top:900px;margin:0">q</p>
+<p id=r style="position:absolute;top:1200px;margin:0">r</p>%s<script>
+function say(s) { parent.postMessage(s, '*'); }
+navigation.addEventListener('navigate', function (e) { say('nav ' + e.navigationType + ' ' + e.hashChange); });
+addEventListener('popstate', function () { say('pop'); });
+addEventListener('hashchange', function () { say('hash ' + location.hash); });
+addEventListener('message', function (e) {
+  if (e.data === 'prevent') navigation.addEventListener('navigate', function (n) { n.preventDefault(); }, { once: true });
+});
+</script>"""
+
+# The moves a parent of another origin asks for, and those of an object's and an embed's source.
+CROSS = COMMON + """(async function () {
+  var cross = 'http://127.0.0.1:%PORT%/';
+  async function row(name, act) {
+    var h = history.length, loads = 0;
+    said.length = 0;
+    f.onload = function () { loads++; };
+    act();
+    await wait(600);
+    f.onload = null;
+    console.log(name + ' | [' + said.join('; ') + '] load ' + loads + ' hl ' + (history.length - h));
+  }
+  var f = document.createElement('iframe'), e, h, loads = 0;
+  f.width = 200; f.height = 100;
+  f.src = cross + 'x.html?loc';
+  document.body.append(f);
+  await wait(700);
+  await row('src', function () { f.src = cross + 'x.html?loc#q'; });
+  await row('same-url', function () { f.contentWindow.location.href = cross + 'x.html?loc#q'; });
+  await row('replace', function () { f.contentWindow.location.replace(cross + 'x.html?loc#r'); });
+  f.contentWindow.postMessage('prevent', '*');
+  await wait(300);
+  await row('prevented', function () { f.src = cross + 'x.html?loc#p'; });
+  e = document.createElement('iframe');
+  e.onload = function () { loads++; };
+  e.src = cross + 'x.html?img';
+  document.body.append(e);
+  await wait(500);
+  said.length = 0;
+  h = history.length;
+  e.src = cross + 'x.html?img#q';
+  await wait(2000);
+  console.log('early | [' + said.join('; ') + '] load ' + loads + ' hl ' + (history.length - h));
+  var rows = [['object', 'data', '', 'on'], ['object', 'data', cross, 'ox'], ['embed', 'src', '', 'en'], ['embed', 'src', cross, 'ex']];
+  for (var one of rows) {
+    var url = one[2] + 'x.html?' + one[3];
+    f = document.createElement(one[0]);
+    f.type = 'text/html';
+    f.width = 80; f.height = 80;
+    f.setAttribute(one[1], url);
+    document.body.append(f);
+    await wait(700);
+    await row(one[0] + (one[2] ? ' cross' : ' same') + ' heard', function () { f.setAttribute(one[1], url + '#q'); });
+  }
+  console.log('END');
+})();
+</script>"""
+
+# The first frame's move changes the second frame's URL before the second moves: the second loads instead.
+TWO = COMMON + """(async function () {
+  var a = document.createElement('iframe'), b = document.createElement('iframe'), la = 0, lb = 0;
+  a.src = 'k.html?A';
+  b.src = 'k.html?B';
+  document.body.append(a, b);
+  await wait(700);
+  a.onload = function () { la++; };
+  b.onload = function () { lb++; };
+  a.contentWindow.addEventListener('popstate', function () { b.contentWindow.history.pushState(1, '', '?B2'); });
+  var h = history.length;
+  a.setAttribute('src', 'k.html?A#q');
+  b.setAttribute('src', 'k.html?B#q');
+  await wait(900);
+  console.log('two-frames | load a ' + la + ' b ' + lb + ' url ' + tail(b.contentWindow.location.href) + ' hl ' + (history.length - h));
+  console.log('END');
+})();
+</script>"""
+
+PAGES = {"/moves.html": MOVES, "/listeners.html": LISTENERS, "/hundred.html": HUNDRED, "/objects.html": OBJECTS,
+         "/cross.html": CROSS, "/two.html": TWO}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -241,6 +322,10 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(0.8)
             late = '<img src="/late.png">' if address.query == "img" else ""
             self.reply(200, html, (CHILD % late).encode())
+        elif address.path == "/x.html":
+            requests.append(address.query)
+            late = '<img src="/late.png">' if address.query == "img" else ""
+            self.reply(200, html, (HEARS % late).encode())
         elif address.path in PAGES:
             body = PAGES[address.path].replace("%PORT%", str(second.server_port))
             self.reply(200, html, body.encode())
@@ -332,17 +417,37 @@ listeners_counts = {"h": 1, "h2": 0, "i": 1, "other": 1, "i2": 1, "other2": 1, "
 hundred = ["forty | hl 40 same true load 0 hash #39"]
 
 objects = [
-    "object same | [?os hashchange #q y900] load 0 hl 1",
-    "object cross | [?oc hashchange #q y900] load 1 hl 1",
-    "embed same | [?es hashchange #q y900] load 0 hl 1",
-    "embed cross | [?ec hashchange #q y900] load 1 hl 1",
+    "object same | [?os hashchange #q y900] load 0 hl 0",
+    "object cross | [?oc hashchange #q y900] load 1 hl 0",
+    "embed same | [?es hashchange #q y900] load 0 hl 0",
+    "embed cross | [?ec hashchange #q y900] load 1 hl 0",
 ]
+
+cross = [
+    "src | [nav push true; pop; hash #q] load 1 hl 1",
+    "same-url | [nav push false; pop] load 1 hl 1",
+    "replace | [nav replace true; pop; hash #r] load 1 hl 0",
+    "prevented | [nav push true] load 0 hl 0",
+    "early | [nav push true; pop; hash #q] load 1 hl 1",
+    "object same heard | [nav replace true; pop; hash #q] load 0 hl 0",
+    "object cross heard | [nav replace true; pop; hash #q] load 1 hl 0",
+    "embed same heard | [nav replace true; pop; hash #q] load 0 hl 0",
+    "embed cross heard | [nav replace true; pop; hash #q] load 1 hl 0",
+]
+cross_counts = {"loc": 1, "img": 1, "on": 1, "ox": 1, "en": 1, "ex": 1}
+
+two = ["two-frames | load a 0 b 1 url k.html?B#q hl 3"]
 
 for mode in ("--async", "--threads"):
     run(mode, "/moves.html", moves, moves_counts)
     run(mode, "/listeners.html", listeners, listeners_counts)
     run(mode, "/hundred.html", hundred, {"hun": 1})
     run(mode, "/objects.html", objects, {"os": 1, "oc": 1, "es": 1, "ec": 1})
+
+# Under --threads a frame may have a thread of its own: a parent of another origin reaches it by messages, and which of
+# two frames moves first is not fixed.  These rows are of one thread.
+run("--async", "/cross.html", cross, cross_counts)
+run("--async", "/two.html", two, {"A": 1, "B": 2, "B2": 0})
 
 first.shutdown()
 second.shutdown()

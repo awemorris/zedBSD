@@ -1329,6 +1329,15 @@ the attribute's earlier value. Nothing is fetched and no beforeunload is asked.
 An iframe's `src` set by a script goes at once; another change goes from the
 page's next scan of its frames.
 
+Who asks changes what comes of it. A window of the frame's origin replaces the
+entry when the address is the same or the document still loads, and adds one
+otherwise; a window of another origin always adds one; its `replace()`, and an
+`<object>`'s or `<embed>`'s source, replace it. An element whose document the
+page cannot reach hears `load` when a document that has loaded goes there, and
+nothing when a listener cancels the move. A move whose document has changed its
+address in the meantime (a script of another frame may) is not dropped: the
+source is loaded whole instead.
+
 A document of another thread is loaded again, as is one whose base is inherited
 (an `about:blank` document), and every source that differs in more than the
 fragment.

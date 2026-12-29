@@ -1497,8 +1497,17 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
-/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
-int bind_frame_fragment(struct bind_window *window, const char *url);
+/* Who asks a frame to go to a fragment of its document. */
+#define BIND_FRAGMENT_OWN	0	/* A window of the frame's origin: the entry is replaced when the URL is the same or the document still loads. */
+#define BIND_FRAGMENT_FOREIGN	1	/* Another origin's: always a new entry. */
+#define BIND_FRAGMENT_REPLACE	2	/* A replace(), or an object's or embed's source: the entry is replaced. */
+
+/*
+ * Goes to a fragment of the document a frame's window shows: url is that document's URL with the fragment, how one of
+ * BIND_FRAGMENT_*.  *moved: the document went there (0: a listener canceled it).  A listener's exception is dropped.
+ * Returns 0, ENOMEM, or a fatal status.
+ */
+int bind_frame_fragment(struct bind_window *window, const char *url, int how, int *moved);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
