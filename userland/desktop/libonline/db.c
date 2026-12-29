@@ -12,9 +12,13 @@
  * "OLDB0001" and an 8-byte per-file random nonce.  Every commit appends one
  * frame whose CRC-32 covers the nonce, payload length, strictly increasing
  * serial number and payload bytes, then calls fsync before updating the
- * in-memory sorted key index.  Compaction rewrites live keys in sorted order
- * into "<path>.new" with a fresh nonce and continuing serial numbers, flushes
- * the new file, renames it over the original, and flushes the directory.
+ * in-memory sorted key index.  Writer open checks the format version before
+ * touching any file, refuses newer format versions with ENOTSUP, always
+ * flushes the file and directory on a clean open, and persists damage across
+ * reopens in "<path>.damaged" until ol_db_damage_done clears it.  Compaction
+ * rewrites live keys in sorted order into "<path>.new" with a fresh nonce and
+ * continuing serial numbers, flushes the new file, renames it over the
+ * original, and flushes the directory.
  */
 
 #include "userland/desktop/libonline/db.h"
@@ -183,6 +187,11 @@ extern int ol_db_test_rename(const char *old_path, const char *new_path);
 extern void ol_db_test_compact_stage(int stage);
 #endif
 
+#ifdef OL_DB_TEST_OPEN_HOOK
+extern int ol_db_test_open(const char *path, int flags, mode_t mode);
+#endif
+
+static int db_sys_open(const char *path, int flags, mode_t mode);
 static ssize_t db_sys_pwrite(int fd, const void *buf, size_t count, off_t offset);
 static int db_sys_fsync(int fd);
 static int db_sys_ftruncate(int fd, off_t length);
@@ -205,7 +214,12 @@ static int db_fsync_dir(const char *dir_path);
 static int db_split_path(const char *path, char **dir_out, char **base_out);
 static char *db_join_suffix(const char *prefix, const char *suffix);
 static void db_build_header(unsigned char header[DB_HEADER_LEN], const unsigned char nonce[DB_NONCE_LEN]);
+static int db_bytes_all_zero(const unsigned char *bytes, size_t length);
+static int db_is_version_magic(const unsigned char magic[DB_HEADER_MAGIC_LEN]);
+static int db_header_is_newer_version(const unsigned char *bytes, size_t length);
 static int db_header_is_truncated_prefix(const unsigned char *bytes, size_t length);
+static int db_check_damaged_marker(const struct ol_db *db, int *exists_out);
+static int db_create_damaged_marker(const struct ol_db *db);
 static void db_entries_free(struct db_entry *entries, size_t count);
 static void db_load_list_free(struct db_load_list *list);
 static int db_load_list_push(struct db_load_list *list, unsigned op, const unsigned char *key, uint16_t key_len, uint64_t val_offset, uint32_t val_len);
@@ -233,11 +247,14 @@ static size_t db_upper_bound(const struct db_entry *entries, size_t count, const
 /*
  * Opens a database file for reading or writing.
  *
- * When OL_DB_WRITE is set, removes any leftover ".new" file, truncates an
- * incomplete or zeroed tail without marking damage, or backs up a damaged
- * file to "<path>.bad-<seconds>" and rewrites all recoverable frames with
- * *damaged set to 1.  Without OL_DB_WRITE, opens read-only and never modifies
- * the file.
+ * Refuses files created by a newer format version with ENOTSUP without
+ * modifying any file.  When OL_DB_WRITE is set, removes any leftover ".new"
+ * file, checks for an existing "<path>.damaged" marker, treats empty or
+ * unfinished headers as new files, truncates an incomplete final frame without
+ * marking damage, always flushes the file and directory before returning on
+ * the clean path, or persists "<path>.damaged", copies the damaged file to
+ * "<path>.bad-<seconds>", and rewrites recoverable frames with *damaged set
+ * to 1.  Without OL_DB_WRITE, opens read-only and never modifies the file.
  */
 int
 ol_db_open(
@@ -323,6 +340,52 @@ fail:
 }
 
 /*
+ * Clears the persistent damage marker once the caller has saved recovery work.
+ *
+ * Removes "<path>.damaged" and flushes the parent directory without taking
+ * the table lock.  Returns 0 when no marker is present, EROFS on a reader
+ * handle, or an errno if unlinking or flushing fails.
+ */
+int
+ol_db_damage_done(
+	struct ol_db *db)
+{
+	char *dmg_path;
+	int unlink_result;
+	int error;
+
+	/* Rejects a NULL handle and read-only handles. */
+	if (db == NULL)
+		return EINVAL;
+	if ((db->flags & OL_DB_WRITE) == 0U)
+		return EROFS;
+
+	/* Builds the sibling marker path "<path>.damaged". */
+	dmg_path = db_join_suffix(db->path, ".damaged");
+	if (dmg_path == NULL)
+		return ENOMEM;
+
+	/* Removes the marker if present; an absent marker is already clear. */
+	unlink_result = unlink(dmg_path);
+	error = 0;
+	if (unlink_result != 0)
+		error = errno;
+	free(dmg_path);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Flushes the parent directory so marker removal survives power loss. */
+	error = db_fsync_dir(db->dir_path);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: subsequent opens will no longer report prior damage. */
+	return 0;
+}
+
+/*
  * Closes a database handle and releases all memory and file descriptors.
  */
 void
@@ -403,12 +466,12 @@ ol_db_refresh(
 		return EINVAL;
 	}
 
-	/* Waits without reporting a change if the writer has not finished the initial header. */
+	/* Waits without reporting a change if the file is still too short to hold a magic. */
 	file_size = (uint64_t)path_st.st_size;
 	if (path_st.st_dev == db->dev &&
 	    path_st.st_ino == db->ino &&
 	    db->has_header == 0 &&
-	    file_size < DB_HEADER_LEN) {
+	    file_size < DB_HEADER_MAGIC_LEN) {
 		(void)pthread_rwlock_unlock(&db->lock);
 		return 0;
 	}
@@ -1319,6 +1382,27 @@ fail:
 	return error;
 }
 
+/* Calls open or the test build's injected replacement. */
+static int
+db_sys_open(
+	const char *path,
+	int flags,
+	mode_t mode)
+{
+	int fd;
+
+#ifdef OL_DB_TEST_OPEN_HOOK
+	/* Delegates to the test build's fault-injecting open. */
+	fd = ol_db_test_open(path, flags, mode);
+#else
+	/* Opens the path directly with the requested flags and mode. */
+	fd = open(path, flags, mode);
+#endif
+
+	/* Reports the opened descriptor or -1 with errno set. */
+	return fd;
+}
+
 /* Calls pwrite or the test build's injected replacement. */
 static ssize_t
 db_sys_pwrite(
@@ -1875,6 +1959,103 @@ db_build_header(
 	memcpy(header + DB_HEADER_COPY_LEN, header, DB_HEADER_COPY_LEN);
 }
 
+/* Tells whether every byte in bytes[0..length-1] is zero. */
+static int
+db_bytes_all_zero(
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t i;
+
+	/* Scans every byte for any nonzero value. */
+	for (i = 0U; i < length; i++) {
+		if (bytes[i] != 0U)
+			return 0;
+	}
+
+	/* All bytes are zero. */
+	return 1;
+}
+
+/* Tells whether 8 bytes have the form "OLDB" followed by four ASCII digits. */
+static int
+db_is_version_magic(
+	const unsigned char magic[DB_HEADER_MAGIC_LEN])
+{
+	size_t i;
+
+	/* Checks the fixed 4-byte ASCII prefix. */
+	if (magic[0] != 'O' || magic[1] != 'L' || magic[2] != 'D' || magic[3] != 'B')
+		return 0;
+
+	/* Checks that the trailing four version bytes are ASCII digits. */
+	for (i = 4U; i < DB_HEADER_MAGIC_LEN; i++) {
+		if (magic[i] < '0' || magic[i] > '9')
+			return 0;
+	}
+
+	/* Matches the versioned header magic pattern. */
+	return 1;
+}
+
+/*
+ * Tells whether a file header belongs to a format version other than OLDB0001.
+ *
+ * For files of 8 to 31 bytes only the leading 8 bytes are inspected; for files
+ * of 32 bytes or more both 16-byte copies are checked.  If neither copy is
+ * OLDB0001 and at least one copy is "OLDB" plus four digits, returns 1 so the
+ * caller refuses the file with ENOTSUP without modifying it.
+ */
+static int
+db_header_is_newer_version(
+	const unsigned char *bytes,
+	size_t length)
+{
+	int c0_v1;
+	int c1_v1;
+	int c0_ver;
+	int c1_ver;
+	int cmp;
+
+	/* Files shorter than the 8-byte magic cannot identify a format version. */
+	if (length < DB_HEADER_MAGIC_LEN)
+		return 0;
+
+	/* Inspects the first copy's 8-byte magic. */
+	cmp = memcmp(bytes, db_header_magic, DB_HEADER_MAGIC_LEN);
+	c0_v1 = 0;
+	if (cmp == 0)
+		c0_v1 = 1;
+	c0_ver = db_is_version_magic(bytes);
+
+	/* For 8..31 byte files, inspects only the leading 8 bytes. */
+	if (length < DB_HEADER_LEN) {
+		if (c0_v1 != 0)
+			return 0;
+		if (c0_ver != 0)
+			return 1;
+		return 0;
+	}
+
+	/* Inspects the second copy's 8-byte magic for full 32-byte headers. */
+	cmp = memcmp(bytes + DB_HEADER_COPY_LEN, db_header_magic, DB_HEADER_MAGIC_LEN);
+	c1_v1 = 0;
+	if (cmp == 0)
+		c1_v1 = 1;
+	c1_ver = db_is_version_magic(bytes + DB_HEADER_COPY_LEN);
+
+	/* Any OLDB0001 copy means this file is our version (possibly damaged). */
+	if (c0_v1 != 0 || c1_v1 != 0)
+		return 0;
+
+	/* Another OLDBdddd version with no OLDB0001 copy must be left untouched. */
+	if (c0_ver != 0 || c1_ver != 0)
+		return 1;
+
+	/* Not a recognized newer format version. */
+	return 0;
+}
+
 /* Tells whether a short file (< 32 bytes) looks like an unfinished initial header. */
 static int
 db_header_is_truncated_prefix(
@@ -1887,13 +2068,7 @@ db_header_is_truncated_prefix(
 	int second_zero;
 
 	/* Accepts an all-zero partial header. */
-	all_zero = 1;
-	for (i = 0U; i < length; i++) {
-		if (bytes[i] != 0U) {
-			all_zero = 0;
-			break;
-		}
-	}
+	all_zero = db_bytes_all_zero(bytes, length);
 	if (all_zero != 0)
 		return 1;
 
@@ -1908,13 +2083,7 @@ db_header_is_truncated_prefix(
 
 	/* Verifies any bytes present in the second copy match the first copy or are zero. */
 	if (length > DB_HEADER_COPY_LEN) {
-		second_zero = 1;
-		for (i = DB_HEADER_COPY_LEN; i < length; i++) {
-			if (bytes[i] != 0U) {
-				second_zero = 0;
-				break;
-			}
-		}
+		second_zero = db_bytes_all_zero(bytes + DB_HEADER_COPY_LEN, length - DB_HEADER_COPY_LEN);
 		if (second_zero == 0) {
 			for (i = DB_HEADER_COPY_LEN; i < length; i++) {
 				if (bytes[i] != bytes[i - DB_HEADER_COPY_LEN])
@@ -1925,6 +2094,86 @@ db_header_is_truncated_prefix(
 
 	/* Succeeded: bytes are consistent with truncation before the first commit. */
 	return 1;
+}
+
+/* Checks with lstat whether "<path>.damaged" exists, failing on errors other than ENOENT. */
+static int
+db_check_damaged_marker(
+	const struct ol_db *db,
+	int *exists_out)
+{
+	struct stat st;
+	char *dmg_path;
+	int stat_result;
+	int error;
+
+	/* Initializes the output flag before checking the filesystem. */
+	*exists_out = 0;
+
+	/* Builds the sibling marker path "<path>.damaged". */
+	dmg_path = db_join_suffix(db->path, ".damaged");
+	if (dmg_path == NULL)
+		return ENOMEM;
+
+	/* Probes marker existence without following symbolic links. */
+	stat_result = lstat(dmg_path, &st);
+	error = 0;
+	if (stat_result != 0)
+		error = errno;
+	free(dmg_path);
+	if (stat_result == 0) {
+		*exists_out = 1;
+		return 0;
+	}
+	if (error == ENOENT)
+		return 0;
+
+	/* Propagates unexpected filesystem errors so open refuses the table. */
+	return error;
+}
+
+/* Creates and durably flushes the empty "<path>.damaged" marker and its directory. */
+static int
+db_create_damaged_marker(
+	const struct ol_db *db)
+{
+	char *dmg_path;
+	int dmg_fd;
+	int sync_result;
+	int close_result;
+	int error;
+
+	/* Builds the sibling marker path "<path>.damaged". */
+	dmg_path = db_join_suffix(db->path, ".damaged");
+	if (dmg_path == NULL)
+		return ENOMEM;
+
+	/* Opens or creates the empty 0600 marker without truncating an existing one. */
+	dmg_fd = db_sys_open(dmg_path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+	error = 0;
+	if (dmg_fd < 0)
+		error = errno;
+	free(dmg_path);
+	if (dmg_fd < 0)
+		return error;
+
+	/* Flushes the marker file and checks both fsync and close. */
+	sync_result = db_sys_fsync(dmg_fd);
+	if (sync_result != 0)
+		error = errno;
+	close_result = close(dmg_fd);
+	if (error == 0 && close_result != 0)
+		error = errno;
+	if (error != 0)
+		return error;
+
+	/* Flushes the parent directory so the marker survives power loss before rename. */
+	error = db_fsync_dir(db->dir_path);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the persistent damage marker is durable on disk. */
+	return 0;
 }
 
 /* Frees a live index array and every key string it owns. */
@@ -3308,6 +3557,7 @@ db_open_writer(
 	char *new_path;
 	char *bad_path;
 	size_t buf_cap;
+	size_t head_len;
 	size_t entry_count;
 	size_t i;
 	uint64_t file_size;
@@ -3322,27 +3572,24 @@ db_open_writer(
 	uint32_t payload_len;
 	int fd;
 	int new_fd;
+	int is_newer;
+	int had_damaged_marker;
+	int needs_init_header;
 	int header_damaged;
 	int found_corruption;
 	int nonce_found;
 	int cmp_magic;
 	int cmp_copy;
 	int is_prefix;
+	int all_zero;
 	int stat_result;
 	int trunc_result;
 	int sync_result;
 	int write_empty_serial;
 	int error;
 
-	/* Removes any leftover ".new" file from an interrupted compaction. */
+	/* Opens or creates the database file without deleting anything yet. */
 	*damaged_out = 0U;
-	new_path = db_join_suffix(db->path, ".new");
-	if (new_path == NULL)
-		return ENOMEM;
-	(void)unlink(new_path);
-	free(new_path);
-
-	/* Opens or creates the database file with mode 0600 and close-on-exec. */
 	fd = open(db->path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0)
 		return errno;
@@ -3364,8 +3611,55 @@ db_open_writer(
 	}
 	file_size = (uint64_t)st.st_size;
 
-	/* Initializes a brand-new empty file with a fresh duplicated header. */
+	/* Reads header bytes and refuses newer format versions before touching anything. */
+	head_len = 0U;
+	if (file_size > 0U) {
+		head_len = DB_HEADER_LEN;
+		if (file_size < DB_HEADER_LEN)
+			head_len = (size_t)file_size;
+		error = db_pread_all(fd, header, head_len, 0U);
+		if (error != 0) {
+			(void)close(fd);
+			return error;
+		}
+		is_newer = db_header_is_newer_version(header, head_len);
+		if (is_newer != 0) {
+			(void)close(fd);
+			return ENOTSUP;
+		}
+	}
+
+	/* Removes any leftover ".new" file from an interrupted compaction. */
+	new_path = db_join_suffix(db->path, ".new");
+	if (new_path == NULL) {
+		(void)close(fd);
+		return ENOMEM;
+	}
+	(void)unlink(new_path);
+	free(new_path);
+
+	/* Checks whether a persistent ".damaged" marker remains from an earlier open. */
+	had_damaged_marker = 0;
+	error = db_check_damaged_marker(db, &had_damaged_marker);
+	if (error != 0) {
+		(void)close(fd);
+		return error;
+	}
+
+	/* Treats empty, partial-header, or 32-byte all-zero files as unfinished creation. */
+	needs_init_header = 0;
 	if (file_size == 0U) {
+		needs_init_header = 1;
+	} else if (file_size < DB_HEADER_LEN) {
+		is_prefix = db_header_is_truncated_prefix(header, head_len);
+		if (is_prefix != 0)
+			needs_init_header = 1;
+	} else if (file_size == DB_HEADER_LEN) {
+		all_zero = db_bytes_all_zero(header, DB_HEADER_LEN);
+		if (all_zero != 0)
+			needs_init_header = 1;
+	}
+	if (needs_init_header != 0) {
 		error = db_random_bytes(db->nonce, DB_NONCE_LEN);
 		if (error != 0) {
 			(void)close(fd);
@@ -3395,51 +3689,18 @@ db_open_writer(
 		db->file_size = DB_HEADER_LEN;
 		db->read_offset = DB_HEADER_LEN;
 		db->serial = 0U;
+		if (had_damaged_marker != 0)
+			*damaged_out = 1U;
 		return 0;
 	}
 
-	/* Handles a file shorter than the 32-byte header: truncated initial header vs damage. */
+	/* Non-header garbage shorter than 32 bytes is marked damaged, backed up and replaced. */
 	if (file_size < DB_HEADER_LEN) {
-		error = db_pread_all(fd, header, (size_t)file_size, 0U);
+		error = db_create_damaged_marker(db);
 		if (error != 0) {
 			(void)close(fd);
 			return error;
 		}
-		is_prefix = db_header_is_truncated_prefix(header, (size_t)file_size);
-		if (is_prefix != 0) {
-			error = db_random_bytes(db->nonce, DB_NONCE_LEN);
-			if (error != 0) {
-				(void)close(fd);
-				return error;
-			}
-			db_build_header(header, db->nonce);
-			error = db_pwrite_all(fd, header, DB_HEADER_LEN, 0U);
-			if (error != 0) {
-				(void)close(fd);
-				return error;
-			}
-			sync_result = db_sys_fsync(fd);
-			if (sync_result != 0) {
-				error = errno;
-				(void)close(fd);
-				return error;
-			}
-			error = db_fsync_dir(db->dir_path);
-			if (error != 0) {
-				(void)close(fd);
-				return error;
-			}
-			db->fd = fd;
-			db->dev = st.st_dev;
-			db->ino = st.st_ino;
-			db->has_header = 1;
-			db->file_size = DB_HEADER_LEN;
-			db->read_offset = DB_HEADER_LEN;
-			db->serial = 0U;
-			return 0;
-		}
-
-		/* Non-header garbage shorter than 32 bytes is backed up and replaced empty. */
 		bad_path = NULL;
 		error = db_backup_bad_file(db, fd, file_size, &bad_path);
 		if (error != 0) {
@@ -3485,12 +3746,7 @@ db_open_writer(
 		return 0;
 	}
 
-	/* Reads and checks the 32-byte duplicated file header. */
-	error = db_pread_all(fd, header, DB_HEADER_LEN, 0U);
-	if (error != 0) {
-		(void)close(fd);
-		return error;
-	}
+	/* Checks the 32-byte duplicated header already read during version detection. */
 	cmp_magic = memcmp(header, db_header_magic, DB_HEADER_MAGIC_LEN);
 	cmp_copy = memcmp(header, header + DB_HEADER_COPY_LEN, DB_HEADER_COPY_LEN);
 	header_damaged = 0;
@@ -3592,7 +3848,7 @@ db_open_writer(
 		return error;
 	}
 
-	/* Clean path: truncates any incomplete trailing frame without reporting damage. */
+	/* Clean path: truncates any incomplete tail, then always flushes file and directory. */
 	if (found_corruption == 0) {
 		if (good_end < file_size) {
 			trunc_result = db_sys_ftruncate(fd, (off_t)good_end);
@@ -3602,13 +3858,19 @@ db_open_writer(
 				(void)close(fd);
 				return error;
 			}
-			sync_result = db_sys_fsync(fd);
-			if (sync_result != 0) {
-				error = errno;
-				db_entries_free(entries, entry_count);
-				(void)close(fd);
-				return error;
-			}
+		}
+		sync_result = db_sys_fsync(fd);
+		if (sync_result != 0) {
+			error = errno;
+			db_entries_free(entries, entry_count);
+			(void)close(fd);
+			return error;
+		}
+		error = db_fsync_dir(db->dir_path);
+		if (error != 0) {
+			db_entries_free(entries, entry_count);
+			(void)close(fd);
+			return error;
 		}
 		db->fd = fd;
 		db->dev = st.st_dev;
@@ -3620,10 +3882,18 @@ db_open_writer(
 		db->live_bytes = live_bytes;
 		db->entries = entries;
 		db->count = entry_count;
+		if (had_damaged_marker != 0)
+			*damaged_out = 1U;
 		return 0;
 	}
 
-	/* Damaged path: copies the original file to ".bad-<seconds>" before rewriting. */
+	/* Damaged path: persists ".damaged", copies to ".bad-<seconds>", then rewrites. */
+	error = db_create_damaged_marker(db);
+	if (error != 0) {
+		db_entries_free(entries, entry_count);
+		(void)close(fd);
+		return error;
+	}
 	bad_path = NULL;
 	error = db_backup_bad_file(db, fd, file_size, &bad_path);
 	if (error != 0) {
@@ -3697,12 +3967,14 @@ db_open_reader(
 	struct stat st;
 	struct db_load_list list;
 	struct db_entry *entries;
+	size_t head_len;
 	size_t entry_count;
 	uint64_t file_size;
 	uint64_t end_pos;
 	uint64_t end_serial;
 	uint64_t live_bytes;
 	int fd;
+	int is_newer;
 	int cmp_magic;
 	int cmp_copy;
 	int nonce_found;
@@ -3731,6 +4003,23 @@ db_open_reader(
 	}
 	file_size = (uint64_t)st.st_size;
 
+	/* Checks the header version before exposing any empty or partial file. */
+	if (file_size >= DB_HEADER_MAGIC_LEN) {
+		head_len = DB_HEADER_LEN;
+		if (file_size < DB_HEADER_LEN)
+			head_len = (size_t)file_size;
+		error = db_pread_all(fd, header, head_len, 0U);
+		if (error != 0) {
+			(void)close(fd);
+			return error;
+		}
+		is_newer = db_header_is_newer_version(header, head_len);
+		if (is_newer != 0) {
+			(void)close(fd);
+			return ENOTSUP;
+		}
+	}
+
 	/* Keeps an empty or partial-header file open as an empty table for later refresh. */
 	db->fd = fd;
 	db->dev = st.st_dev;
@@ -3743,10 +4032,7 @@ db_open_reader(
 		return 0;
 	}
 
-	/* Reads the 32-byte header and selects a matching nonce if copies differ. */
-	error = db_pread_all(fd, header, DB_HEADER_LEN, 0U);
-	if (error != 0)
-		return error;
+	/* Selects a matching nonce from the 32-byte header already read above. */
 	cmp_magic = memcmp(header, db_header_magic, DB_HEADER_MAGIC_LEN);
 	cmp_copy = memcmp(header, header + DB_HEADER_COPY_LEN, DB_HEADER_COPY_LEN);
 	nonce_found = 0;
