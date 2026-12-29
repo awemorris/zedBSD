@@ -13,7 +13,10 @@
  * no action of the person's and a second press while one waits call nothing;
  * a cancel answers with a cancel event, in a later turn than the click's
  * listeners, and keeps the files; a wrong number or path is refused; and a
- * page left while it waits tells BROWSER_FILE_CANCEL.
+ * page left while it waits tells BROWSER_FILE_CANCEL.  A chosen path is read:
+ * the input gets the files with their names, sizes, times, types and bytes,
+ * with input and change (cancel when they are the ones it had), and a path
+ * that cannot be read or files over the limits end with a warning and cancel.
  *
  * Run from the repository's root by tests/browser-file-picker-host-test.sh,
  * which builds libbrowser first and passes it the directory for the pages
@@ -25,9 +28,12 @@
 #include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The view's size. */
@@ -37,9 +43,17 @@
 /* The warning a click() with no action of the person's writes. */
 #define NO_ACTION	"A file chooser opens only after the user's action."
 
+/* The warnings of files that are not put into the input. */
+#define NOT_READ	"The chosen files could not be read."
+#define TOO_LARGE	"The chosen files are too large for a page."
+
+/* The time of the files the cases make, in milliseconds since 1970. */
+#define MADE_MS		1700000000123LL
+
 /*
  * The page.  A keyup of "eval:..." tells what the script evaluates to.  L
- * lists the clicks the window heard and the cancel, input and change events.
+ * lists the clicks the window heard and the cancel, input and change events,
+ * and C whether each input and change was composed.
  */
 static const char page_text[] =
 	"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>"
@@ -62,7 +76,10 @@ static const char page_text[] =
 	"<input type=file id=c4 accept=\"foo/bar\" style=\"top:330px\">"
 	"<input type=file id=c5 accept=\"\" style=\"top:360px\">"
 	"<input type=file id=c6 accept=\".a$b, Audio/MPEG, .jpg , image/jpeg\" style=\"top:390px\">"
-	"<script>var L=[],marker=1;"
+	"<form id=fm><input type=file id=s1 name=up style=\"top:420px\"></form>"
+	"<script>var L=[],C=[],marker=1;"
+	"function composed(e){C.push(e.type+':'+e.composed)}"
+	"addEventListener('input',composed,true);addEventListener('change',composed,true);"
 	"function heard(e){L.push(e.type+':'+e.target.id+':'+e.bubbles+':'+e.cancelable)}"
 	"addEventListener('cancel',heard,true);addEventListener('input',heard,true);addEventListener('change',heard,true);"
 	"addEventListener('click',function(e){L.push('click:'+e.target.id)});"
@@ -117,7 +134,17 @@ static void accept_cases(struct browser_view *view);
 static void cancel_cases(struct browser_view *view);
 static void wait_cases(struct browser_view *view, int threaded);
 static void leave_cases(struct browser_view *view, int threaded, const char *other);
-static void other_views(int threaded, const char *path, void *stack_base);
+static void other_views(int threaded, const char *path, void *stack_base, const char *directory);
+static void wait_value(struct browser_view *view, const char *what, const char *script, const char *wanted);
+static void pick(struct browser_view *view, float y, const char *const *paths, size_t count);
+static void path_in(char *path, size_t size, const char *directory, const char *name);
+static void make_file(const char *path, const void *bytes, size_t length, long long modified_ms);
+static void make_sparse(const char *path, off_t size);
+static void read_cases(struct browser_view *view, const char *directory);
+static void same_cases(struct browser_view *view, const char *directory);
+static void failure_cases(struct browser_view *view, const char *directory);
+static void limit_cases(struct browser_view *view, const char *directory);
+static void slow_cases(struct browser_view *view, const char *directory, const char *path, const char *other);
 
 /* Keeps what the page writes to its console: an answer to an eval, or a warning. */
 static void
@@ -282,7 +309,7 @@ static void
 forget(
 	struct browser_view *view)
 {
-	(void)value_of(view, "L.length=0");
+	(void)value_of(view, "L.length=0;C.length=0");
 	opened = 0;
 	cancels = 0;
 	warnings[0] = '\0';
@@ -506,8 +533,6 @@ static void
 cancel_cases(
 	struct browser_view *view)
 {
-	static const char *const chosen[] = {"/etc/hostname"};
-
 	(void)value_of(view, "var dt=new DataTransfer();dt.items.add(new File(['x'],'kept.txt'));f1.files=dt.files");
 	forget(view);
 	click(view, 10);
@@ -526,13 +551,6 @@ cancel_cases(
 	wait_ms(view, 200);
 	expect_value(view, "T4 the cancel comes after the click's listeners", "L.join()",
 	    "click:f1,after,click:b,cancel:f1:true:false");
-
-	/* A chosen path is not read yet: it ends as a cancel does. */
-	forget(view);
-	click(view, 10);
-	check_number("T4 a chosen path is taken", answer(view, last_id, chosen, 1), 0);
-	expect_value(view, "T4 and ends with a cancel", "L.join()", "click:f1,cancel:f1:true:false");
-	expect_value(view, "T4 which keeps the files", "f1.files.length+':'+f1.files[0].name", "1:kept.txt");
 
 	/* The request used the click up: a click() of the cancel's listener asks nothing and is told why. */
 	forget(view);
@@ -605,14 +623,294 @@ leave_cases(
 	check_number("T6 one cancel still", cancels, 1);
 }
 
-/* A view just made (no action of the person's yet), a view with no chooser, and a view destroyed while one waits. */
+/* Asks for the value of an expression until it is the wanted one, for five seconds at most. */
+static void
+wait_value(
+	struct browser_view *view,
+	const char *what,
+	const char *script,
+	const char *wanted)
+{
+	struct timespec start;
+	struct timespec now;
+	const char *got;
+	long long passed;
+
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		got = value_of(view, script);
+		if (strcmp(got, wanted) == 0)
+			break;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		passed = (long long)(now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000;
+		if (passed > 5000)
+			break;
+		wait_ms(view, 100);
+	}
+	check(strcmp(got, wanted) == 0, what, got, wanted);
+}
+
+/* Presses the input of a row and answers with paths. */
+static void
+pick(
+	struct browser_view *view,
+	float y,
+	const char *const *paths,
+	size_t count)
+{
+	forget(view);
+	click(view, y);
+	(void)answer(view, last_id, paths, count);
+}
+
+/* Writes the path of a name in the directory of the pages. */
+static void
+path_in(
+	char *path,
+	size_t size,
+	const char *directory,
+	const char *name)
+{
+	snprintf(path, size, "%s/%s", directory, name);
+}
+
+/* Makes a file of bytes, changed at a time. */
+static void
+make_file(
+	const char *path,
+	const void *bytes,
+	size_t length,
+	long long modified_ms)
+{
+	struct timespec times[2];
+	int descriptor;
+	ssize_t written;
+
+	descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (descriptor < 0) {
+		check(0, "a file of the cases", path, "made");
+		return;
+	}
+	written = length == 0 ? 0 : write(descriptor, bytes, length);
+	times[0].tv_sec = (time_t)(modified_ms / 1000);
+	times[0].tv_nsec = (long)(modified_ms % 1000) * 1000000L;
+	times[1] = times[0];
+	if (written != (ssize_t)length || futimens(descriptor, times) != 0)
+		check(0, "a file of the cases", path, "written");
+	close(descriptor);
+}
+
+/* Makes a file that is one hole of a size. */
+static void
+make_sparse(
+	const char *path,
+	off_t size)
+{
+	int descriptor;
+
+	descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (descriptor < 0 || ftruncate(descriptor, size) != 0)
+		check(0, "a sparse file of the cases", path, "made");
+	if (descriptor >= 0)
+		close(descriptor);
+}
+
+/* T7 and T8: chosen files are read into the input, with their names, sizes, times, types and bytes. */
+static void
+read_cases(
+	struct browser_view *view,
+	const char *directory)
+{
+	static const char words[] = "hello, world";
+	char text[1024];
+	char one[1024];
+	char empty[1024];
+	char odd[1024];
+	const char *chosen[3];
+
+	/* One file into an input of a form. */
+	path_in(text, sizeof(text), directory, "\xe3\x81\x82 b.txt");
+	make_file(text, words, sizeof(words) - 1, MADE_MS);
+	chosen[0] = text;
+	pick(view, 430, chosen, 1);
+	wait_value(view, "T7 input then change, not cancelable", "L.join()",
+	    "click:s1,input:s1:true:false,change:s1:true:false");
+	expect_value(view, "T7 input is composed and change is not", "C.join()", "input:true,change:false");
+	expect_value(view, "T7 one file, its name and size", "s1.files.length+':'+s1.files[0].name+':'+s1.files[0].size",
+	    "1:\xe3\x81\x82 b.txt:12");
+	expect_value(view, "T7 its time", "String(s1.files[0].lastModified)", "1700000000123");
+	expect_value(view, "T7 its type", "s1.files[0].type", "text/plain");
+	(void)value_of(view, "window.read='';s1.files[0].text().then(function(t){window.read=t})");
+	wait_value(view, "T7 its bytes", "read", "hello, world");
+	expect_value(view, "T7 the value", "s1.value", "C:\\fakepath\\\xe3\x81\x82 b.txt");
+	(void)value_of(view, "window.body='';new Response(new FormData(fm)).text().then(function(t){window.body=t})");
+	wait_value(view, "T7 the form sends it", "String(body.indexOf('hello, world')>0&&body.indexOf('filename=\"\xe3\x81\x82 b.txt\"')>0)", "true");
+
+	/* Three files, one of them empty and one with a name that is not UTF-8, into a multiple input. */
+	path_in(one, sizeof(one), directory, "one.txt");
+	path_in(empty, sizeof(empty), directory, "empty.bin");
+	path_in(odd, sizeof(odd), directory, "b\xff" "c.txt");
+	make_file(one, "1", 1, MADE_MS);
+	make_file(empty, "", 0, MADE_MS);
+	make_file(odd, "22", 2, MADE_MS);
+	chosen[0] = one;
+	chosen[1] = empty;
+	chosen[2] = odd;
+	pick(view, 70, chosen, 3);
+	wait_value(view, "T8 three files, in the paths' order", "String(f2.files.length+':'+f2.files[0].name+':'+f2.files[1].name+':'+f2.files[1].size+':'+f2.files[1].type)",
+	    "3:one.txt:empty.bin:0:");
+	expect_value(view, "T8 a byte that is not UTF-8 is U+FFFD", "String(f2.files[2].name.charCodeAt(1))+':'+f2.files[2].size", "65533:2");
+
+	/* Two into an input that takes one. */
+	chosen[0] = empty;
+	chosen[1] = one;
+	pick(view, 430, chosen, 2);
+	wait_value(view, "T8 an input that takes one takes the first", "s1.files.length+':'+s1.files[0].name", "1:empty.bin");
+}
+
+/* T9: the files an input has already end with cancel and stay the same list. */
+static void
+same_cases(
+	struct browser_view *view,
+	const char *directory)
+{
+	char path[1024];
+	const char *chosen[1];
+
+	path_in(path, sizeof(path), directory, "same.txt");
+	make_file(path, "first", 5, MADE_MS);
+	chosen[0] = path;
+	pick(view, 10, chosen, 1);
+	wait_value(view, "T9 the first choice", "f1.files.length+':'+f1.files[0].name", "1:same.txt");
+	(void)value_of(view, "window.before=f1.files");
+
+	pick(view, 10, chosen, 1);
+	wait_value(view, "T9 the same file again is a cancel", "L.join()", "click:f1,cancel:f1:true:false");
+	expect_value(view, "T9 and the list is the same object", "String(f1.files===before)", "true");
+
+	make_file(path, "another", 7, MADE_MS + 1000);
+	pick(view, 10, chosen, 1);
+	wait_value(view, "T9 a changed file is a change", "L.join()", "click:f1,input:f1:true:false,change:f1:true:false");
+	expect_value(view, "T9 and a new list", "String(f1.files!==before)+':'+f1.files[0].size", "true:7");
+}
+
+/* T10: a path that cannot be read ends with a warning and cancel, keeping the files. */
+static void
+failure_cases(
+	struct browser_view *view,
+	const char *directory)
+{
+	static const char *const names[] = {"zzmissing", "zzfolder", "zzpipe"};
+	static const char *const what[] = {"T10 a missing path", "T10 a directory", "T10 a pipe"};
+	char path[1024];
+	char readable[1024];
+	char label[128];
+	const char *chosen[2];
+	size_t index;
+
+	path_in(path, sizeof(path), directory, "zzfolder");
+	(void)mkdir(path, 0755);
+	path_in(path, sizeof(path), directory, "zzpipe");
+	if (mkfifo(path, 0644) != 0 && errno != EEXIST)
+		check(0, "a pipe of the cases", path, "made");
+
+	for (index = 0; index < 3; index++) {
+		path_in(path, sizeof(path), directory, names[index]);
+		chosen[0] = path;
+		pick(view, 10, chosen, 1);
+		wait_value(view, what[index], "L.join()", "click:f1,cancel:f1:true:false");
+		snprintf(label, sizeof(label), "%s warns without the name", what[index]);
+		check(strstr(warnings, NOT_READ) != NULL && strstr(warnings, "zz") == NULL, label, warnings, NOT_READ);
+	}
+
+	/* One that can be read and one that cannot. */
+	path_in(readable, sizeof(readable), directory, "one.txt");
+	path_in(path, sizeof(path), directory, "zzmissing");
+	chosen[0] = readable;
+	chosen[1] = path;
+	pick(view, 70, chosen, 2);
+	wait_value(view, "T10 one unreadable of two", "L.join()", "click:f2,cancel:f2:true:false");
+	expect_value(view, "T10 which keeps the files", "String(f2.files.length)", "3");
+}
+
+/* T11: too many files or too many bytes end with a warning and cancel. */
+static void
+limit_cases(
+	struct browser_view *view,
+	const char *directory)
+{
+	static const char *many[1001];
+	char one[1024];
+	char huge[1024];
+	char half[1024];
+	const char *chosen[2];
+	size_t index;
+
+	path_in(one, sizeof(one), directory, "one.txt");
+	for (index = 0; index < 1001; index++)
+		many[index] = one;
+	pick(view, 70, many, 1001);
+	wait_value(view, "T11 1001 files", "L.join()", "click:f2,cancel:f2:true:false");
+	check(strstr(warnings, TOO_LARGE) != NULL, "T11 too many is told", warnings, TOO_LARGE);
+
+	path_in(huge, sizeof(huge), directory, "huge.bin");
+	make_sparse(huge, (off_t)300 * 1024 * 1024);
+	chosen[0] = huge;
+	pick(view, 10, chosen, 1);
+	wait_value(view, "T11 a file of 300 MiB", "L.join()", "click:f1,cancel:f1:true:false");
+	check(strstr(warnings, TOO_LARGE) != NULL, "T11 too large is told", warnings, TOO_LARGE);
+
+	path_in(half, sizeof(half), directory, "half.bin");
+	make_sparse(half, (off_t)150 * 1024 * 1024);
+	chosen[0] = half;
+	chosen[1] = half;
+	pick(view, 70, chosen, 2);
+	wait_value(view, "T11 two files over the limit together", "L.join()", "click:f2,cancel:f2:true:false");
+	check(strstr(warnings, TOO_LARGE) != NULL, "T11 the total is told", warnings, TOO_LARGE);
+}
+
+/* T12: a page left while a large file is read hears nothing, and the next page takes files. */
+static void
+slow_cases(
+	struct browser_view *view,
+	const char *directory,
+	const char *path,
+	const char *other)
+{
+	char big[1024];
+	char one[1024];
+	const char *chosen[1];
+
+	path_in(big, sizeof(big), directory, "big.bin");
+	make_sparse(big, (off_t)200 * 1024 * 1024);
+	chosen[0] = big;
+	forget(view);
+	click(view, 10);
+	check_number("T12 the answer of a large file", browser_view_files_answer(view, last_id, chosen, 1), 0);
+	(void)browser_view_load(view, other);
+	wait_ms(view, 800);
+	check_number("T12 no cancel to the program after its answer", cancels, 0);
+
+	/* The next page takes files. */
+	(void)browser_view_load(view, path);
+	wait_ms(view, 800);
+	path_in(one, sizeof(one), directory, "one.txt");
+	chosen[0] = one;
+	pick(view, 10, chosen, 1);
+	wait_value(view, "T12 the next page takes files", "L.join()", "click:f1,input:f1:true:false,change:f1:true:false");
+}
+
+/* A view just made (no action of the person's yet), a view with no chooser, and views destroyed while one waits or reads. */
 static void
 other_views(
 	int threaded,
 	const char *path,
-	void *stack_base)
+	void *stack_base,
+	const char *directory)
 {
 	struct browser_view *view;
+	const char *chosen[1];
+	char big[1024];
 	int error;
 
 	/* A click() from a timer before the person did anything. */
@@ -630,6 +928,19 @@ other_views(
 	/* A request the view still waits for when it goes. */
 	click(view, 10);
 	expect_opened("a press then asks", 1);
+	browser_view_destroy(view);
+
+	/* A view destroyed while a large file is read. */
+	error = make(threaded, 1, path, stack_base, &view);
+	if (error != 0) {
+		check(0, "T12 a view", "error", "0");
+		return;
+	}
+	forget(view);
+	click(view, 10);
+	path_in(big, sizeof(big), directory, "big.bin");
+	chosen[0] = big;
+	check_number("T12 a view destroyed while it reads", browser_view_files_answer(view, last_id, chosen, 1), 0);
 	browser_view_destroy(view);
 
 	/* A program with no chooser: nothing happens, and nothing is told. */
@@ -691,7 +1002,20 @@ main(
 		wait_cases(view, threaded);
 		leave_cases(view, threaded, other);
 		browser_view_destroy(view);
-		other_views(threaded, path, __builtin_frame_address(0));
+
+		/* The files are read on a page shown afresh. */
+		error = make(threaded, 1, path, __builtin_frame_address(0), &view);
+		if (error != 0) {
+			printf("FAIL (view %d)\n", error);
+			return 1;
+		}
+		read_cases(view, argv[1]);
+		same_cases(view, argv[1]);
+		failure_cases(view, argv[1]);
+		limit_cases(view, argv[1]);
+		slow_cases(view, argv[1], path, other);
+		browser_view_destroy(view);
+		other_views(threaded, path, __builtin_frame_address(0), argv[1]);
 	}
 
 	/* The summary. */

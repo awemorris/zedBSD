@@ -3072,8 +3072,10 @@ front_execute(
 		(void)browser_view_authenticator_answer(view, item->sequence, item->answer);
 		break;
 	case FRONT_FILES:
-		/* The answer to a request for files (one over by now takes nothing). */
-		(void)browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
+		/* The answer to a request for files (one over by now takes nothing); one that cannot be kept ends as nothing chosen. */
+		error = browser_view_files_answer(view, item->sequence, item->paths, item->path_count);
+		if (error == ENOMEM)
+			(void)browser_view_files_answer(view, item->sequence, NULL, 0);
 		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
@@ -4632,16 +4634,19 @@ front_choose_file(
 	const struct browser_file_request *request)
 {
 	struct front_note note;
+	int error;
 
-	UNUSED_PARAMETER(view);
-
-	/* The request, copied. */
+	/* The request, copied, and queued for the program's thread. */
 	memset(&note, 0, sizeof(note));
 	note.kind = FRONT_NOTE_FILES;
 	note.files = view_file_request_copy(request);
-	if (note.files == NULL)
-		return;
-	(void)front_note(context, &note);
+	error = ENOMEM;
+	if (note.files != NULL)
+		error = front_note(context, &note);
+
+	/* One the program never hears of is answered with nothing, so the page does not wait for it. */
+	if (error != 0 && request->operation != BROWSER_FILE_CANCEL)
+		(void)browser_view_files_answer(view, request->id, NULL, 0);
 }
 
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */

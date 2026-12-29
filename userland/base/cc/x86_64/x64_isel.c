@@ -542,6 +542,7 @@ x64_operand_info(
 	case X64_SHL:
 	case X64_SHR:
 	case X64_SAR:
+	case X64_ROL:
 		info->flags[0] = CG_USE | CG_DEF;
 		info->flags[1] = CG_USE;
 
@@ -1673,6 +1674,7 @@ x64_lower_inst(
 	case IR_SHL:
 	case IR_LSHR:
 	case IR_ASHR:
+	case IR_ROTL:
 		x64_lower_shift(isel, inst);
 		break;
 
@@ -2903,6 +2905,8 @@ x64_lower_shift(
 		opcode = X64_SHR;
 	else if (inst->op == IR_ASHR)
 		opcode = X64_SAR;
+	else if (inst->op == IR_ROTL)
+		opcode = X64_ROL;
 
 	/* A variable count goes to rcx first, whole, since only cl is read. */
 	if (inst->a[1].kind != IR_OPD_IMM) {

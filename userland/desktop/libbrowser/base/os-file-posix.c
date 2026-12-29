@@ -105,6 +105,7 @@ static int os_write_all(int descriptor, const void *bytes, size_t length);
 static int os_close(int descriptor);
 static int os_sync(int descriptor);
 static int os_read_all(int descriptor, size_t size_hint, struct wb_buffer *buffer);
+static int os_read_limited(int descriptor, size_t expected, size_t limit, struct wb_buffer *buffer);
 static int os_ensure_directory(const char *path);
 static int os_append_text(struct wb_buffer *buffer, const char *text, size_t length);
 static int os_lock_acquire(struct wb_os_lock *entry, const char *lock_path);
@@ -173,6 +174,74 @@ wb_os_file_read(
 		os_buffer_restore(buffer, start);
 		return error;
 	}
+
+	/* Succeeded: the contents are appended and followed by a NUL. */
+	return 0;
+}
+
+/*
+ * Appends the whole contents of a regular file of at most limit bytes to
+ * buffer, and tells when the file was changed.
+ *
+ * The open does not wait, so a pipe with no writer is refused at once; the
+ * path is taken as the bytes the system named the file with.
+ */
+int
+wb_os_file_read_regular(
+	const char *path,
+	size_t limit,
+	struct wb_buffer *buffer,
+	int64_t *modified_ms)
+{
+	struct stat status;
+	size_t start;
+	int descriptor;
+	int error;
+	int status_result;
+
+	/* Refuses a call that names no buffer or no file. */
+	if (buffer == NULL || path == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* Opens without waiting for a pipe or a device. */
+	error = os_open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0, &descriptor);
+	if (error != 0)
+		return error;
+
+	/* Learns what the file is, how long it is and when it was changed. */
+	status_result = fstat(descriptor, &status);
+	if (status_result != 0) {
+		error = os_file_error_from_errno(errno);
+		close(descriptor);
+		return error;
+	}
+
+	/* Refuses what is not a regular file. */
+	if ((status.st_mode & S_IFMT) != S_IFREG) {
+		close(descriptor);
+		return EINVAL;
+	}
+
+	/* Refuses a file longer than the limit before reading it. */
+	if ((uint64_t)status.st_size > (uint64_t)limit) {
+		close(descriptor);
+		return EFBIG;
+	}
+
+	/* Reads the file to its end, taking no more than the limit. */
+	start = buffer->length;
+	error = os_read_limited(descriptor, (size_t)status.st_size, limit, buffer);
+	close(descriptor);
+	if (error != 0) {
+		os_buffer_restore(buffer, start);
+		return error;
+	}
+
+	/* Tells when the file was changed. */
+	if (modified_ms != NULL)
+		*modified_ms = (int64_t)status.st_mtim.tv_sec * 1000 + status.st_mtim.tv_nsec / 1000000;
 
 	/* Succeeded: the contents are appended and followed by a NUL. */
 	return 0;
@@ -1455,6 +1524,78 @@ os_sync(
 	}
 
 	/* Succeeded: the data is on the disk. */
+	return 0;
+}
+
+/*
+ * Appends what a descriptor reads, to its end, to a buffer, refusing more
+ * than limit bytes (a file that grew after it was measured).  expected is
+ * the size the file had.  The buffer is left with the bytes read so far on a
+ * failure; the caller cuts it back.
+ */
+static int
+os_read_limited(
+	int descriptor,
+	size_t expected,
+	size_t limit,
+	struct wb_buffer *buffer)
+{
+	size_t start;
+	size_t wanted;
+	size_t room;
+	ssize_t got;
+	int error;
+
+	/* Makes room for the whole file and for the read that finds its end. */
+	start = buffer->length;
+	if (expected > (size_t)-1 - OS_READ_MIN)
+		return ENOMEM;
+	error = wb_buffer_reserve(buffer, expected + OS_READ_MIN);
+	if (error != 0)
+		return error;
+
+	/* Reads until the end of the file. */
+	for (;;) {
+		/* Keeps some room free for the next read. */
+		room = buffer->capacity - buffer->length - 1U;
+		if (room == 0) {
+			error = wb_buffer_reserve(buffer, OS_READ_MIN);
+			if (error != 0)
+				return error;
+			room = buffer->capacity - buffer->length - 1U;
+		}
+
+		/* Asks for one byte past the limit at most, and no more than one call takes. */
+		wanted = limit - (buffer->length - start);
+		if (room > wanted)
+			room = wanted + 1U;
+		if (room > OS_READ_MAX)
+			room = OS_READ_MAX;
+
+		/* Reads into the free room. */
+		got = read(descriptor, buffer->data + buffer->length, room);
+		if (got < 0) {
+			/* A signal cut the call short; asks again. */
+			if (errno == EINTR)
+				continue;
+			error = os_file_error_from_errno(errno);
+			return error;
+		}
+
+		/* The end of the file. */
+		if (got == 0)
+			break;
+
+		/* Counts the bytes, and refuses the one past the limit. */
+		buffer->length += (size_t)got;
+		if (buffer->length - start > limit)
+			return EFBIG;
+	}
+
+	/* Terminates the bytes. */
+	buffer->data[buffer->length] = '\0';
+
+	/* Succeeded: the file is read to its end. */
 	return 0;
 }
 

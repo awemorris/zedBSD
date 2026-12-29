@@ -359,6 +359,75 @@ drv_usb_scsi_record_lost_write(
 	return 1;
 }
 
+/*
+ * Reports whether a command may be sent once more after a deferred sense
+ * (71h or 73h).  A deferred sense describes an earlier command, not the one
+ * that carried it:
+ *
+ *  - Read and metadata commands may be retried once after any deferred sense
+ *    (after the caller records any lost write).
+ *  - Write and cache-flush commands may be retried once only after a deferred
+ *    RECOVERED ERROR, where nothing was lost; after any other deferred error
+ *    they must not be sent again.
+ *  - Current sense, invalid sense, recovery-action sense, and unlisted
+ *    opcodes are never retried here.
+ */
+static inline int
+drv_usb_scsi_deferred_retry_allowed(
+	const struct drv_usb_scsi_sense *sense,
+	uint8_t opcode)
+{
+	enum drv_usb_scsi_recovery action;
+	int is_write_or_sync;
+	int is_read_or_meta;
+
+	/* Only a valid deferred sense authorizes a deferred retry. */
+	if (sense == NULL || !sense->valid)
+		return 0;
+	if (sense->response_code != 0x71U && sense->response_code != 0x73U)
+		return 0;
+
+	/* Recovery actions take precedence over deferred retries. */
+	action = drv_usb_scsi_recovery_action(sense);
+	if (action != DRV_USB_SCSI_RECOVERY_NONE)
+		return 0;
+
+	/* Classifies the opcode into the allowed retry groups. */
+	is_read_or_meta = 0;
+	is_write_or_sync = 0;
+	switch (opcode) {
+	case 0x00U: /* TEST UNIT READY */
+	case 0x12U: /* INQUIRY */
+	case 0x1aU: /* MODE SENSE(6) */
+	case 0x25U: /* READ CAPACITY(10) */
+	case 0x28U: /* READ(10) */
+	case 0x5aU: /* MODE SENSE(10) */
+	case 0x88U: /* READ(16) */
+	case 0x9eU: /* READ CAPACITY(16) / SERVICE ACTION IN(16) */
+		is_read_or_meta = 1;
+		break;
+	case 0x2aU: /* WRITE(10) */
+	case 0x35U: /* SYNCHRONIZE CACHE(10) */
+	case 0x8aU: /* WRITE(16) */
+	case 0x91U: /* SYNCHRONIZE CACHE(16) */
+		is_write_or_sync = 1;
+		break;
+	default:
+		break;
+	}
+
+	/* Read and metadata commands may always retry once on deferred sense. */
+	if (is_read_or_meta)
+		return 1;
+
+	/* Write and sync commands may retry only when nothing was lost. */
+	if (is_write_or_sync && sense->key == 0x01U)
+		return 1;
+
+	/* All other opcodes and lost-write deferred errors are not retried. */
+	return 0;
+}
+
 static inline int
 drv_usb_scsi_write10_set_fua(void *cdb, size_t length)
 {

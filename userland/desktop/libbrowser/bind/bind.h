@@ -1497,6 +1497,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
+/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
+int bind_frame_fragment(struct bind_window *window, const char *url);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
@@ -2063,6 +2065,22 @@ struct bind_drag_event {
 int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data *forms, struct vm_cell **store);
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
+
+/* A file the person chose, read: its name and type as UTF-8, when it was changed, and its bytes. */
+struct bind_file {
+	const char *name;
+	const char *type;
+	int64_t modified_ms;
+	const void *data;
+	size_t length;
+};
+
+/*
+ * Puts the files the person chose (at least one) into a file input, in place
+ * of those it had (clipboard.c); *changed is 0 when they are the ones it had
+ * already.  Returns 0 or an error number.
+ */
+int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
 
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).

@@ -1075,13 +1075,24 @@ pf_play_sound(
 	const char *file,
 	bool is_loop)
 {
+	struct hal_wave *w;
+
 	if (stream < 0 || stream >= HAL_SOUND_TRACKS) {
 		hal_log_error(PF_TR("Invalid sound stream index."));
 		return false;
 	}
 
-	if (!hal_create_wave_from_file(file, is_loop, &wave_tbl[stream]))
+	if (!hal_create_wave_from_file(file, is_loop, &w))
 		return false;
+
+	hal_stop_sound(stream);
+
+	if (wave_tbl[stream] != NULL) {
+		hal_destroy_wave(wave_tbl[stream]);
+		wave_tbl[stream] = NULL;
+	}
+
+	wave_tbl[stream] = w;
 
 	if (!hal_play_sound(stream, wave_tbl[stream]))
 		return false;
