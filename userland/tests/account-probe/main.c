@@ -88,6 +88,7 @@
 #define PROBE_LINE_MAX		512U
 #define PROBE_KNOWN_UID_MAX	4U
 #define PROBE_LOG_TAIL_MAX	(4U * 1024U * 1024U)
+#define PROBE_LOG_CHUNK_SIZE	8192U
 #define PROBE_EXIT_NOT_RUN	77
 
 /*
@@ -203,6 +204,11 @@ static int probe_wait_stopped(pid_t pid, int timeout_ms);
 static int probe_try_attach_denied(const struct probe_state *state, uid_t as_uid, gid_t as_gid, pid_t target_pid, char *reason, size_t reason_size);
 static int probe_try_attach_control(const struct probe_state *state, char *reason, size_t reason_size);
 static void probe_check_trace(struct probe_state *state);
+static int probe_open_active_client(const struct probe_state *state, const char *sock_path, int *fd_out);
+static int probe_bytes_contain(const unsigned char *haystack, size_t haystack_len, const char *needle);
+static int probe_stream_has_secret(int fd, size_t tail_max, const char *secret1, const char *secret2, int *found);
+static void probe_check_private_restart(struct probe_state *state);
+static void probe_check_log_clean(struct probe_state *state);
 static int probe_start_daemon(struct probe_state *state);
 static int probe_stop_daemon(struct probe_state *state, int expect_zero, int *exit_code);
 static void probe_resolve_service_ids(struct probe_state *state);
@@ -278,6 +284,10 @@ main(
 		probe_check_user_separation(&state);
 	if (prep_result == 0 && !probe_aborted(&state))
 		probe_check_trace(&state);
+	if (prep_result == 0 && !probe_aborted(&state))
+		probe_check_private_restart(&state);
+	if (prep_result == 0 && !probe_aborted(&state))
+		probe_check_log_clean(&state);
 
 	/* Records a timeout or signal interruption that ended the run early. */
 	if (prep_result == 0 && probe_aborted(&state))
@@ -2702,6 +2712,349 @@ probe_check_trace(
 	reason[0] = '\0';
 	error = probe_try_attach_control(state, reason, sizeof(reason));
 	probe_report(state, "trace-control", error == 0, reason);
+}
+
+/* Connects to sock_path, completes one LIST round-trip and leaves the active fd open. */
+static int
+probe_open_active_client(
+	const struct probe_state *state,
+	const char *sock_path,
+	int *fd_out)
+{
+	unsigned char frame[512];
+	struct acp_writer writer;
+	struct acp_header header;
+	size_t length;
+	int fd;
+	int error;
+
+	/* Connects to the daemon socket. */
+	fd = probe_connect_socket(sock_path);
+	if (fd < 0)
+		return errno;
+
+	/* Sends LIST and waits for ACCOUNTS so the store holds this client open. */
+	acp_begin(&writer, frame, sizeof(frame), ACP_OP_LIST, 42U);
+	length = acp_end(&writer);
+	if (length == 0U) {
+		(void)close(fd);
+		return EINVAL;
+	}
+	error = probe_send_all(state, fd, frame, length, PROBE_WAIT_MS);
+	if (error != 0) {
+		(void)close(fd);
+		return error;
+	}
+	error = probe_recv_frame(state, fd, frame, sizeof(frame), &header, PROBE_WAIT_MS);
+	if (error != 0) {
+		(void)close(fd);
+		return error;
+	}
+	if (header.op != ACP_OP_ACCOUNTS || header.request != 42U) {
+		(void)close(fd);
+		return EPROTO;
+	}
+	*fd_out = fd;
+
+	/* Succeeded: caller owns the open active client descriptor. */
+	return 0;
+}
+
+/* Searches raw bytes (which may contain NULs) for a non-empty C-string token. */
+static int
+probe_bytes_contain(
+	const unsigned char *haystack,
+	size_t haystack_len,
+	const char *needle)
+{
+	size_t needle_len;
+	size_t limit;
+	size_t i;
+	int differs;
+
+	/* Ignores empty or missing needles and buffers shorter than the needle. */
+	if (needle == NULL || needle[0] == '\0')
+		return 0;
+	needle_len = strlen(needle);
+	if (haystack_len < needle_len)
+		return 0;
+
+	/* Scans every candidate starting offset inside the buffer. */
+	limit = haystack_len - needle_len;
+	for (i = 0U; i <= limit; i++) {
+		if (haystack[i] != (unsigned char)needle[0])
+			continue;
+		differs = memcmp(haystack + i, needle, needle_len);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Succeeded: needle was not found. */
+	return 0;
+}
+
+/* Scans up to the last tail_max bytes of fd for secret1 or secret2, handling chunk boundaries. */
+static int
+probe_stream_has_secret(
+	int fd,
+	size_t tail_max,
+	const char *secret1,
+	const char *secret2,
+	int *found)
+{
+	unsigned char buffer[PROBE_LOG_CHUNK_SIZE + PROBE_SECRET_LEN];
+	struct stat st;
+	off_t start_offset;
+	off_t moved;
+	size_t carry;
+	size_t remaining;
+	size_t want;
+	size_t total;
+	size_t overlap;
+	ssize_t got;
+	int status;
+	int hit;
+
+	/* Starts with no match reported. */
+	*found = 0;
+
+	/* Seeks to the last tail_max bytes when the file is larger than tail_max. */
+	status = fstat(fd, &st);
+	if (status != 0)
+		return errno;
+	start_offset = 0;
+	if (st.st_size > (off_t)tail_max)
+		start_offset = st.st_size - (off_t)tail_max;
+	moved = lseek(fd, start_offset, SEEK_SET);
+	if (moved < 0)
+		return errno;
+
+	/* Reads in overlapping chunks so tokens spanning a read boundary are still caught. */
+	carry = 0U;
+	remaining = tail_max;
+	overlap = PROBE_SECRET_LEN - 1U;
+	while (remaining > 0U) {
+		want = PROBE_LOG_CHUNK_SIZE;
+		if (want > remaining)
+			want = remaining;
+		got = read(fd, buffer + carry, want);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		if (got == 0)
+			break;
+		remaining -= (size_t)got;
+		total = carry + (size_t)got;
+
+		/* Checks both secret tokens across the combined overlap and new bytes. */
+		hit = probe_bytes_contain(buffer, total, secret1);
+		if (hit == 0)
+			hit = probe_bytes_contain(buffer, total, secret2);
+		if (hit != 0) {
+			*found = 1;
+			return 0;
+		}
+
+		/* Keeps the trailing overlap bytes for the next chunk. */
+		if (total > overlap) {
+			memmove(buffer, buffer + (total - overlap), overlap);
+			carry = overlap;
+		} else {
+			carry = total;
+		}
+	}
+
+	/* Succeeded: tail scan finished with zero matches. */
+	return 0;
+}
+
+/* Kills private store by PID, checks all three exit and client EOF, restarts, checks secret and TERM exit 0. */
+static void
+probe_check_private_restart(
+	struct probe_state *state)
+{
+	struct probe_proc_list list;
+	struct pollfd watched;
+	unsigned char byte;
+	char reason[192];
+	int64_t deadline;
+	pid_t store_pid;
+	pid_t net_pid;
+	pid_t waited;
+	ssize_t got;
+	int holder_fd;
+	int daemon_gone;
+	int store_gone;
+	int net_gone;
+	int eof_seen;
+	int ready;
+	int remaining;
+	int status;
+	int exit_code;
+	int error;
+
+	/* Looks up store and net PIDs if Stage 4 did not already record them. */
+	if (state->store_pid <= 0 || state->net_pid <= 0) {
+		error = probe_proc_list_take(&list);
+		if (error == 0) {
+			error = probe_find_private_children(&list,
+							    state->daemon_pid,
+							    state->store_uid,
+							    state->net_uid,
+							    &state->store_pid,
+							    &state->net_pid);
+			probe_proc_list_free(&list);
+		}
+	}
+	if (state->store_pid <= 0 || state->net_pid <= 0) {
+		probe_report(state, "private-kill", 0, "private store or net PID unknown");
+		return;
+	}
+
+	/* Opens an active client connection before killing store. */
+	holder_fd = -1;
+	error = probe_open_active_client(state, PROBE_PRIVATE_SOCK, &holder_fd);
+	if (error != 0) {
+		probe_report(state, "private-kill", 0, "could not open active client before SIGKILL");
+		return;
+	}
+
+	/* Sends SIGKILL to the private store process by PID. */
+	store_pid = state->store_pid;
+	net_pid = state->net_pid;
+	status = kill(store_pid, SIGKILL);
+	if (status != 0) {
+		(void)snprintf(reason, sizeof(reason), "kill store failed: %s", strerror(errno));
+		(void)close(holder_fd);
+		probe_report(state, "private-kill", 0, reason);
+		return;
+	}
+
+	/* Waits up to 5 seconds for all three processes to vanish and the client to see EOF. */
+	daemon_gone = 0;
+	store_gone = 0;
+	net_gone = 0;
+	eof_seen = 0;
+	deadline = probe_clock_ms() + PROBE_WAIT_MS;
+	for (;;) {
+		if (!daemon_gone && state->daemon_pid > 0) {
+			status = 0;
+			waited = waitpid(state->daemon_pid, &status, WNOHANG);
+			if (waited == state->daemon_pid || (waited < 0 && errno == ECHILD)) {
+				state->daemon_pid = -1;
+				daemon_gone = 1;
+			}
+		}
+		if (!store_gone) {
+			status = kill(store_pid, 0);
+			if (status != 0 && errno == ESRCH)
+				store_gone = 1;
+		}
+		if (!net_gone) {
+			status = kill(net_pid, 0);
+			if (status != 0 && errno == ESRCH)
+				net_gone = 1;
+		}
+		if (!eof_seen) {
+			watched.fd = holder_fd;
+			watched.events = POLLIN;
+			watched.revents = 0;
+			ready = poll(&watched, 1U, 0);
+			if (ready > 0) {
+				got = read(holder_fd, &byte, 1U);
+				if (got == 0)
+					eof_seen = 1;
+			}
+		}
+		if (daemon_gone && store_gone && net_gone && eof_seen)
+			break;
+		remaining = probe_time_left_ms(state, deadline);
+		if (remaining <= 0)
+			break;
+		if (remaining > PROBE_POLL_STEP_MS)
+			remaining = PROBE_POLL_STEP_MS;
+		probe_sleep_ms(remaining);
+	}
+	(void)close(holder_fd);
+	state->store_pid = -1;
+	state->net_pid = -1;
+
+	/* Reports whether all three processes ended and the connected client saw EOF. */
+	if (daemon_gone && store_gone && net_gone && eof_seen) {
+		probe_report(state, "private-kill", 1, NULL);
+	} else {
+		(void)snprintf(reason,
+			       sizeof(reason),
+			       "incomplete teardown (daemon=%d store=%d net=%d eof=%d)",
+			       daemon_gone,
+			       store_gone,
+			       net_gone,
+			       eof_seen);
+		probe_report(state, "private-kill", 0, reason);
+		if (state->daemon_pid > 0)
+			(void)probe_stop_daemon(state, 0, NULL);
+	}
+
+	/* Restarts private accountd on the same directory and checks user 1's secret persists. */
+	if (probe_aborted(state))
+		return;
+	error = probe_start_daemon(state);
+	if (error != 0) {
+		probe_report(state, "private-restart", 0, "private accountd failed to restart");
+		return;
+	}
+	error = probe_run_as_load(state, PROBE_PRIVATE_SOCK, state->uid1, state->gid1, ACP_ERR_OK, state->secret1);
+	probe_report(state, "private-restart", error == 0, "user 1 secret missing after restart");
+
+	/* Stops the restarted private accountd with SIGTERM and verifies exit code 0. */
+	if (probe_aborted(state))
+		return;
+	exit_code = -1;
+	error = probe_stop_daemon(state, 1, &exit_code);
+	if (error == 0) {
+		probe_report(state, "private-term", 1, NULL);
+	} else {
+		(void)snprintf(reason, sizeof(reason), "SIGTERM did not exit 0 (error=%d exit=%d)", error, exit_code);
+		probe_report(state, "private-term", 0, reason);
+	}
+}
+
+/* Scans the last 4 MiB of /var/log/messages and verifies zero occurrences of the probe secrets. */
+static void
+probe_check_log_clean(
+	struct probe_state *state)
+{
+	char reason[192];
+	int fd;
+	int found;
+	int error;
+
+	/* Opens the system log for read-only scanning. */
+	fd = open(PROBE_LOG_PATH, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		(void)snprintf(reason, sizeof(reason), "open %s: %s", PROBE_LOG_PATH, strerror(errno));
+		probe_report(state, "log-clean", 0, reason);
+		return;
+	}
+
+	/* Scans up to the last 4 MiB for either random secret token. */
+	found = 0;
+	error = probe_stream_has_secret(fd, PROBE_LOG_TAIL_MAX, state->secret1, state->secret2, &found);
+	(void)close(fd);
+	if (error != 0) {
+		(void)snprintf(reason, sizeof(reason), "read %s: %s", PROBE_LOG_PATH, strerror(error));
+		probe_report(state, "log-clean", 0, reason);
+		return;
+	}
+	if (found != 0) {
+		probe_report(state, "log-clean", 0, "probe secret appeared in system log");
+		return;
+	}
+
+	/* Succeeded: zero occurrences in the log tail. */
+	probe_report(state, "log-clean", 1, NULL);
 }
 
 /* Starts the probe's private accountd child and waits up to 5 seconds for it to answer. */
