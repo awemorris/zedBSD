@@ -393,13 +393,19 @@ ol_watch_open(
 	(void)control_set_nonblock_cloexec(made->wake_pipe[1]);
 	pipe_ready = 1;
 
-	/* Starts the single background thread managing all control sockets. */
-	error = pthread_create(&made->thread, NULL, control_watch_thread, made);
-	if (error != 0)
-		goto fail;
-	made->thread_started = 1;
-
+	/*
+	 * Starts the single background thread managing all control sockets.  The
+	 * handle is stored first: notify may run as soon as the thread does, and
+	 * it reads the handle from the caller's record.
+	 */
 	*watch = made;
+	error = pthread_create(&made->thread, NULL, control_watch_thread, made);
+	if (error != 0) {
+		*watch = NULL;
+		goto fail;
+	}
+
+	made->thread_started = 1;
 
 	/* Succeeded: watcher thread is active. */
 	return 0;
