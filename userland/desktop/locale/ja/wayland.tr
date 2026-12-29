@@ -3,9 +3,9 @@
 msg	Lock Screen	画面をロック
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	ログアウト
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1039
+# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1064
 msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1037
+# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1062
 msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:9
 msg	Ethernet	イーサネット
@@ -85,11 +85,11 @@ msg	This key cannot be used for this request.	このキーは、この要求に�
 msg	This key has no room for another registration.	このキーには、これ以上登録できません。
 # userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	セキュリティキーを使えませんでした。
-# userland/desktop/wayland/accounts.c:225
+# userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	{1} にもう一度サインインしてください
-# userland/desktop/wayland/accounts.c:238, userland/desktop/wayland/accounts.c:255
+# userland/desktop/wayland/accounts.c:239, userland/desktop/wayland/accounts.c:256
 msg	Synchronizing has stopped.	同期は止まっています。
-# userland/desktop/wayland/accounts.c:252
+# userland/desktop/wayland/accounts.c:253
 msg	{1} accounts need you to sign in again	{1} 件のアカウントで、もう一度サインインが必要です
 # userland/desktop/wayland/admin-ask.c:992
 msg	Administrator permission	管理者の許可
@@ -421,6 +421,28 @@ msg	{1}% of the battery is left	バッテリーの残りは {1}%です
 msg	Battery critically low	バッテリーの残量がほとんどありません
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	バッテリーの残量が少なくなっています
+# userland/desktop/wayland/online-bar.c:299
+msg	Sync is not running	同期が動いていません
+# userland/desktop/wayland/online-bar.c:306
+msg	Off - {1} changes waiting	オフ・{1} 件の変更をためています
+# userland/desktop/wayland/online-bar.c:308
+msg	Off	オフ
+# userland/desktop/wayland/online-bar.c:318
+msg	{1} items could not be synced	{1} 件を同期できません
+# userland/desktop/wayland/online-bar.c:326
+msg	Sign in again	もう一度サインインしてください
+# userland/desktop/wayland/online-bar.c:328
+msg	The cloud storage is full	クラウドの容量が足りません
+# userland/desktop/wayland/online-bar.c:330
+msg	Needs your attention	確かめてください
+# userland/desktop/wayland/online-bar.c:337
+msg	Offline	オフライン
+# userland/desktop/wayland/online-bar.c:344
+msg	Syncing {1} items	{1} 件を同期中
+# userland/desktop/wayland/online-bar.c:346
+msg	Syncing...	同期しています
+# userland/desktop/wayland/online-bar.c:352
+msg	Up to date	同期済み
 # userland/desktop/wayland/power-dialog.c:357
 msg	Could not turn off	電源を切れませんでした
 # userland/desktop/wayland/power-dialog.c:359
@@ -457,15 +479,15 @@ msg	Could not write the file ({1}).	ファイルに書き込めませんでし�
 msg	The screen could not be read.	画面を読み取れませんでした。
 # userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
 msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/shell.c:4737
+# userland/desktop/wayland/shell.c:4771
 msg	Window	ウインドウ
-# userland/desktop/wayland/shell.c:4741
+# userland/desktop/wayland/shell.c:4775
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4747
+# userland/desktop/wayland/shell.c:4781
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9117
+# userland/desktop/wayland/shell.c:9156
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9123
+# userland/desktop/wayland/shell.c:9162
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	このコンピューターはスリープできません。
@@ -493,25 +515,27 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	スリープ
-# userland/desktop/wayland/status-panel.c:1045
+# userland/desktop/wayland/status-panel.c:1070
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1053, userland/desktop/wayland/volume.c:1669
+# userland/desktop/wayland/status-panel.c:1075
+msg	Cloud Storage	クラウドストレージ
+# userland/desktop/wayland/status-panel.c:1083, userland/desktop/wayland/volume.c:1669
 msg	Input	入力
-# userland/desktop/wayland/status-panel.c:1054
+# userland/desktop/wayland/status-panel.c:1084
 msg	Tap to switch the language	タップして言語を切り替え
-# userland/desktop/wayland/status-panel.c:1063
+# userland/desktop/wayland/status-panel.c:1093
 msg	Battery	バッテリー
-# userland/desktop/wayland/status-panel.c:1065
+# userland/desktop/wayland/status-panel.c:1095
 msg	Charging	充電中
-# userland/desktop/wayland/status-panel.c:1067
+# userland/desktop/wayland/status-panel.c:1097
 msg	Plugged in	電源接続中
-# userland/desktop/wayland/status-panel.c:1073
+# userland/desktop/wayland/status-panel.c:1103
 msg	Settings	設定
-# userland/desktop/wayland/status-panel.c:1144, userland/desktop/wayland/volume.c:717
+# userland/desktop/wayland/status-panel.c:1180, userland/desktop/wayland/volume.c:717
 msg	Sound	サウンド
-# userland/desktop/wayland/status-panel.c:1147, userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/status-panel.c:1183, userland/desktop/wayland/volume.c:722
 msg	Muted	消音
-# userland/desktop/wayland/status-panel.c:1149
+# userland/desktop/wayland/status-panel.c:1185
 msg	No sound	サウンドなし
 # userland/desktop/wayland/volume.c:744
 msg	Mute	消音

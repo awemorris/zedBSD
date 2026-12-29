@@ -1357,6 +1357,31 @@ ol_control_server_has_front(
 }
 
 /*
+ * Reports whether client_id is currently connected to server (1) or has
+ * disconnected (0).
+ */
+int
+ol_control_server_has_client(
+	const struct ol_control_server *server,
+	uint64_t client_id)
+{
+	size_t i;
+
+	/* Rejects invalid handles or zero client identifiers. */
+	if (server == NULL || client_id == 0U)
+		return 0;
+
+	/* Scans active client slots for the matching connection ID. */
+	for (i = 0U; i < OL_CONTROL_CLIENTS_MAX; i++) {
+		if (server->clients[i].fd >= 0 && server->clients[i].id == client_id)
+			return 1;
+	}
+
+	/* Client connection is no longer present. */
+	return 0;
+}
+
+/*
  * Sets or refreshes the active FRONT lease on client_id until until_ms.
  */
 void

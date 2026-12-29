@@ -3131,10 +3131,11 @@ struct kwl_object *kwl_glass_bar_cover(struct kwl_server *server);
 #define KWL_STATUS_ICON_NETWORK		0x08U
 #define KWL_STATUS_ICON_VOLUME		0x10U
 #define KWL_STATUS_ICON_BATTERY		0x20U
-#define KWL_STATUS_ICON_ALL		0x3fU
+#define KWL_STATUS_ICON_ONLINE		0x40U
+#define KWL_STATUS_ICON_ALL		0x7fU
 
 /* Draws the status icons the flags name, each at its x about a bar's top (shell.c; both looks' bars). */
-void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t ime_x, int32_t media_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
+void kwl_shell_status_icons(struct kwl_server *server, struct kwl_list *command, int32_t top, int32_t ime_x, int32_t media_x, int32_t online_x, int32_t bluetooth_x, int32_t signal_x, int32_t volume_x, int32_t battery_x, unsigned flags, const float *ink);
 
 /* Tells whether the battery shows plugged in or charging (shell.c). */
 unsigned kwl_shell_battery_plugged(const struct kwl_server *server);
@@ -3562,9 +3563,28 @@ void kwl_network_key_failed(struct kwl_server *server, const char *ssid, int err
 void kwl_network_saved(struct kwl_server *server, char (*ssids)[KL_BACKEND_NETWORK_SSID_MAX], size_t count);
 void kwl_network_details(struct kwl_server *server, const struct kl_backend_network_link *links, size_t link_count, const char (*dns)[KL_BACKEND_NETWORK_ADDRESS_MAX], size_t dns_count);
 void kwl_network_scan_hold(unsigned on);
+struct kwl_plain_bar;
+struct kl_backend_online_account;
+
+/* Specification of one online synchronization daemon supervised by online-daemons.c. */
+struct kwl_online_daemon_spec {
+	unsigned use;
+	const char *kind;
+	const char *program;
+	const char *key;
+};
+
 /* The notice that an online account has to be signed in to again (accounts.c). */
 void kwl_accounts_tick(struct kwl_server *server);
 void kwl_accounts_close(void);
+
+/* Launching and watching the online synchronization daemons (online-daemons.c). */
+void kwl_online_daemons_set_specs(const struct kwl_online_daemon_spec *specs, size_t count);
+void kwl_online_daemons_accounts(struct kwl_server *server, const struct kl_backend_online_account *list, size_t count);
+int kwl_online_daemons_has_use(unsigned use);
+void kwl_online_daemons_tick(struct kwl_server *server);
+int kwl_online_daemons_child_ended(struct kwl_server *server, long child, int status);
+void kwl_online_daemons_close(struct kwl_server *server);
 void kwl_volume_tick(struct kwl_server *server);
 void kwl_volume_keep(struct kwl_server *server, const char *why);
 void kwl_volume_close(struct kwl_server *server);
@@ -3616,6 +3636,18 @@ int kwl_status_panel_is_open(void);
 int kwl_status_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_status_panel_dismiss(struct kwl_server *server, const char *via);
 unsigned kwl_status_panel_open_output(void);
+void kwl_status_panel_open(struct kwl_server *server, unsigned slot);
+
+/* Cloud Storage bar icon and status panel state (online-bar.c). */
+void kwl_online_bar_set_program(const char *path);
+int kwl_online_bar_width(struct kwl_server *server);
+void kwl_online_bar_tick(struct kwl_server *server);
+void kwl_online_bar_draw_icon(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top, const float *ink);
+int kwl_online_bar_button(struct kwl_server *server, uint32_t button, uint32_t state);
+void kwl_online_bar_panel_state(unsigned *usable, unsigned *on, unsigned *alert, char *text, size_t size);
+void kwl_online_bar_panel_switch(struct kwl_server *server);
+void kwl_online_bar_panel_open(struct kwl_server *server);
+void kwl_online_bar_close(void);
 void kwl_power_menu_init(struct kwl_server *server);
 void kwl_power_menu_tick(struct kwl_server *server);
 void kwl_power_menu_source_changed(struct kwl_server *server, unsigned source);

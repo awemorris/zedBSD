@@ -7434,6 +7434,7 @@ static const char prelude_source_26[] =
 	"    if (g.HTMLInputElement) {\n"
 	"      var I = g.HTMLInputElement.prototype;\n"
 	"      bool(I, 'required', 'required'); bool(I, 'readOnly', 'readonly'); bool(I, 'multiple', 'multiple');\n"
+	"      bool(I, 'webkitdirectory', 'webkitdirectory');\n"
 	"      str(I, 'pattern', 'pattern'); str(I, 'min', 'min'); str(I, 'max', 'max'); str(I, 'step', 'step');\n"
 	"      len(I, 'maxLength', 'maxlength', 'HTMLInputElement'); len(I, 'minLength', 'minlength', 'HTMLInputElement');\n"
 	"    }\n"
@@ -7602,9 +7603,9 @@ static const char prelude_source_26[] =
 	"      get id() { return this._i; }\n"
 	"      get url() { return this._u; }\n"
 	"      get element() { var e = this._e; return e && e.isConnected && e.ownerDocument === document && native.fullyActive() ? e : null; }\n"
-	"      toJSON() {\n"
-	"        return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration,\n";
+	"      toJSON() {\n";
 static const char prelude_source_27[] =
+	"        return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration,\n"
 	"          renderTime: this.renderTime, loadTime: this.loadTime, size: this.size, id: this.id, url: this.url,\n"
 	"          paintTime: this.paintTime, presentationTime: this.presentationTime };\n"
 	"      }\n"
@@ -7904,12 +7905,12 @@ static const char prelude_source_27[] =
 	"      var x = box[0] + length('x', 0), y = box[1] + length('y', 0);\n"
 	"      var w = length('width', source.naturalWidth), h = length('height', source.naturalHeight);\n"
 	"      var x1 = MATH_MIN(x + w, box[0] + box[2]), y1 = MATH_MIN(y + h, box[1] + box[3]);\n"
-	"      x = MATH_MAX(x, box[0]); y = MATH_MAX(y, box[1]);\n"
+	"      x = MATH_MAX(x, box[0]); y = MATH_MAX(y, box[1]);\n";
+static const char prelude_source_28[] =
 	"      return x1 > x && y1 > y ? [x, y, x1 - x, y1 - y] : null;\n"
 	"    }\n"
 	"    function clip(r) {\n"
-	"      if (!r) return null;\n";
-static const char prelude_source_28[] =
+	"      if (!r) return null;\n"
 	"      var x0 = MATH_MAX(r[0], 0), y0 = MATH_MAX(r[1], 0);\n"
 	"      var x1 = MATH_MIN(r[0] + r[2], INNER_WIDTH(g)), y1 = MATH_MIN(r[1] + r[3], INNER_HEIGHT(g));\n"
 	"      return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;\n"
@@ -8164,11 +8165,11 @@ static const char prelude_source_28[] =
 	"      REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });\n"
 	"      try { made = new definition.ctor(); } catch (e) { threw = true; error = e; }\n"
 	"      stack.length = stack.length - 1;\n"
-	"      if (!threw) { error = wrongResult(element, made, sync); threw = error !== null; }\n"
+	"      if (!threw) { error = wrongResult(element, made, sync); threw = error !== null; }\n";
+static const char prelude_source_29[] =
 	"      if (!threw) return made;\n"
 	"      report(error);\n"
-	"      prefix = REFLECT_APPLY(prefixOf, element, []);\n";
-static const char prelude_source_29[] =
+	"      prefix = REFLECT_APPLY(prefixOf, element, []);\n"
 	"      failed = REFLECT_APPLY(createElementNS, document, [NS, prefix === null ? definition.name : prefix + ':' + definition.name]);\n"
 	"      hidden(failed, '_ce', FAILED);\n"
 	"      native.setCustomState(failed, false);\n"
@@ -8409,9 +8410,9 @@ static const char prelude_source_29[] =
 	"        throw new SAFE_TYPE_ERROR(\"Failed to execute '\" + method + \"' on '\" + iface + \"': Failed to read the 'customElementRegistry' property from '\" + dict + \"': Failed to convert value to 'CustomElementRegistry'.\");\n"
 	"    }\n"
 	"    // createElement and createElementNS of this document build a defined custom element as they make it.  They stay operations of\n"
-	"    // Document.prototype, as the platform's are, and not members of the document itself.\n"
-	"    var createElementOriginal = createElement, createElementNSOriginal = createElementNS;\n";
+	"    // Document.prototype, as the platform's are, and not members of the document itself.\n";
 static const char prelude_source_30[] =
+	"    var createElementOriginal = createElement, createElementNSOriginal = createElementNS;\n"
 	"    def(g.Document.prototype, 'createElement', function createElement(localName) {\n"
 	"      if (arguments.length >= 2) checkRegistryOption(arguments[1], 'createElement', 'Document', 'ElementCreationOptions');\n"
 	"      var element = REFLECT_APPLY(createElementOriginal, this, arguments);\n"
@@ -24756,7 +24757,7 @@ static const char prelude_source_83[] =
 	"    // the dropEffect left and the operations allowed; and the store's forms, left through clipboardLeave.\n"
 	"    var TARGET = 0, TRANSFER = 1, EVENT = 2, END = 3, TEXT = 4, ALL = 5, SELECTED = 6, ADD = 7;\n"
 	"    var DRAG_NEW = 8, DRAG_EVENT = 9, DRAG_END = 10, DRAG_FORMS = 11;\n"
-	"    var FILE_ADD = 12, FILE_ABOUT = 13, FILES_SET = 14;\n"
+	"    var FILE_ADD = 12, FILE_ABOUT = 13, FILES_SET = 14, FILE_PATH = 15;\n"
 	"    // A selection in text right in a shadow root has no element of its own there: the event goes to the root's host.\n"
 	"    var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;\n"
 	"    native.setClipboardHook(function (step, value, data, form) {\n"
@@ -24796,7 +24797,7 @@ static const char prelude_source_84[] =
 	"      if (step === DRAG_FORMS) { leave(value); return null; }\n"
 	"      if (step === FILE_ADD) {\n"
 	"        n = value === undefined ? [] : value;\n"
-	"        push(n, { __proto__: null, name: data, bytes: form, type: '', modified: 0 });\n"
+	"        push(n, { __proto__: null, name: data, bytes: form, type: '', modified: 0, path: '' });\n"
 	"        return n;\n"
 	"      }\n"
 	"      if (step === FILE_ABOUT) {\n"
@@ -24805,7 +24806,8 @@ static const char prelude_source_84[] =
 	"        n.modified = form;\n"
 	"        return null;\n"
 	"      }\n"
-	"      if (step === FILES_SET) return chooseFiles(value, data);\n"
+	"      if (step === FILE_PATH) { value[value.length - 1].path = data; return null; }\n"
+	"      if (step === FILES_SET) return chooseFiles(value, data === undefined ? [] : data);\n"
 	"      if (step === EVENT) {\n"
 	"        e = REFLECT_CONSTRUCT(SAFE_EVENT, [value, { __proto__: null, bubbles: true, cancelable: true, composed: true }], ClipboardEvent);\n"
 	"        WEAK_MAP_SET(DATA, e, { data: data });\n"
@@ -24822,19 +24824,19 @@ static const char prelude_source_84[] =
 	"      if (step === TEXT) leaveSelection(g.document);\n"
 	"      return null;\n"
 	"    });\n"
-	"    // Puts the Files of chosen files (their names, bytes, types and times) into a file input, and tells whether they differ from\n"
-	"    // the ones it had: as many, with the same names, sizes and times, are the same, and then the input keeps its list.\n"
+	"    // Puts the Files of chosen files (their names, bytes, types, times and paths) into a file input, and tells whether they differ\n"
+	"    // from the ones it had: as many, with the same names, paths, sizes and times, are the same, and then the input keeps its list.\n"
 	"    function chooseFiles(input, chosen) {\n"
 	"      var held = native.shared.inputFiles(input), same = held.length === chosen.length, files = [], i, one;\n"
 	"      for (i = 0; same && i < chosen.length; i++) {\n"
 	"        one = native.shared.clone.readBlob(held[i]);\n"
-	"        same = one !== null && one.name === chosen[i].name && BYTES_LENGTH(one.bytes) === BYTES_LENGTH(chosen[i].bytes) &&\n"
-	"          one.modified === chosen[i].modified;\n"
+	"        same = one !== null && one.name === chosen[i].name && one.path === chosen[i].path &&\n"
+	"          BYTES_LENGTH(one.bytes) === BYTES_LENGTH(chosen[i].bytes) && one.modified === chosen[i].modified;\n"
 	"      }\n"
 	"      if (same) return false;\n"
 	"      for (i = 0; i < chosen.length; i++)\n"
-	"        push(files, native.shared.clone.makeFile(chosen[i].bytes, chosen[i].name, chosen[i].type, chosen[i].modified));\n"
-	"      native.setInputFiles(input, fileList(files), files.length, chosen[0].name);\n"
+	"        push(files, native.shared.clone.makeFile(chosen[i].bytes, chosen[i].name, chosen[i].type, chosen[i].modified, chosen[i].path));\n"
+	"      native.setInputFiles(input, fileList(files), files.length, files.length === 0 ? '' : chosen[0].name);\n"
 	"      return true;\n"
 	"    }\n"
 	"    // What a copy of the selection puts on the clipboard: its text and its HTML.  A selection that shows no text is copied only for a\n"
@@ -25053,11 +25055,11 @@ static const char prelude_source_84[] =
 	"        add(keys[i], native.clipboardBytes(value));\n"
 	"      }\n"
 	"    }\n"
-	"    // The ClipboardItem of what a read found: the web custom formats, then the plain text, the HTML (cleaned, unless asked for\n"
+	"    // The ClipboardItem of what a read found: the web custom formats, then the plain text, the HTML (cleaned, unless asked for\n";
+static const char prelude_source_85[] =
 	"    // unsanitized) and the picture, each a Blob of its type.  An empty clipboard makes an item with no type, which the constructor\n"
 	"    // would refuse.\n"
-	"    function itemFrom(forms, unsanitized) {\n";
-static const char prelude_source_85[] =
+	"    function itemFrom(forms, unsanitized) {\n"
 	"      var item = OBJECT_CREATE(ClipboardItem.prototype), types = [], values = [], type, value, i;\n"
 	"      function add(type, part) { push(types, type); push(values, PROMISE_RESOLVE(native.shared.makeBlob(part, type))); }\n"
 	"      addWeb(forms[WEB_DATA], add);\n"
@@ -25339,14 +25341,14 @@ static const char prelude_source_85[] =
 	"      }\n"
 	"    }\n"
 	"    function desiredSize(c) {\n"
-	"      var s = c._stream;\n"
+	"      var s = c._stream;\n";
+static const char prelude_source_86[] =
 	"      if (s._state === 'errored') return null;\n"
 	"      if (s._state === 'closed') return 0;\n"
 	"      return c._hwm - c._queueTotalSize;\n"
 	"    }\n"
 	"    function shouldCallPull(c) {\n"
-	"      var s = c._stream;\n";
-static const char prelude_source_86[] =
+	"      var s = c._stream;\n"
 	"      if (s._state !== 'readable' || c._closeRequested || !c._started) return false;\n"
 	"      if (s._reader && s._reader._requests.length > 0) return true;\n"
 	"      return desiredSize(c) > 0;\n"
@@ -25632,13 +25634,13 @@ static const char prelude_source_86[] =
 	"      if (strategy !== undefined && strategy !== null) {\n"
 	"        if (strategy.highWaterMark !== undefined) hwm = Number(strategy.highWaterMark);\n"
 	"        if (isNaN(hwm) || hwm < 0) throw new RangeError(\"Failed to construct '\" + name + \"': Invalid highWaterMark\");\n"
-	"        size = strategy.size;\n"
+	"        size = strategy.size;\n";
+static const char prelude_source_87[] =
 	"        if (size !== undefined && typeof size !== 'function') throw new TypeError(\"Failed to construct '\" + name + \"': The strategy's size is not a function\");\n"
 	"      }\n"
 	"      return { hwm: hwm, size: size };\n"
 	"    }\n"
-	"    function sinkMethod(sink, name, who) {\n";
-static const char prelude_source_87[] =
+	"    function sinkMethod(sink, name, who) {\n"
 	"      var f = sink[name];\n"
 	"      if (f !== undefined && typeof f !== 'function') throw new TypeError(\"Failed to construct '\" + who + \"': '\" + name + \"' must be a function\");\n"
 	"      return f;\n"
@@ -25954,15 +25956,15 @@ static const char prelude_source_87[] =
 	"    def(g, 'WritableStream', WritableStream);\n"
 	"\n"
 	"    // ---- TransformStream and its default controller\n"
-	"    function tsSetBackpressure(s, bp) {\n"
+	"    function tsSetBackpressure(s, bp) {\n";
+static const char prelude_source_88[] =
 	"      if (s._bpChange) dResolve(s._bpChange, undefined);\n"
 	"      s._bpChange = dNew();\n"
 	"      s._backpressure = bp;\n"
 	"    }\n"
 	"    function tsUnblockWrite(s) { if (s._backpressure) tsSetBackpressure(s, false); }\n"
 	"    function tsErrorWritable(s, e) {\n"
-	"      wcErrorIfNeeded(s._writable._controller, e);\n";
-static const char prelude_source_88[] =
+	"      wcErrorIfNeeded(s._writable._controller, e);\n"
 	"      tsUnblockWrite(s);\n"
 	"    }\n"
 	"    function tsError(s, e) {\n"
@@ -26270,15 +26272,15 @@ static const char prelude_source_88[] =
 	"      function branch(i) {\n"
 	"        branches[i] = new ReadableStream({\n"
 	"          __proto__: null,\n"
-	"          pull: pull,\n"
+	"          pull: pull,\n";
+static const char prelude_source_89[] =
 	"          cancel: function (reason) {\n"
 	"            canceled[i] = true;\n"
 	"            reasons[i] = reason;\n"
 	"            if (canceled[1 - i]) dResolve(cancelD, rsCancel(stream, [reasons[0], reasons[1]]));\n"
 	"            return cancelD.promise;\n"
 	"          }\n"
-	"        });\n";
-static const char prelude_source_89[] =
+	"        });\n"
 	"        rcs[i] = branches[i]._controller;\n"
 	"      }\n"
 	"      branch(0);\n"
@@ -26582,14 +26584,14 @@ static const char prelude_source_89[] =
 	"              var text = SAFE_STRING(chunk), last, bytes;\n"
 	"              if (pending !== null) { text = pending + text; pending = null; }\n"
 	"              if (text.length > 0) {\n"
-	"                last = text.charCodeAt(text.length - 1);\n"
+	"                last = text.charCodeAt(text.length - 1);\n";
+static const char prelude_source_90[] =
 	"                if (last >= 0xD800 && last <= 0xDBFF) {\n"
 	"                  pending = text.charAt(text.length - 1);\n"
 	"                  text = STRING_SLICE(text, 0, text.length - 1);\n"
 	"                }\n"
 	"              }\n"
-	"              bytes = new UINT8_ARRAY(ENCODE(enc, text));\n";
-static const char prelude_source_90[] =
+	"              bytes = new UINT8_ARRAY(ENCODE(enc, text));\n"
 	"              if (bytes.length > 0) tsEnqueue(controller, bytes);\n"
 	"            },\n"
 	"            flush: function (controller) {\n"
@@ -26879,12 +26881,12 @@ static const char prelude_source_90[] =
 	"      return list;\n"
 	"    });\n"
 	"    mediaMethod(P, 'load', function load() { native.mediaCall(this, MEDIA_LOAD, -1); });\n"
-	"    mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });\n"
+	"    mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });\n";
+static const char prelude_source_91[] =
 	"    mediaMethod(P, 'fastSeek', function fastSeek(time) { native.mediaCall(this, MEDIA_SEEK, mediaDouble(time, 'HTMLMediaElement', 'fastSeek')); });\n"
 	"    mediaMethod(P, 'getStartDate', function getStartDate() { return new Date(NaN); });\n"
 	"    mediaMethod(P, 'play', function play() {\n"
-	"      var element = this;\n";
-static const char prelude_source_91[] =
+	"      var element = this;\n"
 	"      return new SAFE_PROMISE(function (resolve, reject) {\n"
 	"        var entry = [resolve, reject], list = mediaPending.get(element), at;\n"
 	"        if (!list) { list = []; mediaPending.set(element, list); }\n"
@@ -27157,7 +27159,8 @@ static const char prelude_source_91[] =
 	"      element = ms._element;\n"
 	"      if (element !== null && element.error !== null) throw mseDOM(\"Failed to execute 'appendBuffer' on 'SourceBuffer': The HTMLMediaElement.error attribute is not null.\", 'InvalidStateError');\n"
 	"      if (ms._state === 'ended') {\n"
-	"        ms._state = 'open';\n"
+	"        ms._state = 'open';\n";
+static const char prelude_source_92[] =
 	"        mseFire(ms, 'sourceopen');\n"
 	"      }\n"
 	"      mediaHeld = [];\n"
@@ -27167,8 +27170,7 @@ static const char prelude_source_91[] =
 	"        held = mediaHeld;\n"
 	"        mediaHeld = null;\n"
 	"        for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
-	"        throw e;\n";
-static const char prelude_source_92[] =
+	"        throw e;\n"
 	"      }\n"
 	"      held = mediaHeld;\n"
 	"      mediaHeld = null;\n"
@@ -27465,7 +27467,8 @@ static const char prelude_source_92[] =
 	"  }\n"
 	"\n"
 	"  // UTF-8 (TextEncoder is not there yet when the prelude runs).\n"
-	"  function waUtf8(s) {\n"
+	"  function waUtf8(s) {\n";
+static const char prelude_source_93[] =
 	"    var out = [], i, c, d;\n"
 	"    for (i = 0; i < s.length; i++) {\n"
 	"      c = s.charCodeAt(i);\n"
@@ -27474,8 +27477,7 @@ static const char prelude_source_92[] =
 	"        i++;\n"
 	"      } else if (c >= 0xd800 && c < 0xe000) {\n"
 	"        c = 0xfffd;\n"
-	"      }\n";
-static const char prelude_source_93[] =
+	"      }\n"
 	"      if (c < 0x80) out.push(c);\n"
 	"      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));\n"
 	"      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));\n"
@@ -27783,13 +27785,13 @@ static const char prelude_source_93[] =
 	"    toJSON() {\n"
 	"      var r = this._response, response, json;\n"
 	"      if (r instanceof AuthenticatorAttestationResponse) {\n"
-	"        response = { attestationObject: waBase64url(new Uint8Array(r.attestationObject)), authenticatorData: waBase64url(r._authData),\n"
+	"        response = { attestationObject: waBase64url(new Uint8Array(r.attestationObject)), authenticatorData: waBase64url(r._authData),\n";
+static const char prelude_source_94[] =
 	"          clientDataJSON: waBase64url(new Uint8Array(r.clientDataJSON)) };\n"
 	"        if (r.getPublicKey() !== null) response.publicKey = waBase64url(new Uint8Array(r.getPublicKey()));\n"
 	"        response.publicKeyAlgorithm = r.getPublicKeyAlgorithm();\n"
 	"        response.transports = r.getTransports();\n"
-	"      } else {\n";
-static const char prelude_source_94[] =
+	"      } else {\n"
 	"        response = { authenticatorData: waBase64url(new Uint8Array(r.authenticatorData)), clientDataJSON: waBase64url(new Uint8Array(r.clientDataJSON)),\n"
 	"          signature: waBase64url(new Uint8Array(r.signature)) };\n"
 	"        if (r.userHandle !== null) response.userHandle = waBase64url(new Uint8Array(r.userHandle));\n"

@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Zlib
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
+include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 
 # The file manager of the desktop: a Wayland window drawn on the CPU
 # and shown with Vulkan; text from libtruetype.  The overlay scroll
@@ -25,6 +26,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/dir.c \
 	userland/desktop/files/mime.c \
 	userland/desktop/files/places.c \
+	userland/desktop/files/cloud.c \
 	userland/desktop/files/devices.c \
 	userland/desktop/files/mounts.c \
 	userland/desktop/files/ui-input.c \
@@ -66,6 +68,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/touch.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/preview/client.c \
-	userland/desktop/preview/zedbsd/spawn.c
+	userland/desktop/preview/zedbsd/spawn.c \
+	$(LIBONLINE_CORE_SOURCES)
 
 $(eval $(call USERLAND_PACKAGE,files,files - File manager,x86_64,y,basic,$(KEILAND_FILES_SOURCES),y,desktop,desktop/files,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/preview,0755,program,,,usr/bin))

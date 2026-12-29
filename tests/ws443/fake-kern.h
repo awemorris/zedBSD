@@ -90,6 +90,20 @@ fake_log_clear(void);
 extern void (*fake_usleep_hook)(void);
 
 /*
+ * A function that every mutex_unlock runs after the mutex is given back, for
+ * a test that must run something between a thread's unlock and its next
+ * step; null when unused.
+ */
+extern void (*fake_mutex_unlock_hook)(struct mutex *mutex);
+
+/*
+ * The number of threads that wait in waitq_sleep on the queue now.
+ */
+unsigned
+fake_waitq_sleepers(
+	struct wait_queue *queue);
+
+/*
  * Returns the number of times the text occurs in the log.
  */
 unsigned
