@@ -3985,6 +3985,7 @@ reserve_bytes(
 	int needed)
 {
 	enum cache_memory_kind kind;
+	size_t reclaimed;
 	int error;
 	unsigned attempt;
 	unsigned long irq;
@@ -3993,9 +3994,27 @@ reserve_bytes(
 	kind = metadata ? CACHE_MEMORY_BUF_META : CACHE_MEMORY_BUF_DATA;
 	if (cache_memory_reserve != NULL) {
 		error = cache_memory_reserve(kind, size, !needed);
-		if (error != 0 && cache_memory_reclaim != NULL &&
-		    cache_memory_reclaim(size) != 0)
-			error = cache_memory_reserve(kind, size, !needed);
+
+		/* Retries once after general clean-cache reclaim frees bytes. */
+		if (error != 0 && cache_memory_reclaim != NULL) {
+			reclaimed = cache_memory_reclaim(size);
+			if (reclaimed != 0)
+				error = cache_memory_reserve(kind, size, !needed);
+		}
+
+		/*
+		 * General reclaim retires clean file pages first, which leaves
+		 * an exhausted buffer share stuck while total cache stays above
+		 * the soft target.  Evicts clean buffer lines directly before
+		 * taking cache_admission and tries one last time.
+		 */
+		if (error != 0 && !needed) {
+			reclaimed = buf_reclaim(size, 0);
+			if (reclaimed != 0)
+				error = cache_memory_reserve(kind, size, 1);
+		}
+
+		/* Gives up when the shared budget still refuses admission. */
 		if (error != 0)
 			return error;
 	}
