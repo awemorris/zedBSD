@@ -358,8 +358,8 @@ static int event_listener_options(struct vm_realm *realm, vm_value options, int 
 static int event_listener_capture(struct vm_realm *realm, vm_value options, int *capture);
 static int event_listener_signal(struct vm_realm *realm, vm_value options, struct bind_abort **signal);
 static int event_signal_held(const struct bind_listeners *listeners, const struct bind_abort *signal);
-static int event_hears(const struct bind_listeners *listeners, const struct vm_string *type);
-static int event_heard(struct bind_window *window, struct dom_node *target, struct vm_string *type, struct vm_string *handler);
+static int event_hears(const struct bind_listeners *listeners, const struct vm_string *type, int capture_only);
+static int event_heard(struct bind_window *window, struct dom_node *target, struct vm_string *type, struct vm_string *handler, int plain);
 static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bind_event **event);
 static int event_is_ui(int interface);
 static int event_ui_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
@@ -1299,11 +1299,12 @@ bind_wheel_held(
 	return 0;
 }
 
-/* Tells whether a list of listeners has a live one of a type (a handler set to null is none). */
+/* Tells whether a list of listeners has a live one of a type (a handler set to null is none), of the capture phase alone with capture_only. */
 static int
 event_hears(
 	const struct bind_listeners *listeners,
-	const struct vm_string *type)
+	const struct vm_string *type,
+	int capture_only)
 {
 	const struct bind_listener *listener;
 	size_t index;
@@ -1315,6 +1316,8 @@ event_hears(
 		if (listener->inactive)
 			continue;
 		if (listener->callback == VM_VALUE_NULL && !(listener->handler && listener->source != NULL))
+			continue;
+		if (capture_only && !listener->capture)
 			continue;
 		same = vm_string_equal(listener->type, type);
 		if (same)
@@ -1329,19 +1332,23 @@ event_hears(
  * Tells whether an event of a type fired at a node would be heard: by a
  * listener on its path (a shadow tree's host is on it) or the window's, or
  * by a handler content attribute (handler is its name) on the path that is
- * no listener yet.  A path that cannot be read is taken as hearing it.
+ * no listener yet.  An event that is plain neither bubbles nor leaves its
+ * tree: above the node only the capture phase's listeners hear it.  A path
+ * that cannot be read is taken as hearing it.
  */
 static int
 event_heard(
 	struct bind_window *window,
 	struct dom_node *target,
 	struct vm_string *type,
-	struct vm_string *handler)
+	struct vm_string *handler,
+	int plain)
 {
 	struct bind_listeners *listeners;
 	struct dom_node *node;
 	struct dom_node *parent;
 	uint32_t length;
+	int capture_only;
 	int pending;
 	int heard;
 	int status;
@@ -1353,12 +1360,13 @@ event_heard(
 		status = bind_node_listeners(node, 0, &listeners);
 		if (status != 0)
 			return 1;
+		capture_only = plain && node != target;
 		if (listeners != NULL) {
-			heard = event_hears(listeners, type);
+			heard = event_hears(listeners, type, capture_only);
 			if (heard)
 				return 1;
 		}
-		pending = bind_handler_attribute_pending(node, listeners, type, handler);
+		pending = !capture_only && bind_handler_attribute_pending(node, listeners, type, handler);
 		if (pending)
 			return 1;
 		parent = dom_event_parent(node, target, 1);
@@ -1367,9 +1375,9 @@ event_heard(
 		node = parent;
 	}
 
-	/* Above the document is the window. */
-	if (node != NULL && node->type == DOM_DOCUMENT && window->listeners != NULL) {
-		heard = event_hears((const struct bind_listeners *)window->listeners, type);
+	/* Above the document is the window, except for a load event. */
+	if (node != NULL && node->type == DOM_DOCUMENT && window->listeners != NULL && !vm_string_equal_ascii(type, "load")) {
+		heard = event_hears((const struct bind_listeners *)window->listeners, type, plain);
 		if (heard)
 			return 1;
 	}
@@ -1402,7 +1410,7 @@ bind_event_wanted(
 		return 1;
 
 	/* The way. */
-	heard = event_heard(window, target, name, handler);
+	heard = event_heard(window, target, name, handler, 0);
 	return heard;
 }
 
@@ -1413,9 +1421,9 @@ bind_event_wanted(
  *
  * It does not see a handler attribute of the body whose handler is the
  * window's (onblur, onscroll, ...) and is no listener yet, so it is not for
- * the types of those, unless the event does not bubble (the window's handler
- * is not run for it): it is asked about the events of an edit, and the load
- * and error events of a sheet's element.
+ * the types of those, but for load and error at an element, which the
+ * window's handlers do not get: it is asked about the events of an edit, and
+ * the load and error events of a sheet's element.
  */
 int
 bind_event_skip(
@@ -1426,6 +1434,7 @@ bind_event_skip(
 	struct vm_string *name;
 	struct vm_string *handler;
 	char attribute[EVENT_TYPE_MAX + 2U];
+	int plain;
 	int heard;
 
 	/* The type and its handler attribute's name; without them the event is made to be safe. */
@@ -1435,8 +1444,9 @@ bind_event_skip(
 	if (name == NULL || handler == NULL)
 		return 0;
 
-	/* One somebody hears is made. */
-	heard = event_heard(window, target, name, handler);
+	/* One somebody hears is made (a load or error event the browser fires at a node neither bubbles nor is composed). */
+	plain = strcmp(type, "load") == 0 || strcmp(type, "error") == 0;
+	heard = event_heard(window, target, name, handler, plain);
 	if (heard)
 		return 0;
 
