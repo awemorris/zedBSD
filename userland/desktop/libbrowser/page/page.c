@@ -824,6 +824,8 @@ page_trace(
 	page_trace_slot(heap, &page->realm_cell);
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
+	page_trace_slot(heap, (struct vm_cell **)&page->tab_from);
+	page_trace_slot(heap, (struct vm_cell **)&page->tab_from_prev);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_coming);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
