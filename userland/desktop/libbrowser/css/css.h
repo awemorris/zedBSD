@@ -1091,6 +1091,9 @@ enum css_language {
 	CSS_LANGUAGE_CHINESE
 };
 
+/* The css_language of a declared language tag (cascade.c). */
+int css_language_kind(const struct vm_string *language);
+
 /* The most arguments a min(), max() or clamp() keeps. */
 #define CSS_CALC_ARGUMENTS 3
 
