@@ -792,8 +792,9 @@ it, canceling `mousemove` does not.
   and hears what a drop would do from the `drag_answer` callback; the system
   is told of a copy either way. The window accepts dropped text for this
   only: another program's drag, a dragged picture and another tab's page are
-  refused. The page hears `dragstart` (canceled, a new selection begins) and
-  `dragend`, but no event of the drag's way yet.
+  refused. The page's own drags fire `dragstart`, `drag`, `dragenter`,
+  `dragover`, `dragleave`, `drop` and `dragend`; `page/drag.c` has the order,
+  and `bind/clipboard.c` the data, which only `dragstart` and `drop` can read.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
