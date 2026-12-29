@@ -2017,6 +2017,8 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin show it (frame-policy.c). */
+int page_policy_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it

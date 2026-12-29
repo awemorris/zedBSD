@@ -1178,6 +1178,18 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: documents inside an object or an embed
+
+- An `<object>` or `<embed>` shows a document by the same load as an
+  `<iframe>` (`page/frame-load.c`).
+- A document of another origin or of a `data:` URL stays on the page's thread
+  with an origin of its own, and neither it nor the page reads the other; only
+  an iframe may get a thread of its own.
+- A picture's bytes go from that load to the page's picture table, so they are
+  not fetched twice.
+- Only a picture follows the response's `Cross-Origin-Resource-Policy`
+  (`page/frame-policy.c`); a document does not.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
