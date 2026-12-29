@@ -726,13 +726,15 @@ struct css_compound {
 };
 
 /*
- * A complex selector, compounds from left to right, and its specificity
- * (ids << 16 | classes << 8 | types).
+ * A complex selector, compounds from left to right, its specificity
+ * (ids << 16 | classes << 8 | types), and how deeply the selector lists
+ * in its pseudo-classes nest (0 when it holds none).
  */
 struct css_selector {
 	struct css_compound *compounds;
 	size_t count;
 	uint32_t specificity;
+	uint32_t depth;
 };
 
 /*
