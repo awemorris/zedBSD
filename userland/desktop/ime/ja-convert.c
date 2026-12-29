@@ -56,6 +56,9 @@ static bool convert_unit_is_mark(const struct ja_text *text, size_t unit);
 static uint32_t convert_last_code(const char *text, size_t length);
 static bool convert_has_unique_choice(const struct ja_span *dict_spans, size_t o_from, size_t o_to, const struct ja_span *table_spans, size_t n_from, size_t n_to);
 static const struct ja_user_entry *convert_recall(const struct ja_core *core, const struct ja_text *text, size_t start, size_t end, const char *clause, bool resized);
+static const struct ja_user_entry *convert_recall_alone(const struct ja_core *core, const struct ja_text *text, size_t start, size_t end);
+static size_t convert_build_alone(const struct ja_user_entry *alone, const struct ja_text *text, size_t rest_start, size_t end, char *out, size_t out_size, size_t *rest_length);
+static bool convert_alone_fits(const struct ja_convert *convert, const struct ja_lexicon *dict_lexicon, const struct ja_text *text, const struct ja_segment *segment, size_t content_units, uint32_t attached_class, const char *alone_text, size_t alone_length, size_t rest_length);
 static size_t convert_recall_end(const struct ja_core *core, const struct ja_text *text, const struct ja_convert_walk *walk, const char *clause);
 static uint32_t convert_span_right(const struct ja_span *spans, size_t count, size_t index);
 static bool convert_is_kana_copy(const struct ja_text *text, size_t start, size_t end, const char *candidate, size_t length);
@@ -500,6 +503,7 @@ ja_convert_candidates(
 	const struct ja_user_entry *learned;
 	const struct ja_user_entry *recalled;
 	const struct ja_user_entry *recalled_resized;
+	const struct ja_user_entry *alone;
 	const char *clause;
 	const char *recalled_text;
 	const char *span_bytes;
@@ -507,10 +511,14 @@ ja_convert_candidates(
 	char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX];
 	char half[IME_CANDIDATE_MAX];
 	char flipped[IME_CANDIDATE_MAX];
+	char alone_text[IME_CANDIDATE_MAX];
 	struct ja_candidate_words flipped_words;
 	size_t tail_lengths[CONVERT_TAILS_MAX];
 	size_t tail_count;
 	size_t recalled_length;
+	size_t alone_length;
+	size_t alone_rest_length;
+	size_t alone_content_units;
 	size_t span_length;
 	size_t half_length;
 	size_t candidate_length;
@@ -521,7 +529,9 @@ ja_convert_candidates(
 	size_t before;
 	size_t kept;
 	size_t i;
+	uint32_t alone_attached_class;
 	bool promote_dict;
+	bool alone_fits;
 	bool kana_copy;
 	bool is_tail;
 	bool same;
@@ -624,6 +634,35 @@ ja_convert_candidates(
 			      segment);
 
 	/*
+	 * At the start of a sentence, a standalone choice for the content part
+	 * carries over before attached words unless a newer clause key overrides it.
+	 */
+	alone_length = 0;
+	alone_rest_length = 0;
+	alone_content_units = 0;
+	alone_attached_class = 0;
+	if (clause == NULL && segment->candidate_count != 0U) {
+		alone_content_units = segment->words[0].content_units;
+		alone_attached_class = segment->words[0].attached_class;
+
+		/* Looks up a standalone choice only when attached words follow the content part. */
+		if (alone_content_units != 0U && segment->start + alone_content_units < segment->end) {
+			alone = convert_recall_alone(core, text, segment->start, segment->start + alone_content_units);
+
+			/* Drops the standalone choice when a whole-segment clause choice is newer. */
+			if (alone != NULL && (recalled_length == 0U || alone->stamp >= recalled->stamp)) {
+				alone_length = convert_build_alone(alone,
+								   text,
+								   segment->start + alone_content_units,
+								   segment->end,
+								   alone_text,
+								   sizeof(alone_text),
+								   &alone_rest_length);
+			}
+		}
+	}
+
+	/*
 	 * A choice the table already writes first as several words carries no
 	 * mark of its own: compares candidate 0 with the newest choice here.
 	 */
@@ -633,6 +672,7 @@ ja_convert_candidates(
 	/* Stops early when only candidate 0 is needed and nothing later can displace it. */
 	if (limit == 1U &&
 	    recalled_length == 0U &&
+	    alone_length == 0U &&
 	    segment->candidate_count != 0U &&
 	    ((source == JA_SPAN_TABLE && segment->words[0].content_known) ||
 	     (source == JA_SPAN_EVERYDAY && segment->words[0].user_choice)))
@@ -683,9 +723,26 @@ ja_convert_candidates(
 		convert_place_candidate(convert->lattice, text, segment, candidate, candidate_length, 0U);
 	}
 
-	/* Places a recalled clause-key choice ahead of both the lattice and the everyday candidate. */
-	if (recalled_length != 0U)
+	/* Checks whether a standalone choice fits in place of candidate 0. */
+	alone_fits = false;
+	if (alone_length != 0U && segment->candidate_count != 0U) {
+		alone_fits = convert_alone_fits(convert,
+						&dict_lexicon,
+						text,
+						segment,
+						alone_content_units,
+						alone_attached_class,
+						alone_text,
+						alone_length,
+						alone_rest_length);
+	}
+
+	/* Places a fitting standalone choice, or else a recalled clause-key choice, at index 0. */
+	if (alone_fits) {
+		convert_place_candidate(convert->lattice, text, segment, alone_text, alone_length, 0U);
+	} else if (recalled_length != 0U) {
 		convert_place_candidate(convert->lattice, text, segment, recalled_text, recalled_length, 0U);
+	}
 
 	/* Stops early when only candidate 0 is needed and index 0 is already settled. */
 	if (limit == 1U && segment->candidate_count != 0U) {
@@ -1747,6 +1804,242 @@ convert_recall(
 
 	/* Succeeded: found a recalled clause entry. */
 	return entry;
+}
+
+/*
+ * Looks up a choice learned as a standalone single segment for [start, end),
+ * returning NULL when none exists or a newer reading-only choice replaced it.
+ */
+static const struct ja_user_entry *
+convert_recall_alone(
+	const struct ja_core *core,
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	const struct ja_user_entry *plain_entry;
+	const struct ja_user_entry *resized_entry;
+	const struct ja_user_entry *best;
+	const struct ja_user_entry *reading_entry;
+	const char *reading;
+	const char *best_value;
+	const char *newer_value;
+	char key[IME_CANDIDATE_MAX];
+	size_t reading_length;
+	size_t key_length;
+	size_t best_length;
+	size_t newer_length;
+	bool has_mark;
+	bool built;
+	bool same;
+
+	/* Requires an open table and at least one entry in chosen_words. */
+	if (core->convert == NULL || core->chosen_words.slots == NULL || core->chosen_words.entry_count == 0U)
+		return NULL;
+
+	/* Guards against an empty or out-of-range span. */
+	if (start >= end || end > text->unit_count)
+		return NULL;
+
+	/* Standalone clause keys never span a sentence-ending mark. */
+	has_mark = ja_convert_range_has_mark(text, start, end);
+	if (has_mark)
+		return NULL;
+
+	/* Looks up the unresized standalone key. */
+	reading = text->bytes + text->offsets[start];
+	reading_length = text->offsets[end] - text->offsets[start];
+	plain_entry = NULL;
+	built = ja_convert_clause_key(NULL, reading, reading_length, false, "\t", key, &key_length);
+	if (built) {
+		plain_entry = ja_user_find(&core->chosen_words, key, key_length);
+		if (plain_entry != NULL && plain_entry->candidate_count == 0U)
+			plain_entry = NULL;
+	}
+
+	/* Looks up the resized standalone key. */
+	resized_entry = NULL;
+	built = ja_convert_clause_key(NULL, reading, reading_length, true, "\t", key, &key_length);
+	if (built) {
+		resized_entry = ja_user_find(&core->chosen_words, key, key_length);
+		if (resized_entry != NULL && resized_entry->candidate_count == 0U)
+			resized_entry = NULL;
+	}
+
+	/* Keeps the newer of the two standalone forms. */
+	best = plain_entry;
+	if (resized_entry != NULL && (best == NULL || resized_entry->stamp > best->stamp))
+		best = resized_entry;
+
+	if (best == NULL)
+		return NULL;
+
+	/* Drops the standalone choice when the reading was later changed to another word. */
+	reading_entry = ja_user_find(&core->chosen_words, reading, reading_length);
+	if (reading_entry != NULL &&
+	    reading_entry->candidate_count != 0U &&
+	    reading_entry->stamp > best->stamp) {
+		best_value = best->candidates[0];
+		best_length = strlen(best_value);
+		newer_value = reading_entry->candidates[0];
+		newer_length = strlen(newer_value);
+		same = ja_bytes_equal(newer_value, newer_length, best_value, best_length);
+		if (!same)
+			return NULL;
+	}
+
+	/* Succeeded: found an active standalone choice for the content reading. */
+	return best;
+}
+
+/*
+ * Appends the remaining reading [rest_start, end) to the newest value of a
+ * standalone choice into out (out_size bytes, NUL terminated), storing the
+ * appended reading's byte length in *rest_length.  Returns the total byte
+ * length, or 0 when the value is empty or the result does not fit.
+ */
+static size_t
+convert_build_alone(
+	const struct ja_user_entry *alone,
+	const struct ja_text *text,
+	size_t rest_start,
+	size_t end,
+	char *out,
+	size_t out_size,
+	size_t *rest_length)
+{
+	const char *value;
+	const char *rest;
+	size_t value_length;
+	size_t tail_length;
+	size_t total;
+
+	/* Clears the trailing length until the combined candidate fits. */
+	*rest_length = 0;
+
+	/* Refuses an empty entry, an invalid tail range, or zero output room. */
+	if (alone == NULL ||
+	    alone->candidate_count == 0U ||
+	    rest_start >= end ||
+	    end > text->unit_count ||
+	    out_size == 0U)
+		return 0U;
+
+	/* Measures the standalone choice and rejects an empty or oversized value. */
+	value = alone->candidates[0];
+	value_length = strlen(value);
+	if (value_length == 0U || value_length >= out_size)
+		return 0U;
+
+	/* Measures the remaining reading and checks that both parts plus NUL fit. */
+	rest = text->bytes + text->offsets[rest_start];
+	tail_length = text->offsets[end] - text->offsets[rest_start];
+	if (tail_length == 0U || tail_length >= out_size - value_length)
+		return 0U;
+
+	/* Copies the standalone choice followed by the remaining reading. */
+	total = value_length + tail_length;
+	memcpy(out, value, value_length);
+	memcpy(out + value_length, rest, tail_length);
+	out[total] = '\0';
+	*rest_length = tail_length;
+
+	/* Succeeded: out holds the combined candidate. */
+	return total;
+}
+
+/*
+ * Tells whether a standalone choice plus its trailing reading may replace
+ * candidate 0 of segment: candidate 0 must end in the same trailing bytes,
+ * must not be listed under the whole segment's reading in the system or
+ * supplement dictionaries, and the standalone value must connect to
+ * attached_class within the lattice's cost margin.
+ */
+static bool
+convert_alone_fits(
+	const struct ja_convert *convert,
+	const struct ja_lexicon *dict_lexicon,
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	size_t content_units,
+	uint32_t attached_class,
+	const char *alone_text,
+	size_t alone_length,
+	size_t rest_length)
+{
+	const struct ja_dict_entry *entry;
+	const char *first;
+	const char *reading;
+	const char *candidate;
+	size_t first_length;
+	size_t reading_length;
+	size_t candidate_length;
+	size_t position;
+	size_t i;
+	bool same;
+	bool more;
+	bool replaces;
+
+	/* Requires a candidate 0 to compare against and non-empty content and tail parts. */
+	if (segment->candidate_count == 0U ||
+	    content_units == 0U ||
+	    segment->start + content_units >= segment->end ||
+	    rest_length == 0U ||
+	    alone_length <= rest_length)
+		return false;
+
+	/* Candidate 0 must be longer than the trailing reading and end with the same bytes. */
+	first = segment->candidates[0];
+	first_length = strlen(first);
+	if (first_length <= rest_length)
+		return false;
+
+	same = ja_bytes_equal(first + first_length - rest_length,
+			      rest_length,
+			      alone_text + alone_length - rest_length,
+			      rest_length);
+	if (!same)
+		return false;
+
+	/* Rejects when any non-user dictionary lists candidate 0 under the whole segment's reading. */
+	reading = text->bytes + text->offsets[segment->start];
+	reading_length = text->offsets[segment->end] - text->offsets[segment->start];
+	for (i = 0; i < dict_lexicon->dict_count; i++) {
+		if (dict_lexicon->dicts[i] == NULL)
+			continue;
+
+		entry = ja_dict_find(dict_lexicon->dicts[i], reading, reading_length);
+		if (entry == NULL)
+			continue;
+
+		/* Scans every candidate of the dictionary headword for a match with candidate 0. */
+		position = 0;
+		for (;;) {
+			more = ja_dict_next_candidate(entry, &position, &candidate, &candidate_length);
+			if (!more)
+				break;
+
+			same = ja_bytes_equal(candidate, candidate_length, first, first_length);
+			if (same)
+				return false;
+		}
+	}
+
+	/* Checks that the standalone value connects to the first attached word within the cost margin. */
+	replaces = ja_lattice_replaces(convert->lattice,
+				       text,
+				       segment->start,
+				       segment->start + content_units,
+				       attached_class,
+				       first,
+				       first_length - rest_length,
+				       alone_text,
+				       alone_length - rest_length);
+	if (!replaces)
+		return false;
+
+	/* Succeeded: the standalone choice may take candidate 0's place. */
+	return true;
 }
 
 /*
