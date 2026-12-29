@@ -9295,7 +9295,8 @@ cleanup:
 }
 
 /*
- * cssAnimationControl(serial, operation, timeMs): controls a CSS animation or transition by serial.
+ * cssAnimationControl(target, serial, operation, timeMs): controls a CSS animation or transition by serial, in the
+ * document target is in now (the animation of an element moved to another document is found there, not here).
  * operation 0 returns current elapsed time in ms (or null if gone);
  * operations 1..5 (pause, play, set currentTime, finish, cancel) return 0 on success, -1 if not found, -2 if invalid state.
  */
@@ -9308,6 +9309,7 @@ prelude_css_animation_control(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_node *target;
 	uint32_t serial;
 	int32_t operation;
 	double time_ms;
@@ -9317,21 +9319,28 @@ prelude_css_animation_control(
 
 	UNUSED_PARAMETER(this_value);
 	*result = vm_value_int32(-1);
-	if (count < 2U)
+	if (count < 3U)
 		return 0;
-	status = vm_to_uint32(realm, args[0], &serial);
+	status = vm_to_uint32(realm, args[1], &serial);
 	if (status != 0)
 		return status;
-	status = vm_to_int32(realm, args[1], &operation);
+	status = vm_to_int32(realm, args[2], &operation);
 	if (status != 0)
 		return status;
 	time_ms = 0.0;
-	if (count >= 3U) {
-		status = vm_to_number(realm, args[2], &time_ms);
+	if (count >= 4U) {
+		status = vm_to_number(realm, args[3], &time_ms);
 		if (status != 0)
 			return status;
 	}
+
+	/* The animation is found in the document of its target, else in the caller's. */
+	target = bind_node_of(args[0]);
 	window = bind_window_of(realm);
+	if (target != NULL &&
+	    target->document != NULL &&
+	    target->document->view != NULL)
+		window = target->document->view;
 	if (window == NULL || window->host.css_animation_control == NULL || window->detached) {
 		if (operation == 0)
 			*result = VM_VALUE_NULL;
@@ -14034,7 +14043,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationSync", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "cssAnimationControl", 3, prelude_css_animation_control, NULL, &function);
+		status = js_builtin_function(realm, "cssAnimationControl", 4, prelude_css_animation_control, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "cssAnimationControl", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
