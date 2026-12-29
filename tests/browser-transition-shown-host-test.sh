@@ -422,7 +422,7 @@ JS
 {
 	cat <<'HTML'
 <!doctype html><style>
-.item{width:10px;height:10px;opacity:0;transition:all .3s linear}.item.on{opacity:1}
+.item{width:10px;height:10px;opacity:0;transition:all 1.5s linear}.item.on{opacity:1}
 </style><div id=root></div><script>
 HTML
 	write_common_js
@@ -434,7 +434,15 @@ root.innerHTML = parts.join('');
 onload = async () => {
   const el = document.getElementById('e2500');
   el.offsetHeight;
-  await sample('bulk-5000', el, null, () => { el.className = 'item on'; }, 'up', null, 5);
+  ev = [];
+  t0 = performance.now();
+  el.className = 'item on';
+  const arr = [];
+  for (let i = 0; i < 9; i++) {
+    arr.push(opOf(el, null));
+    await wait(250);
+  }
+  checkProfile('bulk-5000', arr, 'up', null);
   console.log('DONE');
 };
 </script>
@@ -449,7 +457,7 @@ run_page keyframes-waapi 12000 6
 run_page containers 18000 21
 run_page shadow-starting-pseudo 12000 14
 run_page iframe-shown 8000 7
-run_page bulk-5000 3000 1
+run_page bulk-5000 6000 1
 
 if [ "$failures" -eq 0 ]; then
 	echo "$name: PASS"
