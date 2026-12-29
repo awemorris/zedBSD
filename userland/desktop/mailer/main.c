@@ -65,12 +65,6 @@
 #define ML_PASSWORD_RETRY_FIRST_US	(30ULL * 1000000ULL)
 #define ML_PASSWORD_RETRY_NEXT_US	(5ULL * 60ULL * 1000000ULL)
 
-/* Status shown while one or more accounts have an unreadable saved password. */
-#define ML_PASSWORDS_UNREAD_TEXT	"The saved passwords could not be read. Mail will try again."
-
-/* Status shown while one or more accounts have no saved password. */
-#define ML_PASSWORD_MISSING_TEXT	"The account has no saved password. Enter it in Edit Account."
-
 /* Notice shown when an account's password could not be saved. */
 #define ML_PASSWORD_SAVE_FAILED_TEXT	"The password could not be saved. Mail will ask for it again after it is closed."
 
@@ -108,6 +102,17 @@ struct ml_window {
 	struct kl_style style;
 	struct ml_view view;
 	int dirty;
+
+	/*
+	 * The status line: what the mail's work last said, the accounts (a bit
+	 * each) whose saved password could not be read and those with none as
+	 * the line last knew them, and whether a change of those is still to be
+	 * told (until the work says something new).
+	 */
+	char status[ML_TEXT_MAX];
+	unsigned status_unread;
+	unsigned status_missing;
+	int status_told;
 
 	/*
 	 * Only the lit widget changed since the last frame (BUG-226): the next
@@ -207,8 +212,12 @@ static void ml_request_move(struct ml_window *mailer, long index, enum ml_folder
 static void ml_request_sign_in(struct ml_window *mailer);
 static void ml_refresh_all(struct ml_window *mailer);
 static int ml_retry_passwords(struct ml_window *mailer, int *recovered_accounts);
+static void ml_password_sets(unsigned *unread, unsigned *missing);
 static int ml_any_password_unread(void);
-static int ml_any_password_missing(void);
+static int ml_any_password_ready(void);
+static void ml_status_set(struct ml_window *mailer, const char *text);
+static void ml_status_show(struct ml_window *mailer);
+static void ml_password_text(char *text, size_t size, unsigned set, int first, int unread);
 static void ml_status_time(struct ml_window *mailer, const char *what);
 static void ml_codes_changed(void *data, const char *key, const char *value, unsigned flags);
 static void ml_sync_begin(struct ml_window *mailer);
@@ -580,6 +589,9 @@ ml_loop(
 		/* Retries unreadable saved passwords once the scheduled delay elapses. */
 		if (mailer->password_retry_at != 0U && now >= mailer->password_retry_at)
 			(void)ml_retry_passwords(mailer, NULL);
+
+		/* The status line as the selected account and the passwords now ask. */
+		ml_status_show(mailer);
 
 		/* A frame. */
 		ml_draw(mailer, now);
@@ -1038,9 +1050,10 @@ ml_sync_begin(
 	struct ml_window *mailer)
 {
 	const struct ml_account_config *accounts;
+	char words[ML_TEXT_MAX];
 	size_t count;
 	int unread;
-	int missing;
+	int ready;
 	int error;
 
 	/* The thread. */
@@ -1048,26 +1061,29 @@ ml_sync_begin(
 	error = ml_sync_start(accounts, count, ml_sync_ready, mailer->app, &mailer->sync);
 	if (error != 0) {
 		ml_log("SYNC failed error=%d", error);
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Mail cannot reach the servers (%d).", error);
+		(void)snprintf(words, sizeof(words), "Mail cannot reach the servers (%d).", error);
+		ml_status_set(mailer, words);
 		mailer->sync = NULL;
 		return;
 	}
 
-	/* Shows the password status while any account lacks a usable saved password. */
+	/* An unread password is read again later. */
 	unread = ml_any_password_unread();
-	missing = ml_any_password_missing();
-	if (unread) {
-		if (mailer->password_retry_at == 0U)
-			mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_FIRST_US;
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-	} else {
+	if (!unread) {
 		mailer->password_retry_at = 0U;
-		if (missing) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-		} else if (count != 0U) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-		}
+	} else if (mailer->password_retry_at == 0U) {
+		mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_FIRST_US;
 	}
+
+	/* The lacking accounts are told anew: removing one moves the others' bits. */
+	mailer->status_unread = 0U;
+	mailer->status_missing = 0U;
+
+	/* Says the mail is got when an account can be, and tells the lacking ones. */
+	ready = ml_any_password_ready();
+	if (ready)
+		ml_status_set(mailer, "Getting mail...");
+	ml_status_show(mailer);
 }
 
 /*
@@ -1122,10 +1138,11 @@ ml_results(
 	struct ml_account_config config;
 	struct ml_result result;
 	const char *notice;
+	unsigned unread;
+	unsigned missing;
+	unsigned lacking;
 	int taken;
 	int index;
-	int unread;
-	int missing;
 
 	/* Each result. */
 	for (;;) {
@@ -1141,15 +1158,7 @@ ml_results(
 			break;
 		case ML_RESULT_REFRESHED:
 			ml_log("REFRESHED account=%d", result.account);
-			unread = ml_any_password_unread();
-			missing = ml_any_password_missing();
-			if (unread) {
-				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-			} else if (missing) {
-				(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-			} else {
-				ml_status_time(mailer, "Updated");
-			}
+			ml_status_time(mailer, "Updated");
 			break;
 		case ML_RESULT_SENT:
 			ml_log("SENT account=%d", result.account);
@@ -1171,15 +1180,7 @@ ml_results(
 				mailer->view.folder = ML_INBOX;
 				mailer->view.selected = -1;
 				mailer->view.adding = 0;
-				unread = ml_any_password_unread();
-				missing = ml_any_password_missing();
-				if (unread) {
-					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-				} else if (missing) {
-					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-				} else {
-					(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-				}
+				ml_status_set(mailer, "Getting mail...");
 			}
 
 			/* The tried account is not needed after (its password goes). */
@@ -1192,7 +1193,14 @@ ml_results(
 		case ML_RESULT_FAILED:
 			/* What failed, in the status and as a notice; a certificate the user may trust is asked about. */
 			ml_log("FAILED account=%d error=%d", result.account, result.error);
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", result.text);
+
+			/* A lacking account's mail cannot be got: the line names it itself, and only a failed send is told there. */
+			ml_password_sets(&unread, &missing);
+			lacking = 0U;
+			if (result.account >= 0 && (unsigned)result.account < ML_ACCOUNTS_MAX)
+				lacking = ((unread | missing) >> result.account) & 1U;
+			if (result.smtp || lacking == 0U)
+				ml_status_set(mailer, result.text);
 			ml_view_notice(&mailer->view, result.text, kl_clock_us());
 			if (result.error == ML_ERROR_UNTRUSTED)
 				ml_ask_trust(mailer, &result);
@@ -1394,7 +1402,7 @@ ml_request_send(
 	}
 
 	/* The status while it is sent. */
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Sending...");
+	ml_status_set(mailer, "Sending...");
 	ml_log("SEND queued bytes=%zu", job.length);
 }
 
@@ -1480,7 +1488,7 @@ ml_request_sign_in(
 	explicit_bzero(&job, sizeof(job));
 	if (error != 0)
 		return;
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Signing in...");
+	ml_status_set(mailer, "Signing in...");
 	ml_log("SIGN-IN queued");
 }
 
@@ -1525,7 +1533,7 @@ ml_request_check(
 	explicit_bzero(&job, sizeof(job));
 	if (error != 0)
 		return;
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Checking the account...");
+	ml_status_set(mailer, "Checking the account...");
 	ml_log("CHECK queued account=%d", mailer->view.editing);
 }
 
@@ -2009,8 +2017,7 @@ ml_refresh_all(
 	struct ml_job job;
 	size_t count;
 	size_t index;
-	int unread;
-	int missing;
+	int ready;
 
 	/* Retries loading saved passwords first; recovered accounts receive ML_JOB_PASSWORD directly. */
 	(void)ml_retry_passwords(mailer, recovered);
@@ -2026,16 +2033,10 @@ ml_refresh_all(
 		(void)ml_sync_queue(mailer->sync, &job);
 	}
 
-	/* Preserves the password status message while any account lacks a usable password. */
-	unread = ml_any_password_unread();
-	missing = ml_any_password_missing();
-	if (unread) {
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
-	} else if (missing) {
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-	} else if (count != 0U) {
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-	}
+	/* Says the mail is got when an account can be. */
+	ready = ml_any_password_ready();
+	if (ready)
+		ml_status_set(mailer, "Getting mail...");
 }
 
 /*
@@ -2057,7 +2058,6 @@ ml_retry_passwords(
 	size_t index;
 	int recovered;
 	int unread;
-	int missing;
 	int error;
 
 	/* Clears the caller's optional recovered-account table. */
@@ -2118,20 +2118,18 @@ ml_retry_passwords(
 	/* Wipes the temporary password copies. */
 	explicit_bzero(retry, sizeof(retry));
 
-	/* Schedules the next periodic retry while any account stays unreadable and updates status. */
+	/* Schedules the next periodic retry while any account stays unreadable. */
 	unread = ml_any_password_unread();
-	missing = ml_any_password_missing();
 	if (unread) {
 		mailer->password_retry_at = kl_clock_us() + ML_PASSWORD_RETRY_NEXT_US;
-		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORDS_UNREAD_TEXT);
 	} else {
 		mailer->password_retry_at = 0U;
-		if (missing) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", ML_PASSWORD_MISSING_TEXT);
-		} else if (recovered) {
-			(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "Getting mail...");
-		}
 	}
+
+	/* A recovered account's mail is got; the line tells the ones still lacking. */
+	if (recovered)
+		ml_status_set(mailer, "Getting mail...");
+	ml_status_show(mailer);
 
 	/* Redraws the window when at least one account recovered. */
 	if (recovered)
@@ -2141,42 +2139,181 @@ ml_retry_passwords(
 	return recovered;
 }
 
+/*
+ * Takes the accounts lacking a password as bits of their numbers: those
+ * whose saved password could not be read, and those with none saved.
+ */
+static void
+ml_password_sets(
+	unsigned *unread,
+	unsigned *missing)
+{
+	const struct ml_account_config *accounts;
+	size_t count;
+	size_t index;
+
+	/* Sorts every stored account. */
+	accounts = ml_accounts(&count);
+	*unread = 0U;
+	*missing = 0U;
+	for (index = 0; index < count && index < ML_ACCOUNTS_MAX; index++) {
+		if (accounts[index].password_unread) {
+			*unread |= 1U << index;
+		} else if (accounts[index].password[0] == '\0') {
+			*missing |= 1U << index;
+		}
+	}
+}
+
 /* Reports whether any account in the store has an unreadable saved password. */
 static int
 ml_any_password_unread(void)
 {
-	const struct ml_account_config *accounts;
-	size_t count;
-	size_t index;
+	unsigned unread;
+	unsigned missing;
 
-	/* Inspects every stored account's flag. */
-	accounts = ml_accounts(&count);
-	for (index = 0; index < count; index++) {
-		if (accounts[index].password_unread)
-			return 1;
-	}
-
-	/* Every account's password is available or confirmed absent. */
-	return 0;
+	/* The unread ones' bits. */
+	ml_password_sets(&unread, &missing);
+	return unread != 0U;
 }
 
-/* Reports whether any account in the store has no saved password (confirmed absent). */
+/* Reports whether any account in the store has its password, so that its mail can be got. */
 static int
-ml_any_password_missing(void)
+ml_any_password_ready(void)
 {
-	const struct ml_account_config *accounts;
+	unsigned unread;
+	unsigned missing;
+	unsigned every;
 	size_t count;
-	size_t index;
 
-	/* Inspects every stored account that is not marked unreadable. */
-	accounts = ml_accounts(&count);
-	for (index = 0; index < count; index++) {
-		if (!accounts[index].password_unread && accounts[index].password[0] == '\0')
-			return 1;
+	/* An account outside both sets. */
+	(void)ml_accounts(&count);
+	ml_password_sets(&unread, &missing);
+	every = (1U << count) - 1U;
+	return (unread | missing) != every;
+}
+
+/*
+ * Keeps what the mail's work says now.  A form shows it as it is; else the
+ * status line is written again, a change of the lacking accounts told
+ * before being done with.
+ */
+static void
+ml_status_set(
+	struct ml_window *mailer,
+	const char *text)
+{
+	/* The words, newer than any change of the passwords. */
+	(void)snprintf(mailer->status, sizeof(mailer->status), "%s", text);
+	mailer->status_told = 0;
+
+	/* The form's line takes them as they are. */
+	if (mailer->view.adding) {
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", text);
+		return;
 	}
 
-	/* Every readable account has a non-empty password. */
-	return 0;
+	/* Else the line follows the rules. */
+	ml_status_show(mailer);
+}
+
+/*
+ * Writes the status line: the password words of the selected account when
+ * it lacks one, those of a change of the lacking accounts still to be told,
+ * and else what the mail's work last said.  A form keeps its own words.
+ */
+static void
+ml_status_show(
+	struct ml_window *mailer)
+{
+	char words[ML_TEXT_MAX];
+	unsigned unread;
+	unsigned missing;
+	unsigned bit;
+	size_t count;
+	int same;
+
+	/* Takes the lacking accounts as they are now; a change of them is to be told. */
+	ml_password_sets(&unread, &missing);
+	if (unread != mailer->status_unread || missing != mailer->status_missing) {
+		mailer->status_unread = unread;
+		mailer->status_missing = missing;
+		mailer->status_told = (unread | missing) != 0U;
+	}
+
+	/* The form keeps its words. */
+	if (mailer->view.adding)
+		return;
+
+	/* The selected account's bit (none when no account is selected). */
+	(void)ml_accounts(&count);
+	bit = 0U;
+	if (mailer->view.account >= 0 && (size_t)mailer->view.account < count)
+		bit = 1U << mailer->view.account;
+
+	/* The selected account first, then a change still to be told (the unread ones before the missing). */
+	if ((unread & bit) != 0U) {
+		ml_password_text(words, sizeof(words), unread, mailer->view.account, 1);
+	} else if ((missing & bit) != 0U) {
+		ml_password_text(words, sizeof(words), missing, mailer->view.account, 0);
+	} else if (mailer->status_told && unread != 0U) {
+		ml_password_text(words, sizeof(words), unread, -1, 1);
+	} else if (mailer->status_told) {
+		ml_password_text(words, sizeof(words), missing, -1, 0);
+	} else {
+		(void)snprintf(words, sizeof(words), "%s", mailer->status);
+	}
+
+	/* Draws again only when the line changes. */
+	same = strcmp(words, mailer->view.status);
+	if (same == 0)
+		return;
+	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", words);
+	mailer->dirty = 1;
+}
+
+/*
+ * Writes the words for the accounts of a set (not empty) that lack a
+ * password, naming the given one, or the lowest of the set when it is -1.
+ */
+static void
+ml_password_text(
+	char *text,
+	size_t size,
+	unsigned set,
+	int first,
+	int unread)
+{
+	const struct ml_account_config *accounts;
+	const char *address;
+	size_t count;
+	unsigned more;
+	int index;
+
+	/* Counts the others of the set. */
+	more = 0U;
+	for (index = 0; index < (int)ML_ACCOUNTS_MAX; index++) {
+		if ((set & (1U << index)) == 0U)
+			continue;
+		if (first < 0)
+			first = index;
+		if (index != first)
+			more++;
+	}
+
+	/* The address leads, for the line is narrow and its end is cut. */
+	accounts = ml_accounts(&count);
+	address = accounts[first].address;
+	if (unread && more == 0U) {
+		(void)snprintf(text, size, "%.150s: the saved password could not be read. Mail will try again.", address);
+	} else if (unread) {
+		(void)snprintf(text, size, "%.150s and %u more: the saved passwords could not be read. Mail will try again.",
+		    address, more);
+	} else if (more == 0U) {
+		(void)snprintf(text, size, "%.150s: no saved password. Enter it in Edit Account.", address);
+	} else {
+		(void)snprintf(text, size, "%.150s and %u more: no saved passwords. Enter them in Edit Account.", address, more);
+	}
 }
 
 /* Sets the status to a word and the time now ("Updated 09:41"). */
@@ -2185,13 +2322,15 @@ ml_status_time(
 	struct ml_window *mailer,
 	const char *what)
 {
+	char words[ML_TEXT_MAX];
 	struct tm parts;
 	time_t now;
 
 	/* The local time. */
 	now = time(NULL);
 	(void)localtime_r(&now, &parts);
-	(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s %02d:%02d", what, parts.tm_hour, parts.tm_min);
+	(void)snprintf(words, sizeof(words), "%s %02d:%02d", what, parts.tm_hour, parts.tm_min);
+	ml_status_set(mailer, words);
 }
 
 /* Follows a change of the sign-in codes' setting (made here or in another program). */

@@ -2832,6 +2832,18 @@ static void scenario_main_remove_save_fail(const char *dir);
 static void scenario_main_forget_after_save(const char *dir);
 static void scenario_main_forget_address_used(const char *dir);
 static void scenario_main_settings_save_fail(const char *dir);
+static void scenario_main_status_selected(const char *dir);
+static void scenario_main_status_first(const char *dir);
+static void scenario_main_status_retry(const char *dir);
+static void scenario_main_status_words(const char *dir);
+static void scenario_main_status_form(const char *dir);
+static void scenario_main_status_failed(const char *dir);
+static void main_lacking_start(struct ml_window *mailer, const char *dir, int empty, int selected);
+static void main_refreshed(struct ml_window *mailer, int account);
+static void main_failed(struct ml_window *mailer, int account, int smtp, const char *words);
+static int main_status_is(const struct ml_window *mailer, const char *words);
+static int main_status_updated(const struct ml_window *mailer);
+static void main_lacking_add(const char *address, int unread);
 static void main_blocked_edit(struct ml_window *mailer, const char *folder);
 static void main_case_begin(struct ml_window *mailer, const char *dir, const char *name, char *folder, size_t size);
 static void main_block_settings(const char *folder, int block);
@@ -3976,7 +3988,7 @@ scenario_main_missing_password_status(
 	mailer.app = &mock_app_handle;
 	ml_servers_start(&mailer);
 	test_check(strcmp(mailer.view.status,
-			  "The account has no saved password. Enter it in Edit Account.") == 0,
+			  "empty@example.test: no saved password. Enter it in Edit Account.") == 0,
 		   "main missing startup status directs to Edit Account");
 
 	/* A REFRESHED result for the working account keeps the missing-password status visible. */
@@ -3986,7 +3998,7 @@ scenario_main_missing_password_status(
 	mock_push_result(&result);
 	ml_results(&mailer);
 	test_check(strcmp(mailer.view.status,
-			  "The account has no saved password. Enter it in Edit Account.") == 0,
+			  "empty@example.test: no saved password. Enter it in Edit Account.") == 0,
 		   "main missing status kept after other account refreshes");
 
 	explicit_bzero(accounts, sizeof(accounts));
@@ -4016,7 +4028,7 @@ auto_retry_dispatch(void)
 	} else if (auto_retry_step == 2U) {
 		test_check(fake_load_calls == 2U, "auto-retry retried once at 30s");
 		test_check(strcmp(auto_retry_mailer->view.status,
-				  "The saved passwords could not be read. Mail will try again.") == 0,
+				  "a@example.test and 1 more: the saved passwords could not be read. Mail will try again.") == 0,
 			   "auto-retry status kept after failed 30s retry");
 
 		/* At +30s + 299s, the 5-minute interval has not elapsed yet. */
@@ -4090,7 +4102,7 @@ scenario_main_unread_auto_retry(
 
 	test_check(fake_load_calls == 1U, "auto-retry startup short-circuited after 1 EIO");
 	test_check(strcmp(mailer.view.status,
-			  "The saved passwords could not be read. Mail will try again.") == 0,
+			  "a@example.test and 1 more: the saved passwords could not be read. Mail will try again.") == 0,
 		   "auto-retry startup status exact");
 
 	/* Drives ml_loop() across the 30s and 5m timer thresholds. */
@@ -4137,7 +4149,7 @@ scenario_main_refresh_uses_job_password(
 	ml_servers_start(&mailer);
 
 	test_check(strcmp(mailer.view.status,
-			  "The saved passwords could not be read. Mail will try again.") == 0,
+			  "retry@example.test: the saved password could not be read. Mail will try again.") == 0,
 		   "refresh-pw startup status exact");
 	test_check(mock_sync_start_calls == 1U && mock_sync_stop_calls == 0U, "refresh-pw started once");
 
@@ -4461,6 +4473,319 @@ scenario_main_settings_save_fail(
 	ml_store_release();
 }
 
+/* The password words of the account with none saved, in the scenarios below. */
+#define EMPTY_WORDS	"empty@example.test: no saved password. Enter it in Edit Account."
+
+/* What the sync thread says when it gets an account with no saved password. */
+#define SYNC_MISSING_WORDS	"The account has no saved password. Enter it in Edit Account."
+
+/*
+ * Starts a mailer of two accounts, of which the given one has no saved
+ * password and the other has one, with the given account selected.
+ */
+static void
+main_lacking_start(
+	struct ml_window *mailer,
+	const char *dir,
+	int empty,
+	int selected)
+{
+	struct ml_account_config accounts[2];
+	char cfg_dir[ML_PATH_MAX];
+
+	mock_main_reset();
+	test_check(setenv("HOME", dir, 1) == 0, "lacking set HOME");
+	test_check(ml_config_folder(cfg_dir, sizeof(cfg_dir)) == 0, "lacking config folder");
+	make_account(&accounts[empty], "Empty", "empty@example.test", "");
+	make_account(&accounts[1 - empty], "Ok", "ok@example.test", "ok-pw");
+	test_check(write_conf_only(cfg_dir, accounts, 2U) == 0, "lacking write conf");
+	fake_put("mail ok@example.test", "ok-pw", 5U);
+
+	memset(mailer, 0, sizeof(*mailer));
+	(void)ml_view_init(&mailer->view);
+	mailer->view.account = selected;
+	mailer->app = &mock_app_handle;
+	ml_servers_start(mailer);
+	explicit_bzero(accounts, sizeof(accounts));
+}
+
+/* Delivers one account's refreshed result. */
+static void
+main_refreshed(
+	struct ml_window *mailer,
+	int account)
+{
+	struct ml_result result;
+
+	memset(&result, 0, sizeof(result));
+	result.kind = ML_RESULT_REFRESHED;
+	result.account = account;
+	mock_push_result(&result);
+	ml_results(mailer);
+}
+
+/* Delivers one account's failure, of the SMTP server or of the IMAP one. */
+static void
+main_failed(
+	struct ml_window *mailer,
+	int account,
+	int smtp,
+	const char *words)
+{
+	struct ml_result result;
+
+	memset(&result, 0, sizeof(result));
+	result.kind = ML_RESULT_FAILED;
+	result.account = account;
+	result.smtp = smtp;
+	result.error = ENOENT;
+	(void)snprintf(result.text, sizeof(result.text), "%s", words);
+	mock_push_result(&result);
+	ml_results(mailer);
+}
+
+/* Whether the status line says exactly the words. */
+static int
+main_status_is(
+	const struct ml_window *mailer,
+	const char *words)
+{
+	return strcmp(mailer->view.status, words) == 0;
+}
+
+/* Whether the status line says "Updated HH:MM". */
+static int
+main_status_updated(
+	const struct ml_window *mailer)
+{
+	int hour;
+	int minute;
+	int end;
+	int read;
+
+	end = 0;
+	read = sscanf(mailer->view.status, "Updated %2d:%2d%n", &hour, &minute, &end);
+	return read == 2 && end == 13 && mailer->view.status[13] == '\0';
+}
+
+/* The selected account's password words stay; another account's selection shows the time. */
+static void
+scenario_main_status_selected(
+	const char *dir)
+{
+	struct ml_window mailer;
+
+	main_lacking_start(&mailer, dir, 0, 0);
+	main_refreshed(&mailer, 1);
+	test_check(main_status_is(&mailer, EMPTY_WORDS), "selected lacking account keeps its words");
+
+	mailer.view.account = 1;
+	ml_status_show(&mailer);
+	test_check(main_status_updated(&mailer), "another selection shows the time");
+	mailer.view.account = 0;
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, EMPTY_WORDS), "selecting back shows the words");
+	ml_store_release();
+}
+
+/* At the start the lacking account is named even when another is selected, until the work says more. */
+static void
+scenario_main_status_first(
+	const char *dir)
+{
+	struct ml_window mailer;
+
+	main_lacking_start(&mailer, dir, 0, 1);
+	test_check(main_status_is(&mailer, EMPTY_WORDS), "the start names the lacking account");
+	main_refreshed(&mailer, 1);
+	test_check(main_status_updated(&mailer), "then the time is shown");
+	ml_store_release();
+}
+
+/* Failed retries of an unread password do not take the time back off the line. */
+static void
+scenario_main_status_retry(
+	const char *dir)
+{
+	struct ml_window mailer;
+	struct ml_account_config accounts[2];
+	char cfg_dir[ML_PATH_MAX];
+	char time_words[ML_TEXT_MAX];
+	int round;
+
+	mock_main_reset();
+	test_check(setenv("HOME", dir, 1) == 0, "status retry set HOME");
+	test_check(ml_config_folder(cfg_dir, sizeof(cfg_dir)) == 0, "status retry config folder");
+	make_account(&accounts[0], "Shut", "shut@example.test", "");
+	make_account(&accounts[1], "Ok", "ok@example.test", "");
+	test_check(write_conf_only(cfg_dir, accounts, 2U) == 0, "status retry write conf");
+	fake_put("mail ok@example.test", "ok-pw", 5U);
+	fake_load_script.count = 2;
+	fake_load_script.errors[0] = EACCES;
+	fake_load_script.errors[1] = -1;
+	fake_load_script.sticky_error = EACCES;
+
+	memset(&mailer, 0, sizeof(mailer));
+	(void)ml_view_init(&mailer.view);
+	mailer.view.account = 1;
+	mailer.app = &mock_app_handle;
+	ml_servers_start(&mailer);
+	test_check(main_status_is(&mailer, "shut@example.test: the saved password could not be read. Mail will try again."),
+		   "status retry start names the account");
+	main_refreshed(&mailer, 1);
+	test_check(main_status_updated(&mailer), "status retry shows the time");
+	(void)snprintf(time_words, sizeof(time_words), "%s", mailer.view.status);
+
+	for (round = 0; round < 2; round++) {
+		mock_now_us += ML_PASSWORD_RETRY_NEXT_US;
+		(void)ml_retry_passwords(&mailer, NULL);
+		ml_status_show(&mailer);
+		test_check(main_status_is(&mailer, time_words), "a failed retry leaves the time");
+		test_check(mailer.password_retry_at == mock_now_us + ML_PASSWORD_RETRY_NEXT_US, "a failed retry schedules the next");
+	}
+
+	explicit_bzero(accounts, sizeof(accounts));
+	ml_store_release();
+}
+
+/* Adds an account to the store with no password, unread or confirmed absent. */
+static void
+main_lacking_add(
+	const char *address,
+	int unread)
+{
+	struct ml_account_config account;
+	int index;
+
+	make_account(&account, "Lacking", address, "");
+	account.password_unread = unread;
+	index = ml_store_add_account(&account);
+	test_check(index >= 0, "lacking add");
+}
+
+/* The four forms of the words, a mix of both kinds, and an address of the longest length. */
+static void
+scenario_main_status_words(
+	const char *dir)
+{
+	struct ml_window mailer;
+	struct ml_account_config account;
+	char address[ML_TEXT_MAX];
+	char words[ML_TEXT_MAX];
+
+	UNUSED_PARAMETER(dir);
+	mock_main_reset();
+	memset(&mailer, 0, sizeof(mailer));
+	(void)ml_view_init(&mailer.view);
+	make_account(&account, "Ok", "ok@example.test", "ok-pw");
+	test_check(ml_store_add_account(&account) == 0, "words add ok");
+	main_lacking_add("u1@example.test", 1);
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, "u1@example.test: the saved password could not be read. Mail will try again."),
+		   "one unread");
+	main_lacking_add("u2@example.test", 1);
+	main_lacking_add("u3@example.test", 1);
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer,
+		   "u1@example.test and 2 more: the saved passwords could not be read. Mail will try again."),
+		   "three unread");
+	ml_store_release();
+
+	memset(&mailer, 0, sizeof(mailer));
+	(void)ml_view_init(&mailer.view);
+	test_check(ml_store_add_account(&account) == 0, "words add ok again");
+	main_lacking_add("m1@example.test", 0);
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, "m1@example.test: no saved password. Enter it in Edit Account."), "one missing");
+	main_lacking_add("m2@example.test", 0);
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer,
+		   "m1@example.test and 1 more: no saved passwords. Enter them in Edit Account."), "two missing");
+
+	/* Both kinds: the unread ones alone are told, but a selected missing account is told first. */
+	main_lacking_add("u1@example.test", 1);
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, "u1@example.test: the saved password could not be read. Mail will try again."),
+		   "a mix tells the unread ones");
+	mailer.view.account = 2;
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer,
+		   "m2@example.test and 1 more: no saved passwords. Enter them in Edit Account."), "a selected missing account first");
+	ml_store_release();
+
+	/* The longest address is cut and the words end. */
+	memset(&mailer, 0, sizeof(mailer));
+	(void)ml_view_init(&mailer.view);
+	memset(address, 'a', sizeof(address) - 1U);
+	address[200] = '@';
+	address[sizeof(address) - 1U] = '\0';
+	main_lacking_add(address, 0);
+	ml_status_show(&mailer);
+	(void)snprintf(words, sizeof(words), "%.150s: no saved password. Enter it in Edit Account.", address);
+	test_check(main_status_is(&mailer, words), "the longest address is cut");
+	test_check(strlen(mailer.view.status) < sizeof(mailer.view.status), "the cut words end");
+	explicit_bzero(&account, sizeof(account));
+	ml_store_release();
+}
+
+/* The form keeps its own words; once it is closed the line says what the rules say. */
+static void
+scenario_main_status_form(
+	const char *dir)
+{
+	struct ml_window mailer;
+
+	main_lacking_start(&mailer, dir, 0, 0);
+	mailer.view.adding = 1;
+	mailer.view.status[0] = '\0';
+	ml_status_set(&mailer, "Checking the account...");
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, "Checking the account..."), "the form keeps its words");
+
+	mailer.view.adding = 0;
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, EMPTY_WORDS), "closed, the selected lacking account is told");
+	mailer.view.account = 1;
+	ml_status_show(&mailer);
+	test_check(main_status_is(&mailer, "Checking the account..."), "closed, another shows the last words");
+	ml_store_release();
+}
+
+/*
+ * The thread's failure for the lacking account does not take the selected
+ * account's time off the line, at the start and after Get Mail; a failure
+ * of the SMTP server is still told.
+ */
+static void
+scenario_main_status_failed(
+	const char *dir)
+{
+	struct ml_window mailer;
+	char time_words[ML_TEXT_MAX];
+
+	main_lacking_start(&mailer, dir, 1, 0);
+	main_refreshed(&mailer, 0);
+	test_check(main_status_updated(&mailer), "failed: the start shows the time");
+	(void)snprintf(time_words, sizeof(time_words), "%s", mailer.view.status);
+	main_failed(&mailer, 1, 0, SYNC_MISSING_WORDS);
+	test_check(main_status_is(&mailer, time_words), "failed: the lacking account leaves the time");
+
+	ml_refresh_all(&mailer);
+	main_refreshed(&mailer, 0);
+	(void)snprintf(time_words, sizeof(time_words), "%s", mailer.view.status);
+	main_failed(&mailer, 1, 0, SYNC_MISSING_WORDS);
+	test_check(main_status_updated(&mailer) && main_status_is(&mailer, time_words), "failed: Get Mail keeps the time");
+
+	ml_refresh_all(&mailer);
+	main_failed(&mailer, 1, 0, SYNC_MISSING_WORDS);
+	main_refreshed(&mailer, 0);
+	test_check(main_status_updated(&mailer), "failed: the other order shows the time");
+
+	main_failed(&mailer, 1, 1, "The message was not sent.");
+	test_check(main_status_is(&mailer, "The message was not sent."), "failed: an SMTP failure is told");
+	ml_store_release();
+}
+
 /* Dispatches one main.c scenario by name. */
 int
 main(
@@ -4500,6 +4825,18 @@ main(
 		scenario_main_forget_address_used(dir);
 	else if (strcmp(name, "main-settings-save-fail") == 0)
 		scenario_main_settings_save_fail(dir);
+	else if (strcmp(name, "main-status-selected") == 0)
+		scenario_main_status_selected(dir);
+	else if (strcmp(name, "main-status-first") == 0)
+		scenario_main_status_first(dir);
+	else if (strcmp(name, "main-status-retry") == 0)
+		scenario_main_status_retry(dir);
+	else if (strcmp(name, "main-status-words") == 0)
+		scenario_main_status_words(dir);
+	else if (strcmp(name, "main-status-form") == 0)
+		scenario_main_status_form(dir);
+	else if (strcmp(name, "main-status-failed") == 0)
+		scenario_main_status_failed(dir);
 	else {
 		fprintf(stderr, "unknown main scenario: %s\n", name);
 		return 2;
