@@ -5481,10 +5481,6 @@ sys_unmount_call(
 	if (process == NULL || cred == NULL)
 		return -EINVAL;
 
-	/* Reserves unmounting for the superuser. */
-	if (!cred_is_superuser(cred))
-		return -EPERM;
-
 	/* Rejects a flag word this kernel does not define. */
 	if ((args[1] & ~(uintptr_t)MNT_FORCE) != 0)
 		return -EINVAL;
@@ -5494,10 +5490,10 @@ sys_unmount_call(
 	if (directory == NULL)
 		return -ENOMEM;
 
-	/* Reads the mount point and detaches it. */
+	/* Reads the mount point and detaches it after verifying superuser or external owner privilege. */
 	error = copyinstr(args[0], directory, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
-		error = unmount_context_flags(process->cwdi, directory, (int)args[1]);
+		error = unmount_context_flags(process->cwdi, directory, (int)args[1], cred);
 
 	/* Gives the buffer back. */
 	kern_path_buffer_put(directory);
