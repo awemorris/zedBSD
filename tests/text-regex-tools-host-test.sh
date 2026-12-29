@@ -44,7 +44,7 @@ for program in sed awk grep; do
 	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
 ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
-ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/ed/address.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
 $CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
 # The ed whose calls in main.c are the test's (see text-regex-tools-host-ed.c).
 STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
@@ -480,6 +480,27 @@ baz' "$(printf 'g/foo/.,/baz/p\nQ\n' | run ed -s ea)"
 check ed-global-sub-skip 'foo
 bar
 baQ' "$(printf 'g/./s/z/Q/\n,p\nQ\n' | run ed -s ea)"
+check ed-s-cur-last-changed '3' "$(printf ',s/a/A/\n.=\nQ\n' | run ed -s ea | tail -n 1)"
+check ed-s-cur-last-changed-2 '2' "$(printf '1,3s/bar/BAR/\n.=\nQ\n' | run ed -s ea)"
+check ed-addr-0a 'top
+foo
+bar
+baz' "$(printf '0a\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0i 'top
+foo
+bar
+baz' "$(printf '0i\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0c 'top
+bar
+baz' "$(printf '0c\ntop\n.\n,p\nQ\n' | run ed -s ea)"
+check ed-addr-0eq '0' "$(printf '0=\nQ\n' | run ed -s ea)"
+check ed-neg-0p '?' "$(printf '0p\nQ\n' | run ed -s ea)"
+check ed-neg-0d '?' "$(printf '0d\nQ\n' | run ed -s ea)"
+check ed-neg-0s '?' "$(printf '0s/a/b/\nQ\n' | run ed -s ea)"
+check ed-neg-unset-mark '?' "$(printf "'ap\nQ\n" | run ed -s ea)"
+check ed-neg-bad-re-keeps-prev 'bar
+?
+bar' "$(printf '/bar/p\n/[/p\n//p\nQ\n' | run ed -s ea)"
 
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"

@@ -60,6 +60,7 @@ struct ed_range {
 	size_t first;
 	size_t last;
 	int addressed;
+	int count;
 };
 
 /*
@@ -87,6 +88,7 @@ struct ed_editor {
 	char *filename;
 	regex_t pattern;
 	int pattern_valid;
+	unsigned long marks[26];
 	char last_error[256];
 };
 
@@ -98,6 +100,12 @@ int ed_buffer_insert(struct ed_buffer *buffer, size_t after_line, const char *te
 int ed_buffer_delete(struct ed_buffer *buffer, size_t first, size_t last);
 int ed_buffer_replace(struct ed_buffer *buffer, size_t line_no, const char *text, size_t length);
 size_t ed_buffer_find_id(const struct ed_buffer *buffer, unsigned long id);
+
+int ed_builder_append(struct ed_text_builder *builder, const char *text, size_t length);
+char *ed_delimited_copy(const char **cursor, char delimiter, int is_pattern, int may_end);
+int ed_compile_pattern(struct ed_editor *editor, const char *text);
+int ed_parse_address(struct ed_editor *editor, const char **cursor, size_t *address);
+int ed_parse_range(struct ed_editor *editor, const char **cursor, struct ed_range *range);
 
 long ed_input_line(struct ed_input *input, char **line, size_t *capacity);
 int ed_editor_fail(struct ed_editor *editor, const char *message);

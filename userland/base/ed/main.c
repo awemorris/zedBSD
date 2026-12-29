@@ -31,22 +31,16 @@ static int read_file_at(struct ed_editor *editor, const char *path, size_t after
 static void print_byte_count(const struct ed_editor *editor, size_t bytes);
 static int editor_loop(struct ed_editor *editor, struct ed_input *input);
 static int execute_command(struct ed_editor *editor, struct ed_input *input, char *line, int *quit);
-static int parse_range(struct ed_editor *editor, const char **cursor, struct ed_range *range);
-static int parse_address(struct ed_editor *editor, const char **cursor, size_t *address);
-static int parse_number(const char **cursor, size_t *value);
-static int compile_pattern(struct ed_editor *editor, const char *text);
-static int search_address(struct ed_editor *editor, int backward, size_t *address);
 static int editor_snapshot(struct ed_editor *editor);
 static void editor_report_error(struct ed_editor *editor);
 static int read_input_lines(struct ed_editor *editor, struct ed_input *input, size_t after_line);
 static int print_range(struct ed_editor *editor, size_t first, size_t last, int numbered);
-static int print_line_number(const struct ed_editor *editor, struct ed_range range);
+static int print_line_number(const struct ed_editor *editor, const struct ed_range *range);
 static int substitute_range(struct ed_editor *editor, struct ed_range range, const char *command, int snapshot, int in_global);
-static char *delimited_copy(const char **cursor, char delimiter, int is_pattern, int may_end);
-static int builder_append(struct ed_text_builder *builder, const char *text, size_t length);
 static int substitute_line(struct ed_editor *editor, size_t line_no, regex_t *expression, const char *replacement, int global);
 static int append_replacement(struct ed_text_builder *builder, const char *replacement, const char *source, const regmatch_t matches[10]);
 static int global_command(struct ed_editor *editor, struct ed_range range, const char *command, int invert);
+static int global_print(struct ed_editor *editor, const char *command);
 static int write_file(struct ed_editor *editor, const char *path, size_t first, size_t last);
 
 /*
@@ -374,82 +368,109 @@ execute_command(
 	cursor = line;
 
 	/* Parses any optional leading address range. */
-	if (parse_range(editor, &cursor, &range) != 0)
+	if (ed_parse_range(editor, &cursor, &range) != 0)
 		return -1;
 
-	/* An empty line prints the line after the current one. */
-	if (!range.addressed && *cursor == '\0') {
-		if (editor->buffer.current == 0 ||
-		    editor->buffer.current >= editor->buffer.count) {
-			errno = EINVAL;
-			return -1;
+	/* Empty line without address prints .+1; addressed line with no command prints range.last. */
+	if (*cursor == '\0') {
+		if (!range.addressed) {
+			if (editor->buffer.current == 0 ||
+			    editor->buffer.current >= editor->buffer.count) {
+				errno = EINVAL;
+				return ed_editor_fail(editor, "invalid address");
+			}
+			return print_range(editor,
+					   editor->buffer.current + 1,
+					   editor->buffer.current + 1,
+					   0);
 		}
-
-		result = print_range(editor,
-				     editor->buffer.current + 1,
-				     editor->buffer.current + 1,
-				     0);
-		if (result != 0)
-			return result;
-
-		/* Succeeded: the next line was written. */
-		return 0;
+		if (range.last == 0) {
+			errno = EINVAL;
+			return ed_editor_fail(editor, "invalid address");
+		}
+		return print_range(editor, range.last, range.last, 0);
 	}
 
-	/* Takes the command letter; a line with none prints. */
-	command = *cursor == '\0' ? 'p' : *cursor++;
+	/* Takes the command letter. */
+	command = *cursor++;
 
 	/* Refuses wq, which would be read as a write to a file named q. */
 	if (command == 'w' && *cursor == 'q') {
 		errno = EINVAL;
-		return -1;
+		return ed_editor_fail(editor, "invalid command");
 	}
 
 	/* The argument starts after the blanks. */
 	while (*cursor == ' ' || *cursor == '\t')
 		cursor++;
 
+	/* Address 0 is accepted only by a, i, c, r, m, t, and =. */
+	if (range.addressed && range.first == 0 &&
+	    strchr("aicrmt=", command) == NULL) {
+		errno = EINVAL;
+		return ed_editor_fail(editor, "invalid address");
+	}
+
 	/* Rejects unaddressed commands that require a non-empty buffer. */
 	if (!range.addressed && editor->buffer.current == 0 &&
-	    strchr("aiQqHhfrweE", command) == NULL)
-		return -1;
+	    strchr("aiQqHhfrweE=", command) == NULL) {
+		errno = EINVAL;
+		return ed_editor_fail(editor, "invalid address");
+	}
 
 	/* Dispatches the command letter. */
 	switch (command) {
 	case 'a':
-		after_line = editor->buffer.current == 0 ? 0 : range.last;
+		after_line = range.addressed ? range.last : editor->buffer.current;
 
 		/* Snapshots undo state and reads appended lines. */
-		if (editor_snapshot(editor) != 0 ||
-		    read_input_lines(editor, input, after_line) != 0)
+		if (editor_snapshot(editor) != 0)
 			return -1;
-		editor->modified = 1;
+		if (range.addressed && range.last > 0)
+			editor->buffer.current = range.last;
+		if (read_input_lines(editor, input, after_line) != 0)
+			return -1;
 
 		/* Reports successful completion. */
 		return 0;
 	case 'i':
-		after_line = editor->buffer.current == 0 ? 0 : range.first - 1;
+		if (range.addressed)
+			after_line = range.first == 0 ? 0 : range.first - 1;
+		else
+			after_line = editor->buffer.current == 0 ? 0 : editor->buffer.current - 1;
 
 		/* Snapshots undo state and reads inserted lines. */
-		if (editor_snapshot(editor) != 0 ||
-		    read_input_lines(editor, input, after_line) != 0)
+		if (editor_snapshot(editor) != 0)
 			return -1;
-		editor->modified = 1;
+		if (range.addressed && range.first > 0)
+			editor->buffer.current = range.first;
+		if (read_input_lines(editor, input, after_line) != 0)
+			return -1;
 
 		/* Reports successful completion. */
 		return 0;
 	case 'c':
+		first = range.addressed ? (range.first == 0 ? 1 : range.first) : editor->buffer.current;
+		last = range.addressed ? (range.last == 0 ? 1 : range.last) : editor->buffer.current;
+
+		/* When the buffer is empty, c inserts at position 0. */
+		if (editor->buffer.count == 0) {
+			if (editor_snapshot(editor) != 0 ||
+			    read_input_lines(editor, input, 0) != 0)
+				return -1;
+			return 0;
+		}
+
 		/* Takes the old lines out, keeping them for u. */
 		if (editor_snapshot(editor) != 0 ||
-		    ed_buffer_delete(&editor->buffer, range.first,
-				     range.last) != 0)
+		    ed_buffer_delete(&editor->buffer, first, last) != 0)
 			return -1;
 
 		/* The buffer has changed, also when the new lines cannot be read. */
 		editor->modified = 1;
 
 		/* Reads the new lines into their place. */
-		if (read_input_lines(editor, input, range.first - 1) != 0)
+		if (read_input_lines(editor, input, first - 1) != 0)
 			return -1;
 
 		/* Reports successful completion. */
@@ -472,7 +493,7 @@ execute_command(
 		return result;
 	case '=':
 		/* Writes the addressed line number or the last line number. */
-		result = print_line_number(editor, range);
+		result = print_line_number(editor, &range);
 		if (result != 0)
 			return result;
 
@@ -519,7 +540,7 @@ execute_command(
 			return -1;
 		}
 		path = *cursor == '\0' ? editor->filename : cursor;
-		after_line = editor->buffer.current == 0 ? 0 : range.last;
+		after_line = range.addressed ? range.last : editor->buffer.count;
 
 		/* Snapshots undo state and reads path after the addressed line. */
 		if (path == NULL || editor_snapshot(editor) != 0 ||
@@ -592,413 +613,6 @@ execute_command(
 	default:
 		return -1;
 	}
-}
-
-/* Parses a comma- or semicolon-separated 1-based address range into *range. */
-static int
-parse_range(
-	struct ed_editor *editor,
-	const char **cursor,
-	struct ed_range *range)
-{
-	const char *text;
-	size_t saved_current;
-	size_t first;
-	size_t last;
-	size_t address;
-	int count;
-	int parsed;
-	int had_previous;
-	char separator;
-
-	/* Saves the current line so a failed range leaves it unchanged. */
-	text = *cursor;
-	saved_current = editor->buffer.current;
-	first = 0;
-	last = 0;
-	count = 0;
-	memset(range, 0, sizeof(*range));
-
-	/* Accepts % as a shorthand for the whole buffer. */
-	if (*text == '%') {
-		if (editor->buffer.count == 0) {
-			errno = EINVAL;
-			return -1;
-		}
-		range->first = 1;
-		range->last = editor->buffer.count;
-		range->addressed = 1;
-		*cursor = text + 1;
-
-		/* Succeeded: the whole buffer is addressed. */
-		return 0;
-	}
-
-	/* Parses an optional leading address before any separator. */
-	parsed = parse_address(editor, &text, &address);
-	if (parsed < 0)
-		goto fail;
-	if (parsed > 0) {
-		first = address;
-		last = address;
-		count = 1;
-	}
-
-	/* Parses each separator and its following address, keeping the last two. */
-	while (*text == ',' || *text == ';') {
-		separator = *text++;
-		had_previous = 0;
-		if (count > 0)
-			had_previous = 1;
-
-		/* Supplies the default leading address when one was omitted. */
-		if (count == 0) {
-			if (separator == ',') {
-				if (editor->buffer.count == 0) {
-					errno = EINVAL;
-					goto fail;
-				}
-				last = 1;
-			} else {
-				if (editor->buffer.current == 0) {
-					errno = EINVAL;
-					goto fail;
-				}
-				last = editor->buffer.current;
-			}
-			count = 1;
-		}
-
-		/* Updates the current line before evaluating the right side of a semicolon. */
-		if (separator == ';')
-			editor->buffer.current = last;
-
-		/* Parses the address after the separator, or applies its default. */
-		parsed = parse_address(editor, &text, &address);
-		if (parsed < 0)
-			goto fail;
-		if (parsed == 0) {
-			if (had_previous) {
-				address = last;
-			} else {
-				if (editor->buffer.count == 0) {
-					errno = EINVAL;
-					goto fail;
-				}
-				address = editor->buffer.count;
-			}
-		}
-
-		/* Shifts the pair so only the last two addresses are kept. */
-		first = last;
-		last = address;
-		count = 2;
-	}
-
-	/* Returns the unaddressed default when no address or separator appeared. */
-	if (count == 0) {
-		range->first = editor->buffer.current;
-		range->last = editor->buffer.current;
-		range->addressed = 0;
-		*cursor = text;
-
-		/* Succeeded: no address was present. */
-		return 0;
-	}
-
-	/* Rejects a final pair whose start comes after its end. */
-	if (count == 2 && first > last) {
-		errno = EINVAL;
-		goto fail;
-	}
-
-	/* Publishes the resolved single address or range. */
-	if (count == 1)
-		range->first = last;
-	else
-		range->first = first;
-	range->last = last;
-	range->addressed = 1;
-	*cursor = text;
-
-	/* Succeeded: the address range was parsed. */
-	return 0;
-
-fail:
-	editor->buffer.current = saved_current;
-
-	/* Reports a malformed or out-of-range address list. */
-	return -1;
-}
-
-/* Parses one 1-based line address with optional offsets; returns 1, 0 if absent, or -1 on error. */
-static int
-parse_address(
-	struct ed_editor *editor,
-	const char **cursor,
-	size_t *address)
-{
-	const char *text;
-	char *pattern;
-	size_t line;
-	size_t delta;
-	size_t found;
-	int have;
-	int saw_blank;
-	int sign;
-	int status;
-	char delimiter;
-
-	/* Skips leading blanks before checking for an address. */
-	text = *cursor;
-	while (*text == ' ' || *text == '\t')
-		text++;
-
-	line = 0;
-	have = 0;
-
-	/* Parses the optional base address: current, last, line number, or search. */
-	if (*text == '.') {
-		if (editor->buffer.current == 0) {
-			errno = EINVAL;
-			return -1;
-		}
-		line = editor->buffer.current;
-		text++;
-		have = 1;
-	} else if (*text == '$') {
-		if (editor->buffer.count == 0) {
-			errno = EINVAL;
-			return -1;
-		}
-		line = editor->buffer.count;
-		text++;
-		have = 1;
-	} else if (*text >= '0' && *text <= '9') {
-		status = parse_number(&text, &line);
-		if (status != 0)
-			return -1;
-		have = 1;
-	} else if (*text == '/' || *text == '?') {
-		delimiter = *text++;
-
-		/* Extracts the search pattern, allowing an omitted closing delimiter at EOL. */
-		pattern = delimited_copy(&text, delimiter, 1, 1);
-		if (pattern == NULL) {
-			errno = EINVAL;
-			return -1;
-		}
-
-		/* Compiles or reuses the remembered regular expression. */
-		status = compile_pattern(editor, pattern);
-		free(pattern);
-		if (status != 0)
-			return -1;
-
-		/* Searches forward for / or backward for ? from the current line. */
-		status = search_address(editor, delimiter == '?', &found);
-		if (status != 0)
-			return -1;
-
-		line = found;
-		have = 1;
-	}
-
-	/* Parses zero or more signed offsets or blank-separated positive offsets. */
-	for (;;) {
-		saw_blank = 0;
-		while (*text == ' ' || *text == '\t') {
-			saw_blank = 1;
-			text++;
-		}
-
-		/* Reads an explicit +/- offset or a bare number after blanks. */
-		if (*text == '+' || *text == '-') {
-			sign = 1;
-			if (*text == '-')
-				sign = -1;
-			text++;
-
-			/* An offset without a base starts from the current line. */
-			if (!have) {
-				if (editor->buffer.current == 0) {
-					errno = EINVAL;
-					return -1;
-				}
-				line = editor->buffer.current;
-				have = 1;
-			}
-
-			/* Reads the magnitude, defaulting to 1 when omitted. */
-			if (*text >= '0' && *text <= '9') {
-				status = parse_number(&text, &delta);
-				if (status != 0)
-					return -1;
-			} else {
-				delta = 1;
-			}
-		} else if (have && saw_blank && *text >= '0' && *text <= '9') {
-			sign = 1;
-			status = parse_number(&text, &delta);
-			if (status != 0)
-				return -1;
-		} else {
-			break;
-		}
-
-		/* Applies the offset while guarding against underflow and overflow. */
-		if (sign < 0) {
-			if (delta > line) {
-				errno = EINVAL;
-				return -1;
-			}
-			line -= delta;
-		} else {
-			if (delta > SIZE_MAX - line) {
-				errno = EINVAL;
-				return -1;
-			}
-			line += delta;
-		}
-	}
-
-	/* Reports that no address was present without advancing the caller's cursor. */
-	if (!have)
-		return 0;
-
-	/* Rejects addresses outside the buffer's 1..count line range. */
-	if (line == 0 || line > editor->buffer.count) {
-		errno = EINVAL;
-		return -1;
-	}
-
-	*address = line;
-	*cursor = text;
-
-	/* Succeeded: one 1-based address was parsed. */
-	return 1;
-}
-
-/* Parses an unsigned decimal integer with overflow detection. */
-static int
-parse_number(
-	const char **cursor,
-	size_t *value)
-{
-	const char *text;
-	size_t result;
-	unsigned digit;
-
-	text = *cursor;
-	result = 0;
-
-	/* Accumulates consecutive ASCII digits into result. */
-	while (*text >= '0' && *text <= '9') {
-		digit = (unsigned)(*text - '0');
-		if (result > (SIZE_MAX - digit) / 10U) {
-			errno = EINVAL;
-			return -1;
-		}
-		result = result * 10U + digit;
-		text++;
-	}
-
-	*value = result;
-	*cursor = text;
-
-	/* Succeeded: parsed a non-overflowing decimal integer. */
-	return 0;
-}
-
-/* Compiles a BRE into editor->pattern, or reuses the previous one when text is empty. */
-static int
-compile_pattern(
-	struct ed_editor *editor,
-	const char *text)
-{
-	regex_t compiled;
-	int status;
-
-	/* An empty pattern reuses the last compiled BRE if one exists. */
-	if (*text == '\0') {
-		if (!editor->pattern_valid) {
-			errno = EINVAL;
-			return -1;
-		}
-
-		/* Succeeded: the previously compiled BRE remains active. */
-		return 0;
-	}
-
-	/* Compiles into a temporary object so a failed compile keeps the old BRE. */
-	status = regcomp(&compiled, text, 0);
-	if (status != 0) {
-		errno = EINVAL;
-		return -1;
-	}
-
-	/* Replaces the remembered BRE only after the new one compiles cleanly. */
-	if (editor->pattern_valid)
-		regfree(&editor->pattern);
-	editor->pattern = compiled;
-	editor->pattern_valid = 1;
-
-	/* Succeeded: the new BRE is stored in editor->pattern. */
-	return 0;
-}
-
-/* Searches forward or backward from the current line with wrap-around, returning a 1-based line number. */
-static int
-search_address(
-	struct ed_editor *editor,
-	int backward,
-	size_t *address)
-{
-	regmatch_t match;
-	size_t line_no;
-	size_t step;
-	int status;
-
-	/* Refuses a search when the buffer has no lines. */
-	if (editor->buffer.count == 0 || editor->buffer.current == 0) {
-		errno = EINVAL;
-		return -1;
-	}
-
-	/* Steps through every line once, ending on the current line last. */
-	line_no = editor->buffer.current;
-	for (step = 0; step < editor->buffer.count; step++) {
-		if (backward) {
-			if (line_no == 1)
-				line_no = editor->buffer.count;
-			else
-				line_no--;
-		} else {
-			if (line_no == editor->buffer.count)
-				line_no = 1;
-			else
-				line_no++;
-		}
-
-		/* Passes the full byte span so embedded NULs do not truncate matching. */
-		match.rm_so = 0;
-		match.rm_eo = (regoff_t)editor->buffer.lines[line_no - 1].length;
-		status = regexec(&editor->pattern,
-				 editor->buffer.lines[line_no - 1].text,
-				 1,
-				 &match,
-				 REG_STARTEND);
-		if (status == 0) {
-			*address = line_no;
-
-			/* Succeeded: found a matching line. */
-			return 0;
-		}
-	}
-
-	/* Reports that no line matched the search pattern. */
-	errno = EINVAL;
-	return -1;
 }
 
 /* Saves a copy of the current buffer for undo. */
@@ -1133,14 +747,14 @@ print_range(
 static int
 print_line_number(
 	const struct ed_editor *editor,
-	struct ed_range range)
+	const struct ed_range *range)
 {
 	size_t number;
 	int status;
 
 	/* Uses the last line of the buffer when no address was given. */
-	if (range.addressed)
-		number = range.last;
+	if (range->addressed)
+		number = range->last;
 	else
 		number = editor->buffer.count;
 
@@ -1179,9 +793,9 @@ substitute_range(
 	/* Rejects an empty, backslash, or newline delimiter. */
 	if (delimiter == '\0' || delimiter == '\\' || delimiter == '\n')
 		return -1;
-	pattern = delimited_copy(&command, delimiter, 1, 0);
+	pattern = ed_delimited_copy(&command, delimiter, 1, 0);
 	replacement =
-	    pattern == NULL ? NULL : delimited_copy(&command, delimiter, 0, 0);
+	    pattern == NULL ? NULL : ed_delimited_copy(&command, delimiter, 0, 0);
 
 	/* Fails when either pattern or replacement could not be parsed. */
 	if (pattern == NULL || replacement == NULL) {
@@ -1195,7 +809,7 @@ substitute_range(
 	print = strchr(command, 'p') != NULL;
 
 	/* Compiles or reuses the remembered regular expression. */
-	status = compile_pattern(editor, pattern);
+	status = ed_compile_pattern(editor, pattern);
 	free(pattern);
 	if (status != 0) {
 		free(replacement);
@@ -1246,111 +860,6 @@ substitute_range(
 	}
 	editor->modified = 1;
 	editor->buffer.current = last_changed;
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/* Copies text up to delimiter, unescaping delimiter in patterns when non-BRE-special. */
-static char *
-delimited_copy(
-	const char **cursor,
-	char delimiter,
-	int is_pattern,
-	int may_end)
-{
-	struct ed_text_builder builder;
-	const char *text;
-	int status;
-
-	memset(&builder, 0, sizeof(builder));
-	text = *cursor;
-
-	/* Copies characters until the closing delimiter or end of line. */
-	while (*text != '\0' && *text != delimiter) {
-		if (*text == '\\' && text[1] != '\0') {
-			/* Strips the escape before a non-special BRE delimiter. */
-			if (is_pattern &&
-			    text[1] == delimiter &&
-			    strchr(".[]*^$", delimiter) == NULL)
-				status = builder_append(&builder, text + 1, 1);
-			else
-				status = builder_append(&builder, text, 2);
-			if (status != 0)
-				goto fail;
-			text += 2;
-		} else {
-			status = builder_append(&builder, text, 1);
-			if (status != 0)
-				goto fail;
-			text++;
-		}
-	}
-
-	/* Consumes the delimiter, or accepts end of line when permitted. */
-	if (*text == delimiter) {
-		*cursor = text + 1;
-	} else if (may_end && *text == '\0') {
-		*cursor = text;
-	} else {
-		errno = EINVAL;
-		goto fail;
-	}
-
-	/* Returns an empty string when nothing lay between the delimiters. */
-	if (builder.text == NULL)
-		builder.text = strdup("");
-
-	/* Succeeded: returns the allocated copy. */
-	return builder.text;
-
-fail:
-	free(builder.text);
-
-	/* Reports that no delimited string could be copied. */
-	return NULL;
-}
-
-/* Appends length bytes from text to builder. */
-static int
-builder_append(
-	struct ed_text_builder *builder,
-	const char *text,
-	size_t length)
-{
-	size_t capacity;
-	size_t needed;
-	char *grown;
-
-	/* Guards against overflow when adding payload and NUL terminator. */
-	if (length > SIZE_MAX - builder->length - 1) {
-		errno = EOVERFLOW;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	needed = builder->length + length + 1;
-
-	/* Grows builder->text exponentially to fit needed bytes. */
-	if (needed > builder->capacity) {
-		capacity = builder->capacity == 0 ? 128 : builder->capacity;
-		while (capacity < needed) {
-			if (capacity > SIZE_MAX / 2) {
-				capacity = needed;
-				break;
-			}
-			capacity *= 2;
-		}
-		grown = realloc(builder->text, capacity);
-		if (grown == NULL)
-			return -1;
-		builder->text = grown;
-		builder->capacity = capacity;
-	}
-
-	memcpy(builder->text + builder->length, text, length);
-	builder->length += length;
-	builder->text[builder->length] = '\0';
 
 	/* Reports successful completion. */
 	return 0;
@@ -1420,14 +929,14 @@ substitute_line(
 
 			/* Keeps the character it stood before and goes on after it. */
 			next = multibyte_next(line, length, match_start, NULL);
-			if (builder_append(&output, line + match_start, next - match_start) != 0)
+			if (ed_builder_append(&output, line + match_start, next - match_start) != 0)
 				goto fail;
 			offset = next;
 			continue;
 		}
 
 		/* Adds the text before the match, then its replacement. */
-		if (builder_append(&output, line + offset, match_start - offset) != 0 ||
+		if (ed_builder_append(&output, line + offset, match_start - offset) != 0 ||
 		    append_replacement(&output, replacement, line, matches) != 0)
 			goto fail;
 		offset = match_end;
@@ -1449,7 +958,7 @@ substitute_line(
 
 			/* Keeps that character, all of its bytes, and goes on after it. */
 			next = multibyte_next(line, length, offset, NULL);
-			if (builder_append(&output, line + offset, next - offset) != 0)
+			if (ed_builder_append(&output, line + offset, next - offset) != 0)
 				goto fail;
 			offset = next;
 		}
@@ -1464,7 +973,7 @@ substitute_line(
 	}
 
 	/* Appends the remaining bytes of the line after the last match. */
-	if (builder_append(&output, line + offset, length - offset) != 0)
+	if (ed_builder_append(&output, line + offset, length - offset) != 0)
 		goto fail;
 
 	/* Replaces the line with the built output bytes. */
@@ -1508,7 +1017,7 @@ append_replacement(
 		} else if (*cursor == '\\' && cursor[1] != '\0') {
 			cursor++;
 
-			if (builder_append(builder, cursor++, 1) != 0)
+			if (ed_builder_append(builder, cursor++, 1) != 0)
 				return -1;
 			continue;
 		}
@@ -1516,19 +1025,53 @@ append_replacement(
 		/* Copies the matched subexpression bytes or literal character. */
 		if (group >= 0) {
 			if (matches[group].rm_so >= 0 &&
-			    builder_append(builder,
-					   source + matches[group].rm_so,
-					   (size_t)(matches[group].rm_eo -
-						    matches[group].rm_so)) != 0)
+			    ed_builder_append(builder,
+					      source + matches[group].rm_so,
+					      (size_t)(matches[group].rm_eo -
+						       matches[group].rm_so)) != 0)
 				return -1;
 			cursor++;
-		} else if (builder_append(builder, cursor++, 1) != 0) {
+		} else if (ed_builder_append(builder, cursor++, 1) != 0) {
 			return -1;
 		}
 	}
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/* Executes a print/number/= subcommand inside g/v for the current line. */
+static int
+global_print(
+	struct ed_editor *editor,
+	const char *command)
+{
+	struct ed_range range;
+	const char *cursor;
+	char subcmd;
+
+	/* Parses any optional leading address range on the subcommand. */
+	cursor = command;
+	if (ed_parse_range(editor, &cursor, &range) != 0)
+		return -1;
+
+	/* Defaults an empty subcommand to p and rejects trailing garbage. */
+	subcmd = *cursor == '\0' ? 'p' : *cursor++;
+	while (*cursor == ' ' || *cursor == '\t')
+		cursor++;
+	if (*cursor != '\0')
+		return -1;
+
+	/* Dispatches p, n, or = on the resolved range. */
+	if (subcmd == 'p')
+		return print_range(editor, range.first, range.last, 0);
+	if (subcmd == 'n')
+		return print_range(editor, range.first, range.last, 1);
+	if (subcmd == '=')
+		return print_line_number(editor, &range);
+
+	/* Reports an unsupported subcommand inside g/v. */
+	return -1;
 }
 
 /* Marks matching 1-based lines in range and runs the subcommand on each one. */
@@ -1539,9 +1082,7 @@ global_command(
 	const char *command,
 	int invert)
 {
-	const char *sub;
 	char delimiter;
-	char subcmd;
 	char *pattern;
 	size_t *selected;
 	size_t start;
@@ -1562,18 +1103,21 @@ global_command(
 		return -1;
 
 	/* Extracts and compiles the pattern used to mark matching lines. */
-	pattern = delimited_copy(&command, delimiter, 1, 0);
+	pattern = ed_delimited_copy(&command, delimiter, 1, 0);
 	if (pattern == NULL)
 		return -1;
-	status = compile_pattern(editor, pattern);
+	status = ed_compile_pattern(editor, pattern);
 	free(pattern);
 	if (status != 0)
 		return -1;
 
+	/* Returns immediately when the buffer is empty. */
+	if (editor->buffer.count == 0)
+		return 0;
+
 	/* Selects the addressed range, or the entire buffer when unaddressed. */
 	if (range.addressed) {
-		if (editor->buffer.count == 0 ||
-		    range.first == 0 ||
+		if (range.first == 0 ||
 		    range.first > range.last ||
 		    range.last > editor->buffer.count) {
 			errno = EINVAL;
@@ -1587,26 +1131,24 @@ global_command(
 	}
 
 	/* Allocates the list of marked 1-based line numbers before running any subcommand. */
-	selected = calloc(editor->buffer.count, sizeof(*selected));
-	if (selected == NULL && editor->buffer.count != 0)
+	selected = calloc(end - start + 1, sizeof(*selected));
+	if (selected == NULL)
 		return -1;
 
 	/* Marks every matching (or non-matching for v) line in the range. */
-	if (editor->buffer.count != 0) {
-		for (line_no = start; line_no <= end; line_no++) {
-			match.rm_so = 0;
-			match.rm_eo = (regoff_t)editor->buffer.lines[line_no - 1].length;
-			status = regexec(&editor->pattern,
-					 editor->buffer.lines[line_no - 1].text,
-					 1,
-					 &match,
-					 REG_STARTEND);
-			matched = 0;
-			if (status == 0)
-				matched = 1;
-			if (matched != invert)
-				selected[count++] = line_no;
-		}
+	for (line_no = start; line_no <= end; line_no++) {
+		match.rm_so = 0;
+		match.rm_eo = (regoff_t)editor->buffer.lines[line_no - 1].length;
+		status = regexec(&editor->pattern,
+				 editor->buffer.lines[line_no - 1].text,
+				 1,
+				 &match,
+				 REG_STARTEND);
+		matched = 0;
+		if (status == 0)
+			matched = 1;
+		if (matched != invert)
+			selected[count++] = line_no;
 	}
 
 	/* Dispatches s, d, or addressed p/n/=/empty over the marked lines. */
@@ -1621,6 +1163,7 @@ global_command(
 			subrange.first = selected[index];
 			subrange.last = selected[index];
 			subrange.addressed = 1;
+			subrange.count = 1;
 
 			status = substitute_range(editor, subrange,
 						  command + 1, 0, 1);
@@ -1650,34 +1193,7 @@ global_command(
 		/* Runs p, n, =, or empty (with optional address) on each marked line. */
 		for (index = 0; index < count; index++) {
 			editor->buffer.current = selected[index];
-			sub = command;
-			status = parse_range(editor, &sub, &subrange);
-			if (status != 0)
-				goto fail;
-
-			if (*sub == '\0')
-				subcmd = 'p';
-			else
-				subcmd = *sub++;
-
-			while (*sub == ' ' || *sub == '\t')
-				sub++;
-			if (*sub != '\0')
-				goto fail;
-
-			/* Executes the single subcommand on its resolved range. */
-			if (subcmd == 'p') {
-				status = print_range(editor, subrange.first,
-						     subrange.last, 0);
-			} else if (subcmd == 'n') {
-				status = print_range(editor, subrange.first,
-						     subrange.last, 1);
-			} else if (subcmd == '=') {
-				status = print_line_number(editor, subrange);
-			} else {
-				status = -1;
-			}
-			if (status != 0)
+			if (global_print(editor, command) != 0)
 				goto fail;
 		}
 	}
