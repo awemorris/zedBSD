@@ -443,6 +443,117 @@ test_refusals(void)
 	check_int(current.__mxcsr, 0x1f80, "n1 default MXCSR");
 }
 
+/* Reads the x87 control word directly from the hardware. */
+static unsigned int
+read_x87_control(void)
+{
+	unsigned short control;
+
+	__asm__ volatile("fnstcw %0" : "=m"(control) : : "memory");
+
+	return (unsigned int)control;
+}
+
+/* Reads the x87 status word directly from the hardware. */
+static unsigned int
+read_x87_status(void)
+{
+	unsigned short status;
+
+	__asm__ volatile("fnstsw %0" : "=a"(status) : : "memory");
+
+	return (unsigned int)status;
+}
+
+/* Reads the SSE MXCSR directly from the hardware. */
+static unsigned int
+read_sse_mxcsr(void)
+{
+	unsigned int mxcsr;
+
+	__asm__ volatile("stmxcsr %0" : "=m"(mxcsr) : : "memory");
+
+	return mxcsr;
+}
+
+/* x87: clearing, saving, restoring and holding x87 flags and trap masks. */
+static void
+test_x87_environment(void)
+{
+	volatile long double lone = 1.0L;
+	volatile long double lzero = 0.0L;
+	volatile long double lthree = 3.0L;
+	volatile long double lquotient;
+	fenv_t saved;
+	fenv_t held;
+	fenv_t unmasked;
+	unsigned int fsw;
+	unsigned int fcw;
+	unsigned int mxcsr;
+
+	/* Raises divide-by-zero and inexact on the x87 unit alone. */
+	zed_fesetenv(FE_DFL_ENV);
+	lquotient = lone / lzero;
+	(void)lquotient;
+	lquotient = lone / lthree;
+	(void)lquotient;
+	check_int(zed_fetestexcept(ALL_EXCEPT), FE_DIVBYZERO | FE_INEXACT, "x87 two flags raised");
+
+	/* Lowering one flag on x87 clears only that flag and keeps the other. */
+	check_int(zed_feclearexcept(FE_DIVBYZERO), 0, "x87 clear divbyzero");
+	check_int(zed_fetestexcept(ALL_EXCEPT), FE_INEXACT, "x87 inexact remains after clear");
+	fsw = read_x87_status();
+	check_int((long)(fsw & 0x3fU), 0x20, "x87 status word keeps only PE");
+
+	/* Saves both x87 flags, clears with FE_DFL_ENV, and restores both x87 flags. */
+	zed_fesetenv(FE_DFL_ENV);
+	lquotient = lone / lzero;
+	(void)lquotient;
+	lquotient = lone / lthree;
+	(void)lquotient;
+	check_int(zed_fegetenv(&saved), 0, "x87 fegetenv");
+	check_int((long)(saved.__status_word & 0x3fU), 0x24, "x87 saved status word has ZE and PE");
+	check_int(zed_fesetenv(FE_DFL_ENV), 0, "x87 reset to default");
+	check_int(zed_fetestexcept(ALL_EXCEPT), 0, "x87 flags zero after default");
+	fsw = read_x87_status();
+	check_int((long)(fsw & 0x3fU), 0, "x87 status word zero after default");
+	check_int(zed_fesetenv(&saved), 0, "x87 fesetenv saved");
+	check_int(zed_fetestexcept(ALL_EXCEPT), FE_DIVBYZERO | FE_INEXACT, "x87 both flags restored");
+	fsw = read_x87_status();
+	check_int((long)(fsw & 0x3fU), 0x24, "x87 status word restored with ZE and PE");
+
+	/* feholdexcept lowers the x87 status word flags as well as SSE flags. */
+	zed_fesetenv(FE_DFL_ENV);
+	lquotient = lone / lzero;
+	(void)lquotient;
+	lquotient = lone / lthree;
+	(void)lquotient;
+	check_int(zed_feholdexcept(&held), 0, "x87 feholdexcept");
+	check_int(zed_fetestexcept(ALL_EXCEPT), 0, "x87 flags zero after hold");
+	fsw = read_x87_status();
+	check_int((long)(fsw & 0x3fU), 0, "x87 status word zero after hold");
+	check_int((long)(held.__status_word & 0x3fU), 0x24, "x87 held saved ZE and PE");
+
+	/* feholdexcept masks every trap in both MXCSR and FCW without triggering one. */
+	zed_fesetenv(FE_DFL_ENV);
+	check_int(zed_fegetenv(&unmasked), 0, "x87 get default for trap test");
+	unmasked.__control_word &= ~0x0001U;
+	unmasked.__mxcsr &= ~0x0080U;
+	check_int(zed_fesetenv(&unmasked), 0, "x87 install unmasked control words");
+	fcw = read_x87_control();
+	mxcsr = read_sse_mxcsr();
+	check_int((long)(fcw & 0x3fU), 0x3e, "x87 IM trap unmasked before hold");
+	check_int((long)(mxcsr & 0x1f80U), 0x1f00, "x87 MXCSR IM trap unmasked before hold");
+	check_int(zed_feholdexcept(&held), 0, "x87 feholdexcept masks traps");
+	fcw = read_x87_control();
+	mxcsr = read_sse_mxcsr();
+	check_int((long)(fcw & 0x3fU), 0x3f, "x87 FCW traps all masked after hold");
+	check_int((long)(mxcsr & 0x1f80U), 0x1f80, "x87 MXCSR traps all masked after hold");
+
+	/* Leaves the hardware in the default environment. */
+	check_int(zed_fesetenv(FE_DFL_ENV), 0, "x87 restore default after trap test");
+}
+
 /* The gate: a build that holds back the directed modes accepts only nearest. */
 static void
 test_gate(void)
@@ -469,6 +580,7 @@ main(void)
 	test_environment();
 	test_hold();
 	test_refusals();
+	test_x87_environment();
 	test_gate();
 
 	printf("checks: %d, failures: %d\n", checks, failed);
