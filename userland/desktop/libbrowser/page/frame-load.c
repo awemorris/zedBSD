@@ -2190,7 +2190,8 @@ frame_load_beside(
  * names one (the address of that document but for what follows "#"): nothing is
  * fetched and the document stays.  attribute says that target is the element's
  * attribute, not where a script in its child went.  *taken is 1 when it was
- * queued.  Returns 0 or ENOMEM.
+ * queued, or asked of the frame of another agent the element shows.  Returns 0
+ * or ENOMEM.
  */
 static int
 frame_load_fragment(
