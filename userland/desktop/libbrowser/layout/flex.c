@@ -338,8 +338,9 @@ flex_memo_state(
 	copy.reuse_float_entry = 0;
 	copy.rise = 0;
 
-	/* The widths kept of its content are a cache under its own key, whose places change with its use. */
+	/* The widths kept of its content are a cache under their own keys, whose places change with their use. */
 	memset(copy.max_content, 0, sizeof(copy.max_content));
+	memset(copy.min_content, 0, sizeof(copy.min_content));
 	copy.min_content_asked = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
@@ -965,17 +966,9 @@ flex_pack_box(
 		copy.y = 0;
 	}
 
-	/* What a box keeps of its intrinsic widths is a cache under its own key, so it may differ without the layout differing. */
+	/* What a box keeps of its intrinsic widths is a cache under its own keys, so it may differ without the layout differing. */
 	memset(copy.max_content, 0, sizeof(copy.max_content));
-	copy.min_content = 0;
-	copy.min_content_known = 0;
-	memset(copy.min_content_sizes, 0, sizeof(copy.min_content_sizes));
-	copy.min_content_sizing = 0;
-	copy.min_content_ratio = 0.0f;
-	copy.min_content_containing = 0;
-	copy.min_content_definite = 0;
-	copy.min_content_indefinite = 0;
-	copy.min_content_box = 0;
+	memset(copy.min_content, 0, sizeof(copy.min_content));
 	copy.min_content_asked = 0;
 
 	/*
@@ -1185,15 +1178,8 @@ flex_memo_out_take(
 	out->table_caption_top = child->table_caption_top;
 	out->table_caption_bottom = child->table_caption_bottom;
 	/* The narrowest width of the content only where this layout measured it: one that does not leaves the box's. */
-	out->min_content = child->min_content;
-	out->min_content_known = child->min_content_asked && child->min_content_known;
-	memcpy(out->min_content_sizes, child->min_content_sizes, sizeof(out->min_content_sizes));
-	out->min_content_sizing = child->min_content_sizing;
-	out->min_content_ratio = child->min_content_ratio;
-	out->min_content_containing = child->min_content_containing;
-	out->min_content_definite = child->min_content_definite;
-	out->min_content_indefinite = child->min_content_indefinite;
-	out->min_content_box = child->min_content_box;
+	out->min_content = child->min_content[0];
+	out->min_content.known = child->min_content_asked && child->min_content[0].known;
 	out->recorded = tree->cached && child->reuse_recorded;
 }
 
@@ -1217,17 +1203,9 @@ flex_memo_out_apply(
 	child->table_caption_bottom = out->table_caption_bottom;
 
 	/* The narrowest width the entry's layout measured; an entry that has none leaves what the box keeps. */
-	if (!out->min_content_known)
+	if (!out->min_content.known)
 		return;
-	child->min_content = out->min_content;
-	child->min_content_known = 1;
-	memcpy(child->min_content_sizes, out->min_content_sizes, sizeof(out->min_content_sizes));
-	child->min_content_sizing = out->min_content_sizing;
-	child->min_content_ratio = out->min_content_ratio;
-	child->min_content_containing = out->min_content_containing;
-	child->min_content_definite = out->min_content_definite;
-	child->min_content_indefinite = out->min_content_indefinite;
-	child->min_content_box = out->min_content_box;
+	child->min_content[0] = out->min_content;
 }
 
 /* Makes the margins across of an item that are auto come out as zero, and tells whether it changed one. */
@@ -1616,11 +1594,12 @@ flex_memo_answer_check(
 	    a->first_baseline == b->first_baseline && a->last_baseline == b->last_baseline && a->grid_content == b->grid_content &&
 	    a->control_baseline == b->control_baseline && a->has_baseline == b->has_baseline &&
 	    a->table_caption_top == b->table_caption_top && a->table_caption_bottom == b->table_caption_bottom &&
-	    (!a->min_content_known || (b->min_content_known && a->min_content == b->min_content && (!table || a->min_content_box == b->min_content_box))))
+	    (!a->min_content.known || (b->min_content.known && a->min_content.width == b->min_content.width &&
+	    (!table || a->min_content.box == b->min_content.box))))
 		return;
 	fprintf(stderr, "layout memo: an answer to a size query differs (%d by %d, base %d %d %u, narrowest %d %d %d; made %d by %d, base %d %d %u, narrowest %d %d %d)\n",
-	    a->width, a->height, a->first_baseline, a->last_baseline, a->baselines, a->min_content_known, a->min_content, a->min_content_box,
-	    b->width, b->height, b->first_baseline, b->last_baseline, b->baselines, b->min_content_known, b->min_content, b->min_content_box);
+	    a->width, a->height, a->first_baseline, a->last_baseline, a->baselines, a->min_content.known, a->min_content.width, a->min_content.box,
+	    b->width, b->height, b->first_baseline, b->last_baseline, b->baselines, b->min_content.known, b->min_content.width, b->min_content.box);
 	abort();
 }
 
@@ -3178,7 +3157,7 @@ flex_base_size(
 		error = layout_narrowest(tree, child, &least);
 		if (error != 0)
 			return error;
-		least = child->min_content_box;
+		least = child->min_content[0].box;
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			least += item->frame;
 		if (item->minimum < least - (own->box_sizing == CSS_BOX_SIZING_BORDER ? item->frame : 0))
