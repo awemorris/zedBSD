@@ -421,6 +421,49 @@ read as the start.
 
 Host test: `tests/calendar-item-host-test.sh`.
 
+### Waiting changes against the service
+
+A change that waits to be sent holds the new values of the fields it changes,
+`set`, and the values they had when it was made, `was`, each an object keyed by
+the field.  `core/compare.h` compares it with the event as the service has it
+now.  The fields, their values and when two values mean the same:
+
+| Field | Value | The same when |
+| --- | --- | --- |
+| `title`, `place` | A string; `""` for none. | The bytes are, without the spaces and tabs at both ends. |
+| `notes` | A string; `""` for none. | The bytes are, with CR LF read as LF and without the spaces and tabs at the ends of lines and the empty lines at the end. |
+| `when` | `{"start": time, "end": time}`, times as in an item. | Both ends are, as below. |
+| `rules` | An array of lines; `[]` for none. | The rules say the same, in any order, as below. |
+| `alarms` | An array of minutes, or `"default"` for the calendar's own; `[]` for none. | The minutes are, in any order and without repeats. |
+
+Text is not normalized otherwise: a service gives back the bytes it was sent.
+
+Two times are the same when both are whole days with the same date, or both
+have no zone and the same clock.  In zones known here the moment and the offset
+of the zone at that moment must be equal, whatever the names are.  With a zone
+nobody knows, both need the same moment and the same name.
+
+An `RRULE` line that is understood is written the one way, its weekdays and
+month days in order, after what it leaves out is filled in from the start of its
+own side: the weekday of a weekly rule, the day of a monthly one, the day and
+the month of a yearly one.  Other lines, and rules not understood, are the same
+only byte for byte.
+
+Each field of `set` is looked at by itself, in the order of the table:
+
+- The event has the new value: there is nothing to send for it.  This comes
+  first, so that a change that got through before its answer was lost is not
+  taken for a clash.
+- The event has the value of `was`: it is to be sent.
+- Anything else, also a field with no value in `was`: it clashes.
+
+`when` and `rules` changed together clash together.  One clash keeps the whole
+change back (`CE_CLASH`, with the names that clash); otherwise what is to be
+sent is given as `{"set", "was"}` (`CE_FREE`), and when nothing is, the change
+is done (`CE_DONE`).  The other members of a change are not looked at.
+
+Host test: `tests/calendar-compare-host-test.sh`.
+
 ## Languages
 
 Every text on the screen and in notifications comes from the `calendar`
