@@ -70,7 +70,7 @@ MUTATIONS = [
     ("S11", SYNC, "\t    object->dirty_pages == NULL &&\n",
      "",
      "a page stored into behind the pass is taken for given up"),
-    ("S12", SYNC, "\t\tobject->lost_error = first_error;\n",
+    ("S12", SYNC, "\t\tobject->lost_error = recorded_error;\n",
      "\t\tobject->lost_error = 0;\n",
      "a loss is not kept for the mapping"),
     ("S13", SYNC, "\tif (error == 0)\n\t\terror = lost;\n",
@@ -327,6 +327,12 @@ MUTATIONS = [
     ("S97", OBJECT, "if (record)\n\t\t\trecorded_error = error;",
      "recorded_error = error + (record & 0);",
      "an object kept after an unrecorded failure records it"),
+    ("S98", SYNC, "\tif (passes)\n\t\treturn;\n\n\t/* A kernel without the records",
+     "\tif (passes && 0)\n\t\treturn;\n\n\t/* A kernel without the records",
+     "record_failure records passing errors"),
+    ("S99", SYNC, "\t\tif (first_error == 0 || passes || unrecorded) {\n\t\t\trecorded_error = EIO;\n\t\t\tunrecorded = 0;\n\t\t}",
+     "\t\tif (0 && (first_error == 0 || passes || unrecorded)) {\n\t\t\trecorded_error = EIO;\n\t\t\tunrecorded = 0;\n\t\t}",
+     "a dropped dirty page under a passing error fails to record EIO"),
 ]
 
 bad = 0
