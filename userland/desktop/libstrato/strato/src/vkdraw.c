@@ -118,6 +118,14 @@ struct vkdraw_copy {
 };
 
 /*
+ * One descriptor pool and how many sets have been allocated from it this frame.
+ */
+struct vkdraw_pool {
+	VkDescriptorPool pool;
+	uint32_t used;
+};
+
+/*
  * Per-in-flight frame resources for 2D drawing.
  *
  * Each slot keeps its own CPU draw/vertex arrays, GPU vertex buffer, staging
@@ -148,7 +156,7 @@ struct vkdraw_frame {
 	uint32_t copy_count;
 	uint32_t copy_cap;
 
-	VkDescriptorPool *pools;
+	struct vkdraw_pool *pools;
 	uint32_t pool_count;
 	uint32_t pool_cap;
 	uint32_t pool_cursor;
@@ -874,9 +882,10 @@ vkdraw_begin(
 
 	/* Resets all descriptor pools owned by this slot so sets can be reused. */
 	for (i = 0U; i < frame->pool_count; i++) {
-		result = vkResetDescriptorPool(ctx->device, frame->pools[i], 0U);
+		result = vkResetDescriptorPool(ctx->device, frame->pools[i].pool, 0U);
 		if (result != VK_SUCCESS)
 			return EIO;
+		frame->pools[i].used = 0U;
 	}
 
 	/* Succeeded: the frame slot is clean for new draws. */
@@ -1391,8 +1400,8 @@ destroy_frame_slot(
 			vkFreeMemory(ctx->device, frame->staging_mem, NULL);
 
 		for (i = 0U; i < frame->pool_count; i++) {
-			if (frame->pools[i] != VK_NULL_HANDLE)
-				vkDestroyDescriptorPool(ctx->device, frame->pools[i], NULL);
+			if (frame->pools[i].pool != VK_NULL_HANDLE)
+				vkDestroyDescriptorPool(ctx->device, frame->pools[i].pool, NULL);
 		}
 	}
 
@@ -1666,25 +1675,26 @@ allocate_descriptor_set(
 	VkDescriptorSetAllocateInfo alloc;
 	VkDescriptorPoolSize pool_size;
 	VkDescriptorPoolCreateInfo pool_info;
-	VkDescriptorPool *grown;
+	struct vkdraw_pool *grown;
 	VkDescriptorPool new_pool;
 	uint32_t new_cap;
 	VkResult result;
 
-	/* Attempts allocation from existing pools starting at pool_cursor. */
+	/* Finds an existing pool with remaining capacity without exceeding Vulkan 1.0 limits. */
 	while (frame->pool_cursor < frame->pool_count) {
-		memset(&alloc, 0, sizeof(alloc));
-		alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-		alloc.descriptorPool = frame->pools[frame->pool_cursor];
-		alloc.descriptorSetCount = 1U;
-		alloc.pSetLayouts = &draw_state.set_layout;
-		result = vkAllocateDescriptorSets(ctx->device, &alloc, out_set);
-		if (result == VK_SUCCESS)
+		if (frame->pools[frame->pool_cursor].used < VKDRAW_POOL_SETS) {
+			memset(&alloc, 0, sizeof(alloc));
+			alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+			alloc.descriptorPool = frame->pools[frame->pool_cursor].pool;
+			alloc.descriptorSetCount = 1U;
+			alloc.pSetLayouts = &draw_state.set_layout;
+			result = vkAllocateDescriptorSets(ctx->device, &alloc, out_set);
+			if (result != VK_SUCCESS)
+				return EIO;
+
+			frame->pools[frame->pool_cursor].used++;
 			return 0;
-
-		if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
-			return EIO;
-
+		}
 		frame->pool_cursor++;
 	}
 
@@ -1711,7 +1721,8 @@ allocate_descriptor_set(
 	if (result != VK_SUCCESS)
 		return EIO;
 
-	frame->pools[frame->pool_count] = new_pool;
+	frame->pools[frame->pool_count].pool = new_pool;
+	frame->pools[frame->pool_count].used = 0U;
 	frame->pool_cursor = frame->pool_count;
 	frame->pool_count++;
 
@@ -1724,6 +1735,7 @@ allocate_descriptor_set(
 	if (result != VK_SUCCESS)
 		return EIO;
 
+	frame->pools[frame->pool_cursor].used++;
 	return 0;
 }
 
