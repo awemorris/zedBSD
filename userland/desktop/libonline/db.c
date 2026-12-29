@@ -9,16 +9,17 @@
  * Append-only durable key-value store (db.h).
  *
  * The file starts with two identical 16-byte header copies carrying the magic
- * "OLDB0001" and an 8-byte per-file random nonce.  Every commit appends one
- * frame whose CRC-32 covers the nonce, payload length, strictly increasing
- * serial number and payload bytes, then calls fsync before updating the
- * in-memory sorted key index.  Writer open checks the format version before
- * touching any file, refuses newer format versions with ENOTSUP, always
- * flushes the file and directory on a clean open, and persists damage across
- * reopens in "<path>.damaged" until ol_db_damage_done clears it.  Compaction
- * rewrites live keys in sorted order into "<path>.new" with a fresh nonce and
- * continuing serial numbers, flushes the new file, renames it over the
- * original, and flushes the directory.
+ * "OLDB0001" and an 8-byte per-file random nonce.  Every commit verifies the
+ * on-disk file size, appends one frame whose CRC-32 covers the nonce, payload
+ * length, strictly increasing serial number and payload bytes, then calls
+ * fsync before updating the in-memory sorted key index.  Writer open checks
+ * the format version before touching any file, refuses newer format versions
+ * with ENOTSUP, always flushes the file and directory on a clean open, and
+ * persists damage across reopens in "<path>.damaged" until ol_db_damage_done
+ * clears it.  Compaction re-verifies every existing frame's CRC before
+ * rewriting live keys in sorted order into "<path>.new" within the file size
+ * ceiling, flushes the new file, renames it over the original, and flushes
+ * the directory.
  */
 
 #include "userland/desktop/libonline/db.h"
@@ -230,12 +231,14 @@ static int db_validate_payload(const unsigned char *payload, size_t payload_len)
 static int db_decode_frame_into(const unsigned char *payload, size_t payload_len, uint64_t payload_offset, struct db_load_list *list);
 static int db_read_valid_frame(int fd, uint64_t pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t min_serial, uint32_t *payload_len_out, uint64_t *serial_out, unsigned char **buf_ptr, size_t *buf_cap);
 static int db_find_next_frame(int fd, uint64_t start_pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t min_serial, uint64_t *found_pos, uint32_t *payload_len_out, uint64_t *serial_out, unsigned char **buf_ptr, size_t *buf_cap);
+static int db_bad_tail_shows_more(int fd, uint64_t pos, uint64_t file_size, uint64_t prev_serial, int *more_out);
+static int db_verify_frames(int fd, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t expected_serial);
 static int db_build_index_from_list(struct db_load_list *list, struct db_entry **entries_out, size_t *count_out, uint64_t *live_bytes_out);
 static int db_merge_list_into_index(struct ol_db *db, struct db_load_list *list);
 static int db_choose_damaged_nonce(int fd, uint64_t file_size, const unsigned char header[DB_HEADER_LEN], unsigned char nonce_out[DB_NONCE_LEN], int *found_out);
 static int db_scan_reader(int fd, uint64_t start_pos, uint64_t file_size, const unsigned char nonce[DB_NONCE_LEN], uint64_t start_serial, struct db_load_list *list, uint64_t *end_pos_out, uint64_t *end_serial_out);
 static int db_backup_bad_file(const struct ol_db *db, int src_fd, uint64_t file_size, char **created_path_out);
-static void db_prune_bad_files(const struct ol_db *db);
+static void db_prune_bad_files(const struct ol_db *db, const char *keep_name);
 static int db_write_compacted(struct ol_db *db, int src_fd, struct db_entry *entries, size_t count, uint64_t start_serial, int write_empty_serial, int *new_fd_out, struct stat *new_st_out, unsigned char new_nonce_out[DB_NONCE_LEN], uint64_t *new_size_out, uint64_t *new_serial_out, uint64_t **new_offsets_out);
 static int db_compact_locked(struct ol_db *db);
 static int db_open_writer(struct ol_db *db, unsigned *damaged_out);
@@ -426,6 +429,7 @@ ol_db_refresh(
 	uint64_t file_size;
 	uint64_t new_offset;
 	uint64_t new_serial;
+	int had_header;
 	int stat_result;
 	int error;
 
@@ -481,13 +485,16 @@ ol_db_refresh(
 	    path_st.st_ino != db->ino ||
 	    file_size < db->read_offset ||
 	    db->has_header == 0) {
+		had_header = db->has_header;
 		error = db_refresh_reopen_locked(db);
 		if (error != 0) {
 			(void)pthread_rwlock_unlock(&db->lock);
 			return error;
 		}
-		if (changed != NULL)
-			*changed = 1U;
+		if (changed != NULL) {
+			if (had_header != 0 || db->has_header != 0)
+				*changed = 1U;
+		}
 		(void)pthread_rwlock_unlock(&db->lock);
 		return 0;
 	}
@@ -1026,6 +1033,7 @@ ol_db_commit(
 {
 	const struct db_batch_item **sorted;
 	const struct db_batch_item **uniq;
+	struct stat st;
 	uint64_t *rel_val_offsets;
 	char **new_keys;
 	struct db_entry *new_entries;
@@ -1044,6 +1052,7 @@ ol_db_commit(
 	uint64_t dead_bytes;
 	uint32_t crc;
 	int cmp;
+	int stat_result;
 	int trunc_result;
 	int sync_result;
 	int error;
@@ -1163,7 +1172,8 @@ ol_db_commit(
 
 	/* Checks the file size limit, trying compaction first if dead bytes exist. */
 	frame_size = DB_FRAME_HEADER_LEN + payload_len;
-	if ((uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
+	if (db->file_size >= OL_DB_FILE_MAX ||
+	    (uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
 		dead_bytes = 0U;
 		if (db->file_size > DB_HEADER_LEN + db->live_bytes)
 			dead_bytes = db->file_size - DB_HEADER_LEN - db->live_bytes;
@@ -1173,7 +1183,8 @@ ol_db_commit(
 			error = EIO;
 			goto fail;
 		}
-		if ((uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
+		if (db->file_size >= OL_DB_FILE_MAX ||
+		    (uint64_t)frame_size > OL_DB_FILE_MAX - db->file_size) {
 			error = ENOSPC;
 			goto fail;
 		}
@@ -1256,6 +1267,14 @@ ol_db_commit(
 	db_put32(frame_buf + 20U, 0U);
 	crc = db_frame_crc(db->nonce, frame_buf, frame_buf + DB_FRAME_HEADER_LEN, payload_len);
 	db_put32(frame_buf + 16U, crc);
+
+	/* Verifies the on-disk file size still matches before appending a frame. */
+	stat_result = fstat(db->fd, &st);
+	if (stat_result != 0 || st.st_size < 0 || (uint64_t)st.st_size != db->file_size) {
+		db->broken = 1;
+		error = EIO;
+		goto fail;
+	}
 
 	/* Appends the frame with pwrite; rolls back the file length on write failure. */
 	frame_offset = db->file_size;
@@ -2618,6 +2637,120 @@ db_find_next_frame(
 	return ENOENT;
 }
 
+/*
+ * Checks whether a corrupted frame at pos has a readable header whose declared
+ * end lies strictly before file_size, proving further frames followed it.
+ */
+static int
+db_bad_tail_shows_more(
+	int fd,
+	uint64_t pos,
+	uint64_t file_size,
+	uint64_t prev_serial,
+	int *more_out)
+{
+	unsigned char hdr[DB_FRAME_HEADER_LEN];
+	uint32_t magic;
+	uint32_t payload_len;
+	uint64_t serial;
+	uint32_t reserved;
+	uint64_t frame_end;
+	int error;
+
+	/* Defaults to false when fewer than 24 header bytes remain. */
+	*more_out = 0;
+	if (pos > file_size || file_size - pos < DB_FRAME_HEADER_LEN)
+		return 0;
+
+	/* Reads the candidate frame header at pos. */
+	error = db_pread_all(fd, hdr, DB_FRAME_HEADER_LEN, pos);
+	if (error != 0)
+		return error;
+
+	/* Requires a valid magic, zero reserved word, bounded length and next serial. */
+	magic = db_get32(hdr);
+	payload_len = db_get32(hdr + 4U);
+	serial = db_get64(hdr + 8U);
+	reserved = db_get32(hdr + 20U);
+	if (magic != DB_FRAME_MAGIC || reserved != 0U || payload_len > OL_DB_PAYLOAD_MAX)
+		return 0;
+	if (prev_serial == UINT64_MAX || serial != prev_serial + 1U)
+		return 0;
+
+	/* Sets *more_out when bytes remain past this frame's declared end. */
+	frame_end = pos + (uint64_t)DB_FRAME_HEADER_LEN + (uint64_t)payload_len;
+	if (frame_end < file_size)
+		*more_out = 1;
+
+	/* Succeeded: header inspection completed. */
+	return 0;
+}
+
+/*
+ * Re-verifies every frame from the header to file_size before compaction.
+ *
+ * Returns 0 when all frames match their nonce-keyed CRC-32 and end at
+ * file_size with expected_serial, ENOMEM on scratch allocation failure, or
+ * EBADMSG/errno if any frame or size check fails.
+ */
+static int
+db_verify_frames(
+	int fd,
+	uint64_t file_size,
+	const unsigned char nonce[DB_NONCE_LEN],
+	uint64_t expected_serial)
+{
+	struct stat st;
+	unsigned char *buf;
+	size_t buf_cap;
+	uint64_t pos;
+	uint64_t serial;
+	uint64_t frame_serial;
+	uint32_t payload_len;
+	int stat_result;
+	int error;
+
+	/* Confirms the on-disk file length still matches file_size. */
+	stat_result = fstat(fd, &st);
+	if (stat_result != 0)
+		return errno;
+	if (st.st_size < 0 || (uint64_t)st.st_size != file_size)
+		return EBADMSG;
+	if (file_size < DB_HEADER_LEN)
+		return EBADMSG;
+
+	/* Walks every frame in sequence and checks its CRC-32 and record layout. */
+	buf = NULL;
+	buf_cap = 0U;
+	pos = DB_HEADER_LEN;
+	serial = 0U;
+	while (pos < file_size) {
+		error = db_read_valid_frame(fd,
+					    pos,
+					    file_size,
+					    nonce,
+					    serial,
+					    &payload_len,
+					    &frame_serial,
+					    &buf,
+					    &buf_cap);
+		if (error != 0) {
+			free(buf);
+			return error;
+		}
+		serial = frame_serial;
+		pos += (uint64_t)DB_FRAME_HEADER_LEN + (uint64_t)payload_len;
+	}
+	free(buf);
+
+	/* Requires exact coverage up to file_size and the expected final serial. */
+	if (pos != file_size || serial != expected_serial)
+		return EBADMSG;
+
+	/* Succeeded: every frame on disk passed verification. */
+	return 0;
+}
+
 /* Sorts a load list once and builds the deduplicated live sorted index. */
 static int
 db_build_index_from_list(
@@ -3120,10 +3253,11 @@ db_backup_bad_file(
 	return 0;
 }
 
-/* Retains at most the three newest "<base>.bad-*" backups in the directory. */
+/* Retains keep_name (if present) and the two newest other "<base>.bad-*" backups. */
 static void
 db_prune_bad_files(
-	const struct ol_db *db)
+	const struct ol_db *db,
+	const char *keep_name)
 {
 	DIR *dir;
 	struct dirent *ent;
@@ -3138,8 +3272,12 @@ db_prune_bad_files(
 	size_t count;
 	size_t cap;
 	size_t i;
+	size_t other_kept;
+	size_t other_limit;
 	long long parsed_sec;
 	unsigned long parsed_sub;
+	int alloc_failed;
+	int keep_found;
 	int cmp;
 	int unlink_result;
 	int removed;
@@ -3161,6 +3299,7 @@ db_prune_bad_files(
 	list = NULL;
 	count = 0U;
 	cap = 0U;
+	alloc_failed = 0;
 	for (;;) {
 		ent = readdir(dir);
 		if (ent == NULL)
@@ -3174,13 +3313,17 @@ db_prune_bad_files(
 			else
 				cap *= 2U;
 			grown = realloc(list, cap * sizeof(*grown));
-			if (grown == NULL)
+			if (grown == NULL) {
+				alloc_failed = 1;
 				break;
+			}
 			list = grown;
 		}
 		list[count].name = strdup(ent->d_name);
-		if (list[count].name == NULL)
+		if (list[count].name == NULL) {
+			alloc_failed = 1;
 			break;
+		}
 		errno = 0;
 		parsed_sec = strtoll(ent->d_name + prefix_len, &end_ptr, 10);
 		if (errno != 0 || end_ptr == ent->d_name + prefix_len)
@@ -3199,11 +3342,34 @@ db_prune_bad_files(
 	(void)closedir(dir);
 	free(prefix);
 
-	/* Unlinks any backups beyond the newest three. */
+	/* Unlinks excess backups while always preserving keep_name. */
 	removed = 0;
-	if (count > DB_BAD_KEEP_MAX) {
+	if (alloc_failed == 0 && count > DB_BAD_KEEP_MAX) {
 		qsort(list, count, sizeof(*list), db_bad_entry_cmp);
-		for (i = DB_BAD_KEEP_MAX; i < count; i++) {
+		keep_found = 0;
+		if (keep_name != NULL) {
+			for (i = 0U; i < count; i++) {
+				cmp = strcmp(list[i].name, keep_name);
+				if (cmp == 0) {
+					keep_found = 1;
+					break;
+				}
+			}
+		}
+		other_limit = DB_BAD_KEEP_MAX;
+		if (keep_found != 0)
+			other_limit = DB_BAD_KEEP_MAX - 1U;
+		other_kept = 0U;
+		for (i = 0U; i < count; i++) {
+			if (keep_found != 0) {
+				cmp = strcmp(list[i].name, keep_name);
+				if (cmp == 0)
+					continue;
+			}
+			if (other_kept < other_limit) {
+				other_kept++;
+				continue;
+			}
 			path_len = strlen(db->dir_path) + 1U + strlen(list[i].name) + 1U;
 			full_path = malloc(path_len);
 			if (full_path != NULL) {
@@ -3308,6 +3474,12 @@ db_write_compacted(
 		goto fail;
 	}
 
+	/* Enforces the file size limit before writing the header. */
+	if (DB_HEADER_LEN > OL_DB_FILE_MAX) {
+		error = ENOSPC;
+		goto fail;
+	}
+
 	/* Writes the duplicated 32-byte header at offset 0. */
 	db_build_header(header, new_nonce_out);
 	error = db_pwrite_all(new_fd, header, DB_HEADER_LEN, 0U);
@@ -3331,6 +3503,13 @@ db_write_compacted(
 				break;
 			payload_len += rec_size;
 			frame_end++;
+		}
+
+		/* Refuses to write a compacted file that exceeds OL_DB_FILE_MAX. */
+		if (file_pos >= OL_DB_FILE_MAX ||
+		    (uint64_t)(DB_FRAME_HEADER_LEN + payload_len) > OL_DB_FILE_MAX - file_pos) {
+			error = ENOSPC;
+			goto fail;
 		}
 
 		/* Ensures the scratch buffer holds the complete frame. */
@@ -3390,6 +3569,11 @@ db_write_compacted(
 
 	/* Preserves monotonic serial progression when all live entries were deleted. */
 	if (count == 0U && write_empty_serial != 0 && serial > 0U) {
+		if (file_pos >= OL_DB_FILE_MAX ||
+		    (uint64_t)DB_FRAME_HEADER_LEN > OL_DB_FILE_MAX - file_pos) {
+			error = ENOSPC;
+			goto fail;
+		}
 		serial++;
 		db_put32(empty_frame, DB_FRAME_MAGIC);
 		db_put32(empty_frame + 4U, 0U);
@@ -3484,6 +3668,17 @@ db_compact_locked(
 	int new_fd;
 	int error;
 
+	/* Re-verifies every existing frame's CRC before rewriting the live table. */
+	error = db_verify_frames(db->fd, db->file_size, db->nonce, db->serial);
+	if (error == ENOMEM) {
+		db->compact_retry_at = db->file_size + DB_COMPACT_MIN_SIZE;
+		return ENOMEM;
+	}
+	if (error != 0) {
+		db->broken = 1;
+		return EIO;
+	}
+
 	/* Rewrites live entries into "<path>.new" and swaps it into place. */
 	new_fd = -1;
 	new_offsets = NULL;
@@ -3556,6 +3751,7 @@ db_open_writer(
 	unsigned char *buf;
 	char *new_path;
 	char *bad_path;
+	const char *keep_base;
 	size_t buf_cap;
 	size_t head_len;
 	size_t entry_count;
@@ -3582,6 +3778,7 @@ db_open_writer(
 	int cmp_copy;
 	int is_prefix;
 	int all_zero;
+	int tail_more;
 	int stat_result;
 	int trunc_result;
 	int sync_result;
@@ -3731,9 +3928,14 @@ db_open_writer(
 			(void)close(fd);
 			return error;
 		}
-		free(bad_path);
+		keep_base = strrchr(bad_path, '/');
+		if (keep_base != NULL)
+			keep_base++;
+		else
+			keep_base = bad_path;
 		(void)close(fd);
-		db_prune_bad_files(db);
+		db_prune_bad_files(db, keep_base);
+		free(bad_path);
 		db->fd = new_fd;
 		db->dev = new_st.st_dev;
 		db->ino = new_st.st_ino;
@@ -3813,8 +4015,25 @@ db_open_writer(
 						   &frame_serial,
 						   &buf,
 						   &buf_cap);
-			if (error == ENOENT)
+			if (error == ENOENT) {
+				if (found_corruption == 0) {
+					tail_more = 0;
+					error = db_bad_tail_shows_more(fd,
+								       pos,
+								       file_size,
+								       last_serial,
+								       &tail_more);
+					if (error != 0) {
+						free(buf);
+						db_load_list_free(&list);
+						(void)close(fd);
+						return error;
+					}
+					if (tail_more != 0)
+						found_corruption = 1;
+				}
 				break;
+			}
 			if (error != 0) {
 				free(buf);
 				db_load_list_free(&list);
@@ -3931,14 +4150,19 @@ db_open_writer(
 		(void)close(fd);
 		return error;
 	}
-	free(bad_path);
+	keep_base = strrchr(bad_path, '/');
+	if (keep_base != NULL)
+		keep_base++;
+	else
+		keep_base = bad_path;
 
 	/* Updates entry value offsets to point into the freshly written file. */
 	for (i = 0U; i < entry_count; i++)
 		entries[i].val_offset = new_offsets[i];
 	free(new_offsets);
 	(void)close(fd);
-	db_prune_bad_files(db);
+	db_prune_bad_files(db, keep_base);
+	free(bad_path);
 
 	/* Publishes the repaired state and signals damage to the caller. */
 	db->fd = new_fd;
