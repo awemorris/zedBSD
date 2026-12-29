@@ -523,7 +523,7 @@ struct bind_window;
 /*
  * A message's value written out of its heap (bind/remote.c), for a window
  * of another agent: a list of plain items (undefined, null, booleans,
- * numbers and strings), which that window's heap reads back.
+ * numbers, strings and pictures), which that window's heap reads back.
  */
 enum bind_tape_type {
 	BIND_TAPE_UNDEFINED,
@@ -531,13 +531,22 @@ enum bind_tape_type {
 	BIND_TAPE_FALSE,
 	BIND_TAPE_TRUE,
 	BIND_TAPE_NUMBER,
-	BIND_TAPE_STRING
+	BIND_TAPE_STRING,
+	/* An ImageBitmap: its picture, held by the item, and whether it may be read. */
+	BIND_TAPE_BITMAP,
+	/* An OffscreenCanvas without a context: its size. */
+	BIND_TAPE_OFFSCREEN
 };
+struct img_bitmap;
 struct bind_tape_item {
 	int type;
 	double number;
 	uint16_t *units;
 	size_t length;
+	struct img_bitmap *bitmap;
+	int origin_clean;
+	uint64_t width;
+	uint64_t height;
 };
 struct bind_tape {
 	struct wb_vector items;

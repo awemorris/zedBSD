@@ -85,6 +85,8 @@
   native.workerHooks({
     scope: function (id) {
       workerScopePort = portAdopt(id);
+      // A worker's global has the font face set of its (unshown) document, which the worker's text is drawn with.
+      windowValue('fonts', g.document.fonts);
       stateOf(workerScopePort).sink = {
         message: function (data, ports) { workerMessage(g, data, ports); },
         failed: function () { workerMessageError(g); },

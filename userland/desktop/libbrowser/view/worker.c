@@ -1615,6 +1615,9 @@ worker_publish(
 	int preparing;
 	int watched;
 
+	/* A worker lays nothing out, so the fonts' ready is looked at here (its next turn settles it). */
+	page_fonts_check(worker->page);
+
 	/* The next timer, and the requests and scripts on their way. */
 	deadline = worker_deadline(worker);
 	requests = net_loader_client_pending(worker->client);

@@ -3686,8 +3686,7 @@ page_layout_run(
 	}
 	if (gated) {
 		/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-		if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-			page->fonts_ready_due = 1;
+		page_fonts_check(page);
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_generation = page->laid_out_generation;
@@ -3827,8 +3826,7 @@ page_layout_run(
 		goto cleanup;
 
 	/* Every sheet and font is in: document.fonts.ready is resolved at the page's next turn (it may run a script). */
-	if (!page->document->fonts_settled && !page_sheets_pending(page) && !page_fonts_pending(page))
-		page->fonts_ready_due = 1;
+	page_fonts_check(page);
 
 	/* The old layout is no longer needed. */
 	if (page->previous_laid_out) {

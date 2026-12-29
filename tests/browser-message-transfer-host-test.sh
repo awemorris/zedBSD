@@ -110,7 +110,7 @@ function run(kind, name) {
     document.body.append(f);
   }
 }
-// A Worker is of another heap: what the copy cannot carry is still a DataCloneError there.
+// A Worker is of another heap: an ImageBitmap is copied to it, and what a copy cannot carry (an unlisted OffscreenCanvas, a key, a stream) is still a DataCloneError there.
 function worker() {
   var url = URL.createObjectURL(new Blob(['onmessage = function (e) { postMessage(e.data.b.byteLength); };'], { type: 'text/javascript' }));
   var w = new Worker(url), answers = {}, lines = [];
@@ -172,11 +172,11 @@ EOT
 done
 cat >> "$work/want.txt" <<'EOT'
 CASE worker plain | 0
-CASE worker bitmap | DataCloneError 4
+CASE worker bitmap | 0
 CASE worker canvas | DataCloneError 4
 CASE worker key | DataCloneError 4
 CASE worker stream | DataCloneError 4
-CASE worker answers | 4
+CASE worker answers | 4,4
 CASE end
 EOT
 

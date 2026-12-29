@@ -1051,9 +1051,6 @@ static int environment_outer_size(struct vm_realm *realm, vm_value this_value, c
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
-static int environment_clone_transfer_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_clone_transfer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_clone_transfer_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Marks observer state retained by a window rather than by permanent roots.
@@ -2280,8 +2277,8 @@ environment_clone_detached(
 }
 
 /* transferKind(value): what transferable platform object a value is, as environment_structured_clone's comment numbers them. */
-static int
-environment_clone_transfer_kind(
+int
+bind_clone_transfer_kind(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2321,8 +2318,8 @@ environment_clone_transfer_kind(
 }
 
 /* transferCopy(value): the clone of an ImageBitmap (its picture again) or of an OffscreenCanvas (a new one of its size). */
-static int
-environment_clone_transfer_copy(
+int
+bind_clone_transfer_copy(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2364,8 +2361,8 @@ environment_clone_transfer_copy(
 }
 
 /* transferDetach(value): a transferred ImageBitmap has no picture and a transferred OffscreenCanvas no size. */
-static int
-environment_clone_transfer_detach(
+int
+bind_clone_transfer_detach(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2500,9 +2497,9 @@ environment_install_structured_clone(
 	} natives[] = {
 		{ "detach", 1, environment_clone_detach },
 		{ "detached", 1, environment_clone_detached },
-		{ "transferKind", 1, environment_clone_transfer_kind },
-		{ "transferCopy", 1, environment_clone_transfer_copy },
-		{ "transferDetach", 1, environment_clone_transfer_detach },
+		{ "transferKind", 1, bind_clone_transfer_kind },
+		{ "transferCopy", 1, bind_clone_transfer_copy },
+		{ "transferDetach", 1, bind_clone_transfer_detach },
 		{ "brand", 1, bind_clone_brand },
 		{ "platform", 1, bind_clone_platform },
 		{ "readRect", 1, bind_clone_read_rect },
