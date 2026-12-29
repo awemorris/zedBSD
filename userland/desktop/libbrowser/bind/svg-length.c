@@ -165,6 +165,7 @@ static const struct bind_operation svg_geometry_operations[] = {
 	{ "getTotalLength", 0, bind_svg_get_total_length },
 	{ "getPointAtLength", 1, bind_svg_get_point_at_length },
 	{ "isPointInFill", 0, bind_svg_is_point_in_fill },
+	{ "isPointInStroke", 0, bind_svg_is_point_in_stroke },
 	{ NULL, 0, NULL }
 };
 

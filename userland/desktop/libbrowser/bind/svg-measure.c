@@ -19,6 +19,7 @@
 #include "svg/svg-pathdata.h"
 #include "svg/svg-shape.h"
 #include "svg/svg-values.h"
+#include "vector/vec-stroke.h"
 
 #include <errno.h>
 #include <float.h>
@@ -44,12 +45,16 @@ enum svg_measure_geometry {
 };
 
 static int svg_measure_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
-static int svg_measure_hit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *refused, vm_value *result);
+static int svg_measure_hit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *refused, int stroked, vm_value *result);
 static int svg_measure_point(struct vm_realm *realm, const char *refused, const vm_value *args, unsigned count, double *x, double *y);
 static int svg_measure_member(struct vm_realm *realm, vm_value dictionary, const char *name, double *number);
 static int svg_measure_shown(struct dom_element *element, struct css_style *style, int *shown);
 static struct dom_node *svg_measure_above(const struct dom_node *node);
 static int svg_measure_covers(const struct vec_lines *lines, float x, float y, int evenodd);
+static int svg_measure_stroke(struct vm_realm *realm, struct dom_element *element, const struct css_style *style, const struct vec_path *path, const struct vec_lines *lines, struct vec_lines *pieces);
+static float svg_measure_stroke_length(const struct css_length *length, float zoom, float percent);
+static int svg_measure_dash_scale(struct dom_element *element, const struct vec_lines *lines, float *scale);
+static int svg_measure_tolerance(const struct vec_path *path, float *tolerance);
 static int svg_measure_shape(struct vm_realm *realm, vm_value this_value, struct vec_path *path, struct vec_lines *lines);
 static int svg_measure_text(struct dom_element *element, const char *attribute, struct wb_buffer *text, int *present);
 static int svg_measure_data(struct dom_element *element, struct vec_path *path);
@@ -119,9 +124,6 @@ bind_svg_measure_lines(
 	struct vec_lines *lines)
 {
 	struct vec_path_view view;
-	struct vec_rect bounds;
-	float extent;
-	float height;
 	float tolerance;
 	int error;
 
@@ -131,18 +133,9 @@ bind_svg_measure_lines(
 		return 0;
 
 	/* The tolerance for the path's size. */
-	error = vec_path_bounds(&view, &bounds);
+	error = svg_measure_tolerance(path, &tolerance);
 	if (error != 0)
 		return error;
-	extent = bounds.right - bounds.left;
-	height = bounds.bottom - bounds.top;
-	if (height > extent)
-		extent = height;
-	tolerance = extent / SVG_MEASURE_TOLERANCE_PARTS;
-	if (tolerance < VEC_TOLERANCE_MIN)
-		tolerance = VEC_TOLERANCE_MIN;
-	if (tolerance > SVG_MEASURE_TOLERANCE_MAX)
-		tolerance = SVG_MEASURE_TOLERANCE_MAX;
 
 	/* The curves cut into straight lines; too many leave none. */
 	error = vec_flatten(&view, NULL, tolerance, lines);
@@ -311,7 +304,24 @@ bind_svg_is_point_in_fill(
 
 	error = svg_measure_hit(realm, this_value, args, count,
 	    "Failed to execute 'isPointInFill' on 'SVGGeometryElement': The provided value is not of type 'DOMPointInit'.",
-	    result);
+	    0, result);
+	return error;
+}
+
+/* isPointInStroke(point): whether the point is inside the shape's stroke, as wide, capped, joined and dashed as it is. */
+int
+bind_svg_is_point_in_stroke(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	error = svg_measure_hit(realm, this_value, args, count,
+	    "Failed to execute 'isPointInStroke' on 'SVGGeometryElement': The provided value is not of type 'DOMPointInit'.",
+	    1, result);
 	return error;
 }
 
@@ -395,9 +405,10 @@ svg_measure_shape(
 }
 
 /*
- * Answers isPointInFill for the point its argument names: false for a point
- * that is not finite, or for an element that is not shown.  refused is the
- * TypeError's message for an argument that is no point.
+ * Answers isPointInFill (stroked 0) or isPointInStroke (stroked 1) for the
+ * point its argument names: false for a point that is not finite, or for an
+ * element that is not shown.  refused is the TypeError's message for an
+ * argument that is no point.
  */
 static int
 svg_measure_hit(
@@ -406,12 +417,14 @@ svg_measure_hit(
 	const vm_value *args,
 	unsigned count,
 	const char *refused,
+	int stroked,
 	vm_value *result)
 {
 	struct dom_element *element;
 	struct css_style *style;
 	struct vec_path path;
 	struct vec_lines lines;
+	struct vec_lines pieces;
 	double x;
 	double y;
 	int finite;
@@ -431,6 +444,7 @@ svg_measure_hit(
 	vm_pin_argument(realm->heap, &this_value);
 	vec_path_init(&path);
 	vec_lines_init(&lines);
+	vec_lines_init(&pieces);
 	style = NULL;
 	inside = 0;
 	x = 0;
@@ -452,15 +466,21 @@ svg_measure_hit(
 	if (error == 0 && finite)
 		error = svg_measure_shown(element, style, &shown);
 
-	/* The lines of the path, and whether they cover the point. */
+	/* The lines of the path, and whether they, or their stroke's pieces, cover the point. */
 	if (error == 0 && shown)
 		error = svg_measure_shape(realm, this_value, &path, &lines);
-	if (error == 0 && shown)
+	if (error == 0 && shown && stroked) {
+		error = svg_measure_stroke(realm, element, style, &path, &lines, &pieces);
+		if (error == 0)
+			inside = svg_measure_covers(&pieces, (float)x, (float)y, 0);
+	} else if (error == 0 && shown) {
 		inside = svg_measure_covers(&lines, (float)x, (float)y, style->fill_rule != 0);
+	}
 	if (error == 0)
 		*result = vm_value_boolean(inside);
 
 	free(style);
+	vec_lines_release(&pieces);
 	vec_lines_release(&lines);
 	vec_path_release(&path);
 	return vm_pin_return(realm->heap, mark, error);
@@ -661,6 +681,210 @@ svg_measure_covers(
 	if (evenodd)
 		return (crossings & 1) != 0;
 	return winding != 0;
+}
+
+/*
+ * Makes the shape of the stroke the element's computed style draws along the
+ * lines of its path in pieces, which is empty; it stays empty when the stroke
+ * has no width.
+ */
+static int
+svg_measure_stroke(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const struct css_style *style,
+	const struct vec_path *path,
+	const struct vec_lines *lines,
+	struct vec_lines *pieces)
+{
+	struct vec_stroke_style stroke;
+	float dashes[VEC_DASHES_MAX];
+	double one;
+	float percent;
+	float zoom;
+	float total;
+	size_t index;
+	size_t limit;
+	int error;
+
+	/* A path of no lines has no stroke. */
+	if (lines->contour_count == 0)
+		return 0;
+
+	/* What one percent is, of the viewport's normalized diagonal; the computed lengths are under the zoom. */
+	one = 0;
+	error = bind_svg_length_basis(realm, element, "stroke-width", SVG_LENGTH_BASIS_VIEWPORT, &one);
+	if (error != 0)
+		return error;
+	percent = (float)one;
+	zoom = style->zoom_eff;
+	if (!(zoom > 0.0f))
+		zoom = 1.0f;
+
+	/* The width: a stroke of none covers nothing. */
+	memset(&stroke, 0, sizeof(stroke));
+	stroke.width = svg_measure_stroke_length(&style->stroke_width, zoom, percent);
+	if (!(stroke.width > 0.0f) || !isfinite(stroke.width))
+		return 0;
+
+	/* The ends of the open lines and the dashes. */
+	stroke.cap = VEC_CAP_BUTT;
+	if (style->stroke_linecap == 1)
+		stroke.cap = VEC_CAP_ROUND;
+	else if (style->stroke_linecap == 2)
+		stroke.cap = VEC_CAP_SQUARE;
+
+	/* The corners. */
+	stroke.join = VEC_JOIN_MITER;
+	if (style->stroke_linejoin == 1)
+		stroke.join = VEC_JOIN_ROUND;
+	else if (style->stroke_linejoin == 2)
+		stroke.join = VEC_JOIN_BEVEL;
+
+	/* The miter limit, at least 1 and finite. */
+	stroke.miter_limit = style->stroke_miterlimit;
+	if (!(stroke.miter_limit >= 1.0f))
+		stroke.miter_limit = 1.0f;
+	if (stroke.miter_limit > FLT_MAX)
+		stroke.miter_limit = FLT_MAX;
+
+	/* The dashes; a pattern of no length, or of one a float does not hold, is none. */
+	limit = style->stroke_dash_count;
+	if (style->stroke_dashes == NULL)
+		limit = 0;
+	if (limit > VEC_DASHES_MAX)
+		limit = VEC_DASHES_MAX;
+	total = 0.0f;
+	for (index = 0; index < limit; index++) {
+		dashes[index] = svg_measure_stroke_length(&style->stroke_dashes[index], zoom, percent);
+		total += dashes[index];
+	}
+	if (total > 0.0f && isfinite(total)) {
+		stroke.dashes = dashes;
+		stroke.dash_count = limit;
+	}
+	stroke.dash_offset = svg_measure_stroke_length(&style->stroke_dashoffset, zoom, percent);
+	if (!isfinite(stroke.dash_offset))
+		stroke.dash_offset = 0.0f;
+
+	/* A pathLength tells the dashes in the author's lengths; the arcs are as close as the lines. */
+	error = svg_measure_dash_scale(element, lines, &stroke.dash_scale);
+	if (error != 0)
+		return error;
+	error = svg_measure_tolerance(path, &stroke.tolerance);
+	if (error != 0)
+		return error;
+
+	/* The stroke's shape; one too large to hold covers nothing, as it is not drawn. */
+	error = vec_stroke(lines, &stroke, NULL, pieces);
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded: the pieces, or none. */
+	return 0;
+}
+
+/* Gives a computed length of a stroke in user units; percent is what one percent is. */
+static float
+svg_measure_stroke_length(
+	const struct css_length *length,
+	float zoom,
+	float percent)
+{
+	/* Pixels are under the zoom; a percentage is of the viewport. */
+	if (length->unit == CSS_UNIT_PX)
+		return length->value / zoom;
+	if (length->unit == CSS_UNIT_PERCENT)
+		return length->value * percent;
+
+	/* Succeeded: no other unit is a stroke's length. */
+	return 0.0f;
+}
+
+/*
+ * Gives the factor from the dash lengths the author wrote to the path's own:
+ * the path's length over a positive pathLength, else 1.
+ */
+static int
+svg_measure_dash_scale(
+	struct dom_element *element,
+	const struct vec_lines *lines,
+	float *scale)
+{
+	struct wb_buffer text;
+	const char *data;
+	double total;
+	float authored;
+	float ratio;
+	size_t count;
+	int present;
+	int error;
+
+	/* The one number of the pathLength attribute. */
+	*scale = 1.0f;
+	wb_buffer_init(&text);
+	present = 0;
+	count = 0;
+	authored = 0.0f;
+	error = svg_measure_text(element, "pathLength", &text, &present);
+	if (error == 0 && present) {
+		data = wb_buffer_string(&text);
+		error = svg_parse_numbers(data, &authored, 1U, &count);
+		if (error == EINVAL || error == ENOBUFS) {
+			count = 0;
+			error = 0;
+		}
+	}
+	wb_buffer_release(&text);
+	if (error != 0)
+		return error;
+	if (count != 1 || !(authored > 0.0f))
+		return 0;
+
+	/* The path's length in the author's units. */
+	total = svg_measure_total(lines);
+	ratio = (float)(total / authored);
+	if (ratio > 0.0f && isfinite(ratio))
+		*scale = ratio;
+
+	/* Succeeded: the factor. */
+	return 0;
+}
+
+/*
+ * Gives the distance the lines of a path, which has points, may be off by: a
+ * ten thousandth of its longest side, and no more than the largest.
+ */
+static int
+svg_measure_tolerance(
+	const struct vec_path *path,
+	float *tolerance)
+{
+	struct vec_path_view view;
+	struct vec_rect bounds;
+	float extent;
+	float height;
+	int error;
+
+	/* The longest side of the path's bounds. */
+	vec_path_view_of(path, &view);
+	error = vec_path_bounds(&view, &bounds);
+	if (error != 0)
+		return error;
+	extent = bounds.right - bounds.left;
+	height = bounds.bottom - bounds.top;
+	if (height > extent)
+		extent = height;
+
+	/* A part of it, within the limits. */
+	*tolerance = extent / SVG_MEASURE_TOLERANCE_PARTS;
+	if (*tolerance < VEC_TOLERANCE_MIN)
+		*tolerance = VEC_TOLERANCE_MIN;
+	if (*tolerance > SVG_MEASURE_TOLERANCE_MAX)
+		*tolerance = SVG_MEASURE_TOLERANCE_MAX;
+
+	/* Succeeded: the tolerance. */
+	return 0;
 }
 
 /* Appends an attribute's text as UTF-8 to text, which is empty; *present is 0 when the element has no such attribute. */
