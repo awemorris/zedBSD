@@ -127,7 +127,11 @@ int ed_shell_command(struct ed_editor *editor, const char *raw);
 int ed_execute_command(struct ed_editor *editor, struct ed_input *input, char *line, int *quit);
 int ed_global_command(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int invert, int *quit);
 int ed_global_interactive(struct ed_editor *editor, struct ed_input *input, struct ed_range range, const char *command, int invert, int *quit);
+void ed_save_hup(const struct ed_editor *editor);
+void ed_install_signals(void);
+void ed_restore_default_signals(void);
 int ed_interrupted(void);
+int ed_hungup(void);
 
 long ed_input_line(struct ed_input *input, char **line, size_t *capacity);
 int ed_editor_fail(struct ed_editor *editor, const char *message);

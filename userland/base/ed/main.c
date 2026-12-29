@@ -36,6 +36,76 @@ static int read_input_lines(struct ed_editor *editor, struct ed_input *input, si
 static int print_line_escaped(const char *text, size_t length);
 static int print_line_number(const struct ed_editor *editor, const struct ed_range *range);
 static int join_lines(struct ed_editor *editor, size_t first, size_t last);
+static void handle_sigint(int signo);
+static void handle_sighup(int signo);
+
+/*
+ * Async-signal-safe flag set by SIGINT handler.
+ * Cleared in the command loop when handling the interrupt.
+ */
+static volatile sig_atomic_t ed_sigint_flag;
+
+/*
+ * Async-signal-safe flag set by SIGHUP and SIGTERM handlers.
+ * Checked in the command and input loops to save ed.hup and exit.
+ */
+static volatile sig_atomic_t ed_sighup_flag;
+
+/* Records a pending SIGINT without performing unsafe work in the handler. */
+static void
+handle_sigint(
+	int signo)
+{
+	(void)signo;
+	ed_sigint_flag = 1;
+}
+
+/* Records a pending SIGHUP or SIGTERM without performing unsafe work. */
+static void
+handle_sighup(
+	int signo)
+{
+	(void)signo;
+	ed_sighup_flag = 1;
+}
+
+/*
+ * Installs ed's signal handlers without SA_RESTART so reads return EINTR.
+ */
+void
+ed_install_signals(
+	void)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = handle_sigint;
+	(void)sigaction(SIGINT, &sa, NULL);
+
+	sa.sa_handler = handle_sighup;
+	(void)sigaction(SIGHUP, &sa, NULL);
+	(void)sigaction(SIGTERM, &sa, NULL);
+
+	sa.sa_handler = SIG_IGN;
+	(void)sigaction(SIGQUIT, &sa, NULL);
+}
+
+/*
+ * Restores default signal dispositions before spawning a child process.
+ */
+void
+ed_restore_default_signals(
+	void)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_DFL;
+	(void)sigaction(SIGINT, &sa, NULL);
+	(void)sigaction(SIGQUIT, &sa, NULL);
+	(void)sigaction(SIGHUP, &sa, NULL);
+	(void)sigaction(SIGTERM, &sa, NULL);
+}
 
 /*
  * Reports whether an interactive interrupt signal is pending.
@@ -44,6 +114,24 @@ int
 ed_interrupted(
 	void)
 {
+	if (ed_sigint_flag != 0)
+		return 1;
+
+	/* Reports no pending interrupt signal. */
+	return 0;
+}
+
+/*
+ * Reports whether a hangup or termination signal is pending.
+ */
+int
+ed_hungup(
+	void)
+{
+	if (ed_sighup_flag != 0)
+		return 1;
+
+	/* Reports no pending hangup or termination signal. */
 	return 0;
 }
 
@@ -208,6 +296,7 @@ main(
 
 	/* Characters are those of the locale of the environment. */
 	(void)setlocale(LC_ALL, "");
+	ed_install_signals();
 
 	initial = NULL;
 	index = 1;
@@ -301,10 +390,23 @@ editor_loop(
 
 	line = NULL;
 	capacity = 0;
+	length = 0;
 	quit = 0;
 
-	/* Reads and executes command lines until quit or end of input. */
+	/* Reads and executes command lines until quit, signal, or end of input. */
 	while (!quit) {
+		if (ed_sighup_flag) {
+			ed_save_hup(editor);
+			editor->error = 1;
+			break;
+		}
+		if (ed_sigint_flag) {
+			ed_sigint_flag = 0;
+			fputs("\n?\n", stdout);
+			fflush(stdout);
+			editor->error = 1;
+		}
+
 		/* Writes the command prompt when enabled. */
 		if (editor->prompt_enabled && editor->prompt != NULL) {
 			fputs(editor->prompt, stdout);
@@ -312,8 +414,28 @@ editor_loop(
 		}
 		length = ed_input_line(input, &line, &capacity);
 
-		/* Stops on EOF or read error, warning once if modified at EOF. */
+		if (ed_sighup_flag) {
+			ed_save_hup(editor);
+			editor->error = 1;
+			break;
+		}
+		if (ed_sigint_flag) {
+			ed_sigint_flag = 0;
+			if (input->stream != NULL)
+				clearerr(input->stream);
+			fputs("\n?\n", stdout);
+			fflush(stdout);
+			editor->error = 1;
+			continue;
+		}
+
+		/* Stops on EOF or read error, retrying on EINTR and warning if modified at EOF. */
 		if (length <= 0) {
+			if (length < 0 && errno == EINTR) {
+				if (input->stream != NULL)
+					clearerr(input->stream);
+				continue;
+			}
 			if (length == 0 && editor->modified) {
 				(void)ed_editor_fail(editor, "warning: file modified");
 				editor_report_error(editor);
@@ -325,17 +447,38 @@ editor_loop(
 		if (line[length - 1] == '\n')
 			line[--length] = '\0';
 
-		/* Executes the command and reports any failure. */
+		/* Executes the command and handles any signal or error. */
 		if (ed_execute_command(editor, input, line, &quit) != 0) {
+			if (ed_sighup_flag) {
+				ed_save_hup(editor);
+				editor->error = 1;
+				break;
+			}
+			if (ed_sigint_flag) {
+				ed_sigint_flag = 0;
+				fputs("\n?\n", stdout);
+				fflush(stdout);
+				editor->error = 1;
+				continue;
+			}
 			if (editor->last_error[0] == '\0')
 				(void)ed_editor_fail(editor, strerror(errno));
 			editor_report_error(editor);
+		} else if (ed_sighup_flag) {
+			ed_save_hup(editor);
+			editor->error = 1;
+			break;
+		} else if (ed_sigint_flag) {
+			ed_sigint_flag = 0;
+			fputs("\n?\n", stdout);
+			fflush(stdout);
+			editor->error = 1;
 		}
 	}
 	free(line);
 
 	/* Reports a stream read error if the loop exited with length < 0. */
-	if (length < 0) {
+	if (length < 0 && !ed_sighup_flag && errno != EINTR) {
 		(void)ed_editor_fail(editor, strerror(errno));
 		editor_report_error(editor);
 	}
@@ -862,9 +1005,14 @@ read_input_lines(
 
 	line = NULL;
 	capacity = 0;
+	length = 0;
 
-	/* Reads and inserts each input line until a lone dot or EOF. */
-	while ((length = ed_input_line(input, &line, &capacity)) > 0) {
+	/* Reads and inserts each input line until a lone dot, signal, or EOF. */
+	while (!ed_sigint_flag && !ed_sighup_flag &&
+	       (length = ed_input_line(input, &line, &capacity)) > 0) {
+		if (ed_sigint_flag || ed_sighup_flag)
+			break;
+
 		/* Strips the line terminator before storing the payload bytes. */
 		if (length != 0 && line[length - 1] == '\n')
 			line[--length] = '\0';
@@ -887,6 +1035,13 @@ read_input_lines(
 		editor->modified = 1;
 	}
 	free(line);
+
+	/* Aborts input mode when interrupted by a signal, leaving entered lines intact. */
+	if (ed_sigint_flag || ed_sighup_flag) {
+		if (input->stream != NULL)
+			clearerr(input->stream);
+		return -1;
+	}
 
 	/* Forgets that the input ended, so that commands follow ^D at a terminal. */
 	if (length == 0 && input->stream != NULL)

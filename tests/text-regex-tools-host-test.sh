@@ -662,6 +662,121 @@ Q
 EOF
 )"
 
+# Signal handling: SIGINT continues, SIGHUP/SIGTERM write ed.hup mode 0600, O_NOFOLLOW guards symlinks.
+int_dir=$(mktemp -d "$WORK/files/int.XXXXXX")
+mkfifo "$int_dir/in"
+(
+	cd "$int_dir" || exit 1
+	exec "$BIN/ed" -s <"$int_dir/in" >"$int_dir/out" 2>/dev/null
+) &
+int_pid=$!
+exec 3>"$int_dir/in"
+printf 'a\nfirst\n.\n' >&3
+sleep 0.3
+kill -INT "$int_pid" 2>/dev/null || true
+sleep 0.3
+printf '1p\nQ\n' >&3
+exec 3>&-
+wait "$int_pid"
+int_status=$?
+check ed-e-int-continues '
+?
+first' "$(cat "$int_dir/out")"
+check ed-e-int-status 1 "$int_status"
+
+hup_dir=$(mktemp -d "$WORK/files/hup.XXXXXX")
+mkfifo "$hup_dir/in"
+mkdir -p "$hup_dir/home"
+(
+	cd "$hup_dir" || exit 1
+	exec env HOME="$hup_dir/home" "$BIN/ed" -s <"$hup_dir/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_dir/in"
+printf 'a\nsaved-line\n.\n' >&3
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid"
+hup_status=$?
+check ed-e-hup-status 1 "$hup_status"
+check ed-e-hup-body 'saved-line' "$(cat "$hup_dir/ed.hup")"
+check ed-e-hup-mode '-rw-------' "$(ls -l "$hup_dir/ed.hup" | cut -c1-10)"
+
+# SIGTERM saves ed.hup as well, preserving embedded NUL bytes.
+term_dir=$(mktemp -d "$WORK/files/term.XXXXXX")
+mkfifo "$term_dir/in"
+mkdir -p "$term_dir/home"
+(
+	cd "$term_dir" || exit 1
+	exec env HOME="$term_dir/home" "$BIN/ed" -s <"$term_dir/in" >/dev/null 2>&1
+) &
+term_pid=$!
+exec 3>"$term_dir/in"
+printf 'a\na\000b\n.\n' >&3
+sleep 0.3
+kill -TERM "$term_pid" 2>/dev/null || true
+exec 3>&-
+wait "$term_pid"
+term_status=$?
+check ed-e-term-status 1 "$term_status"
+check ed-e-term-nul "$(printf 'a\000b\n' | hex)" "$(hex <"$term_dir/ed.hup")"
+
+# Unmodified buffer on SIGHUP does not create ed.hup.
+hup_unmod=$(mktemp -d "$WORK/files/hup-unmod.XXXXXX")
+mkfifo "$hup_unmod/in"
+mkdir -p "$hup_unmod/home"
+(
+	cd "$hup_unmod" || exit 1
+	exec env HOME="$hup_unmod/home" "$BIN/ed" -s "$WORK/files/ea" <"$hup_unmod/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_unmod/in"
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid"
+hup_unmod_status=$?
+check ed-e-neg-hup-unmod-status 1 "$hup_unmod_status"
+check ed-e-neg-hup-unmod-nofile 0 "$([ -e "$hup_unmod/ed.hup" ] && echo 1 || echo 0)"
+
+# Modified but empty buffer on SIGHUP does not create ed.hup.
+hup_empty=$(mktemp -d "$WORK/files/hup-empty.XXXXXX")
+mkfifo "$hup_empty/in"
+mkdir -p "$hup_empty/home"
+(
+	cd "$hup_empty" || exit 1
+	exec env HOME="$hup_empty/home" "$BIN/ed" -s "$WORK/files/ea" <"$hup_empty/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_empty/in"
+printf '1,$d\n' >&3
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid" 2>/dev/null || true
+check ed-e-neg-hup-empty-nofile 0 "$([ -e "$hup_empty/ed.hup" ] && echo 1 || echo 0)"
+
+# Symlink ed.hup is not followed (O_NOFOLLOW); target stays intact and fallback uses $HOME/ed.hup.
+hup_sym=$(mktemp -d "$WORK/files/hup-sym.XXXXXX")
+mkfifo "$hup_sym/in"
+mkdir -p "$hup_sym/home"
+echo intact >"$hup_sym/target"
+ln -s target "$hup_sym/ed.hup"
+(
+	cd "$hup_sym" || exit 1
+	exec env HOME="$hup_sym/home" "$BIN/ed" -s <"$hup_sym/in" >/dev/null 2>&1
+) &
+hup_pid=$!
+exec 3>"$hup_sym/in"
+printf 'a\nnew-data\n.\n' >&3
+sleep 0.3
+kill -HUP "$hup_pid" 2>/dev/null || true
+exec 3>&-
+wait "$hup_pid" 2>/dev/null || true
+check ed-e-neg-hup-symlink 'intact' "$(cat "$hup_sym/target")"
+check ed-e-hup-fallback-home 'new-data' "$(cat "$hup_sym/home/ed.hup")"
+
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 

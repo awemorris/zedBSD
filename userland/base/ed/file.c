@@ -64,10 +64,13 @@ ed_edit_file(
 	bytes = 0;
 
 	/* Opens either a shell command pipeline or a regular file stream. */
-	if (is_pipe)
+	if (is_pipe) {
+		ed_restore_default_signals();
 		stream = popen(path + 1, "r");
-	else
+		ed_install_signals();
+	} else {
 		stream = fopen(path, "r");
+	}
 
 	/* Handles an open failure; startup continues with an empty buffer. */
 	if (stream == NULL) {
@@ -187,10 +190,13 @@ ed_read_file_at(
 	bytes = 0;
 
 	/* Opens either a shell command pipeline or a file stream. */
-	if (is_pipe)
+	if (is_pipe) {
+		ed_restore_default_signals();
 		stream = popen(path + 1, "r");
-	else
+		ed_install_signals();
+	} else {
 		stream = fopen(path, "r");
+	}
 
 	if (stream == NULL)
 		return ed_editor_fail(editor, strerror(errno));
@@ -313,6 +319,11 @@ ed_write_file(
 		errno = saved;
 		return ed_editor_fail(editor, strerror(saved));
 	}
+	if (ed_interrupted() || ed_hungup()) {
+		(void)close(descriptor);
+		errno = EINTR;
+		return -1;
+	}
 	regular = S_ISREG(information.st_mode);
 
 	/* Truncates only a freshly opened non-appendable regular file. */
@@ -424,7 +435,9 @@ ed_shell_command(
 		puts(expanded);
 	(void)fflush(stdout);
 
+	ed_restore_default_signals();
 	(void)system(expanded);
+	ed_install_signals();
 	free(expanded);
 
 	if (!editor->silent)
@@ -432,6 +445,46 @@ ed_shell_command(
 
 	/* Succeeded: shell command finished. */
 	return 0;
+}
+
+/*
+ * Writes a modified non-empty buffer to ed.hup (or $HOME/ed.hup) on SIGHUP/SIGTERM.
+ */
+void
+ed_save_hup(
+	const struct ed_editor *editor)
+{
+	int fd;
+	const char *home;
+	char path[1024];
+	size_t index;
+	size_t length;
+
+	/* Saves only when modified and at least one line exists. */
+	if (!editor->modified || editor->buffer.count == 0)
+		return;
+
+	/* Opens ed.hup in the current directory without following symbolic links. */
+	fd = open("ed.hup", O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0600);
+	if (fd < 0) {
+		home = getenv("HOME");
+		if (home != NULL && home[0] != '\0') {
+			if (snprintf(path, sizeof(path), "%s/ed.hup", home) < (int)sizeof(path))
+				fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_NOFOLLOW, 0600);
+		}
+	}
+	if (fd < 0)
+		return;
+
+	/* Writes every line by byte length so embedded NUL bytes survive. */
+	for (index = 0; index < editor->buffer.count; index++) {
+		length = editor->buffer.lines[index].length;
+		if (command_write_all(fd, editor->buffer.lines[index].text, length) != 0)
+			break;
+		if (command_write_all(fd, "\n", 1) != 0)
+			break;
+	}
+	(void)close(fd);
 }
 
 /* Reads all lines from stream into dest while preserving embedded NUL bytes. */
@@ -573,9 +626,11 @@ write_pipe(
 	/* Ignores SIGPIPE so a broken pipe becomes a write error. */
 	memset(&ignore, 0, sizeof(ignore));
 	ignore.sa_handler = SIG_IGN;
+	ed_restore_default_signals();
 	(void)sigaction(SIGPIPE, &ignore, &previous_pipe);
-
 	pipe_stream = popen(command, "w");
+	ed_install_signals();
+	(void)sigaction(SIGPIPE, &ignore, NULL);
 	if (pipe_stream == NULL) {
 		saved = errno;
 		(void)sigaction(SIGPIPE, &previous_pipe, NULL);
