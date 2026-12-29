@@ -1197,6 +1197,9 @@ struct cascade_cached {
 	/* What the element's key stood for when its style was computed, valid while share_epoch is the engine's (0: nothing). */
 	uint64_t share_token;
 	uint64_t share_epoch;
+	/* The document's generation when a style of display: none gave way to one that is displayed (came_known: it did). */
+	uint32_t came;
+	int came_known;
 };
 
 /*
@@ -1690,6 +1693,7 @@ static void cascade_style_forget(struct css_engine *engine);
 static int cascade_change_visit(void *context, struct dom_node *node, unsigned bits);
 static int cascade_change_covered(const struct cascade_change_pass *pass, const struct dom_node *node);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
+static int cascade_shown_above(struct css_engine *engine, const struct dom_element *element);
 static const struct css_style *cascade_style_before(struct css_engine *engine, const struct dom_element *element);
 static void cascade_before_drop(struct css_engine *engine, const struct dom_element *element);
 static void cascade_before_drop_all(struct css_engine *engine);
@@ -4980,6 +4984,8 @@ css_engine_commit(
 	int outcome;
 	int paint_only;
 	int ticked;
+	int above;
+	int came;
 	int transition_started;
 	int same;
 	int error;
@@ -5020,16 +5026,27 @@ css_engine_commit(
 		 */
 		before = NULL;
 		starting = NULL;
+		above = CSS_MOTION_SHOWN;
 		if (style->transition_duration != NULL || style->transition_delay != NULL) {
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
 
-			/* One that had none (a new element, or one not displayed) changes from its starting style. */
-			if ((before == NULL || before->display == CSS_DISPLAY_NONE) && style->display != CSS_DISPLAY_NONE &&
-			    (parent == NULL || parent->display != CSS_DISPLAY_NONE)) {
-				starting = cascade_starting_style(engine, element, parent);
-				if (starting != NULL)
-					before = starting;
+			/* Below an element that is not displayed, or that came with this very change, there is no style to change from. */
+			if (before != NULL)
+				above = cascade_shown_above(engine, element);
+			if (above != CSS_MOTION_SHOWN)
+				before = NULL;
+
+			/* One that had none (a new element, or one not displayed) changes from its starting style, unless an ancestor is not displayed. */
+			if (above != CSS_MOTION_HIDDEN && (before == NULL || before->display == CSS_DISPLAY_NONE) && style->display != CSS_DISPLAY_NONE &&
+			    (parent == NULL || parent->display != CSS_DISPLAY_NONE) && css_engine_has_starting(engine)) {
+				if (before == NULL && above == CSS_MOTION_SHOWN)
+					above = cascade_shown_above(engine, element);
+				if (above != CSS_MOTION_HIDDEN) {
+					starting = cascade_starting_style(engine, element, parent);
+					if (starting != NULL)
+						before = starting;
+				}
 			}
 		}
 		em_size = record->em_size > 0.0f ? record->em_size : style->font_size;
@@ -5037,6 +5054,10 @@ css_engine_commit(
 		/* An inherited size shows what the parent shows (the cascade's goes to what the parent goes to, which a transition compares). */
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
+
+		/* Drops remembered transition state when an ancestor is hidden or just became displayed. */
+		if (above != CSS_MOTION_SHOWN)
+			css_motions_unshown(engine->motions, element);
 		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked,
 		    starting != NULL, &transition_started);
 		free(starting);
@@ -5068,8 +5089,16 @@ css_engine_commit(
 	outcome = CASCADE_LOG_SUPPRESSED;
 
 	/* The engine keeps it (a copy it cannot keep is only computed again); the one kept before, when it was invalidated, is compared with it. */
+	came = 0;
 	if (!cascade_animation_suppressed) {
 		cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
+
+		/* Notes whether this element transitioned from display: none to displayed on this commit. */
+		if (style->display != CSS_DISPLAY_NONE) {
+			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
+			if (before != NULL && before->display == CSS_DISPLAY_NONE)
+				came = 1;
+		}
 		if (cached != NULL && cached->element != NULL) {
 			/* A list of custom properties is made once for its content, so it is the one kept already; the content is compared as well, to be sure. */
 			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
@@ -5154,6 +5183,17 @@ css_engine_commit(
 			cascade_style_keep(engine, element, style, engine->compute_contained, record->contained_reach, record->contained_key, record->takes);
 			cascade_children_retire(engine, element, 0, 0);
 			same = 0;
+		}
+
+		/* Records the document generation when this element became displayed, or clears it when hidden. */
+		cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
+		if (cached != NULL && cached->element != NULL) {
+			if (came) {
+				cached->came = element->node.document->generation;
+				cached->came_known = 1;
+			} else if (style->display == CSS_DISPLAY_NONE) {
+				cached->came_known = 0;
+			}
 		}
 
 		/* A length in rem or rlh is measured from the root's style alone, not through the parent's, so a new root size reaches every element. */
@@ -6713,6 +6753,8 @@ css_engine_compute_pseudo(
 	struct css_style *style)
 {
 	struct cascade_cached *cached;
+	int above;
+	int pseudo_moves;
 	int error;
 
 	/* Only the thread that holds the lend computes styles. */
@@ -6742,10 +6784,31 @@ css_engine_compute_pseudo(
 		    style->content_kind == CSS_CONTENT_NONE) {
 			css_motions_forget_pseudo(engine->motions, element, pseudo);
 		} else {
-			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0, NULL);
-			if (error != 0)
-				return error;
-			cascade_style_hold(engine, style);
+			/* Checks whether the owning element or an ancestor is hidden or became displayed with this change. */
+			above = CSS_MOTION_SHOWN;
+			if (element_style->display == CSS_DISPLAY_NONE) {
+				above = CSS_MOTION_HIDDEN;
+			} else {
+				pseudo_moves = css_motions_pseudo_moves(engine->motions, element, pseudo);
+				if (style->transition_duration != NULL || style->transition_delay != NULL || pseudo_moves != 0) {
+					above = cascade_shown_above(engine, element);
+					if (above == CSS_MOTION_SHOWN && cached != NULL && cached->element == element &&
+					    cached->came_known && cached->came == element->node.document->generation)
+						above = CSS_MOTION_CAME;
+				}
+			}
+
+			/* Forgets stale pseudo-element motion state when the element or an ancestor is hidden or newly displayed. */
+			if (above != CSS_MOTION_SHOWN)
+				css_motions_forget_pseudo(engine->motions, element, pseudo);
+
+			/* Applies pseudo-element transitions only when the owning element and its ancestors are displayed. */
+			if (above != CSS_MOTION_HIDDEN) {
+				error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0, NULL);
+				if (error != 0)
+					return error;
+				cascade_style_hold(engine, style);
+			}
 		}
 	}
 
@@ -22358,6 +22421,8 @@ cascade_style_keep(
 	slot->ticked = 0;
 	slot->share_token = 0;
 	slot->share_epoch = 0;
+	slot->came = 0;
+	slot->came_known = 0;
 	engine->style_count++;
 	wb_stats_memory_add(WB_MEMORY_STYLE, (int64_t)sizeof(*copy));
 }
@@ -35246,6 +35311,45 @@ cascade_table_find(
 		index = (index + 1U) & (capacity - 1U);
 	}
 	return NULL;
+}
+
+/*
+ * Tells whether every element above one is displayed (CSS_MOTION_SHOWN), one is not (CSS_MOTION_HIDDEN),
+ * or one came to be displayed with the current document generation (CSS_MOTION_CAME).
+ */
+static int
+cascade_shown_above(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct cascade_cached *kept;
+	const struct dom_node *up;
+	uint32_t generation;
+	int came;
+
+	/* Walks flat-tree ancestors from the element up to the root. */
+	came = 0;
+	generation = element->node.document->generation;
+	for (up = dom_flat_parent(&element->node);
+	     up != NULL && up->type == DOM_ELEMENT;
+	     up = dom_flat_parent(up)) {
+		kept = NULL;
+		if (engine->style_capacity != 0)
+			kept = cascade_style_slot(engine, (const struct dom_element *)up);
+		if (kept == NULL || kept->element == NULL)
+			continue;
+		if (kept->style->display == CSS_DISPLAY_NONE)
+			return CSS_MOTION_HIDDEN;
+		if (kept->came_known && kept->came == generation)
+			came = 1;
+	}
+
+	/* Reports an ancestor that became displayed with this document change. */
+	if (came)
+		return CSS_MOTION_CAME;
+
+	/* Succeeded: every ancestor above the element was already displayed. */
+	return CSS_MOTION_SHOWN;
 }
 
 /*
