@@ -105,6 +105,8 @@ struct wb_instance_blob {
  * cache:        the persistent HTTP cache, over queue (net/cache.c); NULL
  *                for an instance without a backend, which keeps nothing.
  * cache_limit:   bytes of the persistent HTTP cache.
+ * drain:         the loaders of views closed with requests kept alive on
+ *                their way (view/drain.h).
  * openers:       the registry of the top-level windows of its own-thread
  *                views (view/opener.h), made with the instance and under a
  *                lock of its own.
@@ -122,6 +124,7 @@ struct browser_instance {
 	struct net_cookie_jar *cookies;
 	struct net_cache *cache;
 	struct view_openers *openers;
+	struct view_drain *drain;
 	/* The registry of the locks its views' windows hold and wait for (view/locks.c). */
 	struct view_locks *locks;
 	struct wb_vector storage_areas;

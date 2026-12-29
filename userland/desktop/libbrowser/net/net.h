@@ -587,6 +587,16 @@ void net_loader_client_abort_waited(struct net_loader_client *client);
 /* As above, and no request made to be waited for starts on the client any more. */
 void net_loader_client_refuse_waits(struct net_loader_client *client);
 void net_request_abort(struct net_request *request);
+/*
+ * A request that goes on when what made it goes: marked, then moved to another client of its loader (the source's thread
+ * over), or all of a client's to the loader's own; a loader handed to another thread keeps only the marked ones of its own
+ * client and tells that thread of them.
+ */
+void net_request_keep(struct net_request *request);
+void net_request_move(struct net_request *request, struct net_loader_client *client);
+void net_loader_client_keep(struct net_loader_client *client);
+void net_loader_keep_only(struct net_loader *loader);
+void net_loader_set_notify(struct net_loader *loader, net_loader_notify notify, void *context);
 /* A waited request: its client's thread waits for it, reads it, and lets it go. */
 int net_request_wait(struct net_request *request);
 void net_request_release(struct net_request *request);

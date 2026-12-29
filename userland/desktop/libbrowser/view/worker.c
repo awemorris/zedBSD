@@ -1058,7 +1058,9 @@ worker_reap(
 	if (worker->threaded)
 		wb_thread_join(&worker->thread);
 
-	/* Its client, then what it left that was kept alive (the loader's, or the client's, is gone). */
+	/* What it left that is kept alive goes on on the view's client; then its own goes, and what is left. */
+	if (worker->left.first != NULL)
+		view_take_left(worker->workers->view, &worker->left);
 	if (worker->client != NULL)
 		net_loader_client_close(worker->client);
 	worker->client = NULL;

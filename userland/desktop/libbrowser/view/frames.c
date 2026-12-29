@@ -229,11 +229,12 @@ view_frames_close(
 	wb_cond_broadcast(&frames->freed);
 	wb_mutex_unlock(&frames->lock);
 
-	/* Each dead one joined and let go, its requests with its client. */
+	/* Each dead one joined and let go, its requests with its client but those kept alive, which go to the loader's own. */
 	for (index = 0; index < frames->dead.count; index++) {
 		frame = *(struct view_frame **)wb_vector_at(&frames->dead, index);
 		if (!frame->joined)
 			wb_thread_join(&frame->thread);
+		net_loader_client_keep(frame->client);
 		frames_free(frame);
 	}
 
