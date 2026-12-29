@@ -33,6 +33,12 @@
 /* The style of a highlight that paints nothing over an element. */
 #define HIGHLIGHT_NO_STYLE	UINT32_MAX
 
+/* The parts of a highlight's style that paint something. */
+#define HIGHLIGHT_PAINTED	(CSS_HIGHLIGHT_COLOR | CSS_HIGHLIGHT_BACKGROUND | CSS_HIGHLIGHT_DECORATION | CSS_HIGHLIGHT_SHADOW)
+
+/* The memory's first size, which it doubles from. */
+#define HIGHLIGHT_MEMO_FIRST	64U
+
 /* A registered highlight that can paint, at its rank in the painting order. */
 struct highlight_given {
 	int index;
@@ -55,10 +61,33 @@ struct highlight_active {
 	uint32_t to;
 };
 
-/* The style found for a rank over the text whose number is text. */
-struct highlight_known {
-	size_t text;
+/*
+ * What one element takes from the highlight of one rank, for the time of one
+ * table: its style (HIGHLIGHT_NO_STYLE when nothing is painted).  A slot of the
+ * memory without an element is empty.
+ */
+struct highlight_memo {
+	const struct dom_element *element;
+	uint32_t rank;
 	uint32_t style;
+};
+
+/*
+ * What the elements below a style of the table inherit from it beyond what
+ * the style itself holds; the one at a place goes with the style there.
+ */
+struct highlight_kept {
+	uint32_t color;
+	uint32_t color_target;
+	uint32_t paint_color;
+	struct css_shadow text_shadows[CSS_SHADOWS];
+	int text_shadow_count;
+	int text_decoration_line;
+	int text_decoration_style;
+	uint32_t text_decoration_color;
+	int text_decoration_current_color;
+	int text_decoration_thickness_kind;
+	struct css_length text_decoration_thickness;
 };
 
 /* What the making of one table holds. */
@@ -67,11 +96,15 @@ struct highlight_making {
 	struct css_engine *engine;
 	struct layout_highlights *table;
 	struct highlight_given *given;
-	struct highlight_known *known;
+	struct highlight_memo *memo;
+	size_t memo_capacity;
+	size_t memo_count;
+	struct wb_vector kept;
+	struct wb_vector chain;
 	struct wb_vector active;
+	/* The style being computed, and the one above it as the computing reads it. */
 	struct css_style *scratch;
-	size_t ranks;
-	size_t text;
+	struct css_style *above;
 };
 
 static int highlight_order(const void *a, const void *b);
@@ -86,6 +119,11 @@ static int highlight_text(struct highlight_making *making, const struct highligh
 static int highlight_cover(struct highlight_making *making, uint32_t rank, uint32_t to);
 static int highlight_span(struct highlight_making *making, struct dom_element *element, size_t first_span, uint32_t from, uint32_t to);
 static int highlight_style(struct highlight_making *making, struct dom_element *element, uint32_t rank, uint32_t *style);
+static int highlight_compute(struct highlight_making *making, struct dom_element *element, uint32_t rank, uint32_t above, uint32_t *style);
+static const struct css_style *highlight_inherited(struct highlight_making *making, uint32_t above);
+static struct dom_element *highlight_parent(const struct dom_element *element);
+static struct highlight_memo *highlight_memo_slot(struct highlight_memo *memo, size_t capacity, const struct dom_element *element, uint32_t rank);
+static int highlight_remember(struct highlight_making *making, const struct dom_element *element, uint32_t rank, uint32_t style);
 
 /*
  * Makes the table of the custom highlights of a window's document for one
@@ -131,6 +169,8 @@ page_highlights_make(
 	wb_vector_init(&given, sizeof(struct highlight_given));
 	wb_vector_init(&entries, sizeof(struct highlight_entry));
 	wb_vector_init(&making.active, sizeof(struct highlight_active));
+	wb_vector_init(&making.kept, sizeof(struct highlight_kept));
+	wb_vector_init(&making.chain, sizeof(struct dom_element *));
 	error = 0;
 	for (index = 0; error == 0; index++) {
 		found = bind_highlights_at(window, index, &highlight);
@@ -163,9 +203,9 @@ page_highlights_make(
 	/* The table, its parts found a text node at a time. */
 	if (error == 0 && entries.count != 0) {
 		making.table = malloc(sizeof(*making.table));
-		making.known = calloc(given.count, sizeof(*making.known));
 		making.scratch = malloc(sizeof(*making.scratch));
-		if (making.table == NULL || making.known == NULL || making.scratch == NULL) {
+		making.above = malloc(sizeof(*making.above));
+		if (making.table == NULL || making.scratch == NULL || making.above == NULL) {
 			free(making.table);
 			making.table = NULL;
 			error = ENOMEM;
@@ -175,7 +215,6 @@ page_highlights_make(
 			wb_vector_init(&making.table->layers, sizeof(struct layout_highlight_layer));
 			wb_vector_init(&making.table->styles, sizeof(struct layout_highlight_style));
 			making.given = ranked;
-			making.ranks = given.count;
 			qsort(entries.items, entries.count, sizeof(struct highlight_entry), highlight_entry_order);
 		}
 	}
@@ -190,8 +229,11 @@ page_highlights_make(
 	tree->highlights = making.table;
 	if (error != 0)
 		page_highlights_release(tree);
-	free(making.known);
+	free(making.memo);
 	free(making.scratch);
+	free(making.above);
+	wb_vector_release(&making.kept);
+	wb_vector_release(&making.chain);
 	wb_vector_release(&making.active);
 	wb_vector_release(&entries);
 	wb_vector_release(&given);
@@ -468,7 +510,6 @@ highlight_text(
 		return 0;
 	element = (struct dom_element *)above;
 
-	making->text++;
 	making->active.count = 0;
 	first_span = making->table->spans.count;
 	at = entries[0].from;
@@ -634,7 +675,11 @@ highlight_span(
 	return wb_vector_push(&making->table->spans, &span);
 }
 
-/* Finds the style of the highlight of a rank over the element of the current text, computed once a text. */
+/*
+ * Finds the style of the highlight of a rank over an element: that of the
+ * highlight's rules over it, inherited from the same highlight over the
+ * elements above it in the flat tree.  Each element is computed once a table.
+ */
 static int
 highlight_style(
 	struct highlight_making *making,
@@ -642,36 +687,228 @@ highlight_style(
 	uint32_t rank,
 	uint32_t *style)
 {
-	struct highlight_known *known;
-	struct layout_highlight_style made;
-	const struct css_style *element_style;
+	struct highlight_memo *slot;
+	struct dom_element *walk;
+	struct dom_element **pending;
+	uint32_t found;
+	size_t index;
 	int error;
 
-	known = &making->known[rank];
-	if (known->text == making->text) {
-		*style = known->style;
+	/* Goes up from the element to the first one already known, keeping the others (no recursion, the tree may be deep). */
+	making->chain.count = 0;
+	found = HIGHLIGHT_NO_STYLE;
+	for (walk = element; walk != NULL; walk = highlight_parent(walk)) {
+		if (making->memo_capacity != 0) {
+			slot = highlight_memo_slot(making->memo, making->memo_capacity, walk, rank);
+			if (slot->element != NULL) {
+				found = slot->style;
+				break;
+			}
+		}
+		error = wb_vector_push(&making->chain, &walk);
+		if (error != 0)
+			return error;
+	}
+
+	/* Computes those kept from the highest down, each from the one above, and remembers each. */
+	pending = making->chain.items;
+	for (index = making->chain.count; index > 0; index--) {
+		error = highlight_compute(making, pending[index - 1U], rank, found, &found);
+		if (error != 0)
+			return error;
+		error = highlight_remember(making, pending[index - 1U], rank, found);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the element's style. */
+	*style = found;
+	return 0;
+}
+
+/* Computes what an element takes from the highlight of a rank, given what the element above takes. */
+static int
+highlight_compute(
+	struct highlight_making *making,
+	struct dom_element *element,
+	uint32_t rank,
+	uint32_t above,
+	uint32_t *style)
+{
+	struct layout_highlight_style made;
+	struct highlight_kept kept;
+	const struct css_style *element_style;
+	const struct css_style *inherited;
+	struct dom_element *parent;
+	uint32_t painted;
+	int error;
+
+	/* The element's style, or the one of the element above when the engine keeps none; with neither, it takes what that takes. */
+	element_style = css_engine_kept_style(making->engine, element);
+	if (element_style == NULL) {
+		parent = highlight_parent(element);
+		if (parent != NULL)
+			element_style = css_engine_kept_style(making->engine, parent);
+	}
+	if (element_style == NULL) {
+		*style = above;
 		return 0;
 	}
-	known->text = making->text;
-	known->style = HIGHLIGHT_NO_STYLE;
-	*style = HIGHLIGHT_NO_STYLE;
 
-	/* An element whose style the engine does not keep takes none. */
-	element_style = css_engine_kept_style(making->engine, element);
-	if (element_style == NULL)
-		return 0;
-	error = css_engine_compute_highlight(making->engine, element, making->given[rank].name, element_style, NULL, making->scratch);
+	/* The cascade of the highlight over the element, inheriting from the one above. */
+	inherited = highlight_inherited(making, above);
+	error = css_engine_compute_highlight(making->engine, element, making->given[rank].name, element_style, inherited, making->scratch);
 	if (error != 0)
 		return error;
-	if (making->scratch->highlight_declared == 0U)
-		return 0;
 
+	/* A style that paints nothing is none, and the elements below inherit nothing from it. */
+	painted = making->scratch->highlight_declared & HIGHLIGHT_PAINTED;
+	if (painted == 0U) {
+		*style = HIGHLIGHT_NO_STYLE;
+		return 0;
+	}
+
+	/* The style as it paints. */
 	made.declared = making->scratch->highlight_declared;
 	made.background = making->scratch->background_color;
 	error = wb_vector_push(&making->table->styles, &made);
 	if (error != 0)
 		return error;
-	known->style = (uint32_t)(making->table->styles.count - 1U);
-	*style = known->style;
+
+	/* And what the elements below inherit beside it. */
+	memset(&kept, 0, sizeof(kept));
+	kept.color = making->scratch->color;
+	kept.color_target = making->scratch->color_target;
+	kept.paint_color = making->scratch->paint_color;
+	memcpy(kept.text_shadows, making->scratch->text_shadows, sizeof(kept.text_shadows));
+	kept.text_shadow_count = making->scratch->text_shadow_count;
+	kept.text_decoration_line = making->scratch->text_decoration_line;
+	kept.text_decoration_style = making->scratch->text_decoration_style;
+	kept.text_decoration_color = making->scratch->text_decoration_color;
+	kept.text_decoration_current_color = making->scratch->text_decoration_current_color;
+	kept.text_decoration_thickness_kind = making->scratch->text_decoration_thickness_kind;
+	kept.text_decoration_thickness = making->scratch->text_decoration_thickness;
+	error = wb_vector_push(&making->kept, &kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style is the table's last. */
+	*style = (uint32_t)(making->table->styles.count - 1U);
+	return 0;
+}
+
+/* Gives the highlight above as the computing of one below reads it, or NULL when nothing is painted above. */
+static const struct css_style *
+highlight_inherited(
+	struct highlight_making *making,
+	uint32_t above)
+{
+	const struct layout_highlight_style *made;
+	const struct highlight_kept *kept;
+	struct css_style *inherited;
+
+	/* Nothing above gives nothing. */
+	if (above == HIGHLIGHT_NO_STYLE)
+		return NULL;
+
+	/* Puts back the fields the computing reads, over an empty style. */
+	made = (const struct layout_highlight_style *)making->table->styles.items + above;
+	kept = (const struct highlight_kept *)making->kept.items + above;
+	inherited = making->above;
+	memset(inherited, 0, sizeof(*inherited));
+	inherited->highlight_declared = made->declared;
+	inherited->background_color = made->background;
+	inherited->color = kept->color;
+	inherited->color_target = kept->color_target;
+	inherited->paint_color = kept->paint_color;
+	memcpy(inherited->text_shadows, kept->text_shadows, sizeof(inherited->text_shadows));
+	inherited->text_shadow_count = kept->text_shadow_count;
+	inherited->text_decoration_line = kept->text_decoration_line;
+	inherited->text_decoration_style = kept->text_decoration_style;
+	inherited->text_decoration_color = kept->text_decoration_color;
+	inherited->text_decoration_current_color = kept->text_decoration_current_color;
+	inherited->text_decoration_thickness_kind = kept->text_decoration_thickness_kind;
+	inherited->text_decoration_thickness = kept->text_decoration_thickness;
+
+	/* Succeeded: the style above. */
+	return inherited;
+}
+
+/* Gives the element above an element in the flat tree (NULL at its top, or out of it). */
+static struct dom_element *
+highlight_parent(
+	const struct dom_element *element)
+{
+	struct dom_node *above;
+
+	/* Passes over the roots, which are no elements. */
+	above = dom_flat_parent_assigned(&element->node);
+	while (above != NULL && above->type != DOM_ELEMENT)
+		above = dom_flat_parent_assigned(above);
+	return (struct dom_element *)above;
+}
+
+/* Gives the memory's slot of an element and a rank: the one that holds them, or the empty one they go in. */
+static struct highlight_memo *
+highlight_memo_slot(
+	struct highlight_memo *memo,
+	size_t capacity,
+	const struct dom_element *element,
+	uint32_t rank)
+{
+	uint64_t mixed;
+	size_t index;
+
+	/* Starts at the place the element's address and the rank give. */
+	mixed = (uint64_t)(uintptr_t)element ^ ((uint64_t)rank << 32);
+	mixed *= 0x9e3779b97f4a7c15ULL;
+	index = (size_t)(mixed >> 32) & (capacity - 1U);
+
+	/* Goes on past the slots of others. */
+	while (memo[index].element != NULL && (memo[index].element != element || memo[index].rank != rank))
+		index = (index + 1U) & (capacity - 1U);
+	return &memo[index];
+}
+
+/* Remembers what an element takes from the highlight of a rank; the memory doubles before it is too full. */
+static int
+highlight_remember(
+	struct highlight_making *making,
+	const struct dom_element *element,
+	uint32_t rank,
+	uint32_t style)
+{
+	struct highlight_memo *grown;
+	struct highlight_memo *slot;
+	size_t capacity;
+	size_t index;
+
+	/* Past seven parts in ten full, every slot moves into a table twice the size. */
+	if ((making->memo_count + 1U) * 10U >= making->memo_capacity * 7U) {
+		capacity = making->memo_capacity * 2U;
+		if (capacity == 0U)
+			capacity = HIGHLIGHT_MEMO_FIRST;
+		grown = calloc(capacity, sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		for (index = 0; index < making->memo_capacity; index++) {
+			if (making->memo[index].element == NULL)
+				continue;
+			slot = highlight_memo_slot(grown, capacity, making->memo[index].element, making->memo[index].rank);
+			*slot = making->memo[index];
+		}
+		free(making->memo);
+		making->memo = grown;
+		making->memo_capacity = capacity;
+	}
+
+	/* The new one, in its slot. */
+	slot = highlight_memo_slot(making->memo, making->memo_capacity, element, rank);
+	slot->element = element;
+	slot->rank = rank;
+	slot->style = style;
+	making->memo_count++;
+
+	/* Succeeded: it is remembered. */
 	return 0;
 }

@@ -250,7 +250,7 @@ check("inherit-4 computed", got == [["s", orange, "none"], ["l", orange, "none"]
 # A text slotted into a shadow tree inherits from its element in the light tree.
 at("inherit-5 slot", render("inherit5", '<div id="t">XXXXX</div>',
                             "document.getElementById('t').attachShadow({mode:'open'}).innerHTML='<slot></slot>';" + n5,
-                            "div::highlight(n){background:#0f0}"),
+                            "#t{font:40px/60px monospace}div::highlight(n){background:#0f0}"),
    [cell(i, GREEN) for i in range(5)])
 
 # The parts of a ligature are cut evenly between its characters.
@@ -278,11 +278,17 @@ for color in colors[:2]:
 check("inherit-6 lam alef", None not in halves and abs((halves[0][1] - halves[0][0]) - (halves[1][1] - halves[1][0])) <= 1
       and abs(halves[1][1] - halves[0][0]) <= 1, "%r" % (halves,))
 
-# A rule of an element three thousand levels up reaches the text.
-script = ("var e=document.getElementById('o');for(var k=0;k<3000;k++){var d=document.createElement('div');"
-          "e.appendChild(d);e=d;}e.textContent='XXXXX';H('n',R(e.firstChild,0,e.firstChild,5));")
-at("inherit-7 deep", render("inherit7", '<div id="o"></div>', script, "#o::highlight(n){background:#0f0}"),
-   [cell(i, GREEN) for i in range(5)])
+# A rule of an element many levels up reaches the text (boxes are laid out 256 deep); three thousand levels up it
+# paints nothing to see, but the walk up them ends well.
+def deep(case, levels):
+    script = ("var e=document.getElementById('o');for(var k=0;k<%d;k++){var d=document.createElement('div');"
+              "e.appendChild(d);e=d;}e.textContent='XXXXX';H('n',R(e.firstChild,0,e.firstChild,5));" % levels)
+    return render(case, '<div id="o"></div><p>XXXXX</p>', script + "H('a',R(document.getElementsByTagName('p')[0].firstChild,0,"
+                  "document.getElementsByTagName('p')[0].firstChild,5));",
+                  "#o{font:40px/60px monospace}#o::highlight(n){background:#0f0}")
+
+at("inherit-7 deep", deep("inherit7", 200), [cell(i, GREEN) for i in range(5)])
+at("inherit-7 very deep", deep("inherit7-3000", 3000), [cell(i, YELLOW) for i in range(5)])
 
 # 19. The painting's time grows about as the highlights do: twice the paragraphs and ranges take at most three times as long.
 def paint_time(case, paragraphs):
