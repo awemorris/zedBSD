@@ -3038,28 +3038,32 @@ parser_template_contents(
 	return parent;
 }
 
-/* Notifies the host when a document-level HTML or SVG <style> element closes in the tree. */
+/* Notifies the host when a document-level HTML/SVG <style> closes or a policy-governed <link> is inserted. */
 static void
 parser_style_closed(
 	struct html_parser *p,
 	struct dom_element *element)
 {
 	int is_style;
+	int is_link;
 	int connected;
 	int error;
 
-	/* Only whole-document parses of untrusted markup notify on <style> close. */
+	/* Only whole-document parses of untrusted markup notify on <style> close or governed <link> insert. */
 	if (p->style_hook == NULL || p->own_markup || p->context != NULL || element == NULL)
 		return;
 
-	/* Checks whether the closed element is an HTML or exact-case SVG <style>. */
+	/* Checks whether the popped element is an HTML/SVG <style> or a policy-governed HTML <link>. */
 	is_style = 0;
+	is_link = 0;
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE) {
 		is_style = 1;
 	} else if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_STYLE) {
 		is_style = vm_string_equal_ascii(element->local_name, "style");
+	} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK && p->document->style_elem_governed) {
+		is_link = 1;
 	}
-	if (!is_style)
+	if (!is_style && !is_link)
 		return;
 
 	/* Skips elements inside templates or detached by an earlier script. */
@@ -3067,7 +3071,7 @@ parser_style_closed(
 	if (!connected)
 		return;
 
-	/* Runs the host's style-block update hook (never runs script). */
+	/* Runs the host's style-block or link-judgment hook (never runs user script). */
 	error = p->style_hook(p->style_context, element);
 	if (error != 0)
 		parser_nomem(p);

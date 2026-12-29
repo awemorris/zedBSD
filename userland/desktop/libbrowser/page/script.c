@@ -444,6 +444,8 @@ static void script_fetch_end(struct page_fetch_request *entry, int error, int st
 static int script_node_inserted(void *context, struct dom_node *node);
 static void script_node_removed(void *context, struct dom_node *node);
 static int script_style_changed(void *context, struct dom_element *element);
+static int script_link_changed(void *context, struct dom_element *element);
+static int script_links_before_meta(void *context, struct dom_document *document, struct dom_element *meta);
 static int script_checkpoint(void *context);
 static int script_document_write(void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
@@ -2068,6 +2070,8 @@ page_start_scripts(
 	host.node_inserted = script_node_inserted;
 	host.node_removed = script_node_removed;
 	host.style_changed = script_style_changed;
+	host.link_changed = script_link_changed;
+	host.links_before_meta = script_links_before_meta;
 	host.checkpoint = script_checkpoint;
 	host.script_time = script_time;
 	host.request = script_request;
@@ -5324,6 +5328,49 @@ script_style_changed(
 	return 0;
 }
 
+/* Re-judges a connected <link> element after its request attributes changed. */
+static int
+script_link_changed(
+	void *context,
+	struct dom_element *element)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the element's document. */
+	if (context == NULL || element == NULL)
+		return 0;
+	page = page_of_document(context, element->node.document);
+	error = page_sheets_link_judge(page, element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link's request decision was updated. */
+	return 0;
+}
+
+/* Freezes connected <link> elements under the current policies before a <meta> policy takes effect. */
+static int
+script_links_before_meta(
+	void *context,
+	struct dom_document *document,
+	struct dom_element *meta)
+{
+	struct page *page;
+	int error;
+
+	/* Routes to the page owning the document. */
+	if (context == NULL || document == NULL)
+		return 0;
+	page = page_of_document(context, document);
+	error = page_sheets_links_before_meta(page, document, meta);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: existing links were snapshotted under the pre-meta policies. */
+	return 0;
+}
+
 /* A DOM operation inserted a subtree; connected script elements in it are prepared in tree order. */
 static int
 script_node_inserted(
@@ -5387,6 +5434,13 @@ script_node_inserted(
 	error = page_sheets_style_inserted(page, node);
 	if (error != 0)
 		return error;
+
+	/* In policy-governed documents, newly inserted <link> elements capture their one-time request judgment now. */
+	if (document->style_elem_governed) {
+		error = page_sheets_link_inserted(page, node);
+		if (error != 0)
+			return error;
+	}
 	script = 0;
 	if (node->parent != NULL)
 		script = script_element_node(node->parent);

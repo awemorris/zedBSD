@@ -1248,6 +1248,22 @@ dom_element_attribute_made(
 }
 
 /*
+ * Releases any cached stylesheet request judgment attached to a <link> element.
+ */
+void
+dom_element_reset_link_judge(
+	struct dom_element *element)
+{
+	/* Nothing to release when no cached judgment is attached. */
+	if (element == NULL || element->link_sheet_judge == NULL)
+		return;
+	if (element->link_sheet_judge_free != NULL)
+		element->link_sheet_judge_free(element->link_sheet_judge);
+	element->link_sheet_judge = NULL;
+	element->link_sheet_judge_free = NULL;
+}
+
+/*
  * Asks the policy of an element's document about the style attribute it was
  * made with: a parser calls it once the element has all its attributes.  A
  * document under no policy, and an element with no style attribute, ask
@@ -1881,8 +1897,10 @@ node_style_reset_tree(
 			if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK) {
 				/* A link's sheet is made again once the link is in a document again. */
 				element->style_sheet = NULL;
-				if (detaching)
+				if (detaching) {
 					walk->flags &= ~(uint32_t)DOM_NODE_LINK_LOADED;
+					dom_element_reset_link_judge(element);
+				}
 			}
 		}
 
@@ -2179,6 +2197,7 @@ element_finalize(
 	free(element->frame_blank);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);
+	dom_element_reset_link_judge(element);
 	free(element->transitions);
 	free(element->slot_nodes);
 	if (element->past_names != NULL) {

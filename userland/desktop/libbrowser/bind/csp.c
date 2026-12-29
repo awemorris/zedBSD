@@ -587,6 +587,15 @@ bind_csp_meta(
 		return error;
 	}
 
+	/* Freezes existing connected <link> elements under the policies in force before this meta policy takes effect. */
+	if (window->host.links_before_meta != NULL) {
+		error = window->host.links_before_meta(window->host.context, window->document, meta);
+		if (error != 0) {
+			wb_buffer_release(&content);
+			return error;
+		}
+	}
+
 	/* What 'self' stands for, then the policy itself. */
 	wb_buffer_init(&self);
 	error = csp_meta_self(window, &self);
@@ -1297,6 +1306,113 @@ bind_csp_hop_rules(
 	}
 
 	/* Succeeded: the policies' rules are in the text. */
+	return 0;
+}
+
+/*
+ * Reads an element's current nonce (from its JS nonce property slot if set,
+ * else its nonce content attribute) into out as UTF-8.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_element_nonce(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	int error;
+
+	/* Without a live window or element, the nonce is empty. */
+	if (window == NULL || window->detached || element == NULL)
+		return 0;
+
+	/* Reads the nonce through the standard element-nonce path once. */
+	memset(&request, 0, sizeof(request));
+	request.element = element;
+	csp_check_open(&check, window, &request);
+	error = csp_element_nonce(&check);
+	if (error == 0 && check.nonce.length != 0U)
+		error = wb_buffer_append(out, check.nonce.data, check.nonce.length);
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: out holds the element's nonce (empty when absent). */
+	return 0;
+}
+
+/*
+ * Appends to a text the rules that the redirects of an element's resource of
+ * kind_id are asked of, using a pre-read nonce snapshot when has_nonce is set.
+ *
+ * A policy that only reports stops nothing; one that lets the resource in by
+ * its nonce, or (for scripts) trusts what 'strict-dynamic' trusts, does not
+ * look at hosts and gives no line.  Nothing is added when no policy looks at
+ * the URL.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_element_rules_nonce(
+	struct bind_window *window,
+	enum bind_csp_kind kind_id,
+	int has_nonce,
+	const char *nonce,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	const struct bind_csp_policy *policy;
+	const struct csp_entry *entry;
+	const char *list;
+	size_t length;
+	size_t index;
+	int matches;
+	int position;
+	int picked;
+	int takes_nonce;
+	int error;
+
+	/* A window under no policy asks nothing of a redirect. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* Only script and style elements can be exempted by a nonce. */
+	takes_nonce = 0;
+	if (kind_id == BIND_CSP_SCRIPT_ELEM || kind_id == BIND_CSP_STYLE_ELEM)
+		takes_nonce = 1;
+
+	/* Uses the caller's nonce snapshot without entering JS again. */
+	memset(&request, 0, sizeof(request));
+	request.kind = kind_id;
+	request.has_nonce = has_nonce;
+	request.nonce = nonce;
+	csp_check_open(&check, window, &request);
+	error = 0;
+
+	/* Each enforced policy whose source list looks at the resource's URL. */
+	for (index = 0; index < window->csp_count && error == 0; index++) {
+		policy = window->csp[index];
+		if (policy->report_only)
+			continue;
+		picked = csp_pick(policy, &csp_kinds[kind_id], &position);
+		if (!picked)
+			continue;
+		entry = &policy->entries[csp_kinds[kind_id].chain[position]];
+		if (kind_id == BIND_CSP_SCRIPT_ELEM && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+			continue;
+		if (takes_nonce && (entry->flags & CSP_HAS_NONCE) != 0U) {
+			list = csp_list(entry, &length);
+			error = csp_nonce_matches(&check, list, length, &matches);
+			if (error != 0 || matches)
+				continue;
+		}
+		error = csp_hop_lines(policy, entry, out);
+	}
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
 	return 0;
 }
 
@@ -2897,6 +3013,16 @@ csp_element_nonce(
 	if (check->nonce_read)
 		return 0;
 	check->nonce_read = 1;
+
+	/* Uses a pre-read nonce snapshot without querying the element's live nonce slot or attribute. */
+	if (check->request->has_nonce) {
+		if (check->request->nonce != NULL && check->request->nonce[0] != '\0') {
+			error = wb_buffer_append_string(&check->nonce, check->request->nonce);
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
 	if (check->request->element == NULL)
 		return 0;
 

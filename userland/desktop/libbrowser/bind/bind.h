@@ -1005,6 +1005,8 @@ struct bind_host {
 	int (*node_inserted)(void *context, struct dom_node *node);
 	void (*node_removed)(void *context, struct dom_node *node);
 	int (*style_changed)(void *context, struct dom_element *element);
+	int (*link_changed)(void *context, struct dom_element *element);
+	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	int (*checkpoint)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
@@ -1462,6 +1464,9 @@ struct bind_csp_request {
 	int target_document;
 	/* When given, set to 1 if any policy admitted the action by its nonce (or 'strict-dynamic' for scripts). */
 	int *by_nonce;
+	/* When has_nonce is nonzero, use nonce (NULL for empty) instead of reading element's live nonce. */
+	int has_nonce;
+	const char *nonce;
 };
 
 struct net_url;
@@ -1495,8 +1500,12 @@ uint64_t bind_csp_governs(const struct bind_window *window, enum bind_csp_kind k
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
 int bind_csp_hop_refused(const char *rules, const struct net_url *next);
+/* Reads an element's current nonce (property slot, else content attribute) into out as UTF-8. */
+int bind_csp_element_nonce(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
 /* The rules the redirects of an element's resource (script or stylesheet) are asked of; element may be NULL (no nonce). */
 int bind_csp_element_rules(struct bind_window *window, enum bind_csp_kind kind, struct dom_element *element, struct wb_buffer *out);
+/* The rules the redirects of an element's resource are asked of, using a pre-read nonce snapshot. */
+int bind_csp_element_rules_nonce(struct bind_window *window, enum bind_csp_kind kind, int has_nonce, const char *nonce, struct wb_buffer *out);
 /* The rules the redirects of a script are asked of; element is the script element (NULL: an import, which no nonce lets in). */
 int bind_csp_script_rules(struct bind_window *window, struct dom_element *element, struct wb_buffer *out);
 /* Judges the URL a script's redirects reached (or were refused at) by the rules it was asked for with, and tells of the violations. */

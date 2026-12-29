@@ -2620,6 +2620,7 @@ page_xml_scripts_run(
 	int eligible;
 	int meta;
 	int style;
+	int link;
 	int later_style;
 	int module;
 	int classic;
@@ -2710,6 +2711,11 @@ page_xml_scripts_run(
 				(*entry)->flags |= DOM_NODE_STYLE_PENDING;
 			continue;
 		}
+
+		/* A link element captures its request judgment in document order when policy-governed. */
+		link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
+		if (link)
+			continue;
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 
 		/* A module is marked started: an XML document never runs one. */
@@ -2726,6 +2732,7 @@ page_xml_scripts_run(
 
 	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
 	if (error == 0) {
+		document->xml_scripts_running = 1;
 		for (index = 0; index < scripts.count; index++) {
 			/* A script that retired this owner cannot trigger further old-document execution. */
 			if (window->detached)
@@ -2737,6 +2744,7 @@ page_xml_scripts_run(
 			style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
 			    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
 			    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+			link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
 			eligible = page_xhtml_eligible(*entry, document);
 			if (!eligible) {
 				/*
@@ -2754,6 +2762,8 @@ page_xml_scripts_run(
 						(*entry)->flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
 					continue;
 				}
+				if (link)
+					continue;
 				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
@@ -2811,6 +2821,16 @@ page_xml_scripts_run(
 				continue;
 			}
 
+			/* A link element captures its one-time request judgment in document order when policy-governed. */
+			if (link) {
+				if (document->style_elem_governed && window->host.context != NULL) {
+					error = page_sheets_link_judge(page_of_document(window->host.context, document), (struct dom_element *)*entry);
+					if (error != 0)
+						break;
+				}
+				continue;
+			}
+
 			/* An XML document runs no module. */
 			element = (struct dom_element *)*entry;
 			module = page_script_module(element);
@@ -2828,6 +2848,7 @@ page_xml_scripts_run(
 			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
 				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 		}
+		document->xml_scripts_running = 0;
 	}
 
 	/* Clears any pending meta flag left if execution stopped early. */
@@ -12297,6 +12318,8 @@ page_transitions_drop_tree(
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			element->node.flags &= ~unloaded;
+			if ((unloaded & DOM_NODE_LINK_LOADED) != 0U)
+				dom_element_reset_link_judge(element);
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);
@@ -12653,10 +12676,12 @@ page_xhtml_eligible(
 	if (!html && element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Uppercase script-looking tags are not script elements, and only an HTML meta gives a pragma. */
+	/* Uppercase script-looking tags are not script elements, and only HTML meta or link elements join document order. */
 	same = vm_string_equal_ascii(element->local_name, "script");
-	if (!same && html)
-		same = vm_string_equal_ascii(element->local_name, "meta");
+	if (!same && html) {
+		same = vm_string_equal_ascii(element->local_name, "meta") ||
+		    vm_string_equal_ascii(element->local_name, "link");
+	}
 	if (!same)
 		same = vm_string_equal_ascii(element->local_name, "style");
 	if (!same)

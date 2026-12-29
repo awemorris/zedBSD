@@ -563,6 +563,10 @@ struct page_link_event {
 	char *url;
 	char *asked;
 	int redirected;
+	/* Policy count and nonce snapshot captured when the link made its request. */
+	size_t policies;
+	int has_nonce;
+	char *nonce;
 };
 
 /* Maximum queued @import Content-Security-Policy violations before falling back to console-only logging. */
@@ -1845,6 +1849,9 @@ void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 int page_sheets_style_changed(struct page *page, struct dom_element *element);
 int page_sheets_style_inserted(struct page *page, struct dom_node *root);
+int page_sheets_link_judge(struct page *page, struct dom_element *element);
+int page_sheets_link_inserted(struct page *page, struct dom_node *root);
+int page_sheets_links_before_meta(struct page *page, struct dom_document *document, struct dom_element *meta);
 int page_style_parsed(void *context, struct dom_element *style);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);

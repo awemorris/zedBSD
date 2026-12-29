@@ -240,6 +240,7 @@ adopt_tree(
 
 				/* Style and link policy flags belong to the previous document and are re-evaluated on insertion. */
 				walk->flags &= ~(uint32_t)(DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
+				dom_element_reset_link_judge((struct dom_element *)walk);
 
 				/* An image moving to another Document is scanned again when inserted into a live tree. */
 				if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || dom_element_is(walk, DOM_NS_SVG, DOM_TAG_IMAGE))

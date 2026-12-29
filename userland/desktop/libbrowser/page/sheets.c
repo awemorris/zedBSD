@@ -184,6 +184,29 @@ struct sheets_pending {
 };
 
 /*
+ * The one-time stylesheet request decision cached on a connected <link>
+ * element: resolved URL, CORS mode and origin, integrity metadata, referrer
+ * policy, governing window number, policy snapshot, and redirect hop rules.
+ */
+struct sheets_link_judge {
+	char *location;
+	int mode;
+	int has_origin;
+	struct bind_origin origin;
+	char *integrity;
+	int referrer_policy;
+	uint64_t governed;
+	uint64_t owner_window;
+	size_t policies;
+	int has_nonce;
+	char *nonce;
+	int admitted_by_nonce;
+	int initial_refused;
+	int violated;
+	char *rules;
+};
+
+/*
  * One walk of the page's document that collects sheets: all of them into a new engine, or those of the shadow trees whose
  * sets changed since the engine's were collected.
  */
@@ -225,12 +248,17 @@ static int sheets_readable(const struct page_sheet *entry, const struct dom_docu
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
 static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, uint64_t governed, size_t depth, int *failed);
 static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
+static int sheets_external_entry(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, uint64_t owner_window, uint64_t governed, int admitted_by_nonce, int refused, int violated, const char *rules_text, int own_page, struct bind_window *window, struct dom_element *element, const char *initiator, int blocking, struct page_sheet **found);
 static int sheets_external(struct page *page, const char *location, int mode, const struct bind_origin *origin, const char *integrity, int policy, struct bind_window *window, struct dom_element *element, const char *initiator, int blocking, struct page_sheet **found);
+static void sheets_link_judge_free(void *ptr);
+static int sheets_link_build_judge(struct page *page, struct dom_element *element, const char *location, struct bind_window *window, struct sheets_link_judge **out);
+static int sheets_links_walk_before_meta(struct page *page, struct dom_node *root, struct dom_element *stop_at, int *stopped);
 static int sheets_link_mode(struct page *page, const struct dom_element *element, const struct bind_origin **origin);
 static struct bind_window *sheets_element_window(const struct page *page, const struct dom_element *element);
 static struct bind_window *sheets_window_by_number(const struct page *page, uint64_t number);
 static struct bind_window *sheets_governing_window(const struct page *page, const struct page_sheet *entry);
 static int sheets_policy_url(const char *location, struct wb_buffer *buf, const char **out);
+static int sheets_policy_check_snapshot(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, size_t policies, int has_nonce, const char *nonce, int *refused, int *violated, int *by_nonce);
 static int sheets_policy_check(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, int *refused, int *violated, int *by_nonce);
 static int sheets_queue_import_violation(struct page *page, struct bind_window *window, const char *location, const char *reached);
 static int sheets_fire_import_violations(struct page *page);
@@ -539,6 +567,7 @@ page_sheets_release(
 		event = wb_vector_at(&page->link_events, index);
 		free(event->url);
 		free(event->asked);
+		free(event->nonce);
 	}
 	for (index = 0; index < page->sheet_violations.count; index++) {
 		violation = wb_vector_at(&page->sheet_violations, index);
@@ -1240,17 +1269,18 @@ sheets_add_link(
 	return 0;
 }
 
-/* Tells whether a <link> is an alternate stylesheet (rel has both alternate and stylesheet, not disabled). */
+/* Tells whether a <link> is an alternate stylesheet (rel has both alternate and stylesheet, non-empty title, not disabled). */
 static int
 sheets_is_alternate_stylesheet(
 	const struct dom_element *element)
 {
 	struct vm_string *rel;
+	struct vm_string *title;
 	struct vm_string *disabled;
 	int has_sheet;
 	int has_alternate;
 
-	/* Must name both stylesheet and alternate without disabled. */
+	/* Must name both stylesheet and alternate with a non-empty title and without disabled. */
 	rel = dom_attribute_ascii(element, "rel");
 	if (rel == NULL)
 		return 0;
@@ -1259,6 +1289,9 @@ sheets_is_alternate_stylesheet(
 		return 0;
 	has_alternate = page_word_in(rel, "alternate");
 	if (!has_alternate)
+		return 0;
+	title = dom_attribute_ascii(element, "title");
+	if (title == NULL || title->length == 0U)
 		return 0;
 	disabled = dom_attribute_ascii(element, "disabled");
 	if (disabled != NULL)
@@ -1646,20 +1679,24 @@ sheets_add_imported(
 }
 
 /*
- * Finds an external sheet by its location (with the CORS mode, origin,
- * integrity metadata, and governing policy state asked), or starts loading it
- * into a new entry: judged quietly against Content-Security-Policy first, then
- * from what the view fetched ahead when it fetched it, through the loader for
- * another http or https location, read at once otherwise.
+ * Finds or creates an external sheet entry using precomputed policy and hop
+ * rule parameters (shared by @import checks and cached <link> judgments).
  */
 static int
-sheets_external(
+sheets_external_entry(
 	struct page *page,
 	const char *location,
 	int mode,
 	const struct bind_origin *origin,
 	const char *integrity,
 	int policy,
+	uint64_t owner_window,
+	uint64_t governed,
+	int admitted_by_nonce,
+	int refused,
+	int violated,
+	const char *rules_text,
+	int own_page,
 	struct bind_window *window,
 	struct dom_element *element,
 	const char *initiator,
@@ -1674,51 +1711,16 @@ sheets_external(
 	struct net_send send;
 	struct wb_buffer bytes;
 	struct wb_buffer final_url;
-	struct wb_buffer rules;
-	const char *rules_text;
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
-	uint64_t governed;
 	int64_t begun;
 	int remote;
-	int refused;
-	int violated;
-	int admitted_by_nonce;
 	int nosniff_refused;
 	int blob;
-	int own_page;
 	int error;
-
-	/* Quiet Content-Security-Policy check before cache lookup, prefetch reuse, or any fetch. */
-	governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
-	refused = 0;
-	violated = 0;
-	admitted_by_nonce = 0;
-	if (governed != 0U) {
-		error = sheets_policy_check(window, element, location, NULL, 1, &refused, &violated, &admitted_by_nonce);
-		if (error != 0)
-			return error;
-	}
-
-	/* Builds redirect hop rules before cache lookup so entries with different redirect rules never share a slot. */
-	wb_buffer_init(&rules);
-	rules_text = NULL;
-	if (governed != 0U && !refused) {
-		if (element != NULL)
-			error = bind_csp_element_rules(window, BIND_CSP_STYLE_ELEM, element, &rules);
-		else
-			error = bind_csp_hop_rules(window, BIND_CSP_STYLE_ELEM, &rules);
-		if (error != 0) {
-			wb_buffer_release(&rules);
-			return error;
-		}
-		if (rules.length != 0U)
-			rules_text = wb_buffer_string(&rules);
-	}
 
 	/* A location loaded before in the same mode, origin, integrity, policy partition, and hop rules is not fetched again. */
 	entry = sheets_find_location(page, location, mode, origin, integrity, governed, admitted_by_nonce, refused, rules_text, 1);
 	if (entry != NULL) {
-		wb_buffer_release(&rules);
 		if (element == NULL && (entry->refused || entry->violated) && !entry->import_told) {
 			error = sheets_queue_import_violation(page, window, entry->location, entry->refused_url);
 			if (error != 0)
@@ -1731,13 +1733,11 @@ sheets_external(
 
 	/* The table's entry for the location. */
 	entry = calloc(1, sizeof(*entry));
-	if (entry == NULL) {
-		wb_buffer_release(&rules);
+	if (entry == NULL)
 		return ENOMEM;
-	}
 	entry->page = page;
 	entry->referrer_policy = policy;
-	entry->owner_window = (window != NULL && !window->detached) ? window->number : 0U;
+	entry->owner_window = owner_window;
 	entry->governed = governed;
 	entry->admitted_by_nonce = admitted_by_nonce;
 	entry->initial_refused = refused;
@@ -1751,14 +1751,12 @@ sheets_external(
 		entry->origin = *origin;
 	entry->location = strdup(location);
 	if (entry->location == NULL) {
-		wb_buffer_release(&rules);
 		free(entry);
 		return ENOMEM;
 	}
 	if (integrity != NULL) {
 		entry->integrity = strdup(integrity);
 		if (entry->integrity == NULL) {
-			wb_buffer_release(&rules);
 			sheets_free(entry);
 			return ENOMEM;
 		}
@@ -1766,7 +1764,6 @@ sheets_external(
 
 	/* Refused by Content-Security-Policy: record as failed without reading prefetch, preload, blob, data, or network. */
 	if (refused) {
-		wb_buffer_release(&rules);
 		entry->failed = 1;
 		error = wb_vector_push(&page->sheets, &entry);
 		if (error != 0) {
@@ -1787,12 +1784,10 @@ sheets_external(
 	if (rules_text != NULL) {
 		entry->rules = strdup(rules_text);
 		if (entry->rules == NULL) {
-			wb_buffer_release(&rules);
 			sheets_free(entry);
 			return ENOMEM;
 		}
 	}
-	wb_buffer_release(&rules);
 	if (governed != 0U && violated && element == NULL) {
 		error = sheets_queue_import_violation(page, window, entry->location, NULL);
 		if (error != 0) {
@@ -1803,7 +1798,6 @@ sheets_external(
 	}
 
 	/* Only the page's own document reuses the view's prefetches or preloads; a redirect-stopped prefetch is retried. */
-	own_page = (window == NULL || window == page->window);
 	ahead = NULL;
 	taken = NULL;
 	if (own_page) {
@@ -1933,6 +1927,78 @@ sheets_external(
 	return 0;
 }
 
+/*
+ * Finds an external sheet by its location (with the CORS mode, origin,
+ * integrity metadata, and governing policy state asked), or starts loading it
+ * into a new entry: judged quietly against Content-Security-Policy first, then
+ * from what the view fetched ahead when it fetched it, through the loader for
+ * another http or https location, read at once otherwise.
+ */
+static int
+sheets_external(
+	struct page *page,
+	const char *location,
+	int mode,
+	const struct bind_origin *origin,
+	const char *integrity,
+	int policy,
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *initiator,
+	int blocking,
+	struct page_sheet **found)
+{
+	struct wb_buffer rules;
+	const char *rules_text;
+	uint64_t governed;
+	uint64_t owner_window;
+	int refused;
+	int violated;
+	int admitted_by_nonce;
+	int own_page;
+	int error;
+
+	/* Quiet Content-Security-Policy check before cache lookup, prefetch reuse, or any fetch. */
+	governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+	refused = 0;
+	violated = 0;
+	admitted_by_nonce = 0;
+	if (governed != 0U) {
+		error = sheets_policy_check(window, element, location, NULL, 1, &refused, &violated, &admitted_by_nonce);
+		if (error != 0)
+			return error;
+	}
+
+	/* Builds redirect hop rules before cache lookup so entries with different redirect rules never share a slot. */
+	wb_buffer_init(&rules);
+	rules_text = NULL;
+	if (governed != 0U && !refused) {
+		if (element != NULL)
+			error = bind_csp_element_rules(window, BIND_CSP_STYLE_ELEM, element, &rules);
+		else
+			error = bind_csp_hop_rules(window, BIND_CSP_STYLE_ELEM, &rules);
+		if (error != 0) {
+			wb_buffer_release(&rules);
+			return error;
+		}
+		if (rules.length != 0U)
+			rules_text = wb_buffer_string(&rules);
+	}
+
+	/* Delegates table lookup and entry creation to the shared helper. */
+	owner_window = (window != NULL && !window->detached) ? window->number : 0U;
+	own_page = (window == NULL || window == page->window);
+	error = sheets_external_entry(page, location, mode, origin, integrity, policy, owner_window,
+	    governed, admitted_by_nonce, refused, violated, rules_text, own_page, window, element,
+	    initiator, blocking, found);
+	wb_buffer_release(&rules);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the entry is in *found. */
+	return 0;
+}
+
 /* Finds an external sheet of the table by its location, CORS/integrity parameters, policy partition, and hop rules. */
 static struct page_sheet *
 sheets_find_location(
@@ -1987,6 +2053,125 @@ sheets_find_location(
 	return NULL;
 }
 
+/* Frees a cached stylesheet request judgment owned by a <link> element. */
+static void
+sheets_link_judge_free(
+	void *ptr)
+{
+	struct sheets_link_judge *judge;
+
+	/* Releases every duplicated string owned by the judgment record. */
+	judge = ptr;
+	if (judge == NULL)
+		return;
+	free(judge->location);
+	free(judge->integrity);
+	free(judge->nonce);
+	free(judge->rules);
+	free(judge);
+}
+
+/*
+ * Computes the one-time request judgment (location, CORS mode/origin,
+ * integrity, referrer policy, CSP decision, nonce snapshot, and hop rules)
+ * for a <link> element and caches it on element->link_sheet_judge.
+ */
+static int
+sheets_link_build_judge(
+	struct page *page,
+	struct dom_element *element,
+	const char *location,
+	struct bind_window *window,
+	struct sheets_link_judge **out)
+{
+	struct sheets_link_judge *judge;
+	const struct bind_origin *origin;
+	struct wb_buffer nonce_buf;
+	struct wb_buffer rules_buf;
+	char *integrity;
+	int error;
+
+	/* Reuses an existing cached judgment without re-evaluating policy or reading live nonce. */
+	if (element->link_sheet_judge != NULL) {
+		*out = element->link_sheet_judge;
+		return 0;
+	}
+
+	/* Allocates the judgment record and copies request parameters. */
+	judge = calloc(1, sizeof(*judge));
+	if (judge == NULL)
+		return ENOMEM;
+	judge->location = strdup(location);
+	if (judge->location == NULL) {
+		sheets_link_judge_free(judge);
+		return ENOMEM;
+	}
+	judge->mode = sheets_link_mode(page, element, &origin);
+	if (origin != NULL) {
+		judge->has_origin = 1;
+		judge->origin = *origin;
+	}
+	integrity = NULL;
+	error = page_integrity_attribute(element, &integrity);
+	if (error != 0) {
+		sheets_link_judge_free(judge);
+		return error;
+	}
+	judge->integrity = integrity;
+	judge->referrer_policy = bind_element_referrer_policy(element);
+	judge->owner_window = (window != NULL && !window->detached) ? window->number : 0U;
+	judge->governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
+
+	/* Evaluates style-src-elem policy and redirect hop rules once using a single nonce read. */
+	if (judge->governed != 0U) {
+		judge->policies = window->csp_count;
+		wb_buffer_init(&nonce_buf);
+		error = bind_csp_element_nonce(window, element, &nonce_buf);
+		if (error == 0) {
+			judge->has_nonce = 1;
+			if (nonce_buf.length != 0U) {
+				judge->nonce = strdup(wb_buffer_string(&nonce_buf));
+				if (judge->nonce == NULL)
+					error = ENOMEM;
+			}
+		}
+		wb_buffer_release(&nonce_buf);
+		if (error != 0) {
+			sheets_link_judge_free(judge);
+			return error;
+		}
+		error = sheets_policy_check_snapshot(window, element, judge->location, NULL, 1,
+		    judge->policies, 1, judge->nonce, &judge->initial_refused, &judge->violated,
+		    &judge->admitted_by_nonce);
+		if (error != 0) {
+			sheets_link_judge_free(judge);
+			return error;
+		}
+		if (!judge->initial_refused) {
+			wb_buffer_init(&rules_buf);
+			error = bind_csp_element_rules_nonce(window, BIND_CSP_STYLE_ELEM, 1, judge->nonce, &rules_buf);
+			if (error == 0 && rules_buf.length != 0U) {
+				judge->rules = strdup(wb_buffer_string(&rules_buf));
+				if (judge->rules == NULL)
+					error = ENOMEM;
+			}
+			wb_buffer_release(&rules_buf);
+			if (error != 0) {
+				sheets_link_judge_free(judge);
+				return error;
+			}
+		}
+	}
+
+	/* Attaches the immutable judgment to the element until detach or request-attribute change. */
+	element->link_sheet_judge = judge;
+	element->link_sheet_judge_free = sheets_link_judge_free;
+	*out = judge;
+
+	/* Succeeded: the link's request decision is cached on element. */
+	return 0;
+}
+
 /*
  * Finds or starts the sheet of the location a <link> names, in the CORS mode
  * and with the integrity metadata the link asks for.  Returns 0, or the
@@ -2001,24 +2186,45 @@ sheets_link_external(
 	int blocking,
 	struct page_sheet **found)
 {
+	struct sheets_link_judge *judge;
 	const struct bind_origin *origin;
 	char *integrity;
 	int mode;
+	int own_page;
 	int error;
 
-	/* What the link asks for. */
+	/* Policy-governed links judge once and reuse the cached element decision thereafter. */
+	judge = element->link_sheet_judge;
+	if (judge == NULL && bind_csp_governs(window, BIND_CSP_STYLE_ELEM) != 0U) {
+		error = sheets_link_build_judge(page, element, location, window, &judge);
+		if (error != 0)
+			return error;
+	}
+	if (judge != NULL) {
+		origin = judge->has_origin ? &judge->origin : NULL;
+		own_page = (element->node.document == page->document);
+		error = sheets_external_entry(page, judge->location, judge->mode, origin, judge->integrity,
+		    judge->referrer_policy, judge->owner_window, judge->governed, judge->admitted_by_nonce,
+		    judge->initial_refused, judge->violated, judge->rules, own_page, window, element,
+		    "link", blocking, found);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: reused the link's cached request judgment. */
+		return 0;
+	}
+
+	/* Ungoverned link without a pre-meta snapshot: fast path with no extra allocation. */
 	mode = sheets_link_mode(page, element, &origin);
 	error = page_integrity_attribute(element, &integrity);
 	if (error != 0)
 		return error;
-
-	/* The table keeps its own copy of the metadata. */
 	error = sheets_external(page, location, mode, origin, integrity, bind_element_referrer_policy(element), window, element, "link", blocking, found);
 	free(integrity);
 	return error;
 }
 
-/* Finds an already-created external entry for a <link> element under its window's policy partition. */
+/* Finds an already-created external entry for a <link> element using its cached request judgment. */
 static int
 sheets_link_find(
 	struct page *page,
@@ -2027,48 +2233,34 @@ sheets_link_find(
 	struct bind_window *window,
 	struct page_sheet **found)
 {
+	struct sheets_link_judge *judge;
 	const struct bind_origin *origin;
-	struct wb_buffer rules;
-	const char *rules_text;
 	char *integrity;
-	uint64_t governed;
 	int mode;
-	int refused;
-	int by_nonce;
 	int error;
 
-	/* Computes the link's policy partition and redirect rules quietly before table lookup. */
+	/* Uses the element's cached request judgment (computing once if governed and not yet cached). */
 	*found = NULL;
-	governed = bind_csp_governs(window, BIND_CSP_STYLE_ELEM);
-	refused = 0;
-	by_nonce = 0;
-	if (governed != 0U) {
-		error = sheets_policy_check(window, element, location, NULL, 1, &refused, NULL, &by_nonce);
+	judge = element->link_sheet_judge;
+	if (judge == NULL && bind_csp_governs(window, BIND_CSP_STYLE_ELEM) != 0U) {
+		error = sheets_link_build_judge(page, element, location, window, &judge);
 		if (error != 0)
 			return error;
 	}
-	wb_buffer_init(&rules);
-	rules_text = NULL;
-	if (governed != 0U && !refused) {
-		error = bind_csp_element_rules(window, BIND_CSP_STYLE_ELEM, element, &rules);
-		if (error != 0) {
-			wb_buffer_release(&rules);
-			return error;
-		}
-		if (rules.length != 0U)
-			rules_text = wb_buffer_string(&rules);
+	if (judge != NULL) {
+		origin = judge->has_origin ? &judge->origin : NULL;
+		*found = sheets_find_location(page, judge->location, judge->mode, origin, judge->integrity,
+		    judge->governed, judge->admitted_by_nonce, judge->initial_refused, judge->rules, 1);
+		return 0;
 	}
 
-	/* Looks up the entry matching CORS mode, integrity, policy partition, and redirect rules. */
+	/* Ungoverned link without a pre-meta snapshot: direct table lookup without policy checks. */
 	mode = sheets_link_mode(page, element, &origin);
 	error = page_integrity_attribute(element, &integrity);
-	if (error != 0) {
-		wb_buffer_release(&rules);
+	if (error != 0)
 		return error;
-	}
-	*found = sheets_find_location(page, location, mode, origin, integrity, governed, by_nonce, refused, rules_text, 1);
+	*found = sheets_find_location(page, location, mode, origin, integrity, 0U, 0, 0, NULL, 1);
 	free(integrity);
-	wb_buffer_release(&rules);
 
 	/* Succeeded: *found is the matching entry or NULL. */
 	return 0;
@@ -3459,7 +3651,225 @@ page_sheets_style_inserted(
 }
 
 /*
- * Parser hook called when an HTML or SVG <style> element closes in a live document.
+ * Captures the one-time request judgment for a connected <link> element if it
+ * currently names an eligible stylesheet, alternate stylesheet, or style
+ * preload and has not already been judged.
+ */
+int
+page_sheets_link_judge(
+	struct page *page,
+	struct dom_element *element)
+{
+	struct sheets_link_judge *judge;
+	struct bind_window *window;
+	struct dom_attribute *attribute;
+	struct vm_string *href_name;
+	struct net_url url;
+	struct wb_buffer base;
+	struct wb_buffer href;
+	struct wb_buffer location;
+	int is_sheet;
+	int is_preload;
+	int is_alternate;
+	int connected;
+	int error;
+
+	/* Only connected HTML <link> elements without an existing judgment are evaluated. */
+	if (page == NULL || element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LINK))
+		return 0;
+	if (element->link_sheet_judge != NULL || page->base == NULL)
+		return 0;
+	connected = dom_is_connected(&element->node);
+	if (!connected)
+		return 0;
+
+	/* Checks whether this link currently names a stylesheet, alternate stylesheet, or style preload. */
+	is_sheet = sheets_is_stylesheet_link(element);
+	is_preload = 0;
+	is_alternate = 0;
+	if (!is_sheet && element->node.document == page->document) {
+		is_preload = sheets_is_style_preload(element);
+		if (!is_preload)
+			is_alternate = sheets_is_alternate_stylesheet(element);
+	}
+	if (!is_sheet && !is_preload && !is_alternate)
+		return 0;
+
+	/* Resolves the link's href against its document's current base URL. */
+	wb_buffer_init(&location);
+	if (element->node.document == page->document) {
+		href_name = vm_atom_from_ascii(page->heap, "href");
+		if (href_name == NULL) {
+			wb_buffer_release(&location);
+			return ENOMEM;
+		}
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, href_name);
+		if (attribute == NULL) {
+			wb_buffer_release(&location);
+			return 0;
+		}
+		wb_buffer_init(&href);
+		error = vm_string_to_utf8(attribute->value, &href);
+		if (error == 0 && page_url_blank(wb_buffer_string(&href)))
+			error = EINVAL;
+		if (error == 0)
+			error = page_resolve_href(page, wb_buffer_string(&href), &location);
+		wb_buffer_release(&href);
+	} else {
+		wb_buffer_init(&base);
+		error = bind_reflection_base(element->node.document, &url);
+		if (error == 0) {
+			error = net_url_serialize(&url, 1, &base);
+			net_url_release(&url);
+		}
+		if (error == 0)
+			error = sheets_link_location(element, wb_buffer_string(&base), &location);
+		wb_buffer_release(&base);
+	}
+	if (error != 0) {
+		wb_buffer_release(&location);
+		if (error == ENOMEM)
+			return error;
+		return 0;
+	}
+
+	/* Snapshots and caches the link's request and policy decision on the element. */
+	window = sheets_element_window(page, element);
+	judge = NULL;
+	error = sheets_link_build_judge(page, element, wb_buffer_string(&location), window, &judge);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link's request judgment is cached. */
+	return 0;
+}
+
+/*
+ * Captures one-time request judgments for connected <link> elements inside a
+ * newly inserted subtree, including any attached shadow trees.
+ */
+int
+page_sheets_link_inserted(
+	struct page *page,
+	struct dom_node *root)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int error;
+
+	/* Walks the subtree, skipping inert template contents and descending into attached shadow roots. */
+	if (page == NULL || root == NULL)
+		return 0;
+	node = root;
+	while (node != NULL) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK)) {
+			error = page_sheets_link_judge(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+		}
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				error = page_sheets_link_inserted(page, element->shadow_root);
+				if (error != 0)
+					return error;
+			}
+		}
+		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+
+	/* Succeeded: every eligible link in the subtree was judged. */
+	return 0;
+}
+
+/* Walks a tree snapshotting unjudged <link> elements before a <meta> policy applies (stopping at stop_at when set). */
+static int
+sheets_links_walk_before_meta(
+	struct page *page,
+	struct dom_node *root,
+	struct dom_element *stop_at,
+	int *stopped)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int error;
+
+	/* Walks tree order, skipping inert templates and descending into shadow trees. */
+	node = root;
+	while (node != NULL && !*stopped) {
+		if (stop_at != NULL && node == &stop_at->node) {
+			*stopped = 1;
+			return 0;
+		}
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_LINK)) {
+			error = page_sheets_link_judge(page, (struct dom_element *)node);
+			if (error != 0)
+				return error;
+		}
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (element->shadow_root != NULL) {
+				error = sheets_links_walk_before_meta(page, element->shadow_root, stop_at, stopped);
+				if (error != 0 || *stopped)
+					return error;
+			}
+		}
+		if (node->first_child != NULL && !dom_element_is(node, DOM_NS_HTML, DOM_TAG_TEMPLATE)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		node = node == root ? NULL : node->next;
+	}
+
+	/* Succeeded: tree walk completed. */
+	return 0;
+}
+
+/*
+ * Snapshots connected <link> elements under the policies currently in force
+ * before a <meta> Content-Security-Policy element adds a new policy.
+ */
+int
+page_sheets_links_before_meta(
+	struct page *page,
+	struct dom_document *document,
+	struct dom_element *meta)
+{
+	struct dom_element *stop_at;
+	int stopped;
+	int error;
+
+	/* Skips quickly when the document contains neither style/link elements nor shadow roots. */
+	if (page == NULL || document == NULL || page->base == NULL)
+		return 0;
+	if ((document->node.flags & DOM_NODE_HAS_STYLE) == 0U && !document->shadow_attached)
+		return 0;
+
+	/* During XML document-order execution, stop at meta so later links see the new policy. */
+	stop_at = NULL;
+	if (document->xml_scripts_running)
+		stop_at = meta;
+	stopped = 0;
+	error = sheets_links_walk_before_meta(page, &document->node, stop_at, &stopped);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: prior links were frozen under the pre-meta policies. */
+	return 0;
+}
+
+/*
+ * Parser hook called when an HTML or SVG <style> element closes or a
+ * policy-governed <link> element is inserted in a live document.
  */
 int
 page_style_parsed(
@@ -3473,6 +3883,14 @@ page_style_parsed(
 	if (context == NULL || style == NULL)
 		return 0;
 	page = page_of_document(context, style->node.document);
+	if (dom_element_is(&style->node, DOM_NS_HTML, DOM_TAG_LINK)) {
+		error = page_sheets_link_judge(page, style);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the parsed link element captured its one-time judgment. */
+		return 0;
+	}
 	error = page_sheets_style_changed(page, style);
 	if (error != 0)
 		return error;
@@ -3543,10 +3961,11 @@ page_sheets_fire_links(
 			error = vm_heap_add_root(page->heap, &root);
 			if (error == 0) {
 				if (event.tell && event.url != NULL) {
-					error = sheets_policy_check(target_window, event.element,
+					error = sheets_policy_check_snapshot(target_window, event.element,
 					    event.asked != NULL ? event.asked : event.url,
 					    event.redirected ? event.url : NULL,
-					    0, &dummy_refused, NULL, NULL);
+					    0, event.policies, event.has_nonce, event.nonce,
+					    &dummy_refused, NULL, NULL);
 				}
 
 				/* Delivers any queued CSP violation events before the element's load or error event. */
@@ -3563,6 +3982,7 @@ page_sheets_fire_links(
 		}
 		free(event.url);
 		free(event.asked);
+		free(event.nonce);
 	}
 
 	/* A handler (or its microtasks) may have inserted new stylesheet links into an iframe. */
@@ -3961,6 +4381,7 @@ sheets_frame_walk(
 	struct dom_node *walk;
 	struct dom_element *element;
 	struct bind_window *elem_window;
+	struct sheets_link_judge *judge;
 	struct page_sheet *entry;
 	uint64_t governed;
 	int failed;
@@ -4079,7 +4500,12 @@ sheets_frame_walk(
 			if (settled) {
 				element->node.flags |= DOM_NODE_LINK_LOADED;
 				if (entry->refused || entry->violated) {
-					error = sheets_policy_check(window, element, entry->location, entry->refused_url, 0, &dummy_refused, NULL, NULL);
+					judge = element->link_sheet_judge;
+					error = sheets_policy_check_snapshot(window, element, entry->location, entry->refused_url, 0,
+					    judge != NULL ? judge->policies : 0U,
+					    judge != NULL ? judge->has_nonce : 0,
+					    judge != NULL ? judge->nonce : NULL,
+					    &dummy_refused, NULL, NULL);
 					if (error != 0) {
 						wb_buffer_release(&base);
 						return error;
@@ -4313,17 +4739,21 @@ sheets_policy_url(
 
 /*
  * Checks a stylesheet URL (or a redirect from location to reached) against
- * window's style-src-elem Content-Security-Policy.  When quiet is zero, reports
- * violations with document as the event target (element is used only for nonce
- * matching).  Returns 0, or ENOMEM (failing closed with *refused = 1).
+ * window's style-src-elem Content-Security-Policy, optionally using a saved
+ * policy count and nonce snapshot captured at request time.  When quiet is
+ * zero, reports violations with document as the event target.  Returns 0, or
+ * ENOMEM (failing closed with *refused = 1).
  */
 static int
-sheets_policy_check(
+sheets_policy_check_snapshot(
 	struct bind_window *window,
 	struct dom_element *element,
 	const char *location,
 	const char *reached,
 	int quiet,
+	size_t policies,
+	int has_nonce,
+	const char *nonce,
 	int *refused,
 	int *violated,
 	int *by_nonce)
@@ -4390,6 +4820,9 @@ sheets_policy_check(
 	request.element = element;
 	request.target_document = 1;
 	request.quiet = quiet;
+	request.policies = policies;
+	request.has_nonce = has_nonce;
+	request.nonce = nonce;
 	did_violate = 0;
 	request.violated = &did_violate;
 	request.by_nonce = by_nonce;
@@ -4415,6 +4848,32 @@ sheets_policy_check(
 		*refused = !allowed;
 	if (violated != NULL)
 		*violated = did_violate;
+
+	/* Succeeded: decision recorded. */
+	return 0;
+}
+
+/*
+ * Checks a stylesheet URL (or a redirect from location to reached) against
+ * window's current style-src-elem Content-Security-Policy.
+ */
+static int
+sheets_policy_check(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *location,
+	const char *reached,
+	int quiet,
+	int *refused,
+	int *violated,
+	int *by_nonce)
+{
+	int error;
+
+	/* Evaluates against all current policies using the element's live nonce when needed. */
+	error = sheets_policy_check_snapshot(window, element, location, reached, quiet, 0U, 0, NULL, refused, violated, by_nonce);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: decision recorded. */
 	return 0;
@@ -4530,10 +4989,11 @@ sheets_queue_link_event(
 	const struct page_sheet *entry,
 	int failed)
 {
+	struct sheets_link_judge *judge;
 	struct page_link_event event;
 	int error;
 
-	/* Fills event fields; entries that violated CSP also record URLs to report before load/error. */
+	/* Fills event fields; entries that violated CSP also record URLs and request-time snapshot to report before load/error. */
 	memset(&event, 0, sizeof(event));
 	event.element = element;
 	event.failed = failed;
@@ -4553,6 +5013,19 @@ sheets_queue_link_event(
 			if (event.url == NULL)
 				return ENOMEM;
 		}
+		if (element != NULL && element->link_sheet_judge != NULL) {
+			judge = element->link_sheet_judge;
+			event.policies = judge->policies;
+			event.has_nonce = judge->has_nonce;
+			if (judge->nonce != NULL) {
+				event.nonce = strdup(judge->nonce);
+				if (event.nonce == NULL) {
+					free(event.url);
+					free(event.asked);
+					return ENOMEM;
+				}
+			}
+		}
 	}
 
 	/* Pushes before setting DOM_NODE_LINK_LOADED so OOM does not lose the event. */
@@ -4560,6 +5033,7 @@ sheets_queue_link_event(
 	if (error != 0) {
 		free(event.url);
 		free(event.asked);
+		free(event.nonce);
 		return error;
 	}
 	element->node.flags |= DOM_NODE_LINK_LOADED;

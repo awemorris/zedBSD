@@ -544,6 +544,8 @@ bind_frame_install(
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
 		host.style_changed = parent->host.style_changed;
+		host.link_changed = parent->host.link_changed;
+		host.links_before_meta = parent->host.links_before_meta;
 		host.child_elements_at = parent->host.child_elements_at;
 		host.child_document_size = parent->host.child_document_size;
 		host.child_containers_sync = parent->host.child_containers_sync;
