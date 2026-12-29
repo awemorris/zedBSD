@@ -220,6 +220,8 @@ struct remote_entry {
 	/* A clipboard read's error and copied forms (REMOTE_ENTRY_CLIPBOARD; clipboard NULL when none). */
 	int error;
 	struct bind_clipboard_data *clipboard;
+	/* Element noted when a press was held behind a waiting paste (NULL: none; freed with remote->own). */
+	struct page_press_mark *press_mark;
 };
 
 /* What waits for the view's agent. */
@@ -526,13 +528,16 @@ struct view_remote {
 	/* The view's agent's holder's: the number of the last text entry it queued for the frame, and how many documents of another agent the iframe was given. */
 	uint64_t text_sent;
 	uint32_t moves;
-	/* The frame's thread's: pending paste serial (0: none), last issued serial, shared timeout deadline, held input entries, drain guard, and timeout-lost flag. */
+	/* The frame's thread's: pending paste serial (0: none), last issued serial, shared timeout deadline, held input entries, drain guard, timeout-lost flag, dropped press masks, and astray flag. */
 	uint64_t paste_serial;
 	uint64_t paste_last;
 	int64_t paste_due_us;
 	struct wb_vector paste_held;
 	int paste_draining;
 	int paste_lost;
+	uint32_t paste_dropped;
+	uint32_t paste_tap_dropped;
+	int paste_astray;
 };
 
 /*
@@ -766,7 +771,9 @@ static int remote_paste_spent(const struct view_remote *remote);
 static void remote_paste_wait(struct view_remote *remote, uint64_t serial, int64_t due_us);
 static int remote_entry_is_press(const struct remote_entry *entry);
 static int remote_paste_holds(const struct remote_entry *entry);
+static int remote_paste_push(struct view_remote *remote, struct remote_entry *entry);
 static int remote_paste_hold_entry(struct view_remote *remote, struct remote_entry *entry, int *dropped);
+static int remote_paste_should_run(struct view_remote *remote, struct remote_entry *held);
 static void remote_paste_drop(struct view_remote *remote);
 static void remote_paste_discard(struct view_remote *remote);
 static void remote_paste_drain(struct view_remote *remote);
@@ -8355,6 +8362,44 @@ remote_paste_holds(
 	return 0;
 }
 
+/* Marks a press against the current document element and appends an entry to paste_held. */
+static int
+remote_paste_push(
+	struct view_remote *remote,
+	struct remote_entry *entry)
+{
+	struct page_pointer pointer;
+	int is_press;
+	int error;
+
+	/* Refuses the entry once the held-input queue reached its cap. */
+	if (remote->paste_held.count >= REMOTE_PASTE_HELD_MAX)
+		return ENOBUFS;
+
+	/* Notes the element under a press so drain can verify it did not shift or disappear. */
+	is_press = remote_entry_is_press(entry);
+	if (is_press && remote->own != NULL) {
+		pointer = entry->pointer;
+		remote_pointer_place(remote->own, &pointer);
+		error = page_press_mark(remote->own, pointer.x, pointer.y, &entry->press_mark);
+		if (error != 0)
+			return error;
+	}
+
+	/* Appends the entry, releasing its press mark if growing paste_held fails. */
+	error = wb_vector_push(&remote->paste_held, entry);
+	if (error != 0) {
+		if (entry->press_mark != NULL && remote->own != NULL) {
+			page_press_mark_free(remote->own, entry->press_mark);
+			entry->press_mark = NULL;
+		}
+		return error;
+	}
+
+	/* Succeeded: paste_held now owns the entry and any press mark. */
+	return 0;
+}
+
 /* Holds an input entry behind a waiting paste, or abandons the paste and flushes held entries on cap or OOM. */
 static int
 remote_paste_hold_entry(
@@ -8366,13 +8411,11 @@ remote_paste_hold_entry(
 	int stays;
 	int is_press;
 
-	/* Appends the entry when the held-input queue has room. */
+	/* Appends the entry when the held-input queue has room and marking succeeds. */
 	*dropped = 0;
-	if (remote->paste_held.count < REMOTE_PASTE_HELD_MAX) {
-		pushed = wb_vector_push(&remote->paste_held, entry);
-		if (pushed == 0)
-			return 1;
-	}
+	pushed = remote_paste_push(remote, entry);
+	if (pushed == 0)
+		return 1;
 
 	/* Abandons the waiting paste when held inputs exceed the cap or memory runs out, then flushes them. */
 	remote_paste_drop(remote);
@@ -8393,11 +8436,9 @@ remote_paste_hold_entry(
 
 	/* Holds behind a second paste started during the drain, or abandons it too if still full. */
 	if (remote->paste_serial != 0) {
-		if (remote->paste_held.count < REMOTE_PASTE_HELD_MAX) {
-			pushed = wb_vector_push(&remote->paste_held, entry);
-			if (pushed == 0)
-				return 1;
-		}
+		pushed = remote_paste_push(remote, entry);
+		if (pushed == 0)
+			return 1;
 
 		/* Gives up the newly started paste so the incoming entry runs in order without leaking. */
 		remote_paste_drop(remote);
@@ -8421,6 +8462,85 @@ remote_paste_hold_entry(
 	return 0;
 }
 
+/* Verifies a held entry during drain, checking press marks and dropping orphaned releases or astray text. */
+static int
+remote_paste_should_run(
+	struct view_remote *remote,
+	struct remote_entry *held)
+{
+	struct page_pointer pointer;
+	uint32_t button_bit;
+	int is_press;
+	int same;
+	int order;
+
+	/* Checks that a held mouse or tap press still lands on the same element noted at hold time. */
+	is_press = remote_entry_is_press(held);
+	button_bit = 1U << ((unsigned)held->pointer.button & 31U);
+	if (is_press) {
+		pointer = held->pointer;
+		remote_pointer_place(remote->own, &pointer);
+		same = page_press_marked(remote->own, held->press_mark, pointer.x, pointer.y);
+		page_press_mark_free(remote->own, held->press_mark);
+		held->press_mark = NULL;
+		if (!same) {
+			/* Records the dropped press so its release and following text are skipped too. */
+			if (held->kind == REMOTE_ENTRY_POINTER) {
+				remote->paste_dropped |= button_bit;
+			} else {
+				remote->paste_tap_dropped |= button_bit;
+			}
+			remote->paste_astray = 1;
+			remote_focus_decline(remote, held->serial);
+			return 0;
+		}
+
+		/* A press on its original element clears prior drop state for that button and ends astray suppression. */
+		if (held->kind == REMOTE_ENTRY_POINTER) {
+			remote->paste_dropped &= ~button_bit;
+		} else {
+			remote->paste_tap_dropped &= ~button_bit;
+		}
+		remote->paste_astray = 0;
+		return 1;
+	}
+
+	/* Skips a mouse release whose press was dropped, and resets drop masks on pointer cancel. */
+	if (held->kind == REMOTE_ENTRY_POINTER) {
+		order = strcmp(held->type, "mouseup");
+		if (order == 0 && (remote->paste_dropped & button_bit) != 0U) {
+			remote->paste_dropped &= ~button_bit;
+			return 0;
+		}
+
+		order = strcmp(held->type, "cancel");
+		if (order == 0) {
+			remote->paste_dropped = 0U;
+			remote->paste_tap_dropped = 0U;
+			return 1;
+		}
+	}
+
+	/* Skips a tap release whose tap press was dropped. */
+	if (held->kind == REMOTE_ENTRY_TOUCH && held->touch == VIEW_REMOTE_TAP_RELEASE) {
+		if ((remote->paste_tap_dropped & button_bit) != 0U) {
+			remote->paste_tap_dropped &= ~button_bit;
+			return 0;
+		}
+	}
+
+	/* Drops keys and IME edits typed after a dropped press so they never land in the wrong element. */
+	if (remote->paste_astray) {
+		if (held->kind == REMOTE_ENTRY_KEY)
+			return 0;
+		if (held->kind == REMOTE_ENTRY_TEXT && held->op != VIEW_TEXT_FINISH)
+			return 0;
+	}
+
+	/* Succeeded: the held entry may run. */
+	return 1;
+}
+
 /* Cancels a pending paste on the frame's thread without discarding held inputs or the shared deadline. */
 static void
 remote_paste_drop(
@@ -8442,16 +8562,23 @@ remote_paste_discard(
 	int stays;
 	int is_press;
 
-	/* Clears the paste wait state and shared deadline first. */
+	/* Clears the paste wait state, shared deadline, and dropped-press tracking first. */
 	remote_paste_drop(remote);
 	remote->paste_due_us = 0;
+	remote->paste_dropped = 0U;
+	remote->paste_tap_dropped = 0U;
+	remote->paste_astray = 0;
 	if (remote->paste_held.count == 0)
 		return;
 
-	/* Discards all held entries, answering press focus declines and text serials while the frame stays. */
+	/* Discards all held entries, releasing press marks and answering focus declines and text serials. */
 	stays = remote_stays(remote);
 	for (index = 0U; index < remote->paste_held.count; index++) {
 		entry = wb_vector_at(&remote->paste_held, index);
+		if (entry->press_mark != NULL && remote->own != NULL) {
+			page_press_mark_free(remote->own, entry->press_mark);
+			entry->press_mark = NULL;
+		}
 		if (entry->kind == REMOTE_ENTRY_TEXT)
 			remote->text_done = entry->serial;
 		is_press = remote_entry_is_press(entry);
@@ -8478,6 +8605,7 @@ remote_paste_drain(
 	size_t remaining;
 	int stays;
 	int is_press;
+	int run_entry;
 
 	/* Prevents nested drain loops. */
 	if (remote->paste_draining || remote->paste_held.count == 0)
@@ -8494,6 +8622,10 @@ remote_paste_drain(
 		if (!stays || remote->own == NULL) {
 			for (drop_index = index; drop_index < remote->paste_held.count; drop_index++) {
 				left = wb_vector_at(&remote->paste_held, drop_index);
+				if (left->press_mark != NULL && remote->own != NULL) {
+					page_press_mark_free(remote->own, left->press_mark);
+					left->press_mark = NULL;
+				}
 				if (left->kind == REMOTE_ENTRY_TEXT)
 					remote->text_done = left->serial;
 				is_press = remote_entry_is_press(left);
@@ -8505,11 +8637,18 @@ remote_paste_drain(
 			break;
 		}
 
-		/* Takes the next held entry and updates text_done right before executing text input. */
+		/* Takes the next held entry and updates text_done right before checking or executing text input. */
 		held = *(struct remote_entry *)wb_vector_at(&remote->paste_held, index);
 		index++;
 		if (held.kind == REMOTE_ENTRY_TEXT)
 			remote->text_done = held.serial;
+
+		/* Skips presses whose target element changed, their paired releases, and astray text. */
+		run_entry = remote_paste_should_run(remote, &held);
+		if (!run_entry) {
+			remote_entry_free(&held);
+			continue;
+		}
 
 		/* Runs the held entry as one task of the frame's agent. */
 		cluster_advance_time(cluster);
@@ -8536,9 +8675,14 @@ remote_paste_drain(
 			remaining * sizeof(struct remote_entry));
 	}
 
-	/* Updates the remaining held count and clears the drain guard. */
+	/* Updates the remaining held count, clears the drain guard, and resets drop masks once drained. */
 	remote->paste_held.count = remaining;
 	remote->paste_draining = 0;
+	if (remaining == 0U && remote->paste_serial == 0) {
+		remote->paste_dropped = 0U;
+		remote->paste_tap_dropped = 0U;
+		remote->paste_astray = 0;
+	}
 }
 
 /* Applies a clipboard read answer when its serial matches the active paste; reports whether it matched. */

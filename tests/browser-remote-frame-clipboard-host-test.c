@@ -912,7 +912,7 @@ test_paste_immediate(void)
 	check("s4-prevent-paste-value-kept", strstr(console_log + mark, "pbox=\"keep\"") != NULL);
 }
 
-/* Suite 5: Deferred-answer paste preserves order of subsequent keys, Enter, and mouse presses. */
+/* Suite 5: Deferred-answer paste preserves order of subsequent keys, Enter, mouse presses, and drops presses whose target changed. */
 static void
 test_paste_deferred(void)
 {
@@ -920,6 +920,7 @@ test_paste_deferred(void)
 	uint64_t session;
 	unsigned reads_before;
 	int got_read;
+	int arrived;
 
 	/* Deferred mode: paste waits until mock_answer_pending is invoked. */
 	mock.mode = MOCK_READ_DEFERRED;
@@ -982,6 +983,112 @@ test_paste_deferred(void)
 	pump(REST_MS);
 	probe_frame(&mark);
 	check("s5-deferred-ime-order", strstr(console_log + mark, "inp=\"CLIPIME\"") != NULL);
+
+	/* Held mouse click on an element replaced before drain is dropped along with its release and trailing key. */
+	clear_frame();
+	mock_offer_clear();
+	mock_offer_add("text/plain", "PASTE");
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F7", "F7", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_ARMED", WAIT_MS);
+	check("s5-held-click-swap-armed", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	mark = console_used;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-click-swap-read", got_read);
+	click_no_pump(295.0f, 95.0f);
+	send_key_no_pump("q", "KeyQ", "q", 0U);
+	pump(150.0);
+	mock_answer_pending(0);
+	arrived = wait_log(mark, "F SWAPPED", CLIP_WAIT_MS);
+	check("s5-held-click-swapped", arrived);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-click-changed-dropped",
+	      strstr(console_log + mark, "sw_a=0") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL);
+	check("s5-held-click-astray-key-dropped",
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL);
+
+	/* Held touch tap on an element replaced before drain is also dropped along with its trailing key. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F7", "F7", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_ARMED", WAIT_MS);
+	check("s5-held-tap-swap-armed", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	mark = console_used;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-tap-swap-read", got_read);
+	(void)browser_view_touch_tap(view, 1U, 295.0f, 95.0f, 0, 0U);
+	send_key_no_pump("q", "KeyQ", "q", 0U);
+	pump(150.0);
+	mock_answer_pending(0);
+	arrived = wait_log(mark, "F SWAPPED", CLIP_WAIT_MS);
+	check("s5-held-tap-swapped", arrived);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-tap-changed-dropped",
+	      strstr(console_log + mark, "sw_a=0") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL &&
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL);
+
+	/* Held mouse click on an element that stays in place still runs when drained. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F8", "F8", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_RESET", WAIT_MS);
+	check("s5-held-click-same-reset", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-click-same-read", got_read);
+	click_no_pump(295.0f, 95.0f);
+	pump(150.0);
+	mock_answer_pending(0);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-click-same-ran",
+	      strstr(console_log + mark, "sw_a=1") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL &&
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL);
+
+	/* A subsequent held click on an unchanged element clears astray so keys after it run. */
+	clear_frame();
+	click(40.0f, 90.0f);
+	mark = console_used;
+	send_key_no_pump("F7", "F7", NULL, 0U);
+	arrived = wait_log(mark, "F SWAP_ARMED", WAIT_MS);
+	check("s5-held-click-recover-armed", arrived);
+	pump(100.0);
+	reads_before = mock.reads;
+	mark = console_used;
+	send_key_no_pump("v", "KeyV", NULL, BROWSER_MOD_CTRL);
+	got_read = wait_reads(reads_before + 1U, CLIP_WAIT_MS);
+	check("s5-held-click-recover-read", got_read);
+	click_no_pump(295.0f, 95.0f);
+	send_key_no_pump("q", "KeyQ", "q", 0U);
+	click_no_pump(40.0f, 115.0f);
+	send_key_no_pump("w", "KeyW", "w", 0U);
+	pump(150.0);
+	mock_answer_pending(0);
+	arrived = wait_log(mark, "F SWAPPED", CLIP_WAIT_MS);
+	check("s5-held-click-recover-swapped", arrived);
+	pump(REST_MS);
+	probe_frame(&mark);
+	check("s5-held-click-recover-state",
+	      strstr(console_log + mark, "sw_a=0") != NULL &&
+	      strstr(console_log + mark, "sw_b=0") != NULL &&
+	      strstr(console_log + mark, "inp=\"PASTE\"") != NULL &&
+	      strstr(console_log + mark, "inp2=\"w\"") != NULL);
 
 	/* Restores immediate mode for subsequent suites. */
 	mock.mode = MOCK_READ_IMMEDIATE;
