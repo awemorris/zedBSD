@@ -81,6 +81,10 @@ static long wrap_alloc_fail_at;
 
 static uint64_t now_ms(void);
 static uint32_t next_rand(uint32_t *state);
+static uint32_t ref_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
+static uint32_t ref_frame_crc(const unsigned char nonce[8], const unsigned char hdr[24], const unsigned char *payload, size_t payload_len);
+static uint32_t read_le32(const unsigned char *bytes);
+static int verify_crc32_compat(const char *dir);
 static int read_entire_file(const char *path, unsigned char **data_out, size_t *size_out);
 static int write_entire_file(const char *path, const unsigned char *data, size_t size);
 static int count_bad_files(const char *dir_path, const char *base_name);
@@ -100,8 +104,10 @@ static void *tsan_writer_worker(void *arg);
 static int scenario_tsan(const char *dir);
 static int scenario_perf(const char *dir);
 #ifdef OL_DB_TEST_HOOKS
+extern uint32_t ol_db_test_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
 static int copy_file(const char *src, const char *dst);
 static void hooks_reset(void);
+static int verify_crc32_unit(void);
 static int scenario_compact_kill(const char *dir);
 static int scenario_faults(const char *dir);
 #endif
@@ -407,6 +413,265 @@ next_rand(
 	x ^= x << 5U;
 	*state = x;
 	return x;
+}
+
+/* Reference bit-by-bit IEEE CRC-32 accumulator copied from the original implementation. */
+static uint32_t
+ref_crc32_update(
+	uint32_t crc,
+	const unsigned char *data,
+	size_t length)
+{
+	size_t i;
+	unsigned bit;
+
+	/* Folds each byte one bit at a time with the reflected IEEE polynomial. */
+	for (i = 0U; i < length; i++) {
+		crc ^= (uint32_t)data[i];
+		for (bit = 0U; bit < 8U; bit++) {
+			if ((crc & 1U) != 0U)
+				crc = (crc >> 1U) ^ 0xedb88320U;
+			else
+				crc >>= 1U;
+		}
+	}
+
+	/* Returns the updated un-finalized reference CRC-32 state. */
+	return crc;
+}
+
+/* Reference frame CRC-32 matching the on-disk nonce + length + serial + payload layout. */
+static uint32_t
+ref_frame_crc(
+	const unsigned char nonce[8],
+	const unsigned char hdr[24],
+	const unsigned char *payload,
+	size_t payload_len)
+{
+	uint32_t crc;
+
+	/* Folds nonce, payload length and serial bytes, then optional payload bytes. */
+	crc = 0xffffffffU;
+	crc = ref_crc32_update(crc, nonce, 8U);
+	crc = ref_crc32_update(crc, hdr + 4U, 12U);
+	if (payload_len > 0U)
+		crc = ref_crc32_update(crc, payload, payload_len);
+
+	/* Returns the finalized IEEE CRC-32 value. */
+	return crc ^ 0xffffffffU;
+}
+
+/* Decodes a little-endian 32-bit unsigned integer from four bytes. */
+static uint32_t
+read_le32(
+	const unsigned char *bytes)
+{
+	uint32_t value;
+
+	/* Combines four bytes in little-endian order. */
+	value = (uint32_t)bytes[0];
+	value |= (uint32_t)bytes[1] << 8U;
+	value |= (uint32_t)bytes[2] << 16U;
+	value |= (uint32_t)bytes[3] << 24U;
+
+	/* Returns the decoded 32-bit unsigned value. */
+	return value;
+}
+
+/* Verifies pre-existing bit-by-bit database files open identically and new frames match reference CRC-32. */
+static int
+verify_crc32_compat(
+	const char *dir)
+{
+	/* Exact 159-byte database written by the bit-by-bit CRC-32 implementation. */
+	static const unsigned char legacy_db[159] = {
+		0x4fU, 0x4cU, 0x44U, 0x42U, 0x30U, 0x30U, 0x30U, 0x31U, 0x48U, 0xaaU, 0xcbU, 0x9eU,
+		0x3fU, 0xaeU, 0x43U, 0x24U, 0x4fU, 0x4cU, 0x44U, 0x42U, 0x30U, 0x30U, 0x30U, 0x31U,
+		0x48U, 0xaaU, 0xcbU, 0x9eU, 0x3fU, 0xaeU, 0x43U, 0x24U, 0x4fU, 0x46U, 0x52U, 0x4dU,
+		0x67U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+		0xc6U, 0xe0U, 0xabU, 0x25U, 0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x00U, 0x05U, 0x00U,
+		0x09U, 0x00U, 0x00U, 0x00U, 0x63U, 0x68U, 0x65U, 0x63U, 0x6bU, 0x31U, 0x32U, 0x33U,
+		0x34U, 0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x01U, 0x00U, 0x05U, 0x00U, 0x00U, 0x00U,
+		0x00U, 0x00U, 0x65U, 0x6dU, 0x70U, 0x74U, 0x79U, 0x01U, 0x00U, 0x09U, 0x00U, 0x04U,
+		0x00U, 0x00U, 0x00U, 0x74U, 0x6fU, 0x5fU, 0x64U, 0x65U, 0x6cU, 0x65U, 0x74U, 0x65U,
+		0x67U, 0x6fU, 0x6eU, 0x65U, 0x01U, 0x00U, 0x0eU, 0x00U, 0x19U, 0x00U, 0x00U, 0x00U,
+		0x75U, 0x74U, 0x66U, 0x38U, 0x2fU, 0xe6U, 0x97U, 0xa5U, 0xe6U, 0x9cU, 0xacU, 0xe8U,
+		0xaaU, 0x9eU, 0x6fU, 0x6bU, 0x2dU, 0x76U, 0x61U, 0x6cU, 0x75U, 0x65U, 0x2dU, 0x30U,
+		0x31U, 0x32U, 0x33U, 0x34U, 0x35U, 0x36U, 0x37U, 0x38U, 0x39U, 0x61U, 0x62U, 0x63U,
+		0x64U, 0x65U, 0x66U
+	};
+	char sub[512];
+	char path[1024];
+	char key[32];
+	unsigned char *raw;
+	unsigned char *big_val;
+	size_t raw_size;
+	size_t pos;
+	size_t len;
+	size_t vlen;
+	size_t entry_count;
+	uint32_t rng;
+	uint32_t plen;
+	uint32_t stored_crc;
+	uint32_t expected_crc;
+	struct ol_db *db;
+	struct ol_batch *batch;
+	void *got;
+	unsigned damaged;
+	int cmp;
+	int error;
+
+	/* Writes the bit-by-bit generated file and opens it in both read-only and writer modes. */
+	(void)snprintf(sub, sizeof(sub), "%s/crc_compat", dir);
+	(void)mkdir(sub, 0700);
+	(void)snprintf(path, sizeof(path), "%s/legacy.db", sub);
+	error = write_entire_file(path, legacy_db, sizeof(legacy_db));
+	if (error != 0)
+		return 1;
+
+	/* Verifies read-only open recovers the exact four entries without damage. */
+	db = NULL;
+	damaged = 99U;
+	error = ol_db_open(path, 0U, &db, &damaged);
+	if (error != 0 || db == NULL || damaged != 0U) {
+		fprintf(stderr, "crc_compat: reader open err=%d dm=%u\n", error, damaged);
+		ol_db_close(db);
+		return 1;
+	}
+	entry_count = ol_db_count(db, NULL);
+	if (entry_count != 4U) {
+		fprintf(stderr, "crc_compat: expected 4 entries got %zu\n", entry_count);
+		ol_db_close(db);
+		return 1;
+	}
+
+	/* Verifies each key and value stored in the pre-existing file. */
+	got = NULL;
+	vlen = 0U;
+	error = ol_db_get(db, "check", &got, &vlen);
+	if (error != 0 || vlen != 9U) {
+		free(got);
+		ol_db_close(db);
+		return 1;
+	}
+	cmp = strcmp((char *)got, "123456789");
+	free(got);
+	if (cmp != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+
+	/* Verifies the zero-length value entry. */
+	got = NULL;
+	vlen = 99U;
+	error = ol_db_get(db, "empty", &got, &vlen);
+	if (error != 0 || vlen != 0U || ((char *)got)[0] != '\0') {
+		free(got);
+		ol_db_close(db);
+		return 1;
+	}
+	free(got);
+
+	/* Verifies the UTF-8 key and its 25-byte value. */
+	got = NULL;
+	vlen = 0U;
+	error = ol_db_get(db, "utf8/\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e", &got, &vlen);
+	if (error != 0 || vlen != 25U) {
+		free(got);
+		ol_db_close(db);
+		return 1;
+	}
+	cmp = strcmp((char *)got, "ok-value-0123456789abcdef");
+	free(got);
+	if (cmp != 0) {
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* Verifies writer open also accepts the pre-existing file cleanly. */
+	db = NULL;
+	damaged = 99U;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0 || db == NULL || damaged != 0U) {
+		fprintf(stderr, "crc_compat: writer open err=%d dm=%u\n", error, damaged);
+		ol_db_close(db);
+		return 1;
+	}
+	ol_db_close(db);
+
+	/* Writes frames of varying lengths (0..64 plus 1 MiB) and checks every on-disk CRC against bit-by-bit. */
+	(void)snprintf(path, sizeof(path), "%s/new.db", sub);
+	db = NULL;
+	damaged = 0U;
+	error = ol_db_open(path, OL_DB_WRITE, &db, &damaged);
+	if (error != 0)
+		return 1;
+
+	big_val = malloc(1024U * 1024U);
+	if (big_val == NULL) {
+		ol_db_close(db);
+		return 1;
+	}
+	rng = 0x51a7f3c9U;
+	for (len = 0U; len < 1024U * 1024U; len++)
+		big_val[len] = (unsigned char)(next_rand(&rng) & 0xffU);
+
+	/* Commits values of length 0..16 plus a full 1 MiB value. */
+	for (len = 0U; len <= 16U; len++) {
+		(void)snprintf(key, sizeof(key), "v/%02zu", len);
+		(void)ol_batch_new(&batch);
+		(void)ol_batch_put(batch, key, big_val, len);
+		error = ol_db_commit(db, batch);
+		ol_batch_free(batch);
+		if (error != 0) {
+			free(big_val);
+			ol_db_close(db);
+			return 1;
+		}
+	}
+	(void)ol_batch_new(&batch);
+	(void)ol_batch_put(batch, "v/1mib", big_val, 1024U * 1024U);
+	error = ol_db_commit(db, batch);
+	ol_batch_free(batch);
+	free(big_val);
+	ol_db_close(db);
+	if (error != 0)
+		return 1;
+
+	/* Reads the raw database bytes and verifies every frame CRC with the bit-by-bit reference. */
+	raw = NULL;
+	raw_size = 0U;
+	error = read_entire_file(path, &raw, &raw_size);
+	if (error != 0 || raw_size <= 32U) {
+		free(raw);
+		return 1;
+	}
+	pos = 32U;
+	while (pos < raw_size) {
+		if (raw_size - pos < 24U) {
+			free(raw);
+			return 1;
+		}
+		plen = read_le32(raw + pos + 4U);
+		stored_crc = read_le32(raw + pos + 16U);
+		if ((size_t)plen > raw_size - pos - 24U) {
+			free(raw);
+			return 1;
+		}
+		expected_crc = ref_frame_crc(raw + 8U, raw + pos, raw + pos + 24U, (size_t)plen);
+		if (stored_crc != expected_crc) {
+			fprintf(stderr, "crc_compat: frame at %zu stored=0x%08x ref=0x%08x\n",
+				pos, stored_crc, expected_crc);
+			free(raw);
+			return 1;
+		}
+		pos += 24U + (size_t)plen;
+	}
+	free(raw);
+
+	/* Succeeded: pre-existing file opened cleanly and every frame CRC matched reference bit-by-bit. */
+	return 0;
 }
 
 /* Reads an entire file into a malloc'd buffer. */
@@ -2354,6 +2619,101 @@ scenario_compact_kill(
 	return 0;
 }
 
+/* Verifies slice-by-8 CRC-32 against the standard check vector and bit-by-bit reference. */
+static int
+verify_crc32_unit(void)
+{
+	static const unsigned char check_vec[9] = {
+		'1', '2', '3', '4', '5', '6', '7', '8', '9'
+	};
+	unsigned char small_buf[80];
+	unsigned char *big_buf;
+	size_t align;
+	size_t len;
+	size_t pos;
+	size_t step;
+	uint32_t rng;
+	uint32_t got;
+	uint32_t expected;
+	uint32_t chunked;
+
+	/* Verifies the standard IEEE CRC-32 check value "123456789" -> 0xcbf43926 at every alignment. */
+	for (align = 0U; align < 8U; align++) {
+		memcpy(small_buf + align, check_vec, sizeof(check_vec));
+		got = ol_db_test_crc32_update(0xffffffffU, small_buf + align, sizeof(check_vec)) ^ 0xffffffffU;
+		if (got != 0xcbf43926U) {
+			fprintf(stderr, "crc_unit: check vector align=%zu got=0x%08x expected=0xcbf43926\n",
+				align, got);
+			return 1;
+		}
+	}
+
+	/* Fills a deterministic test buffer and checks all lengths 0..64 x alignments 0..7. */
+	rng = 0x13579bdfU;
+	for (pos = 0U; pos < sizeof(small_buf); pos++)
+		small_buf[pos] = (unsigned char)(next_rand(&rng) & 0xffU);
+
+	for (align = 0U; align < 8U; align++) {
+		for (len = 0U; len <= 64U; len++) {
+			got = ol_db_test_crc32_update(0xffffffffU, small_buf + align, len);
+			expected = ref_crc32_update(0xffffffffU, small_buf + align, len);
+			if (got != expected) {
+				fprintf(stderr, "crc_unit: len=%zu align=%zu got=0x%08x ref=0x%08x\n",
+					len, align, got, expected);
+				return 1;
+			}
+			got = ol_db_test_crc32_update(0x12345678U, small_buf + align, len);
+			expected = ref_crc32_update(0x12345678U, small_buf + align, len);
+			if (got != expected) {
+				fprintf(stderr, "crc_unit: seeded len=%zu align=%zu got=0x%08x ref=0x%08x\n",
+					len, align, got, expected);
+				return 1;
+			}
+		}
+	}
+
+	/* Allocates 1 MiB + 8 bytes of deterministic pseudo-random data and checks every alignment 0..7. */
+	big_buf = malloc(1024U * 1024U + 8U);
+	if (big_buf == NULL)
+		return 1;
+	rng = 0x2468ace1U;
+	for (pos = 0U; pos < 1024U * 1024U + 8U; pos++)
+		big_buf[pos] = (unsigned char)(next_rand(&rng) & 0xffU);
+
+	for (align = 0U; align < 8U; align++) {
+		got = ol_db_test_crc32_update(0xffffffffU, big_buf + align, 1024U * 1024U);
+		expected = ref_crc32_update(0xffffffffU, big_buf + align, 1024U * 1024U);
+		if (got != expected) {
+			fprintf(stderr, "crc_unit: 1MiB align=%zu got=0x%08x ref=0x%08x\n",
+				align, got, expected);
+			free(big_buf);
+			return 1;
+		}
+	}
+
+	/* Verifies incremental chunked updates across odd chunk sizes match one-shot bit-by-bit CRC-32. */
+	chunked = 0xffffffffU;
+	pos = 0U;
+	step = 1U;
+	while (pos < 1024U * 1024U) {
+		len = step;
+		if (len > 1024U * 1024U - pos)
+			len = 1024U * 1024U - pos;
+		chunked = ol_db_test_crc32_update(chunked, big_buf + pos, len);
+		pos += len;
+		step = (step * 3U) % 4099U + 1U;
+	}
+	expected = ref_crc32_update(0xffffffffU, big_buf, 1024U * 1024U);
+	free(big_buf);
+	if (chunked != expected) {
+		fprintf(stderr, "crc_unit: chunked 1MiB got=0x%08x ref=0x%08x\n", chunked, expected);
+		return 1;
+	}
+
+	/* Succeeded: all slice-by-8 CRC-32 unit checks matched reference values. */
+	return 0;
+}
+
 /* Exercises injected ENOSPC and EIO on pwrite, fsync, ftruncate, backup copy and compaction. */
 static int
 scenario_faults(
@@ -2376,6 +2736,11 @@ scenario_faults(
 	unsigned damaged;
 	int i;
 	int error;
+
+	/* Case 0: Direct slice-by-8 CRC-32 verification across lengths, alignments and 1 MiB. */
+	error = verify_crc32_unit();
+	if (error != 0)
+		return 1;
 
 	/* Case 1: Partial pwrite fails with ENOSPC -> ftruncate reverts, handle remains usable. */
 	hooks_reset();
@@ -3288,6 +3653,12 @@ scenario_edge_fixes(
 	}
 	ol_db_close(reader);
 
+	/* Verifies pre-existing bit-by-bit DB compatibility and on-disk CRC-32 equivalence. */
+	error = verify_crc32_compat(dir);
+	if (error != 0)
+		return 1;
+
+	/* Succeeded: all edge-case checks passed. */
 	return 0;
 }
 

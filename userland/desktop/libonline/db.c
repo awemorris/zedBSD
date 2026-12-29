@@ -217,12 +217,29 @@ static const unsigned char db_header_magic[DB_HEADER_MAGIC_LEN] = {
 	'O', 'L', 'D', 'B', '0', '0', '0', '1'
 };
 
+/*
+ * One-time initialization guard for db_crc32_tables.
+ *
+ * Protected by pthread_once so concurrent threads opening or committing files
+ * at process startup populate the lookup tables once safely.
+ */
+static pthread_once_t db_crc32_once = PTHREAD_ONCE_INIT;
+
+/*
+ * Slice-by-8 IEEE 802.3 CRC-32 lookup tables (reflected polynomial 0xedb88320).
+ *
+ * Populated once by db_crc32_init under db_crc32_once and read-only for the
+ * remainder of the process lifetime.
+ */
+static uint32_t db_crc32_tables[8][256];
+
 #ifdef OL_DB_TEST_HOOKS
 extern ssize_t ol_db_test_pwrite(int fd, const void *buf, size_t count, off_t offset);
 extern int ol_db_test_fsync(int fd);
 extern int ol_db_test_ftruncate(int fd, off_t length);
 extern int ol_db_test_rename(const char *old_path, const char *new_path);
 extern void ol_db_test_compact_stage(int stage);
+uint32_t ol_db_test_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
 #endif
 
 #ifdef OL_DB_TEST_OPEN_HOOK
@@ -241,6 +258,7 @@ static uint64_t db_get64(const unsigned char *bytes);
 static void db_put16(unsigned char *bytes, uint16_t value);
 static void db_put32(unsigned char *bytes, uint32_t value);
 static void db_put64(unsigned char *bytes, uint64_t value);
+static void db_crc32_init(void);
 static uint32_t db_crc32_update(uint32_t crc, const unsigned char *data, size_t length);
 static uint32_t db_frame_crc(const unsigned char nonce[DB_NONCE_LEN], const unsigned char hdr[DB_FRAME_HEADER_LEN], const unsigned char *payload, size_t payload_len);
 static int db_random_bytes(unsigned char *buf, size_t length);
@@ -1791,6 +1809,26 @@ ol_db_changes_clear(
 	changes->serial = 0U;
 }
 
+#ifdef OL_DB_TEST_HOOKS
+/*
+ * Runs the internal CRC-32 accumulator for host unit verification.
+ */
+uint32_t
+ol_db_test_crc32_update(
+	uint32_t crc,
+	const unsigned char *data,
+	size_t length)
+{
+	uint32_t updated;
+
+	/* Delegates directly to the slice-by-8 CRC-32 accumulator. */
+	updated = db_crc32_update(crc, data, length);
+
+	/* Succeeded: returns the updated un-finalized CRC-32 state. */
+	return updated;
+}
+#endif
+
 /* Calls open or the test build's injected replacement. */
 static int
 db_sys_open(
@@ -2001,6 +2039,37 @@ db_put64(
 	bytes[7] = (unsigned char)((value >> 56U) & 0xffU);
 }
 
+/* Populates the 8 x 256 slice-by-8 reflected IEEE CRC-32 lookup tables once. */
+static void
+db_crc32_init(void)
+{
+	uint32_t crc;
+	unsigned slice;
+	unsigned entry;
+	unsigned bit;
+
+	/* Builds the primary single-byte table using the reflected IEEE polynomial. */
+	for (entry = 0U; entry < 256U; entry++) {
+		crc = (uint32_t)entry;
+		for (bit = 0U; bit < 8U; bit++) {
+			if ((crc & 1U) != 0U)
+				crc = (crc >> 1U) ^ DB_CRC32_POLY;
+			else
+				crc >>= 1U;
+		}
+		db_crc32_tables[0][entry] = crc;
+	}
+
+	/* Derives higher slices so table[s][b] gives the CRC of byte b followed by s zero bytes. */
+	for (slice = 1U; slice < 8U; slice++) {
+		for (entry = 0U; entry < 256U; entry++) {
+			crc = db_crc32_tables[slice - 1U][entry];
+			db_crc32_tables[slice][entry] =
+				(crc >> 8U) ^ db_crc32_tables[0][crc & 0xffU];
+		}
+	}
+}
+
 /* Updates a running IEEE CRC-32 accumulator over data bytes. */
 static uint32_t
 db_crc32_update(
@@ -2009,17 +2078,32 @@ db_crc32_update(
 	size_t length)
 {
 	size_t i;
-	unsigned bit;
 
-	/* Folds each byte using the reflected IEEE polynomial. */
-	for (i = 0U; i < length; i++) {
-		crc ^= (uint32_t)data[i];
-		for (bit = 0U; bit < 8U; bit++) {
-			if ((crc & 1U) != 0U)
-				crc = (crc >> 1U) ^ DB_CRC32_POLY;
-			else
-				crc >>= 1U;
-		}
+	/* Leaves the accumulator unchanged for empty input. */
+	if (length == 0U)
+		return crc;
+
+	/* Populates the lookup tables once safely across concurrent threads. */
+	(void)pthread_once(&db_crc32_once, db_crc32_init);
+
+	/* Folds eight bytes per step by reading individual bytes regardless of endianness. */
+	i = 0U;
+	while (length - i >= 8U) {
+		crc = db_crc32_tables[7][(crc ^ (uint32_t)data[i]) & 0xffU] ^
+		      db_crc32_tables[6][((crc >> 8U) ^ (uint32_t)data[i + 1U]) & 0xffU] ^
+		      db_crc32_tables[5][((crc >> 16U) ^ (uint32_t)data[i + 2U]) & 0xffU] ^
+		      db_crc32_tables[4][((crc >> 24U) ^ (uint32_t)data[i + 3U]) & 0xffU] ^
+		      db_crc32_tables[3][data[i + 4U]] ^
+		      db_crc32_tables[2][data[i + 5U]] ^
+		      db_crc32_tables[1][data[i + 6U]] ^
+		      db_crc32_tables[0][data[i + 7U]];
+		i += 8U;
+	}
+
+	/* Folds any remaining trailing bytes with the primary single-byte table. */
+	while (i < length) {
+		crc = (crc >> 8U) ^ db_crc32_tables[0][(crc ^ (uint32_t)data[i]) & 0xffU];
+		i++;
 	}
 
 	/* Returns the updated un-finalized CRC-32 state. */
