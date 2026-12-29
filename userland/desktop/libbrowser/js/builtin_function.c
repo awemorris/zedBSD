@@ -38,7 +38,7 @@ static const unsigned function_kind_prototypes[] = { 0, VM_INTRINSIC_GENERATOR_F
 static int function_source_text(struct vm_realm *realm, const struct vm_code *code, vm_value *result);
 static int function_has_instance(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_call_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int function_code_string(struct vm_realm *realm, vm_value value, vm_value *string);
+static int function_code_string(struct vm_realm *realm, vm_value value, vm_value *string, int *trusted);
 static int function_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_apply(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int function_bind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -205,6 +205,8 @@ function_call_constructor(
 	unsigned index;
 	int kind;
 	int simple_params;
+	int trusted;
+	unsigned how;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -229,6 +231,11 @@ function_call_constructor(
 	vm_pin_local(heap, &display_val);
 	vm_pin_local(heap, &name_val);
 
+	/* Every part must stand for code by itself, and there must be one, for the host to take the whole as trusted. */
+	trusted = 0;
+	if (count > 0)
+		trusted = 1;
+
 	/* Builds an anonymous function expression without an inner name binding: (function (p1,...,pn\n) {\nbody\n}). */
 	status = function_append_text(&source, function_kind_starts[kind]);
 	if (status == 0)
@@ -244,7 +251,7 @@ function_call_constructor(
 		}
 
 		/* Each parameter is converted before the next one is observed. */
-		status = function_code_string(realm, args[index], &part_val);
+		status = function_code_string(realm, args[index], &part_val, &trusted);
 		if (status != 0)
 			goto cleanup;
 		part_length = vm_text_length(vm_text_of(part_val));
@@ -265,7 +272,7 @@ function_call_constructor(
 
 	/* Appends the function body when provided. */
 	if (count > 0) {
-		status = function_code_string(realm, args[count - 1U], &part_val);
+		status = function_code_string(realm, args[count - 1U], &part_val, &trusted);
 		if (status != 0)
 			goto cleanup;
 		part_length = vm_text_length(vm_text_of(part_val));
@@ -313,7 +320,10 @@ function_call_constructor(
 
 	/* Checks the host's compile-strings policy once, before parsing parameters and body. */
 	if (realm->compile_strings != NULL) {
-		status = realm->compile_strings(realm, display_text);
+		how = VM_COMPILE_FUNCTION;
+		if (trusted)
+			how |= VM_COMPILE_TRUSTED;
+		status = realm->compile_strings(realm, display_text, how);
 		if (status != 0)
 			goto cleanup;
 	}
@@ -405,12 +415,13 @@ cleanup:
 	return 0;
 }
 
-/* The string of one argument of Function: the code the host says the value stands for (which the argument keeps), else its ToString. */
+/* The string of one argument of Function: the code the host says the value stands for (which the argument keeps), else its ToString, which clears *trusted. */
 static int
 function_code_string(
 	struct vm_realm *realm,
 	vm_value value,
-	vm_value *string)
+	vm_value *string,
+	int *trusted)
 {
 	vm_value code;
 	int is_string;
@@ -429,6 +440,7 @@ function_code_string(
 	}
 
 	/* Anything else is converted. */
+	*trusted = 0;
 	status = vm_value_to_string(realm, value, string);
 	if (status != 0)
 		return status;

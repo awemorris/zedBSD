@@ -115,7 +115,8 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 /*
  * The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's forms, select all,
  * whether there is a selection, and a form of a paste for the data; a drag's new data, one of its events, the end of that event, and the
- * forms of its data; a chosen file's name and bytes, its type and time, and the chosen files put into their input.
+ * forms of its data; a chosen file's name and bytes, its type and time, its path in the folder chosen, and the chosen files put into
+ * their input.
  */
 #define CLIPBOARD_TARGET	0
 #define CLIPBOARD_DATA		1
@@ -132,6 +133,7 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 #define CLIPBOARD_FILE_ADD	12
 #define CLIPBOARD_FILE_ABOUT	13
 #define CLIPBOARD_FILES_SET	14
+#define CLIPBOARD_FILE_PATH	15
 
 /* The bit of a drag event's number for one that goes to what the pointer is over (the mode and the effect are below it). */
 #define CLIPBOARD_DRAG_OVER	256
@@ -402,6 +404,17 @@ bind_input_files_choose(
 			return vm_pin_return(heap, mark, ENOMEM);
 		name = vm_value_cell(string);
 		status = clipboard_call(window, CLIPBOARD_FILE_ABOUT, chosen, name, vm_value_number((double)files[index].modified_ms), &returned);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+
+		/* Its path in the folder it was chosen with. */
+		if (files[index].relative == NULL)
+			continue;
+		string = vm_string_from_utf8(heap, files[index].relative, strlen(files[index].relative));
+		if (string == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
+		name = vm_value_cell(string);
+		status = clipboard_call(window, CLIPBOARD_FILE_PATH, chosen, name, VM_VALUE_NULL, &returned);
 		if (status != 0)
 			return vm_pin_return(heap, mark, status);
 	}

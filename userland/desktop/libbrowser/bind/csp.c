@@ -58,6 +58,7 @@ enum csp_directive {
 	CSP_BASE,
 	CSP_FORM,
 	CSP_TRUSTED_TYPES,
+	CSP_REQUIRE_TRUSTED,
 	CSP_COUNT
 };
 
@@ -69,6 +70,7 @@ enum csp_directive {
 #define CSP_REPORT_SAMPLE	0x10U
 #define CSP_HAS_NONCE		0x20U
 #define CSP_HAS_HASH		0x40U
+#define CSP_FOR_SCRIPT		0x80U
 
 /* The longest chain of directives that answer one kind of action (the first one the policy has decides). */
 #define CSP_CHAIN_MAX		4
@@ -144,16 +146,16 @@ struct csp_event_values {
 static const char *const csp_names[CSP_COUNT] = {
 	"default-src", "script-src", "script-src-elem", "script-src-attr", "style-src", "style-src-elem", "style-src-attr",
 	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "base-uri", "form-action",
-	"trusted-types"
+	"trusted-types", "require-trusted-types-for"
 };
 
 /*
- * The directives that are known and need nothing here: a report's, require-trusted-types-for, the upgrades', the ones for
+ * The directives that are known and need nothing here: a report's, the upgrades', the ones for
  * workers, manifests and the like that this engine has no use for, and frame-ancestors and sandbox, which the
  * navigation reads from the headers itself.
  */
 static const char *const csp_ignored[] = {
-	"report-uri", "report-to", "require-trusted-types-for", "upgrade-insecure-requests",
+	"report-uri", "report-to", "upgrade-insecure-requests",
 	"block-all-mixed-content", "worker-src", "manifest-src", "prefetch-src", "navigate-to", "fenced-frame-src",
 	"plugin-types", "require-sri-for", "webrtc", "frame-ancestors", "sandbox", NULL
 };
@@ -179,7 +181,8 @@ static const struct csp_kind csp_kinds[] = {
 	{ "base-uri", { CSP_BASE, -1, -1, -1 } },
 	{ "form-action", { CSP_FORM, -1, -1, -1 } },
 	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } },
-	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } }
+	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } },
+	{ "require-trusted-types-for", { CSP_REQUIRE_TRUSTED, -1, -1, -1 } }
 };
 
 static int csp_lower(int c);
@@ -207,6 +210,7 @@ static int csp_console(struct bind_window *window, int level, const char *first,
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
 static void csp_govern(struct bind_window *window);
+static int csp_requires_trusted(const struct bind_window *window);
 static int csp_styles_walk(struct dom_node *node);
 static int csp_carry_text(const char *text, struct wb_buffer *out);
 static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
@@ -1219,6 +1223,7 @@ bind_csp_release(
 	free(window->csp);
 	window->csp = NULL;
 	window->csp_count = 0;
+	window->trusted_required = 0;
 }
 
 /*
@@ -1880,13 +1885,17 @@ bind_csp_form_redirected(
 int
 bind_csp_compile_strings(
 	struct vm_realm *realm,
-	const struct vm_string *source)
+	const struct vm_string *source,
+	unsigned how)
 {
 	struct bind_window *window;
 	struct bind_csp_request request;
 	struct wb_units units;
 	struct wb_buffer directive;
 	struct wb_buffer message;
+	vm_value kept;
+	size_t mark;
+	int function;
 	int allowed;
 	int error;
 
@@ -1894,6 +1903,24 @@ bind_csp_compile_strings(
 	window = realm->host;
 	if (window == NULL || window->csp_count == 0)
 		return 0;
+
+	/* A document that requires trusted values judges the string first. */
+	if (window->trusted_required && (how & VM_COMPILE_TRUSTED) == 0U) {
+		function = (how & VM_COMPILE_FUNCTION) != 0U;
+		mark = vm_pin_enter(realm->heap);
+		vm_pin_local(realm->heap, &kept);
+		kept = vm_value_cell(source);
+		error = bind_trusted_compile(realm, window->document, source, function);
+		source = (const struct vm_string *)vm_value_as_cell(kept);
+		vm_pin_leave(realm->heap, mark);
+		if (error != 0)
+			return error;
+
+		/* The default policy's script may have taken the window away. */
+		window = realm->host;
+		if (window == NULL || window->csp_count == 0)
+			return 0;
+	}
 
 	/* The source's characters, which the sample and the hashes read. */
 	wb_units_init(&units);
@@ -2431,6 +2458,7 @@ csp_scan_flags(
 	size_t token_length;
 	size_t inner_length;
 	unsigned flags;
+	int differs;
 
 	/* Goes token by token. */
 	flags = 0;
@@ -2443,7 +2471,12 @@ csp_scan_flags(
 		inner = token + 1;
 		inner_length = token_length - 2U;
 
-		/* The keywords are matched in any case; the nonce and hash sources by their prefix. */
+		/* 'script', the one keyword of require-trusted-types-for, is matched as written. */
+		differs = 1;
+		if (inner_length == 6U)
+			differs = memcmp(inner, "script", 6U);
+
+		/* The other keywords are matched in any case; the nonce and hash sources by their prefix. */
 		if (csp_equal(inner, inner_length, "unsafe-inline"))
 			flags |= CSP_UNSAFE_INLINE;
 		else if (csp_equal(inner, inner_length, "unsafe-eval"))
@@ -2458,6 +2491,8 @@ csp_scan_flags(
 			flags |= CSP_HAS_NONCE;
 		else if (csp_prefix(inner, inner_length, "sha256-") || csp_prefix(inner, inner_length, "sha384-") || csp_prefix(inner, inner_length, "sha512-"))
 			flags |= CSP_HAS_HASH;
+		else if (!differs)
+			flags |= CSP_FOR_SCRIPT;
 	}
 
 	/* Succeeded: the flags of the list. */
@@ -2734,13 +2769,19 @@ csp_append(
 	return 0;
 }
 
-/* Makes a window's document record policy governance for its style attributes and style elements. */
+/*
+ * Makes a window's document record policy governance for its style attributes and style elements, and the window
+ * whether its sinks require trusted values.
+ */
 static void
 csp_govern(
 	struct bind_window *window)
 {
 	uint64_t attr_governed;
 	uint64_t elem_governed;
+
+	/* The sinks ask one field, not the policies. */
+	window->trusted_required = csp_requires_trusted(window);
 
 	/* Checks whether any policy covers style attributes or style elements. */
 	attr_governed = bind_csp_governs(window, BIND_CSP_STYLE_ATTR);
@@ -2754,6 +2795,25 @@ csp_govern(
 	if (elem_governed != 0U)
 		window->document->style_elem_governed = 1;
 	dom_document_hooks_follow(window->document);
+}
+
+/* Tells whether a policy of a window, one that only reports included, requires trusted values at the script sinks. */
+static int
+csp_requires_trusted(
+	const struct bind_window *window)
+{
+	const struct csp_entry *entry;
+	size_t index;
+
+	/* One policy with the directive and its one keyword is enough. */
+	for (index = 0; index < window->csp_count; index++) {
+		entry = &window->csp[index]->entries[CSP_REQUIRE_TRUSTED];
+		if (entry->text != NULL && (entry->flags & CSP_FOR_SCRIPT) != 0U)
+			return 1;
+	}
+
+	/* Succeeded: none does. */
+	return 0;
 }
 
 /*
@@ -3272,6 +3332,13 @@ csp_policy_decide(
 		return 0;
 	}
 
+	/* A string given to a sink: only a directive with the keyword refuses it. */
+	if (check->request->kind == BIND_CSP_TRUSTED_SINK) {
+		if ((flags & CSP_FOR_SCRIPT) == 0U)
+			*allowed = 1;
+		return 0;
+	}
+
 	/* A string made into code needs 'unsafe-eval'. */
 	if (check->request->kind == BIND_CSP_EVAL) {
 		if ((flags & CSP_UNSAFE_EVAL) != 0U)
@@ -3538,6 +3605,12 @@ csp_message(
 		return error;
 	}
 
+	/* A string given to a sink, in the words of the sink's caller. */
+	if (action == BIND_CSP_TRUSTED_SINK) {
+		error = wb_buffer_printf(message, "%s%s", check->request->requirement, ending);
+		return error;
+	}
+
 	/* A string made into code. */
 	if (action == BIND_CSP_EVAL) {
 		error = wb_buffer_printf(message, "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: \"%s\".", entry->text);
@@ -3673,6 +3746,12 @@ csp_blocked_uri(
 	/* A Trusted Types policy. */
 	if (check->request->kind == BIND_CSP_TRUSTED_POLICY) {
 		error = wb_buffer_append_string(out, "trusted-types-policy");
+		return error;
+	}
+
+	/* A string given to a sink. */
+	if (check->request->kind == BIND_CSP_TRUSTED_SINK) {
+		error = wb_buffer_append_string(out, "trusted-types-sink");
 		return error;
 	}
 
@@ -3916,14 +3995,19 @@ csp_event_queue(
 	if (error == 0)
 		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
 
-	/* The start of the source, when the directive asks for a sample; a policy's name is told always. */
+	/* The start of the source, when the directive asks for a sample; a policy's name and a sink's string are told always. */
 	if (error == 0) {
 		wb_buffer_clear(&text);
 		sample_length = 0;
 		sampled = 0;
-		if ((entry->flags & CSP_REPORT_SAMPLE) != 0U || check->request->kind == BIND_CSP_TRUSTED_POLICY)
+		if ((entry->flags & CSP_REPORT_SAMPLE) != 0U || check->request->kind == BIND_CSP_TRUSTED_POLICY ||
+		    check->request->kind == BIND_CSP_TRUSTED_SINK)
 			sampled = 1;
-		if (sampled && check->request->text != NULL) {
+
+		/* A sink's sample starts with the sink's name. */
+		if (check->request->kind == BIND_CSP_TRUSTED_SINK)
+			error = wb_buffer_printf(&text, "%s|", check->request->sink);
+		if (error == 0 && sampled && check->request->text != NULL) {
 			sample_length = check->request->text_length;
 			if (sample_length > CSP_SAMPLE_LENGTH)
 				sample_length = CSP_SAMPLE_LENGTH;

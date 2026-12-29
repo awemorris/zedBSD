@@ -7983,6 +7983,10 @@ page_scripts_unfinished(
 		if ((*(struct page_prefetched *const *)wb_vector_at(&page->prefetched, index))->pending)
 			return 1;
 	}
+
+	/* An import() whose module has not run. */
+	if (page_modules_importing(page, 0))
+		return 1;
 	return 0;
 }
 
@@ -8953,7 +8957,7 @@ script_settle_rounds(
 			motions_running = script_motions_running(page);
 		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
 		    (!page->motions_none || motions_running || page->fonts.count != 0 || page->styled_sheets != page->sheets_generation || dom_change_needs_sheets(page->document) ||
-		     css_engine_has_keyframes(page->css, NULL) || css_engine_has_starting(page->css))) {
+		     css_engine_has_keyframes(page->css, NULL, NULL) || css_engine_has_starting(page->css))) {
 			error = bind_rendering_request(page->window);
 			if (error != 0)
 				return error;
@@ -9070,6 +9074,10 @@ script_requests_waiting(
 		if (entry->request != NULL)
 			return 1;
 	}
+
+	/* A module import() asked for that is on its way. */
+	if (page_modules_importing(page, 1))
+		return 1;
 
 	/* None. */
 	return 0;

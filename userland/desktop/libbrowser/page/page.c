@@ -3775,6 +3775,11 @@ page_layout_run(
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
 	page_viewport_publish(page, width, height);
 
+	/* The web fonts again when the size changed what the media of their rules answer (their boxes are marked below). */
+	error = page_fonts_media_update(page);
+	if (error != 0)
+		goto cleanup;
+
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
 	if (error != 0)
@@ -6121,7 +6126,7 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
@@ -6529,6 +6534,8 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "font", "font-style font-weight font-size line-height font-family" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
+	{ "text-wrap", "text-wrap-mode text-wrap-style" },
+	{ "white-space", "white-space-collapse text-wrap-mode" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },
@@ -8432,6 +8439,10 @@ page_paint(
 	page_picker_place(page);
 	page_bubble_place(page);
 
+	/* The copy of the custom highlights is made by script, so it is brought up to date before the style thread is lent the page. */
+	if (page->window != NULL)
+		(void)bind_highlights_refresh(page->window);
+
 	/* Throws the old display list away. */
 	if (page->painted)
 		page_paint_drop(page);
@@ -10065,6 +10076,7 @@ page_reframe_regions(
 
 	/* The runs. */
 	error = paint_regions_make(listed, &page->layout, boxes, count, regions);
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 
@@ -10148,6 +10160,7 @@ page_reframe_verify(
 	page->gate_verifying = 1;
 	page->images_svg_list = 1;
 	error = paint_build(&whole, &page->layout);
+	page_highlights_release(&page->layout);
 	page->images_svg_list = 0;
 	page->gate_verifying = was_verifying;
 	if (error != 0)
@@ -10329,6 +10342,7 @@ page_paint_work(
 	page_paint_states(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 	page->painted = 1;
@@ -10393,6 +10407,9 @@ page_paint_states(
 	/* What an input method composes in an editing host, and the caret of a kana input. */
 	page_compose_marks(page, &page->layout, page->document);
 	page_caret_block(page, &page->layout, page->document);
+
+	/* The custom highlights over the texts, until the painting that asked releases them. */
+	page_highlights_make(page, page->css, &page->layout, page->window);
 }
 
 /*

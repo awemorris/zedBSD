@@ -4521,6 +4521,373 @@ test_rv_no_compressed(void)
 }
 
 /*
+ * Checks that two decoded instructions have the same operands, allowing commutative swaps and addi/add zero-moves.
+ */
+static int
+rv_same_semantics(
+	const struct rvdec_inst *orig,
+	const struct rvdec_inst *comp)
+{
+	int commutative;
+
+	/* Exact instruction match after expansion. */
+	if (strcmp(orig->mnemonic, comp->mnemonic) == 0 && orig->operand_count == comp->operand_count) {
+		if (orig->operand_count == 2 &&
+		    memcmp(&orig->op[0], &comp->op[0], sizeof(orig->op[0])) == 0 &&
+		    memcmp(&orig->op[1], &comp->op[1], sizeof(orig->op[1])) == 0)
+			return 1;
+		if (orig->operand_count == 3 &&
+		    memcmp(&orig->op[0], &comp->op[0], sizeof(orig->op[0])) == 0) {
+			if (memcmp(&orig->op[1], &comp->op[1], sizeof(orig->op[1])) == 0 &&
+			    memcmp(&orig->op[2], &comp->op[2], sizeof(orig->op[2])) == 0)
+				return 1;
+			commutative = (strcmp(orig->mnemonic, "add") == 0 ||
+				       strcmp(orig->mnemonic, "xor") == 0 ||
+				       strcmp(orig->mnemonic, "or") == 0 ||
+				       strcmp(orig->mnemonic, "and") == 0 ||
+				       strcmp(orig->mnemonic, "addw") == 0);
+			if (commutative &&
+			    memcmp(&orig->op[1], &comp->op[2], sizeof(orig->op[1])) == 0 &&
+			    memcmp(&orig->op[2], &comp->op[1], sizeof(orig->op[2])) == 0)
+				return 1;
+		}
+		return 0;
+	}
+
+	/* c.mv expands to addi rd, rs, 0; add rd, zero, rs and add rd, rs, zero have the same meaning. */
+	if (strcmp(orig->mnemonic, "add") == 0 &&
+	    strcmp(comp->mnemonic, "addi") == 0 &&
+	    orig->operand_count == 3 &&
+	    comp->operand_count == 3 &&
+	    memcmp(&orig->op[0], &comp->op[0], sizeof(orig->op[0])) == 0 &&
+	    comp->op[2].kind == RV_OPD_IMM &&
+	    comp->op[2].expr.value == 0) {
+		if (orig->op[1].kind == RV_OPD_XREG &&
+		    orig->op[1].reg == RV_X0 &&
+		    memcmp(&orig->op[2], &comp->op[1], sizeof(orig->op[2])) == 0)
+			return 1;
+		if (orig->op[2].kind == RV_OPD_XREG &&
+		    orig->op[2].reg == RV_X0 &&
+		    memcmp(&orig->op[1], &comp->op[1], sizeof(orig->op[1])) == 0)
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * Exhaustively tests all 65536 16-bit encodings: every valid table entry expands and compresses back to itself.
+ */
+static void
+test_rv_compress_all16(void)
+{
+	struct rvdec_inst decoded;
+	struct rvdec_inst roundtrip;
+	uint32_t half_val;
+	uint32_t word;
+	uint32_t word2;
+	uint16_t half;
+	uint16_t recomp;
+	unsigned valid_count;
+	unsigned compressed_count;
+	int status;
+	int uncompressible;
+
+	/* Checks all 65536 halfwords. */
+	valid_count = 0U;
+	compressed_count = 0U;
+	for (half_val = 0U;
+	     half_val < 65536U;
+	     half_val++) {
+		half = (uint16_t)half_val;
+		word = 0U;
+		status = rvdec_decode16(half, &word, &decoded);
+		if (status != 0)
+			continue;
+
+		valid_count++;
+		uncompressible = (strcmp(decoded.mnemonic, "jal") == 0 ||
+				  strcmp(decoded.mnemonic, "beq") == 0 ||
+				  strcmp(decoded.mnemonic, "bne") == 0 ||
+				  strcmp(decoded.mnemonic, "ebreak") == 0);
+		recomp = 0xFFFFU;
+		if (uncompressible) {
+			CHECK_U64(rv_compress(word, &recomp), 0);
+			continue;
+		}
+
+		/* Eligible RV64C forms must compress back to the canonical encoding. */
+		CHECK_U64(rv_compress(word, &recomp), 1);
+		compressed_count++;
+		if (recomp != half) {
+			/* Only addi sp, sp, {-32,-16,16} has both c.addi16sp and canonical c.addi. */
+			CHECK_U64(rvdec_decode16(recomp, &word2, &roundtrip), 0);
+			CHECK_U64(word2, word);
+			CHECK_STR(decoded.mnemonic, "addi");
+			CHECK_U64(decoded.op[0].reg, RV_X2);
+			CHECK_U64(decoded.op[1].reg, RV_X2);
+			CHECK((half & 0xEF83U) == 0x6101U);
+			CHECK((recomp & 0xEF83U) == 0x0101U);
+		}
+	}
+
+	CHECK(valid_count > 30000U);
+	CHECK(compressed_count > 25000U);
+}
+
+/*
+ * Tests 100 million 32-bit words biased to the table opcodes: every compressed output decodes to an equivalent instruction.
+ */
+static void
+test_rv_compress_random(void)
+{
+	static const uint32_t opcodes[10] = {
+		0x03U, 0x07U, 0x13U, 0x1BU, 0x23U, 0x27U, 0x33U, 0x37U, 0x3BU, 0x67U
+	};
+	struct rvdec_inst orig;
+	struct rvdec_inst comp;
+	uint64_t rng;
+	uint32_t word;
+	uint32_t expanded;
+	uint32_t rd;
+	uint32_t rs1;
+	uint32_t rs2;
+	uint32_t imm;
+	uint32_t f3;
+	uint32_t f7;
+	uint32_t op;
+	uint16_t half;
+	unsigned long iter;
+	unsigned long hits;
+
+	/* Deterministic xorshift64 stream across 100 million candidate 32-bit instruction words. */
+	rng = ((uint64_t)0x12345678UL << 32) | (uint64_t)0x9ABCDEF0UL;
+	hits = 0UL;
+	for (iter = 0UL;
+	     iter < 100000000UL;
+	     iter++) {
+		rng ^= rng << 13;
+		rng ^= rng >> 7;
+		rng ^= rng << 17;
+
+		if ((iter & 15UL) == 0UL) {
+			word = (uint32_t)rng;
+		} else {
+			op = opcodes[(unsigned)(rng % 10U)];
+			rd = (unsigned)((rng >> 4) & 31U);
+			rs1 = (unsigned)((rng >> 9) & 31U);
+			rs2 = (unsigned)((rng >> 14) & 31U);
+			if ((iter & 1UL) == 0UL) {
+				rd = 8U + (rd & 7U);
+				if ((iter & 2UL) != 0UL)
+					rs1 = rd;
+			}
+			if ((iter & 4UL) == 0UL)
+				rs1 = 2U;
+			f3 = (unsigned)((rng >> 19) & 7U);
+			if (op == 0x03U || op == 0x23U)
+				f3 = (f3 & 1U) + 2U;
+			else if (op == 0x07U || op == 0x27U)
+				f3 = 3U;
+			else if (op == 0x1BU || op == 0x67U)
+				f3 = 0U;
+			f7 = ((rng >> 22) & 1U) ? 0x20U : 0x00U;
+			imm = (uint32_t)((rng >> 24) & 0x3FFU);
+			if ((rng & ((uint64_t)1U << 34)) != 0U)
+				imm = (0U - imm) & 0xFFFU;
+			if (op == 0x23U || op == 0x27U) {
+				word = ((imm >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((imm & 0x1FU) << 7) | op;
+			} else if (op == 0x33U || op == 0x3BU) {
+				word = (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op;
+			} else if (op == 0x37U) {
+				word = (imm << 12) | (rd << 7) | op;
+			} else {
+				word = (imm << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op;
+			}
+		}
+
+		half = 0U;
+		if (rv_compress(word, &half) == 0U)
+			continue;
+
+		hits++;
+		if (rvdec_decode(word, &orig) != 0) {
+			sprintf(check_message, "compressed undecodable word 0x%08lx -> 0x%04x", (unsigned long)word, (unsigned)half);
+			check_fail(__FILE__, __LINE__, check_message);
+			break;
+		}
+		if (rvdec_decode16(half, &expanded, &comp) != 0) {
+			sprintf(check_message, "compressed 0x%08lx -> invalid 0x%04x", (unsigned long)word, (unsigned)half);
+			check_fail(__FILE__, __LINE__, check_message);
+			break;
+		}
+		if (!rv_same_semantics(&orig, &comp)) {
+			sprintf(check_message, "mismatch for 0x%08lx -> 0x%04x (%s vs %s)", (unsigned long)word, (unsigned)half, orig.mnemonic, comp.mnemonic);
+			check_fail(__FILE__, __LINE__, check_message);
+			break;
+		}
+	}
+	check_count++;
+	if (hits < 1000000UL) {
+		sprintf(check_message, "too few compressed hits: %lu", hits);
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+}
+
+/*
+ * Checks assembler compression behavior: AS_TEXT_COMPRESS, .option state stack, fill_code_at, e_flags, and odd-aligned auipc pairs.
+ */
+static void
+test_rv_compress_assembler(void)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	char deep_push[512];
+	unsigned idx;
+	int status;
+
+	/* AS_TEXT_COMPRESS compresses eligible instructions and sets EF_RISCV_RVC. */
+	status = assemble_flagged("\tnop\n\taddi a0, a0, 1\n\tadd a0, a0, a1\n\tmv a0, a1\n\tebreak\n\tret\n",
+				  &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 14);
+		CHECK_U64(zc_get_le(section->data.data + 0, 2), 0x0001U);
+		CHECK_U64(zc_get_le(section->data.data + 2, 2), 0x0505U);
+		CHECK_U64(zc_get_le(section->data.data + 4, 2), 0x952EU);
+		CHECK_U64(zc_get_le(section->data.data + 6, 2), 0x852EU);
+		/* ebreak must remain 4 bytes. */
+		CHECK_U64(zc_get_le(section->data.data + 8, 4), 0x00100073UL);
+		CHECK_U64(zc_get_le(section->data.data + 12, 2), 0x8082U);
+		CHECK((obj.elf_flags & ZC_EF_RISCV_RVC) != 0);
+	}
+	zc_obj_free(&obj);
+
+	/* An object that emits no 2-byte instructions must not set EF_RISCV_RVC. */
+	status = assemble_flagged("\tecall\n\tebreak\n", &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 8);
+		CHECK_U64(obj.elf_flags & ZC_EF_RISCV_RVC, 0);
+	}
+	zc_obj_free(&obj);
+
+	/* Without AS_TEXT_COMPRESS, .option rvc must not compress or set EF_RISCV_RVC. */
+	status = assemble_flagged("\t.option rvc\n\tnop\n\tret\n", &zc_target_riscv64, 0U, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 8);
+		CHECK_U64(obj.elf_flags & ZC_EF_RISCV_RVC, 0);
+	}
+	zc_obj_free(&obj);
+
+	/* AS_TEXT_NO_COMPRESSED prevents compression even if AS_TEXT_COMPRESS is also passed. */
+	status = assemble_flagged("\tnop\n\tret\n", &zc_target_riscv64, AS_TEXT_COMPRESS | AS_TEXT_NO_COMPRESSED, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 8);
+		CHECK_U64(obj.elf_flags & ZC_EF_RISCV_RVC, 0);
+	}
+	zc_obj_free(&obj);
+
+	/* Non-executable section must not compress instructions. */
+	status = assemble_flagged("\t.section .rodata.inst,\"a\"\n\tnop\n\tret\n", &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".rodata.inst"));
+		CHECK_U64(section->data.length, 8);
+		CHECK_U64(obj.elf_flags & ZC_EF_RISCV_RVC, 0);
+	}
+	zc_obj_free(&obj);
+
+	/* Instructions with fixups/relocations stay 4 bytes. */
+	status = assemble_flagged("\tjalr x0, %lo(foo)(a0)\n\tbeq a0, zero, 1f\n\tjal x0, 1f\n1:\n\tret\n",
+				  &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 14);
+	}
+	zc_obj_free(&obj);
+
+	/* .option push/norvc/rvc/pop controls compression state. */
+	status = assemble_flagged("\tnop\n\t.option push\n\t.option norvc\n\tnop\n\t.option rvc\n\tnop\n\t.option norvc\n\tnop\n\t.option pop\n\tnop\n",
+				  &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 14);
+		CHECK_U64(zc_get_le(section->data.data + 0, 2), 0x0001U);
+		CHECK_U64(zc_get_le(section->data.data + 2, 4), 0x00000013UL);
+		CHECK_U64(zc_get_le(section->data.data + 6, 2), 0x0001U);
+		CHECK_U64(zc_get_le(section->data.data + 8, 4), 0x00000013UL);
+		CHECK_U64(zc_get_le(section->data.data + 12, 2), 0x0001U);
+	}
+	zc_obj_free(&obj);
+
+	/* .option push depth 32 succeeds, depth 33 fails. */
+	deep_push[0] = '\0';
+	for (idx = 0U; idx < 32U; idx++)
+		strcat(deep_push, "\t.option push\n");
+	strcat(deep_push, "\tnop\n");
+	status = assemble_flagged(deep_push, &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	zc_obj_free(&obj);
+	strcat(deep_push, "\t.option push\n");
+	status = assemble_flagged(deep_push, &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, -1);
+	zc_obj_free(&obj);
+
+	/* Code padding by 2 or 4k+2 emits c.nop first when AS_TEXT_COMPRESS is active. */
+	status = assemble_flagged("\taddi a0, a0, 1\n\t.balign 16\n\tebreak\n",
+				  &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 20);
+		CHECK_U64(zc_get_le(section->data.data + 0, 2), 0x0505U);
+		CHECK_U64(zc_get_le(section->data.data + 2, 2), 0x0001U);
+		CHECK_U64(zc_get_le(section->data.data + 4, 4), 0x00000013UL);
+		CHECK_U64(zc_get_le(section->data.data + 8, 4), 0x00000013UL);
+		CHECK_U64(zc_get_le(section->data.data + 12, 4), 0x00000013UL);
+		CHECK_U64(zc_get_le(section->data.data + 16, 4), 0x00100073UL);
+	}
+	zc_obj_free(&obj);
+
+	/* 2-byte padding fails when AS_TEXT_NO_COMPRESSED is set. */
+	status = assemble_flagged("\t.half 1\n\t.balign 4\n", &zc_target_riscv64, AS_TEXT_NO_COMPRESSED, &obj, &diag);
+	CHECK_I64(status, -1);
+	zc_obj_free(&obj);
+
+	/* An auipc/%pcrel_lo pair at offset 2 keeps its label at offset 2. */
+	status = assemble_flagged("\taddi a0, a0, 1\n.Lp0:\n\tauipc a0, %pcrel_hi(sym)\n\taddi a0, a0, %pcrel_lo(.Lp0)\n",
+				  &zc_target_riscv64, AS_TEXT_COMPRESS, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = text_section(&obj);
+		CHECK_U64(section->data.length, 10);
+		CHECK_U64(section->relocs.count, 2);
+		reloc = zc_vec_at(&section->relocs, 0);
+		CHECK_U64(reloc->offset, 2);
+		CHECK_U64(reloc->type, ZC_R_RISCV_PCREL_HI20);
+		reloc = zc_vec_at(&section->relocs, 1);
+		CHECK_U64(reloc->offset, 6);
+		CHECK_U64(reloc->type, ZC_R_RISCV_PCREL_LO12_I);
+		symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+		CHECK_STR(symbol->name, ".Lp0");
+		CHECK_U64(symbol->value, 2);
+	}
+	zc_obj_free(&obj);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -4547,6 +4914,9 @@ main(void)
 	test_rv_every_mnemonic_has_vector();
 	test_rv_mapping_symbols();
 	test_rv_no_compressed();
+	test_rv_compress_all16();
+	test_rv_compress_random();
+	test_rv_compress_assembler();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_rv_enc");

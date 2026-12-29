@@ -1793,10 +1793,10 @@ and the pseudo-instructions
 .B fabs.s
 and
 .BR fabs.d .
-The compressed instructions and the other instructions of the privileged
+The compressed instructions are not accepted as written mnemonics, and the other instructions of the privileged
 architecture are unknown.
-The assembler never makes a compressed form and never leaves a relocation
-that asks the linker to shorten code.
+When invoked directly or on assembly inputs, the assembler emits 32-bit instructions and never leaves a relocation
+that asks the linker to shorten code; when the compiler driver enables compression for C inputs, eligible instructions without fixups are compressed into 16-bit RV64C forms.
 .SH DIRECTIVES
 A directive is a name that begins with a dot, as the first word of a
 statement.
@@ -2616,15 +2616,23 @@ nothing.
 (riscv64) The names
 .BR push ,
 .BR pop ,
+.BR rvc
+and
+.B norvc
+track whether compiler-driven instruction compression is enabled (with a
+stack depth limit of 32 for
+.BR push );
+when invoked directly,
+.B rvc
+does not turn compression on.
+The names
 .BR norelax ,
 .BR relax ,
-.BR rvc ,
-.BR norvc ,
 .BR pic ,
 .B nopic
 and
 .B arch
-are accepted and have no effect, since no relaxation and no compression is
+are accepted and have no effect (except when compressed instructions are disallowed by the architecture), since no relaxation is
 done and every instruction above is known whatever extensions
 .B arch
 names; other names are errors.

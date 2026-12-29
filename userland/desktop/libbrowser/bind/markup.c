@@ -61,12 +61,37 @@ static int markup_xml_append_ascii(struct wb_units *out, const char *ascii);
 static int markup_xml_append_escaped(struct wb_units *out, const uint16_t *units, size_t length);
 static int markup_xml_seen(const struct wb_vector *seen, const struct vm_string *prefix);
 static int markup_xml_scopes(struct dom_element *context, struct wb_units *out);
-static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots, int null_empty);
+static int markup_set_children(struct vm_realm *realm, vm_value this_value, vm_value text, int shadow_roots, const struct bind_trusted_sink *element_sink, const struct bind_trusted_sink *shadow_sink, int null_empty);
+static int markup_set_outer(struct vm_realm *realm, struct dom_element *element, vm_value text);
+static int markup_insert_text(struct vm_realm *realm, struct dom_element *element, vm_value place_name, vm_value text);
 static int markup_mark_scripts(struct dom_node *node, int started);
 static int markup_body(struct bind_window *window, struct dom_document *document, struct dom_element **context);
 static int markup_context(struct bind_window *window, struct dom_node *node, struct dom_element **context);
 static int markup_position(struct vm_realm *realm, const char *operation, vm_value value, int *position);
 static int markup_insert(struct vm_realm *realm, struct dom_element *element, int position, struct dom_node *node, int *inserted);
+
+/*
+ * The places that make HTML of a string, which take a TrustedHTML where the
+ * document requires one.  The table is constant for the life of the program.
+ */
+static const struct bind_trusted_sink markup_inner_html = {
+	BIND_TRUSTED_HTML, "Failed to set the 'innerHTML' property on 'Element'", "Element innerHTML", 1
+};
+static const struct bind_trusted_sink markup_outer_html = {
+	BIND_TRUSTED_HTML, "Failed to set the 'outerHTML' property on 'Element'", "Element outerHTML", 1
+};
+static const struct bind_trusted_sink markup_adjacent_html = {
+	BIND_TRUSTED_HTML, "Failed to execute 'insertAdjacentHTML' on 'Element'", "Element insertAdjacentHTML", 0
+};
+static const struct bind_trusted_sink markup_unsafe_html = {
+	BIND_TRUSTED_HTML, "Failed to execute 'setHTMLUnsafe' on 'Element'", "Element setHTMLUnsafe", 0
+};
+static const struct bind_trusted_sink markup_shadow_inner_html = {
+	BIND_TRUSTED_HTML, "Failed to set the 'innerHTML' property on 'ShadowRoot'", "ShadowRoot innerHTML", 1
+};
+static const struct bind_trusted_sink markup_shadow_unsafe_html = {
+	BIND_TRUSTED_HTML, "Failed to execute 'setHTMLUnsafe' on 'ShadowRoot'", "ShadowRoot setHTMLUnsafe", 0
+};
 
 /*
  * The attributes of HTMLTemplateElement.  The table is constant for the
@@ -226,7 +251,7 @@ bind_inner_html_set(
 {
 	/* The fragment is parsed with declarative shadow roots refused; null is the empty string. */
 	*result = VM_VALUE_UNDEFINED;
-	return markup_set_children(realm, this_value, js_argument(args, count, 0), 0, 1);
+	return markup_set_children(realm, this_value, js_argument(args, count, 0), 0, &markup_inner_html, &markup_shadow_inner_html, 1);
 }
 
 /*
@@ -245,12 +270,37 @@ bind_set_html_unsafe(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 1)
 		return vm_throw_type_error(realm, "Failed to execute 'setHTMLUnsafe': 1 argument required, but only 0 present.");
-	return markup_set_children(realm, this_value, args[0], 1, 0);
+	return markup_set_children(realm, this_value, args[0], 1, &markup_unsafe_html, &markup_shadow_unsafe_html, 0);
+}
+
+/*
+ * Replaces the children of the element args[0] with the nodes of the HTML
+ * args[1], for the engine's own editing: no sink is judged.
+ */
+int
+bind_markup_put(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The fragment is parsed as innerHTML's; null is the empty string. */
+	*result = VM_VALUE_UNDEFINED;
+	status = markup_set_children(realm, js_argument(args, count, 0), js_argument(args, count, 1), 0, NULL, NULL, 1);
+
+	/* Succeeded: the nodes are the element's children, or the status of putting them. */
+	return status;
 }
 
 /*
  * Replaces the children of an element, a shadow root or a template's
- * contents with the nodes of an HTML fragment parsed from the text.
+ * contents with the nodes of an HTML fragment parsed from the text, judged by
+ * the sink of an element or of a shadow root (NULL: not judged).
  */
 static int
 markup_set_children(
@@ -258,12 +308,16 @@ markup_set_children(
 	vm_value this_value,
 	vm_value text,
 	int shadow_roots,
+	const struct bind_trusted_sink *element_sink,
+	const struct bind_trusted_sink *shadow_sink,
 	int null_empty)
 {
+	const struct bind_trusted_sink *sink;
 	struct dom_element *element;
 	struct dom_node *target;
 	struct dom_node *fragment;
 	struct dom_shadow_root *shadow;
+	struct dom_document *document;
 	struct vm_cell *fragment_root;
 	size_t mark;
 	int status;
@@ -278,6 +332,19 @@ markup_set_children(
 		element = shadow->host;
 	} else {
 		status = markup_element_this(realm, this_value, &element);
+		if (status != 0)
+			return vm_pin_return(realm->heap, mark, status);
+	}
+
+	/* The text the document lets the sink take; its default policy may run script. */
+	sink = element_sink;
+	document = element->node.document;
+	if (shadow != NULL) {
+		sink = shadow_sink;
+		document = shadow->node.document;
+	}
+	if (sink != NULL) {
+		status = bind_trusted_apply(realm, document, sink, &text);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}
@@ -413,22 +480,46 @@ bind_outer_html_set(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_element *element;
+	vm_value text;
+	size_t mark;
+	int status;
+
+	/* The element. */
+	*result = VM_VALUE_UNDEFINED;
+	status = markup_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The text the document lets the sink take; its default policy may run script. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+	text = js_argument(args, count, 0);
+	status = bind_trusted_apply(realm, element->node.document, &markup_outer_html, &text);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The replacement, which reads the element's parent only now. */
+	status = markup_set_outer(realm, element, text);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Replaces an element with the nodes of the HTML text, which the caller has pinned. */
+static int
+markup_set_outer(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value text)
+{
+	struct bind_window *window;
 	struct dom_element *context;
 	struct dom_node *parent;
 	struct dom_node *fragment;
 	struct vm_cell *fragment_root;
 	int status;
 
-	/* The element and its parent. */
-	*result = VM_VALUE_UNDEFINED;
-	window = bind_window_of(realm);
-	status = markup_element_this(realm, this_value, &element);
-	if (status != 0)
-		return status;
-
 	/* The frames in the element are unloaded before it goes. */
+	window = bind_window_of(realm);
 	status = bind_frames_unload(&element->node, 1);
 	if (status != 0)
 		return status;
@@ -447,7 +538,7 @@ bind_outer_html_set(
 	status = markup_context(window, parent, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, js_argument(args, count, 0), 0, 1, &fragment);
+	status = markup_parse(realm, context, text, 0, 1, &fragment);
 	if (status != 0)
 		return status;
 
@@ -481,8 +572,39 @@ bind_insert_adjacent_html(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct dom_element *element;
+	vm_value text;
+	size_t mark;
+	int status;
+
+	/* The element. */
+	*result = VM_VALUE_UNDEFINED;
+	status = markup_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The text the document lets the sink take, before the position is looked at; its default policy may run script. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+	text = js_argument(args, count, 1);
+	status = bind_trusted_apply(realm, element->node.document, &markup_adjacent_html, &text);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The insertion at the named position. */
+	status = markup_insert_text(realm, element, js_argument(args, count, 0), text);
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Inserts the nodes of the HTML text, which the caller has pinned, at the position place_name names by the element. */
+static int
+markup_insert_text(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	vm_value place_name,
+	vm_value text)
+{
+	struct bind_window *window;
 	struct dom_element *context;
 	struct dom_node *place;
 	struct dom_node *fragment;
@@ -490,13 +612,9 @@ bind_insert_adjacent_html(
 	int inserted;
 	int status;
 
-	/* The element and the position. */
-	*result = VM_VALUE_UNDEFINED;
+	/* The position. */
 	window = bind_window_of(realm);
-	status = markup_element_this(realm, this_value, &element);
-	if (status != 0)
-		return status;
-	status = markup_position(realm, "insertAdjacentHTML", js_argument(args, count, 0), &position);
+	status = markup_position(realm, "insertAdjacentHTML", place_name, &position);
 	if (status != 0)
 		return status;
 
@@ -515,7 +633,7 @@ bind_insert_adjacent_html(
 	status = markup_context(window, place, &context);
 	if (status != 0)
 		return status;
-	status = markup_parse(realm, context, js_argument(args, count, 1), 0, 0, &fragment);
+	status = markup_parse(realm, context, text, 0, 0, &fragment);
 	if (status != 0)
 		return status;
 

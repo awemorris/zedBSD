@@ -95,6 +95,7 @@ typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct cs
 
 struct layout_box;
 struct svg_filter_program;
+struct inline_balance;
 
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
@@ -673,6 +674,8 @@ struct layout_box {
 	struct layout_line *lines;
 	size_t line_count;
 	struct layout_line_store line_store;
+	/* How much the lines of each paragraph are narrowed while the block's lines are being made (NULL at any other time). */
+	struct inline_balance *balance;
 	/*
 	 * The room an empty line after the lines would have beside the floats:
 	 * its left edge in the content box and its width (the first line's
@@ -1073,6 +1076,45 @@ struct layout_mark {
 
 /* The marks a tree keeps: more would need a line narrower than any field's. */
 #define LAYOUT_MARKS 32
+
+/* The most custom highlights painted over one another at one place of a text: of more, the lowest are left out. */
+#define LAYOUT_HIGHLIGHT_LAYERS 16
+
+/* What one custom highlight (::highlight()) paints over the text of an element. */
+struct layout_highlight_style {
+	/* What its rules gave (CSS_HIGHLIGHT_*). */
+	uint32_t declared;
+	uint32_t background;
+};
+
+/* One highlight over a part of a text: its style (an index into styles), and its rank in the painting order (the lowest first). */
+struct layout_highlight_layer {
+	uint32_t style;
+	uint32_t rank;
+};
+
+/* A part of a text node's data, from up to to, that the same highlights cover: count layers from first, in ascending ranks. */
+struct layout_highlight_span {
+	uint32_t from;
+	uint32_t to;
+	size_t first;
+	size_t count;
+};
+
+/* The parts of one text node, in order and apart: count spans from first. */
+struct layout_highlight_text {
+	const struct dom_node *node;
+	size_t first;
+	size_t count;
+};
+
+/* The custom highlights of a tree's texts, made for one painting; the texts are ordered by their nodes' addresses. */
+struct layout_highlights {
+	struct wb_vector texts;
+	struct wb_vector spans;
+	struct wb_vector layers;
+	struct wb_vector styles;
+};
 
 struct paint_snapshot;
 
@@ -1543,6 +1585,8 @@ struct layout_tree {
 	size_t mark_count;
 	int composition_marked;
 	uint32_t composition_ink;
+	/* The custom highlights over the tree's texts, only while it is painted (NULL after, and without any). */
+	const struct layout_highlights *highlights;
 	/*
 	 * The caret of a kana input, set with focused: the text control whose
 	 * caret is a block over the next character (NULL: none), and whether the
@@ -2301,6 +2345,8 @@ int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style
 int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
+/* Finds where an item of a flex container (or a grid) has its baseline across an axis of the container's coordinates, and which end its group is flush to (inline.c). */
+void layout_item_baseline(const struct layout_box *container, const struct layout_box *item, int across, int last, layout_unit *offset, int *at_end);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
@@ -2357,6 +2403,7 @@ int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
+void layout_fragment_part(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t start, size_t end, layout_unit *from, layout_unit *to);
 int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);

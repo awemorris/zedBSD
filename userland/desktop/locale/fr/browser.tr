@@ -21,5 +21,13 @@ msg	Block	Bloquer
 msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
 # userland/desktop/locale/browser.keys:16
 msg	Swipe up from the bottom edge to leave full screen	Balayez vers le haut depuis le bord inférieur pour quitter le plein écran
+# userland/desktop/browser/shell/files.c:71
+msg	Choose Folder	Choisir un dossier
+# userland/desktop/browser/shell/files.c:76
+msg	Choose File	Choisir un fichier
+# userland/desktop/browser/shell/files.c:85
+msg	Files for this page	Fichiers pour cette page
+# userland/desktop/browser/shell/files.c:89
+msg	All files	Tous les fichiers
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nouvel onglet

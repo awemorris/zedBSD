@@ -89,6 +89,7 @@ struct ol_save_pending_entry {
 struct ol_apart_entry {
 	unsigned op;
 	int64_t until_mono;
+	char word[33];
 };
 
 /*

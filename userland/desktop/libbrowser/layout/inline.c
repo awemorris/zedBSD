@@ -53,6 +53,10 @@
 #define INLINE_CUTS_BLOCK_MAX	((size_t)4 << 20)
 #define INLINE_CUTS_TREE_MAX	((size_t)16 << 20)
 
+/* The most lines of a paragraph that are balanced, and the most paragraphs of a block. */
+#define INLINE_BALANCE_LINES		6U
+#define INLINE_BALANCE_PARAGRAPHS	8U
+
 /* How the words kept of blocks are used (BROWSER_LAYOUT_CUTS: off, or verify to cut again and compare). */
 enum inline_cuts_mode {
 	INLINE_CUTS_ON,
@@ -147,6 +151,18 @@ struct inline_lone {
 	size_t at;
 	int brk;
 	int wbr;
+};
+
+/*
+ * The narrowing of a block's lines: how much each paragraph's lines are
+ * narrowed, the lines each was given by the last making, the paragraph
+ * being made, and what was taken off the room of the line being made.
+ */
+struct inline_balance {
+	layout_unit narrow[INLINE_BALANCE_PARAGRAPHS];
+	size_t lines[INLINE_BALANCE_PARAGRAPHS];
+	size_t paragraph;
+	layout_unit taken;
 };
 
 /*
@@ -419,6 +435,9 @@ static int inline_first_baseline(const struct layout_box *box, layout_unit *base
 static layout_unit inline_control_baseline(const struct layout_box *box);
 static int inline_row_synthesized(const struct layout_box *row, layout_unit *baseline, int placed);
 static const struct layout_box *inline_table_edge(const struct layout_box *table, int last, int placed);
+static layout_unit inline_line_across(const struct layout_box *box, const struct layout_line *line, int logical);
+static int inline_item_line_baseline(const struct layout_box *container, const struct layout_box *item, int last, layout_unit total, layout_unit *offset);
+static layout_unit inline_item_made_baseline(const struct css_style *style, int across, layout_unit total);
 static int inline_cell_unaligned(const struct layout_box *cell);
 static int inline_items_baseline(const struct layout_box *box, layout_unit *baseline, int last, int vertical, int placed);
 static int inline_is_legend(const struct layout_box *box, const struct layout_box *child);
@@ -506,6 +525,9 @@ static int inline_line_settled(struct layout_tree *tree, const struct layout_box
 static int inline_narrowest(const struct layout_tree *tree);
 static layout_unit inline_tab_width(struct layout_tree *tree, const struct layout_box *box, const struct inline_piece *piece, layout_unit line_left, layout_unit line_width, layout_unit x);
 static int inline_wraps(const struct layout_box *box);
+static int inline_balances(const struct layout_tree *tree, const struct layout_box *box, const struct inline_cutter *cutter);
+static int inline_balance_again(struct layout_tree *tree, struct layout_box *box, struct inline_cutter *cutter, struct inline_cuts_use *cuts, const struct layout_clamp *saved, size_t floats);
+static int inline_balance_lines(struct layout_tree *tree, struct layout_box *box, struct inline_cutter *cutter, struct inline_cuts_use *cuts, const struct layout_clamp *saved, size_t floats);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
 static int inline_set_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit line_left, layout_unit line_width);
@@ -555,10 +577,14 @@ layout_inline(
 	struct inline_cutter cutter;
 	struct inline_cuts_use cuts;
 	struct inline_undo *undo;
+	struct inline_balance balance;
+	struct layout_clamp clamp;
 	const struct inline_piece *pieces;
 	layout_unit room;
 	layout_unit advance;
+	size_t floats;
 	size_t index;
+	int balances;
 	int rl_non_grid;
 	int rl_fixed_grid;
 	int rl_auto_grid;
@@ -633,9 +659,26 @@ layout_inline(
 	undo = NULL;
 	if (cuts.keep)
 		undo = &cuts.undo;
+
+	/* A balanced block makes its lines again from the same words, so what they write over is always noted, and what they count is kept. */
+	balances = inline_balances(tree, box, &cutter);
+	floats = 0;
+	memset(&clamp, 0, sizeof(clamp));
+	if (balances) {
+		undo = &cuts.undo;
+		memset(&balance, 0, sizeof(balance));
+		box->balance = &balance;
+		if (tree->clamp != NULL)
+			clamp = *tree->clamp;
+		if (tree->floats != NULL)
+			floats = tree->floats->count;
+	}
 	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count, &cutter.lone, &cutter.floats,
 	    cutter.clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB,
 	    cutter.bidi, cutter.isolates, undo);
+	if (error == 0 && balances)
+		error = inline_balance_lines(tree, box, &cutter, &cuts, &clamp, floats);
+	box->balance = NULL;
 
 	/* Keeps the words for the block's next layout, or releases them. */
 	inline_cuts_close(tree, box, &cutter, &cuts, error);
@@ -648,6 +691,180 @@ layout_inline(
 	}
 
 	/* Succeeded: the block has its lines and its height. */
+	return 0;
+}
+
+/*
+ * Tells whether a block's lines are balanced: a laid out block with
+ * horizontal lines that wrap, asking for it, without shaped floats, ruby or
+ * tabs (whose widths are made with the lines) and with no more paragraphs
+ * than are kept.
+ */
+static int
+inline_balances(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct inline_cutter *cutter)
+{
+	const struct inline_piece *pieces;
+	size_t breaks;
+	size_t index;
+
+	/* A measuring layout takes the widest and narrowest content, which balancing does not change. */
+	if (box->style->text_wrap_style != CSS_TEXT_WRAP_STYLE_BALANCE || tree->measuring != 0)
+		return 0;
+	if (box->vertical_inline || box->ruby_spread || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	if (!inline_wraps(box) || layout_floats_shaped(tree))
+		return 0;
+
+	/* Each forced break ends a paragraph. */
+	pieces = cutter->pieces.items;
+	breaks = 0;
+	for (index = 0; index < cutter->pieces.count; index++) {
+		if (pieces[index].ruby || pieces[index].tab)
+			return 0;
+		if (pieces[index].forced_break)
+			breaks++;
+	}
+	if (breaks >= INLINE_BALANCE_PARAGRAPHS)
+		return 0;
+
+	/* Succeeded: the lines are balanced. */
+	return 1;
+}
+
+/* Makes a balanced block's lines again, with the pieces, the line clamp and the floats as they were before the lines were made. */
+static int
+inline_balance_again(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct inline_cutter *cutter,
+	struct inline_cuts_use *cuts,
+	const struct layout_clamp *saved,
+	size_t floats)
+{
+	int error;
+
+	/* What the last making wrote over and counted is taken back. */
+	inline_undo_restore(&cuts->undo, cutter->pieces.items);
+	wb_vector_clear(&cuts->undo.pieces);
+	if (tree->clamp != NULL)
+		*tree->clamp = *saved;
+	box->clamp_line = 0;
+	box->clamped = 0;
+	if (tree->floats != NULL)
+		tree->floats->count = floats;
+
+	/* The lines are made as they were the first time, but for the narrowing. */
+	error = inline_build_lines(tree, box, cutter->pieces.items, cutter->pieces.count, &cutter->lone, &cutter->floats,
+	    cutter->clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB,
+	    cutter->bidi, cutter->isolates, &cuts->undo);
+	if (error != 0)
+		return error;
+
+	/* Without the notes the pieces cannot be put back. */
+	if (cuts->undo.failed)
+		return ENOMEM;
+
+	/* Succeeded: the lines are made again. */
+	return 0;
+}
+
+/*
+ * Balances each paragraph of a block whose lines were made once: a
+ * paragraph of two to INLINE_BALANCE_LINES lines is narrowed as far as it
+ * keeps that many lines and the block grows no taller, found by halving.
+ * The lines are left as made with the narrowing found.
+ */
+static int
+inline_balance_lines(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct inline_cutter *cutter,
+	struct inline_cuts_use *cuts,
+	const struct layout_clamp *saved,
+	size_t floats)
+{
+	struct inline_balance *balance;
+	const struct inline_piece *pieces;
+	layout_unit height;
+	layout_unit widest;
+	layout_unit run;
+	layout_unit low;
+	layout_unit high;
+	layout_unit middle;
+	size_t paragraph;
+	size_t count;
+	size_t lines;
+	size_t index;
+	int starts;
+	int stale;
+	int error;
+
+	/* A block its line clamp cuts, and one whose lines met shaped floats, keeps its lines. */
+	if (tree->clamp != NULL && saved->left > 0 && box->line_count > (size_t)saved->left)
+		return 0;
+	if (layout_floats_shaped(tree))
+		return 0;
+
+	balance = box->balance;
+	pieces = cutter->pieces.items;
+	count = cutter->pieces.count;
+	height = box->height;
+	index = 0;
+	for (paragraph = 0; paragraph < INLINE_BALANCE_PARAGRAPHS && index < count; paragraph++) {
+		/* The widest run that cannot break, which no line may be narrower than; index is left after the paragraph's forced break. */
+		widest = 0;
+		starts = 1;
+		for (; index < count && !pieces[index].forced_break; index++) {
+			if (pieces[index].space || pieces[index].hangs) {
+				starts = 1;
+				continue;
+			}
+			if (starts || pieces[index].wrap_before) {
+				run = inline_run_width(pieces, index, count, box->width);
+				if (run > widest)
+					widest = run;
+			}
+			starts = 0;
+		}
+		index++;
+
+		/* A single line and a long paragraph are left as they are, and so is one a word overflows. */
+		lines = balance->lines[paragraph];
+		if (lines < 2U || lines > INLINE_BALANCE_LINES || widest > box->width)
+			continue;
+
+		/* The widest narrowing that keeps the lines and the height, to a pixel. */
+		low = 0;
+		high = box->width - widest;
+		stale = 0;
+		while (high - low > LAYOUT_UNIT) {
+			middle = low + (high - low) / 2;
+			balance->narrow[paragraph] = middle;
+			error = inline_balance_again(tree, box, cutter, cuts, saved, floats);
+			if (error != 0)
+				return error;
+			if (balance->lines[paragraph] == lines && box->height <= height) {
+				low = middle;
+				stale = 0;
+			} else {
+				high = middle;
+				stale = 1;
+			}
+		}
+		balance->narrow[paragraph] = low;
+
+		/* The last lines made were of a narrowing that did not keep them: they are made with the one found. */
+		if (stale) {
+			error = inline_balance_again(tree, box, cutter, cuts, saved, floats);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the paragraphs are balanced. */
 	return 0;
 }
 
@@ -2371,13 +2588,8 @@ inline_cut_text(
 	layout_font_of(cutter->tree, box->style, &font);
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
-	preserve = 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
-		preserve = 1;
-	wrap_lines = 1;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
-		wrap_lines = 0;
+	preserve = css_white_space_preserves(box->style->white_space);
+	wrap_lines = css_white_space_wraps(box->style->white_space);
 	break_flags = layout_break_flags(box->style, box->style->language);
 
 	/* A new box or font ends the word before it (pieces have one font). */
@@ -2405,7 +2617,7 @@ inline_cut_text(
 		space = text_is_space(code_point);
 
 		/* A line feed is a forced break where line breaks are kept. */
-		if (code_point == 0x0aU && (preserve || box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)) {
+		if (code_point == 0x0aU && css_white_space_breaks(box->style->white_space)) {
 			inline_flush_word(cutter);
 
 			/* A ruby's base or annotation is of one line: the line feed is a space there. */
@@ -3539,8 +3751,8 @@ static int
 inline_wraps(
 	const struct layout_box *box)
 {
-	/* pre and nowrap keep a line whole. */
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
+	/* text-wrap-mode: nowrap (pre and nowrap among them) keeps a line whole. */
+	if (!css_white_space_wraps(box->style->white_space))
 		return 0;
 
 	/* The others wrap. */
@@ -3847,6 +4059,13 @@ inline_build_lines(
 	int moved;
 	int error;
 
+	/* A narrowing counts the lines of this making from the first paragraph. */
+	if (box->balance != NULL) {
+		memset(box->balance->lines, 0, sizeof(box->balance->lines));
+		box->balance->paragraph = 0;
+		box->balance->taken = 0;
+	}
+
 	/* The block's lines are made again from the start of its store; the lines it had are gone. */
 	box->line_store.used = 0;
 	box->lines = NULL;
@@ -4118,6 +4337,8 @@ inline_build_lines(
 			line_content = 0;
 			band = 0;
 			retries = 0;
+			if (box->balance != NULL)
+				box->balance->paragraph++;
 			inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 			continue;
 		}
@@ -4239,7 +4460,9 @@ inline_build_lines(
 	/* The lines now live in the arena. */
 	wb_vector_release(&lines);
 
-	/* The room of an empty line after them, beside the floats there. */
+	/* The room of an empty line after them, beside the floats there (not narrowed). */
+	if (box->balance != NULL)
+		box->balance->paragraph = INLINE_BALANCE_PARAGRAPHS;
 	if (!box->vertical_inline) {
 		inline_room(tree, box, cursor, 0, 0, &line_left, &line_width, &line_room);
 		box->empty_line_left = line_left;
@@ -4315,6 +4538,15 @@ inline_finish_line(
 	size_t first;
 	size_t last;
 	int error;
+
+	/* A narrowed line is finished in the room it had before: its narrowing only chose where it ends. */
+	if (box->balance != NULL) {
+		line_width += box->balance->taken;
+		if (inline_reorders(box))
+			line_left -= box->balance->taken;
+		if (box->balance->paragraph < INLINE_BALANCE_PARAGRAPHS)
+			box->balance->lines[box->balance->paragraph]++;
+	}
 
 	/*
 	 * The boxes the line holds the struts of without pieces: the empty ones
@@ -8126,6 +8358,7 @@ inline_room(
 	layout_unit above;
 	layout_unit below;
 	layout_unit right;
+	layout_unit taken;
 
 	/* The band of a line of the block's own font, or of the height a line was found to have. */
 	inline_line_height(tree, box->style, &above, &below);
@@ -8140,6 +8373,20 @@ inline_room(
 	*room = *width;
 	if (first)
 		inline_indent(box, left, width);
+
+	/* A balanced paragraph's lines are narrowed (the room stays the one beside the floats). */
+	if (box->balance == NULL)
+		return;
+	box->balance->taken = 0;
+	if (box->balance->paragraph >= INLINE_BALANCE_PARAGRAPHS)
+		return;
+	taken = box->balance->narrow[box->balance->paragraph];
+	if (taken > *width)
+		taken = *width;
+	box->balance->taken = taken;
+	*width -= taken;
+	if (inline_reorders(box))
+		*left += taken;
 }
 
 /*
@@ -9286,12 +9533,12 @@ inline_vertical_baseline(
 			return 0;
 	}
 
-	/* A block of lines: the line's centre (a vertical box's lines keep their physical offset from the content box's left edge). */
+	/* A block of lines: the line's baseline across it (a vertical box's lines keep their physical offset from the content box's left edge). */
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
 		line = last ? &box->lines[box->line_count - 1] : &box->lines[0];
-		centre = line->y + line->height / 2;
+		centre = line->y + inline_line_across(box, line, 0);
 		*offset = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + centre;
 		return 1;
 	}
@@ -9374,13 +9621,15 @@ inline_logical_central(
 		if (box->line_count == 0)
 			return 0;
 		line = last ? &box->lines[box->line_count - 1] : &box->lines[0];
-		*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y + line->height / 2;
+		*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + line->y + inline_line_across(box, line, 1);
 		if (last && layout_multicol_wanted(box)) {
+			layout_unit below;
 			size_t at;
 
 			for (at = 0; at < box->line_count; at++) {
-				if (box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + box->lines[at].height / 2 > *offset)
-					*offset = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + box->lines[at].height / 2;
+				below = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->lines[at].y + inline_line_across(box, &box->lines[at], 1);
+				if (below > *offset)
+					*offset = below;
 			}
 		}
 		return 1;
@@ -9415,4 +9664,209 @@ layout_last_baseline(
 	layout_unit *baseline)
 {
 	return inline_border_baseline(box, baseline, 1, 0);
+}
+
+/*
+ * Finds where an item of a flex container (or a grid) has its first (or last)
+ * baseline across an axis of the container's coordinates (across is 1 for its
+ * horizontal one), as a distance from the item's border box's left (or top)
+ * edge, and whether its group is flush to the axis's end.  An axis across the
+ * item's lines takes the item's line; one along them, or an item without a
+ * line, takes a made baseline of the container's kind.
+ */
+void
+layout_item_baseline(
+	const struct layout_box *container,
+	const struct layout_box *item,
+	int across,
+	int last,
+	layout_unit *offset,
+	int *at_end)
+{
+	const struct css_style *style;
+	layout_unit total;
+	int item_mode;
+	int vertical;
+	int item_vertical;
+	int physical_across;
+	int found;
+
+	/* The container's physical style, and the two writing modes. */
+	style = container->style;
+	if (container->physical_style != NULL)
+		style = container->physical_style;
+	item_mode = layout_physical_mode(item);
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	item_vertical = item_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/* The item's length along the axis. */
+	total = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+	if (across)
+		total = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
+
+	/* Whether the physical axis aligned is the one the item's lines follow one another on. */
+	physical_across = across;
+	if (vertical)
+		physical_across = !across;
+
+	found = 0;
+	if (physical_across == item_vertical) {
+		/* The item's own line, its group at the item's block start. */
+		found = inline_item_line_baseline(container, item, last, total, offset);
+		if (!vertical)
+			*at_end = item_vertical && item_mode == CSS_WRITING_VERTICAL_RL;
+		else if (item_vertical)
+			*at_end = item_mode != style->writing_mode;
+		else
+			*at_end = style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1;
+	} else {
+		/* No line across: its group is at the container's start of the axis. */
+		*at_end = across && style->direction == CSS_DIRECTION_RTL;
+	}
+
+	/* An item without a line there has a made baseline. */
+	if (!found)
+		*offset = inline_item_made_baseline(style, across, total);
+
+	/* The last baselines' group is at the other end. */
+	if (last)
+		*at_end = !*at_end;
+}
+
+/*
+ * The distance from a vertical line's box's start to its baseline: the middle
+ * of the line for upright text, the line's alphabetic baseline for sideways
+ * text (logical is 1 for a box laid out in the logical frame).
+ */
+static layout_unit
+inline_line_across(
+	const struct layout_box *box,
+	const struct layout_line *line,
+	int logical)
+{
+	const struct css_style *style;
+
+	/* The style of the box whose line it is. */
+	style = box->style;
+	if (box->physical_style != NULL)
+		style = box->physical_style;
+
+	/* Upright text is centred on its line. */
+	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return line->height / 2;
+
+	/* In the frame the line's top is the glyphs' top. */
+	if (logical)
+		return line->baseline;
+
+	/* Turned clockwise, the glyphs' bottom is on the left. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return line->height - line->baseline;
+	return line->baseline;
+}
+
+/*
+ * The baseline of an item's own line across the axis aligned, as a distance
+ * from its border box's start (total long).  Reports whether it has one.
+ */
+static int
+inline_item_line_baseline(
+	const struct layout_box *container,
+	const struct layout_box *item,
+	int last,
+	layout_unit total,
+	layout_unit *offset)
+{
+	const struct css_style *style;
+	layout_unit first_inner;
+	layout_unit last_inner;
+	layout_unit inner;
+	unsigned found;
+	int central;
+	int item_mode;
+	int vertical;
+	int item_vertical;
+
+	/* The container's physical style, and the two writing modes. */
+	style = container->style;
+	if (container->physical_style != NULL)
+		style = container->physical_style;
+	item_mode = layout_physical_mode(item);
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	item_vertical = item_mode != CSS_WRITING_HORIZONTAL_TB;
+
+	/* A horizontal item of a horizontal container: its first or last line (a control's text too). */
+	if (!vertical && !item_vertical) {
+		if (last)
+			return layout_last_baseline(item, offset);
+		return layout_first_baseline(item, offset);
+	}
+
+	/* A replaced box has no line across. */
+	if (item->replaced)
+		return 0;
+
+	/* A vertical item of a horizontal container. */
+	if (!vertical)
+		return layout_vertical_baseline(item, last, offset);
+
+	/* A vertical item of a vertical container, measured from its own block start. */
+	if (item_vertical) {
+		central = layout_logical_central_baseline(item, last, offset);
+		if (!central)
+			return 0;
+		if (item_mode != style->writing_mode)
+			*offset = total - (*offset - item->border[CSS_TOP] - item->padding[CSS_TOP] +
+			    item->border[CSS_BOTTOM] + item->padding[CSS_BOTTOM]);
+		return 1;
+	}
+
+	/* A horizontal item of a vertical container: its content's top is the frame's left (its right in sideways-lr). */
+	found = layout_inner_baselines(item, &first_inner, &last_inner);
+	inner = first_inner;
+	if (last)
+		inner = last_inner;
+	if (last && (found & 2U) == 0U)
+		return 0;
+	if (!last && (found & 1U) == 0U)
+		return 0;
+	*offset = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + inner;
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+		*offset = total - (item->border[CSS_RIGHT] + item->padding[CSS_RIGHT] + inner);
+	return 1;
+}
+
+/*
+ * The baseline made for an item without one, by the container's writing mode:
+ * the middle of its border box for upright vertical text, else its left edge
+ * across a physical horizontal axis and its bottom edge along a vertical one.
+ */
+static layout_unit
+inline_item_made_baseline(
+	const struct css_style *style,
+	int across,
+	layout_unit total)
+{
+	/* A horizontal container: the left edge, or the bottom one. */
+	if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+		if (across)
+			return 0;
+		return total;
+	}
+
+	/* Upright vertical text is centred. */
+	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		return total / 2;
+
+	/* The frame's horizontal axis is physical down (up in sideways-lr): its bottom edge. */
+	if (across) {
+		if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
+			return 0;
+		return total;
+	}
+
+	/* The frame's vertical axis is physical across, from the right in vertical-rl: the left edge. */
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		return total;
+	return 0;
 }

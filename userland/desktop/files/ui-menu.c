@@ -352,6 +352,7 @@ menu_openers(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
+	int away;
 	int item;
 	int index;
 	int match;
@@ -365,10 +366,14 @@ menu_openers(
 	if (entry->folder != 0)
 		return;
 
-	/* The ways, read again for another file. */
+	/* The ways, read again for another file (without sniffing away files). */
 	match = strcmp(entry->path, app->menu_openers_path);
 	if (match != 0 || entry->modified != app->menu_openers_modified) {
-		mime = fm_mime_sniff(entry->path, entry->mime);
+		away = fm_cloud_away(app, entry);
+		if (away != 0)
+			mime = entry->mime;
+		else
+			mime = fm_mime_sniff(entry->path, entry->mime);
 		app->menu_opener_count = fm_apps_for(entry->path, mime, entry->mode, app->menu_openers, FM_OPENERS);
 		app->menu_user_default = fm_apps_has_default(mime->type);
 		snprintf(app->menu_openers_path, sizeof(app->menu_openers_path), "%s", entry->path);
@@ -414,6 +419,7 @@ menu_always(
 	struct fm_entry *entry;
 	struct fm_tab *tab;
 	char message[192];
+	int away;
 	int count;
 	int error;
 
@@ -428,7 +434,11 @@ menu_always(
 		return;
 
 	/* The item's type and its ways, of which the one chosen. */
-	mime = fm_mime_sniff(entry->path, entry->mime);
+	away = fm_cloud_away(app, entry);
+	if (away != 0)
+		mime = entry->mime;
+	else
+		mime = fm_mime_sniff(entry->path, entry->mime);
 	count = fm_apps_for(entry->path, mime, entry->mode, openers, FM_OPENERS);
 	if (opener < 0 || opener >= count)
 		return;
@@ -461,6 +471,7 @@ menu_system_default(
 	struct fm_entry *entry;
 	struct fm_tab *tab;
 	char message[192];
+	int away;
 	int error;
 
 	/* Only an item of the listing. */
@@ -474,7 +485,11 @@ menu_system_default(
 		return;
 
 	/* The user's choice for the item's type leaves the list; a list that cannot be written says so. */
-	mime = fm_mime_sniff(entry->path, entry->mime);
+	away = fm_cloud_away(app, entry);
+	if (away != 0)
+		mime = entry->mime;
+	else
+		mime = fm_mime_sniff(entry->path, entry->mime);
 	error = fm_apps_clear_default(mime->type);
 	if (error != 0) {
 		fm_ui_message(app, "Couldn't change the default app.");

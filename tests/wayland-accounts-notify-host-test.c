@@ -65,6 +65,18 @@ static size_t test_post_count;
 /* The server under test. */
 static struct kwl_server test_server;
 
+/* Stub for the online daemon supervisor notified by accounts.c. */
+void
+kwl_online_daemons_accounts(
+	struct kwl_server *server,
+	const struct kl_backend_online_account *list,
+	size_t count)
+{
+	(void)server;
+	(void)list;
+	(void)count;
+}
+
 /* The checks done and failed. */
 static unsigned test_checks;
 static unsigned test_failures;

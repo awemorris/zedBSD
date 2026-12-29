@@ -730,6 +730,8 @@ struct dom_element {
 	uint64_t child_loaded_epoch;
 	/* Distinguish an unobserved source from an attempted absent or empty source. */
 	int child_load_seen;
+	/* The next load of the source is a whole one: the frame could not go to the fragment in place. */
+	int child_whole;
 	/* The window proxy a frame element gives for a document its parent cannot reach, kept until the element leaves its document. */
 	struct vm_cell *frame_proxy;
 	/*
@@ -1202,10 +1204,15 @@ struct dom_document {
 	size_t any_id_capacity;
 	uint32_t any_ids_generation;
 	int any_ids_valid;
-	/* The number the page gave the document's web fonts (0: none), and the generation (plus one; 0: none) and number of sheets whose faces were declared for a frame's document. */
+	/*
+	 * The number the page gave the document's web fonts (0: none), and the generation (plus one; 0: none) and number of
+	 * sheets whose faces were declared for a frame's document.  font_media marks what the media that decide the
+	 * document's faces answered when they were gathered (css_engine_font_media).
+	 */
 	uint32_t font_scope;
 	uint32_t font_sheets;
 	size_t font_sheet_count;
+	uint64_t font_media;
 	/* As a frame's document: no style element of it had an @import rule at the generation style_imports_generation. */
 	int style_imports_none;
 	uint32_t style_imports_generation;

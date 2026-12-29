@@ -1,11 +1,12 @@
 .TH MUTEX 9
 .SH NAME
-mutex, mutex_init, mutex_lock, mutex_lock_interruptible, mutex_trylock, mutex_unlock, mutex_owned, mutex_wait \- sleeping mutual exclusion locks
+mutex, mutex_init, mutex_lock, mutex_lock_interruptible, mutex_trylock, mutex_unlock, mutex_owned, mutex_wait, mutex_set_fair \- sleeping mutual exclusion locks
 .SH SYNOPSIS
 .nf
 .B #include <kern/lock.h>
 .PP
 .BI "int mutex_init(struct mutex *" mutex ", enum lock_rank " rank ", const char *" name ");"
+.BI "void mutex_set_fair(struct mutex *" mutex ");"
 .BI "void mutex_lock(struct mutex *" mutex ");"
 .BI "int mutex_lock_interruptible(struct mutex *" mutex ");"
 .BI "int mutex_trylock(struct mutex *" mutex ");"
@@ -52,6 +53,32 @@ if
 .I mutex
 is null.
 .TP
+.B mutex_set_fair
+Marks
+.I mutex
+so that a thread that keeps losing it gets its turn.
+It is called after
+.B mutex_init
+and before any thread uses the mutex, and does nothing when
+.I mutex
+is null.
+A release of a mutex only frees it and wakes a thread that sleeps for it, so
+a holder that takes it again at once can win over the woken thread again and
+again.
+Once a woken thread finds a marked mutex held again after it has waited for
+it 10 milliseconds or more, each release gives the mutex to the thread that
+has slept longest: no other thread can take it then, with
+.BR mutex_lock ,
+.B mutex_lock_interruptible
+or
+.BR mutex_trylock .
+This ends when a thread given the mutex had waited less than 10
+milliseconds, or nobody else waits.
+A thread that is given the mutex takes it even when an interruption reaches
+it at the same time.
+Mark only a mutex that threads hold for long and take again at once: the
+mutex stays idle until the thread it was given to runs.
+.TP
 .B mutex_lock
 Takes the mutex, sleeping until it is free.
 Nothing but the release of the mutex ends the sleep.
@@ -72,11 +99,14 @@ in a system call.
 .TP
 .B mutex_trylock
 Takes the mutex if it is free and returns 1.
-If it is held, returns 0 at once without sleeping.
+If it is held, or has been given to a thread that waits for it, returns 0 at
+once without sleeping.
 .TP
 .B mutex_unlock
 Releases the mutex, which the calling thread holds, and wakes one thread that
-sleeps for it.
+sleeps for it; see
+.B mutex_set_fair
+for a marked mutex.
 .TP
 .B mutex_owned
 Returns 1 if the calling thread holds

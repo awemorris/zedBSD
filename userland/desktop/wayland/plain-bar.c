@@ -228,7 +228,7 @@ kwl_plain_bar_draw(
 		/* Where the pill is, which a press opens the control panel from, and the island a press on the bar's other parts closes the panel by (status-panel.c). */
 		kwl_status_panel_place(server, KWL_PLANE_ANCHOR, layout.status_x, 0, layout.status_width, layout.clock_pill_x + layout.clock_pill_width);
 		flags = KWL_STATUS_ICON_ALL;
-		kwl_shell_status_icons(server, command, 0, layout.ime_x, layout.media_x, layout.bluetooth_x, layout.signal_x, layout.volume_x, layout.battery_x, flags, colours.ink);
+		kwl_shell_status_icons(server, command, 0, layout.ime_x, layout.media_x, layout.online_x, layout.bluetooth_x, layout.signal_x, layout.volume_x, layout.battery_x, flags, colours.ink);
 	}
 
 	/* The clock's pill and its text. */
@@ -513,6 +513,8 @@ plain_bar_inputs(
 	/* The network and the volume always, Bluetooth while a controller is there (the glass look's bar shows the same). */
 	inputs->network = 1U;
 	inputs->volume = 1U;
+	if (kwl_online_bar_width(server) > 0)
+		inputs->online = 1U;
 	if (kwl_bluetooth_bar_width() > 0)
 		inputs->bluetooth = 1U;
 

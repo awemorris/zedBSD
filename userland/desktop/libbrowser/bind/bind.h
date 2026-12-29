@@ -1278,8 +1278,8 @@ struct bind_host {
 	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).
 	 */
 	int (*transition_change)(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
-	/* Loads, links and evaluates a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives its namespace, or throws. */
-	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
+	/* Starts the load of a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives a promise of its namespace, or throws. */
+	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *promise);
 	/* Writes a wrap=hard textarea's value with line feeds inserted at its visual soft wraps; sets *wrapped to 1 when a box was laid out. */
 	int (*textarea_wrapped_value)(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */
@@ -1297,7 +1297,7 @@ struct bind_host {
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
-	/* Lists the active non-shadow sheet faces of a document in cascade order (struct bind_font_place). */
+	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */
 	int (*fonts_list)(void *context, struct dom_document *document, struct wb_vector *faces);
 	/* Writes the family, non-src descriptors, and resolved CSS src list of one sheet face id; ENOENT when absent. */
 	int (*fonts_describe)(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
@@ -1497,8 +1497,17 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
-/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
-int bind_frame_fragment(struct bind_window *window, const char *url);
+/* Who asks a frame to go to a fragment of its document. */
+#define BIND_FRAGMENT_OWN	0	/* A window of the frame's origin: the entry is replaced when the URL is the same or the document still loads. */
+#define BIND_FRAGMENT_FOREIGN	1	/* Another origin's: always a new entry. */
+#define BIND_FRAGMENT_REPLACE	2	/* A replace(), or an object's or embed's source: the entry is replaced. */
+
+/*
+ * Goes to a fragment of the document a frame's window shows: url is that document's URL with the fragment, how one of
+ * BIND_FRAGMENT_*.  *moved: the document went there (0: a listener canceled it).  A listener's exception is dropped.
+ * Returns 0, ENOMEM, or a fatal status.
+ */
+int bind_frame_fragment(struct bind_window *window, const char *url, int how, int *moved);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
@@ -1604,7 +1613,9 @@ enum bind_csp_kind {
 	BIND_CSP_FORM,
 	BIND_CSP_JAVASCRIPT_URL,
 	/* The making of a Trusted Types policy: the text is its name. */
-	BIND_CSP_TRUSTED_POLICY
+	BIND_CSP_TRUSTED_POLICY,
+	/* A string given to a sink that takes a trusted value: the text is the string. */
+	BIND_CSP_TRUSTED_SINK
 };
 
 /*
@@ -1636,6 +1647,9 @@ struct bind_csp_request {
 	const char *nonce;
 	/* For BIND_CSP_TRUSTED_POLICY: a policy of the name was made before. */
 	int duplicate;
+	/* For BIND_CSP_TRUSTED_SINK: the sink's name, and what the document requires as a sentence. */
+	const char *sink;
+	const char *requirement;
 };
 
 struct net_url;
@@ -2063,17 +2077,19 @@ int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
 
-/* A file the person chose, read: its name and type as UTF-8, when it was changed, and its bytes. */
+/* A file the person chose, read: its name and type as UTF-8, when it was changed, its bytes, and where it was in the folder chosen. */
 struct bind_file {
 	const char *name;
 	const char *type;
 	int64_t modified_ms;
 	const void *data;
 	size_t length;
+	/* The path from the folder chosen, the folder's own name first (NULL: chosen by itself). */
+	const char *relative;
 };
 
 /*
- * Puts the files the person chose (at least one) into a file input, in place
+ * Puts the files the person chose (none for an empty folder) into a file input, in place
  * of those it had (clipboard.c); *changed is 0 when they are the ones it had
  * already.  Returns 0 or an error number.
  */

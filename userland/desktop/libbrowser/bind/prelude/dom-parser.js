@@ -9,12 +9,13 @@
     class DOMParser {
       constructor() { parsers.add(this); }
       parseFromString(string, type) {
+        var text;
         if (!parsers.has(this)) throw new TypeError('Illegal invocation');
         if (arguments.length < 2) throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only " + arguments.length + ' present.');
-        string = String(string);
+        text = String(string);
         type = String(type);
-        if (TYPES.indexOf(type) < 0) throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" + type + "' is not a valid enum value of type DOMParserSupportedType.");
-        return native.parseDocument(string, type, false);
+        if (TYPES.indexOf(type) < 0) throw new TypeError("Failed to execute 'parseFromString' on 'DOMParser': The provided value '" + type + "' is not a valid enum value of type SupportedType.");
+        return native.parseDocument(native.trustedString(string, text, 'DOMParser parseFromString'), type, false);
       }
     }
     tag(DOMParser, 'DOMParser');
