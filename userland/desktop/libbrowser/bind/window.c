@@ -50,6 +50,7 @@
 #define WINDOW_CLOCK_GRAIN_NS	100000U
 
 static int window_visibility_update(struct bind_window *window, int leaving);
+static int window_stop_loading(struct bind_window *window, unsigned depth);
 static struct bind_window *window_top(struct bind_window *window);
 static int window_fire_svg_loads(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
@@ -976,36 +977,140 @@ bind_window_set_load_ended(
 
 /*
  * Stops the loading of the window's document (window.stop): aborts its
- * parser, if one is active, and makes the document complete without the
- * events that follow a parse. Returns the readiness event's status.
+ * parser, if one is active, makes the document complete without the
+ * events that follow a parse, and stops the loading of its document's
+ * child frames.  Returns the readiness event's status.
  */
 int
 bind_window_stop_loading(
 	struct bind_window *window)
 {
-	int aborted;
+	int status;
 
-	/* A window that is gone, or whose parse was aborted before, has nothing to stop. */
-	aborted = 0;
-	if (window->detached || window->parser_aborted)
+	/* Stops this window and its nested frames from depth 0. */
+	status = window_stop_loading(window, 0U);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: loading stopped for the window and its child frames. */
+	return 0;
+}
+
+/* Stops loading of one window and recursively stops its live child frames. */
+static int
+window_stop_loading(
+	struct bind_window *window,
+	unsigned depth)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct bind_window *child;
+	struct bind_window **children;
+	struct vm_cell **roots;
+	size_t count;
+	size_t index;
+	size_t rooted;
+	int active;
+	int aborted;
+	int host_aborted;
+	int status;
+
+	/* A detached window, or one past the frame nesting limit, has nothing to stop. */
+	if (window->detached || depth > 64U)
 		return 0;
 
-	/* A frame's own parse and a script-created one belong to the window; the page's own parse to the host. */
-	if (window->document_parser != NULL) {
-		if (html_parser_active(window->document_parser)) {
+	/* Aborts an active parser owned by the window before consulting the host. */
+	aborted = 0;
+	if (!window->parser_aborted && window->document_parser != NULL) {
+		active = html_parser_active(window->document_parser);
+		if (active) {
 			html_parser_abort(window->document_parser);
 			aborted = 1;
+			window->parser_aborted = 1;
 		}
-	} else if (window->host.stop_parser != NULL) {
-		aborted = window->host.stop_parser(window->host.context, window);
 	}
-	if (!aborted)
+
+	/*
+	 * Tells the host to abort a host-owned parse or frame wait, drop queued
+	 * scripts if aborted, and cancel pending fetches of child frames even
+	 * when this window itself is already complete.
+	 */
+	host_aborted = 0;
+	if (window->host.stop_parser != NULL)
+		host_aborted = window->host.stop_parser(window->host.context, window);
+	if (!window->parser_aborted && !aborted && host_aborted) {
+		aborted = 1;
+		window->parser_aborted = 1;
+	}
+
+	/* Updates readiness before descending so listeners see this document complete first. */
+	status = 0;
+	if (aborted) {
+		bind_window_set_load_ended(window);
+		status = bind_window_update_ready_state(window, "complete");
+		if (status != 0 || window->detached)
+			return status;
+	}
+
+	/* Counts live child windows in tree order so their realms can be rooted across callbacks. */
+	if (window->document == NULL || depth >= 64U)
+		return 0;
+	count = 0;
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&element->node);
+		if (child != NULL && !child->detached)
+			count++;
+	}
+	if (count == 0)
 		return 0;
 
-	/* The flag is set before the event, so a listener's write does nothing. */
-	window->parser_aborted = 1;
-	bind_window_set_load_ended(window);
-	return bind_window_update_ready_state(window, "complete");
+	/* Allocates the snapshot of child windows and their realm roots. */
+	children = calloc(count, sizeof(*children));
+	if (children == NULL)
+		return ENOMEM;
+	roots = calloc(count, sizeof(*roots));
+	if (roots == NULL) {
+		free(children);
+		return ENOMEM;
+	}
+
+	/* Snapshots live child windows and pins each child realm before any nested event runs. */
+	index = 0;
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL && index < count; element = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&element->node);
+		if (child != NULL && !child->detached) {
+			children[index] = child;
+			roots[index] = &child->realm->cell;
+			index++;
+		}
+	}
+	count = index;
+	for (rooted = 0; rooted < count; rooted++) {
+		status = vm_heap_add_root(window->realm->heap, &roots[rooted]);
+		if (status != 0)
+			break;
+	}
+
+	/* Recursively stops each still-live child frame in tree order. */
+	for (index = 0; status == 0 && index < count; index++) {
+		if (!children[index]->detached)
+			status = window_stop_loading(children[index], depth + 1U);
+	}
+
+	/* Releases every registered root in reverse order before freeing the snapshot arrays. */
+	while (rooted != 0) {
+		rooted--;
+		vm_heap_remove_root(window->realm->heap, &roots[rooted]);
+	}
+	free(roots);
+	free(children);
+
+	/* Propagates any readiness or allocation error from a child frame. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: this window and its child frames have stopped loading. */
+	return 0;
 }
 
 /*

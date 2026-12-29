@@ -234,6 +234,7 @@ static int frame_load_parse(struct frame_load *load, struct dom_document **docum
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document, const struct page_document_choice *choice);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent, const struct page_document_choice *choice);
 static int frame_load_picture(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
+static int frame_load_media(struct frame_load *load, struct bind_window *window, const struct page_document_choice *choice);
 static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_script_empty(const struct dom_element *script, const struct vm_string *source);
 static int frame_load_events(struct bind_window *window);
@@ -825,7 +826,7 @@ page_frame_stop(
 	struct bind_window *child;
 	size_t index;
 
-	/* The load of the window's iframe, still before its DOMContentLoaded. */
+	/* The load of the window's iframe in the task list, still before its DOMContentLoaded. */
 	for (index = 0; index < page->frame_loads.count; index++) {
 		load = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
 		if (load == NULL || (load->step != FRAME_STEP_PARSE && load->step != FRAME_STEP_END))
@@ -834,7 +835,82 @@ page_frame_stop(
 		if (child == window)
 			return 1;
 	}
+
+	/*
+	 * A load currently activating is removed from frame_loads while its
+	 * scripts run: count both its end steps and the activation before
+	 * frame_load_end once this load installed the window.
+	 */
+	for (load = page->frame_activating; load != NULL; load = load->outer) {
+		if (load->script)
+			continue;
+		child = bind_frame_child(&load->element->node);
+		if (child != window)
+			continue;
+		if (load->step == FRAME_STEP_PARSE || load->step == FRAME_STEP_END)
+			return 1;
+		if (load->step == FRAME_STEP_NONE && !load->told &&
+		    !window->unloading && load->element->child_loaded_epoch == load->epoch)
+			return 1;
+	}
+
+	/* No active frame load waits for this window. */
 	return 0;
+}
+
+/*
+ * Stops pending child frame fetches of a window's document without firing
+ * their load events: drops in-flight loads that have not installed a document
+ * yet, and consumes unscanned source changes so the next scan does not start
+ * them.
+ */
+void
+page_frames_stop(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct frame_load **slot;
+	struct frame_load *load;
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct vm_string *source;
+	struct vm_string *target;
+	size_t index;
+	int starts;
+	int same;
+
+	/* A window without a document has no child frames to stop. */
+	if (window == NULL || window->document == NULL)
+		return;
+
+	/* Drops every fetching load of a child frame of this document. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		slot = wb_vector_at(&page->frame_loads, index);
+		load = *slot;
+		if (load == NULL || load->step != FRAME_STEP_NONE)
+			continue;
+		if (load->element->node.document != window->document)
+			continue;
+		*slot = NULL;
+		frame_load_drop_handover(load);
+		frame_load_release(load);
+	}
+
+	/* Marks due child frame sources that have not been scanned yet so they do not start after stop(). */
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		starts = frame_load_due(element, &source, &target, &same);
+		if (!starts)
+			continue;
+		element->child_attribute = source;
+		dom_node_barrier(&element->node, source);
+		element->child_source = source;
+		element->child_load_seen = 1;
+		element->child_navigation = NULL;
+		free(element->child_post);
+		element->child_post = NULL;
+		element->child_revalidate = 0;
+		bind_session_drop_pending(element);
+	}
 }
 
 /*
@@ -3782,6 +3858,8 @@ frame_load_activate(
 			}
 			if (choice.kind == PAGE_DOCUMENT_IMAGE)
 				error = frame_load_picture(load, window, &choice);
+			else if (choice.kind == PAGE_DOCUMENT_MEDIA)
+				error = frame_load_media(load, window, &choice);
 			else
 				error = frame_load_html(window, &load->response.body, content_type, content_type_length, parent_encoding, choice.shown ? &choice : NULL);
 		} else {
@@ -3810,9 +3888,11 @@ frame_load_activate(
 				goto release_roots;
 		}
 
-		/* A document whose parse a script stopped has no DOMContentLoaded and no load, nor its frame's. */
-		if (window->parser_aborted)
+		/* A document whose parse a script stopped drops any queued scripts and has no DOMContentLoaded or load. */
+		if (window->parser_aborted) {
+			(void)page_stream_drop(load->page, window);
 			goto release_roots;
+		}
 
 		/*
 		 * A blank document a script wrote into before this load, whose stream is still open: the element hears the
@@ -4215,11 +4295,13 @@ frame_load_parse(
 				return ENOTSUP;
 			}
 
-			/* A sound or a video is not text to write out: no document here shows one, nor a picture without a byte. */
-			if (choice->kind == PAGE_DOCUMENT_MEDIA || (choice->kind == PAGE_DOCUMENT_IMAGE && load->response.body.length == 0))
+			/* A picture without a byte cannot be shown here; a media gets its player document even when empty. */
+			if (choice->kind == PAGE_DOCUMENT_IMAGE && load->response.body.length == 0)
 				return ENOTSUP;
 			content = choice->content;
-			if (choice->kind == PAGE_DOCUMENT_TEXT || choice->kind == PAGE_DOCUMENT_IMAGE)
+			if (choice->kind == PAGE_DOCUMENT_TEXT ||
+			    choice->kind == PAGE_DOCUMENT_IMAGE ||
+			    choice->kind == PAGE_DOCUMENT_MEDIA)
 				content = DOM_CONTENT_HTML;
 		}
 	}
@@ -4425,11 +4507,11 @@ frame_load_html(
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, window);
 	html_parser_set_style_hook(parser, page_style_parsed, window->host.context);
 
-	/* The element made around a picture is given the bytes that came, not a fetch, and its markup keeps its own style. */
+	/* The browser's own markup around a picture or a media keeps its inline style; a picture also takes the bytes that came. */
+	if (choice != NULL && (choice->kind == PAGE_DOCUMENT_IMAGE || choice->kind == PAGE_DOCUMENT_MEDIA))
+		html_parser_set_own_markup(parser);
 	if (choice == NULL || choice->kind != PAGE_DOCUMENT_IMAGE)
 		html_parser_set_image_hook(parser, page_image_parsed, window->host.context);
-	else
-		html_parser_set_own_markup(parser);
 	window->document_parser_depth++;
 	active = 1;
 	if (text_document) {
@@ -4532,6 +4614,54 @@ frame_load_picture(
 		return error;
 
 	/* Succeeded: the document shows the picture, or will once it is decoded. */
+	return 0;
+}
+
+/*
+ * Makes a frame's document of a sound or a video: the markup made around its
+ * player, not quirks despite having no DOCTYPE.  The media element loads its
+ * resource from the response's URL.
+ */
+static int
+frame_load_media(
+	struct frame_load *load,
+	struct bind_window *window,
+	const struct page_document_choice *choice)
+{
+	static const char declared[] = "text/html;charset=utf-8";
+	struct wb_buffer markup;
+	struct dom_node *video;
+	const char *url;
+	int error;
+
+	/* Builds the framed player markup around the response URL. */
+	url = wb_buffer_string(&load->response.url);
+	wb_buffer_init(&markup);
+	error = page_media_markup(url, choice, 1, 1, 0, 0, 0, &markup);
+
+	/* Parses the generated markup as UTF-8 HTML whose inline styles bypass style-src. */
+	if (error == 0)
+		error = frame_load_html(window, &markup, declared, sizeof(declared) - 1U, WB_ENCODING_NONE, choice);
+	wb_buffer_release(&markup);
+	if (error != 0)
+		return error;
+
+	/* Media documents are standards mode despite having no DOCTYPE. */
+	window->document->quirks = DOM_NO_QUIRKS;
+
+	/* Finds the generated video element at the end of the body. */
+	video = &window->document->node;
+	while (video->last_child != NULL)
+		video = video->last_child;
+	if (!dom_element_is(video, DOM_NS_HTML, DOM_TAG_VIDEO))
+		return 0;
+
+	/* Registers the player with the page's media table and begins resource selection. */
+	error = page_media_host(load->page, (struct dom_element *)video, BIND_MEDIA_LOAD, -1.0, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document holds the framed media player. */
 	return 0;
 }
 
@@ -4970,9 +5100,11 @@ frame_load_end(
 
 	/* Each turn goes a step further, or ends the document a script wrote meanwhile. */
 	for (;;) {
-		/* One that left the frame, was replaced or was stopped ends here. */
+		/* One that left the frame, was replaced or was stopped ends here (dropping queued deferred scripts and modules). */
 		current = frame_load_current(load);
 		if (!current || window->detached || window->parser_aborted) {
+			if (window->parser_aborted)
+				(void)page_stream_drop(load->page, window);
 			load->step = FRAME_STEP_NONE;
 			break;
 		}
