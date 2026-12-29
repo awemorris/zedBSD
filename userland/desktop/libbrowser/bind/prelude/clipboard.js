@@ -16,12 +16,16 @@
     var TOKEN = {}, TRANSFERS = new SAFE_WEAK_MAP(), LISTS = new SAFE_WEAK_MAP(), ITEMS = new SAFE_WEAK_MAP(), DATA = new SAFE_WEAK_MAP();
     var CLIPS = new SAFE_WEAK_MAP();
     var FREEZE = Object.freeze, SPLICE = UNCURRY(Array.prototype.splice);
-    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, FROM_CHAR_CODE = String.fromCharCode, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;
+    var JSON_PARSE = JSON.parse, JSON_STRINGIFY = JSON.stringify, ITERATOR = Symbol.iterator, IS_VIEW = ArrayBuffer.isView;
     // What decodes the picture of an image/png that clipboard.write is given.
     var BITMAP = g.createImageBitmap, BITMAP_CLOSE = typeof g.ImageBitmap === 'function' ? UNCURRY(g.ImageBitmap.prototype.close) : null;
     var WEB_DATA = 'application/x-keiland-web-data';
-    // What a read makes a web custom format's bytes of, and what it cleans HTML with, taken before a page can replace them.
-    var UINT8 = Uint8Array, CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt);
+    // The most a form may have (as the clipboard's native takes it), and the most types a paste takes from web data.
+    var LIMIT = 16 * 1024 * 1024, WEB_TYPES = 1000;
+    var TYPED_ARRAY = Object.getPrototypeOf(Uint8Array.prototype);
+    var BYTES_LENGTH = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(TYPED_ARRAY, 'length').get), BYTES_SET = UNCURRY(TYPED_ARRAY.set);
+    // What a write copies a Blob's bytes into, and what a read cleans HTML with, taken before a page can replace them.
+    var UINT8 = Uint8Array;
     function nodeGet(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, name).get); }
     function elementGet(name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, name).get); }
     var NODE_FIRST = nodeGet('firstChild'), NODE_NEXT = nodeGet('nextSibling');
@@ -46,7 +50,24 @@
       return type === 'url' ? 'text/uri-list' : type;
     }
     function isFile(v) { return typeof g.File === 'function' && v instanceof g.File; }
-    function find(s, type) { for (var i = 0; i < s.entries.length; i++) if (s.entries[i].kind === 'string' && s.entries[i].type === type) return i; return -1; }
+    // The entry of a string type, or -1: found by an index of the types, which a change that moves entries throws away.
+    function find(s, type) {
+      var i, e;
+      if (s.index === null) {
+        s.index = { __proto__: null };
+        for (i = 0; i < s.entries.length; i++) {
+          e = s.entries[i];
+          if (e.kind === 'string') s.index[e.type] = i;
+        }
+      }
+      i = s.index[type];
+      return i === undefined ? -1 : i;
+    }
+    // Puts an entry after the others, and in the index.
+    function append(s, entry) {
+      push(s.entries, entry);
+      if (s.index !== null && entry.kind === 'string') s.index[entry.type] = s.entries.length - 1;
+    }
     // An object's own property value: a property of its prototype, which a page may have put there, is not looked at.
     function own(o, key) {
       var d;
@@ -54,20 +75,20 @@
       d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, key);
       return d === undefined ? undefined : d.value;
     }
-    function addString(s, type, text) { if (find(s, type) < 0) push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null }); }
+    function addString(s, type, text) { if (find(s, type) < 0) append(s, { kind: 'string', type: type, text: text, file: null, item: null }); }
     // A form of a paste for its DataTransfer: a text as an entry of its type, the picture as a file, the web data's "event" member as an
     // entry for each of its types.  Web data that does not read as such is passed over.
     function addForm(s, type, form) {
-      var event, keys, value, i;
+      var event, keys, value, i, added;
       if (type === 'image/png') {
-        push(s.entries, { kind: 'file', type: type, text: '', file: native.shared.makeFile(form, 'image.png', type), item: null });
+        append(s, { kind: 'file', type: type, text: '', file: native.shared.makeFile(form, 'image.png', type), item: null });
         return;
       }
       if (type !== WEB_DATA) { addString(s, type, form); return; }
       try { event = own(JSON_PARSE(form), 'event'); } catch (e) { return; }
       if (typeof event !== 'object' || event === null) return;
       keys = REFLECT_OWN_KEYS(event);
-      for (i = 0; i < keys.length; i++) {
+      for (i = 0, added = s.entries.length; i < keys.length && s.entries.length - added < WEB_TYPES; i++) {
         value = own(event, keys[i]);
         if (typeof keys[i] === 'string' && typeof value === 'string') addString(s, STRING_TO_LOWER_CASE(keys[i]), value);
       }
@@ -86,31 +107,34 @@
       if (event !== null) native.clipboardLeave(WEB_DATA, JSON_STRINGIFY({ __proto__: null, event: event }));
     }
     function writable(s) { return s.mode === OWN || s.mode === WRITE; }
-    // The entries changed: the types and files are made again, and the list's numbered items are the entries of now.
-    function changed(s) {
+    // The entries changed: the types and files are made again, and the list's numbered items are the entries of now.  from is
+    // where entries were only added after the others (undefined: any change).
+    function changed(s, from) {
       var i, list = s.list;
       s.types = null;
       s.files = null;
+      if (from === undefined) { s.index = null; from = 0; }
       if (!list) return;
-      for (i = 0; i < s.entries.length; i++) REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });
+      for (i = from < s.shown ? from : s.shown; i < s.entries.length; i++)
+        REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: itemOf(s, s.entries[i]), writable: false, enumerable: true, configurable: true });
       for (; i < s.shown; i++) REFLECT_DELETE_PROPERTY(list, i);   // a list the page froze keeps its old items, which answer nothing
       s.shown = s.entries.length;
     }
     function put(s, type, text) {
       var i = find(s, type);
       if (i >= 0) SPLICE(s.entries, i, 1);
-      push(s.entries, { kind: 'string', type: type, text: text, file: null, item: null });
-      changed(s);
+      append(s, { kind: 'string', type: type, text: text, file: null, item: null });
+      changed(s, i < 0 ? s.entries.length - 1 : undefined);
     }
     function create(mode) {
       var dt = OBJECT_CREATE(DataTransfer.prototype);
-      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });
+      WEAK_MAP_SET(TRANSFERS, dt, { mode: mode, entries: [], index: null, types: null, list: null, shown: 0, files: null, drop: 'none', allowed: mode === OWN ? 'none' : 'uninitialized' });
       return dt;
     }
     // The end of the event: the data goes, for whoever kept the object, its list or an item.
     function end(dt) { var s = WEAK_MAP_GET(TRANSFERS, dt); s.mode = GONE; s.entries = []; changed(s); }
 
-    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };
+    var DataTransfer = class DataTransfer { constructor() { WEAK_MAP_SET(TRANSFERS, this, { mode: OWN, entries: [], index: null, types: null, list: null, shown: 0, files: null, drop: 'none', allowed: 'none' }); } };
     function accessor(C, name, get, set) { REFLECT_DEFINE_PROPERTY(C.prototype, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true }); }
     accessor(DataTransfer, 'dropEffect', function () { return of(TRANSFERS, this).drop; }, function (v) {
       var s = of(TRANSFERS, this);
@@ -208,8 +232,8 @@
       if (arguments.length === 1) {
         if (!isFile(data)) throw new SAFE_TYPE_ERROR("Failed to execute 'add' on 'DataTransferItemList': parameter 1 is not of type 'File'.");
         if (!writable(s)) return null;
-        push(s.entries, { kind: 'file', type: STRING_TO_LOWER_CASE(`${data.type}`), text: '', file: data, item: null });
-        changed(s);
+        append(s, { kind: 'file', type: STRING_TO_LOWER_CASE(`${data.type}`), text: '', file: data, item: null });
+        changed(s, s.entries.length - 1);
         return itemOf(s, s.entries[s.entries.length - 1]);
       }
       need(arguments, 2, 'add', 'DataTransferItemList');
@@ -298,14 +322,21 @@
       return REGEXP_TEST(/^web [!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, type);
     }
     function ignore() { }
-    // Whether a value is a Blob of another window (a frame's): its bytes are in the same hidden property, but it is no instance of this one's.
-    function isForeignBlob(v) {
-      var d;
-      if (typeof v !== 'object' || v === null || native.shared.blobBytes(v) !== null) return false;
-      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_bytes');
-      return d !== undefined && !d.enumerable && IS_VIEW(d.value);
+    // The bytes and the type of a Blob, of this window or of a frame's, read from its own hidden data properties (null for another
+    // value): a page that puts getters there makes it no Blob here, and no getter runs.
+    function blobData(v) {
+      var bytes, type;
+      if (typeof v !== 'object' || v === null) return null;
+      bytes = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_bytes');
+      type = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(v, '_type');
+      if (bytes === undefined || own(bytes, 'enumerable') !== false || !IS_VIEW(own(bytes, 'value')) || type === undefined || typeof own(type, 'value') !== 'string') return null;
+      return { __proto__: null, bytes: own(bytes, 'value'), type: own(type, 'value') };
     }
-    function isBlob(v) { return native.shared.blobBytes(v) !== null || isForeignBlob(v); }
+    // Whether bytes start as a PNG does.
+    function startsAsPng(bytes) {
+      return BYTES_LENGTH(bytes) >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+        bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
+    }
     function ClipboardItem(items, options = undefined) {
       var prefix = "Failed to construct 'ClipboardItem': ", keys, d, i, value, types = [], values = [];
       if (new.target === undefined)
@@ -330,7 +361,7 @@
       var s, t, i;
       try { s = of(CLIPS, this); need(arguments, 1, 'getType', 'ClipboardItem'); t = `${type}`; } catch (e) { return PROMISE_REJECT(e); }
       for (i = 0; i < s.types.length; i++) {
-        if (s.types[i] === t) return PROMISE_THEN(s.values[i], function (v) { return isBlob(v) ? v : native.shared.makeBlob(`${v}`, t); });
+        if (s.types[i] === t) return PROMISE_THEN(s.values[i], function (v) { return blobData(v) !== null ? v : native.shared.makeBlob(`${v}`, t); });
       }
       return PROMISE_REJECT(new SAFE_DOM_EXCEPTION("Failed to execute 'getType' on 'ClipboardItem': The type was not found", 'NotFoundError'));
     });
@@ -480,7 +511,7 @@
     // The web custom formats of web data (its "web" member, one character for each byte), each handed to add.  Web data that does not
     // read as such, and a member that is no web custom format or no string, are passed over.
     function addWeb(form, add) {
-      var web, keys, value, bytes, i, j;
+      var web, keys, value, i;
       if (form === undefined) return;
       try { web = own(JSON_PARSE(form), 'web'); } catch (e) { return; }
       if (typeof web !== 'object' || web === null) return;
@@ -488,9 +519,7 @@
       for (i = 0; i < keys.length; i++) {
         value = own(web, keys[i]);
         if (typeof keys[i] !== 'string' || typeof value !== 'string' || STRING_SLICE(keys[i], 0, 4) !== 'web ' || !supported(keys[i])) continue;
-        bytes = new UINT8(value.length);
-        for (j = 0; j < value.length; j++) bytes[j] = CHAR_CODE_AT(value, j);
-        add(keys[i], bytes);
+        add(keys[i], native.clipboardBytes(value));
       }
     }
     // The ClipboardItem of what a read found: the web custom formats, then the plain text, the HTML (cleaned, unless asked for
@@ -574,28 +603,27 @@
       type = STRING_TO_LOWER_CASE(type);
       return STRING_SLICE(type, 0, 4) === 'web ' ? STRING_SLICE(type, 4) : type;
     }
-    // A web custom format's bytes, one character for each.
-    function bytesText(value, type) {
-      var bytes = native.shared.blobBytes(isBlob(value) ? value : native.shared.makeBlob(`${value}`, type)), text = '', i;
-      for (i = 0; i < bytes.length; i++) text += FROM_CHAR_CODE(bytes[i]);
-      return text;
-    }
-    // Writes the values of an item's types in one call.  The permission was looked at when write was called.
-    function writeValues(types, values, resolve, reject) {
-      var args = [null, true], web = null, why, i, type, value, bytes;
+    // Writes the values of an item's types in one call: blobs[i] has the bytes and the type taken from a value that is a Blob (null
+    // for another).  A text goes decoded (a byte order mark goes, broken bytes become U+FFFD), a picture as its bytes, and a web
+    // custom format as one character for each byte.  The permission was looked at when write was called.
+    function writeValues(types, values, blobs, resolve, reject) {
+      var args = [null, true], web = null, why, i, type, blob, bytes, text;
       function settle(why) { if (why === null) resolve(); else reject(refusal('write', why)); }
       try {
         for (i = 0; i < types.length; i++) {
           type = types[i];
-          value = values[i];
+          blob = blobs[i];
           if (STRING_SLICE(type, 0, 4) === 'web ') {
+            bytes = blob !== null ? blob.bytes : blobData(native.shared.makeBlob(`${values[i]}`, type)).bytes;
+            text = native.clipboardLatin1(bytes);
+            if (text === null) { settle('Write permission denied.'); return; }
             if (web === null) web = { __proto__: null };
-            web[type] = bytesText(value, type);
+            web[type] = text;
             continue;
           }
-          bytes = native.shared.blobBytes(value);
           push(args, type);
-          push(args, bytes !== null ? bytes : `${value}`);
+          if (blob === null) push(args, `${values[i]}`);
+          else push(args, type === 'image/png' ? blob.bytes : native.shared.decodeUtf8(blob.bytes));
         }
         if (web !== null) { push(args, WEB_DATA); push(args, JSON_STRINGIFY({ __proto__: null, web: web })); }
         args[0] = settle;
@@ -603,25 +631,32 @@
       } catch (e) { reject(e); return; }
       if (why !== null) settle(why === true ? null : why);
     }
-    // The values of the one item, all of them there: each Blob has to be of its type, and a picture has to decode (it is written with
-    // the bytes it has).
+    // The values of the one item, all of them there: each Blob has to be of its type, its bytes are taken once (what the page does
+    // to it later is not written), and a picture has to be a PNG that decodes.
     function writeChecked(types, values, resolve, reject) {
-      var png = -1, i;
+      var png = -1, i, data, copy, length, blobs = [], picture;
       function fail(name, message) { reject(new SAFE_DOM_EXCEPTION("Failed to execute 'write' on 'Clipboard': " + message, name)); }
       function unreadable() { fail('DataError', 'Failed to read or decode ClipboardItemData for type image/png.'); }
       for (i = 0; i < types.length; i++) {
         if (types[i] === 'image/png') png = i;
-        if (isForeignBlob(values[i])) values[i] = native.shared.makeBlob(values[i]._bytes, values[i]._type);   // as one of this window's
-        if (isBlob(values[i]) && essence(values[i]._type) !== essence(types[i])) {
-          fail('NotAllowedError', 'Type ' + types[i] + " does not match the blob's type " + values[i]._type);
+        data = blobData(values[i]);
+        if (data === null) { push(blobs, null); continue; }
+        if (essence(data.type) !== essence(types[i])) {
+          fail('NotAllowedError', 'Type ' + types[i] + " does not match the blob's type " + data.type);
           return;
         }
+        length = BYTES_LENGTH(data.bytes);
+        if (length > LIMIT) { reject(refusal('write', 'Write permission denied.')); return; }
+        copy = new UINT8(length);
+        BYTES_SET(copy, data.bytes);
+        push(blobs, { __proto__: null, bytes: copy, type: data.type });
       }
-      if (png < 0) { writeValues(types, values, resolve, reject); return; }
-      if (!isBlob(values[png]) || BITMAP === undefined) { unreadable(); return; }
-      PROMISE_THEN(REFLECT_APPLY(BITMAP, g, [values[png]]), function (bitmap) {
+      if (png < 0) { writeValues(types, values, blobs, resolve, reject); return; }
+      picture = blobs[png];
+      if (picture === null || BITMAP === undefined || !startsAsPng(picture.bytes)) { unreadable(); return; }
+      PROMISE_THEN(REFLECT_APPLY(BITMAP, g, [native.shared.makeBlob(picture.bytes, picture.type)]), function (bitmap) {
         if (BITMAP_CLOSE !== null) BITMAP_CLOSE(bitmap);
-        writeValues(types, values, resolve, reject);
+        writeValues(types, values, blobs, resolve, reject);
       }, unreadable);
     }
     // The values are waited for; the first that is refused refuses the write with its reason.

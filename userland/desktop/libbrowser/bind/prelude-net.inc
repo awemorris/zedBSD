@@ -381,6 +381,8 @@ static const char prelude_net_source_1[] =
 	"  function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }\n"
 	"  // createImageBitmap (image-bitmap.js) reads a Blob's bytes through this: null for a value that is no Blob.\n"
 	"  native.shared.blobBytes = function (p) { return p instanceof Blob ? p._bytes : null; };\n"
+	"  // UTF-8 bytes as text, a byte order mark at the start dropped: what a write of a text form reads a Blob with.\n"
+	"  native.shared.decodeUtf8 = function (bytes) { return native.decode(bytes); };\n"
 	"  function partBytes(p) {\n"
 	"    if (p instanceof Blob) return p._bytes;\n"
 	"    if (p instanceof ArrayBuffer) return new Uint8Array(p);\n"
@@ -522,10 +524,10 @@ static const char prelude_net_source_1[] =
 	"    n = COLLECTION_LENGTH(c);\n"
 	"    for (i = 0; i < n; i++) out[i] = c[i];\n"
 	"    return out;\n"
-	"  }\n"
-	"  function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }\n"
-	"  function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }\n";
+	"  }\n";
 static const char prelude_net_source_2[] =
+	"  function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }\n"
+	"  function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }\n"
 	"  // Auto-directionality form-associated elements that may append a dirname entry.\n"
 	"  function isAutoDirControl(local, type) {\n"
 	"    if (local === 'textarea') return true;\n"
@@ -802,11 +804,11 @@ static const char prelude_net_source_2[] =
 	"    resp._body = new Uint8Array(0);\n"
 	"    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });\n"
 	"  }\n"
-	"  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.\n"
+	"  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.\n";
+static const char prelude_net_source_3[] =
 	"  function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }\n"
 	"  function bodyMixin(C) {\n"
-	"    var P = C.prototype;\n";
-static const char prelude_net_source_3[] =
+	"    var P = C.prototype;\n"
 	"    // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.\n"
 	"    function bodyStream(self) {\n"
 	"      var live = self._live, sink, stream;\n"
@@ -1073,10 +1075,10 @@ static const char prelude_net_source_3[] =
 	"      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCredentials + \"' is not a valid enum value of type RequestCredentials.\");\n"
 	"      if (givenCache !== undefined && !oneOf(CACHES, givenCache))\n"
-	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCache + \"' is not a valid enum value of type RequestCache.\");\n"
-	"      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src._cache) : 'default');\n"
-	"      if (cache === 'only-if-cached' && mode !== 'same-origin')\n";
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCache + \"' is not a valid enum value of type RequestCache.\");\n";
 static const char prelude_net_source_4[] =
+	"      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src._cache) : 'default');\n"
+	"      if (cache === 'only-if-cached' && mode !== 'same-origin')\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode\");\n"
 	"      hidden(this, '_body', b.src);\n"
 	"      hidden(this, '_used', false);\n"
@@ -1353,9 +1355,9 @@ static const char prelude_net_source_4[] =
 	"      return true;\n"
 	"    } }.sendBeacon);\n"
 	"  })();\n"
-	"\n"
-	"  // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)\n";
+	"\n";
 static const char prelude_net_source_5[] =
+	"  // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)\n"
 	"  var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];\n"
 	"  // The bytes without the start of a UTF-8 character whose end is not in them (a body still coming may be cut inside one).\n"
 	"  function wholeUtf8(bytes) {\n"
@@ -1652,10 +1654,10 @@ static const char prelude_net_source_5[] =
 	"          copy[j + 1] = copy[j];\n"
 	"          keys[j + 1] = keys[j];\n"
 	"        }\n"
-	"        copy[j + 1] = p;\n"
-	"        keys[j + 1] = key;\n"
-	"      }\n";
+	"        copy[j + 1] = p;\n";
 static const char prelude_net_source_6[] =
+	"        keys[j + 1] = key;\n"
+	"      }\n"
 	"      for (i = 0; i < n; i++) out += copy[i][0] + ': ' + copy[i][1] + '\\r\\n';\n"
 	"      return out;\n"
 	"    }\n"
