@@ -79,6 +79,12 @@ struct test_env {
 	struct process other_proc;
 	struct process root_proc;
 	struct thread main_thr;
+	/*
+	 * What init_env() itself leaves allocated: the table of the file pool,
+	 * taken once and never given back.  Everything allocated after that
+	 * must be released again.
+	 */
+	unsigned setup_allocs;
 };
 
 struct race_mount_arg {
@@ -517,6 +523,9 @@ init_env(
 	error = cwdinfo_init(&env->ctx, &root_p);
 	CHECK(error == 0);
 	path_release(&root_p);
+
+	env->setup_allocs = userfs_stub_live_allocs();
+	CHECK(env->setup_allocs <= 1U);
 }
 
 static void
@@ -889,7 +898,7 @@ test_mount_validation_and_permissions(void)
 	close_fd(&g_env.owner_proc, 3, dirf);
 	close_dev_userfs(devf);
 	CHECK_EQ(mount_count(), base_mounts);
-	CHECK_EQ(userfs_stub_live_allocs(), 0U);
+	CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 }
 
 static void
@@ -1037,7 +1046,7 @@ test_space_statvfs_and_root_access(void)
 	(void)file_close(openf);
 	set_caller(&g_env.root_proc, &g_env.root_cred);
 	CHECK_EQ(unmount_context_flags(&g_env.ctx, "/work/mp", 0, &g_env.root_cred), 0);
-	CHECK_EQ(userfs_stub_live_allocs(), 0U);
+	CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 }
 
 static void
@@ -1127,7 +1136,7 @@ test_limits_and_gone_reaping(void)
 	for (i = 1U; i <= USERFS_CAP; i++)
 		close_dev_userfs(devfs[i]);
 	CHECK_EQ(mount_count(), base_mounts);
-	CHECK_EQ(userfs_stub_live_allocs(), 0U);
+	CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 }
 
 static void
@@ -1276,7 +1285,7 @@ test_unmount_notices_and_force(void)
 	set_caller(&g_env.root_proc, &g_env.root_cred);
 	CHECK_EQ(unmount_context_flags(&g_env.ctx, "/work/um_mp", MNT_FORCE, &g_env.root_cred), 0);
 	CHECK_EQ(mount_count(), base_mounts);
-	CHECK_EQ(userfs_stub_live_allocs(), 0U);
+	CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 }
 
 static void
@@ -1616,7 +1625,7 @@ test_takeover_and_races(void)
 
 	userfs_connection_release(conn);
 	CHECK_EQ(mount_count(), base_mounts);
-	CHECK_EQ(userfs_stub_live_allocs(), 0U);
+	CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 }
 
 static void
@@ -1649,7 +1658,7 @@ test_oom_and_100_cycles(void)
 		close_fd(&g_env.owner_proc, 3, dirf);
 		close_dev_userfs(devf);
 		CHECK_EQ(mount_count(), base_mounts);
-		CHECK_EQ(userfs_stub_live_allocs(), 0U);
+		CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 		if (err == 0)
 			break;
 		CHECK_EQ(err, ENOMEM);
@@ -1680,7 +1689,7 @@ test_oom_and_100_cycles(void)
 	}
 
 	CHECK_EQ(mount_count(), base_mounts);
-	CHECK_EQ(userfs_stub_live_allocs(), 0U);
+	CHECK_EQ(userfs_stub_live_allocs(), g_env.setup_allocs);
 }
 
 int

@@ -949,6 +949,14 @@ spin_unlock_irqrestore(
 	stub_spin_release(lock, 1);
 }
 
+void
+mutex_set_fair(
+	struct mutex *mutex)
+{
+	/* Waiter hand-off does not change what the host tests observe. */
+	(void)mutex;
+}
+
 int
 mutex_init(
 	struct mutex *mutex,
