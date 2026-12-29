@@ -421,10 +421,16 @@ test_negative_cases(void)
 		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = shl.i32 v1, 0\n  v3 = lshr.i32 v1, 32\n  v4 = or.i32 v2, v3\n  ret v4\n}",
 		NULL
 	};
-	static const char *const *const cases[12] = {
+	/* variable form masked with XOR 31 instead of AND 31 */
+	static const char *const bad_var_xor_mask[] = {
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = xor.i32 v2, 31\n  v4 = shl.i32 v1, v3\n  v5 = neg.i32 v2\n  v6 = xor.i32 v5, 31\n  v7 = lshr.i32 v1, v6\n  v8 = or.i32 v4, v7\n  ret v8\n}",
+		NULL
+	};
+	static const char *const *const cases[13] = {
 		bad_sum, bad_diff_x, bad_redef_x, bad_redef_x_late,
 		bad_two_uses, bad_ashr, bad_var_xor, bad_var_add,
-		bad_cross_block, bad_32_minus_n, bad_redef_count, bad_zero_n
+		bad_cross_block, bad_32_minus_n, bad_redef_count, bad_zero_n,
+		bad_var_xor_mask
 	};
 	struct rotl_fixture fx;
 	struct ir_func *func;
@@ -432,7 +438,7 @@ test_negative_cases(void)
 	unsigned changes;
 
 	for (idx = 0;
-	     idx < 12U;
+	     idx < 13U;
 	     idx++) {
 		fixture_open(&fx, &zc_target_x86_64, cases[idx]);
 		func = ir_symbol_at(&fx.module, ir_symbol_find(&fx.module, "f"))->func;
