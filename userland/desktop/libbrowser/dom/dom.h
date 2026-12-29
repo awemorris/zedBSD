@@ -103,6 +103,9 @@ struct img_bitmap;
 #define DOM_NODE_HAS_DETAILS 0x200000U
 #define DOM_NODE_SUBTREE_MASK (DOM_NODE_HAS_OPTION | DOM_NODE_IMAGE_PENDING | DOM_NODE_HAS_STYLE | DOM_NODE_HAS_DETAILS)
 
+/* The DOMTokenLists an element may have: of its class, of its part, of its rel, sandbox or for attribute, and of its blocking attribute. */
+#define DOM_TOKEN_LISTS	4U
+
 /* What the user is doing with an element, which selectors ask (:hover, :active, :focus, :focus-visible, :focus-within). */
 #define DOM_USER_HOVER		0x1U
 #define DOM_USER_ACTIVE		0x2U
@@ -739,8 +742,8 @@ struct dom_element {
 	size_t slot_node_count;
 	/* The elements a script set for ARIA attributes (NULL: none). */
 	struct dom_aria_reference *aria_references;
-	/* The DOMTokenList of the part attribute a script asked for (NULL until then). */
-	struct vm_object *part_list;
+	/* The DOMTokenLists a script asked for (NULL until then): of class, part, the element's rel, sandbox or for, and blocking. */
+	struct vm_object *token_lists[DOM_TOKEN_LISTS];
 	/*
 	 * A slot's manually assigned nodes, in the order HTMLSlotElement.assign() was given them, and the slot assign()
 	 * last gave the element to (NULL: none).  A shadow tree with manual slot assignment shows these (shadow.c).
@@ -1225,6 +1228,8 @@ struct dom_document {
 	/* While a child's removal is recorded: the child, and the node that followed it (NULL for the last), which tell its place. */
 	struct dom_node *removing;
 	struct dom_node *removing_next;
+	/* Nonzero while a node moves inside its tree (moveBefore): it goes out and comes in at once, and what it holds stays as it is. */
+	int moving;
 	/* While a change of a text's data is recorded: the text, and whether its data was empty before (which :empty asks). */
 	struct dom_node *text_changing;
 	int text_was_empty;
@@ -1326,6 +1331,7 @@ void dom_removal_release(struct dom_document *document);
 /* The lookups the tree's shape allows to remember (lookup.c). */
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
+struct vm_string *dom_embedder_source(const struct dom_element *element);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **first, unsigned *count);
 /* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id, an element a document answers to by a name. */
 #define DOM_LOOKUP_EMBEDDER	0x1U
@@ -1554,6 +1560,7 @@ void dom_slots_attribute_changed(struct dom_element *element, int ns, const stru
 int dom_adopt(struct dom_document *document, struct dom_node *node);
 void dom_append_child(struct dom_node *parent, struct dom_node *child);
 void dom_insert_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
+void dom_move_before(struct dom_node *parent, struct dom_node *child, struct dom_node *reference);
 void dom_node_propagate_flags(struct dom_node *node, uint32_t bits);
 void dom_remove(struct dom_node *child);
 uint64_t dom_detach_serial(void);
@@ -1792,6 +1799,7 @@ struct dom_datetime_words {
 	const char *today;
 	const char *clear;
 	const char *now;
+	const char *other;
 };
 
 void dom_datetime_words(unsigned long language, struct dom_datetime_words *words);
@@ -1843,6 +1851,8 @@ int dom_control_label(const struct dom_element *element, struct wb_units *out);
 int dom_option_text(const struct dom_element *option, struct wb_units *out);
 int dom_option_value(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_input_datalist(const struct dom_element *input);
+int dom_range_ticks(const struct dom_element *input, double *ratios, size_t max, size_t *count);
+int dom_input_suggests(const struct dom_element *input);
 struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);

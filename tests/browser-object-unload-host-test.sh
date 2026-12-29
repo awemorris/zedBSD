@@ -204,14 +204,13 @@ def run(path):
     return [line[2:] for line in lines if line.startswith("R ")]
 
 
-# change: (alive, events, doc) for object, embed and iframe.  An embed has no contentDocument (its doc is always
-# none); an address of another origin is one an object or embed does not fetch, so it hears nothing of it.
+# change: (alive, events, doc) for object, embed and iframe.  An embed has no contentDocument (its doc is always none).
 LEFT = (0, "", "none")
 EXPECTED = {
     "noattr": (LEFT, LEFT, (0, "load", "new")),
     "empty": (LEFT, LEFT, (0, "load", "new")),
     "miss": ((0, "error", "none"), (0, "load", "none"), (0, "load", "new")),
-    "net": (LEFT, LEFT, (0, "load", "none")),
+    "net": ((0, "error", "none"), (0, "load", "none"), (0, "load", "none")),
     "redir": ((0, "error", "none"), (0, "load", "none"), (0, "load", "none")),
     "bad": ((0, "error", "none"), LEFT, (0, "load", "none")),
     "scheme": (LEFT, LEFT, (1, "", "same")),

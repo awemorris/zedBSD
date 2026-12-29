@@ -117,6 +117,17 @@ int bind_svg_rect_get(struct vm_realm *realm, vm_value this_value, const vm_valu
 int bind_svg_rect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_aspect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_svg_aspect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-int bind_svg_transform_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* The getter of SVGGraphicsElement's transform (svg-geometry.c). */
+int bind_svg_graphics_transform_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/*
+ * The natives of the group "svg-values" that read a transform list's
+ * attribute; the first argument is the list's object (svg-reflect.c).
+ * transformText gives the attribute's text, or null when it is missing.
+ * transformRead gives the transforms it lists in one array of numbers, eight
+ * for each: the type (SVG_TRANSFORM_*), how many arguments are written, and
+ * six numbers, the ones not written 0; an empty array when the text is not valid.
+ */
+int bind_svg_transforms_text(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_svg_transforms_read(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif

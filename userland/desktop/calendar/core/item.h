@@ -36,6 +36,17 @@
 #define CE_ITEM_RULES_MAX 64U
 #define CE_ITEM_RULE_MAX (128U * 1024U)
 
+/* The most a whole item takes, and the most of its larger parts, in bytes. */
+#define CE_ITEM_BYTES_MAX (900U * 1024U)
+#define CE_ITEM_RAW_MAX (512U * 1024U)
+#define CE_ITEM_ZONES_MAX (64U * 1024U)
+#define CE_ITEM_SVC_MAX (64U * 1024U)
+#define CE_PERSON_NAME_MAX 256U
+#define CE_PERSON_MAIL_MAX 320U
+
+/* How many of the others stay when the people of a large item are cut. */
+#define CE_ITEM_PEOPLE_KEPT 10U
+
 /*
  * One event of an account, as the table holds it under i/<stream>/<id>.
  *
@@ -62,6 +73,9 @@ struct ce_item *ce_item_new(void);	/* with an empty event; NULL: no memory */
 void ce_item_free(struct ce_item *item);
 int ce_item_read(const void *bytes, size_t length, struct ce_item **item);	/* ENOTSUP: a newer version's; EINVAL, EMSGSIZE, ENOMEM */
 int ce_item_write(const struct ce_item *item, char **text, size_t *length);	/* EINVAL, EMSGSIZE, ENOMEM; the text is the caller's */
+
+/* The items of one series put together. */
+int ce_items_group(const struct ce_item *const *items, size_t count, struct ce_group **group);	/* EINVAL, ENOENT, ENOMEM */
 
 /* One time as {"t","z","u"}. */
 int ce_when_from_json(struct mj_value *json, struct ce_when *when);

@@ -72,6 +72,8 @@ struct frame_load {
 	int nothing;
 	/* The URL does not parse: nothing is fetched. */
 	int malformed;
+	/* Whether the response was a picture that cannot be shown: an embed hears error of it too. */
+	int picture_failed;
 	/* The child document shown when a javascript: task was queued (rooted when asked_rooted is set; NULL for none). */
 	struct dom_document *asked_document;
 	int asked_rooted;
@@ -1902,15 +1904,7 @@ frame_load_due(
 	int script;
 
 	/* Only real HTML embedding interfaces are listed.  Object data and iframe src are ordinary live native attributes. */
-	if (element->tag == DOM_TAG_IFRAME) {
-		attribute = dom_attribute_ascii(element, "srcdoc");
-		if (attribute == NULL)
-			attribute = dom_attribute_ascii(element, "src");
-	} else if (element->tag == DOM_TAG_EMBED) {
-		attribute = dom_attribute_ascii(element, "src");
-	} else {
-		attribute = dom_attribute_ascii(element, "data");
-	}
+	attribute = dom_embedder_source(element);
 
 	/* String equality prevents reloading when an unchanged attribute has a new allocation. */
 	*same = 0;
@@ -2325,8 +2319,8 @@ frame_load_send(
 		if (error != 0)
 			goto release_urls;
 
-		/* Allows only the established native same-origin resource profile. */
-		error = frame_load_allowed(element->node.document, &location, element->tag == DOM_TAG_IFRAME, &allowed);
+		/* Allows the profile of addresses a nested document may come from. */
+		error = frame_load_allowed(element->node.document, &location, 1, &allowed);
 		if (error != 0)
 			goto release_urls;
 
@@ -2512,7 +2506,12 @@ release_urls:
 			error = bind_session_load(element, initiator, wb_buffer_string(&location), post != NULL, &judged);
 		if (judged != NULL && send.cookie_site != NULL)
 			send.cookie_initiator = judged;
-		send.frame = 1;
+		/* What holds the document, which the request's Sec-Fetch-Dest names. */
+		send.frame = NET_NESTED_IFRAME;
+		if (element->tag == DOM_TAG_OBJECT)
+			send.frame = NET_NESTED_OBJECT;
+		else if (element->tag == DOM_TAG_EMBED)
+			send.frame = NET_NESTED_EMBED;
 		if (revalidate)
 			send.cache = NET_CACHE_NO_CACHE;
 		if (error == 0 && send.referrer != NULL) {
@@ -2794,9 +2793,9 @@ frame_load_note_policies(
 
 /*
  * Checks actual native origin before requests and again against their final redirect URL; with foreign
- * (an iframe), a web page may also embed a web page of another origin, whose Window its scripts reach
- * only across origins, and any page may embed a data: document, which has an opaque origin.  Any page
- * may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
+ * (an iframe, an object or an embed), a web page may also embed a web page of another origin, whose Window
+ * its scripts reach only across origins, and any page may embed a data: document, which has an opaque origin.
+ * Any page may name a blob: URL, whose Blob only the documents that may read it give (frame_load_blob), and a
  * blob: owner of a web origin embeds as a web page of that origin does.
  */
 static int
@@ -3434,15 +3433,7 @@ frame_load_current(
 		return 0;
 
 	/* Attribute edits during completion events invalidate the remaining work immediately. */
-	if (element->tag == DOM_TAG_IFRAME) {
-		source = dom_attribute_ascii(element, "srcdoc");
-		if (source == NULL)
-			source = dom_attribute_ascii(element, "src");
-	} else if (element->tag == DOM_TAG_EMBED) {
-		source = dom_attribute_ascii(element, "src");
-	} else {
-		source = dom_attribute_ascii(element, "data");
-	}
+	source = dom_embedder_source(element);
 
 	/* Absence remains a real distinct source state. */
 	if (source == element->child_attribute)
@@ -3607,9 +3598,9 @@ frame_load_object_leave(
 
 /*
  * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
- * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse), then
- * ends the document it showed.  An object whose data loaded, but is of a type that is not shown, only shows its fallback
- * content.
+ * not a success (an embed hears load, as other browsers give it, and hears nothing of a URL that does not parse; of a
+ * picture that cannot be shown it hears error, as an object does), then ends the document it showed.  An object whose
+ * data loaded, but is of a type that is not shown, only shows its fallback content.
  */
 static int
 frame_load_object_failed(
@@ -3632,7 +3623,7 @@ frame_load_object_failed(
 
 	/* The event. */
 	error = 0;
-	if (load->element->tag != DOM_TAG_EMBED)
+	if (load->element->tag != DOM_TAG_EMBED || load->picture_failed)
 		error = bind_fire_event(parent, &load->element->node, "error", 0, &canceled);
 	else if (!load->malformed)
 		error = bind_fire_event(parent, &load->element->node, "load", 0, &canceled);
@@ -3981,6 +3972,7 @@ frame_load_activate(
 	const char *kept;
 	int differs;
 	int shown;
+	int viewed;
 	int image_shown;
 	int image_waiting;
 	int opaque;
@@ -4073,7 +4065,7 @@ frame_load_activate(
 	if (load->made)
 		policy = load->made_sandbox;
 	if (!load->blank && !load->srcdoc && !load->blocked && !load->made) {
-		error = frame_load_allowed(load->element->node.document, &load->response.url, load->element->tag == DOM_TAG_IFRAME, &allowed);
+		error = frame_load_allowed(load->element->node.document, &load->response.url, 1, &allowed);
 		if (error == 0 && allowed)
 			error = frame_load_mixed(load->page, load->element, &load->response.url, &allowed);
 		if (error != 0)
@@ -4100,6 +4092,14 @@ frame_load_activate(
 				return error;
 			if (!permitted && frame_load_is_object(load->element))
 				return frame_load_object_failed(load);
+		}
+
+		/* Whether the response is a PDF an object or embed shows in the viewer. */
+		viewed = 0;
+		if (frame_load_is_object(load->element)) {
+			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
+			viewed = choice.pdf;
 		}
 
 		/* An object's data that is a document is asked of the policies on frames too, first where it was asked for and then where a redirect ended. */
@@ -4134,7 +4134,7 @@ frame_load_activate(
 
 		/* Nor is a document sent as an attachment shown, which would be saved as a file (an object's picture still is). */
 		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
-		if (framed && attachment) {
+		if ((framed || viewed) && attachment) {
 			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return frame_load_object_leave(load);
@@ -4278,6 +4278,18 @@ frame_load_activate(
 			if (error == ENOTSUP || error == EINVAL) {
 				/* The console is told the type that was decided, not only the declared one, or that none was declared. */
 				if (frame_load_is_object(load->element)) {
+					/* A picture whose response keeps this origin out is one that cannot be shown. */
+					allowed = 1;
+					if (parent != NULL && !parent->detached) {
+						allowed = page_policy_resource_allows((const char *)load->response.headers.data, load->response.headers.length,
+						    bind_window_origin(parent)->text, wb_buffer_string(&load->response.url), load->response.url.length);
+					}
+					if (!allowed) {
+						load->picture_failed = 1;
+						error = frame_load_object_failed(load);
+						frame_load_drop_handover(load);
+						goto release_roots;
+					}
 					image_shown = 0;
 					image_waiting = 0;
 					error = page_images_object_adopt(load->page, load->element, wb_buffer_string(&load->requested), &load->response, &image_shown, &image_waiting);
@@ -4822,9 +4834,15 @@ frame_load_parse(
 	content = DOM_CONTENT_HTML;
 	if (!load->blank && !load->srcdoc && !load->made) {
 		if (frame_load_is_object(load->element)) {
-			error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
-			if (error != 0)
-				return error;
+			/* A PDF is shown in the viewer, which writes an HTML document; other data is a document only of a type that says so. */
+			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
+			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
+			if (!choice->pdf) {
+				memset(choice, 0, sizeof(*choice));
+				error = page_document_content(wb_buffer_string(&load->response.content_type), load->response.content_type.length, &content);
+				if (error != 0)
+					return error;
+			}
 		} else {
 			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
@@ -7827,7 +7845,7 @@ frame_hit_node(
 		if (node->type != DOM_ELEMENT)
 			break;
 		element = (struct dom_element *)node;
-		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+		if (!page_frame_holds(element))
 			break;
 		frame_tree = frame_cache_tree(page, frame_cache_find(page, element), element);
 		box = layout_box_of(tree, node);
@@ -8065,6 +8083,29 @@ page_frame_document(
 	if (!shown)
 		return NULL;
 	return window->document;
+}
+
+/*
+ * Tells whether the user's input goes into the document an element shows: an
+ * iframe's, or the viewer of a PDF an object or embed holds.
+ */
+int
+page_frame_holds(
+	const struct dom_element *element)
+{
+	struct bind_window *window;
+
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_IFRAME)
+		return 1;
+	if (element->tag != DOM_TAG_OBJECT && element->tag != DOM_TAG_EMBED)
+		return 0;
+	window = bind_frame_child(&element->node);
+	if (window == NULL || window->document == NULL || window->document->pdf == NULL)
+		return 0;
+
+	return 1;
 }
 
 /*

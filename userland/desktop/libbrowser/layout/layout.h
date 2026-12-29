@@ -34,6 +34,15 @@
 #include "text/text.h"
 #include "vector/vec-base.h"
 
+/*
+ * Whether a PDF a page is served or given is shown in the viewer (1), or is
+ * a file the browser cannot show (0).  The build sets it; a page or a user
+ * cannot.
+ */
+#ifndef WB_PDF_ENTRY
+#define WB_PDF_ENTRY	0
+#endif
+
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
 
@@ -1572,6 +1581,7 @@ int layout_build_unskipped_within(struct layout_tree *tree, struct css_engine *c
 int layout_restyle(struct css_engine *css, struct dom_document *document);
 /* Whether an element is a loaded <object>, whether it has no boxes of its children's (contents: its display is contents), and whether the restyle walk leaves its children alone. */
 int layout_element_loaded_object(const struct dom_element *element);
+int layout_element_sized_embed(const struct dom_element *element);
 int layout_element_childless(const struct dom_element *element, int contents);
 int layout_element_restyle_childless(const struct dom_element *element, int contents);
 
@@ -2462,6 +2472,7 @@ int layout_control_datetime(const struct layout_tree *tree, struct text_system *
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
+#define LAYOUT_RANGE_TICK_ROOM	6	/* the room beside a slider's track for its datalist's ticks, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);

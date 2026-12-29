@@ -15,8 +15,8 @@
   svg element around; the outermost svg element's own attributes are of its content box,
   whatever its viewBox.  em is of the element's font size, ex of half of it, rem of the
   root's.  An element outside the document throws a NotSupportedError, one that has no box
-  reads percentages as 0.  The transform lists are
-  not there.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+  reads percentages as 0.  The transform attributes are
+  lists (SVGAnimatedTransformList).  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
 -->
 <html><body>
 <svg id="s" style="width:400px;height:100px">
@@ -241,8 +241,9 @@ throws('aspect-write-unknown', function () { aspect.baseVal.align = 0; }, 'NotSu
 throws('aspect-write-too-large', function () { aspect.baseVal.meetOrSlice = 3; }, 'NotSupportedError');
 throws('aspect-animval-readonly', function () { aspect.animVal.align = 2; }, 'NoModificationAllowedError');
 
-// The transform lists are not there: nothing gives their transforms.
-check('transform-absent', !('transform' in $('cp')) && !('gradientTransform' in lg) && !('patternTransform' in $('p')), 'a list without its transforms');
+// The transform attributes are lists.
+check('transform-lists', $('cp').transform instanceof SVGAnimatedTransformList && lg.gradientTransform instanceof SVGAnimatedTransformList &&
+      $('p').patternTransform instanceof SVGAnimatedTransformList, 'a transform attribute without its list');
 
 // Units SVGLength does not name, and functions.  101.6Q is 96px.
 c.setAttribute('cx', '2rem');
@@ -404,7 +405,7 @@ function done() {
   var w = frame.contentWindow, inner = w.document.getElementById('inner');
   check('frame-realm', inner.r instanceof w.SVGAnimatedLength && inner.r.baseVal instanceof w.SVGLength && !(inner.r instanceof SVGAnimatedLength) && inner.r.baseVal.value === 2, 'the realm');
   same('frame-percent', w.document.getElementById('inner-rect').width.baseVal.value, 50);
-  check('frame-surface-realm', inner.transform === undefined && inner.cx instanceof w.SVGAnimatedLength, 'the realm of the table\'s wrappers');
+  check('frame-surface-realm', inner.transform instanceof w.SVGAnimatedTransformList && inner.cx instanceof w.SVGAnimatedLength, 'the realm of the table\'s wrappers');
   var borrowed = Object.getOwnPropertyDescriptor(SVGCircleElement.prototype, 'cy').get.call(inner);
   check('frame-borrowed-getter', borrowed instanceof w.SVGAnimatedLength && borrowed === inner.cy, 'the wrapper is the element window\'s');
   console.log('SURFACE DONE ' + (passed + failed) + ' checks, ' + failed + ' failed');

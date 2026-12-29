@@ -326,6 +326,11 @@ main(
 	if (previous_handler == SIG_ERR)
 		return 1;
 
+	/* A paste's reader that closes its pipe ends that write, not the compositor. */
+	error = kwl_clipboard_pipe_guard();
+	if (error != 0)
+		return 1;
+
 	/*
 	 * Opens the operating system's side (libkeiland-backend) before
 	 * anything asks it for a resource.  The login screen's and a session's

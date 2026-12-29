@@ -32,15 +32,6 @@
 #include "text/text.h"
 
 /*
- * Whether a PDF a page is served or given is shown in the viewer (1), or is
- * a file the browser cannot show (0).  The build sets it; a page or a user
- * cannot.
- */
-#ifndef WB_PDF_ENTRY
-#define WB_PDF_ENTRY	0
-#endif
-
-/*
  * A box of the page's layout that changed since the page's list was made:
  * whether its transform's map alone did (turned, the box standing where it
  * was), or it is painted again.
@@ -1676,6 +1667,7 @@ struct page {
 	struct wb_units suggest_filter;
 	uint32_t suggest_generation;
 	int suggest_built;
+	int suggest_toggled;		/* the indicator's press closed the list, so its click opens none */
 	/* Which calendar is open: one more for each that opens, so that one a listener replaced is told apart. */
 	unsigned long calendar_serial;
 	/* The bubble of an invalid control's message (page/bubble.c). */
@@ -2043,6 +2035,8 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin show it (frame-policy.c). */
+int page_policy_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
@@ -2547,7 +2541,7 @@ int page_paint_focus(struct page *page);
 /* Forms (form.c). */
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *code, const char *text, unsigned modifiers, int *handled);
-int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_editing_key(struct page *page, const char *key, int letter, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_text_press(struct page *page, struct dom_element *element, const struct page_pointer *pointer);
 int page_text_drag(struct page *page, const struct page_pointer *pointer);
@@ -2815,6 +2809,7 @@ struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x
 struct dom_node *page_hit_made_summary(struct page *page, int x, int y);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
+int page_frame_holds(const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_frame_tree_at(struct page *page, const struct dom_document *document, layout_unit x, layout_unit y, struct layout_tree **tree, layout_unit *left, layout_unit *top);
 int page_box_content_origin(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, layout_unit *x, layout_unit *y);

@@ -116,6 +116,24 @@ cat > "$work/color.html" <<'HTML'
 <script>i.focus();</script>
 HTML
 
+cat > "$work/range.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; } input { width: 200px; margin: 0; }</style>
+<input id="i" type="range" min="0" max="100" value="100" list="d">
+<datalist id="d"><option value="0"><option value="25"><option value="50"><option value="200"></datalist>
+<script src="events.js"></script>
+<script>console.log('focus height=' + i.getBoundingClientRect().height);</script>
+HTML
+
+cat > "$work/picker.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; }</style>
+<input id="i" list="d"><datalist id="d"><option value="one"><option value="two"></datalist>
+<script src="events.js"></script>
+<script>
+i.focus();
+document.addEventListener('keydown', function (e) { if (e.key === 'Meta') i.showPicker(); });
+</script>
+HTML
+
 failed=0
 
 # check NAME FILE KEYS [STEPS]: the events the page logs are the lines on stdin.
@@ -125,7 +143,8 @@ check() {
 	keys=$3
 	steps=${4:-}
 	cat > "$work/$label.expected"
-	set -- --run --width=800 --height=600 --settle-ms=1500 --key="$keys"
+	set -- --run --width=800 --height=600 --settle-ms=1500
+	[ -n "$keys" ] && set -- "$@" --key="$keys"
 	[ -n "$steps" ] && set -- "$@" --steps="$steps"
 	timeout 120 "$browser" "$@" "$work/$file" > "$work/$label.out" 2>&1
 	status=$?
@@ -263,6 +282,34 @@ check color color.html "Space,ArrowDown,ArrowDown,Enter" <<'EOF'
 keydown [ ]
 input [#00ff00]
 change [#00ff00]
+EOF
+
+# The thumb's middle of v is at x=18+1.84v: a press within 5 pixels of 25 (x=64) takes 25; x=100 is 45.
+check range-ticks range.html "" "click:59,18;click:100,18;click:69,18;click:100,18;click:58,18;click:70,18" <<'EOF'
+focus height=22
+input [25]
+change [25]
+input [45]
+change [45]
+input [25]
+change [25]
+input [45]
+change [45]
+input [22]
+change [22]
+input [28]
+change [28]
+EOF
+
+check show-picker picker.html "Meta,ArrowDown,Enter" <<'EOF'
+keydown [Meta]
+input [one]
+change [one]
+EOF
+
+# The indicator at the field's right: its press opens the list, and the next closes it (the key then goes to the page).
+check indicator picker.html "press@135:20,press@135:20,ArrowDown,Escape" <<'EOF'
+keydown [ArrowDown]
 EOF
 
 if [ "$failed" -eq 0 ]; then

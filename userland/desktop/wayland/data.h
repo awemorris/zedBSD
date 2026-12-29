@@ -35,6 +35,7 @@ void kwl_data_select_offered(struct kwl_server *server);
 void kwl_clipboard_selected(struct kwl_server *server, struct kwl_object *source);
 void kwl_clipboard_poll(struct kwl_server *server);
 void kwl_clipboard_offer_write(struct kwl_server *server, int descriptor);
+int kwl_clipboard_pipe_guard(void);
 void kwl_clipboard_history_log(struct kwl_server *server);
 
 /* The title bar field's clipboard (clipboard.c): a paste's text (0: at hand; EINPROGRESS: kwl_titlebar_field_pasted later), its read given up, a copy made the selection, the compositor's text wiped, the selection's source gone. */

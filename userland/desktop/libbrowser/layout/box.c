@@ -87,7 +87,7 @@ static int box_build_contents(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
-static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url, float density);
 static int box_img_has_source(const struct dom_element *element, const struct css_style *style);
 static int box_build_broken_alt(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct vm_string *text);
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
@@ -2555,6 +2555,26 @@ layout_element_loaded_object(
 }
 
 /*
+ * Tells whether an element is an <embed> with something to embed, which is a
+ * box of 300 by 150 whatever comes of it, so that a PDF and a load that
+ * failed leave the page as it was.  Only where PDFs are shown.
+ */
+int
+layout_element_sized_embed(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	if (WB_PDF_ENTRY == 0 || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_EMBED)
+		return 0;
+	source = dom_attribute_ascii(element, "src");
+	if (source == NULL || source->length == 0U)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Tells whether the box of an element has no boxes of its children's: an
  * <img>, <video>, <audio>, <canvas>, <input>, <textarea>, <select>, <iframe>
  * and a loaded <object> (box_build_element makes them replaced; a replaced
@@ -2722,7 +2742,7 @@ layout_kind_of(
 
 	/* An <iframe> or loaded <object>/<embed> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
 	kind->is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	kind->is_loaded_object = layout_element_loaded_object(element);
+	kind->is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 	if ((kind->is_iframe || kind->is_loaded_object) && !kind->replaced) {
 		kind->replaced = 1;
 		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -2958,7 +2978,7 @@ box_build_element(
 
 	/* Keep iframe descendants in the DOM without making parent-page boxes for them. */
 	is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	is_loaded_object = layout_element_loaded_object(element);
+	is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
@@ -5029,7 +5049,7 @@ box_build_pseudo(
 		if (item->kind == CSS_CONTENT_ITEM_URL) {
 			error = box_pseudo_text(tree, generated, style, &text);
 			if (error == 0)
-				error = box_pseudo_image(tree, generated, style, item->text);
+				error = box_pseudo_image(tree, generated, style, item->text, item->density);
 			continue;
 		}
 
@@ -5138,7 +5158,8 @@ box_pseudo_image(
 	struct layout_tree *tree,
 	struct layout_box *generated,
 	const struct css_style *style,
-	const struct vm_string *url)
+	const struct vm_string *url,
+	float density)
 {
 	struct css_style made;
 	struct layout_box *picture;
@@ -5153,10 +5174,10 @@ box_pseudo_image(
 	if (picture == NULL)
 		return ENOMEM;
 
-	/* It shows the image, one of its pixels to a CSS pixel. */
+	/* It shows the image at its selected resolution (1x when not from image-set). */
 	picture->replaced = 1;
-	picture->image_density = 1.0f;
-	if (tree->url_lookup != NULL)
+	picture->image_density = density > 0.0f ? density : 1.0f;
+	if (tree->url_lookup != NULL && url != NULL)
 		picture->image = tree->url_lookup(tree->image_context, tree->document, url);
 	box_append(generated, picture);
 
