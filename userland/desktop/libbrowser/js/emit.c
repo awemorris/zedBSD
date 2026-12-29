@@ -28,7 +28,7 @@
 /* The first size of a function's table of constant indices (a power of two). */
 #define EMIT_INDEX_FIRST	64U
 
-static void emit_push(struct js_function_compiler *fc, uint32_t word);
+static void emit_words_grow(struct js_function_compiler *fc, size_t count);
 static void emit_note_position(struct js_function_compiler *fc, uint32_t offset);
 static uint32_t emit_hash(vm_value value, uint32_t capacity);
 static void emit_index_grow(struct js_function_compiler *fc);
@@ -124,15 +124,24 @@ js_emit(
 	uint32_t operand_count,
 	const uint32_t *operands)
 {
+	uint32_t *words;
 	uint32_t start;
 	uint32_t index;
 
-	/* The source position the instruction comes from, then the opcode and each operand. */
-	start = js_here(fc);
+	/* The source position the instruction comes from. */
+	start = (uint32_t)fc->words.count;
 	emit_note_position(fc, start);
-	emit_push(fc, opcode);
+
+	/* Room for the whole instruction. */
+	if (fc->words.capacity - fc->words.count <= operand_count)
+		emit_words_grow(fc, (size_t)operand_count + 1U);
+
+	/* The opcode and each operand, written in place. */
+	words = (uint32_t *)fc->words.items + start;
+	words[0] = opcode;
 	for (index = 0; index < operand_count; index++)
-		emit_push(fc, operands[index]);
+		words[1U + index] = operands[index];
+	fc->words.count += (size_t)operand_count + 1U;
 
 	/* Reports the instruction's start. */
 	return start;
@@ -509,16 +518,12 @@ js_constant_key(
 	const uint16_t *text,
 	size_t length)
 {
-	struct vm_string *string;
 	vm_value key;
 	uint32_t number;
 	int error;
 
-	/* The name as a string, then as a key. */
-	string = vm_string_from_units(fc->compiler->realm->heap, text, length);
-	if (string == NULL)
-		js_compile_out_of_memory(fc->compiler);
-	error = vm_key_from_string(fc->compiler->realm->heap, string, &key);
+	/* The name as a key: most names are atoms already, which takes no cell. */
+	error = vm_key_from_units(fc->compiler->realm->heap, text, length, &key);
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 
@@ -633,6 +638,30 @@ js_emit_source(
 }
 
 /*
+ * Makes the string of a function's own name.  An anonymous function's empty
+ * one is the same cell for every function.
+ */
+struct vm_string *
+js_emit_name(
+	struct js_compiler *compiler,
+	const uint16_t *name,
+	size_t name_length)
+{
+	struct vm_string *string;
+
+	/* The empty name is an atom, and any other a string that goes with its function. */
+	if (name_length == 0U)
+		string = vm_atom_from_units(compiler->realm->heap, name, 0);
+	else
+		string = vm_string_from_units(compiler->realm->heap, name, name_length);
+	if (string == NULL)
+		js_compile_out_of_memory(compiler);
+
+	/* Reports the string. */
+	return string;
+}
+
+/*
  * Reports the string of the name a call stack shows for a function's node
  * (js_infer_names), NULL when it has none or when name_length says its
  * code has a name of its own (which is shown first, so the inferred one
@@ -712,13 +741,10 @@ js_emit_finish(
 	/* The name (the stub being compiled keeps its own). */
 	compiler = fc->compiler;
 	lazy_root = compiler->lazy_root != NULL && fc->info->node == compiler->lazy_root_node;
-	if (lazy_root) {
+	if (lazy_root)
 		string = compiler->lazy_root->name;
-	} else {
-		string = vm_string_from_units(compiler->realm->heap, name, name_length);
-		if (string == NULL)
-			js_compile_out_of_memory(compiler);
-	}
+	else
+		string = js_emit_name(compiler, name, name_length);
 
 	/* The model of the unit. */
 	memset(&model, 0, sizeof(model));
@@ -754,7 +780,11 @@ js_emit_finish(
 		code = compiler->lazy_root;
 		error = vm_code_fill(compiler->realm->heap, code, &model, &bad_offset);
 	} else {
-		error = vm_code_create(compiler->realm->heap, &model, &code, &bad_offset);
+		error = vm_code_create_taking(compiler->realm->heap, &model, &code, &bad_offset);
+		if (model.words == NULL)
+			fc->words.items = NULL;
+		if (model.positions == NULL)
+			fc->positions.items = NULL;
 	}
 	if (error == ENOMEM)
 		js_compile_out_of_memory(compiler);
@@ -789,7 +819,7 @@ emit_note_position(
 
 	/* The last record covers this instruction when its position is the same. */
 	if (fc->positions.count != 0) {
-		last = wb_vector_at(&fc->positions, fc->positions.count - 1U);
+		last = (struct vm_position *)fc->positions.items + (fc->positions.count - 1U);
 		if (last->line == fc->line && last->column == fc->column)
 			return;
 
@@ -810,16 +840,16 @@ emit_note_position(
 		js_compile_out_of_memory(fc->compiler);
 }
 
-/* Appends one word to the code. */
+/* Makes room for count words more at the end of the code. */
 static void
-emit_push(
+emit_words_grow(
 	struct js_function_compiler *fc,
-	uint32_t word)
+	size_t count)
 {
 	int error;
 
-	/* The word at the end. */
-	error = wb_vector_push(&fc->words, &word);
+	/* The storage doubles until they fit. */
+	error = wb_vector_reserve(&fc->words, count);
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 }

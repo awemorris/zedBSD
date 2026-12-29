@@ -488,6 +488,7 @@ void js_load_value(struct js_function_compiler *fc, uint32_t target, vm_value va
 uint32_t js_temp(struct js_function_compiler *fc);
 struct vm_code *js_emit_finish(struct js_function_compiler *fc, const uint16_t *name, size_t name_length, uint32_t flags);
 struct vm_string *js_emit_source(struct js_compiler *compiler);
+struct vm_string *js_emit_name(struct js_compiler *compiler, const uint16_t *name, size_t name_length);
 struct vm_string *js_emit_inferred_name(struct js_compiler *compiler, const struct js_node *node, size_t name_length);
 
 /* Functions and statements (compile.c). */

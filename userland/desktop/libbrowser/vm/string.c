@@ -1138,16 +1138,30 @@ vm_string_units_mutable(
 	return (uint16_t *)(void *)(string + 1);
 }
 
+/* The units looked at together to see whether a string can be narrow. */
+#define STRING_FITS_BLOCK	16U
+
 /* Tells whether every unit is below 256, so the string can be narrow. */
 static int
 string_fits_latin1(
 	const uint16_t *units,
 	size_t length)
 {
+	uint32_t seen;
 	size_t index;
+	size_t block;
 
-	/* Looks for a unit that needs more than a byte. */
-	for (index = 0; index < length; index++) {
+	/* Looks for a unit that needs more than a byte, block by block: a long string's units are only read and combined. */
+	for (index = 0; length - index >= STRING_FITS_BLOCK; index += STRING_FITS_BLOCK) {
+		seen = 0;
+		for (block = 0; block < STRING_FITS_BLOCK; block++)
+			seen |= units[index + block];
+		if (seen > 0xffU)
+			return 0;
+	}
+
+	/* The units after the last block. */
+	for (; index < length; index++) {
 		/* One wide unit makes the whole string wide. */
 		if (units[index] > 0xffU)
 			return 0;

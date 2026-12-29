@@ -1433,6 +1433,7 @@ int vm_string_append_units(const struct vm_string *string, struct wb_units *unit
 /* Atoms (atom.c). */
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+int vm_key_from_units(struct vm_heap *heap, const uint16_t *units, size_t length, vm_value *key);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 
 /* Says that several threads make atoms and strings in the heap from now on, each only while held says it may; NULL: one thread again. */

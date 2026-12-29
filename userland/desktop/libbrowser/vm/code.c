@@ -29,14 +29,19 @@ static void code_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void code_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int code_check(const struct vm_code *code, uint32_t *bad_offset, int *raw);
 static int code_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
+static int code_create(struct vm_heap *heap, struct vm_code *model, int take, struct vm_code **code, uint32_t *bad_offset);
+static void *code_array(void **array, size_t size, int take);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
-static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
+static int code_falls_off(const struct vm_code *code, uint32_t last);
 static int code_is_unit(vm_value value);
 static void code_make_caches(struct vm_code *code);
 static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
 static uint32_t code_cache_choose(const uint32_t *offsets, uint32_t count, uint8_t *taken, uint32_t size, uint32_t limit, uint32_t *multiplier);
 static uint32_t code_cache_shared(const uint32_t *offsets, uint32_t count, uint32_t multiplier, uint32_t mask, uint8_t *taken, uint32_t stop);
 static uint32_t code_cache_index(uint32_t offset, uint32_t multiplier, uint32_t mask);
+/* The least size of an array that a unit takes over rather than copies: a shorter one costs less to copy than to give back the room it was grown for. */
+#define CODE_TAKE_BYTES	65536U
+
 /* The flags a call reads before a stub is filled: the fill must not change them. */
 #define CODE_FILL_FLAGS	(VM_CODE_STRICT | VM_CODE_CONSTRUCTOR | VM_CODE_CLASS | VM_CODE_DERIVED | VM_CODE_GENERATOR | VM_CODE_ASYNC | VM_CODE_BROWSER)
 
@@ -227,7 +232,51 @@ vm_code_create(
 	struct vm_code **code,
 	uint32_t *bad_offset)
 {
+	struct vm_code copied;
+	int error;
+
+	/* Every array is copied, so the model stays as it is. */
+	copied = *model;
+	error = code_create(heap, &copied, 0, code, bad_offset);
+	return error;
+}
+
+/*
+ * Makes a checked code unit from a model as vm_code_create does, whose
+ * arrays of words and of positions were allocated by malloc and are the
+ * caller's: a long one becomes the unit's own instead of being copied.  The
+ * pointer of an array that changed hands becomes NULL in the model, also
+ * when the unit then fails to be made (the unit's finalizer frees it then);
+ * an array whose pointer stays is still the caller's to free.
+ */
+int
+vm_code_create_taking(
+	struct vm_heap *heap,
+	struct vm_code *model,
+	struct vm_code **code,
+	uint32_t *bad_offset)
+{
+	int error;
+
+	/* The long arrays go to the unit. */
+	error = code_create(heap, model, 1, code, bad_offset);
+	return error;
+}
+
+/*
+ * Makes a checked code unit from a model, taking its long arrays when take
+ * is set (vm_code_create_taking says who owns them then).
+ */
+static int
+code_create(
+	struct vm_heap *heap,
+	struct vm_code *model,
+	int take,
+	struct vm_code **code,
+	uint32_t *bad_offset)
+{
 	struct vm_code *made;
+	void *array;
 	int error;
 	int raw;
 
@@ -259,11 +308,12 @@ vm_code_create(
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
 
-	/* A copy of the words. */
-	made->words = malloc((size_t)model->word_count * sizeof(uint32_t) + 1U);
+	/* The words. */
+	array = model->words;
+	made->words = code_array(&array, (size_t)model->word_count * sizeof(uint32_t), take);
+	model->words = array;
 	if (made->words == NULL)
 		return ENOMEM;
-	memcpy(made->words, model->words, (size_t)model->word_count * sizeof(uint32_t));
 
 	/* A copy of the constants. */
 	made->constants = malloc((size_t)model->constant_count * sizeof(vm_value) + 1U);
@@ -279,17 +329,49 @@ vm_code_create(
 	if (model->handler_count != 0)
 		memcpy(made->handlers, model->handlers, (size_t)model->handler_count * sizeof(struct vm_handler));
 
-	/* A copy of the source positions (a unit made by hand has none). */
+	/* The source positions (a unit made by hand has none). */
 	made->position_count = model->position_count;
-	made->positions = malloc((size_t)model->position_count * sizeof(struct vm_position) + 1U);
+	array = model->positions;
+	made->positions = code_array(&array, (size_t)model->position_count * sizeof(struct vm_position), take);
+	model->positions = array;
 	if (made->positions == NULL)
 		return ENOMEM;
-	if (model->position_count != 0)
-		memcpy(made->positions, model->positions, (size_t)model->position_count * sizeof(struct vm_position));
 
 	/* Succeeded: the code unit. */
 	*code = made;
 	return 0;
+}
+
+/*
+ * Gives a unit its own array of size bytes: a copy of *array, or, when it
+ * may be taken and is long, *array itself (without the room it was grown
+ * for), which becomes NULL.  Returns NULL, with *array as it was, when out
+ * of memory.
+ */
+static void *
+code_array(
+	void **array,
+	size_t size,
+	int take)
+{
+	void *made;
+
+	/* A long one changes hands; when its spare room cannot be given back, it keeps it. */
+	if (take && size >= CODE_TAKE_BYTES) {
+		made = realloc(*array, size);
+		if (made == NULL)
+			made = *array;
+		*array = NULL;
+		return made;
+	}
+
+	/* A copy. */
+	made = malloc(size + 1U);
+	if (made == NULL)
+		return NULL;
+	if (size != 0)
+		memcpy(made, *array, size);
+	return made;
 }
 
 /*
@@ -841,9 +923,13 @@ code_check(
 	uint32_t *bad_offset,
 	int *raw)
 {
-	const struct vm_opcode_info *info;
+	const uint32_t *words;
 	uint8_t *starts;
+	uint32_t count;
 	uint32_t offset;
+	uint32_t last;
+	uint32_t opcode;
+	uint32_t next;
 	uint32_t index;
 	int start;
 	int falls;
@@ -859,42 +945,47 @@ code_check(
 		return EINVAL;
 
 	/* One mark a word: whether an instruction starts there. */
-	starts = calloc(code->word_count, 1);
+	words = code->words;
+	count = code->word_count;
+	starts = calloc(count, 1);
 	if (starts == NULL)
 		return ENOMEM;
 
 	/* Walks the instructions: each opcode known and whole inside the code. */
 	offset = 0;
+	last = 0;
 	error = 0;
-	while (offset < code->word_count) {
-		if (code->words[offset] >= VM_OPCODE_COUNT) {
+	while (offset < count) {
+		opcode = words[offset];
+		if (opcode >= VM_OPCODE_COUNT) {
 			error = EINVAL;
 			break;
 		}
 
 		/* The instruction's operands are inside the code. */
-		info = &vm_opcodes[code->words[offset]];
-		if (offset + 1U + info->operand_count > code->word_count) {
+		next = offset + 1U + vm_opcodes[opcode].operand_count;
+		if (next > count) {
 			error = EINVAL;
 			break;
 		}
 
 		/* An instruction of raw numbers makes every register of the frame possibly raw. */
-		if (code->words[offset] >= VM_OP_I32_CONST && code->words[offset] <= VM_OP_BOX_F64)
+		if (opcode >= VM_OP_I32_CONST && opcode <= VM_OP_BOX_F64)
 			*raw = 1;
 
 		/* It starts here, and the next one after its operands. */
 		starts[offset] = 1;
-		offset += 1U + info->operand_count;
+		last = offset;
+		offset = next;
 	}
 
 	/* Checks each instruction's operands against the marks. */
 	offset = 0;
-	while (error == 0 && offset < code->word_count) {
+	while (error == 0 && offset < count) {
 		error = code_check_operands(code, offset, starts);
 		if (error != 0)
 			break;
-		offset += 1U + vm_opcodes[code->words[offset]].operand_count;
+		offset += 1U + vm_opcodes[words[offset]].operand_count;
 	}
 
 	/* Each handler's range and target. */
@@ -915,7 +1006,7 @@ code_check(
 
 	/* The code must not run off its end. */
 	if (error == 0) {
-		falls = code_falls_off(code, starts);
+		falls = code_falls_off(code, last);
 		if (falls) {
 			offset = code->word_count;
 			error = EINVAL;
@@ -1021,22 +1112,13 @@ code_is_start(
 	return 0;
 }
 
-/* Tells whether the code runs off its end: its last instruction goes on to the next one. */
+/* Tells whether the code runs off its end: its last instruction, at an offset, goes on to the next one. */
 static int
 code_falls_off(
 	const struct vm_code *code,
-	const uint8_t *starts)
+	uint32_t last)
 {
-	uint32_t offset;
-	uint32_t last;
 	uint32_t opcode;
-
-	/* The last instruction. */
-	last = 0;
-	for (offset = 0; offset < code->word_count; offset++) {
-		if (starts[offset])
-			last = offset;
-	}
 
 	/* Only an instruction that never goes on to the next ends the code. */
 	opcode = code->words[last];
