@@ -3230,6 +3230,11 @@ box_build_element(
 			error = box_control_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_PLACEHOLDER, &box->placeholder);
 			if (error != 0)
 				goto done;
+
+			/* So does a date input's picker indicator, which its size needs. */
+			error = box_control_part(tree, css, element, style, style, box, CSS_PSEUDO_ELEMENT_CALENDAR_PICKER, &box->picker_icon);
+			if (error != 0)
+				goto done;
 		}
 		error = layout_control_measure(tree, box);
 		if (error != 0)
