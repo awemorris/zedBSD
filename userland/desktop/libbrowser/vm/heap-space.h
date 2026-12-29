@@ -459,6 +459,9 @@ struct heap_space {
 	uint64_t old_took;
 	/* When non-NULL and nonzero, a task's deadline moved forward by what verification checks take. */
 	uint64_t *verify_deadline;
+	/* Bytes of non-young cells kept alive only through unreached fixed cells during the last uncovered old collection, and 1 while marking that stage. */
+	size_t held_reached;
+	int holding;
 	/* The requests for memory so far, of which modes.fail names one. */
 	uint64_t allocations;
 };

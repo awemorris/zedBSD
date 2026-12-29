@@ -113,6 +113,8 @@ heap_old(
 	/* The fixed cells that may still be used, with what they reach. */
 	space->counts.held_count = 0;
 	space->counts.held_bytes = 0;
+	space->held_reached = 0;
+	space->holding = 0;
 	if (!release)
 		old_hold(&visitor);
 
@@ -249,8 +251,19 @@ old_mark(
 
 	/* What a copy may have to move is counted here, for a dead young cell cannot be told from a reached one by its color later. */
 	young = vm_cell_is_young(visitor->heap, cell);
-	if (young)
+	if (young) {
 		space->young_live += (size_t)cell->size * 8U;
+	} else if (space->holding) {
+		/* Non-young cells reached only through unreached fixed cells are tracked so they still trigger deferred body collection. */
+		space->held_reached += (size_t)cell->size * 8U;
+		if ((cell->type->flags & VM_CELL_NATIVE) != 0U) {
+			const struct vm_native_class *cls;
+
+			cls = (const struct vm_native_class *)(const void *)cell->type;
+			if (cls->external != NULL)
+				space->held_reached += cls->external((const struct vm_native *)(const void *)cell);
+		}
+	}
 
 	/* The ephemerons that wait for it as their key have it from here on. */
 	if (space->index != NULL)
@@ -502,7 +515,9 @@ old_hold(
 		space->counts.held_most = space->counts.held_bytes;
 
 	/* What they reach, and what is held weakly for that. */
+	space->holding = 1;
 	old_weak(visitor);
+	space->holding = 0;
 }
 
 /* Marks and counts a fixed cell that nothing reached, but for an owned body, which dies with its object; context is the visitor. */

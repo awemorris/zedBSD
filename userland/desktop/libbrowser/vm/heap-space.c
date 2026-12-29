@@ -597,17 +597,19 @@ heap_soft_set(
 	uint64_t limit;
 	uint64_t inside;
 	uint64_t used;
+	uint64_t held;
 	uint64_t live;
 	uint64_t soft;
 	uint64_t step;
 	uint64_t room;
 	int worth;
 
-	/* What lives is what is there without the fixed cells that were kept though nothing reaches them. */
+	/* What lives is what is there without the fixed cells that were kept though nothing reaches them, nor what only they reach. */
 	used = space_use(space);
+	held = (uint64_t)space->counts.held_bytes + (uint64_t)space->held_reached;
 	live = 0;
-	if (space->counts.held_bytes < used)
-		live = used - space->counts.held_bytes;
+	if (held < used)
+		live = used - held;
 
 	/* Twice as much, or the least. */
 	soft = 2U * live;
@@ -627,10 +629,11 @@ heap_soft_set(
 		soft = live + room;
 
 	/* What was kept is there all the same, and leaves room to grow besides. */
-	if (space->counts.held_bytes != 0U) {
+	if (held != 0U) {
 		/* Little of it is no reason of its own (HEAP_DUE_BODY), and need not put this one off by much. */
 		room = step;
-		worth = heap_held_worth(space);
+		worth = heap_held_worth(space) ||
+		    (held > space->config.old_floor_bytes / SPACE_HELD_FLOOR && held > used / SPACE_HELD_PART);
 		if (!worth && room > live / 4U)
 			room = live / 4U;
 
@@ -1262,6 +1265,15 @@ space_collect(
 
 	/* What is left tells when the old cells are collected again. */
 	if (old) {
+		/* Unreached fixed cells that retain a large moving subgraph (such as detached realms) still merit a covered body collection. */
+		if (!release && space->held_reached != 0U) {
+			uint64_t held;
+
+			held = (uint64_t)space->counts.held_bytes + (uint64_t)space->held_reached;
+			if (held > space->config.old_floor_bytes / SPACE_HELD_FLOOR &&
+			    held > space_use(space) / SPACE_HELD_PART)
+				heap_due_raise(space, HEAP_DUE_BODY);
+		}
 		heap_soft_set(space);
 		return error;
 	}
