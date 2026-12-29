@@ -78,6 +78,8 @@ static void back_to_reading(struct skk_frame *frame);
 static void frame_clear(struct skk_frame *frame);
 static size_t lookup_key(const struct skk_frame *frame, char *key, size_t size);
 static void learn(struct skk_state *state, const struct skk_frame *frame, const char *word, size_t length);
+static bool composing(const struct skk_state *state);
+static void learning_settle(struct skk_state *state);
 static bool text_append(char *buffer, size_t size, size_t *length, const char *text, size_t text_length);
 static void text_pop(char *buffer, size_t *length);
 static size_t form_of(const char *text, size_t length, bool katakana, char *out, size_t size);
@@ -139,9 +141,10 @@ skk_engine_create(
 	if (state == NULL)
 		return ENOMEM;
 
-	/* Kana mode, learning, nothing pending. */
+	/* Kana mode, learning allowed for both field and composition, nothing pending. */
 	state->mode = SKK_MODE_KANA;
 	state->learning = true;
+	state->field_learning = true;
 	ja_romaji_reset(&state->romaji);
 
 	/* Each system dictionary there is. */
@@ -220,6 +223,7 @@ engine_key(
 	/* Keys with Alt or Super belong to the application or the desktop. */
 	if ((key->modifiers & (IME_MOD_ALT | IME_MOD_SUPER)) != 0U) {
 		out->pass_key = true;
+		learning_settle(state);
 		render(state, out);
 		return;
 	}
@@ -230,7 +234,8 @@ engine_key(
 		if (!handled)
 			out->pass_key = true;
 
-		/* What is composed now. */
+		/* Settles learning once nothing is composed, then shows what is composed. */
+		learning_settle(state);
 		render(state, out);
 		return;
 	}
@@ -238,6 +243,7 @@ engine_key(
 	/* Latin mode lets every other key through. */
 	if (state->mode == SKK_MODE_LATIN) {
 		out->pass_key = true;
+		learning_settle(state);
 		render(state, out);
 		return;
 	}
@@ -245,6 +251,7 @@ engine_key(
 	/* Wide Latin types the full-width forms. */
 	if (state->mode == SKK_MODE_WIDE) {
 		key_wide(state, key, out);
+		learning_settle(state);
 		render(state, out);
 		return;
 	}
@@ -261,7 +268,8 @@ engine_key(
 	else
 		out->pass_key = true;
 
-	/* What is composed now. */
+	/* Settles learning once nothing is composed, then shows what is composed. */
+	learning_settle(state);
 	render(state, out);
 }
 
@@ -296,7 +304,8 @@ engine_reset(
 	for (i = 0; i < SKK_FRAMES_MAX; i++)
 		frame_clear(&state->frames[i]);
 
-	/* What is composed now (nothing). */
+	/* Wipes secret bytes and restores field learning, then shows the empty preedit. */
+	learning_settle(state);
 	render(state, out);
 }
 
@@ -327,14 +336,27 @@ engine_content_type(
 	uint32_t purpose)
 {
 	struct skk_state *state;
+	bool secret;
 
-	/* Learning unless the field is secret. */
+	/* Any sign of a secret turns learning off. */
 	state = engine->state;
-	state->learning = true;
+	secret = false;
 	if ((hint & (IME_HINT_HIDDEN_TEXT | IME_HINT_SENSITIVE_DATA)) != 0U)
-		state->learning = false;
+		secret = true;
 	else if (purpose == IME_PURPOSE_PASSWORD || purpose == IME_PURPOSE_PIN)
+		secret = true;
+
+	/*
+	 * Entering a secret field turns learning off at once so characters added
+	 * in secret are never learned; returning to a plain field waits until the
+	 * current composition ends.
+	 */
+	state->field_learning = !secret;
+	if (secret)
 		state->learning = false;
+
+	/* Wipes leftover secret bytes and restores learning when nothing is composed. */
+	learning_settle(state);
 }
 
 /*
@@ -372,6 +394,12 @@ engine_destroy(
 	state = engine->state;
 	if (state->user_open && state->user_unsaved)
 		(void)ja_user_save_later(&state->user);
+
+	/* Wipes any secret composition before tearing down dictionaries and freeing state. */
+	if (!state->learning) {
+		memset(state->frames, 0, sizeof(state->frames));
+		ja_romaji_reset(&state->romaji);
+	}
 
 	/* The user's dictionary. */
 	if (state->user_open)
@@ -695,8 +723,9 @@ key_choosing(
 		return true;
 	}
 
-	/* Any other character: the candidate goes in, and the character is typed after it. */
+	/* Any other character: the candidate goes in, learning settles if top-level, and the character is typed after it. */
 	commit_choice(state, out);
+	learning_settle(state);
 	return false;
 }
 
@@ -1320,6 +1349,55 @@ learn(
 	error = ja_user_learn(&state->user, key, key_length, copy, NULL);
 	if (error == 0)
 		state->user_unsaved = true;
+}
+
+/*
+ * Tells whether any registration, reading, candidate choice or pending romaji
+ * letter is in progress.
+ */
+static bool
+composing(
+	const struct skk_state *state)
+{
+	/* Inside a word registration. */
+	if (state->depth != 0U)
+		return true;
+
+	/* Typing a reading or choosing a candidate at the top level. */
+	if (state->frames[0].phase != SKK_PHASE_INPUT)
+		return true;
+
+	/* Letters waiting to complete a kana. */
+	if (state->romaji.pending_length != 0U)
+		return true;
+
+	/* Nothing is composed. */
+	return false;
+}
+
+/*
+ * Wipes bytes left by a secret composition once nothing is composed and
+ * restores learning to match the current field.
+ */
+static void
+learning_settle(
+	struct skk_state *state)
+{
+	bool active;
+
+	/* Nothing to wipe or change while both composition and field allow learning. */
+	if (state->learning && state->field_learning)
+		return;
+
+	/* Waits until every frame and pending letter of the composition has ended. */
+	active = composing(state);
+	if (active)
+		return;
+
+	/* Wipes cleared frames and romaji so secret text does not remain in memory. */
+	memset(state->frames, 0, sizeof(state->frames));
+	ja_romaji_reset(&state->romaji);
+	state->learning = state->field_learning;
 }
 
 /*
