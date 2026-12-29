@@ -31,6 +31,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "sysconf-internal.h"
+
 /* Descriptors to consider when the system will not say how many there are. */
 #define DESCRIPTOR_FALLBACK 1024
 
@@ -218,8 +220,10 @@ closefrom(
 		return -1;
 	}
 
-	/* Process each remaining element. */
+	/* Closes through the larger of the soft limit and the kernel limit. */
 	limit = descriptor_limit();
+	if (limit < LIBC_KERN_OPEN_MAX)
+		limit = LIBC_KERN_OPEN_MAX;
 	for (descriptor = lowest; descriptor < limit; descriptor++)
 		(void)close(descriptor);
 
