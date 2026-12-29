@@ -539,6 +539,52 @@ env_fast_forward_queue_timers(struct test_env *env)
 	ol_queue_unlock(env->queue);
 }
 
+/*
+ * Makes the changes the queue blocked for a while (and retries by itself)
+ * due now, as if that while had passed on the queue's own wall clock.
+ */
+static void
+env_retry_blocked(
+	struct test_env *env)
+{
+	char cursor[OL_DB_KEY_MAX + 1U];
+	int has_cursor;
+	struct ol_batch *batch;
+	int dirty;
+
+	ol_queue_lock(env->queue);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	dirty = 0;
+	has_cursor = 0;
+	for (;;) {
+		char qkey[OL_DB_KEY_MAX + 1U];
+		struct ol_change ch;
+		int unread;
+
+		if (ol_db_next(env->db, "q/", has_cursor != 0 ? cursor : NULL, qkey, sizeof(qkey)) != 0)
+			break;
+		(void)snprintf(cursor, sizeof(cursor), "%s", qkey);
+		has_cursor = 1;
+		memset(&ch, 0, sizeof(ch));
+		unread = 0;
+		if (ol_queue_db_read_change(env->db, qkey, &ch, &unread) == 0 && unread == 0) {
+			if (ch.state == OL_CHANGE_BLOCKED && ch.next_time > 0) {
+				ch.next_time = 1;
+				CHECK(ol_queue_db_put_change(batch, &ch) == 0);
+				dirty = 1;
+			}
+		}
+		ol_change_clear(&ch);
+	}
+	if (dirty != 0) {
+		CHECK(ol_db_commit(env->db, batch) == 0);
+		ol_queue_note_db_commit_locked(env->queue);
+	}
+	ol_batch_free(batch);
+	ol_queue_unlock(env->queue);
+}
+
 static void
 env_bypass_debounce_and_send_wall(struct test_env *env, int64_t wall_sec)
 {
@@ -737,6 +783,63 @@ check_blocked_word(struct test_env *env, uint64_t seq, const char *word)
 		ol_change_clear(&ch);
 	}
 	CHECK(found != 0);
+}
+
+/* The version a quickXorHash service gives bytes. */
+static void
+quickxor_version(
+	const void *bytes,
+	size_t len,
+	char out[64])
+{
+	struct cl_quickxor hash;
+	char text[29];
+
+	cl_quickxor_begin(&hash);
+	cl_quickxor_add(&hash, bytes, len);
+	cl_quickxor_end(&hash, text);
+	(void)snprintf(out, 64U, "q:%s", text);
+}
+
+/* Counts the live items of the model whose name marks a conflict copy. */
+static size_t
+model_conflict_copies(
+	struct cl_model *m)
+{
+	struct cl_model_item got;
+	char id[128];
+	size_t i;
+	size_t count;
+
+	count = 0U;
+	for (i = 0U; i < m->item_count; i++) {
+		if (m->items[i].used == 0 || strstr(m->items[i].name, "\xe7\xab\xb6\xe5\x90\x88") == NULL)
+			continue;
+		(void)snprintf(id, sizeof(id), "%s", m->items[i].id);
+		if (cl_model_get_item(m, id, &got) != 0)
+			continue;
+		free(got.bytes);
+		if (got.trashed == 0)
+			count++;
+	}
+	return count;
+}
+
+/* Checks that exactly one live file (parent, name) holds bytes. */
+static void
+check_model_file(
+	struct cl_model *m,
+	const char *parent,
+	const char *name,
+	const char *bytes)
+{
+	struct cl_model_item got;
+
+	CHECK(cl_model_count_live(m, parent, name) == 1U);
+	CHECK(cl_model_find_live(m, parent, name, &got) == 0);
+	CHECK(got.len == strlen(bytes));
+	CHECK(memcmp(got.bytes, bytes, got.len) == 0);
+	free(got.bytes);
 }
 
 /*
@@ -2092,6 +2195,9 @@ test_group9_stuck_then_changed(const char *base)
 	int op_kind;
 	int later_kind;
 	int timing;
+	size_t conflicts_before;
+	int kept_both;
+	int settled;
 	struct cl_model model;
 	struct test_env env;
 	char sub_dir[128];
@@ -2109,6 +2215,7 @@ test_group9_stuck_then_changed(const char *base)
 	CHECK(cl_model_put_file(&model, "R1", "x_target.txt", "xt", 2U, 100, x_id) == 0);
 	env_sync_round(&env);
 
+	conflicts_before = 0U;
 	for (wi = 0; wi < 8; wi++) {
 		const char *word;
 
@@ -2122,6 +2229,9 @@ test_group9_stuck_then_changed(const char *base)
 						char p0[128];
 						char n0[160];
 						char rep_id[128];
+						char rep_nm[160];
+						char fixed_nm[160];
+						char now_ver[64];
 						struct cl_model_item mi;
 						struct cl_model_fault flt;
 						uint64_t seq;
@@ -2213,8 +2323,24 @@ test_group9_stuck_then_changed(const char *base)
 							free(mi.bytes);
 							env_modify_and_finish(&env, obj, cur_ver, NULL, p0, n0, "edit1", 5U, 210);
 						} else {
+							/* Records the version the user saw, as a later save names it. */
+							CHECK(cl_model_get_item(&model, obj, &mi) == 0);
+							cur_ver = strdup(mi.version);
+							CHECK(cur_ver != NULL);
+							free(mi.bytes);
 							env_add_simple(&env, obj, CL_MOVE, 0, p0, n0, "", NULL, NULL, NULL, 0, &seq);
 						}
+
+						/*
+						 * The version the user sees now, which a later save or
+						 * removal names as its base.
+						 */
+						if (op_kind == 0)
+							quickxor_version("init", 4U, now_ver);
+						else if (op_kind == 1)
+							quickxor_version("edit1", 5U, now_ver);
+						else
+							(void)snprintf(now_ver, sizeof(now_ver), "%s", cur_ver);
 
 						if (timing == 0) {
 							/* Runs one send step (for unsure/mid-sending state) before adding later op. */
@@ -2228,56 +2354,28 @@ test_group9_stuck_then_changed(const char *base)
 								env_bypass_debounce_and_send(&env);
 							}
 							ol_queue_counts(env.queue, &w, &b);
-							CHECK(w == 0U && b == 1U);
+							CHECK(w == 0U);
+
+							/*
+							 * A content or a move the service accepted is found
+							 * done by the next try. A creation asks again, and
+							 * only a refused name lets it look for its own file.
+							 */
+							settled = (prior_state == 1 &&
+								   (op_kind != 0 || strcmp(word, "conflict") == 0)) ? 1 : 0;
+							CHECK(b == ((settled != 0) ? 0U : 1U));
 						}
 
 						/* Applies later_op (0=content, 1=rename, 2=move, 3=replaces, 4=remove). */
 						fixable = 0;
 						if (later_kind == 4) {
-							env_add_simple(&env, obj, CL_REMOVE, 0, NULL, NULL,
-								       cur_ver != NULL ? cur_ver : "",
+							env_add_simple(&env, obj, CL_REMOVE, 0, NULL, NULL, now_ver,
 								       NULL, NULL, NULL, 0, &seq);
 							fixable = 1;
 							cl_model_clear_faults(&model);
 						} else if (later_kind == 0) {
-							if (op_kind == 0) {
-								struct cl_copy cpy;
-								struct cl_ranges r;
-								struct cl_write as;
-								struct cl_write wr;
-								struct cl_store_result sres;
-								int cfd;
-								int shared;
-
-								cfd = -1;
-								shared = 0;
-								memset(&cpy, 0, sizeof(cpy));
-								CHECK(cl_store_new_copy(env.store, obj, "", 4ULL, &cfd, &cpy) == 0);
-								write_all_fd(cfd, "init", 4U);
-								(void)close(cfd);
-								memset(&r, 0, sizeof(r));
-								r.whole = 1U;
-								CHECK(cl_store_filled(env.store, obj, cpy.file, &r,
-										      "0000000000000000000000000000000000000000000000000000000000000000") == 0);
-								cl_ranges_clear(&r);
-								memset(&as, 0, sizeof(as));
-								as.file = cpy.file;
-								as.object = obj;
-								as.parent = p0;
-								as.name = n0;
-								as.modified = 220;
-								CHECK(cl_store_modify(env.store, &as, &wr) == 0);
-								cl_copy_clear(&cpy);
-								CHECK(cl_store_open_write(env.store, wr.file, &cfd, &shared) == 0);
-								CHECK(ftruncate(cfd, 0) == 0);
-								write_all_fd(cfd, "edit2", 5U);
-								(void)close(cfd);
-								CHECK(cl_store_finish(env.store, wr.file, 0, NULL, &sres) == 0);
-								cl_write_clear(&wr);
-							} else {
-								env_modify_and_finish(&env, obj, cur_ver != NULL ? cur_ver : "",
-										      NULL, p0, n0, "edit2", 5U, 220);
-							}
+							env_modify_and_finish(&env, obj, now_ver,
+									      NULL, p0, n0, "edit2", 5U, 220);
 							if (strcmp(word, "large") == 0 || strcmp(word, "stalled") == 0 ||
 							    strcmp(word, "failing") == 0 || strcmp(word, "conflict") == 0) {
 								cl_model_clear_faults(&model);
@@ -2305,10 +2403,11 @@ test_group9_stuck_then_changed(const char *base)
 							}
 						} else {
 							/* later_kind == 3: replaces (moving over a fresh target file). */
-							CHECK(cl_model_put_file(&model, "R1", "rep_x.txt", "rx", 2U, 100, rep_id) == 0);
+							(void)snprintf(rep_nm, sizeof(rep_nm), "rep_%s", nm);
+							CHECK(cl_model_put_file(&model, "R1", rep_nm, "rx", 2U, 100, rep_id) == 0);
 							env_sync_round(&env);
 							CHECK(cl_model_get_item(&model, rep_id, &mi) == 0);
-							env_add_simple(&env, obj, CL_MOVE, 0, "R1", "rep_x.txt", "",
+							env_add_simple(&env, obj, CL_MOVE, 0, "R1", rep_nm, "",
 								       NULL, rep_id, mi.version, 0, &seq);
 							free(mi.bytes);
 							if (strcmp(word, "name") == 0 || strcmp(word, "gone") == 0 ||
@@ -2318,6 +2417,17 @@ test_group9_stuck_then_changed(const char *base)
 								fixable = 1;
 							}
 						}
+
+						/*
+						 * A first try the service accepted has already done what
+						 * the fault refuses, so an operation that needs no second
+						 * such call gets through whatever the word.
+						 */
+						if (prior_state == 1 &&
+						    ((op_kind == 0 && later_kind != 4) ||
+						     (op_kind == 1 && later_kind >= 1 && later_kind <= 3) ||
+						     (op_kind == 2 && later_kind == 0)))
+							fixable = 1;
 
 						/* Advances clock and settles queue. */
 						{
@@ -2331,8 +2441,44 @@ test_group9_stuck_then_changed(const char *base)
 
 						ol_queue_counts(env.queue, &w, &b);
 						CHECK(w == 0U);
+						/*
+						 * A replacement joined into a creation keeps both files:
+						 * the target stays and ours takes a conflict name. One
+						 * queued after the creation replaces the target. The mount
+						 * saves over the target instead of joining.
+						 */
+						kept_both = 0;
+						if (op_kind == 0 && later_kind == 3 && fixable != 0 &&
+						    model_conflict_copies(&model) == conflicts_before + 1U) {
+							kept_both = 1;
+							conflicts_before++;
+						}
+						CHECK(model_conflict_copies(&model) == conflicts_before);
 						if (fixable != 0) {
+							const char *want;
+
 							CHECK(b == 0U);
+							want = (op_kind == 0) ? "init" : ((op_kind == 1) ? "edit1" : "base");
+							(void)snprintf(fixed_nm, sizeof(fixed_nm), "fixed_%s", nm);
+							if (later_kind == 0) {
+								check_model_file(&model, "R1", n0, "edit2");
+							} else if (later_kind == 1) {
+								check_model_file(&model, "R1", fixed_nm, want);
+								CHECK(cl_model_count_live(&model, "R1", nm) == 0U);
+							} else if (later_kind == 2) {
+								check_model_file(&model, sub_dir, n0, want);
+								CHECK(cl_model_count_live(&model, "R1", nm) == 0U);
+							} else if (later_kind == 3 && kept_both != 0) {
+								check_model_file(&model, "R1", rep_nm, "rx");
+								CHECK(cl_model_count_live(&model, "R1", nm) == 0U);
+								CHECK(cl_model_has_bytes(&model, "init", 4U) == 1);
+							} else if (later_kind == 3) {
+								check_model_file(&model, "R1", rep_nm, want);
+								CHECK(cl_model_count_live(&model, "R1", nm) == 0U);
+							} else {
+								CHECK(cl_model_count_live(&model, "R1", nm) == 0U);
+								CHECK(cl_model_count_live(&model, "R1", n0) == 0U);
+							}
 						} else {
 							struct ol_change bch;
 
@@ -2525,24 +2671,26 @@ test_group11_forked_killed(const char *base)
 	};
 	int ti;
 	int fcnt;
+	int k;
 
 	/* 11a: SIGKILL at every stop tag with 0..3 followers, then reopen & settle. */
 	for (ti = 0; ti < 8; ti++) {
 		for (fcnt = 0; fcnt <= 3; fcnt++) {
 			struct cl_model model;
 			struct test_env env;
+			struct cl_model_fault flt;
 			char sub[64];
 			char fid[128];
+			char rx_id[128];
 			struct cl_model_item mi;
 			char *ver;
+			char local0[64];
+			char local1[64];
 			pid_t pid;
 			int status;
 			size_t w;
 			size_t b;
-			int k;
-			char cname[256];
-			char expected_name[256];
-			int expected_removed;
+			uint64_t fseq;
 
 			if ((ti == 3 || ti == 4) && fcnt == 0)
 				continue;
@@ -2554,31 +2702,42 @@ test_group11_forked_killed(const char *base)
 			env_sync_round(&env);
 
 			CHECK(cl_model_put_file(&model, "R1", "fk.txt", "v0", 2U, 100, fid) == 0);
+			CHECK(cl_model_put_file(&model, "R1", "rx.txt", "rx", 2U, 100, rx_id) == 0);
 			env_sync_round(&env);
 			CHECK(cl_model_get_item(&model, fid, &mi) == 0);
 			ver = strdup(mi.version);
+			CHECK(ver != NULL);
 			free(mi.bytes);
+			quickxor_version("local-0", 7U, local0);
+			quickxor_version("local-1", 7U, local1);
 
-			/* Queues conflicting CONTENT plus 0..3 followers. */
+			/*
+			 * Queues the content and tries it once without an answer, so
+			 * that what follows waits behind it instead of joining it.
+			 */
+			memset(&flt, 0, sizeof(flt));
+			flt.op_filter = 2;
+			flt.kind = CL_MODEL_FAULT_CUT_BEFORE;
+			cl_model_add_fault(&model, &flt);
 			env_modify_and_finish(&env, fid, ver, NULL, "R1", "fk.txt", "local-0", 7U, 110);
-			cl_engine_conflict_name(env.acct, "fk.txt", 0, 1U, cname);
-			(void)snprintf(expected_name, sizeof(expected_name), "%s", cname);
-			expected_removed = 0;
-			for (k = 0; k < fcnt; k++) {
-				uint64_t fseq;
+			env_bypass_debounce_and_send(&env);
+			cl_model_clear_faults(&model);
 
-				if (k == 0) {
-					env_modify_and_finish(&env, fid, "v_f1", NULL, "R1", "fk.txt", "local-1", 7U, 120);
-				} else if (k == 1) {
-					(void)snprintf(expected_name, sizeof(expected_name), "fk_ren_%d.txt", ti);
-					env_add_simple(&env, fid, CL_MOVE, 0, "R1", expected_name, "", NULL, NULL, NULL, 0, &fseq);
-				} else {
-					env_add_simple(&env, fid, CL_REMOVE, 0, NULL, NULL, "v_f1", NULL, NULL, NULL, 0, &fseq);
-					expected_removed = 1;
-				}
+			/* 0..3 followers: a content, a save over rx.txt, a removal. */
+			if (fcnt >= 1)
+				env_modify_and_finish(&env, fid, local0, NULL, "R1", "fk.txt", "local-1", 7U, 120);
+			if (fcnt >= 2) {
+				CHECK(cl_model_get_item(&model, rx_id, &mi) == 0);
+				env_add_simple(&env, fid, CL_MOVE, 0, "R1", "rx.txt", "",
+					       NULL, rx_id, mi.version, 0, &fseq);
+				free(mi.bytes);
 			}
+			if (fcnt >= 3)
+				env_add_simple(&env, fid, CL_REMOVE, 0, NULL, NULL, local1, NULL, NULL, NULL, 0, &fseq);
+			ol_queue_counts(env.queue, &w, &b);
+			CHECK(w == (size_t)fcnt + 1U && b == 0U);
 
-			/* Remote updates fk.txt so local CONTENT conflicts and runs engine_fork. */
+			/* The service's fk.txt changes, so the content conflicts and forks. */
 			CHECK(cl_model_update_file(&model, fid, "remote-1", 8U, 105) == 0);
 			env_close(&env);
 
@@ -2598,24 +2757,25 @@ test_group11_forked_killed(const char *base)
 
 			/* Reopens in parent and settles cleanly. */
 			env_open(&env, base, sub, &model, 1, 0);
-			env_bypass_debounce_and_send(&env);
-			fake_clock_advance(10000LL);
-			env_bypass_debounce_and_send(&env);
+			for (k = 0; k < 6; k++) {
+				fake_clock_advance(600000LL);
+				env_bypass_debounce_and_send(&env);
+			}
 			ol_queue_counts(env.queue, &w, &b);
 			CHECK(w == 0U && b == 0U);
 
-			CHECK(cl_model_find_live(&model, "R1", "fk.txt", &mi) == 0);
-			CHECK(mi.len == 8U && memcmp(mi.bytes, "remote-1", 8U) == 0);
-			free(mi.bytes);
-			if (expected_removed == 0) {
-				const char *exp_body;
-
-				exp_body = (fcnt >= 1) ? "local-1" : "local-0";
-				CHECK(cl_model_find_live(&model, "R1", expected_name, &mi) == 0);
-				CHECK(mi.len == 7U && memcmp(mi.bytes, exp_body, 7U) == 0);
-				free(mi.bytes);
+			/* The service keeps its own change; ours is a second file. */
+			check_model_file(&model, "R1", "fk.txt", "remote-1");
+			if (fcnt <= 1) {
+				CHECK(model_conflict_copies(&model) == 1U);
+				CHECK(cl_model_has_bytes(&model, fcnt == 0 ? "local-0" : "local-1", 7U) == 1);
+				check_model_file(&model, "R1", "rx.txt", "rx");
+			} else if (fcnt == 2) {
+				CHECK(model_conflict_copies(&model) == 0U);
+				check_model_file(&model, "R1", "rx.txt", "local-1");
 			} else {
-				CHECK(cl_model_count_live(&model, "R1", expected_name) == 0U);
+				CHECK(model_conflict_copies(&model) == 0U);
+				CHECK(cl_model_count_live(&model, "R1", "rx.txt") == 0U);
 			}
 			free(ver);
 			env_close(&env);
@@ -2690,7 +2850,9 @@ test_group11_forked_killed(const char *base)
 			}
 			free(mi.bytes);
 
+			/* A change the failures blocked is tried again by itself later. */
 			fake_clock_advance(600000LL);
+			env_retry_blocked(&env);
 			env_bypass_debounce_and_send(&env);
 			ol_queue_counts(env.queue, &w, &b);
 			CHECK(w == 0U && b == 0U);
@@ -2706,77 +2868,111 @@ test_group11_forked_killed(const char *base)
 		}
 	}
 
-	/* 11c: forked_after_kill (object2 MAKE already finished, follower already done/discarded). */
+	/*
+	 * 11c: the fork stops after copying a follower and before discarding it;
+	 * the copy is then either sent (0) or discarded by the user (1) before the
+	 * fork is run again.
+	 */
 	{
-		struct cl_model model;
-		struct test_env env;
-		char fid[128];
-		struct cl_model_item mi;
-		struct ol_change qch;
-		uint64_t after;
-		uint64_t c1_seq;
-		uint64_t f_done_seq;
-		uint64_t f_disc_seq;
-		size_t w;
-		size_t b;
-		char cname[256];
+		int gone;
 
-		cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
-		model.now_wall = fake_wall_now;
-		env_open(&env, base, "g11_after", &model, 1, 0);
-		env_sync_round(&env);
+		for (gone = 0; gone < 2; gone++) {
+			struct cl_model model;
+			struct test_env env;
+			struct cl_model_fault flt;
+			char sub[64];
+			char fid[128];
+			char rx_id[128];
+			struct cl_model_item mi;
+			struct ol_change qch;
+			uint64_t after;
+			uint64_t copy_seq;
+			uint64_t seq;
+			char local0[64];
+			size_t w;
+			size_t b;
+			int k;
 
-		CHECK(cl_model_put_file(&model, "R1", "ak.txt", "v0", 2U, 100, fid) == 0);
-		env_sync_round(&env);
-		CHECK(cl_model_get_item(&model, fid, &mi) == 0);
+			(void)snprintf(sub, sizeof(sub), "g11_after_%d", gone);
+			cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
+			model.now_wall = fake_wall_now;
+			env_open(&env, base, sub, &model, 1, 0);
+			env_sync_round(&env);
 
-		/* Queues conflicting c1 plus two followers: f_done (content) and f_disc (rename). */
-		env_modify_and_finish(&env, fid, mi.version, NULL, "R1", "ak.txt", "ak-0", 4U, 110);
-		env_modify_and_finish(&env, fid, "v_ak0", NULL, "R1", "ak.txt", "ak-1", 4U, 120);
-		env_add_simple(&env, fid, CL_MOVE, 0, "R1", "ak_final.txt", "", NULL, NULL, NULL, 0, &f_disc_seq);
-		free(mi.bytes);
+			CHECK(cl_model_put_file(&model, "R1", "ak.txt", "v0", 2U, 100, fid) == 0);
+			CHECK(cl_model_put_file(&model, "R1", "rx.txt", "rx", 2U, 100, rx_id) == 0);
+			env_sync_round(&env);
+			CHECK(cl_model_get_item(&model, fid, &mi) == 0);
+			quickxor_version("local-0", 7U, local0);
 
-		CHECK(cl_model_update_file(&model, fid, "ak-rem", 6U, 105) == 0);
+			/* The content is tried once without an answer; the rest waits behind it. */
+			memset(&flt, 0, sizeof(flt));
+			flt.op_filter = 2;
+			flt.kind = CL_MODEL_FAULT_CUT_BEFORE;
+			cl_model_add_fault(&model, &flt);
+			env_modify_and_finish(&env, fid, mi.version, NULL, "R1", "ak.txt", "local-0", 7U, 110);
+			env_bypass_debounce_and_send(&env);
+			cl_model_clear_faults(&model);
+			free(mi.bytes);
+			if (gone == 0)
+				env_modify_and_finish(&env, fid, local0, NULL, "R1", "ak.txt", "local-1", 7U, 120);
+			CHECK(cl_model_get_item(&model, rx_id, &mi) == 0);
+			env_add_simple(&env, fid, CL_MOVE, 0, "R1", "rx.txt", "",
+				       NULL, rx_id, mi.version, 0, &seq);
+			free(mi.bytes);
 
-		/* Fails step 4 AFTER first follower (ak-1) is copied onto object2, before ak-1 is discarded. */
-		(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step4_discard_fail");
-		g_eng_fail_err = ENOSPC;
-		env_bypass_debounce_and_send(&env);
+			CHECK(cl_model_update_file(&model, fid, "ak-rem", 6U, 105) == 0);
 
-		/* Identifies c1_seq and the copied MAKE + copied ak-1 on new-<uuid2>. */
-		c1_seq = 0ULL;
-		f_done_seq = 0ULL;
-		after = 0ULL;
-		for (;;) {
-			memset(&qch, 0, sizeof(qch));
-			if (ol_queue_next(env.queue, NULL, after, &qch) != 0)
-				break;
-			after = qch.seq;
-			if (c1_seq == 0ULL && qch.op == CL_CONTENT)
-				c1_seq = qch.seq;
-			else if (strncmp(qch.object, "new-", 4U) == 0 && qch.op == CL_CONTENT)
-				f_done_seq = qch.seq;
-			ol_change_clear(&qch);
+			/* The discard of the first follower fails; a kept-back creation waits. */
+			(void)snprintf(g_eng_fail_tag, sizeof(g_eng_fail_tag), "fork_step4_discard_fail");
+			g_eng_fail_err = ENOSPC;
+			if (gone != 0) {
+				memset(&flt, 0, sizeof(flt));
+				flt.op_filter = 1;
+				flt.kind = CL_MODEL_FAULT_CUT_BEFORE;
+				cl_model_add_fault(&model, &flt);
+			}
+			env_bypass_debounce_and_send(&env);
+			cl_model_clear_faults(&model);
+
+			if (gone != 0) {
+				/* The user discards the copied rename before it is sent. */
+				copy_seq = 0ULL;
+				after = 0ULL;
+				for (;;) {
+					memset(&qch, 0, sizeof(qch));
+					if (ol_queue_next(env.queue, NULL, after, &qch) != 0)
+						break;
+					after = qch.seq;
+					if (strncmp(qch.object, "new-", 4U) == 0 && qch.op == CL_MOVE)
+						copy_seq = qch.seq;
+					ol_change_clear(&qch);
+				}
+				CHECK(copy_seq != 0ULL);
+				CHECK(ol_queue_discard(env.queue, copy_seq) == 0);
+				cl_account_lock(env.acct);
+				cl_account_unlock(env.acct);
+			}
+
+			for (k = 0; k < 4; k++) {
+				fake_clock_advance(600000LL);
+				env_bypass_debounce_and_send(&env);
+			}
+			ol_queue_counts(env.queue, &w, &b);
+			CHECK(w == 0U && b == 0U);
+			check_model_file(&model, "R1", "ak.txt", "ak-rem");
+			if (gone == 0) {
+				check_model_file(&model, "R1", "rx.txt", "local-1");
+				CHECK(model_conflict_copies(&model) == 0U);
+			} else {
+				check_model_file(&model, "R1", "rx.txt", "rx");
+				CHECK(model_conflict_copies(&model) == 1U);
+				CHECK(cl_model_has_bytes(&model, "local-0", 7U) == 1);
+			}
+
+			env_close(&env);
+			cl_model_destroy(&model);
 		}
-		CHECK(c1_seq != 0ULL && f_done_seq != 0ULL);
-
-		/* Runs queue so object2's MAKE and f_done finish on service before c1 retries! */
-		fake_clock_advance(600000LL);
-		env_bypass_debounce_and_send(&env);
-
-		/* Also discards f_disc on object2? No, f_disc wasn't moved yet; verify object2 became real id and retry completes! */
-		ol_queue_counts(env.queue, &w, &b);
-		CHECK(w == 0U && b == 0U);
-		CHECK(cl_model_find_live(&model, "R1", "ak.txt", &mi) == 0);
-		CHECK(mi.len == 6U && memcmp(mi.bytes, "ak-rem", 6U) == 0);
-		free(mi.bytes);
-		CHECK(cl_model_find_live(&model, "R1", "ak_final.txt", &mi) == 0);
-		CHECK(mi.len == 4U && memcmp(mi.bytes, "ak-1", 4U) == 0);
-		free(mi.bytes);
-		(void)cname;
-
-		env_close(&env);
-		cl_model_destroy(&model);
 	}
 
 	/* 11d: forked_while_open (open k/w during fork, closed afterwards). */
@@ -2794,7 +2990,6 @@ test_group11_forked_killed(const char *base)
 		int shared;
 		size_t w;
 		size_t b;
-		char cname[256];
 
 		cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
 		model.now_wall = fake_wall_now;
@@ -2832,7 +3027,8 @@ test_group11_forked_killed(const char *base)
 		/* Remote changes -> engine_fork splits first-edit AND moves wr to new-fork! */
 		CHECK(cl_model_update_file(&model, fid, "rem-open", 8U, 105) == 0);
 		env_bypass_debounce_and_send(&env);
-		CHECK(strncmp(env.open_objs[0], "new-", 4U) == 0);
+		/* The open file follows the fork, on to the identifier it gets there. */
+		CHECK(strcmp(env.open_objs[0], fid) != 0);
 
 		/* Now closes the open write -> goes to the forked conflict object! */
 		cfd = -1;
@@ -2846,14 +3042,57 @@ test_group11_forked_killed(const char *base)
 		env_bypass_debounce_and_send(&env);
 		ol_queue_counts(env.queue, &w, &b);
 		CHECK(w == 0U && b == 0U);
-		cl_engine_conflict_name(env.acct, "openfk.txt", 0, 1U, cname);
-		CHECK(cl_model_find_live(&model, "R1", cname, &mi) == 0);
+		check_model_file(&model, "R1", "openfk.txt", "rem-open");
+		CHECK(model_conflict_copies(&model) == 1U);
+		CHECK(cl_model_get_item(&model, env.open_objs[0], &mi) == 0);
+		CHECK(mi.trashed == 0);
 		CHECK(mi.len == 15U && memcmp(mi.bytes, "while-open-body", 15U) == 0);
 		free(mi.bytes);
 
 		env_close(&env);
 		cl_model_destroy(&model);
 	}
+}
+
+/*
+ * Makes a creation the service accepted without answering, and then fails to
+ * answer it until the queue blocks it.
+ */
+static void
+make_unsure_and_blocked(
+	struct test_env *env,
+	struct cl_model *model,
+	const char *object,
+	const char *name,
+	const char *bytes,
+	int64_t modified)
+{
+	struct cl_model_fault flt;
+	size_t w;
+	size_t b;
+	int k;
+
+	memset(&flt, 0, sizeof(flt));
+	flt.op_filter = 1;
+	flt.kind = CL_MODEL_FAULT_CUT_AFTER;
+	cl_model_add_fault(model, &flt);
+	env_create_and_finish(env, object, "R1", name, bytes, strlen(bytes), modified);
+	env_bypass_debounce_and_send(env);
+
+	memset(&flt, 0, sizeof(flt));
+	flt.op_filter = 1;
+	flt.kind = CL_MODEL_FAULT_OUTCOME;
+	flt.outcome_kind = OL_UNKNOWN;
+	flt.sticky = 1;
+	cl_model_add_fault(model, &flt);
+	for (k = 0; k < 4; k++) {
+		fake_clock_advance(600000LL);
+		env_bypass_debounce_and_send(env);
+	}
+	ol_queue_counts(env->queue, &w, &b);
+	CHECK(w == 0U && b == 1U);
+	CHECK(cl_model_count_live(model, "R1", name) == 1U);
+	cl_model_clear_faults(model);
 }
 
 /*
@@ -2865,43 +3104,22 @@ test_group12_made_unsure_removed(const char *base)
 {
 	struct cl_model model;
 	struct test_env env;
-	struct cl_model_fault flt;
 	struct cl_model_item mi;
 	char fid[128];
+	char ver[64];
 	uint64_t seq;
 	size_t w;
 	size_t b;
-	int k;
 
 	cl_model_init(&model, 'q', 1, 0, CL_NAMES_ONEDRIVE);
 	model.now_wall = fake_wall_now;
 	env_open(&env, base, "g12", &model, 1, 0);
 	env_sync_round(&env);
 
-	/* 12a: MAKE cut_after -> 5x UNKNOWN -> blocked("failing") -> REMOVE -> binned & discarded. */
-	memset(&flt, 0, sizeof(flt));
-	flt.op_filter = 1;
-	flt.kind = CL_MODEL_FAULT_CUT_AFTER;
-	cl_model_add_fault(&model, &flt);
-	env_create_and_finish(&env, "new-mu1", "R1", "unsure_rm.txt", "mu1", 3U, 100);
-	env_bypass_debounce_and_send(&env);
-
-	/* 4 more failures block it with "failing" while unsure = 1. */
-	memset(&flt, 0, sizeof(flt));
-	flt.op_filter = 2;
-	flt.kind = CL_MODEL_FAULT_OUTCOME;
-	flt.outcome_kind = OL_UNKNOWN;
-	flt.sticky = 1;
-	cl_model_add_fault(&model, &flt);
-	for (k = 0; k < 4; k++) {
-		fake_clock_advance(600000LL);
-		env_bypass_debounce_and_send(&env);
-	}
-	ol_queue_counts(env.queue, &w, &b);
-	CHECK(w == 0U && b == 1U);
-	cl_model_clear_faults(&model);
-
-	env_add_simple(&env, "new-mu1", CL_REMOVE, 0, NULL, NULL, "", NULL, NULL, NULL, 0, &seq);
+	/* 12a: the service accepted the creation, the queue gave up on it, the user removes it. */
+	make_unsure_and_blocked(&env, &model, "new-mu1", "unsure_rm.txt", "mu1", 100);
+	quickxor_version("mu1", 3U, ver);
+	env_add_simple(&env, "new-mu1", CL_REMOVE, 0, NULL, NULL, ver, NULL, NULL, NULL, 0, &seq);
 	env_bypass_debounce_and_send(&env);
 	ol_queue_counts(env.queue, &w, &b);
 	CHECK(w == 0U && b == 0U);
@@ -2909,47 +3127,62 @@ test_group12_made_unsure_removed(const char *base)
 	env_sync_round(&env);
 	CHECK(cl_model_count_live(&model, "R1", "unsure_rm.txt") == 0U);
 
-	/* Recreate same name (diff content) -> stays at original name with 0 conflicts. */
+	/* Recreating the name with other bytes keeps the name, with no conflict copy. */
 	env_create_and_finish(&env, "new-mu2", "R1", "unsure_rm.txt", "mu2-diff", 8U, 200);
 	env_bypass_debounce_and_send(&env);
 	ol_queue_counts(env.queue, &w, &b);
 	CHECK(w == 0U && b == 0U);
-	CHECK(cl_model_count_live(&model, "R1", "unsure_rm.txt") == 1U);
-	CHECK(cl_model_find_live(&model, "R1", "unsure_rm.txt", &mi) == 0);
-	CHECK(mi.len == 8U && memcmp(mi.bytes, "mu2-diff", 8U) == 0);
-	free(mi.bytes);
+	check_model_file(&model, "R1", "unsure_rm.txt", "mu2-diff");
+	CHECK(model_conflict_copies(&model) == 0U);
 
-	/* 12b: MAKE cut_after -> blocked -> replaced by existing service file (replaces). */
-	CHECK(cl_model_put_file(&model, "R1", "rep_holder.txt", "from-service", 12U, 250, fid) == 0);
-	env_sync_round(&env);
-
-	memset(&flt, 0, sizeof(flt));
-	flt.op_filter = 1;
-	flt.kind = CL_MODEL_FAULT_CUT_AFTER;
-	cl_model_add_fault(&model, &flt);
-	env_create_and_finish(&env, "new-mu3", "R1", "unsure_rep.txt", "mu3", 3U, 300);
-	env_bypass_debounce_and_send(&env);
-
-	memset(&flt, 0, sizeof(flt));
-	flt.op_filter = 2;
-	flt.kind = CL_MODEL_FAULT_OUTCOME;
-	flt.outcome_kind = OL_UNKNOWN;
-	flt.sticky = 1;
-	cl_model_add_fault(&model, &flt);
-	for (k = 0; k < 4; k++) {
-		fake_clock_advance(600000LL);
-		env_bypass_debounce_and_send(&env);
-	}
-	cl_model_clear_faults(&model);
-
-	env_add_simple(&env, fid, CL_MOVE, 0, "R1", "unsure_rep.txt", "", NULL, "new-mu3", "", 0, &seq);
+	/* So does recreating it with the same bytes. */
+	make_unsure_and_blocked(&env, &model, "new-mu4", "unsure_same.txt", "mu4", 260);
+	quickxor_version("mu4", 3U, ver);
+	env_add_simple(&env, "new-mu4", CL_REMOVE, 0, NULL, NULL, ver, NULL, NULL, NULL, 0, &seq);
+	env_create_and_finish(&env, "new-mu5", "R1", "unsure_same.txt", "mu4", 3U, 260);
 	env_bypass_debounce_and_send(&env);
 	ol_queue_counts(env.queue, &w, &b);
 	CHECK(w == 0U && b == 0U);
-	CHECK(cl_model_count_live(&model, "R1", "unsure_rep.txt") == 1U);
-	CHECK(cl_model_find_live(&model, "R1", "unsure_rep.txt", &mi) == 0);
-	CHECK(mi.len == 12U && memcmp(mi.bytes, "from-service", 12U) == 0);
-	free(mi.bytes);
+	check_model_file(&model, "R1", "unsure_same.txt", "mu4");
+	CHECK(model_conflict_copies(&model) == 0U);
+
+	/* 12b: the same, but a file of the service is moved over the blocked creation. */
+	CHECK(cl_model_put_file(&model, "R1", "rep_holder.txt", "from-service", 12U, 250, fid) == 0);
+	env_sync_round(&env);
+	make_unsure_and_blocked(&env, &model, "new-mu3", "unsure_rep.txt", "mu3", 300);
+	quickxor_version("mu3", 3U, ver);
+	env_add_simple(&env, fid, CL_MOVE, 0, "R1", "unsure_rep.txt", "", NULL, "new-mu3", ver, 0, &seq);
+	env_bypass_debounce_and_send(&env);
+	ol_queue_counts(env.queue, &w, &b);
+	CHECK(w == 0U && b == 0U);
+	check_model_file(&model, "R1", "unsure_rep.txt", "from-service");
+	CHECK(cl_model_count_live(&model, "R1", "rep_holder.txt") == 0U);
+	CHECK(model_conflict_copies(&model) == 0U);
+
+	/* 12c: a bin that fails keeps the creation, and a later round bins and drops it. */
+	make_unsure_and_blocked(&env, &model, "new-mu6", "unsure_bin.txt", "mu6", 400);
+	{
+		struct cl_model_fault flt;
+
+		memset(&flt, 0, sizeof(flt));
+		flt.op_filter = 4;
+		flt.kind = CL_MODEL_FAULT_OUTCOME;
+		flt.outcome_kind = OL_UNKNOWN;
+		flt.sticky = 1;
+		cl_model_add_fault(&model, &flt);
+	}
+	quickxor_version("mu6", 3U, ver);
+	env_add_simple(&env, "new-mu6", CL_REMOVE, 0, NULL, NULL, ver, NULL, NULL, NULL, 0, &seq);
+	env_bypass_debounce_and_send(&env);
+	CHECK(cl_model_count_live(&model, "R1", "unsure_bin.txt") == 1U);
+	ol_queue_counts(env.queue, &w, &b);
+	CHECK(b == 1U);
+	cl_model_clear_faults(&model);
+	env_bypass_debounce_and_send(&env);
+	ol_queue_counts(env.queue, &w, &b);
+	CHECK(w == 0U && b == 0U);
+	CHECK(cl_model_count_live(&model, "R1", "unsure_bin.txt") == 0U);
+	CHECK(cl_model_find_live(&model, "R1", "unsure_bin.txt", &mi) == ENOENT);
 
 	env_close(&env);
 	cl_model_destroy(&model);
