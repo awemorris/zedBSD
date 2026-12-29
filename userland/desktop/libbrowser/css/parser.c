@@ -193,7 +193,7 @@ static const struct parser_pseudo_element_name parser_pseudo_elements[] = {
 	{ "grammar-error", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "spelling-error", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "target-text", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
-	{ "highlight", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_FUNCTION, PARSER_AFTER_NONE },
+	{ "highlight", CSS_PSEUDO_ELEMENT_HIGHLIGHT, PARSER_FORM_FUNCTION, PARSER_AFTER_NONE },
 	{ "picker", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_FUNCTION, PARSER_AFTER_PICKER },
 	{ "picker-icon", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
 	{ "checkmark", CSS_PSEUDO_ELEMENT_OTHER, PARSER_FORM_NAME, PARSER_AFTER_NONE },
@@ -4209,6 +4209,18 @@ parser_compound(
 					return error;
 				compound->pseudo_element = simple->pseudo;
 				*specificity += 1U;
+
+				/* A highlight's name, the argument before the closing parenthesis. */
+				if (simple->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT) {
+					size_t at;
+
+					at = *index - 1U;
+					while (at > 0 && tokens[at].type == CSS_TOKEN_WHITESPACE)
+						at--;
+					compound->pseudo_name = parser_atom(heap, &tokens[at], 0);
+					if (compound->pseudo_name == NULL)
+						return ENOMEM;
+				}
 
 				/* A view transition one reads its name; a functional pseudo-element's other arguments are skipped. */
 				if (simple->pseudo >= CSS_PSEUDO_ELEMENT_VT_ROOT && simple->pseudo <= CSS_PSEUDO_ELEMENT_VT_NEW) {

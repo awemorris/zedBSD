@@ -151,6 +151,7 @@ static int style_context_control_validity(void *argument, struct dom_element *el
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
 static int style_context_compute_work(void *argument);
+static int style_context_highlight(struct style_context_args *args);
 static void style_context_sync(struct bind_window *window, struct bind_style_context *context, const char **why);
 static void style_context_sync_trees(struct style_context_gathering *gathering, const char **why);
 static int style_context_gather(struct style_context_gathering *gathering);
@@ -1389,6 +1390,10 @@ style_context_compute_work(
 	if (args->pseudo == CSS_PSEUDO_ELEMENT_NONE || parent == NULL)
 		return 0;
 
+	/* A highlight inherits from the same highlight of the elements above. */
+	if (args->pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+		return style_context_highlight(args);
+
 	/* The pseudo-element's style inherits from the element's, which the loop left in inherited. */
 	ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, 0U);
 	lookups = css_engine_container_lookups(args->engine);
@@ -1406,6 +1411,38 @@ style_context_compute_work(
 
 	/* Succeeded: the pseudo-element's style. */
 	return 0;
+}
+
+/* Computes the style of a ::highlight() of the last ancestor (the element), inheriting from the same highlight of those above. */
+static int
+style_context_highlight(
+	struct style_context_args *args)
+{
+	struct css_style *chain;
+	struct dom_element *ancestor;
+	const struct css_style *parent;
+	size_t index;
+	int error;
+
+	/* The element's style of each level, and the highlight above it. */
+	chain = malloc(3U * sizeof(*chain));
+	if (chain == NULL)
+		return ENOMEM;
+	parent = NULL;
+	error = 0;
+	for (index = args->ancestors->count; error == 0 && index != 0; index--) {
+		ancestor = *(struct dom_element **)wb_vector_at(args->ancestors, index - 1U);
+		error = css_engine_compute(args->engine, ancestor, parent, &chain[0]);
+		if (error != 0)
+			break;
+		chain[1] = chain[0];
+		parent = &chain[1];
+		error = css_engine_compute_highlight(args->engine, ancestor, args->name, &chain[0], index == args->ancestors->count ? NULL : &chain[2], args->style);
+		if (error == 0)
+			chain[2] = *args->style;
+	}
+	free(chain);
+	return error;
 }
 
 /*

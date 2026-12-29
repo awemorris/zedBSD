@@ -32,11 +32,15 @@ struct transition_pseudo_args {
 	int siblings;
 	int count;
 	const struct css_style *parent;
+	/* The highlight of the element above (transition_highlight_work, when count is nonzero). */
+	const struct css_style *above;
 	struct css_style *style;
 };
 
 static void transition_end(struct page *page);
 static int transition_pseudo_work(void *argument);
+static int transition_highlight_work(void *argument);
+static int transition_highlight_style(struct page *page, struct dom_element *element, const struct vm_string *name, struct css_style *style);
 static int transition_vt_work(void *argument);
 static int transition_pseudo(struct page *page, struct dom_element *element, int pseudo, const struct css_style *parent, struct css_style *style);
 
@@ -450,6 +454,8 @@ page_vt_pseudo_style(
 		free(chain);
 		return error;
 	}
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+		return transition_highlight_style(page, element, name, style);
 	if (element != (struct dom_element *)page->document->node.first_child && element->node.parent != &page->document->node)
 		return ENOENT;
 	chain = malloc(5U * sizeof(*chain));
@@ -608,6 +614,85 @@ transition_pseudo_work(
 	/* The cascade of the pseudo-element. */
 	args = argument;
 	error = css_engine_compute_pseudo(args->page->css, args->element, args->pseudo, args->parent, args->style);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style. */
+	return 0;
+}
+
+/*
+ * Computes the style of an element's ::highlight() of a name, which inherits from the same highlight of the elements above it:
+ * each of them from the outermost down, on the flat tree.  0, ENOENT for an element outside the document, or ENOMEM.
+ */
+static int
+transition_highlight_style(
+	struct page *page,
+	struct dom_element *element,
+	const struct vm_string *name,
+	struct css_style *style)
+{
+	struct transition_pseudo_args args;
+	struct css_style *chain;
+	struct dom_element *ancestor;
+	struct dom_node *walk;
+	struct wb_vector ancestors;
+	size_t index;
+	int error;
+
+	/* The element and the elements above it, the nearest first. */
+	wb_vector_init(&ancestors, sizeof(struct dom_element *));
+	error = 0;
+	for (walk = &element->node; error == 0 && walk != NULL && walk->type != DOM_DOCUMENT; walk = dom_flat_parent_assigned(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		ancestor = (struct dom_element *)walk;
+		error = wb_vector_push(&ancestors, &ancestor);
+	}
+	if (error == 0 && walk != &page->document->node)
+		error = ENOENT;
+
+	/* The element's style, and the highlight of the element above, which each level inherits from. */
+	chain = NULL;
+	if (error == 0) {
+		chain = malloc(2U * sizeof(*chain));
+		if (chain == NULL)
+			error = ENOMEM;
+	}
+
+	/* From the outermost down; the last one computed is the element's. */
+	memset(&args, 0, sizeof(args));
+	args.page = page;
+	args.name = name;
+	args.style = style;
+	for (index = ancestors.count; error == 0 && index != 0; index--) {
+		ancestor = *(struct dom_element **)wb_vector_at(&ancestors, index - 1U);
+		error = page_cascaded_style(page, ancestor, &chain[0]);
+		if (error != 0)
+			break;
+		args.element = ancestor;
+		args.parent = &chain[0];
+		args.count = index == ancestors.count ? 0 : 1;
+		args.above = &chain[1];
+		error = page_lend(page, transition_highlight_work, &args);
+		if (error == 0)
+			chain[1] = *style;
+	}
+	free(chain);
+	wb_vector_release(&ancestors);
+	return error;
+}
+
+/* Computes a highlight's style of one element (a work lent by transition_highlight_style). */
+static int
+transition_highlight_work(
+	void *argument)
+{
+	struct transition_pseudo_args *args;
+	int error;
+
+	args = argument;
+	error = css_engine_compute_highlight(args->page->css, args->element, args->name, args->parent, args->count != 0 ? args->above : NULL, args->style);
 	if (error != 0)
 		return error;
 

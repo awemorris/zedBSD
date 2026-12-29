@@ -694,6 +694,9 @@ struct cascade_work {
 	uint32_t pseudo_rules_seen;
 	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
 	const struct vm_string *vt_name;
+	/* The highlight being styled, and what its rules gave it (CSS_HIGHLIGHT_*). */
+	const struct vm_string *highlight_name;
+	uint32_t highlight_declared;
 	const struct vm_string *vt_classes[4];
 	int vt_class_count;
 	int vt_names;
@@ -1646,6 +1649,7 @@ static int cascade_style_same_but_custom(const struct css_style *kept, const str
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
+static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -6928,6 +6932,136 @@ css_engine_compute_pseudo(
 	return 0;
 }
 
+/*
+ * Keeps of the declarations that match a highlight those of the properties it takes (CSS Pseudo-Elements 4 3.4), and notes what
+ * they give it.
+ */
+static void
+cascade_highlight_filter(
+	struct css_engine *engine,
+	struct wb_vector *list)
+{
+	struct cascade_match *matches;
+	const struct css_declaration *declaration;
+	uint32_t taken;
+	size_t index;
+	size_t kept;
+	int property;
+
+	matches = list->items;
+	kept = 0;
+	engine->work.highlight_declared = 0;
+	for (index = 0; index < list->count; index++) {
+		declaration = matches[index].declaration;
+		property = declaration->property == CSS_PROP_PENDING ? declaration->pending_property : declaration->property;
+		switch (property) {
+		case CSS_PROP_CUSTOM:
+			taken = 0;
+			break;
+		case CSS_PROP_COLOR:
+			taken = CSS_HIGHLIGHT_COLOR;
+			break;
+		case CSS_PROP_BACKGROUND_COLOR:
+			taken = CSS_HIGHLIGHT_BACKGROUND;
+			break;
+		case CSS_PROP_TEXT_DECORATION_LINE:
+		case CSS_PROP_TEXT_DECORATION_STYLE:
+		case CSS_PROP_TEXT_DECORATION_SKIP_INK:
+		case CSS_PROP_TEXT_DECORATION_COLOR:
+		case CSS_PROP_TEXT_DECORATION_THICKNESS:
+		case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+			taken = CSS_HIGHLIGHT_DECORATION;
+			break;
+		case CSS_PROP_TEXT_SHADOW:
+			taken = CSS_HIGHLIGHT_SHADOW;
+			break;
+		case CSS_PROP_TEXT_STROKE_WIDTH:
+		case CSS_PROP_TEXT_STROKE_COLOR:
+		case CSS_PROP_STROKE:
+		case CSS_PROP_STROKE_WIDTH:
+			taken = CSS_HIGHLIGHT_STROKE;
+			break;
+		case CSS_PROP_TEXT_FILL_COLOR:
+		case CSS_PROP_FILL:
+			taken = CSS_HIGHLIGHT_FILL;
+			break;
+		default:
+			continue;
+		}
+		engine->work.highlight_declared |= taken;
+		matches[kept++] = matches[index];
+	}
+	list->count = kept;
+}
+
+/* Computes the style of an element's ::highlight() of a name (css.h). */
+int
+css_engine_compute_highlight(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct vm_string *name,
+	const struct css_style *element_style,
+	const struct css_style *parent_highlight,
+	struct css_style *style)
+{
+	struct css_style *from;
+	uint32_t above;
+	int error;
+
+	assert(!cascade_compute_forbidden);
+
+	/* What it inherits from: the element's values, but the paint over the text from the highlight above. */
+	from = malloc(sizeof(*from));
+	if (from == NULL)
+		return ENOMEM;
+	*from = *element_style;
+	from->text_shadow_count = 0;
+	from->text_fill_set = 0;
+	from->text_stroke_set = 0;
+	from->text_stroke_width = 0;
+	above = 0;
+	if (parent_highlight != NULL) {
+		above = parent_highlight->highlight_declared;
+		if ((above & CSS_HIGHLIGHT_COLOR) != 0) {
+			from->color = parent_highlight->color;
+			from->color_target = parent_highlight->color_target;
+			from->paint_color = parent_highlight->paint_color;
+		}
+		memcpy(from->text_shadows, parent_highlight->text_shadows, sizeof(from->text_shadows));
+		from->text_shadow_count = parent_highlight->text_shadow_count;
+		from->text_stroke_width = parent_highlight->text_stroke_width;
+		from->text_stroke_color = parent_highlight->text_stroke_color;
+		from->text_stroke_set = parent_highlight->text_stroke_set;
+		from->text_fill_color = parent_highlight->text_fill_color;
+		from->text_fill_set = parent_highlight->text_fill_set;
+	}
+
+	/* The cascade of the highlight of the name. */
+	engine->work.highlight_name = name;
+	engine->work.highlight_declared = 0;
+	error = css_engine_compute_pseudo(engine, element, CSS_PSEUDO_ELEMENT_HIGHLIGHT, from, style);
+	engine->work.highlight_name = NULL;
+	free(from);
+	if (error != 0)
+		return error;
+
+	/* The background and the decorations, which the ordinary cascade does not inherit, come from the highlight above too. */
+	if (parent_highlight != NULL) {
+		if ((above & CSS_HIGHLIGHT_BACKGROUND) != 0 && (engine->work.highlight_declared & CSS_HIGHLIGHT_BACKGROUND) == 0)
+			style->background_color = parent_highlight->background_color;
+		if ((above & CSS_HIGHLIGHT_DECORATION) != 0 && (engine->work.highlight_declared & CSS_HIGHLIGHT_DECORATION) == 0) {
+			style->text_decoration_line = parent_highlight->text_decoration_line;
+			style->text_decoration_style = parent_highlight->text_decoration_style;
+			style->text_decoration_color = parent_highlight->text_decoration_color;
+			style->text_decoration_current_color = parent_highlight->text_decoration_current_color;
+			style->text_decoration_thickness_kind = parent_highlight->text_decoration_thickness_kind;
+			style->text_decoration_thickness = parent_highlight->text_decoration_thickness;
+		}
+	}
+	style->highlight_declared = engine->work.highlight_declared | above;
+	return 0;
+}
+
 /* Tells the engine that the layout made no box of an element's pseudo-element: its transitions and animations end, and no box takes a value of the element's through it. */
 void
 css_engine_forget_pseudo(
@@ -7959,6 +8093,10 @@ cascade_compute(
 		wb_arena_release(&scratch);
 		return error;
 	}
+
+	/* A highlight takes only the properties that paint over the text. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+		cascade_highlight_filter(engine, &list);
 
 	/* Sorts them into cascade order (an empty list has no storage to sort). */
 	matches = list.items;
@@ -17866,7 +18004,7 @@ cascade_candidate_matches(
 	}
 
 	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
-	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER || pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
 		return 0;
 
 	/* Only a slider has a thumb and a track: a rule for any element's must not mark the others. */
@@ -18152,6 +18290,12 @@ cascade_compound_matches(
 		if (!matches)
 			return 0;
 	}
+
+	/* A highlight's rule is for the highlight of its name alone. */
+	if (compound->pseudo_element == CSS_PSEUDO_ELEMENT_HIGHLIGHT &&
+	    (engine->work.highlight_name == NULL || compound->pseudo_name == NULL ||
+	     !vm_string_equal(compound->pseudo_name, engine->work.highlight_name)))
+		return 0;
 
 	/* A view transition pseudo-element's name and classes, while one is styled. */
 	if (engine->work.vt_names && compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT) {
