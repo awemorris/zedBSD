@@ -129,6 +129,10 @@ struct ac_job_outcome {
 
 /*
  * Per-store job table owning all running and queued refresh jobs.
+ *
+ * launching is 1 while an outer launch_queued pass is active; any nested
+ * launch_queued call sets launch_again and returns so the outer pass rescans
+ * from head without holding pointers across job_launch.
  */
 struct ac_jobs {
 	struct ac_refresh_job *head;
@@ -137,6 +141,8 @@ struct ac_jobs {
 	size_t polled_count;
 	uint32_t next_serial;
 	int channel_busy;
+	int launching;
+	int launch_again;
 };
 
 static struct ac_jobs *jobs_ensure(struct ac_store *store);
@@ -1365,35 +1371,66 @@ launch_queued(
 {
 	struct ac_jobs *jobs;
 	struct ac_refresh_job *job;
-	struct ac_refresh_job *next;
 	unsigned running_total;
 	unsigned running_uid;
+	int launched;
 
 	/* Nothing to start when no jobs exist. */
 	jobs = store->jobs;
 	if (jobs == NULL)
 		return;
+
+	/* Defers nested launches to the active pass so no job pointer is kept across job_launch. */
+	if (jobs->launching != 0) {
+		jobs->launch_again = 1;
+		return;
+	}
+
+	/*
+	 * Marks a launch pass in progress so re-entrant calls from retry_waiters
+	 * only request another scan, and clears any earlier channel backpressure.
+	 */
+	jobs->launching = 1;
 	jobs->channel_busy = 0;
 
-	/* Scans queued jobs; launching a stale job may unlink it, so save next first. */
-	job = jobs->head;
-	while (job != NULL) {
-		next = job->next;
-		if (job->state != AC_JOB_QUEUED) {
-			job = next;
-			continue;
-		}
+	/* Scans from the head after every launch attempt until nothing eligible remains. */
+	for (;;) {
+		/* Clears any pending re-scan mark before inspecting the queue from its head. */
+		jobs->launch_again = 0;
+		launched = 0;
+
+		/* Stops immediately once all global worker slots are occupied. */
 		running_total = count_running_total(jobs);
 		if (running_total >= AC_JOBS_MAX)
 			break;
-		running_uid = count_running_uid(jobs, job->uid);
-		if (running_uid < AC_JOBS_USER_MAX) {
-			job_launch(store, job);
-			if (jobs->channel_busy != 0)
+
+		/* Picks the first queued job whose user has a free worker slot. */
+		for (job = jobs->head; job != NULL; job = job->next) {
+			/* Running jobs already hold a worker slot. */
+			if (job->state != AC_JOB_QUEUED)
+				continue;
+
+			/* Launches the earliest eligible queued job and restarts from head afterwards. */
+			running_uid = count_running_uid(jobs, job->uid);
+			if (running_uid < AC_JOBS_USER_MAX) {
+				job_launch(store, job);
+				launched = 1;
 				break;
+			}
 		}
-		job = next;
+
+		/* Yields to the poll loop while the worker channel refuses new descriptors. */
+		if (jobs->channel_busy != 0)
+			break;
+
+		/* Finishes when a complete scan found no eligible job and no nested call asked to rescan. */
+		if (launched == 0 && jobs->launch_again == 0)
+			break;
 	}
+
+	/* Clears the active launch marks before returning to the caller. */
+	jobs->launch_again = 0;
+	jobs->launching = 0;
 }
 
 /* Decodes a checked ACP_OP_JOB_RESULT body into outcome; 0 or EPROTO. */
