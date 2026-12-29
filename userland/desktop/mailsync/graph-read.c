@@ -12,7 +12,9 @@
  * The first listing asks for the messages of the last ninety days; after it
  * the service tells only what changed among them.  The boundary of those
  * days is kept in the table, under k/older/<stream>, so that later rounds
- * mean the same messages.
+ * mean the same messages.  Older messages are followed by asking for the
+ * newest fifty of the folder, after the first listing and then every half
+ * hour.
  */
 
 #include "userland/desktop/mailsync/graph.h"
@@ -36,6 +38,10 @@
 /* How far back the first listing goes. */
 #define MG_FIRST_AGE		(90LL * 24LL * 3600LL)
 
+/* How long a look at the old ones serves, and how many of the newest it asks for. */
+#define MG_CHECK_AGE		1800LL
+#define MG_OLDER_TOP		50U
+
 /* What one page holds while it is put together. */
 struct mg_reading {
 	struct mail_line *line;
@@ -56,7 +62,11 @@ static struct ol_item *reading_append(struct mg_reading *reading, const char *id
 static void reading_clear(struct mg_reading *reading);
 static int element_base(struct mg_reading *reading, const char *key, const struct ol_item *entry, struct mb_item *item, int *have);
 static int element_fetch(struct mg_reading *reading, const char *id, struct mb_item *item, struct ol_outcome *outcome);
-static int element_take(struct mg_reading *reading, struct mj_value *element, struct ol_outcome *outcome);
+static int element_take(struct mg_reading *reading, struct mj_value *element, int keep, struct ol_outcome *outcome);
+static int listing_has(const struct mj_value *value, const char *id);
+static int older_gone(struct mg_reading *reading, const struct mj_value *listing, int64_t before, size_t total, int64_t oldest);
+static int older_check(struct mg_reading *reading, int64_t before, int compare_table, struct ol_outcome *outcome);
+static void reading_cut(struct mg_reading *reading, size_t count);
 
 /*
  * Fetches one page of a folder's messages (struct mail_remote's page, as
@@ -86,14 +96,18 @@ mg_page(
 	char *delta;
 	int64_t before;
 	int64_t checked;
+	int64_t looked;
+	size_t listed;
 	unsigned flags;
 	unsigned kind;
+	unsigned skipped;
 	int first;
+	int compare_table;
+	int save;
 	int status;
 	int error;
 
 	/* Nothing is held yet. */
-	(void)whole;
 	memset(page, 0, sizeof(*page));
 	memset(outcome, 0, sizeof(*outcome));
 	memset(&reading, 0, sizeof(reading));
@@ -158,13 +172,36 @@ mg_page(
 
 	/* Each element becomes an item of the page. */
 	for (element = value->child; element != NULL; element = element->next) {
-		status = element_take(&reading, element, outcome);
+		status = element_take(&reading, element, 0, outcome);
 		if (status != 0)
 			goto failed;
 	}
 
-	/* The boundary goes into the same commit as the first page's items. */
-	if (first) {
+	/*
+	 * The round's last page also looks at the old ones: after a whole
+	 * reading, and else when the last look is half an hour old.  A look
+	 * that fails in a round of changes waits for the next one.
+	 */
+	save = first;
+	looked = ol_time_read(checked, reading.now);
+	if (delta != NULL && (whole || reading.now - looked >= MG_CHECK_AGE)) {
+		listed = reading.count;
+		skipped = reading.skipped;
+		compare_table = !first && !whole;
+		status = older_check(&reading, before, compare_table, outcome);
+		if (status == 0) {
+			checked = reading.now;
+			save = 1;
+		} else if (whole || first || outcome->kind == OL_FAILED) {
+			goto failed;
+		} else {
+			reading_cut(&reading, listed);
+			reading.skipped = skipped;
+		}
+	}
+
+	/* The boundary goes into the same commit as the page's items. */
+	if (save) {
 		error = ol_batch_new(&batch);
 		if (error == 0)
 			error = older_save(batch, folder->stream, before, checked);
@@ -396,16 +433,23 @@ static void
 reading_clear(
 	struct mg_reading *reading)
 {
-	size_t at;
-
-	for (at = 0U; at < reading->count; at++) {
-		free(reading->items[at].id);
-		free(reading->items[at].value);
-	}
+	reading_cut(reading, 0U);
 	free(reading->items);
 	reading->items = NULL;
-	reading->count = 0U;
 	reading->room = 0U;
+}
+
+/* Releases the items added after the first count. */
+static void
+reading_cut(
+	struct mg_reading *reading,
+	size_t count)
+{
+	while (reading->count > count) {
+		reading->count--;
+		free(reading->items[reading->count].id);
+		free(reading->items[reading->count].value);
+	}
 }
 
 /*
@@ -511,13 +555,15 @@ element_fetch(
 }
 
 /*
- * Takes one element of a page into the page's items.  0: go on, whether it
- * was taken or passed over; -1: the page fails and outcome tells how.
+ * Takes one element of a page into the page's items; keep leaves an item the
+ * page has already.  0: go on, whether it was taken or passed over; -1: the
+ * page fails and outcome tells how.
  */
 static int
 element_take(
 	struct mg_reading *reading,
 	struct mj_value *element,
+	int keep,
 	struct ol_outcome *outcome)
 {
 	char key[MB_KEY_ROOM];
@@ -549,8 +595,12 @@ element_take(
 		return -1;
 	}
 
-	/* A removed message leaves the folder. */
+	/* An element of the newest leaves what the page holds already. */
 	entry = reading_find(reading, id);
+	if (keep && entry != NULL)
+		return 0;
+
+	/* A removed message leaves the folder. */
 	if (removed) {
 		if (entry == NULL)
 			entry = reading_append(reading, id);
@@ -625,4 +675,179 @@ failed:
 	mb_item_clear(&item);
 	page_end(outcome, OL_FAILED);
 	return -1;
+}
+
+/* Tells whether a listing names the message of an id. */
+static int
+listing_has(
+	const struct mj_value *value,
+	const char *id)
+{
+	struct mj_value *element;
+	const char *listed;
+	int removed;
+	int compare;
+	int error;
+
+	for (element = value->child; element != NULL; element = element->next) {
+		error = mg_message_id(element, &listed, &removed);
+		if (error != 0)
+			continue;
+		compare = strcmp(listed, id);
+		if (compare == 0)
+			return 1;
+	}
+
+	/* Succeeded: it is not there. */
+	return 0;
+}
+
+/*
+ * Marks gone the table's old messages that a listing of the newest does not
+ * name.  A message older than the oldest of a full listing was only pushed
+ * out of it, and stays.
+ */
+static int
+older_gone(
+	struct mg_reading *reading,
+	const struct mj_value *listing,
+	int64_t before,
+	size_t total,
+	int64_t oldest)
+{
+	char prefix[MB_STREAM_ROOM + 3];
+	char key[OL_DB_KEY_MAX + 1U];
+	char previous[OL_DB_KEY_MAX + 1U];
+	char stream[MB_STREAM_ROOM];
+	char id[MB_KEY_ROOM];
+	const char *after;
+	struct mb_item item;
+	const struct ol_item *held;
+	struct ol_item *entry;
+	int64_t date;
+	int listed;
+	int have;
+	int error;
+
+	/* Walks the folder's items in the order of their keys. */
+	(void)snprintf(prefix, sizeof(prefix), "i/%s/", reading->folder->stream);
+	after = NULL;
+	for (;;) {
+		error = ol_db_next(reading->line->db, prefix, after, key, sizeof(key));
+		if (error == ENOENT)
+			break;
+		if (error != 0)
+			return error;
+		(void)snprintf(previous, sizeof(previous), "%s", key);
+		after = previous;
+
+		/* What the listing or the page names is left alone. */
+		error = mb_key_split(key, stream, id, sizeof(id));
+		if (error != 0)
+			continue;
+		listed = listing_has(listing, id);
+		held = reading_find(reading, id);
+		if (listed || held != NULL)
+			continue;
+
+		/* Only an old message that the listing would have to name is gone. */
+		mb_item_init(&item);
+		have = 0;
+		error = element_base(reading, key, NULL, &item, &have);
+		date = item.date;
+		mb_item_clear(&item);
+		if (error != 0)
+			return error;
+		if (!have || date >= before)
+			continue;
+		if (total >= MG_OLDER_TOP && date < oldest)
+			continue;
+		entry = reading_append(reading, id);
+		if (entry == NULL)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the page holds every message that is gone. */
+	return 0;
+}
+
+/*
+ * Asks for the newest messages of the folder and takes those older than
+ * before; compare_table also marks the old ones that are gone.  0, or -1 with
+ * outcome telling how it failed.
+ */
+static int
+older_check(
+	struct mg_reading *reading,
+	int64_t before,
+	int compare_table,
+	struct ol_outcome *outcome)
+{
+	char url[OL_HTTP_URL_MAX + 1U];
+	char encoded[MG_ID_MAX * 3U + 1U];
+	struct mj_value *root;
+	struct mj_value *value;
+	struct mj_value *element;
+	const char *text;
+	size_t total;
+	int64_t oldest;
+	int64_t date;
+	int nanoseconds;
+	int status;
+	int error;
+
+	error = mg_encode(reading->folder->id, encoded, sizeof(encoded));
+	if (error == 0)
+		error = mg_url(reading->line, url, sizeof(url),
+			       "/me/mailFolders/%s/messages?$top=%u&$orderby=receivedDateTime%%20desc&%s",
+			       encoded, MG_OLDER_TOP, MG_SELECT);
+	if (error != 0) {
+		page_end(outcome, OL_FAILED);
+		return -1;
+	}
+
+	root = NULL;
+	mg_get(reading->line, url, 0U, &root, outcome);
+	if (outcome->kind != OL_DONE)
+		return -1;
+	value = ol_json_array(root, "value");
+	if (value == NULL) {
+		mj_free(root);
+		page_end(outcome, OL_BROKEN);
+		return -1;
+	}
+
+	/* The messages before the boundary are not told by the changes. */
+	total = 0U;
+	oldest = INT64_MAX;
+	for (element = value->child; element != NULL; element = element->next) {
+		total++;
+		text = ol_json_text(element, "receivedDateTime");
+		if (text == NULL)
+			continue;
+		error = ol_json_time(text, &date, &nanoseconds);
+		if (error != 0)
+			continue;
+		if (date < oldest)
+			oldest = date;
+		if (date >= before)
+			continue;
+		status = element_take(reading, element, 1, outcome);
+		if (status != 0) {
+			mj_free(root);
+			return -1;
+		}
+	}
+
+	error = 0;
+	if (compare_table)
+		error = older_gone(reading, value, before, total, oldest);
+	mj_free(root);
+	if (error != 0) {
+		page_end(outcome, OL_FAILED);
+		return -1;
+	}
+
+	/* Succeeded: the old ones are in the page. */
+	return 0;
 }
