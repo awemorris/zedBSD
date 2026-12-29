@@ -1095,6 +1095,16 @@ only, so a mark of U+08D3 to U+08FF, a left-to-right or right-to-left mark or a
 soft hyphen between two letters parts them; mark positions are approximate (GPOS
 is not read); there is no Nastaliq face.
 
+## libbrowser: line breaks in Thai and Lao
+
+Thai and Lao write no spaces between words. The browser holds no dictionary:
+`text/linebreak.c` lets a line break between the clusters of their writing (a
+leading vowel with its consonant, the vowels and tone marks with theirs, the
+vowels written after and the repetition and abbreviation signs with what is
+before them), also under `word-break: keep-all`. So a line may break inside a
+word, where Chromium, which has a dictionary, breaks between words. Khmer and
+Myanmar are not broken this way.
+
 ## libbrowser: ruby in the line layout
 
 The Browser App's engine, `libbrowser`, lays out ruby
