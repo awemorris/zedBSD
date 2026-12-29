@@ -110,6 +110,19 @@ after the function that called
 .B setjmp
 has returned is undefined; the library does not detect it.
 .PP
+.B longjmp
+and
+.B siglongjmp
+do not save or restore the floating-point rounding mode or exception flags.
+On x86_64, because signal handlers start with the default floating-point
+environment, calling
+.B siglongjmp
+out of a signal handler leaves the default rounding mode in force; on
+arm64 and riscv64, where a signal handler inherits the interrupted
+thread's floating-point environment,
+.B siglongjmp
+leaves the rounding mode active at the point of the jump.
+.PP
 The
 .B jmp_buf
 buffer holds 32 machine words (64 on PowerPC) of saved registers, followed by the
