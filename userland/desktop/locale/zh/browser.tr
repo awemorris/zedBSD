@@ -21,5 +21,11 @@ msg	Block	阻止
 msg	Press Esc to leave full screen	按 Esc 键退出全屏
 # userland/desktop/locale/browser.keys:16
 msg	Swipe up from the bottom edge to leave full screen	从屏幕底部边缘向上滑动即可退出全屏
+# userland/desktop/browser/shell/files.c:71
+msg	Choose File	选择文件
+# userland/desktop/browser/shell/files.c:79
+msg	Files for this page	此页面可用的文件
+# userland/desktop/browser/shell/files.c:83
+msg	All files	所有文件
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新建标签页

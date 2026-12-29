@@ -447,6 +447,31 @@ How each system carries them out:
   read by one of them (`kl_window_receive_drop_type`), several in turn; all the
   reads of one drop wait five seconds together for the source.
 
+#### Files chosen for a page
+
+A page asks for the person's files through an `<input type=file>`.  Its
+activation (a click, a key or a script's `click()` after an action of the
+person's) reaches `page/file.c`, which asks the program with the
+`choose_file` callback; the program answers with absolute paths through
+`browser_view_files_answer`.  `page/file.c` reads the files on a parse
+thread and makes a `File` of each in the page, which then hears `input` and
+`change`, or `cancel` when nothing was chosen or the files are the ones it
+had.
+
+Only regular files are read, at most 1000 of them and 256 MiB together;
+when one cannot be read, nothing is put into the input and the console says
+so.  A page never learns a path: it gets each file's name, size, time, type
+and bytes.  What an input holds is kept in its `struct dom_control`, and a
+`FileList` never changes once it is made.
+
+The browser's shell (`shell/files.c`) opens libkeiland's file chooser over
+the window for the front tab's page, one chooser a window at a time, and
+takes no input of the page's meanwhile.  Leaving the tab cancels the
+request.
+
+For now one file is chosen at a time, folders are not offered, and a file
+input in a frame of another agent opens nothing.
+
 #### The clipboard in the browser engine
 
 `libbrowser` reaches the clipboard only through its program: the `clipboard`
