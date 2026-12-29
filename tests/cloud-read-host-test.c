@@ -33,6 +33,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #define CHECK(cond) do { \
 	if (!(cond)) { \
@@ -119,6 +121,18 @@ static void test_changed_while_fetching(const char *base);
 static void test_wrong_bytes(const char *base);
 static void test_sending_and_read(const char *base);
 static void test_moved_while_open(const char *base);
+struct whole;
+static void whole_done(void *context, int error);
+static void whole_start(struct whole *whole);
+static int whole_calls(struct whole *whole);
+static int whole_end(struct whole *whole);
+static unsigned reads_of(struct cl_model *model);
+static void expect_whole_copy(struct env *env, const char *id);
+static void test_read_ahead(const char *base);
+static void test_whole(const char *base);
+static long memory_line(const char *name);
+static void test_one_gibibyte(const char *base);
+static void run_alone(const char *base, const char *group);
 
 /* The monotonic clock in milliseconds, ahead by what the tests added. */
 static int64_t
@@ -1441,6 +1455,365 @@ test_moved_while_open(
 	cl_model_destroy(&model);
 }
 
+/* How a whole file that was asked for ended. */
+struct whole {
+	pthread_mutex_t lock;
+	int calls;
+	int error;
+};
+
+/* The done of cl_fetch_whole. */
+static void
+whole_done(
+	void *context,
+	int error)
+{
+	struct whole *whole;
+
+	whole = context;
+	(void)pthread_mutex_lock(&whole->lock);
+	whole->calls++;
+	whole->error = error;
+	(void)pthread_mutex_unlock(&whole->lock);
+}
+
+/* Starts counting. */
+static void
+whole_start(
+	struct whole *whole)
+{
+	memset(whole, 0, sizeof(*whole));
+	CHECK(pthread_mutex_init(&whole->lock, NULL) == 0);
+}
+
+/* How often done was called so far. */
+static int
+whole_calls(
+	struct whole *whole)
+{
+	int calls;
+
+	(void)pthread_mutex_lock(&whole->lock);
+	calls = whole->calls;
+	(void)pthread_mutex_unlock(&whole->lock);
+	return calls;
+}
+
+/* Waits for done, which comes once; what it was told. */
+static int
+whole_end(
+	struct whole *whole)
+{
+	unsigned waited;
+	int calls;
+
+	for (waited = 0U; waited < 3000U; waited++) {
+		calls = whole_calls(whole);
+		if (calls != 0)
+			break;
+		(void)usleep(10000U);
+	}
+	CHECK(whole_calls(whole) == 1);
+	return whole->error;
+}
+
+/* The calls of read the service has had. */
+static unsigned
+reads_of(
+	struct cl_model *model)
+{
+	unsigned reads;
+
+	(void)pthread_mutex_lock(&model->lock);
+	reads = model->read_count;
+	(void)pthread_mutex_unlock(&model->lock);
+	return reads;
+}
+
+/* The store's copy of an object is whole, once the fetcher has recorded it. */
+static void
+expect_whole_copy(
+	struct env *env,
+	const char *id)
+{
+	struct cl_copy copy;
+	unsigned waited;
+	int whole;
+
+	whole = 0;
+	for (waited = 0U; waited < 500U && whole == 0; waited++) {
+		if (cl_store_copy(env->store, id, &copy) == 0) {
+			whole = copy.ranges.whole != 0U;
+			cl_copy_clear(&copy);
+		}
+		if (whole == 0)
+			(void)usleep(10000U);
+	}
+	CHECK(whole != 0);
+}
+
+/* A program that reads on gets the next chunk before it asks. */
+static void
+test_read_ahead(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	unsigned char *big;
+	char id[128];
+	unsigned reads;
+	unsigned waited;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	big = pattern(40ULL * MEBIBYTE, 7U);
+	put_big(&model, "a.bin", big, 40ULL * MEBIBYTE, id);
+	env_open(&env, base, "ahead", &model);
+	env_round(&env);
+
+	CHECK(fake_open(env.session, "a.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, big) == 0);
+	CHECK(reads_of(&model) == 1U);
+
+	/* On from the end of the first chunk: that chunk, and one more ahead. */
+	CHECK(read_range(file, 8ULL * MEBIBYTE, MEBIBYTE, big) == 0);
+	for (waited = 0U; waited < 500U && reads_of(&model) < 3U; waited++)
+		(void)usleep(10000U);
+	(void)usleep(200000U);
+	CHECK(reads_of(&model) == 3U);
+	CHECK(read_range(file, 17ULL * MEBIBYTE, MEBIBYTE, big) == 0);
+	CHECK(reads_of(&model) == 3U);
+
+	/* A jump reads nothing ahead. */
+	CHECK(read_range(file, 33ULL * MEBIBYTE, MEBIBYTE, big) == 0);
+	(void)usleep(200000U);
+	reads = reads_of(&model);
+	CHECK(reads == 4U);
+	CHECK(read_all(file, big) == 0);
+	fake_close(file);
+
+	free(big);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* The user asks for whole files: not open, open, opened meanwhile, closed. */
+static void
+test_whole(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	struct whole whole;
+	struct whole other_whole;
+	unsigned char *big;
+	char id[128];
+	char open_id[128];
+	char adopted_id[128];
+	char closed_id[128];
+	char empty_id[128];
+	char late_id[128];
+	unsigned reads;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	big = pattern(BIG_SIZE, 8U);
+	put_big(&model, "w.bin", big, BIG_SIZE, id);
+	put_big(&model, "o.bin", big, BIG_SIZE, open_id);
+	put_big(&model, "p.bin", big, BIG_SIZE, adopted_id);
+	put_big(&model, "q.bin", big, BIG_SIZE, closed_id);
+	put_big(&model, "z.bin", NULL, 0ULL, empty_id);
+	put_big(&model, "l.bin", big, BIG_SIZE, late_id);
+	env_open(&env, base, "whole", &model);
+	env_round(&env);
+
+	/* Not open: three chunks, the copy whole, and the program then reads it. */
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, id, whole_done, &whole) == 0);
+	CHECK(whole_end(&whole) == 0);
+	CHECK(reads_of(&model) == 3U);
+	expect_whole_copy(&env, id);
+	CHECK(fake_open(env.session, "w.bin", 0U, &file) == 0);
+	CHECK(fake_present(file) == 1);
+	CHECK(read_all(file, big) == 0);
+	fake_close(file);
+
+	/* Asked again, and an empty file: nothing to bring. */
+	reads = reads_of(&model);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, id, whole_done, &whole) == 0);
+	CHECK(whole_end(&whole) == 0);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, empty_id, whole_done, &whole) == 0);
+	CHECK(whole_end(&whole) == 0);
+	CHECK(reads_of(&model) == reads);
+	CHECK(cl_fetch_whole(env.fetch, "nothing", whole_done, &whole) == ENOENT);
+
+	/* While a program has it open. */
+	CHECK(fake_open(env.session, "o.bin", 0U, &file) == 0);
+	CHECK(read_range(file, 0ULL, MEBIBYTE, big) == 0);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, open_id, whole_done, &whole) == 0);
+	CHECK(whole_end(&whole) == 0);
+	reads = reads_of(&model);
+	CHECK(read_all(file, big) == 0);
+	CHECK(reads_of(&model) == reads);
+	fake_close(file);
+	expect_whole_copy(&env, open_id);
+
+	/* A program opens it while it is being fetched: the OPEN takes it over. */
+	add_fault(&model, CL_MODEL_FAULT_NONE, OL_DONE, 0ULL, 300, 0);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, adopted_id, whole_done, &whole) == 0);
+	(void)usleep(50000U);
+	CHECK(fake_open(env.session, "p.bin", 0U, &file) == 0);
+	CHECK(fake_present(file) == 0);
+	CHECK(read_all(file, big) == 0);
+	CHECK(whole_end(&whole) == 0);
+	fake_close(file);
+	expect_whole_copy(&env, adopted_id);
+
+	/* The program closes it while the user's fetch goes on. */
+	CHECK(fake_open(env.session, "q.bin", 0U, &file) == 0);
+	add_fault(&model, CL_MODEL_FAULT_NONE, OL_DONE, 0ULL, 300, 0);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, closed_id, whole_done, &whole) == 0);
+	whole_start(&other_whole);
+	CHECK(cl_fetch_whole(env.fetch, closed_id, whole_done, &other_whole) == 0);
+	fake_close(file);
+	CHECK(whole_end(&whole) == 0);
+	CHECK(whole_end(&other_whole) == 0);
+	expect_whole_copy(&env, closed_id);
+
+	/* Closing the account ends what is still waited for. */
+	add_fault(&model, CL_MODEL_FAULT_NONE, OL_DONE, 0ULL, 30000, 0);
+	whole_start(&whole);
+	CHECK(cl_fetch_whole(env.fetch, late_id, whole_done, &whole) == 0);
+	(void)usleep(50000U);
+	CHECK(whole_calls(&whole) == 0);
+
+	env_close(&env);
+	CHECK(whole_calls(&whole) == 1);
+	CHECK(whole.error == ECANCELED);
+	free(big);
+	cl_model_destroy(&model);
+}
+
+/* A line of /proc/self/status in KiB. */
+static long
+memory_line(
+	const char *name)
+{
+	char line[256];
+	FILE *status;
+	long value;
+	size_t length;
+
+	status = fopen("/proc/self/status", "r");
+	CHECK(status != NULL);
+	length = strlen(name);
+	value = -1L;
+	while (fgets(line, sizeof(line), status) != NULL) {
+		if (strncmp(line, name, length) == 0)
+			value = strtol(line + length, NULL, 10);
+	}
+	CHECK(fclose(status) == 0);
+	CHECK(value >= 0L);
+	return value;
+}
+
+/* Reading 1 GiB takes no more than 64 MiB of memory. */
+static void
+test_one_gibibyte(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	unsigned char *piece;
+	unsigned char *content;
+	unsigned char *bytes;
+	char id[128];
+	uint64_t size;
+	uint64_t offset;
+	uint64_t index;
+	long before;
+	long peak;
+	size_t got;
+	int descriptor;
+	int error;
+	unsigned waited;
+
+	size = 1024ULL * MEBIBYTE;
+	cl_model_init(&model, 's', 0, 0, 0U);
+	content = pattern(size, 11U);
+	put_big(&model, "g.bin", content, size, id);
+	free(content);
+	env_open(&env, base, "gibibyte", &model);
+	env_round(&env);
+	CHECK(fake_open(env.session, "g.bin", 0U, &file) == 0);
+	piece = malloc((size_t)MEBIBYTE);
+	bytes = malloc((size_t)MEBIBYTE);
+	CHECK(piece != NULL && bytes != NULL);
+
+	/* The peak counts from here: the service's copy is there already, and freed memory is given back. */
+	(void)malloc_trim(0U);
+	descriptor = open("/proc/self/clear_refs", O_WRONLY);
+	CHECK(descriptor >= 0);
+	CHECK(write(descriptor, "5", 1U) == 1);
+	CHECK(close(descriptor) == 0);
+	before = memory_line("VmRSS:");
+
+	for (offset = 0ULL; offset < size; offset += MEBIBYTE) {
+		got = 0U;
+		CHECK(fake_read(file, offset, bytes, (size_t)MEBIBYTE, &got) == 0);
+		CHECK(got == (size_t)MEBIBYTE);
+		for (index = 0ULL; index < MEBIBYTE; index++)
+			piece[index] = (unsigned char)((offset + index) * 31ULL + ((offset + index) >> 16) * 7ULL + 11U);
+		CHECK(memcmp(bytes, piece, (size_t)MEBIBYTE) == 0);
+	}
+	peak = memory_line("VmHWM:");
+	printf("cloud-read: 1 GiB read, peak %ld KiB over %ld KiB\n", peak - before, before);
+	CHECK(peak - before <= 64L * 1024L);
+	free(piece);
+	free(bytes);
+	fake_close(file);
+
+	/* Gives the space back. */
+	for (waited = 0U; waited < 500U; waited++) {
+		error = cl_store_forget(env.store, id, 0U);
+		if (error != EBUSY)
+			break;
+		(void)usleep(10000U);
+	}
+	CHECK(error == 0);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/*
+ * Runs one group in a process of its own, so that the memory other groups
+ * have used does not hide what it uses.
+ */
+static void
+run_alone(
+	const char *base,
+	const char *group)
+{
+	pid_t child;
+	int status;
+
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		(void)execl("/proc/self/exe", "cloud-read", base, group, (char *)NULL);
+		_exit(127);
+	}
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 /* What a thread that opens a file came back with. */
 struct opening {
 	struct userfs_session *session;
@@ -1523,12 +1896,19 @@ main(
 {
 	const char *base;
 
-	if (argc != 2) {
-		fprintf(stderr, "usage: %s DIR\n", argv[0]);
+	if (argc != 2 && argc != 3) {
+		fprintf(stderr, "usage: %s DIR [gibibyte]\n", argv[0]);
 		return 2;
 	}
 	base = argv[1];
 	(void)mkdir(base, 0700);
+
+	/* The one group that runs in a process of its own. */
+	if (argc == 3) {
+		CHECK(strcmp(argv[2], "gibibyte") == 0);
+		test_one_gibibyte(base);
+		return 0;
+	}
 
 	test_digest(base);
 	printf("cloud-read: digest ok\n");
@@ -1552,6 +1932,12 @@ main(
 	printf("cloud-read: sending_and_read ok\n");
 	test_moved_while_open(base);
 	printf("cloud-read: moved_while_open ok\n");
+	test_read_ahead(base);
+	printf("cloud-read: read_ahead ok\n");
+	test_whole(base);
+	printf("cloud-read: whole ok\n");
+	run_alone(base, "gibibyte");
+	printf("cloud-read: one_gibibyte ok\n");
 	printf("cloud-read: PASS\n");
 	return 0;
 }

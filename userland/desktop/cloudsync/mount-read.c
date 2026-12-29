@@ -88,6 +88,9 @@ static int mount_rename(void *context, struct userfs_call *call, uint64_t from, 
 static void mount_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
 static void mount_content_forget(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_complete(struct cl_open *open_content);
+static void mount_content_moved_locked(struct cl_open *open_content, const char *from, const char *to);
+static struct cl_open *mount_adopt(struct cl_mount *mount, uint64_t node);
+static void mount_content_give_up(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_hook_open(void *context, const char *object);
 static void mount_hook_moved(void *context, const char *from, const char *to);
 static int mount_node_copy(const struct cl_seen *seen, struct mount_node *node);
@@ -167,9 +170,15 @@ cl_mount_new(
 		return ENOMEM;
 	made->account = account;
 
-	/* The table's lock. */
+	/* The table's lock, and the one held while a file is chosen. */
 	error = pthread_mutex_init(&made->lock, NULL);
 	if (error != 0) {
+		free(made);
+		return error;
+	}
+	error = pthread_mutex_init(&made->choosing, NULL);
+	if (error != 0) {
+		(void)pthread_mutex_destroy(&made->lock);
 		free(made);
 		return error;
 	}
@@ -183,6 +192,7 @@ cl_mount_new(
 		(void)pthread_condattr_destroy(&clock);
 	}
 	if (error != 0) {
+		(void)pthread_mutex_destroy(&made->choosing);
 		(void)pthread_mutex_destroy(&made->lock);
 		free(made);
 		return error;
@@ -218,6 +228,13 @@ cl_mount_free(
 		mount->account->hooks.context = NULL;
 	}
 
+	/* Jobs are finished by cl_fetch_close; any left only hold memory. */
+	while (mount->jobs != NULL) {
+		open_content = mount->jobs;
+		mount->jobs = open_content->next;
+		mount_content_free(open_content);
+	}
+
 	/* Contents without a RELEASE: only memory and descriptors are given up. */
 	while (mount->opens != NULL) {
 		open_content = mount->opens;
@@ -226,6 +243,7 @@ cl_mount_free(
 	}
 
 	(void)pthread_cond_destroy(&mount->left);
+	(void)pthread_mutex_destroy(&mount->choosing);
 	(void)pthread_mutex_destroy(&mount->lock);
 	free(mount);
 }
@@ -554,6 +572,7 @@ mount_open(
 	struct userfs_attr attr;
 	struct stat info;
 	uint32_t reply;
+	int adopted;
 	int error;
 
 	mount = (struct cl_mount *)context;
@@ -567,17 +586,24 @@ mount_open(
 	if (error != 0)
 		return cl_mount_errno(error);
 
-	/* Chooses the file and holds it in the store. */
-	open_content = NULL;
-	error = mount_prepare(mount, node_number, &open_content);
-	if (error != 0)
-		return cl_mount_errno(error);
-	open_content->content = content;
+	/* A file fetched for the user is taken over; else one is chosen and held. */
+	(void)pthread_mutex_lock(&mount->choosing);
+
+	open_content = mount_adopt(mount, node_number);
+	adopted = open_content != NULL ? 1 : 0;
+	if (adopted == 0) {
+		error = mount_prepare(mount, node_number, &open_content);
+		if (error != 0) {
+			(void)pthread_mutex_unlock(&mount->choosing);
+			return cl_mount_errno(error);
+		}
+	}
 
 	/* The attributes must say the size of the file handed over. */
 	error = fstat(open_content->descriptor, &info);
 	if (error != 0) {
-		mount_content_drop(mount, open_content);
+		mount_content_give_up(mount, open_content);
+		(void)pthread_mutex_unlock(&mount->choosing);
 		return EIO;
 	}
 	mount_attr_base(&attr, node_number, 0, open_content->read_only != 0 || open_content->file == 0ULL, open_content->modified);
@@ -595,19 +621,19 @@ mount_open(
 	/* The table has the content before the answer: a FETCH may come at once. */
 	(void)pthread_mutex_lock(&mount->lock);
 
+	open_content->content = content;
 	open_content->next = mount->opens;
 	mount->opens = open_content;
+	if (adopted != 0)
+		cl_fetch_adopted_locked(mount->fetch, open_content);
 
 	(void)pthread_mutex_unlock(&mount->lock);
+	(void)pthread_mutex_unlock(&mount->choosing);
 
 	/* A refused answer brings no RELEASE. */
 	error = userfs_answer_open(call, open_content->descriptor, reply, &attr);
-	if (error != 0) {
-		(void)pthread_mutex_lock(&mount->lock);
-		mount_content_remove_locked(mount, open_content);
-		(void)pthread_mutex_unlock(&mount->lock);
-		mount_content_drop(mount, open_content);
-	}
+	if (error != 0)
+		mount_content_give_up(mount, open_content);
 
 	/* Answered. */
 	return 0;
@@ -803,6 +829,7 @@ mount_release(
 	struct cl_open *open_content;
 	struct cl_fetch_want *wants;
 	unsigned users;
+	int job;
 
 	(void)node;
 	(void)flags;
@@ -815,12 +842,20 @@ mount_release(
 	open_content = cl_mount_find_locked(mount, content);
 	users = 0U;
 	wants = NULL;
+	job = 0;
 	if (open_content != NULL) {
-		open_content->released = 1;
-		wants = cl_fetch_release_locked(mount->fetch, open_content);
-		if (open_content->unsound == 0 && (open_content->source < 0 || open_content->ranges.whole != 0U))
+		wants = cl_fetch_release_locked(mount->fetch, open_content, &job);
+		if (job != 0) {
 			mount_content_remove_locked(mount, open_content);
-		users = open_content->users;
+			open_content->content = 0ULL;
+			open_content->next = mount->jobs;
+			mount->jobs = open_content;
+		} else {
+			open_content->released = 1;
+			if (open_content->unsound == 0 && (open_content->source < 0 || open_content->ranges.whole != 0U))
+				mount_content_remove_locked(mount, open_content);
+			users = open_content->users;
+		}
 	}
 
 	(void)pthread_mutex_unlock(&mount->lock);
@@ -828,7 +863,7 @@ mount_release(
 	cl_fetch_fail(wants, ECANCELED);
 
 	/* A fetch thread still at work finishes it when it is done. */
-	if (open_content != NULL && users == 0U)
+	if (open_content != NULL && job == 0 && users == 0U)
 		cl_mount_content_finish(mount, open_content);
 }
 
@@ -1028,30 +1063,42 @@ mount_hook_moved(
 {
 	struct cl_mount *mount;
 	struct cl_open *open_content;
-	char *renamed;
-	int compared;
 
 	mount = (struct cl_mount *)context;
 
 	/* Renames the object of every content that had the old id. */
 	(void)pthread_mutex_lock(&mount->lock);
 
-	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next) {
-		compared = strcmp(open_content->object, from);
-		if (compared != 0)
-			continue;
-
-		/* Without memory the content must not go on under the old name. */
-		renamed = strdup(to);
-		if (renamed == NULL) {
-			open_content->unsound = 1;
-			continue;
-		}
-		free(open_content->object);
-		open_content->object = renamed;
-	}
+	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next)
+		mount_content_moved_locked(open_content, from, to);
+	for (open_content = mount->jobs; open_content != NULL; open_content = open_content->next)
+		mount_content_moved_locked(open_content, from, to);
 
 	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/* Gives a content of from the name to. */
+static void
+mount_content_moved_locked(
+	struct cl_open *open_content,
+	const char *from,
+	const char *to)
+{
+	char *renamed;
+	int compared;
+
+	compared = strcmp(open_content->object, from);
+	if (compared != 0)
+		return;
+
+	/* Without memory the content must not go on under the old name. */
+	renamed = strdup(to);
+	if (renamed == NULL) {
+		open_content->unsound = 1;
+		return;
+	}
+	free(open_content->object);
+	open_content->object = renamed;
 }
 
 /* Copies an entry of the tree; called with the account locked. */
@@ -1857,14 +1904,109 @@ mount_content_remove_locked(
 {
 	struct cl_open **link;
 
-	for (link = &mount->opens; *link != NULL; link = &(*link)->next) {
-		if (*link == open_content) {
-			*link = open_content->next;
-			break;
-		}
+	for (link = &mount->opens; *link != NULL && *link != open_content; link = &(*link)->next)
+		;
+	if (*link == NULL) {
+		for (link = &mount->jobs; *link != NULL && *link != open_content; link = &(*link)->next)
+			;
 	}
+	if (*link != NULL)
+		*link = open_content->next;
 	open_content->next = NULL;
 	(void)pthread_cond_broadcast(&mount->left);
+}
+
+/* A content of a node: one the kernel has, else a job; NULL when there is none. */
+struct cl_open *
+cl_mount_content_of_node_locked(
+	struct cl_mount *mount,
+	uint64_t node)
+{
+	struct cl_open *open_content;
+
+	open_content = mount_find_node_locked(mount, node);
+	if (open_content != NULL)
+		return open_content;
+	for (open_content = mount->jobs; open_content != NULL; open_content = open_content->next) {
+		if (open_content->node == node)
+			break;
+	}
+	return open_content;
+}
+
+/* mount_prepare for the fetcher's jobs. */
+int
+cl_mount_content_prepare(
+	struct cl_mount *mount,
+	uint64_t node,
+	struct cl_open **result)
+{
+	*result = NULL;
+	return mount_prepare(mount, node, result);
+}
+
+/*
+ * The job of a node, taken off the list for an OPEN once no thread works on
+ * it; NULL when there is none (a job that finishes is waited for).  With
+ * choosing held.
+ */
+static struct cl_open *
+mount_adopt(
+	struct cl_mount *mount,
+	uint64_t node)
+{
+	struct cl_open *job;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	for (;;) {
+		for (job = mount->jobs; job != NULL; job = job->next) {
+			if (job->node == node)
+				break;
+		}
+		if (job == NULL)
+			break;
+		if (job->released == 0) {
+			cl_fetch_adopt_locked(mount->fetch, job);
+			if (job->users == 0U)
+				break;
+		}
+		(void)pthread_cond_wait(&mount->left, &mount->lock);
+	}
+	if (job != NULL)
+		mount_content_remove_locked(mount, job);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	return job;
+}
+
+/*
+ * An OPEN that gives no content: one someone waits for goes back to the jobs,
+ * any other is dropped.
+ */
+static void
+mount_content_give_up(
+	struct cl_mount *mount,
+	struct cl_open *open_content)
+{
+	int waiting;
+
+	(void)pthread_mutex_lock(&mount->lock);
+
+	mount_content_remove_locked(mount, open_content);
+	waiting = cl_fetch_waiting_locked(open_content);
+	if (waiting != 0) {
+		open_content->content = 0ULL;
+		open_content->next = mount->jobs;
+		mount->jobs = open_content;
+		cl_fetch_adopted_locked(mount->fetch, open_content);
+	}
+
+	(void)pthread_mutex_unlock(&mount->lock);
+
+	if (waiting == 0)
+		mount_content_drop(mount, open_content);
 }
 
 /* Takes the account lock for the store. */
