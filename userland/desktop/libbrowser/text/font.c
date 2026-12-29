@@ -233,6 +233,9 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
+static const unsigned char *font_table_sized(const struct wb_buffer *data, const char *tag, size_t min_length, size_t *table_length);
+static int font_base_read_u16(const unsigned char *bytes, size_t length, size_t offset, unsigned *value);
+static int font_base_coord(const unsigned char *values, size_t values_len, size_t coord_count, int index, int *coordinate);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
 static void font_want(struct text_system *system, int entry);
 static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
@@ -2572,6 +2575,243 @@ text_font_x_height(
 }
 
 /*
+ * Reports a font's hanging and ideographic baselines in pixels relative to
+ * the alphabetic (romn) baseline (up positive), read from the OpenType
+ * BASE table's horizontal axis.  Each baseline found sets its presence flag
+ * and scaled value.  Returns 0 when at least one baseline is present, or
+ * ENOENT when the table or both tags are absent or malformed.
+ */
+int
+text_font_baselines(
+	struct text_system *system,
+	const struct text_font *font,
+	float *hanging,
+	float *ideographic,
+	int *has_hanging,
+	int *has_ideographic)
+{
+	const unsigned char *head;
+	const unsigned char *base;
+	const unsigned char *axis;
+	const unsigned char *tag_list;
+	const unsigned char *script_list;
+	const unsigned char *record;
+	const unsigned char *chosen_rec;
+	const unsigned char *script;
+	const unsigned char *values;
+	struct text_face *face;
+	size_t base_len;
+	size_t axis_len;
+	size_t tag_list_len;
+	size_t script_list_len;
+	size_t script_len;
+	size_t values_len;
+	size_t index;
+	unsigned horiz_off;
+	unsigned tag_list_off;
+	unsigned script_list_off;
+	unsigned tag_count;
+	unsigned script_count;
+	unsigned script_off;
+	unsigned values_off;
+	unsigned coord_count;
+	unsigned units_per_em;
+	float scale;
+	int hang_idx;
+	int ideo_idx;
+	int romn_idx;
+	int romn_units;
+	int coord_units;
+	int found_hang;
+	int found_ideo;
+	int error;
+
+	/* Clears outputs so callers see absence cleanly. */
+	*hanging = 0.0f;
+	*ideographic = 0.0f;
+	*has_hanging = 0;
+	*has_ideographic = 0;
+	if (font->face < 0 || font->face >= TEXT_FACES)
+		return ENOENT;
+	face = &system->faces[font->face];
+	if (!face->open || face->bytes == NULL)
+		return ENOENT;
+
+	/* Reads unitsPerEm from head and the bounded BASE table. */
+	head = font_table(&face->bytes->data, "head", 44U);
+	base = font_table_sized(&face->bytes->data, "BASE", 8U, &base_len);
+	if (head == NULL || base == NULL)
+		return ENOENT;
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	if (units_per_em == 0U)
+		return ENOENT;
+
+	/* Resolves horizAxisOffset inside the BASE table. */
+	error = font_base_read_u16(base, base_len, 4U, &horiz_off);
+	if (error != 0 || horiz_off == 0U || (size_t)horiz_off > base_len || base_len - (size_t)horiz_off < 4U)
+		return ENOENT;
+	axis = base + horiz_off;
+	axis_len = base_len - (size_t)horiz_off;
+
+	/* Reads BaseTagList and BaseScriptList offsets from Axis. */
+	error = font_base_read_u16(axis, axis_len, 0U, &tag_list_off);
+	if (error != 0 || tag_list_off == 0U || (size_t)tag_list_off > axis_len || axis_len - (size_t)tag_list_off < 2U)
+		return ENOENT;
+	error = font_base_read_u16(axis, axis_len, 2U, &script_list_off);
+	if (error != 0 || script_list_off == 0U || (size_t)script_list_off > axis_len || axis_len - (size_t)script_list_off < 2U)
+		return ENOENT;
+
+	/* Scans BaseTagList for hang, ideo, and romn indices. */
+	tag_list = axis + tag_list_off;
+	tag_list_len = axis_len - (size_t)tag_list_off;
+	error = font_base_read_u16(tag_list, tag_list_len, 0U, &tag_count);
+	if (error != 0 || (size_t)tag_count > (tag_list_len - 2U) / 4U)
+		return ENOENT;
+	hang_idx = -1;
+	ideo_idx = -1;
+	romn_idx = -1;
+	for (index = 0U; index < (size_t)tag_count; index++) {
+		record = tag_list + 2U + index * 4U;
+		if (memcmp(record, "hang", 4U) == 0 && hang_idx < 0)
+			hang_idx = (int)index;
+		else if (memcmp(record, "ideo", 4U) == 0 && ideo_idx < 0)
+			ideo_idx = (int)index;
+		else if (memcmp(record, "romn", 4U) == 0 && romn_idx < 0)
+			romn_idx = (int)index;
+	}
+	if (hang_idx < 0 && ideo_idx < 0)
+		return ENOENT;
+
+	/* Scans BaseScriptList, preferring DFLT, then latn, then the first script. */
+	script_list = axis + script_list_off;
+	script_list_len = axis_len - (size_t)script_list_off;
+	error = font_base_read_u16(script_list, script_list_len, 0U, &script_count);
+	if (error != 0 || script_count == 0U || (size_t)script_count > (script_list_len - 2U) / 6U)
+		return ENOENT;
+	chosen_rec = script_list + 2U;
+	for (index = 0U; index < (size_t)script_count; index++) {
+		record = script_list + 2U + index * 6U;
+		if (memcmp(record, "DFLT", 4U) == 0) {
+			chosen_rec = record;
+			break;
+		}
+		if (memcmp(record, "latn", 4U) == 0 && memcmp(chosen_rec, "latn", 4U) != 0)
+			chosen_rec = record;
+	}
+
+	/* Resolves the chosen BaseScript and its BaseValues table. */
+	error = font_base_read_u16(chosen_rec, 6U, 4U, &script_off);
+	if (error != 0 || script_off == 0U || (size_t)script_off > script_list_len || script_list_len - (size_t)script_off < 4U)
+		return ENOENT;
+	script = script_list + script_off;
+	script_len = script_list_len - (size_t)script_off;
+	error = font_base_read_u16(script, script_len, 0U, &values_off);
+	if (error != 0 || values_off == 0U || (size_t)values_off > script_len || script_len - (size_t)values_off < 4U)
+		return ENOENT;
+	values = script + values_off;
+	values_len = script_len - (size_t)values_off;
+	error = font_base_read_u16(values, values_len, 2U, &coord_count);
+	if (error != 0 || (size_t)coord_count > (values_len - 4U) / 2U)
+		return ENOENT;
+
+	/* Computes coordinates relative to romn (defaulting to 0 if absent). */
+	romn_units = 0;
+	if (romn_idx >= 0) {
+		error = font_base_coord(values, values_len, (size_t)coord_count, romn_idx, &coord_units);
+		if (error == 0)
+			romn_units = coord_units;
+	}
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+	found_hang = 0;
+	found_ideo = 0;
+	if (hang_idx >= 0) {
+		error = font_base_coord(values, values_len, (size_t)coord_count, hang_idx, &coord_units);
+		if (error == 0) {
+			*hanging = (float)(coord_units - romn_units) * scale;
+			*has_hanging = 1;
+			found_hang = 1;
+		}
+	}
+	if (ideo_idx >= 0) {
+		error = font_base_coord(values, values_len, (size_t)coord_count, ideo_idx, &coord_units);
+		if (error == 0) {
+			*ideographic = (float)(coord_units - romn_units) * scale;
+			*has_ideographic = 1;
+			found_ideo = 1;
+		}
+	}
+	if (!found_hang && !found_ideo)
+		return ENOENT;
+
+	/* Succeeded: at least one BASE baseline was read. */
+	return 0;
+}
+
+/* Reads an unsigned 16-bit big-endian field from a bounded table slice. */
+static int
+font_base_read_u16(
+	const unsigned char *bytes,
+	size_t length,
+	size_t offset,
+	unsigned *value)
+{
+	/* Refuses reads past the slice end. */
+	if (offset > length || length - offset < 2U)
+		return ENOENT;
+	*value = ((unsigned)bytes[offset] << 8) | (unsigned)bytes[offset + 1U];
+	return 0;
+}
+
+/* Reads a BaseCoord format 1..3 signed coordinate from BaseValues, checking all bounds. */
+static int
+font_base_coord(
+	const unsigned char *values,
+	size_t values_len,
+	size_t coord_count,
+	int index,
+	int *coordinate)
+{
+	const unsigned char *coord;
+	size_t coord_len;
+	unsigned coord_off;
+	unsigned format;
+	unsigned raw;
+	size_t min_bytes;
+	int error;
+
+	/* Checks the index and reads its BaseCoord offset. */
+	if (index < 0 || (size_t)index >= coord_count)
+		return ENOENT;
+	error = font_base_read_u16(values, values_len, 4U + (size_t)index * 2U, &coord_off);
+	if (error != 0 || coord_off == 0U || (size_t)coord_off > values_len || values_len - (size_t)coord_off < 4U)
+		return ENOENT;
+	coord = values + coord_off;
+	coord_len = values_len - (size_t)coord_off;
+
+	/* Validates BaseCoord format (1, 2, or 3) and its minimum record size. */
+	error = font_base_read_u16(coord, coord_len, 0U, &format);
+	if (error != 0)
+		return ENOENT;
+	if (format == 1U)
+		min_bytes = 4U;
+	else if (format == 2U)
+		min_bytes = 8U;
+	else if (format == 3U)
+		min_bytes = 6U;
+	else
+		return ENOENT;
+	if (coord_len < min_bytes)
+		return ENOENT;
+
+	/* Reads the signed 16-bit design-unit coordinate. */
+	error = font_base_read_u16(coord, coord_len, 2U, &raw);
+	if (error != 0)
+		return ENOENT;
+	*coordinate = (int)(int16_t)raw;
+	return 0;
+}
+
+/*
  * Finds the glyph of a code point in a font (or, when the font lacks it,
  * in the fallback), with its advance and, when asked, its bitmap.
  *
@@ -4013,12 +4253,28 @@ font_table(
 	const char *tag,
 	size_t length)
 {
+	return font_table_sized(data, tag, length, NULL);
+}
+
+/*
+ * Finds a table of a font file by its tag and reports its bounded length
+ * within the file buffer; NULL when absent, shorter than min_length, or
+ * outside the buffer.
+ */
+static const unsigned char *
+font_table_sized(
+	const struct wb_buffer *data,
+	const char *tag,
+	size_t min_length,
+	size_t *table_length)
+{
 	const unsigned char *bytes;
 	const unsigned char *record;
 	size_t count;
 	size_t index;
 	size_t offset;
 	size_t size;
+	size_t available;
 	int differs;
 
 	/* The directory's count of tables, after the four byte version. */
@@ -4039,12 +4295,15 @@ font_table(
 		/* The table, when it is inside the file and long enough. */
 		offset = ((size_t)record[8] << 24) | ((size_t)record[9] << 16) | ((size_t)record[10] << 8) | (size_t)record[11];
 		size = ((size_t)record[12] << 24) | ((size_t)record[13] << 16) | ((size_t)record[14] << 8) | (size_t)record[15];
-		if (size < length)
-			return NULL;
 		if (offset > data->length)
 			return NULL;
-		if (data->length - offset < length)
+		available = data->length - offset;
+		if (size > available)
+			size = available;
+		if (size < min_length)
 			return NULL;
+		if (table_length != NULL)
+			*table_length = size;
 
 		/* The table's first byte. */
 		return bytes + offset;
