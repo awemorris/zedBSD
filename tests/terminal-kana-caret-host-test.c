@@ -238,6 +238,18 @@ kana(void)
 	draw();
 }
 
+/* Composes a text with its cursor at a byte and draws it in kana input. */
+static void
+composed(const char *preedit, int cursor)
+{
+	snprintf(window.preedit, sizeof(window.preedit), "%s", preedit);
+	window.preedit_begin = cursor;
+	window.preedit_end = cursor;
+	window.kana = 1;
+	cpu.whole = 1;
+	draw();
+}
+
 static void
 test_theme(unsigned theme)
 {
@@ -280,15 +292,51 @@ test_theme(unsigned theme)
 	kana();
 	check(no_blue(), "a hidden cursor: nothing");
 
-	/* Composed text: the direct frame's pixels. */
+	/* Composed text: the block follows it, two cells at the line's end. */
+	open_screen("abc");
+	composed("\xe3\x81\x82", 3);
+	check(block(5U, 2U), "composed: two cells after it");
+
+	/* A consonant: the same block, one cell on. */
+	open_screen("abc");
+	composed("k", 1);
+	check(block(4U, 2U), "composed k: the same block");
+
+	/* The cursor inside the composed text: that character's cells. */
+	open_screen("abc");
+	composed("ab", 1);
+	check(block(4U, 1U), "inside the composed text: one cell");
+	open_screen("abc");
+	composed("a\xe3\x81\x82", 1);
+	check(block(4U, 2U), "inside the composed text: a full-width character");
+
+	/* A character of the grid after the composed text: its cell. */
+	open_screen("abc\033[1;2H");
+	composed("x", 1);
+	check(block(2U, 1U), "composed over a letter: one cell");
+
+	/* The right half of a full-width character after it: two blank cells. */
+	open_screen("\xe6\x9c\xac\033[1;1H");
+	composed("x", 1);
+	check(block(1U, 2U), "composed over a right half: two cells");
+
+	/* At the grid's right edge: one cell; past it, the thin bar. */
+	open_screen("\033[1;39H");
+	composed("x", 1);
+	check(block(39U, 1U), "composed at the right edge: one cell");
+	open_screen("\033[1;40H");
+	composed("x", 1);
+	check(no_blue(), "composed past the right edge: the bar");
+
+	/* A segment being converted: no cursor, as in direct input. */
 	open_screen("abc");
 	snprintf(window.preedit, sizeof(window.preedit), "%s", "\xe3\x81\x82");
-	window.preedit_begin = 3;
+	window.preedit_begin = 0;
 	window.preedit_end = 3;
 	draw();
 	memcpy(saved, cpu.pixels, sizeof(saved));
 	kana();
-	check(same(), "composing: as direct");
+	check(same(), "a segment: as direct");
 
 	/* Composing begins and ends in kana: only the cursor's row is painted. */
 	open_screen("abc\r\ndef\r\nghi\033[1;4H");
@@ -341,17 +389,11 @@ test_theme(unsigned theme)
 	kana();
 	check(bar_block(9U, 2U, blue) && bar_tail_same(11U), "search bar kana not found: aligned");
 
-	/* Search bar (d): composing in the search bar shows no caret block. */
+	/* Search bar (d): composing in the search bar shows the block after it, two blank cells. */
 	open_screen("abc");
 	window.search_open = 1;
-	snprintf(window.preedit, sizeof(window.preedit), "%s", "\xe3\x81\x82");
-	window.preedit_begin = 3;
-	window.preedit_end = 3;
-	cpu.whole = 1;
-	draw();
-	memcpy(saved, cpu.pixels, sizeof(saved));
-	kana();
-	check(same() && no_blue() && !bar_block(6U, 1U, fg), "search bar composing: no block");
+	composed("\xe3\x81\x82", 3);
+	check(bar_block(8U, 2U, blue), "search bar composing: two cells after it");
 
 	/* Search bar right edge: kana input shrinks to 1 cell when 2 cells do not fit. */
 	memset(edge_query, 'a', 33U);
