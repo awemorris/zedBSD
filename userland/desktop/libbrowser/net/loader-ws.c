@@ -43,7 +43,7 @@
 /* What every reason of a refused handshake begins with. */
 #define LOADER_WS_REFUSED	"Error during WebSocket handshake: "
 
-/* How long a close frame's answer is waited for, in milliseconds. */
+/* How long a close frame may wait to be written with nothing going, and then its answer, in milliseconds. */
 #define LOADER_WS_CLOSE_WAIT	10000U
 
 /* The close code a failure on an over-long message sends. */
@@ -67,6 +67,7 @@ static int loader_ws_fail(struct net_request *request, int code, const unsigned 
 static struct loader_socket_chunk *loader_ws_chunk(int op, const unsigned char *bytes, size_t length, size_t payload, int closes, int *error);
 static void loader_ws_append(struct loader_socket_chunk **first, struct loader_socket_chunk *chunk);
 static void loader_ws_drop_chunks(struct loader_socket_chunk *chunk);
+static void loader_ws_closing(struct net_request *request);
 static int loader_ws_queue(struct net_request *request, int op, const unsigned char *bytes, size_t length, size_t payload, int closes);
 
 /*
@@ -448,10 +449,22 @@ loader_ws_step(
 	struct loader_socket *channel;
 	unsigned write_wants;
 	unsigned read_wants;
+	int asked;
 	int error;
 
-	/* Writing and reading take turns, so that a pong or a close answered goes at once. */
+	/* A close the client queued gets a time to go by, so that a server that reads no more cannot keep the connection. */
 	channel = request->channel;
+	wb_mutex_lock(&request->loader->lock);
+
+	asked = channel->close_asked;
+	channel->close_asked = 0;
+
+	wb_mutex_unlock(&request->loader->lock);
+
+	if (asked)
+		loader_ws_closing(request);
+
+	/* Writing and reading take turns, so that a pong or a close answered goes at once. */
 	read_wants = 0;
 	for (;;) {
 		write_wants = 0;
@@ -557,6 +570,10 @@ loader_ws_write(
 			return error;
 		channel->wire_sent += sent;
 		request->step_bytes += sent;
+
+		/* While a close waits behind other frames, each byte that goes gives it time again. */
+		if (channel->closing && sent != 0)
+			request->deadline = loader_clock() + LOADER_WS_CLOSE_WAIT;
 
 		/* A frame that went whole; after a close frame the server's answer has a time to come by. */
 		if (channel->wire_sent == chunk->bytes.length) {
@@ -736,6 +753,7 @@ loader_ws_close_came(
 	if (chunk == NULL)
 		return error;
 	loader_ws_append(&channel->urgent, chunk);
+	loader_ws_closing(request);
 
 	/* Succeeded: the close is answered. */
 	return 0;
@@ -854,6 +872,16 @@ loader_ws_drop_chunks(
 	}
 }
 
+/* Starts the time a close frame has to be written by. */
+static void
+loader_ws_closing(
+	struct net_request *request)
+{
+	/* From now, moved on by each byte written. */
+	request->channel->closing = 1;
+	request->deadline = loader_clock() + LOADER_WS_CLOSE_WAIT;
+}
+
 /* Queues a frame of the client's and wakes the network thread to write it. */
 static int
 loader_ws_queue(
@@ -886,6 +914,8 @@ loader_ws_queue(
 		channel->out = chunk;
 	channel->out_last = chunk;
 	channel->asked = 1;
+	if (closes)
+		channel->close_asked = 1;
 	loader->socket_asked = 1;
 
 	wb_mutex_unlock(&loader->lock);

@@ -73,6 +73,7 @@ page open 8000
 page open 8000 tls
 page broken 8000
 page slow 15000
+page stuck 20000
 
 if [ "$failed" = 0 ]; then
 	echo "$name: PASS"
