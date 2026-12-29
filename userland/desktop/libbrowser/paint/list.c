@@ -467,6 +467,20 @@ struct list_area {
 };
 
 /*
+ * How one line of a text's decoration looks: its style (CSS_DECORATION_*), its
+ * color already faded, its thickness (the kind and the length, as
+ * css_style's) and the distance of an underline from the baseline
+ * (text-underline-offset).
+ */
+struct list_line_look {
+	int style;
+	uint32_t color;
+	int thickness_kind;
+	struct css_length thickness;
+	struct css_length offset;
+};
+
+/*
  * One of the nine parts of a border image: the area of the border image area
  * it is drawn in (layout units, as floats so that scaled sums stay exact) and
  * the rectangle of the image's pixels it shows.
@@ -654,6 +668,7 @@ static int list_push_text(struct list_walk *walk, const struct paint_item *item)
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
+static uint32_t list_glyphs_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, const struct paint_item *marks, int hidden, float opacity);
 static uint32_t list_faded_color(uint32_t color, float opacity);
 static size_t list_highlight_spans(const struct list_walk *walk, const struct layout_fragment *fragment, const struct layout_highlight_span **spans);
 static void list_highlight_area(const struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical, size_t start, size_t end, struct list_area *area);
@@ -675,6 +690,8 @@ static void list_deco_skipping(struct list_walk *walk, const struct list_deco *d
     const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
 static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
     layout_unit x, layout_unit baseline, uint32_t color, float opacity, int vertical, layout_unit middle);
+static void list_deco_draw(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
+    layout_unit x, layout_unit baseline, int vertical, layout_unit middle, int line, const struct list_line_look *look);
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -7092,7 +7109,6 @@ list_fragment(
 	int vertical)
 {
 	struct paint_item item;
-	struct paint_item stroke;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
 	struct text_shape_walk shape;
@@ -7110,9 +7126,9 @@ list_fragment(
 	size_t room;
 	size_t base;
 	float opacity;
-	float width;
 	uint32_t decoration;
 	struct paint_item marks;
+	const struct paint_item *emphasis;
 	const struct layout_highlight_span *spans;
 	size_t highlighted;
 	int marked;
@@ -7321,30 +7337,70 @@ list_fragment(
 	if (highlighted != 0)
 		list_highlight_grounds(walk, fragment, x, baseline, vertical, opacity, spans, highlighted);
 
+	/* The glyphs, their emphasis marks and their stroke; the text's lines take the color drawn over it. */
+	emphasis = NULL;
+	if (marked)
+		emphasis = &marks;
+	decoration = list_glyphs_draw(walk, fragment, &item, emphasis, hidden, opacity);
+	if (walk->error != 0)
+		return;
+
+	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
+	if (!vertical)
+		list_fragment_marks(walk, fragment, &item, opacity, hidden);
+
+	/* The lines of its text decoration. */
+	if (fragment->underline != 0)
+		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
+
+	/* Where the box's next fragment on the line may join the layers of the shadows. */
+	if (joined)
+		walk->blur_tail = walk->list->items.count;
+}
+
+/*
+ * Draws a fragment's glyphs, its emphasis marks (NULL for none) and the
+ * stroke over them.  Gives the color the text's lines take: an outline's over
+ * an outlined text, else the glyphs'.
+ */
+static uint32_t
+list_glyphs_draw(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_item *item,
+	const struct paint_item *marks,
+	int hidden,
+	float opacity)
+{
+	struct paint_item stroke;
+	uint32_t decoration;
+	float width;
+	int error;
+
 	/* Glyphs without alpha are not drawn. */
-	if ((item.color >> 24) != 0U && !hidden) {
-		error = list_push_text(walk, &item);
+	if ((item->color >> 24) != 0U && !hidden) {
+		error = list_push_text(walk, item);
 		if (error != 0) {
 			walk->error = error;
-			return;
+			return item->color;
 		}
 	}
-	if (marked && (marks.color >> 24) != 0U) {
-		error = list_push_text(walk, &marks);
+	if (marks != NULL && (marks->color >> 24) != 0U) {
+		error = list_push_text(walk, marks);
 		if (error != 0) {
 			walk->error = error;
-			return;
+			return item->color;
 		}
 	}
 
 	/* The stroke over them: the glyphs drawn as their outlines, in the stroke color when it is set and the color otherwise. */
 	width = fragment->box->style->text_stroke_width;
-	decoration = item.color;
+	decoration = item->color;
 	if (width > 0.0f) {
 		/* No wider than the outline a glyph is drawn with (a NaN is no width at all). */
 		if (width > (float)(TEXT_STROKE_MAX / 256U))
 			width = (float)(TEXT_STROKE_MAX / 256U);
-		stroke = item;
+		stroke = *item;
 		stroke.font.stroke = (unsigned)(width * 256.0f + 0.5f);
 		stroke.color = fragment->color;
 		if (fragment->box->style->text_stroke_set)
@@ -7358,23 +7414,14 @@ list_fragment(
 				error = list_push_text(walk, &stroke);
 				if (error != 0) {
 					walk->error = error;
-					return;
+					return decoration;
 				}
 			}
 		}
 	}
 
-	/* What an input method composes in it, on its grounds (the grounds alone while its font is waited for). */
-	if (!vertical)
-		list_fragment_marks(walk, fragment, &item, opacity, hidden);
-
-	/* The lines of its text decoration. */
-	if (fragment->underline != 0)
-		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
-
-	/* Where the box's next fragment on the line may join the layers of the shadows. */
-	if (joined)
-		walk->blur_tail = walk->list->items.count;
+	/* Succeeded: the lines' color. */
+	return decoration;
 }
 
 /*
@@ -8533,36 +8580,8 @@ list_text_decoration(
 	static const int lines[3] = { CSS_DECORATION_UNDERLINE, CSS_DECORATION_OVERLINE, CSS_DECORATION_LINE_THROUGH };
 	const struct layout_box *box;
 	const struct css_style *style;
-	const struct css_length *length;
-	struct list_deco deco;
-	layout_unit edge;
-	layout_unit start;
-	layout_unit line;
-	layout_unit half;
-	layout_unit below;
-	float thickness;
-	float offset;
-	int upright;
+	struct list_line_look look;
 	int index;
-	int away;
-
-	/*
-	 * The inline start and the baseline in the decoration's own axes (list_deco_rect): a
-	 * vertical line's turn with the glyphs; one whose glyphs may stand upright is
-	 * decorated about the em box centred on its middle, as its upright glyphs stand.
-	 */
-	start = x;
-	line = baseline;
-	if (vertical == 1) {
-		start = baseline;
-		line = -x;
-	} else if (vertical == 2) {
-		start = -baseline;
-		line = x;
-	}
-	upright = vertical == 1 && fragment->box->style->writing_sideways == 0 &&
-	    fragment->box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
-	half = layout_from_px(fragment->font.size) / 2;
 
 	for (index = 0; index < 3 && walk->error == 0; index++) {
 		if ((fragment->underline & lines[index]) == 0)
@@ -8571,80 +8590,140 @@ list_text_decoration(
 		/* The style that set the line, and its colour (the text's own when that is the fragment's currentcolor). */
 		box = list_deco_box(fragment, lines[index]);
 		style = box->style;
-		memset(&deco, 0, sizeof(deco));
-		deco.style = style->text_decoration_style;
-		deco.color = color;
+		look.style = style->text_decoration_style;
+		look.color = color;
 		if (!style->text_decoration_current_color || box != fragment->box) {
-			deco.color = style->text_decoration_current_color ? style->paint_color : style->text_decoration_color;
+			look.color = style->text_decoration_current_color ? style->paint_color : style->text_decoration_color;
 			if (opacity < 1.0f)
-				deco.color = (deco.color & 0x00ffffffU) | ((uint32_t)((float)(deco.color >> 24) * opacity + 0.5f) << 24);
+				look.color = (look.color & 0x00ffffffU) | ((uint32_t)((float)(look.color >> 24) * opacity + 0.5f) << 24);
 		}
 
-		/* The thickness, and from it the line, the dot, the gap of a double line and the wave. */
-		thickness = fragment->font.size / 10.0f;
-		if (style->text_decoration_thickness_kind == 2) {
-			length = &style->text_decoration_thickness;
-			thickness = length->value + length->offset;
-			if (css_length_relative(length))
-				thickness = css_length_at(length, fragment->font.size);
-		}
-		/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
-		if (!(thickness >= 1.0f))
-			thickness = 1.0f;
-		if (thickness > 4096.0f)
-			thickness = 4096.0f;
-		deco.thickness = thickness;
-		deco.line = (layout_unit)floorf(thickness) * LAYOUT_UNIT;
-		deco.dot = (layout_unit)floorf(thickness + 0.5f) * LAYOUT_UNIT;
-		deco.gap = (layout_unit)floorf(thickness + 1.5f) * LAYOUT_UNIT;
-		deco.wavelength = 4.0f * thickness + 3.0f;
-		deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
-		deco.turn = vertical;
-
-		/* How far below the baseline an underline's top is: the offset given, rounded to a pixel, else half the thickness. */
-		below = (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
-		if (style->text_underline_offset.unit != CSS_UNIT_AUTO) {
-			length = &style->text_underline_offset;
-			offset = length->value + length->offset;
-			if (length->unit == CSS_UNIT_PERCENT)
-				offset = length->value * fragment->font.size / 100.0f + length->offset;
-			/* A NaN is none, and no more than a size the layout units can hold either way. */
-			if (isnan(offset))
-				offset = 0.0f;
-			if (offset > 4096.0f)
-				offset = 4096.0f;
-			if (offset < -4096.0f)
-				offset = -4096.0f;
-			below = (layout_unit)roundf(offset) * LAYOUT_UNIT;
-		}
-
-		/* Where the line keeps to the text. */
-		if (upright && lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = line - middle + half + below;
-			away = 1;
-		} else if (upright && lines[index] == CSS_DECORATION_OVERLINE) {
-			edge = line - middle - half;
-			away = -1;
-		} else if (upright) {
-			edge = line - middle;
-			away = 0;
-		} else if (lines[index] == CSS_DECORATION_UNDERLINE) {
-			edge = line + below;
-			away = 1;
-		} else if (lines[index] == CSS_DECORATION_OVERLINE) {
-			edge = line - fragment->ascent;
-			away = -1;
-		} else {
-			edge = line - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
-			    deco.line / 2;
-			away = 0;
-		}
-		/* An underline and an overline skip the ink of the glyphs they cross, unless the style keeps them whole. */
-		if (away != 0 && fragment->box->style->text_decoration_skip_ink != CSS_DECORATION_SKIP_NONE)
-			list_deco_skipping(walk, &deco, fragment, glyphs, count, start, line, edge, away);
-		else
-			list_deco_line(walk, &deco, start, start + fragment->width, edge, away);
+		/* Its thickness and an underline's offset, and the line drawn so. */
+		look.thickness_kind = style->text_decoration_thickness_kind;
+		look.thickness = style->text_decoration_thickness;
+		look.offset = style->text_underline_offset;
+		list_deco_draw(walk, fragment, glyphs, count, x, baseline, vertical, middle, lines[index], &look);
 	}
+}
+
+/*
+ * Draws one line of a fragment's decoration, the kind line (CSS_DECORATION_*)
+ * as look has it, along the fragment: an underline below the baseline, an
+ * overline on the font's ascent, and a line-through a third of the ascent up.
+ * An underline and an overline are cut where the glyphs cross them
+ * (list_deco_skipping) unless text-decoration-skip-ink is none.
+ */
+static void
+list_deco_draw(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	const struct paint_glyph *glyphs,
+	size_t count,
+	layout_unit x,
+	layout_unit baseline,
+	int vertical,
+	layout_unit middle,
+	int line,
+	const struct list_line_look *look)
+{
+	const struct css_length *length;
+	struct list_deco deco;
+	layout_unit edge;
+	layout_unit start;
+	layout_unit base;
+	layout_unit half;
+	layout_unit below;
+	float thickness;
+	float offset;
+	int upright;
+	int away;
+
+	/*
+	 * The inline start and the baseline in the decoration's own axes (list_deco_rect): a
+	 * vertical line's turn with the glyphs; one whose glyphs may stand upright is
+	 * decorated about the em box centred on its middle, as its upright glyphs stand.
+	 */
+	start = x;
+	base = baseline;
+	if (vertical == 1) {
+		start = baseline;
+		base = -x;
+	} else if (vertical == 2) {
+		start = -baseline;
+		base = x;
+	}
+	upright = vertical == 1 && fragment->box->style->writing_sideways == 0 &&
+	    fragment->box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS;
+	half = layout_from_px(fragment->font.size) / 2;
+	memset(&deco, 0, sizeof(deco));
+	deco.style = look->style;
+	deco.color = look->color;
+
+	/* The thickness, and from it the line, the dot, the gap of a double line and the wave. */
+	thickness = fragment->font.size / 10.0f;
+	if (look->thickness_kind == 2) {
+		length = &look->thickness;
+		thickness = length->value + length->offset;
+		if (css_length_relative(length))
+			thickness = css_length_at(length, fragment->font.size);
+	}
+	/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
+	if (!(thickness >= 1.0f))
+		thickness = 1.0f;
+	if (thickness > 4096.0f)
+		thickness = 4096.0f;
+	deco.thickness = thickness;
+	deco.line = (layout_unit)floorf(thickness) * LAYOUT_UNIT;
+	deco.dot = (layout_unit)floorf(thickness + 0.5f) * LAYOUT_UNIT;
+	deco.gap = (layout_unit)floorf(thickness + 1.5f) * LAYOUT_UNIT;
+	deco.wavelength = 4.0f * thickness + 3.0f;
+	deco.amplitude = thickness < 1.5f ? 1.5f : thickness;
+	deco.turn = vertical;
+
+	/* How far below the baseline an underline's top is: the offset given, rounded to a pixel, else half the thickness. */
+	below = (layout_unit)ceilf(thickness / 2.0f) * LAYOUT_UNIT;
+	if (look->offset.unit != CSS_UNIT_AUTO) {
+		length = &look->offset;
+		offset = length->value + length->offset;
+		if (length->unit == CSS_UNIT_PERCENT)
+			offset = length->value * fragment->font.size / 100.0f + length->offset;
+		/* A NaN is none, and no more than a size the layout units can hold either way. */
+		if (isnan(offset))
+			offset = 0.0f;
+		if (offset > 4096.0f)
+			offset = 4096.0f;
+		if (offset < -4096.0f)
+			offset = -4096.0f;
+		below = (layout_unit)roundf(offset) * LAYOUT_UNIT;
+	}
+
+	/* Where the line keeps to the text. */
+	if (upright && line == CSS_DECORATION_UNDERLINE) {
+		edge = base - middle + half + below;
+		away = 1;
+	} else if (upright && line == CSS_DECORATION_OVERLINE) {
+		edge = base - middle - half;
+		away = -1;
+	} else if (upright) {
+		edge = base - middle;
+		away = 0;
+	} else if (line == CSS_DECORATION_UNDERLINE) {
+		edge = base + below;
+		away = 1;
+	} else if (line == CSS_DECORATION_OVERLINE) {
+		edge = base - fragment->ascent;
+		away = -1;
+	} else {
+		edge = base - (layout_unit)ceilf(layout_to_px(fragment->ascent) / 3.0f + thickness / 2.0f) * LAYOUT_UNIT +
+		    deco.line / 2;
+		away = 0;
+	}
+
+	/* An underline and an overline skip the ink of the glyphs they cross, unless the style keeps them whole. */
+	if (away != 0 && fragment->box->style->text_decoration_skip_ink != CSS_DECORATION_SKIP_NONE)
+		list_deco_skipping(walk, &deco, fragment, glyphs, count, start, base, edge, away);
+	else
+		list_deco_line(walk, &deco, start, start + fragment->width, edge, away);
 }
 
 /*
