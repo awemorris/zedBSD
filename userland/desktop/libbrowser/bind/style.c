@@ -300,6 +300,7 @@ static int style_take_covered(struct vm_realm *realm, struct style_list *list, s
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int quirks, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int quirks, int *valid);
 static int style_canonical_quirks(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_border_image(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_opacity(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_legacy(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -3607,6 +3608,7 @@ style_canonical_value(
 		style_canonical_shape,
 		style_canonical_color_url,
 		style_canonical_case,
+		style_canonical_border_image,
 		style_canonical_size,
 		style_canonical_whole,
 		style_canonical_list_style,
@@ -4012,6 +4014,32 @@ style_canonical_decoration_line(
 	if (*out == NULL)
 		return ENOMEM;
 	return 0;
+}
+
+/* Writes a longhand of border-image shortest, as other browsers do (css_border_image_tidy). */
+static int
+style_canonical_border_image(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units made;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!style_name_starts(name, "border-image-") || style_wide_keyword(value))
+		return 0;
+	wb_units_init(&made);
+	status = css_border_image_tidy(name, value, &made, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, made.data, made.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&made);
+	return status;
 }
 
 /* Puts a flex or flex-flow value in its canonical form (another property's as it is). */
@@ -7982,7 +8010,8 @@ style_whole_longhand(
 	const struct vm_string *name)
 {
 	return style_name_starts(name, "background-") || style_name_starts(name, "font-") || style_name_starts(name, "line-height") ||
-	    style_name_starts(name, "transition-") || style_name_starts(name, "mask-") || style_name_starts(name, "-webkit-mask-");
+	    style_name_starts(name, "transition-") || style_name_starts(name, "mask-") || style_name_starts(name, "-webkit-mask-") ||
+	    style_name_starts(name, "border-image-");
 }
 
 /* Tells whether the engine reads a property (each takes initial). */
