@@ -17,6 +17,8 @@
  * the input gets the files with their names, sizes, times, types and bytes,
  * with input and change (cancel when they are the ones it had), and a path
  * that cannot be read or files over the limits end with a warning and cancel.
+ * A webkitdirectory input asks for a folder and gets every file in it, with
+ * its path from the folder.
  *
  * Run from the repository's root by tests/browser-file-picker-host-test.sh,
  * which builds libbrowser first and passes it the directory for the pages
@@ -77,6 +79,8 @@ static const char page_text[] =
 	"<input type=file id=c5 accept=\"\" style=\"top:360px\">"
 	"<input type=file id=c6 accept=\".a$b, Audio/MPEG, .jpg , image/jpeg\" style=\"top:390px\">"
 	"<form id=fm><input type=file id=s1 name=up style=\"top:420px\"></form>"
+	"<form id=fw><input type=file webkitdirectory accept=\".png\" id=w1 name=dir style=\"top:450px\"></form>"
+	"<input type=file webkitdirectory id=w2 style=\"top:480px\">"
 	"<script>var L=[],C=[],marker=1;"
 	"function composed(e){C.push(e.type+':'+e.composed)}"
 	"addEventListener('input',composed,true);addEventListener('change',composed,true);"
@@ -145,6 +149,10 @@ static void same_cases(struct browser_view *view, const char *directory);
 static void failure_cases(struct browser_view *view, const char *directory);
 static void limit_cases(struct browser_view *view, const char *directory);
 static void slow_cases(struct browser_view *view, const char *directory, const char *path, const char *other);
+static void folder_cases(struct browser_view *view, const char *directory);
+static void make_folder(const char *path);
+static void make_deep(const char *directory, const char *name, int levels);
+static void deep_cases(struct browser_view *view, const char *directory);
 
 /* Keeps what the page writes to its console: an answer to an eval, or a warning. */
 static void
@@ -900,6 +908,191 @@ slow_cases(
 	wait_value(view, "T12 the next page takes files", "L.join()", "click:f1,input:f1:true:false,change:f1:true:false");
 }
 
+/* Makes a folder of the cases, one there already kept. */
+static void
+make_folder(
+	const char *path)
+{
+	if (mkdir(path, 0755) != 0 && errno != EEXIST)
+		check(0, "a folder of the cases", path, "made");
+}
+
+/* Makes a folder with folders nested in it, a file in the deepest. */
+static void
+make_deep(
+	const char *directory,
+	const char *name,
+	int levels)
+{
+	char path[2048];
+	size_t used;
+	int level;
+
+	path_in(path, sizeof(path), directory, name);
+	make_folder(path);
+	for (level = 0; level < levels; level++) {
+		used = strlen(path);
+		snprintf(path + used, sizeof(path) - used, "/d");
+		make_folder(path);
+	}
+	used = strlen(path);
+	snprintf(path + used, sizeof(path) - used, "/f.txt");
+	make_file(path, "f", 1, MADE_MS);
+}
+
+/* T13, T14 and T16: a folder gives every file in it, in the order of the names, with its path from the folder. */
+static void
+folder_cases(
+	struct browser_view *view,
+	const char *directory)
+{
+	static const char names[] = "Array.from(w1.files).map(function(f){return f.name+'|'+f.webkitRelativePath}).join()";
+	static const char trip[] = ".note|Trip/.note,a.txt|Trip/a.txt,b.png|Trip/sub/b.png";
+	char path[1024];
+	char folder[1024];
+	const char *chosen[1];
+
+	/* The folder of the example, its path ended with a slash. */
+	path_in(folder, sizeof(folder), directory, "Trip");
+	make_folder(folder);
+	path_in(path, sizeof(path), folder, "a.txt");
+	make_file(path, "a", 1, MADE_MS);
+	path_in(path, sizeof(path), folder, ".note");
+	make_file(path, "n", 1, MADE_MS);
+	path_in(path, sizeof(path), folder, "sub");
+	make_folder(path);
+	path_in(path, sizeof(path), folder, "sub/b.png");
+	make_file(path, "png", 3, MADE_MS);
+	path_in(path, sizeof(path), folder, "sub/empty");
+	make_folder(path);
+	path_in(path, sizeof(path), directory, "Trip/");
+	chosen[0] = path;
+	pick(view, 460, chosen, 1);
+	check_number("T13 a folder is asked for", last_operation, (long)BROWSER_FILE_FOLDER);
+	check(last_multiple != 0 && last_extensions[0] == '\0', "T13 for every file", last_extensions, "");
+	wait_value(view, "T13 input and change", "L.join()", "click:w1,input:w1:true:false,change:w1:true:false");
+	expect_value(view, "T13 the names and paths", names, trip);
+	expect_value(view, "T13 the type from the name", "w1.files[2].type+':'+w1.files[2].size", "image/png:3");
+
+	/* The same folder without the slash is the same choice. */
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T13 the same folder again is a cancel", "L.join()", "click:w1,cancel:w1:true:false");
+
+	/* A file chosen by itself, for T16. */
+	path_in(path, sizeof(path), directory, "one.txt");
+	chosen[0] = path;
+	pick(view, 430, chosen, 1);
+	wait_value(view, "T16 a file of its own", "String(s1.files.length)", "1");
+
+	/* T16: the form sends each file under its path, and only a folder's files have one. */
+	(void)value_of(view, "window.body='';new Response(new FormData(fw)).text().then(function(t){window.body=t})");
+	wait_value(view, "T16 the form sends the path", "String(body.indexOf('filename=\"Trip/sub/b.png\"')>0)", "true");
+	expect_value(view, "T16 a file chosen by itself has none", "'['+s1.files[0].webkitRelativePath+new File([],'n').webkitRelativePath+']'", "[]");
+	expect_value(view, "T16 the attribute reflects", "[w1.webkitdirectory,f1.webkitdirectory].join()", "true,false");
+	expect_value(view, "T16 and is set and taken off",
+	    "f1.webkitdirectory=true;var had=f1.hasAttribute('webkitdirectory');f1.webkitdirectory=false;[had,f1.hasAttribute('webkitdirectory')].join()",
+	    "true,false");
+
+	/* T14: links to folders, pipes and empty folders do not stop the walk; a link to a file is read. */
+	path_in(folder, sizeof(folder), directory, "Links");
+	make_folder(folder);
+	path_in(path, sizeof(path), folder, "r.txt");
+	make_file(path, "r", 1, MADE_MS);
+	path_in(path, sizeof(path), folder, "self");
+	if (symlink(".", path) != 0 && errno != EEXIST)
+		check(0, "a link of the cases", path, "made");
+	path_in(path, sizeof(path), folder, "f");
+	if (symlink("r.txt", path) != 0 && errno != EEXIST)
+		check(0, "a link of the cases", path, "made");
+	path_in(path, sizeof(path), folder, "gone");
+	if (symlink("nothing", path) != 0 && errno != EEXIST)
+		check(0, "a link of the cases", path, "made");
+	path_in(path, sizeof(path), folder, "p");
+	if (mkfifo(path, 0644) != 0 && errno != EEXIST)
+		check(0, "a pipe of the cases", path, "made");
+	path_in(path, sizeof(path), folder, "e");
+	make_folder(path);
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T14 input and change", "L.join()", "click:w1,input:w1:true:false,change:w1:true:false");
+	expect_value(view, "T14 the file and the link to it", names, "f|Links/f,r.txt|Links/r.txt");
+
+	chosen[0] = path;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T14 an empty folder empties the input", "L.join()", "click:w1,input:w1:true:false,change:w1:true:false");
+	expect_value(view, "T14 which holds nothing", "String(w1.files.length)", "0");
+	pick(view, 490, chosen, 1);
+	wait_value(view, "T14 an empty folder into an empty input is a cancel", "L.join()", "click:w2,cancel:w2:true:false");
+}
+
+/* T15: too many files, folders too deep and what cannot be read end with a warning and cancel. */
+static void
+deep_cases(
+	struct browser_view *view,
+	const char *directory)
+{
+	char path[1024];
+	char folder[1024];
+	char name[32];
+	const char *chosen[1];
+	int index;
+
+	/* 1001 files. */
+	path_in(folder, sizeof(folder), directory, "Many");
+	make_folder(folder);
+	for (index = 0; index < 1001; index++) {
+		snprintf(name, sizeof(name), "m%04d", index);
+		path_in(path, sizeof(path), folder, name);
+		make_file(path, "", 0, MADE_MS);
+	}
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T15 1001 files", "L.join()", "click:w1,cancel:w1:true:false");
+	check(strstr(warnings, TOO_LARGE) != NULL, "T15 too many is told", warnings, TOO_LARGE);
+
+	/* 64 folders deep is taken, 65 is not. */
+	make_deep(directory, "Deep64", 64);
+	path_in(folder, sizeof(folder), directory, "Deep64");
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T15 64 folders deep", "String(w1.files.length)+':'+(w1.files.length?w1.files[0].name:'')", "1:f.txt");
+	make_deep(directory, "Deep65", 65);
+	path_in(folder, sizeof(folder), directory, "Deep65");
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T15 65 folders deep", "L.join()", "click:w1,cancel:w1:true:false");
+	check(strstr(warnings, TOO_LARGE) != NULL, "T15 too deep is told", warnings, TOO_LARGE);
+
+	/* A folder or a file that cannot be read (the root reads everything). */
+	if (geteuid() == 0) {
+		printf("skipped: what cannot be read (run as root)\n");
+		return;
+	}
+	path_in(folder, sizeof(folder), directory, "Locked");
+	make_folder(folder);
+	path_in(path, sizeof(path), folder, "zzlocked");
+	make_folder(path);
+	(void)chmod(path, 0);
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T15 a folder that cannot be read", "L.join()", "click:w1,cancel:w1:true:false");
+	check(strstr(warnings, NOT_READ) != NULL && strstr(warnings, "zz") == NULL, "T15 the folder is told without names", warnings, NOT_READ);
+	(void)chmod(path, 0755);
+
+	path_in(folder, sizeof(folder), directory, "Hidden");
+	make_folder(folder);
+	path_in(path, sizeof(path), folder, "zzfile");
+	(void)chmod(path, 0644);
+	make_file(path, "h", 1, MADE_MS);
+	(void)chmod(path, 0);
+	chosen[0] = folder;
+	pick(view, 460, chosen, 1);
+	wait_value(view, "T15 a file that cannot be read", "L.join()", "click:w1,cancel:w1:true:false");
+	check(strstr(warnings, NOT_READ) != NULL && strstr(warnings, "zz") == NULL, "T15 the file is told without names", warnings, NOT_READ);
+	(void)chmod(path, 0644);
+}
+
 /* A view just made (no action of the person's yet), a view with no chooser, and views destroyed while one waits or reads. */
 static void
 other_views(
@@ -1014,6 +1207,8 @@ main(
 		failure_cases(view, argv[1]);
 		limit_cases(view, argv[1]);
 		slow_cases(view, argv[1], path, other);
+		folder_cases(view, argv[1]);
+		deep_cases(view, argv[1]);
 		browser_view_destroy(view);
 		other_views(threaded, path, __builtin_frame_address(0), argv[1]);
 	}
