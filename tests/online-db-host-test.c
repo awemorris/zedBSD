@@ -1544,7 +1544,7 @@ scenario_foreign_header(
 	}
 
 	/* Header test 2: Corrupt BOTH copies; opens empty with damaged=1 and exact original in .bad-. */
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < 4; i++) {
 		(void)snprintf(sub, sizeof(sub), "%s/h2_%d", dir, i);
 		(void)mkdir(sub, 0700);
 		(void)snprintf(work, sizeof(work), "%s/data.db", sub);
@@ -1553,11 +1553,13 @@ scenario_foreign_header(
 			combined[0] ^= 0xffU;
 			combined[16] ^= 0xffU;
 		} else if (i == 1) {
-			combined[8] ^= 0xffU;
-			combined[24] ^= 0xffU;
-		} else {
+			combined[8] ^= 0x01U;
+			combined[24] ^= 0x02U;
+		} else if (i == 2) {
 			combined[0] ^= 0xffU;
 			combined[24] ^= 0xffU;
+		} else {
+			memset(combined, 0x5a, 32U);
 		}
 		(void)write_entire_file(work, combined, size_a);
 		error = ol_db_open(work, OL_DB_WRITE, &db, &damaged);
