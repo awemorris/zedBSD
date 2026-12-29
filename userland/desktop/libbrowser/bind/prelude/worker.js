@@ -40,7 +40,7 @@
         throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
       super();
       // The address is read before the worker is reserved: a toString that throws leaves nothing behind.
-      var self = this, address = SAFE_STRING(url), made = native.workerOpen(), state;
+      var self = this, address = native.trustedString(url, SAFE_STRING(url), 'Worker constructor'), made = native.workerOpen(), state;
       state = { number: 0, stay: 0, port: null, ended: made === null };
       this.#state = state;
       if (made === null) { workerFailed(this); return; }

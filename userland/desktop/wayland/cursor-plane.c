@@ -172,6 +172,7 @@ kwl_cursor_plane_adopt(
 	cursor->device = compose->device;
 	cursor->queue = compose->queue;
 	cursor->queue_lock = &compose->queue_lock;
+	cursor->present_locked = (unsigned)!kl_backend_gpu_present_serialized();
 	cursor->wake_main = server->wake[1];
 	cursor->log = server->log_frames;
 	cursor->hold_us = plane_hold_us(server);

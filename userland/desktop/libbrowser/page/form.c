@@ -63,6 +63,10 @@
 /* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
 #define FORM_LIST_BELT 20
 
+/* How near a slider's thumb is held by a tick (CSS pixels), and the most ticks looked at. */
+#define FORM_RANGE_SNAP		5
+#define FORM_RANGE_TICKS	1000
+
 /* How far a finger on a slider goes before its way is known and the value follows it (pixels of the view, the gestures' own slop), and how far apart the points are that tell how a slider lies on the screen (pixels). */
 #define FORM_RANGE_SLOP 8
 #define FORM_RANGE_PROBE 64
@@ -206,7 +210,7 @@ static int form_offer(struct page *page, struct dom_element *element, const stru
 static int form_insert(struct page *page, struct dom_element *element, const struct wb_units *text, int how);
 static int form_fit(struct dom_element *element, const struct wb_units *value, size_t start, size_t end, struct wb_units *typed);
 static int form_splice(struct dom_element *element, struct wb_units *value, size_t start, size_t end, const uint16_t *data, size_t length);
-static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, int is_newline);
+static int form_exec_insert_chunk(struct page *page, struct dom_element *element, const uint16_t *data, size_t length, const char *break_type);
 static int form_collect_fragment_text(const struct dom_node *root, struct wb_units *out);
 static int form_edit_key(struct page *page, struct dom_element *element, const char *key, const char *text, unsigned modifiers, int edit, int *handled);
 static int form_move(struct page *page, struct dom_element *element, int edit, int extend);
@@ -283,6 +287,7 @@ static int form_range_upright(struct page *page, const struct dom_element *eleme
 static int form_range_point(struct page *page, struct dom_element *element, const struct page_pointer *pointer, int pressed);
 static int form_range_value(struct dom_element *element, struct wb_units *units, double *value);
 static int form_range_set(struct page *page, struct dom_element *element, double value, int *changed);
+static int form_range_snap(struct dom_element *element, const struct layout_box *box, const struct layout_range *range_box, double along, double *ratio);
 
 /*
  * What is selected in a text control, as UTF-16 into units, which it
@@ -599,7 +604,7 @@ page_control_insert_text(
 
 	/* Handles an empty string: deletes any active selection and fires input with empty string data. */
 	if (text == NULL || text->length == 0) {
-		error = form_exec_insert_chunk(page, element, NULL, 0, 0);
+		error = form_exec_insert_chunk(page, element, NULL, 0, NULL);
 		return error;
 	}
 
@@ -616,7 +621,7 @@ page_control_insert_text(
 			error = wb_units_append(&normalized, &unit, 1);
 		}
 		if (error == 0)
-			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, 0);
+			error = form_exec_insert_chunk(page, element, normalized.data, normalized.length, NULL);
 		wb_units_release(&normalized);
 		return error;
 	}
@@ -637,7 +642,7 @@ page_control_insert_text(
 			index++;
 		segment_length = index - segment_start;
 		if (segment_length > 0) {
-			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, 0);
+			error = form_exec_insert_chunk(page, element, text->data + segment_start, segment_length, NULL);
 			if (error != 0)
 				return error;
 			continue;
@@ -648,12 +653,67 @@ page_control_insert_text(
 			index += 2U;
 		else
 			index++;
-		error = form_exec_insert_chunk(page, element, &line_feed, 1, 1);
+		error = form_exec_insert_chunk(page, element, &line_feed, 1, "insertText");
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the control text insertion completed. */
+	return 0;
+}
+
+/*
+ * Breaks the line in a text control for execCommand('insertParagraph') and
+ * ('insertLineBreak'), input_type being the one its input event tells.
+ *
+ * Finishes any active composition first and skips beforeinput.  A textarea
+ * takes a line break in place of what is selected; a field of one line takes
+ * nothing, yet the command is handled.
+ */
+int
+page_control_break(
+	struct page *page,
+	struct dom_element *element,
+	const char *input_type,
+	int *done)
+{
+	static const uint16_t line_feed = 0x0aU;
+	int types;
+	int keeps;
+	int kind;
+	int error;
+
+	/* Refuses disabled or read-only controls. */
+	*done = 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Finishes any active IME composition before inserting. */
+	error = form_compose_finish(page, element);
+	if (error != 0)
+		return error;
+
+	/* Confirms the control still keeps focus and accepts edits after compositionend. */
+	keeps = form_keeps_focus(page, element);
+	if (!keeps)
+		return 0;
+	types = form_types(element);
+	if (!types)
+		return 0;
+
+	/* Only a textarea has lines. */
+	*done = 1;
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA)
+		return 0;
+
+	/* The line break, in place of what is selected. */
+	error = form_exec_insert_chunk(page, element, &line_feed, 1, input_type);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the textarea holds the line break. */
 	return 0;
 }
 
@@ -689,7 +749,7 @@ page_control_insert_html(
 		return page_control_insert_text(page, element, html, done);
 
 	/* Parses the HTML fragment in a detached div context. */
-	tag_name = vm_string_from_utf8(page->heap, "div", 3);
+	tag_name = vm_atom_from_ascii(page->heap, "div");
 	if (tag_name == NULL)
 		return ENOMEM;
 	context = dom_element_create(element->node.document, DOM_NS_HTML, tag_name, NULL);
@@ -1203,7 +1263,7 @@ page_edit_key(
 	/* Only a text control or an editing host with the focus takes the other keys. */
 	element = form_editable(page);
 	if (element == NULL) {
-		error = page_editing_key(page, key, text, modifiers, handled);
+		error = page_editing_key(page, key, letter, text, modifiers, handled);
 		if (error != 0)
 			return error;
 
@@ -1246,10 +1306,11 @@ page_edit_key(
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
  * text field, by implicit submission) submits its form, which the form's
- * window does through its script side, and a reset button resets its form.
+ * window does through its script side, a reset button resets its form, and a
+ * file input asks the program for files.
  * *handled says the element is a control with an activation (a checkbox or
- * radio button, or a submit or reset button with a form owner); *found is always 0 (no location is given in href,
- * which is not used).
+ * radio button, a file input, or a submit or reset button with a form owner);
+ * *found is always 0 (no location is given in href, which is not used).
  */
 int
 page_activate_control(
@@ -1264,6 +1325,7 @@ page_activate_control(
 	struct dom_element *submitter;
 	struct bind_mouse mouse;
 	int kind;
+	int type;
 	int field;
 	int disabled;
 	int canceled;
@@ -1289,6 +1351,16 @@ page_activate_control(
 		*handled = 1;
 		page_pdf_activate(element);
 		return 0;
+	}
+
+	/* A file input asks the program for the person's files. */
+	if (!implicit && kind == DOM_CONTROL_TEXT) {
+		type = dom_input_type(element);
+		if (type == DOM_INPUT_FILE) {
+			*handled = 1;
+			error = page_file_open(page, element);
+			return error;
+		}
 	}
 
 	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */
@@ -1390,6 +1462,8 @@ page_text_press(
 	enum page_text_unit unit;
 	size_t start;
 	size_t end;
+	size_t low;
+	size_t high;
 	int holds;
 	int disabled;
 	int found;
@@ -1444,6 +1518,20 @@ page_text_press(
 		return error;
 	}
 	dom_control_clamp(control, value.length);
+
+	/* A press of the secondary button inside the field's selection keeps it, for the menu to act on. */
+	if (pointer->button == BROWSER_BUTTON_SECONDARY && control->caret != control->anchor) {
+		low = control->anchor;
+		high = control->caret;
+		if (control->caret < control->anchor) {
+			low = control->caret;
+			high = control->anchor;
+		}
+		if (place.offset >= low && place.offset <= high) {
+			wb_units_release(&value);
+			return 0;
+		}
+	}
 
 	/* What the press takes: with Shift what is between the anchor and the point, else the caret, a word or a line. */
 	unit = PAGE_TEXT_CHARACTER;
@@ -4467,16 +4555,18 @@ form_splice(
 	return 0;
 }
 
-/* Inserts one text chunk into a text control for execCommand('insertText'). */
+/* Inserts one text chunk into a text control for a script's command; break_type is NULL for text, else the inputType a line break tells. */
 static int
 form_exec_insert_chunk(
 	struct page *page,
 	struct dom_element *element,
 	const uint16_t *data,
 	size_t length,
-	int is_newline)
+	const char *break_type)
 {
 	static const uint16_t empty_unit[1] = { 0 };
+	const char *input_type;
+	int edit;
 	struct dom_control *control;
 	struct wb_units value;
 	struct wb_units typed;
@@ -4529,7 +4619,13 @@ form_exec_insert_chunk(
 	/* Writes the new value and collapses the caret after the inserted text. */
 	form_selection_note(element, &stood);
 	inserted = typed.length;
-	error = form_replace(page, element, is_newline ? BIND_EDIT_LINE_BREAK : BIND_EDIT_INSERT, &value, caret, end, typed.data, typed.length);
+	edit = BIND_EDIT_INSERT;
+	input_type = "insertText";
+	if (break_type != NULL) {
+		edit = BIND_EDIT_LINE_BREAK;
+		input_type = break_type;
+	}
+	error = form_replace(page, element, edit, &value, caret, end, typed.data, typed.length);
 	wb_units_release(&value);
 	if (error != 0) {
 		wb_units_release(&typed);
@@ -4538,7 +4634,7 @@ form_exec_insert_chunk(
 
 	/* Reveals the caret in a textarea and fires input. */
 	form_textarea_reveal(page, element);
-	if (is_newline) {
+	if (break_type != NULL) {
 		event_data = NULL;
 		inserted = 0;
 	} else if (inserted > 0) {
@@ -4546,7 +4642,7 @@ form_exec_insert_chunk(
 	} else {
 		event_data = empty_unit;
 	}
-	error = form_changed(page, element, "insertText", event_data, inserted, 0, &stood);
+	error = form_changed(page, element, input_type, event_data, inserted, 0, &stood);
 	wb_units_release(&typed);
 	if (error != 0)
 		return error;
@@ -8536,6 +8632,11 @@ form_range_point(
 	if (range_box.reversed)
 		ratio = 1.0 - ratio;
 
+	/* A tick close by holds the thumb. */
+	error = form_range_snap(element, box, &range_box, along, &ratio);
+	if (error != 0)
+		return error;
+
 	/* The value there (the ends weighed apart, as two ends far apart have no finite distance), rounded to a step, and input. */
 	error = dom_input_range(element, &range);
 	if (error != 0)
@@ -8545,6 +8646,42 @@ form_range_point(
 		return error;
 
 	/* Succeeded: the slider has the value under the point. */
+	return 0;
+}
+
+/*
+ * Takes a slider's ratio to the nearest tick of its datalist within 5 CSS
+ * pixels of where the thumb's middle goes (along, in layout units from the
+ * start of its way); ratio is left alone with none that near.
+ */
+static int
+form_range_snap(
+	struct dom_element *element,
+	const struct layout_box *box,
+	const struct layout_range *range_box,
+	double along,
+	double *ratio)
+{
+	double ratios[FORM_RANGE_TICKS];
+	double nearest;
+	double distance;
+	double place;
+	size_t count;
+	size_t index;
+	int error;
+
+	error = dom_range_ticks(element, ratios, FORM_RANGE_TICKS, &count);
+	if (error != 0 || count == 0U)
+		return error;
+	nearest = (double)layout_from_px((float)FORM_RANGE_SNAP * box->style->zoom_eff);
+	for (index = 0; index < count; index++) {
+		place = (range_box->reversed ? 1.0 - ratios[index] : ratios[index]) * (double)range_box->travel;
+		distance = fabs(place - along);
+		if (distance <= nearest) {
+			nearest = distance;
+			*ratio = ratios[index];
+		}
+	}
 	return 0;
 }
 

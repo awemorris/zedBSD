@@ -44,6 +44,9 @@
 /* The destinations whose path MTU is remembered in each table. */
 #define ICMP6_PATHS_MAX		16U
 
+/* The fragment offset mask in an IPv6 fragment header's offset_flags field. */
+#define ICMP6_FRAGMENT_OFFSET_MASK	0xfff8U
+
 /*
  * Two tables of remembered path MTUs: the first holds what quoted TCP
  * segments taught (checked down to the sequence number) and every
@@ -77,6 +80,7 @@ static unsigned icmp6_errors_sent;
 static uint64_t icmp6_errors_second;
 
 static void icmp6_echo(struct packet_buf *packet, const struct in6_addr *source, const struct in6_addr *destination);
+static int icmp6_quoted_upper(const struct packet_buf *packet, size_t needed, const struct ipv6_wire **inner_out, const uint8_t **upper_out, uint8_t *next_header_out);
 static void icmp6_too_big(struct packet_buf *packet);
 static int icmp6_path_mtu_note(unsigned table, const struct in6_addr *destination, unsigned mtu);
 static int icmp6_error_allowed(void);
@@ -417,6 +421,62 @@ icmp6_echo(
 }
 
 /*
+ * Reads the quoted IPv6 header and upper-layer bytes from an ICMPv6 error:
+ * skips an offset-zero fragment header (ignoring non-zero fragment offsets)
+ * and verifies at least needed bytes remain at the upper-layer header.
+ */
+static int
+icmp6_quoted_upper(
+	const struct packet_buf *packet,
+	size_t needed,
+	const struct ipv6_wire **inner_out,
+	const uint8_t **upper_out,
+	uint8_t *next_header_out)
+{
+	const struct ipv6_wire *inner;
+	const struct ipv6_fragment_wire *fragment;
+	size_t offset;
+	uint8_t version;
+	uint8_t next_header;
+	uint16_t offset_flags;
+
+	/* Requires the ICMPv6 header and the quoted IPv6 header. */
+	offset = sizeof(struct icmp6_wire) + sizeof(*inner);
+	if (packet->length < offset)
+		return 0;
+
+	/* Verifies the quoted packet is IPv6 before reading its fields. */
+	inner = (const struct ipv6_wire *)(packet->data + sizeof(struct icmp6_wire));
+	version = (uint8_t)(inner->version_class_flow[0] >> 4);
+	if (version != 6U)
+		return 0;
+
+	/* Steps past an offset-zero fragment header; ignores non-zero fragments and other extension headers. */
+	next_header = inner->next_header;
+	if (next_header == IPV6_NEXT_FRAGMENT) {
+		if (packet->length < offset + sizeof(*fragment))
+			return 0;
+		fragment = (const struct ipv6_fragment_wire *)(packet->data + offset);
+		offset_flags = wire_get16(fragment->offset_flags);
+		if ((offset_flags & ICMP6_FRAGMENT_OFFSET_MASK) != 0U)
+			return 0;
+		next_header = fragment->next_header;
+		offset += sizeof(*fragment);
+	}
+
+	/* Verifies the requested upper-layer bytes fit after any skipped fragment header. */
+	if (packet->length < offset + needed)
+		return 0;
+
+	*inner_out = inner;
+	*upper_out = packet->data + offset;
+	*next_header_out = next_header;
+
+	/* Succeeded: quoted upper-layer header located. */
+	return 1;
+}
+
+/*
  * Takes a Packet Too Big (RFC 8201 section 4): reads the quoted IPv6
  * packet and its first upper-layer bytes, discards messages whose MTU is
  * below IPv6's minimum or already fits the quoted packet, checks that the
@@ -440,33 +500,24 @@ icmp6_too_big(
 	uint16_t payload_length;
 	unsigned mtu;
 	unsigned table;
-	uint8_t version;
 	uint8_t next_header;
 	uint8_t icmp_type;
+	int valid;
 	int own;
 	int answers;
 	int lowered;
 
-	/* The message, the quoted IPv6 header and its first upper-layer bytes. */
-	if (packet->length < sizeof(*message) + sizeof(*inner) + ICMP6_QUOTED_UPPER) {
-		packet_buf_free(packet);
-		return;
-	}
-
-	/* Checks the quoted packet's IP version before reading the rest. */
-	message = (const struct icmp6_wire *)packet->data;
-	inner = (const struct ipv6_wire *)(packet->data + sizeof(*message));
-	version = (uint8_t)(inner->version_class_flow[0] >> 4);
-	if (version != 6U) {
+	/* Reads the quoted IPv6 header and upper-layer bytes, stepping over an offset-zero fragment header. */
+	valid = icmp6_quoted_upper(packet, ICMP6_QUOTED_UPPER, &inner, &upper, &next_header);
+	if (!valid) {
 		packet_buf_free(packet);
 		return;
 	}
 
 	/* Copies every field needed from the message and frees the packet buffer. */
-	upper = packet->data + sizeof(*message) + sizeof(*inner);
+	message = (const struct icmp6_wire *)packet->data;
 	mtu = wire_get32(message->data);
 	payload_length = wire_get16(inner->payload_length);
-	next_header = inner->next_header;
 	kern_memcpy(source.s6_addr, inner->source, 16U);
 	kern_memcpy(destination.s6_addr, inner->destination, 16U);
 	source_port = wire_get16(upper);
@@ -488,11 +539,7 @@ icmp6_too_big(
 	if (!own)
 		return;
 
-	/*
-	 * Matches the quoted packet against what this host sends, with no
-	 * icmp6_lock held.  This host's unicast packets carry no extension
-	 * headers, so any other next header is ignored.
-	 */
+	/* Matches the quoted packet against what this host sends, with no icmp6_lock held. */
 	answers = 0;
 	table = ICMP6_PATHS_OTHER;
 	switch (next_header) {
@@ -628,8 +675,9 @@ icmp6_error_allowed(
 
 /*
  * Tells the transport of an error about a datagram or segment this host
- * sent: the invoking packet's IPv6 header (with no extension header) and
- * its first ports, after the message's header.  The packet is consumed.
+ * sent: the invoking packet's IPv6 header (optionally with an offset-zero
+ * fragment header) and its first ports, after the message's header.  The
+ * packet is consumed.
  */
 static void
 icmp6_transport_error(
@@ -643,20 +691,19 @@ icmp6_transport_error(
 	uint16_t source_port;
 	uint16_t destination_port;
 	uint8_t next_header;
+	int valid;
 	int error;
 
-	/* The message, the invoking packet's header and its ports. */
-	if (packet->length < sizeof(*message) + sizeof(*inner) + 4U) {
+	/* Reads the quoted IPv6 header and transport ports, stepping over an offset-zero fragment header. */
+	valid = icmp6_quoted_upper(packet, 4U, &inner, &ports, &next_header);
+	if (!valid) {
 		packet_buf_free(packet);
 		return;
 	}
 
 	message = (const struct icmp6_wire *)packet->data;
-	inner = (const struct ipv6_wire *)(packet->data + sizeof(*message));
-	ports = packet->data + sizeof(*message) + sizeof(*inner);
 	kern_memcpy(source.s6_addr, inner->source, 16U);
 	kern_memcpy(destination.s6_addr, inner->destination, 16U);
-	next_header = inner->next_header;
 	source_port = wire_get16(ports);
 	destination_port = wire_get16(ports + 2);
 	error = icmp6_error_number(message->type, message->code);
@@ -689,7 +736,7 @@ icmp6_error_number(
 		return ENETUNREACH;
 	case 1U:
 		return EACCES;
-	case 4U:
+	case ICMP6_UNREACHABLE_PORT:
 		return ECONNREFUSED;
 	default:
 		break;

@@ -1104,6 +1104,9 @@ bot_command_sense_locked(
 	struct drv_usb_scsi_sense local_sense;
 	enum drv_usb_scsi_recovery action;
 	unsigned reset_done = 0, ua_retried = 0, mode_retried = 0;
+	unsigned deferred_retried = 0;
+	uint64_t retry_now;
+	int retry;
 	uint8_t retry_cdb[16];
 	int command_failed, error;
 	int lost;
@@ -1213,6 +1216,20 @@ bot_command_sense_locked(
 			}
 
 			continue;
+		}
+
+		/*
+		 * Retries once when a deferred sense interrupted an eligible
+		 * command and the command deadline has not expired.
+		 */
+		if (action == DRV_USB_SCSI_RECOVERY_NONE &&
+		    deferred_retried == 0) {
+			retry_now = clock_ticks();
+			retry = drv_usb_scsi_deferred_retry_allowed(sense, retry_cdb[0]);
+			if (retry && retry_now < storage->command_deadline) {
+				deferred_retried = 1;
+				continue;
+			}
 		}
 
 		/*

@@ -34,6 +34,8 @@
  * look at every cell that is not young for the bit.
  */
 
+#if VM_HEAP_NEW
+
 #include "vm/heap-space.h"
 #include "base/os-system.h"
 
@@ -46,7 +48,7 @@
 
 /* The most entries of the table of pins, and how many are committed with the heap. */
 #define ROOT_PINS_MAX		((size_t)1024U * 1024U)
-#define ROOT_PINS_FIRST		((size_t)4096U)
+#define ROOT_PINS_FIRST		((size_t)16384U)
 
 /* The bytes after the last entry that are never committed: a page of any system. */
 #define ROOT_PINS_GUARD		((size_t)64U * 1024U)
@@ -306,13 +308,16 @@ vm_visit_values(
  * finds what it refers to by the remember set.  It does not even read the cell:
  * to fetch it would take longer than all else that is done for the slot.  A
  * body that is freed whether this refers to it or not is an error of who does,
- * and the next marking, which comes to the same slots, tells of it.
+ * and the next marking, which comes to the same slots, tells of it.  Its
+ * address alone tells of a cell that the copy may move, which has to be visited
+ * in its slot.
  */
 void
 vm_visit_fixed(
 	struct vm_visitor *visitor,
 	void *cell)
 {
+	int young;
 	int kept;
 
 	/* The structure refers to none. */
@@ -322,6 +327,10 @@ vm_visit_fixed(
 	/* What the walk does with it. */
 	switch (visitor->phase) {
 	case HEAP_PHASE_COPY:
+		/* What refers to it would have the old address. */
+		young = vm_cell_is_young(visitor->heap, cell);
+		assert(!young);
+		(void)young;
 		break;
 	case HEAP_PHASE_MARK:
 		/* A copy would free the body with its object all the same. */
@@ -959,3 +968,5 @@ root_is_kept(
 	/* Somebody else does. */
 	return 0;
 }
+
+#endif

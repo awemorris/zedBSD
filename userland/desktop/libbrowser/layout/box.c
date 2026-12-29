@@ -64,6 +64,7 @@ struct box_static_walk {
 	size_t line;
 };
 
+static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
 static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
@@ -87,7 +88,7 @@ static int box_build_contents(struct layout_tree *tree, struct css_engine *css, 
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *from, struct layout_box *box, int pseudo, int depth);
 static int box_pseudo_text(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, struct wb_units *text);
-static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url);
+static int box_pseudo_image(struct layout_tree *tree, struct layout_box *generated, const struct css_style *style, const struct vm_string *url, float density);
 static int box_img_has_source(const struct dom_element *element, const struct css_style *style);
 static int box_build_broken_alt(struct layout_tree *tree, struct layout_box *box, const struct css_style *style, const struct vm_string *text);
 static struct layout_counter *box_counter_scoped(struct layout_tree *tree, const struct vm_string *key);
@@ -2194,33 +2195,30 @@ layout_round_holds(
 }
 
 /*
- * Measures the width in pixels of the digit 0 of the font a ch is measured
- * with, picked as layout_font_of picks the font text is drawn with (the
- * first family's face, the faces it falls back on, and the face a character
- * is found in).  Negative when the text cannot tell.
+ * Picks the font a key of the ch, ex, cap and ic units names, as
+ * layout_font_of picks the font text is drawn with (the first family's face,
+ * the faces it falls back on, and the face a character is found in).
  */
-float
-layout_zero_width(
+static void
+layout_measure_font(
 	struct text_system *text,
 	uint32_t scope,
-	const struct css_zero_font *font)
+	const struct css_zero_font *font,
+	struct text_font *picked)
 {
 	const void *families[CSS_FAMILIES_MAX];
-	struct text_font picked;
-	struct text_glyph glyph;
 	int monospace;
 	int index;
-	int error;
 
 	/* The monospace family uses the monospace face. */
 	monospace = 0;
 	if (font->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
-	text_select_font(text, monospace, font->size, font->weight, &picked);
+	text_select_font(text, monospace, font->size, font->weight, picked);
 
 	/* A language that chooses the forms of the kanji chooses them here too. */
 	if (font->language != CSS_LANGUAGE_DEFAULT)
-		picked.japanese = font->language == CSS_LANGUAGE_JAPANESE;
+		picked->japanese = font->language == CSS_LANGUAGE_JAPANESE;
 
 	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
 	if (text_family_count(text) != 0) {
@@ -2229,8 +2227,26 @@ layout_zero_width(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, &picked, NULL);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, picked, NULL);
 	}
+}
+
+/*
+ * Measures the width in pixels of the digit 0 of the font a ch is measured
+ * with.  Negative when the text cannot tell.
+ */
+float
+layout_zero_width(
+	struct text_system *text,
+	uint32_t scope,
+	const struct css_zero_font *font)
+{
+	struct text_font picked;
+	struct text_glyph glyph;
+	int error;
+
+	/* The font text of the key would be drawn with. */
+	layout_measure_font(text, scope, font, &picked);
 
 	/* The advance of the 0, in the units layout places it with. */
 	error = text_glyph(text, &picked, 0x30U, 0, &glyph);
@@ -2239,6 +2255,64 @@ layout_zero_width(
 
 	/* Succeeded: the width in pixels. */
 	return (float)glyph.advance_units / 64.0f;
+}
+
+/*
+ * Measures what a font-relative length is measured by besides ch (font's
+ * measure): the height of the letter x, the height of the capitals or the
+ * advance of an ideograph (U+6C34), in pixels.  Negative when the font does
+ * not tell it.
+ */
+float
+layout_font_measure(
+	struct text_system *text,
+	uint32_t scope,
+	const struct css_zero_font *font)
+{
+	struct text_font picked;
+	struct text_metrics metrics;
+	struct text_glyph glyph;
+	float height;
+	int error;
+
+	/* The font text of the key would be drawn with. */
+	layout_measure_font(text, scope, font, &picked);
+
+	/* Each measure is taken as CSS Values 4 gives it. */
+	switch (font->measure) {
+	case CSS_FONT_MEASURE_X:
+		/* The face's x-height, else the height of its letter x. */
+		error = text_font_x_height(text, &picked, &height);
+		if (error == 0)
+			return height;
+		error = text_letter_height(text, &picked, 0x78U, &height);
+		if (error == 0)
+			return height;
+		break;
+	case CSS_FONT_MEASURE_CAP:
+		/* The face's cap height, else the height of its letter H, else its ascent. */
+		error = text_font_cap_height(text, &picked, &height);
+		if (error == 0)
+			return height;
+		error = text_letter_height(text, &picked, 0x48U, &height);
+		if (error == 0)
+			return height;
+		error = text_font_metrics(text, &picked, &metrics);
+		if (error == 0)
+			return (float)metrics.ascent;
+		break;
+	case CSS_FONT_MEASURE_IDEOGRAPH:
+		/* The advance of the ideograph, from the face that has it. */
+		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
+		if (error == 0 && glyph.index != 0U)
+			return (float)glyph.advance_units / 64.0f;
+		break;
+	default:
+		break;
+	}
+
+	/* The font does not tell it. */
+	return -1.0f;
 }
 
 /*
@@ -2555,6 +2629,26 @@ layout_element_loaded_object(
 }
 
 /*
+ * Tells whether an element is an <embed> with something to embed, which is a
+ * box of 300 by 150 whatever comes of it, so that a load that failed leaves
+ * the page as it was.
+ */
+int
+layout_element_sized_embed(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_EMBED)
+		return 0;
+	source = dom_attribute_ascii(element, "src");
+	if (source == NULL || source->length == 0U)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Tells whether the box of an element has no boxes of its children's: an
  * <img>, <video>, <audio>, <canvas>, <input>, <textarea>, <select>, <iframe>
  * and a loaded <object> (box_build_element makes them replaced; a replaced
@@ -2722,7 +2816,7 @@ layout_kind_of(
 
 	/* An <iframe> or loaded <object>/<embed> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
 	kind->is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	kind->is_loaded_object = layout_element_loaded_object(element);
+	kind->is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
 	if ((kind->is_iframe || kind->is_loaded_object) && !kind->replaced) {
 		kind->replaced = 1;
 		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -2894,6 +2988,7 @@ box_build_element(
 	int is_bare;
 	int is_iframe;
 	int is_loaded_object;
+	int shows_document;
 	int list_value;
 	size_t saved_counter_floor;
 	int saved_quote_depth;
@@ -2958,7 +3053,8 @@ box_build_element(
 
 	/* Keep iframe descendants in the DOM without making parent-page boxes for them. */
 	is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
-	is_loaded_object = layout_element_loaded_object(element);
+	is_loaded_object = layout_element_loaded_object(element) || layout_element_sized_embed(element);
+	shows_document = layout_element_loaded_object(element);
 
 	/* display: none makes no box, for the element or its children (a table column neither, in this pass). */
 	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
@@ -3012,7 +3108,7 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 	/* An object or embed that shows a document shows that, not the picture a URL of its own would give. */
-	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL && !is_loaded_object &&
+	if (element->ns == DOM_NS_HTML && tree->image_lookup != NULL && !shows_document &&
 	    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_EMBED ||
 	    (element->tag == DOM_TAG_INPUT && dom_input_type(element) == DOM_INPUT_IMAGE))) {
 		started = 0;
@@ -4930,6 +5026,7 @@ box_build_pseudo(
 		box_anonymous_style(box->style, &bare);
 		bare.display = CSS_DISPLAY_INLINE;
 		bare.animation_name = style->animation_name;
+		bare.animation_tree = style->animation_tree;
 		bare.animation_more = style->animation_more;
 		own = &bare;
 	}
@@ -5029,7 +5126,7 @@ box_build_pseudo(
 		if (item->kind == CSS_CONTENT_ITEM_URL) {
 			error = box_pseudo_text(tree, generated, style, &text);
 			if (error == 0)
-				error = box_pseudo_image(tree, generated, style, item->text);
+				error = box_pseudo_image(tree, generated, style, item->text, item->density);
 			continue;
 		}
 
@@ -5138,7 +5235,8 @@ box_pseudo_image(
 	struct layout_tree *tree,
 	struct layout_box *generated,
 	const struct css_style *style,
-	const struct vm_string *url)
+	const struct vm_string *url,
+	float density)
 {
 	struct css_style made;
 	struct layout_box *picture;
@@ -5153,10 +5251,10 @@ box_pseudo_image(
 	if (picture == NULL)
 		return ENOMEM;
 
-	/* It shows the image, one of its pixels to a CSS pixel. */
+	/* It shows the image at its selected resolution (1x when not from image-set). */
 	picture->replaced = 1;
-	picture->image_density = 1.0f;
-	if (tree->url_lookup != NULL)
+	picture->image_density = density > 0.0f ? density : 1.0f;
+	if (tree->url_lookup != NULL && url != NULL)
 		picture->image = tree->url_lookup(tree->image_context, tree->document, url);
 	box_append(generated, picture);
 
@@ -5296,11 +5394,15 @@ box_transition_pseudo(
 	if (*error != 0)
 		return NULL;
 
-	/* The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while their animation runs. */
+	/*
+	 * The UA's isolation is for a name with both snapshots, and its images blend as plus-lighter while the UA's
+	 * own animation of them runs (an author's animation-name takes the blending away with it).
+	 */
 	if (name != NULL && !(name->has_old && name->has_new) && pseudo == CSS_PSEUDO_ELEMENT_VT_PAIR)
 		style->isolation = 0;
 	if (name != NULL && name->has_old && name->has_new && style->animation_name != NULL && style->mix_blend_mode == 0 &&
-	    (pseudo == CSS_PSEUDO_ELEMENT_VT_OLD || pseudo == CSS_PSEUDO_ELEMENT_VT_NEW))
+	    ((pseudo == CSS_PSEUDO_ELEMENT_VT_OLD && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-out")) ||
+	     (pseudo == CSS_PSEUDO_ELEMENT_VT_NEW && vm_string_equal_ascii(style->animation_name, "-ua-view-transition-fade-in"))))
 		style->mix_blend_mode = 1;
 
 	/* A script's animation of the pseudo-element has the last word. */
@@ -7080,16 +7182,15 @@ box_is_whitespace(
 	/* Only text can be whitespace, and only where whitespace collapses. */
 	if (box->kind != LAYOUT_TEXT)
 		return 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
-	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
+	if (css_white_space_preserves(box->style->white_space))
 		return 0;
 
-	/* Every character must be a space, tab or line feed; under pre-line a line feed is a forced break that stays. */
+	/* Every character must be a space, tab or line feed; where line feeds break lines, one is a forced break that stays. */
 	for (index = 0; index < box->text_length; index++) {
 		space = text_is_space(box->text[index]);
 		if (!space)
 			return 0;
-		if (box->text[index] == 0x0aU && box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)
+		if (box->text[index] == 0x0aU && css_white_space_breaks(box->style->white_space))
 			return 0;
 	}
 
@@ -7928,9 +8029,11 @@ box_anonymous_style(
 	style->text_emphasis_under = parent->text_emphasis_under;
 	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
+	style->text_wrap_style = parent->text_wrap_style;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;
+	style->hyphens = parent->hyphens;
 	style->overflow_wrap = parent->overflow_wrap;
 	style->cursor = parent->cursor;
 	style->pointer_events = parent->pointer_events;
@@ -9096,8 +9199,7 @@ box_static_line(
 	 * line has no room left on that line and begins on the next line.
 	 */
 	if (found != SIZE_MAX && !broke && inline_level &&
-	    block->style->white_space != CSS_WHITE_SPACE_PRE &&
-	    block->style->white_space != CSS_WHITE_SPACE_NOWRAP) {
+	    css_white_space_wraps(block->style->white_space)) {
 		line = &block->lines[found];
 		limit = block->vertical_inline == 0 ? block->width : block->height;
 		if (!rtl && line->left - line->column_x + along > limit)

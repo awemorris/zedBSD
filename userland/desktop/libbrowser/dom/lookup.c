@@ -456,8 +456,13 @@ dom_lookup_named_seen(
 	if (document->content != DOM_CONTENT_HTML)
 		return;
 	document->named_seen = 1;
+#if VM_HEAP_NEW
+	if (document->node.native_object != VM_VALUE_EMPTY && document->named_operations != NULL)
+		vm_object_of(document->node.native_object)->native_operations = document->named_operations;
+#else
 	if (document->node.wrapper != NULL && document->named_operations != NULL)
 		vm_object_now(document->node.wrapper)->native_operations = document->named_operations;
+#endif
 }
 
 /*
@@ -542,6 +547,32 @@ dom_embedder_next(
 	}
 	cursor->last = NULL;
 	return NULL;
+}
+
+/*
+ * Gives the attribute an iframe, object or embed loads what it shows from:
+ * an iframe's srcdoc and else its src, an embed's src, an object's data
+ * (NULL when it has none).
+ */
+struct vm_string *
+dom_embedder_source(
+	const struct dom_element *element)
+{
+	struct vm_string *source;
+
+	/* An iframe's srcdoc stands over its src. */
+	if (element->tag == DOM_TAG_IFRAME) {
+		source = dom_attribute_ascii(element, "srcdoc");
+		if (source != NULL)
+			return source;
+		return dom_attribute_ascii(element, "src");
+	}
+
+	/* An embed names its resource as an iframe does, an object as its data. */
+	if (element->tag == DOM_TAG_EMBED)
+		return dom_attribute_ascii(element, "src");
+
+	return dom_attribute_ascii(element, "data");
 }
 
 /* Hashes the units of a string. */

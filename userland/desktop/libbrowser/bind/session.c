@@ -133,7 +133,7 @@ static int session_history_write(struct bind_window *window, int states, int sid
 static int session_history_copy(struct bind_window *window, int side, struct bind_history_copy **copy);
 static int session_history_urls(struct vm_realm *realm, vm_value handed, struct bind_history_copy *copy);
 static void session_history_urls_release(struct bind_history_copy *copy);
-static int session_string_field(struct vm_realm *realm, vm_value item, int index, size_t max, char **out);
+static int session_string_field(struct vm_realm *realm, vm_value item, int index, size_t max, struct wb_buffer *out);
 
 static void
 session_entry_release(
@@ -279,6 +279,32 @@ bind_session_ask(
 	wb_mutex_lock(&session->lock);
 	session->asked_replace = replace != 0;
 	wb_mutex_unlock(&session->lock);
+}
+
+/*
+ * Takes, once, whether the navigation another window asked of the frame
+ * replaces its entry (bind_session_ask): a later one does not inherit it.
+ */
+int
+bind_session_asked_replace(
+	struct dom_element *element)
+{
+	struct bind_session *session;
+	int replace;
+
+	/* A frame without a history was asked nothing. */
+	session = element->frame_session;
+	if (session == NULL)
+		return 0;
+
+	/* Reads and clears the answer. */
+	wb_mutex_lock(&session->lock);
+	replace = session->asked_replace;
+	session->asked_replace = 0;
+	wb_mutex_unlock(&session->lock);
+
+	/* Succeeded: what was asked. */
+	return replace;
 }
 
 int
@@ -721,6 +747,7 @@ session_history_urls(
 	vm_value handed,
 	struct bind_history_copy *copy)
 {
+	struct wb_buffer text;
 	vm_value values[3];
 	double current;
 	double first;
@@ -758,6 +785,7 @@ session_history_urls(
 		status = EINVAL;
 
 	/* The URL of each entry. */
+	wb_buffer_init(&text);
 	if (status == 0) {
 		copy->urls = calloc((size_t)length, sizeof(copy->urls[0]));
 		if (copy->urls == NULL)
@@ -766,10 +794,16 @@ session_history_urls(
 	for (index = 0; status == 0 && index < (size_t)length; index++) {
 		status = vm_get(realm, values[0], vm_value_int32((int32_t)index), &values[1]);
 		if (status == 0)
-			status = session_string_field(realm, values[1], 0, 0, &copy->urls[index]);
+			status = session_string_field(realm, values[1], 0, 0, &text);
+		if (status == 0) {
+			copy->urls[index] = session_strdup(wb_buffer_string(&text), text.length);
+			if (copy->urls[index] == NULL)
+				status = ENOMEM;
+		}
 		if (status == 0)
 			copy->count = index + 1U;
 	}
+	wb_buffer_release(&text);
 
 	/* Without them the copy still holds the entries. */
 	if (status != 0) {
@@ -1085,7 +1119,6 @@ session_take(
 	struct bind_session *session;
 	struct session_entry from;
 	struct wb_buffer url;
-	struct vm_cell *roots[4];
 	vm_value parts[5];
 	vm_value list;
 	vm_value item;
@@ -1152,15 +1185,7 @@ session_take(
 	vm_pin_local_values(realm->heap, parts, 5U);
 
 	/* What the document sees of it. */
-	roots[0] = NULL;
-	roots[1] = NULL;
-	roots[2] = NULL;
-	roots[3] = NULL;
 	status = js_builtin_array(realm, NULL, 0, &list);
-	if (status == 0) {
-		roots[0] = vm_value_as_cell(list);
-		status = vm_heap_add_root(realm->heap, &roots[0]);
-	}
 	for (index = 0; status == 0 && index < session->count; index++) {
 		if (session_shown(&session->entries[index], origin, doc))
 			status = session_entry_value(realm, window, &session->entries[index], &item);
@@ -1174,12 +1199,6 @@ session_take(
 	parts[4] = VM_VALUE_NULL;
 	if (status == 0)
 		status = session_string(realm, session_types[type], &parts[0]);
-	if (status == 0 && vm_value_is_cell(parts[0])) {
-		roots[3] = vm_value_as_cell(parts[0]);
-		status = vm_heap_add_root(realm->heap, &roots[3]);
-		if (status != 0)
-			roots[3] = NULL;
-	}
 	if (status == 0 && from.handle != 0) {
 		if (from.url == NULL) {
 			/* Still listed: the document finds it by its handle (when it may see it). */
@@ -1189,36 +1208,16 @@ session_take(
 			status = session_entry_value(realm, window, &from, &parts[3]);
 		}
 	}
-	if (status == 0 && vm_value_is_object(parts[3])) {
-		roots[1] = vm_value_as_cell(parts[3]);
-		status = vm_heap_add_root(realm->heap, &roots[1]);
-		if (status != 0)
-			roots[1] = NULL;
-	}
 	if (status == 0 && joint[1] != 0) {
 		pair[0] = vm_value_number((double)joint[0]);
 		pair[1] = vm_value_number((double)joint[1]);
 		status = js_builtin_array(realm, pair, 2, &parts[4]);
-		if (status == 0) {
-			roots[2] = vm_value_as_cell(parts[4]);
-			status = vm_heap_add_root(realm->heap, &roots[2]);
-			if (status != 0)
-				roots[2] = NULL;
-		}
 	}
 	parts[1] = vm_value_number((double)session->current);
 	parts[2] = list;
 	if (status == 0)
 		status = js_builtin_array(realm, parts, 5, result);
 	wb_mutex_unlock(&session->lock);
-	if (roots[3] != NULL)
-		vm_heap_remove_root(realm->heap, &roots[3]);
-	if (roots[2] != NULL)
-		vm_heap_remove_root(realm->heap, &roots[2]);
-	if (roots[1] != NULL)
-		vm_heap_remove_root(realm->heap, &roots[1]);
-	if (roots[0] != NULL)
-		vm_heap_remove_root(realm->heap, &roots[0]);
 	session_entry_release(&from);
 	if (status != 0 && status != ENOMEM) {
 		if (status == VM_THROWN)
@@ -1250,9 +1249,8 @@ session_string_field(
 	vm_value item,
 	int index,
 	size_t max,
-	char **out)
+	struct wb_buffer *out)
 {
-	struct wb_buffer text;
 	vm_value value;
 	size_t mark;
 	int status;
@@ -1261,22 +1259,18 @@ session_string_field(
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &value);
 
-	*out = NULL;
+	/* Reads the string element and encodes its validated UTF-8 bytes into out. */
+	wb_buffer_clear(out);
 	status = vm_get(realm, item, vm_value_int32(index), &value);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 	if (!vm_value_is_string(value))
 		return vm_pin_return(realm->heap, mark, EINVAL);
-	wb_buffer_init(&text);
-	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), &text);
-	if (status == 0 && max != 0 && text.length > max)
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), out);
+	if (status == 0 && max != 0 && out->length > max)
 		status = EINVAL;
-	if (status == 0) {
-		*out = session_strdup(wb_buffer_string(&text), text.length);
-		if (*out == NULL)
-			status = ENOMEM;
-	}
-	wb_buffer_release(&text);
+
+	/* Reports whether the field string was extracted within the length limit. */
 	return vm_pin_return(realm->heap, mark, status);
 }
 
@@ -1429,6 +1423,7 @@ session_leave(
 	if (items == NULL)
 		return ENOMEM;
 	has_state = 0;
+	wb_buffer_init(&text);
 	for (index = 0; index < total && status == 0; index++) {
 		status = vm_get(realm, entries, vm_value_int32((int32_t)index), &item);
 		if (status != 0)
@@ -1450,12 +1445,30 @@ session_leave(
 			if (items[index].handle == 0)
 				status = EINVAL;
 		}
-		if (status == 0)
-			status = session_string_field(realm, item, 1, 0, &items[index].entry.url);
-		if (status == 0)
-			status = session_string_field(realm, item, 2, SESSION_KEY_MAX, &items[index].entry.key);
-		if (status == 0)
-			status = session_string_field(realm, item, 3, SESSION_KEY_MAX, &items[index].entry.id);
+		if (status == 0) {
+			status = session_string_field(realm, item, 1, 0, &text);
+			if (status == 0) {
+				items[index].entry.url = session_strdup(wb_buffer_string(&text), text.length);
+				if (items[index].entry.url == NULL)
+					status = ENOMEM;
+			}
+		}
+		if (status == 0) {
+			status = session_string_field(realm, item, 2, SESSION_KEY_MAX, &text);
+			if (status == 0) {
+				items[index].entry.key = session_strdup(wb_buffer_string(&text), text.length);
+				if (items[index].entry.key == NULL)
+					status = ENOMEM;
+			}
+		}
+		if (status == 0) {
+			status = session_string_field(realm, item, 3, SESSION_KEY_MAX, &text);
+			if (status == 0) {
+				items[index].entry.id = session_strdup(wb_buffer_string(&text), text.length);
+				if (items[index].entry.id == NULL)
+					status = ENOMEM;
+			}
+		}
 		if (status == 0)
 			status = vm_get(realm, item, vm_value_int32(4), &value);
 		if (status == 0) {
@@ -1477,6 +1490,7 @@ session_leave(
 		if (status == 0)
 			items[index].entry.rewritten = value != VM_VALUE_TRUE;
 	}
+	wb_buffer_release(&text);
 	if (status == 0 && type != SESSION_TRAVERSE)
 		status = session_tape_of(realm, window, js_argument(args, count, 3), &state, &has_state);
 	if (status != 0) {

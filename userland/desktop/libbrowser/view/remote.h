@@ -322,6 +322,9 @@ int view_make_remote_page(struct browser_view *view, const void *stack_base, int
 int view_remote_clipboard_write(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 void view_remote_drag_text(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 
+/* Hands a menu asked for in a frame of another agent to the view (view.c), on the page's own thread, with the edits that can be carried out there. */
+void view_remote_menu(struct browser_view *view, struct page *page, unsigned edits);
+
 /* Starts a clipboard read on behalf of a frame of another agent (view.c), on the page's own thread. */
 int view_remote_clipboard_read(struct browser_view *view, struct page *page, uint64_t frame, uint64_t serial, int wanted, int64_t due_us);
 

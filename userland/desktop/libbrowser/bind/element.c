@@ -187,6 +187,7 @@ static const struct bind_operation element_operations[] = {
 	{ "append", 0, bind_append },
 	{ "prepend", 0, bind_prepend },
 	{ "replaceChildren", 0, bind_replace_children },
+	{ "moveBefore", 2, bind_move_before },
 	{ "remove", 0, bind_remove },
 	{ "before", 0, bind_before },
 	{ "after", 0, bind_after },
@@ -1513,16 +1514,15 @@ element_access_key_set(
 	return 0;
 }
 
-/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+/* Tells what an element's draggable attribute says (bind.h). */
 int
-bind_element_draggable(
+bind_element_draggable_set(
 	const struct dom_element *element)
 {
 	struct vm_string *value;
-	struct vm_string *href;
 	int matches;
 
-	/* An explicit value decides. */
+	/* The two keywords; anything else says nothing. */
 	value = dom_attribute_ascii(element, "draggable");
 	matches = element_keyword_match(value, "true");
 	if (matches)
@@ -1530,6 +1530,22 @@ bind_element_draggable(
 	matches = element_keyword_match(value, "false");
 	if (matches)
 		return 0;
+	return -1;
+}
+
+/* Tells whether an element is draggable: the attribute decides, else images and links with an href are. */
+int
+bind_element_draggable(
+	const struct dom_element *element)
+{
+	struct vm_string *href;
+	int matches;
+	int said;
+
+	/* An explicit value decides. */
+	said = bind_element_draggable_set(element);
+	if (said != -1)
+		return said;
 
 	/* An image is. */
 	matches = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
@@ -2190,6 +2206,11 @@ element_attribute_put(
 	status = element_attribute_name(realm, element, name, &atom);
 	if (status != 0)
 		goto cleanup;
+	atom = vm_string_fix(realm->heap, vm_value_cell(atom));
+	if (atom == NULL) {
+		status = ENOMEM;
+		goto cleanup;
+	}
 	name = vm_value_cell(atom);
 	status = bind_to_string(realm, value, &text);
 	if (status != 0)
@@ -2555,6 +2576,7 @@ element_find_ns(
 	struct dom_element *element;
 	struct vm_string *uri;
 	struct vm_string *name;
+	struct vm_cell *name_root;
 	vm_value space;
 	int status;
 
@@ -2566,16 +2588,26 @@ element_find_ns(
 	status = bind_to_atom(realm, js_argument(args, count, 1), 0, &name);
 	if (status != 0)
 		return status;
+	name = vm_string_fix(realm->heap, vm_value_cell(name));
+	if (name == NULL)
+		return ENOMEM;
+	name_root = &name->cell;
+	status = vm_heap_add_root(realm->heap, &name_root);
+	if (status != 0)
+		return status;
 	uri = NULL;
 	space = js_argument(args, count, 0);
 	if (space != VM_VALUE_NULL && space != VM_VALUE_UNDEFINED) {
 		status = bind_to_string(realm, space, &uri);
-		if (status != 0)
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &name_root);
 			return status;
+		}
 	}
 
 	/* Succeeded: the attribute, or NULL. */
 	*attribute = dom_element_find_attribute_uri(element, uri, name);
+	vm_heap_remove_root(realm->heap, &name_root);
 	return 0;
 }
 
@@ -2605,7 +2637,7 @@ element_click(
 	/* Use the target document realm when a method is borrowed across windows (a template's contents, that of the document they are for). */
 	if (bind_document_window(element->node.document) != NULL)
 		window = bind_document_window(element->node.document);
-	status = bind_click(window, element);
+	status = bind_click_covered(vm_cover_native(realm, element_click), window, element);
 	if (status != 0)
 		return status;
 

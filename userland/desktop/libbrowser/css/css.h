@@ -254,6 +254,12 @@ struct css_anchor_expr {
 	float rem;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
+	float rex;
+	float rcap;
+	float rch;
+	float ric;
 	float lh;
 	float rlh;
 	float vw;
@@ -566,6 +572,21 @@ enum css_display {
  */
 #define CSS_DISPLAY_LEGACY_BOX 0x800
 
+/*
+ * The flags a parsed display value carries with table-row-group when it is
+ * table-header-group or table-footer-group; the cascade gives the rest as
+ * the display and sets the style's table_group.
+ */
+#define CSS_DISPLAY_HEADER_GROUP 0x2000
+#define CSS_DISPLAY_FOOTER_GROUP 0x4000
+
+/* What a style's table_group says: which group of rows a table-row-group display is. */
+enum css_table_group {
+	CSS_TABLE_GROUP_BODY,
+	CSS_TABLE_GROUP_HEADER,
+	CSS_TABLE_GROUP_FOOTER
+};
+
 /* What a style's legacy_box says: whether the display was -webkit-box, and whether its -webkit-line-clamp applies. */
 enum css_legacy_box {
 	CSS_LEGACY_BOX_NONE,
@@ -866,6 +887,16 @@ enum css_line_break {
 	CSS_LINE_BREAK_ANYWHERE
 };
 
+/*
+ * The computed keywords of hyphens.  There is no hyphenation dictionary, so
+ * auto breaks a word only where manual does: at its soft hyphens.
+ */
+enum css_hyphens {
+	CSS_HYPHENS_NONE,
+	CSS_HYPHENS_MANUAL,
+	CSS_HYPHENS_AUTO
+};
+
 /* The computed keywords of overflow-wrap (and its alias word-wrap) retained by each native style. */
 enum css_overflow_wrap {
 	CSS_OVERFLOW_WRAP_NORMAL,
@@ -898,15 +929,58 @@ enum css_decoration_skip_ink {
 	CSS_DECORATION_SKIP_ALL
 };
 
-/* The values of white-space. */
+/*
+ * The values of white-space: how white space collapses (white-space-collapse, the low two bits) and whether lines
+ * are kept from wrapping (text-wrap-mode: nowrap, the bit above them).
+ */
 enum css_white_space {
-	CSS_WHITE_SPACE_NORMAL,
-	CSS_WHITE_SPACE_PRE,
-	CSS_WHITE_SPACE_NOWRAP,
-	CSS_WHITE_SPACE_PRE_WRAP,
-	CSS_WHITE_SPACE_PRE_LINE,
-	CSS_WHITE_SPACE_BREAK_SPACES
+	CSS_WHITE_SPACE_NORMAL = 0,
+	CSS_WHITE_SPACE_PRE_WRAP = 1,
+	CSS_WHITE_SPACE_PRE_LINE = 2,
+	CSS_WHITE_SPACE_BREAK_SPACES = 3,
+	CSS_WHITE_SPACE_NOWRAP = 4,
+	CSS_WHITE_SPACE_PRE = 5,
+	CSS_WHITE_SPACE_PRE_LINE_NOWRAP = 6,
+	CSS_WHITE_SPACE_BREAK_SPACES_NOWRAP = 7
 };
+
+/* The two parts of a white-space value. */
+#define CSS_WHITE_SPACE_COLLAPSE_MASK	3
+
+/* The values of text-wrap-style. */
+enum css_text_wrap_style {
+	CSS_TEXT_WRAP_STYLE_AUTO,
+	CSS_TEXT_WRAP_STYLE_BALANCE,
+	CSS_TEXT_WRAP_STYLE_STABLE,
+	CSS_TEXT_WRAP_STYLE_PRETTY
+};
+
+/* Tells whether a white-space value keeps white space as written. */
+static inline int
+css_white_space_preserves(
+	int white_space)
+{
+	int collapse;
+
+	collapse = white_space & CSS_WHITE_SPACE_COLLAPSE_MASK;
+	return collapse == CSS_WHITE_SPACE_PRE_WRAP || collapse == CSS_WHITE_SPACE_BREAK_SPACES;
+}
+
+/* Tells whether a white-space value breaks lines at line feeds. */
+static inline int
+css_white_space_breaks(
+	int white_space)
+{
+	return (white_space & CSS_WHITE_SPACE_COLLAPSE_MASK) != 0;
+}
+
+/* Tells whether a white-space value lets lines wrap. */
+static inline int
+css_white_space_wraps(
+	int white_space)
+{
+	return (white_space & CSS_WHITE_SPACE_NOWRAP) == 0;
+}
 
 /*
  * The values of border-style this pass tells apart (each style is drawn as itself, except that a rounded
@@ -1111,19 +1185,24 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
 	CSS_CALC_KEPT_CLAMP,
-	CSS_CALC_KEPT_MIX
+	CSS_CALC_KEPT_MIX,
+	CSS_CALC_KEPT_ROUND,
+	CSS_CALC_KEPT_MOD,
+	CSS_CALC_KEPT_REM
 };
 
 /*
- * A min(), max() or clamp() with a percentage, kept for the layout to measure against the containing block (calckept.c).
+ * A min(), max(), clamp(), round(), mod() or rem() with a percentage, kept for the layout to measure against the containing block (calckept.c).
  * Its arguments are sums of pixels, a percentage and a nested kept calculation times a factor; for CSS_CALC_KEPT_SUM the
  * arguments are added.  nonnegative says a negative result is zero (a property that cannot be negative).
+ * round_strategy chooses nearest/up/down/to-zero when operation is CSS_CALC_KEPT_ROUND.
  * nested is the number of an entry kept before this one, or 0 for none.
  */
 struct css_calc_kept {
 	int operation;
 	int count;
 	int nonnegative;
+	int round_strategy;
 	float px[CSS_CALC_ARGUMENTS];
 	float percent[CSS_CALC_ARGUMENTS];
 	uint32_t nested[CSS_CALC_ARGUMENTS];
@@ -1413,7 +1492,9 @@ enum css_font_display {
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).
+ * local() sources are not kept).  local_only tells a src of local() alone,
+ * a face with nothing to fetch and no file to draw with.  media is the @media the rule is nested
+ * in (NULL for none).
  */
 struct css_font_face {
 	struct vm_string *family;
@@ -1432,9 +1513,11 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
+	int local_only;
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;
+	const struct css_media *media;
 };
 
 /* The box overflow-clip-margin grows (its visual-box): the padding box unless the value names another. */
@@ -1554,6 +1637,16 @@ struct css_grid_areas {
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
 };
 
+/*
+ * An explicit grid area's edges inherited by a subgrid along one axis,
+ * clamped to the subgrid's lines (1 to track count + 1).
+ */
+struct css_grid_area_edge {
+	struct vm_string *name;
+	int start;
+	int end;
+};
+
 /* The kinds of a generated content item. */
 enum css_content_item_kind {
 	CSS_CONTENT_ITEM_STRING,
@@ -1584,6 +1677,30 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_NONE
 };
 
+/* The most candidates an image-set() keeps. */
+#define CSS_IMAGE_SET_OPTIONS	32
+
+/*
+ * One option of an image-set(): its image, the resolution it is made for and
+ * the optional MIME type string this browser checks against its decoders.
+ */
+struct css_image_option {
+	struct vm_string *url;			/* NULL: a gradient */
+	const struct css_gradient *gradient;
+	float resolution;			/* dppx, 0 or more */
+	struct vm_string *type;			/* NULL: no type() */
+};
+
+/*
+ * The parsed or cascaded list of options of an image-set(), kept in the
+ * declaration's arena while parsing and in the style engine's arena once
+ * cascaded.
+ */
+struct css_image_set {
+	size_t count;
+	struct css_image_option options[];	/* as written, all of them */
+};
+
 /*
  * One item of generated content (the atoms are interned): a string, the
  * name of an attribute whose value is shown, a counter's name, or a URL.
@@ -1592,9 +1709,11 @@ struct css_content_item {
 	int kind;			/* CSS_CONTENT_ITEM_*. */
 	int counter_style;		/* CSS_COUNTER_STYLE_* (counter and counters). */
 	int is_alt;			/* 1: after the slash, the alternative text (not drawn). */
+	float density;			/* Resolution of a chosen image-set() option, or 1. */
 	struct vm_string *text;		/* The string, attribute name, counter name or URL. */
 	struct vm_string *separator;	/* The separator of counters(), else NULL. */
 	struct vm_string *style_name;	/* The counter style as written; NULL for decimal or none written. */
+	const struct css_image_set *image_set; /* Whole image-set() for computed serialization; else NULL. */
 };
 
 /*
@@ -1662,6 +1781,7 @@ struct css_background_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
@@ -1679,6 +1799,7 @@ struct css_background_layer {
 	struct vm_string *image;
 	float density;
 	const struct css_gradient *gradient;
+	const struct css_image_set *image_set;
 	int repeat;
 	int repeat_axes;
 	int clip;
@@ -1751,6 +1872,7 @@ struct css_mask_more {
 	struct vm_string *image[CSS_BACKGROUND_LAYERS];
 	float density[CSS_BACKGROUND_LAYERS];
 	const struct css_gradient *gradient[CSS_BACKGROUND_LAYERS];
+	const struct css_image_set *image_set[CSS_BACKGROUND_LAYERS];
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
@@ -1849,6 +1971,8 @@ struct css_border_image {
 	struct vm_string *image;
 	/* The gradient (in the engine's arena; NULL for none or a URL). */
 	const struct css_gradient *gradient;
+	/* Whole image-set() for computed border-image-source; NULL when declared directly. */
+	const struct css_image_set *image_set;
 	float density;
 	/* The slice: CSS_UNIT_NUMBER (the image's pixels) or CSS_UNIT_PERCENT. */
 	struct css_length slice[4];
@@ -1920,6 +2044,8 @@ struct css_style {
 	int display_item;
 	/* Whether the display is -webkit-box, and whether its -webkit-line-clamp applies (enum css_legacy_box). */
 	int legacy_box;
+	/* Whether a table-row-group display is a header or a footer group (enum css_table_group). */
+	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
 	int position;
@@ -1968,6 +2094,8 @@ struct css_style {
 	struct vm_string *view_transition_class;
 	/* The one animation's name (NULL for none), its duration and delay in seconds, and whether it is paused. */
 	struct vm_string *animation_name;
+	/* The root of the tree of the style rule that wrote animation-name (NULL for the document); it is only compared, never read. */
+	const void *animation_tree;
 	float animation_duration;
 	float animation_delay;
 	int animation_paused;
@@ -2165,6 +2293,8 @@ struct css_style {
 	float background_density;
 	/* The background image when it is a gradient (in the engine's arena; NULL for none). */
 	const struct css_gradient *background_gradient;
+	/* Whole image-set() for computed background-image of layer 0; else NULL. */
+	const struct css_image_set *background_image_set;
 	int background_repeat;
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
@@ -2288,6 +2418,7 @@ struct css_style {
 	struct vm_string *mask_image;
 	float mask_density;
 	const struct css_gradient *mask_gradient;
+	const struct css_image_set *mask_image_set;
 	int mask_repeat;
 	int mask_repeat_axes;
 	struct css_length mask_position[2];
@@ -2400,6 +2531,7 @@ struct css_style {
 	int orphans_target;
 	int widows_target;
 	int white_space;
+	int text_wrap_style;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
@@ -2410,6 +2542,7 @@ struct css_style {
 	int native_look;
 	int word_break;
 	int line_break;
+	int hyphens;
 	int overflow_wrap;
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
@@ -2445,6 +2578,7 @@ struct css_style {
 	 */
 	struct vm_string *list_style_image;
 	const struct css_gradient *list_style_gradient;
+	const struct css_image_set *list_style_image_set;
 	float list_style_density;
 	/* list-style-position: 1 for inside. */
 	int list_style_inside;
@@ -2509,10 +2643,11 @@ struct css_style {
 	const char *column_declared;
 	const char *row_declared;
 	const struct css_grid_areas *areas;
-	/* A subgrid: the areas of the grid it sits in (named lines it inherits), and how many lines each axis's first is below theirs. */
-	const struct css_grid_areas *outer_areas;
-	int outer_area_columns;
-	int outer_area_rows;
+	/* A subgrid: area edges inherited from ancestor grids on each axis (in the layout tree's arena). */
+	const struct css_grid_area_edge *column_outer_areas;
+	int column_outer_area_count;
+	const struct css_grid_area_edge *row_outer_areas;
+	int row_outer_area_count;
 	const struct css_track *auto_columns;
 	int auto_column_count;
 	const struct css_track *auto_rows;
@@ -2581,12 +2716,22 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/* What of a font a font-relative length is measured by. */
+enum css_font_measure {
+	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
+	CSS_FONT_MEASURE_ZERO,
+	CSS_FONT_MEASURE_X,
+	CSS_FONT_MEASURE_CAP,
+	CSS_FONT_MEASURE_IDEOGRAPH
+};
+
 /*
- * What picks the font a style draws text with, and the size its characters
- * are measured at (in device pixels).  It is the key of a width of the digit
- * 0 the engine keeps.
+ * Which measure is asked for, what picks the font a style draws text with,
+ * and the size its characters are measured at (in device pixels).  It is the
+ * key of a measure the engine keeps.
  */
 struct css_zero_font {
+	int measure;
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
@@ -2597,7 +2742,7 @@ struct css_zero_font {
 	float size;
 };
 
-/* Tells how wide the digit 0 of a document's font is, in pixels; negative when no font tells it. */
+/* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
 typedef float (*css_zero_lookup)(void *context, const struct dom_document *document, const struct css_zero_font *font);
 
 /*
@@ -2817,8 +2962,10 @@ void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 void css_engine_set_shadow_scopes(struct css_engine *engine);
 size_t css_engine_sheet_count(const struct css_engine *engine);
 const struct css_sheet *css_engine_sheet(const struct css_engine *engine, size_t index);
-/* Tells whether one of the engine's sheets belongs to a shadow tree rather than the document tree. */
-int css_engine_sheet_in_shadow(const struct css_engine *engine, size_t index);
+/* Tells whether the @font-face rules of one of the engine's sheets are the document's: a sheet of the document tree whose media hold. */
+int css_engine_sheet_fonts(const struct css_engine *engine, size_t index);
+/* A mark of what the media of the document tree's sheets with @font-face rules answer now (0: no media decides any). */
+uint64_t css_engine_font_media(const struct css_engine *engine);
 int css_engine_names_attribute(const struct css_engine *engine, const struct vm_string *name);
 /* Tells whether an attr() of one of the engine's sheets may read the attribute (NULL: any attribute). */
 int css_engine_names_generated_attribute(const struct css_engine *engine, const struct vm_string *name);
@@ -2885,6 +3032,12 @@ struct css_media_env {
 	float viewport_height;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
+	/*
+	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
+	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 */
+	float (*measure)(void *context, int measure, int root);
+	void *measure_context;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -2920,21 +3073,28 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
-int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
+int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
+/* The node of a tree a style remembers (animation_tree), when it is among the trees whose rules reach the element; NULL otherwise. */
+struct dom_node *css_element_tree(struct dom_element *element, const void *tree);
 /* Tells whether any sheet has a rule inside @starting-style. */
 int css_engine_has_starting(const struct css_engine *engine);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);
 void css_engine_set_container_lookup(struct css_engine *engine, css_container_lookup lookup, void *context);
-/* Sets how the engine measures the digit 0 of a font for the ch unit; without it ch is half an em. */
+/*
+ * Sets how the engine measures a font for the ch, ex, cap and ic units; without it
+ * ch and ex are half an em, cap 0.66 of one and ic one.
+ */
 void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup lookup, void *context);
 /*
- * Measures again the widths of the digit 0 the engine keeps when the fonts' serial moved (serial names the faces the text
+ * Measures again the measures of fonts the engine keeps when the fonts' serial moved (serial names the faces the text
  * has now).  Returns 1 when one changed and every kept style was forgotten, else 0.  No lane may be open.
  */
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
-/* The width of one ch in pixels for the style being computed at a font size. */
-float css_engine_zero_width(struct css_engine *engine, float font_size);
+/* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
+float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
+/* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
+float css_engine_root_measure(struct css_engine *engine, int measure);
 /*
  * Keeps the sizes of a document's query containers, ordered by the elements'
  * addresses, for css_engine_container_size; the ones kept before go.  Without

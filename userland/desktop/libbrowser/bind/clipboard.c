@@ -7,7 +7,10 @@
 
 /*
  * The clipboard's side of the binding: the events of a copy, a cut and a
- * paste, and what a script may ask.
+ * paste, and what a script may ask.  A drag in a page keeps its data and
+ * fires its events through the same hook (bind_drag_begin, bind_drag_fire
+ * and bind_drag_forms), and so are the Files of the files a person chose
+ * made (bind_input_files_choose).
  *
  * A script gets the clipboard's contents by asking only through the host,
  * which asks the person first (the natives clipboardRead and
@@ -33,7 +36,7 @@
 /*
  * A write or a read of the clipboard a script waits for: its number (0 while
  * the host has not given it, which it does before any answer), the function
- * that settles the promise (a root of the heap), whether it is a read,
+ * that settles the promise (globally pinned), whether it is a read,
  * whether the host is still starting it, and whether the answer came during
  * that (answered; why a write failed in error, 0 when it did not; a read is
  * settled at once).
@@ -41,7 +44,7 @@
 struct bind_clipboard_pending {
 	struct bind_clipboard_pending *next;
 	uint64_t id;
-	struct vm_cell *settle;
+	vm_value settle;
 	int reading;
 	int starting;
 	int answered;
@@ -109,7 +112,12 @@ const char *const bind_clipboard_types[BIND_CLIPBOARD_TYPES] = {
 static const char *const clipboard_events[] = { "copy", "cut", "paste" };
 static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL };
 
-/* The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's forms, select all, whether there is a selection, and a form of a paste for the data. */
+/*
+ * The steps the prelude's hook is asked: the event's target, the event's data, the event, the data's end, the selection's forms, select all,
+ * whether there is a selection, and a form of a paste for the data; a drag's new data, one of its events, the end of that event, and the
+ * forms of its data; a chosen file's name and bytes, its type and time, its path in the folder chosen, and the chosen files put into
+ * their input.
+ */
 #define CLIPBOARD_TARGET	0
 #define CLIPBOARD_DATA		1
 #define CLIPBOARD_EVENT		2
@@ -118,6 +126,17 @@ static const char *const clipboard_before[] = { "beforecopy", "beforecut", NULL 
 #define CLIPBOARD_ALL		5
 #define CLIPBOARD_SELECTED	6
 #define CLIPBOARD_ADD		7
+#define CLIPBOARD_DRAG_NEW	8
+#define CLIPBOARD_DRAG_EVENT	9
+#define CLIPBOARD_DRAG_END	10
+#define CLIPBOARD_DRAG_FORMS	11
+#define CLIPBOARD_FILE_ADD	12
+#define CLIPBOARD_FILE_ABOUT	13
+#define CLIPBOARD_FILES_SET	14
+#define CLIPBOARD_FILE_PATH	15
+
+/* The bit of a drag event's number for one that goes to what the pointer is over (the mode and the effect are below it). */
+#define CLIPBOARD_DRAG_OVER	256
 
 /* The most arguments a read's answer is told with: why it failed (or null), then a type and its form for each type. */
 #define CLIPBOARD_READ_ARGUMENTS	(1 + 2 * BIND_CLIPBOARD_TYPES)
@@ -312,6 +331,109 @@ bind_clipboard_selection(
 }
 
 /*
+ * Puts the files the person chose into a file input, in place of those it
+ * had; *changed is 0 when they are the ones it had already.
+ *
+ * The hook collects each file's name and bytes, then its type and time, into
+ * an array of its own, and makes the Files of the input's window from it.
+ */
+int
+bind_input_files_choose(
+	struct bind_window *window,
+	struct dom_element *element,
+	const struct bind_file *files,
+	size_t count,
+	int *changed)
+{
+	struct vm_heap *heap;
+	struct vm_string *string;
+	vm_value chosen;
+	vm_value name;
+	vm_value bytes;
+	vm_value input;
+	vm_value returned;
+	size_t mark;
+	size_t index;
+	int object;
+	int status;
+
+	/* A window without the prelude's hook takes no files. */
+	*changed = 0;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	chosen = VM_VALUE_UNDEFINED;
+	name = VM_VALUE_UNDEFINED;
+	bytes = VM_VALUE_UNDEFINED;
+	input = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local(heap, &chosen);
+	vm_pin_local(heap, &name);
+	vm_pin_local(heap, &bytes);
+	vm_pin_local(heap, &input);
+	vm_pin_local(heap, &returned);
+
+	/* Hands each file to the hook. */
+	for (index = 0; index < count; index++) {
+		/* The name, with U+FFFD for what is not UTF-8. */
+		string = vm_string_from_utf8(heap, files[index].name, strlen(files[index].name));
+		if (string == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
+		name = vm_value_cell(string);
+
+		/* The bytes, as a Uint8Array. */
+		status = js_typed_uint8_from(window->realm, files[index].data, files[index].length, &bytes);
+		status = bind_callback_status(window, status, "the chosen files");
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+
+		/* The name and the bytes start the file in the hook's array, which the first one makes. */
+		status = clipboard_call(window, CLIPBOARD_FILE_ADD, chosen, name, bytes, &chosen);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+		object = vm_value_is_object(chosen);
+		if (!object)
+			return vm_pin_return(heap, mark, ENOMEM);
+
+		/* Its type and when it was changed. */
+		string = vm_string_from_utf8(heap, files[index].type, strlen(files[index].type));
+		if (string == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
+		name = vm_value_cell(string);
+		status = clipboard_call(window, CLIPBOARD_FILE_ABOUT, chosen, name, vm_value_number((double)files[index].modified_ms), &returned);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+
+		/* Its path in the folder it was chosen with. */
+		if (files[index].relative == NULL)
+			continue;
+		string = vm_string_from_utf8(heap, files[index].relative, strlen(files[index].relative));
+		if (string == NULL)
+			return vm_pin_return(heap, mark, ENOMEM);
+		name = vm_value_cell(string);
+		status = clipboard_call(window, CLIPBOARD_FILE_PATH, chosen, name, VM_VALUE_NULL, &returned);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+	}
+
+	/* The hook puts them into the input, unless they are the ones it has. */
+	status = bind_wrap(window, &element->node, &input);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	status = clipboard_call(window, CLIPBOARD_FILES_SET, input, chosen, VM_VALUE_NULL, &returned);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	if (returned == VM_VALUE_TRUE)
+		*changed = 1;
+
+	/* Succeeded: the input has the chosen files. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
  * Makes the DataTransfer that the input events of a paste carry: the forms
  * pasted, to be read only.  It is not the paste event's clipboardData, and it
  * is not emptied after any event, so a listener may keep it.  *transfer is
@@ -355,6 +477,199 @@ bind_clipboard_transfer(
 	*transfer = vm_value_as_cell(data);
 
 	/* Succeeded: the data has the forms. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Makes the data of a drag, which no page is given (bind.h). */
+int
+bind_drag_begin(
+	struct bind_window *window,
+	const struct bind_clipboard_data *forms,
+	struct vm_cell **store)
+{
+	vm_value data;
+	int object;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook has no data to make. */
+	*store = NULL;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	data = VM_VALUE_UNDEFINED;
+	vm_pin_local(window->realm->heap, &data);
+
+	/* The hook makes an empty one. */
+	status = clipboard_call(window, CLIPBOARD_DRAG_NEW, VM_VALUE_NULL, VM_VALUE_NULL, VM_VALUE_NULL, &data);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A hook that gave none leaves the drag without data. */
+	object = vm_value_is_object(data);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* The forms the drag starts with. */
+	if (forms != NULL) {
+		status = clipboard_give(window, &data, forms);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+	*store = vm_value_as_cell(data);
+
+	/* Succeeded: the caller keeps the data alive. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Fires one event of a drag at a node, and takes its data away from the page after it (bind.h). */
+int
+bind_drag_fire(
+	struct bind_window *window,
+	struct dom_node *target,
+	const struct bind_drag_event *event,
+	struct vm_cell *store,
+	unsigned *effect,
+	unsigned *allowed,
+	int *canceled)
+{
+	struct bind_event *made;
+	struct vm_string *name;
+	vm_value target_value;
+	vm_value event_value;
+	vm_value named;
+	vm_value store_value;
+	vm_value related;
+	vm_value returned;
+	unsigned left;
+	int number;
+	int object;
+	int asked;
+	int heard;
+	size_t mark;
+	int status;
+	int ended;
+
+	/* Nothing fired leaves the operation given and every operation allowed. */
+	*canceled = 0;
+	*effect = event->effect;
+	*allowed = 7U;
+	if (window == NULL || window->detached || window->clipboard_hook == NULL || store == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	target_value = VM_VALUE_UNDEFINED;
+	event_value = VM_VALUE_UNDEFINED;
+	named = VM_VALUE_UNDEFINED;
+	related = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
+	vm_pin_local(window->realm->heap, &target_value);
+	vm_pin_local(window->realm->heap, &event_value);
+	vm_pin_local(window->realm->heap, &named);
+	vm_pin_local(window->realm->heap, &related);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The target's object and the related target's. */
+	status = bind_wrap(window, target, &target_value);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	related = VM_VALUE_NULL;
+	if (event->related != NULL) {
+		status = bind_wrap(window, event->related, &related);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* The event, with a DataTransfer of its own that has the drag's data. */
+	name = vm_string_from_utf8(window->realm->heap, event->type, strlen(event->type));
+	if (name == NULL)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	named = vm_value_cell(name);
+	number = event->mode | (int)(event->effect << 4);
+	if (event->over)
+		number |= CLIPBOARD_DRAG_OVER;
+	status = clipboard_call(window, CLIPBOARD_DRAG_EVENT, named, store_value, vm_value_int32(number), &event_value);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* A hook that gave none fires nothing. */
+	object = vm_value_is_object(event_value);
+	if (!object)
+		return vm_pin_return(window->realm->heap, mark, 0);
+
+	/* Only the event asked for is dispatched, as the person's. */
+	made = bind_event_of(event_value);
+	asked = 0;
+	if (made != NULL && made->interface == BIND_MOUSE_EVENT && !made->dispatching)
+		asked = vm_string_equal_ascii(made->type, event->type);
+	if (asked) {
+		bind_event_set_mouse(window, made, event->mouse);
+		made->detail = vm_value_int32(0);
+		made->related = related;
+		vm_heap_barrier_value(window->realm->heap, &made->cell, related);
+		made->trusted = 1;
+		heard = bind_dispatch(window, target_value, event_value, canceled);
+		status = bind_callback_status(window, heard, "a drag listener");
+	}
+
+	/* Its end, whatever became of it: the data leaves the page, and the hook tells what the listeners left. */
+	ended = clipboard_call(window, CLIPBOARD_DRAG_END, event_value, store_value, VM_VALUE_NULL, &returned);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	if (ended != 0)
+		return vm_pin_return(window->realm->heap, mark, ended);
+
+	/* The operation left and the operations allowed, as one number. */
+	object = vm_value_is_int32(returned);
+	if (object) {
+		left = (unsigned)vm_value_as_int32(returned);
+		*effect = left & 7U;
+		*allowed = (left >> 4) & 7U;
+	}
+
+	/* Succeeded: the page heard of the event. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/* Takes the data of a drag as the forms another program is given (bind.h). */
+int
+bind_drag_forms(
+	struct bind_window *window,
+	struct vm_cell *store,
+	struct bind_clipboard_data *forms)
+{
+	struct bind_clipboard_data *outer;
+	vm_value store_value;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window without the prelude's hook, or a drag without data, has none. */
+	bind_clipboard_data_init(forms);
+	if (window == NULL || window->detached || window->clipboard_hook == NULL || store == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	returned = VM_VALUE_UNDEFINED;
+	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The hook leaves the forms through clipboardLeave, as at the end of a copy's event. */
+	outer = window->clipboard_left;
+	window->clipboard_left = forms;
+	status = clipboard_call(window, CLIPBOARD_DRAG_FORMS, store_value, VM_VALUE_NULL, VM_VALUE_NULL, &returned);
+	window->clipboard_left = outer;
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the forms of the data, or none. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
@@ -424,6 +739,7 @@ bind_clipboard_written(
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &argument);
 	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &settle);
 
 	/* The promise settles: with nothing, or with why it failed. */
 	argument = VM_VALUE_NULL;
@@ -432,7 +748,7 @@ bind_clipboard_written(
 		if (argument == VM_VALUE_NULL)
 			return vm_pin_return(window->realm->heap, mark, ENOMEM);
 	}
-	settle = vm_value_cell(pending->settle);
+	settle = pending->settle;
 	clipboard_pending_free(window, pending);
 	status = vm_call(window->realm, settle, VM_VALUE_UNDEFINED, &argument, 1U, &returned);
 	status = bind_callback_status(window, status, "the clipboard");
@@ -485,7 +801,7 @@ bind_clipboard_read_done(
 	status = clipboard_read_arguments(window, error, data, arguments, &count);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
-	settle = vm_value_cell(pending->settle);
+	settle = pending->settle;
 
 	/*
 	 * One still being started is off the list before the prelude runs,
@@ -902,7 +1218,10 @@ clipboard_read_arguments(
 	unsigned *count)
 {
 	const struct browser_clipboard_item *item;
+	vm_value type;
+	vm_value form;
 	size_t index;
+	size_t mark;
 	unsigned used;
 	int number;
 	int status;
@@ -918,6 +1237,11 @@ clipboard_read_arguments(
 		return 0;
 	}
 
+	/* Keeps each item's pair in local pinned slots until copied into the caller's array. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &type);
+	vm_pin_local(window->realm->heap, &form);
+
 	/* It read: null, then the forms there are. */
 	arguments[0] = VM_VALUE_NULL;
 	used = 1U;
@@ -926,15 +1250,17 @@ clipboard_read_arguments(
 		number = clipboard_type_number(item->type);
 		if (number < 0)
 			continue;
-		status = clipboard_item_values(window, number, item, &arguments[used], &arguments[used + 1U]);
+		status = clipboard_item_values(window, number, item, &type, &form);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
+		arguments[used] = type;
+		arguments[used + 1U] = form;
 		used += 2U;
 	}
 
 	/* Succeeded: the forms are told. */
 	*count = used;
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Asks the prelude's hook a step; one that threw is reported, and gives undefined. */
@@ -1111,8 +1437,8 @@ clipboard_pending_free(
 	if (*link == pending)
 		*link = pending->next;
 
-	/* Its function is no root any more. */
-	vm_heap_remove_root(window->realm->heap, &pending->settle);
+	/* Its function is no longer pinned globally. */
+	vm_unpin_global(window->realm->heap, &pending->settle);
 	free(pending);
 }
 
@@ -1219,9 +1545,9 @@ clipboard_begin(
 	pending = calloc(1, sizeof(*pending));
 	if (pending == NULL)
 		return ENOMEM;
-	pending->settle = vm_value_as_cell(settle);
+	pending->settle = settle;
 	pending->starting = 1;
-	error = vm_heap_add_root(window->realm->heap, &pending->settle);
+	error = vm_pin_global(window->realm->heap, &pending->settle);
 	if (error != 0) {
 		free(pending);
 		return error;
@@ -1444,7 +1770,13 @@ clipboard_command(
 	    command != BIND_CLIPBOARD_INSERT_TEXT &&
 	    command != BIND_CLIPBOARD_INSERT_HTML &&
 	    command != BIND_CLIPBOARD_UNDO &&
-	    command != BIND_CLIPBOARD_REDO)
+	    command != BIND_CLIPBOARD_REDO &&
+	    command != BIND_CLIPBOARD_BOLD &&
+	    command != BIND_CLIPBOARD_ITALIC &&
+	    command != BIND_CLIPBOARD_UNDERLINE &&
+	    command != BIND_CLIPBOARD_STRIKE &&
+	    command != BIND_CLIPBOARD_PARAGRAPH &&
+	    command != BIND_CLIPBOARD_LINE_BREAK)
 		return 0;
 
 	/* Copy and cut require document focus, same-origin frame access, and transient user activation. */
@@ -1527,7 +1859,13 @@ clipboard_selected(
 		   command != BIND_CLIPBOARD_INSERT_TEXT &&
 		   command != BIND_CLIPBOARD_INSERT_HTML &&
 		   command != BIND_CLIPBOARD_UNDO &&
-		   command != BIND_CLIPBOARD_REDO) {
+		   command != BIND_CLIPBOARD_REDO &&
+		   command != BIND_CLIPBOARD_BOLD &&
+		   command != BIND_CLIPBOARD_ITALIC &&
+		   command != BIND_CLIPBOARD_UNDERLINE &&
+		   command != BIND_CLIPBOARD_STRIKE &&
+		   command != BIND_CLIPBOARD_PARAGRAPH &&
+		   command != BIND_CLIPBOARD_LINE_BREAK) {
 		return 0;
 	}
 
@@ -1585,10 +1923,10 @@ clipboard_read_begin(
 	pending = calloc(1, sizeof(*pending));
 	if (pending == NULL)
 		return ENOMEM;
-	pending->settle = vm_value_as_cell(settle);
+	pending->settle = settle;
 	pending->reading = 1;
 	pending->starting = 1;
-	error = vm_heap_add_root(window->realm->heap, &pending->settle);
+	error = vm_pin_global(window->realm->heap, &pending->settle);
 	if (error != 0) {
 		free(pending);
 		return error;

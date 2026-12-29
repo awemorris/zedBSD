@@ -666,11 +666,17 @@ layout_shrink_to_fit(
 	layout_unit available;
 	int indefinite_percentage;
 	int carried;
+	int wanted;
+	int orthogonal;
 	int error;
 
-	/* A box of the other orientation fits its content along its own inline axis when it is laid out. */
-	if (layout_logical_wanted(tree, box) &&
-	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)) {
+	/* A box of the other orientation (a turned item is one) fits its content along its own inline axis when it is laid out. */
+	wanted = layout_logical_wanted(tree, box);
+	orthogonal = 0;
+	if (wanted &&
+	    (box->turned || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) != (tree->logical_mode == CSS_WRITING_HORIZONTAL_TB)))
+		orthogonal = 1;
+	if (orthogonal) {
 		error = layout_block(tree, box, room);
 		return error;
 	}
@@ -2912,8 +2918,12 @@ position_orthogonal_wanted(
 	int tree_vert;
 	int wanted;
 
-	/* Only in-flow boxes entering a new logical domain qualify. */
-	if (box->out_of_flow || box->logical_root || box->physical_style != NULL)
+	/* Only in-flow boxes entering a new logical domain qualify (a turned item does). */
+	if (box->out_of_flow || box->logical_root)
+		return 0;
+	if (box->turned)
+		return 1;
+	if (box->physical_style != NULL)
 		return 0;
 
 	/* Compares the box's axis against the active logical layout mode. */

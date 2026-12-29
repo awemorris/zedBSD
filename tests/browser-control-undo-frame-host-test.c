@@ -331,6 +331,7 @@ static void
 undo_under_stress(void)
 {
 	struct page *page;
+	struct vm_cover cover;
 
 	/* The listeners run, and what they let go of is collected at once. */
 	page = page_of(view);
@@ -339,8 +340,10 @@ undo_under_stress(void)
 	vm_heap_set_stress(page->heap, 0);
 
 	/* What the first collection finalizes lets go of more. */
-	vm_heap_collect(page->heap);
-	vm_heap_collect(page->heap);
+	cover = vm_cover_task_begin(page->heap);
+	vm_heap_collect_covered(page->heap, cover);
+	vm_heap_collect_covered(page->heap, cover);
+	vm_cover_task_end(page->heap, cover);
 }
 
 /* Runs the page's timers and layout until it is quiet. */

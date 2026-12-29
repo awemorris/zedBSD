@@ -48,9 +48,11 @@
 
 /* The smallest and largest pixel size a font is drawn at. */
 #define FONT_PIXELS_MIN		1U
-#define FONT_PIXELS_MAX		400U
-/* The largest size a size-adjusted face, or a font the painting has scaled, is drawn at (the rasterizer refuses more). */
-#define FONT_PIXELS_SCALED_MAX	1024U
+#define FONT_PIXELS_MAX		1024U
+/* The largest size a font is laid out at (above any CSS size a page zoom can reach); past FONT_PIXELS_MAX the rasterizer refuses. */
+#define FONT_SIZE_MAX		100000.0f
+/* The size a letter is measured at to find its height in the face. */
+#define FONT_PROBE_PIXELS	400U
 
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
@@ -222,7 +224,10 @@ static void font_emoji_open(struct text_system *system);
 static unsigned font_emoji_index(struct text_system *system, uint32_t code_point);
 static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
 static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
+static float font_probe(const struct text_font *font, struct text_font *probe);
+static void font_glyph_enlarge(struct text_glyph *glyph, float ratio);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
+static void font_widen(uint8_t *line, size_t step, int count, int before, int after, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
 static int font_stroke(uint8_t *pixels, int width, int height, int radius);
 static int font_open_face(struct text_face *face, const char *path, int mapped);
@@ -233,6 +238,9 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
+static const unsigned char *font_table_sized(const struct wb_buffer *data, const char *tag, size_t min_length, size_t *table_length);
+static int font_base_read_u16(const unsigned char *bytes, size_t length, size_t offset, unsigned *value);
+static int font_base_coord(const unsigned char *values, size_t values_len, size_t coord_count, int index, int *coordinate);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
 static void font_want(struct text_system *system, int entry);
 static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
@@ -256,7 +264,6 @@ static int font_face_bold(const struct text_system *system, const struct text_fo
 static unsigned font_composite_find(struct text_system *system, int composite, int weight, uint32_t code_point, int *face_index, int *waiting);
 static unsigned font_face_find(struct text_system *system, int face, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
-static int font_ignorable_is(uint32_t code_point);
 static void font_lock(struct text_system *system);
 static void font_unlock(struct text_system *system);
 static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
@@ -448,9 +455,9 @@ text_select_font(
 	if (size < (float)FONT_PIXELS_MIN)
 		size = (float)FONT_PIXELS_MIN;
 
-	/* The rasterizer's existing upper bound also remains the positive logical bound. */
-	if (size > (float)FONT_PIXELS_MAX)
-		size = (float)FONT_PIXELS_MAX;
+	/* A layout measures a font larger than the rasterizer draws; its bound only keeps the arithmetic finite. */
+	if (size > FONT_SIZE_MAX)
+		size = FONT_SIZE_MAX;
 
 	/* Layout and metrics observe true zero independently of the safe rasterizer size. */
 	font->size = size;
@@ -1985,7 +1992,7 @@ font_want_point(
 	int entry;
 
 	/* A font without a chain, and a character drawn as nothing, look at no member. */
-	if (font->composite <= 0 || font->composite - 1 >= system->chain_count || font_ignorable_is(code_point))
+	if (font->composite <= 0 || font->composite - 1 >= system->chain_count || text_ignorable(code_point))
 		return;
 
 	/* The emoji font's glyph of an emoji's picture, which a generic family's place gives way to. */
@@ -2080,10 +2087,10 @@ text_face_size(
 	if (!open || system->faces[face].adjust.size == 1.0f)
 		return font->size;
 
-	/* Scaled, within the raster's bound. */
+	/* Scaled, within the raster's bound; a font larger than that bound is drawn enlarged, so its size is not cut. */
 	size = font->size * system->faces[face].adjust.size;
-	if (size > (float)FONT_PIXELS_SCALED_MAX)
-		size = (float)FONT_PIXELS_SCALED_MAX;
+	if (font->size <= (float)FONT_PIXELS_MAX && size > (float)FONT_PIXELS_MAX)
+		size = (float)FONT_PIXELS_MAX;
 	return size;
 }
 
@@ -2572,6 +2579,324 @@ text_font_x_height(
 }
 
 /*
+ * Reports a font's hanging and ideographic baselines in pixels relative to
+ * the alphabetic (romn) baseline (up positive), read from the OpenType
+ * BASE table's horizontal axis.  Each baseline found sets its presence flag
+ * and scaled value.  Returns 0 when at least one baseline is present, or
+ * ENOENT when the table or both tags are absent or malformed.
+ */
+int
+text_font_baselines(
+	struct text_system *system,
+	const struct text_font *font,
+	float *hanging,
+	float *ideographic,
+	int *has_hanging,
+	int *has_ideographic)
+{
+	const unsigned char *head;
+	const unsigned char *base;
+	const unsigned char *axis;
+	const unsigned char *tag_list;
+	const unsigned char *script_list;
+	const unsigned char *record;
+	const unsigned char *chosen_rec;
+	const unsigned char *script;
+	const unsigned char *values;
+	struct text_face *face;
+	size_t base_len;
+	size_t axis_len;
+	size_t tag_list_len;
+	size_t script_list_len;
+	size_t script_len;
+	size_t values_len;
+	size_t index;
+	unsigned horiz_off;
+	unsigned tag_list_off;
+	unsigned script_list_off;
+	unsigned tag_count;
+	unsigned script_count;
+	unsigned script_off;
+	unsigned values_off;
+	unsigned coord_count;
+	unsigned units_per_em;
+	float scale;
+	int hang_idx;
+	int ideo_idx;
+	int romn_idx;
+	int romn_units;
+	int coord_units;
+	int found_hang;
+	int found_ideo;
+	int error;
+
+	/* Clears outputs so callers see absence cleanly. */
+	*hanging = 0.0f;
+	*ideographic = 0.0f;
+	*has_hanging = 0;
+	*has_ideographic = 0;
+	if (font->face < 0 || font->face >= TEXT_FACES)
+		return ENOENT;
+	face = &system->faces[font->face];
+	if (!face->open || face->bytes == NULL)
+		return ENOENT;
+
+	/* Reads unitsPerEm from head and the bounded BASE table. */
+	head = font_table(&face->bytes->data, "head", 44U);
+	base = font_table_sized(&face->bytes->data, "BASE", 8U, &base_len);
+	if (head == NULL || base == NULL)
+		return ENOENT;
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	if (units_per_em == 0U)
+		return ENOENT;
+
+	/* Resolves horizAxisOffset inside the BASE table. */
+	error = font_base_read_u16(base, base_len, 4U, &horiz_off);
+	if (error != 0 || horiz_off == 0U || (size_t)horiz_off > base_len || base_len - (size_t)horiz_off < 4U)
+		return ENOENT;
+	axis = base + horiz_off;
+	axis_len = base_len - (size_t)horiz_off;
+
+	/* Reads BaseTagList and BaseScriptList offsets from Axis. */
+	error = font_base_read_u16(axis, axis_len, 0U, &tag_list_off);
+	if (error != 0 || tag_list_off == 0U || (size_t)tag_list_off > axis_len || axis_len - (size_t)tag_list_off < 2U)
+		return ENOENT;
+	error = font_base_read_u16(axis, axis_len, 2U, &script_list_off);
+	if (error != 0 || script_list_off == 0U || (size_t)script_list_off > axis_len || axis_len - (size_t)script_list_off < 2U)
+		return ENOENT;
+
+	/* Scans BaseTagList for hang, ideo, and romn indices. */
+	tag_list = axis + tag_list_off;
+	tag_list_len = axis_len - (size_t)tag_list_off;
+	error = font_base_read_u16(tag_list, tag_list_len, 0U, &tag_count);
+	if (error != 0 || (size_t)tag_count > (tag_list_len - 2U) / 4U)
+		return ENOENT;
+	hang_idx = -1;
+	ideo_idx = -1;
+	romn_idx = -1;
+	for (index = 0U; index < (size_t)tag_count; index++) {
+		record = tag_list + 2U + index * 4U;
+		if (memcmp(record, "hang", 4U) == 0 && hang_idx < 0)
+			hang_idx = (int)index;
+		else if (memcmp(record, "ideo", 4U) == 0 && ideo_idx < 0)
+			ideo_idx = (int)index;
+		else if (memcmp(record, "romn", 4U) == 0 && romn_idx < 0)
+			romn_idx = (int)index;
+	}
+	if (hang_idx < 0 && ideo_idx < 0)
+		return ENOENT;
+
+	/* Scans BaseScriptList, preferring DFLT, then latn, then the first script. */
+	script_list = axis + script_list_off;
+	script_list_len = axis_len - (size_t)script_list_off;
+	error = font_base_read_u16(script_list, script_list_len, 0U, &script_count);
+	if (error != 0 || script_count == 0U || (size_t)script_count > (script_list_len - 2U) / 6U)
+		return ENOENT;
+	chosen_rec = script_list + 2U;
+	for (index = 0U; index < (size_t)script_count; index++) {
+		record = script_list + 2U + index * 6U;
+		if (memcmp(record, "DFLT", 4U) == 0) {
+			chosen_rec = record;
+			break;
+		}
+		if (memcmp(record, "latn", 4U) == 0 && memcmp(chosen_rec, "latn", 4U) != 0)
+			chosen_rec = record;
+	}
+
+	/* Resolves the chosen BaseScript and its BaseValues table. */
+	error = font_base_read_u16(chosen_rec, 6U, 4U, &script_off);
+	if (error != 0 || script_off == 0U || (size_t)script_off > script_list_len || script_list_len - (size_t)script_off < 4U)
+		return ENOENT;
+	script = script_list + script_off;
+	script_len = script_list_len - (size_t)script_off;
+	error = font_base_read_u16(script, script_len, 0U, &values_off);
+	if (error != 0 || values_off == 0U || (size_t)values_off > script_len || script_len - (size_t)values_off < 4U)
+		return ENOENT;
+	values = script + values_off;
+	values_len = script_len - (size_t)values_off;
+	error = font_base_read_u16(values, values_len, 2U, &coord_count);
+	if (error != 0 || (size_t)coord_count > (values_len - 4U) / 2U)
+		return ENOENT;
+
+	/* Computes coordinates relative to romn (defaulting to 0 if absent). */
+	romn_units = 0;
+	if (romn_idx >= 0) {
+		error = font_base_coord(values, values_len, (size_t)coord_count, romn_idx, &coord_units);
+		if (error == 0)
+			romn_units = coord_units;
+	}
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+	found_hang = 0;
+	found_ideo = 0;
+	if (hang_idx >= 0) {
+		error = font_base_coord(values, values_len, (size_t)coord_count, hang_idx, &coord_units);
+		if (error == 0) {
+			*hanging = (float)(coord_units - romn_units) * scale;
+			*has_hanging = 1;
+			found_hang = 1;
+		}
+	}
+	if (ideo_idx >= 0) {
+		error = font_base_coord(values, values_len, (size_t)coord_count, ideo_idx, &coord_units);
+		if (error == 0) {
+			*ideographic = (float)(coord_units - romn_units) * scale;
+			*has_ideographic = 1;
+			found_ideo = 1;
+		}
+	}
+	if (!found_hang && !found_ideo)
+		return ENOENT;
+
+	/* Succeeded: at least one BASE baseline was read. */
+	return 0;
+}
+
+/* Reads an unsigned 16-bit big-endian field from a bounded table slice. */
+static int
+font_base_read_u16(
+	const unsigned char *bytes,
+	size_t length,
+	size_t offset,
+	unsigned *value)
+{
+	/* Refuses reads past the slice end. */
+	if (offset > length || length - offset < 2U)
+		return ENOENT;
+	*value = ((unsigned)bytes[offset] << 8) | (unsigned)bytes[offset + 1U];
+	return 0;
+}
+
+/* Reads a BaseCoord format 1..3 signed coordinate from BaseValues, checking all bounds. */
+static int
+font_base_coord(
+	const unsigned char *values,
+	size_t values_len,
+	size_t coord_count,
+	int index,
+	int *coordinate)
+{
+	const unsigned char *coord;
+	size_t coord_len;
+	unsigned coord_off;
+	unsigned format;
+	unsigned raw;
+	size_t min_bytes;
+	int error;
+
+	/* Checks the index and reads its BaseCoord offset. */
+	if (index < 0 || (size_t)index >= coord_count)
+		return ENOENT;
+	error = font_base_read_u16(values, values_len, 4U + (size_t)index * 2U, &coord_off);
+	if (error != 0 || coord_off == 0U || (size_t)coord_off > values_len || values_len - (size_t)coord_off < 4U)
+		return ENOENT;
+	coord = values + coord_off;
+	coord_len = values_len - (size_t)coord_off;
+
+	/* Validates BaseCoord format (1, 2, or 3) and its minimum record size. */
+	error = font_base_read_u16(coord, coord_len, 0U, &format);
+	if (error != 0)
+		return ENOENT;
+	if (format == 1U)
+		min_bytes = 4U;
+	else if (format == 2U)
+		min_bytes = 8U;
+	else if (format == 3U)
+		min_bytes = 6U;
+	else
+		return ENOENT;
+	if (coord_len < min_bytes)
+		return ENOENT;
+
+	/* Reads the signed 16-bit design-unit coordinate. */
+	error = font_base_read_u16(coord, coord_len, 2U, &raw);
+	if (error != 0)
+		return ENOENT;
+	*coordinate = (int)(int16_t)raw;
+	return 0;
+}
+
+/*
+ * Reports the height of a font's capitals in pixels, unrounded: the OS/2
+ * table's sCapHeight scaled to the font's size.  Returns ENOENT when the face
+ * lacks the tables or the OS/2 table is too old to carry the value.
+ */
+int
+text_font_cap_height(
+	struct text_system *system,
+	const struct text_font *font,
+	float *cap_height)
+{
+	const unsigned char *head;
+	const unsigned char *os2;
+	struct text_face *face;
+	unsigned units_per_em;
+	unsigned version;
+	int cap_height_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	os2 = font_table(&face->bytes->data, "OS/2", 90U);
+	if (head == NULL || os2 == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head, version and sCapHeight from OS/2 (big-endian); version 2 is the first with sCapHeight. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	version = ((unsigned)os2[0] << 8) | (unsigned)os2[1];
+	cap_height_units = (int)(int16_t)(((unsigned)os2[88] << 8) | (unsigned)os2[89]);
+	if (version < 2U || units_per_em == 0 || cap_height_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*cap_height = (float)cap_height_units * text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* Succeeded: the cap height is reported. */
+	return 0;
+}
+
+/*
+ * Reports how tall a letter of a font's own face stands above the baseline,
+ * in pixels at the font's size.  The letter is measured at the largest size
+ * the rasterizer draws, for a glyph's box is in whole pixels.  Returns ENOENT
+ * when the face does not have the letter or it has no ink.
+ */
+int
+text_letter_height(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t letter,
+	float *height)
+{
+	struct text_font probe;
+	struct text_glyph glyph;
+	int error;
+
+	/* The font at the measuring size, without bold or stroke, which would widen the box. */
+	probe = *font;
+	probe.size = (float)FONT_PROBE_PIXELS;
+	probe.pixels = FONT_PROBE_PIXELS;
+	probe.bold = 0;
+	probe.stroke = 0U;
+
+	/* The letter's box. */
+	error = text_glyph(system, &probe, letter, 0, &glyph);
+	if (error != 0)
+		return error;
+
+	/* A letter of another face, or one with no ink above the baseline, tells nothing of this face. */
+	if (glyph.index == 0U || glyph.face != font->face || glyph.top <= 0)
+		return ENOENT;
+
+	/* Scaled back to the font's size. */
+	*height = (float)glyph.top * font->size / (float)FONT_PROBE_PIXELS;
+
+	/* Succeeded: the letter's height is reported. */
+	return 0;
+}
+
+/*
  * Finds the glyph of a code point in a font (or, when the font lacks it,
  * in the fallback), with its advance and, when asked, its bitmap.
  *
@@ -2582,6 +2907,9 @@ text_font_x_height(
  *
  * The glyph's bitmap stays valid until the text system is closed or trimmed
  * (text_system_trim) or one of its faces changes (text_system_use_face).
+ *
+ * A glyph of a font larger than 1024px has only its measures, no bitmap (what
+ * draws sees the glyphs of 1024px that the display list has made a group of).
  */
 int
 text_glyph(
@@ -2593,8 +2921,10 @@ text_glyph(
 {
 	struct text_glyph_l1 *l1;
 	struct text_glyph_l1_slot *place;
+	struct text_font probe;
 	uint64_t generation;
 	uint64_t key;
+	float ratio;
 	int error;
 
 	/* Zero logical size has neither advance nor coverage, including bold and fallback glyphs. */
@@ -2603,6 +2933,18 @@ text_glyph(
 		glyph->face = font->face;
 
 		/* Succeeded: callers receive the ordinary empty-ink glyph contract. */
+		return 0;
+	}
+
+	/* A size the rasterizer does not draw is measured at the largest it does and enlarged. */
+	ratio = font_probe(font, &probe);
+	if (ratio > 1.0f) {
+		error = text_glyph(system, &probe, code_point, 0, glyph);
+		if (error != 0)
+			return error;
+		font_glyph_enlarge(glyph, ratio);
+
+		/* Succeeded: the glyph's measures at the font's size. */
 		return 0;
 	}
 
@@ -2720,6 +3062,7 @@ text_glyph_cached(
 	uint32_t code_point)
 {
 	const struct text_glyph_entry *entry;
+	struct text_font probe;
 	uint64_t key;
 	size_t slot;
 	unsigned index;
@@ -2727,6 +3070,9 @@ text_glyph_cached(
 	/* A zero size has none. */
 	if (font->size == 0.0f)
 		return 0;
+
+	/* A size past the rasterizer's is measured, and so cached, at the largest it draws. */
+	(void)font_probe(font, &probe);
 
 	/* The cache is looked at under the lock when other threads may add to it. */
 	font_lock(system);
@@ -2738,11 +3084,11 @@ text_glyph_cached(
 	}
 
 	/* Probes for the key as font_slot does, without changing the cache. */
-	key = font_key(font, code_point);
-	slot = font_hash(system, key, font->stroke);
+	key = font_key(&probe, code_point);
+	slot = font_hash(system, key, probe.stroke);
 	while (system->cache[slot] != NULL) {
 		entry = system->cache[slot];
-		if (entry->key == key && entry->stroke == font->stroke) {
+		if (entry->key == key && entry->stroke == probe.stroke) {
 			index = entry->glyph.index;
 			if (entry->glyph.face != font->face)
 				index = 0;
@@ -2787,8 +3133,8 @@ font_key(
 	uint64_t key;
 
 	/*
-	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 37:
-	 * FONT_PIXELS_MAX is below 2048), whether the default face is the
+	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 37: a
+	 * glyph is looked up at FONT_PIXELS_MAX at most, below 2048), whether the default face is the
 	 * monospaced one (38), the Japanese flag (39), the bold flag (40), the
 	 * face (41 to 49: TEXT_FACES is below 512) and the chain (50 to 63:
 	 * TEXT_DECLARED_MAX is below 16384), in separate bits.
@@ -3134,7 +3480,7 @@ font_find(
 	}
 
 	/* A default ignorable code point is drawn as nothing: the font's own space. */
-	if (font_ignorable_is(code_point)) {
+	if (text_ignorable(code_point)) {
 		*bold = font_face_bold(system, font);
 		return truetype_glyph_index(system->faces[*face_index].face, 0x20U);
 	}
@@ -3340,8 +3686,8 @@ font_space_of(
 }
 
 /* Tells whether a code point is default ignorable (drawn as nothing, with no width). */
-static int
-font_ignorable_is(
+int
+text_ignorable(
 	uint32_t code_point)
 {
 	size_t index;
@@ -3349,10 +3695,14 @@ font_ignorable_is(
 	/* None comes before the soft hyphen (the first of the table). */
 	if (code_point < font_ignorables[0].first)
 		return 0;
+
+	/* In one of the table's ranges. */
 	for (index = 0; index < sizeof(font_ignorables) / sizeof(font_ignorables[0]); index++) {
 		if (code_point >= font_ignorables[index].first && code_point <= font_ignorables[index].last)
 			return 1;
 	}
+
+	/* Any other is drawn. */
 	return 0;
 }
 
@@ -3587,7 +3937,7 @@ font_measure(
 	}
 
 	/* A default ignorable code point takes no width and has no ink, as a glyph of a face scaled to nothing does. */
-	if (font_ignorable_is(code_point) || size == 0.0f) {
+	if (text_ignorable(code_point) || size == 0.0f) {
 		entry->glyph.advance_units = 0;
 		advance = 0;
 		measured.width = 0;
@@ -3758,6 +4108,8 @@ font_draw(
 	int margin;
 	int width;
 	int height;
+	int wider;
+	int taller;
 	int x;
 	int y;
 	int error;
@@ -3802,17 +4154,24 @@ font_draw(
 		return error;
 	}
 
-	/* Emboldens it (not a glyph of the bold face): every edge moves out by the radius, along the rows and then the columns. */
+	/*
+	 * Emboldens it (not a glyph of the bold face): its strokes get wider by whole pixels, so that an edge on a pixel's
+	 * border stays sharp; a horizontal one only when that is a pixel or more, which leaves the gaps of a dense glyph.
+	 */
 	if (radius > 0) {
 		copy = malloc((size_t)(width > height ? width : height));
 		if (copy == NULL) {
 			free(pixels);
 			return ENOMEM;
 		}
+		wider = (2 * radius + 128) >> 8;
+		if (wider < 1)
+			wider = 1;
+		taller = (2 * radius) >> 8;
 		for (y = 0; y < height; y++)
-			font_spread(pixels + (size_t)y * stride, 1U, width - 1, radius, copy);
-		for (x = 0; x < width - 1; x++)
-			font_spread(pixels + (size_t)x, stride, height, radius, copy);
+			font_widen(pixels + (size_t)y * stride, 1U, width - 1, wider / 2, wider - wider / 2, copy);
+		for (x = 0; x < width - 1 && taller > 0; x++)
+			font_widen(pixels + (size_t)x, stride, height, taller - taller / 2, taller / 2, copy);
 		free(copy);
 	}
 
@@ -3838,7 +4197,8 @@ font_draw(
 
 /*
  * How far each edge of a glyph drawn bold without a bold face moves out, in
- * 1/256 pixels (0 for another glyph): half a stroke of 1/24 of the em at 9
+ * 1/256 pixels (0 for another glyph; font_draw rounds the two edges of a
+ * stroke to whole pixels): half a stroke of 1/24 of the em at 9
  * pixels and below, of 1/32 at 36 and above, and in proportion between.
  */
 static int
@@ -3883,9 +4243,75 @@ font_face_pixels(
 	size += 0.5f;
 	if (size < (float)FONT_PIXELS_MIN)
 		size = (float)FONT_PIXELS_MIN;
-	if (size > (float)FONT_PIXELS_SCALED_MAX)
-		size = (float)FONT_PIXELS_SCALED_MAX;
+	if (size > (float)FONT_PIXELS_MAX)
+		size = (float)FONT_PIXELS_MAX;
 	return (unsigned)size;
+}
+
+/*
+ * Sets probe to the font a glyph of font is found with: the font itself, or,
+ * past the rasterizer's size, the font at FONT_PIXELS_MAX with its outline
+ * thinned alike.  Reports how many times larger font is than probe.
+ */
+static float
+font_probe(
+	const struct text_font *font,
+	struct text_font *probe)
+{
+	float ratio;
+	float stroke;
+
+	/* A size the rasterizer draws is asked for as it is. */
+	*probe = *font;
+	if (font->size <= (float)FONT_PIXELS_MAX)
+		return 1.0f;
+
+	/* A larger one is asked for at the largest size. */
+	ratio = font->size / (float)FONT_PIXELS_MAX;
+	probe->size = (float)FONT_PIXELS_MAX;
+	probe->pixels = FONT_PIXELS_MAX;
+
+	/* The outline keeps its share of the letter, and stays one. */
+	if (probe->stroke != 0U) {
+		stroke = (float)probe->stroke / ratio + 0.5f;
+		if (stroke < 1.0f)
+			stroke = 1.0f;
+		probe->stroke = (unsigned)stroke;
+	}
+
+	/* Succeeded: the font to measure and the factor. */
+	return ratio;
+}
+
+/* Turns the measures of a glyph into those of the same glyph ratio times larger; it has no bitmap. */
+static void
+font_glyph_enlarge(
+	struct text_glyph *glyph,
+	float ratio)
+{
+	float left;
+	float right;
+	float top;
+	float bottom;
+
+	/* The advances. */
+	glyph->advance_units = (int32_t)lroundf((float)glyph->advance_units * ratio);
+	glyph->advance = (int)lroundf((float)glyph->advance * ratio);
+
+	/* The box of the ink (top is up from the baseline), rounded outwards. */
+	if (glyph->width > 0 && glyph->height > 0) {
+		left = floorf((float)glyph->left * ratio);
+		right = ceilf((float)(glyph->left + glyph->width) * ratio);
+		top = ceilf((float)glyph->top * ratio);
+		bottom = floorf((float)(glyph->top - glyph->height) * ratio);
+		glyph->left = (int)left;
+		glyph->top = (int)top;
+		glyph->width = (int)(right - left);
+		glyph->height = (int)(top - bottom);
+	}
+
+	/* What draws it draws the smaller glyph enlarged. */
+	glyph->bitmap = NULL;
 }
 
 /* Half the width of the outline a glyph is drawn as, in 1/256 pixels (0: its ink), at most FONT_STROKE_RADIUS_MAX. */
@@ -4004,6 +4430,39 @@ font_spread(
 }
 
 /*
+ * Widens a line of coverage (count pixels, step bytes apart) by whole
+ * pixels, before toward its start and after toward its end: each pixel
+ * becomes the strongest that reaches it.  copy holds count bytes.
+ */
+static void
+font_widen(
+	uint8_t *line,
+	size_t step,
+	int count,
+	int before,
+	int after,
+	uint8_t *copy)
+{
+	int value;
+	int k;
+	int x;
+
+	/* The line as it was. */
+	for (x = 0; x < count; x++)
+		copy[x] = line[(size_t)x * step];
+
+	/* Each pixel, from the line as it was. */
+	for (x = 0; x < count; x++) {
+		value = 0;
+		for (k = x - after; k <= x + before; k++) {
+			if (k >= 0 && k < count && copy[k] > value)
+				value = copy[k];
+		}
+		line[(size_t)x * step] = (uint8_t)value;
+	}
+}
+
+/*
  * Finds a table of a font file by its tag in the table directory, when it
  * lies inside the file with at least length bytes; NULL otherwise.
  */
@@ -4013,12 +4472,28 @@ font_table(
 	const char *tag,
 	size_t length)
 {
+	return font_table_sized(data, tag, length, NULL);
+}
+
+/*
+ * Finds a table of a font file by its tag and reports its bounded length
+ * within the file buffer; NULL when absent, shorter than min_length, or
+ * outside the buffer.
+ */
+static const unsigned char *
+font_table_sized(
+	const struct wb_buffer *data,
+	const char *tag,
+	size_t min_length,
+	size_t *table_length)
+{
 	const unsigned char *bytes;
 	const unsigned char *record;
 	size_t count;
 	size_t index;
 	size_t offset;
 	size_t size;
+	size_t available;
 	int differs;
 
 	/* The directory's count of tables, after the four byte version. */
@@ -4039,12 +4514,15 @@ font_table(
 		/* The table, when it is inside the file and long enough. */
 		offset = ((size_t)record[8] << 24) | ((size_t)record[9] << 16) | ((size_t)record[10] << 8) | (size_t)record[11];
 		size = ((size_t)record[12] << 24) | ((size_t)record[13] << 16) | ((size_t)record[14] << 8) | (size_t)record[15];
-		if (size < length)
-			return NULL;
 		if (offset > data->length)
 			return NULL;
-		if (data->length - offset < length)
+		available = data->length - offset;
+		if (size > available)
+			size = available;
+		if (size < min_length)
 			return NULL;
+		if (table_length != NULL)
+			*table_length = size;
 
 		/* The table's first byte. */
 		return bytes + offset;

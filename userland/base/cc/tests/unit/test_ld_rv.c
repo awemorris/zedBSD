@@ -3617,6 +3617,116 @@ test_ldrv_field_bounds(void)
 }
 
 /*
+ * Two 2-byte aligned .text objects place the second at offset +2 (not a multiple of 4);
+ * BRANCH, JAL, CALL_PLT, PCREL_HI20 and PCREL_LO12_I must all resolve at 2-byte addresses
+ * and EF_RISCV_RVC must propagate to the linked executable header.
+ */
+static void
+test_ldrv_two_byte_aligned(void)
+{
+	struct zc_obj *objects[2];
+	struct linked result;
+	struct section_view text;
+	struct section_view data;
+	struct rvdec_inst inst;
+	unsigned char first_bytes[2];
+	unsigned char second_bytes[24];
+	unsigned char data_bytes[4];
+	uint32_t sec0;
+	uint32_t sec1;
+	uint32_t dsec1;
+	uint32_t sym_target;
+	uint32_t sym_data;
+	uint32_t sym_hi;
+	uint64_t second_addr;
+	uint64_t target_addr;
+	uint64_t data_addr;
+	uint32_t word;
+	int64_t distance;
+	int64_t hi;
+	int64_t lo;
+
+	/* First object: 2 bytes of c.nop, align 2, EF_RISCV_RVC set. */
+	objects[0] = new_object();
+	objects[0]->elf_flags |= ZC_EF_RISCV_RVC;
+	put_le(first_bytes, 0x0001U, 2);
+	sec0 = add_section(objects[0], ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 2, first_bytes, 2);
+	zc_obj_add_symbol(objects[0], "_start", ZC_STB_GLOBAL, ZC_STT_FUNC, sec0, 0, 2);
+
+	/* Second object: align 2, relocations at offsets 0, 4, 8, 16, 20 -> all land on 4k+2 in output. */
+	objects[1] = new_object();
+	memset(second_bytes, 0, sizeof(second_bytes));
+	put_le(second_bytes + 0, W_BEQ, 4);
+	put_le(second_bytes + 4, W_JAL, 4);
+	put_le(second_bytes + 8, W_AUIPC_RA, 4);
+	put_le(second_bytes + 12, W_JALR_RA, 4);
+	put_le(second_bytes + 16, W_AUIPC_A0, 4);
+	put_le(second_bytes + 20, W_ADDI_A0, 4);
+	sec1 = add_section(objects[1], ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 2, second_bytes, sizeof(second_bytes));
+	memset(data_bytes, 0, sizeof(data_bytes));
+	dsec1 = add_section(objects[1], ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 4, data_bytes, sizeof(data_bytes));
+	sym_target = add_global(objects[0], "target_fn", ZC_STT_FUNC, sec0, 0);
+	sym_target = zc_obj_add_symbol(objects[1], "target_fn", ZC_STB_GLOBAL, ZC_STT_FUNC, ZC_OBJ_UNDEF, 0, 0);
+	sym_data = add_global(objects[1], "gvar", ZC_STT_OBJECT, dsec1, 0);
+	sym_hi = add_label(objects[1], ".Lp_two", sec1, 16);
+	zc_obj_add_reloc(objects[1], sec1, 0, ZC_R_RISCV_BRANCH, sym_target, 0);
+	zc_obj_add_reloc(objects[1], sec1, 4, ZC_R_RISCV_JAL, sym_target, 0);
+	zc_obj_add_reloc(objects[1], sec1, 8, ZC_R_RISCV_CALL_PLT, sym_target, 0);
+	zc_obj_add_reloc(objects[1], sec1, 16, ZC_R_RISCV_PCREL_HI20, sym_data, 0);
+	zc_obj_add_reloc(objects[1], sec1, 20, ZC_R_RISCV_PCREL_LO12_I, sym_hi, 0);
+
+	link_inputs(&result, LK_OUTPUT_EXEC, objects, 2, 0);
+	free_object(objects[0]);
+	free_object(objects[1]);
+	CHECK_I64(result.status, 0);
+	if (result.status != 0)
+		return;
+
+	/* Verifies EF_RISCV_RVC in ELF e_flags (offset 0x30) and 2-byte aligned placement. */
+	CHECK((le(result.bytes + 0x30, 4) & ZC_EF_RISCV_RVC) != 0);
+	text = need_section(&result, ".text");
+	data = need_section(&result, ".data");
+	target_addr = text.address;
+	second_addr = text.address + 2U;
+	data_addr = data.address;
+	CHECK_U64(second_addr & 3U, 2U);
+
+	/* Verifies BRANCH at +2 and JAL at +6 point back to target_addr. */
+	word = (uint32_t)word_at(&result, second_addr + 0U, 4);
+	CHECK_I64(rvdec_decode(word, &inst), 0);
+	CHECK_STR(inst.mnemonic, "beq");
+	CHECK_I64(inst.op[2].expr.value, (int64_t)target_addr - (int64_t)(second_addr + 0U));
+
+	word = (uint32_t)word_at(&result, second_addr + 4U, 4);
+	CHECK_I64(rvdec_decode(word, &inst), 0);
+	CHECK_STR(inst.mnemonic, "jal");
+	CHECK_I64(inst.op[1].expr.value, (int64_t)target_addr - (int64_t)(second_addr + 4U));
+
+	/* Verifies CALL_PLT at +10 and PCREL pair at +18/+22. */
+	distance = (int64_t)target_addr - (int64_t)(second_addr + 8U);
+	hi = reference_hi(distance);
+	lo = reference_lo(distance);
+	word = (uint32_t)word_at(&result, second_addr + 8U, 4);
+	CHECK_I64(rvdec_decode(word, &inst), 0);
+	CHECK_U64(inst.op[1].expr.value, (uint64_t)(hi & 0xFFFFFU));
+	word = (uint32_t)word_at(&result, second_addr + 12U, 4);
+	CHECK_I64(rvdec_decode(word, &inst), 0);
+	CHECK_I64(inst.op[1].expr.value, lo);
+
+	distance = (int64_t)data_addr - (int64_t)(second_addr + 16U);
+	hi = reference_hi(distance);
+	lo = reference_lo(distance);
+	word = (uint32_t)word_at(&result, second_addr + 16U, 4);
+	CHECK_I64(rvdec_decode(word, &inst), 0);
+	CHECK_U64(inst.op[1].expr.value, (uint64_t)(hi & 0xFFFFFU));
+	word = (uint32_t)word_at(&result, second_addr + 20U, 4);
+	CHECK_I64(rvdec_decode(word, &inst), 0);
+	CHECK_I64(inst.op[2].expr.value, lo);
+
+	release(&result);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -3651,6 +3761,7 @@ main(void)
 	test_ldrv_flags();
 	test_ldrv_unknown_type();
 	test_ldrv_field_bounds();
+	test_ldrv_two_byte_aligned();
 
 	/* The shared object file the tests made is no longer needed. */
 	remove(shared_path);

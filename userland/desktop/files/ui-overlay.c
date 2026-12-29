@@ -419,6 +419,12 @@ overlay_task_text(
 	char done[32];
 	char total[32];
 
+	/* While fetching away cloud files, say so instead of copying bytes. */
+	if (task->cloud_fetching != 0 || (task->kind == FM_TASK_TRASH && task->has_away != 0 && task->state == FM_TASK_PLANNING)) {
+		snprintf(text, size, "%s", kl_tr("Fetching from the cloud..."));
+		return;
+	}
+
 	/* The verb of each kind, as the status says it. */
 	switch (task->kind) {
 	case FM_TASK_COPY:

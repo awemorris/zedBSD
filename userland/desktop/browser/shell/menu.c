@@ -25,11 +25,19 @@
  * (SHELL_MENU_ACTION and after) are queued here for the main loop, which
  * carries them out on the view shown then; nothing here keeps a view.
  *
+ * The menu over the page (shell_menu_context) is a context menu at the point
+ * pressed: Cut, Copy, Paste and, below a separator, Select All, those that
+ * cannot be done now greyed.  Its actions are its own, so greying one leaves
+ * the window menu's Copy and Paste as they are.  The keys its rows name are
+ * only shown: the compositor matches keys against the window's menu and not
+ * a context menu, so Ctrl+C and the rest still reach the page.
+ *
  * A compositor without the System Menu leaves the window without a menu.
  */
 
 #include "shell/internal.h"
 
+#include <browser/browser.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -71,6 +79,26 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FORWARD, MENU_GO, KL_MENU_ITEM_NORMAL, "Forward", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_HELP, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Help", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
+};
+
+/* The menu over the page: the three edits of the clipboard, and Select All below a separator. */
+static const struct kl_menu_entry context_items[] = {
+	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Cut", SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_CUT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'x' },
+	{ 2U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_COPY, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'c' },
+	{ 3U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Paste", SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_PASTE, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'v' },
+	{ 4U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 5U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Select All", SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_ALL, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'a' }
+};
+
+/* The edit each action of the menu over the page carries out; an action is greyed when its edit cannot be done. */
+static const struct {
+	uint32_t action;
+	unsigned edit;
+} context_edits[] = {
+	{ SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_CUT, BROWSER_EDIT_CUT },
+	{ SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_COPY, BROWSER_EDIT_COPY },
+	{ SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_PASTE, BROWSER_EDIT_PASTE },
+	{ SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_ALL, BROWSER_EDIT_SELECT_ALL }
 };
 
 /*
@@ -142,6 +170,48 @@ shell_menu_refresh(
 	/* Told. */
 	menu->sent = 1;
 	menu->fullscreen = checked;
+}
+
+/*
+ * Shows the menu over the page at a point of the window, for the window's
+ * last press, with the edits that cannot be carried out now (those not among
+ * edits, BROWSER_EDIT_*) greyed.
+ *
+ * Returns 0, or an errno value (ENOTSUP without the window's menu or without
+ * context menus), after which no menu is shown.
+ */
+int
+shell_menu_context(
+	struct shell_menu *menu,
+	unsigned edits,
+	int x,
+	int y)
+{
+	unsigned state;
+	size_t index;
+	int error;
+
+	/* Without the window's menu nothing chosen would come back. */
+	if (menu->kui == NULL)
+		return ENOTSUP;
+
+	/* Each edit's row, greyed where it cannot be done now. */
+	for (index = 0U; index < sizeof(context_edits) / sizeof(context_edits[0]); index++) {
+		state = KL_ACTION_DISABLED;
+		if ((edits & context_edits[index].edit) != 0U)
+			state = 0U;
+		error = kl_window_set_action_state(menu->kui, context_edits[index].action, state);
+		if (error != 0)
+			return error;
+	}
+
+	/* The rows, at the point. */
+	error = kl_window_popup_menu(menu->kui, context_items, sizeof(context_items) / sizeof(context_items[0]), x, y);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the menu is the compositor's to show. */
+	return 0;
 }
 
 /*

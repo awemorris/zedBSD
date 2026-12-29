@@ -10,10 +10,10 @@
  * what a type tells the collector, and what C code calls to make a cell, to
  * keep it and to write in it.
  *
- * The engine does not use this heap yet: its own is that of vm/vm.h, and no
- * list of the build has the files of this one, which are compiled and tested
- * by themselves.  The two give the same names to different things, so no file
- * includes both this header and vm/vm.h.
+ * The engine has this heap in a program that is built with VM_HEAP_NEW 1, where
+ * vm/vm.h includes this header, and another one otherwise (vm/heap.c), which
+ * gives the same names to different things.  The files of this heap can also be
+ * compiled by themselves, without vm/vm.h.
  *
  * A cell is made young, in the nursery.  A collection of the young cells
  * copies the ones that are reached: among the young until they are old
@@ -49,6 +49,7 @@ struct vm_heap;
 struct vm_visitor;
 struct vm_native;
 struct vm_weak_table_type;
+struct vm_incumbent_saved;
 
 /*
  * The bits of a cell's gc word.
@@ -89,15 +90,18 @@ struct vm_weak_table_type;
 /* The cell is an object that a larger one replaced, which its newer refers to. */
 #define VM_GC_STALE		0x80U
 
-/* How many collections have copied the cell, up to the most the field holds. */
-#define VM_GC_AGE_SHIFT		8U
-#define VM_GC_AGE_MASK		0xFF00U
-
-/* Bits 16 to 31 are the type's own. */
-#define VM_GC_TYPE_SHIFT	16U
+/* Bits 8 to 15 are the type's own. */
+#define VM_GC_TYPE_SHIFT	8U
 
 /* Of an object: its native field is the body that belongs to it. */
-#define VM_GC_NATIVE		0x10000U
+#define VM_GC_NATIVE		0x100U
+
+/*
+ * Bits 16 to 31: how many collections have copied the cell, up to the most the
+ * field holds, 65535.
+ */
+#define VM_GC_AGE_SHIFT		16U
+#define VM_GC_AGE_MASK		0xFFFF0000U
 
 /* The flags of a type: the cell begins with struct vm_object_head. */
 #define VM_CELL_OBJECT		0x1U
@@ -158,14 +162,19 @@ struct vm_cell {
  * visit_stale visits what a stale object still answers for besides its newer
  * (a function's environment), or is NULL.  weak is NULL for a type without
  * ephemerons.  None of the visits allocates in the heap, and none writes.
+ *
+ * finalize is that of a type whose cells are all fixed and that is no class of
+ * bodies (struct vm_native_class): it frees what a dead cell owns outside the
+ * heap, and keeps to what is said of the finalize of a class.
  */
 struct vm_cell_type {
 	const char *name;
 	void (*visit)(struct vm_visitor *visitor, struct vm_cell *cell);
+	void (*finalize)(struct vm_heap *heap, struct vm_cell *cell);
+	unsigned flags;
 	void (*visit_range)(struct vm_visitor *visitor, struct vm_cell *cell, size_t from, size_t to);
 	void (*visit_stale)(struct vm_visitor *visitor, struct vm_cell *cell);
 	const struct vm_weak_table_type *weak;
-	unsigned flags;
 };
 
 /*
@@ -214,9 +223,11 @@ struct vm_weak_span {
  * to the ephemerons after the visit alone.  Where the table has no other slot,
  * visit is a function that does nothing.
  *
- * span reports where the ephemerons are, all of them in the table's own cell;
- * one with an empty key is none, and its value is not looked at.  A key is a
- * cell, as a rule; one that is not never dies.
+ * span reports where the ephemerons are, all of them in the table's own cell,
+ * or, for a type that the heap never moves, in memory outside the heap that
+ * the table has as long as it lives and leaves where it is while a collection
+ * runs; one with an empty key is none, and its value is not looked at.  A key
+ * is a cell, as a rule; one that is not never dies.
  * weed is called each time the collector found keys dead, which it may more
  * than once for one allocation, when their places, died of them this time,
  * have VM_VALUE_EMPTY for the key and the value.  It may move the others
@@ -336,6 +347,8 @@ struct vm_heap_head {
 	unsigned char *nursery_next;
 	unsigned char *nursery_end;
 	uint32_t color;
+	/* What vm_incumbent_enter set aside last, the head of a chain of all that is set aside now. */
+	struct vm_incumbent_saved *incumbent_saved;
 };
 
 /* The engine's machine code and its own structures count on these places, where an address has 64 bits. */
@@ -516,19 +529,19 @@ int vm_root_add(struct vm_heap *heap, vm_root_visit visit, void *context, unsign
 void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
 
 /*
- * Tells the heap that a callback has ended: it collects the young cells, of
- * which few are in use then.  It does nothing where the heap must not collect,
- * in a stretch of vm_no_gc_begin or while it is lent.
- */
-void vm_heap_callback_end(struct vm_heap *heap);
-
-/*
  * Tells the heap of bytes outside it that a cell keeps from now on, or, below 0,
  * of as many that were told of before and that it no longer keeps.  They count
  * for when the heap collects, and not for its limit.  It never collects, and a
  * finalize may call it.
  */
 void vm_heap_external(struct vm_heap *heap, ptrdiff_t bytes);
+
+/*
+ * Asks for a collection of the old cells at the next place that may free fixed
+ * ones, for a caller whose dead cells may hold what is not memory.  It never
+ * collects itself.
+ */
+void vm_heap_want_collect(struct vm_heap *heap);
 
 /* A stretch of code that must not collect, for it holds the address of a cell that may move. */
 void vm_no_gc_begin(struct vm_heap *heap);

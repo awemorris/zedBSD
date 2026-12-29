@@ -148,7 +148,7 @@ enum ir_op {
 	/* integer arithmetic (type = operand and result type) */
 	IR_ADD, IR_SUB, IR_MUL, IR_SDIV, IR_UDIV, IR_SREM, IR_UREM,
 	IR_AND, IR_OR, IR_XOR, IR_SHL, IR_LSHR, IR_ASHR, IR_NEG, IR_NOT,
-	IR_MULHU, IR_MULHS,
+	IR_MULHU, IR_MULHS, IR_ROTL,
 	/* floating arithmetic */
 	IR_FADD, IR_FSUB, IR_FMUL, IR_FDIV, IR_FNEG,
 	/* comparisons: result is I32 0 or 1; type = operand type */
@@ -503,7 +503,11 @@ enum ir_pass {
 	IR_PASS_FOLD_LOAD = 1 << 11,		/* "fold-load": a load folded into the instruction that uses it */
 	IR_PASS_LOOP_TEST = 1 << 12,		/* "loop-test": the test of a loop copied to where the loop goes round (ir_rotate.c) */
 	IR_PASS_SCHEDULE = 1 << 13,		/* "schedule": the order of the instructions inside a block, for the CPU of ir_module.tune */
-	IR_PASS_PLACE_ORDER = 1 << 14		/* "place-order": the order of the blocks of a function, placing loop tests at the bottom */
+	IR_PASS_PLACE_ORDER = 1 << 14,		/* "place-order": the order of the blocks of a function, placing loop tests at the bottom */
+	IR_PASS_TEST_BRANCH = 1 << 15,		/* "test-branch": compare-and-branch and bit-test-and-branch */
+	IR_PASS_ROTATE = 1 << 16,		/* "rotate": bit rotation patterns turned into IR_ROTL (ir_rotl.c) */
+	IR_PASS_WIDE_MUL = 1 << 17,		/* "wide-mul": 128-bit multiplies using 64x64->128 high-half ops (ir_wide.c) */
+	IR_PASS_COMPRESS = 1 << 18		/* "compress": 16-bit compressed instructions on riscv64 */
 };
 
 /*
@@ -1550,6 +1554,13 @@ void ir_opt_function(const struct ir_module *module, struct ir_func *func);
  * of two into shifts; returns the number of instructions replaced.
  */
 unsigned ir_divide_function(const struct ir_module *module, struct ir_func *func);
+
+/*
+ * Rewrites shift-and-or bit rotation idioms in func into IR_ROTL for x86_64
+ * and arm64 when func->passes includes IR_PASS_ROTATE; returns the number of
+ * instructions replaced.
+ */
+unsigned ir_find_rotates(const struct ir_module *module, struct ir_func *func);
 
 /*
  * Computes the upper 64 bits of the 128-bit product of left and right.

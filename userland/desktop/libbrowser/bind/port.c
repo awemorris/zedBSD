@@ -58,6 +58,7 @@ static int port_move(struct vm_realm *realm, vm_value this_value, const vm_value
 static int port_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int port_hooks(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int port_call(struct bind_window *window, const char *name, const vm_value *args, unsigned count, vm_value *result);
+static int port_call_covered(struct vm_cover cover, struct bind_window *window, const char *name, const vm_value *args, unsigned count, vm_value *result);
 /* The question put to the windows of a heap in turn: which one's prelude knows the object as its port. */
 struct port_question {
 	vm_value port;
@@ -177,10 +178,23 @@ bind_port_deliver(
 	int64_t seq,
 	const struct bind_tape *tape)
 {
+	return bind_port_deliver_covered(VM_COVER_NONE, window, id, seq, tape);
+}
+
+int
+bind_port_deliver_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	uint64_t id,
+	int64_t seq,
+	const struct bind_tape *tape)
+{
 	struct vm_realm *realm;
 	struct vm_cell *roots[2];
 	vm_value array;
 	vm_value read;
+	vm_value reader;
+	vm_value kept_realm;
 	vm_value arguments[6];
 	vm_value ignored;
 	unsigned registered;
@@ -209,7 +223,11 @@ bind_port_deliver(
 	vm_pin_local_values(window->realm->heap, arguments, 6U);
 	vm_pin_local(window->realm->heap, &array);
 	vm_pin_local(window->realm->heap, &ignored);
+	vm_pin_local(window->realm->heap, &kept_realm);
 	vm_pin_local(window->realm->heap, &read);
+	vm_pin_local(window->realm->heap, &reader);
+	if (realm->managed)
+		vm_keep(&kept_realm, realm);
 
 	/* An empty tape stands for a message that could not be written: it only takes its place.  A note is not read as a message. */
 	arguments[0] = vm_value_number((double)id);
@@ -238,8 +256,10 @@ bind_port_deliver(
 			if (status == 0)
 				roots[0] = vm_value_as_cell(array);
 		}
-		if (status == 0)
-			status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+		if (status == 0) {
+			reader = vm_value_cell(window->remote_read);
+			status = vm_function_call_covered(cover, realm, &reader, &vm_undefined_slot, &array, 1, &read);
+		}
 		if (status == 0)
 			roots[1] = vm_value_as_cell(read);
 		if (status == 0)
@@ -266,7 +286,7 @@ bind_port_deliver(
 	/* The prelude's hook gives the value and the ports to the port the end is (or only the number, when failed). */
 	arguments[4] = failed ? VM_VALUE_TRUE : VM_VALUE_FALSE;
 	arguments[5] = vm_value_number((double)note);
-	status = port_call(window, "receive", arguments, 6, &ignored);
+	status = port_call_covered(cover, window, "receive", arguments, 6, &ignored);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -497,6 +517,7 @@ port_find_one(
 	struct port_question *question)
 {
 	vm_value kind;
+	vm_value carried;
 	size_t mark;
 	int status;
 
@@ -506,6 +527,7 @@ port_find_one(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(each->realm->heap);
 	vm_pin_local(each->realm->heap, &kind);
+	vm_pin_local(each->realm->heap, &carried);
 
 	/* A failing hook counts as no port. */
 	status = port_call(each, "kind", &question->port, 1, &kind);
@@ -518,13 +540,15 @@ port_find_one(
 	if (!vm_value_is_int32(kind) || vm_value_as_int32(kind) == 0)
 		return vm_pin_return(each->realm->heap, mark, ENOENT);
 	if (question->carry) {
-		status = port_call(each, "carry", &question->port, 1, question->result);
+		status = port_call(each, "carry", &question->port, 1, &carried);
 
 		/* The exception stays with the caller's realm, which reports it. */
 		if (status == VM_THROWN && each->realm != question->skip[0]->realm) {
 			question->skip[0]->realm->exception = each->realm->exception;
 			each->realm->exception = VM_VALUE_UNDEFINED;
 		}
+		if (status == 0)
+			*question->result = carried;
 		return vm_pin_return(each->realm->heap, mark, status);
 	}
 	*question->result = kind;
@@ -540,25 +564,40 @@ port_call(
 	unsigned count,
 	vm_value *result)
 {
+	return port_call_covered(VM_COVER_NONE, window, name, args, count, result);
+}
+
+static int
+port_call_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	const char *name,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
 	struct vm_realm *realm;
 	vm_value function;
+	vm_value hooks;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &function);
+	vm_pin_local(window->realm->heap, &hooks);
 
 	/* The hook, then its call with the hooks' object as this. */
 	realm = window->realm;
-	status = vm_get(realm, vm_value_cell(window->port_hooks), vm_value_cell(vm_atom_from_ascii(realm->heap, name)), &function);
+	hooks = vm_value_cell(window->port_hooks);
+	status = vm_get(realm, hooks, vm_value_cell(vm_atom_from_ascii(realm->heap, name)), &function);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 	if (!vm_value_is_callable(function)) {
 		status = vm_throw_type_error(realm, "A message port hook is missing.");
 		return vm_pin_return(window->realm->heap, mark, status);
 	}
-	status = vm_call(realm, function, vm_value_cell(window->port_hooks), args, count, result);
+	status = vm_function_call_covered(cover, realm, &function, &hooks, args, count, result);
 
 	/* Gives the answer back. */
 	return vm_pin_return(window->realm->heap, mark, status);

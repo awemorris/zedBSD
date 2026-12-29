@@ -123,6 +123,8 @@ static const char remote_builtins_source[] =
 	"    taByteOffset: get(taProto, 'byteOffset'), taByteLength: get(taProto, 'byteLength'), taLength: get(taProto, 'length'),\n"
 	"    dvBuffer: get(g.DataView.prototype, 'buffer'), dvByteOffset: get(g.DataView.prototype, 'byteOffset'),\n"
 	"    dvByteLength: get(g.DataView.prototype, 'byteLength'),\n"
+	"    abResizable: get(g.ArrayBuffer.prototype, 'resizable'), abMaxByteLength: get(g.ArrayBuffer.prototype, 'maxByteLength'),\n"
+	"    taSet: U(taProto.set),\n"
 	"    mapHas: U(g.Map.prototype.has), mapGet: U(g.Map.prototype.get), mapSet: U(g.Map.prototype.set),\n"
 	"    mapForEach: U(g.Map.prototype.forEach), setAdd: U(g.Set.prototype.add), setForEach: U(g.Set.prototype.forEach),\n"
 	"    mathFloor: g.Math.floor, mathTrunc: g.Math.trunc, isFinite: g.Number.isFinite,\n"
@@ -144,7 +146,7 @@ static const char remote_source_head[] =
 	"  var brand = native.brand, NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
 	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14;\n"
 	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
-	"    FileList: true, ReadableStream: true, WritableStream: true, TransformStream: true};\n"
+	"    ReadableStream: true, WritableStream: true, TransformStream: true};\n"
 	"  var BIGINT_RE = /^-?[0-9]+$/, BIGINT_MAX = 1048576;\n"
 	"  function bytes(b) {\n"
 	"    var a = brand(b) === BUFFER ? new B.Uint8Array(b) : new B.Uint8Array(B.taBuffer(b), B.taByteOffset(b), B.taByteLength(b));\n"
@@ -167,6 +169,7 @@ static const char remote_source_head[] =
 	"  function write(value, transfer, source, what, keep) {\n"
 	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, i, t, kind;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
+	"    function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"    if (transfer !== undefined && transfer !== null) {\n"
 	"      if (typeof transfer !== 'object' || typeof transfer[B.symbolIterator] !== 'function')\n"
 	"        throw new B.TypeError(pre + 'The provided value cannot be converted to a sequence.');\n"
@@ -241,7 +244,7 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      if (is === BUFFER) {\n"
 	"        if (native.detached(x)) throw new B.DOMException(pre + 'An ArrayBuffer is detached and could not be cloned.', 'DataCloneError');\n"
-	"        B.mapSet(seen, x, next++); push(tape, 'X', bytes(x)); return;\n"
+	"        B.mapSet(seen, x, next++); push(tape, 'X', B.abResizable(x) ? B.abMaxByteLength(x) : -1, bytes(x)); return;\n"
 	"      }\n"
 	"      if (is === DATA_VIEW) {\n"
 	"        B.mapSet(seen, x, next++); push(tape, 'W'); put(B.dvBuffer(x)); push(tape, B.dvByteOffset(x), B.dvByteLength(x)); return;\n"
@@ -265,7 +268,11 @@ static const char remote_source_head[] =
 	"        for (i = 0; i < keys.length; i++) put(keys[i]);\n"
 	"        return;\n"
 	"      }\n"
-	"      if (is === ERROR) { B.mapSet(seen, x, next++); push(tape, 'E', B.String(x.name), B.String(x.message)); return; }\n"
+	"      if (is === ERROR) {\n"
+	"        B.mapSet(seen, x, next++); is = B.hasOwn(x, 'cause'); push(tape, 'E', B.String(x.name), B.String(x.message), is);\n"
+	"        if (is) put(x.cause);\n"
+	"        return;\n"
+	"      }\n"
 	"      if (is === PLATFORM) {\n"
 	"        name = native.platform(x);\n"
 	"        if (keep && KEPT[name]) { kept = true; return; }\n"
@@ -294,6 +301,13 @@ static const char remote_source_head[] =
 	"          else push(tape, 'L');\n"
 	"          push(tape, B.String(info.type), bytes(info.bytes)); return;\n"
 	"        }\n"
+	"        if (name === 'FileList') {\n"
+	"          p = native.clonePrelude(); v = p && p.readFileList ? p.readFileList(x) : null;\n"
+	"          if (!v) throw fail('#<FileList>');\n"
+	"          B.mapSet(seen, x, next++); push(tape, 'Y', v.length);\n"
+	"          for (i = 0; i < v.length; i++) put(v[i]);\n"
+	"          return;\n"
+	"        }\n"
 	"        if (name === 'ImageData') {\n"
 	"          p = native.clonePrelude(); info = p && p.readImageData ? p.readImageData(x) : null;\n"
 	"          if (!info || native.detached(B.taBuffer(info.data)) || B.taLength(info.data) !== info.width * info.height * 4) throw fail('#<ImageData>');\n"
@@ -311,7 +325,7 @@ static const char remote_source_head[] =
 	"          for (i = 0; i < v.length; i++) push(tape, v[i]);\n"
 	"          return;\n"
 	"        }\n"
-	"        throw fail('#<' + (name || 'Object') + '>');\n"
+	"        throw fail(name ? name + ' object' : '#<Object>');\n"
 	"      }\n"
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      B.mapSet(seen, x, next++);\n"
@@ -381,7 +395,12 @@ static const char remote_source_tail[] =
 	"      case 'S': s = text(); r = new B.String(s); push(refs, r); return r;\n"
 	"      case 'J': r = B.Object(readBigInt()); push(refs, r); return r;\n"
 	"      case 'Q': s = text(); name = text(); r = new B.DOMException(s, name); push(refs, r); return r;\n"
-	"      case 'X': u = data(); b = B.taBuffer(u); push(refs, b); return b;\n"
+	"      // n: the most a resizable one may grow to, or -1 for one of a fixed length.\n"
+	"      case 'X':\n"
+	"        n = tape[at++]; if (typeof n !== 'number') throw fail('A message');\n"
+	"        u = data(); b = B.taBuffer(u);\n"
+	"        if (n >= 0) { b = new B.ArrayBuffer(B.taLength(u), { __proto__: null, maxByteLength: n }); B.taSet(new B.Uint8Array(b), u); }\n"
+	"        push(refs, b); return b;\n"
 	"      // A picture the tape's array already holds as this heap's object.\n"
 	"      case 'K': case 'O':\n"
 	"        r = tape[at++]; if (typeof r !== 'object' || r === null) throw fail('A message');\n"
@@ -403,8 +422,9 @@ static const char remote_source_tail[] =
 	"        for (i = 0; i < n; i++) B.setAdd(r, get());\n"
 	"        return r;\n"
 	"      case 'E':\n"
-	"        name = text(); s = text();\n"
+	"        name = text(); s = text(); v = tape[at++]; if (typeof v !== 'boolean') throw fail('A message');\n"
 	"        r = new (B.hasOwn(B.ERRORS, name) ? B.ERRORS[name] : B.Error)(s); push(refs, r);\n"
+	"        if (v) B.ObjectDefineProperty(r, 'cause', { __proto__: null, value: get(), writable: true, enumerable: false, configurable: true });\n"
 	"        return r;\n"
 	"      case 'G':\n"
 	"        name = text(); n = upTo(tape.length - at); v = [];\n"
@@ -428,6 +448,12 @@ static const char remote_source_tail[] =
 	"        u = data(); p = native.clonePrelude();\n"
 	"        r = p && p.makeFile ? p.makeFile(u, name, s, n) : new g.File([u], name, { __proto__: null, type: s, lastModified: n });\n"
 	"        push(refs, r); return r;\n"
+	"      case 'Y':\n"
+	"        n = upTo(tape.length - at); id = refs.length; push(refs, null); v = [];\n"
+	"        for (i = 0; i < n; i++) push(v, get());\n"
+	"        p = native.clonePrelude(); r = p && p.makeFileList ? p.makeFileList(v) : null;\n"
+	"        if (r === null) throw fail('A message');\n"
+	"        refs[id] = r; return r;\n"
 	"      case 'I':\n"
 	"        n = upTo(9007199254740991); i = upTo(9007199254740991); s = text(); u = data();\n"
 	"        if (n === 0 || i === 0 || n * i * 4 !== B.taLength(u)) throw fail('A message');\n"
@@ -1088,7 +1114,6 @@ bind_remote_read(
 	vm_value *ports)
 {
 	struct vm_realm *realm;
-	struct vm_cell *root;
 	vm_value array;
 	vm_value read;
 	size_t mark;
@@ -1109,27 +1134,21 @@ bind_remote_read(
 	vm_pin_local(window->realm->heap, &array);
 	vm_pin_local(window->realm->heap, &read);
 
-	/* The tape's array is a temporary root while the reader runs. */
-	root = NULL;
+	/* The reader's answer: the value and the ports. */
 	if (status == 0)
-		status = vm_heap_add_root(realm->heap, &root);
-	if (status == 0) {
-		/* The reader's answer: the value and the ports. */
 		status = bind_remote_tape_read(realm, tape, &array);
-		if (status == 0) {
-			root = vm_value_as_cell(array);
-			status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
-		}
-		if (status == 0) {
-			*holder = vm_value_as_cell(read);
-			status = vm_get(realm, read, vm_value_int32(0), value);
-		}
-		if (status == 0)
-			status = vm_get(realm, read, vm_value_int32(1), ports);
-		vm_heap_remove_root(realm->heap, &root);
-	}
 	if (status == 0)
+		status = vm_call(realm, vm_value_cell(window->remote_read), VM_VALUE_UNDEFINED, &array, 1, &read);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(0), value);
+	if (status == 0)
+		status = vm_get(realm, read, vm_value_int32(1), ports);
+
+	/* Publishes the holder cell only after the final collection-capable vm_get completes. */
+	if (status == 0) {
+		*holder = vm_value_as_cell(read);
 		return vm_pin_return(window->realm->heap, mark, 0);
+	}
 
 	/* A message that could not be read: nobody takes it, and a task asked to end goes on ending. */
 	*holder = NULL;
@@ -1800,6 +1819,7 @@ bind_remote_ready(
 	struct wb_buffer joined;
 	vm_value object;
 	vm_value function;
+	vm_value message;
 	vm_value maker;
 	vm_value args[3];
 	vm_value ignored;
@@ -1825,6 +1845,7 @@ bind_remote_ready(
 	vm_pin_local(realm->heap, &function);
 	vm_pin_local(realm->heap, &ignored);
 	vm_pin_local(realm->heap, &maker);
+	vm_pin_local(realm->heap, &message);
 	vm_pin_local(realm->heap, &object);
 
 	/* The natives. */
@@ -1839,8 +1860,11 @@ bind_remote_ready(
 		if (status == 0)
 			function = vm_value_cell(made);
 		if (status == 0 && natives[index].native == remote_blocked) {
-			status = js_builtin_string(realm, REMOTE_BLOCKED, &vm_function_of(function)->data);
-			vm_heap_barrier_value(realm->heap, vm_value_as_cell(function), vm_function_of(function)->data);
+			status = js_builtin_string(realm, REMOTE_BLOCKED, &message);
+			if (status == 0) {
+				made = vm_function_of(function);
+				vm_write(realm->heap, made, &made->data, message);
+			}
 		}
 		if (status == 0)
 			status = js_builtin_value(realm, vm_object_of(object), natives[index].name, function, JS_BUILTIN_METHOD);

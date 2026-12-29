@@ -1,0 +1,53 @@
+class	0	edge	edge
+class	1	independent	unknown
+class	2	number	number
+class	3	symbol	symbol
+class	4	independent	noun
+class	5	dependent	particle
+class	6	independent	verb
+noun-end	5
+lexeme	16	4	0	服
+lexeme	17	5	0	=
+lexeme	18	6	0	着る
+lexeme	19	6	0	切る
+lexeme	20	4	0	福
+lexeme	21	4	0	紙
+lexeme	22	4	0	髪
+lexeme	23	5	0	=
+lexeme	24	6	0	知る
+lexeme	25	5	0	=
+lexeme	26	6	0	有る
+lexeme	27	6	0	掛ける
+lexeme	28	6	0	駆ける
+lexeme	29	4	0	靴
+pair	ふく	16	1600
+pair	ふく	20	1280
+pair	を	17	160
+pair	も	23	160
+pair	に	25	160
+pair	きる	18	1600
+pair	きる	19	1280
+pair	しる	24	1280
+pair	ある	26	1280
+pair	かける	27	1280
+pair	かける	28	1600
+pair	くつ	29	1280
+pair	かみ	21	1280
+pair	かみ	22	1600
+connect	default	1600
+connect	0	4	160
+connect	0	6	160
+connect	4	5	160
+connect	5	5	160
+connect	6	0	160
+connect	6	5	160
+bigram	16	17	160
+particle	17
+particle	23
+across	16	17	18	320
+across	22	17	19	1504
+across	16	23	18	1600
+across	29	17	18	320
+across	29	17	24	320
+across	29	17	26	320
+across	29	17	27	1600

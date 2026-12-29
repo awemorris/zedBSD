@@ -81,6 +81,8 @@ static int uas_detach(struct drv_usb_interface *, unsigned);
 static int uas_quiesce(struct drv_usb_interface *);
 static int uas_submit(struct disk *, struct bio *);
 static void uas_log_refusal(const struct disk *, int);
+static void uas_record_lost_write(struct uas_disk *, const struct drv_usb_scsi_sense *);
+static enum drv_usb_scsi_recovery uas_act_on_sense(struct uas_disk *, const struct drv_usb_scsi_sense *, int);
 static int uas_write_failed_alone(const struct drv_usb_scsi_sense *);
 static int uas_sense_block(const struct drv_usb_uas_result *, uint64_t *);
 static int uas_ioctl(struct disk *, unsigned long, void *);
@@ -173,58 +175,59 @@ uas_command(
 	struct drv_usb_scsi_sense decoded;
 	enum drv_usb_scsi_recovery action;
 	int owned_reset;
-	int lost;
 	int error;
 	unsigned timeout;
+	unsigned deferred_retried;
+	int retry;
 
-	kern_memset(&decoded, 0, sizeof(decoded));
-	if (sense != NULL)
-		kern_memset(sense, 0, sizeof(*sense));
-	if (owner->disk != NULL) {
-		error = disk_media_status(owner->disk);
-		if (error != 0)
+	deferred_retried = 0;
+
+	/* Executes the command, retrying at most once on an eligible deferred sense. */
+	for (;;) {
+		kern_memset(&decoded, 0, sizeof(decoded));
+		kern_memset(result, 0, sizeof(*result));
+		if (sense != NULL)
+			kern_memset(sense, 0, sizeof(*sense));
+		if (owner->disk != NULL) {
+			error = disk_media_status(owner->disk);
+			if (error != 0)
+				return error;
+		}
+		timeout = uas_command_timeout(owner, cdb);
+		error = drv_usb_uas_transport_execute(&owner->transport, 0, cdb,
+		    cdb_length, direction, buffer, length, timeout, result);
+		if (error != 0) {
+			/* A reset cannot prove that a removable LUN still contains this medium. */
+			if (owner->removable && owner->transport.stopped) {
+				owner->media_pending = 1;
+				if (owner->disk != NULL)
+					disk_media_gone(owner->disk);
+			}
 			return error;
-	}
-	timeout = uas_command_timeout(owner, cdb);
-	error = drv_usb_uas_transport_execute(&owner->transport, 0, cdb,
-	    cdb_length, direction, buffer, length, timeout, result);
-	if (error != 0) {
-		/* A reset cannot prove that a removable LUN still contains this medium. */
-		if (owner->removable && owner->transport.stopped) {
-			owner->media_pending = 1;
-			if (owner->disk != NULL)
-				disk_media_gone(owner->disk);
 		}
-		return error;
-	}
-	if (result->status == 0)
-		return 0;
-	if (result->status == 2)
-		(void)drv_usb_scsi_parse_sense(result->sense, result->sense_length, &decoded);
-	if (sense != NULL)
-		*sense = decoded;
-	action = drv_usb_scsi_recovery_action(&decoded);
-	if (action == DRV_USB_SCSI_RECOVERY_MEDIA ||
-	    action == DRV_USB_SCSI_RECOVERY_ABSENT)
-		owner->media_pending = 1;
-	owned_reset = owner->reset_probe && cdb_length != 0 &&
-	    ((const uint8_t *)cdb)[0] == 0 && action == DRV_USB_SCSI_RECOVERY_RESET;
-	if (owner->disk != NULL && action != DRV_USB_SCSI_RECOVERY_NONE && !owned_reset)
-		disk_media_gone(owner->disk);
+		if (result->status == 0)
+			return 0;
+		if (result->status == 2)
+			(void)drv_usb_scsi_parse_sense(result->sense, result->sense_length, &decoded);
+		if (sense != NULL)
+			*sense = decoded;
+		owned_reset = owner->reset_probe && cdb_length != 0 &&
+		    ((const uint8_t *)cdb)[0] == 0;
+		action = uas_act_on_sense(owner, &decoded, owned_reset);
 
-	/* Any command may tell that a write to the published medium was lost. */
-	if (owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE) {
-		lost = drv_usb_scsi_record_lost_write(&decoded, &owner->flush_error);
-		if (lost) {
-			kern_logf("usb-uas: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
-				  owner->disk->d_name, decoded.key, decoded.asc, decoded.ascq);
-
-			/* The last flush no longer stands for what was written before it. */
-			disk_persistence_forget(owner->disk);
+		/* Retries once when a deferred sense interrupted an eligible command. */
+		if (action == DRV_USB_SCSI_RECOVERY_NONE &&
+		    deferred_retried == 0 &&
+		    cdb_length != 0) {
+			retry = drv_usb_scsi_deferred_retry_allowed(&decoded, ((const uint8_t *)cdb)[0]);
+			if (retry) {
+				deferred_retried = 1;
+				continue;
+			}
 		}
-	}
 
-	return EIO;
+		return EIO;
+	}
 }
 
 static int
@@ -377,6 +380,70 @@ uas_log_refusal(
 		  error);
 }
 
+/* Records a deferred write loss on a published disk and forgets persistence. */
+static void
+uas_record_lost_write(
+	struct uas_disk *owner,
+	const struct drv_usb_scsi_sense *sense)
+{
+	int lost;
+
+	/* Unpublished media have no disk state or persistence to forget. */
+	if (owner->disk == NULL)
+		return;
+
+	/* Keeps the first lost-write error and forgets any earlier flush proof. */
+	lost = drv_usb_scsi_record_lost_write(sense, &owner->flush_error);
+	if (lost) {
+		kern_logf("usb-uas: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
+			  owner->disk->d_name,
+			  sense->key,
+			  sense->asc,
+			  sense->ascq);
+		disk_persistence_forget(owner->disk);
+	}
+}
+
+/*
+ * Closes the disk, or its writes, for what a sense says of its medium.
+ *
+ * Every sense comes here, whichever command it is of and however late it
+ * arrives: the device tells of a changed medium and of a lost write once.
+ * owned_reset is nonzero when this driver has just reset the device, whose
+ * report of that reset closes nothing.  Returns what the sense asks for.
+ */
+static enum drv_usb_scsi_recovery
+uas_act_on_sense(
+	struct uas_disk *owner,
+	const struct drv_usb_scsi_sense *sense,
+	int owned_reset)
+{
+	enum drv_usb_scsi_recovery action;
+
+	/* A changed medium is probed again once its disk has gone. */
+	action = drv_usb_scsi_recovery_action(sense);
+	if (action == DRV_USB_SCSI_RECOVERY_MEDIA ||
+	    action == DRV_USB_SCSI_RECOVERY_ABSENT)
+		owner->media_pending = 1;
+
+	/* Any command may tell that a write to the published medium was lost. */
+	if (action == DRV_USB_SCSI_RECOVERY_NONE) {
+		uas_record_lost_write(owner, sense);
+		return action;
+	}
+
+	/* The reset was this driver's own, and the probe goes on. */
+	if (owned_reset && action == DRV_USB_SCSI_RECOVERY_RESET)
+		return action;
+
+	/* The medium may be another one, so nothing reaches it any more. */
+	if (owner->disk != NULL)
+		disk_media_gone(owner->disk);
+
+	/* Reports what the sense asks for. */
+	return action;
+}
+
 /*
  * Tells whether a failed write puts only its own blocks in doubt.
  *
@@ -500,6 +567,8 @@ uas_submit(struct disk *disk, struct bio *bio)
 	int alone;
 	int named;
 	int kept;
+	int parsed;
+	int gone;
 	int error;
 
 	owner = disk->d_data;
@@ -524,20 +593,40 @@ uas_submit(struct disk *disk, struct bio *bio)
 	}
 
 	if (owner->transport.stopped) {
-		if (owner->transport.super_speed)
+		if (owner->transport.super_speed) {
 			error = uas_reset_recover(owner);
-		else
+		} else {
 			error = drv_usb_uas_transport_recover(&owner->transport, 5000);
+
+			/*
+			 * Inspects any stale sense observed before the abort
+			 * response, even when recovery later failed.
+			 */
+			if (owner->transport.recovered_sense_length != 0) {
+				parsed = drv_usb_scsi_parse_sense(
+					owner->transport.recovered_sense,
+					owner->transport.recovered_sense_length,
+					&sense);
+				if (parsed)
+					(void)uas_act_on_sense(owner, &sense, 0);
+
+				/* A request meant for the old medium ends here. */
+				gone = disk_media_status(disk);
+				if (gone != 0)
+					error = gone;
+			}
+		}
 		if (error != 0) {
 			/* A transport that cannot be brought back proves no later write. */
-			if (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH) {
+			if (owner->flush_error == 0 &&
+			    (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH)) {
 				owner->flush_error = error;
 				uas_log_refusal(disk, error);
 			}
 			goto done;
 		}
 
-		/* The probe after the reset may have told of a lost write. */
+		/* The recovery or the probe after the reset may have told of a lost write. */
 		if (owner->flush_error != 0 && bio->b_op != BIO_READ) {
 			error = drv_usb_scsi_refused_error(owner->flush_error);
 			goto done;

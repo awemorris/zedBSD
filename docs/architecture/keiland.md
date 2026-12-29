@@ -339,6 +339,10 @@ reported (the Windows and Android backends keep no whole text). The widgets
 (`kl_ui`) take the whole text, and when the keyboard's focus leaves a widget
 while something is composed in it, they commit all of it there.
 
+When Text Editor opens a dialog or the file chooser, it first puts the text
+being composed into the document as one step of undo. It then turns the text
+input off once, so that the input method ends its composition.
+
 ### What the keys type
 
 `kl_window_text_mode` (`KL_VERSION` 132) reports what the keys type in the
@@ -438,6 +442,43 @@ How each system carries them out:
   dispatch.
 - A window hears a drag of any type when it accepts `KL_DROP_ANY`
   (`KL_VERSION` 136); it then answers for the ones it does not take.
+  The names of every type the drag offers are told
+  (`kl_window_drop_offer_types`, `KL_VERSION` 137), and what was dropped is
+  read by one of them (`kl_window_receive_drop_type`), several in turn; all the
+  reads of one drop wait five seconds together for the source.
+
+#### Files chosen for a page
+
+A page asks for the person's files through an `<input type=file>`.  Its
+activation (a click, a key or a script's `click()` after an action of the
+person's) reaches `page/file.c`, which asks the program with the
+`choose_file` callback; the program answers with absolute paths through
+`browser_view_files_answer`.  `page/file.c` reads the files on a parse
+thread and makes a `File` of each in the page, which then hears `input` and
+`change`, or `cancel` when nothing was chosen or the files are the ones it
+had.
+
+Only regular files are read, at most 1000 of them and 256 MiB together;
+when one cannot be read, nothing is put into the input and the console says
+so.  A page never learns where a file is: it gets each file's name, size,
+time, type and bytes.  What an input holds is kept in its `struct
+dom_control`, and a `FileList` never changes once it is made.
+
+An input with `webkitdirectory` asks for a folder instead, and `accept` is
+not applied.  The parse thread walks it, each folder's names in the order of
+their bytes and a folder's files where the folder is; a link to a folder, a
+pipe or a device is left out, a link to a regular file is read, and folders
+more than 64 deep end it as too many files do.  Each `File` has its path from
+the chosen folder, that folder's name first, as `webkitRelativePath`, which a
+multipart form also sends as the file name.
+
+The browser's shell (`shell/files.c`) opens libkeiland's file chooser over
+the window for the front tab's page, one chooser a window at a time, and
+takes no input of the page's meanwhile.  Leaving the tab cancels the
+request.
+
+For now one file or one folder is chosen at a time, and a file input in a
+frame of another agent opens nothing.
 
 #### The clipboard in the browser engine
 
@@ -549,16 +590,15 @@ which would say that the person had refused or closed the question.
   has the keys, the requests, the time they may take and the input held
   meanwhile; `page/clipboard.c` the focused document and its text control;
   `bind/clipboard.c` with `bind/prelude/clipboard.js` the events,
-  `DataTransfer`, `navigator.clipboard` and `execCommand`.
+  `DataTransfer`, `navigator.clipboard`, `execCommand` and `DragEvent`.
 - **A paste** reaches scripts through the `clipboardData` of that one trusted
   `paste` event, which is emptied when the dispatch ends, and through the
   `dataTransfer` of the input events of a rich editing host.
   `execCommand("paste")` does nothing.
 - **Undo and redo** (`execCommand("undo")`, `("redo")`) use the history of
-  the user's edits of the document's text controls, whatever has the focus,
-  and fire `input` but no `beforeinput`. An editing host's edits are not in
-  that history, so they do nothing while the newest edit of the document was
-  in a host (the keys, while a host has the focus).
+  the user's edits of the document's text controls and editing hosts, whatever
+  has the focus, and fire `input` but no `beforeinput`. The edits of both go
+  into one list, so the newest is taken back first.
 - **A script reads** (`read`, `readText`) only when the document has the
   focus, the Permissions Policy feature `clipboard-read` allows its frame
   (the same origin as the top by default, or an `allow` attribute; a frame of
@@ -618,6 +658,36 @@ which would say that the person had refused or closed the question.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
+#### Formatting in the browser engine
+
+- **The keys.** In a rich editing host, Ctrl+B, Ctrl+I and Ctrl+U (the Latin
+  letter at the key's place, without Shift) put bold, italic and underline on
+  what is selected, with `beforeinput` and `input` of `formatBold`,
+  `formatItalic` and `formatUnderline`. A host of plain text, a `<textarea>`
+  and an `<input>` are left alone. At a caret the key changes nothing in the
+  DOM: the format is held for what is typed next.
+- **The held format.** It goes on the text typed next, an input method's
+  composition from its first character, and follows the caret onto a new
+  line. Text that is deleted, cut or typed over holds the format of its first
+  shown character (bold, italic, underline, strike-through; no color, class or
+  link). It is forgotten when anything else moves or sets the selection, and by
+  the next edit that does not carry it on.
+- **On or off.** The format is taken off when all the selected text already
+  shows it, and put on otherwise; the elements are those of Chromium (`<b>`,
+  `<i>`, `<u>`, `<strike>`), and a style that makes text bold or italic from a
+  block is countered by a `<span>` that says `normal`.
+- **One edit, one step.** The DOM is changed only by the three recorded
+  functions (`put`, `pull`, `write`); an element whose attributes would change
+  is replaced by a changed copy, so that one undo takes one formatting back.
+- **For scripts.** `execCommand` of `bold`, `italic`, `underline`,
+  `strikeThrough`, `insertParagraph` and `insertLineBreak` fires no
+  `beforeinput`, only `input`, and that only when the DOM changed.
+  `queryCommandState` answers for all of the selected text (`queryCommandIndeterm`
+  says that only a part has the format); at a caret it answers with the held
+  format, or with the one around the caret.
+- **Where.** `bind/prelude/editing-format.js` holds the edit, the held format
+  and what the queries ask; `page/editing.c` turns the keys into it.
+
 #### The clipboard in the title bar's field
 
 A title bar's text field (a search field, a breadcrumb's path such as the
@@ -670,6 +740,12 @@ protocol is involved.
   the primary selection, whoever holds them (a drag's data still goes where it
   is dropped). No paste happens while the lock screen, the login screen or App
   Home takes the keys.
+- **A reader that closes early**: when the program that receives the
+  compositor's text closes its pipe before reading it all, only that write
+  ends and the compositor goes on. At start the compositor gives SIGPIPE a
+  handler that does nothing, so the write fails with EPIPE; it does not ignore
+  the signal, which the programs it starts would inherit, and leaves a signal
+  already ignored as it is.
 - **Log**: the lines name the operation, never the text; its length only with
   the typed-text diagnostic (see *Typed text in logs*).
 
@@ -695,6 +771,19 @@ it, canceling `mousemove` does not.
   looked at first, then those of what holds it, then the whole document. A
   point above a line goes to its start and one below it to its end. A drag
   outside the view is taken to the view's edge.
+- **Scrolling while dragging**: a drag held in the belt at an edge (20px
+  inside it, a quarter of a small box), or beyond the edge, scrolls about
+  every 16ms by as many pixels as the pointer is past the belt's inner edge,
+  and the selection reaches the text now under the pointer. The innermost
+  scroller around the press (an element the person may scroll, then a frame's
+  page) that can move that way and that the pointer is past moves first, then
+  the ones around it, the page last; an axis whose overflow is hidden does not
+  move, and the page scrolls only up and down. A press near an edge that has
+  not moved, or one waiting inside the selection, scrolls nothing. It stops at
+  the release, when the pointer leaves the belts, when nothing can move, or
+  when the page changes or empties the selection. The page hears `scroll` and
+  `scrollend` as for the person's scroll. A frame of another agent scrolls
+  only its own page.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
   before or after a host or a shadow host it would end in; one that began in a
@@ -706,13 +795,25 @@ it, canceling `mousemove` does not.
 - **A press inside the selection** waits: a release without moving empties it,
   or puts the caret there in an editing host, and a move from it of the mouse's
   main button alone, without Shift, drags the selected text out of the window
-  when the program takes it (the `drag_text` callback of
-  [browser.h](../../include/libc/browser/browser.h); the Browser App offers
-  `text/plain` and `text/html` as a copy, without a picture). Its forms are
+  when the program takes it (the `drag_start` or else the `drag_text` callback
+  of [browser.h](../../include/libc/browser/browser.h); the Browser App takes
+  `drag_text` and offers `text/plain` and `text/html` as a copy, without a
+  picture). Its forms are
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
   A click handler that selects something else keeps what it selected.
+- **Dragging an element**: for a program with `drag_start`, the main button
+  moved past the same 4 px from a press on an element with `draggable="true"`
+  (the first one outward from the node pressed; `draggable="false"` is passed
+  over) fires `dragstart` there, gives up the press with `pointercancel` and
+  gives the program the data and the operations `effectAllowed` allows, with
+  no data too and without a picture. An image or a link with no attribute on
+  the way starts nothing of the page's, a field, a list box or a slider keeps
+  its press, and a selection under the press is dragged instead. A press
+  given up for a drag is the page's no more, whether or not the program took
+  the drag: moves come with no button held, and the release fires nothing and
+  clicks nothing. An element in a frame of another agent is not dragged.
 - **A drop of the dragged selection** over the same tab's page goes into an
   input of a text type, a text area or an editing host (a plain-text one takes
   the plain text), at the point under the pointer and never inside the dragged
@@ -724,8 +825,8 @@ it, canceling `mousemove` does not.
   and hears what a drop would do from the `drag_answer` callback; the system
   is told of a copy either way. The window accepts dropped text for this
   only: another program's drag, a dragged picture and another tab's page are
-  refused. The page gets no drag events (no `dragstart`, `dragover` or
-  `drop`).
+  refused. The page hears `dragstart` (canceled, a new selection begins) and
+  `dragend`, but no event of the drag's way yet.
 - **Units**: a second press of the mouse selects the word at the point and a
   third the paragraph, at once even inside the selection; a drag then extends
   by the same unit and what it started with stays selected. A press with shift
@@ -743,6 +844,21 @@ it, canceling `mousemove` does not.
   ends at its last character, without the line break after it. Right of a
   line's end a second press takes the last word. A finger's tap counts one
   press.
+- **A press that asks for a menu** (the secondary button's, or a finger's long
+  press told as a tap with it) moves the focus and places the caret as a press
+  of the main button does, unless `mousedown` was canceled; inside the
+  selection (the document's or a field's) it keeps it, a finger elsewhere takes
+  the word, and nothing is dragged after it. Then `contextmenu` fires, and
+  unless the page canceled it the program hears the `context_menu` callback of
+  [browser.h](../../include/libc/browser/browser.h) with the view's point of the
+  press and what can be done now (copy, cut, paste, select all). A frame of
+  another agent tells the view, which calls it. The program gives what the
+  person chooses to the page as Control with C, X, V or A, so the page's events
+  and the clipboard's permissions are those of the keys.
+  The Browser App's menu is Cut, Copy, Paste and, below a separator, Select
+  All, over the tab in front, with what cannot be done now greyed. A menu takes
+  the pointer, so the release of a right button still held never comes; the
+  program gives that press up without a click.
 - **Shadow trees**: a document has one selection, whose two ends are always in
   one tree of it (the document's or a shadow tree's), so pointer, keys, IME,
   copy and painting work in a shadow tree as in the document. What a script
@@ -856,7 +972,7 @@ compositor is a complete, maintainable desktop on Linux and on a non-Linux
 POSIX system such as FreeBSD, not a Linux program with a compatibility layer.
 
 The backend covers every area where the systems differ: the network, sound,
-power, the seat and session, input devices, the display and the GPU buffers.
+power, the seat and session, input devices, the display, shared memory and the GPU buffers.
 
 ## Where libkeiland runs
 
@@ -1148,6 +1264,114 @@ video file is read by the media element, not by the page.
 A response with no byte of a sound or a video gets a line of text alone, with no
 element that would ask for it again.
 
+## libbrowser: PDF documents
+
+A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
+is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
+`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
+is fixed markup, with nothing of the PDF, its name or its title in it, and it
+has an origin of its own, so the page around it cannot read what it shows.
+
+Each document has one client, one thread and one reader process, `keiland-pdf`
+(`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
+The page's thread never waits for the reader: it puts requests on a list and
+takes answers off one.
+
+A reader is started only for a document that shows. The browser keeps the
+document's bytes in its own memory and sends them down a pipe each time a
+reader starts. The pixels come back in a shared file of two slots, and the
+browser copies them out before it uses them.
+
+A client is let go at four places:
+
+- its frame is removed, or shows something else;
+- the page is destroyed;
+- the page is put away for going back (only the reader ends; the bytes stay);
+- the document is collected.
+
+What is left to do after that is done by the client's thread, and the page does
+not wait for it. Only the end of the browser waits, at most 2 seconds.
+
+The limits (`pdf/pdf-client.c`):
+
+| What | Limit |
+| --- | --- |
+| One file | the smaller of 256 MiB and a third of a reader's memory |
+| All documents' bytes | an eighth of the machine's memory, at most 512 MiB |
+| A reader's memory | an eighth of the machine's memory, from 256 MiB to 1 GiB |
+| Readers at once | as many as fit in a quarter of the memory, 1 to 4; 3 for one page |
+| Time to open | 30 seconds |
+| Time for one request | 20 seconds |
+| CPU time of a reader | 600 seconds |
+| Restarts of a document | 2 |
+| Pages shown | 100,000 |
+
+A page a reader was drawing when it died, or was ended for being too slow, is
+left white with a note, and a new reader draws the others. The document is
+given up, with one line that says why, when the reader says it cannot be shown,
+when a reader fails while opening it or reading its page sizes, or when a third
+reader fails while drawing it. A reader that used up its CPU time is replaced
+without being counted.
+
+A password is typed into a field of the viewer. The browser wipes its copy once
+it is written to the reader and does not remember it, so it is asked for again
+when a new reader opens the document. It is not written to the log (see
+[Typed text in logs](#typed-text-in-logs)).
+
+## libbrowser: transform lists of SVG elements
+
+The text of the `transform` (`patternTransform`, `gradientTransform`)
+attribute is the truth. The lists and their `SVGTransform` objects are kept by
+the script group `svg-values` (`bind/surface-js/svg-values.js`), which reads
+the attribute again only when its text changed. A change of a list, of a
+transform in it or of its matrix writes the whole attribute, so it goes the
+ordinary way of a DOM change. An `animVal` list is read-only.
+
+## libbrowser: a fragment put into a frame's source
+
+A source of an `<iframe>`, an `<object>` or an `<embed>` that names the address
+of the document it shows but for what follows `#` keeps that document and goes
+to the fragment in place, with the events and the history of a navigation of
+the document's own. The address compared is the one the document has now, not
+the attribute's earlier value. Nothing is fetched and no beforeunload is asked.
+An iframe's `src` set by a script goes at once; another change goes from the
+page's next scan of its frames.
+
+Who asks changes what comes of it. A window of the frame's origin replaces the
+entry when the address is the same or the document still loads, and adds one
+otherwise; a window of another origin always adds one; its `replace()`, and an
+`<object>`'s or `<embed>`'s source, replace it. An element whose document the
+page cannot reach hears `load` when a document that has loaded goes there, and
+nothing when a listener cancels the move. A move whose document has changed its
+address in the meantime (a script of another frame may) is not dropped: the
+source is loaded whole instead.
+
+A document of another thread is loaded again, as is one whose base is inherited
+(an `about:blank` document), and every source that differs in more than the
+fragment.
+
+## libbrowser: documents inside an object or an embed
+
+- An `<object>` or `<embed>` shows a document by the same load as an
+  `<iframe>` (`page/frame-load.c`).
+- A document of another origin or of a `data:` URL stays on the page's thread
+  with an origin of its own, and neither it nor the page reads the other; only
+  an iframe may get a thread of its own.
+- A picture's bytes go from that load to the page's picture table, so they are
+  not fetched twice.
+- Only a picture follows the response's `Cross-Origin-Resource-Policy`
+  (`page/frame-policy.c`); a document does not.
+- The type is decided as for an iframe (`page_document_choose`); only a picture
+  is left to the page's picture table. Data of a type that is not shown is
+  `error` for an object, which shows its fallback content; an `<embed>` with a
+  `src` keeps an empty box of 300 by 150.
+- A document an `<object>` or `<embed>` has loaded takes the pointer, the wheel,
+  touches, the keys and the focus, and is painted again as it changes, as an
+  iframe's does. `page_frame_holds` tells where the user's input goes (an element
+  that shows a picture, its fallback or nothing takes it itself), and
+  `page_frame_embeds` where the page's own walks go down into documents. Even one
+  of another origin runs on the page's thread.
+
 ## libbrowser: canvas 2D
 
 A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
@@ -1438,7 +1662,8 @@ one piece over process separation, so that the keyboard, the windows and the
 gestures share one notion of where a finger is.
 
 The input method is one program (`keiland-ime`) that the compositor starts
-and supervises. It speaks the standard `zwp_input_method_v2` and virtual
+and supervises. What it set and had not committed is thrown away when its
+connection or its input method object goes. It speaks the standard `zwp_input_method_v2` and virtual
 keyboard protocols, and applications receive text through the standard
 `zwp_text_input_v3`. Standard Wayland input methods are built around a
 hardware keyboard. They make touch input hard to do well, in particular
@@ -1468,6 +1693,11 @@ does not know it. libkeiland's widgets tell the field's text, Text Editor the
 cursor's line, the browser the page's field and the compositor its own fields.
 The terminal tells the commits made in a row, and only while nothing was typed
 or pasted after them, because it does not know the shell's line.
+
+When part of a spelling is deleted (the small ya of *kya*), F9 and F10 write
+the characters left of it as their kana, not with letters that stood for the
+deleted part too. A note a learned SKK candidate carries (`word;note`) stays
+in the file; the candidate shows and commits the word alone.
 
 A commit or a deletion from the input method is answered: after its field has
 taken it, the application tells the text once more, even when it did not change
@@ -1798,6 +2028,24 @@ never sees a password hash, a PIN hash or a key's stored public key. Settings'
 Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
+
+## Files and cloud storage badges
+
+Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
+through `libonline`'s `ol_watch` (`userland/desktop/files/cloud.c`). When the
+daemon is not running, Files shows no cloud entries and draws identically to a
+build without cloud integration.
+
+When `cloudsync` is active, mounted cloud folders are placed at the head of
+Locations in the sidebar (omitted from the system mounts list so they are not
+duplicated) and `MARKS` and `FRONT` updates are exchanged while a cloud folder
+is open (`MARKS` rate-limited to once per second, `FRONT` every 45 seconds).
+Per-item badges follow priority `FAILED > MOVING > AWAY`, where `AWAY` is
+computed from `lstat` metadata alone (`S_ISREG`, `st_size > 0`, `st_blocks == 0`).
+Thumbnails, content sniffing, Quick Look previews, and Get Info skip opening
+`AWAY` files and rely on filename extensions (showing previously cached
+thumbnails when size and modification time match); the preview pane displays a
+**Download Now** button for `AWAY` files.
 
 ## Related documents
 

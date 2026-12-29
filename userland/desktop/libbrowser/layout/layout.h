@@ -34,6 +34,15 @@
 #include "text/text.h"
 #include "vector/vec-base.h"
 
+/*
+ * Whether a PDF a page is served or given is shown in the viewer (1), or is
+ * a file the browser cannot show (0).  The build sets it; a page or a user
+ * cannot.
+ */
+#ifndef WB_PDF_ENTRY
+#define WB_PDF_ENTRY	0
+#endif
+
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
 
@@ -86,6 +95,7 @@ typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct cs
 
 struct layout_box;
 struct svg_filter_program;
+struct inline_balance;
 
 /*
  * Finds a vector picture drawn at the pixel size it is shown at (the picture
@@ -664,6 +674,8 @@ struct layout_box {
 	struct layout_line *lines;
 	size_t line_count;
 	struct layout_line_store line_store;
+	/* How much the lines of each paragraph are narrowed while the block's lines are being made (NULL at any other time). */
+	struct inline_balance *balance;
 	/*
 	 * The room an empty line after the lines would have beside the floats:
 	 * its left edge in the content box and its width (the first line's
@@ -941,6 +953,13 @@ struct layout_box {
 	 */
 	struct css_style *physical_style;
 	int logical_root;
+	/*
+	 * Set on a horizontal item of a vertical flex or grid container while the container is laid out in its logical
+	 * coordinates: the item's style is the one of a vertical item seen from there (its physical style is kept), and the
+	 * mode of those coordinates (LAYOUT_SIDEWAYS_LR included).
+	 */
+	int turned;
+	int turned_mode;
 	/* Set while a flex container lays the item out: its main size is not definite for its children's percentages. */
 	int height_indefinite;
 	/* Set while a column measures its width with a picture at the picture's own height: the picture's height limits count, which its flex container applies otherwise. */
@@ -1057,6 +1076,45 @@ struct layout_mark {
 
 /* The marks a tree keeps: more would need a line narrower than any field's. */
 #define LAYOUT_MARKS 32
+
+/* The most custom highlights painted over one another at one place of a text: of more, the lowest are left out. */
+#define LAYOUT_HIGHLIGHT_LAYERS 16
+
+/* What one custom highlight (::highlight()) paints over the text of an element. */
+struct layout_highlight_style {
+	/* What its rules gave (CSS_HIGHLIGHT_*). */
+	uint32_t declared;
+	uint32_t background;
+};
+
+/* One highlight over a part of a text: its style (an index into styles), and its rank in the painting order (the lowest first). */
+struct layout_highlight_layer {
+	uint32_t style;
+	uint32_t rank;
+};
+
+/* A part of a text node's data, from up to to, that the same highlights cover: count layers from first, in ascending ranks. */
+struct layout_highlight_span {
+	uint32_t from;
+	uint32_t to;
+	size_t first;
+	size_t count;
+};
+
+/* The parts of one text node, in order and apart: count spans from first. */
+struct layout_highlight_text {
+	const struct dom_node *node;
+	size_t first;
+	size_t count;
+};
+
+/* The custom highlights of a tree's texts, made for one painting; the texts are ordered by their nodes' addresses. */
+struct layout_highlights {
+	struct wb_vector texts;
+	struct wb_vector spans;
+	struct wb_vector layers;
+	struct wb_vector styles;
+};
 
 struct paint_snapshot;
 
@@ -1527,6 +1585,8 @@ struct layout_tree {
 	size_t mark_count;
 	int composition_marked;
 	uint32_t composition_ink;
+	/* The custom highlights over the tree's texts, only while it is painted (NULL after, and without any). */
+	const struct layout_highlights *highlights;
 	/*
 	 * The caret of a kana input, set with focused: the text control whose
 	 * caret is a block over the next character (NULL: none), and whether the
@@ -1572,6 +1632,7 @@ int layout_build_unskipped_within(struct layout_tree *tree, struct css_engine *c
 int layout_restyle(struct css_engine *css, struct dom_document *document);
 /* Whether an element is a loaded <object>, whether it has no boxes of its children's (contents: its display is contents), and whether the restyle walk leaves its children alone. */
 int layout_element_loaded_object(const struct dom_element *element);
+int layout_element_sized_embed(const struct dom_element *element);
 int layout_element_childless(const struct dom_element *element, int contents);
 int layout_element_restyle_childless(const struct dom_element *element, int contents);
 
@@ -1605,6 +1666,7 @@ void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_compressible(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+int layout_replaced_sideways(const struct layout_box *box);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
@@ -2150,6 +2212,7 @@ int layout_margins_collapse_through(const struct layout_box *box);
 
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
+layout_unit layout_letter_after(layout_unit letter, uint32_t code_point);
 unsigned layout_shape_joins(layout_unit letter, int upright);
 int layout_stands_upright(const struct layout_box *box);
 layout_unit layout_glyph_advance(struct text_system *text, const struct layout_box *box, const struct text_font *font, uint32_t code_point, const struct text_glyph *glyph);
@@ -2282,6 +2345,8 @@ int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style
 int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
+/* Finds where an item of a flex container (or a grid) has its baseline across an axis of the container's coordinates, and which end its group is flush to (inline.c). */
+void layout_item_baseline(const struct layout_box *container, const struct layout_box *item, int across, int last, layout_unit *offset, int *at_end);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
@@ -2314,6 +2379,8 @@ void layout_font_of(const struct layout_tree *tree, const struct css_style *styl
 void layout_font_language(const struct css_style *style, struct text_font *font);
 /* The width in pixels of the digit 0 in a font (the ch unit); negative when the text cannot tell. */
 float layout_zero_width(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
+/* The x-height, cap height or ideograph advance (font's measure) in pixels; negative when the font does not tell it. */
+float layout_font_measure(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
@@ -2336,6 +2403,7 @@ int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);
 size_t layout_text_rects(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max);
 size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
+void layout_fragment_part(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t start, size_t end, layout_unit *from, layout_unit *to);
 int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
 float layout_to_px(layout_unit value);
@@ -2459,9 +2527,32 @@ struct layout_datetime {
 /* Lays out the content of a date input's box; returns 0 with *edit, ENOENT for a box that is not one with fields, or an error. */
 int layout_control_datetime(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_datetime *edit);
 
+/*
+ * Where the parts of a file input go (layout_control_file), which its size and its painting share: the button's place
+ * from the content box's left, the start of its label, the text beside it (cut in its middle to the room there is), and
+ * their baseline from the content box's top.  The caller lets the texts go (layout_file_release).
+ */
+struct layout_file {
+	struct wb_units label;
+	struct wb_units shown;
+	layout_unit button_x;
+	layout_unit button_width;
+	layout_unit button_height;
+	layout_unit label_x;
+	layout_unit shown_x;
+	layout_unit baseline;
+	/* The width the box takes of itself, which is the same whatever is chosen. */
+	layout_unit natural_width;
+};
+
+/* Lays out a file input's box; returns 0 with *file, ENOENT for a box that is not one, or an error (nothing is then to be let go). */
+int layout_control_file(const struct layout_tree *tree, struct text_system *text, const struct layout_box *box, struct layout_file *file);
+void layout_file_release(struct layout_file *file);
+
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
+#define LAYOUT_RANGE_TICK_ROOM	6	/* the room beside a slider's track for its datalist's ticks, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);

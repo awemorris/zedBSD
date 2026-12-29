@@ -588,7 +588,15 @@ page_make_heap(
 	int error;
 
 	/* The heap and its limit. */
+#if VM_HEAP_NEW
+	if (small) {
+		error = vm_heap_create_small(heap, limit);
+	} else {
+		error = vm_heap_create(heap, limit);
+	}
+#else
 	error = vm_heap_create(heap, limit);
+#endif
 	if (error != 0)
 		return error;
 
@@ -849,6 +857,8 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 	page_trace_slot(heap, (struct vm_cell **)&page->text_drag.element);
 	page_trace_slot(heap, (struct vm_cell **)&page->drag.source);
+	page_trace_slot(heap, (struct vm_cell **)&page->drag.node);
+	page_trace_slot(heap, &page->drag.store);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -959,6 +969,9 @@ page_destroy(
 	/* A document that stays in a shared heap keeps its URL as its own record. */
 	if (page->shared != NULL)
 		page_record_url(page);
+
+	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
+	page_files_abandon(page);
 
 	/* The document a paste was for is no root of a heap that lasts, nor are what rests on a snap position. */
 	page_clipboard_drop(page);
@@ -3761,6 +3774,11 @@ page_layout_run(
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
 	page_viewport_publish(page, width, height);
 
+	/* The web fonts again when the size changed what the media of their rules answer (their boxes are marked below). */
+	error = page_fonts_media_update(page);
+	if (error != 0)
+		goto cleanup;
+
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
 	if (error != 0)
@@ -4738,6 +4756,12 @@ page_layout_work(
 		if (error != 0)
 			return error;
 	}
+
+	/*
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone, and the serial
+	 * that tells so moves only once the layout is complete: what asks for a box from here on has it made of this tree.
+	 */
+	page_box_index_release(page);
 
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
@@ -6101,7 +6125,7 @@ page_animations_name(
 	sent = 0;
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
-		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, animation.name))
+		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
@@ -6509,6 +6533,8 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "font", "font-style font-weight font-size line-height font-family" },
 	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
 	{ "text-emphasis", "text-emphasis-style text-emphasis-color" },
+	{ "text-wrap", "text-wrap-mode text-wrap-style" },
+	{ "white-space", "white-space-collapse text-wrap-mode" },
 	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
 	{ "columns", "column-width column-count" },
 	{ "overflow", "overflow-x overflow-y" },
@@ -8412,6 +8438,10 @@ page_paint(
 	page_picker_place(page);
 	page_bubble_place(page);
 
+	/* The copy of the custom highlights is made by script, so it is brought up to date before the style thread is lent the page. */
+	if (page->window != NULL)
+		(void)bind_highlights_refresh(page->window);
+
 	/* Throws the old display list away. */
 	if (page->painted)
 		page_paint_drop(page);
@@ -10045,6 +10075,7 @@ page_reframe_regions(
 
 	/* The runs. */
 	error = paint_regions_make(listed, &page->layout, boxes, count, regions);
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 
@@ -10128,6 +10159,7 @@ page_reframe_verify(
 	page->gate_verifying = 1;
 	page->images_svg_list = 1;
 	error = paint_build(&whole, &page->layout);
+	page_highlights_release(&page->layout);
 	page->images_svg_list = 0;
 	page->gate_verifying = was_verifying;
 	if (error != 0)
@@ -10309,6 +10341,7 @@ page_paint_work(
 	page_paint_states(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
+	page_highlights_release(&page->layout);
 	if (error != 0)
 		return error;
 	page->painted = 1;
@@ -10373,6 +10406,9 @@ page_paint_states(
 	/* What an input method composes in an editing host, and the caret of a kana input. */
 	page_compose_marks(page, &page->layout, page->document);
 	page_caret_block(page, &page->layout, page->document);
+
+	/* The custom highlights over the texts, until the painting that asked releases them. */
+	page_highlights_make(page, page->css, &page->layout, page->window);
 }
 
 /*
@@ -10783,8 +10819,9 @@ page_container_size(
 }
 
 /*
- * Measures the digit 0 of a font of a document's for the ch unit (the
- * context is the page); negative while the page's fonts are not open.
+ * Measures a font of a document's for the ch, ex, cap and ic units (the key
+ * names which; the context is the page); negative while the page's fonts are
+ * not open.
  */
 static float
 page_zero_width(
@@ -10800,16 +10837,19 @@ page_zero_width(
 	if (!page->text_open)
 		return -1.0f;
 
-	/* The font the text would be drawn with. */
-	width = layout_zero_width(&page->text, document->font_scope, font);
+	/* The measure of the font the text would be drawn with. */
+	if (font->measure == CSS_FONT_MEASURE_ZERO)
+		width = layout_zero_width(&page->text, document->font_scope, font);
+	else
+		width = layout_font_measure(&page->text, document->font_scope, font);
 
-	/* Succeeded: the width of its 0. */
+	/* Succeeded: the measure. */
 	return width;
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */

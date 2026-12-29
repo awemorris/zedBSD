@@ -40,6 +40,7 @@
 
 #include <drivers/audio/pci-ace.h>
 #include <kern/clock.h>
+#include <kern/thread.h>
 
 #include "ace-internal.h"
 #include "ace-test.h"
@@ -1709,11 +1710,11 @@ test_volume_unusable(void)
 	ctl = controller();
 
 	/*
-	 * Lets the worker settle and stops its periodic poll before setting
-	 * synthetic states, so it does not wake and requeue a recovery job.
+	 * Ends the worker before the states are made up, so it neither wakes
+	 * to requeue a job nor writes the codec; the detach collects it.
 	 */
-	ace_pci_flags_update(ctl, 0, ACE_FLAG_POLL_LCTL);
-	usleep(30000);
+	ace_setup_request(ctl, ACE_REQ_STOP);
+	CHECK_EQ_INT(kern_thread_wait_exit_until(ctl->worker, clock_ticks() + kern_ms_to_ticks(5000U)), 0);
 	for (which = 0; which < 5U; which++) {
 		mutex_lock(&ctl->ctl_mutex);
 		if (which < 4U)

@@ -137,7 +137,8 @@
     // word or the paragraph there; with 16, a point inside the selection keeps it), 1 extends to it from the start, 32 is the
     // release of a press that kept the selection, 64 asks whether the point is still inside it (nothing changes).  For a drop, 128
     // keeps the point as where it would land (1 when it is inside the selection; nothing changes), 256 puts the caret there and
-    // 512 selects from there to the selection's end.  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
+    // 512 selects from there to the selection's end, 1024 asks whether the point is in the selection, whoever made it
+    // (nothing changes; 2 when it is).  The answer: 0 done, 1 refused (selectstart canceled, or nothing to
     // select), 2 the selection kept.
     SELECTION.pointer = function (node, offset, hit, how) {
       var doc = g.document, at, range, from, extend, kept, keptUnit, s, held;
@@ -147,6 +148,8 @@
         if (extend) { base = kept; unit = keptUnit; }
         return 1;
       }
+      // Whether the point is in the selection, whoever made it.
+      if (how & 1024) return inside(SELECTION.range(doc), [node, offset]) ? 2 : 1;
       // The point of a drop: kept, then the caret there, then what the drop put in selected.
       if (how & 128) {
         dropAt = collapsedAt(node, offset);

@@ -28,6 +28,7 @@
 #define USERFS_PRESENT_MAX_BYTES	((uint64_t)USERFS_PRESENT_CHUNKS * (uint64_t)USERFS_PRESENT_CHUNK_UNITS * (uint64_t)USERFS_UNIT)
 
 static uint64_t userfs_present_total_units(uint64_t size);
+static unsigned userfs_present_popcount32(uint32_t word);
 
 /*
  * Initializes a presence bitmap for a file of size bytes.
@@ -552,7 +553,7 @@ userfs_present_mark(
 		word_index = in_chunk / USERFS_PRESENT_WORD_BITS;
 		bit_index = in_chunk % USERFS_PRESENT_WORD_BITS;
 
-		/* Handles a full aligned 32-unit word in one step when already full or empty. */
+		/* Handles any full aligned 32-unit word in one step. */
 		if (bit_index == 0U &&
 		    last_unit - unit >= USERFS_PRESENT_WORD_BITS - 1U) {
 			/* Skips words whose 32 units are already marked present. */
@@ -561,13 +562,12 @@ userfs_present_mark(
 				continue;
 			}
 
-			/* Fills completely absent words in one step and credits all 32 units. */
-			if (chunk[word_index] == 0U) {
-				chunk[word_index] = USERFS_PRESENT_WORD_ALL;
-				present->units += USERFS_PRESENT_WORD_BITS;
-				unit += USERFS_PRESENT_WORD_BITS;
-				continue;
-			}
+			/* Fills any absent or partially set word and credits its clear bits. */
+			present->units += USERFS_PRESENT_WORD_BITS -
+					  userfs_present_popcount32(chunk[word_index]);
+			chunk[word_index] = USERFS_PRESENT_WORD_ALL;
+			unit += USERFS_PRESENT_WORD_BITS;
+			continue;
 		}
 
 		/* Computes the single-unit mask for partially set words and unaligned edges. */
@@ -621,4 +621,18 @@ userfs_present_total_units(
 
 	/* Succeeded: reports the total unit count for the file. */
 	return units;
+}
+
+/* Counts the set bits in a 32-bit bitmap word without compiler extensions. */
+static unsigned
+userfs_present_popcount32(
+	uint32_t word)
+{
+	/* Sums 2-bit, 4-bit, 8-bit and 32-bit lanes in parallel. */
+	word = word - ((word >> 1U) & 0x55555555U);
+	word = (word & 0x33333333U) + ((word >> 2U) & 0x33333333U);
+	word = (word + (word >> 4U)) & 0x0f0f0f0fU;
+
+	/* Multiplies the four byte counts into the top byte and shifts down. */
+	return (unsigned)((word * 0x01010101U) >> 24U);
 }

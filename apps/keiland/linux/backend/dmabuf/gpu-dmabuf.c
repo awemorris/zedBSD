@@ -457,6 +457,17 @@ kl_backend_gpu_frame_fence_type(
 	return 0;
 }
 
+/*
+ * Reports that Vulkan queue presentation requires external synchronization.
+ */
+int
+kl_backend_gpu_present_serialized(
+	void)
+{
+	/* Succeeded: the cursor thread must hold the queue lock during vkQueuePresentKHR. */
+	return 0;
+}
+
 /* Decodes one aligned wire word without relying on the payload's alignment. */
 static uint32_t
 gpu_word(

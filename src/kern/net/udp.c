@@ -43,6 +43,9 @@
 /* The most data one datagram carries over IPv4: its total length less the IPv4 and UDP headers. */
 #define UDP_IPV4_PAYLOAD_MAX (65535U - 20U - 8U)
 
+/* The most data one datagram carries over IPv6: the reassembled limit less the IPv6 and UDP headers. */
+#define UDP_IPV6_PAYLOAD_MAX (65535U - 40U - 8U)
+
 struct udp_endpoint {
 	struct inet_socket inet;
 	struct udp_endpoint *next;
@@ -153,6 +156,59 @@ udp_init(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Takes an ICMP unreachable error about an IPv4 datagram this host sent:
+ * the IPv4 or IPv4-mapped IPv6 socket connected to the quoted 4-tuple
+ * receives the error, which the next receive or send reports.
+ */
+void
+udp4_error(
+	uint32_t source,
+	uint32_t destination,
+	uint16_t source_port,
+	uint16_t destination_port,
+	int error)
+{
+	struct udp_endpoint *endpoint;
+	struct udp_endpoint *found;
+	unsigned long irq;
+	int accepts;
+	int referenced;
+
+	/* Rejects incomplete 4-tuples before scanning the registry. */
+	if (source == 0U || destination == 0U || source_port == 0U || destination_port == 0U)
+		return;
+
+	/* Finds the connected IPv4 or IPv4-mapped IPv6 socket matching the 4-tuple. */
+	found = NULL;
+	irq = spin_lock_irqsave(&udp_registry_lock);
+
+	for (endpoint = udp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		accepts = inet_socket_accepts_ipv4(&endpoint->inet);
+		if (!accepts ||
+		    (endpoint->inet.inet_flags & INET_SOCKET_CONNECTED) == 0 ||
+		    endpoint->inet.local_address != source ||
+		    endpoint->inet.remote_address != destination ||
+		    endpoint->inet.local_port != source_port ||
+		    endpoint->inet.remote_port != destination_port)
+			continue;
+		referenced = socket_tryref(&endpoint->inet.socket);
+		if (referenced)
+			found = endpoint;
+		break;
+	}
+
+	spin_unlock_irqrestore(&udp_registry_lock, irq);
+
+	/* Ignores errors for sockets that are unconnected or closing. */
+	if (found == NULL)
+		return;
+
+	/* Delivers the error to the socket and drops the temporary reference. */
+	socket_set_error(&found->inet.socket, error);
+	socket_release(&found->inet.socket);
 }
 
 /*
@@ -915,7 +971,6 @@ udp_send_ipv6(
 	struct in6_addr source;
 	struct in6_addr chosen;
 	unsigned ifindex;
-	unsigned mtu;
 	uint16_t checksum;
 	void *payload;
 	int unspecified;
@@ -954,8 +1009,8 @@ udp_send_ipv6(
 			return -ENXIO;
 	}
 
-	/* The way there: the source it would be sent from, and the path MTU. */
-	error = ipv6_route_source(device, destination, &chosen, &mtu);
+	/* The way there: the source it would be sent from. */
+	error = ipv6_route_source(device, destination, &chosen, NULL);
 	if (error != 0)
 		goto fail;
 
@@ -965,9 +1020,11 @@ udp_send_ipv6(
 	if (!unspecified)
 		source = endpoint->inet.local6;
 
-	/* Refuses a datagram that cannot fit the path with its headers (no fragments are made). */
-	if (length > 0xffffU - sizeof(*udp) ||
-	    length + sizeof(*udp) + IPV6_HEADER_LENGTH > mtu) {
+	/*
+	 * Rejects a datagram no IPv6 packet holds with its headers; IPv6
+	 * sends one larger than the MTU in fragments.
+	 */
+	if (length > UDP_IPV6_PAYLOAD_MAX) {
 		error = EMSGSIZE;
 		goto fail;
 	}
@@ -1319,9 +1376,9 @@ udp_input(
 
 	spin_unlock_irqrestore(&udp_registry_lock, irq);
 
-	/* Drops a datagram nobody listens for. */
+	/* Answers with port unreachable when no open socket listens for the port. */
 	if (best == NULL) {
-		packet_buf_free(packet);
+		icmp_error(packet, ICMP_UNREACHABLE, ICMP_UNREACHABLE_PORT);
 		return 0;
 	}
 
@@ -1469,9 +1526,9 @@ udp6_input(
 
 	spin_unlock_irqrestore(&udp_registry_lock, irq);
 
-	/* Drops a datagram nobody listens for. */
+	/* Answers with port unreachable when no open socket listens for the port. */
 	if (best == NULL) {
-		packet_buf_free(packet);
+		icmp6_error(packet, ICMP6_DESTINATION_UNREACHABLE, ICMP6_UNREACHABLE_PORT, 0U);
 		return 0;
 	}
 

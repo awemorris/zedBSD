@@ -41,6 +41,11 @@ as a public system library.
   accounts' calendars, the names used in the keys of an account's table, and
   bounded access to JSON fields.  They need the JSON part of `libonline`, so
   `sources.mk` lists them apart, in `CALENDAR_CORE_JSON_SOURCES`.
+- `userland/desktop/calendar/core/item.h`, `item.c`: the records of accounts'
+  events, read into and written from a `ce_event`; listed with `record.c`.
+- `userland/desktop/calendar/core/item-group.c`: `ce_items_group`, which puts
+  the records of one series together into a `ce_group`; listed with
+  `record.c`.
 
 ## Time zones
 
@@ -210,6 +215,21 @@ There are three reaches:
   follows a moved day, and an `UNTIL` of a monthly or yearly rule moves to the
   last turn of the same period.  A changed turn keeps what it made its own.
 
+A service may spread a series itself (`spread`): the group then holds its
+turns, in the order given, and what is listed is those turns and the changed
+turns, never a walk of the rules, also when no turn is left.  A turn is named
+only if it is among these, even if a rule would give it.  Changing one turn
+makes a changed turn from it, with the master's notes, and takes it from the
+turns; removing one takes it from the turns and adds its name to the removed
+ones.  A change of all to the title, place or alarms is given to every turn
+(the notes and people stay with the master).  A change of all to the time or
+the rule throws the turns away, and the series is counted by its rules until
+the service spreads it again.  This and later leaves the old series its turns
+before the named one; the new series has none and is counted by its rules.
+With no rule that could be read, one turn can be changed or removed and all
+can be changed or removed, but a change of all to the time or the rule, and
+this and later, are refused (`ENOTSUP`).
+
 ## What a change does to a file
 
 `event-ics.c` reads the `VEVENT` and `VJOURNAL` components into groups by
@@ -319,6 +339,166 @@ rather than cut, because a cut one would name something else.  The stream is
 not written, because it follows from the id.
 
 Host test: `tests/calendar-record-host-test.sh`.
+
+### Event items
+
+The value of `i/<stream>/<id>` is one JSON object that says nothing of the
+service it came from.  `core/item.h` reads it into a `ce_item`: the `ce_event`
+that every calendar shares and what the table adds to it.
+
+| Field | Meaning | When missing | Written |
+| --- | --- | --- | --- |
+| `v` | Version of the record, 1. | Refused. | Always. |
+| `kind` | `one` (happens once), `series` (master), `change` (changed turn), `turn` (turn the service spread, time only), `gone` (removed turn). Another word is refused. | Refused. | Always. |
+| `id` | Id at the service, 1 to 2,048 bytes. | Refused. | Always. |
+| `etag`, `uid` | At most 1,024 bytes each. | None. | When set. |
+| `series` | Key of the master, at most 512 bytes. Read for `change`, `turn` and `gone` only. | Refused for those. | For those. |
+| `original` | Name of the turn, `YYYYMMDD` or `YYYYMMDDTHHMMSS`. Read for the same kinds. | Refused for those. | For those. |
+| `title`, `place` | At most 1,024 and 2,048 bytes; cut at a character's edge when written. | None. | When set. |
+| `notes` | At most 65,536 bytes; cut when written, which sets `notes_cut`. | None. | When set. |
+| `notes_rich`, `notes_cut` | 1 when the notes hold formatting, or are cut. | 0. | When 1. |
+| `link` | At most 2,048 bytes; a longer one is left out when written, never cut. | None. | When set and short enough. |
+| `start`, `end` | Times, below. `end` is not included in the event. | `start` is refused, except for `gone`; `end` is below. | Not for `gone`. |
+| `rules` | `RRULE`, `RDATE`, `EXDATE` and `EXRULE` lines as in iCalendar, at most 64 of at most 128 KiB, without control characters. Read for `series` only. | None. | For `series`. |
+| `partly` | 1 when the service's rule could not be put in these lines. | 0. | When 1. |
+| `turns` | 1 when the turns come as items of their own (`spread` in `ce_item`). | 0. | When 1. |
+| `alarm_default` | 1 when the calendar's alarms stand; `alarms` is then not read. | 0. | When the event takes them. |
+| `alarms` | Minutes before the start, at most 10, each within 1,666,666. | With no `alarm_default`, the event rings nothing (`CE_ALARM_NONE`); so does an empty list. | When there are any. |
+| `people` | The people of a meeting, at most 200 objects, below. | Nobody. | The first 200. |
+| `people_count` | How many there are in all, at most 1,000,000; never below the number in `people`. | The number in `people`. | When above the number written. |
+| `answer` | One's own answer: `none`, `yes`, `maybe`, `no`, `host`. | `none`. | When not `none`. |
+| `show` | How the time shows: `busy`, `free`, `tentative`, `away`, `elsewhere`. | `busy`. | When not `busy`. |
+| `private` | 1 when the event is private (`CE_PRIVATE`; not the `private` of `more`). | 0. | When 1. |
+| `can` | What may be done: `change`, `when`, `notes`, `delete`, `answer`, `alarm`, `quiet`, `quiet_one`. | Nothing: the event is only looked at. | When anything may be. |
+| `more` | What the event holds that the record does not: `attachments`, `online`, `categories`, `color`, `private`, `show`, `rich`, `other`. | Nothing. | When anything. |
+| `tells` | Which changes the service tells the others about: `change`, `delete`, `alarm`. | None. | When any. |
+| `zones` | `VTIMEZONE` components for zone names nobody knows, at most 64 KiB; may hold CR LF. | None. | When within the limit. |
+| `raw` | The whole iCalendar object, at most 512 KiB; may hold CR LF. | None. | When within the limit and the record's size, below. |
+| `svc` | The daemon's own part, an object, at most 64 KiB written. | None. | When set; a larger one refuses the write. |
+
+A person is an object of `name` (at most 256 bytes, cut when written), `mail`
+(at most 320 bytes; a longer one is left out and the person stays), `answer`
+(as above), `part` (`must`, `may`, `room`; `must` when missing) and `self` and
+`host` (0 or 1).  A set of words holds at most 64 of them.  An unknown word in
+`can`, `more` or `tells` is passed over, and an unknown `show`, `answer` or
+`part` takes the usual value, so that words can be added without raising `v`;
+an unknown `can` word then allows nothing.
+
+### The size of an item
+
+A value of the table is at most 1 MiB, and a written item is at most 900 KiB.
+A larger one leaves things out, level by level, until it fits:
+
+1. The notes; `notes_cut` is set and `can` loses `notes`, so that an empty
+   body is not written back over the service's.
+2. All people but oneself, the host and the first 10 others (ten stay so that
+   a meeting does not look like an event of oneself alone); `people_count`
+   keeps the number of all.
+3. `raw`, and with it `can`: an event that is written back from its whole
+   object cannot be changed without it.
+
+A record that is still too large gives `EMSGSIZE`.  A `raw` over 512 KiB is
+left out at every level, with `can`.  The size is that of the written text, in
+which a line break takes six bytes and a quote two.  The item given to
+`ce_item_write` is not changed.
+
+A value of another type or shape refuses the whole item, and a greater `v`
+gives `ENOTSUP`.  A service's event that tells no alarm rings nothing, unlike
+an event of a local file, which rings at its start.
+
+A time is `{"t": ..., "z": ..., "u": ...}`:
+
+- `t` is the clock of the zone, `YYYYMMDDTHHMMSS`, or the day `YYYYMMDD` of an
+  event that takes the whole day.  A day has no zone, and `z` and `u` are not
+  read.
+- `z` is the zone's name, IANA or Windows, at most 127 bytes.  Without it the
+  time is the reader's own clock.
+- `u` is the moment in seconds.  In a zone known here the moment is counted
+  from `t` again, so that "10 o'clock" stays 10 o'clock when the zone's rules
+  change; `u` is not read.  In a zone nobody knows, `t` is a UTC clock and `u`
+  holds; without `u` no moment is known.
+
+Start and end are both days or both times.  Without `end` a day-long event
+lasts that day and a timed one ends at its start.  An `end` before the start is
+read as the start.
+
+Host test: `tests/calendar-item-host-test.sh`.
+
+### A series from its items
+
+A service hands over the master of a series, its changed turns, its removed
+turns and the turns it spread itself as separate records.  `ce_items_group`
+takes the records of one series and gives the `ce_group` every part of the
+calendar reads.  Gathering the records of a series out of the table is the
+caller's work.
+
+| Records | Group |
+| --- | --- |
+| A `one` alone | An event that happens once |
+| A `series` whose `spread` is 1 | A spread group, with or without turns yet. Its turns take the title, place and so on of the master; the rules are only kept |
+| Turns of a series that is not spread | Not used: they are left from an earlier spreading |
+| A turn with the same name as a change or a removal | The turn is dropped |
+| Two changes of one name | The first one |
+| A change and a removal of one name | The removal |
+| No master, one change or turn | That one alone, with nothing allowed, since its series cannot be reached |
+| No master, several changes or turns; no record; a missing argument | `EINVAL` |
+| No master, only removals | `ENOENT` |
+| `partly`, a rule that cannot be read, `EXRULE` | `CE_PARTLY_STRANGE` |
+| A series that is not spread and got no rule and no date | The master once, with nothing allowed, so that removing what looks like one event cannot remove a series |
+| More than 2,000 changes, 5,000 removals or 10,000 turns | The rest is left out; `CE_PARTLY_LIMIT` |
+| A zone nobody knows, defined by the record's `zones` | Listed by that definition |
+| The same, not defined, not spread | The rules are dropped; the master shows at its moment |
+| A master with `raw` | The title, times, rules, changes and removals come from the object; the id, version, what may be done, what a change tells and the answer come from the record |
+| A `raw` that cannot be read | Built without it, with nothing allowed |
+
+The rules of a master are not read a second way: they are put into a small
+calendar text, with the record's zones, and given to the reader of files.  The
+records are not changed, and the group keeps nothing of them.
+
+Host test: `tests/calendar-item-group-host-test.sh`.
+
+### Waiting changes against the service
+
+A change that waits to be sent holds the new values of the fields it changes,
+`set`, and the values they had when it was made, `was`, each an object keyed by
+the field.  `core/compare.h` compares it with the event as the service has it
+now.  The fields, their values and when two values mean the same:
+
+| Field | Value | The same when |
+| --- | --- | --- |
+| `title`, `place` | A string; `""` for none. | The bytes are, without the spaces and tabs at both ends. |
+| `notes` | A string; `""` for none. | The bytes are, with CR LF read as LF and without the spaces and tabs at the ends of lines and the empty lines at the end. |
+| `when` | `{"start": time, "end": time}`, times as in an item. | Both ends are, as below. |
+| `rules` | An array of lines; `[]` for none. | The rules say the same, in any order, as below. |
+| `alarms` | An array of minutes, or `"default"` for the calendar's own; `[]` for none. | The minutes are, in any order and without repeats. |
+
+Text is not normalized otherwise: a service gives back the bytes it was sent.
+
+Two times are the same when both are whole days with the same date, or both
+have no zone and the same clock.  In zones known here the moment and the offset
+of the zone at that moment must be equal, whatever the names are.  With a zone
+nobody knows, both need the same moment and the same name.
+
+An `RRULE` line that is understood is written the one way, its weekdays and
+month days in order, after what it leaves out is filled in from the start of its
+own side: the weekday of a weekly rule, the day of a monthly one, the day and
+the month of a yearly one.  Other lines, and rules not understood, are the same
+only byte for byte.
+
+Each field of `set` is looked at by itself, in the order of the table:
+
+- The event has the new value: there is nothing to send for it.  This comes
+  first, so that a change that got through before its answer was lost is not
+  taken for a clash.
+- The event has the value of `was`: it is to be sent.
+- Anything else, also a field with no value in `was`: it clashes.
+
+`when` and `rules` changed together clash together.  One clash keeps the whole
+change back (`CE_CLASH`, with the names that clash); otherwise what is to be
+sent is given as `{"set", "was"}` (`CE_FREE`), and when nothing is, the change
+is done (`CE_DONE`).  The other members of a change are not looked at.
+
+Host test: `tests/calendar-compare-host-test.sh`.
 
 ## Languages
 

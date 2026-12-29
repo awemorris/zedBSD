@@ -534,6 +534,54 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
   Storage icon with 2-second start / 1-second linger busy hysteresis, and
   exposes a 1-line status row and pause switch in the status panel.
 
+## Leaving an account
+
+Removing an account or turning off a use follows a fail-closed, two-phase
+sequence split between `keep.[ch]` (CORE), `leave.[ch]` (NET) and `daemon.[ch]`:
+
+- **Local copy staging (`keep.[ch]`, CORE)**: writes exported unsent items and
+  out-of-queue drafts under `<parent>/.part-<hex>/`, deduplicates directory
+  names (`<name>`, `<name> (2)`, ...), verifies per-file written bytes and
+  rejects `ENOSPC` / `EIO` / cancellation without leaving partial exports,
+  streams files in 64 KiB chunks while re-checking cancel hooks and verifying
+  exported file sizes and contents before `fsync`-ing each file and
+  atomically renaming `.part-<hex>/` to the final export directory.
+- **Control operations (ops `13..18`)**:
+  - `UNSENT` (op `13`): drains `incoming/`, counts copyable vs non-copyable
+    unsent items and out-of-queue work via `kind->unsent`, returns `through`,
+    total `bytes`, `lost` count, `stay` token, `keep` directory status
+    (`keep_dir`, `keep_name`, `keep_mark`) and item breakdown.
+  - `HOLD` (op `14`, optional `use` `0`/`1`): pauses worker round/queue
+    execution cleanly (`kind->hold(worker, 1)` on hold-capable kinds, returning
+    `EBUSY` if an in-progress write exists) and binds the hold to the calling
+    client ID; disconnecting or daemon restart releases the hold cleanly.
+  - `KEEP` (op `15`): runs `kind->keep` to stage an external copy, caches
+    `k/keep` (`through`, `mark`, `parent`, `name`) so repeated calls with
+    unchanged state reuse the existing export, and reports updated `lost`.
+  - `FORGET` (op `16`): verifies `through` via `ol_queue_beyond`, verifies
+    `stay` against `<id>/stay.json` (returning `ECANCELED` on mismatch),
+    persists `<id>/forget.json` (`use`, `through`, `stay`, `time`), and calls
+    `kind->forget` (removing `forget.json` if it rejects with `EAGAIN`/`EBUSY`).
+  - `UNFORGET` (op `17`) and `RELEASE` (op `18`): remove `forget.json` and
+    release the hold (`kind->hold(worker, 0)`), resuming sync.
+- **Evaluation and two-phase purge (`leave.[ch]`, NET)**: deletes an account
+  directory only when all four conditions hold on freshly re-read disk state:
+  (1) `forget.json` is valid and `stay` still matches `stay.json` (or both
+  absent), (2) `known == 1` and the account or marked `use` is absent from
+  the account list (otherwise waiting for client disconnect + 60 s grace
+  before calling `ol_queue_hold(..., "returned")` and removing `forget.json`),
+  (3) `ol_queue_beyond` shows no changes past `through`, and (4) after
+  `kind->end` (with store kept open), `kind->forget` returns `0` (`EBUSY`
+  keeps `<id>/` in `held` and retries at 1 s then 30 s).  Purge then closes
+  DB/queue handles, renames `<id>/` to `purge-<id>/` and `fsync`s, re-checks
+  `incoming/` and `stay.json` (rolling back `purge-<id>/` to `<id>/` and
+  holding `returned` if anything appeared), atomically renames to
+  `gone-<id>-<16hex>/` as the commit point, and recursively removes contents
+  without following symlinks or crossing mount boundaries (`account.json`
+  last).  Startup `ol_leave_startup_cleanup` completes leftover `gone-*`
+  deletions and restores interrupted `purge-<id>/` directories before
+  reconciliation and adoption run.
+
 ## Tests
 
 Host test suites validate `libonline` under AddressSanitizer,
@@ -575,5 +623,16 @@ loopback servers and `tests/accountd-fake.c`:
   during slow rounds, `PAUSE`/`RESUME` persistence, `extra` reload/restart
   ordering, `apart` isolation, adoption and `returned` gating, damaged-DB
   and `EIO` recovery, and `OLDB0002` (`ENOTSUP`) non-destructive handling.
+- `tests/online-keep-host-test.sh` validates `keep.[ch]` under CORE-only linking
+  and full ASan+UBSan (`10,000` files, deep directory trees, 1 GiB sparse
+  file preservation, `ENOSPC` fault injection across every phase, readback
+  corruption detection, duplicate `" (2)"` naming, and crash `.part-`
+  recovery).
+- `tests/online-leave-host-test.sh` validates `leave.[ch]`, `daemon.[ch]`,
+  and `online-sample-daemon.c` end-to-end under ASan+UBSan across hold/disconnect
+  races, `KEEP` and `FORGET` rejection/recovery, two-phase `purge-`/`gone-`
+  crash recovery, `stay.json` races, `OLDB0002` (`ENOTSUP`), symlinks/non-crossed
+  mounts, hold-capable write gating (`EBUSY`/`EROFS`), 500 randomized trials,
+  and log confidentiality.
 - `tests/online-cross-check.sh` cross-compiles all `libonline/*.c` files with
   `mailer`'s flags for `x86_64`, `rpi5` and `vf2` with zero warnings.

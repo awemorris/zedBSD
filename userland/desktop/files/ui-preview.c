@@ -67,6 +67,7 @@ static void preview_place(struct fm_app *app, struct kl_canvas *canvas, const st
 static void preview_many(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, size_t count, uint64_t bytes);
 static void preview_one(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, struct fm_entry *entry);
 static int preview_picture(struct fm_app *app, struct kl_canvas *canvas, const struct fm_entry *entry, const struct kl_rect *box);
+static int preview_wrapped(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, int baseline, const char *text, unsigned pixels, kl_color color);
 static int preview_name(struct fm_app *app, struct kl_canvas *canvas, const char *name, int x, int width, int baseline);
 static int preview_row(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, int y, const char *label, const char *value);
 static int preview_text(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area, int y);
@@ -131,6 +132,7 @@ fm_look_draw(
 	int room_width;
 	int room_height;
 	int textual;
+	int away;
 	int item;
 
 	/* Closed, nothing is drawn. */
@@ -157,7 +159,8 @@ fm_look_draw(
 	fm_ui_hit(app, &whole, FM_HIT_OVERLAY, FM_OVERLAY_LOOK_GROUND);
 
 	/* What is read of the item, and the room the card has inside the margins. */
-	fm_peek_read(&app->peek, entry);
+	away = fm_cloud_away(app, entry);
+	fm_peek_read_entry(&app->peek, entry, away == 0);
 	room_width = app->width - 2 * LOOK_MARGIN_X;
 	room_height = app->height - 2 * LOOK_MARGIN_Y;
 
@@ -165,7 +168,7 @@ fm_look_draw(
 	textual = 0;
 	if (app->peek.text != NULL)
 		textual = 1;
-	if (entry->folder == 0 && entry->mime->category == FM_CATEGORY_IMAGE) {
+	if (away == 0 && entry->folder == 0 && entry->mime->category == FM_CATEGORY_IMAGE) {
 		look_picture(app, canvas, entry, room_width, room_height);
 	} else if (textual != 0) {
 		look_text(app, canvas, entry, room_width, room_height);
@@ -405,21 +408,52 @@ preview_one(
 	struct fm_entry *entry)
 {
 	struct kl_rect box;
+	struct kl_rect button;
+	const char *download_label;
+	const char *error_text;
 	char modified[64];
 	char where[FM_PATH_MAX];
 	char size[64];
+	char detail[160];
+	int away;
 	int baseline;
 	int y;
 
-	/* What is read of the file: the type its contents tell, and its first lines. */
-	fm_peek_read(&app->peek, entry);
+	/* Avoids reading file bytes when the cloud file is not on this computer yet. */
+	away = fm_cloud_away(app, entry);
+	if (away != 0) {
+		fm_peek_read_entry(&app->peek, entry, 0);
+	} else {
+		fm_peek_read(&app->peek, entry);
+	}
 
-	/* The picture, or a large icon, at the top. */
+	/* The picture, or a large icon with any cloud state badge, at the top. */
 	box.x = area->x + PREVIEW_PADDING;
 	box.y = area->y + PREVIEW_PADDING;
 	box.width = area->width - 2 * PREVIEW_PADDING;
 	box.height = PREVIEW_PICTURE;
 	(void)preview_picture(app, canvas, entry, &box);
+
+	/* Away files show kind, size, explanation, and an explicit download button. */
+	if (away != 0) {
+		baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
+		preview_size_text(app, entry, size, sizeof(size));
+		snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", entry->mime->kind, size);
+		preview_centered(app, canvas, area, baseline + 20, detail, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
+		y = baseline + 36;
+		kl_canvas_round(canvas, (float)box.x, (float)y, (float)box.width, 1.0f, 0.0f, FM_COLOR_SEPARATOR);
+		y = preview_wrapped(app, canvas, area, y + 22, kl_tr("This file is not on this computer yet. Opening it will download it from the cloud."), PREVIEW_TEXT_INFO, FM_COLOR_TEXT_SECONDARY);
+		download_label = kl_tr("Download Now");
+		button.width = fm_button_width(app, download_label);
+		button.x = area->x + (area->width - button.width) / 2;
+		button.y = y + 8;
+		button.height = 30;
+		fm_button(app, canvas, &button, download_label, FM_BUTTON_CLOUD_DOWNLOAD, 0U);
+		error_text = fm_cloud_download_error(app, entry->path);
+		if (error_text != NULL)
+			(void)preview_wrapped(app, canvas, area, button.y + button.height + 20, error_text, PREVIEW_TEXT_INFO, KL_RGB(0xdc2626));
+		return;
+	}
 
 	/* The name, in up to two lines, and the kind under it. */
 	baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
@@ -458,6 +492,7 @@ preview_picture(
 	const struct kl_rect *box)
 {
 	const struct kl_image *thumb;
+	unsigned mark;
 	float x;
 	float y;
 	int width;
@@ -471,10 +506,13 @@ preview_picture(
 		thumb = fm_thumb_get(app, entry->path, entry->modified);
 
 	/* No thumbnail: the item's icon, large, in the middle of the box. */
+	mark = fm_cloud_mark(app, entry);
 	if (thumb == NULL) {
 		x = (float)(box->x + (box->width - PREVIEW_ICON) / 2);
 		y = (float)(box->y + (box->height - PREVIEW_ICON) / 2);
 		fm_grid_entry_icon(app, canvas, entry, x, y, (float)PREVIEW_ICON);
+		if (mark != FM_CLOUD_NONE)
+			fm_cloud_draw_badge(canvas, x + (float)PREVIEW_ICON - 22.0f + 3.0f, y + (float)PREVIEW_ICON - 22.0f + 3.0f, 22.0f, mark);
 		return 0;
 	}
 
@@ -484,9 +522,48 @@ preview_picture(
 	y = (float)(box->y + (box->height - height) / 2);
 	kl_canvas_shadow(canvas, x, y + 3.0f, (float)width, (float)height, 8.0f, 10.0f, FM_COLOR_SHADOW);
 	kl_canvas_image(canvas, thumb, x, y, (float)width, (float)height, 8.0f, 1.0f);
+	if (mark != FM_CLOUD_NONE)
+		fm_cloud_draw_badge(canvas, x + (float)width - 22.0f + 3.0f, y + (float)height - 22.0f + 3.0f, 22.0f, mark);
 
 	/* Succeeded: the thumbnail is shown. */
 	return 1;
+}
+
+/* Draws wrapped text inside the preview padding and returns the next baseline. */
+static int
+preview_wrapped(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	const struct kl_rect *area,
+	int baseline,
+	const char *text,
+	unsigned pixels,
+	kl_color color)
+{
+	struct kl_text_line metrics;
+	const char *cursor;
+	size_t chunk;
+	int width;
+	int x;
+
+	/* Measures line spacing and wraps inside the preview pane's horizontal padding. */
+	x = area->x + PREVIEW_PADDING;
+	width = area->width - 2 * PREVIEW_PADDING;
+	kl_text_metrics(app->text, pixels, &metrics);
+	cursor = text;
+	while (*cursor != '\0') {
+		chunk = kl_text_break(app->text, cursor, pixels, 0, width);
+		if (chunk == 0U)
+			break;
+		(void)kl_text_draw(app->text, canvas, x, baseline, cursor, chunk, pixels, 0, color);
+		cursor += chunk;
+		while (*cursor == ' ')
+			cursor++;
+		baseline += metrics.height;
+	}
+
+	/* Reports the baseline after the final wrapped line. */
+	return baseline;
 }
 
 /* Draws a name centred in up to two lines of a width, and returns the last line's baseline. */
@@ -615,9 +692,13 @@ preview_size_text(
 	char *text,
 	size_t size)
 {
-	/* A file's size. */
+	/* A file's size, or the cloud opener note for cloud web links. */
 	if (entry->folder == 0) {
-		fm_dir_size_text(entry->size, text, size);
+		if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
+		    fm_cloud_inside(app, entry->path) != 0)
+			snprintf(text, size, "%s", kl_tr("Open in cloud"));
+		else
+			fm_dir_size_text(entry->size, text, size);
 		return;
 	}
 

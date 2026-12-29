@@ -295,8 +295,8 @@ caret_advance(
 		}
 
 		/* Each cluster begun before the count is followed by the letter-spacing (a ligature is one cluster). */
-		if (letter != 0 && shaped.starts)
-			pen += letter;
+		if (shaped.starts)
+			pen += layout_letter_after(letter, shaped.code_point);
 		if (shaped.code_point == 0x09U) {
 			/* A preserved tab is a fragment of its own, as wide as the line made it. */
 			if (fragment->length == shaped.units)
@@ -870,6 +870,45 @@ layout_text_rects_in(
 }
 
 /*
+ * Tells which part of a fragment the units [start, end) of its text node's
+ * data cover, as distances from the fragment's left (its start in a vertical
+ * line): all of it for a collapsed run of white space, and never the white
+ * space hanging past the line's end.
+ */
+void
+layout_fragment_part(
+	const struct layout_tree *tree,
+	const struct layout_fragment *fragment,
+	size_t start,
+	size_t end,
+	layout_unit *from,
+	layout_unit *to)
+{
+	layout_unit turned;
+
+	/* All of it, or from and to the units of the range inside it (a clipped piece is no wider than its width). */
+	*from = 0;
+	*to = fragment->width;
+	if (fragment->unit != SIZE_MAX) {
+		if (start > fragment->source)
+			*from = caret_source_advance(tree, fragment, start);
+		if (end < fragment->source + fragment->source_length)
+			*to = caret_source_advance(tree, fragment, end);
+	}
+	if (*from > fragment->width)
+		*from = fragment->width;
+	if (*to > fragment->width)
+		*to = fragment->width;
+
+	/* At a right-to-left level the part runs from the right. */
+	if ((fragment->level & 1) != 0) {
+		turned = caret_turn(fragment, *to);
+		*to = caret_turn(fragment, *from);
+		*from = turned;
+	}
+}
+
+/*
  * Finds how far down the glyphs of the line above reach, for a rectangle of a
  * text node's line (one layout_text_rects gives).  Returns 0 when it is on the
  * block's first line, or the line above has no text.
@@ -1211,8 +1250,8 @@ caret_pick_text(
 		advance = 0;
 		covered = 0;
 		do {
-			if (letter != 0 && shaped.starts)
-				advance += letter;
+			if (shaped.starts)
+				advance += layout_letter_after(letter, shaped.code_point);
 			if (shaped.code_point == 0x09U) {
 				if (fragment->length == shaped.units)
 					advance = fragment->width;

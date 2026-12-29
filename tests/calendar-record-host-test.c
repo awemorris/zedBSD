@@ -505,7 +505,7 @@ test_refused(void)
 		order = memcmp(&calendar, &empty, sizeof(calendar));
 		CHECK(order == 0);
 		if (error != rows[at].error || order != 0)
-			printf("row %u: %s\n", (unsigned)at, rows[at].text);
+			printf("row %u\n", (unsigned)at);
 		if (error == 0)
 			ce_calendar_clear(&calendar);
 	}

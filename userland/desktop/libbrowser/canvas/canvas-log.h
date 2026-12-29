@@ -105,6 +105,8 @@ struct canvas_ramp {
 	uint32_t hash;
 	int width;
 	int opaque;
+	uint32_t first_color;
+	uint32_t last_color;
 	uint32_t *texels;
 };
 

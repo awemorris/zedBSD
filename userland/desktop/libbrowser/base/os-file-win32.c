@@ -170,6 +170,48 @@ wb_os_file_read(
 }
 
 /*
+ * Refuses to read a chosen file: this system chooses no files for a page.
+ */
+int
+wb_os_file_read_regular(
+	const char *path,
+	size_t limit,
+	struct wb_buffer *buffer,
+	int64_t *modified_ms)
+{
+	/* The limit and the time matter only where a file is read. */
+	UNUSED_PARAMETER(limit);
+	UNUSED_PARAMETER(modified_ms);
+
+	/* Refuses a call that names no buffer or no file. */
+	if (buffer == NULL || path == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* This system has no reading of chosen files. */
+	return ENOTSUP;
+}
+
+/*
+ * Refuses to tell what a path names: this system walks no chosen folders.
+ */
+int
+wb_os_file_kind(
+	const char *path,
+	int *kind)
+{
+	/* Refuses a call that names no file or has nowhere to answer. */
+	if (path == NULL || kind == NULL)
+		return EINVAL;
+	if (path[0] == '\0')
+		return EINVAL;
+
+	/* This system has no walking of chosen folders. */
+	return ENOTSUP;
+}
+
+/*
  * Maps a whole file for reading.
  */
 int
