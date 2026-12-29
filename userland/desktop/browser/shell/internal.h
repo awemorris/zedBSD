@@ -1153,6 +1153,12 @@ void shell_drag_input(struct shell_drag *drag, struct kl_window *window, struct 
 void shell_drag_answer(struct shell_drag *drag, struct kl_window *window, const struct browser_view *view, unsigned action);
 void shell_drag_forget(struct shell_drag *drag);
 void shell_drag_view_gone(struct shell_drag *drag, const struct browser_view *view);
+/*
+ * The files a dropped "text/uri-list" names (drag.c): count paths in one
+ * allocation the caller frees (NULL with count 0: it names none).  Returns
+ * 0, EINVAL when a file: line is not a path of this machine, or ENOMEM.
+ */
+int shell_drag_paths(const char *list, size_t length, const char *host, char ***paths, size_t *count);
 
 /* The CPU presenter (present-cpu.c). */
 int shell_cpu_open(struct shell_cpu *cpu, struct shell_window *window);
