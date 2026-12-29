@@ -1778,6 +1778,16 @@ network configuration without manual user intervention.
   that turns Wi-Fi on, off or disconnects logs one line with the user's id. A
   failed join says which of two states `networkd` is left in: paused until
   the next Wi-Fi request (the user disconnected), or not paused.
+  Across a daemon restart or crash recovery, `networkd` preserves its non-secret
+  Wi-Fi policy intent (`enabled`, owner UID, and open login session UIDs) in
+  `/run/networkd/wifi-state` (0600, owned by root, updated atomically via
+  rename on enable, disable, owner transfer, and session open/close, and never
+  overwritten during shutdown teardown). After signaling `READY`, startup reads
+  this record, restores only session UIDs that still match an active `seat0`
+  `USER_PROCESS` entry in `utmpx`, and when `enabled` is 1 and
+  `/var/db/wifi-off` is absent, re-enables Wi-Fi for the recorded owner and logs
+  `networkd: Wi-Fi policy restored for uid N after a restart`. Because `/run` is
+  empty after a reboot, cold-boot behavior is unchanged.
 - **Saved Keys**:
   A key typed for a network is not kept before it is known to work.
   The compositor stages it first (saved with the automatic join off, keeping
