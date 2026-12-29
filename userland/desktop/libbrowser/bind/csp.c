@@ -1885,7 +1885,8 @@ bind_csp_form_redirected(
 int
 bind_csp_compile_strings(
 	struct vm_realm *realm,
-	const struct vm_string *source)
+	const struct vm_string *source,
+	unsigned how)
 {
 	struct bind_window *window;
 	struct bind_csp_request request;
@@ -1894,6 +1895,8 @@ bind_csp_compile_strings(
 	struct wb_buffer message;
 	int allowed;
 	int error;
+
+	UNUSED_PARAMETER(how);
 
 	/* A realm with no window, or a window under no policy, makes code of any string. */
 	window = realm->host;

@@ -1650,7 +1650,7 @@ int bind_resolve_css_url(struct vm_heap *heap, const struct net_url *base, const
 /* Resolves the two URLs inside the value of a -webkit-cross-fade() with a css_url_resolver (the whole as an atom; a URL it cannot resolve stays). */
 int bind_resolve_cross_fade(struct vm_heap *heap, const struct vm_string *url, int (*resolve)(void *context, const struct vm_string *url, struct vm_string **resolved), void *context, struct vm_string **resolved);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
-int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);
+int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source, unsigned how);
 int bind_reflect_url_get(struct vm_realm *realm, vm_value receiver, int tag, const char *name, vm_value *result);
 int bind_reflect_url_set(struct vm_realm *realm, vm_value receiver, int tag, const char *name, const vm_value *args, unsigned count, vm_value *result);
 /*
