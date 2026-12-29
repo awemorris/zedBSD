@@ -254,16 +254,19 @@ enum css_declared_unit {
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
 	CSS_DUNIT_VB,
-	CSS_DUNIT_Q
+	CSS_DUNIT_Q,
+	/* The advance of an ideograph of the font the text is drawn with (CSS Values 4). */
+	CSS_DUNIT_IC
 };
 
 /*
  * Fallback ratios of font-relative length units to an em when font metrics are
- * not queried: ex/rex/rch use half an em, and cap/rcap use 0.66 of an em.  ch
- * uses half an em only where no font tells the width of the digit 0.
+ * not queried: rex/rch use half an em and rcap 0.66 of an em.  ex and ch use
+ * half an em, cap 0.66 and ic one only where no font tells the measure.
  */
 #define CSS_FONT_EX_RATIO	0.5f
 #define CSS_FONT_CAP_RATIO	0.66f
+#define CSS_FONT_IC_RATIO	1.0f
 
 /*
  * The properties this pass knows (longhands; shorthands expand into
@@ -760,6 +763,8 @@ struct css_calc_sum {
 	float em;
 	float ex;
 	float ch;
+	float cap;
+	float ic;
 	float rem;
 	float lh;
 	float rlh;
@@ -1741,7 +1746,7 @@ struct css_custom_metrics {
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */
 	int vertical;
-	/* The engine that tells how wide a ch is (NULL: half an em), and the zoom the lengths above are divided by. */
+	/* The engine that measures a font for ch, ex, cap and ic (NULL: ratios of the em), and the zoom the lengths above are divided by. */
 	struct css_engine *engine;
 	float zoom;
 };

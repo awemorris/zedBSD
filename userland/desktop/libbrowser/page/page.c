@@ -10812,8 +10812,8 @@ page_zero_width(
 }
 
 /*
- * Gives a style engine of a document's how the digit 0 is measured, and
- * forgets the styles it keeps when a font that arrived changed a width of it
+ * Gives a style engine of a document's how a font is measured, and
+ * forgets the styles it keeps when a font that arrived changed a measure
  * (context is the page; the style thread calls it).  Returns 1 when the styles
  * were forgotten, else 0.
  */
