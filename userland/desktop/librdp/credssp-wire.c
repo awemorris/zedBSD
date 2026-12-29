@@ -62,7 +62,7 @@ rdp_credssp_pdu_len(
 
 	/* Rejects frames that do not begin with an ASN.1 SEQUENCE tag. */
 	if (data[0] != 0x30U)
-		return -1;
+		return RDP_ERR_PROTO;
 
 	/* Decodes the definite short-form or 1..3-byte long-form length. */
 	body_len = 0U;
@@ -72,13 +72,17 @@ rdp_credssp_pdu_len(
 	} else {
 		nbytes = (size_t)(data[1] & 0x7FU);
 		if (nbytes == 0U || nbytes > 3U)
-			return -1;
+			return RDP_ERR_PROTO;
 		hdr_len = 2U + nbytes;
 		if (len < hdr_len)
 			return 0;
 		for (i = 0U; i < nbytes; i++)
 			body_len = (body_len << 8) | (size_t)data[2U + i];
 	}
+
+	/* Rejects declared lengths exceeding RDP_CREDSSP_PDU_MAX before buffering the body. */
+	if (body_len > RDP_CREDSSP_PDU_MAX - hdr_len)
+		return RDP_ERR_PROTO;
 
 	/* Waits until the full body is present in the buffer. */
 	if (len - hdr_len < body_len)
@@ -648,6 +652,8 @@ rdp_ts_credentials_decode(
 	return RDP_OK;
 
 fail:
+	OPENSSL_cleanse(domain, domain_cap);
+	OPENSSL_cleanse(user, user_cap);
 	OPENSSL_cleanse(password, pass_cap);
 	return error;
 }

@@ -114,5 +114,6 @@ int rdp_ntlm_unseal_message(struct rdp_ntlm_seal *seal, const uint8_t *sealed, s
 void rdp_ntlm_seal_wipe(struct rdp_ntlm_seal *seal);
 int rdp_ntlm_read_secbuf(const uint8_t *msg, size_t msg_len, size_t hdr_off,
 			 const uint8_t **out_ptr, size_t *out_len);
+int rdp_ntlm_validate_av_pairs(const uint8_t *av, size_t av_len, size_t *out_consumed);
 
 #endif

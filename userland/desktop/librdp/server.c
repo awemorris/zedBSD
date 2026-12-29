@@ -142,6 +142,7 @@ rdp_server_destroy(
 	rdp_vc_reasm_reset(&server->vc_reasm);
 	rdp_dynvc_stream_reset(&server->gfx_stream);
 	rdp_dynvc_stream_reset(&server->disp_stream);
+	rdp_credssp_wipe(&server->credssp);
 	free(server->tls_pubkey);
 	free(server);
 }

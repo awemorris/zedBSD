@@ -286,6 +286,7 @@ int rdp_credssp_handle_pdu(
 int rdp_credssp_send_error(struct rdp_credssp *cs, uint32_t ntstatus,
 			   int (*send_raw_cb)(void *, const struct rdp_buf *),
 			   void *cb_user);
+void rdp_credssp_wipe(struct rdp_credssp *cs);
 
 /* Buffer and wire reader/writer helpers (tpkt.c). */
 int rdp_dimensions_valid(uint32_t width, uint32_t height);

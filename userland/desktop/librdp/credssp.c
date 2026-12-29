@@ -11,17 +11,15 @@
 
 #include "rdp-internal.h"
 
+#include <crypto/crypto.h>
+#include <crypto/rand.h>
+
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#if !defined(_WIN32)
-#include <fcntl.h>
-#include <unistd.h>
-#endif
-
 static uint32_t load32_le(const uint8_t *p);
-static void random_bytes(uint8_t *out, size_t len);
+static void credssp_wipe_secrets(struct rdp_credssp *cs);
 static int ntlm_build_challenge(struct rdp_credssp *cs, uint32_t cli_flags, struct rdp_buf *out_ntlm);
 static int ntlm_verify_authenticate(struct rdp_credssp *cs, const uint8_t *msg, size_t len, int (*lookup_cb)(void *, const char *, const char *, uint8_t[16]), void *cb_user);
 
@@ -58,8 +56,7 @@ rdp_credssp_handle_pdu(
 	const uint8_t *exp_ptr;
 	size_t exp_len;
 	uint8_t *pk_copy;
-	size_t i;
-	uint8_t diff;
+	int diff;
 	char dom[128];
 	char usr[128];
 	char pwd[256];
@@ -67,8 +64,10 @@ rdp_credssp_handle_pdu(
 
 	/* Decodes the incoming TSRequest envelope. */
 	error = rdp_ts_request_decode(pdu, pdu_len, &ts);
-	if (error != RDP_OK)
+	if (error != RDP_OK) {
+		credssp_wipe_secrets(cs);
 		return error;
+	}
 
 	/* Captures the negotiated protocol version and any 32-byte clientNonce. */
 	if (ts.version > 0U && cs->version == 0U)
@@ -78,10 +77,12 @@ rdp_credssp_handle_pdu(
 		cs->has_client_nonce = 1;
 	}
 
-	/* Stage 1: receives NTLM NEGOTIATE and sends NTLM CHALLENGE. */
+	/* Stage 1: receives NTLM NEGOTIATE and sends NTLM CHALLENGE (clientNonce is optional here). */
 	if (*state == RDP_SRV_WAIT_CREDSSP_NEG) {
-		if (ts.nego_token == NULL)
+		if (ts.nego_token == NULL) {
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_PROTO;
+		}
 		cs->use_spnego = 1;
 		if (ts.nego_token_len >= 8U &&
 		    memcmp(ts.nego_token, "NTLMSSP\0", 8U) == 0)
@@ -89,11 +90,15 @@ rdp_credssp_handle_pdu(
 		error = rdp_spnego_unwrap_ntlm(ts.nego_token, ts.nego_token_len,
 					       &ntlm, &ntlm_len);
 		if (error != RDP_OK || ntlm_len < 16U ||
-		    memcmp(ntlm, "NTLMSSP\0", 8U) != 0)
+		    memcmp(ntlm, "NTLMSSP\0", 8U) != 0) {
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_PROTO;
+		}
 		msg_type = load32_le(ntlm + 8U);
-		if (msg_type != RDP_NTLM_MSG_NEGOTIATE)
+		if (msg_type != RDP_NTLM_MSG_NEGOTIATE) {
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_PROTO;
+		}
 		cli_flags = load32_le(ntlm + 12U);
 
 		/* Builds the CHALLENGE message, wraps it if SPNEGO was used, and sends TSRequest. */
@@ -126,8 +131,10 @@ rdp_credssp_handle_pdu(
 		rdp_buf_free(&chal);
 		rdp_buf_free(&spnego);
 		rdp_buf_free(&out);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			credssp_wipe_secrets(cs);
 			return error;
+		}
 
 		/* Succeeded: NTLM CHALLENGE transmitted. */
 		return RDP_OK;
@@ -136,35 +143,54 @@ rdp_credssp_handle_pdu(
 	/* Stage 2: verifies NTLM AUTHENTICATE and client pubKeyAuth, then replies with server pubKeyAuth. */
 	if (*state == RDP_SRV_WAIT_CREDSSP_AUTH) {
 		if (ts.nego_token == NULL || ts.pub_key_auth == NULL ||
-		    pubkey == NULL || pubkey_len == 0U)
+		    pubkey == NULL || pubkey_len == 0U) {
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_PROTO;
+		}
+
+		/* CredSSP v5 and newer require clientNonce by the pubKeyAuth message (no v2-4 downgrade). */
+		if (cs->version >= 5U && cs->has_client_nonce == 0) {
+			credssp_wipe_secrets(cs);
+			return RDP_ERR_PROTO;
+		}
+
+		/* Unwraps and verifies the NTLM AUTHENTICATE message. */
 		error = rdp_spnego_unwrap_ntlm(ts.nego_token, ts.nego_token_len,
 					       &ntlm, &ntlm_len);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			credssp_wipe_secrets(cs);
 			return error;
+		}
 		error = ntlm_verify_authenticate(cs, ntlm, ntlm_len,
 						 lookup_cb, app_user);
-		if (error != RDP_OK)
+		if (error != RDP_OK) {
+			credssp_wipe_secrets(cs);
 			return error;
+		}
 
-		/* Decrypts and verifies the client's pubKeyAuth binding payload. */
+		/* Decrypts and verifies the client's pubKeyAuth binding payload in constant time. */
 		rdp_buf_init(&plain);
 		if (cs->keys_ready == 0) {
-			rdp_buf_free(&plain);
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_PROTO;
 		}
 		error = rdp_ntlm_unseal_message(&cs->seal_rx, ts.pub_key_auth,
 						ts.pub_key_auth_len, &plain);
 		if (error != RDP_OK) {
-			rdp_buf_free(&plain);
+			rdp_buf_wipe(&plain);
+			credssp_wipe_secrets(cs);
 			return error;
 		}
-		if (cs->version >= 5U && cs->has_client_nonce != 0) {
+		memset(exp_hash, 0, sizeof(exp_hash));
+		memset(rsp_hash, 0, sizeof(rsp_hash));
+		if (cs->version >= 5U) {
 			error = rdp_credssp_binding(0, cs->client_nonce,
 						    pubkey, pubkey_len,
 						    exp_hash);
 			if (error != RDP_OK) {
-				rdp_buf_free(&plain);
+				rdp_buf_wipe(&plain);
+				OPENSSL_cleanse(exp_hash, sizeof(exp_hash));
+				credssp_wipe_secrets(cs);
 				return error;
 			}
 			exp_ptr = exp_hash;
@@ -174,20 +200,23 @@ rdp_credssp_handle_pdu(
 			exp_len = pubkey_len;
 		}
 		if (plain.len != exp_len) {
-			rdp_buf_free(&plain);
+			rdp_buf_wipe(&plain);
+			OPENSSL_cleanse(exp_hash, sizeof(exp_hash));
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_AUTH;
 		}
-		diff = 0U;
-		for (i = 0U; i < exp_len; i++)
-			diff |= (uint8_t)(plain.data[i] ^ exp_ptr[i]);
-		rdp_buf_free(&plain);
-		if (diff != 0U)
+		diff = CRYPTO_memcmp(plain.data, exp_ptr, exp_len);
+		rdp_buf_wipe(&plain);
+		OPENSSL_cleanse(exp_hash, sizeof(exp_hash));
+		if (diff != 0) {
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_AUTH;
+		}
 
 		/* Seals the server's pubKeyAuth response and sends it to the client. */
 		rdp_buf_init(&sealed);
 		rdp_buf_init(&out);
-		if (cs->version >= 5U && cs->has_client_nonce != 0) {
+		if (cs->version >= 5U) {
 			error = rdp_credssp_binding(1, cs->client_nonce,
 						    pubkey, pubkey_len,
 						    rsp_hash);
@@ -197,6 +226,7 @@ rdp_credssp_handle_pdu(
 							      sizeof(rsp_hash),
 							      &sealed);
 			}
+			OPENSSL_cleanse(rsp_hash, sizeof(rsp_hash));
 		} else {
 			pk_copy = (uint8_t *)malloc(pubkey_len);
 			if (pk_copy == NULL) {
@@ -208,6 +238,7 @@ rdp_credssp_handle_pdu(
 							      pk_copy,
 							      pubkey_len,
 							      &sealed);
+				OPENSSL_cleanse(pk_copy, pubkey_len);
 				free(pk_copy);
 			}
 		}
@@ -222,46 +253,58 @@ rdp_credssp_handle_pdu(
 			*state = RDP_SRV_WAIT_CREDSSP_CREDS;
 			error = send_raw_cb(send_ctx, &out);
 		}
-		rdp_buf_free(&sealed);
-		rdp_buf_free(&out);
-		if (error != RDP_OK)
+		rdp_buf_wipe(&sealed);
+		rdp_buf_wipe(&out);
+		if (error != RDP_OK) {
+			credssp_wipe_secrets(cs);
 			return error;
+		}
 
 		/* Succeeded: server pubKeyAuth transmitted. */
 		return RDP_OK;
 	}
 
-	/* Stage 3: decrypts authInfo TSCredentials and hands them to the auth callback. */
+	/* Stage 3: decrypts authInfo TSCredentials, wipes session secrets, and notifies caller. */
 	if (*state == RDP_SRV_WAIT_CREDSSP_CREDS) {
-		if (ts.auth_info == NULL || cs->keys_ready == 0)
+		if (ts.auth_info == NULL || cs->keys_ready == 0) {
+			credssp_wipe_secrets(cs);
 			return RDP_ERR_PROTO;
+		}
 		rdp_buf_init(&plain);
 		error = rdp_ntlm_unseal_message(&cs->seal_rx, ts.auth_info,
 						ts.auth_info_len, &plain);
+		credssp_wipe_secrets(cs);
 		if (error != RDP_OK) {
-			rdp_buf_free(&plain);
+			rdp_buf_wipe(&plain);
 			return error;
 		}
 		error = rdp_ts_credentials_decode(plain.data, plain.len,
 						  dom, sizeof(dom),
 						  usr, sizeof(usr),
 						  pwd, sizeof(pwd));
-		rdp_buf_free(&plain);
-		if (error != RDP_OK)
+		rdp_buf_wipe(&plain);
+		if (error != RDP_OK) {
+			OPENSSL_cleanse(dom, sizeof(dom));
+			OPENSSL_cleanse(usr, sizeof(usr));
+			OPENSSL_cleanse(pwd, sizeof(pwd));
 			return error;
+		}
 		*state = RDP_SRV_WAIT_CREDSSP_DECISION;
 		if (auth_cb != NULL) {
 			auth_cb(app_user, dom, usr, pwd);
 		} else {
 			*state = RDP_SRV_WAIT_MCS_CONNECT_INIT;
 		}
-		memset(pwd, 0, sizeof(pwd));
+		OPENSSL_cleanse(dom, sizeof(dom));
+		OPENSSL_cleanse(usr, sizeof(usr));
+		OPENSSL_cleanse(pwd, sizeof(pwd));
 
-		/* Succeeded: delegated credentials delivered to application. */
+		/* Succeeded: delegated credentials delivered and secrets erased. */
 		return RDP_OK;
 	}
 
 	/* Unexpected state for a CredSSP PDU. */
+	credssp_wipe_secrets(cs);
 	return RDP_ERR_PROTO;
 }
 
@@ -298,6 +341,20 @@ rdp_credssp_send_error(
 	return RDP_OK;
 }
 
+/*
+ * Erases the entire CredSSP state structure when the server connection ends.
+ */
+void
+rdp_credssp_wipe(
+	struct rdp_credssp *cs)
+{
+	/* Clears all secrets and protocol state. */
+	if (cs == NULL)
+		return;
+	credssp_wipe_secrets(cs);
+	OPENSSL_cleanse(cs, sizeof(*cs));
+}
+
 /* Loads a 32-bit little-endian integer from p. */
 static uint32_t
 load32_le(
@@ -310,43 +367,20 @@ load32_le(
 	       ((uint32_t)p[3] << 24);
 }
 
-/* Fills out with random bytes (replaced by RAND_bytes in the hardening pass). */
+/* Erases secret material in cs while preserving negotiated version and flags for error replies. */
 static void
-random_bytes(
-	uint8_t *out,
-	size_t len)
+credssp_wipe_secrets(
+	struct rdp_credssp *cs)
 {
-#if !defined(_WIN32)
-	int fd;
-	size_t off;
-	ssize_t got;
-#endif
-	size_t i;
-	uint32_t v;
-
-#if !defined(_WIN32)
-	/* Reads from /dev/urandom when available. */
-	fd = open("/dev/urandom", O_RDONLY);
-	if (fd >= 0) {
-		off = 0U;
-		while (off < len) {
-			got = read(fd, out + off, len - off);
-			if (got <= 0)
-				break;
-			off += (size_t)got;
-		}
-		close(fd);
-		if (off == len)
-			return;
-	}
-#endif
-
-	/* Falls back to a time-seeded LCG when the OS source is unavailable. */
-	v = (uint32_t)time(NULL) ^ 0xA55AA55AU;
-	for (i = 0U; i < len; i++) {
-		v = v * 1664525U + 1013904223U;
-		out[i] = (uint8_t)(v >> 24);
-	}
+	/* Wipes challenges, nonces, and NTLM seal contexts; keeps version intact. */
+	if (cs == NULL)
+		return;
+	OPENSSL_cleanse(cs->server_challenge, sizeof(cs->server_challenge));
+	OPENSSL_cleanse(cs->client_nonce, sizeof(cs->client_nonce));
+	cs->has_client_nonce = 0;
+	rdp_ntlm_seal_wipe(&cs->seal_rx);
+	rdp_ntlm_seal_wipe(&cs->seal_tx);
+	cs->keys_ready = 0;
 }
 
 /* Builds an NTLMv2 CHALLENGE_MESSAGE into out_ntlm and stores server_challenge. */
@@ -362,12 +396,17 @@ ntlm_build_challenge(
 	uint32_t tname_off;
 	uint32_t tinfo_off;
 	uint64_t win_time;
+	int rand_ok;
 	int error;
 
-	/* Generates the 8-byte server challenge and selects negotiated flags. */
+	/* Generates the 8-byte server challenge from the OS CSPRNG without fallback. */
 	rdp_buf_init(&tname);
 	rdp_buf_init(&tinfo);
-	random_bytes(cs->server_challenge, 8U);
+	rand_ok = RAND_bytes(cs->server_challenge, 8);
+	if (rand_ok != 1)
+		return RDP_ERR_IO;
+
+	/* Selects negotiated flags for the NTLMv2 challenge. */
 	flags = RDP_NTLM_FLAG_UNICODE | RDP_NTLM_FLAG_REQUEST_TARGET |
 		RDP_NTLM_FLAG_NTLM | RDP_NTLM_FLAG_EXT_SESSION_SEC |
 		RDP_NTLM_FLAG_ALWAYS_SIGN | RDP_NTLM_FLAG_SEAL |
@@ -533,6 +572,7 @@ ntlm_verify_authenticate(
 	size_t dom_len;
 	size_t usr_len;
 	size_t sess_len;
+	size_t av_consumed;
 	char dom[128];
 	char usr[128];
 	uint8_t nt_hash[16];
@@ -542,12 +582,21 @@ ntlm_verify_authenticate(
 	uint8_t exported_key[16];
 	struct rdp_ntlm_part parts[2];
 	struct rdp_rc4 rc4;
-	size_t i;
 	uint32_t msg_type;
-	uint8_t diff;
+	int diff;
 	int key_exch;
 	int lookup_rc;
 	int error;
+
+	/* Initializes secret stack buffers so cleanup can always wipe them safely. */
+	memset(dom, 0, sizeof(dom));
+	memset(usr, 0, sizeof(usr));
+	memset(nt_hash, 0, sizeof(nt_hash));
+	memset(resp_key_nt, 0, sizeof(resp_key_nt));
+	memset(expected_proof, 0, sizeof(expected_proof));
+	memset(base_key, 0, sizeof(base_key));
+	memset(exported_key, 0, sizeof(exported_key));
+	memset(&rc4, 0, sizeof(rc4));
 
 	/* Checks the NTLMSSP signature, minimum header size, and AUTHENTICATE type. */
 	if (len < 64U || memcmp(msg, "NTLMSSP\0", 8U) != 0)
@@ -558,8 +607,14 @@ ntlm_verify_authenticate(
 
 	/* Extracts the NTLMv2 response, domain, user, and encrypted session key buffers. */
 	error = rdp_ntlm_read_secbuf(msg, len, 20U, &nt_resp, &nt_len);
-	if (error != RDP_OK || nt_len < 24U)
+	if (error != RDP_OK || nt_len < 24U ||
+	    nt_len > 16U + 28U + RDP_NTLM_AV_MAX_BYTES + 4U)
 		return RDP_ERR_PROTO;
+	if (nt_len >= 48U && nt_resp[16] == 0x01U && nt_resp[17] == 0x01U) {
+		error = rdp_ntlm_validate_av_pairs(nt_resp + 44U, nt_len - 44U, &av_consumed);
+		if (error != RDP_OK)
+			return error;
+	}
 	error = rdp_ntlm_read_secbuf(msg, len, 28U, &dom_raw, &dom_len);
 	if (error != RDP_OK)
 		return error;
@@ -573,30 +628,34 @@ ntlm_verify_authenticate(
 	/* Decodes domain and user names and looks up the account's NT hash. */
 	error = rdp_utf16le_to_utf8(dom_raw, dom_len, dom, sizeof(dom));
 	if (error != RDP_OK)
-		return error;
+		goto cleanup;
 	error = rdp_utf16le_to_utf8(usr_raw, usr_len, usr, sizeof(usr));
 	if (error != RDP_OK)
-		return error;
-	if (lookup_cb == NULL)
-		return RDP_ERR_AUTH;
+		goto cleanup;
+	if (lookup_cb == NULL) {
+		error = RDP_ERR_AUTH;
+		goto cleanup;
+	}
 	lookup_rc = lookup_cb(cb_user, dom, usr, nt_hash);
-	if (lookup_rc != 0)
-		return RDP_ERR_AUTH;
+	if (lookup_rc != 0) {
+		error = RDP_ERR_AUTH;
+		goto cleanup;
+	}
 
 	/* Computes ResponseKeyNT = NTOWFv2(nt_hash, user, domain). */
 	rdp_ntlm_ntowf_v2(nt_hash, usr_raw, usr_len, dom_raw, dom_len, resp_key_nt);
 
-	/* Verifies NTProofStr = HMAC-MD5(ResponseKeyNT, ServerChallenge || client_blob). */
+	/* Verifies NTProofStr = HMAC-MD5(ResponseKeyNT, ServerChallenge || client_blob) in constant time. */
 	parts[0].data = cs->server_challenge;
 	parts[0].len = sizeof(cs->server_challenge);
 	parts[1].data = nt_resp + 16U;
 	parts[1].len = nt_len - 16U;
 	rdp_hmac_md5(resp_key_nt, sizeof(resp_key_nt), parts, 2U, expected_proof);
-	diff = 0U;
-	for (i = 0U; i < 16U; i++)
-		diff |= (uint8_t)(expected_proof[i] ^ nt_resp[i]);
-	if (diff != 0U)
-		return RDP_ERR_AUTH;
+	diff = CRYPTO_memcmp(expected_proof, nt_resp, 16U);
+	if (diff != 0) {
+		error = RDP_ERR_AUTH;
+		goto cleanup;
+	}
 
 	/* Derives SessionBaseKey = HMAC-MD5(ResponseKeyNT, NTProofStr) and decrypts ExportedSessionKey. */
 	parts[0].data = nt_resp;
@@ -619,6 +678,19 @@ ntlm_verify_authenticate(
 	cs->seal_rx.key_exch = key_exch;
 	cs->seal_tx.key_exch = key_exch;
 	cs->keys_ready = 1;
+	error = RDP_OK;
+
+cleanup:
+	OPENSSL_cleanse(dom, sizeof(dom));
+	OPENSSL_cleanse(usr, sizeof(usr));
+	OPENSSL_cleanse(nt_hash, sizeof(nt_hash));
+	OPENSSL_cleanse(resp_key_nt, sizeof(resp_key_nt));
+	OPENSSL_cleanse(expected_proof, sizeof(expected_proof));
+	OPENSSL_cleanse(base_key, sizeof(base_key));
+	OPENSSL_cleanse(exported_key, sizeof(exported_key));
+	rdp_rc4_wipe(&rc4);
+	if (error != RDP_OK)
+		return error;
 
 	/* Succeeded: NTLM authentication verified and session keys ready. */
 	return RDP_OK;

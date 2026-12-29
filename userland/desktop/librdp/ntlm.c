@@ -14,14 +14,9 @@
 #include "rdp-internal.h"
 
 #include <crypto/crypto.h>
+#include <crypto/rand.h>
 
 #include <string.h>
-#include <time.h>
-
-#if !defined(_WIN32)
-#include <fcntl.h>
-#include <unistd.h>
-#endif
 
 /* Chunk size in bytes for in-place UTF-16LE uppercasing on the stack. */
 #define NTLM_UPPER_CHUNK		64U
@@ -50,7 +45,6 @@ static void md5_block(uint32_t st[4], const uint8_t blk[64]);
 static void md5_init(struct ntlm_md5_ctx *c);
 static void md5_update(struct ntlm_md5_ctx *c, const uint8_t *data, size_t len);
 static void md5_final(struct ntlm_md5_ctx *c, uint8_t out[16]);
-static void ntlm_fallback_random(uint8_t *out, size_t len);
 
 /*
  * Computes the 16-byte MD4 digest of data (RFC 1320).
@@ -262,6 +256,9 @@ rdp_rc4_wipe(
 
 /*
  * Converts lowercase letters in a UTF-16LE buffer to uppercase in place.
+ *
+ * Covers ASCII, Latin-1, Latin Extended-A, Greek, Cyrillic, and fullwidth
+ * Latin lowercase ranges; all other code units are left unchanged.
  */
 void
 rdp_ntlm_upper_utf16(
@@ -270,6 +267,7 @@ rdp_ntlm_upper_utf16(
 {
 	size_t i;
 	uint16_t ch;
+	uint16_t up;
 
 	/* Rejects a missing buffer. */
 	if (utf16 == NULL)
@@ -278,10 +276,42 @@ rdp_ntlm_upper_utf16(
 	/* Converts each complete UTF-16LE code unit in place. */
 	for (i = 0U; len - i >= 2U; i += 2U) {
 		ch = (uint16_t)utf16[i] | ((uint16_t)utf16[i + 1U] << 8);
+		up = ch;
 		if (ch >= 0x0061U && ch <= 0x007AU) {
-			ch = (uint16_t)(ch - 0x0020U);
-			utf16[i] = (uint8_t)(ch & 0xFFU);
-			utf16[i + 1U] = (uint8_t)(ch >> 8);
+			/* ASCII lowercase a..z. */
+			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch >= 0x00E0U && ch <= 0x00FEU && ch != 0x00F7U) {
+			/* Latin-1 lowercase letters excluding division sign U+00F7. */
+			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch == 0x00FFU) {
+			/* Latin small letter y with diaeresis -> U+0178. */
+			up = 0x0178U;
+		} else if (((ch >= 0x0101U && ch <= 0x0137U && ch != 0x0131U) ||
+			    (ch >= 0x014BU && ch <= 0x0177U)) &&
+			   (ch & 1U) != 0U) {
+			/* Latin Extended-A odd lowercase letters excluding dotless i U+0131. */
+			up = (uint16_t)(ch - 1U);
+		} else if (((ch >= 0x013AU && ch <= 0x0148U) ||
+			    (ch >= 0x017AU && ch <= 0x017EU)) &&
+			   (ch & 1U) == 0U) {
+			/* Latin Extended-A even lowercase letters. */
+			up = (uint16_t)(ch - 1U);
+		} else if (ch >= 0x03B1U && ch <= 0x03C9U && ch != 0x03C2U) {
+			/* Greek lowercase letters excluding final sigma U+03C2. */
+			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch >= 0x0430U && ch <= 0x044FU) {
+			/* Basic Cyrillic lowercase letters. */
+			up = (uint16_t)(ch - 0x0020U);
+		} else if (ch >= 0x0450U && ch <= 0x045FU) {
+			/* Cyrillic extended lowercase letters U+0450..045F. */
+			up = (uint16_t)(ch - 0x0050U);
+		} else if (ch >= 0xFF41U && ch <= 0xFF5AU) {
+			/* Fullwidth Latin lowercase letters. */
+			up = (uint16_t)(ch - 0x0020U);
+		}
+		if (up != ch) {
+			utf16[i] = (uint8_t)(up & 0xFFU);
+			utf16[i + 1U] = (uint8_t)(up >> 8);
 		}
 	}
 }
@@ -438,6 +468,9 @@ rdp_ntlm_seal_message(
 
 	/* Reserves room for the 16-byte signature plus ciphertext up front. */
 	rdp_buf_clear(out);
+	error = rdp_buf_reserve(out, 16U + len);
+	if (error != RDP_OK)
+		return error;
 	error = rdp_buf_append_zeros(out, 16U + len);
 	if (error != RDP_OK)
 		return error;
@@ -491,10 +524,9 @@ rdp_ntlm_unseal_message(
 	const uint8_t *sig;
 	const uint8_t *ct;
 	size_t ct_len;
-	size_t i;
 	uint32_t sig_ver;
 	uint32_t sig_seq;
-	uint8_t diff;
+	int diff;
 	int error;
 
 	/* Validates arguments and verifies the signature header length, version, and sequence. */
@@ -510,9 +542,12 @@ rdp_ntlm_unseal_message(
 	if (sig_ver != 1U || sig_seq != seal->seq)
 		return RDP_ERR_PROTO;
 
-	/* Allocates exact plaintext room and decrypts the ciphertext payload. */
+	/* Allocates exact plaintext room up front so no growth leaves copies behind. */
 	rdp_buf_clear(plain);
 	if (ct_len > 0U) {
+		error = rdp_buf_reserve(plain, ct_len);
+		if (error != RDP_OK)
+			return error;
 		error = rdp_buf_append_zeros(plain, ct_len);
 		if (error != RDP_OK)
 			return error;
@@ -532,14 +567,16 @@ rdp_ntlm_unseal_message(
 		memcpy(enc_mac, mac, sizeof(enc_mac));
 	}
 
-	/* Verifies the 8-byte checksum against the signature header. */
-	diff = 0U;
-	for (i = 0U; i < 8U; i++)
-		diff |= (uint8_t)(enc_mac[i] ^ sig[4U + i]);
+	/* Verifies the 8-byte checksum in constant time and wipes plaintext on mismatch. */
+	diff = CRYPTO_memcmp(enc_mac, sig + 4U, sizeof(enc_mac));
 	OPENSSL_cleanse(mac, sizeof(mac));
 	OPENSSL_cleanse(enc_mac, sizeof(enc_mac));
-	if (diff != 0U)
+	if (diff != 0) {
+		if (plain->data != NULL)
+			OPENSSL_cleanse(plain->data, plain->cap);
+		rdp_buf_clear(plain);
 		return RDP_ERR_AUTH;
+	}
 
 	/* Advances the sequence number after verification succeeds. */
 	seal->seq++;
@@ -593,6 +630,54 @@ rdp_ntlm_read_secbuf(
 }
 
 /*
+ * Validates an NTLMSSP AV_PAIR list up to MsvAvEOL within 16 KiB and 64 pairs.
+ */
+int
+rdp_ntlm_validate_av_pairs(
+	const uint8_t *av,
+	size_t av_len,
+	size_t *out_consumed)
+{
+	size_t off;
+	size_t count;
+	uint16_t av_id;
+	uint16_t pair_len;
+
+	/* Rejects missing buffer or oversized list. */
+	if (av == NULL)
+		return RDP_ERR_INVAL;
+	if (av_len > RDP_NTLM_AV_MAX_BYTES)
+		return RDP_ERR_PROTO;
+
+	/* Walks pairs using subtraction bounds checks until MsvAvEOL. */
+	off = 0U;
+	count = 0U;
+	while (av_len - off >= 4U) {
+		av_id = (uint16_t)av[off] | ((uint16_t)av[off + 1U] << 8);
+		pair_len = (uint16_t)av[off + 2U] | ((uint16_t)av[off + 3U] << 8);
+		off += 4U;
+		if (av_len - off < (size_t)pair_len)
+			return RDP_ERR_PROTO;
+		off += (size_t)pair_len;
+		if (av_id == RDP_NTLM_AV_EOL) {
+			if (pair_len != 0U)
+				return RDP_ERR_PROTO;
+			if (out_consumed != NULL)
+				*out_consumed = off;
+
+			/* Succeeded: well-formed AV_PAIR list ending at MsvAvEOL. */
+			return RDP_OK;
+		}
+		count++;
+		if (count > RDP_NTLM_AV_MAX_COUNT)
+			return RDP_ERR_PROTO;
+	}
+
+	/* Missing MsvAvEOL terminator. */
+	return RDP_ERR_PROTO;
+}
+
+/*
  * Computes the 16-byte NTLM NT hash = MD4(UTF16LE(password)).
  */
 void
@@ -602,6 +687,7 @@ rdp_ntlm_nt_hash(
 {
 	struct rdp_buf u16;
 	size_t plen;
+	int rand_ok;
 	int error;
 
 	/* Reserves the full UTF-16LE upper bound at once so no growth leaves a copy behind. */
@@ -617,9 +703,11 @@ rdp_ntlm_nt_hash(
 			error = rdp_utf8_to_utf16le(&u16, password);
 	}
 
-	/* A password that is not valid UTF-8 yields an unmatchable random hash. */
+	/* A password that is not valid UTF-8 yields an unmatchable CSPRNG hash. */
 	if (error != RDP_OK) {
-		ntlm_fallback_random(out, 16U);
+		rand_ok = RAND_bytes(out, 16);
+		if (rand_ok != 1)
+			memset(out, 0, 16U);
 	} else {
 		rdp_md4(u16.data, u16.len, out);
 	}
@@ -904,43 +992,4 @@ md5_final(
 	/* Serializes the final digest in little-endian order. */
 	for (i = 0U; i < 4U; i++)
 		store32_le(out + i * 4U, c->st[i]);
-}
-
-/* Fills out with random bytes (replaced by RAND_bytes in the server hardening pass). */
-static void
-ntlm_fallback_random(
-	uint8_t *out,
-	size_t len)
-{
-#if !defined(_WIN32)
-	int fd;
-	size_t off;
-	ssize_t got;
-#endif
-	size_t i;
-	uint32_t v;
-
-#if !defined(_WIN32)
-	/* Reads from /dev/urandom when available. */
-	fd = open("/dev/urandom", O_RDONLY);
-	if (fd >= 0) {
-		off = 0U;
-		while (off < len) {
-			got = read(fd, out + off, len - off);
-			if (got <= 0)
-				break;
-			off += (size_t)got;
-		}
-		close(fd);
-		if (off == len)
-			return;
-	}
-#endif
-
-	/* Falls back to a time-seeded LCG when the OS source is unavailable. */
-	v = (uint32_t)time(NULL) ^ 0xA55AA55AU;
-	for (i = 0U; i < len; i++) {
-		v = v * 1664525U + 1013904223U;
-		out[i] = (uint8_t)(v >> 24);
-	}
 }
