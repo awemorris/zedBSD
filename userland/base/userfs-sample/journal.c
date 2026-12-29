@@ -16,7 +16,8 @@
  *
  * with the bytes of path and cache that could split a line written as %XX.
  * A line is written with one write and made durable before the change it
- * speaks of goes on.
+ * speaks of goes on.  Before a MODIFYING line the cache directory is made
+ * durable too, so that a line never outlives the name of its cache file.
  */
 
 #include <dirent.h>
@@ -33,6 +34,9 @@
 
 /* The name of the record in the cache directory. */
 #define JOURNAL_NAME			"journal"
+
+/* The characters of a cache file's name: the prefix and the six of mkstemp(). */
+#define JOURNAL_CACHE_LENGTH		(sizeof(JOURNAL_CACHE_PREFIX) - 1U + 6U)
 
 /* The bytes of a component of a path, without its NUL. */
 #define JOURNAL_COMPONENT_MAX		255U
@@ -52,6 +56,7 @@
 /* An open record. */
 struct journal {
 	int descriptor;
+	int directory;			/* the cache directory */
 };
 
 static char *journal_join(const char *directory, const char *name);
@@ -115,7 +120,6 @@ journal_open(
 	char *path;
 	size_t length;
 	size_t whole;
-	int directory;
 	int error;
 
 	*result = NULL;
@@ -145,13 +149,11 @@ journal_open(
 	}
 
 	/* The record's name is made durable with it. */
-	directory = -1;
+	journal->directory = -1;
 	if (error == 0) {
-		directory = open(cache_directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-		if (directory < 0 || fsync(directory) != 0 || fsync(journal->descriptor) != 0)
+		journal->directory = open(cache_directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (journal->directory < 0 || fsync(journal->directory) != 0 || fsync(journal->descriptor) != 0)
 			error = errno;
-		if (directory >= 0)
-			(void)close(directory);
 	}
 	if (error != 0) {
 		journal_close(journal);
@@ -172,6 +174,8 @@ journal_close(
 		return;
 
 	(void)close(journal->descriptor);
+	if (journal->directory >= 0)
+		(void)close(journal->directory);
 	free(journal);
 }
 
@@ -207,9 +211,13 @@ journal_append(
 	}
 	used += (size_t)written;
 
-	/* A line that could not be written whole is taken back. */
+	/* A change is recorded only once its cache file's name is durable. */
 	error = 0;
-	if (fstat(journal->descriptor, &status) != 0)
+	if (record->modifying != 0 && fsync(journal->directory) != 0)
+		error = errno;
+
+	/* A line that could not be written whole is taken back. */
+	if (error == 0 && fstat(journal->descriptor, &status) != 0)
 		error = errno;
 	if (error == 0) {
 		error = journal_write_all(journal->descriptor, line, used);
@@ -1021,7 +1029,8 @@ journal_sweep(
 		entry = readdir(stream);
 		if (entry == NULL)
 			break;
-		if (strncmp(entry->d_name, JOURNAL_CACHE_PREFIX, sizeof(JOURNAL_CACHE_PREFIX) - 1U) != 0)
+		if (strlen(entry->d_name) != JOURNAL_CACHE_LENGTH ||
+		    strncmp(entry->d_name, JOURNAL_CACHE_PREFIX, sizeof(JOURNAL_CACHE_PREFIX) - 1U) != 0)
 			continue;
 		for (i = 0U; i < count; i++) {
 			if (strcmp(records[i].cache, entry->d_name) == 0)

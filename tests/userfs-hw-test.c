@@ -764,14 +764,14 @@ record_case(
 	write_file(join(source, "a.txt"), (const unsigned char *)"old-a", 5U);
 	CHECK_EQ(mkdir(join(source, "d"), 0755), 0);
 	write_file(join(source, "d/b c.txt"), (const unsigned char *)"old-b", 5U);
-	write_file(join(cache, "c-1"), (const unsigned char *)"new-a", 5U);
-	write_file(join(cache, "c-2"), (const unsigned char *)"x", 1U);
-	write_file(join(cache, "c-3"), (const unsigned char *)"new-b", 5U);
+	write_file(join(cache, "c-000001"), (const unsigned char *)"new-a", 5U);
+	write_file(join(cache, "c-000002"), (const unsigned char *)"x", 1U);
+	write_file(join(cache, "c-000003"), (const unsigned char *)"new-b", 5U);
 	CHECK_EQ(journal_open(cache, &journal), 0);
-	record_line(journal, "c-1", "a.txt", 1, boot);
-	record_line(journal, "c-2", "a.txt", 1, boot);
-	record_line(journal, "c-2", ".", 0, boot);
-	record_line(journal, "c-3", "d/b c.txt", 1, boot);
+	record_line(journal, "c-000001", "a.txt", 1, boot);
+	record_line(journal, "c-000002", "a.txt", 1, boot);
+	record_line(journal, "c-000002", ".", 0, boot);
+	record_line(journal, "c-000003", "d/b c.txt", 1, boot);
 	journal_close(journal);
 }
 
@@ -849,13 +849,13 @@ item_journal(
 	/* A line appended after a torn one stands alone. */
 	write_file(join(torn, "journal"), record, (size_t)size - 3U);
 	CHECK_EQ(journal_open(torn, &journal), 0);
-	record_line(journal, "c-9", "z", 1, boot_a);
+	record_line(journal, "c-000009", "z", 1, boot_a);
 	journal_close(journal);
 	CHECK_EQ(journal_read(torn, &records, &count), 0);
 	CHECK_EQ(count, 2U);
 	if (count == 2U) {
-		CHECK_EQ(strcmp(records[0].cache, "c-1"), 0);
-		CHECK_EQ(strcmp(records[1].cache, "c-9"), 0);
+		CHECK_EQ(strcmp(records[0].cache, "c-000001"), 0);
+		CHECK_EQ(strcmp(records[1].cache, "c-000009"), 0);
 	}
 	journal_records_free(records, count);
 
@@ -864,8 +864,8 @@ item_journal(
 	check_file(join(source, "a.txt"), (const unsigned char *)"new-a", 5U);
 	check_file(join(source, "d/b c.txt"), (const unsigned char *)"new-b", 5U);
 	CHECK(stat(join(source, "a.txt.recovered-1"), &status) != 0);
-	CHECK(stat(join(cache, "c-1"), &status) != 0);
-	CHECK(stat(join(cache, "c-2"), &status) != 0);
+	CHECK(stat(join(cache, "c-000001"), &status) != 0);
+	CHECK(stat(join(cache, "c-000002"), &status) != 0);
 
 	/* Another boot: the source stays, byte for byte, and the change lies beside it. */
 	record_case(area, boot_a, source, cache, sizeof(source));
@@ -874,9 +874,9 @@ item_journal(
 	check_file(join(source, "d/b c.txt"), (const unsigned char *)"old-b", 5U);
 	check_file(join(source, "a.txt.recovered-1"), (const unsigned char *)"new-a", 5U);
 	check_file(join(source, "d/b c.txt.recovered-1"), (const unsigned char *)"new-b", 5U);
-	write_file(join(cache, "c-4"), (const unsigned char *)"newer", 5U);
+	write_file(join(cache, "c-000004"), (const unsigned char *)"newer", 5U);
 	CHECK_EQ(journal_open(cache, &journal), 0);
-	record_line(journal, "c-4", "a.txt", 1, boot_a);
+	record_line(journal, "c-000004", "a.txt", 1, boot_a);
 	journal_close(journal);
 	CHECK_EQ(recover_case(source, cache, boot_b), 0U);
 	check_file(join(source, "a.txt"), (const unsigned char *)"old-a", 5U);
