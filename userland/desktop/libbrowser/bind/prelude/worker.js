@@ -5,14 +5,21 @@
   // ---- Worker (dedicated workers)
   // The owner and its worker talk over a hidden pair of message ports, each end with a sink of its own: a message is
   // [0, value], and a note of the embedder's says that the worker ended or failed.
+  // A worker's script comes through the window's own requests; its owner asks the embedder to start it once it is read.
   // The workers this window made that may still run, by the number the embedder gave each (the map keeps each while it runs).
   var workers = new SAFE_MAP();
+  // The URL class and its getters as they are before the page's scripts run.
+  var WORKER_URL = g.URL, WORKER_URL_HREF = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'href').get),
+      WORKER_URL_PROTOCOL = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(WORKER_URL.prototype, 'protocol').get);
+  // A worker's own global, when this window is one: its end of the pair.
+  var workerScopePort = null;
   function workerErrorEvent() { return new SAFE_EVENT('error', { __proto__: null, cancelable: true }); }
   // Lets go of a worker of this window: its end of the pair, and, when it may still run, the worker itself.
   function workerEnd(state, terminate) {
     if (state.ended) return;
     state.ended = true;
     if (state.port !== null) shut(state.port);
+    if (state.request !== 0) { native.cancel(state.request); state.request = 0; }
     if (terminate) native.workerTerminate(state.number);
     MAP_DELETE(workers, state.number);
   }
@@ -33,15 +40,76 @@
     if (transfer !== null && typeof transfer === 'object' && typeof transfer[Symbol.iterator] !== 'function') return transfer.transfer;
     return transfer;
   }
+  // One member of the options of a worker that must be one of a few words (undefined: the first).
+  function workerEnum(value, words, property, type) {
+    var i, text;
+    if (value === undefined) return words[0];
+    text = SAFE_STRING(value);
+    for (i = 0; i < words.length; i++)
+      if (words[i] === text) return text;
+    throw new SAFE_TYPE_ERROR("Failed to construct 'Worker': Failed to read the '" + property + "' property from 'WorkerOptions': The provided value '" +
+                              text + "' is not a valid enum value of type " + type + ".");
+  }
+  // The options of the constructor, read in the order of their names.
+  function workerOptions(options) {
+    var read = { __proto__: null, credentials: 'same-origin', name: '', type: 'classic' }, value;
+    if (options === undefined || options === null) return read;
+    if (typeof options !== 'object' && typeof options !== 'function')
+      throw new SAFE_TYPE_ERROR("Failed to construct 'Worker': The provided value is not of type 'WorkerOptions'.");
+    read.credentials = workerEnum(options.credentials, ['same-origin', 'omit', 'include'], 'credentials', 'RequestCredentials');
+    value = options.name;
+    if (value !== undefined) read.name = SAFE_STRING(value);
+    read.type = workerEnum(options.type, ['classic', 'module'], 'type', 'WorkerType');
+    return read;
+  }
+  // The script's address, against the document's base or a worker's location; one the window may not run is refused here.
+  function workerAddress(text) {
+    var href, protocol, record = null, own;
+    try {
+      href = WORKER_URL_HREF(new WORKER_URL(text, workerScopePort !== null ? g.location.href : g.document.baseURI));
+    } catch (e) {
+      throw new SAFE_DOM_EXCEPTION("Failed to construct 'Worker': '" + text + "' is not a valid URL.", 'SyntaxError');
+    }
+    protocol = WORKER_URL_PROTOCOL(new WORKER_URL(href));
+    // A blob: URL's bytes are read now, so that one revoked after the constructor still starts.
+    if (protocol === 'blob:') record = native.objectUrlRecord(href);
+    own = protocol === 'data:' || record !== null || native.ownsURL(protocol === 'blob:' ? STRING_SLICE(href, 5) : href);
+    if (!own)
+      throw new SAFE_DOM_EXCEPTION("Failed to construct 'Worker': Script at '" + href + "' cannot be accessed from origin '" + native.origin() + "'.", 'SecurityError');
+    return { __proto__: null, href: href, protocol: protocol, record: record };
+  }
+  // Lets go of a worker that could not be started and tells it by an error event.
+  function workerRefused(self, state) {
+    workerEnd(state, true);
+    EVENT_TARGET_DISPATCH(self, workerErrorEvent());
+  }
+  // Reads the script of a data:, http(s) or file: URL, then gives it to the worker.
+  function workerFetch(self, state, address) {
+    // The script comes through the page's own requests; an answer inside the call is looked at after the constructor.
+    var sync = true, early = null, id;
+    function done(error, status, finalUrl, lines, buffer) {
+      if (sync) { early = [error, status, finalUrl, buffer]; return; }
+      state.request = 0;
+      if (state.ended) return;
+      var url = address.protocol === 'data:' || !finalUrl ? address.href : finalUrl;
+      if (error !== 0 || (status !== 0 && (status < 200 || status > 299)) || !native.workerStart(state.number, url, buffer))
+        workerRefused(self, state);
+    }
+    id = native.send('GET', address.href, '', null, done, 'same-origin', 'same-origin', undefined, '', 'follow', 'default', undefined, undefined, false, false, undefined, false, true);
+    sync = false;
+    if (early === null) state.request = id;
+    else SET_TIMEOUT(function () { done(early[0], early[1], early[2], '', early[3]); }, 0);
+  }
   class Worker extends EventTarget {
     #state;
-    constructor(url) {
+    constructor(url, options = undefined) {
       if (arguments.length === 0)
         throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
+      // Everything that may throw comes before the worker is reserved, so that a throw leaves nothing behind.
+      var text = native.trustedString(url, SAFE_STRING(url), 'Worker constructor'), read = workerOptions(options), address = workerAddress(text);
       super();
-      // The address is read before the worker is reserved: a toString that throws leaves nothing behind.
-      var self = this, address = native.trustedString(url, SAFE_STRING(url), 'Worker constructor'), made = native.workerOpen(), state;
-      state = { number: 0, stay: 0, port: null, ended: made === null };
+      var self = this, made = native.workerOpen(), state;
+      state = { number: 0, stay: 0, port: null, request: 0, ended: made === null };
       this.#state = state;
       if (made === null) { workerFailed(this); return; }
       state.number = made[0];
@@ -57,10 +125,13 @@
       };
       portStart(state.port);
       MAP_SET(workers, state.number, this);
-      if (!native.workerStart(state.number, address)) {
+      // A module worker is not run yet, and a blob: URL of the window's own origin that names nothing fails.
+      if (read.type !== 'classic' || (address.protocol === 'blob:' && (address.record === null || !native.workerStart(state.number, address.href, address.record[0])))) {
         workerEnd(state, true);
         workerFailed(this);
+        return;
       }
+      if (address.protocol !== 'blob:') workerFetch(this, state, address);
     }
     postMessage(value, transfer = undefined) {
       var state = this.#state;
@@ -79,9 +150,8 @@
   ownHandler(Worker.prototype, 'error');
   tag(Worker, 'Worker');
   if (native.workerShown()) def(g, 'Worker', Worker);
-  // A worker's own global, when the embedder makes this window one: scope(end) takes its end of the pair and gives the
-  // global its postMessage and close; open() lets the messages be delivered, after the worker's script.
-  var workerScopePort = null;
+  // When the embedder makes this window a worker's global, scope(end) takes its end of the pair and gives the global its
+  // postMessage and close; open() lets the messages be delivered, after the worker's script.
   native.workerHooks({
     scope: function (id) {
       workerScopePort = portAdopt(id);

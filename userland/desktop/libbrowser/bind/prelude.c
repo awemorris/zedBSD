@@ -15516,6 +15516,17 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "ownsURL", 1, prelude_owns_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "ownsURL", vm_value_cell(function), JS_BUILTIN_METHOD);
+	/* The requests a dedicated worker's script is fetched with. */
+	if (status == 0)
+		status = js_builtin_function(realm, "send", 5, prelude_send, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "send", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "cancel", 1, prelude_cancel, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "cancel", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_object_url_net_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
