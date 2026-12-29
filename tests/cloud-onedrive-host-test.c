@@ -1073,14 +1073,16 @@ test_unknown_and_same_mark_other_bytes(void)
 	} while (again != 0);
 	cl_engine_set_line(NULL);
 
+	/* The folder turned out not to be empty: the change is dropped and it shows again. */
 	{
 		struct ol_change qch;
 
 		memset(&qch, 0, sizeof(qch));
-		CHECK(ol_queue_next(env.queue, NULL, seq - 1ULL, &qch) == 0);
-		CHECK(qch.seq == seq && qch.state == OL_CHANGE_BLOCKED);
-		ol_change_clear(&qch);
+		CHECK(ol_queue_next(env.queue, NULL, seq - 1ULL, &qch) == ENOENT);
 	}
+	cl_account_lock(env.acct);
+	CHECK(cl_tree_get(env.acct->tree, "UDIR", &seen) == 0);
+	cl_account_unlock(env.acct);
 
 	/* Caches all 3 twin A copies locally in cl_store, then replaces server files with twin B (same QuickXorHash, different mtime and bytes). */
 	for (p = 0U; p < 3U; p++) {

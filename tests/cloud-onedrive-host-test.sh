@@ -44,6 +44,8 @@ ASAN_FLAGS="$COMMON_FLAGS -fsanitize=address,undefined"
 "$CC" $ASAN_FLAGS -pthread \
 	"$ROOT/tests/cloud-onedrive-host-test.c" \
 	"$CLOUD/onedrive.c" \
+	"$CLOUD/onedrive-write.c" \
+	"$CLOUD/upload.c" \
 	"$CLOUD/account.c" \
 	"$CLOUD/engine.c" \
 	"$CLOUD/store.c" \
