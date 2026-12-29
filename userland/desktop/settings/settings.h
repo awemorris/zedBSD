@@ -594,6 +594,36 @@ struct se_storage {
 #define SE_CLOUD_LINE_PLAIN	1
 #define SE_CLOUD_LINE_BAD	2
 
+/* The most accounts whose copies are left behind that the page shows, and the most bytes of the names of copies made. */
+#define SE_CLOUD_ORPHANS	8U
+#define SE_CLOUD_KEPT		512U
+
+/* The most bytes of a "leave the copy" token of an account's directory. */
+#define SE_CLOUD_TOKEN		65U
+
+/* What a removal under way takes away: an account, one use of it, or copies no account uses any more. */
+enum se_cloud_leave_mode {
+	SE_CLOUD_LEAVE_REMOVE,
+	SE_CLOUD_LEAVE_OFF,
+	SE_CLOUD_LEAVE_ERASE
+};
+
+/* Where a removal under way is (cloud-leave.c). */
+enum se_cloud_leave_state {
+	SE_CLOUD_LEAVE_NONE,
+	SE_CLOUD_LEAVE_CHECK,
+	SE_CLOUD_LEAVE_CHOOSE,
+	SE_CLOUD_LEAVE_HOLD,
+	SE_CLOUD_LEAVE_RECOUNT,
+	SE_CLOUD_LEAVE_KEEP,
+	SE_CLOUD_LEAVE_FORGET,
+	SE_CLOUD_LEAVE_ACCOUNT,
+	SE_CLOUD_LEAVE_VERIFY,
+	SE_CLOUD_LEAVE_STAY,
+	SE_CLOUD_LEAVE_FAILED,
+	SE_CLOUD_LEAVE_DONE
+};
+
 /* Where the list of the online accounts is. */
 enum se_cloud_listing {
 	SE_CLOUD_NOT_OPENED,
@@ -692,6 +722,63 @@ struct se_cloud_sync {
 };
 
 /*
+ * What one sync daemon answered about the items of an account that have not
+ * reached the service: its error (0: none), how far it counted, the "leave
+ * the copy" token it read, and how many items can be copied, how many are
+ * lost, and the bytes of the copies.
+ */
+struct se_cloud_count {
+	int error;
+	int64_t through;
+	char stay[SE_CLOUD_TOKEN];
+	uint64_t copy;
+	uint64_t lost;
+	uint64_t bytes;
+};
+
+/*
+ * A removal under way (cloud-leave.c): where it is, what it takes away, the
+ * daemons asked (bits by use) and the use turned off (0: the account), the
+ * account, the answers awaited, what each daemon counted, what the popup
+ * last showed, what the user chose, the daemons holding and marked, the
+ * names of the copies made, when to give up or ask again, and the request
+ * of the account service awaited.
+ */
+struct se_cloud_leave {
+	unsigned state;
+	unsigned mode;
+	unsigned parts;
+	unsigned use;
+	unsigned service;
+	char id[SE_CLOUD_ID];
+	char address[SE_CLOUD_ADDRESS];
+	unsigned waiting;
+	uint32_t request[SE_CLOUD_KINDS];
+	struct se_cloud_count counts[SE_CLOUD_KINDS];
+	uint64_t shown_copy;
+	uint64_t shown_lost;
+	int with_copy;
+	int copied;
+	int after_busy;
+	int leaving;
+	unsigned held;
+	unsigned forgot;
+	char kept[SE_CLOUD_KEPT];
+	uint64_t deadline;
+	uint64_t busy_until;
+	uint64_t retry;
+	uint64_t alarm;
+	uint32_t accounts;
+};
+
+/* Copies of an account that is no longer listed: its identity, its address as its directory records it, and the daemons that keep copies. */
+struct se_cloud_orphan {
+	char id[SE_CLOUD_ID];
+	char address[SE_CLOUD_ADDRESS];
+	unsigned parts;
+};
+
+/*
  * The Cloud page's online accounts (cloud.c): the connection (opened when
  * the page is first shown, NULL before and where it cannot be), the
  * accounts listed, the services that can be added (bits 1 << service), the
@@ -708,6 +795,9 @@ struct se_cloud {
 	struct se_cloud_popup popup;
 	int focus;
 	struct se_cloud_sync sync;
+	struct se_cloud_leave leave;
+	struct se_cloud_orphan orphans[SE_CLOUD_ORPHANS];
+	unsigned orphan_count;
 };
 
 struct se_sharing {
@@ -1029,7 +1119,8 @@ struct se_users {
 
 /* The most bytes of a step's texts, each cut at a character when longer. */
 #define SE_DIALOG_TITLE_BYTES	320
-#define SE_DIALOG_BODY_BYTES	1024
+#define SE_DIALOG_BODY_BYTES	4096
+#define SE_DIALOG_NOTE_BYTES	512
 #define SE_DIALOG_ERROR_BYTES	512
 #define SE_DIALOG_SHOWN_BYTES	1024
 #define SE_DIALOG_BUTTON_BYTES	64
@@ -1040,7 +1131,8 @@ enum se_dialog_action {
 	SE_DIALOG_LINK,
 	SE_DIALOG_IDLE,
 	SE_DIALOG_OTHER,
-	SE_DIALOG_ALARM
+	SE_DIALOG_ALARM,
+	SE_DIALOG_CHOICE
 };
 struct se_dialog {
 	int open;
@@ -1070,6 +1162,10 @@ struct se_dialog {
 	int final;
 	char busy_text[SE_MESSAGE];
 	char cancel[SE_DIALOG_BUTTON_BYTES];
+	char choice[SE_DIALOG_BUTTON_BYTES];
+	char note[SE_DIALOG_NOTE_BYTES];
+	int deliberate;
+	int button_focus;
 	int apart;
 	uint64_t alarm_ms;
 	uint64_t input_ms;
@@ -1858,6 +1954,7 @@ int se_row_value_left(int x, int width);
 void se_mark_draw(struct kl_canvas *canvas, int x, int y, unsigned pixels, float opacity);
 void se_toggle_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int on, int enabled, int index);
 int se_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int primary, int enabled, int index);
+void se_wide_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, const char *label, unsigned flags, int enabled, int index);
 void se_icon_button_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, enum kl_icon icon, int index);
 int se_button_width(struct se_app *app, const char *label);
 void se_dot_draw(struct kl_canvas *canvas, float cx, float cy, kl_color color);
@@ -1921,6 +2018,18 @@ void se_cloud_dialog_more(struct se_app *app, unsigned index, unsigned uses);
 void se_cloud_dialog_answer(struct se_app *app, const struct kl_online_answer *answer);
 void se_cloud_dialog_lost(struct se_app *app);
 void se_cloud_dialog_end(struct se_app *app);
+void se_cloud_dialog_vendor_text(unsigned service, char *text, size_t size);
+const char *se_cloud_sync_kind(unsigned part);
+const char *se_cloud_use_name(unsigned part);
+int se_cloud_sync_ask(struct se_app *app, unsigned part, unsigned op, const char *json, uint32_t *request);
+unsigned se_cloud_leave_found(const char *id);
+void se_cloud_leave_begin(struct se_app *app, unsigned mode, const char *id, const char *address, unsigned service, unsigned parts, unsigned use);
+int se_cloud_leave_reply(struct se_app *app, unsigned part, uint32_t request, const char *json);
+int se_cloud_leave_online(struct se_app *app, const struct kl_online_answer *answer);
+void se_cloud_leave_lost(struct se_app *app);
+void se_cloud_leave_refresh(struct se_app *app);
+void se_cloud_leave_end(struct se_app *app);
+unsigned se_cloud_leave_copies(const struct se_app *app, const struct se_cloud_account *account);
 void se_sharing_press(struct se_app *app, int index);
 int se_languages_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_languages_display_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int base_index);
@@ -2157,6 +2266,8 @@ void se_dialog_show(struct se_app *app, const char *text);
 void se_dialog_switch(struct se_app *app, const char *label, const char *note, int on);
 int se_dialog_switched(const struct se_app *app, unsigned index);
 void se_dialog_apart(struct se_app *app, const char *word);
+void se_dialog_choice(struct se_app *app, const char *word, const char *note);
+void se_dialog_deliberate(struct se_app *app);
 void se_dialog_alarm(struct se_app *app, uint64_t at);
 void se_dialog_draw(struct se_app *app, struct kl_canvas *canvas);
 int se_dialog_press(struct se_app *app, int index);

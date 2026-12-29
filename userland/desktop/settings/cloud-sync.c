@@ -22,6 +22,7 @@
 #include <keiland/keiland.h>
 #include <keiland/keiland_online_account.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -390,6 +391,8 @@ se_cloud_sync_poll(
 	int changed;
 	int stored;
 	int taken;
+	int heard;
+	int consumed;
 
 	/* Nothing followed. */
 	sync = &app->cloud.sync;
@@ -397,10 +400,13 @@ se_cloud_sync_poll(
 		return;
 
 	/* Each daemon's status, and the store changes the page has no use for. */
+	heard = 0;
 	for (slot = 0U; slot < sync->count; slot++) {
 		changed = ol_watch_get(sync->watch, slot, &sync->status[sync->parts[slot]]);
-		if (changed != 0)
+		if (changed != 0) {
 			app->dirty = 1;
+			heard = 1;
+		}
 		for (;;) {
 			stored = ol_watch_store_changed(sync->watch, slot, account);
 			if (stored == 0)
@@ -408,15 +414,67 @@ se_cloud_sync_poll(
 		}
 	}
 
-	/* Each answer to a request of the page. */
+	/* What the statuses say of copies left behind, and of a copy being made. */
+	if (heard != 0)
+		se_cloud_leave_refresh(app);
+
+	/* Each answer: a removal's, else a button's of the page. */
 	for (;;) {
 		json = NULL;
 		taken = ol_watch_answer(sync->watch, &kind, &request, &json);
 		if (taken == 0)
 			break;
-		cloud_sync_answer(app, request, json);
+		consumed = se_cloud_leave_reply(app, sync->parts[kind], request, json);
+		if (consumed == 0)
+			cloud_sync_answer(app, request, json);
 		free(json);
 	}
+}
+
+/*
+ * Gives the name of one use's daemon: of its socket and of the directory it
+ * keeps.
+ */
+const char *
+se_cloud_sync_kind(
+	unsigned part)
+{
+	/* The uses in their bits' order. */
+	return cloud_kinds[part];
+}
+
+/*
+ * Sends a removal's request to one use's daemon; returns 0 and the request's
+ * number, or ENOTCONN when the daemon is not installed or not followed, or
+ * another error of sending.  The answer goes to se_cloud_leave_reply.
+ */
+int
+se_cloud_sync_ask(
+	struct se_app *app,
+	unsigned part,
+	unsigned op,
+	const char *json,
+	uint32_t *request)
+{
+	struct se_cloud_sync *sync;
+	unsigned slot;
+	int error;
+
+	/* The daemon's slot in the watcher. */
+	sync = &app->cloud.sync;
+	if (sync->watch == NULL)
+		return ENOTCONN;
+	for (slot = 0U; slot < sync->count; slot++) {
+		if (sync->parts[slot] == part)
+			break;
+	}
+	if (slot == sync->count)
+		return ENOTCONN;
+
+	/* Sent; the daemon answers later. */
+	error = ol_watch_send(sync->watch, slot, op, json, request);
+	se_log("CLOUD sync leave op=%u daemon=%u error=%d", op, part, error);
+	return error;
 }
 
 /*

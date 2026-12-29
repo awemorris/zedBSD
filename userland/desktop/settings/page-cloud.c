@@ -50,9 +50,11 @@
 #define CLOUD_PART_PAUSE	6
 #define CLOUD_ADD_FIRST		300
 #define CLOUD_MAIL		310
+#define CLOUD_ORPHAN_FIRST	400
+#define CLOUD_ERASE_FIRST	500
 
 /* The most controls the page has. */
-#define CLOUD_CONTROLS		(SE_CLOUD_ACCOUNTS * 7U + 5U)
+#define CLOUD_CONTROLS		(SE_CLOUD_ACCOUNTS * 10U + 5U + SE_CLOUD_ORPHANS)
 
 /* The uses a switch stands for (bits 0 to 2). */
 #define CLOUD_USES		3U
@@ -137,6 +139,12 @@ static int cloud_sync_room(int width);
 static void cloud_sync_buttons(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int top, int width);
 static int cloud_sync_buttons_height(struct se_app *app, const struct se_cloud_account *account, int width);
 static const char *cloud_pause_words(const struct se_app *app, const struct se_cloud_account *account);
+static int cloud_note_height(struct se_app *app, const struct se_cloud_account *account, int width);
+static void cloud_note(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int top, int width);
+static int cloud_copies_height(struct se_app *app, const struct se_cloud_account *account, int width);
+static void cloud_copies(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int top, int width);
+static int cloud_orphan_card(struct se_app *app, struct kl_canvas *canvas, unsigned at, int x, int top, int width);
+static void cloud_erase(struct se_app *app, unsigned account, unsigned part);
 static int cloud_add_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int cloud_choose_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static void cloud_choose_row(struct se_app *app, struct kl_canvas *canvas, unsigned service, int x, int top, int width, int height);
@@ -148,7 +156,6 @@ static void cloud_tile(struct se_app *app, struct kl_canvas *canvas, unsigned se
 static int cloud_lines(struct se_app *app, struct kl_canvas *canvas, const char *text, int x, int top, int width, kl_color color);
 static void cloud_badge(struct se_app *app, struct kl_canvas *canvas, unsigned service, int x, int y, int side);
 static void cloud_ring(struct se_app *app, struct kl_canvas *canvas, int index, int x, int y, int width, int height, float radius);
-static const char *cloud_use_name(unsigned part);
 static const char *cloud_use_words(const struct se_cloud_account *account, unsigned part);
 static unsigned cloud_controls(const struct se_app *app, int *controls);
 static int cloud_focus_step(struct se_app *app, int direction);
@@ -167,6 +174,7 @@ se_cloud_draw(
 	int width)
 {
 	const struct se_cloud *cloud;
+	unsigned orphan;
 	int bottom;
 
 	/* The connection and the sync daemons, from the first time the page is shown. */
@@ -192,6 +200,12 @@ se_cloud_draw(
 	bottom = top;
 	if (cloud->count != 0U) {
 		bottom = cloud_accounts_card(app, canvas, x, bottom, width, kl_tr("Accounts"));
+		bottom += CLOUD_GAP;
+	}
+
+	/* The copies of accounts no longer listed, a card each. */
+	for (orphan = 0U; orphan < cloud->orphan_count; orphan++) {
+		bottom = cloud_orphan_card(app, canvas, orphan, x, bottom, width);
 		bottom += CLOUD_GAP;
 	}
 	bottom = cloud_add_card(app, canvas, x, bottom, width);
@@ -240,11 +254,30 @@ se_cloud_press(
 	unsigned account;
 	unsigned part;
 	unsigned service;
+	unsigned orphan;
+	unsigned parts;
 	int addable;
 
 	/* The link to Mail. */
 	if (index == CLOUD_MAIL) {
 		cloud_mail(app);
+		return;
+	}
+
+	/* The copy of an account no longer listed. */
+	if (index >= CLOUD_ORPHAN_FIRST && index < CLOUD_ORPHAN_FIRST + (int)app->cloud.orphan_count) {
+		orphan = (unsigned)(index - CLOUD_ORPHAN_FIRST);
+		parts = se_cloud_leave_found(app->cloud.orphans[orphan].id);
+		if (parts != 0U)
+			se_cloud_leave_begin(app, SE_CLOUD_LEAVE_ERASE, app->cloud.orphans[orphan].id, app->cloud.orphans[orphan].address, 0U, parts, 0U);
+		return;
+	}
+
+	/* The copy of a use of an account that is off. */
+	if (index >= CLOUD_ERASE_FIRST && index < CLOUD_ERASE_FIRST + (int)(app->cloud.count * CLOUD_USES)) {
+		account = (unsigned)(index - CLOUD_ERASE_FIRST) / CLOUD_USES;
+		part = (unsigned)(index - CLOUD_ERASE_FIRST) % CLOUD_USES;
+		cloud_erase(app, account, part);
 		return;
 	}
 
@@ -508,10 +541,14 @@ cloud_account(
 		y += CLOUD_LINE;
 	}
 
-	/* The switches, then how the syncing of the uses goes. */
+	/* The switches and what turning one off does, how the syncing goes, and the copies of uses that are off. */
 	cloud_switches(app, canvas, index, left, y, width);
 	y += cloud_switches_height(app, account, width);
+	cloud_note(app, canvas, index, left, y, width);
+	y += cloud_note_height(app, account, width);
 	cloud_sync(app, canvas, index, left, y, width);
+	y += cloud_sync_height(app, account, width);
+	cloud_copies(app, canvas, index, left, y, width);
 
 	/* Why the last change did not happen. */
 	if (account->note == 0U)
@@ -532,7 +569,9 @@ cloud_account_height(
 {
 	int height;
 	int switches;
+	int note;
 	int sync;
+	int copies;
 	int wraps;
 
 	/* The address and the state. */
@@ -543,8 +582,10 @@ cloud_account_height(
 
 	/* The switches, and how the syncing goes. */
 	switches = cloud_switches_height(app, account, width);
+	note = cloud_note_height(app, account, width);
 	sync = cloud_sync_height(app, account, width);
-	height += switches + sync;
+	copies = cloud_copies_height(app, account, width);
+	height += switches + note + sync + copies;
 
 	/* A note, and the block's end. */
 	if (account->note != 0U)
@@ -708,7 +749,7 @@ cloud_switches(
 	for (part = 0U; part < CLOUD_USES; part++) {
 		if ((account->offered & (1U << part)) == 0U)
 			continue;
-		name = cloud_use_name(part);
+		name = se_cloud_use_name(part);
 		label = kl_text_width(app->text, name, strlen(name), CLOUD_TEXT_SMALL, 0);
 		if (label > widest)
 			widest = label;
@@ -874,7 +915,7 @@ cloud_sync(
 		ink = SE_COLOR_TEXT_SECONDARY;
 		if (kind == SE_CLOUD_LINE_BAD)
 			ink = SE_COLOR_BAD;
-		name = cloud_use_name(part);
+		name = se_cloud_use_name(part);
 		(void)kl_text_draw(app->text, canvas, left, y + line.ascent, name, strlen(name), CLOUD_TEXT_SMALL, 0, SE_COLOR_TEXT_FAINT);
 		if (narrow != 0)
 			y += CLOUD_LINE;
@@ -907,7 +948,7 @@ cloud_sync_name_width(
 		shown = cloud_sync_shown(app, account, part);
 		if (shown == 0)
 			continue;
-		name = cloud_use_name(part);
+		name = se_cloud_use_name(part);
 		label = kl_text_width(app->text, name, strlen(name), CLOUD_TEXT_SMALL, 0);
 		if (label > widest)
 			widest = label;
@@ -1073,6 +1114,211 @@ cloud_pause_words(
 	if (paused != 0)
 		return kl_tr("Start Syncing");
 	return kl_tr("Stop Syncing");
+}
+
+/*
+ * Reports how tall the words that turning a use off erases its copy are; 0
+ * when no daemon keeps one for the account.
+ */
+static int
+cloud_note_height(
+	struct se_app *app,
+	const struct se_cloud_account *account,
+	int width)
+{
+	const char *words;
+	int room;
+	int lines;
+
+	/* Only where a daemon of a use turned on is installed. */
+	if (app->welcome != 0 || account->state == KL_ONLINE_SIGN_IN)
+		return 0;
+	if ((account->uses & app->cloud.sync.installed) == 0U)
+		return 0;
+
+	/* The words, wrapped. */
+	words = kl_tr("Turning one off erases its copy on this computer.");
+	room = cloud_sync_room(width);
+	lines = cloud_lines(app, NULL, words, 0, 0, room, 0U);
+	return lines * CLOUD_LINE + 4;
+}
+
+/* Draws the words that turning a use off erases its copy, from a top edge. */
+static void
+cloud_note(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	unsigned index,
+	int x,
+	int top,
+	int width)
+{
+	const struct se_cloud_account *account;
+	const char *words;
+	int height;
+	int narrow;
+	int room;
+	int left;
+
+	/* Only when it is said. */
+	account = &app->cloud.accounts[index];
+	height = cloud_note_height(app, account, width);
+	if (height == 0)
+		return;
+
+	/* In the switches' column, or across a narrow card. */
+	words = kl_tr("Turning one off erases its copy on this computer.");
+	room = cloud_sync_room(width);
+	narrow = cloud_sync_narrow(width);
+	left = x;
+	if (narrow != 0)
+		left = x - (CLOUD_TEXT_LEFT - CLOUD_PAD);
+	(void)cloud_lines(app, canvas, words, left, top, room, SE_COLOR_TEXT_FAINT);
+}
+
+/* Reports how tall the rows of the copies of uses that are off are. */
+static int
+cloud_copies_height(
+	struct se_app *app,
+	const struct se_cloud_account *account,
+	int width)
+{
+	unsigned copies;
+	unsigned part;
+	int height;
+
+	/* The Welcome shows none. */
+	(void)width;
+	if (app->welcome != 0)
+		return 0;
+
+	/* A line and a button for each use with a copy. */
+	copies = se_cloud_leave_copies(app, account);
+	height = 0;
+	for (part = 0U; part < CLOUD_USES; part++) {
+		if ((copies & (1U << part)) != 0U)
+			height += CLOUD_LINE + 4 + CLOUD_BUTTON_HEIGHT + CLOUD_SYNC_END;
+	}
+	return height;
+}
+
+/* Draws the rows of the copies of uses that are off, each with its Erase the Copy. */
+static void
+cloud_copies(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	unsigned index,
+	int x,
+	int top,
+	int width)
+{
+	const struct se_cloud_account *account;
+	struct kl_text_line line;
+	const char *name;
+	const char *words;
+	const char *button;
+	char text[CLOUD_SYNC_TEXT];
+	unsigned copies;
+	unsigned part;
+	int narrow;
+	int left;
+	int first;
+	int button_width;
+	int y;
+
+	/* The account and what is left of it. */
+	if (app->welcome != 0)
+		return;
+	account = &app->cloud.accounts[index];
+	copies = se_cloud_leave_copies(app, account);
+	if (copies == 0U)
+		return;
+	first = CLOUD_ERASE_FIRST + (int)(index * CLOUD_USES);
+	narrow = cloud_sync_narrow(width);
+	left = x;
+	if (narrow != 0)
+		left = x - (CLOUD_TEXT_LEFT - CLOUD_PAD);
+	kl_text_metrics(app->text, CLOUD_TEXT_SMALL, &line);
+	words = kl_tr("A copy is still on this computer.");
+	button = kl_tr("Erase the Copy");
+	button_width = se_button_width(app, button);
+
+	/* Each use: its name and the words, then the button. */
+	y = top;
+	for (part = 0U; part < CLOUD_USES; part++) {
+		if ((copies & (1U << part)) == 0U)
+			continue;
+		name = se_cloud_use_name(part);
+		(void)snprintf(text, sizeof(text), "%s \xc2\xb7 %s", name, words);
+		(void)kl_text_draw_fit(app->text, canvas, left, y + line.ascent, text, CLOUD_TEXT_SMALL, 0, cloud_sync_room(width), SE_COLOR_TEXT_SECONDARY);
+		y += CLOUD_LINE + 4;
+		cloud_ring(app, canvas, first + (int)part, left, y, button_width, CLOUD_BUTTON_HEIGHT, 8.0f);
+		(void)se_button_draw(app, canvas, left, y, button, 0, 1, first + (int)part);
+		y += CLOUD_BUTTON_HEIGHT + CLOUD_SYNC_END;
+	}
+}
+
+/* Draws the card of the copy of an account no longer listed; returns the edge below it. */
+static int
+cloud_orphan_card(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	unsigned at,
+	int x,
+	int top,
+	int width)
+{
+	const struct se_cloud_orphan *orphan;
+	const char *title;
+	const char *words;
+	const char *button;
+	int button_width;
+	int index;
+	int height;
+	int lines;
+	int room;
+	int y;
+
+	/* The card: the address, the words and the button. */
+	orphan = &app->cloud.orphans[at];
+	title = orphan->address;
+	if (title[0] == '\0')
+		title = kl_tr("an account not in the list");
+	words = kl_tr("This account is not in the list. Add the same account again to go on with it.");
+	room = width - 2 * CLOUD_PAD;
+	lines = cloud_lines(app, NULL, words, 0, 0, room, 0U);
+	height = CLOUD_TITLE + lines * CLOUD_LINE + 8 + CLOUD_BUTTON_HEIGHT + CLOUD_PAD;
+	y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
+	(void)cloud_lines(app, canvas, words, x + CLOUD_PAD + 2, y - 4, room, SE_COLOR_TEXT_SECONDARY);
+	y += lines * CLOUD_LINE + 4;
+
+	/* Erase the Copy. */
+	button = kl_tr("Erase the Copy");
+	button_width = se_button_width(app, button);
+	index = CLOUD_ORPHAN_FIRST + (int)at;
+	cloud_ring(app, canvas, index, x + CLOUD_PAD, y, button_width, CLOUD_BUTTON_HEIGHT, 8.0f);
+	(void)se_button_draw(app, canvas, x + CLOUD_PAD, y, button, 0, 1, index);
+
+	/* The edge below the card. */
+	return top + height;
+}
+
+/* Starts erasing the copy of a use of an account that is off. */
+static void
+cloud_erase(
+	struct se_app *app,
+	unsigned account,
+	unsigned part)
+{
+	const struct se_cloud_account *listed;
+	unsigned parts;
+
+	/* The daemon's directory, when it is still there. */
+	listed = &app->cloud.accounts[account];
+	parts = se_cloud_leave_found(listed->id) & (1U << part);
+	if (parts == 0U)
+		return;
+	se_cloud_leave_begin(app, SE_CLOUD_LEAVE_ERASE, listed->id, listed->address, listed->service, parts, 1U << part);
 }
 
 /* Draws the card of the services that can be added; returns the edge below it. */
@@ -1540,8 +1786,8 @@ se_cloud_service_name(
 }
 
 /* Gives the name of a use (bit 0, 1 or 2). */
-static const char *
-cloud_use_name(
+const char *
+se_cloud_use_name(
 	unsigned part)
 {
 	/* The uses in their bits' order. */
@@ -1571,7 +1817,7 @@ cloud_use_words(
 		return kl_tr("Storage is not available");
 
 	/* The use's name. */
-	name = cloud_use_name(part);
+	name = se_cloud_use_name(part);
 	return name;
 }
 
@@ -1587,6 +1833,7 @@ cloud_controls(
 	unsigned index;
 	unsigned part;
 	unsigned service;
+	unsigned copies;
 	int addable;
 	int first;
 	int shown;
@@ -1612,7 +1859,12 @@ cloud_controls(
 				controls[count++] = first + (int)part;
 		}
 
-		/* The sync buttons that can be pressed, when the card has them. */
+		/* The copies of uses that are off, then the sync buttons that can be pressed. */
+		copies = se_cloud_leave_copies(app, account);
+		for (part = 0U; part < CLOUD_USES && app->welcome == 0; part++) {
+			if ((copies & (1U << part)) != 0U)
+				controls[count++] = CLOUD_ERASE_FIRST + (int)(index * CLOUD_USES + part);
+		}
 		shown = 0;
 		for (part = 0U; part < CLOUD_USES; part++)
 			shown |= cloud_sync_shown(app, account, part);
@@ -1626,6 +1878,10 @@ cloud_controls(
 			controls[count++] = first + CLOUD_PART_SYNC;
 		controls[count++] = first + CLOUD_PART_PAUSE;
 	}
+
+	/* The copies of accounts no longer listed (not in the Welcome). */
+	for (index = 0U; index < cloud->orphan_count && app->welcome == 0; index++)
+		controls[count++] = CLOUD_ORPHAN_FIRST + (int)index;
 
 	/* The services that can be added, and Mail (not in the Welcome). */
 	for (service = KL_ONLINE_SERVICE_MICROSOFT_WORK; service <= KL_ONLINE_SERVICE_APPLE; service++) {

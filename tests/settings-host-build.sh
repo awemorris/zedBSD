@@ -80,7 +80,7 @@ compile pic "$base" \
 se_flags="-O1 -g -std=gnu89 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-format-truncation -D_GNU_SOURCE -I$out/include -I$src -I. ${EXTRA_CFLAGS:-}"
 for file in $src/*.c; do
 	case $(basename "$file") in
-	main.c|window.c|present.c|menu.c|titlebar.c|glass.c|network.c|cloud-sync-none.c) continue ;;
+	main.c|window.c|present.c|menu.c|titlebar.c|glass.c|network.c|cloud-sync-none.c|cloud-leave-none.c) continue ;;
 	esac
 	compile se "$se_flags" "$file"
 done

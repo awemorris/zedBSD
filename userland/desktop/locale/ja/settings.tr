@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	ディスプ�
 msg	Languages	言語
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	入力方式と表示の言語。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1496
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1804
 msg	Storage	ストレージ
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	ディスクとフォルダの使用量、ゴミ箱。
@@ -173,9 +173,9 @@ msg	Yellow	黄
 msg	Green	緑
 # userland/desktop/locale/settings.keys:93
 msg	Graphite	グラファイト
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/cloud.c:413
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud-sync.c:265
 msg	Mail	メール
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud.c:415
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:513, userland/desktop/settings/cloud-sync.c:267
 msg	Calendar	カレンダー
 # userland/desktop/locale/settings.keys:97
 msg	Phone	電話
@@ -339,167 +339,239 @@ msg	A folder cannot be created in this location.	この場所にフォルダを�
 msg	Check Settings.	Settings で確かめてください。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
-# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+# userland/desktop/settings/cloud-dialog.c:262, userland/desktop/settings/cloud-dialog.c:1122, userland/desktop/settings/cloud-dialog.c:1271
 msg	The account could not be removed.	アカウントを削除できませんでした。
-# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+# userland/desktop/settings/cloud-dialog.c:505, userland/desktop/settings/cloud-dialog.c:1142
 msg	Sign in with a browser	ブラウザでサインイン
-# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:275
+# userland/desktop/settings/cloud-dialog.c:507, userland/desktop/settings/cloud-dialog.c:1144, userland/desktop/settings/welcome.c:275
 msg	Next	次へ
-# userland/desktop/settings/cloud-dialog.c:508
+# userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	このコンピュータで使う物を選んでください。選んだ物の許可だけを求めます。
-# userland/desktop/settings/cloud-dialog.c:606
+# userland/desktop/settings/cloud-dialog.c:607
 msg	You are done in the browser. Close this page and go back to Settings.	ブラウザでの操作は終わりました。このページを閉じて、設定に戻ってください。
-# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	ブラウザでサインインしてください
-# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:602, userland/desktop/settings/page-display.c:279
+# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:657, userland/desktop/settings/dialog.c:1048
 msg	Cancel	キャンセル
-# userland/desktop/settings/cloud-dialog.c:621
+# userland/desktop/settings/cloud-dialog.c:622
 msg	Getting ready...	準備しています...
-# userland/desktop/settings/cloud-dialog.c:637
+# userland/desktop/settings/cloud-dialog.c:638
 msg	Open the browser again	ブラウザを開き直す
-# userland/desktop/settings/cloud-dialog.c:641
+# userland/desktop/settings/cloud-dialog.c:642
 msg	Ask an administrator	管理者に頼む
-# userland/desktop/settings/cloud-dialog.c:658
+# userland/desktop/settings/cloud-dialog.c:659
 msg	The browser is open. This window goes on by itself when you have signed in.	ブラウザを開きました。サインインが終わると、この画面は自動で進みます。
-# userland/desktop/settings/cloud-dialog.c:660
+# userland/desktop/settings/cloud-dialog.c:661
 msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	ブラウザに「管理者の承認が必要」と出た時は、「管理者に頼む」を押してください。
-# userland/desktop/settings/cloud-dialog.c:665
+# userland/desktop/settings/cloud-dialog.c:666
 plural	{1} minute left	{1} minutes left	残り {1} 分
-# userland/desktop/settings/cloud-dialog.c:720
+# userland/desktop/settings/cloud-dialog.c:721
 msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	お使いの組織では、メールやカレンダー、ファイルを使うアプリケーションに管理者の承認が必要です。
-# userland/desktop/settings/cloud-dialog.c:723
+# userland/desktop/settings/cloud-dialog.c:724
 msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	次のリンクを管理者に送り、承認された後でもう一度サインインしてください。承認は組織の全員に効きます。承認の後にブラウザが「localhost に接続できません」と出す事がありますが、承認は済んでいます。
-# userland/desktop/settings/cloud-dialog.c:724
+# userland/desktop/settings/cloud-dialog.c:725
 msg	An administrator has to approve this	組織の管理者の承認が必要です
-# userland/desktop/settings/cloud-dialog.c:724
+# userland/desktop/settings/cloud-dialog.c:725
 msg	Sign in again	もう一度サインイン
-# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
+# userland/desktop/settings/cloud-dialog.c:726, userland/desktop/settings/cloud-dialog.c:764, userland/desktop/settings/cloud-dialog.c:862
 msg	Close	閉じる
-# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+# userland/desktop/settings/cloud-dialog.c:732, userland/desktop/settings/cloud-dialog.c:1375
 msg	Copy the link	リンクをコピー
-# userland/desktop/settings/cloud-dialog.c:756
+# userland/desktop/settings/cloud-dialog.c:757
 msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	組織でこのアプリケーションの利用が割り当てられていません。管理者に割り当てを頼んでください。
-# userland/desktop/settings/cloud-dialog.c:759
+# userland/desktop/settings/cloud-dialog.c:760
 msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	組織のアクセスの決まり（管理された機器だけを許す、など）により、このコンピュータからのサインインが断られました。
-# userland/desktop/settings/cloud-dialog.c:761
+# userland/desktop/settings/cloud-dialog.c:762
 msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	パスワードの間違いではありません。このコンピュータの側では変えられないので、管理者に下の番号を伝えて相談してください。
-# userland/desktop/settings/cloud-dialog.c:763
+# userland/desktop/settings/cloud-dialog.c:764
 msg	Your organization does not allow this sign-in	組織の方針でサインインできません
-# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+# userland/desktop/settings/cloud-dialog.c:775, userland/desktop/settings/cloud-dialog.c:1379
 msg	Copy the code	番号をコピー
-# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:1203, userland/desktop/settings/page-cloud.c:1207
+# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1511, userland/desktop/settings/page-cloud.c:1515
 msg	Add	追加
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:469, userland/desktop/settings/page-cloud.c:472
+# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:509, userland/desktop/settings/page-cloud.c:512
 msg	Sign in	サインイン
-# userland/desktop/settings/cloud-dialog.c:793
+# userland/desktop/settings/cloud-dialog.c:794
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	account.apple.com で作った「App 用パスワード」を入れてください。Apple Account のパスワードは使えません。
-# userland/desktop/settings/cloud-dialog.c:796
-msg	iCloud Mail address	iCloud メールのアドレス
 # userland/desktop/settings/cloud-dialog.c:797
+msg	iCloud Mail address	iCloud メールのアドレス
+# userland/desktop/settings/cloud-dialog.c:798
 msg	App-specific password	App 用パスワード
-# userland/desktop/settings/cloud-dialog.c:801
+# userland/desktop/settings/cloud-dialog.c:802
 msg	Open the page that explains how	作り方のページを開く
-# userland/desktop/settings/cloud-dialog.c:837
+# userland/desktop/settings/cloud-dialog.c:838
 msg	Checking the account...	アカウントを確かめています...
-# userland/desktop/settings/cloud-dialog.c:857
+# userland/desktop/settings/cloud-dialog.c:858
 msg	Try again	もう一度
-# userland/desktop/settings/cloud-dialog.c:881
+# userland/desktop/settings/cloud-dialog.c:882
 msg	The sign-in could not be completed.	サインインできませんでした。
-# userland/desktop/settings/cloud-dialog.c:884
+# userland/desktop/settings/cloud-dialog.c:885
 msg	You did not allow the access, so the account was not added.	許可されなかったので、アカウントは追加されませんでした。
-# userland/desktop/settings/cloud-dialog.c:889
+# userland/desktop/settings/cloud-dialog.c:890
 msg	You signed in with another account. Sign in as {1}.	別のアカウントでサインインしました。{1} でサインインしてください。
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:1323
+# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1631
 msg	This version is not set up for {1}.	このバージョンは {1} に対応する設定がありません。
-# userland/desktop/settings/cloud-dialog.c:896
+# userland/desktop/settings/cloud-dialog.c:897
 msg	The sign-in was not finished in time.	時間内にサインインが終わりませんでした。
-# userland/desktop/settings/cloud-dialog.c:899
+# userland/desktop/settings/cloud-dialog.c:900
 msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	{1} に接続できません。ネットワークの接続と、時計が合っているかを確かめてください。
-# userland/desktop/settings/cloud-dialog.c:902
+# userland/desktop/settings/cloud-dialog.c:903
 msg	{1} is having trouble. Try again later.	{1} の側で問題が起きています。しばらくしてからもう一度お試しください。
-# userland/desktop/settings/cloud-dialog.c:905
+# userland/desktop/settings/cloud-dialog.c:906
 msg	The account is no longer there.	このアカウントはもうありません。
-# userland/desktop/settings/cloud-dialog.c:908
+# userland/desktop/settings/cloud-dialog.c:909
 msg	There is no room for another account.	これ以上アカウントを追加できません。
-# userland/desktop/settings/cloud-dialog.c:911
+# userland/desktop/settings/cloud-dialog.c:912
 msg	The sign-in was cancelled.	サインインは取り消されました。
-# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+# userland/desktop/settings/cloud-dialog.c:971, userland/desktop/settings/cloud-dialog.c:1075, userland/desktop/settings/cloud-leave.c:739
 msg	Remove Account	アカウントを削除
-# userland/desktop/settings/cloud-dialog.c:973
+# userland/desktop/settings/cloud-dialog.c:974
 msg	Open {1}'s page	{1} のページを開く
-# userland/desktop/settings/cloud-dialog.c:997
+# userland/desktop/settings/cloud-dialog.c:998
 msg	Used for	使う内容
-# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+# userland/desktop/settings/cloud-dialog.c:1007, userland/desktop/settings/cloud-dialog.c:1090
 msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	削除すると、このコンピュータからサインインの情報を消します。{1} 側の許可は、{1} のページで取り消せます。
-# userland/desktop/settings/cloud-dialog.c:1033
+# userland/desktop/settings/cloud-dialog.c:1034
 msg	Not checked yet	まだ確かめていません
-# userland/desktop/settings/cloud-dialog.c:1043
+# userland/desktop/settings/cloud-dialog.c:1044
 msg	Last checked: today at {1}	最後に確かめた時刻: 今日 {1}
-# userland/desktop/settings/cloud-dialog.c:1049
+# userland/desktop/settings/cloud-dialog.c:1050
 msg	Last checked: {1}	最後に確かめた時刻: {1}
-# userland/desktop/settings/cloud-dialog.c:1065
+# userland/desktop/settings/cloud-dialog.c:1073, userland/desktop/settings/cloud-leave.c:1566
 msg	Remove {1}?	{1} を削除しますか?
-# userland/desktop/settings/cloud-dialog.c:1093
+# userland/desktop/settings/cloud-dialog.c:1128, userland/desktop/settings/cloud-leave.c:1113, userland/desktop/settings/cloud-leave.c:1184
 msg	Removing the account...	アカウントを削除しています...
-# userland/desktop/settings/cloud-dialog.c:1110
+# userland/desktop/settings/cloud-dialog.c:1145
 msg	Permission in the browser is needed	ブラウザでの許可が要ります
-# userland/desktop/settings/cloud-dialog.c:1111
+# userland/desktop/settings/cloud-dialog.c:1146
 msg	To turn this on, sign in again in the browser and allow it.	これをオンにするには、ブラウザでもう一度サインインして許可してください。
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:180
+# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:195
 msg	Reading the accounts...	アカウントを読み込んでいます...
-# userland/desktop/settings/cloud-dialog.c:1172
+# userland/desktop/settings/cloud-dialog.c:1207
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	アドレスかパスワードが受け付けられませんでした。Apple Account のパスワードではなく、App 用パスワードを入れてください。
-# userland/desktop/settings/cloud-dialog.c:1311
+# userland/desktop/settings/cloud-dialog.c:1346
 msg	The browser could not be started.	ブラウザを起動できませんでした。
-# userland/desktop/settings/cloud-dialog.c:1329
+# userland/desktop/settings/cloud-dialog.c:1364
 msg	Copied.	コピーしました。
-# userland/desktop/settings/cloud-dialog.c:1423
+# userland/desktop/settings/cloud-dialog.c:1458
 msg	Reading, writing and sending mail	メールの読み書きと送信
-# userland/desktop/settings/cloud-dialog.c:1425
+# userland/desktop/settings/cloud-dialog.c:1460
 msg	Reading and changing calendars	カレンダーの読み書き
-# userland/desktop/settings/cloud-dialog.c:1426
+# userland/desktop/settings/cloud-dialog.c:1461
 msg	Reading and changing files	ファイルの読み書き
-# userland/desktop/settings/cloud-dialog.c:1436
+# userland/desktop/settings/cloud-dialog.c:1471
 msg	Mail was not allowed, so it is off.	メールは許可されなかったので、オフにしました。
-# userland/desktop/settings/cloud-dialog.c:1438
+# userland/desktop/settings/cloud-dialog.c:1473
 msg	Calendar was not allowed, so it is off.	カレンダーは許可されなかったので、オフにしました。
-# userland/desktop/settings/cloud-dialog.c:1439
+# userland/desktop/settings/cloud-dialog.c:1474
 msg	Storage was not allowed, so it is off.	ストレージは許可されなかったので、オフにしました。
-# userland/desktop/settings/cloud.c:377
+# userland/desktop/settings/cloud-leave.c:271, userland/desktop/settings/cloud-leave.c:318
+msg	The result could not be confirmed.	結果を確かめられませんでした。
+# userland/desktop/settings/cloud-leave.c:409, userland/desktop/settings/cloud-leave.c:1010
+msg	Copying... {1} / {2}	コピーしています… {1} / {2}
+# userland/desktop/settings/cloud-leave.c:593, userland/desktop/settings/cloud-leave.c:869, userland/desktop/settings/cloud-leave.c:1598
+msg	The sync program does not answer, so items that have not reached the service cannot be checked. Nothing was changed.	同期のプログラムが答えないため、まだ届いていない物を確かめられません。何も変えていません。
+# userland/desktop/settings/cloud-leave.c:643, userland/desktop/settings/cloud-leave.c:860
+msg	Checking...	確かめています…
+# userland/desktop/settings/cloud-leave.c:741
+msg	Copy and Remove	コピーして削除
+# userland/desktop/settings/cloud-leave.c:743
+msg	Turn Off	オフにする
+# userland/desktop/settings/cloud-leave.c:745
+msg	Copy and Turn Off	コピーしてオフにする
+# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1243, userland/desktop/settings/page-cloud.c:1296
+msg	Erase the Copy	写しを消す
+# userland/desktop/settings/cloud-leave.c:750
+msg	Copy and Erase	コピーして消す
+# userland/desktop/settings/cloud-leave.c:761
+plural	Without a copy, {1} item is lost. This cannot be undone.	Without a copy, {1} items are lost. This cannot be undone.	コピーしないと、{1} 件が失われます。元に戻せません。
+# userland/desktop/settings/cloud-leave.c:763
+msg	They are kept in a local folder and are not sent.	ローカルフォルダに残します。送信はされません。
+# userland/desktop/settings/cloud-leave.c:767
+msg	Remove Without Copying	コピーせずに削除
+# userland/desktop/settings/cloud-leave.c:769
+msg	Turn Off Without Copying	コピーせずにオフにする
+# userland/desktop/settings/cloud-leave.c:771
+msg	Erase Without Copying	コピーせずに消す
+# userland/desktop/settings/cloud-leave.c:802
+msg	The copies of mail, events and files on this computer are erased. What is stored at the service stays there.	メール・予定・ファイルの手元の写しは、このコンピューターから消えます。サービスの側の物は消えません。
+# userland/desktop/settings/cloud-leave.c:809
+plural	{1} item ({2}) has not reached the service yet.	{1} items ({2}) have not reached the service yet.	まだサービスに届いていない物が {1} 件（{2}）あります。
+# userland/desktop/settings/cloud-leave.c:818
+plural	{1} draft or message waiting to be sent	{1} drafts and messages waiting to be sent	下書きと送信待ち {1} 件
+# userland/desktop/settings/cloud-leave.c:820
+plural	{1} event	{1} events	予定 {1} 件
+# userland/desktop/settings/cloud-leave.c:822
+plural	{1} file	{1} files	ファイル {1} 件
+# userland/desktop/settings/cloud-leave.c:832
+plural	{1} change such as read marks, moves and deletions cannot be copied and will be lost.	{1} changes such as read marks, moves and deletions cannot be copied and will be lost.	既読・移動・削除などの変更 {1} 件は、コピーできず失われます。
+# userland/desktop/settings/cloud-leave.c:1020, userland/desktop/settings/cloud-leave.c:1054
+msg	The items could not be copied. Nothing was changed.	コピーできませんでした。何も変えていません。
+# userland/desktop/settings/cloud-leave.c:1052
+msg	There is not enough space for the copy. Nothing was changed.	コピーする空きが足りません。何も変えていません。
+# userland/desktop/settings/cloud-leave.c:1057
+msg	The copy in {1} remains.	{1} のコピーは残っています。
+# userland/desktop/settings/cloud-leave.c:1115, userland/desktop/settings/cloud-leave.c:1200
+msg	Turning off...	オフにしています…
+# userland/desktop/settings/cloud-leave.c:1117
+msg	Erasing the copy...	写しを消しています…
+# userland/desktop/settings/cloud-leave.c:1271, userland/desktop/settings/cloud-leave.c:1593
+msg	This computer cannot save, so the account cannot be removed. Free some space. Nothing was changed.	このコンピューターに保存できないため、取り除けません。空きを作ってください。何も変えていません。
+# userland/desktop/settings/cloud-leave.c:1319
+msg	Copied to: {1}	コピーしました: {1}
+# userland/desktop/settings/cloud-leave.c:1324
+msg	The copy stays. You can erase it on this page.	写しは残っています。この頁から消せます。
+# userland/desktop/settings/cloud-leave.c:1354
+msg	Try Again	もう一度
+# userland/desktop/settings/cloud-leave.c:1361
+msg	Remove and Leave the Copy	写しを残したまま削除
+# userland/desktop/settings/cloud-leave.c:1363
+msg	Turn Off and Leave the Copy	写しを残したままオフにする
+# userland/desktop/settings/cloud-leave.c:1364
+msg	Nothing is erased. You can erase the copy later on this page.	何も消えません。残った写しは、後でこの頁から消せます。
+# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1286
+msg	an account not in the list	一覧にないアカウント
+# userland/desktop/settings/cloud-leave.c:1559
+msg	Turn off {2} for {1}?	{1} の{2}をオフにしますか？
+# userland/desktop/settings/cloud-leave.c:1563
+msg	Erase the copy of {1}?	{1} の写しを消しますか？
+# userland/desktop/settings/cloud-leave.c:1580
+msg	Some files are in use. Close them and try again. Nothing was changed.	使っているファイルがあります。閉じてからもう一度試してください。何も変えていません。
+# userland/desktop/settings/cloud-sync.c:229
 msg	Syncing is not running	同期は動いていません
-# userland/desktop/settings/cloud.c:392
+# userland/desktop/settings/cloud-sync.c:244
 msg	Getting ready to remove	取り除く用意をしています
-# userland/desktop/settings/cloud.c:402, userland/desktop/settings/page-display.c:1019
+# userland/desktop/settings/cloud-sync.c:254, userland/desktop/settings/page-display.c:1019
 msg	Off	オフ
-# userland/desktop/settings/cloud.c:406
+# userland/desktop/settings/cloud-sync.c:258
 plural	Off · {1} change kept	Off · {1} changes kept	オフ・{1} 件の変更をためています
-# userland/desktop/settings/cloud.c:417
+# userland/desktop/settings/cloud-sync.c:269
 msg	Files	ファイル
-# userland/desktop/settings/cloud.c:418
+# userland/desktop/settings/cloud-sync.c:270
 plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	{1} 件の変更を反映できませんでした。{2} を開いて確かめてください
-# userland/desktop/settings/cloud.c:428
+# userland/desktop/settings/cloud-sync.c:280
 msg	This cannot be used with this account.	このアカウントでは使えません
-# userland/desktop/settings/cloud.c:437
+# userland/desktop/settings/cloud-sync.c:289
 msg	The service is out of storage.	サービスの容量がいっぱいです
-# userland/desktop/settings/cloud.c:444
+# userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	手元の記録が傷んでいたため、取り直しています
-# userland/desktop/settings/cloud.c:456
+# userland/desktop/settings/cloud-sync.c:308
 msg	It cannot be saved on this computer. Check the free space.	このコンピューターに保存できません（容量を確かめてください）
-# userland/desktop/settings/cloud.c:477
+# userland/desktop/settings/cloud-sync.c:329
 msg	Offline	オフライン
-# userland/desktop/settings/cloud.c:482
+# userland/desktop/settings/cloud-sync.c:334
 msg	Offline (last synced {1})	オフライン（最後の同期 {1}）
-# userland/desktop/settings/cloud.c:500
+# userland/desktop/settings/cloud-sync.c:352
 msg	Syncing ({1} of {2})	同期しています（{1} / {2}）
-# userland/desktop/settings/cloud.c:504
+# userland/desktop/settings/cloud-sync.c:356
 plural	Sending {1} change	Sending {1} changes	{1} 件を送信中
-# userland/desktop/settings/cloud.c:509
+# userland/desktop/settings/cloud-sync.c:361
 msg	Syncing	同期しています
-# userland/desktop/settings/cloud.c:515
+# userland/desktop/settings/cloud-sync.c:367
 msg	Not synced yet	まだ同期していません
-# userland/desktop/settings/cloud.c:519
+# userland/desktop/settings/cloud-sync.c:371
 msg	Last synced {1}	最後の同期 {1}
-# userland/desktop/settings/dialog.c:616, userland/desktop/settings/dialog.c:617, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/dialog.c:672, userland/desktop/settings/dialog.c:673, userland/desktop/settings/page-licenses.c:893
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	{1} に接続中...
@@ -653,59 +725,65 @@ msg	Messages not connected	メッセージ未接続
 msg	Used as phone (messages while you are signed in here)	電話として使用中 (サインイン中のメッセージ)
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	電話として使用中 (未接続)
-# userland/desktop/settings/page-cloud.c:172
-msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
-# userland/desktop/settings/page-cloud.c:176
-msg	The accounts cannot be read.	アカウントを読み取れません。
 # userland/desktop/settings/page-cloud.c:187
+msg	This version cannot use online accounts.	このバージョンでは外部アカウントを使えません。
+# userland/desktop/settings/page-cloud.c:191
+msg	The accounts cannot be read.	アカウントを読み取れません。
+# userland/desktop/settings/page-cloud.c:202
 msg	Accounts	アカウント
-# userland/desktop/settings/page-cloud.c:214
+# userland/desktop/settings/page-cloud.c:235
 msg	Added accounts	追加したアカウント
-# userland/desktop/settings/page-cloud.c:461, userland/desktop/settings/page-cloud.c:464, userland/desktop/settings/page-cloud.c:625
+# userland/desktop/settings/page-cloud.c:501, userland/desktop/settings/page-cloud.c:504, userland/desktop/settings/page-cloud.c:673
 msg	Details	詳細
-# userland/desktop/settings/page-cloud.c:500, userland/desktop/settings/page-cloud.c:580
+# userland/desktop/settings/page-cloud.c:540, userland/desktop/settings/page-cloud.c:628
 msg	Sign in again. Syncing has stopped.	もう一度サインインが必要です。同期は止まっています。
-# userland/desktop/settings/page-cloud.c:512, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:556, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	変更できませんでした。
-# userland/desktop/settings/page-cloud.c:514
+# userland/desktop/settings/page-cloud.c:558
 msg	The service cannot be reached.	サービスに接続できません。
-# userland/desktop/settings/page-cloud.c:928, userland/desktop/settings/page-cloud.c:977
+# userland/desktop/settings/page-cloud.c:1030, userland/desktop/settings/page-cloud.c:1080
 msg	Sync Now	今すぐ同期
-# userland/desktop/settings/page-cloud.c:950, userland/desktop/settings/page-cloud.c:991
+# userland/desktop/settings/page-cloud.c:1052, userland/desktop/settings/page-cloud.c:1094
 msg	It could not be done.	できませんでした
-# userland/desktop/settings/page-cloud.c:1012
+# userland/desktop/settings/page-cloud.c:1115
 msg	Start Syncing	同期を始める
-# userland/desktop/settings/page-cloud.c:1013
+# userland/desktop/settings/page-cloud.c:1116
 msg	Stop Syncing	同期を止める
-# userland/desktop/settings/page-cloud.c:1064, userland/desktop/settings/page-cloud.c:1126
+# userland/desktop/settings/page-cloud.c:1140, userland/desktop/settings/page-cloud.c:1170
+msg	Turning one off erases its copy on this computer.	オフにすると、このコンピューターの写しを消します。
+# userland/desktop/settings/page-cloud.c:1242
+msg	A copy is still on this computer.	写しが残っています。
+# userland/desktop/settings/page-cloud.c:1287
+msg	This account is not in the list. Add the same account again to go on with it.	このアカウントは一覧にありません。同じアカウントを追加すると、続きから使えます。
+# userland/desktop/settings/page-cloud.c:1372, userland/desktop/settings/page-cloud.c:1434
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft と Google はブラウザでサインインします。パスワードはこのコンピュータに残りません。
-# userland/desktop/settings/page-cloud.c:1067
+# userland/desktop/settings/page-cloud.c:1375
 msg	Add account	アカウントを追加
-# userland/desktop/settings/page-cloud.c:1085
+# userland/desktop/settings/page-cloud.c:1393
 msg	Open Mail	Mail を開く
-# userland/desktop/settings/page-cloud.c:1087
+# userland/desktop/settings/page-cloud.c:1395
 msg	Other mail (IMAP) is added in Mail.	ほかのメール（IMAP）は Mail で追加します。
-# userland/desktop/settings/page-cloud.c:1137
+# userland/desktop/settings/page-cloud.c:1445
 msg	Choose a service	サービスを選ぶ
-# userland/desktop/settings/page-cloud.c:1222
+# userland/desktop/settings/page-cloud.c:1530
 msg	iCloud Mail and Calendar (with an app-specific password)	iCloud メール、カレンダー（App 用パスワードを使います）
-# userland/desktop/settings/page-cloud.c:1330
+# userland/desktop/settings/page-cloud.c:1638
 msg	Work or school account	会社や学校のアカウント
-# userland/desktop/settings/page-cloud.c:1332
+# userland/desktop/settings/page-cloud.c:1640
 msg	Personal Microsoft account	個人の Microsoft アカウント
-# userland/desktop/settings/page-cloud.c:1334
+# userland/desktop/settings/page-cloud.c:1642
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google カレンダー、Google ドライブ
-# userland/desktop/settings/page-cloud.c:1340
+# userland/desktop/settings/page-cloud.c:1648
 msg	iCloud Mail and Calendar	iCloud メール、カレンダー
-# userland/desktop/settings/page-cloud.c:1465
+# userland/desktop/settings/page-cloud.c:1773
 msg	Microsoft 365 · Exchange Online	Microsoft 365・Exchange Online
-# userland/desktop/settings/page-cloud.c:1467
+# userland/desktop/settings/page-cloud.c:1775
 msg	Outlook.com · OneDrive	Outlook.com・OneDrive
-# userland/desktop/settings/page-cloud.c:1469
+# userland/desktop/settings/page-cloud.c:1777
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1471
+# userland/desktop/settings/page-cloud.c:1779
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1509
+# userland/desktop/settings/page-cloud.c:1817
 msg	Storage is not available	ストレージは使えません
 # userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	時間帯を変更しました。これから起動するプログラムに反映されます。

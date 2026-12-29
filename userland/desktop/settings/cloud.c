@@ -113,8 +113,9 @@ void
 se_cloud_close(
 	struct se_app *app)
 {
-	/* A sign-in that waits is given up. */
+	/* A sign-in that waits is given up, and a removal under way. */
 	se_cloud_dialog_end(app);
+	se_cloud_leave_end(app);
 
 	/* The daemons' watcher ends here, before the application it wakes. */
 	se_cloud_sync_close(app);
@@ -140,6 +141,7 @@ se_cloud_set_use(
 	struct se_cloud *cloud;
 	struct se_cloud_account *account;
 	unsigned uses;
+	unsigned parts;
 	int error;
 
 	/* An account of the list, with a connection to ask. */
@@ -151,6 +153,15 @@ se_cloud_set_use(
 	account = &cloud->accounts[index];
 	if (account->request != 0U || (account->offered & use) == 0U)
 		return;
+
+	/* A use turned off whose daemon keeps a copy is asked about first. */
+	if ((account->uses & use) != 0U) {
+		parts = se_cloud_leave_found(account->id) & use;
+		if (parts != 0U) {
+			se_cloud_leave_begin(app, SE_CLOUD_LEAVE_OFF, account->id, account->address, account->service, parts, use);
+			return;
+		}
+	}
 
 	/* The uses with that one turned over. */
 	uses = account->uses ^ use;
@@ -258,19 +269,27 @@ cloud_apply(
 	const struct kl_online_answer *answer)
 {
 	struct se_cloud *cloud;
+	int taken;
 
 	/* By its kind. */
 	cloud = &app->cloud;
 	switch (answer->kind) {
 	case KL_ONLINE_ANSWER_ACCOUNTS:
-		if (answer->request == cloud->list_request)
+		if (answer->request == cloud->list_request) {
 			cloud_take_list(cloud, answer);
-		se_cloud_dialog_answer(app, answer);
+			se_cloud_leave_refresh(app);
+		}
+		taken = se_cloud_leave_online(app, answer);
+		if (taken == 0)
+			se_cloud_dialog_answer(app, answer);
 		break;
 	case KL_ONLINE_ANSWER_OPEN:
 		se_cloud_dialog_answer(app, answer);
 		break;
 	case KL_ONLINE_ANSWER_END:
+		taken = se_cloud_leave_online(app, answer);
+		if (taken != 0)
+			break;
 		cloud_end(app, answer);
 		se_cloud_dialog_answer(app, answer);
 		break;
@@ -280,6 +299,7 @@ cloud_apply(
 	case KL_ONLINE_ANSWER_LOST:
 		cloud_lost(cloud);
 		se_cloud_dialog_lost(app);
+		se_cloud_leave_lost(app);
 		break;
 	default:
 		break;

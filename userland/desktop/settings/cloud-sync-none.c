@@ -13,6 +13,8 @@
 
 #include "settings.h"
 
+#include <errno.h>
+
 /*
  * Follows nothing: there is no daemon to ask.
  */
@@ -118,4 +120,25 @@ se_cloud_sync_line(
 	if (size != 0U)
 		text[0] = '\0';
 	return SE_CLOUD_LINE_NONE;
+}
+
+/*
+ * Sends nothing: there is no daemon here.
+ */
+int
+se_cloud_sync_ask(
+	struct se_app *app,
+	unsigned part,
+	unsigned op,
+	const char *json,
+	uint32_t *request)
+{
+	(void)app;
+	(void)part;
+	(void)op;
+	(void)json;
+	(void)request;
+
+	/* Not connected. */
+	return ENOTCONN;
 }

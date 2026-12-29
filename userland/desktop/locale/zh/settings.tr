@@ -47,7 +47,7 @@ msg	Arrange the displays and set their resolution and brightness.	排列显示�
 msg	Languages	语言
 # userland/desktop/locale/settings.keys:26
 msg	The input method and the display language.	输入法和显示语言。
-# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:522, userland/desktop/settings/page-cloud.c:1496
+# userland/desktop/locale/settings.keys:27, userland/desktop/settings/cloud-dialog.c:523, userland/desktop/settings/page-cloud.c:1804
 msg	Storage	存储
 # userland/desktop/locale/settings.keys:28
 msg	How the disks and folders are used, and the Trash.	磁盘和文件夹的使用情况及废纸篓。
@@ -173,9 +173,9 @@ msg	Yellow	黄色
 msg	Green	绿色
 # userland/desktop/locale/settings.keys:93
 msg	Graphite	石墨色
-# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:511, userland/desktop/settings/cloud.c:413
+# userland/desktop/locale/settings.keys:95, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud-sync.c:265
 msg	Mail	邮件
-# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:512, userland/desktop/settings/cloud.c:415
+# userland/desktop/locale/settings.keys:96, userland/desktop/settings/cloud-dialog.c:513, userland/desktop/settings/cloud-sync.c:267
 msg	Calendar	日历
 # userland/desktop/locale/settings.keys:97
 msg	Phone	电话
@@ -339,167 +339,239 @@ msg	A folder cannot be created in this location.	无法在此位置创建文件�
 msg	Check Settings.	请在“设置”中检查。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	文件过多，仅显示其中一部分。
-# userland/desktop/settings/cloud-dialog.c:261, userland/desktop/settings/cloud-dialog.c:1087, userland/desktop/settings/cloud-dialog.c:1236
+# userland/desktop/settings/cloud-dialog.c:262, userland/desktop/settings/cloud-dialog.c:1122, userland/desktop/settings/cloud-dialog.c:1271
 msg	The account could not be removed.	无法删除账户。
-# userland/desktop/settings/cloud-dialog.c:504, userland/desktop/settings/cloud-dialog.c:1107
+# userland/desktop/settings/cloud-dialog.c:505, userland/desktop/settings/cloud-dialog.c:1142
 msg	Sign in with a browser	在浏览器中登录
-# userland/desktop/settings/cloud-dialog.c:506, userland/desktop/settings/cloud-dialog.c:1109, userland/desktop/settings/welcome.c:275
+# userland/desktop/settings/cloud-dialog.c:507, userland/desktop/settings/cloud-dialog.c:1144, userland/desktop/settings/welcome.c:275
 msg	Next	下一步
-# userland/desktop/settings/cloud-dialog.c:508
+# userland/desktop/settings/cloud-dialog.c:509
 msg	Choose what to use on this computer. Only the permissions for the chosen things are asked for.	选择要在这台计算机上使用的内容。只会请求所选内容的权限。
-# userland/desktop/settings/cloud-dialog.c:606
+# userland/desktop/settings/cloud-dialog.c:607
 msg	You are done in the browser. Close this page and go back to Settings.	浏览器中的操作已完成。请关闭此页面并返回设置。
-# userland/desktop/settings/cloud-dialog.c:619, userland/desktop/settings/cloud-dialog.c:637
+# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/cloud-dialog.c:638
 msg	Sign in with the browser	请在浏览器中登录
-# userland/desktop/settings/cloud-dialog.c:620, userland/desktop/settings/dialog.c:602, userland/desktop/settings/page-display.c:279
+# userland/desktop/settings/cloud-dialog.c:621, userland/desktop/settings/dialog.c:657, userland/desktop/settings/dialog.c:1048
 msg	Cancel	取消
-# userland/desktop/settings/cloud-dialog.c:621
+# userland/desktop/settings/cloud-dialog.c:622
 msg	Getting ready...	正在准备...
-# userland/desktop/settings/cloud-dialog.c:637
+# userland/desktop/settings/cloud-dialog.c:638
 msg	Open the browser again	重新打开浏览器
-# userland/desktop/settings/cloud-dialog.c:641
+# userland/desktop/settings/cloud-dialog.c:642
 msg	Ask an administrator	请求管理员
-# userland/desktop/settings/cloud-dialog.c:658
+# userland/desktop/settings/cloud-dialog.c:659
 msg	The browser is open. This window goes on by itself when you have signed in.	浏览器已打开。登录完成后，此窗口会自动继续。
-# userland/desktop/settings/cloud-dialog.c:660
+# userland/desktop/settings/cloud-dialog.c:661
 msg	If the browser says that you need an administrator's approval, press "Ask an administrator".	如果浏览器提示需要管理员批准，请按“请求管理员”。
-# userland/desktop/settings/cloud-dialog.c:665
+# userland/desktop/settings/cloud-dialog.c:666
 plural	{1} minute left	{1} minutes left	还剩 {1} 分钟
-# userland/desktop/settings/cloud-dialog.c:720
+# userland/desktop/settings/cloud-dialog.c:721
 msg	Your organization asks for an administrator's approval before an application may use mail, calendars or files.	你的组织要求应用在使用邮件、日历或文件之前获得管理员批准。
-# userland/desktop/settings/cloud-dialog.c:723
+# userland/desktop/settings/cloud-dialog.c:724
 msg	Send this link to your administrator, and sign in again after they have approved. The approval is for everyone in the organization. The browser may say that it cannot connect to localhost afterwards; the approval is done all the same.	将此链接发送给管理员，获批后再次登录。批准对组织内所有人有效。之后浏览器可能提示无法连接到 localhost，但批准已经完成。
-# userland/desktop/settings/cloud-dialog.c:724
+# userland/desktop/settings/cloud-dialog.c:725
 msg	An administrator has to approve this	需要管理员批准
-# userland/desktop/settings/cloud-dialog.c:724
+# userland/desktop/settings/cloud-dialog.c:725
 msg	Sign in again	重新登录
-# userland/desktop/settings/cloud-dialog.c:725, userland/desktop/settings/cloud-dialog.c:763, userland/desktop/settings/cloud-dialog.c:861
+# userland/desktop/settings/cloud-dialog.c:726, userland/desktop/settings/cloud-dialog.c:764, userland/desktop/settings/cloud-dialog.c:862
 msg	Close	关闭
-# userland/desktop/settings/cloud-dialog.c:731, userland/desktop/settings/cloud-dialog.c:1340
+# userland/desktop/settings/cloud-dialog.c:732, userland/desktop/settings/cloud-dialog.c:1375
 msg	Copy the link	复制链接
-# userland/desktop/settings/cloud-dialog.c:756
+# userland/desktop/settings/cloud-dialog.c:757
 msg	Your organization has not given you access to this application. Ask your administrator to assign it to you.	你的组织尚未授予你使用此应用的权限。请让管理员分配给你。
-# userland/desktop/settings/cloud-dialog.c:759
+# userland/desktop/settings/cloud-dialog.c:760
 msg	Your organization's rules, such as allowing only managed devices, refused the sign-in from this computer.	你的组织的规则（例如只允许受管理的设备）拒绝了从这台计算机登录。
-# userland/desktop/settings/cloud-dialog.c:761
+# userland/desktop/settings/cloud-dialog.c:762
 msg	Your password is not wrong, and nothing on this computer can change this. Tell your administrator the code below.	不是密码错误，在这台计算机上也无法更改。请将下面的代码告诉管理员。
-# userland/desktop/settings/cloud-dialog.c:763
+# userland/desktop/settings/cloud-dialog.c:764
 msg	Your organization does not allow this sign-in	你的组织不允许此次登录
-# userland/desktop/settings/cloud-dialog.c:774, userland/desktop/settings/cloud-dialog.c:1344
+# userland/desktop/settings/cloud-dialog.c:775, userland/desktop/settings/cloud-dialog.c:1379
 msg	Copy the code	复制代码
-# userland/desktop/settings/cloud-dialog.c:789, userland/desktop/settings/page-cloud.c:1203, userland/desktop/settings/page-cloud.c:1207
+# userland/desktop/settings/cloud-dialog.c:790, userland/desktop/settings/page-cloud.c:1511, userland/desktop/settings/page-cloud.c:1515
 msg	Add	添加
-# userland/desktop/settings/cloud-dialog.c:791, userland/desktop/settings/page-cloud.c:469, userland/desktop/settings/page-cloud.c:472
+# userland/desktop/settings/cloud-dialog.c:792, userland/desktop/settings/page-cloud.c:509, userland/desktop/settings/page-cloud.c:512
 msg	Sign in	登录
-# userland/desktop/settings/cloud-dialog.c:793
+# userland/desktop/settings/cloud-dialog.c:794
 msg	Enter an app-specific password made at account.apple.com. Your Apple Account's password cannot be used.	请输入在 account.apple.com 创建的 App 专用密码。不能使用 Apple 账户密码。
-# userland/desktop/settings/cloud-dialog.c:796
-msg	iCloud Mail address	iCloud 邮件地址
 # userland/desktop/settings/cloud-dialog.c:797
+msg	iCloud Mail address	iCloud 邮件地址
+# userland/desktop/settings/cloud-dialog.c:798
 msg	App-specific password	App 专用密码
-# userland/desktop/settings/cloud-dialog.c:801
+# userland/desktop/settings/cloud-dialog.c:802
 msg	Open the page that explains how	打开说明页面
-# userland/desktop/settings/cloud-dialog.c:837
+# userland/desktop/settings/cloud-dialog.c:838
 msg	Checking the account...	正在验证账户...
-# userland/desktop/settings/cloud-dialog.c:857
+# userland/desktop/settings/cloud-dialog.c:858
 msg	Try again	重试
-# userland/desktop/settings/cloud-dialog.c:881
+# userland/desktop/settings/cloud-dialog.c:882
 msg	The sign-in could not be completed.	无法完成登录。
-# userland/desktop/settings/cloud-dialog.c:884
+# userland/desktop/settings/cloud-dialog.c:885
 msg	You did not allow the access, so the account was not added.	你未允许访问，因此没有添加账户。
-# userland/desktop/settings/cloud-dialog.c:889
+# userland/desktop/settings/cloud-dialog.c:890
 msg	You signed in with another account. Sign in as {1}.	你用其他账户登录了。请使用 {1} 登录。
-# userland/desktop/settings/cloud-dialog.c:893, userland/desktop/settings/page-cloud.c:1323
+# userland/desktop/settings/cloud-dialog.c:894, userland/desktop/settings/page-cloud.c:1631
 msg	This version is not set up for {1}.	此版本未针对 {1} 进行设置。
-# userland/desktop/settings/cloud-dialog.c:896
+# userland/desktop/settings/cloud-dialog.c:897
 msg	The sign-in was not finished in time.	未在规定时间内完成登录。
-# userland/desktop/settings/cloud-dialog.c:899
+# userland/desktop/settings/cloud-dialog.c:900
 msg	{1} could not be reached. Check the network connection, and that this computer's clock is right.	无法连接到 {1}。请检查网络连接以及这台计算机的时钟。
-# userland/desktop/settings/cloud-dialog.c:902
+# userland/desktop/settings/cloud-dialog.c:903
 msg	{1} is having trouble. Try again later.	{1} 出现问题。请稍后重试。
-# userland/desktop/settings/cloud-dialog.c:905
+# userland/desktop/settings/cloud-dialog.c:906
 msg	The account is no longer there.	该账户已不存在。
-# userland/desktop/settings/cloud-dialog.c:908
+# userland/desktop/settings/cloud-dialog.c:909
 msg	There is no room for another account.	无法再添加账户。
-# userland/desktop/settings/cloud-dialog.c:911
+# userland/desktop/settings/cloud-dialog.c:912
 msg	The sign-in was cancelled.	登录已取消。
-# userland/desktop/settings/cloud-dialog.c:970, userland/desktop/settings/cloud-dialog.c:1070
+# userland/desktop/settings/cloud-dialog.c:971, userland/desktop/settings/cloud-dialog.c:1075, userland/desktop/settings/cloud-leave.c:739
 msg	Remove Account	删除账户
-# userland/desktop/settings/cloud-dialog.c:973
+# userland/desktop/settings/cloud-dialog.c:974
 msg	Open {1}'s page	打开 {1} 的页面
-# userland/desktop/settings/cloud-dialog.c:997
+# userland/desktop/settings/cloud-dialog.c:998
 msg	Used for	使用内容
-# userland/desktop/settings/cloud-dialog.c:1006, userland/desktop/settings/cloud-dialog.c:1068
+# userland/desktop/settings/cloud-dialog.c:1007, userland/desktop/settings/cloud-dialog.c:1090
 msg	Removing the account erases the sign-in information from this computer. The permission on {1}'s side can be withdrawn on {1}'s page.	删除账户会从这台计算机清除登录信息。{1} 方面的授权可在 {1} 的页面撤销。
-# userland/desktop/settings/cloud-dialog.c:1033
+# userland/desktop/settings/cloud-dialog.c:1034
 msg	Not checked yet	尚未验证
-# userland/desktop/settings/cloud-dialog.c:1043
+# userland/desktop/settings/cloud-dialog.c:1044
 msg	Last checked: today at {1}	上次验证：今天 {1}
-# userland/desktop/settings/cloud-dialog.c:1049
+# userland/desktop/settings/cloud-dialog.c:1050
 msg	Last checked: {1}	上次验证：{1}
-# userland/desktop/settings/cloud-dialog.c:1065
+# userland/desktop/settings/cloud-dialog.c:1073, userland/desktop/settings/cloud-leave.c:1566
 msg	Remove {1}?	删除 {1}？
-# userland/desktop/settings/cloud-dialog.c:1093
+# userland/desktop/settings/cloud-dialog.c:1128, userland/desktop/settings/cloud-leave.c:1113, userland/desktop/settings/cloud-leave.c:1184
 msg	Removing the account...	正在删除账户...
-# userland/desktop/settings/cloud-dialog.c:1110
+# userland/desktop/settings/cloud-dialog.c:1145
 msg	Permission in the browser is needed	需要在浏览器中授权
-# userland/desktop/settings/cloud-dialog.c:1111
+# userland/desktop/settings/cloud-dialog.c:1146
 msg	To turn this on, sign in again in the browser and allow it.	要开启此项，请在浏览器中重新登录并允许。
-# userland/desktop/settings/cloud-dialog.c:1158, userland/desktop/settings/page-cloud.c:180
+# userland/desktop/settings/cloud-dialog.c:1193, userland/desktop/settings/page-cloud.c:195
 msg	Reading the accounts...	正在读取账户...
-# userland/desktop/settings/cloud-dialog.c:1172
+# userland/desktop/settings/cloud-dialog.c:1207
 msg	Apple did not accept the address or the password. Use an app-specific password, not your Apple Account's.	Apple 未接受该地址或密码。请使用 App 专用密码，而不是 Apple 账户密码。
-# userland/desktop/settings/cloud-dialog.c:1311
+# userland/desktop/settings/cloud-dialog.c:1346
 msg	The browser could not be started.	无法启动浏览器。
-# userland/desktop/settings/cloud-dialog.c:1329
+# userland/desktop/settings/cloud-dialog.c:1364
 msg	Copied.	已复制。
-# userland/desktop/settings/cloud-dialog.c:1423
+# userland/desktop/settings/cloud-dialog.c:1458
 msg	Reading, writing and sending mail	读取、撰写和发送邮件
-# userland/desktop/settings/cloud-dialog.c:1425
+# userland/desktop/settings/cloud-dialog.c:1460
 msg	Reading and changing calendars	读取和修改日历
-# userland/desktop/settings/cloud-dialog.c:1426
+# userland/desktop/settings/cloud-dialog.c:1461
 msg	Reading and changing files	读取和修改文件
-# userland/desktop/settings/cloud-dialog.c:1436
+# userland/desktop/settings/cloud-dialog.c:1471
 msg	Mail was not allowed, so it is off.	邮件未获允许，已关闭。
-# userland/desktop/settings/cloud-dialog.c:1438
+# userland/desktop/settings/cloud-dialog.c:1473
 msg	Calendar was not allowed, so it is off.	日历未获允许，已关闭。
-# userland/desktop/settings/cloud-dialog.c:1439
+# userland/desktop/settings/cloud-dialog.c:1474
 msg	Storage was not allowed, so it is off.	存储未获允许，已关闭。
-# userland/desktop/settings/cloud.c:377
+# userland/desktop/settings/cloud-leave.c:271, userland/desktop/settings/cloud-leave.c:318
+msg	The result could not be confirmed.	无法确认结果。
+# userland/desktop/settings/cloud-leave.c:409, userland/desktop/settings/cloud-leave.c:1010
+msg	Copying... {1} / {2}	正在复制… {1} / {2}
+# userland/desktop/settings/cloud-leave.c:593, userland/desktop/settings/cloud-leave.c:869, userland/desktop/settings/cloud-leave.c:1598
+msg	The sync program does not answer, so items that have not reached the service cannot be checked. Nothing was changed.	同步程序没有响应，无法确认尚未送达服务的项目。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:643, userland/desktop/settings/cloud-leave.c:860
+msg	Checking...	正在检查…
+# userland/desktop/settings/cloud-leave.c:741
+msg	Copy and Remove	复制并删除
+# userland/desktop/settings/cloud-leave.c:743
+msg	Turn Off	关闭
+# userland/desktop/settings/cloud-leave.c:745
+msg	Copy and Turn Off	复制并关闭
+# userland/desktop/settings/cloud-leave.c:748, userland/desktop/settings/page-cloud.c:1243, userland/desktop/settings/page-cloud.c:1296
+msg	Erase the Copy	删除副本
+# userland/desktop/settings/cloud-leave.c:750
+msg	Copy and Erase	复制并删除副本
+# userland/desktop/settings/cloud-leave.c:761
+plural	Without a copy, {1} item is lost. This cannot be undone.	Without a copy, {1} items are lost. This cannot be undone.	不复制则会丢失 {1} 项。此操作无法撤销。
+# userland/desktop/settings/cloud-leave.c:763
+msg	They are kept in a local folder and are not sent.	它们保存在本地文件夹中，不会发送。
+# userland/desktop/settings/cloud-leave.c:767
+msg	Remove Without Copying	不复制直接删除
+# userland/desktop/settings/cloud-leave.c:769
+msg	Turn Off Without Copying	不复制直接关闭
+# userland/desktop/settings/cloud-leave.c:771
+msg	Erase Without Copying	不复制直接删除副本
+# userland/desktop/settings/cloud-leave.c:802
+msg	The copies of mail, events and files on this computer are erased. What is stored at the service stays there.	此计算机上的邮件、日程和文件副本会被删除。服务端保存的内容保留不变。
+# userland/desktop/settings/cloud-leave.c:809
+plural	{1} item ({2}) has not reached the service yet.	{1} items ({2}) have not reached the service yet.	有 {1} 项（{2}）尚未送达服务。
+# userland/desktop/settings/cloud-leave.c:818
+plural	{1} draft or message waiting to be sent	{1} drafts and messages waiting to be sent	草稿和待发送邮件 {1} 封
+# userland/desktop/settings/cloud-leave.c:820
+plural	{1} event	{1} events	日程 {1} 项
+# userland/desktop/settings/cloud-leave.c:822
+plural	{1} file	{1} files	文件 {1} 个
+# userland/desktop/settings/cloud-leave.c:832
+plural	{1} change such as read marks, moves and deletions cannot be copied and will be lost.	{1} changes such as read marks, moves and deletions cannot be copied and will be lost.	已读标记、移动、删除等 {1} 项更改无法复制，将会丢失。
+# userland/desktop/settings/cloud-leave.c:1020, userland/desktop/settings/cloud-leave.c:1054
+msg	The items could not be copied. Nothing was changed.	无法复制。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:1052
+msg	There is not enough space for the copy. Nothing was changed.	没有足够的空间进行复制。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:1057
+msg	The copy in {1} remains.	{1} 中的副本仍然保留。
+# userland/desktop/settings/cloud-leave.c:1115, userland/desktop/settings/cloud-leave.c:1200
+msg	Turning off...	正在关闭…
+# userland/desktop/settings/cloud-leave.c:1117
+msg	Erasing the copy...	正在删除副本…
+# userland/desktop/settings/cloud-leave.c:1271, userland/desktop/settings/cloud-leave.c:1593
+msg	This computer cannot save, so the account cannot be removed. Free some space. Nothing was changed.	此计算机无法保存，因此无法删除帐户。请腾出空间。未做任何更改。
+# userland/desktop/settings/cloud-leave.c:1319
+msg	Copied to: {1}	已复制到：{1}
+# userland/desktop/settings/cloud-leave.c:1324
+msg	The copy stays. You can erase it on this page.	副本仍然保留。可以在此页面删除。
+# userland/desktop/settings/cloud-leave.c:1354
+msg	Try Again	重试
+# userland/desktop/settings/cloud-leave.c:1361
+msg	Remove and Leave the Copy	删除但保留副本
+# userland/desktop/settings/cloud-leave.c:1363
+msg	Turn Off and Leave the Copy	关闭但保留副本
+# userland/desktop/settings/cloud-leave.c:1364
+msg	Nothing is erased. You can erase the copy later on this page.	不会删除任何内容。以后可以在此页面删除副本。
+# userland/desktop/settings/cloud-leave.c:1550, userland/desktop/settings/page-cloud.c:1286
+msg	an account not in the list	不在列表中的帐户
+# userland/desktop/settings/cloud-leave.c:1559
+msg	Turn off {2} for {1}?	要关闭 {1} 的{2}吗？
+# userland/desktop/settings/cloud-leave.c:1563
+msg	Erase the copy of {1}?	要删除 {1} 的副本吗？
+# userland/desktop/settings/cloud-leave.c:1580
+msg	Some files are in use. Close them and try again. Nothing was changed.	有文件正在使用。请关闭后重试。未做任何更改。
+# userland/desktop/settings/cloud-sync.c:229
 msg	Syncing is not running	同步未运行
-# userland/desktop/settings/cloud.c:392
+# userland/desktop/settings/cloud-sync.c:244
 msg	Getting ready to remove	正在准备移除
-# userland/desktop/settings/cloud.c:402, userland/desktop/settings/page-display.c:1019
+# userland/desktop/settings/cloud-sync.c:254, userland/desktop/settings/page-display.c:1019
 msg	Off	关闭
-# userland/desktop/settings/cloud.c:406
+# userland/desktop/settings/cloud-sync.c:258
 plural	Off · {1} change kept	Off · {1} changes kept	关闭 · 保留了 {1} 项更改
-# userland/desktop/settings/cloud.c:417
+# userland/desktop/settings/cloud-sync.c:269
 msg	Files	文件
-# userland/desktop/settings/cloud.c:418
+# userland/desktop/settings/cloud-sync.c:270
 plural	{1} change could not be saved. Open {2} to check it.	{1} changes could not be saved. Open {2} to check them.	{1} 项更改未能保存。请打开{2}查看。
-# userland/desktop/settings/cloud.c:428
+# userland/desktop/settings/cloud-sync.c:280
 msg	This cannot be used with this account.	此账户无法使用
-# userland/desktop/settings/cloud.c:437
+# userland/desktop/settings/cloud-sync.c:289
 msg	The service is out of storage.	服务的存储空间已满
-# userland/desktop/settings/cloud.c:444
+# userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	本地记录已损坏，正在重新获取
-# userland/desktop/settings/cloud.c:456
+# userland/desktop/settings/cloud-sync.c:308
 msg	It cannot be saved on this computer. Check the free space.	无法保存到此电脑。请检查可用空间。
-# userland/desktop/settings/cloud.c:477
+# userland/desktop/settings/cloud-sync.c:329
 msg	Offline	离线
-# userland/desktop/settings/cloud.c:482
+# userland/desktop/settings/cloud-sync.c:334
 msg	Offline (last synced {1})	离线（上次同步 {1}）
-# userland/desktop/settings/cloud.c:500
+# userland/desktop/settings/cloud-sync.c:352
 msg	Syncing ({1} of {2})	正在同步（{1} / {2}）
-# userland/desktop/settings/cloud.c:504
+# userland/desktop/settings/cloud-sync.c:356
 plural	Sending {1} change	Sending {1} changes	正在发送 {1} 项
-# userland/desktop/settings/cloud.c:509
+# userland/desktop/settings/cloud-sync.c:361
 msg	Syncing	正在同步
-# userland/desktop/settings/cloud.c:515
+# userland/desktop/settings/cloud-sync.c:367
 msg	Not synced yet	尚未同步
-# userland/desktop/settings/cloud.c:519
+# userland/desktop/settings/cloud-sync.c:371
 msg	Last synced {1}	上次同步 {1}
-# userland/desktop/settings/dialog.c:616, userland/desktop/settings/dialog.c:617, userland/desktop/settings/page-licenses.c:893
+# userland/desktop/settings/dialog.c:672, userland/desktop/settings/dialog.c:673, userland/desktop/settings/page-licenses.c:893
 msg	Back	返回
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1408
 msg	Connecting to {1}...	正在连接到 {1}...
@@ -653,59 +725,65 @@ msg	Messages not connected	消息未连接
 msg	Used as phone (messages while you are signed in here)	用作手机（登录期间同步消息）
 # userland/desktop/settings/page-bluetooth.c:1017
 msg	Used as phone (not connected)	用作手机（未连接）
-# userland/desktop/settings/page-cloud.c:172
-msg	This version cannot use online accounts.	此版本无法使用在线账户。
-# userland/desktop/settings/page-cloud.c:176
-msg	The accounts cannot be read.	无法读取账户。
 # userland/desktop/settings/page-cloud.c:187
+msg	This version cannot use online accounts.	此版本无法使用在线账户。
+# userland/desktop/settings/page-cloud.c:191
+msg	The accounts cannot be read.	无法读取账户。
+# userland/desktop/settings/page-cloud.c:202
 msg	Accounts	账户
-# userland/desktop/settings/page-cloud.c:214
+# userland/desktop/settings/page-cloud.c:235
 msg	Added accounts	已添加的账户
-# userland/desktop/settings/page-cloud.c:461, userland/desktop/settings/page-cloud.c:464, userland/desktop/settings/page-cloud.c:625
+# userland/desktop/settings/page-cloud.c:501, userland/desktop/settings/page-cloud.c:504, userland/desktop/settings/page-cloud.c:673
 msg	Details	详细信息
-# userland/desktop/settings/page-cloud.c:500, userland/desktop/settings/page-cloud.c:580
+# userland/desktop/settings/page-cloud.c:540, userland/desktop/settings/page-cloud.c:628
 msg	Sign in again. Syncing has stopped.	需要重新登录。同步已停止。
-# userland/desktop/settings/page-cloud.c:512, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
+# userland/desktop/settings/page-cloud.c:556, userland/desktop/settings/page-date-time.c:667, userland/desktop/settings/page-languages.c:344
 msg	The change could not be made.	无法完成更改。
-# userland/desktop/settings/page-cloud.c:514
+# userland/desktop/settings/page-cloud.c:558
 msg	The service cannot be reached.	无法连接到服务。
-# userland/desktop/settings/page-cloud.c:928, userland/desktop/settings/page-cloud.c:977
+# userland/desktop/settings/page-cloud.c:1030, userland/desktop/settings/page-cloud.c:1080
 msg	Sync Now	立即同步
-# userland/desktop/settings/page-cloud.c:950, userland/desktop/settings/page-cloud.c:991
+# userland/desktop/settings/page-cloud.c:1052, userland/desktop/settings/page-cloud.c:1094
 msg	It could not be done.	无法完成
-# userland/desktop/settings/page-cloud.c:1012
+# userland/desktop/settings/page-cloud.c:1115
 msg	Start Syncing	开始同步
-# userland/desktop/settings/page-cloud.c:1013
+# userland/desktop/settings/page-cloud.c:1116
 msg	Stop Syncing	停止同步
-# userland/desktop/settings/page-cloud.c:1064, userland/desktop/settings/page-cloud.c:1126
+# userland/desktop/settings/page-cloud.c:1140, userland/desktop/settings/page-cloud.c:1170
+msg	Turning one off erases its copy on this computer.	关闭后会删除此计算机上的副本。
+# userland/desktop/settings/page-cloud.c:1242
+msg	A copy is still on this computer.	此计算机上仍有副本。
+# userland/desktop/settings/page-cloud.c:1287
+msg	This account is not in the list. Add the same account again to go on with it.	此帐户不在列表中。再次添加同一帐户即可继续使用。
+# userland/desktop/settings/page-cloud.c:1372, userland/desktop/settings/page-cloud.c:1434
 msg	Microsoft and Google sign in with your browser. The password is not kept on this computer.	Microsoft 和 Google 通过浏览器登录。密码不会保存在此计算机上。
-# userland/desktop/settings/page-cloud.c:1067
+# userland/desktop/settings/page-cloud.c:1375
 msg	Add account	添加账户
-# userland/desktop/settings/page-cloud.c:1085
+# userland/desktop/settings/page-cloud.c:1393
 msg	Open Mail	打开 Mail
-# userland/desktop/settings/page-cloud.c:1087
+# userland/desktop/settings/page-cloud.c:1395
 msg	Other mail (IMAP) is added in Mail.	其他邮件（IMAP）请在 Mail 中添加。
-# userland/desktop/settings/page-cloud.c:1137
+# userland/desktop/settings/page-cloud.c:1445
 msg	Choose a service	选择服务
-# userland/desktop/settings/page-cloud.c:1222
+# userland/desktop/settings/page-cloud.c:1530
 msg	iCloud Mail and Calendar (with an app-specific password)	iCloud 邮件和日历（使用 App 专用密码）
-# userland/desktop/settings/page-cloud.c:1330
+# userland/desktop/settings/page-cloud.c:1638
 msg	Work or school account	工作或学校账户
-# userland/desktop/settings/page-cloud.c:1332
+# userland/desktop/settings/page-cloud.c:1640
 msg	Personal Microsoft account	个人 Microsoft 账户
-# userland/desktop/settings/page-cloud.c:1334
+# userland/desktop/settings/page-cloud.c:1642
 msg	Gmail, Google Calendar, Google Drive	Gmail、Google 日历、Google 云端硬盘
-# userland/desktop/settings/page-cloud.c:1340
+# userland/desktop/settings/page-cloud.c:1648
 msg	iCloud Mail and Calendar	iCloud 邮件和日历
-# userland/desktop/settings/page-cloud.c:1465
+# userland/desktop/settings/page-cloud.c:1773
 msg	Microsoft 365 · Exchange Online	Microsoft 365 · Exchange Online
-# userland/desktop/settings/page-cloud.c:1467
+# userland/desktop/settings/page-cloud.c:1775
 msg	Outlook.com · OneDrive	Outlook.com · OneDrive
-# userland/desktop/settings/page-cloud.c:1469
+# userland/desktop/settings/page-cloud.c:1777
 msg	Google	Google
-# userland/desktop/settings/page-cloud.c:1471
+# userland/desktop/settings/page-cloud.c:1779
 msg	Apple Account	Apple Account
-# userland/desktop/settings/page-cloud.c:1509
+# userland/desktop/settings/page-cloud.c:1817
 msg	Storage is not available	无法使用存储空间
 # userland/desktop/settings/page-date-time.c:221
 msg	The time zone was changed. Programs started from now on use it.	时区已更改。此后启动的程序将使用新时区。
