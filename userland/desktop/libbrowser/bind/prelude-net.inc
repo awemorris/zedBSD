@@ -28,7 +28,7 @@ static const char prelude_net_source_0[] =
 	"  var BRAND_PLATFORM = native.shared.brandPlatform;\n"
 	"  var REGISTRY = native.shared.registry;\n"
 	"  var CLONE_HELPERS = native.shared.clone;\n"
-	"  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now;\n"
+	"  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;\n"
 	"  var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);\n"
 	"  var NET_TA_BUFFER = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'buffer').get);\n"
 	"  var NET_TA_BYTE_OFFSET = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteOffset').get);\n"
@@ -448,6 +448,7 @@ static const char prelude_net_source_1[] =
 	"    }\n"
 	"    get name() { return this._name; }\n"
 	"    get lastModified() { return this._modified; }\n"
+	"    get lastModifiedDate() { return new NET_DATE(this._modified); }\n"
 	"  }\n"
 	"  tag(File, 'File');\n"
 	"  tag(Blob, 'Blob');\n"
@@ -521,11 +522,11 @@ static const char prelude_net_source_1[] =
 	"    var c, n, i, out = [];\n"
 	"    try { c = FORM_ELEMENTS(form); } catch (e) { return null; }\n"
 	"    if (c === null || c === undefined) return null;\n"
-	"    n = COLLECTION_LENGTH(c);\n"
+	"    n = COLLECTION_LENGTH(c);\n";
+static const char prelude_net_source_2[] =
 	"    for (i = 0; i < n; i++) out[i] = c[i];\n"
 	"    return out;\n"
-	"  }\n";
-static const char prelude_net_source_2[] =
+	"  }\n"
 	"  function isHTML(el, name) { return NAMESPACE_URI(el) === HTML_NS && (name === undefined || LOCAL_NAME(el) === name); }\n"
 	"  function typeOf(el) { var t = GET_ATTRIBUTE(el, 'type'); return t === null ? '' : lowerOf(t); }\n"
 	"  // Auto-directionality form-associated elements that may append a dirname entry.\n"
@@ -803,9 +804,9 @@ static const char prelude_net_source_2[] =
 	"    resp._live = l;\n"
 	"    resp._body = new Uint8Array(0);\n"
 	"    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });\n"
-	"  }\n"
-	"  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.\n";
+	"  }\n";
 static const char prelude_net_source_3[] =
+	"  // Whether the signal of the fetch a body came from was aborted, and its reason: a response shares it with its clones.\n"
 	"  function newAbort() { return { __proto__: null, aborted: false, reason: undefined }; }\n"
 	"  function bodyMixin(C) {\n"
 	"    var P = C.prototype;\n"
@@ -1074,9 +1075,9 @@ static const char prelude_net_source_3[] =
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCredentials + \"' is not a valid enum value of type RequestCredentials.\");\n"
-	"      if (givenCache !== undefined && !oneOf(CACHES, givenCache))\n"
-	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCache + \"' is not a valid enum value of type RequestCache.\");\n";
+	"      if (givenCache !== undefined && !oneOf(CACHES, givenCache))\n";
 static const char prelude_net_source_4[] =
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The provided value '\" + givenCache + \"' is not a valid enum value of type RequestCache.\");\n"
 	"      cache = givenCache !== undefined ? givenCache : (src ? SAFE_STRING(src._cache) : 'default');\n"
 	"      if (cache === 'only-if-cached' && mode !== 'same-origin')\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode\");\n"
@@ -1349,14 +1350,14 @@ static const char prelude_net_source_4[] =
 	"      }\n"
 	"      keptGoing += length;\n"
 	"      try {\n"
-	"        startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,\n"
+	"        startRequest('POST', address, headerLines(headers), body.src === null ? '' : body.src, function () { keptGoing -= length; }, 'include', mode,\n";
+static const char prelude_net_source_5[] =
 	"          undefined, undefined, undefined, undefined, undefined, undefined, false, true);\n"
 	"      } catch (e) { keptGoing -= length; throw e; }\n"
 	"      return true;\n"
 	"    } }.sendBeacon);\n"
 	"  })();\n"
-	"\n";
-static const char prelude_net_source_5[] =
+	"\n"
 	"  // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)\n"
 	"  var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];\n"
 	"  // The bytes without the start of a UTF-8 character whose end is not in them (a body still coming may be cut inside one).\n"
@@ -1648,14 +1649,14 @@ static const char prelude_net_source_5[] =
 	"        keys[i] = r;\n"
 	"      }\n"
 	"      for (i = 1; i < n; i++) {\n"
-	"        p = copy[i];\n"
+	"        p = copy[i];\n";
+static const char prelude_net_source_6[] =
 	"        key = keys[i];\n"
 	"        for (j = i - 1; j >= 0 && keys[j] > key; j--) {\n"
 	"          copy[j + 1] = copy[j];\n"
 	"          keys[j + 1] = keys[j];\n"
 	"        }\n"
-	"        copy[j + 1] = p;\n";
-static const char prelude_net_source_6[] =
+	"        copy[j + 1] = p;\n"
 	"        keys[j + 1] = key;\n"
 	"      }\n"
 	"      for (i = 0; i < n; i++) out += copy[i][0] + ': ' + copy[i][1] + '\\r\\n';\n"

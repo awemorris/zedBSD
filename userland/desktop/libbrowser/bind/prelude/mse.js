@@ -35,6 +35,7 @@
   delete SourceBufferList.prototype.constructor;
   OBJECT_DEFINE_PROPERTY(SourceBufferList.prototype, 'constructor', { __proto__: null, value: SourceBufferList, writable: true, enumerable: false, configurable: true });
   tag(SourceBufferList, 'SourceBufferList');
+  OBJECT_DEFINE_PROPERTY(SourceBufferList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });
   function mseListAdd(list, sb) {
     list._items.push(sb);
     mseListSync(list);

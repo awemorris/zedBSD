@@ -504,6 +504,7 @@
       takeRecords() { var mine = this._lcpPending; this._lcpPending = []; return joinEntries(super.takeRecords(), mine); }
       static get supportedEntryTypes() { return supportedTypes; }
     }
+    tag(PerformanceObserver, 'PerformanceObserver');
     def(g, 'PerformanceObserver', PerformanceObserver);
     def(g, 'LargestContentfulPaint', LargestContentfulPaint);
   })();

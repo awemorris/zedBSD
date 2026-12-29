@@ -154,6 +154,7 @@ static const struct bind_attribute element_attributes[] = {
 	{ "assignedSlot", bind_assigned_slot_get, NULL },
 	{ "innerHTML", bind_inner_html_get, bind_inner_html_set },
 	{ "outerHTML", bind_outer_html_get, bind_outer_html_set },
+	{ "currentCSSZoom", bind_current_css_zoom, NULL },
 	{ NULL, NULL, NULL }
 };
 

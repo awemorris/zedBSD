@@ -30,7 +30,7 @@
   var BRAND_PLATFORM = native.shared.brandPlatform;
   var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
-  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now;
+  var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;
   var NET_TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
   var NET_TA_BUFFER = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'buffer').get);
   var NET_TA_BYTE_OFFSET = Function.prototype.call.bind(Object.getOwnPropertyDescriptor(NET_TA_PROTO, 'byteOffset').get);
@@ -449,6 +449,7 @@
     }
     get name() { return this._name; }
     get lastModified() { return this._modified; }
+    get lastModifiedDate() { return new NET_DATE(this._modified); }
   }
   tag(File, 'File');
   tag(Blob, 'Blob');

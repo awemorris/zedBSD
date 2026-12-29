@@ -117,6 +117,7 @@ struct geometry_caret {
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_style_of(struct bind_window *window, struct dom_element *element, struct css_style *style);
 static int geometry_scroll_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
 static int geometry_box_with(struct bind_window *window, struct dom_element *element, struct bind_box *box, int scroll);
 static int geometry_line_rects(struct bind_window *window, struct dom_element *element, struct bind_rect *local, size_t room, struct bind_rect **parts, size_t *lines);
@@ -754,6 +755,53 @@ bind_client_height(
 		return status;
 
 	/* Succeeded: the height. */
+	return 0;
+}
+
+/*
+ * Reports the zoom the element and those around it give by CSS (currentCSSZoom): 1 when the element has no box.
+ */
+int
+bind_current_css_zoom(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct css_style *style;
+	struct bind_box box;
+	double zoom;
+	int found;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an element has a zoom, and one with no box is not zoomed. */
+	window = bind_window_of(realm);
+	status = geometry_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	zoom = 1.0;
+	found = geometry_box(window, element, &box);
+	if (found) {
+		/* Its style (on the heap: it is large) has the product, over the zoom the whole document is under. */
+		style = malloc(sizeof(*style));
+		if (style == NULL)
+			return ENOMEM;
+		status = geometry_style_of(window, element, style);
+		if (status == 0 && style->zoom_eff > 0.0f && style->zoom_base > 0.0f)
+			zoom = style->zoom_eff / style->zoom_base;
+		free(style);
+		if (status != 0 && status != ENOENT)
+			return status;
+	}
+	*result = vm_value_number(zoom);
+
+	/* Succeeded: the zoom. */
 	return 0;
 }
 

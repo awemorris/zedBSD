@@ -51,6 +51,7 @@ static const struct bind_attribute cssom_sheet_attributes[] = {
 	{ "title", bind_cssom_title, NULL },
 	{ "type", bind_cssom_type, NULL },
 	{ "parentStyleSheet", bind_cssom_parent, NULL },
+	{ "disabled", bind_cssom_disabled_get, bind_cssom_disabled_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -59,7 +60,6 @@ static const struct bind_attribute cssom_css_attributes[] = {
 	{ "cssRules", bind_cssom_rules, NULL },
 	/* The legacy name of the same list. */
 	{ "rules", bind_cssom_rules, NULL },
-	{ "disabled", bind_cssom_disabled_get, bind_cssom_disabled_set },
 	{ "ownerRule", bind_cssom_null, NULL },
 	{ NULL, NULL, NULL }
 };

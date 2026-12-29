@@ -737,6 +737,7 @@
       return new SAFE_PROXY(st, {
         __proto__: null,
         get: function (t, k) {
+          if (k === 'parentRule') return rule;
           var v = REFLECT_GET(t, k, t);
           if (typeof v === 'function' && k !== 'constructor') {
             return function () {

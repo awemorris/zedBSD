@@ -1987,6 +1987,7 @@ node_trace(
 		/* Loaded metadata survives with any node retaining its owning Document. */
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_url);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->resource_mime);
+		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->xml_encoding);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->referrer);
 		VM_HEAP_VISIT_FIELD(visitor->heap, node->document->target);
 
