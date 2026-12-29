@@ -1574,7 +1574,7 @@ test_kana_caret(void)
 	shell_draw_field_text(&test_server, NULL, 100, 20, 10, ink, 1.0f);
 	test_check(test_cursor_x + test_cursor_width <= 110 && test_cursor_width > 1, "kana: within a narrow field");
 
-	/* A selection, a composed text and direct input keep the bar (or the composed text's cursor). */
+	/* A selection and direct input keep the bar. */
 	test_cursor(1U, 3U);
 	test_cursors = 0U;
 	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
@@ -1584,7 +1584,16 @@ test_kana_caret(void)
 	ka_compose_range_of(shell_titlebar.field.preedit, 1U, 1, 1, &shell_titlebar.field.preedit_range);
 	test_cursor_width = 0;
 	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
-	test_check(test_cursor_width != 7, "kana: composing draws no block");
+	test_check(test_cursor_x == 114 && test_cursor_width == 7, "kana: composing, the block after the composed text");
+	test_check(test_text_x == 114 && test_text_white, "kana: composing, the next character again in it");
+
+	/* The cursor inside the composed text: the block over its character (the one after the cursor). */
+	memcpy(shell_titlebar.field.preedit, "pq", 3U);
+	ka_compose_range_of(shell_titlebar.field.preedit, 2U, 1, 1, &shell_titlebar.field.preedit_range);
+	test_cursor_width = 0;
+	test_cursors = 0U;
+	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);
+	test_check(test_cursors == 1U && test_cursor_x == 114 && test_cursor_width == 7, "kana: inside, the block over the composed character");
 	shell_titlebar.field.preedit[0] = '\0';
 	ime.field_mode = KWL_IME_MODE_DIRECT;
 	shell_draw_field_text(&test_server, NULL, 100, 20, 700, ink, 1.0f);

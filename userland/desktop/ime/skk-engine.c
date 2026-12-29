@@ -31,6 +31,8 @@
 
 #include "skk.h"
 
+#include "../artwork/compose.h"
+
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1570,9 +1572,15 @@ render(
 		render_append(out, state->frames[i + 1U].word, state->frames[i + 1U].word_length);
 	}
 
-	/* The cursor at the end; composing while anything is shown. */
+	/*
+	 * The cursor at the end.  What SKK is composing (the reading's mark,
+	 * the candidate, the letters of a kana) is marked by its own signs and
+	 * stands on no ground (KA_COMPOSE_BARE).
+	 */
 	out->cursor_begin = (int32_t)out->preedit_length;
-	out->cursor_end = (int32_t)out->preedit_length;
+	out->cursor_end = 0;
+	if (out->preedit_length != 0)
+		out->cursor_end = KA_COMPOSE_BARE;
 
 	/* Composing while anything is shown. */
 	if (out->preedit_length != 0)

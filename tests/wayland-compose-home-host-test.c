@@ -119,20 +119,55 @@ test_block(void)
 	test_check(block != NULL && block->width == 24 && block->x == (1280 - 20) / 2 + 20 && block->y == KWL_GLASS_BAR + 44 + 28 - 17, "home: the block after the text");
 	test_check(test_count == 3U && test_calls[0].width == 20 + 24 + 44 && test_calls[1].x == (1280 - 20) / 2, "home: the pill covers it, the text stays");
 
-	/* Direct input, nothing typed, or a composed text: no block. */
+	/* Direct input, or nothing typed: no block. */
 	ime.field_mode = KWL_IME_MODE_DIRECT;
 	test_count = 0U;
 	home_draw_search(&test_server, NULL, 1.0f);
 	test_check(test_count == 2U, "home: direct input draws no block");
 	ime.field_mode = KWL_IME_MODE_KANA;
+
+	/* "ab" typed (20 pixels) and "\xe3\x81\x82" composed (10): the block after both, the pill covering it. */
 	kwl_home_field_input(&test_server, "\xe3\x81\x82", 3, 3, NULL, 0U);
 	test_count = 0U;
 	home_draw_search(&test_server, NULL, 1.0f);
-	for (index = 0U; index < test_count; index++)
-		test_check(!(test_calls[index].solid && test_calls[index].width == 24), "home: composing draws no block");
-	kwl_home_field_input(&test_server, "", 0, 0, NULL, 0U);
+	block = NULL;
+	for (index = 0U; index < test_count; index++) {
+		if (test_calls[index].solid && test_calls[index].width == 24)
+			block = &test_calls[index];
+	}
+	test_check(block != NULL && block->x == (1280 - 30) / 2 + 30 && block->y == KWL_GLASS_BAR + 44 + 28 - 17, "home: composing, the block after the composed text");
+	test_check(test_calls[0].solid && test_calls[0].width == 30 + 24 + 44, "home: composing, the pill covers it");
+
+	/* Nothing typed yet, composing: the block is shown too. */
+	kwl_home_field_input(&test_server, "\xe3\x81\x82", 3, 3, NULL, 0U);
 	test_server.home_query_length = 0U;
 	test_server.home_query[0] = '\0';
+	test_count = 0U;
+	home_draw_search(&test_server, NULL, 1.0f);
+	block = NULL;
+	for (index = 0U; index < test_count; index++) {
+		if (test_calls[index].solid && test_calls[index].width == 24)
+			block = &test_calls[index];
+	}
+	test_check(block != NULL && block->x == (1280 - 10) / 2 + 10, "home: only a composed text, the block after it");
+
+	/* The cursor inside the composed text: its character's width, no block after it. */
+	kwl_home_field_input(&test_server, "\xe3\x81\x82\xe3\x81\x84", 3, 3, NULL, 0U);
+	test_count = 0U;
+	home_draw_search(&test_server, NULL, 1.0f);
+	block = NULL;
+	for (index = 0U; index < test_count; index++) {
+		if (test_calls[index].solid && test_calls[index].width == 24)
+			block = &test_calls[index];
+	}
+	test_check(block == NULL, "home: a cursor inside has no block after");
+	block = NULL;
+	for (index = 0U; index < test_count; index++) {
+		if (test_calls[index].solid && test_calls[index].height == 19)
+			block = &test_calls[index];
+	}
+	test_check(block != NULL && block->width == 10 && block->x == (1280 - 20) / 2 + 10, "home: the block over the composed character");
+	kwl_home_field_input(&test_server, "", 0, 0, NULL, 0U);
 	test_count = 0U;
 	home_draw_search(&test_server, NULL, 1.0f);
 	test_check(test_count == 2U, "home: an empty search draws no block");

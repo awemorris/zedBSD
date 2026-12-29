@@ -29,7 +29,7 @@ $CC -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $SAN \
 	-o "$WORK/thread-posix.o"
 
 $CC -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wdeclaration-after-statement $SAN \
-	-I"$D" -Iapps/keiland/include \
+	-I"$D" -I. -Iapps/keiland/include \
 	"tests/$name.c" \
 	"$D/output.c" "$D/ja-kana.c" "$D/ja-romaji.c" \
 	"$D/ja-dict.c" "$D/ja-user.c" "$D/skk-engine.c" \

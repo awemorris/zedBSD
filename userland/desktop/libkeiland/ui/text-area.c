@@ -158,6 +158,7 @@ kl_text_area(
 	size_t caret_line;
 	size_t focus_line;
 	size_t focus_end;
+	uint32_t bar;
 	int width;
 	int top;
 	int y;
@@ -320,8 +321,8 @@ kl_text_area(
 		/* Its text. */
 		(void)kl_text_draw(style->text, style->canvas, rect->x + AREA_SIDE, baseline, layout.shown + layout.starts[line], layout.ends[line] - layout.starts[line], AREA_TEXT, 0, theme->text);
 
-		/* The part of the text being composed on it. */
-		if (preedit == NULL)
+		/* The part of the text being composed on it (one on no ground is drawn as the text is). */
+		if (preedit == NULL || range.bare)
 			continue;
 		from = area->caret;
 		to = area->caret + preedit_length;
@@ -349,11 +350,15 @@ kl_text_area(
 		    y + 1, AREA_LINE - 2, from - layout.starts[line], to - layout.starts[line], colors->focus_ground, colors->focus_ink, AREA_TEXT);
 	}
 
-	/* The caret: in kana input a block over the next character (nothing selected or composed), else a bar. */
+	/*
+	 * The caret: in kana input a block over the next character (nothing
+	 * selected, or a text composed with the input method's cursor shown),
+	 * else a bar.
+	 */
 	caret_x = area_x_of(&layout, style, caret_line, caret_offset);
 	y = top + (int)caret_line * AREA_LINE;
 	cell = 0;
-	if (focused && preedit == NULL && area->caret == area->anchor)
+	if (focused && (preedit != NULL ? range.caret : area->caret == area->anchor))
 		cell = area_caret_block(ui, style, &layout, caret_line, caret_offset);
 	if (cell > 0) {
 		block.x = rect->x + AREA_SIDE + caret_x;
@@ -361,16 +366,19 @@ kl_text_area(
 		block.width = cell;
 		block.height = AREA_LINE - 4;
 		baseline = kl_text_center(AREA_TEXT, y, AREA_LINE);
-		if (area->length == 0U && placeholder != NULL)
+		if (area->length == 0U && preedit == NULL && placeholder != NULL)
 			keiui_caret_block_draw(style, &block, placeholder, strlen(placeholder), rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 		else
 			keiui_caret_block_draw(style, &block, layout.shown + layout.starts[caret_line], layout.ends[caret_line] - layout.starts[caret_line],
 			    rect->x + AREA_SIDE, baseline, AREA_TEXT, theme->accent, theme->panel);
 	}
 
-	/* The bar, while it has the keyboard and the input method does not hide it. */
+	/* The bar, while it has the keyboard and the input method does not hide it (in the composed text's ink over its ground). */
+	bar = theme->accent;
+	if (preedit != NULL && !range.bare)
+		bar = colors->ink;
 	if (caret_shown && cell == 0)
-		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, preedit != NULL ? colors->ink : theme->accent);
+		kl_canvas_line(style->canvas, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)y + 2.0f, (float)(rect->x + AREA_SIDE + caret_x) + 0.75f, (float)(y + AREA_LINE) - 2.0f, 1.5f, bar);
 	kl_canvas_clip_pop(style->canvas);
 
 	/* With the keyboard it takes an input method's text at its caret (kl_ui_text_wanted). */
