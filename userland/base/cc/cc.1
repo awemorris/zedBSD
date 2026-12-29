@@ -1099,9 +1099,10 @@ The names are
 .BR place ,
 .BR address ,
 .BR fold\-load ,
-.B loop\-test
+.BR loop\-test ,
+.BR schedule
 and
-.BR schedule ;
+.BR place\-order ;
 .B \-O2
 runs
 .B short\-branch
@@ -1123,6 +1124,9 @@ known, and extensions after loads folded into the load instruction),
 .B place
 (on riscv64, a conditional branch to the block that follows is inverted, so
 that the block is reached by falling through),
+.B place\-order
+(basic blocks are reordered to turn branches into fallthroughs and put loop
+tests at the bottom of loops),
 .B loop\-test
 (the test of a short loop is copied to the end of the loop, so that a round
 takes one conditional branch)

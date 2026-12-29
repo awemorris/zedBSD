@@ -65,6 +65,7 @@ cc_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -209,6 +210,7 @@ c89_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -353,6 +355,7 @@ c99_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -497,6 +500,7 @@ c17_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -641,6 +645,7 @@ c11_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -785,6 +790,7 @@ c23_SRCS := \
 	ir/ir_opt.c \
 	ir/ir_divide.c \
 	ir/ir_rotate.c \
+	ir/ir_place.c \
 	ir/ir_inline.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \

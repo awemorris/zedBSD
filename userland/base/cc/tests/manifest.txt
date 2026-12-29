@@ -87,6 +87,7 @@ ir/ir_asm.c
 ir/ir_core.c
 ir/ir_divide.c
 ir/ir_rotate.c
+ir/ir_place.c
 ir/ir_interp.c
 ir/ir_lower.c
 ir/ir_wide.c
@@ -552,6 +553,7 @@ tests/unit/test_ir_align.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_divide.c
 tests/unit/test_ir_rotate.c
+tests/unit/test_ir_place.c
 tests/unit/test_ir_interp.c
 tests/unit/test_ir_lower.c
 tests/unit/test_ir_omp.c
