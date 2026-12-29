@@ -1842,6 +1842,7 @@ int dom_option_text(const struct dom_element *option, struct wb_units *out);
 int dom_option_value(const struct dom_element *option, struct wb_units *out);
 struct dom_element *dom_input_datalist(const struct dom_element *input);
 int dom_range_ticks(const struct dom_element *input, double *ratios, size_t max, size_t *count);
+int dom_input_suggests(const struct dom_element *input);
 struct dom_element *dom_select_chosen(struct dom_element *select);
 int dom_select_list_rows(struct dom_element *select);
 struct dom_node *dom_select_row_next(struct dom_node *select, struct dom_node *previous, int *nested);

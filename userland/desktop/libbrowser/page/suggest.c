@@ -101,6 +101,13 @@ page_suggest_click(
 {
 	int dated;
 
+	/* The click that follows a press of the indicator that closed the list. */
+	if (page->suggest_toggled) {
+		page->suggest_toggled = 0;
+		return 0;
+	}
+
+	/* A date input opens them with its calendar's indicator instead. */
 	dated = suggest_dated(element);
 	if (dated)
 		return 0;

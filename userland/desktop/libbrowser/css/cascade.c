@@ -18023,12 +18023,12 @@ cascade_candidate_matches(
 			return 0;
 	}
 
-	/* Only a date or time input has an indicator of its picker. */
+	/* Only a date or time input and one with a datalist have an indicator of their picker. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_CALENDAR_PICKER) {
 		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
 			return 0;
 		kind = dom_input_type(element);
-		if (kind < DOM_INPUT_DATE || kind > DOM_INPUT_DATETIME_LOCAL)
+		if ((kind < DOM_INPUT_DATE || kind > DOM_INPUT_DATETIME_LOCAL) && dom_attribute_ascii(element, "list") == NULL)
 			return 0;
 	}
 

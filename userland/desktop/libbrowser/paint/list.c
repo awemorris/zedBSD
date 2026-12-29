@@ -276,6 +276,9 @@ struct list_part {
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
 
+/* The room a field with suggestions keeps for their indicator, in CSS pixels. */
+#define LIST_SUGGEST_ROOM	18
+
 /* The most ticks a slider draws, and their colour. */
 #define LIST_RANGE_TICKS	1000
 #define LIST_RANGE_TICK	0xff858585U
@@ -668,6 +671,8 @@ static void list_progress(struct list_walk *walk, const struct layout_box *box);
 static void list_range_theme(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height, const struct layout_range *range, const struct list_range_colors *colors, int state);
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
 static void list_part_end(struct list_walk *walk, const struct layout_box *part, const struct list_part *begun);
+static void list_suggest_indicator(struct list_walk *walk, const struct layout_box *box, const struct dom_element *element,
+    struct list_area *content);
 static void list_control_text(struct list_walk *walk, const struct layout_box *box);
 static int list_datetime(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, uint32_t color);
 static void list_calendar_icon(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit side, layout_unit pixel, uint32_t color);
@@ -9896,6 +9901,9 @@ list_control_text(
 	empty = value.length == 0;
 	wb_units_release(&value);
 
+	/* A field with suggestions keeps room at its right for their indicator. */
+	list_suggest_indicator(walk, box, element, &content);
+
 	/* The line shown, its runs in the order they show from the left. */
 	error = layout_units_line_begin(&ordered, walk->text, &shown_font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
@@ -10000,6 +10008,68 @@ list_control_text(
 	list_control_record(walk, box, control, &content, &font, content.x + lead, caret_x, top, ascent);
 	if (grounded)
 		list_compose_caret(control, color);
+}
+
+/*
+ * Takes the room of the indicator of a field's suggestions from the right of
+ * its content box, and draws the arrow there while the field is focused or
+ * under the pointer.  Nothing for a field with no value to suggest, or whose
+ * rules take the indicator away.
+ */
+static void
+list_suggest_indicator(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	struct list_area *content)
+{
+	const struct css_style *style;
+	layout_unit room;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit pixel;
+	uint32_t color;
+	uint32_t alpha;
+	int suggests;
+	int row;
+	float zoom;
+
+	/* The rules of the indicator may take it away. */
+	style = NULL;
+	if (box->picker_icon != NULL)
+		style = box->picker_icon->style;
+	if (style != NULL && style->display == CSS_DISPLAY_NONE)
+		return;
+	suggests = dom_input_suggests(element);
+	if (!suggests)
+		return;
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	room = layout_from_px((float)LIST_SUGGEST_ROOM * zoom);
+	if (content->width <= room)
+		return;
+	content->width -= room;
+
+	/* The arrow shows on the field the person is at, unless it cannot be used. */
+	if ((element->user_state & (DOM_USER_FOCUS | DOM_USER_HOVER)) == 0U || dom_element_disabled(element) ||
+	    dom_attribute_ascii(element, "readonly") != NULL)
+		return;
+	color = list_control_color(box->style);
+	if (style != NULL && style->color != box->style->color)
+		color = style->color;
+	if (style != NULL && style->opacity < 1.0f) {
+		alpha = (uint32_t)((float)(color >> 24) * style->opacity + 0.5f);
+		color = (color & 0x00ffffffU) | (alpha << 24);
+	}
+	if ((color >> 24) == 0U)
+		return;
+	pixel = layout_from_px(zoom);
+	x = content->x + content->width + (room - layout_from_px(8.0f * zoom)) / 2;
+	y = content->y + (content->height - 5 * pixel) / 2;
+	for (row = 0; row < 5; row++) {
+		width = layout_from_px((float)(10 - 2 * row) * zoom);
+		list_rect(walk, x + row * pixel - pixel, y + row * pixel, width, pixel, color);
+	}
 }
 
 /*

@@ -124,6 +124,16 @@ cat > "$work/range.html" <<'HTML'
 <script>console.log('focus height=' + i.getBoundingClientRect().height);</script>
 HTML
 
+cat > "$work/picker.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 10px; }</style>
+<input id="i" list="d"><datalist id="d"><option value="one"><option value="two"></datalist>
+<script src="events.js"></script>
+<script>
+i.focus();
+document.addEventListener('keydown', function (e) { if (e.key === 'Meta') i.showPicker(); });
+</script>
+HTML
+
 failed=0
 
 # check NAME FILE KEYS [STEPS]: the events the page logs are the lines on stdin.
@@ -289,6 +299,17 @@ input [22]
 change [22]
 input [28]
 change [28]
+EOF
+
+check show-picker picker.html "Meta,ArrowDown,Enter" <<'EOF'
+keydown [Meta]
+input [one]
+change [one]
+EOF
+
+# The indicator at the field's right: its press opens the list, and the next closes it (the key then goes to the page).
+check indicator picker.html "press@135:20,press@135:20,ArrowDown,Escape" <<'EOF'
+keydown [ArrowDown]
 EOF
 
 if [ "$failed" -eq 0 ]; then

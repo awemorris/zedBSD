@@ -1611,6 +1611,7 @@ struct page {
 	struct wb_units suggest_filter;
 	uint32_t suggest_generation;
 	int suggest_built;
+	int suggest_toggled;		/* the indicator's press closed the list, so its click opens none */
 	/* Which calendar is open: one more for each that opens, so that one a listener replaced is told apart. */
 	unsigned long calendar_serial;
 	/* The bubble of an invalid control's message (page/bubble.c). */

@@ -57,6 +57,9 @@
 #define PICKER_THUMB		4
 #define PICKER_BORDER		1
 
+/* How far from a field's right edge its suggestions' indicator is pressed (CSS pixels). */
+#define PICKER_INDICATOR	20
+
 /* The weight of an optgroup's label. */
 #define PICKER_GROUP_WEIGHT	700
 
@@ -106,9 +109,13 @@ page_picker_open(
 	long index;
 	int error;
 
-	/* An input's picker is its calendar. */
-	if (select != NULL && dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_INPUT))
-		return page_calendar_open(page, select);
+	/* An input's picker is its calendar, or the list of its suggestions. */
+	if (select != NULL && dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_INPUT)) {
+		error = page_calendar_open(page, select);
+		if (error != 0)
+			return error;
+		return page_suggest_click(page, select);
+	}
 
 	/* It is open already, or another is (which is closed first). */
 	if (page->picker.owner == select)
@@ -947,8 +954,17 @@ picker_suggest_outside(
 	at_y = (layout_unit)pointer->y * LAYOUT_UNIT;
 	on_field = page->picker.placed && at_x >= anchor->x && at_x < anchor->x + anchor->width &&
 	    at_y >= anchor->y && at_y < anchor->y + anchor->height;
-	if (!on_field)
+	if (!on_field) {
 		page_suggest_dismiss(page);
+		return 0;
+	}
+
+	/* The indicator closes the open list; the click that follows does not open it again. */
+	if (at_x >= anchor->x + anchor->width - layout_from_px((float)PICKER_INDICATOR * page->picker.zoom) &&
+	    dom_input_suggests(page->picker.owner)) {
+		page_suggest_dismiss(page);
+		page->suggest_toggled = 1;
+	}
 	return 0;
 }
 
