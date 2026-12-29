@@ -1707,6 +1707,8 @@ int css_parse_filters(struct css_parse *parse, const struct css_token *tokens, s
 /* Reads a system color's name (Canvas, CanvasText, ...) as its color in the dark scheme (dark nonzero) or the light one; EINVAL for another word. */
 int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
+/* Tells whether a value's functions and parentheses nest deeper than its recursive parsers allow. */
+int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);

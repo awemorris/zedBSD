@@ -7135,10 +7135,18 @@ parser_syntax_matches_single(
 	size_t functions;
 	int matched;
 	int is_math;
+	int too_deep;
 	int status;
 	int error;
 
 	*matched_out = 0;
+
+	/* A value that nests too deeply matches no syntax other than the universal one. */
+	if (component->kind != CSS_SYNTAX_ANY && component->kind != CSS_SYNTAX_OTHER) {
+		too_deep = css_value_nests_too_deeply(tokens, count);
+		if (too_deep)
+			return 0;
+	}
 
 	/* Trims leading and trailing whitespace around the single component. */
 	while (count > 0U && tokens[0].type == CSS_TOKEN_WHITESPACE) {
