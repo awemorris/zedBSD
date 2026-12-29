@@ -407,6 +407,7 @@ struct shell_bar {
 	int32_t signal_x;
 	int32_t volume_x;
 	int32_t media_x;
+	int32_t online_x;
 	int32_t bluetooth_x;
 	int32_t ime_x;
 	int32_t desktops_x;
@@ -1211,6 +1212,16 @@ kwl_glass_button(
 	 * decision); the open panel takes every button.
 	 */
 	open = kwl_status_panel_is_open();
+	if ((cover == NULL || remote) &&
+	    !open &&
+	    !kwl_network_is_open() &&
+	    !kwl_bluetooth_is_open() &&
+	    !kwl_volume_is_open() &&
+	    !kwl_power_menu_is_open()) {
+		pressed = kwl_online_bar_button(server, button, state);
+		if (pressed)
+			return 1;
+	}
 	if (cover == NULL || remote || open) {
 		pressed = kwl_status_panel_button(server, button, state);
 		if (pressed)
@@ -3606,6 +3617,7 @@ kwl_glass_tick(
 	kwl_network_tick(server);
 
 	/* Bluetooth's menu: the answer to its request, and its end with the lock (bluetooth-bar.c, ws143-p006). */
+	kwl_online_bar_tick(server);
 	kwl_bluetooth_bar_tick(server);
 	kwl_power_menu_tick(server);
 
@@ -3739,6 +3751,7 @@ bar_layout_on(
 	int32_t shift;
 	int ime_width;
 	int media_width;
+	int online_width;
 	int bluetooth_width;
 	int button;
 
@@ -3790,11 +3803,14 @@ bar_layout_on(
 	 */
 	ime_width = kwl_ime_indicator_width(server);
 	media_width = kwl_media_width();
+	online_width = kwl_online_bar_width(server);
 	bluetooth_width = kwl_bluetooth_bar_width();
 	slots = 2 * BAR_SLOT;
 	if (ime_width > 0)
 		slots += BAR_SLOT;
 	if (media_width > 0)
+		slots += BAR_SLOT;
+	if (online_width > 0)
 		slots += BAR_SLOT;
 	if (bluetooth_width > 0)
 		slots += BAR_SLOT;
@@ -3817,6 +3833,9 @@ bar_layout_on(
 		place += BAR_SLOT;
 	bar->media_x = place + (BAR_SLOT - 20) / 2;
 	if (media_width > 0)
+		place += BAR_SLOT;
+	bar->online_x = place + (BAR_SLOT - 20) / 2;
+	if (online_width > 0)
 		place += BAR_SLOT;
 	bar->bluetooth_x = place + (BAR_SLOT - 20) / 2;
 	if (bluetooth_width > 0)
@@ -5440,7 +5459,7 @@ draw_status(
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
 
 	/* Every status icon. */
-	kwl_shell_status_icons(server, command, bar->top, bar->ime_x, bar->media_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
+	kwl_shell_status_icons(server, command, bar->top, bar->ime_x, bar->media_x, bar->online_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
 }
 
 /*
@@ -5455,6 +5474,7 @@ kwl_shell_status_icons(
 	int32_t top,
 	int32_t ime_x,
 	int32_t media_x,
+	int32_t online_x,
 	int32_t bluetooth_x,
 	int32_t signal_x,
 	int32_t volume_x,
@@ -5473,6 +5493,10 @@ kwl_shell_status_icons(
 	/* Bluetooth's rune while there is a controller, which opens its menu (bluetooth-bar.c, ws143-p006). */
 	if ((flags & KWL_STATUS_ICON_BLUETOOTH) != 0U)
 		kwl_bluetooth_draw_icon(server, command, bluetooth_x, top, ink);
+
+	/* Cloud Storage status icon when a storage account and cloudsync are present. */
+	if ((flags & KWL_STATUS_ICON_ONLINE) != 0U)
+		kwl_online_bar_draw_icon(server, command, online_x, top, ink);
 
 	/* The volume's speaker, which opens its popup (volume.c, ws100-p004). */
 	if ((flags & KWL_STATUS_ICON_VOLUME) != 0U)

@@ -139,7 +139,8 @@ static const struct mime_extension mime_extensions[] = {
 	{ "obj", { "model/obj", "3D Model", FM_CATEGORY_MODEL } },
 	{ "stl", { "model/stl", "3D Model", FM_CATEGORY_MODEL } },
 	{ "gltf", { "model/gltf+json", "3D Model", FM_CATEGORY_MODEL } },
-	{ "glb", { "model/gltf-binary", "3D Model", FM_CATEGORY_MODEL } }
+	{ "glb", { "model/gltf-binary", "3D Model", FM_CATEGORY_MODEL } },
+	{ "url", { "application/x-mswinurl", "Web link", FM_CATEGORY_LINK } }
 };
 
 /*
@@ -294,6 +295,8 @@ fm_mime_color(
 		return KL_RGB(0xd08a1e);
 	case FM_CATEGORY_MODEL:
 		return KL_RGB(0xe07a5a);
+	case FM_CATEGORY_LINK:
+		return KL_RGB(0x2f6fd6);
 	default:
 		break;
 	}

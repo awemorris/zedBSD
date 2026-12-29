@@ -108,6 +108,9 @@ struct kwl_plain_bar_inputs {
 	/* 1 while removable media show. */
 	unsigned media;
 
+	/* 1 while Cloud Storage shows. */
+	unsigned online;
+
 	/* 1 while Bluetooth shows. */
 	unsigned bluetooth;
 
@@ -157,6 +160,7 @@ struct kwl_plain_bar_layout {
 	/* The left edge of each status icon; a part that is not shown still has a place (where it would be), which is 0 while the status pill is not shown. */
 	int32_t ime_x;
 	int32_t media_x;
+	int32_t online_x;
 	int32_t bluetooth_x;
 	int32_t signal_x;
 	int32_t volume_x;

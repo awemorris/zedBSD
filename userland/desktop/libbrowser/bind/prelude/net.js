@@ -410,7 +410,7 @@
       hidden(this, '_bytes', bytes);
       hidden(this, '_type', type);
       BRAND_PLATFORM(this, 'Blob');
-      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0 } });
+      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0, path: '' } });
     }
     get size() { return this._bytes.length; }
     get type() { return this._type; }
@@ -445,6 +445,7 @@
       modifiedVal = options && options.lastModified !== undefined ? options.lastModified : NET_DATE_NOW();
       hidden(this, '_name', nameStr);
       hidden(this, '_modified', modifiedVal);
+      hidden(this, '_path', '');
       BRAND_PLATFORM(this, 'File');
       rec = WEAK_MAP_GET(REGISTRY, this);
       if (rec && rec.blob) { rec.blob.isFile = true; rec.blob.name = nameStr; rec.blob.modified = modifiedVal; }
@@ -452,6 +453,8 @@
     get name() { return this._name; }
     get lastModified() { return this._modified; }
     get lastModifiedDate() { return new NET_DATE(this._modified); }
+    // The path of a File in the folder it was chosen with, the folder's name first; "" for another.
+    get webkitRelativePath() { return this._path; }
   }
   tag(File, 'File');
   tag(Blob, 'Blob');
@@ -483,10 +486,15 @@
     if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
     return b;
   };
-  CLONE_HELPERS.makeFile = function (bytes, name, type, modified) {
+  CLONE_HELPERS.makeFile = function (bytes, name, type, modified, path) {
     var f = new File(undefined, name, { __proto__: null, lastModified: modified }), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, f);
     f._bytes = copy; f._type = t;
     if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }
+    // Only a file of a chosen folder has a path.
+    if (path !== undefined) {
+      f._path = path;
+      if (rec && rec.blob) rec.blob.path = path;
+    }
     return f;
   };
 
@@ -569,6 +577,7 @@
     hidden(f, '_type', 'application/octet-stream');
     hidden(f, '_name', '');
     hidden(f, '_modified', DATE_NOW());
+    hidden(f, '_path', '');
     return f;
   }
   // The FormData objects made here (a brand the page cannot give another object).
@@ -729,6 +738,11 @@
   // name are quoted with CR, LF and " escaped.
   function lineEnds(s) { return s.replace(/\r\n|\r|\n/g, '\r\n'); }
   function quoted(s) { return s.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22'); }
+  // The file name a file is sent under: its path in the folder it was chosen with, or else its name.
+  function sentName(file) {
+    var rec = WEAK_MAP_GET(REGISTRY, file);
+    return rec && rec.blob && rec.blob.path ? rec.blob.path : file.name;
+  }
   function multipart(fd, boundary, encode) {
     var parts = [];
     fd._entries.forEach(function (e) {
@@ -736,7 +750,7 @@
       if (typeof e[1] === 'string') {
         parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"\r\n\r\n' + lineEnds(e[1]) + '\r\n'));
       } else {
-        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(e[1].name) + '"\r\n' +
+        parts.push(encode(head + 'Content-Disposition: form-data; name="' + quoted(lineEnds(e[0])) + '"; filename="' + quoted(sentName(e[1])) + '"\r\n' +
           'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\r\n\r\n'));
         parts.push(e[1]._bytes);
         parts.push(utf8Encode('\r\n'));

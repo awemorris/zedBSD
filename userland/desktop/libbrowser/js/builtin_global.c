@@ -39,8 +39,8 @@ static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_val
 static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, unsigned how, vm_value metadata, vm_value *result);
 static int global_evaluate_keep(struct vm_realm *realm, const void *key, vm_value source, unsigned how, vm_value *result);
 static int global_evaluate_static(struct vm_realm *realm, const void *key, const char *text, size_t size, unsigned how, vm_value *result);
-static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
-static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
+static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
 static uint32_t global_skip_space(const struct vm_text *text, uint32_t index);
 static int global_digit(uint16_t unit, int radix);
 static uint16_t global_unit(const struct vm_text *text, uint32_t index);
@@ -697,9 +697,9 @@ global_eval(
 	/* Anything but a string is its own value, but one the host says stands for code (which args[0] keeps). */
 	source = js_argument(args, count, 0);
 	*result = source;
+	is_code = 0;
 	is_string = vm_value_is_string(source);
 	if (!is_string) {
-		is_code = 0;
 		if (realm->code_like != NULL)
 			is_code = realm->code_like(realm, source, &source);
 		if (!is_code)
@@ -708,7 +708,7 @@ global_eval(
 
 	/* The string as global code, with the global object as this. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source), NULL, VM_VALUE_UNDEFINED,
-	    vm_value_cell(realm->shown), NULL, result);
+	    vm_value_cell(realm->shown), is_code, NULL, result);
 	if (status != 0)
 		return status;
 
@@ -724,6 +724,7 @@ global_direct_eval(
 	vm_value record,
 	vm_value env,
 	vm_value this_value,
+	int trusted,
 	struct vm_function *caller,
 	vm_value *result)
 {
@@ -731,7 +732,7 @@ global_direct_eval(
 
 	/* The string in the scopes of its call. */
 	status = global_run_eval(realm, (const struct vm_string *)vm_value_as_cell(source),
-	    (const struct vm_string *)vm_value_as_cell(record), env, this_value, caller, result);
+	    (const struct vm_string *)vm_value_as_cell(record), env, this_value, trusted, caller, result);
 	return status;
 }
 
@@ -739,7 +740,8 @@ global_direct_eval(
  * Compiles and runs the code of an eval: an indirect one (record NULL) as
  * global code, a direct one inside the scopes its record describes, in
  * the environment of its call and strict when its caller is; stores the
- * completion value.  A syntax error is thrown as a SyntaxError.
+ * completion value.  A syntax error is thrown as a SyntaxError.  trusted
+ * says that the source stood for code by itself.
  */
 static int
 global_run_eval(
@@ -748,6 +750,7 @@ global_run_eval(
 	const struct vm_string *record,
 	vm_value env,
 	vm_value this_value,
+	int trusted,
 	struct vm_function *caller,
 	vm_value *result)
 {
@@ -763,8 +766,9 @@ global_run_eval(
 	uint16_t flags;
 	int kind;
 	vm_value caller_value;
-	vm_value record_value;
 	vm_value source_value;
+	vm_value record_value;
+	unsigned asked;
 	size_t mark;
 	int status;
 
@@ -776,20 +780,28 @@ global_run_eval(
 	mark = vm_pin_enter(realm->heap);
 	caller_value = vm_value_cell(caller);
 	vm_pin_argument(realm->heap, &caller_value);
-	source_value = vm_value_cell(source);
-	vm_pin_argument(realm->heap, &source_value);
-	record_value = record != NULL ? vm_value_cell(record) : VM_VALUE_EMPTY;
-	vm_pin_argument(realm->heap, &record_value);
 	site.env = VM_VALUE_EMPTY;
 	if (record != NULL && env != VM_VALUE_UNDEFINED)
 		site.env = env;
 	vm_pin_argument(realm->heap, &site.env);
 	vm_pin_argument(realm->heap, &this_value);
+	source_value = vm_value_cell(source);
+	vm_pin_argument(realm->heap, &source_value);
+	record_value = VM_VALUE_EMPTY;
+	if (record != NULL)
+		record_value = vm_value_cell(record);
+	vm_pin_argument(realm->heap, &record_value);
 
-	/* The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval'). */
+	/*
+	 * The host may refuse to make code out of a string (a Content-Security-Policy without 'unsafe-eval', or one that
+	 * requires trusted values); its script may run, so the strings are taken from their slots again after it.
+	 */
 	*result = VM_VALUE_UNDEFINED;
 	if (realm->compile_strings != NULL) {
-		status = realm->compile_strings(realm, source);
+		asked = 0U;
+		if (trusted)
+			asked = VM_COMPILE_TRUSTED;
+		status = realm->compile_strings(realm, source, asked);
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 	}

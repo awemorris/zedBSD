@@ -1128,9 +1128,10 @@ struct vm_stack_trace {
  * installs): the record of the call's scopes (a string constant of the
  * calling code), the environment the call runs in, the this the code
  * sees, and the calling function (for its scope objects and its source);
- * stores the completion value.
+ * trusted says that the source stood for code by itself.  Stores the
+ * completion value.
  */
-typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
+typedef int (*vm_direct_eval)(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, int trusted, struct vm_function *caller, vm_value *result);
 
 /*
  * Compiles a stub (a function parsed but not compiled, VM_CODE_LAZY) at its
@@ -1165,11 +1166,16 @@ struct vm_lazy_frame {
 	uint32_t number;
 };
 
+/* What the host is told of a string it is asked about: every part of it stands for code by itself (vm_code_like), and it is the text of a function a constructor makes. */
+#define VM_COMPILE_TRUSTED	0x1U
+#define VM_COMPILE_FUNCTION	0x2U
+
 /*
- * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
- * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
+ * Asks the host whether a string may be compiled as code (eval and the Function constructor), with how saying what is
+ * known of it (VM_COMPILE_*): 0 allows it, VM_THROWN means the host threw the error that refuses it, and ENOMEM is a
+ * failure to ask.  It may run script.
  */
-typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
+typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source, unsigned how);
 
 /*
  * Asks the host whether a value that is not a string stands for code (eval, the Function constructor and a timer's

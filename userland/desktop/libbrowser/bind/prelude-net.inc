@@ -409,7 +409,7 @@ static const char prelude_net_source_1[] =
 	"      hidden(this, '_bytes', bytes);\n"
 	"      hidden(this, '_type', type);\n"
 	"      BRAND_PLATFORM(this, 'Blob');\n"
-	"      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0 } });\n"
+	"      WEAK_MAP_SET(REGISTRY, this, { __proto__: null, blob: { __proto__: null, bytes: bytes, type: type, isFile: false, name: '', modified: 0, path: '' } });\n"
 	"    }\n"
 	"    get size() { return this._bytes.length; }\n"
 	"    get type() { return this._type; }\n"
@@ -444,6 +444,7 @@ static const char prelude_net_source_1[] =
 	"      modifiedVal = options && options.lastModified !== undefined ? options.lastModified : NET_DATE_NOW();\n"
 	"      hidden(this, '_name', nameStr);\n"
 	"      hidden(this, '_modified', modifiedVal);\n"
+	"      hidden(this, '_path', '');\n"
 	"      BRAND_PLATFORM(this, 'File');\n"
 	"      rec = WEAK_MAP_GET(REGISTRY, this);\n"
 	"      if (rec && rec.blob) { rec.blob.isFile = true; rec.blob.name = nameStr; rec.blob.modified = modifiedVal; }\n"
@@ -451,6 +452,8 @@ static const char prelude_net_source_1[] =
 	"    get name() { return this._name; }\n"
 	"    get lastModified() { return this._modified; }\n"
 	"    get lastModifiedDate() { return new NET_DATE(this._modified); }\n"
+	"    // The path of a File in the folder it was chosen with, the folder's name first; \"\" for another.\n"
+	"    get webkitRelativePath() { return this._path; }\n"
 	"  }\n"
 	"  tag(File, 'File');\n"
 	"  tag(Blob, 'Blob');\n"
@@ -482,10 +485,15 @@ static const char prelude_net_source_1[] =
 	"    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }\n"
 	"    return b;\n"
 	"  };\n"
-	"  CLONE_HELPERS.makeFile = function (bytes, name, type, modified) {\n"
+	"  CLONE_HELPERS.makeFile = function (bytes, name, type, modified, path) {\n"
 	"    var f = new File(undefined, name, { __proto__: null, lastModified: modified }), copy = cloneBytes(bytes), t = blobType(type), rec = WEAK_MAP_GET(REGISTRY, f);\n"
 	"    f._bytes = copy; f._type = t;\n"
 	"    if (rec && rec.blob) { rec.blob.bytes = copy; rec.blob.type = t; }\n"
+	"    // Only a file of a chosen folder has a path.\n"
+	"    if (path !== undefined) {\n"
+	"      f._path = path;\n"
+	"      if (rec && rec.blob) rec.blob.path = path;\n"
+	"    }\n"
 	"    return f;\n"
 	"  };\n"
 	"\n"
@@ -514,12 +522,12 @@ static const char prelude_net_source_1[] =
 	"  var NODE_TYPE = getterOf(g.Node, 'nodeType');\n"
 	"  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');\n"
 	"  var INPUT_FORM = getterOf(g.HTMLInputElement, 'form'), BUTTON_FORM = getterOf(g.HTMLButtonElement, 'form');\n"
-	"  var TEXTAREA_VALUE = getterOf(g.HTMLTextAreaElement, 'value'), BUTTON_VALUE = getterOf(g.HTMLButtonElement, 'value');\n"
+	"  var TEXTAREA_VALUE = getterOf(g.HTMLTextAreaElement, 'value'), BUTTON_VALUE = getterOf(g.HTMLButtonElement, 'value');\n";
+static const char prelude_net_source_2[] =
 	"  var SELECT_OPTIONS = getterOf(g.HTMLSelectElement, 'options');\n"
 	"  var OPTION_SELECTED = getterOf(g.HTMLOptionElement, 'selected'), OPTION_VALUE = getterOf(g.HTMLOptionElement, 'value');\n"
 	"  function lowerOf(s) { return STRING_LOWER(SAFE_STRING(s)); }\n"
-	"  // A form's listed controls in tree order as an array (the native getter: a control named \"elements\" hides the form's own\n";
-static const char prelude_net_source_2[] =
+	"  // A form's listed controls in tree order as an array (the native getter: a control named \"elements\" hides the form's own\n"
 	"  // member); null for anything that is not a form.\n"
 	"  function controlsOf(form) {\n"
 	"    var c, n, i, out = [];\n"
@@ -569,6 +577,7 @@ static const char prelude_net_source_2[] =
 	"    hidden(f, '_type', 'application/octet-stream');\n"
 	"    hidden(f, '_name', '');\n"
 	"    hidden(f, '_modified', DATE_NOW());\n"
+	"    hidden(f, '_path', '');\n"
 	"    return f;\n"
 	"  }\n"
 	"  // The FormData objects made here (a brand the page cannot give another object).\n"
@@ -729,6 +738,11 @@ static const char prelude_net_source_2[] =
 	"  // name are quoted with CR, LF and \" escaped.\n"
 	"  function lineEnds(s) { return s.replace(/\\r\\n|\\r|\\n/g, '\\r\\n'); }\n"
 	"  function quoted(s) { return s.replace(/\\r/g, '%0D').replace(/\\n/g, '%0A').replace(/\"/g, '%22'); }\n"
+	"  // The file name a file is sent under: its path in the folder it was chosen with, or else its name.\n"
+	"  function sentName(file) {\n"
+	"    var rec = WEAK_MAP_GET(REGISTRY, file);\n"
+	"    return rec && rec.blob && rec.blob.path ? rec.blob.path : file.name;\n"
+	"  }\n"
 	"  function multipart(fd, boundary, encode) {\n"
 	"    var parts = [];\n"
 	"    fd._entries.forEach(function (e) {\n"
@@ -736,7 +750,7 @@ static const char prelude_net_source_2[] =
 	"      if (typeof e[1] === 'string') {\n"
 	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"\\r\\n\\r\\n' + lineEnds(e[1]) + '\\r\\n'));\n"
 	"      } else {\n"
-	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"; filename=\"' + quoted(e[1].name) + '\"\\r\\n' +\n"
+	"        parts.push(encode(head + 'Content-Disposition: form-data; name=\"' + quoted(lineEnds(e[0])) + '\"; filename=\"' + quoted(sentName(e[1])) + '\"\\r\\n' +\n"
 	"          'Content-Type: ' + (e[1].type || 'application/octet-stream') + '\\r\\n\\r\\n'));\n"
 	"        parts.push(e[1]._bytes);\n"
 	"        parts.push(utf8Encode('\\r\\n'));\n"
@@ -778,7 +792,8 @@ static const char prelude_net_source_2[] =
 	"    l.chunks.push(b);\n"
 	"    l.length += b.length;\n"
 	"    l.sinks.slice().forEach(function (s) { s.chunk(b); });\n"
-	"  }\n"
+	"  }\n";
+static const char prelude_net_source_3[] =
 	"  // The end: whole is the body the request's end gives, of which the parts so far are the start; the rest goes to the sinks.\n"
 	"  function liveEnd(l, whole) {\n"
 	"    var rest, sinks;\n"
@@ -800,8 +815,7 @@ static const char prelude_net_source_2[] =
 	"    l.chunks = [];\n"
 	"    sinks.forEach(function (s) { s.fail(error); });\n"
 	"  }\n"
-	"  function liveRemove(l, sink) {\n";
-static const char prelude_net_source_3[] =
+	"  function liveRemove(l, sink) {\n"
 	"    var at = l.sinks.indexOf(sink);\n"
 	"    if (at >= 0) l.sinks.splice(at, 1);\n"
 	"  }\n"
@@ -1068,7 +1082,8 @@ static const char prelude_net_source_3[] =
 	"          if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request body object should not be disturbed or locked\");\n"
 	"          stream = givenBody;\n"
 	"          b = { src: STREAM_BODY, type: null };\n"
-	"        } else {\n"
+	"        } else {\n";
+static const char prelude_net_source_4[] =
 	"          b = extractBody(givenBody);\n"
 	"        }\n"
 	"      } else if (src && src._body !== null) {\n"
@@ -1079,8 +1094,7 @@ static const char prelude_net_source_3[] =
 	"        b = { src: null, type: null };\n"
 	"      }\n"
 	"      if (b.src !== null && (method === 'GET' || method === 'HEAD')) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request with GET/HEAD method cannot have body.\");\n"
-	"      if (stream !== null && givenDuplex === undefined)\n";
-static const char prelude_net_source_4[] =
+	"      if (stream !== null && givenDuplex === undefined)\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body\");\n"
 	"      if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);\n"
 	"      if (givenCredentials !== undefined && !oneOf(CREDENTIALS, givenCredentials))\n"
@@ -1340,7 +1354,8 @@ static const char prelude_net_source_4[] =
 	"  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).\n"
 	"  if (g.Navigator) (function () {\n"
 	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n"
-	"    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);\n"
+	"    var NAVIGATOR_CHECK = UNCURRY(Object.getOwnPropertyDescriptor(g.Navigator.prototype, 'platform').get);\n";
+static const char prelude_net_source_5[] =
 	"    def(g.Navigator.prototype, 'sendBeacon', { sendBeacon(url, data = null) {\n"
 	"      var body, address, length, headers = new Headers(), mode = 'no-cors';\n"
 	"      NAVIGATOR_CHECK(this);\n"
@@ -1348,8 +1363,7 @@ static const char prelude_net_source_4[] =
 	"      url = SAFE_STRING(url);\n"
 	"      if (ReadableStreamClass && data instanceof ReadableStreamClass) throw new TypeError(WHERE + 'A beacon cannot have a ReadableStream body.');\n"
 	"      body = extractBody(data);\n"
-	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n";
-static const char prelude_net_source_5[] =
+	"      try { address = absoluteURL(url, apiBase()); } catch (e) { throw new TypeError(WHERE + 'The URL argument is ill-formed or unsupported.'); }\n"
 	"      if (!isWebURL(address)) throw new TypeError(WHERE + 'Beacons are only supported over HTTP(S).');\n"
 	"      length = body.src === null ? 0 : sentLength(body.src);\n"
 	"      if (keptGoing + length > KEEPALIVE_LIMIT) return false;\n"
@@ -1665,7 +1679,8 @@ static const char prelude_net_source_5[] =
 	"    for (n = 0, i = 0; i < src.length; i++) {\n"
 	"      c = src.charCodeAt(i);\n"
 	"      if (c < 0x80) n += 1;\n"
-	"      else if (c < 0x800) n += 2;\n"
+	"      else if (c < 0x800) n += 2;\n";
+static const char prelude_net_source_6[] =
 	"      else if (c >= 0xd800 && c < 0xdc00 && i + 1 < src.length && (d = src.charCodeAt(i + 1)) >= 0xdc00 && d < 0xe000) { n += 4; i++; }\n"
 	"      else n += 3;\n"
 	"    }\n"
@@ -1684,8 +1699,7 @@ static const char prelude_net_source_5[] =
 	"  var READER_EVENTS = ['loadstart', 'progress', 'load', 'abort', 'error', 'loadend'];\n"
 	"  class FileReader extends EventTarget {\n"
 	"    constructor() {\n"
-	"      super();\n";
-static const char prelude_net_source_6[] =
+	"      super();\n"
 	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
 	"    }\n"
 	"    get readyState() { return this._state; }\n"
@@ -1979,7 +1993,8 @@ static const char prelude_net_source_6[] =
 	"      this._status = status;\n"
 	"      this._statusText = STATUS_TEXT[status] || '';\n"
 	"      this._responseHeaders = parseHeaderLines(lines);\n"
-	"      this._responseUrl = finalUrl;\n"
+	"      this._responseUrl = finalUrl;\n";
+static const char prelude_net_source_7[] =
 	"      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))\n"
 	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n"
 	"      length = this._responseHeaders.get('content-length');\n"
@@ -1994,8 +2009,7 @@ static const char prelude_net_source_6[] =
 	"      if (this._id !== id) return;\n"
 	"      this._headed = true;\n"
 	"      this._head(status, finalUrl, lines);\n"
-	"      this._chunks = [];\n";
-static const char prelude_net_source_7[] =
+	"      this._chunks = [];\n"
 	"      this._received = 0;\n"
 	"      this._lastBeat = -Infinity;\n"
 	"      setState(this, 2);\n"

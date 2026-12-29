@@ -31,6 +31,10 @@ int fm_mounts_next(struct fm_mounts *mounts, struct fm_mount *mount);
 void fm_mounts_close(struct fm_mounts *mounts);
 /* Puts the desktop's last answer (libkeiland's kl_system_machine_mounts) in place of the mounts known. */
 void fm_mounts_set(const struct kl_machine_mount *list, size_t count);
+/* Updates known cloud mount prefixes so Trash skips scanning or creating .Trash-$uid on them. */
+void fm_mounts_set_cloud(const char *const *paths, size_t count);
+/* Reports whether path equals or lies inside a known cloud mount prefix. */
+int fm_mounts_is_cloud(const char *path);
 /* Tells once whether a walk found the mounts old and wants a new reading (main.c asks the desktop). */
 int fm_mounts_wanted(void);
 
