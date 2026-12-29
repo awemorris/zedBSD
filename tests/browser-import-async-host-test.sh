@@ -106,6 +106,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+# A page that leaves or ends drops requests still being answered, which is not a failure.
+server.handle_error = lambda request, address: None
 threading.Thread(target=server.serve_forever, daemon=True).start()
 browser = sys.argv[1]
 MODES = (('mt', ['--threads']), ('as', ['--threads', '--async']))

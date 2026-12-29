@@ -94,6 +94,23 @@ struct page_module_ahead {
 	int scanned;
 };
 
+/* A call of import() whose module has not run yet. */
+struct page_import {
+	char *key;
+	int json;
+	/* A policy's nonce or 'strict-dynamic' let in the script that called it. */
+	int trusted;
+	/* The table's entry of its module (NULL: the graph has it or fetches it itself). */
+	struct page_module_ahead *ahead;
+	/* Its promise, a global pin while the entry lives. */
+	vm_value promise;
+	/* All it loads came: it runs in the next task. */
+	int ready;
+	/* Another import() of the same module failed with this in the run it waited for (0: none), and the syntax error of it. */
+	int failed;
+	struct js_syntax_error syntax;
+};
+
 /* The child of an entry where the graph fails (an import it cannot load). */
 static struct page_module_ahead module_ahead_failure;
 
@@ -133,6 +150,14 @@ static int module_root_credentials(const struct page_modules *m, const char *url
 static int module_request_origin(struct page_modules *m, const char *url, struct wb_buffer *origin, int *own);
 static int module_resolve_url(struct page_modules *m, const char *base, const char *href, struct wb_buffer *url, const char **why);
 static const char *module_base_of(const struct page_modules *m, const char *url);
+static void import_free(struct page_modules *m, struct page_import *import);
+static int import_task_ensure(struct page_modules *m);
+static void module_import_detach(struct page_modules *m, size_t index);
+static int module_import_error(struct page_modules *m, int status, const struct js_syntax_error *syntax);
+static int module_import_run(struct page_modules *m, size_t index);
+static int module_import_task(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int module_imports_any(const struct page_modules *m, int coming_only);
+static void module_imports_check(struct page_modules *m);
 static struct page_module_ahead *module_ahead_find(const struct page_modules *m, const char *url);
 static void module_ahead_clear(struct page_modules *m);
 static void module_ahead_leave(struct page_modules *m);
@@ -162,6 +187,8 @@ page_modules_init(
 	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
 	wb_vector_init(&page->modules.ahead, sizeof(struct page_module_ahead *));
 	wb_vector_init(&page->modules.deferred, sizeof(void *));
+	wb_vector_init(&page->modules.imports, sizeof(struct page_import *));
+	page->modules.import_task = VM_VALUE_UNDEFINED;
 	wb_vector_init(&page->frame_modules, sizeof(struct page_modules *));
 }
 
@@ -319,6 +346,8 @@ page_modules_of(
 	wb_vector_init(&m->scripts, sizeof(struct page_inline_module *));
 	wb_vector_init(&m->deferred, sizeof(void *));
 	wb_vector_init(&m->ahead, sizeof(struct page_module_ahead *));
+	wb_vector_init(&m->imports, sizeof(struct page_import *));
+	m->import_task = VM_VALUE_UNDEFINED;
 
 	/* The frame's realm is kept while this lives, so its window is not freed under the graph. */
 	m->realm_root = &window->realm->cell;
@@ -331,6 +360,7 @@ page_modules_of(
 	if (status != 0) {
 		wb_vector_release(&m->scripts);
 		wb_vector_release(&m->ahead);
+		wb_vector_release(&m->imports);
 		free(m);
 		return status;
 	}
@@ -350,6 +380,13 @@ modules_release(
 	wb_vector_release(&m->deferred);
 	module_ahead_clear(m);
 	wb_vector_release(&m->ahead);
+	for (index = 0; index < m->imports.count; index++)
+		import_free(m, *(struct page_import **)wb_vector_at(&m->imports, index));
+	wb_vector_release(&m->imports);
+	if (m->import_task != VM_VALUE_UNDEFINED) {
+		vm_unpin_global(m->page->heap, &m->import_task);
+		m->import_task = VM_VALUE_UNDEFINED;
+	}
 	js_module_graph_release(m->graph);
 	m->graph = NULL;
 	page_import_map_release(m->import_map);
@@ -1229,7 +1266,15 @@ module_run_root(
 	return status;
 }
 
-/* Loads a module for import(): through the calling window's graph (a SyntaxError or TypeError is thrown for a module that does not load); the specifier is resolved against the base URL, and source_flags are those of the script that called it. */
+/*
+ * Starts the load of a module for import(), through the calling window's
+ * graph, and gives a promise of its namespace.  The module and what it
+ * imports are fetched side by side; a task of its own runs it once they all
+ * came, and settles the promise (a worker runs it at the call).  The
+ * specifier is resolved against the base URL now, and source_flags are those
+ * of the script that called import().  Throws when the specifier names no
+ * module or the window is gone.
+ */
 int
 page_import_module(
 	void *context,
@@ -1238,18 +1283,19 @@ page_import_module(
 	const char *base,
 	int json,
 	unsigned source_flags,
-	vm_value *namespace_object)
+	vm_value *promise)
 {
-	struct page_module_ahead *ahead;
-	struct js_syntax_error syntax;
+	struct page_import *import;
 	struct page_modules *m;
 	struct wb_buffer key;
 	struct page *page;
-	int saved;
+	vm_value kept;
+	size_t index;
+	size_t mark;
 	int status;
 
 	page = context;
-	*namespace_object = VM_VALUE_UNDEFINED;
+	*promise = VM_VALUE_UNDEFINED;
 
 	/* A removed frame imports nothing, whether or not its module state is still kept. */
 	if (window != NULL && window != page->window && window->detached)
@@ -1271,37 +1317,335 @@ page_import_module(
 		return status;
 	}
 
-	/* A document whose sandbox (its own or inherited) lacks allow-scripts loads none: import()'s promise takes on this one, which never settles. */
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts loads none: import()'s promise is this one, which never settles. */
 	if ((modules_window(m)->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		wb_buffer_release(&key);
-		return vm_promise_new(modules_realm(m), NULL, namespace_object);
+		return vm_promise_new(modules_realm(m), NULL, promise);
 	}
 
-	m->busy++;
+	/* The call waits in the list, its promise pinned there. */
+	status = import_task_ensure(m);
+	if (status != 0) {
+		wb_buffer_release(&key);
+		return status;
+	}
+	import = calloc(1, sizeof(*import));
+	if (import == NULL) {
+		wb_buffer_release(&key);
+		return ENOMEM;
+	}
+	import->promise = VM_VALUE_UNDEFINED;
+	import->json = json;
 
 	/* import() is trusted as the script that called it is: it was let in by a nonce or 'strict-dynamic'. */
-	saved = m->loading_trusted;
-	m->loading_trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
-
-	/* What the module imports is fetched together first. */
-	m->ahead_users++;
-	ahead = NULL;
-	status = 0;
-	if (!json)
-		status = module_ahead_start(m, wb_buffer_string(&key), 0, m->loading_trusted, 0, &ahead);
-	if (status == 0 && !json)
-		status = module_ahead_wait(m, &ahead, 1);
-	if (status == 0)
-		status = js_module_graph_import(m->graph, wb_buffer_string(&key), json, &syntax, namespace_object);
-	module_ahead_leave(m);
-	m->loading_trusted = saved;
-	m->busy--;
+	import->trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
+	import->key = strdup(wb_buffer_string(&key));
 	wb_buffer_release(&key);
-	if (status == 0 || status == VM_THROWN || status == ENOMEM)
+	status = import->key != NULL ? 0 : ENOMEM;
+	if (status == 0)
+		status = vm_promise_new(modules_realm(m), NULL, promise);
+	if (status == 0) {
+		import->promise = *promise;
+		status = vm_pin_global(page->heap, &import->promise);
+		if (status != 0)
+			import->promise = VM_VALUE_UNDEFINED;
+	}
+	if (status == 0)
+		status = wb_vector_push(&m->imports, &import);
+	if (status != 0) {
+		import_free(m, import);
 		return status;
-	if (status == EINVAL && syntax.message[0] != '\0')
-		return vm_throw_error(modules_realm(m), syntax.too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax.message);
+	}
+
+	/* What the module imports is fetched ahead too, a JSON module as any other. */
+	m->ahead_users++;
+	status = module_ahead_start(m, import->key, json, import->trusted, 0, &import->ahead);
+	if (status == 0 && modules_window(m)->worker)
+		status = module_ahead_wait(m, &import->ahead, 1);
+
+	/* The entry's place in the list, which a failure or the run takes it from. */
+	for (index = 0; index < m->imports.count; index++) {
+		if (*(struct page_import **)wb_vector_at(&m->imports, index) == import)
+			break;
+	}
+	if (status != 0) {
+		module_import_detach(m, index);
+		module_ahead_leave(m);
+		import_free(m, import);
+		return status;
+	}
+
+	/* A window takes what already came; the promise is read again from the pinned slot, as what ran since may have moved it. */
+	if (!modules_window(m)->worker) {
+		(void)module_ahead_run(m);
+		*promise = import->promise;
+		return 0;
+	}
+
+	/* A worker runs it here; the run frees the entry. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &kept);
+	kept = import->promise;
+	status = module_import_run(m, index);
+	*promise = kept;
+	vm_pin_leave(page->heap, mark);
+	return status;
+}
+
+/* Frees a waiting call of import(), letting its promise go (the table's use of it is ended by the caller). */
+static void
+import_free(
+	struct page_modules *m,
+	struct page_import *import)
+{
+	if (import->promise != VM_VALUE_UNDEFINED)
+		vm_unpin_global(m->page->heap, &import->promise);
+	free(import->key);
+	free(import);
+}
+
+/* Makes the function a timer calls to run a ready import(), once. */
+static int
+import_task_ensure(
+	struct page_modules *m)
+{
+	struct vm_function *function;
+	int status;
+
+	if (m->import_task != VM_VALUE_UNDEFINED)
+		return 0;
+	status = js_builtin_function(modules_realm(m), "", 0, module_import_task, NULL, &function);
+	if (status != 0)
+		return status;
+
+	/* Pinned before anything can collect. */
+	m->import_task = vm_value_cell(function);
+	status = vm_pin_global(m->page->heap, &m->import_task);
+	if (status != 0) {
+		m->import_task = VM_VALUE_UNDEFINED;
+		return status;
+	}
+	return 0;
+}
+
+/* Takes the entry at a place off the list of waiting import() calls, the others keeping their order. */
+static void
+module_import_detach(
+	struct page_modules *m,
+	size_t index)
+{
+	struct page_import **entries;
+
+	entries = m->imports.items;
+	memmove(&entries[index], &entries[index + 1U], (m->imports.count - index - 1U) * sizeof(*entries));
+	m->imports.count--;
+}
+
+/* Throws what import() rejects with for a module that does not load. */
+static int
+module_import_error(
+	struct page_modules *m,
+	int status,
+	const struct js_syntax_error *syntax)
+{
+	if (status == EINVAL && syntax->message[0] != '\0')
+		return vm_throw_error(modules_realm(m), syntax->too_deep ? VM_ERROR_RANGE : VM_ERROR_SYNTAX, syntax->message);
 	return vm_throw_error(modules_realm(m), VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
+}
+
+/*
+ * Runs the module of one waiting call of import() and settles its promise.
+ * The entry is taken off the list first, as the module's script may add calls
+ * and run others.  Only ENOMEM or VM_TERMINATED leaves the promise unsettled.
+ */
+static int
+module_import_run(
+	struct page_modules *m,
+	size_t index)
+{
+	struct page_import *import;
+	struct page_import *other;
+	struct js_syntax_error syntax;
+	struct vm_realm *realm;
+	struct vm_heap *heap;
+	vm_value kept_realm;
+	vm_value namespace_object;
+	vm_value reason;
+	size_t rest;
+	size_t mark;
+	int saved;
+	int status;
+
+	import = *(struct page_import **)wb_vector_at(&m->imports, index);
+	module_import_detach(m, index);
+	realm = modules_realm(m);
+	heap = m->page->heap;
+
+	/* The graph is not released while a script it runs removes its own frame. */
+	m->busy++;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &namespace_object);
+	vm_pin_local(heap, &reason);
+	vm_pin_local(heap, &kept_realm);
+	if (realm->managed)
+		vm_keep(&kept_realm, realm);
+
+	/* A module another call failed to load in the same run of the table is not asked for again. */
+	memset(&syntax, 0, sizeof(syntax));
+	if (import->failed != 0) {
+		status = import->failed;
+		syntax = import->syntax;
+	} else {
+		saved = m->loading_trusted;
+		m->loading_trusted = import->trusted;
+		status = js_module_graph_import(m->graph, import->key, import->json, &syntax, &namespace_object);
+		m->loading_trusted = saved;
+		if (status != 0 && status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED) {
+			for (rest = 0; rest < m->imports.count; rest++) {
+				other = *(struct page_import **)wb_vector_at(&m->imports, rest);
+				if (!other->ready || other->json != import->json || strcmp(other->key, import->key) != 0)
+					continue;
+				other->failed = status;
+				other->syntax = syntax;
+			}
+		}
+	}
+
+	/* The namespace resolves the promise; a failure rejects it with what was thrown. */
+	if (status == 0)
+		status = vm_promise_resolve(realm, import->promise, namespace_object);
+	else if (status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED)
+		status = module_import_error(m, status, &syntax);
+	if (status == VM_THROWN) {
+		reason = realm->exception;
+		realm->exception = VM_VALUE_UNDEFINED;
+		status = vm_promise_reject(realm, import->promise, reason);
+	}
+	vm_pin_leave(heap, mark);
+	import_free(m, import);
+	module_ahead_leave(m);
+
+	/* The next one ready has a task of its own. */
+	module_imports_check(m);
+
+	/* The graph may go with its frame from here on. */
+	m->busy--;
+	return status;
+}
+
+/* The task of a window's ready import(): runs the first of them, the microtasks running after it as after any timer. */
+static int
+module_import_task(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct page_import *import;
+	struct bind_window *window;
+	struct page_modules *m;
+	size_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	status = page_modules_of(window->host.context, window, 0, &m);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	m->import_queued = 0;
+	for (index = 0; index < m->imports.count; index++) {
+		import = *(struct page_import **)wb_vector_at(&m->imports, index);
+		if (import->ready)
+			return module_import_run(m, index);
+	}
+	return 0;
+}
+
+/* Marks the waiting calls of import() whose modules all came, and sets the task that runs one of them. */
+static void
+module_imports_check(
+	struct page_modules *m)
+{
+	const struct bind_window *window;
+	struct page_import *import;
+	size_t index;
+	int result;
+	int ready;
+	int status;
+
+	if (m->imports.count == 0)
+		return;
+
+	/* A removed frame runs none; a worker runs its import() at the call. */
+	window = modules_window(m);
+	if (window->detached || window->worker)
+		return;
+	ready = 0;
+	for (index = 0; index < m->imports.count; index++) {
+		import = *(struct page_import **)wb_vector_at(&m->imports, index);
+		if (!import->ready) {
+			/* A walk of its own for each: a walk meets an entry once, so a shared one would take a module two calls reach for one come. */
+			m->ahead_scan++;
+			result = module_ahead_scan(m, import->ahead, NULL);
+			import->ready = result != AHEAD_WAIT;
+		}
+		if (import->ready)
+			ready = 1;
+	}
+	if (!ready || m->import_queued)
+		return;
+
+	/* Without memory the next check tries again. */
+	status = bind_timer_start(modules_realm(m), m->import_task, 0.0, BIND_TIMER_OWN);
+	if (status == 0)
+		m->import_queued = 1;
+}
+
+/* Tells whether a module state has a call of import() that has not run (with coming_only, one whose modules are on their way). */
+static int
+module_imports_any(
+	const struct page_modules *m,
+	int coming_only)
+{
+	const struct page_import *import;
+	const struct bind_window *window;
+	size_t index;
+
+	if (m->imports.count == 0)
+		return 0;
+	window = modules_window(m);
+	if (window->detached)
+		return 0;
+	for (index = 0; index < m->imports.count; index++) {
+		import = *(struct page_import *const *)wb_vector_at(&m->imports, index);
+		if (!coming_only || !import->ready)
+			return 1;
+	}
+	return 0;
+}
+
+/* Tells whether an import() of the page's windows has yet to run; with coming_only set, whether what one loads is still on its way. */
+int
+page_modules_importing(
+	const struct page *page,
+	int coming_only)
+{
+	const struct page_modules *m;
+	size_t index;
+	int found;
+
+	found = module_imports_any(&page->modules, coming_only);
+	for (index = 0; !found && index < page->frame_modules.count; index++) {
+		m = *(struct page_modules *const *)wb_vector_at(&page->frame_modules, index);
+		found = module_imports_any(m, coming_only);
+	}
+	return found;
 }
 
 /*
@@ -2369,8 +2713,14 @@ module_ahead_clear(
 	struct page_modules *m)
 {
 	struct page_module_ahead *a;
+	struct page_import *import;
 	size_t index;
 
+	/* The waiting calls of import() no longer point at an entry. */
+	for (index = 0; index < m->imports.count; index++) {
+		import = *(struct page_import **)wb_vector_at(&m->imports, index);
+		import->ahead = NULL;
+	}
 	for (index = 0; index < m->ahead.count; index++) {
 		a = *(struct page_module_ahead **)wb_vector_at(&m->ahead, index);
 		if (a->request != NULL)
@@ -2636,6 +2986,9 @@ module_ahead_run(
 			status = module_ahead_process(m, a);
 	}
 	m->ahead_running = 0;
+
+	/* What came may make a waiting import() ready. */
+	module_imports_check(m);
 	return status;
 }
 
