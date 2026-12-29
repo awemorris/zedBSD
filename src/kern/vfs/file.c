@@ -708,11 +708,6 @@ file_openat_once(
 	if (file->f_ops != NULL && file->f_ops->open != NULL) {
 		error = file->f_ops->open(file);
 		if (error != 0) {
-			if (file->f_inner != NULL) {
-				(void)file_close(file->f_inner);
-				file->f_inner = NULL;
-			}
-			file->f_keeper = NULL;
 			if (file->f_write_access != NULL)
 				inode_write_access_end(file->f_write_access);
 			file->f_write_access = NULL;
@@ -721,6 +716,8 @@ file_openat_once(
 			file->f_vm_inode = NULL;
 			file->f_ops = NULL;
 			file->f_data = NULL;
+			file->f_inner = NULL;
+			file->f_keeper = NULL;
 			file->f_offset = 0;
 			atomic_store_release(&file->f_flags, 0U);
 			if (error == ESTALE && external_mount != 0)
@@ -820,11 +817,6 @@ file_open_resolved_class(
 	if (file->f_ops != NULL && file->f_ops->open != NULL) {
 		error = file->f_ops->open(file);
 		if (error != 0) {
-			if (file->f_inner != NULL) {
-				(void)file_close(file->f_inner);
-				file->f_inner = NULL;
-			}
-			file->f_keeper = NULL;
 			if (file->f_write_access != NULL)
 				inode_write_access_end(file->f_write_access);
 			path_release(&file->f_path);

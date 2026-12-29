@@ -1788,17 +1788,18 @@ outer_open(
 	if (error != 0)
 		return error;
 
-	/* Attaches the shared keeper and binds the inner file onto outer. */
+	/* Attaches the shared keeper; rolls back cleanly on a midway failure. */
 	env.content.refs++;
 	inner->f_keeper = &env.content.keeper;
-	file->f_inner = inner;
-
-	/* Optionally injects a failure after f_inner is already attached. */
 	if (env.outer_open_fail_after_inner) {
 		if (env.outer_open_fail_once)
 			env.outer_open_fail_after_inner = 0;
+		(void)file_close(inner);
 		return env.outer_open_fail_error;
 	}
+
+	/* Binds the completed inner file onto the outer description. */
+	file->f_inner = inner;
 
 	return 0;
 }
