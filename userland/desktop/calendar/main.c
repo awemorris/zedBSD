@@ -23,6 +23,7 @@
  */
 
 #include "calendar.h"
+#include "editor.h"
 #include "event-text.h"
 #include "model.h"
 #include "words.h"
@@ -49,6 +50,9 @@
 
 /* A frame that takes longer than this is logged, in milliseconds (a lit widget's frame on the Pi 4 among them, ws210-p014). */
 #define CAL_SLOW_FRAME_MS	100U
+
+/* The menu's action that opens the online accounts in Settings (the window's own: the view does not know it). */
+#define CAL_ACTION_ONLINE_ACCOUNT	100U
 
 /* The most glass panels of a frame. */
 #define CAL_PANELS_MAX		4U
@@ -175,6 +179,8 @@ struct cal_window {
 /* The window's menu. */
 static const struct kl_menu_entry cal_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 9U, 1U, KL_MENU_ITEM_NORMAL, "Add Online Account", CAL_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 10U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 2U, 1U, KL_MENU_ITEM_NORMAL, "Quit Calendar", CAL_ACTION_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
 	{ 3U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 4U, 3U, KL_MENU_ITEM_NORMAL, "Today", CAL_ACTION_TODAY, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -198,6 +204,7 @@ static void cal_states(struct cal_window *calendar);
 static void cal_language(struct cal_window *calendar, const char *language);
 static void cal_menu_set(struct cal_window *calendar);
 static int cal_loop(struct cal_window *calendar, unsigned timeout);
+static void cal_action(struct cal_window *calendar, unsigned action);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
 static int cal_button_cell(struct cal_window *calendar, const struct kl_window_event *event, struct kl_rect *rect);
 static void cal_dirty(struct cal_window *calendar, const char *why);
@@ -600,7 +607,7 @@ cal_loop(
 
 			/* An action of the menu, or input. */
 			if (event.input.kind == KL_WINDOW_ACTION) {
-				cal_view_action(&calendar->view, event.input.code, kl_clock_us());
+				cal_action(calendar, event.input.code);
 				cal_states(calendar);
 				cal_dirty(calendar, "action");
 			} else {
@@ -658,6 +665,35 @@ cal_loop(
 		cal_draw(calendar, now);
 		cal_pane_flush(calendar, now, 0);
 	}
+}
+
+/* Carries out an action of the menu: Add Online Account starts Settings on the accounts' page, every other is the view's. */
+static void
+cal_action(
+	struct cal_window *calendar,
+	unsigned action)
+{
+	struct kl_launch_options options;
+	const char *arguments[3];
+	int error;
+
+	/* The view's own. */
+	if (action != CAL_ACTION_ONLINE_ACCOUNT) {
+		cal_view_action(&calendar->view, action, kl_clock_us());
+		return;
+	}
+
+	/* Settings, on the page of the accounts. */
+	arguments[0] = KEILAND_BINDIR "/settings";
+	arguments[1] = "cloud";
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = calendar->window;
+	error = kl_launch(calendar->app, &options);
+	cal_log("SETTINGS cloud error=%d", error);
+	if (error != 0)
+		cal_view_notice(&calendar->view, kl_tr("Settings could not be opened."), kl_clock_us());
 }
 
 /*
