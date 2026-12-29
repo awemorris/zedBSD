@@ -22,6 +22,7 @@
 #include <stdint.h>
 
 #include "src/libc/math/math-constants.h"
+#include "src/libc/math/math-fenv.h"
 
 /*
  * The error-free transformations below depend on every product being

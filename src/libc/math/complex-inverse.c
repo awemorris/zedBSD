@@ -34,6 +34,8 @@
 #include <complex.h>
 #include <math.h>
 
+#include "src/libc/math/math-fenv.h"
+
 /*
  * The compiler may fuse a product and a sum into one instruction, which would
  * change the rounding the formulas below were chosen for.
