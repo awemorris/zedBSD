@@ -166,6 +166,10 @@ heap_fixed_take(
 	else
 		cell = fixed_take_large(space, (bytes + 7U) & ~(size_t)7U);
 
+	/* The next copy has something to look at. */
+	if (cell != NULL)
+		space->made_outside++;
+
 	/* The caller goes on without it, or writes its type. */
 	return cell;
 }

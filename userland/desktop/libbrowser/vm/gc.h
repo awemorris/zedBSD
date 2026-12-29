@@ -226,6 +226,17 @@ int vm_promise_run_job_covered(struct vm_cover cover, struct vm_realm *realm, vm
 int vm_run_jobs_covered(struct vm_cover cover, struct vm_realm *realm, vm_job_report report, vm_job_failure failure, void *context);
 void vm_heap_collect_covered(struct vm_heap *heap, struct vm_cover cover);
 
+#if VM_HEAP_NEW
+/*
+ * Tells the heap that a callback has ended, where few of the young cells are in
+ * use.  The caller does so at the end of every callback, whatever that made:
+ * the heap alone decides what there is to collect, and skips the young cells
+ * only when none was made since the last time.  It does nothing where the heap
+ * must not collect, in a stretch of vm_no_gc_begin or while it is lent.
+ */
+void vm_heap_callback_end(struct vm_heap *heap, struct vm_cover cover);
+#endif
+
 /* The three values of a descriptor are one run of slots (vm_pin_descriptor). */
 _Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&
 	       offsetof(struct vm_descriptor, setter) == offsetof(struct vm_descriptor, getter) + sizeof(vm_value),

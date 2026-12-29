@@ -529,13 +529,6 @@ int vm_root_add(struct vm_heap *heap, vm_root_visit visit, void *context, unsign
 void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
 
 /*
- * Tells the heap that a callback has ended: it collects the young cells, of
- * which few are in use then.  It does nothing where the heap must not collect,
- * in a stretch of vm_no_gc_begin or while it is lent.
- */
-void vm_heap_callback_end(struct vm_heap *heap);
-
-/*
  * Tells the heap of bytes outside it that a cell keeps from now on, or, below 0,
  * of as many that were told of before and that it no longer keeps.  They count
  * for when the heap collects, and not for its limit.  It never collects, and a

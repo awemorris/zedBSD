@@ -287,9 +287,11 @@ struct vm_visitor {
 
 /* What the collections did, for the statistics and the tests. */
 struct heap_counts {
-	/* The copies heap_collect was asked for and made, and its collections of the old cells, which begin with a copy. */
+	/* The copies heap_collect was asked for and made, and its collections of the old cells, which begin with a copy unless one was just made. */
 	uint64_t copies;
 	uint64_t olds;
+	/* How often the heap was told of the end of a callback where it may collect, whether it copied anything then or not. */
+	uint64_t callbacks;
 	/* The copies that found too little memory to begin, and the allocations that failed for want of it. */
 	uint64_t copies_refused;
 	uint64_t cells_refused;
@@ -346,6 +348,10 @@ struct heap_space {
 	unsigned char *to_scan;
 	/* While copying: a cell is tenured only when it does not fit the half, whatever its age. */
 	int to_stay;
+	/* The cells made outside the nursery since the last copy; the nursery tells of its own. */
+	size_t made_outside;
+	/* The young cells were copied for the collection of the old ones that follows at once: it does not do it again. */
+	int just_copied;
 	/* While copying: the old places of the cells that were tenured and are not visited yet. */
 	struct vm_cell *promoted;
 
@@ -486,6 +492,10 @@ int heap_due_look(const struct heap_space *space, int release);
 void heap_place_count(struct heap_space *space);
 void heap_collect(struct heap_space *space, int old, int release);
 void heap_turn_end(struct heap_space *space, int release, int64_t wait_us);
+
+/* The end of a callback: the young cells, and the old ones when that is due. */
+void heap_callback_end(struct heap_space *space, int release);
+void heap_young_collect(struct heap_space *space);
 void heap_soft_set(struct heap_space *space);
 int heap_held_worth(const struct heap_space *space);
 void heap_size_look(struct heap_space *space);
@@ -585,10 +595,11 @@ int heap_copy_drain(struct vm_visitor *visitor);
 /*
  * vm/heap-old.c.  heap_mark_value is given a slot whose value is a cell.
  *
- * heap_old begins with heap_copy.  When that did not begin it marks the young
- * cells where they are, leaves remember_all as it is, and reports in
- * young_live the bytes of all that a copy right after it can reach among
- * them, with young_counted; otherwise young_counted stays 0.
+ * heap_old begins with heap_copy, unless its caller has just done so
+ * (just_copied).  When that did not begin it marks the young cells where they
+ * are, leaves remember_all as it is, and reports in young_live the bytes of all
+ * that a copy right after it can reach among them, with young_counted;
+ * otherwise young_counted stays 0.
  *
  * It asks for the ephemerons of all the tables that were reached after the
  * last other cell was visited (heap_weak_marked), and when it keeps fixed

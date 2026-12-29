@@ -338,6 +338,9 @@ static int window_script_run(struct vm_cover cover, struct bind_window *window, 
     struct wb_units *made, int *string);
 static int window_script_classic(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column, struct wb_units *made, int *string);
 static int window_checkpoint_run(struct vm_cover cover, struct bind_window *window);
+#if VM_HEAP_NEW
+static void window_callback_end(struct vm_cover cover, struct bind_window *window);
+#endif
 static int window_run_source(struct vm_cover cover, struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, int kind, const char *url, int trusted, int disclosure, uint32_t line, uint32_t column, vm_value *completion);
 static int window_throw_syntax(struct vm_realm *realm, const struct js_syntax_error *syntax, vm_value metadata);
 static int window_document_base(struct bind_window *window, struct vm_string **base);
@@ -1977,9 +1980,8 @@ bind_checkpoint_covered(
 	}
 
 #if VM_HEAP_NEW
-	/* Collects the young cells once a top-level callback and its microtasks finish. */
-	if (vm_script_depth(window->realm->heap) == 0U && !vm_jobs_running(window->realm->heap))
-		vm_heap_callback_end(window->realm->heap);
+	/* The heap hears of the end of every callback. */
+	window_callback_end(cover, window);
 #endif
 
 	/* Reports how the checkpoint ended. */
@@ -2019,6 +2021,39 @@ bind_unit_end(
 	/* The agent's unit. */
 	vm_agent_unit_end(unit);
 }
+
+#if VM_HEAP_NEW
+/*
+ * Tells the heap that a callback and its microtasks have ended, when it was
+ * the outermost one.  The heap alone decides what there is to collect.
+ */
+static void
+window_callback_end(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
+	struct vm_heap *heap;
+	vm_value kept_realm;
+	unsigned depth;
+	size_t mark;
+	int running;
+
+	/* A script around the callback goes on, or the microtasks do. */
+	heap = window->realm->heap;
+	depth = vm_script_depth(heap);
+	running = vm_jobs_running(heap);
+	if (depth != 0U || running)
+		return;
+
+	/* The caller goes on with the window, which a script may have detached. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	vm_heap_callback_end(heap, cover);
+	vm_pin_leave(heap, mark);
+}
+#endif
 
 /* Runs a microtask checkpoint (bind_checkpoint), inside its unit. */
 static int

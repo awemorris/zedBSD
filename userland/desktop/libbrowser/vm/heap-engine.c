@@ -246,6 +246,44 @@ vm_heap_collect_covered(
 }
 
 /*
+ * Tells the heap that a callback has ended: it collects the young cells unless
+ * none was made since the last time, and the old ones when that is due.
+ *
+ * The caller comes here at the end of every callback and leaves out none: what
+ * is worth a collection is decided in here alone.  Fixed cells are freed only
+ * when the caller holds a valid cover and nothing above is uncovered.
+ */
+void
+vm_heap_callback_end(
+	struct vm_heap *heap,
+	struct vm_cover cover)
+{
+	uint64_t before;
+	int covered;
+	int release;
+
+	/* The same condition as for a collection that is asked for by name. */
+	release = 0;
+	if (heap->agent != NULL) {
+		covered = vm_cover_holds(heap->agent, cover);
+		if (covered && heap->agent->uncovered == 0U)
+			release = 1;
+	}
+
+	/* The young cells, and the old ones if that is due. */
+	before = heap->space.counts.olds;
+	heap->release = release;
+	heap_callback_end(&heap->space, release);
+	heap->release = 0;
+
+	/* The copies are counted with the round; a collection of the old cells held up this callback, not an idle time. */
+	if (heap->space.counts.olds == before)
+		return;
+	engine_count(heap);
+	engine_count_collections(heap, 0);
+}
+
+/*
  * Asks for a collection of the old cells at the next place that may free fixed
  * ones: they hold more than their bytes tell.
  */
@@ -784,7 +822,7 @@ engine_turn(
 	/* Few of the young cells are in use now, so that a copy here saves one in the next round. */
 	used = (size_t)(heap->head.nursery_next - heap->space.young);
 	if (heap->space.counts.olds == before && (used > heap->space.config.nursery_bytes / 2U || heap->space.modes.move != 0U))
-		vm_heap_callback_end(heap);
+		heap_young_collect(&heap->space);
 
 	/* The next round begins. */
 	heap->release = 0;

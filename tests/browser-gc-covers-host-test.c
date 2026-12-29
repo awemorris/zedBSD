@@ -15,7 +15,10 @@
  *   3. Pending VM_AGENT_LOOK signals survive deadline clear, sibling-heap
  *      vm_loop_look, and vm_agent_task_begin, and clear once the due heap
  *      runs vm_loop_look.
- *   4. Compiled RegExp programs account their external bytes to the heap and
+ *   4. The end of a callback frees unrooted fixed bodies only with a valid
+ *      cover and nothing uncovered above, and is counted whether it copied
+ *      the young cells or not.
+ *   5. Compiled RegExp programs account their external bytes to the heap and
  *      return them on finalization.
  */
 
@@ -85,6 +88,56 @@ test_collect_cover(void)
 		vm_cover_task_end(heap, cover);
 		check(finalized_bodies == 1, "collect_cover: covered vm_heap_collect_covered frees dead fixed body");
 	}
+	vm_heap_destroy(heap);
+}
+
+static void
+test_callback_cover(void)
+{
+	struct vm_segment_call call;
+	struct vm_heap *heap;
+	struct vm_cover cover;
+	struct vm_cover stale;
+	uint64_t callbacks;
+	uint64_t copies;
+	unsigned turn;
+
+	if (vm_heap_create(&heap, 0U) != 0) {
+		check(0, "callback_cover: heap create");
+		return;
+	}
+
+	/* Every place that may free fixed cells does. */
+	heap->space.modes.bodies = 1U;
+	finalized_bodies = 0;
+	check(vm_native_new(heap, &test_body_class, sizeof(struct vm_native)) != NULL, "callback_cover: native body allocated");
+	vm_heap_callback_end(heap, VM_COVER_NONE);
+	check(finalized_bodies == 0, "callback_cover: an end without a cover retains the unrooted fixed body");
+
+	stale = vm_cover_task_begin(heap);
+	vm_segment_enter(heap->agent, VM_COVER_NONE, __func__, &call);
+	vm_heap_callback_end(heap, stale);
+	vm_segment_leave(heap->agent, &call);
+	check(finalized_bodies == 0, "callback_cover: an end beneath an uncovered call retains it");
+	vm_cover_task_end(heap, stale);
+
+	cover = vm_cover_task_begin(heap);
+	vm_heap_callback_end(heap, stale);
+	check(finalized_bodies == 0, "callback_cover: an end with the cover of an earlier task retains it");
+	vm_heap_callback_end(heap, cover);
+	check(finalized_bodies == 1, "callback_cover: a covered end frees it");
+	heap->space.modes.bodies = 0;
+
+	/* Nothing is made from here on. */
+	callbacks = heap->space.counts.callbacks;
+	copies = heap->space.counts.copies;
+	for (turn = 0; turn < 1000U; turn++)
+		vm_heap_callback_end(heap, cover);
+	vm_cover_task_end(heap, cover);
+	check(heap->space.counts.callbacks == callbacks + 1000U, "callback_cover: every end reaches the heap");
+	check(heap->space.modes.move != 0U || heap->space.counts.copies == copies, "callback_cover: an end after which no cell was made copies nothing");
+	vm_heap_minor_collect(heap);
+	check(heap->space.counts.copies > copies, "callback_cover: a copy that is asked for by name is made");
 	vm_heap_destroy(heap);
 }
 
@@ -221,6 +274,7 @@ main(void)
 {
 #if VM_HEAP_NEW
 	test_collect_cover();
+	test_callback_cover();
 	test_look_signals();
 #endif
 	test_old_collections_stat();

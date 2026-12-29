@@ -618,13 +618,13 @@ vm_heap_moved_cells(
 	return (size_t)((heap->space.counts.copied_bytes + heap->space.counts.promoted_bytes) / HEAP_CELL_MIN);
 }
 
-/* Copies the young cells now, where that may be. */
+/* Copies the young cells now, where that may be, also when none was made since the last time. */
 void
 vm_heap_minor_collect(
 	struct vm_heap *heap)
 {
-	/* The end of a callback is such a place. */
-	vm_heap_callback_end(heap);
+	/* The heap knows whether it may. */
+	heap_young_collect(&heap->space);
 }
 
 /* Reports how many copies of the young cells there were. */

@@ -12,12 +12,13 @@
  * The engine does not use this heap yet; its files are compiled and tested by
  * themselves (vm/cell.h).
  *
- * It begins with a copy, after which few cells are young.  Then every cell
- * counts as not reached, by turning around what COLOR and SCANNED mean, and
- * the marking gives the cells it comes to the new meaning.  A cell that has
- * its color but is not visited yet waits on a stack.  Where the stack has no
- * memory to grow, the cell waits where it is, and is found again by a walk
- * over the whole heap: a marking cannot fail, and nothing here calls itself.
+ * It begins with a copy, unless one was just made, after which few cells are
+ * young.  Then every cell counts as not reached, by turning around what COLOR
+ * and SCANNED mean, and the marking gives the cells it comes to the new
+ * meaning.  A cell that has its color but is not visited yet waits on a stack.
+ * Where the stack has no memory to grow, the cell waits where it is, and is
+ * found again by a walk over the whole heap: a marking cannot fail, and nothing
+ * here calls itself.
  *
  * A slot that refers to a stale object is given the object in use, so that no
  * stale object is marked, and the sweep frees them all.  The object in use may
@@ -88,8 +89,11 @@ heap_old(
 
 	assert(space->weak_tables == NULL);
 
-	/* Few cells are young after a copy; without one they are marked where they are. */
-	error = heap_copy(space);
+	/* Few cells are young after a copy, which may just have been made; without one they are marked where they are. */
+	error = 0;
+	if (!space->just_copied)
+		error = heap_copy(space);
+	space->just_copied = 0;
 
 	/* No cell counts as reached or visited from here on, and no young one is counted. */
 	space->head.color ^= VM_GC_COLOR | VM_GC_SCANNED;

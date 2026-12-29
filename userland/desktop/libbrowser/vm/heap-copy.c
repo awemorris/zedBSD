@@ -670,6 +670,9 @@ copy_finish(
 		heap_poison(half, (size_t)(space->graduate_end - half));
 	}
 
+	/* No cell was made since. */
+	space->made_outside = 0;
+
 	/* The next cell is made at the start of the nursery; how far it is open is the caller's. */
 	space->head.nursery_next = space->young;
 	space->graduate_used ^= 1U;
