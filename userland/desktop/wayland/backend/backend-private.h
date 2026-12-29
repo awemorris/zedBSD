@@ -270,5 +270,6 @@ int kl_backend_mounts_keep(const char *type);
 int kl_backend_mounts_system(const char *path);
 int kl_backend_mounts_add(struct kl_backend_mount *mount, const char *path, const char *type);
 size_t kl_backend_users_posix(struct kl_backend_user *list, size_t capacity, unsigned *skipped, const char *const *admin_groups);
+int kl_backend_time_zone_from(const char *timezone_path, const char *zoneinfo_path, const char *localtime_path, char *name, size_t size);
 
 #endif
