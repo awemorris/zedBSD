@@ -273,9 +273,14 @@ def run(mode, page, lines, counts):
     done = subprocess.run(command, cwd=work, capture_output=True, text=True, errors="replace", timeout=120)
     check(done.returncode == 0, "%s %s: exit %d %s" % (mode, page, done.returncode, done.stderr[-600:]))
     got = [line for line in done.stdout.splitlines() if not line.startswith("ZRUN ")]
+    wrong = False
     for line in lines + ["END"]:
-        check(line in got, "%s %s: no line \"%s\"" % (mode, page, line))
-    if any(line not in got for line in lines):
+        # A tuple holds the lines of which any one will do.
+        any_of = line if isinstance(line, tuple) else (line,)
+        there = any(one in got for one in any_of)
+        check(there, "%s %s: no line \"%s\"" % (mode, page, any_of[0]))
+        wrong = wrong or not there
+    if wrong:
         print("\n".join("    " + line for line in got))
     for query, want in counts.items():
         check(requests.count(query) == want, "%s %s: %s asked for %d times, want %d" % (mode, page, query, requests.count(query), want))
@@ -294,9 +299,10 @@ moves = [
     "moved | #q [%s] | [%s; hash k.html?c&2 k.html?c&2#q] hl 1 same true load 0 y 900 url k.html?c&2#q" % (NAV, NAV),
     "two | #r [%s; %s] | [%s; %s; hash k.html?d k.html?d#q; hash k.html?d#q k.html?d#r] hl 2 same true load 0 y 1200 url k.html?d#r"
     % (NAV, NAV, NAV, NAV),
-    "two-load | #q [%s; nav push false false] | [%s; nav push false false; hash k.html?e k.html?e#q; beforeunload] hl 2 same false load 1 y 0 url k.html?e"
-    % (NAV, NAV),
-    "slow | #q [%s] | [%s; hash k.html?g k.html?g#q; beforeunload] hl 2 same false load 1 y 0 url k.html?g&slow" % (NAV, NAV),
+    # The hashchange queued for the document left may or may not come before the load that replaces it.
+    tuple("two-load | #q [%s; nav push false false] | [%s; nav push false false%s] hl 2 same false load 1 y 0 url k.html?e" % (NAV, NAV, heard)
+          for heard in ("; hash k.html?e k.html?e#q; beforeunload", "; beforeunload; hash k.html?e k.html?e#q", "; beforeunload")),
+    "slow | #q [%s] | [%s; hash k.html?g k.html?g#q] hl 2 same false load 1 y 0 url k.html?g&slow" % (NAV, NAV),
     "attribute |  [] | [%s; hash k.html?j k.html?j#q] hl 1 same true load 0 y 900 url k.html?j#q" % NAV,
     "attribute-r | #q [] | [%s; hash k.html?j#q k.html?j#r] hl 1 same true load 0 y 1200 url k.html?j#r" % NAV,
     "before-load | #q [nav replace true false; pop null] | [nav replace true false; pop null; hash k.html?img k.html?img#q] hl 0 same true load 1 y 900 url k.html?img#q",

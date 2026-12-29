@@ -1497,6 +1497,8 @@ int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);
 struct bind_origin;
 struct bind_post;
+/* Goes to a fragment of the document a frame's window shows, as an attribute that names it asks: url is that document's URL with the fragment.  A listener's exception is dropped.  Returns 0, ENOMEM, or a fatal status. */
+int bind_frame_fragment(struct bind_window *window, const char *url);
 int bind_window_request_navigation(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy,
     const char *url, int replace, const char *rules, const struct bind_post *post);
 /*
