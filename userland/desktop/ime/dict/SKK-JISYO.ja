@@ -4,15 +4,15 @@
 ;; Copyright (C) 2026 Awe Morris
 ;; SPDX-License-Identifier: Zlib
 ;;
-;; One file of two parts (ws095-p017), read in this order:
+;; One file of two parts, read in this order:
 ;;
 ;;   1. zedBSD's supplement (formerly SKK-JISYO.kei): about a thousand everyday
-;;      words written for zedBSD (WS095 decision D3), with the annotations of
+;;      words written for zedBSD, with the annotations of
 ;;      how verbs and adjectives conjugate.
 ;;   2. REmacs's dictionary (formerly SKK-JISYO.X), from the line
 ;;      ";; ==== part: system ====" on.  Its copyright holder, Awe Morris,
-;;      relicensed it under zlib for zedBSD on 2026-09-29 (WS095 decision D1;
-;;      its own header below is kept as it was published).
+;;      licenses it to zedBSD under zlib; its own header below is kept as it
+;;      was published.
 ;;
 ;; Both parts are SKK dictionaries; an SKK tool reads the file as one.  The
 ;; input method keeps them apart because it weighs the supplement's words
@@ -25,13 +25,11 @@
 ;; Copyright (C) 2026 Awe Morris
 ;; SPDX-License-Identifier: Zlib
 ;;
-;; An original work written for zedBSD (WS095, decision D3): about a thousand
+;; An original work written for zedBSD: about a thousand
 ;; everyday words that REmacs's SKK-JISYO.X lacks or orders for other texts,
 ;; pronouns, greetings, time and counters, family, basic nouns, loanwords of
 ;; daily life and of computing, and the basic verbs and adjectives.  No entry
-;; is copied from another dictionary.  Widened from the 337 headwords of
-;; ws095-p003 in ws095-p012; plan/ws095/tests/ja-heldout.tsv was written and
-;; frozen before the widening and is not used to choose words.
+;; is copied from another dictionary.
 ;;
 ;; Where a word is usually written in kana, the kana come first; of words read
 ;; alike, the one more common in daily writing comes first.
@@ -820,6 +818,7 @@
 がいこくじん /外国人/
 にほんじん /日本人/
 せんせい /先生/
+おやきょうだい /親兄弟/
 ;; The body and health.
 あたま /頭/
 かお /顔/
@@ -966,6 +965,7 @@
 りょうり /料理/
 りんご /りんご/林檎/
 たばこ /たばこ/煙草/
+からしめんたいこ /辛子明太子/
 ;; Places and the town.
 まち /町/街/
 むら /村/
@@ -1085,6 +1085,8 @@
 じしん /地震/
 かじ /火事/
 けしき /景色/
+かげぼうし /影法師/
+ほしづきよ /星月夜/
 ;; School and work.
 じゅぎょう /授業/
 べんきょう /勉強/

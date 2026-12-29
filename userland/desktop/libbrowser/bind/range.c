@@ -2973,6 +2973,11 @@ range_contextual_fragment(
 		goto cleanup;
 	roots[2] = &fragment->cell;
 
+	/* The custom elements of the fragment are built before the call returns. */
+	status = bind_mutation_made(fragment);
+	if (status != 0)
+		goto cleanup;
+
 	/* The fragment's object. */
 	status = bind_wrap(bind_window_of(realm), fragment, result);
 

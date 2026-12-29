@@ -115,6 +115,7 @@ def scenario(s, path, q, lines):
         s.sendall(b''.join(frame(1, str(i).encode()) for i in range(int(q['n'])))); listen(s, q)
     elif name == 'slowread':
         time.sleep(1); listen(s, q)
+    elif name == 'deaf': time.sleep(60)          # reads nothing at all
 
 def serve(s):
     try:

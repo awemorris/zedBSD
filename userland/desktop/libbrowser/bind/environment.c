@@ -1729,6 +1729,11 @@ bind_environment_attribute_mutation(
 	if (status != 0)
 		return status;
 
+	/* Form-associated custom elements hear of what the attribute changes for them, after their attribute records. */
+	status = bind_mutation_forms_attribute(toggle_window, element, name, ns);
+	if (status != 0)
+		return status;
+
 	/* A meta element whose pragma changed gives it again. */
 	if (window != NULL && ns == DOM_NS_NONE && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_META) &&
 	    (vm_string_equal_ascii(name, "http-equiv") || vm_string_equal_ascii(name, "content"))) {
@@ -8555,10 +8560,20 @@ bind_environment_children_mutation(
 	struct dom_node *previous,
 	struct dom_node *next)
 {
+	struct bind_window *forms;
 	int status;
 
 	/* The observers registered on the parent and on the ancestors that watch its subtree get their records. */
 	status = bind_mutation_children(window, parent, added, added_count, removed, removed_count, previous, next);
+	if (status != 0)
+		return status;
+
+	/* Form-associated custom elements hear of the change after the elements' own records, a removal before an insertion. */
+	forms = bind_document_window(parent->document);
+	status = bind_mutation_forms_children(forms, parent, removed, removed_count);
+	if (status != 0)
+		return status;
+	status = bind_mutation_forms_children(forms, parent, added, added_count);
 	if (status != 0)
 		return status;
 

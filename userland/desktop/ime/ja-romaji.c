@@ -6,7 +6,7 @@
  */
 
 /*
- * Romaji to kana (plan/ws095/design.md section 7.1).
+ * Romaji to kana.
  *
  * The table is REmacs's (editor/skk.noct, skkInitRomaji) with the common
  * spellings it lacks added (ca, qa, she, thi, tsa, ltu, xwa, n' and

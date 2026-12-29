@@ -7,8 +7,8 @@
 
 /*
  * The keys the input method hears: evdev codes to the characters of the US
- * layout, and the seat's modifier bits to the engines' (plan/ws095/design.md
- * section 5).  The table is Terminal's (terminal/keys.c), as the compositor's
+ * layout, and the seat's modifier bits to the engines'.
+ * The table is Terminal's (terminal/keys.c), as the compositor's
  * keymap is the US one.
  */
 

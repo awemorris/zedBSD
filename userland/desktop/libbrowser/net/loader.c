@@ -1922,6 +1922,12 @@ loader_intake(
 		loader->cancel_asked = 0;
 	}
 
+	/* News a client left on a WebSocket is handed over again at this round. */
+	if (loader->news_asked) {
+		loader->progress_news = 1;
+		loader->news_asked = 0;
+	}
+
 	/* The WebSockets a client queued something on write it at the next round. */
 	if (loader->socket_asked) {
 		for (request = loader->requests; request != NULL; request = request->next) {

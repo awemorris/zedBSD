@@ -6,8 +6,8 @@
  */
 
 /*
- * OAuth 2.0 form encoding, JSON reply parsing, refresh error classification
- * and refresh exchange (oauth.h).
+ * OAuth 2.0 form encoding, JSON reply parsing, refresh error classification,
+ * the refresh exchange and the code exchange of a sign-in (oauth.h).
  *
  * Every secret-bearing buffer (the encoded form, the JSON tree's strings and
  * keys, and any partial grant) is wiped with pk_crypto_wipe before release.
@@ -16,9 +16,9 @@
  */
 
 #include "oauth.h"
+#include "authorize.h"
 #include "protocol.h"
 #include "userland/base/libpasskey/crypto.h"
-#include "userland/desktop/mediastorage/json.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -40,17 +40,14 @@
 /* Maximum digits accepted after "AADSTS" in error_description. */
 #define AC_AADSTS_DIGITS_MAX	16U
 
+static void classify_refused_exchange(const struct ac_response *response, struct ac_failure *failure);
 static int form_reserve(struct ac_form *form, size_t extra);
 static int form_append_char(struct ac_form *form, char ch);
 static int form_append_encoded(struct ac_form *form, const char *text);
 static int is_unreserved(unsigned char byte);
 static int ascii_lower(int ch);
-static int ascii_equal_ci(const char *left, const char *right);
 static int text_valid_utf8(const char *text, size_t length);
-static int error_word_valid(const char *text, size_t length);
-static int extract_aadsts(const char *description, char out[129]);
 static void wipe_json_tree(struct mj_value *value);
-static int parse_json_object(const char *body, size_t length, struct mj_value **out_root);
 static int parse_expires_number(const char *text, uint32_t *out_expires);
 static unsigned clamp_retry_after(unsigned value, unsigned fallback);
 static int scopes_contain_word(const char *scopes, const char *word);
@@ -127,6 +124,230 @@ ac_form_free(
 }
 
 /*
+ * Reports whether text is a valid OAuth error code.
+ *
+ * A valid code is 1 to 64 ASCII letters, digits or '_', and is safe to keep
+ * and to log.
+ */
+int
+ac_error_word_valid(
+	const char *text,
+	size_t length)
+{
+	size_t index;
+	unsigned char byte;
+
+	/* Enforces length bounds. */
+	if (length == 0U || length > AC_ERROR_WORD_MAX)
+		return 0;
+
+	/* Checks each byte is ASCII alphanumeric or underscore. */
+	for (index = 0U; index < length; index++) {
+		byte = (unsigned char)text[index];
+		if (byte >= 'A' && byte <= 'Z')
+			continue;
+		if (byte >= 'a' && byte <= 'z')
+			continue;
+		if (byte >= '0' && byte <= '9')
+			continue;
+		if (byte == '_')
+			continue;
+		return 0;
+	}
+
+	/* Succeeded: error word is safe to inspect and log. */
+	return 1;
+}
+
+/*
+ * Reads the service's numbered code out of an error description.
+ *
+ * Only "AADSTS" and the digits after it are copied; no other character of the
+ * description leaves this function.  Returns 1 when a code is found, 0 when
+ * there is none.
+ */
+int
+ac_aadsts_read(
+	const char *description,
+	char out[129])
+{
+	const char *cursor;
+	size_t digits;
+	int match;
+
+	/* Walks description looking for "AADSTS" followed by at least one ASCII digit. */
+	for (cursor = description; *cursor != '\0'; cursor++) {
+		if (*cursor != 'A')
+			continue;
+		match = strncmp(cursor, "AADSTS", 6U);
+		if (match != 0)
+			continue;
+		digits = 0U;
+		while (cursor[6U + digits] >= '0' &&
+		       cursor[6U + digits] <= '9' &&
+		       digits < AC_AADSTS_DIGITS_MAX)
+			digits++;
+		if (digits == 0U)
+			continue;
+		memcpy(out, cursor, 6U + digits);
+		out[6U + digits] = '\0';
+		return 1;
+	}
+
+	/* Reports that no AADSTS code appeared. */
+	return 0;
+}
+
+/*
+ * Reads one JSON object from memory.
+ *
+ * The top-level value must be an object whose member names do not repeat.
+ * Returns 0 with the tree, which ac_json_free releases, EINVAL or ENOMEM.
+ */
+int
+ac_json_read(
+	const char *body,
+	size_t length,
+	struct mj_value **out_root)
+{
+	struct mj_value *root;
+	struct mj_value *first;
+	struct mj_value *second;
+	FILE *stream;
+	size_t key_count;
+	int differs;
+	int error;
+
+	/* Opens the body in memory without touching the filesystem. */
+	stream = fmemopen((void *)body, length, "r");
+	if (stream == NULL)
+		return errno;
+	root = NULL;
+	error = mj_read(stream, &root);
+	(void)fclose(stream);
+	if (error != 0)
+		return error;
+
+	/* Requires a top-level JSON object. */
+	if (root == NULL || root->type != MJ_OBJECT) {
+		ac_json_free(root);
+		return EINVAL;
+	}
+
+	/* Rejects excessive key counts and any duplicate top-level key name. */
+	key_count = 0U;
+	for (first = root->child; first != NULL; first = first->next) {
+		key_count++;
+		if (key_count > AC_JSON_KEYS_MAX || first->key == NULL) {
+			ac_json_free(root);
+			return EINVAL;
+		}
+		for (second = first->next; second != NULL; second = second->next) {
+			if (second->key == NULL) {
+				ac_json_free(root);
+				return EINVAL;
+			}
+			differs = strcmp(first->key, second->key);
+			if (differs == 0) {
+				ac_json_free(root);
+				return EINVAL;
+			}
+		}
+	}
+
+	/* Succeeded: caller owns the validated JSON object. */
+	*out_root = root;
+	return 0;
+}
+
+/*
+ * Wipes every string of a JSON tree and frees it.
+ */
+void
+ac_json_free(
+	struct mj_value *root)
+{
+	/* Ignores a missing tree. */
+	if (root == NULL)
+		return;
+
+	/* Wipes the strings before the allocator takes the memory back. */
+	wipe_json_tree(root);
+	mj_free(root);
+}
+
+/*
+ * Copies one member of an object that is text.
+ *
+ * Returns 0, ENOENT when the member is absent, null or empty, or EINVAL when it
+ * is not text, holds a control character or does not fit.
+ */
+int
+ac_json_text(
+	struct mj_value *root,
+	const char *key,
+	char *text,
+	size_t size)
+{
+	struct mj_value *item;
+	size_t length;
+	int differs;
+	int valid;
+
+	/* Finds the member; a null one counts as absent. */
+	item = mj_get(root, key);
+	if (item == NULL || item->text == NULL)
+		return ENOENT;
+	differs = 1;
+	if (item->type == MJ_LITERAL)
+		differs = strcmp(item->text, "null");
+	if (differs == 0)
+		return ENOENT;
+
+	/* Accepts plain text that fits. */
+	if (item->type != MJ_STRING)
+		return EINVAL;
+	length = strlen(item->text);
+	if (length == 0U)
+		return ENOENT;
+	valid = text_valid_utf8(item->text, length);
+	if (length >= size || valid == 0)
+		return EINVAL;
+	memcpy(text, item->text, length + 1U);
+
+	/* Succeeded: the text is copied. */
+	return 0;
+}
+
+/*
+ * Compares two ASCII texts without case sensitivity.
+ *
+ * Returns 1 when they are the same and 0 otherwise.
+ */
+int
+ac_text_equal_ci(
+	const char *left,
+	const char *right)
+{
+	size_t index;
+	int left_ch;
+	int right_ch;
+
+	/* Walks both strings together until NUL or mismatch. */
+	for (index = 0U; left[index] != '\0' && right[index] != '\0'; index++) {
+		left_ch = ascii_lower((unsigned char)left[index]);
+		right_ch = ascii_lower((unsigned char)right[index]);
+		if (left_ch != right_ch)
+			return 0;
+	}
+	if (left[index] != '\0' || right[index] != '\0')
+		return 0;
+
+	/* Succeeded: strings match. */
+	return 1;
+}
+
+/*
  * Parses an OAuth 2.0 JSON token reply into grant.
  *
  * Enforces a JSON object without duplicate top-level keys, a non-empty
@@ -156,7 +377,7 @@ ac_grant_parse(
 
 	/* Parses the JSON object in memory and rejects duplicate top-level keys. */
 	root = NULL;
-	error = parse_json_object(body, length, &root);
+	error = ac_json_read(body, length, &root);
 	if (error != 0)
 		return error;
 
@@ -180,7 +401,7 @@ ac_grant_parse(
 		error = EINVAL;
 		goto done;
 	}
-	matched = ascii_equal_ci(item->text, "bearer");
+	matched = ac_text_equal_ci(item->text, "bearer");
 	if (matched == 0) {
 		error = EINVAL;
 		goto done;
@@ -252,8 +473,7 @@ ac_grant_parse(
 
 done:
 	/* Wipes every JSON string before freeing the AST. */
-	wipe_json_tree(root);
-	mj_free(root);
+	ac_json_free(root);
 	if (error != 0) {
 		pk_crypto_wipe(grant, sizeof(*grant));
 		return error;
@@ -323,13 +543,13 @@ ac_refresh_classify(
 	    response->length > 0U &&
 	    response->length <= AC_HTTPS_BODY_MAX) {
 		root = NULL;
-		parsed = parse_json_object(response->body, response->length, &root);
+		parsed = ac_json_read(response->body, response->length, &root);
 		if (parsed == 0) {
 			/* Validates the OAuth error word (ASCII letters, digits and '_', up to 64 bytes). */
 			item = mj_get(root, "error");
 			if (item != NULL && item->type == MJ_STRING && item->text != NULL) {
 				length = strlen(item->text);
-				valid = error_word_valid(item->text, length);
+				valid = ac_error_word_valid(item->text, length);
 				if (valid != 0)
 					memcpy(error_word, item->text, length + 1U);
 			}
@@ -337,7 +557,7 @@ ac_refresh_classify(
 			/* Scans error_description solely for an AADSTS numeric code; no other character is kept. */
 			item = mj_get(root, "error_description");
 			if (item != NULL && item->type == MJ_STRING && item->text != NULL)
-				found_aadsts = extract_aadsts(item->text, aadsts);
+				found_aadsts = ac_aadsts_read(item->text, aadsts);
 
 			/* Keeps claims up to 4096 bytes regardless of error word, discarding oversized or invalid ones. */
 			item = mj_get(root, "claims");
@@ -348,8 +568,7 @@ ac_refresh_classify(
 					memcpy(failure->claims, item->text, length + 1U);
 			}
 
-			wipe_json_tree(root);
-			mj_free(root);
+			ac_json_free(root);
 		}
 	}
 
@@ -474,7 +693,7 @@ ac_refresh_exchange(
 
 	/* Parses a 2xx JSON response into grant. */
 	if (transport == 0 && response.status >= 200 && response.status <= 299) {
-		is_json = ascii_equal_ci(response.type, "application/json");
+		is_json = ac_text_equal_ci(response.type, "application/json");
 		if (is_json != 0) {
 			error = ac_grant_parse(response.body, response.length, grant);
 			if (error == 0) {
@@ -508,6 +727,147 @@ ac_refresh_exchange(
 	if (transport != 0)
 		return transport;
 	return EPROTO;
+}
+
+/*
+ * Exchanges the code of one sign-in for tokens (RFC 6749 section 4.1.3, with
+ * the PKCE verifier of RFC 7636).
+ *
+ * Returns 0 with grant filled, which holds a refresh token and an id_token.
+ * On failure returns an errno value with failure filled and grant empty.  Logs
+ * only the service number, HTTP status and the error word or numbered code,
+ * never the code, a token or a response body.
+ */
+int
+ac_code_exchange(
+	const struct ac_provider *provider,
+	const struct ac_client *client,
+	const char *code,
+	const char *verifier,
+	const char *redirect_uri,
+	struct ac_grant *grant,
+	struct ac_failure *failure)
+{
+	struct ac_form form;
+	struct ac_response response;
+	int transport;
+	int status;
+	int is_json;
+	int error;
+
+	/* Refuses missing inputs. */
+	if (provider == NULL || client == NULL || code == NULL || verifier == NULL ||
+	    redirect_uri == NULL || grant == NULL || failure == NULL)
+		return EINVAL;
+
+	/* Clears outputs and builds the request body; no scope is sent. */
+	memset(grant, 0, sizeof(*grant));
+	memset(failure, 0, sizeof(*failure));
+	memset(&form, 0, sizeof(form));
+	error = ac_form_add(&form, "grant_type", "authorization_code");
+	if (error == 0)
+		error = ac_form_add(&form, "client_id", client->id);
+	if (error == 0)
+		error = ac_form_add(&form, "code", code);
+	if (error == 0)
+		error = ac_form_add(&form, "redirect_uri", redirect_uri);
+	if (error == 0)
+		error = ac_form_add(&form, "code_verifier", verifier);
+	if (error == 0 && provider->send_secret != 0 && client->secret[0] != '\0')
+		error = ac_form_add(&form, "client_secret", client->secret);
+	if (error != 0) {
+		ac_form_free(&form);
+		failure->result = KL_ONLINE_FAILED;
+		return error;
+	}
+
+	/* Posts the form and wipes it with the code and verifier it carries. */
+	memset(&response, 0, sizeof(response));
+	transport = ac_https_exchange(&provider->token, "POST", NULL, NULL, form.bytes, form.length, &response);
+	ac_form_free(&form);
+	if (transport != 0) {
+		ac_refresh_classify(transport, NULL, failure);
+		status = 0;
+		error = transport;
+		goto failed;
+	}
+
+	/* A 2xx reply has to be JSON that holds what an account needs. */
+	status = response.status;
+	error = EPROTO;
+	if (status >= 200 && status <= 299) {
+		is_json = ac_text_equal_ci(response.type, "application/json");
+		if (is_json != 0) {
+			error = ac_grant_parse(response.body, response.length, grant);
+			if (error == 0 && grant->refresh[0] != '\0' && grant->id_token[0] != '\0') {
+				ac_response_free(&response);
+				return 0;
+			}
+			if (error == 0) {
+				failure->result = KL_ONLINE_FAILED;
+				error = EPROTO;
+				goto failed;
+			}
+		}
+		failure->result = KL_ONLINE_SERVER;
+		failure->retry_after = 600U;
+		error = EPROTO;
+		goto failed;
+	}
+
+	/* A refusal of the sign-in is classified as one; the rest wait for the server. */
+	if (status >= 400 && status <= 499 && status != 429)
+		classify_refused_exchange(&response, failure);
+	else
+		ac_refresh_classify(0, &response, failure);
+	error = EPROTO;
+
+failed:
+	/* Nothing of a refused sign-in is kept, and only the detail is logged. */
+	pk_crypto_wipe(failure->claims, sizeof(failure->claims));
+	failure->forget = 0;
+	if (failure->detail[0] != '\0')
+		syslog(LOG_WARNING, "sign-in for service %u failed: HTTP %d (%s)", provider->service, status, failure->detail);
+	else
+		syslog(LOG_WARNING, "sign-in for service %u failed: HTTP %d", provider->service, status);
+	pk_crypto_wipe(grant, sizeof(*grant));
+	ac_response_free(&response);
+	return error;
+}
+
+/* Classifies a 4xx reply to a code exchange from its error word and description. */
+static void
+classify_refused_exchange(
+	const struct ac_response *response,
+	struct ac_failure *failure)
+{
+	struct mj_value *root;
+	struct mj_value *item;
+	const char *word;
+	const char *description;
+	int error;
+
+	/* A reply that is not one JSON object says nothing. */
+	root = NULL;
+	error = EINVAL;
+	if (response->body != NULL && response->length > 0U && response->length <= AC_HTTPS_BODY_MAX)
+		error = ac_json_read(response->body, response->length, &root);
+	if (error != 0) {
+		ac_sign_in_classify(NULL, NULL, failure);
+		return;
+	}
+
+	/* Takes the word and the description; the description has line breaks. */
+	word = NULL;
+	item = mj_get(root, "error");
+	if (item != NULL && item->type == MJ_STRING)
+		word = item->text;
+	description = NULL;
+	item = mj_get(root, "error_description");
+	if (item != NULL && item->type == MJ_STRING)
+		description = item->text;
+	ac_sign_in_classify(word, description, failure);
+	ac_json_free(root);
 }
 
 /* Grows form->bytes so extra more bytes plus NUL fit, wiping any replaced allocation. */
@@ -644,30 +1004,6 @@ ascii_lower(
 	return ch;
 }
 
-/* Compares two NUL-terminated ASCII strings without case sensitivity. */
-static int
-ascii_equal_ci(
-	const char *left,
-	const char *right)
-{
-	size_t index;
-	int left_ch;
-	int right_ch;
-
-	/* Walks both strings together until NUL or mismatch. */
-	for (index = 0U; left[index] != '\0' && right[index] != '\0'; index++) {
-		left_ch = ascii_lower((unsigned char)left[index]);
-		right_ch = ascii_lower((unsigned char)right[index]);
-		if (left_ch != right_ch)
-			return 0;
-	}
-	if (left[index] != '\0' || right[index] != '\0')
-		return 0;
-
-	/* Succeeded: strings match. */
-	return 1;
-}
-
 /* Checks that text is valid UTF-8 with no NUL or C0/C1 control character (matching protocol.c). */
 static int
 text_valid_utf8(
@@ -727,70 +1063,6 @@ text_valid_utf8(
 	return 1;
 }
 
-/* Reports whether text is a valid OAuth error code (1..64 ASCII letters, digits or '_'). */
-static int
-error_word_valid(
-	const char *text,
-	size_t length)
-{
-	size_t index;
-	unsigned char byte;
-
-	/* Enforces length bounds. */
-	if (length == 0U || length > AC_ERROR_WORD_MAX)
-		return 0;
-
-	/* Checks each byte is ASCII alphanumeric or underscore. */
-	for (index = 0U; index < length; index++) {
-		byte = (unsigned char)text[index];
-		if (byte >= 'A' && byte <= 'Z')
-			continue;
-		if (byte >= 'a' && byte <= 'z')
-			continue;
-		if (byte >= '0' && byte <= '9')
-			continue;
-		if (byte == '_')
-			continue;
-		return 0;
-	}
-
-	/* Succeeded: error word is safe to inspect and log. */
-	return 1;
-}
-
-/* Scans description for "AADSTS" followed by digits and copies only that code into out; 1 found, 0 none. */
-static int
-extract_aadsts(
-	const char *description,
-	char out[129])
-{
-	const char *cursor;
-	size_t digits;
-	int match;
-
-	/* Walks description looking for "AADSTS" followed by at least one ASCII digit. */
-	for (cursor = description; *cursor != '\0'; cursor++) {
-		if (*cursor != 'A')
-			continue;
-		match = strncmp(cursor, "AADSTS", 6U);
-		if (match != 0)
-			continue;
-		digits = 0U;
-		while (cursor[6U + digits] >= '0' &&
-		       cursor[6U + digits] <= '9' &&
-		       digits < AC_AADSTS_DIGITS_MAX)
-			digits++;
-		if (digits == 0U)
-			continue;
-		memcpy(out, cursor, 6U + digits);
-		out[6U + digits] = '\0';
-		return 1;
-	}
-
-	/* Reports that no AADSTS code appeared. */
-	return 0;
-}
-
 /* Recursively wipes every string and key owned by a JSON tree before mj_free releases it. */
 static void
 wipe_json_tree(
@@ -807,67 +1079,6 @@ wipe_json_tree(
 		if (cursor->text != NULL)
 			pk_crypto_wipe(cursor->text, strlen(cursor->text));
 	}
-}
-
-/* Parses body as a JSON object via fmemopen and mj_read, rejecting duplicate top-level keys. */
-static int
-parse_json_object(
-	const char *body,
-	size_t length,
-	struct mj_value **out_root)
-{
-	struct mj_value *root;
-	struct mj_value *first;
-	struct mj_value *second;
-	FILE *stream;
-	size_t key_count;
-	int differs;
-	int error;
-
-	/* Opens the body in memory without touching the filesystem. */
-	stream = fmemopen((void *)body, length, "r");
-	if (stream == NULL)
-		return errno;
-	root = NULL;
-	error = mj_read(stream, &root);
-	(void)fclose(stream);
-	if (error != 0)
-		return error;
-
-	/* Requires a top-level JSON object. */
-	if (root == NULL || root->type != MJ_OBJECT) {
-		wipe_json_tree(root);
-		mj_free(root);
-		return EINVAL;
-	}
-
-	/* Rejects excessive key counts and any duplicate top-level key name. */
-	key_count = 0U;
-	for (first = root->child; first != NULL; first = first->next) {
-		key_count++;
-		if (key_count > AC_JSON_KEYS_MAX || first->key == NULL) {
-			wipe_json_tree(root);
-			mj_free(root);
-			return EINVAL;
-		}
-		for (second = first->next; second != NULL; second = second->next) {
-			if (second->key == NULL) {
-				wipe_json_tree(root);
-				mj_free(root);
-				return EINVAL;
-			}
-			differs = strcmp(first->key, second->key);
-			if (differs == 0) {
-				wipe_json_tree(root);
-				mj_free(root);
-				return EINVAL;
-			}
-		}
-	}
-
-	/* Succeeded: caller owns the validated JSON object. */
-	*out_root = root;
-	return 0;
 }
 
 /* Parses a JSON integer for expires_in and clamps it into AC_EXPIRES_MIN..AC_EXPIRES_MAX. */

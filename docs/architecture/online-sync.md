@@ -381,6 +381,12 @@ and kind-owned multi-step send checkpoints in `k/send/<uuid>`.
   pauses only payload-bearing changes for 30 minutes, `outcome->apart != 0`
   pauses only that `op`, and `ENOSPC` result commits stay save-pending in
   memory without resending over the network.
+- **Waits of the whole queue**: an outcome of `OL_WAIT`, `OL_SERVER` or
+  `OL_OFFLINE` without `apart` holds back every change until `retry_at`,
+  which the session grows by its own backoff, or for one minute when no time
+  was named; `ol_queue_run` then goes on by itself.  `OL_SIGN_IN` and
+  `OL_DENIED` hold the queue until `ol_queue_wake`, because the user has to
+  act.
 - **Known limits**: (1) if the database is lost completely and the system wall
   clock also moved backward, newly generated sequence numbers cannot be
   guaranteed to exceed previously reported `n/last` values; (2) if the wall

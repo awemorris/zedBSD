@@ -6,7 +6,7 @@
  */
 
 /*
- * The SKK dictionaries (plan/ws095/design.md sections 7.3 and 9).
+ * The SKK dictionaries.
  *
  * A dictionary file is read whole into memory and indexed by headword in
  * an open-addressed hash table; the entries point into the file's bytes.
@@ -33,7 +33,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* The comment line that begins the system dictionary's part of a dictionary of two parts (ws095-p017). */
+/* The comment line that begins the system dictionary's part of a dictionary of two parts. */
 #define DICT_PART_SYSTEM	";; ==== part: system ===="
 
 /* The FNV-1a hash's starting value and its multiplier. */
@@ -81,7 +81,7 @@ ja_dict_load(
 }
 
 /*
- * Reads a dictionary file of two parts (ws095-p017): the part before the
+ * Reads a dictionary file of two parts: the part before the
  * line DICT_PART_SYSTEM into first (the supplement) and the part from it
  * on into second (the system dictionary).  A file without the line is all
  * second's, and first is left empty; *split says which it was.

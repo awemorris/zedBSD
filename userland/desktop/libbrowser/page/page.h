@@ -1170,6 +1170,16 @@ struct page_opener {
 	int blank;
 };
 
+/*
+ * The element a layout of the page is to leave where it is in the viewport (scroll anchoring): one is found in the layout
+ * that stands before the page is laid out, and the scroll is moved by as much as the new one moved it.
+ */
+struct page_anchor {
+	const struct dom_node *node;	/* the element held in place (NULL: none) */
+	layout_unit top;		/* its first box's y in the layout it was found in */
+	uint64_t path;			/* what of its style and its ancestors' says a move is the page's own */
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1394,6 +1404,11 @@ struct page {
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
+	/*
+	 * Set when pictures the display list may have been made into a scene with let their pixels go (images.c): only a list
+	 * painted whole again gives a scene that does not hold them.  page_paint clears it.
+	 */
+	int paint_pixels_dropped;
 	/*
 	 * Whether the display list being made is the page's own (its inline svg pictures far from the viewport wait to be
 	 * drawn), whether some picture waits, and the scroll the waiting ones were last looked at for.
@@ -1887,6 +1902,8 @@ struct page {
 	int frame_seen_any;
 	double frame_seen[4];
 	int scroll_requested;
+	/* The anchor of the layout being made (its node NULL outside page_layout). */
+	struct page_anchor anchor;
 	/* How far page_auto_hold moved the scroll with the content since the view last took it (device pixels). */
 	double scroll_held;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
@@ -1974,6 +1991,8 @@ struct page {
 	struct page_transition_cache *transition_cache;
 	/* The document's shape_generation as the work that made the layout began: while it is the document's, every node of the layout is in the document. */
 	uint32_t laid_out_shape;
+	/* The device pixels in a CSS pixel the layout was made at (the boxes of one made at another are not measured against the scroll). */
+	double laid_out_scale;
 	/* The boxes still to visit as the collector walks a layout (page_trace_boxes), here for the walk to need no memory. */
 	const struct layout_box *trace_pending[PAGE_TRACE_DEPTH];
 };
@@ -2935,12 +2954,7 @@ void page_observers_note(struct page *page, struct bind_window *from, int what);
 void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
-/* The element whose place in the viewport stays as content-visibility auto shows content above it (NULL: none), and its top in the layout it was found in. */
-struct page_anchor {
-	const struct dom_node *node;
-	layout_unit top;
-};
-/* Finds the element that is to stay where it is in the viewport while the page is laid out again as judged. */
+/* Finds the element that is to stay where it is in the viewport while the page is laid out again. */
 void page_auto_anchor(struct page *page, struct page_anchor *anchor);
 /* Moves the page's scroll by as much as the layout made since moved that element; its scroll event is due. */
 void page_auto_hold(struct page *page, const struct page_anchor *anchor);

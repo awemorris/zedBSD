@@ -456,6 +456,42 @@ dom_control_set_custom_error(
 }
 
 /*
+ * Keeps the validity flags (DOM_VALIDITY_*) a form-associated custom element
+ * gave itself, and has the styles that read its validity computed again when
+ * that changed.  Returns 0 or ENOMEM.
+ */
+int
+dom_control_set_internals(
+	struct dom_element *element,
+	unsigned flags)
+{
+	struct dom_control *control;
+	int validity;
+	int now;
+
+	/* An element that has no state yet and is given no flag has nothing to change. */
+	if (element->control == NULL && flags == 0U)
+		return 0;
+
+	/* The state that holds the flags. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->internals_flags == flags)
+		return 0;
+	validity = control_validity(element);
+	control->internals_flags = flags;
+
+	/* A change of the flags can leave the answer as it was (still invalid, or no sheet asks). */
+	now = control_validity(element);
+	if (now != validity || now < 0)
+		dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+
+	/* Succeeded: the flags are kept. */
+	return 0;
+}
+
+/*
  * Ends the user's edits of a control: moves the value it had before the
  * first of them into before (which gives up its own), and reports 1; 0
  * when the user edited nothing since the last call.

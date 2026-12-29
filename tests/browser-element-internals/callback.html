@@ -1,0 +1,55 @@
+<!DOCTYPE html><meta charset=utf-8><title>form callbacks</title><script src=lib.js></script><body>
+<script>
+var log = [];
+function name(n) { return n ? n.localName + '#' + n.id : String(n); }
+class F extends HTMLElement {
+  static formAssociated = true; static observedAttributes = ['disabled', 'form', 'q'];
+  constructor() { super(); this.i = this.attachInternals(); log.push(this.id + ' new'); }
+  connectedCallback() { log.push(this.id + ' in ' + name(this.i.form)); }
+  disconnectedCallback() { log.push(this.id + ' out ' + name(this.i.form)); }
+  attributeChangedCallback(n, a, b) { log.push(this.id + ' attr ' + n + ' ' + a + '>' + b); }
+  formAssociatedCallback(f) { log.push(this.id + ' form ' + name(f) + (f === this.i.form)); }
+  formDisabledCallback(d) { log.push(this.id + ' disabled ' + d + this.matches(':disabled')); }
+  formResetCallback() { log.push(this.id + ' reset a=' + document.getElementById('a').value + ' args' + arguments.length); }
+  formStateRestoreCallback(v, m) { log.push(this.id + ' restore ' + v + m); }
+}
+function step(n, f) { log = []; t(n, () => { f(); return log.join(' | '); }); }
+</script>
+<div id=host><form id=f><input id=a value=1><x-f id=x></x-f><fieldset id=fs disabled><legend><x-f id=lg></x-f></legend><x-f id=y></x-f></fieldset></form><x-f id=z form=g disabled></x-f></div>
+<form id=g></form>
+<script>
+var f = document.getElementById('f'), g = document.getElementById('g'), a = document.getElementById('a'), x = document.getElementById('x'), y = document.getElementById('y'), z = document.getElementById('z'), lg = document.getElementById('lg'), fs = document.getElementById('fs'), host = document.getElementById('host');
+step('define', () => customElements.define('x-f', F));
+step('create', () => { window.n = document.createElement('x-f'); n.id = 'n'; });
+step('append to body', () => document.body.append(n));
+step('move to form', () => f.append(n));
+step('move in form', () => f.prepend(n));
+step('move to other form', () => g.append(n));
+step('move into disabled', () => fs.append(n));
+step('remove', () => n.remove());
+step('detached form', () => { var h = document.createElement('form'); h.id = 'h'; h.append(n); log.push('then'); n.remove(); });
+step('detached fieldset', () => { var h = document.createElement('fieldset'); h.disabled = true; h.append(n); log.push('then'); h.disabled = false; n.remove(); });
+step('form attr', () => { document.body.append(n); log.push('then'); n.setAttribute('form', 'g'); log.push('then'); n.setAttribute('form', 'none'); log.push('then'); n.removeAttribute('form'); });
+step('form attr in form', () => { f.append(n); log.push('then'); n.setAttribute('form', 'f'); log.push('then'); n.setAttribute('form', 'g'); log.push('then'); n.removeAttribute('form'); });
+step('id change', () => { z.id = 'z'; g.id = 'gg'; log.push('then'); g.id = 'g'; });
+step('id taken', () => { var d = document.createElement('div'); d.id = 'g'; host.prepend(d); log.push('then'); d.remove(); });
+step('form removed', () => { g.remove(); log.push('then'); document.body.append(g); });
+step('owner removed', () => { f.remove(); log.push('then'); host.prepend(f); });
+step('disabled attr', () => { x.setAttribute('disabled', ''); log.push('then'); x.setAttribute('disabled', 'a'); log.push('then'); x.removeAttribute('disabled'); });
+step('fieldset on', () => { fs.disabled = false; log.push('then'); fs.disabled = true; });
+step('both', () => { y.setAttribute('disabled', ''); log.push('then'); fs.disabled = false; log.push('then'); y.removeAttribute('disabled'); fs.disabled = true; });
+step('legend moved', () => { var l = lg.parentNode; fs.append(document.createElement('hr')); l.remove(); log.push('then'); fs.prepend(l); });
+step('second legend', () => { var l = document.createElement('legend'); fs.prepend(l); log.push('then'); l.remove(); });
+step('reset', () => { a.value = '9'; f.reset(); });
+step('reset canceled', () => { f.onreset = e => { log.push('event'); return false; }; f.reset(); f.onreset = null; });
+step('reset outside', () => { g.reset(); });
+step('parse', () => { host.insertAdjacentHTML('beforeend', '<form id=k><x-f id=k1 disabled></x-f><fieldset disabled><x-f id=k2></x-f></fieldset></form>'); });
+step('parse detached', () => { var d = document.createElement('div'); d.innerHTML = '<form id=m><x-f id=m1 disabled></x-f><fieldset disabled><x-f id=m2></x-f></fieldset></form>'; log.push('then'); document.body.append(d); });
+step('order', () => { x.setAttribute('q', '1'); f.append(x); x.setAttribute('disabled', ''); x.setAttribute('q', '2'); x.remove(); x.removeAttribute('disabled'); });
+step('inside callback', () => { var e = document.createElement('x-f'); e.id = 'e'; e.connectedCallback = 0; f.append(e); e.formDisabledCallback = () => log.push('own'); e.setAttribute('disabled', ''); });
+step('throws', () => { class T extends HTMLElement { static formAssociated = true; formAssociatedCallback() { log.push('t'); throw new Error('from callback'); } } customElements.define('x-t', T); window.onerror = m => { log.push(m); return true; }; f.append(new T()); log.push('after'); });
+step('not associated', () => { class N extends HTMLElement { formAssociatedCallback() { log.push('N'); } formResetCallback() { log.push('N'); } } customElements.define('x-n', N); f.append(new N()); f.reset(); });
+step('shadow', () => { var s = document.createElement('div'); document.body.append(s); s.attachShadow({ mode: 'open' }).innerHTML = '<form id=s><x-f id=s1></x-f></form>'; log.push('then'); f.append(s); s.shadowRoot.getElementById('s').reset(); });
+step('later', () => { document.body.append(n); f.append(n); n.remove(); });
+log = []; var rb = document.createElement('button'); rb.type = 'reset'; f.append(rb); rb.click(); setTimeout(() => out('reset button', log.join(' | ')), 50);
+</script>

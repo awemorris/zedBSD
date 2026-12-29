@@ -1,0 +1,59 @@
+<!DOCTYPE html><meta charset=utf-8><title>attachInternals</title><script src=lib.js></script><body>
+<script>
+class P extends HTMLElement { constructor() { super(); this.i = this.attachInternals(); } }
+class F extends HTMLElement { static formAssociated = true; constructor() { super(); this.i = this.attachInternals(); } }
+class D extends HTMLElement { static disabledFeatures = ['internals']; }
+class L extends HTMLElement { }
+class S extends HTMLElement { constructor() { super(); this.r = this.attachShadow({ mode: 'closed' }); this.i = this.attachInternals(); } }
+class X extends HTMLElement { constructor() { try { t('before super', () => Reflect.apply(HTMLElement.prototype.attachInternals, box, [])); } finally { super(); } } }
+customElements.define('x-p', P); customElements.define('x-f', F); customElements.define('x-d', D); customElements.define('x-l', L); customElements.define('x-s', S);
+t('typeof', () => typeof HTMLElement.prototype.attachInternals + HTMLElement.prototype.attachInternals.length);
+t('own', () => Object.prototype.hasOwnProperty.call(HTMLElement.prototype, 'attachInternals'));
+t('new', () => new ElementInternals());
+t('div', () => document.createElement('div').attachInternals());
+t('undefined name', () => document.createElement('x-none').attachInternals());
+t('disabled feature', () => new D().attachInternals());
+t('twice', () => { var e = new P(); e.attachInternals(); });
+t('late', () => { var e = new L(); return Object.prototype.toString.call(e.attachInternals()); });
+t('late twice', () => { var e = new L(); e.attachInternals(); e.attachInternals(); });
+t('svg', () => HTMLElement.prototype.attachInternals.call(document.createElementNS('http://www.w3.org/2000/svg', 'g')));
+t('null', () => HTMLElement.prototype.attachInternals.call(null));
+t('names', () => Object.getOwnPropertyNames(ElementInternals.prototype).filter(n => !/^(aria|role|states$)/.test(n)).sort().join());
+t('aria names', () => Object.getOwnPropertyNames(ElementInternals.prototype).filter(n => /^(aria|role)/.test(n)).sort().join());
+t('enumerable', () => { var d = Object.getOwnPropertyDescriptor(ElementInternals.prototype, 'validity'); return d.enumerable + ',' + d.configurable + ',' + typeof d.set; });
+t('proto', () => Object.getPrototypeOf(ElementInternals.prototype) === Object.prototype);
+t('tag', () => String(new P().i));
+t('lengths', () => ['setFormValue', 'setValidity', 'checkValidity', 'reportValidity'].map(n => ElementInternals.prototype[n].length).join());
+t('shadow none', () => new P().i.shadowRoot);
+t('shadow closed', () => { var e = new S(); return (e.i.shadowRoot === e.r) + ',' + e.shadowRoot; });
+t('shadow later', () => { var e = new P(), r = e.attachShadow({ mode: 'open' }); return e.i.shadowRoot === r; });
+['form', 'willValidate', 'validity', 'validationMessage', 'labels'].forEach(n => t('plain ' + n, () => new P().i[n]));
+['setFormValue', 'setValidity', 'checkValidity', 'reportValidity'].forEach(n => t('plain ' + n, () => new P().i[n]({})));
+t('plain noargs', () => new P().i.setFormValue());
+t('illegal', () => Object.getOwnPropertyDescriptor(ElementInternals.prototype, 'form').get.call({}));
+t('illegal method', () => ElementInternals.prototype.setFormValue.call({}, 'a'));
+t('role', () => { var i = new P().i, a = [i.role, i.ariaLabel, i.ariaChecked]; i.role = 'button'; i.ariaChecked = true; a.push(i.role, i.ariaChecked, typeof i.ariaChecked); i.role = null; a.push(i.role); i.ariaChecked = undefined; a.push(i.ariaChecked); return a.map(String).join(); });
+t('role host', () => { var e = new P(); e.i.role = 'button'; e.i.ariaLabel = 'x'; return [e.role, e.ariaLabel, e.attributes.length].join(); });
+t('same validity', () => { var i = new F().i; return (i.validity === i.validity) + String(i.validity); });
+t('gone name', () => { var i = new P().i; return ['nothing', 'state'].map(n => n in i).join(); });
+var box = document.createElement('x-l');
+class Y extends HTMLElement { static get formAssociated() { out('read', 'formAssociated'); return 1; } static get disabledFeatures() { out('read', 'disabledFeatures'); return ['shadow', 'other']; } static get observedAttributes() { out('read', 'observedAttributes'); return []; }
+  get formAssociatedCallback() { } }
+['connectedCallback', 'disconnectedCallback', 'adoptedCallback', 'attributeChangedCallback', 'connectedMoveCallback', 'formAssociatedCallback', 'formResetCallback', 'formDisabledCallback', 'formStateRestoreCallback'].forEach(n => Object.defineProperty(Y.prototype, n, { get() { out('read', n); return n === 'attributeChangedCallback' ? function () {} : undefined; } }));
+t('define order', () => customElements.define('x-y', Y));
+t('no shadow', () => new Y().attachShadow({ mode: 'open' }));
+t('Y internals form', () => new Y().attachInternals().form);
+t('bad callback', () => { class Z extends HTMLElement { static formAssociated = true; } Z.prototype.formResetCallback = 3; customElements.define('x-z', Z); });
+t('bad callback free', () => { class Z extends HTMLElement { } Z.prototype.formResetCallback = 3; customElements.define('x-zz', Z); return 'ok'; });
+t('bad features', () => { class Z extends HTMLElement { static disabledFeatures = 3; } customElements.define('x-zf', Z); return 'ok'; });
+t('is form control', () => { var f = document.createElement('form'), e = new F(), p = new P(); f.append(e, p); return [f.elements.length, f.elements[0] === e, f.length, e.i.form === f].join(); });
+</script>
+<x-l id=l></x-l>
+<script>
+t('parsed', () => String(l.attachInternals()));
+class Q extends HTMLElement { constructor() { super(); t('in upgrade', () => String(this.attachInternals())); } }
+document.body.insertAdjacentHTML('beforeend', '<x-q></x-q>'); t('waiting', () => document.querySelector('x-q').attachInternals());
+customElements.define('x-q', Q);
+t('after move', () => { var d = document.implementation.createHTMLDocument(''), e = new F(), f = d.createElement('form'); d.body.append(f); f.append(e); return [e.i.form === f, f.elements.length, String(e.i.validity)].join(); });
+t('clone', () => { var e = new F(); e.i.setFormValue('a'); e.i.setValidity({ customError: true }, 'm'); var c = e.cloneNode(true); return [c instanceof F, c.i !== e.i, c.i.validity.valid].join(); });
+</script>

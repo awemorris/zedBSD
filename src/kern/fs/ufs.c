@@ -24,6 +24,7 @@
 #include "kern/disk.h"
 #include "kern/file.h"
 #include "kern/inode.h"
+#include "kern/io-error.h"
 #include "kern/io-stats.h"
 #include "kern/klog.h"
 #include "kern/kmem.h"
@@ -213,8 +214,8 @@
  * Bounded multi-target redo is the sole journal format.
  * The owner serializes non-view calls and replays after initialization before
  * mutation. Payloads remain immutable through commitv. A nonempty slot returns
- * EBUSY; commit errors remain errors even when immediate recovery installs the
- * group.
+ * EBUSY; a commit error turns into success only when the immediate recovery
+ * writes that very group home and flushes it.
  */
 #define UFS_JOURNAL_EXTENTS 30U
 #define UFS_JOURNAL_GROUP_SECTORS 128U
@@ -343,6 +344,7 @@ enum ufs_stage {
 /* How many times, and how far apart, a discard after a stop tries again to drop busy lines. */
 #define J3_DISCARD_RETRY	100U
 #define J3_DISCARD_WAIT_MS	10U
+#define J3_DISCARD_LAST_RETRY	3000U
 /*
  * How long a wait of the operation gate or the reclaim worker sleeps at
  * most before it looks again at the stop, which wakes nothing.
@@ -1876,7 +1878,7 @@ static int j3_reclaim_backpressure(struct ufs_mount_state *ms);
 static int j3_reclaim_wait_empty(struct ufs_mount_state *ms);
 static void j3_teardown(struct ufs_mount_state *ms);
 static void j3_gate_close(struct ufs_mount_state *ms);
-static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms);
+static int j3_discard(struct mount *mountp, struct ufs_mount_state *ms, int last);
 static int j3_gate_shape(struct ufs_mount_state *ms, uint64_t sectors, unsigned freed_slots, struct ufs_j3_geometry *geometry, uint32_t *ranges, uint32_t *desc_sectors);
 static void j3_disk_shape(struct mount *mountp, struct ufs_j3 *j3);
 static int j3_reserve_memory(struct mount *mountp, struct ufs_mount_state *ms);
@@ -2411,6 +2413,7 @@ ufs_journal_commitv(
 	const struct ufs_journal_extent *extents,
 	unsigned count)
 {
+	uint64_t sequence;
 	int replayed;
 	int error;
 
@@ -2428,15 +2431,24 @@ ufs_journal_commitv(
 	}
 
 	/*
-	 * Preserves the operation error even when recovery establishes a safe
-	 * slot.
+	 * Preserves the operation error when recovery only establishes a safe
+	 * slot without the group.  A group the second try writes home succeeds
+	 * even after a failed flush: with this journal every write of this
+	 * volume's content and metadata goes through a group, and a group is
+	 * flushed before the next begins, so the flush can only have lost this
+	 * group's writes, which the second try writes and flushes again.
 	 */
 	error = ufs_journal_publishv(journal, extents, count);
 	if (error == 0)
 		error = ufs_journal_checkpoint(journal);
 	if (error != 0 && journal != NULL && journal->pending_sequence != 0) {
 		/* Tries to write out the group the slot still holds. */
+		sequence = journal->pending_sequence;
 		replayed = ufs_journal_replay(journal);
+
+		/* A group this second try wrote home is committed, not failed. */
+		if (replayed == 0 && journal->committed_sequence == sequence)
+			error = 0;
 
 		/* A slot that cannot be recovered may never be reused. */
 		if (replayed != 0) {
@@ -9302,6 +9314,10 @@ metadata_group_commit(
 				error = ufs_journal_publishv(&ms->journal, extents, count);
 				if (error != 0 && ms->journal.pending_sequence != 0) {
 					(void)ufs_journal_drain(&ms->journal);
+
+					/* A group the drain wrote home is committed, not failed. */
+					if (ms->journal.pending_sequence == 0 && ms->journal.committed_sequence == sequence)
+						error = 0;
 				}
 			} else {
 				error = ufs_journal_commitv(&ms->journal, extents, count);
@@ -10069,7 +10085,9 @@ allocation_run_release(
  *
  * Without a buffer the run's blocks are allocated and published but not
  * written: the page cache holds their bytes and writes them back itself,
- * every byte of every block of the run, which the caller covers whole.
+ * every byte of every block of the run, which the caller covers whole.  Only
+ * a volume with the batched journal asks for that: its commit zeroes what
+ * the page cache has not written yet.
  */
 static ssize_t
 allocation_write_run(
@@ -19718,6 +19736,18 @@ extattr_publish(
 	if (error != 0)
 		return error;
 
+	/*
+	 * Puts the inode's block into the operation before anything changes, so
+	 * that writing the inode after a change, or as it was, reads nothing.
+	 */
+	if (ms->j3.active && !ms->orphan.lenient) {
+		error = persist_inode(inode);
+		if (error != 0) {
+			kern_free(old_area);
+			return error;
+		}
+	}
+
 	/* Gives up before touching the volume when there is no staging. */
 	if (area == NULL)
 		length = 0;
@@ -19731,6 +19761,29 @@ extattr_publish(
 			kern_free(old_area);
 
 			/* Failed. */
+			return error;
+		}
+
+		/*
+		 * The batched journal commits the inode and the free together, so
+		 * the block is freed first: the reads and writes that can be
+		 * refused come before anything changes.  The inode's block is put
+		 * into the operation before, so that writing it after the free
+		 * reads nothing.
+		 */
+		if (ms->j3.active && !ms->orphan.lenient && old_count == 1U && old_ext[0] != 0) {
+			error = free_block(inode->i_mount, old_ext[0], inode->i_uid, inode->i_gid);
+			if (error == 0) {
+				ui->extattr_size = 0;
+				ui->extattr[0] = 0;
+				ui->blocks = old_blocks - ms->super.bsize / UFS_SECTOR_SIZE;
+				error = persist_inode(inode);
+				if (error != 0)
+					stop_writing(inode->i_mount, "an extended attribute block could not be detached from its inode", error);
+			}
+			kern_free(old_area);
+
+			/* Reports the failure, or that the attributes are gone. */
 			return error;
 		}
 
@@ -21682,10 +21735,13 @@ ufs_write_clean(
 {
 	struct ufs_mount_state *ms;
 	uint8_t *buffer;
+	int marked;
+	int passes;
 	int error;
 
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
+	marked = 0;
 
 	mutex_lock(&ms->lock);
 	mutex_lock(&ms->journal_lock);
@@ -21705,6 +21761,8 @@ ufs_write_clean(
 	}
 	if (error == 0) {
 		buffer[UFS_FS_CLEAN] = clean;
+		if (clean != 0)
+			marked = 1;
 		error = write_sectors(
 			mountp, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
 			UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
@@ -21713,6 +21771,19 @@ ufs_write_clean(
 		error = disk_sync(mountp->m_disk);
 	if (error == 0)
 		ms->super.clean = clean;
+
+	/*
+	 * An unmount refused by an error that passes leaves the volume in use:
+	 * the mark goes back, or a later stop or crash would be taken for a
+	 * clean end.  The buffer holds the superblock only once it was marked.
+	 */
+	passes = io_error_passes(error);
+	if (passes && marked) {
+		buffer[UFS_FS_CLEAN] = 0;
+		(void)write_sectors(
+			mountp, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
+			UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
+	}
 
 	scratch_give(ms, UFS_STAGE_SUPER);
 	mutex_unlock(&ms->lock);
@@ -24823,6 +24894,7 @@ ufs_prepare_unmount(
 	int error;
 	struct ufs_mount_state *ms;
 	uint8_t clean;
+	int passes;
 
 	/* Takes the mount state this call runs against. */
 	ms = state(mountp);
@@ -24897,9 +24969,13 @@ ufs_prepare_unmount(
 		ms->write_cached = 0;
 	buf_reserve_leave(&use);
 
-	/* A disk that refuses writes stops the volume, so that the next unmount ends. */
-	if (error == EROFS) {
-		stop_writing(mountp, "the disk refuses writes", error);
+	/*
+	 * A disk that does not take the mark stops the volume, so that the next
+	 * unmount ends.  An error that passes by itself is worth another try.
+	 */
+	passes = io_error_passes(error);
+	if (error != 0 && !passes) {
+		stop_writing(mountp, "the volume could not be marked clean", error);
 		error = EIO;
 	}
 
@@ -25146,10 +25222,13 @@ ufs_data_allocate_once(
 	 * write that does not complete leaves a hole's zeroes there.  A volume
 	 * with a snapshot zeroes every new block in the allocator too: a seal
 	 * that writes zeroes over the pages of a run no data reached writes
-	 * beneath the snapshot's preservation.
+	 * beneath the snapshot's preservation.  So does a volume without the
+	 * batched journal, where nothing writes those zeroes before the
+	 * pointers reach the disk: a run whose data never came would show
+	 * what its blocks held before.
 	 */
 	if (error == 0 && fragment == 0 && within == 0 && length >= super->bsize &&
-	    (uint64_t)offset >= (uint64_t)inode->i_size && !ms->snapshot_available) {
+	    (uint64_t)offset >= (uint64_t)inode->i_size && !ms->snapshot_available && ms->j3.active) {
 		allocated = allocation_write_run(inode, NULL, (size_t)length, logical, context);
 		if (allocated < 0) {
 			error = (int)-allocated;
@@ -25845,6 +25924,24 @@ journal_replay(
 			 */
 			if (digest != stored_digest)
 				return EIO;
+		}
+
+		/*
+		 * The disk may still hold the commit record in its cache
+		 * alone: the flush after it failed, or the machine stopped
+		 * before that flush.  It is written again and flushed ahead of
+		 * the homes, or a power cut among them leaves a part of the
+		 * group with no record to finish it by.  The redo it names was
+		 * flushed before it was first written.
+		 */
+		if (apply && !journal->pending_ready) {
+			error = journal->io.write(journal->io.context,
+						  journal->first_sector + journal->sector_count - 1U,
+						  1, commit);
+			if (error == 0)
+				error = journal->io.flush(journal->io.context);
+			if (error != 0)
+				return error;
 		}
 
 		/* A bound image serves the payload instead of the device. */
@@ -33344,7 +33441,9 @@ j3_gate_close(
  * their cache lines unwritten, pinned or not, so that no later mount in
  * this boot reads what was never sealed.  The volume's long references to
  * cache lines are let go first.  A line in use is tried again for a while;
- * one that stays in use reports EBUSY, the tables kept for a later try.
+ * one that stays in use reports EBUSY, the tables kept for a later try.  A
+ * mount that is going whatever this answers (last) waits longer, for a disk
+ * that is slow to end a transfer.
  * From the first try on, the volume's metadata reads and data maps are
  * refused (read_poisoned): the cache may hold some of the discarded lines
  * and not others.  A line that still waits to write a block of the
@@ -33355,13 +33454,15 @@ j3_gate_close(
 static int
 j3_discard(
 	struct mount *mountp,
-	struct ufs_mount_state *ms)
+	struct ufs_mount_state *ms,
+	int last)
 {
 	struct ufs_j3 *j3;
 	const struct ufs_j3_range *range;
 	struct buf_left left;
 	uint64_t block;
 	uint32_t blocks;
+	unsigned attempts;
 	unsigned attempt;
 	unsigned busy;
 	unsigned n;
@@ -33391,7 +33492,10 @@ j3_discard(
 	 */
 	kern_memset(&left, 0, sizeof(left));
 	busy = 0;
-	for (attempt = 0; attempt < J3_DISCARD_RETRY; attempt++) {
+	attempts = J3_DISCARD_RETRY;
+	if (last)
+		attempts = J3_DISCARD_LAST_RETRY;
+	for (attempt = 0; attempt < attempts; attempt++) {
 		busy = 0;
 
 		/* The running transaction's ranges. */
@@ -33418,6 +33522,14 @@ j3_discard(
 
 		/* Gives the lines' users a moment. */
 		sched_sleep(clock_ticks() + kern_ms_to_ticks(J3_DISCARD_WAIT_MS));
+	}
+
+	/* A mount that goes whatever this answers leaves such lines pinned: nothing uncommitted reaches the disk. */
+	if (busy != 0 && last) {
+		kern_logf("ufs: %s: %u journaled ranges could not be discarded; the disk's cache holds them until it is made again\n",
+			  mountp->m_disk->d_name,
+			  busy);
+		return EBUSY;
 	}
 
 	/* Lines that stayed in use keep the volume mounted, stopped. */
@@ -33626,9 +33738,9 @@ j3_close(
 		mutex_lock(&j3->lock);
 		j3_commit_wait(j3);
 		mutex_unlock(&j3->lock);
-		error = j3_discard(mountp, ms);
+		error = j3_discard(mountp, ms, !commit);
 
-		/* Without a commit nothing tries again: a line still in use stays as it is. */
+		/* Without a commit nothing tries again, and the discard has waited longer. */
 		if (error != 0 && commit) {
 			buf_reserve_leave(&use);
 			return error;
@@ -33681,7 +33793,7 @@ j3_close(
 				  mountp->m_disk->d_name);
 			stop_writing(mountp, "the journal's last commit failed", error);
 			mutex_unlock(&j3->lock);
-			if (j3_discard(mountp, ms) != 0) {
+			if (j3_discard(mountp, ms, 0) != 0) {
 				buf_reserve_leave(&use);
 				return error;
 			}
