@@ -82,6 +82,7 @@
 #define PROBE_WAIT_MS		5000
 #define PROBE_SERVICE_WAIT_MS	60000
 #define PROBE_POLL_STEP_MS	25
+#define PROBE_SERVICE_POLL_MS	200
 
 /* Buffer limits for paths, messages, known user IDs and log tail scans. */
 #define PROBE_PATH_MAX		256U
@@ -208,6 +209,8 @@ static int probe_open_active_client(const struct probe_state *state, const char 
 static int probe_bytes_contain(const unsigned char *haystack, size_t haystack_len, const char *needle);
 static int probe_stream_has_secret(int fd, size_t tail_max, const char *secret1, const char *secret2, int *found);
 static void probe_check_private_restart(struct probe_state *state);
+static int probe_find_service_store(const struct probe_proc_list *list, pid_t own_daemon_pid, uid_t store_uid, pid_t *store_pid, pid_t *parent_pid, size_t *match_count);
+static void probe_check_service_restart(struct probe_state *state);
 static void probe_check_log_clean(struct probe_state *state);
 static int probe_start_daemon(struct probe_state *state);
 static int probe_stop_daemon(struct probe_state *state, int expect_zero, int *exit_code);
@@ -286,6 +289,8 @@ main(
 		probe_check_trace(&state);
 	if (prep_result == 0 && !probe_aborted(&state))
 		probe_check_private_restart(&state);
+	if (prep_result == 0 && state.service_mode && !probe_aborted(&state))
+		probe_check_service_restart(&state);
 	if (prep_result == 0 && !probe_aborted(&state))
 		probe_check_log_clean(&state);
 
@@ -3019,6 +3024,179 @@ probe_check_private_restart(
 		(void)snprintf(reason, sizeof(reason), "SIGTERM did not exit 0 (error=%d exit=%d)", error, exit_code);
 		probe_report(state, "private-term", 0, reason);
 	}
+}
+
+/*
+ * Finds the unique system accountd store process (UID store_uid whose root
+ * parent runs /usr/sbin/accountd, excluding our own private daemon).
+ *
+ * Sets store_pid and parent_pid only when exactly one candidate matches;
+ * otherwise sets both to -1 and returns ENOENT (0 matches) or EEXIST (>1).
+ */
+static int
+probe_find_service_store(
+	const struct probe_proc_list *list,
+	pid_t own_daemon_pid,
+	uid_t store_uid,
+	pid_t *store_pid,
+	pid_t *parent_pid,
+	size_t *match_count)
+{
+	const struct probe_proc *child;
+	const struct probe_proc *parent;
+	pid_t found_store;
+	pid_t found_parent;
+	size_t matches;
+	size_t i;
+	size_t j;
+	int differs;
+
+	/* Clears outputs before scanning the snapshot. */
+	*store_pid = -1;
+	*parent_pid = -1;
+	if (match_count != NULL)
+		*match_count = 0U;
+
+	/* Searches for every store_uid child whose root parent is /usr/sbin/accountd. */
+	matches = 0U;
+	found_store = -1;
+	found_parent = -1;
+	for (i = 0U; i < list->count; i++) {
+		child = &list->items[i];
+		if (child->uid != store_uid)
+			continue;
+		if (child->ppid <= 0 || child->ppid == own_daemon_pid)
+			continue;
+
+		/* Locates the parent entry in the same snapshot. */
+		parent = NULL;
+		for (j = 0U; j < list->count; j++) {
+			if (list->items[j].pid == child->ppid) {
+				parent = &list->items[j];
+				break;
+			}
+		}
+		if (parent == NULL || parent->pid == own_daemon_pid || parent->uid != 0)
+			continue;
+		differs = strcmp(parent->command, PROBE_ACCOUNTD_PATH);
+		if (differs != 0)
+			continue;
+		found_store = child->pid;
+		found_parent = parent->pid;
+		matches++;
+	}
+
+	/* Reports match count and refuses to pick unless uniquely determined. */
+	if (match_count != NULL)
+		*match_count = matches;
+	if (matches == 0U)
+		return ENOENT;
+	if (matches != 1U)
+		return EEXIST;
+	*store_pid = found_store;
+	*parent_pid = found_parent;
+
+	/* Succeeded: unique system accountd store identified. */
+	return 0;
+}
+
+/* Kills system accountd's store by PID and checks that service restart restores user 1's secret within 60s. */
+static void
+probe_check_service_restart(
+	struct probe_state *state)
+{
+	struct probe_proc_list list;
+	struct stat st;
+	char reason[192];
+	int64_t deadline;
+	pid_t old_store_pid;
+	pid_t old_parent_pid;
+	size_t match_count;
+	int old_store_gone;
+	int old_parent_gone;
+	int remaining;
+	int status;
+	int error;
+
+	/* Requires the system accountd socket to exist before probing restart. */
+	status = lstat(ACP_SOCKET_PATH, &st);
+	if (status != 0 || !S_ISSOCK(st.st_mode)) {
+		probe_report(state, "service-restart", 0, "/run/accountd.sock is absent");
+		return;
+	}
+
+	/* Captures the process list and refuses to touch anything unless exactly one store matches. */
+	error = probe_proc_list_take(&list);
+	if (error != 0) {
+		(void)snprintf(reason, sizeof(reason), "process snapshot failed: %s", strerror(error));
+		probe_report(state, "service-restart", 0, reason);
+		return;
+	}
+	old_store_pid = -1;
+	old_parent_pid = -1;
+	match_count = 0U;
+	error = probe_find_service_store(&list,
+					 state->daemon_pid,
+					 state->store_uid,
+					 &old_store_pid,
+					 &old_parent_pid,
+					 &match_count);
+	probe_proc_list_free(&list);
+	if (error != 0) {
+		(void)snprintf(reason, sizeof(reason), "expected 1 system accountd store, found %lu", (unsigned long)match_count);
+		probe_report(state, "service-restart", 0, reason);
+		return;
+	}
+
+	/* Sends SIGKILL to the uniquely identified system store PID. */
+	status = kill(old_store_pid, SIGKILL);
+	if (status != 0) {
+		(void)snprintf(reason, sizeof(reason), "kill system store failed: %s", strerror(errno));
+		probe_report(state, "service-restart", 0, reason);
+		return;
+	}
+
+	/* Waits up to 60 seconds for the old instance to exit and the restarted service to serve user 1's secret. */
+	old_store_gone = 0;
+	old_parent_gone = 0;
+	deadline = probe_clock_ms() + PROBE_SERVICE_WAIT_MS;
+	for (;;) {
+		if (!old_store_gone) {
+			status = kill(old_store_pid, 0);
+			if (status != 0 && errno == ESRCH)
+				old_store_gone = 1;
+		}
+		if (!old_parent_gone) {
+			status = kill(old_parent_pid, 0);
+			if (status != 0 && errno == ESRCH)
+				old_parent_gone = 1;
+		}
+		if (old_store_gone && old_parent_gone) {
+			error = probe_run_as_load(state,
+						  ACP_SOCKET_PATH,
+						  state->uid1,
+						  state->gid1,
+						  ACP_ERR_OK,
+						  state->secret1);
+			if (error == 0) {
+				probe_report(state, "service-restart", 1, NULL);
+				return;
+			}
+		}
+		remaining = probe_time_left_ms(state, deadline);
+		if (remaining <= 0)
+			break;
+		if (remaining > PROBE_SERVICE_POLL_MS)
+			remaining = PROBE_SERVICE_POLL_MS;
+		probe_sleep_ms(remaining);
+	}
+
+	/* Reports whether the old daemon failed to exit or the restarted service failed to answer. */
+	if (!old_store_gone || !old_parent_gone)
+		(void)snprintf(reason, sizeof(reason), "old system accountd did not exit within 60s");
+	else
+		(void)snprintf(reason, sizeof(reason), "restarted system accountd did not serve user 1 secret within 60s");
+	probe_report(state, "service-restart", 0, reason);
 }
 
 /* Scans the last 4 MiB of /var/log/messages and verifies zero occurrences of the probe secrets. */
