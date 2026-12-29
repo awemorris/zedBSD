@@ -3,6 +3,7 @@
 LIBSTRATO_DIR := userland/desktop/libstrato/strato
 LIBSTRATO_SOURCES := $(LIBSTRATO_DIR)/src/image.c \
 	$(LIBSTRATO_DIR)/src/glyph.c \
+	$(LIBSTRATO_DIR)/src/fontstroke.c \
 	$(LIBSTRATO_DIR)/src/wave.c \
 	$(LIBSTRATO_DIR)/src/stdfile.c \
 	$(LIBSTRATO_DIR)/src/klmain.c \
