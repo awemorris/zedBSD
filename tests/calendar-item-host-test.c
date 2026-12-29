@@ -1381,6 +1381,7 @@ test_many_people(void)
 	if (item == NULL)
 		return;
 	test_set_people(item->event, 1, 256, 320, 'n');
+	item->event->people_all = 1;
 	back = test_again(item);
 	if (back != NULL) {
 		test_item_same(item, back);
