@@ -796,10 +796,10 @@ static const char prelude_net_source_2[] =
 	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
-	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
-	"      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };\n"
-	"    }\n";
+	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n";
 static const char prelude_net_source_3[] =
+	"      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };\n"
+	"    }\n"
 	"    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };\n"
 	"    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return { src: copyBytes(partBytes(body)), type: null };\n"
 	"    return { src: String(body), type: 'text/plain;charset=UTF-8' };\n"
@@ -810,8 +810,7 @@ static const char prelude_net_source_3[] =
 	"  var STREAM_BODY = {}, STREAMS = native.shared.streamBody || null;\n"
 	"  function noop() { }\n"
 	"  // The body of a response still coming: its parts so far (kept until the end, for a clone or a reader that comes later), their\n"
-	"  // total length, and who is told (each of its sinks has chunk(bytes), end(rest, whole) and fail(error)).  state: 0 coming, 1 ended, 2 failed.\n";
-static const char prelude_net_source_3[] =
+	"  // total length, and who is told (each of its sinks has chunk(bytes), end(rest, whole) and fail(error)).  state: 0 coming, 1 ended, 2 failed.\n"
 	"  function newLive(cancel) { return { chunks: [], length: 0, state: 0, error: undefined, sinks: [], cancel: cancel }; }\n"
 	"  function liveChunk(l, b) {\n"
 	"    if (l.state !== 0) return;\n"
@@ -1086,9 +1085,9 @@ static const char prelude_net_source_3[] =
 	"      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);\n"
 	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
 	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
-	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n"
-	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + givenMode + \"'.\");\n";
+	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n";
 static const char prelude_net_source_4[] =
+	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + givenMode + \"'.\");\n"
 	"      if (givenMode !== undefined) {\n"
 	"        mode = givenMode;\n"
 	"      } else if (src) {\n"
@@ -1103,8 +1102,7 @@ static const char prelude_net_source_4[] =
 	"      headers = requestHeaders(givenHeaders !== undefined ? givenHeaders : (src ? src._headers : undefined), mode === 'no-cors' ? 'request-no-cors' : 'request');\n"
 	"      hidden(this, '_method', method);\n"
 	"      hidden(this, '_headers', headers);\n"
-	"      if (givenBody !== undefined) {\n";
-static const char prelude_net_source_4[] =
+	"      if (givenBody !== undefined) {\n"
 	"        if (STREAMS && STREAMS.is(givenBody)) {\n"
 	"          if (STREAMS.unusable(givenBody)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Request body object should not be disturbed or locked\");\n"
 	"          stream = givenBody;\n"
@@ -1351,11 +1349,11 @@ static const char prelude_net_source_4[] =
 	"        onabort = function () {\n"
 	"          var reason;\n"
 	"          if (finished) {\n"
-	"            // The response is out; its body, if it was not read, fails with the reason.\n"
+	"            // The response is out; its body, if it was not read, fails with the reason.\n";
+static const char prelude_net_source_5[] =
 	"            if (response && response._body !== null && !response._abort.aborted) {\n"
 	"              response._abort.aborted = true;\n"
-	"              response._abort.reason = abortReason();\n";
-static const char prelude_net_source_5[] =
+	"              response._abort.reason = abortReason();\n"
 	"              if (response._stream && response._stream._state === 'readable') response._stream._controller.error(response._abort.reason);\n"
 	"            }\n"
 	"            return;\n"
@@ -1377,8 +1375,7 @@ static const char prelude_net_source_5[] =
 	"      }\n"
 	"    });\n"
 	"  });\n"
-	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n";
-static const char prelude_net_source_5[] =
+	"  // ---- navigator.sendBeacon (Beacon): a POST with the credentials, whose response no script hears of.  The bodies still on their\n"
 	"  // way count toward the limit of the requests kept alive, as one of them; a beacon past it is not taken (false).\n"
 	"  if (g.Navigator) (function () {\n"
 	"    var WHERE = \"Failed to execute 'sendBeacon' on 'Navigator': \";\n"
@@ -1683,7 +1680,8 @@ static const char prelude_net_source_5[] =
 	"    var WHERE = \"Failed to construct 'WebSocket': \", ON_CLOSE = \"Failed to execute 'close' on 'WebSocket': \";\n"
 	"    var CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;\n"
 	"    // The news of native.socketOpen's callback.\n"
-	"    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_BINARY = 2, NEWS_SENT = 3, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;\n"
+	"    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_BINARY = 2, NEWS_SENT = 3, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;\n";
+static const char prelude_net_source_6[] =
 	"    var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, SAFE_MESSAGE_EVENT = g.MessageEvent,\n"
 	"        URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,\n"
 	"        MATH_FLOOR = Math.floor, SAFE_CONSOLE = g.console,\n"
@@ -1701,8 +1699,7 @@ static const char prelude_net_source_5[] =
 	"    // The socket stops counting once, when it closes.\n"
 	"    function release(s) {\n"
 	"      if (!s.counted) return;\n"
-	"      s.counted = false;\n";
-static const char prelude_net_source_6[] =
+	"      s.counted = false;\n"
 	"      native.eventSources(-1);\n"
 	"    }\n"
 	"    // A subprotocol as a message writes it: what is not printable ASCII as \\uXXXX.\n"
@@ -1928,8 +1925,7 @@ static const char prelude_net_source_6[] =
 	"  }\n"
 	"  // total is the length the response says it has (0 for none), when it is known; else the event says the loaded length is the total.\n"
 	"  function fire(target, type, loaded, total) {\n"
-	"    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?\n";
-static const char prelude_net_source_6[] =
+	"    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });\n"
 	"    EVENT_TARGET_DISPATCH(target, ev);\n"
@@ -1991,7 +1987,8 @@ static const char prelude_net_source_6[] =
 	"        fire(self, 'progress', n);\n"
 	"        if (self._run !== run) return;\n"
 	"        self._state = 2; self._result = result;\n"
-	"        fire(self, 'load', n);\n"
+	"        fire(self, 'load', n);\n";
+static const char prelude_net_source_7[] =
 	"        if (self._state !== 1) fire(self, 'loadend', n);\n"
 	"      }, 0);\n"
 	"    }\n"
@@ -2018,8 +2015,7 @@ static const char prelude_net_source_6[] =
 	"    constructor() {\n"
 	"      super();\n"
 	"    }\n"
-	"  }\n";
-static const char prelude_net_source_7[] =
+	"  }\n"
 	"  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}\n"
 	"  tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');\n"
 	"  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');\n"
@@ -2237,8 +2233,7 @@ static const char prelude_net_source_7[] =
 	"    // More of the body went: the upload object tells of it at most every 50 milliseconds, and of its end once all went.\n"
 	"    _onSent(sent, total) {\n"
 	"      var now;\n"
-	"      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;\n";
-static const char prelude_net_source_7[] =
+	"      if (this._uploadLength <= 0 || sent <= this._uploadTold) return;\n"
 	"      this._uploadTold = sent;\n"
 	"      if (sent >= total) { this._uploadEnd(); return; }\n"
 	"      now = DATE_NOW();\n"
@@ -2309,7 +2304,8 @@ static const char prelude_net_source_7[] =
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
 	"    }\n"
 	"    _finish(error, status, finalUrl, lines, buffer) {\n"
-	"      var length, id = this._id;\n"
+	"      var length, id = this._id;\n";
+static const char prelude_net_source_8[] =
 	"      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).\n"
 	"      if (error === 0 && this._async && !this._headed) {\n"
 	"        this._uploadEnd();\n"
@@ -2334,8 +2330,7 @@ static const char prelude_net_source_7[] =
 	"        if (this._async) setState(this, 2);\n"
 	"      }\n"
 	"      this._body = new Uint8Array(buffer);\n"
-	"      this._chunks = null; this._textCache = null; this._responseCache = null;\n";
-static const char prelude_net_source_8[] =
+	"      this._chunks = null; this._textCache = null; this._responseCache = null;\n"
 	"      length = this._body.length;\n"
 	"      if (this._async) {\n"
 	"        // The bytes no progress event has told of (those that came with the end, or a part that came too soon after the\n"
