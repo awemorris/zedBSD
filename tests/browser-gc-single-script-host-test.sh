@@ -1,0 +1,208 @@
+#!/bin/sh
+# Checks that long single-script loops creating and discarding DOM nodes,
+# Events, RegExps, and Promises reclaim dead fixed bodies during script
+# execution rather than growing without bound or hitting OOM.
+# Also verifies covered-entrypoint lifetime stability under VM_GC_MOVE=64,
+# VM_GC_VERIFY=1, and VM_GC_BODIES=1 for DOM nodes, Events, RegExps,
+# Promises, timers, observers, and array/function callback natives.
+# Last line: browser-gc-single-script-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-gc-single-script-host-test.sh [WORK_DIR]
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+work=${1:-$root/build/tmp/browser-gc-single-script}
+name=browser-gc-single-script-host-test
+[ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+mkdir -p "$work" || exit 1
+failed=0
+
+run_bound() {
+	case_name=$1
+	rss_limit_kib=$2
+	html_file="$work/$case_name.html"
+	out_file="$work/$case_name.out"
+	err_file="$work/$case_name.err"
+	MALLOC_ARENA_MAX=1 timeout 180 /usr/bin/time -f 'RESIDENT %M' \
+	    "$browser" --run --settle-ms=500 "$html_file" >"$out_file" 2>"$err_file"
+	rc=$?
+	rss=$(sed -n 's/^RESIDENT //p' "$err_file" | tail -n 1)
+	if [ "$rc" -ne 0 ] || ! grep -q '^OK ' "$out_file"; then
+		echo "FAIL $case_name (rc=$rc rss=${rss:-?}KiB)"
+		cat "$out_file"
+		failed=1
+		return
+	fi
+	if [ -n "$rss" ] && [ "$rss" -gt "$rss_limit_kib" ]; then
+		echo "FAIL $case_name (rss=${rss}KiB > limit=${rss_limit_kib}KiB)"
+		failed=1
+		return
+	fi
+	echo "PASS $case_name (rss=${rss:-?}KiB)"
+}
+
+# 1. DOM element create-and-discard inside one script.
+cat > "$work/create_element.html" <<'HTML'
+<!DOCTYPE html><script>
+var n = 0;
+for (var i = 0; i < 1500000; i++) {
+	var d = document.createElement("div");
+	if (d.tagName === "DIV") n++;
+}
+console.log("OK " + n);
+</script>
+HTML
+run_bound create_element 200000
+
+# 2. Event create-and-dispatch inside one script.
+cat > "$work/event_dispatch.html" <<'HTML'
+<!DOCTYPE html><script>
+var d = document.createElement("div");
+var n = 0;
+for (var i = 0; i < 2000000; i++) {
+	var e = new Event("x");
+	if (d.dispatchEvent(e)) n++;
+}
+console.log("OK " + n);
+</script>
+HTML
+run_bound event_dispatch 200000
+
+# 3. RegExp compile-and-discard inside one script.
+cat > "$work/regexp_loop.html" <<'HTML'
+<!DOCTYPE html><script>
+var n = 0;
+for (var i = 0; i < 2000000; i++) {
+	var r = new RegExp("a" + (i & 1023));
+	if (r.test("a1")) n++;
+}
+console.log("OK " + n);
+</script>
+HTML
+run_bound regexp_loop 200000
+
+# 4. Promise executor creating and discarding DOM nodes inside one script.
+cat > "$work/promise_dom.html" <<'HTML'
+<!DOCTYPE html><script>
+var n = 0;
+for (var i = 0; i < 1500000; i++) {
+	var p = new Promise(function (resolve) {
+		var d = document.createElement("div");
+		resolve(d.nodeType);
+	});
+	if (p) n++;
+}
+console.log("OK " + n);
+</script>
+HTML
+run_bound promise_dom 200000
+
+# 5. Covered entrypoints under aggressive moving, write-barrier verification, and frequent body release.
+cat > "$work/covered_lifetime.html" <<'HTML'
+<!DOCTYPE html><body><div id="root"></div><script>
+var root = document.getElementById("root");
+var bad = 0;
+var evCount = 0;
+var mutCount = 0;
+var timerCount = 0;
+var promiseCount = 0;
+
+/* Nodes, Events, and RegExps surviving across covered dispatchEvent, listeners, and callbacks. */
+var mo = new MutationObserver(function (records) {
+	mutCount += records.length;
+	for (var k = 0; k < 200; k++) {
+		document.createElement("span");
+		new RegExp("m" + (k & 31));
+	}
+});
+mo.observe(root, { childList: true });
+
+var holder = document.createElement("div");
+holder.addEventListener("custom", function (ev) {
+	var re = new RegExp("ev" + (evCount & 63));
+	for (var k = 0; k < 100; k++) {
+		document.createElement("i");
+		new Event("tmp");
+	}
+	if (ev.type !== "custom" || !re.test("ev" + (evCount & 63)) || window.event !== ev)
+		bad++;
+	evCount++;
+});
+
+var items = [1, 2, 3, 4, 5, 6, 7, 8];
+for (var round = 0; round < 30; round++) {
+	var el = document.createElement("p");
+	el.textContent = "r" + round;
+	root.appendChild(el);
+	holder.dispatchEvent(new Event("custom"));
+	var mapped = items.map(function (v) {
+		var tmp = document.createElement("b");
+		var r = new RegExp("^" + v + "$");
+		return r.test(String(v)) && tmp.nodeType === 1 ? v : 0;
+	});
+	var sum = mapped.reduce(function (a, b) {
+		document.createElement("u");
+		return a + b;
+	}, 0);
+	if (sum !== 36) bad++;
+	var bound = (function (x) {
+		var d = document.createElement("em");
+		return d.tagName === "EM" ? x + 1 : 0;
+	}).bind(null, round);
+	if (bound.call(null) !== round + 1) bad++;
+	root.removeChild(el);
+}
+
+/* Async/await and Promise microtasks creating fixed bodies across await boundaries. */
+(async function () {
+	var acc = 0;
+	for (var i = 0; i < 40; i++) {
+		var node = document.createElement("section");
+		var rx = new RegExp("p" + i);
+		var v = await Promise.resolve(i);
+		if (node.tagName === "SECTION" && rx.test("p" + v)) acc++;
+	}
+	promiseCount = acc;
+})();
+
+setTimeout(function tick() {
+	var n = document.createElement("article");
+	var e = new Event("t");
+	var rx = new RegExp("tick" + timerCount);
+	for (var k = 0; k < 200; k++) document.createElement("div");
+	if (n.tagName !== "ARTICLE" || e.type !== "t" || !rx.test("tick" + timerCount)) bad++;
+	timerCount++;
+	if (timerCount < 5) {
+		setTimeout(tick, 0);
+	} else {
+		Promise.resolve().then(function () {
+			if (bad === 0 && evCount === 30 && mutCount > 0 && promiseCount === 40 && timerCount === 5)
+				console.log("OK covered_lifetime");
+			else
+				console.log("FAIL covered_lifetime bad=" + bad + " ev=" + evCount + " mut=" + mutCount + " prom=" + promiseCount + " tm=" + timerCount);
+		});
+	}
+}, 0);
+</script></body>
+HTML
+
+VM_GC_MOVE=64 VM_GC_VERIFY=1 VM_GC_BODIES=1 MALLOC_ARENA_MAX=1 \
+    timeout 180 "$browser" --run --settle-ms=2000 "$work/covered_lifetime.html" \
+    >"$work/covered_lifetime.out" 2>"$work/covered_lifetime.err"
+rc=$?
+if [ "$rc" -ne 0 ] || ! grep -q '^OK covered_lifetime$' "$work/covered_lifetime.out"; then
+	echo "FAIL covered_lifetime (rc=$rc)"
+	cat "$work/covered_lifetime.out"
+	cat "$work/covered_lifetime.err"
+	failed=1
+else
+	echo "PASS covered_lifetime (VM_GC_MOVE=64 VM_GC_VERIFY=1 VM_GC_BODIES=1)"
+fi
+
+if [ "$failed" -eq 0 ]; then
+	echo "$name: PASS"
+	exit 0
+fi
+echo "$name: FAIL"
+exit 1
