@@ -5838,6 +5838,26 @@ test_a64_lower_address_and_alu(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const ir_bad_scale[] = {
+		"func $f global (i64 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  v3 = shl.i64 v2, 3",
+		"  v4 = add.i64 v1, v3",
+		"  v5 = load.i32 [v4+0] align 4",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const mir_bad_scale[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: MOV v1.8, %x1.8",
+		"0: B b1",
+		"1: LSL v2.8, v1.8, $3",
+		"1: LDR v4.4, [v0,v2+0].4",
+		"1: MOV %x0.4, v4.4",
+		"1: RET mask=1",
+		NULL
+	};
 	struct fixture fx;
 	struct zc_buf actual;
 	struct zc_buf expected;
@@ -5952,6 +5972,28 @@ test_a64_lower_address_and_alu(void)
 			join_lines(&expected, mir_mul_const);
 			zc_buf_putc(&expected, 0);
 			compare_text("const mul 3,5,7", (const char *)actual.data, (const char *)expected.data);
+			zc_buf_free(&actual);
+			zc_buf_free(&expected);
+		}
+	}
+	fixture_close(&fx);
+
+	/* Scale mismatch (8-byte shift for 32-bit load) keeps LSL and uses unscaled [base, idx]. */
+	fixture_parse(&fx, ir_bad_scale);
+	if (fx.parsed) {
+		fx.ir = fixture_function(&fx, "f");
+		fx.ir->passes = IR_PASS_ADDRESS;
+		cg_func_init(&fx.func, &fx.arena, "f");
+		status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			fx.lowered = 1;
+			zc_buf_init(&actual);
+			zc_buf_init(&expected);
+			print_function(&actual, &fx.module, &fx.func);
+			join_lines(&expected, mir_bad_scale);
+			zc_buf_putc(&expected, 0);
+			compare_text("address scale mismatch", (const char *)actual.data, (const char *)expected.data);
 			zc_buf_free(&actual);
 			zc_buf_free(&expected);
 		}
