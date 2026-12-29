@@ -165,8 +165,16 @@
       for (i = 0; i < files.length; i++)
         REFLECT_DEFINE_PROPERTY(list, i, { __proto__: null, value: files[i], writable: false, enumerable: true, configurable: false });
       WEAK_MAP_SET(FILES, list, files);
+      BRAND_PLATFORM(list, 'FileList');
       return FREEZE(list);
     }
+    // What the structured clone reads a list with, and makes one of its copies of the files with (null when one is no file).
+    native.shared.clone.readFileList = function (x) { return WEAK_MAP_GET(FILES, x) || null; };
+    native.shared.clone.makeFileList = function (files) {
+      var i;
+      for (i = 0; i < files.length; i++) if (native.shared.clone.readBlob(files[i]) === null) return null;
+      return fileList(files);
+    };
     // What a file input holds.  The type is read with the getter taken here, which refuses an object that is no input.  The input
     // itself keeps the list; the first one's name goes with it, for the value and what draws the control.
     var INPUT_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.HTMLInputElement.prototype, 'type').get);
