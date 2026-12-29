@@ -71,6 +71,9 @@ static struct mock_dispatch g_dispatches[MOCK_DISPATCH_MAX];
 static uint32_t g_dispatch_count;
 static int g_mock_fail_second_enum;
 static int g_mock_null_phys_seen;
+static int g_mock_fail_create_buf_lost;
+static uint32_t g_mock_flush_count;
+static uint32_t g_mock_invalidate_count;
 
 static void check_cond(const char *name, int ok);
 static void put_le32(uint8_t *dst, uint32_t value);
@@ -90,6 +93,7 @@ static void test_build_refused_with_live_kernel(cl_device_id dev, cl_program pro
 static void test_s64_to_f32_conversion(void);
 static void test_group_split_offsets(cl_context ctx, cl_device_id dev);
 static void test_fma_mad_and_float3_arg(cl_context ctx, cl_device_id dev);
+static void test_recommended_fixes(cl_platform_id plat, cl_device_id dev, cl_context ctx, cl_program prog);
 
 /* Mock Vulkan native properties query (16 KiB shared memory, 32-bit GSI1). */
 static VkResult VKAPI_CALL
@@ -543,6 +547,8 @@ vkCreateBuffer(
 
 	(void)dev;
 	(void)alloc;
+	if (g_mock_fail_create_buf_lost != 0)
+		return VK_ERROR_DEVICE_LOST;
 	mb = calloc(1U, sizeof(*mb));
 	if (mb == NULL)
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
@@ -572,6 +578,32 @@ vkDestroyBuffer(
 		free(mb->data);
 		free(mb);
 	}
+}
+
+/* Mock Vulkan mapped memory range flush. */
+VkResult VKAPI_CALL
+vkFlushMappedMemoryRanges(
+	VkDevice dev,
+	uint32_t count,
+	const VkMappedMemoryRange *ranges)
+{
+	(void)dev;
+	(void)ranges;
+	g_mock_flush_count += count;
+	return VK_SUCCESS;
+}
+
+/* Mock Vulkan mapped memory range invalidate. */
+VkResult VKAPI_CALL
+vkInvalidateMappedMemoryRanges(
+	VkDevice dev,
+	uint32_t count,
+	const VkMappedMemoryRange *ranges)
+{
+	(void)dev;
+	(void)ranges;
+	g_mock_invalidate_count += count;
+	return VK_SUCCESS;
 }
 
 /* Mock Vulkan buffer memory requirements. */
@@ -1808,6 +1840,150 @@ test_fma_mad_and_float3_arg(
 	(void)clReleaseProgram(prog);
 }
 
+/* Verifies buffer flag checks, enqueue overflow/zero-work/local-size, device-lost, sync, context props, and names. */
+static void
+test_recommended_fixes(
+	cl_platform_id plat,
+	cl_device_id dev,
+	cl_context ctx,
+	cl_program prog)
+{
+	cl_context_properties dup_props[5];
+	cl_context_properties ok_props[3];
+	cl_context_properties got_props[4];
+	cl_context pctx;
+	cl_context lctx;
+	cl_command_queue q;
+	cl_kernel kern;
+	cl_mem mem_wo;
+	cl_mem mem_ro;
+	cl_mem mem_na;
+	cl_mem mem_rw;
+	cl_event ev;
+	size_t prop_sz;
+	size_t name_sz;
+	size_t gsize_wrap[1];
+	size_t goff_wrap[1];
+	size_t gsize_zero[1];
+	size_t gsize_256[1];
+	char name_buf[128];
+	uint32_t host_val[4];
+	cl_int err;
+	cl_int status;
+	int saved_coherent;
+
+	/* Buffer flag validation: unknown bits, exclusive host access, USE_HOST_PTR conflicts. */
+	memset(host_val, 0, sizeof(host_val));
+	check_cond("buffer_unknown_flag_rejected",
+	    clCreateBuffer(ctx, (1ULL << 20), 64U, NULL, &err) == NULL && err == CL_INVALID_VALUE);
+	check_cond("buffer_exclusive_host_flags_rejected",
+	    clCreateBuffer(ctx, CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_WRITE_ONLY, 64U, NULL, &err) == NULL &&
+	    err == CL_INVALID_VALUE);
+	check_cond("buffer_use_and_copy_host_ptr_rejected",
+	    clCreateBuffer(ctx, CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR, 16U, host_val, &err) == NULL &&
+	    err == CL_INVALID_VALUE);
+
+	q = clCreateCommandQueue(ctx, dev, 0ULL, &err);
+	mem_wo = clCreateBuffer(ctx, CL_MEM_READ_WRITE | CL_MEM_HOST_WRITE_ONLY, 16U, NULL, &err);
+	mem_ro = clCreateBuffer(ctx, CL_MEM_READ_WRITE | CL_MEM_HOST_READ_ONLY, 16U, NULL, &err);
+	mem_na = clCreateBuffer(ctx, CL_MEM_READ_WRITE | CL_MEM_HOST_NO_ACCESS, 16U, NULL, &err);
+	check_cond("read_on_host_write_only_refused",
+	    clEnqueueReadBuffer(q, mem_wo, CL_TRUE, 0U, 16U, host_val, 0U, NULL, NULL) == CL_INVALID_OPERATION);
+	check_cond("write_on_host_read_only_refused",
+	    clEnqueueWriteBuffer(q, mem_ro, CL_TRUE, 0U, 16U, host_val, 0U, NULL, NULL) == CL_INVALID_OPERATION);
+	check_cond("read_write_on_host_no_access_refused",
+	    clEnqueueReadBuffer(q, mem_na, CL_TRUE, 0U, 16U, host_val, 0U, NULL, NULL) == CL_INVALID_OPERATION &&
+	    clEnqueueWriteBuffer(q, mem_na, CL_TRUE, 0U, 16U, host_val, 0U, NULL, NULL) == CL_INVALID_OPERATION);
+	(void)clReleaseMemObject(mem_wo);
+	(void)clReleaseMemObject(mem_ro);
+	(void)clReleaseMemObject(mem_na);
+
+	/* Enqueue global offset 64-bit wrap rejection, zero global_work_size no-op, and >64 auto local size. */
+	kern = clCreateKernel(prog, "k", &err);
+	mem_rw = clCreateBuffer(ctx, CL_MEM_READ_WRITE, 64U, NULL, &err);
+	(void)clSetKernelArg(kern, 0U, sizeof(cl_mem), &mem_rw);
+	goff_wrap[0] = (size_t)UINT64_MAX;
+	gsize_wrap[0] = 1U;
+	check_cond("enqueue_global_offset_wrap_rejected",
+	    clEnqueueNDRangeKernel(q, kern, 1U, goff_wrap, gsize_wrap, NULL, 0U, NULL, NULL) == CL_INVALID_GLOBAL_OFFSET);
+
+	g_dispatch_count = 0U;
+	gsize_zero[0] = 0U;
+	ev = NULL;
+	err = clEnqueueNDRangeKernel(q, kern, 1U, NULL, gsize_zero, NULL, 0U, NULL, &ev);
+	if (err == CL_SUCCESS && ev != NULL)
+		(void)clWaitForEvents(1U, &ev);
+	status = -1;
+	if (ev != NULL) {
+		(void)clGetEventInfo(ev, CL_EVENT_COMMAND_EXECUTION_STATUS, sizeof(status), &status, NULL);
+		(void)clReleaseEvent(ev);
+	}
+	check_cond("enqueue_zero_global_size_noop_ok",
+	    err == CL_SUCCESS && status == CL_COMPLETE && g_dispatch_count == 0U);
+
+	g_dispatch_count = 0U;
+	gsize_256[0] = 256U;
+	err = clEnqueueNDRangeKernel(q, kern, 1U, NULL, gsize_256, NULL, 0U, NULL, NULL);
+	(void)clFinish(q);
+	check_cond("enqueue_auto_local_size_exceeds_64",
+	    err == CL_SUCCESS && g_dispatch_count == 1U && g_dispatches[0].local[0] == 256U);
+	(void)clReleaseMemObject(mem_rw);
+	(void)clReleaseKernel(kern);
+
+	/* Non-coherent host memory triggers Vulkan flush on write and invalidate on read. */
+	saved_coherent = dev->host_mem_coherent;
+	dev->host_mem_coherent = 0;
+	g_mock_flush_count = 0U;
+	g_mock_invalidate_count = 0U;
+	mem_rw = clCreateBuffer(ctx, CL_MEM_READ_WRITE | CL_MEM_COPY_HOST_PTR, 16U, host_val, &err);
+	(void)clEnqueueWriteBuffer(q, mem_rw, CL_TRUE, 0U, 16U, host_val, 0U, NULL, NULL);
+	(void)clEnqueueReadBuffer(q, mem_rw, CL_TRUE, 0U, 16U, host_val, 0U, NULL, NULL);
+	check_cond("non_coherent_flush_and_invalidate_called",
+	    mem_rw != NULL && g_mock_flush_count == 2U && g_mock_invalidate_count == 1U);
+	(void)clReleaseMemObject(mem_rw);
+	dev->host_mem_coherent = saved_coherent;
+	(void)clReleaseCommandQueue(q);
+
+	/* Context properties stored and returned; duplicate CL_CONTEXT_PLATFORM rejected. */
+	dup_props[0] = (cl_context_properties)CL_CONTEXT_PLATFORM;
+	dup_props[1] = (cl_context_properties)(uintptr_t)plat;
+	dup_props[2] = (cl_context_properties)CL_CONTEXT_PLATFORM;
+	dup_props[3] = (cl_context_properties)(uintptr_t)plat;
+	dup_props[4] = 0;
+	check_cond("context_duplicate_platform_rejected",
+	    clCreateContext(dup_props, 1U, &dev, NULL, NULL, &err) == NULL && err == CL_INVALID_PROPERTY);
+
+	ok_props[0] = (cl_context_properties)CL_CONTEXT_PLATFORM;
+	ok_props[1] = (cl_context_properties)(uintptr_t)plat;
+	ok_props[2] = 0;
+	pctx = clCreateContext(ok_props, 1U, &dev, NULL, NULL, &err);
+	prop_sz = 0U;
+	memset(got_props, 0, sizeof(got_props));
+	if (pctx != NULL) {
+		(void)clGetContextInfo(pctx, CL_CONTEXT_PROPERTIES, sizeof(got_props), got_props, &prop_sz);
+		(void)clReleaseContext(pctx);
+	}
+	check_cond("context_properties_roundtrip_ok",
+	    pctx != NULL && prop_sz == sizeof(ok_props) &&
+	    got_props[0] == ok_props[0] && got_props[1] == ok_props[1] && got_props[2] == 0);
+
+	/* VK_ERROR_DEVICE_LOST during clCreateBuffer latches context lost and returns CL_OUT_OF_RESOURCES. */
+	lctx = clCreateContext(NULL, 1U, &dev, NULL, NULL, &err);
+	g_mock_fail_create_buf_lost = 1;
+	mem_rw = clCreateBuffer(lctx, CL_MEM_READ_WRITE, 64U, NULL, &err);
+	g_mock_fail_create_buf_lost = 0;
+	check_cond("create_buffer_device_lost_marks_context",
+	    mem_rw == NULL && err == CL_OUT_OF_RESOURCES && ocl_context_is_lost(lctx) != 0);
+	(void)clReleaseContext(lctx);
+
+	/* Dynamic CL_PROGRAM_KERNEL_NAMES query returns exact name. */
+	name_sz = 0U;
+	memset(name_buf, 0, sizeof(name_buf));
+	err = clGetProgramInfo(prog, CL_PROGRAM_KERNEL_NAMES, sizeof(name_buf), name_buf, &name_sz);
+	check_cond("program_kernel_names_exact",
+	    err == CL_SUCCESS && name_sz == 2U && strcmp(name_buf, "k") == 0);
+}
+
 /* Runs every libOpenCL host test and reports summary counts. */
 int
 main(void)
@@ -1860,6 +2036,7 @@ main(void)
 	test_s64_to_f32_conversion();
 	test_group_split_offsets(ctx, dev);
 	test_fma_mad_and_float3_arg(ctx, dev);
+	test_recommended_fixes(plat, dev, ctx, prog);
 
 	(void)clReleaseProgram(prog);
 	(void)clReleaseContext(ctx);

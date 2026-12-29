@@ -61,6 +61,7 @@ struct _cl_device_id {
 	struct gpu_native_properties native_props;
 	uint64_t global_mem_bytes;
 	uint32_t host_mem_type;
+	int host_mem_coherent;
 };
 
 /* Singleton OpenCL platform backed by one VkInstance. */
@@ -83,6 +84,8 @@ struct _cl_context {
 	PFN_vkCreateNativePipelineZEDBSD fn_create_pipeline;
 	PFN_vkGetBufferNativeAddressZEDBSD fn_get_buffer_addr;
 	PFN_vkCmdDispatchNativeZEDBSD fn_cmd_dispatch_native;
+	cl_context_properties *properties;
+	size_t properties_count;
 	int lost;
 };
 
@@ -226,5 +229,6 @@ cl_int ocl_event_wait_one(cl_event event);
 
 cl_int ocl_queue_submit_cmd(cl_command_queue queue, struct ocl_cmd *cmd);
 void ocl_cmd_free(struct ocl_cmd *cmd);
+cl_int ocl_mem_sync_host(cl_context ctx, cl_mem mem, int is_flush);
 
 #endif /* LIBOPENCL_API_OCL_INTERNAL_H */

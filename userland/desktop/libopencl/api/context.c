@@ -55,6 +55,8 @@ clCreateContext(
 	float priority;
 	VkResult res;
 	size_t idx;
+	size_t prop_count;
+	int seen_platform;
 
 	(void)pfn_notify;
 	(void)user_data;
@@ -71,15 +73,23 @@ clCreateContext(
 	}
 
 	plat = ocl_platform_get();
+	prop_count = 0U;
+	seen_platform = 0;
 	if (properties != NULL) {
 		idx = 0U;
 		while (properties[idx] != 0) {
 			if (properties[idx] == (cl_context_properties)CL_CONTEXT_PLATFORM) {
+				if (seen_platform != 0) {
+					if (errcode_ret != NULL)
+						*errcode_ret = CL_INVALID_PROPERTY;
+					return NULL;
+				}
 				if ((cl_platform_id)(uintptr_t)properties[idx + 1U] != plat) {
 					if (errcode_ret != NULL)
 						*errcode_ret = CL_INVALID_PLATFORM;
 					return NULL;
 				}
+				seen_platform = 1;
 				idx += 2U;
 			} else {
 				if (errcode_ret != NULL)
@@ -87,6 +97,7 @@ clCreateContext(
 				return NULL;
 			}
 		}
+		prop_count = idx + 1U;
 	}
 
 	dev = devices[0];
@@ -101,6 +112,17 @@ clCreateContext(
 		if (errcode_ret != NULL)
 			*errcode_ret = CL_OUT_OF_HOST_MEMORY;
 		return NULL;
+	}
+	if (prop_count != 0U) {
+		ctx->properties = malloc(prop_count * sizeof(*ctx->properties));
+		if (ctx->properties == NULL) {
+			free(ctx);
+			if (errcode_ret != NULL)
+				*errcode_ret = CL_OUT_OF_HOST_MEMORY;
+			return NULL;
+		}
+		memcpy(ctx->properties, properties, prop_count * sizeof(*ctx->properties));
+		ctx->properties_count = prop_count;
 	}
 	ctx->magic = OCL_MAGIC_CONTEXT;
 	ctx->refcount = 1U;
@@ -125,6 +147,7 @@ clCreateContext(
 	res = vkCreateDevice(dev->phys, &dci, NULL, &ctx->vk_device);
 	if (res != VK_SUCCESS || ctx->vk_device == VK_NULL_HANDLE) {
 		pthread_mutex_destroy(&ctx->lock);
+		free(ctx->properties);
 		free(ctx);
 		if (errcode_ret != NULL)
 			*errcode_ret = (res == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
@@ -143,6 +166,7 @@ clCreateContext(
 	    ctx->fn_cmd_dispatch_native == NULL) {
 		vkDestroyDevice(ctx->vk_device, NULL);
 		pthread_mutex_destroy(&ctx->lock);
+		free(ctx->properties);
 		free(ctx);
 		if (errcode_ret != NULL)
 			*errcode_ret = CL_DEVICE_NOT_AVAILABLE;
@@ -179,7 +203,11 @@ clGetContextInfo(
 	case CL_CONTEXT_DEVICES:
 		return ocl_copy_info(&context->device, sizeof(context->device), param_value_size, param_value, param_value_size_ret);
 	case CL_CONTEXT_PROPERTIES:
-		return ocl_copy_info(NULL, 0U, param_value_size, param_value, param_value_size_ret);
+		if (context->properties == NULL || context->properties_count == 0U)
+			return ocl_copy_info(NULL, 0U, param_value_size, param_value, param_value_size_ret);
+		return ocl_copy_info(context->properties,
+		    context->properties_count * sizeof(*context->properties),
+		    param_value_size, param_value, param_value_size_ret);
 	default:
 		return CL_INVALID_VALUE;
 	}
@@ -218,6 +246,7 @@ clReleaseContext(
 		if (context->vk_device != VK_NULL_HANDLE)
 			vkDestroyDevice(context->vk_device, NULL);
 		pthread_mutex_destroy(&context->lock);
+		free(context->properties);
 		free(context);
 	}
 	return CL_SUCCESS;

@@ -688,8 +688,10 @@ clGetProgramInfo(
 	cl_uint u32;
 	size_t sz;
 	size_t used;
+	size_t names_len;
+	size_t nlen;
 	uint32_t index;
-	char names_buf[OCL_MAX_KERNELS * 64U];
+	char *names_buf;
 	unsigned char **ptrs;
 	cl_int err;
 
@@ -754,22 +756,31 @@ clGetProgramInfo(
 			pthread_mutex_unlock(&program->lock);
 			return CL_INVALID_PROGRAM_EXECUTABLE;
 		}
+		names_len = 1U;
+		for (index = 0U; index < program->kernel_count; index++) {
+			if (index != 0U)
+				names_len++;
+			names_len += strlen(program->kernels[index].info.name);
+		}
+		names_buf = malloc(names_len);
+		if (names_buf == NULL) {
+			pthread_mutex_unlock(&program->lock);
+			return CL_OUT_OF_HOST_MEMORY;
+		}
 		used = 0U;
 		names_buf[0] = '\0';
 		for (index = 0U; index < program->kernel_count; index++) {
-			size_t nlen;
-
-			if (index != 0U && used + 1U < sizeof(names_buf))
+			if (index != 0U)
 				names_buf[used++] = ';';
 			nlen = strlen(program->kernels[index].info.name);
-			if (used + nlen >= sizeof(names_buf))
-				nlen = sizeof(names_buf) - 1U - used;
 			memcpy(names_buf + used, program->kernels[index].info.name, nlen);
 			used += nlen;
 			names_buf[used] = '\0';
 		}
 		pthread_mutex_unlock(&program->lock);
-		return ocl_copy_info(names_buf, used + 1U, param_value_size, param_value, param_value_size_ret);
+		err = ocl_copy_info(names_buf, used + 1U, param_value_size, param_value, param_value_size_ret);
+		free(names_buf);
+		return err;
 	default:
 		pthread_mutex_unlock(&program->lock);
 		return CL_INVALID_VALUE;

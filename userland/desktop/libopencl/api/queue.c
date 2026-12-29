@@ -257,10 +257,11 @@ ocl_queue_worker(
 			ocl_event_set_status(cmd->event, CL_RUNNING);
 			if (cmd->kind == OCL_CMD_WRITE_BUFFER) {
 				memcpy((uint8_t *)cmd->mem->mapped + cmd->offset, cmd->host_ptr, cmd->size);
-				status = CL_SUCCESS;
+				status = ocl_mem_sync_host(queue->context, cmd->mem, 1);
 			} else if (cmd->kind == OCL_CMD_READ_BUFFER) {
-				memcpy(cmd->host_ptr, (const uint8_t *)cmd->mem->mapped + cmd->offset, cmd->size);
-				status = CL_SUCCESS;
+				status = ocl_mem_sync_host(queue->context, cmd->mem, 0);
+				if (status == CL_SUCCESS)
+					memcpy(cmd->host_ptr, (const uint8_t *)cmd->mem->mapped + cmd->offset, cmd->size);
 			} else if (cmd->kind == OCL_CMD_NDRANGE) {
 				status = ocl_queue_run_ndrange(queue, cmd);
 			}
@@ -376,7 +377,12 @@ clCreateCommandQueue(
 		if (queue->pool != VK_NULL_HANDLE)
 			vkDestroyCommandPool(context->vk_device, queue->pool, NULL);
 		pthread_mutex_unlock(&context->lock);
-		err = (vres == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
+		if (vres == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = (vres == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_OUT_OF_RESOURCES;
+		}
 		goto fail;
 	}
 	pthread_mutex_unlock(&context->lock);

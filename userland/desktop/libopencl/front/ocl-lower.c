@@ -816,6 +816,17 @@ select_value(
 	int error;
 
 	/* Inspects element kind and width to dispatch Boolean vs numeric SELECT. */
+	if (true_val->type_id != false_val->type_id)
+		return EINVAL;
+	if (true_val->is_builtin_ptr != 0U || false_val->is_builtin_ptr != 0U) {
+		if (true_val->is_builtin_ptr == 0U || false_val->is_builtin_ptr == 0U ||
+		    true_val->builtin_kind != false_val->builtin_kind ||
+		    true_val->builtin_comp != false_val->builtin_comp)
+			return ENOTSUP;
+		kern_memset(out_val, 0, sizeof(*out_val));
+		*out_val = *true_val;
+		return 0;
+	}
 	error = ocl_module_type_elem_info(mod, true_val->type_id, &elem_kind, &width, &count);
 	if (error != 0)
 		return error;
@@ -824,6 +835,7 @@ select_value(
 	out_val->valid = 1U;
 	out_val->type_id = true_val->type_id;
 	out_val->count = count;
+	out_val->is_volatile = (true_val->is_volatile != 0U || false_val->is_volatile != 0U) ? 1U : 0U;
 
 	/* Selects each component's low word (and high word for 64-bit values). */
 	for (comp = 0U; comp < count; comp++) {

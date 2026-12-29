@@ -14,6 +14,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Flushes or invalidates non-coherent host-visible memory around CPU accesses. */
+cl_int
+ocl_mem_sync_host(
+	cl_context ctx,
+	cl_mem mem,
+	int is_flush)
+{
+	VkMappedMemoryRange range;
+	VkResult res;
+
+	if (ctx->device->host_mem_coherent != 0)
+		return CL_SUCCESS;
+
+	memset(&range, 0, sizeof(range));
+	range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+	range.memory = mem->memory;
+	range.offset = 0U;
+	range.size = VK_WHOLE_SIZE;
+
+	pthread_mutex_lock(&ctx->lock);
+	if (ctx->lost != 0) {
+		pthread_mutex_unlock(&ctx->lock);
+		return CL_OUT_OF_RESOURCES;
+	}
+	if (is_flush != 0)
+		res = vkFlushMappedMemoryRanges(ctx->vk_device, 1U, &range);
+	else
+		res = vkInvalidateMappedMemoryRanges(ctx->vk_device, 1U, &range);
+	pthread_mutex_unlock(&ctx->lock);
+
+	if (res == VK_ERROR_DEVICE_LOST) {
+		ocl_context_mark_lost(ctx);
+		return CL_OUT_OF_RESOURCES;
+	}
+	if (res != VK_SUCCESS)
+		return CL_OUT_OF_RESOURCES;
+	return CL_SUCCESS;
+}
+
 CL_API_ENTRY cl_mem CL_API_CALL
 clCreateBuffer(
 	cl_context context,
@@ -27,7 +66,9 @@ clCreateBuffer(
 	VkMemoryRequirements req;
 	VkMemoryAllocateInfo mai;
 	VkResult res;
+	cl_mem_flags allowed;
 	cl_mem_flags rw_mask;
+	cl_mem_flags host_access;
 	cl_mem_flags host_mask;
 	cl_int err;
 
@@ -47,9 +88,30 @@ clCreateBuffer(
 		return NULL;
 	}
 
+	allowed = CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY | CL_MEM_READ_ONLY |
+	    CL_MEM_USE_HOST_PTR | CL_MEM_ALLOC_HOST_PTR | CL_MEM_COPY_HOST_PTR |
+	    CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS;
+	if ((flags & ~allowed) != 0ULL) {
+		if (errcode_ret != NULL)
+			*errcode_ret = CL_INVALID_VALUE;
+		return NULL;
+	}
 	rw_mask = flags & (CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY | CL_MEM_READ_ONLY);
 	if (rw_mask != 0ULL && rw_mask != CL_MEM_READ_WRITE &&
 	    rw_mask != CL_MEM_WRITE_ONLY && rw_mask != CL_MEM_READ_ONLY) {
+		if (errcode_ret != NULL)
+			*errcode_ret = CL_INVALID_VALUE;
+		return NULL;
+	}
+	host_access = flags & (CL_MEM_HOST_WRITE_ONLY | CL_MEM_HOST_READ_ONLY | CL_MEM_HOST_NO_ACCESS);
+	if (host_access != 0ULL && host_access != CL_MEM_HOST_WRITE_ONLY &&
+	    host_access != CL_MEM_HOST_READ_ONLY && host_access != CL_MEM_HOST_NO_ACCESS) {
+		if (errcode_ret != NULL)
+			*errcode_ret = CL_INVALID_VALUE;
+		return NULL;
+	}
+	if ((flags & CL_MEM_USE_HOST_PTR) != 0ULL &&
+	    (flags & (CL_MEM_ALLOC_HOST_PTR | CL_MEM_COPY_HOST_PTR)) != 0ULL) {
 		if (errcode_ret != NULL)
 			*errcode_ret = CL_INVALID_VALUE;
 		return NULL;
@@ -97,7 +159,12 @@ clCreateBuffer(
 	res = vkCreateBuffer(context->vk_device, &bci, NULL, &mem->buffer);
 	if (res != VK_SUCCESS) {
 		pthread_mutex_unlock(&context->lock);
-		err = (res == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		if (res == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = (res == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		}
 		goto fail;
 	}
 
@@ -115,7 +182,12 @@ clCreateBuffer(
 	if (res != VK_SUCCESS) {
 		vkDestroyBuffer(context->vk_device, mem->buffer, NULL);
 		pthread_mutex_unlock(&context->lock);
-		err = (res == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		if (res == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = (res == VK_ERROR_OUT_OF_HOST_MEMORY) ? CL_OUT_OF_HOST_MEMORY : CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		}
 		goto fail;
 	}
 
@@ -124,7 +196,12 @@ clCreateBuffer(
 		vkFreeMemory(context->vk_device, mem->memory, NULL);
 		vkDestroyBuffer(context->vk_device, mem->buffer, NULL);
 		pthread_mutex_unlock(&context->lock);
-		err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		if (res == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		}
 		goto fail;
 	}
 
@@ -133,7 +210,12 @@ clCreateBuffer(
 		vkFreeMemory(context->vk_device, mem->memory, NULL);
 		vkDestroyBuffer(context->vk_device, mem->buffer, NULL);
 		pthread_mutex_unlock(&context->lock);
-		err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		if (res == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		}
 		goto fail;
 	}
 
@@ -142,13 +224,28 @@ clCreateBuffer(
 		vkFreeMemory(context->vk_device, mem->memory, NULL);
 		vkDestroyBuffer(context->vk_device, mem->buffer, NULL);
 		pthread_mutex_unlock(&context->lock);
-		err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		if (res == VK_ERROR_DEVICE_LOST) {
+			ocl_context_mark_lost(context);
+			err = CL_OUT_OF_RESOURCES;
+		} else {
+			err = CL_MEM_OBJECT_ALLOCATION_FAILURE;
+		}
 		goto fail;
 	}
 	pthread_mutex_unlock(&context->lock);
 
-	if ((flags & (CL_MEM_COPY_HOST_PTR | CL_MEM_USE_HOST_PTR)) != 0ULL && host_ptr != NULL)
+	if ((flags & (CL_MEM_COPY_HOST_PTR | CL_MEM_USE_HOST_PTR)) != 0ULL && host_ptr != NULL) {
 		memcpy(mem->mapped, host_ptr, size);
+		err = ocl_mem_sync_host(context, mem, 1);
+		if (err != CL_SUCCESS) {
+			pthread_mutex_lock(&context->lock);
+			vkUnmapMemory(context->vk_device, mem->memory);
+			vkFreeMemory(context->vk_device, mem->memory, NULL);
+			vkDestroyBuffer(context->vk_device, mem->buffer, NULL);
+			pthread_mutex_unlock(&context->lock);
+			goto fail;
+		}
+	}
 
 	(void)clRetainContext(context);
 	if (errcode_ret != NULL)

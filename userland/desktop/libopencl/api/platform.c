@@ -246,6 +246,9 @@ ocl_platform_get(void)
 						if (mem_type == UINT32_MAX)
 							continue;
 						dev->host_mem_type = mem_type;
+						dev->host_mem_coherent =
+						    ((dev->mem_props.memoryTypes[mem_type].propertyFlags &
+						      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0U) ? 1 : 0;
 						dev->global_mem_bytes = ocl_calc_global_mem(&dev->mem_props);
 						g_platform.device_count++;
 					}
