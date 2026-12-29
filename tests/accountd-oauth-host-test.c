@@ -31,6 +31,7 @@
 #include "userland/desktop/accountd/vault.h"
 #include "userland/base/libpasskey/crypto.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -700,11 +701,192 @@ run_https_tests(
 
 struct daemon_proc {
 	pid_t pid;
+	pid_t children[8];
+	unsigned child_count;
 	char dir[1024];
 	char sock[1100];
 	char conf[1100];
 	char log[1100];
 };
+
+/*
+ * Tracked daemon and child PIDs started by this test process so an error exit
+ * or termination signal stops only our own processes.
+ */
+static pid_t tracked_daemon_pid;
+static pid_t tracked_child_pids[16];
+static unsigned tracked_child_count;
+
+static pid_t parent_of(pid_t process);
+static unsigned children_of(pid_t parent, pid_t *children, unsigned room);
+static int gone_within(pid_t process, int milliseconds);
+static void record_daemon_tree(struct daemon_proc *d);
+static void cleanup_tracked_daemon(void);
+static void on_term_signal(int number);
+
+/* The parent process ID of a living non-zombie process from /proc, or -1. */
+static pid_t
+parent_of(
+	pid_t process)
+{
+	char path[64];
+	char text[512];
+	const char *after;
+	FILE *file;
+	size_t got;
+	char state;
+	int parent;
+
+	/* Reads the stat entry and parses state and parent PID after the command name. */
+	(void)snprintf(path, sizeof(path), "/proc/%ld/stat", (long)process);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return -1;
+	got = fread(text, 1U, sizeof(text) - 1U, file);
+	(void)fclose(file);
+	text[got] = '\0';
+	after = strrchr(text, ')');
+	if (after == NULL || sscanf(after + 1, " %c %d", &state, &parent) != 2 || state == 'Z')
+		return -1;
+
+	/* Succeeded: reports the living process's parent PID. */
+	return (pid_t)parent;
+}
+
+/* Lists the living direct children of parent from /proc; returns how many. */
+static unsigned
+children_of(
+	pid_t parent,
+	pid_t *children,
+	unsigned room)
+{
+	struct dirent *entry;
+	DIR *directory;
+	unsigned count;
+	long number;
+	pid_t of;
+
+	/* Scans numeric /proc entries whose parent matches parent. */
+	count = 0U;
+	directory = opendir("/proc");
+	if (directory == NULL)
+		return 0U;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		number = strtol(entry->d_name, NULL, 10);
+		if (number <= 0)
+			continue;
+		of = parent_of((pid_t)number);
+		if (of == parent && count < room)
+			children[count++] = (pid_t)number;
+	}
+	(void)closedir(directory);
+
+	/* Succeeded: reports the number of matching children. */
+	return count;
+}
+
+/* Whether a process exits within the given milliseconds. */
+static int
+gone_within(
+	pid_t process,
+	int milliseconds)
+{
+	int rounds;
+	int i;
+	int status;
+
+	/* Polls existence and /proc state every 10 ms until gone or timed out. */
+	rounds = (milliseconds + 9) / 10;
+	if (rounds < 1)
+		rounds = 1;
+	for (i = 0; i < rounds; i++) {
+		status = kill(process, 0);
+		if (status != 0 && errno == ESRCH)
+			return 1;
+		if (parent_of(process) == -1)
+			return 1;
+		sleep_ms(10);
+	}
+
+	/* Reports that the process is still running. */
+	return 0;
+}
+
+/* Records the daemon's current direct children and grandchildren into tracked_child_pids. */
+static void
+record_daemon_tree(
+	struct daemon_proc *d)
+{
+	pid_t grand[8];
+	unsigned gcount;
+	unsigned i;
+	unsigned j;
+
+	/* Records direct children (store and workers' parent) first. */
+	d->child_count = 0U;
+	tracked_child_count = 0U;
+	if (d->pid <= 0)
+		return;
+	d->child_count = children_of(d->pid, d->children, 8U);
+	for (i = 0U; i < d->child_count; i++) {
+		if (tracked_child_count < 16U)
+			tracked_child_pids[tracked_child_count++] = d->children[i];
+		gcount = children_of(d->children[i], grand, 8U);
+		for (j = 0U; j < gcount; j++) {
+			if (tracked_child_count < 16U)
+				tracked_child_pids[tracked_child_count++] = grand[j];
+		}
+	}
+}
+
+/* Stops only the daemon and tracked child PIDs launched by this test. */
+static void
+cleanup_tracked_daemon(
+	void)
+{
+	pid_t current[8];
+	unsigned count;
+	unsigned i;
+
+	/* Stops any still-living direct children discovered from /proc first. */
+	if (tracked_daemon_pid > 0) {
+		count = children_of(tracked_daemon_pid, current, 8U);
+		for (i = 0U; i < count; i++)
+			(void)kill(current[i], SIGKILL);
+		(void)kill(tracked_daemon_pid, SIGKILL);
+		(void)waitpid(tracked_daemon_pid, NULL, 0);
+		tracked_daemon_pid = 0;
+	}
+
+	/* Stops any previously recorded children or workers that survived. */
+	for (i = 0U; i < tracked_child_count; i++) {
+		if (tracked_child_pids[i] > 0) {
+			(void)kill(tracked_child_pids[i], SIGKILL);
+			tracked_child_pids[i] = 0;
+		}
+	}
+	tracked_child_count = 0U;
+}
+
+/* Signal handler that kills only tracked test daemon PIDs before terminating. */
+static void
+on_term_signal(
+	int number)
+{
+	unsigned i;
+
+	/* Uses only async-signal-safe kill() on recorded PIDs. */
+	if (tracked_daemon_pid > 0)
+		(void)kill(tracked_daemon_pid, SIGKILL);
+	for (i = 0U; i < tracked_child_count; i++) {
+		if (tracked_child_pids[i] > 0)
+			(void)kill(tracked_child_pids[i], SIGKILL);
+	}
+	_exit(128 + number);
+}
 
 static int
 connect_sock(
@@ -737,6 +919,8 @@ daemon_start(
 	int out;
 	int i;
 
+	d->pid = -1;
+	d->child_count = 0U;
 	(void)snprintf(d->dir, sizeof(d->dir), "%s/db", base);
 	(void)snprintf(d->sock, sizeof(d->sock), "%s/sock", base);
 	(void)snprintf(d->conf, sizeof(d->conf), "%s", conf_path);
@@ -753,15 +937,20 @@ daemon_start(
 		execl(program, program, "-d", "-s", d->sock, "-D", d->dir, "-P", d->conf, (char *)NULL);
 		_exit(127);
 	}
+	if (d->pid > 0)
+		tracked_daemon_pid = d->pid;
 	for (i = 0; i < 1000; i++) {
 		fd = connect_sock(d->sock);
 		if (fd >= 0) {
 			(void)close(fd);
+			record_daemon_tree(d);
 			return 0;
 		}
 		sleep_ms(10);
 	}
 	CHECK(0 && "accountd-test did not start");
+	cleanup_tracked_daemon();
+	d->pid = -1;
 	return -1;
 }
 
@@ -770,12 +959,71 @@ daemon_stop(
 	struct daemon_proc *d,
 	int sig)
 {
+	int vanished[16];
+	int rounds;
+	int round;
+	int remaining;
+	int alive_status;
+	pid_t parent;
+	unsigned i;
 	int status;
+
+	/* Snapshots the daemon's children before stopping so survival can be checked and cleaned up. */
+	record_daemon_tree(d);
+	if (sig == SIGKILL)
+		CHECK(d->child_count == 2U);
 
 	(void)kill(d->pid, sig);
 	CHECK(waitpid(d->pid, &status, 0) == d->pid);
+	tracked_daemon_pid = 0;
 	if (sig == SIGTERM)
 		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+	/* Marks invalid entries as vanished and polls all valid children against one 5-second deadline. */
+	for (i = 0U; i < tracked_child_count; i++) {
+		if (tracked_child_pids[i] <= 0)
+			vanished[i] = 1;
+		else
+			vanished[i] = 0;
+	}
+
+	rounds = 500;
+	for (round = 0; round < rounds; round++) {
+		remaining = 0;
+		for (i = 0U; i < tracked_child_count; i++) {
+			if (vanished[i] != 0)
+				continue;
+			alive_status = kill(tracked_child_pids[i], 0);
+			if (alive_status != 0 && errno == ESRCH) {
+				vanished[i] = 1;
+				continue;
+			}
+			parent = parent_of(tracked_child_pids[i]);
+			if (parent == -1) {
+				vanished[i] = 1;
+				continue;
+			}
+			remaining = 1;
+		}
+		if (remaining == 0)
+			break;
+		sleep_ms(10);
+	}
+
+	/* Verifies every tracked child exited within 5 seconds, and stops any leftover by PID. */
+	for (i = 0U; i < tracked_child_count; i++) {
+		if (tracked_child_pids[i] <= 0)
+			continue;
+		CHECK(vanished[i]);
+		if (!vanished[i]) {
+			(void)kill(tracked_child_pids[i], SIGKILL);
+			(void)gone_within(tracked_child_pids[i], 2000);
+		}
+		tracked_child_pids[i] = 0;
+	}
+	tracked_child_count = 0U;
+	d->child_count = 0U;
+	d->pid = -1;
 }
 
 static void
@@ -2613,6 +2861,9 @@ main(
 				(unsigned)strtoul(argv[6], NULL, 10),
 				(unsigned)strtoul(argv[7], NULL, 10));
 	} else if (strcmp(argv[1], "daemon") == 0 && argc == 6) {
+		(void)atexit(cleanup_tracked_daemon);
+		(void)signal(SIGTERM, on_term_signal);
+		(void)signal(SIGINT, on_term_signal);
 		run_daemon_tests(argv[2], argv[3], argv[4], argv[5]);
 	} else {
 		return 2;

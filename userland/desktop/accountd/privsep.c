@@ -8,12 +8,14 @@
 /*
  * accountd's process separation (privsep.h).
  *
- * The parent of the workers looks at three things: the store's channel, where
+ * The parent of the workers looks at four things: the store's channel, where
  * jobs come; a pipe of its own, which its signal handler writes when a worker
- * ended or the parent itself was told to end; and the read end of the pipe
- * whose only write end the store holds, which ends when the store does.  It
- * reads no secret: a job's content goes over the job's socket between the
- * store and the worker.  When it ends, it kills the workers that are left.
+ * ended or the parent itself was told to end; the read end of the pipe whose
+ * only write end the store holds, which ends when the store does; and the read
+ * end of the pipe whose only write end the starting process holds, which ends
+ * when the starting process does.  It reads no secret: a job's content goes
+ * over the job's socket between the store and the worker.  When it ends, it
+ * kills the workers that are left.
  */
 
 #include "privsep.h"
@@ -279,23 +281,25 @@ void
 ac_net_run(
 	int channel)
 {
-	/* No pipe of a store to watch. */
-	ac_net_run_with_store(channel, -1);
+	/* No pipe of a store or starting process to watch. */
+	ac_net_run_with_store(channel, -1, -1);
 }
 
 /*
  * Runs the parent of the workers until the channel ends, the store's pipe
- * ends or it is told to end, and then kills the workers that are left.
+ * ends, the starting process's pipe ends or it is told to end, and then kills
+ * the workers that are left.
  */
 void
 ac_net_run_with_store(
 	int channel,
-	int life)
+	int life,
+	int parent_life)
 {
 	static const int signals[] = { SIGCHLD, SIGTERM, SIGINT };
 	struct ac_job_child children[AC_JOBS_MAX];
 	struct sigaction action;
-	struct pollfd watched[3];
+	struct pollfd watched[4];
 	char drained[64];
 	ssize_t got;
 	int wake[2];
@@ -303,6 +307,21 @@ ac_net_run_with_store(
 	int status;
 	int ended;
 	size_t i;
+
+	/* Keeps the inherited channel closed across exec. */
+	(void)fcntl(channel, F_SETFD, FD_CLOEXEC);
+
+	/* Keeps the store life pipe non-blocking and closed across exec when present. */
+	if (life >= 0) {
+		(void)fcntl(life, F_SETFL, O_NONBLOCK);
+		(void)fcntl(life, F_SETFD, FD_CLOEXEC);
+	}
+
+	/* Keeps the starting process life pipe non-blocking and closed across exec when present. */
+	if (parent_life >= 0) {
+		(void)fcntl(parent_life, F_SETFL, O_NONBLOCK);
+		(void)fcntl(parent_life, F_SETFD, FD_CLOEXEC);
+	}
 
 	/* The pipe the signal handler writes, not blocking at either end. */
 	status = pipe(wake);
@@ -335,7 +354,7 @@ ac_net_run_with_store(
 		net_reap(children);
 		timeout = net_expire(children);
 
-		/* Waits for a job, a signal, the store's end or the next limit. */
+		/* Waits for a job, a signal, the store's or starting process's end, or the next limit. */
 		watched[0].fd = channel;
 		watched[0].events = POLLIN;
 		watched[0].revents = 0;
@@ -345,7 +364,10 @@ ac_net_run_with_store(
 		watched[2].fd = life;
 		watched[2].events = POLLIN;
 		watched[2].revents = 0;
-		status = poll(watched, 3U, timeout);
+		watched[3].fd = parent_life;
+		watched[3].events = POLLIN;
+		watched[3].revents = 0;
+		status = poll(watched, 4U, timeout);
 		if (status < 0) {
 			if (errno == EINTR)
 				continue;
@@ -362,11 +384,34 @@ ac_net_run_with_store(
 			}
 		}
 
+		/* Ends at once if told to end by signal before reporting a peer EOF. */
+		if (net_ending)
+			break;
+
+		/* The starting process is gone: nothing is ever written to its pipe. */
+		if (watched[3].revents != 0) {
+			got = read(parent_life, drained, sizeof(drained));
+			if (got == 0 ||
+			    (got < 0 &&
+			     errno != EAGAIN &&
+			     errno != EWOULDBLOCK &&
+			     errno != EINTR)) {
+				syslog(LOG_ERR, "the starting process ended: workers' parent ending");
+				break;
+			}
+		}
+
 		/* The store is gone: nothing is ever written to its pipe. */
 		if (watched[2].revents != 0) {
 			got = read(life, drained, sizeof(drained));
-			if (got == 0 || (got < 0 && errno != EAGAIN && errno != EINTR))
+			if (got == 0 ||
+			    (got < 0 &&
+			     errno != EAGAIN &&
+			     errno != EWOULDBLOCK &&
+			     errno != EINTR)) {
+				syslog(LOG_ERR, "the store ended: workers' parent ending");
 				break;
+			}
 		}
 
 		/* Takes a job, or learns that the store went. */

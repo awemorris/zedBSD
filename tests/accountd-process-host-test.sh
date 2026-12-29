@@ -41,6 +41,22 @@ OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/provider-table.c $A/oauth.c $A/a
 "$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/worker.c" $OAUTH \
 	"$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
 	-o "$OUT/accountd" -lssl -lcrypto
+cat > "$OUT/sleeping-worker.c" <<'EOF'
+#include "userland/desktop/accountd/worker.h"
+#include <unistd.h>
+int
+ac_worker_run(
+	int job)
+{
+	(void)job;
+	for (;;)
+		(void)pause();
+}
+EOF
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES "$A/main.c" "$A/privsep.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$OUT/sleeping-worker.c" $OAUTH \
+	"$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" "$ROOT/userland/base/libpasskey/crypto-openssl.c" \
+	-o "$OUT/accountd-sleeping" -lssl -lcrypto
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-process-host-test.c" "$A/privsep.c" "$A/worker.c" \
 	"$A/https.c" "$A/provider.c" "$A/provider-table.c" "$A/oauth.c" "$A/apple.c" "$A/protocol.c" \
@@ -65,6 +81,10 @@ if ! timeout 60 "$OUT/accountd-process-limits-test" limits; then
 fi
 if ! timeout 60 "$OUT/accountd-process-host-test" daemon "$OUT/accountd" "$RUN"; then
 	echo "daemon: failed"
+	failed=$((failed + 1))
+fi
+if ! timeout 60 "$OUT/accountd-process-host-test" sigkill "$OUT/accountd" "$OUT/accountd-sleeping" "$RUN/k"; then
+	echo "sigkill: failed"
 	failed=$((failed + 1))
 fi
 
