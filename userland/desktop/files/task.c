@@ -112,6 +112,7 @@ static int task_plan_removals(struct fm_task *task, size_t first);
 static int task_plan_syncs(struct fm_task *task, size_t first);
 static void task_plan_record(struct fm_task *task);
 static void task_sync_folder(struct fm_task *task, const struct fm_step *step);
+static void task_finish_folder(const struct fm_task *task, const struct fm_step *step);
 static void task_remove_moved(struct fm_task *task, struct fm_step *step);
 static int task_unchanged(const struct fm_step *copy, const char *path, const struct stat *status);
 static void task_fail_changed(struct fm_task *task, size_t owner, const char *path);
@@ -1991,6 +1992,26 @@ task_walk_finish(
 		closedir(walk->directory);
 	walk->directory = NULL;
 
+	/* A folder whose contents were copied without walk errors gets its mode, times, and attributes. */
+	if (walk->post_order == 0 &&
+	    walk->removal == 0 &&
+	    walk->target != NULL &&
+	    walk->mkdir_step != 0U &&
+	    error == 0 &&
+	    walk->had_error == 0) {
+		task->owner = walk->owner;
+		step = task_add(task, FM_STEP_FOLDER_DONE, walk->source, walk->target);
+		if (step == NULL) {
+			error = ENOMEM;
+			task_fail(task, walk->owner, error, walk->target);
+		} else {
+			step->mode = walk->mode;
+			step->modified = walk->modified;
+			step->accessed = walk->accessed;
+			step->mkdir_step = walk->mkdir_step;
+		}
+	}
+
 	/* A folder whose contents were removed is removed itself, unless a child failed inside it. */
 	if (walk->post_order != 0 && error == 0 && walk->had_error == 0) {
 		remove_path = walk->source;
@@ -2197,20 +2218,34 @@ task_plan_copy(
 	const struct stat *status)
 {
 	struct fm_step *step;
+	struct fm_walk *walk;
 	char link[FM_OPS_PATH_MAX];
 	ssize_t length;
+	size_t mkdir_step;
 	int regular;
 	int folder;
 	int link_kind;
+	int error;
 
-	/* A folder: made, then its contents walked. */
+	/* A folder: made writable first, then its contents walked, then restored to its mode and times. */
 	folder = S_ISDIR(status->st_mode);
 	if (folder != 0) {
 		step = task_add(task, FM_STEP_MKDIR, source, target);
 		if (step == NULL)
 			return ENOMEM;
 		step->mode = status->st_mode & 07777;
-		return task_push_walk(task, source, target, 0);
+		step->modified = status->st_mtime;
+		step->accessed = status->st_atime;
+		mkdir_step = task->step_count;
+		error = task_push_walk(task, source, target, 0);
+		if (error != 0)
+			return error;
+		walk = &task->walks[task->walk_count - 1U];
+		walk->mode = step->mode;
+		walk->modified = step->modified;
+		walk->accessed = step->accessed;
+		walk->mkdir_step = mkdir_step;
+		return 0;
 	}
 
 	/* A symbolic link: a link to the same text. */
@@ -2455,6 +2490,7 @@ task_add(
 
 	/* Every step but the making and removing of folders and records counts as one item. */
 	if (kind != FM_STEP_MKDIR &&
+	    kind != FM_STEP_FOLDER_DONE &&
 	    kind != FM_STEP_RMDIR &&
 	    kind != FM_STEP_RMDIR_EMPTY &&
 	    kind != FM_STEP_TRASHINFO &&
@@ -2526,6 +2562,12 @@ task_run_step(
 	/* A folder a move copied into goes to the disk. */
 	if (step->kind == FM_STEP_SYNC) {
 		task_sync_folder(task, step);
+		return 0;
+	}
+
+	/* Applies mode, timestamps, and extended attributes to a copied folder after its children finish. */
+	if (step->kind == FM_STEP_FOLDER_DONE) {
+		task_finish_folder(task, step);
 		return 0;
 	}
 
@@ -2625,11 +2667,51 @@ task_run_step(
 
 	/* Succeeded: one more item is done (folders and records are not counted). */
 	if (step->kind != FM_STEP_MKDIR &&
+	    step->kind != FM_STEP_FOLDER_DONE &&
 	    step->kind != FM_STEP_RMDIR &&
 	    step->kind != FM_STEP_TRASHINFO &&
 	    step->kind != FM_STEP_UNTRASHINFO)
 		task->files_done++;
 	return 0;
+}
+
+/* Applies a source folder's mode, timestamps, and extended attributes to a newly created folder. */
+static void
+task_finish_folder(
+	const struct fm_task *task,
+	const struct fm_step *step)
+{
+	struct timespec times[2];
+	int in;
+	int out;
+	int status;
+
+	/* Skips folders this task did not create (for instance existing folders during merge or mkdir failures). */
+	if (step->mkdir_step != 0U && task->steps[step->mkdir_step - 1U].done == 0)
+		return;
+
+	/* Opens the created folder without following symbolic links. */
+	out = open(step->target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (out < 0)
+		return;
+
+	/* Copies extended attributes from the source folder when it can be opened. */
+	in = open(step->source, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	if (in >= 0) {
+		task_copy_xattrs(in, out);
+		(void)close(in);
+	}
+
+	/* Restores access and modification times, then mode (after attributes/times in case mode drops write permission). */
+	times[0].tv_sec = step->accessed;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = step->modified;
+	times[1].tv_nsec = 0;
+	status = futimens(out, times);
+	(void)status;
+	status = fchmod(out, step->mode);
+	(void)status;
+	(void)close(out);
 }
 
 /* Tells whether the step after this one copies something of the same source. */

@@ -55,6 +55,7 @@ static void check_failures_told(void);
 static void check_pair_answers(void);
 static void check_release_replace(void);
 static void check_replace_forever_dialog(void);
+static void check_long_error_message(void);
 
 /* The window's and the log's calls, which do nothing here. */
 void
@@ -246,6 +247,7 @@ main(
 	check_pair_answers();
 	check_release_replace();
 	check_replace_forever_dialog();
+	check_long_error_message();
 
 	/* Tells how it went. */
 	if (failures != 0) {
@@ -541,6 +543,33 @@ check_replace_forever_dialog(void)
 	expect(app->undo.undo_count == 0, "copy without trash records no undo");
 	free(sources[0]);
 	free(sources[1]);
+}
+
+/* Long paths in failure status messages are shortened in the middle so the failure reason stays visible. */
+static void
+check_long_error_message(void)
+{
+	char long_dir[512];
+	char long_file[560];
+	char *sources[1];
+	const char *reason;
+
+	begin("long-error-message");
+	memset(long_dir, 'x', 200U);
+	long_dir[200] = '\0';
+	mkdir(at(long_dir), 0755);
+	snprintf(long_file, sizeof(long_file), "%s/locked_target_file.txt", long_dir);
+	put(long_file, "secret");
+	chmod(at(long_file), 0000);
+	sources[0] = strdup(at(long_file));
+	fm_action_transfer(app, FM_TASK_COPY, sources, 1U, at("dst"));
+	finish();
+	chmod(at(long_file), 0644);
+	reason = strerror(EACCES);
+	expect(strlen(message) < 160U, "status message fits in 160 bytes");
+	expect(strstr(message, "\xe2\x80\xa6") != NULL, "long path shortened with UTF-8 ellipsis");
+	expect(strstr(message, reason) != NULL, "failure reason remains visible");
+	free(sources[0]);
 }
 
 /* Makes a new directory for a case, with HOME and the folders in it, and a new window. */

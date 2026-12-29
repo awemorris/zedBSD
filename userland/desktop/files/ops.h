@@ -76,6 +76,7 @@ enum fm_task_state {
  */
 enum fm_step_kind {
 	FM_STEP_MKDIR,
+	FM_STEP_FOLDER_DONE,
 	FM_STEP_COPY,
 	FM_STEP_SYMLINK,
 	FM_STEP_RENAME,
@@ -114,6 +115,9 @@ struct fm_step {
 	int moved;
 	size_t copied;
 
+	/* One past the FM_STEP_MKDIR step index for FM_STEP_FOLDER_DONE. */
+	size_t mkdir_step;
+
 	/* Whether the step succeeded, and whether it is skipped if its owner failed. */
 	int done;
 	int guarded;
@@ -146,6 +150,12 @@ struct fm_walk {
 	/* Set when a child inside this folder failed during planning so post-order rmdir is skipped. */
 	int had_error;
 	int guarded;
+
+	/* Attributes of the copied folder to apply once its children are done. */
+	mode_t mode;
+	time_t modified;
+	time_t accessed;
+	size_t mkdir_step;
 };
 
 /*

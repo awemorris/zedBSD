@@ -54,6 +54,7 @@ static void actions_undo_item(struct fm_app *app, struct fm_undo_item *item, int
 static void actions_undo_replaced(struct fm_app *app, const struct fm_undo_item *item, int redo, const char *trash);
 static int actions_undo_possible(const struct fm_undo_item *item, int redo);
 static void actions_parent(const char *path, char *parent, size_t size);
+static void actions_format_path_message(char *out, size_t out_size, const char *prefix, const char *path, const char *suffix);
 static void actions_error(struct fm_app *app, const char *what, int error, const char *path);
 
 /*
@@ -878,8 +879,12 @@ actions_finish(
 	const char *reason;
 	const char *name;
 	const char *stays;
-	char message[FM_PATH_MAX + 160];
-	char told[FM_PATH_MAX + 224];
+	char prefix[96];
+	char suffix[160];
+	char message[160];
+	char stranded_prefix[64];
+	char told[256];
+	size_t message_limit;
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -887,10 +892,19 @@ actions_finish(
 		state = "cancelled";
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
+	/* Prepares any stranded-trash prefix first so the failure reason still fits in the status pill. */
+	stranded_prefix[0] = '\0';
+	if (task->stranded != 0U) {
+		if (task->stranded == 1U)
+			snprintf(stranded_prefix, sizeof(stranded_prefix), "The replaced item is in the Trash. ");
+		else
+			snprintf(stranded_prefix, sizeof(stranded_prefix), "%u replaced items are in the Trash. ", task->stranded);
+	}
+
 	/*
 	 * A failure is told: what failed first and why, and how many failures
 	 * there were; after a move, that what it did not move is where it was.
-	 * The count and the name come first, since the message is short.
+	 * Long paths are shortened in the middle so the reason stays visible.
 	 */
 	message[0] = '\0';
 	if (task->error != 0) {
@@ -908,21 +922,28 @@ actions_finish(
 		if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
 			stays = ". What was not moved is still in its old place";
 
+		/* Leaves room for any stranded prefix inside the 160-byte status pill. */
+		message_limit = sizeof(app->message);
+		if (stranded_prefix[0] != '\0' && strlen(stranded_prefix) + 8U < message_limit)
+			message_limit -= strlen(stranded_prefix);
+
 		/* The words for one failure or several. */
-		if (task->error_count > 1U)
-			snprintf(message, sizeof(message), "Couldn't finish: %u problems, first %s: %s%s", task->error_count, name, reason, stays);
-		else if (task->error_changed != 0)
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), name, reason, stays);
-		else
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), task->error_path, reason, stays);
+		snprintf(suffix, sizeof(suffix), ": %s%s", reason, stays);
+		if (task->error_count > 1U) {
+			snprintf(prefix, sizeof(prefix), "Couldn't finish: %u problems, first ", task->error_count);
+			actions_format_path_message(message, message_limit, prefix, name, suffix);
+		} else if (task->error_changed != 0) {
+			snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+			actions_format_path_message(message, message_limit, prefix, name, suffix);
+		} else {
+			snprintf(prefix, sizeof(prefix), "Couldn't %s ", fm_task_verb(task->kind));
+			actions_format_path_message(message, message_limit, prefix, task->error_path, suffix);
+		}
 	}
 
 	/* A replaced item left in the trash is told first; then the failure. */
-	if (task->stranded != 0U) {
-		if (task->stranded == 1U)
-			snprintf(told, sizeof(told), "The replaced item is in the Trash. %s", message);
-		else
-			snprintf(told, sizeof(told), "%u replaced items are in the Trash. %s", task->stranded, message);
+	if (stranded_prefix[0] != '\0') {
+		snprintf(told, sizeof(told), "%s%s", stranded_prefix, message);
 		fm_ui_message(app, told);
 	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
@@ -1335,6 +1356,60 @@ actions_parent(
 	(void)fm_path_parent(path, parent, size);
 }
 
+/* Formats prefix + path + suffix into out, middle-truncating path with a UTF-8 ellipsis when needed. */
+static void
+actions_format_path_message(
+	char *out,
+	size_t out_size,
+	const char *prefix,
+	const char *path,
+	const char *suffix)
+{
+	size_t prefix_len;
+	size_t path_len;
+	size_t suffix_len;
+	size_t budget;
+	size_t avail;
+	size_t head;
+	size_t tail;
+	size_t tail_start;
+
+	/* Uses the full path directly whenever the whole message fits in out. */
+	prefix_len = strlen(prefix);
+	path_len = strlen(path);
+	suffix_len = strlen(suffix);
+	if (out_size == 0U)
+		return;
+	if (prefix_len + path_len + suffix_len < out_size) {
+		snprintf(out, out_size, "%s%s%s", prefix, path, suffix);
+		return;
+	}
+
+	/* Computes how many bytes remain for the middle-shortened path. */
+	budget = 0U;
+	if (out_size > 1U + prefix_len + suffix_len)
+		budget = out_size - 1U - prefix_len - suffix_len;
+
+	/* Without enough room for an ellipsis, keeps the prefix and reason without splitting UTF-8. */
+	if (budget < 3U) {
+		snprintf(out, out_size, "%s%s", prefix, suffix);
+		return;
+	}
+
+	/* Splits available path bytes into head and tail on UTF-8 character boundaries around "…". */
+	avail = budget - 3U;
+	head = avail / 3U;
+	tail = avail - head;
+	while (head > 0U && ((unsigned char)path[head] & 0xc0U) == 0x80U)
+		head--;
+	tail_start = path_len - tail;
+	while (tail_start < path_len && ((unsigned char)path[tail_start] & 0xc0U) == 0x80U)
+		tail_start++;
+
+	/* Assembles the shortened message with the full reason suffix preserved. */
+	snprintf(out, out_size, "%s%.*s\xe2\x80\xa6%s%s", prefix, (int)head, path, path + tail_start, suffix);
+}
+
 /* Tells a failure in the status pill: what failed, where, and why. */
 static void
 actions_error(
@@ -1343,13 +1418,18 @@ actions_error(
 	int error,
 	const char *path)
 {
-	char message[FM_PATH_MAX + 128];
+	char prefix[160];
+	char suffix[160];
+	char message[160];
 
 	/* One line: what, the path when there is one, and the reason. */
-	if (path[0] != '\0')
-		snprintf(message, sizeof(message), "%s: %s: %s", what, path, strerror(error));
-	else
+	if (path[0] != '\0') {
+		snprintf(prefix, sizeof(prefix), "%s: ", what);
+		snprintf(suffix, sizeof(suffix), ": %s", strerror(error));
+		actions_format_path_message(message, sizeof(app->message), prefix, path, suffix);
+	} else {
 		snprintf(message, sizeof(message), "%s: %s", what, strerror(error));
+	}
 	fm_ui_message(app, message);
 }
 
