@@ -42,6 +42,7 @@
 
 #include "calendar.h"
 #include "event-text.h"
+#include "model.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -141,6 +142,8 @@
 #define CAL_ID_DAY_BLANK	27U
 #define CAL_ID_EDIT_DATE	28U
 #define CAL_ID_EDIT_TEXT	29U
+#define CAL_ID_EDIT_DELETE_ALL	30U
+#define CAL_ID_EDIT_KEEP	31U
 #define CAL_ID_PANE		0xfd00U
 
 /* The editor's date field, and what it places from the bottom of the editor: the calendars and the buttons. */
@@ -186,7 +189,12 @@ struct view_entry {
 	const char *memo;
 	long index;
 	int start;
+	int end;
 	int all_day;
+	int continued;
+	unsigned marks;
+	struct cal_date first;
+	struct cal_date last;
 };
 
 /* Where the parts of a frame are. */
@@ -252,7 +260,10 @@ static void view_editor(struct cal_view *view, struct kl_ui *ui, const struct kl
 static void view_editor_over(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *main, uint64_t now_us);
 static void view_new(struct cal_view *view, enum cal_list list, const struct cal_date *date);
 static void view_blank(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
-static void view_edit(struct cal_view *view, long index, uint64_t now_us);
+static void view_edit(struct cal_view *view, long index, const struct view_entry *turn, uint64_t now_us);
+static long view_edit_resolve(struct cal_view *view, uint64_t now_us);
+static int view_fixed_when(const struct cal_view *view, const struct kl_style *style, int x, int y);
+static void view_delete_confirm(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, struct kl_rect *button, uint64_t now_us);
 static void view_edit_save(struct cal_view *view, uint64_t now_us);
 static void view_edit_delete(struct cal_view *view, uint64_t now_us);
 static int view_parse_minute(const char *text, int *minute);
@@ -264,6 +275,7 @@ static void view_note_icon(struct kl_canvas *canvas, float x, float y, float siz
 static int view_words(const struct kl_style *style, const char *text, int x, int y, int width, unsigned pixels, kl_color color, int draw);
 static void view_ghost(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
 static size_t view_day(const struct cal_view *view, const struct cal_date *date, struct view_entry *entries, size_t size);
+static void view_model_show(const struct cal_view *view);
 static void view_select(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
@@ -283,7 +295,7 @@ static int view_month_top(const struct cal_view *view, int index, int cell_heigh
 static int view_month_rows(const struct cal_view *view, int index, struct cal_date *first);
 static int view_cell_height(const struct kl_rect *grid);
 static int view_in_clip(const struct kl_canvas *canvas, const struct kl_rect *rect);
-static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, long *index);
+static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, struct view_entry *found);
 static void view_centred(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, kl_color color);
 static void view_centred_fit(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, int max_width, kl_color color);
 static float view_ease(float t);
@@ -400,6 +412,10 @@ cal_view_release(
 	free(view->mesh);
 	view->mesh = NULL;
 	kl_scroll_release(&view->scroll);
+
+	/* The event the editor opened. */
+	ce_group_free(view->edit_group);
+	view->edit_group = NULL;
 }
 
 /*
@@ -1488,7 +1504,7 @@ view_cell(
 	kl_color ink;
 	kl_color color;
 	kl_color tint;
-	long index;
+	struct view_entry clicked;
 	int under;
 	int sinking;
 	int chosen;
@@ -1548,9 +1564,9 @@ view_cell(
 
 	/* What of the cell a click or tap was on. */
 	under = VIEW_PILL_NONE;
-	index = -1;
+	memset(&clicked, 0, sizeof(clicked));
 	if ((hit & KL_HIT_CLICKED) != 0U)
-		under = view_pill_at(view, ui, cell, date, &index);
+		under = view_pill_at(view, ui, cell, date, &clicked);
 
 	/*
 	 * A double click or tap on one of its pills opens that item in the
@@ -1560,7 +1576,7 @@ view_cell(
 	 */
 	if ((hit & KL_HIT_DOUBLE) != 0U) {
 		if (under == VIEW_PILL_ITEM)
-			view_edit(view, index, now_us);
+			view_edit(view, clicked.index, &clicked, now_us);
 	} else if (under == VIEW_PILL_NONE && (hit & KL_HIT_CLICKED) != 0U) {
 		view_blank(view, date, now_us);
 	}
@@ -1711,7 +1727,7 @@ view_pill_at(
 	struct kl_ui *ui,
 	const struct kl_rect *cell,
 	const struct cal_date *date,
-	long *index)
+	struct view_entry *found)
 {
 	struct view_entry entries[CAL_DAY_EVENTS];
 	size_t count;
@@ -1736,7 +1752,7 @@ view_pill_at(
 	y = cell->y + 30;
 	for (i = 0; i < count && i < fits; i++) {
 		if (py >= (double)y && py < (double)(y + CAL_PILL)) {
-			*index = entries[i].index;
+			*found = entries[i];
 			return VIEW_PILL_ITEM;
 		}
 
@@ -2429,8 +2445,10 @@ view_chosen_day(
 			kl_canvas_circle(style->canvas, (float)card->x + 18.0f, (float)y - 4.0f, 4.0f, cal_list_color(entries[i].list));
 			if (entries[i].time[0] != '\0')
 				(void)snprintf(line, sizeof(line), "%s  %s", entries[i].time, entries[i].title);
-			else
+			else if (entries[i].all_day && !entries[i].continued)
 				(void)snprintf(line, sizeof(line), "All day  %s", entries[i].title);
+			else
+				(void)snprintf(line, sizeof(line), "%s", entries[i].title);
 			(void)kl_text_draw_fit(style->text, style->canvas, card->x + 32, y, line, 12U, 0, card->width - 44, style->theme->text);
 			y += 20;
 		}
@@ -2440,9 +2458,9 @@ view_chosen_day(
 		row.y = top - 16;
 		row.width = card->width - 12;
 		row.height = y - top;
-		hit = kl_ui_hit(ui, CAL_ID_DAY_ITEM, (uint32_t)entries[i].index, &row);
+		hit = kl_ui_hit(ui, CAL_ID_DAY_ITEM, (uint32_t)i, &row);
 		if ((hit & KL_HIT_CLICKED) != 0U)
-			view_edit(view, entries[i].index, now_us);
+			view_edit(view, entries[i].index, &entries[i], now_us);
 	}
 
 	/* The clip goes; a day with nothing says so. */
@@ -2647,74 +2665,57 @@ view_day(
 	struct view_entry *entries,
 	size_t size)
 {
-	const struct cal_item *items;
-	struct view_entry moved;
+	struct cal_turn turns[CAL_DAY_EVENTS];
+	const struct cal_picture *picture;
+	struct view_entry *entry;
 	size_t count;
-	size_t found;
-	size_t at;
 	size_t i;
-	int same;
-	int later;
 
-	/* The events of the day, of calendars shown. */
-	items = cal_items(&count);
-	found = 0;
-	for (i = 0; i < count && found < size; i++) {
-		if (items[i].memo)
-			continue;
-		same = cal_same_day(&items[i].date, date);
-		if (!same || (view->hidden & (1U << items[i].list)) != 0U)
-			continue;
+	/* The newest picture of what is shown, holding this day. */
+	view_model_show(view);
+	cal_model_range(date, date);
+	picture = cal_model_take();
+	if (size > CAL_DAY_EVENTS)
+		size = CAL_DAY_EVENTS;
+	count = cal_picture_day(picture, date, turns, size, NULL);
 
-		/* The entry, its time as words. */
-		memset(&entries[found], 0, sizeof(entries[found]));
-		entries[found].title = items[i].title;
-		entries[found].list = items[i].list;
-		entries[found].index = (long)i;
-		entries[found].all_day = items[i].all_day;
-		entries[found].start = items[i].start;
-		if (!items[i].all_day)
-			(void)snprintf(entries[found].time, sizeof(entries[found].time), "%02d:%02d", items[i].start / 60, items[i].start % 60);
-
-		/* Its place: after those all day and those that start before it. */
-		moved = entries[found];
-		at = found;
-		while (at > 0U) {
-			later = 0;
-			if (entries[at - 1U].all_day == 0 && moved.all_day)
-				later = 1;
-			else if (entries[at - 1U].all_day == moved.all_day && entries[at - 1U].start > moved.start)
-				later = 1;
-			if (!later)
-				break;
-			entries[at] = entries[at - 1U];
-			at--;
-		}
-
-		/* Its place. */
-		entries[at] = moved;
-		found++;
-	}
-
-	/* The memos kept on it. */
-	for (i = 0; i < count && found < size; i++) {
-		if (!items[i].memo)
-			continue;
-		same = cal_same_day(&items[i].date, date);
-		if (!same)
-			continue;
-		memset(&entries[found], 0, sizeof(entries[found]));
-		entries[found].title = items[i].title;
-		entries[found].list = CAL_WORK;
-		entries[found].memo = items[i].title;
-		if (items[i].text != NULL)
-			entries[found].memo = items[i].text;
-		entries[found].index = (long)i;
-		found++;
+	/* Each turn as an entry; a turn's time is shown on its first day alone. */
+	for (i = 0; i < count; i++) {
+		entry = &entries[i];
+		memset(entry, 0, sizeof(*entry));
+		entry->title = turns[i].title;
+		entry->list = (enum cal_list)turns[i].calendar;
+		entry->index = turns[i].item;
+		entry->memo = turns[i].memo;
+		entry->all_day = turns[i].all_day;
+		entry->start = turns[i].start;
+		entry->end = turns[i].end;
+		entry->marks = turns[i].marks;
+		entry->first = turns[i].first;
+		entry->last = turns[i].last;
+		entry->continued = !cal_same_day(&turns[i].first, date);
+		if (entry->memo == NULL && !entry->all_day && !entry->continued)
+			(void)snprintf(entry->time, sizeof(entry->time), "%02d:%02d", entry->start / 60, entry->start % 60);
 	}
 
 	/* The number found. */
-	return found;
+	return count;
+}
+
+/*
+ * Tells the model which calendars the sidebar shows.
+ */
+static void
+view_model_show(
+	const struct cal_view *view)
+{
+	char key[96];
+	int list;
+
+	for (list = 0; list < CAL_LISTS; list++) {
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)list));
+		cal_model_show(key, (view->hidden & (1U << list)) == 0U);
+	}
 }
 
 /*
@@ -2906,7 +2907,7 @@ view_add(
 
 	/* The day chosen, the event in the editor, and a word of it. */
 	view_select(view, &item->date, now_us);
-	view_edit(view, *kept, now_us);
+	view_edit(view, *kept, NULL, now_us);
 	(void)snprintf(message, sizeof(message), "Added to %s %d.", cal_month_name(item->date.month), item->date.day);
 	view_notice(view, message, now_us);
 
@@ -3028,9 +3029,15 @@ static void
 view_edit(
 	struct cal_view *view,
 	long index,
+	const struct view_entry *turn,
 	uint64_t now_us)
 {
 	const struct cal_item *items;
+	const struct ce_group *group;
+	const struct ce_event *master;
+	struct cal_date day;
+	int repeats;
+	int spans;
 	char text[16];
 	size_t count;
 	int start;
@@ -3048,14 +3055,52 @@ view_edit(
 	view->editing = 1;
 	kl_field_set(&view->edit_title, items[index].title);
 
+	/*
+	 * A repeating event, one over more days and one whose end this program
+	 * cannot write keep their days and times: they are shown, not changed.
+	 */
+	group = cal_store_group(index);
+	day = items[index].date;
+	repeats = 0;
+	spans = 0;
+	master = NULL;
+	if (group != NULL && !items[index].memo) {
+		master = group->master;
+		repeats = group->rule_count != 0 || group->date_count != 0 || group->turn_count != 0 || group->change_count != 0 || master->original[0] != '\0';
+		if (turn != NULL) {
+			spans = !cal_same_day(&turn->first, &turn->last);
+			if (repeats)
+				day = turn->first;
+		}
+	}
+
 	/* Its day and its details; a long text's start alone. */
-	view_edit_details(view, &items[index].date, items[index].text);
+	view_edit_details(view, &day, items[index].text);
 	if (view->edit_text_rest != 0U && !items[index].memo)
 		view_notice(view, "Only the start of the details is shown.", now_us);
+
+	/* What a save or delete checks the files have not changed. */
+	view->edit_number = cal_store_number(index);
+	if (group != NULL)
+		(void)ce_group_copy(group, &view->edit_group);
+	view->edit_repeats = repeats;
+	view->edit_fixed = repeats || spans || (master != NULL && (master->marks & (CE_END_UNREAD | CE_LENGTH_DURATION)) != 0U);
+	if (repeats && turn != NULL && (turn->marks & CAL_TURN_PARTLY) != 0U)
+		view_notice(view, "Only some of its repeats are shown.", now_us);
+	else if (repeats)
+		view_notice(view, "This event repeats. Changes apply to all of it.", now_us);
 
 	/* An event of the whole day shows the hour from 9 for when it is turned off. */
 	start = items[index].start;
 	end = items[index].end;
+	view->edit_first = items[index].start;
+	view->edit_last = items[index].end;
+	if (repeats && turn != NULL && !items[index].all_day) {
+		start = turn->start;
+		end = turn->end;
+		view->edit_first = start;
+		view->edit_last = end;
+	}
 	if (items[index].all_day) {
 		start = CAL_NEW_START;
 		end = CAL_NEW_END;
@@ -3148,26 +3193,34 @@ view_editor(
 			view->edit_changed = 1;
 		y += 42;
 
+		/* Days and times that cannot be changed here are shown as words. */
+		if (view->edit_fixed)
+			y = view_fixed_when(view, style, x, y);
+
 		/* The date, and whether all day, on one row. */
 		field.y = y;
 		field.width = CAL_DATE_WIDTH;
-		changes = kl_field(ui, style, CAL_ID_EDIT_DATE, &field, &view->edit_date, "2026-12-31");
+		changes = 0U;
+		if (!view->edit_fixed)
+			changes = kl_field(ui, style, CAL_ID_EDIT_DATE, &field, &view->edit_date, "2026-12-31");
 		if ((changes & KL_FIELD_CHANGED) != 0U) {
 			/* The day under the title is drawn again. */
 			view->edit_changed = 1;
 			view->again = 1;
 		}
-		(void)kl_text_draw(style->text, style->canvas, x + CAL_DATE_WIDTH + 12, y + 18, "All day", strlen("All day"), 13U, 0, style->theme->text);
-		on = view->edit.all_day;
-		clicked = kl_switch(ui, style, CAL_ID_EDIT_ALL_DAY, x + area->width - 60, y, &on, 0U);
-		if (clicked) {
-			view->edit.all_day = on;
-			view->edit_changed = 1;
+		if (!view->edit_fixed) {
+			(void)kl_text_draw(style->text, style->canvas, x + CAL_DATE_WIDTH + 12, y + 18, "All day", strlen("All day"), 13U, 0, style->theme->text);
+			on = view->edit.all_day;
+			clicked = kl_switch(ui, style, CAL_ID_EDIT_ALL_DAY, x + area->width - 60, y, &on, 0U);
+			if (clicked) {
+				view->edit.all_day = on;
+				view->edit_changed = 1;
+			}
+			y += 42;
 		}
-		y += 42;
 
 		/* The start and the end, while not all day. */
-		if (!view->edit.all_day) {
+		if (!view->edit.all_day && !view->edit_fixed) {
 			(void)kl_text_draw(style->text, style->canvas, x, y + 21, "From", strlen("From"), 13U, 0, style->theme->text_secondary);
 			field.x = x + 44;
 			field.y = y;
@@ -3196,8 +3249,12 @@ view_editor(
 			view->edit_changed = 1;
 		}
 
+		/* Asking before every turn of a repeating event is deleted: the words in place of the calendars. */
+		if (view->edit_confirm)
+			(void)kl_text_draw_fit(style->text, style->canvas, x, lists + 24, "All of its events will be deleted.", 13U, 0, area->width - 8, style->theme->text);
+
 		/* The calendar: a dot and name for each, the one chosen ringed. */
-		for (i = 0; i < CAL_LISTS; i++) {
+		for (i = 0; i < CAL_LISTS && !view->edit_confirm; i++) {
 			button.x = x + (i % 2) * ((area->width - 8) / 2);
 			button.y = lists + (i / 2) * 30;
 			button.width = (area->width - 8) / 2 - 4;
@@ -3224,6 +3281,10 @@ view_editor(
 	button.height = 32;
 	button.y = y;
 	button.x = area->x + area->width - 4 - button.width;
+	if (view->edit_confirm) {
+		view_delete_confirm(view, ui, style, &button, now_us);
+		return;
+	}
 	if (!view->edit.memo) {
 		clicked = kl_button(ui, style, CAL_ID_EDIT_SAVE, &button, "Save", KL_BUTTON_PRIMARY);
 		if (clicked)
@@ -3238,13 +3299,96 @@ view_editor(
 		cal_log("EDIT cancel");
 	}
 
-	/* Delete, for one kept. */
+	/* Delete, for one kept; a repeating event's asks first. */
 	if (view->edit_index >= 0) {
 		button.x -= button.width + 6;
 		clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE, &button, "Delete", 0U);
-		if (clicked)
+		if (clicked && view->edit_repeats) {
+			view->edit_confirm = 1;
+			view->again = 1;
+		} else if (clicked) {
 			view_edit_delete(view, now_us);
+		}
 	}
+}
+
+/*
+ * Draws the days and times of an event whose days and times are not changed
+ * here, as words.  Returns where the next row begins.
+ */
+static int
+view_fixed_when(
+	const struct cal_view *view,
+	const struct kl_style *style,
+	int x,
+	int y)
+{
+	char line[96];
+	struct cal_date date;
+	int error;
+
+	error = view_field_date(view, &date);
+	if (error != 0)
+		date = view->edit.date;
+	if (view->edit.all_day)
+		(void)snprintf(line, sizeof(line), "%04d-%02d-%02d  All day", date.year, date.month, date.day);
+	else
+		(void)snprintf(line, sizeof(line), "%04d-%02d-%02d  %02d:%02d to %02d:%02d", date.year, date.month, date.day,
+			view->edit_first / 60, view->edit_first % 60, view->edit_last / 60, view->edit_last % 60);
+	(void)kl_text_draw(style->text, style->canvas, x, y + 18, line, strlen(line), 13U, 0, style->theme->text_secondary);
+
+	return y + 34;
+}
+
+/* Draws the buttons that delete every turn of a repeating event or keep it. */
+static void
+view_delete_confirm(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	struct kl_rect *button,
+	uint64_t now_us)
+{
+	int clicked;
+
+	button->width = 96;
+	button->x -= 24;
+	clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE_ALL, button, "Delete All", KL_BUTTON_PRIMARY);
+	if (clicked)
+		view_edit_delete(view, now_us);
+	button->x -= button->width + 6;
+	clicked = kl_button(ui, style, CAL_ID_EDIT_KEEP, button, "Cancel", 0U);
+	if (clicked) {
+		view->edit_confirm = 0;
+		view->again = 1;
+	}
+}
+
+/*
+ * Finds the item the editor opened, as the files are now: -1 with a notice
+ * when it is gone or was changed elsewhere.
+ */
+static long
+view_edit_resolve(
+	struct cal_view *view,
+	uint64_t now_us)
+{
+	const struct ce_group *group;
+	long index;
+	int same;
+
+	index = cal_store_index(view->edit_number);
+	group = cal_store_group(index);
+	same = 0;
+	if (group != NULL && view->edit_group != NULL)
+		same = ce_group_same(group, view->edit_group);
+	if (!same) {
+		view_notice(view, "This event was changed elsewhere. Open it again.", now_us);
+		cal_log("EVENT changed elsewhere index=%ld", index);
+		return -1L;
+	}
+
+	return index;
 }
 
 /*
@@ -3303,18 +3447,29 @@ view_edit_save(
 	size_t count;
 	size_t shown;
 	size_t rest;
+	long index;
 	long kept;
 	int start;
 	int end;
 	int same;
 	int error;
 
-	/* Its title and day. */
+	/* The item the editor opened, unless it was changed elsewhere. */
+	if (view->edit_index >= 0) {
+		index = view_edit_resolve(view, now_us);
+		if (index < 0)
+			return;
+		view->edit_index = index;
+	}
+
+	/* Its title and day; a fixed day and times stay the item's. */
 	item = view->edit;
 	view_copy_title(item.title, sizeof(item.title), view->edit_title.text);
 	if (item.title[0] == '\0')
 		(void)snprintf(item.title, sizeof(item.title), "%s", view_new_titles[item.list]);
-	error = view_field_date(view, &item.date);
+	error = 0;
+	if (!view->edit_fixed)
+		error = view_field_date(view, &item.date);
 	if (error != 0) {
 		view_notice(view, "Write the date as 2026-12-31.", now_us);
 		view->edit_focus = CAL_ID_EDIT_DATE;
@@ -3323,7 +3478,7 @@ view_edit_save(
 	}
 
 	/* Its times. */
-	if (!item.all_day) {
+	if (!item.all_day && !view->edit_fixed) {
 		error = view_parse_minute(view->edit_start.text, &start);
 		if (error == 0)
 			error = view_parse_minute(view->edit_end.text, &end);
@@ -3369,6 +3524,11 @@ view_edit_save(
 	error = cal_store_save_event(view->edit_index, &item, &kept);
 	free(joined);
 	cal_log("EVENT saved index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", kept, cal_list_name(item.list), item.date.year, item.date.month, item.date.day, item.all_day, item.start, item.end, error);
+	if (error == ESTALE) {
+		cal_model_rescan();
+		view_notice(view, "This event was changed elsewhere. Open it again.", now_us);
+		return;
+	}
 	if (error != 0) {
 		view_notice(view, "The event could not be kept.", now_us);
 		return;
@@ -3392,11 +3552,23 @@ view_edit_delete(
 	struct cal_view *view,
 	uint64_t now_us)
 {
+	long index;
 	int error;
+
+	/* The item the editor opened, unless it was changed elsewhere. */
+	index = view_edit_resolve(view, now_us);
+	if (index < 0)
+		return;
+	view->edit_index = index;
 
 	/* Removed. */
 	error = cal_store_delete(view->edit_index);
 	cal_log("EVENT deleted index=%ld error=%d", view->edit_index, error);
+	if (error == ESTALE) {
+		cal_model_rescan();
+		view_notice(view, "This event was changed elsewhere. Open it again.", now_us);
+		return;
+	}
 	if (error != 0) {
 		view_notice(view, "It could not be deleted.", now_us);
 		return;
@@ -3543,6 +3715,14 @@ view_edit_details(
 	kl_text_area_set(&view->edit_text, clean);
 	view->edit_text_changed = 0;
 	view->edit_changed = 0;
+
+	/* A new editor: nothing of the event before. */
+	ce_group_free(view->edit_group);
+	view->edit_group = NULL;
+	view->edit_number = 0;
+	view->edit_repeats = 0;
+	view->edit_fixed = 0;
+	view->edit_confirm = 0;
 }
 
 /* Reports the calendar a new event takes: the first shown (Work when all are hidden). */
@@ -3712,9 +3892,9 @@ view_list(
 			row.y = y;
 			row.width = column.width - 12;
 			row.height = 30;
-			hit = kl_ui_hit(ui, CAL_ID_LIST_ITEM, (uint32_t)entries[i].index, &row);
+			hit = kl_ui_hit(ui, CAL_ID_LIST_ITEM, (uint32_t)(d * CAL_DAY_EVENTS + i), &row);
 			if ((hit & KL_HIT_CLICKED) != 0U)
-				view_edit(view, entries[i].index, now_us);
+				view_edit(view, entries[i].index, &entries[i], now_us);
 			if (entries[i].memo != NULL) {
 				kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, CAL_COLOR_SURFACE);
 				view_note_icon(style->canvas, (float)row.x + 4.0f, (float)row.y + 7.0f, 16.0f);
