@@ -1,0 +1,9 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+# Core sources of libonline that do not depend on TLS or network libraries.
+LIBONLINE_CORE_SOURCES := \
+	userland/desktop/libonline/db.c \
+	userland/desktop/mediastorage/json.c
