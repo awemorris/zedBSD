@@ -10,7 +10,7 @@
       configurable: true, enumerable: true
     });
   }
-  // ---- An iframe's src or srcdoc set from a script: the frame's own navigate event fires first, and may cancel the load.
+  // ---- An iframe's src or srcdoc set from a script: the attribute is set, then the frame's own navigate event fires, and may cancel the load.
   (function () {
     var proto = typeof g.HTMLIFrameElement === 'function' ? g.HTMLIFrameElement.prototype : null;
     function wrap(name) {
@@ -20,14 +20,14 @@
         get: d.get,
         set: function (v) {
           var url;
+          REFLECT_APPLY(d.set, this, [v]);
           if (this.__zedLoaded && this.isConnected && this.ownerDocument === g.document) {
             try {
               if (name === 'srcdoc') url = 'about:srcdoc';
-              else if (this.getAttribute('srcdoc') === null) url = new URL(String(v), g.document.baseURI).href;
-              if (url !== undefined && !native.frameAttributeNavigate(this, url)) return;
+              else if (this.getAttribute('srcdoc') === null) url = new URL(this.getAttribute('src'), g.document.baseURI).href;
+              if (url !== undefined) native.frameAttributeNavigate(this, url);
             } catch (e) { }
           }
-          REFLECT_APPLY(d.set, this, [v]);
         },
         configurable: true, enumerable: true
       });

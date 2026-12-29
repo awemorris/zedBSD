@@ -1340,6 +1340,196 @@ test_call_shape(void)
 	harness_end(&h);
 }
 
+/* Counts instructions of opcode op in func. */
+static unsigned
+count_wide_op(
+	const struct ir_func *func,
+	enum ir_op op)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t b;
+	uint32_t i;
+	unsigned count;
+
+	count = 0;
+	for (b = 0;
+	     b < ir_block_count(func);
+	     b++) {
+		block = ir_block_at(func, b);
+		for (i = 0;
+		     i < ir_inst_count(block);
+		     i++) {
+			inst = ir_inst_at(block, i);
+			if (inst->op == op)
+				count++;
+		}
+	}
+
+	return count;
+}
+
+/* Verifies IR_PASS_WIDE_MUL lowering for SEXT, ZEXT, mixed, and general 128-bit multiplies. */
+static void
+test_wide_mul_shapes(void)
+{
+	static const uint64_t edges[6] = {
+		0UL,
+		1UL,
+		(uint64_t)1 << 31,
+		0xffffffffUL,
+		(uint64_t)1 << 63,
+		ALL_ONES
+	};
+	struct harness h;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	struct ir_func *helper;
+	struct ir_builder helper_builder;
+	struct ir_block *helper_entry;
+	struct ir_call *call;
+	struct zc_int128 lhs;
+	struct zc_int128 rhs;
+	struct zc_int128 prod;
+	uint32_t sym;
+	ir_vreg a;
+	ir_vreg b;
+	ir_vreg wa;
+	ir_vreg wb;
+	ir_vreg wp;
+	ir_vreg res;
+	unsigned t;
+	unsigned i;
+	unsigned j;
+	unsigned mode;
+	int status;
+
+	/* Checks op counts for each mode on x86_64, arm64, and riscv64. */
+	for (t = 0;
+	     t < TARGET_COUNT;
+	     t++) {
+		for (mode = 0;
+		     mode < 6U;
+		     mode++) {
+			harness_begin(&h, targets[t]);
+			if (mode != 5U)
+				h.func->passes = IR_PASS_WIDE_MUL;
+
+			a = ir_emit_copy(&h.builder, IR_I64, ir_opd_imm(BITS64(0x12345678UL, 0x9abcdef0UL)));
+			b = ir_emit_copy(&h.builder, IR_I64, ir_opd_imm(BITS64(0xfedcba98UL, 0x76543210UL)));
+
+			if (mode == 0U || mode == 5U) {
+				/* SEXT x SEXT */
+				wa = ir_emit_convert(&h.builder, IR_SEXT, IR_I128, IR_I64, ir_opd_vreg(a));
+				wb = ir_emit_convert(&h.builder, IR_SEXT, IR_I128, IR_I64, ir_opd_vreg(b));
+			} else if (mode == 1U) {
+				/* ZEXT x ZEXT */
+				wa = ir_emit_convert(&h.builder, IR_ZEXT, IR_I128, IR_I64, ir_opd_vreg(a));
+				wb = ir_emit_convert(&h.builder, IR_ZEXT, IR_I128, IR_I64, ir_opd_vreg(b));
+			} else if (mode == 2U) {
+				/* ZEXT x general */
+				wa = ir_emit_convert(&h.builder, IR_ZEXT, IR_I128, IR_I64, ir_opd_vreg(a));
+				wb = wide_const(&h, 3UL, 7UL);
+			} else if (mode == 3U) {
+				/* general x general */
+				wa = wide_const(&h, 2UL, 5UL);
+				wb = wide_const(&h, 3UL, 7UL);
+			} else {
+				/* SEXT x ZEXT(I64): mixed signedness must use MULHU + cross, not MULHS. */
+				wa = ir_emit_convert(&h.builder, IR_SEXT, IR_I128, IR_I64, ir_opd_vreg(a));
+				wb = ir_emit_convert(&h.builder, IR_ZEXT, IR_I128, IR_I64, ir_opd_vreg(b));
+			}
+
+			wp = wide_binary(&h, IR_MUL, wa, wb);
+			(void)wp;
+			ir_emit_ret(&h.builder, ir_opd_imm(0));
+
+			status = ir_wide_run(&h.module);
+			CHECK_I64(status, 0);
+			CHECK_I64(ir_verify(&h.module, &h.diag), 0);
+
+			if (mode == 0U) {
+				CHECK_U64(count_wide_op(h.func, IR_MULHS), 1);
+				CHECK_U64(count_wide_op(h.func, IR_MULHU), 0);
+				CHECK_U64(count_wide_op(h.func, IR_MUL), 1);
+			} else if (mode == 1U) {
+				CHECK_U64(count_wide_op(h.func, IR_MULHU), 1);
+				CHECK_U64(count_wide_op(h.func, IR_MULHS), 0);
+				CHECK_U64(count_wide_op(h.func, IR_MUL), 1);
+			} else if (mode == 2U || mode == 4U) {
+				CHECK_U64(count_wide_op(h.func, IR_MULHU), 1);
+				CHECK_U64(count_wide_op(h.func, IR_MULHS), 0);
+				CHECK_U64(count_wide_op(h.func, IR_MUL), 2);
+			} else if (mode == 3U) {
+				CHECK_U64(count_wide_op(h.func, IR_MULHU), 1);
+				CHECK_U64(count_wide_op(h.func, IR_MULHS), 0);
+				CHECK_U64(count_wide_op(h.func, IR_MUL), 3);
+			} else {
+				CHECK_U64(count_wide_op(h.func, IR_MULHU), 0);
+				CHECK_U64(count_wide_op(h.func, IR_MULHS), 0);
+				CHECK_U64(count_wide_op(h.func, IR_MUL), 7);
+			}
+
+			harness_end(&h);
+		}
+	}
+
+	/* Checks runtime values across all 6x6 edge pairs for SEXT, ZEXT, and SEXT*ZEXT. */
+	for (mode = 0;
+	     mode < 3U;
+	     mode++) {
+		harness_begin(&h, &zc_target_x86_64);
+		h.func->passes = IR_PASS_WIDE_MUL;
+
+		sym = ir_symbol_get(&h.module, "mul_helper", IR_SYM_FUNCTION);
+		helper = ir_func_new(&h.module, sym, IR_I128, NULL, 0);
+		helper->passes = IR_PASS_WIDE_MUL;
+		ir_param_add(helper, IR_I64, NULL);
+		ir_param_add(helper, IR_I64, NULL);
+		helper_entry = ir_block_new(helper);
+		ir_builder_init(&helper_builder, &h.module, helper);
+		ir_builder_set_block(&helper_builder, helper_entry);
+
+		wa = ir_emit_convert(&helper_builder, (mode == 1U) ? IR_ZEXT : IR_SEXT, IR_I128, IR_I64, ir_opd_vreg(1));
+		wb = ir_emit_convert(&helper_builder, (mode == 0U) ? IR_SEXT : IR_ZEXT, IR_I128, IR_I64, ir_opd_vreg(2));
+		wp = ir_emit_binary(&helper_builder, IR_MUL, IR_I128, ir_opd_vreg(wa), ir_opd_vreg(wb));
+		ir_emit_ret(&helper_builder, ir_opd_vreg(wp));
+
+		for (i = 0;
+		     i < 6U;
+		     i++) {
+			for (j = 0;
+			     j < 6U;
+			     j++) {
+				call = ir_call_new(&h.module, 2);
+				call->callee = ir_opd_global(sym, 0);
+				call->fixed_count = 2;
+				call->ret_type = IR_I128;
+				call->args[0].value = ir_opd_imm(edges[i]);
+				call->args[0].type = IR_I64;
+				call->args[1].value = ir_opd_imm(edges[j]);
+				call->args[1].type = IR_I64;
+				res = ir_emit_call(&h.builder, call);
+
+				lhs = make_wide((mode != 1U && (edges[i] >> 63) != 0) ? ALL_ONES : 0UL, edges[i]);
+				rhs = make_wide((mode == 0U && (edges[j] >> 63) != 0) ? ALL_ONES : 0UL, edges[j]);
+				prod = reference(ZC_INT_MUL, lhs, rhs, 0);
+				expect_wide(&h, res, prod.high, prod.low);
+			}
+		}
+
+		ir_emit_ret(&h.builder, ir_opd_imm(0));
+		CHECK_I64(ir_wide_run(&h.module), 0);
+		CHECK_I64(ir_verify(&h.module, &h.diag), 0);
+		ir_interp_options_init(&options);
+		CHECK_I64(ir_interp_run(&h.module, &options, &result), 0);
+		CHECK_I64(result.status, IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code, 0);
+		ir_interp_result_free(&result);
+		harness_end(&h);
+	}
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1365,6 +1555,7 @@ main(void)
 	test_untouched();
 	test_float_names();
 	test_call_shape();
+	test_wide_mul_shapes();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_wide");

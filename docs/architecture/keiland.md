@@ -1307,6 +1307,20 @@ the attribute again only when its text changed. A change of a list, of a
 transform in it or of its matrix writes the whole attribute, so it goes the
 ordinary way of a DOM change. An `animVal` list is read-only.
 
+## libbrowser: a fragment put into a frame's source
+
+A source of an `<iframe>`, an `<object>` or an `<embed>` that names the address
+of the document it shows but for what follows `#` keeps that document and goes
+to the fragment in place, with the events and the history of a navigation of
+the document's own. The address compared is the one the document has now, not
+the attribute's earlier value. Nothing is fetched and no beforeunload is asked.
+An iframe's `src` set by a script goes at once; another change goes from the
+page's next scan of its frames.
+
+A document of another thread is loaded again, as is one whose base is inherited
+(an `about:blank` document), and every source that differs in more than the
+fragment.
+
 ## libbrowser: documents inside an object or an embed
 
 - An `<object>` or `<embed>` shows a document by the same load as an

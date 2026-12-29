@@ -53,6 +53,7 @@ static unsigned rv_as_modifier(const char *name);
 static int rv_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static uint32_t rv_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int rv_as_fill_code(unsigned char *out, size_t size);
+static int rv_as_fill_code_at(struct as_ctx *ctx, unsigned char *out, size_t size);
 static int rv_as_is_tls_reloc(uint32_t type);
 
 /*
@@ -74,6 +75,15 @@ static int rv_as_is_tls_reloc(uint32_t type);
 
 /* The word of the nop instruction (addi x0, x0, 0), which pads code. */
 #define RV_NOP_WORD		0x00000013U
+
+/* The halfword of the compressed nop instruction (c.nop), which pads 2-byte gaps. */
+#define RV_CNOP_HALF		0x0001U
+
+/* Target state slots in as_ctx.target_state for .option rvc/norvc/push/pop. */
+#define RV_STATE_NORVC		0U
+#define RV_STATE_OPT_DEPTH	1U
+#define RV_STATE_OPT_STACK	2U
+#define RV_OPTION_STACK_MAX	32
 
 /* The rounding mode field value that means "use the dynamic rounding mode register". */
 #define RV_RM_DEFAULT		7U
@@ -746,7 +756,7 @@ const struct as_target_ops rv_as_target_ops = {
 	rv_as_data_reloc,
 	rv_as_fill_code,
 	0,
-	NULL,
+	rv_as_fill_code_at,
 	rv_as_is_tls_reloc
 };
 
@@ -973,6 +983,7 @@ rv_as_instruction(
 	struct rv_asm_inst inst;
 	struct rv_encoded encoded;
 	struct as_fixup fixup;
+	const struct zc_obj_section *section;
 	unsigned char bytes[32];
 	char label_name[64];
 	const char *message;
@@ -981,6 +992,10 @@ rv_as_instruction(
 	uint32_t label;
 	unsigned names;
 	unsigned index;
+	unsigned byte_length;
+	unsigned text_flags;
+	uint16_t half;
+	int compress_here;
 	int needs_label;
 	int at_end;
 	int accepted;
@@ -1056,12 +1071,31 @@ rv_as_instruction(
 		}
 	}
 
-	/* Appends the words to the current section, least significant byte first. */
+	/* Appends the words to the current section, compressing eligible fixed words when active. */
+	text_flags = as_text_flags(ctx);
+	section = zc_obj_section_at(ctx->obj, as_current_section(ctx));
+	compress_here = 0;
+	if ((text_flags & AS_TEXT_COMPRESS) != 0 &&
+	    (text_flags & AS_TEXT_NO_COMPRESSED) == 0 &&
+	    (section->flags & ZC_SHF_EXECINSTR) != 0 &&
+	    as_get_state(ctx, RV_STATE_NORVC) == 0 &&
+	    encoded.fixup_count == 0)
+		compress_here = 1;
+
+	byte_length = 0;
 	for (index = 0;
 	     index < encoded.word_count;
-	     index++)
-		zc_put_le(bytes + index * 4, encoded.words[index], 4);
-	as_emit_bytes(ctx, bytes, encoded.word_count * 4);
+	     index++) {
+		if (compress_here != 0 && rv_compress(encoded.words[index], &half) != 0) {
+			zc_put_le(bytes + byte_length, (uint64_t)half, 2);
+			byte_length += 2;
+			ctx->obj->elf_flags |= ZC_EF_RISCV_RVC;
+		} else {
+			zc_put_le(bytes + byte_length, encoded.words[index], 4);
+			byte_length += 4;
+		}
+	}
+	as_emit_bytes(ctx, bytes, byte_length);
 
 	/* Registers each field that holds a symbol. */
 	for (index = 0;
@@ -1268,6 +1302,44 @@ rv_as_fill_code(
 		zc_put_le(out + offset, RV_NOP_WORD, 4);
 
 	/* Succeeded: the padding is nops. */
+	return 0;
+}
+
+/*
+ * Fills code padding in context: emits a leading c.nop when two extra bytes
+ * remain and compression is active, otherwise falls back to four-byte nops.
+ */
+static int
+rv_as_fill_code_at(
+	struct as_ctx *ctx,
+	unsigned char *out,
+	size_t size)
+{
+	unsigned text_flags;
+	size_t offset;
+
+	/* Odd padding lengths cannot be filled with riscv64 instructions. */
+	if ((size & 1) != 0)
+		return -1;
+
+	/* A multiple of four is filled with four-byte nop words. */
+	if ((size & 3) == 0)
+		return rv_as_fill_code(out, size);
+
+	/* A two-byte remainder requires compression to be active and allowed by the architecture. */
+	text_flags = as_text_flags(ctx);
+	if ((text_flags & AS_TEXT_COMPRESS) == 0 || (text_flags & AS_TEXT_NO_COMPRESSED) != 0)
+		return -1;
+
+	/* Writes the two-byte c.nop first so the remaining words sit on a four-byte boundary. */
+	zc_put_le(out, RV_CNOP_HALF, 2);
+	ctx->obj->elf_flags |= ZC_EF_RISCV_RVC;
+	for (offset = 2;
+	     offset < size;
+	     offset += 4)
+		zc_put_le(out + offset, RV_NOP_WORD, 4);
+
+	/* Succeeded: the padding begins with c.nop followed by nop words. */
 	return 0;
 }
 
@@ -3751,6 +3823,8 @@ rv_directive_option(
 	char name[RV_NAME_MAX];
 	unsigned index;
 	unsigned flags;
+	uint64_t stack;
+	int64_t depth;
 	int different;
 	int known;
 	int status;
@@ -3758,6 +3832,7 @@ rv_directive_option(
 	int reads_arch;
 	int adds;
 	int sign;
+	int norvc;
 
 	/* The name of the option. */
 	status = as_lex_next(lex, &token);
@@ -3790,9 +3865,42 @@ rv_directive_option(
 	if ((flags & AS_TEXT_NO_COMPRESSED) != 0)
 		no_compressed = 1;
 	different = strcmp(name, "rvc");
-	if (different == 0 && no_compressed != 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "compressed instructions are not allowed by the architecture");
-		return -1;
+	if (different == 0) {
+		if (no_compressed != 0) {
+			zc_error(as_diag(ctx), as_location(ctx), "compressed instructions are not allowed by the architecture");
+			return -1;
+		}
+		as_set_state(ctx, RV_STATE_NORVC, 0);
+	}
+	different = strcmp(name, "norvc");
+	if (different == 0)
+		as_set_state(ctx, RV_STATE_NORVC, 1);
+	different = strcmp(name, "push");
+	if (different == 0) {
+		depth = as_get_state(ctx, RV_STATE_OPT_DEPTH);
+		if (depth >= RV_OPTION_STACK_MAX) {
+			zc_error(as_diag(ctx), as_location(ctx), "too many nested .option push directives");
+			return -1;
+		}
+		stack = (uint64_t)as_get_state(ctx, RV_STATE_OPT_STACK);
+		norvc = as_get_state(ctx, RV_STATE_NORVC) != 0;
+		if (norvc != 0)
+			stack |= ((uint64_t)1U << depth);
+		else
+			stack &= ~((uint64_t)1U << depth);
+		as_set_state(ctx, RV_STATE_OPT_STACK, (int64_t)stack);
+		as_set_state(ctx, RV_STATE_OPT_DEPTH, depth + 1);
+	}
+	different = strcmp(name, "pop");
+	if (different == 0) {
+		depth = as_get_state(ctx, RV_STATE_OPT_DEPTH);
+		if (depth > 0) {
+			depth--;
+			stack = (uint64_t)as_get_state(ctx, RV_STATE_OPT_STACK);
+			norvc = (int)((stack >> depth) & 1U);
+			as_set_state(ctx, RV_STATE_OPT_DEPTH, depth);
+			as_set_state(ctx, RV_STATE_NORVC, norvc);
+		}
 	}
 	different = strcmp(name, "arch");
 	reads_arch = 0;

@@ -260,6 +260,16 @@ static int rvdec_amo(uint32_t word, struct rvdec_inst *out);
 static int rvdec_misc(uint32_t word, struct rvdec_inst *out);
 static int rvdec_operands(const struct rvdec_entry *entry, uint32_t word, struct rvdec_inst *out);
 static int rvdec_rounding_valid(unsigned rm);
+static int rvdec_expand16(uint16_t half, uint32_t *word);
+static int rvdec_expand_q0(uint16_t half, uint32_t funct3, uint32_t *word);
+static int rvdec_expand_q1(uint16_t half, uint32_t funct3, uint32_t *word);
+static int rvdec_expand_q2(uint16_t half, uint32_t funct3, uint32_t *word);
+static uint32_t rvdec_pack_r(unsigned opcode, unsigned funct3, unsigned funct7, unsigned rd, unsigned rs1, unsigned rs2);
+static uint32_t rvdec_pack_i(unsigned opcode, unsigned funct3, unsigned rd, unsigned rs1, int32_t imm);
+static uint32_t rvdec_pack_s(unsigned opcode, unsigned funct3, unsigned rs1, unsigned rs2, int32_t imm);
+static uint32_t rvdec_pack_b(unsigned opcode, unsigned funct3, unsigned rs1, unsigned rs2, int32_t imm);
+static uint32_t rvdec_pack_u(unsigned opcode, unsigned rd, int32_t imm);
+static uint32_t rvdec_pack_j(unsigned opcode, unsigned rd, int32_t imm);
 
 /*
  * Decodes one instruction word: 0, or -1 for an encoding outside the subset (compressed instructions included).
@@ -340,6 +350,36 @@ rvdec_decode(
 
 	/* The word encodes nothing the assembler produces. */
 	return -1;
+}
+
+/*
+ * Expands and decodes one 16-bit RV64C halfword: 0, or -1 for reserved, HINT, or non-compressed encodings.
+ */
+int
+rvdec_decode16(
+	uint16_t half,
+	uint32_t *word,
+	struct rvdec_inst *out)
+{
+	uint32_t expanded;
+	int status;
+
+	/* Expands the compressed encoding to its equivalent 32-bit word. */
+	expanded = 0U;
+	status = rvdec_expand16(half, &expanded);
+	if (status != 0)
+		return -1;
+
+	/* Decodes the expanded word through the standard 32-bit decoder. */
+	status = rvdec_decode(expanded, out);
+	if (status != 0)
+		return -1;
+
+	if (word != NULL)
+		*word = expanded;
+
+	/* Succeeded: the compressed instruction is decoded. */
+	return 0;
 }
 
 /*
@@ -908,4 +948,475 @@ rvdec_misc(
 
 	/* Another fm is reserved. */
 	return -1;
+}
+
+/*
+ * Expands one 16-bit RV64C instruction halfword into its 32-bit instruction word: 0, or -1 if invalid.
+ *
+ * Values referenced: [RVISA] "C" Standard Extension for Compressed Instructions,
+ * "Compressed Instruction Formats" and "RVC Instruction Set Listings".
+ */
+static int
+rvdec_expand16(
+	uint16_t half,
+	uint32_t *word)
+{
+	uint32_t op;
+	uint32_t funct3;
+	int status;
+
+	/* Bits 1:0 select the quadrant; 11 is a 32-bit or longer encoding. */
+	op = half & 0x3U;
+	funct3 = (half >> 13) & 0x7U;
+	if (op == 0U) {
+		status = rvdec_expand_q0(half, funct3, word);
+		return status;
+	}
+	if (op == 1U) {
+		status = rvdec_expand_q1(half, funct3, word);
+		return status;
+	}
+	if (op == 2U) {
+		status = rvdec_expand_q2(half, funct3, word);
+		return status;
+	}
+
+	return -1;
+}
+
+/* Expands Quadrant 0 (C0) compressed instructions. */
+static int
+rvdec_expand_q0(
+	uint16_t half,
+	uint32_t funct3,
+	uint32_t *word)
+{
+	unsigned rd;
+	unsigned rs1;
+	unsigned rs2;
+	uint32_t uimm;
+
+	rd = 8U + ((half >> 2) & 7U);
+	rs1 = 8U + ((half >> 7) & 7U);
+	rs2 = rd;
+
+	switch (funct3) {
+	case 0U:
+		uimm = (((uint32_t)(half >> 11) & 3U) << 4) |
+		       (((uint32_t)(half >> 7) & 0xFU) << 6) |
+		       (((uint32_t)(half >> 6) & 1U) << 2) |
+		       (((uint32_t)(half >> 5) & 1U) << 3);
+		if (uimm == 0U)
+			return -1;
+		*word = rvdec_pack_i(0x13U, 0U, rd, 2U, (int32_t)uimm);
+		return 0;
+
+	case 1U:
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 5) & 3U) << 6);
+		*word = rvdec_pack_i(0x07U, 3U, rd, rs1, (int32_t)uimm);
+		return 0;
+
+	case 2U:
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 6) & 1U) << 2) |
+		       (((uint32_t)(half >> 5) & 1U) << 6);
+		*word = rvdec_pack_i(0x03U, 2U, rd, rs1, (int32_t)uimm);
+		return 0;
+
+	case 3U:
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 5) & 3U) << 6);
+		*word = rvdec_pack_i(0x03U, 3U, rd, rs1, (int32_t)uimm);
+		return 0;
+
+	case 5U:
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 5) & 3U) << 6);
+		*word = rvdec_pack_s(0x27U, 3U, rs1, rs2, (int32_t)uimm);
+		return 0;
+
+	case 6U:
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 6) & 1U) << 2) |
+		       (((uint32_t)(half >> 5) & 1U) << 6);
+		*word = rvdec_pack_s(0x23U, 2U, rs1, rs2, (int32_t)uimm);
+		return 0;
+
+	case 7U:
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 5) & 3U) << 6);
+		*word = rvdec_pack_s(0x23U, 3U, rs1, rs2, (int32_t)uimm);
+		return 0;
+
+	default:
+		break;
+	}
+
+	return -1;
+}
+
+/* Expands Quadrant 1 (C1) compressed instructions. */
+static int
+rvdec_expand_q1(
+	uint16_t half,
+	uint32_t funct3,
+	uint32_t *word)
+{
+	unsigned rd;
+	unsigned rs1;
+	unsigned rs2;
+	unsigned funct2;
+	unsigned funct2b;
+	unsigned bit12;
+	uint32_t shamt;
+	int32_t imm;
+
+	switch (funct3) {
+	case 0U:
+		rd = (half >> 7) & 0x1FU;
+		imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 5) |
+				((uint32_t)(half >> 2) & 0x1FU));
+		if (imm >= 32)
+			imm -= 64;
+		if (rd == 0U) {
+			if (imm != 0)
+				return -1;
+			*word = 0x00000013U;
+			return 0;
+		}
+		if (imm == 0)
+			return -1;
+		*word = rvdec_pack_i(0x13U, 0U, rd, rd, imm);
+		return 0;
+
+	case 1U:
+		rd = (half >> 7) & 0x1FU;
+		if (rd == 0U)
+			return -1;
+		imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 5) |
+				((uint32_t)(half >> 2) & 0x1FU));
+		if (imm >= 32)
+			imm -= 64;
+		*word = rvdec_pack_i(0x1BU, 0U, rd, rd, imm);
+		return 0;
+
+	case 2U:
+		rd = (half >> 7) & 0x1FU;
+		if (rd == 0U)
+			return -1;
+		imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 5) |
+				((uint32_t)(half >> 2) & 0x1FU));
+		if (imm >= 32)
+			imm -= 64;
+		*word = rvdec_pack_i(0x13U, 0U, rd, 0U, imm);
+		return 0;
+
+	case 3U:
+		rd = (half >> 7) & 0x1FU;
+		if (rd == 0U)
+			return -1;
+		if (rd == 2U) {
+			imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 9) |
+					(((uint32_t)(half >> 6) & 1U) << 4) |
+					(((uint32_t)(half >> 5) & 1U) << 6) |
+					(((uint32_t)(half >> 3) & 3U) << 7) |
+					(((uint32_t)(half >> 2) & 1U) << 5));
+			if (imm >= 512)
+				imm -= 1024;
+			if (imm == 0)
+				return -1;
+			*word = rvdec_pack_i(0x13U, 0U, 2U, 2U, imm);
+			return 0;
+		}
+		imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 5) |
+				((uint32_t)(half >> 2) & 0x1FU));
+		if (imm >= 32)
+			imm -= 64;
+		if (imm == 0)
+			return -1;
+		*word = rvdec_pack_u(0x37U, rd, imm);
+		return 0;
+
+	case 4U:
+		funct2 = (half >> 10) & 3U;
+		rd = 8U + ((half >> 7) & 7U);
+		if (funct2 == 0U) {
+			shamt = (((uint32_t)(half >> 12) & 1U) << 5) |
+				((uint32_t)(half >> 2) & 0x1FU);
+			if (shamt == 0U)
+				return -1;
+			*word = rvdec_pack_i(0x13U, 5U, rd, rd, (int32_t)shamt);
+			return 0;
+		}
+		if (funct2 == 1U) {
+			shamt = (((uint32_t)(half >> 12) & 1U) << 5) |
+				((uint32_t)(half >> 2) & 0x1FU);
+			if (shamt == 0U)
+				return -1;
+			*word = rvdec_pack_i(0x13U, 5U, rd, rd, (int32_t)(0x400U | shamt));
+			return 0;
+		}
+		if (funct2 == 2U) {
+			imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 5) |
+					((uint32_t)(half >> 2) & 0x1FU));
+			if (imm >= 32)
+				imm -= 64;
+			*word = rvdec_pack_i(0x13U, 7U, rd, rd, imm);
+			return 0;
+		}
+		bit12 = (half >> 12) & 1U;
+		funct2b = (half >> 5) & 3U;
+		rs2 = 8U + ((half >> 2) & 7U);
+		if (bit12 == 0U) {
+			if (funct2b == 0U)
+				*word = rvdec_pack_r(0x33U, 0U, 0x20U, rd, rd, rs2);
+			else if (funct2b == 1U)
+				*word = rvdec_pack_r(0x33U, 4U, 0x00U, rd, rd, rs2);
+			else if (funct2b == 2U)
+				*word = rvdec_pack_r(0x33U, 6U, 0x00U, rd, rd, rs2);
+			else
+				*word = rvdec_pack_r(0x33U, 7U, 0x00U, rd, rd, rs2);
+			return 0;
+		}
+		if (funct2b == 0U) {
+			*word = rvdec_pack_r(0x3BU, 0U, 0x20U, rd, rd, rs2);
+			return 0;
+		}
+		if (funct2b == 1U) {
+			*word = rvdec_pack_r(0x3BU, 0U, 0x00U, rd, rd, rs2);
+			return 0;
+		}
+		return -1;
+
+	case 5U:
+		imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 11) |
+				(((uint32_t)(half >> 11) & 1U) << 4) |
+				(((uint32_t)(half >> 9) & 3U) << 8) |
+				(((uint32_t)(half >> 8) & 1U) << 10) |
+				(((uint32_t)(half >> 7) & 1U) << 6) |
+				(((uint32_t)(half >> 6) & 1U) << 7) |
+				(((uint32_t)(half >> 3) & 7U) << 1) |
+				(((uint32_t)(half >> 2) & 1U) << 5));
+		if (imm >= 2048)
+			imm -= 4096;
+		*word = rvdec_pack_j(0x6FU, 0U, imm);
+		return 0;
+
+	case 6U:
+	case 7U:
+		rs1 = 8U + ((half >> 7) & 7U);
+		imm = (int32_t)((((uint32_t)(half >> 12) & 1U) << 8) |
+				(((uint32_t)(half >> 10) & 3U) << 3) |
+				(((uint32_t)(half >> 5) & 3U) << 6) |
+				(((uint32_t)(half >> 3) & 3U) << 1) |
+				(((uint32_t)(half >> 2) & 1U) << 5));
+		if (imm >= 256)
+			imm -= 512;
+		*word = rvdec_pack_b(0x63U, funct3 == 6U ? 0U : 1U, rs1, 0U, imm);
+		return 0;
+
+	default:
+		break;
+	}
+
+	return -1;
+}
+
+/* Expands Quadrant 2 (C2) compressed instructions. */
+static int
+rvdec_expand_q2(
+	uint16_t half,
+	uint32_t funct3,
+	uint32_t *word)
+{
+	unsigned rd;
+	unsigned rs2;
+	unsigned bit12;
+	uint32_t shamt;
+	uint32_t uimm;
+
+	switch (funct3) {
+	case 0U:
+		rd = (half >> 7) & 0x1FU;
+		shamt = (((uint32_t)(half >> 12) & 1U) << 5) |
+			((uint32_t)(half >> 2) & 0x1FU);
+		if (rd == 0U || shamt == 0U)
+			return -1;
+		*word = rvdec_pack_i(0x13U, 1U, rd, rd, (int32_t)shamt);
+		return 0;
+
+	case 1U:
+		rd = (half >> 7) & 0x1FU;
+		uimm = (((uint32_t)(half >> 12) & 1U) << 5) |
+		       (((uint32_t)(half >> 5) & 3U) << 3) |
+		       (((uint32_t)(half >> 2) & 7U) << 6);
+		*word = rvdec_pack_i(0x07U, 3U, rd, 2U, (int32_t)uimm);
+		return 0;
+
+	case 2U:
+		rd = (half >> 7) & 0x1FU;
+		if (rd == 0U)
+			return -1;
+		uimm = (((uint32_t)(half >> 12) & 1U) << 5) |
+		       (((uint32_t)(half >> 4) & 7U) << 2) |
+		       (((uint32_t)(half >> 2) & 3U) << 6);
+		*word = rvdec_pack_i(0x03U, 2U, rd, 2U, (int32_t)uimm);
+		return 0;
+
+	case 3U:
+		rd = (half >> 7) & 0x1FU;
+		if (rd == 0U)
+			return -1;
+		uimm = (((uint32_t)(half >> 12) & 1U) << 5) |
+		       (((uint32_t)(half >> 5) & 3U) << 3) |
+		       (((uint32_t)(half >> 2) & 7U) << 6);
+		*word = rvdec_pack_i(0x03U, 3U, rd, 2U, (int32_t)uimm);
+		return 0;
+
+	case 4U:
+		bit12 = (half >> 12) & 1U;
+		rd = (half >> 7) & 0x1FU;
+		rs2 = (half >> 2) & 0x1FU;
+		if (bit12 == 0U) {
+			if (rs2 == 0U) {
+				if (rd == 0U)
+					return -1;
+				*word = rvdec_pack_i(0x67U, 0U, 0U, rd, 0);
+				return 0;
+			}
+			if (rd == 0U)
+				return -1;
+			*word = rvdec_pack_i(0x13U, 0U, rd, rs2, 0);
+			return 0;
+		}
+		if (rs2 == 0U) {
+			if (rd == 0U) {
+				*word = 0x00100073U;
+				return 0;
+			}
+			*word = rvdec_pack_i(0x67U, 0U, 1U, rd, 0);
+			return 0;
+		}
+		if (rd == 0U)
+			return -1;
+		*word = rvdec_pack_r(0x33U, 0U, 0x00U, rd, rd, rs2);
+		return 0;
+
+	case 5U:
+		rs2 = (half >> 2) & 0x1FU;
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 7) & 7U) << 6);
+		*word = rvdec_pack_s(0x27U, 3U, 2U, rs2, (int32_t)uimm);
+		return 0;
+
+	case 6U:
+		rs2 = (half >> 2) & 0x1FU;
+		uimm = (((uint32_t)(half >> 9) & 0xFU) << 2) |
+		       (((uint32_t)(half >> 7) & 3U) << 6);
+		*word = rvdec_pack_s(0x23U, 2U, 2U, rs2, (int32_t)uimm);
+		return 0;
+
+	case 7U:
+		rs2 = (half >> 2) & 0x1FU;
+		uimm = (((uint32_t)(half >> 10) & 7U) << 3) |
+		       (((uint32_t)(half >> 7) & 7U) << 6);
+		*word = rvdec_pack_s(0x23U, 3U, 2U, rs2, (int32_t)uimm);
+		return 0;
+
+	default:
+		break;
+	}
+
+	return -1;
+}
+
+/* Packs an R-type 32-bit instruction word. */
+static uint32_t
+rvdec_pack_r(
+	unsigned opcode,
+	unsigned funct3,
+	unsigned funct7,
+	unsigned rd,
+	unsigned rs1,
+	unsigned rs2)
+{
+	return (funct7 << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode;
+}
+
+/* Packs an I-type 32-bit instruction word. */
+static uint32_t
+rvdec_pack_i(
+	unsigned opcode,
+	unsigned funct3,
+	unsigned rd,
+	unsigned rs1,
+	int32_t imm)
+{
+	return (((uint32_t)imm & 0xFFFU) << 20) | (rs1 << 15) | (funct3 << 12) | (rd << 7) | opcode;
+}
+
+/* Packs an S-type 32-bit instruction word. */
+static uint32_t
+rvdec_pack_s(
+	unsigned opcode,
+	unsigned funct3,
+	unsigned rs1,
+	unsigned rs2,
+	int32_t imm)
+{
+	uint32_t uimm;
+
+	uimm = (uint32_t)imm & 0xFFFU;
+	return ((uimm >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (funct3 << 12) | ((uimm & 0x1FU) << 7) | opcode;
+}
+
+/* Packs a B-type 32-bit instruction word. */
+static uint32_t
+rvdec_pack_b(
+	unsigned opcode,
+	unsigned funct3,
+	unsigned rs1,
+	unsigned rs2,
+	int32_t imm)
+{
+	uint32_t uimm;
+
+	uimm = (uint32_t)imm;
+	return (((uimm >> 12) & 1U) << 31) |
+	       (((uimm >> 5) & 0x3FU) << 25) |
+	       (rs2 << 20) |
+	       (rs1 << 15) |
+	       (funct3 << 12) |
+	       (((uimm >> 1) & 0xFU) << 8) |
+	       (((uimm >> 11) & 1U) << 7) |
+	       opcode;
+}
+
+/* Packs a U-type 32-bit instruction word. */
+static uint32_t
+rvdec_pack_u(
+	unsigned opcode,
+	unsigned rd,
+	int32_t imm)
+{
+	return (((uint32_t)imm & 0xFFFFFU) << 12) | (rd << 7) | opcode;
+}
+
+/* Packs a J-type 32-bit instruction word. */
+static uint32_t
+rvdec_pack_j(
+	unsigned opcode,
+	unsigned rd,
+	int32_t imm)
+{
+	uint32_t uimm;
+
+	uimm = (uint32_t)imm;
+	return (((uimm >> 20) & 1U) << 31) |
+	       (((uimm >> 1) & 0x3FFU) << 21) |
+	       (((uimm >> 11) & 1U) << 20) |
+	       (((uimm >> 12) & 0xFFU) << 12) |
+	       (rd << 7) |
+	       opcode;
 }

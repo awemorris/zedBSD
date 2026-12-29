@@ -90,6 +90,7 @@ enum a64_op {
 	A64_ASM,		/* an inline assembly statement: the description is cg_inst.inline_asm; no operands */
 	A64_TRAP,		/* brk #1: no operands */
 	A64_UMULH, A64_SMULH,
+	A64_ROR,
 	A64_OP_LIMIT
 };
 

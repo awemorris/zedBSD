@@ -466,6 +466,12 @@ int rv_encode(const struct rv_asm_inst *inst, struct rv_encoded *out, const char
  */
 int rv_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct rv_asm_operand *operand);
 
+/*
+ * Compresses one 32-bit riscv64 instruction word into its 16-bit RV64C form:
+ * 1 with *half set when eligible, 0 otherwise.
+ */
+unsigned rv_compress(uint32_t word, uint16_t *half);
+
 /* The tables the target layer registers. */
 extern const struct cg_target_ops rv_cg_target_ops;	/* rv_isel.c */
 extern const struct as_target_ops rv_as_target_ops;	/* rv_enc.c */
