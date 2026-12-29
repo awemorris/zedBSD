@@ -577,6 +577,95 @@ cal_store_uid(
 }
 
 /*
+ * Parts the series of an item in two files: the later series (made) is
+ * written first into a file of its own, made from the old file's bytes, so
+ * that what this program does not know (attachments, categories and other
+ * lines) is in both; then the old file is cut to the earlier series (kept).
+ * *new_index is the later series' item.  Returns 0 or an errno value
+ * (ESTALE when the file was changed elsewhere); on an error the files and
+ * the items are as they were.
+ */
+int
+cal_store_part(
+	long index,
+	const struct ce_group *kept,
+	const struct ce_group *made,
+	long *new_index)
+{
+	const struct cal_item *item;
+	const struct ce_group *before;
+	struct ce_ics *ics;
+	struct ce_ics *fresh;
+	char path[CE_PATH_MAX];
+	char later[CE_PATH_MAX];
+	char name[256];
+	char later_name[STORE_UID_ROOM + 8U];
+	char uid[STORE_UID_ROOM];
+	uint64_t old_hash;
+	int folder;
+	int written;
+	int error;
+
+	if (index < 0 || (size_t)index >= store_data.count || kept == NULL || made == NULL)
+		return EINVAL;
+	store_revision++;
+	item = &store_data.items[index];
+	before = store_data.entries[index].group;
+	folder = store_folder_of(item);
+	(void)snprintf(name, sizeof(name), "%s", item->file);
+	store_path(store_root, folder, name, path, sizeof(path));
+	old_hash = store_path_hash(store_root, folder, name);
+
+	error = ce_file_read(path, &ics);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error != 0)
+		return error;
+
+	/* The later series, from the old file's bytes, into a new file. */
+	fresh = NULL;
+	written = 0;
+	error = ce_ics_split(ics, before, made, (int64_t)time(NULL), &fresh);
+	store_new_uid(uid, sizeof(uid), "");
+	(void)snprintf(later_name, sizeof(later_name), "%s.ics", uid);
+	store_path(store_root, folder, later_name, later, sizeof(later));
+	if (error == 0) {
+		error = ce_file_write(later, fresh);
+		written = error == 0;
+	}
+
+	/* The old file, cut to the earlier series; the file as it was is kept before. */
+	if (error == 0)
+		error = ce_ics_apply(ics, before, kept, (int64_t)time(NULL));
+	if (error == 0)
+		error = store_keep_original(folder, name);
+	if (error == 0)
+		error = ce_file_write(path, ics);
+	ce_ics_free(ics);
+	ce_ics_free(fresh);
+	if (error != 0) {
+		/* The new file alone is taken back: this call made it. */
+		if (written)
+			(void)unlink(later);
+		return error;
+	}
+
+	/* The items follow the two files. */
+	store_data.stamp += store_path_hash(store_root, folder, name) - old_hash;
+	store_data.stamp += store_path_hash(store_root, folder, later_name);
+	error = store_refresh(index, kept, folder, name);
+	if (error != 0)
+		return error;
+	error = store_refresh(-1, made, folder, later_name);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the later series is the last item. */
+	*new_index = (long)store_data.count - 1L;
+	return 0;
+}
+
+/*
  * Keeps an event: a new one (index -1) gets a UID and is added, an old one
  * is written again (moved to its calendar's folder when its calendar
  * changed).  item->text is the event's DESCRIPTION (NULL or empty for none;

@@ -8,7 +8,9 @@
 /*
  * Calendar's editor (editor.h): the card of an event or a memo, its fields
  * and its pages for the calendar, the repeat and the alert, and keeping or
- * removing it through the store.
+ * removing it through the store.  A repeating event is kept or deleted for
+ * one turn, for that turn and the later ones, or for all, as the user
+ * answers; changed or deleted turns a new repeat would lose are told first.
  *
  * The times are shown in the system's zone and written back on the clock of
  * the event's own zone.  A repeat the editor cannot show, and alerts it
@@ -45,6 +47,7 @@
 #define CAL_PAGE_CALENDAR	1
 #define CAL_PAGE_ALERT		2
 #define CAL_PAGE_REPEAT		3
+#define CAL_PAGE_ASK		4
 
 /* The largest interval and number of times a repeat may take here. */
 #define CAL_EDIT_INTERVAL_MOST	99
@@ -101,20 +104,23 @@ static void editor_alarm_label(const struct cal_view *view, int alarm, char *tex
 static void editor_repeat_label(const struct cal_view *view, int kind, char *text, size_t size);
 static void editor_buttons(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int editor_fixed_when(const struct cal_view *view, const struct kl_style *style, int x, int y);
-static void editor_delete_confirm(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, struct kl_rect *button, uint64_t now_us);
+static int editor_ask_page(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, uint64_t now_us);
+static void editor_ask(struct cal_view *view, struct kl_ui *ui, int question);
 static long editor_resolve(struct cal_view *view, uint64_t now_us);
-static void editor_save(struct cal_view *view, uint64_t now_us);
+static void editor_save(struct cal_view *view, struct kl_ui *ui, unsigned reach, int agreed, uint64_t now_us);
 static int editor_read_times(struct cal_view *view, struct cal_date *start_date, int *start, struct cal_date *end_date, int *end, uint64_t now_us);
 static int editor_read_form(struct cal_view *view, struct cal_repeat_form *form, const struct cal_date *anchor, uint64_t now_us);
 static int editor_form_changed(const struct cal_repeat_form *form, const struct cal_repeat_form *was);
 static void editor_form_text(const struct cal_repeat_form *form, const struct cal_date *anchor, char *text, size_t size);
 static int editor_words(struct cal_view *view, struct ce_event *values, unsigned *fields, uint64_t now_us);
 static int editor_notes(struct cal_view *view, struct ce_event *values, unsigned *fields, uint64_t now_us);
-static int editor_keep(struct cal_view *view, struct ce_event *values, unsigned fields, const char *rule, long *kept);
+static int editor_keep(struct cal_view *view, struct ce_event *values, unsigned fields, const char *rule, unsigned reach, long *kept);
+static int editor_series(const struct cal_view *view);
+static unsigned editor_offers(const struct cal_view *view, const struct ce_edit *edit, int moved_calendar);
 static void editor_refused(struct cal_view *view, int error, uint64_t now_us);
 static void editor_focus(struct cal_view *view, uint32_t id);
 static struct kl_field *editor_field_of(struct cal_view *view, uint32_t id);
-static void editor_delete(struct cal_view *view, uint64_t now_us);
+static void editor_delete(struct cal_view *view, unsigned reach, uint64_t now_us);
 static int editor_parse_date(const char *text, struct cal_date *date);
 static int editor_field_date(const struct kl_field *field, const struct cal_date *filled, struct cal_date *date);
 static void editor_set_date(struct kl_field *field, const struct cal_date *date);
@@ -275,8 +281,6 @@ editor_open(
 		cal_view_notice(view, "Only the start of the details is shown.", now_us);
 	if (view->edit_repeats && turn != NULL && (turn->marks & CAL_TURN_PARTLY) != 0U)
 		cal_view_notice(view, "Only some of its repeats are shown.", now_us);
-	else if (view->edit_repeats)
-		cal_view_notice(view, "This event repeats. Changes apply to all of it.", now_us);
 	cal_log("EDIT open index=%ld memo=%d", index, items[index].memo);
 }
 
@@ -293,6 +297,7 @@ editor_escape(
 		return 0;
 
 	/* The event again, from its top. */
+	view->edit_confirm = CAL_ASK_NONE;
 	view->edit_page = CAL_PAGE_MAIN;
 	view->edit_top = 1;
 	view->again = 1;
@@ -356,8 +361,6 @@ editor_draw(
 	bottom = area->y + area->height;
 	if (view->edit_page == CAL_PAGE_MAIN)
 		bottom -= CAL_EDIT_BUTTONS + 10;
-	if (view->edit_page == CAL_PAGE_MAIN && view->edit_confirm)
-		bottom -= 22;
 	region.x = area->x;
 	region.y = area->y;
 	region.width = area->width;
@@ -384,6 +387,9 @@ editor_draw(
 		break;
 	case CAL_PAGE_REPEAT:
 		end = editor_repeat_page(view, ui, style, area, top, now_us);
+		break;
+	case CAL_PAGE_ASK:
+		end = editor_ask_page(view, ui, style, area, top, now_us);
 		break;
 	default:
 		end = editor_main(view, ui, style, area, top, bottom, now_us);
@@ -460,7 +466,11 @@ editor_reset(
 	view->edit_number = 0;
 	view->edit_repeats = 0;
 	view->edit_fixed = 0;
-	view->edit_confirm = 0;
+	view->edit_confirm = CAL_ASK_NONE;
+	view->edit_offer = 0U;
+	view->edit_reach = 0U;
+	view->edit_lost_changed = 0U;
+	view->edit_lost_gone = 0U;
 	view->edit_changed = 0;
 	view->edit_text_changed = 0;
 	view->edit_text_rest = 0U;
@@ -1006,7 +1016,7 @@ editor_memo(
 	button.x = area->x + 4;
 	clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE, &button, "Delete", 0U);
 	if (clicked)
-		editor_delete(view, now_us);
+		editor_delete(view, CE_REACH_ALL, now_us);
 	if (!view->editing)
 		view->again = 1;
 }
@@ -1784,7 +1794,7 @@ editor_repeat_label(
 	}
 }
 
-/* Draws Delete at the left, Cancel and Save at the right; a repeating event's Delete asks first. */
+/* Draws Delete at the left, Cancel and Save at the right; a repeating event's ask how far first. */
 static void
 editor_buttons(
 	struct cal_view *view,
@@ -1795,28 +1805,22 @@ editor_buttons(
 {
 	struct kl_rect button;
 	int clicked;
+	int series;
 
 	button.width = 72;
 	button.height = 32;
 	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
-	button.x = area->x + area->width - 4 - button.width;
-
-	/* Asking before every turn of a repeating event is deleted: the words over the buttons. */
-	if (view->edit_confirm) {
-		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 4, button.y - 10, "All of its events will be deleted.", 13U, 0, area->width - 8, style->theme->text);
-		editor_delete_confirm(view, ui, style, &button, now_us);
-		return;
-	}
 
 	/* Delete, for one kept. */
 	if (view->edit_index >= 0) {
 		button.x = area->x + 4;
 		clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE, &button, "Delete", 0U);
-		if (clicked && view->edit_repeats) {
-			view->edit_confirm = 1;
-			view->again = 1;
+		series = editor_series(view);
+		if (clicked && series) {
+			view->edit_offer = editor_offers(view, NULL, 0);
+			editor_ask(view, ui, CAL_ASK_DELETE);
 		} else if (clicked) {
-			editor_delete(view, now_us);
+			editor_delete(view, CE_REACH_ALL, now_us);
 		}
 	}
 
@@ -1830,7 +1834,7 @@ editor_buttons(
 	button.x += button.width + 6;
 	clicked = kl_button(ui, style, CAL_ID_EDIT_SAVE, &button, "Save", KL_BUTTON_PRIMARY);
 	if (clicked)
-		editor_save(view, now_us);
+		editor_save(view, ui, 0U, 0, now_us);
 }
 
 /*
@@ -1867,28 +1871,160 @@ editor_fixed_when(
 	return y + 34;
 }
 
-/* Draws the buttons that delete every turn of a repeating event or keep it. */
+/* Opens the question on a repeating event. */
 static void
-editor_delete_confirm(
+editor_ask(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	int question)
+{
+	view->edit_confirm = question;
+	editor_page(view, ui, CAL_PAGE_ASK);
+}
+
+/*
+ * Draws the question before a repeating event is kept or deleted: how far
+ * the change reaches, or the turns a new repeat would lose.  Returns where
+ * the content ends.
+ */
+static int
+editor_ask_page(
 	struct cal_view *view,
 	struct kl_ui *ui,
 	const struct kl_style *style,
-	struct kl_rect *button,
+	const struct kl_rect *area,
+	int top,
 	uint64_t now_us)
 {
+	static const char *const every[5] = { "", "day", "week", "month", "year" };
+	static const char *const labels[3] = { "This Event", "This and Later Events", "All Events" };
+	static const uint32_t ids[3] = { CAL_ID_EDIT_ONE, CAL_ID_EDIT_LATER, CAL_ID_EDIT_DELETE_ALL };
+	struct kl_rect button;
+	const struct ce_group *group;
+	const char *heading;
+	char line[160];
+	unsigned frequency;
+	unsigned reach;
 	int clicked;
+	int first;
+	int x;
+	int y;
+	int i;
 
-	button->width = 96;
-	button->x -= 24;
-	clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE_ALL, button, "Delete All", KL_BUTTON_PRIMARY);
-	if (clicked)
-		editor_delete(view, now_us);
-	button->x -= button->width + 6;
-	clicked = kl_button(ui, style, CAL_ID_EDIT_KEEP, button, "Cancel", 0U);
-	if (clicked) {
-		view->edit_confirm = 0;
-		view->again = 1;
+	x = area->x + 4;
+	y = top + 22;
+	heading = view->edit_confirm == CAL_ASK_DELETE ? "Delete a repeating event" : "Change a repeating event";
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, heading, 16U, 1, area->width - 8, style->theme->text);
+	y += 26;
+	button.x = x;
+	button.width = area->width - 8;
+	button.height = 32;
+
+	/* The turns a new repeat would lose, and whether to go on. */
+	if (view->edit_confirm == CAL_ASK_LOST) {
+		if (view->edit_lost_changed != 0U) {
+			(void)snprintf(line, sizeof(line), view->edit_lost_changed == 1U ? "%u changed event will lose its changes." : "%u changed events will lose their changes.", view->edit_lost_changed);
+			(void)kl_text_draw_fit(style->text, style->canvas, x, y, line, 12U, 0, area->width - 8, style->theme->text_secondary);
+			y += 20;
+		}
+		if (view->edit_lost_gone != 0U) {
+			(void)snprintf(line, sizeof(line), view->edit_lost_gone == 1U ? "%u deleted event will not carry over." : "%u deleted events will not carry over.", view->edit_lost_gone);
+			(void)kl_text_draw_fit(style->text, style->canvas, x, y, line, 12U, 0, area->width - 8, style->theme->text_secondary);
+			y += 20;
+		}
+		button.y = y + 4;
+		clicked = kl_button(ui, style, CAL_ID_EDIT_CONTINUE, &button, "Continue", KL_BUTTON_PRIMARY);
+		if (clicked)
+			editor_save(view, ui, view->edit_reach, 1, now_us);
+		button.y += 40;
+		clicked = kl_button(ui, style, CAL_ID_EDIT_KEEP, &button, "Cancel", 0U);
+		if (clicked)
+			(void)editor_escape(view);
+		return button.y + button.height + 8;
 	}
+
+	/* The event and how often it repeats. */
+	group = view->edit_group;
+	frequency = group != NULL && group->rule_count == 1 ? group->rules[0].freq : 0U;
+	if (frequency >= CE_FREQ_DAILY && frequency <= CE_FREQ_YEARLY)
+		(void)snprintf(line, sizeof(line), "\"%s\" repeats every %s.", view->edit.title, every[frequency]);
+	else
+		(void)snprintf(line, sizeof(line), "\"%s\" repeats.", view->edit.title);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, line, 12U, 0, area->width - 8, style->theme->text_secondary);
+	y += 20;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, view->edit_confirm == CAL_ASK_DELETE ? "How much of it should be deleted?" : "How much of it should change?", 12U, 0, area->width - 8, style->theme->text_secondary);
+	y += 16;
+
+	/* The reaches offered, the first of them the one to take. */
+	first = 1;
+	for (i = 0; i < 3; i++) {
+		reach = (unsigned)i + CE_REACH_ONE;
+		if ((view->edit_offer & (1U << reach)) == 0U)
+			continue;
+		button.y = y;
+		clicked = kl_button(ui, style, ids[i], &button, labels[i], first ? KL_BUTTON_PRIMARY : 0U);
+		first = 0;
+		if (clicked && view->edit_confirm == CAL_ASK_DELETE)
+			editor_delete(view, reach, now_us);
+		else if (clicked)
+			editor_save(view, ui, reach, 0, now_us);
+		y += 40;
+	}
+	button.y = y;
+	clicked = kl_button(ui, style, CAL_ID_EDIT_KEEP, &button, "Cancel", 0U);
+	if (clicked)
+		(void)editor_escape(view);
+
+	return button.y + button.height + 8;
+}
+
+/* Tells whether the item opened is a series. */
+static int
+editor_series(
+	const struct cal_view *view)
+{
+	const struct ce_group *group;
+
+	group = view->edit_group;
+	if (view->edit_index < 0 || group == NULL)
+		return 0;
+
+	return group->rule_count != 0 || group->date_count != 0;
+}
+
+/*
+ * The reaches a change (NULL for a delete) of the turn opened may have, as
+ * the series takes them: not one turn for a new repeat or calendar, not the
+ * later turns from the first turn or where they cannot be parted.
+ */
+static unsigned
+editor_offers(
+	const struct cal_view *view,
+	const struct ce_edit *edit,
+	int moved_calendar)
+{
+	struct ce_group *kept;
+	struct ce_group *made;
+	unsigned offers;
+	int error;
+
+	offers = 1U << CE_REACH_ALL;
+	if (edit == NULL || ((edit->fields & CE_F_RULE) == 0U && !moved_calendar))
+		offers |= 1U << CE_REACH_ONE;
+
+	/* The later turns: asked of the series itself. */
+	kept = NULL;
+	made = NULL;
+	if (edit == NULL)
+		error = ce_group_remove(view->edit_group, CE_REACH_LATER, view->edit_name, &kept);
+	else
+		error = ce_group_change(view->edit_group, CE_REACH_LATER, view->edit_name, edit, "later", &kept, &made);
+	if (error == 0 && kept != NULL && (edit == NULL || made != NULL))
+		offers |= 1U << CE_REACH_LATER;
+	ce_group_free(kept);
+	ce_group_free(made);
+
+	return offers;
 }
 
 /*
@@ -1918,10 +2054,17 @@ editor_resolve(
 	return index;
 }
 
-/* Keeps the event of the editor (read from its fields) and closes the editor. */
+/*
+ * Keeps the event of the editor (read from its fields) and closes the
+ * editor.  A repeating event is asked how far first (reach 0), and told of
+ * turns it would lose unless agreed.
+ */
 static void
 editor_save(
 	struct cal_view *view,
+	struct kl_ui *ui,
+	unsigned reach,
+	int agreed,
 	uint64_t now_us)
 {
 	struct cal_date start_date;
@@ -1932,8 +2075,12 @@ editor_save(
 	struct cal_repeat_form form;
 	struct ce_event *values;
 	struct cal_date after;
+	struct ce_edit edit;
 	char rule[256];
+	size_t count;
 	unsigned fields;
+	int moved_calendar;
+	int series;
 	long index;
 	long kept;
 	int was_start;
@@ -2023,12 +2170,43 @@ editor_save(
 		fields |= CE_F_RULE;
 	}
 
+	/* A repeating event: how far the change reaches, and what it would lose. */
+	moved_calendar = view->edit_index >= 0 && cal_items(&count)[view->edit_index].list != view->edit.list;
+	series = editor_series(view);
+	edit.event = values;
+	edit.fields = fields;
+	edit.rule = rule;
+	if (series && fields != 0U && reach == 0U) {
+		view->edit_offer = editor_offers(view, &edit, moved_calendar);
+		ce_event_free(values);
+		editor_ask(view, ui, CAL_ASK_SAVE);
+		return;
+	}
+	if (reach == 0U)
+		reach = CE_REACH_ALL;
+	if (series && !agreed && fields != 0U && reach != CE_REACH_ONE) {
+		view->edit_lost_changed = 0U;
+		view->edit_lost_gone = 0U;
+		error = ce_group_lost(view->edit_group, reach, view->edit_name, &edit, &view->edit_lost_changed, &view->edit_lost_gone);
+		if (error == 0 && view->edit_lost_changed + view->edit_lost_gone != 0U) {
+			view->edit_reach = reach;
+			ce_event_free(values);
+			editor_ask(view, ui, CAL_ASK_LOST);
+			return;
+		}
+	}
+
 	/* Kept. */
 	kept = view->edit_index;
-	error = editor_keep(view, values, fields, rule, &kept);
+	error = editor_keep(view, values, fields, rule, reach, &kept);
 	ce_event_free(values);
 	cal_log("EVENT saved index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", kept, cal_list_name(view->edit.list), start_date.year, start_date.month, start_date.day, view->edit.all_day, start, end, error);
 	if (error != 0) {
+		/* The event again, to mend what was refused. */
+		view->edit_confirm = CAL_ASK_NONE;
+		if (view->edit_page == CAL_PAGE_ASK)
+			view->edit_page = CAL_PAGE_MAIN;
+		view->again = 1;
 		editor_refused(view, error, now_us);
 		return;
 	}
@@ -2302,8 +2480,9 @@ editor_notes(
 
 /*
  * Keeps the values: a new event with its repeat in a file of its own, or
- * the changes of the fields said into the series of the one opened (with no
- * change but the calendar, the file moves).  *kept is its index.
+ * the changes of the fields said into the series of the one opened, as far
+ * as the reach (with no change but the calendar, the file moves).  *kept is
+ * its index, or the later series' when the series was parted.
  */
 static int
 editor_keep(
@@ -2311,6 +2490,7 @@ editor_keep(
 	struct ce_event *values,
 	unsigned fields,
 	const char *rule,
+	unsigned reach,
 	long *kept)
 {
 	const struct cal_item *items;
@@ -2318,6 +2498,7 @@ editor_keep(
 	struct ce_group *changed;
 	struct ce_group *made;
 	struct ce_edit edit;
+	enum cal_list was;
 	char uid[96];
 	size_t count;
 	int error;
@@ -2354,15 +2535,24 @@ editor_keep(
 	}
 
 	/* Nothing changed: nothing to write. */
-	if (fields == 0U && items[view->edit_index].list == view->edit.list)
+	was = items[view->edit_index].list;
+	if (fields == 0U && was == view->edit.list)
 		return 0;
 
-	/* Changes to the whole series or event. */
+	/* Changes to the series or event, as far as they reach. */
 	error = 0;
+	cal_store_uid(uid, sizeof(uid));
 	if (fields != 0U)
-		error = ce_group_change(cal_store_group(view->edit_index), CE_REACH_ALL, view->edit_name, &edit, NULL, &changed, &made);
-	if (error == 0)
-		error = cal_store_put(view->edit_index, view->edit.list, changed, kept);
+		error = ce_group_change(cal_store_group(view->edit_index), reach, view->edit_name, &edit, uid, &changed, &made);
+	if (error == 0 && made != NULL) {
+		/* Two series: the later in a file of its own, moved if its calendar changed. */
+		error = cal_store_part(view->edit_index, changed, made, kept);
+		if (error == 0 && was != view->edit.list)
+			error = cal_store_put(*kept, view->edit.list, NULL, kept);
+	} else if (error == 0) {
+		/* One turn alone keeps the event's calendar. */
+		error = cal_store_put(view->edit_index, reach == CE_REACH_ONE ? was : view->edit.list, changed, kept);
+	}
 	ce_group_free(changed);
 	ce_group_free(made);
 	return error;
@@ -2440,13 +2630,18 @@ editor_field_of(
 	}
 }
 
-/* Deletes the item of the editor and closes the editor. */
+/* Deletes the item of the editor, or the turns the reach says, and closes the editor. */
 static void
 editor_delete(
 	struct cal_view *view,
+	unsigned reach,
 	uint64_t now_us)
 {
+	const struct cal_item *items;
+	struct ce_group *left;
+	size_t count;
 	long index;
+	long kept;
 	int error;
 
 	/* The item the editor opened, unless it was changed elsewhere. */
@@ -2455,8 +2650,17 @@ editor_delete(
 		return;
 	view->edit_index = index;
 
-	/* Removed. */
-	error = cal_store_delete(view->edit_index);
+	/* Removed: some turns written out of the series, or the whole. */
+	left = NULL;
+	error = 0;
+	if (reach != CE_REACH_ALL)
+		error = ce_group_remove(cal_store_group(view->edit_index), reach, view->edit_name, &left);
+	items = cal_items(&count);
+	if (error == 0 && left != NULL)
+		error = cal_store_put(view->edit_index, items[view->edit_index].list, left, &kept);
+	else if (error == 0)
+		error = cal_store_delete(view->edit_index);
+	ce_group_free(left);
 	cal_log("EVENT deleted index=%ld error=%d", view->edit_index, error);
 	if (error == ESTALE) {
 		cal_model_rescan();
@@ -2464,6 +2668,9 @@ editor_delete(
 		return;
 	}
 	if (error != 0) {
+		view->edit_confirm = CAL_ASK_NONE;
+		view->edit_page = CAL_PAGE_MAIN;
+		view->again = 1;
 		cal_view_notice(view, "It could not be deleted.", now_us);
 		return;
 	}

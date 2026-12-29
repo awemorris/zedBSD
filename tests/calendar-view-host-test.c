@@ -57,6 +57,11 @@
 #define TEST_NARROW_SAVE_X	834
 #define TEST_NARROW_SAVE_Y	758
 
+/* The buttons of the question on a repeating event (from a turn after the first: one, later, all, cancel). */
+#define TEST_ASK_X		1130
+#define TEST_ASK_ALL_Y		196
+#define TEST_ASK_CANCEL_Y	236
+
 /* The week's and the day's band (the months' card at 224, 744 wide, under the bar and the days' row). */
 #define TEST_LIST_X		224
 #define TEST_LIST_Y		90
@@ -585,8 +590,8 @@ test_type(
 /*
  * A weekly event on Thursdays from the 8th and a three day event from the
  * 12th: the month's picture; the second turn opened by a double click, its
- * title and start saved on the series (the end follows the start); Delete
- * asks, Cancel keeps and Delete All removes.
+ * title and start saved on every turn (the end follows the start); Delete
+ * asks how far, Cancel keeps and All Events removes.
  */
 static void
 test_repeats(
@@ -644,7 +649,6 @@ test_repeats(
 	test_check("turn-open", "EDIT open index=");
 	test_expect("turn-editable", view->editing && view->edit_repeats && !view->edit_fixed);
 	test_expect("turn-date", strcmp(view->edit_date.text, "2026-10-15") == 0);
-	test_expect("turn-notice", strstr(view->notice, "repeats") != NULL);
 	(void)test_save(view, style->canvas, prefix, "repeats-editor", 0);
 	/* A new title and start saved: every turn takes them, the end following. */
 	kl_field_set(&view->edit_title, "Standup");
@@ -652,6 +656,8 @@ test_repeats(
 	test_log_length = 0;
 	test_log[0] = '\0';
 	test_click(view, ui, style, TEST_SAVE_X, TEST_SAVE_Y);
+	test_expect("turn-asks", view->editing && view->edit_confirm == CAL_ASK_SAVE);
+	test_click(view, ui, style, TEST_ASK_X, TEST_ASK_ALL_Y);
 	test_check("turn-save", "list=Work date=2026-10-15 all_day=0 start=660 end=720 error=0");
 	items = cal_items(&count);
 	series = count == 2 && strcmp(items[0].title, "Standup") == 0 ? 0 : 1;
@@ -667,7 +673,7 @@ test_repeats(
 	test_expect("delete-asks", view->editing && view->edit_confirm);
 	test_absent("delete-not-yet", "EVENT deleted");
 	(void)test_save(view, style->canvas, prefix, "repeats-confirm", 0);
-	test_click(view, ui, style, TEST_SAVE_X - 114, TEST_SAVE_Y);
+	test_click(view, ui, style, TEST_ASK_X, TEST_ASK_CANCEL_Y);
 	test_frame(view, ui, style);
 	(void)cal_items(&count);
 	test_expect("delete-cancel", view->editing && !view->edit_confirm && count == 2);
@@ -677,7 +683,7 @@ test_repeats(
 	test_frame(view, ui, style);
 	test_log_length = 0;
 	test_log[0] = '\0';
-	test_click(view, ui, style, TEST_SAVE_X - 12, TEST_SAVE_Y);
+	test_click(view, ui, style, TEST_ASK_X, TEST_ASK_ALL_Y);
 	test_check("delete-all", "EVENT deleted index=");
 	(void)cal_items(&count);
 	test_expect("delete-all-gone", !view->editing && count == 1);

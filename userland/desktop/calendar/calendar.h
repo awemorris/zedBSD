@@ -187,6 +187,12 @@ struct cal_drag_source {
 #define CAL_ENDS_DATE			1
 #define CAL_ENDS_COUNT			2
 
+/* What the editor is asking before a repeating event is kept or deleted. */
+#define CAL_ASK_NONE			0
+#define CAL_ASK_SAVE			1
+#define CAL_ASK_DELETE			2
+#define CAL_ASK_LOST			3
+
 /* No alert, and alerts the editor cannot show, left as they are (minutes before the start otherwise). */
 #define CAL_ALARM_NONE			(-2147483647 - 1)
 #define CAL_ALARM_KEEP			(-2147483647)
@@ -254,8 +260,8 @@ struct cal_view {
 	/*
 	 * The event the editor opened: its number and its series or event as it
 	 * was (to tell a change made elsewhere), whether it repeats, whether its
-	 * days and times are only shown (and the minutes shown then), and whether
-	 * the editor asks before deleting it.
+	 * days and times are only shown (and the minutes shown then), and what
+	 * the editor is asking.
 	 */
 	int64_t edit_number;
 	struct ce_group *edit_group;
@@ -303,6 +309,15 @@ struct cal_view {
 	int edit_first;
 	int edit_last;
 	int edit_confirm;
+
+	/*
+	 * The reaches offered for it (bit 1 one, 2 this and later, 3 all),
+	 * the reach chosen, and the changed and removed turns it would lose.
+	 */
+	unsigned edit_offer;
+	unsigned edit_reach;
+	unsigned edit_lost_changed;
+	unsigned edit_lost_gone;
 
 	int text_over;
 	double text_x;
@@ -378,6 +393,7 @@ const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
 int cal_store_delete(long index);
 void cal_store_uid(char *uid, size_t size);
+int cal_store_part(long index, const struct ce_group *kept, const struct ce_group *made, long *new_index);
 int cal_store_add_memo(const struct cal_date *date, const char *text);
 const char *cal_store_memo(void);
 int cal_store_set_memo(const char *text);
