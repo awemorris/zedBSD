@@ -35,7 +35,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=addres
 # -idirafter: the tree's headers only for <keiland/...>, the host's own for the rest.
 INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 FILES="$A/records.c $A/vault.c $A/key.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c"
-OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/oauth.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
+OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/oauth.c $A/authorize.c $A/apple.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 # shellcheck disable=SC2086
@@ -56,7 +56,7 @@ OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/oauth.c $A/apple.c $ROOT/userlan
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-seed.c" $FILES -o "$OUT/accountd-seed" -lcrypto
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-store-host-test.c" "$OUT/store.o" "$A/state.c" "$A/ops.c" "$A/refresh.c" "$A/privsep.c" "$A/worker.c" \
-	"$A/https.c" "$A/provider.c" "$OUT/test-table.o" "$A/oauth.c" "$A/apple.c" "$ROOT/userland/desktop/mediastorage/json.c" $FILES \
+	"$A/https.c" "$A/provider.c" "$OUT/test-table.o" "$A/oauth.c" "$A/authorize.c" "$A/apple.c" "$ROOT/userland/desktop/mediastorage/json.c" $FILES \
 	-o "$OUT/accountd-store-host-test" -lssl -lcrypto
 
 # A short path: a socket's name has little room.
