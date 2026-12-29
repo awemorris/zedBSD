@@ -31,10 +31,9 @@
  *   - alone: the append lands whole at the end when only the reader is there;
  *   - append-kept: every byte of both appends is in the file, each append's
  *     in order;
- *   - truncate-hole: a truncation to nothing leaves no hole before the
- *     second chunk;
- *   - limit: with the other append in between, the second chunk is judged by
- *     the file's new end: it is refused past the limit of the file's size,
+ *   - truncate-hole: a truncation to nothing leaves no hole in the file;
+ *   - limit: with other bytes at the end by then, the second chunk is judged
+ *     by the file's new end: it is refused past the limit of the file's size,
  *     and reported so, rather than written over the other bytes;
  *   - limit-cut: a second chunk that crosses the limit is cut there;
  *   - short: a second chunk of which the file takes a part ends the append
@@ -48,8 +47,14 @@
  *     first reader begins after the second chunk, and reads all of the
  *     append.
  *
+ * In limit, short and error no other thread writes: the test itself puts
+ * other bytes at the end between the two chunks, to check that a later chunk
+ * is placed at the end the file has by then.  A write that waited for the
+ * device to take dirty data can meet such an end.
+ *
  * In every scenario the appender's position ends after the last of its own
- * bytes, whatever its second chunk was answered.
+ * bytes, whatever its second chunk was answered.  A truncation that comes
+ * after the append leaves that position where it was.
  *
  * Build and run it with tests/file-append-chunks-host-test.sh.
  */
@@ -145,11 +150,15 @@ static int limit_hit;
 static ssize_t second_answer = (ssize_t)CHUNK_BYTES;
 static int answer_second;
 
+/* Whether other bytes come to stand at the end between the two chunks. */
+static int bytes_between;
+
 /* What the appender's second chunk is to be answered. */
 static ssize_t second_expected = (ssize_t)CHUNK_BYTES;
 
 static void run_scenario(void (*action)(void));
 static void appender_main(void);
+static void append_between(void);
 static void other_main(void);
 static void other_append(void);
 static void other_truncate(void);
@@ -189,10 +198,10 @@ static const struct {
 	{ "alone", NULL, check_alone, NULL },
 	{ "append-kept", other_append, check_append_kept, NULL },
 	{ "truncate-hole", other_truncate, check_truncate_hole, NULL },
-	{ "limit", other_append, check_limit, set_limit },
+	{ "limit", NULL, check_limit, set_limit },
 	{ "limit-cut", NULL, check_limit_cut, set_limit_cut },
-	{ "short", other_append, check_short, set_short },
-	{ "error", other_append, check_error, set_error },
+	{ "short", NULL, check_short, set_short },
+	{ "error", NULL, check_error, set_error },
 	{ "append-whole", other_append, check_append_whole, NULL },
 	{ "truncate-whole", other_truncate, check_truncate_whole, NULL },
 	{ "reader-waits", other_read, check_reader_waits, NULL }
@@ -305,6 +314,10 @@ appender_main(void)
 	file_io_set_growth_limit(&io, size_limit);
 	first_result = file_io_transfer(&io, first, sizeof(first));
 
+	/* Other bytes come to stand at the end, where the scenario asks for them. */
+	if (bytes_between)
+		append_between();
+
 	/* A reader begins here, and the other user is not held back either. */
 	reader_begin();
 	if (other_action != NULL)
@@ -317,6 +330,14 @@ appender_main(void)
 	(void)file_io_complete(&io, second_result);
 	waiters[THREAD_APPENDER].finished = 1;
 	schedule(1);
+}
+
+/* Puts another writer's bytes at the end of the file, without a call of the kernel's. */
+static void
+append_between(void)
+{
+	kern_memset(contents + inode.i_size, 'b', OTHER_BYTES);
+	inode.i_size += (off_t)OTHER_BYTES;
 }
 
 /* Does the other user's one call. */
@@ -351,6 +372,7 @@ set_limit(void)
 {
 	size_limit = OLD_BYTES + 2U * CHUNK_BYTES;
 	second_expected = -EFBIG;
+	bytes_between = 1;
 }
 
 /* Limits the size to 100 bytes into the second chunk. */
@@ -367,6 +389,7 @@ set_short(void)
 {
 	second_answer = 70;
 	second_expected = 70;
+	bytes_between = 1;
 }
 
 /* Lets the file refuse the second chunk. */
@@ -375,6 +398,7 @@ set_error(void)
 {
 	second_answer = -EIO;
 	second_expected = -EIO;
+	bytes_between = 1;
 }
 
 /* Reads the whole file through an open file of its own. */
@@ -687,7 +711,10 @@ check_error(void)
 	    run_of(OLD_BYTES + CHUNK_BYTES, 'b') == OTHER_BYTES;
 }
 
-/* The appender's position: after what it wrote last, or after its first chunk. */
+/*
+ * The appender's position: after what it wrote last, or after its first chunk.
+ * A truncation comes after the whole append, and does not move it.
+ */
 static void
 check_position(void)
 {
@@ -698,6 +725,10 @@ check_position(void)
 		return;
 	}
 	at = (size_t)appender_file.f_offset;
+	if (other_action == other_truncate) {
+		CHECK(at == OLD_BYTES + CHUNK_BYTES + (size_t)second_result);
+		return;
+	}
 	CHECK(at >= (size_t)second_result && at <= (size_t)inode.i_size);
 	CHECK(run_of(at - (size_t)second_result, '2') == (unsigned)second_result);
 }

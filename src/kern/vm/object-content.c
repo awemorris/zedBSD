@@ -123,6 +123,10 @@ vm_object_inode_resize_active(
  *
  * Nobody else begins a read, a write or a resize until the hold ends.  The
  * caller holds the inode's I/O lock.
+ *
+ * A write that has written a part of its bytes and comes back from waiting
+ * for the device to take dirty data can pass another write's hold, and ends
+ * that hold with its own.
  */
 void
 vm_object_write_hold(
