@@ -300,6 +300,21 @@ const char *wb_os_platform_name(void);
 const char *wb_os_user_agent_system(void);
 
 /*
+ * Writes the operating system's release number as "major.minor.patch" into
+ * buffer.
+ *
+ * buffer: size bytes; receives NUL-terminated ASCII, or an empty string on
+ *         failure.
+ * size:   capacity of buffer in bytes, at least 1.
+ * Returns 0 on Linux when the release was read, ENOTSUP when the system
+ * is not Linux (buffer holds an empty string), EINVAL (buffer NULL or
+ * size 0), ERANGE (the release does not fit; buffer holds an empty string),
+ * or EIO (reading or parsing the Linux release failed; buffer holds an
+ * empty string).
+ */
+int wb_os_system_release(char *buffer, size_t size);
+
+/*
  * Writes the language the user's system names into buffer, as the system
  * spells it (a POSIX locale name such as "ja_JP.UTF-8", or a Windows locale
  * name such as "ja-JP"), for the engine to normalize.

@@ -21,9 +21,13 @@
 #include <malloc.h>
 #endif
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#if defined(__linux__)
+#include <sys/utsname.h>
+#endif
 #include <unistd.h>
 
 /* The processor's name in navigator.platform, as the compiler targets it. */
@@ -833,6 +837,67 @@ wb_os_user_agent_system(
 {
 	/* The static string browsers on these systems send. */
 	return os_user_agent_system;
+}
+
+/*
+ * Writes the operating system's release number into buffer.
+ */
+int
+wb_os_system_release(
+	char *buffer,
+	size_t size)
+{
+#if defined(__linux__)
+	struct utsname name;
+	int major;
+	int minor;
+	int patch;
+	int found;
+	int status;
+	int written;
+
+	/* Refuses a call that names no buffer or a buffer of no bytes. */
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* Leaves an empty string if the release cannot be read or does not fit. */
+	buffer[0] = '\0';
+
+	/* Asks the Linux kernel for its release string. */
+	status = uname(&name);
+	if (status != 0)
+		return EIO;
+
+	/* Reads the major, minor and optional patch numbers from the release string. */
+	patch = 0;
+	found = sscanf(name.release, "%d.%d.%d", &major, &minor, &patch);
+	if (found < 2)
+		return EIO;
+
+	/* Formats the three-part release number into the caller's buffer. */
+	written = snprintf(buffer, size, "%d.%d.%d", major, minor, patch);
+	if (written < 0) {
+		buffer[0] = '\0';
+		return EIO;
+	}
+
+	/* Reports a buffer too small for the formatted release and its NUL. */
+	if ((size_t)written >= size) {
+		buffer[0] = '\0';
+		return ERANGE;
+	}
+
+	/* Succeeded: the release number is written. */
+	return 0;
+#else
+	/* Refuses a call that names no buffer or a buffer of no bytes. */
+	if (buffer == NULL || size == 0U)
+		return EINVAL;
+
+	/* Non-Linux systems do not carry a Linux kernel release number. */
+	buffer[0] = '\0';
+	return ENOTSUP;
+#endif
 }
 
 /*
