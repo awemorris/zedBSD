@@ -110,6 +110,14 @@ struct overlay_mount_state {
 	uint32_t journal_generation;
 	uint16_t temp_counter;
 	struct mutex copy_up_lock;
+
+	/*
+	 * Nonzero once a mount sync has reported that the stopped upper
+	 * volume can no longer take the overlay journal's writes.  Updated
+	 * atomically because mount syncs can enter overlay_sync_mount()
+	 * concurrently without holding a lock.
+	 */
+	atomic_uint_t loss_told;
 };
 
 struct overlay_journal_view {
@@ -5904,6 +5912,8 @@ overlay_sync_mount(
 	struct mount *mountp)
 {
 	struct overlay_mount_state *state;
+	unsigned expected;
+	int claimed;
 	int error;
 
 	/* Writes nothing back for a read-only overlay. */
@@ -5911,10 +5921,28 @@ overlay_sync_mount(
 	if (state == NULL || state->flags == OVERLAY_READ_ONLY)
 		return 0;
 
-	/* Flushes the journal and then the upper layer. */
+	/* Flushes the journal first, then coordinates with the upper layer. */
 	error = file_fsync(state->journal[state->active_slot]);
-	if (error == 0)
+	if (error == EROFS) {
+		/*
+		 * The upper volume takes no more writes: its own sync says
+		 * whether that loss is still to be told.
+		 */
 		error = mount_sync_backend(state->upper_root.p_mount);
+		if (error == 0) {
+			/* Tells the journal's own loss once when the upper sync already cleared. */
+			expected = 0;
+			claimed = atomic_compare_exchange(&state->loss_told, &expected, 1U);
+			if (claimed)
+				error = EIO;
+		} else if (error == EIO || error == EROFS) {
+			/* Records that this sync itself reported the loss. */
+			atomic_store_release(&state->loss_told, 1U);
+		}
+	} else if (error == 0) {
+		/* Flushes the upper layer once the journal itself is durable. */
+		error = mount_sync_backend(state->upper_root.p_mount);
+	}
 
 	/* Reports the failure. */
 	if (error != 0)
