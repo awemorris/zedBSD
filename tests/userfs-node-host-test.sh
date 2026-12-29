@@ -28,7 +28,7 @@ fail()
 
 last_checks=0
 
-for f in "$USERFS_NODE_SRC" src/kern/fs/userfs-mount.c src/kern/vfs/mount.c \
+for f in "$USERFS_NODE_SRC" src/kern/fs/userfs-file.c src/kern/fs/userfs-mount.c src/kern/vfs/mount.c \
     src/kern/fs/userfs-channel.c src/kern/fs/userfs-check.c \
     src/kern/fs/userfs-queue.c src/kern/fs/userfs-internal.h \
     src/kern/vfs/inode.c src/kern/vfs/namei.c src/kern/vfs/file.c \
@@ -61,6 +61,7 @@ build_and_run()
 	for src in \
 	    tests/userfs-node-host-test.c \
 	    "$USERFS_NODE_SRC" \
+	    src/kern/fs/userfs-file.c \
 	    src/kern/fs/userfs-mount.c \
 	    src/kern/fs/userfs-channel.c \
 	    src/kern/fs/userfs-check.c \

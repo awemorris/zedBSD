@@ -32,7 +32,7 @@ last_checks=0
 for f in "$USERFS_MOUNT_SRC" "$MOUNT_SRC" \
     src/kern/fs/userfs-channel.c src/kern/fs/userfs-check.c \
     src/kern/fs/userfs-queue.c src/kern/fs/userfs-internal.h \
-    src/kern/fs/userfs-node.c \
+    src/kern/fs/userfs-node.c src/kern/fs/userfs-file.c \
     src/kern/vfs/inode.c src/kern/vfs/namei.c src/kern/vfs/file.c \
     src/kern/proc/cred.c src/kern/vfs/namecache.c \
     src/kern/vfs/path-buffer.c src/kern/vfs/cwdinfo.c \
@@ -67,6 +67,7 @@ build_and_run()
 	    src/kern/fs/userfs-check.c \
 	    src/kern/fs/userfs-queue.c \
 	    src/kern/fs/userfs-node.c \
+	    src/kern/fs/userfs-file.c \
 	    "$MOUNT_SRC" \
 	    src/kern/vfs/inode.c \
 	    src/kern/vfs/namei.c \
