@@ -91,7 +91,9 @@ enum surface_idl {
 	SURFACE_IDL_ELEMENT,
 	SURFACE_IDL_OTHER,
 	/* The enumeration TaskPriority, whose values a member of an init is checked against. */
-	SURFACE_IDL_TASK_PRIORITY
+	SURFACE_IDL_TASK_PRIORITY,
+	/* Promise<any>: a value that is not a promise is made one. */
+	SURFACE_IDL_PROMISE
 };
 
 /*

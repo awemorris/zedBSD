@@ -1877,6 +1877,8 @@ int vm_private_in(struct vm_realm *realm, vm_value key, vm_value object, vm_valu
 
 /* Promises (promise.c). */
 int vm_value_is_promise(vm_value value);
+/* Turns a value into a promise of Promise (PromiseResolve): a promise of Promise as it is, any other value in a new one. */
+int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
 int vm_promise_state(vm_value promise, vm_value *result);
 int vm_promise_resolving_functions(struct vm_realm *realm, vm_value promise, vm_value *resolve, vm_value *reject);
 int vm_promise_resolve(struct vm_realm *realm, vm_value promise, vm_value resolution);

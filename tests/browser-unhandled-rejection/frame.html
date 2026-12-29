@@ -1,0 +1,13 @@
+<!DOCTYPE html><iframe id=f src=kid.html></iframe><script src=lib.js></script><script>
+const hook=(w,n)=>{w.addEventListener('unhandledrejection',e=>{L.push(n+' '+D(e)+' '+(e.promise instanceof w.Promise)+' '+(e instanceof w.PromiseRejectionEvent));e.preventDefault()});w.addEventListener('rejectionhandled',e=>L.push(n+' '+D(e)))};
+onload=null;f.onload=async()=>{const w=f.contentWindow;hook(window,'top');hook(w,'kid');
+await T('kid function called from top',()=>{w.kid('a')});
+await T('kid Promise in top',()=>{w.Promise.reject('b')});
+await T('top Promise in kid',()=>{w.eval('parent.Promise.reject("c")')});
+await T('top then of kid promise',()=>{w.Promise.resolve().then(()=>{throw 'd'})});
+await T('kid later handled by top',async()=>{const p=w.kid('e');await W(20);Promise.prototype.then.call(p,()=>0,()=>0)});
+await T('two windows order',()=>{Promise.reject('1');w.kid('2');Promise.reject('3')});
+await T('removed at once',()=>{const n=document.createElement('iframe');document.body.append(n);const v=n.contentWindow;hook(v,'gone');v.Promise.reject('x');n.remove()});
+await T('removed before handled',async()=>{const n=document.createElement('iframe');document.body.append(n);const v=n.contentWindow;hook(v,'gone');const p=v.Promise.reject('y');await W(20);n.remove();p.catch(()=>0)});
+await T('reject after removal',async()=>{const n=document.createElement('iframe');document.body.append(n);const v=n.contentWindow,Q=v.Promise;hook(v,'gone');n.remove();Q.reject('z')});
+P('DONE',1)}</script>

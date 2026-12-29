@@ -1282,7 +1282,6 @@ int vm_generator_continue(struct vm_realm *realm, struct vm_generator *generator
 /* Promises (promise.c). */
 int vm_promise_await(struct vm_realm *realm, vm_value value, struct vm_generator *generator, uint32_t kind);
 int vm_async_generator_return(struct vm_realm *realm, struct vm_generator *generator, vm_value value, int rejected);
-int vm_promise_coerce(struct vm_realm *realm, vm_value value, vm_value *promise);
 int vm_promise_unwrap_then(struct vm_realm *realm, vm_value promise, vm_value derived, vm_value iterator, int done, int closes);
 int vm_async_unwrap_run(struct vm_realm *realm, struct vm_promise_job *job, vm_value argument);
 void vm_promise_trace_rejections(struct vm_heap *heap, struct vm_realm *realm);
