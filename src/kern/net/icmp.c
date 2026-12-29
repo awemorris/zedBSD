@@ -42,9 +42,11 @@
 #define ICMP_ECHO_REPLY   0U
 #define ICMP_ECHO_REQUEST 8U
 
-/* Destination unreachable, and its code for a packet too big for a hop with DF set (RFC 792, RFC 1191). */
-#define ICMP_UNREACHABLE		3U
+/* Destination unreachable code for a packet too big for a hop with DF set (RFC 1191). */
 #define ICMP_UNREACHABLE_NEEDS_FRAGMENT	4U
+
+/* The bytes of a quoted UDP header that name its ports. */
+#define ICMP_QUOTED_UDP			4U
 
 /* The other messages that report an error (RFC 792), which no error answers. */
 #define ICMP_SOURCE_QUENCH		4U
@@ -140,6 +142,7 @@ static int icmp_getpeername(struct socket *socket, struct sockaddr *address, soc
 static void icmp_close(struct socket *socket);
 static void icmp_deliver(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static void icmp_needs_fragment(const struct packet_buf *packet);
+static void icmp_unreachable_udp(const struct packet_buf *packet, uint8_t code);
 static int icmp_path_mtu_note(uint32_t destination, unsigned mtu);
 static int icmp_input(struct packet_buf *packet, uint32_t source, uint32_t destination);
 static int icmp_error_answerable(const struct packet_buf *packet);
@@ -891,6 +894,12 @@ icmp_input(
 	if (icmp->type == ICMP_UNREACHABLE && icmp->code == ICMP_UNREACHABLE_NEEDS_FRAGMENT)
 		icmp_needs_fragment(packet);
 
+	/* A protocol or port unreachable notifies a connected UDP socket. */
+	if (icmp->type == ICMP_UNREACHABLE &&
+	    (icmp->code == ICMP_UNREACHABLE_PROTOCOL ||
+	     icmp->code == ICMP_UNREACHABLE_PORT))
+		icmp_unreachable_udp(packet, icmp->code);
+
 	/* Drops every other message once read. */
 	packet_buf_free(packet);
 
@@ -992,6 +1001,7 @@ icmp_error_answerable(
 	uint32_t broadcast;
 	uint16_t field;
 	size_t header_length;
+	unsigned flags;
 	uint8_t type;
 	int error;
 	int own;
@@ -1002,11 +1012,16 @@ icmp_error_answerable(
 	source = wire_get32(header->source);
 	destination = wire_get32(header->destination);
 
-	/* Not to nowhere, to the loopback network, or to a group or broadcast address. */
-	if (source == 0U ||
-	    (source >> 24) == ICMP_LOOPBACK_NETWORK ||
-	    source >= ICMP_FIRST_GROUP_ADDRESS)
+	/* Not to nowhere, to a group or broadcast address, or to 127/8 unless received on loopback. */
+	if (source == 0U || source >= ICMP_FIRST_GROUP_ADDRESS)
 		return 0;
+	if ((source >> 24) == ICMP_LOOPBACK_NETWORK) {
+		if (packet->device == NULL)
+			return 0;
+		flags = net_device_flags_get(packet->device);
+		if ((flags & NET_DEVICE_LOOPBACK) == 0U)
+			return 0;
+	}
 
 	/* Nor to the broadcast address of the subnet it came from. */
 	error = inet_interface_address(packet->device, &local, NULL, &broadcast);
@@ -1166,6 +1181,65 @@ icmp_needs_fragment(
 	lowered = icmp_path_mtu_note(destination, mtu);
 	if (lowered)
 		tcp4_path_mtu_lowered(destination, mtu);
+}
+
+/*
+ * Validates an ICMP protocol or port unreachable message quoting an IPv4
+ * UDP datagram from this host (offset 0) and notifies the connected socket.
+ */
+static void
+icmp_unreachable_udp(
+	const struct packet_buf *packet,
+	uint8_t code)
+{
+	const struct ipv4_wire *inner;
+	const uint8_t *quoted;
+	uint32_t source;
+	uint32_t destination;
+	uint16_t source_port;
+	uint16_t destination_port;
+	uint16_t fragment;
+	unsigned header_length;
+	int own;
+	int error;
+
+	/* Requires the ICMP header and a full quoted IPv4 header. */
+	if (packet->length < ICMP_ERROR_HEADER + sizeof(*inner))
+		return;
+
+	/* Validates the quoted IPv4 header version, IHL, and remaining UDP ports. */
+	inner = (const struct ipv4_wire *)(packet->data + ICMP_ERROR_HEADER);
+	header_length = (unsigned)(inner->version_ihl & 0x0fU) * 4U;
+	if ((inner->version_ihl >> 4) != 4U ||
+	    header_length < sizeof(*inner) ||
+	    header_length > packet->length - ICMP_ERROR_HEADER ||
+	    packet->length - ICMP_ERROR_HEADER - header_length < ICMP_QUOTED_UDP)
+		return;
+
+	/* Accepts only offset-zero UDP datagram quotes. */
+	fragment = wire_get16(inner->fragment);
+	if (inner->protocol != IPPROTO_UDP ||
+	    (fragment & IPV4_WIRE_OFFSET_MASK) != 0U)
+		return;
+
+	/* Accepts only quotes naming an address of this host as the source. */
+	source = wire_get32(inner->source);
+	destination = wire_get32(inner->destination);
+	own = inet_address_is_local(source);
+	if (!own)
+		return;
+
+	/* Extracts the quoted ports and translates the ICMP unreachable code. */
+	quoted = packet->data + ICMP_ERROR_HEADER + header_length;
+	source_port = wire_get16(quoted);
+	destination_port = wire_get16(quoted + 2);
+	if (code == ICMP_UNREACHABLE_PORT)
+		error = ECONNREFUSED;
+	else
+		error = ENOPROTOOPT;
+
+	/* Delivers the error to the matching connected UDP socket. */
+	udp4_error(source, destination, source_port, destination_port, error);
 }
 
 /*
