@@ -50,6 +50,17 @@
 #define CHANGE_S "{\"v\":1,\"kind\":\"change\",\"id\":\"c\",\"series\":\"" TEST_KEY "\",\"original\":\"20270202T100000\",\"title\":\"Late\",\"can\":" CAN_ALL "," \
 	"\"start\":" TOKYO("20270202T150000") ",\"end\":" TOKYO("20270202T160000") "}"
 
+/* The series with two added days and two removed days. */
+#define SERIES_D SERIES_HEAD ",\"rules\":[\"" WEEKLY_RULE "\",\"EXDATE;TZID=Asia/Tokyo:20270112T100000,20270202T100000\"," \
+	"\"RDATE;TZID=Asia/Tokyo:20270114T100000,20270128T100000\"]}"
+
+/* A creation of a weekly series from 19 January, with more members of its event. */
+#define CREATE_D(rules, members) "{\"v\":1,\"stream\":\"" TEST_STREAM "\",\"event\":{\"title\":\"Sync\",\"place\":\"\",\"notes\":\"\"," \
+	"\"when\":{\"start\":" TOKYO("20270119T100000") ",\"end\":" TOKYO("20270119T110000") "},\"rules\":[" rules "],\"alarms\":[]," members "}}"
+
+/* The rule of that series. */
+#define RULE_D "\"" WEEKLY_RULE "\""
+
 /* One spread turn of the series. */
 #define TURN(id, original, end) "{\"v\":1,\"kind\":\"turn\",\"id\":\"" id "\",\"series\":\"" TEST_KEY "\",\"original\":\"" original "\"," \
 	"\"start\":" TOKYO(original) ",\"end\":" TOKYO(end) "}"
@@ -88,6 +99,9 @@ static void test_hidden(void);
 static void test_broken(void);
 static void test_spread(void);
 static void test_many(void);
+static void test_split_days(void);
+static void test_days_broken(void);
+static void test_join_days(const struct test_hits *all, const struct test_hits *first, const struct test_hits *second);
 
 /* Runs every part and tells how many checks failed. */
 int
@@ -104,6 +118,8 @@ main(void)
 	test_broken();
 	test_spread();
 	test_many();
+	test_split_days();
+	test_days_broken();
 
 	if (failures != 0) {
 		printf("calendar-overlay: FAIL (%d)\n", failures);
@@ -557,9 +573,10 @@ test_split(void)
 	ce_group_free(old);
 	new = test_lay(NULL, create, 1, &marks);
 	CHECK(marks == CE_WAITING);
-	CHECK(new != NULL && new->gone_count == 0 && new->change_count == 0);
+	CHECK(new != NULL && new->gone_count == 1 && new->change_count == 0);
+	CHECK(new != NULL && new->gone_count == 1 && strcmp(new->gone[0], "20270126T100000") == 0);
 	test_list(new, &hits);
-	CHECK(hits.count == 6);
+	CHECK(hits.count == 5);
 	for (at = 0; at < hits.count; at++)
 		CHECK(strcmp(hits.title[at], "Sync") == 0);
 	CHECK(hits.count != 0 && strcmp(hits.name[0], "20270119T100000") == 0);
@@ -904,4 +921,195 @@ test_many(void)
 		ce_changes_clear(&changes[at]);
 	for (at = 0; at < 6; at++)
 		ce_group_free(steps[at]);
+}
+
+/* Added and removed days are all shown while a series is parted. */
+static void
+test_split_days(void)
+{
+	static const char *const moved[] = {
+		"20270119T110000",
+		"20270126T110000",
+		"20270128T110000",
+		"20270209T110000",
+		"20270216T110000",
+		"20270223T110000"
+	};
+	struct ce_group *group;
+	struct ce_group *old;
+	struct ce_group *new;
+	struct ce_group *shown;
+	struct ce_event *event;
+	struct ce_changes changes;
+	struct ce_changes move;
+	struct ol_change *create[1];
+	struct ol_change *cut[1];
+	struct ol_change *both[2];
+	struct test_hits all;
+	struct test_hits first;
+	struct test_hits second;
+	unsigned marks;
+	size_t at;
+
+	group = test_series(SERIES_D);
+	test_list(group, &all);
+	CHECK(all.count == 8);
+	event = test_event(group, "20270119T100000", "20270119T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	test_edit(group, CE_REACH_LATER, "20270119T100000", event, CE_F_TITLE, NULL, &changes);
+	CHECK(changes.count == 2);
+	create[0] = &changes.change[0];
+	cut[0] = &changes.change[1];
+	ce_event_free(event);
+
+	/* Both wait: the two series together show the days shown before. */
+	old = test_lay(group, cut, 1, &marks);
+	new = test_lay(NULL, create, 1, &marks);
+	CHECK(marks == CE_WAITING);
+	test_list(old, &first);
+	test_list(new, &second);
+	CHECK(first.count == 2 && second.count == 6);
+	test_join_days(&all, &first, &second);
+	ce_group_free(new);
+
+	/* A refused creation still shows its days. */
+	create[0]->state = OL_CHANGE_BLOCKED;
+	new = test_lay(NULL, create, 1, &marks);
+	test_list(new, &second);
+	test_join_days(&all, &first, &second);
+	ce_group_free(new);
+	ce_group_free(old);
+	create[0]->state = OL_CHANGE_WAITING;
+
+	/* With the cut thrown away the old series has every day. */
+	cut[0]->state = OL_CHANGE_BLOCKED;
+	strcpy(cut[0]->error, "needs");
+	old = test_lay(group, cut, 1, &marks);
+	test_list(old, &first);
+	memset(&second, 0, sizeof(second));
+	test_join_days(&all, &first, &second);
+	ce_group_free(old);
+
+	/* A time changed on the waiting series moves the carried days too. */
+	shown = test_lay(NULL, create, 1, &marks);
+	CHECK(shown != NULL);
+	if (shown != NULL) {
+		event = test_event(shown, "20270119T110000", "20270119T120000");
+		test_edit(shown, CE_REACH_ALL, "20270119T100000", event, CE_F_WHEN, NULL, &move);
+		both[0] = create[0];
+		both[1] = &move.change[0];
+		new = test_lay(NULL, both, 2, &marks);
+		test_list(new, &second);
+		CHECK(second.count == sizeof(moved) / sizeof(moved[0]));
+		for (at = 0; at < second.count && at < sizeof(moved) / sizeof(moved[0]); at++)
+			CHECK(strcmp(second.name[at], moved[at]) == 0);
+		ce_group_free(new);
+		ce_changes_clear(&move);
+		ce_event_free(event);
+		ce_group_free(shown);
+	}
+
+	ce_changes_clear(&changes);
+	ce_group_free(group);
+}
+
+/* Checks that two lists of days together are the days of one. */
+static void
+test_join_days(
+	const struct test_hits *all,
+	const struct test_hits *first,
+	const struct test_hits *second)
+{
+	size_t at;
+	size_t i;
+	unsigned wanted;
+	unsigned found;
+
+	CHECK(first->count + second->count == all->count);
+
+	/* Each day appears as often in the two as in the one. */
+	for (at = 0; at < all->count; at++) {
+		wanted = 0;
+		for (i = 0; i < all->count; i++) {
+			if (strcmp(all->name[i], all->name[at]) == 0)
+				wanted++;
+		}
+		found = 0;
+		for (i = 0; i < first->count; i++) {
+			if (strcmp(first->name[i], all->name[at]) == 0)
+				found++;
+		}
+		for (i = 0; i < second->count; i++) {
+			if (strcmp(second->name[i], all->name[at]) == 0)
+				found++;
+		}
+		CHECK(found == wanted);
+	}
+}
+
+/* A creation whose days cannot be read does not fit. */
+static void
+test_days_broken(void)
+{
+	static const char *const patches[] = {
+		CREATE_D(RULE_D, "\"dates\":\"20270128T100000\""),
+		CREATE_D(RULE_D, "\"dates\":[\"x\"]"),
+		CREATE_D(RULE_D, "\"dates\":[5]"),
+		CREATE_D(RULE_D, "\"dates\":[\"20270128\"]"),
+		CREATE_D(RULE_D, "\"gone\":[\"20270202\"]"),
+		CREATE_D("", "\"gone\":[\"20270202T100000\"]"),
+		CREATE_D("", "\"dates\":[\"20270128T100000\"]")
+	};
+	struct ce_group *shown;
+	struct ol_change change;
+	struct ol_change *list[1];
+	struct test_hits hits;
+	char *many;
+	size_t length;
+	unsigned marks;
+	size_t at;
+
+	list[0] = &change;
+	for (at = 0; at < sizeof(patches) / sizeof(patches[0]); at++) {
+		memset(&change, 0, sizeof(change));
+		change.op = CE_OP_CREATE;
+		CHECK(ol_json_parse(patches[at], strlen(patches[at]), &change.patch) == 0);
+		shown = test_lay(NULL, list, 1, &marks);
+		CHECK(shown == NULL);
+		CHECK(marks == CE_WAITING);
+		ce_group_free(shown);
+		mj_free(change.patch);
+	}
+
+	/* The same creation with days that can be read is shown with them. */
+	memset(&change, 0, sizeof(change));
+	change.op = CE_OP_CREATE;
+	many = CREATE_D(RULE_D, "\"dates\":[\"20270128T100000\"],\"gone\":[\"20270202T100000\"]");
+	CHECK(ol_json_parse(many, strlen(many), &change.patch) == 0);
+	shown = test_lay(NULL, list, 1, &marks);
+	test_list(shown, &hits);
+	CHECK(hits.count == 6);
+	ce_group_free(shown);
+	mj_free(change.patch);
+
+	/* More days than a series holds. */
+	many = malloc(sizeof(CREATE_D(RULE_D, "\"dates\":[]")) + 5001 * 19);
+	CHECK(many != NULL);
+	if (many == NULL)
+		return;
+	strcpy(many, CREATE_D(RULE_D, "\"dates\":["));
+	length = strlen(many) - 2;
+	for (at = 0; at < 5001; at++) {
+		memcpy(many + length, "\"20270128T100000\",", 18);
+		length += 18;
+	}
+	strcpy(many + length - 1, "]}}");
+	memset(&change, 0, sizeof(change));
+	change.op = CE_OP_CREATE;
+	CHECK(ol_json_parse(many, strlen(many), &change.patch) == 0);
+	shown = test_lay(NULL, list, 1, &marks);
+	CHECK(shown == NULL);
+	ce_group_free(shown);
+	mj_free(change.patch);
+	free(many);
 }

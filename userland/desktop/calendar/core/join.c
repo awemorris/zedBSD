@@ -12,8 +12,10 @@
  * two changes of the same turn.  A removal and an answer are kept apart so
  * that a choice to tell the others, or not, stays with what it was made for,
  * and a change that waits for another or cuts a series is never joined, so
- * that the order that keeps turns from being lost stays.  The new patch is
- * built aside and put in only when all of it is made.
+ * that the order that keeps turns from being lost stays.  A creation with
+ * added or removed days takes no new time or rule: the days would be left
+ * where they were.  The new patch is built aside and put in only when all of
+ * it is made.
  */
 
 #include "userland/desktop/calendar/core/join.h"
@@ -47,6 +49,7 @@ static const char *const join_names[JOIN_FIELDS] = {
 };
 
 static int join_refused(const struct ol_change *earlier, const struct ol_change *later);
+static int join_days_refused(struct mj_value *earlier, struct mj_value *later);
 static int join_copy(const struct mj_value *from, struct mj_value **copy);
 static int join_attach_copy(struct mj_value *object, const char *key, const struct mj_value *from);
 static int join_creation(struct mj_value *earlier, struct mj_value *later, struct mj_value **patch);
@@ -116,6 +119,7 @@ join_refused(
 	const char *second;
 	struct mj_value *cut;
 	struct mj_value *part;
+	int refused;
 	int order;
 
 	/* Both must be there with a patch each. */
@@ -139,8 +143,10 @@ join_refused(
 		return 1;
 
 	/* Only three pairs of ops join. */
-	if (earlier->op == CE_OP_CREATE && later->op == CE_OP_CHANGE)
-		return 0;
+	if (earlier->op == CE_OP_CREATE && later->op == CE_OP_CHANGE) {
+		refused = join_days_refused(earlier->patch, later->patch);
+		return refused;
+	}
 	if (earlier->op == CE_OP_CHANGE && later->op == CE_OP_CHANGE)
 		return 0;
 	if (earlier->op != CE_OP_CHANGE_ONE || later->op != CE_OP_CHANGE_ONE)
@@ -155,6 +161,37 @@ join_refused(
 
 	/* Succeeded: refused unless the names are the same. */
 	return order != 0;
+}
+
+/* Tells whether a change would move the turns of a creation with days. */
+static int
+join_days_refused(
+	struct mj_value *earlier,
+	struct mj_value *later)
+{
+	struct mj_value *event;
+	struct mj_value *set;
+	struct mj_value *dates;
+	struct mj_value *gone;
+	struct mj_value *when;
+	struct mj_value *rules;
+
+	/* A patch of another shape is refused where it is put together. */
+	event = mj_get(earlier, "event");
+	set = mj_get(later, "set");
+	if (event == NULL || event->type != MJ_OBJECT || set == NULL || set->type != MJ_OBJECT)
+		return 0;
+
+	/* Without days of its own the creation takes any value. */
+	dates = mj_get(event, "dates");
+	gone = mj_get(event, "gone");
+	if (dates == NULL && gone == NULL)
+		return 0;
+	when = mj_get(set, "when");
+	rules = mj_get(set, "rules");
+
+	/* Succeeded: refused when the times or the rule would change. */
+	return when != NULL || rules != NULL;
 }
 
 /* Copies a value by writing and reading it. */

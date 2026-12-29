@@ -12,7 +12,8 @@
  * The series arithmetic is that of event.c: an operation is run on the series
  * as it is shown, and only the fields that came out different are written,
  * with the values they had before.  Added and removed days are not values of
- * a change; they stay with the series.
+ * a change; they stay with the series, and the new series of a parted one
+ * carries those from the cut on.
  */
 
 #include "userland/desktop/calendar/core/change.h"
@@ -59,6 +60,9 @@ static void change_series_side(const struct ce_group *group, struct change_side 
 static int change_field(const struct change_side *side, const char *field, struct mj_value **value);
 static int change_differ(const struct change_side *before, const struct change_side *after, unsigned fields, struct mj_value **set, struct mj_value **was);
 static int change_event_value(const struct change_side *side, struct mj_value **value);
+static int change_days_value(const struct ce_group *made, struct mj_value *event);
+static int change_days_attach(struct mj_value *event, const char *key, char (*names)[CE_NAME_ROOM], size_t count);
+static int change_day_order(const void *a, const void *b);
 static int change_patch_new(struct mj_value **patch);
 static int change_attach(struct mj_value *object, const char *key, struct mj_value *value);
 static int change_values_patch(const char *original, struct mj_value *set, struct mj_value *was, int tell, struct mj_value **patch);
@@ -471,6 +475,7 @@ ce_changes_clear(
 	for (at = 0; at < sizeof(changes->change) / sizeof(changes->change[0]); at++)
 		ol_change_clear(&changes->change[at]);
 	changes->count = 0;
+	changes->lost = 0;
 }
 
 /* Refuses a target that cannot be named, or a reach that is none of the three. */
@@ -785,6 +790,103 @@ change_event_value(
 
 	/* Succeeded: the caller owns the object. */
 	return 0;
+}
+
+/*
+ * Adds the added days of a series as "dates" and its removed days as "gone"
+ * to the event of a creation, each only when there are some.
+ */
+static int
+change_days_value(
+	const struct ce_group *made,
+	struct mj_value *event)
+{
+	char (*names)[CE_NAME_ROOM];
+	size_t at;
+	int error;
+
+	/* The added days are named by the clock of the series. */
+	if (made->date_count != 0) {
+		names = calloc(made->date_count, sizeof(*names));
+		if (names == NULL)
+			return ENOMEM;
+		error = 0;
+		for (at = 0; at < made->date_count && error == 0; at++)
+			error = ce_name_of(&made->dates[at], made->master->start.all_day, names[at]);
+		if (error == 0)
+			error = change_days_attach(event, "dates", names, made->date_count);
+		free(names);
+		if (error != 0)
+			return error;
+	}
+
+	/* The removed days are names already. */
+	if (made->gone_count != 0) {
+		names = calloc(made->gone_count, sizeof(*names));
+		if (names == NULL)
+			return ENOMEM;
+		memcpy(names, made->gone, made->gone_count * sizeof(*names));
+		error = change_days_attach(event, "gone", names, made->gone_count);
+		free(names);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the days are in the event. */
+	return 0;
+}
+
+/* Puts the names, in time order, into an object as an array. */
+static int
+change_days_attach(
+	struct mj_value *event,
+	const char *key,
+	char (*names)[CE_NAME_ROOM],
+	size_t count)
+{
+	struct mj_value *array;
+	struct mj_value *name;
+	size_t at;
+	int error;
+
+	/* Names of one kind sort by their letters as by their times. */
+	qsort(names, count, sizeof(*names), change_day_order);
+
+	/* Makes one string of each name. */
+	array = mj_new(MJ_ARRAY);
+	if (array == NULL)
+		return ENOMEM;
+	for (at = 0; at < count; at++) {
+		name = mj_new(MJ_STRING);
+		if (name == NULL) {
+			mj_free(array);
+			return ENOMEM;
+		}
+		name->text = strdup(names[at]);
+		mj_append(array, name);
+		if (name->text == NULL) {
+			mj_free(array);
+			return ENOMEM;
+		}
+	}
+	error = change_attach(event, key, array);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event owns the array. */
+	return 0;
+}
+
+/* Orders two names of days. */
+static int
+change_day_order(
+	const void *a,
+	const void *b)
+{
+	int order;
+
+	order = strcmp(a, b);
+	return order;
 }
 
 /* Makes a patch that holds only its version. */
@@ -1237,6 +1339,9 @@ change_edit_split(
 	if (error != 0)
 		return error;
 
+	/* The turns changed on their own are not carried to the new series. */
+	changes->lost = made->change_count;
+
 	/* Succeeded: both changes wait. */
 	return 0;
 }
@@ -1268,6 +1373,13 @@ change_split_create(
 	error = change_event_value(&side, &value);
 	if (error != 0)
 		return error;
+
+	/* Its added and removed days go with it. */
+	error = change_days_value(made, value);
+	if (error != 0) {
+		mj_free(value);
+		return error;
+	}
 	of = mj_new(MJ_OBJECT);
 	if (of == NULL) {
 		mj_free(value);

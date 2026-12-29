@@ -59,7 +59,21 @@
 /* The times of the turns of 5 and 19 January, as a change writes them. */
 #define WHEN_05 "{\"start\":" TOKYO_U("20270105T100000", "1799110800") ",\"end\":" TOKYO_U("20270105T110000", "1799114400") "}"
 #define WHEN_06 "{\"start\":" TOKYO_U("20270106T110000", "1799200800") ",\"end\":" TOKYO_U("20270106T120000", "1799204400") "}"
+#define WHEN_19_LATE "{\"start\":" TOKYO_U("20270119T110000", "1800324000") ",\"end\":" TOKYO_U("20270119T120000", "1800327600") "}"
 #define WHEN_19 "{\"start\":" TOKYO_U("20270119T100000", "1800320400") ",\"end\":" TOKYO_U("20270119T110000", "1800324000") "}"
+
+/* The weekly series with two added days and two removed days. */
+#define DAY_SERIES SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\",\"EXDATE;TZID=Asia/Tokyo:20270112T100000,20270202T100000\"," \
+	"\"RDATE;TZID=Asia/Tokyo:20270128T100000,20270114T100000\"]}"
+
+/* The same series of whole days. */
+#define DAY_SERIES_WHOLE "{\"v\":1,\"kind\":\"series\",\"id\":\"m\",\"uid\":\"u1\",\"title\":\"Standup\",\"can\":" CAN_ALL "," \
+	"\"start\":{\"t\":\"20270105\"},\"end\":{\"t\":\"20270106\"},\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270223\"," \
+	"\"EXDATE;VALUE=DATE:20270216,20270112,20270202\",\"RDATE;VALUE=DATE:20270211,20270128,20270114\"]}"
+
+/* A turn of the series changed on its own, at 15:00 of its day. */
+#define TURN_CHANGED(id, day) "{\"v\":1,\"kind\":\"change\",\"id\":\"" id "\",\"series\":\"" TEST_KEY "\",\"original\":\"" day "T100000\"," \
+	"\"title\":\"Late\",\"can\":" CAN_ALL ",\"start\":" TOKYO(day "T150000") ",\"end\":" TOKYO(day "T160000") "}"
 
 /* How many checks failed so far. */
 static int failures;
@@ -83,6 +97,8 @@ static void test_one(void);
 static void test_later(void);
 static void test_denied(void);
 static void test_dates(void);
+static void test_split_days(void);
+static void test_member(const struct ol_change *change, const char *name, const char *expected, int line);
 static void test_large(void);
 
 /* Runs every part and tells how many checks failed. */
@@ -98,6 +114,7 @@ main(void)
 	test_later();
 	test_denied();
 	test_dates();
+	test_split_days();
 	test_large();
 
 	if (failures != 0) {
@@ -612,6 +629,7 @@ test_later(void)
 	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
 	CHECK(error == 0);
 	CHECK(changes.count == 2);
+	CHECK(changes.lost == 0);
 	CHECK(changes.change[0].op == CE_OP_CREATE);
 	CHECK(changes.change[0].base == NULL);
 	CHECK(changes.change[0].after[0][0] == '\0');
@@ -846,6 +864,144 @@ test_dates(void)
 	ce_event_free(event);
 
 	ce_group_free(group);
+}
+
+/* Added and removed days after the cut go with the new series. */
+static void
+test_split_days(void)
+{
+	const char *texts[4];
+	struct ce_group *group;
+	struct ce_target target;
+	struct ce_changes changes;
+	struct ce_event *event;
+	struct ce_edit edit;
+	char expected[2048];
+	int error;
+
+	/* The days from 19 January on are carried; those before stay. */
+	group = test_series(DAY_SERIES);
+	target = test_target(group);
+	event = test_event(group, "20270119T100000", "20270119T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	edit.rule = NULL;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 2);
+	CHECK(changes.lost == 0);
+	snprintf(expected, sizeof(expected),
+		"{\"v\":1,\"stream\":\"" TEST_STREAM "\",\"event\":{\"title\":\"Sync\",\"place\":\"\",\"notes\":\"\","
+		"\"when\":" WHEN_19 ",\"rules\":[\"" WEEKLY_RULE "\"],\"alarms\":[],"
+		"\"dates\":[\"20270128T100000\"],\"gone\":[\"20270202T100000\"]},"
+		"\"from\":\"split\",\"of\":{\"key\":\"" TEST_KEY "\",\"original\":\"20270119T100000\"}}");
+	test_patch(&changes.change[0], expected, __LINE__);
+	ce_changes_clear(&changes);
+	CHECK(changes.lost == 0);
+	ce_event_free(event);
+
+	/* A move by an hour moves the carried days too. */
+	event = test_event(group, "20270119T110000", "20270119T120000");
+	edit.event = event;
+	edit.fields = CE_F_WHEN;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 2);
+	test_member(&changes.change[0], "when", WHEN_19_LATE, __LINE__);
+	test_member(&changes.change[0], "dates", "[\"20270128T110000\"]", __LINE__);
+	test_member(&changes.change[0], "gone", "[\"20270202T110000\"]", __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+	ce_group_free(group);
+
+	/* Whole days are named by their date. */
+	group = test_series(DAY_SERIES_WHOLE);
+	target = test_target(group);
+	event = NULL;
+	CHECK(ce_event_copy(group->master, &event) == 0);
+	if (event == NULL)
+		exit(1);
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	edit.fields = CE_F_TITLE;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 2);
+	test_member(&changes.change[0], "dates", "[\"20270128\",\"20270211\"]", __LINE__);
+	test_member(&changes.change[0], "gone", "[\"20270202\",\"20270216\"]", __LINE__);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+	ce_group_free(group);
+
+	/* Turns changed on their own after the cut are counted. */
+	texts[0] = SERIES;
+	texts[1] = TURN_CHANGED("c1", "20270112");
+	texts[2] = TURN_CHANGED("c2", "20270126");
+	texts[3] = TURN_CHANGED("c3", "20270209");
+	group = test_group(texts, 4);
+	target = test_target(group);
+	event = test_event(group, "20270119T100000", "20270119T110000");
+	CHECK(ce_event_text(&event->title, "Sync") == 0);
+	edit.event = event;
+	error = ce_change_edit(&target, CE_REACH_LATER, "20270119T100000", &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.count == 2);
+	CHECK(changes.lost == 2);
+	ce_changes_clear(&changes);
+	CHECK(changes.lost == 0);
+
+	/* No other operation loses a turn. */
+	error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.lost == 0);
+	ce_changes_clear(&changes);
+	error = ce_change_remove(&target, CE_REACH_LATER, "20270119T100000", 0, &changes);
+	CHECK(error == 0);
+	CHECK(changes.lost == 0);
+	ce_changes_clear(&changes);
+	ce_event_free(event);
+	ce_group_free(group);
+}
+
+/* Checks one member of the event a creation carries. */
+static void
+test_member(
+	const struct ol_change *change,
+	const char *name,
+	const char *expected,
+	int line)
+{
+	struct mj_value *wanted;
+	struct mj_value *event;
+	struct mj_value *got;
+	char *got_text;
+	char *wanted_text;
+	size_t length;
+	int same;
+
+	got = NULL;
+	event = NULL;
+	if (change->patch != NULL)
+		event = mj_get(change->patch, "event");
+	if (event != NULL)
+		got = mj_get(event, name);
+	if (got == NULL) {
+		test_check(0, line, "no member");
+		return;
+	}
+
+	/* Both texts come from the same writer, so only the values differ. */
+	wanted = test_json(expected);
+	got_text = NULL;
+	wanted_text = NULL;
+	CHECK(ol_json_write(got, &got_text, &length) == 0);
+	CHECK(ol_json_write(wanted, &wanted_text, &length) == 0);
+	same = got_text != NULL && wanted_text != NULL && strcmp(got_text, wanted_text) == 0;
+	test_check(same, line, expected);
+	free(got_text);
+	free(wanted_text);
+	mj_free(wanted);
 }
 
 /* Changes too large, and the base (C9). */
