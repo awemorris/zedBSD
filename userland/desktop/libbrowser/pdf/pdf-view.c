@@ -268,6 +268,9 @@ struct page_pdf {
 
 	/* The end of the rest the zoom needs before tiles are asked (0: none). */
 	uint64_t quiet_until;
+
+	/* 1: a password is wanted and its field has not been given the focus yet. */
+	int focus_wanted;
 };
 
 /* What the list's painting of the tiles works on. */
@@ -297,6 +300,9 @@ static void view_pinch_cancel(struct page_pdf *pdf);
 static double view_pinch_apart(const struct page_pdf *pdf);
 static void view_tap(struct page_pdf *pdf, double x, double y);
 static void view_tiles_ask(struct page_pdf *pdf);
+static void view_password_send(struct page_pdf *pdf, struct dom_document *document);
+static void view_password_clear(struct dom_document *document);
+static size_t view_password_utf8(const uint16_t *units, size_t count, char *out, size_t room);
 static void view_place_keep(struct page_pdf *pdf, struct dom_document *document, struct view_place *place);
 static double view_content_width(const struct page_pdf *pdf);
 static double view_box_width(const struct page_pdf *pdf);
@@ -582,7 +588,33 @@ pdf_view_activate(
 		view_zoom(pdf, mode, 0.0);
 	} else if (element == view_element(document, "pdf-page")) {
 		view_go(pdf, element);
+	} else if (element == view_element(document, "pdf-open") || element == view_element(document, "pdf-password")) {
+		view_password_send(pdf, document);
 	}
+}
+
+/*
+ * Gives the password field of a viewer of the page's own document that asks
+ * for one and has not been given the focus yet, or NULL.
+ */
+struct dom_element *
+pdf_view_focus_take(
+	struct page_pdf *first)
+{
+	struct page_pdf *pdf;
+	struct dom_element *field;
+
+	/* A frame's viewer does not take the focus from the page around it. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (!pdf->focus_wanted || pdf->window->frame != NULL || pdf->window->document == NULL || pdf->window->document->pdf != pdf)
+			continue;
+		pdf->focus_wanted = 0;
+		field = view_element(pdf->window->document, "pdf-password");
+		return field;
+	}
+
+	/* None wants it. */
+	return NULL;
 }
 
 /*
@@ -828,6 +860,10 @@ pdf_view_suspend(
 	for (pdf = first; pdf != NULL; pdf = pdf->next) {
 		wb_pdf_tiles_hide(pdf->tiles);
 		wb_pdf_client_suspend(pdf->client);
+
+		/* A password typed and not sent is not kept with the page put away. */
+		if (pdf->window->document != NULL && pdf->window->document->pdf == pdf)
+			view_password_clear(pdf->window->document);
 
 		/* Fingers on a page put away never lift on it. */
 		memset(pdf->fingers, 0, sizeof(pdf->fingers));
@@ -1652,6 +1688,128 @@ view_tap(
 		view_zoom_point(pdf, VIEW_MODE_WIDTH, 0.0, x, y);
 }
 
+/*
+ * Takes the password typed, gives it to the reader and empties the field; the
+ * copies made of it here are wiped.  An empty field sends nothing.
+ */
+static void
+view_password_send(
+	struct page_pdf *pdf,
+	struct dom_document *document)
+{
+	char secret[WB_PDF_PASSWORD_MAX + 1U];
+	struct dom_element *field;
+	struct wb_units value;
+	volatile unsigned char *at;
+	size_t length;
+	size_t index;
+	int error;
+
+	/* Only while a password is wanted. */
+	field = view_element(document, "pdf-password");
+	if (field == NULL || pdf->client == NULL || pdf->state != WB_PDF_STATE_LOCKED)
+		return;
+
+	/* The value as UTF-8, cut at the length a PDF uses. */
+	wb_units_init(&value);
+	error = dom_control_value(field, &value);
+	length = 0U;
+	if (error == 0)
+		length = view_password_utf8(value.data, value.length, secret, WB_PDF_PASSWORD_MAX);
+	secret[length] = '\0';
+
+	/* To the reader, which wipes its own copies. */
+	if (length != 0U) {
+		(void)wb_pdf_client_password(pdf->client, secret);
+		view_password_clear(document);
+	}
+
+	/* The copies here, through pointers that say each write matters. */
+	at = (volatile unsigned char *)secret;
+	for (index = 0U; index < sizeof(secret); index++)
+		at[index] = 0U;
+	at = (volatile unsigned char *)value.data;
+	for (index = 0U; index < value.length * sizeof(*value.data); index++)
+		at[index] = 0U;
+	wb_units_release(&value);
+}
+
+/* Empties the password field. */
+static void
+view_password_clear(
+	struct dom_document *document)
+{
+	static const uint16_t nothing[1] = { 0 };
+	struct dom_element *field;
+	int error;
+
+	/* The field, when the viewer has it. */
+	field = view_element(document, "pdf-password");
+	if (field == NULL)
+		return;
+	error = dom_control_set_value(field, nothing, 0U);
+	if (error == 0)
+		dom_note_change(&field->node, DOM_CHANGE_STATE, NULL, NULL);
+}
+
+/* Writes UTF-16 units as UTF-8 into room bytes, the rest cut off; returns the bytes written. */
+static size_t
+view_password_utf8(
+	const uint16_t *units,
+	size_t count,
+	char *out,
+	size_t room)
+{
+	unsigned char bytes[4];
+	uint32_t point;
+	size_t length;
+	size_t size;
+	size_t index;
+	size_t at;
+
+	/* One code point at a time, a lone surrogate as the replacement character. */
+	length = 0U;
+	for (index = 0U; index < count && length < room; index++) {
+		point = units[index];
+		if (point >= 0xd800U && point <= 0xdfffU) {
+			if (point <= 0xdbffU && index + 1U < count && units[index + 1U] >= 0xdc00U && units[index + 1U] <= 0xdfffU) {
+				point = 0x10000U + ((point - 0xd800U) << 10) + (units[index + 1U] - 0xdc00U);
+				index++;
+			} else {
+				point = 0xfffdU;
+			}
+		}
+
+		/* Its bytes. */
+		if (point < 0x80U) {
+			bytes[0] = (unsigned char)point;
+			size = 1U;
+		} else if (point < 0x800U) {
+			bytes[0] = (unsigned char)(0xc0U | (point >> 6));
+			bytes[1] = (unsigned char)(0x80U | (point & 0x3fU));
+			size = 2U;
+		} else if (point < 0x10000U) {
+			bytes[0] = (unsigned char)(0xe0U | (point >> 12));
+			bytes[1] = (unsigned char)(0x80U | ((point >> 6) & 0x3fU));
+			bytes[2] = (unsigned char)(0x80U | (point & 0x3fU));
+			size = 3U;
+		} else {
+			bytes[0] = (unsigned char)(0xf0U | (point >> 18));
+			bytes[1] = (unsigned char)(0x80U | ((point >> 12) & 0x3fU));
+			bytes[2] = (unsigned char)(0x80U | ((point >> 6) & 0x3fU));
+			bytes[3] = (unsigned char)(0x80U | (point & 0x3fU));
+			size = 4U;
+		}
+
+		/* As many as fit: a PDF counts the password's first bytes. */
+		for (at = 0U; at < size && length < room; at++)
+			out[length++] = (char)bytes[at];
+	}
+
+	/* Succeeded: the length. */
+	return length;
+}
+
 /* Asks the tiles the screen shows, once the zoom has rested; with all of them there, the ones of the scale before are done with. */
 static void
 view_tiles_ask(
@@ -1882,6 +2040,8 @@ view_state(
 	pdf->state = answer->state;
 	pdf->failure = answer->failure;
 	pdf->password_wrong = answer->password_wrong;
+	if (answer->state == WB_PDF_STATE_LOCKED)
+		pdf->focus_wanted = 1;
 	if (answer->state != WB_PDF_STATE_OPEN)
 		return;
 

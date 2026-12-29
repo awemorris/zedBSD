@@ -1361,6 +1361,7 @@ void
 page_pdf_frame(
 	struct page *page)
 {
+	struct dom_element *field;
 	uint64_t began;
 	int repaint;
 	int resized;
@@ -1380,6 +1381,13 @@ page_pdf_frame(
 	resized = pdf_view_resized(page->pdfs);
 	if (resized)
 		page_wake(page);
+
+	/* A password wanted: its field has the focus, so that it is typed at once. */
+	field = pdf_view_focus_take(page->pdfs);
+	if (field != NULL) {
+		(void)page_focus_control(page, field);
+		page_wake(page);
+	}
 
 	/* A tile still waiting for its frame asks for the next one, once the last shows. */
 	waiting = pdf_view_waiting(page->pdfs);

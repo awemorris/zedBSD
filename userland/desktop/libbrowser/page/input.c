@@ -1477,6 +1477,21 @@ page_focus_field(
 }
 
 /*
+ * Moves the focus to a control of the page, with its ring.
+ */
+int
+page_focus_control(
+	struct page *page,
+	struct dom_element *element)
+{
+	int error;
+
+	/* As a script's focus() would, shown. */
+	error = input_set_focus(page, element, 1);
+	return error;
+}
+
+/*
  * Tells the page whether its view has its program's focus: the focused
  * element gets blur and focusout when it goes (change first, when the user
  * edited it), and then the window of the document that has the page's focus

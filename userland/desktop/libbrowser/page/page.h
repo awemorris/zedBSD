@@ -2364,6 +2364,7 @@ int page_close_key(struct page *page, const char *key, unsigned modifiers, int *
 int page_focus_move(struct page *page, int backward, int *left);
 int page_focus_any(struct page *page);
 int page_focus_field(struct page *page, const char *token);
+int page_focus_control(struct page *page, struct dom_element *element);
 int page_window_focus(struct page *page, int focused);
 
 /* What the keys type in kana input (BROWSER_TEXT_MODE_KANA), and telling the page of it. */
