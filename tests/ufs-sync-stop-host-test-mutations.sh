@@ -34,9 +34,11 @@ mkdir -p "$COPY/src/kern/fs" "$COPY/src/kern/vfs"
 cp "$ROOT/$U" "$COPY/$U"
 cp "$ROOT/$V" "$COPY/$V"
 
-# run_test NAME: runs the whole test against the copies; its status is the test's.
+# run_test NAME [SCENARIOS]: runs the test against the copies; its status is the test's.
 run_test() {
-	UFS=$COPY/$U MOUNT=$COPY/$V sh "$ROOT/tests/ufs-sync-stop-host-test.sh" "$WORK/$1" >"$WORK/$1.log" 2>&1
+	name=$1
+	shift
+	SCENARIOS="$*" UFS=$COPY/$U MOUNT=$COPY/$V sh "$ROOT/tests/ufs-sync-stop-host-test.sh" "$WORK/$name" >"$WORK/$name.log" 2>&1
 }
 
 # mutate ID FILE PERL-EXPRESSION SCENARIO...: applies the expression to the
@@ -55,7 +57,7 @@ mutate() {
 		cp "$ROOT/$file" "$COPY/$file"
 		return
 	fi
-	run_test "$id"
+	run_test "$id" "$@"
 	missed=""
 	for name in "$@"; do
 		grep -q "^$name: FAIL" "$WORK/$id.log" || missed="$missed $name"
@@ -143,6 +145,70 @@ mutate map-allocate-not-a-write $U 's/\(how == INODE_DATA_ALLOCATE \|\|\n\t     
 # A volume that takes no write refuses a read of its maps as well.
 mutate map-read-refused $U 's/if \(!ms->writable &&\n\t    \(how == INODE_DATA_ALLOCATE \|\|\n\t     how == INODE_DATA_ALLOCATE_WRITEBACK \|\|\n\t     how == INODE_DATA_WRITEBACK\)\)/if (!ms->writable)/' \
     discarded
+
+# Commits short of memory stop the volume after 120 seconds again.
+mutate short-stop-120s $U 's/(\t\/\* Says now and then that the commits still wait\. \*\/\n)/$1\tif (now + 1U - j3->short_since >= kern_ms_to_ticks(120000U))\n\t\tstop_writing(mountp, reason, error);\n/' \
+    short-long short-payload short-seal short-home
+# Commits short of memory never log periodic wait lines.
+mutate short-no-log $U 's/if \(now - j3->short_logged >= kern_ms_to_ticks\(J3_SHORT_LOG_MS\)\)/if (0 \&\& now - j3->short_logged >= kern_ms_to_ticks(J3_SHORT_LOG_MS))/' \
+    short-long short-payload short-seal short-home
+# A failure other than ENOMEM does not stop the volume either.
+mutate short-no-stop-other $U 's/if \(error != ENOMEM\) \{\n\t\tstop_writing\(mountp, reason, error\);/if (error != ENOMEM \&\& error != EIO) {\n\t\tstop_writing(mountp, reason, error);/' \
+    short-then-eio
+# An ordinary begin ignores the 2-second memory-shortage bound.
+mutate short-no-2s-bound $U 's/if \(clock_ticks\(\) - origin >= kern_ms_to_ticks\(bound\)\)\n\t\treturn ENOMEM;/if (0 \&\& clock_ticks() - origin >= kern_ms_to_ticks(bound))\n\t\treturn ENOMEM;/' \
+    short-retry-gap short-writeback short-truncate
+# Retry gap stays flat instead of backing off.
+mutate short-no-backoff $U 's/\t\t\tretry_ms \*= 2U;/\t\t\tretry_ms = J3_ROOM_RETRY_MS;/' \
+    short-retry-gap
+# A page write-back allocation waits like an ordinary begin.
+mutate short-no-writeback-noshort $U 's/if \(\(flags & J3_BEGIN_NOSHORT\) != 0\)\n\t\treturn ENOMEM;/if (0 \&\& (flags \& J3_BEGIN_NOSHORT) != 0)\n\t\treturn ENOMEM;/' \
+    short-writeback short-queue
+# A killed thread keeps waiting through a shortage.
+mutate short-no-kill-exit $U 's/if \(signal_fatal_pending\(curthread\) != SIGNAL_FATAL_NONE\)\n\t\treturn ENOMEM;/if (0 \&\& signal_fatal_pending(curthread) != SIGNAL_FATAL_NONE)\n\t\treturn ENOMEM;/' \
+    short-truncate-kill
+# The steps of one truncate do not share its ten-second budget.
+mutate short-no-truncate-total $U 's/\t\top->shortage_left -= slept;/\t\t(void)slept;/' \
+    short-truncate-total
+# An unlink waiting on the reclaim worker ignores the ten-second bound.
+mutate short-no-backpressure-bound $U 's/if \(clock_ticks\(\) - origin >= kern_ms_to_ticks\(J3_RECLAIM_SHORT_MS\)\)\n\t\treturn ENOMEM;/if (0 \&\& clock_ticks() - origin >= kern_ms_to_ticks(J3_RECLAIM_SHORT_MS))\n\t\treturn ENOMEM;/' \
+    short-backpressure short-unmount
+
+# Unwritten-block checks disabled.
+mutate unwritten-no-map $U 's/(ufs_unwritten_map\([\s\S]*?\{\n\tstruct ufs_j3 \*j3;\n\tuint32_t map;\n)/${1}\t(void)ms; (void)ino; (void)fragment; (void)j3; (void)map; return 0;\n/' \
+    unwritten-read unwritten-write unwritten-truncate unwritten-reload unwritten-seal-fail
+mutate unwritten-no-find $U 's/(ufs_unwritten_find\([\s\S]*?\{\n\tstruct ufs_j3 \*j3;\n\tuint64_t found;\n)/${1}\t(void)ms; (void)ino; (void)fragment; (void)limit; (void)j3; (void)found; return 0;\n/' \
+    unwritten-read unwritten-readahead
+mutate unwritten-always-lock $U 's/if \(!__atomic_load_n\(&j3->ordered_pages, __ATOMIC_ACQUIRE\)\)\n\t\treturn 0;/if (0 \&\& !__atomic_load_n(\&j3->ordered_pages, __ATOMIC_ACQUIRE))\n\t\treturn 0;/' \
+    unwritten-fast
+
+# Unmount ordering, last-commit discard, and undo checks.
+mutate close-old-order $U 's/if \(!stopped\) \{\n(\t\t\t\terror = j3_record_applied)/if (!stopped \&\& 0) {\n$1/ or die "no match\n"; s/if \(record && error != 0\)\n\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/ or die "no match\n"' \
+    short-close-replay
+mutate close-no-stop $U 's/if \(record && error != 0\)\n\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/' \
+    short-close-replay
+mutate close-skips-late $U 's/j3->sequence == sequence &&\n\t    !j3_commit_pending\(j3\)\)\n/(j3->sequence == sequence || 1))\n/' \
+    short-close-replay
+mutate close-nomem-writes $U 's/stop_writing\(mountp, "the journal.s last commit failed", error\);/;/ or die "no match\n"; s/if \(record && error != 0\)\n\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/ or die "no match\n"' \
+    unwritten-close-nomem
+mutate close-waits-worker $U 's/(\t\terror = j3_reclaim_shortage\(j3, start\);\n\t\tif \(error != 0\)\n\t\t\tbreak;\n\t\tj3_gate_sleep\(j3, &j3->reclaim_idle, 0\);\n\t\}\n\n\tmutex_unlock\(&j3->lock\);\n\n\t\/\* Reports why the queue did not empty)/\t\t(void)start;\n\t\tj3_gate_sleep(j3, &j3->reclaim_idle, 0);\n\t}\n\n\tmutex_unlock(&j3->lock);\n\n\t\/* Reports why the queue did not empty/' \
+    short-unmount
+mutate close-no-discard $U 's/\t\t\tif \(j3_discard\(mountp, ms\) != 0\) \{\n\t\t\t\tbuf_reserve_leave\(&use\);\n\t\t\t\treturn error;\n\t\t\t\}\n/\t\t\tj3->read_poisoned = 1;\n/' \
+    close-fail-remount close-fail-busy
+mutate close-busy-down $U 's/if \(j3_discard\(mountp, ms\) != 0\) \{\n\t\t\t\tbuf_reserve_leave\(&use\);\n\t\t\t\treturn error;\n\t\t\t\}/(void)j3_discard(mountp, ms);/' \
+    close-fail-busy
+mutate record-no-stop $U 's/if \(error != ENOMEM\)\n\t\t\tstop_writing\(mountp, "the journal could not be recorded as applied", error\);/;/' \
+    record-applied-eio
+mutate hook-fail-commits $U 's/(error = buf_flusher_hook\(j3_hook, ms, 1\);\n\tif \(error != 0\) \{\n\t\t\(void\)j3_close\(mountp, ms, )0\)/${1}1)/' \
+    open-hook-fail
+mutate append-size-kept $U 's/\tinode->i_size = old_size;\n(\n\t\/\* Zeroes)/$1/' \
+    short-append-read
+mutate append-tail-kept $U 's/if \(grows && scratch != NULL && j3_writable\(ms\)\) \{/if (grows \&\& 0 \&\& scratch != NULL \&\& j3_writable(ms)) {/' \
+    short-append-read
+mutate allocate-size-kept $U 's/\t\tinode->i_size = before;\n(\t\tif \(published\))/$1/' \
+    short-allocate-size
+mutate rename-undo-ignored $U 's/if \(restored != 0\)\n\t\t\tstop_writing\(old_directory->i_mount, "a failed rename could not be undone", restored\);/(void)restored;/' \
+    rename-undo
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

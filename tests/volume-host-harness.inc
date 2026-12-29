@@ -222,6 +222,9 @@ static unsigned stopped_syncs_said;
 /* How many lines said that commits have waited for memory, and that one went through again. */
 static unsigned short_said;
 static unsigned short_over_said;
+static unsigned payload_short_said;
+static unsigned seal_short_said;
+static unsigned home_short_said;
 /* How many lines said that the reclaim worker left an inode for the next mount. */
 static unsigned given_up_said;
 static unsigned readonly_syncs_said;
@@ -1353,6 +1356,19 @@ kern_logf(
 		writing_through_said++;
 
 	/* Counts the lines about a want of memory. */
+	if (strstr(format, "for want of memory") != NULL) {
+		char line[256];
+
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(line, sizeof(line), format, arguments);
+		__builtin_va_end(arguments);
+		if (strstr(line, "a j3 transaction could not be committed") != NULL)
+			payload_short_said++;
+		if (strstr(line, "a j3 commit did not complete") != NULL)
+			seal_short_said++;
+		if (strstr(line, "a j3 home block could not be written") != NULL)
+			home_short_said++;
+	}
 	if (strstr(format, "commits have waited") != NULL)
 		short_said++;
 	if (strstr(format, "went through again after memory ran short") != NULL) {
