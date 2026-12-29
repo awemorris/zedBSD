@@ -472,6 +472,7 @@ static int computed_border_image(const struct css_style *style, int property, st
 static int computed_length_same(const struct css_length *one, const struct css_length *other);
 static int computed_intrinsic(const struct css_style *style, int axis, struct wb_units *out);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
+static int computed_cross_fade(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
 static int computed_gradient_length(const struct css_gradient_length *length, struct wb_units *out);
 static int computed_gradient_middle(const struct css_gradient *gradient);
@@ -7882,6 +7883,12 @@ computed_gradient(
 	int written;
 	int error;
 
+	/* A cross-fade of two gradients is written as its function. */
+	if (gradient->kind == CSS_GRADIENT_CROSS_FADE) {
+		error = computed_cross_fade(gradient, out);
+		return error;
+	}
+
 	/* The function's name, preserving the -webkit- prefix on legacy gradients. */
 	if (gradient->kind < 0 || gradient->kind > 2)
 		return EINVAL;
@@ -7929,6 +7936,39 @@ computed_gradient(
 	/* Succeeded: the function is closed. */
 	error = computed_ascii(")", out);
 	return error;
+}
+
+/* Writes a cross-fade of two gradients: -webkit-cross-fade(), the two and the second's share. */
+static int
+computed_cross_fade(
+	const struct css_gradient *gradient,
+	struct wb_units *out)
+{
+	char share[32];
+	int error;
+
+	/* The two gradients. */
+	error = computed_ascii("-webkit-cross-fade(", out);
+	if (error != 0)
+		return error;
+	error = computed_gradient(gradient->fade_from, out);
+	if (error != 0)
+		return error;
+	error = computed_ascii(", ", out);
+	if (error != 0)
+		return error;
+	error = computed_gradient(gradient->fade_to, out);
+	if (error != 0)
+		return error;
+
+	/* The share and the end. */
+	snprintf(share, sizeof(share), ", %.6g)", (double)gradient->fade_share);
+	error = computed_ascii(share, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the function is written. */
+	return 0;
 }
 
 /* Writes a gradient's first argument, its direction, shape and size, or rotation and center; nothing when all are the defaults. */
