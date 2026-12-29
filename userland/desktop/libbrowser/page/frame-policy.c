@@ -496,7 +496,7 @@ page_policy_opener(
 	int same;
 	int differ;
 
-	/* A response that cannot be trusted, or that has no header, sets none. */
+	/* A response that is not from a secure context, or has no header, sets none. */
 	if (!secure || headers == NULL || headers_length == 0)
 		return PAGE_OPENER_NONE;
 
