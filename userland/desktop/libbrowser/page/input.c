@@ -4350,6 +4350,10 @@ input_move_focus(
 	page->focus_generation++;
 	page->document->compose_session++;
 
+	/* Closes any open undo step so edits after returning focus do not join earlier ones. */
+	if (old != NULL && old->control != NULL)
+		old->control->undo_open = 0;
+
 	/* What was typed at a select is not carried to the next one. */
 	page->select_typed_length = 0;
 
