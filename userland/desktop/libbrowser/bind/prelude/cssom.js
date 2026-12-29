@@ -100,6 +100,8 @@
       variations: 1, palettes: 1
     };
 
+    // One CSS identifier, at lastIndex.
+    var RE_IDENT = /(?:--|-?(?:[A-Za-z_\u0080-\uffff]|\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F]))(?:[A-Za-z0-9_\u0080-\uffff-]|\\[0-9a-fA-F]{1,6}\s?|\\[^\n\r\f0-9a-fA-F])*/y;
     // The text of a string or of a url(), its escapes as they are written, as a string in double quotes.
     function quoteCssString(s) {
       var out = '"', i, c;
@@ -119,6 +121,23 @@
       end = skipString(s, 0);
       if (end !== s.length) return null;
       return STR_SLICE(s, 1, -1);
+    }
+    // The words of a family name in local() joined by single spaces; null when they are not identifiers, or are one
+    // CSS-wide keyword or default alone.
+    function localFamily(s) {
+      var words = [], i = 0, m;
+      while (i < s.length) {
+        RE_IDENT.lastIndex = i;
+        m = RE_EXEC(RE_IDENT, s);
+        if (!m) return null;
+        ARR_PUSH(words, m[0]);
+        i = RE_IDENT.lastIndex;
+        if (i < s.length && !RE_TEST(/\s/, s[i])) return null;
+        while (i < s.length && RE_TEST(/\s/, s[i])) i++;
+      }
+      if (words.length === 0) return null;
+      if (words.length === 1 && RE_TEST(/^(?:inherit|initial|unset|revert|revert-layer|default)$/i, words[0])) return null;
+      return ARR_JOIN(words, ' ');
     }
     function normalizeFontSrc(value) {
       var out = [], pos = 0, len = value.length, comma, part, p, m, isUrl, close, inner, u, fmt, tech, fStr, fLow, tParts, ti, tPos, tComma, tItem, tLow, seg;
@@ -145,7 +164,9 @@
           seg = 'url(' + quoteCssString(u) + ')';
         } else {
           u = parseQuotedOnly(inner);
-          seg = 'local(' + quoteCssString(u !== null ? u : inner) + ')';
+          if (u === null) u = localFamily(inner);
+          if (u === null) continue;
+          seg = 'local(' + quoteCssString(u) + ')';
         }
         p = close + 1;
         while (p < part.length && RE_TEST(/\s/, part[p])) p++;

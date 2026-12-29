@@ -11505,13 +11505,23 @@ values_border_image_component(
 	/* None is negative, and a larger one than a page can lay out is that largest (an infinite one too). */
 	memset(value, 0, sizeof(*value));
 	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
-		if (values_fixed_calc(tokens, count, &fixed) == 0 && fixed.type == VALUES_FIXED_NUMBER) {
+		if (values_fixed_calc(tokens, count, &fixed) == 0) {
 			number = fixed.value < 0.0 ? 0.0 : fixed.value;
 			if (!(number <= VALUES_BORDER_IMAGE_LARGEST))
 				number = VALUES_BORDER_IMAGE_LARGEST;
-			value->kind = CSS_VALUE_NUMBER;
-			value->number = (float)number;
-			return 0;
+			if (fixed.type == VALUES_FIXED_NUMBER) {
+				value->kind = CSS_VALUE_NUMBER;
+				value->number = (float)number;
+				return 0;
+			}
+
+			/* A slice's percentages add up to one. */
+			if (fixed.type == VALUES_FIXED_PERCENT && property == CSS_PROP_BORDER_IMAGE_SLICE) {
+				value->kind = CSS_VALUE_LENGTH;
+				value->unit = CSS_DUNIT_PERCENT;
+				value->number = (float)number;
+				return 0;
+			}
 		}
 		if (property != CSS_PROP_BORDER_IMAGE_SLICE && parse != NULL &&
 		    values_calc(parse, CSS_PROP_WIDTH, tokens, count, value) == 0) {
@@ -11746,11 +11756,14 @@ values_border_image_run(
 	int member;
 	int ignored;
 
-	/* Each component is one token of the part's kinds, or the run ends. */
+	/* Each component is one token of the part's kinds or a math function of one, or the run ends. */
 	for (index = first; index < components; index++) {
-		if (lengths[index] != 1)
-			break;
 		token = &tokens[starts[index]];
+		if (lengths[index] != 1) {
+			if (property == CSS_PROP_BORDER_IMAGE_REPEAT || token->type != CSS_TOKEN_FUNCTION || !css_is_math_function(token))
+				break;
+			continue;
+		}
 		member = 0;
 		if (property == CSS_PROP_BORDER_IMAGE_REPEAT) {
 			member = values_keyword(values_border_image_repeat, token, &ignored);

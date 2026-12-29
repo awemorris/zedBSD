@@ -10606,6 +10606,7 @@ cascade_presentational(
 	int row;
 	int row_group;
 	int col_group;
+	int column;
 	int font;
 	int img;
 	int input;
@@ -10639,6 +10640,7 @@ cascade_presentational(
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TBODY) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TFOOT);
 	col_group = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP);
+	column = col_group || dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COL);
 	font = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FONT);
 	img = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG);
 	input = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_INPUT);
@@ -10675,16 +10677,16 @@ cascade_presentational(
 		width_value = source_width;
 		height_value = source_height;
 	} else {
-		if (table || cell || dimension || hr || canvas)
+		if (table || cell || column || dimension || hr || canvas)
 			width_value = dom_attribute_ascii(element, "width");
 		if (table || cell || row || dimension || canvas)
 			height_value = dom_attribute_ascii(element, "height");
 	}
 
-	/* Width applies to tables, cells, thematic breaks and embedded content. */
+	/* Width applies to tables, columns, cells, thematic breaks and embedded content. */
 	wb_units_init(&units);
 	error = 0;
-	if ((table || cell || dimension || hr) && width_value != NULL)
+	if ((table || cell || column || dimension || hr) && width_value != NULL)
 		error = cascade_hint_length(&units, "width", width_value);
 
 	/* Height applies to tables, rows, cells and embedded content. */

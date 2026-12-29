@@ -5026,13 +5026,11 @@ list_border_image(
 	if (middle_height < 0.0f)
 		middle_height = 0.0f;
 
-	/* The width of each edge: auto is the slice's own size (the border's width for a gradient). */
+	/* The width of each edge: auto is the slice's own size. */
 	if (style_image->density > 0.0f)
 		zoom /= style_image->density;
 	for (side = 0; side < 4; side++) {
-		scale = (float)box->border[side];
-		if (style_image->gradient == NULL)
-			scale = (float)layout_from_px(slice[side] * zoom);
+		scale = (float)layout_from_px(slice[side] / (side == CSS_TOP || side == CSS_BOTTOM ? pixels_y : pixels_x) * zoom);
 		width[side] = list_border_image_length(&style_image->width[side], box->border[side],
 		    side == CSS_TOP || side == CSS_BOTTOM ? area_height : area_width, scale);
 	}
@@ -5092,7 +5090,10 @@ list_border_image(
 			    part.width, part.source_height * part.width / part.source_width, &tiles);
 	}
 
-	/* The middle, only with fill, scaled as the edges around it are (the top's and the left's, or the bottom's and the right's). */
+	/*
+	 * The middle, only with fill, scaled as the edges around it are (the top's and the left's, or the bottom's and
+	 * the right's); without such an edge it keeps its own size.
+	 */
 	if (style_image->fill != 0 && middle_width > 0.0f && middle_height > 0.0f) {
 		part.x = area_x + width[CSS_LEFT];
 		part.y = area_y + width[CSS_TOP];
@@ -5102,12 +5103,12 @@ list_border_image(
 		part.source_y = slice[CSS_TOP];
 		part.source_width = middle_width;
 		part.source_height = middle_height;
-		scale_x = part.width;
+		scale_x = (float)layout_from_px(middle_width / pixels_x * zoom);
 		if (slice[CSS_TOP] > 0.0f && width[CSS_TOP] > 0.0f)
 			scale_x = middle_width * width[CSS_TOP] / slice[CSS_TOP];
 		else if (slice[CSS_BOTTOM] > 0.0f && width[CSS_BOTTOM] > 0.0f)
 			scale_x = middle_width * width[CSS_BOTTOM] / slice[CSS_BOTTOM];
-		scale_y = part.height;
+		scale_y = (float)layout_from_px(middle_height / pixels_y * zoom);
 		if (slice[CSS_LEFT] > 0.0f && width[CSS_LEFT] > 0.0f)
 			scale_y = middle_height * width[CSS_LEFT] / slice[CSS_LEFT];
 		else if (slice[CSS_RIGHT] > 0.0f && width[CSS_RIGHT] > 0.0f)
