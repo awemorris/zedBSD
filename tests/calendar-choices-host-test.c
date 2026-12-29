@@ -182,7 +182,7 @@ test_fresh(
 {
 	struct cal_choices *choices;
 	struct stat status;
-	char path[1024];
+	char path[1200];
 	char directory[1024];
 	const char *first;
 	uint32_t color;
