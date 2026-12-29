@@ -192,6 +192,8 @@ static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
+static int prelude_report_as_document(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_custom_parse_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_brand_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2764,6 +2766,56 @@ prelude_rect_list(
 	filled = 0U;
 	free(rects);
 	return status;
+}
+
+/*
+ * reportAsDocument(error): reports an error the browser found while it read the document (a custom element constructor's
+ * wrong result), as one of the document's own, with the message shown.
+ */
+static int
+prelude_report_as_document(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	/* The parser keeps no place for the element, so the document's first one is given. */
+	bind_report_exception_at(window, js_argument(args, count, 0), 1U, 1U);
+
+	/* Succeeded: the error was reported. */
+	return 0;
+}
+
+/* setCustomParseHook(function): the function the page's parser calls to build a custom element (bind_custom_parsed). */
+static int
+prelude_set_custom_parse_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a function can build elements. */
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setCustomParseHook: parameter 1 is not a function.");
+
+	/* Succeeded: the window keeps it (its trace marks it). */
+	window = bind_window_of(realm);
+	window->custom_parse_hook = vm_value_as_cell(hook);
+	return 0;
 }
 
 /* setHyperlinkFollower(function): the function bind_follow_hyperlink calls with a clicked link. */
@@ -15491,6 +15543,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCustomState", 3, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "reportAsDocument", 1, prelude_report_as_document, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "reportAsDocument", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setCustomParseHook", 1, prelude_set_custom_parse_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "setCustomParseHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setCustomStates", 2, prelude_set_custom_states, NULL, &function);
 	if (status == 0)

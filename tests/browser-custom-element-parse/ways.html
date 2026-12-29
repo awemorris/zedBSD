@@ -1,0 +1,8 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>ways</title><script src="lib.js"></script><script>life('x-a'); life('x-b');</script></head><body><div id="d"></div><script>
+d.innerHTML = '<x-a id="i1" a="1">t<x-b id="i2"></x-b></x-a>'; flush('innerHTML');
+var o = document.createElement('div'); o.innerHTML = '<x-a id="o1" a="1">t</x-a>'; flush('innerHTML, not in the document');
+document.write('<x-a id="w1" a="1">t<x-b id="w2"></x-b></x-a>'); flush('write'); out('written', document.getElementById('w1').hello());
+document.write('<x-a id="w3" a="1'); flush('half'); document.write('">t'); flush('other half'); document.write('</x-a>'); flush('closed');
+document.write('<x-b id="w4"></x-b><script>flush("script in a write"); say("in the script");<\/script><x-b id="w5"></x-b>'); flush('write with a script');
+var p = new DOMParser().parseFromString('<x-a id="p1" a="1"></x-a>', 'text/html'); flush('DOMParser'); out('DOMParser', p.body.firstChild.constructor.name);
+</script><script>flush('next script');</script><iframe id="f" srcdoc="&lt;script&gt;var log = parent.log, say = parent.say; customElements.define('x-f', class extends HTMLElement { constructor() { super(); parent.say('new x-f ' + this.attributes.length); } connectedCallback() { parent.say('in x-f ' + this.childNodes.length); } }); &lt;/script&gt;&lt;x-f id=q&gt;t&lt;/x-f&gt;&lt;script&gt;parent.say('its script ' + (document.getElementById('q').constructor !== HTMLElement)); &lt;/script&gt;" onload="flush('frame'); out('end', '')"></iframe></body></html>
