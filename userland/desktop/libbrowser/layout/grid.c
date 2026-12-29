@@ -1197,8 +1197,10 @@ grid_layout(
 			    child->padding[CSS_LEFT] + child->width + child->padding[CSS_RIGHT] +
 			    child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
 			free_width = grid_clamp_unit((int64_t)area_width - outer_width);
+			if (auto_right)
+				free_width /= 2;
 			if (free_width > 0 && auto_left)
-				child->x = grid_clamp_unit((int64_t)child->x + (auto_right ? free_width / 2 : free_width));
+				child->x = grid_clamp_unit((int64_t)child->x + free_width);
 		} else if (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 		    (child->style->width.unit != CSS_UNIT_AUTO ||
 		    ((child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB || child->grid_orthogonal) &&
