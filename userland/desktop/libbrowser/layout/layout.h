@@ -950,6 +950,13 @@ struct layout_box {
 	 */
 	struct css_style *physical_style;
 	int logical_root;
+	/*
+	 * Set on a horizontal item of a vertical flex or grid container while the container is laid out in its logical
+	 * coordinates: the item's style is the one of a vertical item seen from there (its physical style is kept), and the
+	 * mode of those coordinates (LAYOUT_SIDEWAYS_LR included).
+	 */
+	int turned;
+	int turned_mode;
 	/* Set while a flex container lays the item out: its main size is not definite for its children's percentages. */
 	int height_indefinite;
 	/* Set while a column measures its width with a picture at the picture's own height: the picture's height limits count, which its flex container applies otherwise. */
@@ -1615,6 +1622,7 @@ void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_compressible(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+int layout_replaced_sideways(const struct layout_box *box);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);

@@ -135,6 +135,7 @@ static layout_unit flex_divide_nearest(layout_unit numerator, layout_unit denomi
 static int flex_relay_column(struct layout_tree *tree, struct layout_box *box, struct flex_item *items, size_t count, layout_unit line_cross);
 static int flex_relay_column_item(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, layout_unit line_cross);
 static void flex_static_positions(struct layout_box *box, int row, layout_unit content_height);
+static int flex_item_self_start(const struct layout_box *box, const struct layout_box *child, int row);
 static void flex_place_line(struct layout_box *box, struct flex_item *items, size_t count, int row, int natural, layout_unit available, layout_unit gap, layout_unit cross_start, layout_unit line_cross);
 static layout_unit flex_cross_outer(const struct layout_box *item, int row);
 static int flex_align_of(const struct layout_box *box, const struct layout_box *item);
@@ -195,6 +196,9 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
  * record holds for the pass it was made in (the layout of the root, or the placing of the boxes out of the flow) and not beyond.
  * An item that a flex container stretches to the height it already has is left as it is as well, when nothing in it reads
  * the height it is given (flex_definite_free).
+ *
+ * A page with vertical writing keeps records too, but leaves out the shortcuts that take it that a layout reads no
+ * height of its container (an earlier tree's record, the height a measure found): vertical lines are that long.
  */
 
 /* The seed of the hashes of a record. */
@@ -415,7 +419,8 @@ flex_memo_context(
 	 * overridden for this layout and which the containing height above does not say.
 	 */
 	if ((child->style->display == CSS_DISPLAY_GRID || child->style->display == CSS_DISPLAY_INLINE_GRID) &&
-	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height))) {
+	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height) ||
+	    css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width))) {
 		limit_basis = 0;
 		limit_found = layout_grid_parent_height(tree, child, &limit_basis);
 		context = flex_hash(context, &limit_found, sizeof(limit_found));
@@ -437,34 +442,21 @@ flex_memo_context(
 }
 
 /*
- * Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass, or a grid's
- * block item in any flow (the root of a vertical one too), as grids in grids are laid out over and over.
+ * Tells whether an item may be remembered: a block of any writing mode, in the flow of the pass or in the coordinates of
+ * a vertical container.  What a layout is given says its coordinates (flex_memo_context), and an item whose container
+ * was given logical styles again since is not as it was (flex_memo_state has the physical style's place).
  */
 static int
 flex_memo_usable(
 	const struct layout_tree *tree,
 	const struct layout_box *child)
 {
-	int display;
-	int any_flow;
-
-	/* The block items of a grid are remembered in vertical flows as well. */
-	any_flow = 0;
-	if (child->parent != NULL && child->kind == LAYOUT_BLOCK) {
-		display = child->parent->style->display;
-		any_flow = display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
-	}
-
-	/* Any other item only where nothing is vertical. */
+	/* A block the pass may remember. */
 	if (!tree->memo_on)
-		return 0;
-	if (!any_flow && (tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB))
 		return 0;
 	if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
-	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root || child->physical_style != NULL)
-		return 0;
-	if (!any_flow && child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root)
 		return 0;
 	if (child->vt_tree != 0 || child->vt_old != NULL || child->vt_new != NULL)
 		return 0;
@@ -1315,7 +1307,7 @@ flex_item_layout(
 		 * or in the lead one before it) is put back as that layout left it, when what it is given and the item are what
 		 * they were.  What is below it is the earlier tree's, moved to where the item is by the final pass.
 		 */
-		if (was_current && !tree->replay_off && !layout_memo_verifying() && layout_reuse_replayable(tree, child)) {
+		if (!tree->vertical_seen && was_current && !tree->replay_off && !layout_memo_verifying() && layout_reuse_replayable(tree, child)) {
 			entry = NULL;
 			if (record->last != NULL && record->last->key == key)
 				entry = record->last;
@@ -1483,7 +1475,7 @@ flex_item_layout(
 	entry->inner_pending = layout_measures_widths(tree);
 
 	/* Left to its content in height, the layout may stand in for the one at that height. */
-	entry->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
+	entry->measured = !tree->vertical_seen && child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
 	    child->style->max_height.unit == CSS_UNIT_NONE && child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
 	    child->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO && child->height_indefinite == 0;
 	entry->core = entry->measured ? flex_memo_style(child->style, 1) : 0;
@@ -1567,7 +1559,7 @@ flex_memo_answer(
 		 * A sizing answer depends only on the inputs hashed in key, the item's unchanged subtree, and the font
 		 * selection serial, so an entry from either pass of an earlier tree answers either pass of this tree.
 		 */
-		cross = entry->epoch != 0U && entry->epoch / 4U != tree->serial && !tree->replay_off &&
+		cross = !tree->vertical_seen && entry->epoch != 0U && entry->epoch / 4U != tree->serial && !tree->replay_off &&
 		    !flex_memo_cross_off() && entry->font_prepared != 0U && entry->font_prepared == tree->font_prepared &&
 		    layout_reuse_replayable(tree, child);
 		if (!cross)
@@ -2296,8 +2288,7 @@ flex_static_positions(
 	int flex;
 	int safe_main;
 	int safe_cross;
-	int child_inline_start;
-	int child_block_start;
+	int child_cross_start;
 	int physical;
 	int physical_vertical;
 	int physical_rl;
@@ -2371,8 +2362,7 @@ flex_static_positions(
 			value = box->style->align_items;
 			flex = (box->style->flex_keywords & 4u) != 0;
 		}
-		child_inline_start = child->style->direction == CSS_DIRECTION_RTL ? FLEX_SIDE_END : FLEX_SIDE_START;
-		child_block_start = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
+		child_cross_start = flex_item_self_start(box, child, row);
 		switch (value) {
 		case CSS_ALIGN_CENTER:
 			cross_side = FLEX_SIDE_CENTER;
@@ -2387,10 +2377,10 @@ flex_static_positions(
 			cross_side = flex ? flex_side_flip(cross_start) : flex_side_flip(cross_axis_start);
 			break;
 		case CSS_ALIGN_SELF_START:
-			cross_side = row ? child_block_start : child_inline_start;
+			cross_side = child_cross_start;
 			break;
 		case CSS_ALIGN_SELF_END:
-			cross_side = flex_side_flip(row ? child_block_start : child_inline_start);
+			cross_side = flex_side_flip(child_cross_start);
 			break;
 		default:
 			cross_side = cross_start;
@@ -2432,6 +2422,71 @@ flex_static_positions(
 		else if (vertical == FLEX_SIDE_END)
 			child->static_y_align = CSS_ALIGN_END;
 	}
+}
+
+/*
+ * Reports the side of the cross axis where a child's own start is (its self-start): its block start across a row
+ * container, its inline start across a column one, or the matching side when the child's lines run across the
+ * container's.
+ */
+static int
+flex_item_self_start(
+	const struct layout_box *box,
+	const struct layout_box *child,
+	int row)
+{
+	int inline_start;
+	int block_start;
+	int child_mode;
+	int child_horizontal;
+	int container_mode;
+	int container_horizontal;
+	int sideways_lr;
+	int rtl;
+
+	/* The child's own sides, and whether its lines run as the container's do. */
+	inline_start = child->style->direction == CSS_DIRECTION_RTL ? FLEX_SIDE_END : FLEX_SIDE_START;
+	block_start = child->style->writing_mode == CSS_WRITING_VERTICAL_RL ? FLEX_SIDE_END : FLEX_SIDE_START;
+	child_mode = layout_physical_mode(child);
+	child_horizontal = child_mode == CSS_WRITING_HORIZONTAL_TB;
+	container_mode = layout_physical_mode(box);
+	container_horizontal = container_mode == CSS_WRITING_HORIZONTAL_TB;
+	if (child_horizontal == container_horizontal) {
+		if (row)
+			return block_start;
+		return inline_start;
+	}
+
+	/* A vertical child in a horizontal container: its inline axis is down, its block axis across. */
+	if (container_horizontal) {
+		if (!row)
+			return block_start;
+		sideways_lr = child->style->writing_mode == CSS_WRITING_VERTICAL_LR && child->style->writing_sideways == 1;
+		if (sideways_lr)
+			return flex_side_flip(inline_start);
+		return inline_start;
+	}
+
+	/* A vertical container that is not laid out in its logical coordinates keeps the child's own sides. */
+	if (box->physical_style == NULL) {
+		if (row)
+			return block_start;
+		return inline_start;
+	}
+
+	/* A horizontal child across a row in the logical coordinates: its left (right in rtl) is at the frame's top or bottom. */
+	if (row) {
+		rtl = child->style->direction == CSS_DIRECTION_RTL;
+		if ((container_mode == CSS_WRITING_VERTICAL_RL) != rtl)
+			return FLEX_SIDE_END;
+		return FLEX_SIDE_START;
+	}
+
+	/* Across a column, its top is at the frame's left, but sideways-lr's left is the bottom. */
+	sideways_lr = box->physical_style->writing_mode == CSS_WRITING_VERTICAL_LR && box->physical_style->writing_sideways == 1;
+	if (sideways_lr)
+		return FLEX_SIDE_END;
+	return FLEX_SIDE_START;
 }
 
 /*
@@ -2842,6 +2897,7 @@ flex_base_size(
 	int cyclic;
 	int scrolls;
 	int given;
+	int sideways;
 	int error;
 	const struct img_bitmap *shown;
 
@@ -3076,7 +3132,7 @@ flex_base_size(
 	scrolls = layout_item_scrolls(child, row);
 	if (row && own->min_width.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
-	if (!row && own->aspect_ratio <= 0.0f && own->writing_mode == box->style->writing_mode &&
+	if (!row && own->aspect_ratio <= 0.0f && (own->writing_mode == box->style->writing_mode || child->turned) &&
 	    own->min_height.unit == CSS_UNIT_AUTO && !scrolls)
 		item->auto_minimum = 1;
 
@@ -3208,10 +3264,14 @@ flex_base_size(
 			if (error != 0)
 				return error;
 			shown = layout_replaced_picture(child);
+			sideways = layout_replaced_sideways(child);
 			if (shown != NULL && shown->width > 0 && shown->height > 0 && cross >= 0) {
 				if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 					cross -= child->border[CSS_LEFT] + child->padding[CSS_LEFT] + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT];
-				content_height = (layout_unit)((double)(cross < 0 ? 0 : cross) * shown->height / shown->width);
+				if (sideways)
+					content_height = (layout_unit)((double)(cross < 0 ? 0 : cross) * shown->width / shown->height);
+				else
+					content_height = (layout_unit)((double)(cross < 0 ? 0 : cross) * shown->height / shown->width);
 			}
 		} else {
 			error = flex_content_height(tree, box, child, &content_height);
@@ -3960,6 +4020,7 @@ flex_picture_main(
 	layout_unit cross;
 	float ratio;
 	int error;
+	int sideways;
 	const struct img_bitmap *picture;
 
 	/* The picture's own ratio, or none. */
@@ -3974,6 +4035,11 @@ flex_picture_main(
 		ratio = (float)picture->width / (float)picture->height;
 	else if (picture == NULL && !layout_replaced_ratio(child, &ratio))
 		ratio = 0.0f;
+
+	/* The picture's own ratio is physical (layout_replaced_ratio's is turned already). */
+	sideways = layout_replaced_sideways(child);
+	if (sideways && picture != NULL && ratio > 0.0f)
+		ratio = 1.0f / ratio;
 	if (ratio <= 0.0f && child->style->aspect_ratio <= 0.0f)
 		return 0;
 
@@ -4671,9 +4737,11 @@ flex_content_height(
 	stretch = !child->replaced && style->writing_mode == box->style->writing_mode && flex_column_shrinks(box, child);
 	/*
 	 * With its own heights left out, a block or flex item that is not replaced and has no columns reads no height
-	 * of its container: what is inside it sees its own height.
+	 * of its container: what is inside it sees its own height.  A vertical item, or one turned for a vertical
+	 * container, reads its container's height as the length of its lines.
 	 */
-	heightless = !child->replaced && style->column_count == 0 && !layout_multicol_wanted(child) &&
+	heightless = tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    !child->replaced && style->column_count == 0 && !layout_multicol_wanted(child) &&
 	    (style->display == CSS_DISPLAY_BLOCK || style->display == CSS_DISPLAY_FLEX || style->display == CSS_DISPLAY_LIST_ITEM);
 	hash = flex_memo_context(tree, child, stretch, box->width, heightless);
 	hash = flex_hash(hash, &child->height_indefinite, sizeof(child->height_indefinite));
@@ -4750,6 +4818,7 @@ flex_min_content(
 {
 	struct css_style *own;
 	struct css_length given;
+	int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *);
 	int error;
 
 	/* A replaced box's content is as wide as its natural size and its height make it, whatever width it was last laid out at. */
@@ -4772,9 +4841,15 @@ flex_min_content(
 		return error;
 	}
 
-	/* The content at no width, with an auto width, while the tree measures (kept in the box once measured). */
+	/*
+	 * The content at no width, with an auto width, while the tree measures (kept in the box once measured).  A turned
+	 * item's lines run across this axis: its narrowest width here is the block size its orthogonal measurement gives.
+	 */
+	measure = layout_narrowest;
+	if (box->turned)
+		measure = layout_min_content;
 	if (container->style->flex_direction == CSS_FLEX_ROW || container->style->flex_direction == CSS_FLEX_ROW_REVERSE)
-		error = layout_flex_item_width(tree, container, box, layout_narrowest, width);
+		error = layout_flex_item_width(tree, container, box, measure, width);
 	else
 		error = layout_narrowest(tree, box, width);
 	if (error != 0)
@@ -4967,6 +5042,7 @@ flex_lay_sized(
 	layout_unit size;
 	int measured;
 	int align;
+	int measures;
 	int error;
 
 	/*
@@ -5041,8 +5117,12 @@ flex_lay_sized(
 	own->margin[CSS_BOTTOM].offset = 0;
 	align = flex_align_of(box, child);
 
-	/* An orthogonal item's physical width is its block size: a stretch makes it as wide as the container. */
-	if (align == CSS_ALIGN_STRETCH && box->style->flex_wrap == CSS_FLEX_NOWRAP && own->width.unit == CSS_UNIT_AUTO &&
+	/*
+	 * An orthogonal item's physical width is its block size: a stretch makes it as wide as the container (not while the
+	 * container's own width is measured, which is no width to fill).
+	 */
+	measures = layout_measures_widths(tree);
+	if (!measures && box->width < LAYOUT_MEASURE_ROOM && align == CSS_ALIGN_STRETCH && box->style->flex_wrap == CSS_FLEX_NOWRAP && own->width.unit == CSS_UNIT_AUTO &&
 	    !child->replaced && (own->writing_mode == CSS_WRITING_HORIZONTAL_TB) !=
 	    (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) &&
 	    own->margin[CSS_LEFT].unit != CSS_UNIT_AUTO && own->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO) {
@@ -5454,7 +5534,7 @@ flex_relay_cross_item(
 	 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
 	 * the same and compared.
 	 */
-	same = stretched && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
+	same = stretched && !tree->vertical_seen && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
 	    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
 	    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
 	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->current &&
