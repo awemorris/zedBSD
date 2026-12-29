@@ -123,7 +123,8 @@ static const struct surface_group_primordial surface_group_primordials[] = {
 
 /* The groups and their natives.  Constant for the life of the program. */
 static const struct surface_group_natives surface_group_lists[] = {
-	{ "geometry", bind_geometry_natives }
+	{ "geometry", bind_geometry_natives },
+	{ "streams-bytes", bind_streams_group_natives }
 };
 
 /*

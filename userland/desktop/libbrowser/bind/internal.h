@@ -916,6 +916,8 @@ struct bind_window {
 	struct vm_cell *remote_lookup;
 	/* The prelude's object of the message ports' hooks (port.c; NULL until the prelude sets it). */
 	struct vm_cell *port_hooks;
+	/* What byte streams work with (streams-bytes.c), traced; NULL until the prelude gives it. */
+	struct vm_cell *stream_support;
 	/*
 	 * Workers (worker.c): the prelude's object of the worker realm's hooks (NULL until it sets it), whether the window
 	 * is a worker's global, and whether its close() was called, after which no task of it runs.
@@ -1863,6 +1865,10 @@ struct bind_group_native {
 	unsigned length;
 	vm_native native;
 };
+
+/* Byte streams (streams-bytes.c): the natives of the script group "streams-bytes" and of the prelude. */
+extern const struct bind_group_native bind_streams_group_natives[];
+int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];

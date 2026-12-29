@@ -14931,6 +14931,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_webauthn_natives(realm, vm_object_of(natives));
 	if (status == 0)
+		status = bind_streams_natives(realm, vm_object_of(natives));
+	if (status == 0)
 		status = bind_clipboard_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_port_natives(realm, vm_object_of(natives));

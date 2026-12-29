@@ -230,6 +230,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/image-bitmap.c \
 	$(LIBBROWSER_DIR)/bind/offscreen.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
+	$(LIBBROWSER_DIR)/bind/streams-bytes.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
 	userland/desktop/website/webauthn-rules.c \
