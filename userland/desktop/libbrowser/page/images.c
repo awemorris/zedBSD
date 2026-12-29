@@ -1196,6 +1196,7 @@ images_element(
 	int known)
 {
 	const struct bind_window *window;
+	int embeds;
 	int waits;
 	int error;
 
@@ -1255,8 +1256,9 @@ images_element(
 			return error;
 	}
 
-	/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+	/* The document of an iframe, object or embed of this agent shows its images too (one of another agent loads its own). */
+	embeds = page_frame_embeds(element);
+	if (embeds && element->child_context != NULL) {
 		window = ((const struct vm_realm *)element->child_context)->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
 			error = images_frame(page, window, depth + 1);
