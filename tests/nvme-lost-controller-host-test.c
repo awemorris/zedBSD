@@ -201,6 +201,9 @@ static unsigned gone_told;
 static unsigned master_offs;
 static unsigned failures_logged;
 
+/* How many write-backs of its own the driver told the disk layer of. */
+static unsigned covered_told;
+
 /* The status the model answers a flush with, and how many flushes it got. */
 static uint16_t flush_status;
 static unsigned flushes_seen;
@@ -230,6 +233,7 @@ static void scenario_slow_start(void);
 static void scenario_patient_waiter(void);
 static void scenario_after_shutdown(void);
 static void scenario_late_gate(void);
+static void scenario_suspend_covers(void);
 static void scenario_flush_answered(void);
 static void scenario_flush_lost(void);
 static void expect_recovered(void);
@@ -273,6 +277,7 @@ static const struct scenario scenarios[] = {
 	{ "patient-waiter", scenario_patient_waiter },
 	{ "after-shutdown", scenario_after_shutdown },
 	{ "late-gate", scenario_late_gate },
+	{ "suspend-covers", scenario_suspend_covers },
 	{ "flush-answered", scenario_flush_answered },
 	{ "flush-lost", scenario_flush_lost }
 };
@@ -657,6 +662,20 @@ scenario_suspend_refused(void)
 	CHECK(controller_state.suspended == 0);
 	CHECK(*model_register(DRV_NVME_REG_CC) == configuration);
 	CHECK(command_word == command);
+}
+
+/* A suspend writes the controller's cache back, and tells the disk layer so. */
+static void
+scenario_suspend_covers(void)
+{
+	int error;
+
+	setup();
+	controller_state.pci = (struct drv_pci_device *)(void *)&model;
+	nvme_publish_controller(&controller_state);
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == 0);
+	CHECK(covered_told == 1);
 }
 
 /* A clock that stands still does not keep the settle wait for ever. */
@@ -1102,6 +1121,10 @@ model_step(void)
 		*model_register(DRV_NVME_REG_CSTS) = DRV_NVME_CSTS_READY;
 	}
 
+	/* A normal shutdown asked for completes at once. */
+	if ((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_SHN_MASK) != 0U)
+		*model_register(DRV_NVME_REG_CSTS) |= NVME_CSTS_SHST_COMPLETE;
+
 	/* It reaches the queues only while it may master the bus. */
 	if ((command_word & NVME_PCI_COMMAND_MASTER) == 0)
 		return;
@@ -1485,6 +1508,14 @@ disk_create(
 		nvme_io_quarantine(&controller_state, EIO, 0);
 
 	return 0;
+}
+
+void
+disk_flush_succeeded(
+	struct disk *disk)
+{
+	CHECK(disk == &medium);
+	covered_told++;
 }
 
 void

@@ -2390,6 +2390,33 @@ disk_flush_failed(
 		disk_flush_tell(leaf, error);
 }
 
+/*
+ * Notes a flush that a driver made by itself and that worked, so that the
+ * writes it put on the medium are not taken for lost by a later failure: a
+ * flush before a sleep is the one most likely to cover what a failing first
+ * flush after the resume would otherwise be blamed for.
+ */
+void
+disk_flush_succeeded(
+	struct disk *disk)
+{
+	struct disk *leaf;
+	unsigned long irq;
+
+	leaf = disk_leaf(disk);
+	irq = spin_lock_irqsave(&leaf->d_lock);
+
+	/*
+	 * The completed writes are those the device took before the flush: the
+	 * caller keeps writes away from it since before the flush was given.  One
+	 * that still waits for the driver is past them, and is not covered.
+	 */
+	if (leaf->d_write_completed > leaf->d_flush_covered)
+		leaf->d_flush_covered = leaf->d_write_completed;
+
+	spin_unlock_irqrestore(&leaf->d_lock, irq);
+}
+
 /* Counts the failed flushes that may have lost writes of a disk's device. */
 unsigned
 disk_flush_lost(

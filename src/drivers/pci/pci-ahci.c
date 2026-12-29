@@ -2875,6 +2875,14 @@ ahci_port_flush(
 		return error;
 	}
 
+	/*
+	 * Tells the disk layer, which does not see the flush before a sleep,
+	 * that the writes so far are on the medium.  Every caller holds the
+	 * port's command mutex from before the flush was given, so no write has
+	 * reached the disk since, and the completed ones were all taken before it.
+	 */
+	disk_flush_succeeded(port->disk);
+
 	/* Succeeded: the disk's cache is on the medium. */
 	return 0;
 }
