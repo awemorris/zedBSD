@@ -65,7 +65,7 @@ No step between 1 and 3 may read the engine's list or compute a style.
 | The differing sheets have | What happens |
 | --- | --- |
 | nothing a style can see (an empty sheet, a link not there yet, a preload) | No style is made old. |
-| only `@font-face` | `page_fonts_gather_end` reconciles the document's active list of faces with the sheets just gathered: faces that enter or leave mark their families so boxes naming them are laid out again, a change in relative order marks the whole layout, and the text system's face order is updated to match. |
+| only `@font-face` | The gathering (`page_fonts_gather_sheets`) reconciles the document's active list of faces with the sheets just gathered: faces that enter or leave mark their families so boxes naming them are laid out again, a change in relative order marks the whole layout, and the text system's face order is updated to match. |
 | style rules | The kept styles whose element has an id, type or class that a rule of them is looked up by are made old. |
 | `@keyframes` | The kept styles that name an animation are made old, and the document's node is marked for layout (a pseudo-element's animation shows only there). |
 | `@property`, `@layer` (also through an `@import`) or `@position-try` | A new engine is made. |
@@ -223,10 +223,15 @@ deleted.
 ## Web fonts
 
 Each document's active `@font-face` rules are tracked in cascade order across
-sheet gatherings (`page/fonts.c`, `page_fonts_gather_begin` and
-`page_fonts_gather_end`, called by `page_sheets_add` for the page and by
-`page_fonts_add_frame` for a frame; scratch engines skip this under
-`fonts_apart`). Each sheet face records its 1-based rank (`place`) in the
+sheet gatherings (`page/fonts.c`). A gathering reads an engine that holds all
+the document's sheets: `page_sheets_add` calls `page_fonts_gather_sheets` once
+they are in, and `page_fonts_add_frame` does the same for a frame's engine
+(scratch engines skip it under `fonts_apart`). Only the faces of the document
+tree's sheets whose media hold are taken (`css_engine_sheet_fonts`), and of
+those only the rules whose `@media` holds; a shadow tree's `@font-face` rules
+are used nowhere. When what these media answer changes
+(`css_engine_font_media`, a change of the viewport or the resolution), the
+faces are gathered again before the layout. Each sheet face records its 1-based rank (`place`) in the
 current list; duplicate rules in the same document share one entry and keep
 the later rank. Unchanged or returning sheet faces whose source URLs are
 base-independent match their expected slot by cached source atoms without
@@ -256,7 +261,7 @@ resolving URLs or allocating.
   family even when a sheet is added later. Script `FontFace` entries are kept
   apart from sheet entries (`script_id != 0`) and tracked by `dropped` rather
   than `place`.
-- **Exposing sheet faces to `document.fonts`**: Each active non-shadow sheet
+- **Exposing sheet faces to `document.fonts`**: Each active sheet
   face carries a fresh `sheet_id` assigned from the same counter as
   `script_id` whenever it becomes visible in `document.fonts`, plus a copy of
   its non-`src` descriptors captured at parse time (`css/parser.c`). The C side
@@ -265,9 +270,7 @@ resolving URLs or allocating.
   objects lazily when enumerated, matched by `load()`, or reported by
   `loadingdone`/`loadingerror` (`fontsDescribe`, `fontsMatching`), and
   disconnects materialized objects whose id leaves the list (continuing any
-  in-flight fetch via the shared leader). Rules that appear only inside shadow
-  trees still participate in rendering (`fonts_in_shadow`) but are omitted from
-  `document.fonts`.
+  in-flight fetch via the shared leader).
 
 ### Letting fonts go
 
