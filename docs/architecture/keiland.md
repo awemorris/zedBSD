@@ -436,6 +436,8 @@ How each system carries them out:
   application's own.
 - **Android**: the copy the Java side told the process of answers at the next
   dispatch.
+- A window hears a drag of any type when it accepts `KL_DROP_ANY`
+  (`KL_VERSION` 136); it then answers for the ones it does not take.
 
 #### The clipboard in the browser engine
 
