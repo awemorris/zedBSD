@@ -30,7 +30,7 @@ static void code_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int code_check(const struct vm_code *code, uint32_t *bad_offset, int *raw);
 static int code_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
 static int code_is_start(const uint8_t *starts, uint32_t word_count, uint32_t offset);
-static int code_falls_off(const struct vm_code *code, const uint8_t *starts);
+static int code_falls_off(const struct vm_code *code, uint32_t last);
 static int code_is_unit(vm_value value);
 static void code_make_caches(struct vm_code *code);
 static uint32_t code_cache_sites(const struct vm_code *code, uint32_t *offsets);
@@ -841,9 +841,13 @@ code_check(
 	uint32_t *bad_offset,
 	int *raw)
 {
-	const struct vm_opcode_info *info;
+	const uint32_t *words;
 	uint8_t *starts;
+	uint32_t count;
 	uint32_t offset;
+	uint32_t last;
+	uint32_t opcode;
+	uint32_t next;
 	uint32_t index;
 	int start;
 	int falls;
@@ -859,42 +863,47 @@ code_check(
 		return EINVAL;
 
 	/* One mark a word: whether an instruction starts there. */
-	starts = calloc(code->word_count, 1);
+	words = code->words;
+	count = code->word_count;
+	starts = calloc(count, 1);
 	if (starts == NULL)
 		return ENOMEM;
 
 	/* Walks the instructions: each opcode known and whole inside the code. */
 	offset = 0;
+	last = 0;
 	error = 0;
-	while (offset < code->word_count) {
-		if (code->words[offset] >= VM_OPCODE_COUNT) {
+	while (offset < count) {
+		opcode = words[offset];
+		if (opcode >= VM_OPCODE_COUNT) {
 			error = EINVAL;
 			break;
 		}
 
 		/* The instruction's operands are inside the code. */
-		info = &vm_opcodes[code->words[offset]];
-		if (offset + 1U + info->operand_count > code->word_count) {
+		next = offset + 1U + vm_opcodes[opcode].operand_count;
+		if (next > count) {
 			error = EINVAL;
 			break;
 		}
 
 		/* An instruction of raw numbers makes every register of the frame possibly raw. */
-		if (code->words[offset] >= VM_OP_I32_CONST && code->words[offset] <= VM_OP_BOX_F64)
+		if (opcode >= VM_OP_I32_CONST && opcode <= VM_OP_BOX_F64)
 			*raw = 1;
 
 		/* It starts here, and the next one after its operands. */
 		starts[offset] = 1;
-		offset += 1U + info->operand_count;
+		last = offset;
+		offset = next;
 	}
 
 	/* Checks each instruction's operands against the marks. */
 	offset = 0;
-	while (error == 0 && offset < code->word_count) {
+	while (error == 0 && offset < count) {
 		error = code_check_operands(code, offset, starts);
 		if (error != 0)
 			break;
-		offset += 1U + vm_opcodes[code->words[offset]].operand_count;
+		offset += 1U + vm_opcodes[words[offset]].operand_count;
 	}
 
 	/* Each handler's range and target. */
@@ -915,7 +924,7 @@ code_check(
 
 	/* The code must not run off its end. */
 	if (error == 0) {
-		falls = code_falls_off(code, starts);
+		falls = code_falls_off(code, last);
 		if (falls) {
 			offset = code->word_count;
 			error = EINVAL;
@@ -1021,22 +1030,13 @@ code_is_start(
 	return 0;
 }
 
-/* Tells whether the code runs off its end: its last instruction goes on to the next one. */
+/* Tells whether the code runs off its end: its last instruction, at an offset, goes on to the next one. */
 static int
 code_falls_off(
 	const struct vm_code *code,
-	const uint8_t *starts)
+	uint32_t last)
 {
-	uint32_t offset;
-	uint32_t last;
 	uint32_t opcode;
-
-	/* The last instruction. */
-	last = 0;
-	for (offset = 0; offset < code->word_count; offset++) {
-		if (starts[offset])
-			last = offset;
-	}
 
 	/* Only an instruction that never goes on to the next ends the code. */
 	opcode = code->words[last];
