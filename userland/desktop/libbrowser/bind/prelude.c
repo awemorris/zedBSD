@@ -12504,8 +12504,10 @@ prelude_javascript_url_run(
 }
 
 /*
- * Runs a javascript: URL's decoded script in the window.  When made is given
- * and the script ends with a string, it is appended to made and *string is set.
+ * Runs a javascript: URL's decoded script in the window, after the window's
+ * Trusted Types have judged it when it requires trusted values: what they give
+ * is what runs, and what they refuse does not.  When made is given and the
+ * script ends with a string, it is appended to made and *string is set.
  */
 int
 bind_javascript_url_run(
@@ -12516,7 +12518,29 @@ bind_javascript_url_run(
 	int *string)
 {
 	struct wb_buffer location;
+	struct wb_units judged;
+	int sandboxed;
+	int allowed;
 	int status;
+
+	/* A window that requires trusted values judges the script, unless its sandbox runs none anyway. */
+	wb_units_init(&judged);
+	sandboxed = window->sandbox & BIND_SANDBOX_SCRIPTS;
+	if (window->trusted_required && sandboxed == 0) {
+		status = bind_trusted_url_script(window, source, length, &judged, &allowed);
+		if (status != 0 || !allowed) {
+			wb_units_release(&judged);
+			return status;
+		}
+
+		/* The default policy's script may have taken the window away. */
+		if (window->detached || window->document == NULL) {
+			wb_units_release(&judged);
+			return 0;
+		}
+		source = judged.data;
+		length = judged.length;
+	}
 
 	/* The document's URL names the script in its errors. */
 	wb_buffer_init(&location);
@@ -12524,6 +12548,7 @@ bind_javascript_url_run(
 	if (status == 0)
 		status = bind_run_script_made(window, source, length, wb_buffer_string(&location), made, string);
 	wb_buffer_release(&location);
+	wb_units_release(&judged);
 	return status;
 }
 

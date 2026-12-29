@@ -18409,6 +18409,7 @@ static const char prelude_source_62[] =
 	"    OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'innerText', {\n"
 	"      get: function () { return renderedText(this, null); },\n"
 	"      set: function (value) {\n"
+	"        value = native.trustedInnerText(this, value);\n"
 	"        REFLECT_APPLY(replaceChildren, this, [textFragment(this, value === null ? '' : value)]);\n"
 	"      },\n"
 	"      configurable: true, enumerable: true\n"

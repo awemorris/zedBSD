@@ -27,6 +27,8 @@ static int node_value_get(struct vm_realm *realm, vm_value this_value, const vm_
 static int node_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_text_content_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_text_content_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_script_text_content_set(struct vm_realm *realm, struct dom_node *node, vm_value value);
+static int node_replace_children_text(struct vm_realm *realm, struct dom_node *node, const struct wb_units *units);
 static int node_parent_node(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_parent_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_first_child(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1593,6 +1595,7 @@ node_text_content_set(
 	struct dom_node *node;
 	struct wb_units units;
 	vm_value value;
+	int is_script;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
@@ -1623,8 +1626,19 @@ node_text_content_set(
 	if (node->type == DOM_DOCUMENT || node->type == DOM_DOCUMENT_TYPE)
 		return 0;
 
-	/* The new text (null is the empty string). */
+	/* The new text: undefined is null, as of any nullable string. */
 	value = js_argument(args, count, 0);
+	if (value == VM_VALUE_UNDEFINED)
+		value = VM_VALUE_NULL;
+
+	/* A script's new text may have to be a trusted one, judged while the old children stand. */
+	is_script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (is_script) {
+		status = node_script_text_content_set(realm, node, value);
+		return status;
+	}
+
+	/* The new text (null is the empty string). */
 	wb_units_init(&units);
 	if (value != VM_VALUE_NULL) {
 		status = bind_value_to_units(realm, value, &units);
@@ -1634,22 +1648,68 @@ node_text_content_set(
 		}
 	}
 
+	/* The children go and the text takes their place. */
+	status = node_replace_children_text(realm, node, &units);
+	wb_units_release(&units);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the node holds the text. */
+	return 0;
+}
+
+/* Sets an HTML script's text content: the value may have to be a trusted one (null is the empty string). */
+static int
+node_script_text_content_set(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	vm_value value)
+{
+	struct wb_units units;
+	vm_value given;
+	size_t mark;
+	int status;
+
+	/* The value is judged in a slot, which keeps it while the default policy's script runs. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = value;
+	status = bind_trusted_property(realm, (struct dom_element *)node, DOM_TAG_SCRIPT, "textContent", &given);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The judged text (null is the empty string). */
+	wb_units_init(&units);
+	if (given != VM_VALUE_NULL)
+		status = bind_value_to_units(realm, given, &units);
+
+	/* The children go and the text takes their place. */
+	if (status == 0)
+		status = node_replace_children_text(realm, node, &units);
+	wb_units_release(&units);
+
+	/* Succeeded or not: the status is reported. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* Replaces the children of an element or fragment with one text node of the units. */
+static int
+node_replace_children_text(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	const struct wb_units *units)
+{
+	int status;
+
 	/* The frames in the children are unloaded before they go. */
 	status = bind_frames_unload(node, 0);
-	if (status != 0) {
-		wb_units_release(&units);
+	if (status != 0)
 		return status;
-	}
 
 	/* The children go and one text node takes their place. */
-	status = bind_replace_all_text(realm, node, units.data, units.length);
-	if (status != 0) {
-		wb_units_release(&units);
+	status = bind_replace_all_text(realm, node, units->data, units->length);
+	if (status != 0)
 		return status;
-	}
-
-	/* The text was copied into the node. */
-	wb_units_release(&units);
 
 	/* Succeeded: the node holds the text. */
 	return 0;

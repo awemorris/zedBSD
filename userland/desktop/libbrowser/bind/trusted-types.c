@@ -76,6 +76,11 @@ static const struct bind_trusted_sink trusted_function_sink = {
 	BIND_TRUSTED_SCRIPT, "", "Function", 0
 };
 
+/* The sink of a javascript: URL's script, whose refusal is only reported, so it has no message. */
+static const struct bind_trusted_sink trusted_url_sink = {
+	BIND_TRUSTED_SCRIPT, "", "Location href", 0
+};
+
 /* The sinks the prelude judges, which it names. */
 static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
@@ -84,7 +89,7 @@ static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_SCRIPT_URL, "Failed to construct 'Worker'", "Worker constructor", 0 }
 };
 
-/* The properties that reflect an attribute that takes a trusted value, and their sinks.  Constant for the life of the program. */
+/* The properties of an element that take a trusted value, by the name they are asked for (an attribute's, or the property's own), and their sinks.  Constant for the life of the program. */
 static const struct trusted_reflection {
 	int tag;
 	const char *attribute;
@@ -94,7 +99,10 @@ static const struct trusted_reflection {
 	{ DOM_TAG_SCRIPT, "src", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'src' property on 'HTMLScriptElement'", "HTMLScriptElement src", 0 } },
 	{ DOM_TAG_EMBED, "src", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'src' property on 'HTMLEmbedElement'", "HTMLEmbedElement src", 0 } },
 	{ DOM_TAG_OBJECT, "data", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'data' property on 'HTMLObjectElement'", "HTMLObjectElement data", 0 } },
-	{ DOM_TAG_OBJECT, "codebase", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'codeBase' property on 'HTMLObjectElement'", "HTMLObjectElement codeBase", 0 } }
+	{ DOM_TAG_OBJECT, "codebase", { BIND_TRUSTED_SCRIPT_URL, "Failed to set the 'codeBase' property on 'HTMLObjectElement'", "HTMLObjectElement codeBase", 0 } },
+	{ DOM_TAG_SCRIPT, "text", { BIND_TRUSTED_SCRIPT, "Failed to set the 'text' property on 'HTMLScriptElement'", "HTMLScriptElement text", 0 } },
+	{ DOM_TAG_SCRIPT, "textContent", { BIND_TRUSTED_SCRIPT, "Failed to set the 'textContent' property on 'HTMLScriptElement'", "HTMLScriptElement textContent", 1 } },
+	{ DOM_TAG_SCRIPT, "innerText", { BIND_TRUSTED_SCRIPT, "Failed to set the 'innerText' property on 'HTMLScriptElement'", "HTMLScriptElement innerText", 1 } }
 };
 
 static int trusted_dom_namespace(int ns);
@@ -530,6 +538,51 @@ bind_trusted_string(
 }
 
 /*
+ * The native trustedInnerText(element, value): what innerText puts in the
+ * element, from the value the page gave.  Only an HTML script in a document
+ * that requires trusted values takes another; any other element gets the value
+ * as it is.  Throws when the document refuses it.
+ */
+int
+bind_trusted_inner_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	vm_value given;
+	size_t mark;
+	int is_script;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The value is used as it is, unless the element is an HTML script. */
+	*result = js_argument(args, count, 1);
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL)
+		return 0;
+	is_script = dom_element_is(node, DOM_NS_HTML, DOM_TAG_SCRIPT);
+	if (!is_script)
+		return 0;
+	element = (struct dom_element *)node;
+
+	/* The value is judged in a slot, which keeps it while the default policy's script runs. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &given);
+	given = *result;
+	status = bind_trusted_property(realm, element, DOM_TAG_SCRIPT, "innerText", &given);
+	if (status == 0)
+		*result = given;
+
+	/* Succeeded or not: the judgement's status is reported. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
  * Judges a string that eval or (with function) a Function constructor makes
  * into code, for a document that requires trusted values.  A default policy
  * may only give back the string as it was; a policy's exception, another
@@ -608,6 +661,65 @@ refuse:
 cleanup:
 	wb_buffer_release(&requirement);
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * Judges the decoded script of a javascript: URL in the window it is about to
+ * run in, which requires trusted values: judged gets the script to run, or
+ * *allowed is cleared.  A default policy's exception refuses the URL and is
+ * dropped.  Runs the microtasks the default policy queued.  Returns 0 or an
+ * error number.
+ */
+int
+bind_trusted_url_script(
+	struct bind_window *window,
+	const uint16_t *source,
+	size_t length,
+	struct wb_units *judged,
+	int *allowed)
+{
+	struct vm_heap *heap;
+	vm_value value;
+	void *unit;
+	size_t mark;
+	int status;
+
+	/* The script lives in a slot while the default policy's script runs. */
+	*allowed = 1;
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &value);
+	value = VM_VALUE_UNDEFINED;
+	status = bind_units(window->realm, source, length, &value);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The judgement is a unit of work of its own, as a task from outside any script needs one. */
+	unit = bind_unit_begin(window, 0);
+	status = bind_trusted_apply(window->realm, window->document, &trusted_url_sink, &value);
+
+	/* A refusal and a default policy's exception only stop the URL. */
+	if (status == VM_THROWN) {
+		window->realm->exception = VM_VALUE_UNDEFINED;
+		*allowed = 0;
+		status = 0;
+	}
+
+	/* The script to run is the one the judgement gave. */
+	if (status == 0 && *allowed)
+		status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), judged);
+
+	/* The microtasks the default policy queued run before the script. */
+	if (status == 0)
+		status = bind_checkpoint(window);
+
+	/* A task asked to end is noted for the window. */
+	if (status == VM_TERMINATED)
+		bind_window_terminated(window);
+	bind_unit_end(unit);
+
+	/* Succeeded or not: the status is reported. */
+	return vm_pin_return(heap, mark, status);
 }
 
 /*
