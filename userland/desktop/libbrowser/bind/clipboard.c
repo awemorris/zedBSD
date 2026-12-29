@@ -458,10 +458,10 @@ bind_drag_fire(
 	related = VM_VALUE_UNDEFINED;
 	returned = VM_VALUE_UNDEFINED;
 	store_value = vm_value_cell(store);
+	vm_pin_argument(window->realm->heap, &store_value);
 	vm_pin_local(window->realm->heap, &target_value);
 	vm_pin_local(window->realm->heap, &event_value);
 	vm_pin_local(window->realm->heap, &named);
-	vm_pin_local(window->realm->heap, &store_value);
 	vm_pin_local(window->realm->heap, &related);
 	vm_pin_local(window->realm->heap, &returned);
 
@@ -549,7 +549,7 @@ bind_drag_forms(
 	mark = vm_pin_enter(window->realm->heap);
 	returned = VM_VALUE_UNDEFINED;
 	store_value = vm_value_cell(store);
-	vm_pin_local(window->realm->heap, &store_value);
+	vm_pin_argument(window->realm->heap, &store_value);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The hook leaves the forms through clipboardLeave, as at the end of a copy's event. */
