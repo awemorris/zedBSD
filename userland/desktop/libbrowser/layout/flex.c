@@ -196,6 +196,9 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
  * record holds for the pass it was made in (the layout of the root, or the placing of the boxes out of the flow) and not beyond.
  * An item that a flex container stretches to the height it already has is left as it is as well, when nothing in it reads
  * the height it is given (flex_definite_free).
+ *
+ * A page with vertical writing keeps records too, but leaves out the shortcuts that take it that a layout reads no
+ * height of its container (an earlier tree's record, the height a measure found): vertical lines are that long.
  */
 
 /* The seed of the hashes of a record. */
@@ -416,7 +419,8 @@ flex_memo_context(
 	 * overridden for this layout and which the containing height above does not say.
 	 */
 	if ((child->style->display == CSS_DISPLAY_GRID || child->style->display == CSS_DISPLAY_INLINE_GRID) &&
-	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height))) {
+	    (css_length_relative(&child->style->min_height) || css_length_relative(&child->style->max_height) ||
+	    css_length_relative(&child->style->min_width) || css_length_relative(&child->style->max_width))) {
 		limit_basis = 0;
 		limit_found = layout_grid_parent_height(tree, child, &limit_basis);
 		context = flex_hash(context, &limit_found, sizeof(limit_found));
@@ -438,34 +442,21 @@ flex_memo_context(
 }
 
 /*
- * Tells whether an item may be remembered: a block laid out in the plain horizontal flow of the pass, or a grid's
- * block item in any flow (the root of a vertical one too), as grids in grids are laid out over and over.
+ * Tells whether an item may be remembered: a block of any writing mode, in the flow of the pass or in the coordinates of
+ * a vertical container.  What a layout is given says its coordinates (flex_memo_context), and an item whose container
+ * was given logical styles again since is not as it was (flex_memo_state has the physical style's place).
  */
 static int
 flex_memo_usable(
 	const struct layout_tree *tree,
 	const struct layout_box *child)
 {
-	int display;
-	int any_flow;
-
-	/* The block items of a grid are remembered in vertical flows as well. */
-	any_flow = 0;
-	if (child->parent != NULL && child->kind == LAYOUT_BLOCK) {
-		display = child->parent->style->display;
-		any_flow = display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
-	}
-
-	/* Any other item only where nothing is vertical. */
+	/* A block the pass may remember. */
 	if (!tree->memo_on)
-		return 0;
-	if (!any_flow && (tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB))
 		return 0;
 	if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;
-	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root || child->physical_style != NULL)
-		return 0;
-	if (!any_flow && child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root)
 		return 0;
 	if (child->vt_tree != 0 || child->vt_old != NULL || child->vt_new != NULL)
 		return 0;
@@ -1316,7 +1307,7 @@ flex_item_layout(
 		 * or in the lead one before it) is put back as that layout left it, when what it is given and the item are what
 		 * they were.  What is below it is the earlier tree's, moved to where the item is by the final pass.
 		 */
-		if (was_current && !tree->replay_off && !layout_memo_verifying() && layout_reuse_replayable(tree, child)) {
+		if (!tree->vertical_seen && was_current && !tree->replay_off && !layout_memo_verifying() && layout_reuse_replayable(tree, child)) {
 			entry = NULL;
 			if (record->last != NULL && record->last->key == key)
 				entry = record->last;
@@ -1484,7 +1475,7 @@ flex_item_layout(
 	entry->inner_pending = layout_measures_widths(tree);
 
 	/* Left to its content in height, the layout may stand in for the one at that height. */
-	entry->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
+	entry->measured = !tree->vertical_seen && child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
 	    child->style->max_height.unit == CSS_UNIT_NONE && child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
 	    child->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO && child->height_indefinite == 0;
 	entry->core = entry->measured ? flex_memo_style(child->style, 1) : 0;
@@ -1568,7 +1559,7 @@ flex_memo_answer(
 		 * A sizing answer depends only on the inputs hashed in key, the item's unchanged subtree, and the font
 		 * selection serial, so an entry from either pass of an earlier tree answers either pass of this tree.
 		 */
-		cross = entry->epoch != 0U && entry->epoch / 4U != tree->serial && !tree->replay_off &&
+		cross = !tree->vertical_seen && entry->epoch != 0U && entry->epoch / 4U != tree->serial && !tree->replay_off &&
 		    !flex_memo_cross_off() && entry->font_prepared != 0U && entry->font_prepared == tree->font_prepared &&
 		    layout_reuse_replayable(tree, child);
 		if (!cross)
@@ -4746,9 +4737,11 @@ flex_content_height(
 	stretch = !child->replaced && style->writing_mode == box->style->writing_mode && flex_column_shrinks(box, child);
 	/*
 	 * With its own heights left out, a block or flex item that is not replaced and has no columns reads no height
-	 * of its container: what is inside it sees its own height.
+	 * of its container: what is inside it sees its own height.  A vertical item, or one turned for a vertical
+	 * container, reads its container's height as the length of its lines.
 	 */
-	heightless = !child->replaced && style->column_count == 0 && !layout_multicol_wanted(child) &&
+	heightless = tree->logical_mode == CSS_WRITING_HORIZONTAL_TB && style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    !child->replaced && style->column_count == 0 && !layout_multicol_wanted(child) &&
 	    (style->display == CSS_DISPLAY_BLOCK || style->display == CSS_DISPLAY_FLEX || style->display == CSS_DISPLAY_LIST_ITEM);
 	hash = flex_memo_context(tree, child, stretch, box->width, heightless);
 	hash = flex_hash(hash, &child->height_indefinite, sizeof(child->height_indefinite));
@@ -5529,7 +5522,7 @@ flex_relay_cross_item(
 	 * width it is given, which is otherwise not the width it came out as).  When verifying it is laid out all
 	 * the same and compared.
 	 */
-	same = stretched && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
+	same = stretched && !tree->vertical_seen && (layout_containment(child) & 1U) == 0U && child->style->aspect_ratio <= 0.0f &&
 	    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
 	    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
 	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->current &&
