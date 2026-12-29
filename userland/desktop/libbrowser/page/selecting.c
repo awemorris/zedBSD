@@ -16,9 +16,10 @@
  * control, an iframe, a link (one in an editing host excepted), an image, a
  * canvas, a video or another draggable element, or on text kept from being
  * selected (user-select none, outside the editing hosts) leaves it.  A press
- * inside the selection waits: the pointer moving from it begins a new one
- * there, and a release empties the selection (or puts the caret there in an
- * editing host).  A drag that began in an editing host stays in it; one that
+ * inside the selection waits: the pointer moving from it drags the selected
+ * text out, when the program takes drags and the mouse's main button alone
+ * moves it, and otherwise begins a new selection there; a release empties the
+ * selection (or puts the caret there in an editing host).  A drag that began in an editing host stays in it; one that
  * began outside stops before a host it reaches.  The pointer outside the view
  * counts as at its edge.
  *
@@ -49,6 +50,7 @@ static int selecting_begin(struct page *page, int how);
 static int selecting_extend(struct page *page, int x, int y);
 static int selecting_at(struct page *page, int x, int y, int how, int *answer);
 static int selecting_shown(struct page *page);
+static int selecting_drag_out(struct page *page, const struct page_pointer *pointer, int *dragged);
 static void selecting_clamp(const struct page *page, const struct page_pointer *pointer, int *x, int *y);
 
 /*
@@ -150,6 +152,7 @@ page_selecting_drag(
 	struct page *page,
 	const struct page_pointer *pointer)
 {
+	int dragged;
 	int shown;
 	int moved_x;
 	int moved_y;
@@ -187,12 +190,22 @@ page_selecting_drag(
 		return 0;
 	}
 
-	/* A press inside the selection begins a new one once the pointer moves from it. */
+	/* A press inside the selection drags its text out, or begins a new selection, once the pointer moves from it. */
 	if (page->selecting.pending) {
 		moved_x = abs(pointer->client_x - page->selecting.press_client_x);
 		moved_y = abs(pointer->client_y - page->selecting.press_client_y);
 		if (moved_x <= SELECTING_SLOP && moved_y <= SELECTING_SLOP)
 			return 0;
+		error = selecting_drag_out(page, pointer, &dragged);
+		if (error != 0)
+			return error;
+
+		/* The program has the text: the page does no more with the press. */
+		if (dragged) {
+			page_selecting_forget(page);
+			return 0;
+		}
+
 		error = selecting_begin(page, BIND_SELECT_START);
 		if (error != 0)
 			return error;
@@ -267,6 +280,71 @@ page_selecting_forget(
 	/* Nothing is pressed, in the page or in a text control. */
 	memset(&page->selecting, 0, sizeof(page->selecting));
 	page_text_forget(page);
+}
+
+/* Sets where the selected text goes when the pointer drags it out (NULL: it is not dragged). */
+void
+page_set_drag_text(
+	struct page *page,
+	int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data),
+	void *context)
+{
+	page->drag_text = drag_text;
+	page->drag_context = context;
+}
+
+/*
+ * Gives the selected text to the program to drag, for a move of the mouse's
+ * main button alone, without Shift, from a press still inside the selection
+ * it was in.  *dragged says whether it was given: its forms are those a copy
+ * would give, which is not one, so no event fires and the clipboard stays.
+ */
+static int
+selecting_drag_out(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int *dragged)
+{
+	struct bind_clipboard_data data;
+	const struct browser_clipboard_item *plain;
+	int answer;
+	int error;
+
+	/* Only a program that takes drags, and only the mouse's main button alone. */
+	*dragged = 0;
+	if (page->drag_text == NULL || pointer->contact != 0U)
+		return 0;
+	if (pointer->buttons != 1U || (pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+		return 0;
+
+	/* The press must still be inside the selection, which the page may have changed since. */
+	error = selecting_at(page, page->selecting.press_x, page->selecting.press_y, BIND_SELECT_INSIDE, &answer);
+	if (error != 0 || page->selecting.node == NULL)
+		return error;
+	if (answer != BIND_SELECT_KEPT)
+		return 0;
+
+	/* Its text and HTML; text too long for the clipboard is none, and then nothing is dragged. */
+	error = bind_clipboard_selection(page_input_window(page, page->selecting.node), &data);
+	if (error != 0) {
+		bind_clipboard_data_release(&data);
+		return error;
+	}
+	plain = bind_clipboard_data_find(&data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
+	if (plain == NULL || plain->length == 0U) {
+		bind_clipboard_data_release(&data);
+		return 0;
+	}
+
+	/* The program takes them. */
+	error = page->drag_text(page->drag_context, page, &data);
+	bind_clipboard_data_release(&data);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text was given to drag. */
+	*dragged = 1;
+	return 0;
 }
 
 /* Tells what a press on a node may do with the selection. */

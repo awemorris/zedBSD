@@ -241,10 +241,11 @@ enum remote_up_kind {
 	REMOTE_UP_CLIPBOARD
 };
 
-/* What a frame asks of the view's clipboard (REMOTE_UP_CLIPBOARD). */
+/* What a frame asks of the view's clipboard, or a drag of its selected text (REMOTE_UP_CLIPBOARD). */
 enum remote_clipboard_op {
 	REMOTE_CLIPBOARD_WRITE,
-	REMOTE_CLIPBOARD_READ
+	REMOTE_CLIPBOARD_READ,
+	REMOTE_CLIPBOARD_DRAG
 };
 
 /* A step of the program's scroll gesture (REMOTE_ENTRY_SCROLL): its beginning, a move or its end. */
@@ -561,8 +562,9 @@ struct remote_authentication {
 struct view_remotes {
 	struct view_frames *frames;
 	struct browser_view *view;
-	/* Whether the view had a clipboard callback when created (set once in view_remotes_set_view). */
+	/* Whether the view had a clipboard callback, and one for dragged text, when created (set once in view_remotes_set_view). */
 	int has_clipboard;
+	int has_drag_text;
 	struct wb_mutex lock;
 	struct wb_vector live;
 	/* The clusters (struct view_cluster *), those that end too until their thread was joined. */
@@ -784,6 +786,7 @@ static void remote_paste_discard(struct view_remote *remote);
 static void remote_paste_drain(struct view_remote *remote);
 static int remote_paste_answer(struct view_remote *remote, struct remote_entry *entry);
 static int remote_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
+static int remote_drag_text(void *context, struct page *page, const struct bind_clipboard_data *data);
 static void remote_clipboard_forget(void *context, uint64_t id);
 static int remote_clipboard_read(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
 static int remote_clipboard_read_state(void *context, struct page *page);
@@ -912,10 +915,13 @@ view_remotes_set_view(
 	/* Records the view and whether the program provided a clipboard callback. */
 	remotes->view = view;
 	remotes->has_clipboard = 0;
+	remotes->has_drag_text = 0;
 	if (view != NULL) {
 		callbacks = view_clipboard_callbacks(view);
 		if (callbacks->clipboard != NULL)
 			remotes->has_clipboard = 1;
+		if (callbacks->drag_text != NULL)
+			remotes->has_drag_text = 1;
 	}
 
 	/* Tells the view's workers their view as well. */
@@ -1987,6 +1993,8 @@ view_remotes_deliver(
 			/* Dispatches a frame's clipboard write or focused read request. */
 			if (up->op == REMOTE_CLIPBOARD_WRITE && up->data != NULL) {
 				error = view_remote_clipboard_write(remotes->view, remote->page, up->data);
+			} else if (up->op == REMOTE_CLIPBOARD_DRAG && up->data != NULL) {
+				view_remote_drag_text(remotes->view, remote->page, up->data);
 			} else if (up->op == REMOTE_CLIPBOARD_READ) {
 				focused_frame = remote_focused_frame(remote->page);
 				if (focused_frame == remote->number) {
@@ -6398,6 +6406,10 @@ remote_show(
 	/* Its clipboard writes go to the view's clipboard through the frame. */
 	page_set_clipboard(made, &remote_clipboard_host, remote);
 
+	/* So does the selected text its pointer drags out, when the program takes drags. */
+	if (remote->remotes->has_drag_text)
+		page_set_drag_text(made, remote_drag_text, remote);
+
 	/* Work its own threads are done with (a decoded picture) wakes this frame's thread, which the loader's own client is not. */
 	page_set_wake(made, cluster_notify, cluster);
 
@@ -8767,6 +8779,47 @@ remote_paste_answer(
 
 	/* Succeeded: the active paste was completed. */
 	return 1;
+}
+
+/* Forwards the selected text a frame's page drags out to the view's agent (page_set_drag_text). */
+static int
+remote_drag_text(
+	void *context,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	struct view_remote *remote;
+	struct remote_up up;
+	struct bind_clipboard_data *copy;
+	int error;
+
+	UNUSED_PARAMETER(page);
+
+	/* The forms, copied for the view's thread. */
+	remote = context;
+	copy = NULL;
+	error = remote_clipboard_data_copy(data, &copy);
+	if (error != 0)
+		return error;
+
+	/* Queued for the view's agent, which tells the program. */
+	memset(&up, 0, sizeof(up));
+	up.kind = REMOTE_UP_CLIPBOARD;
+	up.target = BIND_REMOTE_TOP;
+	up.op = REMOTE_CLIPBOARD_DRAG;
+	up.cluster = remote->home->number;
+	up.data = copy;
+	bind_tape_init(&up.tape);
+	error = remote_up(remote, &up);
+
+	/* A frame taken off the page drags nothing. */
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is on its way. */
+	return 0;
 }
 
 /* Handles a clipboard write from a frame's page by forwarding it to the view's agent. */

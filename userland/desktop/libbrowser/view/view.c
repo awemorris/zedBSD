@@ -864,6 +864,7 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+static int view_drag_text(void *context, struct page *page, const struct bind_clipboard_data *data);
 static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const struct bind_clipboard_data *data, uint64_t *id);
 static void view_clipboard_gone(void *context, uint64_t id);
 static int view_clipboard_read_asked(void *context, struct page *page, struct bind_window *window, int all, uint64_t *id);
@@ -7941,6 +7942,8 @@ view_make_page(
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
 	page_set_clipboard(made, &view_clipboard_host, view);
+	if (view->callbacks.drag_text != NULL)
+		page_set_drag_text(made, view_drag_text, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
@@ -11931,6 +11934,38 @@ view_clipboard_frame_reply(
 
 	/* Succeeded: the answer is queued for the frame. */
 	return 0;
+}
+
+/* Gives the program the selected text the page's pointer drags out (page_set_drag_text). */
+static int
+view_drag_text(
+	void *context,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	struct browser_view *view;
+
+	/* Only the page shown has a person dragging. */
+	view = context;
+	if (page != view->page || view->callbacks.drag_text == NULL)
+		return 0;
+
+	/* The program starts its drag, while the button is held. */
+	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
+
+	/* Succeeded: the program has the forms. */
+	return 0;
+}
+
+/* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */
+void
+view_remote_drag_text(
+	struct browser_view *view,
+	struct page *page,
+	const struct bind_clipboard_data *data)
+{
+	/* A frame of a page the view shows no more drags nothing. */
+	(void)view_drag_text(view, page, data);
 }
 
 /* Puts the forms a page copies on the program's clipboard (page_clipboard_host). */
