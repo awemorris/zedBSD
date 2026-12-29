@@ -83,6 +83,8 @@ MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/storage/records.c \
 	userland/desktop/libbrowser/storage/files.c \
 	userland/desktop/libbrowser/storage/queue.c \
+	userland/desktop/libbrowser/storage/indexed-key.c \
+	userland/desktop/libbrowser/storage/indexed-value.c \
 	userland/desktop/libmedia/media-os-win32.c \
 	userland/desktop/libkeiland/platform/platform-win32.c \
 	userland/desktop/libkeiland/platform/thread-win32.c \
