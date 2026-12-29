@@ -174,6 +174,8 @@
  *   range-discard-busy   a held line is left, and the rest of the range goes on
  *   range-discard-bad-read  a failed read ends the reading for the later calls
  *   range-discard-gone   a disk whose medium is gone keeps everything
+ *   range-discard-journal  a journal discarded at unmount keeps a neighbour's block
+ *   range-discard-journal-read  and reads a disk that stopped answering once
  *
  * The volume stops only for metadata and the flush: the scenarios with bad
  * content above check that no line says that it stopped.
@@ -192,6 +194,9 @@
 
 /* The blocks of a line of a 512-byte disk. */
 #define TEST_LINE_BLOCKS	8U
+
+/* The volume as it was after its last commit, for the journal scenarios. */
+static uint8_t range_before[64U * 1024U * 1024U];
 
 static void scenario_line_mixed(void);
 static void scenario_line_skip(void);
@@ -339,6 +344,9 @@ static void scenario_range_discard_inside(void);
 static void scenario_range_discard_busy(void);
 static void scenario_range_discard_bad_read(void);
 static void scenario_range_discard_gone(void);
+static void scenario_range_discard_journal(void);
+static void scenario_range_discard_journal_read(void);
+static void journal_lines(uint64_t *blocks);
 static void range_disks(struct disk **own, struct disk **before, struct disk **after);
 static void line_image(struct disk *disk, uint64_t block, uint8_t *data);
 static void given_up_lost(struct disk *disk, struct buf_left *left, uint64_t dirty);
@@ -551,7 +559,9 @@ static const struct scenario scenarios[] = {
 	{ "range-discard-inside", scenario_range_discard_inside },
 	{ "range-discard-busy", scenario_range_discard_busy },
 	{ "range-discard-bad-read", scenario_range_discard_bad_read },
-	{ "range-discard-gone", scenario_range_discard_gone }
+	{ "range-discard-gone", scenario_range_discard_gone },
+	{ "range-discard-journal", scenario_range_discard_journal },
+	{ "range-discard-journal-read", scenario_range_discard_journal_read }
 };
 
 /*
@@ -564,12 +574,16 @@ main(
 {
 	int status;
 
-	/* Three scenarios' volumes are partitions that begin inside a line. */
+	/* Some scenarios' volumes are partitions that begin inside a line. */
 	if (argc >= 2 && kern_strcmp(argv[1], "edge-start") == 0)
 		partition_shift = 4;
 	if (argc >= 2 && kern_strcmp(argv[1], "edge-home") == 0)
 		partition_shift = 4;
 	if (argc >= 2 && kern_strcmp(argv[1], "tail-clear") == 0)
+		partition_shift = 4;
+	if (argc >= 2 && kern_strcmp(argv[1], "range-discard-journal") == 0)
+		partition_shift = 4;
+	if (argc >= 2 && kern_strcmp(argv[1], "range-discard-journal-read") == 0)
 		partition_shift = 4;
 
 	/* The harness runs it. */
@@ -5382,4 +5396,85 @@ scenario_range_discard_gone(void)
 	CHECK(error != 0);
 	CHECK(dirty_bytes() == clean + 2U * TEST_LINE_BLOCKS * TEST_SECTOR);
 	CHECK(left.metadata == 0 && left.content == 0 && left.journal == 0 && left.ended == 0);
+}
+
+/*
+ * Mounts the volume, commits a directory, makes another that no commit
+ * seals, and writes a neighbour's block into two lines the journal holds; the
+ * image after the commit is kept in range_before.
+ */
+static void
+journal_lines(
+	uint64_t *blocks)
+{
+	struct disk *whole;
+	struct buf *buffer;
+	uint64_t line;
+	uint32_t idle;
+	unsigned found;
+	unsigned bit;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	whole = volume_disk->d_parent;
+	volume_mount(0);
+	make_directory(volume->m_root, "a", NULL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(image_bytes <= sizeof(range_before));
+	kern_memcpy(range_before, image, image_bytes);
+	make_directory(volume->m_root, "b", NULL);
+
+	/* Finds two lines that the journal pins and that have a block of no write. */
+	found = 0;
+	for (line = 0; line < whole->d_block_count && found < 2; line += TEST_LINE_BLOCKS) {
+		CHECK(buf_get(whole, line, &buffer) == 0);
+		idle = ~(buffer->b_metadata | buffer->b_unjournaled) & 0xffU;
+		if (buffer->b_journal_pin != 0 && idle != 0) {
+			bit = 0;
+			while ((idle & (1U << bit)) == 0)
+				bit++;
+			blocks[found] = line + bit - partition_shift;
+			found++;
+		}
+		buf_release(buffer);
+	}
+	CHECK(found == 2);
+
+	put_block(blocks[0], 0, 77);
+	put_block(blocks[1], 0, 77);
+}
+
+/* A journal discarded without a commit keeps the neighbours' blocks of its lines. */
+static void
+scenario_range_discard_journal(void)
+{
+	uint64_t blocks[2];
+	unsigned n;
+
+	journal_lines(blocks);
+
+	/* The volume goes without the commit that an unmount makes first. */
+	volume->m_type->unmount(volume);
+	ANSWER(buf_sync(volume_disk), 0);
+	CHECK(image_byte(blocks[0]) == 77 && image_byte(blocks[1]) == 77);
+
+	/* Nothing of the journal reached the disk beside the two blocks. */
+	for (n = 0; n < 2; n++)
+		kern_memcpy(image + blocks[n] * TEST_SECTOR,
+		    range_before + blocks[n] * TEST_SECTOR, TEST_SECTOR);
+	CHECK(kern_memcmp(range_before, image, image_bytes) == 0);
+}
+
+/* A disk that stopped answering is read once for the whole journal. */
+static void
+scenario_range_discard_journal_read(void)
+{
+	uint64_t blocks[2];
+	unsigned reads;
+
+	journal_lines(blocks);
+	read_error = EIO;
+	reads = read_requests;
+	volume->m_type->unmount(volume);
+	CHECK(read_requests - reads == 1);
+	read_error = 0;
 }
