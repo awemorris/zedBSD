@@ -420,9 +420,11 @@
     return record;
   }
 
-  // The transform to put in a list: the one given when it is in no list, else a copy.
+  // The transform to put in a list: the one given when it is in no list, else a copy.  Its list reads the attribute
+  // first: a change of the attribute may have taken the transform out of it.
   function adopt(list, record) {
     var taken = record;
+    if (record.list !== null) sync(record.list);
     if (record.list !== null)
       taken = transformRecord(record.type, record.angle, record.cx, record.cy, record.values.m);
     taken.list = list;

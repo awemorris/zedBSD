@@ -3684,9 +3684,11 @@ static const char prelude_group_svg_values_0[] =
 	"    return record;\n"
 	"  }\n"
 	"\n"
-	"  // The transform to put in a list: the one given when it is in no list, else a copy.\n"
+	"  // The transform to put in a list: the one given when it is in no list, else a copy.  Its list reads the attribute\n"
+	"  // first: a change of the attribute may have taken the transform out of it.\n"
 	"  function adopt(list, record) {\n"
 	"    var taken = record;\n"
+	"    if (record.list !== null) sync(record.list);\n"
 	"    if (record.list !== null)\n"
 	"      taken = transformRecord(record.type, record.angle, record.cx, record.cy, record.values.m);\n"
 	"    taken.list = list;\n"
@@ -3694,11 +3696,11 @@ static const char prelude_group_svg_values_0[] =
 	"  }\n"
 	"\n"
 	"  // Puts a transform at a place (the end when past it), moving those after it down.\n"
-	"  function place(list, at, record) {\n"
+	"  function place(list, at, record) {\n";
+static const char prelude_group_svg_values_1[] =
 	"    var to = at > list.count ? list.count : at, i;\n"
 	"    for (i = list.count; i > to; i--) list.items[i] = list.items[i - 1];\n"
-	"    list.items[to] = record;\n";
-static const char prelude_group_svg_values_1[] =
+	"    list.items[to] = record;\n"
 	"    list.count++;\n"
 	"  }\n"
 	"\n"
@@ -4085,12 +4087,12 @@ static const char prelude_group_svg_values_1[] =
 	"      set_valueInSpecifiedUnits(receiver, value) {\n"
 	"        var record = need(receiver, ANGLE);\n"
 	"        record.number = finiteFloat(value, setting('valueInSpecifiedUnits', 'SVGAngle'));\n"
-	"      },\n"
+	"      },\n";
+static const char prelude_group_svg_values_2[] =
 	"      get_valueAsString(receiver) { return angleText(need(receiver, ANGLE)); },\n"
 	"      set_valueAsString(receiver, value) {\n"
 	"        var record = need(receiver, ANGLE);\n"
-	"        var text = `${value}`;\n";
-static const char prelude_group_svg_values_2[] =
+	"        var text = `${value}`;\n"
 	"        var unit = host.angleUnit(text);\n"
 	"        if (unit === 0)\n"
 	"          throw host.domException('SyntaxError',\n"
