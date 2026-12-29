@@ -27,6 +27,9 @@ extern "C" {
 /* The default path of the providers' setting file. */
 #define AC_PROVIDERS_CONF	KEILAND_SYSCONFDIR "/keiland/account-providers.conf"
 
+/* The prefix a Microsoft Graph scope is written with when fully qualified. */
+#define AC_MS_GRAPH_PREFIX	"https://graph.microsoft.com/"
+
 /* The longest client identifier or client secret value accepted from the file. */
 #define AC_CLIENT_VALUE_MAX	256U
 
@@ -62,6 +65,8 @@ struct ac_provider {
 	int scope_in_refresh;
 	int select_account;
 	int send_secret;
+	const char *response_mode;	/* "query", or NULL when the service has no such parameter */
+	const char *admin_path;		/* where an administrator approves the program, or NULL */
 };
 
 /* The table of providers compiled into the program (provider-table.c or a test table). */
