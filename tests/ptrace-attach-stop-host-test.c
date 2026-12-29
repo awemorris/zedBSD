@@ -140,6 +140,14 @@ struct thread *thread_current(void) { return current_thread; }
 void sched_interrupt(struct thread *thread) { (void)thread; }
 void waitq_wake_all(struct wait_queue *queue) { (void)queue; }
 void tty_detach_process(struct process *process) { (void)process; }
+/* Only a fault that ends the process is logged, which no case here expects. */
+void
+kern_logf(const char *format, ...)
+{
+	(void)format;
+	CHECK(exit_expected);
+}
+
 void
 exit1_signal(int signo)
 {
@@ -1531,6 +1539,31 @@ test_request_answer(void)
 	}
 }
 
+/* Exec retires the thread while it sleeps in its own stop. */
+static void
+retired_in_its_stop(void)
+{
+	sleep_action = NULL;
+	target_thread.terminate_requested = 1;
+	current_thread->state = THREAD_RUNNING;
+}
+
+/*
+ * A thread that leaves its own stop before anyone continues it puts its record
+ * away: the record is free for the next stop.
+ */
+static void
+test_left_record(void)
+{
+	case_name = "left record";
+	world_init();
+	CHECK(process_trace_attach(&target, &debugger, NULL) == 0);
+	sleep_action = retired_in_its_stop;
+	CHECK(process_trace_stop(PTRACE_STOP_BREAKPOINT, SIGTRAP, NULL) == 0);
+	CHECK(held == 0);
+	CHECK(!target.trace_stopped && target.trace_signal == -1);
+}
+
 int
 main(void)
 {
@@ -1558,6 +1591,7 @@ main(void)
 	test_ends_while_waiting();
 	test_answers_kept();
 	test_request_answer();
+	test_left_record();
 	printf("ptrace-attach-stop-host-test: PASS\n");
 	return 0;
 }

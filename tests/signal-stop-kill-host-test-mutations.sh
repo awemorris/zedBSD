@@ -207,10 +207,8 @@ mutate jm5 '	if ((pending & SIGNAL_BIT(SIGKILL)) != 0) {
 	} else if ((pending & SIGNAL_BIT(SIGKILL)) != 0) {
 		signo = SIGKILL;
 	} else {'
-# jm6: an open stop is not ended before the report.
-mutate jm6 '	if (stop_requested != 0)
-		process_stop_current(0);' '	if (stop_requested != 0 && 0)
-		process_stop_current(0);'
+# jm6: a stop signal the process handles stops it all the same.
+mutate jm6 '	    (delivered == SIGSTOP || action.handler == (uintptr_t)SIG_DFL)) {' '	    (delivered == SIGSTOP || action.handler != (uintptr_t)SIG_IGN)) {'
 # jm7: a blocked signal is not left pending.
 mutate jm7 '	if (blocked != 0) {' '	if (blocked != 0 && 0) {'
 # jm8: an ignored signal is not dropped.
@@ -252,6 +250,9 @@ mutate jm16 '	if (replaced == 0) {
 		offer_stop = 1;
 	else if (replaced == 0 && signo != SIGKILL && process->traced)
 		offer_stop = 1;'
+
+# jm17: a signal pending on the thread already is described anew.
+mutate jm17 '		if ((thread->signal_pending & SIGNAL_BIT(delivered)) == 0) {' '		if (1) {'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
