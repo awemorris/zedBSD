@@ -242,7 +242,9 @@ plain look, which has no glass, draws the bar in `#21262f`, the average of the
 glass bar across its width. The rule is in one place (`glass_ground_dark` in
 `userland/desktop/wayland/glass.c`) and holds in all three looks. An
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
-draws over the glass is a faint white, never a black.
+draws over the glass is a faint white, never a black. The white edge the
+compositor draws round glass is about a third as strong on dark glass as on
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
 
 A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
 black without the scene behind it, so they lie a little deeper than the title

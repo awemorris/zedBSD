@@ -147,6 +147,14 @@ _Static_assert(GLASS_FACES <= KWL_GLYPH_FONTS, "the glyph worker can be given ev
 /* The least channel of a glass's colour that makes it white glass (the shader lifts the same glass over a dark wallpaper). */
 #define GLASS_WHITE_LEAST		0.9f
 
+/*
+ * How much of a glass's bright edge the dark appearance keeps: on light glass
+ * the edge is a quiet highlight, and on dark glass the same white would be a
+ * hard line round every card.  A window's card keeps about what App Home's
+ * dark stage has.
+ */
+#define GLASS_DARK_EDGE			0.35f
+
 /* The smallest inside of a shape drawn apart from its edges, in pixels (smaller ones are not worth the draws). */
 #define GLASS_SPLIT_AREA	4096.0f
 
@@ -3166,9 +3174,11 @@ glass_shape_draw(
 		else if (shape->mode == MODE_GLASS || shape->mode == MODE_SOLID || shape->mode == MODE_RING || shape->mode == MODE_TEXT)
 			glass_dark_color(shape->color, &constants[12]);
 
-		/* The glass is dark glass. */
-		if (shape->mode == MODE_GLASS)
+		/* The glass is dark glass, its white edge fainter than light glass's is. */
+		if (shape->mode == MODE_GLASS) {
 			constants[17] = -1.0f;
+			constants[22] = shape->edge * GLASS_DARK_EDGE;
+		}
 	}
 
 	/* Glass asked to be dark is the dark glass in either appearance, its colour as given (the system bar). */
