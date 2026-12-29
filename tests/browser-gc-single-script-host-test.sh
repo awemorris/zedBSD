@@ -4,7 +4,8 @@
 # execution rather than growing without bound or hitting OOM.
 # Also verifies covered-entrypoint lifetime stability under VM_GC_MOVE=64,
 # VM_GC_VERIFY=1, and VM_GC_BODIES=1 for DOM nodes, Events, RegExps,
-# Promises, timers, observers, and array/function callback natives.
+# Promises, timers, observers, nested iframe incumbent chains, and
+# array/function callback natives.
 # Last line: browser-gc-single-script-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-gc-single-script-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -107,6 +108,32 @@ var evCount = 0;
 var mutCount = 0;
 var timerCount = 0;
 var promiseCount = 0;
+var nestedInner = 0;
+var nestedAfter = 0;
+
+/* Nested covered listeners where the inner listener detaches and drops the outer incumbent iframe. */
+var outerTarget = document.createElement("div");
+var innerTarget = document.createElement("div");
+var frameHolder = { frame: document.createElement("iframe") };
+document.body.appendChild(frameHolder.frame);
+innerTarget.addEventListener("inner", function () {
+	if (frameHolder.frame && frameHolder.frame.parentNode)
+		frameHolder.frame.parentNode.removeChild(frameHolder.frame);
+	frameHolder.frame = null;
+	for (var k = 0; k < 120; k++) {
+		document.createElement("span");
+		new Event("churn");
+		new RegExp("inc" + (k & 31));
+	}
+	nestedInner++;
+});
+var cw = frameHolder.frame.contentWindow;
+cw.__outerTarget = outerTarget;
+cw.__innerTarget = innerTarget;
+cw.__markAfter = function () { nestedAfter++; };
+cw.eval('__outerTarget.addEventListener("outer", function () { var t = __innerTarget; var m = __markAfter; __outerTarget = null; __innerTarget = null; __markAfter = null; t.dispatchEvent(new Event("inner")); m(); });');
+cw = null;
+outerTarget.dispatchEvent(new Event("outer"));
 
 /* Nodes, Events, and RegExps surviving across covered dispatchEvent, listeners, and callbacks. */
 var mo = new MutationObserver(function (records) {
@@ -177,10 +204,10 @@ setTimeout(function tick() {
 		setTimeout(tick, 0);
 	} else {
 		Promise.resolve().then(function () {
-			if (bad === 0 && evCount === 30 && mutCount > 0 && promiseCount === 40 && timerCount === 5)
+			if (bad === 0 && evCount === 30 && mutCount > 0 && promiseCount === 40 && timerCount === 5 && nestedInner === 1 && nestedAfter === 1)
 				console.log("OK covered_lifetime");
 			else
-				console.log("FAIL covered_lifetime bad=" + bad + " ev=" + evCount + " mut=" + mutCount + " prom=" + promiseCount + " tm=" + timerCount);
+				console.log("FAIL covered_lifetime bad=" + bad + " ev=" + evCount + " mut=" + mutCount + " prom=" + promiseCount + " tm=" + timerCount + " ni=" + nestedInner + " na=" + nestedAfter);
 		});
 	}
 }, 0);
