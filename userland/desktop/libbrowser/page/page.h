@@ -1852,6 +1852,15 @@ int page_pdf_available(void);
  * Returns 0, ENOMEM or EINVAL.
  */
 int page_frame_pdf(struct page *page, struct bind_window *window, struct wb_buffer *body, const char *location);
+
+/* Does what a control of a PDF viewer's document does (a click on it, or Enter in its page number). */
+void page_pdf_activate(struct dom_element *element);
+
+/*
+ * Takes a key the PDF viewer of the focused document has an action for
+ * (modifiers are BIND_MOD_*); returns 1 when it took it.
+ */
+int page_pdf_key(struct page *page, const char *key, unsigned modifiers);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*

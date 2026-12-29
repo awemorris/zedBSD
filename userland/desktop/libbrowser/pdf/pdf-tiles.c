@@ -444,25 +444,41 @@ wb_pdf_tiles_hold(
 size_t
 wb_pdf_tiles_previous(
 	struct wb_pdf_tiles *tiles,
-	uint32_t page,
+	const struct wb_pdf_tile_place *place,
 	struct wb_pdf_tile_record **records,
 	size_t capacity)
 {
 	struct wb_pdf_tile_record *record;
 	size_t count;
+	double factor;
+	double left;
+	double top;
+	double width;
+	double height;
 
 	/* No scale kept has no records. */
 	if (tiles->previous == 0.0f)
 		return 0;
 
-	/* Those of the page, up to the room there is. */
+	/* Those of the page whose pixels stand over the place, up to the room there is. */
 	count = 0;
 	(void)wb_static_mutex_lock(&tiles_lock);
 
 	for (record = tiles_records; record != NULL && count < capacity; record = record->next) {
-		if (record->tiles != tiles || record->page != page || record->scale != tiles->previous)
+		if (record->tiles != tiles || record->page != place->page || record->scale != tiles->previous)
 			continue;
 		if (record->state != WB_PDF_TILE_DRAWN)
+			continue;
+
+		/* A record's pixels stand where they are, in the page's pixels of the scale now. */
+		factor = (double)place->scale / (double)record->scale;
+		left = (double)record->x * factor;
+		top = (double)record->y * factor;
+		width = (double)record->bitmap.width * factor;
+		height = (double)record->bitmap.height * factor;
+		if (left >= (double)place->x + (double)place->width || left + width <= (double)place->x)
+			continue;
+		if (top >= (double)place->y + (double)place->height || top + height <= (double)place->y)
 			continue;
 		portable_atomic_fetch_add(&record->refs, 1U, PORTABLE_RELAXED);
 		records[count] = record;

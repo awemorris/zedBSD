@@ -1134,6 +1134,13 @@ page_activate_control(
 	if (disabled)
 		return 0;
 
+	/* A PDF viewer's buttons and its page number are the viewer's own: no form of it is submitted. */
+	if (element->node.document->pdf != NULL && (implicit || kind == DOM_CONTROL_SUBMIT || kind == DOM_CONTROL_BUTTON)) {
+		*handled = 1;
+		page_pdf_activate(element);
+		return 0;
+	}
+
 	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */
 	field = form_blocks_submission(element);
 	if ((kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) && !implicit) {

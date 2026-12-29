@@ -58,6 +58,23 @@
 /* The least zoom, and the most the first one takes (a small page in a large window is not made larger). */
 #define VIEW_ZOOM_LEAST		0.25
 #define VIEW_ZOOM_FIRST_MOST	1.0
+#define VIEW_ZOOM_MOST		5.0
+
+/* The window below which the bar of controls is left out, in CSS pixels. */
+#define VIEW_BAR_WIDTH_LEAST	240.0
+#define VIEW_BAR_HEIGHT_LEAST	160.0
+
+/* The CSS pixels of a point of a page at 100 %. */
+#define VIEW_PIXELS_POINT	(96.0 / 72.0)
+
+/* How far an arrow key moves the pages sideways, in CSS pixels. */
+#define VIEW_ARROW_STEP		40.0
+
+/* How the zoom is chosen. */
+#define VIEW_MODE_FIRST		0	/* the width, and never more than 100 % */
+#define VIEW_MODE_WIDTH		1
+#define VIEW_MODE_PAGE		2
+#define VIEW_MODE_CHOSEN	3
 
 /* The sizes asked of the reader at a time. */
 #define VIEW_SIZES_ASKED	4096U
@@ -97,6 +114,9 @@ static const char view_markup[] =
 	"#pdf-lock { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; margin: 0; padding: 16px; background: #323639; }\n"
 	"#pdf-password { height: 40px; }\n"
 	"#pdf-pages { display: block; margin: 0 auto; }\n"
+	"#pdf-bar button:focus-visible, #pdf-page:focus-visible, #pdf-pages:focus-visible, #pdf-password:focus-visible, #pdf-open:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }\n"
+	"@media (prefers-color-scheme: light) { #pdf-bar, #pdf-lock { background: #f1f3f4; color: #202124; } }\n"
+	"@media (max-width: 420px) { #pdf-count, #pdf-zoom { display: none !important; } #pdf-bar { gap: 2px; } }\n"
 	"</style>\n</head>\n<body id=\"pdf-body\">\n"
 	"<div id=\"pdf-bar\" role=\"toolbar\" aria-label=\"PDF tools\" title=\"PDF tools\">\n"
 	"<input id=\"pdf-page\" type=\"number\" min=\"1\" value=\"1\" aria-label=\"Page number\" title=\"Page number\">\n"
@@ -127,6 +147,8 @@ static const char view_markup[] =
 #define VIEW_CRASHED		"The PDF viewer stopped while reading this document."
 #define VIEW_NO_ROOM		"There is no room to load this PDF."
 #define VIEW_TRUNCATED		"Only the first %u of %u pages are shown."
+#define VIEW_FIT_WIDTH		"Fit width"
+#define VIEW_FIT_PAGE		"Fit page"
 #define VIEW_COUNT		"/ %u"
 #define VIEW_ZOOM		"%u%%"
 #define VIEW_BOX_LABEL		"PDF document, %u pages"
@@ -150,6 +172,7 @@ struct page_pdf {
 	uint32_t pages_total;
 	uint32_t asked;			/* the pages whose sizes have been asked */
 	double viewport;		/* the window's width the pages were arranged for, in CSS pixels */
+	double viewport_height;		/* and its height */
 	double scale;			/* and its device pixels in a CSS pixel */
 
 	/* The tiles, and the answers for them not put into their records yet. */
@@ -159,6 +182,11 @@ struct page_pdf {
 	int noted;			/* the note says some pages could not be drawn */
 	int visible;			/* what the reader was last told */
 	double top;			/* the room above the box, in CSS pixels */
+	int mode;			/* VIEW_MODE_* */
+	double chosen;			/* the zoom of VIEW_MODE_CHOSEN */
+	double pan;			/* how far the pages wider than the window are moved across the box, in CSS pixels */
+	int bar_off;			/* the fragment asked for no bar */
+	uint32_t numbered;		/* the page the number's field says, from 1 */
 	uint32_t wanted;		/* the page (from 1) the fragment asked for, held at the view's top; 0: none */
 	double wanted_at;		/* where the view was left for that page; below 0: not moved yet */
 
@@ -174,6 +202,15 @@ struct page_pdf {
 	int stale;			/* 1: the list no longer draws what is wanted; 2: and the page was told */
 };
 
+/* The place a viewer was read at, taken before the pages are arranged anew. */
+struct view_place {
+	int anchored;			/* the view is past the document's top */
+	uint32_t page;
+	double fraction;		/* of the page's height */
+	double across;			/* the middle of the window as a part of the pages' width; below 0: nothing to keep */
+	double scroll_y;
+};
+
 /* What the list's painting of the tiles works on. */
 struct view_painting {
 	struct page_pdf *pdf;
@@ -185,7 +222,19 @@ static int view_parse(struct dom_document *document);
 static void view_release(struct dom_document *document);
 static int view_fragment(struct dom_document *document, const char *fragment, size_t length);
 static void view_fragment_read(const char *text, size_t length, uint32_t *page, int *toolbar_off);
-static void view_toolbar_hide(struct page_pdf *pdf, struct dom_document *document);
+static void view_bar(struct page_pdf *pdf, struct dom_document *document);
+static void view_place_take(struct page_pdf *pdf, struct view_place *place);
+static void view_place_keep(struct page_pdf *pdf, struct dom_document *document, struct view_place *place);
+static double view_content_width(const struct page_pdf *pdf);
+static double view_box_width(const struct page_pdf *pdf);
+static double view_pan_device(const struct page_pdf *pdf);
+static void view_pan_set(struct page_pdf *pdf, double pan);
+static uint32_t view_current(const struct page_pdf *pdf);
+static int view_number(struct page_pdf *pdf, struct dom_document *document, const struct dom_element *focused);
+static void view_number_set(struct page_pdf *pdf, struct dom_element *field, uint32_t page);
+static void view_zoom(struct page_pdf *pdf, int mode, double zoom);
+static void view_zoom_step(struct page_pdf *pdf, int direction);
+static void view_go(struct page_pdf *pdf, struct dom_element *field);
 static void view_jump(struct page_pdf *pdf);
 static void view_free(struct page_pdf *pdf);
 static void view_take(struct page_pdf *pdf);
@@ -208,7 +257,7 @@ static void view_tile_answer(struct page_pdf *pdf, struct wb_pdf_answer *answer)
 static void view_screen(const struct page_pdf *pdf, double *scale, double *width, double *height, struct wb_pdf_tile_area *visible);
 static int view_paint(const struct dom_document *document, struct paint_list *list, const struct paint_box *box);
 static void view_measure(struct page_pdf *pdf, const struct paint_box *box);
-static int view_paint_ground(struct page_pdf *pdf, struct paint_list *list, const struct paint_box *box);
+static int view_paint_ground(struct page_pdf *pdf, struct paint_list *list);
 static int view_paint_rect(struct page_pdf *pdf, struct paint_list *list, double left, double top, double width, double height, uint32_t color);
 static int view_paint_tile(void *context, const struct wb_pdf_tile_place *place);
 static int view_paint_previous(struct view_painting *painting, const struct wb_pdf_tile_place *place);
@@ -377,7 +426,8 @@ int
 pdf_view_step(
 	struct page_pdf *first,
 	int (*seen)(void *context, const struct dom_element *frame),
-	void *context)
+	void *context,
+	const struct dom_element *focused)
 {
 	struct wb_pdf_tile_area visible;
 	struct page_pdf *pdf;
@@ -386,6 +436,7 @@ pdf_view_step(
 	double width;
 	double height;
 	int shown;
+	int changed;
 	int repaint;
 	int done;
 
@@ -408,6 +459,10 @@ pdf_view_step(
 			wb_pdf_tiles_hide(pdf->tiles);
 			continue;
 		}
+		/* The page at the top, told in its field. */
+		changed = view_number(pdf, document, focused);
+		if (changed)
+			repaint = 1;
 		if (!pdf->listed)
 			continue;
 
@@ -435,6 +490,82 @@ pdf_view_step(
 }
 
 /*
+ * Does what a control of a viewer does.
+ */
+void
+pdf_view_activate(
+	struct page_pdf *pdf,
+	struct dom_element *element)
+{
+	struct dom_document *document;
+	int mode;
+
+	/* The controls of the viewer's own document. */
+	document = pdf->window->document;
+	if (document == NULL || document->pdf != pdf)
+		return;
+	if (element == view_element(document, "pdf-in")) {
+		view_zoom_step(pdf, 1);
+	} else if (element == view_element(document, "pdf-out")) {
+		view_zoom_step(pdf, -1);
+	} else if (element == view_element(document, "pdf-fit")) {
+		mode = pdf->mode == VIEW_MODE_WIDTH ? VIEW_MODE_PAGE : VIEW_MODE_WIDTH;
+		view_zoom(pdf, mode, 0.0);
+	} else if (element == view_element(document, "pdf-page")) {
+		view_go(pdf, element);
+	}
+}
+
+/*
+ * Takes a key the viewer has an action for.
+ */
+int
+pdf_view_key(
+	struct page_pdf *pdf,
+	const char *key,
+	unsigned modifiers)
+{
+	double content;
+	double box;
+	double step;
+	int differs;
+
+	/* Nothing before the pages stand, and nothing with Alt or Meta. */
+	if (!pdf->opened || pdf->pages.shown == 0U || (modifiers & (BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* Control with the plus, the minus or the zero. */
+	if ((modifiers & BIND_MOD_CTRL) != 0U) {
+		if (strcmp(key, "+") == 0 || strcmp(key, "=") == 0) {
+			view_zoom_step(pdf, 1);
+		} else if (strcmp(key, "-") == 0) {
+			view_zoom_step(pdf, -1);
+		} else if (strcmp(key, "0") == 0) {
+			view_zoom(pdf, VIEW_MODE_WIDTH, 0.0);
+		} else {
+			return 0;
+		}
+		return 1;
+	}
+
+	/* The arrows across, when the pages are wider than the window. */
+	differs = strcmp(key, "ArrowLeft");
+	step = -VIEW_ARROW_STEP;
+	if (differs != 0) {
+		differs = strcmp(key, "ArrowRight");
+		step = VIEW_ARROW_STEP;
+	}
+	if (differs != 0)
+		return 0;
+	content = view_content_width(pdf);
+	box = view_box_width(pdf);
+	if (content <= box)
+		return 0;
+	view_pan_set(pdf, pdf->pan + step);
+	return 1;
+}
+
+/*
  * Tells whether a viewer's window changed size since its pages were arranged.
  */
 int
@@ -450,7 +581,7 @@ pdf_view_resized(
 		if (!pdf->visible || pdf->window->document == NULL || pdf->window->document->pdf != pdf)
 			continue;
 		bind_window_viewport_exact(pdf->window, &viewport, &height);
-		if (viewport != pdf->viewport || pdf->window->device_scale != pdf->scale)
+		if (viewport != pdf->viewport || height != pdf->viewport_height || pdf->window->device_scale != pdf->scale)
 			return 1;
 	}
 
@@ -679,6 +810,7 @@ view_fragment(
 	size_t length)
 {
 	struct page_pdf *pdf;
+	struct view_place place;
 	uint32_t page;
 	int toolbar_off;
 
@@ -693,8 +825,11 @@ view_fragment(
 		return 0;
 
 	/* The bar, and the page to move to (once the pages stand, when they do not yet). */
-	if (toolbar_off)
-		view_toolbar_hide(pdf, document);
+	if (toolbar_off) {
+		pdf->bar_off = 1;
+		view_place_take(pdf, &place);
+		view_place_keep(pdf, document, &place);
+	}
 	if (page != 0U) {
 		pdf->wanted = page;
 		pdf->wanted_at = -1.0;
@@ -761,25 +896,362 @@ view_fragment_read(
 	}
 }
 
-/* Leaves the bar out (#toolbar=0): the pages start at the top, and the note with them. */
+/* Leaves the bar out when the fragment asked or the window is too small for it, the pages' place kept. */
 static void
-view_toolbar_hide(
+view_bar(
 	struct page_pdf *pdf,
 	struct dom_document *document)
 {
-	double scroll_x;
-	double scroll_y;
+	double viewport;
+	double height;
+	double top;
+	int off;
 
-	/* The room above the box goes; a place past the old room stays where it was in the pages. */
-	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
-	if (pdf->opened && pdf->top > VIEW_TOP_BARE && scroll_y > pdf->top)
-		bind_window_scroll_move(pdf->window, scroll_x, scroll_y - (pdf->top - VIEW_TOP_BARE));
+	/* A window of no size yet keeps the bar. */
+	bind_window_viewport_exact(pdf->window, &viewport, &height);
+	off = pdf->bar_off || (viewport > 0.0 && viewport < VIEW_BAR_WIDTH_LEAST) || (height > 0.0 && height < VIEW_BAR_HEIGHT_LEAST);
+	top = off ? VIEW_TOP_BARE : VIEW_TOP;
+	if (top == pdf->top)
+		return;
 
 	/* The room above the box, as the style now says. */
-	pdf->top = VIEW_TOP_BARE;
-	view_show(document, "pdf-bar", 0);
-	view_attribute(document, "pdf-body", "style", "padding-top: 8px");
-	view_attribute(document, "pdf-note", "style", "top: 0");
+	pdf->top = top;
+	view_show(document, "pdf-bar", !off);
+	view_attribute(document, "pdf-body", "style", off ? "padding-top: 8px" : "");
+	view_attribute(document, "pdf-note", "style", off ? "top: 0" : "");
+}
+
+/* Takes the place being read, as a page and a part of it, and the middle across the box. */
+static void
+view_place_take(
+	struct page_pdf *pdf,
+	struct view_place *place)
+{
+	double viewport;
+	double height;
+	double width;
+	double scroll_x;
+
+	/* Nothing is anchored at the document's top or before the pages stand. */
+	memset(place, 0, sizeof(*place));
+	place->across = -1.0;
+	bind_window_scroll(pdf->window, &scroll_x, &place->scroll_y);
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+	/* The point kept is the one just below the bar: the box starts as far down as the bar reaches. */
+	if (place->scroll_y > 0.0) {
+		place->anchored = 1;
+		wb_pdf_pages_anchor(&pdf->pages, place->scroll_y, &place->page, &place->fraction);
+	}
+
+	/* The window's middle across the pages; pages within the window keep their middle. */
+	bind_window_viewport_exact(pdf->window, &viewport, &height);
+	width = view_content_width(pdf);
+	if (width > 0.0)
+		place->across = width > viewport ? (pdf->pan + viewport / 2.0) / width : 0.5;
+}
+
+/* Arranges the pages anew for the window and the zoom, and puts the place read back where it was. */
+static void
+view_place_keep(
+	struct page_pdf *pdf,
+	struct dom_document *document,
+	struct view_place *place)
+{
+	double viewport;
+	double height;
+	double width;
+	double pan;
+	double scroll_x;
+	double scroll_y;
+	uint32_t page;
+
+	/* A page the fragment asked for is kept among those shown, and moved to instead of the place read. */
+	view_bar(pdf, document);
+	page = place->page;
+	if (pdf->wanted != 0U && pdf->opened) {
+		page = pdf->wanted - 1U;
+		if (page >= pdf->pages.count)
+			page = pdf->pages.count - 1U;
+		place->anchored = 0;
+	}
+
+	/* The pages at the zoom, then the viewer's elements, and the list painted again. */
+	view_arrange(pdf, page);
+	view_write(pdf, document);
+	if (pdf->listed && pdf->stale == 0)
+		pdf->stale = 1;
+
+	/* The page asked for, once the pages stand, and again as their sizes come. */
+	view_jump(pdf);
+	if (pdf->pages.shown == 0U)
+		return;
+
+	/* The place read stays where it was below the bar; a whole page starts there. */
+	if (place->anchored) {
+		if (pdf->mode == VIEW_MODE_PAGE)
+			place->fraction = 0.0;
+		bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+		scroll_y = wb_pdf_pages_place(&pdf->pages, page, place->fraction);
+		bind_window_scroll_move(pdf->window, scroll_x, scroll_y);
+	}
+
+	/* Across, the middle stays; the pages that now fit are not moved. */
+	bind_window_viewport_exact(pdf->window, &viewport, &height);
+	width = view_content_width(pdf);
+	pan = pdf->pan;
+	if (place->across >= 0.0)
+		pan = place->across * width - viewport / 2.0;
+	view_pan_set(pdf, pan);
+}
+
+/* Reports how wide the pages are drawn, in CSS pixels: a whole number of device pixels. */
+static double
+view_content_width(
+	const struct page_pdf *pdf)
+{
+	double device;
+
+	/* The widest page at the zoom, taken up to the device pixels it is drawn on. */
+	device = pdf->scale > 0.0 ? pdf->scale : 1.0;
+	return ceil(pdf->pages.width * device - VIEW_WIDTH_SLACK) / device;
+}
+
+/* Reports how wide the box of the pages is: the pages' width, and never more than the window's (the viewer moves them across itself). */
+static double
+view_box_width(
+	const struct page_pdf *pdf)
+{
+	double width;
+
+	/* A window of no size yet holds the box to nothing less than the pages. */
+	width = view_content_width(pdf);
+	if (pdf->viewport > 0.0 && width > pdf->viewport)
+		width = pdf->viewport;
+	return width;
+}
+
+/* Reports how far the pages are moved across, in device pixels. */
+static double
+view_pan_device(
+	const struct page_pdf *pdf)
+{
+	double device;
+
+	/* On a whole device pixel, so the tiles keep their own. */
+	device = pdf->scale > 0.0 ? pdf->scale : 1.0;
+	return floor(pdf->pan * device + 0.5);
+}
+
+/* Moves the pages across the box, held within them, and marks the list to be painted again. */
+static void
+view_pan_set(
+	struct page_pdf *pdf,
+	double pan)
+{
+	double most;
+
+	/* Within what reaches past the box. */
+	most = view_content_width(pdf) - view_box_width(pdf);
+	if (pan > most)
+		pan = most;
+	if (pan < 0.0)
+		pan = 0.0;
+	if (pan == pdf->pan)
+		return;
+	pdf->pan = pan;
+	if (pdf->listed && pdf->stale == 0)
+		pdf->stale = 1;
+}
+
+/* The page at the top of the window below the bar, from 0; the last shown at the end of the document. */
+static uint32_t
+view_current(
+	const struct page_pdf *pdf)
+{
+	double viewport;
+	double height;
+	double scroll_x;
+	double scroll_y;
+	double end;
+
+	/* The page whose part stands pdf->top below the window's top (the box starts pdf->top down the document). */
+	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+	bind_window_viewport_exact(pdf->window, &viewport, &height);
+	end = pdf->top + wb_pdf_pages_height(&pdf->pages) + VIEW_BOTTOM - height;
+	if (scroll_y > 0.0 && scroll_y >= end - 1.0)
+		return pdf->pages.shown - 1U;
+	return wb_pdf_pages_at(&pdf->pages, scroll_y + 1.0);
+}
+
+/* Writes the number of the page at the top into its field, unless the field is focused; 1 when it changed. */
+static int
+view_number(
+	struct page_pdf *pdf,
+	struct dom_document *document,
+	const struct dom_element *focused)
+{
+	struct dom_element *field;
+	uint32_t page;
+
+	/* Nothing before the pages stand. */
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return 0;
+	field = view_element(document, "pdf-page");
+	if (field == NULL || field == focused)
+		return 0;
+	page = view_current(pdf) + 1U;
+	if (page == pdf->numbered)
+		return 0;
+	view_number_set(pdf, field, page);
+	return 1;
+}
+
+/* Writes a page number, from 1, into the field. */
+static void
+view_number_set(
+	struct page_pdf *pdf,
+	struct dom_element *field,
+	uint32_t page)
+{
+	char text[VIEW_TEXT_MAX];
+	uint16_t units[VIEW_TEXT_MAX];
+	size_t length;
+	int error;
+
+	/* The number's digits as the value takes them. */
+	(void)snprintf(text, sizeof(text), "%u", (unsigned)page);
+	for (length = 0U; text[length] != '\0'; length++)
+		units[length] = (uint16_t)(unsigned char)text[length];
+	error = dom_control_set_value(field, units, length);
+	if (error != 0)
+		return;
+	pdf->numbered = page;
+	dom_note_change(&field->node, DOM_CHANGE_STATE, NULL, NULL);
+}
+
+/* Chooses how the zoom is taken, and arranges the pages at it around the place read. */
+static void
+view_zoom(
+	struct page_pdf *pdf,
+	int mode,
+	double zoom)
+{
+	struct view_place place;
+	struct dom_document *document;
+
+	/* The viewer's document. */
+	document = pdf->window->document;
+	if (document == NULL || document->pdf != pdf || !pdf->opened)
+		return;
+
+	/* A page the fragment asked for is let go, since the person now moves the view. */
+	view_place_take(pdf, &place);
+	pdf->mode = mode;
+	pdf->chosen = zoom;
+	pdf->wanted = 0U;
+	view_place_keep(pdf, document, &place);
+}
+
+/*
+ * Zooms in (direction above 0) or out by a step; a step at which the page read would fall past the pages the
+ * height allows is not taken.
+ */
+static void
+view_zoom_step(
+	struct page_pdf *pdf,
+	int direction)
+{
+	static const double steps[] = { 0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90, 1.00, 1.10, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00 };
+	double now;
+	double next;
+	double limit;
+	uint32_t page;
+	size_t index;
+	size_t count;
+
+	/* Nothing before the pages stand. */
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+
+	/* The next step past the zoom now, either way. */
+	now = pdf->pages.zoom;
+	next = 0.0;
+	count = sizeof(steps) / sizeof(steps[0]);
+	for (index = 0; index < count; index++) {
+		if (direction > 0 && steps[index] > now + 0.001) {
+			next = steps[index];
+			break;
+		}
+		if (direction < 0 && steps[index] < now - 0.001)
+			next = steps[index];
+	}
+	if (next == 0.0)
+		return;
+
+	/* A step past the height's limit for the page read is left. */
+	page = view_current(pdf);
+	limit = wb_pdf_pages_zoom_limit(&pdf->pages, page, pdf->scale > 0.0 ? pdf->scale : 1.0, pdf->top + VIEW_BOTTOM);
+	if (direction > 0 && limit > 0.0 && next > limit)
+		return;
+	view_zoom(pdf, VIEW_MODE_CHOSEN, next);
+}
+
+/* Goes to the page the number's field holds, held to the pages shown; anything but a number restores it. */
+static void
+view_go(
+	struct page_pdf *pdf,
+	struct dom_element *field)
+{
+	struct wb_units value;
+	uint32_t page;
+	size_t index;
+	uint16_t unit;
+	int negative;
+	int digits;
+	int error;
+
+	/* Nothing before the pages stand. */
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+	wb_units_init(&value);
+	error = dom_control_value(field, &value);
+	if (error != 0) {
+		wb_units_release(&value);
+		return;
+	}
+
+	/* A sign, then digits (a part after a point is left out), held within the pages. */
+	page = 0U;
+	digits = 0;
+	index = 0;
+	negative = value.length != 0 && value.data[0] == '-';
+	if (negative || (value.length != 0 && value.data[0] == '+'))
+		index = 1;
+	for (; index < value.length; index++) {
+		unit = value.data[index];
+		if (unit < '0' || unit > '9')
+			break;
+		digits = 1;
+		if (page <= WB_PDF_PAGES_SHOWN_MAX)
+			page = page * 10U + (uint32_t)(unit - '0');
+	}
+	wb_units_release(&value);
+	if (!digits) {
+		pdf->numbered = 0U;
+		view_number_set(pdf, field, view_current(pdf) + 1U);
+		return;
+	}
+	if (negative || page < 1U)
+		page = 1U;
+	if (page > pdf->pages.shown)
+		page = pdf->pages.shown;
+
+	/* The page's top below the bar, held there until the person scrolls. */
+	view_number_set(pdf, field, page);
+	pdf->wanted = page;
+	pdf->wanted_at = -1.0;
+	view_jump(pdf);
 }
 
 /* Moves to the page a fragment asked for, when the pages stand; a page past the last shown is the last. */
@@ -814,16 +1286,11 @@ view_take(
 	struct page_pdf *pdf)
 {
 	struct wb_pdf_answer answer;
+	struct view_place place;
 	struct dom_document *document;
-	double scroll_x;
-	double scroll_y;
 	double viewport;
 	double height;
-	double fraction;
-	double place;
 	uint64_t began;
-	uint32_t page;
-	int anchored;
 	int changed;
 	int taken;
 
@@ -832,21 +1299,16 @@ view_take(
 	if (document == NULL || document->pdf != pdf)
 		return;
 
-	/* The place being read, as a page and a part of it, before anything moves (none above the box). */
-	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
-	anchored = pdf->opened && pdf->pages.shown != 0U && scroll_y > pdf->top;
-	page = 0U;
-	fraction = 0.0;
-	if (anchored)
-		wb_pdf_pages_anchor(&pdf->pages, scroll_y - pdf->top, &page, &fraction);
+	/* The place being read, before anything moves. */
+	view_place_take(pdf, &place);
 
 	/* The page a fragment asked for is held until the reader scrolls away from where the view was left for it. */
-	if (pdf->wanted != 0U && pdf->wanted_at >= 0.0 && fabs(scroll_y - pdf->wanted_at) >= 0.5)
+	if (pdf->wanted != 0U && pdf->wanted_at >= 0.0 && fabs(place.scroll_y - pdf->wanted_at) >= 0.5)
 		pdf->wanted = 0U;
 
 	/* A window of another size or scale arranges the pages anew. */
 	bind_window_viewport_exact(pdf->window, &viewport, &height);
-	changed = viewport != pdf->viewport || pdf->window->device_scale != pdf->scale;
+	changed = viewport != pdf->viewport || height != pdf->viewport_height || pdf->window->device_scale != pdf->scale;
 
 	/* What the reader answered. */
 	for (;;) {
@@ -866,29 +1328,8 @@ view_take(
 	if (!changed)
 		return;
 
-	/* A page the fragment asked for is kept among those shown, and moved to instead of the place read. */
-	if (pdf->wanted != 0U && pdf->opened) {
-		page = pdf->wanted - 1U;
-		if (page >= pdf->pages.count)
-			page = pdf->pages.count - 1U;
-		anchored = 0;
-	}
-
-	/* The pages at the zoom for the window, then the viewer's elements, and the list painted again. */
-	view_arrange(pdf, page);
-	view_write(pdf, document);
-	if (pdf->listed && pdf->stale == 0)
-		pdf->stale = 1;
-
-	/* The page asked for, once the pages stand, and again as their sizes come. */
-	view_jump(pdf);
-
-	/* The place read stays where it was in the window. */
-	if (!anchored || pdf->pages.shown == 0U)
-		return;
-	place = pdf->top + wb_pdf_pages_place(&pdf->pages, page, fraction);
-	if (fabs(place - scroll_y) >= 0.5)
-		bind_window_scroll_move(pdf->window, scroll_x, place);
+	/* The pages arranged for the window, and the place kept. */
+	view_place_keep(pdf, document, &place);
 }
 
 /* Takes one answer into the viewer's record. */
@@ -991,24 +1432,37 @@ view_arrange(
 	double widest;
 	double fit;
 	double limit;
+	double page_height;
 
-	/* The window's width and scale. */
+	/* The window's size and scale. */
 	bind_window_viewport_exact(pdf->window, &viewport, &height);
 	scale = pdf->window->device_scale;
 	pdf->viewport = viewport;
+	pdf->viewport_height = height;
 	pdf->scale = scale;
 	if (!pdf->opened)
 		return;
 	if (!(scale > 0.0))
 		scale = 1.0;
 
-	/* The window's width, when it is known, and never more than 100 %. */
-	zoom = VIEW_ZOOM_FIRST_MOST;
+	/*
+	 * A chosen zoom stands; else the window's width, when it is known (and never more than 100 % at first), and
+	 * for a whole page the window's height below the bar too.
+	 */
 	widest = wb_pdf_pages_widest(&pdf->pages);
-	if (viewport > 0.0 && widest > 0.0) {
+	zoom = pdf->mode == VIEW_MODE_FIRST ? VIEW_ZOOM_FIRST_MOST : VIEW_ZOOM_MOST;
+	if (pdf->mode == VIEW_MODE_CHOSEN) {
+		zoom = pdf->chosen;
+	} else if (viewport > 0.0 && widest > 0.0) {
 		fit = (viewport - 2.0 * VIEW_SIDE) / widest;
 		if (fit < zoom)
 			zoom = fit;
+		if (pdf->mode == VIEW_MODE_PAGE && current < pdf->pages.count && height > pdf->top + VIEW_BOTTOM) {
+			page_height = (double)pdf->pages.sizes[current * 2U + 1U] * VIEW_PIXELS_POINT;
+			fit = (height - pdf->top - VIEW_BOTTOM) / page_height;
+			if (page_height > 0.0 && fit < zoom)
+				zoom = fit;
+		}
 		if (zoom < VIEW_ZOOM_LEAST)
 			zoom = VIEW_ZOOM_LEAST;
 	}
@@ -1031,7 +1485,9 @@ view_write(
 	int64_t width;
 	int64_t height;
 	double device;
-	double whole;
+	double last;
+	double bottom;
+	const char *fit;
 	int locked;
 
 	/*
@@ -1043,9 +1499,14 @@ view_write(
 	height = 0;
 	device = pdf->scale > 0.0 ? pdf->scale : 1.0;
 	if (pdf->opened) {
-		whole = ceil(pdf->pages.width * device - VIEW_WIDTH_SLACK);
-		width = (int64_t)ceil(whole * VIEW_UNITS_PIXEL / device);
-		height = (int64_t)llround(wb_pdf_pages_height(&pdf->pages) * VIEW_UNITS_PIXEL);
+		width = (int64_t)ceil(view_box_width(pdf) * VIEW_UNITS_PIXEL);
+
+		/* The box ends where the last page does: its top and its height, each on whole device pixels, as drawn. */
+		if (pdf->pages.shown != 0U) {
+			last = wb_pdf_pages_height(&pdf->pages) - pdf->pages.tops[pdf->pages.shown - 1U];
+			bottom = floor(pdf->pages.tops[pdf->pages.shown - 1U] * device + 0.5) + ceil(last * device - VIEW_WIDTH_SLACK);
+			height = (int64_t)ceil(bottom * VIEW_UNITS_PIXEL / device);
+		}
 	}
 	box = document->pdf_box;
 	if (box != NULL && (width != document->pdf_box_width || height != document->pdf_box_height)) {
@@ -1064,6 +1525,12 @@ view_write(
 		(void)snprintf(text, sizeof(text), VIEW_BOX_LABEL, (unsigned)pdf->pages.count);
 		view_attribute(document, "pdf-pages", "aria-label", text);
 	}
+
+	/* What the fit button does next: the page once the width is fitted, else the width. */
+	fit = pdf->mode == VIEW_MODE_WIDTH ? VIEW_FIT_PAGE : VIEW_FIT_WIDTH;
+	view_text(document, "pdf-fit", fit);
+	view_attribute(document, "pdf-fit", "aria-label", fit);
+	view_attribute(document, "pdf-fit", "title", fit);
 
 	/* The password form while a password is wanted. */
 	locked = pdf->state == WB_PDF_STATE_LOCKED;
@@ -1353,8 +1820,8 @@ view_screen(
 	*width = viewport_width * device;
 	*height = viewport_height * device;
 
-	/* The screen, in the box's coordinates. */
-	visible->left = scroll_x * device - pdf->origin_x;
+	/* The screen, in the pages' coordinates: the box's, moved across as the pages are. */
+	visible->left = scroll_x * device - pdf->origin_x + view_pan_device(pdf);
 	visible->top = scroll_y * device - pdf->origin_y;
 	visible->right = visible->left + *width;
 	visible->bottom = visible->top + *height;
@@ -1385,7 +1852,7 @@ view_paint(
 	/* How the pages are shown now, then the ground and the pages, then their tiles. */
 	began = wb_os_thread_ns();
 	view_measure(pdf, box);
-	error = view_paint_ground(pdf, list, box);
+	error = view_paint_ground(pdf, list);
 	if (error == 0) {
 		painting.pdf = pdf;
 		painting.list = list;
@@ -1413,6 +1880,7 @@ view_measure(
 	double box_width;
 	double box_height;
 	double widest;
+	double content;
 
 	/* The box, on whole device pixels. */
 	pdf->origin_x = floor((double)box->x / VIEW_UNITS_PIXEL + 0.5);
@@ -1420,6 +1888,11 @@ view_measure(
 	box_width = (double)box->width / VIEW_UNITS_PIXEL;
 	box_height = (double)box->height / VIEW_UNITS_PIXEL;
 	pdf->box_height = box_height;
+
+	/* Pages wider than the box are placed across their own width, and moved across it. */
+	content = floor(view_content_width(pdf) * (pdf->scale > 0.0 ? pdf->scale : 1.0) + 0.5);
+	if (content > box_width)
+		box_width = content;
 
 	/* The screen, and the rate it draws at. */
 	view_screen(pdf, &device, &width, &height, &visible);
@@ -1453,8 +1926,7 @@ view_measure(
 static int
 view_paint_ground(
 	struct page_pdf *pdf,
-	struct paint_list *list,
-	const struct paint_box *box)
+	struct paint_list *list)
 {
 	struct wb_pdf_tile_page page;
 	double box_width;
@@ -1466,8 +1938,8 @@ view_paint_ground(
 	uint32_t index;
 	int error;
 
-	/* The ground over the box. */
-	box_width = (double)box->width / VIEW_UNITS_PIXEL;
+	/* The ground over the box, and as wide as the pages. */
+	box_width = pdf->shown.box_width;
 	box_height = pdf->box_height;
 	error = view_paint_rect(pdf, list, 0.0, 0.0, box_width, box_height, VIEW_GROUND);
 	if (error != 0)
@@ -1516,7 +1988,7 @@ view_paint_rect(
 	int error;
 
 	/* In the list's units, at the box's place. */
-	error = paint_add_rect(list, (layout_unit)((pdf->origin_x + left) * VIEW_UNITS_PIXEL), (layout_unit)((pdf->origin_y + top) * VIEW_UNITS_PIXEL),
+	error = paint_add_rect(list, (layout_unit)((pdf->origin_x + left - view_pan_device(pdf)) * VIEW_UNITS_PIXEL), (layout_unit)((pdf->origin_y + top) * VIEW_UNITS_PIXEL),
 	    (layout_unit)(width * VIEW_UNITS_PIXEL), (layout_unit)(height * VIEW_UNITS_PIXEL), color);
 	return error;
 }
@@ -1574,7 +2046,7 @@ view_paint_previous(
 	int error;
 
 	/* The records of the page at the scale before. */
-	count = wb_pdf_tiles_previous(painting->pdf->tiles, place->page, records, VIEW_PREVIOUS_MAX);
+	count = wb_pdf_tiles_previous(painting->pdf->tiles, place, records, VIEW_PREVIOUS_MAX);
 	if (count == 0)
 		return 0;
 
@@ -1654,7 +2126,7 @@ view_paint_item(
 	memset(&item, 0, sizeof(item));
 	item.kind = kind;
 	item.color = 0xff000000U;
-	item.x = (layout_unit)((pdf->origin_x + left) * VIEW_UNITS_PIXEL);
+	item.x = (layout_unit)((pdf->origin_x + left - view_pan_device(pdf)) * VIEW_UNITS_PIXEL);
 	item.y = (layout_unit)((pdf->origin_y + top) * VIEW_UNITS_PIXEL);
 	item.width = (layout_unit)(width * VIEW_UNITS_PIXEL);
 	item.height = (layout_unit)(height * VIEW_UNITS_PIXEL);

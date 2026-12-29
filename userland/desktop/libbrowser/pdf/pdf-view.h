@@ -58,10 +58,24 @@ int pdf_view_apply(struct page_pdf *first);
 
 /*
  * Brings the viewers up to where their screens are: whether each shows (for a
- * frame's, seen(context, frame) says so), and the tiles it asks.  Returns 1
- * when a list is to be painted again.
+ * frame's, seen(context, frame) says so), the number of the page at the top
+ * (not written while its field is the focused element), and the tiles it
+ * asks.  Returns 1 when a list is to be painted again.
  */
-int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context);
+int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context, const struct dom_element *focused);
+
+/*
+ * Does what a button of a viewer does, or goes to the page its number's field
+ * holds (Enter in it).  Nothing else of the viewer's controls does anything.
+ */
+void pdf_view_activate(struct page_pdf *pdf, struct dom_element *element);
+
+/*
+ * Takes a key the viewer of the focused document has an action for: zooming
+ * with Control, and the left and right arrows when the pages are wider than
+ * the window.  modifiers are BIND_MOD_*.  Returns 1 when it took it.
+ */
+int pdf_view_key(struct page_pdf *pdf, const char *key, unsigned modifiers);
 
 /*
  * Whether a viewer's window has a size or scale other than the one its pages
