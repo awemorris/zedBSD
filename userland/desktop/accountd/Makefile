@@ -16,6 +16,7 @@ ACCOUNTD_SOURCES := \
 	userland/desktop/accountd/refresh.c \
 	userland/desktop/accountd/worker.c \
 	userland/desktop/accountd/https.c \
+	userland/desktop/accountd/loopback.c \
 	userland/desktop/accountd/provider.c \
 	userland/desktop/accountd/provider-table.c \
 	userland/desktop/accountd/oauth.c \

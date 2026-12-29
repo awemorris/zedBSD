@@ -79,15 +79,14 @@ static void test_cancel(void);
 int
 main(void)
 {
+	struct sockaddr_in6 address;
 	int probe;
+	int bound;
 
 	/* Tells whether this host can listen on the IPv6 loopback address. */
 	probe = socket(AF_INET6, SOCK_STREAM, 0);
 	has_v6 = 0;
 	if (probe >= 0) {
-		struct sockaddr_in6 address;
-		int bound;
-
 		memset(&address, 0, sizeof(address));
 		address.sin6_family = AF_INET6;
 		address.sin6_addr = in6addr_loopback;
@@ -565,16 +564,18 @@ browser_bad(
 		"GET /microsoft?code=c&state=S HTTP/1.1\r\nHost: evil.example:1\r\n\r\n",
 		"GET /microsoft?code=c&state=S HTTP/1.1\r\nHost: localhost\r\n\r\n",
 		"GET /microsoft?code=c&state=S HTTP/1.1\r\n\r\n",
-		"POST /microsoft?code=c&state=S HTTP/1.1\r\n\r\n",
-		"HEAD /microsoft?code=c&state=S HTTP/1.1\r\n\r\n",
-		"GET /microsoft?code=c&state=S HTTP/2.0\r\n\r\n",
-		"GET  /microsoft?code=c&state=S HTTP/1.1\r\n\r\n",
 		"rubbish\r\n\r\n"
+	};
+	static const char *const lines[] = {
+		"POST /microsoft?code=c&state=S HTTP/1.1",
+		"HEAD /microsoft?code=c&state=S HTTP/1.1",
+		"GET /microsoft?code=c&state=S HTTP/2.0",
+		"GET  /microsoft?code=c&state=S HTTP/1.1"
 	};
 	static char answer[TEST_ANSWER];
 	static char long_request[20000];
 	char two_hosts[256];
-	char post[256];
+	char with_host[256];
 	size_t index;
 	size_t length;
 	size_t used;
@@ -591,9 +592,11 @@ browser_bad(
 		(void)exchange_text(AF_INET, port, requests[index], answer, sizeof(answer));
 		CHECK(answer_is(answer, "HTTP/1.1 404 Not Found\r\n"));
 	}
-	(void)snprintf(post, sizeof(post), "POST /microsoft?code=c&state=S HTTP/1.1\r\nHost: localhost:%u\r\n\r\n", port);
-	(void)exchange_text(AF_INET, port, post, answer, sizeof(answer));
-	CHECK(answer_is(answer, "HTTP/1.1 404 Not Found\r\n"));
+	for (index = 0U; index < sizeof(lines) / sizeof(lines[0]); index++) {
+		(void)snprintf(with_host, sizeof(with_host), "%s\r\nHost: localhost:%u\r\n\r\n", lines[index], port);
+		(void)exchange_text(AF_INET, port, with_host, answer, sizeof(answer));
+		CHECK(answer_is(answer, "HTTP/1.1 404 Not Found\r\n"));
+	}
 	(void)snprintf(two_hosts, sizeof(two_hosts), "GET /microsoft?code=c&state=S HTTP/1.1\r\nHost: localhost:%u\r\nHost: localhost:%u\r\n\r\n", port, port);
 	(void)exchange_text(AF_INET, port, two_hosts, answer, sizeof(answer));
 	CHECK(answer_is(answer, "HTTP/1.1 404 Not Found\r\n"));
@@ -760,6 +763,7 @@ test_timeout(void)
 	int64_t began;
 	int64_t took;
 	pid_t child;
+	unsigned port;
 	int error;
 	int noisy;
 
@@ -775,8 +779,6 @@ test_timeout(void)
 			child = fork();
 			CHECK(child >= 0);
 			if (child == 0) {
-				unsigned port;
-
 				port = ac_loopback_port(loopback);
 				ac_loopback_close(loopback);
 				browser_noise(port);
