@@ -56,6 +56,7 @@ struct regexp_state {
 	struct vm_string *source;
 	struct vm_string *flags;
 	struct js_regexp_program *program;
+	size_t tracked_bytes;
 	unsigned flag_bits;
 };
 
@@ -85,6 +86,7 @@ struct regexp_spans {
 static void regexp_state_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 #if VM_HEAP_NEW
 static void regexp_state_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static size_t regexp_state_external(const struct vm_native *native);
 #else
 static void regexp_state_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
@@ -123,7 +125,7 @@ static int regexp_pattern_flags(struct vm_realm *realm, vm_value *pattern, vm_va
 static int regexp_make(struct vm_realm *realm, vm_value new_target, vm_value pattern, vm_value flags, int checked, vm_value *result);
 static int regexp_literal(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *compiled, vm_value *result);
 static int regexp_initialize(struct vm_realm *realm, struct vm_object *object, vm_value pattern, vm_value flags, int checked);
-static int regexp_program(struct regexp_state *state, const struct js_regexp_program **program);
+static int regexp_program(struct vm_heap *heap, struct regexp_state *state, const struct js_regexp_program **program);
 static struct regexp_state *regexp_cache_find(struct vm_realm *realm, vm_value pattern, vm_value flags);
 static int regexp_builtin_exec(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value *result);
 static int regexp_result(struct vm_realm *realm, const struct js_regexp_program *program, vm_value string, const size_t *captures, vm_value *result);
@@ -173,7 +175,7 @@ static const struct vm_native_class regexp_state_class = {
 	{ "regexp", regexp_state_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
 	NULL,
 	regexp_state_finalize_native,
-	NULL,
+	regexp_state_external,
 	0U
 };
 #else
@@ -1086,7 +1088,7 @@ regexp_replace_fast(
 
 	/* The matches, all found before any replacement runs. */
 	state = regexp_state_of(regexp);
-	error = regexp_program(state, &program);
+	error = regexp_program(realm->heap, state, &program);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	spans.data = NULL;
@@ -1384,7 +1386,7 @@ regexp_match_fast(
 	vm_pin_argument(realm->heap, &string);
 
 	/* Without g: the one match's result array. */
-	error = regexp_program(regexp_state_of(regexp), &program);
+	error = regexp_program(realm->heap, regexp_state_of(regexp), &program);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	if ((js_regexp_flags(program) & JS_REGEXP_GLOBAL) == 0) {
@@ -1442,7 +1444,7 @@ regexp_search_fast(
 	int error;
 
 	/* The match from 0. */
-	error = regexp_program(regexp_state_of(regexp), &program);
+	error = regexp_program(realm->heap, regexp_state_of(regexp), &program);
 	if (error != 0)
 		return error;
 	error = regexp_captures_get(program, local, &captures);
@@ -1543,7 +1545,7 @@ regexp_split_fast(
 	int error;
 
 	*generic = 0;
-	error = regexp_program(regexp_state_of(regexp), &program);
+	error = regexp_program(realm->heap, regexp_state_of(regexp), &program);
 	if (error != 0)
 		return error;
 	flags = js_regexp_flags(program);
@@ -2259,12 +2261,25 @@ regexp_state_finalize_native(
 {
 	struct regexp_state *state;
 
-	UNUSED_PARAMETER(heap);
-
-	/* Releases the compiled matcher program owned outside the heap. */
+	/* Releases the compiled matcher program owned outside the heap and returns its accounted bytes. */
 	state = (struct regexp_state *)native;
 	js_regexp_free(state->program);
 	state->program = NULL;
+	if (state->tracked_bytes != 0U) {
+		vm_heap_external(heap, -(ptrdiff_t)state->tracked_bytes);
+		state->tracked_bytes = 0U;
+	}
+}
+
+/* Reports the external bytes held by a compiled regular expression state. */
+static size_t
+regexp_state_external(
+	const struct vm_native *native)
+{
+	const struct regexp_state *state;
+
+	state = (const struct regexp_state *)native;
+	return state->tracked_bytes;
 }
 #else
 /* Frees a dead state cell's program. */
@@ -2276,10 +2291,13 @@ regexp_state_finalize(
 	struct regexp_state *state;
 
 	/* The program is outside the heap. */
-	(void)heap;
 	state = (struct regexp_state *)cell;
 	js_regexp_free(state->program);
 	state->program = NULL;
+	if (state->tracked_bytes != 0U) {
+		vm_heap_external(heap, -(ptrdiff_t)state->tracked_bytes);
+		state->tracked_bytes = 0U;
+	}
 }
 #endif
 
@@ -2449,7 +2467,7 @@ regexp_test(
 	/* Where exec and lastIndex are the built-in ones, the matcher answers without the result array. */
 	if (regexp_exec_plain(realm, this_value)) {
 		state = regexp_state_of(this_value);
-		error = regexp_program(state, &program);
+		error = regexp_program(realm->heap, state, &program);
 		if (error != 0)
 			return error;
 		error = regexp_captures_get(program, local, &captures);
@@ -3242,9 +3260,15 @@ regexp_initialize(
 	state->source = source_fixed;
 	state->flags = flags_fixed;
 	state->program = program;
+	state->tracked_bytes = 0U;
 	state->flag_bits = flag_bits;
 	object = vm_object_of(object_value);
 	vm_write(realm->heap, object, &object->internal, vm_value_cell(state));
+	if (program != NULL) {
+		state->tracked_bytes = js_regexp_bytes(program);
+		if (state->tracked_bytes != 0U)
+			vm_heap_external(realm->heap, (ptrdiff_t)state->tracked_bytes);
+	}
 
 	/* The realm keeps the state in a slot of its hash's set, taken in turn (its stores take no barrier). */
 	hash = vm_string_hash(source_fixed);
@@ -3269,6 +3293,7 @@ regexp_initialize(
  */
 static int
 regexp_program(
+	struct vm_heap *heap,
 	struct regexp_state *state,
 	const struct js_regexp_program **program)
 {
@@ -3292,6 +3317,9 @@ regexp_program(
 	if (error != 0)
 		return ENOMEM;
 	state->program = made;
+	state->tracked_bytes = js_regexp_bytes(made);
+	if (state->tracked_bytes != 0U)
+		vm_heap_external(heap, (ptrdiff_t)state->tracked_bytes);
 	*program = made;
 	return 0;
 }
@@ -3409,7 +3437,7 @@ regexp_builtin_exec(
 	}
 
 	/* The match. */
-	error = regexp_program(state, &program);
+	error = regexp_program(realm->heap, state, &program);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 	captures = malloc((size_t)js_regexp_capture_count(program) * 2U * sizeof(*captures));
