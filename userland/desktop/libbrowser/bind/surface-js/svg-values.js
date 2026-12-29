@@ -318,7 +318,7 @@
     return n;
   }
 
-  // The handler of a list's Proxy: its indices are the list's transforms, which a page cannot define or remove.
+  // The handler of a list's Proxy: its indices are the list's transforms, which a page writes but cannot remove.
   function traps(list) {
     return {
       __proto__: null,
@@ -351,12 +351,17 @@
         return keys;
       },
       set(target, key, value, receiver) {
-        if (indexOf(key) >= 0) return true;
-        return host.reflectSet(target, key, value, receiver);
+        var n = indexOf(key);
+        if (n < 0) return host.reflectSet(target, key, value, receiver);
+        assign(list, n, value);
+        return true;
       },
       defineProperty(target, key, descriptor) {
-        if (indexOf(key) >= 0) return false;
-        return host.reflectDefineProperty(target, key, descriptor);
+        var n = indexOf(key);
+        if (n < 0) return host.reflectDefineProperty(target, key, descriptor);
+        if (host.getOwnPropertyDescriptor(descriptor, 'value') === undefined) return false;
+        assign(list, n, descriptor.value);
+        return true;
       },
       deleteProperty(target, key) {
         var n = indexOf(key);
@@ -371,11 +376,69 @@
   }
 
   // The IndexSizeError of an index past the list.
-  function bounds(list, at, method) {
+  function bounds(list, at, context) {
     if (at < list.count) return;
     var relation = at === list.count ? 'greater than or equal to' : 'greater than';
     throw host.domException('IndexSizeError',
-      `${executing(method, 'SVGTransformList')}The index provided (${at}) is ${relation} the maximum bound (${list.count}).`);
+      `${context}The index provided (${at}) is ${relation} the maximum bound (${list.count}).`);
+  }
+
+  // The NoModificationAllowedError of a change to what an animVal holds.
+  function locked(context) {
+    throw host.domException('NoModificationAllowedError', `${context}This object is read-only.`);
+  }
+
+  // The record of an argument that must be an SVGTransform; parameter is the argument's place, from 1.
+  function transformArgument(value, context, parameter) {
+    var record = call(weakMapGet, records, value);
+    if (record === undefined || record.kind !== TRANSFORM)
+      throw new TypeError(`${context}parameter ${parameter} is not of type 'SVGTransform'.`);
+    return record;
+  }
+
+  // The transform to put in a list: the one given when it is in no list, else a copy.
+  function adopt(list, record) {
+    var taken = record;
+    if (record.list !== null)
+      taken = transformRecord(record.type, record.angle, record.cx, record.cy, record.values.m);
+    taken.list = list;
+    return taken;
+  }
+
+  // Puts a transform at a place (the end when past it), moving those after it down.
+  function place(list, at, record) {
+    var to = at > list.count ? list.count : at, i;
+    for (i = list.count; i > to; i--) list.items[i] = list.items[i - 1];
+    list.items[to] = record;
+    list.count++;
+  }
+
+  // Takes the transform at a place out, moving those after it up.
+  function take(list, at) {
+    var i;
+    list.items[at].list = null;
+    for (i = at; i < list.count - 1; i++) list.items[i] = list.items[i + 1];
+    delete list.items[list.count - 1];
+    list.count--;
+  }
+
+  // Puts a transform in the place of the one there.
+  function replace(list, at, record) {
+    var taken = adopt(list, record);
+    list.items[at].list = null;
+    list.items[at] = taken;
+    return taken;
+  }
+
+  // What a write of an index does: replaceItem, with its own message.
+  function assign(list, at, value) {
+    var context = `Failed to set an indexed property [${at}] on 'SVGTransformList': `;
+    var record = transformArgument(value, context, 2);
+    if (list.readonly) locked(context);
+    sync(list);
+    bounds(list, at, context);
+    replace(list, at, record);
+    store(list);
   }
 
   // ---- What the table's members call.
@@ -420,8 +483,99 @@
         required(arguments.length - 1, 1, 'getItem', 'SVGTransformList');
         var at = index >>> 0;
         sync(list);
-        bounds(list, at, 'getItem');
+        bounds(list, at, executing('getItem', 'SVGTransformList'));
         return list.items[at].object;
+      },
+      appendItem(receiver, item) {
+        var list = need(receiver, LIST);
+        required(arguments.length - 1, 1, 'appendItem', 'SVGTransformList');
+        var context = executing('appendItem', 'SVGTransformList');
+        var record = transformArgument(item, context, 1);
+        if (list.readonly) locked(context);
+        sync(list);
+        var taken = adopt(list, record);
+        place(list, list.count, taken);
+        store(list);
+        return taken.object;
+      },
+      clear(receiver) {
+        var list = need(receiver, LIST);
+        if (list.readonly) locked(executing('clear', 'SVGTransformList'));
+        sync(list);
+        release(list);
+        store(list);
+      },
+      consolidate(receiver) {
+        var list = need(receiver, LIST);
+        if (list.readonly) locked(executing('consolidate', 'SVGTransformList'));
+        sync(list);
+        if (list.count === 0) return null;
+        var m = list.items[0].values.m, i;
+        for (i = 1; i < list.count; i++) m = product(m, list.items[i].values.m);
+        var record = transformRecord(TYPE_MATRIX, 0, 0, 0, m);
+        release(list);
+        record.list = list;
+        place(list, 0, record);
+        store(list);
+        return record.object;
+      },
+      createSVGTransformFromMatrix(receiver, matrix) {
+        need(receiver, LIST);
+        required(arguments.length - 1, 1, 'createSVGTransformFromMatrix', 'SVGTransformList');
+        return makeTransform(matrixArgument(matrix, 'createSVGTransformFromMatrix', 'SVGTransformList').m);
+      },
+      initialize(receiver, item) {
+        var list = need(receiver, LIST);
+        required(arguments.length - 1, 1, 'initialize', 'SVGTransformList');
+        var context = executing('initialize', 'SVGTransformList');
+        var record = transformArgument(item, context, 1);
+        if (list.readonly) locked(context);
+        sync(list);
+        var taken = adopt(list, record);
+        release(list);
+        taken.list = list;
+        place(list, 0, taken);
+        store(list);
+        return taken.object;
+      },
+      insertItemBefore(receiver, item, index) {
+        var list = need(receiver, LIST);
+        required(arguments.length - 1, 2, 'insertItemBefore', 'SVGTransformList');
+        var context = executing('insertItemBefore', 'SVGTransformList');
+        var record = transformArgument(item, context, 1);
+        var at = index >>> 0;
+        if (list.readonly) locked(context);
+        sync(list);
+        var taken = adopt(list, record);
+        place(list, at, taken);
+        store(list);
+        return taken.object;
+      },
+      removeItem(receiver, index) {
+        var list = need(receiver, LIST);
+        required(arguments.length - 1, 1, 'removeItem', 'SVGTransformList');
+        var context = executing('removeItem', 'SVGTransformList');
+        var at = index >>> 0;
+        if (list.readonly) locked(context);
+        sync(list);
+        bounds(list, at, context);
+        var removed = list.items[at];
+        take(list, at);
+        store(list);
+        return removed.object;
+      },
+      replaceItem(receiver, item, index) {
+        var list = need(receiver, LIST);
+        required(arguments.length - 1, 2, 'replaceItem', 'SVGTransformList');
+        var context = executing('replaceItem', 'SVGTransformList');
+        var record = transformArgument(item, context, 1);
+        var at = index >>> 0;
+        if (list.readonly) locked(context);
+        sync(list);
+        bounds(list, at, context);
+        var taken = replace(list, at, record);
+        store(list);
+        return taken.object;
       }
     },
 

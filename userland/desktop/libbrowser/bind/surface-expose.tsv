@@ -860,15 +860,15 @@ M	SVGPreserveAspectRatio	align	native:bind_svg_aspect_get,bind_svg_aspect_set
 M	SVGPreserveAspectRatio	meetOrSlice	native:bind_svg_aspect_get,bind_svg_aspect_set
 M	SVGTransformList	length	script:svg-values
 M	SVGTransformList	numberOfItems	script:svg-values
-M	SVGTransformList	appendItem	absent
-M	SVGTransformList	clear	absent
-M	SVGTransformList	consolidate	absent
-M	SVGTransformList	createSVGTransformFromMatrix	absent
+M	SVGTransformList	appendItem	script:svg-values
+M	SVGTransformList	clear	script:svg-values
+M	SVGTransformList	consolidate	script:svg-values
+M	SVGTransformList	createSVGTransformFromMatrix	script:svg-values
 M	SVGTransformList	getItem	script:svg-values
-M	SVGTransformList	initialize	absent
-M	SVGTransformList	insertItemBefore	absent
-M	SVGTransformList	removeItem	absent
-M	SVGTransformList	replaceItem	absent
+M	SVGTransformList	initialize	script:svg-values
+M	SVGTransformList	insertItemBefore	script:svg-values
+M	SVGTransformList	removeItem	script:svg-values
+M	SVGTransformList	replaceItem	script:svg-values
 M	SVGTransformList	@@iterator	script:svg-values
 
 # Geometry: the values are made by the script group "geometry" (bind/surface-js/geometry.js).
