@@ -67,6 +67,7 @@ struct canvas_placed {
 	double pen;
 };
 
+static int canvas_text_run(struct canvas_surface *surface, int rtl, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, double x, double y, double max_width, int stroke, int *note);
 static int canvas_spacing_of(struct text_system *system, const struct text_font *font, const struct canvas_spacing *spacing, double *pixels);
 static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas_state *state, struct text_system *system, const struct text_font *font);
 static int canvas_cursive_script(uint32_t code_point);
@@ -673,6 +674,39 @@ canvas_glyph_read(
  */
 int
 canvas_draw_text(
+	struct canvas_surface *surface,
+	int rtl,
+	struct text_system *system,
+	const struct text_font *font,
+	const uint32_t *code_points,
+	size_t count,
+	double x,
+	double y,
+	double max_width,
+	int stroke,
+	int *note)
+{
+	struct canvas_apart apart;
+	int drawn;
+	int error;
+
+	/* A point that is not a number is no drawing. */
+	*note = CANVAS_NOTE_NONE;
+	if (!isfinite(x) || !isfinite(y))
+		return 0;
+
+	/* The text as one shape, by the compositing. */
+	drawn = canvas_apart_begin(surface, &apart, stroke ? &surface->state.stroke : &surface->state.fill);
+	if (!drawn)
+		return 0;
+	error = canvas_text_run(surface, rtl, system, font, code_points, count, x, y, max_width, stroke, note);
+	canvas_apart_end(surface, &apart, note);
+	return error;
+}
+
+/* Draws the text of canvas_draw_text. */
+static int
+canvas_text_run(
 	struct canvas_surface *surface,
 	int rtl,
 	struct text_system *system,
