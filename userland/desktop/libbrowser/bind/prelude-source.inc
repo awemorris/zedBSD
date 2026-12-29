@@ -23280,7 +23280,7 @@ static const char prelude_source_78[] =
 	"        ARRAY_SPLICE = UNCURRY(Array.prototype.splice);\n"
 	"    var CONSOLE = g.console, CONSOLE_WARN = CONSOLE ? CONSOLE.warn : null;\n"
 	"\n"
-	"    var stack = [];      // the fullscreen elements, the innermost last: { element, prefixed }\n"
+	"    var stack = [];      // the fullscreen elements, the innermost last: { element, prefixed, frame: put there for a frame's document }\n"
 	"    var asks = [];       // the requests that wait: { element (null: an exit), prefixed, resolve, reject }\n"
 	"    var running = null;  // the one the program was asked for\n"
 	"    var events = [];     // [type, element], fired in the next rendering update\n"
@@ -23314,6 +23314,7 @@ static const char prelude_source_78[] =
 	"      for (index = stack.length - 1; index >= 0; index--) {\n"
 	"        if (held(stack[index].element)) continue;\n"
 	"        if (stack[index] === innermost) gone = true;\n"
+	"        if (stack[index].frame) native.fullscreenLeaveFrame(stack[index].element);\n"
 	"        release(stack[index].element);\n"
 	"        ARRAY_SPLICE(stack, index, 1);\n"
 	"      }\n"
@@ -23363,6 +23364,7 @@ static const char prelude_source_78[] =
 	"          if (stack.length === 0 && !shown) { ask.resolve(); continue; }\n"
 	"          if (stack.length > 1) {\n"
 	"            inner = ARRAY_POP(stack);\n"
+	"            if (inner.frame) native.fullscreenLeaveFrame(inner.element);\n"
 	"            native.setFullscreen(inner.element, false);\n"
 	"            note(inner.prefixed, 'fullscreenchange', inner.element);\n"
 	"            ask.resolve();\n"
@@ -23383,15 +23385,15 @@ static const char prelude_source_78[] =
 	"        if (!native.fullscreenEnabled() || NODE_DOCUMENT(element) !== g.document) return fail(ask, 'Disallowed by permissions policy');\n"
 	"        if (native.takeActivation(true) !== true) {\n"
 	"          if (CONSOLE_WARN) REFLECT_APPLY(CONSOLE_WARN, CONSOLE, [\"Failed to execute 'requestFullscreen' on 'Element': API can only be initiated by a user gesture.\"]);\n"
-	"          return fail(ask, 'Permissions check failed');\n"
+	"          return fail(ask, 'Permissions check failed');\n";
+static const char prelude_source_79[] =
 	"        }\n"
 	"        ARRAY_PUSH(asks, ask);\n"
 	"        next();\n"
 	"      });\n"
 	"    }\n"
 	"    function exit(doc) {\n"
-	"      return new SAFE_PROMISE(function (resolve, reject) {\n";
-static const char prelude_source_79[] =
+	"      return new SAFE_PROMISE(function (resolve, reject) {\n"
 	"        if (doc !== g.document || (stack.length === 0 && !shown))\n"
 	"          return reject(new SAFE_TYPE_ERROR(\"Failed to execute 'exitFullscreen' on 'Document': Document not active\"));\n"
 	"        ARRAY_PUSH(asks, { element: null, prefixed: false, resolve: resolve, reject: reject });\n"
@@ -23409,9 +23411,35 @@ static const char prelude_source_79[] =
 	"        element = SHADOW_HOST(root);\n"
 	"      }\n"
 	"    }\n"
+	"    // The iframe element of a document that went fullscreen inside this one, taken in and put away again.\n"
+	"    function frameEnter(element) {\n"
+	"      var index;\n"
+	"      shown = true;\n"
+	"      if (top() === element || refusal(element) !== null) return;\n"
+	"      for (index = stack.length - 1; index >= 0; index--)\n"
+	"        if (stack[index].element === element) ARRAY_SPLICE(stack, index, 1);\n"
+	"      ARRAY_PUSH(stack, { element: element, prefixed: false, frame: true });\n"
+	"      native.setFullscreen(element, true);\n"
+	"      note(false, 'fullscreenchange', element);\n"
+	"    }\n"
+	"    function frameLeave(element) {\n"
+	"      var index;\n"
+	"      for (index = stack.length - 1; index >= 0; index--) {\n"
+	"        if (stack[index].element !== element || !stack[index].frame || !held(element)) continue;\n"
+	"        note(stack[index].prefixed, 'fullscreenchange', element);\n"
+	"        release(element);\n"
+	"        ARRAY_SPLICE(stack, index, 1);\n"
+	"      }\n"
+	"      if (stack.length === 0) shown = false;\n"
+	"      return stack.length === 0;\n"
+	"    }\n"
+	"    // Whether taking that iframe out would leave no element: then the window leaves, and each document hears of it from that.\n"
+	"    function frameAlone(element) { return stack.length === 0 || (stack.length === 1 && stack[0].frame && stack[0].element === element); }\n"
 	"    // op 0: the program told the window's state (0 not fullscreen, 1 fullscreen by itself, 2 fullscreen for the page, 3 the\n"
-	"    // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document.\n"
-	"    function hook(op, state) {\n"
+	"    // request refused); 1: the rendering update's events; 2: the document is left; 3: a fullscreen element left the document;\n"
+	"    // 4: a frame's document in the element went fullscreen; 5: that document left it (whether no element is left);\n"
+	"    // 6: whether none would be left.\n"
+	"    function hook(op, state, element) {\n"
 	"      var ask = running, list, index, target, why;\n"
 	"      if (op === 0) {\n"
 	"        if (state === 2) {\n"
@@ -23441,6 +23469,12 @@ static const char prelude_source_79[] =
 	"        }\n"
 	"      } else if (op === 3) {\n"
 	"        prune();\n"
+	"      } else if (op === 4) {\n"
+	"        frameEnter(element);\n"
+	"      } else if (op === 5) {\n"
+	"        return frameLeave(element);\n"
+	"      } else if (op === 6) {\n"
+	"        return frameAlone(element);\n"
 	"      } else {\n"
 	"        while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);\n"
 	"        asks = [];\n"
@@ -23615,7 +23649,8 @@ static const char prelude_source_79[] =
 	"      var s = of(TRANSFERS, this);\n"
 	"      v = `${v}`;\n"
 	"      if (writable(s) && REGEXP_TEST(/^(none|copy|copyLink|copyMove|link|linkMove|move|all|uninitialized)$/, v)) s.allowed = v;\n"
-	"    });\n"
+	"    });\n";
+static const char prelude_source_80[] =
 	"    accessor(DataTransfer, 'items', function () {\n"
 	"      var s = of(TRANSFERS, this);\n"
 	"      if (!s.list) { s.list = OBJECT_CREATE(DataTransferItemList.prototype); WEAK_MAP_SET(LISTS, s.list, s); changed(s); }\n"
@@ -23662,8 +23697,7 @@ static const char prelude_source_79[] =
 	"      need(arguments, 1, 'getData', 'DataTransfer');\n"
 	"      i = find(s, kind(format));\n"
 	"      return i < 0 ? '' : s.entries[i].text;\n"
-	"    });\n";
-static const char prelude_source_80[] =
+	"    });\n"
 	"    def(DataTransfer.prototype, 'setData', function setData(format, data) {\n"
 	"      var s = of(TRANSFERS, this);\n"
 	"      need(arguments, 2, 'setData', 'DataTransfer');\n"
@@ -23884,7 +23918,8 @@ static const char prelude_source_80[] =
 	"        if (NODE_KIND(node) === 3 && STRING_INDEX_OF(TEXT_DATA(node), '<') >= 0) return true;\n"
 	"      return false;\n"
 	"    }\n"
-	"    // Whether an element goes with what it holds; foreign tells whether it is inside math or svg.\n"
+	"    // Whether an element goes with what it holds; foreign tells whether it is inside math or svg.\n";
+static const char prelude_source_81[] =
 	"    function goes(element, name, foreign) {\n"
 	"      if (DROPPED[name] === 1) return true;\n"
 	"      if (SETTERS[name] === 1) return setsLink(element);\n"
@@ -23916,8 +23951,7 @@ static const char prelude_source_80[] =
 	"          if (next !== null) return next;\n"
 	"          node = NODE_PARENT(node);\n"
 	"          if (node !== body && FOREIGN[STRING_TO_LOWER_CASE(LOCAL_NAME(node))] === 1) foreign--;\n"
-	"        }\n";
-static const char prelude_source_81[] =
+	"        }\n"
 	"        return null;\n"
 	"      }\n"
 	"      body = made === null ? null : DOCUMENT_BODY(made);\n"
@@ -24169,7 +24203,8 @@ static const char prelude_source_81[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
 	"\n"
-	"    // execCommand and its queries, of the clipboard's commands, selectAll, editing commands, undo and redo (a script cannot paste).\n"
+	"    // execCommand and its queries, of the clipboard's commands, selectAll, editing commands, undo and redo (a script cannot paste).\n";
+static const char prelude_source_82[] =
 	"    var COMMANDS = { __proto__: null, copy: COPY, cut: CUT, selectall: SELECT_ALL, delete: DELETE, forwarddelete: FORWARD_DELETE, inserttext: INSERT_TEXT, inserthtml: INSERT_HTML, undo: HISTORY_UNDO, redo: HISTORY_REDO }, running = false;\n"
 	"    function command(name) { return COMMANDS[STRING_TO_LOWER_CASE(`${name}`)]; }\n"
 	"    function method(name, f) { if (!(name in g.Document.prototype)) def(g.Document.prototype, name, f); }\n"
@@ -24198,8 +24233,7 @@ static const char prelude_source_81[] =
 	"  (function () {\n"
 	"    var TOKEN = {};\n"
 	"    // The underlying source of each controller: { source, pull, cancel, size, t: native.incumbent() of the script that made\n"
-	"    // the stream }; its methods run with the realm of that script as the incumbent (HTML's callback context).\n";
-static const char prelude_source_82[] =
+	"    // the stream }; its methods run with the realm of that script as the incumbent (HTML's callback context).\n"
 	"    var SOURCES = new SAFE_WEAK_MAP();\n"
 	"    // The part of byte streams (type: 'bytes') is the script group \"streams-bytes\" (bind/surface-js/streams-bytes.js),\n"
 	"    // taken when a window first needs it.  A byte stream has _bytes, its controller is the group's.\n"
@@ -24476,7 +24510,8 @@ static const char prelude_source_82[] =
 	"    // The class an object was made by (a brand), so a method called on another object is refused.\n"
 	"    var BRANDS = new SAFE_WEAK_MAP();\n"
 	"    var B_COUNT = {}, B_BYTES = {}, B_WS = {}, B_WS_WRITER = {}, B_WS_CONTROLLER = {}, B_TS = {}, B_TS_CONTROLLER = {};\n"
-	"    function brand(o, k) { WEAK_MAP_SET(BRANDS, o, k); }\n"
+	"    function brand(o, k) { WEAK_MAP_SET(BRANDS, o, k); }\n";
+static const char prelude_source_83[] =
 	"    function isBrand(o, k) { return WEAK_MAP_GET(BRANDS, o) === k; }\n"
 	"    function checkBrand(o, k) { if (WEAK_MAP_GET(BRANDS, o) !== k) throw new TypeError('Illegal invocation'); }\n"
 	"    function brandReject() { return rsReject(new TypeError('Illegal invocation')); }\n"
@@ -24508,8 +24543,7 @@ static const char prelude_source_82[] =
 	"    var countSize = function size() { return 1; };\n"
 	"    var byteLengthSize = function size(chunk) { return chunk.byteLength; };\n"
 	"    function strategyInit(init, name) {\n"
-	"      if ((typeof init !== 'object' && typeof init !== 'function') || init === null) throw new TypeError(\"Failed to construct '\" + name + \"': The provided value is not of type 'QueuingStrategyInit'\");\n";
-static const char prelude_source_83[] =
+	"      if ((typeof init !== 'object' && typeof init !== 'function') || init === null) throw new TypeError(\"Failed to construct '\" + name + \"': The provided value is not of type 'QueuingStrategyInit'\");\n"
 	"      if (init.highWaterMark === undefined) throw new TypeError(\"Failed to construct '\" + name + \"': Required member is undefined: highWaterMark\");\n"
 	"      return Number(init.highWaterMark);\n"
 	"    }\n"
@@ -24791,7 +24825,8 @@ static const char prelude_source_83[] =
 	"        var s = this._stream;\n"
 	"        if (!isBrand(this, B_WS_WRITER)) return brandReject();\n"
 	"        if (!s) return rsReject(new TypeError('Failed to execute \\'close\\' on \\'WritableStreamDefaultWriter\\': This writer has released its stream, and cannot close it'));\n"
-	"        if (wsCloseQueuedOrInFlight(s)) return rsReject(new TypeError('Failed to execute \\'close\\' on \\'WritableStreamDefaultWriter\\': Cannot close a closing or closed stream'));\n"
+	"        if (wsCloseQueuedOrInFlight(s)) return rsReject(new TypeError('Failed to execute \\'close\\' on \\'WritableStreamDefaultWriter\\': Cannot close a closing or closed stream'));\n";
+static const char prelude_source_84[] =
 	"        return wsClose(s);\n"
 	"      }\n"
 	"      releaseLock() { checkBrand(this, B_WS_WRITER); wrRelease(this); }\n"
@@ -24823,8 +24858,7 @@ static const char prelude_source_83[] =
 	"        hidden(this, '_controller', c);\n"
 	"        c._hwm = st.hwm;\n"
 	"        WEAK_MAP_SET(SINKS, c, {\n"
-	"          sink: sink, write: sinkMethod(sink, 'write', 'WritableStream'), close: sinkMethod(sink, 'close', 'WritableStream'),\n";
-static const char prelude_source_84[] =
+	"          sink: sink, write: sinkMethod(sink, 'write', 'WritableStream'), close: sinkMethod(sink, 'close', 'WritableStream'),\n"
 	"          abort: sinkMethod(sink, 'abort', 'WritableStream'), size: st.size, t: by\n"
 	"        });\n"
 	"        this._backpressure = wcBackpressure(c);\n"
@@ -25116,7 +25150,8 @@ static const char prelude_source_84[] =
 	"        if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');\n"
 	"        if (!isBrand(destination, B_WS)) throw new TypeError(\"Failed to execute 'pipeTo' on 'ReadableStream': Parameter 1 is not of type 'WritableStream'.\");\n"
 	"        o = pipeOptions(options, 'pipeTo');\n"
-	"        if (this.locked) throw new TypeError(\"Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe a locked stream\");\n"
+	"        if (this.locked) throw new TypeError(\"Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe a locked stream\");\n";
+static const char prelude_source_85[] =
 	"        if (destination.locked) throw new TypeError(\"Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe to a locked stream\");\n"
 	"      } catch (e) { return rsReject(e); }\n"
 	"      return rsPipe(this, destination, o);\n"
@@ -25137,8 +25172,7 @@ static const char prelude_source_84[] =
 	"    };\n"
 	"\n"
 	"    // ---- tee and async iteration\n"
-	"    function lockedTypeError(who) {\n";
-static const char prelude_source_85[] =
+	"    function lockedTypeError(who) {\n"
 	"      return new TypeError(\"Failed to execute '\" + who + \"' on 'ReadableStream': The stream is locked to a reader, and only one that is not locked can be read this way\");\n"
 	"    }\n"
 	"    // Two branches that each get every chunk of the stream (the same objects); the stream is cancelled, with both reasons, when both are.\n"
@@ -25424,7 +25458,8 @@ static const char prelude_source_85[] =
 	"    });\n"
 	"    // The bodies of net.js, which makes byte streams and gives them its bytes without the page's own enqueue.\n"
 	"    native.shared.byteStream = {\n"
-	"      __proto__: null,\n"
+	"      __proto__: null,\n";
+static const char prelude_source_86[] =
 	"      enqueue: function (controller, chunk) { if (TA_LENGTH(chunk) > 0) bytes().enqueue(controller, chunk); },\n"
 	"      close: function (controller) { bytes().close(controller); },\n"
 	"      error: function (controller, e) { bytes().error(controller, e); }\n"
@@ -25452,8 +25487,7 @@ static const char prelude_source_85[] =
 	"          }\n"
 	"          ts = new TransformStream({\n"
 	"            __proto__: null,\n"
-	"            transform: function (chunk, controller) {\n";
-static const char prelude_source_86[] =
+	"            transform: function (chunk, controller) {\n"
 	"              var text;\n"
 	"              if (!isBytes(chunk)) throw new TypeError(\"Failed to execute 'write' on 'TextDecoderStream': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'\");\n"
 	"              text = DECODE(dec, chunk, { __proto__: null, stream: true });\n"
@@ -25724,7 +25758,8 @@ static const char prelude_source_86[] =
 	"        return value === 'none' || value === 'metadata' ? value : 'auto';\n"
 	"      },\n"
 	"      function (value) { this.setAttribute('preload', String(value)); });\n"
-	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n"
+	"    mediaAccessor(P, 'networkState', function () { return mediaState(this)[1]; });\n";
+static const char prelude_source_87[] =
 	"    mediaAccessor(P, 'readyState', function () { return mediaState(this)[2]; });\n"
 	"    mediaAccessor(P, 'seeking', function () { return mediaState(this)[5] !== 0; });\n"
 	"    mediaAccessor(P, 'paused', function () { return mediaState(this)[3] !== 0; });\n"
@@ -25755,8 +25790,7 @@ static const char prelude_source_86[] =
 	"      function () {\n"
 	"        var state = mediaState(this);\n"
 	"        return state[0] === 0 ? this.hasAttribute('muted') : state[11] !== 0;\n"
-	"      },\n";
-static const char prelude_source_87[] =
+	"      },\n"
 	"      function (value) { native.mediaCall(this, MEDIA_MUTED, value ? 1 : 0); });\n"
 	"    mediaReflectBool(P, 'autoplay', 'autoplay');\n"
 	"    mediaReflectBool(P, 'loop', 'loop');\n"
@@ -26014,7 +26048,8 @@ static const char prelude_source_87[] =
 	"      if (mode === 'sequence') throw mseDOM(\"Failed to set the 'mode' property on 'SourceBuffer': The 'sequence' mode is not supported.\", 'NotSupportedError');\n"
 	"    }\n"
 	"    get updating() { return this._updating; }\n"
-	"    get buffered() {\n"
+	"    get buffered() {\n";
+static const char prelude_source_88[] =
 	"      if (this._id === 0) throw mseDOM(\"Failed to read the 'buffered' property from 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      return new TimeRanges(mediaRangesToken, native.mseBuffered(this._parent._id, this._id));\n"
 	"    }\n"
@@ -26040,8 +26075,7 @@ static const char prelude_source_87[] =
 	"      if (this._id === 0 || this._updating) throw mseDOM(\"Failed to set the 'appendWindowStart' property on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation, or has been removed.\", 'InvalidStateError');\n"
 	"      this._windowStart = start;\n"
 	"    }\n"
-	"    get appendWindowEnd() { return this._windowEnd; }\n";
-static const char prelude_source_88[] =
+	"    get appendWindowEnd() { return this._windowEnd; }\n"
 	"    set appendWindowEnd(value) {\n"
 	"      var end = Number(value);\n"
 	"      if (isNaN(end) || end <= this._windowStart) {\n"
@@ -26299,7 +26333,8 @@ static const char prelude_source_88[] =
 	"      buffers[i]._parent = null;\n"
 	"    }\n"
 	"    if (ms._active._items.length > 0) {\n"
-	"      ms._active._items.splice(0, ms._active._items.length);\n"
+	"      ms._active._items.splice(0, ms._active._items.length);\n";
+static const char prelude_source_89[] =
 	"      mseListSync(ms._active);\n"
 	"      mseFire(ms._active, 'removesourcebuffer');\n"
 	"    }\n"
@@ -26334,8 +26369,7 @@ static const char prelude_source_88[] =
 	"  }\n"
 	"  function waBuffer(bytes) { return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength); }\n"
 	"  function waList(v, what) {\n"
-	"    if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function')\n";
-static const char prelude_source_89[] =
+	"    if (v === null || typeof v !== 'object' || typeof v[Symbol.iterator] !== 'function')\n"
 	"      throw new TypeError(\"The '\" + what + \"' member is not a sequence.\");\n"
 	"    return Array.from(v);\n"
 	"  }\n"
@@ -26605,7 +26639,8 @@ static const char prelude_source_89[] =
 	"  }\n"
 	"  function waDerLength(n) {\n"
 	"    if (n < 128) return [n];\n"
-	"    if (n < 256) return [0x81, n];\n"
+	"    if (n < 256) return [0x81, n];\n";
+static const char prelude_source_90[] =
 	"    return [0x82, n >> 8, n & 255];\n"
 	"  }\n"
 	"  function waDer(tag, content) { return [tag].concat(waDerLength(content.length), content); }\n"
@@ -26650,8 +26685,7 @@ static const char prelude_source_89[] =
 	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n"
 	"    get clientDataJSON() { return this._clientData; }\n"
 	"  }\n"
-	"  tag(AuthenticatorResponse, 'AuthenticatorResponse');\n";
-static const char prelude_source_90[] =
+	"  tag(AuthenticatorResponse, 'AuthenticatorResponse');\n"
 	"  class AuthenticatorAttestationResponse extends AuthenticatorResponse {\n"
 	"    get attestationObject() { return this._attestation; }\n"
 	"    getTransports() {\n"

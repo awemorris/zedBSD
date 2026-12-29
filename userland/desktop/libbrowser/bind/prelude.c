@@ -302,7 +302,15 @@ static int prelude_fullscreen_watch(struct bind_window *window, struct dom_eleme
 static void prelude_fullscreen_unwatch(struct bind_window *window, const struct dom_element *element);
 static void prelude_fullscreen_removed(void *context, struct dom_node *removed);
 static void prelude_fullscreen_ancestor(struct bind_window *window);
-static int prelude_fullscreen_top(const struct bind_window *window);
+static struct bind_window *prelude_fullscreen_root(struct bind_window *window);
+static int prelude_fullscreen_frame_ask(struct bind_window *root, struct dom_element *element, int enter);
+static int prelude_fullscreen_element_call(struct bind_window *window, int op, struct dom_element *element, int *empty);
+static int prelude_fullscreen_chain_enter(struct bind_window *root, struct dom_element *asker);
+static int prelude_fullscreen_chain_leave(struct bind_window *root, struct dom_element *leaver);
+static int prelude_fullscreen_chain_walk(struct bind_window *root, struct dom_element *leaver, int op);
+static void prelude_fullscreen_tell_frame(struct bind_window *window, struct dom_element *element, int state);
+static void prelude_fullscreen_tell_tree(struct bind_window *window, int state);
+static int prelude_fullscreen_leave_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -8119,7 +8127,7 @@ prelude_set_fullscreen_hook(
 	return 0;
 }
 
-/* fullscreenEnabled(): whether this window's document may be fullscreen (a top-level one, in a program that can make its window so). */
+/* fullscreenEnabled(): whether this window's document may be fullscreen (its permissions policy gives it, in a program that can make its window so). */
 static int
 prelude_fullscreen_enabled(
 	struct vm_realm *realm,
@@ -8129,18 +8137,18 @@ prelude_fullscreen_enabled(
 	vm_value *result)
 {
 	struct bind_window *window;
-	int top;
+	int permitted;
 	int able;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* A frame's document is not, nor one whose program has no full screen. */
+	/* Neither a retired document nor one whose program has no full screen. */
 	window = bind_window_of(realm);
-	top = prelude_fullscreen_top(window);
+	permitted = !window->detached && bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN);
 	able = 0;
-	if (top && window->host.program_fullscreen != NULL)
+	if (permitted && window->host.program_fullscreen != NULL)
 		able = window->host.program_fullscreen(window->host.context);
 	*result = vm_value_boolean(able);
 
@@ -8158,25 +8166,66 @@ prelude_ask_fullscreen(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct bind_window *root;
 	vm_value enter;
-	int top;
+	int refused;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->detached)
+		return 0;
+	enter = js_argument(args, count, 0);
+
+	/* The outermost window of the agent asks: 1 to enter, 2 to leave; a later one replaces one not taken. */
+	if (window->frame == NULL) {
+		window->fullscreen_request = 2;
+		if (enter == VM_VALUE_TRUE)
+			window->fullscreen_request = 1;
+		else
+			window->fullscreen_leaver = NULL;
+		return 0;
+	}
+
+	/* A frame's goes through it. */
+	root = prelude_fullscreen_root(window);
+	if (root == window)
+		return 0;
+	if (enter != VM_VALUE_TRUE) {
+		window->fullscreen_asking = 0;
+		(void)prelude_fullscreen_frame_ask(root, window->frame, 0);
+		return 0;
+	}
+	window->fullscreen_asking = 1;
+	refused = prelude_fullscreen_frame_ask(root, window->frame, 1);
+	if (refused)
+		bind_window_set_fullscreen(window, BROWSER_FULLSCREEN_REFUSED);
+
+	/* Succeeded: the request is on its way, or answered. */
+	return 0;
+}
+
+/* fullscreenLeaveFrame(element): an iframe of this document is fullscreen no longer, so the document it shows is not either. */
+static int
+prelude_fullscreen_leave_frame(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 
-	/* Only a top-level document asks. */
-	window = bind_window_of(realm);
-	top = prelude_fullscreen_top(window);
-	if (!top)
+	/* Only an element shows a document. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
+	prelude_fullscreen_tell_frame(bind_window_of(realm), (struct dom_element *)node, BROWSER_FULLSCREEN_NONE);
 
-	/* The request: 1 to enter, 2 to leave; a later one replaces one not taken. */
-	enter = js_argument(args, count, 0);
-	window->fullscreen_request = 2;
-	if (enter == VM_VALUE_TRUE)
-		window->fullscreen_request = 1;
-
-	/* Succeeded: the view takes it. */
+	/* Succeeded: the frame is told. */
 	return 0;
 }
 
@@ -8397,21 +8446,341 @@ prelude_fullscreen_note(
 	return 0;
 }
 
-/* Tells whether a window's document is a top-level one (a frame's, of this agent or another, is not). */
+/* The outermost window of the agent that the window is nested in (itself, when it is none's frame or its ancestors are gone). */
+static struct bind_window *
+prelude_fullscreen_root(
+	struct bind_window *window)
+{
+	struct bind_window *parent;
+	int depth;
+
+	/* Out through the documents that hold the iframes. */
+	for (depth = 0; depth < 64 && window->frame != NULL; depth++) {
+		parent = window->frame->node.document->view;
+		if (parent == NULL || parent->detached)
+			break;
+		window = parent;
+	}
+
+	/* Succeeded: the window the program is asked through. */
+	return window;
+}
+
+/*
+ * A frame's document (the iframe element of this agent that shows it) asks
+ * the outermost window of the agent to enter full screen or to leave it.
+ * Returns 1 when an enter is refused, since another frame's waits for its
+ * answer.
+ */
 static int
-prelude_fullscreen_top(
+prelude_fullscreen_frame_ask(
+	struct bind_window *root,
+	struct dom_element *element,
+	int enter)
+{
+	if (!enter) {
+		root->fullscreen_leaver = &element->node.cell;
+		root->fullscreen_request = 2;
+		return 0;
+	}
+
+	/* One at a time: the others are refused. */
+	if (root->fullscreen_asker != NULL && root->fullscreen_asker != &element->node.cell)
+		return 1;
+	root->fullscreen_asker = &element->node.cell;
+
+	/* A window the page holds already grants at once; one asked already answers both. */
+	if (root->fullscreen_state == BROWSER_FULLSCREEN_PAGE && !root->fullscreen_asking)
+		bind_window_set_fullscreen(root, BROWSER_FULLSCREEN_PAGE);
+	else if (!root->fullscreen_asking)
+		root->fullscreen_request = 1;
+
+	/* Succeeded: the answer comes. */
+	return 0;
+}
+
+/* A frame of another agent's request (bind.h). */
+int
+bind_window_fullscreen_frame(
+	struct dom_element *element,
+	unsigned permissions,
+	int enter)
+{
+	struct bind_window *window;
+	struct bind_window *root;
+
+	/* An iframe of no window is refused. */
+	window = element->node.document->view;
+	if (window == NULL || window->detached)
+		return 1;
+
+	/* An enter needs the feature in the frame's document and in this one. */
+	if (enter && ((permissions & BIND_PERMISSION_FULLSCREEN) == 0U || !bind_window_permitted(window, BIND_PERMISSION_FULLSCREEN)))
+		return 1;
+	root = prelude_fullscreen_root(window);
+	return prelude_fullscreen_frame_ask(root, element, enter);
+}
+
+/* Tells whether the window's request that waits is one of its frames' (bind.h). */
+int
+bind_window_fullscreen_relayed(
 	const struct bind_window *window)
 {
-	/* A window gone is none. */
-	if (window->detached)
+	if (window == NULL || window->fullscreen_asker == NULL)
 		return 0;
 
-	/* A frame of this agent, or of another. */
-	if (window->frame != NULL || window->top_global != NULL || window->remote_framed)
-		return 0;
-
-	/* Succeeded: the window is the top-level one. */
+	/* Succeeded: it serves a frame. */
 	return 1;
+}
+
+/* A retired frame's window gives up the full screen it held or asked for (internal.h). */
+void
+bind_window_fullscreen_gone(
+	struct bind_window *window)
+{
+	struct bind_window *root;
+	struct bind_window *walk;
+	int depth;
+	int held;
+
+	/* Only a frame that had a part in one, while the documents around it stay. */
+	if (window->frame == NULL)
+		return;
+	held = window->fullscreen_state == BROWSER_FULLSCREEN_PAGE || window->fullscreen_asking;
+	if (!held)
+		return;
+	walk = window;
+	for (depth = 0; depth < 64 && walk->frame != NULL; depth++) {
+		walk = walk->frame->node.document->view;
+		if (walk == NULL || walk->detached)
+			return;
+	}
+	root = walk;
+
+	/* A request that waits is dropped with no error; one that was granted is left. */
+	if (root->fullscreen_asker == &window->frame->node.cell)
+		root->fullscreen_asker = NULL;
+	if (window->fullscreen_state == BROWSER_FULLSCREEN_PAGE)
+		(void)prelude_fullscreen_frame_ask(root, window->frame, 0);
+}
+
+/* Calls the hook with an op and an iframe element of the window's document; *empty tells that the window holds no element after it. */
+static int
+prelude_fullscreen_element_call(
+	struct bind_window *window,
+	int op,
+	struct dom_element *element,
+	int *empty)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* A window whose prelude set no hook holds no element. */
+	*empty = 1;
+	if (window->fullscreen_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &arguments[2]);
+	arguments[2] = VM_VALUE_UNDEFINED;
+	status = bind_wrap(window, &element->node, &arguments[2]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* The call, whose failure is the page's to report. */
+	arguments[0] = vm_value_int32(op);
+	arguments[1] = vm_value_int32(0);
+	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "a fullscreen listener");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	*empty = returned == VM_VALUE_TRUE;
+	status = bind_checkpoint(window);
+
+	/* Succeeded: the hook has run. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
+ * The program granted the full screen a frame's document asked for: each
+ * document from the outermost down to the asker's parent makes the iframe on
+ * the way fullscreen, and the asker is told.
+ */
+static int
+prelude_fullscreen_chain_enter(
+	struct bind_window *root,
+	struct dom_element *asker)
+{
+	struct dom_element *chain[64];
+	struct bind_window *window;
+	struct bind_window *child;
+	vm_value held[64];
+	size_t count;
+	size_t index;
+	size_t mark;
+	int remote;
+	int empty;
+	int status;
+
+	/* The iframes from the asker's out, all of them still in documents of this agent. */
+	count = 0;
+	for (;;) {
+		window = asker->node.document->view;
+		if (window == NULL || window->detached || count == 64U)
+			return 0;
+		chain[count++] = asker;
+		if (window == root)
+			break;
+		asker = window->frame;
+		if (asker == NULL)
+			return 0;
+	}
+
+	/* A document that left meanwhile asks no more. */
+	child = bind_frame_child(&chain[0]->node);
+	remote = chain[0]->frame_remote != NULL;
+	if (!remote && (child == NULL || child->detached || !child->fullscreen_asking))
+		return 0;
+
+	/* The elements are held while the scripts run. */
+	mark = vm_pin_enter(root->realm->heap);
+	for (index = 0; index < count; index++) {
+		held[index] = vm_value_cell(&chain[index]->node.cell);
+		vm_pin_local(root->realm->heap, &held[index]);
+	}
+
+	/* The outermost first. */
+	status = 0;
+	for (index = count; index > 0U && status == 0; index--) {
+		window = chain[index - 1U]->node.document->view;
+		if (window == NULL || window->detached)
+			continue;
+		window->fullscreen_state = BROWSER_FULLSCREEN_PAGE;
+		status = prelude_fullscreen_element_call(window, 4, chain[index - 1U], &empty);
+	}
+	window = chain[0]->node.document->view;
+	if (status == 0 && window != NULL)
+		prelude_fullscreen_tell_frame(window, chain[0], BROWSER_FULLSCREEN_PAGE);
+
+	/* Succeeded: the documents hold it. */
+	return vm_pin_return(root->realm->heap, mark, status);
+}
+
+/*
+ * A frame's document left full screen.  Where each document from its parent
+ * out holds only the iframes on the way, the window leaves and they hear of
+ * it from that; else the documents up to the one that holds an element of its
+ * own put the iframes away now.  Returns 1 when the window has to leave full
+ * screen, else 0.
+ */
+static int
+prelude_fullscreen_chain_leave(
+	struct bind_window *root,
+	struct dom_element *leaver)
+{
+	int alone;
+
+	/* Asked first of each document, nothing changed. */
+	alone = prelude_fullscreen_chain_walk(root, leaver, 6);
+	if (alone)
+		return 1;
+
+	/* Put away up to the document that keeps an element. */
+	(void)prelude_fullscreen_chain_walk(root, leaver, 5);
+	return 0;
+}
+
+/*
+ * Calls the hook with the op from the leaver's iframe out, document by
+ * document, while each says that no element is left (1: all did, out to the
+ * outermost window).
+ */
+static int
+prelude_fullscreen_chain_walk(
+	struct bind_window *root,
+	struct dom_element *leaver,
+	int op)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	vm_value held;
+	size_t mark;
+	int depth;
+	int empty;
+	int status;
+
+	element = leaver;
+	for (depth = 0; depth < 64 && element != NULL; depth++) {
+		window = element->node.document->view;
+		if (window == NULL || window->detached)
+			break;
+		mark = vm_pin_enter(window->realm->heap);
+		held = vm_value_cell(&element->node.cell);
+		vm_pin_local(window->realm->heap, &held);
+		status = prelude_fullscreen_element_call(window, op, element, &empty);
+		(void)vm_pin_return(window->realm->heap, mark, status);
+		if (status != 0 || !empty)
+			return 0;
+		if (op == 5)
+			window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
+		if (window == root)
+			break;
+		element = window->frame;
+	}
+
+	/* Succeeded: every document said so. */
+	return 1;
+}
+
+/* Tells the document an iframe of the window's shows a state of the full screen. */
+static void
+prelude_fullscreen_tell_frame(
+	struct bind_window *window,
+	struct dom_element *element,
+	int state)
+{
+	struct bind_window *child;
+
+	/* One of this agent. */
+	child = bind_frame_child(&element->node);
+	if (child != NULL) {
+		if (!child->detached)
+			bind_window_set_fullscreen(child, state);
+		return;
+	}
+
+	/* One of another, which the embedder reaches. */
+	if (element->frame_remote != NULL && window->host.remote != NULL && window->host.remote->fullscreen != NULL)
+		window->host.remote->fullscreen(window->host.remote_context, element, state);
+}
+
+/* The window left the page's full screen: so do the documents in its frames that held it. */
+static void
+prelude_fullscreen_tell_tree(
+	struct bind_window *window,
+	int state)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+
+	if (window->document == NULL || window->context_depth >= 64U)
+		return;
+	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child != NULL) {
+			if (!child->detached && child->fullscreen_state != BROWSER_FULLSCREEN_NONE)
+				bind_window_set_fullscreen(child, state);
+			else if (!child->detached)
+				prelude_fullscreen_tell_tree(child, state);
+		} else if (walk->frame_remote != NULL) {
+			prelude_fullscreen_tell_frame(window, walk, state);
+		}
+	}
 }
 
 /* Calls the prelude's fullscreen hook with an op and a state, then runs the jobs it left. */
@@ -8775,6 +9144,7 @@ int
 bind_viewport_steps(
 	struct bind_window *window)
 {
+	struct dom_element *asker;
 	vm_value returned;
 	int canceled;
 	int status;
@@ -8799,6 +9169,19 @@ bind_viewport_steps(
 		state = window->fullscreen_told[0];
 		window->fullscreen_told_count--;
 		memmove(window->fullscreen_told, window->fullscreen_told + 1, window->fullscreen_told_count * sizeof(window->fullscreen_told[0]));
+
+		/* The answer to a frame's request reaches its documents before the outermost one hears of it. */
+		if ((state == BROWSER_FULLSCREEN_PAGE || state == BROWSER_FULLSCREEN_REFUSED) && window->fullscreen_asker != NULL) {
+			asker = (struct dom_element *)(void *)window->fullscreen_asker;
+			window->fullscreen_asker = NULL;
+			if (state == BROWSER_FULLSCREEN_PAGE) {
+				status = prelude_fullscreen_chain_enter(window, asker);
+				if (status != 0)
+					return status;
+			} else if (asker->node.document->view != NULL) {
+				prelude_fullscreen_tell_frame(asker->node.document->view, asker, BROWSER_FULLSCREEN_REFUSED);
+			}
+		}
 		status = prelude_fullscreen_call(window, 0, state);
 		if (status != 0)
 			return status;
@@ -8867,9 +9250,27 @@ bind_take_fullscreen(
 	struct bind_window *window,
 	int *enter)
 {
+	struct dom_element *leaver;
+	struct bind_window *child_window;
+
 	/* Nothing asked. */
 	if (window == NULL || window->fullscreen_request == 0)
 		return 0;
+
+	/* A frame's leave goes out through the documents around it first; the window stays while one of them holds it. */
+	if (window->fullscreen_request == 2 && window->fullscreen_leaver != NULL) {
+		leaver = (struct dom_element *)(void *)window->fullscreen_leaver;
+		window->fullscreen_leaver = NULL;
+		window->fullscreen_request = 0;
+		if (!prelude_fullscreen_chain_leave(window, leaver)) {
+			child_window = leaver->node.document->view;
+			if (child_window != NULL && !child_window->detached)
+				prelude_fullscreen_tell_frame(child_window, leaver, BROWSER_FULLSCREEN_NONE);
+			return 0;
+		}
+		*enter = 0;
+		return 1;
+	}
 
 	/* The request, handed over; an enter waits for its answer from here on. */
 	*enter = 0;
@@ -8922,6 +9323,10 @@ bind_window_set_fullscreen(
 		last = BIND_FULLSCREEN_TOLD - 1;
 	window->fullscreen_told[last] = state;
 	window->fullscreen_told_count = last + 1U;
+
+	/* A window the page no longer holds takes its frames out too. */
+	if (state == BROWSER_FULLSCREEN_NONE || state == BROWSER_FULLSCREEN_WINDOW)
+		prelude_fullscreen_tell_tree(window, state);
 }
 
 /*
@@ -8948,6 +9353,8 @@ bind_window_fullscreen_left(
 		return 0;
 
 	/* Nothing of it is taken or told afterwards. */
+	window->fullscreen_asker = NULL;
+	window->fullscreen_leaver = NULL;
 	window->fullscreen_request = 0;
 	window->fullscreen_asking = 0;
 	window->fullscreen_state = BROWSER_FULLSCREEN_NONE;
@@ -14928,6 +15335,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setFullscreen", 2, prelude_set_fullscreen, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "setFullscreen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fullscreenLeaveFrame", 1, prelude_fullscreen_leave_frame, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "fullscreenLeaveFrame", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setCloseHook", 1, prelude_set_close_hook, NULL, &function);
 	if (status == 0)

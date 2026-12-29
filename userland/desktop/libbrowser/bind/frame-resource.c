@@ -405,6 +405,7 @@ bind_frame_retire(
 
 	element->frame_proxy = NULL;
 	if (retired != NULL) {
+		bind_window_fullscreen_gone(retired);
 		retired->frame = NULL;
 		retired->realm->job_target = parent->realm;
 		bind_window_detach(retired);
@@ -570,6 +571,7 @@ bind_frame_install(
 		host.authenticator = parent->host.authenticator;
 		host.clipboard = parent->host.clipboard;
 		host.window_opener = parent->host.window_opener;
+		host.program_fullscreen = parent->host.program_fullscreen;
 		host.import_module = parent->host.import_module;
 		host.link_sheet = parent->host.link_sheet;
 		host.link_sheet_state = parent->host.link_sheet_state;
@@ -751,6 +753,7 @@ bind_frame_install(
 		if (previous != NULL) {
 			retired = previous->host;
 			if (retired != NULL) {
+				bind_window_fullscreen_gone(retired);
 				retired->frame = NULL;
 				retired->realm->job_target = parent->realm;
 				bind_window_detach(retired);
