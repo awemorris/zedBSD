@@ -795,13 +795,25 @@ it, canceling `mousemove` does not.
 - **A press inside the selection** waits: a release without moving empties it,
   or puts the caret there in an editing host, and a move from it of the mouse's
   main button alone, without Shift, drags the selected text out of the window
-  when the program takes it (the `drag_text` callback of
-  [browser.h](../../include/libc/browser/browser.h); the Browser App offers
-  `text/plain` and `text/html` as a copy, without a picture). Its forms are
+  when the program takes it (the `drag_start` or else the `drag_text` callback
+  of [browser.h](../../include/libc/browser/browser.h); the Browser App takes
+  `drag_text` and offers `text/plain` and `text/html` as a copy, without a
+  picture). Its forms are
   those a copy gives, with no `copy` event and the clipboard left alone, and
   the selection stays. A finger, a selection the page changed or emptied since
   the press, or a program without the callback begins a new selection instead.
   A click handler that selects something else keeps what it selected.
+- **Dragging an element**: for a program with `drag_start`, the main button
+  moved past the same 4 px from a press on an element with `draggable="true"`
+  (the first one outward from the node pressed; `draggable="false"` is passed
+  over) fires `dragstart` there, gives up the press with `pointercancel` and
+  gives the program the data and the operations `effectAllowed` allows, with
+  no data too and without a picture. An image or a link with no attribute on
+  the way starts nothing of the page's, a field, a list box or a slider keeps
+  its press, and a selection under the press is dragged instead. A press
+  given up for a drag is the page's no more, whether or not the program took
+  the drag: moves come with no button held, and the release fires nothing and
+  clicks nothing. An element in a frame of another agent is not dragged.
 - **A drop of the dragged selection** over the same tab's page goes into an
   input of a text type, a text area or an editing host (a plain-text one takes
   the plain text), at the point under the pointer and never inside the dragged

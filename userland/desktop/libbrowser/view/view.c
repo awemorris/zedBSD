@@ -595,6 +595,8 @@ struct browser_view {
 	int pointer_inside;
 	int press_button;
 	unsigned buttons_down;
+	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
+	unsigned buttons_given_up;
 	/*
 	 * The view's own drag (browser_view_drag_*): the page it was taken from
 	 * (NULL: no drag, or another page is shown since) and the forms dragged.
@@ -943,6 +945,7 @@ static void view_gpu_close(struct browser_view *view);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
 static unsigned view_button_bit(int button);
+static void view_press_give_up(struct browser_view *view);
 static void view_pointer_at(const struct browser_view *view, float x, float y, int button, uint32_t modifiers, struct page_pointer *pointer);
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
@@ -2712,8 +2715,19 @@ browser_view_pointer_move(
 		error = page_list_box_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
 		error = page_range_drag(view->page, &pointer);
+
+	/* A press on a draggable element is dragged, else a selection's drag goes on; a canceled mousemove stops neither. */
+	taken = 0;
 	if (error == 0)
+		error = page_drag_press(view->page, &pointer, &taken);
+	if (error == 0 && !taken)
 		error = page_selecting_drag(view->page, &pointer);
+
+	/* A press the page gave up for a drag is no more the page's, whether or not the program took the drag. */
+	if (view->page->pointers[0].given_up) {
+		view->page->pointers[0].given_up = 0;
+		view_press_give_up(view);
+	}
 	if (error != 0)
 		return error;
 
@@ -2929,6 +2943,16 @@ view_pointer_button_run(
 		view->buttons_down |= bit;
 	else
 		view->buttons_down &= ~bit;
+
+	/* The release of a press given up for a drag reaches no page and clicks nothing; a new press of the button is its own. */
+	if (contact == 0U && pressed)
+		view->buttons_given_up &= ~bit;
+	if (contact == 0U && !pressed && (view->buttons_given_up & bit) != 0U) {
+		view->buttons_given_up &= ~bit;
+		if (view->buttons_down == 0U)
+			view->press_frame = 0;
+		return 0;
+	}
 
 	/*
 	 * Over a frame of another agent, the frame's press or release (a press there sends it the keys too); while a
@@ -8120,8 +8144,8 @@ view_make_page(
 	if (view->callbacks.choose_file != NULL)
 		page_set_file_chooser(made, &view_file_calls, view);
 	page_set_clipboard(made, &view_clipboard_host, view);
-	if (view->callbacks.drag_text != NULL)
-		page_set_drag_start(made, view_drag_start, 0, view);
+	if (view->callbacks.drag_text != NULL || view->callbacks.drag_start != NULL)
+		page_set_drag_start(made, view_drag_start, view->callbacks.drag_start != NULL, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
@@ -12249,15 +12273,28 @@ view_drag_keep(
 	}
 	view->drag_page = page;
 
-	/* The drag has the pointer from now on: a frame of another agent lets its press go, no button of the page's is held, and no release is a click. */
-	if (view->press_frame != 0)
-		view_route_cancel(view);
-	view->press_button = -1;
-	view->buttons_down = 0U;
-	view->press_frame = 0;
+	/* The drag has the pointer from now on. */
+	view_press_give_up(view);
 
 	/* Succeeded: the view has the forms. */
 	return 0;
+}
+
+/*
+ * Gives up the mouse's press for a drag: a frame of another agent lets its
+ * press go, no button of the page's is held (moves come with none), and the
+ * releases of the buttons held now reach nothing and click nothing.
+ */
+static void
+view_press_give_up(
+	struct browser_view *view)
+{
+	if (view->press_frame != 0)
+		view_route_cancel(view);
+	view->buttons_given_up |= view->buttons_down;
+	view->press_button = -1;
+	view->buttons_down = 0U;
+	view->press_frame = 0;
 }
 
 /* Gives the program a drag the page's pointer began (page_set_drag_start). */
@@ -12270,14 +12307,31 @@ view_drag_start(
 {
 	struct browser_view *view;
 	const struct browser_clipboard_item *plain;
+	struct browser_drag drag;
 	int error;
-
-	/* The program's drag is of text, and is not told what may be done with it. */
-	UNUSED_PARAMETER(allowed);
 
 	/* Only the page shown has a person dragging. */
 	view = context;
-	if (page != view->page || view->callbacks.drag_text == NULL)
+	if (page != view->page)
+		return ENOTSUP;
+
+	/* A program that takes any drag gets the data and what may be done with it; the page has no picture. */
+	if (view->callbacks.drag_start != NULL) {
+		error = view_drag_keep(view, page, data);
+		if (error != 0)
+			return error;
+		memset(&drag, 0, sizeof(drag));
+		drag.items = data->items;
+		drag.count = data->count;
+		drag.actions = allowed;
+		error = view->callbacks.drag_start(view->callbacks.context, view, &drag);
+		if (error != 0)
+			view_drag_forget(view);
+		return error;
+	}
+
+	/* Else the program's drag is of text, and is not told what may be done with it. */
+	if (view->callbacks.drag_text == NULL)
 		return ENOTSUP;
 	plain = bind_clipboard_data_find(data, bind_clipboard_types[BIND_CLIPBOARD_PLAIN]);
 	if (plain == NULL)
@@ -12316,10 +12370,13 @@ view_remote_drag_text(
 	struct page *page,
 	const struct bind_clipboard_data *data)
 {
+	struct browser_drag drag;
 	int error;
 
 	/* A frame of a page the view shows no more drags nothing. */
-	if (page != view->page || view->callbacks.drag_text == NULL)
+	if (page != view->page)
+		return;
+	if (view->callbacks.drag_text == NULL && view->callbacks.drag_start == NULL)
 		return;
 
 	/* The page's drag is of no editing host of its own, and fires no event. */
@@ -12331,7 +12388,21 @@ view_remote_drag_text(
 		view_drag_forget(view);
 		return;
 	}
-	view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
+	if (view->callbacks.drag_start == NULL) {
+		view->callbacks.drag_text(view->callbacks.context, view, data->items, data->count);
+		return;
+	}
+
+	/* The selection of another agent's frame is copied, and has no picture. */
+	memset(&drag, 0, sizeof(drag));
+	drag.items = data->items;
+	drag.count = data->count;
+	drag.actions = BROWSER_DRAG_COPY;
+	error = view->callbacks.drag_start(view->callbacks.context, view, &drag);
+	if (error != 0) {
+		page_drag_forget(page);
+		view_drag_forget(view);
+	}
 }
 
 /* Lets the view's own drag go. */

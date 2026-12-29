@@ -2856,7 +2856,7 @@ layout_text_lines_begin(
 	lines->units = units;
 	lines->length = length;
 	lines->room = room;
-	lines->wrap = style->white_space != CSS_WHITE_SPACE_PRE && style->white_space != CSS_WHITE_SPACE_NOWRAP;
+	lines->wrap = css_white_space_wraps(style->white_space);
 	lines->break_all = style->word_break == CSS_WORD_BREAK_BREAK_ALL;
 	lines->break_flags = layout_break_flags(style, style->language);
 	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||

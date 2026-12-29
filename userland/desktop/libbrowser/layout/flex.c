@@ -139,9 +139,8 @@ static int flex_item_self_start(const struct layout_box *box, const struct layou
 static void flex_place_line(struct layout_box *box, struct flex_item *items, size_t count, int row, int natural, layout_unit available, layout_unit gap, layout_unit cross_start, layout_unit line_cross);
 static layout_unit flex_cross_outer(const struct layout_box *item, int row);
 static int flex_align_of(const struct layout_box *box, const struct layout_box *item);
-static int flex_baseline_above(const struct layout_box *box, const struct layout_box *item, int row, layout_unit *above);
-static int flex_column_baseline(const struct layout_box *box, const struct layout_box *item, int row, int horizontal, layout_unit *before, layout_unit *after, int *flush_right);
-static int flex_column_has_vertical(const struct layout_box *box, const struct flex_item *items, size_t count, int row);
+static int flex_mirrors(const struct layout_box *box, int row);
+static int flex_item_baseline(const struct layout_box *box, const struct layout_box *item, int row, layout_unit *before);
 static layout_unit flex_length(const struct css_length *length, layout_unit basis);
 struct flex_final;
 struct flex_pack;
@@ -1777,14 +1776,9 @@ flex_layout(
 	layout_unit cross;
 	layout_unit line_cross;
 	layout_unit stretch_cross;
-	layout_unit max_above[2];
-	layout_unit max_below[2];
-	layout_unit column_before[2];
-	layout_unit column_after[2];
-	layout_unit above;
-	layout_unit below;
-	int column_right;
-	int horizontal;
+	layout_unit max_before[2];
+	layout_unit max_after[2];
+	layout_unit before;
 	int group;
 	int room;
 	layout_unit cross_cursor;
@@ -1986,10 +1980,8 @@ flex_layout(
 		/* The free space shared, then each item laid out at its size. */
 		flex_resolve(items + start, end - start, available, gap_main);
 		line_cross = 0;
-		max_above[0] = max_above[1] = 0;
-		max_below[0] = max_below[1] = 0;
-		column_before[0] = column_before[1] = 0;
-		column_after[0] = column_after[1] = 0;
+		max_before[0] = max_before[1] = 0;
+		max_after[0] = max_after[1] = 0;
 		for (index = start; index < end; index++) {
 			began = layout_profile_start(profile);
 
@@ -2017,31 +2009,18 @@ flex_layout(
 			if (cross > line_cross)
 				line_cross = cross;
 
-			/* Baseline-aligned items need room above and below their shared baseline (each group its own). */
-			group = flex_baseline_above(box, items[index].box, row, &above);
+			/* Baseline-aligned items need room either side of their shared baseline (each group its own). */
+			group = flex_item_baseline(box, items[index].box, row, &before);
 			if (group != 0) {
-				if (above > max_above[group - 1])
-					max_above[group - 1] = above;
-				if (cross - above > max_below[group - 1])
-					max_below[group - 1] = cross - above;
-			}
-		}
-
-		/* A column's items share baselines across it: the group flush left and the group flush right each need room either side of theirs. */
-		horizontal = flex_column_has_vertical(box, items + start, end - start, row);
-		for (index = start; index < end; index++) {
-			if (flex_column_baseline(box, items[index].box, row, horizontal, &above, &below, &column_right)) {
-				if (above > column_before[column_right])
-					column_before[column_right] = above;
-				if (below > column_after[column_right])
-					column_after[column_right] = below;
+				if (before > max_before[group - 1])
+					max_before[group - 1] = before;
+				if (cross - before > max_after[group - 1])
+					max_after[group - 1] = cross - before;
 			}
 		}
 		for (group = 0; group < 2; group++) {
-			if (max_above[group] + max_below[group] > line_cross)
-				line_cross = max_above[group] + max_below[group];
-			if (column_before[group] + column_after[group] > line_cross)
-				line_cross = column_before[group] + column_after[group];
+			if (max_before[group] + max_after[group] > line_cross)
+				line_cross = max_before[group] + max_after[group];
 		}
 
 		/* A single line of a row fills a container of a height of its own; a column's line fills its width. */
@@ -2193,9 +2172,7 @@ flex_layout(
 	}
 
 	/* wrap-reverse stacks the lines from the far cross edge: mirrors every item across the container's cross extent. */
-	mirror = (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE) !=
-	    (!row && box->style->direction == CSS_DIRECTION_RTL &&
-	    box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB);
+	mirror = flex_mirrors(box, row);
 	if (mirror && line_count != 0) {
 		layout_unit extent;
 
@@ -5695,14 +5672,10 @@ flex_place_line(
 	layout_unit reverse_extent;
 	size_t index;
 	int reverse;
-	layout_unit above;
-	layout_unit below;
-	layout_unit max_above;
-	layout_unit max_below;
-	layout_unit column_before[2];
-	layout_unit column_after[2];
-	int column_right;
-	int horizontal;
+	layout_unit before;
+	layout_unit max_before[2];
+	layout_unit max_after[2];
+	int mirrors;
 	int group;
 	int align;
 	int auto_first;
@@ -5712,33 +5685,24 @@ flex_place_line(
 	int start_edge;
 
 	/*
-	 * The line's shared baselines: the first group's as far below the line's
-	 * top as any member's lies below its margin box's top, the last group's as
-	 * far above the line's bottom as any member's lies above its margin box's bottom.
+	 * The line's shared baselines across it: the group at the start as far
+	 * from the line's start as any member's lies from its margin box's, the
+	 * group at the end as far from the line's end as any member's lies from
+	 * its margin box's.
 	 */
-	max_above = 0;
-	max_below = 0;
-	column_before[0] = column_before[1] = 0;
-	column_after[0] = column_after[1] = 0;
+	max_before[0] = max_before[1] = 0;
+	max_after[0] = max_after[1] = 0;
 	for (index = 0; index < count; index++) {
-		group = flex_baseline_above(box, items[index].box, row, &above);
-		if (group == 1 && above > max_above)
-			max_above = above;
-		if (group == 2 && flex_cross_outer(items[index].box, row) - above > max_below)
-			max_below = flex_cross_outer(items[index].box, row) - above;
-
+		group = flex_item_baseline(box, items[index].box, row, &before);
+		if (group == 0)
+			continue;
+		cross_outer = flex_cross_outer(items[index].box, row);
+		if (before > max_before[group - 1])
+			max_before[group - 1] = before;
+		if (cross_outer - before > max_after[group - 1])
+			max_after[group - 1] = cross_outer - before;
 	}
-
-	/* The shared baselines across a column: each side's group needs room either side of its baseline. */
-	horizontal = flex_column_has_vertical(box, items, count, row);
-	for (index = 0; index < count; index++) {
-		if (flex_column_baseline(box, items[index].box, row, horizontal, &above, &below, &column_right)) {
-			if (above > column_before[column_right])
-				column_before[column_right] = above;
-			if (below > column_after[column_right])
-				column_after[column_right] = below;
-		}
-	}
+	mirrors = flex_mirrors(box, row);
 
 	/* Keep overflow signed for end and center; only an indefinite size has no remaining space. */
 	used = flex_line_used(items, count, gap);
@@ -5932,6 +5896,9 @@ flex_place_line(
 			child->x = cross_start + child->margin[CSS_LEFT];
 		}
 
+		/* The baseline group the item is in, read before auto margins take any room (an item with one is in none). */
+		group = flex_item_baseline(box, child, row, &before);
+
 		/* Auto margins across take the room the line leaves (shared when both are auto), before any alignment. */
 		auto_first = child->style->margin[row ? CSS_TOP : CSS_LEFT].unit == CSS_UNIT_AUTO;
 		auto_last = child->style->margin[row ? CSS_BOTTOM : CSS_RIGHT].unit == CSS_UNIT_AUTO;
@@ -5965,24 +5932,17 @@ flex_place_line(
 				child->y += frame;
 			else
 				child->x += frame;
-		} else if (flex_column_baseline(box, child, row, horizontal, &above, &below, &column_right)) {
-			/* A vertical item of a column moves until its baseline is its group's: flush left, or flush right. */
-			if (column_right)
-				frame = line_cross - column_after[1] - above;
-			else
-				frame = column_before[0] - above;
-			if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
+		} else if (group != 0) {
+			/* A baseline-aligned item moves until its baseline is its group's (before the line is mirrored). */
+			frame = max_before[0] - before;
+			if (group == 2)
+				frame = line_cross - max_after[1] - before;
+			if (mirrors)
 				frame = line_cross - frame - cross_outer;
-			child->x += frame;
-		} else if ((group = flex_baseline_above(box, child, row, &above)) != 0) {
-			/* A baseline-aligned item moves down until its baseline is its group's (before wrap-reverse mirrors the line). */
-			if (group == 1)
-				frame = max_above - above;
+			if (row)
+				child->y += frame;
 			else
-				frame = line_cross - max_below - above;
-			if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
-				frame = line_cross - frame - cross_outer;
-			child->y += frame;
+				child->x += frame;
 		} else if ((align == CSS_ALIGN_END || align == CSS_ALIGN_CENTER) &&
 		    !(line_cross < cross_outer &&
 		    ((child->style->align_self != CSS_ALIGN_AUTO ? child->style->flex_keywords & 128u : box->style->flex_keywords & 64u) != 0))) {
@@ -6080,168 +6040,70 @@ flex_align_of(
 	return align;
 }
 
-/*
- * Tells whether an item of a row takes part in its line's first (1) or
- * last (2) baseline alignment (align-self baseline or last baseline,
- * without an auto margin across), and how far below its margin box's top
- * that baseline is (the bottom of its border box when it has none).
- */
+/* Tells whether a container's lines are mirrored across it once placed: wrap-reverse, or a right to left column, but not both. */
 static int
-flex_baseline_above(
+flex_mirrors(
 	const struct layout_box *box,
-	const struct layout_box *item,
-	int row,
-	layout_unit *above)
-{
-	layout_unit baseline;
-	int align;
-	int last;
-	int found;
-	int vertical;
-	int opposite;
-
-	/*
-	 * Only a row's items on a horizontal line (in a vertical mode's logical
-	 * frame the items of its own flow, and of the other vertical mode, whose
-	 * block start is this one's block end), aligned by their baselines.
-	 */
-	vertical = layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB;
-	opposite = 0;
-	if (!row || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-		return 0;
-	if (vertical && layout_physical_mode(item) != layout_physical_mode(box)) {
-		if (layout_physical_mode(item) == CSS_WRITING_HORIZONTAL_TB || item->style->writing_sideways != box->style->writing_sideways ||
-		    item->physical_style == NULL || item->physical_style->writing_sideways != 0)
-			return 0;
-		opposite = 1;
-	}
-	if (vertical && item->style->text_orientation == CSS_TEXT_ORIENTATION_SIDEWAYS)
-		return 0;
-	align = item->style->align_self;
-	last = (item->style->last_baselines & 8u) != 0;
-	if (align == CSS_ALIGN_AUTO) {
-		align = box->style->align_items;
-		last = (box->style->last_baselines & 4u) != 0;
-	}
-	if (align != CSS_ALIGN_BASELINE && !last)
-		return 0;
-	if (item->style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item->style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO)
-		return 0;
-
-	/* Its first (or last) baseline (a vertical mode's, the central one), or its border box's bottom. */
-	found = 0;
-	if (vertical && item->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-		found = layout_logical_central_baseline(item, last, &baseline);
-	else if (item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-		found = last ? layout_last_baseline(item, &baseline) : layout_first_baseline(item, &baseline);
-	if (!found) {
-		baseline = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] +
-		    item->border[CSS_BOTTOM];
-
-		/* The central baseline of a vertical item is synthesized in the middle of its border box. */
-		if (vertical && item->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-			baseline /= 2;
-	}
-
-	/* An item of the other vertical mode measures from its own block start, which is this container's block end. */
-	if (opposite) {
-		if (found)
-			baseline += item->border[CSS_BOTTOM] + item->padding[CSS_BOTTOM] - item->border[CSS_TOP] - item->padding[CSS_TOP];
-		baseline = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->height + item->padding[CSS_BOTTOM] +
-		    item->border[CSS_BOTTOM] - baseline;
-		last = !last;
-	}
-	/* wrap-reverse swaps cross-start and cross-end, so first-baseline aligns to the far edge and last-baseline to the near edge. */
-	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
-		last = !last;
-	*above = item->margin[CSS_TOP] + baseline;
-	return last ? 2 : 1;
-}
-
-/*
- * Tells whether a vertical item of a column takes part in the baseline
- * alignment across it (align-self baseline or last baseline), and where its
- * baseline is: how far right of its margin box's left edge (before), and how
- * far its margin box reaches right of it (after).  The group is flush left or
- * flush right (flush_right) by the side the item's first baseline starts from
- * (its block start) or its last baseline ends at (its block end).
- */
-static int
-flex_column_baseline(
-	const struct layout_box *box,
-	const struct layout_box *item,
-	int row,
-	int horizontal,
-	layout_unit *before,
-	layout_unit *after,
-	int *flush_right)
-{
-	layout_unit baseline;
-	int align;
-	int last;
-	int found;
-
-	/* Only an item of a column of a horizontal container, with no auto margin across (a horizontal item only when a vertical one shares the line). */
-	if (row || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
-	    layout_physical_mode(box) != CSS_WRITING_HORIZONTAL_TB || item->replaced || item->out_of_flow)
-		return 0;
-	if (item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && !horizontal && box->style->direction != CSS_DIRECTION_RTL)
-		return 0;
-	if (item->style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || item->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
-		return 0;
-
-	/* A baseline preference. */
-	align = item->style->align_self;
-	last = (item->style->last_baselines & 8u) != 0;
-	if (align == CSS_ALIGN_AUTO) {
-		align = box->style->align_items;
-		last = (box->style->last_baselines & 4u) != 0;
-	}
-	if (align != CSS_ALIGN_BASELINE && !last)
-		return 0;
-
-	/* The central baseline of its first (or last) line, or its border box's left edge (a horizontal item's, whose last baseline is its right edge). */
-	found = 0;
-	if (item->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
-		found = layout_vertical_baseline(item, last, &baseline);
-	if (!found)
-		baseline = 0;
-	/* A horizontal item's baseline across is its border box's line-left edge (first) or line-right edge (last); an rtl column is laid out left-to-right and mirrored, so there they swap. */
-	if (!found && item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-	    (last != 0) != (box->style->direction == CSS_DIRECTION_RTL))
-		baseline = item->border[CSS_LEFT] + item->padding[CSS_LEFT] + item->width + item->padding[CSS_RIGHT] + item->border[CSS_RIGHT];
-	*before = item->margin[CSS_LEFT] + baseline;
-	*after = flex_cross_outer(item, 0) - *before;
-	*flush_right = (item->style->writing_mode == CSS_WRITING_VERTICAL_RL) != (last != 0);
-	if (item->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-		*flush_right = last != 0;
-
-	/* wrap-reverse runs the cross axis the other way, which turns every group round. */
-	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
-		*flush_right = !*flush_right;
-	return 1;
-}
-
-/* Tells whether any item of a column baseline-aligns as a vertical item (so that horizontal ones share its baselines). */
-static int
-flex_column_has_vertical(
-	const struct layout_box *box,
-	const struct flex_item *items,
-	size_t count,
 	int row)
 {
-	layout_unit before;
-	layout_unit after;
-	size_t index;
-	int right;
+	int reversed;
+	int rtl;
 
-	for (index = 0; index < count; index++) {
-		if (items[index].box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-			continue;
-		if (flex_column_baseline(box, items[index].box, row, 0, &before, &after, &right))
-			return 1;
+	reversed = box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE;
+	rtl = !row && box->style->direction == CSS_DIRECTION_RTL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+	return reversed != rtl;
+}
+
+/*
+ * Tells whether an item takes part in its line's baseline alignment
+ * (align-self baseline or last baseline, without an auto margin across), in
+ * the group flush to the line's start (1) or end (2), and how far from its
+ * margin box's start its baseline is; 0 when it takes no part.
+ */
+static int
+flex_item_baseline(
+	const struct layout_box *box,
+	const struct layout_box *item,
+	int row,
+	layout_unit *before)
+{
+	layout_unit offset;
+	int align;
+	int last;
+	int side;
+	int other;
+	int at_end;
+
+	/* A baseline preference (asked first: most items have none). */
+	align = item->style->align_self;
+	last = (item->style->last_baselines & 8u) != 0;
+	if (align == CSS_ALIGN_AUTO) {
+		align = box->style->align_items;
+		last = (box->style->last_baselines & 4u) != 0;
 	}
-	return 0;
+	if (align != CSS_ALIGN_BASELINE && !last)
+		return 0;
+
+	/* In a horizontal frame only, for an item in the flow with no auto margin across. */
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || item->out_of_flow)
+		return 0;
+	side = CSS_LEFT;
+	other = CSS_RIGHT;
+	if (row) {
+		side = CSS_TOP;
+		other = CSS_BOTTOM;
+	}
+	if (item->style->margin[side].unit == CSS_UNIT_AUTO || item->style->margin[other].unit == CSS_UNIT_AUTO)
+		return 0;
+
+	/* Where its baseline is; wrap-reverse runs the cross axis the other way, which turns every group round. */
+	layout_item_baseline(box, item, !row, last, &offset, &at_end);
+	if (box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE)
+		at_end = !at_end;
+	*before = item->margin[side] + offset;
+	if (at_end)
+		return 2;
+	return 1;
 }
 
 /* Resolves a length (pixels, or a percentage with its added pixels) against a basis; anything else is zero. */

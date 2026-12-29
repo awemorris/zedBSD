@@ -191,6 +191,11 @@ static const struct vm_native_class range_class = {
 static const struct vm_cell_type range_type = { "range-state", range_trace, range_finalize, VM_CELL_PRETENURE };
 #endif
 
+/* createContextualFragment is a place that takes HTML, so a document may ask it for TrustedHTML. */
+static const struct bind_trusted_sink range_contextual_html = {
+	BIND_TRUSTED_HTML, "Failed to execute 'createContextualFragment' on 'Range'", "Range createContextualFragment", 0
+};
+
 /* Boundary core accessors are inherited by the concrete native Range interface. */
 static const struct bind_attribute abstract_range_attributes[] = {
 	{ "startContainer", range_startContainer, NULL },
@@ -2918,6 +2923,8 @@ range_contextual_fragment(
 	struct dom_node *node;
 	struct dom_node *fragment;
 	struct vm_cell *roots[3];
+	vm_value text;
+	size_t mark;
 	unsigned index;
 	int cell;
 	int status;
@@ -2945,7 +2952,15 @@ range_contextual_fragment(
 			return status;
 		}
 	}
-	status = bind_to_string(realm, args[0], &string);
+
+	/* A document that asks for TrustedHTML judges the argument before it is converted; script may run. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &text);
+	text = args[0];
+	status = bind_trusted_apply(realm, state->start.node->document, &range_contextual_html, &text);
+	if (status != 0)
+		goto cleanup;
+	status = bind_to_string(realm, text, &string);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &string->cell;
@@ -2962,8 +2977,9 @@ range_contextual_fragment(
 	status = bind_wrap(bind_window_of(realm), fragment, result);
 
 cleanup:
-	/* No root outlives the call. */
+	/* No root or pin outlives the call. */
 	range_unroot(realm->heap, roots, 3);
+	status = vm_pin_return(realm->heap, mark, status);
 	if (status != 0)
 		return status;
 

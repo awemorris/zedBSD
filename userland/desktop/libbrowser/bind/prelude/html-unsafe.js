@@ -7,7 +7,7 @@
     if (typeof g.Document === 'function' && typeof native.parseDocument === 'function' && !g.Document.parseHTMLUnsafe) {
       def(g.Document, 'parseHTMLUnsafe', function parseHTMLUnsafe(html) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'parseHTMLUnsafe' on 'Document': 1 argument required, but only 0 present.");
-        return native.parseDocument(String(html), 'text/html', true);
+        return native.parseDocument(native.trustedString(html, String(html), 'Document parseHTMLUnsafe'), 'text/html', true);
       });
     }
     })();
