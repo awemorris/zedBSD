@@ -2026,6 +2026,22 @@ int bind_drag_begin(struct bind_window *window, const struct bind_clipboard_data
 int bind_drag_fire(struct bind_window *window, struct dom_node *target, const struct bind_drag_event *event, struct vm_cell *store, unsigned *effect, unsigned *allowed, int *canceled);
 int bind_drag_forms(struct bind_window *window, struct vm_cell *store, struct bind_clipboard_data *forms);
 
+/* A file the person chose, read: its name and type as UTF-8, when it was changed, and its bytes. */
+struct bind_file {
+	const char *name;
+	const char *type;
+	int64_t modified_ms;
+	const void *data;
+	size_t length;
+};
+
+/*
+ * Puts the files the person chose into a file input, in place of those it
+ * had (clipboard.c); *changed is 0 when they are the ones it had already.
+ * Returns 0 or an error number.
+ */
+int bind_input_files_choose(struct bind_window *window, struct dom_element *element, const struct bind_file *files, size_t count, int *changed);
+
 /*
  * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
  */
