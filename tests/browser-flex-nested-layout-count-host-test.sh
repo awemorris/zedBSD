@@ -3,9 +3,9 @@
 # ratio boxes, percentage heights or a taller sibling between them, are laid
 # out a number of times that does not double with each level: the layouts of
 # the innermost flex container, counted in the layout profile, of 14 levels are
-# no more than a few over those of 10, and a page of 40 levels is done within a
-# second; and that the sizes of such nests are right, also with the kept
-# layouts checked against new ones.
+# no more than a few over those of 10 (or than a fixed number a level, for one
+# shape), and a page of 40 levels is done within a second; and that the sizes of
+# such nests are right, also with the kept layouts checked against new ones.
 # Last line: browser-flex-nested-layout-count-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-flex-nested-layout-count-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
