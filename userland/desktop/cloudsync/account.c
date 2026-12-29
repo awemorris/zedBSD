@@ -18,7 +18,9 @@
 #include <string.h>
 #include <time.h>
 
+#include "userland/desktop/cloudsync/engine.h"
 #include "userland/desktop/cloudsync/item.h"
+#include "userland/desktop/cloudsync/names.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/store.h"
 #include "userland/desktop/cloudsync/tree.h"
@@ -57,6 +59,8 @@ static int account_kw_map_pop(struct cl_account *account, uint64_t file, char *o
 static void account_kw_map_became(struct cl_account *account, const char *from, const char *to);
 static int account_touched_add(struct account_touched_list *list, const char *object);
 static void account_touched_clear(struct account_touched_list *list);
+static int account_tree_has_name_locked(const struct cl_account *account, const char *parent, const char *name);
+static void account_fork_uuid(const char *from, uint64_t file, char out[64]);
 static int account_became_locked(struct cl_account *account, const char *from, const char *to);
 static int account_refresh_object_locked(struct cl_account *account, const char *object, int check_renumber, int check_forget);
 static int account_apply_q_key_locked(struct cl_account *account, const char *qkey, struct account_touched_list *touched, int *wake_out);
@@ -291,28 +295,48 @@ void
 cl_account_lock(
 	struct cl_account *account)
 {
-	int wake;
-	int error;
-
 	if (account == NULL)
 		return;
 
 	(void)pthread_mutex_lock(&account->lock);
+	(void)cl_account_sync_locked(account);
+}
+
+/*
+ * Drains pending database commits into order and tree while account->lock is
+ * already held, rebuilding on overflow or error and waking senders if needed.
+ */
+int
+cl_account_sync_locked(
+	struct cl_account *account)
+{
+	int wake;
+	int error;
+
+	/* Guards against a missing account handle. */
+	if (account == NULL)
+		return EINVAL;
 
 	/* Ingests pending watch changes and rebuilds if flagged. */
 	wake = 0;
+	error = 0;
 	if (account->watch != NULL && account->tree != NULL && account->order != NULL) {
 		error = account_apply_watch_locked(account, &wake);
 		if (error != 0)
 			account->rebuild_needed = 1;
 		if (account->rebuild_needed != 0) {
-			if (account_rebuild_locked(account) != 0)
+			error = account_rebuild_locked(account);
+			if (error != 0)
 				account->rebuild_needed = 1;
 		}
 	}
 
+	/* Wakes sender threads after queue updates become visible. */
 	if (wake != 0)
 		cl_account_wake_senders(account);
+
+	/* Reports whether the in-memory index matches the committed database. */
+	return error;
 }
 
 /*
@@ -1165,6 +1189,89 @@ account_touched_clear(
 	memset(list, 0, sizeof(*list));
 }
 
+/* Checks whether parent already shows name in account->tree. */
+static int
+account_tree_has_name_locked(
+	const struct cl_account *account,
+	const char *parent,
+	const char *name)
+{
+	struct cl_seen seen;
+	size_t at;
+	int found;
+
+	/* Checks exact name match first. */
+	memset(&seen, 0, sizeof(seen));
+	found = cl_tree_find(account->tree, parent, name, &seen);
+	if (found == 0)
+		return 1;
+
+	/* Scans children with ASCII case-folding when the service is case-insensitive. */
+	if (account->remote != NULL && account->remote->same_folded != 0) {
+		at = 0U;
+		while (cl_tree_each(account->tree, parent, &at, &seen) == 0) {
+			if (cl_name_same_folded(seen.name, name) != 0)
+				return 1;
+		}
+	}
+
+	/* Reports that name is unused under parent in the visible tree. */
+	return 0;
+}
+
+/* Generates a deterministic new-... identifier for a split active write. */
+static void
+account_fork_uuid(
+	const char *from,
+	uint64_t file,
+	char out[64])
+{
+	uint64_t h1;
+	uint64_t h2;
+	size_t i;
+	uint8_t bytes[16];
+
+	/* Computes two independent FNV-1a 64-bit hashes over from and file. */
+	h1 = 14695981039346656037ULL;
+	for (i = 0U; from[i] != '\0'; i++) {
+		h1 ^= (uint8_t)from[i];
+		h1 *= 1099511628211ULL;
+	}
+	for (i = 0U; i < 8U; i++) {
+		h1 ^= (uint8_t)((file >> (i * 8U)) & 0xffU);
+		h1 *= 1099511628211ULL;
+	}
+
+	h2 = 14695981039346656037ULL ^ 0x5aU;
+	for (i = 0U; i < 8U; i++) {
+		h2 ^= (uint8_t)((file >> (i * 8U)) & 0xffU);
+		h2 *= 1099511628211ULL;
+	}
+	for (i = 0U; from[i] != '\0'; i++) {
+		h2 ^= (uint8_t)from[i];
+		h2 *= 1099511628211ULL;
+	}
+	for (i = 0U; i < 8U; i++) {
+		h2 ^= (uint8_t)((h1 >> (i * 8U)) & 0xffU);
+		h2 *= 1099511628211ULL;
+	}
+
+	/* Formats the 128-bit result as a standard new-<uuid> identifier. */
+	for (i = 0U; i < 8U; i++) {
+		bytes[i] = (uint8_t)((h1 >> (i * 8U)) & 0xffU);
+		bytes[8U + i] = (uint8_t)((h2 >> (i * 8U)) & 0xffU);
+	}
+	bytes[6] = (uint8_t)((bytes[6] & 0x0fU) | 0x40U);
+	bytes[8] = (uint8_t)((bytes[8] & 0x3fU) | 0x80U);
+	(void)snprintf(out,
+		       64U,
+		       "new-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       bytes[0], bytes[1], bytes[2], bytes[3],
+		       bytes[4], bytes[5], bytes[6], bytes[7],
+		       bytes[8], bytes[9], bytes[10], bytes[11],
+		       bytes[12], bytes[13], bytes[14], bytes[15]);
+}
+
 /*
  * Migrates store, tree, order, maps, and open mount hooks when temporary
  * identifier from becomes persistent service identifier to under account lock.
@@ -1179,12 +1286,61 @@ account_became_locked(
 	const struct cl_change *ord_ch;
 	char version_buf[CL_VERSION_MAX + 1U];
 	char ikey[OL_DB_KEY_MAX + 1U];
+	struct cl_write wr_from;
+	struct cl_write wr_to;
+	int has_wr_from;
+	int has_wr_to;
+	char fresh[64];
+	const char *fork_parent;
+	const char *orig_name;
+	char cname[256];
+	unsigned idx;
+	int tree_err;
 	int error;
 
 	if (from == NULL || from[0] == '\0' || to == NULL || to[0] == '\0')
 		return 0;
 	if (strcmp(from, to) == 0)
 		return 0;
+
+	/* Splits from's active write first when both from and to already have k/w. */
+	memset(&wr_from, 0, sizeof(wr_from));
+	memset(&wr_to, 0, sizeof(wr_to));
+	has_wr_from = (cl_store_write_of(account->store, from, &wr_from) == 0) ? 1 : 0;
+	has_wr_to = (cl_store_write_of(account->store, to, &wr_to) == 0) ? 1 : 0;
+	if (has_wr_from != 0 && has_wr_to != 0) {
+		account_fork_uuid(from, wr_from.file, fresh);
+		fork_parent = (wr_from.parent != NULL && wr_from.parent[0] != '\0') ? wr_from.parent : account->root_id;
+		orig_name = (wr_from.name != NULL && wr_from.name[0] != '\0') ? wr_from.name : "file";
+		cname[0] = '\0';
+		for (idx = 1U; idx <= 99U; idx++) {
+			cl_engine_conflict_name(account, orig_name, 0, idx, cname);
+			if (account_tree_has_name_locked(account, fork_parent, cname) == 0)
+				break;
+		}
+
+		error = cl_store_forked(account->store, from, fresh, fork_parent, cname);
+		if (error != 0) {
+			cl_write_clear(&wr_from);
+			cl_write_clear(&wr_to);
+			return error;
+		}
+
+		tree_err = cl_tree_forked(account->tree, from, fresh);
+		if (tree_err != 0 && tree_err != ENOENT) {
+			cl_write_clear(&wr_from);
+			cl_write_clear(&wr_to);
+			return tree_err;
+		}
+
+		(void)account_kw_map_set(account, wr_from.file, fresh);
+		if (account->hooks.moved != NULL)
+			account->hooks.moved(account->hooks.context, from, fresh);
+		if (tree_err == 0)
+			(void)account_refresh_object_locked(account, fresh, 0, 0);
+	}
+	cl_write_clear(&wr_from);
+	cl_write_clear(&wr_to);
 
 	/* Uses the MAKE version still in order before checking to's item record. */
 	version_buf[0] = '\0';

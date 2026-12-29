@@ -19,6 +19,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "userland/desktop/cloudsync/account.h"
@@ -38,6 +40,20 @@
 
 #define ENGINE_TREE_ITEM_LIMIT	500000U
 #define ENGINE_IDLE_WAIT_MS	60000LL
+#define ENGINE_CONFLICT_MAX	99U
+#define ENGINE_HOST_MAX		64U
+#define ENGINE_FNV_OFFSET	14695981039346656037ULL
+#define ENGINE_FNV_PRIME	1099511628211ULL
+
+#ifdef CL_ENGINE_TEST_HOOKS
+extern void cl_engine_test_stop_hook(const char *tag);
+extern int cl_engine_test_fail_hook(const char *tag);
+#define CL_ENG_STOP(tag) cl_engine_test_stop_hook(tag)
+#define CL_ENG_FAIL(tag) cl_engine_test_fail_hook(tag)
+#else
+#define CL_ENG_STOP(tag) ((void)0)
+#define CL_ENG_FAIL(tag) 0
+#endif
 
 /*
  * Per-sequence stall watchdog entry stored in memory on cl_account.
@@ -97,11 +113,23 @@ static void engine_stall_finish(struct cl_account *account, uint64_t seq, struct
 static void engine_stall_drop(struct cl_account *account, uint64_t seq);
 
 static int engine_parse_edit(const struct ol_change *ch, struct cl_edit *edit_out);
+static int engine_add_locked(struct cl_account *account, struct ol_change *change, struct cl_edit *edit, uint64_t *seq);
 static int engine_resolve_id(struct ol_db *db, const char *id, char *out, size_t room, int *resolved_new);
 static int engine_parent_exists_in_queue(struct cl_account *account, const char *parent_id);
 static int engine_resolve_parent(struct cl_account *account, const char *parent, char *out, size_t room, struct ol_outcome *outcome);
 static void engine_page_clear(struct ol_page *page);
 static void engine_copy_outcome(struct ol_outcome *dst, struct ol_outcome *src);
+static void engine_uuid(const char *uuid, uint64_t touched, char out[37]);
+static size_t engine_utf8_prefix_len(const char *text, size_t max_bytes);
+static int engine_tree_has_name_locked(const struct cl_account *account, const char *parent, const char *name);
+static int engine_choose_conflict_name(struct cl_account *account, struct cl_line *line, const char *logical_parent, const char *eff_parent, int parent_is_real, const char *orig_name, int folder, char out[256], struct ol_outcome *outcome);
+static int engine_update_change_patch(struct ol_change *change, const struct cl_edit *ed);
+static int engine_link_payload(struct cl_account *account, const char *src_name, const char *dst_name, uint64_t expected_size, int *linked_out);
+static int engine_fork(struct cl_account *account, const struct ol_change *change, const char *orig_resolved_id, const struct cl_edit *orig_ed, const char *fork_parent, const char *fork_name, struct ol_outcome *outcome);
+static void engine_unwanted(struct cl_account *account, struct cl_line *line, int *discarded_out);
+static unsigned engine_conflict_make(struct cl_account *account, struct cl_line *line, struct ol_change *change, struct cl_edit *ed, struct ol_settle *settle, struct ol_outcome *outcome);
+static unsigned engine_conflict_content(struct cl_account *account, struct cl_line *line, struct ol_change *change, const char *resolved_id, int res_ok, struct cl_edit *ed, struct ol_settle *settle, struct ol_outcome *outcome);
+static unsigned engine_conflict_move_or_ours(struct cl_account *account, struct cl_line *line, struct ol_change *change, const char *resolved_id, int res_ok, struct cl_edit *ed, const struct cl_item *cur_item, struct ol_outcome *outcome);
 static int engine_took(struct cl_account *account, const char *id, struct cl_item *item, int is_page, int *ours_copied);
 static void engine_fetch_page(void *context, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
 static int engine_is_taken_locked(struct cl_account *account, const char *id, const char *self_id);
@@ -176,11 +204,6 @@ cl_engine_add(
 	struct cl_edit *edit,
 	uint64_t *seq)
 {
-	char qobj[OL_DB_KEY_MAX + 1U];
-	char *patch_txt;
-	size_t patch_len;
-	struct mj_value *patch_val;
-	struct ol_change qch;
 	uint64_t added_seq;
 	int error;
 
@@ -191,47 +214,21 @@ cl_engine_add(
 	    change->object == NULL || change->object[0] == '\0')
 		return EINVAL;
 
-	/* Encodes persistent object ids to i/drive/... while keeping new-... intact. */
-	error = cl_account_encode_object(change->object, qobj, sizeof(qobj));
-	if (error != 0)
-		return error;
-
-	/* Computes edit->early against the account's live order index. */
-	edit->early = cl_order_early(account->order, change->object, edit);
-
-	/* Serializes edit into the queue change's JSON patch. */
-	patch_txt = NULL;
-	patch_len = 0U;
-	error = cl_edit_store(edit, &patch_txt, &patch_len);
-	if (error != 0)
-		return error;
-	patch_val = NULL;
-	error = ol_json_parse(patch_txt, patch_len, &patch_val);
-	free(patch_txt);
-	if (error != 0)
-		return error;
-
-	qch = *change;
-	qch.object = qobj;
-	qch.op = edit->op;
-	qch.patch = patch_val;
-
-	/* Enqueues the change and tracks debounce timing on new queue additions. */
+	/* Enqueues the change under the held account lock. */
 	added_seq = 0ULL;
-	error = ol_queue_add(account->queue, &qch, &added_seq);
-	mj_free(patch_val);
+	error = engine_add_locked(account, change, edit, &added_seq);
 	if (error != 0)
 		return error;
 
-	if (added_seq != 0ULL)
-		cl_account_note_add(account);
-
-	/* Pulls committed database updates immediately into order and tree. */
-	cl_account_unlock(account);
-	cl_account_lock(account);
+	/* Synchronizes committed database updates immediately into order and tree. */
+	error = cl_account_sync_locked(account);
+	if (error != 0)
+		return error;
 
 	if (seq != NULL)
 		*seq = added_seq;
+
+	/* Succeeded: change is durable and reflected in order and tree. */
 	return 0;
 }
 
@@ -363,6 +360,8 @@ cl_engine_sender_step(
 {
 	struct cl_line *prev_line;
 	struct ol_cancel *cancel;
+	int cancelled;
+	int unwanted_discarded;
 	int error;
 
 	if (next_time != NULL)
@@ -382,7 +381,26 @@ cl_engine_sender_step(
 	(void)pthread_setspecific(engine_line_key, line);
 
 	cancel = (line != NULL) ? line->cancel : NULL;
+	cancelled = (cancel != NULL && ol_cancel_is_set(cancel) != 0) ? 1 : 0;
+
+	/* Cleans up any obsolete blocked MAKE before scanning runnable changes. */
+	if (cancelled == 0) {
+		unwanted_discarded = 0;
+		engine_unwanted(account, line, &unwanted_discarded);
+	}
+
 	error = ol_queue_run(account->queue, cancel, next_time, again);
+
+	/* Cleans up obsolete blocked MAKEs created or exposed during this run. */
+	if (error == 0) {
+		cancelled = (cancel != NULL && ol_cancel_is_set(cancel) != 0) ? 1 : 0;
+		if (cancelled == 0) {
+			unwanted_discarded = 0;
+			engine_unwanted(account, line, &unwanted_discarded);
+			if (unwanted_discarded != 0 && again != NULL)
+				*again = 1;
+		}
+	}
 
 	(void)pthread_setspecific(engine_line_key, prev_line);
 
@@ -459,6 +477,151 @@ cl_engine_sender_loop(
 				return error;
 		}
 	}
+}
+
+/*
+ * Formats a sibling conflict filename replacing any trailing existing conflict
+ * qualifier and appending index (2..99) when index > 1.
+ */
+void
+cl_engine_conflict_name(
+	const struct cl_account *account,
+	const char *base_name,
+	int folder,
+	unsigned index,
+	char out[256])
+{
+	static const char marker[] = " (\xe7\xab\xb6\xe5\x90\x88 ";
+	const char *raw;
+	size_t raw_len;
+	size_t stem_len;
+	size_t ext_off;
+	size_t ext_len;
+	size_t i;
+	size_t marker_len;
+	size_t found_pos;
+	int has_marker;
+	char stripped[CL_NAME_MAX + 1U];
+	char host[256];
+	char *dot;
+	char clean_host[256];
+	size_t host_cap;
+	int64_t wall_sec;
+	time_t wall_time;
+	struct tm tm_val;
+	char stamp[64];
+	char tag[512];
+	char cand[256];
+	unsigned rules;
+
+	/* Guards against a missing output buffer. */
+	if (out == NULL)
+		return;
+
+	raw = (base_name != NULL && base_name[0] != '\0') ? base_name : "file";
+	raw_len = strlen(raw);
+	rules = (account != NULL && account->remote != NULL) ? account->remote->names : CL_NAMES_ONEDRIVE;
+
+	/* Splits any extension matching cl_name_beside so trailing tags are found on stem. */
+	stem_len = raw_len;
+	ext_off = raw_len;
+	ext_len = 0U;
+	if (folder == 0 && raw_len > 0U) {
+		for (i = raw_len; i > 1U; i--) {
+			if (raw[i - 1U] == '.') {
+				if (raw_len - (i - 1U) < 17U) {
+					stem_len = i - 1U;
+					ext_off = i - 1U;
+					ext_len = raw_len - (i - 1U);
+				}
+				break;
+			}
+		}
+	}
+
+	/* Strips any trailing " (conflict ...)" qualifier instead of nesting it. */
+	marker_len = sizeof(marker) - 1U;
+	has_marker = 0;
+	found_pos = 0U;
+	if (stem_len > marker_len && raw[stem_len - 1U] == ')') {
+		for (i = stem_len - marker_len; i > 0U; i--) {
+			if (memcmp(raw + i, marker, marker_len) == 0) {
+				size_t scan;
+				int inner_close;
+
+				inner_close = 0;
+				for (scan = i + marker_len; scan + 1U < stem_len; scan++) {
+					if (raw[scan] == ')') {
+						inner_close = 1;
+						break;
+					}
+				}
+				if (inner_close == 0) {
+					found_pos = i;
+					has_marker = 1;
+				}
+				break;
+			}
+		}
+	}
+
+	if (has_marker != 0 && found_pos + ext_len < sizeof(stripped)) {
+		memcpy(stripped, raw, found_pos);
+		if (ext_len > 0U)
+			memcpy(stripped + found_pos, raw + ext_off, ext_len);
+		stripped[found_pos + ext_len] = '\0';
+	} else {
+		(void)snprintf(stripped, sizeof(stripped), "%s", raw);
+	}
+
+	/* Resolves short hostname up to the first '.' and sanitizes for the service. */
+	memset(host, 0, sizeof(host));
+	if (gethostname(host, sizeof(host)) != 0)
+		(void)snprintf(host, sizeof(host), "host");
+	host[sizeof(host) - 1U] = '\0';
+	dot = strchr(host, '.');
+	if (dot != NULL)
+		*dot = '\0';
+	if (host[0] == '\0')
+		(void)snprintf(host, sizeof(host), "host");
+	cl_name_suggest(rules, host, clean_host);
+	host_cap = engine_utf8_prefix_len(clean_host, ENGINE_HOST_MAX);
+	clean_host[host_cap] = '\0';
+	if (clean_host[0] == '\0')
+		(void)snprintf(clean_host, sizeof(clean_host), "host");
+
+	/* Formats wall-clock timestamp as YYYY-MM-DD HH.MM. */
+	wall_sec = cl_account_wall_now(account);
+	wall_time = (time_t)wall_sec;
+	memset(&tm_val, 0, sizeof(tm_val));
+	if (localtime_r(&wall_time, &tm_val) == NULL)
+		(void)gmtime_r(&wall_time, &tm_val);
+	(void)snprintf(stamp,
+		       sizeof(stamp),
+		       "%04d-%02d-%02d %02d.%02d",
+		       tm_val.tm_year + 1900,
+		       tm_val.tm_mon + 1,
+		       tm_val.tm_mday,
+		       tm_val.tm_hour,
+		       tm_val.tm_min);
+
+	/* Builds the sibling name and normalizes it for the service rules. */
+	if (index <= 1U) {
+		(void)snprintf(tag,
+			       sizeof(tag),
+			       "\xe7\xab\xb6\xe5\x90\x88 %s %s",
+			       clean_host,
+			       stamp);
+	} else {
+		(void)snprintf(tag,
+			       sizeof(tag),
+			       "\xe7\xab\xb6\xe5\x90\x88 %s %s %u",
+			       clean_host,
+			       stamp,
+			       index);
+	}
+	cl_name_beside(stripped, folder, tag, cand);
+	cl_name_suggest(rules, cand, out);
 }
 
 /* Initializes the thread-local cl_line key once. */
@@ -2254,7 +2417,7 @@ engine_ops_same(
 	return result;
 }
 
-/* Queue callback: blocks conflicting changes until conflict resolution lands. */
+/* Queue callback: resolves conflicts automatically without blocking the user. */
 static unsigned
 engine_ops_conflict(
 	void *context,
@@ -2262,11 +2425,71 @@ engine_ops_conflict(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	(void)context;
-	(void)change;
-	(void)settle;
-	(void)outcome;
-	return OL_CONFLICT_BLOCK;
+	struct cl_account *account;
+	struct cl_line fallback_line;
+	struct cl_line *line;
+	struct cl_edit ed;
+	struct cl_item cur_item;
+	char resolved_id[1025];
+	int res_ok;
+	unsigned result;
+
+	/* Validates arguments and resolves thread transport and change patch. */
+	account = (struct cl_account *)context;
+	if (account == NULL || change == NULL || settle == NULL || outcome == NULL)
+		return OL_CONFLICT_BLOCK;
+	line = engine_current_line(&fallback_line);
+	if (engine_parse_edit(change, &ed) != 0) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+
+	res_ok = 1;
+	if (engine_resolve_id(account->db, change->object, resolved_id, sizeof(resolved_id), &res_ok) != 0) {
+		cl_edit_clear(&ed);
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+
+	/* Dispatches conflict resolution by operation kind against current state. */
+	result = OL_CONFLICT_BLOCK;
+	if (ed.op == CL_MAKE) {
+		result = engine_conflict_make(account, line, change, &ed, settle, outcome);
+	} else if (ed.op == CL_CONTENT) {
+		result = engine_conflict_content(account, line, change, resolved_id, res_ok, &ed, settle, outcome);
+	} else if (ed.op == CL_MOVE) {
+		if (settle->gone != 0) {
+			if (res_ok != 0)
+				(void)engine_set_settle(resolved_id, NULL, 1, settle);
+			result = OL_CONFLICT_DONE;
+		} else {
+			memset(&cur_item, 0, sizeof(cur_item));
+			if (settle->value == NULL || settle->length == 0U ||
+			    cl_item_read(settle->value, settle->length, &cur_item) != 0) {
+				outcome->kind = OL_FAILED;
+				result = OL_CONFLICT_BLOCK;
+			} else {
+				result = engine_conflict_move_or_ours(account,
+								      line,
+								      change,
+								      resolved_id,
+								      res_ok,
+								      &ed,
+								      &cur_item,
+								      outcome);
+			}
+			cl_item_clear(&cur_item);
+		}
+	} else if (ed.op == CL_REMOVE) {
+		if (settle->gone != 0 && res_ok != 0)
+			(void)engine_set_settle(resolved_id, NULL, 1, settle);
+		result = OL_CONFLICT_DONE;
+	}
+
+	cl_edit_clear(&ed);
+
+	/* Reports the resolved action (DONE, AGAIN, or BLOCK/error outcome). */
+	return result;
 }
 
 /* Queue callback: delegates patch coalescing to cl_order_join without locking. */
@@ -2380,4 +2603,1185 @@ engine_ops_waits(
 		wait_seq = cl_order_waits(account->order, change->seq);
 	cl_account_unlock(account);
 	return wait_seq;
+}
+
+/* Adds a change under the already-held account->lock without dropping it. */
+static int
+engine_add_locked(
+	struct cl_account *account,
+	struct ol_change *change,
+	struct cl_edit *edit,
+	uint64_t *seq)
+{
+	char qobj[OL_DB_KEY_MAX + 1U];
+	char *patch_txt;
+	size_t patch_len;
+	struct mj_value *patch_val;
+	struct ol_change qch;
+	uint64_t added_seq;
+	int error;
+
+	if (seq != NULL)
+		*seq = 0ULL;
+
+	/* Encodes persistent object ids to i/drive/... while keeping new-... intact. */
+	error = cl_account_encode_object(change->object, qobj, sizeof(qobj));
+	if (error != 0)
+		return error;
+
+	/* Computes edit->early against the account's live order index. */
+	edit->early = cl_order_early(account->order, change->object, edit);
+
+	/* Serializes edit into the queue change's JSON patch. */
+	patch_txt = NULL;
+	patch_len = 0U;
+	error = cl_edit_store(edit, &patch_txt, &patch_len);
+	if (error != 0)
+		return error;
+	patch_val = NULL;
+	error = ol_json_parse(patch_txt, patch_len, &patch_val);
+	free(patch_txt);
+	if (error != 0)
+		return error;
+
+	qch = *change;
+	qch.object = qobj;
+	qch.op = edit->op;
+	qch.patch = patch_val;
+
+	/* Enqueues the change and tracks debounce timing on new additions. */
+	added_seq = 0ULL;
+	error = ol_queue_add(account->queue, &qch, &added_seq);
+	mj_free(patch_val);
+	if (error != 0)
+		return error;
+
+	if (added_seq != 0ULL)
+		cl_account_note_add(account);
+
+	if (seq != NULL)
+		*seq = added_seq;
+	return 0;
+}
+
+/* Computes a deterministic UUID from uuid and touched using two FNV-1a passes. */
+static void
+engine_uuid(
+	const char *uuid,
+	uint64_t touched,
+	char out[37])
+{
+	uint64_t h1;
+	uint64_t h2;
+	size_t i;
+	uint8_t bytes[16];
+
+	/* Computes the first 64-bit FNV-1a digest over uuid followed by touched. */
+	h1 = ENGINE_FNV_OFFSET;
+	if (uuid != NULL) {
+		for (i = 0U; uuid[i] != '\0'; i++) {
+			h1 ^= (uint8_t)uuid[i];
+			h1 *= ENGINE_FNV_PRIME;
+		}
+	}
+	for (i = 0U; i < 8U; i++) {
+		h1 ^= (uint8_t)((touched >> (i * 8U)) & 0xffU);
+		h1 *= ENGINE_FNV_PRIME;
+	}
+
+	/* Computes the second 64-bit FNV-1a digest with reversed domain mixing. */
+	h2 = ENGINE_FNV_OFFSET ^ 0xa5U;
+	for (i = 0U; i < 8U; i++) {
+		h2 ^= (uint8_t)((touched >> (i * 8U)) & 0xffU);
+		h2 *= ENGINE_FNV_PRIME;
+	}
+	if (uuid != NULL) {
+		for (i = 0U; uuid[i] != '\0'; i++) {
+			h2 ^= (uint8_t)uuid[i];
+			h2 *= ENGINE_FNV_PRIME;
+		}
+	}
+	for (i = 0U; i < 8U; i++) {
+		h2 ^= (uint8_t)((h1 >> (i * 8U)) & 0xffU);
+		h2 *= ENGINE_FNV_PRIME;
+	}
+
+	/* Formats the 128-bit digest as a canonical lowercase UUID string. */
+	for (i = 0U; i < 8U; i++) {
+		bytes[i] = (uint8_t)((h1 >> (i * 8U)) & 0xffU);
+		bytes[8U + i] = (uint8_t)((h2 >> (i * 8U)) & 0xffU);
+	}
+	bytes[6] = (uint8_t)((bytes[6] & 0x0fU) | 0x40U);
+	bytes[8] = (uint8_t)((bytes[8] & 0x3fU) | 0x80U);
+	(void)snprintf(out,
+		       37U,
+		       "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       bytes[0], bytes[1], bytes[2], bytes[3],
+		       bytes[4], bytes[5], bytes[6], bytes[7],
+		       bytes[8], bytes[9], bytes[10], bytes[11],
+		       bytes[12], bytes[13], bytes[14], bytes[15]);
+}
+
+/* Returns the longest valid UTF-8 prefix length not exceeding max_bytes. */
+static size_t
+engine_utf8_prefix_len(
+	const char *text,
+	size_t max_bytes)
+{
+	size_t len;
+	size_t pos;
+
+	if (text == NULL)
+		return 0U;
+	len = strlen(text);
+	if (len <= max_bytes)
+		return len;
+
+	pos = max_bytes;
+	while (pos > 0U && (((unsigned char)text[pos]) & 0xc0U) == 0x80U)
+		pos--;
+	return pos;
+}
+
+/* Reports 1 when parent shows name in account->tree (caller holds account->lock). */
+static int
+engine_tree_has_name_locked(
+	const struct cl_account *account,
+	const char *parent,
+	const char *name)
+{
+	struct cl_seen seen;
+	size_t at;
+	int found;
+
+	if (account == NULL || account->tree == NULL || parent == NULL || name == NULL)
+		return 0;
+
+	memset(&seen, 0, sizeof(seen));
+	found = cl_tree_find(account->tree, parent, name, &seen);
+	if (found == 0)
+		return 1;
+
+	if (account->remote != NULL && account->remote->same_folded != 0) {
+		at = 0U;
+		while (cl_tree_each(account->tree, parent, &at, &seen) == 0) {
+			if (cl_name_same_folded(seen.name, name) != 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Selects an unused conflict sibling name checking both the local tree and
+ * (when parent_is_real != 0) the remote service up to suffix 99.
+ */
+static int
+engine_choose_conflict_name(
+	struct cl_account *account,
+	struct cl_line *line,
+	const char *logical_parent,
+	const char *eff_parent,
+	int parent_is_real,
+	const char *orig_name,
+	int folder,
+	char out[256],
+	struct ol_outcome *outcome)
+{
+	unsigned idx;
+	char cand[256];
+	int in_tree;
+	char found_id[1025];
+	struct cl_item found_item;
+	struct ol_outcome cout;
+
+	out[0] = '\0';
+	for (idx = 1U; idx <= ENGINE_CONFLICT_MAX; idx++) {
+		cl_engine_conflict_name(account, orig_name, folder, idx, cand);
+
+		cl_account_lock(account);
+		in_tree = engine_tree_has_name_locked(account, logical_parent, cand);
+		cl_account_unlock(account);
+		if (in_tree != 0)
+			continue;
+
+		if (parent_is_real == 0) {
+			(void)snprintf(out, 256U, "%s", cand);
+			return 0;
+		}
+
+		memset(found_id, 0, sizeof(found_id));
+		memset(&found_item, 0, sizeof(found_item));
+		memset(&cout, 0, sizeof(cout));
+		cout.reply.content_start = -1;
+		cout.reply.content_total = -1;
+		account->remote->child(account->remote_ctx,
+				       line,
+				       eff_parent,
+				       cand,
+				       found_id,
+				       &found_item,
+				       &cout);
+		cl_item_clear(&found_item);
+
+		if (cout.kind == OL_MISSING) {
+			ol_outcome_clear(&cout);
+			(void)snprintf(out, 256U, "%s", cand);
+			return 0;
+		}
+		if (cout.kind == OL_DONE) {
+			ol_outcome_clear(&cout);
+			continue;
+		}
+
+		engine_copy_outcome(outcome, &cout);
+		return -1;
+	}
+
+	/* Exhausted all 99 sibling suffixes within one minute: blocks conflict. */
+	return -1;
+}
+
+/* Re-serializes ed into change->patch in place. */
+static int
+engine_update_change_patch(
+	struct ol_change *change,
+	const struct cl_edit *ed)
+{
+	char *txt;
+	size_t len;
+	struct mj_value *patch;
+	int error;
+
+	txt = NULL;
+	len = 0U;
+	error = cl_edit_store(ed, &txt, &len);
+	if (error != 0)
+		return error;
+
+	patch = NULL;
+	error = ol_json_parse(txt, len, &patch);
+	free(txt);
+	if (error != 0)
+		return error;
+
+	mj_free(change->patch);
+	change->patch = patch;
+	return 0;
+}
+
+/* Hard-links payload/<src_name> to payload/<dst_name> and fsyncs payload/. */
+static int
+engine_link_payload(
+	struct cl_account *account,
+	const char *src_name,
+	const char *dst_name,
+	uint64_t expected_size,
+	int *linked_out)
+{
+	char dir_pay[4096];
+	char src_path[4096];
+	char dst_path[4096];
+	struct stat st;
+	int dfd;
+	int error;
+
+	*linked_out = 0;
+	if (account->directory == NULL || src_name == NULL || src_name[0] == '\0' ||
+	    dst_name == NULL || dst_name[0] == '\0')
+		return EINVAL;
+
+	(void)snprintf(dir_pay, sizeof(dir_pay), "%s/payload", account->directory);
+	(void)snprintf(src_path, sizeof(src_path), "%s/payload/%s", account->directory, src_name);
+	(void)snprintf(dst_path, sizeof(dst_path), "%s/payload/%s", account->directory, dst_name);
+
+	/* Links payload or accepts an identical existing link from a prior attempt. */
+	if (link(src_path, dst_path) != 0) {
+		error = errno;
+		if (error != EEXIST)
+			return error;
+		if (stat(dst_path, &st) != 0)
+			return errno;
+		if ((uint64_t)st.st_size != expected_size)
+			return EEXIST;
+	} else {
+		*linked_out = 1;
+	}
+
+	/* Flushes the payload directory entry durably to disk. */
+	dfd = open(dir_pay, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dfd < 0)
+		return errno;
+	error = 0;
+	if (fsync(dfd) != 0)
+		error = errno;
+	(void)close(dfd);
+	return error;
+}
+
+/*
+ * Splits local bytes and following queued/open edits onto a new forked object
+ * under account->lock so both local and remote contents survive a conflict.
+ */
+static int
+engine_fork(
+	struct cl_account *account,
+	const struct ol_change *change,
+	const char *orig_resolved_id,
+	const struct cl_edit *orig_ed,
+	const char *fork_parent,
+	const char *fork_name,
+	struct ol_outcome *outcome)
+{
+	char uuid2[37];
+	char object2[64];
+	char target_obj[1025];
+	int obj2_resolved;
+	uint64_t touched_val;
+	int linked_main;
+	char main_dst_path[4096];
+	struct ol_change mk_ch;
+	struct cl_edit mk_ed;
+	uint64_t mk_seq;
+	uint64_t after_seq;
+	struct ol_change fch;
+	struct cl_edit fed;
+	char f_res[1025];
+	char fuuid[37];
+	int f_linked;
+	char f_dst_path[4096];
+	struct ol_change mv_ch;
+	uint64_t mv_seq;
+	int fail_err;
+	int error;
+
+	cl_account_lock(account);
+
+	/* Step 1: derives deterministic uuid2 and object2 from uuid and touched. */
+	touched_val = (change->touched != 0ULL) ? change->touched : change->seq;
+	engine_uuid(change->uuid, touched_val, uuid2);
+	(void)snprintf(object2, sizeof(object2), "new-%s", uuid2);
+	CL_ENG_STOP("fork_after_step1");
+
+	/* Step 2: hard-links payload/<src> -> payload/<uuid2> and fsyncs payload/. */
+	linked_main = 0;
+	main_dst_path[0] = '\0';
+	if (change->payload != NULL && change->payload[0] != '\0') {
+		fail_err = CL_ENG_FAIL("fork_step2_fail");
+		if (fail_err != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		(void)snprintf(main_dst_path, sizeof(main_dst_path), "%s/payload/%s", account->directory, uuid2);
+		error = engine_link_payload(account, change->payload, uuid2, change->payload_size, &linked_main);
+		if (error != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+	}
+	CL_ENG_STOP("fork_after_step2");
+
+	/* Step 3: adds CL_MAKE for object2 with uuid2 (no-op if already queued/done). */
+	fail_err = CL_ENG_FAIL("fork_step3_fail");
+	if (fail_err != 0) {
+		if (linked_main != 0)
+			(void)unlink(main_dst_path);
+		cl_account_unlock(account);
+		outcome->kind = OL_FAILED;
+		return -1;
+	}
+
+	memset(&mk_ch, 0, sizeof(mk_ch));
+	memcpy(mk_ch.uuid, uuid2, 37U);
+	mk_ch.object = object2;
+	mk_ch.base = "";
+	if (change->payload != NULL && change->payload[0] != '\0') {
+		mk_ch.payload = uuid2;
+		mk_ch.payload_size = change->payload_size;
+		memcpy(mk_ch.payload_hash, change->payload_hash, 65U);
+	}
+
+	memset(&mk_ed, 0, sizeof(mk_ed));
+	mk_ed.op = CL_MAKE;
+	mk_ed.folder = 0;
+	mk_ed.parent = (char *)fork_parent;
+	mk_ed.name = (char *)fork_name;
+	mk_ed.version = orig_ed->version;
+	mk_ed.modified = orig_ed->modified;
+
+	mk_seq = 0ULL;
+	error = engine_add_locked(account, &mk_ch, &mk_ed, &mk_seq);
+	if (error != 0) {
+		if (linked_main != 0)
+			(void)unlink(main_dst_path);
+		cl_account_unlock(account);
+		outcome->kind = OL_FAILED;
+		return -1;
+	}
+	(void)cl_account_sync_locked(account);
+	CL_ENG_STOP("fork_after_step3");
+
+	/* Resolves target_obj in case object2 already became a persistent id. */
+	obj2_resolved = 1;
+	error = engine_resolve_id(account->db, object2, target_obj, sizeof(target_obj), &obj2_resolved);
+	if (error != 0) {
+		cl_account_unlock(account);
+		outcome->kind = OL_FAILED;
+		return -1;
+	}
+
+	/* Step 4: migrates later queued changes on orig_resolved_id in seq order. */
+	after_seq = change->seq;
+	for (;;) {
+		memset(&fch, 0, sizeof(fch));
+		error = ol_queue_next(account->queue, NULL, after_seq, &fch);
+		if (error == ENOENT)
+			break;
+		if (error != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		after_seq = fch.seq;
+
+		f_res[0] = '\0';
+		if (fch.object == NULL || fch.object[0] == '\0' ||
+		    engine_resolve_id(account->db, fch.object, f_res, sizeof(f_res), NULL) != 0 ||
+		    strcmp(f_res, orig_resolved_id) != 0) {
+			ol_change_clear(&fch);
+			continue;
+		}
+
+		fail_err = CL_ENG_FAIL("fork_step4_add_fail");
+		if (fail_err != 0) {
+			ol_change_clear(&fch);
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+
+		if (engine_parse_edit(&fch, &fed) != 0) {
+			ol_change_clear(&fch);
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		if (fed.op == CL_REMOVE) {
+			fed.folder = 0;
+			fed.tree = 0;
+		}
+
+		touched_val = (fch.touched != 0ULL) ? fch.touched : fch.seq;
+		engine_uuid(fch.uuid, touched_val, fuuid);
+
+		f_linked = 0;
+		f_dst_path[0] = '\0';
+		if (fch.payload != NULL && fch.payload[0] != '\0') {
+			(void)snprintf(f_dst_path, sizeof(f_dst_path), "%s/payload/%s", account->directory, fuuid);
+			error = engine_link_payload(account, fch.payload, fuuid, fch.payload_size, &f_linked);
+			if (error != 0) {
+				cl_edit_clear(&fed);
+				ol_change_clear(&fch);
+				cl_account_unlock(account);
+				outcome->kind = OL_FAILED;
+				return -1;
+			}
+		}
+
+		memset(&mv_ch, 0, sizeof(mv_ch));
+		memcpy(mv_ch.uuid, fuuid, 37U);
+		mv_ch.object = target_obj;
+		mv_ch.base = fch.base;
+		mv_ch.added = fch.added;
+		if (fch.payload != NULL && fch.payload[0] != '\0') {
+			mv_ch.payload = fuuid;
+			mv_ch.payload_size = fch.payload_size;
+			memcpy(mv_ch.payload_hash, fch.payload_hash, 65U);
+		}
+
+		mv_seq = 0ULL;
+		error = engine_add_locked(account, &mv_ch, &fed, &mv_seq);
+		cl_edit_clear(&fed);
+		if (error != 0) {
+			if (f_linked != 0)
+				(void)unlink(f_dst_path);
+			ol_change_clear(&fch);
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		CL_ENG_STOP("fork_after_step4_add");
+
+		fail_err = CL_ENG_FAIL("fork_step4_discard_fail");
+		if (fail_err != 0) {
+			ol_change_clear(&fch);
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+
+		error = ol_queue_discard(account->queue, fch.seq);
+		ol_change_clear(&fch);
+		if (error != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+		(void)cl_account_sync_locked(account);
+		CL_ENG_STOP("fork_after_step4_discard");
+	}
+
+	/* Step 5: moves cached copy, active write, tree node, and open handles. */
+	fail_err = CL_ENG_FAIL("fork_step5_fail");
+	if (fail_err != 0) {
+		cl_account_unlock(account);
+		outcome->kind = OL_FAILED;
+		return -1;
+	}
+
+	if (account->store != NULL) {
+		if (obj2_resolved != 0) {
+			error = cl_store_forked(account->store, orig_resolved_id, object2, fork_parent, fork_name);
+			if (error == 0)
+				error = cl_store_became(account->store, object2, target_obj, orig_ed->version);
+		} else {
+			error = cl_store_forked(account->store, orig_resolved_id, object2, fork_parent, fork_name);
+		}
+		if (error != 0) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+	}
+	CL_ENG_STOP("fork_after_step5_store");
+
+	if (account->tree != NULL) {
+		error = cl_tree_forked(account->tree, orig_resolved_id, target_obj);
+		if (error != 0 && error != ENOENT) {
+			cl_account_unlock(account);
+			outcome->kind = OL_FAILED;
+			return -1;
+		}
+	}
+	CL_ENG_STOP("fork_after_step5_tree");
+
+	(void)cl_account_sync_locked(account);
+	if (account->hooks.moved != NULL)
+		account->hooks.moved(account->hooks.context, orig_resolved_id, target_obj);
+	CL_ENG_STOP("fork_before_step6");
+
+	cl_account_unlock(account);
+	cl_account_wake_senders(account);
+	return 0;
+}
+
+/* Cleans up blocked MAKEs rendered obsolete by a trailing REMOVE or replaces. */
+static void
+engine_unwanted(
+	struct cl_account *account,
+	struct cl_line *line,
+	int *discarded_out)
+{
+	uint64_t after;
+	struct ol_change ch;
+	int unwanted;
+	size_t at;
+	const struct cl_change *ord_ch;
+	struct cl_edit ed;
+	const char *cand_parents[1U + CL_SENT_MAX];
+	const char *cand_names[1U + CL_SENT_MAX];
+	size_t cand_count;
+	size_t idx;
+	unsigned sidx;
+	int can_discard;
+	int binned;
+	char eff_parent[1025];
+	int pres_ok;
+	char found_id[1025];
+	struct cl_item found_item;
+	int other;
+	struct ol_outcome cout;
+	struct ol_outcome eout;
+	struct ol_outcome bout;
+	int is_empty;
+	int derr;
+
+	*discarded_out = 0;
+	after = 0ULL;
+	for (;;) {
+		memset(&ch, 0, sizeof(ch));
+		if (ol_queue_next(account->queue, NULL, after, &ch) != 0)
+			break;
+		after = ch.seq;
+
+		if (ch.state != OL_CHANGE_BLOCKED || strcmp(ch.error, "returned") == 0 ||
+		    ch.op != CL_MAKE || ch.object == NULL || strncmp(ch.object, "new-", 4U) != 0) {
+			ol_change_clear(&ch);
+			continue;
+		}
+
+		/* Checks under account->lock whether ch has a later REMOVE or replaces target. */
+		unwanted = 0;
+		cl_account_lock(account);
+		if (cl_order_replaced(account->order, ch.object) != 0ULL) {
+			unwanted = 1;
+		} else {
+			at = 0U;
+			ord_ch = NULL;
+			while (cl_order_of(account->order, ch.object, &at, &ord_ch) == 0) {
+				if (ord_ch->seq > ch.seq && ord_ch->edit != NULL &&
+				    ord_ch->edit->op == CL_REMOVE) {
+					unwanted = 1;
+					break;
+				}
+			}
+		}
+		cl_account_unlock(account);
+
+		if (unwanted == 0) {
+			ol_change_clear(&ch);
+			continue;
+		}
+
+		/* Discards directly when no prior upload attempt could have landed. */
+		if (ch.unsure == 0) {
+			derr = ol_queue_discard(account->queue, ch.seq);
+			ol_change_clear(&ch);
+			if (derr == 0) {
+				cl_account_lock(account);
+				cl_account_unlock(account);
+				*discarded_out = 1;
+			}
+			continue;
+		}
+
+		/* When unsure == 1, verifies and bins any remote item we created first. */
+		if (engine_parse_edit(&ch, &ed) != 0) {
+			ol_change_clear(&ch);
+			continue;
+		}
+
+		cand_count = 0U;
+		if (ed.parent != NULL && ed.parent[0] != '\0' &&
+		    ed.name != NULL && ed.name[0] != '\0') {
+			cand_parents[cand_count] = ed.parent;
+			cand_names[cand_count] = ed.name;
+			cand_count++;
+		}
+		for (sidx = ed.sent_count; sidx > 0U; sidx--) {
+			const struct cl_sent *st;
+			size_t dup;
+			int is_dup;
+
+			st = &ed.sent[sidx - 1U];
+			if (st->parent == NULL || st->parent[0] == '\0' ||
+			    st->name == NULL || st->name[0] == '\0') {
+				continue;
+			}
+			is_dup = 0;
+			for (dup = 0U; dup < cand_count; dup++) {
+				if (strcmp(cand_parents[dup], st->parent) == 0 &&
+				    strcmp(cand_names[dup], st->name) == 0) {
+					is_dup = 1;
+					break;
+				}
+			}
+			if (is_dup == 0 && cand_count < 1U + CL_SENT_MAX) {
+				cand_parents[cand_count] = st->parent;
+				cand_names[cand_count] = st->name;
+				cand_count++;
+			}
+		}
+
+		can_discard = 1;
+		binned = 0;
+		for (idx = 0U; idx < cand_count; idx++) {
+			pres_ok = 1;
+			if (engine_resolve_id(account->db,
+					      cand_parents[idx],
+					      eff_parent,
+					      sizeof(eff_parent),
+					      &pres_ok) != 0 || pres_ok == 0) {
+				continue;
+			}
+
+			memset(found_id, 0, sizeof(found_id));
+			memset(&found_item, 0, sizeof(found_item));
+			memset(&cout, 0, sizeof(cout));
+			cout.reply.content_start = -1;
+			cout.reply.content_total = -1;
+			other = 0;
+			engine_child(account,
+				     line,
+				     eff_parent,
+				     cand_names[idx],
+				     ch.object,
+				     found_id,
+				     &found_item,
+				     &other,
+				     &cout);
+			if (cout.kind == OL_MISSING) {
+				ol_outcome_clear(&cout);
+				cl_item_clear(&found_item);
+				continue;
+			}
+			if (cout.kind != OL_DONE) {
+				ol_outcome_clear(&cout);
+				cl_item_clear(&found_item);
+				can_discard = 0;
+				break;
+			}
+			ol_outcome_clear(&cout);
+
+			if (other == 0) {
+				if (ed.folder != 0 && found_item.kind == (unsigned)CL_FOLDER) {
+					is_empty = 0;
+					memset(&eout, 0, sizeof(eout));
+					eout.reply.content_start = -1;
+					eout.reply.content_total = -1;
+					account->remote->empty(account->remote_ctx,
+							       line,
+							       found_id,
+							       &is_empty,
+							       &eout);
+					if (eout.kind != OL_DONE && eout.kind != OL_MISSING) {
+						ol_outcome_clear(&eout);
+						cl_item_clear(&found_item);
+						can_discard = 0;
+						break;
+					}
+					if (eout.kind == OL_DONE && is_empty != 0) {
+						memset(&bout, 0, sizeof(bout));
+						bout.reply.content_start = -1;
+						bout.reply.content_total = -1;
+						account->remote->bin(account->remote_ctx,
+								     line,
+								     found_id,
+								     &found_item,
+								     &bout);
+						if (bout.kind != OL_DONE && bout.kind != OL_MISSING) {
+							ol_outcome_clear(&bout);
+							ol_outcome_clear(&eout);
+							cl_item_clear(&found_item);
+							can_discard = 0;
+							break;
+						}
+						ol_outcome_clear(&bout);
+						binned = 1;
+					}
+					ol_outcome_clear(&eout);
+				} else if (ed.folder == 0 && found_item.kind == (unsigned)CL_FILE &&
+					   engine_is_ours(&found_item, ed.version, &ed) != 0) {
+					memset(&bout, 0, sizeof(bout));
+					bout.reply.content_start = -1;
+					bout.reply.content_total = -1;
+					account->remote->bin(account->remote_ctx,
+							     line,
+							     found_id,
+							     &found_item,
+							     &bout);
+					if (bout.kind != OL_DONE && bout.kind != OL_MISSING) {
+						ol_outcome_clear(&bout);
+						cl_item_clear(&found_item);
+						can_discard = 0;
+						break;
+					}
+					ol_outcome_clear(&bout);
+					binned = 1;
+				}
+			}
+			cl_item_clear(&found_item);
+			if (binned != 0)
+				break;
+		}
+
+		cl_edit_clear(&ed);
+		if (can_discard != 0) {
+			derr = ol_queue_discard(account->queue, ch.seq);
+			if (derr == 0) {
+				cl_account_lock(account);
+				cl_account_unlock(account);
+				*discarded_out = 1;
+			}
+		}
+		ol_change_clear(&ch);
+	}
+}
+
+/* Resolves CL_MAKE conflict against settle (adopting match or renaming). */
+static unsigned
+engine_conflict_make(
+	struct cl_account *account,
+	struct cl_line *line,
+	struct ol_change *change,
+	struct cl_edit *ed,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	char eff_parent[1025];
+	int parent_is_real;
+	struct cl_item found_item;
+	char found_id[1025];
+	int taken;
+	char cname[256];
+	char *dup_name;
+
+	/* Resolves parent id (reporting gone if a new- parent vanished). */
+	parent_is_real = 1;
+	if (engine_resolve_id(account->db, ed->parent, eff_parent, sizeof(eff_parent), &parent_is_real) != 0) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+	if (parent_is_real == 0 && engine_parent_exists_in_queue(account, eff_parent) == 0) {
+		outcome->kind = OL_REFUSED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "gone");
+		return OL_CONFLICT_BLOCK;
+	}
+
+	/* Nothing occupies the target name anymore: retries MAKE as-is. */
+	if (settle->gone != 0)
+		return OL_CONFLICT_AGAIN;
+
+	/* Decodes the remote item occupying the target slot and checks ownership. */
+	memset(&found_item, 0, sizeof(found_item));
+	if (settle->value == NULL || settle->length == 0U ||
+	    cl_item_read(settle->value, settle->length, &found_item) != 0) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+
+	found_id[0] = '\0';
+	if (settle->key != NULL)
+		(void)cl_account_decode_item_key(settle->key, found_id, sizeof(found_id));
+	taken = 1;
+	if (found_id[0] != '\0') {
+		cl_account_lock(account);
+		taken = engine_is_taken_locked(account, found_id, change->object);
+		cl_account_unlock(account);
+	}
+
+	/* Adopts an unclaimed matching folder or already-delivered file. */
+	if (taken == 0) {
+		if (ed->folder != 0 && found_item.kind == (unsigned)CL_FOLDER) {
+			cl_item_clear(&found_item);
+			return OL_CONFLICT_DONE;
+		}
+		if (ed->folder == 0 && found_item.kind == (unsigned)CL_FILE &&
+		    engine_already_there(account->remote,
+					 &found_item,
+					 ed->version,
+					 change->payload_size,
+					 ed->modified,
+					 change->unsure) != 0) {
+			cl_item_clear(&found_item);
+			return OL_CONFLICT_DONE;
+		}
+	}
+	cl_item_clear(&found_item);
+
+	/* Renames the local creation to an unused conflict sibling name. */
+	if (engine_choose_conflict_name(account,
+					line,
+					ed->parent,
+					eff_parent,
+					parent_is_real,
+					ed->name,
+					ed->folder,
+					cname,
+					outcome) != 0) {
+		return OL_CONFLICT_BLOCK;
+	}
+
+	dup_name = strdup(cname);
+	if (dup_name == NULL) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+	free(ed->name);
+	ed->name = dup_name;
+	if (engine_update_change_patch(change, ed) != 0) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+
+	return OL_CONFLICT_AGAIN;
+}
+
+/* Resolves CL_CONTENT conflict (forking when gone/not-ours, else move rules). */
+static unsigned
+engine_conflict_content(
+	struct cl_account *account,
+	struct cl_line *line,
+	struct ol_change *change,
+	const char *resolved_id,
+	int res_ok,
+	struct cl_edit *ed,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	char ikey[OL_DB_KEY_MAX + 1U];
+	void *raw;
+	size_t raw_len;
+	int igone;
+	struct cl_item last_item;
+	const char *fork_parent;
+	const char *orig_name;
+	struct cl_item cur_item;
+	char eff_parent[1025];
+	int parent_is_real;
+	char cname[256];
+	unsigned res;
+
+	/* Remote file is gone: forks with original parent and name. */
+	if (settle->gone != 0) {
+		memset(&last_item, 0, sizeof(last_item));
+		if (res_ok != 0 && ol_key(ikey, sizeof(ikey), "drive", resolved_id) == 0) {
+			raw = NULL;
+			raw_len = 0U;
+			igone = 0;
+			if (ol_item_get(account->db, ikey, &raw, &raw_len, &igone) == 0) {
+				(void)cl_item_read(raw, raw_len, &last_item);
+				free(raw);
+			}
+		}
+
+		fork_parent = (ed->parent != NULL && ed->parent[0] != '\0') ? ed->parent :
+			      ((last_item.parent != NULL && last_item.parent[0] != '\0') ? last_item.parent : account->root_id);
+		orig_name = (ed->name != NULL && ed->name[0] != '\0') ? ed->name :
+			    ((last_item.name != NULL && last_item.name[0] != '\0') ? last_item.name : "file");
+
+		if (engine_fork(account, change, resolved_id, ed, fork_parent, orig_name, outcome) != 0) {
+			cl_item_clear(&last_item);
+			return OL_CONFLICT_BLOCK;
+		}
+		cl_item_clear(&last_item);
+		if (res_ok != 0)
+			(void)engine_set_settle(resolved_id, NULL, 1, settle);
+		return OL_CONFLICT_DONE;
+	}
+
+	/* Decodes the live remote item and checks whether it is ours. */
+	memset(&cur_item, 0, sizeof(cur_item));
+	if (settle->value == NULL || settle->length == 0U ||
+	    cl_item_read(settle->value, settle->length, &cur_item) != 0) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+
+	if (engine_is_ours(&cur_item, change->base, ed) != 0) {
+		res = engine_conflict_move_or_ours(account,
+						   line,
+						   change,
+						   resolved_id,
+						   res_ok,
+						   ed,
+						   &cur_item,
+						   outcome);
+		cl_item_clear(&cur_item);
+		return res;
+	}
+
+	/* Remote file was changed by someone else: forks to a conflict sibling name. */
+	fork_parent = (ed->parent != NULL && ed->parent[0] != '\0') ? ed->parent :
+		      ((cur_item.parent != NULL && cur_item.parent[0] != '\0') ? cur_item.parent : account->root_id);
+	orig_name = (ed->name != NULL && ed->name[0] != '\0') ? ed->name :
+		    ((cur_item.name != NULL && cur_item.name[0] != '\0') ? cur_item.name : "file");
+
+	parent_is_real = 1;
+	if (engine_resolve_id(account->db, fork_parent, eff_parent, sizeof(eff_parent), &parent_is_real) != 0) {
+		cl_item_clear(&cur_item);
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+	if (parent_is_real == 0 && engine_parent_exists_in_queue(account, eff_parent) == 0) {
+		cl_item_clear(&cur_item);
+		outcome->kind = OL_REFUSED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "gone");
+		return OL_CONFLICT_BLOCK;
+	}
+
+	if (engine_choose_conflict_name(account,
+					line,
+					fork_parent,
+					eff_parent,
+					parent_is_real,
+					orig_name,
+					0,
+					cname,
+					outcome) != 0) {
+		cl_item_clear(&cur_item);
+		return OL_CONFLICT_BLOCK;
+	}
+
+	if (engine_fork(account, change, resolved_id, ed, fork_parent, cname, outcome) != 0) {
+		cl_item_clear(&cur_item);
+		return OL_CONFLICT_BLOCK;
+	}
+
+	cl_item_clear(&cur_item);
+	return OL_CONFLICT_DONE;
+}
+
+/* Resolves CL_MOVE or ours-version CL_CONTENT conflict (checking x and slot). */
+static unsigned
+engine_conflict_move_or_ours(
+	struct cl_account *account,
+	struct cl_line *line,
+	struct ol_change *change,
+	const char *resolved_id,
+	int res_ok,
+	struct cl_edit *ed,
+	const struct cl_item *cur_item,
+	struct ol_outcome *outcome)
+{
+	const char *base_parent;
+	const char *orig_name;
+	char eff_parent[1025];
+	int parent_is_real;
+	int is_folder;
+	char x_id[1025];
+	int x_resolved;
+	struct cl_item x_item;
+	struct ol_outcome x_out;
+	int x_ours;
+	char child_id[1025];
+	struct cl_item child_item;
+	struct ol_outcome c_out;
+	int other;
+	int slot_taken;
+	char cname[256];
+	char *dup_name;
+
+	(void)res_ok;
+	is_folder = (cur_item->kind == (unsigned)CL_FOLDER) ? 1 : 0;
+	base_parent = (ed->parent != NULL && ed->parent[0] != '\0') ? ed->parent :
+		      ((cur_item->parent != NULL && cur_item->parent[0] != '\0') ? cur_item->parent : account->root_id);
+	orig_name = (ed->name != NULL && ed->name[0] != '\0') ? ed->name :
+		    ((cur_item->name != NULL && cur_item->name[0] != '\0') ? cur_item->name : "file");
+
+	parent_is_real = 1;
+	if (engine_resolve_id(account->db, base_parent, eff_parent, sizeof(eff_parent), &parent_is_real) != 0) {
+		outcome->kind = OL_FAILED;
+		return OL_CONFLICT_BLOCK;
+	}
+	if (parent_is_real == 0 && engine_parent_exists_in_queue(account, eff_parent) == 0) {
+		outcome->kind = OL_REFUSED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "gone");
+		return OL_CONFLICT_BLOCK;
+	}
+
+	/* Checks whether replacement target x changed remotely since seen. */
+	if (ed->replaces != NULL && ed->replaces[0] != '\0') {
+		x_resolved = 1;
+		if (engine_resolve_id(account->db, ed->replaces, x_id, sizeof(x_id), &x_resolved) != 0) {
+			outcome->kind = OL_FAILED;
+			return OL_CONFLICT_BLOCK;
+		}
+		if (x_resolved != 0) {
+			memset(&x_item, 0, sizeof(x_item));
+			memset(&x_out, 0, sizeof(x_out));
+			x_out.reply.content_start = -1;
+			x_out.reply.content_total = -1;
+			account->remote->item(account->remote_ctx, line, x_id, &x_item, &x_out);
+			if (x_out.kind != OL_DONE && x_out.kind != OL_MISSING) {
+				cl_item_clear(&x_item);
+				engine_copy_outcome(outcome, &x_out);
+				return OL_CONFLICT_BLOCK;
+			}
+			if (x_out.kind == OL_DONE) {
+				(void)engine_took(account, x_id, &x_item, 0, NULL);
+				x_ours = engine_is_ours(&x_item, ed->replaces_version, ed);
+				cl_item_clear(&x_item);
+				ol_outcome_clear(&x_out);
+				if (x_ours == 0) {
+					free(ed->replaces);
+					ed->replaces = NULL;
+					free(ed->replaces_version);
+					ed->replaces_version = NULL;
+
+					if (engine_choose_conflict_name(account,
+									line,
+									base_parent,
+									eff_parent,
+									parent_is_real,
+									orig_name,
+									is_folder,
+									cname,
+									outcome) != 0) {
+						return OL_CONFLICT_BLOCK;
+					}
+					dup_name = strdup(cname);
+					if (dup_name == NULL) {
+						outcome->kind = OL_FAILED;
+						return OL_CONFLICT_BLOCK;
+					}
+					free(ed->name);
+					ed->name = dup_name;
+					if (engine_update_change_patch(change, ed) != 0) {
+						outcome->kind = OL_FAILED;
+						return OL_CONFLICT_BLOCK;
+					}
+					return OL_CONFLICT_AGAIN;
+				}
+			} else {
+				cl_item_clear(&x_item);
+				ol_outcome_clear(&x_out);
+			}
+		}
+	}
+
+	/* Checks whether another object occupies the destination name. */
+	if (parent_is_real != 0 && orig_name != NULL && orig_name[0] != '\0') {
+		memset(child_id, 0, sizeof(child_id));
+		memset(&child_item, 0, sizeof(child_item));
+		memset(&c_out, 0, sizeof(c_out));
+		c_out.reply.content_start = -1;
+		c_out.reply.content_total = -1;
+		other = 0;
+		engine_child(account, line, eff_parent, orig_name, resolved_id, child_id, &child_item, &other, &c_out);
+		if (c_out.kind != OL_DONE && c_out.kind != OL_MISSING) {
+			cl_item_clear(&child_item);
+			engine_copy_outcome(outcome, &c_out);
+			return OL_CONFLICT_BLOCK;
+		}
+		if (c_out.kind == OL_DONE) {
+			slot_taken = (strcmp(child_id, resolved_id) != 0 &&
+				      (account->remote->names == CL_NAMES_ONEDRIVE || other != 0)) ? 1 : 0;
+			cl_item_clear(&child_item);
+			ol_outcome_clear(&c_out);
+			if (slot_taken != 0) {
+				if (engine_choose_conflict_name(account,
+								line,
+								base_parent,
+								eff_parent,
+								parent_is_real,
+								orig_name,
+								is_folder,
+								cname,
+								outcome) != 0) {
+					return OL_CONFLICT_BLOCK;
+				}
+				dup_name = strdup(cname);
+				if (dup_name == NULL) {
+					outcome->kind = OL_FAILED;
+					return OL_CONFLICT_BLOCK;
+				}
+				free(ed->name);
+				ed->name = dup_name;
+				if (engine_update_change_patch(change, ed) != 0) {
+					outcome->kind = OL_FAILED;
+					return OL_CONFLICT_BLOCK;
+				}
+				return OL_CONFLICT_AGAIN;
+			}
+		} else {
+			cl_item_clear(&child_item);
+			ol_outcome_clear(&c_out);
+		}
+	}
+
+	/* Neither x nor destination slot is conflicted: retries with updated ETag. */
+	return OL_CONFLICT_AGAIN;
 }
