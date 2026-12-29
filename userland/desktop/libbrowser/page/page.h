@@ -1644,6 +1644,14 @@ int page_load_pdf(struct page *page, struct wb_buffer *body, const char *locatio
  * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
  */
 int page_pdf_available(void);
+
+/*
+ * Makes a frame's window, just made with an empty document, the viewer of a
+ * PDF whose bytes are body's (taken over when the reader takes them).  The
+ * viewer is the page's: it goes with the frame's window or the page.
+ * Returns 0, ENOMEM or EINVAL.
+ */
+int page_frame_pdf(struct page *page, struct bind_window *window, struct wb_buffer *body, const char *location);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*

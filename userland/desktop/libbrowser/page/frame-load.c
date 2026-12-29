@@ -3964,13 +3964,17 @@ frame_load_activate(
 					/* A response that is not shown as a document goes to no agent: the frame keeps the one it has. */
 					nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 					page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, &choice);
-					if (!choice.shown) {
-						frame_load_unshown(load, choice.type);
-						frame_load_drop_handover(load);
-						return 0;
+
+					/* A PDF's viewer stays in this agent: its bytes are read in a process of its own, and no script reaches it. */
+					if (!choice.pdf) {
+						if (!choice.shown) {
+							frame_load_unshown(load, choice.type);
+							frame_load_drop_handover(load);
+							return 0;
+						}
+						error = frame_load_remote(load);
+						return error;
 					}
-					error = frame_load_remote(load);
-					return error;
 				}
 			}
 		}
@@ -4159,8 +4163,9 @@ frame_load_activate(
 		 * Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs.
 		 * The policies a data:, blob: or navigated blank document takes from the one that started its load are its own from then, before it is parsed for scripts.
 		 */
+		/* A PDF's viewer has an origin of its own and takes no policy from the one that started its load. */
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
-		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, load->inherited, &window);
+		    load->blocked || choice.pdf || (policy & BIND_SANDBOX_ORIGIN) != 0, choice.pdf ? NULL : load->inherited, &window);
 		if (load->made)
 			bind_session_ask(load->element, 0);
 		if (error != 0)
@@ -4175,7 +4180,7 @@ frame_load_activate(
 		/* And the policies it took, for a traversal back to it (a blob: URL's are its maker's, not the history's). */
 		kept = load->inherited;
 		differs = strncmp(wb_buffer_string(&load->requested), "blob:", 5U);
-		if (differs == 0)
+		if (differs == 0 || choice.pdf)
 			kept = NULL;
 		error = bind_session_set_policies(window, kept);
 		if (error != 0)
@@ -4183,9 +4188,12 @@ frame_load_activate(
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (blank, srcdoc and javascript: documents inherit theirs). */
 		if (!load->blank && !load->srcdoc && !load->made) {
-			error = page_policy_install(window, load->response.status, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
-			if (error != 0)
-				goto release_roots;
+			/* The viewer loads nothing and runs no script: a PDF response's policies would only stop its own style. */
+			if (!choice.pdf) {
+				error = page_policy_install(window, load->response.status, (const char *)load->response.headers.data, load->response.headers.length, wb_buffer_string(&load->response.url));
+				if (error != 0)
+					goto release_roots;
+			}
 
 			/* The fetch of the document, for its navigation entry. */
 			page_navigation_timing(window, wb_buffer_string(&load->response.url), load->response.status, (const char *)load->response.content_type.data,
@@ -4195,7 +4203,10 @@ frame_load_activate(
 		/* Roots the executing child realm before the parser can invoke scripts. */
 		roots[1] = &window->realm->cell;
 		load->opens = window->stream_opens;
-		if (document->content == DOM_CONTENT_HTML) {
+		if (choice.pdf) {
+			/* The viewer takes the bytes over and writes the empty document; nothing is parsed from them here. */
+			error = page_frame_pdf(load->page, window, &load->response.body, wb_buffer_string(&load->response.url));
+		} else if (document->content == DOM_CONTENT_HTML) {
 			/* A document of the same origin takes its parent's encoding when it declares none. */
 			parent_encoding = WB_ENCODING_NONE;
 			if (!load->blank && !load->srcdoc && !load->made) {
@@ -4650,7 +4661,8 @@ frame_load_parse(
 		} else {
 			nosniff = page_policy_nosniff((const char *)load->response.headers.data, load->response.headers.length);
 			page_document_choose(wb_buffer_string(&load->response.content_type), load->response.content_type.length, nosniff, load->response.body.data, load->response.body.length, choice);
-			if (!choice->shown) {
+			/* A PDF is shown too: the viewer makes its document, which starts as an empty one. */
+			if (!choice->shown && !choice->pdf) {
 				if (choice->type[0] == '\0')
 					return EINVAL;
 				return ENOTSUP;

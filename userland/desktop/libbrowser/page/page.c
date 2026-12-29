@@ -1136,6 +1136,30 @@ page_load_pdf(
 }
 
 /*
+ * Makes a frame's window the viewer of a PDF, as page_load_pdf makes the
+ * page's own.
+ */
+int
+page_frame_pdf(
+	struct page *page,
+	struct bind_window *window,
+	struct wb_buffer *body,
+	const char *location)
+{
+	int error;
+
+	/* The viewer's styles are the browser's own, so no policy is asked about them. */
+	window->document->style_admitted = NULL;
+	window->document->style_elem_governed = 0;
+	error = pdf_view_attach(window, window->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the frame holds the viewer. */
+	return 0;
+}
+
+/*
  * Reports whether a PDF is shown in the viewer here.
  */
 int
@@ -1187,6 +1211,7 @@ page_pdf_frame(
 {
 	uint64_t began;
 	int repaint;
+	int resized;
 	int waiting;
 
 	/* A page with no viewer has nothing to bring up. */
@@ -1198,6 +1223,11 @@ page_pdf_frame(
 	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
 	if (repaint)
 		page->pdf_generation++;
+
+	/* A frame whose box took another size has its pages arranged anew: the next round reads the new width. */
+	resized = pdf_view_resized(page->pdfs);
+	if (resized)
+		page_wake(page);
 
 	/* A tile still waiting for its frame asks for the next one, once the last shows. */
 	waiting = pdf_view_waiting(page->pdfs);
