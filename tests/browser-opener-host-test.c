@@ -846,6 +846,8 @@ static void test_allocation_failures(void);
 static size_t test_openers_row_count(struct view_openers *openers);
 static size_t test_openers_total_bytes(struct view_openers *openers);
 static void test_internal_closing_and_group_filter(void);
+static size_t test_openers_post_volume(struct view_openers *openers, const struct test_view_ctx *view, size_t *count);
+static void test_internal_navigation_bytes(void);
 #endif
 
 #ifdef OPENER_TEST_ALLOC
@@ -940,6 +942,9 @@ main(
 #elif defined(OPENER_TEST_INTERNALS)
 	/* Runs internal state, CLOSING, and group-mismatch delivery checks. */
 	test_internal_closing_and_group_filter();
+
+	/* Runs the checks of the bytes a remembered navigation holds against the instance limit. */
+	test_internal_navigation_bytes();
 #else
 	/* Runs the full public registry unit test suite and 8-thread concurrency test. */
 	test_reservation_and_drop();
@@ -2304,6 +2309,144 @@ test_internal_closing_and_group_filter(void)
 	    "internal: zero rows and zero bytes after all leave",
 	    "rows=%zu bytes=%zu", test_openers_row_count(openers), test_openers_total_bytes(openers));
 
+	test_release_probe = NULL;
+	view_openers_destroy(openers);
+}
+
+/* Reads one row's queued post bytes and count under the registry lock (test-only helper). */
+static size_t
+test_openers_post_volume(
+	struct view_openers *openers,
+	const struct test_view_ctx *view,
+	size_t *count)
+{
+	const struct opener_window *row;
+	size_t bytes;
+
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, view);
+	bytes = row->post_bytes;
+	*count = row->post_count;
+
+	wb_mutex_unlock(&openers->lock);
+	return bytes;
+}
+
+/* Verifies that a remembered navigation's bytes count against the instance limit with the queued posts. */
+static void
+test_internal_navigation_bytes(void)
+{
+	struct view_openers *openers;
+	struct test_view_ctx parent;
+	struct test_view_ctx child[2];
+	struct opener_window *row;
+	struct test_token t[10];
+	struct opener_parcel parcel;
+	struct opener_parcel out;
+	uint64_t number[2];
+	uint64_t reserved;
+	const size_t mega = (size_t)1024U * 1024U;
+	size_t count;
+	size_t bytes;
+	size_t i;
+	int rings;
+	int error;
+	int second;
+	int took;
+
+	/* A parent and two children of one group, each shown. */
+	memset(&parent, 0, sizeof(parent));
+	memset(child, 0, sizeof(child));
+	for (i = 0U; i < 10U; i++)
+		test_token_init(&t[i], (int)(900U + i), 1);
+	(void)view_openers_create(&openers);
+	test_release_probe = openers;
+	(void)opener_enter(openers, 0U, test_fake_ring, &parent);
+	opener_publish(openers, &parent);
+	opener_shown(openers, &parent);
+	for (i = 0U; i < 2U; i++) {
+		(void)opener_reserve(openers, &parent, &number[i]);
+		(void)opener_enter(openers, number[i], test_fake_ring, &child[i]);
+		opener_publish(openers, &child[i]);
+		opener_shown(openers, &child[i]);
+	}
+
+	/* A navigation within the limit adds its bytes to the total and to no row's post volume. */
+	parcel = test_make_parcel(&t[0], 100U * mega);
+	error = opener_send(openers, &parent, number[0], &parcel);
+	bytes = test_openers_post_volume(openers, &child[0], &count);
+	test_check(error == 0 && test_openers_total_bytes(openers) == 100U * mega && bytes == 0U && count == 0U,
+	    "nav: a navigation counts against the instance total only",
+	    "error=%d total=%zu post_bytes=%zu count=%zu", error, test_openers_total_bytes(openers), bytes, count);
+
+	/* What does not fit beside it is refused, navigation and post alike, and wakes nobody. */
+	rings = child[1].ring_count;
+	parcel = test_make_parcel(&t[1], 157U * mega);
+	error = opener_send(openers, &parent, number[1], &parcel);
+	parcel = test_make_parcel(&t[2], 157U * mega);
+	second = opener_post(openers, &parent, number[1], &parcel);
+	test_check(error == ENOBUFS && second == ENOBUFS && t[1].releases == 1 && t[2].releases == 1 &&
+	    test_openers_total_bytes(openers) == 100U * mega && child[1].ring_count == rings,
+	    "nav: what exceeds the total beside it is refused",
+	    "send=%d post=%d rel=%d,%d total=%zu rings=%d", error, second, t[1].releases, t[2].releases,
+	    test_openers_total_bytes(openers), child[1].ring_count - rings);
+
+	/* A replacement counts without the one it replaces. */
+	parcel = test_make_parcel(&t[3], 256U * mega);
+	error = opener_send(openers, &parent, number[0], &parcel);
+	test_check(error == 0 && t[0].releases == 1 && test_openers_total_bytes(openers) == 256U * mega,
+	    "nav: a replacement may fill the whole total",
+	    "error=%d rel=%d total=%zu", error, t[0].releases, test_openers_total_bytes(openers));
+
+	/* A replacement that does not fit leaves the earlier one where it was. */
+	parcel = test_make_parcel(&t[4], 256U * mega + 1U);
+	error = opener_send(openers, &parent, number[0], &parcel);
+	bytes = test_openers_total_bytes(openers);
+	took = opener_take(openers, &child[0], &out);
+	test_check(error == ENOBUFS && t[4].releases == 1 && bytes == 256U * mega && took == 1 && out.payload == &t[3] &&
+	    test_openers_total_bytes(openers) == 0U,
+	    "nav: a refused replacement keeps the earlier navigation",
+	    "error=%d rel=%d total=%zu took=%d after=%zu", error, t[4].releases, bytes, took, test_openers_total_bytes(openers));
+	if (took == 1)
+		out.release(out.payload);
+
+	/* A dropped reservation gives its navigation's bytes back. */
+	(void)opener_reserve(openers, &parent, &reserved);
+	parcel = test_make_parcel(&t[5], 10U * mega);
+	(void)opener_send(openers, &parent, reserved, &parcel);
+	opener_drop(openers, reserved);
+	test_check(t[5].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "nav: a dropped reservation gives the bytes back", "rel=%d total=%zu", t[5].releases, test_openers_total_bytes(openers));
+
+	/* A window that leaves gives its navigation's bytes back. */
+	parcel = test_make_parcel(&t[6], 20U * mega);
+	(void)opener_send(openers, &parent, number[1], &parcel);
+	opener_leave(openers, &child[1]);
+	test_check(t[6].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "nav: a window that leaves gives the bytes back", "rel=%d total=%zu", t[6].releases, test_openers_total_bytes(openers));
+
+	/* A navigation of another group is dropped by take, and its bytes go back. */
+	parcel = test_make_parcel(&t[7], 30U * mega);
+	(void)opener_send(openers, &parent, number[0], &parcel);
+	wb_mutex_lock(&openers->lock);
+
+	row = opener_row_of(openers, &child[0]);
+	row->group = 999U;
+
+	wb_mutex_unlock(&openers->lock);
+	took = opener_take(openers, &child[0], &out);
+	test_check(took == 0 && t[7].releases == 1 && test_openers_total_bytes(openers) == 0U,
+	    "nav: a navigation of another group gives the bytes back",
+	    "took=%d rel=%d total=%zu", took, t[7].releases, test_openers_total_bytes(openers));
+
+	/* A window that is gone is told so before the size is judged. */
+	parcel = test_make_parcel(&t[8], 256U * mega + 1U);
+	error = opener_send(openers, &parent, number[1], &parcel);
+	test_check(error == ENOENT && t[8].releases == 1, "nav: a gone window comes before the size", "error=%d rel=%d", error, t[8].releases);
+
+	opener_leave(openers, &child[0]);
+	opener_leave(openers, &parent);
 	test_release_probe = NULL;
 	view_openers_destroy(openers);
 }
