@@ -1444,7 +1444,7 @@ test_zgfx_errors_and_limits(void)
 	size_t out_len;
 	uint8_t bad_desc[2];
 	uint8_t bad_type[3];
-	uint8_t bad_unused[3];
+	uint8_t bad_unused[4];
 	uint8_t bad_seg_count[32];
 	uint8_t huge_declared[20];
 	uint8_t raw_too_big_hdr[2];
@@ -1467,10 +1467,11 @@ test_zgfx_errors_and_limits(void)
 	err = rdp_zgfx_expand(zgfx, bad_type, sizeof(bad_type), &out, &out_len);
 	CHECK(err == RDP_ERR_PROTO);
 
-	/* Rejects unused_bits > 7 in compressed segment trailer. */
+	/* Rejects unused_bits > 7 in compressed segment trailer (with 1 data byte). */
 	bad_unused[0] = 0xE0U;
 	bad_unused[1] = 0x24U;
-	bad_unused[2] = 0x08U;
+	bad_unused[2] = 0x00U;
+	bad_unused[3] = 0x08U;
 	err = rdp_zgfx_expand(zgfx, bad_unused, sizeof(bad_unused), &out, &out_len);
 	CHECK(err == RDP_ERR_PROTO);
 
@@ -1583,7 +1584,7 @@ test_zgfx_errors_and_limits(void)
 	err = rdp_zgfx_expand(zgfx, msg.data, msg.len, &out, &out_len);
 	CHECK(err == RDP_ERR_PROTO);
 
-	/* Rejects 0xE1 whose actual expanded output crosses 64 MiB (1025 * 65535). */
+	/* Rejects 0xE1 whose matching expanded output crosses 64 MiB (1025 * 65535). */
 	bw_free(&bw);
 	bw_init(&bw);
 	bw_emit_literal(&bw, (uint8_t)'Z');
@@ -1593,7 +1594,7 @@ test_zgfx_errors_and_limits(void)
 	vec_clear(&msg);
 	vec_push_u8(&msg, 0xE1U);
 	vec_push_u16_le(&msg, 1025U);
-	vec_push_u32_le(&msg, 64U * 1024U * 1024U);
+	vec_push_u32_le(&msg, 1025U * 65535U);
 	for (i = 0U; i < 1025U; i++) {
 		vec_push_u32_le(&msg, (uint32_t)seg.len);
 		vec_push_bytes(&msg, seg.data, seg.len);
