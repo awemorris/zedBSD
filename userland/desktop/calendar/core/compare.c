@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include "userland/desktop/libonline/json.h"
 
 /* The fields of a change, in the order they are looked at and named. */
@@ -66,6 +67,7 @@ static int compare_scalar(int type, const char *text, struct mj_value **value);
 static int compare_times_value(const struct ce_event *event, struct mj_value **value);
 static int compare_time_attach(struct mj_value *object, const char *key, const struct ce_when *when);
 static int compare_lines_value(const char *const *rules, size_t rule_count, struct mj_value **value);
+static int compare_is_rrule(const char *line);
 static int compare_alarms_value(const struct ce_event *event, struct mj_value **value);
 static int compare_words(const struct mj_value *a, const struct mj_value *b, int *same);
 static const char *compare_trimmed(const char *text, size_t *length);
@@ -395,7 +397,7 @@ compare_time_attach(
 	return 0;
 }
 
-/* Makes the array of the lines of a repetition. */
+/* Makes the array of the RRULE lines of a repetition. */
 static int
 compare_lines_value(
 	const char *const *rules,
@@ -405,12 +407,17 @@ compare_lines_value(
 	struct mj_value *array;
 	struct mj_value *line;
 	size_t at;
+	int rule;
 	int error;
 
 	array = mj_new(MJ_ARRAY);
 	if (array == NULL)
 		return ENOMEM;
 	for (at = 0; at < rule_count; at++) {
+		/* Added and removed days stay with the series, not with its rule. */
+		rule = compare_is_rrule(rules[at]);
+		if (rule == 0)
+			continue;
 		error = compare_scalar(MJ_STRING, rules[at], &line);
 		if (error != 0) {
 			mj_free(array);
@@ -422,6 +429,21 @@ compare_lines_value(
 	/* Succeeded: the value is the caller's. */
 	*value = array;
 	return 0;
+}
+
+/* Tells whether a line of a repetition is an RRULE, whatever its letters. */
+static int
+compare_is_rrule(
+	const char *line)
+{
+	int order;
+
+	order = strncasecmp(line, "RRULE", 5);
+	if (order != 0)
+		return 0;
+
+	/* The name ends at the value or at a parameter. */
+	return line[5] == ':' || line[5] == ';';
 }
 
 /* Makes the alarms of an event: "default" for the calendar's, or a list. */
@@ -811,13 +833,11 @@ compare_rule(
 	const struct ce_time *against;
 	const char *value;
 	int named;
-	int order;
 	int error;
 
 	/* Finds the rule's value after the name and its parameters. */
 	value = NULL;
-	order = strncmp(line, "RRULE", 5);
-	named = order == 0 && (line[5] == ':' || line[5] == ';');
+	named = compare_is_rrule(line);
 	if (named != 0)
 		value = strchr(line, ':');
 
