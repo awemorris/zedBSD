@@ -1993,7 +1993,7 @@ fonts_open_arrived(
 
 		/* A face the text system does not know is declared (unlisted idle sheet faces stay undeclared). */
 		should_declare = 0;
-		if (declare && font->entry < 0 && font->state != FONTS_FAILED) {
+		if (declare && font->entry < 0 && font->state != FONTS_FAILED && font->source_count != 0) {
 			if (font->script_id != 0U || font->place != 0U || font->state != FONTS_DECLARED)
 				should_declare = 1;
 		}
@@ -2699,7 +2699,7 @@ page_fonts_unlaid_scope(
 		unlisted = fonts_unlisted(font);
 		if (unlisted)
 			continue;
-		if (font->scope == scope && font->state == FONTS_DECLARED && (font->entry < 0 || font->reset_in_text))
+		if (font->scope == scope && font->state == FONTS_DECLARED && font->source_count != 0 && (font->entry < 0 || font->reset_in_text))
 			return 1;
 	}
 	return 0;
@@ -3188,6 +3188,7 @@ fonts_add_face(
 	size_t index;
 	int matched;
 	int blank;
+	int blanks;
 	int file_url;
 	int written_ok;
 	int resolve_error;
@@ -3259,6 +3260,7 @@ fonts_add_face(
 
 	/* The locations of its sources this pass reads, in the rule's order (resolved with the sheet's URLs already). */
 	written_ok = 1;
+	blanks = 0;
 	for (index = 0; index < face->source_count; index++) {
 		readable = fonts_source_readable(face, index);
 		if (!readable) {
@@ -3277,6 +3279,7 @@ fonts_add_face(
 		/* A source that names nothing is not the document's own bytes. */
 		blank = page_url_blank(written_text);
 		if (blank) {
+			blanks = 1;
 			written_ok = 0;
 			wb_buffer_release(&location);
 			continue;
@@ -3315,8 +3318,11 @@ fonts_add_face(
 	else
 		font->written_count = 0;
 
-	/* A face without a source this pass reads is not kept. */
-	if (font->source_count == 0) {
+	/*
+	 * A face without a source this pass reads is not kept, except a sheet's face that names nothing to fetch (a src of
+	 * local() alone, or an empty url()): it is a face that fails when it is loaded.
+	 */
+	if (font->source_count == 0 && (script_id != 0U || (!face->local_only && !blanks))) {
 		fonts_free(font);
 		return 0;
 	}
@@ -3819,6 +3825,7 @@ fonts_start(
 	struct wb_buffer cors_header;
 	const char *location;
 	int64_t begun;
+	int refused;
 	int remote;
 	int error;
 
@@ -3837,8 +3844,14 @@ fonts_start(
 		page->fonts_start_due = 1;
 	}
 
-	/* Enforce Content-Security-Policy font-src before consulting caches, preloads, or the network. */
-	if (fonts_policy_refused(page, font, location, NULL)) {
+	/*
+	 * A face with no source to fetch, and one whose source Content-Security-Policy font-src refuses, fails at once, before
+	 * caches, preloads, or the network are consulted.
+	 */
+	refused = location == NULL;
+	if (!refused)
+		refused = fonts_policy_refused(page, font, location, NULL);
+	if (refused) {
 		fonts_next_source(font);
 		fonts_settle_followers(font);
 		if (vm_script_depth(page->heap) != 0) {

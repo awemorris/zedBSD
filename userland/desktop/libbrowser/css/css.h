@@ -1492,7 +1492,8 @@ enum css_font_display {
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).  media is the @media the rule is nested
+ * local() sources are not kept).  local_only tells a src of local() alone,
+ * a face with nothing to fetch and no file to draw with.  media is the @media the rule is nested
  * in (NULL for none).
  */
 struct css_font_face {
@@ -1512,6 +1513,7 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
+	int local_only;
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;
