@@ -2143,6 +2143,8 @@ page_start_scripts(
 	host.request_leave = script_request_leave;
 	host.socket_open = page_socket_open;
 	host.socket_drop = page_socket_drop;
+	host.socket_send = page_socket_send;
+	host.socket_close = page_socket_close;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
 	host.import_script = script_import;

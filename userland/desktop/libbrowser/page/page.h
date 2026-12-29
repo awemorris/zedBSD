@@ -2195,9 +2195,11 @@ void page_scripts_release(struct page *page);
 /* What a script's connection is asked of (script.c): whether window's connect-src refuses a location, and the origin its request is made from. */
 int page_connect_refused(struct bind_window *window, const char *location, const char *reached);
 int page_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
-/* The page's WebSockets (socket.c): bind_host.socket_open and socket_drop, and every socket dropped as the page goes. */
+/* The page's WebSockets (socket.c): bind_host.socket_open, socket_drop, socket_send and socket_close, and every socket dropped as the page goes. */
 int page_socket_open(void *context, struct bind_window *window, const char *url, const char *protocols, bind_socket_told told, void *told_context, void **handle);
 void page_socket_drop(void *context, void *handle);
+int page_socket_send(void *context, void *handle, int kind, const unsigned char *bytes, size_t length);
+int page_socket_close(void *context, void *handle, int code, const unsigned char *reason, size_t length);
 void page_sockets_release(struct page *page);
 void page_set_script_left(struct page *page, struct script_left *left);
 void page_script_left_release(struct script_left *left);

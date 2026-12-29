@@ -12,7 +12,8 @@
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; blob is the [bytes, type] record captured
 // for a blob: URL when the request was constructed, or null; a response's body is an ArrayBuffer),
 // cancel(id) drops it, eventSources(delta) counts the window's EventSource and WebSocket objects that are not closed,
-// socketOpen(url, protocols, callback) and socketDrop(id) are WebSocket's connections (bind/websocket.c),
+// socketOpen(url, protocols, callback), socketSend(id, text), socketClose(id, code, reason), socketSize(text) and
+// socketDrop(id) are WebSocket's connections (bind/websocket.c),
 // refusedError is the callback's error of a request a policy refused, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode, blob)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer],
 // objectUrlRecord(url) returns the [bytes, type] record of the Blob an object URL names or null, and
@@ -1658,10 +1659,12 @@
     var WHERE = "Failed to construct 'WebSocket': ", ON_CLOSE = "Failed to execute 'close' on 'WebSocket': ";
     var CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
     // The news of native.socketOpen's callback.
-    var NEWS_OPEN = 0, NEWS_FAILED = 5, NEWS_CLOSED = 6;
-    var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,
+    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;
+    var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, SAFE_MESSAGE_EVENT = g.MessageEvent,
+        URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,
         MATH_FLOOR = Math.floor, SAFE_CONSOLE = g.console,
-        CONSOLE_WARN = SAFE_CONSOLE ? UNCURRY(SAFE_CONSOLE.warn) : null;
+        CONSOLE_WARN = SAFE_CONSOLE ? UNCURRY(SAFE_CONSOLE.warn) : null,
+        CONSOLE_ERROR = SAFE_CONSOLE ? UNCURRY(SAFE_CONSOLE.error) : null;
     // CloseEvent is put on the global object after this code runs, so the first socket takes it.
     var closeEvent = null;
     function stateOf(self) {
@@ -1776,6 +1779,11 @@
         s.state = OPEN;
         s.protocol = data;
         native.fire(s.socket, new SAFE_EVENT('open'), 'open');
+      } else if (kind === NEWS_TEXT) {
+        // One that came after close() is dropped.
+        if (s.state === OPEN) native.fire(s.socket, new SAFE_MESSAGE_EVENT('message', { __proto__: null, data: data, origin: s.origin, lastEventId: '' }), 'message');
+      } else if (kind === NEWS_CLOSING) {
+        if (s.state === OPEN) s.state = CLOSING;
       } else if (kind === NEWS_FAILED) {
         s.failed = true;
       } else if (kind === NEWS_CLOSED) {
@@ -1792,7 +1800,7 @@
       protocols = protocols.length === 0 ? undefined : joinProtocols(protocols);
       if (closeEvent === null) closeEvent = g.CloseEvent;
       self = REFLECT_CONSTRUCT(SAFE_EVENT_TARGET, [], new.target);
-      s = { socket: self, url: address, state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: true };
+      s = { socket: self, url: address, origin: URL_ORIGIN(new SAFE_URL(address)), state: CONNECTING, protocol: '', binaryType: 'blob', buffered: 0, id: 0, failed: false, counted: true };
       WEAK_MAP_SET(STATES, self, s);
       native.eventSources(1);
       id = native.socketOpen(address, protocols, function (kind, data, code, clean) { hear(s, kind, data, code, clean); });
@@ -1848,12 +1856,21 @@
         queue(function () { closed(s, 1006, '', false); });
       } else if (s.state === OPEN) {
         s.state = CLOSING;
+        native.socketClose(s.id, code === undefined ? 0 : code, reason);
       }
     } }.close);
     def(proto, 'send', { send(data) {
       var s = stateOf(this);
       if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
       if (s.state === CONNECTING) throw new SAFE_DOM_EXCEPTION("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
+      data = SAFE_STRING(data);
+      if (s.state === OPEN) {
+        s.buffered += native.socketSend(s.id, data);
+        return;
+      }
+      // Nothing more goes on a socket that is closing; its bytes are counted all the same.
+      s.buffered += native.socketSize(data);
+      if (CONSOLE_ERROR !== null) CONSOLE_ERROR(SAFE_CONSOLE, 'WebSocket is already in CLOSING or CLOSED state.');
     } }.send);
     OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: WebSocket, writable: true, configurable: true });
     OBJECT_DEFINE_PROPERTY(WebSocket, 'prototype', { __proto__: null, value: proto, writable: false });

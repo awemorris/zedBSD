@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks WebSocket against a server of its own on 127.0.0.1: the lines each
 # page of tests/browser-websocket writes to the console (the constructor, the
-# handshakes that fail) are those a desktop browser reports, over ws and,
-# with a certificate made here, over wss.
+# handshakes that fail, text messages and closing, frames that break the
+# protocol, a close nobody answers) are those a desktop browser reports, over
+# ws and, with a certificate made here, over wss.
 # Last line: browser-websocket-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-websocket-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -68,6 +69,10 @@ page() {
 page ctor 8000
 page fail 8000
 page fail 8000 tls
+page open 8000
+page open 8000 tls
+page broken 8000
+page slow 15000
 
 if [ "$failed" = 0 ]; then
 	echo "$name: PASS"

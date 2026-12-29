@@ -161,6 +161,54 @@ page_socket_drop(
 	page_socket_free(entry);
 }
 
+/* Queues a text message of a socket still in the list (bind_host.socket_send). */
+int
+page_socket_send(
+	void *context,
+	void *handle,
+	int kind,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct page_socket *entry;
+	int error;
+
+	/* A socket that is over takes nothing. */
+	entry = page_socket_find(context, handle);
+	if (entry == NULL || entry->request == NULL || kind != BIND_SOCKET_TEXT)
+		return ENOENT;
+	error = net_request_socket_send(entry->request, NET_SOCKET_TEXT, bytes, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the loader writes it. */
+	return 0;
+}
+
+/* Queues the close frame of a socket still in the list (bind_host.socket_close). */
+int
+page_socket_close(
+	void *context,
+	void *handle,
+	int code,
+	const unsigned char *reason,
+	size_t length)
+{
+	struct page_socket *entry;
+	int error;
+
+	/* A socket that is over takes nothing. */
+	entry = page_socket_find(context, handle);
+	if (entry == NULL || entry->request == NULL)
+		return ENOENT;
+	error = net_request_socket_close(entry->request, code, reason, length);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the loader writes it. */
+	return 0;
+}
+
 /* Drops every socket of the page. */
 void
 page_sockets_release(
@@ -197,14 +245,24 @@ page_socket_news(
 		page_socket_free(entry);
 }
 
-/* Tells the binding the last news of a connection and that it is over (the request's callback). */
+/*
+ * Tells the binding the last news of a connection and that it is over (the
+ * request's callback).  A clean close is told as the server's close frame
+ * has it; a connection that was never accepted, or that broke the protocol,
+ * failed first; any other end is an abnormal close.
+ */
 static void
 page_socket_ended(
 	void *context,
 	struct net_request *request)
 {
 	struct page_socket *entry;
+	const char *reason;
+	size_t length;
+	int code;
+	int clean;
 	int opened;
+	int error;
 
 	/* The request is freed after this callback. */
 	entry = context;
@@ -214,12 +272,14 @@ page_socket_ended(
 	entry->busy = 1;
 	page_socket_drain(entry, request);
 
-	/* A connection that was never accepted failed; then it closed, abnormally. */
+	/* How it ended. */
+	net_request_socket_end(request, &code, &reason, &length, &clean);
 	opened = net_request_socket_opened(request);
-	if (!entry->gone && !opened)
+	error = net_request_error(request);
+	if (!entry->gone && !clean && (!opened || error == EPROTO || error == EFBIG))
 		page_socket_failed(entry, request);
 	if (!entry->gone)
-		page_socket_tell(entry, BIND_SOCKET_CLOSED, NULL, 0, 1006, 0);
+		page_socket_tell(entry, BIND_SOCKET_CLOSED, (const unsigned char *)reason, length, code, clean);
 	entry->busy = 0;
 
 	/* The handle is over. */
@@ -264,6 +324,10 @@ page_socket_drain(
 			break;
 		if (event->kind == NET_SOCKET_OPEN)
 			page_socket_tell(entry, BIND_SOCKET_OPEN, event->bytes.data, event->bytes.length, 0, 0);
+		if (event->kind == NET_SOCKET_TEXT)
+			page_socket_tell(entry, BIND_SOCKET_TEXT, event->bytes.data, event->bytes.length, 0, 0);
+		if (event->kind == NET_SOCKET_CLOSING)
+			page_socket_tell(entry, BIND_SOCKET_CLOSING, NULL, 0, 0, 0);
 		net_socket_event_free(event);
 	}
 }

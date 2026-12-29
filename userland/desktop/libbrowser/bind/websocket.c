@@ -8,7 +8,10 @@
 /*
  * The natives of WebSocket (bind/prelude/net.js): socketOpen(url, protocols,
  * callback) asks the host for a connection and gives its number (-1 when a
- * policy refused it, 0 when it could not start), and socketDrop(id) ends one.
+ * policy refused it, 0 when it could not start), socketSend(id, text) sends a
+ * text message and socketClose(id, code, reason) the close frame (code 0 for
+ * none), socketSize(text) is the bytes a text is as UTF-8 (which socketSend
+ * gives too), and socketDrop(id) ends one.
  * The host tells the news of each socket to bind_socket_told, which hands it
  * to the script's callback(kind, data, code, clean) with data as a string.
  * A failure is also written to the console.  A window that goes drops its
@@ -42,6 +45,10 @@ static void websocket_told(void *context, int kind, const unsigned char *bytes, 
 static void websocket_say_failed(struct bind_socket_pending *pending, const unsigned char *bytes, size_t length);
 static int websocket_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int websocket_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int websocket_send(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int websocket_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int websocket_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int websocket_text(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out);
 static struct bind_socket_pending *websocket_find(struct bind_window *window, const vm_value *args, unsigned count);
 
 /* Adds the natives of WebSocket to the natives of the network prelude. */
@@ -60,10 +67,22 @@ bind_socket_natives(
 	natives_value = vm_value_cell(natives);
 	vm_pin_argument(realm->heap, &natives_value);
 
-	/* socketOpen(url, protocols, callback) and socketDrop(id). */
+	/* socketOpen, socketSend, socketClose, socketSize and socketDrop. */
 	status = js_builtin_function(realm, "socketOpen", 3, websocket_open, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives_value), "socketOpen", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "socketSend", 2, websocket_send, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "socketSend", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "socketClose", 3, websocket_close, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "socketClose", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "socketSize", 1, websocket_size, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "socketSize", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "socketDrop", 1, websocket_drop, NULL, &function);
 	if (status == 0)
@@ -318,6 +337,129 @@ websocket_open(
 	wb_buffer_release(&url);
 	wb_buffer_release(&protocols);
 	return status;
+}
+
+/* socketSend(id, text): sends a text message on a socket; the bytes its UTF-8 is. */
+static int
+websocket_send(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_socket_pending *pending;
+	struct bind_window *window;
+	struct wb_buffer text;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+	window = bind_window_of(realm);
+
+	/* The text as UTF-8. */
+	wb_buffer_init(&text);
+	status = websocket_text(args, count, 1, &text);
+	if (status != 0) {
+		wb_buffer_release(&text);
+		return status;
+	}
+	*result = vm_value_number((double)text.length);
+
+	/* To the host; one that is over, or whose host cannot send, takes nothing. */
+	pending = websocket_find(window, args, count);
+	if (pending != NULL && pending->handle != NULL && window->host.socket_send != NULL)
+		(void)window->host.socket_send(window->host.context, pending->handle, BIND_SOCKET_TEXT, text.data, text.length);
+	wb_buffer_release(&text);
+
+	/* Succeeded: it is queued. */
+	return 0;
+}
+
+/* socketClose(id, code, reason): sends the close frame of a socket (code 0: none). */
+static int
+websocket_close(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_socket_pending *pending;
+	struct bind_window *window;
+	struct wb_buffer reason;
+	int code;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	code = vm_value_as_int32(js_argument(args, count, 1));
+
+	/* The reason as UTF-8. */
+	wb_buffer_init(&reason);
+	status = websocket_text(args, count, 2, &reason);
+	if (status != 0) {
+		wb_buffer_release(&reason);
+		return status;
+	}
+
+	/* To the host. */
+	pending = websocket_find(window, args, count);
+	if (pending != NULL && pending->handle != NULL && window->host.socket_close != NULL)
+		(void)window->host.socket_close(window->host.context, pending->handle, code, reason.data, reason.length);
+	wb_buffer_release(&reason);
+
+	/* Succeeded: the socket is closing. */
+	return 0;
+}
+
+/* socketSize(text): the bytes a text is as UTF-8. */
+static int
+websocket_size(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	int status;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+
+	/* Converted to count. */
+	wb_buffer_init(&text);
+	status = websocket_text(args, count, 0, &text);
+	if (status == 0)
+		*result = vm_value_number((double)text.length);
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* Appends an argument that is a string to out as UTF-8 (an unpaired surrogate as U+FFFD); any other value as nothing. */
+static int
+websocket_text(
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_buffer *out)
+{
+	vm_value value;
+	int status;
+
+	/* No string is no text. */
+	value = js_argument(args, count, index);
+	if (!vm_value_is_string(value))
+		return 0;
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), out);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the bytes are at the end of out. */
+	return 0;
 }
 
 /* socketDrop(id): ends a socket whose callback will not be called again. */
