@@ -122,14 +122,13 @@ same(void)
 }
 
 /*
- * Whether the block covers cells cells from a column of a row (1 pixel of room
- * above and below): each of its pixel columns has the cursor's colour, and its
- * top row is the cursor's colour but where the glyph is; none beside it.
+ * Whether the block covers cells cells at pixel offset left_x of a row (1 pixel
+ * of room above and below) inside the visible text rectangle, with no cursor
+ * colour immediately beside it.
  */
 static int
-block_at(unsigned row, unsigned column, unsigned cells)
+block_at_x(unsigned row, int left, unsigned cells)
 {
-	int left;
 	int right;
 	int top;
 	int bottom;
@@ -137,8 +136,9 @@ block_at(unsigned row, unsigned column, unsigned cells)
 	int y;
 	int found;
 
-	left = text_rect.x + (int)column * editor.cell;
 	right = left + (int)cells * editor.cell;
+	if (left < text_rect.x || right > text_rect.x + text_rect.width)
+		return 0;
 	top = text_rect.y + (int)row * editor.row_height + te_app_px(&editor, 1);
 	bottom = text_rect.y + (int)(row + 1U) * editor.row_height - te_app_px(&editor, 1);
 	for (x = left; x < right; x++) {
@@ -153,10 +153,26 @@ block_at(unsigned row, unsigned column, unsigned cells)
 			return 0;
 	}
 	for (y = top; y < bottom; y++) {
-		if (pixels[y * WIDTH + left - 1] == CURSOR || pixels[y * WIDTH + right] == CURSOR)
+		if (left > 0 && pixels[y * WIDTH + left - 1] == CURSOR)
+			return 0;
+		if (right < WIDTH && pixels[y * WIDTH + right] == CURSOR)
 			return 0;
 	}
 	return 1;
+}
+
+/*
+ * Whether the block covers cells cells from a column of a row (1 pixel of room
+ * above and below): each of its pixel columns has the cursor's colour, and its
+ * top row is the cursor's colour but where the glyph is; none beside it.
+ */
+static int
+block_at(unsigned row, unsigned column, unsigned cells)
+{
+	int left;
+
+	left = text_rect.x + (int)column * editor.cell;
+	return block_at_x(row, left, cells);
 }
 
 /* The row ground's pixels inside the block: the character redrawn in it. */
@@ -183,6 +199,8 @@ static void
 test_block(void)
 {
 	static const char document[] = "ab\t\xe3\x81\x82\xe3\x81\x84\nsecond";
+	char long_line[161];
+	int left;
 
 	/* Before "a": one cell, the letter in it in the row's ground. */
 	open_document(document, 0U);
@@ -233,6 +251,20 @@ test_block(void)
 	editor.preedit_end = 3;
 	draw_both();
 	check(same(), "composed text: as direct");
+
+	/* Without wrapping, revealing the end of a long line shows the full two-cell block. */
+	memset(long_line, 'a', 160U);
+	long_line[160] = '\0';
+	open_document(long_line, 0U);
+	te_app_action(&editor, TE_ACTION_WORD_WRAP);
+	editor.cursor = 160U;
+	editor.anchor = 160U;
+	te_edit_reveal(&editor);
+	te_app_text_rect(&editor, &text_rect);
+	editor.kana = 1;
+	draw();
+	left = text_rect.x + (int)(160.0 * (double)editor.cell - editor.scroll_x);
+	check(block_at_x(0U, left, 2U), "unwrapped long line end: full two cells");
 }
 
 int
