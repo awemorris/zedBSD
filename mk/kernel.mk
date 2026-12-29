@@ -122,6 +122,7 @@ KERN_SOURCES := \
 	src/kern/vm/vmspace-map.c \
 	src/kern/vm/vmspace-lock.c \
 	src/kern/vm/vm-lock-table.c \
+	src/kern/vm/vm-lock-tree.c \
 	src/kern/vm/vmspace-region.c \
 	src/kern/vm/vm-data-limit.c \
 	src/kern/vm/vmspace-unmap.c \

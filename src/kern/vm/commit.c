@@ -29,6 +29,7 @@
 #include "kern/swap.h"
 #include "kern/thread.h"
 #include "kern/vm-object.h"
+#include "kern/vm-reclaim.h"
 #include "vm-commit-logic.h"
 #include <hal/hal.h>
 #include <kern/kcrt.h>
@@ -1200,9 +1201,10 @@ commit_stall_site_name(
 /*
  * Notes that a wait for memory lasted too long.
  *
- * A stall means that something the books promised did not happen.  Nothing
- * is killed or stopped: the log says what the books held, and the wait goes
- * on.
+ * Physical memory or the kernel's commit ran short of what the books
+ * promised.  Nothing is killed or stopped: the log says who waited, what the
+ * books held, how much swap there is and what the waits have cost, so the
+ * administrator can end a process or add swap.
  */
 void
 vm_commit_stall_note(
@@ -1210,9 +1212,17 @@ vm_commit_stall_note(
 	uint64_t waited_ms)
 {
 	struct vm_commit_stats stats;
+	struct vm_shortage_stats shortage;
 	struct hal_memstat memory;
+	struct swap_backend *swap;
+	struct thread *thread;
+	const char *name;
+	uint32_t swap_total;
+	uint32_t swap_free;
 	uint64_t now;
+	long pid;
 	bool enabled;
+	int storable;
 	int log;
 
 	/* A short wait is nothing to report. */
@@ -1237,12 +1247,31 @@ vm_commit_stall_note(
 	vm_commit_get_stats(&stats);
 	hal_get_memstat(&memory);
 
+	/* Reads the swap, which may be absent, and the cost of the waits. */
+	swap = swap_system_backend();
+	swap_total = 0U;
+	swap_free = 0U;
+	if (swap != NULL)
+		(void)swap_get_stats(swap, &swap_total, &swap_free);
+	storable = swap_can_store();
+	vm_reclaim_get_shortage_stats(&shortage);
+
+	/* Names who waited; the kernel's own threads have no command. */
+	thread = thread_current();
+	name = "kernel";
+	pid = 0L;
+	if (thread != NULL && thread->proc != NULL &&
+	    thread->proc->command[0] != '\0') {
+		name = thread->proc->command;
+		pid = (long)thread->proc->pid;
+	}
+
 	/* Says what happened and what the books held. */
-	kern_logf("kern: VM STALL: a thread has waited %llu s for memory (%s)\n",
+	kern_logf("kern: VM STALL: a thread has waited %llu s for memory (%s): %s (pid %ld)\n",
 	    (unsigned long long)(waited_ms / 1000U),
-	    commit_stall_site_name(site));
-	kern_logf("kern: VM STALL: the strict commit promised this memory; an invariant is broken\n");
-	kern_logf("kern: VM STALL: nothing is killed; the wait goes on\n");
+	    commit_stall_site_name(site), name, pid);
+	kern_logf("kern: VM STALL: physical memory or the kernel's commit ran short; nothing is killed\n");
+	kern_logf("kern: VM STALL: page faults keep waiting, system calls fail with ENOMEM; end a process or add swap with swapon\n");
 	kern_logf("kern: VM STALL: commit limit=%llu used=%llu pinned=%llu/%llu kernel=%llu pin=%llu lock=%llu reserve=%llu wmin=%llu root=%llu/%llu\n",
 	    (unsigned long long)stats.limit_pages,
 	    (unsigned long long)stats.used_pages,
@@ -1258,6 +1287,20 @@ vm_commit_stall_note(
 	kern_logf("kern: VM STALL: free=%llu floor=%llu\n",
 	    (unsigned long long)(memory.physical_free / VM_COMMIT_PAGE_SIZE),
 	    (unsigned long long)stats.floor_frame_pages);
+	if (swap_total == 0U)
+		kern_logf("kern: VM STALL: swap: none\n");
+	else if (!storable)
+		kern_logf("kern: VM STALL: swap: full\n");
+	else
+		kern_logf("kern: VM STALL: swap: %u of %u slots free\n",
+		    (unsigned)swap_free, (unsigned)swap_total);
+	kern_logf("kern: VM STALL: waits=%llu timeouts=%llu scans=%llu scanned=%llu scan total=%llu us longest=%llu us\n",
+	    (unsigned long long)shortage.waits,
+	    (unsigned long long)shortage.timeouts,
+	    (unsigned long long)shortage.scans,
+	    (unsigned long long)shortage.scanned,
+	    (unsigned long long)shortage.scan_us,
+	    (unsigned long long)shortage.scan_us_max);
 	kern_logf("kern: VM STALL: hal tables=%u tasks=%u meta overrun=%llu forced=%llu\n",
 	    (unsigned)memory.page_table_count, (unsigned)memory.task_count,
 	    (unsigned long long)stats.meta_overrun,

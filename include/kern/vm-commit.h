@@ -294,9 +294,11 @@ vm_commit_halfix_high_water(
 	size_t tables);
 
 /*
- * A thread has waited waited_ms for memory at a site.  A wait of
- * VM_STALL_REPORT_MS or more is counted, and the books are logged at
- * most once a minute.  The caller reports a wait once.
+ * A thread has waited waited_ms for memory at a site: physical memory or
+ * the kernel's commit ran short.  A wait of VM_STALL_REPORT_MS or more is
+ * counted, and who waited, the books, the swap and the cost of the waits are
+ * logged at most once a minute.  Nothing is killed.  The caller reports a
+ * wait once.
  */
 void
 vm_commit_stall_note(

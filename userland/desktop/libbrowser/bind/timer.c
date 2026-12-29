@@ -417,6 +417,95 @@ bind_run_timers(
 	return 0;
 }
 
+/*
+ * Runs any queued securitypolicyviolation event tasks of a window ahead of a
+ * resource's load or error event so that violation observers see the violation
+ * before the element's error event.  Other timers stay queued.
+ *
+ * Returns 0, or ENOMEM.
+ */
+int
+bind_run_violations(
+	struct bind_window *window)
+{
+	struct vm_cell *owner;
+	struct bind_timer *queued;
+	struct bind_timer timer;
+	vm_value hook;
+	uint64_t limit;
+	void *unit;
+	size_t index;
+	size_t best;
+	int found;
+	size_t mark;
+	int status;
+
+	/* Detached windows or windows without a violation hook or queued timers have nothing to run. */
+	if (window == NULL || window->detached || window->violation_hook == NULL || window->timers.count == 0U)
+		return 0;
+
+	/* Keeps a managed child realm alive while callbacks run. */
+	owner = NULL;
+	if (window->realm->managed) {
+		owner = &window->realm->cell;
+		status = vm_heap_add_root(window->realm->heap, &owner);
+		if (status != 0)
+			return status;
+	}
+
+	/* Pins the callback and arguments taken off the queue across collection. */
+	mark = vm_pin_enter(window->realm->heap);
+	timer.callback = VM_VALUE_UNDEFINED;
+	timer.arguments = VM_VALUE_UNDEFINED;
+	vm_pin_local(window->realm->heap, &timer.arguments);
+	vm_pin_local(window->realm->heap, &timer.callback);
+
+	/* Runs only violation tasks that were queued before this flush, in sequence order. */
+	limit = window->next_sequence;
+	status = 0;
+	for (;;) {
+		if (window->detached || window->scope_closed || window->violation_hook == NULL)
+			break;
+		hook = vm_value_cell(window->violation_hook);
+		found = 0;
+		best = 0U;
+		for (index = 0; index < window->timers.count; index++) {
+			queued = wb_vector_at(&window->timers, index);
+			if (queued->id != 0U || queued->animation || queued->callback != hook)
+				continue;
+			if (queued->sequence >= limit)
+				continue;
+			if (!found || queued->sequence < ((const struct bind_timer *)wb_vector_at(&window->timers, best))->sequence) {
+				best = index;
+				found = 1;
+			}
+		}
+		if (!found)
+			break;
+
+		/* Takes the earliest violation task off the queue and dispatches it in its own unit of work. */
+		timer = *(const struct bind_timer *)wb_vector_at(&window->timers, best);
+		timer_remove(window, best);
+		unit = bind_unit_begin(window, 0);
+		status = timer_run(window, &timer);
+		bind_unit_end(unit);
+		if (status != 0)
+			break;
+	}
+
+	/* Releases the pinned values and managed host root. */
+	vm_pin_leave(window->realm->heap, mark);
+	if (owner != NULL)
+		vm_heap_remove_root(window->realm->heap, &owner);
+
+	/* Propagates a callback or allocation failure. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: all queued violation tasks ran before the caller's event. */
+	return 0;
+}
+
 /* The bucket of a timer's number: the numbers of a kind come one after the other, so each kind has its own first bucket. */
 static uint32_t *
 timer_bucket(

@@ -34,6 +34,7 @@
 
 #include <stdint.h>
 
+#include "src/libc/math/math-fenv.h"
 #include "src/libc/fpformat.h"
 
 /*

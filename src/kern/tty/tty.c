@@ -5515,6 +5515,8 @@ tty_background(
 	pid_t session;
 	pid_t foreground;
 	unsigned lflag;
+	struct signal_info stop_info;
+	enum signal_job_stop_result job_stop;
 	unsigned long irq;
 	unsigned sequence;
 	int decision;
@@ -5577,7 +5579,16 @@ tty_background(
 		 */
 		(void)process_signal_pgrp_except(process->session, process->pgrp,
 		    signo, process);
-		process_stop_for_signal(signo, sequence, 1);
+
+		/* Stops, after telling a tracer of the signal if one traces the process. */
+		kern_memset(&stop_info, 0, sizeof(stop_info));
+		stop_info.code = SI_KERNEL;
+		job_stop = signal_job_stop_current(thread_current(), signo,
+		    &stop_info, sequence);
+
+		/* A signal the tracer chose reaches user mode before the terminal is tried again. */
+		if (job_stop == SIGNAL_JOB_STOP_INTERRUPT)
+			return EINTR;
 
 		/*
 		 * The kill or the retirement that ended the stop wins over an

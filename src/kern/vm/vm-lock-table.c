@@ -8,10 +8,13 @@
 /*
  * The table of the locked ranges of an address space: a growing array of
  * pointers to records, sorted by address, searched by halves.  The records
- * never overlap, so their ends rise with their starts.
+ * never overlap, so their ends rise with their starts.  A record that keeps
+ * pages of an object gives them up, and takes over those of a neighbour,
+ * through the object (object-page.c).
  */
 
 #include "vm-lock-table.h"
+#include "object-internal.h"
 #include "kern/kmem.h"
 #include "kern/page.h"
 #include <hal/hal.h>
@@ -24,6 +27,7 @@
 static size_t lock_table_index(const struct vm_lock_table *table, uintptr_t address);
 static void lock_table_place(struct vm_lock_table *table, size_t index, struct vm_lock_range *range);
 static void lock_table_charge(const struct vm_lock_range *range, size_t size, struct vm_lock_charge *freed);
+static int lock_table_pages_join(const struct vm_lock_range *left, const struct vm_lock_range *right);
 
 /*
  * Finds the first range that ends past an address.
@@ -244,10 +248,19 @@ vm_lock_table_remove(
 			right->start = high;
 			right->size = range_end - high;
 			right->next = NULL;
+
+			/* Splits the pages of the object as the range is split. */
+			if (range->object != NULL)
+				vm_object_lock_cut(range, low, high, right);
+
 			range->size = low - range->start;
 			lock_table_place(table, index, right);
 			return;
 		}
+
+		/* Gives up the pages of the object while the record still says where they are. */
+		if (range->object != NULL)
+			vm_object_lock_cut(range, low, high, NULL);
 
 		/* A part cut off one end leaves the record with the rest; the whole record goes. */
 		if (range->start < low) {
@@ -289,6 +302,7 @@ vm_lock_table_settle(
 	size_t first;
 	size_t index;
 	size_t kept;
+	int pages_join;
 
 	/* An empty table has nothing to settle. */
 	if (table->count == 0)
@@ -310,10 +324,17 @@ vm_lock_table_settle(
 	     index++) {
 		left = table->ranges[kept];
 		right = table->ranges[index];
+
+		/* Asks whether one record can keep the object pages of both. */
+		pages_join = lock_table_pages_join(left, right);
 		if (left->start + left->size == right->start &&
 		    left->flags == right->flags &&
+		    pages_join &&
 		    left->charge == right->charge &&
 		    left->anon == right->anon) {
+			/* The left record takes the object pages of the right one. */
+			if (left->object != NULL)
+				vm_object_lock_join(left, right);
 			left->size += right->size;
 			kern_free(right);
 			continue;
@@ -382,4 +403,32 @@ lock_table_charge(
 	pages = size / KERN_PAGE_SIZE;
 	freed->pages += pages * range->charge;
 	freed->anon += pages * range->anon;
+}
+
+/* Tells whether the pages two touching records keep in an object make one run. */
+static int
+lock_table_pages_join(
+	const struct vm_lock_range *left,
+	const struct vm_lock_range *right)
+{
+	/* Records of different objects stay apart. */
+	if (left->object != right->object)
+		return 0;
+
+	/* Records that keep no object have no pages to run on. */
+	if (left->object == NULL)
+		return 1;
+
+	/* The right one must start in the object where the left one ends. */
+	if (left->offset + left->size != right->offset)
+		return 0;
+
+	/* A record still being counted stays apart. */
+	if (left->counted != left->size)
+		return 0;
+	if (right->counted != right->size)
+		return 0;
+
+	/* Succeeded: one record can keep both. */
+	return 1;
 }

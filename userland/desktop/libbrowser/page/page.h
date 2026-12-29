@@ -558,6 +558,25 @@ struct page_touch_prevent {
 struct page_link_event {
 	struct dom_element *element;
 	int failed;
+	/* Nonzero when a style-src-elem violation must be reported before firing load or error. */
+	int tell;
+	char *url;
+	char *asked;
+	int redirected;
+	/* Policy count and nonce snapshot captured when the link made its request. */
+	size_t policies;
+	int has_nonce;
+	char *nonce;
+};
+
+/* Maximum queued @import Content-Security-Policy violations before falling back to console-only logging. */
+#define PAGE_SHEET_VIOLATIONS_MAX 256U
+
+/* An @import Content-Security-Policy violation waiting to be reported on the page thread. */
+struct page_sheet_violation {
+	uint64_t window_number;
+	char *location;
+	char *reached;
 };
 
 /* The module scripts of one window (the page's own, or an in-process frame's): its graph and its roots. */
@@ -1105,6 +1124,7 @@ struct page {
 	uint32_t svg_pictures_generation;
 	struct wb_vector sheets;
 	struct wb_vector link_events;
+	struct wb_vector sheet_violations;
 	uint32_t sheets_generation;
 	/* A sheet of a frame's link came or failed (the frames are laid out again, the page's own styling stays). */
 	uint32_t frame_sheets_generation;
@@ -1846,7 +1866,12 @@ int page_scripts_unfinished(const struct page *page);
 void page_bring_back(struct page *page);
 int page_sheets_fire_links(struct page *page);
 int page_sheets_style_changed(struct page *page, struct dom_element *element);
+int page_sheets_style_replaced(struct page *page, struct dom_element *element);
 int page_sheets_style_inserted(struct page *page, struct dom_node *root);
+int page_sheets_link_judge(struct page *page, struct dom_element *element);
+int page_sheets_link_inserted(struct page *page, struct dom_node *root);
+int page_sheets_links_before_meta(struct page *page, struct dom_document *document, struct dom_element *meta);
+int page_style_parsed(void *context, struct dom_element *style);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 /* What the sheet an @import rule of a <style>'s or <link>'s sheet names is, for the CSSOM (struct bind_host's import_sheet_state). */

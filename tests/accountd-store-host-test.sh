@@ -39,10 +39,10 @@ OAUTH="$A/refresh.c $A/https.c $A/provider.c $A/oauth.c $A/apple.c $ROOT/userlan
 
 # The peer of a socket is asked with SO_PEERCRED on the host, which needs _GNU_SOURCE.
 # shellcheck disable=SC2086
-"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -c "$A/store.c" -o "$OUT/store.o"
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store.o"
 # Short frame limit build for the incomplete-frame timeout scenario.
 # shellcheck disable=SC2086
-"$CC" $FLAGS -D_GNU_SOURCE -DAC_FRAME_MS=300 $INCLUDES -c "$A/store.c" -o "$OUT/store-short.o"
+"$CC" $FLAGS -D_GNU_SOURCE -DAC_FRAME_MS=300 $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$OUT/store-short.o"
 # shellcheck disable=SC2086
 "$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${CLOSED_PORT}U" "-DAC_TEST_IMAP_PORT=${CLOSED_PORT}U" \
 	-c "$ROOT/tests/accountd-test-table.c" -o "$OUT/test-table.o"

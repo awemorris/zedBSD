@@ -19,6 +19,7 @@
 #include "kern/page.h"
 #include "kern/sched.h"
 #include "kern/swap.h"
+#include "kern/thread.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
@@ -44,6 +45,10 @@ _Static_assert((VM_FAULT_AROUND_PAGES & (VM_FAULT_AROUND_PAGES - 1U)) == 0,
 _Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <=
     VM_SPACE_MAP_RUN_SPAN, "the fault-around window must fit in one run of maps");
 
+static int fault_begin(struct vmspace *vm, uint32_t required);
+static int fault_attempt(struct vmspace *vm, uintptr_t address, uint32_t required);
+static int vmspace_fault_once(struct vmspace *vm, uintptr_t address, uint32_t required);
+static int map_error(int status);
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
 static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
 static unsigned reclaim_page_map_reserve(struct vm_page *avoid);
@@ -148,15 +153,305 @@ vm_private_page_is_resident(
 }
 
 /*
- * Resolves a page fault by mapping the page an address belongs to.
+ * Resolves a page fault for a kernel path that reaches user memory (a copy
+ * between kernel and user memory, or mlock()).
  *
- * An existing private page is brought back from swap or copied for a
- * write to a copy-on-write mapping.  A missing page is filled from the
- * region's file, its shared object, or zeros.  Map-table pressure is
- * handled by reclaiming a small reserve and retrying the transaction.
+ * A fault that runs short of memory holds nothing when it reports ENOMEM, so
+ * it is made again from the start after a short wait, until memory comes
+ * back or the wait gives up; the path then gets ENOMEM, having kept what it
+ * holds itself for a bounded time only.
  */
 int
 vmspace_fault(
+	struct vmspace *vm,
+	uintptr_t address,
+	uint32_t required)
+{
+	uint64_t started;
+	int error;
+	int waited;
+
+	/* Refuses what no fault resolves, and counts the fault once. */
+	error = fault_begin(vm, required);
+	if (error != 0)
+		return error;
+
+	/* Tries until the fault has its memory or the wait for it gives up. */
+	started = 0;
+	for (;;) {
+		error = fault_attempt(vm, address, required);
+		if (error != ENOMEM)
+			break;
+		waited = vm_reclaim_wait_retry(&started, VM_STALL_ANON_FRAME, 0);
+		if (waited != 0)
+			break;
+	}
+
+	/* Reports why the fault was not resolved. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is mapped. */
+	return 0;
+}
+
+/*
+ * Resolves a page fault of a user instruction, which waits for memory for as
+ * long as it takes.
+ *
+ * The thread holds nothing when an attempt runs short, so it can wait, and
+ * signals, stops and a kill cut the wait.  When the wait is cut or reaches
+ * its time limit, this reports 0 without having mapped anything: the return
+ * to user mode takes what is pending, and the instruction faults again.
+ */
+int
+vmspace_fault_user(
+	struct vmspace *vm,
+	uintptr_t address,
+	uint32_t required)
+{
+	uint64_t started;
+	int error;
+	int waited;
+
+	/* Refuses what no fault resolves, and counts the fault once. */
+	error = fault_begin(vm, required);
+	if (error != 0)
+		return error;
+
+	/* Tries until the fault has its memory or the thread has to return. */
+	started = 0;
+	for (;;) {
+		error = fault_attempt(vm, address, required);
+		if (error != ENOMEM)
+			break;
+		waited = vm_reclaim_wait_retry(&started, VM_STALL_ANON_FRAME,
+		    WAITQ_INTERRUPTIBLE);
+		if (waited != 0)
+			return 0;
+	}
+
+	/* Reports why the fault was not resolved. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is mapped. */
+	return 0;
+}
+
+/*
+ * Reports whether a backing is held only by pins, with its page in memory.
+ *
+ * Such a page cannot be shared copy-on-write, because whoever pinned it
+ * may still write into it; but it can be copied outright, since a pin
+ * keeps the page in memory and keeps reclaim away from it.  The pin may
+ * be only the brief one of a fault that is mapping the page.
+ */
+int
+vmspace_private_page_pinned_resident(
+	struct vm_private_page *backing)
+{
+	unsigned long irq;
+	int result;
+
+	irq = spin_lock_irqsave(&backing->state_lock);
+	result = backing->pin_count != 0 &&
+	    backing->active_operations == 0 &&
+	    (backing->flags & (VM_PAGE_BUSY | VM_PAGE_RESIDENT)) ==
+	    VM_PAGE_RESIDENT;
+	spin_unlock_irqrestore(&backing->state_lock, irq);
+	return result;
+}
+
+/*
+ * Sleeps until the fault wait queue advances past an observed sequence.
+ */
+void
+vmspace_wait_fault_event(
+	struct vmspace *vm,
+	uint64_t sequence)
+{
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&vm->lock.guard);
+
+	(void)waitq_sleep(&vm->fault_waitq, &vm->lock.guard, sequence, 0, 0);
+
+	spin_unlock_irqrestore(&vm->lock.guard, irq);
+}
+
+/*
+ * Waits until no region is held and no page is BUSY; the caller holds the VM
+ * locks.
+ */
+void
+vmspace_wait_faults_locked(
+	struct vmspace *vm)
+{
+	struct vm_region *region;
+	int busy;
+	uint64_t sequence;
+
+	for (;;) {
+		/*
+		 * Scans for any fault in progress.  Every mapping marked BUSY
+		 * also holds its region, so the region holds alone say whether
+		 * one is; the pages need not be walked.
+		 */
+		busy = 0;
+		for (region = vm->regions; region != NULL; region = region->next) {
+			if (region->hold_count != 0) {
+				busy = 1;
+				break;
+			}
+		}
+
+		if (!busy)
+			return;
+
+		/* Fault completion needs the outer cross-vm metadata lock. */
+		sequence = waitq_sequence(&vm->fault_waitq);
+		rwlock_wunlock(&vm->lock);
+		vm_metadata_leave();
+		vmspace_wait_fault_event(vm, sequence);
+		vm_metadata_enter();
+		rwlock_wlock(&vm->lock);
+	}
+}
+
+/*
+ * Builds an unlinked copy of a private page while the fault owns the old one.
+ */
+int
+vmspace_prepare_cow_copy(
+	struct vm_page *page,
+	struct vm_private_page *old,
+	struct vm_private_page **result)
+{
+	struct vm_private_page *fresh;
+	unsigned long irq;
+
+	if (page == NULL || old == NULL || result == NULL)
+		return EINVAL;
+	/* Allocates a backing and a frame for the private copy. */
+	fresh = vmspace_private_page_alloc();
+	if (fresh == NULL)
+		return ENOMEM;
+
+	if (allocate_page_frame(fresh, page) != 0) {
+		vm_private_page_put(fresh);
+		return ENOMEM;
+	}
+
+	/* Copies the shared page and publishes the copy as resident and dirty. */
+	kern_memcpy_ram((void *)hal_pmem_to_kernel(fresh->pmem.paddr), (const void *)hal_pmem_to_kernel(old->pmem.paddr),
+	    PAGE_SIZE);
+	irq = spin_lock_irqsave(&fresh->state_lock);
+
+	fresh->flags = VM_PAGE_RESIDENT | VM_PAGE_DIRTY;
+	vm_reclaim_class_update_locked(fresh);
+	fresh->generation++;
+	if (fresh->generation == 0)
+		fresh->generation++;
+
+	spin_unlock_irqrestore(&fresh->state_lock, irq);
+
+	*result = fresh;
+
+	/* Reports the prepared copy. */
+	return 0;
+}
+
+/*
+ * Wakes every waiter on the fault queue; takes only the guard spinlock.
+ */
+void
+vmspace_fault_wake_locked(
+	struct vmspace *vm)
+{
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&vm->lock.guard);
+
+	waitq_wake_all(&vm->fault_waitq);
+
+	spin_unlock_irqrestore(&vm->lock.guard, irq);
+}
+
+/*
+ * Refuses a fault request that no attempt can resolve, and counts the fault
+ * for reclaim's statistics.
+ */
+static int
+fault_begin(
+	struct vmspace *vm,
+	uint32_t required)
+{
+	/* Rejects a kernel space or an access the hardware cannot ask for. */
+	if (vm == NULL ||
+	    vm == &kernel_vmspace ||
+	    (required != HAL_SPACE_READ &&
+	    required != HAL_SPACE_WRITE &&
+	    required != HAL_SPACE_EXEC))
+		return EINVAL;
+
+	/* Tells reclaim that a fault is in progress. */
+	vm_reclaim_note_fault();
+
+	/* Succeeded: the fault may be attempted. */
+	return 0;
+}
+
+/*
+ * Makes one attempt at a fault with the thread marked as inside it, so that a
+ * wait for memory made below (a file read of the fault, say) gives up instead
+ * of sleeping while the attempt holds its mapping.
+ */
+static int
+fault_attempt(
+	struct vmspace *vm,
+	uintptr_t address,
+	uint32_t required)
+{
+	struct thread *thread;
+	unsigned active;
+	int error;
+
+	/* Marks the thread, remembering the mark of an outer fault. */
+	thread = thread_current();
+	active = 0;
+	if (thread != NULL) {
+		active = thread->vm_fault_active;
+		thread->vm_fault_active = 1;
+	}
+
+	/* Resolves the fault. */
+	error = vmspace_fault_once(vm, address, required);
+
+	/* Puts back what the outer fault had. */
+	if (thread != NULL)
+		thread->vm_fault_active = active;
+
+	/* Reports why the attempt failed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the address is mapped. */
+	return 0;
+}
+
+/*
+ * Makes one attempt at a page fault of a checked request.
+ *
+ * An existing private page is brought back from swap or copied for a write
+ * to a copy-on-write mapping.  A missing page is filled from the region's
+ * file, its shared object, or zeros.  Map-table pressure is handled by
+ * reclaiming a small reserve and retrying the transaction.  It sleeps on no
+ * memory: a shortage it cannot reclaim its way out of is reported as ENOMEM,
+ * with every mapping, region and backing of the attempt let go.
+ */
+static int
+vmspace_fault_once(
 	struct vmspace *vm,
 	uintptr_t address,
 	uint32_t required)
@@ -188,6 +483,7 @@ vmspace_fault(
 	int was_mapped;
 	int old_unmapped;
 	int map_pressure;
+	int status;
 	int retry_fault;
 	int snapshot_cached;
 	int may_store;
@@ -211,17 +507,6 @@ vmspace_fault(
 	mapped = 0;
 	private_io_owned = 0;
 	private_io_hold = 0;
-
-	/* Rejects a kernel space or an access the hardware cannot ask for. */
-	if (vm == NULL ||
-	    vm == &kernel_vmspace ||
-	    (required != HAL_SPACE_READ &&
-	    required != HAL_SPACE_WRITE &&
-	    required != HAL_SPACE_EXEC))
-		return EINVAL;
-
-	/* Tells reclaim that a fault is in progress. */
-	vm_reclaim_note_fault();
 
 retry:
 	/* Finds the region and any existing page, waiting out a BUSY one. */
@@ -502,10 +787,12 @@ retry:
 
 		/* Installs the copy, giving up on map pressure so a reclaim can run. */
 		if (error == 0 && fresh != NULL) {
-			if (vm_space_map(vm->space, (void *)page_address,
-			    fresh->pmem.paddr, PAGE_SIZE, region->prot, VM_PHYS_MAP_PAGES) != HAL_OK) {
-				error = ENOMEM;
-				map_pressure = 1;
+			status = vm_space_map(vm->space, (void *)page_address,
+			    fresh->pmem.paddr, PAGE_SIZE, region->prot, VM_PHYS_MAP_PAGES);
+			if (status != HAL_OK) {
+				error = map_error(status);
+				if (error == ENOMEM)
+					map_pressure = 1;
 			} else {
 				/* The mapping owns the creator reference. */
 				vm_page_replace_private(page, fresh);
@@ -515,11 +802,13 @@ retry:
 			}
 		} else if (error == 0 &&
 		    (page->flags & VM_MAPPING_MAPPED) == 0) {
-			if (vm_space_map(vm->space, (void *)page_address,
+			status = vm_space_map(vm->space, (void *)page_address,
 			    prepared_physical, PAGE_SIZE,
-			    vm_page_effective_prot(page), VM_PHYS_MAP_PAGES) != HAL_OK) {
-				error = ENOMEM;
-				map_pressure = 1;
+			    vm_page_effective_prot(page), VM_PHYS_MAP_PAGES);
+			if (status != HAL_OK) {
+				error = map_error(status);
+				if (error == ENOMEM)
+					map_pressure = 1;
 			} else {
 				page->flags |= VM_MAPPING_MAPPED;
 			}
@@ -716,25 +1005,27 @@ retry:
 		page->object_page = object_page;
 		map_attr = vm_mapping_prot(page, region->prot);
 		map_attr = vm_object_page_map_attr(object_page, map_attr, &isync_stamp);
-		mapped = vm_space_map(vm->space,
+		status = vm_space_map(vm->space,
 				      (void *)page_address,
 				      object_page->pmem.paddr,
 				      PAGE_SIZE,
-				      map_attr, VM_PHYS_MAP_PAGES) == HAL_OK;
+				      map_attr, VM_PHYS_MAP_PAGES);
+		mapped = status == HAL_OK;
 		if (!mapped) {
 			/*
 			 * The fault hold keeps this cache page out of object
 			 * reclaim, while the BUSY placeholder and region hold
 			 * keep its VM metadata stable.  Reclaim other pages
 			 * with no VM lock held, then retire the placeholder
-			 * and retry the full transaction.
+			 * and retry the full transaction.  Only a lack of memory
+			 * is worth another try.
 			 */
-			if (map_pressure_retries < VM_PAGE_MAP_RECLAIM_RETRIES &&
+			error = map_error(status);
+			if (error == ENOMEM &&
+			    map_pressure_retries < VM_PAGE_MAP_RECLAIM_RETRIES &&
 			    reclaim_page_map_reserve(page) != 0) {
 				map_pressure_retries++;
 				error = EAGAIN;
-			} else {
-				error = ENOMEM;
 			}
 
 			goto remove_placeholder;
@@ -868,8 +1159,9 @@ retry:
 		goto unlink_locked;
 	}
 
-	if (vm_space_map(vm->space, (void *)page_address,
-	    prepared_physical, PAGE_SIZE, region->prot, VM_PHYS_MAP_PAGES) != HAL_OK) {
+	status = vm_space_map(vm->space, (void *)page_address,
+	    prepared_physical, PAGE_SIZE, region->prot, VM_PHYS_MAP_PAGES);
+	if (status != HAL_OK) {
 		/*
 		 * The frame allocator already retries after reclaim, but the
 		 * HAL can need another physical page for a new page-table
@@ -881,12 +1173,12 @@ retry:
 		 */
 		rwlock_wunlock(&vm->lock);
 		vm_metadata_leave();
-		if (map_pressure_retries < VM_PAGE_MAP_RECLAIM_RETRIES &&
+		error = map_error(status);
+		if (error == ENOMEM &&
+		    map_pressure_retries < VM_PAGE_MAP_RECLAIM_RETRIES &&
 		    reclaim_page_map_reserve(page) != 0) {
 			map_pressure_retries++;
 			error = EAGAIN;
-		} else {
-			error = ENOMEM;
 		}
 
 		goto remove_placeholder;
@@ -984,159 +1276,35 @@ release_region:
 }
 
 /*
- * Reports whether a backing is held only by pins, with its page in memory.
- *
- * Such a page cannot be shared copy-on-write, because whoever pinned it
- * may still write into it; but it can be copied outright, since a pin
- * keeps the page in memory and keeps reclaim away from it.  The pin may
- * be only the brief one of a fault that is mapping the page.
+ * Turns a failure of vm_space_map() into an errno: only a lack of memory is
+ * worth waiting and trying again, and anything else is a mistake that a wait
+ * would hide.
  */
-int
-vmspace_private_page_pinned_resident(
-	struct vm_private_page *backing)
+static int
+map_error(
+	int status)
 {
-	unsigned long irq;
-	int result;
-
-	irq = spin_lock_irqsave(&backing->state_lock);
-	result = backing->pin_count != 0 &&
-	    backing->active_operations == 0 &&
-	    (backing->flags & (VM_PAGE_BUSY | VM_PAGE_RESIDENT)) ==
-	    VM_PAGE_RESIDENT;
-	spin_unlock_irqrestore(&backing->state_lock, irq);
-	return result;
-}
-
-/*
- * Sleeps until the fault wait queue advances past an observed sequence.
- */
-void
-vmspace_wait_fault_event(
-	struct vmspace *vm,
-	uint64_t sequence)
-{
-	unsigned long irq;
-
-	irq = spin_lock_irqsave(&vm->lock.guard);
-
-	(void)waitq_sleep(&vm->fault_waitq, &vm->lock.guard, sequence, 0, 0);
-
-	spin_unlock_irqrestore(&vm->lock.guard, irq);
-}
-
-/*
- * Waits until no region is held and no page is BUSY; the caller holds the VM
- * locks.
- */
-void
-vmspace_wait_faults_locked(
-	struct vmspace *vm)
-{
-	struct vm_region *region;
-	int busy;
-	uint64_t sequence;
-
-	for (;;) {
-		/*
-		 * Scans for any fault in progress.  Every mapping marked BUSY
-		 * also holds its region, so the region holds alone say whether
-		 * one is; the pages need not be walked.
-		 */
-		busy = 0;
-		for (region = vm->regions; region != NULL; region = region->next) {
-			if (region->hold_count != 0) {
-				busy = 1;
-				break;
-			}
-		}
-
-		if (!busy)
-			return;
-
-		/* Fault completion needs the outer cross-vm metadata lock. */
-		sequence = waitq_sequence(&vm->fault_waitq);
-		rwlock_wunlock(&vm->lock);
-		vm_metadata_leave();
-		vmspace_wait_fault_event(vm, sequence);
-		vm_metadata_enter();
-		rwlock_wlock(&vm->lock);
-	}
-}
-
-/*
- * Builds an unlinked copy of a private page while the fault owns the old one.
- */
-int
-vmspace_prepare_cow_copy(
-	struct vm_page *page,
-	struct vm_private_page *old,
-	struct vm_private_page **result)
-{
-	struct vm_private_page *fresh;
-	unsigned long irq;
-
-	if (page == NULL || old == NULL || result == NULL)
-		return EINVAL;
-	/* Allocates a backing and a frame for the private copy. */
-	fresh = vmspace_private_page_alloc();
-	if (fresh == NULL)
+	/* Names a lack of memory as such. */
+	if (status == HAL_ERR_NOMEM)
 		return ENOMEM;
 
-	if (allocate_page_frame(fresh, page) != 0) {
-		vm_private_page_put(fresh);
-		return ENOMEM;
-	}
-
-	/* Copies the shared page and publishes the copy as resident and dirty. */
-	kern_memcpy_ram((void *)hal_pmem_to_kernel(fresh->pmem.paddr), (const void *)hal_pmem_to_kernel(old->pmem.paddr),
-	    PAGE_SIZE);
-	irq = spin_lock_irqsave(&fresh->state_lock);
-
-	fresh->flags = VM_PAGE_RESIDENT | VM_PAGE_DIRTY;
-	vm_reclaim_class_update_locked(fresh);
-	fresh->generation++;
-	if (fresh->generation == 0)
-		fresh->generation++;
-
-	spin_unlock_irqrestore(&fresh->state_lock, irq);
-
-	*result = fresh;
-
-	/* Reports the prepared copy. */
-	return 0;
-}
-
-/*
- * Wakes every waiter on the fault queue; takes only the guard spinlock.
- */
-void
-vmspace_fault_wake_locked(
-	struct vmspace *vm)
-{
-	unsigned long irq;
-
-	irq = spin_lock_irqsave(&vm->lock.guard);
-
-	waitq_wake_all(&vm->fault_waitq);
-
-	spin_unlock_irqrestore(&vm->lock.guard, irq);
+	/* Succeeded in naming the failure: the access cannot be served. */
+	return EFAULT;
 }
 
 /*
  * Reclaims a small reserve of private pages for page-table growth.
  *
- * Reports nonzero when the fault should try again.  A reclaim that finds
- * every candidate busy, typically with swap writes of its own, waits a
- * little instead of failing the fault: commit is charged before a page is
- * faulted, so the memory exists and only has to be written out.  The
- * callers bound the retries.
+ * Reports the pages taken, nonzero when the fault should try again.  It does
+ * not wait, since the fault holds its mapping: with nothing to take, the
+ * fault reports the shortage and the outermost caller waits.  The callers
+ * bound the retries.
  */
 static unsigned
 reclaim_page_map_reserve(
 	struct vm_page *avoid)
 {
 	unsigned reclaimed;
-	int owned;
 
 	/*
 	 * A page-table miss can require more than the one page returned by
@@ -1151,20 +1319,11 @@ reclaim_page_map_reserve(
 			break;
 	}
 
-	/* Waits for busy candidates when nothing could be taken at once. */
-	if (reclaimed == 0) {
-		owned = vm_metadata_owned();
-		if (owned)
-			return 0;
-		vm_reclaim_wait_free();
-		return 1;
-	}
-
 	/* Reports the reserve taken. */
 	return reclaimed;
 }
 
-/* Allocates a frame for a private backing, reclaiming one page on failure. */
+/* Allocates a frame for a private backing, reclaiming private pages while it can. */
 static int
 allocate_page_frame(
 	struct vm_private_page *backing,
@@ -1172,7 +1331,7 @@ allocate_page_frame(
 {
 	int error;
 
-	/* Takes a frame, reclaiming until one is free. */
+	/* Takes a frame, reclaiming while it can; a shortage is the fault's to report. */
 	error = vm_reclaim_frame(&backing->pmem, avoid);
 	if (error != 0)
 		return error;
@@ -1193,6 +1352,7 @@ fill_file_page(
 	uintptr_t read_end;
 	uint64_t offset_max;
 	size_t length;
+	size_t done;
 	off_t offset;
 	ssize_t count;
 	uint8_t *frame;
@@ -1239,13 +1399,34 @@ fill_file_page(
 	offset = region->file_offset +
 		(off_t)(read_start - region->data_start);
 
-	/* Reads the data into the middle of the page. */
-	count = file_pread(region->file, frame + (read_start - page->address), length, offset);
-	if (count == (ssize_t)length)
+	/*
+	 * Reads the data into the middle of the page.  Under memory pressure a
+	 * read may come back short, and the rest is read for.
+	 */
+	done = 0;
+	count = 0;
+	while (done < length) {
+		count = file_pread(region->file,
+				   frame + (read_start - page->address) + done,
+				   length - done,
+				   offset + (off_t)done);
+		if (count <= 0)
+			break;
+		done += (size_t)count;
+	}
+	if (done == length)
 		return 0;
 
-	/* A short read is a device error and leaves a zero page. */
+	/*
+	 * A failed read leaves a zero page.  A lack of memory is reported as
+	 * such, so that the fault is made again; everything else is a device
+	 * error.
+	 */
 	kern_memset(frame, 0, PAGE_SIZE);
+	if (count == -(ssize_t)ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded in naming the failure: the data could not be read. */
 	return EIO;
 }
 
@@ -1365,14 +1546,14 @@ vmspace_exec_cache_fault(
 		status = vm_space_map(vm->space, (void *)address,
 		    fresh->pmem.paddr, PAGE_SIZE, prot, VM_PHYS_MAP_PAGES);
 		if (status != HAL_OK)
-			error = ENOMEM;
+			error = map_error(status);
 	} else if (error == 0) {
 		readonly = vm_prot_without_store(prot);
 		map_attr = vm_object_page_map_attr(source, readonly, &isync_stamp);
 		status = vm_space_map(vm->space, (void *)address,
 		    source->pmem.paddr, PAGE_SIZE, map_attr, VM_PHYS_MAP_PAGES);
 		if (status != HAL_OK)
-			error = ENOMEM;
+			error = map_error(status);
 		else
 			vm_object_page_map_done(source, map_attr, isync_stamp);
 	}

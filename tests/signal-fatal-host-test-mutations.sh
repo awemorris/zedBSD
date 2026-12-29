@@ -115,6 +115,25 @@ mutate m12 'if (process->pid == 1)
 		return;
 
 	/* The words'
+# m13: a copy that ran short is judged a second time, and another thread that
+# takes the kill in between leaves the frame's failure to end the process.
+mutate m13 '	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+	if (fatal == SIGNAL_FATAL_RETIRE)' '	if (copy_error == ENOMEM)
+		fatal = signal_fatal_pending(thread);
+	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+	if (fatal == SIGNAL_FATAL_RETIRE)'
+# m14: a copy made again keeps what the try before it slept, and is refused
+# again at each wake.
+mutate m14 '	curthread->vm_shortage_slept = 0;
+
+	/* Succeeded: the copy is worth' '	/* Succeeded: the copy is worth'
+# m15: the copy of the frame starts with what the system call had slept.
+mutate m15 '	thread->vm_shortage_slept = 0;
+	do {
+		copy_error' '	do {
+		copy_error'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

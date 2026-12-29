@@ -567,6 +567,15 @@ static const struct x64_vector x87_vectors[] = {
 	{ "fld %st(2)", "D9 C2", "D9 C0+2" },
 	{ "fnstcw (%rsp)", "D9 3C 24", "FNSTCW m2byte = D9 /7: ModRM 00 111 100, SIB 24" },
 	{ "fldcw 4(%rbp)", "D9 6D 04", "FLDCW m2byte = D9 /5: ModRM 01 101 101, disp8" },
+	{ "fnstenv (%rax)", "D9 30", "FNSTENV m28byte = D9 /6: ModRM 00 110 000" },
+	{ "fnstenv -28(%rbp)", "D9 75 E4", "FNSTENV m28byte = D9 /6: ModRM 01 110 101, disp8 -28" },
+	{ "fnstenv (%r8)", "41 D9 30", "REX.B; FNSTENV m28byte = D9 /6: ModRM 00 110 000" },
+	{ "fnstenv (%rsp)", "D9 34 24", "FNSTENV m28byte = D9 /6: ModRM 00 110 100, SIB 24" },
+	{ "fldenv (%rax)", "D9 20", "FLDENV m28byte = D9 /4: ModRM 00 100 000" },
+	{ "fldenv -28(%rbp)", "D9 65 E4", "FLDENV m28byte = D9 /4: ModRM 01 100 101, disp8 -28" },
+	{ "fldenv (%r8)", "41 D9 20", "REX.B; FLDENV m28byte = D9 /4: ModRM 00 100 000" },
+	{ "fldenv (%rsp)", "D9 24 24", "FLDENV m28byte = D9 /4: ModRM 00 100 100, SIB 24" },
+	{ "fnclex", "DB E2", "FNCLEX = DB E2, without the FWAIT of FCLEX" },
 	{ "flds (%r8)", "41 D9 00", "REX.B" },
 	{ "fldt 16(%r9,%r10,2)", "43 DB 6C 51 10", "REX.X+B = 0100 0011; DB /5: ModRM 01 101 100, SIB 01 010 001, disp8 10" },
 	{ "fadd %st(7), %st", "D8 C7", "the largest register number" },
@@ -1871,6 +1880,7 @@ static const char *const rejected_texts[] = {
 	/* An x87 form the encoder does not take. */
 	"fadd %st(1)", "fadd %st, %st(1)", "faddp %st, %st(1)", "fadd (%rax)", "fld %st(8)", "fld %st(-1)",
 	"fsub %st(1), %st(2)", "fchs %st(1)", "fld %st(", "fld %st(1", "fucomip %st, %st(1)", "fstp (%rax)", "flds %st(1)",
+	"fstenv (%rax)", "fclex", "fnstenv %rax", "fldenv %rax", "fnclex (%rax)",
 
 	/* A relocation modifier the operand does not allow, or one that does not exist. */
 	"movq foo@PLT(%rip), %rax", "leaq foo@tpoff(%rip), %rax", "leaq foo@tlsgd(%rax), %rdi", "leaq foo@gottpoff(%rax), %rdi",
@@ -1936,6 +1946,10 @@ open_diagnostic_stream(void)
 	/* The file is made on first use and kept for every later assembly. */
 	if (diagnostic_stream == NULL)
 		diagnostic_stream = tmpfile();
+
+	/* Falls back to the null sink when the host's temporary directory is not writable. */
+	if (diagnostic_stream == NULL)
+		diagnostic_stream = fopen("/dev/null", "w");
 
 	/* The tests cannot run without somewhere to put the messages. */
 	if (diagnostic_stream == NULL)
@@ -2599,7 +2613,7 @@ static const char *const plain_mnemonics[] = {
 	"ucomiss", "ucomisd", "xorps", "cvtsi2ssl", "cvtsi2ssq", "cvtsi2sdl", "cvtsi2sdq",
 	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",
 	"flds", "fldl", "fldt", "fstps", "fstpl", "fstpt", "fildl", "fildq", "fistpl", "fistpq",
-	"fadd", "fsub", "fmul", "fdiv", "fchs", "fucomip", "fstp", "fnstcw", "fldcw", "fld",
+	"fadd", "fsub", "fmul", "fdiv", "fchs", "fucomip", "fstp", "fnstcw", "fldcw", "fnstenv", "fldenv", "fnclex", "fld",
 	"idivb", "idivw", "idivl", "idivq", "divb", "divw", "divl", "divq", "imulb", "imulw", "imull", "imulq",
 	"retq", "retw", "leave", "leaveq", "callq", "jmpq", "iret", "iretl", "iretw", "lret", "lretl", "lretw", "sysret", "sysretl",
 	"pushf", "popf", "pushfw", "popfw", "pushw", "popw", "leaw", "nopw", "nopl", "nopq", "cbtw", "cwtl", "cltq", "cwtd",

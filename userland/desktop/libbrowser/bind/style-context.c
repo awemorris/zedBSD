@@ -983,9 +983,9 @@ style_context_change_removed(
 	struct bind_window *window;
 	struct bind_style_context *context;
 
-	/* The window's transitions and animations forget the subtree. */
+	/* The window's transitions, animations, and style policy flags forget the subtree. */
 	window = argument;
-	if (window->motions_state != NULL && window->host.child_node_removed != NULL)
+	if (window->host.child_node_removed != NULL)
 		window->host.child_node_removed(window->host.context, window, node);
 
 	/* Only an engine that keeps styles, and only elements have them. */
@@ -1805,8 +1805,12 @@ style_context_element(
 	if (!gathering->take)
 		return 0;
 
-	/* A style element contributes an author sheet only when its type is CSS. */
+	/* A style element contributes an author sheet only when its type is CSS and policy admitted it. */
 	if (style) {
+		/* A refused or unjudged parser-created style element contributes no sheet and triggers no @import fetches. */
+		if ((element->node.flags & (DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING)) != 0U)
+			return 0;
+
 		/* Another type contributes nothing. */
 		css = bind_style_type_css(element);
 		if (!css)

@@ -37,8 +37,8 @@ struct vm_private_page_slab;
 #define VM_PAGE_SLAB_SLOTS		32U
 #define VM_PRIVATE_PAGE_SLAB_SLOTS	24U
 #define VM_PRIVATE_PAGE_SLAB_FREE_MASK	((1U << VM_PRIVATE_PAGE_SLAB_SLOTS) - 1U)
-/* About two seconds of waiting for page-table memory, as for a frame. */
-#define VM_PAGE_MAP_RECLAIM_RETRIES	2000U
+/* How many times a fault reclaims for page-table memory before it reports the shortage. */
+#define VM_PAGE_MAP_RECLAIM_RETRIES	16U
 #define VM_PAGE_MAP_RESERVE_PAGES	4U
 
 /* The aligned group of pages one file fault maps from what is cached. */

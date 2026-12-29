@@ -306,19 +306,6 @@ peer_uid(
 	int descriptor,
 	uid_t *uid)
 {
-#ifdef __linux__
-	struct ucred credentials;
-	socklen_t size;
-	int status;
-
-	/* Linux (the host tests): SO_PEERCRED. */
-	size = sizeof(credentials);
-	status = getsockopt(descriptor, SOL_SOCKET, SO_PEERCRED, &credentials, &size);
-	if (status != 0)
-		return errno;
-	*uid = credentials.uid;
-	return 0;
-#else
 	gid_t gid;
 	int status;
 
@@ -329,7 +316,6 @@ peer_uid(
 
 	/* Succeeded: the user. */
 	return 0;
-#endif
 }
 
 /* Converts a CLOCK_MONOTONIC timestamp to milliseconds. */

@@ -1114,6 +1114,7 @@ page_load_pdf(
 
 	/* The viewer's styles are the browser's own, so no policy is asked about them. */
 	page->document->style_admitted = NULL;
+	page->document->style_elem_governed = 0;
 	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
 	page->origin = *bind_window_origin(page->window);
 	if (error != 0)
@@ -1761,6 +1762,7 @@ page_parse_start(
 	html_parser_set_script_hook(parser, page_run_script_element, page);
 	html_parser_set_image_hook(parser, page_image_parsed, page);
 	html_parser_set_meta_hook(parser, bind_csp_meta_parsed, page->window);
+	html_parser_set_style_hook(parser, page_style_parsed, page);
 	page->parser = parser;
 
 	/* The markup the browser made around a picture or a media keeps its own style. */
@@ -2603,21 +2605,27 @@ page_xml_scripts_run(
 	struct wb_vector scripts;
 	struct dom_node *walk;
 	struct dom_node **entry;
+	struct dom_node **later_entry;
 	struct dom_element *element;
 	struct vm_cell **roots;
 	struct vm_heap *heap;
 	unsigned char *ready;
 	size_t index;
+	size_t later;
 	size_t registered;
 	size_t total;
 	int eligible;
 	int meta;
+	int style;
+	int link;
+	int later_style;
 	int module;
 	int classic;
 	int source;
 	int connected;
 	int inert;
 	int governed;
+	int style_governed;
 	int error;
 
 	/* The XML parser asked no policy: the style attributes of the tree are asked first, scripts or none. */
@@ -2689,6 +2697,22 @@ page_xml_scripts_run(
 			(*entry)->flags |= DOM_NODE_META_PENDING;
 			continue;
 		}
+
+		/* A style element awaits its turn in document order so prior meta policies apply to it. */
+		style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+		    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+		    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+		if (style) {
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			if (document->style_elem_governed)
+				(*entry)->flags |= DOM_NODE_STYLE_PENDING;
+			continue;
+		}
+
+		/* A link element captures its request judgment in document order when policy-governed. */
+		link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
+		if (link)
+			continue;
 		(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 
 		/* A module is marked started: an XML document never runs one. */
@@ -2705,6 +2729,7 @@ page_xml_scripts_run(
 
 	/* All registered storage remains fixed throughout arbitrary inline DOM mutation and GC. */
 	if (error == 0) {
+		document->xml_scripts_running = 1;
 		for (index = 0; index < scripts.count; index++) {
 			/* A script that retired this owner cannot trigger further old-document execution. */
 			if (window->detached)
@@ -2713,6 +2738,10 @@ page_xml_scripts_run(
 			/* Prior callbacks may remove, adopt or dynamically prepare a saved candidate. */
 			entry = wb_vector_at(&scripts, index);
 			meta = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_META);
+			style = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+			    (dom_element_is(*entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+			    vm_string_equal_ascii(((struct dom_element *)*entry)->local_name, "style"));
+			link = dom_element_is(*entry, DOM_NS_HTML, DOM_TAG_LINK);
 			eligible = page_xhtml_eligible(*entry, document);
 			if (!eligible) {
 				/*
@@ -2724,6 +2753,14 @@ page_xml_scripts_run(
 					(*entry)->flags &= ~(uint32_t)DOM_NODE_META_PENDING;
 					continue;
 				}
+				if (style) {
+					connected = dom_is_connected(*entry);
+					if (!connected)
+						(*entry)->flags &= ~(uint32_t)DOM_NODE_STYLE_PENDING;
+					continue;
+				}
+				if (link)
+					continue;
 				if (window->csp_count != 0U)
 					continue;
 				if (((*entry)->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
@@ -2745,6 +2782,7 @@ page_xml_scripts_run(
 				governed = 0;
 				if (document->style_admitted != NULL)
 					governed = 1;
+				style_governed = document->style_elem_governed;
 				error = bind_csp_meta(window, (struct dom_element *)*entry);
 				if (error != 0)
 					break;
@@ -2752,6 +2790,38 @@ page_xml_scripts_run(
 				/* The first policy a meta brings governs the elements after it, whose styles the parser did not ask about. */
 				if (!governed && document->style_admitted != NULL) {
 					error = bind_csp_styles_made(*entry);
+					if (error != 0)
+						break;
+				}
+
+				/* Later unjudged XML style elements wait for their document-order turn under the new style-elem policy. */
+				if (!style_governed && document->style_elem_governed) {
+					for (later = index + 1U; later < scripts.count; later++) {
+						later_entry = wb_vector_at(&scripts, later);
+						later_style = dom_element_is(*later_entry, DOM_NS_HTML, DOM_TAG_STYLE) ||
+						    (dom_element_is(*later_entry, DOM_NS_SVG, DOM_TAG_STYLE) &&
+						    vm_string_equal_ascii(((struct dom_element *)*later_entry)->local_name, "style"));
+						if (later_style)
+							(*later_entry)->flags |= DOM_NODE_STYLE_PENDING;
+					}
+				}
+				continue;
+			}
+
+			/* A style element updates its style block in document order, under the policies in force at its place. */
+			if (style) {
+				if (window->host.context != NULL) {
+					error = page_sheets_style_changed(page_of_document(window->host.context, document), (struct dom_element *)*entry);
+					if (error != 0)
+						break;
+				}
+				continue;
+			}
+
+			/* A link element captures its one-time request judgment in document order when policy-governed. */
+			if (link) {
+				if (document->style_elem_governed && window->host.context != NULL) {
+					error = page_sheets_link_judge(page_of_document(window->host.context, document), (struct dom_element *)*entry);
 					if (error != 0)
 						break;
 				}
@@ -2775,6 +2845,7 @@ page_xml_scripts_run(
 			if (window->csp_count != 0U && ready[index] != 0U && ((*entry)->flags & DOM_NODE_SCRIPT_STARTED) == 0U)
 				(*entry)->flags |= DOM_NODE_PARSER_CREATED;
 		}
+		document->xml_scripts_running = 0;
 	}
 
 	/* Clears any pending meta flag left if execution stopped early. */
@@ -7415,10 +7486,9 @@ page_child_node_removed(
 	struct dom_node *node)
 {
 	UNUSED_PARAMETER(context);
-	if (window->motions_state == NULL)
-		return;
-	css_motions_drop_tree(window->motions_state->motions, node);
-	page_transitions_drop_tree(node, 0U, 0U);
+	if (window->motions_state != NULL)
+		css_motions_drop_tree(window->motions_state->motions, node);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -12187,6 +12257,10 @@ page_transitions_drop_tree(
 			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			element->node.flags &= ~unloaded;
+			if ((unloaded & DOM_NODE_LINK_LOADED) != 0U) {
+				dom_element_reset_link_judge(element);
+				dom_element_reset_style_imports(element);
+			}
 
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U, unloaded);
@@ -12219,7 +12293,7 @@ page_change_removed(
 		page_user_sweep(page);
 	if (page->motions != NULL)
 		css_motions_drop_tree(page->motions, node);
-	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED);
+	page_transitions_drop_tree(node, 0U, DOM_NODE_LINK_LOADED | DOM_NODE_STYLE_REFUSED | DOM_NODE_STYLE_PENDING);
 	page_containers_drop(page, node);
 	if (page->css != NULL && node->type == DOM_ELEMENT)
 		css_engine_invalidate(page->css, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
@@ -12543,10 +12617,14 @@ page_xhtml_eligible(
 	if (!html && element->ns != DOM_NS_SVG)
 		return 0;
 
-	/* Uppercase script-looking tags are not script elements, and only an HTML meta gives a pragma. */
+	/* Uppercase script-looking tags are not script elements, and only HTML meta or link elements join document order. */
 	same = vm_string_equal_ascii(element->local_name, "script");
-	if (!same && html)
-		same = vm_string_equal_ascii(element->local_name, "meta");
+	if (!same && html) {
+		same = vm_string_equal_ascii(element->local_name, "meta") ||
+		    vm_string_equal_ascii(element->local_name, "link");
+	}
+	if (!same)
+		same = vm_string_equal_ascii(element->local_name, "style");
 	if (!same)
 		return 0;
 

@@ -296,7 +296,7 @@ check_float_values(void)
 	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MIN_10_EXP == -4931);
 	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MAX_10_EXP == 4932);
 
-	/* 5.2.4.2.2: the rounding is to nearest, FLT_ROUNDS is 1. */
+	/* 5.2.4.2.2: in the default round-to-nearest direction, FLT_ROUNDS is 1. */
 	C90_CHECK(FLT_ROUNDS == 1);
 
 	/* Derives the epsilon of each format: radix to the power of one minus the mantissa digits. */

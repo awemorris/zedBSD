@@ -560,19 +560,22 @@ static const struct x64dec_x87_entry x64dec_x87_map[] = {
 	{ 0xD8, 1, 4, -1, 2, "fsub" },
 	{ 0xD8, 1, 6, -1, 2, "fdiv" },
 
-	/* D9: FLDS (/0), FSTPS (/3), FLDCW (/5), FNSTCW (/7) with memory; FLD ST(i) (C0 + i) and FCHS (E0). */
+	/* D9: FLDS (/0), FSTPS (/3), FLDENV (/4), FLDCW (/5), FNSTENV (/6), FNSTCW (/7) with memory; FLD ST(i) (C0 + i) and FCHS (E0). */
 	{ 0xD9, 0, 0, -1, 0, "flds" },
 	{ 0xD9, 0, 3, -1, 0, "fstps" },
+	{ 0xD9, 0, 4, -1, 0, "fldenv" },
 	{ 0xD9, 0, 5, -1, 0, "fldcw" },
+	{ 0xD9, 0, 6, -1, 0, "fnstenv" },
 	{ 0xD9, 0, 7, -1, 0, "fnstcw" },
 	{ 0xD9, 1, 0, -1, 1, "fld" },
 	{ 0xD9, 1, 4, 0, 0, "fchs" },
 
-	/* DB: FILDL (/0), FISTPL (/3), FLDT (/5), FSTPT (/7) with memory. */
+	/* DB: FILDL (/0), FISTPL (/3), FLDT (/5), FSTPT (/7) with memory; FNCLEX (E2). */
 	{ 0xDB, 0, 0, -1, 0, "fildl" },
 	{ 0xDB, 0, 3, -1, 0, "fistpl" },
 	{ 0xDB, 0, 5, -1, 0, "fldt" },
 	{ 0xDB, 0, 7, -1, 0, "fstpt" },
+	{ 0xDB, 1, 4, 2, 0, "fnclex" },
 
 	/* DD: FLDL (/0), FSTPL (/3) with memory; FSTP ST(i) (D8 + i). */
 	{ 0xDD, 0, 0, -1, 0, "fldl" },
