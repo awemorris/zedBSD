@@ -6565,6 +6565,8 @@ remote_key(
 		return;
 	if (page_radio_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
+	if (page_media_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
+		return;
 
 	/* The view's own action of the key, which the view does. */
 	if (entry->history != VIEW_HISTORY_NONE) {

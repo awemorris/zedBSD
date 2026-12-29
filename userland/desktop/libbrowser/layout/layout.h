@@ -1111,6 +1111,16 @@ struct layout_overlay_rect {
 	int width;
 	int height;
 	uint32_t color;
+	int radius;
+};
+
+/* One line of ASCII text drawn over a replaced element's overlay, in overlay pixels (x: left edge, y: vertical centre). */
+struct layout_overlay_text {
+	int x;
+	int y;
+	int size;
+	uint32_t color;
+	char text[32];
 };
 
 /* The most rectangles drawn over one picture. */
@@ -1118,9 +1128,10 @@ struct layout_overlay_rect {
 
 /*
  * Gives the rectangles drawn over the picture of a replaced element whose picture is of a size in pixels (a video's
- * controls), at most capacity, in painting order; the count (0: none).
+ * or audio's controls), at most capacity, in painting order, and an optional line of text in *text; dark is nonzero
+ * under a dark colour scheme.  Returns the count of rectangles (0: none).
  */
-typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+typedef size_t (*layout_overlay_lookup)(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 
 /* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
 typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);

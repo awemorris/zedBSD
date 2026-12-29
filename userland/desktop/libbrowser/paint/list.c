@@ -10692,26 +10692,41 @@ list_image_overlay(
 	layout_unit height)
 {
 	struct layout_overlay_rect rects[LAYOUT_OVERLAY_RECTS];
+	struct layout_overlay_text overlay_text;
 	struct list_shape pill;
+	struct list_shape rounded_rect;
+	struct text_font font;
+	struct text_metrics metrics;
+	uint16_t units[32];
 	const struct dom_element *element;
 	const struct img_bitmap *image;
 	const struct vm_string *controls;
 	layout_unit left;
 	layout_unit top;
+	layout_unit rect_width;
+	layout_unit rect_height;
 	layout_unit pill_y;
 	layout_unit pill_height;
 	layout_unit radius;
+	layout_unit text_x;
+	layout_unit center_y;
+	layout_unit baseline;
+	uint32_t ground;
 	float zoom;
 	float css_width;
 	float css_height;
+	float font_px;
 	int pic_width;
 	int pic_height;
 	int bar_height;
 	int bar_top;
 	int corner;
+	int dark;
 	int is_audio;
+	int metrics_error;
 	size_t count;
 	size_t index;
+	size_t text_length;
 
 	/* Requires a healthy walk, an overlay provider, a non-empty box, and an HTML element. */
 	if (walk->error != 0 || walk->source == NULL || walk->source->overlay_lookup == NULL)
@@ -10730,6 +10745,11 @@ list_image_overlay(
 		is_audio = 1;
 	if (!is_audio && element->tag != DOM_TAG_VIDEO)
 		return;
+
+	/* Checks whether the box uses a dark colour scheme. */
+	dark = 0;
+	if (box->style != NULL && box->style->scheme_dark)
+		dark = 1;
 
 	/* Resolves the coordinate grid: the picture's pixels for video, or unzoomed CSS pixels for audio. */
 	image = box->image;
@@ -10766,7 +10786,7 @@ list_image_overlay(
 		pill_y = list_overlay_at(y, height, bar_top, pic_height);
 		pill_height = y + height - pill_y;
 
-		/* Draws the rounded pill ground with corner radius equal to half the smaller pill side. */
+		/* Draws the rounded pill ground in light or dark scheme colour. */
 		memset(&pill, 0, sizeof(pill));
 		pill.x = x;
 		pill.y = pill_y;
@@ -10779,7 +10799,8 @@ list_image_overlay(
 			pill.radius[corner][0] = radius;
 			pill.radius[corner][1] = radius;
 		}
-		list_round_fill(walk, &pill, 0xfff1f3f4U);
+		ground = dark ? 0xff3b3b3bU : 0xfff1f3f4U;
+		list_round_fill(walk, &pill, ground);
 	} else {
 		/* A video draws controls over its existing bitmap picture. */
 		if (image == NULL || image->width <= 0 || image->height <= 0)
@@ -10788,13 +10809,55 @@ list_image_overlay(
 		pic_height = image->height;
 	}
 
+	/* Queries the page for the control rectangles and optional label text. */
+	memset(&overlay_text, 0, sizeof(overlay_text));
+	count = walk->source->overlay_lookup(walk->source->image_context, element, pic_width, pic_height, dark, rects, LAYOUT_OVERLAY_RECTS, &overlay_text);
+
 	/* Maps each control rectangle from overlay pixels into layout coordinates. */
-	count = walk->source->overlay_lookup(walk->source->image_context, element, pic_width, pic_height, rects, LAYOUT_OVERLAY_RECTS);
 	for (index = 0; index < count && index < LAYOUT_OVERLAY_RECTS; index++) {
 		left = list_overlay_at(x, width, rects[index].x, pic_width);
 		top = list_overlay_at(y, height, rects[index].y, pic_height);
-		list_rect(walk, left, top, list_overlay_at(x, width, rects[index].x + rects[index].width, pic_width) - left,
-		    list_overlay_at(y, height, rects[index].y + rects[index].height, pic_height) - top, rects[index].color);
+		rect_width = list_overlay_at(x, width, rects[index].x + rects[index].width, pic_width) - left;
+		rect_height = list_overlay_at(y, height, rects[index].y + rects[index].height, pic_height) - top;
+		if (rects[index].radius > 0) {
+			/* Draws rounded overlay elements such as the audio timeline track. */
+			memset(&rounded_rect, 0, sizeof(rounded_rect));
+			rounded_rect.x = left;
+			rounded_rect.y = top;
+			rounded_rect.width = rect_width;
+			rounded_rect.height = rect_height;
+			radius = list_overlay_at(0, height, rects[index].radius, pic_height);
+			if (radius > rect_height / 2)
+				radius = rect_height / 2;
+			if (radius > rect_width / 2)
+				radius = rect_width / 2;
+			for (corner = 0; corner < 4; corner++) {
+				rounded_rect.radius[corner][0] = radius;
+				rounded_rect.radius[corner][1] = radius;
+			}
+			list_round_fill(walk, &rounded_rect, rects[index].color);
+		} else {
+			list_rect(walk, left, top, rect_width, rect_height, rects[index].color);
+		}
+	}
+
+	/* Draws the optional ASCII time label vertically centred in the sans UI font. */
+	if (walk->error == 0 && walk->text != NULL && overlay_text.text[0] != '\0' && overlay_text.size > 0) {
+		font_px = (float)overlay_text.size * layout_to_px(height) / (float)pic_height;
+		text_select_font(walk->text, 0, font_px, 400, &font);
+		metrics_error = text_font_metrics(walk->text, &font, &metrics);
+		if (metrics_error == 0) {
+			/* Converts ASCII bytes to UTF-16 units for list_text_run. */
+			text_length = 0;
+			while (text_length < sizeof(overlay_text.text) - 1U && overlay_text.text[text_length] != '\0') {
+				units[text_length] = (unsigned char)overlay_text.text[text_length];
+				text_length++;
+			}
+			text_x = list_overlay_at(x, width, overlay_text.x, pic_width);
+			center_y = list_overlay_at(y, height, overlay_text.y, pic_height);
+			baseline = center_y + (layout_unit)(metrics.ascent - metrics.descent) * LAYOUT_UNIT / 2;
+			list_text_run(walk, &font, overlay_text.color, units, text_length, 0U, text_length, text_x, baseline, 0);
+		}
 	}
 }
 

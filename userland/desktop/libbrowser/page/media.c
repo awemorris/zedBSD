@@ -72,18 +72,35 @@
 #define MEDIA_BAR_PLAYED	0xff3d8bfdU
 #define MEDIA_BAR_TRACK		0xff8a8f98U
 
-/* The <audio controls> pill geometry (CSS pixels) and colours (0xAARRGGBB). */
-#define MEDIA_AUDIO_BAR_HEIGHT	54
-#define MEDIA_AUDIO_PLAY_END	47
-#define MEDIA_AUDIO_PLAY_X	22
-#define MEDIA_AUDIO_PLAY_WIDTH	10
-#define MEDIA_AUDIO_PLAY_HALF	6
-#define MEDIA_AUDIO_TRACK_RIGHT	90
-#define MEDIA_AUDIO_MARK	0xff000000U
-#define MEDIA_AUDIO_MARK_OFF	0xffa8a9aaU
-#define MEDIA_AUDIO_TRACK	0xff585959U
-#define MEDIA_AUDIO_TRACK_OFF	0xffc0c2c3U
-#define MEDIA_AUDIO_PLAYED	0xff000000U
+/* The <audio controls> pill geometry (CSS pixels) and light/dark colours (0xAARRGGBB). */
+#define MEDIA_AUDIO_BAR_HEIGHT		54
+#define MEDIA_AUDIO_PLAY_END		47
+#define MEDIA_AUDIO_PLAY_X		22
+#define MEDIA_AUDIO_PLAY_WIDTH		10
+#define MEDIA_AUDIO_PLAY_HALF		6
+#define MEDIA_AUDIO_TIME_X		47
+#define MEDIA_AUDIO_TRACK_X_FULL	129
+#define MEDIA_AUDIO_TRACK_X_SHORT	90
+#define MEDIA_AUDIO_TRACK_RIGHT		90
+#define MEDIA_AUDIO_TRACK_RADIUS	2
+#define MEDIA_AUDIO_VOL_OFFSET		66
+#define MEDIA_AUDIO_VOL_HIT_LEFT	78
+#define MEDIA_AUDIO_VOL_HIT_RIGHT	38
+#define MEDIA_AUDIO_KEY_SEEK_S		5.0
+#define MEDIA_AUDIO_MARK		0xff000000U
+#define MEDIA_AUDIO_MARK_OFF		0xffa8a9aaU
+#define MEDIA_AUDIO_TRACK		0xff585959U
+#define MEDIA_AUDIO_TRACK_OFF		0xffc0c2c3U
+#define MEDIA_AUDIO_PLAYED		0xff000000U
+#define MEDIA_AUDIO_TEXT		0xde000000U
+#define MEDIA_AUDIO_TEXT_OFF		0xff757575U
+#define MEDIA_AUDIO_MARK_DARK		0xffffffffU
+#define MEDIA_AUDIO_MARK_DARK_OFF	0xff80868bU
+#define MEDIA_AUDIO_TRACK_DARK		0xff9aa0a6U
+#define MEDIA_AUDIO_TRACK_DARK_OFF	0xff5f6368U
+#define MEDIA_AUDIO_PLAYED_DARK		0xffffffffU
+#define MEDIA_AUDIO_TEXT_DARK		0xdeffffffU
+#define MEDIA_AUDIO_TEXT_DARK_OFF	0xff9aa0a6U
 
 /* Computed regions of an <audio controls> bar in unzoomed CSS pixels. */
 struct media_audio_layout {
@@ -91,8 +108,14 @@ struct media_audio_layout {
 	int bar_height;
 	int mid_y;
 	int play_end;
+	int time_mode;
+	int time_x;
 	int track_x;
 	int track_width;
+	int volume_shown;
+	int volume_x;
+	int volume_hit_left;
+	int volume_hit_right;
 };
 
 /* The largest media fetched whole (a file a server does not give by ranges, and a data: URL). */
@@ -251,9 +274,13 @@ static int media_is_audio(const struct dom_element *element);
 static int media_audio_usable(const struct page_media *media);
 static void media_audio_geometry(int width, int height, struct media_audio_layout *layout);
 static int media_audio_played(const struct page_media *media, int track_width);
-static size_t media_audio_overlay(const struct page_media *media, int width, int height, struct layout_overlay_rect *rects, size_t capacity);
+static long media_audio_seconds(double value);
+static void media_audio_format_time(long seconds, char *buffer, size_t capacity);
+static size_t media_audio_volume_icon(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int mid_y, int muted, uint32_t color);
+static size_t media_audio_overlay(const struct page_media *media, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 static int media_audio_click(struct page *page, struct page_media *media, struct dom_element *element, int x, int y);
 static int media_audio_box_size(struct page_media *media, int *width, int *height);
+static size_t media_overlay_add_rounded(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color, int radius);
 static int media_origin_clean(const struct page_media *media);
 static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
@@ -1352,7 +1379,8 @@ media_round(
 	media_range_pump(media);
 	if (media->engine == NULL) {
 		/* Updates audio or stopped video overlay state even when no engine is active. */
-		if (media_overlay_moved(media))
+		drawn = media_overlay_moved(media);
+		if (drawn)
 			page->media_generation++;
 		return;
 	}
@@ -1496,8 +1524,10 @@ page_media_click(
 
 	/* Handles <audio controls> by box dimensions even without an engine or bitmap. */
 	audio = media_is_audio(element);
-	if (audio)
-		return media_audio_click(page, media, element, x, y);
+	if (audio) {
+		found = media_audio_click(page, media, element, x, y);
+		return found;
+	}
 
 	/* A <video> requires an active engine and a non-empty picture bitmap. */
 	if (media == NULL || media->engine == NULL || media->bitmap.width <= 0 || media->bitmap.height <= 0)
@@ -1563,6 +1593,97 @@ page_media_click(
 }
 
 /*
+ * Handles keyboard shortcuts for a focused <audio controls> or <video controls>
+ * element: Space toggles playback and ArrowLeft/ArrowRight seek backward or
+ * forward by MEDIA_AUDIO_KEY_SEEK_S seconds.  Keys held with Ctrl, Alt or Meta
+ * are ignored.  Sets *handled to 1 when the media element consumes the key.
+ */
+int
+page_media_key(
+	struct page *page,
+	const char *key,
+	unsigned modifiers,
+	int *handled)
+{
+	struct dom_element *element;
+	struct page_media *media;
+	const struct vm_string *controls;
+	double target;
+	int is_space;
+	int is_left;
+	int is_right;
+	int usable;
+	int moved;
+
+	/* Leaves modified command chords to the program. */
+	*handled = 0;
+	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
+		return 0;
+
+	/* Applies only to a focused HTML <audio> or <video> with controls. */
+	element = page_focused_element(page);
+	if (element == NULL || element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag != DOM_TAG_AUDIO && element->tag != DOM_TAG_VIDEO)
+		return 0;
+	controls = dom_attribute_ascii(element, "controls");
+	if (controls == NULL)
+		return 0;
+
+	/* Matches Space, ArrowLeft, and ArrowRight. */
+	is_space = 0;
+	is_left = 0;
+	is_right = 0;
+	moved = strcmp(key, " ");
+	if (moved == 0) {
+		is_space = 1;
+	} else {
+		moved = strcmp(key, "ArrowLeft");
+		if (moved == 0) {
+			is_left = 1;
+		} else {
+			moved = strcmp(key, "ArrowRight");
+			if (moved == 0)
+				is_right = 1;
+		}
+	}
+	if (!is_space && !is_left && !is_right)
+		return 0;
+
+	/* Consumes the key so Space does not scroll the page while the media has focus. */
+	*handled = 1;
+	media = media_find(page, element);
+	usable = media_audio_usable(media);
+	if (!usable)
+		return 0;
+
+	/* Toggles play/pause on Space, or seeks on Left/Right when duration is finite. */
+	if (is_space) {
+		(void)page_media_play(page, element, media->paused);
+		moved = media_overlay_moved(media);
+		if (moved)
+			page->media_generation++;
+		return 0;
+	}
+	if (!isnan(media->duration) && !isinf(media->duration) && media->duration > 0.0) {
+		target = media->current_time - MEDIA_AUDIO_KEY_SEEK_S;
+		if (is_right)
+			target = media->current_time + MEDIA_AUDIO_KEY_SEEK_S;
+		if (target < 0.0)
+			target = 0.0;
+		if (target > media->duration)
+			target = media->duration;
+		media_element_seek(media, target, 0);
+		moved = media_overlay_moved(media);
+		if (moved)
+			page->media_generation++;
+	}
+
+	/* Succeeded: key action applied to the focused media element. */
+	return 0;
+}
+
+/*
  * The scripts' questions about a media element (bind_host.media): its
  * state, and what the script asks of it (play, pause, seek, load, the
  * rates, the volume).  An element a script asks something of before the
@@ -1580,6 +1701,7 @@ page_media_host(
 {
 	struct page_media *media;
 	struct page *page;
+	int moved;
 	int error;
 
 	/* The element's media; a question about the state does not make one. */
@@ -1642,7 +1764,8 @@ page_media_host(
 
 		/* Triggers repaint promptly when script actions change visible controls state. */
 		if (request != BIND_MEDIA_STATE) {
-			if (media_overlay_moved(media))
+			moved = media_overlay_moved(media);
+			if (moved)
 				page->media_generation++;
 		}
 	}
@@ -4205,8 +4328,9 @@ media_bar_height(
 /*
  * Gives what the list draws over a video's picture or an audio's box of a
  * size (pixels): its controls, when the element has the controls attribute,
- * as rectangles in those pixels.  Called while the list is made (the page's
- * thread waits for it).  Returns the count of rectangles.
+ * as rectangles in those pixels and an optional ASCII label in *text.  Called
+ * while the list is made (the page's thread waits for it).  Returns the count
+ * of rectangles.
  */
 size_t
 page_media_overlay(
@@ -4214,8 +4338,10 @@ page_media_overlay(
 	const struct dom_element *element,
 	int width,
 	int height,
+	int dark,
 	struct layout_overlay_rect *rects,
-	size_t capacity)
+	size_t capacity,
+	struct layout_overlay_text *text)
 {
 	const struct page_media *media;
 	const struct vm_string *controls;
@@ -4229,6 +4355,10 @@ page_media_overlay(
 	int track_width;
 	int audio;
 
+	/* Clears any optional text output up front. */
+	if (text != NULL)
+		text->text[0] = '\0';
+
 	/* Requires a non-empty area and the controls attribute. */
 	if (width <= 0 || height <= 0)
 		return 0;
@@ -4239,8 +4369,10 @@ page_media_overlay(
 	/* Looks up the media record; audio renders disabled controls even before a record exists. */
 	media = media_find(context, element);
 	audio = media_is_audio(element);
-	if (audio)
-		return media_audio_overlay(media, width, height, rects, capacity);
+	if (audio) {
+		count = media_audio_overlay(media, width, height, dark, rects, capacity, text);
+		return count;
+	}
 	if (media == NULL)
 		return 0;
 
@@ -4290,7 +4422,7 @@ media_is_audio(
 	return 0;
 }
 
-/* Tells whether an <audio> record has a playable or startable source. */
+/* Tells whether a media record has a playable or startable source. */
 static int
 media_audio_usable(
 	const struct page_media *media)
@@ -4315,7 +4447,7 @@ media_audio_usable(
 	return 0;
 }
 
-/* Computes the <audio controls> pill and track regions in CSS pixels. */
+/* Computes the <audio controls> pill, time label, track, and volume regions in CSS pixels. */
 static void
 media_audio_geometry(
 	int width,
@@ -4326,6 +4458,7 @@ media_audio_geometry(
 	int track_end;
 
 	/* Caps the pill bar at 54 CSS pixels anchored to the bottom of the box. */
+	memset(layout, 0, sizeof(*layout));
 	bar_height = height;
 	if (bar_height > MEDIA_AUDIO_BAR_HEIGHT)
 		bar_height = MEDIA_AUDIO_BAR_HEIGHT;
@@ -4338,19 +4471,41 @@ media_audio_geometry(
 	if (layout->play_end > width)
 		layout->play_end = width;
 
-	/* Places the timeline track across the middle for normal and narrow widths. */
-	layout->track_x = 0;
-	layout->track_width = 0;
-	if (width >= 140) {
+	/* Places time label, timeline track, and volume toggle according to available width. */
+	if (width >= 240) {
+		layout->time_mode = 2;
+		layout->time_x = MEDIA_AUDIO_TIME_X;
+		layout->track_x = MEDIA_AUDIO_TRACK_X_FULL;
+		track_end = width - MEDIA_AUDIO_TRACK_RIGHT;
+		if (track_end > layout->track_x)
+			layout->track_width = track_end - layout->track_x;
+		layout->volume_shown = 1;
+	} else if (width >= 180) {
+		layout->time_mode = 1;
+		layout->time_x = MEDIA_AUDIO_TIME_X;
+		layout->track_x = MEDIA_AUDIO_TRACK_X_SHORT;
+		track_end = width - MEDIA_AUDIO_TRACK_RIGHT;
+		if (track_end > layout->track_x)
+			layout->track_width = track_end - layout->track_x;
+		layout->volume_shown = 1;
+	} else if (width >= 140) {
 		layout->track_x = MEDIA_AUDIO_PLAY_END;
 		track_end = width - MEDIA_AUDIO_TRACK_RIGHT;
 		if (track_end > layout->track_x)
 			layout->track_width = track_end - layout->track_x;
+		layout->volume_shown = 1;
 	} else if (width >= 70) {
 		layout->track_x = 58;
 		track_end = width - 50;
 		if (track_end > layout->track_x)
 			layout->track_width = track_end - layout->track_x;
+	}
+
+	/* Anchors the volume icon and its hit box relative to the right edge of the bar. */
+	if (layout->volume_shown) {
+		layout->volume_x = width - MEDIA_AUDIO_VOL_OFFSET;
+		layout->volume_hit_left = width - MEDIA_AUDIO_VOL_HIT_LEFT;
+		layout->volume_hit_right = width - MEDIA_AUDIO_VOL_HIT_RIGHT;
 	}
 }
 
@@ -4389,41 +4544,133 @@ media_audio_played(
 	return played;
 }
 
-/* Builds the overlay rectangles for an <audio controls> bar in unzoomed CSS pixels. */
+/* Converts a playback timestamp in seconds into a clamped non-negative whole second count. */
+static long
+media_audio_seconds(
+	double value)
+{
+	/* Treats NaN, infinity, and non-positive values as zero seconds. */
+	if (isnan(value) || isinf(value) || value <= 0.0)
+		return 0L;
+	if (value > 359999.0)
+		return 359999L;
+
+	/* Succeeded: reports whole elapsed seconds. */
+	return (long)floor(value);
+}
+
+/* Formats a non-negative whole second count as M:SS or H:MM:SS. */
+static void
+media_audio_format_time(
+	long seconds,
+	char *buffer,
+	size_t capacity)
+{
+	long hours;
+	long minutes;
+	long secs;
+
+	/* Splits total seconds into hours, minutes, and remaining seconds. */
+	if (seconds < 0L)
+		seconds = 0L;
+	hours = seconds / 3600L;
+	minutes = (seconds % 3600L) / 60L;
+	secs = seconds % 60L;
+	if (hours > 0L)
+		snprintf(buffer, capacity, "%ld:%02ld:%02ld", hours, minutes, secs);
+	else
+		snprintf(buffer, capacity, "%ld:%02ld", minutes, secs);
+}
+
+/* Adds the speaker icon rectangles (sound waves when unmuted, cross when muted) at (x, mid_y). */
+static size_t
+media_audio_volume_icon(
+	struct layout_overlay_rect *rects,
+	size_t count,
+	size_t capacity,
+	int x,
+	int mid_y,
+	int muted,
+	uint32_t color)
+{
+	/* Draws the speaker body and widening cone (5 rectangles, x..x+9). */
+	count = media_overlay_add(rects, count, capacity, x, mid_y - 3, 4, 6, color);
+	count = media_overlay_add(rects, count, capacity, x + 4, mid_y - 4, 1, 8, color);
+	count = media_overlay_add(rects, count, capacity, x + 5, mid_y - 5, 1, 10, color);
+	count = media_overlay_add(rects, count, capacity, x + 6, mid_y - 6, 1, 12, color);
+	count = media_overlay_add(rects, count, capacity, x + 7, mid_y - 7, 2, 14, color);
+
+	/* Draws either a small mute cross or two sound wave arcs to the right of the cone. */
+	if (muted) {
+		count = media_overlay_add(rects, count, capacity, x + 11, mid_y - 3, 2, 2, color);
+		count = media_overlay_add(rects, count, capacity, x + 11, mid_y + 1, 2, 2, color);
+		count = media_overlay_add(rects, count, capacity, x + 13, mid_y - 1, 2, 2, color);
+		count = media_overlay_add(rects, count, capacity, x + 15, mid_y - 3, 2, 2, color);
+		count = media_overlay_add(rects, count, capacity, x + 15, mid_y + 1, 2, 2, color);
+	} else {
+		count = media_overlay_add(rects, count, capacity, x + 11, mid_y - 3, 1, 6, color);
+		count = media_overlay_add(rects, count, capacity, x + 12, mid_y - 2, 1, 4, color);
+		count = media_overlay_add(rects, count, capacity, x + 14, mid_y - 5, 1, 10, color);
+		count = media_overlay_add(rects, count, capacity, x + 15, mid_y - 3, 1, 6, color);
+	}
+
+	/* Succeeded: reports the updated rectangle count. */
+	return count;
+}
+
+/* Builds the overlay rectangles and optional time label for an <audio controls> bar in unzoomed CSS pixels. */
 static size_t
 media_audio_overlay(
 	const struct page_media *media,
 	int width,
 	int height,
+	int dark,
 	struct layout_overlay_rect *rects,
-	size_t capacity)
+	size_t capacity,
+	struct layout_overlay_text *text)
 {
 	struct media_audio_layout layout;
+	char cur_buf[16];
+	char dur_buf[16];
 	uint32_t mark_color;
 	uint32_t track_color;
+	uint32_t played_color;
+	uint32_t text_color;
 	size_t count;
+	long cur_sec;
+	long dur_sec;
 	int usable;
 	int paused;
+	int muted;
 	int half;
 	int mark_x;
 	int row;
 	int distance;
 	int line;
 	int played;
+	int unbounded;
 
-	/* Computes shared pill and track layout. */
+	/* Computes shared pill, time, track, and volume layout. */
 	media_audio_geometry(width, height, &layout);
 	usable = media_audio_usable(media);
 	paused = 1;
 	if (media != NULL && !media->paused)
 		paused = 0;
+	muted = 0;
+	if (media != NULL && (media->muted || media->volume <= 0.0))
+		muted = 1;
 
-	/* Selects active or disabled light-theme colours. */
-	mark_color = MEDIA_AUDIO_MARK_OFF;
-	track_color = MEDIA_AUDIO_TRACK_OFF;
-	if (usable) {
-		mark_color = MEDIA_AUDIO_MARK;
-		track_color = MEDIA_AUDIO_TRACK;
+	/* Selects light or dark scheme colours for active and disabled states. */
+	if (dark) {
+		mark_color = usable ? MEDIA_AUDIO_MARK_DARK : MEDIA_AUDIO_MARK_DARK_OFF;
+		track_color = usable ? MEDIA_AUDIO_TRACK_DARK : MEDIA_AUDIO_TRACK_DARK_OFF;
+		played_color = MEDIA_AUDIO_PLAYED_DARK;
+		text_color = usable ? MEDIA_AUDIO_TEXT_DARK : MEDIA_AUDIO_TEXT_DARK_OFF;
+	} else {
+		mark_color = usable ? MEDIA_AUDIO_MARK : MEDIA_AUDIO_MARK_OFF;
+		track_color = usable ? MEDIA_AUDIO_TRACK : MEDIA_AUDIO_TRACK_OFF;
+		played_color = MEDIA_AUDIO_PLAYED;
+		text_color = usable ? MEDIA_AUDIO_TEXT : MEDIA_AUDIO_TEXT_OFF;
 	}
 
 	/* Draws the play triangle or two pause bars on the left of the bar. */
@@ -4452,13 +4699,44 @@ media_audio_overlay(
 		}
 	}
 
-	/* Draws the timeline track and played segment when the bar fits one. */
+	/* Draws the rounded timeline track and played segment when the bar fits one. */
 	if (layout.track_width > 0 && layout.bar_height >= 8) {
-		count = media_overlay_add(rects, count, capacity, layout.track_x, layout.mid_y - 2, layout.track_width, 4, track_color);
+		count = media_overlay_add_rounded(rects, count, capacity, layout.track_x, layout.mid_y - 2, layout.track_width, 4, track_color, MEDIA_AUDIO_TRACK_RADIUS);
 		if (usable) {
 			played = media_audio_played(media, layout.track_width);
-			count = media_overlay_add(rects, count, capacity, layout.track_x, layout.mid_y - 2, played, 4, MEDIA_AUDIO_PLAYED);
+			count = media_overlay_add_rounded(rects, count, capacity, layout.track_x, layout.mid_y - 2, played, 4, played_color, MEDIA_AUDIO_TRACK_RADIUS);
 		}
+	}
+
+	/* Draws the speaker/mute icon on the right when width and height permit. */
+	if (layout.volume_shown && layout.bar_height >= 16)
+		count = media_audio_volume_icon(rects, count, capacity, layout.volume_x, layout.mid_y, muted, mark_color);
+
+	/* Populates the optional time readout (current / duration, or current alone when narrow). */
+	if (text != NULL && layout.time_mode != 0 && layout.bar_height >= 16) {
+		cur_sec = 0L;
+		dur_sec = 0L;
+		unbounded = 0;
+		if (media != NULL) {
+			cur_sec = media_audio_seconds(media->current_time);
+			if (isinf(media->duration))
+				unbounded = 1;
+			else
+				dur_sec = media_audio_seconds(media->duration);
+		}
+		media_audio_format_time(cur_sec, cur_buf, sizeof(cur_buf));
+		if (layout.time_mode == 2 && !unbounded) {
+			media_audio_format_time(dur_sec, dur_buf, sizeof(dur_buf));
+			snprintf(text->text, sizeof(text->text), "%s / %s", cur_buf, dur_buf);
+		} else {
+			snprintf(text->text, sizeof(text->text), "%s", cur_buf);
+		}
+		text->x = layout.time_x;
+		text->y = layout.mid_y;
+		text->size = 14;
+		if (layout.bar_height < 36)
+			text->size = 12;
+		text->color = text_color;
 	}
 
 	/* Succeeded: reports the count of audio control rectangles. */
@@ -4544,7 +4822,7 @@ media_audio_click(
 		return 1;
 	}
 
-	/* Seeks when clicking on the timeline track; other regions do nothing. */
+	/* Seeks when clicking on the timeline track. */
 	if (layout.track_width > 0 &&
 	    at_x >= (double)layout.track_x &&
 	    at_x <= (double)(layout.track_x + layout.track_width)) {
@@ -4559,6 +4837,17 @@ media_audio_click(
 			if (moved)
 				page->media_generation++;
 		}
+		return 1;
+	}
+
+	/* Toggles mute when clicking the volume icon hit zone. */
+	if (layout.volume_shown &&
+	    at_x >= (double)layout.volume_hit_left &&
+	    at_x < (double)layout.volume_hit_right) {
+		media_element_mute(media, !media->muted);
+		moved = media_overlay_moved(media);
+		if (moved)
+			page->media_generation++;
 		return 1;
 	}
 
@@ -4627,6 +4916,28 @@ media_overlay_add(
 	int height,
 	uint32_t color)
 {
+	size_t next;
+
+	/* Appends a sharp rectangle with zero corner radius. */
+	next = media_overlay_add_rounded(rects, count, capacity, x, y, width, height, color, 0);
+
+	/* Succeeded: reports the updated rectangle count. */
+	return next;
+}
+
+/* Adds a rectangle with an optional corner radius (0: sharp) when non-empty and capacity remains. */
+static size_t
+media_overlay_add_rounded(
+	struct layout_overlay_rect *rects,
+	size_t count,
+	size_t capacity,
+	int x,
+	int y,
+	int width,
+	int height,
+	uint32_t color,
+	int radius)
+{
 	if (width <= 0 || height <= 0 || count >= capacity)
 		return count;
 	rects[count].x = x;
@@ -4634,6 +4945,7 @@ media_overlay_add(
 	rects[count].width = width;
 	rects[count].height = height;
 	rects[count].color = color;
+	rects[count].radius = radius;
 	return count + 1U;
 }
 
@@ -4661,8 +4973,9 @@ media_overlay_played(
 /*
  * Tells whether the controls the list draws over a video's picture or an
  * audio's box moved since the list was last asked to be made again for them:
- * shown or not, usable state, the sign, the size, or the part played (looked
- * at once a quarter of a second, and only when it is another width).
+ * shown or not, usable state, play/pause, mute, size, displayed seconds, or
+ * played progress (looked at once a quarter of a second, and only when the
+ * bar width or displayed time changes).
  */
 static int
 media_overlay_moved(
@@ -4670,9 +4983,12 @@ media_overlay_moved(
 {
 	struct media_audio_layout layout;
 	const struct vm_string *controls;
+	long time_sec;
+	long dur_sec;
 	int audio;
 	int shown;
 	int usable;
+	int muted;
 	int width;
 	int height;
 	int quarter;
@@ -4683,6 +4999,11 @@ media_overlay_moved(
 	audio = media_is_audio(media->element);
 
 	/* Computes current visible controls state for audio or video. */
+	muted = 0;
+	if (media->muted || media->volume <= 0.0)
+		muted = 1;
+	time_sec = 0L;
+	dur_sec = 0L;
 	if (audio) {
 		shown = 0;
 		if (controls != NULL)
@@ -4690,11 +5011,13 @@ media_overlay_moved(
 		if (!shown && !media->overlay_shown)
 			return 0;
 		usable = 0;
-		if (shown && media_audio_usable(media))
-			usable = 1;
+		if (shown)
+			usable = media_audio_usable(media);
 		(void)media_audio_box_size(media, &width, &height);
 		media_audio_geometry(width, height, &layout);
 		quarter = (int)(media->current_time * 4.0);
+		time_sec = media_audio_seconds(media->current_time);
+		dur_sec = media_audio_seconds(media->duration);
 		played = 0;
 		if (usable)
 			played = media_audio_played(media, layout.track_width);
@@ -4717,8 +5040,11 @@ media_overlay_moved(
 	if (shown == media->overlay_shown &&
 	    usable == media->overlay_usable &&
 	    media->paused == media->overlay_paused &&
+	    muted == media->overlay_muted &&
 	    width == media->overlay_width &&
 	    height == media->overlay_height &&
+	    time_sec == media->overlay_time_sec &&
+	    dur_sec == media->overlay_dur_sec &&
 	    (played == media->overlay_played || quarter == media->overlay_quarter))
 		return 0;
 
@@ -4726,10 +5052,13 @@ media_overlay_moved(
 	media->overlay_shown = shown;
 	media->overlay_usable = usable;
 	media->overlay_paused = media->paused;
+	media->overlay_muted = muted;
 	media->overlay_width = width;
 	media->overlay_height = height;
 	media->overlay_played = played;
 	media->overlay_quarter = quarter;
+	media->overlay_time_sec = time_sec;
+	media->overlay_dur_sec = dur_sec;
 
 	/* Succeeded: reports that the controls overlay must be rebuilt. */
 	return 1;

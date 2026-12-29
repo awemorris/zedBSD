@@ -167,14 +167,17 @@ struct page_media {
 	int local;
 	int answered;
 	int foreign;
-	/* The controls the page's list was last made again for (media_overlay_moved): shown, usable, paused, size, played, and quarter-second tick. */
+	/* The controls the page's list was last made again for (media_overlay_moved): shown, usable, paused, muted, size, played, quarter-second tick, and displayed time seconds. */
 	int overlay_shown;
 	int overlay_usable;
 	int overlay_paused;
+	int overlay_muted;
 	int overlay_width;
 	int overlay_height;
 	int overlay_played;
 	int overlay_quarter;
+	long overlay_time_sec;
+	long overlay_dur_sec;
 	struct media_range *range;
 	char *validator;
 	unsigned preload;

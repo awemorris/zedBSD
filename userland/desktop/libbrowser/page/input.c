@@ -4578,6 +4578,12 @@ input_focusable_kind(
 		return present;
 	}
 
+	/* An <audio> or <video> with controls is focusable in the sequential focus order. */
+	if (element->tag == DOM_TAG_AUDIO || element->tag == DOM_TAG_VIDEO) {
+		present = input_has_attribute(page, element, "controls", &attribute);
+		return present;
+	}
+
 	/* An iframe (page_focus_move goes into its document), and the summary that opens its details. */
 	if (element->tag == DOM_TAG_IFRAME)
 		return 1;
