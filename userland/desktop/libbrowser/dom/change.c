@@ -1248,10 +1248,12 @@ change_attribute_direct(
 	if (ns != DOM_NS_NONE || element->ns != DOM_NS_HTML)
 		return 1;
 
-	/* What only the style (and the scripts) can see, of any element. */
+	/* What only the style (and the scripts) can see, of any element except title on img and input. */
 	if (change_name_is(name, "class") || change_name_is(name, "style") || change_name_is(name, "id") ||
-	    change_name_is(name, "role") || change_name_is(name, "title") || change_name_is(name, "tabindex") ||
+	    change_name_is(name, "role") || change_name_is(name, "tabindex") ||
 	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
+		return 0;
+	if (change_name_is(name, "title") && element->tag != DOM_TAG_IMG && element->tag != DOM_TAG_INPUT)
 		return 0;
 
 	/* An image's sources: the page tells when the picture its box shows changes (above). */
