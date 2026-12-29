@@ -7,7 +7,7 @@
 
 /*
  * The browser's menu on the host: shell/menu.c's table, its queue and the
- * check of Full Screen, and shell/window.c's routing of what is chosen to
+ * check of Full Screen, the menu over the page, and shell/window.c's routing of what is chosen to
  * the menu's queue or the titlebar's (shell/titlebar.c), what the
  * location's field is given for a long URL, and how a text typed into it and
  * left there is kept for its tab (the words typed have a mark, which
@@ -28,6 +28,10 @@
 /* How many events one dispatch of the test hands over at most. */
 #define TEST_EVENTS	32U
 
+/* How many of the menu's actions, from SHELL_MENU_ACTION up, have their states kept, and what one never told holds. */
+#define TEST_ACTIONS	16U
+#define TEST_UNTOLD	0xffU
+
 /* A text typed into the location's field; its first word is the mark no line may hold. */
 #define TEST_TYPED	"zqsecret words"
 
@@ -46,6 +50,14 @@ static unsigned test_menu_calls;
 static unsigned test_state_calls;
 static uint32_t test_state_action;
 static unsigned test_state;
+static unsigned test_states[TEST_ACTIONS];
+
+/* The menu over the page as it was asked for last, and the error kl_window_popup_menu answers with. */
+static const struct kl_menu_entry *test_popup;
+static size_t test_popup_count;
+static int test_popup_x;
+static int test_popup_y;
+static int test_popup_error;
 
 /* The longest text the field takes (an older compositor's is shorter), the text it was given last, and what an editing ends with. */
 static size_t test_text_most = 8191U;
@@ -78,6 +90,9 @@ static void test_typed_queue(void);
 static void test_typed_tabs(void);
 static void test_composed(void);
 static void test_compose_event(const char *text);
+static void test_context(void);
+static void test_context_forget(void);
+static unsigned test_context_state(uint32_t item);
 
 int
 main(void)
@@ -92,6 +107,7 @@ main(void)
 	test_typed_field();
 	test_typed_queue();
 	test_typed_tabs();
+	test_context();
 
 	/* Succeeded or failed, as the last line. */
 	if (test_failures != 0U) {
@@ -100,6 +116,105 @@ main(void)
 	}
 	printf("PASS\n");
 	return 0;
+}
+
+/* The menu over the page: its rows and place, the edits that cannot be done greyed, and what is chosen queued. */
+static void
+test_context(void)
+{
+	static const char *const labels[] = { "Cut", "Copy", "Paste", "", "Select All" };
+	static const uint32_t actions[] = {
+		SHELL_MENU_CONTEXT_CUT,
+		SHELL_MENU_CONTEXT_COPY,
+		SHELL_MENU_CONTEXT_PASTE,
+		0U,
+		SHELL_MENU_CONTEXT_ALL
+	};
+	struct shell_window window;
+	struct shell_menu menu;
+	uint32_t action;
+	uint32_t item;
+	unsigned i;
+	int taken;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_menu_open(&menu, &window, 0);
+	test_check(error == 0, "menu opens");
+
+	/* With every edit possible: five rows at the point asked for. */
+	test_context_forget();
+	error = shell_menu_context(&menu, BROWSER_EDIT_COPY | BROWSER_EDIT_CUT | BROWSER_EDIT_PASTE | BROWSER_EDIT_SELECT_ALL, 30, 40);
+	test_check(error == 0, "context: shown");
+	test_check(test_popup_count == 5U, "context: five rows");
+	test_check(test_popup_x == 30 && test_popup_y == 40, "context: at the point");
+	for (i = 0U; i < 5U && test_popup_count == 5U; i++) {
+		test_check(strcmp(test_popup[i].label, labels[i]) == 0, "context: the rows in order");
+		action = actions[i] == 0U ? 0U : SHELL_MENU_ACTION + actions[i];
+		test_check(test_popup[i].action == action, "context: the row's action");
+		test_check(test_popup[i].parent == KL_MENU_ROOT, "context: a top-level row");
+		test_check(test_popup[i].type == (actions[i] == 0U ? KL_MENU_ITEM_SEPARATOR : KL_MENU_ITEM_NORMAL), "context: the row's kind");
+	}
+
+	/* And none of the four greyed. */
+	test_check(test_context_state(SHELL_MENU_CONTEXT_CUT) == 0U, "context: Cut enabled");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_COPY) == 0U, "context: Copy enabled");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_PASTE) == 0U, "context: Paste enabled");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_ALL) == 0U, "context: Select All enabled");
+
+	/* What cannot be done now is greyed, and the window menu's Copy and Paste are left alone. */
+	test_context_forget();
+	error = shell_menu_context(&menu, BROWSER_EDIT_COPY | BROWSER_EDIT_SELECT_ALL, 0, 0);
+	test_check(error == 0, "context: shown again");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_CUT) == KL_ACTION_DISABLED, "context: Cut greyed");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_COPY) == 0U, "context: Copy left enabled");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_PASTE) == KL_ACTION_DISABLED, "context: Paste greyed");
+	test_check(test_context_state(SHELL_MENU_CONTEXT_ALL) == 0U, "context: Select All left enabled");
+	test_check(test_context_state(SHELL_MENU_COPY) == TEST_UNTOLD, "context: the window menu's Copy not told");
+	test_check(test_context_state(SHELL_MENU_PASTE) == TEST_UNTOLD, "context: the window menu's Paste not told");
+
+	/* A compositor without context menus: its error comes back. */
+	test_popup_error = ENOTSUP;
+	error = shell_menu_context(&menu, 0U, 0, 0);
+	test_check(error == ENOTSUP, "context: none without the compositor's");
+	test_popup_error = 0;
+
+	/* What is chosen waits in the menu's queue. */
+	test_action(SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_COPY);
+	test_dispatch(&window);
+	item = 0U;
+	taken = shell_menu_take(&menu, &item);
+	test_check(taken == 1 && item == SHELL_MENU_CONTEXT_COPY, "context: the choice is queued");
+
+	shell_menu_close(&menu);
+}
+
+/* Forgets the states told and the menu over the page asked for. */
+static void
+test_context_forget(void)
+{
+	unsigned index;
+
+	for (index = 0U; index < TEST_ACTIONS; index++)
+		test_states[index] = TEST_UNTOLD;
+	test_popup = NULL;
+	test_popup_count = 0U;
+	test_popup_x = -1;
+	test_popup_y = -1;
+}
+
+/* The state one item of the menu was told last (TEST_UNTOLD: none). */
+static unsigned
+test_context_state(
+	uint32_t item)
+{
+	/* An item past those kept was never told. */
+	if (item >= TEST_ACTIONS)
+		return TEST_UNTOLD;
+
+	/* Succeeded: the state kept. */
+	return test_states[item];
 }
 
 /* A composed text longer than an input's is queued with the whole of it, which goes with the input or is freed when it is dropped. */
@@ -394,6 +509,36 @@ kl_window_set_action_state(
 	test_state_calls++;
 	test_state_action = action;
 	test_state = state;
+	if (action >= SHELL_MENU_ACTION && action - SHELL_MENU_ACTION < TEST_ACTIONS)
+		test_states[action - SHELL_MENU_ACTION] = state;
+	return 0;
+}
+
+int
+kl_window_popup_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count,
+	int x,
+	int y)
+{
+	(void)window;
+	if (test_popup_error != 0)
+		return test_popup_error;
+	test_popup = entries;
+	test_popup_count = count;
+	test_popup_x = x;
+	test_popup_y = y;
+	return 0;
+}
+
+int
+kl_window_accept_drops(
+	struct kl_window *window,
+	unsigned types)
+{
+	(void)window;
+	(void)types;
 	return 0;
 }
 
