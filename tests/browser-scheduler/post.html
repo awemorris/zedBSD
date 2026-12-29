@@ -1,0 +1,38 @@
+<!DOCTYPE html><div id=d></div><iframe id=fr></iframe><script>
+function show(v){return Array.isArray(v)?v.join():String(v)}
+const P=(n,v)=>console.log('TT '+n+' = '+show(v)),W=ms=>new Promise(r=>setTimeout(r,ms)),s=scheduler;
+const T=async(n,f)=>{let v;try{v=await f()}catch(e){v='REJECT '+(e&&e.name||typeof e)+': '+(e&&e.message!==undefined?e.message:e)}P(n,v)};
+let ord=[];const X=n=>()=>{ord.push(n)};
+const O=async(n,f)=>{ord=[];await f();await W(40);P(n,ord)};
+(async()=>{
+await T('basic',()=>s.postTask(()=>5));await T('noarg',()=>s.postTask());await T('nofn',()=>s.postTask(3));await T('badprio',()=>s.postTask(()=>1,{priority:'x'}));await T('neg delay',()=>s.postTask(()=>1,{delay:-1}));await T('args',()=>s.postTask(function(){return arguments.length+String(this===window)}));await T('throw',()=>s.postTask(()=>{throw new RangeError('z')}));await T('promise',()=>s.postTask(async()=>8));await T('aborted',()=>s.postTask(()=>1,{signal:AbortSignal.abort('w')}));await T('sig bad',()=>s.postTask(()=>1,{signal:{}}));
+await T('descriptor',()=>{const p=Object.getOwnPropertyDescriptor(window,'scheduler');return [Object.keys(p),p.get.name,p.set.name,p.enumerable,p.configurable,Scheduler.length,Scheduler.prototype.postTask.length]});
+await O('all kinds',async()=>{const Y=n=>()=>{ord.push(n);Promise.resolve().then(()=>ord.push(n+'m'))};setTimeout(Y('t0'));const mc=new MessageChannel();mc.port1.onmessage=Y('mc');mc.port2.postMessage(1);s.postTask(Y('bg1'),{priority:'background'});s.postTask(Y('uv1'));s.postTask(Y('ub1'),{priority:'user-blocking'});s.postTask(Y('bg2'),{priority:'background'});s.postTask(Y('uv2'));s.postTask(Y('ub2'),{priority:'user-blocking'})});
+await T('delay time',async()=>{const t=performance.now();await s.postTask(()=>1,{delay:30});return performance.now()-t>=29});
+await T('page clears timers',async()=>{const p=s.postTask(()=>'ran',{delay:20});for(let i=0;i<500;i++)clearTimeout(i);return p});
+await T('many',async()=>{const a=[];let n=0;for(let i=0;i<3000;i++)a.push(s.postTask(()=>({i,x:new Array(50).fill(i)}),{priority:['background','user-visible','user-blocking'][i%3]}).then(r=>{if(r.i===i&&r.x[49]===i)n++}));await Promise.all(a);return n});
+await T('frame between tasks',async()=>{let end=performance.now()+300,f=0,on=true;const r=()=>{f++;if(on)requestAnimationFrame(r)};requestAnimationFrame(r);await new Promise(done=>{const w=()=>{const t=performance.now();while(performance.now()-t<4);performance.now()<end?s.postTask(w,{priority:'user-blocking'}):done()};s.postTask(w,{priority:'user-blocking'})});on=false;return f>=3});
+await T('error reported once',async()=>{const l=[];onunhandledrejection=e=>{l.push(String(e.reason));e.preventDefault()};s.postTask(()=>{throw new Error('lost')});await W(40);onunhandledrejection=null;return l});
+await O('ub chain first',async()=>{s.postTask(X('uv1'));s.postTask(()=>{ord.push('ub1');s.postTask(X('ub2'),{priority:'user-blocking'})},{priority:'user-blocking'});s.postTask(X('uv2'))});
+await O('uv among timers',async()=>{setTimeout(X('t1'));s.postTask(X('uv1'));setTimeout(X('t2'));s.postTask(X('uv2'))});
+await O('bg after timers',async()=>{s.postTask(X('bg'),{priority:'background'});setTimeout(X('t1'));setTimeout(()=>{ord.push('t2');setTimeout(X('t3'))})});
+await O('delay order',async()=>{s.postTask(X('d20'),{delay:20});s.postTask(X('d10'),{delay:10});s.postTask(X('d10ub'),{delay:10,priority:'user-blocking'})});
+await T('abort before',async()=>{const c=new AbortController();const p=s.postTask(()=>{ord.push('ran');return 1},{signal:c.signal});c.abort(new RangeError('no'));return p});
+await T('abort inside',async()=>{const c=new AbortController();return s.postTask(async()=>{c.abort('in');return 'value'},{signal:c.signal})});
+await T('abort inside sync',async()=>{const c=new AbortController();return s.postTask(()=>{c.abort('in');return 'value'},{signal:c.signal})});
+await T('abort after',async()=>{const c=new AbortController();const p=s.postTask(()=>'value',{signal:c.signal});await p;c.abort();return p});
+await T('abort while async',async()=>{const c=new AbortController();const p=s.postTask(()=>W(20).then(()=>'late'),{signal:c.signal});setTimeout(()=>c.abort('mid'),5);return p});
+await T('abort delay ran',async()=>{ord=[];const c=new AbortController();const p=s.postTask(X('ran'),{signal:c.signal,delay:10});c.abort('x');await p.catch(()=>0);await W(30);return ord.length});
+await T('options null',()=>s.postTask(()=>1,null));await T('options number',()=>s.postTask(()=>1,3));
+await T('order of members',async()=>{const l=[];await s.postTask(()=>1,new Proxy({},{get(t,k){l.push(k)}}));return l});
+await T('delay nan',()=>s.postTask(()=>1,{delay:'x'}));await T('delay inf',()=>s.postTask(()=>1,{delay:Infinity}));await T('delay frac',()=>s.postTask(()=>1,{delay:1.7}));
+await T('delay big',()=>s.postTask(()=>1,{delay:2**53}));
+await T('signal null',()=>s.postTask(()=>1,{signal:null}));await T('priority null',()=>s.postTask(()=>1,{priority:null}));
+await T('receiver',()=>Scheduler.prototype.postTask.call({},()=>1));
+await T('same',()=>[s===window.scheduler,s instanceof Scheduler,String(s)]);
+await T('replace',()=>{const o=window.scheduler;window.scheduler=5;const r=window.scheduler;window.scheduler=o;return r});
+await T('new Scheduler',()=>new Scheduler());
+await T('thenable',()=>s.postTask(()=>({then(r){r('t')}})));
+await T('frame gone',async()=>{let q='pending';const w=fr.contentWindow,p=w.scheduler.postTask(()=>{q='ran'});p.then(()=>q='ok',e=>q='rej '+e);fr.remove();await W(30);return q});
+await T('frame gone post',async()=>{const f=document.createElement('iframe');d.append(f);const o=f.contentWindow.scheduler;f.remove();let q='pending';o.postTask(()=>1).then(()=>q='ok',e=>q='rej '+e.name+': '+e.message);await W(20);return q});
+console.log('TT DONE')})()</script>

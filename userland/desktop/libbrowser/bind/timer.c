@@ -18,6 +18,10 @@
  * The queue is a binary heap: a timer comes before the two after it
  * (places 2n + 1 and 2n + 2) by its due time, then by its sequence, so
  * the one to run next is found without a look at those that wait.
+ *
+ * The tasks of window.scheduler wait in a queue of their own, ordered by
+ * priority (scheduler.c); a round takes the first of each queue and runs
+ * the one whose turn it is.
  */
 
 #include "bind/internal.h"
@@ -78,6 +82,8 @@ static int timer_clear(struct vm_realm *realm, const vm_value *args, unsigned co
 static void timer_drop(struct bind_window *window, uint32_t id, int own, int animation);
 static int timer_frame_add(struct vm_realm *realm, const vm_value *args, unsigned count, int own, vm_value *result);
 static int timer_find_due(const struct bind_window *window, uint64_t limit, size_t *index);
+static int timer_task_first(const struct bind_window *window, const struct bind_task *task, int found, size_t index, uint64_t limit, int ran_other);
+static int timer_find_frame(const struct bind_window *window, uint64_t limit, size_t *index);
 static int timer_run(struct vm_cover cover, struct bind_window *window, const struct bind_timer *timer);
 static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
@@ -141,6 +147,13 @@ bind_next_timer(
 	/* The steps that follow a change of the viewport are due at once. */
 	found = 0;
 	if (bind_viewport_steps_pending(window)) {
+		*due = window->now;
+		found = 1;
+	}
+
+	/* A scheduled task that waits runs in the next round, also where the window is not seen. */
+	waits = bind_scheduler_waits(window);
+	if (waits) {
 		*due = window->now;
 		found = 1;
 	}
@@ -1559,19 +1572,27 @@ timer_run_due(
 	struct vm_cover cover,
 	struct bind_window *window)
 {
+	const struct bind_task *task;
 	struct bind_timer *queued;
 	struct bind_timer timer;
 	uint64_t limit;
+	uint64_t sequence;
+	uint32_t rank;
 	int64_t started;
 	void *unit;
 	size_t index;
 	int found;
+	int task_first;
+	int ran_other;
+	int waits;
+	int yield;
 	size_t mark;
 	int status;
 
-	/* Detached contexts cannot deliver callbacks, including newly queued timers. */
+	/* Detached contexts cannot deliver callbacks, including newly queued timers and tasks. */
 	if (window->detached) {
 		bind_timers_drop(window);
+		bind_scheduler_drop(window);
 		return 0;
 	}
 
@@ -1580,55 +1601,196 @@ timer_run_due(
 	vm_pin_local(window->realm->heap, &timer.arguments);
 	vm_pin_local(window->realm->heap, &timer.callback);
 
-	/* Only the timers made before this round run in it. */
+	/* Only the timers and the user-visible tasks made before this round run in it. */
 	limit = window->next_sequence;
 	started = wb_stats_now_us();
+	ran_other = 0;
+
+	/*
+	 * A task ahead of every timer would keep a due rendering update waiting for as long as such tasks are queued, so
+	 * that update goes first in the round: a page's frames are drawn between its tasks.
+	 */
+	found = 0;
+	task = bind_scheduler_first(window);
+	if (task != NULL && task->rank > BIND_TASK_RANK_VISIBLE)
+		found = timer_find_frame(window, limit, &index);
+	if (found) {
+		timer = *(const struct bind_timer *)wb_vector_at(&window->timers, index);
+		timer_remove(window, index);
+		ran_other = 1;
+		status = timer_run_frame(cover, window, limit, &timer);
+		if (status != 0)
+			return vm_pin_return(window->realm->heap, mark, status);
+	}
+
+	/* The round: the first of the timers and of the scheduled tasks, one unit of work at a time. */
 	for (;;) {
 		/* A worker that closed itself runs no more tasks. */
 		if (window->scope_closed)
 			break;
 
-		/* Chooses the next eligible timer from this round's original generation. */
+		/* The first due timer of this round's original generation, against the first scheduled task. */
 		found = timer_find_due(window, limit, &index);
-		if (!found)
-			break;
+		task = bind_scheduler_first(window);
+		task_first = 0;
+		if (task != NULL)
+			task_first = timer_task_first(window, task, found, index, limit, ran_other);
 
-		/* An interval stays for its next period (as the newest timer); a timeout goes. */
-		queued = wb_vector_at(&window->timers, index);
-		timer = *queued;
-		if (timer.repeat) {
-			queued->due = window->now + timer.interval;
-			queued->sequence = window->next_sequence;
-			window->next_sequence++;
-			timer_replace(window, index);
-		} else {
-			timer_remove(window, index);
-		}
-
-		/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
-		if (timer.animation) {
-			status = timer_run_frame(cover, window, limit, &timer);
+		/* The scheduled task, a unit of work of its own (a task of the event loop). */
+		if (task_first) {
+			rank = task->rank;
+			sequence = window->next_sequence;
+			unit = bind_unit_begin(window, 0);
+			status = bind_scheduler_run_covered(cover, window);
+			bind_unit_end(unit);
 			if (status != 0)
 				return vm_pin_return(window->realm->heap, mark, status);
-			continue;
+
+			/* A background task that queued something (a timer or a task) ends the round, so what it queued comes first. */
+			if (rank >= BIND_TASK_RANK_VISIBLE)
+				ran_other = 1;
+			else if (window->next_sequence != sequence)
+				break;
+		} else {
+			/* Nothing of this round is left. */
+			if (!found)
+				break;
+			ran_other = 1;
+
+			/* An interval stays for its next period (as the newest timer); a timeout goes. */
+			queued = wb_vector_at(&window->timers, index);
+			timer = *queued;
+			if (timer.repeat) {
+				queued->due = window->now + timer.interval;
+				queued->sequence = window->next_sequence;
+				window->next_sequence++;
+				timer_replace(window, index);
+			} else {
+				timer_remove(window, index);
+			}
+
+			/* An animation frame starts the rendering update (the timer was taken off the queue as the update's first). */
+			if (timer.animation) {
+				status = timer_run_frame(cover, window, limit, &timer);
+				if (status != 0)
+					return vm_pin_return(window->realm->heap, mark, status);
+				continue;
+			}
+
+			/* The callback, with its checkpoint: a unit of work of its own (a task of the event loop). */
+			unit = bind_unit_begin(window, 0);
+			status = timer_run(cover, window, &timer);
+			bind_unit_end(unit);
+			if (status != 0)
+				return vm_pin_return(window->realm->heap, mark, status);
 		}
 
-		/* The callback, with its checkpoint: a unit of work of its own (a task of the event loop). */
-		unit = bind_unit_begin(window, 0);
-		status = timer_run(cover, window, &timer);
-		bind_unit_end(unit);
-		if (status != 0)
-			return vm_pin_return(window->realm->heap, mark, status);
-
-		/* A round that ran long while an input or a frame waits ends here: the timers left, in their order, run in the next round. */
-		if (!timer.animation && window->host.yield != NULL && wb_stats_now_us() - started > TIMER_ROUND_BUDGET_US) {
-			if (window->host.yield(window->host.context))
+		/*
+		 * A round that ran long ends here when a task waits, or an input or a frame does: what is left, in its
+		 * order, runs in the next round.
+		 */
+		if (wb_stats_now_us() - started > TIMER_ROUND_BUDGET_US) {
+			waits = bind_scheduler_waits(window);
+			if (waits)
+				break;
+			yield = 0;
+			if (window->host.yield != NULL)
+				yield = window->host.yield(window->host.context);
+			if (yield)
 				break;
 		}
 	}
 
-	/* Succeeded: no timer made before the round is due. */
+	/* Succeeded: nothing of the round is due. */
 	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Whether the first scheduled task of the window runs now, ahead of the
+ * first due timer of the round (found, at index), rather than the timer.
+ */
+static int
+timer_task_first(
+	const struct bind_window *window,
+	const struct bind_task *task,
+	int found,
+	size_t index,
+	uint64_t limit,
+	int ran_other)
+{
+	const struct bind_timer *timer;
+
+	/* A continuation of a user-visible task and a user-blocking task run ahead of every timer, however new. */
+	if (task->rank > BIND_TASK_RANK_VISIBLE)
+		return 1;
+
+	/* A user-visible task shares the timers' order: made before the round, and before the first due timer. */
+	if (task->rank == BIND_TASK_RANK_VISIBLE) {
+		if (task->sequence >= limit)
+			return 0;
+		if (!found)
+			return 1;
+		timer = wb_vector_at(&window->timers, index);
+		if (task->due != timer->due)
+			return task->due < timer->due;
+		return task->sequence < timer->sequence;
+	}
+
+	/* A background task runs only in a round that has nothing else to run. */
+	if (found)
+		return 0;
+	if (ran_other)
+		return 0;
+
+	/* Succeeded: nothing else waits, so the background task's turn has come. */
+	return 1;
+}
+
+/*
+ * Finds the oldest due animation frame of the round that waits for no present: the start of a rendering update.
+ */
+static int
+timer_find_frame(
+	const struct bind_window *window,
+	uint64_t limit,
+	size_t *index)
+{
+	const struct bind_timer *timer;
+	const struct bind_timer *best;
+	double effective;
+	size_t walk;
+	int waits;
+	int before;
+
+	/* Each animation frame that could run now. */
+	best = NULL;
+	for (walk = 0; walk < window->timers.count; walk++) {
+		timer = wb_vector_at(&window->timers, walk);
+		if (!timer->animation || timer->sequence >= limit)
+			continue;
+		effective = timer_effective_due(window, timer);
+		if (effective > window->now)
+			continue;
+		waits = timer_waits_frame(window, timer);
+		if (waits)
+			continue;
+
+		/* The one that runs first of those found so far. */
+		if (best != NULL) {
+			before = timer_before(timer, best);
+			if (!before)
+				continue;
+		}
+		best = timer;
+		*index = walk;
+	}
+
+	/* None is due. */
+	if (best == NULL)
+		return 0;
+
+	/* Succeeded: an update is due. */
+	return 1;
 }
 
 /*
