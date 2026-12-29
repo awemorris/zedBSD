@@ -963,8 +963,8 @@ struct bind_worker_script {
  * (copied); it runs when there is room.  terminate ends one, whatever it
  * does, and one that never started; it never waits.  forget ends those of a
  * window that goes.  closing is the close() of the worker the window is in.
- * The url_* keep the Blobs of object URLs that other agents of the view may
- * name.  Each is called on the window's thread.
+ * The url_* keep copies of the Blobs of object URLs that other agents of the
+ * view may name.  Each is called on the window's thread.
  */
 struct bind_worker_calls {
 	int (*open)(void *context, struct bind_window *owner, uint64_t *worker, uint64_t *stay, uint64_t *move);
@@ -972,9 +972,12 @@ struct bind_worker_calls {
 	void (*terminate)(void *context, uint64_t worker);
 	void (*forget)(void *context, struct bind_window *owner);
 	void (*closing)(void *context);
+	/* Keeps a copy of a Blob's bytes and type for the URL that owner made of it.  EAGAIN: too much is kept already. */
 	int (*url_put)(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
-	void (*url_drop)(void *context, const char *url);
-	int (*url_get)(void *context, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+	/* Lets go of the copy a URL names, when it is of the origin of window. */
+	void (*url_drop)(void *context, struct bind_window *window, const char *url);
+	/* Appends the bytes and the type a URL names to the buffers (either may be NULL), when it is of the origin of window; ENOENT: none is. */
+	int (*url_get)(void *context, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
 };
 
 /*

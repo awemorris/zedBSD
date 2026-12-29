@@ -37,6 +37,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "base/base.h"
+#include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "net/net.h"
@@ -65,6 +66,10 @@
 
 /* How long the view's end waits at a time for a worker before asking it to end again (ms). */
 #define WORKER_END_WAIT		20U
+
+/* The least and the most bytes of Blobs a view keeps for object URLs named across threads (a share of memory in between). */
+#define WORKER_URL_BYTES_MIN	(256ULL << 20)
+#define WORKER_URL_BYTES_MAX	(4096ULL << 20)
 
 /* Where a worker is (under the frames' lock). */
 #define WORKER_OPEN		0	/* reserved: no thread yet */
@@ -111,6 +116,23 @@ struct worker_entry {
 	struct bind_tape tape;
 };
 
+/* The bytes and type of a Blob that object URLs of other threads name (one allocation).  refs is under the frames' lock. */
+struct worker_blob {
+	unsigned refs;
+	size_t length;
+	size_t type_length;
+	/* The bytes, then the type (no NUL). */
+	unsigned char data[];
+};
+
+/* An object URL of the table: its text, the number of the window that made it, that window's origin, and the Blob (one reference). */
+struct worker_url {
+	char *url;
+	uint64_t owner_number;
+	struct bind_origin origin;
+	struct worker_blob *blob;
+};
+
 /* The workers of a view. */
 struct view_workers {
 	struct wb_mutex *lock;
@@ -122,6 +144,10 @@ struct view_workers {
 	struct wb_vector list;
 	/* The view ends: none is reserved or started any more. */
 	int ending;
+	/* The object URLs other threads may name (struct worker_url), the sum of their Blobs' lengths (the frames' lock), and the most that sum may be. */
+	struct wb_vector urls;
+	size_t url_bytes;
+	size_t url_limit;
 };
 
 /* One worker.  The fields are its thread's, or under the lock their comment names. */
@@ -179,6 +205,19 @@ static int worker_calls_start(void *context, struct bind_window *owner, uint64_t
 static void worker_calls_terminate(void *context, uint64_t worker);
 static void worker_calls_forget(void *context, struct bind_window *owner);
 static void worker_calls_closing(void *context);
+static int workers_calls_url_put(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+static void workers_calls_url_drop(void *context, struct bind_window *window, const char *url);
+static int workers_calls_url_get(void *context, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static int worker_calls_url_put(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+static void worker_calls_url_drop(void *context, struct bind_window *window, const char *url);
+static int worker_calls_url_get(void *context, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static size_t workers_url_limit(void);
+static int workers_url_put(struct view_workers *workers, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+static void workers_url_drop(struct view_workers *workers, struct bind_window *window, const char *url);
+static int workers_url_get(struct view_workers *workers, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
+static struct worker_url *workers_url_find(struct view_workers *workers, struct bind_window *window, const char *url);
+static struct worker_blob *workers_url_remove(struct view_workers *workers, struct worker_url *entry);
+static struct worker_blob *worker_blob_unref(struct worker_blob *blob);
 static int workers_open(struct view_workers *workers, struct bind_window *owner, uint64_t *number, uint64_t *stay, uint64_t *move);
 static int workers_start(struct view_workers *workers, struct bind_window *owner, uint64_t number, const struct bind_worker_script *script);
 static int workers_start_thread(struct view_workers *workers, uint64_t number, struct worker_script *script, struct wb_buffer *ancestors);
@@ -233,9 +272,9 @@ const struct bind_worker_calls view_worker_window_calls = {
 	workers_calls_terminate,
 	workers_calls_forget,
 	NULL,
-	NULL,
-	NULL,
-	NULL
+	workers_calls_url_put,
+	workers_calls_url_drop,
+	workers_calls_url_get
 };
 
 /* How a window of a worker makes workers of its own, and closes itself. */
@@ -245,9 +284,9 @@ static const struct bind_worker_calls worker_own_calls = {
 	worker_calls_terminate,
 	worker_calls_forget,
 	worker_calls_closing,
-	NULL,
-	NULL,
-	NULL
+	worker_calls_url_put,
+	worker_calls_url_drop,
+	worker_calls_url_get
 };
 
 /* How a worker's window reaches windows of other agents: its message ports only (it has no parent, frame or navigation). */
@@ -294,6 +333,8 @@ view_workers_create(
 	made->ports = ports;
 	made->next_number = next_number;
 	wb_vector_init(&made->list, sizeof(struct view_worker *));
+	wb_vector_init(&made->urls, sizeof(struct worker_url));
+	made->url_limit = workers_url_limit();
 
 	/* Succeeded: no worker yet. */
 	*workers = made;
@@ -322,6 +363,11 @@ view_workers_destroy(
 	/* The view's end ended them already; one left ends here. */
 	view_workers_end(workers);
 	view_workers_join(workers);
+
+	/* The object URLs no window took back. */
+	while (workers->urls.count != 0)
+		free(workers_url_remove(workers, wb_vector_at(&workers->urls, workers->urls.count - 1U)));
+	wb_vector_release(&workers->urls);
 
 	/* The list and the record. */
 	wb_vector_release(&workers->list);
@@ -640,6 +686,322 @@ worker_calls_closing(
 	worker->self_closing = 1;
 }
 
+/* url_put of a window of the view's threads. */
+static int
+workers_calls_url_put(
+	void *context,
+	struct bind_window *owner,
+	const char *url,
+	const unsigned char *bytes,
+	size_t length,
+	const char *type)
+{
+	/* The view's table. */
+	return workers_url_put(context, owner, url, bytes, length, type);
+}
+
+/* url_drop of a window of the view's threads. */
+static void
+workers_calls_url_drop(
+	void *context,
+	struct bind_window *window,
+	const char *url)
+{
+	/* The view's table. */
+	workers_url_drop(context, window, url);
+}
+
+/* url_get of a window of the view's threads. */
+static int
+workers_calls_url_get(
+	void *context,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	/* The view's table. */
+	return workers_url_get(context, window, url, bytes, type);
+}
+
+/* url_put of a worker's window. */
+static int
+worker_calls_url_put(
+	void *context,
+	struct bind_window *owner,
+	const char *url,
+	const unsigned char *bytes,
+	size_t length,
+	const char *type)
+{
+	struct view_worker *worker;
+
+	/* The table of the view the worker is one of. */
+	worker = context;
+	return workers_url_put(worker->workers, owner, url, bytes, length, type);
+}
+
+/* url_drop of a worker's window. */
+static void
+worker_calls_url_drop(
+	void *context,
+	struct bind_window *window,
+	const char *url)
+{
+	struct view_worker *worker;
+
+	/* The table of the view the worker is one of. */
+	worker = context;
+	workers_url_drop(worker->workers, window, url);
+}
+
+/* url_get of a worker's window. */
+static int
+worker_calls_url_get(
+	void *context,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	struct view_worker *worker;
+
+	/* The table of the view the worker is one of. */
+	worker = context;
+	return workers_url_get(worker->workers, window, url, bytes, type);
+}
+
+/* The most bytes of Blobs a view keeps for object URLs: an eighth of memory, within bounds. */
+static size_t
+workers_url_limit(void)
+{
+#ifdef WORKER_TEST_URL_LIMIT
+	return WORKER_TEST_URL_LIMIT;
+#else
+	uint64_t memory;
+	uint64_t limit;
+	int error;
+
+	/* The least when the memory is not known. */
+	memory = 0;
+	error = wb_os_physical_memory(&memory);
+	if (error != 0)
+		memory = 0;
+	limit = memory / 8U;
+	if (limit < WORKER_URL_BYTES_MIN)
+		limit = WORKER_URL_BYTES_MIN;
+	if (limit > WORKER_URL_BYTES_MAX)
+		limit = WORKER_URL_BYTES_MAX;
+
+	/* A share of the address space of a 32-bit program. */
+	if (limit > SIZE_MAX / 4U)
+		limit = SIZE_MAX / 4U;
+	return (size_t)limit;
+#endif
+}
+
+/*
+ * Keeps a copy of a Blob's bytes and type under an object URL that owner made
+ * (on owner's thread).  Returns 0; EAGAIN when too much is kept already; or
+ * ENOMEM.
+ */
+static int
+workers_url_put(
+	struct view_workers *workers,
+	struct bind_window *owner,
+	const char *url,
+	const unsigned char *bytes,
+	size_t length,
+	const char *type)
+{
+	struct worker_url entry;
+	struct worker_blob *blob;
+	size_t type_length;
+	int fits;
+	int error;
+
+	/* What is known not to fit is not copied. */
+	wb_mutex_lock(workers->lock);
+	fits = length <= workers->url_limit && workers->url_bytes <= workers->url_limit - length;
+	wb_mutex_unlock(workers->lock);
+	if (!fits)
+		return EAGAIN;
+
+	/* The copy, made outside the lock. */
+	type_length = strlen(type);
+	if (length > SIZE_MAX - sizeof(*blob) - type_length)
+		return ENOMEM;
+	blob = malloc(sizeof(*blob) + length + type_length);
+	if (blob == NULL)
+		return ENOMEM;
+	blob->refs = 1;
+	blob->length = length;
+	blob->type_length = type_length;
+	if (length != 0)
+		memcpy(blob->data, bytes, length);
+	memcpy(blob->data + length, type, type_length);
+	memset(&entry, 0, sizeof(entry));
+	entry.url = strdup(url);
+	if (entry.url == NULL) {
+		free(blob);
+		return ENOMEM;
+	}
+	entry.owner_number = owner->number;
+	entry.origin = *bind_window_origin(owner);
+	entry.blob = blob;
+
+	/* Into the table, looked at again as others may have put theirs. */
+	error = 0;
+	wb_mutex_lock(workers->lock);
+
+	if (length > workers->url_limit || workers->url_bytes > workers->url_limit - length)
+		error = EAGAIN;
+	if (error == 0)
+		error = wb_vector_push(&workers->urls, &entry);
+	if (error == 0)
+		workers->url_bytes += length;
+
+	wb_mutex_unlock(workers->lock);
+	if (error != 0) {
+		free(entry.url);
+		free(blob);
+	}
+	return error;
+}
+
+/* Lets go of the copy a URL names, when it is of the origin of window. */
+static void
+workers_url_drop(
+	struct view_workers *workers,
+	struct bind_window *window,
+	const char *url)
+{
+	struct worker_url *entry;
+	struct worker_blob *freed;
+
+	/* Out of the table under the lock, freed outside it. */
+	freed = NULL;
+	wb_mutex_lock(workers->lock);
+
+	entry = workers_url_find(workers, window, url);
+	if (entry != NULL)
+		freed = workers_url_remove(workers, entry);
+
+	wb_mutex_unlock(workers->lock);
+	free(freed);
+}
+
+/*
+ * Appends the bytes and the type a URL names to the buffers (either may be
+ * NULL), when it is of the origin of window.  Returns 0; ENOENT when none is;
+ * or ENOMEM.
+ */
+static int
+workers_url_get(
+	struct view_workers *workers,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *type)
+{
+	struct worker_url *entry;
+	struct worker_blob *blob;
+	struct worker_blob *freed;
+	int error;
+
+	/* A reference keeps the Blob while it is copied outside the lock. */
+	blob = NULL;
+	wb_mutex_lock(workers->lock);
+
+	entry = workers_url_find(workers, window, url);
+	if (entry != NULL) {
+		blob = entry->blob;
+		blob->refs++;
+	}
+
+	wb_mutex_unlock(workers->lock);
+	if (blob == NULL)
+		return ENOENT;
+
+	/* The copies, which no other thread waits for. */
+	error = 0;
+	if (bytes != NULL && blob->length != 0)
+		error = wb_buffer_append(bytes, blob->data, blob->length);
+	if (error == 0 && type != NULL && blob->type_length != 0)
+		error = wb_buffer_append(type, blob->data + blob->length, blob->type_length);
+
+	/* The reference back; the last one frees. */
+	wb_mutex_lock(workers->lock);
+	freed = worker_blob_unref(blob);
+	wb_mutex_unlock(workers->lock);
+	free(freed);
+	return error;
+}
+
+/* Finds the entry of a URL that window's origin may name (the frames' lock held). */
+static struct worker_url *
+workers_url_find(
+	struct view_workers *workers,
+	struct bind_window *window,
+	const char *url)
+{
+	struct worker_url *entry;
+	const struct bind_origin *origin;
+	size_t index;
+	int differs;
+	int same;
+
+	origin = bind_window_origin(window);
+	for (index = 0; index < workers->urls.count; index++) {
+		entry = wb_vector_at(&workers->urls, index);
+		differs = strcmp(entry->url, url);
+		if (differs != 0)
+			continue;
+		same = bind_origin_same(origin, &entry->origin);
+		if (same)
+			return entry;
+	}
+
+	/* Succeeded: none is named. */
+	return NULL;
+}
+
+/*
+ * Takes an entry out of the table (the frames' lock held, or no other thread
+ * left), the last one taking its place.  Returns the Blob to free, or NULL
+ * when a copy of it is being read.
+ */
+static struct worker_blob *
+workers_url_remove(
+	struct view_workers *workers,
+	struct worker_url *entry)
+{
+	struct worker_url *last;
+	struct worker_blob *blob;
+
+	blob = entry->blob;
+	free(entry->url);
+	workers->url_bytes -= blob->length;
+	last = wb_vector_at(&workers->urls, workers->urls.count - 1U);
+	if (entry != last)
+		*entry = *last;
+	workers->urls.count--;
+	return worker_blob_unref(blob);
+}
+
+/* Lets go of a reference to a Blob (the frames' lock held): the Blob when it was the last, for the caller to free, else NULL. */
+static struct worker_blob *
+worker_blob_unref(
+	struct worker_blob *blob)
+{
+	blob->refs--;
+	if (blob->refs != 0)
+		return NULL;
+
+	/* Succeeded: no one reads it any more. */
+	return blob;
+}
+
 /* Reserves a worker of a window: its number and the ends of its pair. */
 static int
 workers_open(
@@ -844,6 +1206,7 @@ workers_forget(
 	const struct bind_window *owner)
 {
 	struct view_worker *worker;
+	struct worker_url *entry;
 	size_t index;
 
 	/* Under the lock. */
@@ -853,6 +1216,17 @@ workers_forget(
 		worker = *(struct view_worker **)wb_vector_at(&workers->list, index);
 		if (worker->owner_number == owner->number)
 			worker_ask_end(worker, WORKER_END_ASKED);
+	}
+
+	/* The object URLs the window made name nothing any more (the last entry takes the place of one removed). */
+	index = 0;
+	while (index < workers->urls.count) {
+		entry = wb_vector_at(&workers->urls, index);
+		if (entry->owner_number != owner->number) {
+			index++;
+			continue;
+		}
+		free(workers_url_remove(workers, entry));
 	}
 
 	wb_mutex_unlock(workers->lock);
