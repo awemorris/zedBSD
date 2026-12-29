@@ -2849,6 +2849,14 @@ view_pointer_button_run(
 		view->press_y = y;
 	}
 
+	/* A press closes an open select picker, and goes on to the page. */
+	if (pressed && view->page != NULL && page_picker_shown(view->page)) {
+		error = page_picker_close(view->page, 1);
+		if (error != 0)
+			return error;
+		view_changed(view);
+	}
+
 	/* The page gets mousedown or mouseup (there is nothing to press without a page). */
 	canceled = 0;
 	if (view->page != NULL) {
@@ -4014,6 +4022,14 @@ browser_view_key(
 	down = view_key_down_is(view, code);
 	if (down && !pressed)
 		view->down_code[0] = '\0';
+
+	/* An open select picker takes every key (it is drawn over the frames too), and the page hears nothing of them. */
+	if (view->page != NULL && page_picker_shown(view->page)) {
+		error = page_picker_key(view->page, key != NULL ? key : "", text, view_bind_modifiers(modifiers), pressed, &handled);
+		view_changed(view);
+		if (error != 0 || handled)
+			return error;
+	}
 
 	/* The frame of another agent that has the focus takes the keys, and the page hears nothing of them. */
 	if (frame != 0) {

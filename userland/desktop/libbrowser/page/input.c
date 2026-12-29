@@ -1493,6 +1493,10 @@ page_window_focus(
 	/* The view has the focus, or not, from now on. */
 	page->window_focused = focused;
 	page->focus_generation++;
+
+	/* An open select picker closes with the window's focus. */
+	if (!focused)
+		(void)page_picker_close(page, 0);
 	input_focus_states(page);
 
 	/* The document that has the page's focus hears of it (the frame of another agent an iframe shows hears of it itself). */
@@ -4591,6 +4595,10 @@ input_move_focus(
 		/* The focus stays where it was. */
 		return 0;
 	}
+
+	/* An open select picker closes when its select loses the focus. */
+	if (old != NULL && old == page->picker.owner)
+		(void)page_picker_close(page, 0);
 
 	/* The last press was elsewhere. */
 	page->press_fixed = 0;

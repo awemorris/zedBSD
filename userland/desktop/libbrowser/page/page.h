@@ -830,6 +830,70 @@ struct page_text_drag {
  */
 #define PAGE_TRACE_DEPTH	((LAYOUT_DEPTH_MAX + 1) * 32)
 
+/* The most rows a select's picker keeps, and the most it shows at once. */
+#define PAGE_PICKER_ROWS_MAX	10000
+#define PAGE_PICKER_SHOWN_MAX	20
+
+/* What a picker is open for. */
+#define PAGE_PICKER_SELECT	1
+
+/*
+ * One row of an open picker: an option or an optgroup's label.  element is not
+ * a root: it is read only while the document has not changed since the rows
+ * were made (page/picker.c checks, and makes them again otherwise).
+ */
+struct page_picker_row {
+	struct dom_element *element;
+	int group;		/* an optgroup's label */
+	int nested;		/* an option in an optgroup */
+	int choosable;		/* an option a person can choose */
+	int disabled;		/* an option that is shown greyed */
+};
+
+/*
+ * The picker of a select shown as a menu list (page/picker.c): the select it
+ * is open for (NULL: closed), its rows, the row shown highlighted, and the one
+ * the keys chose (a close that is not an acceptance keeps it); where the last
+ * page_paint placed it, in the page's document in layout units, and the rows
+ * it shows, which the painting draws.
+ */
+struct page_picker {
+	struct dom_element *owner;		/* traced; NULL: closed */
+	int kind;				/* PAGE_PICKER_SELECT */
+	struct dom_element *highlight;		/* traced; NULL: no row can be */
+	struct dom_element *pending;		/* traced; the keys' choice (the hover does not change it) */
+
+	/* The rows, and the document and its generation they were made from. */
+	struct page_picker_row *rows;
+	size_t row_count;
+	size_t row_room;
+	const struct dom_document *rows_document;
+	uint32_t rows_generation;
+	int rows_made;
+	int widest_known;			/* whether widest is measured (for widest_size) */
+	float widest_size;
+	layout_unit widest;
+
+	/* Where the last page_paint put it (placed: it did). */
+	int placed;
+	struct layout_rect anchor;		/* the select's border box */
+	int viewport_width;			/* the page's viewport when placed (another size closes it) */
+	int viewport_height;
+	layout_unit x, y, width, height;	/* the picker's border box */
+	layout_unit row, border, thumb;		/* thumb: the scroll thumb's width, 0 when every row shows */
+	long first, shown, total;		/* the first row shown, how many show, all rows */
+	uint32_t pin;
+	int rtl;
+	struct text_font plain;			/* the select's font, and the optgroup labels' bold one */
+	struct text_font bold;
+	float zoom;
+
+	/* The rows shown, and the text of each. */
+	struct paint_picker_row view[PAGE_PICKER_SHOWN_MAX];
+	struct layout_shown view_text[PAGE_PICKER_SHOWN_MAX];
+	long view_count;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1375,7 +1439,9 @@ struct page {
 	double list_scroll_due;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
-	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
+	/* The picker of a select shown as a menu list (page/picker.c). */
+	struct page_picker picker;
+	/* The type-ahead of a select (its picker's, or a closed one's): the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
 	double select_typed_at;
@@ -2054,6 +2120,17 @@ struct dom_element *page_select_step(struct page *page, struct dom_element *sele
 struct dom_element *page_select_skip(struct page *page, struct dom_element *select, struct dom_element *from, int direction, long rows);
 struct dom_element *page_select_typeahead(struct page *page, struct dom_element *select, struct dom_element *from, const char *text);
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_select_typed(struct page *page, const char *text, size_t *length, int *repeated);
+int page_select_label_begins(const struct dom_element *option, const uint16_t *typed, size_t length);
+
+/* The picker of a select shown as a menu list (picker.c). */
+int page_picker_shown(const struct page *page);
+int page_picker_open(struct page *page, struct dom_element *select);
+int page_picker_close(struct page *page, int commit);
+void page_picker_place(struct page *page);
+int page_picker_paint(struct page *page);
+int page_picker_key(struct page *page, const char *key, const char *text, unsigned modifiers, int pressed, int *taken);
+void page_picker_release(struct page *page);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);

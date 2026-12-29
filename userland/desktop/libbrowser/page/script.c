@@ -7992,12 +7992,16 @@ page_page_transition(
 	int not_hide;
 	int error;
 
+	/* A page that is put away or left closes its select's picker. */
+	not_hide = strcmp(type, "pagehide");
+	if (not_hide == 0)
+		(void)page_picker_close(page, 0);
+
 	/* A page without a window has no listeners. */
 	if (page->window == NULL)
 		return 0;
 
 	/* Only a page that is showing is hidden, and it is showing from its pageshow on. */
-	not_hide = strcmp(type, "pagehide");
 	if (not_hide == 0) {
 		if (!page->showing)
 			return 0;

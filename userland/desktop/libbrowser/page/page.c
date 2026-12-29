@@ -837,6 +837,9 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.owner);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.highlight);
+	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);
 
 	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
 	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
@@ -927,6 +930,9 @@ page_destroy(
 
 	/* The document a paste was for is no root of a heap that lasts. */
 	page_clipboard_drop(page);
+
+	/* An open select picker's table and text. */
+	page_picker_release(page);
 
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
@@ -3190,8 +3196,13 @@ page_set_scroll(
 	moved = x != page->scroll_x || y != page->scroll_y;
 	page->scroll_x = x;
 	page->scroll_y = y;
-	if (moved)
+	if (moved) {
 		(void)bind_note_scroll(&page->document->node, user);
+
+		/* An open select picker is placed again. */
+		if (page->picker.owner != NULL)
+			page->focus_generation++;
+	}
 
 	/* A person who scrolls before a reload put the old place back keeps the place they chose. */
 	if (moved && user)
@@ -7968,6 +7979,9 @@ page_paint(
 	if (!page->laid_out)
 		return EINVAL;
 
+	/* An open select picker takes its place from the layout, before the style thread is lent the page. */
+	page_picker_place(page);
+
 	/* Throws the old display list away. */
 	if (page->painted)
 		page_paint_drop(page);
@@ -9896,6 +9910,11 @@ page_paint_work(
 
 	/* The place of the scroller the person moved last, over everything. */
 	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
+	if (error != 0)
+		return error;
+
+	/* The picker of a select, over the page and all that is drawn on it. */
+	error = page_picker_paint(page);
 	if (error != 0)
 		return error;
 

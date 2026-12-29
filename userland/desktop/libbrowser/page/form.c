@@ -7602,9 +7602,67 @@ page_select_skip(
 	return (struct dom_element *)seen;
 }
 
-/* Tells whether the label of an option begins with the typed units: an ASCII letter in either case, any other unit the same. */
-static int
-form_label_begins(
+/*
+ * Adds the character a key typed to the text being typed at a select (a pause
+ * of a second starts it again), and reports what to look for: the first
+ * length units of page->select_typed, and repeated when it is one character
+ * typed over again (the options beginning with it then come in turn).
+ * Returns 0 when the text is not one printable character.
+ */
+int
+page_select_typed(
+	struct page *page,
+	const char *text,
+	size_t *length,
+	int *repeated)
+{
+	uint32_t code_point;
+	size_t capacity;
+	size_t index;
+
+	*length = 0;
+	*repeated = 0;
+
+	/* One printable character is typed (a control character is not text). */
+	if (text == NULL || text[0] == '\0')
+		return 0;
+	if (wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) == 0U || code_point < 0x20U || code_point == 0x7fU)
+		return 0;
+
+	/* A pause ends the text typed so far; the character joins it as UTF-16 units (what does not fit is dropped). */
+	capacity = sizeof(page->select_typed) / sizeof(page->select_typed[0]);
+	if (page->now - page->select_typed_at > 1000.0)
+		page->select_typed_length = 0;
+	if (code_point >= 0x10000U) {
+		if (page->select_typed_length + 2U <= capacity) {
+			page->select_typed[page->select_typed_length++] = (uint16_t)(0xd800U + ((code_point - 0x10000U) >> 10));
+			page->select_typed[page->select_typed_length++] = (uint16_t)(0xdc00U + ((code_point - 0x10000U) & 0x3ffU));
+		}
+	} else if (page->select_typed_length < capacity) {
+		page->select_typed[page->select_typed_length++] = (uint16_t)code_point;
+	}
+	page->select_typed_at = page->now;
+
+	/* The same character typed over again is one character of text, searched from the next option. */
+	*length = page->select_typed_length;
+	*repeated = *length > 0U;
+	for (index = 1; index < *length; index++) {
+		if (page->select_typed[index] != page->select_typed[0])
+			*repeated = 0;
+	}
+	if (*repeated)
+		*length = 1;
+
+	/* Succeeded: there is something to look for. */
+	return *length != 0U;
+}
+
+/*
+ * Tells whether the label of an option begins with the typed units: an ASCII
+ * letter in either case, any other unit the same.
+ */
+int
+page_select_label_begins(
 	const struct dom_element *option,
 	const uint16_t *typed,
 	size_t length)
@@ -7649,9 +7707,6 @@ page_select_typeahead(
 	const char *text)
 {
 	struct dom_node *row;
-	uint32_t code_point;
-	size_t capacity;
-	size_t index;
 	size_t count;
 	size_t start;
 	size_t number;
@@ -7659,37 +7714,11 @@ page_select_typeahead(
 	unsigned pass;
 	int nested;
 	int repeated;
+	int typed;
 
-	/* One printable character is typed (a control character is not text). */
-	if (text == NULL || text[0] == '\0')
-		return NULL;
-	if (wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) == 0U || code_point < 0x20U || code_point == 0x7fU)
-		return NULL;
-
-	/* A pause ends the text typed so far; the character joins it as UTF-16 units (what does not fit is dropped). */
-	capacity = sizeof(page->select_typed) / sizeof(page->select_typed[0]);
-	if (page->now - page->select_typed_at > 1000.0)
-		page->select_typed_length = 0;
-	if (code_point >= 0x10000U) {
-		if (page->select_typed_length + 2U <= capacity) {
-			page->select_typed[page->select_typed_length++] = (uint16_t)(0xd800U + ((code_point - 0x10000U) >> 10));
-			page->select_typed[page->select_typed_length++] = (uint16_t)(0xdc00U + ((code_point - 0x10000U) & 0x3ffU));
-		}
-	} else if (page->select_typed_length < capacity) {
-		page->select_typed[page->select_typed_length++] = (uint16_t)code_point;
-	}
-	page->select_typed_at = page->now;
-
-	/* The same character typed over again is one character of text, searched from the next option. */
-	length = page->select_typed_length;
-	repeated = length > 0U;
-	for (index = 1; index < length; index++) {
-		if (page->select_typed[index] != page->select_typed[0])
-			repeated = 0;
-	}
-	if (repeated)
-		length = 1;
-	if (length == 0U)
+	/* The text typed so far with this character. */
+	typed = page_select_typed(page, text, &length, &repeated);
+	if (!typed)
 		return NULL;
 
 	/* How many options can be chosen, and how many of them come before from. */
@@ -7715,7 +7744,7 @@ page_select_typeahead(
 			if (!page_option_choosable(page, row))
 				continue;
 			if (((pass == 0U && number >= start) || (pass == 1U && number < start)) &&
-			    form_label_begins((const struct dom_element *)row, page->select_typed, length))
+			    page_select_label_begins((const struct dom_element *)row, page->select_typed, length))
 				return (struct dom_element *)row;
 			number++;
 		}
@@ -7726,7 +7755,7 @@ page_select_typeahead(
 /*
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
- * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up do nothing here,
+ * person makes fires input and change.  Enter, Space (when it is not typing) and Alt with Down or Up open the picker,
  * and do not reach the page's scrolling or activation either.  A list box takes the keys that move its selection
  * (form_list_box_key).  *handled says the key was the select's.
  */
@@ -7759,11 +7788,11 @@ page_select_key(
 		return error;
 	}
 
-	/* Alt with Down or Up is the menu's opening (it does nothing yet); any other key with Ctrl, Alt or Meta is the program's. */
+	/* Alt with Down or Up opens the menu; any other key with Ctrl, Alt or Meta is the program's. */
 	if ((modifiers & BIND_MOD_ALT) != 0U && (modifiers & (BIND_MOD_CTRL | BIND_MOD_META)) == 0U &&
 	    (strcmp(key, "ArrowDown") == 0 || strcmp(key, "ArrowUp") == 0)) {
 		*handled = 1;
-		return 0;
+		return page_picker_open(page, select);
 	}
 	if ((modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) != 0U)
 		return 0;
@@ -7785,13 +7814,14 @@ page_select_key(
 	} else if (strcmp(key, "End") == 0) {
 		how = PAGE_SELECT_LAST;
 	} else if (strcmp(key, "Enter") == 0) {
+		/* Enter opens the menu (it does not submit the form). */
 		*handled = 1;
-		return 0;
+		return page_picker_open(page, select);
 	} else if (strcmp(key, " ") == 0) {
-		/* Space is a character of the text typed while one is being typed, and nothing otherwise (it must not scroll the page). */
+		/* Space is a character of the text typed while one is being typed, and opens the menu otherwise (it must not scroll the page). */
 		if (page->select_typed_length == 0U || page->now - page->select_typed_at > 1000.0) {
 			*handled = 1;
-			return 0;
+			return page_picker_open(page, select);
 		}
 		typing = 1;
 	} else if (text != NULL && text[0] != '\0' &&

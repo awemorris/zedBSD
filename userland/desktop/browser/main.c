@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]] [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--output=OUT.ppm] [--no-fullscreen] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -89,6 +89,9 @@
  * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A word press@X:Y
  * in the list presses and lets go of the mouse's button at that place of the
  * view instead, so that presses and keys can follow one another.
+ *
+ * --output=OUT.ppm (--run) draws the view as it is after the input, with the
+ * CPU, and writes it as a PPM file.
  */
 
 #include "browser-main.h"
@@ -281,6 +284,7 @@ static const struct main_dump_name main_dumps[] = {
 static int main_parse(int argc, char **argv, struct main_options *options);
 static int main_dump(const struct main_options *options);
 static int main_render(const struct main_options *options);
+static int main_write_view(const struct main_options *options, struct main_page *page);
 static int main_run_page(const struct main_options *options);
 static int main_rescale(struct main_page *page);
 static int main_keys(struct main_page *page, const char *list);
@@ -522,6 +526,44 @@ main_render(
 	return 0;
 }
 
+/* Draws a --run view with the CPU and writes it as a PPM file.  Reports 0, or 1 after saying why it failed. */
+static int
+main_write_view(
+	const struct main_options *options,
+	struct main_page *page)
+{
+	uint32_t *pixels;
+	unsigned width;
+	unsigned height;
+	int error;
+
+	/* The picture is the viewport's. */
+	width = options->shell.width;
+	height = options->shell.height;
+	pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
+	if (pixels == NULL) {
+		fprintf(stderr, "browser: cannot draw %s: %s\n", options->shell.start, wb_os_error_text(ENOMEM));
+		return 1;
+	}
+	error = browser_view_draw_pixels(page->view, pixels, width, height, (size_t)width * sizeof(uint32_t));
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot draw %s: %s\n", options->shell.start, wb_os_error_text(error));
+		free(pixels);
+		return 1;
+	}
+
+	/* Writes the picture. */
+	error = main_write_ppm(options->output, pixels, width, height);
+	free(pixels);
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot write %s: %s\n", options->output, wb_os_error_text(error));
+		return 1;
+	}
+
+	/* Succeeded: the picture is written. */
+	return 0;
+}
+
 /*
  * Shows a settled page at the scale --rescale gave: the view's size in device pixels changes with the scale, so that its size
  * in CSS pixels stays, and the page settles again for as long once more (its timers run on to twice the budget past the time it
@@ -621,6 +663,15 @@ main_run_page(
 	/* The keys --key named, each pressed and let go with the page settled after it. */
 	if (options->keys != NULL) {
 		status = main_keys(&page, options->keys);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
+
+	/* The view as the input left it, drawn into the file --output named. */
+	if (options->output != NULL) {
+		status = main_write_view(options, &page);
 		if (status != 0) {
 			main_close(&page);
 			return 1;
@@ -2342,7 +2393,7 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
 		"                        [--click=X,Y] [--wheel=X,Y,DY[,DY...]] [--drag=X,Y,DY[,DY...]]\n"
-		"                        [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--no-fullscreen] FILE\n"
+		"                        [--fling=X,Y,VY,DY[,DY...]] [--key=K[,K...]] [--output=OUT.ppm] [--no-fullscreen] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"
