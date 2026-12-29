@@ -48,7 +48,7 @@ static int ber_read_len(struct rdp_reader *r, size_t *out_len);
 static int ber_read_tlv(struct rdp_reader *r, uint8_t tag, const uint8_t **val, size_t *val_len);
 static int per_append_len(struct rdp_buf *buf, size_t len);
 static int per_read_len(struct rdp_reader *r, size_t *out_len);
-static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, int want_drdynvc);
+static int append_cs_core(struct rdp_buf *buf, uint32_t width, uint32_t height, int want_drdynvc, uint32_t selected_protocol);
 static int append_cs_security(struct rdp_buf *buf);
 static int append_cs_net(struct rdp_buf *buf, int want_drdynvc);
 static int parse_user_data_blocks(const uint8_t *data, size_t len, struct rdp_mcs_connect_info *info);
@@ -61,7 +61,8 @@ rdp_mcs_encode_connect_initial(
 	struct rdp_buf *out,
 	uint32_t width,
 	uint32_t height,
-	int want_drdynvc)
+	int want_drdynvc,
+	uint32_t selected_protocol)
 {
 	struct rdp_buf udata;
 	struct rdp_buf gcc;
@@ -76,7 +77,7 @@ rdp_mcs_encode_connect_initial(
 	rdp_buf_init(&body);
 
 	/* Builds the client GCC User Data blocks (Core, Security, Net). */
-	error = append_cs_core(&udata, width, height, want_drdynvc);
+	error = append_cs_core(&udata, width, height, want_drdynvc, selected_protocol);
 	if (error != RDP_OK)
 		goto fail;
 	error = append_cs_security(&udata);
@@ -270,7 +271,8 @@ rdp_mcs_decode_connect_initial(
 int
 rdp_mcs_encode_connect_response(
 	struct rdp_buf *out,
-	uint16_t channel_count)
+	uint16_t channel_count,
+	uint32_t client_requested_protocols)
 {
 	struct rdp_buf udata;
 	struct rdp_buf gcc;
@@ -283,7 +285,7 @@ rdp_mcs_encode_connect_response(
 	rdp_buf_init(&gcc);
 	rdp_buf_init(&body);
 
-	/* Appends SC_CORE (0x0C01, length 12). */
+	/* Appends SC_CORE (0x0C01, length 12) echoing clientRequestedProtocols. */
 	error = rdp_buf_append_u16_le(&udata, UDATA_SC_CORE);
 	if (error != RDP_OK)
 		goto fail;
@@ -293,7 +295,7 @@ rdp_mcs_encode_connect_response(
 	error = rdp_buf_append_u32_le(&udata, 0x00080004U);
 	if (error != RDP_OK)
 		goto fail;
-	error = rdp_buf_append_u32_le(&udata, RDP_NEG_PROTO_SSL);
+	error = rdp_buf_append_u32_le(&udata, client_requested_protocols);
 	if (error != RDP_OK)
 		goto fail;
 
@@ -1116,7 +1118,8 @@ append_cs_core(
 	struct rdp_buf *buf,
 	uint32_t width,
 	uint32_t height,
-	int want_drdynvc)
+	int want_drdynvc,
+	uint32_t selected_protocol)
 {
 	uint16_t early_caps;
 	uint8_t cname[32];
@@ -1200,7 +1203,7 @@ append_cs_core(
 	error = rdp_buf_append_u8(buf, 0U);
 	if (error != RDP_OK)
 		return error;
-	return rdp_buf_append_u32_le(buf, RDP_NEG_PROTO_SSL);
+	return rdp_buf_append_u32_le(buf, selected_protocol);
 }
 
 /* Appends the Client Security Data (TS_UD_CS_SEC) block. */
@@ -1318,6 +1321,15 @@ parse_user_data_blocks(
 					    RDP_MCS_DRDYNVC_CHANNEL + i);
 				}
 			}
+		} else if (btype == UDATA_SC_CORE && blen >= 12U) {
+			/* Optional clientRequestedProtocols field at offset 8 of SC_CORE (MS-RDPBCGR 2.2.1.4.2). */
+			error = rdp_skip_bytes(&br, 4U);
+			if (error != RDP_OK)
+				return error;
+			error = rdp_read_u32_le(&br, &info->client_requested_protocols);
+			if (error != RDP_OK)
+				return error;
+			info->has_client_requested_protocols = 1;
 		} else if (btype == UDATA_SC_NET && blen >= 8U) {
 			error = rdp_read_u16_le(&br, &io_ch);
 			if (error != RDP_OK)

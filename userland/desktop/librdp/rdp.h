@@ -179,6 +179,9 @@ struct rdp_client_config {
 	const char *user_name;
 	const char *password;
 	const char *client_name;
+	uint32_t security;
+	const char *server_name;	/* for the name of the service in the sign-in; NULL is empty */
+	uint32_t keyboard_layout;	/* 0 is 0x409 */
 };
 
 /*
@@ -200,12 +203,20 @@ struct rdp_client *rdp_client_create(const struct rdp_callbacks *cb,
 void rdp_client_destroy(struct rdp_client *client);
 int rdp_client_connect(struct rdp_client *client,
 		       const struct rdp_client_config *cfg);
+/* The server's certificate's public key, given before rdp_client_tls_established when NLA may be chosen. */
+int rdp_client_set_server_key(struct rdp_client *client,
+			      const uint8_t *certificate, size_t len);
 int rdp_client_tls_established(struct rdp_client *client);
 int rdp_client_feed(struct rdp_client *client, const uint8_t *data,
 		    size_t len);
 int rdp_client_needs_tls(const struct rdp_client *client);
 int rdp_client_is_connected(const struct rdp_client *client);
 int rdp_client_refusal(const struct rdp_client *client, uint32_t *code);
+/* The protocol the server chose, valid from on_tls_required on. */
+uint32_t rdp_client_selected_protocol(const struct rdp_client *client);
+/* The first failure that this side found. */
+void rdp_client_failure(const struct rdp_client *client,
+			struct rdp_failure *failure);
 int rdp_client_credentials_sent(const struct rdp_client *client);
 int rdp_client_disconnect(struct rdp_client *client);
 

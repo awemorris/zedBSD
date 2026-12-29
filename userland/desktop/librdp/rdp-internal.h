@@ -153,6 +153,8 @@ struct rdp_mcs_connect_info {
 	uint16_t io_channel;
 	uint16_t drdynvc_channel;
 	int has_drdynvc;
+	int has_client_requested_protocols;
+	uint32_t client_requested_protocols;
 };
 
 /*
@@ -226,6 +228,8 @@ enum rdp_client_state {
 	RDP_CLI_INIT = 0,
 	RDP_CLI_WAIT_X224_CC,
 	RDP_CLI_WAIT_TLS,
+	RDP_CLI_NLA,
+	RDP_CLI_NLA_RESULT,
 	RDP_CLI_WAIT_MCS_CONNECT_RSP,
 	RDP_CLI_WAIT_ATTACH_CONFIRM,
 	RDP_CLI_WAIT_JOIN_IO,
@@ -333,11 +337,13 @@ int rdp_x224_decode(const uint8_t *tpdu, size_t tpdu_len,
 
 /* MCS T.125 and GCC codec (mcs.c). */
 int rdp_mcs_encode_connect_initial(struct rdp_buf *out, uint32_t width,
-				   uint32_t height, int want_drdynvc);
+				   uint32_t height, int want_drdynvc,
+				   uint32_t selected_protocol);
 int rdp_mcs_decode_connect_initial(const uint8_t *data, size_t len,
 				   struct rdp_mcs_connect_info *info);
 int rdp_mcs_encode_connect_response(struct rdp_buf *out,
-				    uint16_t channel_count);
+				    uint16_t channel_count,
+				    uint32_t client_requested_protocols);
 int rdp_mcs_decode_connect_response(const uint8_t *data, size_t len,
 				    struct rdp_mcs_connect_info *info);
 int rdp_mcs_encode_erect_domain(struct rdp_buf *out);

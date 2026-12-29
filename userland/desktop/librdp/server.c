@@ -41,6 +41,7 @@ struct rdp_server {
 	int has_drdynvc;
 	int use_credssp;
 	int credssp_authed;
+	uint32_t client_requested_protocols;
 	struct rdp_credssp credssp;
 	uint8_t *tls_pubkey;
 	size_t tls_pubkey_len;
@@ -749,6 +750,7 @@ handle_tpkt_packet(
 		uint32_t selected = 0U;
 		if (neg.tpdu_code != 0xE0U)
 			return RDP_ERR_UNSUPPORTED;
+		s->client_requested_protocols = neg.protocols;
 		if ((neg.protocols & RDP_NEG_PROTO_HYBRID) != 0U &&
 		    s->tls_pubkey != NULL && s->cb.on_ntlm_lookup != NULL) {
 			selected = RDP_NEG_PROTO_HYBRID;
@@ -806,7 +808,8 @@ handle_mcs_pdu(
 		}
 		rdp_buf_init(&out);
 		error = rdp_mcs_encode_connect_response(
-			&out, (uint16_t)ci.channel_count);
+			&out, (uint16_t)ci.channel_count,
+			s->client_requested_protocols);
 		if (error == RDP_OK) {
 			s->state = RDP_SRV_WAIT_ERECT_DOMAIN;
 			error = send_mcs_dt(s, &out);
