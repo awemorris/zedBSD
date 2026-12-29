@@ -300,6 +300,8 @@ input_value_get(
 		wb_units_release(&units);
 		if (status != 0)
 			return status;
+
+		/* Succeeded: the chosen file's value is given. */
 		return 0;
 	}
 
@@ -393,6 +395,8 @@ input_value_set(
 		status = dom_input_set_files(element, NULL, 0U, NULL, 0U);
 		if (status != 0)
 			return status;
+
+		/* Succeeded: no file is chosen. */
 		return 0;
 	}
 

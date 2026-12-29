@@ -6761,7 +6761,11 @@ prelude_set_input_files(
 	/* The input keeps it. */
 	status = dom_input_set_files((struct dom_element *)node, files, (size_t)number, name.data, name.length);
 	wb_units_release(&name);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the input holds the files. */
+	return 0;
 }
 
 /* showValidation(element, message): asks the host of the element's window to show why the control is invalid. */

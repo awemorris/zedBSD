@@ -1324,6 +1324,7 @@ dom_input_set_files(
 	int now;
 	int type;
 	int same;
+	int differs;
 	int error;
 
 	/* Only an HTML input of the file type holds files. */
@@ -1355,9 +1356,11 @@ dom_input_set_files(
 	/* What the input shows is the number of files and the first one's name. */
 	same = 0;
 	if (control->file_count == count && control->file_name.length == copy.length) {
-		same = 1;
+		differs = 0;
 		if (copy.length != 0)
-			same = memcmp(control->file_name.data, copy.data, copy.length * sizeof(uint16_t)) == 0;
+			differs = memcmp(control->file_name.data, copy.data, copy.length * sizeof(uint16_t));
+		if (differs == 0)
+			same = 1;
 	}
 
 	/* Publishes the list, its count and the first name. */
