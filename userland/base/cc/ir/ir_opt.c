@@ -362,7 +362,9 @@ static const struct {
 	{ "loop-test", IR_PASS_LOOP_TEST },
 	{ "schedule", IR_PASS_SCHEDULE },
 	{ "place-order", IR_PASS_PLACE_ORDER },
-	{ "test-branch", IR_PASS_TEST_BRANCH }
+	{ "test-branch", IR_PASS_TEST_BRANCH },
+	{ "rotate", IR_PASS_ROTATE },
+	{ "wide-mul", IR_PASS_WIDE_MUL }
 };
 
 /*
@@ -382,7 +384,7 @@ ir_passes_for(
 		return 0;
 
 	/* The passes both -O2 and -Os run. */
-	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER | IR_PASS_TEST_BRANCH;
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD | IR_PASS_SCHEDULE | IR_PASS_PLACE_ORDER | IR_PASS_TEST_BRANCH | IR_PASS_ROTATE | IR_PASS_WIDE_MUL;
 
 	/* A copy of a loop's test makes the code larger, so only -O2 runs it. */
 	if (size == 0)
@@ -428,6 +430,7 @@ ir_opt_run(
 	uint32_t symbol_count;
 	uint32_t symbol_number;
 	unsigned divide_changes;
+	unsigned rotate_changes;
 	unsigned cleanup_changes;
 	unsigned cleanup_round;
 	unsigned copied_tests;
@@ -467,6 +470,20 @@ ir_opt_run(
 			divide_changes = ir_divide_function(module, symbol->func);
 			if (divide_changes != 0) {
 				/* Collapses shared quotient chains (such as x / d alongside x % d). */
+				for (cleanup_round = 0; cleanup_round < 8U; cleanup_round++) {
+					cleanup_changes = ir_opt_cse(symbol->func);
+					cleanup_changes += ir_opt_copy_propagate(symbol->func);
+					cleanup_changes += ir_opt_dead_code(symbol->func);
+					if (cleanup_changes == 0)
+						break;
+				}
+			}
+		}
+
+		/* Rewrites shift-and-or rotation idioms into IR_ROTL and drops now-unused count instructions. */
+		if ((symbol->func->passes & IR_PASS_ROTATE) != 0) {
+			rotate_changes = ir_find_rotates(module, symbol->func);
+			if (rotate_changes != 0) {
 				for (cleanup_round = 0; cleanup_round < 8U; cleanup_round++) {
 					cleanup_changes = ir_opt_cse(symbol->func);
 					cleanup_changes += ir_opt_copy_propagate(symbol->func);
@@ -1757,6 +1774,7 @@ position_allows(
 	case IR_ASHR:
 	case IR_MULHU:
 	case IR_MULHS:
+	case IR_ROTL:
 	case IR_ICMP:
 		return index < 2;
 
@@ -2272,6 +2290,7 @@ inst_has_side_effect(
 	case IR_NOT:
 	case IR_MULHU:
 	case IR_MULHS:
+	case IR_ROTL:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:
@@ -3038,7 +3057,9 @@ int_binary_value(
 	enum zc_int_status status;
 	uint64_t minimum;
 	uint64_t result;
+	uint64_t mask;
 	unsigned width;
+	unsigned shift;
 	int is_signed;
 	int divides;
 
@@ -3053,6 +3074,23 @@ int_binary_value(
 
 		result = ir_mulh64(left, right, is_signed);
 		*value = result;
+		return 1;
+	}
+
+	/* Rotates a 32-bit or 64-bit value left by (right mod width) bits; never traps. */
+	if (op == IR_ROTL) {
+		if (type != IR_I32 && type != IR_I64)
+			return 0;
+
+		width = type_width(type);
+		shift = (unsigned)(right & (uint64_t)(width - 1U));
+		mask = (width == 64U) ? ~(uint64_t)0 : (((uint64_t)1 << width) - 1U);
+		left &= mask;
+		if (shift == 0U)
+			*value = left;
+		else
+			*value = ((left << shift) | (left >> (width - shift))) & mask;
+
 		return 1;
 	}
 
@@ -3277,6 +3315,7 @@ fold_inst(
 	case IR_ASHR:
 	case IR_MULHU:
 	case IR_MULHS:
+	case IR_ROTL:
 		have_left = operand_constant(&inst->a[0], inst->type, known, is_known, &left);
 		have_right = operand_constant(&inst->a[1], inst->type, known, is_known, &right);
 		if (!have_left || !have_right)

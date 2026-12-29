@@ -68,7 +68,7 @@ static const char *const op_names[] = {
 	"copy", "const", "slotaddr", "globaladdr",
 	"add", "sub", "mul", "sdiv", "udiv", "srem", "urem",
 	"and", "or", "xor", "shl", "lshr", "ashr", "neg", "not",
-	"mulhu", "mulhs",
+	"mulhu", "mulhs", "rotl",
 	"fadd", "fsub", "fmul", "fdiv", "fneg",
 	"icmp", "fcmp",
 	"sext", "zext", "trunc",
@@ -1155,6 +1155,7 @@ ir_inst_is_pure(
 	case IR_NOT:
 	case IR_MULHU:
 	case IR_MULHS:
+	case IR_ROTL:
 	case IR_FADD:
 	case IR_FSUB:
 	case IR_FMUL:

@@ -632,6 +632,7 @@ test_frame_roundtrip(void)
 	ir_module_init(&module, &zc_target_x86_64, &diag);
 	parsed = ir_parse(bad_program, strlen(bad_program), "sample.ir", &module);
 	CHECK_I64(parsed, -1);
+
 	ir_module_free(&module);
 	fclose(log);
 }
@@ -2010,6 +2011,7 @@ test_param_gaps(void)
 	}
 
 	zc_buf_free(&gap);
+
 	ir_module_free(&module);
 	fclose(log);
 }
@@ -2210,6 +2212,33 @@ test_const_bits(void)
 			CHECK_MEM(printed.data, text, printed.length);
 
 		zc_buf_free(&printed);
+	}
+
+	/* Checks round-trip of rotl.i32 and rotl.i64. */
+	{
+		static const char rotl_text[] =
+		    "func $r global (i32 v1, i64 v2) -> i64 {\n"
+		    "b0:\n"
+		    "  v3 = rotl.i32 v1, 7\n"
+		    "  v4 = zext.i64.i32 v3\n"
+		    "  v5 = rotl.i64 v2, v4\n"
+		    "  ret v5\n"
+		    "}\n";
+		struct ir_module rotl_mod;
+		struct zc_buf rotl_out;
+
+		ir_module_init(&rotl_mod, &zc_target_x86_64, &diag);
+		status = ir_parse(rotl_text, sizeof(rotl_text) - 1, "rotl.ir", &rotl_mod);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			print_module(&rotl_mod, &rotl_out);
+			CHECK_U64(rotl_out.length, sizeof(rotl_text) - 1);
+			if (rotl_out.length == sizeof(rotl_text) - 1)
+				CHECK_MEM(rotl_out.data, rotl_text, rotl_out.length);
+
+			zc_buf_free(&rotl_out);
+		}
+		ir_module_free(&rotl_mod);
 	}
 
 	ir_module_free(&module);

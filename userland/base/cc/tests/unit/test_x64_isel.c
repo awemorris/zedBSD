@@ -47,7 +47,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS", "FUCOMIP", "FPOP",
 	"FNSTCW", "FLDCW",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_ADD", "LOCK_AND", "LOCK_OR", "LOCK_XOR",
-	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2", "MUL1", "IMUL1"
+	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2", "MUL1", "IMUL1", "ROL"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3592,7 +3592,8 @@ static const struct info_row info_rows[] = {
 	{ X64_FS_BASE, CG_DEF, 0, 0, 0, 0, 0, 0, 0 },
 	{ X64_UD2, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ X64_MUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 },
-	{ X64_IMUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 }
+	{ X64_IMUL1, CG_USE | CG_DEF, CG_DEF, CG_USE, X64_RAX, X64_RDX, 0, 0, 0 },
+	{ X64_ROL, CG_USE | CG_DEF, CG_USE, 0, 0, X64_RCX, 0, 0, 0 }
 };
 
 /* Counts the registers of a CG_REG_NONE-terminated list; a NULL list is empty. */
@@ -5962,6 +5963,42 @@ main(void)
 	test_lower_load_extend_fusion();
 	test_lower_address_mem_form();
 	test_lower_fold_load();
+	/* Prints the summary line the test runner reads. */
+	{
+		static const char *const rotl_ir[] = {
+			"func $rot global (i32 v1, i32 v2, i64 v3) -> i64 {",
+			"b0:",
+			"  v4 = rotl.i32 v1, 7",
+			"  v5 = rotl.i32 v4, v2",
+			"  v6 = zext.i64.i32 v5",
+			"  v7 = rotl.i64 v3, 25",
+			"  v8 = add.i64 v6, v7",
+			"  ret v8",
+			"}",
+			NULL
+		};
+		static const char *const rotl_expected[] = {
+			"0: MOV v0.4, %rdi.4",
+			"0: MOV v1.4, %rsi.4",
+			"0: MOV v2.8, %rdx.8",
+			"0: JMP b1",
+			"1: MOV v3.8, v0.8",
+			"1: ROL v3.4, $7",
+			"1: MOV %rcx.8, v1.8",
+			"1: MOV v4.8, v3.8",
+			"1: ROL v4.4, %rcx.1",
+			"1: ZEXT32 v5.4, v4.4",
+			"1: MOV v6.8, v2.8",
+			"1: ROL v6.8, $25",
+			"1: MOV v7.8, v5.8",
+			"1: ADD v7.8, v6.8",
+			"1: MOV %rax.8, v7.8",
+			"1: RET mask=1",
+			NULL
+		};
+
+		expect_function("rotate left", rotl_ir, "rot", -1, rotl_expected);
+	}
 	test_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */
