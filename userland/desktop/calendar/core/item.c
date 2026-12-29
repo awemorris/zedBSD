@@ -1,0 +1,1031 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Reads and writes the items of accounts' events (item.h).
+ *
+ * A time is a clock in a zone.  In a zone known here the moment is counted
+ * from the clock again; in a zone nobody knows the told moment holds.  Every
+ * field is checked while it is read, and what could not be read back is not
+ * written.
+ */
+
+#include "userland/desktop/calendar/core/item.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include "userland/desktop/calendar/core/record.h"
+#include "userland/desktop/libonline/json.h"
+
+/*
+ * The words of the kinds in a record, the word of kind n at n - 1.  They are
+ * the whole set: a record with another word is refused.
+ */
+static const char *const item_kinds[] = {
+	"one",
+	"series",
+	"change",
+	"turn",
+	"gone"
+};
+
+/* The names a line of a repetition may start with. */
+static const char *const item_rule_names[] = {
+	"RRULE",
+	"RDATE",
+	"EXDATE",
+	"EXRULE"
+};
+
+static int item_kind_read(struct mj_value *root, struct ce_item *item);
+static int item_kind_of_turn(unsigned kind);
+static int item_names_read(struct mj_value *root, struct ce_item *item);
+static int item_master_read(struct mj_value *root, struct ce_item *item);
+static int item_words_read(struct mj_value *root, struct ce_event *event);
+static int item_mark_read(struct mj_value *root, const char *key, unsigned mark, unsigned *marks);
+static int item_times_read(struct mj_value *root, struct ce_event *event);
+static int item_end_read(struct mj_value *root, struct ce_event *event);
+static int item_rules_read(struct mj_value *root, struct ce_item *item);
+static int item_alarms_read(struct mj_value *root, struct ce_event *event);
+static int item_rule_check(const char *line);
+static int item_check(const struct ce_item *item);
+static int item_names_write(struct mj_value *root, const struct ce_item *item);
+static int item_words_write(struct mj_value *root, const struct ce_event *event);
+static int item_times_write(struct mj_value *root, const struct ce_event *event);
+static int item_when_write(struct mj_value *root, const char *key, const struct ce_when *when);
+static int item_rules_write(struct mj_value *root, const struct ce_item *item);
+static int item_alarms_write(struct mj_value *root, const struct ce_event *event);
+
+/*
+ * Makes an item with an empty event.  Returns NULL when there is no memory.
+ */
+struct ce_item *
+ce_item_new(void)
+{
+	struct ce_item *item;
+
+	/* Makes the item itself. */
+	item = calloc(1, sizeof(*item));
+	if (item == NULL)
+		return NULL;
+
+	/* Gives it the event it carries, whose times have no moment yet. */
+	item->event = ce_event_new();
+	if (item->event == NULL) {
+		free(item);
+		return NULL;
+	}
+
+	/* Succeeded: the empty item. */
+	return item;
+}
+
+/*
+ * Releases an item and everything it owns.
+ */
+void
+ce_item_free(
+	struct ce_item *item)
+{
+	size_t at;
+
+	/* A missing item holds nothing. */
+	if (item == NULL)
+		return;
+
+	/* Releases the repetition lines one by one. */
+	for (at = 0; at < item->rule_count; at++)
+		free(item->rules[at]);
+	free(item->rules);
+
+	/* Releases the rest of what the item owns. */
+	free(item->key);
+	free(item->series);
+	free(item->zones);
+	free(item->raw);
+	mj_free(item->svc);
+	ce_event_free(item->event);
+	free(item);
+}
+
+/*
+ * Reads an item from its record.
+ *
+ * *item is NULL when the record is refused.
+ */
+int
+ce_item_read(
+	const void *bytes,
+	size_t length,
+	struct ce_item **item)
+{
+	struct mj_value *root;
+	struct ce_item *parsed;
+	int error;
+
+	/* Refuses a missing output and empties it before anything else. */
+	if (item == NULL)
+		return EINVAL;
+	*item = NULL;
+
+	/* Parses the record and checks its version. */
+	error = ce_json_open(bytes, length, &root);
+	if (error != 0)
+		return error;
+
+	/* Makes the item the fields are read into. */
+	parsed = ce_item_new();
+	if (parsed == NULL) {
+		mj_free(root);
+		return ENOMEM;
+	}
+
+	/* Reads the fields, stopping at the first one refused. */
+	error = item_kind_read(root, parsed);
+	if (error == 0)
+		error = item_names_read(root, parsed);
+	if (error == 0)
+		error = item_master_read(root, parsed);
+	if (error == 0)
+		error = item_words_read(root, parsed->event);
+
+	/* A removed turn has no time. */
+	if (error == 0 && parsed->kind != CE_ITEM_GONE)
+		error = item_times_read(root, parsed->event);
+	if (error == 0)
+		error = item_rules_read(root, parsed);
+	if (error == 0)
+		error = item_alarms_read(root, parsed->event);
+	mj_free(root);
+
+	/* Drops the half read item when any field was refused. */
+	if (error != 0) {
+		ce_item_free(parsed);
+		return error;
+	}
+
+	/* Hands the finished item to the caller. */
+	*item = parsed;
+
+	/* Succeeded: the caller owns the item. */
+	return 0;
+}
+
+/*
+ * Writes the record of an item.
+ *
+ * The title, the place and the notes that are too long are cut at a letter's
+ * edge.  The caller frees the text.
+ */
+int
+ce_item_write(
+	const struct ce_item *item,
+	char **text,
+	size_t *length)
+{
+	struct mj_value *root;
+	int error;
+
+	/* Clears the outputs and refuses missing arguments. */
+	if (text != NULL)
+		*text = NULL;
+	if (length != NULL)
+		*length = 0;
+	if (item == NULL || text == NULL || length == NULL)
+		return EINVAL;
+
+	/* Refuses an item that could not be read back. */
+	error = item_check(item);
+	if (error != 0)
+		return error;
+
+	/* Builds the object field by field. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return ENOMEM;
+	error = ol_json_set_integer(root, "v", CE_RECORD_VERSION);
+	if (error == 0)
+		error = item_names_write(root, item);
+	if (error == 0)
+		error = item_words_write(root, item->event);
+
+	/* A removed turn has no time. */
+	if (error == 0 && item->kind != CE_ITEM_GONE)
+		error = item_times_write(root, item->event);
+	if (error == 0)
+		error = item_rules_write(root, item);
+	if (error == 0)
+		error = item_alarms_write(root, item->event);
+
+	/* Serializes the object. */
+	if (error == 0)
+		error = ol_json_write(root, text, length);
+	mj_free(root);
+
+	/* Reports why no text was made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the text. */
+	return 0;
+}
+
+/*
+ * Reads one time from {"t","z","u"}.
+ *
+ * A day has no zone.  In a zone known here, by its own or its Windows name,
+ * the moment comes from the clock; otherwise it is the told one, or none.
+ */
+int
+ce_when_from_json(
+	struct mj_value *json,
+	struct ce_when *when)
+{
+	struct mj_value *node;
+	const char *text;
+	size_t length;
+	int64_t moment;
+	int error;
+
+	/* Refuses a missing output and empties it, with no moment known. */
+	if (when == NULL)
+		return EINVAL;
+	memset(when, 0, sizeof(*when));
+	when->instant = CE_NO_INSTANT;
+
+	/* A time is an object. */
+	if (json == NULL || json->type != MJ_OBJECT)
+		return EINVAL;
+
+	/* Reads the clock, or the day. */
+	text = ol_json_text(json, "t");
+	if (text == NULL)
+		return EINVAL;
+	error = ce_name_read(text, &when->clock, &when->all_day);
+	if (error != 0)
+		return EINVAL;
+
+	/* A day is the same in every zone. */
+	if (when->all_day != 0)
+		return 0;
+
+	/* A time without a zone is read on the reader's clock. */
+	node = mj_get(json, "z");
+	if (node == NULL)
+		return 0;
+	if (node->type != MJ_STRING || node->text == NULL)
+		return EINVAL;
+	length = strlen(node->text);
+	if (length >= CE_ZONE_NAME_ROOM)
+		return EINVAL;
+	if (length == 0)
+		return 0;
+
+	/* Keeps the name as it came, and looks for the zone by either name. */
+	memcpy(when->zone_name, node->text, length + 1);
+	when->zone = ce_zone_named(when->zone_name);
+	if (when->zone == NULL)
+		when->zone = ce_zone_of_windows(when->zone_name);
+
+	/* A known zone's rules say when the clock reads so. */
+	if (when->zone != NULL) {
+		when->instant = ce_zone_instant(when->zone, &when->clock, NULL);
+		return 0;
+	}
+
+	/* A zone nobody knows leaves only the told moment. */
+	error = ol_json_integer(json, "u", &moment);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return EINVAL;
+	when->instant = moment;
+
+	/* Succeeded: the time is read. */
+	return 0;
+}
+
+/*
+ * Writes one time as {"t","z","u"}.
+ *
+ * A day, and a time without a zone, are only "t".  The caller owns the object.
+ */
+int
+ce_when_to_json(
+	const struct ce_when *when,
+	struct mj_value **json)
+{
+	struct mj_value *object;
+	char name[CE_NAME_ROOM];
+	int64_t moment;
+	int error;
+
+	/* Refuses missing arguments and empties the output. */
+	if (json == NULL)
+		return EINVAL;
+	*json = NULL;
+	if (when == NULL)
+		return EINVAL;
+
+	/* Writes the clock, or the day; a date the calendar lacks is refused. */
+	error = ce_name_of(&when->clock, when->all_day, name);
+	if (error != 0)
+		return error;
+
+	/* Builds the object around the name. */
+	object = mj_new(MJ_OBJECT);
+	if (object == NULL)
+		return ENOMEM;
+	error = ol_json_set_text(object, "t", name);
+
+	/* A time in a zone tells the zone and, when known, the moment. */
+	if (error == 0 && when->all_day == 0 && when->zone_name[0] != '\0') {
+		error = ol_json_set_text(object, "z", when->zone_name);
+		moment = when->instant;
+		if (when->zone != NULL)
+			moment = ce_zone_instant(when->zone, &when->clock, NULL);
+		if (error == 0 && moment != CE_NO_INSTANT)
+			error = ol_json_set_integer(object, "u", moment);
+	}
+
+	/* Drops the half made object. */
+	if (error != 0) {
+		mj_free(object);
+		return error;
+	}
+
+	/* Hands the object to the caller. */
+	*json = object;
+
+	/* Succeeded: the time is written. */
+	return 0;
+}
+
+/* Reads which kind of item the record is. */
+static int
+item_kind_read(
+	struct mj_value *root,
+	struct ce_item *item)
+{
+	const char *word;
+	unsigned kind;
+	int same;
+
+	/* The kind must be told. */
+	word = ol_json_text(root, "kind");
+	if (word == NULL)
+		return EINVAL;
+
+	/* Looks for the word among the kinds. */
+	for (kind = CE_ITEM_ONE; kind <= CE_ITEM_GONE; kind++) {
+		same = strcmp(word, item_kinds[kind - 1]);
+		if (same == 0) {
+			item->kind = kind;
+			return 0;
+		}
+	}
+
+	/* A word nobody knows is refused. */
+	return EINVAL;
+}
+
+/* Tells whether an item of a kind stands for one turn of a series. */
+static int
+item_kind_of_turn(
+	unsigned kind)
+{
+	/* A changed, a spread and a removed turn belong to a master. */
+	if (kind == CE_ITEM_CHANGE)
+		return 1;
+	if (kind == CE_ITEM_TURN)
+		return 1;
+	if (kind == CE_ITEM_GONE)
+		return 1;
+
+	/* An event of its own or a master. */
+	return 0;
+}
+
+/* Reads the ids and the entity tag. */
+static int
+item_names_read(
+	struct mj_value *root,
+	struct ce_item *item)
+{
+	struct ce_event *event;
+	int error;
+
+	event = item->event;
+
+	/* The id must be there and must not be empty. */
+	error = ce_json_copy(root, "id", CE_ITEM_ID_MAX, &event->id);
+	if (error != 0)
+		return error;
+	if (event->id == NULL || event->id[0] == '\0')
+		return EINVAL;
+
+	/* The entity tag and the uid may be missing. */
+	error = ce_json_copy(root, "etag", CE_ITEM_ETAG_MAX, &event->etag);
+	if (error != 0)
+		return error;
+	error = ce_json_copy(root, "uid", CE_ITEM_UID_MAX, &event->uid);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the names are read. */
+	return 0;
+}
+
+/* Reads, for a turn, which series it belongs to and which turn it is. */
+static int
+item_master_read(
+	struct mj_value *root,
+	struct ce_item *item)
+{
+	struct ce_time clock;
+	const char *original;
+	size_t length;
+	int turn;
+	int all_day;
+	int error;
+
+	/* Only a turn of a series has a master. */
+	turn = item_kind_of_turn(item->kind);
+	if (turn == 0)
+		return 0;
+
+	/* The master's key must be there. */
+	error = ce_json_copy(root, "series", CE_ITEM_SERIES_MAX, &item->series);
+	if (error != 0)
+		return error;
+	if (item->series == NULL || item->series[0] == '\0')
+		return EINVAL;
+
+	/* The turn's name is a day or a time of the series. */
+	original = ol_json_text(root, "original");
+	if (original == NULL)
+		return EINVAL;
+	error = ce_name_read(original, &clock, &all_day);
+	if (error != 0)
+		return EINVAL;
+	length = strlen(original);
+	memcpy(item->event->original, original, length + 1);
+
+	/* Succeeded: the turn knows its master. */
+	return 0;
+}
+
+/* Reads the title, the place, the notes and the link. */
+static int
+item_words_read(
+	struct mj_value *root,
+	struct ce_event *event)
+{
+	int error;
+
+	/* The texts may be missing; one over its limit is a broken record. */
+	error = ce_json_copy(root, "title", CE_TITLE_MAX, &event->title);
+	if (error != 0)
+		return error;
+	error = ce_json_copy(root, "place", CE_PLACE_MAX, &event->place);
+	if (error != 0)
+		return error;
+	error = ce_json_copy(root, "notes", CE_NOTES_MAX, &event->notes);
+	if (error != 0)
+		return error;
+	error = ce_json_copy(root, "link", CE_PLACE_MAX, &event->link);
+	if (error != 0)
+		return error;
+
+	/* Marks how the notes are. */
+	error = item_mark_read(root, "notes_rich", CE_NOTES_RICH, &event->marks);
+	if (error != 0)
+		return error;
+	error = item_mark_read(root, "notes_cut", CE_NOTES_CUT, &event->marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the texts are read. */
+	return 0;
+}
+
+/* Sets a mark of the event when its field, 0 or 1, is 1. */
+static int
+item_mark_read(
+	struct mj_value *root,
+	const char *key,
+	unsigned mark,
+	unsigned *marks)
+{
+	int64_t number;
+	int error;
+
+	/* Takes only 0 and 1. */
+	error = ce_json_number(root, key, 0, 1, 0, &number);
+	if (error != 0)
+		return error;
+	if (number != 0)
+		*marks |= mark;
+
+	/* Succeeded: the mark is read. */
+	return 0;
+}
+
+/* Reads the start, which must be there, and the end. */
+static int
+item_times_read(
+	struct mj_value *root,
+	struct ce_event *event)
+{
+	struct mj_value *node;
+	int error;
+
+	/* A missing start is refused by the reader of a time. */
+	node = mj_get(root, "start");
+	error = ce_when_from_json(node, &event->start);
+	if (error != 0)
+		return error;
+
+	/* The end is made from the start when it is not told. */
+	error = item_end_read(root, event);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the times are read. */
+	return 0;
+}
+
+/*
+ * Reads the end, which is not included in the event: without one a day lasts
+ * that day and a time ends at once.  An end before the start is moved to it.
+ */
+static int
+item_end_read(
+	struct mj_value *root,
+	struct ce_event *event)
+{
+	struct mj_value *node;
+	int64_t start;
+	int64_t end;
+	int error;
+
+	/* Makes a missing end from the start. */
+	node = mj_get(root, "end");
+	if (node == NULL) {
+		event->end = event->start;
+		if (event->end.all_day != 0)
+			ce_clock_add(&event->end.clock, 1, 0);
+		return 0;
+	}
+
+	/* Reads the told end, which is a day just when the start is. */
+	error = ce_when_from_json(node, &event->end);
+	if (error != 0)
+		return error;
+	if (event->end.all_day != event->start.all_day)
+		return EINVAL;
+
+	/* Compares the moments, as the zones of the two may differ. */
+	start = ce_when_instant(&event->start, ce_zone_utc());
+	end = ce_when_instant(&event->end, ce_zone_utc());
+	if (end < start)
+		event->end = event->start;
+
+	/* Succeeded: the end is read. */
+	return 0;
+}
+
+/* Reads the repetition of a series and how the turns come. */
+static int
+item_rules_read(
+	struct mj_value *root,
+	struct ce_item *item)
+{
+	struct mj_value *node;
+	struct mj_value *child;
+	int64_t number;
+	size_t count;
+	int error;
+
+	/* How well the lines tell the rule, and whether turns come apart. */
+	error = ce_json_number(root, "partly", 0, 1, 0, &number);
+	if (error != 0)
+		return error;
+	item->partly = (int)number;
+	error = ce_json_number(root, "turns", 0, 1, 0, &number);
+	if (error != 0)
+		return error;
+	item->spread = (int)number;
+
+	/* Only a master carries lines. */
+	if (item->kind != CE_ITEM_SERIES)
+		return 0;
+	node = mj_get(root, "rules");
+	/* A series that tells no line has none. */
+	if (node == NULL)
+		return 0;
+	if (node->type != MJ_ARRAY)
+		return EINVAL;
+
+	/* Counts the lines before anything is copied. */
+	count = 0;
+	for (child = node->child; child != NULL; child = child->next)
+		count++;
+	/* Refuses too many, and allocates nothing for none. */
+	if (count > CE_ITEM_RULES_MAX)
+		return EINVAL;
+	if (count == 0)
+		return 0;
+	item->rules = calloc(count, sizeof(*item->rules));
+	if (item->rules == NULL)
+		return ENOMEM;
+
+	/* Checks and copies line by line; the item counts what it owns. */
+	for (child = node->child; child != NULL; child = child->next) {
+		if (child->type != MJ_STRING || child->text == NULL)
+			return EINVAL;
+		error = item_rule_check(child->text);
+		if (error != 0)
+			return EINVAL;
+		item->rules[item->rule_count] = strdup(child->text);
+		if (item->rules[item->rule_count] == NULL)
+			return ENOMEM;
+		item->rule_count++;
+	}
+
+	/* Succeeded: the lines are read. */
+	return 0;
+}
+
+/* Reads the alarms: the calendar's own, a list, or none. */
+static int
+item_alarms_read(
+	struct mj_value *root,
+	struct ce_event *event)
+{
+	int64_t standard;
+	int error;
+
+	/* The calendar's alarms stand instead of a list. */
+	error = ce_json_number(root, "alarm_default", 0, 1, 0, &standard);
+	if (error != 0)
+		return error;
+	if (standard != 0) {
+		event->marks |= CE_ALARM_DEFAULT;
+		return 0;
+	}
+
+	/* Reads the event's own list. */
+	error = ce_json_numbers(root,
+				"alarms",
+				-CE_ALARM_FAR,
+				CE_ALARM_FAR,
+				event->alarms,
+				CE_ALARM_MAX,
+				&event->alarm_count);
+	if (error != 0)
+		return error;
+
+	/* A service's event that tells no alarm has none. */
+	if (event->alarm_count == 0)
+		event->marks |= CE_ALARM_NONE;
+
+	/* Succeeded: the alarms are read. */
+	return 0;
+}
+
+/* Checks a line of a repetition: its name and its bytes. */
+static int
+item_rule_check(
+	const char *line)
+{
+	size_t length;
+	size_t name_length;
+	size_t at;
+	unsigned char byte;
+	int named;
+	int order;
+
+	/* Refuses a line that is too long. */
+	length = strlen(line);
+	if (length > CE_ITEM_RULE_MAX)
+		return EMSGSIZE;
+
+	/* The line starts with a known name followed by ':' or ';'. */
+	named = 0;
+	for (at = 0; at < sizeof(item_rule_names) / sizeof(item_rule_names[0]); at++) {
+		name_length = strlen(item_rule_names[at]);
+		order = strncmp(line, item_rule_names[at], name_length);
+		if (order != 0)
+			continue;
+		if (line[name_length] == ':' || line[name_length] == ';')
+			named = 1;
+	}
+
+	/* Refuses another kind of line. */
+	if (named == 0)
+		return EINVAL;
+
+	/* A control character would start another line of the file. */
+	for (at = 0; at < length; at++) {
+		byte = (unsigned char)line[at];
+		if (byte < 0x20 || byte == 0x7f)
+			return EINVAL;
+	}
+
+	/* Succeeded: the line may stand in an item. */
+	return 0;
+}
+
+/* Refuses an item whose record could not be read back. */
+static int
+item_check(
+	const struct ce_item *item)
+{
+	const struct ce_event *event;
+	struct ce_time clock;
+	unsigned at;
+	size_t line;
+	int turn;
+	int all_day;
+	int error;
+
+	/* An item has an event with an id, and a known kind. */
+	event = item->event;
+	if (event == NULL || event->id == NULL || event->id[0] == '\0')
+		return EINVAL;
+	if (item->kind < CE_ITEM_ONE || item->kind > CE_ITEM_GONE)
+		return EINVAL;
+
+	/* A turn names its master and itself. */
+	turn = item_kind_of_turn(item->kind);
+	if (turn != 0) {
+		if (item->series == NULL || item->series[0] == '\0')
+			return EINVAL;
+		error = ce_name_read(event->original, &clock, &all_day);
+		if (error != 0)
+			return EINVAL;
+	}
+
+	/* The end is a day just when the start is. */
+	if (item->kind != CE_ITEM_GONE && event->start.all_day != event->end.all_day)
+		return EINVAL;
+
+	/* The lines of a master are few and well formed. */
+	if (item->kind == CE_ITEM_SERIES) {
+		if (item->rule_count > CE_ITEM_RULES_MAX)
+			return EMSGSIZE;
+		if (item->rule_count != 0 && item->rules == NULL)
+			return EINVAL;
+		for (line = 0; line < item->rule_count; line++) {
+			/* A missing line cannot be checked or written. */
+			if (item->rules[line] == NULL)
+				return EINVAL;
+			error = item_rule_check(item->rules[line]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The alarms lie where reading accepts them. */
+	if (event->alarm_count > CE_ALARM_MAX)
+		return EINVAL;
+	for (at = 0; at < event->alarm_count; at++) {
+		if (event->alarms[at] < -CE_ALARM_FAR || event->alarms[at] > CE_ALARM_FAR)
+			return EINVAL;
+	}
+
+	/* Succeeded: the record can be read back. */
+	return 0;
+}
+
+/* Writes the kind, the ids and, for a turn, its master. */
+static int
+item_names_write(
+	struct mj_value *root,
+	const struct ce_item *item)
+{
+	const struct ce_event *event;
+	int turn;
+	int error;
+
+	event = item->event;
+
+	/* The kind and the ids, none of which is cut. */
+	error = ol_json_set_text(root, "kind", item_kinds[item->kind - 1]);
+	if (error != 0)
+		return error;
+	error = ce_json_put(root, "id", event->id, CE_ITEM_ID_MAX, NULL);
+	if (error != 0)
+		return error;
+	error = ce_json_put(root, "etag", event->etag, CE_ITEM_ETAG_MAX, NULL);
+	if (error != 0)
+		return error;
+	error = ce_json_put(root, "uid", event->uid, CE_ITEM_UID_MAX, NULL);
+	if (error != 0)
+		return error;
+
+	/* A turn tells its master. */
+	turn = item_kind_of_turn(item->kind);
+	if (turn != 0) {
+		error = ce_json_put(root, "series", item->series, CE_ITEM_SERIES_MAX, NULL);
+		if (error != 0)
+			return error;
+		error = ol_json_set_text(root, "original", event->original);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the names are written. */
+	return 0;
+}
+
+/* Writes the title, the place, the notes with their marks, and the link. */
+static int
+item_words_write(
+	struct mj_value *root,
+	const struct ce_event *event)
+{
+	size_t length;
+	int cut;
+	int notes_cut;
+	int error;
+
+	/* The title and the place may be cut without a word of it. */
+	cut = 0;
+	error = ce_json_put(root, "title", event->title, CE_TITLE_MAX, &cut);
+	if (error != 0)
+		return error;
+	error = ce_json_put(root, "place", event->place, CE_PLACE_MAX, &cut);
+	if (error != 0)
+		return error;
+
+	/* Cut notes are told, so that they are not written back whole. */
+	notes_cut = 0;
+	error = ce_json_put(root, "notes", event->notes, CE_NOTES_MAX, &notes_cut);
+	if (error != 0)
+		return error;
+	/* Notes cut before now stay marked. */
+	if ((event->marks & CE_NOTES_CUT) != 0)
+		notes_cut = 1;
+
+	/* Writes the mark of cut notes. */
+	if (notes_cut != 0) {
+		error = ol_json_set_integer(root, "notes_cut", 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Tells that the notes hold formatting. */
+	if ((event->marks & CE_NOTES_RICH) != 0) {
+		error = ol_json_set_integer(root, "notes_rich", 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* A cut link would lead elsewhere, so a long one is left out. */
+	if (event->link == NULL)
+		return 0;
+	length = strlen(event->link);
+	if (length > CE_PLACE_MAX)
+		return 0;
+	error = ce_json_put(root, "link", event->link, CE_PLACE_MAX, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the texts are written. */
+	return 0;
+}
+
+/* Writes the start and the end. */
+static int
+item_times_write(
+	struct mj_value *root,
+	const struct ce_event *event)
+{
+	int error;
+
+	/* The start and then the end. */
+	error = item_when_write(root, "start", &event->start);
+	if (error != 0)
+		return error;
+	error = item_when_write(root, "end", &event->end);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the times are written. */
+	return 0;
+}
+
+/* Adds one time under a key. */
+static int
+item_when_write(
+	struct mj_value *root,
+	const char *key,
+	const struct ce_when *when)
+{
+	struct mj_value *object;
+	int error;
+
+	/* Builds the time and hands it to the record, which then owns it. */
+	error = ce_when_to_json(when, &object);
+	if (error != 0)
+		return error;
+	error = mj_attach(root, key, object);
+	if (error != 0) {
+		mj_free(object);
+		return error;
+	}
+
+	/* Succeeded: the record holds the time. */
+	return 0;
+}
+
+/* Writes a master's lines and how the turns come. */
+static int
+item_rules_write(
+	struct mj_value *root,
+	const struct ce_item *item)
+{
+	struct mj_value *array;
+	struct mj_value *element;
+	size_t at;
+	int error;
+
+	/* Only a master carries lines. */
+	if (item->kind == CE_ITEM_SERIES && item->rule_count != 0) {
+		/* The record owns the list as soon as it is attached. */
+		array = mj_new(MJ_ARRAY);
+		if (array == NULL)
+			return ENOMEM;
+		error = mj_attach(root, "rules", array);
+		if (error != 0) {
+			mj_free(array);
+			return error;
+		}
+
+		/* Adds one string for each line. */
+		for (at = 0; at < item->rule_count; at++) {
+			element = mj_new(MJ_STRING);
+			if (element == NULL)
+				return ENOMEM;
+			element->text = strdup(item->rules[at]);
+			if (element->text == NULL) {
+				mj_free(element);
+				return ENOMEM;
+			}
+			mj_append(array, element);
+		}
+	}
+
+	/* The two flags are told only when they are set. */
+	if (item->partly != 0) {
+		error = ol_json_set_integer(root, "partly", 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* The record calls spread turns "turns". */
+	if (item->spread != 0) {
+		error = ol_json_set_integer(root, "turns", 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the repetition is written. */
+	return 0;
+}
+
+/* Writes the alarms: that the calendar's stand, or the event's own list. */
+static int
+item_alarms_write(
+	struct mj_value *root,
+	const struct ce_event *event)
+{
+	int error;
+
+	/* The calendar's alarms stand instead of a list. */
+	if ((event->marks & CE_ALARM_DEFAULT) != 0) {
+		error = ol_json_set_integer(root, "alarm_default", 1);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* An event marked to ring nothing tells no list. */
+	if ((event->marks & CE_ALARM_NONE) != 0)
+		return 0;
+
+	/* Writes the event's own list, if it has one. */
+	error = ce_json_put_numbers(root, "alarms", event->alarms, event->alarm_count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the alarms are written. */
+	return 0;
+}
