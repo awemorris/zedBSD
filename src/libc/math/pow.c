@@ -43,6 +43,7 @@ enum libm_parity {
 	LIBM_ODD_INTEGER
 };
 
+static LIBM_NOINLINE double libm_pow_core(double x, double y);
 static enum libm_parity libm_classify_integer(double y);
 static double libm_pow_special(double x, double y, enum libm_parity parity);
 static double libm_signed(double magnitude, unsigned int sign);
@@ -52,6 +53,39 @@ static double libm_signed(double magnitude, unsigned int sign);
  */
 double
 pow(
+	double x,
+	double y)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_binary(libm_pow_core, x, y);
+}
+
+/*
+ * Returns x raised to the power y in binary32.
+ */
+float
+powf(
+	float x,
+	float y)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = pow((double)x, (double)y);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Computes pow(x, y) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_pow_core(
 	double x,
 	double y)
 {
@@ -148,27 +182,6 @@ pow(
 
 	/* Succeeded: pow(x, y) rounded once. */
 	return result;
-}
-
-/*
- * Returns x raised to the power y in binary32.
- */
-float
-powf(
-	float x,
-	float y)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = pow((double)x, (double)y);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
 }
 
 /*

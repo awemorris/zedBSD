@@ -25,6 +25,9 @@
 /* 2^54, which lifts a subnormal into the normal range exactly. */
 #define LIBM_TWO_TO_54 18014398509481984.0
 
+static LIBM_NOINLINE double libm_cbrt_core(double x);
+static LIBM_NOINLINE double libm_hypot_core(double x, double y);
+
 /*
  * The cube roots of 1.5, 2.5, ..., 7.5: the starting points of the Newton
  * steps for v in [k, k + 1).  Four quadratic steps from within 11% reach
@@ -45,6 +48,66 @@ static const double libm_cbrt_start[7] = {
  */
 double
 cbrt(
+	double x)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_cbrt_core, x);
+}
+
+/*
+ * Returns sqrt(x^2 + y^2) without undue overflow or underflow.
+ */
+double
+hypot(
+	double x,
+	double y)
+{
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_binary(libm_hypot_core, x, y);
+}
+
+/*
+ * Returns the real cube root of x in binary32.
+ */
+float
+cbrtf(
+	float x)
+{
+	double value;
+
+	/* Computes in double. */
+	value = cbrt((double)x);
+
+	/* Succeeded: a cube root of a float is inside the float range. */
+	return (float)value;
+}
+
+/*
+ * Returns sqrt(x^2 + y^2) in binary32.
+ */
+float
+hypotf(
+	float x,
+	float y)
+{
+	double value;
+	float narrowed;
+
+	/* Computes in double. */
+	value = hypot((double)x, (double)y);
+
+	/* Rounds to float, which also reports the float range. */
+	narrowed = __libm_narrow(value);
+
+	/* Succeeded: the float result. */
+	return narrowed;
+}
+
+/*
+ * Computes cbrt(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_cbrt_core(
 	double x)
 {
 	struct libm_dd square;
@@ -112,10 +175,10 @@ cbrt(
 }
 
 /*
- * Returns sqrt(x^2 + y^2) without undue overflow or underflow.
+ * Computes hypot(x, y) in round-to-nearest.
  */
-double
-hypot(
+static LIBM_NOINLINE double
+libm_hypot_core(
 	double x,
 	double y)
 {
@@ -178,41 +241,4 @@ hypot(
 
 	/* Succeeded: the hypotenuse. */
 	return result;
-}
-
-/*
- * Returns the real cube root of x in binary32.
- */
-float
-cbrtf(
-	float x)
-{
-	double value;
-
-	/* Computes in double. */
-	value = cbrt((double)x);
-
-	/* Succeeded: a cube root of a float is inside the float range. */
-	return (float)value;
-}
-
-/*
- * Returns sqrt(x^2 + y^2) in binary32.
- */
-float
-hypotf(
-	float x,
-	float y)
-{
-	double value;
-	float narrowed;
-
-	/* Computes in double. */
-	value = hypot((double)x, (double)y);
-
-	/* Rounds to float, which also reports the float range. */
-	narrowed = __libm_narrow(value);
-
-	/* Succeeded: the float result. */
-	return narrowed;
 }

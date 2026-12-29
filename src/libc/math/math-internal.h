@@ -45,6 +45,13 @@
  */
 #define LIBM_HIDDEN __attribute__((visibility("hidden")))
 
+/*
+ * Keeps a guarded transcendental core out of its wrapper so floating-point
+ * operations inside the core cannot be scheduled across the rounding-mode
+ * transitions.
+ */
+#define LIBM_NOINLINE __attribute__((noinline))
+
 /* The bias of the binary64 exponent field. */
 #define LIBM_DOUBLE_BIAS 1023
 
@@ -162,6 +169,7 @@ LIBM_HIDDEN float __libm_narrow(double value);
 LIBM_HIDDEN double __libm_pack(unsigned int sign, int exponent, uint64_t significand);
 LIBM_HIDDEN int __libm_guard_enter(struct libm_guard *guard);
 LIBM_HIDDEN double __libm_guard_leave(struct libm_guard *guard, double result);
+LIBM_HIDDEN void __libm_guard_leave_env(struct libm_guard *guard);
 LIBM_HIDDEN void __libm_unpack(double value, struct libm_unpacked *unpacked);
 LIBM_HIDDEN double __libm_scale(struct libm_dd value, int exponent);
 LIBM_HIDDEN struct libm_dd __libm_exp_reduced(int index, struct libm_dd reduced);
@@ -216,6 +224,102 @@ __libm_round_mode(void)
 	/* Default and unknown modes round to nearest. */
 	return FE_TONEAREST;
 }
+
+/*
+ * Runs a single-argument double core under the round-to-nearest guard.
+ */
+static __inline double
+__libm_guard_unary(
+	double (*core)(double),
+	double x)
+{
+	struct libm_guard guard;
+	double result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(x);
+
+	/* Evaluates the core in round-to-nearest and adjusts the result. */
+	LIBM_OPT_BARRIER(x);
+	result = core(x);
+	LIBM_FORCE_EVAL(result);
+	return __libm_guard_leave(&guard, result);
+}
+
+/*
+ * Runs a two-argument double core under the round-to-nearest guard.
+ */
+static __inline double
+__libm_guard_binary(
+	double (*core)(double, double),
+	double x,
+	double y)
+{
+	struct libm_guard guard;
+	double result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(x, y);
+
+	/* Evaluates the core in round-to-nearest and adjusts the result. */
+	LIBM_OPT_BARRIER(x);
+	LIBM_OPT_BARRIER(y);
+	result = core(x, y);
+	LIBM_FORCE_EVAL(result);
+	return __libm_guard_leave(&guard, result);
+}
+
+#ifdef CMPLX
+/*
+ * Runs a single-argument double complex core under the round-to-nearest guard.
+ */
+static __inline double complex
+__libm_guard_unary_complex(
+	double complex (*core)(double complex),
+	double complex z)
+{
+	struct libm_guard guard;
+	double complex result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(z);
+
+	/* Evaluates the core in round-to-nearest and restores the caller's state. */
+	LIBM_OPT_BARRIER(z);
+	result = core(z);
+	LIBM_FORCE_EVAL(result);
+	__libm_guard_leave_env(&guard);
+	return result;
+}
+
+/*
+ * Runs a two-argument double complex core under the round-to-nearest guard.
+ */
+static __inline double complex
+__libm_guard_binary_complex(
+	double complex (*core)(double complex, double complex),
+	double complex x,
+	double complex y)
+{
+	struct libm_guard guard;
+	double complex result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(x, y);
+
+	/* Evaluates the core in round-to-nearest and restores the caller's state. */
+	LIBM_OPT_BARRIER(x);
+	LIBM_OPT_BARRIER(y);
+	result = core(x, y);
+	LIBM_FORCE_EVAL(result);
+	__libm_guard_leave_env(&guard);
+	return result;
+}
+#endif
 
 /*
  * Returns the encoding of a binary64 value.

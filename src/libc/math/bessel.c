@@ -49,6 +49,13 @@
 /* 2^-55: below this ratio of the next series term the first one is enough. */
 #define LIBM_SERIES_TINY 2.7755575615628914e-17
 
+static LIBM_NOINLINE double libm_j0_core(double x);
+static LIBM_NOINLINE double libm_j1_core(double x);
+static LIBM_NOINLINE double libm_jn_core(int n, double x);
+static LIBM_NOINLINE double libm_y0_core(double x);
+static LIBM_NOINLINE double libm_y1_core(double x);
+static LIBM_NOINLINE double libm_yn_core(int n, double x);
+static double libm_bessel_guarded_n(double (*core)(int, double), int n, double x);
 static struct libm_dd libm_series_j(int order, double x);
 static struct libm_dd libm_series_y0(double x, struct libm_dd j0_value);
 static struct libm_dd libm_series_y1(double x, struct libm_dd j1_value);
@@ -65,28 +72,8 @@ double
 j0(
 	double x)
 {
-	struct libm_dd value;
-	double magnitude;
-	double result;
-
-	/* A NaN is passed on; J0 is even, and zero at infinity. */
-	if (x != x)
-		return x + x;
-	magnitude = fabs(x);
-	if (magnitude == HUGE_VAL)
-		return 0.0;
-
-	/* Near the origin the series, beyond it the expansion. */
-	if (magnitude <= LIBM_BESSEL_SERIES) {
-		value = libm_series_j(0, magnitude);
-		return value.high + value.low;
-	}
-
-	/* The asymptotic expansion. */
-	result = libm_asymptotic(0, 0, magnitude);
-
-	/* Succeeded: J0(|x|). */
-	return result;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_j0_core, x);
 }
 
 /*
@@ -96,31 +83,8 @@ double
 j1(
 	double x)
 {
-	struct libm_dd value;
-	double magnitude;
-	double result;
-
-	/* A NaN is passed on; J1 is zero at infinity. */
-	if (x != x)
-		return x + x;
-	magnitude = fabs(x);
-	if (magnitude == HUGE_VAL)
-		return copysign(0.0, x);
-
-	/* Near the origin the series, beyond it the expansion. */
-	if (magnitude <= LIBM_BESSEL_SERIES) {
-		value = libm_series_j(1, magnitude);
-		result = value.high + value.low;
-	} else {
-		result = libm_asymptotic(1, 0, magnitude);
-	}
-
-	/* J1 is odd. */
-	if (x < 0.0)
-		return -result;
-
-	/* Succeeded: x is positive. */
-	return result;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_j1_core, x);
 }
 
 /*
@@ -131,117 +95,8 @@ jn(
 	int n,
 	double x)
 {
-	double magnitude;
-	double previous;
-	double current;
-	double next;
-	double upper;
-	double lower;
-	double size;
-	double normalizer;
-	double other;
-	double other_size;
-	double result;
-	int order;
-	int start;
-	int step;
-	int sign;
-
-	/* J(-n) = (-1)^n J(n), and J(n)(-x) = (-1)^n J(n)(x). */
-	sign = 1;
-	order = n;
-	if (order < 0) {
-		order = -order;
-		if ((order & 1) != 0)
-			sign = -sign;
-	}
-
-	/* An odd order is odd in x as well. */
-	if (x < 0.0 && (order & 1) != 0)
-		sign = -sign;
-
-	/* A NaN is passed on; the low orders have their own functions. */
-	if (x != x)
-		return x + x;
-	magnitude = fabs(x);
-	if (order == 0)
-		return j0(x);
-	if (order == 1)
-		return sign * j1(magnitude);
-
-	/* Zero and infinity give zero. */
-	if (magnitude == 0.0 || magnitude == HUGE_VAL)
-		return sign * 0.0;
-
-	/* Below the argument the upward recurrence is stable. */
-	if ((double)order < magnitude) {
-		previous = j0(magnitude);
-		current = j1(magnitude);
-		for (step = 1; step < order; step++) {
-			next = 2.0 * (double)step / magnitude * current - previous;
-			previous = current;
-			current = next;
-		}
-
-		/* The recurrence has reached the order. */
-		return sign * current;
-	}
-
-	/*
-	 * For a small x the first term of the series, (x/2)^n / n!, is the
-	 * whole value to double precision.
-	 */
-	if (0.25 * magnitude * magnitude < (double)(order + 1) * LIBM_SERIES_TINY) {
-		result = pow(0.5 * magnitude, (double)order);
-		normalizer = tgamma((double)(order + 1));
-		result /= normalizer;
-		return sign * result;
-	}
-
-	/*
-	 * Above the argument the downward recurrence from a high enough order
-	 * is stable (Miller): f(k-1) = (2k/x) f(k) - f(k+1) from f(start+1) = 0
-	 * and a tiny f(start).  The values are kept inside the range by
-	 * rescaling, and the result is normalized by whichever of J0 and J1 is
-	 * further from a zero.
-	 */
-	start = order + 20 + (int)sqrt(40.0 * (double)order);
-	if ((double)start < magnitude + 20.0)
-		start = (int)magnitude + 20;
-	upper = 0.0;
-	current = 1e-300;
-	result = 0.0;
-	for (step = start; step > 0; step--) {
-		lower = 2.0 * (double)step / magnitude * current - upper;
-		upper = current;
-		current = lower;
-
-		/* The order asked for passes by. */
-		if (step - 1 == order)
-			result = current;
-
-		/* Keeps the values inside the range, the kept result included. */
-		size = fabs(current);
-		if (size > 1e250) {
-			current *= 1e-250;
-			upper *= 1e-250;
-			result *= 1e-250;
-		}
-	}
-
-	/* current is f(0) and upper f(1), in the recurrence's units. */
-	normalizer = j0(magnitude);
-	other = j1(magnitude);
-	size = fabs(normalizer);
-	other_size = fabs(other);
-	if (size > other_size) {
-		result = result * (normalizer / current);
-	} else {
-		result = result * (other / upper);
-	}
-
-	/* Succeeded: J(n)(x) with its sign. */
-	return sign * result;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return libm_bessel_guarded_n(libm_jn_core, n, x);
 }
 
 /*
@@ -251,28 +106,8 @@ double
 y0(
 	double x)
 {
-	struct libm_dd first;
-	struct libm_dd value;
-	double result;
-	int special;
-
-	/* Negative arguments, zero, infinity and NaN. */
-	special = libm_bessel_y_domain(x, &result);
-	if (special)
-		return result;
-
-	/* Near the origin the series, beyond it the expansion. */
-	if (x <= LIBM_BESSEL_SERIES) {
-		first = libm_series_j(0, x);
-		value = libm_series_y0(x, first);
-		return value.high + value.low;
-	}
-
-	/* The asymptotic expansion. */
-	result = libm_asymptotic(0, 1, x);
-
-	/* Succeeded: Y0(x). */
-	return result;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_y0_core, x);
 }
 
 /*
@@ -282,28 +117,8 @@ double
 y1(
 	double x)
 {
-	struct libm_dd first;
-	struct libm_dd value;
-	double result;
-	int special;
-
-	/* Negative arguments, zero, infinity and NaN. */
-	special = libm_bessel_y_domain(x, &result);
-	if (special)
-		return result;
-
-	/* Near the origin the series, beyond it the expansion. */
-	if (x <= LIBM_BESSEL_SERIES) {
-		first = libm_series_j(1, x);
-		value = libm_series_y1(x, first);
-		return value.high + value.low;
-	}
-
-	/* The asymptotic expansion. */
-	result = libm_asymptotic(1, 1, x);
-
-	/* Succeeded: Y1(x). */
-	return result;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_y1_core, x);
 }
 
 /*
@@ -314,54 +129,8 @@ yn(
 	int n,
 	double x)
 {
-	double previous;
-	double current;
-	double next;
-	double result;
-	int order;
-	int step;
-	int sign;
-	int special;
-
-	/* Y(-n) = (-1)^n Y(n). */
-	sign = 1;
-	order = n;
-	if (order < 0) {
-		order = -order;
-		if ((order & 1) != 0)
-			sign = -1;
-	}
-
-	/* Negative arguments, zero, infinity and NaN. */
-	special = libm_bessel_y_domain(x, &result);
-	if (special)
-		return sign * result;
-
-	/* The low orders have their own functions. */
-	if (order == 0)
-		return y0(x);
-	if (order == 1)
-		return sign * y1(x);
-
-	/* The upward recurrence is stable for Y; it stops once it overflows. */
-	previous = y0(x);
-	current = y1(x);
-	for (step = 1; step < order; step++) {
-		next = 2.0 * step / x * current - previous;
-		previous = current;
-		current = next;
-		if (current == -HUGE_VAL)
-			break;
-	}
-
-	/* An infinite result is an overflow, of the sign the order gives. */
-	if (current == -HUGE_VAL && sign > 0)
-		return __libm_overflow(1U);
-	if (current == -HUGE_VAL)
-		return __libm_overflow(0U);
-
-	/* Succeeded: Y(n)(x) with its sign. */
-	return sign * current;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return libm_bessel_guarded_n(libm_yn_core, n, x);
 }
 
 /*
@@ -484,6 +253,335 @@ ynf(
 
 	/* Succeeded: the float result. */
 	return narrowed;
+}
+
+/*
+ * Runs an indexed Bessel core under the round-to-nearest guard.
+ */
+static double
+libm_bessel_guarded_n(
+	double (*core)(int, double),
+	int n,
+	double x)
+{
+	struct libm_guard guard;
+	double result;
+
+	/* Leaves round-to-nearest on the fast path without touching state. */
+	if (__libm_guard_enter(&guard) == 0)
+		return core(n, x);
+
+	/* Keeps the core call between the rounding mode transitions. */
+	LIBM_OPT_BARRIER(x);
+	result = core(n, x);
+	LIBM_FORCE_EVAL(result);
+	return __libm_guard_leave(&guard, result);
+}
+
+/*
+ * Computes j0(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_j0_core(
+	double x)
+{
+	struct libm_dd value;
+	double magnitude;
+	double result;
+
+	/* A NaN is passed on; J0 is even, and zero at infinity. */
+	if (x != x)
+		return x + x;
+	magnitude = fabs(x);
+	if (magnitude == HUGE_VAL)
+		return 0.0;
+
+	/* Near the origin the series, beyond it the expansion. */
+	if (magnitude <= LIBM_BESSEL_SERIES) {
+		value = libm_series_j(0, magnitude);
+		return value.high + value.low;
+	}
+
+	/* The asymptotic expansion. */
+	result = libm_asymptotic(0, 0, magnitude);
+
+	/* Succeeded: J0(|x|). */
+	return result;
+}
+
+/*
+ * Computes j1(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_j1_core(
+	double x)
+{
+	struct libm_dd value;
+	double magnitude;
+	double result;
+
+	/* A NaN is passed on; J1 is zero at infinity. */
+	if (x != x)
+		return x + x;
+	magnitude = fabs(x);
+	if (magnitude == HUGE_VAL)
+		return copysign(0.0, x);
+
+	/* Near the origin the series, beyond it the expansion. */
+	if (magnitude <= LIBM_BESSEL_SERIES) {
+		value = libm_series_j(1, magnitude);
+		result = value.high + value.low;
+	} else {
+		result = libm_asymptotic(1, 0, magnitude);
+	}
+
+	/* J1 is odd. */
+	if (x < 0.0)
+		return -result;
+
+	/* Succeeded: x is positive. */
+	return result;
+}
+
+/*
+ * Computes jn(n, x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_jn_core(
+	int n,
+	double x)
+{
+	double magnitude;
+	double previous;
+	double current;
+	double next;
+	double upper;
+	double lower;
+	double size;
+	double normalizer;
+	double other;
+	double other_size;
+	double result;
+	int order;
+	int start;
+	int step;
+	int sign;
+
+	/* J(-n) = (-1)^n J(n), and J(n)(-x) = (-1)^n J(n)(x). */
+	sign = 1;
+	order = n;
+	if (order < 0) {
+		order = -order;
+		if ((order & 1) != 0)
+			sign = -sign;
+	}
+
+	/* An odd order is odd in x as well. */
+	if (x < 0.0 && (order & 1) != 0)
+		sign = -sign;
+
+	/* A NaN is passed on; the low orders have their own functions. */
+	if (x != x)
+		return x + x;
+	magnitude = fabs(x);
+	if (order == 0)
+		return j0(x);
+	if (order == 1)
+		return sign * j1(magnitude);
+
+	/* Zero and infinity give zero. */
+	if (magnitude == 0.0 || magnitude == HUGE_VAL)
+		return sign * 0.0;
+
+	/* Below the argument the upward recurrence is stable. */
+	if ((double)order < magnitude) {
+		previous = j0(magnitude);
+		current = j1(magnitude);
+		for (step = 1; step < order; step++) {
+			next = 2.0 * (double)step / magnitude * current - previous;
+			previous = current;
+			current = next;
+		}
+
+		/* The recurrence has reached the order. */
+		return sign * current;
+	}
+
+	/*
+	 * For a small x the first term of the series, (x/2)^n / n!, is the
+	 * whole value to double precision.
+	 */
+	if (0.25 * magnitude * magnitude < (double)(order + 1) * LIBM_SERIES_TINY) {
+		result = pow(0.5 * magnitude, (double)order);
+		normalizer = tgamma((double)(order + 1));
+		result /= normalizer;
+		return sign * result;
+	}
+
+	/*
+	 * Above the argument the downward recurrence from a high enough order
+	 * is stable (Miller): f(k-1) = (2k/x) f(k) - f(k+1) from f(start+1) = 0
+	 * and a tiny f(start).  The values are kept inside the range by
+	 * rescaling, and the result is normalized by whichever of J0 and J1 is
+	 * further from a zero.
+	 */
+	start = order + 20 + (int)sqrt(40.0 * (double)order);
+	if ((double)start < magnitude + 20.0)
+		start = (int)magnitude + 20;
+	upper = 0.0;
+	current = 1e-300;
+	result = 0.0;
+	for (step = start; step > 0; step--) {
+		lower = 2.0 * (double)step / magnitude * current - upper;
+		upper = current;
+		current = lower;
+
+		/* The order asked for passes by. */
+		if (step - 1 == order)
+			result = current;
+
+		/* Keeps the values inside the range, the kept result included. */
+		size = fabs(current);
+		if (size > 1e250) {
+			current *= 1e-250;
+			upper *= 1e-250;
+			result *= 1e-250;
+		}
+	}
+
+	/* current is f(0) and upper f(1), in the recurrence's units. */
+	normalizer = j0(magnitude);
+	other = j1(magnitude);
+	size = fabs(normalizer);
+	other_size = fabs(other);
+	if (size > other_size) {
+		result = result * (normalizer / current);
+	} else {
+		result = result * (other / upper);
+	}
+
+	/* Succeeded: J(n)(x) with its sign. */
+	return sign * result;
+}
+
+/*
+ * Computes y0(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_y0_core(
+	double x)
+{
+	struct libm_dd first;
+	struct libm_dd value;
+	double result;
+	int special;
+
+	/* Negative arguments, zero, infinity and NaN. */
+	special = libm_bessel_y_domain(x, &result);
+	if (special)
+		return result;
+
+	/* Near the origin the series, beyond it the expansion. */
+	if (x <= LIBM_BESSEL_SERIES) {
+		first = libm_series_j(0, x);
+		value = libm_series_y0(x, first);
+		return value.high + value.low;
+	}
+
+	/* The asymptotic expansion. */
+	result = libm_asymptotic(0, 1, x);
+
+	/* Succeeded: Y0(x). */
+	return result;
+}
+
+/*
+ * Computes y1(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_y1_core(
+	double x)
+{
+	struct libm_dd first;
+	struct libm_dd value;
+	double result;
+	int special;
+
+	/* Negative arguments, zero, infinity and NaN. */
+	special = libm_bessel_y_domain(x, &result);
+	if (special)
+		return result;
+
+	/* Near the origin the series, beyond it the expansion. */
+	if (x <= LIBM_BESSEL_SERIES) {
+		first = libm_series_j(1, x);
+		value = libm_series_y1(x, first);
+		return value.high + value.low;
+	}
+
+	/* The asymptotic expansion. */
+	result = libm_asymptotic(1, 1, x);
+
+	/* Succeeded: Y1(x). */
+	return result;
+}
+
+/*
+ * Computes yn(n, x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_yn_core(
+	int n,
+	double x)
+{
+	double previous;
+	double current;
+	double next;
+	double result;
+	int order;
+	int step;
+	int sign;
+	int special;
+
+	/* Y(-n) = (-1)^n Y(n). */
+	sign = 1;
+	order = n;
+	if (order < 0) {
+		order = -order;
+		if ((order & 1) != 0)
+			sign = -1;
+	}
+
+	/* Negative arguments, zero, infinity and NaN. */
+	special = libm_bessel_y_domain(x, &result);
+	if (special)
+		return sign * result;
+
+	/* The low orders have their own functions. */
+	if (order == 0)
+		return y0(x);
+	if (order == 1)
+		return sign * y1(x);
+
+	/* The upward recurrence is stable for Y; it stops once it overflows. */
+	previous = y0(x);
+	current = y1(x);
+	for (step = 1; step < order; step++) {
+		next = 2.0 * step / x * current - previous;
+		previous = current;
+		current = next;
+		if (current == -HUGE_VAL)
+			break;
+	}
+
+	/* An infinite result is an overflow, of the sign the order gives. */
+	if (current == -HUGE_VAL && sign > 0)
+		return __libm_overflow(1U);
+	if (current == -HUGE_VAL)
+		return __libm_overflow(0U);
+
+	/* Succeeded: Y(n)(x) with its sign. */
+	return sign * current;
 }
 
 /*

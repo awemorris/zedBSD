@@ -43,6 +43,10 @@
 /* The magnitude below which log1p(x) rounds to x: 2^-54. */
 #define LIBM_LOG1P_TINY UINT64_C(0x3c90000000000000)
 
+static LIBM_NOINLINE double libm_log_core(double x);
+static LIBM_NOINLINE double libm_log2_core(double x);
+static LIBM_NOINLINE double libm_log10_core(double x);
+static LIBM_NOINLINE double libm_log1p_core(double x);
 static struct libm_dd libm_log1p_series(struct libm_dd reduced);
 static double libm_log_special(double x);
 
@@ -138,17 +142,8 @@ double
 log(
 	double x)
 {
-	struct libm_dd value;
-
-	/* Zero, negative values, infinity and NaN have fixed answers. */
-	if (!(x > 0.0) || x == HUGE_VAL)
-		return libm_log_special(x);
-
-	/* The double-double logarithm, rounded once. */
-	value = __libm_log_dd(x);
-
-	/* Succeeded: log 1 is exactly +0. */
-	return value.high + value.low;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_log_core, x);
 }
 
 /*
@@ -158,23 +153,8 @@ double
 log2(
 	double x)
 {
-	struct libm_dd value;
-	struct libm_dd inverse;
-	int exponent;
-
-	/* Zero, negative values, infinity and NaN have fixed answers. */
-	if (!(x > 0.0) || x == HUGE_VAL)
-		return libm_log_special(x);
-
-	/* log2 x = e + log m / ln 2, so a power of two gives e exactly. */
-	value = __libm_log_parts(x, &exponent);
-	inverse.high = LIBM_INVERSE_LN2_HIGH;
-	inverse.low = LIBM_INVERSE_LN2_LOW;
-	value = libm_dd_multiply(value, inverse);
-	value = libm_dd_add_double(value, (double)exponent);
-
-	/* Succeeded: the renormalized high part is the rounded result. */
-	return value.high;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_log2_core, x);
 }
 
 /*
@@ -184,24 +164,8 @@ double
 log10(
 	double x)
 {
-	struct libm_dd value;
-	struct libm_dd inverse;
-
-	/* Zero, negative values, infinity and NaN have fixed answers. */
-	if (!(x > 0.0) || x == HUGE_VAL)
-		return libm_log_special(x);
-
-	/*
-	 * log10 x = log x / ln 10.  The product is within 2^-100 of the true
-	 * value, so a power of ten gives its integer exactly.
-	 */
-	value = __libm_log_dd(x);
-	inverse.high = LIBM_INVERSE_LN10_HIGH;
-	inverse.low = LIBM_INVERSE_LN10_LOW;
-	value = libm_dd_multiply(value, inverse);
-
-	/* Succeeded: the renormalized high part is the rounded result. */
-	return value.high;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_log10_core, x);
 }
 
 /*
@@ -211,51 +175,8 @@ double
 log1p(
 	double x)
 {
-	struct libm_dd sum;
-	struct libm_dd value;
-	struct libm_dd argument;
-	uint64_t magnitude;
-
-	/* A NaN, unequal to itself, is passed on; +infinity is its own result. */
-	if (x != x)
-		return x + x;
-	if (x == HUGE_VAL)
-		return x;
-
-	/* Below -1 there is no logarithm, and at -1 it is a pole. */
-	if (x < -1.0)
-		return __libm_invalid();
-	if (x == -1.0)
-		return __libm_pole(1U);
-
-	/* A tiny x is its own result; a subnormal one has underflowed. */
-	magnitude = libm_bits(x) & LIBM_DOUBLE_MAGNITUDE;
-	if (magnitude < LIBM_LOG1P_TINY) {
-		if (magnitude == 0U)
-			return x;
-
-		/* The result is x, inexact. */
-		return __libm_check_underflow(x);
-	}
-
-	/* A small x uses the series directly, with its relative precision. */
-	if (magnitude < LIBM_LOG1P_SERIES) {
-		argument.high = x;
-		argument.low = 0.0;
-		value = libm_log1p_series(argument);
-		return value.high + value.low;
-	}
-
-	/*
-	 * Otherwise 1 + x is formed exactly as a pair.  log(high + low) is
-	 * log(high) + low/high to within (low/high)^2/2, under 2^-106.
-	 */
-	sum = libm_two_sum(1.0, x);
-	value = __libm_log_dd(sum.high);
-	value = libm_dd_add_double(value, sum.low / sum.high);
-
-	/* Succeeded: the renormalized high part is the rounded result. */
-	return value.high;
+	/* Evaluates the core in round-to-nearest and adjusts for the caller's mode. */
+	return __libm_guard_unary(libm_log1p_core, x);
 }
 
 /*
@@ -324,6 +245,133 @@ log1pf(
 
 	/* Succeeded: the float result. */
 	return narrowed;
+}
+
+/*
+ * Computes log(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_log_core(
+	double x)
+{
+	struct libm_dd value;
+
+	/* Zero, negative values, infinity and NaN have fixed answers. */
+	if (!(x > 0.0) || x == HUGE_VAL)
+		return libm_log_special(x);
+
+	/* The double-double logarithm, rounded once. */
+	value = __libm_log_dd(x);
+
+	/* Succeeded: log 1 is exactly +0. */
+	return value.high + value.low;
+}
+
+/*
+ * Computes log2(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_log2_core(
+	double x)
+{
+	struct libm_dd value;
+	struct libm_dd inverse;
+	int exponent;
+
+	/* Zero, negative values, infinity and NaN have fixed answers. */
+	if (!(x > 0.0) || x == HUGE_VAL)
+		return libm_log_special(x);
+
+	/* log2 x = e + log m / ln 2, so a power of two gives e exactly. */
+	value = __libm_log_parts(x, &exponent);
+	inverse.high = LIBM_INVERSE_LN2_HIGH;
+	inverse.low = LIBM_INVERSE_LN2_LOW;
+	value = libm_dd_multiply(value, inverse);
+	value = libm_dd_add_double(value, (double)exponent);
+
+	/* Succeeded: the renormalized high part is the rounded result. */
+	return value.high;
+}
+
+/*
+ * Computes log10(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_log10_core(
+	double x)
+{
+	struct libm_dd value;
+	struct libm_dd inverse;
+
+	/* Zero, negative values, infinity and NaN have fixed answers. */
+	if (!(x > 0.0) || x == HUGE_VAL)
+		return libm_log_special(x);
+
+	/*
+	 * log10 x = log x / ln 10.  The product is within 2^-100 of the true
+	 * value, so a power of ten gives its integer exactly.
+	 */
+	value = __libm_log_dd(x);
+	inverse.high = LIBM_INVERSE_LN10_HIGH;
+	inverse.low = LIBM_INVERSE_LN10_LOW;
+	value = libm_dd_multiply(value, inverse);
+
+	/* Succeeded: the renormalized high part is the rounded result. */
+	return value.high;
+}
+
+/*
+ * Computes log1p(x) in round-to-nearest.
+ */
+static LIBM_NOINLINE double
+libm_log1p_core(
+	double x)
+{
+	struct libm_dd sum;
+	struct libm_dd value;
+	struct libm_dd argument;
+	uint64_t magnitude;
+
+	/* A NaN, unequal to itself, is passed on; +infinity is its own result. */
+	if (x != x)
+		return x + x;
+	if (x == HUGE_VAL)
+		return x;
+
+	/* Below -1 there is no logarithm, and at -1 it is a pole. */
+	if (x < -1.0)
+		return __libm_invalid();
+	if (x == -1.0)
+		return __libm_pole(1U);
+
+	/* A tiny x is its own result; a subnormal one has underflowed. */
+	magnitude = libm_bits(x) & LIBM_DOUBLE_MAGNITUDE;
+	if (magnitude < LIBM_LOG1P_TINY) {
+		if (magnitude == 0U)
+			return x;
+
+		/* The result is x, inexact. */
+		return __libm_check_underflow(x);
+	}
+
+	/* A small x uses the series directly, with its relative precision. */
+	if (magnitude < LIBM_LOG1P_SERIES) {
+		argument.high = x;
+		argument.low = 0.0;
+		value = libm_log1p_series(argument);
+		return value.high + value.low;
+	}
+
+	/*
+	 * Otherwise 1 + x is formed exactly as a pair.  log(high + low) is
+	 * log(high) + low/high to within (low/high)^2/2, under 2^-106.
+	 */
+	sum = libm_two_sum(1.0, x);
+	value = __libm_log_dd(sum.high);
+	value = libm_dd_add_double(value, sum.low / sum.high);
+
+	/* Succeeded: the renormalized high part is the rounded result. */
+	return value.high;
 }
 
 /*

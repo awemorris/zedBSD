@@ -106,6 +106,8 @@ CRT1_SRC := src/libc/crt/crt1-aarch64.S
 # Static libc objects & library
 #
 LIBC_STATIC_C_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/static/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES))
+LIBM_STATIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/static/%.o,$(LIBM_SOURCES))
+$(LIBM_STATIC_OBJS): ARM64_LIBC_STATIC_CFLAGS += $(LIBM_FP_CFLAGS)
 $(LIBC_STATIC_C_OBJS): $(LIBC_OBJ_DIR)/static/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARM64_LIBC_STATIC_CFLAGS) -c $< -o $@
@@ -133,6 +135,8 @@ $(LIBC_OUT_DIR)/libc.o: $(LIBC_OUT_DIR)/libc.a
 # the programs.
 LIBC_DYNAMIC_C_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/dynamic/%.o,$(LIBC_SOURCES) $(LIBM_SOURCES) \
 	src/libc/softfloat128.c src/libc/compiler-runtime128.c)
+LIBM_DYNAMIC_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/dynamic/%.o,$(LIBM_SOURCES))
+$(LIBM_DYNAMIC_OBJS): ARM64_LIBC_DYNAMIC_CFLAGS += $(LIBM_FP_CFLAGS)
 $(LIBC_DYNAMIC_C_OBJS): $(LIBC_OBJ_DIR)/dynamic/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARM64_LIBC_DYNAMIC_CFLAGS) -c $< -o $@
@@ -195,6 +199,8 @@ $(LIBC_OUT_DIR)/libutil.so: $(LIBUTIL_DYNAMIC_OBJS)
 # Compiler runtime & LLVM builtins
 #
 COMPILER_RT_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/compiler-rt/%.o,$(COMPILER_RT_SOURCES))
+LIBM_COMPILER_RT_OBJS := $(patsubst %.c,$(LIBC_OBJ_DIR)/compiler-rt/%.o,$(filter $(LIBM_SOURCES),$(COMPILER_RT_SOURCES)))
+$(LIBM_COMPILER_RT_OBJS): ARM64_LIBC_STATIC_CFLAGS += $(LIBM_FP_CFLAGS)
 $(COMPILER_RT_OBJS): $(LIBC_OBJ_DIR)/compiler-rt/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARM64_LIBC_STATIC_CFLAGS) -c $< -o $@
