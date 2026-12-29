@@ -74,13 +74,20 @@ count() {
 shape() {
 	name=$1
 	told=$2
+	# How many more layouts 14 levels may take than 10.  The row with a taller
+	# item (T) takes a fixed number more at each level (12, so 48 more for 4
+	# levels), which is linear; the others take no more at all, or a few.
+	few=20
+	if [ "$name" = T ]; then
+		few=60
+	fi
 	page "$name" 10 > "$work/$name-10.html"
 	page "$name" 14 > "$work/$name-14.html"
 	page "$name" 40 > "$work/$name-40.html"
 	page "$name" 4 > "$work/$name-4.html"
 	less=$(count "$work/$name-10.html")
 	more=$(count "$work/$name-14.html")
-	if [ "$less" -gt 0 ] && [ "$more" -gt 0 ] && [ "$more" -le $((less + 20)) ]; then
+	if [ "$less" -gt 0 ] && [ "$more" -gt 0 ] && [ "$more" -le $((less + few)) ]; then
 		echo "$name count ok"
 	else
 		echo "$name count $less at 10 levels, $more at 14"

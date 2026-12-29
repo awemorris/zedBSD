@@ -4898,8 +4898,10 @@ flex_lay_item(
 /*
  * Tells whether a row item's first layout is asked only for its sizes: the
  * item is sure to be laid out again at its line's height (flex_relay_item),
- * as it is stretched to it.  An item that is not told apart so is laid out in
- * full.
+ * as it is stretched to it.  The stretch then leaves its layout out only of a
+ * box that is neither sized nor hollow (flex_relay_cross_item), so an item
+ * asked for its sizes is laid out in full there.  Any other item is laid out in
+ * full at once.
  */
 static int
 flex_lays_for_sizes(
@@ -5264,11 +5266,10 @@ flex_relay_cross(
 
 /*
  * Lays one row item out again for the line's cross size, and then the item
- * a layout before the stretch put back.  Once it returns no box of the item
- * holds only sizes (flex_lays_for_sizes): the content is that of a full
- * layout, whichever layout made it.  It writes the item's box, what is below
- * it, the tree's count of stretches left out and its replay depth (left as it
- * was), and of the container only what flex_auto_minimum() names.
+ * a layout before the stretch put back.  It writes the item's box, what is
+ * below it, the tree's count of stretches left out and its replay depth
+ * (left as it was), and of the container only what flex_auto_minimum()
+ * names.
  */
 static int
 flex_relay_item(
@@ -5285,17 +5286,6 @@ flex_relay_item(
 	error = flex_relay_cross_item(tree, box, item, row, line_cross, percentage_basis);
 	if (error != 0)
 		return error;
-
-	/* An item first laid out for its sizes, which the stretch did not lay out, is laid out in full now. */
-	if (row &&
-	    tree->sizing == 0 &&
-	    tree->measuring == 0 &&
-	    !item->box->replaced &&
-	    (item->box->sized || item->box->hollow)) {
-		error = flex_lay_item(tree, box, item, row);
-		if (error != 0)
-			return error;
-	}
 
 	/* The check of the item put back comes after, whether or not the first did anything. */
 	error = flex_relay_stale_item(tree, box, item, row);
