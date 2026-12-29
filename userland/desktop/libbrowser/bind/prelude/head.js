@@ -75,6 +75,8 @@
   // method or a getter of one window's interface works on the objects of another window, as one browser's do (its own when none is found).
   var REGISTRY = new SAFE_WEAK_MAP();
   REGISTRY = native.registry(REGISTRY) || REGISTRY;
+  native.shared.registry = REGISTRY;
+  var BRAND_PLATFORM = native.shared.brandPlatform;
   // What the check of a script's nonce calls while the page's script is stopped in the middle of it (a page may replace these).
   var MUTATION_RECORD_TARGET = typeof g.MutationRecord === 'function' ? UNCURRY(Object.getOwnPropertyDescriptor(g.MutationRecord.prototype, 'target').get) : null;
   // Object.prototype.hasOwnProperty and toString and Function.prototype.bind, called on an object without looking the method up on it.

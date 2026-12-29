@@ -2977,6 +2977,25 @@ bind_window_of_object(
 }
 
 /*
+ * Reports whether an object is a Window global object, whether its document
+ * is still live or detached; nothing of the page runs.
+ */
+int
+bind_window_is_global(
+	const struct vm_object *object)
+{
+	/* The object in use: the caller may have one that was replaced. */
+	object = vm_const_object_now(object);
+
+	/* Only Window globals carry the window named-access operations. */
+	if (object->native_operations != &window_named_native)
+		return 0;
+
+	/* Succeeded: the object is a Window global. */
+	return 1;
+}
+
+/*
  * Reports the window a realm is the global object of.
  */
 struct bind_window *

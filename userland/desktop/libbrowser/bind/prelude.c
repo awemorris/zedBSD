@@ -189,6 +189,7 @@ static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, 
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_brand_platform(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_publish(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static uint32_t prelude_publish_attributes(void *context, vm_value key, uint32_t attributes);
@@ -2746,6 +2747,29 @@ prelude_registry(
 
 	/* Succeeded: the registry. */
 	*result = vm_value_cell(top->prelude_registry);
+	return 0;
+}
+
+/* brandPlatform(object, name): marks a prelude-constructed platform object with its interface name. */
+static int
+prelude_brand_platform(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Stamps the object with the platform kind and interface name atom. */
+	*result = VM_VALUE_UNDEFINED;
+	status = bind_platform_brand_value(realm->heap, js_argument(args, count, 0), js_argument(args, count, 1));
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object is branded. */
 	return 0;
 }
 
@@ -13474,11 +13498,13 @@ bind_install_prelude(
 	struct vm_function *function;
 	vm_value natives;
 	vm_value shared;
+	vm_value clone_helpers;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &clone_helpers);
 	vm_pin_local(window->realm->heap, &natives);
 	vm_pin_local(window->realm->heap, &shared);
 
@@ -13492,7 +13518,17 @@ bind_install_prelude(
 	shared = vm_value_cell(vm_object_create(realm->heap, NULL));
 	if (shared == VM_VALUE_EMPTY)
 		return vm_pin_return(window->realm->heap, mark, ENOMEM);
-	status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
+	clone_helpers = vm_value_cell(vm_object_create(realm->heap, NULL));
+	if (clone_helpers == VM_VALUE_EMPTY)
+		return vm_pin_return(window->realm->heap, mark, ENOMEM);
+	window->clone_prelude = vm_value_as_cell(clone_helpers);
+	status = js_builtin_value(realm, vm_object_of(shared), "clone", clone_helpers, JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "brandPlatform", 2, prelude_brand_platform, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(shared), "brandPlatform", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
 	if (status == 0)

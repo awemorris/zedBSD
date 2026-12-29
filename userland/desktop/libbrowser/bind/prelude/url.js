@@ -48,6 +48,7 @@
   }
   class URLSearchParams {
     constructor(init = undefined) {
+      BRAND_PLATFORM(this, 'URLSearchParams');
       hidden(this, '_l', []);
       hidden(this, '_u', null);
       if (init === undefined || init === null) return;
@@ -128,6 +129,7 @@
     constructor(url, base = undefined) {
       var r = parseURL(SAFE_STRING(url), base === undefined ? undefined : SAFE_STRING(base));
       if (!r) throw new TypeError("Failed to construct 'URL': Invalid URL");
+      BRAND_PLATFORM(this, 'URL');
       hidden(this, '_r', r);
       hidden(this, '_sp', null);
     }
