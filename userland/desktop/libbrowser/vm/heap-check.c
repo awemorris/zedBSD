@@ -21,6 +21,8 @@
  * nothing to compare with and starts anew.
  */
 
+#if !VM_HEAP_NEW
+
 #include "vm/internal.h"
 
 #include <errno.h>
@@ -355,3 +357,5 @@ edges_order(
 	/* The same cell. */
 	return 0;
 }
+
+#endif

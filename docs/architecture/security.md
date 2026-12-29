@@ -1,8 +1,9 @@
 # Security design
 
 This document records where zedBSD and Keiland draw their privilege
-boundaries and why. It covers account administration and the authentication
-of the graphical login. Later sections will cover the other privileged paths.
+boundaries and why. It covers account administration, the authentication of
+the graphical login and the process that reads a PDF for the browser. Later
+sections will cover the other privileged paths.
 The secrets of external online accounts and the programs' named secrets are
 held by the account daemon; see [Online accounts](online-accounts.md).
 
@@ -928,6 +929,37 @@ What it does not protect against:
   compositor waits one second for the keys' threads and then ends, but its
   process is gone only when a write to the key has returned, which the USB
   stack gives up on after five seconds.
+
+## The PDF reader's process
+
+The browser does not read a PDF itself: a PDF is hostile input, so a separate
+program, `keiland-pdf` (`userland/desktop/pdfhelper/`), reads one document and
+draws tiles of it. It holds the pipe of the requests (descriptor 0), the pipe
+of the answers (1) and the shared file of the pixels (3), and no standard
+error. It has no path to a file, no network, no new process and no other
+descriptor.
+
+- **zedBSD:** the browser starts it with `sandbox_spawn`, so the kernel
+  confines it from its first instruction. The program only checks that it is in
+  a sandbox.
+- **Linux:** the browser starts it with only those descriptors, an empty
+  environment, limits and no new privileges. Before it reads a byte, the
+  program asks to be killed when its browser ends (`PR_SET_PDEATHSIG`), checks
+  its limits and installs a seccomp filter. It exits without reading if it
+  cannot.
+- **FreeBSD** has no such confinement, so no reader is started there.
+
+It has limits of memory, CPU time and file size. Neither side trusts the other.
+The browser checks that each answer is for the request it sent (its sequence,
+and the pages or the page and slot it names) and ends a reader whose answer is
+not. It takes from the reader only a status, a page count, page sizes, flags
+and pixels, the pixels copied out of the shared file, and it does not use a
+page size outside the protocol's range. The reader checks every request and
+ends on one that is not as the protocol says.
+
+The boundary keeps a PDF that takes over the reader away from the user's files,
+cookies and network. It does not judge how that PDF itself looks, and it does
+not keep it from using processor time and memory up to the limits.
 
 ## Shared account core
 

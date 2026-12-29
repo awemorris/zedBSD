@@ -271,11 +271,15 @@ line_ends(const char *start, const char *end)
 	return 0;
 }
 
-/* Every answer of another origin that shows nothing looks the same as a network failure. */
+/*
+ * Another origin's answers that show nothing: an object hears error of each; an embed hears load of a load that
+ * failed and nothing of data of a type that is not shown or sent as an attachment.
+ */
 static void
 test_failures(struct browser_view *view)
 {
-	static const char *const names[] = { "zip", "missing", "attach", "octet", "html", "refused", "xfo", "ancestors" };
+	static const char *const names[] = { "missing", "refused", "xfo", "ancestors", "zip", "attach", "octet" };
+	static const size_t failed_loads = 4;
 	char line[128];
 	size_t index;
 
@@ -289,8 +293,13 @@ test_failures(struct browser_view *view)
 		CHECK(strstr(console, line) == NULL, "%s", line);
 		snprintf(line, sizeof(line), "object-%s box ", names[index]);
 		CHECK(line_ends(line, " fallback true"), "%s: %s", line, console);
-		snprintf(line, sizeof(line), "embed-%s load none none", names[index]);
-		CHECK(logged(line), "%s: %s", line, console);
+		if (index < failed_loads) {
+			snprintf(line, sizeof(line), "embed-%s load none none", names[index]);
+			CHECK(logged(line), "%s: %s", line, console);
+		} else {
+			snprintf(line, sizeof(line), "embed-%s load ", names[index]);
+			CHECK(strstr(console, line) == NULL, "%s", line);
+		}
 		snprintf(line, sizeof(line), "embed-%s error ", names[index]);
 		CHECK(strstr(console, line) == NULL, "%s", line);
 		snprintf(line, sizeof(line), "embed-%s box 300x150", names[index]);

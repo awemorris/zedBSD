@@ -25,6 +25,8 @@ case "${MIKUSCAPE_LINUX_SANITIZE:-}" in
 		;;
 esac
 [ -d "$root/$build/obj" ] || { echo "browser-animation-end-rounding-host-test: FAIL (build)"; exit 1; }
+. "$root/tests/browser-host-heap.sh"
+heap_flags=$(browser_host_heap_flags "$root/$build") || { echo "browser-animation-end-rounding-host-test: FAIL (heap)"; exit 1; }
 objs=$(find "$root/$build/obj/userland/desktop/libbrowser" \
 	"$root/$build/obj/userland/desktop/libmedia" \
 	"$root/$build/obj/userland/desktop/libwebp" \
@@ -36,7 +38,7 @@ objs=$(find "$root/$build/obj/userland/desktop/libbrowser" \
 	"$root/$build/obj/userland/base" \
 	"$root/$build/obj/userland/desktop/pdfhelper/protocol.o" \
 	-name '*.o' 2>/dev/null | sort -u)
-"$cc" -std=gnu17 -O2 -g $extra_flags -D_GNU_SOURCE \
+"$cc" -std=gnu17 -O2 -g $extra_flags $heap_flags -D_GNU_SOURCE \
 	-I"$root" -I"$root/apps/keiland/include" -I"$root/$build/include" \
 	-I"$root/userland/desktop/libbrowser" -I"$root/userland/desktop/browser" \
 	-I"$root/userland/desktop/libmedia" \

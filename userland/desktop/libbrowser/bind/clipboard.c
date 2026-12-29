@@ -35,7 +35,7 @@
 /*
  * A write or a read of the clipboard a script waits for: its number (0 while
  * the host has not given it, which it does before any answer), the function
- * that settles the promise (a root of the heap), whether it is a read,
+ * that settles the promise (globally pinned), whether it is a read,
  * whether the host is still starting it, and whether the answer came during
  * that (answered; why a write failed in error, 0 when it did not; a read is
  * settled at once).
@@ -43,7 +43,7 @@
 struct bind_clipboard_pending {
 	struct bind_clipboard_pending *next;
 	uint64_t id;
-	struct vm_cell *settle;
+	vm_value settle;
 	int reading;
 	int starting;
 	int answered;
@@ -630,6 +630,7 @@ bind_clipboard_written(
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &argument);
 	vm_pin_local(window->realm->heap, &returned);
+	vm_pin_local(window->realm->heap, &settle);
 
 	/* The promise settles: with nothing, or with why it failed. */
 	argument = VM_VALUE_NULL;
@@ -638,7 +639,7 @@ bind_clipboard_written(
 		if (argument == VM_VALUE_NULL)
 			return vm_pin_return(window->realm->heap, mark, ENOMEM);
 	}
-	settle = vm_value_cell(pending->settle);
+	settle = pending->settle;
 	clipboard_pending_free(window, pending);
 	status = vm_call(window->realm, settle, VM_VALUE_UNDEFINED, &argument, 1U, &returned);
 	status = bind_callback_status(window, status, "the clipboard");
@@ -691,7 +692,7 @@ bind_clipboard_read_done(
 	status = clipboard_read_arguments(window, error, data, arguments, &count);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
-	settle = vm_value_cell(pending->settle);
+	settle = pending->settle;
 
 	/*
 	 * One still being started is off the list before the prelude runs,
@@ -1108,7 +1109,10 @@ clipboard_read_arguments(
 	unsigned *count)
 {
 	const struct browser_clipboard_item *item;
+	vm_value type;
+	vm_value form;
 	size_t index;
+	size_t mark;
 	unsigned used;
 	int number;
 	int status;
@@ -1124,6 +1128,11 @@ clipboard_read_arguments(
 		return 0;
 	}
 
+	/* Keeps each item's pair in local pinned slots until copied into the caller's array. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &type);
+	vm_pin_local(window->realm->heap, &form);
+
 	/* It read: null, then the forms there are. */
 	arguments[0] = VM_VALUE_NULL;
 	used = 1U;
@@ -1132,15 +1141,17 @@ clipboard_read_arguments(
 		number = clipboard_type_number(item->type);
 		if (number < 0)
 			continue;
-		status = clipboard_item_values(window, number, item, &arguments[used], &arguments[used + 1U]);
+		status = clipboard_item_values(window, number, item, &type, &form);
 		if (status != 0)
-			return status;
+			return vm_pin_return(window->realm->heap, mark, status);
+		arguments[used] = type;
+		arguments[used + 1U] = form;
 		used += 2U;
 	}
 
 	/* Succeeded: the forms are told. */
 	*count = used;
-	return 0;
+	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
 /* Asks the prelude's hook a step; one that threw is reported, and gives undefined. */
@@ -1317,8 +1328,8 @@ clipboard_pending_free(
 	if (*link == pending)
 		*link = pending->next;
 
-	/* Its function is no root any more. */
-	vm_heap_remove_root(window->realm->heap, &pending->settle);
+	/* Its function is no longer pinned globally. */
+	vm_unpin_global(window->realm->heap, &pending->settle);
 	free(pending);
 }
 
@@ -1425,9 +1436,9 @@ clipboard_begin(
 	pending = calloc(1, sizeof(*pending));
 	if (pending == NULL)
 		return ENOMEM;
-	pending->settle = vm_value_as_cell(settle);
+	pending->settle = settle;
 	pending->starting = 1;
-	error = vm_heap_add_root(window->realm->heap, &pending->settle);
+	error = vm_pin_global(window->realm->heap, &pending->settle);
 	if (error != 0) {
 		free(pending);
 		return error;
@@ -1803,10 +1814,10 @@ clipboard_read_begin(
 	pending = calloc(1, sizeof(*pending));
 	if (pending == NULL)
 		return ENOMEM;
-	pending->settle = vm_value_as_cell(settle);
+	pending->settle = settle;
 	pending->reading = 1;
 	pending->starting = 1;
-	error = vm_heap_add_root(window->realm->heap, &pending->settle);
+	error = vm_pin_global(window->realm->heap, &pending->settle);
 	if (error != 0) {
 		free(pending);
 		return error;

@@ -1248,6 +1248,10 @@ gradient_from_end(
 		sum->cap = -sum->cap;
 		sum->ic = -sum->ic;
 		sum->rem = -sum->rem;
+		sum->rex = -sum->rex;
+		sum->rcap = -sum->rcap;
+		sum->rch = -sum->rch;
+		sum->ric = -sum->ric;
 		sum->lh = -sum->lh;
 		sum->rlh = -sum->rlh;
 		sum->vw = -sum->vw;

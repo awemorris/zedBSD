@@ -468,6 +468,7 @@ probe_video_take(
 	unsigned wanted)
 {
 	struct media_gpu_scanout scanout;
+	struct media_gpu_description description;
 	struct probe_picture *picture;
 	struct media_frame *frame;
 	int keep;
@@ -489,13 +490,15 @@ probe_video_take(
 	/* Its scanout capability and description. */
 	picture = &video->pictures[video->count];
 	memset(&scanout, 0, sizeof(scanout));
+	memset(&description, 0, sizeof(description));
 	error = media_frame_gpu_scanout(frame, &scanout);
 	if (error == 0)
-		error = media_frame_gpu_scanout_image(frame, &picture->image);
-	if (error != 0) {
+		error = media_frame_gpu_scanout_image(frame, &description);
+	if (error != 0 || description.size != sizeof(picture->image)) {
 		media_frame_free(&frame);
 		return ENOTSUP;
 	}
+	memcpy(&picture->image, description.data, sizeof(picture->image));
 
 	/* Succeeded: kept with its frame. */
 	picture->fd = scanout.scanout_fd;

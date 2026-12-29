@@ -256,6 +256,10 @@ struct css_anchor_expr {
 	float ch;
 	float cap;
 	float ic;
+	float rex;
+	float rcap;
+	float rch;
+	float ric;
 	float lh;
 	float rlh;
 	float vw;
@@ -2931,6 +2935,12 @@ struct css_media_env {
 	float viewport_height;
 	/* For a container condition, nonzero when the container's writing mode is vertical; only the inline-size and block-size features read it. */
 	int vertical;
+	/*
+	 * Gives the CSS pixels of one font unit (measure, CSS_FONT_MEASURE_*; root: of the root's font) where there is a font to
+	 * ask, as for a container condition; NULL: the units are ratios of em and rem.  measure_context is handed to it.
+	 */
+	float (*measure)(void *context, int measure, int root);
+	void *measure_context;
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -2984,6 +2994,8 @@ void css_engine_set_zero_lookup(struct css_engine *engine, css_zero_lookup looku
 int css_engine_zero_refresh(struct css_engine *engine, const struct dom_document *document, uint64_t serial);
 /* One ch, ex, cap or ic (measure, CSS_FONT_MEASURE_*) in pixels for the style being computed at a font size. */
 float css_engine_font_measure(struct css_engine *engine, int measure, float font_size);
+/* One rex, rcap, rch or ric (measure, CSS_FONT_MEASURE_*) in CSS pixels, measured by the root element's font (no zoom). */
+float css_engine_root_measure(struct css_engine *engine, int measure);
 /*
  * Keeps the sizes of a document's query containers, ordered by the elements'
  * addresses, for css_engine_container_size; the ones kept before go.  Without

@@ -98,7 +98,6 @@ const struct bind_interface bind_svg_image_element_interface = {
 
 static int svg_text_this(struct vm_realm *realm, vm_value receiver, struct dom_element **element);
 static int svg_text_count(struct bind_window *window, struct dom_element *element, struct vm_cell **cursor, size_t *count);
-static int svg_text_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
 static int svg_text_units(struct svg_text_flow *flow, const struct dom_character_data *text, int white_space);
 static int svg_text_add(struct svg_text_flow *flow, size_t count);
 static struct dom_node *svg_text_following(struct dom_node *node, struct dom_node *root, int skip);
@@ -312,7 +311,7 @@ svg_text_count(
 		*cursor = &walk->cell;
 		if (walk->type == DOM_ELEMENT) {
 			current = (struct dom_element *)walk;
-			error = svg_text_style(window, current, style);
+			error = bind_svg_computed_style(window, current, style);
 			if (error != 0 || style->display == CSS_DISPLAY_NONE)
 				break;
 		}
@@ -347,7 +346,7 @@ svg_text_count(
 		skip = 0;
 		if (walk->type == DOM_ELEMENT) {
 			current = (struct dom_element *)walk;
-			error = svg_text_style(window, current, style);
+			error = bind_svg_computed_style(window, current, style);
 			if (error != 0)
 				break;
 
@@ -357,7 +356,7 @@ svg_text_count(
 		} else if (walk->type == DOM_TEXT || walk->type == DOM_CDATA_SECTION) {
 			/* Each actual text node inherits its current native parent's whitespace behavior. */
 			current = (struct dom_element *)walk->parent;
-			error = svg_text_style(window, current, style);
+			error = bind_svg_computed_style(window, current, style);
 			if (error != 0)
 				break;
 
@@ -397,9 +396,13 @@ svg_text_count(
 	return 0;
 }
 
-/* Resolves the actual owner's inherited CSS through the existing primary or child path. */
-static int
-svg_text_style(
+/*
+ * Gives the computed style of an element of window's document, from the
+ * host's style callback or the window's own.  ENOENT when the window no
+ * longer shows the element's document.
+ */
+int
+bind_svg_computed_style(
 	struct bind_window *window,
 	struct dom_element *element,
 	struct css_style *style)

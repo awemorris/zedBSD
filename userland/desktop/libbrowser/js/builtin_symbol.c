@@ -212,41 +212,46 @@ js_symbol_descriptive_string(
 	struct vm_symbol *symbol,
 	vm_value *result)
 {
-	struct vm_string *open;
-	struct vm_string *close;
-	struct vm_string *text;
+	vm_value description;
+	vm_value close;
+	vm_value text;
+	size_t mark;
 	int status;
 
-	/* "Symbol(". */
-	open = vm_string_from_utf8(realm->heap, "Symbol(", 7);
-	if (open == NULL)
-		return ENOMEM;
+	/* Keeps the description and intermediate strings in slots across allocations. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &close);
+	vm_pin_local(realm->heap, &description);
+	vm_pin_local(realm->heap, &text);
+	description = symbol->description;
 
-	/* Starts the result with the opening delimiter. */
-	text = open;
+	/* "Symbol(". */
+	status = vm_string_new_utf8(realm->heap, "Symbol(", 7, &text);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* The description, when there is one. */
-	if (symbol->description != VM_VALUE_UNDEFINED) {
-		status = vm_concat(realm, open, (struct vm_string *)vm_value_as_cell(symbol->description), &text);
+	if (description != VM_VALUE_UNDEFINED) {
+		status = vm_value_concat(realm, text, description, &text);
 		if (status != 0)
-			return status;
+			return vm_pin_return(realm->heap, mark, status);
 	}
 
 	/* ")". */
-	close = vm_string_from_utf8(realm->heap, ")", 1);
-	if (close == NULL)
-		return ENOMEM;
+	status = vm_string_new_utf8(realm->heap, ")", 1, &close);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Joins the completed description with its closing delimiter. */
-	status = vm_concat(realm, text, close, &text);
+	status = vm_value_concat(realm, text, close, &text);
 	if (status != 0)
-		return status;
+		return vm_pin_return(realm->heap, mark, status);
 
 	/* Publishes the result to the caller. */
-	*result = vm_value_cell(text);
+	*result = text;
 
 	/* Succeeded: the string. */
-	return 0;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -431,27 +436,27 @@ symbol_for(
 	vm_value registry;
 	struct vm_property property;
 	struct vm_symbol *symbol;
-	struct vm_string *string;
+	vm_value string;
 	vm_value argument;
-	vm_value key;
+	vm_key key;
 	int found;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
+	/* Keeps in slots what is read after a call that may collect. */
+	vm_pin_local(realm->heap, &registry);
+	vm_pin_local(realm->heap, &string);
+
 	/* The key's string, as a property key of the registry. */
 	*result = VM_VALUE_UNDEFINED;
 	argument = js_argument(args, count, 0);
-	status = vm_to_string(realm, argument, &string);
+	status = vm_value_to_string(realm, argument, &string);
 	if (status != 0)
 		return status;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	vm_pin_local(realm->heap, &key);
-	vm_pin_local(realm->heap, &registry);
-
 	/* Interns the description as the registry's property key. */
-	status = vm_key_from_string(realm->heap, string, &key);
+	status = vm_key_from_text(realm->heap, vm_text_of(string), &key);
 	if (status != 0)
 		return status;
 
@@ -468,7 +473,7 @@ symbol_for(
 	}
 
 	/* A new symbol, registered. */
-	symbol = vm_symbol_create(realm->heap, vm_value_cell(string));
+	symbol = vm_symbol_create(realm->heap, string);
 	if (symbol == NULL)
 		return ENOMEM;
 

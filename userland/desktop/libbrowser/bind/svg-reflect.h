@@ -99,6 +99,16 @@ int bind_svg_reflect_write(struct svg_reflect *state, const char *text);
 
 /* Gives how many user units one of a relative unit is for an element's attribute (svg-viewport.c). */
 int bind_svg_length_basis(struct vm_realm *realm, struct dom_element *element, const char *attribute, int basis, double *size);
+/*
+ * Gives a length attribute of an element in user units, and whether the
+ * element has it (svg-length.c): 0 for a unit that cannot be worked out.
+ */
+int bind_svg_length_pixels(struct vm_realm *realm, struct dom_element *element, const char *attribute, double *value, int *present);
+/*
+ * Gives the computed style of an element of window's document (svg-text.c);
+ * ENOENT when the window no longer shows the element's document.
+ */
+int bind_svg_computed_style(struct bind_window *window, struct dom_element *element, struct css_style *style);
 
 /* The getters of the table's SVG members, one for each kind of attribute (svg-reflect.c). */
 int bind_svg_reflect_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -16,12 +16,12 @@ static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
 struct click_activation;
 struct click_place;
-static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
+static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, int *canceled);
 static struct dom_element *click_target(struct dom_node *node, int bubbles, int composed);
 static int click_activates(struct dom_element *element, struct dom_node *origin, int composed);
 static int click_input_activates(struct dom_element *element);
 static int click_input_picker(struct dom_element *element);
-static int click_element(struct bind_window *window, struct dom_element *element, const struct click_place *place);
+static int click_element(struct vm_cover cover, struct bind_window *window, struct dom_element *element, const struct click_place *place);
 static struct dom_element *click_label_control(struct dom_element *label, struct dom_node *origin, int composed);
 static int click_interactive(struct dom_element *element);
 static struct dom_element *click_summary_details(struct dom_element *summary, struct dom_node *origin);
@@ -34,12 +34,13 @@ static int click_end(struct bind_window *window, struct click_activation *activa
 static void click_release(struct bind_window *window, struct click_activation *activation, unsigned count);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
 static int click_submit(struct bind_window *window, struct dom_element *element, int user, int *activated);
+static int click_file(struct bind_window *window, struct dom_element *element);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
 static int click_dangling(const struct vm_string *target);
 static int click_target_kind(struct dom_element *element, struct dom_element *submitter);
-static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, int user, struct vm_cell **root);
+static int click_notify(struct bind_window *window, struct dom_element *element, int old_checked, int user);
 
 /* The kinds of target: none (empty or _self), a keyword that is not a frame's name, a frame's name. */
 #define CLICK_TARGET_NONE 0
@@ -66,8 +67,8 @@ struct click_place {
 	double screen_y;
 };
 
-/* What an activation keeps from the collector: its element, the radio before, the event being fired, the click's node, and the realm of the window it runs in. */
-#define CLICK_ROOTS		5U
+/* What an activation keeps from the collector: its element, the radio before, the click's node, and the realm of the window it runs in. */
+#define CLICK_ROOTS		4U
 
 /* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
 struct click_activation {
@@ -91,7 +92,16 @@ bind_click(
 	struct bind_window *window,
 	struct dom_element *element)
 {
-	return click_element(window, element, NULL);
+	return bind_click_covered(VM_COVER_NONE, window, element);
+}
+
+int
+bind_click_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	return click_element(cover, window, element, NULL);
 }
 
 /*
@@ -100,15 +110,18 @@ bind_click(
  */
 static int
 click_element(
+	struct vm_cover cover,
 	struct bind_window *window,
 	struct dom_element *element,
 	const struct click_place *place)
 {
+	struct vm_heap *heap;
 	struct bind_window *view;
 	struct bind_event *event;
 	struct vm_cell *roots[2];
 	vm_value value;
 	vm_value target;
+	vm_value kept_realm;
 	int disabled;
 	int canceled;
 	size_t mark;
@@ -120,24 +133,28 @@ click_element(
 		return 0;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(window->realm->heap);
-	vm_pin_local(window->realm->heap, &target);
-	vm_pin_local(window->realm->heap, &value);
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &target);
+	vm_pin_local(heap, &value);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The click event, rooted with the element until its dispatch ends. */
 	status = bind_event_prepare(window, &element->node, BIND_POINTER_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 	bind_event_set_pointer(event, NULL);
 	roots[0] = &element->node.cell;
 	roots[1] = vm_value_as_cell(value);
-	status = vm_heap_add_root(window->realm->heap, &roots[0]);
+	status = vm_heap_add_root(heap, &roots[0]);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
-	status = vm_heap_add_root(window->realm->heap, &roots[1]);
+		return vm_pin_return(heap, mark, status);
+	status = vm_heap_add_root(heap, &roots[1]);
 	if (status != 0) {
-		vm_heap_remove_root(window->realm->heap, &roots[0]);
-		return vm_pin_return(window->realm->heap, mark, status);
+		vm_heap_remove_root(heap, &roots[0]);
+		return vm_pin_return(heap, mark, status);
 	}
 
 	/* A script's click is untrusted and has no place; one that stands for another is as trusted as it, at its place. */
@@ -158,20 +175,20 @@ click_element(
 	view = element->node.document->view;
 	if (view != NULL) {
 		event->view = vm_value_cell(view->realm->global);
-		vm_heap_barrier(window->realm->heap, &event->cell, view->realm->global);
+		vm_heap_barrier(heap, &event->cell, view->realm->global);
 	}
 
 	/* The guard covers click, cancellation and the activation's listeners. */
 	element->click_in_progress = 1;
-	status = bind_click_dispatch(window, target, value, &canceled);
+	status = bind_click_dispatch_covered(cover, window, target, value, &canceled);
 	element->click_in_progress = 0;
-	vm_heap_remove_root(window->realm->heap, &roots[1]);
-	vm_heap_remove_root(window->realm->heap, &roots[0]);
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
 	if (status != 0)
-		return vm_pin_return(window->realm->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the click is dispatched and its activation done. */
-	return vm_pin_return(window->realm->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -187,11 +204,24 @@ bind_click_dispatch(
 	vm_value event_value,
 	int *canceled)
 {
+	return bind_click_dispatch_covered(VM_COVER_NONE, window, target, event_value, canceled);
+}
+
+int
+bind_click_dispatch_covered(
+	struct vm_cover cover,
+	struct bind_window *window,
+	vm_value target,
+	vm_value event_value,
+	int *canceled)
+{
 	struct click_activation activation;
+	struct vm_heap *heap;
 	struct bind_window *owner;
 	struct bind_event *event;
 	struct dom_element *element;
 	struct dom_node *node;
+	vm_value kept_realm;
 	size_t mark;
 	int status;
 
@@ -202,9 +232,9 @@ bind_click_dispatch(
 	if (node != NULL && bind_event_is_mouse(event->interface) && vm_string_equal_ascii(event->type, "click"))
 		element = click_target(node, event->bubbles, event->composed);
 
-	/* Nothing to activate: only the dispatch. */
+	/* Nothing to activate: only the dispatch, passing the caller's cover through. */
 	if (element == NULL) {
-		status = bind_dispatch(window, target, event_value, canceled);
+		status = bind_dispatch_covered(cover, window, target, event_value, canceled);
 		return status;
 	}
 
@@ -214,27 +244,31 @@ bind_click_dispatch(
 		owner = element->node.document->view;
 
 	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(node->document->heap);
-	vm_pin_argument(node->document->heap, &event_value);
-	vm_pin_argument(node->document->heap, &target);
+	heap = node->document->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &event_value);
+	vm_pin_argument(heap, &target);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
 
 	/* The activation before, the dispatch, and the activation after. */
 	status = click_begin(owner, &activation, element, node, event->composed);
 	if (status != 0)
-		return vm_pin_return(node->document->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 	activation.place.trusted = event->trusted;
 	activation.place.scaled = 1;
 	activation.place.mouse = event->mouse;
 	activation.place.screen_x = event->screen_x;
 	activation.place.screen_y = event->screen_y;
 	*canceled = 1;
-	status = bind_dispatch(window, target, event_value, canceled);
+	status = bind_dispatch_covered(cover, window, target, event_value, canceled);
 	status = click_end(owner, &activation, *canceled, status);
 	if (status != 0)
-		return vm_pin_return(node->document->heap, mark, status);
+		return vm_pin_return(heap, mark, status);
 
 	/* Succeeded: the event is dispatched and the element activated. */
-	return vm_pin_return(node->document->heap, mark, 0);
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*
@@ -446,7 +480,7 @@ click_label(
 	if (window->host.focus != NULL && control->node.document == window->document)
 		status = window->host.focus(window->host.context, control, how);
 	if (status == 0)
-		status = click_element(window, control, place);
+		status = click_element(VM_COVER_NONE, window, control, place);
 	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&control);
 	return status;
 }
@@ -513,8 +547,12 @@ click_toggle(
 	if (dom_attribute_ascii(details, "open") != NULL) {
 		status = dom_element_remove_attribute(details, name);
 	} else {
-		value = vm_string_from_utf8(window->realm->heap, "", 0U);
-		status = value == NULL ? ENOMEM : dom_element_set_attribute(details, name, value);
+		value = vm_string_fixed_utf8(window->realm->heap, "", 0U);
+		if (value == NULL) {
+			status = ENOMEM;
+		} else {
+			status = dom_element_set_attribute(details, name, value);
+		}
 	}
 	if (status == 0)
 		status = bind_details_queue_toggle(window, details);
@@ -594,13 +632,12 @@ click_begin(
 	activation->roots[1] = NULL;
 	if (activation->previous != NULL)
 		activation->roots[1] = &activation->previous->node.cell;
-	activation->roots[2] = NULL;
-	activation->roots[3] = &origin->cell;
+	activation->roots[2] = &origin->cell;
 
 	/* The window is freed with a managed realm, which a listener can cut off from the element and its document. */
-	activation->roots[4] = NULL;
+	activation->roots[3] = NULL;
 	if (window->realm->managed)
-		activation->roots[4] = &window->realm->cell;
+		activation->roots[3] = &window->realm->cell;
 
 	for (index = 0; index < CLICK_ROOTS; index++) {
 		status = vm_heap_add_root(window->realm->heap, &activation->roots[index]);
@@ -668,12 +705,16 @@ click_end(
 	}
 
 	/* A checkbox or radio notifies its change. */
-	status = click_notify(window, element, activation->checked, activation->place.trusted, &activation->roots[2]);
+	status = click_notify(window, element, activation->checked, activation->place.trusted);
 
 	/* A submit button submits its form, a reset button resets it.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
 	submitted = 0;
 	if (status == 0)
 		status = click_submit(window, element, activation->place.trusted, &submitted);
+
+	/* A file input asks the program for files (showPicker's way, which checks the person's action). */
+	if (status == 0)
+		status = click_file(window, element);
 
 	/* A link the click landed in is followed, unless a submit or reset button with a form owner took the activation. */
 	if (status == 0 && !submitted)
@@ -682,6 +723,33 @@ click_end(
 	/* The roots, released whatever happened. */
 	click_release(window, activation, CLICK_ROOTS);
 	return status;
+}
+
+/* Opens the file chooser of an HTML input of type file (host.open_picker); any other element does nothing. */
+static int
+click_file(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	int input;
+	int type;
+	int status;
+
+	/* Only a file input, and only where the host has pickers. */
+	input = click_html(element, DOM_TAG_INPUT);
+	if (!input)
+		return 0;
+	type = dom_input_type(element);
+	if (type != DOM_INPUT_FILE || window->host.open_picker == NULL)
+		return 0;
+
+	/* The page asks the program. */
+	status = window->host.open_picker(window->host.context, element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the chooser is asked. */
+	return 0;
 }
 
 /* Releases the first count roots of an activation. */
@@ -817,7 +885,6 @@ bind_click_post_activate(
 	struct bind_click_state *state,
 	int canceled)
 {
-	struct vm_cell *root;
 	int status;
 
 	/* Nothing changed before the dispatch. */
@@ -831,13 +898,12 @@ bind_click_post_activate(
 	/* The notifications, in the window of the element's document. */
 	if (state->element->node.document->view != NULL)
 		window = state->element->node.document->view;
-	root = NULL;
-	status = vm_heap_add_root(window->realm->heap, &root);
+	status = click_notify(window, state->element, state->checked, 1);
 	if (status != 0)
 		return status;
-	status = click_notify(window, state->element, state->checked, 1, &root);
-	vm_heap_remove_root(window->realm->heap, &root);
-	return status;
+
+	/* Succeeded: activation notifications are delivered. */
+	return 0;
 }
 
 /*
@@ -1132,7 +1198,7 @@ click_kind(
 	return kind;
 }
 
-/* Prepares and roots one event before native dispatch can invoke arbitrary callbacks. */
+/* Prepares and pins one event before native dispatch can invoke arbitrary callbacks. */
 static int
 click_event(
 	struct bind_window *window,
@@ -1140,7 +1206,6 @@ click_event(
 	const char *type,
 	int interface,
 	unsigned flags,
-	struct vm_cell **root,
 	int *canceled)
 {
 	struct bind_event *event;
@@ -1159,9 +1224,6 @@ click_event(
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
-	/* The registered slot retains the prepared event across listener callbacks. */
-	*root = vm_value_as_cell(value);
-
 	/* Script click is untrusted; activation-generated input/change retain trusted defaults. */
 	if (bind_event_is_mouse(interface)) {
 		event->trusted = 0;
@@ -1169,7 +1231,7 @@ click_event(
 		vm_heap_barrier(window->realm->heap, &event->cell, window->realm->global);
 	}
 
-	/* The root slot follows this event through every listener and dispatcher checkpoint. */
+	/* The pinned value follows this event through every listener and dispatcher checkpoint. */
 	status = bind_dispatch(window, target, value, canceled);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
@@ -1230,8 +1292,7 @@ click_notify(
 	struct bind_window *window,
 	struct dom_element *element,
 	int old_checked,
-	int user,
-	struct vm_cell **root)
+	int user)
 {
 	int connected;
 	int kind;
@@ -1257,7 +1318,7 @@ click_notify(
 		return 0;
 
 	/* Input precedes change; both bubble and neither can cancel completed activation; only input is composed. */
-	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, root, &canceled);
+	status = click_event(window, element, "input", BIND_EVENT, BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (status != 0)
 		return status;
 
@@ -1266,7 +1327,7 @@ click_notify(
 		dom_control_set_user_validity(element, 1);
 
 	/* Delivers change only after input listeners finish successfully. */
-	status = click_event(window, element, "change", BIND_EVENT, BIND_EVENT_BUBBLES, root, &canceled);
+	status = click_event(window, element, "change", BIND_EVENT, BIND_EVENT_BUBBLES, &canceled);
 	if (status != 0)
 		return status;
 

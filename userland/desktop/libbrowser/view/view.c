@@ -684,6 +684,8 @@ struct browser_view {
 	 */
 	struct view_authentication *authentications;
 	unsigned next_authentication;
+	/* The last number given to a request for files (on the thread that runs the page). */
+	uint64_t file_requests;
 	/* The clipboard: the paste or the cut under way and the input held meanwhile (on the thread that runs the page). */
 	struct view_clipboard clipboard;
 	/*
@@ -872,6 +874,8 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
+static void view_file_cancel(void *context, uint64_t id);
 static int view_drag_keep(struct browser_view *view, struct page *page, const struct bind_clipboard_data *data);
 static int view_drag_start(void *context, struct page *page, const struct bind_clipboard_data *data, unsigned allowed);
 static void view_drag_forget(struct browser_view *view);
@@ -894,6 +898,12 @@ static const struct bind_authenticator_calls view_authenticator_calls = {
 	view_authenticator_available,
 	view_authenticator_start,
 	view_authenticator_cancel
+};
+
+/* The page's calls to the program's file chooser. */
+static const struct page_file_calls view_file_calls = {
+	view_file_ask,
+	view_file_cancel
 };
 static void view_script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static void view_storage_failed(struct browser_view *view, int error);
@@ -2046,6 +2056,10 @@ browser_view_timeout(
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
 		return 0;
 
+	/* So is the answer to a request for files. */
+	if (page_files_ready(view->page))
+		return 0;
+
 	/* So is a script that was prepared on a parse thread. */
 	if (page_scripts_prepared_ready(view->page))
 		return 0;
@@ -2253,6 +2267,19 @@ view_process_round(
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)
 		view->callbacks.script_error(view->callbacks.context, view, error);
+
+	/* A request for files the program answered: its input hears of it. */
+	phase = view_front_unit_begin(view, 1);
+	error = page_files_process(view->page);
+	view_front_unit_end(phase);
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+	if (view->page == NULL)
+		return;
 
 	/* The media's engines: their states and the pictures due. */
 	phase = view_front_unit_begin(view, 1);
@@ -2866,7 +2893,8 @@ view_pointer_button_run(
 	uint32_t contact)
 {
 	struct page_pointer pointer;
-	const struct dom_element *focused;
+	struct vm_heap *heap;
+	struct dom_element *focused;
 	float distance_x;
 	float distance_y;
 	const char *type;
@@ -2968,7 +2996,14 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
+
+		/* The element that has the focus now is compared after the listeners ran, which may take it out of the document. */
+		heap = view->page->heap;
 		focused = page_focused_element(view->page);
+		error = vm_heap_add_root(heap, (struct vm_cell **)&focused);
+		if (error != 0)
+			return error;
+
 		if (contact != 0U) {
 			/* A tap's press or release: the mouse events only (the finger's pointer events were told). */
 			error = page_pointer_compat(view->page, pressed ? PAGE_POINTER_PRESS : PAGE_POINTER_RELEASE, contact, &pointer, &canceled);
@@ -2981,6 +3016,7 @@ view_pointer_button_run(
 		/* A listener of the press that moved the focus moved the keys, whatever a frame says of a press before. */
 		if (pressed && view->front != NULL && page_focused_element(view->page) != focused)
 			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
+		vm_heap_remove_root(heap, (struct vm_cell **)&focused);
 		if (error != 0)
 			return error;
 	}
@@ -8044,6 +8080,8 @@ view_make_page(
 	page_set_console(made, view_console, view);
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
+	if (view->callbacks.choose_file != NULL)
+		page_set_file_chooser(made, &view_file_calls, view);
 	page_set_clipboard(made, &view_clipboard_host, view);
 	if (view->callbacks.drag_text != NULL)
 		page_set_drag_start(made, view_drag_start, 0, view);
@@ -8848,6 +8886,8 @@ view_show_page(
 	if (view->page != NULL)
 		view_fullscreen_left(view);
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
+	if (view->page != NULL)
+		page_files_abandon(view->page);
 
 	/* A new step leaves the document shown at its current entry: the entries after it go, and from the step's count. */
 	if (step == VIEW_STEP_NEW && view->page != NULL && view->history_count != 0) {
@@ -9997,6 +10037,8 @@ view_restore(
 	wb_mutex_unlock(&view->render_lock);
 	view_fullscreen_left(view);
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
+	if (view->page != NULL)
+		page_files_abandon(view->page);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -11872,6 +11914,49 @@ view_authenticator_cancel(
 	view->callbacks.authenticate(view->callbacks.context, view, &request);
 }
 
+/* Asks the program for files for the page: the request's number goes to the page before the program hears of it. */
+static int
+view_file_ask(
+	void *context,
+	struct browser_file_request *request,
+	uint64_t *id)
+{
+	struct browser_view *view;
+
+	/* The next number, never 0. */
+	view = context;
+	view->file_requests++;
+	*id = view->file_requests;
+	request->id = view->file_requests;
+
+	/* The program, which may answer at once. */
+	view->callbacks.choose_file(view->callbacks.context, view, request);
+
+	/* Succeeded: the program was asked. */
+	return 0;
+}
+
+/* A request for files is over without its answer (the page went away): the program is told. */
+static void
+view_file_cancel(
+	void *context,
+	uint64_t id)
+{
+	struct browser_file_request request;
+	struct browser_view *view;
+
+	/* The program's chooser, when it has one. */
+	view = context;
+	if (view->callbacks.choose_file == NULL)
+		return;
+
+	/* The end of the request. */
+	memset(&request, 0, sizeof(request));
+	request.id = id;
+	request.operation = BROWSER_FILE_CANCEL;
+	view->callbacks.choose_file(view->callbacks.context, view, &request);
+}
+
 /*
  * Answers a request for an authenticator: the page's promise settles, with the answer or the error its status stands
  * for.  In a view of its own threads the answer is queued for the view's thread.
@@ -11900,6 +11985,44 @@ browser_view_authenticator_answer(
 	}
 	error = bind_webauthn_complete(entry->window, id, result);
 	free(entry);
+	return error;
+}
+
+/* Answers a request of the choose_file callback (browser.h). */
+int
+browser_view_files_answer(
+	struct browser_view *view,
+	uint64_t id,
+	const char *const *paths,
+	size_t count)
+{
+	size_t index;
+	int absolute;
+	int windowed;
+	int error;
+
+	/* Every path of a choice is absolute. */
+	if (count != 0 && paths == NULL)
+		return EINVAL;
+	for (index = 0; index < count; index++) {
+		if (paths[index] == NULL)
+			return EINVAL;
+		absolute = wb_os_path_is_absolute(paths[index]);
+		if (!absolute)
+			return EINVAL;
+	}
+
+	/* A view of its own threads: the program's thread only queues the answer. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_files_answer(view, id, paths, count);
+		return error;
+	}
+
+	/* The page shown keeps the request. */
+	if (view->page == NULL)
+		return ENOENT;
+	error = page_file_answer(view->page, id, paths, count);
 	return error;
 }
 

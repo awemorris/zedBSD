@@ -38,7 +38,7 @@ struct bn {
 
 /* The cell type of BigInts: they own nothing outside their cell. */
 const struct vm_cell_type vm_bigint_type = {
-	"bigint", NULL, NULL, VM_CELL_SIZED
+	"bigint", NULL, NULL, VM_CELL_SIZED | VM_CELL_LEAF
 };
 
 /*
@@ -938,31 +938,39 @@ vm_bigint_compare_double(
 	int *order)
 {
 	struct vm_bigint *whole;
+	vm_value a_value;
 	vm_value cell;
 	double floored;
 	size_t mark;
 	int error;
 
-	/* Keeps in slots what is read after a call that may collect. */
-	mark = vm_pin_enter(heap);
-	vm_pin_local(heap, &cell);
-
+	/* NaN is unordered with every BigInt, and infinities sit beyond all finite values. */
 	if (number != number) {
 		*order = 2;
-		return vm_pin_return(heap, mark, 0);
+		return 0;
 	}
 	if (isinf(number)) {
 		*order = number > 0 ? -1 : 1;
-		return vm_pin_return(heap, mark, 0);
+		return 0;
 	}
+
+	/* Keeps the caller's BigInt and the converted whole part in slots across allocation. */
+	mark = vm_pin_enter(heap);
+	a_value = vm_value_cell(a);
+	vm_pin_argument(heap, &a_value);
+	vm_pin_local(heap, &cell);
+
+	/* Converts the floor of the double into a BigInt and compares magnitudes. */
 	floored = floor(number);
 	error = vm_bigint_from_double(heap, floored, &cell);
 	if (error != 0)
 		return vm_pin_return(heap, mark, error);
-	whole = (struct vm_bigint *)vm_value_as_cell(cell);
-	*order = vm_bigint_compare(a, whole);
+	whole = vm_bigint_of(cell);
+	*order = vm_bigint_compare(vm_bigint_of(a_value), whole);
 	if (*order == 0 && number > floored)
 		*order = -1;
+
+	/* Succeeded: order holds the comparison result. */
 	return vm_pin_return(heap, mark, 0);
 }
 

@@ -797,7 +797,10 @@ struct page_editing {
  * drag), whose document the drag stays in.  A press inside the selection is
  * pending until the pointer moves from it (a new selection begins there) or
  * is let go.  The press's place is kept in the view and in the document, and
- * the place in the document last dragged to.
+ * the place in the document last dragged to.  The pointer's last place in the
+ * view (outside it when it is there) and the document's x less the view's are
+ * kept, and scroll_due is when a drag held at an edge scrolls on (the page's
+ * time; 0: it does not).
  */
 struct page_selecting {
 	struct dom_node *node;
@@ -808,6 +811,10 @@ struct page_selecting {
 	int press_y;
 	int last_x;
 	int last_y;
+	int client_x;
+	int client_y;
+	int shift_x;
+	double scroll_due;
 };
 
 /*
@@ -1085,6 +1092,21 @@ struct page_bubble {
 	struct text_font font;
 	struct layout_text_line lines[PAGE_BUBBLE_LINES];
 	long line_count;
+};
+
+/* The program's file chooser: ask hands it a request, writing its number into *id before the program hears of it; cancel says that one is over. */
+struct page_file_calls {
+	int (*ask)(void *context, struct browser_file_request *request, uint64_t *id);
+	void (*cancel)(void *context, uint64_t id);
+};
+
+/* The request for files of a page: the input that asked (rooted; NULL: none), its number, and whether the answer came. */
+struct page_files {
+	const struct page_file_calls *calls;
+	void *context;
+	struct dom_element *element;
+	uint64_t id;
+	int answered;
 };
 
 struct page {
@@ -1558,6 +1580,8 @@ struct page {
 	void *console_context;
 	const struct bind_authenticator_calls *authenticator;
 	void *authenticator_context;
+	/* The program's file chooser and the request out (page/file.c). */
+	struct page_files files;
 	/* The program's clipboard (NULL: the page has none), with its context. */
 	const struct page_clipboard_host *clipboard;
 	void *clipboard_context;
@@ -1744,6 +1768,14 @@ struct page {
 	uint32_t media_lost_layout;
 	uint64_t media_lost_paint;
 	int media_lost_new;
+	/*
+	 * How many media outside the document, with nothing to do, are worth a collection of the heap that finds the ones
+	 * nothing refers to (media_idle_settle; 0 before the first look), whether one was asked for, and how many old
+	 * collections the heap had done then.
+	 */
+	size_t media_idle_most;
+	int media_idle_asked;
+	size_t media_idle_olds;
 	/* The number the last MediaSource was given (media-mse.c): numbers go up and are not used again. */
 	uint32_t media_next_source;
 	uint32_t media_generation;
@@ -2611,6 +2643,7 @@ int page_selecting_press(struct page *page, const struct page_pointer *pointer, 
 int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
 int page_selecting_release(struct page *page, const struct page_pointer *pointer);
 void page_selecting_forget(struct page *page);
+int page_selecting_scroll(struct page *page);	/* Takes the due step of a drag's scroll: 0, or an errno. */
 void page_set_drag_text(struct page *page, int (*drag_text)(void *context, struct page *page, const struct bind_clipboard_data *data), void *context);
 
 /*
@@ -2981,6 +3014,15 @@ int page_set_window_name(struct page *page, const char *name);
 /* The program's authenticators for WebAuthn (NULL: the page has none), and the window calls that reach them (script.c). */
 void page_set_authenticator(struct page *page, const struct bind_authenticator_calls *calls, void *context);
 extern const struct bind_authenticator_calls page_authenticator_calls;
+/* The files a page asks the program for, for an <input type=file> (file.c); page_media_type_at is link.c's table. */
+void page_set_file_chooser(struct page *page, const struct page_file_calls *calls, void *context);
+int page_file_open(struct page *page, struct dom_element *element);
+int page_file_answer(struct page *page, uint64_t id, const char *const *paths, size_t count);
+int page_files_ready(const struct page *page);
+int page_files_process(struct page *page);
+void page_files_abandon(struct page *page);
+const char *page_file_type(const char *name);
+int page_media_type_at(size_t index, const char **extension, const char **type);
 
 /* What a paste now would reach: nobody, a control or an editing host that takes the plain text, or a listener of the paste event, which takes every type. */
 #define PAGE_CLIPBOARD_WANTS_NOTHING	0

@@ -749,7 +749,7 @@ page_control_insert_html(
 		return page_control_insert_text(page, element, html, done);
 
 	/* Parses the HTML fragment in a detached div context. */
-	tag_name = vm_string_from_utf8(page->heap, "div", 3);
+	tag_name = vm_atom_from_ascii(page->heap, "div");
 	if (tag_name == NULL)
 		return ENOMEM;
 	context = dom_element_create(element->node.document, DOM_NS_HTML, tag_name, NULL);
@@ -1306,10 +1306,11 @@ page_edit_key(
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
  * text field, by implicit submission) submits its form, which the form's
- * window does through its script side, and a reset button resets its form.
+ * window does through its script side, a reset button resets its form, and a
+ * file input asks the program for files.
  * *handled says the element is a control with an activation (a checkbox or
- * radio button, or a submit or reset button with a form owner); *found is always 0 (no location is given in href,
- * which is not used).
+ * radio button, a file input, or a submit or reset button with a form owner);
+ * *found is always 0 (no location is given in href, which is not used).
  */
 int
 page_activate_control(
@@ -1324,6 +1325,7 @@ page_activate_control(
 	struct dom_element *submitter;
 	struct bind_mouse mouse;
 	int kind;
+	int type;
 	int field;
 	int disabled;
 	int canceled;
@@ -1349,6 +1351,16 @@ page_activate_control(
 		*handled = 1;
 		page_pdf_activate(element);
 		return 0;
+	}
+
+	/* A file input asks the program for the person's files. */
+	if (!implicit && kind == DOM_CONTROL_TEXT) {
+		type = dom_input_type(element);
+		if (type == DOM_INPUT_FILE) {
+			*handled = 1;
+			error = page_file_open(page, element);
+			return error;
+		}
 	}
 
 	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */

@@ -24,15 +24,22 @@
 #include "js/builtin.h"
 
 #include <errno.h>
+#include <stddef.h>
+#include <string.h>
 
 static void abort_trace(struct vm_visitor *visitor, struct vm_cell *cell);
+#if VM_HEAP_NEW
+static void abort_finalize_native(struct vm_heap *heap, struct vm_native *native);
+static void abort_unfollow(struct bind_abort *source, const struct bind_abort *dependent);
+#else
 static void abort_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static void abort_weak_visit(struct vm_heap *heap, struct vm_cell *cell);
 static void abort_weak_clear(struct vm_heap *heap, struct vm_cell *cell);
 static void abort_weak_update(struct vm_heap *heap, struct vm_cell *cell);
+static void abort_forget_unmarked(struct vm_heap *heap, struct wb_vector *vector);
+#endif
 static struct vm_cell *abort_item(const struct wb_vector *vector, size_t index);
 static int abort_contains(const struct wb_vector *vector, const struct vm_cell *cell);
-static void abort_forget_unmarked(struct vm_heap *heap, struct wb_vector *vector);
 static int abort_this(struct vm_realm *realm, vm_value value, struct bind_abort **state);
 static int abort_follow(struct vm_heap *heap, struct bind_abort *dependent, struct bind_abort *source);
 static void abort_set(struct vm_heap *heap, struct bind_abort *state, vm_value reason);
@@ -45,6 +52,20 @@ static int abort_signal_abort(struct vm_realm *realm, vm_value this_value, const
 static int abort_signal_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int abort_signal_follow(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+#if VM_HEAP_NEW
+/* The shared native body layout matches the vm_native cell and object prefix. */
+_Static_assert(offsetof(struct bind_abort, cell) == offsetof(struct vm_native, cell), "bind_abort begins with vm_native cell");
+_Static_assert(offsetof(struct bind_abort, native_object) == offsetof(struct vm_native, object), "bind_abort native_object matches vm_native object");
+
+/* The shared native body class of a signal's state, fixed in place because targets and sources store its address. */
+static const struct vm_native_class abort_class = {
+	{ "abort-signal", abort_trace, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
+	NULL,
+	abort_finalize_native,
+	NULL,
+	0U
+};
+#else
 /* The cell type of a signal's state: made old and never moved, since other cells keep its address in arrays outside the heap. */
 static const struct vm_cell_type abort_type = { "abort-signal", abort_trace, abort_finalize, VM_CELL_PRETENURE };
 
@@ -52,6 +73,7 @@ static const struct vm_cell_type abort_type = { "abort-signal", abort_trace, abo
 static const struct vm_weak_type abort_weak_part = {
 	abort_weak_visit, abort_weak_clear, abort_weak_update
 };
+#endif
 
 /* The natives, put on the prelude's object of natives.  The table is constant for the life of the program. */
 static const struct {
@@ -185,13 +207,16 @@ bind_abort_listened(
 		vm_heap_barrier(heap, abort_item(&state->sources, index), &state->cell);
 }
 
-/* Marks what a signal's state refers to strongly, and hands the weak references to the heap. */
+/* Marks what a signal's state refers to strongly, and keeps listened dependents alive. */
 static void
 abort_trace(
 	struct vm_visitor *visitor,
 	struct vm_cell *cell)
 {
 	struct bind_abort *state;
+#if VM_HEAP_NEW
+	struct bind_abort *dependent;
+#endif
 	size_t index;
 
 	/* The signal's object, its set of listeners and its reason. */
@@ -205,10 +230,71 @@ abort_trace(
 	for (index = 0; index < state->sources.count; index++)
 		vm_visit_fixed(visitor, abort_item(&state->sources, index));
 
+#if VM_HEAP_NEW
+	/* Keeps dependents that have listeners of their own, or all of them while an abort gathers them. */
+	for (index = 0; index < state->dependents.count; index++) {
+		dependent = (struct bind_abort *)abort_item(&state->dependents, index);
+		if (state->gathering ||
+		    (!dependent->aborted &&
+		     dependent->events != NULL &&
+		     dependent->events->count > 0U))
+			vm_visit_fixed(visitor, &dependent->cell);
+	}
+#else
 	/* The sets listened to and the dependents are weak, settled after the strong marks. */
 	vm_heap_add_weak(visitor->heap, cell, &abort_weak_part);
+#endif
 }
 
+#if VM_HEAP_NEW
+/* Unlinks a dead dependent from its sources and frees the arrays of a dead signal. */
+static void
+abort_finalize_native(
+	struct vm_heap *heap,
+	struct vm_native *native)
+{
+	struct bind_abort *state;
+	struct bind_abort *source;
+	size_t index;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Removes this signal from every source's dependents list before releasing its own arrays. */
+	state = (struct bind_abort *)native;
+	for (index = 0; index < state->sources.count; index++) {
+		source = (struct bind_abort *)abort_item(&state->sources, index);
+		abort_unfollow(source, state);
+	}
+
+	/* Releases the arrays owned outside the heap. */
+	wb_vector_release(&state->targets);
+	wb_vector_release(&state->sources);
+	wb_vector_release(&state->dependents);
+}
+
+/* Removes a dependent from a source's list of dependents while preserving creation order. */
+static void
+abort_unfollow(
+	struct bind_abort *source,
+	const struct bind_abort *dependent)
+{
+	struct vm_cell **items;
+	size_t index;
+	size_t position;
+
+	/* Scans from the end and shifts later dependents down so abort events stay in creation order. */
+	items = (struct vm_cell **)source->dependents.items;
+	for (index = source->dependents.count; index > 0; index--) {
+		position = index - 1U;
+		if (items[position] != &dependent->cell)
+			continue;
+		if (position + 1U < source->dependents.count)
+			memmove(&items[position], &items[position + 1U], (source->dependents.count - position - 1U) * sizeof(items[0]));
+		wb_vector_pop(&source->dependents);
+		return;
+	}
+}
+#else
 /* Frees the arrays of a dead signal. */
 static void
 abort_finalize(
@@ -276,6 +362,7 @@ abort_weak_update(
 	UNUSED_PARAMETER(heap);
 	UNUSED_PARAMETER(cell);
 }
+#endif
 
 /* Reports the cell at an index of one of a state's arrays. */
 static struct vm_cell *
@@ -310,6 +397,7 @@ abort_contains(
 	return 0;
 }
 
+#if !VM_HEAP_NEW
 /* Removes the cells the collection has not marked, keeping the order of the others. */
 static void
 abort_forget_unmarked(
@@ -334,6 +422,7 @@ abort_forget_unmarked(
 	}
 	vector->count = kept;
 }
+#endif
 
 /* Finds the state of the signal a native was called with, throwing a TypeError otherwise. */
 static int
@@ -445,7 +534,11 @@ abort_signal_init(
 	}
 
 	/* Allocates the state, which the target, an argument, does not move under. */
+#if VM_HEAP_NEW
+	state = (struct bind_abort *)vm_native_new(realm->heap, &abort_class, sizeof(*state));
+#else
 	state = (struct bind_abort *)vm_heap_alloc(realm->heap, &abort_type, sizeof(*state));
+#endif
 	if (state == NULL)
 		return ENOMEM;
 
@@ -652,8 +745,16 @@ abort_signal_detach(
 		listeners->count = kept;
 	}
 
-	/* An aborted signal is done with its targets and sources. */
+	/* An aborted signal is done with its targets. */
 	wb_vector_clear(&state->targets);
+
+#if VM_HEAP_NEW
+	/* Unlinks this detached dependent from each source before clearing its source list. */
+	for (index = 0; index < state->sources.count; index++)
+		abort_unfollow((struct bind_abort *)abort_item(&state->sources, index), state);
+
+#endif
+	/* Drops the detached signal's references to its sources. */
 	wb_vector_clear(&state->sources);
 
 	/* Succeeded: the listeners are gone. */

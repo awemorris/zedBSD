@@ -96,9 +96,9 @@ page_picker_shown(
 
 /*
  * Opens the picker of a select, closing another's first (a date or time input
- * gets its calendar).  Nothing opens for what is not a menu list select in the
- * document, a disabled one, or one with no row to show.  Returns 0 or an error
- * number.
+ * gets its calendar, a file input asks the program for files).  Nothing opens
+ * for what is not a menu list select in the document, a disabled one, or one
+ * with no row to show.  Returns 0 or an error number.
  */
 int
 page_picker_open(
@@ -107,10 +107,14 @@ page_picker_open(
 {
 	struct dom_element *chosen;
 	long index;
+	int type;
 	int error;
 
-	/* An input's picker is its calendar, or the list of its suggestions. */
+	/* An input's picker is its calendar, the list of its suggestions, or the program's file chooser. */
 	if (select != NULL && dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_INPUT)) {
+		type = dom_input_type(select);
+		if (type == DOM_INPUT_FILE)
+			return page_file_open(page, select);
 		error = page_calendar_open(page, select);
 		if (error != 0)
 			return error;
