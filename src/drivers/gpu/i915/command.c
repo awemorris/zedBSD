@@ -380,6 +380,12 @@ i915_command_render(
 	size_t *reply_capacity;
 	int error;
 
+	/* A session lost to a hung native compute request runs nothing more until reopened. */
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	if (session->native_lost != 0U)
+		return EIO;
+#endif
+
 	/* Resolves the reply region the stream selects. */
 	reply = drv_i915_render_transport_reply(session, buffer, bytes, &reply_bytes);
 
@@ -426,6 +432,10 @@ i915_submit_stream(
 	/* A quarantined session or a faulted device runs nothing new. */
 	if (session->quarantined != 0U || device->failed != 0U)
 		return ENODEV;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	if (session->native_lost != 0U)
+		return EIO;
+#endif
 
 	/* Picks the engine record the header names; the copy engine unless it names the render engine. */
 	engine = &device->engines[I915_ENGINE_BCS0];
@@ -503,6 +513,10 @@ i915_submit_marker(
 	/* A quarantined session or a faulted device runs nothing new. */
 	if (session->quarantined != 0U || device->failed != 0U)
 		return ENODEV;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	if (session->native_lost != 0U)
+		return EIO;
+#endif
 
 	/* Takes a slot and hands the marker to the worker. */
 	irq = spin_lock_irqsave(&device->irq_lock);

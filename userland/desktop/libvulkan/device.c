@@ -445,6 +445,13 @@ device_validate(
 			continue;
 		}
 
+		/* Selects kernels built for the device's instruction set. */
+		match = strcmp(info->ppEnabledExtensionNames[index], VK_ZEDBSD_NATIVE_COMPUTE_EXTENSION_NAME);
+		if (match == 0) {
+			bits |= VULKAN_DEVICE_NATIVE_COMPUTE;
+			continue;
+		}
+
 		/* Does not forward renderer-private extensions as guest capabilities. */
 		return VK_ERROR_EXTENSION_NOT_PRESENT;
 	}

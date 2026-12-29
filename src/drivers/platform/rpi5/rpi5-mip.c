@@ -88,9 +88,12 @@
 /*
  * One GIC line of the MIP, which carries one message.
  *
- * Run and argument are set by establish and cleared by disestablish under
- * the MIP's lock; in flight counts the interrupts inside run, so
- * disestablish can wait until none is.  irq and index do not change.
+ * Taken is set under the MIP's lock when establish chooses the line and is
+ * cleared only once disestablish's kern_irq_unregister() succeeds or
+ * establish's kern_irq_register() fails; a taken line is never handed to
+ * establish meanwhile.  Run and argument are set by establish and cleared by
+ * disestablish under the MIP's lock; in flight counts the interrupts inside
+ * run, so disestablish can wait until none is.  irq and index do not change.
  */
 struct rpi5_mip_line {
 	struct drv_rpi5_mip *mip;
@@ -99,6 +102,7 @@ struct rpi5_mip_line {
 	unsigned in_flight;
 	unsigned index;
 	int irq;
+	bool taken;
 };
 
 /*
@@ -106,9 +110,9 @@ struct rpi5_mip_line {
  *
  * It lives for as long as the kernel runs, from a successful start: the
  * root complex's board keeps it as the receiver of its messages.  The lock
- * guards each line's run, argument and in-flight count; everything else is
- * set once by the start.  late_noted makes the late message's log line
- * appear once.
+ * guards each line's taken flag, run, argument and in-flight count;
+ * everything else is set once by the start.  late_noted makes the late
+ * message's log line appear once.
  */
 struct drv_rpi5_mip {
 	volatile uint8_t *registers;
@@ -263,8 +267,9 @@ drv_rpi5_mip_establish(
 	line = NULL;
 	for (index = 0; index < mip->line_count; index++) {
 		/* Stops at a free line and fills it. */
-		if (mip->lines[index].run == NULL && mip->lines[index].in_flight == 0) {
+		if (!mip->lines[index].taken && mip->lines[index].in_flight == 0) {
 			line = &mip->lines[index];
+			line->taken = true;
 			line->run = run;
 			line->argument = argument;
 			break;
@@ -284,6 +289,7 @@ drv_rpi5_mip_establish(
 
 		line->run = NULL;
 		line->argument = NULL;
+		line->taken = false;
 
 		spin_unlock_irqrestore(&mip->lock, enabled);
 
@@ -305,7 +311,11 @@ drv_rpi5_mip_establish(
  * Frees a message of the MIP and waits until no interrupt still runs it.
  *
  * After one second of waiting the message is put back as it was and
- * EBUSY is reported.
+ * EBUSY is reported.  The line stays taken until kern_irq_unregister()
+ * succeeds, so establish cannot overlap disestablish on the same line.
+ * On arm64 hal_irq_unregister() does not drain a trampoline already entered
+ * before it takes the MIP's lock, so a stale trampoline can run a newly
+ * established handler once, which retries on found == 0 and sends EOI.
  */
 int
 drv_rpi5_mip_disestablish(
@@ -379,8 +389,25 @@ drv_rpi5_mip_disestablish(
 
 	/* Takes the MIP's handler off the line. */
 	error = kern_irq_unregister(line->irq, interrupt, line);
-	if (error != 0)
+	if (error != 0) {
+		enabled = spin_lock_irqsave(&mip->lock);
+
+		line->run = run;
+		line->argument = argument;
+
+		spin_unlock_irqrestore(&mip->lock, enabled);
+
+		/* Lets the kept message interrupt again so disestablish can be retried. */
+		kern_irq_unmask(line->irq);
 		return error;
+	}
+
+	/* Releases the line once the kernel has removed the handler. */
+	enabled = spin_lock_irqsave(&mip->lock);
+
+	line->taken = false;
+
+	spin_unlock_irqrestore(&mip->lock, enabled);
 
 	/* Succeeded: the line is free and no interrupt runs it. */
 	return 0;

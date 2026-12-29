@@ -6588,7 +6588,9 @@ list_fragment_marks(
 	const struct layout_mark *mark;
 	struct paint_item marked;
 	struct list_area area;
+	layout_unit middle;
 	layout_unit right;
+	uint32_t ground;
 	size_t index;
 	int error;
 
@@ -6604,6 +6606,13 @@ list_fragment_marks(
 		if (item->y < mark->rect.y || item->y > mark->rect.y + mark->rect.height)
 			continue;
 
+		/* A kana input's caret covers one character of the fragment its middle lies in. */
+		if (mark->caret) {
+			middle = mark->rect.x + mark->rect.width / 2;
+			if (middle < item->x || middle > item->x + item->width)
+				continue;
+		}
+
 		/* Its part across the fragment starts no earlier than the fragment. */
 		area.x = mark->rect.x;
 		if (area.x < item->x)
@@ -6614,15 +6623,24 @@ list_fragment_marks(
 		if (right > item->x + item->width)
 			right = item->x + item->width;
 
-		/* A mark of this line may lie wholly beside the fragment. */
+		/* A mark of this line may lie wholly beside the fragment, and a block caret must show at least a pixel. */
 		if (right <= area.x)
+			continue;
+		if (mark->caret && right - area.x < LAYOUT_UNIT)
 			continue;
 		area.y = mark->rect.y;
 		area.width = right - area.x;
 		area.height = mark->rect.height;
 
+		/* A block caret whose ground or text does not show keeps the usual line instead. */
+		ground = list_faded_color(mark->ground, opacity);
+		if (mark->caret &&
+		    ((ground >> 24) == 0U ||
+		     (!hidden && (item->color >> 24) == 0U)))
+			continue;
+
 		/* The ground, and the glyphs over it unless the fragment's do not show yet; a kana input's caret drawn so needs no line. */
-		list_rect(walk, area.x, area.y, area.width, area.height, list_faded_color(mark->ground, opacity));
+		list_rect(walk, area.x, area.y, area.width, area.height, ground);
 		if (mark->caret)
 			walk->list->caret_blocked = 1;
 		if (hidden)
@@ -9121,6 +9139,7 @@ list_control_text(
 		if (rtl)
 			cell_left -= layout_from_px(font.size);
 		cell_right = cell_left + layout_from_px(font.size);
+		blocked = cell_right - cell_left >= LAYOUT_UNIT;
 	} else if (blocked) {
 		list_caret_cell(walk, &ordered, &font, layout_shown_unit(&shown, control->caret), caret, &cell_left, &cell_right);
 		blocked = cell_right - cell_left >= LAYOUT_UNIT;
@@ -10096,6 +10115,7 @@ list_caret_blocks(
 {
 	const struct layout_tree *tree;
 	uint32_t color;
+	uint32_t text_color;
 
 	/* The tree the walk paints says what takes a block. */
 	tree = walk->source != NULL ? walk->source : walk->tree;
@@ -10108,7 +10128,16 @@ list_caret_blocks(
 
 	/* A caret whose color does not show is drawn by nothing, a block included. */
 	color = css_caret_color(box->style);
-	return (color >> 24) != 0U;
+	if ((color >> 24) == 0U)
+		return 0;
+
+	/* Text that does not show keeps the usual caret rather than a block that would reveal it or hide what lies under it. */
+	text_color = list_control_color(box->style);
+	if ((text_color >> 24) == 0U)
+		return 0;
+
+	/* The control takes a block caret. */
+	return 1;
 }
 
 /*
@@ -10159,8 +10188,16 @@ list_caret_cell(
 
 		/* The first that shows is what the caret covers. */
 		if (shown && *right - *left >= LAYOUT_UNIT) {
-			if (line->units[unit] == 0x09U && *right - *left > em)
-				*right = *left + em;
+			if (line->units[unit] == 0x09U && *right - *left > em) {
+				if (em < LAYOUT_UNIT) {
+					unit = next;
+					continue;
+				}
+				if (line->rtl || caret >= *right - LAYOUT_UNIT)
+					*left = *right - em;
+				else
+					*right = *left + em;
+			}
 			return;
 		}
 		unit = next;

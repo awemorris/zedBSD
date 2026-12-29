@@ -437,6 +437,16 @@ se_users_admin_wipe(
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_FULL_NAME], ADMIN_FULL_NAME_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_PASSWORD], ADMIN_PASSWORD_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_YOURS], ADMIN_PASSWORD_LIMIT);
+
+	/* Marks each field's kind before the first frame draws it. */
+	users->admin_fields[SE_ADMIN_NAME].secret = 0;
+	users->admin_fields[SE_ADMIN_NAME].plain = 1;
+	users->admin_fields[SE_ADMIN_FULL_NAME].secret = 0;
+	users->admin_fields[SE_ADMIN_FULL_NAME].plain = 0;
+	users->admin_fields[SE_ADMIN_PASSWORD].secret = 1;
+	users->admin_fields[SE_ADMIN_PASSWORD].plain = 0;
+	users->admin_fields[SE_ADMIN_YOURS].secret = 1;
+	users->admin_fields[SE_ADMIN_YOURS].plain = 0;
 }
 
 /*

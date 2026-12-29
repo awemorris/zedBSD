@@ -340,6 +340,9 @@ struct gpu_session {
 	uint64_t next_mapping_offset;
 	unsigned writable;
 	unsigned readable;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	uid_t owner_uid;
+#endif
 
 	/* Set before any stream may reach the GPU; zero proves the context never needed a native stop. */
 	unsigned native_submitted;
@@ -2073,6 +2076,9 @@ gpu_open(
 	/* Readback obeys the original descriptor's independent read authority. */
 	if ((flags & O_ACCMODE) != O_WRONLY)
 		session->readable = 1;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	session->owner_uid = euid;
+#endif
 
 	/* Session ownership excludes hardware detach, including during open. */
 	error = 0;
@@ -12161,3 +12167,53 @@ gpu_policy_ioctl(
 	/* Succeeded: the client can distinguish admission time from supervised GPU time. */
 	return 0;
 }
+
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+/*
+ * Reports whether another open session on the device belongs to a user
+ * other than the owner of the session identified by backend.
+ */
+int
+drv_gpu_other_user_open(
+	struct drv_gpu_device *device,
+	const void *backend)
+{
+	struct gpu_session *session;
+	struct gpu_session *self;
+	unsigned long irq;
+	int other;
+
+	/* Without a registered device there is no open session table. */
+	if (device == NULL || backend == NULL)
+		return 0;
+
+	/* Scans the device's open sessions under the registry lock. */
+	other = 0;
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	self = NULL;
+	for (session = device->open_sessions; session != NULL; session = session->next_open) {
+		if (session->backend == backend) {
+			self = session;
+			break;
+		}
+	}
+	if (self != NULL) {
+		for (session = device->open_sessions; session != NULL; session = session->next_open) {
+			if (session == self)
+				continue;
+			if (session->closing != 0U)
+				continue;
+			if (session->owner_uid != self->owner_uid) {
+				other = 1;
+				break;
+			}
+		}
+	}
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* Reports whether another user currently holds an open session. */
+	return other;
+}
+#endif

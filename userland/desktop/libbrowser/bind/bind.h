@@ -425,7 +425,10 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * the server's leave first even when its method and headers need none (the
  * use-CORS-preflight flag of Fetch).  keepalive (non-zero) lets the request go
  * on when the window that made it goes (the keepalive flag of Fetch): no
- * callback of it is called any more then.
+ * callback of it is called any more then.  blob (non-zero) carries the Blob
+ * captured when a blob: request was constructed: blob_bytes (borrowed for the
+ * duration of the synchronous call, valid across GC), blob_length, and
+ * blob_type (UTF-8 MIME type string, or NULL).
  */
 struct bind_request {
 	const char *method;
@@ -444,6 +447,10 @@ struct bind_request {
 	bind_request_sent sent;
 	int preflight;
 	int keepalive;
+	int blob;
+	const unsigned char *blob_bytes;
+	size_t blob_length;
+	const char *blob_type;
 };
 
 /* The type of a request's response (as Response.type names it). */

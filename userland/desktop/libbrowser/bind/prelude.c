@@ -325,6 +325,7 @@ static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned 
 static int prelude_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_can_open_window(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_body_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
+static int prelude_blob_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *type, int *has_blob, const unsigned char **bytes, size_t *length);
 static int prelude_post_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned first, struct bind_post **post, int *refused);
 static int prelude_form_type(const char *type);
 static int prelude_header_line(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -11345,6 +11346,70 @@ prelude_body_argument(
 }
 
 /*
+ * Reads a captured Blob [bytes, type] record argument (undefined or null:
+ * none): sets *has_blob to 1 with *bytes pointing at the record's typed
+ * array's backing storage (kept live by the caller's args across GC) and
+ * appends the MIME type to type; otherwise leaves *has_blob at 0.  Returns 0
+ * or ENOMEM.
+ */
+static int
+prelude_blob_argument(
+	const vm_value *args,
+	unsigned count,
+	unsigned index,
+	struct wb_buffer *type,
+	int *has_blob,
+	const unsigned char **bytes,
+	size_t *length)
+{
+	struct vm_object *record;
+	vm_value value;
+	vm_value first;
+	vm_value second;
+	unsigned char *raw;
+	size_t raw_length;
+	int is_object;
+	int typed;
+	int is_string;
+	int status;
+
+	/* Absent or not an object. */
+	*has_blob = 0;
+	*bytes = NULL;
+	*length = 0U;
+	value = js_argument(args, count, index);
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+
+	/* Must be an array holding at least [bytes, type]. */
+	record = vm_object_of(value);
+	if (record->kind != VM_KIND_ARRAY || record->element_capacity < 2U)
+		return 0;
+
+	/* Element 0 is the Blob's bytes (a typed array) and element 1 is its type string. */
+	first = vm_object_elements(record)[0];
+	second = vm_object_elements(record)[1];
+	raw = NULL;
+	raw_length = 0U;
+	typed = js_typed_bytes(first, &raw, &raw_length);
+	is_string = vm_value_is_string(second);
+	if (!typed || !is_string)
+		return 0;
+
+	/* Copies the MIME type string out as UTF-8. */
+	status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(second), type);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: borrows the Blob's backing bytes while the caller holds args. */
+	*has_blob = 1;
+	*bytes = raw;
+	*length = raw_length;
+	return 0;
+}
+
+/*
  * Reads what a native's body and type arguments (at first and after it) post:
  * *post is NULL when there is no body.  The pending submission a window hands
  * on is a property a page can set itself, so only the types a form sends are
@@ -11963,7 +12028,7 @@ prelude_request_headers(
 
 /*
  * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight,
- * keepalive): starts a
+ * keepalive, blob): starts a
  * request; returns its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
  * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
@@ -11972,7 +12037,7 @@ prelude_request_headers(
  * the callback still has the whole body.  upload, when a function (and progress is one too), is called with (sent, total)
  * as more of the body goes out, before the head.  preflight, when true, has a CORS request to another origin ask the
  * server's leave first even when its method and headers need none.  keepalive, when true, lets the request go on when
- * the window that made it goes.
+ * the window that made it goes.  blob, when a [bytes, type] record, carries the Blob captured for a blob: URL.
  */
 static int
 prelude_send(
@@ -11993,6 +12058,9 @@ prelude_send(
 	struct wb_buffer lines;
 	struct wb_buffer referrer;
 	struct wb_buffer policy;
+	struct wb_buffer blob_type;
+	const unsigned char *blob_bytes;
+	size_t blob_length;
 	vm_value callback;
 	vm_value progress;
 	vm_value upload;
@@ -12005,6 +12073,7 @@ prelude_send(
 	int has_href;
 	int has_headers;
 	int has_body;
+	int has_blob;
 	int credentials;
 	int mode;
 	int redirect;
@@ -12030,6 +12099,10 @@ prelude_send(
 	wb_buffer_init(&lines);
 	wb_buffer_init(&referrer);
 	wb_buffer_init(&policy);
+	wb_buffer_init(&blob_type);
+	blob_bytes = NULL;
+	blob_length = 0U;
+	has_blob = 0;
 	status = prelude_utf8_argument(args, count, 0, &method, &has_method);
 	if (status == 0)
 		status = prelude_utf8_argument(args, count, 1, &href, &has_href);
@@ -12049,6 +12122,8 @@ prelude_send(
 		status = prelude_choice_argument(realm, args, count, 9, prelude_redirect_names, 3, &redirect);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 10, prelude_cache_names, 6, &cache);
+	if (status == 0)
+		status = prelude_blob_argument(args, count, 15, &blob_type, &has_blob, &blob_bytes, &blob_length);
 	if (status == 0 && has_referrer && strcmp(wb_buffer_string(&referrer), "about:client") == 0)
 		has_referrer = 0;
 	wb_buffer_init(&origin);
@@ -12118,6 +12193,10 @@ prelude_send(
 		request.cache = cache;
 		request.preflight = vm_to_boolean(js_argument(args, count, 13));
 		request.keepalive = vm_to_boolean(js_argument(args, count, 14));
+		request.blob = has_blob;
+		request.blob_bytes = blob_bytes;
+		request.blob_length = blob_length;
+		request.blob_type = has_blob ? wb_buffer_string(&blob_type) : NULL;
 		if (pending->progress != NULL) {
 			request.head = prelude_request_head;
 			request.chunk = prelude_request_chunk;
@@ -12158,6 +12237,7 @@ prelude_send(
 	wb_buffer_release(&lines);
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&policy);
+	wb_buffer_release(&blob_type);
 	return status;
 }
 
@@ -12287,10 +12367,10 @@ prelude_sync_done(
 }
 
 /*
- * syncSend(method, url, headers, body, credentials, mode): a blocking request
- * with its method, header lines and body (a string or bytes; undefined or null:
- * none) as [status, url, headerLines, body as an ArrayBuffer], or null when no
- * response came.
+ * syncSend(method, url, headers, body, credentials, mode, blob): a blocking
+ * request with its method, header lines, body (a string or bytes; undefined or
+ * null: none), and optional captured Blob [bytes, type] record as [status,
+ * url, headerLines, body as an ArrayBuffer], or null when no response came.
  */
 static int
 prelude_sync_send(
@@ -12309,6 +12389,9 @@ prelude_sync_send(
 	struct wb_buffer body;
 	struct wb_buffer origin;
 	struct wb_buffer lines;
+	struct wb_buffer blob_type;
+	const unsigned char *blob_bytes;
+	size_t blob_length;
 	struct vm_string *strings[2];
 	vm_value parts[4];
 	int has_origin;
@@ -12316,6 +12399,7 @@ prelude_sync_send(
 	int has_href;
 	int has_headers;
 	int has_body;
+	int has_blob;
 	int credentials;
 	int mode;
 	size_t slot;
@@ -12334,6 +12418,10 @@ prelude_sync_send(
 	wb_buffer_init(&body);
 	wb_buffer_init(&origin);
 	wb_buffer_init(&lines);
+	wb_buffer_init(&blob_type);
+	blob_bytes = NULL;
+	blob_length = 0U;
+	has_blob = 0;
 	has_origin = 0;
 
 	/* The arguments as UTF-8. */
@@ -12348,6 +12436,8 @@ prelude_sync_send(
 		status = prelude_choice_argument(realm, args, count, 4, prelude_credentials_names, 3, &credentials);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 5, prelude_mode_names, 4, &mode);
+	if (status == 0)
+		status = prelude_blob_argument(args, count, 6, &blob_type, &has_blob, &blob_bytes, &blob_length);
 	if (status == 0 && (!has_href || window->host.request_sync == NULL || window->detached))
 		status = ENOSYS;
 	if (status == 0)
@@ -12369,6 +12459,10 @@ prelude_sync_send(
 		request.mode = mode;
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		request.window = window;
+		request.blob = has_blob;
+		request.blob_bytes = blob_bytes;
+		request.blob_length = blob_length;
+		request.blob_type = has_blob ? wb_buffer_string(&blob_type) : NULL;
 		got.error = ENOSYS;
 		if (status == 0)
 			status = window->host.request_sync(window->host.context, &request, prelude_sync_done, &got);
@@ -12411,6 +12505,7 @@ prelude_sync_send(
 	wb_buffer_release(&body);
 	wb_buffer_release(&origin);
 	wb_buffer_release(&lines);
+	wb_buffer_release(&blob_type);
 	return status;
 }
 
@@ -13817,6 +13912,8 @@ bind_install_prelude(
 		status = js_builtin_value(realm, vm_object_of(natives), "textareaWrapValue", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = bind_object_url_net_natives(realm, vm_object_of(natives));
 	if (status == 0)
 		status = bind_implementation_natives(realm, vm_object_of(natives));
 	if (status == 0)

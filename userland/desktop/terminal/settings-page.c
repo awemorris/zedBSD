@@ -503,6 +503,7 @@ static int page_key_text(const struct kl_window_event *event);
 static void page_pane(unsigned pane);
 static void page_log(const char *what, const char *detail);
 static const char *page_connection(void);
+static void page_wipe(void *bytes, size_t size);
 
 /*
  * Makes the settings tab's page the first time it is opened: the widgets'
@@ -555,6 +556,7 @@ terminal_page_open(
 	kl_field_set(&page.key_name, "id_ed25519");
 	kl_field_set_limit(&page.key_name, TERMINAL_KEY_NAME_MAX - 1U);
 	kl_field_set(&page.key_comment, program->comment);
+	page.host_rdp_password.secret = 1;
 	page.key_pass.secret = 1;
 	page.key_again.secret = 1;
 	kl_field_set_limit(&page.key_pass, 1024U);
@@ -2297,9 +2299,16 @@ page_hosts_fill(void)
 {
 	const struct terminal_hosts_block *block;
 	char value[KL_FIELD_MAX];
+	char rdp_host[PAGE_HOST_TEXT];
+	char rdp_user[PAGE_HOST_TEXT];
+	char rdp_pw[KL_FIELD_MAX];
+	char rdp_val[16];
+	uint16_t rdp_port;
 	unsigned fields;
 	unsigned index;
 	unsigned line;
+	unsigned rdp_line;
+	int recalled;
 
 	/* Each field the form has. */
 	fields = page_hosts_fields();
@@ -2318,8 +2327,7 @@ page_hosts_fill(void)
 			if (index != PAGE_HOST_NAME && block->kind != TERMINAL_HOSTS_BLOCK_MATCH) {
 				line = terminal_hosts_find(&page.hosts, page.hosts_block, page_host_keywords[index], TERMINAL_HOSTS_NONE);
 				if (line == TERMINAL_HOSTS_NONE && index == PAGE_HOST_PORT) {
-					unsigned rdp_line = terminal_hosts_find(&page.hosts, page.hosts_block, "UseRDP", TERMINAL_HOSTS_NONE);
-					char rdp_val[16];
+					rdp_line = terminal_hosts_find(&page.hosts, page.hosts_block, "UseRDP", TERMINAL_HOSTS_NONE);
 					if (rdp_line != TERMINAL_HOSTS_NONE &&
 					    terminal_hosts_word(&page.hosts, rdp_line, 0U, rdp_val, sizeof(rdp_val)) == 0 &&
 					    strcmp(rdp_val, "yes") == 0) {
@@ -2342,28 +2350,33 @@ page_hosts_fill(void)
 		(void)snprintf(page.host_filled[index], sizeof(page.host_filled[index]), "%s", page.host_fields[index].text);
 	}
 
-	/* The fields are the block's. */
+	/* Clears any previous host's password before loading the selected host's entry. */
 	page.hosts_filled = page.hosts_block;
+	page_wipe(page.host_rdp_password.text, sizeof(page.host_rdp_password.text));
+	page_wipe(page.host_rdp_password_filled, sizeof(page.host_rdp_password_filled));
 	kl_field_set(&page.host_rdp_password, "");
-	page.host_rdp_password_filled[0] = '\0';
+	page.host_rdp_password.secret = 1;
+
+	/* Loads the host's saved RDP password when the program provides a store. */
 	if (page.program->rdp_password_get != NULL &&
 	    page.hosts_block != TERMINAL_HOSTS_NONE &&
 	    page.hosts.blocks[page.hosts_block].kind == TERMINAL_HOSTS_BLOCK_HOST) {
-		char rdp_host[PAGE_HOST_TEXT];
-		char rdp_user[PAGE_HOST_TEXT];
-		char rdp_pw[KL_FIELD_MAX];
-		uint16_t rdp_port;
-
 		page_hosts_rdp_target(page.hosts_block, rdp_host, sizeof(rdp_host),
 				      &rdp_port, rdp_user, sizeof(rdp_user));
 		rdp_pw[0] = '\0';
-		if (rdp_host[0] != '\0' &&
-		    page.program->rdp_password_get(page.program->data, rdp_host, rdp_port,
-						   rdp_user, rdp_pw, sizeof(rdp_pw)) == 0) {
+		recalled = -1;
+		if (rdp_host[0] != '\0') {
+			recalled = page.program->rdp_password_get(page.program->data, rdp_host, rdp_port,
+								  rdp_user, rdp_pw, sizeof(rdp_pw));
+		}
+
+		/* Copies the recalled password into the secret field and wipes the stack buffer. */
+		if (recalled == 0) {
 			kl_field_set(&page.host_rdp_password, rdp_pw);
 			(void)snprintf(page.host_rdp_password_filled,
 				       sizeof(page.host_rdp_password_filled), "%s", rdp_pw);
 		}
+		page_wipe(rdp_pw, sizeof(rdp_pw));
 	}
 }
 
@@ -4828,6 +4841,11 @@ page_focused(
 			*field = &page.host_fields[index];
 	}
 
+	/* The Hosts pane's RDP password field. */
+	has = kl_ui_has_focus(page.ui, PAGE_ID_HOST_RDP_PASS, 0U);
+	if (has)
+		*field = &page.host_rdp_password;
+
 	/* The Hosts pane's fields of a new host, identity file and forward. */
 	has = kl_ui_has_focus(page.ui, PAGE_ID_HOST_NEW, 0U);
 	if (has)
@@ -5130,4 +5148,19 @@ page_connection(void)
 
 	/* A connection, the word of a program whose tabs connect somewhere. */
 	return "connection";
+}
+
+/* Overwrites a secret buffer through a volatile pointer so the compiler keeps the wipe. */
+static void
+page_wipe(
+	void *bytes,
+	size_t size)
+{
+	volatile unsigned char *cursor;
+	size_t index;
+
+	/* Zeroes every byte of the secret buffer. */
+	cursor = bytes;
+	for (index = 0U; index < size; index++)
+		cursor[index] = 0U;
 }

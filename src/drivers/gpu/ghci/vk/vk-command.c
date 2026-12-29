@@ -76,9 +76,14 @@ ghci_vk_command_route(
 {
 	int error;
 
-	/* The recorded commands of Vulkan 1.0, and vkCmdDispatchBase. */
+	/* The recorded commands of Vulkan 1.0, vkCmdDispatchBase, and native compute dispatch. */
 	*handled = 1;
-	if ((opcode >= GPU_OP_CMD_BIND_PIPELINE && opcode <= GPU_OP_CMD_EXECUTE_COMMANDS) || opcode == GPU_OP_CMD_DISPATCH_BASE) {
+	if ((opcode >= GPU_OP_CMD_BIND_PIPELINE && opcode <= GPU_OP_CMD_EXECUTE_COMMANDS) ||
+	    opcode == GPU_OP_CMD_DISPATCH_BASE
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	    || opcode == GPU_OP_CMD_DISPATCH_NATIVE
+#endif
+	) {
 		error = record(session, opcode, requested, reader);
 		if (error != 0)
 			return error;
@@ -689,6 +694,11 @@ record_arguments(
 		/* [base x][base y][base z][x][y][z]. */
 		ghci_vk_skip(reader, 24U);
 		break;
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	case GPU_OP_CMD_DISPATCH_NATIVE:
+		ghci_vk_native_record_check(session, reader);
+		break;
+#endif
 	case GPU_OP_CMD_COPY_BUFFER:
 	case GPU_OP_CMD_COPY_IMAGE:
 	case GPU_OP_CMD_BLIT_IMAGE:

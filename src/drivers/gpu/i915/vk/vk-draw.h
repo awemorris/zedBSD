@@ -146,6 +146,16 @@ struct i915_gfx_session {
 	uint32_t resolve_window;
 	uint32_t resolve_generation;
 
+#if defined(CONFIG_GPU_NATIVE_COMPUTE) && CONFIG_GPU_NATIVE_COMPUTE
+	/* Nonzero when the pending batch runs a native compute dispatch. */
+	int native_batch;
+
+	/* The session's cached compute state-reset kernel and its instruction window. */
+	struct i915_shader_binary *native_clear_binary;
+	uint32_t native_clear_window;
+	uint32_t native_clear_generation;
+#endif
+
 	/*
 	 * The scratch buffer, made on the first draw whose kernel spills: the
 	 * per-thread space each stage's part (vertex, pixel, compute, geometry)

@@ -35,6 +35,7 @@
 #define DRIVERS_GPU_I915_VK_VK_GFX_H
 
 #include <libc/vulkan/vulkan_core.h>
+#include <uapi/gpu-native.h>
 #include "../image-layout.h"
 
 #include <stdint.h>
@@ -142,7 +143,8 @@ enum i915_gfx_op_kind {
 	I915_GFX_OP_FILL_BUFFER,
 	I915_GFX_OP_UPDATE_BUFFER,
 	I915_GFX_OP_WRITE_TIMESTAMP,
-	I915_GFX_OP_COPY_QUERY_RESULTS
+	I915_GFX_OP_COPY_QUERY_RESULTS,
+	I915_GFX_OP_DISPATCH_NATIVE
 };
 
 /* An occlusion query pool (vk-fence.c). */
@@ -796,6 +798,21 @@ struct i915_gfx_pipeline {
 	 */
 	uint32_t view_mask;
 	struct i915_gfx_pipeline *view_pipelines[I915_GFX_MAX_VIEWS];
+
+#ifdef CONFIG_GPU_NATIVE_COMPUTE
+	/*
+	 * A native compute program (vk-native.c): present is nonzero for a
+	 * pipeline made of a program blob, and the rest are what a dispatch of
+	 * it is checked against.
+	 */
+	struct {
+		uint32_t present;
+		uint32_t flags;
+		uint32_t shared_bytes;
+		uint32_t push_bytes;
+		uint32_t required_local_size[3];
+	} native;
+#endif
 };
 
 /*
@@ -991,6 +1008,18 @@ struct i915_gfx_op {
 			struct i915_gfx_buffer *buffer;
 			uint64_t offset;
 		} dispatch_indirect;
+
+		/*
+		 * A dispatch of a native program (vkCmdDispatchNativeZEDBSD,
+		 * vk-native.c): its record, and its argument bytes where they lie
+		 * in the recorded stream, which the command buffer keeps while it
+		 * runs.
+		 */
+		struct {
+			struct gpu_native_dispatch record;
+			const uint8_t *push;
+			uint32_t push_bytes;
+		} native;
 
 		/* A copy of one region between two buffers. */
 		struct {
@@ -1262,6 +1291,9 @@ void drv_i915_gfx_objects_release(struct i915_render_session *session);
 int drv_i915_gfx_pipeline_prepare(struct i915_render_session *session, struct i915_gfx_pipeline *pipeline);
 int drv_i915_gfx_compute_prepare(struct i915_render_session *session, struct i915_gfx_pipeline *pipeline);
 void drv_i915_gfx_pipeline_release(struct i915_gfx_pipeline *pipeline);
+
+/* Counts a workgroup's SIMD8 threads and writes their ID table (vk-pipeline-prepare.c). */
+void drv_i915_gfx_thread_ids(const uint32_t local_size[3], uint32_t *table, uint32_t *threads, uint32_t *right_mask);
 
 /*
  * Records one draw or indexed draw into the submission's batch, or runs it

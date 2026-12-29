@@ -64,6 +64,19 @@
 #define GSI1_ABI_PUSH_BYTES		128U
 
 /*
+ * The constant bank layout of a native compute program (ABI version 1):
+ * c0-c1 hold the scratch memory base address (low and high words), c2 holds
+ * local_size_x | (local_size_y << 16), c3 holds local_size_z |
+ * (invocations << 16), and c4..c259 hold up to 1024 bytes of push data.
+ */
+#define GSI1_ABI_NATIVE_SCRATCH_LO	0U
+#define GSI1_ABI_NATIVE_SCRATCH_HI	1U
+#define GSI1_ABI_NATIVE_LOCAL_XY	2U
+#define GSI1_ABI_NATIVE_LOCAL_ZN	3U
+#define GSI1_ABI_NATIVE_PUSH_BASE	4U
+#define GSI1_ABI_NATIVE_PUSH_BYTES	1024U
+
+/*
  * The most shared memory a workgroup has (PSO dw15 lds_bytes).
  *
  * Values referenced: amaterrace-gpu d9252e4 docs/ghci.md (section 8.2,

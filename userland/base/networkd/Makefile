@@ -14,6 +14,7 @@ NETWORKD_SOURCES := \
 	userland/base/networkd/sleep-state.c \
 	userland/base/networkd/wifi-backoff.c \
 	userland/base/networkd/wifi-refusal.c \
+	userland/base/networkd/wifi-state.c \
 	userland/base/networkd/managed-lan.c \
 	userland/base/networkd/default-route.c \
 	userland/base/networkd/lan-configure.c \

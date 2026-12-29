@@ -295,6 +295,48 @@ icmp6_raw_deliver(
 }
 
 /*
+ * Tells whether an open raw ICMPv6 socket could have sent a message from
+ * source to destination: one of AF_INET6 whose bound and connected
+ * addresses match the two.
+ */
+int
+icmp6_raw_sends(
+	const struct in6_addr *source,
+	const struct in6_addr *destination)
+{
+	struct icmp_endpoint *endpoint;
+	unsigned long irq;
+	int accepts;
+	int found;
+
+	/* Searches the raw socket registry; icmp6_accepts takes (peer, local). */
+	found = 0;
+	irq = spin_lock_irqsave(&icmp_registry_lock);
+
+	for (endpoint = icmp_sockets; endpoint != NULL; endpoint = endpoint->next) {
+		/* Only raw ICMPv6 sockets send IPv6 messages. */
+		if (endpoint->inet.family != AF_INET6)
+			continue;
+
+		/* Checks whether this socket's local and remote filters match the sent direction. */
+		accepts = icmp6_accepts(endpoint, destination, source);
+		if (accepts) {
+			found = 1;
+			break;
+		}
+	}
+
+	spin_unlock_irqrestore(&icmp_registry_lock, irq);
+
+	/* Reports that no open raw ICMPv6 socket matches the addresses. */
+	if (!found)
+		return 0;
+
+	/* Succeeded: an open raw ICMPv6 socket could have sent the message. */
+	return 1;
+}
+
+/*
  * Initializes the socket registry and registers ICMP with IPv4.
  */
 int

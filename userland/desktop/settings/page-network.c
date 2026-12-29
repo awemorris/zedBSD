@@ -276,6 +276,12 @@ se_network_press(
 		return;
 	case NETWORK_KEY_SHOW:
 		network->key_shown = !network->key_shown;
+		network->key.secret = 0;
+		network->key.plain = 1;
+		if (network->key_shown == 0) {
+			network->key.secret = 1;
+			network->key.plain = 0;
+		}
 		return;
 	case NETWORK_KEY_FIELD:
 		/* The field has the keyboard already while its line is open. */
@@ -320,6 +326,8 @@ se_network_press(
 	(void)snprintf(network->key_ssid, sizeof(network->key_ssid), "%s", ap->ssid);
 	se_field_clear(&network->key);
 	network->key_shown = 0;
+	network->key.secret = 1;
+	network->key.plain = 0;
 	network->key_reveal = 1;
 	network->message[0] = '\0';
 	se_log("NETWORK key-form ssid=%s", ap->ssid);

@@ -1,0 +1,5 @@
+/* Keep the OpenCL frontend, GPU backends and runtime glue private. */
+{
+	global: cl*;
+	local: *;
+};

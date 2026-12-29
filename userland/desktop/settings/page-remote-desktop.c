@@ -197,6 +197,8 @@ se_remote_desktop_press(
 	}
 
 	if (index == RDP_PASSWORD_FIELD) {
+		rdp->password.secret = 1;
+		rdp->password.plain = 0;
 		rdp->focused = 1;
 		app->dirty = 1;
 		return;
@@ -234,6 +236,9 @@ se_remote_desktop_key(
 	if (rdp->user_request != 0U)
 		return 1;
 
+	/* Marks the password field as secret before any draw runs. */
+	rdp->password.secret = 1;
+	rdp->password.plain = 0;
 	used = se_field_key(&rdp->password, event);
 	if (used == 0)
 		return 0;
