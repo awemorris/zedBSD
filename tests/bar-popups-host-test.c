@@ -8,6 +8,10 @@
 /*
  * Host test for bar popup mutual exclusion, pill toggle, bar-press
  * dismissal, per-output retreat dismissal, and Esc release suppression.
+ *
+ * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. -Iapps/keiland/include \
+ *    -Iuserland/desktop/wayland tests/bar-popups-host-test.c \
+ *    userland/desktop/wayland/status-panel.c -lm -o <out> && <out>
  */
 
 #include "glass.h"
@@ -464,6 +468,81 @@ glass_draw_text_centred(struct kwl_server *server, struct kwl_list *command, enu
 	(void)text;
 	(void)limit;
 	(void)color;
+}
+
+/* The panel's other neighbours, which these checks do not reach. */
+void
+glass_draw_icon(struct kwl_server *server, struct kwl_list *command, unsigned icon, int32_t x, int32_t y, unsigned pixels, const float *color)
+{
+	(void)server;
+	(void)command;
+	(void)icon;
+	(void)x;
+	(void)y;
+	(void)pixels;
+	(void)color;
+}
+
+void
+kwl_glass_raise(struct kwl_server *server, struct kwl_object *surface)
+{
+	(void)server;
+	(void)surface;
+}
+
+void
+kwl_overlay_box_add_shadowed(struct kwl_overlay_box *box, int32_t x, int32_t y, uint32_t width, uint32_t height, int32_t drop, int32_t margin)
+{
+	(void)box;
+	(void)x;
+	(void)y;
+	(void)width;
+	(void)height;
+	(void)drop;
+	(void)margin;
+}
+
+int
+kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then, void *context)
+{
+	(void)server;
+	(void)command;
+	(void)then;
+	(void)context;
+	return 0;
+}
+
+void
+kwl_volume_panel_open(struct kwl_server *server, unsigned slot)
+{
+	(void)server;
+	(void)slot;
+}
+
+void
+kwl_power_menu_open(struct kwl_server *server, unsigned slot)
+{
+	(void)server;
+	(void)slot;
+}
+
+void
+kwl_power_menu_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
+}
+
+int
+kwl_power_menu_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_power_menu_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
 }
 
 const char *
