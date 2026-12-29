@@ -32,7 +32,6 @@
 #include <time.h>
 #include <unistd.h>
 #include "userland/desktop/libonline/db.h"
-#include "userland/desktop/libonline/queue.h"
 #include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/libonline/tls.h"
 
@@ -119,8 +118,11 @@ struct cl_store {
 };
 
 static int store_sys_fsync(int fd);
+static int store_sys_link(const char *oldpath, const char *newpath);
 static int store_sys_rename(const char *oldpath, const char *newpath);
 static int store_sys_unlink(const char *path);
+static int store_sys_statvfs(const char *path, struct statvfs *buf);
+static ssize_t store_sys_write(int fd, const void *buf, size_t count);
 static int store_ensure_dir(const char *path);
 static int store_join_path(char *dst, size_t room, const char *dir, const char *name);
 static int store_format_kc_key(const char *object, char *key, size_t room);
@@ -132,6 +134,7 @@ static int store_file_path(const struct cl_store *store, int in_edit, uint64_t f
 static int store_fsync_dir(const char *dir_path);
 static int64_t store_now(const struct cl_store *store);
 static uint64_t store_units_for_size(uint64_t size);
+static int store_gen_uuid(char uuid_out[37]);
 static uint64_t store_hash_u64(uint64_t value);
 static uint64_t store_hash_str(const char *text);
 static int store_init_tables(struct cl_store *store);
@@ -159,7 +162,16 @@ static int store_dup_write(const struct cl_write *src, const char *boot, int64_t
 static int store_dup_copy(const struct cl_copy *src, struct cl_copy *dst);
 static int store_ensure_moved_locked(struct cl_store *store, uint64_t file);
 static void store_remove_u64_item(uint64_t *arr, size_t *count, uint64_t value);
+static int store_append_u64_item(uint64_t **arr_ptr, size_t *count_ptr, size_t *cap_ptr, uint64_t value);
 static int store_collect_kw_files(struct ol_db *db, uint64_t **files_out, size_t *count_out);
+static int store_finish_step1(struct cl_store *store, uint64_t file, struct ol_cancel *cancel, char version[513], char sha256[65], uint64_t *size_out, int64_t *mtime_out);
+static int store_finish_prepare_payload(struct cl_store *store, const struct cl_write *w, uint64_t file_size, int64_t file_mtime, const char version[513], const char sha256[65], int waiting, char *target_out, size_t target_room, unsigned *op_out);
+static int store_finish_commit_one(struct cl_store *store, uint64_t file, const char *target_obj, uint64_t file_size, const char *version, const char sha256[65]);
+static int store_target_at_service(struct ol_db *db, const char *target, int *at_service_out);
+static int store_scan_stray_candidates_locked(const struct cl_store *store, uint64_t **files_out, uint64_t **sizes_out, size_t *count_out);
+static int store_rescue_one_file(struct cl_store *store, uint64_t file, struct ol_cancel *cancel, int *moved_out);
+static uint64_t store_statvfs_avail_bytes(const struct statvfs *sv);
+static uint64_t store_room_floor_bytes(const struct statvfs *sv);
 
 /*
  * Opens an account's durable backing store, allocates a strictly higher start
@@ -902,9 +914,8 @@ cl_store_create(
 	char *json;
 	size_t json_len;
 	struct ol_batch *batch;
+	struct store_file_entry *fent;
 	int error;
-
-	/* Validates parameters and clears optional output storage. */
 	if (descriptor != NULL)
 		*descriptor = -1;
 	if (write != NULL)
@@ -996,8 +1007,6 @@ cl_store_create(
 	/* Marks the file as active in edit/ and updates the caller outputs. */
 	error = store_set_kw_locked(store, file_num, object);
 	if (error == 0) {
-		struct store_file_entry *fent;
-
 		fent = store_file_get_or_add_locked(store, file_num, &error);
 		if (fent != NULL)
 			fent->move_done = 1;
@@ -1203,6 +1212,7 @@ cl_store_truncate(
 	char *json;
 	size_t json_len;
 	struct ol_batch *batch;
+	struct store_file_entry *fent;
 	int error;
 
 	/* Validates arguments and resets optional output storage. */
@@ -1281,8 +1291,6 @@ cl_store_truncate(
 	/* Records active write ownership and returns descriptor and write info. */
 	error = store_set_kw_locked(store, file_num, as->object);
 	if (error == 0) {
-		struct store_file_entry *fent;
-
 		fent = store_file_get_or_add_locked(store, file_num, &error);
 		if (fent != NULL)
 			fent->move_done = 1;
@@ -1655,6 +1663,11 @@ cl_store_became(
 	size_t i;
 	struct cl_write *updated_writes;
 	size_t updated_count;
+	char *json;
+	size_t json_len;
+	struct cl_write w;
+	int touched;
+	char kw_key[64];
 	int error;
 
 	/* Validates arguments and ignores no-op identity rewrites. */
@@ -1685,9 +1698,6 @@ cl_store_became(
 	old_to_file = 0ULL;
 	error = store_read_copy_record(store->options.db, from, &copy_from);
 	if (error == 0) {
-		char *json;
-		size_t json_len;
-
 		has_copy_from = 1;
 		if (store_read_copy_record(store->options.db, to, &copy_to) == 0)
 			old_to_file = copy_to.file;
@@ -1717,9 +1727,6 @@ cl_store_became(
 			error = ENOMEM;
 	}
 	for (i = 0U; error == 0 && i < kw_count; i++) {
-		struct cl_write w;
-		int touched;
-
 		memset(&w, 0, sizeof(w));
 		error = store_read_write_record(store->options.db, kw_files[i], &w);
 		if (error != 0)
@@ -1754,10 +1761,6 @@ cl_store_became(
 			touched = 1;
 		}
 		if (error == 0 && touched != 0) {
-			char *json;
-			size_t json_len;
-			char kw_key[64];
-
 			json = NULL;
 			json_len = 0U;
 			error = cl_write_store(&w, &json, &json_len);
@@ -1836,6 +1839,10 @@ cl_store_forked(
 	size_t i;
 	struct cl_write *updated_writes;
 	size_t updated_count;
+	char *json;
+	size_t json_len;
+	struct cl_write w;
+	char kw_key[64];
 	int error;
 
 	/* Validates arguments and ignores identity forks. */
@@ -1866,9 +1873,6 @@ cl_store_forked(
 	old_fresh_file = 0ULL;
 	error = store_read_copy_record(store->options.db, object, &copy_obj);
 	if (error == 0) {
-		char *json;
-		size_t json_len;
-
 		has_copy_obj = 1;
 		if (store_read_copy_record(store->options.db, fresh, &copy_fresh) == 0)
 			old_fresh_file = copy_fresh.file;
@@ -1897,8 +1901,6 @@ cl_store_forked(
 			error = ENOMEM;
 	}
 	for (i = 0U; error == 0 && i < kw_count; i++) {
-		struct cl_write w;
-
 		memset(&w, 0, sizeof(w));
 		error = store_read_write_record(store->options.db, kw_files[i], &w);
 		if (error != 0)
@@ -1928,10 +1930,6 @@ cl_store_forked(
 					error = ENOMEM;
 			}
 			if (error == 0) {
-				char *json;
-				size_t json_len;
-				char kw_key[64];
-
 				json = NULL;
 				json_len = 0U;
 				error = cl_write_store(&w, &json, &json_len);
@@ -1980,6 +1978,978 @@ cl_store_forked(
 	return 0;
 }
 
+/*
+ * Completes settling an edited file after its final close: hashes without
+ * holding locks, checks for unchanged or already-queued bytes, links and adds
+ * a queue change, and promotes edit/<file> to cache/<file>.
+ */
+int
+cl_store_finish(
+	struct cl_store *store,
+	uint64_t file,
+	int unused,
+	struct ol_cancel *cancel,
+	struct cl_store_result *result)
+{
+	char version[513];
+	char sha256[65];
+	uint64_t file_size;
+	int64_t file_mtime;
+	struct cl_write w;
+	int has_replaces;
+	const char *target;
+	int waiting;
+	int there;
+	char target_obj[1025];
+	unsigned made_op;
+	char kw_key[64];
+	char edit_path[PATH_MAX];
+	struct ol_batch *batch;
+	struct store_file_entry *fent;
+	int error;
+
+	/* Validates arguments and clears the outcome structure. */
+	if (result != NULL)
+		memset(result, 0, sizeof(*result));
+	if (store == NULL || file == 0ULL || result == NULL ||
+	    store->options.hash == NULL || store->options.lock == NULL ||
+	    store->options.unlock == NULL || store->options.last == NULL ||
+	    store->options.add == NULL)
+		return EINVAL;
+
+	/* Step 1: ensures file is in edit/, flushes it, and hashes unlocked. */
+	memset(version, 0, sizeof(version));
+	memset(sha256, 0, sizeof(sha256));
+	file_size = 0ULL;
+	file_mtime = 0;
+	error = store_finish_step1(store, file, cancel, version, sha256, &file_size, &file_mtime);
+	if (error != 0)
+		return error;
+
+	/* Step 2: takes the account lock and re-reads k/w/<file> from the table. */
+	store->options.lock(store->options.context);
+
+	(void)pthread_mutex_lock(&store->lock);
+	memset(&w, 0, sizeof(w));
+	error = store_read_write_record(store->options.db, file, &w);
+	(void)pthread_mutex_unlock(&store->lock);
+
+	if (error != 0) {
+		store->options.unlock(store->options.context);
+		return error;
+	}
+
+	/* Discards unused empty truncation writes while preserving the old copy. */
+	if (unused != 0 && file_size == 0ULL) {
+		(void)snprintf(result->object, sizeof(result->object), "%s", w.object);
+		result->unchanged = 1;
+		result->made = 0;
+
+		(void)pthread_mutex_lock(&store->lock);
+		store_format_kw_key(file, kw_key, sizeof(kw_key));
+		batch = NULL;
+		error = ol_batch_new(&batch);
+		if (error == 0) {
+			error = ol_batch_delete(batch, kw_key);
+			if (error == 0)
+				error = ol_db_commit(store->options.db, batch);
+			ol_batch_free(batch);
+		}
+		if (error == 0) {
+			store_clear_kw_locked(store, file);
+			fent = store_file_find_locked(store, file);
+			if (fent != NULL) {
+				fent->move_done = 0;
+				store_file_prune_locked(store, fent);
+			}
+			store_remove_u64_item(store->unfinished, &store->unfinished_count, file);
+			if (store_file_path(store, 1, file, edit_path, sizeof(edit_path)) == 0) {
+				(void)store_sys_unlink(edit_path);
+				(void)store_fsync_dir(store->dir_edit);
+			}
+		}
+		(void)pthread_mutex_unlock(&store->lock);
+		cl_write_clear(&w);
+		store->options.unlock(store->options.context);
+		return error;
+	}
+
+	/* Step 3: drops unchanged edits when SHA-256 matches non-empty base_sha256. */
+	has_replaces = (w.replaces != NULL && w.replaces[0] != '\0') ? 1 : 0;
+	if (has_replaces == 0 && w.base_sha256[0] != '\0' && strcmp(sha256, w.base_sha256) == 0) {
+		(void)snprintf(result->object, sizeof(result->object), "%s", w.object);
+		result->unchanged = 1;
+		result->made = 0;
+
+		if (w.base != NULL && w.base[0] != '\0') {
+			error = store_finish_commit_one(store, file, w.object, file_size, w.base, sha256);
+		} else {
+			(void)pthread_mutex_lock(&store->lock);
+			store_format_kw_key(file, kw_key, sizeof(kw_key));
+			batch = NULL;
+			error = ol_batch_new(&batch);
+			if (error == 0) {
+				error = ol_batch_delete(batch, kw_key);
+				if (error == 0)
+					error = ol_db_commit(store->options.db, batch);
+				ol_batch_free(batch);
+			}
+			if (error == 0) {
+				store_clear_kw_locked(store, file);
+				fent = store_file_find_locked(store, file);
+				if (fent != NULL) {
+					fent->move_done = 0;
+					store_file_prune_locked(store, fent);
+				}
+				store_remove_u64_item(store->unfinished, &store->unfinished_count, file);
+				if (store_file_path(store, 1, file, edit_path, sizeof(edit_path)) == 0) {
+					(void)store_sys_unlink(edit_path);
+					(void)store_fsync_dir(store->dir_edit);
+				}
+			}
+			(void)pthread_mutex_unlock(&store->lock);
+		}
+		cl_write_clear(&w);
+		store->options.unlock(store->options.context);
+		return error;
+	}
+
+	/* Step 4: asks the queue whether identical bytes and path are already queued. */
+	target = has_replaces != 0 ? w.replaces : w.object;
+	waiting = 0;
+	there = 0;
+	error = store->options.last(store->options.context, target, &w, sha256, &waiting, &there);
+	if (error != 0) {
+		cl_write_clear(&w);
+		store->options.unlock(store->options.context);
+		return error;
+	}
+
+	/* Step 5: hard-links payload/<uuid>, flushes payload/, and queues the change. */
+	if (there == 0) {
+		made_op = 0U;
+		error = store_finish_prepare_payload(store, &w, file_size, file_mtime, version, sha256, waiting, target_obj, sizeof(target_obj), &made_op);
+		if (error != 0) {
+			cl_write_clear(&w);
+			store->options.unlock(store->options.context);
+			return error;
+		}
+		(void)snprintf(result->object, sizeof(result->object), "%s", target_obj);
+		result->unchanged = 0;
+		result->made = (int)made_op;
+	} else {
+		(void)snprintf(result->object, sizeof(result->object), "%s", target);
+		result->unchanged = 0;
+		result->made = 0;
+	}
+
+	/* Step 6: commits k/w removal and k/c update, then moves edit/<file> to cache/. */
+	error = store_finish_commit_one(store, file, result->object, file_size, version, sha256);
+	cl_write_clear(&w);
+	store->options.unlock(store->options.context);
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: bytes are queued/settled and recorded under cache/. */
+	return 0;
+}
+
+/*
+ * Reconciles k/w/, edit/, and cache/ after mount startup without hashing or
+ * copying bytes, classifying unfinished writes and stray edit files.
+ */
+int
+cl_store_recover(
+	struct cl_store *store,
+	int (*restored)(void *context, const struct cl_write *write, char fresh[64], char name[256]),
+	void *context)
+{
+	struct recover_entry {
+		struct cl_write w;
+		int in_edit;
+		int in_cache;
+		struct stat st_edit;
+		int deleted;
+	};
+	uint64_t *kw_files;
+	size_t kw_count;
+	struct recover_entry *entries;
+	size_t i;
+	size_t j;
+	struct ol_batch *batch;
+	size_t missing_count;
+	int need_commit;
+	DIR *dp;
+	struct dirent *de;
+	int moved_to_cache;
+	char cursor[OL_DB_KEY_MAX + 1U];
+	int has_cursor;
+	char edit_path[PATH_MAX];
+	char cache_path[PATH_MAX];
+	struct stat st_cache;
+	char kw_key[64];
+	int dup_smaller;
+	int boot_differs;
+	int has_base;
+	int has_replaces;
+	int need_restore;
+	char fresh[64];
+	char rname[256];
+	char *json;
+	size_t json_len;
+	uint64_t fnum;
+	struct store_file_entry *fent;
+	char key[OL_DB_KEY_MAX + 1U];
+	struct cl_copy copy;
+	int error;
+
+	/* Validates handle before starting recovery. */
+	if (store == NULL)
+		return EINVAL;
+
+	/* Holds store->lock across the fast metadata-only recovery pass. */
+	(void)pthread_mutex_lock(&store->lock);
+
+	store->unfinished_count = 0U;
+	store->strays_count = 0U;
+
+	kw_files = NULL;
+	kw_count = 0U;
+	error = store_collect_kw_files(store->options.db, &kw_files, &kw_count);
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+
+	entries = NULL;
+	if (kw_count > 0U) {
+		entries = calloc(kw_count, sizeof(*entries));
+		if (entries == NULL) {
+			free(kw_files);
+			(void)pthread_mutex_unlock(&store->lock);
+			return ENOMEM;
+		}
+	}
+
+	/* Loads each k/w/ record and checks edit/ and cache/ presence via lstat. */
+	for (i = 0U; i < kw_count; i++) {
+		error = store_read_write_record(store->options.db, kw_files[i], &entries[i].w);
+		if (error == 0)
+			error = store_file_path(store, 1, kw_files[i], edit_path, sizeof(edit_path));
+		if (error == 0)
+			error = store_file_path(store, 0, kw_files[i], cache_path, sizeof(cache_path));
+		if (error != 0)
+			break;
+		if (lstat(edit_path, &entries[i].st_edit) == 0) {
+			entries[i].in_edit = 1;
+		} else if (errno != ENOENT) {
+			error = errno;
+			break;
+		}
+		if (entries[i].in_edit == 0) {
+			if (lstat(cache_path, &st_cache) == 0)
+				entries[i].in_cache = 1;
+			else if (errno != ENOENT) {
+				error = errno;
+				break;
+			}
+		}
+	}
+	free(kw_files);
+
+	/* Pass 1 (rows 1 and 2): deletes k/w/ entries whose file is absent from edit/. */
+	missing_count = 0U;
+	need_commit = 0;
+	batch = NULL;
+	if (error == 0)
+		error = ol_batch_new(&batch);
+	for (i = 0U; error == 0 && i < kw_count; i++) {
+		if (entries[i].in_edit != 0)
+			continue;
+		store_format_kw_key(entries[i].w.file, kw_key, sizeof(kw_key));
+		error = ol_batch_delete(batch, kw_key);
+		if (error != 0)
+			break;
+		entries[i].deleted = 1;
+		need_commit = 1;
+		if (entries[i].in_cache == 0)
+			missing_count++;
+	}
+	if (error == 0 && need_commit != 0)
+		error = ol_db_commit(store->options.db, batch);
+	ol_batch_free(batch);
+	if (error == 0) {
+		for (i = 0U; i < kw_count; i++) {
+			if (entries[i].deleted != 0)
+				store_clear_kw_locked(store, entries[i].w.file);
+		}
+		if (missing_count > 0U)
+			syslog(LOG_WARNING, "cloudsync: removed %zu missing active write record(s)", missing_count);
+	}
+
+	/* Pass 2 (rows 3-8): classifies surviving edit/ k/w/ records. */
+	batch = NULL;
+	need_commit = 0;
+	if (error == 0)
+		error = ol_batch_new(&batch);
+	for (i = 0U; error == 0 && i < kw_count; i++) {
+		if (entries[i].deleted != 0)
+			continue;
+
+		dup_smaller = 0;
+		for (j = 0U; j < kw_count; j++) {
+			if (j == i || entries[j].deleted != 0)
+				continue;
+			if (strcmp(entries[j].w.object, entries[i].w.object) == 0 &&
+			    entries[j].w.file > entries[i].w.file) {
+				dup_smaller = 1;
+				break;
+			}
+		}
+
+		boot_differs = (strcmp(entries[i].w.boot, store->options.boot) != 0) ? 1 : 0;
+		has_base = (entries[i].w.base != NULL && entries[i].w.base[0] != '\0') ? 1 : 0;
+		has_replaces = (entries[i].w.replaces != NULL && entries[i].w.replaces[0] != '\0') ? 1 : 0;
+
+		need_restore = 0;
+		if (dup_smaller != 0) {
+			need_restore = 1;
+		} else if (entries[i].st_edit.st_nlink > 1) {
+			error = store_append_u64_item(&store->unfinished, &store->unfinished_count, &store->unfinished_cap, entries[i].w.file);
+		} else if (entries[i].st_edit.st_size == 0 &&
+			   (has_base != 0 || (boot_differs != 0 && has_replaces != 0))) {
+			store_format_kw_key(entries[i].w.file, kw_key, sizeof(kw_key));
+			error = ol_batch_delete(batch, kw_key);
+			if (error == 0) {
+				entries[i].deleted = 1;
+				need_commit = 1;
+			}
+		} else if (boot_differs == 0) {
+			error = store_append_u64_item(&store->unfinished, &store->unfinished_count, &store->unfinished_cap, entries[i].w.file);
+		} else if (has_base == 0 && has_replaces == 0) {
+			error = store_append_u64_item(&store->unfinished, &store->unfinished_count, &store->unfinished_cap, entries[i].w.file);
+		} else {
+			need_restore = 1;
+		}
+
+		if (error == 0 && need_restore != 0) {
+			if (restored == NULL) {
+				error = EINVAL;
+				break;
+			}
+			memset(fresh, 0, sizeof(fresh));
+			memset(rname, 0, sizeof(rname));
+			error = restored(context, &entries[i].w, fresh, rname);
+			if (error == 0 && (fresh[0] == '\0' || rname[0] == '\0'))
+				error = EINVAL;
+			if (error == 0) {
+				free(entries[i].w.object);
+				entries[i].w.object = strdup(fresh);
+				free(entries[i].w.name);
+				entries[i].w.name = strdup(rname);
+				free(entries[i].w.base);
+				entries[i].w.base = strdup("");
+				free(entries[i].w.replaces);
+				entries[i].w.replaces = strdup("");
+				free(entries[i].w.replaces_version);
+				entries[i].w.replaces_version = strdup("");
+				(void)snprintf(entries[i].w.boot, sizeof(entries[i].w.boot), "%s", store->options.boot);
+				if (entries[i].w.object == NULL || entries[i].w.name == NULL ||
+				    entries[i].w.base == NULL || entries[i].w.replaces == NULL ||
+				    entries[i].w.replaces_version == NULL)
+					error = ENOMEM;
+			}
+			if (error == 0) {
+				json = NULL;
+				json_len = 0U;
+				error = cl_write_store(&entries[i].w, &json, &json_len);
+				if (error == 0) {
+					store_format_kw_key(entries[i].w.file, kw_key, sizeof(kw_key));
+					error = ol_batch_put(batch, kw_key, json, json_len);
+					free(json);
+					if (error == 0)
+						need_commit = 1;
+				}
+			}
+			if (error == 0)
+				error = store_append_u64_item(&store->unfinished, &store->unfinished_count, &store->unfinished_cap, entries[i].w.file);
+		}
+	}
+	if (error == 0 && need_commit != 0)
+		error = ol_db_commit(store->options.db, batch);
+	ol_batch_free(batch);
+	CL_STOP("recover_after_kw");
+
+	if (error == 0) {
+		for (i = 0U; i < kw_count; i++) {
+			if (entries[i].deleted != 0) {
+				store_clear_kw_locked(store, entries[i].w.file);
+				if (store_file_path(store, 1, entries[i].w.file, edit_path, sizeof(edit_path)) == 0)
+					(void)store_sys_unlink(edit_path);
+			} else {
+				error = store_set_kw_locked(store, entries[i].w.file, entries[i].w.object);
+				if (error != 0)
+					break;
+			}
+		}
+	}
+	for (i = 0U; i < kw_count; i++)
+		cl_write_clear(&entries[i].w);
+	free(entries);
+
+	/* Pass 3a: moves k/c-backed files out of edit/, collects unreferenced strays. */
+	moved_to_cache = 0;
+	if (error == 0) {
+		dp = opendir(store->dir_edit);
+		if (dp == NULL) {
+			error = errno;
+		} else {
+			for (;;) {
+				errno = 0;
+				de = readdir(dp);
+				if (de == NULL) {
+					if (errno != 0)
+						error = errno;
+					break;
+				}
+				if (store_parse_hex16(de->d_name, &fnum) != 0)
+					continue;
+				fent = store_file_find_locked(store, fnum);
+				if (fent != NULL && fent->kw_object != NULL)
+					continue;
+				if (fent != NULL && fent->kc_object != NULL) {
+					if (store_file_path(store, 1, fnum, edit_path, sizeof(edit_path)) == 0 &&
+					    store_file_path(store, 0, fnum, cache_path, sizeof(cache_path)) == 0) {
+						if (store_sys_rename(edit_path, cache_path) == 0)
+							moved_to_cache = 1;
+						else {
+							error = errno;
+							break;
+						}
+					}
+				} else {
+					error = store_append_u64_item(&store->strays, &store->strays_count, &store->strays_cap, fnum);
+					if (error != 0)
+						break;
+				}
+			}
+			(void)closedir(dp);
+		}
+	}
+	if (error == 0 && moved_to_cache != 0) {
+		error = store_fsync_dir(store->dir_edit);
+		if (error == 0)
+			error = store_fsync_dir(store->dir_cache);
+	}
+
+	/* Pass 3b: removes cache/ files no longer referenced by any k/c/ record. */
+	if (error == 0) {
+		dp = opendir(store->dir_cache);
+		if (dp == NULL) {
+			error = errno;
+		} else {
+			for (;;) {
+				errno = 0;
+				de = readdir(dp);
+				if (de == NULL) {
+					if (errno != 0)
+						error = errno;
+					break;
+				}
+				if (store_parse_hex16(de->d_name, &fnum) != 0)
+					continue;
+				fent = store_file_find_locked(store, fnum);
+				if (fent == NULL || fent->kc_object == NULL) {
+					if (store_file_path(store, 0, fnum, cache_path, sizeof(cache_path)) == 0)
+						(void)store_sys_unlink(cache_path);
+				}
+			}
+			(void)closedir(dp);
+		}
+	}
+
+	/* Pass 3c: removes k/c/ records whose backing file is missing from cache/. */
+	if (error == 0) {
+		batch = NULL;
+		need_commit = 0;
+		error = ol_batch_new(&batch);
+		has_cursor = 0;
+		while (error == 0) {
+			error = ol_db_next(store->options.db, "k/c/", has_cursor != 0 ? cursor : NULL, key, sizeof(key));
+			if (error == ENOENT) {
+				error = 0;
+				break;
+			}
+			if (error != 0)
+				break;
+			(void)snprintf(cursor, sizeof(cursor), "%s", key);
+			has_cursor = 1;
+			memset(&copy, 0, sizeof(copy));
+			if (store_read_copy_record(store->options.db, key + 4U, &copy) == 0) {
+				if (copy.file == 0ULL ||
+				    store_file_path(store, 0, copy.file, cache_path, sizeof(cache_path)) != 0 ||
+				    lstat(cache_path, &st_cache) != 0) {
+					error = ol_batch_delete(batch, key);
+					if (error == 0) {
+						store_clear_kc_by_obj_locked(store, key + 4U, NULL);
+						need_commit = 1;
+					}
+				}
+				cl_copy_clear(&copy);
+			}
+		}
+		if (error == 0 && need_commit != 0)
+			error = ol_db_commit(store->options.db, batch);
+		ol_batch_free(batch);
+	}
+
+	if (error == 0)
+		store->recovered = 1;
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	if (error != 0)
+		return error;
+
+	/* Succeeded: in-memory unfinished and strays lists are populated. */
+	return 0;
+}
+
+/*
+ * Returns the next unheld recovered write file number to finish, or ENOENT.
+ */
+int
+cl_store_unfinished(
+	struct cl_store *store,
+	uint64_t *file)
+{
+	size_t i;
+	uint64_t cand;
+	struct store_file_entry *fent;
+
+	/* Validates outputs before reading the recovered queue. */
+	if (file == NULL)
+		return EINVAL;
+	*file = 0ULL;
+	if (store == NULL)
+		return EINVAL;
+
+	/* Pops the first unheld file still backed by k/w/. */
+	(void)pthread_mutex_lock(&store->lock);
+
+	for (i = 0U; i < store->unfinished_count; i++) {
+		cand = store->unfinished[i];
+		fent = store_file_find_locked(store, cand);
+		if (fent == NULL || fent->kw_object == NULL) {
+			store_remove_u64_item(store->unfinished, &store->unfinished_count, cand);
+			i--;
+			continue;
+		}
+		if (fent->hold_count > 0U)
+			continue;
+		store_remove_u64_item(store->unfinished, &store->unfinished_count, cand);
+		*file = cand;
+		(void)pthread_mutex_unlock(&store->lock);
+		return 0;
+	}
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	/* None left to finish now. */
+	return ENOENT;
+}
+
+/*
+ * Enumerates stray files in edit/ that belong to no k/w/ or k/c/ record.
+ */
+int
+cl_store_strays(
+	struct cl_store *store,
+	size_t *at,
+	uint64_t *file,
+	uint64_t *size)
+{
+	size_t i;
+	uint64_t *files;
+	uint64_t *sizes;
+	size_t count;
+	uint64_t cand;
+	struct store_file_entry *fent;
+	char edit_path[PATH_MAX];
+	struct stat st;
+	int error;
+
+	/* Validates arguments and clears outputs. */
+	if (file != NULL)
+		*file = 0ULL;
+	if (size != NULL)
+		*size = 0ULL;
+	if (store == NULL || at == NULL || file == NULL || size == NULL)
+		return EINVAL;
+
+	(void)pthread_mutex_lock(&store->lock);
+
+	/* After recovery, returns surviving entries from the recovered stray list. */
+	if (store->recovered != 0) {
+		for (i = *at; i < store->strays_count; i++) {
+			cand = store->strays[i];
+			fent = store_file_find_locked(store, cand);
+			if (fent != NULL && (fent->kw_object != NULL || fent->kc_object != NULL))
+				continue;
+			if (store_file_path(store, 1, cand, edit_path, sizeof(edit_path)) != 0 ||
+			    lstat(edit_path, &st) != 0 || !S_ISREG(st.st_mode))
+				continue;
+			*file = cand;
+			*size = (uint64_t)st.st_size;
+			*at = i + 1U;
+			(void)pthread_mutex_unlock(&store->lock);
+			return 0;
+		}
+		*at = i;
+		(void)pthread_mutex_unlock(&store->lock);
+		return ENOENT;
+	}
+
+	/* Before recovery, inspects edit/ directly against the store indices. */
+	files = NULL;
+	sizes = NULL;
+	count = 0U;
+	error = store_scan_stray_candidates_locked(store, &files, &sizes, &count);
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+	if (*at >= count) {
+		free(files);
+		free(sizes);
+		(void)pthread_mutex_unlock(&store->lock);
+		return ENOENT;
+	}
+	*file = files[*at];
+	*size = sizes[*at];
+	(*at)++;
+	free(files);
+	free(sizes);
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	/* Succeeded: returned one stray file and its byte length. */
+	return 0;
+}
+
+/*
+ * Opens a stray edit/ backing file read-only for inspection or external copy.
+ */
+int
+cl_store_open_stray(
+	struct cl_store *store,
+	uint64_t file,
+	int *descriptor)
+{
+	struct store_file_entry *fent;
+	char edit_path[PATH_MAX];
+	int fd;
+	int error;
+
+	/* Validates arguments and initializes descriptor. */
+	if (descriptor != NULL)
+		*descriptor = -1;
+	if (store == NULL || file == 0ULL || descriptor == NULL)
+		return EINVAL;
+
+	/* Confirms file has neither k/w/ nor k/c/ ownership before opening. */
+	(void)pthread_mutex_lock(&store->lock);
+
+	fent = store_file_find_locked(store, file);
+	if (fent != NULL && (fent->kw_object != NULL || fent->kc_object != NULL)) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return ENOENT;
+	}
+	error = store_file_path(store, 1, file, edit_path, sizeof(edit_path));
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+	fd = open(edit_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0) {
+		error = errno;
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	*descriptor = fd;
+	return 0;
+}
+
+/*
+ * Copies recovered stray files into the rescue directory via temp->fsync->
+ * rename->re-read verification, deleting each edit/ source only on full match.
+ */
+int
+cl_store_rescue(
+	struct cl_store *store,
+	struct ol_cancel *cancel,
+	unsigned *moved)
+{
+	uint64_t *snapshot;
+	size_t snap_count;
+	size_t i;
+	int last_error;
+	int did_move;
+	int error;
+	if (moved != NULL)
+		*moved = 0U;
+	if (store == NULL || moved == NULL || store->rescue == NULL || store->rescue[0] == '\0')
+		return EINVAL;
+
+	/* Ensures the destination rescue directory exists with 0700 mode. */
+	error = store_ensure_dir(store->rescue);
+	if (error != 0)
+		return error;
+
+	/* Snapshots the stray list under lock so copying runs without holding locks. */
+	(void)pthread_mutex_lock(&store->lock);
+
+	snapshot = NULL;
+	snap_count = store->strays_count;
+	if (snap_count > 0U) {
+		snapshot = malloc(snap_count * sizeof(*snapshot));
+		if (snapshot == NULL) {
+			(void)pthread_mutex_unlock(&store->lock);
+			return ENOMEM;
+		}
+		memcpy(snapshot, store->strays, snap_count * sizeof(*snapshot));
+	}
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	/* Moves each stray individually, preserving any file that fails to copy. */
+	last_error = 0;
+	for (i = 0U; i < snap_count; i++) {
+		if (cancel != NULL && ol_cancel_is_set(cancel) != 0) {
+			free(snapshot);
+			return ECANCELED;
+		}
+		did_move = 0;
+		error = store_rescue_one_file(store, snapshot[i], cancel, &did_move);
+		if (did_move != 0)
+			(*moved)++;
+		if (error == ECANCELED) {
+			free(snapshot);
+			return ECANCELED;
+		}
+		if (error != 0)
+			last_error = error;
+	}
+	free(snapshot);
+
+	if (last_error != 0)
+		return last_error;
+
+	/* Succeeded: all recovered strays have been rescued safely. */
+	return 0;
+}
+
+/*
+ * Evicts oldest unheld, unshared cache/ files until free space meets the
+ * dynamic floor plus bytes, never touching edit/ or payload/.
+ */
+int
+cl_store_make_room(
+	struct cl_store *store,
+	uint64_t bytes,
+	uint64_t *freed)
+{
+	struct room_cand {
+		uint64_t file;
+		int64_t mtime_sec;
+		int64_t mtime_nsec;
+		uint64_t size;
+	};
+	struct statvfs sv;
+	uint64_t avail;
+	uint64_t floor_bytes;
+	uint64_t need;
+	uint64_t shortfall;
+	uint64_t total_freed;
+	struct room_cand *cands;
+	size_t cand_count;
+	size_t cand_cap;
+	DIR *dp;
+	struct dirent *de;
+	size_t i;
+	size_t j;
+	uint64_t fnum;
+	struct store_file_entry *fent;
+	char cache_path[PATH_MAX];
+	struct stat st;
+	size_t ncap;
+	struct room_cand *grown;
+	struct room_cand key_item;
+	int greater;
+	char kc_key[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	int error;
+	if (freed != NULL)
+		*freed = 0ULL;
+	if (store == NULL)
+		return EINVAL;
+
+	/* Checks whether available space already covers the floor plus bytes. */
+	if (store_sys_statvfs(store->dir_cache, &sv) != 0)
+		return errno;
+	avail = store_statvfs_avail_bytes(&sv);
+	floor_bytes = store_room_floor_bytes(&sv);
+	if (bytes > UINT64_MAX - floor_bytes)
+		need = UINT64_MAX;
+	else
+		need = floor_bytes + bytes;
+	if (avail >= need)
+		return 0;
+	shortfall = need - avail;
+
+	/* Never deletes cache/ files before cl_store_recover has completed. */
+	(void)pthread_mutex_lock(&store->lock);
+	if (store->recovered == 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return ENOSPC;
+	}
+
+	/* Collects eligible unheld, unshared, non-writing files from cache/. */
+	cands = NULL;
+	cand_count = 0U;
+	cand_cap = 0U;
+	error = 0;
+	dp = opendir(store->dir_cache);
+	if (dp == NULL) {
+		error = errno;
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+	for (;;) {
+		errno = 0;
+		de = readdir(dp);
+		if (de == NULL) {
+			if (errno != 0)
+				error = errno;
+			break;
+		}
+		if (store_parse_hex16(de->d_name, &fnum) != 0)
+			continue;
+		fent = store_file_find_locked(store, fnum);
+		if (fent != NULL && (fent->hold_count > 0U || fent->kw_object != NULL))
+			continue;
+		if (store_file_path(store, 0, fnum, cache_path, sizeof(cache_path)) != 0)
+			continue;
+		if (lstat(cache_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink > 1)
+			continue;
+		if (cand_count == cand_cap) {
+			ncap = cand_cap == 0U ? 32U : cand_cap * 2U;
+			grown = realloc(cands, ncap * sizeof(*grown));
+			if (grown == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			cands = grown;
+			cand_cap = ncap;
+		}
+		cands[cand_count].file = fnum;
+		cands[cand_count].mtime_sec = (int64_t)st.st_mtim.tv_sec;
+		cands[cand_count].mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+		cands[cand_count].size = (uint64_t)st.st_size;
+		cand_count++;
+	}
+	(void)closedir(dp);
+	if (error != 0) {
+		free(cands);
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+
+	/* Sorts candidates oldest-opened first by mtime and file number. */
+	for (i = 1U; i < cand_count; i++) {
+		key_item = cands[i];
+		j = i;
+		while (j > 0U) {
+			greater = 0;
+			if (cands[j - 1U].mtime_sec > key_item.mtime_sec)
+				greater = 1;
+			else if (cands[j - 1U].mtime_sec == key_item.mtime_sec &&
+				 cands[j - 1U].mtime_nsec > key_item.mtime_nsec)
+				greater = 1;
+			else if (cands[j - 1U].mtime_sec == key_item.mtime_sec &&
+				 cands[j - 1U].mtime_nsec == key_item.mtime_nsec &&
+				 cands[j - 1U].file > key_item.file)
+				greater = 1;
+			if (greater == 0)
+				break;
+			cands[j] = cands[j - 1U];
+			j--;
+		}
+		cands[j] = key_item;
+	}
+
+	/* Evicts candidates in order: commit k/c/ deletion first, then unlink. */
+	total_freed = 0ULL;
+	for (i = 0U; i < cand_count; i++) {
+		if (total_freed >= shortfall)
+			break;
+		fent = store_file_find_locked(store, cands[i].file);
+		if (fent != NULL && (fent->hold_count > 0U || fent->kw_object != NULL))
+			continue;
+		if (store_file_path(store, 0, cands[i].file, cache_path, sizeof(cache_path)) != 0)
+			continue;
+		if (lstat(cache_path, &st) != 0 || st.st_nlink > 1)
+			continue;
+
+		if (fent != NULL && fent->kc_object != NULL) {
+
+			error = store_format_kc_key(fent->kc_object, kc_key, sizeof(kc_key));
+			if (error != 0)
+				break;
+			batch = NULL;
+			error = ol_batch_new(&batch);
+			if (error == 0) {
+				error = ol_batch_delete(batch, kc_key);
+				if (error == 0)
+					error = ol_db_commit(store->options.db, batch);
+				ol_batch_free(batch);
+			}
+			if (error != 0)
+				break;
+			store_clear_kc_by_file_locked(store, cands[i].file);
+		}
+		if (store_sys_unlink(cache_path) != 0 && errno != ENOENT) {
+			error = errno;
+			break;
+		}
+		total_freed += cands[i].size;
+		if (store_sys_statvfs(store->dir_cache, &sv) == 0 &&
+		    store_statvfs_avail_bytes(&sv) >= need)
+			break;
+	}
+	free(cands);
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	if (freed != NULL)
+		*freed = total_freed;
+	if (error != 0)
+		return error;
+
+	/* Reports ENOSPC if space still falls short after evicting all eligible files. */
+	if (total_freed < shortfall &&
+	    store_sys_statvfs(store->dir_cache, &sv) == 0 &&
+	    store_statvfs_avail_bytes(&sv) < need)
+		return ENOSPC;
+
+	/* Succeeded: required room is available or freed. */
+	return 0;
+}
+
 /* Calls fsync or the test fault-injection hook. */
 static int
 store_sys_fsync(
@@ -1989,6 +2959,19 @@ store_sys_fsync(
 	return cl_store_test_fsync(fd);
 #else
 	return fsync(fd);
+#endif
+}
+
+/* Calls link or the test fault-injection hook. */
+static int
+store_sys_link(
+	const char *oldpath,
+	const char *newpath)
+{
+#ifdef CL_STORE_TEST_HOOKS
+	return cl_store_test_link(oldpath, newpath);
+#else
+	return link(oldpath, newpath);
 #endif
 }
 
@@ -2252,19 +3235,20 @@ store_free_tables(
 	struct cl_store *store)
 {
 	size_t i;
+	struct store_file_entry *fcur;
+	struct store_file_entry *fnxt;
+	struct store_obj_entry *ocur;
+	struct store_obj_entry *onxt;
 
 	if (store->file_buckets != NULL) {
 		for (i = 0U; i < store->file_bucket_count; i++) {
-			struct store_file_entry *cur;
-			struct store_file_entry *nxt;
-
-			cur = store->file_buckets[i];
-			while (cur != NULL) {
-				nxt = cur->next;
-				free(cur->kc_object);
-				free(cur->kw_object);
-				free(cur);
-				cur = nxt;
+			fcur = store->file_buckets[i];
+			while (fcur != NULL) {
+				fnxt = fcur->next;
+				free(fcur->kc_object);
+				free(fcur->kw_object);
+				free(fcur);
+				fcur = fnxt;
 			}
 		}
 		free(store->file_buckets);
@@ -2272,15 +3256,12 @@ store_free_tables(
 	}
 	if (store->kw_buckets != NULL) {
 		for (i = 0U; i < store->kw_bucket_count; i++) {
-			struct store_obj_entry *cur;
-			struct store_obj_entry *nxt;
-
-			cur = store->kw_buckets[i];
-			while (cur != NULL) {
-				nxt = cur->next;
-				free(cur->object);
-				free(cur);
-				cur = nxt;
+			ocur = store->kw_buckets[i];
+			while (ocur != NULL) {
+				onxt = ocur->next;
+				free(ocur->object);
+				free(ocur);
+				ocur = onxt;
 			}
 		}
 		free(store->kw_buckets);
@@ -2288,15 +3269,12 @@ store_free_tables(
 	}
 	if (store->kc_buckets != NULL) {
 		for (i = 0U; i < store->kc_bucket_count; i++) {
-			struct store_obj_entry *cur;
-			struct store_obj_entry *nxt;
-
-			cur = store->kc_buckets[i];
-			while (cur != NULL) {
-				nxt = cur->next;
-				free(cur->object);
-				free(cur);
-				cur = nxt;
+			ocur = store->kc_buckets[i];
+			while (ocur != NULL) {
+				onxt = ocur->next;
+				free(ocur->object);
+				free(ocur);
+				ocur = onxt;
 			}
 		}
 		free(store->kc_buckets);
@@ -2331,6 +3309,12 @@ store_file_get_or_add_locked(
 	struct store_file_entry *found;
 	struct store_file_entry *entry;
 	size_t idx;
+	size_t new_count;
+	struct store_file_entry **new_buckets;
+	size_t i;
+	struct store_file_entry *cur;
+	struct store_file_entry *nxt;
+	size_t nidx;
 
 	*error_out = 0;
 	found = store_file_find_locked(store, file);
@@ -2338,21 +3322,12 @@ store_file_get_or_add_locked(
 		return found;
 
 	if ((store->file_entry_count + 1U) * 2U > store->file_bucket_count) {
-		size_t new_count;
-		struct store_file_entry **new_buckets;
-		size_t i;
-
 		new_count = store->file_bucket_count * 2U;
 		new_buckets = calloc(new_count, sizeof(*new_buckets));
 		if (new_buckets != NULL) {
 			for (i = 0U; i < store->file_bucket_count; i++) {
-				struct store_file_entry *cur;
-
 				cur = store->file_buckets[i];
 				while (cur != NULL) {
-					struct store_file_entry *nxt;
-					size_t nidx;
-
 					nxt = cur->next;
 					nidx = (size_t)(store_hash_u64(cur->file) & (uint64_t)(new_count - 1U));
 					cur->next = new_buckets[nidx];
@@ -2414,6 +3389,11 @@ store_obj_table_add(
 	size_t idx;
 	struct store_obj_entry *cur;
 	struct store_obj_entry *node;
+	size_t new_count;
+	struct store_obj_entry **new_buckets;
+	size_t i;
+	struct store_obj_entry *nxt;
+	size_t nidx;
 
 	idx = (size_t)(store_hash_str(object) & (uint64_t)(*bcount_ptr - 1U));
 	for (cur = (*buckets_ptr)[idx]; cur != NULL; cur = cur->next) {
@@ -2422,19 +3402,12 @@ store_obj_table_add(
 	}
 
 	if ((*ecount_ptr + 1U) * 2U > *bcount_ptr) {
-		size_t new_count;
-		struct store_obj_entry **new_buckets;
-		size_t i;
-
 		new_count = (*bcount_ptr) * 2U;
 		new_buckets = calloc(new_count, sizeof(*new_buckets));
 		if (new_buckets != NULL) {
 			for (i = 0U; i < *bcount_ptr; i++) {
 				cur = (*buckets_ptr)[i];
 				while (cur != NULL) {
-					struct store_obj_entry *nxt;
-					size_t nidx;
-
 					nxt = cur->next;
 					nidx = (size_t)(store_hash_str(cur->object) & (uint64_t)(new_count - 1U));
 					cur->next = new_buckets[nidx];
@@ -2475,12 +3448,11 @@ store_obj_table_remove(
 {
 	size_t idx;
 	struct store_obj_entry **prev;
+	struct store_obj_entry *victim;
 
 	idx = (size_t)(store_hash_str(object) & (uint64_t)(bcount - 1U));
 	for (prev = &buckets[idx]; *prev != NULL; prev = &(*prev)->next) {
 		if ((*prev)->file == file && strcmp((*prev)->object, object) == 0) {
-			struct store_obj_entry *victim;
-
 			victim = *prev;
 			*prev = victim->next;
 			free(victim->object);
@@ -2690,20 +3662,18 @@ store_scan_dir_max_start(
 {
 	DIR *dp;
 	struct dirent *de;
+	uint64_t num;
+	uint32_t hi;
+	int err;
 
 	dp = opendir(dir_path);
 	if (dp == NULL)
 		return errno;
 	for (;;) {
-		uint64_t num;
-		uint32_t hi;
-
 		errno = 0;
 		de = readdir(dp);
 		if (de == NULL) {
 			if (errno != 0) {
-				int err;
-
 				err = errno;
 				(void)closedir(dp);
 				return err;
@@ -2731,6 +3701,8 @@ store_scan_db_max_start(
 	uint64_t val;
 	char cursor[OL_DB_KEY_MAX + 1U];
 	int has_cursor;
+	char key[OL_DB_KEY_MAX + 1U];
+	uint32_t hi;
 	int error;
 
 	raw = NULL;
@@ -2748,9 +3720,6 @@ store_scan_db_max_start(
 
 	has_cursor = 0;
 	for (;;) {
-		char key[OL_DB_KEY_MAX + 1U];
-		uint32_t hi;
-
 		error = ol_db_next(db, "k/w/", has_cursor != 0 ? cursor : NULL, key, sizeof(key));
 		if (error == ENOENT)
 			break;
@@ -2773,15 +3742,15 @@ store_purge_damaged_kc(
 	struct ol_db *db)
 {
 	int done;
+	struct ol_batch *batch;
+	char cursor[OL_DB_KEY_MAX + 1U];
+	int has_cursor;
+	unsigned count;
+	char key[OL_DB_KEY_MAX + 1U];
+	int error;
 
 	done = 0;
 	while (done == 0) {
-		struct ol_batch *batch;
-		char cursor[OL_DB_KEY_MAX + 1U];
-		int has_cursor;
-		unsigned count;
-		int error;
-
 		batch = NULL;
 		error = ol_batch_new(&batch);
 		if (error != 0)
@@ -2789,8 +3758,6 @@ store_purge_damaged_kc(
 		has_cursor = 0;
 		count = 0U;
 		while (count < STORE_DAMAGED_BATCH_MAX) {
-			char key[OL_DB_KEY_MAX + 1U];
-
 			error = ol_db_next(db, "k/c/", has_cursor != 0 ? cursor : NULL, key, sizeof(key));
 			if (error == ENOENT) {
 				done = 1;
@@ -2829,13 +3796,14 @@ store_load_initial_indices(
 {
 	char cursor[OL_DB_KEY_MAX + 1U];
 	int has_cursor;
+	char key[OL_DB_KEY_MAX + 1U];
+	struct cl_copy copy;
+	uint64_t file_num;
+	struct cl_write w;
 	int error;
 
 	has_cursor = 0;
 	for (;;) {
-		char key[OL_DB_KEY_MAX + 1U];
-		struct cl_copy copy;
-
 		error = ol_db_next(store->options.db, "k/c/", has_cursor != 0 ? cursor : NULL, key, sizeof(key));
 		if (error == ENOENT)
 			break;
@@ -2855,10 +3823,6 @@ store_load_initial_indices(
 
 	has_cursor = 0;
 	for (;;) {
-		char key[OL_DB_KEY_MAX + 1U];
-		uint64_t file_num;
-		struct cl_write w;
-
 		error = ol_db_next(store->options.db, "k/w/", has_cursor != 0 ? cursor : NULL, key, sizeof(key));
 		if (error == ENOENT)
 			break;
@@ -3015,8 +3979,6 @@ store_ensure_moved_locked(
 		if (store_sys_rename(cache_path, edit_path) != 0)
 			return errno;
 		CL_STOP("modify_after_rename");
-	} else if (st.st_nlink > 1) {
-		return EBUSY;
 	}
 
 	error = store_fsync_dir(store->dir_edit);
@@ -3067,6 +4029,10 @@ store_collect_kw_files(
 	uint64_t *list;
 	size_t count;
 	size_t cap;
+	char key[OL_DB_KEY_MAX + 1U];
+	uint64_t file_num;
+	size_t ncap;
+	uint64_t *grown;
 	int error;
 
 	*files_out = NULL;
@@ -3077,9 +4043,6 @@ store_collect_kw_files(
 	has_cursor = 0;
 
 	for (;;) {
-		char key[OL_DB_KEY_MAX + 1U];
-		uint64_t file_num;
-
 		error = ol_db_next(db, "k/w/", has_cursor != 0 ? cursor : NULL, key, sizeof(key));
 		if (error == ENOENT)
 			break;
@@ -3091,9 +4054,6 @@ store_collect_kw_files(
 		has_cursor = 1;
 		if (store_parse_dec_u64(key + 4U, strlen(key + 4U), &file_num) == 0) {
 			if (count == cap) {
-				size_t ncap;
-				uint64_t *grown;
-
 				ncap = cap == 0U ? 16U : cap * 2U;
 				grown = realloc(list, ncap * sizeof(*grown));
 				if (grown == NULL) {
@@ -3109,4 +4069,787 @@ store_collect_kw_files(
 	*files_out = list;
 	*count_out = count;
 	return 0;
+}
+
+/* Calls statvfs or the test fault-injection hook. */
+static int
+store_sys_statvfs(
+	const char *path,
+	struct statvfs *buf)
+{
+#ifdef CL_STORE_TEST_HOOKS
+	return cl_store_test_statvfs(path, buf);
+#else
+	return statvfs(path, buf);
+#endif
+}
+
+/* Calls write or the test fault-injection hook. */
+static ssize_t
+store_sys_write(
+	int fd,
+	const void *buf,
+	size_t count)
+{
+#ifdef CL_STORE_TEST_HOOKS
+	return cl_store_test_write(fd, buf, count);
+#else
+	return write(fd, buf, count);
+#endif
+}
+
+/* Generates a random lowercase version-4 UUID string. */
+static int
+store_gen_uuid(
+	char uuid_out[37])
+{
+	unsigned char rnd[16];
+	size_t done;
+	ssize_t got;
+
+	done = 0U;
+	while (done < sizeof(rnd)) {
+		got = getrandom(rnd + done, sizeof(rnd) - done, 0U);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		done += (size_t)got;
+	}
+	rnd[6] = (unsigned char)((rnd[6] & 0x0fU) | 0x40U);
+	rnd[8] = (unsigned char)((rnd[8] & 0x3fU) | 0x80U);
+	(void)snprintf(uuid_out, 37U,
+		       "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5], rnd[6], rnd[7],
+		       rnd[8], rnd[9], rnd[10], rnd[11], rnd[12], rnd[13], rnd[14], rnd[15]);
+	return 0;
+}
+
+/* Appends value to a growable uint64_t array when not already present. */
+static int
+store_append_u64_item(
+	uint64_t **arr_ptr,
+	size_t *count_ptr,
+	size_t *cap_ptr,
+	uint64_t value)
+{
+	size_t i;
+	size_t ncap;
+	uint64_t *grown;
+
+	for (i = 0U; i < *count_ptr; i++) {
+		if ((*arr_ptr)[i] == value)
+			return 0;
+	}
+	if (*count_ptr == *cap_ptr) {
+		ncap = *cap_ptr == 0U ? 16U : (*cap_ptr) * 2U;
+		grown = realloc(*arr_ptr, ncap * sizeof(*grown));
+		if (grown == NULL)
+			return ENOMEM;
+		*arr_ptr = grown;
+		*cap_ptr = ncap;
+	}
+	(*arr_ptr)[(*count_ptr)++] = value;
+	return 0;
+}
+
+/* Runs finish step 1 unlocked: completes move, flushes file, and computes hashes. */
+static int
+store_finish_step1(
+	struct cl_store *store,
+	uint64_t file,
+	struct ol_cancel *cancel,
+	char version[513],
+	char sha256[65],
+	uint64_t *size_out,
+	int64_t *mtime_out)
+{
+	struct cl_write w;
+	char edit_path[PATH_MAX];
+	int fd;
+	struct stat st;
+	int hash_err;
+	int error;
+
+	/* Verifies k/w/<file> exists, finishes any pending modify move, and opens edit/. */
+	(void)pthread_mutex_lock(&store->lock);
+
+	memset(&w, 0, sizeof(w));
+	error = store_read_write_record(store->options.db, file, &w);
+	cl_write_clear(&w);
+	if (error == 0)
+		error = store_ensure_moved_locked(store, file);
+	if (error == 0)
+		error = store_file_path(store, 1, file, edit_path, sizeof(edit_path));
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+	fd = open(edit_path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0) {
+		error = errno;
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+
+	(void)pthread_mutex_unlock(&store->lock);
+
+	/* Checks cancellation, flushes the backing file, and inspects size and mtime. */
+	if (cancel != NULL && ol_cancel_is_set(cancel) != 0) {
+		(void)close(fd);
+		return ECANCELED;
+	}
+	CL_STOP("finish_before_fsync");
+	if (store_sys_fsync(fd) != 0) {
+		error = errno;
+		(void)close(fd);
+		return error;
+	}
+	if (fstat(fd, &st) != 0) {
+		error = errno;
+		(void)close(fd);
+		return error;
+	}
+	*size_out = (uint64_t)st.st_size;
+	*mtime_out = (int64_t)st.st_mtime;
+
+	/* Computes both service version hash and SHA-256 in a single unlocked read. */
+	if (cancel != NULL && ol_cancel_is_set(cancel) != 0) {
+		(void)close(fd);
+		return ECANCELED;
+	}
+	CL_STOP("finish_before_hash");
+	hash_err = 0;
+	store->options.hash(fd, *size_out, cancel, version, sha256, &hash_err);
+	(void)close(fd);
+	if (hash_err != 0)
+		return hash_err;
+	if (cancel != NULL && ol_cancel_is_set(cancel) != 0)
+		return ECANCELED;
+	CL_STOP("finish_after_hash");
+	return 0;
+}
+
+/* Reports whether target currently has a live i/drive/<target> entry in db. */
+static int
+store_target_at_service(
+	struct ol_db *db,
+	const char *target,
+	int *at_service_out)
+{
+	char item_key[OL_DB_KEY_MAX + 1U];
+	void *val;
+	size_t val_len;
+	int gone;
+	int error;
+
+	*at_service_out = 0;
+	error = ol_key(item_key, sizeof(item_key), "drive", target);
+	if (error == EMSGSIZE)
+		return 0;
+	if (error != 0)
+		return error;
+	val = NULL;
+	val_len = 0U;
+	gone = 0;
+	error = ol_item_get(db, item_key, &val, &val_len, &gone);
+	free(val);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	if (gone == 0)
+		*at_service_out = 1;
+	return 0;
+}
+
+/* Runs finish step 5 under the account lock: links payload/<uuid>, flushes, and adds op. */
+static int
+store_finish_prepare_payload(
+	struct cl_store *store,
+	const struct cl_write *w,
+	uint64_t file_size,
+	int64_t file_mtime,
+	const char version[513],
+	const char sha256[65],
+	int waiting,
+	char *target_out,
+	size_t target_room,
+	unsigned *op_out)
+{
+	char uuid[37];
+	char edit_path[PATH_MAX];
+	char pay_path[PATH_MAX];
+	int has_replaces;
+	int has_base;
+	const char *target;
+	int at_service;
+	const char *target_obj;
+	const char *add_base;
+	struct cl_edit edit;
+	int error;
+
+	*op_out = 0U;
+	target_out[0] = '\0';
+
+	error = store_file_path(store, 1, w->file, edit_path, sizeof(edit_path));
+	if (error == 0)
+		error = store_gen_uuid(uuid);
+	if (error == 0)
+		error = store_join_path(pay_path, sizeof(pay_path), store->dir_payload, uuid);
+	if (error != 0)
+		return error;
+
+	/* Hard-links edit/<file> into payload/<uuid> and flushes payload/. */
+	CL_STOP("finish_before_link");
+	if (store_sys_link(edit_path, pay_path) != 0)
+		return errno;
+	CL_STOP("finish_after_link");
+	error = store_fsync_dir(store->dir_payload);
+	CL_STOP("finish_after_payload_fsync");
+	if (error != 0) {
+		(void)store_sys_unlink(pay_path);
+		return error;
+	}
+
+	/* Determines operation kind, target object, base version, and fallback names. */
+	has_replaces = (w->replaces != NULL && w->replaces[0] != '\0') ? 1 : 0;
+	has_base = (w->base != NULL && w->base[0] != '\0') ? 1 : 0;
+	target = has_replaces != 0 ? w->replaces : w->object;
+	at_service = 0;
+	error = store_target_at_service(store->options.db, target, &at_service);
+	if (error != 0) {
+		(void)store_sys_unlink(pay_path);
+		return error;
+	}
+
+	memset(&edit, 0, sizeof(edit));
+	if (has_replaces != 0) {
+		if (at_service != 0 || waiting != 0) {
+			target_obj = w->replaces;
+			edit.op = CL_CONTENT;
+			add_base = w->replaces_version != NULL ? w->replaces_version : "";
+			edit.parent = w->parent;
+			edit.name = w->name;
+		} else if (has_base == 0) {
+			target_obj = w->object;
+			edit.op = CL_MAKE;
+			add_base = "";
+			edit.parent = w->parent;
+			edit.name = w->name;
+		} else {
+			target_obj = w->replaces;
+			edit.op = CL_CONTENT;
+			add_base = w->replaces_version != NULL ? w->replaces_version : "";
+			edit.parent = w->parent;
+			edit.name = w->name;
+		}
+	} else {
+		target_obj = w->object;
+		if (has_base != 0) {
+			edit.op = CL_CONTENT;
+			add_base = w->base;
+			if (at_service == 0 && waiting == 0) {
+				edit.parent = w->parent;
+				edit.name = w->name;
+			}
+		} else if (at_service != 0 || waiting != 0) {
+			edit.op = CL_CONTENT;
+			add_base = "";
+		} else {
+			edit.op = CL_MAKE;
+			add_base = "";
+			edit.parent = w->parent;
+			edit.name = w->name;
+		}
+	}
+	edit.version = (char *)version;
+	edit.modified = (w->modified >= 0) ? w->modified : file_mtime;
+
+	/* Adds the change into the upload queue and unlinks payload/<uuid> on error. */
+	CL_STOP("finish_before_add");
+	error = store->options.add(store->options.context, target_obj, &edit, add_base, uuid, file_size, sha256);
+	CL_STOP("finish_after_add");
+	if (error != 0) {
+		(void)store_sys_unlink(pay_path);
+		return error;
+	}
+
+	(void)snprintf(target_out, target_room, "%s", target_obj);
+	*op_out = edit.op;
+	return 0;
+}
+
+/* Runs finish step 6: commits k/w removal and k/c update, then renames to cache/. */
+static int
+store_finish_commit_one(
+	struct cl_store *store,
+	uint64_t file,
+	const char *target_obj,
+	uint64_t file_size,
+	const char *version,
+	const char sha256[65])
+{
+	char kw_key[64];
+	char kc_key[OL_DB_KEY_MAX + 1U];
+	char edit_path[PATH_MAX];
+	char cache_path[PATH_MAX];
+	struct cl_copy copy;
+	uint64_t units;
+	char *json;
+	size_t json_len;
+	struct ol_batch *batch;
+	uint64_t old_file;
+	struct store_file_entry *fent;
+	int error;
+
+	error = store_format_kc_key(target_obj, kc_key, sizeof(kc_key));
+	if (error != 0)
+		return error;
+	error = store_file_path(store, 1, file, edit_path, sizeof(edit_path));
+	if (error == 0)
+		error = store_file_path(store, 0, file, cache_path, sizeof(cache_path));
+	if (error != 0)
+		return error;
+
+	/* Builds the full-range cl_copy record for k/c/<target_obj>. */
+	memset(&copy, 0, sizeof(copy));
+	copy.file = file;
+	copy.size = file_size;
+	copy.version = strdup(version != NULL ? version : "");
+	if (copy.version == NULL)
+		return ENOMEM;
+	memcpy(copy.sha256, sha256, 65U);
+	units = store_units_for_size(file_size);
+	if (units > 0ULL) {
+		error = cl_ranges_add(&copy.ranges, 0ULL, units);
+		if (error != 0) {
+			cl_copy_clear(&copy);
+			return error;
+		}
+	}
+	copy.ranges.whole = 1U;
+
+	json = NULL;
+	json_len = 0U;
+	error = cl_copy_store(&copy, &json, &json_len);
+	cl_copy_clear(&copy);
+	if (error != 0)
+		return error;
+
+	(void)pthread_mutex_lock(&store->lock);
+
+	/* Commits k/w/<file> deletion and k/c/<target_obj> update atomically. */
+	store_format_kw_key(file, kw_key, sizeof(kw_key));
+	batch = NULL;
+	error = ol_batch_new(&batch);
+	if (error == 0) {
+		error = ol_batch_delete(batch, kw_key);
+		if (error == 0)
+			error = ol_batch_put(batch, kc_key, json, json_len);
+		if (error == 0) {
+			CL_STOP("finish_before_commit");
+			error = ol_db_commit(store->options.db, batch);
+			CL_STOP("finish_after_commit");
+		}
+		ol_batch_free(batch);
+	}
+	free(json);
+	if (error != 0) {
+		(void)pthread_mutex_unlock(&store->lock);
+		return error;
+	}
+
+	/* Updates memory indices before renaming edit/<file> to cache/<file>. */
+	store_clear_kw_locked(store, file);
+	fent = store_file_find_locked(store, file);
+	if (fent != NULL)
+		fent->move_done = 0;
+	store_remove_u64_item(store->unfinished, &store->unfinished_count, file);
+	old_file = 0ULL;
+	error = store_set_kc_locked(store, target_obj, file, &old_file);
+	if (error == 0 && old_file != 0ULL && old_file != file)
+		store_handle_displaced_locked(store, old_file);
+
+	if (error == 0) {
+		CL_STOP("finish_before_rename");
+		if (store_sys_rename(edit_path, cache_path) != 0)
+			error = errno;
+		CL_STOP("finish_after_rename");
+	}
+	if (error == 0)
+		error = store_fsync_dir(store->dir_edit);
+	if (error == 0)
+		error = store_fsync_dir(store->dir_cache);
+
+	(void)pthread_mutex_unlock(&store->lock);
+	return error;
+}
+
+/* Scans edit/ before recovery for files without k/w or k/c, sorted by number. */
+static int
+store_scan_stray_candidates_locked(
+	const struct cl_store *store,
+	uint64_t **files_out,
+	uint64_t **sizes_out,
+	size_t *count_out)
+{
+	DIR *dp;
+	struct dirent *de;
+	uint64_t *files;
+	uint64_t *sizes;
+	size_t count;
+	size_t cap;
+	size_t i;
+	size_t j;
+	uint64_t fnum;
+	struct store_file_entry *fent;
+	char edit_path[PATH_MAX];
+	struct stat st;
+	size_t ncap;
+	uint64_t *nf;
+	uint64_t *ns;
+	uint64_t kf;
+	uint64_t ks;
+	int error;
+
+	*files_out = NULL;
+	*sizes_out = NULL;
+	*count_out = 0U;
+	files = NULL;
+	sizes = NULL;
+	count = 0U;
+	cap = 0U;
+	error = 0;
+
+	dp = opendir(store->dir_edit);
+	if (dp == NULL)
+		return errno;
+	for (;;) {
+		errno = 0;
+		de = readdir(dp);
+		if (de == NULL) {
+			if (errno != 0)
+				error = errno;
+			break;
+		}
+		if (store_parse_hex16(de->d_name, &fnum) != 0)
+			continue;
+		fent = store_file_find_locked(store, fnum);
+		if (fent != NULL && (fent->kw_object != NULL || fent->kc_object != NULL))
+			continue;
+		if (store_file_path(store, 1, fnum, edit_path, sizeof(edit_path)) != 0)
+			continue;
+		if (lstat(edit_path, &st) != 0 || !S_ISREG(st.st_mode))
+			continue;
+		if (count == cap) {
+			ncap = cap == 0U ? 16U : cap * 2U;
+			nf = realloc(files, ncap * sizeof(*nf));
+			if (nf == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			files = nf;
+			ns = realloc(sizes, ncap * sizeof(*ns));
+			if (ns == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			sizes = ns;
+			cap = ncap;
+		}
+		files[count] = fnum;
+		sizes[count] = (uint64_t)st.st_size;
+		count++;
+	}
+	(void)closedir(dp);
+	if (error != 0) {
+		free(files);
+		free(sizes);
+		return error;
+	}
+
+	for (i = 1U; i < count; i++) {
+		kf = files[i];
+		ks = sizes[i];
+		j = i;
+		while (j > 0U && files[j - 1U] > kf) {
+			files[j] = files[j - 1U];
+			sizes[j] = sizes[j - 1U];
+			j--;
+		}
+		files[j] = kf;
+		sizes[j] = ks;
+	}
+
+	*files_out = files;
+	*sizes_out = sizes;
+	*count_out = count;
+	return 0;
+}
+
+/* Safely rescues one stray file to rescue/<16hex>, verifies bytes, then unlinks edit/. */
+static int
+store_rescue_one_file(
+	struct cl_store *store,
+	uint64_t file,
+	struct ol_cancel *cancel,
+	int *moved_out)
+{
+	char name[17];
+	char tmp_name[32];
+	char edit_path[PATH_MAX];
+	char tmp_path[PATH_MAX];
+	char dst_path[PATH_MAX];
+	unsigned char *buf_src;
+	unsigned char *buf_dst;
+	int src_fd;
+	int tmp_fd;
+	int dst_fd;
+	struct store_file_entry *fent;
+	int still_stray;
+	ssize_t got;
+	size_t off;
+	ssize_t put;
+	ssize_t sgot;
+	ssize_t dgot;
+	size_t total_d;
+	ssize_t extra;
+	int error;
+
+	*moved_out = 0;
+
+	/* Re-checks under lock that file is still an unowned stray in edit/. */
+	(void)pthread_mutex_lock(&store->lock);
+	fent = store_file_find_locked(store, file);
+	still_stray = (fent == NULL || (fent->kw_object == NULL && fent->kc_object == NULL)) ? 1 : 0;
+	error = store_file_path(store, 1, file, edit_path, sizeof(edit_path));
+	(void)pthread_mutex_unlock(&store->lock);
+	if (error != 0)
+		return error;
+	if (still_stray == 0)
+		return 0;
+
+	store_format_file_name(file, name);
+	(void)snprintf(tmp_name, sizeof(tmp_name), ".tmp.%s", name);
+	error = store_join_path(tmp_path, sizeof(tmp_path), store->rescue, tmp_name);
+	if (error == 0)
+		error = store_join_path(dst_path, sizeof(dst_path), store->rescue, name);
+	if (error != 0)
+		return error;
+
+	buf_src = malloc(STORE_RESCUE_CHUNK);
+	buf_dst = malloc(STORE_RESCUE_CHUNK);
+	if (buf_src == NULL || buf_dst == NULL) {
+		free(buf_src);
+		free(buf_dst);
+		return ENOMEM;
+	}
+
+	src_fd = open(edit_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (src_fd < 0) {
+		error = errno;
+		free(buf_src);
+		free(buf_dst);
+		if (error == ENOENT) {
+			(void)pthread_mutex_lock(&store->lock);
+			store_remove_u64_item(store->strays, &store->strays_count, file);
+			(void)pthread_mutex_unlock(&store->lock);
+			return 0;
+		}
+		return error;
+	}
+
+	tmp_fd = open(tmp_path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (tmp_fd < 0 && errno == EEXIST) {
+		(void)store_sys_unlink(tmp_path);
+		tmp_fd = open(tmp_path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+	}
+	if (tmp_fd < 0) {
+		error = errno;
+		(void)close(src_fd);
+		free(buf_src);
+		free(buf_dst);
+		return error;
+	}
+
+	/* Streams bytes in chunks while watching cancellation. */
+	error = 0;
+	for (;;) {
+		if (cancel != NULL && ol_cancel_is_set(cancel) != 0) {
+			error = ECANCELED;
+			break;
+		}
+		got = read(src_fd, buf_src, STORE_RESCUE_CHUNK);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			error = errno;
+			break;
+		}
+		if (got == 0)
+			break;
+		off = 0U;
+		while (off < (size_t)got) {
+			put = store_sys_write(tmp_fd, buf_src + off, (size_t)got - off);
+			if (put < 0) {
+				if (errno == EINTR)
+					continue;
+				error = errno;
+				break;
+			}
+			off += (size_t)put;
+		}
+		if (error != 0)
+			break;
+	}
+
+	/* Flushes temp file, renames to final rescue name, and re-reads to verify. */
+	if (error == 0 && store_sys_fsync(tmp_fd) != 0)
+		error = errno;
+	(void)close(tmp_fd);
+	if (error != 0) {
+		(void)store_sys_unlink(tmp_path);
+		(void)close(src_fd);
+		free(buf_src);
+		free(buf_dst);
+		return error;
+	}
+	if (store_sys_rename(tmp_path, dst_path) != 0) {
+		error = errno;
+		(void)store_sys_unlink(tmp_path);
+		(void)close(src_fd);
+		free(buf_src);
+		free(buf_dst);
+		return error;
+	}
+	error = store_fsync_dir(store->rescue);
+	if (error != 0) {
+		(void)close(src_fd);
+		free(buf_src);
+		free(buf_dst);
+		return error;
+	}
+
+	/* Re-reads destination file and compares byte-for-byte with edit/<file>. */
+	dst_fd = open(dst_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (dst_fd < 0) {
+		error = errno;
+		(void)close(src_fd);
+		free(buf_src);
+		free(buf_dst);
+		return error;
+	}
+	if (lseek(src_fd, 0, SEEK_SET) < 0) {
+		error = errno;
+	} else {
+		for (;;) {
+			if (cancel != NULL && ol_cancel_is_set(cancel) != 0) {
+				error = ECANCELED;
+				break;
+			}
+			sgot = read(src_fd, buf_src, STORE_RESCUE_CHUNK);
+			if (sgot < 0) {
+				if (errno == EINTR)
+					continue;
+				error = errno;
+				break;
+			}
+			total_d = 0U;
+			while (total_d < (size_t)sgot) {
+				dgot = read(dst_fd, buf_dst + total_d, (size_t)sgot - total_d);
+				if (dgot < 0) {
+					if (errno == EINTR)
+						continue;
+					error = errno;
+					break;
+				}
+				if (dgot == 0) {
+					error = EIO;
+					break;
+				}
+				total_d += (size_t)dgot;
+			}
+			if (error != 0)
+				break;
+			if (sgot == 0) {
+				extra = read(dst_fd, buf_dst, 1U);
+				if (extra != 0)
+					error = (extra < 0) ? errno : EIO;
+				break;
+			}
+			if (memcmp(buf_src, buf_dst, (size_t)sgot) != 0) {
+				error = EIO;
+				break;
+			}
+		}
+	}
+	(void)close(dst_fd);
+	(void)close(src_fd);
+	free(buf_src);
+	free(buf_dst);
+
+	if (error != 0) {
+		(void)store_sys_unlink(dst_path);
+		return error;
+	}
+
+	/* Deletes the original edit/<file> only after verified rescue on disk. */
+	(void)pthread_mutex_lock(&store->lock);
+	fent = store_file_find_locked(store, file);
+	if (fent == NULL || (fent->kw_object == NULL && fent->kc_object == NULL)) {
+		if (store_sys_unlink(edit_path) == 0 || errno == ENOENT) {
+			(void)store_fsync_dir(store->dir_edit);
+			store_remove_u64_item(store->strays, &store->strays_count, file);
+			*moved_out = 1;
+		} else {
+			error = errno;
+		}
+	}
+	(void)pthread_mutex_unlock(&store->lock);
+	return error;
+}
+
+/* Computes available bytes from a statvfs snapshot without 64-bit overflow. */
+static uint64_t
+store_statvfs_avail_bytes(
+	const struct statvfs *sv)
+{
+	uint64_t unit;
+	uint64_t blocks;
+
+	unit = sv->f_frsize > 0UL ? (uint64_t)sv->f_frsize : (uint64_t)sv->f_bsize;
+	blocks = (uint64_t)sv->f_bavail;
+	if (unit == 0ULL || blocks == 0ULL)
+		return 0ULL;
+	if (blocks > UINT64_MAX / unit)
+		return UINT64_MAX;
+	return blocks * unit;
+}
+
+/* Computes max(2 GiB, min(20 GiB, 10% of total filesystem size)). */
+static uint64_t
+store_room_floor_bytes(
+	const struct statvfs *sv)
+{
+	uint64_t unit;
+	uint64_t blocks;
+	uint64_t total;
+	uint64_t floor_bytes;
+
+	unit = sv->f_frsize > 0UL ? (uint64_t)sv->f_frsize : (uint64_t)sv->f_bsize;
+	blocks = (uint64_t)sv->f_blocks;
+	if (unit == 0ULL || blocks == 0ULL)
+		return STORE_ROOM_MIN;
+	if (blocks > UINT64_MAX / unit)
+		total = UINT64_MAX;
+	else
+		total = blocks * unit;
+	floor_bytes = total / 10ULL;
+	if (floor_bytes > STORE_ROOM_MAX)
+		floor_bytes = STORE_ROOM_MAX;
+	if (floor_bytes < STORE_ROOM_MIN)
+		floor_bytes = STORE_ROOM_MIN;
+	return floor_bytes;
 }
