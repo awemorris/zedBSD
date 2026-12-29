@@ -92,6 +92,7 @@ static int change_is_named_kind(const struct dom_node *node);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
+static void change_mark_content(struct dom_node *node, unsigned bits);
 static void change_mark_restyle(struct dom_node *node, unsigned bits);
 static struct dom_node *change_above(const struct dom_node *node);
 static struct dom_node *change_shadow(const struct dom_node *node, unsigned kind);
@@ -645,7 +646,7 @@ change_record(
 			document->change_full_style = 1;
 		else if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
 			bits |= DOM_CHANGED_STYLE_SUBTREE;
-		change_mark(node, bits);
+		change_mark_content(node, bits);
 		if (child != NULL) {
 			if (child->parent == node)
 				change_mark(child, DOM_CHANGED_STYLE_SUBTREE | (picture != NULL ? 0U : DOM_CHANGED_LAYOUT));
@@ -678,7 +679,7 @@ change_record(
 				document->change_full_style = 1;
 			else if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
 				bits |= DOM_CHANGED_STYLE;
-			change_mark(parent, bits);
+			change_mark_content(parent, bits);
 		}
 		if (picture != NULL)
 			change_mark(picture, DOM_CHANGED_PAINT);
@@ -1037,7 +1038,7 @@ dom_changes_clear_layout(
 	if ((node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
 		for (;;) {
 			bits = node->change;
-			node->change &= ~(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW);
+			node->change &= ~(DOM_CHANGED_LAYOUT | DOM_CHANGED_BOX | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW);
 			change_recount(node, bits);
 
 			/* Below it, when a node there has bits: the shadow tree first. */
@@ -1118,6 +1119,54 @@ dom_changes_mark_paint(
 
 	/* The element's box takes the new values. */
 	change_mark(node, DOM_CHANGED_PAINT);
+}
+
+/*
+ * Tells whether every change recorded for the layout is inside an element of
+ * the document's tree, or of the element's children alone (its own box is made
+ * of what it was): the nodes above it have no layout or paint bit of their own,
+ * and no other child of theirs has a layout bit on it or below it, but one the
+ * caller tells makes no box, before or now.  A change of what is only painted
+ * of another child, or below it, moves no size.  An element of a shadow tree
+ * is not told.
+ */
+int
+dom_changes_within(
+	const struct dom_element *element,
+	int (*boxless)(void *context, const struct dom_node *node),
+	void *context)
+{
+	const struct dom_node *child;
+	const struct dom_node *other;
+	const struct dom_node *up;
+	unsigned left;
+
+	/* The element's own box, and a change of everything. */
+	if (element->node.document->change_full_layout != 0U || (element->node.change & DOM_CHANGED_BOX) != 0U)
+		return 0;
+
+	/* Each node above it. */
+	child = &element->node;
+	for (up = child->parent; up != NULL; up = up->parent) {
+		if ((up->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_PAINT)) != 0U || up->changed_layout == DOM_CHANGED_UNCOUNTED)
+			return 0;
+
+		/* Its other children that have bits, until all that have some were seen. */
+		left = up->changed_layout;
+		if ((child->change & CHANGE_LAYOUT_KIND) != 0U && left != 0U)
+			left--;
+		for (other = up->first_child; other != NULL && left != 0U; other = other->next) {
+			if (other == child || (other->change & CHANGE_LAYOUT_KIND) == 0U)
+				continue;
+			left--;
+			if ((other->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U && !boxless(context, other))
+				return 0;
+		}
+		child = up;
+	}
+
+	/* Succeeded: whether the way up came to the document (a tree out of the document and a shadow tree end elsewhere). */
+	return child == &element->node.document->node;
 }
 
 /* Marks an element whose kept style is stale or missing (and the host of a shadow tree it is in: the walk goes through the whole of a host's tree). */
@@ -1356,9 +1405,21 @@ change_anchor(
 	return anchor;
 }
 
-/* Sets bits on a node (style bits and layout bits, as given) and the matching *_BELOW bits on the nodes above it, through the hosts of the shadow trees it is in. */
+/* Sets bits on a node as change_mark_content does; a layout bit is then one of the node's own box (DOM_CHANGED_BOX). */
 static void
 change_mark(
+	struct dom_node *node,
+	unsigned bits)
+{
+	/* A node marked for a new layout this way may have another box of its own. */
+	if ((bits & DOM_CHANGED_LAYOUT) != 0U)
+		bits |= DOM_CHANGED_BOX;
+	change_mark_content(node, bits);
+}
+
+/* Sets bits on a node (style bits and layout bits, as given) and the matching *_BELOW bits on the nodes above it, through the hosts of the shadow trees it is in. */
+static void
+change_mark_content(
 	struct dom_node *node,
 	unsigned bits)
 {

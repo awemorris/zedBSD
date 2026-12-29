@@ -1595,6 +1595,11 @@ int layout_inline_line_run(const struct layout_box *block, const struct layout_b
 int layout_z_index_applies(const struct layout_box *box);
 int layout_in_top_layer(const struct layout_box *box);
 struct layout_box *layout_above(const struct layout_box *box);
+/* The axes layout_size_steady is asked of. */
+#define LAYOUT_STEADY_WIDTH	0x1U
+#define LAYOUT_STEADY_HEIGHT	0x2U
+/* Tells whether a box of the tree that stands keeps its width or height whatever changes inside it, as long as nothing else does (steady.c). */
+int layout_size_steady(struct css_engine *css, const struct layout_box *box, unsigned axes);
 int layout_paint_scale(const struct layout_box *box, float *scale_x, float *scale_y, layout_unit *origin_x, layout_unit *origin_y);
 /*
  * Motion-path state held by a box with an active offset-path (layout/motion.c).
