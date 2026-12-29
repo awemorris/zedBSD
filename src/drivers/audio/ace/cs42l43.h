@@ -86,9 +86,10 @@ struct cs42l43 {
 	uint32_t spi_gpio;
 
 	/*
-	 * The chip selects, one bit each, that a failed release may have left
-	 * asserted (guarded by spi_mutex).  The next transfer releases them
-	 * before it selects its own amplifier.
+	 * The chip selects, one bit each, that were asserted and not yet
+	 * released (guarded by spi_mutex).  A transfer whose release failed
+	 * leaves its bit set, and the next transfer releases that select
+	 * before it asserts its own.
 	 */
 	unsigned spi_held;
 	/* fields: end */

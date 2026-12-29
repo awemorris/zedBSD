@@ -188,9 +188,11 @@ cs42l43_spi_transfer(
 
 	/* Raises the chip select of the amplifier. */
 	error = spi_select(codec, cs);
+	if (error != 0)
+		return error;
 
 	/* Sends the bytes that address the register or carry its value. */
-	if (error == 0 && tx_len != 0U)
+	if (tx_len != 0U)
 		error = spi_write_phase(codec, tx, tx_len);
 
 	/* Then receives the bytes of a read. */
@@ -201,11 +203,11 @@ cs42l43_spi_transfer(
 	 * The chip select is released after a failure too, so the amplifier
 	 * does not stay selected.  A codec that left the bus does not take the
 	 * release, and one that comes back without a reset still has the
-	 * select asserted, so the release is remembered as owed.
+	 * select asserted, so the release stays owed.
 	 */
 	release = spi_deselect(codec, cs);
-	if (release != 0)
-		codec->spi_held |= 1U << cs;
+	if (release == 0)
+		codec->spi_held &= ~(1U << cs);
 	if (error == 0)
 		error = release;
 
@@ -411,6 +413,8 @@ spi_select(
 		if (error != 0)
 			return error;
 
+		/* The write may be taken even when it fails, so the release is owed from here. */
+		codec->spi_held |= 1U << cs;
 		error = spi_write(codec, CS42L43_REG_GPIO_CTRL1, codec->spi_gpio & ~CS42L43_GPIO1_LVL);
 		if (error != 0)
 			return error;
@@ -424,6 +428,8 @@ spi_select(
 	if (error != 0)
 		return error;
 
+	/* The write may be taken even when it fails, so the release is owed from here. */
+	codec->spi_held |= 1U << cs;
 	error = spi_write(codec, CS42L43_REG_SPI_CONFIG2, CS42L43_SPI_SS_FRC);
 	if (error != 0)
 		return error;
