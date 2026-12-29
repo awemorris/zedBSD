@@ -262,6 +262,7 @@ struct fm_entry {
 	char *detail;
 	const struct fm_mime *mime;
 	uint64_t size;
+	uint64_t blocks;
 	mode_t mode;
 	uid_t uid;
 	gid_t gid;
@@ -352,6 +353,7 @@ struct fm_desktop_painted {
 	int row;
 	int selected;
 	int cut;
+	uint8_t cloud_mark;
 };
 
 /*
@@ -480,12 +482,33 @@ struct fm_device {
 	uint64_t bytes;
 };
 
+/* How many cloud places a user may have at once. */
+#define FM_CLOUD_PLACES		16
+
+/*
+ * What badge an item carries for cloud synchronization: none (on this
+ * computer and synced), not on this computer yet, syncing, or failed.
+ */
+enum fm_cloud_state {
+	FM_CLOUD_NONE,
+	FM_CLOUD_AWAY,
+	FM_CLOUD_MOVING,
+	FM_CLOUD_FAILED
+};
+
+/*
+ * One mounted cloud storage folder reported by the sync daemon.
+ */
+struct fm_cloud_place {
+	char service[32];
+	char path[FM_PATH_MAX];
+};
+
 /*
  * One place in the sidebar: its section, icon, label and where it leads;
- * missing marks a favorite whose folder is not there, and fixed one of the
- * two places that head the Favorites (Today and Home), which
- * the user's list of favorite folders does not hold: they cannot be taken
- * off, dragged in the list or written to it.
+ * missing marks a favorite whose folder is not there, fixed one of the
+ * two places that head the Favorites (Today and Home), and cloud a mounted
+ * cloud storage folder.
  */
 struct fm_place {
 	unsigned section;
@@ -495,6 +518,7 @@ struct fm_place {
 	int missing;
 	int fixed;
 	int device;
+	int cloud;
 };
 
 /*
@@ -515,6 +539,10 @@ struct fm_places {
 	/* The removable devices, which fm_places_init keeps and shows in the Devices section (device is index + 1). */
 	struct fm_device devices[FM_DEVICES_MAX];
 	int device_count;
+
+	/* The cloud storage mounts, which fm_places_init keeps at the head of Locations. */
+	struct fm_cloud_place clouds[FM_CLOUD_PLACES];
+	int cloud_count;
 };
 
 /*
@@ -1547,8 +1575,15 @@ struct fm_app {
 	char menu_openers_path[FM_PATH_MAX];
 	time_t menu_openers_modified;
 
-	/* Whether the user chose the default of that file's type (Always Open With), kept with its ways. */
+struct fm_cloud;
+
+/* Whether the user chose the default of that file's type (Always Open With), kept with its ways. */
 	int menu_user_default;
+
+	/* The cloud sync daemon connection and cached folder marks (cloud.c). */
+	struct fm_cloud *cloud;
+	void (*cloud_wake)(void *context);
+	void *cloud_wake_context;
 };
 
 /*
@@ -1578,6 +1613,7 @@ enum fm_dialog {
 #define FM_BUTTON_APPLY_ALL	19
 #define FM_BUTTON_MERGE		20
 #define FM_BUTTON_CLEAR_RECENTS	21
+#define FM_BUTTON_CLOUD_DOWNLOAD 22
 #define FM_BUTTON_TASK_CANCEL	100
 #define FM_BUTTON_OPENER	180
 
@@ -1834,6 +1870,7 @@ void fm_image_fit(int width, int height, int box_width, int box_height, int *fit
 
 /* What is read of a file to show it (peek.c). */
 void fm_peek_read(struct fm_peek *peek, const struct fm_entry *entry);
+void fm_peek_read_entry(struct fm_peek *peek, const struct fm_entry *entry, int sniff);
 void fm_peek_picture(struct fm_peek *peek, int side);
 int fm_peek_tick(struct fm_peek *peek);
 void fm_peek_release(struct fm_peek *peek);
@@ -1858,6 +1895,7 @@ int fm_apps_spawn(char *const arguments[]);
 
 /* What the information card shows of a file (info.c). */
 int fm_info_gather(struct fm_info *info, const char *path);
+int fm_info_gather_path(struct fm_info *info, const char *path, int sniff);
 int fm_info_checksum_start(struct fm_info *info);
 int fm_info_checksum_step(struct fm_info *info, uint64_t budget_ms);
 void fm_info_release(struct fm_info *info);
@@ -1915,11 +1953,29 @@ void fm_help_draw(struct fm_app *app, struct kl_canvas *canvas);
 
 /* The sidebar's places (places.c). */
 void fm_places_init(struct fm_places *places, const char *home);
+void fm_places_set_cloud(struct fm_places *places, const struct fm_cloud_place *clouds, size_t count);
 int fm_places_add_favorite(struct fm_places *places, const char *path);
 int fm_places_remove_favorite(struct fm_places *places, int removed);
 int fm_places_move_favorite(struct fm_places *places, int moved, int to);
 const char *fm_location_name(const struct fm_location *location, const char *home);
 int fm_place_is_favorite_folder(const struct fm_place *place);
+
+/* Cloud synchronization state and badges (cloud.c). */
+int fm_cloud_begin(struct fm_app *app);
+size_t fm_cloud_places(const struct fm_app *app, struct fm_cloud_place *places, size_t capacity);
+int fm_cloud_inside(const struct fm_app *app, const char *path);
+unsigned fm_cloud_mark(const struct fm_app *app, const struct fm_entry *entry);
+void fm_cloud_tick(struct fm_app *app);
+void fm_cloud_end(struct fm_app *app);
+int fm_cloud_away(const struct fm_app *app, const struct fm_entry *entry);
+int fm_cloud_path_away(const struct fm_app *app, const char *path);
+int fm_cloud_download(struct fm_app *app, const char *path);
+const char *fm_cloud_download_error(const struct fm_app *app, const char *path);
+void fm_cloud_set_wake(struct fm_app *app, void (*wake)(void *context), void *context);
+int fm_cloud_due(const struct fm_app *app, uint64_t now);
+void fm_cloud_draw_icon(struct kl_canvas *canvas, float x, float y, float size, kl_color color);
+void fm_cloud_draw_badge(struct kl_canvas *canvas, float x, float y, float size, unsigned mark);
+void fm_cloud_draw_entry_badge(const struct fm_app *app, struct kl_canvas *canvas, const struct fm_entry *entry, float x, float y, float size);
 
 /* The removable devices (devices.c). */
 void fm_devices_set(struct fm_app *app, const struct fm_device *list, int count, int blink_all);

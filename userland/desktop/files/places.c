@@ -62,6 +62,8 @@ static struct fm_place *places_add(struct fm_places *places, unsigned section, u
 static void places_favorites(struct fm_places *places, const char *home);
 static void places_add_folder(struct fm_places *places, const char *path, const char *home);
 static void places_devices(struct fm_places *places);
+static void places_clouds(struct fm_places *places);
+static int places_cloud_path(const struct fm_places *places, const char *path);
 static void places_mounts(struct fm_places *places);
 static int places_device_path(const struct fm_places *places, const char *path);
 static int places_file(char *path, size_t size);
@@ -78,17 +80,25 @@ fm_places_init(
 	const char *home)
 {
 	struct fm_device devices[FM_DEVICES_MAX];
+	struct fm_cloud_place clouds[FM_CLOUD_PLACES];
 	struct fm_place *place;
 	int device_count;
+	int cloud_count;
 
-	/* The sidebar starts empty, but for the removable devices, which only the desktop's news changes. */
+	/* The sidebar starts empty, keeping devices and cloud mounts, which only external updates change. */
 	device_count = places->device_count;
 	if (device_count < 0 || device_count > FM_DEVICES_MAX)
 		device_count = 0;
+	cloud_count = places->cloud_count;
+	if (cloud_count < 0 || cloud_count > FM_CLOUD_PLACES)
+		cloud_count = 0;
 	memcpy(devices, places->devices, (size_t)device_count * sizeof(devices[0]));
+	memcpy(clouds, places->clouds, (size_t)cloud_count * sizeof(clouds[0]));
 	memset(places, 0, sizeof(*places));
 	memcpy(places->devices, devices, (size_t)device_count * sizeof(devices[0]));
 	places->device_count = device_count;
+	memcpy(places->clouds, clouds, (size_t)cloud_count * sizeof(clouds[0]));
+	places->cloud_count = cloud_count;
 
 	/*
 	 * Favorites: Today (the dashboard) at the top and the home folder under
@@ -106,11 +116,29 @@ fm_places_init(
 	/* Devices: the removable devices. */
 	places_devices(places);
 
-	/* Locations: the recent files, the trash, the computer's root and the volumes. */
+	/* Locations: cloud mounts first, then recent files, trash, computer root and volumes. */
+	places_clouds(places);
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_RECENTS, "Recents", FM_LOCATION_RECENTS, "");
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_TRASH, "Trash", FM_LOCATION_TRASH, "");
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_COMPUTER, "Computer", FM_LOCATION_FOLDER, "/");
 	places_mounts(places);
+}
+
+/*
+ * Stores the cloud storage mounts to show at the head of Locations.
+ */
+void
+fm_places_set_cloud(
+	struct fm_places *places,
+	const struct fm_cloud_place *clouds,
+	size_t count)
+{
+	/* Bounds the list to the sidebar's cloud capacity. */
+	if (count > FM_CLOUD_PLACES)
+		count = FM_CLOUD_PLACES;
+	if (count > 0U && clouds != NULL)
+		memcpy(places->clouds, clouds, count * sizeof(places->clouds[0]));
+	places->cloud_count = (int)count;
 }
 
 /*
@@ -427,6 +455,48 @@ places_add_folder(
 	return;
 }
 
+/* Adds the cloud storage folders at the head of Locations, named by their folder basename. */
+static void
+places_clouds(
+	struct fm_places *places)
+{
+	struct fm_location location;
+	struct fm_place *place;
+	const char *label;
+	int index;
+
+	/* Each mounted cloud folder appears in daemon order without an eject control. */
+	for (index = 0; index < places->cloud_count; index++) {
+		location.kind = FM_LOCATION_FOLDER;
+		if (fm_path_copy(location.path, sizeof(location.path), places->clouds[index].path) != 0)
+			continue;
+		label = fm_location_name(&location, "");
+		place = places_add(places, FM_SECTION_LOCATIONS, KL_ICON_FOLDER_LINE, label, FM_LOCATION_FOLDER, places->clouds[index].path);
+		if (place != NULL)
+			place->cloud = 1;
+	}
+}
+
+/* Tells whether a path matches one of the cloud storage mounts already listed. */
+static int
+places_cloud_path(
+	const struct fm_places *places,
+	const char *path)
+{
+	int index;
+	int match;
+
+	/* Checks each cloud mount path so system mounts do not duplicate it. */
+	for (index = 0; index < places->cloud_count; index++) {
+		match = strcmp(places->clouds[index].path, path);
+		if (match == 0)
+			return 1;
+	}
+
+	/* Not a listed cloud mount. */
+	return 0;
+}
+
 /* Adds the removable devices: a mounted one leads to its folder, one not mounted is mounted by a double click. */
 static void
 places_devices(
@@ -516,6 +586,11 @@ places_mounts(
 
 		/* A removable device's mount is shown under Devices. */
 		match = places_device_path(places, mount.path);
+		if (match != 0)
+			hidden = 1;
+
+		/* A cloud storage mount is already shown at the head of Locations. */
+		match = places_cloud_path(places, mount.path);
 		if (match != 0)
 			hidden = 1;
 
