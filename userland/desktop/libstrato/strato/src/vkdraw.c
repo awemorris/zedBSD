@@ -200,7 +200,7 @@ struct vkdraw_state {
 	struct vkdraw_stats stats;
 };
 
-/* The seven drawing kinds; only normal is active in this stage. */
+/* The seven drawing kinds mapped to their fragment shaders and blend equations. */
 static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 	{
 		vkshader_normal_frag,
@@ -216,7 +216,7 @@ static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 		VK_BLEND_FACTOR_SRC_ALPHA,
 		VK_BLEND_FACTOR_ONE,
 		VK_BLEND_OP_ADD,
-		0
+		1
 	},
 	{
 		vkshader_normal_frag,
@@ -224,7 +224,7 @@ static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 		VK_BLEND_FACTOR_SRC_ALPHA,
 		VK_BLEND_FACTOR_ONE,
 		VK_BLEND_OP_REVERSE_SUBTRACT,
-		0
+		1
 	},
 	{
 		vkshader_dim_frag,
@@ -232,7 +232,7 @@ static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 		VK_BLEND_FACTOR_SRC_ALPHA,
 		VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
 		VK_BLEND_OP_ADD,
-		0
+		1
 	},
 	{
 		vkshader_rule_frag,
@@ -240,7 +240,7 @@ static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 		VK_BLEND_FACTOR_SRC_ALPHA,
 		VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
 		VK_BLEND_OP_ADD,
-		0
+		1
 	},
 	{
 		vkshader_melt_frag,
@@ -248,7 +248,7 @@ static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 		VK_BLEND_FACTOR_SRC_ALPHA,
 		VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
 		VK_BLEND_OP_ADD,
-		0
+		1
 	},
 	{
 		vkshader_cross_frag,
@@ -256,7 +256,7 @@ static const struct draw_kind kinds[VKDRAW_KIND_COUNT] = {
 		VK_BLEND_FACTOR_ONE,
 		VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
 		VK_BLEND_OP_ADD,
-		0
+		1
 	}
 };
 
@@ -287,7 +287,12 @@ static int ensure_texture_ready(struct vkrender_ctx *ctx, struct vkdraw_frame *f
 static int create_texture_image(struct vkrender_ctx *ctx, struct vk_texture *tex, VkFormat format, uint32_t width, uint32_t height);
 static void link_texture(struct vk_texture *tex);
 static void unlink_texture(struct vk_texture *tex);
+static void emit_quad_corners(uint32_t kind, struct hal_image *img1, struct hal_image *img2, const float x[4], const float y[4], const float u1[4], const float v1[4], const float u2[4], const float v2[4], int alpha);
 static void emit_quad(uint32_t kind, struct hal_image *img1, struct hal_image *img2, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, float u1_0, float v1_0, float u1_1, float v1_1, float u2_0, float v2_0, float u2_1, float v2_1, int alpha);
+static void render_2d(uint32_t kind, int dst_left, int dst_top, int dst_width, int dst_height, struct hal_image *src_image, int src_left, int src_top, int src_width, int src_height, int alpha);
+static void render_3d(uint32_t kind, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4, struct hal_image *src_image, int src_left, int src_top, int src_width, int src_height, int alpha);
+static void render_transition(uint32_t kind, struct hal_image *src_image, struct hal_image *rule_image, int value);
+static void compute_affine_uv(float x1, float y1, float x2, float y2, float x3, float y3, float px, float py, float *out_u, float *out_v);
 static int clamp_alpha(int alpha);
 static int coords_valid(float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4);
 static VkFormat current_pixel_format(void);
@@ -425,55 +430,22 @@ vulkan_render_image_normal(
 	int src_height,
 	int alpha)
 {
-	float u0;
-	float v0;
-	float u1;
-	float v1;
-	float sw;
-	float sh;
-
-	if (src_image == NULL || src_image->width <= 0 || src_image->height <= 0)
-		return;
-
-	/* Expands -1 dimensions to the full source image, matching glrender.c. */
-	if (dst_width == -1)
-		dst_width = src_image->width;
-	if (dst_height == -1)
-		dst_height = src_image->height;
-	if (src_width == -1)
-		src_width = src_image->width;
-	if (src_height == -1)
-		src_height = src_image->height;
-
-	alpha = clamp_alpha(alpha);
-	if (alpha == 0 || dst_width <= 0 || dst_height <= 0 || src_width <= 0 || src_height <= 0)
-		return;
-
-	sw = (float)src_image->width;
-	sh = (float)src_image->height;
-	u0 = (float)src_left / sw;
-	v0 = (float)src_top / sh;
-	u1 = (float)(src_left + src_width) / sw;
-	v1 = (float)(src_top + src_height) / sh;
-
-	emit_quad(VKDRAW_KIND_NORMAL,
+	/* Delegates to the shared 2D quad helper with the normal pipeline. */
+	render_2d(VKDRAW_KIND_NORMAL,
+		  dst_left,
+		  dst_top,
+		  dst_width,
+		  dst_height,
 		  src_image,
-		  src_image,
-		  (float)dst_left,
-		  (float)dst_top,
-		  (float)(dst_left + dst_width),
-		  (float)dst_top,
-		  (float)dst_left,
-		  (float)(dst_top + dst_height),
-		  (float)(dst_left + dst_width),
-		  (float)(dst_top + dst_height),
-		  u0, v0, u1, v1,
-		  0.0f, 0.0f, 0.0f, 0.0f,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
 		  alpha);
 }
 
 /*
- * Draws an image added to the screen (active in the next stage).
+ * Draws an image added to the screen onto an axis-aligned rectangle.
  */
 void
 vulkan_render_image_add(
@@ -488,20 +460,22 @@ vulkan_render_image_add(
 	int src_height,
 	int alpha)
 {
-	UNUSED_PARAMETER(dst_left);
-	UNUSED_PARAMETER(dst_top);
-	UNUSED_PARAMETER(dst_width);
-	UNUSED_PARAMETER(dst_height);
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(src_left);
-	UNUSED_PARAMETER(src_top);
-	UNUSED_PARAMETER(src_width);
-	UNUSED_PARAMETER(src_height);
-	UNUSED_PARAMETER(alpha);
+	/* Delegates to the shared 2D quad helper with the additive pipeline. */
+	render_2d(VKDRAW_KIND_ADD,
+		  dst_left,
+		  dst_top,
+		  dst_width,
+		  dst_height,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
+		  alpha);
 }
 
 /*
- * Draws an image subtracted from the screen (active in the next stage).
+ * Draws an image subtracted from the screen onto an axis-aligned rectangle.
  */
 void
 vulkan_render_image_sub(
@@ -516,20 +490,22 @@ vulkan_render_image_sub(
 	int src_height,
 	int alpha)
 {
-	UNUSED_PARAMETER(dst_left);
-	UNUSED_PARAMETER(dst_top);
-	UNUSED_PARAMETER(dst_width);
-	UNUSED_PARAMETER(dst_height);
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(src_left);
-	UNUSED_PARAMETER(src_top);
-	UNUSED_PARAMETER(src_width);
-	UNUSED_PARAMETER(src_height);
-	UNUSED_PARAMETER(alpha);
+	/* Delegates to the shared 2D quad helper with the subtractive pipeline. */
+	render_2d(VKDRAW_KIND_SUB,
+		  dst_left,
+		  dst_top,
+		  dst_width,
+		  dst_height,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
+		  alpha);
 }
 
 /*
- * Draws an image dimmed (active in the next stage).
+ * Draws an image dimmed by half RGB onto an axis-aligned rectangle.
  */
 void
 vulkan_render_image_dim(
@@ -544,20 +520,22 @@ vulkan_render_image_dim(
 	int src_height,
 	int alpha)
 {
-	UNUSED_PARAMETER(dst_left);
-	UNUSED_PARAMETER(dst_top);
-	UNUSED_PARAMETER(dst_width);
-	UNUSED_PARAMETER(dst_height);
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(src_left);
-	UNUSED_PARAMETER(src_top);
-	UNUSED_PARAMETER(src_width);
-	UNUSED_PARAMETER(src_height);
-	UNUSED_PARAMETER(alpha);
+	/* Delegates to the shared 2D quad helper with the dim pipeline. */
+	render_2d(VKDRAW_KIND_DIM,
+		  dst_left,
+		  dst_top,
+		  dst_width,
+		  dst_height,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
+		  alpha);
 }
 
 /*
- * Draws a rule transition (active in the next stage).
+ * Draws a rule transition with 1:1 top-left alignment of the rule image.
  */
 void
 vulkan_render_image_rule(
@@ -565,13 +543,12 @@ vulkan_render_image_rule(
 	struct hal_image *rule_image,
 	int threshold)
 {
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(rule_image);
-	UNUSED_PARAMETER(threshold);
+	/* Delegates to the shared transition helper with the 1-bit rule pipeline. */
+	render_transition(VKDRAW_KIND_RULE, src_image, rule_image, threshold);
 }
 
 /*
- * Draws a melting transition (active in the next stage).
+ * Draws a melting transition with 1:1 top-left alignment of the rule image.
  */
 void
 vulkan_render_image_melt(
@@ -579,13 +556,12 @@ vulkan_render_image_melt(
 	struct hal_image *rule_image,
 	int progress)
 {
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(rule_image);
-	UNUSED_PARAMETER(progress);
+	/* Delegates to the shared transition helper with the 8-bit melt pipeline. */
+	render_transition(VKDRAW_KIND_MELT, src_image, rule_image, progress);
 }
 
 /*
- * Draws a cross fade of two images (active in the next stage).
+ * Draws a cross fade of two images positioned at integer screen offsets.
  */
 void
 vulkan_render_image_cross(
@@ -597,13 +573,56 @@ vulkan_render_image_cross(
 	int src2_top,
 	int alpha)
 {
-	UNUSED_PARAMETER(src1_image);
-	UNUSED_PARAMETER(src2_image);
-	UNUSED_PARAMETER(src1_left);
-	UNUSED_PARAMETER(src1_top);
-	UNUSED_PARAMETER(src2_left);
-	UNUSED_PARAMETER(src2_top);
-	UNUSED_PARAMETER(alpha);
+	struct vkrender_ctx *ctx;
+	float sw1;
+	float sh1;
+	float sw2;
+	float sh2;
+	float w;
+	float h;
+
+	ctx = vkrender_context();
+
+	/* Ignores invalid images or empty screen dimensions. */
+	if (src1_image == NULL ||
+	    src2_image == NULL ||
+	    src1_image->width <= 0 ||
+	    src1_image->height <= 0 ||
+	    src2_image->width <= 0 ||
+	    src2_image->height <= 0)
+		return;
+	if (ctx->screen_w <= 0 || ctx->screen_h <= 0)
+		return;
+
+	alpha = clamp_alpha(alpha);
+	sw1 = (float)src1_image->width;
+	sh1 = (float)src1_image->height;
+	sw2 = (float)src2_image->width;
+	sh2 = (float)src2_image->height;
+	w = (float)ctx->screen_w;
+	h = (float)ctx->screen_h;
+
+	/* Covers the logical screen; cross.frag discards samples outside [0, 1]. */
+	emit_quad(VKDRAW_KIND_CROSS,
+		  src1_image,
+		  src2_image,
+		  0.0f,
+		  0.0f,
+		  w,
+		  0.0f,
+		  0.0f,
+		  h,
+		  w,
+		  h,
+		  (float)(-src1_left) / sw1,
+		  (float)(-src1_top) / sh1,
+		  (w - (float)src1_left) / sw1,
+		  (h - (float)src1_top) / sh1,
+		  (float)(-src2_left) / sw2,
+		  (float)(-src2_top) / sh2,
+		  (w - (float)src2_left) / sw2,
+		  (h - (float)src2_top) / sh2,
+		  alpha);
 }
 
 /*
@@ -626,45 +645,19 @@ vulkan_render_image_3d_normal(
 	int src_height,
 	int alpha)
 {
-	float u0;
-	float v0;
-	float u1;
-	float v1;
-	float sw;
-	float sh;
-
-	if (src_image == NULL || src_image->width <= 0 || src_image->height <= 0)
-		return;
-	if (!coords_valid(x1, y1, x2, y2, x3, y3, x4, y4))
-		return;
-
-	if (src_width == -1)
-		src_width = src_image->width;
-	if (src_height == -1)
-		src_height = src_image->height;
-
-	alpha = clamp_alpha(alpha);
-	if (alpha == 0 || src_width <= 0 || src_height <= 0)
-		return;
-
-	sw = (float)src_image->width;
-	sh = (float)src_image->height;
-	u0 = (float)src_left / sw;
-	v0 = (float)src_top / sh;
-	u1 = (float)(src_left + src_width) / sw;
-	v1 = (float)(src_top + src_height) / sh;
-
-	emit_quad(VKDRAW_KIND_NORMAL,
-		  src_image,
-		  src_image,
+	/* Delegates to the shared 3D quad helper with the normal pipeline. */
+	render_3d(VKDRAW_KIND_NORMAL,
 		  x1, y1, x2, y2, x3, y3, x4, y4,
-		  u0, v0, u1, v1,
-		  0.0f, 0.0f, 0.0f, 0.0f,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
 		  alpha);
 }
 
 /*
- * Draws an image added to the screen on four corners (active in the next stage).
+ * Draws an image added to the screen on four arbitrary corners.
  */
 void
 vulkan_render_image_3d_add(
@@ -683,24 +676,19 @@ vulkan_render_image_3d_add(
 	int src_height,
 	int alpha)
 {
-	UNUSED_PARAMETER(x1);
-	UNUSED_PARAMETER(y1);
-	UNUSED_PARAMETER(x2);
-	UNUSED_PARAMETER(y2);
-	UNUSED_PARAMETER(x3);
-	UNUSED_PARAMETER(y3);
-	UNUSED_PARAMETER(x4);
-	UNUSED_PARAMETER(y4);
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(src_left);
-	UNUSED_PARAMETER(src_top);
-	UNUSED_PARAMETER(src_width);
-	UNUSED_PARAMETER(src_height);
-	UNUSED_PARAMETER(alpha);
+	/* Delegates to the shared 3D quad helper with the additive pipeline. */
+	render_3d(VKDRAW_KIND_ADD,
+		  x1, y1, x2, y2, x3, y3, x4, y4,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
+		  alpha);
 }
 
 /*
- * Draws an image subtracted from the screen on four corners (active in the next stage).
+ * Draws an image subtracted from the screen on four arbitrary corners.
  */
 void
 vulkan_render_image_3d_sub(
@@ -719,24 +707,19 @@ vulkan_render_image_3d_sub(
 	int src_height,
 	int alpha)
 {
-	UNUSED_PARAMETER(x1);
-	UNUSED_PARAMETER(y1);
-	UNUSED_PARAMETER(x2);
-	UNUSED_PARAMETER(y2);
-	UNUSED_PARAMETER(x3);
-	UNUSED_PARAMETER(y3);
-	UNUSED_PARAMETER(x4);
-	UNUSED_PARAMETER(y4);
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(src_left);
-	UNUSED_PARAMETER(src_top);
-	UNUSED_PARAMETER(src_width);
-	UNUSED_PARAMETER(src_height);
-	UNUSED_PARAMETER(alpha);
+	/* Delegates to the shared 3D quad helper with the subtractive pipeline. */
+	render_3d(VKDRAW_KIND_SUB,
+		  x1, y1, x2, y2, x3, y3, x4, y4,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
+		  alpha);
 }
 
 /*
- * Draws an image dimmed on four corners (active in the next stage).
+ * Draws an image dimmed by half RGB on four arbitrary corners.
  */
 void
 vulkan_render_image_3d_dim(
@@ -755,24 +738,22 @@ vulkan_render_image_3d_dim(
 	int src_height,
 	int alpha)
 {
-	UNUSED_PARAMETER(x1);
-	UNUSED_PARAMETER(y1);
-	UNUSED_PARAMETER(x2);
-	UNUSED_PARAMETER(y2);
-	UNUSED_PARAMETER(x3);
-	UNUSED_PARAMETER(y3);
-	UNUSED_PARAMETER(x4);
-	UNUSED_PARAMETER(y4);
-	UNUSED_PARAMETER(src_image);
-	UNUSED_PARAMETER(src_left);
-	UNUSED_PARAMETER(src_top);
-	UNUSED_PARAMETER(src_width);
-	UNUSED_PARAMETER(src_height);
-	UNUSED_PARAMETER(alpha);
+	/* Delegates to the shared 3D quad helper with the dim pipeline. */
+	render_3d(VKDRAW_KIND_DIM,
+		  x1, y1, x2, y2, x3, y3, x4, y4,
+		  src_image,
+		  src_left,
+		  src_top,
+		  src_width,
+		  src_height,
+		  alpha);
 }
 
 /*
- * Draws a cross fade of two images on four corners (active in the next stage).
+ * Draws a cross fade of two images positioned by two sets of four corners.
+ *
+ * Covers the screen-clipped bounding rectangle of both quads; pixels outside
+ * either quad become transparent via cross.frag's UV bounds check.
  */
 void
 vulkan_render_image_3d_cross(
@@ -796,25 +777,112 @@ vulkan_render_image_3d_cross(
 	float src2_y4,
 	int alpha)
 {
-	UNUSED_PARAMETER(src1_image);
-	UNUSED_PARAMETER(src2_image);
-	UNUSED_PARAMETER(src1_x1);
-	UNUSED_PARAMETER(src1_y1);
-	UNUSED_PARAMETER(src1_x2);
-	UNUSED_PARAMETER(src1_y2);
-	UNUSED_PARAMETER(src1_x3);
-	UNUSED_PARAMETER(src1_y3);
-	UNUSED_PARAMETER(src1_x4);
-	UNUSED_PARAMETER(src1_y4);
-	UNUSED_PARAMETER(src2_x1);
-	UNUSED_PARAMETER(src2_y1);
-	UNUSED_PARAMETER(src2_x2);
-	UNUSED_PARAMETER(src2_y2);
-	UNUSED_PARAMETER(src2_x3);
-	UNUSED_PARAMETER(src2_y3);
-	UNUSED_PARAMETER(src2_x4);
-	UNUSED_PARAMETER(src2_y4);
-	UNUSED_PARAMETER(alpha);
+	struct vkrender_ctx *ctx;
+	float xs[8];
+	float ys[8];
+	float min_x;
+	float max_x;
+	float min_y;
+	float max_y;
+	float bx[4];
+	float by[4];
+	float u1[4];
+	float v1[4];
+	float u2[4];
+	float v2[4];
+	int i;
+
+	ctx = vkrender_context();
+
+	/* Ignores invalid images or empty screen dimensions. */
+	if (src1_image == NULL ||
+	    src2_image == NULL ||
+	    src1_image->width <= 0 ||
+	    src1_image->height <= 0 ||
+	    src2_image->width <= 0 ||
+	    src2_image->height <= 0)
+		return;
+	if (ctx->screen_w <= 0 || ctx->screen_h <= 0)
+		return;
+
+	/* Rejects NaN or out-of-range coordinates matching drawimage.h. */
+	if (!coords_valid(src1_x1, src1_y1, src1_x2, src1_y2, src1_x3, src1_y3, src1_x4, src1_y4))
+		return;
+	if (!coords_valid(src2_x1, src2_y1, src2_x2, src2_y2, src2_x3, src2_y3, src2_x4, src2_y4))
+		return;
+
+	alpha = clamp_alpha(alpha);
+
+	/* Computes the screen-clamped bounding box of both quads. */
+	xs[0] = src1_x1; xs[1] = src1_x2; xs[2] = src1_x3; xs[3] = src1_x4;
+	xs[4] = src2_x1; xs[5] = src2_x2; xs[6] = src2_x3; xs[7] = src2_x4;
+	ys[0] = src1_y1; ys[1] = src1_y2; ys[2] = src1_y3; ys[3] = src1_y4;
+	ys[4] = src2_y1; ys[5] = src2_y2; ys[6] = src2_y3; ys[7] = src2_y4;
+	min_x = xs[0];
+	max_x = xs[0];
+	min_y = ys[0];
+	max_y = ys[0];
+	for (i = 1; i < 8; i++) {
+		if (xs[i] < min_x)
+			min_x = xs[i];
+		if (xs[i] > max_x)
+			max_x = xs[i];
+		if (ys[i] < min_y)
+			min_y = ys[i];
+		if (ys[i] > max_y)
+			max_y = ys[i];
+	}
+
+	if (min_x < 0.0f)
+		min_x = 0.0f;
+	if (min_y < 0.0f)
+		min_y = 0.0f;
+	if (max_x > (float)ctx->screen_w)
+		max_x = (float)ctx->screen_w;
+	if (max_y > (float)ctx->screen_h)
+		max_y = (float)ctx->screen_h;
+	if (min_x >= max_x || min_y >= max_y)
+		return;
+
+	/* Evaluates affine texture coordinates at the four bounding-box corners. */
+	bx[0] = min_x; by[0] = min_y;
+	bx[1] = max_x; by[1] = min_y;
+	bx[2] = min_x; by[2] = max_y;
+	bx[3] = max_x; by[3] = max_y;
+	for (i = 0; i < 4; i++) {
+		compute_affine_uv(src1_x1,
+				  src1_y1,
+				  src1_x2,
+				  src1_y2,
+				  src1_x3,
+				  src1_y3,
+				  bx[i],
+				  by[i],
+				  &u1[i],
+				  &v1[i]);
+		compute_affine_uv(src2_x1,
+				  src2_y1,
+				  src2_x2,
+				  src2_y2,
+				  src2_x3,
+				  src2_y3,
+				  bx[i],
+				  by[i],
+				  &u2[i],
+				  &v2[i]);
+	}
+
+	/* Emits one quad covering the combined bounds with per-corner UVs. */
+	emit_quad_corners(VKDRAW_KIND_CROSS,
+			  src1_image,
+			  src2_image,
+			  bx,
+			  by,
+			  u1,
+			  v1,
+			  u2,
+			  v2,
+			  alpha);
 }
 
 /* Creates the sampler, descriptor layout, pipeline layout, and active pipelines. */
@@ -1986,28 +2054,18 @@ unlink_texture(
 	tex->next = NULL;
 }
 
-/* Queues one textured quad draw (6 vertices) and binds its 2 texture bindings. */
+/* Queues one textured quad draw (6 vertices) from four arbitrary corner UVs. */
 static void
-emit_quad(
+emit_quad_corners(
 	uint32_t kind,
 	struct hal_image *img1,
 	struct hal_image *img2,
-	float x1,
-	float y1,
-	float x2,
-	float y2,
-	float x3,
-	float y3,
-	float x4,
-	float y4,
-	float u1_0,
-	float v1_0,
-	float u1_1,
-	float v1_1,
-	float u2_0,
-	float v2_0,
-	float u2_1,
-	float v2_1,
+	const float x[4],
+	const float y[4],
+	const float u1[4],
+	const float v1[4],
+	const float u2[4],
+	const float v2[4],
 	int alpha)
 {
 	struct vkrender_ctx *ctx;
@@ -2024,14 +2082,9 @@ emit_quad(
 	float hx;
 	float hy;
 	float weight;
-	float nx1;
-	float ny1;
-	float nx2;
-	float ny2;
-	float nx3;
-	float ny3;
-	float nx4;
-	float ny4;
+	float nx[4];
+	float ny[4];
+	int i;
 
 	ctx = vkrender_context();
 	if (ctx->device == VK_NULL_HANDLE || ctx->in_frame == 0)
@@ -2109,24 +2162,20 @@ emit_quad(
 	/* Converts screen pixels into Vulkan clip coordinates (Y points down). */
 	hx = (float)ctx->screen_w * 0.5f;
 	hy = (float)ctx->screen_h * 0.5f;
-	nx1 = x1 / hx - 1.0f;
-	ny1 = y1 / hy - 1.0f;
-	nx2 = x2 / hx - 1.0f;
-	ny2 = y2 / hy - 1.0f;
-	nx3 = x3 / hx - 1.0f;
-	ny3 = y3 / hy - 1.0f;
-	nx4 = x4 / hx - 1.0f;
-	ny4 = y4 / hy - 1.0f;
+	for (i = 0; i < 4; i++) {
+		nx[i] = x[i] / hx - 1.0f;
+		ny[i] = y[i] / hy - 1.0f;
+	}
 	weight = (float)alpha / 255.0f;
 
 	/* Emits two triangles covering (LT, RT, LB) and (RT, RB, LB). */
 	v = &frame->cpu_verts[frame->vert_count];
-	v[0].x = nx1; v[0].y = ny1; v[0].u1 = u1_0; v[0].v1 = v1_0; v[0].u2 = u2_0; v[0].v2 = v2_0; v[0].weight = weight;
-	v[1].x = nx2; v[1].y = ny2; v[1].u1 = u1_1; v[1].v1 = v1_0; v[1].u2 = u2_1; v[1].v2 = v2_0; v[1].weight = weight;
-	v[2].x = nx3; v[2].y = ny3; v[2].u1 = u1_0; v[2].v1 = v1_1; v[2].u2 = u2_0; v[2].v2 = v2_1; v[2].weight = weight;
-	v[3].x = nx2; v[3].y = ny2; v[3].u1 = u1_1; v[3].v1 = v1_0; v[3].u2 = u2_1; v[3].v2 = v2_0; v[3].weight = weight;
-	v[4].x = nx4; v[4].y = ny4; v[4].u1 = u1_1; v[4].v1 = v1_1; v[4].u2 = u2_1; v[4].v2 = v2_1; v[4].weight = weight;
-	v[5].x = nx3; v[5].y = ny3; v[5].u1 = u1_0; v[5].v1 = v1_1; v[5].u2 = u2_0; v[5].v2 = v2_1; v[5].weight = weight;
+	v[0].x = nx[0]; v[0].y = ny[0]; v[0].u1 = u1[0]; v[0].v1 = v1[0]; v[0].u2 = u2[0]; v[0].v2 = v2[0]; v[0].weight = weight;
+	v[1].x = nx[1]; v[1].y = ny[1]; v[1].u1 = u1[1]; v[1].v1 = v1[1]; v[1].u2 = u2[1]; v[1].v2 = v2[1]; v[1].weight = weight;
+	v[2].x = nx[2]; v[2].y = ny[2]; v[2].u1 = u1[2]; v[2].v1 = v1[2]; v[2].u2 = u2[2]; v[2].v2 = v2[2]; v[2].weight = weight;
+	v[3].x = nx[1]; v[3].y = ny[1]; v[3].u1 = u1[1]; v[3].v1 = v1[1]; v[3].u2 = u2[1]; v[3].v2 = v2[1]; v[3].weight = weight;
+	v[4].x = nx[3]; v[4].y = ny[3]; v[4].u1 = u1[3]; v[4].v1 = v1[3]; v[4].u2 = u2[3]; v[4].v2 = v2[3]; v[4].weight = weight;
+	v[5].x = nx[2]; v[5].y = ny[2]; v[5].u1 = u1[2]; v[5].v1 = v1[2]; v[5].u2 = u2[2]; v[5].v2 = v2[2]; v[5].weight = weight;
 
 	frame->draws[frame->draw_count].kind = kind;
 	frame->draws[frame->draw_count].set = set;
@@ -2139,6 +2188,283 @@ emit_quad(
 	tex1->last_use_serial = ctx->submit_serial + 1U;
 	tex2->drawn_frame_serial = ctx->frame_serial;
 	tex2->last_use_serial = ctx->submit_serial + 1U;
+}
+
+/* Queues one textured quad draw (6 vertices) from axis-aligned UV bounds. */
+static void
+emit_quad(
+	uint32_t kind,
+	struct hal_image *img1,
+	struct hal_image *img2,
+	float x1,
+	float y1,
+	float x2,
+	float y2,
+	float x3,
+	float y3,
+	float x4,
+	float y4,
+	float u1_0,
+	float v1_0,
+	float u1_1,
+	float v1_1,
+	float u2_0,
+	float v2_0,
+	float u2_1,
+	float v2_1,
+	int alpha)
+{
+	float xs[4];
+	float ys[4];
+	float u1[4];
+	float v1[4];
+	float u2[4];
+	float v2[4];
+
+	/* Packs axis-aligned UV edges into LT, RT, LB, RB corners. */
+	xs[0] = x1; ys[0] = y1;
+	xs[1] = x2; ys[1] = y2;
+	xs[2] = x3; ys[2] = y3;
+	xs[3] = x4; ys[3] = y4;
+	u1[0] = u1_0; v1[0] = v1_0;
+	u1[1] = u1_1; v1[1] = v1_0;
+	u1[2] = u1_0; v1[2] = v1_1;
+	u1[3] = u1_1; v1[3] = v1_1;
+	u2[0] = u2_0; v2[0] = v2_0;
+	u2[1] = u2_1; v2[1] = v2_0;
+	u2[2] = u2_0; v2[2] = v2_1;
+	u2[3] = u2_1; v2[3] = v2_1;
+
+	emit_quad_corners(kind, img1, img2, xs, ys, u1, v1, u2, v2, alpha);
+}
+
+/* Renders an axis-aligned 2D quad with the selected single-texture pipeline kind. */
+static void
+render_2d(
+	uint32_t kind,
+	int dst_left,
+	int dst_top,
+	int dst_width,
+	int dst_height,
+	struct hal_image *src_image,
+	int src_left,
+	int src_top,
+	int src_width,
+	int src_height,
+	int alpha)
+{
+	float u0;
+	float v0;
+	float u1;
+	float v1;
+	float sw;
+	float sh;
+
+	/* Refuses null or empty images. */
+	if (src_image == NULL || src_image->width <= 0 || src_image->height <= 0)
+		return;
+
+	/* Expands -1 dimensions to the full source image, matching glrender.c. */
+	if (dst_width == -1)
+		dst_width = src_image->width;
+	if (dst_height == -1)
+		dst_height = src_image->height;
+	if (src_width == -1)
+		src_width = src_image->width;
+	if (src_height == -1)
+		src_height = src_image->height;
+
+	/* Skips fully transparent or empty rectangles. */
+	alpha = clamp_alpha(alpha);
+	if (alpha == 0 || dst_width <= 0 || dst_height <= 0 || src_width <= 0 || src_height <= 0)
+		return;
+
+	sw = (float)src_image->width;
+	sh = (float)src_image->height;
+	u0 = (float)src_left / sw;
+	v0 = (float)src_top / sh;
+	u1 = (float)(src_left + src_width) / sw;
+	v1 = (float)(src_top + src_height) / sh;
+
+	emit_quad(kind,
+		  src_image,
+		  src_image,
+		  (float)dst_left,
+		  (float)dst_top,
+		  (float)(dst_left + dst_width),
+		  (float)dst_top,
+		  (float)dst_left,
+		  (float)(dst_top + dst_height),
+		  (float)(dst_left + dst_width),
+		  (float)(dst_top + dst_height),
+		  u0, v0, u1, v1,
+		  0.0f, 0.0f, 0.0f, 0.0f,
+		  alpha);
+}
+
+/* Renders a four-corner 3D quad with the selected single-texture pipeline kind. */
+static void
+render_3d(
+	uint32_t kind,
+	float x1,
+	float y1,
+	float x2,
+	float y2,
+	float x3,
+	float y3,
+	float x4,
+	float y4,
+	struct hal_image *src_image,
+	int src_left,
+	int src_top,
+	int src_width,
+	int src_height,
+	int alpha)
+{
+	float u0;
+	float v0;
+	float u1;
+	float v1;
+	float sw;
+	float sh;
+
+	/* Refuses null, empty, or out-of-range quads. */
+	if (src_image == NULL || src_image->width <= 0 || src_image->height <= 0)
+		return;
+	if (!coords_valid(x1, y1, x2, y2, x3, y3, x4, y4))
+		return;
+
+	/* Expands -1 dimensions to the full source image. */
+	if (src_width == -1)
+		src_width = src_image->width;
+	if (src_height == -1)
+		src_height = src_image->height;
+
+	/* Skips fully transparent or empty source rectangles. */
+	alpha = clamp_alpha(alpha);
+	if (alpha == 0 || src_width <= 0 || src_height <= 0)
+		return;
+
+	sw = (float)src_image->width;
+	sh = (float)src_image->height;
+	u0 = (float)src_left / sw;
+	v0 = (float)src_top / sh;
+	u1 = (float)(src_left + src_width) / sw;
+	v1 = (float)(src_top + src_height) / sh;
+
+	emit_quad(kind,
+		  src_image,
+		  src_image,
+		  x1, y1, x2, y2, x3, y3, x4, y4,
+		  u0, v0, u1, v1,
+		  0.0f, 0.0f, 0.0f, 0.0f,
+		  alpha);
+}
+
+/* Renders a rule or melt transition over the overlap of screen, source, and rule images. */
+static void
+render_transition(
+	uint32_t kind,
+	struct hal_image *src_image,
+	struct hal_image *rule_image,
+	int value)
+{
+	struct vkrender_ctx *ctx;
+	int w;
+	int h;
+
+	ctx = vkrender_context();
+
+	/* Refuses null images, empty images, or empty screen dimensions. */
+	if (src_image == NULL ||
+	    rule_image == NULL ||
+	    src_image->width <= 0 ||
+	    src_image->height <= 0 ||
+	    rule_image->width <= 0 ||
+	    rule_image->height <= 0)
+		return;
+	if (ctx->screen_w <= 0 || ctx->screen_h <= 0)
+		return;
+
+	/* Draws only inside the top-left-aligned intersection, matching drawimage.h. */
+	value = clamp_alpha(value);
+	w = ctx->screen_w;
+	if (src_image->width < w)
+		w = src_image->width;
+	if (rule_image->width < w)
+		w = rule_image->width;
+
+	h = ctx->screen_h;
+	if (src_image->height < h)
+		h = src_image->height;
+	if (rule_image->height < h)
+		h = rule_image->height;
+
+	if (w <= 0 || h <= 0)
+		return;
+
+	/* Keeps 1:1 texel scale on both src_image and rule_image. */
+	emit_quad(kind,
+		  src_image,
+		  rule_image,
+		  0.0f,
+		  0.0f,
+		  (float)w,
+		  0.0f,
+		  0.0f,
+		  (float)h,
+		  (float)w,
+		  (float)h,
+		  0.0f,
+		  0.0f,
+		  (float)w / (float)src_image->width,
+		  (float)h / (float)src_image->height,
+		  0.0f,
+		  0.0f,
+		  (float)w / (float)rule_image->width,
+		  (float)h / (float)rule_image->height,
+		  value);
+}
+
+/* Maps screen point (px, py) back into [0, 1] UV coordinates of the quad (p1, p2, p3). */
+static void
+compute_affine_uv(
+	float x1,
+	float y1,
+	float x2,
+	float y2,
+	float x3,
+	float y3,
+	float px,
+	float py,
+	float *out_u,
+	float *out_v)
+{
+	float dx1;
+	float dy1;
+	float dx2;
+	float dy2;
+	float det;
+	float rx;
+	float ry;
+
+	dx1 = x2 - x1;
+	dy1 = y2 - y1;
+	dx2 = x3 - x1;
+	dy2 = y3 - y1;
+	det = dx1 * dy2 - dy1 * dx2;
+
+	/* Leaves degenerate quads outside [0, 1] so cross.frag treats them as transparent. */
+	if (det > -1e-9f && det < 1e-9f) {
+		*out_u = -1.0f;
+		*out_v = -1.0f;
+		return;
+	}
+
+	rx = px - x1;
+	ry = py - y1;
+	*out_u = (dy2 * rx - dx2 * ry) / det;
+	*out_v = (-dy1 * rx + dx1 * ry) / det;
 }
 
 /* Clamps an alpha or threshold argument into [0, 255]. */

@@ -400,6 +400,30 @@
       return [t[2], t[3]];
     }
 
+    // ---- What execCommand's queries ask.
+
+    // How the selection has the format of an edit: {all, some}, all for every shown text of it and some for a part only; at a
+    // caret, what is held there or what is around it.  null where the selection is in no host that can be edited.
+    function query(kind) {
+      var points = SELECTION.points(g.document), host, t, list, values, f = FORMATS[kind], element, count = 0, i;
+      if (!points) return null;
+      host = SELECTION.host(points[0]);
+      if (!host) return null;
+      // Reading the range leaves a held format as it is.
+      UNDO.hold(1);
+      try { t = EDITING.plan(host, kind); } finally { UNDO.hold(-1); }
+      if (!t) return null;
+      list = texts(host, t);
+      if (list.length === 0) {
+        values = current(host);
+        if (values !== null && values[kind] !== undefined) return { __proto__: null, all: values[kind], some: false };
+        element = isText(t[0]) ? PARENT(t[0]) : t[0];
+        return { __proto__: null, all: has(host, element, f), some: false };
+      }
+      for (i = 0; i < list.length; i++) if (has(host, PARENT(list[i]), f)) count++;
+      return { __proto__: null, all: count === list.length, some: count > 0 && count < list.length };
+    }
+
     // ---- The formatting key.
 
     // Carries out a formatting edit on the range the selection gives, keeping the selection on the same texts and its direction;
@@ -435,5 +459,5 @@
     // What an edit that types or takes out text (editing.js) does with the held format.
     EDITING.wanted = wanted; EDITING.dress = dress; EDITING.expect = expect; EDITING.forget = forget;
     // What typing with a format held and execCommand use of this part.
-    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change, pending: current };
+    EDITING.formatting = { __proto__: null, FORMATS: FORMATS, has: has, texts: texts, change: change, pending: current, query: query };
   })();

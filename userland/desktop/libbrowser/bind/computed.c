@@ -442,6 +442,7 @@ static int computed_write_content(const struct css_style *style, struct wb_units
 static int computed_write_overflow(const struct css_style *style, struct wb_units *out);
 static int computed_write_url(const struct vm_string *url, struct wb_units *out);
 static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
+static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
@@ -3529,7 +3530,10 @@ computed_write_content(
 			error = computed_ascii("no-close-quote", out);
 			break;
 		default:
-			error = computed_write_url(item->text, out);
+			if (item->image_set != NULL)
+				error = computed_write_image_set(item->image_set, out);
+			else
+				error = computed_write_url(item->text, out);
 			break;
 		}
 	}
@@ -6630,8 +6634,10 @@ computed_background_image(
 				return error;
 		}
 
-		/* A gradient, the URL in quotes, or none. */
-		if (layer.gradient != NULL) {
+		/* An image-set(), a gradient, the URL in quotes, or none. */
+		if (layer.image_set != NULL) {
+			error = computed_write_image_set(layer.image_set, out);
+		} else if (layer.gradient != NULL) {
 			error = computed_gradient(layer.gradient, out);
 		} else if (layer.image == NULL) {
 			error = computed_ascii("none", out);
@@ -6829,8 +6835,10 @@ computed_mask_entry(
 {
 	int background;
 
-	/* The image: a gradient, the URL in quotes, or none. */
+	/* The image: an image-set(), a gradient, the URL in quotes, or none. */
 	if (property == COMPUTED_MASK_IMAGE) {
+		if (layer->base.image_set != NULL)
+			return computed_write_image_set(layer->base.image_set, out);
 		if (layer->base.gradient != NULL)
 			return computed_gradient(layer->base.gradient, out);
 		if (layer->base.image != NULL)
@@ -7438,9 +7446,11 @@ computed_border_image(
 	int side;
 	int error;
 
-	/* The source: none, a gradient or the URL in quotes. */
+	/* The source: none, an image-set(), a gradient or the URL in quotes. */
 	css_border_image_get(style, &image);
 	if (property == COMPUTED_BORDER_IMAGE_SOURCE) {
+		if (image.image_set != NULL)
+			return computed_write_image_set(image.image_set, out);
 		if (image.gradient != NULL)
 			return computed_gradient(image.gradient, out);
 		if (image.image == NULL)
@@ -7628,6 +7638,49 @@ computed_write_url_units(
 		error = computed_ascii("\")", out);
 	wb_buffer_release(&text);
 	wb_buffer_release(&location);
+	return error;
+}
+
+/* Writes an image-set() with all of its options in order, each resolution in dppx. */
+static int
+computed_write_image_set(
+	const struct css_image_set *set,
+	struct wb_units *out)
+{
+	const struct css_image_option *option;
+	size_t index;
+	int error;
+
+	/* Writes every option inside image-set(...). */
+	error = computed_ascii("image-set(", out);
+	for (index = 0U; error == 0 && index < set->count; index++) {
+		option = &set->options[index];
+		if (index > 0U)
+			error = computed_ascii(", ", out);
+		if (error == 0) {
+			if (option->gradient != NULL)
+				error = computed_gradient(option->gradient, out);
+			else if (option->url != NULL)
+				error = computed_write_url(option->url, out);
+			else
+				error = EINVAL;
+		}
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_number((double)option->resolution, out);
+		if (error == 0)
+			error = computed_ascii("dppx", out);
+		if (error == 0 && option->type != NULL) {
+			error = computed_ascii(" type(\"", out);
+			if (error == 0)
+				error = computed_write_string_body(option->type, out);
+			if (error == 0)
+				error = computed_ascii("\")", out);
+		}
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
 	return error;
 }
 
