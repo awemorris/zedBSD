@@ -592,6 +592,71 @@ _Static_assert(offsetof(struct system_firmware_variable, space) == 24U,
 	_IOR(KERN_SYSTEM_IOC_GROUP, 25, struct vm_commit_statistics)
 
 /*
+ * Registered interrupt lines, message vectors, host-owned messages, and
+ * per-CPU local interrupts (used by lsirq).
+ *
+ * This interface is for the base system's ls utilities and is not promised
+ * as a stable ABI across releases.
+ *
+ * The caller sets version to KERN_SYSTEM_INTERRUPT_VERSION, struct_size to
+ * sizeof(struct system_interrupt_info), and index to 0, 1, 2 and so on
+ * until ENOENT.  Entries are ordered by kind, then irq, then vector.
+ */
+#define KERN_SYSTEM_INTERRUPT_VERSION		1U
+#define KERN_SYSTEM_INTERRUPT_LINE		1U
+#define KERN_SYSTEM_INTERRUPT_MSI		2U
+#define KERN_SYSTEM_INTERRUPT_MSIX		3U
+#define KERN_SYSTEM_INTERRUPT_MESSAGE		4U
+#define KERN_SYSTEM_INTERRUPT_LOCAL		5U
+
+#define KERN_SYSTEM_INTERRUPT_SHARED		0x1U
+#define KERN_SYSTEM_INTERRUPT_WAKE		0x2U
+#define KERN_SYSTEM_INTERRUPT_HOST		0x4U
+
+#define KERN_SYSTEM_INTERRUPT_TRIGGER_UNKNOWN	0U
+#define KERN_SYSTEM_INTERRUPT_TRIGGER_EDGE	1U
+#define KERN_SYSTEM_INTERRUPT_TRIGGER_LEVEL	2U
+
+#define KERN_SYSTEM_INTERRUPT_POLARITY_UNKNOWN	0U
+#define KERN_SYSTEM_INTERRUPT_POLARITY_HIGH	1U
+#define KERN_SYSTEM_INTERRUPT_POLARITY_LOW	2U
+
+#define KERN_SYSTEM_INTERRUPT_CONTROLLER_MAX	16U
+#define KERN_SYSTEM_INTERRUPT_DEVICE_MAX	32U
+#define KERN_SYSTEM_INTERRUPT_NAME_MAX		32U
+#define KERN_SYSTEM_INTERRUPT_AFFINITY_WORDS	8U
+
+struct system_interrupt_info {
+	uint32_t index;
+	uint32_t version;
+	uint32_t struct_size;
+	uint32_t kind;
+	int32_t irq;
+	int32_t parent_irq;
+	uint32_t vector;
+	uint32_t flags;
+	uint32_t trigger;
+	uint32_t polarity;
+	uint64_t count;
+	uint64_t affinity[KERN_SYSTEM_INTERRUPT_AFFINITY_WORDS];
+	char controller[KERN_SYSTEM_INTERRUPT_CONTROLLER_MAX];
+	char device[KERN_SYSTEM_INTERRUPT_DEVICE_MAX];
+	char name[KERN_SYSTEM_INTERRUPT_NAME_MAX];
+	uint32_t generation;
+	uint32_t reserved[3];
+};
+
+_Static_assert(sizeof(struct system_interrupt_info) == 208U,
+    "interrupt info ABI must be identical on ILP32 and LP64");
+_Static_assert(offsetof(struct system_interrupt_info, count) == 40U,
+    "interrupt info count offset is an ABI contract");
+_Static_assert(offsetof(struct system_interrupt_info, affinity) == 48U,
+    "interrupt info affinity offset is an ABI contract");
+
+#define KERN_SYSTEM_GET_INTERRUPT                                           \
+	_IOWR(KERN_SYSTEM_IOC_GROUP, 26, struct system_interrupt_info)
+
+/*
  * Process open files, working/root directories, file-backed memory mappings,
  * and record locks.  This interface is for the base system's ls-family
  * commands and is not promised as a stable ABI.

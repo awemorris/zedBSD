@@ -416,6 +416,16 @@ hal_irq_unmask(int irq)
 	(void)irq;
 }
 
+int
+hal_irq_get_affinity(int irq, struct hal_cpu_mask *requested,
+    struct hal_cpu_mask *effective)
+{
+	(void)irq;
+	(void)requested;
+	(void)effective;
+	return HAL_ERR_UNSUPPORTED;
+}
+
 /*
  * The trace of the clock entries and of the switches: what was called, and at
  * what depth the CPU was.
@@ -479,7 +489,28 @@ uint64_t clock_ticks(void) { return 1000; }
 uint64_t process_timer_tick(uint64_t now) { (void)now; return 0; }
 void kern_clock_timer_due(uint64_t deadline) { (void)deadline; }
 void kern_random_tick(kern_cpu_id_t cpu) { (void)cpu; trace_add("random"); }
+static volatile uint64_t cpu_tick_count[HAL_CPU_MAX];
 static volatile uint32_t cpu_notify_count[HAL_CPU_MAX];
+
+void
+kern_clock_local_irq_counts(uint64_t *tick_total, uint64_t *notify_total)
+{
+	uint64_t ticks;
+	uint64_t notifies;
+	unsigned cpu;
+
+	ticks = 0ULL;
+	notifies = 0ULL;
+	for (cpu = 0U; cpu < HAL_CPU_MAX; cpu++) {
+		ticks += atomic_u64_load_acquire(&cpu_tick_count[cpu]);
+		notifies += (uint64_t)atomic_raw_load_acquire(
+		    &cpu_notify_count[cpu]);
+	}
+	if (tick_total != NULL)
+		*tick_total = ticks;
+	if (notify_total != NULL)
+		*notify_total = notifies;
+}
 
 enum sched_switch_action
 sched_clock_cpu(kern_cpu_id_t cpu, uint64_t now)
