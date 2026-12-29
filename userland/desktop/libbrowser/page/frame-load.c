@@ -820,7 +820,7 @@ page_frame_stop(
 	struct bind_window *child;
 	size_t index;
 
-	/* The load of the window's iframe, still before its DOMContentLoaded. */
+	/* The load of the window's iframe in the task list, still before its DOMContentLoaded. */
 	for (index = 0; index < page->frame_loads.count; index++) {
 		load = *(struct frame_load **)wb_vector_at(&page->frame_loads, index);
 		if (load == NULL || (load->step != FRAME_STEP_PARSE && load->step != FRAME_STEP_END))
@@ -829,7 +829,82 @@ page_frame_stop(
 		if (child == window)
 			return 1;
 	}
+
+	/*
+	 * A load currently activating is removed from frame_loads while its
+	 * scripts run: count both its end steps and the activation before
+	 * frame_load_end once this load installed the window.
+	 */
+	for (load = page->frame_activating; load != NULL; load = load->outer) {
+		if (load->script)
+			continue;
+		child = bind_frame_child(&load->element->node);
+		if (child != window)
+			continue;
+		if (load->step == FRAME_STEP_PARSE || load->step == FRAME_STEP_END)
+			return 1;
+		if (load->step == FRAME_STEP_NONE && !load->told &&
+		    !window->unloading && load->element->child_loaded_epoch == load->epoch)
+			return 1;
+	}
+
+	/* No active frame load waits for this window. */
 	return 0;
+}
+
+/*
+ * Stops pending child frame fetches of a window's document without firing
+ * their load events: drops in-flight loads that have not installed a document
+ * yet, and consumes unscanned source changes so the next scan does not start
+ * them.
+ */
+void
+page_frames_stop(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct frame_load **slot;
+	struct frame_load *load;
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	struct vm_string *source;
+	struct vm_string *target;
+	size_t index;
+	int starts;
+	int same;
+
+	/* A window without a document has no child frames to stop. */
+	if (window == NULL || window->document == NULL)
+		return;
+
+	/* Drops every fetching load of a child frame of this document. */
+	for (index = 0; index < page->frame_loads.count; index++) {
+		slot = wb_vector_at(&page->frame_loads, index);
+		load = *slot;
+		if (load == NULL || load->step != FRAME_STEP_NONE)
+			continue;
+		if (load->element->node.document != window->document)
+			continue;
+		*slot = NULL;
+		frame_load_drop_handover(load);
+		frame_load_release(load);
+	}
+
+	/* Marks due child frame sources that have not been scanned yet so they do not start after stop(). */
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		starts = frame_load_due(element, &source, &target, &same);
+		if (!starts)
+			continue;
+		element->child_attribute = source;
+		dom_node_barrier(&element->node, source);
+		element->child_source = source;
+		element->child_load_seen = 1;
+		element->child_navigation = NULL;
+		free(element->child_post);
+		element->child_post = NULL;
+		element->child_revalidate = 0;
+		bind_session_drop_pending(element);
+	}
 }
 
 /*
@@ -3807,9 +3882,11 @@ frame_load_activate(
 				goto release_roots;
 		}
 
-		/* A document whose parse a script stopped has no DOMContentLoaded and no load, nor its frame's. */
-		if (window->parser_aborted)
+		/* A document whose parse a script stopped drops any queued scripts and has no DOMContentLoaded or load. */
+		if (window->parser_aborted) {
+			(void)page_stream_drop(load->page, window);
 			goto release_roots;
+		}
 
 		/*
 		 * A blank document a script wrote into before this load, whose stream is still open: the element hears the
@@ -5015,9 +5092,11 @@ frame_load_end(
 
 	/* Each turn goes a step further, or ends the document a script wrote meanwhile. */
 	for (;;) {
-		/* One that left the frame, was replaced or was stopped ends here. */
+		/* One that left the frame, was replaced or was stopped ends here (dropping queued deferred scripts and modules). */
 		current = frame_load_current(load);
 		if (!current || window->detached || window->parser_aborted) {
+			if (window->parser_aborted)
+				(void)page_stream_drop(load->page, window);
 			load->step = FRAME_STEP_NONE;
 			break;
 		}

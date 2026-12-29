@@ -1805,6 +1805,8 @@ int page_deferred_run(struct page *page, struct bind_window *window, int *waitin
 int page_deferred_waiting(struct page *page, struct bind_window *window);
 /* Tells whether a frame's load waits for what runs after its parse, which a stop of its window then ends (frame-load.c). */
 int page_frame_stop(struct page *page, const struct bind_window *window);
+/* Stops pending child frame fetches of a window's document without firing their load events (frame-load.c). */
+void page_frames_stop(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
 void page_deferred_release(struct page_modules *m);
 /* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
