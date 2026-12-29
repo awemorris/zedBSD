@@ -1,0 +1,62 @@
+TT typeof = object [object CookieStore] true
+TT new = THROW TypeError: Failed to construct 'CookieStore': Illegal constructor
+TT is target = true
+TT names = constructor,delete,get,getAll,onchange,set
+TT lengths = 0,0,1,1
+TT onchange = null
+TT event = change 1 {"name":"a","value":"b"} {"name":"c"} true true false false
+TT event empty = 0,0
+TT event none = THROW TypeError: Failed to construct 'CookieChangeEvent': 1 argument required, but only 0 present.
+TT get none = null
+TT set = undefined
+TT document = a=1
+TT get = {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT get dict = {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT set dict = {"domain":null,"expires":"T86400","name":"b","partitioned":false,"path":"/","sameSite":"lax","secure":true,"value":"2"}
+TT set date = {"domain":null,"expires":"T1000","name":"b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"3"}
+TT getAll = [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"},{"domain":null,"expires":"T1000","name":"b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"3"}]
+TT getAll name = [{"domain":null,"expires":"T1000","name":"b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"3"}]
+TT getAll none = []
+TT getAll dict = [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"},{"domain":null,"expires":"T1000","name":"b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"3"}]
+TT from document = [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"},{"domain":null,"expires":"T1000","name":"b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"3"},{"domain":null,"expires":null,"name":"e","partitioned":false,"path":"/","sameSite":"lax","secure":true,"value":"5"},{"domain":null,"expires":null,"name":"","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"novalue"}]
+TT get empty name = {"domain":null,"expires":null,"name":"","partitioned":false,"path":"/","sameSite":"lax","secure":false,"value":"novalue"}
+TT get none args = REJECT TypeError: Failed to execute 'get' on 'CookieStore': CookieStoreGetOptions must not be empty
+TT get empty dict = REJECT TypeError: Failed to execute 'get' on 'CookieStore': CookieStoreGetOptions must not be empty
+TT url same = {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT url other = REJECT TypeError: Failed to execute 'get' on 'CookieStore': URL must match the document URL
+TT url hash = {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT delete = undefined null
+TT delete dict = null
+TT delete missing = undefined
+TT expired = null
+TT set equals name = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie name cannot contain '='
+TT set semicolon = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie was malformed and could not be stored, due to problem(s) while parsing.
+TT set name semicolon = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie was malformed and could not be stored, due to problem(s) while parsing.
+TT set control = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie was malformed and could not be stored, due to problem(s) while parsing.
+TT set nothing = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie name and value both cannot be empty
+TT set no name = e=5; v
+TT set no name equals = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie value cannot contain '=' if the name is empty
+TT set one arg = REJECT TypeError: Failed to execute 'set' on 'CookieStore': The provided value is not of type 'CookieInit'.
+TT set no value = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Failed to read the 'value' property from 'CookieInit': Required member is undefined.
+TT set spaces = [{"domain":null,"expires":null,"name":"s","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"v"}]
+TT set domain dot = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie domain cannot start with "."
+TT set domain other = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie domain must domain-match current host
+TT set path relative = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie path must start with "/"
+TT set path other = null
+TT set samesite bad = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Failed to read the 'sameSite' property from 'CookieInit': The provided value 'x' is not a valid enum value of type CookieSameSite.
+TT set samesite none = {"domain":null,"expires":null,"name":"n","partitioned":false,"path":"/","sameSite":"none","secure":true,"value":"1"}
+TT host prefix = {"domain":null,"expires":null,"name":"__Host-h","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT host prefix path = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookies with "__Host-" prefix cannot have a non-"/" path
+TT host prefix domain = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookies with "__Host-" prefix cannot have a domain
+TT http prefix = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookies with "__Http-" prefix cannot be set using the CookieStore API.
+TT long = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie was malformed and could not be stored, due to problem(s) while parsing.
+TT long path = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie was malformed and could not be stored, due to problem(s) while parsing.
+TT utf8 = {"domain":null,"expires":null,"name":"u","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"あ"}true
+TT illegal = REJECT TypeError: Failed to execute 'get' on 'CookieStore': Illegal invocation
+TT maxAge = {"domain":null,"expires":"T5000","name":"m","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT order = micro,set,get {"domain":null,"expires":null,"name":"o","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+TT both = REJECT TypeError: Failed to execute 'set' on 'CookieStore': Cookie expires and maxAge cannot both be specified
+TT delete nameless = __Host-h=1
+TT delete none = REJECT TypeError: Failed to execute 'delete' on 'CookieStore': 1 argument required, but only 0 present.
+TT delete empty dict = REJECT TypeError: Failed to execute 'delete' on 'CookieStore': Failed to read the 'name' property from 'CookieStoreDeleteOptions': Required member is undefined.
+TT end = 1

@@ -271,6 +271,7 @@ static int prelude_navigation_judge(struct vm_realm *realm, struct bind_window *
 static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_activated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_open_picker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_input_files(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -6759,6 +6760,27 @@ prelude_take_activation(
 {
 	UNUSED_PARAMETER(this_value);
 	*result = vm_value_boolean(bind_window_activation_take(bind_window_of(realm), js_argument(args, count, 0) == VM_VALUE_TRUE));
+	return 0;
+}
+
+/* activated(): whether the window has had a user's activation (sticky activation). */
+static int
+prelude_activated(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the window's flag is told. */
+	window = bind_window_of(realm);
+	*result = vm_value_boolean(window->activated);
 	return 0;
 }
 
@@ -15553,6 +15575,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "takeActivation", 1, prelude_take_activation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "takeActivation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "activated", 0, prelude_activated, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "activated", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "openPicker", 1, prelude_open_picker, NULL, &function);
 	if (status == 0)
