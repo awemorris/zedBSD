@@ -2699,13 +2699,28 @@ test_options_words(void)
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	words[0] = "-unique";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
-	words[0] = "-undefined-version";
+	words[0] = "-undefined-versions";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	words[0] = "-unresolved-symbols";
 	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
 	CHECK_U64(diag.error_count, 42);
 	CHECK_U64(options.undefined_names.count, 4);
 	CHECK_STR(options.entry, "third");
+
+	/* --no-undefined-version and --undefined-version toggle the check, with the last one winning. */
+	words[0] = "--no-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 1);
+	words[0] = "--undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 0);
+	words[0] = "-no-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 1);
+	words[0] = "-undefined-version";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), 0);
+	CHECK_U64(options.no_undefined_version, 0);
+	CHECK_U64(options.undefined_names.count, 4);
 
 	/* The messages. */
 	fflush(log);
@@ -2743,7 +2758,7 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-e=x'"));
 	CHECK(contains(text, "unknown linker option `-u=x'"));
 	CHECK(contains(text, "unknown linker option `-unique'"));
-	CHECK(contains(text, "unknown linker option `-undefined-version'"));
+	CHECK(contains(text, "unknown linker option `-undefined-versions'"));
 	CHECK(contains(text, "unknown linker option `-unresolved-symbols'"));
 	lk_options_free(&options);
 	CHECK(options.runpath == NULL);

@@ -131,6 +131,7 @@ struct lk_options {
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
 	int no_undefined;		/* --no-undefined, -z defs: a shared object may not leave a name to the run-time loader that no input defines */
+	int no_undefined_version;	/* --no-undefined-version: an explicit global name in --version-script must be defined; --undefined-version clears it */
 	int fatal_warnings;		/* --fatal-warnings: a warning of the link is an error */
 	int verbose;			/* -v: the caller writes the version line */
 	const char *version_script;	/* --version-script FILE, or NULL */
@@ -171,7 +172,9 @@ void lk_options_free(struct lk_options *options);
  * caller that looks for libraries asks lk_inputs_archives_only.
  * --no-export-dynamic clears export_dynamic; switches that would not change
  * the output are accepted, and so is --hash-style with sysv, gnu or both.
- * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
+ * --no-undefined and -z defs set no_undefined, -z undefs clears it;
+ * --no-undefined-version sets no_undefined_version, --undefined-version clears
+ * it; -O with a
  * number is accepted and changes nothing.  --gc-sections and
  * --no-gc-sections set gc_sections (the last one wins), and
  * --print-gc-sections sets print_gc_sections.  --export-dynamic-symbol-list
@@ -833,7 +836,7 @@ struct lk_version_script {
 int lk_version_load(const char *path, struct lk_version_script *script, struct zc_diag *diag);
 
 /*
- * Sets version_local or version on each defined global or weak symbol of default or protected visibility that a pattern of the script matches, and ctx->versions when the script has named nodes: 0, or -1 after a diagnostic (an exact name is both global and local, or an extern "C++" pattern meets a mangled name).  The script must live as long as the link.
+ * Sets version_local or version on each defined global or weak symbol of default or protected visibility that a pattern of the script matches, and ctx->versions when the script has named nodes: 0, or -1 after a diagnostic (an exact name is both global and local, an extern "C++" pattern meets a mangled name, or --no-undefined-version finds an undefined explicit global name).  The script must live as long as the link.
  */
 int lk_version_apply(struct lk_ctx *ctx, const struct lk_version_script *script);
 

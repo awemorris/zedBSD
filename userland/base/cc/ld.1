@@ -1127,6 +1127,26 @@ the first version in them is the shared object itself, named by
 or else by the output file.
 With an unnamed node it has none of them.
 .TP
+.B \-\-undefined\-version
+.TQ
+.B \-\-no\-undefined\-version
+With
+.BR \-\-no\-undefined\-version ,
+report an error when a non-wildcard name listed under
+.B global:
+in a version script is not defined by any input or linker script.
+Patterns containing
+.BR * ,
+.B ?
+or
+.BR [ ,
+and names under
+.BR local: ,
+are not checked.
+Without either option, or with
+.BR \-\-undefined\-version ,
+undefined names in the script are ignored; the last option given wins.
+.TP
 .BI \-\-icf= mode
 .I mode
 is
