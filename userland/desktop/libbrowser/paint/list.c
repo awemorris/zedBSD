@@ -281,6 +281,33 @@ struct list_part {
 	int clipped;
 };
 
+/*
+ * A video's captions: the most cues placed and lines of one cue, the most code
+ * units one line holds, the letters' size as a share of the video's height,
+ * and the colors of a line's ground and words.
+ */
+#define LIST_CAPTIONS		32U
+#define LIST_CAPTION_LINES	16U
+#define LIST_CAPTION_UNITS	512U
+#define LIST_CAPTION_FONT	0.05f
+#define LIST_CAPTION_GROUND	0xcc000000U
+#define LIST_CAPTION_COLOR	0xffffffffU
+
+/* One line of a caption: the code units of the cue it shows and how wide they are. */
+struct list_caption_line {
+	size_t start;
+	size_t end;
+	layout_unit width;
+};
+
+/* The place a caption's cue took, from the video's top left, which the cues after it keep out of. */
+struct list_caption_place {
+	layout_unit left;
+	layout_unit right;
+	layout_unit top;
+	layout_unit bottom;
+};
+
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
 
@@ -744,7 +771,14 @@ static void list_image(struct list_walk *walk, const struct layout_box *box, lay
 static void list_pdf(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
-static void list_image_shown(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_image_shown(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_captions(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit image_top, layout_unit image_height);
+static int list_caption_top(const struct layout_caption *caption, size_t count, layout_unit step, layout_unit room, double *top);
+static size_t list_caption_wrap(struct list_walk *walk, const struct text_font *font, const struct layout_caption *caption, layout_unit most, struct list_caption_line *lines);
+static size_t list_caption_fit(struct list_walk *walk, const struct text_font *font, const struct layout_caption *caption, size_t start, size_t end, layout_unit most);
+static int list_caption_breaks(const uint16_t *units, size_t at);
+static size_t list_caption_trim(const uint16_t *units, size_t start, size_t end);
+static layout_unit list_caption_width(struct list_walk *walk, const struct text_font *font, const struct layout_caption *caption, size_t start, size_t end);
 static void list_image_overlay(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int pixel, int pixels);
 static void list_control(struct list_walk *walk, const struct layout_box *box);
@@ -13243,11 +13277,17 @@ list_image_fit(
 	const struct css_length *position;
 	int fit;
 
+	/* The content box. */
+	area.x = x;
+	area.y = y;
+	area.width = box->width;
+	area.height = box->height;
+
 	/* Without a picture, or with fill (the default), the image is stretched over the content box. */
 	fit = box->style->object_fit;
 	if (box->image == NULL || fit == CSS_OBJECT_FIT_FILL || box->width <= 0 || box->height <= 0 ||
 	    box->image->width <= 0 || box->image->height <= 0) {
-		list_image_shown(walk, box, x, y, box->width, box->height);
+		list_image_shown(walk, box, &area, x, y, box->width, box->height);
 		return;
 	}
 
@@ -13255,7 +13295,7 @@ list_image_fit(
 	image_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
 	image_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
 	if (image_width <= 0 || image_height <= 0) {
-		list_image_shown(walk, box, x, y, box->width, box->height);
+		list_image_shown(walk, box, &area, x, y, box->width, box->height);
 		return;
 	}
 	scale = (float)box->width / (float)image_width;
@@ -13280,32 +13320,438 @@ list_image_fit(
 	top = list_background_offset(&position[1], box->height - height);
 
 	/* What reaches beyond the content box is clipped. */
-	area.x = x;
-	area.y = y;
-	area.width = box->width;
-	area.height = box->height;
 	if (!clipped && (width > box->width || height > box->height || left < 0 || top < 0 ||
 	    left + width > box->width || top + height > box->height)) {
 		list_clip_rect(walk, &area);
-		list_image_shown(walk, box, x + left, y + top, width, height);
+		list_image_shown(walk, box, &area, x + left, y + top, width, height);
 		list_unclip(walk);
 		return;
 	}
-	list_image_shown(walk, box, x + left, y + top, width, height);
+	list_image_shown(walk, box, &area, x + left, y + top, width, height);
 }
 
-/* Adds a replaced box's image stretched over a rectangle, and what is drawn over its picture. */
+/*
+ * Adds a replaced box's image stretched over a rectangle, and what is drawn
+ * over its picture: a video's captions over its content box, and its controls
+ * over them.
+ */
 static void
 list_image_shown(
 	struct list_walk *walk,
 	const struct layout_box *box,
+	const struct list_area *content,
 	layout_unit x,
 	layout_unit y,
 	layout_unit width,
 	layout_unit height)
 {
 	list_image_item(walk, box, box->image, x, y, width, height);
+	list_captions(walk, box, content, y, height);
 	list_image_overlay(walk, box, x, y, width, height);
+}
+
+/*
+ * Adds a video's captions over its content box: each cue's lines where its
+ * settings put it, moved a line at a time out of the way of the cues before
+ * it, and each line on a ground as wide as its words.  image_top and
+ * image_height are where the picture stands, at whose bottom the controls'
+ * bar is.
+ */
+static void
+list_captions(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct list_area *content,
+	layout_unit image_top,
+	layout_unit image_height)
+{
+	const struct dom_element *element;
+	const struct layout_caption *captions;
+	const struct layout_caption *caption;
+	struct list_caption_line lines[LIST_CAPTION_LINES];
+	struct list_caption_place placed[LIST_CAPTIONS];
+	struct list_caption_place place;
+	struct text_font font;
+	struct text_metrics metrics;
+	layout_unit bottom;
+	layout_unit limit;
+	layout_unit room;
+	layout_unit ground;
+	layout_unit step;
+	layout_unit cue_width;
+	layout_unit cue_height;
+	layout_unit cue_left;
+	layout_unit line_width;
+	layout_unit line_x;
+	layout_unit line_y;
+	double position;
+	double size;
+	double left;
+	double most;
+	double top;
+	float font_px;
+	size_t count;
+	size_t placed_count;
+	size_t line_count;
+	size_t index;
+	size_t line;
+	size_t other;
+	int direction;
+	int reserved;
+	int hit;
+	int error;
+
+	/* Only a <video> of the document has captions. */
+	if (walk->error != 0 || walk->text == NULL || walk->source == NULL || walk->source->caption_lookup == NULL)
+		return;
+	if (content->width <= 0 || content->height <= 0 || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_VIDEO)
+		return;
+	count = walk->source->caption_lookup(walk->source->image_context, element, &captions, &reserved);
+	if (count == 0)
+		return;
+	if (count > LIST_CAPTIONS)
+		count = LIST_CAPTIONS;
+
+	/* The room above the controls' bar. */
+	bottom = content->y + content->height;
+	if (reserved > 0 && box->image != NULL && box->image->height > 0) {
+		limit = image_top + image_height - list_overlay_at(0, image_height, reserved, box->image->height);
+		if (limit < bottom)
+			bottom = limit;
+	}
+	room = bottom - content->y;
+
+	/* The font, a share of the video's height; a line's ground is as tall as it, and a line stands a pixel below the one above. */
+	font_px = layout_to_px(content->height) * LIST_CAPTION_FONT;
+	text_select_font(walk->text, 0, font_px, 400, &font);
+	error = text_font_metrics(walk->text, &font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	ground = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
+	if (ground <= 0)
+		return;
+	step = ground + LAYOUT_UNIT;
+
+	/* The captions keep inside the video. */
+	list_clip_rect(walk, content);
+	placed_count = 0;
+	for (index = 0; index < count; index++) {
+		caption = &captions[index];
+
+		/* The cue's width, narrowed so that it stays in the video, and its left edge (percent). */
+		size = caption->size;
+		if (caption->align == 1) {
+			position = caption->position_auto ? 0.0 : caption->position;
+			most = 100.0 - position;
+		} else if (caption->align == 2) {
+			position = caption->position_auto ? 100.0 : caption->position;
+			most = position;
+		} else {
+			position = caption->position_auto ? 50.0 : caption->position;
+			most = 2.0 * fmin(position, 100.0 - position);
+		}
+		size = fmin(size, most);
+		left = position;
+		if (caption->align == 2)
+			left = position - size;
+		else if (caption->align == 0)
+			left = position - size / 2.0;
+		cue_width = (layout_unit)((double)content->width * size / 100.0);
+		cue_left = (layout_unit)((double)content->width * left / 100.0);
+
+		/* Its lines, and where the settings put them. */
+		line_count = list_caption_wrap(walk, &font, caption, cue_width, lines);
+		if (line_count == 0)
+			continue;
+		cue_height = (layout_unit)line_count * step - LAYOUT_UNIT;
+		if (cue_height > room)
+			continue;
+		direction = list_caption_top(caption, line_count, step, room, &top);
+
+		/* A cue over one placed before moves on a line at a time, and is not shown when there is no room. */
+		place.left = cue_left;
+		place.right = cue_left + cue_width;
+		place.top = (layout_unit)fmin(fmax(top, 0.0), (double)(room - cue_height));
+		hit = 1;
+		while (hit) {
+			place.bottom = place.top + cue_height;
+			hit = 0;
+			for (other = 0; other < placed_count; other++) {
+				if (place.left < placed[other].right && place.right > placed[other].left &&
+				    place.top < placed[other].bottom && place.bottom > placed[other].top)
+					hit = 1;
+			}
+			if (!hit)
+				break;
+			place.top += direction * step;
+			if (place.top < 0 || place.top + cue_height > room)
+				break;
+		}
+		if (hit)
+			continue;
+		placed[placed_count] = place;
+		placed_count++;
+
+		/* Each line's ground and words, on whole pixels, placed in the cue's width as it is aligned. */
+		for (line = 0; line < line_count; line++) {
+			line_width = (lines[line].width + LAYOUT_UNIT - 1) / LAYOUT_UNIT * LAYOUT_UNIT;
+			if (line_width <= 0)
+				continue;
+			line_x = content->x + cue_left;
+			if (caption->align == 2)
+				line_x += cue_width - line_width;
+			else if (caption->align == 0)
+				line_x += (cue_width - line_width) / 2;
+			line_y = content->y + place.top + (layout_unit)line * step;
+			line_x = list_snap_pixel(line_x + LAYOUT_UNIT / 2, 0);
+			line_y = list_snap_pixel(line_y + LAYOUT_UNIT / 2, 0);
+			list_rect(walk, line_x, line_y, line_width, ground, LIST_CAPTION_GROUND);
+			list_text_run(walk, &font, LIST_CAPTION_COLOR, caption->units, caption->length, lines[line].start, lines[line].end,
+			    line_x, line_y + (layout_unit)metrics.ascent * LAYOUT_UNIT, 0);
+		}
+	}
+	list_unclip(walk);
+}
+
+/*
+ * Gives in *top where a cue of count lines goes, from the video's top, in
+ * layout units (not yet kept inside the video), and returns which way it moves
+ * out of the way of another: 1 down, -1 up.  Snapped to lines, a line number
+ * counts lines from the top or, when negative, from the bottom, where the
+ * cue's last line stands there (auto is -1); otherwise it is where the cue's
+ * top stands, in percent of the video's height (auto is the bottom).
+ */
+static int
+list_caption_top(
+	const struct layout_caption *caption,
+	size_t count,
+	layout_unit step,
+	layout_unit room,
+	double *top)
+{
+	double line;
+
+	/* A share of the height. */
+	if (!caption->snap) {
+		*top = (double)room - (double)count * (double)step;
+		if (!caption->line_auto)
+			*top = (double)room * caption->line / 100.0;
+		return 1;
+	}
+
+	/* A line number. */
+	line = -1.0;
+	if (!caption->line_auto)
+		line = floor(caption->line + 0.5);
+	if (line >= 0.0) {
+		*top = line * (double)step;
+		return 1;
+	}
+
+	/* Succeeded: counted from the bottom. */
+	*top = (double)room + line * (double)step - (double)(count - 1U) * (double)step;
+	return -1;
+}
+
+/*
+ * Breaks a cue's words into lines no wider than most: at its line feeds, then
+ * at the places a line may break, then between characters where a word is
+ * wider than the line.  Spaces at a line's ends are left out.  Returns the
+ * count of lines, at most LIST_CAPTION_LINES.
+ */
+static size_t
+list_caption_wrap(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct layout_caption *caption,
+	layout_unit most,
+	struct list_caption_line *lines)
+{
+	size_t length;
+	size_t count;
+	size_t at;
+	size_t end;
+	size_t start;
+	size_t next;
+	int space;
+
+	/* Line feeds at the end make no lines. */
+	length = caption->length;
+	while (length > 0 && caption->units[length - 1U] == '\n')
+		length--;
+
+	/* Each paragraph's lines. */
+	count = 0;
+	at = 0;
+	while (at < length && count < LIST_CAPTION_LINES) {
+		for (end = at; end < length && caption->units[end] != '\n'; end++)
+			continue;
+		start = at;
+		do {
+			while (start < end) {
+				space = text_is_space(caption->units[start]);
+				if (!space)
+					break;
+				start++;
+			}
+			next = list_caption_fit(walk, font, caption, start, end, most);
+			lines[count].start = start;
+			lines[count].end = list_caption_trim(caption->units, start, next);
+			lines[count].width = list_caption_width(walk, font, caption, start, lines[count].end);
+			count++;
+			start = next;
+		} while (start < end && count < LIST_CAPTION_LINES);
+		at = end + 1U;
+	}
+
+	/* Succeeded: the lines are filled. */
+	return count;
+}
+
+/*
+ * Tells where a line that starts at start of a paragraph ending at end stops:
+ * the last place it may break that keeps it no wider than most, or else the
+ * last character that fits (at least one).
+ */
+static size_t
+list_caption_fit(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct layout_caption *caption,
+	size_t start,
+	size_t end,
+	layout_unit most)
+{
+	size_t best;
+	size_t at;
+	size_t trimmed;
+	layout_unit width;
+	int breaks;
+
+	/* The places the line may break, until it is too wide. */
+	best = start;
+	for (at = start + 1U; at <= end && at - start <= LIST_CAPTION_UNITS; at++) {
+		if (at < end) {
+			breaks = list_caption_breaks(caption->units, at);
+			if (!breaks)
+				continue;
+		}
+		trimmed = list_caption_trim(caption->units, start, at);
+		width = list_caption_width(walk, font, caption, start, trimmed);
+		if (width > most)
+			break;
+		best = at;
+	}
+	if (best > start || start >= end)
+		return best;
+
+	/* A word wider than the line breaks between its characters, a surrogate pair kept together. */
+	for (at = start + 1U; at <= end && at - start <= LIST_CAPTION_UNITS; at++) {
+		if (at < end && caption->units[at] >= 0xdc00U && caption->units[at] < 0xe000U)
+			continue;
+		width = list_caption_width(walk, font, caption, start, at);
+		if (width > most && best > start)
+			break;
+		best = at;
+		if (width > most)
+			break;
+	}
+
+	/* Succeeded: the line takes at least one character. */
+	return best;
+}
+
+/* Tells whether a line may break before a code unit of a text (never inside a surrogate pair). */
+static int
+list_caption_breaks(
+	const uint16_t *units,
+	size_t at)
+{
+	uint32_t before;
+	uint32_t after;
+	int space;
+
+	/* Before or after a space. */
+	space = text_is_space(units[at - 1U]) || text_is_space(units[at]);
+	if (space)
+		return 1;
+
+	/* The code points on both sides. */
+	before = units[at - 1U];
+	after = units[at];
+	if (after >= 0xdc00U && after < 0xe000U && before >= 0xd800U && before < 0xdc00U)
+		return 0;
+	if (before >= 0xdc00U && before < 0xe000U && at >= 2U && units[at - 2U] >= 0xd800U && units[at - 2U] < 0xdc00U)
+		before = 0x10000U + (((uint32_t)units[at - 2U] - 0xd800U) << 10) + (before - 0xdc00U);
+	if (after >= 0xd800U && after < 0xdc00U)
+		after = 0x10000U + ((after - 0xd800U) << 10) + ((uint32_t)units[at + 1U] - 0xdc00U);
+
+	/* Succeeded: as the line breaking rules say. */
+	return text_break_between(before, after, 0);
+}
+
+/* Gives a line's end without the spaces before it. */
+static size_t
+list_caption_trim(
+	const uint16_t *units,
+	size_t start,
+	size_t end)
+{
+	int space;
+
+	/* Back over the spaces. */
+	while (end > start) {
+		space = text_is_space(units[end - 1U]);
+		if (!space)
+			break;
+		end--;
+	}
+
+	/* Succeeded: the end. */
+	return end;
+}
+
+/* Tells how wide a range of a cue's words is as list_text_run draws it. */
+static layout_unit
+list_caption_width(
+	struct list_walk *walk,
+	const struct text_font *font,
+	const struct layout_caption *caption,
+	size_t start,
+	size_t end)
+{
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	struct text_glyph glyph;
+	layout_unit pen;
+	int more;
+	int error;
+
+	/* Nothing for no words. */
+	if (walk->error != 0 || end <= start)
+		return 0;
+
+	/* Each glyph's advance. */
+	pen = 0;
+	text_shape_begin(&shape, walk->text, font, caption->units, caption->length, start, end, layout_shape_joins(0, 0));
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		error = text_glyph(walk->text, font, shaped.code_point, 0, &glyph);
+		if (error != 0) {
+			walk->error = error;
+			return pen;
+		}
+		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
+	}
+
+	/* Succeeded: the width. */
+	return pen;
 }
 
 /*

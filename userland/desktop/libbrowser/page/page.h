@@ -3555,6 +3555,7 @@ const struct img_bitmap *page_media_bitmap(const struct page *page, const struct
 /* The poster attribute of a <video> that shows it now (NULL: it shows its media or has none). */
 const struct vm_string *page_media_poster(const struct page *page, const struct dom_element *element);
 size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
+size_t page_media_captions(void *context, const struct dom_element *element, const struct layout_caption **captions, int *reserved);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);
 /* Records a fetch the page's own document made in its window's resource timeline (network.c). */
@@ -3594,6 +3595,8 @@ void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
 int page_media_text(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+/* The window's call for the cues a video shows (bind_host.media_captions). */
+int page_media_captions_host(void *context, struct dom_element *element, const struct bind_caption *captions, size_t count);
 /* The MediaSource stores of the page's media elements (bind_host.mse; media-mse.c). */
 extern const struct bind_mse_calls page_mse_calls;
 /* The cookies of an http or https fetch go to and come from a jar (page_cookies; NULL for none). */
