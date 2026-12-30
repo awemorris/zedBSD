@@ -146,6 +146,11 @@ static struct terminal_display *run_display;
  */
 static struct terminal_touch run_touch;
 
+/* A long press's finger has not left the cell it held, and that cell. */
+static int run_hold_still;
+static unsigned run_hold_column;
+static unsigned long run_hold_line;
+
 /* In how many milliseconds the fingers want the next round (-1: none). */
 static int run_touch_due = -1;
 
@@ -3569,9 +3574,28 @@ run_touch_round(void)
 				kind_count = 3U;
 			}
 
+			/* A lift that has not moved from here opens the context menu. */
+			run_hold_still = 1;
+			run_hold_column = column;
+			run_hold_line = line;
+
 			/* Records which held selection supplied the pointer press. */
 			printf("ZTERM TOUCH hold on-selection=%d\n", inside);
 			fflush(stdout);
+		}
+
+		/* A finger that left the held cell drags. */
+		run_cell(made.x, made.y, &column, &line);
+		if (column != run_hold_column || line != run_hold_line)
+			run_hold_still = 0;
+
+		/* The still finger's lift opens the context menu, and what is selected stays. */
+		if (made.kind == TERMINAL_TOUCH_RELEASE && run_hold_still) {
+			run_hold_still = 0;
+			if (run_drag_armed)
+				kind_count = 0U;
+			run_drag_armed = 0;
+			terminal_menu_context(&run_window, made.x, made.y);
 		}
 
 		/* Each, queued (a full queue drops it). */

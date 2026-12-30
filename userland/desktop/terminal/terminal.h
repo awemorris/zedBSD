@@ -1064,6 +1064,7 @@ int terminal_menu_open(struct terminal_window *window, const struct terminal_men
 void terminal_menu_refresh(struct terminal_window *window, const struct terminal_menu_state *state);
 uint32_t terminal_menu_take(struct terminal_window *window);
 void terminal_menu_chosen(struct terminal_window *window, const struct kl_window_event *event);
+void terminal_menu_context(struct terminal_window *window, int x, int y);
 void terminal_menu_close(struct terminal_window *window);
 void terminal_menu_language(struct terminal_window *window);
 
