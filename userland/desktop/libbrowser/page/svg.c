@@ -891,6 +891,7 @@ static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element
 static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity, int blend);
 static void svg_blend_pixel(float *pixel, const float *source, float cover, int blend);
 static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
+static int svg_cpu_ready(struct svg_canvas *canvas);
 static void svg_cpu_drop(struct svg_canvas *layer);
 static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static void svg_cpu_row(void *context, int row, int left, int right, const float *coverage);
@@ -8574,7 +8575,14 @@ svg_cpu_fill(
 	const struct svg_source *source)
 {
 	struct svg_row_context context;
+	int error;
 
+	/* The first shape on a layer makes its pixels. */
+	error = svg_cpu_ready(canvas);
+	if (error != 0)
+		return error;
+
+	/* The rows the shape touches. */
 	context.canvas = canvas;
 	context.color = color;
 	context.alpha = alpha;
@@ -11695,6 +11703,15 @@ svg_filter_layer(
 	if (image.pixels == NULL && filled)
 		return 0;
 
+	/* A filter may paint where nothing was drawn. */
+	if (image.pixels != NULL) {
+		error = svg_cpu_ready(layer);
+		if (error != 0) {
+			svg_filter_image_free(&image);
+			return error;
+		}
+	}
+
 	/* What was drawn goes, and the filtered picture takes its place. */
 	for (row = layer->top; row < layer->bottom && layer->left < layer->right; row++)
 		memset(&layer->pixels[((size_t)row * (size_t)layer->width + (size_t)layer->left) * 4U], 0,
@@ -12883,12 +12900,16 @@ page_svg_clip_cover(
 	return error;
 }
 
-/* The CPU sink's apart: allocates a transparent canvas of the size of another. */
+/*
+ * The CPU sink's apart: a transparent canvas of the size of another.  Its pixels are made when it is first drawn on
+ * (svg_cpu_ready): a layer that only holds other layers has none while they are drawn.
+ */
 static int
 svg_cpu_apart(
 	struct svg_canvas *canvas,
 	const struct svg_canvas *model)
 {
+	/* The model's size and where it draws, with nothing drawn. */
 	canvas->width = model->width;
 	canvas->height = model->height;
 	canvas->run = model->run;
@@ -12899,19 +12920,42 @@ svg_cpu_apart(
 	canvas->bottom = 0;
 	canvas->left = model->width;
 	canvas->right = 0;
+	canvas->pixels = NULL;
+	canvas->coverage = NULL;
+
+	/* Succeeded: the canvas is empty. */
+	return 0;
+}
+
+/* Makes the transparent pixels and the coverage row of a canvas that has none, from a layer let go when there is one. */
+static int
+svg_cpu_ready(
+	struct svg_canvas *canvas)
+{
+	/* The canvas was drawn on before. */
+	if (canvas->pixels != NULL)
+		return 0;
+
+	/* The pixels of a layer let go, which are all of the picture's size and cleared. */
 	if (canvas->run->spare_count > 0) {
 		canvas->run->spare_count--;
 		canvas->pixels = canvas->run->spare_pixels[canvas->run->spare_count];
 		canvas->coverage = canvas->run->spare_coverage[canvas->run->spare_count];
 		return 0;
 	}
-	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
-	canvas->coverage = calloc((size_t)model->width + 2U, sizeof(float));
+
+	/* Or new ones. */
+	canvas->pixels = calloc((size_t)canvas->width * (size_t)canvas->height * 4U, sizeof(float));
+	canvas->coverage = calloc((size_t)canvas->width + 2U, sizeof(float));
 	if (canvas->pixels == NULL || canvas->coverage == NULL) {
 		free(canvas->pixels);
 		free(canvas->coverage);
+		canvas->pixels = NULL;
+		canvas->coverage = NULL;
 		return ENOMEM;
 	}
+
+	/* Succeeded: the canvas can be drawn on. */
 	return 0;
 }
 
@@ -13602,6 +13646,10 @@ page_svg_cover(
 	error = svg_cpu_apart(&shapes, &whole);
 	if (error == 0)
 		apart = 1;
+
+	/* Its pixels are read for the bitmap even when no shape is drawn. */
+	if (error == 0)
+		error = svg_cpu_ready(&shapes);
 	if (error == 0) {
 		run.front = 1;
 		error = svg_walk(&shapes, &svg->node, &matrix, &style, 0);
@@ -15342,6 +15390,7 @@ svg_cpu_join(
 	int bottom;
 	int row;
 	int column;
+	int error;
 
 	/* The rows and columns both have. */
 	left = layer->left;
@@ -15360,6 +15409,11 @@ svg_cpu_join(
 	}
 	if (top >= bottom || left >= right)
 		return 0;
+
+	/* The canvas may be a layer nothing was drawn on yet. */
+	error = svg_cpu_ready(canvas);
+	if (error != 0)
+		return error;
 	if (top < canvas->top)
 		canvas->top = top;
 	if (bottom > canvas->bottom)
