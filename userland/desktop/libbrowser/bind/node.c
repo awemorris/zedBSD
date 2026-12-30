@@ -1237,8 +1237,14 @@ bind_element_by_id(
 	struct vm_cell *id_root;
 	int status;
 
-	/* The id and the attribute's name. */
-	status = bind_to_string(realm, js_argument(args, count, 0), &id);
+	/* The id, which is required, and the attribute's name. */
+	if (count == 0) {
+		status = vm_throw_type_error(realm, root->type == DOM_DOCUMENT ?
+		    "Failed to execute 'getElementById' on 'Document': 1 argument required, but only 0 present." :
+		    "Failed to execute 'getElementById' on 'DocumentFragment': 1 argument required, but only 0 present.");
+		return status;
+	}
+	status = bind_to_string(realm, args[0], &id);
 	if (status != 0)
 		return status;
 	id_root = &id->cell;
