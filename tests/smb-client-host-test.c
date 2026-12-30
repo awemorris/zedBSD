@@ -1654,8 +1654,10 @@ test_replay(void)
 		{ "token too long", 1U, 70U, 2U, 0xffffU },
 		{ "no token", 1U, 70U, 2U, 0U },
 		{ "no session", 1U, 40U, 8U, 0U },
+		{ "success without a second round", 1U, 8U, 4U, 0U },
 
 		/* The last answer. */
+		{ "a third round", 2U, 8U, 4U, SMB_STATUS_MORE_PROCESSING_REQUIRED },
 		{ "last token past the end", 2U, 68U, 2U, 0xfff0U },
 		{ "last token too long", 2U, 70U, 2U, 0xffffU },
 		{ "another session", 2U, 40U, 8U, 1U },
