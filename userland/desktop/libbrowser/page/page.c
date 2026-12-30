@@ -6371,7 +6371,7 @@ page_animations_name(
 			continue;
 		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
-		    css_motions_clock_serial(scope->motions, element, index));
+		    css_motions_clock_serial(scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, index));
 		sent = 1;
 	}
 	if (sent)
@@ -7523,7 +7523,7 @@ page_transition_report(
 		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
 		if (changed && shown && entry->motion >= 0 && pass->scope->motions != NULL &&
-		    !css_motions_channel_runs(pass->scope->motions, element, entry->motion))
+		    !css_motions_channel_runs(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion))
 			record->born = pass->number;
 
 		/*
@@ -7532,7 +7532,7 @@ page_transition_report(
 		 * transition from that style, and its events start as the change's would.
 		 */
 		started = (added || record->pass + 1U != pass->number) && entry->motion >= 0 && !moving &&
-		    css_motions_channel_runs(pass->scope->motions, element, entry->motion);
+		    css_motions_channel_runs(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
@@ -7544,10 +7544,10 @@ page_transition_report(
 			continue;
 
 		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
-		shorten = css_motions_channel_shorten(pass->scope->motions, element, entry->motion);
+		shorten = css_motions_channel_shorten(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion);
 		status = bind_transition_start(pass->scope->window, element, entry->name, entry->property,
 		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten,
-		    css_motions_channel_serial(pass->scope->motions, element, entry->motion));
+		    css_motions_channel_serial(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion));
 		if (status != 0)
 			break;
 	}
