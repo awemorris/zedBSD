@@ -1062,6 +1062,9 @@ enum fm_request {
 #define FM_DRAG_FAVORITES	4U
 #define FM_DRAG_REORDER		5U
 
+/* The side of the picture the compositor shows of the dragged items (fm_drag_picture), in units. */
+#define FM_DRAG_PICTURE		80
+
 /* The kinds of a context menu's row. */
 #define FM_ROW_ITEM		0U
 #define FM_ROW_LINE		1U
@@ -2014,6 +2017,7 @@ int fm_drag_motion(struct fm_app *app, int x, int y);
 int fm_drag_release(struct fm_app *app);
 void fm_drag_cancel(struct fm_app *app);
 void fm_drag_draw(struct fm_app *app, struct kl_canvas *canvas);
+int fm_drag_picture(struct fm_app *app, uint32_t *pixels);
 void fm_drop_event(struct fm_app *app, const struct fm_event *event);
 int fm_drag_tick(struct fm_app *app, uint64_t now);
 
