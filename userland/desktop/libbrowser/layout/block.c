@@ -240,9 +240,12 @@ layout_block_beside(
 	layout_unit legend_avail;
 	layout_unit ratio_height;
 	layout_unit ratio_least;
+	layout_unit ratio_inside;
 	layout_unit fill_height;
+	layout_unit bound;
 	int ratio_floor;
 	int ratio_flow;
+	int ratio_shares;
 	size_t floats_before;
 	int own_context;
 	int intrinsic;
@@ -469,8 +472,6 @@ layout_block_beside(
 	 */
 	table = box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE;
 	if (height_definite) {
-		layout_unit bound;
-
 		bound = -1;
 		if (box->style->max_height.unit == CSS_UNIT_PX)
 			bound = layout_from_px(box->style->max_height.value);
@@ -493,6 +494,22 @@ layout_block_beside(
 		if (height < 0)
 			height = 0;
 		specified_height = height;
+	}
+
+	/* What the ratio gives the inside of a box that may grow past it (-1: nothing), within a definite maximum. */
+	ratio_inside = -1;
+	ratio_shares = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
+	if (ratio_floor) {
+		ratio_inside = ratio_height;
+		if (box->style->max_height.unit == CSS_UNIT_PX ||
+		    (css_length_relative(&box->style->max_height) && tree->containing_height_definite)) {
+			bound = block_resolve(&box->style->max_height, tree->containing_height) - sizing;
+			if (bound < 0)
+				bound = 0;
+			if (ratio_inside > bound)
+				ratio_inside = bound;
+		}
 	}
 
 	/*
@@ -547,9 +564,14 @@ layout_block_beside(
 	} else if (passes) {
 		tree->containing_height = saved_containing_height;
 		tree->containing_height_definite = saved_height_definite;
+	} else if (ratio_inside >= 0 && !ratio_shares) {
+		/* The height the ratio gives is definite for the percentages inside, though a taller content makes the box taller. */
+		tree->containing_height = ratio_inside;
+		tree->containing_height_definite = 1;
 	} else {
+		/* The height a flex container gives an item is no definite one, unless the item's own ratio makes it. */
 		tree->containing_height = specified_height;
-		tree->containing_height_definite = height_definite && !box->height_indefinite;
+		tree->containing_height_definite = height_definite && (!box->height_indefinite || box->style->aspect_ratio > 0.0f);
 	}
 
 	/* Descendants see a resolved percentage or stretch height as pixels, or an indefinite one as auto (a table's rows see it within its limits). */
@@ -654,6 +676,24 @@ layout_block_beside(
 	/* The content; a formatting context of its own holds its floats too. */
 	if (error == 0)
 		error = block_content(tree, box, containing_width);
+
+	/*
+	 * A flex or a grid container shares out the height its ratio gives as a
+	 * height of its own, once its content turns out to be no taller.
+	 */
+	if (error == 0 && ratio_shares && ratio_inside > box->height) {
+		if (written == NULL)
+			written = layout_style_w(tree, box);
+		error = ENOMEM;
+		if (written != NULL) {
+			written->height.unit = CSS_UNIT_PX;
+			written->height.value = layout_to_px(ratio_inside + sizing);
+			written->height.offset = 0;
+			tree->containing_height = ratio_inside;
+			tree->containing_height_definite = 1;
+			error = block_content(tree, box, containing_width);
+		}
+	}
 	if (legend != NULL)
 		legend->out_of_flow = 0;
 
