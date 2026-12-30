@@ -843,3 +843,28 @@ t(E(function(){var n=0;class P{constructor(f){if(f)f();n++}}try{class Q extends 
 = Q,7
 = m
 = ReferenceError2
+@@ this-arrow-before-super
+<script>function E(f){try{return f()}catch(e){return e.name}}
+class P{constructor(){this.k=1}}
+t(E(function(){class Q extends P{constructor(){var f=()=>this;f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>{this.z=1};f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>super.toString;f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){(()=>()=>this)()();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>eval('this');f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(a=(()=>this)()){super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>{this;super()};f()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>this;return {f}}}new Q().f();return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>eval('1+1');var v=f();super();this.v=v}}return new Q().v}));
+t(E(function(){class Q extends P{constructor(a=()=>this){var c=0;try{a()}catch(e){c=1}super();this.a=a;this.c=c}}var q=new Q;return [q.a()===q,q.c,q.k].join()}));
+t(E(function(){class Q extends P{f=()=>this;static s=(()=>this)();}var q=new Q;return [q.f()===q,Q.s===Q].join()}));</script>
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= 2
+= true,1,1
+= true,true

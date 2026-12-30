@@ -42,6 +42,14 @@ struct expr_reference {
  */
 static const uint16_t expr_no_name[1] = { 0 };
 
+/*
+ * The word this, which the error of reading a this that is not bound yet
+ * names instead of the hidden binding.  A constant for the life of the
+ * program.
+ */
+#define EXPR_THIS_WORD_LENGTH	4U
+static const uint16_t expr_this_word[EXPR_THIS_WORD_LENGTH] = { 't', 'h', 'i', 's' };
+
 static void expr_bigint(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static const uint16_t *expr_bigint_key(struct js_function_compiler *fc, const struct js_node *key, size_t *length);
 static vm_value expr_bigint_value(struct vm_heap *heap, const char *digits, size_t count, int radix, int *error);
@@ -85,6 +93,7 @@ static struct js_node *expr_unwrap(struct js_node *node);
 static void expr_template(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_this(struct js_function_compiler *fc, uint32_t target);
 static void expr_raw_this(struct js_function_compiler *fc, uint32_t target);
+static void expr_put_raw_this(struct js_function_compiler *fc, uint32_t source);
 static int expr_binds_super(const struct js_function_compiler *fc);
 static void expr_home(struct js_function_compiler *fc, const struct js_node *node, uint32_t target);
 static void expr_super_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -349,10 +358,15 @@ expr_load_binding_plain(
 		js_emit2(fc, VM_OP_MOV, target, binding->location);
 	}
 
-	/* A let or const cannot be read before its declaration runs, nor another function's late parameter before its turn. */
+	/* A let or const cannot be read before its declaration runs, nor another function's late parameter or this before its turn. */
 	late = js_scope_binding_late(fc, binding, name, length);
 	if (binding->kind == JS_BINDING_LET || binding->kind == JS_BINDING_CONST || late) {
-		key = js_constant_key(fc, name, length);
+		/* The error names what the script wrote, not the hidden binding. */
+		if (binding->kind == JS_BINDING_THIS) {
+			key = js_constant_key(fc, expr_this_word, EXPR_THIS_WORD_LENGTH);
+		} else {
+			key = js_constant_key(fc, name, length);
+		}
 		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
 	}
 }
@@ -1119,6 +1133,24 @@ expr_raw_this(
 		js_emit2(fc, VM_OP_MOV, target, binding->location);
 }
 
+/* Writes the hidden this, whatever it holds (the caller saw to it that it may be bound now). */
+static void
+expr_put_raw_this(
+	struct js_function_compiler *fc,
+	uint32_t source)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The binding, which the scope pass declared where super(...) is called. */
+	binding = js_scope_resolve(fc, js_this_name, JS_THIS_NAME_LENGTH, &hops);
+	if (binding->in_env) {
+		js_emit4(fc, VM_OP_PUT_ENV, fc->env_register, hops, binding->location, source);
+	} else {
+		js_emit2(fc, VM_OP_MOV, binding->location, source);
+	}
+}
+
 /* Tells whether a function is a constructor whose arrow functions call super(...), which bind its this for it. */
 static int
 expr_binds_super(
@@ -1254,7 +1286,7 @@ expr_super_call_shared(
 	so_far = js_temp(fc);
 	expr_raw_this(fc, so_far);
 	js_emit1(fc, VM_OP_CHECK_UNBOUND, so_far);
-	js_store_binding(fc, node, js_this_name, JS_THIS_NAME_LENGTH, target);
+	expr_put_raw_this(fc, target);
 
 	/* The instance fields, when the class has some, on the object just made. */
 	fields = js_temp(fc);
@@ -3733,11 +3765,11 @@ expr_direct_eval(
 		js_emit2(fc, VM_OP_MOV, source, first);
 	}
 
-	/* An arrow function passes the this of the function around it; any other's is the frame's. */
+	/* An arrow function passes the this of the function around it, bound or not (the code checks it); any other's is the frame's. */
 	eval_this = target;
 	if (!fc->info->program && (fc->info->node->flags & JS_FLAG_ARROW) != 0U) {
 		eval_this = js_temp(fc);
-		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, eval_this);
+		expr_raw_this(fc, eval_this);
 	}
 
 	/* The direct eval, which reads the frame's this: a constructor's arrow functions may have bound it. */
