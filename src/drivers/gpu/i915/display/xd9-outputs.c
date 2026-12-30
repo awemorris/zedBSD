@@ -298,7 +298,7 @@ i915_xd9_outputs_log_regs(
 		cfgcr2 = drv_i915_xd_io_read(io, I915_XD9_DPLL3_CFGCR1 + 4U);
 	}
 
-	kern_logf("i915: xd9-regs: DDI=%c pipe=%c DPLL%u ctrl1=0x%08x ctrl2=0x%08x ctl=0x%08x cfg1=0x%08x cfg2=0x%08x st=0x%08x pw1=0x%08x pw2=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-regs: DDI=%c pipe=%c DPLL%u ctrl1=0x%08x ctrl2=0x%08x ctl=0x%08x cfg1=0x%08x cfg2=0x%08x st=0x%08x pw1=0x%08x pw2=0x%08x\n",
 	    'A' + (int)ddi,
 	    'A' + (int)pipe,
 	    dpll,
@@ -311,7 +311,7 @@ i915_xd9_outputs_log_regs(
 	    drv_i915_xd_io_read(io, I915_XD9_PWR_WELL_CTL1_REG),
 	    drv_i915_xd_io_read(io, I915_XD9_PWR_WELL_CTL2));
 
-	kern_logf("i915: xd9-regs: ddi_buf=0x%08x dp_tp_ctl=0x%08x dp_tp_st=0x%08x tddi=0x%08x tconf=0x%08x psrc=0x%08x plane=0x%08x buf_pan=0x%08x buf_ext=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-regs: ddi_buf=0x%08x dp_tp_ctl=0x%08x dp_tp_st=0x%08x tddi=0x%08x tconf=0x%08x psrc=0x%08x plane=0x%08x buf_pan=0x%08x buf_ext=0x%08x\n",
 	    drv_i915_xd_io_read(io, I915_XD9_DDI_BUF_CTL(ddi)),
 	    drv_i915_xd_io_read(io, I915_XD9_DP_TP_CTL(ddi)),
 	    drv_i915_xd_io_read(io, I915_XD9_DP_TP_STATUS(ddi)),
@@ -363,7 +363,7 @@ drv_i915_xd9_outputs_poll(
 	/* Checks FIFO underruns on active pipes and optionally logs SDEISR. */
 	i915_xd9_outputs_check_underrun(outputs);
 	if (outputs->debug)
-		kern_logf("i915: xd9-poll: SDEISR=0x%08x\n", drv_i915_xd_io_read(outputs->io, I915_XD9_SDEISR_REG));
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-poll: SDEISR=0x%08x\n", drv_i915_xd_io_read(outputs->io, I915_XD9_SDEISR_REG));
 
 	/* The live state of the DDIs the board has. */
 	connected = drv_i915_xd9_hpd_connected(outputs->io) & outputs->present;
@@ -451,7 +451,7 @@ drv_i915_xd9_outputs_light(
 	if (error == 0) {
 		output->lit = 1;
 		i915_xd9_outputs_check_underrun(outputs);
-		kern_logf("i915: xd9-outputs: DDI %c lit on pipe %c, DPLL%u, %ux%u at %u kHz\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: DDI %c lit on pipe %c, DPLL%u, %ux%u at %u kHz\n",
 		    'A' + (int)output->ddi,
 		    'A' + (int)output->out.pipe,
 		    output->out.dpll,
@@ -505,7 +505,7 @@ drv_i915_xd9_outputs_darken(
 	drv_i915_xd9_wm_arm_pipes(outputs->io, plans, I915_XD9_PIPES, 0, pipe);
 
 	/* Succeeded: the output is dark. */
-	kern_logf("i915: xd9-outputs: DDI %c dark\n", 'A' + (int)output->ddi);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: DDI %c dark\n", 'A' + (int)output->ddi);
 }
 
 /*
@@ -563,7 +563,7 @@ drv_i915_xd9_outputs_panel_cursor(
 
 	/* Succeeded: the panel's pipe moves to the plan at its next vertical blank. */
 	drv_i915_xd9_wm_arm_pipe(outputs->io, pipe, plan);
-	kern_logf("i915: xd9-outputs: pipe %c moved to the plan with its cursor plane\n", 'A' + (int)pipe);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: pipe %c moved to the plan with its cursor plane\n", 'A' + (int)pipe);
 	return 0;
 }
 
@@ -716,7 +716,7 @@ i915_xd9_outputs_probe(
 	/* Its EDID, and the mode. */
 	i915_xd9_outputs_edid(outputs, output);
 	i915_xd9_outputs_mode(outputs, output);
-	kern_logf("i915: xd9-outputs: DDI %c: %s sink, EDID %u bytes, %ux%u at %u kHz\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: DDI %c: %s sink, EDID %u bytes, %ux%u at %u kHz\n",
 	    'A' + (int)ddi,
 	    (output->kind == I915_XD9_OUTPUT_DP) ? "DP" : "HDMI",
 	    output->edid_bytes,
@@ -1034,7 +1034,7 @@ i915_xd9_outputs_log_firmware(
 	}
 
 	/* Succeeded: the firmware's values in the log. */
-	kern_logf("i915: xd9-outputs: pipe %c firmware: PLANE_BUF_CFG=0x%08x CUR_BUF_CFG=0x%08x PLANE_WM=%08x %08x %08x %08x %08x %08x %08x %08x CUR_WM=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: pipe %c firmware: PLANE_BUF_CFG=0x%08x CUR_BUF_CFG=0x%08x PLANE_WM=%08x %08x %08x %08x %08x %08x %08x %08x CUR_WM=%08x %08x %08x %08x %08x %08x %08x %08x\n",
 	    'A' + (int)pipe,
 	    plane_part,
 	    cursor_part,
@@ -1049,7 +1049,7 @@ i915_xd9_outputs_log_plan(
 	const struct i915_xd9_pipe_plan *plan)
 {
 	/* The pipe's share and the two parts, end excluded. */
-	kern_logf("i915: xd9-outputs: pipe %c plan: share %u-%u, plane blocks %u-%u, cursor blocks %u-%u (end excluded)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: pipe %c plan: share %u-%u, plane blocks %u-%u, cursor blocks %u-%u (end excluded)\n",
 	    'A' + (int)pipe,
 	    (unsigned)plan->pipe_ddb.start,
 	    (unsigned)plan->pipe_ddb.end,
@@ -1081,7 +1081,7 @@ i915_xd9_outputs_log_levels(
 	}
 
 	/* Succeeded: the levels, blocks/lines each. */
-	kern_logf("i915: xd9-outputs: pipe %c plan %s WM: %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-outputs: pipe %c plan %s WM: %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u %c%u/%u\n",
 	    'A' + (int)pipe,
 	    which,
 	    on[0], (unsigned)levels[0].blocks, (unsigned)levels[0].lines,
