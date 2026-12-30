@@ -140,32 +140,34 @@ msg	the partition table may have been partly written	パーティションテー
 # userland/desktop/locale/installer.keys:79
 msg	the partition table is not the planned one	パーティションテーブルが予定と違います
 # userland/desktop/locale/installer.keys:80
-msg	Operation canceled	中止しました
+msg	another program is using the disk	ほかのプログラムがこのディスクを使っています
 # userland/desktop/locale/installer.keys:81
-msg	Input/output error	ディスクの読み書きに失敗しました（入出力エラー）
+msg	Operation canceled	中止しました
 # userland/desktop/locale/installer.keys:82
-msg	No space left on device	ディスクの空き容量が足りません
+msg	Input/output error	ディスクの読み書きに失敗しました（入出力エラー）
 # userland/desktop/locale/installer.keys:83
-msg	Cannot allocate memory	メモリが足りません
+msg	No space left on device	ディスクの空き容量が足りません
 # userland/desktop/locale/installer.keys:84
-msg	Device or resource busy	ディスクが使用中です
+msg	Cannot allocate memory	メモリが足りません
 # userland/desktop/locale/installer.keys:85
-msg	Read-only file system	書き込みのできないファイルシステムです
+msg	Device or resource busy	ディスクが使用中です
 # userland/desktop/locale/installer.keys:86
-msg	Permission denied	アクセスが拒否されました
+msg	Read-only file system	書き込みのできないファイルシステムです
 # userland/desktop/locale/installer.keys:87
-msg	No such file or directory	ファイルまたはフォルダが見つかりません
+msg	Permission denied	アクセスが拒否されました
 # userland/desktop/locale/installer.keys:88
-msg	No such device	デバイスが見つかりません
+msg	No such file or directory	ファイルまたはフォルダが見つかりません
 # userland/desktop/locale/installer.keys:89
-msg	Invalid argument	指定が正しくありません
+msg	No such device	デバイスが見つかりません
 # userland/desktop/locale/installer.keys:90
-msg	Stale file handle	情報が古くなっています（ディスクが変化しました）
+msg	Invalid argument	指定が正しくありません
 # userland/desktop/locale/installer.keys:91
-msg	Operation not supported	この操作には対応していません
+msg	Stale file handle	情報が古くなっています（ディスクが変化しました）
 # userland/desktop/locale/installer.keys:92
+msg	Operation not supported	この操作には対応していません
+# userland/desktop/locale/installer.keys:93
 msg	File exists	ファイルが既にあります
-# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1189
+# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1197
 msg	The installer's helper did not answer.	インストーラの補助プログラムが応答しませんでした。
 # userland/desktop/installer/flow.c:191
 msg	The installer's helper ended.	インストーラの補助プログラムが終了しました。
@@ -187,7 +189,7 @@ msg	Choose a release.	リリースを選んでください。
 msg	Downloading the system...	システムをダウンロードしています...
 # userland/desktop/installer/flow.c:236
 msg	Choose a disk.	ディスクを選んでください。
-# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:521
+# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:522
 msg	The disk is gone.	ディスクが見つかりません。
 # userland/desktop/installer/flow.c:247
 msg	Choose how to use the disk.	ディスクの使い方を選んでください。
@@ -201,41 +203,41 @@ msg	Agree that everything on the disk is erased.	ディスクの内容がすべ�
 msg	Agree that the partitions listed are deleted.	表示されたパーティションの削除に同意してください。
 # userland/desktop/installer/flow.c:291
 msg	Waiting for the installer's helper...	インストーラの補助プログラムを待っています…
-# userland/desktop/installer/flow.c:531
+# userland/desktop/installer/flow.c:539
 msg	The disk's partition table has no room for three more partitions. Delete a partition.	パーティションテーブルにあと 3 つ追加する余地がありません。パーティションを削除してください。
-# userland/desktop/installer/flow.c:538
+# userland/desktop/installer/flow.c:546
 msg	Choose a free space.	空き領域を選んでください。
-# userland/desktop/installer/flow.c:545
+# userland/desktop/installer/flow.c:553
 msg	Enter a size, such as 100 GiB.	100 GiB のように大きさを入力してください。
-# userland/desktop/installer/flow.c:552
-msg	The size does not fit in the free space chosen.	その大きさは、選んだ空き領域に入りません。
 # userland/desktop/installer/flow.c:560
+msg	The size does not fit in the free space chosen.	その大きさは、選んだ空き領域に入りません。
+# userland/desktop/installer/flow.c:568
 msg	At least {1} is needed. Choose a larger size, or delete a partition.	{1} 以上必要です。サイズを大きくするか、パーティションを削除してください。
-# userland/desktop/installer/flow.c:898
+# userland/desktop/installer/flow.c:906
 msg	The computer could not be restarted.	コンピュータを再起動できませんでした。
-# userland/desktop/installer/flow.c:930
+# userland/desktop/installer/flow.c:938
 msg	The user name starts with a small letter; then small letters, digits, - and _.	ユーザー名は英小文字で始め、英小文字・数字・-・_ を使います。
-# userland/desktop/installer/flow.c:937
+# userland/desktop/installer/flow.c:945
 msg	That user name is the system's own.	そのユーザー名はシステムが使っています。
-# userland/desktop/installer/flow.c:944
+# userland/desktop/installer/flow.c:952
 msg	The full name cannot hold a colon or control characters.	フルネームにはコロンや制御文字を使えません。
-# userland/desktop/installer/flow.c:951
+# userland/desktop/installer/flow.c:959
 msg	Type a password for the user.	ユーザーのパスワードを入力してください。
-# userland/desktop/installer/flow.c:958
+# userland/desktop/installer/flow.c:966
 msg	The user's two passwords differ.	ユーザーのパスワードが一致しません。
-# userland/desktop/installer/flow.c:965
+# userland/desktop/installer/flow.c:973
 msg	Type a password for root.	root のパスワードを入力してください。
-# userland/desktop/installer/flow.c:972
+# userland/desktop/installer/flow.c:980
 msg	Root's two passwords differ.	root のパスワードが一致しません。
-# userland/desktop/installer/flow.c:979
+# userland/desktop/installer/flow.c:987
 msg	The computer's name takes small letters, digits and -, up to 63.	コンピュータ名は英小文字・数字・- で 63 文字までです。
-# userland/desktop/installer/flow.c:1003, userland/desktop/installer/flow.c:1027, userland/desktop/installer/flow.c:1113
+# userland/desktop/installer/flow.c:1011, userland/desktop/installer/flow.c:1035, userland/desktop/installer/flow.c:1121
 msg	The installer's helper could not be started.	インストーラの補助プログラムを起動できませんでした。
-# userland/desktop/installer/flow.c:1202
+# userland/desktop/installer/flow.c:1210
 msg	The downloaded system's list of what it holds cannot be read.	ダウンロードしたシステムの内容の一覧を読めません。
-# userland/desktop/installer/flow.c:1746, userland/desktop/installer/screens.c:2059
+# userland/desktop/installer/flow.c:1754, userland/desktop/installer/screens.c:2059
 msg	Deleted:	削除:
-# userland/desktop/installer/flow.c:1751
+# userland/desktop/installer/flow.c:1759
 msg	Three partitions were made in the free space.	空き領域に 3 つのパーティションを作成しました。
 # userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	インストーラ

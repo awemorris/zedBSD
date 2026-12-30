@@ -140,32 +140,34 @@ msg	the partition table may have been partly written	es posible que la tabla de 
 # userland/desktop/locale/installer.keys:79
 msg	the partition table is not the planned one	la tabla de particiones no es la prevista
 # userland/desktop/locale/installer.keys:80
-msg	Operation canceled	Operación cancelada
+msg	another program is using the disk	otro programa está usando el disco
 # userland/desktop/locale/installer.keys:81
-msg	Input/output error	Error de entrada/salida
+msg	Operation canceled	Operación cancelada
 # userland/desktop/locale/installer.keys:82
-msg	No space left on device	No queda espacio en el disco
+msg	Input/output error	Error de entrada/salida
 # userland/desktop/locale/installer.keys:83
-msg	Cannot allocate memory	Memoria insuficiente
+msg	No space left on device	No queda espacio en el disco
 # userland/desktop/locale/installer.keys:84
-msg	Device or resource busy	Dispositivo o recurso ocupado
+msg	Cannot allocate memory	Memoria insuficiente
 # userland/desktop/locale/installer.keys:85
-msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Device or resource busy	Dispositivo o recurso ocupado
 # userland/desktop/locale/installer.keys:86
-msg	Permission denied	Permiso denegado
+msg	Read-only file system	Sistema de archivos de solo lectura
 # userland/desktop/locale/installer.keys:87
-msg	No such file or directory	No existe el archivo o la carpeta
+msg	Permission denied	Permiso denegado
 # userland/desktop/locale/installer.keys:88
-msg	No such device	No existe el dispositivo
+msg	No such file or directory	No existe el archivo o la carpeta
 # userland/desktop/locale/installer.keys:89
-msg	Invalid argument	Argumento no válido
+msg	No such device	No existe el dispositivo
 # userland/desktop/locale/installer.keys:90
-msg	Stale file handle	Referencia obsoleta (el disco ha cambiado)
+msg	Invalid argument	Argumento no válido
 # userland/desktop/locale/installer.keys:91
-msg	Operation not supported	Operación no admitida
+msg	Stale file handle	Referencia obsoleta (el disco ha cambiado)
 # userland/desktop/locale/installer.keys:92
+msg	Operation not supported	Operación no admitida
+# userland/desktop/locale/installer.keys:93
 msg	File exists	El archivo ya existe
-# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1189
+# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1197
 msg	The installer's helper did not answer.	El asistente del instalador no respondió.
 # userland/desktop/installer/flow.c:191
 msg	The installer's helper ended.	El asistente del instalador finalizó.
@@ -187,7 +189,7 @@ msg	Choose a release.	Elija una versión.
 msg	Downloading the system...	Descargando el sistema...
 # userland/desktop/installer/flow.c:236
 msg	Choose a disk.	Elija un disco.
-# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:521
+# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:522
 msg	The disk is gone.	El disco ya no está.
 # userland/desktop/installer/flow.c:247
 msg	Choose how to use the disk.	Elija cómo usar el disco.
@@ -201,41 +203,41 @@ msg	Agree that everything on the disk is erased.	Acepte que se borre todo en el 
 msg	Agree that the partitions listed are deleted.	Acepte que se eliminen las particiones indicadas.
 # userland/desktop/installer/flow.c:291
 msg	Waiting for the installer's helper...	Esperando al asistente del instalador...
-# userland/desktop/installer/flow.c:531
+# userland/desktop/installer/flow.c:539
 msg	The disk's partition table has no room for three more partitions. Delete a partition.	La tabla de particiones no admite tres particiones más. Elimine una partición.
-# userland/desktop/installer/flow.c:538
+# userland/desktop/installer/flow.c:546
 msg	Choose a free space.	Elija un espacio libre.
-# userland/desktop/installer/flow.c:545
+# userland/desktop/installer/flow.c:553
 msg	Enter a size, such as 100 GiB.	Escriba un tamaño, como 100 GiB.
-# userland/desktop/installer/flow.c:552
-msg	The size does not fit in the free space chosen.	El tamaño no cabe en el espacio libre elegido.
 # userland/desktop/installer/flow.c:560
+msg	The size does not fit in the free space chosen.	El tamaño no cabe en el espacio libre elegido.
+# userland/desktop/installer/flow.c:568
 msg	At least {1} is needed. Choose a larger size, or delete a partition.	Se necesitan al menos {1}. Elija un tamaño mayor o elimine una partición.
-# userland/desktop/installer/flow.c:898
+# userland/desktop/installer/flow.c:906
 msg	The computer could not be restarted.	No se pudo reiniciar el equipo.
-# userland/desktop/installer/flow.c:930
+# userland/desktop/installer/flow.c:938
 msg	The user name starts with a small letter; then small letters, digits, - and _.	El nombre de usuario empieza por minúscula; luego minúsculas, dígitos, - y _.
-# userland/desktop/installer/flow.c:937
+# userland/desktop/installer/flow.c:945
 msg	That user name is the system's own.	Ese nombre de usuario es propio del sistema.
-# userland/desktop/installer/flow.c:944
+# userland/desktop/installer/flow.c:952
 msg	The full name cannot hold a colon or control characters.	El nombre completo no puede contener dos puntos ni caracteres de control.
-# userland/desktop/installer/flow.c:951
+# userland/desktop/installer/flow.c:959
 msg	Type a password for the user.	Escriba una contraseña para el usuario.
-# userland/desktop/installer/flow.c:958
+# userland/desktop/installer/flow.c:966
 msg	The user's two passwords differ.	Las dos contraseñas del usuario no coinciden.
-# userland/desktop/installer/flow.c:965
+# userland/desktop/installer/flow.c:973
 msg	Type a password for root.	Escriba una contraseña para root.
-# userland/desktop/installer/flow.c:972
+# userland/desktop/installer/flow.c:980
 msg	Root's two passwords differ.	Las dos contraseñas de root no coinciden.
-# userland/desktop/installer/flow.c:979
+# userland/desktop/installer/flow.c:987
 msg	The computer's name takes small letters, digits and -, up to 63.	El nombre del equipo admite minúsculas, dígitos y -, hasta 63.
-# userland/desktop/installer/flow.c:1003, userland/desktop/installer/flow.c:1027, userland/desktop/installer/flow.c:1113
+# userland/desktop/installer/flow.c:1011, userland/desktop/installer/flow.c:1035, userland/desktop/installer/flow.c:1121
 msg	The installer's helper could not be started.	No se pudo iniciar el asistente del instalador.
-# userland/desktop/installer/flow.c:1202
+# userland/desktop/installer/flow.c:1210
 msg	The downloaded system's list of what it holds cannot be read.	No se puede leer la lista de contenido del sistema descargado.
-# userland/desktop/installer/flow.c:1746, userland/desktop/installer/screens.c:2059
+# userland/desktop/installer/flow.c:1754, userland/desktop/installer/screens.c:2059
 msg	Deleted:	Eliminada:
-# userland/desktop/installer/flow.c:1751
+# userland/desktop/installer/flow.c:1759
 msg	Three partitions were made in the free space.	Se crearon tres particiones en el espacio libre.
 # userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	Instalador

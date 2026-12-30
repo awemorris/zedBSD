@@ -140,32 +140,34 @@ msg	the partition table may have been partly written	分区表可能只写入了
 # userland/desktop/locale/installer.keys:79
 msg	the partition table is not the planned one	分区表与计划不符
 # userland/desktop/locale/installer.keys:80
-msg	Operation canceled	操作已取消
+msg	another program is using the disk	另一个程序正在使用此磁盘
 # userland/desktop/locale/installer.keys:81
-msg	Input/output error	读写磁盘失败（输入/输出错误）
+msg	Operation canceled	操作已取消
 # userland/desktop/locale/installer.keys:82
-msg	No space left on device	磁盘空间不足
+msg	Input/output error	读写磁盘失败（输入/输出错误）
 # userland/desktop/locale/installer.keys:83
-msg	Cannot allocate memory	内存不足
+msg	No space left on device	磁盘空间不足
 # userland/desktop/locale/installer.keys:84
-msg	Device or resource busy	设备或资源正忙
+msg	Cannot allocate memory	内存不足
 # userland/desktop/locale/installer.keys:85
-msg	Read-only file system	只读文件系统
+msg	Device or resource busy	设备或资源正忙
 # userland/desktop/locale/installer.keys:86
-msg	Permission denied	权限不足
+msg	Read-only file system	只读文件系统
 # userland/desktop/locale/installer.keys:87
-msg	No such file or directory	找不到文件或文件夹
+msg	Permission denied	权限不足
 # userland/desktop/locale/installer.keys:88
-msg	No such device	找不到设备
+msg	No such file or directory	找不到文件或文件夹
 # userland/desktop/locale/installer.keys:89
-msg	Invalid argument	参数无效
+msg	No such device	找不到设备
 # userland/desktop/locale/installer.keys:90
-msg	Stale file handle	信息已过期（磁盘已发生变化）
+msg	Invalid argument	参数无效
 # userland/desktop/locale/installer.keys:91
-msg	Operation not supported	不支持此操作
+msg	Stale file handle	信息已过期（磁盘已发生变化）
 # userland/desktop/locale/installer.keys:92
+msg	Operation not supported	不支持此操作
+# userland/desktop/locale/installer.keys:93
 msg	File exists	文件已存在
-# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1189
+# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1197
 msg	The installer's helper did not answer.	安装程序助手未响应。
 # userland/desktop/installer/flow.c:191
 msg	The installer's helper ended.	安装程序助手已退出。
@@ -187,7 +189,7 @@ msg	Choose a release.	请选择一个版本。
 msg	Downloading the system...	正在下载系统...
 # userland/desktop/installer/flow.c:236
 msg	Choose a disk.	请选择一个磁盘。
-# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:521
+# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:522
 msg	The disk is gone.	磁盘已移除。
 # userland/desktop/installer/flow.c:247
 msg	Choose how to use the disk.	请选择如何使用该磁盘。
@@ -201,41 +203,41 @@ msg	Agree that everything on the disk is erased.	请确认抹掉磁盘上的所�
 msg	Agree that the partitions listed are deleted.	请确认删除所列分区。
 # userland/desktop/installer/flow.c:291
 msg	Waiting for the installer's helper...	正在等待安装程序助手...
-# userland/desktop/installer/flow.c:531
+# userland/desktop/installer/flow.c:539
 msg	The disk's partition table has no room for three more partitions. Delete a partition.	分区表无法再容纳三个分区。请删除一个分区。
-# userland/desktop/installer/flow.c:538
+# userland/desktop/installer/flow.c:546
 msg	Choose a free space.	请选择可用空间。
-# userland/desktop/installer/flow.c:545
+# userland/desktop/installer/flow.c:553
 msg	Enter a size, such as 100 GiB.	请输入大小，例如 100 GiB。
-# userland/desktop/installer/flow.c:552
-msg	The size does not fit in the free space chosen.	该大小超出了所选的可用空间。
 # userland/desktop/installer/flow.c:560
+msg	The size does not fit in the free space chosen.	该大小超出了所选的可用空间。
+# userland/desktop/installer/flow.c:568
 msg	At least {1} is needed. Choose a larger size, or delete a partition.	至少需要 {1}。请选择更大的大小，或删除一个分区。
-# userland/desktop/installer/flow.c:898
+# userland/desktop/installer/flow.c:906
 msg	The computer could not be restarted.	无法重启计算机。
-# userland/desktop/installer/flow.c:930
+# userland/desktop/installer/flow.c:938
 msg	The user name starts with a small letter; then small letters, digits, - and _.	用户名必须以小写字母开头，后跟小写字母、数字、- 和 _。
-# userland/desktop/installer/flow.c:937
+# userland/desktop/installer/flow.c:945
 msg	That user name is the system's own.	该用户名为系统保留。
-# userland/desktop/installer/flow.c:944
+# userland/desktop/installer/flow.c:952
 msg	The full name cannot hold a colon or control characters.	全名不能包含冒号或控制字符。
-# userland/desktop/installer/flow.c:951
+# userland/desktop/installer/flow.c:959
 msg	Type a password for the user.	请输入用户密码。
-# userland/desktop/installer/flow.c:958
+# userland/desktop/installer/flow.c:966
 msg	The user's two passwords differ.	两次输入的用户密码不一致。
-# userland/desktop/installer/flow.c:965
+# userland/desktop/installer/flow.c:973
 msg	Type a password for root.	请输入 root 密码。
-# userland/desktop/installer/flow.c:972
+# userland/desktop/installer/flow.c:980
 msg	Root's two passwords differ.	两次输入的 root 密码不一致。
-# userland/desktop/installer/flow.c:979
+# userland/desktop/installer/flow.c:987
 msg	The computer's name takes small letters, digits and -, up to 63.	计算机名可包含小写字母、数字和 -，最多 63 个字符。
-# userland/desktop/installer/flow.c:1003, userland/desktop/installer/flow.c:1027, userland/desktop/installer/flow.c:1113
+# userland/desktop/installer/flow.c:1011, userland/desktop/installer/flow.c:1035, userland/desktop/installer/flow.c:1121
 msg	The installer's helper could not be started.	无法启动安装程序助手。
-# userland/desktop/installer/flow.c:1202
+# userland/desktop/installer/flow.c:1210
 msg	The downloaded system's list of what it holds cannot be read.	无法读取已下载系统的内容列表。
-# userland/desktop/installer/flow.c:1746, userland/desktop/installer/screens.c:2059
+# userland/desktop/installer/flow.c:1754, userland/desktop/installer/screens.c:2059
 msg	Deleted:	删除：
-# userland/desktop/installer/flow.c:1751
+# userland/desktop/installer/flow.c:1759
 msg	Three partitions were made in the free space.	已在可用空间中创建了三个分区。
 # userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	安装程序
