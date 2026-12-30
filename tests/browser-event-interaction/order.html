@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><style>*{margin:0}body>*{position:absolute;left:20px;width:100px;height:40px;box-sizing:border-box}</style>
+<button id=b style="top:20px">b</button><div id=d style="top:80px;background:#ddd">d</div><input id=i style="top:140px"><input type=checkbox id=c style="top:200px"><a id=a href="#x" style="top:260px">link</a><div id=h style="top:320px"></div><div id=r style="top:380px;background:#eee">r</div><label id=l for=c style="top:440px;background:#eee">label</label>
+<script>
+var $=x=>document.getElementById(x),T=performance.eventCounts,log=[],tm=0,map=new Map;
+var n=x=>!x?'null':x===document?'document':x===window?'window':x.id||x.nodeName.toLowerCase();
+$('h').attachShadow({mode:'open'}).innerHTML='<button id=in style="width:100px;height:40px">in</button>';
+$('r').onclick=()=>$('r').remove();
+if(!location.search.includes('quiet'))for(const t of T.keys())addEventListener(t,()=>{const e=performance.now()+18;while(performance.now()<e);},true);
+for(const t of ['pointerenter','mouseenter','pointerleave','mouseleave'])$('b').addEventListener(t,()=>{const e=performance.now()+18;while(performance.now()<e);});
+// Every entry so far, in the order the events ran; a later print repeats and follows the earlier ones.
+var flush=()=>{map.clear();log.sort((p,q)=>p[1].processingStart-q[1].processingStart||(p[0]<q[0]?-1:1));const out=[];for(const[k,e]of log){const t=n(e.target);
+ if(/^touch/.test(e.name)||/enter|leave/.test(e.name)&&t!='b'||/out|over/.test(e.name)&&/^(null|body|html)$/.test(t))continue;
+ let v=e.interactionId;if(v){if(!map.has(v))map.set(v,map.size+1);v=map.get(v)}
+ out.push(k+' '+e.name+' id='+v+' c='+(e.cancelable?1:0)+' t='+t+(e.duration%8?' dur%8':'')+(e.duration<16?' short':'')+(e.processingEnd<e.processingStart||e.processingStart<e.startTime?' order':''))}
+ console.log('TT begin');for(const l of out)console.log('TT '+l);console.log('TT interactions '+performance.interactionCount+' first '+performance.getEntriesByType('first-input').map(e=>e.name))};
+new PerformanceObserver(l=>{for(const e of l.getEntries())log.push([e.entryType=='event'?'E':'F',e]);clearTimeout(tm);tm=setTimeout(flush,400)}).observe({type:'event',durationThreshold:16});
+new PerformanceObserver(l=>{for(const e of l.getEntries())log.push([e.entryType=='event'?'E':'F',e])}).observe({type:'first-input',buffered:true});
+</script>
