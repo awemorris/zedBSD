@@ -121,6 +121,8 @@ paint_items_differ(
 	/* The rounded corners. */
 	if (first->rounded != second->rounded)
 		return "rounded";
+	if (first->ring != second->ring)
+		return "ring";
 	for (corner = 0; corner < 4; corner++) {
 		if (first->radius[corner][0] != second->radius[corner][0])
 			return "radius";
