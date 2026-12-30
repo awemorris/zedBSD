@@ -7,7 +7,10 @@
 
 /*
  * Local control socket protocol, server event loop helpers, and multi-kind
- * asynchronous watcher client (control.h).
+ * asynchronous watcher client (control.h).  A request may carry a password, so
+ * every byte of a buffer is wiped once it was sent or taken, no buffer grows by
+ * a call that would leave an unwiped copy behind, and every buffer is wiped
+ * before it is freed.
  */
 
 #include "userland/desktop/libonline/control.h"
@@ -185,6 +188,7 @@ struct ol_watch {
 
 static int64_t control_clock_ms(void);
 static int control_set_nonblock_cloexec(int fd);
+static void control_wipe_free(void *buffer, size_t size);
 static void control_wake_write(int fd);
 static void control_wake_drain(int fd);
 static int control_valid_kind_name(const char *kind);
@@ -540,12 +544,12 @@ ol_watch_send(
 
 	if (watch->closing != 0) {
 		(void)pthread_mutex_unlock(&watch->lock);
-		free(copy);
+		control_wipe_free(copy, json_len);
 		return ECANCELED;
 	}
 	if (watch->send_count >= OL_CONTROL_SEND_QUEUE_MAX) {
 		(void)pthread_mutex_unlock(&watch->lock);
-		free(copy);
+		control_wipe_free(copy, json_len);
 		return EAGAIN;
 	}
 	req_id = watch->next_request;
@@ -647,12 +651,12 @@ ol_watch_close(
 	for (i = 0U; i < watch->count; i++) {
 		if (watch->slots[i].fd >= 0)
 			(void)close(watch->slots[i].fd);
-		free(watch->slots[i].inbuf);
-		free(watch->slots[i].outbuf);
+		control_wipe_free(watch->slots[i].inbuf, watch->slots[i].in_cap);
+		control_wipe_free(watch->slots[i].outbuf, watch->slots[i].out_cap);
 	}
 	free(watch->slots);
 	for (i = 0U; i < watch->send_count; i++)
-		free(watch->send_queue[i].json);
+		control_wipe_free(watch->send_queue[i].json, watch->send_queue[i].length);
 	for (i = 0U; i < watch->answer_count; i++)
 		free(watch->answers[i].json);
 	if (watch->wake_pipe[0] >= 0)
@@ -1488,7 +1492,7 @@ ol_control_server_close(
 			control_server_drop_client(server, i);
 	}
 	for (i = 0U; i < server->inq_count; i++)
-		free(server->inq[i].json);
+		control_wipe_free(server->inq[i].json, server->inq[i].length);
 	free(server->inq);
 	if (server->listen_fd >= 0)
 		(void)close(server->listen_fd);
@@ -1523,6 +1527,18 @@ control_set_nonblock_cloexec(
 		(void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 	(void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 	return 0;
+}
+
+/* Wipes a buffer that may hold a secret of a request, and frees it; NULL is fine. */
+static void
+control_wipe_free(
+	void *buffer,
+	size_t size)
+{
+	if (buffer == NULL)
+		return;
+	explicit_bzero(buffer, size);
+	free(buffer);
 }
 
 /* Writes one wake byte onto a non-blocking pipe. */
@@ -1702,9 +1718,13 @@ control_append_bytes(
 			else
 				new_cap *= 2U;
 		}
-		grown = realloc(*buf, new_cap);
+		/* By hand, because realloc would leave the old bytes where they were. */
+		grown = malloc(new_cap);
 		if (grown == NULL)
 			return ENOMEM;
+		if (*len != 0U)
+			memcpy(grown, *buf, *len);
+		control_wipe_free(*buf, *cap);
 		*buf = grown;
 		*cap = new_cap;
 	}
@@ -1755,8 +1775,8 @@ control_server_drop_client(
 	cl = &server->clients[idx];
 	if (cl->fd >= 0)
 		(void)close(cl->fd);
-	free(cl->inbuf);
-	free(cl->outbuf);
+	control_wipe_free(cl->inbuf, cl->in_cap);
+	control_wipe_free(cl->outbuf, cl->out_cap);
 	memset(cl, 0, sizeof(*cl));
 	cl->fd = -1;
 }
@@ -1958,6 +1978,7 @@ control_server_read_client(
 					     OL_CONTROL_HEADER_SIZE + OL_CONTROL_PAYLOAD_MAX,
 					     chunk,
 					     (size_t)got);
+		explicit_bzero(chunk, (size_t)got);
 		if (error != 0) {
 			control_server_drop_client(server, idx);
 			return;
@@ -1988,8 +2009,10 @@ control_server_read_client(
 					control_server_drop_client(server, idx);
 				return;
 			}
+			/* The frame that was taken goes, and no copy of it stays behind the rest. */
 			if (cl->in_len > total)
 				memmove(cl->inbuf, cl->inbuf + total, cl->in_len - total);
+			explicit_bzero(cl->inbuf + (cl->in_len - total), total);
 			cl->in_len -= total;
 		}
 	}
@@ -2019,6 +2042,7 @@ control_server_write_client(
 			return;
 		if ((size_t)wrote < cl->out_len)
 			memmove(cl->outbuf, cl->outbuf + wrote, cl->out_len - (size_t)wrote);
+		explicit_bzero(cl->outbuf + (cl->out_len - (size_t)wrote), (size_t)wrote);
 		cl->out_len -= (size_t)wrote;
 	}
 }
@@ -2137,6 +2161,10 @@ control_watch_drop_slot_locked(
 	slot->hello_sent = 0;
 	slot->watch_sent = 0;
 	slot->ready = 0;
+	if (slot->inbuf != NULL)
+		explicit_bzero(slot->inbuf, slot->in_cap);
+	if (slot->outbuf != NULL)
+		explicit_bzero(slot->outbuf, slot->out_cap);
 	slot->in_len = 0U;
 	slot->out_len = 0U;
 	slot->hello_req = 0U;
@@ -2161,7 +2189,7 @@ control_watch_drop_slot_locked(
 	while (i < watch->send_count) {
 		if (watch->send_queue[i].kind == idx && watch->send_queue[i].sent != 0) {
 			control_watch_push_error_locked(watch, idx, watch->send_queue[i].request, ENOTCONN);
-			free(watch->send_queue[i].json);
+			control_wipe_free(watch->send_queue[i].json, watch->send_queue[i].length);
 			if (i + 1U < watch->send_count) {
 				memmove(&watch->send_queue[i],
 					&watch->send_queue[i + 1U],
@@ -2193,7 +2221,7 @@ control_watch_expire_sends_locked(
 		    watch->slots[item->kind].ready == 0 &&
 		    now_ms - item->queued_ms >= OL_CONTROL_SEND_TIMEOUT_MS) {
 			control_watch_push_error_locked(watch, item->kind, item->request, ENOTCONN);
-			free(item->json);
+			control_wipe_free(item->json, item->length);
 			if (i + 1U < watch->send_count) {
 				memmove(&watch->send_queue[i],
 					&watch->send_queue[i + 1U],
@@ -2433,7 +2461,7 @@ control_watch_handle_frame_locked(
 		for (i = 0U; i < watch->send_count; i++) {
 			if (watch->send_queue[i].kind == idx &&
 			    watch->send_queue[i].request == hdr->request) {
-				free(watch->send_queue[i].json);
+				control_wipe_free(watch->send_queue[i].json, watch->send_queue[i].length);
 				if (i + 1U < watch->send_count) {
 					memmove(&watch->send_queue[i],
 						&watch->send_queue[i + 1U],
@@ -2483,6 +2511,7 @@ control_watch_read_slot_locked(
 					     OL_CONTROL_HEADER_SIZE + OL_CONTROL_PAYLOAD_MAX,
 					     chunk,
 					     (size_t)got);
+		explicit_bzero(chunk, (size_t)got);
 		if (error != 0) {
 			control_watch_drop_slot_locked(watch, idx, now_ms, should_notify);
 			return;
@@ -2510,6 +2539,7 @@ control_watch_read_slot_locked(
 				return;
 			if (slot->in_len > total)
 				memmove(slot->inbuf, slot->inbuf + total, slot->in_len - total);
+			explicit_bzero(slot->inbuf + (slot->in_len - total), total);
 			slot->in_len -= total;
 		}
 	}
@@ -2541,6 +2571,7 @@ control_watch_write_slot_locked(
 			return;
 		if ((size_t)wrote < slot->out_len)
 			memmove(slot->outbuf, slot->outbuf + wrote, slot->out_len - (size_t)wrote);
+		explicit_bzero(slot->outbuf + (slot->out_len - (size_t)wrote), (size_t)wrote);
 		slot->out_len -= (size_t)wrote;
 	}
 }
