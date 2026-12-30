@@ -195,6 +195,9 @@ struct page_media {
 	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
 	struct page *page;
 
+	/* The <track> children the element had when its script side was last told of them. */
+	unsigned tracks;
+
 	/* The cues the video's captions show (NULL for none), one allocation with their words after them, and their count. */
 	struct layout_caption *captions;
 	size_t caption_count;

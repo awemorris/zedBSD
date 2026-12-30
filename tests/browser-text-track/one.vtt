@@ -1,0 +1,14 @@
+WEBVTT - a title
+more: 1
+
+NOTE this
+is not a cue
+
+1
+00:00:00.500 --> 00:00:02.000
+Hello <i>there</i>
+
+second
+00:01.000 --> 00:03.250 align:start line:10% position:20% size:50%
+two
+lines

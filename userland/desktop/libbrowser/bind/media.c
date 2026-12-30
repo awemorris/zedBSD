@@ -67,6 +67,7 @@ static int media_native_error_message(struct vm_realm *realm, vm_value this_valu
 static int media_native_set_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_set_frame_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int media_native_policy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_native_captions(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int media_caption_read(struct vm_realm *realm, vm_value *list, uint32_t first, struct bind_caption *caption, struct wb_units *words, vm_value *value);
 static int media_caption_number(struct vm_realm *realm, vm_value *list, uint32_t index, double low, double high, double *number, int *none, vm_value *value);
@@ -111,8 +112,8 @@ const struct bind_interface bind_html_audio_element_interface = {
 /*
  * Adds the media natives (mediaState, mediaCall, mediaRanges,
  * mediaCurrentSrc, mediaErrorMessage, setMediaHook, setVideoFrameHook,
- * mediaType, mediaDecoding,
- * mediaCaptions) to the object the prelude is given.  Returns 0, or the error of making one.
+ * mediaType, mediaDecoding, mediaPolicy, mediaCaptions) to the object the
+ * prelude is given.  Returns 0, or the error of making one.
  */
 int
 bind_media_natives(
@@ -179,6 +180,12 @@ bind_media_natives(
 		status = js_builtin_function(realm, "mediaDecoding", 6, media_native_decoding, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaDecoding", vm_value_cell(function), JS_BUILTIN_METHOD);
+
+	/* mediaPolicy(element, url): whether the media-src lets a <track>'s file be had. */
+	if (status == 0)
+		status = js_builtin_function(realm, "mediaPolicy", 2, media_native_policy, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives_value), "mediaPolicy", vm_value_cell(function), JS_BUILTIN_METHOD);
 
 	/* mediaCaptions(element, list): the cues a video shows now. */
 	if (status == 0)
@@ -613,6 +620,64 @@ media_native_error_message(
 
 	/* The host's text 1. */
 	return media_native_text(realm, args, count, 1, result);
+}
+
+/*
+ * mediaPolicy(element, url): whether the window's media-src lets a URL be had
+ * for an element (true without a policy).  A refusal is told of as the
+ * policies report it.
+ */
+static int
+media_native_policy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_csp_request request;
+	struct dom_element *element;
+	struct vm_string *url;
+	struct wb_buffer bytes;
+	int allowed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The element, and a window without a policy. */
+	*result = vm_value_boolean(1);
+	status = media_element_argument(realm, args, count, &element);
+	if (status != 0)
+		return status;
+	window = bind_window_of(realm);
+	if (window->csp_count == 0)
+		return 0;
+
+	/* The URL's bytes. */
+	status = vm_to_string(realm, js_argument(args, count, 1), &url);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&bytes);
+	status = vm_string_to_utf8(url, &bytes);
+	if (status != 0) {
+		wb_buffer_release(&bytes);
+		return status;
+	}
+
+	/* The media-src's answer. */
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_MEDIA;
+	request.url = wb_buffer_string(&bytes);
+	allowed = 0;
+	status = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&bytes);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the answer is in the result. */
+	*result = vm_value_boolean(allowed != 0);
+	return 0;
 }
 
 /*
