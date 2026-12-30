@@ -66,4 +66,7 @@ void bc_machine_free(struct bc_machine *machine);
  */
 int bc_run(struct bc_machine *machine, struct bc_node *tree);
 
+/* Stops the run at its next statement; a signal handler may call this. */
+void bc_run_interrupt(void);
+
 #endif

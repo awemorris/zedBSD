@@ -1072,7 +1072,7 @@ parse_call(
 	parser->parentheses--;
 	if (parser->message == NULL && kind != BC_TOKEN_RIGHT)
 		fail(parser, "syntax error");
-	if (parser->message != NULL || parser->lexer->quit) {
+	if (parser->message != NULL) {
 		bc_node_free(node);
 		return NULL;
 	}

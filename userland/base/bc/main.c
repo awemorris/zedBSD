@@ -7,7 +7,8 @@
 
 /*
  * The bc command (POSIX XCU bc): each file, then the standard input, read
- * and run one line at a time.
+ * and run one line at a time.  At a terminal an interrupt stops the line
+ * being run and bc goes on with the next.
  */
 
 #include "userland/base/bc/lex.h"
@@ -16,12 +17,16 @@
 #include "userland/base/common/command.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int run_file(struct bc_machine *machine, const char *path, int *quit);
 static int run_stream(struct bc_machine *machine, FILE *stream, const char *name, int *quit);
+static int catch_interrupt(void);
+static void on_interrupt(int number);
 
 /*
  * Runs the bc command.  The status is 1 when a file could not be read or a
@@ -56,6 +61,13 @@ main(
 		}
 		fprintf(stderr, "usage: bc [-l] [file ...]\n");
 		return 2;
+	}
+
+	/* At a terminal an interrupt stops a line, not bc. */
+	status = catch_interrupt();
+	if (status != 0) {
+		fprintf(stderr, "bc: %s\n", strerror(errno));
+		return 1;
 	}
 
 	/* Each file in turn, until one quits or cannot be read. */
@@ -180,4 +192,41 @@ run_stream(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Handles SIGINT when standard input is a terminal; else it stays as it is. */
+static int
+catch_interrupt(void)
+{
+	struct sigaction action;
+	int terminal;
+	int status;
+
+	/* Only an interactive bc goes on after one. */
+	terminal = isatty(STDIN_FILENO);
+	if (!terminal)
+		return 0;
+
+	/* Reads go on after the handler. */
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = on_interrupt;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
+	status = sigaction(SIGINT, &action, NULL);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Asks the run to stop. */
+static void
+on_interrupt(
+	int number)
+{
+	(void)number;
+
+	/* Only the flag is set here. */
+	bc_run_interrupt();
 }

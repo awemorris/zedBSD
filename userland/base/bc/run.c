@@ -10,7 +10,8 @@
  * the next one, out of a loop, to its next round, out of a function, or
  * nowhere after an error.  A call binds its parameters and autos over the
  * variables and arrays of the same names (POSIX dynamic scope) and puts them
- * back when it ends.  A chain of operators, which the parse hangs to the left, is walked without
+ * back when it ends.  An interrupt is seen at the next statement, which every
+ * round of a loop and every call reaches.  A chain of operators, which the parse hangs to the left, is walked without
  * recursion.  A line of output is broken with a backslash after 68
  * characters, as bc of other systems breaks it.
  */
@@ -20,6 +21,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +98,9 @@ static void report_errno(struct bc_machine *machine, const struct bc_node *node)
 static int is_binary(enum bc_node_kind kind);
 static int is_relation(enum bc_node_kind kind);
 
+/* Set by an interrupt, seen by the run. */
+static volatile sig_atomic_t interrupted;
+
 /*
  * Starts a program: no variables, scale 0 and base 10.
  */
@@ -149,6 +154,16 @@ bc_machine_free(
 }
 
 /*
+ * Asks the run to stop.
+ */
+void
+bc_run_interrupt(void)
+{
+	/* The next statement sees it. */
+	interrupted = 1;
+}
+
+/*
  * Runs the statements of a line in order.
  */
 int
@@ -158,6 +173,9 @@ bc_run(
 {
 	struct bc_node *statement;
 	enum run_flow flow;
+
+	/* An interrupt from before the line is forgotten. */
+	interrupted = 0;
 
 	/* Each statement, until one fails; definitions are only here. */
 	for (statement = tree; statement != NULL; statement = statement->next) {
@@ -201,6 +219,13 @@ run_statement(
 	const struct bc_node *statement)
 {
 	enum run_flow flow;
+
+	/* An interrupt ends the line; it is no error of the program's. */
+	if (interrupted) {
+		fflush(stdout);
+		fprintf(stderr, "bc: %s:%u: interrupted\n", machine->source, statement->line);
+		return RUN_ERROR;
+	}
 
 	/* By its kind. */
 	machine->nesting++;
