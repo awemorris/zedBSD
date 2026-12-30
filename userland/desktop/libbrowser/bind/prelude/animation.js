@@ -22,6 +22,7 @@
     var NODE_PARENT_EL = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'parentElement').get);
     var SHADOW_HOST = typeof g.ShadowRoot === 'function' ? UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.ShadowRoot.prototype, 'host').get) : null;
     var COMPUTED_STYLE = g.getComputedStyle, STYLE_VALUE = UNCURRY(g.CSSStyleDeclaration.prototype.getPropertyValue);
+    var STYLE_SET = UNCURRY(g.CSSStyleDeclaration.prototype.setProperty);
     var IS_ARRAY = Array.isArray, ARRAY_SORT = UNCURRY(Array.prototype.sort);
     var OBJECT_ASSIGN = Object.assign;
     var NUMBER_IS_FINITE = Number.isFinite, MATH_MAX = Math.max;
@@ -461,7 +462,22 @@
         if (was === 'removed' && (this._state === 'running' || this._state === 'paused' || this._state === 'finished')) SET_ADD(all, this);
         nativeSync(this);
       }
-      commitStyles() {}
+      // Writes what the effect shows now into the target's style, so that it stays when the animation is gone.
+      commitStyles() {
+        var target, computed, keys, values = [], style, i;
+        if (this._cssKind >= 0) return;
+        if (this._pseudo || effectPseudo(this) !== null) throw new DOMException('A pseudo-element has no style to set', 'NoModificationAllowedError');
+        target = this._target;
+        if (target === null || !NODE_IS_CONNECTED(target) || !cssAnimDisplayed(target))
+          throw new DOMException('The target is not rendered', 'InvalidStateError');
+        style = target.style;
+        if (!style) throw new DOMException('The target has no style to set', 'NoModificationAllowedError');
+        // Every value is read before the first is written: a written one would change what the others read.
+        computed = REFLECT_APPLY(GET_COMPUTED_STYLE, g, [target]);
+        keys = OBJECT_KEYS(animatedNames(this));
+        for (i = 0; i < keys.length; i++) values[i] = computed.getPropertyValue(propertyName(keys[i]));
+        for (i = 0; i < keys.length; i++) STYLE_SET(style, propertyName(keys[i]), values[i]);
+      }
     }
     tag(Animation, 'Animation');
     // The current time an animation running from its start time has at the timeline's time now: it runs at the playback rate.
