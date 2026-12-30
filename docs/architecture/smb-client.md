@@ -2,8 +2,8 @@
 
 Status: the wire, names, statuses, keys, signatures, the session with its
 trees, ECHO, LOGOFF, the requests on a handle (open, close, read, write,
-flush, change, transact), the requests that name a path, listings and giving a
-request up are in the tree
+flush, change, transact), the requests that name a path, listings, giving a
+request up and the list of a server's shares are in the tree
 
 ## Purpose
 
@@ -31,6 +31,7 @@ SMB implementation would also install.
 | Wire | `smb-wire.[ch]` | little endian integers, the header of a message, the checks of places told by the server |
 | Names | `smb-name.[ch]` | paths and names between UTF-8 and UTF-16LE, and FILETIME |
 | Statuses | `smb-status.c` | NTSTATUS to errno and to a name |
+| Shares | `smb-rpc.[ch]` | the list of a server's shares on its pipe `srvsvc`, apart from the engine |
 | Cryptography | `smb-crypto.[ch]` | the negotiation hash, the key derivation, signatures, encrypted frames |
 | Sign-in | `userland/base/libntlm` | NTLMv2 and SPNEGO |
 
@@ -301,6 +302,35 @@ together are at most 128, so the list cannot overflow.  A handle whose tree is
 being left is forgotten.  A tree connect and a LOGOFF cannot be abandoned.
 An id that is unknown or already answered does nothing.
 
+## The list of shares
+
+A server's shares are asked of its `srvsvc` interface with DCE/RPC on the
+named pipe of the same name in `IPC$` (MS-SRVS NetrShareEnum at level 1,
+MS-RPCE, C706).  `smb-rpc.[ch]` is a codec of its own that does no I/O: it
+writes the two requests and reads their answers.  The caller connects `IPC$`,
+opens `srvsvc` for reading and writing, sends `smb_rpc_bind` with
+`smb_client_transact`, gives what comes to `smb_rpc_answer_add`, reading the
+pipe with `smb_client_read` while it answers `EAGAIN`, checks it with
+`smb_rpc_bind_check`, sends `smb_rpc_share_enum` the same way and takes the
+shares with `smb_rpc_share` from 0 to `ENOENT`.
+
+The PDUs are version 5.0, little endian, without authentication: the SMB
+session has authenticated already.  Only the bind of the interface
+(`4b324fc8-1670-01d3-1278-5a47bf6ee188` 3.0 with NDR 2.0) and the one call are
+written.  An answer is at most 1 MiB in at most 1024 fragments, a list at most
+4096 shares; the room kept for an answer follows the bytes that arrived, never
+a length the server told.  A list is given out only when all of it reads, to
+its return value, so that a cut answer is never taken for a short list; the
+status `ERROR_MORE_DATA` keeps what came, `ERROR_ACCESS_DENIED` and a fault
+that refuses are `EACCES`.
+
+A share's type keeps its kind (disk, printer, device, pipe); a special share,
+and one whose name ends in `$`, is marked hidden.  A share whose name a file
+here cannot have is left out; a comment is cut at a character when it does not
+fit, and a broken unit of UTF-16 reads as U+FFFD.  A server may list shares
+that the account cannot open, a guest included, and may refuse the call; the
+caller then takes a share's name typed by hand.
+
 ## What a bad server gets
 
 | What the server does | What happens |
@@ -314,6 +344,7 @@ An id that is unknown or already answered does nothing.
 | a `TREE_CONNECT` answer too short, of an unknown kind of share, or sent after an interim one | only that request fails, with `EPROTO` |
 | an answer of a request on files, on a path or of a listing whose body does not fit, with more bytes than asked, a count of a WRITE that is 0 or more than sent, or facts too short or of an impossible allocation unit | only that request fails, with `EPROTO` |
 | an entry of a listing that does not fit its bytes | `smb_list_entry` gives `EPROTO` |
+| an answer of the list of shares that does not fit, is cut, or goes past its limits | `smb_rpc_answer_add` or `smb_rpc_share` gives `EPROTO` |
 | too few credits for a compound, also after being asked for more | `SMB_FAILURE_PROTOCOL` |
 
 ## What a Samba server does
