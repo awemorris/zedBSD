@@ -2138,7 +2138,7 @@ session_install_mount(
 }
 
 /*
- * Step 6: the units unpacked in their order, the kernel and the logo put
+ * Step 6: the units unpacked in their order, the kernel put
  * on the root, and the record of what was installed.
  */
 static int
@@ -2349,7 +2349,7 @@ session_install_records(
 	return 0;
 }
 
-/* Puts the boot files of the root (the kernel and the logo) at their places. */
+/* Puts the boot files of the root (the kernel) at their places. */
 static int
 session_install_boot_files(
 	struct session_installation *installation)
@@ -2393,7 +2393,7 @@ session_install_boot_files(
 			return error;
 	}
 
-	/* Succeeded: the kernel and the logo are on the root. */
+	/* Succeeded: the boot files are on the root. */
 	return 0;
 }
 

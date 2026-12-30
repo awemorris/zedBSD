@@ -359,11 +359,11 @@ not a diagnostic record and is drawn as before.
   counter unreadable). The times are counted on the amd64 kernel only; the
   line of the other platforms has no times and no last count.
 
-The amd64 image's `zedbsd.cfg` gets `logo=logo.ppm`, `login=graphical` and
-`kmsg=quiet` when the image build options ask for the boot logo, graphical
-login and quiet boot; the default image build options of x86_64 ask for the
-graphical login only, so the file has no `logo=` and no `kmsg=`: the console is
-loud, without the diagnostic records. The installer writes neither name. A machine
+The amd64 image's `zedbsd.cfg` gets `login=graphical` and `kmsg=quiet` when the
+image build options ask for graphical login and quiet boot; the default image
+build options of x86_64 ask for the graphical login only, so the file has no
+`kmsg=`: the console is loud, without the diagnostic records. No image has a
+`logo=` line or a logo file. The installer writes neither name. A machine
 installed earlier may still have `logo=` and `kmsg=quiet` in its `zedbsd.cfg`.
 For kernel development, remove those tokens or write
 `kmsg=console login=console` in `zedbsd.cfg` on the boot FAT32 partition

@@ -184,8 +184,6 @@ def check(args: argparse.Namespace) -> None:
             same_fat_file(args.image, boot_offset, "vmunix", args.kernel)
         if args.zedbsd_config is not None:
             same_fat_file(args.image, boot_offset, "BOOTZBSD.CFG", args.zedbsd_config)
-        if args.logo is not None and args.logo.is_file():
-            same_fat_file(args.image, boot_offset, "logo.ppm", args.logo)
 
         # Check UFS root
         if args.ufs_root is not None:
@@ -202,7 +200,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Validate PC-98 HDD image")
     parser.add_argument("--kernel", type=Path)
     parser.add_argument("--zedbsd-config", type=Path)
-    parser.add_argument("--logo", type=Path)
     parser.add_argument("--ufs-root", type=Path)
     parser.add_argument("--swap-image", "--swapfile", dest="swap_image", type=Path)
     parser.add_argument("--stage1", type=Path)
