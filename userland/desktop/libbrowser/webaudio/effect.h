@@ -11,15 +11,19 @@
  * the channel splitter, the channel merger and the stereo panner
  * (channel.c), the biquad filter (biquad.c), the wave shaper, which puts
  * each sample through a curve (shaper.c), the analyser, which keeps the
- * latest sound to measure (analyser.c), and the panner, which places a
- * sound in space around the graph's listener (panner.c).
- * Also the dynamics compressor, which turns loud sound down (compressor.c).
+ * latest sound to measure (analyser.c), the convolver, which puts its input
+ * through an impulse response (convolver.c), the IIR filter, whose
+ * coefficients the maker gives (iir.c), the panner, which places a sound in
+ * space around the graph's listener (panner.c), and the dynamics compressor,
+ * which turns loud sound down (compressor.c).
  */
 
 #ifndef KEILAND_BROWSER_WEBAUDIO_EFFECT_H
 #define KEILAND_BROWSER_WEBAUDIO_EFFECT_H
 
 #include "webaudio/graph.h"
+
+struct webaudio_buffer;		/* source.h */
 
 extern const struct webaudio_kind webaudio_kind_delay;		/* setting: const double *, the longest delay in seconds; parameter: delayTime */
 extern const struct webaudio_kind webaudio_kind_splitter;	/* outputs: 1 to 32 */
@@ -103,6 +107,29 @@ void webaudio_analyser_wave_bytes(struct webaudio_node *node, unsigned char *val
 /* The spectrum of the latest sound in decibels, or as bytes; 0, ENOMEM or EINVAL. */
 int webaudio_analyser_spectrum(struct webaudio_node *node, float *values, uint32_t count);
 int webaudio_analyser_spectrum_bytes(struct webaudio_node *node, unsigned char *values, uint32_t count);
+
+extern const struct webaudio_kind webaudio_kind_convolver;
+
+/*
+ * Gives a convolver its impulse response, copied: 1, 2 or 4 channels, scaled
+ * to an even loudness when normalize is not 0; NULL for none.  What was
+ * sounding stops.  0, EINVAL or ENOMEM (the old response then stays).
+ * The spectra are made on the caller's thread.
+ */
+int webaudio_convolver_set(struct webaudio_node *node, const struct webaudio_buffer *response, int normalize);
+
+/* The coefficients of an IIR filter: the setting of webaudio_node_make.  1 to 20 of each. */
+struct webaudio_coefficients {
+	const double *forward;		/* b */
+	const double *back;		/* a */
+	uint32_t forward_count;
+	uint32_t back_count;
+};
+
+extern const struct webaudio_kind webaudio_kind_iir;
+
+/* An IIR filter's magnitude and phase at each frequency in hertz; NaN outside 0 to half the rate. */
+void webaudio_iir_response(struct webaudio_node *node, const float *frequency, float *magnitude, float *phase, uint32_t count);
 
 extern const struct webaudio_kind webaudio_kind_compressor;	/* parameters: threshold, knee, ratio, attack, release */
 
