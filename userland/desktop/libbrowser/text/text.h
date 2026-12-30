@@ -615,7 +615,7 @@ int text_glyph(struct text_system *system, const struct text_font *font, uint32_
 unsigned text_glyph_cached(struct text_system *system, const struct text_font *font, uint32_t code_point);
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
-int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
+int text_font_char_widths(struct text_system *system, const struct text_font *font, float *average, int *maximum);
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, int required_only, uint32_t *glyph, size_t *units);

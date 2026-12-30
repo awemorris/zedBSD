@@ -85,6 +85,7 @@ struct list_state {
 static int control_dir_auto(const struct dom_element *element);
 static int control_run_order(const void *left, const void *right);
 static int control_run_x(const struct layout_units_line *line, const struct layout_units_run *run, size_t place, layout_unit *x);
+static layout_unit control_zero_width(const struct layout_tree *tree, const struct text_font *font);
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(const struct layout_tree *tree, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
@@ -161,6 +162,7 @@ layout_control_measure(
 	layout_unit ascent;
 	layout_unit average;
 	layout_unit extra;
+	layout_unit zero;
 	layout_unit width;
 	layout_unit height;
 	layout_unit baseline;
@@ -169,6 +171,7 @@ layout_control_measure(
 	layout_unit end;
 	long count;
 	long rows;
+	float average_exact;
 	int average_pixels;
 	int maximum_pixels;
 	int input_type;
@@ -252,14 +255,23 @@ layout_control_measure(
 	/*
 	 * A character's width, as Chromium takes it: the font's average width,
 	 * with the room of its widest character past that added once to a field
-	 * (not to a textarea); without those measures, the advance of the digit
-	 * zero.
+	 * (not to a textarea).  The average of a font of full-width characters,
+	 * far wider than its digit zero, says nothing of a letter's: the zero's
+	 * width is taken then, and no more room.  Without those measures, the
+	 * advance of the digit zero.
 	 */
 	extra = 0;
-	error = text_font_char_widths(tree->text, &font, &average_pixels, &maximum_pixels);
+	error = text_font_char_widths(tree->text, &font, &average_exact, &maximum_pixels);
 	if (error == 0) {
+		average_pixels = (int)(average_exact + 0.5f);
 		average = (layout_unit)average_pixels * LAYOUT_UNIT;
-		extra = (layout_unit)(maximum_pixels - average_pixels) * LAYOUT_UNIT;
+		if (maximum_pixels > average_pixels)
+			extra = (layout_unit)(maximum_pixels - average_pixels) * LAYOUT_UNIT;
+		zero = control_zero_width(tree, &font);
+		if (average_exact * (float)LAYOUT_UNIT > (float)zero * 1.7f) {
+			average = zero;
+			extra = 0;
+		}
 	} else {
 		/* Intrinsic size and cols widths measure the digit zero without letter-spacing. */
 		zero_font = font;
@@ -349,11 +361,13 @@ layout_control_measure(
 		return 0;
 	}
 
-	/* A textarea is cols characters (and its scroll bar) by rows lines; its first line's baseline. */
+	/* A textarea is cols characters (and its scroll bar, unless its lines never scroll) by rows lines; its first line's baseline. */
 	if (box->control == DOM_CONTROL_TEXTAREA) {
 		count = control_number(element, "cols", CONTROL_COLS_DEFAULT);
 		rows = control_number(element, "rows", CONTROL_ROWS_DEFAULT);
-		box->natural_width = (layout_unit)count * average + CONTROL_SCROLLBAR * LAYOUT_UNIT;
+		box->natural_width = (layout_unit)count * average;
+		if (box->style->overflow_y != CSS_OVERFLOW_HIDDEN && box->style->overflow_y != CSS_OVERFLOW_CLIP)
+			box->natural_width += CONTROL_SCROLLBAR * LAYOUT_UNIT;
 		box->natural_height = (layout_unit)rows * line;
 		box->control_baseline = ascent;
 		box->has_baseline = 1;
@@ -2763,6 +2777,24 @@ control_widest_option(
 
 	/* Succeeded: the widest label. */
 	return 0;
+}
+
+/* Reports how wide a font's own digit zero is: half the font's size when its first face has none. */
+static layout_unit
+control_zero_width(
+	const struct layout_tree *tree,
+	const struct text_font *font)
+{
+	struct text_glyph glyph;
+	int error;
+
+	/* The digit's glyph, when the face the font's measures come from has it. */
+	error = text_glyph(tree->text, font, control_zero[0], 0, &glyph);
+	if (error == 0 && glyph.index != 0 && glyph.face == font->face)
+		return (layout_unit)glyph.advance_units;
+
+	/* The width the ch unit has without it. */
+	return layout_from_px(font->size / 2.0f);
 }
 
 /*
