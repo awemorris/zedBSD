@@ -1534,6 +1534,50 @@ parser_resolve_property_initial(
 	css_url_resolver resolve,
 	void *context)
 {
+	int takes_url;
+
+	/* Only a syntax that takes URLs has any. */
+	if (sheet->heap == NULL || rule->initial == NULL || rule->initial_count == 0U)
+		return 0;
+	takes_url = css_property_rule_takes_url(rule);
+	if (!takes_url)
+		return 0;
+	return css_resolve_token_urls(sheet->heap, &sheet->arena, &rule->initial, rule->initial_count, resolve, context);
+}
+
+/* Tells whether a registered property's syntax takes a URL (<url> or <image>). */
+int
+css_property_rule_takes_url(
+	const struct css_property_rule *rule)
+{
+	size_t branch;
+
+	/* The universal syntax keeps what was written. */
+	if (rule->syntax == CSS_SYNTAX_ANY)
+		return 0;
+	if (rule->syntax == CSS_SYNTAX_URL || rule->syntax == CSS_SYNTAX_IMAGE)
+		return 1;
+	for (branch = 0U; branch < rule->component_count; branch++) {
+		if (rule->components[branch].kind == CSS_SYNTAX_URL || rule->components[branch].kind == CSS_SYNTAX_IMAGE)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Makes the URLs of a list of tokens (url() tokens and url() of a string)
+ * absolute with resolve: *tokens is replaced by a copy in the arena when one
+ * changes, its new texts in the arena too.
+ */
+int
+css_resolve_token_urls(
+	struct vm_heap *heap,
+	struct wb_arena *arena,
+	const struct css_token **tokens,
+	size_t count,
+	css_url_resolver resolve,
+	void *context)
+{
 	struct css_token *copy;
 	struct vm_string *raw;
 	struct vm_string *resolved;
@@ -1541,42 +1585,30 @@ parser_resolve_property_initial(
 	uint16_t *kept;
 	size_t index;
 	size_t target;
-	size_t branch;
-	int needs_url;
 	int is_url_fn;
 	int error;
 
-	if (sheet->heap == NULL || rule->initial == NULL || rule->initial_count == 0U || rule->syntax == CSS_SYNTAX_ANY)
-		return 0;
-	needs_url = rule->syntax == CSS_SYNTAX_URL || rule->syntax == CSS_SYNTAX_IMAGE;
-	for (branch = 0U; !needs_url && branch < rule->component_count; branch++) {
-		if (rule->components[branch].kind == CSS_SYNTAX_URL || rule->components[branch].kind == CSS_SYNTAX_IMAGE)
-			needs_url = 1;
-	}
-	if (!needs_url)
-		return 0;
-
-	/* Copies the token array on demand so resolved URLs stay in the sheet arena. */
+	/* Copies the token array on demand so resolved URLs stay in the arena. */
 	copy = NULL;
-	for (index = 0U; index < rule->initial_count; index++) {
-		target = rule->initial_count;
+	for (index = 0U; index < count; index++) {
+		target = count;
 		is_url_fn = 0;
-		if (rule->initial[index].type == CSS_TOKEN_FUNCTION)
-			is_url_fn = css_ident_equal(&rule->initial[index], "url");
-		if (rule->initial[index].type == CSS_TOKEN_URL) {
+		if ((*tokens)[index].type == CSS_TOKEN_FUNCTION)
+			is_url_fn = css_ident_equal(&(*tokens)[index], "url");
+		if ((*tokens)[index].type == CSS_TOKEN_URL) {
 			target = index;
 		} else if (is_url_fn) {
 			target = index + 1U;
-			while (target < rule->initial_count && rule->initial[target].type == CSS_TOKEN_WHITESPACE)
+			while (target < count && (*tokens)[target].type == CSS_TOKEN_WHITESPACE)
 				target++;
-			if (target >= rule->initial_count || rule->initial[target].type != CSS_TOKEN_STRING)
-				target = rule->initial_count;
+			if (target >= count || (*tokens)[target].type != CSS_TOKEN_STRING)
+				target = count;
 		}
-		if (target >= rule->initial_count)
+		if (target >= count)
 			continue;
 
 		/* Allocates a fixed string so a GC inside the resolver cannot relocate it. */
-		raw = vm_string_fixed_units(sheet->heap, rule->initial[target].text, rule->initial[target].length);
+		raw = vm_string_fixed_units(heap, (*tokens)[target].text, (*tokens)[target].length);
 		if (raw == NULL)
 			return ENOMEM;
 		resolved = NULL;
@@ -1592,15 +1624,15 @@ parser_resolve_property_initial(
 			return error;
 		}
 		if (copy == NULL) {
-			copy = wb_arena_alloc(&sheet->arena, rule->initial_count * sizeof(*copy));
+			copy = wb_arena_alloc(arena, count * sizeof(*copy));
 			if (copy == NULL) {
 				wb_units_release(&units);
 				return ENOMEM;
 			}
-			memcpy(copy, rule->initial, rule->initial_count * sizeof(*copy));
-			rule->initial = copy;
+			memcpy(copy, *tokens, count * sizeof(*copy));
+			*tokens = copy;
 		}
-		kept = wb_arena_alloc(&sheet->arena, (units.length > 0U ? units.length : 1U) * sizeof(*kept));
+		kept = wb_arena_alloc(arena, (units.length > 0U ? units.length : 1U) * sizeof(*kept));
 		if (kept == NULL) {
 			wb_units_release(&units);
 			return ENOMEM;

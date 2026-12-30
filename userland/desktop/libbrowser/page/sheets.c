@@ -309,6 +309,7 @@ static int sheets_share(struct page *page, struct page_sheet *entry, const unsig
 static int sheets_same_base(const struct page_sheet *candidate, const char *location);
 static int sheets_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
 static int sheets_resolve_urls(struct sheets_resolving *resolving, struct css_sheet *sheet);
+static int sheets_file_url(struct page *page, struct vm_string **url);
 static void sheets_arrived(void *context, struct net_request *request);
 static int sheets_request(struct page *page, struct page_sheet *entry);
 static int sheets_read_blob(struct page *page, struct page_sheet *entry);
@@ -2896,7 +2897,12 @@ sheets_same_base(
 	return memcmp(base, location, length) == 0;
 }
 
-/* Resolves a URL a var() value ends with against the base of the declaration that used var(), as an atom (EINVAL: as written). */
+/*
+ * Resolves a URL a var() value ends with against the base of the declaration
+ * that used var(), as an atom (EINVAL: as written).  A local file's path is
+ * made its file: URL, which a registered custom property's value is read back
+ * as (its tokens are written out as they are).
+ */
 int
 page_style_base_url(
 	void *context,
@@ -2918,7 +2924,11 @@ page_style_base_url(
 		error = sheets_resolve_url(&resolving, url, resolved);
 	}
 	wb_buffer_release(&location);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a path is written as its file: URL. */
+	return sheets_file_url(context, resolved);
 }
 
 /* Resolves a URL of an element's style attribute against the base URL of the epoch it was set in, as an atom (EINVAL: as written). */
@@ -3060,6 +3070,41 @@ sheets_resolve_urls(
 
 	/* The sheet's own URLs. */
 	return css_sheet_resolve_urls(sheet, base, sheets_resolve_url, resolving);
+}
+
+/* Makes a resolved URL that is a local file's path its file: URL (an atom); one that is not stays. */
+static int
+sheets_file_url(
+	struct page *page,
+	struct vm_string **url)
+{
+	struct wb_buffer text;
+	struct wb_buffer location;
+	struct wb_units units;
+	int absolute;
+	int error;
+
+	/* Only an absolute path, not a cross-fade's parts. */
+	if ((*url)->length == 0 || vm_string_at(*url, 0) == 0)
+		return 0;
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	wb_units_init(&units);
+	error = vm_string_to_utf8(*url, &text);
+	absolute = error == 0 && wb_os_path_is_absolute(wb_buffer_string(&text));
+	if (absolute)
+		error = net_url_from_file_path(wb_buffer_string(&text), &location);
+	if (absolute && error == 0)
+		error = wb_utf8_to_units((const unsigned char *)location.data, location.length, &units);
+	if (absolute && error == 0) {
+		*url = vm_atom_from_units(page->heap, units.data, units.length);
+		if (*url == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&units);
+	wb_buffer_release(&location);
+	wb_buffer_release(&text);
+	return error == ENOMEM ? error : 0;
 }
 
 /*

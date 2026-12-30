@@ -405,6 +405,12 @@ struct cascade_custom_slot {
 	uint32_t hash;
 };
 
+/* What resolving the URLs of a registered custom property's value needs: the engine's resolver and the declaration's base. */
+struct cascade_custom_base {
+	struct css_engine *engine;
+	const struct vm_string *base;
+};
+
 /*
  * The style sheets of a document, the atoms the matching looks up, and
  * the buffers the matching of one element reuses: the atoms of its
@@ -1579,7 +1585,8 @@ static int cascade_scope_root_compute(struct css_engine *engine, struct dom_elem
 static int cascade_in_scope(struct css_engine *engine, struct dom_element *element, struct dom_element *root, const struct css_scope *scope);
 static int cascade_compare(const void *left, const void *right);
 static int cascade_customs(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count);
-static int cascade_custom_declare(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct vm_string *name, const struct css_token *tokens, size_t count);
+static int cascade_custom_declare(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct vm_string *name, const struct css_token *tokens, size_t count, const struct vm_string *base);
+static int cascade_custom_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
 static int cascade_customs_equal(const struct css_custom *left, const struct css_custom *right);
 static int cascade_customs_make(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct wb_vector *tokens);
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
@@ -15039,7 +15046,8 @@ cascade_custom_declare(
 	struct wb_vector *made,
 	struct vm_string *name,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	const struct vm_string *base)
 {
 	const struct css_property_rule *rule;
 	const struct css_custom *parent;
@@ -15056,6 +15064,7 @@ cascade_custom_declare(
 	node->name = name;
 	node->tokens = tokens;
 	node->count = count;
+	node->base = base;
 	node->next = style->custom;
 	style->custom = node;
 	error = wb_vector_push(made, &node);
@@ -15095,6 +15104,19 @@ cascade_custom_declare(
 	return 0;
 }
 
+/* Makes a URL of a registered custom property's value absolute against the base of its declaration. */
+static int
+cascade_custom_resolve_url(
+	void *context,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	const struct cascade_custom_base *against;
+
+	against = context;
+	return against->engine->base_url_resolve(against->engine->base_url_context, against->base, url, resolved);
+}
+
 /* Makes the element's custom properties (the work of cascade_customs, with its buffers). */
 static int
 cascade_customs_make(
@@ -15114,13 +15136,17 @@ cascade_customs_make(
 	struct css_custom **own;
 	struct css_custom **drafted;
 	struct css_token *copy;
+	const struct css_token *replaced;
 	const struct css_declaration *shown;
 	const struct css_property_rule *rule;
 	struct cascade_subst_ctx ctx;
+	struct cascade_custom_base against;
 	size_t index;
 	size_t at;
 	int held;
+	int locked;
 	int syntax_ok;
+	int takes_url;
 	int error;
 
 	/* The list the element's own properties go on (cascade_customs_start). */
@@ -15131,7 +15157,7 @@ cascade_customs_make(
 		if (matches[index].declaration->property != CSS_PROP_CUSTOM)
 			continue;
 		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, matches[index].declaration->custom_name,
-		    matches[index].declaration->raw, matches[index].declaration->raw_count);
+		    matches[index].declaration->raw, matches[index].declaration->raw_count, matches[index].declaration->base);
 		if (error != 0)
 			return error;
 	}
@@ -15147,7 +15173,7 @@ cascade_customs_make(
 		}
 		if (held)
 			continue;
-		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count);
+		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count, shown->base);
 		if (error != 0)
 			return error;
 	}
@@ -15202,8 +15228,21 @@ cascade_customs_make(
 			memcpy(copy, tokens->items, tokens->count * sizeof(*copy));
 		}
 
+		/* A URL of a registered property is made absolute by where the declaration that set it was written. */
+		replaced = copy;
+		takes_url = rule != NULL && node->base != NULL && engine->base_url_resolve != NULL && css_property_rule_takes_url(rule);
+		if (takes_url && tokens->count != 0) {
+			against.engine = engine;
+			against.base = node->base;
+			locked = css_atom_enter();
+			error = css_resolve_token_urls(engine->heap, drafts, &replaced, tokens->count, cascade_custom_resolve_url, &against);
+			css_atom_leave(locked);
+			if (error != 0)
+				return error;
+		}
+
 		/* The node holds the replaced tokens. */
-		node->tokens = copy;
+		node->tokens = replaced;
 		node->count = tokens->count;
 	}
 
@@ -15211,6 +15250,7 @@ cascade_customs_make(
 	drafted = made->items;
 	kept = start;
 	for (index = 0; index < made->count; index++) {
+		drafted[index]->base = NULL;
 		drafted[index]->next = kept;
 		error = cascade_custom_intern(engine, drafted[index], &kept);
 		if (error != 0)
