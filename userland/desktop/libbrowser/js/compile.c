@@ -2385,7 +2385,7 @@ compile_infer_names(
 		name_length = own->length;
 	}
 	compile_function_name(node, &name, &name_length);
-	js_infer_names(compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
+	js_infer_names(compiler->realm->heap, compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
