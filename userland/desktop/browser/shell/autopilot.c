@@ -445,8 +445,8 @@ shell_autopilot_load(
 	struct shell_autopilot *autopilot,
 	enum browser_load_state load)
 {
-	/* A load that stopped or failed ends the wait; one that started does not. */
-	if (load == BROWSER_LOAD_STOPPED)
+	/* A load that stopped, failed or became a download ends the wait; one that started does not. */
+	if (load == BROWSER_LOAD_STOPPED || load == BROWSER_LOAD_DOWNLOADED)
 		autopilot->load = AUTOPILOT_LOAD_STOPPED;
 	if (load == BROWSER_LOAD_FAILED)
 		autopilot->load = AUTOPILOT_LOAD_FAILED;

@@ -257,10 +257,15 @@ static int completion_this_tab;
  */
 static int completion_bell;
 
+/* The output gathered since the last write, which goes out before a key is waited for. */
+static char output_pending[1024];
+static size_t output_used;
+
 static void history_drop_oldest(void);
 static int history_grow(void);
 static char *duplicate(const char *text);
 static int write_all(const char *bytes, size_t size);
+static int write_pending(void);
 static enum line_result emacs_key(const struct edit_line *edit, unsigned char byte);
 static enum edit_key control_key(unsigned char byte);
 static enum edit_key escape_key(void);
@@ -569,6 +574,7 @@ readline(
 	/* Each key edits the line until one ends it. */
 	read_error = 0;
 	for (;;) {
+		(void)write_pending();
 		received = read(STDIN_FILENO, &byte, 1);
 		if (received < 0 && errno == EINTR)
 			continue;
@@ -626,7 +632,8 @@ readline(
 		(void)write_all("^C\n", 3);
 	}
 
-	/* The terminal goes back to how the caller had it. */
+	/* All of it is out before the caller writes and before the terminal goes back to how the caller had it. */
+	(void)write_pending();
 	if (terminal)
 		(void)tcsetattr(STDIN_FILENO, TCSANOW, &saved);
 
@@ -720,13 +727,52 @@ duplicate(
 	return copy;
 }
 
-/* Writes bytes to standard output; returns 1, or 0 when the write fails. */
+/*
+ * Gathers bytes for standard output; returns 1, or 0 when a write fails.
+ *
+ * What a key changes on the screen is several pieces (the cursor back, the
+ * text again, the rest cleared, the cursor to its place).  They go out in
+ * one write when the next key is waited for, so that the terminal does not
+ * show the line half drawn.
+ */
 static int
 write_all(
 	const char *bytes,
 	size_t size)
 {
+	size_t at;
+	int written;
+
+	/* A full buffer goes out before the next byte. */
+	for (at = 0; at < size; at++) {
+		if (output_used == sizeof(output_pending)) {
+			written = write_pending();
+			if (!written)
+				return 0;
+		}
+
+		/* The byte waits in the buffer. */
+		output_pending[output_used] = bytes[at];
+		output_used++;
+	}
+
+	/* Succeeded. */
+	return 1;
+}
+
+/* Writes the gathered bytes to standard output; returns 1, or 0 when the write fails. */
+static int
+write_pending(
+	void)
+{
+	const char *bytes;
+	size_t size;
 	ssize_t done;
+
+	/* The buffer starts again whether the write works or not. */
+	bytes = output_pending;
+	size = output_used;
+	output_used = 0;
 
 	/* Writes until every byte is out; a signal only interrupts a write. */
 	while (size != 0) {
@@ -1900,6 +1946,7 @@ complete_ask(
 		(void)write_all(question, (size_t)length);
 
 	/* One key answers it, and the list or the line starts below the question. */
+	(void)write_pending();
 	do
 		received = read(STDIN_FILENO, &answer, 1);
 	while (received < 0 && errno == EINTR);

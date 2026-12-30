@@ -737,3 +737,13 @@ msg	{1} events	予定が {1} 件あります
 msg	You have an event	予定があります
 # userland/desktop/calendar/words.c:31
 msg	Open Calendar to see them	Calendar を開いて確かめてください
+# userland/desktop/calendarsync/main.c
+msg	Changes could not be synchronized	変更を同期できませんでした
+# userland/desktop/calendarsync/main.c
+plural	{1} calendar change needs your choice.	{1} calendar changes need your choice.	{1} 件のカレンダーの変更は、どうするか選んでください。
+# userland/desktop/calendarsync/main.c
+msg	Calendar is not up to date	カレンダーは最新ではありません
+# userland/desktop/calendarsync/main.c
+msg	{1} could not be synchronized since {2} {3}.	{1} は {2}{3}日から同期できていません。
+# userland/desktop/calendarsync/main.c
+msg	Calendar needs your attention	カレンダーの確認が必要です

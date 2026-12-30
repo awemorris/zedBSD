@@ -247,6 +247,8 @@ A terminal is the object a process reads and writes through the line discipline 
 | **Pseudo-terminal** | `/dev/ptmx`, `/dev/pts/N` | A process that holds the master side |
 | **Serial port** | `/dev/ttyU0` to `/dev/ttyU15` | One UART of a USB serial adapter |
 
+A pseudo-terminal's output, an echo included, is queued for the master in runs of up to 240 bytes, each put in the queue whole and announced once. The master therefore reads a short output, such as the backspace, blank and backspace that erase a character, in one piece and never draws it half done. An echo waits for room for its whole run; a write takes what fits, and is cut only between the bytes it was given.
+
 A serial port is a terminal like the others, with a line that has its own hardware: a speed, a character format, the modem lines DTR, RTS, CTS, DSR, DCD and RI, and a break. The device it belongs to can also vanish at any moment. The rules that follow from that:
 
 - **The driver sees a narrow interface.** A driver registers a port with `tty_port_register()` and a table of operations ([include/kern/tty.h](../../include/kern/tty.h)): open, close, set the line, drive the modem lines, start and stop a break, drain, and "output is ready". The terminal layer calls them from process context, one at a time for a port (the port's mutex); the operations that must not sleep only note the work and wake the driver. In the other direction the driver gives the terminal received bytes (`tty_port_input()`), takes output (`tty_port_output_take()`) and reports the modem lines (`tty_port_modem_status()`). The terminal layer knows no chip.

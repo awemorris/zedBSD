@@ -12,6 +12,7 @@
 		browser_video_*;
 		browser_offscreen_*;
 		browser_instance_*;
+		browser_download*;
 		browser_storage_*;
 		browser_free;
 		browser_add_ca_file;

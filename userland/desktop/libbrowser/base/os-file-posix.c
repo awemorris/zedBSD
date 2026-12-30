@@ -527,6 +527,38 @@ wb_os_file_replace(
 }
 
 /*
+ * Gives a file another name in the same directory.
+ */
+int
+wb_os_file_move(
+	const char *from,
+	const char *to)
+{
+	int renamed;
+	int error;
+
+	/* Refuses a source that is NULL, empty, too long or not UTF-8. */
+	error = os_path_check(from, NULL);
+	if (error != 0)
+		return error;
+
+	/* Refuses a destination of the same kinds. */
+	error = os_path_check(to, NULL);
+	if (error != 0)
+		return error;
+
+	/* Renames the file, over whatever holds the new name. */
+	renamed = rename(from, to);
+	if (renamed != 0) {
+		error = os_file_error_from_errno(errno);
+		return error;
+	}
+
+	/* Succeeded: the file has its new name. */
+	return 0;
+}
+
+/*
  * Reports the bytes this user may still write on a path's file system.
  */
 int

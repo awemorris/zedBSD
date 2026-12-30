@@ -60,6 +60,7 @@
 #define RUN_SENDERS		3		/* a large file on one does not hold up the others */
 #define RUN_FETCH_LINES		3
 #define RUN_PLACES		99U		/* "OneDrive" to "OneDrive 99" */
+#define RUN_CLOUD_FOLDER	"Cloud"		/* the home's folder of the mounts, not translated */
 #define RUN_BOOT_BYTES		32U
 #define RUN_MOUNT_WAIT_SECONDS	2U
 #define RUN_SEND_IDLE_MS	30000LL		/* the sender waits at most this for a change */
@@ -226,8 +227,9 @@ static int run_root_ask(struct cl_run *run, struct ol_outcome *outcome);
 static int run_commit_text(struct ol_db *db, const char *key, const char *text);
 static int run_place(struct cl_run *run);
 static int run_place_locked(struct cl_run *run);
-static int run_place_kept(struct cl_run *run, char path[PATH_MAX], int *usable);
-static int run_place_fresh(struct cl_run *run, char path[PATH_MAX]);
+static int run_place_folder(char folder[PATH_MAX]);
+static int run_place_kept(struct cl_run *run, const char *folder, char path[PATH_MAX], int *usable);
+static int run_place_fresh(struct cl_run *run, const char *folder, char path[PATH_MAX]);
 static int run_place_try(struct cl_run *run, const char *path, int kept);
 static int run_place_held(const struct cl_run *run, const char *path);
 static int run_directory_empty(const char *path, int *empty);
@@ -1234,20 +1236,26 @@ run_place(
 
 /*
  * The directory kept in k/mount while it can still be used; else a new one,
- * kept in k/mount before the mount.
+ * kept in k/mount before the mount.  Both are in the folder of the mounts.
  */
 static int
 run_place_locked(
 	struct cl_run *run)
 {
+	char folder[PATH_MAX];
 	char path[PATH_MAX];
 	int usable;
 	int error;
 
+	/* Nothing is mounted anywhere else when the folder cannot be used. */
+	error = run_place_folder(folder);
+	if (error != 0)
+		return error;
+
 	/* The place chosen before, else a free one. */
-	error = run_place_kept(run, path, &usable);
+	error = run_place_kept(run, folder, path, &usable);
 	if (error == 0 && usable == 0)
-		error = run_place_fresh(run, path);
+		error = run_place_fresh(run, folder, path);
 	if (error != 0)
 		return error;
 	(void)pthread_mutex_lock(&run_lock);
@@ -1258,15 +1266,67 @@ run_place_locked(
 	return 0;
 }
 
-/* The place kept in k/mount; usable says whether it can be used again. */
+/*
+ * Makes ~/Cloud usable as the folder of the mounts and gives its path.  It is
+ * made for the user alone; one already there is used as it is, and anything
+ * else at its name is left and refused.
+ */
+static int
+run_place_folder(
+	char folder[PATH_MAX])
+{
+	struct stat status;
+	const char *home;
+	int written;
+	int result;
+
+	/* The folder's path, in the user's home. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] != '/')
+		return EINVAL;
+	written = snprintf(folder, PATH_MAX, "%s/%s", home, RUN_CLOUD_FOLDER);
+	if (written < 0 || written >= PATH_MAX)
+		return ENAMETOOLONG;
+
+	/* Nothing there: made. */
+	result = lstat(folder, &status);
+	if (result != 0) {
+		if (errno != ENOENT)
+			return errno;
+		result = mkdir(folder, 0700);
+		if (result != 0 && errno != EEXIST)
+			return errno;
+		result = lstat(folder, &status);
+		if (result != 0)
+			return errno;
+	}
+
+	/* A directory of its own, never a link, that a mount's directory can be made in. */
+	if (!S_ISDIR(status.st_mode))
+		return ENOTDIR;
+	result = access(folder, W_OK | X_OK);
+	if (result != 0)
+		return errno;
+
+	/* Succeeded: the folder of the mounts. */
+	return 0;
+}
+
+/*
+ * The place kept in k/mount; usable says whether it can be used again.  One
+ * outside the folder of the mounts is not used, and nothing there is touched.
+ */
 static int
 run_place_kept(
 	struct cl_run *run,
+	const char *folder,
 	char path[PATH_MAX],
 	int *usable)
 {
 	void *value;
 	size_t length;
+	size_t above;
+	int inside;
 	int written;
 	int error;
 
@@ -1280,7 +1340,13 @@ run_place_kept(
 		return error;
 	written = snprintf(path, PATH_MAX, "%s", (const char *)value);
 	free(value);
-	if (written <= 0 || written >= PATH_MAX || path[0] != '/')
+	if (written <= 0 || written >= PATH_MAX)
+		return 0;
+
+	/* One outside the folder of the mounts is left as it is. */
+	above = strlen(folder);
+	inside = strncmp(path, folder, above);
+	if (inside != 0 || path[above] != '/')
 		return 0;
 	error = run_place_try(run, path, 1);
 	if (error == EEXIST)
@@ -1293,21 +1359,18 @@ run_place_kept(
 	return 0;
 }
 
-/* The first of "OneDrive", "OneDrive 2", ... in the home that is free, kept. */
+/* The first of "OneDrive", "OneDrive 2", ... in the folder that is free, kept. */
 static int
 run_place_fresh(
 	struct cl_run *run,
+	const char *folder,
 	char path[PATH_MAX])
 {
-	const char *home;
 	const char *name;
 	unsigned number;
 	int written;
 	int error;
 
-	home = getenv("HOME");
-	if (home == NULL || home[0] != '/')
-		return EINVAL;
 	name = "OneDrive";
 	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
 		name = "Google Drive";
@@ -1315,9 +1378,9 @@ run_place_fresh(
 	/* The numbers in turn until one is free. */
 	for (number = 1U; number <= RUN_PLACES; number++) {
 		if (number == 1U)
-			written = snprintf(path, PATH_MAX, "%s/%s", home, name);
+			written = snprintf(path, PATH_MAX, "%s/%s", folder, name);
 		else
-			written = snprintf(path, PATH_MAX, "%s/%s %u", home, name, number);
+			written = snprintf(path, PATH_MAX, "%s/%s %u", folder, name, number);
 		if (written < 0 || written >= PATH_MAX)
 			return ENAMETOOLONG;
 		error = run_place_try(run, path, 0);

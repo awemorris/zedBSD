@@ -26,9 +26,29 @@ msg	Send again	Renvoyer
 # userland/desktop/locale/browser.keys:18
 msg	Cancel	Annuler
 # userland/desktop/locale/browser.keys:20
-msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
+msg	Downloads are still going	Des téléchargements sont en cours
 # userland/desktop/locale/browser.keys:21
+msg	If you quit now, they will be stopped.	Si vous quittez maintenant, ils seront interrompus.
+# userland/desktop/locale/browser.keys:22
+msg	Keep Browsing	Continuer à naviguer
+# userland/desktop/locale/browser.keys:23
+msg	Quit	Quitter
+# userland/desktop/locale/browser.keys:25
+msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
+# userland/desktop/locale/browser.keys:26
 msg	Swipe up from the bottom edge to leave full screen	Balayez vers le haut depuis le bord inférieur pour quitter le plein écran
+# userland/desktop/locale/browser.keys:29
+msg	{1} of {2}	{1} sur {2}
+# userland/desktop/locale/browser.keys:30
+msg	Canceled	Annulé
+# userland/desktop/locale/browser.keys:31
+msg	The disk is full.	Le disque est plein.
+# userland/desktop/locale/browser.keys:32
+msg	The connection was lost.	La connexion a été perdue.
+# userland/desktop/locale/browser.keys:33
+msg	The file could not be saved.	Impossible d’enregistrer le fichier.
+# userland/desktop/locale/browser.keys:34
+msg	Show in Files	Afficher dans Fichiers
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Choisir un dossier
 # userland/desktop/browser/shell/files.c:76

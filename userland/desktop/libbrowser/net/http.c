@@ -34,6 +34,7 @@
 #include <zlib/zlib.h>
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +50,13 @@
 
 /* The largest response a fetch reads, in bytes. */
 #define NET_HTTP_MAX_RESPONSE	((size_t)256U * 1024U * 1024U)
+
+/*
+ * The longest body a Content-Length or a chunk's size tells: larger ones are
+ * taken as this.  A reader that keeps the body refuses it past its own limit
+ * long before; one that streams it (the loader's) reads all of it.
+ */
+#define HTTP_LENGTH_MAX		(SIZE_MAX / 4U)
 
 /*
  * The most room taken at once for bytes that a response only says will come:
@@ -1748,9 +1756,9 @@ net_http_chunks_walk(
 				continue;
 			}
 
-			/* A size past the largest response, or a line too long, is refused before the size can wrap. */
+			/* A size past the longest body, or a line too long, is refused before the size can wrap. */
 			chunks->line++;
-			if (chunks->left > NET_HTTP_MAX_RESPONSE / 16U || chunks->line > HTTP_CHUNK_LINE_MAX) {
+			if (chunks->left > HTTP_LENGTH_MAX / 16U || chunks->line > HTTP_CHUNK_LINE_MAX) {
 				chunks->state = NET_HTTP_CHUNK_MALFORMED;
 				continue;
 			}
@@ -3185,9 +3193,11 @@ http_number_list(
 			break;
 		number = 0;
 		for (index = 0; index < member_length; index++) {
+			if (number > (HTTP_LENGTH_MAX - 9U) / 10U) {
+				number = HTTP_LENGTH_MAX;
+				continue;
+			}
 			number = number * 10U + (size_t)(member[index] - '0');
-			if (number > NET_HTTP_MAX_RESPONSE)
-				number = NET_HTTP_MAX_RESPONSE + 1U;
 		}
 		if (!headers->has_length) {
 			headers->content_length = number;
