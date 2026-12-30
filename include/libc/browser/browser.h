@@ -2042,6 +2042,15 @@ int browser_view_record(struct browser_view *view, const struct browser_target *
 void browser_view_gpu_failure(const struct browser_view *view, struct browser_gpu_failure *failure);
 
 /*
+ * Says that the program is about to give a view of the process a device
+ * (nonzero), or that none comes after all (0), so that a script that asks for
+ * a GPU context before the window is open waits a moment for it instead of
+ * being refused.  browser_view_set_gpu ends the wait.  Any thread.  The
+ * view's options and BROWSER_API_VERSION are unchanged (a call added).
+ */
+void browser_expect_gpu(int expected);
+
+/*
  * Makes the view's renderer ready, on the GPU browser_view_set_gpu gave,
  * for targets of a format (8-bit UNORM) left in a layout, before the first
  * frame is drawn: its pipelines and its atlas are made now, so that the

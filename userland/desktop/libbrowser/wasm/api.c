@@ -20,6 +20,7 @@
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/store.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -93,6 +94,141 @@ wasm_api_make(
 
 	/* Succeeded: the object is the name's value. */
 	return 0;
+}
+
+/*
+ * Makes the prototype an intrinsic of a realm names, when it is one of
+ * WebAssembly's that the realm has not made yet, for a construct whose
+ * new.target belongs to that realm.
+ *
+ * The realm's global's own WebAssembly property is looked up first, which
+ * makes a value still to be made, so that the object a script reads later is
+ * the one that has the prototypes.  A property a script removed or replaced
+ * leaves an object made here, of which only the intrinsics are kept.  No
+ * getter runs.
+ *
+ * Returns 0, also for an intrinsic of another kind, which stays as it is, or
+ * an errno value, VM_THROWN or VM_TERMINATED.
+ */
+int
+wasm_api_intrinsic(
+	struct vm_realm *realm,
+	unsigned which)
+{
+	struct vm_property property;
+	struct vm_string *name;
+	vm_value global;
+	vm_value space;
+	size_t mark;
+	int found;
+	int status;
+
+	/* Only the parts of WebAssembly are made here. */
+	switch (which) {
+	case VM_INTRINSIC_WASM_COMPILE_ERROR_PROTOTYPE:
+	case VM_INTRINSIC_WASM_LINK_ERROR_PROTOTYPE:
+	case VM_INTRINSIC_WASM_RUNTIME_ERROR_PROTOTYPE:
+	case VM_INTRINSIC_WASM_MODULE_PROTOTYPE:
+	case VM_INTRINSIC_WASM_INSTANCE_PROTOTYPE:
+	case VM_INTRINSIC_WASM_MEMORY_PROTOTYPE:
+	case VM_INTRINSIC_WASM_TABLE_PROTOTYPE:
+	case VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE:
+		break;
+	default:
+		return 0;
+	}
+
+	/* One the realm has stays. */
+	if (realm->intrinsics[which] != NULL)
+		return 0;
+
+	/* Keeps in slots what the calls below may move. */
+	global = vm_value_cell(realm->global);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &global);
+	vm_pin_local(realm->heap, &space);
+
+	/* The name of the global's own property. */
+	name = vm_atom_from_ascii(realm->heap, "WebAssembly");
+	if (name == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* The lookup makes a value still to be made, and gives an accessor as it is, running no getter. */
+	found = vm_property_find_own(&global, vm_value_cell(name), &property);
+	if (found == VM_THROWN || found == VM_TERMINATED)
+		return vm_pin_return(realm->heap, mark, found);
+
+	/* A read of the object while it is being made is a loop, and the caller's prototype stands then. */
+	if (found == -ELOOP)
+		return vm_pin_return(realm->heap, mark, 0);
+	if (found < 0)
+		return vm_pin_return(realm->heap, mark, -found);
+
+	/* A property that was removed or replaced before its first read left the object unmade. */
+	status = 0;
+	if (realm->intrinsics[which] == NULL)
+		status = wasm_api_make(realm, &space);
+
+	/* A realm that has begun the object already (EINVAL) has what it will have of it. */
+	if (status == EINVAL || status == ELOOP)
+		return vm_pin_return(realm->heap, mark, 0);
+
+	/* Reports why the object could not be made. */
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the realm has the prototype, or the caller's stands for it. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Gives the name of the interface of an object of WebAssembly's, told by the
+ * body inside it, or NULL for any other value.  No script runs, and nothing a
+ * page wrote on the object (its prototype or Symbol.toStringTag) is read.
+ */
+const char *
+wasm_api_kind(
+	vm_value value)
+{
+	struct wasm_shared_module *module;
+	struct wasm_memory *memory;
+	struct wasm_table *table;
+	struct wasm_variable *variable;
+	struct wasm_instance *instance;
+	int is_object;
+
+	/* Only an object shows a body. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return NULL;
+
+	/* A Module keeps the module it was made of. */
+	module = wasm_api_module_of(value);
+	if (module != NULL)
+		return "Module";
+
+	/* An Instance. */
+	instance = wasm_instance_of_object(value);
+	if (instance != NULL)
+		return "Instance";
+
+	/* A Memory. */
+	memory = wasm_memory_of_object(value);
+	if (memory != NULL)
+		return "Memory";
+
+	/* A Table. */
+	table = wasm_table_of_object(value);
+	if (table != NULL)
+		return "Table";
+
+	/* A Global. */
+	variable = wasm_variable_of_object(value);
+	if (variable != NULL)
+		return "Global";
+
+	/* Succeeded: the value is none of WebAssembly's. */
+	return NULL;
 }
 
 /*

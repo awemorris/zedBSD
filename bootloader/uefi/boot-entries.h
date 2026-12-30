@@ -1,0 +1,53 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The other entries of the firmware's boot menu, as the UEFI loader's boot
+ * menu offers them, and the way to start one of them: BootNext, which names
+ * the entry the firmware starts once at the next start.
+ *
+ * The variables BootCurrent, BootOrder and Boot#### are only read.  BootNext
+ * is the only variable written, and only by zbl_uefi_entry_next_set().
+ */
+
+#ifndef KERN_BOOTLOADER_UEFI_BOOT_ENTRIES_H
+#define KERN_BOOTLOADER_UEFI_BOOT_ENTRIES_H
+
+#include "include/uefi.h"
+#include "bootloader/common/boot-menu.h"
+
+/* The most numbers BootOrder holds and the size of one load option that is read. */
+#define ZBL_UEFI_BOOT_ORDER_MAX		512U
+#define ZBL_UEFI_LOAD_OPTION_MAX	4096U
+
+/* The longest file name of a device path that is compared, the NUL included. */
+#define ZBL_UEFI_ENTRY_FILE_MAX		512U
+
+/*
+ * The entries of BootOrder that are offered, in its order, and the storage
+ * the reading of them works in; cut is 1 when there were more than are kept.
+ * The caller holds it, since it is too large for the stack.
+ */
+struct zbl_uefi_entries {
+	unsigned count;
+	int cut;
+	struct zbl_menu_other table[ZBL_MENU_OTHER_MAX];
+
+	/* The work storage of the reading. */
+	uint8_t order[ZBL_UEFI_BOOT_ORDER_MAX * 2U];
+	uint8_t value[ZBL_UEFI_LOAD_OPTION_MAX];
+	CHAR16 own_file[ZBL_UEFI_ENTRY_FILE_MAX];
+	CHAR16 file[ZBL_UEFI_ENTRY_FILE_MAX];
+};
+
+/* Reads the entries that can be started besides the loader itself; writes nothing. */
+void zbl_uefi_entries_find(EFI_SYSTEM_TABLE *system, EFI_HANDLE image, struct zbl_uefi_entries *entries);
+
+/* Names the entry the firmware is to start once at the next start. */
+EFI_STATUS zbl_uefi_entry_next_set(EFI_SYSTEM_TABLE *system, uint16_t number);
+
+#endif

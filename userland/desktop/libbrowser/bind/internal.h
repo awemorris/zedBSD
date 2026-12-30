@@ -995,6 +995,8 @@ struct bind_window {
 	struct vm_cell *canvas_noted;
 	/* The message prelude's function that sends the picture of one whose canvas is in another agent (NULL until set). */
 	struct vm_cell *canvas_hook;
+	/* Whether a WebGL context drew since the last rendering update (bind/webgl.c). */
+	int webgl_noted;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -1610,6 +1612,7 @@ int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_wi
 #define BIND_BRAND_SYMBOL	21
 #define BIND_BRAND_GENERATOR	22
 #define BIND_BRAND_EXOTIC	23
+#define BIND_BRAND_WEBASSEMBLY	24
 
 /* The live window whose global object an object is (its document still has it as its view), or NULL; nothing of the page runs. */
 struct bind_window *bind_window_of_object(const struct vm_object *object);

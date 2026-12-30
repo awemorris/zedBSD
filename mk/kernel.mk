@@ -1752,6 +1752,7 @@ KERN_SOURCES += \
 	src/drivers/tpm/tpm-crb.c \
 	src/drivers/tpm/tpm-tis.c \
 	src/drivers/tpm/tpm2.c
+KERN_MANPAGES += security
 endif
 
 # [x86 Power Control driver]

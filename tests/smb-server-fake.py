@@ -19,7 +19,9 @@ recorded values and runs every combination against a small client of its own.
 
 Files: a name is mapped back from the private use characters that Services for
 Macintosh uses for the characters a server name may not have; symbolic links
-are shown as reparse points and never followed.  --many NAME=N shows at the
+are shown as reparse points and never followed.  With --list-follows-links a
+listing shows a link as what it leads to instead, and leaves out one that
+leads nowhere or out of the share.  --many NAME=N shows at the
 top of every share a read only folder NAME of N empty files f000000 up.
 --reparse PATH=TAGHEX shows PATH (with "/") of every share as a reparse point.
 --deny-share NAME refuses a TREE_CONNECT to a share of --share with access denied.
@@ -30,6 +32,12 @@ name a share of --share to change it; --share-many N adds N shares "s0000" up.
 --rpc-fragment N sends the answer in fragments of N bytes of its stub.  The
 faults rpc-nak, rpc-fault, rpc-status, rpc-length and rpc-cut spoil the bind
 or the list.
+The handles of every connection share the files they hold: a file marked to
+be removed stays until its last CLOSE, which says so when it cannot remove it,
+ShareAccess is kept, and a rename is refused as a Samba server refuses it.
+The fault close-refused keeps a marked file and refuses that CLOSE,
+partial-write writes the first quarter and says the disk is full, and
+lost-name says once that a name that is there is not.
 In a compound, the related requests after a failed CREATE fail as it did;
 after another failure this server goes on with the handle, unless the fault
 chain-error makes it carry that status too.
@@ -111,6 +119,7 @@ def parse_arguments(arguments):
     parser.add_argument("--fault", action="append", default=[], metavar="NAME[@COMMAND][:N]")
     parser.add_argument("--many", action="append", default=[], metavar="NAME=N")
     parser.add_argument("--reparse", action="append", default=[], metavar="PATH=TAGHEX")
+    parser.add_argument("--list-follows-links", action="store_true")
     parser.add_argument("--share-info", action="append", default=[], metavar="NAME=TYPEHEX[:COMMENT]")
     parser.add_argument("--share-many", type=int, default=0, metavar="N")
     parser.add_argument("--rpc-fragment", type=int, default=4256, metavar="N")
@@ -164,6 +173,7 @@ def parse_arguments(arguments):
         parser.error("--credits and --max-io are 1 or more")
     if not 0 <= values.share_many <= 10000 or not 1 <= values.rpc_fragment <= 4256:
         parser.error("--share-many is 0 to 10000 and --rpc-fragment 1 to 4256")
+    options.list_follows_links = values.list_follows_links
     options.share_many = values.share_many
     options.rpc_fragment = values.rpc_fragment
     options.log = values.log
