@@ -40,6 +40,9 @@
 #define VIEW_HEADER		168
 #define VIEW_COVER		120
 #define VIEW_SONG_ROW		40
+
+/* The F key (evdev), for Ctrl+F. */
+#define VIEW_KEY_F		33U
 #define VIEW_BAR		80
 
 /* The text sizes: the title, an album's title, a name, a detail. */
@@ -47,6 +50,10 @@
 #define VIEW_TEXT_ALBUM		24U
 #define VIEW_TEXT_NAME		14U
 #define VIEW_TEXT_SMALL		12U
+
+/* Why nothing can play, in the bar: the most lines, and how far apart they are. */
+#define VIEW_PROBLEM_LINES	3
+#define VIEW_PROBLEM_LINE	15
 
 /* How long a notice shows, how long the slider keeps the user's value, the least time between two seeks. */
 #define VIEW_NOTICE_US		4000000U
@@ -118,6 +125,7 @@ static void view_content(struct mu_view *view, struct kl_ui *ui, const struct kl
 static void view_header(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, const size_t *indices, size_t count, uint64_t now_us);
 static void view_song_row(const struct mu_view *view, const struct kl_style *style, size_t song, size_t place, const struct kl_rect *row, unsigned hit);
 static void view_bar(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
+static void view_problem(const struct mu_view *view, const struct kl_style *style, int x, int baseline, int width);
 static unsigned view_round_button(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, uint32_t id, int cx, int cy, int radius, int filled, uint64_t now_us);
 static void view_glyph_play(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_glyph_pause(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
@@ -267,7 +275,7 @@ mu_view_action(
 /*
  * Takes a key no widget took: Space plays or pauses, Left and Right go
  * back and forward, Up and Down move through the songs shown, Enter plays
- * the one chosen.
+ * the one chosen, Ctrl+F goes to the search field.
  */
 void
 mu_view_key(
@@ -276,10 +284,17 @@ mu_view_key(
 	unsigned modifiers,
 	uint64_t now_us)
 {
+	struct kl_rect row;
 	size_t *indices;
 	size_t count;
 	size_t at;
 	size_t index;
+
+	/* Ctrl+F: the search field. */
+	if (key == VIEW_KEY_F && (modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) == KL_MOD_CTRL) {
+		view->search_focus = 1;
+		return;
+	}
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -326,6 +341,13 @@ mu_view_key(
 	else if (key == KL_KEY_DOWN && at + 1U < count)
 		at++;
 	view->chosen = (long)indices[at];
+
+	/* The list scrolls until its row is shown. */
+	row.x = 0;
+	row.y = (int)at * VIEW_SONG_ROW;
+	row.width = 1;
+	row.height = VIEW_SONG_ROW;
+	kl_scroll_reveal(&view->songs_scroll, &row, now_us);
 }
 
 /*
@@ -639,16 +661,26 @@ view_sidebar(
 	/* The title. */
 	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 38, "Music", strlen("Music"), VIEW_TEXT_TITLE, 1, style->theme->text);
 
+	/* Asked for with Ctrl+F: it takes the keyboard, and what is typed takes the place of its words. */
+	if (view->search_focus) {
+		view->search_focus = 0;
+		view->search.anchor = 0;
+		view->search.caret = view->search.length;
+		kl_ui_set_focus(ui, VIEW_ID_SEARCH, 0U);
+	}
+
 	/* The search field; what it holds filters the songs. */
 	field.x = area->x + 16;
 	field.y = area->y + 52;
 	field.width = area->width - 32;
 	field.height = 32;
 	changes = kl_field(ui, style, VIEW_ID_SEARCH, &field, &view->search, "Search");
-	if ((changes & KL_FIELD_CHANGED) != 0U)
+	if ((changes & KL_FIELD_CANCELLED) != 0U)
+		kl_field_set(&view->search, "");
+	if ((changes & (KL_FIELD_CHANGED | KL_FIELD_CANCELLED)) != 0U)
 		kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
 
-	/* Enter or Escape leaves the field: Space plays or pauses again (ws177-p021). */
+	/* Enter or Escape, which ends the search, leaves the field: Space plays or pauses again. */
 	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
 		kl_ui_clear_focus(ui);
 
@@ -662,7 +694,7 @@ view_sidebar(
 	kl_ui_scroll_region(ui, VIEW_ID_ALBUMS, &list, &view->albums_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
-	/* Each row: a click shows the album (-1 for All Songs). */
+	/* Each row: a click shows the album (-1 for All Songs) and ends a search. */
 	for (index = 0; index <= albums; index++) {
 		/* The row, inset; one out of the viewport is not drawn. */
 		row.x = list.x + 8;
@@ -675,9 +707,12 @@ view_sidebar(
 		/* Its input. */
 		album = (long)index - 1;
 		hit = kl_ui_hit(ui, VIEW_ID_ALBUM, (uint32_t)index, &row);
-		if ((hit & KL_HIT_CLICKED) != 0U && view->album != album) {
+		if ((hit & KL_HIT_CLICKED) != 0U && (view->album != album || view->search.length > 0U)) {
+			/* All of what was clicked shows: a search left in the field would hide its songs. */
+			kl_field_set(&view->search, "");
 			view->album = album;
 			view->chosen = -1;
+			view->again = 1;
 			kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
 			mu_log("ALBUM index=%ld", album);
 		}
@@ -724,6 +759,8 @@ view_album_row(
 	if (album < 0) {
 		(void)mu_songs(&songs);
 		(void)snprintf(count_text, sizeof(count_text), "%lu songs", (unsigned long)songs);
+		if (songs == 1U)
+			(void)snprintf(count_text, sizeof(count_text), "1 song");
 		title = "All Songs";
 		artist = count_text;
 	} else {
@@ -842,6 +879,7 @@ view_header(
 	long minutes;
 	int clicked;
 	int left;
+	int baseline;
 
 	/* The cover. */
 	(void)now_us;
@@ -873,8 +911,16 @@ view_header(
 	/* The words beside the cover. */
 	left = area->x + 24 + VIEW_COVER + 24;
 	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 62, title, VIEW_TEXT_ALBUM, 1, area->x + area->width - left - 24, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 88, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
-	(void)kl_text_draw(style->text, style->canvas, left, area->y + 110, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
+
+	/* The artist's line, which every song and an album without an artist do not have. */
+	baseline = area->y + 88;
+	if (artist[0] != '\0') {
+		(void)kl_text_draw_fit(style->text, style->canvas, left, baseline, artist, VIEW_TEXT_NAME + 2U, 0, area->x + area->width - left - 24, style->theme->accent_text);
+		baseline += 22;
+	}
+
+	/* How many songs, under them. */
+	(void)kl_text_draw(style->text, style->canvas, left, baseline, summary, strlen(summary), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 
 	/* Play: the first song shown. */
 	button.x = left;
@@ -1075,10 +1121,16 @@ view_bar(
 		view_request(view, MU_ACTION_SEEK, view->playing, view->slider);
 	}
 
-	/* The times either side. */
-	view_time(view->slider, elapsed, sizeof(elapsed));
-	remaining[0] = '-';
-	view_time(view->length - view->slider, remaining + 1, sizeof(remaining) - 1U);
+	/* The times either side; there are none while nothing plays. */
+	(void)snprintf(elapsed, sizeof(elapsed), "--:--");
+	(void)snprintf(remaining, sizeof(remaining), "--:--");
+	if (view->playing >= 0) {
+		view_time(view->slider, elapsed, sizeof(elapsed));
+		remaining[0] = '-';
+		view_time(view->length - view->slider, remaining + 1, sizeof(remaining) - 1U);
+	}
+
+	/* Written before and after the position. */
 	words = kl_text_width(style->text, elapsed, strlen(elapsed), VIEW_TEXT_SMALL, 0);
 	(void)kl_text_draw(style->text, style->canvas, track.x - 10 - words, track.y + 15, elapsed, strlen(elapsed), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
 	(void)kl_text_draw(style->text, style->canvas, track.x + track.width + 10, track.y + 15, remaining, strlen(remaining), VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
@@ -1088,7 +1140,7 @@ view_bar(
 	left = area->x + 16;
 	words = track.x - 60 - left - 64;
 	if (view->problem[0] != '\0') {
-		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, view->problem, VIEW_TEXT_SMALL, 0, track.x - 70 - left, VIEW_COLOR_PROBLEM);
+		view_problem(view, style, left, area->y + 46, track.x - 60 - left);
 		return;
 	}
 
@@ -1102,6 +1154,53 @@ view_bar(
 	view_cover(view, style, (long)songs[view->playing].album, left, area->y + 12, 56, 6.0f, now_us);
 	(void)kl_text_draw_fit(style->text, style->canvas, left + 68, area->y + 36, songs[view->playing].title, VIEW_TEXT_NAME, 1, words, style->theme->text);
 	(void)kl_text_draw_fit(style->text, style->canvas, left + 68, area->y + 56, songs[view->playing].artist, VIEW_TEXT_SMALL, 0, words, style->theme->text_secondary);
+}
+
+/*
+ * Draws why nothing can play in up to VIEW_PROBLEM_LINES lines of a width,
+ * centered on the baseline one line has; the last line is cut to the width.
+ */
+static void
+view_problem(
+	const struct mu_view *view,
+	const struct kl_style *style,
+	int x,
+	int baseline,
+	int width)
+{
+	const char *starts[VIEW_PROBLEM_LINES];
+	size_t lengths[VIEW_PROBLEM_LINES];
+	const char *rest;
+	size_t length;
+	int count;
+	int line;
+	int y;
+
+	/* Each line's words, the spaces between two lines left out. */
+	rest = view->problem;
+	count = 0;
+	while (rest[0] != '\0' && count < VIEW_PROBLEM_LINES) {
+		length = kl_text_break(style->text, rest, VIEW_TEXT_SMALL, 0, width);
+		if (length == 0U)
+			break;
+		starts[count] = rest;
+		lengths[count] = length;
+		count++;
+		rest += length;
+		while (rest[0] == ' ')
+			rest++;
+	}
+
+	/* The lines but the last. */
+	y = baseline - (count - 1) * VIEW_PROBLEM_LINE / 2;
+	for (line = 0; line + 1 < count; line++) {
+		(void)kl_text_draw(style->text, style->canvas, x, y, starts[line], lengths[line], VIEW_TEXT_SMALL, 0, VIEW_COLOR_PROBLEM);
+		y += VIEW_PROBLEM_LINE;
+	}
+
+	/* The last one, with all that is left. */
+	if (count > 0)
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y, starts[count - 1], VIEW_TEXT_SMALL, 0, width, VIEW_COLOR_PROBLEM);
 }
 
 /*

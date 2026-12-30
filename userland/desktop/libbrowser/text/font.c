@@ -234,6 +234,7 @@ static void font_defaults_make(void *argument);
 static const char *font_default_name(int path);
 static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
 static void font_script_open(struct text_system *system, enum truetype_script script);
+static void font_own_open(struct text_system *system, int face);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static struct text_look font_look(const struct text_font *font);
 static size_t font_hash(const struct text_system *system, uint64_t key, struct text_look look);
@@ -272,6 +273,10 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
+static unsigned font_math_u16(const unsigned char *table, size_t length, size_t at);
+static int font_math_covered(const unsigned char *table, size_t length, size_t at, unsigned glyph, unsigned *place);
+static void font_math_assemble(const unsigned char *table, size_t length, size_t parts, unsigned overlap, float scale, float target,
+    struct text_math_shape *shape);
 static int font_base_read_u16(const unsigned char *bytes, size_t length, size_t offset, unsigned *value);
 static int font_base_coord(const unsigned char *values, size_t values_len, size_t coord_count, int index, int *coordinate);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
@@ -531,7 +536,9 @@ text_select_font(
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
 	font->no_kern = TEXT_KERN_ALL;
-	font->palt = 0;
+	font->alternates = 0U;
+	font->line = TEXT_LINE_ACROSS;
+	font->trims = 0;
 	font->font_adjust_metric = TEXT_FONT_ADJUST_NONE;
 	font->font_adjust = 0.0f;
 
@@ -2702,6 +2709,259 @@ text_font_x_height(
 }
 
 /*
+ * Reports the thickness of a font's underline in pixels, unrounded: the post
+ * table's underlineThickness scaled to the font's size.  Returns ENOENT when
+ * the face lacks the tables or gives no thickness.
+ */
+int
+text_font_underline(
+	struct text_system *system,
+	const struct text_font *font,
+	float *thickness)
+{
+	const unsigned char *head;
+	const unsigned char *post;
+	struct text_face *face;
+	unsigned units_per_em;
+	int thickness_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	post = font_table(&face->bytes->data, "post", 32U);
+	if (head == NULL || post == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head and underlineThickness from post (big-endian). */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	thickness_units = (int)(int16_t)(((unsigned)post[10] << 8) | (unsigned)post[11]);
+	if (units_per_em == 0 || thickness_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*thickness = (float)thickness_units * text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* Succeeded: the thickness is reported. */
+	return 0;
+}
+
+/*
+ * Makes the system's mathematical font (Noto Sans Math) the font's face and
+ * default face, opening it when it is first asked for.  A system without it
+ * leaves the font as it is.
+ */
+void
+text_select_math(
+	struct text_system *system,
+	struct text_font *font)
+{
+	int face;
+	int open;
+
+	/* The face of the mathematical script, which is also the fallback of its characters. */
+	face = TEXT_FACE_SCRIPT + (int)TRUETYPE_SCRIPT_MATH - 1;
+	font_lock(system);
+	font_script_open(system, TRUETYPE_SCRIPT_MATH);
+	font_unlock(system);
+	open = portable_atomic_load(&system->faces[face].open, PORTABLE_ACQUIRE);
+	if (!open)
+		return;
+
+	/* The characters it lacks are looked for where those of any face are. */
+	font->face = face;
+	font->default_face = face;
+}
+
+/*
+ * Reads the MathConstants of the font face's MATH table: the script shares
+ * and the raise of a root's index, and every value scaled to the font's size.
+ * The bytes may be a page's web font, so every length is checked.  Returns
+ * ENOENT when the face lacks the tables or they are too short.
+ */
+int
+text_font_math(
+	struct text_system *system,
+	const struct text_font *font,
+	struct text_math *math)
+{
+	const unsigned char *head;
+	const unsigned char *table;
+	const unsigned char *constants;
+	const unsigned char *record;
+	struct text_face *face;
+	unsigned units_per_em;
+	size_t length;
+	size_t offset;
+	float scale;
+	int index;
+
+	/* The head table and the MATH table of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	table = text_font_table(&face->bytes->data, "MATH", 10U, &length);
+	if (head == NULL || table == NULL)
+		return ENOENT;
+
+	/* MathConstants, 214 bytes from its offset in the MATH header. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	offset = ((size_t)table[4] << 8) | (size_t)table[5];
+	if (units_per_em == 0 || offset == 0 || offset + 214U > length)
+		return ENOENT;
+	constants = table + offset;
+
+	/* The percentages, at the start and at the end (big-endian, signed). */
+	math->script = (float)(int16_t)(((unsigned)constants[0] << 8) | (unsigned)constants[1]) / 100.0f;
+	math->script_script = (float)(int16_t)(((unsigned)constants[2] << 8) | (unsigned)constants[3]) / 100.0f;
+	math->raise = (float)(int16_t)(((unsigned)constants[212] << 8) | (unsigned)constants[213]) / 100.0f;
+
+	/* The values: each record is a signed value in font units and the offset of a device table, which is not read. */
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+	math->large = (float)(((unsigned)constants[6] << 8) | (unsigned)constants[7]) * scale;
+	for (index = 0; index < TEXT_MATH_VALUES; index++) {
+		record = constants + 8 + 4 * index;
+		math->value[index] = (float)(int16_t)(((unsigned)record[0] << 8) | (unsigned)record[1]) * scale;
+	}
+
+	/* Succeeded: the constants are read. */
+	return 0;
+}
+
+/*
+ * Gives the mirror image a character is shown by in text read from the right
+ * (brackets, comparisons and set relations of Unicode's Bidi_Mirrored), or the
+ * character itself.
+ */
+uint32_t
+text_mirrored(
+	uint32_t code_point)
+{
+	/* The pairs, each character followed by its mirror image; the table is read and never written. */
+	static const uint32_t pairs[] = {
+		0x0028U, 0x0029U, 0x003cU, 0x003eU, 0x005bU, 0x005dU, 0x007bU, 0x007dU,
+		0x00abU, 0x00bbU, 0x2039U, 0x203aU, 0x2045U, 0x2046U, 0x207dU, 0x207eU,
+		0x208dU, 0x208eU, 0x2208U, 0x220bU, 0x2209U, 0x220cU, 0x2264U, 0x2265U,
+		0x226aU, 0x226bU, 0x227aU, 0x227bU, 0x2282U, 0x2283U, 0x2286U, 0x2287U,
+		0x22a2U, 0x22a3U, 0x2308U, 0x2309U, 0x230aU, 0x230bU, 0x27e6U, 0x27e7U,
+		0x27e8U, 0x27e9U, 0x27eaU, 0x27ebU, 0x3008U, 0x3009U, 0x300aU, 0x300bU,
+		0x300cU, 0x300dU, 0x300eU, 0x300fU, 0x3010U, 0x3011U
+	};
+	size_t index;
+
+	/* The other of its pair. */
+	for (index = 0; index < sizeof(pairs) / sizeof(pairs[0]); index++) {
+		if (pairs[index] == code_point)
+			return pairs[index ^ 1U];
+	}
+	return code_point;
+}
+
+/*
+ * Finds the glyph of a character stretched upwards to at least target pixels,
+ * or across to about target pixels, from the MATH table's MathVariants (target
+ * 0 asks for the smallest): the first size variant as large (across, the one
+ * before it when that is nearer), else an assembly of parts, else the largest
+ * variant.  The bytes may be a page's web font, so every offset and count is
+ * checked.  Returns ENOENT when the face has no table or no construction for
+ * the character.
+ */
+int
+text_math_stretch(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int across,
+	float target,
+	struct text_math_shape *shape)
+{
+	const unsigned char *head;
+	const unsigned char *table;
+	struct text_face *face;
+	size_t length;
+	size_t variants;
+	size_t coverage;
+	size_t construction;
+	size_t parts;
+	unsigned units_per_em;
+	unsigned glyph;
+	unsigned place;
+	unsigned count;
+	unsigned overlap;
+	unsigned index;
+	unsigned growing;
+	float scale;
+	float shorter;
+	int covered;
+
+	/* The head table and the MATH table of the face's file. */
+	memset(shape, 0, sizeof(*shape));
+	face = &system->faces[font->face];
+	if (face->bytes == NULL || face->face == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	table = text_font_table(&face->bytes->data, "MATH", 10U, &length);
+	if (head == NULL || table == NULL)
+		return ENOENT;
+
+	/* MathVariants, and the character's construction by its place in the coverage of those that grow that way. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	variants = font_math_u16(table, length, 8U);
+	if (units_per_em == 0U || variants == 0U)
+		return ENOENT;
+	coverage = font_math_u16(table, length, variants + (across ? 4U : 2U));
+	growing = font_math_u16(table, length, variants + (across ? 8U : 6U));
+	glyph = truetype_glyph_index(face->face, code_point);
+	if (coverage == 0U || glyph == 0U)
+		return ENOENT;
+	covered = font_math_covered(table, length, variants + coverage, glyph, &place);
+	if (!covered || place >= growing)
+		return ENOENT;
+
+	/* The constructions of those that grow across follow those that grow upwards. */
+	if (across)
+		place += font_math_u16(table, length, variants + 6U);
+	construction = font_math_u16(table, length, variants + 10U + 2U * (size_t)place);
+	if (construction == 0U)
+		return ENOENT;
+	construction += variants;
+	overlap = font_math_u16(table, length, variants);
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* The size variants, from the smallest; the character's own glyph when there is none. */
+	shape->count = 1;
+	shape->repeat = 1;
+	shape->part[0].glyph = TEXT_GLYPH_NUMBERED + glyph;
+	count = font_math_u16(table, length, construction + 2U);
+	for (index = 0; index < count; index++) {
+		shorter = shape->size;
+		shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U + 4U * (size_t)index);
+		shape->part[0].length = (float)font_math_u16(table, length, construction + 6U + 4U * (size_t)index) * scale;
+		shape->size = shape->part[0].length;
+		if (shape->size < target)
+			continue;
+
+		/* Across, the nearer of the two sizes around the target. */
+		if (across && index > 0U && target - shorter < shape->size - target) {
+			shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U * (size_t)index);
+			shape->part[0].length = shorter;
+			shape->size = shorter;
+		}
+		return 0;
+	}
+
+	/* None is as tall: parts put together, when the font has them. */
+	parts = font_math_u16(table, length, construction);
+	if (parts != 0U)
+		font_math_assemble(table, length, construction + parts, overlap, scale, target, shape);
+
+	/* Succeeded: the shape is the assembly, or the largest variant. */
+	return 0;
+}
+
+/*
  * Reports a font's hanging and ideographic baselines in pixels relative to
  * the alphabetic (romn) baseline (up positive), read from the OpenType
  * BASE table's horizontal axis.  Each baseline found sets its presence flag
@@ -3298,6 +3558,10 @@ font_look(
 	look.ink = font->ink;
 	look.palette = (unsigned)font->palette;
 
+	/* A font whose default face is the mathematical one shares no glyph with one whose is not (their fallbacks differ). */
+	if (font->default_face == TEXT_FACE_SCRIPT + (int)TRUETYPE_SCRIPT_MATH - 1)
+		look.palette |= 0x80000000U;
+
 	/* The width leaves the highest bit of its half free. */
 	look.outline = font->stroke & ~FONT_LOOK_SLANT;
 	if (font->slant != 0)
@@ -3706,8 +3970,17 @@ font_find(
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
-		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
+		if (font->face < 0 || font->face >= TEXT_FACES)
 			return 0;
+
+		/* The number may have been found in another system of the same fonts, before this one needed the face. */
+		if (font->face < TEXT_FACE_WEB)
+			font_own_open(system, font->face);
+		if (!system->faces[font->face].open) {
+			/* A font file that is not there: the sans face's missing glyph. */
+			*face_index = TEXT_FACE_SANS;
+			return 0;
+		}
 		*bold = font_face_bold(system, font);
 		*used = font_face_entry(system, font);
 		return code_point - TEXT_GLYPH_NUMBERED;
@@ -5193,6 +5466,178 @@ font_widen(
 	}
 }
 
+/* Reads a 16-bit value of a MATH table, 0 past its end. */
+static unsigned
+font_math_u16(
+	const unsigned char *table,
+	size_t length,
+	size_t at)
+{
+	if (at >= length || length - at < 2U)
+		return 0;
+
+	/* Big-endian. */
+	return ((unsigned)table[at] << 8) | (unsigned)table[at + 1U];
+}
+
+/* Finds a glyph in a coverage table of a MATH table: 1 with its place in place, else 0. */
+static int
+font_math_covered(
+	const unsigned char *table,
+	size_t length,
+	size_t at,
+	unsigned glyph,
+	unsigned *place)
+{
+	unsigned format;
+	unsigned count;
+	unsigned index;
+	unsigned first;
+	unsigned last;
+
+	/* Format 1 lists glyphs, format 2 ranges of them with the place of each range's first. */
+	format = font_math_u16(table, length, at);
+	count = font_math_u16(table, length, at + 2U);
+	for (index = 0; index < count; index++) {
+		if (format == 1U) {
+			first = font_math_u16(table, length, at + 4U + 2U * (size_t)index);
+			if (first != glyph)
+				continue;
+			*place = index;
+			return 1;
+		}
+		if (format != 2U)
+			break;
+		first = font_math_u16(table, length, at + 4U + 6U * (size_t)index);
+		last = font_math_u16(table, length, at + 6U + 6U * (size_t)index);
+		if (glyph < first || glyph > last)
+			continue;
+		*place = font_math_u16(table, length, at + 8U + 6U * (size_t)index) + (glyph - first);
+		return 1;
+	}
+
+	/* Not covered. */
+	return 0;
+}
+
+/*
+ * Makes the shape of target pixels from an assembly's parts, the extenders
+ * repeated as few times as reach it with the least overlap and the overlaps
+ * then grown to meet it.  Leaves the shape as it is when the parts cannot
+ * make one.
+ */
+static void
+font_math_assemble(
+	const unsigned char *table,
+	size_t length,
+	size_t parts,
+	unsigned overlap,
+	float scale,
+	float target,
+	struct text_math_shape *shape)
+{
+	size_t at;
+	unsigned count;
+	unsigned index;
+	unsigned start;
+	unsigned end;
+	unsigned connector;
+	unsigned flags;
+	unsigned least_connector;
+	int fixed_count;
+	int grown_count;
+	int total;
+	int repeat;
+	float fixed;
+	float grown;
+	float least;
+	float most;
+	float height;
+	float between;
+	float times;
+	float step;
+
+	/* The parts from the bottom up: an italic correction, the count, then ten bytes a part. */
+	count = font_math_u16(table, length, parts + 4U);
+	if (count == 0U || count > TEXT_MATH_PARTS)
+		return;
+
+	/*
+	 * The heights of the parts that stay and of those that repeat, and the
+	 * most they can lie over each other: the shortest connector between two,
+	 * the outer side of an end part not counted.  An extender's two sides
+	 * are alike, so the longer of them is taken (some fonts write the outer
+	 * side of an end extender as none).
+	 */
+	fixed = 0.0f;
+	grown = 0.0f;
+	fixed_count = 0;
+	grown_count = 0;
+	least_connector = 0xffffU;
+	for (index = 0; index < count; index++) {
+		at = parts + 6U + 10U * (size_t)index;
+		start = font_math_u16(table, length, at + 2U);
+		end = font_math_u16(table, length, at + 4U);
+		height = (float)font_math_u16(table, length, at + 6U) * scale;
+		flags = font_math_u16(table, length, at + 8U);
+		if ((flags & 1U) != 0U) {
+			grown += height;
+			grown_count++;
+			connector = start > end ? start : end;
+		} else {
+			fixed += height;
+			fixed_count++;
+			connector = start < end ? start : end;
+			if (index == 0U)
+				connector = end;
+			if (index + 1U == count)
+				connector = start;
+		}
+		if (connector < least_connector)
+			least_connector = connector;
+	}
+	least = (float)overlap * scale;
+	most = (float)least_connector * scale;
+	step = grown - least * (float)grown_count;
+	if (most < least || grown_count == 0 || step <= 0.0f)
+		return;
+
+	/* The fewest repeats that reach the target with the least overlap. */
+	times = (target - fixed + least * (float)(fixed_count - 1)) / step;
+	repeat = 0;
+	if (times > 4096.0f)
+		repeat = 4096;
+	else if (times > 0.0f)
+		repeat = (int)ceilf(times);
+	total = fixed_count + repeat * grown_count;
+	if (total == 0) {
+		repeat = 1;
+		total = grown_count;
+	}
+
+	/* The overlaps that make the height just the target. */
+	between = least;
+	if (total > 1) {
+		between = (fixed + (float)repeat * grown - target) / (float)(total - 1);
+		if (between < least)
+			between = least;
+		if (between > most)
+			between = most;
+	}
+
+	/* The assembly. */
+	shape->count = (int)count;
+	shape->repeat = repeat;
+	shape->overlap = between;
+	shape->size = fixed + (float)repeat * grown - between * (float)(total - 1);
+	for (index = 0; index < count; index++) {
+		at = parts + 6U + 10U * (size_t)index;
+		shape->part[index].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, at);
+		shape->part[index].length = (float)font_math_u16(table, length, at + 6U) * scale;
+		shape->part[index].extender = (int)(font_math_u16(table, length, at + 8U) & 1U);
+	}
+}
+
 /*
  * Finds a table of a font file by its tag in the table directory, when it
  * lies inside the file with at least length bytes; NULL otherwise.
@@ -5555,6 +6000,23 @@ font_script_open(
 	error = font_open_face(&system->faces[face], path, 1);
 	if (error != 0)
 		portable_atomic_store(&system->faces[face].open, 0, PORTABLE_RELEASE);
+}
+
+/* Opens one of the system's own faces when it opens the first time it is needed and was not needed yet. */
+static void
+font_own_open(
+	struct text_system *system,
+	int face)
+{
+	/* The fallbacks and the emoji font, or a script's font; the sans and monospace faces are open from the start. */
+	if (face == TEXT_FACE_FALLBACK)
+		font_fallback_open(system);
+	else if (face == TEXT_FACE_FALLBACK_JA)
+		font_fallback_ja_open(system);
+	else if (face == TEXT_FACE_EMOJI)
+		font_emoji_open(system);
+	else if (face >= TEXT_FACE_SCRIPT)
+		font_script_open(system, (enum truetype_script)(face - TEXT_FACE_SCRIPT + 1));
 }
 
 /* Names the file of a default font by its path's number (TEXT_FACE_* below TEXT_FACE_WEB, or TEXT_PATH_*). */

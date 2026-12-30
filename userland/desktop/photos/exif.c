@@ -6,7 +6,7 @@
  */
 
 /*
- * When a photo was taken (ws157-p002): a JPEG's APP1 block holds EXIF, a
+ * When a photo was taken: a JPEG's APP1 block holds EXIF, a
  * TIFF header and its directories.  The first directory (IFD0) may point
  * to the EXIF directory, whose DateTimeOriginal (0x9003) is when the
  * picture was taken; without it, IFD0's DateTime (0x0132) is when it was

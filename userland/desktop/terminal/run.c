@@ -264,6 +264,19 @@ static int32_t run_pointer_y;
 static int run_edge;
 static uint64_t run_edge_at;
 
+/*
+ * The cells followed through a change of the grid's size: the anchor, the
+ * last click, the two ends of the word or line held, and the first and
+ * last cells of the search's match.
+ */
+#define RUN_PLACE_ANCHOR	0U
+#define RUN_PLACE_CLICK		1U
+#define RUN_PLACE_UNIT_FROM	2U
+#define RUN_PLACE_UNIT_TO	3U
+#define RUN_PLACE_MATCH_FIRST	4U
+#define RUN_PLACE_MATCH_LAST	5U
+#define RUN_PLACES		6U
+
 /* How close in time a click makes a double or triple click, and how far a press moves before it drags, in milliseconds and pixels. */
 #define RUN_CLICK_MS		400U
 #define RUN_DRAG_DISTANCE	6
@@ -400,6 +413,7 @@ static int run_loop(const struct terminal_run_options *options, struct run_state
 static int run_resize(const struct terminal_run_options *options, struct run_state *run);
 static int run_fallback_bundled(const char *fallback, const char *directory);
 static void run_grid(unsigned width, unsigned height, unsigned *columns, unsigned *rows);
+static void run_fit_tabs(const struct run_state *run);
 static void run_tell_size(const struct run_state *run, struct terminal_connection *connection);
 static int run_read_shell(struct terminal_connection *connection, struct terminal_screen *screen, unsigned ready);
 static int run_write_shell(struct terminal_connection *connection);
@@ -1134,7 +1148,6 @@ run_resize(
 	const struct terminal_run_options *options,
 	struct run_state *run)
 {
-	unsigned index;
 	int status;
 
 	/* The drawing at the new size. */
@@ -1147,10 +1160,7 @@ run_resize(
 	/* The grid that fits it, for every tab, told to each connection. */
 	terminal_display_size(run_display, &run->width, &run->height);
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid, or the settings' page, is drawn again. */
 	run_screen->changed = 1;
@@ -1184,6 +1194,98 @@ run_grid(
 		*columns = TERMINAL_MAX_COLUMNS;
 	if (*rows > TERMINAL_MAX_ROWS)
 		*rows = TERMINAL_MAX_ROWS;
+}
+
+/*
+ * Gives every tab's grid the window's new size and tells each connection.
+ * The long lines of a grid are laid out again, so the cells the pointer's
+ * selection and the search remember in the active tab's grid go with their
+ * characters; what the scrollback drops ends the selection or the match.
+ */
+static void
+run_fit_tabs(
+	const struct run_state *run)
+{
+	struct terminal_place places[RUN_PLACES];
+	struct terminal_place *first;
+	struct terminal_place *last;
+	unsigned cells;
+	unsigned index;
+
+	/* The cells followed: the anchor, the click, the unit's ends, the match's first and last cells. */
+	memset(places, 0, sizeof(places));
+	places[RUN_PLACE_ANCHOR].column = run_anchor_column;
+	places[RUN_PLACE_ANCHOR].line = run_anchor_line;
+	places[RUN_PLACE_CLICK].column = run_click_column;
+	places[RUN_PLACE_CLICK].line = run_click_line;
+	places[RUN_PLACE_UNIT_FROM].column = (unsigned)run_unit_from[0];
+	places[RUN_PLACE_UNIT_FROM].line = run_unit_from[1];
+	places[RUN_PLACE_UNIT_TO].column = (unsigned)run_unit_to[0];
+	places[RUN_PLACE_UNIT_TO].line = run_unit_to[1];
+	first = &places[RUN_PLACE_MATCH_FIRST];
+	last = &places[RUN_PLACE_MATCH_LAST];
+	if (run_window.search_found) {
+		first->column = run_window.search_column;
+		first->line = run_window.search_line;
+		last->column = run_window.search_column + run_window.search_cells - 1U;
+		last->line = run_window.search_line;
+	}
+
+	/* Every tab's grid; the places go with the active one's. */
+	for (index = 0U; index < run_tab_count; index++) {
+		if (run_tabs[index].screen == run_screen) {
+			terminal_screen_resize_places(run_screen, run->columns, run->rows, places, RUN_PLACES);
+		} else {
+			terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
+		}
+
+		/* The connection is told after its grid is laid out. */
+		run_tell_size(run, run_tabs[index].connection);
+	}
+
+	/* The places as they came back; what is gone ends the selection or the match. */
+	run_anchor_column = places[RUN_PLACE_ANCHOR].column;
+	run_anchor_line = places[RUN_PLACE_ANCHOR].line;
+	run_click_column = places[RUN_PLACE_CLICK].column;
+	run_click_line = places[RUN_PLACE_CLICK].line;
+	run_unit_from[0] = places[RUN_PLACE_UNIT_FROM].column;
+	run_unit_from[1] = places[RUN_PLACE_UNIT_FROM].line;
+	run_unit_to[0] = places[RUN_PLACE_UNIT_TO].column;
+	run_unit_to[1] = places[RUN_PLACE_UNIT_TO].line;
+
+	/* Without the anchor or the click the next press is a first one. */
+	if (places[RUN_PLACE_ANCHOR].gone || places[RUN_PLACE_CLICK].gone) {
+		run_selecting = 0;
+		run_clicks = 0U;
+		run_unit = 1U;
+	}
+
+	/* Without a range there is nothing to drag out. */
+	if (!run_screen->range) {
+		run_drag_armed = 0;
+		run_tap_second = 0;
+		run_tap_clear_at = 0U;
+	}
+
+	/* No match to move. */
+	if (!run_window.search_found)
+		return;
+
+	/* The match's first cell is no longer kept: there is no match. */
+	if (first->gone) {
+		run_window.search_found = 0;
+		return;
+	}
+
+	/* A match the new width folds in two keeps the cells on its first row. */
+	if (last->line == first->line) {
+		cells = last->column - first->column + 1U;
+	} else {
+		cells = run_screen->columns - first->column;
+	}
+	run_window.search_column = first->column;
+	run_window.search_line = first->line;
+	run_window.search_cells = cells;
 }
 
 /*
@@ -1826,7 +1928,6 @@ run_zoom(
 	struct run_state *run,
 	unsigned pixels)
 {
-	unsigned index;
 	int error;
 
 	/* The size stays within the bounds. */
@@ -1861,10 +1962,7 @@ run_zoom(
 
 	/* The grid that fits the window at the new size, for every tab, told to each shell. */
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid is drawn again. */
 	run_screen->changed = 1;
@@ -1889,7 +1987,6 @@ run_rescale(
 {
 	unsigned previous;
 	unsigned scale;
-	unsigned index;
 	int error;
 
 	/* The scale told (none is the base one); an unchanged one does nothing. */
@@ -1922,10 +2019,7 @@ run_rescale(
 
 	/* The grid that fits the window at the new cell, for every tab, told to each shell. */
 	run_grid(run->width, run->height, &run->columns, &run->rows);
-	for (index = 0; index < run_tab_count; index++) {
-		terminal_screen_resize(run_tabs[index].screen, run->columns, run->rows);
-		run_tell_size(run, run_tabs[index].connection);
-	}
+	run_fit_tabs(run);
 
 	/* The active grid, or the settings' page, is drawn again. */
 	run_screen->changed = 1;
@@ -2043,12 +2137,14 @@ run_find(
 	/* The bar opens, showing the text looked for last; the main loop finds it again. */
 	if (step == 0 || run_window.search_length == 0U) {
 		run_window.search_open = 1;
+		run_window.search_kept = 1;
 		run_window.search_edited = 1;
 		return;
 	}
 
 	/* The step, taken with the bar open. */
 	run_window.search_open = 1;
+	run_window.search_kept = 0;
 	run_window.search_step = step;
 }
 

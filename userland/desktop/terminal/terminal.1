@@ -23,6 +23,11 @@ on a pseudo-terminal, or, with
 runs that command through the shell.
 Shells are told the size of the character grid whenever the window changes
 size.
+A line that went on past the right edge is laid out again when the width
+changes, on the screen and in the scrollback; a program that draws the whole
+window, and a line a shell is editing, draw themselves again.
+The scrollback holds 1000 rows at the widest grid, 3000 at 80 columns and
+8000 at 30 columns or fewer.
 The shell's environment has
 .B TERM
 set to

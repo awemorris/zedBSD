@@ -350,7 +350,8 @@ enum ja_span_source {
 
 /*
  * A span of a split, as the segmenter hands it back.  A split through the
- * table of words also gives the numbers of its first and last words.
+ * table of words also gives the numbers of its first and last words; a span
+ * of the dictionaries has only the first, when the table splits there too.
  */
 struct ja_span {
 	size_t start;

@@ -43,6 +43,7 @@ KEILAND_FREEBSD_FILES_SOURCES := \
 	userland/desktop/files/peek.c \
 	userland/desktop/files/ui-preview.c \
 	userland/desktop/files/apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/files/info.c \
 	userland/desktop/files/ui-info.c \
 	userland/desktop/files/ui-menu.c \

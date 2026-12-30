@@ -160,6 +160,8 @@ struct iv_state {
 	int slideshow;
 	/* The image shown is one that can be a wallpaper (a PNG or a JPEG that was decoded). */
 	int wallpaper;
+	/* An image moved to the trash can be put back. */
+	int can_undo;
 };
 
 /*

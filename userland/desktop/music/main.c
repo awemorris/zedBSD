@@ -1892,6 +1892,12 @@ mu_draw(
 	}
 	kl_ui_window_text(music->ui, music->window);
 
+	/* A click changed what was drawn before it: another frame. */
+	if (music->view.again) {
+		music->view.again = 0;
+		music->dirty = 1;
+	}
+
 	/* The glass's panels for the frame; a compositor without glass leaves the window opaque from the next one. */
 	if (music->view.glass) {
 		count = mu_view_panels(&music->view, (int)music->logical_width, (int)music->logical_height, panels, MU_PANELS_MAX);

@@ -1098,6 +1098,7 @@ void paint_budget_release(struct paint_budget *budget);
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
+int paint_glyph_failed(const struct paint_item *item, uint32_t code_point, int error);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);

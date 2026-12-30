@@ -70,6 +70,15 @@
 /* The table's key of the folder the store's strays are copied into, once made. */
 #define RUN_RESCUE_KEY		"k/rescue"
 
+/* The most accounts cl_run_each takes at once. */
+#define RUN_EACH_MAX		32U
+
+/* Work of the control's waiting for an account's sending thread. */
+struct run_work {
+	void (*job)(void *context, struct cl_run_view *view, struct cl_line *line);
+	void *context;
+};
+
 /*
  * One account that has begun.  It is in the list from cl_run_begin until
  * cl_run_end; the daemon's thread of the account builds and frees it.
@@ -117,17 +126,27 @@ struct cl_run {
 	int sending;
 	int serving;
 
+	/* The control's: calls of cl_run_each under way, and work for the sender. */
+	unsigned users;				/* guarded by run_lock */
+	struct run_work jobs[CL_RUN_JOBS];	/* guarded by run_lock */
+	unsigned job_count;			/* guarded by run_lock */
+
 	/* The service's space. */
 	int space_told;
 	int64_t space_due;
 };
 
 static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t run_idle = PTHREAD_COND_INITIALIZER;	/* a run's users went to none; with run_lock */
 static struct cl_run *runs;			/* guarded by run_lock */
 static pthread_mutex_t place_lock = PTHREAD_MUTEX_INITIALIZER;	/* one place chosen at a time; before run_lock */
+static pthread_mutex_t words_lock = PTHREAD_MUTEX_INITIALIZER;	/* the catalogs are the process's: one thread at a time; taken last */
 static char boot_value[RUN_BOOT_BYTES + 1U];	/* guarded by place_lock; "" until read */
 
 static struct cl_run *run_find(struct ol_worker *worker);
+static void run_view(struct cl_run *run, struct cl_run_view *view);
+static void run_jobs(struct cl_run *run);
+static void run_drop_jobs(struct cl_run *run);
 static struct cl_account *run_published(void *context);
 static int run_open(struct ol_worker *worker, struct cl_run **run);
 static int run_open_service(struct cl_run *run);
@@ -153,6 +172,9 @@ static int run_boot_read(const char *path, char value[RUN_BOOT_BYTES + 1U]);
 static void run_boot_random(char value[RUN_BOOT_BYTES + 1U]);
 static int run_rescue_folder(const struct cl_run *run, char *path, size_t room);
 static void run_rescue_name(const struct cl_run *run, char *name, size_t room);
+static const char *run_language_locked(void);
+static void run_word(void *context, enum cl_word which, char *out, size_t room);
+static int run_is_conflict_word(void *context, const char *word, size_t length);
 static void run_rescue_strays(struct cl_run *run);
 static void *run_watch(void *argument);
 static void *run_send(void *argument);
@@ -348,6 +370,99 @@ cl_run_forget(
 
 	/* Succeeded: nothing would be lost. */
 	return 0;
+}
+
+/*
+ * Calls each for every mounted account, holding each one against its end.
+ */
+int
+cl_run_each(
+	int (*each)(void *context, struct cl_run_view *view),
+	void *context)
+{
+	struct cl_run *held[RUN_EACH_MAX];
+	struct cl_run_view view;
+	struct cl_run *run;
+	size_t count;
+	size_t at;
+	int result;
+
+	/* The mounted accounts, each with one more user. */
+	count = 0U;
+	(void)pthread_mutex_lock(&run_lock);
+	for (run = runs; run != NULL && count < RUN_EACH_MAX; run = run->next) {
+		if (run->ready == 0)
+			continue;
+		run->users++;
+		held[count] = run;
+		count++;
+	}
+	(void)pthread_mutex_unlock(&run_lock);
+
+	/* Each in turn, without the list's lock. */
+	result = 0;
+	for (at = 0; at < count; at++) {
+		if (result == 0) {
+			run_view(held[at], &view);
+			result = each(context, &view);
+		}
+		(void)pthread_mutex_lock(&run_lock);
+		held[at]->users--;
+		if (held[at]->users == 0U)
+			(void)pthread_cond_broadcast(&run_idle);
+		(void)pthread_mutex_unlock(&run_lock);
+	}
+
+	return result;
+}
+
+/*
+ * Hands a job to the account's sending thread and wakes it.
+ */
+int
+cl_run_job(
+	struct cl_run_view *view,
+	void (*job)(void *context, struct cl_run_view *view, struct cl_line *line),
+	void *context)
+{
+	struct cl_run *run;
+	int full;
+
+	if (view == NULL || view->run == NULL || job == NULL)
+		return EINVAL;
+	run = view->run;
+
+	/* A place in the account's list. */
+	full = 0;
+	(void)pthread_mutex_lock(&run_lock);
+	if (run->job_count == CL_RUN_JOBS) {
+		full = 1;
+	} else {
+		run->jobs[run->job_count].job = job;
+		run->jobs[run->job_count].context = context;
+		run->job_count++;
+	}
+	(void)pthread_mutex_unlock(&run_lock);
+	if (full != 0)
+		return EAGAIN;
+
+	/* The sender looks. */
+	cl_account_wake_senders(view->account);
+
+	/* Succeeded: the job waits its turn. */
+	return 0;
+}
+
+/*
+ * Copies the files left without a record into the rescue folder, asked for
+ * again.
+ */
+void
+cl_run_rescue(
+	struct cl_run_view *view)
+{
+	if (view != NULL && view->run != NULL)
+		run_rescue_strays(view->run);
 }
 
 /*
@@ -684,6 +799,8 @@ run_assemble_parts(
 	account_options.directory = directory;
 	account_options.remote = run->remote;
 	account_options.remote_ctx = run->remote_ctx;
+	account_options.words.text = run_word;
+	account_options.words.is_conflict = run_is_conflict_word;
 	error = cl_account_open(&account_options, &run->account);
 	if (error != 0)
 		return error;
@@ -818,9 +935,12 @@ run_disassemble(
 	ssize_t written;
 	int at;
 
+	/* Nothing new finds it, and the calls of the control's under way end. */
 	(void)pthread_mutex_lock(&run_lock);
 	run->ready = 0;
 	run->published = NULL;
+	while (run->users > 0U)
+		(void)pthread_cond_wait(&run_idle, &run_lock);
 	(void)pthread_mutex_unlock(&run_lock);
 
 	/* Every call on the way ends, and every thread is told. */
@@ -840,6 +960,7 @@ run_disassemble(
 	if (run->sending != 0)
 		(void)pthread_join(run->sender, NULL);
 	run->sending = 0;
+	run_drop_jobs(run);
 	if (run->watching != 0)
 		(void)pthread_join(run->watcher, NULL);
 	run->watching = 0;
@@ -1366,16 +1487,28 @@ run_rescue_name(
 	char *name,
 	size_t room)
 {
-	struct kl_settings *settings;
-	const char *language;
 	const char *service;
-	int setting;
 
 	service = "OneDrive";
 	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
 		service = "Google Drive";
 
-	/* The desktop's language; English when it cannot be read. */
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	(void)kl_tr_format(name, room, kl_tr("{1} Recovered Files"), service, (const char *)NULL);
+	kl_tr_close();
+	(void)pthread_mutex_unlock(&words_lock);
+}
+
+/* The desktop's language; English when it cannot be read. */
+static const char *
+run_language_locked(
+	void)
+{
+	struct kl_settings *settings;
+	const char *language;
+	int setting;
+
 	setting = 0;
 	settings = kl_settings_open(NULL, "cloudsync");
 	if (settings != NULL) {
@@ -1386,12 +1519,63 @@ run_rescue_name(
 	if (language == NULL)
 		language = "en";
 
-	/* The catalogs are the process's: one thread at a time, and closed after. */
-	(void)pthread_mutex_lock(&place_lock);
-	(void)kl_tr_open("cloudsync", language);
-	(void)kl_tr_format(name, room, kl_tr("{1} Recovered Files"), service, (const char *)NULL);
+	/* Succeeded: the language's code. */
+	return language;
+}
+
+/* The words of copies' names in the language the screen shows (struct cl_words). */
+static void
+run_word(
+	void *context,
+	enum cl_word which,
+	char *out,
+	size_t room)
+{
+	const char *word;
+
+	(void)context;
+
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	if (which == CL_WORD_CONFLICT)
+		word = kl_tr("Conflict");
+	else
+		word = kl_tr("Restored");
+	(void)snprintf(out, room, "%s", word);
 	kl_tr_close();
-	(void)pthread_mutex_unlock(&place_lock);
+	(void)pthread_mutex_unlock(&words_lock);
+}
+
+/* Whether a word is the conflict's in any of the desktop's languages. */
+static int
+run_is_conflict_word(
+	void *context,
+	const char *word,
+	size_t length)
+{
+	const char *code;
+	const char *text;
+	int setting;
+	int found;
+
+	(void)context;
+
+	found = 0;
+	(void)pthread_mutex_lock(&words_lock);
+	for (setting = 0; found == 0; setting++) {
+		code = kl_tr_language_code(setting);
+		if (code == NULL)
+			break;
+		(void)kl_tr_open("cloudsync", code);
+		text = kl_tr("Conflict");
+		if (strlen(text) == length && memcmp(text, word, length) == 0)
+			found = 1;
+		kl_tr_close();
+	}
+	(void)pthread_mutex_unlock(&words_lock);
+
+	/* Succeeded: whether it is. */
+	return found;
 }
 
 /*
@@ -1480,6 +1664,10 @@ run_send(
 		stopping = portable_atomic_load(&run->stopping, PORTABLE_ACQUIRE);
 		if (stopping != 0)
 			break;
+
+		/* The count of wakes is read before the jobs, so that one added now wakes the wait. */
+		generation = cl_account_send_gen(run->account);
+		run_jobs(run);
 		paused = ol_worker_paused(run->worker);
 		if (paused != 0) {
 			run_pause(run, RUN_SEND_PAUSED_MS);
@@ -1487,7 +1675,6 @@ run_send(
 		}
 
 		/* One run of the queue. */
-		generation = cl_account_send_gen(run->account);
 		next_time = 0;
 		again = 0;
 		error = cl_engine_sender_step(run->account, &run->send_line, &next_time, &again);
@@ -1913,4 +2100,55 @@ run_ops_waits(
 	seq = engine->waits(run_published(context), change);
 
 	return seq;
+}
+
+/* What the control may see of a run. */
+static void
+run_view(
+	struct cl_run *run,
+	struct cl_run_view *view)
+{
+	view->account = run->account;
+	view->mount = run->mount;
+	view->fetch = run->fetch;
+	view->store = run->store;
+	view->queue = ol_worker_queue(run->worker);
+	view->id = run->id;
+	view->path = run->mount_path;
+	view->run = run;
+}
+
+/* Does the jobs waiting, one after another, on the sending thread. */
+static void
+run_jobs(
+	struct cl_run *run)
+{
+	struct run_work work;
+	struct cl_run_view view;
+
+	for (;;) {
+		(void)pthread_mutex_lock(&run_lock);
+		if (run->job_count == 0U) {
+			(void)pthread_mutex_unlock(&run_lock);
+			break;
+		}
+		work = run->jobs[0];
+		run->job_count--;
+		memmove(&run->jobs[0], &run->jobs[1], run->job_count * sizeof(run->jobs[0]));
+		(void)pthread_mutex_unlock(&run_lock);
+		run_view(run, &view);
+		work.job(work.context, &view, &run->send_line);
+	}
+}
+
+/* Gives the jobs never done back to their owners, to free. */
+static void
+run_drop_jobs(
+	struct cl_run *run)
+{
+	unsigned at;
+
+	for (at = 0U; at < run->job_count; at++)
+		run->jobs[at].job(run->jobs[at].context, NULL, NULL);
+	run->job_count = 0U;
 }

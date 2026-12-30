@@ -3688,6 +3688,15 @@ ml_view_writing_due(
 }
 
 void
+ml_view_writing_send_state(
+	struct ml_view *view,
+	const struct ml_feed_news *news)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(news);
+}
+
+void
 ml_view_write_draft(
 	struct ml_view *view,
 	const char *id,

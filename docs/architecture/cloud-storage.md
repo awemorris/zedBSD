@@ -107,8 +107,9 @@ the empty one and then moves.
 when the writes of the old one are over.  Then `cl_store_recover` looks at
 every record: on the same boot it is settled as it is.  On another boot (the
 machine went down) a half-written change of an existing file cannot be trusted
-as its new content, so it goes on as a new file, `name (復元 date time).ext`,
-beside the unchanged one (`cl_mount_restored`); a new file goes as itself, and
+as its new content, so it goes on as a new file, `name (Restored date
+time).ext` (the word in the screen's language), beside the unchanged one
+(`cl_mount_restored`); a new file goes as itself, and
 an emptied file with nothing written is dropped.  Node numbers are not kept
 across daemons: a number from before answers `ESTALE` and is never given to
 another thing.
@@ -240,11 +241,14 @@ Conflicts are resolved automatically without blocking for user prompts:
   stopped fork made, unless the user has worked on that copy meanwhile; what is
   still on the object then goes to another copy, whose UUID is derived from the
   first one's.
-- **Conflict naming**: Sibling names use `name (競合 <host> YYYY-MM-DD HH.MM).ext`
+- **Conflict naming**: Sibling names use `name (Conflict <host> YYYY-MM-DD HH.MM).ext`
   with `<host>` truncated at the first `.` and sanitized via `cl_name_suggest`.
-  Existing trailing `(競合 ...)` qualifiers are replaced rather than nested, and
-  collisions against the local tree or service append ` 2` through ` 99` inside
-  the qualifier.
+  `Conflict` is written in the language the screen shows (domain `cloudsync`;
+  English when the setting cannot be read).  An existing trailing qualifier
+  whose first word is the conflict's in any of those languages (or the Japanese
+  used before) is replaced rather than nested; this only keeps the names short
+  and nothing else is decided from a name.  Collisions against the local tree
+  or service append ` 2` through ` 99` inside the qualifier.
 - **`CL_MOVE` and `CL_REMOVE` conflicts**: Missing `CL_MOVE` targets settle as
   done and remove the local `i/` entry; `CL_MOVE` (or ours-version `CL_CONTENT`)
   collisions drop any stale `x` target or rename to a conflict sibling and retry;
@@ -357,6 +361,8 @@ v3.  Each may be repeated after an answer was lost.
   content as a revision.
 - **Removal is `trashed: true`.**  No request deletes a file for good.
 - A refusal for missing permission is shown as `read_only`; a full quota waits.
+  A change waiting for room, on either service, is not blocked, but the list of
+  what could not be sent shows it as failed (`full`, with `retry`).
 
 ## What can be lost
 
@@ -413,6 +419,46 @@ only here: a queued change, a write not finished, a file kept after a crash or
 a conflict, or a mount that is still in use answers `EBUSY`.
 
 ## The daemon's commands
+
+The kind's operations of the control socket, from `256` (`control.c`).  They
+are answered on the daemon's main thread and never wait for the network: what
+takes long goes to the account's sending thread or to the transfers.
+
+| Op | Request | Answer |
+| --- | --- | --- |
+| `256` FILES | `{"section":"failed"\|"moving"\|"recent","after":key}` | `{"files":[…],"total","more"}`, at most 32 rows |
+| `257` MARKS | `{"path":folder}` | `{"moving":[names],"failed":[names]}` of the folder's children, at most 512 each |
+| `258` MOUNTS | `{}` | `{"mounts":[{"account","service","path"}]}` |
+| `259` TRASH | `{"paths":[…]}`, at most 64 | `{"done":[…],"refused":[{"path","error"}]}` |
+| `262` DOWNLOAD | `{"path"}` | `0` once the fetching has begun |
+| `263` FREE | `{"path"}` | `{"count"}` of local copies let go |
+| `264` AGAIN | `{"account","key"}`, no key for every row that can | `0` |
+
+A row of FILES has `account`, `key`, `name`, `place` (the folder from the top,
+`""` for the top), `folder` (that folder's path under the mount, left out when
+it is not shown), `word`, `detail`, `trying`, `can`, `size`, `old` (the time of
+the service's version, `0` for none), `dir`, `up`, `count`, `holding`,
+`behind`, and for the recent ones `kind` (`up`, `down`, `removed`,
+`restored`) and `time`.
+
+| `key` | Row | `word` | `can` |
+| --- | --- | --- | --- |
+| `q:<seq>` | a blocked change, or one waiting for room at a full service | the change's (`full` when waiting for room) | `retry` |
+| `q:<seq>`, no object | bytes whose record was lost; `name` is empty | `damaged`, `unreadable` | none |
+| `w:<file>` | a write that could not be finished, one open more than 10 minutes, or bytes left without a record | `disk`, `source`, `busy` | `retry` when closed |
+| `f:<node>` | a download that failed three times in a row | why | `retry` |
+
+Changes come first, newest first, then the writes, then the downloads; `after`
+is a place in that order, so a row gone meanwhile loses nothing.  What is
+inside a folder the service would not make is one row of the folder, `count`
+saying how many.  A change waiting more than 30 seconds behind another names
+the first one in `behind`.  A row that is gone answers `ENOENT`, an open write
+`EBUSY`, a row without an object `EINVAL`.
+
+TRASH answers `EINVAL` for the top and paths outside the mounts, `EPERM` for
+documents, shortcuts and read-only things, `ENOTEMPTY` when something inside is
+only on this computer and `EBUSY` while a program writes it.  FREE lets go only
+copies the service has, with nothing waiting, written or open.
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
 download, free, retry, and discard operations over the daemon's command channel.
@@ -505,3 +551,9 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   and removing, writing while the service is away and restarting, twenty kills
   while writing, a refused mount, a pause and a taken mount point, removing an
   account, and two accounts.
+- `tests/cloud-control-host-test.{c,sh}`: the daemon's commands with the same
+  daemon and stand-ins (`tests/cloud-daemon-driver.{c,h}`): every kind of
+  failed row and its retry, pages while rows go, a folder that cannot be made,
+  marks, the service's trash and its refusals, downloading and freeing, every
+  operation within 200 ms during a 100 MB upload, and operations while the
+  account and the daemon end.

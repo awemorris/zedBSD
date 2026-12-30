@@ -84,6 +84,8 @@ static void app_key(struct te_app *app, const struct te_event *event);
 static void app_request(struct te_app *app, enum te_after after);
 static void app_after(struct te_app *app);
 static void app_save(struct te_app *app);
+static void app_own_folder(char *folder, size_t size, int documents);
+static int app_read_only(const char *path);
 static int app_save_to(struct te_app *app, const char *path);
 static void app_size(struct te_app *app, int step);
 static void app_dialog(struct te_app *app, enum te_dialog dialog);
@@ -183,6 +185,8 @@ te_app_open(
 {
 	struct te_file_info info;
 	const char *name;
+	const char *encoding;
+	char message[160];
 	char *text;
 	size_t length;
 	int error;
@@ -218,7 +222,17 @@ te_app_open(
 	snprintf(app->path, sizeof(app->path), "%s", path);
 	app->file = info;
 	app->opened = 1;
-	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom);
+	encoding = te_encoding_name(info.encoding);
+	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d encoding=%s", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom, encoding);
+
+	/* A text of another encoding says which, and it is saved in it (and when a save writes some bytes another way, that). */
+	if (info.encoding != 0) {
+		if (info.reshaped)
+			snprintf(message, sizeof(message), "Opened as %s. Saving writes some bytes another way; the characters stay.", encoding);
+		else
+			snprintf(message, sizeof(message), "Opened as %s", encoding);
+		te_app_message(app, message);
+	}
 
 	/* Bytes that are not UTF-8 are kept, and said so. */
 	if (info.invalid)
@@ -247,7 +261,10 @@ te_app_new(
  * Saves the document to a path (NULL: its own), and goes on with what
  * waited for the save.
  *
- * Returns 0, or an errno value (a message says why).
+ * A file that may not be written to is not replaced: the document's own is
+ * told about in a dialog that leads to Save As, another in a message.
+ *
+ * Returns 0, or an errno value (a message or the dialog says why).
  */
 int
 te_app_save(
@@ -255,10 +272,26 @@ te_app_save(
 	const char *path)
 {
 	int error;
+	int same;
 
 	/* The document's own path, unless another is given. */
 	if (path == NULL)
 		path = app->path;
+
+	/* The save would replace a read-only file (it writes a new one in its place), so it is refused here. */
+	error = app_read_only(path);
+	if (error != 0) {
+		same = strcmp(path, app->path);
+		if (same == 0) {
+			app_dialog(app, TE_DIALOG_READ_ONLY);
+			return error;
+		}
+
+		/* Another file, chosen in Save As: nothing waits for the save any more. */
+		te_app_message(app, "That file is read-only. Save with another name.");
+		app->after = TE_AFTER_NOTHING;
+		return error;
+	}
 
 	/* The text into the file. */
 	error = app_save_to(app, path);
@@ -1622,6 +1655,58 @@ app_save(
 	(void)te_app_save(app, NULL);
 }
 
+/*
+ * Gives a folder of the user's own: Documents when it is asked for and can
+ * be written to, else the home folder, else here.
+ */
+static void
+app_own_folder(
+	char *folder,
+	size_t size,
+	int documents)
+{
+	const char *home;
+	int refused;
+
+	/* The home folder, or here without one. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] == '\0') {
+		snprintf(folder, size, ".");
+		return;
+	}
+
+	/* Its Documents, when there is one. */
+	if (documents) {
+		snprintf(folder, size, "%s/Documents", home);
+		refused = access(folder, W_OK | X_OK);
+		if (refused == 0)
+			return;
+	}
+
+	/* The home folder itself. */
+	snprintf(folder, size, "%s", home);
+}
+
+/* Reports whether a file is there and may not be written to: the errno value that says so, or 0. */
+static int
+app_read_only(
+	const char *path)
+{
+	int refused;
+
+	/* Writing is allowed. */
+	refused = access(path, W_OK);
+	if (refused == 0)
+		return 0;
+
+	/* Its permissions, or a file system that is only read. */
+	if (errno == EACCES || errno == EPERM || errno == EROFS)
+		return errno;
+
+	/* Anything else (no such file yet) is the save's to find out. */
+	return 0;
+}
+
 /* Writes the document to a path, which becomes its file; returns 0 or an errno value. */
 static int
 app_save_to(
@@ -1629,11 +1714,13 @@ app_save_to(
 	const char *path)
 {
 	char resolved[TE_PATH_MAX];
+	char message[128];
 	const char *name;
 	int same;
 	int error;
+	int encoding;
 
-	/* A new path is a new file (its line ends and mark stay the document's). */
+	/* A new path is a new file (its line ends, mark and encoding stay the document's). */
 	snprintf(resolved, sizeof(resolved), "%s", path);
 	same = strcmp(resolved, app->path);
 	if (same != 0) {
@@ -1642,6 +1729,7 @@ app_save_to(
 	}
 
 	/* The text into the file. */
+	encoding = app->file.encoding;
 	error = te_file_write(resolved, &app->buffer, &app->file);
 	if (error != 0) {
 		name = strrchr(resolved, '/');
@@ -1660,7 +1748,14 @@ app_save_to(
 	app->opened = 1;
 	app->title_changed = 1;
 	te_log("SAVE path=%s bytes=%lu", app->path, (unsigned long)te_buffer_length(&app->buffer));
-	te_app_message(app, "Saved");
+
+	/* A text the file's encoding could not hold was saved as UTF-8, and says so. */
+	if (encoding != 0 && app->file.encoding == 0) {
+		snprintf(message, sizeof(message), "Saved as UTF-8: some characters don't exist in %s.", te_encoding_name(encoding));
+		te_app_message(app, message);
+	} else {
+		te_app_message(app, "Saved");
+	}
 
 	/* Succeeded: saved. */
 	return 0;
@@ -1772,6 +1867,13 @@ te_app_dialog_choose(
 		/* Overwrite the file changed on the disk, or keep it. */
 		if (button == APP_BUTTON_FIRST)
 			(void)te_app_save(app, NULL);
+		else
+			app->after = TE_AFTER_NOTHING;
+		break;
+	case TE_DIALOG_READ_ONLY:
+		/* Save As (what waited goes on after it), or nothing is saved. */
+		if (button == APP_BUTTON_FIRST)
+			app_choose(app, 1);
 		else
 			app->after = TE_AFTER_NOTHING;
 		break;
@@ -1930,6 +2032,7 @@ te_app_dialog_words(
 {
 	static const char *const unsaved[] = { "Save", "Don't Save", "Cancel" };
 	static const char *const changed[] = { "Overwrite", "Cancel" };
+	static const char *const read_only[] = { "Save As...", "Cancel" };
 	static const char *const about[] = { "OK" };
 	const char *name;
 
@@ -1947,6 +2050,11 @@ te_app_dialog_words(
 		*words = "Overwrite it with the text here?";
 		*labels = changed;
 		break;
+	case TE_DIALOG_READ_ONLY:
+		snprintf(title, size, "\"%s\" is read-only.", name);
+		*words = "It can't be saved in place. Save the text with another name or in another folder.";
+		*labels = read_only;
+		break;
 	default:
 		snprintf(title, size, "Text Editor");
 		*words = "A simple editor of plain text for " ZEDBSD_OS_NAME ".";
@@ -1957,8 +2065,9 @@ te_app_dialog_words(
 
 /*
  * Opens the file chooser (the window's) to open a file or to save as a
- * name, at the document's folder (or the home folder); its answer comes
- * back as a TE_EVENT_CHOSEN.
+ * name, at the document's folder (Documents to save when nothing can be
+ * written there, or the home folder); its answer comes back as a
+ * TE_EVENT_CHOSEN.
  */
 static void
 app_choose(
@@ -1966,9 +2075,9 @@ app_choose(
 	int saving)
 {
 	char folder[TE_PATH_MAX];
-	const char *home;
 	const char *name;
 	char *slash;
+	int refused;
 	int error;
 
 	/* Composed text goes into the document before the chooser takes the keys. */
@@ -1981,19 +2090,22 @@ app_choose(
 		return;
 	}
 
-	/* The document's folder, or home, or here. */
+	/* The document's folder. */
 	snprintf(folder, sizeof(folder), "%s", app->path);
 	slash = strrchr(folder, '/');
 	if (slash == folder)
 		folder[1] = '\0';
 	else if (slash != NULL)
 		*slash = '\0';
-	if (slash == NULL) {
-		home = getenv("HOME");
-		if (home == NULL || home[0] == '\0')
-			home = ".";
-		snprintf(folder, sizeof(folder), "%s", home);
-	}
+
+	/* The home folder for a new document; Documents to save the document of a folder that takes no new file. */
+	refused = 0;
+	if (slash == NULL)
+		app_own_folder(folder, sizeof(folder), 0);
+	else if (saving)
+		refused = app_read_only(folder);
+	if (refused != 0)
+		app_own_folder(folder, sizeof(folder), 1);
 
 	/* The name Save As starts with: the document's, or a new one. */
 	name = te_app_name(app);

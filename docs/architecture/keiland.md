@@ -1308,6 +1308,80 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: MathML
+
+A MathML formula is laid out by `userland/desktop/libbrowser/layout/math.c`
+(MathML Core). `display: math` is not a display of its own: it is `block` or
+`inline-block` with a flag (`CSS_DISPLAY_MATH`), so code that does not know
+MathML treats the box as a block. `math.c` places the children of rows,
+fractions, scripts, roots, spaces and matrix cells (`mtd`) by their
+baselines; a token element of one line is as tall as its text's ink. The
+lengths come from the MATH table of the element's font (`text_font_math`);
+a font without one gets stand-ins made of its x-height and underline
+thickness, as the comment at the top of `math.c` says. `font-family: math`,
+which the user agent's sheet gives `math`, is the system's Noto Sans Math
+(`text_select_math`), whose table also sizes scripts for `font-size: math`;
+`mi` writes a single letter in mathematical italic (`text-transform:
+math-auto`). The display list paints the bar or line in the text color after the box's own
+background and border (`list_math` in `paint/list.c`), at least one pixel
+thick, and the root's sign as a polygon filled by runs of pixels.
+
+In a row an operator has room before and after it
+(`layout/math-operator.c`): the `lspace` and `rspace` of the operator
+dictionary of MathML Core for its text and form (`layout/math-operators.inc`),
+which the form and the attributes of its `mo` change. A box that carries an
+operator (a script of one, a row whose only child that is not space-like is
+one) is an operator too, and the room goes around it in the row outside.
+
+A stretchy operator of one character is as tall as the rest of its row: the
+row lays its parts out as they are, gives the operator's `mo` their reach
+above and below the baseline, and lays it out again. The glyph is the first of
+the font's size variants that is tall enough, else an assembly of the parts
+(MATH table's MathVariants, `text_math_stretch`); large operators of display
+style and root signs are chosen the same way. The text keeps its place
+without showing, and the box paints the glyph (`list_math_glyph`).
+
+The things under and over a base (`munder`, `mover`, `munderover`) and the
+scripts around one (`mmultiscripts`) are placed by `layout/math-scripts.c`.
+The gaps and shifts of limits come from one of three groups of the MATH
+table's constants: a large operator's (upper and lower limit), a horizontal
+stretchy operator's (stretch stack), or else a bar's (overbar and underbar),
+where `accent` puts the thing over at the accent height and `accentunder`
+leaves no room under.  A movable limit of compact style is placed as a
+script instead.
+
+An `mo` of one character that stretches horizontally is made as wide as the
+widest of the parts that do not stretch, and an operator at the base of an
+outer such element is stretched by that one.  Its glyph is the size variant
+nearest the target, else an assembly from left to right; a font without one
+for `^`, `~`, a macron or a low line is given the combining mark of the same
+shape.  The box is as wide as what is drawn.
+
+A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
+`scriptlevel` are presentational hints (`color`, `background-color`,
+`font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
+length, a percentage or a math function and none of `font-size`'s keywords.
+
+An `mpadded` is a row whose width, height and depth, and whose content's
+place (`lspace`, `voffset`), its attributes override.  In a box wider than its
+content a row keeps the content at its start, the `math` element in the
+middle.  A right-to-left element is laid out as above and then turned round:
+its children and lines go to the other side, a stretched or large bracket is
+drawn by its mirror image (`text_mirrored`) and a root's sign as its polygon
+turned.
+
+## libbrowser: content that is skipped, and size containment
+
+`content-visibility` lets a box skip its content, and size containment gives it the size of `contain-intrinsic-size` in
+place of its content's. The page remembers the size of the content box, as inline and block sizes, at each rendering update
+for every box with `content-visibility: auto` or an `auto` in `contain-intrinsic-size` whose content is laid out, and a box
+whose content is skipped has that size again. It is forgotten when a box is made without `auto` on the axis, and when the
+element has been out of the document for a rendering update.
+
+Under size containment a replaced element takes `contain-intrinsic-size`, or nothing, in place of its picture's size and
+ratio (a canvas with both size attributes keeps their ratio), and a form control takes it in place of the size its
+content gives it.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
@@ -1451,7 +1525,10 @@ a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
 - A picture's bytes go from that load to the page's picture table, so they are
   not fetched twice.
 - Only a picture follows the response's `Cross-Origin-Resource-Policy`
-  (`page/frame-policy.c`); a document does not.
+  (`net_http_resource_allows`); a document does not. A no-cors request of a
+  picture, a script, a style sheet or a script's `fetch` follows it in the
+  network layer (`net_http_resource_refused`): each redirect's response and the
+  final one, from the cache too, make it a network error.
 - The type is decided as for an iframe (`page_document_choose`); only a picture
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
@@ -1876,6 +1953,32 @@ quarter of the atlas; after that the base is shown alone. The table of drawn
 characters is looked up before any font, and the entries that only share
 another slot are limited to the same number, so the table keeps empty places.
 
+A program that draws the whole window takes the alternate screen (`?1049`,
+`?47`, `?1047`, as on xterm). The main screen's cells, cursor, saved place,
+pending wrap and colours are set aside while it has it, and come back when it
+leaves (`?47` and `?1047` bring back the cells and the saved place only). The
+alternate screen starts empty each time and its rows never go to the
+scrollback. A change of the window's size treats the main screen set aside as
+if it were shown, so its rows go to the scrollback and come back the same way.
+
+Each row, on the screen and in the scrollback, carries a mark saying whether it
+goes on in the next one: the text ran past its right edge (`FULL`), or a wide
+character did not fit in its last cell, which is then no text (`SHORT`). A line
+break, an erase reaching the right edge, or the next row's text being erased or
+moved away ends the mark. When the window's width changes, the rows that go on
+are joined and laid out again in the new width, the trailing blanks left out
+(their colour fills the rest of the last row), and the cursor, the view and the
+selection stay on their characters; a copy joins them into one line. The
+scrollback keeps its lines at the grid's width, so it holds 240,000 cells, at
+most 8000 lines, and narrowing the window loses no text to the lines' padding.
+
+The alternate screen is not laid out again, only cut or widened. Nor is the
+long line under the cursor while a shell's line editor is at work (bracketed
+paste on, main screen): the editor counts on the number of rows it wrote, and
+moves up that many to write the line again; laying them out first would leave
+the old head of the line on the screen, or erase the output above it. That line
+is cut or widened row by row for the shell to redraw, the others are laid out.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A
@@ -2012,6 +2115,15 @@ default, or moving a focused gap with the keyboard.
   glass gap width and card corner radius in a `struct pn_look` table and builds
   its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
   zero gaps only changes the look table and `pn_glass`.
+
+### The bottom edge
+
+A swipe up from the bottom 20 pixels of the desktop opens App Home. The strip
+is a finger's: a touch that starts there is the swipe's, also over a window.
+The mouse has the launcher for App Home, so its press in the strip goes to the
+window under it (the frame that resizes it, or the body), and starts the swipe
+only where no window is. Over a fullscreen window the same strip takes the
+window back to a window, for a finger and the mouse alike.
 
 ## Titlebar and system bar
 

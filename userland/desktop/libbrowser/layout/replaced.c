@@ -27,6 +27,7 @@
 /* The greatest size a ratio gives a side, in layout units: a frame or a margin added to it still fits a layout_unit. */
 #define REPLACED_MOST	((float)(1 << 30))
 
+static unsigned replaced_contained(const struct layout_box *box, int *along);
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_canvas_size(const struct layout_box *box, int64_t *width, int64_t *height);
 static int replaced_svg_nothing(const struct layout_box *box, const char *name, layout_unit *value);
@@ -87,6 +88,8 @@ layout_replaced_size(
 	int audio;
 	int flex;
 	int sideways;
+	unsigned contained;
+	int along;
 	int pages;
 	layout_unit rest;
 	int svg;
@@ -110,7 +113,7 @@ layout_replaced_size(
 	const struct img_bitmap *picture;
 
 	/* The image's own size, which gives the ratio too. */
-	picture = layout_replaced_picture(box);
+	picture = box->image != NULL ? box->image : box->shape;
 	natural_width = 0;
 	natural_height = 0;
 	has_ratio = 0;
@@ -314,6 +317,40 @@ layout_replaced_size(
 	}
 
 	/*
+	 * Size containment puts contain-intrinsic-size, or nothing, in place of the natural size, and leaves no ratio; a
+	 * canvas with both attributes keeps the one they give, as a preferred aspect ratio.
+	 */
+	along = 0;
+	contained = replaced_contained(box, &along);
+	if (contained != 0U && !svg_given) {
+		/* A picture with a ratio and no size keeps the default object size on a side that is not contained. */
+		if (picture != NULL && picture->view_ratio > 0.0f) {
+			natural_width = layout_from_px((float)(sideways ? REPLACED_VIDEO_HEIGHT : REPLACED_VIDEO_WIDTH) * box->style->zoom_eff);
+			natural_height = layout_from_px((float)(sideways ? REPLACED_VIDEO_WIDTH : REPLACED_VIDEO_HEIGHT) * box->style->zoom_eff);
+		}
+		/* A contained width is what stands for the content's. */
+		if ((contained & 1U) != 0U)
+			natural_width = layout_contained_size(box, 0);
+
+		/* So is a contained height. */
+		if ((contained & 2U) != 0U)
+			natural_height = layout_contained_size(box, 1);
+
+		/* The attributes of a canvas still give a ratio, which the inline side carries to the other. */
+		has_ratio = 0;
+		if (canvas && canvas_width > 0 && canvas_height > 0 && replaced_attribute(box, "width", &limit) && replaced_attribute(box, "height", &limit)) {
+			view_ratio = (float)canvas_width / (float)canvas_height;
+			if (sideways)
+				view_ratio = 1.0f / view_ratio;
+			view_shaped = 1;
+			if (along == 0)
+				natural_height = replaced_units((float)natural_width / view_ratio);
+			else
+				natural_width = replaced_units((float)natural_height * view_ratio);
+		}
+	}
+
+	/*
 	 * An aspect-ratio replaces the image's own ratio (auto keeps the image's
 	 * when it has one).  It relates the box-sizing boxes, so under border-box
 	 * the frame is part of both sides.
@@ -369,27 +406,27 @@ layout_replaced_size(
 	if (width_given && !height_given) {
 		height = natural_height;
 		if (ratio_override) {
-			height = (layout_unit)((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
+			height = replaced_units((float)(width + frame_x) / box->style->aspect_ratio) - frame_y;
 		} else if (view_shaped) {
 			/* The viewBox's own ratio: the natural sides are rounded to whole units, which a large size would carry. */
 			height = replaced_units((float)width / view_ratio);
 		} else if (has_ratio) {
 			height = (layout_unit)((int64_t)width * natural_height / natural_width);
 		} else if (layout_replaced_fills(box)) {
-			height = (layout_unit)(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
+			height = replaced_units(sideways ? (float)width * picture->view_ratio : (float)width / picture->view_ratio);
 		} else if (width == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			height = 0;
 		}
 	} else if (height_given && !width_given) {
 		width = natural_width;
 		if (ratio_override) {
-			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 		} else if (view_shaped) {
 			width = replaced_units((float)height * view_ratio);
 		} else if (has_ratio) {
 			width = (layout_unit)((int64_t)height * natural_width / natural_height);
 		} else if (layout_replaced_fills(box)) {
-			width = (layout_unit)(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
+			width = replaced_units(sideways ? (float)height / picture->view_ratio : (float)height * picture->view_ratio);
 		} else if (height == 0 && replaced_is_svg(box) && box->image != NULL && !box->image->no_ratio) {
 			width = 0;
 		}
@@ -407,7 +444,7 @@ layout_replaced_size(
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
 			if (natural_height <= 0)
 				height = layout_from_px(150.0f * box->style->zoom_eff);
-			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
+			width = replaced_units((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 			if (picture != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
 				width = natural_width;
 				height = (layout_unit)((float)width / box->style->aspect_ratio);
@@ -1124,6 +1161,36 @@ layout_replaced_sideways(
 
 	/* Succeeded: the picture stands as it is. */
 	return 0;
+}
+
+/*
+ * Tells which of a replaced box's natural sides size containment takes away (bit 0 the width, bit 1 the height), in the
+ * coordinates the box is laid out in; along is the inline axis (0 across, 1 down).  A form control's size is its text's,
+ * which layout_control_contain contains.
+ */
+static unsigned
+replaced_contained(
+	const struct layout_box *box,
+	int *along)
+{
+	unsigned bits;
+
+	/* A control has its own. */
+	if (box->control != DOM_CONTROL_NONE)
+		return 0;
+
+	/* The inline axis is across, but for a box whose lines run down in the coordinates it is laid out in. */
+	*along = box->turned || (box->physical_style == NULL && box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB);
+
+	/* Both axes, or the inline one. */
+	bits = layout_containment(box);
+	if ((bits & 1U) != 0U)
+		return 3U;
+	if ((bits & 16U) == 0U)
+		return 0;
+
+	/* Succeeded: the side along the inline axis. */
+	return 1U << *along;
 }
 
 /* Finds the width over height of a replaced box's picture or canvas (the ratio its height gives its width by). */

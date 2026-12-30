@@ -29,6 +29,15 @@
 /* The cards' surface. */
 #define CAL_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
 
+/* The editor's pages. */
+#define CAL_PAGE_MAIN		0
+#define CAL_PAGE_CALENDAR	1
+#define CAL_PAGE_ALERT		2
+#define CAL_PAGE_REPEAT		3
+#define CAL_PAGE_ASK		4
+#define CAL_PAGE_PEOPLE		5
+#define CAL_PAGE_COPY		6
+
 /* The editor's widgets (ids above those of the view). */
 #define CAL_ID_EDIT_TITLE	17U
 #define CAL_ID_EDIT_START	18U

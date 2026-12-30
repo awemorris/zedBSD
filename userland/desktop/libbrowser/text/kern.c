@@ -19,9 +19,10 @@
  * glyph), the lookups of other types, the flags of a lookup and the changes a
  * variable font makes to the values are not followed.
  *
- * The single adjustments (type 1) of the 'palt' feature, which draw full-width
- * glyphs in the room their ink needs, are read with it, for the text that asks
- * for them.
+ * The single adjustments (type 1) of the 'palt' and 'halt' features, which
+ * draw full-width glyphs in the room their ink needs and punctuation in half
+ * of it, are read with it, and those of 'vpal' and 'vhal', which do the same
+ * along a vertical line, for the text that asks for them.
  *
  * What a pair was found to take is kept in a small table with the file's
  * bytes: the layout, the painting and the caret ask for the same pairs over
@@ -55,11 +56,14 @@ struct kern_list {
 	uint16_t lookups[KERN_TABLES];
 };
 
-/* The kerning of a font file (its subtables, or the pairs of the older table), and the proportional alternates of its full-width glyphs. */
+/* The kerning of a font file (its subtables, or the pairs of the older table), and the alternates of its glyphs' places and advances. */
 struct text_kern {
 	unsigned units_per_em;
 	struct kern_list kern;
 	struct kern_list palt;
+	struct kern_list halt;
+	struct kern_list vpal;
+	struct kern_list vhal;
 	uint32_t old_pairs;
 	unsigned old_count;
 	/* The pairs asked for: the glyphs (bits 32 to 47 and 16 to 31), the units they take (0 to 15) and KERN_PAIR_SET. */
@@ -71,7 +75,8 @@ static void kern_read_positions(const struct wb_buffer *data, size_t gpos, const
 static void kern_add_lookup(const struct wb_buffer *data, size_t lookups, unsigned lookup, unsigned wanted, struct kern_list *found);
 static void kern_read_old(const struct wb_buffer *data, size_t table, struct text_kern *kern);
 static int kern_find(const struct wb_buffer *data, const struct text_kern *kern, unsigned first, unsigned second);
-static int kern_single(const struct wb_buffer *data, size_t table, unsigned glyph, int *place, int *advance);
+static void kern_apply_single(const struct wb_buffer *data, const struct kern_list *list, unsigned glyph, int vertical, int *place, int *advance);
+static int kern_single(const struct wb_buffer *data, size_t table, unsigned glyph, int vertical, int *place, int *advance);
 static int kern_pair(const struct wb_buffer *data, size_t table, unsigned first, unsigned second, int *units);
 static int kern_pair_listed(const struct wb_buffer *data, size_t set, size_t record, size_t advance, unsigned second, int *units);
 static unsigned kern_class(const struct wb_buffer *data, size_t table, unsigned glyph);
@@ -119,10 +124,14 @@ text_kern_read(
 	if (gpos != 0) {
 		kern_read_positions(data, gpos, "kern", KERN_PAIR, &kern->kern);
 		kern_read_positions(data, gpos, "palt", KERN_SINGLE, &kern->palt);
+		kern_read_positions(data, gpos, "halt", KERN_SINGLE, &kern->halt);
+		kern_read_positions(data, gpos, "vpal", KERN_SINGLE, &kern->vpal);
+		kern_read_positions(data, gpos, "vhal", KERN_SINGLE, &kern->vhal);
 	}
 	if (kern->kern.count == 0 && old != 0)
 		kern_read_old(data, old, kern);
-	if (kern->kern.count == 0 && kern->old_count == 0 && kern->palt.count == 0) {
+	if (kern->kern.count == 0 && kern->old_count == 0 && kern->palt.count == 0 &&
+	    kern->halt.count == 0 && kern->vpal.count == 0 && kern->vhal.count == 0) {
 		free(kern);
 		return;
 	}
@@ -170,46 +179,75 @@ text_kern_units(
 }
 
 /*
- * Reports what the proportional alternate of a glyph of the font file changes, in 1/64 pixels at a size in pixels: how
- * far right of the pen it is drawn (*place) and how much wider its advance is; both 0 for a glyph without one.
+ * Reports what the alternates asked for (TEXT_ALTERNATE_* bits) of a glyph of the font file change, in 1/64 pixels at a
+ * size in pixels: how far along the line past the pen it is drawn (*place) and how much longer its advance is; both 0
+ * for a glyph they do not change.  'palt' and 'halt' change them across a line, 'vpal' and 'vhal' down a vertical one;
+ * what the features give adds up.
  */
 void
-text_palt_units(
+text_alternate_units(
 	const struct text_bytes *bytes,
 	unsigned glyph,
+	unsigned alternates,
 	float size,
 	int32_t *place,
 	int32_t *advance)
 {
 	const struct text_kern *kern;
 	float scale;
-	unsigned index;
 	int moved;
 	int wider;
-	int found;
 
-	/* Only a file with the feature. */
+	/* Only a file with positioning. */
 	*place = 0;
 	*advance = 0;
 	kern = bytes->kern;
-	if (kern == NULL || kern->palt.count == 0 || glyph == 0 || glyph > UINT16_MAX)
+	if (kern == NULL || glyph == 0 || glyph > UINT16_MAX)
 		return;
 
-	/* Each lookup's first subtable with the glyph adjusts it. */
+	/* Each feature asked for adds what it changes. */
 	moved = 0;
 	wider = 0;
-	found = 0;
-	for (index = 0; index < kern->palt.count; index++) {
-		if (index > 0 && kern->palt.lookups[index] != kern->palt.lookups[index - 1U])
-			found = 0;
-		if (!found)
-			found = kern_single(&bytes->data, kern->palt.tables[index], glyph, &moved, &wider);
-	}
+	if ((alternates & TEXT_ALTERNATE_PALT) != 0)
+		kern_apply_single(&bytes->data, &kern->palt, glyph, 0, &moved, &wider);
+	if ((alternates & TEXT_ALTERNATE_HALT) != 0)
+		kern_apply_single(&bytes->data, &kern->halt, glyph, 0, &moved, &wider);
+	if ((alternates & TEXT_ALTERNATE_VPAL) != 0)
+		kern_apply_single(&bytes->data, &kern->vpal, glyph, 1, &moved, &wider);
+	if ((alternates & TEXT_ALTERNATE_VHAL) != 0)
+		kern_apply_single(&bytes->data, &kern->vhal, glyph, 1, &moved, &wider);
 
 	/* From the font's units. */
 	scale = size * 64.0f / (float)kern->units_per_em;
 	*place = (int32_t)lroundf((float)moved * scale);
 	*advance = (int32_t)lroundf((float)wider * scale);
+
+	/* What a vertical alternate changes of an advance down a line is taken in whole pixels. */
+	if ((alternates & (TEXT_ALTERNATE_VPAL | TEXT_ALTERNATE_VHAL)) != 0)
+		*advance = (int32_t)lroundf((float)wider * scale / 64.0f) * 64;
+}
+
+/* Adds what one feature's lookups change for a glyph: the first subtable of each lookup with the glyph adjusts it. */
+static void
+kern_apply_single(
+	const struct wb_buffer *data,
+	const struct kern_list *list,
+	unsigned glyph,
+	int vertical,
+	int *place,
+	int *advance)
+{
+	unsigned index;
+	int found;
+
+	/* Each lookup in turn. */
+	found = 0;
+	for (index = 0; index < list->count; index++) {
+		if (index > 0 && list->lookups[index] != list->lookups[index - 1U])
+			found = 0;
+		if (!found)
+			found = kern_single(data, list->tables[index], glyph, vertical, place, advance);
+	}
 }
 
 /* Finds a table of at least some length in the font's directory (a collection has none read here); 0 when it is not there. */
@@ -458,6 +496,7 @@ kern_single(
 	const struct wb_buffer *data,
 	size_t table,
 	unsigned glyph,
+	int vertical,
 	int *place,
 	int *advance)
 {
@@ -487,7 +526,18 @@ kern_single(
 		return 0;
 	}
 
-	/* The placement across is the first word of a value, and the advance across follows both placements. */
+	/*
+	 * A value's words are the placement across and up, then the advance across and up, each there when its bit is set.
+	 * Down a vertical line, a placement up is one back along it, and the advance up is that along it as the file
+	 * counts it (less room is negative).
+	 */
+	if (vertical) {
+		if ((values & 2U) != 0 && text_table_u16(data, at + 2U * (size_t)kern_value_words(values & 1U), &value))
+			*place -= kern_signed(value);
+		if ((values & 8U) != 0 && text_table_u16(data, at + 2U * (size_t)kern_value_words(values & 7U), &value))
+			*advance += kern_signed(value);
+		return 1;
+	}
 	if ((values & 1U) != 0 && text_table_u16(data, at, &value))
 		*place += kern_signed(value);
 	if ((values & 4U) != 0 && text_table_u16(data, at + 2U * (size_t)kern_value_words(values & 3U), &value))

@@ -18,7 +18,7 @@
 #define FM_CATEGORY_FILE	0
 #define FM_CATEGORY_TEXT	1
 #define FM_CATEGORY_CODE	2
-struct fm_opener {
+struct ow_way {
 	char name[64];
 	char command[256];
 };
@@ -40,8 +40,8 @@ static int test_failed;
 int
 main(void)
 {
-	struct fm_opener pager = { "Terminal (less)", "@terminal less %f" };
-	struct fm_opener music = { "Music", "/usr/bin/music %f" };
+	struct ow_way pager = { "Terminal (less)", "@terminal less %f" };
+	struct ow_way music = { "Music", "/usr/bin/music %f" };
 	struct fm_mime song = { "audio/mpeg", FM_CATEGORY_FILE };
 	struct fm_mime text = { "text/plain", FM_CATEGORY_TEXT };
 	struct fm_mime code = { "application/json", FM_CATEGORY_CODE };

@@ -23,11 +23,17 @@
 struct ca_calendar;
 struct ca_event;
 struct ca_refused;
+struct ce_group;
+struct ce_ics;
 struct cal_calendar;
+struct cal_date;
 struct cal_days;
 struct cal_part;
 struct cal_wish;
 struct ol_status;
+
+/* A uuid as text, with its NUL (cf_uuid). */
+#define CF_UUID_ROOM		37U
 
 /* What the user may choose for a change that could not be made (cf_settle). */
 #define CF_SETTLE_AGAIN		1U	/* the daemon sends it again */
@@ -70,12 +76,25 @@ void cf_front(struct cf_feed *feed, int front);
 void cf_look(struct cf_feed *feed);					/* read again now: something was put into incoming/ */
 void cf_sync(struct cf_feed *feed);					/* ask the daemon to ask the services */
 int cf_put(struct cf_feed *feed, struct cal_wish *wish);		/* takes the wish; EBUSY: the one before is not answered yet */
-int cf_put_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: only the first of two changes was put */
+/*
+ * 1: the answer, once, after its snapshot was taken.  half: only the first of
+ * two changes was put.  A copy's: lacks, what it lacks (CE_COPY_* and
+ * CAL_COPY_*; EAGAIN: to be agreed to), and span, the first and last day a
+ * series kept by its turns holds (two); either may be NULL.
+ */
+int cf_put_done(struct cf_feed *feed, int *error, int *half, unsigned *lacks, struct cal_date *span);
 int cf_settle(struct cf_feed *feed, const char *account, uint64_t seq, unsigned how, int tell);	/* EBUSY: the one before is not done */
 int cf_settle_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: a new change was put but the old one not discarded */
 int cf_take(struct cf_feed *feed, struct cf_snapshot **snapshot);	/* 1: a newer one, the caller's */
 int cf_status(struct cf_feed *feed, struct ol_status *status);		/* 1: changed since the last time */
 void cf_snapshot_free(struct cf_snapshot *snapshot);
+void *cf_view_hold(const struct cf_snapshot *snapshot, size_t calendar);	/* the events of one of its calendars stay until cf_view_release; NULL: none */
+void cf_view_release(void *held);
 void cf_close(struct cf_feed *feed);
+
+/* The parts of a copy, also for the copy of a whole calendar (copy-all.c); on any thread. */
+int cf_uuid(char uuid[CF_UUID_ROOM]);
+int cf_copy_text(const struct ce_group *group, const char *raw, const char *uid, struct ce_ics **ics, struct ce_group **copy, unsigned *lacks);	/* the copy and its file, the caller's */
+int cf_copy_keep(const char *folder, const char *uid, const char *category, struct ce_ics *ics);	/* <uid>.ics in folder */
 
 #endif

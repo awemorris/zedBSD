@@ -122,7 +122,7 @@ build_one answer "$KEILAND/online-account/answer.c"
 build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
-for unit in mailbox waiting send change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json \
+for unit in mailbox waiting send stage change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json \
 	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
@@ -139,7 +139,7 @@ build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=20
 # The window's part that reads what the resident keeps, with short times.
 MAILER="$ROOT/userland/desktop/mailer"
 build_one feed "$MAILER/feed.c" -DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=200 -DML_FEED_ABSENT_MS=800
-for unit in account-read shown store mime jis code parts; do
+for unit in account-read shown outbox store mime jis code parts; do
 	build_one "$unit" "$MAILER/$unit.c"
 done
 # The feed frees what the writing view waits to keep; the rest of that part
@@ -154,7 +154,7 @@ build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
-	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send change graph graph-read \
+	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send stage change graph graph-read \
 	graph-fetch graph-write graph-send graph-attach graph-json gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write \
 	mime jis code parts main services stubs fetch draft local mail-keep compose; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
@@ -169,8 +169,8 @@ done
 "$CC" $FLAGS -idirafter "$ROOT/include/libc" -pthread \
 	"$ROOT/tests/mail-daemon-host-test.c" \
 	"$OUT/obj/control.o" "$OUT/obj/db.o" "$OUT/obj/json.o" "$OUT/obj/words.o" "$OUT/obj/stall.o" "$OUT/obj/detail.o" \
-	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" \
-	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" \
+	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" "$OUT/obj/stage.o" \
+	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" "$OUT/obj/outbox.o" \
 	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" \
 	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" \
 	-Wl,--gc-sections -o "$OUT/mail-daemon-host-test" -lcrypto

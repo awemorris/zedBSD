@@ -50,14 +50,6 @@
 #define CAL_EDIT_YEAR_FIRST	1900
 #define CAL_EDIT_YEAR_LAST	2999
 
-/* The editor's pages. */
-#define CAL_PAGE_MAIN		0
-#define CAL_PAGE_CALENDAR	1
-#define CAL_PAGE_ALERT		2
-#define CAL_PAGE_REPEAT		3
-#define CAL_PAGE_ASK		4
-#define CAL_PAGE_PEOPLE		5
-
 /* What may be done with a local or a new event: all the editor does. */
 #define CAL_MAY_ALL		(CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM)
 
@@ -145,6 +137,9 @@ static int editor_words(struct cal_view *view, struct ce_event *values, unsigned
 static int editor_notes(struct cal_view *view, struct ce_event *values, unsigned *fields, uint64_t now_us);
 static int editor_keep(struct cal_view *view, struct ce_event *values, unsigned fields, const char *rule, unsigned reach, long *kept);
 static int editor_series(const struct cal_view *view);
+static void editor_copy_button(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top);
+static int editor_copy_page(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, uint64_t now_us);
+static void editor_copy_send(struct cal_view *view, uint64_t now_us);
 static unsigned editor_offers(const struct cal_view *view, const struct ce_edit *edit, int moved_calendar);
 static void editor_refused(struct cal_view *view, int error, uint64_t now_us);
 static void editor_focus(struct cal_view *view, uint32_t id);
@@ -627,6 +622,8 @@ editor_escape(
 	/* Only a page other than the event's. */
 	if (!view->editing || view->edit_page == CAL_PAGE_MAIN)
 		return 0;
+	if (view->edit_page == CAL_PAGE_COPY)
+		cal_copy_give_up(view);
 
 	/* The event again, from its top; what was agreed to is asked again. */
 	editor_agree_nothing(view);
@@ -729,6 +726,9 @@ editor_draw(
 		break;
 	case CAL_PAGE_ASK:
 		end = editor_ask_page(view, ui, style, area, top, now_us);
+		break;
+	case CAL_PAGE_COPY:
+		end = editor_copy_page(view, ui, style, area, top, now_us);
 		break;
 	case CAL_PAGE_PEOPLE:
 		end = editor_header(view, ui, style, area, top, kl_tr("People"));
@@ -1143,6 +1143,8 @@ editor_reset(
 	view->edit_name[0] = '\0';
 	view->edit_alarm_chosen = 0;
 	view->edit_words[0] = '\0';
+	if (!view->copying.sheet)
+		cal_copy_give_up(view);
 	view->edit_page = CAL_PAGE_MAIN;
 	view->edit_top = 1;
 	view->edit_content = 0;
@@ -1508,6 +1510,10 @@ editor_page(
 	struct kl_ui *ui,
 	int page)
 {
+	/* A copy left before it was kept leaves nothing behind. */
+	if (view->edit_page == CAL_PAGE_COPY && page != CAL_PAGE_COPY)
+		cal_copy_give_up(view);
+
 	view->edit_page = page;
 	view->edit_top = 1;
 	view->again = 1;
@@ -1591,6 +1597,7 @@ editor_main(
 	y = top + 22;
 	heading = editor_is_new(view) ? kl_tr("New Event") : kl_tr("Edit Event");
 	(void)kl_text_draw(style->text, style->canvas, x, y, heading, strlen(heading), 18U, 1, style->theme->text);
+	editor_copy_button(view, ui, style, area, top);
 	error = editor_field_date(&view->edit_date, &view->edit.date, &date);
 	line[0] = '\0';
 	if (error == 0)
@@ -2367,6 +2374,125 @@ editor_form_fill(
 	kl_field_set(&view->edit_times, text);
 }
 
+/* Draws "..." at the right of the heading of an event there is, which opens the page of its copy. */
+static void
+editor_copy_button(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int top)
+{
+	struct kl_ui *pressable;
+	struct kl_rect button;
+	int clicked;
+
+	if (!view->copying.offered || editor_is_new(view) || view->edit.memo)
+		return;
+	button.width = 36;
+	button.height = 28;
+	button.x = area->x + area->width - button.width - 4;
+	button.y = top + 2;
+	pressable = view->edit_waits ? NULL : ui;
+	clicked = kl_button(pressable, style, CAL_ID_COPY_OPEN, &button, "\xe2\x80\xa6", KL_BUTTON_QUIET);
+	if (!clicked)
+		return;
+	view->copying.sheet = 0;
+	view->copying.lacks = 0U;
+	editor_page(view, ui, CAL_PAGE_COPY);
+}
+
+/* Draws the page of the event's copy; what is not saved is not copied, so it waits for that. */
+static int
+editor_copy_page(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int top,
+	uint64_t now_us)
+{
+	const struct ce_group *group;
+	const struct ce_event *master;
+	struct cal_copy_offer offer;
+	const char *zone;
+	int pressed;
+	int end;
+	int y;
+
+	y = editor_header(view, ui, style, area, top, kl_tr("Copy to..."));
+	group = view->edit_group;
+	memset(&offer, 0, sizeof(offer));
+	if (view->edit_changed)
+		offer.why = kl_tr("Save or cancel your changes first.");
+	offer.series = editor_series(view);
+	offer.computer_only = cal_copy_spans(group);
+
+	/* A repeating event of no zone of its own is named by the system's. */
+	if (offer.series && group != NULL && group->master != NULL) {
+		master = group->master;
+		zone = ce_zone_name(ce_zone_system());
+		offer.zone_needed = !master->start.all_day && master->start.zone == NULL && master->start.zone_name[0] == '\0' && zone[0] == '\0';
+	}
+
+	pressed = cal_copy_draw(view, ui, style, area, y, &offer, now_us, &end);
+	if (pressed == CAL_COPY_CHOSEN)
+		editor_copy_send(view, now_us);
+	if (pressed == CAL_COPY_CLOSED)
+		editor_page(view, ui, CAL_PAGE_MAIN);
+
+	return end;
+}
+
+/* Makes the wish of the event open to be copied where the page chose. */
+static void
+editor_copy_send(
+	struct cal_view *view,
+	uint64_t now_us)
+{
+	const struct ce_group *group;
+	struct cal_wish *wish;
+	long index;
+	int foreign;
+	int error;
+
+	wish = cal_wish_new();
+	if (wish == NULL) {
+		cal_view_copied(view, ENOMEM, 0U, NULL, now_us);
+		return;
+	}
+
+	/* An account's event is read again by the feed; this computer's goes with its file. */
+	error = 0;
+	if (view->edit_foreign) {
+		(void)snprintf(wish->source, sizeof(wish->source), "%s", view->edit_calendar);
+		wish->key = strdup(view->edit_key != NULL ? view->edit_key : "");
+		if (wish->key == NULL)
+			error = ENOMEM;
+	} else {
+		index = editor_resolve(view, now_us);
+		if (index < 0) {
+			cal_wish_free(wish);
+			cal_copy_give_up(view);
+			return;
+		}
+		group = cal_store_group(index);
+		error = ce_group_copy(group, &wish->group);
+		foreign = 0;
+		if (error == 0)
+			error = cal_store_copy_source(index, &wish->raw, &foreign);
+		if (foreign != 0)
+			wish->lacks = CAL_COPY_OTHER;
+	}
+	if (error != 0) {
+		cal_wish_free(wish);
+		cal_view_copied(view, error, 0U, NULL, now_us);
+		return;
+	}
+
+	cal_copy_send(view, wish, now_us);
+}
+
 /* Draws a page's way back and its name; returns where its rows begin. */
 static int
 editor_header(
@@ -2410,10 +2536,10 @@ editor_row(
 	int width;
 
 	clicked = kl_button(ui, style, id, rect, "", KL_BUTTON_QUIET);
-	cal_label_draw(style, rect->x + 4, rect->y + 21, label, 13U, 0, style->theme->text_secondary);
-	width = kl_text_width(style->text, label, strlen(label), 13U, 0) + 16;
-	if (width < 72)
-		width = 72;
+	cal_label_draw(style, rect->x + 10, rect->y + 21, label, 13U, 0, style->theme->text_secondary);
+	width = kl_text_width(style->text, label, strlen(label), 13U, 0) + 22;
+	if (width < 78)
+		width = 78;
 	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + width, rect->y + 21, value, 13U, 0, rect->width - width - 20, style->theme->text);
 	if (ui != NULL)
 		(void)kl_text_draw(style->text, style->canvas, rect->x + rect->width - 14, rect->y + 21, "\xe2\x80\xba", strlen("\xe2\x80\xba"), 15U, 0, style->theme->text_secondary);

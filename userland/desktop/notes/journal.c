@@ -390,6 +390,41 @@ notes_journal_add_page(
 }
 
 /*
+ * Writes the journal anew from the document as it stands: a change no
+ * record can describe, such as a page with its strokes put back.
+ *
+ * Returns 0, or an errno value (the change must then not be made).
+ */
+int
+notes_journal_rewrite(
+	struct notes_journal *journal,
+	const struct notes_document *document)
+{
+	int error;
+
+	/* The open journal is replaced, not appended to. */
+	if (journal->descriptor >= 0) {
+		(void)close(journal->descriptor);
+		journal->descriptor = -1;
+	}
+
+	/* A snapshot of the document, put in the old one's place in one step. */
+	error = journal_start(journal, document, 0);
+	if (error != 0) {
+		/* The next change writes a new journal from the document as it is then. */
+		if (journal->descriptor >= 0) {
+			(void)close(journal->descriptor);
+			journal->descriptor = -1;
+		}
+
+		return error;
+	}
+
+	/* Succeeded: the journal holds the document. */
+	return 0;
+}
+
+/*
  * Logs the page at an index taken out.
  */
 int

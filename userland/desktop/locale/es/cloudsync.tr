@@ -1,3 +1,6 @@
 # The cloud storage daemon's texts in Spanish (domain cloudsync).
 # userland/desktop/cloudsync/run.c
 msg	{1} Recovered Files	Archivos recuperados de {1}
+# userland/desktop/cloudsync/run.c: the names of copies
+msg	Conflict	Conflicto
+msg	Restored	Restaurado

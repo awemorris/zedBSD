@@ -3605,6 +3605,13 @@ loader_finish(
 		return ELOOP;
 	}
 
+	/* A redirect that its Cross-Origin-Resource-Policy keeps from the document that asks is not followed. */
+	refused = net_http_resource_refused(request->kind, request->mode, request->cookie_initiator, &request->url, &request->response.headers);
+	if (refused) {
+		wb_buffer_release(&location);
+		return EACCES;
+	}
+
 	/* A CORS fetch must pass a CORS check on every cross-origin redirect response before following it. */
 	if (request->mode == NET_MODE_CORS &&
 	    !net_http_cors_redirect_allowed(&request->url, request->headers,
@@ -3868,12 +3875,20 @@ loader_end(
 	int error)
 {
 	const char *kept;
+	int refused;
 	int opening;
 	int unreached;
 
 	/* Ended once. */
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
+
+	/* A response its Cross-Origin-Resource-Policy keeps from the document that asks is a failure to it (one of the cache too). */
+	refused = 0;
+	if (error == 0)
+		refused = net_http_resource_refused(request->kind, request->mode, request->cookie_initiator, &request->url, &request->response.headers);
+	if (refused)
+		error = EACCES;
 
 	/*
 	 * Whether the request failed before its connection was made, and whether it was opening an HTTP/2 connection that

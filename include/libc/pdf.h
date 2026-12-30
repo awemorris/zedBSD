@@ -667,6 +667,17 @@ struct pdf_document_outline {
 int pdf_document_outline_open(struct pdf_document *document, struct pdf_document_outline **outline);
 void pdf_document_outline_close(struct pdf_document_outline *outline);
 
+/*
+ * What a document asks to be shown beside its pages when it is opened (the
+ * catalog's PageMode): its outline, its pages' thumbnails, or nothing, which
+ * is also the answer for a document that does not say, asks for something
+ * else, or is NULL.  It is a wish: the outline may still have no rows.
+ */
+#define PDF_PAGE_MODE_NONE		0U
+#define PDF_PAGE_MODE_OUTLINE		1U
+#define PDF_PAGE_MODE_THUMBNAILS	2U
+unsigned pdf_document_page_mode(struct pdf_document *document);
+
 #ifdef __cplusplus
 }
 #endif

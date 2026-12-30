@@ -136,6 +136,7 @@ static int screen_field_row(struct inst_app *app, uint32_t index, int x, int top
 static int screen_packages_row(struct inst_app *app, int x, int top, int width);
 static int screen_item_row(struct inst_app *app, unsigned item, int x, int top, int width, int depth);
 static const char *screen_step_words(const char *name);
+static const char *screen_state_words(const char *state);
 static void screen_summary_row(struct inst_app *app, int x, int *top, int width, const char *label, const char *value);
 
 /*
@@ -335,8 +336,16 @@ screen_bar(
 		inst_next(app);
 	right -= next_width + 14;
 
-	/* The reason, in the middle's place. */
+	/* The reason, in the middle's place: on the buttons' line when it takes one, else in two lines around it. */
 	if (reason != NULL && reason[0] != '\0') {
+		width = kl_text_width(&app->text, reason, strlen(reason), SCREEN_TEXT_SMALL, 0);
+		if (width <= right - left) {
+			(void)kl_text_draw(&app->text, &app->canvas, left, kl_text_center(SCREEN_TEXT_SMALL, button_y, theme->control_height), reason,
+					   strlen(reason), SCREEN_TEXT_SMALL, 0, theme->text_secondary);
+			return;
+		}
+
+		/* Two lines. */
 		(void)screen_lines(app, left, y + 14, right - left, reason, SCREEN_TEXT_SMALL, 0, theme->text_secondary, 2);
 		return;
 	}
@@ -1546,8 +1555,10 @@ screen_packages_row(
 	theme = app->style.theme;
 	(void)kl_tr_format(label, sizeof(label), kl_tr("Default packages: {1}"), app->packages, (const char *)NULL);
 	inst_bytes_text(INST_PACKAGES_BYTES, size, sizeof(size));
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x, top + 18, label, SCREEN_TEXT, 1, width - 220, theme->text);
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, top + 18, size, SCREEN_TEXT_SMALL, 0, 150, theme->text_secondary);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x, kl_text_center(SCREEN_TEXT, top, SCREEN_ROW_SMALL), label, SCREEN_TEXT, 1, width - 220,
+			       theme->text);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, kl_text_center(SCREEN_TEXT_SMALL, top, SCREEN_ROW_SMALL), size, SCREEN_TEXT_SMALL,
+			       0, 150, theme->text_secondary);
 
 	/* The switch. */
 	rect.x = x + width - theme->switch_width - 4;
@@ -1634,9 +1645,10 @@ screen_item_row(
 		(void)snprintf(detail, sizeof(detail), "%s", size);
 
 	/* The label and the detail. */
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x + indent, top + 18, kl_tr(entry->label), SCREEN_TEXT, depth == 0, width - indent - 220,
-			       theme->text);
-	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, top + 18, detail, SCREEN_TEXT_SMALL, 0, 150, theme->text_secondary);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + indent, kl_text_center(SCREEN_TEXT, top, SCREEN_ROW_SMALL), kl_tr(entry->label), SCREEN_TEXT,
+			       depth == 0, width - indent - 220, theme->text);
+	(void)kl_text_draw_fit(&app->text, &app->canvas, x + width - 210, kl_text_center(SCREEN_TEXT_SMALL, top, SCREEN_ROW_SMALL), detail, SCREEN_TEXT_SMALL,
+			       0, 150, theme->text_secondary);
 
 	/* The switch. */
 	on = entry->chosen || dependency;
@@ -2162,7 +2174,7 @@ screen_failed(
 	theme = app->style.theme;
 	y = top;
 	if (app->fail_step[0] != '\0') {
-		(void)kl_tr_format(words, sizeof(words), kl_tr("At the step {1}: {2}"), kl_tr(screen_step_words(app->fail_step)), app->fail_text, (const char *)NULL);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("At the step {1}: {2}"), kl_tr(screen_step_words(app->fail_step)), kl_tr(app->fail_text), (const char *)NULL);
 		if (!app->canceled)
 			y = screen_lines(app, x, y, width, words, SCREEN_TEXT, 0, theme->bad, 4) + 8;
 		else
@@ -2189,7 +2201,7 @@ screen_failed(
 
 	/* What the disk holds, as the helper reported it. */
 	for (i = 0; i < app->state_count; i++)
-		y = screen_lines(app, x + 12, y + 2, width - 12, app->states[i], SCREEN_TEXT_SMALL, 0, theme->text_faint, 2);
+		y = screen_lines(app, x + 12, y + 2, width - 12, screen_state_words(app->states[i]), SCREEN_TEXT_SMALL, 0, theme->text_faint, 2);
 
 	/* What to do. */
 	y = screen_lines(app, x, y + 12, width, kl_tr("Start over to choose again, or close the installer and keep using the desktop."), SCREEN_TEXT, 0,
@@ -2387,8 +2399,8 @@ screen_disk_line(
 	inst_bytes_text(disk_bytes, bytes, sizeof(bytes));
 	sectors = "";
 	if (disk->sector_bytes == 4096U)
-		sectors = "  (4096-byte sectors)";
-	(void)snprintf(text, size, "%s  %s  %s%s", disk->name, kind, bytes, sectors);
+		sectors = kl_tr("(4096-byte sectors)");
+	(void)snprintf(text, size, "%s  %s  %s  %s", disk->name, kind, bytes, sectors);
 }
 
 /* Writes a partition's line: its slot, its size, its type, its labels. */
@@ -2447,4 +2459,34 @@ screen_step_words(
 
 	/* A step without words. */
 	return name;
+}
+
+/* Gives what the helper's word for a state of the disk means, in the language shown; a word not known as it is. */
+static const char *
+screen_state_words(
+	const char *state)
+{
+	static const struct {
+		const char *state;
+		const char *words;
+	} states[] = {
+		{ "table written", "The partition table was written." },
+		{ "table written, reload-failed", "The partition table was written; the running system uses it after a restart." },
+		{ "formatted", "The partitions were formatted." },
+		{ "swapfile-in-use", "The swap file of the new system is still in use; a restart frees it." },
+		{ "root-still-mounted", "The new system's partition is still mounted; a restart frees it." },
+		{ "esp-still-mounted", "The EFI system partition is still mounted; a restart frees it." }
+	};
+	size_t index;
+	int same;
+
+	/* The word among those the helper says. */
+	for (index = 0; index < sizeof(states) / sizeof(states[0]); index++) {
+		same = strcmp(state, states[index].state);
+		if (same == 0)
+			return kl_tr(states[index].words);
+	}
+
+	/* Another word. */
+	return state;
 }

@@ -29,6 +29,7 @@
 #include "calendar.h"
 #include "account-read.h"
 #include "choices.h"
+#include "copy-all.h"
 #include "editor.h"
 #include "event-text.h"
 #include "feed.h"
@@ -80,6 +81,7 @@
 /* The code of the model's posts, and how often the files are looked at again (microseconds). */
 #define CAL_POST_MODEL		1U
 #define CAL_POST_FEED		2U
+#define CAL_POST_ALL		3U
 #define CAL_RESCAN_US		60000000U
 
 /* The folder of what was told of the alarms, under the home; the most alarms one look says; the longest wait between looks (seconds); the notifications remembered for their click. */
@@ -195,6 +197,9 @@ struct cal_window {
 
 	/* The reading of the online accounts (NULL without it), the snapshot of them the model shows, and what their daemon last said. */
 	struct cf_feed *feed;
+	unsigned put_kind;		/* the kind of the wish the feed has */
+	struct ca_all *all;		/* the copy of a whole calendar that runs, and the events it copies */
+	void *all_view;
 	struct cf_snapshot *feed_shown;
 	struct ol_status status;
 
@@ -205,6 +210,9 @@ struct cal_window {
 	/* What the line under the days' names was last made for: the months' scroll, the view and the window's size; 1 in note_again after the calendars changed. */
 	double note_scroll;
 	int note_mode;
+
+	/* The view (CAL_MODE_*) the menu's words and checks are for. */
+	int menu_mode;
 	uint32_t note_width;
 	uint32_t note_height;
 	int note_again;
@@ -213,9 +221,11 @@ struct cal_window {
 	int drop_taken;
 };
 
-/* The window's menu. */
+/* The window's menu (Previous and Next Month are of the week or the day while the view shows those). */
 static const struct kl_menu_entry cal_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 12U, 1U, KL_MENU_ITEM_NORMAL, "New Event", CAL_ACTION_NEW, KL_MENU_ROLE_NEW, KL_MENU_CTRL, 'n' },
+	{ 13U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 9U, 1U, KL_MENU_ITEM_NORMAL, "Add Online Account", CAL_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 11U, 1U, KL_MENU_ITEM_NORMAL, "Sync Now", CAL_ACTION_SYNC, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 10U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -224,8 +234,35 @@ static const struct kl_menu_entry cal_menu[] = {
 	{ 4U, 3U, KL_MENU_ITEM_NORMAL, "Today", CAL_ACTION_TODAY, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 5U, 3U, KL_MENU_ITEM_NORMAL, "Previous Month", CAL_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 6U, 3U, KL_MENU_ITEM_NORMAL, "Next Month", CAL_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 14U, 3U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 15U, 3U, KL_MENU_ITEM_RADIO, "Month", CAL_ACTION_MONTH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 16U, 3U, KL_MENU_ITEM_RADIO, "Week", CAL_ACTION_WEEK, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 17U, 3U, KL_MENU_ITEM_RADIO, "Day", CAL_ACTION_DAY, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 7U, 3U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 8U, 3U, KL_MENU_ITEM_CHECKBOX, "Reduce Motion", CAL_ACTION_MOTION, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The menu of the three dots over the months: what the window's menu has, without its levels. */
+static const struct kl_menu_entry cal_more[] = {
+	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "New Event", CAL_ACTION_NEW, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'n' },
+	{ 2U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 3U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Today", CAL_ACTION_TODAY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 4U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Previous Month", CAL_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 5U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Next Month", CAL_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 6U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 7U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Month", CAL_ACTION_MONTH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 8U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Week", CAL_ACTION_WEEK, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 9U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Day", CAL_ACTION_DAY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 10U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 11U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Sync Now", CAL_ACTION_SYNC, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 12U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Add Online Account", CAL_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The names of the step back and the step on, by the view (CAL_MODE_*). */
+static const char *const cal_step_labels[3][2] = {
+	{ "Previous Month", "Next Month" },
+	{ "Previous Week", "Next Week" },
+	{ "Previous Day", "Next Day" }
 };
 
 int main(int argc, char **argv);
@@ -242,6 +279,8 @@ static void cal_drop(struct cal_window *calendar);
 static void cal_states(struct cal_window *calendar);
 static void cal_language(struct cal_window *calendar, const char *language);
 static void cal_menu_set(struct cal_window *calendar);
+static void cal_menu_words(const struct cal_window *calendar, struct kl_menu_entry *entries, size_t count);
+static void cal_more_open(struct cal_window *calendar);
 static int cal_loop(struct cal_window *calendar, unsigned timeout);
 static void cal_action(struct cal_window *calendar, unsigned action);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
@@ -271,6 +310,10 @@ static int cal_choices_one(struct cal_window *calendar, const struct cal_choice 
 static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
 static void cal_editor_asked(struct cal_window *calendar);
+static void cal_all_asked(struct cal_window *calendar);
+static void cal_all_ready(void *context);
+static void cal_all_take(struct cal_window *calendar);
+static void cal_all_end(struct cal_window *calendar);
 static void cal_event_open(struct cal_window *calendar, size_t item);
 static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
@@ -443,6 +486,10 @@ main(
 	cal_model_start(&calendar);
 	cal_feed_start(&calendar);
 
+	/* What copies of calendars ended long ago left behind goes. */
+	if (calendar.root[0] != '\0')
+		ca_all_sweep(calendar.root, (int64_t)time(NULL));
+
 	/* The loop until the window closes, then flush any pending pane width saves. */
 	status = cal_loop(&calendar, timeout);
 	cal_pane_flush(&calendar, kl_clock_us(), 1);
@@ -452,6 +499,7 @@ main(
 	if (calendar.canvas_made)
 		kl_canvas_release(&calendar.canvas);
 	free(calendar.pixels);
+	cal_all_end(&calendar);
 	cf_close(calendar.feed);
 	cf_snapshot_free(calendar.feed_shown);
 	cal_choices_close(calendar.choices);
@@ -669,6 +717,12 @@ cal_loop(
 				continue;
 			}
 
+			/* The copy of a calendar got further. */
+			if (event.kind == KL_APP_POST && event.code == CAL_POST_ALL) {
+				cal_all_take(calendar);
+				continue;
+			}
+
 			/* A later start of Calendar handed over its day. */
 			if (event.kind == KL_APP_INSTANCE) {
 				cal_handed_over(calendar);
@@ -763,7 +817,14 @@ cal_loop(
 		cal_choices_keep(calendar);
 		cal_view_asked(calendar);
 		cal_editor_asked(calendar);
+		cal_all_asked(calendar);
 		cal_range_note(calendar);
+
+		/* Another view in the middle: the menu names and checks it. */
+		if (calendar->view.mode != calendar->menu_mode) {
+			cal_menu_set(calendar);
+			cal_states(calendar);
+		}
 
 		/* The days the accounts' events are wanted for, as the view now shows them. */
 		cal_feed_days(calendar);
@@ -1731,13 +1792,23 @@ cal_today(
 }
 
 /*
- * Shows the menu's check of Reduce Motion as the view has it.
+ * Shows the menu's checks of the view in the middle and of Reduce Motion as
+ * the view has them.
  */
 static void
 cal_states(
 	struct cal_window *calendar)
 {
 	unsigned state;
+	int mode;
+
+	/* The view shown, one of the three. */
+	for (mode = CAL_MODE_MONTH; mode <= CAL_MODE_DAY; mode++) {
+		state = 0;
+		if (mode == calendar->view.mode)
+			state = KL_ACTION_CHECKED;
+		(void)kl_window_set_action_state(calendar->window, CAL_ACTION_MONTH + (unsigned)mode, state);
+	}
 
 	/* Checked while the motion is reduced. */
 	state = 0;
@@ -1752,14 +1823,48 @@ cal_menu_set(
 	struct cal_window *calendar)
 {
 	struct kl_menu_entry entries[sizeof(cal_menu) / sizeof(cal_menu[0])];
+
+	memcpy(entries, cal_menu, sizeof(entries));
+	cal_menu_words(calendar, entries, sizeof(entries) / sizeof(entries[0]));
+	(void)kl_window_set_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]));
+	calendar->menu_mode = calendar->view.mode;
+}
+
+/* Gives the rows of a menu their words for the view shown, in the desktop's language. */
+static void
+cal_menu_words(
+	const struct cal_window *calendar,
+	struct kl_menu_entry *entries,
+	size_t count)
+{
 	size_t index;
 
-	for (index = 0; index < sizeof(cal_menu) / sizeof(cal_menu[0]); index++) {
-		entries[index] = cal_menu[index];
+	for (index = 0; index < count; index++) {
+		if (entries[index].action == CAL_ACTION_PREVIOUS)
+			entries[index].label = cal_step_labels[calendar->view.mode][0];
+		else if (entries[index].action == CAL_ACTION_NEXT)
+			entries[index].label = cal_step_labels[calendar->view.mode][1];
+
+		/* A separator has no words. */
 		if (entries[index].label[0] != '\0')
-			entries[index].label = kl_tr(cal_menu[index].label);
+			entries[index].label = kl_tr(entries[index].label);
 	}
-	(void)kl_window_set_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]));
+}
+
+/* Opens the menu of the three dots under them. */
+static void
+cal_more_open(
+	struct cal_window *calendar)
+{
+	struct kl_menu_entry entries[sizeof(cal_more) / sizeof(cal_more[0])];
+	const struct kl_rect *dots;
+	int error;
+
+	memcpy(entries, cal_more, sizeof(entries));
+	cal_menu_words(calendar, entries, sizeof(entries) / sizeof(entries[0]));
+	dots = &calendar->view.more;
+	error = kl_window_popup_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]), cal_pixel(dots->x, calendar->scale), cal_pixel(dots->y + dots->height + 4, calendar->scale));
+	cal_log("MORE error=%d", error);
 }
 
 /* Draws everything again in a new language. */
@@ -1848,6 +1953,7 @@ cal_feed_start(
 		cal_log("FEED thread=refused errno=%d", error);
 		return;
 	}
+	calendar->view.copying.offered = 1;
 	cal_feed_days(calendar);
 }
 
@@ -1865,6 +1971,8 @@ cal_feed_take(
 	struct cal_window *calendar)
 {
 	struct cf_snapshot *snapshot;
+	struct cal_date span[2];
+	unsigned lacks;
 	int changed;
 	int taken;
 	int done;
@@ -1893,9 +2001,12 @@ cal_feed_take(
 	}
 
 	/* The answer to what the editor did, once what it shows is joined. */
-	done = cf_put_done(calendar->feed, &error, &half);
+	done = cf_put_done(calendar->feed, &error, &half, &lacks, span);
 	if (done) {
-		cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
+		if (calendar->put_kind == CAL_WISH_COPY)
+			cal_view_copied(&calendar->view, error, lacks, span, kl_clock_us());
+		else
+			cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
 		cal_dirty(calendar, "wish");
 		cal_log("EVENT answered error=%d half=%d", error, half);
 	}
@@ -2195,6 +2306,10 @@ cal_choices_one(
 	case CAL_CHOICE_QUIET:
 		error = cal_choices_set_quiet(calendar->choices, choice->key, choice->shown);
 		break;
+	case CAL_CHOICE_GONE:
+		/* A folder of its name later starts anew. */
+		error = cal_choices_forget(calendar->choices, choice->key);
+		break;
 	case CAL_CHOICE_NAME:
 		/* The choices follow the new name. */
 		error = cal_choices_rename(calendar->choices, choice->was, choice->key);
@@ -2255,6 +2370,12 @@ cal_view_asked(
 	if (action == 0U)
 		return;
 	calendar->view.ask = 0U;
+	if (action == CAL_ACTION_MORE) {
+		cal_more_open(calendar);
+		return;
+	}
+
+	/* An action, as from the menu. */
 	cal_action(calendar, action);
 	cal_dirty(calendar, "action");
 }
@@ -2270,6 +2391,7 @@ cal_editor_asked(
 	char *text;
 	uint64_t seq;
 	unsigned how;
+	unsigned kind;
 	size_t item;
 	int tell;
 	int asked;
@@ -2301,14 +2423,106 @@ cal_editor_asked(
 	asked = cal_view_take_wish(&calendar->view, &wish);
 	if (!asked)
 		return;
+	kind = wish->kind;
 	error = cf_put(calendar->feed, wish);
+	if (error == 0) {
+		calendar->put_kind = kind;
+		return;
+	}
+
+	/* The feed did not take it: the editor or the copy hears so at once. */
+	if (kind == CAL_WISH_COPY)
+		cal_view_copied(&calendar->view, error, 0U, NULL, kl_clock_us());
+	else
+		cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
+	cal_dirty(calendar, "wish");
+	cal_log("EVENT wish errno=%d", error);
+}
+
+/* Starts the copy of a whole calendar the view asked for, or asks it to stop. */
+static void
+cal_all_asked(
+	struct cal_window *calendar)
+{
+	const struct cf_snapshot *snapshot;
+	struct ca_all_state state;
+	char key[CAL_KEY_ROOM];
+	size_t at;
+	int order;
+	int asked;
+	int error;
+
+	asked = cal_view_take_all(&calendar->view, key, sizeof(key));
+	if (asked == CAL_ALL_STOP && calendar->all != NULL)
+		ca_all_stop(calendar->all);
+	if (asked != CAL_ALL_START || calendar->all != NULL)
+		return;
+
+	/* The calendar as it is shown, its events held until the copy ends. */
+	error = ENOENT;
+	snapshot = calendar->feed_shown;
+	for (at = 0; snapshot != NULL && at < snapshot->calendar_count; at++) {
+		order = strcmp(snapshot->calendars[at].key, key);
+		if (order != 0)
+			continue;
+		calendar->all_view = cf_view_hold(snapshot, at);
+		if (calendar->all_view != NULL)
+			error = ca_all_start(calendar->root, snapshot->sources[at], cal_all_ready, calendar->app, &calendar->all);
+		break;
+	}
+	cal_log("COPY all errno=%d", error);
 	if (error == 0)
 		return;
 
-	/* The feed did not take it: the editor hears so at once. */
-	cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
-	cal_dirty(calendar, "wish");
-	cal_log("EVENT wish errno=%d", error);
+	/* It did not start: the card says so. */
+	cf_view_release(calendar->all_view);
+	calendar->all_view = NULL;
+	memset(&state, 0, sizeof(state));
+	state.finished = 1;
+	state.error = error;
+	cal_view_all(&calendar->view, &state);
+	cal_dirty(calendar, "copy-all");
+}
+
+/* Tells the window's thread that a copy of a calendar got further (on its thread). */
+static void
+cal_all_ready(
+	void *context)
+{
+	(void)kl_app_post(context, CAL_POST_ALL, NULL);
+}
+
+/* Shows how far the copy is, and at its end reads the new calendar. */
+static void
+cal_all_take(
+	struct cal_window *calendar)
+{
+	struct ca_all_state state;
+
+	if (calendar->all == NULL)
+		return;
+	ca_all_get(calendar->all, &state);
+	cal_view_all(&calendar->view, &state);
+	cal_dirty(calendar, "copy-all");
+	if (!state.finished)
+		return;
+	cal_log("COPY all done=%zu left=%zu lacking=%zu error=%d", state.done, state.left_out, state.lacking, state.error);
+	cal_all_end(calendar);
+	if (state.error == 0) {
+		cal_store_touched();
+		cal_model_rescan();
+	}
+}
+
+/* Ends a copy of a calendar: stops it if it runs, and lets go of its events. */
+static void
+cal_all_end(
+	struct cal_window *calendar)
+{
+	ca_all_close(calendar->all);
+	calendar->all = NULL;
+	cf_view_release(calendar->all_view);
+	calendar->all_view = NULL;
 }
 
 /* Opens an event's web page in the browser; its address is not logged. */

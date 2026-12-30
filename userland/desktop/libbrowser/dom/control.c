@@ -83,6 +83,7 @@ static int control_collapse(const struct wb_units *text, struct wb_units *out);
 static void control_normalize_newlines(struct wb_units *units);
 static void control_files_clear(struct dom_control *control);
 static int control_value_mode(int type);
+static int control_units_are(const struct wb_units *units, const struct vm_string *text);
 static void control_value_forget(struct dom_element *element);
 static int control_type_to_attribute(struct dom_element *element);
 static int control_type_resanitize(struct dom_element *element, int old_type, int type);
@@ -226,7 +227,7 @@ dom_control_value(
 	/* A dirty value is the control's own. */
 	wb_units_clear(out);
 
-	/* Dirty state or range-initialized state remains independent of later default text and attribute changes. */
+	/* Dirty state or initialized state remains independent of later default text and attribute changes. */
 	if (element->control != NULL && (element->control->dirty || element->control->value_initialized)) {
 		error = wb_units_append(out, element->control->value.data, element->control->value.length);
 		if (error != 0)
@@ -1256,8 +1257,9 @@ dom_input_clone_value(
 }
 
 /*
- * Captures a range input's current sanitized value before min, max, or step
- * changes, without setting the dirty value flag.  Returns 0 or ENOMEM.
+ * Captures an input's current sanitized value before its type changes, or a
+ * range input's before min, max, or step does, without setting the dirty value
+ * flag.  Returns 0 or ENOMEM.
  */
 int
 dom_input_range_before_attribute(
@@ -1266,7 +1268,9 @@ dom_input_range_before_attribute(
 {
 	struct dom_control *control;
 	struct wb_units current;
+	const struct vm_string *attribute;
 	int status;
+	int type;
 	int type_changes;
 
 	/* Only HTML inputs have types and values to keep. */
@@ -1278,11 +1282,14 @@ dom_input_range_before_attribute(
 	if (type_changes)
 		element->node.document->input_type_before = dom_input_type(element);
 
-	/* Only range inputs preserve their current value across min, max, and step mutations. */
-	if (dom_input_type(element) != DOM_INPUT_RANGE)
+	/* Only range inputs preserve their current value across min, max, and step mutations; a type hands its value to the next. */
+	type = dom_input_type(element);
+	if (type_changes) {
+		if (control_value_mode(type) != CONTROL_VALUE_OWN)
+			return 0;
+	} else if (type != DOM_INPUT_RANGE || !control_range_constraint_name(name)) {
 		return 0;
-	if (!control_range_constraint_name(name))
-		return 0;
+	}
 
 	/* A control that already owns its value keeps it as is. */
 	if (element->control != NULL && (element->control->dirty || element->control->value_initialized))
@@ -1291,9 +1298,18 @@ dom_input_range_before_attribute(
 	/* Read the current sanitized value before the attribute changes. */
 	wb_units_init(&current);
 	status = dom_control_value(element, &current);
+	if (status == 0 && type == DOM_INPUT_COLOR && element->node.document->color_sanitize != NULL)
+		status = element->node.document->color_sanitize(&current);
 	if (status != 0) {
 		wb_units_release(&current);
 		return status;
+	}
+
+	/* The value attribute's own text needs no copy for the next type. */
+	attribute = dom_attribute_ascii(element, "value");
+	if (type_changes && control_units_are(&current, attribute)) {
+		wb_units_release(&current);
+		return 0;
 	}
 
 	/* Store the value on the control without setting dirty. */
@@ -1312,8 +1328,8 @@ dom_input_range_before_attribute(
 
 /*
  * Updates a range input's stored value after a no-namespace content attribute
- * changes: value clears clean range-initialized state, type drops it when
- * leaving range, and min, max, or step re-sanitizes the stored value.
+ * changes: value clears clean initialized state, and min, max, or step
+ * re-sanitizes the stored value (dom_input_type_changed does for a type).
  */
 void
 dom_input_range_after_attribute(
@@ -1351,12 +1367,6 @@ dom_input_range_after_attribute(
 		type = dom_input_type(element);
 		if (type != DOM_INPUT_FILE)
 			control_files_clear(control);
-
-		/* A clean range value is dropped by an input that is no slider any more. */
-		if (!control->dirty && control->value_initialized && dom_input_type(element) != DOM_INPUT_RANGE) {
-			control->value_initialized = 0;
-			wb_units_clear(&control->value);
-		}
 		return;
 	}
 
@@ -1795,12 +1805,12 @@ control_type_resanitize(
 	int same;
 	int status;
 
-	/* A clean value is made from the attribute when it is read; only a shorter one can leave the selection past its end. */
+	/* A clean value no type before left is made from the attribute when it is read; only a shorter one can leave the selection past its end. */
 	control = element->control;
 	if (control == NULL)
 		return 0;
 	wb_units_init(&value);
-	if (!control->dirty) {
+	if (!control->dirty && !control->value_initialized) {
 		status = dom_control_value(element, &value);
 		if (status == 0)
 			dom_control_clamp(control, value.length);
@@ -1818,6 +1828,14 @@ control_type_resanitize(
 	if (status == 0 && type != DOM_INPUT_COLOR)
 		status = dom_input_sanitize(element, &value);
 
+	/* A clean value stays one: the value attribute replaces it when it changes. */
+	if (status == 0 && !control->dirty) {
+		wb_units_release(&control->value);
+		control->value = value;
+		dom_control_clamp(control, control->value.length);
+		return 0;
+	}
+
 	/* A value that changed is stored, with the caret after it. */
 	if (status == 0) {
 		same = value.length == control->value.length &&
@@ -1827,6 +1845,28 @@ control_type_resanitize(
 	}
 	wb_units_release(&value);
 	return status;
+}
+
+/* Tells whether units are the text of an attribute, or none for one that is not there (NULL). */
+static int
+control_units_are(
+	const struct wb_units *units,
+	const struct vm_string *text)
+{
+	size_t index;
+
+	/* As long as it. */
+	if (text == NULL)
+		return units->length == 0;
+	if (units->length != text->length)
+		return 0;
+
+	/* Every unit the same. */
+	for (index = 0; index < units->length; index++) {
+		if (units->data[index] != vm_string_at(text, index))
+			return 0;
+	}
+	return 1;
 }
 
 /* Tells whether an attribute name is one of a range input's constraint attributes. */

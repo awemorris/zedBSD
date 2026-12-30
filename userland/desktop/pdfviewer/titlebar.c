@@ -48,7 +48,8 @@
  * The page's control is the one whose label changes (titlebar_send).  The
  * find field carries Find's action so that it is disabled without a
  * document, as under the password card: a field that takes the keyboard
- * then would show the password typed into it.
+ * then would show the password typed into it.  In a narrow window only the
+ * sidebar's button and the page's two arrows stay; the menu has the others.
  */
 static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_THUMBNAILS, KL_CONTROL_SIDEBAR, KL_PRIORITY_PRIMARY, 0U, "Page Thumbnails", PV_ACTION_THUMBNAILS },
@@ -61,7 +62,7 @@ static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_ZOOM_IN, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "+", PV_ACTION_ZOOM_IN },
 	{ CONTROL_FIT_WIDTH, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit Width", PV_ACTION_FIT_WIDTH },
 	{ CONTROL_FIT_PAGE, KL_CONTROL_GENERIC, KL_PRIORITY_SECONDARY, 0U, "Fit Page", PV_ACTION_FIT_PAGE },
-	{ CONTROL_ANNOTATE, KL_CONTROL_GENERIC, KL_PRIORITY_PRIMARY, 0U, "Annotate in Notes", PV_ACTION_ANNOTATE },
+	{ CONTROL_ANNOTATE, KL_CONTROL_GENERIC, KL_PRIORITY_NORMAL, 0U, "Annotate in Notes", PV_ACTION_ANNOTATE },
 	{ CONTROL_FIND, KL_CONTROL_SEARCH, KL_PRIORITY_NORMAL, 0U, "Find", PV_ACTION_FIND }
 };
 
@@ -187,6 +188,13 @@ pv_titlebar_input(
 	/* As it is typed. */
 	if (input->kind == KL_WINDOW_CONTROL_TEXT) {
 		pv_find_text(app, input->text);
+		return;
+	}
+
+	/* Esc ends the search: the marks and what tells the match go (Find Next looks for the same words again). */
+	if (input->kind == KL_WINDOW_CONTROL_DONE && input->code == KL_TEXT_CANCELLED) {
+		pv_find_clear(app);
+		app->message[0] = '\0';
 		return;
 	}
 

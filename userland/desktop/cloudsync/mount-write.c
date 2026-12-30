@@ -941,6 +941,39 @@ cl_mount_write_closed(
 }
 
 /*
+ * Tells whether the kernel holds the file of a write open, and the errno value
+ * of the last try to finish it that failed.  Both are 0 for a file it does not
+ * know.  Only the lock is taken.
+ */
+void
+cl_mount_write_state(
+	struct cl_mount *mount,
+	uint64_t file,
+	int *open,
+	int *error)
+{
+	const struct cl_open *open_content;
+	const struct cl_settle *entry;
+
+	*open = 0;
+	*error = 0;
+	(void)pthread_mutex_lock(&mount->lock);
+
+	/* A content the kernel has not released yet. */
+	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next) {
+		if (open_content->file == file && open_content->released == 0)
+			*open = 1;
+	}
+
+	/* The failure its settling keeps until a try succeeds. */
+	entry = mount_settle_find_locked(mount, file);
+	if (entry != NULL)
+		*error = entry->error;
+
+	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
  * Settles the write of a file now: the one way a write becomes a change of the
  * queue.  EBUSY while a content holds the file; 0 once nothing is left of it.
  */
@@ -1203,11 +1236,11 @@ cl_mount_restored(
 	char fresh[64],
 	char name[256])
 {
-	static const char restored[] = "\xe5\xbe\xa9\xe5\x85\x83";
 	struct cl_mount *mount;
 	struct tm local;
 	char uuid[37];
-	char what[64];
+	char word[32];
+	char what[128];
 	time_t when;
 	int error;
 
@@ -1223,7 +1256,8 @@ cl_mount_restored(
 	memset(&local, 0, sizeof(local));
 	if (localtime_r(&when, &local) == NULL)
 		(void)gmtime_r(&when, &local);
-	(void)snprintf(what, sizeof(what), "%s %04d-%02d-%02d %02d.%02d", restored,
+	cl_account_word(mount->account, CL_WORD_RESTORED, word, sizeof(word));
+	(void)snprintf(what, sizeof(what), "%s %04d-%02d-%02d %02d.%02d", word,
 	    local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
 
 	(void)snprintf(fresh, 64U, "new-%s", uuid);

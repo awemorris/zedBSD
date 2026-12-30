@@ -18,6 +18,8 @@ msg	Wallpaper
 msg	The picture behind your windows.
 msg	Notifications
 msg	Choose which applications may notify you.
+msg	Default Apps
+msg	Choose which app opens each kind of file.
 msg	Sound
 msg	Volume and the sound output.
 msg	Display
@@ -265,3 +267,20 @@ msg	The device refused the connection.
 msg	This computer cannot connect to this kind of device.
 msg	The device did not answer. Check that it is on and nearby.
 msg	The device could not be connected.
+# The Default Apps page's rows (page-apps.c), drawn with kl_trc("file kind", title).
+ctx	file kind	Documents (PDF)
+ctx	file kind	Pictures
+ctx	file kind	Videos
+ctx	file kind	Music
+ctx	file kind	Web Pages
+ctx	file kind	Text
+# The built-in applications' names (open-with.c), drawn with kl_tr(way->name).
+msg	PDF Viewer
+msg	Image Viewer
+msg	Video Player
+msg	Music
+msg	Browser
+msg	Text Editor
+msg	Quick Look
+msg	Terminal (less)
+msg	Terminal (ed)

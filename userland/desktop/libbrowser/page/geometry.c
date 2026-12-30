@@ -983,7 +983,7 @@ geometry_edges_map(
 
 	/* One that nothing maps stays as it is. */
 	while (box != NULL && box != end && !layout_paint_map(box, &map))
-		box = layout_above(box);
+		box = layout_map_above(box);
 	if (box == NULL || box == end)
 		return;
 
@@ -2570,7 +2570,7 @@ page_auto_judge(
 	count = 0;
 	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
 		element = (struct dom_element *)listed->box->node;
-		if (!new_only || element->auto_state == DOM_AUTO_NEW)
+		if (listed->box->style->content_visibility == 1 && (!new_only || element->auto_state == DOM_AUTO_NEW))
 			items[count++].target = &element->node;
 	}
 
@@ -2621,9 +2621,11 @@ page_auto_judge(
 }
 
 /*
- * Keeps the size each element with content-visibility auto has with its content laid out.
+ * Keeps the size each element with content-visibility auto or an auto contain-intrinsic-size has with its content laid out.
  *
- * The element has that size again while its content is skipped (the last remembered size).
+ * The element has that size again while its content is skipped (the last remembered size).  It is kept as inline and block
+ * sizes, of the axes its style asks for (content-visibility auto asks for both), and counts the updates that kept the sizes,
+ * by which an element that left the document loses them.
  */
 void
 page_auto_remember(
@@ -2632,20 +2634,35 @@ page_auto_remember(
 	const struct layout_auto *listed;
 	const struct layout_box *box;
 	struct dom_element *element;
+	float sizes[2];
+	int vertical;
+	int logical;
+	int axis;
 
 	/* Nothing to keep until the page is laid out. */
 	if (!page->laid_out)
 		return;
 
+	/* An element out of the document since before this update has its sizes no more. */
+	page->document->remember_count++;
+
 	/* Takes the size of each whose content is laid out. */
 	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
 		box = listed->box;
-		if ((layout_containment(box) & 1U) != 0 || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
+		if (layout_box_skips(box) || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
 			continue;
 		element = (struct dom_element *)box->node;
-		element->auto_size[0] = layout_to_px(box->width) / box->style->zoom_eff;
-		element->auto_size[1] = layout_to_px(box->height) / box->style->zoom_eff;
-		element->auto_sized = 3;
+		/* A list's scroll bar is no part of the size it is remembered with. */
+		sizes[0] = layout_to_px(box->width - layout_control_bar(box)) / box->style->zoom_eff;
+		sizes[1] = layout_to_px(box->height) / box->style->zoom_eff;
+		vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		for (axis = 0; axis < 2; axis++) {
+			if (box->style->content_visibility != 1 && box->style->contain_intrinsic_auto[axis] == 0U)
+				continue;
+			logical = vertical ? 1 - axis : axis;
+			element->auto_size[logical] = sizes[axis];
+			element->auto_sized |= (uint8_t)(1U << logical);
+		}
 	}
 }
 
@@ -6865,7 +6882,7 @@ geometry_map_points(
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL && up != end; up = layout_above(up)) {
+	for (up = box; up != NULL && up != end; up = layout_map_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;

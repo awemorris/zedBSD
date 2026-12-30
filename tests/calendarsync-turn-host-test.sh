@@ -4,7 +4,8 @@
 # to stderr, and runs tests/calendarsync-turn-host-test.c against accountd-fake
 # and tests/online-fake/{server.py,graph_calendar.py}: a change of one turn of a
 # series reaches that turn and no other, and a turn that cannot be found is
-# never taken as removed.  No title, place, address or id may reach the
+# never taken as removed, and a series parted at a turn does not bring back the
+# turns removed at the service.  No title, place, address or id may reach the
 # daemon's log.
 #
 #   sh tests/calendarsync-turn-host-test.sh OUTDIR
@@ -126,6 +127,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	-DOL_DAEMON_TIME_DIV=120LL -DCALENDARSYNC_TEST_CLOCK -DCG_POLL_MS=5000LL -DCS_ROUND_MS=1000LL \
 	-DCG_WRITES=1 -DOL_QUEUE_TEST_HOOKS \
 	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
+	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" \
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 	"$ROOT/tests/calendarsync-services.c" \
@@ -169,7 +171,7 @@ if ! grep -q 'online service=' "$HOMES"/*/daemon.log; then
 	echo "the daemon's log was not captured"
 	failures=$((failures + 1))
 fi
-if grep -q -E 'token-|example\.com|AAMk|Weekly|Sixfold|Chores|Anniversary|Review|Room|Thursday|https?:' "$HOMES"/*/daemon.log; then
+if grep -q -E 'token-|example\.com|AAMk|Weekly|Sixfold|Chores|Anniversary|Daily|Spring|Later|Review|Room|Thursday|https?:' "$HOMES"/*/daemon.log; then
 	echo "a log holds a token, an address, a name, a title or an id"
 	failures=$((failures + 1))
 fi
