@@ -144,6 +144,7 @@ static void add_pattern_list(struct grep_options *options, const char *list, siz
 static int add_pattern_file(struct grep_options *options, const char *name);
 static void add_pattern(struct grep_options *options, const char *text, size_t length);
 static int compile_patterns(struct grep_options *options);
+static void compile_fixed(struct grep_options *options);
 static void search_operand(struct walk_state *walk, const char *name);
 static void search_file(struct walk_state *walk, const char *path, int show_names);
 static void search_standard_input(struct walk_state *walk);
@@ -739,7 +740,7 @@ add_pattern(
 	options->count++;
 }
 
-/* Compiles the patterns as regexes (not -F).  Returns 0 after a message. */
+/* Compiles the patterns as regexes, but -F's.  Returns 0 after a message. */
 static int
 compile_patterns(
 	struct grep_options *options)
@@ -750,9 +751,11 @@ compile_patterns(
 	int flags;
 	int error;
 
-	/* Fixed strings need no compiling. */
-	if (options->mode == GREP_MODE_FIXED)
+	/* Fixed strings are looked for as they are, except for some letters with -i. */
+	if (options->mode == GREP_MODE_FIXED) {
+		compile_fixed(options);
 		return 1;
+	}
 
 	/* The flags. */
 	flags = 0;
@@ -777,6 +780,56 @@ compile_patterns(
 
 	/* Succeeded. */
 	return 1;
+}
+
+/*
+ * Decides how each fixed string (-F) is looked for: as its bytes, or, with
+ * -i and a character outside ASCII, as a regex of the same characters, which
+ * knows their two cases.
+ */
+static void
+compile_fixed(
+	struct grep_options *options)
+{
+	struct grep_pattern *pattern;
+	const char *found;
+	char *text;
+	size_t index;
+	size_t position;
+	size_t length;
+	int plain;
+	int error;
+
+	/* Each string that is not empty. */
+	for (index = 0; index < options->count; index++) {
+		pattern = &options->patterns[index];
+		pattern->literal = 1;
+		if (pattern->empty || !options->ignore_case)
+			continue;
+
+		/* The regex's text: the string with its special characters escaped. */
+		text = grep_allocate(NULL, pattern->length * 2U + 1U);
+		length = 0;
+		plain = 1;
+		for (position = 0; position < pattern->length; position++) {
+			if ((unsigned char)pattern->text[position] >= 0x80U)
+				plain = 0;
+			found = memchr("\\.[*^$", pattern->text[position], 6);
+			if (found != NULL)
+				text[length++] = '\\';
+			text[length++] = pattern->text[position];
+		}
+		text[length] = '\0';
+
+		/* ASCII letters are folded without a regex; a string the regex refuses stays a string. */
+		if (!plain) {
+			error = regcomp(&pattern->regex, text, REG_ICASE);
+			if (error == 0)
+				pattern->literal = 0;
+		}
+
+		free(text);
+	}
 }
 
 /*
