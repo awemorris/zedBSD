@@ -789,3 +789,10 @@ msg	No sound output	无音频输出
 msg	Sound Settings...	声音设置...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	输出
+# userland/desktop/wayland/record.c
+msg	Recording not started	录制未开始
+msg	Screen recording is not available on this device yet.	此设备暂不支持屏幕录制。
+msg	The recording stopped.	录制已停止。
+msg	Recording not saved	录制未保存
+msg	Recording saved	录制已保存
+msg	Nothing was recorded.	未录制到任何内容。

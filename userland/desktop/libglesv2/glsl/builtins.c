@@ -183,6 +183,8 @@ static const struct glsl_builtin builtins_table[] = {
 	{ "isnan", "BH", GLSL_BI_OP, BI_OP_ISNAN, BI_BOTH, GLSL_IN_FP64 },
 	{ "isinf", "BG", GLSL_BI_OP, BI_OP_ISINF, BI_BOTH, GLSL_IN_130_UP },
 	{ "isinf", "BH", GLSL_BI_OP, BI_OP_ISINF, BI_BOTH, GLSL_IN_FP64 },
+	{ "modf", "GGG", GLSL_BI_SPECIAL, GLSL_SPECIAL_MODF, BI_BOTH, GLSL_IN_130_UP },
+	{ "modf", "HHH", GLSL_BI_SPECIAL, GLSL_SPECIAL_MODF, BI_BOTH, GLSL_IN_FP64 },
 	{ "fma", "GGGG", GLSL_BI_EXT, 50U, BI_BOTH, GLSL_IN_SHADER5 },
 	{ "fma", "HHHH", GLSL_BI_EXT, 50U, BI_BOTH, GLSL_IN_FP64 },
 	{ "frexp", "GGI", GLSL_BI_SPECIAL, GLSL_SPECIAL_FREXP, BI_BOTH, GLSL_IN_SHADER5 | GLSL_IN_ES310 },
@@ -578,12 +580,16 @@ struct builtins_constant {
  */
 static const struct builtins_constant builtins_constants[] = {
 	{ "gl_MaxVertexAttribs", 16, GLSL_IN_ALL },
-	{ "gl_MaxVertexUniformVectors", 256, GLSL_IN_ES100 },
+	{ "gl_MaxVertexUniformVectors", 256, GLSL_IN_ES },
 	{ "gl_MaxVaryingVectors", 15, GLSL_IN_ES100 },
+	{ "gl_MaxVertexOutputVectors", 16, GLSL_IN_ES300 },
+	{ "gl_MaxFragmentInputVectors", 16, GLSL_IN_ES300 },
+	{ "gl_MinProgramTexelOffset", -8, GLSL_IN_130_UP },
+	{ "gl_MaxProgramTexelOffset", 7, GLSL_IN_130_UP },
 	{ "gl_MaxVertexTextureImageUnits", 16, GLSL_IN_ALL },
 	{ "gl_MaxCombinedTextureImageUnits", 32, GLSL_IN_ALL },
 	{ "gl_MaxTextureImageUnits", 16, GLSL_IN_ALL },
-	{ "gl_MaxFragmentUniformVectors", 256, GLSL_IN_ES100 },
+	{ "gl_MaxFragmentUniformVectors", 256, GLSL_IN_ES },
 	{ "gl_MaxDrawBuffers", 1, GLSL_IN_ALL },
 	{ "gl_MaxVertexUniformComponents", 1024, GLSL_IN_DESKTOP },
 	{ "gl_MaxFragmentUniformComponents", 1024, GLSL_IN_DESKTOP },
@@ -739,6 +745,7 @@ glsl_builtin_writes(
 
 	/* The index of each one's first out parameter (the products' two halves are the last two). */
 	switch (builtin->number) {
+	case GLSL_SPECIAL_MODF:
 	case GLSL_SPECIAL_FREXP:
 		if (index == 1U)
 			return 1;

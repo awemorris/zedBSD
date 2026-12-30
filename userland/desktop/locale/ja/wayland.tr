@@ -789,3 +789,10 @@ msg	No sound output	音声の出力がありません
 msg	Sound Settings...	サウンド設定...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	出力
+# userland/desktop/wayland/record.c
+msg	Recording not started	録画を開始できませんでした
+msg	Screen recording is not available on this device yet.	このデバイスでは画面の録画はまだ使えません。
+msg	The recording stopped.	録画が停止しました。
+msg	Recording not saved	録画を保存できませんでした
+msg	Recording saved	録画を保存しました
+msg	Nothing was recorded.	何も録画されませんでした。

@@ -15,6 +15,6 @@ ${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -ffunction-secti
 	-I. -Iapps/keiland/include -I$d/notes -I$d/libkeiland -I$d/libkeiland/ui \
 	-I$d/include -I$d -idirafter include/libc \
 	tests/notes-zoom-host-test.c $d/notes/touch.c $d/libkeiland/ui/scroll.c \
-	$d/libkeiland/scroll.c $d/libkeiland/gesture.c $d/libkeiland/motion.c -lm -o "$out/test" ||
+	$d/libkeiland/scroll.c $d/libkeiland/scroll-pad.c $d/libkeiland/gesture.c $d/libkeiland/motion.c -lm -o "$out/test" ||
 	{ echo "$name: FAIL (build)"; exit 1; }
 timeout 60 "$out/test"

@@ -13224,7 +13224,8 @@ drv_gpu_spirv_lower_select(
  * drv_gpu_spirv_lower_texture()'s): OpImageSampleImplicitLod (texture(),
  * with a Bias or not) and OpImageSampleExplicitLod with a Lod
  * (textureLod()), either with a ConstOffset (textureOffset()) of -8 .. 7
- * texels.  Any other image operand is refused.
+ * texels.  Any other image operand is refused.  An implicit level outside a
+ * fragment shader is level 0.
  */
 static int
 drv_gpu_spirv_lower_sample(
@@ -13401,6 +13402,16 @@ drv_gpu_spirv_lower_sample(
 					     offset,
 					     "sample with gradients");
 		return error;
+	}
+
+	/*
+	 * An implicit level outside a fragment shader is level 0, as on the
+	 * general path; a bias has no level to move there.
+	 */
+	if (opcode == OP_IMAGE_SAMPLE_IMPLICIT_LOD &&
+	    parser->ir->stage != DRV_GPU_STAGE_FRAGMENT) {
+		op = DRV_GPU_IR_SAMPLE_LOD;
+		level = drv_gpu_spirv_float_constant(parser, FLOAT_ZERO_BITS);
 	}
 
 	/* A constant offset moves the texel grid. */

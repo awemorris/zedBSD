@@ -34,6 +34,7 @@ LIBGLESV2_SOURCES := \
 	userland/desktop/libglesv2/feedback.c \
 	userland/desktop/libglesv2/compute.c \
 	userland/desktop/libglesv2/es31.c \
+	userland/desktop/libglesv2/memory.c \
 	$(LIBGLESV2_GLSL_SOURCES)
 
 $(eval $(call USERLAND_PACKAGE,libglesv2,libGLESv2,x86_64,y,library,$(LIBGLESV2_SOURCES),y,desktop,desktop/libglesv2,desktop/libegl,,shared-library,,,usr/lib))
