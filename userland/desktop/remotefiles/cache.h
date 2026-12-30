@@ -9,7 +9,9 @@
  * The local copies of the remote files one mount reads
  * (docs/architecture/remote-files.md, "The copies on the disk").  A copy is a
  * file of the size of the remote one, with holes where nothing has come yet,
- * and a record of the units that are there.  It knows nothing of the mount or
+ * and a record of the units that are there.  A copy with every unit may be lent
+ * to what keeps an unsent change (edit.h), and a whole file may be put back as
+ * a copy.  It knows nothing of the mount or
  * the network.  Every function takes the cache's own lock and may be called
  * from any thread; they wait for the disk, so the threads that receive the
  * requests of the kernel do not call them.
@@ -64,5 +66,12 @@ int rf_cache_take(struct rf_cache *cache, const char *path, const struct rf_vers
 /* Nobody uses it any more.  keep 0: deleted.  left 1: the kernel may still use the file (the mount stands without us), so nothing is deleted now. */
 void rf_cache_give(struct rf_cache *cache, struct rf_copy *copy, int keep, int left);
 int rf_cache_room(struct rf_cache *cache, uint64_t bytes);	/* makes room; 0 or ENOSPC */
+
+/* A copy in use, all of it there, leaves the cache: its file gets the name to (on the same file system) and its record goes.  The struct stays the caller's, freed with rf_copy_free. */
+int rf_cache_lend(struct rf_cache *cache, struct rf_copy *copy, const char *to);
+/* The whole file from becomes the idle copy of path in version.  On an errno it is still at from. */
+int rf_cache_put(struct rf_cache *cache, const char *from, const char *path, const struct rf_version *version);
+int rf_copy_whole(const char *path, const struct rf_version *version, struct rf_copy **copy);	/* one of no file of the cache, with every unit there; number 0 */
+void rf_copy_free(struct rf_copy *copy);
 
 #endif
