@@ -74,6 +74,21 @@
 /* In the queue of changes: a message to send. */
 #define FEED_SEND		103U
 
+/* In the queue of changes: something asked of a message of the Outbox. */
+#define FEED_SEND_ASK		104U
+
+/* How long the resident's answer to such a request is waited for. */
+#ifndef ML_FEED_ASK_MS
+#define ML_FEED_ASK_MS		10000
+#endif
+
+/* The most such requests waiting for their answer. */
+#define FEED_ASKS_MAX		8U
+
+/* A message not taken yet is waited for so long, looked at so often. */
+#define FEED_TAKE_TRIES		10
+#define FEED_TAKE_PAUSE_NS	100000000L
+
 /* What a search finds of a message that was to be put. */
 #define FEED_PLACED_NONE	0U	/* nothing: it is not there */
 #define FEED_PLACED_WAITS	1U	/* it waits to be sent */
@@ -103,6 +118,15 @@ struct feed_search {
 	int found;
 };
 
+/* A request about a message of the Outbox whose answer is awaited. */
+struct feed_ask {
+	uint32_t request;
+	unsigned what;			/* ML_SEND_* */
+	int64_t deadline;
+	char id[33];
+	char uuid[37];
+};
+
 /* News waiting for the window. */
 struct feed_node {
 	struct feed_node *next;
@@ -120,6 +144,7 @@ struct feed_change {
 	char key[MB_KEY_ROOM];		/* FEED_DRAFT_OPEN: the draft's uuid */
 	struct ml_kept *kept;		/* FEED_KEEP */
 	struct ml_letter *letter;	/* FEED_SEND */
+	unsigned what;			/* FEED_SEND_ASK: ML_SEND_*, the message's uuid in key */
 	int busy;			/* the thread is doing it; under the lock */
 	char from[MB_STREAM_ROOM];	/* of a MOVE */
 	char to[MB_STREAM_ROOM];	/* of a MOVE */
@@ -202,6 +227,10 @@ struct ml_feed {
 
 	/* The next time of the recheck. */
 	int64_t recheck_at;
+
+	/* The requests about messages of the Outbox, waiting for their answers. */
+	struct feed_ask asks[FEED_ASKS_MAX];
+	size_t ask_count;
 };
 
 static void *feed_thread(void *argument);
@@ -212,6 +241,13 @@ static void feed_changes(struct ml_feed *feed);
 static int feed_save(struct ml_feed *feed, const struct feed_change *change);
 static void feed_keep(struct ml_feed *feed, struct ml_kept *kept);
 static int feed_send(struct ml_feed *feed, struct ml_letter *letter);
+static void feed_send_ask(struct ml_feed *feed, const struct feed_change *change);
+static int feed_send_seq(struct ml_feed *feed, const struct feed_change *change, uint64_t *seq);
+static int feed_send_look(const char *directory, const char *uuid, unsigned what, uint64_t *seq);
+static int feed_ask_send(struct ml_feed *feed, const struct feed_change *change, uint64_t seq);
+static void feed_ask_news(struct ml_feed *feed, const char *id, const char *uuid, unsigned what, int error);
+static void feed_ask_answered(struct ml_feed *feed, uint32_t request, const char *json);
+static void feed_asks_expire(struct ml_feed *feed, int64_t now);
 static void feed_send_local(struct ml_feed *feed, const char *directory, struct ml_letter *letter);
 static int feed_send_again(struct ml_feed *feed, const char *directory, struct ml_letter *letter, int *settled);
 static int feed_send_placed(const char *directory, const char *uuid, unsigned *placed);
@@ -601,6 +637,40 @@ ml_feed_send(
 }
 
 /*
+ * Asks what the user wants of a message of the Outbox of an account, named by
+ * its uuid: ML_SEND_CHECK, ML_SEND_TWICE or ML_SEND_DISCARD.  The answer comes
+ * as ML_FEED_SEND_DONE.  Returns 0, EINVAL or ENOMEM.
+ */
+int
+ml_feed_send_ask(
+	struct ml_feed *feed,
+	unsigned what,
+	const char *id,
+	const char *uuid)
+{
+	struct feed_change *made;
+
+	/* What is asked, of which message. */
+	if (feed == NULL || id == NULL || uuid == NULL)
+		return EINVAL;
+	if (what != ML_SEND_CHECK && what != ML_SEND_TWICE && what != ML_SEND_DISCARD)
+		return EINVAL;
+
+	/* A copy of what was asked. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->change = FEED_SEND_ASK;
+	made->what = what;
+	(void)snprintf(made->id, sizeof(made->id), "%s", id);
+	(void)snprintf(made->key, sizeof(made->key), "%s", uuid);
+	feed_queue_change(feed, made);
+
+	/* Succeeded: the thread asks it, and the answer comes as news. */
+	return 0;
+}
+
+/*
  * Asks for the draft uuid of the account id to be read back; it comes as
  * DRAFT_OPENED news, after what was asked before is done.  Returns EINVAL or
  * ENOMEM.
@@ -798,6 +868,7 @@ feed_round(
 	feed_send_body(feed, now);
 	feed_front(feed, now);
 	feed_answers(feed, now);
+	feed_asks_expire(feed, now);
 	feed_tell(feed);
 }
 
@@ -811,9 +882,10 @@ feed_wait(
 	ssize_t got;
 	int64_t next;
 	int64_t now;
+	size_t at;
 	int timeout;
 
-	/* The soonest due time: the recheck, the folder in front, the resident's absence, a request again. */
+	/* The soonest due time: the recheck, the folder in front, the resident's absence, a request again, an answer awaited. */
 	next = feed->recheck_at;
 	if (feed->front && feed->front_stream[0] != '\0' && feed->front_at < next)
 		next = feed->front_at;
@@ -821,6 +893,10 @@ feed_wait(
 		next = feed->absent_since + ML_FEED_ABSENT_MS;
 	if (feed->body_send && feed->watch != NULL && feed->body_send_at < next)
 		next = feed->body_send_at;
+	for (at = 0U; at < feed->ask_count; at++) {
+		if (feed->asks[at].deadline < next)
+			next = feed->asks[at].deadline;
+	}
 
 	/* How long that is. */
 	now = feed_clock();
@@ -943,6 +1019,8 @@ feed_changes(
 			change->letter = NULL;
 			if (error == 0)
 				saved = 1;
+		} else if (change->change == FEED_SEND_ASK) {
+			feed_send_ask(feed, change);
 		} else {
 			error = feed_save(feed, change);
 			if (error == 0)
@@ -1198,6 +1276,269 @@ feed_send_local(
 		return;
 	}
 	feed_sent_news(feed, letter, ENOENT, 1, 0);
+}
+
+/* Sends what the user asked of a message of the Outbox to the resident, or tells why not. */
+static void
+feed_send_ask(
+	struct ml_feed *feed,
+	const struct feed_change *change)
+{
+	uint64_t seq;
+	int error;
+
+	/* The number the message has now, then the request. */
+	seq = 0U;
+	error = feed_send_seq(feed, change, &seq);
+	if (error == 0)
+		error = feed_ask_send(feed, change, seq);
+	if (error != 0)
+		feed_ask_news(feed, change->id, change->key, change->what, error);
+}
+
+/*
+ * The number of a message of the Outbox, by its uuid.  One not taken yet is
+ * taken first, and waited for a moment.
+ */
+static int
+feed_send_seq(
+	struct ml_feed *feed,
+	const struct feed_change *change,
+	uint64_t *seq)
+{
+	struct timespec pause;
+	char directory[PATH_MAX];
+	char *json;
+	int written;
+	int tries;
+	int error;
+
+	/* The account's directory. */
+	written = snprintf(directory, sizeof(directory), "%s/%s", feed->directory, change->id);
+	if (written < 0 || (size_t)written >= sizeof(directory))
+		return ENAMETOOLONG;
+	error = feed_send_look(directory, change->key, change->what, seq);
+	if (error != 0 || *seq != 0U)
+		return error;
+
+	/* Still in incoming/: the resident is asked to take it. */
+	if (feed->watch == NULL)
+		return ENOTCONN;
+	error = feed_json_pair("account", change->id, NULL, NULL, &json);
+	if (error != 0)
+		return error;
+	error = ol_watch_send(feed->watch, 0U, OL_OP_TAKE, json, NULL);
+	free(json);
+	if (error != 0)
+		return ENOTCONN;
+	pause.tv_sec = 0;
+	pause.tv_nsec = FEED_TAKE_PAUSE_NS;
+	for (tries = 0; tries < FEED_TAKE_TRIES && *seq == 0U; tries++) {
+		(void)nanosleep(&pause, NULL);
+		error = feed_send_look(directory, change->key, change->what, seq);
+		if (error != 0)
+			return error;
+	}
+	if (*seq == 0U)
+		return ENOTCONN;
+
+	/* Succeeded: it has its number. */
+	return 0;
+}
+
+/*
+ * Looks a message of the Outbox up in the account's table: ENOENT when it is
+ * not there, EINVAL when it is no longer one the user could say yes to sending
+ * twice (ML_SEND_TWICE is only of one not known to be sent).
+ */
+static int
+feed_send_look(
+	const char *directory,
+	const char *uuid,
+	unsigned what,
+	uint64_t *seq)
+{
+	const struct ol_change *change;
+	struct ol_pending pending;
+	struct ol_db *db;
+	char table[PATH_MAX + 16];
+	unsigned damaged;
+	size_t at;
+	int differs;
+	int error;
+
+	/* The table and the changes that wait. */
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error != 0)
+		return error;
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return error;
+	}
+
+	/* The one of the uuid. */
+	error = ENOENT;
+	for (at = 0U; at < pending.count; at++) {
+		change = &pending.changes[at];
+		differs = strcmp(change->uuid, uuid);
+		if (differs != 0 || change->op != MB_OP_SEND)
+			continue;
+		*seq = change->seq;
+		error = 0;
+		if (what != ML_SEND_TWICE)
+			break;
+		differs = strcmp(change->error, "unknown");
+		if (change->state != OL_CHANGE_BLOCKED || differs != 0)
+			error = EINVAL;
+		break;
+	}
+	ol_pending_clear(&pending);
+	ol_db_close(db);
+
+	/* Succeeded or not: as found. */
+	return error;
+}
+
+/* Sends the request and keeps it until the resident answers. */
+static int
+feed_ask_send(
+	struct ml_feed *feed,
+	const struct feed_change *change,
+	uint64_t seq)
+{
+	struct feed_ask *ask;
+	struct mj_value *root;
+	uint32_t request;
+	unsigned op;
+	size_t length;
+	char *json;
+	int error;
+
+	if (feed->watch == NULL)
+		return ENOTCONN;
+	if (feed->ask_count == FEED_ASKS_MAX)
+		return EBUSY;
+
+	/* The account, the number, and that it may arrive twice when the user said yes to that. */
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return ENOMEM;
+	error = ol_json_set_text(root, "account", change->id);
+	if (error == 0)
+		error = ol_json_set_integer(root, "seq", (int64_t)seq);
+	if (error == 0 && change->what == ML_SEND_TWICE)
+		error = ol_json_set_integer(root, "twice", 1);
+	json = NULL;
+	if (error == 0)
+		error = ol_json_write(root, &json, &length);
+	mj_free(root);
+	if (error != 0)
+		return error;
+
+	op = OL_OP_RETRY;
+	if (change->what == ML_SEND_DISCARD)
+		op = OL_OP_DISCARD;
+	request = 0U;
+	error = ol_watch_send(feed->watch, 0U, op, json, &request);
+	free(json);
+	if (error != 0)
+		return ENOTCONN;
+
+	/* Its answer is awaited. */
+	ask = &feed->asks[feed->ask_count++];
+	ask->request = request;
+	ask->what = change->what;
+	ask->deadline = feed_clock() + ML_FEED_ASK_MS;
+	memcpy(ask->id, change->id, sizeof(ask->id));
+	(void)snprintf(ask->uuid, sizeof(ask->uuid), "%.36s", change->key);
+
+	/* Succeeded: the answer comes to feed_answers. */
+	return 0;
+}
+
+/* Tells the window how a request about a message of the Outbox went, and reads its account again. */
+static void
+feed_ask_news(
+	struct ml_feed *feed,
+	const char *id,
+	const char *uuid,
+	unsigned what,
+	int error)
+{
+	struct ml_feed_news news;
+
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_SEND_DONE;
+	news.change = what;
+	news.error = error;
+	(void)snprintf(news.id, sizeof(news.id), "%s", id);
+	(void)snprintf(news.key, sizeof(news.key), "%s", uuid);
+	ml_log("SEND asked what=%u error=%d", what, error);
+	feed_push(feed, &news);
+
+	/* The form that follows the news shows what the resident did. */
+	feed_read_again(feed, id);
+	feed_wake(feed);
+}
+
+/* Takes an answer of the resident that may be one of a request about a message of the Outbox. */
+static void
+feed_ask_answered(
+	struct ml_feed *feed,
+	uint32_t request,
+	const char *json)
+{
+	struct feed_ask ask;
+	struct mj_value *value;
+	int64_t code;
+	size_t length;
+	size_t at;
+	int error;
+
+	/* Which request it answers. */
+	for (at = 0U; at < feed->ask_count; at++) {
+		if (feed->asks[at].request == request)
+			break;
+	}
+	if (at == feed->ask_count)
+		return;
+	ask = feed->asks[at];
+	feed->asks[at] = feed->asks[--feed->ask_count];
+
+	/* The resident's error number; an answer that cannot be read is no answer. */
+	code = ENOTCONN;
+	length = strlen(json);
+	error = ol_json_parse(json, length, &value);
+	if (error == 0) {
+		error = ol_json_integer(value, "error", &code);
+		if (error != 0)
+			code = ENOTCONN;
+		mj_free(value);
+	}
+	feed_ask_news(feed, ask.id, ask.uuid, ask.what, (int)code);
+}
+
+/* Gives up the requests not answered in time, or while the resident is away. */
+static void
+feed_asks_expire(
+	struct ml_feed *feed,
+	int64_t now)
+{
+	struct feed_ask ask;
+	size_t at;
+
+	for (at = 0U; at < feed->ask_count;) {
+		if (now < feed->asks[at].deadline && feed->status.running) {
+			at++;
+			continue;
+		}
+		ask = feed->asks[at];
+		feed->asks[at] = feed->asks[--feed->ask_count];
+		feed_ask_news(feed, ask.id, ask.uuid, ask.what, ENOTCONN);
+	}
 }
 
 /*
@@ -2111,6 +2452,11 @@ feed_body_asked(
 		feed->body_given = MB_BODY_NOT_ASKED;
 	}
 
+	/* The words of a message of the Outbox are on this computer: the resident is not asked. */
+	differs = strncmp(key, "s/", 2U);
+	if (differs == 0)
+		feed->body_send = 0;
+
 	/* Its account's table is read, then the body looked at. */
 	feed->body_check = 1;
 	account = feed_find(feed, id);
@@ -2552,6 +2898,7 @@ feed_body(
 	struct feed_account *account;
 	struct ml_feed_news news;
 	struct mr_body body;
+	int differs;
 	int error;
 
 	if (!feed->body_check || feed->body_key[0] == '\0')
@@ -2562,7 +2909,11 @@ feed_body(
 	if (account == NULL || account->reader == NULL)
 		return;
 	feed->body_check = 0;
-	error = mr_reader_body(account->reader, feed->body_key, &body);
+	differs = strncmp(feed->body_key, "s/", 2U);
+	if (differs == 0)
+		error = mr_reader_send_body(account->reader, feed->body_key + 2, &body);
+	else
+		error = mr_reader_body(account->reader, feed->body_key, &body);
 	if (error != 0)
 		return;
 	feed->body_state = body.state;
@@ -2624,7 +2975,8 @@ feed_front(
 	int error;
 
 	/* Nothing in front: told at once when something is again. */
-	if (!feed->front || !feed->chosen || feed->show_stream[0] == '\0' || feed->watch == NULL) {
+	differs = strcmp(feed->show_stream, MR_OUTBOX);
+	if (!feed->front || !feed->chosen || feed->show_stream[0] == '\0' || differs == 0 || feed->watch == NULL) {
 		feed->front_stream[0] = '\0';
 		return;
 	}
@@ -2671,6 +3023,10 @@ feed_answers(
 		taken = ol_watch_answer(feed->watch, &kind, &request, &json);
 		if (!taken)
 			break;
+
+		/* One about a message of the Outbox. */
+		if (json != NULL)
+			feed_ask_answered(feed, request, json);
 
 		/* A resident not yet ready for the account is asked again later. */
 		if (json != NULL && request == feed->body_request && feed->body_request != 0U) {
@@ -2837,7 +3193,7 @@ feed_replaces(
 {
 	int differs;
 
-	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT || newer->kind == ML_FEED_SENT)
+	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT || newer->kind == ML_FEED_SENT || newer->kind == ML_FEED_SEND_DONE)
 		return 0;
 
 	/* An account's only takes the place of the same account's. */

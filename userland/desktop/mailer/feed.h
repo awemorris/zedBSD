@@ -33,6 +33,10 @@
  * order (ml_feed_keep), and a draft is read back to be written again
  * (ml_feed_draft_open).  The draft of an account that is being removed goes
  * to the local folder Drafts instead.
+ *
+ * What the user asks of a message of the Outbox (ml_feed_send_ask) is sent to
+ * the resident by the number the message has at that moment, and its answer is
+ * told as news.
  */
 
 #ifndef MAILER_FEED_H
@@ -54,6 +58,12 @@
 #define ML_FEED_DRAFT		7U	/* a draft was kept or not: news.error, key (its uuid), local, serial, kept */
 #define ML_FEED_DRAFT_OPENED	8U	/* a draft to be written again: news.id, key, draft, files; or news.error */
 #define ML_FEED_SENT		9U	/* a message was sent or not: news.error, id, key (its draft's uuid), local, serial, kept */
+#define ML_FEED_SEND_DONE	10U	/* what was asked of a message of the Outbox: news.id, key (its uuid), change, error (the resident's; ENOTCONN: none came) */
+
+/* What the user asks of a message of the Outbox (ml_feed_send_ask). */
+#define ML_SEND_CHECK		1U	/* tried again: whether it arrived is looked for first */
+#define ML_SEND_TWICE		2U	/* sent again though it may arrive twice: only after the user said yes to that */
+#define ML_SEND_DISCARD		3U
 
 /* What the user does with a message (ml_feed_change). */
 #define ML_CHANGE_SEEN		1U	/* marked read */
@@ -122,6 +132,7 @@ struct ml_feed_news {
 	uint64_t mark;			/* SENT: of the writing that may be there */
 	char unsure_draft[37];		/* SENT: the draft that version names */
 	unsigned earlier;		/* SENT: ML_EARLIER_*, with error EALREADY */
+	unsigned change;		/* SEND_DONE: ML_SEND_* */
 };
 
 struct ml_feed;
@@ -135,6 +146,7 @@ int ml_feed_change(struct ml_feed *feed, unsigned change, const char *id, const 
 void ml_feed_drop_refused(struct ml_feed *feed, const char *id);			/* the refused changes of an account but the sends */
 int ml_feed_keep(struct ml_feed *feed, struct ml_kept *kept);				/* takes it; ENOMEM: it stays the caller's */
 int ml_feed_send(struct ml_feed *feed, struct ml_letter *letter);			/* takes it; ENOMEM: it stays the caller's */
+int ml_feed_send_ask(struct ml_feed *feed, unsigned what, const char *id, const char *uuid);	/* ML_SEND_*; EINVAL, ENOMEM */
 int ml_feed_draft_open(struct ml_feed *feed, const char *id, const char *uuid);		/* ENOMEM */
 int ml_feed_busy(struct ml_feed *feed);							/* 1: something asked is still to be done */
 int ml_feed_take(struct ml_feed *feed, struct ml_feed_news *news);			/* 1: one taken */

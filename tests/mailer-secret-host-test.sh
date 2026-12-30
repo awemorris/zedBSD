@@ -47,6 +47,7 @@ sh "$ROOT/tests/accountd-fake.sh" "$RUN/fake-bin" > "$RUN/fake-build.log"
 "$CC" $ASAN_FLAGS -DTEST_MODE_FAKE -Wl,--wrap=read,--wrap=unlink,--wrap=fsync \
 	"$ROOT/tests/mailer-secret-host-test.c" \
 	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" "$MAILER/outbox.c" "$ROOT/userland/desktop/libonline/words.c" \
+	"$ROOT/userland/desktop/libonline/json.c" "$ROOT/userland/desktop/mediastorage/json.c" \
 	-o "$RUN/fake/test"
 
 for scenario in \
@@ -81,6 +82,7 @@ done
 "$CC" $ASAN_FLAGS -DTEST_MODE_DAEMON -pthread \
 	"$ROOT/tests/mailer-secret-host-test.c" \
 	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" "$MAILER/outbox.c" "$ROOT/userland/desktop/libonline/words.c" \
+	"$ROOT/userland/desktop/libonline/json.c" "$ROOT/userland/desktop/mediastorage/json.c" \
 	"$KEILAND/online-account/secret.c" "$RUN/d/connection.o" \
 	"$KEILAND/online-account/answer.c" "$KEILAND/online-account/online-account.c" \
 	"$ROOT/userland/desktop/accountd/protocol.c" "$RUN/d/platform-posix.o" \
@@ -139,6 +141,7 @@ fi
 	"$ROOT/tests/mailer-secret-host-test.c" \
 	"$MAILER/secret.c" "$MAILER/account.c" "$MAILER/store.c" "$MAILER/shown.c" "$MAILER/outbox.c" \
 	"$ROOT/tests/mailer-feed-absent.c" "$ROOT/userland/desktop/libonline/words.c" \
+	"$ROOT/userland/desktop/libonline/json.c" "$ROOT/userland/desktop/mediastorage/json.c" \
 	-o "$RUN/main/test"
 
 for scenario in \

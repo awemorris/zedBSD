@@ -33,6 +33,7 @@
  */
 
 #include "mailer.h"
+#include "userland/desktop/mailer/account-read.h"
 #include "userland/desktop/mailer/feed.h"
 #include "userland/desktop/libonline/words.h"
 
@@ -68,6 +69,14 @@
 
 /* The key Q, which quits with Ctrl. */
 #define ML_KEY_Q		16U
+
+/* How long after Check Sent Mail its end is waited for. */
+#ifndef ML_CHECK_MS
+#define ML_CHECK_MS		30000
+#endif
+
+/* How long after the start an Outbox never seen is opened, while nothing was pressed. */
+#define ML_STARTUP_US		(5ULL * 1000000ULL)
 
 /* The desktop's setting that lets the browser hear the sign-in codes (ws169-p002). */
 #define ML_CODES_SETTING	"mail.codes.browser"
@@ -225,6 +234,21 @@ struct ml_window {
 	 */
 	struct ml_offers_link *offers_link;
 	int offers_tried;
+
+	/*
+	 * The Outbox: the message whose Check Sent Mail is awaited ("" for
+	 * none) and its account, whether the resident's answer came, and when
+	 * the wait ends; the directory of the mail and the messages of the
+	 * Outbox seen; and until when an Outbox never seen is opened at the
+	 * start (0: no more).
+	 */
+	char check_uuid[37];
+	char check_id[33];
+	int check_answered;
+	uint64_t check_until;
+	char online_directory[ML_PATH_MAX];
+	struct ml_seen seen;
+	uint64_t startup_until;
 };
 
 /* The window's menu. */
@@ -310,6 +334,12 @@ static void ml_draft_back(struct ml_window *mailer, struct ml_kept *kept, int cu
 static void ml_draft_failed(struct ml_window *mailer, int error);
 static void ml_online_send(struct ml_window *mailer);
 static void ml_sent_news(struct ml_window *mailer, struct ml_feed_news *news);
+static void ml_send_asked(struct ml_window *mailer, const struct ml_request *request);
+static void ml_send_done(struct ml_window *mailer, const struct ml_feed_news *news);
+static void ml_check_conclude(struct ml_window *mailer, const struct ml_shown *account);
+static void ml_check_end(struct ml_window *mailer, const char *note);
+static void ml_outbox_shown(struct ml_window *mailer, const char *id);
+static void ml_outbox_drawn(struct ml_window *mailer);
 static const char *ml_online_address(const char *id);
 static void ml_draft_opened(struct ml_window *mailer, struct ml_feed_news *news);
 static int ml_quit_hold(struct ml_window *mailer);
@@ -695,6 +725,12 @@ ml_loop(
 				return -1;
 		}
 
+		/* Check Sent Mail not ended in time. */
+		if (mailer->check_answered && now >= mailer->check_until) {
+			ml_check_end(mailer, "Could not check now.");
+			mailer->dirty = 1;
+		}
+
 		/* The resident's accounts not listed in time: the form, when there is none by hand. */
 		if (mailer->view.looking && now >= mailer->look_until)
 			ml_look_end(mailer);
@@ -749,6 +785,9 @@ ml_action(
 	struct ml_window *mailer,
 	unsigned action)
 {
+	/* A choice of the menu ends the start. */
+	mailer->startup_until = 0U;
+
 	/* An account of the resident is changed in Settings. */
 	if (action == ML_ACTION_ONLINE_ACCOUNT ||
 	    (action == ML_ACTION_EDIT_ACCOUNT && mailer->view.online[0] != '\0')) {
@@ -850,6 +889,21 @@ ml_input(
 	unsigned pane_flags;
 	int redraw;
 	int taken;
+
+	/* What the user presses ends the start: nothing is opened over what they do. */
+	if (event->kind == KL_WINDOW_TOUCH_DOWN || ((event->kind == KL_WINDOW_KEY || event->kind == KL_WINDOW_BUTTON) && event->pressed))
+		mailer->startup_until = 0U;
+
+	/* A question not to be answered with Enter never sees it; Esc closes the details. */
+	if (event->kind == KL_WINDOW_KEY && event->pressed && mailer->view.question != ML_QUESTION_NONE) {
+		if (mailer->view.question_deliberate && (event->code == KL_KEY_ENTER || event->code == KL_KEY_KPENTER))
+			return;
+		if (mailer->view.question == ML_QUESTION_DETAILS && event->code == KL_KEY_ESC) {
+			mailer->view.question = ML_QUESTION_NONE;
+			mailer->dirty = 1;
+			return;
+		}
+	}
 
 	/* Lets the panes handle gap input first; ends any active drag while a question shows. */
 	if (mailer->view.question != ML_QUESTION_NONE) {
@@ -1110,6 +1164,9 @@ ml_draw(
 		kl_canvas_clip_pop(&mailer->canvas);
 	}
 
+	/* The Outbox drawn is seen. */
+	ml_outbox_drawn(mailer);
+
 	/* The question over it. */
 	ml_draw_question(mailer, now_us);
 
@@ -1195,6 +1252,7 @@ ml_wait(
 {
 	uint64_t retry_left;
 	uint64_t look_left;
+	uint64_t check_left;
 	int pace;
 	int pane_wait;
 	int wait;
@@ -1218,6 +1276,15 @@ ml_wait(
 	wait = ml_view_wait(&mailer->view, now_us);
 	if (wait < 0 || wait > ML_IDLE_MS)
 		wait = ML_IDLE_MS;
+
+	/* Wakes when the wait for Check Sent Mail ends. */
+	if (mailer->check_answered) {
+		if (now_us >= mailer->check_until)
+			return 0;
+		check_left = (mailer->check_until - now_us + 999U) / 1000U;
+		if (check_left < (uint64_t)wait)
+			wait = (int)check_left;
+	}
 
 	/* Wakes when the look for the resident's accounts ends. */
 	if (mailer->view.looking) {
@@ -1393,8 +1460,12 @@ ml_feed_start(
 
 	/* The directory of the mail of the resident, and its feed. */
 	error = ol_kind_directory("mail", directory, sizeof(directory));
-	if (error == 0)
+	if (error == 0) {
+		(void)snprintf(mailer->online_directory, sizeof(mailer->online_directory), "%s", directory);
+		ml_seen_read(&mailer->seen, directory);
+		mailer->startup_until = kl_clock_us() + ML_STARTUP_US;
 		error = ml_feed_open(directory, ml_feed_ready, mailer->app, &mailer->feed);
+	}
 	if (error != 0) {
 		ml_log("FEED failed error=%d", error);
 		mailer->feed = NULL;
@@ -1485,6 +1556,7 @@ ml_feed_news(
 	struct ml_window *mailer)
 {
 	struct ml_feed_news news;
+	char id[33];
 	int taken;
 
 	/* Each piece of news. */
@@ -1500,7 +1572,9 @@ ml_feed_news(
 			ml_list_news(mailer, news.ids, news.count);
 			break;
 		case ML_FEED_SHOWN:
+			(void)snprintf(id, sizeof(id), "%s", news.shown->id);
 			ml_shown_news(mailer, news.shown);
+			ml_outbox_shown(mailer, id);
 			break;
 		case ML_FEED_BODY:
 			ml_body_news(mailer, news.key, &news.body);
@@ -1508,6 +1582,7 @@ ml_feed_news(
 		case ML_FEED_STATUS:
 			mailer->said = news.status;
 			mailer->said_known = 1;
+			mailer->view.resident_away = !news.status.running;
 			break;
 		case ML_FEED_FAILED:
 			ml_change_failed(mailer, news.error);
@@ -1520,6 +1595,9 @@ ml_feed_news(
 			break;
 		case ML_FEED_DRAFT_OPENED:
 			ml_draft_opened(mailer, &news);
+			break;
+		case ML_FEED_SEND_DONE:
+			ml_send_done(mailer, &news);
 			break;
 		default:
 			break;
@@ -1759,6 +1837,181 @@ ml_sent_news(
 		words = "An earlier version of this message was already sent.";
 	ml_view_notice(&mailer->view, words, now);
 	ml_log("SEND failed error=%d", news->error);
+}
+
+/* Asks the feed what the view asked of a message of the Outbox. */
+static void
+ml_send_asked(
+	struct ml_window *mailer,
+	const struct ml_request *request)
+{
+	unsigned what;
+	int error;
+
+	/* Tried again, sent again though it may arrive twice, or discarded. */
+	what = ML_SEND_CHECK;
+	if (request->action == ML_ACTION_SEND_TWICE)
+		what = ML_SEND_TWICE;
+	if (request->action == ML_ACTION_SEND_DISCARD)
+		what = ML_SEND_DISCARD;
+	if (mailer->feed == NULL)
+		return;
+	error = ml_feed_send_ask(mailer->feed, what, request->online, request->key);
+	if (error != 0) {
+		ml_view_notice(&mailer->view, "That could not be asked.", kl_clock_us());
+		return;
+	}
+	ml_log("SEND ask what=%u", what);
+
+	/* Check Sent Mail tells what became of it; only the last one asked. */
+	if (request->action != ML_ACTION_SEND_CHECK)
+		return;
+	(void)snprintf(mailer->check_uuid, sizeof(mailer->check_uuid), "%.36s", request->key);
+	(void)snprintf(mailer->check_id, sizeof(mailer->check_id), "%s", request->online);
+	mailer->check_answered = 0;
+	(void)snprintf(mailer->view.checking, sizeof(mailer->view.checking), "%.36s", request->key);
+	mailer->view.checked_uuid[0] = '\0';
+}
+
+/* Takes the answer about a message of the Outbox. */
+static void
+ml_send_done(
+	struct ml_window *mailer,
+	const struct ml_feed_news *news)
+{
+	const char *words;
+	int differs;
+
+	/* Check Sent Mail: the account's next forms tell what became of it; one gone tells it was sent. */
+	differs = strcmp(mailer->check_uuid, news->key);
+	if (news->change == ML_SEND_CHECK && differs == 0 && !mailer->check_answered) {
+		if (news->error != 0 && news->error != ENOENT) {
+			ml_check_end(mailer, "Could not check now.");
+			return;
+		}
+		mailer->check_answered = 1;
+		mailer->check_until = kl_clock_us() + (uint64_t)ML_CHECK_MS * 1000U;
+		return;
+	}
+
+	/* Done, or a message no longer there or no longer one to send twice: its row says. */
+	if (news->error == 0 || news->error == ENOENT || news->error == EINVAL)
+		return;
+	words = "The message could not be sent again.";
+	if (news->change == ML_SEND_DISCARD)
+		words = "The message could not be discarded.";
+	if (news->change == ML_SEND_DISCARD && news->error == EBUSY)
+		words = "The message is being sent now.";
+	if (news->error == ENOTCONN)
+		words = "Mail is not being updated right now.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+}
+
+/* What became of the message Check Sent Mail was asked of, as its account now shows it. */
+static void
+ml_check_conclude(
+	struct ml_window *mailer,
+	const struct ml_shown *account)
+{
+	const struct mr_send *send;
+	struct tm parts;
+	time_t now;
+	char note[80];
+	int differs;
+
+	/* Gone: the service had it. */
+	send = ml_send_find(account, mailer->check_uuid);
+	if (send == NULL) {
+		ml_view_notice(&mailer->view, "It had been sent.", kl_clock_us());
+		ml_check_end(mailer, "");
+		return;
+	}
+
+	/* Still not known to be sent: it was looked for and not found. */
+	differs = strcmp(send->word, "unknown");
+	if (send->state == MR_SEND_BLOCKED && differs == 0) {
+		now = time(NULL);
+		memset(&parts, 0, sizeof(parts));
+		(void)localtime_r(&now, &parts);
+		(void)snprintf(note, sizeof(note), "Not found in Sent yet. Checked at %02d:%02d.", parts.tm_hour, parts.tm_min);
+		ml_check_end(mailer, note);
+		return;
+	}
+
+	/* Blocked for another reason, or a try that failed: it could not be looked for. */
+	if (send->state == MR_SEND_BLOCKED ||
+	    ((send->state == MR_SEND_CHECKS || send->state == MR_SEND_WAITS) && send->word[0] != '\0'))
+		ml_check_end(mailer, "Could not check now.");
+}
+
+/* Ends the wait for Check Sent Mail, with what stands under the reason ("" for nothing). */
+static void
+ml_check_end(
+	struct ml_window *mailer,
+	const char *note)
+{
+	(void)snprintf(mailer->view.checked_uuid, sizeof(mailer->view.checked_uuid), "%s", mailer->check_uuid);
+	(void)snprintf(mailer->view.checked, sizeof(mailer->view.checked), "%s", note);
+	mailer->view.checking[0] = '\0';
+	mailer->check_uuid[0] = '\0';
+	mailer->check_answered = 0;
+}
+
+/* Takes what a new form of an account says of its Outbox. */
+static void
+ml_outbox_shown(
+	struct ml_window *mailer,
+	const char *id)
+{
+	const struct ml_shown *account;
+	int differs;
+	int unseen;
+
+	account = ml_online_of(id);
+	if (account == NULL)
+		return;
+
+	/* What became of the message looked for. */
+	differs = strcmp(id, mailer->check_id);
+	if (differs == 0 && mailer->check_answered)
+		ml_check_conclude(mailer, account);
+
+	/* At the start, an Outbox with a message the user never saw is opened in place of the inbox. */
+	if (kl_clock_us() >= mailer->startup_until)
+		return;
+	unseen = ml_seen_new(&mailer->seen, account);
+	if (!unseen)
+		return;
+	mailer->startup_until = 0U;
+	ml_view_place(&mailer->view, account->id, MR_OUTBOX);
+	mailer->view.opened = 0;
+	ml_log("OUTBOX opened at the start");
+}
+
+/* Notes the messages of the Outbox shown that wait for the user as seen. */
+static void
+ml_outbox_drawn(
+	struct ml_window *mailer)
+{
+	const struct ml_shown *account;
+	int differs;
+	int added;
+	int error;
+
+	/* Only the Outbox, drawn. */
+	differs = strcmp(mailer->view.stream, MR_OUTBOX);
+	if (mailer->view.online[0] == '\0' || differs != 0 || mailer->view.composing || mailer->view.adding)
+		return;
+	account = ml_online_of(mailer->view.online);
+	if (account == NULL)
+		return;
+	added = ml_seen_note(&mailer->seen, account);
+	if (!added || mailer->online_directory[0] == '\0')
+		return;
+
+	error = ml_seen_write(&mailer->seen, mailer->online_directory);
+	if (error != 0)
+		ml_log("OUTBOX seen not kept error=%d", error);
 }
 
 /* The address of an account of the resident, or NULL when it is not there. */
@@ -2707,7 +2960,10 @@ ml_requests(
 	struct ml_message *message;
 	struct ml_job job;
 	const struct ol_status_account *account;
+	const struct ml_shown *shown;
+	char id[33];
 	int differs;
+	int placed;
 	int taken;
 
 	/* What is to be kept goes first, so that a draft asked for after it is read as kept. */
@@ -2774,6 +3030,15 @@ ml_requests(
 			ml_online_change(mailer, &request);
 			continue;
 		}
+		if (request.action == ML_ACTION_SEND_CHECK || request.action == ML_ACTION_SEND_AGAIN ||
+		    request.action == ML_ACTION_SEND_TWICE || request.action == ML_ACTION_SEND_DISCARD) {
+			ml_send_asked(mailer, &request);
+			continue;
+		}
+		if (request.action == ML_ACTION_SEND_COPY) {
+			kl_window_copy(mailer->window, mailer->view.details, strlen(mailer->view.details));
+			continue;
+		}
 		if (request.action == ML_ACTION_DROP_REFUSED) {
 			ml_feed_drop_refused(mailer->feed, request.online);
 			continue;
@@ -2785,10 +3050,19 @@ ml_requests(
 			differs = strcmp(account->error, "sign_in");
 			if (differs != 0)
 				differs = strcmp(account->error, "denied");
-			if (differs == 0)
+			shown = ml_online_of(mailer->view.online);
+			if (differs == 0) {
 				ml_action(mailer, ML_ACTION_ONLINE_ACCOUNT);
-			else
-				ml_ask_refused(mailer);
+			} else {
+				/* Messages not sent are looked at in the Outbox; changes refused are asked about besides. */
+				placed = account->error[0] == '\0' && shown != NULL && shown->unsent != 0U;
+				if (placed) {
+					(void)snprintf(id, sizeof(id), "%s", shown->id);
+					ml_view_place(&mailer->view, id, MR_OUTBOX);
+				}
+				if (!placed || shown->refused != 0U)
+					ml_ask_refused(mailer);
+			}
 			continue;
 		}
 		if (request.action == ML_ACTION_GET)

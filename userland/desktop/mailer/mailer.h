@@ -166,6 +166,12 @@ struct ml_shown {
 #define ML_ACTION_ASK_DELETE_DRAFT	25U	/* Delete Draft: asks first */
 #define ML_ACTION_DELETE_DRAFT	26U	/* the draft being written taken away, confirmed */
 #define ML_ACTION_ADD_SERVICE	27U	/* the request's message is the service (KL_ONLINE_SERVICE_*) to add in Settings */
+#define ML_ACTION_SEND_CHECK	28U	/* of the Outbox's message of the request's key (its uuid): looked for, not sent */
+#define ML_ACTION_SEND_AGAIN	29U	/* sent again: whether it arrived is looked for first */
+#define ML_ACTION_SEND_TWICE	30U	/* sent again though it may arrive twice, the user having said yes to that */
+#define ML_ACTION_SEND_DISCARD	31U	/* discarded, the user having said so */
+#define ML_ACTION_SEND_DETAILS	32U	/* the service's words about it are shown */
+#define ML_ACTION_SEND_COPY	33U	/* the words shown are copied */
 
 /* The services whose mail the resident keeps, bits (1 << KL_ONLINE_SERVICE_*): the page of a new account offers these. */
 #define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL) | (1U << KL_ONLINE_SERVICE_GOOGLE))
@@ -177,6 +183,18 @@ struct ml_shown {
 #define ML_QUESTION_REMOVE_MESSAGE	3U	/* whether to delete a message of the resident for good */
 #define ML_QUESTION_REFUSED	4U	/* that changes of an account could not be made */
 #define ML_QUESTION_DELETE_DRAFT	5U	/* whether to delete the draft being written */
+#define ML_QUESTION_TWICE	6U	/* whether to send a message again that may arrive twice */
+#define ML_QUESTION_DISCARD	7U	/* whether to discard a message of the Outbox */
+#define ML_QUESTION_DETAILS	8U	/* the service's words about a message of the Outbox */
+
+/* The most messages of the Outbox remembered as seen. */
+#define ML_SEEN_MAX		100U
+
+/* The messages of the Outbox shown to the user, the oldest first. */
+struct ml_seen {
+	char uuids[ML_SEEN_MAX][37];
+	size_t count;
+};
 
 /* Over a draft that may have been sent already. */
 #define ML_UNSURE_TEXT		"It is not known whether this was sent. If it is sent again, it may arrive twice."
@@ -376,6 +394,19 @@ struct ml_view {
 	char question_stream[17];
 	char question_key[481];	/* MB_KEY_ROOM */
 
+	/*
+	 * The Outbox: the message whose Check Sent Mail is awaited, what the
+	 * last one found (under its reason), whether the resident is away,
+	 * whether the question asked cannot be answered with Enter, and the
+	 * words of the details shown.
+	 */
+	char checking[37];
+	char checked_uuid[37];
+	char checked[80];
+	int resident_away;
+	int question_deliberate;
+	char details[1536];
+
 	struct ml_request requests[ML_REQUESTS_MAX];
 	size_t request_count;
 	char status[ML_TEXT_MAX];
@@ -408,7 +439,12 @@ void ml_message_free(struct ml_message *message);		/* its strings */
 /* What the window shows of the resident's accounts (shown.c, store.c). */
 int ml_shown_make(const struct mr_view *view, time_t now, struct ml_shown **shown);	/* on any thread; nothing of view is kept */
 void ml_shown_free(struct ml_shown *shown);
-void ml_send_reason(const struct mr_send *send, const char **reason, const char **next);	/* why it was not sent, and what can be done */
+void ml_send_reason(const struct mr_send *send, const char **reason, const char **next);
+const struct mr_send *ml_send_find(const struct ml_shown *shown, const char *uuid);	/* NULL: not there */
+void ml_seen_read(struct ml_seen *seen, const char *directory);
+int ml_seen_note(struct ml_seen *seen, const struct ml_shown *shown);			/* 1: one was not seen before */
+int ml_seen_new(const struct ml_seen *seen, const struct ml_shown *shown);		/* 1: one that waits for the user was never seen */
+int ml_seen_write(const struct ml_seen *seen, const char *directory);	/* why it was not sent, and what can be done */
 size_t ml_online_count(void);
 const struct ml_shown *ml_online(size_t index);
 int ml_online_put(struct ml_shown *shown);				/* takes it; in place of the one of the same id, else at the end */

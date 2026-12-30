@@ -50,6 +50,11 @@ struct resident {
 	size_t taken_count;
 	char subjects[RESIDENT_TAKEN_MAX][96];	/* what each of them was about */
 	int now_answer;
+	unsigned delivers;	/* last requests asked of the service */
+	int blind;		/* the service does not yet show what it took */
+	int offline;		/* looking into Sent cannot be done */
+	int sound;		/* a "lost" message is delivered now */
+	int die;		/* the resident stops at the next last request */
 };
 
 /* The words of one message to send and where it stands, as expected. */
@@ -62,11 +67,27 @@ struct expected {
 static int put_fault;		/* PUT_*, for the next put */
 static int put_hides;		/* after that put, what waits cannot be read */
 static int incoming_broken;	/* incoming/ cannot be read */
+static const char *put_receiver = "friend@example.com";	/* whom a message put is to */
+
+static struct resident *serving;	/* the resident that answers the window's requests, or NULL */
+static int serving_busy;		/* a DISCARD is answered EBUSY */
+static int serving_hold;		/* a RETRY is not run after its answer */
+static int serving_answer;		/* the error of the answer being made */
+static int serving_run;			/* the resident runs after that answer */
+
+/* What a window of one case is run over: a window keeps its state for its process's life, so each is a child. */
+static struct test_account *session_account;
+static struct resident *session_resident;
+static const char *session_mail;
 
 int __real_ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);
 int __wrap_ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);
 int __real_ol_incoming_each(const char *directory, int (*each)(void *context, const struct ol_change *change), void *context);
 int __wrap_ol_incoming_each(const char *directory, int (*each)(void *context, const struct ol_change *change), void *context);
+int __real_ol_control_server_take(struct ol_control_server *server, struct ol_control_request *request);
+int __wrap_ol_control_server_take(struct ol_control_server *server, struct ol_control_request *request);
+int __real_ol_control_server_reply(struct ol_control_server *server, uint64_t client_id, unsigned op, uint32_t request, const char *json, size_t length);
+int __wrap_ol_control_server_reply(struct ol_control_server *server, uint64_t client_id, unsigned op, uint32_t request, const char *json, size_t length);
 
 static void window_type(const char *text);
 static void window_field(const char *label, const char *text);
@@ -86,6 +107,39 @@ static void window_put_unknown_same(void);
 static void window_put_unknown_sent(void);
 static void window_put_unknown_sent_changed(void);
 static void window_put_unknown_discarded(void);
+static void serving_take(const struct ol_control_request *request);
+static int words_hold(const char *part);
+static void window_press(const char *text);
+static void window_key(unsigned code);
+static void window_outbox(const char *mail, const char *subject);
+static void window_case(struct test_account *account, struct resident *resident, const char *home, char *mail, size_t room);
+static void window_case_end(struct test_account *account);
+static void resident_unknown(struct resident *resident, const char *subject, char uuid[37]);
+static void resident_refused(struct resident *resident, const char *subject, char uuid[37]);
+static unsigned resident_state(const struct resident *resident, const char *uuid, char *word, size_t room);
+static void resident_reopen(struct resident *resident);
+static void resident_die(struct resident *resident);
+static void window_check_found(void);
+static void window_check_missing(void);
+static void window_check_offline(void);
+static void window_again_found(void);
+static void window_again_missing(void);
+static void window_again_killed(void);
+static void session_closed_asking(void);
+static void session_closed_saying_yes(void);
+static void session_opened_again(void);
+static void session_start_first(void);
+static void session_start_again(void);
+static void session_start_broken(void);
+static void session_start_after(void);
+static void window_again_refused(void);
+static void window_discard_unknown(void);
+static void window_discard_gone(void);
+static void window_details(void);
+static void window_start(void);
+static void window_start_absent(void);
+static void window_narrow(void);
+static int service_prepare(void *context, struct mail_sending *sending, const struct ol_change *change, const char *payload, struct mail_stage *stage, struct ol_outcome *outcome);
 static void resident_open(struct resident *resident, struct test_account *account);
 static void resident_put(struct resident *resident, const char *subject, int64_t added, char uuid[37]);
 static void resident_take(struct resident *resident);
@@ -131,6 +185,7 @@ resident_open(
 	error = ol_queue_open(account->db, account->path, 0U, &resident_operations, resident, &account->queue);
 	CHECK(error == 0);
 
+	resident->sender.prepare = service_prepare;
 	resident->sender.deliver = service_deliver;
 	resident->sender.arrived = service_arrived;
 	resident->sender.copy = service_copy;
@@ -148,7 +203,7 @@ resident_put(
 	int64_t added,
 	char uuid[37])
 {
-	static const char *const receivers[] = { "friend@example.com" };
+	const char *receivers[1];
 	struct ml_account_config config;
 	struct mb_letter letter;
 	struct ol_change change;
@@ -168,13 +223,14 @@ resident_put(
 	(void)snprintf(text, sizeof(text), "Text of %s", subject);
 	raw = NULL;
 	length = 0;
-	error = ml_compose(&config, "friend@example.com", "", subject, text, NULL, 1700000000, &raw, &length);
+	error = ml_compose(&config, put_receiver, "", subject, text, NULL, 1700000000, &raw, &length);
 	CHECK(error == 0);
 
 	/* The change. */
 	memset(&letter, 0, sizeof(letter));
 	letter.message_id = "<m@example.com>";
 	letter.from = "me@example.com";
+	receivers[0] = put_receiver;
 	letter.to = receivers;
 	letter.to_count = 1;
 	letter.subject = subject;
@@ -385,6 +441,31 @@ subject_starts(
 	return strncmp(change_subject(change), start, strlen(start)) == 0;
 }
 
+/* A message of an earlier try that the service took is told as sent already, as a service that keeps the draft does. */
+static int
+service_prepare(
+	void *context,
+	struct mail_sending *sending,
+	const struct ol_change *change,
+	const char *payload,
+	struct mail_stage *stage,
+	struct ol_outcome *outcome)
+{
+	struct resident *resident = context;
+	size_t times;
+	int starts;
+
+	(void)sending;
+	(void)payload;
+	(void)stage;
+	outcome->kind = OL_DONE;
+	starts = subject_starts(change, "found");
+	times = resident_taken(resident, change->uuid);
+	if (starts && times > 0U)
+		return 1;
+	return 0;
+}
+
 /*
  * The service's last request: the subject's first word says what it does.
  * "address": refused with a code; "lost": cut and never taken; "found": taken,
@@ -410,8 +491,9 @@ service_deliver(
 		outcome->kind = OL_FAILED;
 		return MAIL_DELIVER_NOT_ASKED;
 	}
+	resident->delivers++;
 	starts = subject_starts(change, "die");
-	if (starts)
+	if (starts || resident->die)
 		_exit(7);
 
 	outcome->reply.sent = 1;
@@ -427,10 +509,12 @@ service_deliver(
 		outcome->status = 400;
 		outcome->kind = OL_REFUSED;
 		(void)snprintf(outcome->word, sizeof(outcome->word), "BadReceiver");
+		(void)snprintf(outcome->text, sizeof(outcome->text), "see https://a.example/x?access_token=SECRETQ");
+		(void)snprintf(outcome->request, sizeof(outcome->request), "req-1");
 		return mail_deliver_of(outcome, refused);
 	}
 	starts = subject_starts(change, "lost");
-	if (starts) {
+	if (starts && !resident->sound) {
 		outcome->status = 0;
 		outcome->kind = OL_UNKNOWN;
 		return mail_deliver_of(outcome, refused);
@@ -461,7 +545,13 @@ service_arrived(
 	size_t times;
 
 	(void)stage;
+	if (resident->offline) {
+		outcome->kind = OL_OFFLINE;
+		return MAIL_NO_PROOF;
+	}
 	outcome->kind = OL_DONE;
+	if (resident->blind)
+		return MAIL_NO_PROOF;
 	times = resident_taken(resident, change->uuid);
 	if (times > 0)
 		return MAIL_ARRIVED;
@@ -1250,6 +1340,892 @@ window_put_unknown_discarded(
 	writing_end(&account);
 }
 
+/* The resident's side of a request of the window, when one serves it. */
+int
+__wrap_ol_control_server_take(
+	struct ol_control_server *server,
+	struct ol_control_request *request)
+{
+	int taken;
+
+	taken = __real_ol_control_server_take(server, request);
+	if (taken != 1 || serving == NULL)
+		return taken;
+	serving_take(request);
+	return taken;
+}
+
+/* The answer of the resident, after which it works on what was asked. */
+int
+__wrap_ol_control_server_reply(
+	struct ol_control_server *server,
+	uint64_t client_id,
+	unsigned op,
+	uint32_t request,
+	const char *json,
+	size_t length)
+{
+	char words[32];
+	int error;
+
+	if (serving != NULL && serving_answer != 0) {
+		(void)snprintf(words, sizeof(words), "{\"error\":%d}", serving_answer);
+		serving_answer = 0;
+		json = words;
+		length = strlen(words);
+	}
+	error = __real_ol_control_server_reply(server, client_id, op, request, json, length);
+	if (serving != NULL && serving_run) {
+		serving_run = 0;
+		resident_run(serving);
+		resident_run(serving);
+		receiver_notify("acct-a");
+	}
+	return error;
+}
+
+/* What the resident does with a TAKE, a RETRY or a DISCARD. */
+static void
+serving_take(
+	const struct ol_control_request *request)
+{
+	char json[256];
+	const char *found;
+	uint64_t seq;
+	int twice;
+	int error;
+
+	serving_answer = 0;
+	if (request->op != OL_OP_TAKE && request->op != OL_OP_RETRY && request->op != OL_OP_DISCARD)
+		return;
+	test_compact(json, sizeof(json), request->json, request->length);
+	if (request->op == OL_OP_TAKE) {
+		resident_take(serving);
+		return;
+	}
+
+	/* The change the request names. */
+	found = strstr(json, "\"seq\":");
+	CHECK(found != NULL);
+	if (found == NULL)
+		return;
+	seq = strtoull(found + 6, NULL, 10);
+	if (request->op == OL_OP_RETRY) {
+		found = strstr(json, "\"twice\":1");
+		twice = found != NULL;
+		error = ol_queue_retry(serving->account->queue, seq, twice);
+		serving_answer = error;
+		serving_run = !serving_hold;
+		return;
+	}
+	if (serving_busy) {
+		serving_answer = EBUSY;
+		return;
+	}
+	error = ol_queue_discard(serving->account->queue, seq);
+	serving_answer = error;
+	serving_run = 1;
+}
+
+/* Whether a part of a text was drawn, in one line or over two. */
+static int
+words_hold(
+	const char *part)
+{
+	char joined[336];
+	const char *found;
+	size_t index;
+
+	for (index = 0; index < word_count; index++) {
+		found = strstr(words[index].text, part);
+		if (found != NULL)
+			return 1;
+		if (index + 1U >= word_count)
+			continue;
+		(void)snprintf(joined, sizeof(joined), "%s%s", words[index].text, words[index + 1U].text);
+		found = strstr(joined, part);
+		if (found != NULL)
+			return 1;
+		(void)snprintf(joined, sizeof(joined), "%s %s", words[index].text, words[index + 1U].text);
+		found = strstr(joined, part);
+		if (found != NULL)
+			return 1;
+	}
+	return 0;
+}
+
+/* Clicks a word drawn and draws the window anew. */
+static void
+window_press(
+	const char *text)
+{
+	window_look();
+	window_click(text, 5);
+	window_for(800);
+	window_look();
+}
+
+/* Presses a key of the window and draws the window anew. */
+static void
+window_key(
+	unsigned code)
+{
+	struct kl_window_event input;
+
+	memset(&input, 0, sizeof(input));
+	input.kind = KL_WINDOW_KEY;
+	input.code = code;
+	input.pressed = 1;
+	window_input(&input);
+	window_for(100);
+	input.pressed = 0;
+	window_input(&input);
+	window_for(600);
+	window_look();
+}
+
+/* A window on a directory the resident serves, with the Outbox shown and one message of it read. */
+static void
+window_outbox(
+	const char *mail,
+	const char *subject)
+{
+	int there;
+
+	receiver_start(mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	there = window_has("To: friend@example.com");
+	if (!there)
+		window_press("Outbox");
+	window_press(subject);
+}
+
+/* One account with a message in its inbox, and the resident of it. */
+static void
+window_case(
+	struct test_account *account,
+	struct resident *resident,
+	const char *home,
+	char *mail,
+	size_t room)
+{
+	test_home(home, mail, room);
+	test_account_make(account, mail, "acct-a", 1);
+	test_put(account, account->inbox, "Arrived", 1000);
+	resident_open(resident, account);
+}
+
+/* Closes what a case opened. */
+static void
+window_case_end(
+	struct test_account *account)
+{
+	window_close();
+	serving = NULL;
+	receiver_stop();
+	test_account_close(account);
+}
+
+/* A message the resident cannot tell of: asked, not shown in Sent, tried once more and held. */
+static void
+resident_unknown(
+	struct resident *resident,
+	const char *subject,
+	char uuid[37])
+{
+	char word[17];
+	uint64_t seq;
+	unsigned state;
+	int error;
+
+	resident->blind = 1;
+	resident_put(resident, subject, 100, uuid);
+	resident_take(resident);
+	resident_run(resident);
+	seq = resident_seq(resident, uuid);
+	CHECK(seq != 0);
+	error = ol_queue_retry(resident->account->queue, seq, 0);
+	CHECK(error == 0);
+	resident_run(resident);
+	resident->blind = 0;
+	state = resident_state(resident, uuid, word, sizeof(word));
+	CHECK(state == OL_CHANGE_BLOCKED && strcmp(word, "unknown") == 0);
+}
+
+/* A message the service refuses for its address. */
+static void
+resident_refused(
+	struct resident *resident,
+	const char *subject,
+	char uuid[37])
+{
+	char word[17];
+	unsigned state;
+
+	resident_put(resident, subject, 100, uuid);
+	resident_take(resident);
+	resident_run(resident);
+	state = resident_state(resident, uuid, word, sizeof(word));
+	CHECK(state == OL_CHANGE_BLOCKED && strcmp(word, "address") == 0);
+}
+
+/* The queue's state of a message, and its word; 0 when it is not there. */
+static unsigned
+resident_state(
+	const struct resident *resident,
+	const char *uuid,
+	char *word,
+	size_t room)
+{
+	struct ol_pending pending;
+	unsigned state;
+	size_t at;
+	int error;
+
+	word[0] = '\0';
+	error = ol_pending_read(resident->account->db, resident->account->path, &pending);
+	CHECK(error == 0);
+	state = 0;
+	for (at = 0; at < pending.count; at++) {
+		if (strcmp(pending.changes[at].uuid, uuid) != 0)
+			continue;
+		state = pending.changes[at].state;
+		(void)snprintf(word, room, "%s", pending.changes[at].error);
+	}
+	ol_pending_clear(&pending);
+	return state;
+}
+
+/* Opens the table and the queue anew, as a resident started again does. */
+static void
+resident_reopen(
+	struct resident *resident)
+{
+	struct test_account *account;
+	char table[PATH_MAX + 16];
+	int error;
+
+	account = resident->account;
+	ol_queue_close(account->queue);
+	ol_db_close(account->db);
+	(void)snprintf(table, sizeof(table), "%s/data.db", account->path);
+	error = ol_db_open(table, OL_DB_WRITE, &account->db, NULL);
+	CHECK(error == 0);
+	error = ol_queue_open(account->db, account->path, 0U, &resident_operations, resident, &account->queue);
+	CHECK(error == 0);
+	resident->sending.db = account->db;
+}
+
+/* A resident that stops at its last request, run in a child. */
+static void
+resident_die(
+	struct resident *resident)
+{
+	pid_t child;
+	pid_t waited;
+	int status;
+
+	resident->die = 1;
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		resident_run(resident);
+		_exit(3);
+	}
+	status = 0;
+	waited = waitpid(child, &status, 0);
+	CHECK(waited == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 7);
+	resident->die = 0;
+}
+
+/* Check Sent Mail finds it: it is told as sent, and nothing more is sent. */
+static void
+window_check_found(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "c1", mail, sizeof(mail));
+	resident_unknown(&resident, "found a", uuid);
+	CHECK(resident.taken_count == 1U);
+	serving = &resident;
+	window_outbox(mail, "found a");
+	CHECK(window_has("It is not known whether this was sent."));
+	CHECK(window_has("If it is sent again, it may arrive twice."));
+	CHECK(window_has("Send Again..."));
+	window_press("Check Sent Mail");
+	window_for(1500);
+	window_look();
+	CHECK(window_has("It had been sent."));
+	CHECK(!window_has("Outbox"));
+	CHECK(resident.taken_count == 1U && resident.delivers == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "") == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "twice") == 0U);
+	window_case_end(&account);
+}
+
+/* Check Sent Mail does not find it: it stays, with when it was looked for. */
+static void
+window_check_missing(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "c2", mail, sizeof(mail));
+	resident_unknown(&resident, "lost b", uuid);
+	serving = &resident;
+	window_outbox(mail, "lost b");
+	window_press("Check Sent Mail");
+	window_for(1500);
+	window_look();
+	CHECK(words_hold("Not found in Sent yet. Checked at "));
+	CHECK(window_has("Check Sent Mail"));
+	CHECK(resident.taken_count == 0U && resident.delivers == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "") == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "twice") == 0U);
+	window_case_end(&account);
+}
+
+/* Check Sent Mail with the service away: it could not be checked, and nothing is sent. */
+static void
+window_check_offline(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "c3", mail, sizeof(mail));
+	resident_unknown(&resident, "lost c", uuid);
+	resident.offline = 1;
+	serving = &resident;
+	window_outbox(mail, "lost c");
+	window_press("Check Sent Mail");
+	window_for(3000);
+	window_look();
+	CHECK(window_has("Could not check now."));
+	CHECK(resident.taken_count == 0U && resident.delivers == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "twice") == 0U);
+	window_case_end(&account);
+}
+
+/* Send Again of an unknown one that did arrive: asked first, never by Enter; one copy. */
+static void
+window_again_found(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "d1", mail, sizeof(mail));
+	resident_unknown(&resident, "found d", uuid);
+	serving = &resident;
+	window_outbox(mail, "found d");
+
+	/* Cancel, Enter and Esc send nothing. */
+	window_press("Send Again...");
+	CHECK(window_has("It may arrive twice."));
+	CHECK(window_has("Send Again Although It May Arrive Twice"));
+	window_press("Cancel");
+	CHECK(!window_has("Send Again Although It May Arrive Twice"));
+	window_press("Send Again...");
+	window_key(KL_KEY_ENTER);
+	CHECK(window_has("Send Again Although It May Arrive Twice"));
+	window_key(KL_KEY_KPENTER);
+	CHECK(window_has("Send Again Although It May Arrive Twice"));
+	window_key(KL_KEY_ESC);
+	CHECK(!window_has("Send Again Although It May Arrive Twice"));
+	CHECK(receiver_count(OL_OP_RETRY, "") == 0U);
+
+	/* Said yes: the one that was sent is not sent again. */
+	window_press("Send Again...");
+	window_press("Send Again Although It May Arrive Twice");
+	window_for(1500);
+	window_look();
+	CHECK(receiver_count(OL_OP_RETRY, "\"twice\":1") == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "") == 1U);
+	CHECK(resident.taken_count == 1U && resident.delivers == 1U);
+	CHECK(!window_has("Outbox"));
+	window_case_end(&account);
+}
+
+/* Send Again of an unknown one that did not arrive: it is sent once. */
+static void
+window_again_missing(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "d2", mail, sizeof(mail));
+	resident_unknown(&resident, "lost e", uuid);
+	resident.sound = 1;
+	serving = &resident;
+	window_outbox(mail, "lost e");
+	window_press("Send Again...");
+	window_press("Send Again Although It May Arrive Twice");
+	window_for(1500);
+	window_look();
+	CHECK(receiver_count(OL_OP_RETRY, "\"twice\":1") == 1U);
+	CHECK(resident.taken_count == 1U && resident.delivers == 2U);
+	resident_run(&resident);
+	CHECK(resident.taken_count == 1U && resident.delivers == 2U);
+	CHECK(!window_has("Outbox"));
+	window_case_end(&account);
+}
+
+/* The window or the resident stopped at any point: no second send comes by itself. */
+static void
+window_again_killed(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "d3", mail, sizeof(mail));
+	resident_unknown(&resident, "lost f", uuid);
+	session_account = &account;
+	session_resident = &resident;
+	session_mail = mail;
+	test_window(session_closed_asking);
+	test_window(session_closed_saying_yes);
+	test_window(session_opened_again);
+
+	/* The resident stops in the middle of that send: started again, it does not send by itself. */
+	resident_reopen(&resident);
+	resident_die(&resident);
+	resident_reopen(&resident);
+	resident.sound = 1;
+	resident_run(&resident);
+	resident_run(&resident);
+	CHECK(resident.delivers == 1U && resident.taken_count == 0U);
+	CHECK(resident_seq(&resident, uuid) != 0U);
+	test_account_close(&account);
+}
+
+/* Closed with the question open: nothing was asked. */
+static void
+session_closed_asking(
+	void)
+{
+	serving = session_resident;
+	window_outbox(session_mail, "lost f");
+	window_press("Send Again...");
+	window_close();
+	resident_run(session_resident);
+	CHECK(receiver_count(OL_OP_RETRY, "") == 0U);
+	CHECK(session_resident->delivers == 1U);
+	receiver_stop();
+}
+
+/* Closed right after saying yes: asked once. */
+static void
+session_closed_saying_yes(
+	void)
+{
+	serving = session_resident;
+	serving_hold = 1;
+	window_outbox(session_mail, "lost f");
+	window_press("Send Again...");
+	window_click("Send Again Although It May Arrive Twice", 5);
+	window_for(800);
+	window_close();
+	CHECK(receiver_count(OL_OP_RETRY, "") == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "\"twice\":1") == 1U);
+	receiver_stop();
+}
+
+/* The next window asks nothing by itself. */
+static void
+session_opened_again(
+	void)
+{
+	serving = session_resident;
+	serving_hold = 1;
+	window_outbox(session_mail, "lost f");
+	window_for(2000);
+	CHECK(receiver_count(OL_OP_RETRY, "") == 0U);
+	window_close();
+	receiver_stop();
+}
+
+/* Send Again of a refused one: a RETRY without twice. */
+static void
+window_again_refused(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "r1", mail, sizeof(mail));
+	resident_refused(&resident, "address g", uuid);
+	serving = &resident;
+	window_outbox(mail, "address g");
+	CHECK(window_has("The address was refused."));
+	CHECK(window_has("Check it in Drafts."));
+	CHECK(!window_has("Check Sent Mail"));
+	window_press("Send Again");
+	window_for(1500);
+	window_look();
+	CHECK(receiver_count(OL_OP_RETRY, "") == 1U);
+	CHECK(receiver_count(OL_OP_RETRY, "twice") == 0U);
+	CHECK(resident.taken_count == 0U);
+	CHECK(window_has("The address was refused."));
+	window_case_end(&account);
+}
+
+/* Discard: asked first, with what may have happened; EBUSY is told; a discarded one is never sent. */
+static void
+window_discard_unknown(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+
+	window_case(&account, &resident, "g1", mail, sizeof(mail));
+	resident_unknown(&resident, "lost h", uuid);
+	serving = &resident;
+	window_outbox(mail, "lost h");
+	window_press("Discard This Message...");
+	CHECK(window_has("Discard this message?"));
+	CHECK(words_hold("It may have arrived already."));
+	CHECK(words_hold("not kept anywhere."));
+	window_press("Cancel");
+	CHECK(!window_has("Discard this message?"));
+	CHECK(receiver_count(OL_OP_DISCARD, "") == 0U);
+
+	serving_busy = 1;
+	window_press("Discard This Message...");
+	window_press("Discard");
+	window_for(800);
+	window_look();
+	CHECK(window_has("The message is being sent now."));
+	CHECK(window_has("Outbox"));
+	serving_busy = 0;
+
+	window_press("Discard This Message...");
+	window_press("Discard");
+	window_for(1500);
+	window_look();
+	CHECK(receiver_count(OL_OP_DISCARD, "") == 2U);
+	CHECK(!window_has("Outbox"));
+	resident.sound = 1;
+	resident_run(&resident);
+	CHECK(resident.taken_count == 0U && resident.delivers == 1U);
+	window_case_end(&account);
+}
+
+/* A refused one has no doubt of arrival; one gone while asked about is not asked of the resident. */
+static void
+window_discard_gone(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char uuid[37];
+	uint64_t seq;
+	int there;
+	int error;
+
+	window_case(&account, &resident, "g2", mail, sizeof(mail));
+	resident_refused(&resident, "address j", uuid);
+	serving = &resident;
+	window_outbox(mail, "address j");
+	window_press("Discard This Message...");
+	CHECK(window_has("Discard this message?"));
+	CHECK(!words_hold("It may have arrived"));
+	seq = resident_seq(&resident, uuid);
+	error = ol_queue_discard(account.queue, seq);
+	CHECK(error == 0);
+	receiver_notify("acct-a");
+	window_for(1500);
+	window_look();
+	there = window_has("Discard");
+	if (there)
+		window_press("Discard");
+	CHECK(receiver_count(OL_OP_DISCARD, "") == 0U);
+	CHECK(!window_has("Discard this message?"));
+	window_case_end(&account);
+}
+
+/* Details and Copy give the same words, without the service's secrets. */
+static void
+window_details(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char copied[sizeof(window_copied)];
+	char uuid[37];
+	char *line;
+	char *rest;
+	const char *found;
+
+	window_case(&account, &resident, "k1", mail, sizeof(mail));
+	resident_refused(&resident, "address k", uuid);
+	serving = &resident;
+	window_outbox(mail, "address k");
+	window_press("Details");
+	CHECK(window_has("Close"));
+	CHECK(window_has("Copy"));
+	CHECK(!words_hold("SECRETQ"));
+	window_copied[0] = '\0';
+	window_press("Copy");
+	(void)snprintf(copied, sizeof(copied), "%s", window_copied);
+	CHECK(copied[0] != '\0');
+	found = strstr(copied, "SECRETQ");
+	CHECK(found == NULL);
+	found = strstr(copied, "HTTP 400");
+	CHECK(found != NULL);
+	found = strstr(copied, "req-1");
+	CHECK(found != NULL);
+	found = strstr(copied, "https://a.example/x");
+	CHECK(found != NULL);
+	rest = copied;
+	for (;;) {
+		line = strsep(&rest, "\n");
+		if (line == NULL)
+			break;
+		if (line[0] != '\0')
+			CHECK(window_has(line));
+	}
+	window_press("Close");
+	CHECK(!window_has("Copy"));
+	window_press("Details");
+	window_key(KL_KEY_ESC);
+	CHECK(!window_has("Copy"));
+	CHECK(receiver_count(OL_OP_RETRY, "") == 0U);
+	window_case_end(&account);
+}
+
+/* The start opens the Outbox for a held one not yet seen, once; a broken record of what was seen is no harm. */
+static void
+window_start(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char path[PATH_MAX + 64];
+	char refused[37];
+	char ok[37];
+	const char *home;
+	FILE *file;
+	int closed;
+
+	window_case(&account, &resident, "s1", mail, sizeof(mail));
+	resident_refused(&resident, "address l", refused);
+	resident_put(&resident, "ok m", 200, ok);
+	resident_take(&resident);
+	resident_run(&resident);
+	resident_run(&resident);
+	CHECK(resident.taken_count == 1U && strcmp(resident.taken[0], ok) == 0);
+	session_account = &account;
+	session_resident = &resident;
+	session_mail = mail;
+	test_window(session_start_first);
+	test_window(session_start_again);
+
+	/* A broken record: the Outbox again, then not again. */
+	home = getenv("HOME");
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/seen.json", home);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file != NULL) {
+		(void)fputs("{{{", file);
+		closed = fclose(file);
+		CHECK(closed == 0);
+	}
+	test_window(session_start_broken);
+	test_window(session_start_after);
+	test_account_close(&account);
+}
+
+/* Opens a window on the case's directory. */
+static void
+session_start_first(
+	void)
+{
+	receiver_start(session_mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	CHECK(window_has("To: friend@example.com"));
+	CHECK(window_has("address l"));
+	window_close();
+	receiver_stop();
+}
+
+/* Seen: the inbox this time, and new mail comes though one is held. */
+static void
+session_start_again(
+	void)
+{
+	receiver_start(session_mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	CHECK(window_has("Arrived"));
+	CHECK(!window_has("To: friend@example.com"));
+	test_put(session_account, session_account->inbox, "Later", 2000);
+	receiver_notify("acct-a");
+	window_for(1500);
+	window_look();
+	CHECK(window_has("Later"));
+
+	/* The status line counts it, and a press there shows the Outbox. */
+	window_press("1 message could not be sent");
+	CHECK(window_has("To: friend@example.com"));
+	window_close();
+	receiver_stop();
+}
+
+/* The record broken: the Outbox once more. */
+static void
+session_start_broken(
+	void)
+{
+	receiver_start(session_mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	CHECK(window_has("To: friend@example.com"));
+	window_close();
+	receiver_stop();
+}
+
+/* And written anew: the inbox after it. */
+static void
+session_start_after(
+	void)
+{
+	receiver_start(session_mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	CHECK(!window_has("To: friend@example.com"));
+	window_close();
+	receiver_stop();
+}
+
+/* No resident: it is said, and only Details can be pressed. */
+static void
+window_start_absent(
+	void)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+	char word[17];
+	char uuid[37];
+	unsigned state;
+
+	window_case(&account, &resident, "s2", mail, sizeof(mail));
+	resident_unknown(&resident, "lost n", uuid);
+	window_open();
+	window_for(2500);
+	window_look();
+	CHECK(window_has("To: friend@example.com"));
+	window_press("lost n");
+	CHECK(words_hold("Mail is not being updated right now."));
+	window_press("Check Sent Mail");
+	CHECK(!window_has("Checking..."));
+	window_press("Send Again...");
+	CHECK(!window_has("Send Again Although It May Arrive Twice"));
+	window_press("Discard This Message...");
+	CHECK(!window_has("Discard this message?"));
+	window_press("Details");
+	CHECK(window_has("Close"));
+	window_press("Close");
+	window_close();
+	state = resident_state(&resident, uuid, word, sizeof(word));
+	CHECK(state == OL_CHANGE_BLOCKED && strcmp(word, "unknown") == 0);
+	test_account_close(&account);
+}
+
+/* The narrowest window: the buttons wrap inside the reader, long words are cut. */
+static void
+window_narrow(
+	void)
+{
+	static const char *const long_receiver = "a.very.long.receiver.name.that.goes.on.and.on@a-rather-long-domain.example.com";
+	static const char *const buttons[] = { "Check Sent Mail", "Send Again...", "Discard This Message...", "Details" };
+	struct test_account account;
+	struct resident resident;
+	const struct test_word *word;
+	char mail[PATH_MAX];
+	char uuid[37];
+	size_t at;
+
+	window_case(&account, &resident, "n1", mail, sizeof(mail));
+	put_receiver = long_receiver;
+	resident_unknown(&resident, "lost and a very long subject that does not fit in one narrow line of the reader at all", uuid);
+	put_receiver = "friend@example.com";
+	shown_width = 400U;
+	shown_height = 740U;
+	serving = &resident;
+	receiver_start(mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_look();
+	window_picture("outbox-narrow-list");
+	for (at = 0; at < word_count; at++) {
+		if (strncmp(words[at].text, "To: a.very", 10) == 0)
+			window_click(words[at].text, 5);
+	}
+	window_for(800);
+	window_look();
+	window_picture("outbox-narrow-reader");
+	for (at = 0; at < sizeof(buttons) / sizeof(buttons[0]); at++) {
+		word = window_word(buttons[at]);
+		CHECK(word != NULL && word->x >= 0 && word->x < 400);
+	}
+	for (at = 0; at < word_count; at++)
+		CHECK(words[at].x >= 0 && words[at].x < 400);
+	window_press("Details");
+	window_picture("outbox-narrow-details");
+	CHECK(window_has("Close"));
+	window_press("Close");
+	window_case_end(&account);
+	shown_width = 1180U;
+	shown_height = 740U;
+}
+
 int
 main(
 	int argc,
@@ -1265,29 +2241,49 @@ main(
 	(void)setvbuf(stdout, NULL, _IONBF, 0);
 
 	test_words_said();
-	printf("O2 done\n");
+	printf("words done\n");
 	test_row_words();
 	test_outbox_read();
 	test_outbox_at_work();
 	test_window(window_outbox_goes);
-	printf("O1 done\n");
+	printf("outbox rows done\n");
 	test_window(window_put_placed);
-	printf("O10 placed\n");
+	printf("put placed\n");
 	test_window(window_put_not_placed);
-	printf("O10 not_placed\n");
+	printf("put not placed\n");
 	test_window(window_put_unknown_changed);
-	printf("O10 unknown_changed\n");
+	printf("put unknown, changed\n");
 	test_window(window_put_unknown_kept);
-	printf("O10 unknown_kept\n");
+	printf("put unknown, kept\n");
 	test_window(window_put_unknown_same);
-	printf("O10 unknown_same\n");
+	printf("put unknown, same\n");
 	test_window(window_put_unknown_sent);
-	printf("O10 unknown_sent\n");
+	printf("put unknown, sent\n");
 	test_window(window_put_unknown_sent_changed);
-	printf("O10 unknown_sent_changed\n");
+	printf("put unknown, sent, changed\n");
 	test_window(window_put_unknown_discarded);
-	printf("O10 unknown_discarded\n");
-	printf("O10 done\n");
+	printf("put unknown, discarded\n");
+	printf("put faults done\n");
+	test_window(window_check_found);
+	test_window(window_check_missing);
+	test_window(window_check_offline);
+	printf("check done\n");
+	test_window(window_again_found);
+	test_window(window_again_missing);
+	test_window(window_again_killed);
+	printf("send again unknown done\n");
+	test_window(window_again_refused);
+	printf("send again refused done\n");
+	test_window(window_discard_unknown);
+	test_window(window_discard_gone);
+	printf("discard done\n");
+	test_window(window_details);
+	printf("details done\n");
+	test_window(window_start);
+	test_window(window_start_absent);
+	printf("start done\n");
+	test_window(window_narrow);
+	printf("narrow done\n");
 
 	/* Reports the failures. */
 	if (failures != 0) {

@@ -173,6 +173,8 @@ static int offers_unsupported;
 
 /* The window's last frame shown. */
 static const uint32_t *shown_pixels;
+static uint32_t shown_width = 1180U;	/* the size the window is given */
+static uint32_t shown_height = 740U;
 
 /*
  * The window's turn: it runs while the time is before turn_until, then waits
@@ -2296,8 +2298,8 @@ window_picture(
 	CHECK(file != NULL);
 	if (file == NULL)
 		return;
-	fprintf(file, "P6\n1180 740\n255\n");
-	for (index = 0; index < 1180U * 740U; index++) {
+	fprintf(file, "P6\n%u %u\n255\n", shown_width, shown_height);
+	for (index = 0; index < (size_t)shown_width * shown_height; index++) {
 		pixel = shown_pixels[index];
 		rgb[0] = (unsigned char)(pixel >> 16);
 		rgb[1] = (unsigned char)(pixel >> 8);
@@ -2521,6 +2523,19 @@ kl_window_follow_scale(
 	return 0;
 }
 
+/* What was last put on the clipboard, for the tests that look at it. */
+static char window_copied[2048];
+
+void
+kl_window_copy(
+	struct kl_window *window,
+	const char *text,
+	size_t length)
+{
+	(void)window;
+	(void)snprintf(window_copied, sizeof(window_copied), "%.*s", (int)length, text);
+}
+
 unsigned
 kl_window_scale(
 	const struct kl_window *window)
@@ -2606,8 +2621,8 @@ kl_window_present_resize(
 	uint32_t *height)
 {
 	(void)window;
-	*width = 1180U;
-	*height = 740U;
+	*width = shown_width;
+	*height = shown_height;
 	return 0;
 }
 
