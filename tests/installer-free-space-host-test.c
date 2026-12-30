@@ -7,12 +7,13 @@
 
 /*
  * Host check for the installer's free spaces: the free ranges of a disk
- * with and without partitions marked for deletion, and the refusals of
- * the ways of using a disk.  The expected numbers are worked out by hand
- * from the layouts given here.
+ * with and without partitions marked for deletion, the refusals of the
+ * ways of using a disk, S4's choice and marks, the sizes of the three
+ * partitions, the request sent and what S10 lists.  The expected numbers
+ * are worked out by hand from the layouts given here.
  */
 
-#include "userland/desktop/installer/installer.h"
+#include "userland/desktop/installer/flow.c"
 
 #include <uapi/block.h>
 #include <uapi/gpt-type.h>
@@ -29,6 +30,9 @@ static int test_failures;
 /* The application under test. */
 static struct inst_app test_app;
 
+/* The last request the flow sent to the helper. */
+static char test_request[INST_REQUEST_MAX];
+
 static void test_check(int condition, const char *what);
 static void test_disk(uint32_t sector_bytes, uint64_t mib, const char *table);
 static void test_part(unsigned slot, uint64_t start_mib, uint64_t end_mib, const char *type);
@@ -40,10 +44,123 @@ static void test_off_grid(uint32_t sector_bytes);
 static void test_chosen(void);
 static void test_refusals(void);
 static void test_refusal(const char *what, const char *got, const char *expected);
+static void test_next(const char *what, enum inst_screen screen, const char *expected);
+static void test_size_field(const char *what, const char *expected);
+static void test_sizes(void);
+static void test_order(void);
+static void test_default_room(void);
+static void test_marks(void);
+static void test_request_text(void);
 
 /*
- * Stubs for installer symbols outside disk.c.
+ * Stubs for installer symbols outside flow.c and disk.c.
  */
+void
+inst_log(
+	const char *format,
+	...)
+{
+	/* Discards log output during the host test. */
+	(void)format;
+}
+
+int
+inst_helper_probe(
+	struct inst_app *app)
+{
+	/* Pretends the helper started a probe. */
+	(void)app;
+	return 0;
+}
+
+int
+inst_helper_releases(
+	struct inst_app *app)
+{
+	/* Pretends the helper started a release listing. */
+	(void)app;
+	return 0;
+}
+
+int
+inst_helper_download(
+	struct inst_app *app,
+	const char *tag)
+{
+	/* Pretends the helper started a download. */
+	(void)app;
+	(void)tag;
+	return 0;
+}
+
+void
+inst_helper_stop(
+	struct inst_app *app)
+{
+	/* Nothing to stop in the host test. */
+	(void)app;
+}
+
+int
+inst_helper_request(
+	struct inst_app *app,
+	uint32_t disk,
+	enum inst_job job,
+	const char *request)
+{
+	/* Keeps the request for the checks. */
+	(void)app;
+	(void)disk;
+	(void)job;
+	(void)snprintf(test_request, sizeof(test_request), "%s", request);
+	return 0;
+}
+
+void
+inst_helper_end_session(
+	struct inst_app *app)
+{
+	/* No session runs in the host test. */
+	(void)app;
+}
+
+int
+inst_helper_busy(
+	const struct inst_app *app)
+{
+	/* The stub helper is never busy. */
+	(void)app;
+	return 0;
+}
+
+int
+inst_catalog_read(
+	struct inst_catalog *catalog)
+{
+	/* Pretends the catalog could not be read. */
+	(void)catalog;
+	return -1;
+}
+
+void
+inst_catalog_choose(
+	struct inst_catalog *catalog)
+{
+	/* Nothing to close over in the host test. */
+	(void)catalog;
+}
+
+int
+inst_item_by_dependency(
+	const struct inst_catalog *catalog,
+	unsigned item)
+{
+	/* No item depends on another in the host test. */
+	(void)catalog;
+	(void)item;
+	return 0;
+}
+
 int
 inst_catalog_unit_find(
 	const struct inst_catalog *catalog,
@@ -59,12 +176,95 @@ inst_catalog_unit_find(
 	return -1;
 }
 
-const char *
-kl_tr(
-	const char *english)
+int
+inst_catalog_has(
+	const struct inst_catalog *catalog,
+	const char *unit)
 {
-	/* Returns the English string unchanged. */
-	return english;
+	/* No firmware is selected in the host test. */
+	(void)catalog;
+	(void)unit;
+	return 0;
+}
+
+void
+inst_packages_read(
+	struct inst_app *app)
+{
+	/* Leaves the package list empty in the host test. */
+	(void)app;
+}
+
+uint64_t
+kl_clock_us(void)
+{
+	/* Returns a constant timestamp. */
+	return 0ULL;
+}
+
+void
+kl_scroll_move_to(
+	struct kl_scroll *scroll,
+	double x,
+	double y,
+	int glide,
+	uint64_t now_us)
+{
+	/* No UI scroller exists in the host test. */
+	(void)scroll;
+	(void)x;
+	(void)y;
+	(void)glide;
+	(void)now_us;
+}
+
+void
+kl_ui_clear_focus(
+	struct kl_ui *ui)
+{
+	/* No UI focus exists in the host test. */
+	(void)ui;
+}
+
+void
+kl_field_set(
+	struct kl_field *field,
+	const char *text)
+{
+	/* Stores the text in the field. */
+	(void)snprintf(field->text, sizeof(field->text), "%s", text);
+	field->length = strlen(field->text);
+}
+
+void
+kl_field_set_limit(
+	struct kl_field *field,
+	size_t limit)
+{
+	/* Records the field length limit. */
+	field->limit = limit;
+}
+
+struct kl_system *
+kl_app_system(
+	struct kl_app *app)
+{
+	/* No system object exists in the host test. */
+	(void)app;
+	return NULL;
+}
+
+int
+kl_system_power_action(
+	struct kl_system *system,
+	unsigned action,
+	uint32_t *request)
+{
+	/* Power actions are unsupported in the host test. */
+	(void)system;
+	(void)action;
+	(void)request;
+	return ENOTSUP;
 }
 
 /*
@@ -85,6 +285,11 @@ main(void)
 	test_off_grid(4096U);
 	test_chosen();
 	test_refusals();
+	test_sizes();
+	test_order();
+	test_default_room();
+	test_marks();
+	test_request_text();
 	printf("installer-free-space-host-test: %s (%d failures)\n",
 	       test_failures == 0 ? "PASS" : "FAIL",
 	       test_failures);
@@ -394,4 +599,279 @@ test_refusals(void)
 	test_app.probe.part[1].cfg = INST_YES;
 	test_app.probe.part[1].zedbsd_loader = INST_YES;
 	test_refusal("free beside another installation", inst_free_refusal(&test_app, disk), NULL);
+}
+
+/* Checks why Next is not offered on a screen (NULL when it is). */
+static void
+test_next(
+	const char *what,
+	enum inst_screen screen,
+	const char *expected)
+{
+	const char *reason;
+
+	/* The screen's refusal. */
+	test_app.screen = screen;
+	reason = inst_next_refusal(&test_app);
+	test_refusal(what, reason, expected);
+}
+
+/* Checks the text of the size field. */
+static void
+test_size_field(
+	const char *what,
+	const char *expected)
+{
+	int same;
+
+	/* The field holds exactly it. */
+	same = strcmp(test_app.room_size.text, expected);
+	if (same != 0)
+		printf("  field: %s\n", test_app.room_size.text);
+	test_check(same == 0, what);
+}
+
+/*
+ * The sizes of a free space: of T MiB the ESP takes 512, the swap
+ * partition 16384, and the root the rest.  The smallest is 22426 MiB,
+ * told as 22 GiB.
+ */
+static void
+test_sizes(void)
+{
+	static const uint64_t table[][2] = { { 204800, 187904 }, { 65536, 48640 }, { 32768, 15872 }, { 22528, 5632 } };
+	const char *reason;
+	char text[32];
+	char what[128];
+	uint64_t bytes;
+	uint64_t swap;
+	unsigned i;
+	int sized;
+
+	/* A disk of 300000 MiB with an ESP: one free space of 299898 MiB, chosen. */
+	test_disk(512U, 300000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_app.probe.disk[0].entries = 1U;
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	test_app.has_room = 1;
+	test_app.room_start = 101U * 2048U;
+	swap = inst_whole_swap_bytes(&test_app, &test_app.probe.disk[0]);
+	test_check(swap == 16384ULL * INST_MIB, "the swap partition is 16 GiB");
+
+	/* Each row of the table. */
+	for (i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+		(void)snprintf(text, sizeof(text), "%llu MiB", (unsigned long long)table[i][0]);
+		kl_field_set(&test_app.room_size, text);
+		sized = inst_free_size(&test_app, &bytes, &reason);
+		(void)snprintf(what, sizeof(what), "size %llu MiB taken", (unsigned long long)table[i][0]);
+		test_check(sized == 1 && bytes == table[i][0] * INST_MIB, what);
+		bytes = flow_root_bytes(&test_app);
+		(void)snprintf(what, sizeof(what), "root of %llu MiB is %llu MiB", (unsigned long long)table[i][0], (unsigned long long)table[i][1]);
+		test_check(bytes == table[i][1] * INST_MIB, what);
+	}
+
+	/* The smallest, and 1 MiB less. */
+	kl_field_set(&test_app.room_size, "22426 MiB");
+	test_next("the smallest size", INST_S4, NULL);
+	kl_field_set(&test_app.room_size, "22425 MiB");
+	test_next("a MiB below the smallest", INST_S4, "At least 22 GiB is needed. Choose a larger size, or delete a partition.");
+	test_next("the same on S8", INST_S8, "At least 22 GiB is needed. Choose a larger size, or delete a partition.");
+}
+
+/* S3's and S4's reasons in their order. */
+static void
+test_order(void)
+{
+	const char *table_full;
+
+	/* A free space of 299898 MiB; nothing chosen and a text not read. */
+	table_full = "The disk's partition table has no room for three more partitions. Delete a partition.";
+	test_disk(512U, 300000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_app.disk = 7U;
+	test_app.whole = -1;
+	test_next("S3 nothing chosen", INST_S3, "Choose how to use the disk.");
+	test_app.whole = 0;
+	test_next("S3 free", INST_S3, NULL);
+
+	/* The table's room comes first: 14 entries stay, and 3 more do not fit in 16. */
+	test_app.probe.disk[0].entries = 14U;
+	test_app.has_room = 0;
+	kl_field_set(&test_app.room_size, "junk");
+	test_next("S4 table full", INST_S4, table_full);
+
+	/* One of them deleted leaves 13. */
+	test_mark(1U);
+	test_next("S4 no room chosen", INST_S4, "Choose a free space.");
+	test_app.removed_count = 0U;
+	test_app.probe.disk[0].entries = 1U;
+
+	/* Then the text, then the fit. */
+	test_app.has_room = 1;
+	test_app.room_start = 101U * 2048U;
+	test_next("S4 text not read", INST_S4, "Enter a size, such as 100 GiB.");
+	kl_field_set(&test_app.room_size, "299899 MiB");
+	test_next("S4 more than the free space", INST_S4, "The size does not fit in the free space chosen.");
+	kl_field_set(&test_app.room_size, "299898 MiB");
+	test_next("S4 all of the free space", INST_S4, NULL);
+}
+
+/* S4 opens with the largest free space that is enough, and Use half stays enough. */
+static void
+test_default_room(void)
+{
+	/* Free spaces of 29899 MiB at 101 and 39999 MiB at 60000. */
+	test_disk(512U, 100000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_part(2U, 30000U, 60000U, KERN_GPT_TYPE_BASIC_DATA);
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	test_check(test_app.screen == INST_S4 && test_app.has_room && test_app.room_start == 60000U * 2048U, "the largest free space chosen");
+	test_size_field("its whole size", "39999 MiB");
+	inst_room_use(&test_app, 1);
+	test_size_field("half would be too small, so the smallest", "22426 MiB");
+	inst_room_use(&test_app, 0);
+	test_size_field("all again", "39999 MiB");
+
+	/* S4 left and entered again keeps what was typed. */
+	kl_field_set(&test_app.room_size, "30000 MiB");
+	inst_back(&test_app);
+	inst_next(&test_app);
+	test_size_field("the size typed stays", "30000 MiB");
+
+	/* A free space of 200 GiB is written in GiB, its half too. */
+	test_disk(512U, 204902U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	test_size_field("200 GiB", "200 GiB");
+	inst_room_use(&test_app, 1);
+	test_size_field("half of it", "100 GiB");
+
+	/* No free space that is enough: nothing is chosen. */
+	test_disk(512U, 20000U, "gpt");
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	test_check(test_app.screen == INST_S4 && !test_app.has_room, "nothing chosen when nothing is enough");
+	test_next("then a free space is asked", INST_S4, "Choose a free space.");
+}
+
+/*
+ * Marks on a disk of 100000 MiB: an ESP [1,101), data [101,40101), free
+ * [40101,60101), data [60101,99000) and free [99000,99999).
+ */
+static void
+test_marks(void)
+{
+	test_disk(512U, 100000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_part(2U, 101U, 40101U, KERN_GPT_TYPE_BASIC_DATA);
+	test_part(3U, 60101U, 99000U, KERN_GPT_TYPE_BASIC_DATA);
+	test_app.probe.disk[0].entries = 3U;
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	test_check(!test_app.has_room, "20000 MiB is not enough");
+
+	/* The last data deleted: the selection moves to the joined space. */
+	inst_tuple_of(&test_app.probe.part[2], &test_app.selected);
+	test_app.has_selected = 1;
+	test_app.erase_agreed = 1;
+	test_app.dialog = INST_DIALOG_DELETE;
+	inst_dialog_answer(&test_app, 0);
+	test_check(test_app.removed_count == 1U && !test_app.has_selected && !test_app.erase_agreed, "marked, the agreement asked again");
+	test_check(test_app.has_room && test_app.room_start == 40101U * 2048U, "the joined space chosen");
+	test_size_field("all 59898 MiB of it", "59898 MiB");
+
+	/* The dialog's other answer marks nothing. */
+	inst_tuple_of(&test_app.probe.part[1], &test_app.selected);
+	test_app.has_selected = 1;
+	test_app.dialog = INST_DIALOG_DELETE;
+	inst_dialog_answer(&test_app, 1);
+	test_check(test_app.removed_count == 1U, "cancelled marks nothing");
+
+	/* S8 asks for the agreement. */
+	test_app.has_selected = 0;
+	test_next("S8 without the agreement", INST_S8, "Agree that the partitions listed are deleted.");
+	test_app.erase_agreed = 1;
+	test_next("S8 agreed", INST_S8, NULL);
+
+	/* Kept again: the space that begins where the chosen one did. */
+	inst_tuple_of(&test_app.probe.part[2], &test_app.selected);
+	test_app.has_selected = 1;
+	inst_part_mark(&test_app, 0);
+	test_check(test_app.removed_count == 0U && !test_app.erase_agreed && !test_app.has_selected, "kept again");
+	test_check(test_app.has_room && test_app.room_start == 40101U * 2048U, "the space at the old start chosen");
+	test_size_field("its 20000 MiB", "20000 MiB");
+
+	/* A partition gone at a new list takes its mark and the agreement. */
+	inst_tuple_of(&test_app.probe.part[2], &test_app.selected);
+	test_app.has_selected = 1;
+	inst_part_mark(&test_app, 1);
+	test_app.erase_agreed = 1;
+	test_app.incoming = test_app.probe;
+	test_app.incoming.part_count = 2U;
+	test_app.incoming.disk[0].part_count = 2U;
+	flow_probe_read(&test_app);
+	test_check(test_app.removed_count == 0U && !test_app.erase_agreed, "the gone partition's mark goes");
+
+	/* Another disk forgets them. */
+	inst_disk_choose(&test_app, 8U);
+	test_check(test_app.removed_count == 0U && !test_app.has_room && !test_app.has_selected && test_app.disk == 8U, "another disk");
+}
+
+/* The request of a free installation and of the whole disk, and what S10 lists. */
+static void
+test_request_text(void)
+{
+	static const char digest[] = "0000000000000000000000000000000000000000000000000000000000000000";
+	char expected[1024];
+	int same;
+
+	/* The disk of the marks, the last data deleted, 59898 MiB of the joined space. */
+	test_disk(512U, 100000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_part(2U, 101U, 40101U, KERN_GPT_TYPE_BASIC_DATA);
+	test_part(3U, 60101U, 99000U, KERN_GPT_TYPE_BASIC_DATA);
+	(void)snprintf(test_app.probe.disk[0].digest, sizeof(test_app.probe.disk[0].digest), "%s", digest);
+	test_app.probe.disk[0].entries = 3U;
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	test_app.write_count = 0U;
+	inst_tuple_of(&test_app.probe.part[2], &test_app.selected);
+	test_app.has_selected = 1;
+	inst_part_mark(&test_app, 1);
+	test_app.erase_agreed = 1;
+	test_app.packages[0] = '\0';
+	flow_install(&test_app);
+	(void)snprintf(expected, sizeof(expected),
+		       "install disk 7 nvme0n1 512 204800000 %s free 82126848 122671104 536870912 17179869184 delete 1 "
+		       "7:123086848:79665152:11111111-2222-4333-8444-000000000003 units 0 user ", digest);
+	same = strncmp(test_request, expected, strlen(expected));
+	if (same != 0)
+		printf("  request: %s\n", test_request);
+	test_check(same == 0, "the free request");
+
+	/* The table written: the deletion and the three partitions are listed. */
+	flow_install_line(&test_app, (char[]){ "STATE table written" });
+	test_check(test_app.write_count == 2U, "two lines listed");
+	test_refusal("the deleted partition", test_app.writes[0], "Deleted: 3  38.0 GiB  Microsoft basic data");
+	test_refusal("the three made", test_app.writes[1], "Three partitions were made in the free space.");
+
+	/* The whole disk's request is as before, and lists nothing. */
+	test_app.screen = INST_S8;
+	test_app.whole = 1;
+	test_app.write_count = 0U;
+	flow_install(&test_app);
+	(void)snprintf(expected, sizeof(expected), "install disk 7 nvme0n1 512 204800000 %s whole 536870912 17179869184 units 0 user ", digest);
+	same = strncmp(test_request, expected, strlen(expected));
+	if (same != 0)
+		printf("  request: %s\n", test_request);
+	test_check(same == 0, "the whole disk's request");
+	flow_install_line(&test_app, (char[]){ "STATE table written, reload-failed" });
+	test_check(test_app.write_count == 0U, "nothing listed for the whole disk");
 }

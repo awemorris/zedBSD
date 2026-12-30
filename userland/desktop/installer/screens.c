@@ -59,11 +59,11 @@ enum screen_id {
 	SCREEN_ID_RELOAD,
 	SCREEN_ID_HANDLING,
 	SCREEN_ID_PART,
+	SCREEN_ID_ROOM,
 	SCREEN_ID_DELETE,
 	SCREEN_ID_SIZE,
-	SCREEN_ID_CREATE,
-	SCREEN_ID_ROOT,
-	SCREEN_ID_SWAP,
+	SCREEN_ID_USE_ALL,
+	SCREEN_ID_USE_HALF,
 	SCREEN_ID_ITEM,
 	SCREEN_ID_LICENSES,
 	SCREEN_ID_AGREE,
@@ -100,7 +100,7 @@ static const char *const screen_steps[][2] = {
 };
 
 /* The dots of the steps: the screens a person walks (S9 to S11 are the end's). */
-#define SCREEN_WALKED		10
+#define SCREEN_WALKED		8
 
 static void screen_ground(struct inst_app *app, struct kl_rect *panel);
 static int screen_title(struct inst_app *app, const struct kl_rect *panel, const char *title, const char *summary);
@@ -117,21 +117,22 @@ static int screen_welcome(struct inst_app *app, int x, int top, int width);
 static int screen_releases(struct inst_app *app, int x, int top, int width);
 static int screen_disks(struct inst_app *app, int x, int top, int width);
 static int screen_handling(struct inst_app *app, int x, int top, int width);
-static int screen_edit(struct inst_app *app, int x, int top, int width);
-static int screen_root(struct inst_app *app, int x, int top, int width);
-static int screen_swap(struct inst_app *app, int x, int top, int width);
+static int screen_free(struct inst_app *app, int x, int top, int width);
+static int screen_free_part(struct inst_app *app, const struct inst_disk *disk, const struct inst_part *part, uint32_t index, int x, int top, int width);
+static int screen_free_room(struct inst_app *app, const struct inst_disk *disk, const struct inst_room *room, uint32_t index, uint64_t least, int x, int top, int width);
+static int screen_free_size(struct inst_app *app, const struct inst_disk *disk, int x, int top, int width);
 static int screen_items(struct inst_app *app, int x, int top, int width);
 static int screen_license(struct inst_app *app, int x, int top, int width);
 static int screen_user(struct inst_app *app, int x, int top, int width);
 static int screen_confirm(struct inst_app *app, int x, int top, int width);
+static void screen_confirm_free(struct inst_app *app, const struct inst_disk *disk, int x, int *top, int width);
+static int screen_agree(struct inst_app *app, int x, int top, const char *words);
 static int screen_progress(struct inst_app *app, int x, int top, int width, uint64_t now_us);
 static int screen_failed(struct inst_app *app, int x, int top, int width);
 static int screen_done(struct inst_app *app, int x, int top, int width);
 static void screen_titles(const struct inst_app *app, const char **title, const char **summary, char *named, size_t size);
 static const struct inst_disk *screen_disk(const struct inst_app *app);
 static void screen_disk_line(const struct inst_app *app, const struct inst_disk *disk, char *text, size_t size);
-static void screen_part_line(const struct inst_disk *disk, const struct inst_part *part, char *text, size_t size);
-static int screen_part_rows(struct inst_app *app, uint32_t id, int x, int top, int width, int swap);
 static int screen_field_row(struct inst_app *app, uint32_t index, int x, int top, int width, const char *label, struct kl_field *field, const char *placeholder, const char *name);
 static int screen_packages_row(struct inst_app *app, int x, int top, int width);
 static int screen_item_row(struct inst_app *app, unsigned item, int x, int top, int width, int depth);
@@ -407,11 +408,7 @@ screen_body(
 	case INST_S3:
 		return screen_handling(app, x, top, width);
 	case INST_S4:
-		return screen_edit(app, x, top, width);
-	case INST_S5:
-		return screen_root(app, x, top, width);
-	case INST_S6:
-		return screen_swap(app, x, top, width);
+		return screen_free(app, x, top, width);
 	case INST_S7:
 		if (app->license_view)
 			return screen_license(app, x, top, width);
@@ -438,10 +435,7 @@ screen_dialog(
 	struct inst_app *app)
 {
 	static const char *const labels_cancel[] = { "Cancel installation", "Keep going" };
-	static const char *const labels_notice[] = { "OK" };
-	static const char *const labels_delete[] = { "Delete", "Keep" };
-	static const char *const labels_erase[] = { "Erase", "Keep" };
-	static const char *const labels_continue[] = { "Continue", "Back" };
+	static const char *const labels_delete[] = { "Delete", "Cancel" };
 	static const char *const labels_leave[] = { "Leave out", "Keep" };
 	static const char *const labels_install[] = { "Install", "Not yet" };
 	static const char *const labels_stop[] = { "Stop", "Keep going" };
@@ -450,61 +444,43 @@ screen_dialog(
 	const char *const *english;
 	const char *labels[2];
 	const char *title;
-	char heading[160];
 	char body[512];
 	char line[256];
 	struct kl_rect whole;
+	size_t used;
 	int chosen;
-	int count;
+	int esp;
 	int i;
 
 	/* The dialog shown, its words. */
 	disk = screen_disk(app);
 	body[0] = '\0';
-	heading[0] = '\0';
-	count = 2;
 	switch (app->dialog) {
 	case INST_DIALOG_CANCEL:
 		title = kl_tr("Cancel the installation?");
 		(void)snprintf(body, sizeof(body), "%s", kl_tr("Nothing more is written. What was already written to the disk stays."));
 		english = labels_cancel;
 		break;
-	case INST_DIALOG_EDIT_NOTICE:
-		title = kl_tr("Changes here are written at once");
-		(void)snprintf(body, sizeof(body), "%s",
-			       kl_tr("Deleting or creating a partition on this screen writes to the disk when you press the button. Cancelling later does not undo it."));
-		english = labels_notice;
-		count = 1;
-		break;
 	case INST_DIALOG_DELETE:
-	case INST_DIALOG_ERASE_ROOT:
-	case INST_DIALOG_ERASE_SWAP:
 		/* The partition, as the screen shows it. */
 		part = NULL;
-		if (app->dialog == INST_DIALOG_DELETE && app->has_selected)
+		if (app->has_selected)
 			part = inst_part_find(&app->probe, &app->selected);
-		if (app->dialog != INST_DIALOG_DELETE)
-			part = inst_part_find(&app->probe, &app->pending);
 		line[0] = '\0';
 		if (part != NULL && disk != NULL)
-			screen_part_line(disk, part, line, sizeof(line));
-		if (app->dialog == INST_DIALOG_DELETE) {
-			(void)snprintf(heading, sizeof(heading), "%s", kl_tr("Delete this partition?"));
-			(void)kl_tr_format(body, sizeof(body), kl_tr("{1}. The partition and everything on it are erased."), line, (const char *)NULL);
-			english = labels_delete;
-		} else {
-			(void)snprintf(heading, sizeof(heading), "%s", kl_tr("Erase this partition?"));
-			(void)kl_tr_format(body, sizeof(body), kl_tr("{1}. It is formatted: everything on it is erased."), line, (const char *)NULL);
-			english = labels_erase;
-		}
+			inst_part_line(disk, part, line, sizeof(line));
+		title = kl_tr("Delete this partition?");
+		(void)kl_tr_format(body, sizeof(body), kl_tr("{1}. The partition and everything on it are erased when you install."), line, (const char *)NULL);
 
-		/* The heading was written into the buffer above. */
-		title = heading;
-		break;
-	case INST_DIALOG_NO_SWAP:
-		title = kl_tr("No swap partition");
-		(void)snprintf(body, sizeof(body), "%s", kl_tr("A swap file is made on the system's partition instead."));
-		english = labels_continue;
+		/* Another system may start from an EFI system partition. */
+		esp = 0;
+		if (part != NULL)
+			esp = inst_part_esp(part);
+		if (esp) {
+			used = strlen(body);
+			(void)snprintf(body + used, sizeof(body) - used, " %s", kl_tr("Other systems on this disk may need it to start."));
+		}
+		english = labels_delete;
 		break;
 	case INST_DIALOG_DROP_DESKTOP:
 		title = kl_tr("Leave the desktop out?");
@@ -534,7 +510,7 @@ screen_dialog(
 	}
 
 	/* The buttons in the language. */
-	for (i = 0; i < count; i++)
+	for (i = 0; i < 2; i++)
 		labels[i] = kl_tr(english[i]);
 
 	/* The dialog over the window; Enter chooses the main button, Esc the last. */
@@ -542,7 +518,7 @@ screen_dialog(
 	whole.y = 0;
 	whole.width = (int)app->logical_width;
 	whole.height = (int)app->logical_height;
-	chosen = kl_dialog(app->ui, &app->style, SCREEN_ID_DIALOG, &whole, title, body, labels, count);
+	chosen = kl_dialog(app->ui, &app->style, SCREEN_ID_DIALOG, &whole, title, body, labels, 2);
 	if (chosen >= 0)
 		inst_dialog_answer(app, chosen);
 }
@@ -1004,7 +980,7 @@ screen_disks(
 		enabled = reason == NULL;
 		clicked = screen_choice(app, SCREEN_ID_DISK, i, &rect, selected, enabled, title, detail, name);
 		if (clicked) {
-			app->disk = disk->registration;
+			inst_disk_choose(app, disk->registration);
 			inst_log("DISK chosen name=%s registration=%u", disk->name, (unsigned)disk->registration);
 		}
 
@@ -1029,7 +1005,7 @@ screen_disks(
 	return y + 6 + app->style.theme->control_height;
 }
 
-/* S3: the whole disk, or partitions chosen (with why not), and what the whole disk erases. */
+/* S3: the whole disk, or a free space on it (with why not), and what the whole disk erases. */
 static int
 screen_handling(
 	struct inst_app *app,
@@ -1055,15 +1031,24 @@ screen_handling(
 	if (disk == NULL)
 		return top;
 
-	/* The whole disk. */
+	/* The whole disk, or why not. */
+	reason = inst_whole_refusal(app, disk);
+	enabled = reason == NULL;
+	if (reason != NULL)
+		detail = kl_tr(reason);
+	else
+		detail = kl_tr("Every partition on the disk is erased; an EFI system partition, a swap partition and the system's partition are made.");
 	rect.x = x;
 	rect.y = top;
 	rect.width = width;
 	rect.height = SCREEN_ROW;
-	clicked = screen_choice(app, SCREEN_ID_HANDLING, 0U, &rect, app->whole == 1, 1, kl_tr("Use the whole disk"),
-				kl_tr("Every partition on the disk is erased; an EFI system partition, a swap partition and the system's partition are made."), "whole");
-	if (clicked)
+	clicked = screen_choice(app, SCREEN_ID_HANDLING, 0U, &rect, app->whole == 1, enabled, kl_tr("Use the whole disk"), detail, "whole");
+	if (clicked) {
+		/* What is agreed to on S8 is of the way chosen. */
+		if (app->whole != 1)
+			app->erase_agreed = 0;
 		app->whole = 1;
+	}
 	y = top + SCREEN_ROW + 8;
 
 	/* What it erases. */
@@ -1071,7 +1056,7 @@ screen_handling(
 		y = screen_lines(app, x + 42, y + 4, width - 42, kl_tr("These partitions are erased:"), SCREEN_TEXT_SMALL, 1, theme->bad, 1);
 		for (i = 0; i < disk->part_count; i++) {
 			part = &app->probe.part[disk->first_part + i];
-			screen_part_line(disk, part, line, sizeof(line));
+			inst_part_line(disk, part, line, sizeof(line));
 			y = screen_lines(app, x + 54, y + 2, width - 54, line, SCREEN_TEXT_SMALL, 0, theme->text_secondary, 1);
 		}
 
@@ -1079,25 +1064,33 @@ screen_handling(
 		y += 8;
 	}
 
-	/* Partitions chosen, or why not. */
-	reason = inst_chosen_refusal(app, disk);
-	rect.y = y + 6;
+	/* A free space, or why not. */
+	reason = inst_free_refusal(app, disk);
 	enabled = reason == NULL;
 	if (reason != NULL)
 		detail = kl_tr(reason);
 	else
-		detail = kl_tr("Keep the partitions there are; delete or create some, then choose where the system goes.");
-	clicked = screen_choice(app, SCREEN_ID_HANDLING, 1U, &rect, app->whole == 0, enabled, kl_tr("Choose partitions"), detail, "chosen");
-	if (clicked)
+		detail = kl_tr("Keep the partitions there are. The system goes into a free space, in the size you choose.");
+	rect.y = y + 6;
+	clicked = screen_choice(app, SCREEN_ID_HANDLING, 1U, &rect, app->whole == 0, enabled, kl_tr("Use free space on the disk"), detail, "free");
+	if (clicked) {
+		/* What is agreed to on S8 is of the way chosen. */
+		if (app->whole != 0)
+			app->erase_agreed = 0;
 		app->whole = 0;
+	}
 
 	/* Reports the edge below. */
 	return rect.y + SCREEN_ROW;
 }
 
-/* S4: the table, Delete, the size and Create, and what the last write said. */
+/*
+ * S4: the partitions and the free spaces in the disk's order, Delete or
+ * Keep for a partition selected, the size asked of a free space chosen,
+ * and another installation that stays.  Nothing is written here.
+ */
 static int
-screen_edit(
+screen_free(
 	struct inst_app *app,
 	int x,
 	int top,
@@ -1106,28 +1099,20 @@ screen_edit(
 	const struct kl_theme *theme;
 	const struct inst_disk *disk;
 	const struct inst_part *part;
-	struct inst_tuple tuple;
-	struct kl_rect rect;
-	char title[256];
-	char detail[256];
-	char name[32];
-	char size[32];
-	kl_color ink;
-	uint64_t gap_start;
-	uint64_t gap_sectors;
-	unsigned changes;
-	unsigned flags;
+	struct inst_room room[INST_ROOMS_MAX];
+	struct inst_room taken;
+	char words[256];
+	unsigned order[INST_PARTS_MAX];
+	unsigned held;
+	unsigned rooms;
+	unsigned next_room;
 	unsigned i;
-	int selected;
-	int busy;
-	int esp;
-	int error;
-	int width_button;
-	int is_esp;
-	int unassigned;
-	int clicked;
+	unsigned j;
+	uint64_t least;
+	int removed;
+	int other;
+	int chosen;
 	int pressed;
-	int create;
 	int y;
 
 	/* The disk. */
@@ -1135,290 +1120,250 @@ screen_edit(
 	disk = screen_disk(app);
 	if (disk == NULL)
 		return top;
-	busy = inst_helper_busy(app);
 
-	/* Each partition, selectable. */
-	y = top;
-	esp = 0;
-	for (i = 0; i < disk->part_count; i++) {
-		part = &app->probe.part[disk->first_part + i];
-		is_esp = inst_part_esp(part);
-		if (is_esp)
-			esp = 1;
-
-		/* The detail: a partition made here, or one the system holds mounted. */
-		screen_part_line(disk, part, title, sizeof(title));
-		detail[0] = '\0';
-		unassigned = inst_part_unassigned(part);
-		if (unassigned)
-			(void)snprintf(detail, sizeof(detail), "%s", kl_tr("New, not used yet"));
-		else if (part->mounted)
-			(void)snprintf(detail, sizeof(detail), "%s", kl_tr("Mounted now (it is unmounted before a write)"));
-
-		/* A row with a detail is taller. */
-		rect.x = x;
-		rect.y = y;
-		rect.width = width;
-		rect.height = SCREEN_ROW_SMALL;
-		if (detail[0] != '\0')
-			rect.height = SCREEN_ROW;
-
-		/* The row is selected when it is the partition now selected. */
-		selected = 0;
-		if (app->has_selected) {
-			inst_tuple_of(part, &tuple);
-			selected = inst_tuple_same(&tuple, &app->selected);
-		}
-
-		/* Selects the partition when its row is clicked. */
-		(void)snprintf(name, sizeof(name), "part-%u", part->slot);
-		clicked = screen_choice(app, SCREEN_ID_PART, i, &rect, selected, !busy, title, detail, name);
-		if (clicked) {
-			inst_tuple_of(part, &app->selected);
-			app->has_selected = 1;
-		}
-
-		/* The next row, below this one. */
-		y += rect.height + 6;
-	}
-
-	/* The largest free room. */
-	error = inst_largest_gap(disk, &app->probe, &gap_start, &gap_sectors);
-	if (error == 0)
-		inst_bytes_text(gap_sectors * disk->sector_bytes, size, sizeof(size));
-	else
-		(void)snprintf(size, sizeof(size), "%s", "0 MiB");
-	(void)kl_tr_format(title, sizeof(title), kl_tr("Free space: {1} at most in one place"), size, (const char *)NULL);
-	y = screen_lines(app, x, y + 6, width, title, SCREEN_TEXT, 0, theme->text_secondary, 1);
-
-	/* Delete: the partition selected. */
-	flags = KL_BUTTON_DANGER;
-	if (!app->has_selected || busy)
-		flags |= KL_BUTTON_DISABLED;
+	/* What to do here. */
+	y = screen_lines(app, x, top, width, kl_tr("Choose the free space to install in. Delete a partition to make room; nothing is written before you confirm."),
+			 SCREEN_TEXT, 0, theme->text_secondary, 3);
 	y += 10;
-	pressed = screen_button(app, SCREEN_ID_DELETE, x, y, kl_tr("Delete partition"), flags, "delete", &width_button);
-	if (pressed)
-		app->dialog = INST_DIALOG_DELETE;
 
-	/*
-	 * The size, its default the largest room (less the ESP's when one is
-	 * made), and Create.  The default goes in once for the disk: a field
-	 * the person erased is theirs, not filled again behind the next key.
-	 */
-	if (app->create_size_disk != app->disk && error == 0 && !busy) {
-		gap_sectors = gap_sectors * disk->sector_bytes / INST_MIB;
-		if (!esp && gap_sectors > INST_ESP_BYTES / INST_MIB)
-			gap_sectors -= INST_ESP_BYTES / INST_MIB;
-		(void)snprintf(size, sizeof(size), "%llu MiB", (unsigned long long)gap_sectors);
-		kl_field_set(&app->create_size, size);
-		app->create_size_disk = app->disk;
+	/* The partitions by their first sectors. */
+	for (i = 0; i < disk->part_count; i++) {
+		order[i] = disk->first_part + i;
+		for (j = i; j > 0U && app->probe.part[order[j - 1U]].start > app->probe.part[order[j]].start; j--) {
+			held = order[j];
+			order[j] = order[j - 1U];
+			order[j - 1U] = held;
+		}
 	}
 
-	/* The size field beside Delete. */
-	rect.x = x + width_button + 24;
-	rect.y = y;
-	rect.width = 160;
-	rect.height = theme->control_height;
-	changes = kl_field(app->ui, &app->style, SCREEN_ID_SIZE, &rect, &app->create_size, kl_tr("Size"));
-	inst_control(app, "size", &rect, 1);
-	flags = 0;
-	if (busy || error != 0)
-		flags |= KL_BUTTON_DISABLED;
-
-	/* Create is pressed, or Enter is pressed in the size field while Create is offered. */
-	create = screen_button(app, SCREEN_ID_CREATE, rect.x + rect.width + 10, y, kl_tr("Create partition"), flags, "create", NULL);
-	if (!create && (changes & KL_FIELD_SUBMITTED) != 0U && flags == 0U)
-		create = 1;
-	if (create)
-		inst_edit_create(app);
-
-	/* The row of controls is passed. */
-	y += theme->control_height + 10;
-
-	/* A new ESP is made with the first partition. */
-	if (!esp) {
-		y = screen_lines(app, x, y, width, kl_tr("The disk has no EFI system partition: one of 512 MiB is made before the first new partition."),
-				 SCREEN_TEXT_SMALL, 0, theme->text_secondary, 2);
+	/* The partitions, each free space before the first partition that reaches past its start. */
+	rooms = inst_rooms(app, disk, room, INST_ROOMS_MAX);
+	least = inst_free_least_bytes(app);
+	next_room = 0U;
+	for (i = 0; i < disk->part_count; i++) {
+		part = &app->probe.part[order[i]];
+		while (next_room < rooms && room[next_room].start < part->start + part->sectors) {
+			y = screen_free_room(app, disk, &room[next_room], next_room, least, x, y, width);
+			next_room++;
+		}
+		y = screen_free_part(app, disk, part, i, x, y, width);
 	}
 
-	/* The write, or what the last one said. */
-	if (busy) {
-		y = screen_lines(app, x, y + 4, width, kl_tr("Writing to the disk..."), SCREEN_TEXT, 0, theme->text_secondary, 1);
-	} else if (app->edit_message[0] != '\0') {
-		ink = theme->good;
-		if (app->edit_failed)
-			ink = theme->bad;
-		y = screen_lines(app, x, y + 4, width, app->edit_message, SCREEN_TEXT, 0, ink, 3);
+	/* The free spaces after the last partition. */
+	while (next_room < rooms) {
+		y = screen_free_room(app, disk, &room[next_room], next_room, least, x, y, width);
+		next_room++;
+	}
+	y += 4;
+
+	/* The partition selected: delete it, or keep one marked. */
+	part = NULL;
+	if (app->has_selected)
+		part = inst_part_find(&app->probe, &app->selected);
+	if (part != NULL) {
+		removed = inst_part_removed(app, part);
+		if (removed) {
+			pressed = screen_button(app, SCREEN_ID_DELETE, x, y, kl_tr("Keep partition"), 0U, "keep", NULL);
+			if (pressed)
+				inst_part_mark(app, 0);
+		} else {
+			pressed = screen_button(app, SCREEN_ID_DELETE, x, y, kl_tr("Delete partition"), KL_BUTTON_DANGER, "delete", NULL);
+			if (pressed)
+				app->dialog = INST_DIALOG_DELETE;
+		}
+		y += theme->control_height + 10;
 	}
 
-	/* A restart is needed before the new partitions can be used. */
-	if (app->reload_failed) {
-		y = screen_lines(app, x, y + 4, width, kl_tr("The table was written, but the new partitions can be used only after the computer restarts."),
-				 SCREEN_TEXT, 1, theme->bad, 3);
+	/* The free space chosen: the size asked of it. */
+	chosen = inst_room_chosen(app, disk, &taken);
+	if (chosen)
+		y = screen_free_size(app, disk, x, y, width);
+
+	/* Another installation that stays is started from the firmware. */
+	other = inst_other_install(app, disk);
+	if (other) {
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Another installation of {1} on this disk stays. To start it, choose it in the firmware's boot menu."),
+				   app->os_name, (const char *)NULL);
+		y = screen_lines(app, x, y + 4, width, words, SCREEN_TEXT, 0, theme->text_secondary, 3);
 	}
 
 	/* Reports the edge below. */
 	return y;
 }
 
-/* S5: the partitions the system may go on, the size it needs. */
+/* Draws a partition's row on S4; returns the edge below. */
 static int
-screen_root(
+screen_free_part(
 	struct inst_app *app,
+	const struct inst_disk *disk,
+	const struct inst_part *part,
+	uint32_t index,
 	int x,
 	int top,
 	int width)
 {
-	char size[32];
-	char words[192];
-	int y;
-
-	/* What the system needs. */
-	inst_bytes_text(inst_root_needed(app, 1), size, sizeof(size));
-	(void)kl_tr_format(words, sizeof(words), kl_tr("The system needs at least {1}. The partition chosen is formatted (UFS)."), size, (const char *)NULL);
-	y = screen_lines(app, x, top, width, words, SCREEN_TEXT, 0, app->style.theme->text_secondary, 2);
-
-	/* The partitions. */
-	return screen_part_rows(app, SCREEN_ID_ROOT, x, y + 10, width, 0);
-}
-
-/* S6: no swap partition, or one of the partitions left. */
-static int
-screen_swap(
-	struct inst_app *app,
-	int x,
-	int top,
-	int width)
-{
-	struct kl_rect rect;
-	char size[32];
-	char words[192];
-	int clicked;
-	int selected;
-	int y;
-
-	/* None: a swap file on the root. */
-	inst_bytes_text(inst_swapfile_bytes(app), size, sizeof(size));
-	(void)kl_tr_format(words, sizeof(words), kl_tr("A swap file of {1} is made on the system's partition."), size, (const char *)NULL);
-	rect.x = x;
-	rect.y = top;
-	rect.width = width;
-	rect.height = SCREEN_ROW;
-	selected = app->swap_none && !app->has_swap;
-	clicked = screen_choice(app, SCREEN_ID_SWAP, 0U, &rect, selected, 1, kl_tr("No swap partition"), words, "swap-none");
-	if (clicked)
-		inst_choose_swap(app, NULL);
-	y = top + SCREEN_ROW + 8;
-
-	/* The partitions (the root's left out). */
-	return screen_part_rows(app, SCREEN_ID_SWAP, x, y, width, 1);
-}
-
-/*
- * Draws the partitions S5 or S6 may choose: every one but the ESP (and the
- * root on S6), the unassigned first, a mounted one faded.  Returns the
- * edge below.
- */
-static int
-screen_part_rows(
-	struct inst_app *app,
-	uint32_t id,
-	int x,
-	int top,
-	int width,
-	int swap)
-{
-	const struct inst_disk *disk;
-	const struct inst_part *part;
 	struct inst_tuple tuple;
 	struct kl_rect rect;
 	char title[256];
 	char detail[256];
 	char name[32];
-	const char *contents;
-	const char *role;
-	unsigned pass;
-	unsigned i;
+	int selected;
+	int removed;
+	int clicked;
+
+	/* The detail: a partition deleted, or one the system holds mounted. */
+	inst_part_line(disk, part, title, sizeof(title));
+	detail[0] = '\0';
+	removed = inst_part_removed(app, part);
+	if (removed)
+		(void)snprintf(detail, sizeof(detail), "%s", kl_tr("Deleted when you install"));
+	else if (part->mounted)
+		(void)snprintf(detail, sizeof(detail), "%s", kl_tr("Mounted now (it is unmounted before a write)"));
+
+	/* A row with a detail is taller. */
+	rect.x = x;
+	rect.y = top;
+	rect.width = width;
+	rect.height = SCREEN_ROW_SMALL;
+	if (detail[0] != '\0')
+		rect.height = SCREEN_ROW;
+
+	/* The row is selected when it is the partition selected. */
+	selected = 0;
+	if (app->has_selected) {
+		inst_tuple_of(part, &tuple);
+		selected = inst_tuple_same(&tuple, &app->selected);
+	}
+
+	/* A click selects the partition, and no free space with it. */
+	(void)snprintf(name, sizeof(name), "part-%u", part->slot);
+	clicked = screen_choice(app, SCREEN_ID_PART, index, &rect, selected, 1, title, detail, name);
+	if (clicked) {
+		inst_tuple_of(part, &app->selected);
+		app->has_selected = 1;
+		app->has_room = 0;
+		inst_log("PART selected slot=%u", part->slot);
+	}
+
+	/* Reports the edge below, with the gap to the next row. */
+	return top + rect.height + 6;
+}
+
+/* Draws a free space's row on S4, faded when too small; returns the edge below. */
+static int
+screen_free_room(
+	struct inst_app *app,
+	const struct inst_disk *disk,
+	const struct inst_room *room,
+	uint32_t index,
+	uint64_t least,
+	int x,
+	int top,
+	int width)
+{
+	struct kl_rect rect;
+	const char *detail;
+	char title[256];
+	char name[32];
+	char size[32];
+	uint64_t bytes;
 	int selected;
 	int enabled;
 	int clicked;
-	int is_esp;
-	int unassigned;
-	int same;
+
+	/* Its size. */
+	bytes = room->sectors * disk->sector_bytes;
+	inst_bytes_text(bytes, size, sizeof(size));
+	(void)snprintf(title, sizeof(title), "%s  %s", kl_tr("Free space"), size);
+
+	/* One too small for the system is shown but not chosen. */
+	enabled = 1;
+	detail = NULL;
+	rect.height = SCREEN_ROW_SMALL;
+	if (bytes < least) {
+		enabled = 0;
+		detail = kl_tr("Too small");
+		rect.height = SCREEN_ROW;
+	}
+
+	/* The row. */
+	rect.x = x;
+	rect.y = top;
+	rect.width = width;
+	selected = 0;
+	if (app->has_room && app->room_start == room->start)
+		selected = 1;
+	(void)snprintf(name, sizeof(name), "room-%u", index);
+	clicked = screen_choice(app, SCREEN_ID_ROOM, index, &rect, selected, enabled, title, detail, name);
+	if (clicked)
+		inst_room_choose(app, room);
+
+	/* Reports the edge below, with the gap to the next row. */
+	return top + rect.height + 6;
+}
+
+/* Draws the size asked of the free space chosen, its buttons and what it is made into; returns the edge below. */
+static int
+screen_free_size(
+	struct inst_app *app,
+	const struct inst_disk *disk,
+	int x,
+	int top,
+	int width)
+{
+	const struct kl_theme *theme;
+	const char *reason;
+	const char *label;
+	struct kl_rect rect;
+	char words[256];
+	char esp_size[32];
+	char swap_size[32];
+	char root_size[32];
+	uint64_t swap_bytes;
+	uint64_t bytes;
+	unsigned changes;
+	int button_width;
+	int pressed;
+	int sized;
 	int y;
 
-	/* The disk. */
-	disk = screen_disk(app);
-	if (disk == NULL)
-		return top;
+	/* The label and the field. */
+	theme = app->style.theme;
+	label = kl_tr("Size");
+	(void)kl_text_draw(&app->text, &app->canvas, x, kl_text_center(SCREEN_TEXT, top, theme->control_height), label, strlen(label), SCREEN_TEXT, 0,
+			   theme->text);
+	rect.x = x + kl_text_width(&app->text, label, strlen(label), SCREEN_TEXT, 0) + 12;
+	rect.y = top;
+	rect.width = 160;
+	rect.height = theme->control_height;
+	changes = kl_field(app->ui, &app->style, SCREEN_ID_SIZE, &rect, &app->room_size, label);
+	inst_control(app, "size", &rect, 1);
+	if (changes != 0U)
+		app->dirty = 1;
 
-	/* The unassigned partitions first, then the others. */
-	y = top;
-	for (pass = 0; pass < 2U; pass++) {
-		for (i = 0; i < disk->part_count; i++) {
-			part = &app->probe.part[disk->first_part + i];
+	/* All of the free space, or half of it. */
+	pressed = screen_button(app, SCREEN_ID_USE_ALL, rect.x + rect.width + 10, top, kl_tr("Use all"), 0U, "use-all", &button_width);
+	if (pressed)
+		inst_room_use(app, 0);
+	pressed = screen_button(app, SCREEN_ID_USE_HALF, rect.x + rect.width + 20 + button_width, top, kl_tr("Use half"), 0U, "use-half", NULL);
+	if (pressed)
+		inst_room_use(app, 1);
+	y = top + theme->control_height + 8;
 
-			/* An ESP is never offered. */
-			is_esp = inst_part_esp(part);
-			if (is_esp)
-				continue;
-
-			/* The first pass takes the unassigned partitions, the second the others. */
-			unassigned = inst_part_unassigned(part);
-			if ((pass == 0U) != (unassigned != 0))
-				continue;
-
-			/* The swap list leaves out the root's partition. */
-			inst_tuple_of(part, &tuple);
-			same = inst_tuple_same(&tuple, &app->root);
-			if (swap && app->has_root && same)
-				continue;
-
-			/* The row: chosen, or faded while the system uses it. */
-			selected = 0;
-			if (!swap && app->has_root)
-				selected = same;
-			if (swap && app->has_swap)
-				selected = inst_tuple_same(&tuple, &app->swap);
-			enabled = !part->mounted && !part->swap;
-			screen_part_line(disk, part, title, sizeof(title));
-			if (unassigned) {
-				(void)snprintf(detail, sizeof(detail), "%s", kl_tr("New, not used yet"));
-			} else if (!enabled) {
-				(void)snprintf(detail, sizeof(detail), "%s", kl_tr("In use by the running system"));
-			} else {
-				contents = kl_tr("unknown contents");
-				if (part->fstype[0] != '\0')
-					contents = part->fstype;
-				(void)snprintf(detail, sizeof(detail), "%s %s", kl_tr("Its contents are erased:"), contents);
-			}
-
-			/* The row's place, and its name for the log. */
-			rect.x = x;
-			rect.y = y;
-			rect.width = width;
-			rect.height = SCREEN_ROW;
-			role = "root";
-			if (swap)
-				role = "swap";
-			(void)snprintf(name, sizeof(name), "%s-%u", role, part->slot);
-
-			/* A click chooses the partition for the screen's role. */
-			clicked = screen_choice(app, id, i + 1U, &rect, selected, enabled, title, detail, name);
-			if (clicked) {
-				if (swap)
-					inst_choose_swap(app, part);
-				else
-					inst_choose_root(app, part);
-			}
-
-			/* The next row, below this one. */
-			y += SCREEN_ROW + 8;
-		}
+	/* What the size is made into, while it may be installed (Next says why when it may not). */
+	sized = inst_free_size(app, &bytes, &reason);
+	if (sized) {
+		swap_bytes = inst_whole_swap_bytes(app, disk);
+		inst_bytes_text(INST_ESP_BYTES, esp_size, sizeof(esp_size));
+		inst_bytes_text(swap_bytes, swap_size, sizeof(swap_size));
+		inst_bytes_text(bytes - INST_ESP_BYTES - swap_bytes, root_size, sizeof(root_size));
+		(void)kl_tr_format(words, sizeof(words), kl_tr("EFI system partition {1}, swap {2}, system {3}"), esp_size, swap_size, root_size,
+				   (const char *)NULL);
+		y = screen_lines(app, x, y, width, words, SCREEN_TEXT_SMALL, 0, theme->text_secondary, 2);
 	}
 
 	/* Reports the edge below. */
-	return y;
+	return y + 4;
 }
 
 /* S7: the items (the base required, the others on and off), the firmware's licences, the sizes. */
@@ -1432,7 +1377,7 @@ screen_items(
 	const struct kl_theme *theme;
 	const struct inst_item *item;
 	const struct inst_disk *disk;
-	const struct inst_part *part;
+	const char *reason;
 	struct kl_rect rect;
 	char needed[32];
 	char room[32];
@@ -1441,8 +1386,10 @@ screen_items(
 	uint64_t bytes;
 	uint64_t disk_bytes;
 	uint64_t swap_bytes;
+	uint64_t free_bytes;
 	unsigned i;
 	int firmware;
+	int sized;
 	int depth;
 	int pressed;
 	int loaded;
@@ -1513,11 +1460,11 @@ screen_items(
 		bytes = 0;
 		if (app->whole == 1 && disk_bytes > INST_ESP_BYTES + swap_bytes + 2U * INST_MIB)
 			bytes = disk_bytes - INST_ESP_BYTES - swap_bytes - 2U * INST_MIB;
-		part = NULL;
-		if (app->whole == 0 && app->has_root)
-			part = inst_part_find(&app->probe, &app->root);
-		if (part != NULL)
-			bytes = inst_part_bytes(disk, part);
+		sized = 0;
+		if (app->whole == 0)
+			sized = inst_free_size(app, &free_bytes, &reason);
+		if (sized)
+			bytes = free_bytes - INST_ESP_BYTES - swap_bytes;
 		inst_bytes_text(bytes, room, sizeof(room));
 	}
 
@@ -1907,19 +1854,17 @@ screen_confirm(
 	const struct inst_disk *disk;
 	const struct inst_part *part;
 	const struct inst_item *item;
-	struct kl_rect rect;
 	char line[512];
 	char text[256];
 	char esp_size[32];
 	char swap_size[32];
 	const char *separator;
 	const char *automatic;
-	const char *erase_text;
 	size_t used;
 	size_t room;
 	unsigned i;
+	unsigned removed;
 	int dependency;
-	int changed;
 	int y;
 
 	/* The disk. */
@@ -1940,47 +1885,16 @@ screen_confirm(
 		screen_summary_row(app, x, &y, width, kl_tr("Partitions"), line);
 		for (i = 0; i < disk->part_count; i++) {
 			part = &app->probe.part[disk->first_part + i];
-			screen_part_line(disk, part, text, sizeof(text));
+			inst_part_line(disk, part, text, sizeof(text));
 			(void)snprintf(line, sizeof(line), "%s %s", kl_tr("Erased:"), text);
 			y = screen_lines(app, x + 220, y, width - 220, line, SCREEN_TEXT_SMALL, 0, theme->bad, 2) + 2;
 		}
 	} else {
-		part = inst_disk_esp(app, disk);
-		line[0] = '\0';
-		if (part != NULL)
-			screen_part_line(disk, part, line, sizeof(line));
-		screen_summary_row(app, x, &y, width, kl_tr("EFI system partition"), line);
-		part = inst_part_find(&app->probe, &app->root);
-		line[0] = '\0';
-		if (part != NULL)
-			screen_part_line(disk, part, text, sizeof(text));
-		if (part != NULL)
-			(void)snprintf(line, sizeof(line), "%s (%s)", text, kl_tr("formatted"));
-		screen_summary_row(app, x, &y, width, kl_tr("System's partition"), line);
-		if (app->has_swap) {
-			part = inst_part_find(&app->probe, &app->swap);
-			line[0] = '\0';
-			if (part != NULL)
-				screen_part_line(disk, part, text, sizeof(text));
-			if (part != NULL)
-				(void)snprintf(line, sizeof(line), "%s (%s)", text, kl_tr("formatted"));
-		} else {
-			inst_bytes_text(inst_swapfile_bytes(app), swap_size, sizeof(swap_size));
-			(void)kl_tr_format(line, sizeof(line), kl_tr("A swap file of {1} on the system's partition"), swap_size, (const char *)NULL);
-		}
-
-		/* The swap partition, or the swap file that takes its place. */
-		screen_summary_row(app, x, &y, width, kl_tr("Swap"), line);
+		screen_confirm_free(app, disk, x, &y, width);
 	}
 
 	/* The loader's place. */
-	(void)snprintf(line, sizeof(line), "%s", "\\EFI\\BOOT\\BOOTX64.EFI");
-	part = NULL;
-	if (app->whole != 1)
-		part = inst_disk_esp(app, disk);
-	if (part != NULL && part->boot_loader != INST_NO)
-		(void)snprintf(line, sizeof(line), "%s (%s)", "\\EFI\\ZEDBSD\\BOOTX64.EFI", kl_tr("the loader there is kept"));
-	screen_summary_row(app, x, &y, width, kl_tr("Loader"), line);
+	screen_summary_row(app, x, &y, width, kl_tr("Loader"), "\\EFI\\BOOT\\BOOTX64.EFI");
 
 	/* The items. */
 	used = 0;
@@ -2027,28 +1941,123 @@ screen_confirm(
 	screen_summary_row(app, x, &y, width, kl_tr("User"), line);
 	screen_summary_row(app, x, &y, width, kl_tr("Computer's name"), app->hostname.text);
 
-	/* The whole disk's erasure, agreed. */
+	/* The whole disk's erasure, or the deletion of the partitions listed, agreed. */
+	removed = inst_removed_on(app, disk);
 	if (app->whole == 1) {
 		y += 8;
 		y = screen_lines(app, x, y, width, kl_tr("Everything on the disk is erased."), SCREEN_TEXT_TITLE, 1, theme->bad, 1);
-		rect.x = x;
-		rect.y = y + 8;
-		rect.width = theme->switch_width;
-		rect.height = theme->switch_height;
-		changed = kl_switch(app->ui, &app->style, SCREEN_ID_ERASE, rect.x, rect.y, &app->erase_agreed, 0U);
-		if (changed)
-			app->dirty = 1;
-		inst_control(app, "erase-agree", &rect, 1);
-
-		/* The words beside the switch. */
-		erase_text = kl_tr("Erase the disk");
-		(void)kl_text_draw(&app->text, &app->canvas, rect.x + rect.width + 12, kl_text_center(SCREEN_TEXT, rect.y, rect.height),
-				   erase_text, strlen(erase_text), SCREEN_TEXT, 0, theme->text);
-		y = rect.y + rect.height + 6;
+		y = screen_agree(app, x, y + 8, kl_tr("Erase the disk"));
+	} else if (removed > 0U) {
+		y = screen_agree(app, x, y + 8, kl_tr("Delete the partitions listed"));
 	}
 
 	/* Reports the edge below. */
 	return y;
+}
+
+/*
+ * S8's rows of a free space: the three partitions made in it, the
+ * partitions deleted, and how many stay.
+ */
+static void
+screen_confirm_free(
+	struct inst_app *app,
+	const struct inst_disk *disk,
+	int x,
+	int *top,
+	int width)
+{
+	const struct kl_theme *theme;
+	const struct inst_part *part;
+	const char *reason;
+	struct inst_room room;
+	char line[512];
+	char text[256];
+	char words[256];
+	char room_size[32];
+	char esp_size[32];
+	char swap_size[32];
+	char root_size[32];
+	char number[32];
+	uint64_t swap_bytes;
+	uint64_t bytes;
+	unsigned removed;
+	unsigned kept;
+	unsigned i;
+	int marked;
+	int chosen;
+	int sized;
+
+	/* The free space and the three partitions made in the size asked. */
+	theme = app->style.theme;
+	line[0] = '\0';
+	sized = inst_free_size(app, &bytes, &reason);
+	chosen = inst_room_chosen(app, disk, &room);
+	if (sized && chosen) {
+		swap_bytes = inst_whole_swap_bytes(app, disk);
+		inst_bytes_text(room.sectors * disk->sector_bytes, room_size, sizeof(room_size));
+		inst_bytes_text(INST_ESP_BYTES, esp_size, sizeof(esp_size));
+		inst_bytes_text(swap_bytes, swap_size, sizeof(swap_size));
+		inst_bytes_text(bytes - INST_ESP_BYTES - swap_bytes, root_size, sizeof(root_size));
+		(void)kl_tr_format(line, sizeof(line),
+				   kl_tr("In a free space of {1}: an EFI system partition of {2}, a swap partition of {3}, the system's partition of {4}"),
+				   room_size, esp_size, swap_size, root_size, (const char *)NULL);
+	}
+	screen_summary_row(app, x, top, width, kl_tr("Partitions"), line);
+
+	/* The partitions deleted, in the warning's colour and words. */
+	for (i = 0; i < disk->part_count; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		marked = inst_part_removed(app, part);
+		if (!marked)
+			continue;
+		inst_part_line(disk, part, text, sizeof(text));
+		(void)snprintf(line, sizeof(line), "%s %s", kl_tr("Deleted:"), text);
+		*top = screen_lines(app, x + 220, *top, width - 220, line, SCREEN_TEXT_SMALL, 0, theme->bad, 2) + 2;
+	}
+
+	/* How many stay. */
+	removed = inst_removed_on(app, disk);
+	kept = 0U;
+	if (disk->entries > removed)
+		kept = disk->entries - removed;
+	if (kept > 0U) {
+		(void)snprintf(number, sizeof(number), "%u", kept);
+		(void)kl_tr_format(words, sizeof(words), kl_trn("{1} partition stays as it is.", "{1} partitions stay as they are.", kept), number,
+				   (const char *)NULL);
+		*top = screen_lines(app, x + 220, *top + 2, width - 220, words, SCREEN_TEXT_SMALL, 0, theme->text_secondary, 2) + 6;
+	}
+}
+
+/* Draws S8's switch that agrees to what is erased, with its words; returns the edge below. */
+static int
+screen_agree(
+	struct inst_app *app,
+	int x,
+	int top,
+	const char *words)
+{
+	const struct kl_theme *theme;
+	struct kl_rect rect;
+	int changed;
+
+	/* The switch. */
+	theme = app->style.theme;
+	rect.x = x;
+	rect.y = top;
+	rect.width = theme->switch_width;
+	rect.height = theme->switch_height;
+	changed = kl_switch(app->ui, &app->style, SCREEN_ID_ERASE, rect.x, rect.y, &app->erase_agreed, 0U);
+	if (changed)
+		app->dirty = 1;
+	inst_control(app, "erase-agree", &rect, 1);
+
+	/* The words beside it. */
+	(void)kl_text_draw(&app->text, &app->canvas, rect.x + rect.width + 12, kl_text_center(SCREEN_TEXT, rect.y, rect.height), words, strlen(words),
+			   SCREEN_TEXT, 0, theme->text);
+
+	/* Reports the edge below. */
+	return rect.y + rect.height + 6;
 }
 
 /* Draws a row of a summary: its label and its value broken into lines. */
@@ -2148,7 +2157,7 @@ screen_progress(
 
 	/* The warning. */
 	y = screen_card(app, x, y + SCREEN_GAP, width, kl_tr("Do not turn off or restart the computer"),
-			kl_tr("The disk is being written. Turning the computer off now leaves the disk partly written. Making the swap file can take several minutes."),
+			kl_tr("The disk is being written. Turning the computer off now leaves the disk partly written."),
 			theme->card_edge);
 
 	/* Reports the edge below. */
@@ -2181,12 +2190,12 @@ screen_failed(
 			y = screen_lines(app, x, y, width, words, SCREEN_TEXT, 0, theme->text_secondary, 4) + 8;
 	}
 
-	/* The changes S4 wrote, or none. */
+	/* The changes written to the table, or none. */
 	y = screen_lines(app, x, y + 4, width, kl_tr("What the disk holds now"), SCREEN_TEXT_TITLE, 1, theme->text, 1) + 4;
 	if (app->write_count == 0U && app->fail_step[0] == '\0')
 		y = screen_lines(app, x + 12, y, width - 12, kl_tr("The disk was not changed."), SCREEN_TEXT, 0, theme->text_secondary, 2);
 
-	/* Each change S4 wrote. */
+	/* Each change written. */
 	for (i = 0; i < app->write_count; i++)
 		y = screen_lines(app, x + 12, y + 2, width - 12, app->writes[i], SCREEN_TEXT, 0, theme->text_secondary, 2);
 
@@ -2306,19 +2315,11 @@ screen_titles(
 		break;
 	case INST_S3:
 		*title = kl_tr("How to use the disk");
-		*summary = kl_tr("The whole disk, or partitions you choose");
+		*summary = kl_tr("The whole disk, or a free space on it");
 		break;
 	case INST_S4:
-		*title = kl_tr("Partitions");
-		*summary = kl_tr("Delete or create partitions (written at once)");
-		break;
-	case INST_S5:
-		*title = kl_tr("The system's partition");
-		*summary = kl_tr("Where the system goes");
-		break;
-	case INST_S6:
-		*title = kl_tr("Swap");
-		*summary = kl_tr("A swap partition, or a swap file");
+		*title = kl_tr("Free space");
+		*summary = kl_tr("Where the system goes, and how much it may use");
 		break;
 	case INST_S7:
 		*title = kl_tr("What to install");
@@ -2403,45 +2404,6 @@ screen_disk_line(
 	(void)snprintf(text, size, "%s  %s  %s  %s", disk->name, kind, bytes, sectors);
 }
 
-/* Writes a partition's line: its slot, its size, its type, its labels. */
-static void
-screen_part_line(
-	const struct inst_disk *disk,
-	const struct inst_part *part,
-	char *text,
-	size_t size)
-{
-	char bytes[32];
-	const char *type_name;
-	uint64_t part_bytes;
-	size_t used;
-	size_t name_length;
-
-	/* Slot, size, type, then the GPT name and the file system's label when they say something. */
-	part_bytes = inst_part_bytes(disk, part);
-	inst_bytes_text(part_bytes, bytes, sizeof(bytes));
-	type_name = inst_type_name(part->type);
-	(void)snprintf(text, size, "%u  %s  %s", part->slot, bytes, type_name);
-
-	/* The GPT name, when it fits. */
-	used = strlen(text);
-	name_length = strlen(part->name);
-	if (part->name[0] != '\0' && used + name_length + 5U < size) {
-		(void)strcat(text, "  \"");
-		(void)strcat(text, part->name);
-		(void)strcat(text, "\"");
-	}
-
-	/* The file system's label, when it fits. */
-	used = strlen(text);
-	name_length = strlen(part->fslabel);
-	if (part->fslabel[0] != '\0' && used + name_length + 4U < size) {
-		(void)strcat(text, "  [");
-		(void)strcat(text, part->fslabel);
-		(void)strcat(text, "]");
-	}
-}
-
 /* Gives the words of an installation's step by its name, or the name. */
 static const char *
 screen_step_words(
@@ -2473,7 +2435,6 @@ screen_state_words(
 		{ "table written", "The partition table was written." },
 		{ "table written, reload-failed", "The partition table was written; the running system uses it after a restart." },
 		{ "formatted", "The partitions were formatted." },
-		{ "swapfile-in-use", "The swap file of the new system is still in use; a restart frees it." },
 		{ "root-still-mounted", "The new system's partition is still mounted; a restart frees it." },
 		{ "esp-still-mounted", "The EFI system partition is still mounted; a restart frees it." }
 	};
