@@ -72,6 +72,9 @@ struct webaudio_node {
 	struct webaudio_node *previous, *next;	/* the graph's nodes */
 	struct webaudio_input *inputs;
 	struct webaudio_output *outputs;
+	uint32_t input_count;		/* of this node: the kind's, unless it was made with others */
+	uint32_t output_count;
+	const void *setting;		/* what webaudio_node_make was given, while open runs */
 	uint32_t channel_count;
 	enum webaudio_count_mode count_mode;
 	enum webaudio_interpretation interpretation;
