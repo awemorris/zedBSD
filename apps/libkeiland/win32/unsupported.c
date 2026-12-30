@@ -80,8 +80,29 @@ keiui_chooser_can_go_up(
 }
 
 /* Not on Windows. */
+int
+keiui_chooser_can_make_folder(
+	const struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
 void
 keiui_chooser_cancel(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
+keiui_chooser_close_new(
 	struct keiui_chooser *chooser)
 {
 	(void)chooser;
@@ -154,6 +175,16 @@ keiui_chooser_keep(
 
 /* Not on Windows. */
 void
+keiui_chooser_make_folder(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
 keiui_chooser_mark(
 	struct keiui_chooser *chooser,
 	long index,
@@ -179,6 +210,16 @@ keiui_chooser_mark_all(
 /* Not on Windows. */
 void
 keiui_chooser_next_filter(
+	struct keiui_chooser *chooser)
+{
+	(void)chooser;
+
+	/* Nothing is done on Windows. */
+}
+
+/* Not on Windows. */
+void
+keiui_chooser_open_new(
 	struct keiui_chooser *chooser)
 {
 	(void)chooser;
@@ -1640,6 +1681,23 @@ kl_system_account_administer(
 
 /* Not on Windows. */
 int
+kl_system_account_change(
+	struct kl_system *system,
+	struct kl_window *window,
+	uint32_t what,
+	uint32_t *request)
+{
+	(void)system;
+	(void)window;
+	(void)what;
+	(void)request;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
 kl_system_account_enrolled(
 	const struct kl_system *system,
 	unsigned *pin,
@@ -1788,6 +1846,23 @@ kl_system_account_methods(
 {
 	(void)system;
 	(void)methods;
+
+	/* Not on Windows. */
+	return ENOTSUP;
+}
+
+/* Not on Windows. */
+int
+kl_system_account_pin_state(
+	const struct kl_system *system,
+	unsigned *state,
+	int *secure,
+	int *password)
+{
+	(void)system;
+	(void)state;
+	(void)secure;
+	(void)password;
 
 	/* Not on Windows. */
 	return ENOTSUP;

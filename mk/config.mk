@@ -25,7 +25,7 @@ VARIANT                           ?=
 CONFIG_ROOTFS_DEVELOPMENT         ?= n
 
 # [Boot Splash]
-#  - Description: Reserved; does nothing now.
+#  - Description: Keep the firmware's logo on the screen and turn dots over it (x86_64 UEFI images).
 CONFIG_BOOT_SPLASH                ?= n
 
 # [Quiet Boot]
@@ -608,7 +608,7 @@ CONFIG_DRIVER_SMARTCARD           ?= n
 ########################
 
 # [TPM 2.0 driver] (/dev/security)
-#  - Note: Not implemented yet, only the interfaces exist and no chip is looked for.
+#  - Note: Only a chip with the FIFO interface is attached.
 #  - Depends: CONFIG_DRIVER_ACPI
 CONFIG_DRIVER_TPM                 ?= n
 

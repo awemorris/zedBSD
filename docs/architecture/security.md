@@ -432,6 +432,7 @@ NUL or another control character. Anything else is answered `bad-request`.
 | `styles` | none: the styles the account has enrolled and may use now |
 | `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
 | `enroll-pin` | the current password; the new PIN |
+| `set-pin` | the new PIN; the new password, or empty to leave it as it is (no current password: sessiond has confirmed the person; an account without a password, `*passkey`, must be given one). `tpm` and `recovery` lines go with the old PIN |
 | `remove-pin` | the current password |
 | `enroll-fido2` | the current password; a label; the key's PIN |
 | `remove-fido2` | the current password; the credential's ID, or its reference |
@@ -506,7 +507,7 @@ disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
 computed. passkey's count starts again after a right PIN, an `auth` with the
-password or a security key, `auth-fido2`, and `enroll-pin`, `remove-pin`,
+password or a security key, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a
@@ -577,7 +578,7 @@ in the chip that made it, and that chip counts the wrong tries.
 | --- | --- | --- |
 | `/usr/libexec/passkey-tpm` | [`userland/base/passkey-tpm`](../../userland/base/passkey-tpm) | Started by `passkey` with the same request, like `passkey-fido2`. Its root side makes a challenge and checks the signature with the account's public key; its helper runs as `_passkey` in an empty root, holds the open node, and speaks to the chip. |
 | `libsecurity` | [`userland/base/libsecurity`](../../userland/base/libsecurity) | Source files that `passkey-tpm` compiles in: the chip's messages, the two keys, the protected session. |
-| `/dev/securityN` | [The security chip's node](#the-security-chips-node-not-implemented-yet) | Carries the messages between the helper and the chip. |
+| `/dev/securityN` | [The security chip's node](#the-security-chips-node) | Carries the messages between the helper and the chip. |
 
 **The keys.** Nothing is stored in the chip. For each use it makes the same
 parent key again from its owner's seed, loads the account's signing key under
@@ -636,6 +637,62 @@ never opens the chip.
 
 The key is not bound to the measurements of the start (PCRs): the loader makes
 none, and an update of the firmware would turn every Secure PIN off.
+
+### Changing the PIN from the desktop (not implemented yet)
+
+**Not implemented yet.** The interfaces are in the tree, nothing calls them,
+and Settings still asks for the current password in its own window. This
+section is the design; it becomes the description as the parts are written.
+
+Settings asks for a change of the PIN and hears how it ended. It handles no
+secret: who the person is, and the new PIN, are asked for by the compositor in
+a card over everything it draws, and `sessiond` decides and does the rest.
+
+```text
+Settings              compositor                    sessiond             passkey
+  | change (what) ------>|                              |                    |
+  |                      | CHANGE origin what --------->| styles ----------->|
+  |                      |<- ASK id styles (if needed) -|                    |
+  |                      | CONFIRM id style, secret --->| auth ------------->|
+  |                      |<- AGAIN id reason styles ----| (wrong)            |
+  |                      |<- NEED id pin ---------------| (right)            |
+  |                      | GIVE id pin, new PIN ------->| set-pin ---------->|
+  |<------ result -------|<- CHANGE OK / FAIL reason ---|                    |
+```
+
+| Part | Where |
+| --- | --- |
+| The application's calls | `kl_system_account_change` and `kl_system_account_pin_state` in [`<keiland/keiland_system.h>`](../../include/libc/keiland/keiland_system.h) (`KL_SYSTEM_HAS_SIGN_IN`) |
+| The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
+| The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
+
+**Who decides.** `sessiond` keeps the change from the asking to its end and
+alone decides whether the person has to confirm who they are. Neither the
+application nor the compositor has a word for "confirmed": the compositor
+passes on what was typed and passkey judges it.
+
+**When nothing is asked.** A change within five minutes of the person typing
+a secret to sign in or to unlock the screen asks only for the new PIN. An
+automatic login, a security key alone and a swipe do not start the five
+minutes, and the lock, a sleep and the end of the session end them. A change
+that another program than Settings asks for, or that comes when nobody has
+pressed anything for ten seconds, is always confirmed.
+
+**What confirms.** The PIN or the Secure PIN, or the password; the recovery
+code for an account without a password. A wrong one counts and waits as a
+wrong one of the lock screen does. A security key does not confirm a change of
+the PIN yet.
+
+**The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
+the program's window closing or five minutes in all end the change, and
+`sessiond` erases what it holds. passkey writes the change in one rewrite, so
+a change that was stopped is either not made or made whole. A change that was
+made is told in a notification and in syslog.
+
+What it does not protect against: someone who knows the PIN, or sits down
+within the five minutes, can change it (the notification tells the owner); a
+full-screen program can draw a card that looks the same; and a program of the
+same user can read the compositor's memory.
 
 ### The security key
 
@@ -1080,10 +1137,12 @@ The boundary keeps a PDF that takes over the reader away from the user's files,
 cookies and network. It does not judge how that PDF itself looks, and it does
 not keep it from using processor time and memory up to the limits.
 
-## The security chip's node (not implemented yet)
+## The security chip's node
 
-**Not implemented yet.** `CONFIG_DRIVER_TPM` compiles the interfaces in; no
-driver looks for a chip and no node appears.
+`CONFIG_DRIVER_TPM` (x86_64 by default) finds the TPM 2.0 the firmware
+describes and publishes its node. Only a chip with the FIFO interface is
+attached; one with a command buffer interface is named in the log and left
+alone (**not implemented yet**).
 
 A TPM 2.0 is one character device, `/dev/securityN`, owned by root with mode
 0600 ([`<uapi/security.h>`](../../include/uapi/security.h)). The node carries
@@ -1115,7 +1174,7 @@ itself:
 | The class: node, claim, copies, times, state, the order at sleep and shutdown | [`include/drivers/generic/security.h`](../../include/drivers/generic/security.h), `src/drivers/generic/security.c` |
 | The TPM 2.0: the list of commands, the wait, the kernel's own commands | `src/drivers/tpm/tpm2.h`, `tpm2.c` |
 | Its two register interfaces, FIFO and command and response buffer | `src/drivers/tpm/tpm-tis.c`, `tpm-crb.c` |
-| Finding it in the ACPI tables | `src/drivers/tpm/tpm-acpi.c` |
+| Finding it in the ACPI tables: the `TPM2` table, the device `MSFT0101` with its `_STA` and `_CRS`, then the attachment | `src/drivers/tpm/tpm-acpi.c`, called by `src/kern/platform/pcat.c` once the namespace is loaded |
 
 ## Shared account core
 

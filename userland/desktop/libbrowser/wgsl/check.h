@@ -6,9 +6,10 @@
  */
 
 /*
- * What the declarations of a WGSL module mean: the type each written type
- * names, the type of each declaration and the values of the constants whose
- * integer values are known, and whether the declarations may be so.
+ * What the declarations and expressions of a WGSL module mean: the type each
+ * written type names, the type of each declaration and expression, when the
+ * value of an expression is known and what it is, and whether the module may
+ * be so.
  *
  * The names are resolved first (names.h), and the declarations are then taken
  * in the order in which each comes after all it depends on, so a type a
@@ -22,14 +23,15 @@
 
 #include "wgsl/names.h"
 #include "wgsl/type.h"
+#include "wgsl/value.h"
 
-/* A constant whose value is known: its type (which may be abstract) and the value. */
-struct wgsl_constant {
-	uint32_t type;
-	union {
-		int64_t integer;
-		double number;
-	} value;
+/* When the value of an expression is known; NONE is a node that is not a value. */
+enum wgsl_stage {
+	WGSL_STAGE_NONE,
+	WGSL_STAGE_CONST,
+	WGSL_STAGE_OVERRIDE,
+	WGSL_STAGE_RUNTIME,
+	WGSL_STAGE_UNKNOWN
 };
 
 /* What a module means, as far as it has been worked out.  It never changes once made, so any thread may use it. */
@@ -37,10 +39,11 @@ struct wgsl_checked {
 	const struct wgsl_module *module;	/* it must live as long as this */
 	struct wgsl_names names;
 	struct wgsl_types types;
-	uint32_t *node_types;			/* by node: a declaration's type, or the type a NAME names; 0 when none */
-	uint32_t *node_constants;		/* by node: a CONST's value in constants; 0 when it is not known */
-	struct wgsl_constant *constants;	/* from 1 */
-	uint32_t constant_count;		/* how many there are, the 0 not counted */
+	uint32_t *node_types;			/* by node: a declaration's or expression's type, or the type a NAME names; 0 when none */
+	uint8_t *node_stages;			/* by node: enum wgsl_stage */
+	uint32_t *node_uses;			/* by node: the type its parent takes it as, or 0 */
+	uint32_t *node_constants;		/* by node: its value's number in values, or 0 */
+	struct wgsl_values values;
 };
 
 /* Working out a module's declarations (declare.c). */

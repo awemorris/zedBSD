@@ -281,7 +281,14 @@ const struct wl_interface kl_system_devices_v1_interface = {
 	system_devices_events
 };
 
-/* The requests of kl_system_account_v1 (ws160-p002). */
+/* An account object's change: the request's number, the window's surface, and what is changed. */
+static const struct wl_interface *system_account_change_types[] = {
+	NULL,
+	&wl_surface_interface,
+	NULL,
+};
+
+/* The requests of kl_system_account_v1. */
 static const struct wl_message system_account_requests[] = {
 	{ "destroy", "", NULL },
 	{ "set_password", "uss", system_plain_types },
@@ -295,6 +302,7 @@ static const struct wl_message system_account_requests[] = {
 	{ "key_cancel", "25", system_plain_types },
 	{ "set_key_options", "25usuu", system_plain_types },
 	{ "set_methods", "26usu", system_plain_types },
+	{ "change", "42uou", system_account_change_types },
 };
 
 /* The events of kl_system_account_v1 (refused since version 8, ws089-p026; enrolled since 11, ws172-p002). */
@@ -311,15 +319,16 @@ static const struct wl_message system_account_events[] = {
 	{ "options", "25uu", system_plain_types },
 	{ "methods", "26u", system_plain_types },
 	{ "added", "40uus", system_plain_types },
+	{ "sign_in", "42uuu", system_plain_types },
 };
 
-/* kl_system_account_v1, made at the manager's version: twelve requests and twelve events.  It lives for the program. */
+/* kl_system_account_v1, made at the manager's version: thirteen requests and thirteen events.  It lives for the program. */
 const struct wl_interface kl_system_account_v1_interface = {
 	KL_SYSTEM_ACCOUNT_NAME,
-	KL_SYSTEM_SINCE_KEY_ADDED,
-	12,
+	KL_SYSTEM_SINCE_SIGN_IN,
+	13,
 	system_account_requests,
-	12,
+	13,
 	system_account_events
 };
 
