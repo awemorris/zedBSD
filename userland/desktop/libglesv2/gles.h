@@ -2390,6 +2390,7 @@ GLsizei gles_vertex_binding_stride(const struct gles_state *state, GLuint bindin
 int gles_read_rgba(struct zegl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, unsigned char *rows);
 int gles_read_pixels(struct zegl_context *context, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, int clamped, unsigned char *rows);
 uint32_t *gles_expand(GLenum mode, const uint32_t *indices, uint32_t first, GLsizei count, int rotate, uint32_t *expanded);
+void gles_draw_opaque(struct zegl_context *context, struct gles_state *state, const GLint *box);
 int gles_draw_blocks(struct zegl_context *context, struct gles_state *state, VkDescriptorBufferInfo *blocks);
 VkDescriptorSet gles_descriptor_set(struct gles_state *state, VkDescriptorSetLayout layout);
 VkDescriptorSet gles_draw_descriptors(struct gles_state *state, const struct gles_target *target, const VkDescriptorBufferInfo *blocks, const VkDescriptorBufferInfo *capture, const VkDescriptorBufferInfo *storages, const VkDescriptorImageInfo *images, uint32_t *offset);

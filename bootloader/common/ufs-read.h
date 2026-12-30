@@ -10,8 +10,10 @@
  *
  * It finds a file by its absolute path on a native (little-endian) UFS
  * volume and reads its bytes, for a loader that takes the kernel and the
- * logo from the root partition.  It is freestanding: the caller supplies
- * the block reads and the work storage, and nothing is allocated.
+ * logo from the root partition.  It also reads a directory record by record
+ * and the information an inode holds, for a loader that lists what a
+ * directory holds.  It is freestanding: the caller supplies the block reads
+ * and the work storage, and nothing is allocated.
  */
 
 #ifndef KERN_BOOTLOADER_COMMON_UFS_READ_H
@@ -109,9 +111,59 @@ struct zbl_ufs_file {
 	uint8_t inode[ZBL_UFS_INODE_SIZE];
 };
 
+/*
+ * A directory being read, one record after another.
+ *
+ * It holds the directory's inode and the 512 byte block of records the
+ * position is in, so that the reads of other files between two records do
+ * not disturb it.
+ */
+struct zbl_ufs_directory {
+	struct zbl_ufs_file file;
+	uint64_t position;
+	uint8_t chunk[512];
+};
+
+/*
+ * One name in a directory.
+ *
+ * type is the byte the record stores, which an old writer may leave at 0;
+ * the inode's mode is what says what a name is.  name ends with a NUL.
+ */
+struct zbl_ufs_entry {
+	uint32_t number;
+	uint8_t type;
+	uint8_t name_length;
+	char name[256];
+};
+
+/*
+ * What a list shows of a file, without the file being opened.
+ *
+ * modified is in seconds since 1970, as the inode stores it.
+ */
+struct zbl_ufs_information {
+	uint16_t mode;
+	uint64_t size;
+	int64_t modified;
+};
+
+/*
+ * The inode table block read last, so that inodes asked for in the order of
+ * their numbers cost one read for a block of them.  fragment is 0 when empty.
+ * It belongs to one volume: the caller empties it before asking another.
+ */
+struct zbl_ufs_inode_cache {
+	uint64_t fragment;
+	uint8_t block[ZBL_UFS_BLOCK_MAX];
+};
+
 enum zbl_ufs_result zbl_ufs_mount(struct zbl_ufs_volume *volume, const struct zbl_ufs_device *device, struct zbl_ufs_work *work);
 enum zbl_ufs_result zbl_ufs_lookup(struct zbl_ufs_volume *volume, const char *path, struct zbl_ufs_file *file);
 enum zbl_ufs_result zbl_ufs_read(struct zbl_ufs_volume *volume, const struct zbl_ufs_file *file, uint64_t offset, void *buffer, size_t length);
 const char *zbl_ufs_result_name(enum zbl_ufs_result result);
+enum zbl_ufs_result zbl_ufs_directory_open(struct zbl_ufs_volume *volume, const char *path, struct zbl_ufs_directory *directory);
+enum zbl_ufs_result zbl_ufs_directory_next(struct zbl_ufs_volume *volume, struct zbl_ufs_directory *directory, struct zbl_ufs_entry *entry);
+enum zbl_ufs_result zbl_ufs_inode_information(struct zbl_ufs_volume *volume, struct zbl_ufs_inode_cache *cache, uint32_t number, struct zbl_ufs_information *information);
 
 #endif

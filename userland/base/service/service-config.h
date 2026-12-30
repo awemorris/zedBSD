@@ -25,6 +25,14 @@
  */
 #define KERN_INIT_DESKTOP_SHOWN "/run/desktop-shown"
 
+/*
+ * The mark that the login screen or a desktop is on the display now.
+ * sessiond makes it when one takes the display and removes it when none is
+ * left there, so a reader that finds the same file for a while knows that
+ * the graphical login works.
+ */
+#define KERN_LOGIN_SHOWN "/run/login-shown"
+
 int assignment_get(const char *, const char *, char *, size_t);
 int service_name_valid(const char *);
 
