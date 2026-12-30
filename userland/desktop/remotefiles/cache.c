@@ -110,6 +110,7 @@ static struct cache_entry *cache_entry_make(uint64_t number, const char *path, c
 static size_t cache_bucket(const char *path);
 static struct cache_entry *cache_find_idle(struct rf_cache *cache, const char *path, uint64_t but);
 static void cache_insert(struct rf_cache *cache, struct cache_entry *entry);
+static void cache_remove(struct rf_cache *cache, struct cache_entry *entry);
 static void cache_detach(struct rf_cache *cache, struct cache_entry *entry, struct cache_entry **doomed);
 static void cache_order_add(struct rf_cache *cache, struct cache_entry *entry);
 static void cache_order_take(struct rf_cache *cache, struct cache_entry *entry);
@@ -201,6 +202,8 @@ rf_cache_open(
 	size_t length;
 	size_t index;
 	int digit;
+	int made_directory;
+	int looked;
 	int error;
 
 	/* The boot mark is 32 hexadecimal digits, which a record holds as they are. */
@@ -248,12 +251,19 @@ rf_cache_open(
 
 	/* Makes the directory, which may be there from an earlier run. */
 	error = 0;
-	if (mkdir(made->directory, 0700) != 0 && errno != EEXIST)
+	made_directory = mkdir(made->directory, 0700);
+	if (made_directory != 0 && errno != EEXIST)
 		error = errno;
-	if (error == 0 && stat(made->directory, &status) != 0)
-		error = errno;
-	if (error == 0 && !S_ISDIR(status.st_mode))
-		error = ENOTDIR;
+
+	/* What has the name must be a directory. */
+	if (error == 0) {
+		looked = stat(made->directory, &status);
+		if (looked != 0) {
+			error = errno;
+		} else if (!S_ISDIR(status.st_mode)) {
+			error = ENOTDIR;
+		}
+	}
 
 	/* Reads the copies that are there into the index. */
 	if (error == 0)
@@ -266,7 +276,9 @@ rf_cache_open(
 	/* Deletes the copies over the limit, the least recently used first. */
 	doomed = NULL;
 	(void)pthread_mutex_lock(&made->lock);
+
 	cache_trim(made, &doomed);
+
 	(void)pthread_mutex_unlock(&made->lock);
 	cache_bury(made, doomed);
 
@@ -376,7 +388,9 @@ rf_cache_take(
 		if (error != 0) {
 			doomed = NULL;
 			(void)pthread_mutex_lock(&cache->lock);
+
 			cache_detach(cache, entry, &doomed);
+
 			(void)pthread_mutex_unlock(&cache->lock);
 			cache_bury(cache, doomed);
 		}
@@ -394,7 +408,9 @@ rf_cache_take(
 	/* A new entry may put the cache over its limit. */
 	doomed = NULL;
 	(void)pthread_mutex_lock(&cache->lock);
+
 	cache_trim(cache, &doomed);
+
 	(void)pthread_mutex_unlock(&cache->lock);
 	cache_bury(cache, doomed);
 
@@ -417,6 +433,7 @@ rf_cache_give(
 	struct cache_entry *other;
 	struct cache_entry *doomed;
 	char name[RF_CACHE_FILE_MOST];
+	size_t bucket;
 	int64_t now;
 	int synced;
 	int write_map;
@@ -459,7 +476,9 @@ rf_cache_give(
 	doomed = NULL;
 	(void)pthread_mutex_lock(&cache->lock);
 
-	for (entry = cache->buckets[cache_bucket(copy->path)]; entry != NULL; entry = entry->path_next) {
+	/* Finds the copy's own entry in the bucket of its path. */
+	bucket = cache_bucket(copy->path);
+	for (entry = cache->buckets[bucket]; entry != NULL; entry = entry->path_next) {
 		if (entry->number == copy->number)
 			break;
 	}
@@ -483,8 +502,7 @@ rf_cache_give(
 		}
 		cache_trim(cache, &doomed);
 	} else if (entry != NULL) {
-		cache_detach(cache, entry, &doomed);
-		doomed = doomed->path_next;
+		cache_remove(cache, entry);
 		free(entry->path);
 		free(entry);
 	}
@@ -585,6 +603,7 @@ cache_scan(
 	size_t kept;
 	size_t index;
 	int64_t now;
+	int looked;
 	int error;
 
 	/* Collects the names first, as files are deleted below. */
@@ -612,11 +631,14 @@ cache_scan(
 			error = cache_load(cache, found[index].number, now, &loaded[kept]);
 			if (error == ENOMEM)
 				break;
-			if (error != 0)
-				cache_delete(cache, found[index].number);
-			if (error == 0)
+
+			/* A record that is loaded counts; one of no use goes with its bytes. */
+			if (error == 0) {
 				kept++;
-			error = 0;
+			} else {
+				cache_delete(cache, found[index].number);
+				error = 0;
+			}
 		}
 	}
 
@@ -625,7 +647,8 @@ cache_scan(
 		if (found[index].kind != CACHE_FOUND_DATA)
 			continue;
 		rf_cache_file(cache->directory, found[index].number, ".map", name);
-		if (stat(name, &status) != 0 && errno == ENOENT)
+		looked = stat(name, &status);
+		if (looked != 0 && errno == ENOENT)
 			cache_delete(cache, found[index].number);
 	}
 
@@ -746,7 +769,7 @@ cache_name_parse(
 		return 1;
 	}
 
-	/* Succeeded: another name, which is not the cache's. */
+	/* Reports another name, which is not the cache's. */
 	return 0;
 }
 
@@ -894,6 +917,7 @@ cache_fresh(
 	char name[RF_CACHE_FILE_MOST];
 	uint64_t number;
 	int opened;
+	int resized;
 	int error;
 
 	/* Allocates the record of what is there. */
@@ -925,7 +949,8 @@ cache_fresh(
 
 	/* The file has the size of the remote one before the kernel is given it. */
 	entry = NULL;
-	if (ftruncate(opened, (off_t)copy->version.size) != 0)
+	resized = ftruncate(opened, (off_t)copy->version.size);
+	if (resized != 0)
 		error = errno;
 	if (error == 0) {
 		entry = cache_entry_make(number, copy->path, &copy->version);
@@ -1048,6 +1073,26 @@ cache_insert(
 	cache->count++;
 }
 
+/* Takes an entry out of the index; it is the caller's afterwards.  Called with the lock held. */
+static void
+cache_remove(
+	struct rf_cache *cache,
+	struct cache_entry *entry)
+{
+	struct cache_entry **link;
+	size_t bucket;
+
+	/* Unlinks it from its bucket. */
+	bucket = cache_bucket(entry->path);
+	for (link = &cache->buckets[bucket]; *link != entry; link = &(*link)->path_next)
+		continue;
+	*link = entry->path_next;
+
+	/* Unlinks it from the order of use. */
+	cache_order_take(cache, entry);
+	cache->count--;
+}
+
 /* Takes an entry out of the index onto a list of what is to be deleted.  Called with the lock held. */
 static void
 cache_detach(
@@ -1055,16 +1100,8 @@ cache_detach(
 	struct cache_entry *entry,
 	struct cache_entry **doomed)
 {
-	struct cache_entry **link;
-
-	/* Unlinks it from its bucket. */
-	for (link = &cache->buckets[cache_bucket(entry->path)]; *link != entry; link = &(*link)->path_next)
-		continue;
-	*link = entry->path_next;
-
-	/* Unlinks it from the order of use. */
-	cache_order_take(cache, entry);
-	cache->count--;
+	/* Takes it out of the index. */
+	cache_remove(cache, entry);
 
 	/* Its files are deleted once the lock is let go. */
 	entry->path_next = *doomed;

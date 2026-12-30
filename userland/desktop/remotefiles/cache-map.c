@@ -56,6 +56,7 @@ rf_cache_sync(
 	const char *path)
 {
 	int opened;
+	int flushed;
 	int error;
 
 	/* Opens it only to flush it. */
@@ -65,7 +66,8 @@ rf_cache_sync(
 
 	/* Flushes it. */
 	error = 0;
-	if (fsync(opened) != 0)
+	flushed = fsync(opened);
+	if (flushed != 0)
 		error = errno;
 	(void)close(opened);
 
@@ -99,6 +101,9 @@ rf_cache_map_write(
 	ssize_t wrote;
 	int header;
 	int opened;
+	int flushed;
+	int closed;
+	int renamed;
 	int error;
 
 	/* The escaped path, at most three bytes for each. */
@@ -172,14 +177,25 @@ rf_cache_map_write(
 	free(text);
 
 	/* A durable record is flushed before it takes the old one's place. */
-	if (error == 0 && synced != 0 && fsync(opened) != 0)
-		error = errno;
-	if (close(opened) != 0 && error == 0)
+	if (error == 0 && synced != 0) {
+		flushed = fsync(opened);
+		if (flushed != 0)
+			error = errno;
+	}
+
+	/* A close can still report that a write failed. */
+	closed = close(opened);
+	if (closed != 0 && error == 0)
 		error = errno;
 
-	/* Puts it in place, and flushes the name of a durable one. */
-	if (error == 0 && rename(fresh, name) != 0)
-		error = errno;
+	/* Puts it in place. */
+	if (error == 0) {
+		renamed = rename(fresh, name);
+		if (renamed != 0)
+			error = errno;
+	}
+
+	/* Flushes the name of a durable one. */
 	if (error == 0 && synced != 0)
 		error = rf_cache_sync(directory);
 	if (error != 0) {
@@ -213,6 +229,7 @@ rf_cache_map_read(
 	unsigned byte;
 	unsigned spare;
 	int opened;
+	int looked;
 	int error;
 
 	/* Opens the record. */
@@ -248,11 +265,19 @@ rf_cache_map_read(
 			error = EINVAL;
 	}
 	bytes = (size_t)((expected + 7U) / 8U);
-	if (error == 0 && (fstat(opened, &status) != 0 || (uint64_t)status.st_size != (uint64_t)header + bytes))
-		error = EINVAL;
-	rf_cache_file(directory, number, "", name);
-	if (error == 0 && (lstat(name, &data) != 0 || !S_ISREG(data.st_mode) || (uint64_t)data.st_size != record->version.size))
-		error = EINVAL;
+	if (error == 0) {
+		looked = fstat(opened, &status);
+		if (looked != 0 || (uint64_t)status.st_size != (uint64_t)header + bytes)
+			error = EINVAL;
+	}
+
+	/* The bytes are a plain file of the size the record names. */
+	if (error == 0) {
+		rf_cache_file(directory, number, "", name);
+		looked = lstat(name, &data);
+		if (looked != 0 || !S_ISREG(data.st_mode) || (uint64_t)data.st_size != record->version.size)
+			error = EINVAL;
+	}
 
 	/* Reads the bits when the caller wants them. */
 	if (error == 0 && units != NULL) {
@@ -301,7 +326,7 @@ rf_cache_hex(
 	if (digit >= 'A' && digit <= 'F')
 		return digit - 'A' + 10;
 
-	/* Succeeded: not a digit. */
+	/* Reports a character that is not a digit. */
 	return -1;
 }
 
