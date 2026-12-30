@@ -643,7 +643,13 @@ i915_xd9_dp_note(
 {
 	(void)context;
 	(void)kind;
-	kern_logf("i915: %s", text);
+
+	/* Writes a note of the training: all but the success is for everyone. */
+	if (kern_strcmp(text, "xd-dp: the link is trained\n") != 0) {
+		kern_logf("i915: %s", text);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: %s", text);
+	}
 }
 
 int
@@ -666,7 +672,7 @@ drv_i915_xd9_dp_train(
 	if (port->debug) {
 		kern_memset(status, 0, sizeof(status));
 		status_err = drv_i915_xd_dpcd_read(&port->aux, port->io, 0x202U, status, sizeof(status));
-		kern_logf("i915: xd9-dp: DDI %c train rate=%u lanes=%u err=%d set=0x%02x dpcd202(err=%d)=%02x,%02x,%02x,%02x,%02x,%02x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-dp: DDI %c train rate=%u lanes=%u err=%d set=0x%02x dpcd202(err=%d)=%02x,%02x,%02x,%02x,%02x,%02x\n",
 		    'A' + (int)port->ddi,
 		    rate_khz,
 		    lanes,

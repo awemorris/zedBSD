@@ -1605,6 +1605,14 @@ I	SpeechSynthesisErrorEvent	SpeechSynthesisEvent	2	new
 I	SpeechSynthesisEvent	Event	2	new
 I	SpeechSynthesisUtterance	EventTarget	0	new
 I	SpeechSynthesisVoice	Object	0	illegal
+I	AudioDestinationNode	AudioNode	0	illegal
+I	AudioNode	EventTarget	0	illegal
+I	AudioParam	Object	0	illegal
+I	AudioScheduledSourceNode	AudioNode	0	illegal
+I	BaseAudioContext	EventTarget	0	illegal
+I	ConstantSourceNode	AudioScheduledSourceNode	1	new
+I	GainNode	AudioNode	1	new
+I	OfflineAudioContext	BaseAudioContext	1	new
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through
@@ -3860,6 +3868,72 @@ P	SpeechSynthesisVoice	lang	attr	-	DOMString
 P	SpeechSynthesisVoice	localService	attr	-	boolean
 P	SpeechSynthesisVoice	default	attr	-	boolean
 P	SpeechSynthesisVoice	constructor	op	0	-
+P	AudioDestinationNode	maxChannelCount	attr	-	unsigned long
+P	AudioDestinationNode	constructor	op	0	-
+P	AudioNode	context	attr	-	BaseAudioContext
+P	AudioNode	numberOfInputs	attr	-	unsigned long
+P	AudioNode	numberOfOutputs	attr	-	unsigned long
+P	AudioNode	channelCount	attr-rw	-	unsigned long
+P	AudioNode	channelCountMode	attr-rw	-	ChannelCountMode
+P	AudioNode	channelInterpretation	attr-rw	-	ChannelInterpretation
+P	AudioNode	connect	op	1	-
+P	AudioNode	disconnect	op	0	-
+P	AudioNode	constructor	op	0	-
+P	AudioParam	value	attr-rw	-	float
+P	AudioParam	automationRate	attr-rw	-	AutomationRate
+P	AudioParam	defaultValue	attr	-	float
+P	AudioParam	minValue	attr	-	float
+P	AudioParam	maxValue	attr	-	float
+P	AudioParam	cancelAndHoldAtTime	op	1	-
+P	AudioParam	cancelScheduledValues	op	1	-
+P	AudioParam	exponentialRampToValueAtTime	op	2	-
+P	AudioParam	linearRampToValueAtTime	op	2	-
+P	AudioParam	setTargetAtTime	op	3	-
+P	AudioParam	setValueAtTime	op	2	-
+P	AudioParam	setValueCurveAtTime	op	3	-
+P	AudioParam	constructor	op	0	-
+P	AudioScheduledSourceNode	onended	attr-rw	-	EventHandler
+P	AudioScheduledSourceNode	start	op	0	-
+P	AudioScheduledSourceNode	stop	op	0	-
+P	AudioScheduledSourceNode	constructor	op	0	-
+P	BaseAudioContext	destination	attr	-	AudioDestinationNode
+P	BaseAudioContext	sampleRate	attr	-	float
+P	BaseAudioContext	currentTime	attr	-	double
+P	BaseAudioContext	listener	attr	-	AudioListener
+P	BaseAudioContext	state	attr	-	AudioContextState
+P	BaseAudioContext	onstatechange	attr-rw	-	EventHandler
+P	BaseAudioContext	createAnalyser	op	0	-
+P	BaseAudioContext	createBiquadFilter	op	0	-
+P	BaseAudioContext	createBuffer	op	3	-
+P	BaseAudioContext	createBufferSource	op	0	-
+P	BaseAudioContext	createChannelMerger	op	0	-
+P	BaseAudioContext	createChannelSplitter	op	0	-
+P	BaseAudioContext	createConstantSource	op	0	-
+P	BaseAudioContext	createConvolver	op	0	-
+P	BaseAudioContext	createDelay	op	0	-
+P	BaseAudioContext	createDynamicsCompressor	op	0	-
+P	BaseAudioContext	createGain	op	0	-
+P	BaseAudioContext	createIIRFilter	op	2	-
+P	BaseAudioContext	createOscillator	op	0	-
+P	BaseAudioContext	createPanner	op	0	-
+P	BaseAudioContext	createPeriodicWave	op	2	-
+P	BaseAudioContext	createScriptProcessor	op	0	-
+P	BaseAudioContext	createStereoPanner	op	0	-
+P	BaseAudioContext	createWaveShaper	op	0	-
+P	BaseAudioContext	decodeAudioData	op	1	-
+P	BaseAudioContext	constructor	op	0	-
+P	BaseAudioContext	renderQuantumSize	attr	-	unsigned long
+P	BaseAudioContext	audioWorklet	attr	-	AudioWorklet
+P	ConstantSourceNode	offset	attr	-	AudioParam
+P	ConstantSourceNode	constructor	op	1	-
+P	GainNode	gain	attr	-	AudioParam
+P	GainNode	constructor	op	1	-
+P	OfflineAudioContext	oncomplete	attr-rw	-	EventHandler
+P	OfflineAudioContext	length	attr	-	unsigned long
+P	OfflineAudioContext	resume	op	0	-
+P	OfflineAudioContext	startRendering	op	0	-
+P	OfflineAudioContext	suspend	op	1	-
+P	OfflineAudioContext	constructor	op	1	-
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through

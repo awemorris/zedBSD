@@ -227,7 +227,7 @@ drv_i915_hpd_arm(
 
 	/* Logs what the hotplug registers hold. */
 	words = &world->xh.words;
-	kern_logf("i915: hpd arm: connectors=%u | north used=0x%x enabled=0x%x IMR=0x%08x TC_CTL=0x%08x TBT_CTL=0x%08x | south used=0x%x enabled=0x%x filter=0x%x SDEIMR=0x%08x%s DDI_CTL=0x%08x TC_CTL=0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd arm: connectors=%u | north used=0x%x enabled=0x%x IMR=0x%08x TC_CTL=0x%08x TBT_CTL=0x%08x | south used=0x%x enabled=0x%x filter=0x%x SDEIMR=0x%08x%s DDI_CTL=0x%08x TC_CTL=0x%08x\n",
 	    world->xh.count,
 	    words->north_used,
 	    words->north_enabled,
@@ -304,7 +304,7 @@ drv_i915_hpd_start(
 	}
 
 	/* Logs the start. */
-	kern_logf("i915: hpd start: connectors=%u hdmi=%s storm limit=%d\n", world->xh.count, hdmi, I915_XD_HPD_STORM_LIMIT);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd start: connectors=%u hdmi=%s storm limit=%d\n", world->xh.count, hdmi, I915_XD_HPD_STORM_LIMIT);
 
 	/* Succeeded: the hotplug runs. */
 	return 0;
@@ -393,7 +393,7 @@ drv_i915_hpd_de_irq(
 	spin_unlock_irqrestore(&world->lock, irq);
 
 	/* Logs the pins and hands them to the hotplug. */
-	kern_logf("i915: hpd north iir=0x%08x pins=0x%08x long=0x%08x\n", de_hpd_iir, pins, longs);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd north iir=0x%08x pins=0x%08x long=0x%08x\n", de_hpd_iir, pins, longs);
 	i915_hpd_irq(world, pins, longs);
 
 	/* The entry has left. */
@@ -457,7 +457,7 @@ drv_i915_hpd_stop(
 	world->started = 0;
 
 	/* Logs what the hotplug handled. */
-	kern_logf("i915: hpd stop: interrupts=%u dropped=%u pulse works=%u detections=%u storms=%u rearms=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd stop: interrupts=%u dropped=%u pulse works=%u detections=%u storms=%u rearms=%u\n",
 	    world->irq_entries,
 	    world->irq_dropped,
 	    world->pulse_works,
@@ -520,7 +520,7 @@ drv_i915_hpd_suspend(
 		(void)drv_i915_delayed_cancel_sync(&world->tq, &world->tc_reset[tc].work, deadline);
 
 	/* Logs what the hotplug handled before the sleep. */
-	kern_logf("i915: hpd suspend: interrupts=%u detections=%u\n", world->irq_entries, world->detections);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd suspend: interrupts=%u detections=%u\n", world->irq_entries, world->detections);
 }
 
 /*
@@ -570,7 +570,7 @@ drv_i915_hpd_resume(
 
 	/* Looks at every connector at once. */
 	(void)drv_i915_delayed_queue(&world->tq, &world->detect_work, 0U);
-	kern_logf("i915: hpd resume: pins=0x%x looked at again\n", pins);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd resume: pins=0x%x looked at again\n", pins);
 }
 
 /*
@@ -599,7 +599,7 @@ drv_i915_hpd_probe_connector(
 
 	status = drv_i915_xd_hpd_probe(&world->xh, &display->xd.io, &world->env, idx);
 	connector = &world->xh.connector[idx];
-	kern_logf("i915: hpd probe %s: %s (live %d, EDID %u bytes)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd probe %s: %s (live %d, EDID %u bytes)\n",
 	    connector->name,
 	    drv_i915_xd_hpd_status_name(status),
 	    connector->live,
@@ -991,7 +991,7 @@ i915_hpd_pulse_work(
 			long_pulse = 1;
 
 		/* Hands it the pulse; one it leaves goes to the detection. */
-		kern_logf("i915: hpd %s pulse on %s\n", long_pulse ? "long" : "short", connector->name);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd %s pulse on %s\n", long_pulse ? "long" : "short", connector->name);
 		taken = drv_i915_xd_hpd_pulse(&world->xh, &world->env, index, long_pulse);
 		if (!taken && connector->pin != I915_XD_HPD_PIN_NONE)
 			events |= 1U << connector->pin;
@@ -1110,7 +1110,7 @@ i915_hpd_rearm_work(
 	spin_unlock_irqrestore(&world->lock, irq);
 
 	/* Logs the rearm. */
-	kern_logf("i915: hpd: the pins a storm masked are armed again\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd: the pins a storm masked are armed again\n");
 }
 
 /*
@@ -1137,7 +1137,7 @@ i915_hpd_tc_reset_work(
 	/* A partner that came back keeps the link. */
 	needs = drv_i915_xd_tc_ports_link_needs_reset(world->tc, reset->tc);
 	if (!needs) {
-		kern_logf("i915: hpd TC%u: the DisplayPort partner is back: the link is kept\n", reset->tc + 1U);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd TC%u: the DisplayPort partner is back: the link is kept\n", reset->tc + 1U);
 		return;
 	}
 
@@ -1205,7 +1205,7 @@ i915_hpd_detect_one(
 		drv_i915_present_unplugged(world->display, index);
 
 	/* Logs the state it took and what it was decided from. */
-	kern_logf("i915: hpd event %s retry=%u %s -> %s (%s) live=%d EDID %u bytes epoch=%llu\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd event %s retry=%u %s -> %s (%s) live=%d EDID %u bytes epoch=%llu\n",
 	    connector->name,
 	    connector->retries,
 	    drv_i915_xd_hpd_status_name(old_status),
@@ -1319,8 +1319,14 @@ drv_i915_hpd_scdc_write(
 		req.display9 = 0;
 
 		drv_i915_xd_gmbus_transfer(&world->xh.gmbus, &display->xd.io, &req, &res);
-		kern_logf("i915: HDMI SCDC: connector %u pin %u TMDS_Config=0x%02x outcome=%u\n",
-		    idx, (unsigned)connector->ddc_pin, (unsigned)buf[1], res.outcome);
+		/* Logs the write: a transfer that did not finish is for everyone. */
+		if (res.outcome != I915_XD_GMBUS_DONE) {
+			kern_logf("i915: HDMI SCDC: connector %u pin %u TMDS_Config=0x%02x outcome=%u\n",
+			    idx, (unsigned)connector->ddc_pin, (unsigned)buf[1], res.outcome);
+		} else {
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: HDMI SCDC: connector %u pin %u TMDS_Config=0x%02x outcome=%u\n",
+			    idx, (unsigned)connector->ddc_pin, (unsigned)buf[1], res.outcome);
+		}
 	}
 	mutex_unlock(&world->probe_lock);
 }
@@ -1413,7 +1419,7 @@ i915_hpd_tc_live(
 
 	/* The port's live state in the mode it is held in. */
 	connected = drv_i915_xd_tc_ports_connected(world->tc, (unsigned)tc);
-	kern_logf("i915: hpd TC%d connected=%d\n", tc + 1, connected);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd TC%d connected=%d\n", tc + 1, connected);
 
 	/* Tells the Type-C layer what the port has of DisplayPort now. */
 	drv_i915_tc_port_report(world->tc, (unsigned)tc);
@@ -1443,7 +1449,7 @@ i915_hpd_dp_probe(
 
 	/* Probes the sink. */
 	probed = drv_i915_dp_ext_probe(world->display, (int)ddi, edid, size, bytes);
-	kern_logf("i915: hpd DP probe DDI %u: %s, EDID %u bytes\n", ddi, drv_i915_xd_dp_probe_status_name(probed), *bytes);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hpd DP probe DDI %u: %s, EDID %u bytes\n", ddi, drv_i915_xd_dp_probe_status_name(probed), *bytes);
 
 	/* A display the probe found is connected; a sink without one is not. */
 	if (probed == I915_XD_DP_PROBE_CONNECTED)

@@ -1110,3 +1110,79 @@ M	PerformanceEventTiming	cancelable	native:bind_performance_event_get
 M	PerformanceEventTiming	target	native:bind_performance_event_get
 M	PerformanceEventTiming	interactionId	native:bind_performance_event_get
 M	PerformanceEventTiming	toJSON	native:bind_performance_entry_json
+
+# Web Audio: the contexts and the nodes are made by the script group "web-audio" (bind/surface-js/web-audio.js).
+X	BaseAudioContext	lazy	illegal	wrap
+R	BaseAudioContext	bind:BIND_EVENT_TARGET
+M	BaseAudioContext	destination	script:web-audio
+M	BaseAudioContext	sampleRate	script:web-audio
+M	BaseAudioContext	currentTime	script:web-audio
+M	BaseAudioContext	listener	absent
+M	BaseAudioContext	state	script:web-audio
+M	BaseAudioContext	onstatechange	script:web-audio
+M	BaseAudioContext	createAnalyser	absent
+M	BaseAudioContext	createBiquadFilter	absent
+M	BaseAudioContext	createBuffer	absent
+M	BaseAudioContext	createBufferSource	absent
+M	BaseAudioContext	createChannelMerger	absent
+M	BaseAudioContext	createChannelSplitter	absent
+M	BaseAudioContext	createConstantSource	script:web-audio
+M	BaseAudioContext	createConvolver	absent
+M	BaseAudioContext	createDelay	absent
+M	BaseAudioContext	createDynamicsCompressor	absent
+M	BaseAudioContext	createGain	script:web-audio
+M	BaseAudioContext	createIIRFilter	absent
+M	BaseAudioContext	createOscillator	absent
+M	BaseAudioContext	createPanner	absent
+M	BaseAudioContext	createPeriodicWave	absent
+M	BaseAudioContext	createScriptProcessor	absent
+M	BaseAudioContext	createStereoPanner	absent
+M	BaseAudioContext	createWaveShaper	absent
+M	BaseAudioContext	decodeAudioData	absent
+M	BaseAudioContext	renderQuantumSize	script:web-audio
+M	BaseAudioContext	audioWorklet	absent
+X	OfflineAudioContext	lazy	script:web-audio	wrap
+R	OfflineAudioContext	surface:BaseAudioContext
+M	OfflineAudioContext	oncomplete	absent
+M	OfflineAudioContext	length	script:web-audio
+M	OfflineAudioContext	resume	absent
+M	OfflineAudioContext	startRendering	absent
+M	OfflineAudioContext	suspend	absent
+X	AudioNode	lazy	illegal	wrap
+R	AudioNode	bind:BIND_EVENT_TARGET
+M	AudioNode	context	script:web-audio
+M	AudioNode	numberOfInputs	script:web-audio
+M	AudioNode	numberOfOutputs	script:web-audio
+M	AudioNode	channelCount	script:web-audio
+M	AudioNode	channelCountMode	script:web-audio
+M	AudioNode	channelInterpretation	script:web-audio
+M	AudioNode	connect	script:web-audio
+M	AudioNode	disconnect	script:web-audio
+X	AudioParam	lazy	illegal	wrap
+R	AudioParam	object
+M	AudioParam	value	script:web-audio
+M	AudioParam	automationRate	script:web-audio
+M	AudioParam	defaultValue	script:web-audio
+M	AudioParam	minValue	script:web-audio
+M	AudioParam	maxValue	script:web-audio
+M	AudioParam	cancelAndHoldAtTime	script:web-audio
+M	AudioParam	cancelScheduledValues	script:web-audio
+M	AudioParam	exponentialRampToValueAtTime	script:web-audio
+M	AudioParam	linearRampToValueAtTime	script:web-audio
+M	AudioParam	setTargetAtTime	script:web-audio
+M	AudioParam	setValueAtTime	script:web-audio
+M	AudioParam	setValueCurveAtTime	script:web-audio
+X	AudioDestinationNode	lazy	illegal	wrap
+R	AudioDestinationNode	surface:AudioNode
+M	AudioDestinationNode	maxChannelCount	script:web-audio
+X	AudioScheduledSourceNode	lazy	illegal	wrap
+R	AudioScheduledSourceNode	surface:AudioNode
+M	AudioScheduledSourceNode	onended	absent
+M	AudioScheduledSourceNode	start	absent
+M	AudioScheduledSourceNode	stop	absent
+X	GainNode	lazy	script:web-audio	wrap
+R	GainNode	surface:AudioNode
+M	GainNode	gain	script:web-audio
+X	ConstantSourceNode	lazy	script:web-audio	wrap
+R	ConstantSourceNode	surface:AudioScheduledSourceNode
+M	ConstantSourceNode	offset	script:web-audio

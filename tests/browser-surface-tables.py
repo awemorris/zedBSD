@@ -13,6 +13,8 @@ makes.  The output defines these globals:
                   its interface object, the members of its prototype (without the constructor property) and
                   of its interface object, each as [name, kind, number] (the members the browser leaves out
                   not among them), and whether new is refused
+  SURFACE_HIDDEN  the names shown by an environment variable that does not show them now; SURFACE_LAZY leaves
+                  them out, and the pages check that the global object does not have them
   SURFACE_SVG_TAGS the SVG elements' local names with the name of the interface whose prototype their objects have
 
 zedBSD
@@ -25,6 +27,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIND = os.path.join(ROOT, "userland", "desktop", "libbrowser", "bind")
+
+# The names shown by an environment variable.
+SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["BaseAudioContext", "OfflineAudioContext", "AudioNode", "AudioDestinationNode",
+                                             "AudioParam", "AudioScheduledSourceNode", "GainNode", "ConstantSourceNode"]}
 
 
 def rows(path):
@@ -78,10 +84,16 @@ def main():
 		elif row[0] == "T":
 			svg_tags.append([row[1], row[2]])
 
+	# The names that no environment variable shows now: one is shown when its variable is 1.
+	hidden = []
+	for variable, names in SHOWN_BY_ENVIRONMENT.items():
+		if os.environ.get(variable) != "1":
+			hidden.extend(names)
+
 	# The interfaces made when first used.
 	lazy = []
 	for row in expose:
-		if row[0] == "X" and row[2] == "lazy":
+		if row[0] == "X" and row[2] == "lazy" and row[1] not in hidden:
 			name = row[1]
 			lazy.append({"name": name, "parent": parents[name], "length": lengths[name], "illegal": row[3] == "illegal",
 			             "proto": [m for m in proto.get(name, []) if (name, m[0]) not in absent],
@@ -92,6 +104,7 @@ def main():
 		stream.write("var SURFACE_ORDER = " + json.dumps(order) + ";\n")
 		stream.write("var SURFACE_LAZY = " + json.dumps(lazy) + ";\n")
 		stream.write("var SURFACE_SVG_TAGS = " + json.dumps(svg_tags) + ";\n")
+		stream.write("var SURFACE_HIDDEN = " + json.dumps(hidden) + ";\n")
 	return 0
 
 

@@ -3689,6 +3689,15 @@ int kwl_recording_bar_width(void);
 void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top);
 unsigned kwl_recording_bar_state(void);
 
+/*
+ * The screen recording's mark left of those (recording-bar.c): a red dot and
+ * the file's length, kwl_record_mark_width 0 while it does not show.  A press
+ * on it stops the recording.
+ */
+int kwl_record_mark_width(void);
+void kwl_record_mark_draw(struct kwl_server *server, struct kwl_list *command, unsigned slot, int32_t x, int32_t top, const float *ink);
+int kwl_record_mark_button(struct kwl_server *server, uint32_t button, uint32_t state);
+
 /* Cloud Storage bar icon and status panel state (online-bar.c). */
 void kwl_online_bar_set_program(const char *path);
 int kwl_online_bar_width(struct kwl_server *server);

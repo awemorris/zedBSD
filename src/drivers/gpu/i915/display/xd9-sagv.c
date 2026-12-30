@@ -62,7 +62,7 @@ drv_i915_xd9_sagv_pipes(
 			return;
 		}
 		sagv->stopped = 1;
-		kern_logf("i915: xd9-node: SAGV disabled for %u pipes\n", pipes);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: SAGV disabled for %u pipes\n", pipes);
 	} else if (pipes < 2U && sagv->stopped) {
 		/* One pipe again: the SAGV the node stopped runs again. */
 		error = drv_i915_pcode_write(&gt->sb_lock, &gt->mmio, I915_XD9_PCODE_SAGV_CONTROL, I915_XD9_SAGV_ENABLE);
@@ -76,7 +76,7 @@ drv_i915_xd9_sagv_pipes(
 			return;
 		}
 		sagv->stopped = 0;
-		kern_logf("i915: xd9-node: SAGV enabled again (one pipe)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: xd9-node: SAGV enabled again (one pipe)\n");
 	}
 }
 

@@ -26,6 +26,11 @@ function thrown(fn) {
 }
 var getOwn = Object.getOwnPropertyDescriptor;
 
+// The names shown by an environment variable that does not show them now are not on the global object.
+SURFACE_HIDDEN.forEach(function (name) {
+  check('hidden-' + name, !(name in window) && !window.hasOwnProperty(name) && getOwn(window, name) === undefined, name);
+});
+
 // Whether the names of a window that the observed table has are in the observed order, and the names the table
 // does not have come after them (the indexes of the frames come first, as ECMAScript orders keys).
 function orderProblem(win) {
