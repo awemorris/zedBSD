@@ -177,3 +177,17 @@ t(at('c','c0'), at('c','c1'), at('c','c2'), $('c').offsetWidth); t($('d').offset
   setTimeout(function () { t($('a').scrollTop < 900, $('b').scrollTop < 900); }, 60); }</script>
 = 0 0
 = true true
+@@ popover-attribute-changed
+<div id=a popover>a</div><div id=c popover=manual>c</div><script>
+['a', 'c'].forEach(function (x) { $(x).ontoggle = function (e) { t(x, e.oldState, e.newState); }; $(x).onbeforetoggle = function (e) { t(x, 'before', e.newState); }; });
+$('a').showPopover(); $('a').removeAttribute('popover'); t($('a').matches(':popover-open'));
+$('c').showPopover(); $('c').popover = 'manual'; t($('c').matches(':popover-open')); $('c').popover = 'auto'; t($('c').matches(':popover-open'));</script>
+= a before open
+= a before closed
+= false
+= c before open
+= true
+= c before closed
+= false
+= a closed closed
+= c closed closed

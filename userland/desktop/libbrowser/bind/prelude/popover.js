@@ -8,6 +8,8 @@
   var closePopovers = function (element) { };
   // activateInvoker(button) acts for a clicked button: the command it gives its commandfor element, or the popover it names.
   var activateInvoker = function (button) { };
+  // popoverChanged(element) hides a shown popover whose popover attribute no longer says the kind it was shown as.
+  var popoverChanged = function (element) { };
   // Assigned by dialog.js: carries out a button's command on a dialog (show-modal, close or request-close).
   var dialogCommand = function (dialog, command, source, value) { };
   // The ToggleEvent of a popover's or a dialog's change; a plain Event with the two states when the page has put something else
@@ -65,6 +67,7 @@
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     var CLOSE_OF = new SAFE_WEAK_MAP();   // the close watcher of an auto or hint popover shown
     var PREV_FOCUS = new SAFE_WEAK_MAP(); // what had the focus before an auto or hint popover was shown, which gets it back
+    var SHOWN_KIND = new SAFE_WEAK_MAP(); // the kind a popover was shown as
     var pressedPopover = null;            // what the pointerdown under way was on, for light dismiss
     var TARGET_ELEM = new SAFE_WEAK_MAP(), COMMAND_ELEM = new SAFE_WEAK_MAP();
     var NODE_CONNECTED = UNCURRY(Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get);
@@ -181,6 +184,7 @@
       if (open(element) || !element.isConnected || kind(element) !== type) return;
       focused = native.focused();
       native.setPopover(element, true);
+      WEAK_MAP_SET(SHOWN_KIND, element, type);
       unwatch(element);
       unlist(element);
       first = listed.length === 0;
@@ -197,12 +201,19 @@
     }
     function hideWithSource(element, source) {
       need(element);
-      if (!open(element)) return;
+      if (open(element)) hideAs(element, kind(element), source);
+    }
+    // Hides a shown popover of a kind.
+    function hideAs(element, type, source) {
       // The auto popovers shown after it, and the hints in it, close first.
-      if (kind(element) === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
+      if (type === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
         closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); }, true);
       close(element, source || null, true);
     }
+    popoverChanged = function (element) {
+      var type = WEAK_MAP_GET(SHOWN_KIND, element);
+      if (type !== undefined && open(element) && kind(element) !== type) hideAs(element, type, null);
+    };
     // The element an invoker's attribute (popovertarget, commandfor) names: the one a property set, or the one of that id.
     function associated(invoker, name, map) {
       var ref = WEAK_MAP_GET(map, invoker), id, root;
