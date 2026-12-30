@@ -400,6 +400,9 @@ struct notes_ui {
 	size_t pitch;
 	int drawing;
 
+	/* How the card fits the window's width (0: with its full room). */
+	int tight;
+
 	/* The buttons, as last laid out. */
 	struct notes_button buttons[NOTES_BUTTONS];
 	unsigned button_count;
