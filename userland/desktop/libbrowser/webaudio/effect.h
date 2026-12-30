@@ -7,9 +7,10 @@
 
 /*
  * The nodes of Web Audio that shape what goes through them: the delay, which
- * sounds on after its input stops (delay.c), and the nodes that move
- * channels, the channel splitter, the channel merger and the stereo panner
- * (channel.c).
+ * sounds on after its input stops (delay.c), the nodes that move channels,
+ * the channel splitter, the channel merger and the stereo panner
+ * (channel.c), the biquad filter (biquad.c) and the analyser, which keeps
+ * the latest sound to measure (analyser.c).
  */
 
 #ifndef KEILAND_BROWSER_WEBAUDIO_EFFECT_H
@@ -21,5 +22,50 @@ extern const struct webaudio_kind webaudio_kind_delay;		/* setting: const double
 extern const struct webaudio_kind webaudio_kind_splitter;	/* outputs: 1 to 32 */
 extern const struct webaudio_kind webaudio_kind_merger;		/* inputs: 1 to 32 */
 extern const struct webaudio_kind webaudio_kind_stereo_panner;	/* parameter: pan */
+
+/* The types of a biquad filter, in the order of the specification's list. */
+enum webaudio_filter {
+	WEBAUDIO_LOWPASS,
+	WEBAUDIO_HIGHPASS,
+	WEBAUDIO_BANDPASS,
+	WEBAUDIO_LOWSHELF,
+	WEBAUDIO_HIGHSHELF,
+	WEBAUDIO_PEAKING,
+	WEBAUDIO_NOTCH,
+	WEBAUDIO_ALLPASS
+};
+
+extern const struct webaudio_kind webaudio_kind_biquad;		/* parameters: frequency, detune, Q, gain */
+
+/* Chooses a biquad's type. */
+void webaudio_biquad_set_type(struct webaudio_node *node, enum webaudio_filter type);
+
+/* A biquad's magnitude and phase at each frequency in hertz, by its parameters' values now; NaN outside 0 to half the rate. */
+void webaudio_biquad_response(struct webaudio_node *node, const float *frequency, float *magnitude, float *phase, uint32_t count);
+
+extern const struct webaudio_kind webaudio_kind_analyser;
+
+/*
+ * How an analyser measures: the frames of its transform (a power of two, 32 to
+ * 32768), the decibels of the bytes 0 and 255, and the smoothing of the sizes
+ * over calls (0 to 1).
+ */
+struct webaudio_analysis {
+	uint32_t size;
+	double least;
+	double most;
+	double smoothing;
+};
+
+/* 0, ERANGE for a value out of range, or EINVAL for another kind of node. */
+int webaudio_analyser_set(struct webaudio_node *node, const struct webaudio_analysis *analysis);
+
+/* The latest sound, the oldest first; up to count values are filled, the rest left as they are. */
+void webaudio_analyser_wave(struct webaudio_node *node, float *values, uint32_t count);
+void webaudio_analyser_wave_bytes(struct webaudio_node *node, unsigned char *values, uint32_t count);
+
+/* The spectrum of the latest sound in decibels, or as bytes; 0, ENOMEM or EINVAL. */
+int webaudio_analyser_spectrum(struct webaudio_node *node, float *values, uint32_t count);
+int webaudio_analyser_spectrum_bytes(struct webaudio_node *node, unsigned char *values, uint32_t count);
 
 #endif

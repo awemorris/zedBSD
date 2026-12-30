@@ -11,14 +11,17 @@
  * socket, and the pictures (record-pictures.c) played by counters: the
  * start and its refusals, the count of three and READY in either order, a
  * count given up, what was chosen, the pictures and their times, the owed
- * and resent ones, secrets, the stop and DONE, every way a recording can
- * end and what the person is told; and the probe that says whether the
- * machine can record.  The clock of the time limits is the test's own.
+ * and resent ones, when the picture stands still, the stop and DONE, every
+ * way a recording can end, the reason kept and what the person is told, the
+ * disk's little room; and the probe that says whether the machine can
+ * record.  The clock of the time limits is the test's own.
  */
 
 #include "record.h"
 #include "record-pictures.h"
 #include "compose.h"
+#include "ime.h"
+#include "key-ask.h"
 
 #include "userland/desktop/recorder/record-wire.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -55,10 +58,16 @@ static unsigned failed;
 /* The compositor's clock of the time limits. */
 static uint64_t clock_ms = 100000U;
 
-/* The secrets on the screen. */
+/*
+ * What the screen shows that may be secret: a password field of the focused
+ * window, a system dialog, the rest of a PIN after one, the network's
+ * passphrase field, and the on-screen keyboard.
+ */
 static int secret_field;
-static int secret_admin;
-static int secret_key;
+static int secret_dialog;
+static int secret_drain;
+static int secret_network;
+static int keyboard_shows;
 
 /* What kill was asked, and access answers. */
 static pid_t killed_pid;
@@ -155,6 +164,11 @@ static void check_refusals(void);
 static void check_normal(void);
 static void check_pictures(void);
 static void check_secret(void);
+static void check_reasons(void);
+static void check_disk(void);
+static void check_file_words(void);
+static void send_status(uint64_t disk_free);
+static void end_told(int error, uint32_t flags, const char *path);
 static void check_endings(void);
 static void check_ready_wrong(void);
 static void check_time_limits(void);
@@ -211,6 +225,9 @@ main(void)
 	check_elapsed();
 	check_own_sound();
 	check_slow();
+	check_reasons();
+	check_disk();
+	check_file_words();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -251,8 +268,10 @@ reset(void)
 	server->scanout = NULL;
 	server->scanout_entering = NULL;
 	secret_field = 0;
-	secret_admin = 0;
-	secret_key = 0;
+	secret_dialog = 0;
+	secret_drain = 0;
+	secret_network = 0;
+	keyboard_shows = 0;
 	killed_pid = 0;
 	kills = 0U;
 	recorder_missing = 0;
@@ -641,7 +660,7 @@ check_count(void)
 	clock_ms += 1000U;
 	tick();
 	expect(kwl_record_active(), "three seconds start the pictures");
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/srv/f.mp4");
 	recorder_close();
@@ -659,7 +678,7 @@ check_count(void)
 	recorder_slots_ready(TEST_WIDTH);
 	tick();
 	expect(kwl_record_active(), "READY starts the pictures at once");
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/srv/g.mp4");
 	recorder_close();
@@ -703,14 +722,14 @@ check_count(void)
 	expect(kwl_record_count() == 0U && !kwl_record_active() && recorder_count(RECORD_STOP) == 0U, "the recorder's own end stops the count");
 	recorder_close();
 	tick();
-	expect(!kwl_record_busy() && told == 1U && strcmp(told_body, "The disk is full.") == 0, "and is told");
+	expect(!kwl_record_busy() && told == 1U && strcmp(told_body, "The disk is almost full.") == 0, "and is told: a start without room");
 
 	/* A cancel only counts while there is a count. */
 	reset();
 	start_on();
 	kwl_record_cancel(server, "test");
 	expect(kwl_record_active(), "a running recording is not cancelled");
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(ENODATA, "");
 	recorder_close();
@@ -852,7 +871,7 @@ check_pictures(void)
 	kwl_record_frame_done(server, 2U, 1);
 	expect(drawn_failed == 1, "a failed frame is told");
 
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/srv/two.mp4");
 	recorder_close();
@@ -860,39 +879,87 @@ check_pictures(void)
 	expect(!kwl_record_busy() && strcmp(told_body, "/srv/two.mp4") == 0, "a path outside the home is told whole");
 }
 
-/* A secret on the screen is never taken. */
+/* When the picture stands still, and only then. */
 static void
 check_secret(void)
 {
-	int which;
+	static const struct {
+		unsigned locked;
+		unsigned greeter;
+		int dialog;
+		int drain;
+		int field;
+		int network;
+		int keyboard;
+		int held;
+		const char *what;
+	} cases[] = {
+		{ 1U, 0U, 0, 0, 0, 0, 0, 1, "the lock screen holds" },
+		{ 0U, 1U, 0, 0, 0, 0, 0, 1, "the login screen holds" },
+		{ 0U, 0U, 1, 0, 0, 0, 0, 1, "a password or security key dialog holds" },
+		{ 0U, 0U, 0, 1, 0, 0, 0, 1, "the rest of a PIN holds" },
+		{ 0U, 0U, 0, 0, 1, 0, 1, 1, "a password typed on the on-screen keyboard holds" },
+		{ 0U, 0U, 0, 0, 0, 1, 1, 1, "a passphrase typed on the on-screen keyboard holds" },
+		{ 0U, 0U, 0, 0, 1, 0, 0, 0, "a password typed on a keyboard is taken" },
+		{ 0U, 0U, 0, 0, 0, 1, 0, 0, "a passphrase typed on a keyboard is taken" },
+		{ 0U, 0U, 0, 0, 0, 0, 1, 0, "an ordinary field with the on-screen keyboard is taken" },
+	};
+	unsigned index;
+	unsigned before;
+	int held;
 
 	reset();
 	start_on();
-	for (which = 0; which < 3; which++) {
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
 		(void)usleep(40000);
-		secret_field = which == 0;
-		secret_admin = which == 1;
-		secret_key = which == 2;
+		server->locked = cases[index].locked;
+		server->greeter = cases[index].greeter;
+		secret_dialog = cases[index].dialog;
+		secret_drain = cases[index].drain;
+		secret_field = cases[index].field;
+		secret_network = cases[index].network;
+		keyboard_shows = cases[index].keyboard;
+		held = kwl_record_holds(server);
+		expect(held == cases[index].held, cases[index].what);
+		before = draws;
 		kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+		expect((draws == before) == (cases[index].held != 0), cases[index].what);
 		damaged = 0U;
 		tick();
-		expect(draws == 0U && damaged == 0U, "no picture and no frame asked for while a secret shows");
+		if (cases[index].held)
+			expect(damaged == 0U, "no frame is asked for while the picture stands still");
 	}
-	secret_key = 0;
-	tick();
-	expect(damaged == 1U, "after the secret the change is asked for");
+	server->locked = 0U;
+	server->greeter = 0U;
+	secret_dialog = 0;
+	secret_drain = 0;
+	secret_field = 0;
+	secret_network = 0;
+	keyboard_shows = 0;
 
-	/* The picture before goes on while it shows. */
+	/* The change owed while it stood is asked for afterwards, as a whole frame. */
+	(void)usleep(40000);
+	secret_field = 1;
+	keyboard_shows = 1;
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	secret_field = 0;
+	keyboard_shows = 0;
+	damaged = 0U;
+	tick();
+	expect(damaged == 1U, "afterwards the change is asked for");
+
+	/* The picture before goes on while it stands. */
 	send_slot[0] = 0U;
 	send_time[0] = 6000000000000LL;
 	sends_waiting = 1U;
 	secret_field = 1;
+	keyboard_shows = 1;
 	tick();
 	clock_ms += 1000U;
 	tick();
-	expect(resends == 1U, "the last picture is sent again under a secret");
+	expect(resends == 1U, "the last picture is sent again while it stands");
 
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/srv/three.mp4");
 	recorder_close();
@@ -1033,7 +1100,7 @@ check_endings(void)
 	/* Nothing recorded. */
 	reset();
 	start_on();
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(ENODATA, "");
 	recorder_close();
@@ -1112,7 +1179,7 @@ check_time_limits(void)
 	/* DONE never comes. */
 	reset();
 	start_on();
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	clock_ms += 59999U;
 	tick();
@@ -1127,7 +1194,7 @@ check_time_limits(void)
 	reset();
 	(void)begin(0U, 0U, 0U);
 	spawn_deliver(0);
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	expect(recorder_count(RECORD_START) == 1U && recorder_count(RECORD_STOP) == 1U, "a stop while starting sends STOP after START");
 	recorder_slots_ready(TEST_WIDTH);
@@ -1153,7 +1220,7 @@ check_outside(void)
 	recorder_done(0, "/srv/four.mp4");
 	recorder_close();
 	tick();
-	expect(strcmp(told_title, "Recording saved") == 0, "and saves");
+	expect(strcmp(told_title, "Recording saved") == 0 && strcmp(told_body, "/srv/four.mp4\nThe display changed.") == 0, "and saves, saying why");
 
 	/* It turns. */
 	reset();
@@ -1184,7 +1251,8 @@ check_outside(void)
 	recorder_done(0, "/srv/seven.mp4");
 	recorder_close();
 	tick();
-	expect(!kwl_record_busy() && strcmp(told_title, "Recording saved") == 0, "and saves");
+	expect(!kwl_record_busy() && strcmp(told_title, "Recording saved") == 0 &&
+	    strcmp(told_body, "/srv/seven.mp4\nThe graphics device was reset.") == 0, "and saves, saying why");
 
 	/* The session ends: STOP, the socket closed, nothing waited for. */
 	reset();
@@ -1253,7 +1321,7 @@ check_faults(void)
 	/* DONE said the file is kept, then the recorder stalls: told as DONE said. */
 	reset();
 	start_on();
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/srv/kept.mp4");
 	tick();
@@ -1267,7 +1335,7 @@ check_faults(void)
 	/* A protocol error after DONE: the DONE is not trusted. */
 	reset();
 	start_on();
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/srv/doubtful.mp4");
 	tick();
@@ -1365,9 +1433,11 @@ check_last_pictures(void)
 	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	secret_field = 1;
+	keyboard_shows = 1;
 	kwl_record_toggle(server, "test");
-	expect(!kwl_record_active(), "a secret is not waited past");
+	expect(!kwl_record_active(), "a picture that stands still is not waited for");
 	secret_field = 0;
+	keyboard_shows = 0;
 	tick();
 	recorder_done(0, "/srv/e.mp4");
 	recorder_close();
@@ -1415,7 +1485,7 @@ check_waiting(void)
 	clock_ms += 3000U;
 	tick();
 	expect(kwl_record_active() && kwl_record_wants_frames(), "recording wants the frames composed");
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	expect(!kwl_record_wants_frames(), "not after the stop");
 	tick();
 	recorder_done(ENODATA, "");
@@ -1447,7 +1517,7 @@ check_waiting(void)
 
 	/* So does a stop; the session's end too, and a lost GPU leaves it waiting. */
 	(void)begin(0U, 0U, 0U);
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	expect(!kwl_record_busy() && told == 0U, "a stop cancels the wait");
 	(void)begin(0U, 0U, 0U);
 	kwl_record_gpu_gone(server);
@@ -1664,7 +1734,7 @@ check_elapsed(void)
 	expect(kwl_record_elapsed(clock_ms, &milliseconds, &saving) && milliseconds == 134000U && !saving, "134 s from the first picture");
 
 	/* It stops at the stop. */
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	clock_ms += 5000U;
 	expect(kwl_record_elapsed(clock_ms, &milliseconds, &saving) && milliseconds == 134000U && saving, "held while saved");
@@ -1704,7 +1774,7 @@ check_own_sound(void)
 	tick();
 	clock_ms += 3000U;
 	tick();
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	expect(kwl_record_own_monitors(clock_ms, &until) == 1U, "counted while saved");
 	recorder_done(0, "/home/someone/Videos/e.mp4");
@@ -1819,11 +1889,231 @@ check_slow(void)
 	for (index = 0U; index < 7U; index++)
 		slow_second();
 	expect(told == 1U, "once a recording");
-	kwl_record_stop(server, "test");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
 	tick();
 	recorder_done(0, "/home/someone/Videos/f.mp4");
 	recorder_close();
 	tick();
+}
+
+/* The recorder says how much of the disk is free. */
+static void
+send_status(
+	uint64_t disk_free)
+{
+	struct record_status status;
+
+	memset(&status, 0, sizeof(status));
+	record_header_set(&status.header, RECORD_STATUS, sizeof(status));
+	status.disk_free = disk_free;
+	recorder_send(&status, -1);
+}
+
+/* The recorder's DONE and its end, after a running recording stopped. */
+static void
+end_told(
+	int error,
+	uint32_t flags,
+	const char *path)
+{
+	tick();
+	done_with(error, flags, 2000000, path);
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy(), "the recording is over");
+}
+
+/* Why a recording stopped, the first reason kept, and what is told of each. */
+static void
+check_reasons(void)
+{
+	static const struct {
+		enum kwl_record_end first;
+		enum kwl_record_end second;
+		const char *body;
+	} cases[] = {
+		{ KWL_RECORD_LOCKED, KWL_RECORD_LOCKED, "~/Videos/r.mp4\nThe screen was locked." },
+		{ KWL_RECORD_SLEEP, KWL_RECORD_LOCKED, "~/Videos/r.mp4\nThe computer went to sleep." },
+		{ KWL_RECORD_LOCKED, KWL_RECORD_SLEEP, "~/Videos/r.mp4\nThe screen was locked." },
+		{ KWL_RECORD_DISPLAY, KWL_RECORD_GPU, "~/Videos/r.mp4\nThe display changed." },
+		{ KWL_RECORD_GPU, KWL_RECORD_DISPLAY, "~/Videos/r.mp4\nThe graphics device was reset." },
+		{ KWL_RECORD_DISK, KWL_RECORD_LOCKED, "~/Videos/r.mp4\nThe disk is almost full." },
+		{ KWL_RECORD_BY_USER, KWL_RECORD_LOCKED, "~/Videos/r.mp4" },
+	};
+	unsigned index;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		reset();
+		start_on();
+		kwl_record_stop(server, cases[index].first);
+		kwl_record_stop(server, cases[index].second);
+		end_told(0, 0U, "/home/someone/Videos/r.mp4");
+		expect(told == 1U && strcmp(told_title, "Recording saved") == 0 && strcmp(told_body, cases[index].body) == 0, "the first reason is told");
+		expect(strstr(told_command, "videoplayer") != NULL, "and it plays");
+	}
+
+	/* The reason stands before the sound that is missing. */
+	reset();
+	start_on();
+	kwl_record_stop(server, KWL_RECORD_LOCKED);
+	end_told(0, RECORD_DONE_MICROPHONE_PARTIAL, "/home/someone/Videos/r.mp4");
+	expect(strcmp(told_body, "~/Videos/r.mp4\nThe screen was locked.\nThe microphone is missing or incomplete.") == 0, "file, reason, sound");
+
+	/* The person's stop, waiting for its last picture, came first. */
+	reset();
+	start_on();
+	waiting_answer = 1U;
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	kwl_record_toggle(server, "test");
+	kwl_record_stop(server, KWL_RECORD_LOCKED);
+	waiting_answer = 0U;
+	end_told(0, 0U, "/home/someone/Videos/r.mp4");
+	expect(strcmp(told_body, "~/Videos/r.mp4") == 0, "the person's stop is not the lock's");
+
+	/* The lock or a sleep during the count gives it up without a word. */
+	for (index = 0U; index < 2U; index++) {
+		reset();
+		(void)begin(0U, 0U, 0U);
+		spawn_deliver(0);
+		tick();
+		kwl_record_stop(server, index == 0U ? KWL_RECORD_LOCKED : KWL_RECORD_SLEEP);
+		tick();
+		expect(recorder_count(RECORD_STOP) == 1U && kwl_record_count() == 0U, "the count goes");
+		recorder_done(ENODATA, "");
+		recorder_close();
+		tick();
+		expect(!kwl_record_busy() && told == 0U, "and nothing is said");
+	}
+
+	/* A display that changes during the count is said. */
+	reset();
+	(void)begin(0U, 0U, 0U);
+	spawn_deliver(0);
+	tick();
+	kwl_record_output_changed(server);
+	tick();
+	recorder_done(ENODATA, "");
+	recorder_close();
+	tick();
+	expect(told == 1U && strcmp(told_title, "Recording not saved") == 0 && strcmp(told_body, "The display changed.") == 0, "why nothing was saved");
+
+	/* A conversion that failed leaves a file cut short. */
+	reset();
+	start_on();
+	error_answer = EIO;
+	tick();
+	expect(!kwl_record_active(), "the conversion stops it");
+	end_told(0, 0U, "/home/someone/Videos/r.mp4");
+	expect(strcmp(told_title, "The recording stopped") == 0 && strcmp(told_body, "~/Videos/r.mp4\nThe first 00:02 was saved.") == 0, "a failed conversion is told");
+
+	/* A conversion that failed for a lost device is told as the device's. */
+	reset();
+	start_on();
+	error_answer = EIO;
+	tick();
+	kwl_record_gpu_gone(server);
+	end_told(0, 0U, "/home/someone/Videos/r.mp4");
+	expect(strcmp(told_title, "Recording saved") == 0 && strcmp(told_body, "~/Videos/r.mp4\nThe graphics device was reset.") == 0, "the lost device is the reason");
+
+	/* A sleep gives a recording being saved its whole time again. */
+	reset();
+	start_on();
+	kwl_record_stop(server, KWL_RECORD_SLEEP);
+	tick();
+	clock_ms += 59999U;
+	kwl_record_woke(server);
+	clock_ms += 59999U;
+	tick();
+	expect(kwl_record_busy() && kills == 0U, "after a wake DONE is waited for again");
+	clock_ms += 1U;
+	tick();
+	expect(!kwl_record_busy() && kills == 1U, "but not for ever");
+	(void)kwl_record_child_ended(server, last_pid, 9);
+}
+
+/* The disk's little room: a warning once below 1 GB, the stop below 300 MB, and a start without it. */
+static void
+check_disk(void)
+{
+	reset();
+	start_on();
+	send_status(UINT64_MAX);
+	send_status(1000000000ULL);
+	tick();
+	expect(told == 0U && kwl_record_active(), "1 GB and an unknown room say nothing");
+	send_status(999999999ULL);
+	tick();
+	expect(told == 1U && strcmp(told_title, "The disk is almost full") == 0 &&
+	    strcmp(told_body, "The recording stops when 300 MB are left.") == 0 && kwl_record_notice(told_id) && kwl_record_active(),
+	    "below 1 GB it warns and goes on");
+	send_status(300000000ULL);
+	tick();
+	expect(told == 1U && kwl_record_active(), "once, and 300 MB still goes on");
+	send_status(299999999ULL);
+	tick();
+	expect(!kwl_record_active() && recorder_count(RECORD_STOP) == 1U, "below 300 MB it stops");
+	end_told(0, 0U, "/home/someone/Videos/s.mp4");
+	expect(told == 2U && strcmp(told_title, "Recording saved") == 0 && strcmp(told_body, "~/Videos/s.mp4\nThe disk is almost full.") == 0, "and says why");
+
+	/* The next recording warns again. */
+	reset();
+	start_on();
+	send_status(500000000ULL);
+	tick();
+	expect(told == 1U, "a new recording warns again");
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
+	end_told(0, 0U, "/home/someone/Videos/t.mp4");
+
+	/* No room at the start: the recorder says so before READY. */
+	reset();
+	(void)begin(0U, 0U, 0U);
+	spawn_deliver(0);
+	tick();
+	recorder_done(ENOSPC, "");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy() && told == 1U && strcmp(told_title, "Recording not saved") == 0 &&
+	    strcmp(told_body, "The disk is almost full.") == 0, "a start without room");
+
+	/* Full later, with nothing kept. */
+	reset();
+	start_on();
+	recorder_done(ENOSPC, "");
+	recorder_close();
+	tick();
+	expect(strcmp(told_body, "The disk is full.") == 0, "a disk that fills up");
+}
+
+/* A file that cannot be written further, or moved or removed while it was written. */
+static void
+check_file_words(void)
+{
+	reset();
+	start_on();
+	end_told(EFBIG, 0U, "/home/someone/Videos/u.mp4");
+	expect(strcmp(told_title, "The recording stopped") == 0 &&
+	    strcmp(told_body, "The file reached the largest size this disk allows.\nThe first 00:02 was saved.") == 0, "the largest file");
+
+	reset();
+	start_on();
+	kwl_record_stop(server, KWL_RECORD_LOCKED);
+	end_told(0, RECORD_DONE_MOVED, "");
+	expect(strcmp(told_title, "Recording saved") == 0 &&
+	    strcmp(told_body, "The file was moved or renamed while it was recorded.") == 0 && told_command[0] == '\0', "a moved file");
+
+	reset();
+	start_on();
+	end_told(EIO, RECORD_DONE_MOVED, "");
+	expect(strcmp(told_title, "The recording stopped") == 0 &&
+	    strstr(told_body, "\nThe file was moved or renamed while it was recorded.") != NULL && told_command[0] == '\0', "a moved file cut short");
+
+	reset();
+	start_on();
+	kwl_record_stop(server, KWL_RECORD_BY_USER);
+	end_told(0, RECORD_DONE_DELETED, "");
+	expect(strcmp(told_title, "Recording not saved") == 0 &&
+	    strcmp(told_body, "The file was deleted while it was recorded.") == 0 && told_command[0] == '\0', "a removed file");
 }
 
 /* The pictures, played by counters. */
@@ -2166,7 +2456,7 @@ kwl_damage_rect(
 }
 
 int
-kwl_input_secret(
+kwl_text_input_secret(
 	struct kwl_server *desktop)
 {
 	(void)desktop;
@@ -2174,15 +2464,29 @@ kwl_input_secret(
 }
 
 int
-kwl_admin_ask_showing(void)
+kwl_system_dialog_showing(void)
 {
-	return secret_admin;
+	return secret_dialog;
 }
 
 int
-kwl_key_ask_showing(void)
+kwl_key_view_draining(
+	struct kwl_server *desktop)
 {
-	return secret_key;
+	(void)desktop;
+	return secret_drain;
+}
+
+int
+kwl_network_secret(void)
+{
+	return secret_network;
+}
+
+int
+kwl_keyboard_showing(void)
+{
+	return keyboard_shows;
 }
 
 const char *

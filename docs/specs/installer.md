@@ -177,8 +177,8 @@ Rules the screens apply (the helper checks them again, section 4.3):
   reload the table. After any write the screens show the table read back, and
   earlier Root, Swap and Confirm choices are cleared.
 - **Root size.** At least 1.1 times the unpacked size of the chosen units,
-  plus the swap file, plus 1 GiB, plus 512 MiB when the default packages are
-  installed, and enough inodes for 1.2 times the units' file count, as
+  plus 1 GiB, plus 512 MiB when the default packages are installed, and enough
+  inodes for 1.2 times the units' file count, as
   `mkfs -t ufs --profile=native --check-size` reports. The 512 MiB is a fixed
   allowance, because the package index carries no installed size: Chromium is
   about 420 MiB installed, which the allowance covers with a margin. The
@@ -234,7 +234,7 @@ newest first, then `end` (DATE is ISO 8601 or `-`). `download TAG` reports
 `STEP N 3 NAME` (`release`, `download`, `check`), `BYTES DONE TOTAL`, then
 `DONE` or `FAIL STEP ERRNO TEXT` (`EBADMSG`: the file does not match the
 release's SHA-256). A failed or stopped download leaves nothing behind. A
-session started before a download can edit partitions but cannot install.
+session started before a download cannot install.
 
 `probe` reads and changes nothing. It prints TAB-separated records ended by
 `end`; an empty field is `-`, and TABs and control characters in names and
@@ -252,8 +252,13 @@ end
 `firmware` is `uefi` when `kern.boot.firmware_partition` names a partition
 ([kernel boot parameters](kernel-boot-parameters.md#10-retained-boot-source-identity)).
 KIND is `nvme`, `removable` or `fixed`; LIVE is 1 for a disk the running
-system uses; TABLE is `gpt`, `mbr` or `none`; DIGEST is the SHA-256 of the
-table as read, which later write requests quote back. For each FAT, CFG and
+system uses; TABLE is `gpt`, `mbr`, `damaged` or `none`; DIGEST is the SHA-256
+of the table as read, which later write requests quote back. `damaged` is a
+disk that has a protective MBR record or a GPT header's signature (in the
+second or the last sector) but whose table cannot be read, as when the two
+copies disagree after a write cut short; its DIGEST is zero, as for `none`, and
+an installation into its free space is refused (`the partition table is
+damaged`). For each FAT, CFG and
 the loader fields are `yes`, `no` or `unknown`; the FAT is mounted read-only
 under `/run/installer-helper/probe` to look, and one that cannot be mounted
 is `unknown`.
@@ -267,9 +272,6 @@ A request is at most 16384 bytes.
 ```text
 probe
 cancel
-edit delete DISK part TUPLE
-edit create DISK new START COUNT
-edit create-with-esp DISK esp START COUNT new START COUNT
 install DISK LAYOUT units N NAME... user FIELD fullname FIELD
         password FIELD root-password FIELD autologin yes|no hostname FIELD
         [packages yes|no]
@@ -277,8 +279,12 @@ install DISK LAYOUT units N NAME... user FIELD fullname FIELD
 
 - DISK is `disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST`, the disk as
   the screen showed it.
-- LAYOUT is `whole ESP-BYTES SWAP-BYTES` (no swap partition when SWAP-BYTES is
-  0) or `chosen esp TUPLE root TUPLE swap TUPLE|none`.
+- LAYOUT is `whole ESP-BYTES SWAP-BYTES` (the whole disk) or `free START COUNT
+  ESP-BYTES SWAP-BYTES delete N TUPLE{N}`. With `free`, the ESP, the swap
+  partition and the root are made, in that order, in the COUNT sectors from
+  START, and the N partitions of the TUPLEs, at most 16, are deleted in the
+  same table write; every other partition stays. The sizes are whole MiB, the
+  ESP is at least 512 MiB and SWAP-BYTES is never 0.
 - TUPLE is `REGISTRATION:START:SECTORS:PARTUUID`. A slot number or device
   name is never enough, because a delete and an add can reuse them for another
   range.
@@ -287,11 +293,11 @@ install DISK LAYOUT units N NAME... user FIELD fullname FIELD
 - FIELD, any text a person typed, is `LENGTH:BYTES`: a decimal byte count, a
   colon, then exactly that many bytes.
 
-The first writing request binds the session to its disk; a request about
+The first installation request binds the session to its disk; a request about
 another disk is refused. Answers, one per line: `STEP N TOTAL NAME`, `BYTES
 DONE TOTAL`, `UNIT NAME`, `STATE TEXT` (what the disk holds now, such as
-`table written`, `formatted`, `reload-failed`, `swap file`), `DONE`, and `FAIL
-STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
+`table written`, `formatted`, `table written, reload-failed` or `swap
+partition`), `DONE`, and `FAIL STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
 between files of a unit; a table write or a format is never left half done.
 
 Before writing, every request is checked again against the disk as it is now:
@@ -311,18 +317,26 @@ confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
 `FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
 are built from the identity just read, not from a child's output.
 
+The device zeroed is the one opened: its `BLKGETINFO` record is compared with
+the partition looked at, and it is reserved (`BLKRESERVE`) before the first
+byte is written, a few tries while another program has it open.
+
+When `diskpart` fails and the disk's table is not the one it was run on, the
+helper does not run it again and does not report the disk as stale: the answer
+is `EIO` with `the partition table may have been partly written`.
+
 ### 4.4 Install steps
 
 | # | Step | Work |
 | --- | --- | --- |
 | 1 | `check` | check the plan against the disk |
 | 2 | `claim` | unmount the disk's partitions |
-| 3 | `table` | whole disk: `diskpart init` with a new random disk GUID and PARTUUIDs. Chosen layout: `diskpart batch` sets the root's and swap's type, name and a new PARTUUID, and clears their attributes |
-| 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` a new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
+| 3 | `table` | whole disk: `diskpart init` with a new random disk GUID and PARTUUIDs. Free space: one `diskpart batch` that deletes the named partitions and adds the ESP, the swap partition and the root; the table is read back and has to be the planned one |
+| 4 | `format` | zero each new partition's first and last MiB; `mkfs -t fat32` the new ESP, `mkfs -t ufs --profile=native` the root, `mkswap` the swap partition and read its header back |
 | 5 | `mount` | mount the root on `/run/installer-helper/target`, `nosuid`, `nodev` |
 | 6 | `unpack` | each unit in dependency order, its SHA-256 checked on the descriptor it is read from; files created component by component without following symbolic links; then the kernel and logo into `/boot`, checked against the index |
 | 7 | `packages` | the default packages (2.5): `/sbin/sysinst -r /run/installer-helper/target install NAME...`, run by the helper with only a search path in its environment, its output kept in the log, then the downloaded files in the new root's `/var/pkg/cache` removed (2.5); nothing to do when there are none or the person switched them off |
-| 8 | `settings` | accounts, hostname, swap file, sshd, records |
+| 8 | `settings` | accounts, hostname, sshd, records |
 | 9 | `sync` | unmount and synchronize the root |
 | 10 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
 | 11 | `finish` | unmount the ESP; write the boot entry (section 6) |
@@ -347,13 +361,6 @@ The `settings` step:
   hash of the image;
 - writes `/etc/keiland/autologin` (the name, or empty) and sets `hostname` in
   `/etc/rc.conf`;
-- without a swap partition, writes a zero-filled `/swapfile` of
-  min(memory, 2 GiB - 4 KiB), formats it with `mkswap`, and tries `swapon` (three
-  times at most while it is refused) and `swapoff` on it with a 30-second limit.
-  When the kernel accepts it,
-  `/etc/fstab` gets `/swapfile none swap sw 0 0`; otherwise the file is removed
-  and the system has no swap (`STATE swap none`). If `swapoff` fails, the
-  installation stops, because the running system is using the target;
 - with OpenSSH, makes every non-comment `PermitRootLogin` line of
   `sshd_config` read `PermitRootLogin no`;
 - records the units and versions in `/var/db/installer/units` and each unit's
@@ -378,14 +385,13 @@ Settings of the running system are not copied to the target.
 The names differ from the ordinary image's, and the configuration selects by
 PARTUUID, so neither makes the other's selection ambiguous.
 
-The loader is written to `\EFI\BOOT\BOOTX64.EFI`, or to
-`\EFI\ZEDBSD\BOOTX64.EFI` when the former exists (an existing loader is never
-overwritten). The ESP's root holds `zedbsd.cfg`:
+The loader is written to `\EFI\BOOT\BOOTX64.EFI` of the ESP the installation
+made. The ESP's root holds `zedbsd.cfg`:
 
 ```text
 kernel=rootpart:/boot/vmunix
 rootpart=PARTUUID=ROOT
-swap0=PARTUUID=SWAP          (only with a swap partition)
+swap0=PARTUUID=SWAP
 login=graphical              (only when the desktop is installed)
 ```
 

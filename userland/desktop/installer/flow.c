@@ -9,10 +9,10 @@
  * The wizard's flow: which screen follows which, what each screen needs
  * before Next is offered (and the one line that says why not), the
  * dialogs that confirm what cannot be undone, and the requests to the
- * helper with what their answers change.  S4's changes are written when
- * their buttons are pressed; everything else is written after S8, by one
- * install request.  The helper's lines arrive here (inst_flow_line) with
- * the request they answer.
+ * helper with what their answers change.  S4 only marks partitions for
+ * deletion and chooses a free space: nothing is written before S8, whose
+ * one install request writes it all.  The helper's lines arrive here
+ * (inst_flow_line) with the request they answer.
  */
 
 #include "installer.h"
@@ -37,8 +37,8 @@
 
 /* The words of the screens, for the log and the tests. */
 static const char *const flow_screen_words[INST_SCREENS] = {
-	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-edit", "s5-root", "s6-swap", "s7-items", "s7a-user",
-	"s8-confirm", "s9-progress", "s10-failed", "s11-done"
+	"s1-welcome", "s1a-release", "s2-disk", "s3-handling", "s4-free", "s7-items", "s7a-user", "s8-confirm", "s9-progress",
+	"s10-failed", "s11-done"
 };
 
 static void flow_probe(struct inst_app *app);
@@ -50,19 +50,23 @@ static void flow_download_ended(struct inst_app *app);
 static const char *flow_download_reason(int error);
 static void flow_probe_line(struct inst_app *app, char *line);
 static void flow_probe_read(struct inst_app *app);
-static void flow_edit_line(struct inst_app *app, char *line);
 static void flow_install_line(struct inst_app *app, char *line);
 static void flow_failed(struct inst_app *app, const char *step, int error, const char *text);
 static const struct inst_disk *flow_disk(const struct inst_app *app);
-static uint64_t flow_root_bytes(const struct inst_app *app);
+static uint64_t flow_root_bytes(struct inst_app *app);
 static int flow_disk_text(const struct inst_app *app, const struct inst_disk *disk, char *text, size_t size);
 static void flow_tuple_text(const struct inst_tuple *tuple, char *text, size_t size);
 static int flow_field(char *text, size_t size, size_t *used, const char *word, const char *value);
 static int flow_append(char *text, size_t size, size_t *used, const char *format, ...);
-static void flow_send_edit(struct inst_app *app, const char *request, const char *what);
 static void flow_install(struct inst_app *app);
+static int flow_free_layout(struct inst_app *app, const struct inst_disk *disk, char *request, size_t *used);
 static void flow_record_write(struct inst_app *app, const char *what);
+static void flow_record_free(struct inst_app *app);
+static void flow_room_default(struct inst_app *app);
+static int flow_largest_room(const struct inst_app *app, const struct inst_disk *disk, uint64_t least, struct inst_room *room);
+static void flow_size_set(struct inst_app *app, uint64_t bytes);
 static void flow_forget_choices(struct inst_app *app);
+static void flow_forget_gone(struct inst_app *app, const struct inst_disk *disk);
 static void flow_forget_passwords(struct inst_app *app);
 static int flow_name_valid(const char *name);
 static int flow_text_valid(const char *text, size_t most, int colon);
@@ -70,14 +74,10 @@ static int flow_hostname_valid(const char *name);
 static int flow_system_user(const struct inst_app *app, const char *name);
 
 /*
- * The edit's write being answered, described for S10's list (the
- * request's own words).  It is set when a write is sent and kept until
- * the write's answer ends; one write is in flight at a time.
+ * The reason that names the smallest size of a free space: inst_free_size
+ * writes it, and it holds until the next call.
  */
-static char flow_pending_write[INST_MESSAGE_MAX];
-
-/* Whether the write being answered changed the table already (its STATE table line came). */
-static int flow_pending_wrote;
+static char flow_least_reason[INST_MESSAGE_MAX];
 
 /*
  * Starts the wizard: the system's name, the fields' first values and the
@@ -122,9 +122,6 @@ inst_flow_line(
 	case INST_JOB_PROBE:
 		flow_probe_line(app, line);
 		break;
-	case INST_JOB_EDIT:
-		flow_edit_line(app, line);
-		break;
 	case INST_JOB_INSTALL:
 		flow_install_line(app, line);
 		break;
@@ -144,8 +141,8 @@ inst_flow_line(
 
 /*
  * Takes the end of a request (status 0 when it ended by its own line,
- * else the helper's end): a probe that never ended failed, an edit asks
- * for the disks again, an installation that never ended failed.
+ * else the helper's end): a probe that never ended failed, and an
+ * installation that never ended failed.
  */
 void
 inst_flow_ended(
@@ -188,16 +185,6 @@ inst_flow_ended(
 		return;
 	}
 
-	/* An edit: what it wrote is listed, and the disk is read again. */
-	if (job == INST_JOB_EDIT) {
-		if (flow_pending_wrote || status != 0)
-			flow_record_write(app, flow_pending_write);
-		flow_pending_write[0] = '\0';
-		flow_pending_wrote = 0;
-		flow_probe(app);
-		return;
-	}
-
 	/* An installation the helper left without an answer. */
 	if (job == INST_JOB_INSTALL && app->screen == INST_S9)
 		flow_failed(app, "helper", EIO, kl_tr("The installer's helper ended."));
@@ -212,12 +199,13 @@ inst_next_refusal(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *part;
 	const char *reason;
 	uint64_t needed;
 	uint64_t bytes;
+	unsigned removed;
 	int refused;
 	int firmware;
+	int sized;
 
 	/* The helper's answer comes first. */
 	disk = flow_disk(app);
@@ -256,48 +244,19 @@ inst_next_refusal(
 			return kl_tr("The disk is gone.");
 		if (app->whole < 0)
 			return kl_tr("Choose how to use the disk.");
-		if (app->whole == 0) {
-			reason = inst_chosen_refusal(app, disk);
-			if (reason != NULL)
-				return kl_tr(reason);
-		}
 
-		/* The way of using the disk can go on. */
+		/* The way chosen must be open on this disk. */
+		if (app->whole == 1)
+			reason = inst_whole_refusal(app, disk);
+		else
+			reason = inst_free_refusal(app, disk);
+		if (reason != NULL)
+			return kl_tr(reason);
 		return NULL;
 	case INST_S4:
-		refused = inst_helper_busy(app);
-		if (refused)
-			return kl_tr("Writing to the disk...");
-		if (app->reload_failed)
-			return kl_tr("The new partitions can be used only after a restart.");
-		if (disk == NULL)
-			return kl_tr("The disk is gone.");
-		part = inst_disk_esp(app, disk);
-		if (part == NULL)
-			return kl_tr("The disk needs an EFI system partition: create a partition and one is made.");
-		return NULL;
-	case INST_S5:
-		if (!app->has_root || disk == NULL)
-			return kl_tr("Choose the partition for the system.");
-		part = inst_part_find(&app->probe, &app->root);
-		if (part == NULL)
-			return kl_tr("Choose the partition for the system.");
-		needed = inst_root_needed(app, 1);
-		bytes = inst_part_bytes(disk, part);
-		if (bytes < needed)
-			return kl_tr("The partition is too small for the system.");
-		return NULL;
-	case INST_S6:
-		if (app->has_swap && disk != NULL) {
-			part = inst_part_find(&app->probe, &app->swap);
-			if (part == NULL)
-				return kl_tr("Choose a swap partition, or none.");
-			bytes = inst_part_bytes(disk, part);
-			if (bytes < INST_SWAP_MIN_BYTES)
-				return kl_tr("A swap partition must be 64 MiB or larger.");
-		}
-
-		/* The swap partition is fine, or none is asked for. */
+		sized = inst_free_size(app, &bytes, &reason);
+		if (!sized)
+			return reason;
 		return NULL;
 	case INST_S7:
 		needed = inst_root_needed(app, 0);
@@ -316,6 +275,16 @@ inst_next_refusal(
 	case INST_S8:
 		if (app->whole == 1 && !app->erase_agreed)
 			return kl_tr("Agree that everything on the disk is erased.");
+
+		/* A free space: its size still holds, and each partition deleted was agreed. */
+		if (app->whole == 0) {
+			sized = inst_free_size(app, &bytes, &reason);
+			if (!sized)
+				return reason;
+			removed = inst_removed_on(app, disk);
+			if (removed > 0U && !app->erase_agreed)
+				return kl_tr("Agree that the partitions listed are deleted.");
+		}
 		refused = inst_helper_busy(app);
 		if (refused)
 			return kl_tr("Waiting for the installer's helper...");
@@ -371,28 +340,11 @@ inst_next(
 			break;
 		}
 
-		/* The partitions are edited on S4, with a notice the first time. */
+		/* S4 opens with a free space chosen, when one is large enough. */
 		inst_show(app, INST_S4);
-		if (!app->edit_notice_shown) {
-			app->edit_notice_shown = 1;
-			app->dialog = INST_DIALOG_EDIT_NOTICE;
-		}
-
+		flow_room_default(app);
 		break;
 	case INST_S4:
-		inst_show(app, INST_S5);
-		break;
-	case INST_S5:
-		inst_show(app, INST_S6);
-		break;
-	case INST_S6:
-		/* No swap partition is confirmed (a swap file is made instead). */
-		if (!app->has_swap && !app->swap_none) {
-			app->dialog = INST_DIALOG_NO_SWAP;
-			break;
-		}
-
-		/* The swap is settled: goes on to the packages. */
 		inst_show(app, INST_S7);
 		break;
 	case INST_S7:
@@ -433,17 +385,11 @@ inst_back(
 	case INST_S4:
 		inst_show(app, INST_S3);
 		break;
-	case INST_S5:
-		inst_show(app, INST_S4);
-		break;
-	case INST_S6:
-		inst_show(app, INST_S5);
-		break;
 	case INST_S7:
 		if (app->whole == 1)
 			inst_show(app, INST_S3);
 		else
-			inst_show(app, INST_S6);
+			inst_show(app, INST_S4);
 		break;
 	case INST_S7A:
 		inst_show(app, INST_S7);
@@ -502,14 +448,13 @@ inst_dialog_answer(
 {
 	enum inst_dialog dialog;
 	int item;
-	int same;
 
 	/* The dialog goes either way. */
 	dialog = app->dialog;
 	app->dialog = INST_DIALOG_NONE;
 	app->dirty = 1;
 	inst_log("DIALOG answer=%d dialog=%d", answer, (int)dialog);
-	if (answer != 0 && dialog != INST_DIALOG_EDIT_NOTICE)
+	if (answer != 0)
 		return;
 
 	/* What the main button does. */
@@ -521,23 +466,7 @@ inst_dialog_answer(
 		inst_show(app, INST_S10);
 		break;
 	case INST_DIALOG_DELETE:
-		inst_edit_delete(app);
-		break;
-	case INST_DIALOG_ERASE_ROOT:
-		app->root = app->pending;
-		app->has_root = 1;
-		same = inst_tuple_same(&app->swap, &app->root);
-		if (app->has_swap && same)
-			app->has_swap = 0;
-		break;
-	case INST_DIALOG_ERASE_SWAP:
-		app->swap = app->pending;
-		app->has_swap = 1;
-		app->swap_none = 0;
-		break;
-	case INST_DIALOG_NO_SWAP:
-		app->swap_none = 1;
-		inst_show(app, INST_S7);
+		inst_part_mark(app, 1);
 		break;
 	case INST_DIALOG_DROP_DESKTOP:
 	case INST_DIALOG_DROP_FIRMWARE:
@@ -561,21 +490,164 @@ inst_dialog_answer(
 	}
 }
 
-/* Deletes the partition selected on S4 (after its dialog). */
+/*
+ * Gives the size of the installation into the free space chosen, in whole
+ * MiB: returns 1 with it, or 0 with why it cannot be, in S4's order of the
+ * reasons.  S4, S7, S8 and the request all take the size from here.
+ */
+int
+inst_free_size(
+	struct inst_app *app,
+	uint64_t *bytes,
+	const char **reason)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	char least_text[32];
+	uint64_t room_bytes;
+	uint64_t least;
+	uint64_t size;
+	unsigned removed;
+	unsigned kept;
+	int chosen;
+	int error;
+
+	/* The disk. */
+	*bytes = 0;
+	*reason = NULL;
+	disk = flow_disk(app);
+	if (disk == NULL) {
+		*reason = kl_tr("The disk is gone.");
+		return 0;
+	}
+
+	/* The entries that stay leave room for the three new ones. */
+	removed = inst_removed_on(app, disk);
+	kept = 0U;
+	if (disk->entries > removed)
+		kept = disk->entries - removed;
+	if (kept + INST_NEW_PARTS > INST_ENTRIES_MAX) {
+		*reason = kl_tr("The disk's partition table has no room for three more partitions. Delete a partition.");
+		return 0;
+	}
+
+	/* A free space chosen. */
+	chosen = inst_room_chosen(app, disk, &room);
+	if (!chosen) {
+		*reason = kl_tr("Choose a free space.");
+		return 0;
+	}
+
+	/* The size typed. */
+	error = inst_size_parse(app->room_size.text, &size);
+	if (error != 0) {
+		*reason = kl_tr("Enter a size, such as 100 GiB.");
+		return 0;
+	}
+
+	/* It must fit in the free space. */
+	room_bytes = room.sectors * disk->sector_bytes;
+	if (size > room_bytes) {
+		*reason = kl_tr("The size does not fit in the free space chosen.");
+		return 0;
+	}
+
+	/* It must hold the three partitions; the smallest is told in whole GiB, rounded up. */
+	least = inst_free_least_bytes(app);
+	if (size < least) {
+		(void)snprintf(least_text, sizeof(least_text), "%llu GiB", (unsigned long long)((least + INST_GIB - 1U) / INST_GIB));
+		(void)kl_tr_format(flow_least_reason, sizeof(flow_least_reason), kl_tr("At least {1} is needed. Choose a larger size, or delete a partition."),
+				   least_text, (const char *)NULL);
+		*reason = flow_least_reason;
+		return 0;
+	}
+
+	/* Succeeded: the size may be installed. */
+	*bytes = size;
+	return 1;
+}
+
+/* Chooses a free space on S4, its whole size asked; a partition selected is no longer. */
 void
-inst_edit_delete(
-	struct inst_app *app)
+inst_room_choose(
+	struct inst_app *app,
+	const struct inst_room *room)
+{
+	const struct inst_disk *disk;
+
+	/* The disk the free space is on. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+
+	/* The one thing selected is now this free space. */
+	app->room_start = room->start;
+	app->has_room = 1;
+	app->has_selected = 0;
+	flow_size_set(app, room->sectors * disk->sector_bytes);
+	app->dirty = 1;
+	inst_log("ROOM chosen start=%llu sectors=%llu", (unsigned long long)room->start, (unsigned long long)room->sectors);
+}
+
+/*
+ * Puts the size of the free space chosen in the field: all of it, or half
+ * of it in whole MiB (not less than the smallest installation).
+ */
+void
+inst_room_use(
+	struct inst_app *app,
+	int half)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	uint64_t bytes;
+	uint64_t least;
+	int chosen;
+
+	/* The free space chosen. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+	chosen = inst_room_chosen(app, disk, &room);
+	if (!chosen)
+		return;
+
+	/* Half of it, but not below the smallest size. */
+	bytes = room.sectors * disk->sector_bytes;
+	if (half) {
+		bytes = bytes / 2U / INST_MIB * INST_MIB;
+		least = inst_free_least_bytes(app);
+		if (bytes < least)
+			bytes = least;
+	}
+
+	/* The field holds it from now. */
+	flow_size_set(app, bytes);
+	app->dirty = 1;
+	inst_log("ROOM size half=%d bytes=%llu", half, (unsigned long long)bytes);
+}
+
+/*
+ * Marks the partition selected for deletion, or takes its mark off; no
+ * disk is written.  The free space is chosen again: where the partition
+ * marked was, or where the chosen one began, or else the largest.
+ */
+void
+inst_part_mark(
+	struct inst_app *app,
+	int removed)
 {
 	const struct inst_disk *disk;
 	const struct inst_part *part;
-	char request[INST_REQUEST_MAX];
-	char what[INST_MESSAGE_MAX];
-	char tuple[160];
-	char size[32];
-	size_t used;
-	int error;
+	struct inst_room room[INST_ROOMS_MAX];
+	unsigned count;
+	unsigned index;
+	unsigned found;
+	unsigned i;
+	int marked;
+	int same;
 
-	/* The disk and the partition, still as the screen showed them. */
+	/* The partition selected, still on the disk. */
 	disk = flow_disk(app);
 	if (disk == NULL || !app->has_selected)
 		return;
@@ -583,169 +655,75 @@ inst_edit_delete(
 	if (part == NULL)
 		return;
 
-	/* The request: the disk, and the partition by its tuple. */
-	used = 0;
-	error = flow_append(request, sizeof(request), &used, "edit delete ");
-	if (error == 0)
-		error = flow_disk_text(app, disk, request + used, sizeof(request) - used);
-	used = strlen(request);
-	flow_tuple_text(&app->selected, tuple, sizeof(tuple));
-	if (error == 0)
-		error = flow_append(request, sizeof(request), &used, " part %s\n", tuple);
-	if (error != 0)
-		return;
+	/* The mark put or taken off. */
+	marked = inst_part_removed(app, part);
+	if (removed && !marked) {
+		if (app->removed_count >= INST_REMOVED_MAX)
+			return;
+		app->removed[app->removed_count] = app->selected;
+		app->removed_count++;
+	} else if (!removed && marked) {
+		for (i = 0; i < app->removed_count; i++) {
+			same = inst_tuple_same(&app->removed[i], &app->selected);
+			if (same)
+				break;
+		}
 
-	/* What S10 lists of it, and the write. */
-	inst_bytes_text(inst_part_bytes(disk, part), size, sizeof(size));
-	(void)snprintf(what, sizeof(what), "%s %u (%s, %s)", kl_tr("Deleted partition"), part->slot, size, inst_type_name(part->type));
-	app->has_selected = 0;
-	flow_send_edit(app, request, what);
-}
-
-/* Creates a partition of the size asked on S4 (and an ESP before it when the disk has none). */
-void
-inst_edit_create(
-	struct inst_app *app)
-{
-	const struct inst_disk *disk;
-	char request[INST_REQUEST_MAX];
-	char what[INST_MESSAGE_MAX];
-	char size[32];
-	uint64_t esp_start;
-	uint64_t start;
-	uint64_t sectors;
-	uint64_t bytes;
-	unsigned long long esp_sectors;
-	size_t used;
-	int with_esp;
-	int error;
-	int is_esp;
-	unsigned i;
-
-	/* The disk and the size. */
-	disk = flow_disk(app);
-	if (disk == NULL)
-		return;
-	error = inst_size_parse(app->create_size.text, &bytes);
-	if (error != 0) {
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s", kl_tr("Type a size such as 20 GiB or 512 MiB."));
-		app->edit_failed = 1;
-		app->dirty = 1;
-
-		/* Says in the log why nothing was made. */
-		inst_log("EDIT refused reason=size");
+		/* The last mark fills the place left. */
+		app->removed_count--;
+		app->removed[i] = app->removed[app->removed_count];
+	} else {
 		return;
 	}
 
-	/* An ESP comes first when the disk has none. */
-	with_esp = 1;
-	for (i = 0; i < disk->part_count; i++) {
-		is_esp = inst_part_esp(&app->probe.part[disk->first_part + i]);
-		if (is_esp)
-			with_esp = 0;
-	}
-
-	/* The place: the first free room it fits in. */
-	error = inst_place(disk, &app->probe, bytes, with_esp, &esp_start, &start, &sectors);
-	if (error != 0 || disk->entries + 1U + (unsigned)with_esp > 16U) {
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s", kl_tr("There is no room for a partition of that size."));
-		app->edit_failed = 1;
-		app->dirty = 1;
-
-		/* Says in the log why nothing was made. */
-		inst_log("EDIT refused reason=room");
-		return;
-	}
-
-	/* The request. */
-	used = 0;
-	if (with_esp)
-		error = flow_append(request, sizeof(request), &used, "edit create-with-esp ");
-	else
-		error = flow_append(request, sizeof(request), &used, "edit create ");
-	if (error == 0)
-		error = flow_disk_text(app, disk, request + used, sizeof(request) - used);
-	used = strlen(request);
-	if (error == 0 && with_esp) {
-		esp_sectors = (unsigned long long)(INST_ESP_BYTES / disk->sector_bytes);
-		error = flow_append(request, sizeof(request), &used, " esp %llu %llu", (unsigned long long)esp_start, esp_sectors);
-	}
-
-	/* The new partition's place and size. */
-	if (error == 0)
-		error = flow_append(request, sizeof(request), &used, " new %llu %llu\n", (unsigned long long)start, (unsigned long long)sectors);
-
-	/* A request that did not fit is not sent. */
-	if (error != 0)
-		return;
-
-	/* What S10 lists of it, and the write. */
-	inst_bytes_text(sectors * disk->sector_bytes, size, sizeof(size));
-	if (with_esp)
-		(void)snprintf(what, sizeof(what), "%s (%s) %s", kl_tr("Created a partition"), size, kl_tr("and an EFI system partition of 512 MiB"));
-	else
-		(void)snprintf(what, sizeof(what), "%s (%s)", kl_tr("Created a partition"), size);
-	flow_send_edit(app, request, what);
-}
-
-/* Chooses the root partition on S5: at once for an unassigned one, after a dialog for another. */
-void
-inst_choose_root(
-	struct inst_app *app,
-	const struct inst_part *part)
-{
-	int unassigned;
-	int same;
-
-	/* A partition made here holds nothing. */
-	unassigned = inst_part_unassigned(part);
-	if (unassigned) {
-		inst_tuple_of(part, &app->root);
-		app->has_root = 1;
-		same = inst_tuple_same(&app->swap, &app->root);
-		if (app->has_swap && same)
-			app->has_swap = 0;
-		app->dirty = 1;
-		return;
-	}
-
-	/* Another's contents are erased: asked first. */
-	inst_tuple_of(part, &app->pending);
-	app->dialog_part = (long)(part - app->probe.part);
-	app->dialog = INST_DIALOG_ERASE_ROOT;
+	/* What is deleted changed, so the agreement to it is asked again. */
+	app->erase_agreed = 0;
 	app->dirty = 1;
+	inst_log("PART mark slot=%u removed=%d", part->slot, removed);
+
+	/* The free space where the partition marked was, or where the chosen one began. */
+	count = inst_rooms(app, disk, room, INST_ROOMS_MAX);
+	found = count;
+	for (i = 0; i < count && found == count; i++) {
+		if (removed) {
+			if (part->start < room[i].start + room[i].sectors && room[i].start < part->start + part->sectors)
+				found = i;
+		} else if (app->room_start >= room[i].start && app->room_start - room[i].start < room[i].sectors) {
+			found = i;
+		}
+	}
+
+	/* A disk with no free space has nothing to choose. */
+	if (count == 0U) {
+		app->has_room = 0;
+		return;
+	}
+
+	/* Else the largest one. */
+	index = found;
+	if (found == count) {
+		index = 0U;
+		for (i = 1; i < count; i++) {
+			if (room[i].sectors > room[index].sectors)
+				index = i;
+		}
+	}
+	inst_room_choose(app, &room[index]);
 }
 
-/* Chooses the swap partition on S6 (NULL for none): as the root is chosen. */
+/* Chooses a disk on S2; another one forgets what was chosen for the one before. */
 void
-inst_choose_swap(
+inst_disk_choose(
 	struct inst_app *app,
-	const struct inst_part *part)
+	uint32_t registration)
 {
-	int unassigned;
-
-	/* None: a swap file on the root. */
-	if (part == NULL) {
-		app->has_swap = 0;
-		app->swap_none = 1;
-		app->dirty = 1;
+	/* The same disk keeps its choices. */
+	if (app->disk == registration)
 		return;
-	}
 
-	/* A partition made here holds nothing. */
-	unassigned = inst_part_unassigned(part);
-	if (unassigned) {
-		inst_tuple_of(part, &app->swap);
-		app->has_swap = 1;
-		app->swap_none = 0;
-		app->dirty = 1;
-		return;
-	}
-
-	/* Another's contents are erased: asked first. */
-	inst_tuple_of(part, &app->pending);
-	app->dialog_part = (long)(part - app->probe.part);
-	app->dialog = INST_DIALOG_ERASE_SWAP;
+	/* Another disk starts without them. */
+	flow_forget_choices(app);
+	app->disk = registration;
 	app->dirty = 1;
 }
 
@@ -819,9 +797,6 @@ inst_start_over(
 	app->disk = 0;
 	app->whole = -1;
 	flow_forget_choices(app);
-	app->create_size_disk = 0;
-	app->edit_message[0] = '\0';
-	app->edit_failed = 0;
 	app->write_count = 0;
 	app->state_count = 0;
 	app->canceled = 0;
@@ -1264,14 +1239,13 @@ flow_probe_line(
 
 /*
  * Makes a probe's list the one shown, and drops the choices it no longer
- * has: a disk that went, a root or swap partition no longer there.
+ * has: a disk that went, a partition marked or selected, a free space.
  */
 static void
 flow_probe_read(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *part;
 
 	/* The list. */
 	app->probe = app->incoming;
@@ -1281,94 +1255,18 @@ flow_probe_read(
 	if (app->probe.system_name[0] != '\0')
 		(void)snprintf(app->os_name, sizeof(app->os_name), "%s", app->probe.system_name);
 
-	/* A disk that went, and the partitions that went with it or alone. */
+	/* A disk that went takes the choices made for it; else what went with a partition goes. */
 	disk = inst_disk_find(&app->probe, app->disk);
-	if (disk == NULL)
+	if (disk == NULL) {
 		app->disk = 0;
-	if (app->has_root) {
-		part = inst_part_find(&app->probe, &app->root);
-		if (part == NULL)
-			app->has_root = 0;
-	}
-
-	/* The swap partition. */
-	if (app->has_swap) {
-		part = inst_part_find(&app->probe, &app->swap);
-		if (part == NULL)
-			app->has_swap = 0;
-	}
-
-	/* The partition selected on S4. */
-	if (app->has_selected) {
-		part = inst_part_find(&app->probe, &app->selected);
-		if (part == NULL)
-			app->has_selected = 0;
+		flow_forget_choices(app);
+	} else {
+		flow_forget_gone(app, disk);
 	}
 
 	/* The new list is logged. */
 	inst_log("PROBE read disks=%u parts=%u uefi=%d memory=%llu", app->probe.disk_count, app->probe.part_count, app->probe.uefi,
 		 (unsigned long long)app->probe.memory);
-}
-
-/* Takes a line of an edit's answer. */
-static void
-flow_edit_line(
-	struct inst_app *app,
-	char *line)
-{
-	char *text;
-	int error;
-	int same;
-
-	/* The table written, which S10 lists. */
-	inst_log("EDIT %s", line);
-	same = strncmp(line, "STATE table ", 12U);
-	if (same == 0) {
-		flow_pending_wrote = 1;
-		return;
-	}
-
-	/* A reload of the table that failed. */
-	same = strcmp(line, "STATE reload-failed");
-	if (same == 0) {
-		app->reload_failed = 1;
-		return;
-	}
-
-	/* An ESP left behind. */
-	same = strcmp(line, "STATE created-not-deleted");
-	if (same == 0) {
-		flow_record_write(app, kl_tr("A new EFI system partition and partition could not be removed after the failure."));
-		return;
-	}
-
-	/* Done: the choices of S5 to S8 go (a slot may now name another partition). */
-	same = strcmp(line, "DONE");
-	if (same == 0) {
-		app->edit_message[0] = '\0';
-		app->edit_failed = 0;
-		flow_forget_choices(app);
-		return;
-	}
-
-	/* A failure, said under the buttons. */
-	same = strncmp(line, "FAIL ", 5U);
-	if (same == 0) {
-		text = strchr(line + 5, ' ');
-		error = 0;
-		if (text != NULL)
-			error = (int)strtol(text + 1, &text, 10);
-		if (text == NULL)
-			text = line + 5;
-		while (*text == ' ')
-			text++;
-
-		/* The message says whether the table was already written. */
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The disk was not changed"), kl_tr(text), error);
-		if (flow_pending_wrote)
-			(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s: %s (%d)", kl_tr("The change failed after the table was written"), kl_tr(text), error);
-		app->edit_failed = 1;
-	}
 }
 
 /* Takes a line of the installation's answer: its steps, bytes, units, states and end. */
@@ -1424,6 +1322,9 @@ flow_install_line(
 	matched = sscanf(line, "STATE swap %15s", app->swap_kind);
 	if (matched == 1)
 		return;
+	same = strncmp(line, "STATE table written", 19U);
+	if (same == 0 && app->whole == 0)
+		flow_record_free(app);
 	same = strncmp(line, "STATE ", 6U);
 	if (same == 0) {
 		if (app->state_count < INST_STATES_MAX) {
@@ -1501,40 +1402,37 @@ flow_disk(
 	return inst_disk_find(&app->probe, app->disk);
 }
 
-/* Gives the room of the root: the partition chosen, or the whole disk's after the ESP and the swap. */
+/* Gives the room of the root: what the ESP and the swap partition leave of the whole disk, or of the size asked of a free space. */
 static uint64_t
 flow_root_bytes(
-	const struct inst_app *app)
+	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *part;
+	const char *reason;
 	uint64_t bytes;
 	uint64_t taken;
+	int sized;
 
 	/* The disk. */
 	disk = flow_disk(app);
 	if (disk == NULL)
 		return 0;
+	taken = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk);
 
-	/* The whole disk's root: what the ESP, the swap and the tables' MiB leave. */
+	/* The whole disk: the tables' MiB come off too. */
 	if (app->whole == 1) {
 		bytes = inst_disk_bytes(disk);
-		taken = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + 2U * INST_MIB;
-		if (bytes <= taken)
+		taken += 2U * INST_MIB;
+	} else {
+		sized = inst_free_size(app, &bytes, &reason);
+		if (!sized)
 			return 0;
-		return bytes - taken;
 	}
 
-	/* The partition chosen. */
-	if (!app->has_root)
+	/* Nothing left, or the root's room. */
+	if (bytes <= taken)
 		return 0;
-	part = inst_part_find(&app->probe, &app->root);
-	if (part == NULL)
-		return 0;
-
-	/* The partition's room. */
-	bytes = inst_part_bytes(disk, part);
-	return bytes;
+	return bytes - taken;
 }
 
 /* Writes a request's disk: "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST"; returns 0 or ENOSPC. */
@@ -1625,42 +1523,13 @@ flow_append(
 	return 0;
 }
 
-/* Sends an edit to the session, remembering what it is for S10. */
-static void
-flow_send_edit(
-	struct inst_app *app,
-	const char *request,
-	const char *what)
-{
-	int error;
-
-	/* The request. */
-	(void)snprintf(flow_pending_write, sizeof(flow_pending_write), "%s", what);
-	flow_pending_wrote = 0;
-	app->edit_message[0] = '\0';
-	app->edit_failed = 0;
-	inst_log("EDIT request %s", what);
-	error = inst_helper_request(app, app->disk, INST_JOB_EDIT, request);
-	if (error != 0) {
-		(void)snprintf(app->edit_message, sizeof(app->edit_message), "%s (%s)", kl_tr("The disk was not changed"), strerror(error));
-		app->edit_failed = 1;
-		flow_pending_write[0] = '\0';
-	}
-
-	/* The screen is drawn again for the message or the busy state. */
-	app->dirty = 1;
-}
-
 /* Sends the installation (after S8's dialog) and shows S9. */
 static void
 flow_install(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
-	const struct inst_part *esp;
-	struct inst_tuple esp_tuple;
 	char *request;
-	char tuple[160];
 	size_t used;
 	unsigned count;
 	unsigned i;
@@ -1685,25 +1554,7 @@ flow_install(
 		swap_bytes = inst_whole_swap_bytes(app, disk);
 		error = flow_append(request, INST_REQUEST_MAX, &used, " whole %llu %llu", (unsigned long long)INST_ESP_BYTES, (unsigned long long)swap_bytes);
 	} else if (error == 0) {
-		esp = inst_disk_esp(app, disk);
-		error = EINVAL;
-		if (esp != NULL) {
-			inst_tuple_of(esp, &esp_tuple);
-			flow_tuple_text(&esp_tuple, tuple, sizeof(tuple));
-			error = flow_append(request, INST_REQUEST_MAX, &used, " chosen esp %s", tuple);
-		}
-
-		/* The root partition. */
-		flow_tuple_text(&app->root, tuple, sizeof(tuple));
-		if (error == 0)
-			error = flow_append(request, INST_REQUEST_MAX, &used, " root %s", tuple);
-
-		/* The swap partition, or none. */
-		flow_tuple_text(&app->swap, tuple, sizeof(tuple));
-		if (error == 0 && app->has_swap)
-			error = flow_append(request, INST_REQUEST_MAX, &used, " swap %s", tuple);
-		else if (error == 0)
-			error = flow_append(request, INST_REQUEST_MAX, &used, " swap none");
+		error = flow_free_layout(app, disk, request, &used);
 	}
 
 	/* The units: every one the choice installs. */
@@ -1779,6 +1630,176 @@ flow_install(
 	inst_show(app, INST_S9);
 }
 
+/*
+ * Appends the layout of an installation into a free space: "free START
+ * COUNT ESP-BYTES SWAP-BYTES delete N TUPLE...", the range in sectors.
+ * Returns 0, EINVAL when no size may be installed, or ENOSPC.
+ */
+static int
+flow_free_layout(
+	struct inst_app *app,
+	const struct inst_disk *disk,
+	char *request,
+	size_t *used)
+{
+	const struct inst_part *part;
+	const char *reason;
+	struct inst_tuple tuple;
+	struct inst_room room;
+	char tuple_text[160];
+	uint64_t swap_bytes;
+	uint64_t bytes;
+	unsigned removed;
+	unsigned i;
+	int marked;
+	int chosen;
+	int sized;
+	int error;
+
+	/* The size asked and the free space it is made in. */
+	sized = inst_free_size(app, &bytes, &reason);
+	if (!sized)
+		return EINVAL;
+	chosen = inst_room_chosen(app, disk, &room);
+	if (!chosen)
+		return EINVAL;
+
+	/* The range, the two sizes, and how many are deleted. */
+	swap_bytes = inst_whole_swap_bytes(app, disk);
+	removed = inst_removed_on(app, disk);
+	error = flow_append(request, INST_REQUEST_MAX, used, " free %llu %llu %llu %llu delete %u", (unsigned long long)room.start,
+			    (unsigned long long)(bytes / disk->sector_bytes), (unsigned long long)INST_ESP_BYTES, (unsigned long long)swap_bytes,
+			    removed);
+
+	/* Each partition deleted, by its tuple. */
+	for (i = 0; i < disk->part_count && error == 0; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		marked = inst_part_removed(app, part);
+		if (!marked)
+			continue;
+		inst_tuple_of(part, &tuple);
+		flow_tuple_text(&tuple, tuple_text, sizeof(tuple_text));
+		error = flow_append(request, INST_REQUEST_MAX, used, " %s", tuple_text);
+	}
+
+	/* Why the layout did not fit, or 0. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the layout is written. */
+	return 0;
+}
+
+/* Lists what the table's write did to a free space, for S10: each partition deleted, and the three made. */
+static void
+flow_record_free(
+	struct inst_app *app)
+{
+	const struct inst_disk *disk;
+	const struct inst_part *part;
+	char line[256];
+	char what[384];
+	unsigned i;
+	int marked;
+
+	/* The disk as the screen showed it. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+
+	/* Each partition deleted. */
+	for (i = 0; i < disk->part_count; i++) {
+		part = &app->probe.part[disk->first_part + i];
+		marked = inst_part_removed(app, part);
+		if (!marked)
+			continue;
+		inst_part_line(disk, part, line, sizeof(line));
+		(void)snprintf(what, sizeof(what), "%s %s", kl_tr("Deleted:"), line);
+		flow_record_write(app, what);
+	}
+
+	/* The three partitions, which the next run may delete. */
+	flow_record_write(app, kl_tr("Three partitions were made in the free space."));
+}
+
+/* Chooses on entry to S4 the free space chosen before, or else the largest that holds an installation. */
+static void
+flow_room_default(
+	struct inst_app *app)
+{
+	const struct inst_disk *disk;
+	struct inst_room room;
+	uint64_t least;
+	int chosen;
+	int found;
+
+	/* The disk. */
+	disk = flow_disk(app);
+	if (disk == NULL)
+		return;
+
+	/* The choice made before stays, with what was typed. */
+	chosen = inst_room_chosen(app, disk, &room);
+	if (chosen)
+		return;
+
+	/* The largest that is enough; with none, nothing is chosen. */
+	app->has_room = 0;
+	least = inst_free_least_bytes(app);
+	found = flow_largest_room(app, disk, least, &room);
+	if (found)
+		inst_room_choose(app, &room);
+}
+
+/* Gives the largest free space of at least `least` bytes (the first of equals); returns 1 with it, 0 when none. */
+static int
+flow_largest_room(
+	const struct inst_app *app,
+	const struct inst_disk *disk,
+	uint64_t least,
+	struct inst_room *room)
+{
+	struct inst_room all[INST_ROOMS_MAX];
+	uint64_t largest;
+	uint64_t bytes;
+	unsigned count;
+	unsigned i;
+
+	/* Each free space that is enough, the largest kept. */
+	count = inst_rooms(app, disk, all, INST_ROOMS_MAX);
+	largest = 0U;
+	for (i = 0; i < count; i++) {
+		bytes = all[i].sectors * disk->sector_bytes;
+		if (bytes < least || bytes <= largest)
+			continue;
+		largest = bytes;
+		*room = all[i];
+	}
+
+	/* None is enough. */
+	if (largest == 0U)
+		return 0;
+
+	/* Succeeded: the largest is given. */
+	return 1;
+}
+
+/* Puts a size in the field: in GiB when it is whole ones, else in MiB. */
+static void
+flow_size_set(
+	struct inst_app *app,
+	uint64_t bytes)
+{
+	char text[32];
+
+	/* The unit that says it exactly. */
+	if (bytes % INST_GIB == 0U)
+		(void)snprintf(text, sizeof(text), "%llu GiB", (unsigned long long)(bytes / INST_GIB));
+	else
+		(void)snprintf(text, sizeof(text), "%llu MiB", (unsigned long long)(bytes / INST_MIB));
+	kl_field_set(&app->room_size, text);
+}
+
 /* Lists a change written to the disk for S10. */
 static void
 flow_record_write(
@@ -1792,17 +1813,60 @@ flow_record_write(
 	app->write_count++;
 }
 
-/* Forgets the choices of S5 to S8 (after a write of S4, or to start over). */
+/* Forgets what was chosen on S4 and agreed to on S8 (another disk, or to start over). */
 static void
 flow_forget_choices(
 	struct inst_app *app)
 {
-	/* The root, the swap, the confirmations. */
-	app->has_root = 0;
-	app->has_swap = 0;
-	app->swap_none = 0;
-	app->erase_agreed = 0;
+	/* The marks, the free space and its size, the selection, the agreement. */
+	app->removed_count = 0U;
+	app->room_start = 0U;
+	app->has_room = 0;
 	app->has_selected = 0;
+	app->erase_agreed = 0;
+	kl_field_set(&app->room_size, "");
+}
+
+/* Forgets the marks, the selection and the free space a new list of the disks no longer has. */
+static void
+flow_forget_gone(
+	struct inst_app *app,
+	const struct inst_disk *disk)
+{
+	const struct inst_part *part;
+	struct inst_room room;
+	unsigned kept;
+	unsigned i;
+	int chosen;
+
+	/* The marks whose partition is still there. */
+	kept = 0U;
+	for (i = 0; i < app->removed_count; i++) {
+		part = inst_part_find(&app->probe, &app->removed[i]);
+		if (part == NULL)
+			continue;
+		app->removed[kept] = app->removed[i];
+		kept++;
+	}
+
+	/* A mark gone changes what is deleted, so the agreement goes. */
+	if (kept != app->removed_count)
+		app->erase_agreed = 0;
+	app->removed_count = kept;
+
+	/* The partition selected. */
+	if (app->has_selected) {
+		part = inst_part_find(&app->probe, &app->selected);
+		if (part == NULL)
+			app->has_selected = 0;
+	}
+
+	/* The free space chosen. */
+	if (app->has_room) {
+		chosen = inst_room_chosen(app, disk, &room);
+		if (!chosen)
+			app->has_room = 0;
+	}
 }
 
 /* Forgets the passwords typed (after the installation was sent). */

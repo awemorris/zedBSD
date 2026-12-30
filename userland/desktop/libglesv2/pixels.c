@@ -40,6 +40,8 @@ struct pixels_layout {
 
 static size_t pixels_type_size(GLenum type);
 static size_t pixels_align(size_t bytes, GLint alignment);
+static size_t pixels_times(size_t count, size_t each);
+static size_t pixels_plus(size_t before, size_t more);
 static size_t pixels_extent(const struct pixels_layout *layout, GLsizei width, GLsizei height, GLsizei depth);
 
 /*
@@ -103,10 +105,11 @@ gles_unpack(
 
 	/* Where the first pixel is, and the strides of rows and images. */
 	layout.row_stride = pixels_align((size_t)row_length * layout.pixel, state->unpack_alignment);
-	layout.image_stride = (size_t)image_height * layout.row_stride;
-	layout.start = (size_t)state->unpack_skip_rows * layout.row_stride + (size_t)state->unpack_skip_pixels * layout.pixel;
+	layout.image_stride = pixels_times((size_t)image_height, layout.row_stride);
+	layout.start = pixels_times((size_t)state->unpack_skip_rows, layout.row_stride);
+	layout.start = pixels_plus(layout.start, (size_t)state->unpack_skip_pixels * layout.pixel);
 	if (depth > 0)
-		layout.start += (size_t)state->unpack_skip_images * layout.image_stride;
+		layout.start = pixels_plus(layout.start, pixels_times((size_t)state->unpack_skip_images, layout.image_stride));
 	extent = pixels_extent(&layout, width, height, images);
 
 	/* The texels in the unpack buffer: a buffer not mapped, an offset of whole components, and texels inside it. */
@@ -129,6 +132,10 @@ gles_unpack(
 		*packed = NULL;
 		return GL_NO_ERROR;
 	}
+
+	/* Texels further on than memory goes. */
+	if (extent == SIZE_MAX)
+		return GL_INVALID_OPERATION;
 
 	/* Tight rows already: nothing skipped, rows and images of the size given. */
 	plain = 1;
@@ -198,8 +205,14 @@ gles_pack_target(
 		row_length = state->pack_row_length;
 	layout.row_stride = pixels_align((size_t)row_length * layout.pixel, state->pack_alignment);
 	layout.image_stride = 0U;
-	layout.start = (size_t)state->pack_skip_rows * layout.row_stride + (size_t)state->pack_skip_pixels * layout.pixel;
+	layout.start = pixels_times((size_t)state->pack_skip_rows, layout.row_stride);
+	layout.start = pixels_plus(layout.start, (size_t)state->pack_skip_pixels * layout.pixel);
 	*stride = layout.row_stride;
+
+	/* Pixels further on than memory goes. */
+	extent = pixels_extent(&layout, width, height, 1);
+	if (extent == SIZE_MAX)
+		return GL_INVALID_OPERATION;
 
 	/* Into the application's memory when no pack buffer is bound. */
 	buffer = state->pixel_pack_buffer;
@@ -215,7 +228,6 @@ gles_pack_target(
 	type_size = pixels_type_size(type);
 	if (type_size != 0U && offset % type_size != 0U)
 		return GL_INVALID_OPERATION;
-	extent = pixels_extent(&layout, width, height, 1);
 	if (offset > buffer->size || extent > buffer->size - offset)
 		return GL_INVALID_OPERATION;
 
@@ -283,7 +295,35 @@ pixels_align(
 	return (bytes + unit - 1U) / unit * unit;
 }
 
-/* Returns the bytes from the start of the pixels to the end of the last one read or written (0 for an empty rectangle). */
+/* Returns the bytes of a count of parts of a size, SIZE_MAX when they are more than a size_t holds. */
+static size_t
+pixels_times(
+	size_t count,
+	size_t each)
+{
+	/* More than it holds. */
+	if (each != 0U && count > SIZE_MAX / each)
+		return SIZE_MAX;
+
+	/* Succeeded: the product. */
+	return count * each;
+}
+
+/* Returns the sum of two counts of bytes, SIZE_MAX when it is more than a size_t holds. */
+static size_t
+pixels_plus(
+	size_t before,
+	size_t more)
+{
+	/* More than it holds. */
+	if (more > SIZE_MAX - before)
+		return SIZE_MAX;
+
+	/* Succeeded: the sum. */
+	return before + more;
+}
+
+/* Returns the bytes from the start of the pixels to the end of the last one read or written (0 for an empty rectangle), SIZE_MAX when they are more than a size_t holds. */
 static size_t
 pixels_extent(
 	const struct pixels_layout *layout,
@@ -299,9 +339,9 @@ pixels_extent(
 
 	/* The last image's last row's last pixel. */
 	extent = layout->start;
-	extent += (size_t)(depth - 1) * layout->image_stride;
-	extent += (size_t)(height - 1) * layout->row_stride;
-	extent += (size_t)width * layout->pixel;
+	extent = pixels_plus(extent, pixels_times((size_t)(depth - 1), layout->image_stride));
+	extent = pixels_plus(extent, pixels_times((size_t)(height - 1), layout->row_stride));
+	extent = pixels_plus(extent, (size_t)width * layout->pixel);
 
 	/* Succeeded: the extent. */
 	return extent;

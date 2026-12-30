@@ -9,15 +9,18 @@
  * The rules a web page's shader keeps beyond the language's (WebGL 1 and
  * 2), where they do not depend on the SPIR-V made: the source's size, the
  * versions and stages of each context, the extensions the page enabled,
- * the names a shader may declare, how deep it may nest and how long one
- * expression may be.  A page's shader is trusted with nothing: the passes
+ * the names a shader may declare, how deep it may nest, how long one
+ * expression may be, how much its macros may make and how many calls its
+ * functions may make.  A page's shader is trusted with nothing: the passes
  * go down a shader by calls, so what they recurse into is bounded here,
  * and the long chains a source may still make (a sum, a comma, a row of
- * selections, an else-if chain) they walk in loops.
+ * selections, an else-if chain) they walk in loops.  What the emitter
+ * makes of a shader is bounded by its own limits (emit.h).
  */
 
 #include "internal.h"
 
+#include <limits.h>
 #include <string.h>
 
 /* The longest name a shader of each context may have. */
@@ -26,6 +29,16 @@
 
 /* The most nodes one way down an expression may have, or links an else-if chain. */
 #define WEBGL_PARTS		4096U
+
+/* The most functions main may call one inside another, and the most calls main makes once they are inlined. */
+#define WEBGL_CALL_DEPTH	64U
+#define WEBGL_CALLS		16384U
+
+/* The most tokens a shader's macro expansions may make. */
+#define WEBGL_EXPANDED		131072U
+
+/* The most levels a shader's structs may nest, one struct inside another. */
+#define WEBGL_STRUCT_NESTING	4U
 
 /*
  * Refuses a web page's shader before it is read: a context version that is
@@ -233,8 +246,8 @@ glsl_webgl_parts(
 
 /*
  * Takes how deep a web page's struct nests from its members (an array
- * counts its element), and refuses one deeper than the nesting limit:
- * the types are walked by calls.
+ * counts its element), and refuses one deeper than WEBGL_STRUCT_NESTING
+ * levels: the types are walked by calls.
  */
 void
 glsl_webgl_struct(
@@ -263,6 +276,71 @@ glsl_webgl_struct(
 	/* One more, within the limit (the field list has room for one even when empty). */
 	nesting++;
 	type->fields[0].nesting = nesting;
-	if (nesting > GLSL_WEBGL_NESTING)
-		glsl_fatal(shader, line, "the shader nests deeper than %u levels", GLSL_WEBGL_NESTING);
+	if (nesting > WEBGL_STRUCT_NESTING)
+		glsl_fatal(shader, line, "structs nest deeper than %u levels", WEBGL_STRUCT_NESTING);
+}
+
+/*
+ * Refuses, before the walk of main goes down into a function, calls that
+ * would nest deeper than WEBGL_CALL_DEPTH: the walk goes down by calls.
+ */
+void
+glsl_webgl_walk(
+	struct glsl_shader *shader,
+	unsigned line)
+{
+	/* Main is walked at no depth, the functions it calls at 1 on. */
+	if (shader->webgl != 0U && shader->walk_depth > WEBGL_CALL_DEPTH)
+		glsl_fatal(shader, line, "the calls nest deeper than %u functions", WEBGL_CALL_DEPTH);
+}
+
+/*
+ * Counts a call the walk of main met (the callee already walked), and
+ * refuses calls too deep or too many once inlined.
+ */
+void
+glsl_webgl_call(
+	struct glsl_shader *shader,
+	struct glsl_function *caller,
+	const struct glsl_function *callee,
+	unsigned line)
+{
+	/* Only a web page's shader is bounded. */
+	if (shader->webgl == 0U)
+		return;
+
+	/* The levels of calls below the caller. */
+	if (callee->depth + 1U > caller->depth)
+		caller->depth = callee->depth + 1U;
+
+	/* The calls one run of the caller makes: this one and the callee's, stopping at the most a count holds. */
+	if (callee->calls >= UINT_MAX - caller->calls) {
+		caller->calls = UINT_MAX;
+	} else {
+		caller->calls += callee->calls + 1U;
+	}
+
+	/* A function walked before may be deeper than the walk went this time. */
+	if (caller->depth > WEBGL_CALL_DEPTH)
+		glsl_fatal(shader, line, "the calls nest deeper than %u functions", WEBGL_CALL_DEPTH);
+
+	/* Every function walked is one main calls, so its calls are among main's. */
+	if (caller->calls > WEBGL_CALLS)
+		glsl_fatal(shader, line, "the shader makes more than %u calls when they are inlined", WEBGL_CALLS);
+}
+
+/* Counts a token a macro's expansion made, and refuses more than WEBGL_EXPANDED of them. */
+void
+glsl_webgl_expanded(
+	struct glsl_shader *shader,
+	unsigned line)
+{
+	/* Only a web page's shader is bounded. */
+	if (shader->webgl == 0U)
+		return;
+
+	/* One token more. */
+	shader->expanded++;
+	if (shader->expanded > WEBGL_EXPANDED)
+		glsl_fatal(shader, line, "the macros expand to more than %u tokens", WEBGL_EXPANDED);
 }

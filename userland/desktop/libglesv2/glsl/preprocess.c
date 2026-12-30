@@ -207,6 +207,7 @@ static int pp_parameter(const struct pp_macro *macro, const struct glsl_token *t
 static void pp_special(struct pp_state *state, const struct pp_macro *macro, unsigned line, struct pp_list *out);
 static struct pp_macro *pp_find(struct pp_state *state, const struct glsl_token *token);
 static void pp_list_add(struct pp_state *state, struct pp_list *list, const struct glsl_token *token);
+static void pp_list_expanded(struct pp_state *state, struct pp_list *list, const struct glsl_token *token);
 static int pp_same_tokens(const struct glsl_token *left, unsigned left_count, const struct glsl_token *right, unsigned right_count);
 static int pp_reserved_name(const struct glsl_token *name);
 static int pp_keeping(const struct pp_state *state);
@@ -1543,6 +1544,7 @@ pp_expand(
 	struct pp_macro *macro;
 	const struct glsl_token *token;
 	struct glsl_token copy;
+	int expanding;
 
 	/* The stream starts with the tokens themselves. */
 	stream.count = 0U;
@@ -1555,19 +1557,32 @@ pp_expand(
 			break;
 		copy = *token;
 
+		/* Whether it is read from a macro's expansion (its frame is the newest). */
+		expanding = 0;
+		if (stream.frames[stream.count - 1U].macro != NULL)
+			expanding = 1;
+
 		/* Anything but an identifier that may still expand is kept. */
 		macro = NULL;
 		if (copy.kind == GLSL_TOKEN_IDENTIFIER && !copy.noexpand)
 			macro = pp_find(state, &copy);
 		if (macro == NULL) {
-			pp_list_add(state, out, &copy);
+			if (expanding) {
+				pp_list_expanded(state, out, &copy);
+			} else {
+				pp_list_add(state, out, &copy);
+			}
 			continue;
 		}
 
 		/* A macro whose expansion is being read is not expanded again, now or later. */
 		if (macro->active) {
 			copy.noexpand = 1U;
-			pp_list_add(state, out, &copy);
+			if (expanding) {
+				pp_list_expanded(state, out, &copy);
+			} else {
+				pp_list_add(state, out, &copy);
+			}
 			continue;
 		}
 
@@ -1607,7 +1622,12 @@ pp_expand_macro(
 	/* A function-like macro without ( after its name is only a name. */
 	next = pp_peek(stream);
 	if (next == NULL || next->kind != GLSL_TOKEN_PUNCT || next->punct != GLSL_P_LPAREN) {
-		pp_list_add(state, out, name);
+		/* The name, counted when a macro's expansion made it. */
+		if (stream->frames[stream->count - 1U].macro != NULL) {
+			pp_list_expanded(state, out, name);
+		} else {
+			pp_list_add(state, out, name);
+		}
 		return;
 	}
 
@@ -1749,7 +1769,7 @@ pp_collect(
 			depth--;
 
 		/* The token belongs to the current argument. */
-		pp_list_add(state, &arguments[count - 1U], token);
+		pp_list_expanded(state, &arguments[count - 1U], token);
 	}
 
 	/* A macro without parameters takes one empty argument. */
@@ -1816,7 +1836,7 @@ pp_substitute(
 			if (pasting) {
 				pp_paste(state, out, &copy, line);
 			} else {
-				pp_list_add(state, out, &copy);
+				pp_list_expanded(state, out, &copy);
 			}
 
 			/* The paste, if any, is done. */
@@ -1842,7 +1862,7 @@ pp_substitute(
 			if (pasting && element == 0U) {
 				pp_paste(state, out, &copy, line);
 			} else {
-				pp_list_add(state, out, &copy);
+				pp_list_expanded(state, out, &copy);
 			}
 		}
 
@@ -1867,7 +1887,7 @@ pp_paste(
 
 	/* Nothing on the left (an empty argument) leaves the right token alone. */
 	if (out->count == 0U) {
-		pp_list_add(state, out, right);
+		pp_list_expanded(state, out, right);
 		return;
 	}
 
@@ -1996,6 +2016,18 @@ pp_list_add(
 	/* The copy. */
 	list->tokens[list->count] = *token;
 	list->count++;
+}
+
+/* Appends a token a macro's expansion made, counted against a web page's limit. */
+static void
+pp_list_expanded(
+	struct pp_state *state,
+	struct pp_list *list,
+	const struct glsl_token *token)
+{
+	/* Counted first, so that the limit is kept before more is allocated. */
+	glsl_webgl_expanded(state->shader, token->line);
+	pp_list_add(state, list, token);
 }
 
 /* Reports whether two lists of tokens are spelled the same, with white space in the same places. */

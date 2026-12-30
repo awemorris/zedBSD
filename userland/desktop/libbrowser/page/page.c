@@ -2321,6 +2321,7 @@ page_parse_feed(
 	const unsigned char *bytes,
 	size_t end)
 {
+	struct vm_cover cover;
 	struct wb_units units;
 	int running;
 	int used;
@@ -2355,7 +2356,9 @@ page_parse_feed(
 		return error;
 
 	/* The parser has read what came: the observers hear of what it put in. */
-	error = bind_checkpoint_covered(VM_COVER_NONE, page->window);
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_checkpoint_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 
@@ -2371,6 +2374,7 @@ page_parse_end(
 	size_t length)
 {
 	struct html_parser *parser;
+	struct vm_cover cover;
 	int running;
 	int error;
 
@@ -2398,7 +2402,9 @@ page_parse_end(
 		return 0;
 
 	/* The observers hear of the last of what the parser put in before the document is told to be read. */
-	error = bind_checkpoint_covered(VM_COVER_NONE, page->window);
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_checkpoint_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 

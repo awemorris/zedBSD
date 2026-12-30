@@ -80,7 +80,6 @@ struct webgl_drawbuffer {
  */
 struct webgl_bindings {
 	struct webgl_object *array_buffer;
-	struct webgl_object *element_array_buffer;
 	struct webgl_object *program;
 	struct webgl_object *framebuffer;
 	struct webgl_object *renderbuffer;
@@ -107,12 +106,60 @@ struct webgl_limits {
 	GLint subpixel_bits;
 	GLfloat line_width_range[2];
 	GLfloat point_size_range[2];
+
+	/* The largest index a draw of an indexed buffer may name. */
+	uint32_t largest_index;
 };
 
 /* The GL name of an object that went, to be deleted when its context is next used. */
 struct webgl_dead {
 	enum webgl_kind kind;
 	GLuint name;
+};
+
+/* What a buffer may be bound to; its first binding settles it for good. */
+enum webgl_buffer_type {
+	WEBGL_BUFFER_UNDECIDED = 0,
+	WEBGL_BUFFER_INDICES,
+	WEBGL_BUFFER_OTHER
+};
+
+/*
+ * A buffer.  copy is the layer's own copy of the bytes of a buffer of
+ * indices (NULL for others and for no bytes), which a draw reads to know the
+ * vertices it reaches; it always equals what OpenGL ES was given.
+ */
+struct webgl_buffer {
+	struct webgl_object object;
+	enum webgl_buffer_type type;
+	uint64_t size;
+	GLenum usage;
+	unsigned char *copy;
+};
+
+/* One vertex attribute's array.  buffer holds its object. */
+struct webgl_vertex_attribute {
+	struct webgl_object *buffer;
+	int enabled;
+	GLint size;
+	GLenum type;
+	GLboolean normalized;
+
+	/* The stride and the offset as the page gave them, and the divisor. */
+	GLsizei stride;
+	uint64_t offset;
+	GLuint divisor;
+
+	/* The bytes of one element, those from one to the next, and what the shader sees it as (GL_FLOAT, GL_INT or GL_UNSIGNED_INT). */
+	uint32_t bytes;
+	uint32_t step;
+	GLenum base;
+};
+
+/* What a vertex array object has: the buffer of the indices and the attributes. */
+struct webgl_vertex_array {
+	struct webgl_object *element_buffer;
+	struct webgl_vertex_attribute attributes[WEBGL_UNITS];
 };
 
 /*
@@ -240,6 +287,21 @@ struct webgl_context {
 	struct webgl_bindings bindings;
 	struct webgl_limits limits;
 
+	/* The extensions of shaders the page enabled (GL_WEB_SHADER_*_BIT_ZEDBSD), and the number of the last link of any of its programs. */
+	GLbitfield shader_extensions;
+	uint64_t link_serial;
+
+	/* The arrays the page has without a vertex array object, and those in use. */
+	struct webgl_vertex_array default_arrays;
+	struct webgl_vertex_array *arrays;
+
+	/* The value of each attribute whose array is off, and what it was set as (GL_FLOAT, GL_INT or GL_UNSIGNED_INT). */
+	GLfloat current[WEBGL_UNITS][4];
+	GLenum current_base[WEBGL_UNITS];
+
+	/* Whether WebGL 1's extension of instanced arrays is on. */
+	int instanced_arrays;
+
 	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
 	unsigned errors;
 	unsigned reports;
@@ -261,6 +323,60 @@ struct webgl_context {
 	GLuint vertex_buffer;
 	GLint mode_location;
 };
+
+/*
+ * One active uniform of a linked program, as the last link left it: its name
+ * without "[0]", whether it is an array, its type and length, and the place
+ * OpenGL ES gave its first element (-1: a built-in one, which none sets).
+ */
+struct webgl_uniform {
+	char *name;
+	int array;
+	GLenum type;
+	GLint size;
+	GLint location;
+};
+
+/* One active attribute of a linked program. */
+struct webgl_attribute {
+	char *name;
+	GLenum type;
+	GLint size;
+	GLint location;
+};
+
+/*
+ * What a program's last link gave.  serial is new at every link, also a
+ * failed one, so that the uniform places of the earlier links are known;
+ * the tables are empty unless linked.
+ */
+struct webgl_link {
+	uint64_t serial;
+	int linked;
+	struct webgl_uniform *uniforms;
+	unsigned uniform_count;
+	struct webgl_attribute *attributes;
+	unsigned attribute_count;
+};
+
+/*
+ * The programs (program.c).  webgl_program_link readies the context and gives
+ * the link of a program the page may still use, else NULL (the error is
+ * recorded); webgl_program_current_link that of the program in use, or NULL;
+ * webgl_program_name_in_use the GL name to draw with (0: none can);
+ * webgl_program_ready whether a draw can use the program in use.  The two ends
+ * are what a shader or a program does when its last hold goes.
+ */
+struct webgl_link *webgl_program_link(struct webgl_context *context, struct webgl_object *program, const char *function);
+struct webgl_link *webgl_program_current_link(const struct webgl_context *context);
+GLuint webgl_program_name_in_use(const struct webgl_context *context);
+int webgl_program_ready(const struct webgl_context *context);
+void webgl_shader_end(struct webgl_object *object);
+void webgl_program_end(struct webgl_object *object);
+
+/* The names of attributes and uniforms (uniform.c): whether WebGL lets one be given (else INVALID_VALUE), and whether it is one of the reserved. */
+int webgl_name_check(struct webgl_context *context, const char *name, const char *function);
+int webgl_name_reserved(const char *name);
 
 /* The session of a context (session.c): made current, released, its recording submitted, and the session freed when nothing holds it. */
 int webgl_session_current(struct webgl_context *context);
@@ -314,6 +430,18 @@ int webgl_object_check(struct webgl_context *context, const struct webgl_object 
 
 /* Lets the GL names of the objects that went while the context was not in use go; webgl_context_begin calls it. */
 void webgl_object_collect(struct webgl_context *context);
+
+/* What a buffer does when its last hold goes (buffer.c). */
+void webgl_buffer_end(struct webgl_object *object);
+
+/*
+ * The vertex arrays (attribute.c): the first values of a new context, the
+ * holds of one let go, and a buffer that is being deleted taken out of the
+ * attributes in use.
+ */
+void webgl_arrays_init(struct webgl_context *context);
+void webgl_arrays_release(struct webgl_vertex_array *arrays);
+void webgl_arrays_forget(struct webgl_context *context, const struct webgl_object *buffer);
 
 /* Lets the bindings go and cuts every object loose from a context that ends. */
 void webgl_object_forget(struct webgl_context *context);

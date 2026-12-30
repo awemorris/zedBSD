@@ -373,8 +373,12 @@ int dp_load(struct dp_table *t, const struct dp_io *io)
 		if (p[4] == 0xee) {
 			protective++;
 			if (p[0] || get32(p + 8) != 1 || !get32(p + 12)) { error = EINVAL; goto fail; }
-			if (get32(p + 12) != (io->sectors - 1 > UINT32_MAX ?
-			    UINT32_MAX : (uint32_t)(io->sectors - 1))) t->restrictions |= DP_UNSUPPORTED;
+			/*
+			 * Some tools write the largest size whatever the disk's is, and
+			 * it is accepted; an edit of a GPT never rewrites this record.
+			 */
+			if (get32(p + 12) != UINT32_MAX && get32(p + 12) != io->sectors - 1)
+				t->restrictions |= DP_UNSUPPORTED;
 		} else if (!zero(p, 16)) hybrid++;
 	}
 	if (!protective) {

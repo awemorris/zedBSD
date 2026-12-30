@@ -437,7 +437,9 @@ gles_names_remove(
 }
 
 /*
- * Sets the colour glClear clears the colour buffer to (each channel clamped to [0, 1]).
+ * Sets the colour glClear clears the colour buffers to, kept as it is: a
+ * float buffer takes values outside [0, 1], and glClear clamps them for a
+ * normalized one.
  */
 GL_APICALL void GL_APIENTRY
 glClearColor(
@@ -447,26 +449,17 @@ glClearColor(
 	GLfloat alpha)
 {
 	struct zegl_context *context;
-	GLfloat channels[4];
-	unsigned index;
 
 	/* Without a current context the call does nothing. */
 	context = gles_context();
 	if (context == NULL)
 		return;
 
-	/* Each channel, clamped. */
-	channels[0] = red;
-	channels[1] = green;
-	channels[2] = blue;
-	channels[3] = alpha;
-	for (index = 0U; index < 4U; index++) {
-		if (channels[index] < 0.0f)
-			channels[index] = 0.0f;
-		if (channels[index] > 1.0f)
-			channels[index] = 1.0f;
-		context->gles.clear_color[index] = channels[index];
-	}
+	/* Each channel. */
+	context->gles.clear_color[0] = red;
+	context->gles.clear_color[1] = green;
+	context->gles.clear_color[2] = blue;
+	context->gles.clear_color[3] = alpha;
 }
 
 /*
@@ -1443,7 +1436,9 @@ glPolygonOffset(
 }
 
 /*
- * Sets the sample coverage (kept; surfaces have one sample).
+ * Sets the sample coverage: the share, clamped to [0, 1], of a
+ * multisampled buffer's samples that a draw writes with
+ * GL_SAMPLE_COVERAGE on, or with invert the samples it leaves.
  */
 GL_APICALL void GL_APIENTRY
 glSampleCoverage(
@@ -1452,10 +1447,16 @@ glSampleCoverage(
 {
 	struct gles_state *state;
 
-	/* Kept for glGet. */
+	/* A context's state. */
 	state = gles_state(gles_context());
 	if (state == NULL)
 		return;
+
+	/* The share, clamped. */
+	if (!(value > 0.0f))
+		value = 0.0f;
+	if (value > 1.0f)
+		value = 1.0f;
 	state->sample_coverage_value = value;
 	state->sample_coverage_invert = invert;
 }

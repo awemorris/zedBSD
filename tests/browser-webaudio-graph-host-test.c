@@ -98,17 +98,17 @@ static void thread_render(void *argument);
 
 /* A node that passes its input on and records what it saw. */
 static const struct webaudio_kind probe_kind = {
-	"probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, probe_close, probe_process, NULL, 0
+	"probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, probe_close, probe_process, NULL, 0, 0
 };
 
 /* A node that passes its input on and lets a cycle go through it. */
 static const struct webaudio_kind delay_kind = {
-	"test-delay", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, delay_process, NULL, 0
+	"test-delay", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, delay_process, NULL, 0, 0
 };
 
 /* A source of channels carrying 1, 2, 3 ... (as many as channel_count). */
 static const struct webaudio_kind emit_kind = {
-	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
+	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0, 0
 };
 
 /*

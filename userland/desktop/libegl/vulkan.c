@@ -554,6 +554,8 @@ zegl_surface_present(
 	struct zegl_context *context)
 {
 	VkClearValue clear[2];
+	float *channels;
+	unsigned index;
 	EGLint error;
 
 	/* GLES closes what it keeps open in the frame (a framebuffer object's pass) before the frame is submitted. */
@@ -593,10 +595,19 @@ zegl_surface_present(
 	if (error != EGL_SUCCESS)
 		return error;
 
-	/* A frame without a pass is cleared to the clear colour, which also readies its image for presenting. */
+	/* A frame without a pass is cleared to the clear colour (clamped for the normalized image), which also readies its image for presenting. */
 	if (surface->passes == 0U) {
 		memset(clear, 0, sizeof(clear));
-		memcpy(clear[0].color.float32, context->gles.clear_color, 4U * sizeof(float));
+		channels = clear[0].color.float32;
+		for (index = 0U; index < 4U; index++) {
+			channels[index] = context->gles.clear_color[index];
+			if (!(channels[index] > 0.0f))
+				channels[index] = 0.0f;
+			if (channels[index] > 1.0f)
+				channels[index] = 1.0f;
+		}
+
+		/* The depth beside it, and the pass. */
 		clear[1].depthStencil.depth = 1.0f;
 		zegl_frame_pass(surface, clear);
 	}

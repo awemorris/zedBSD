@@ -2225,18 +2225,34 @@ bind_script_checkpoint(
 	struct dom_element *script,
 	int *present)
 {
+	struct vm_heap *heap;
 	struct vm_cell *script_root;
+	struct vm_cover task;
+	vm_value kept_realm;
+	size_t mark;
 	int connected;
 	int status;
 
 	/* The script is held while the callbacks run, which may take it out of the tree. */
 	*present = 0;
+	heap = window->realm->heap;
 	script_root = &script->node.cell;
-	status = vm_heap_add_root(window->realm->heap, &script_root);
+	status = vm_heap_add_root(heap, &script_root);
 	if (status != 0)
 		return status;
+
+	/* So is the window, which they may detach; the callbacks are a piece of work of their own unless they run inside one. */
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &kept_realm);
+	if (window->realm->managed)
+		vm_keep(&kept_realm, window->realm);
+	task = vm_cover_task_begin(heap);
+	if (task.segment != 0U)
+		cover = task;
 	status = bind_checkpoint_covered(cover, window);
-	vm_heap_remove_root(window->realm->heap, &script_root);
+	vm_cover_task_end(heap, task);
+	vm_pin_leave(heap, mark);
+	vm_heap_remove_root(heap, &script_root);
 	if (status != 0)
 		return status;
 
@@ -2371,6 +2387,7 @@ window_checkpoint_run(
 	struct vm_agent *agent;
 	struct vm_segment_call call;
 	struct vm_cell *realm_root;
+	const void *began_on;
 	int covered;
 	int registered;
 	int status;
@@ -2416,7 +2433,11 @@ window_checkpoint_run(
 		covered = vm_cover_holds(agent, cover);
 		if (!covered)
 			vm_segment_enter(agent, VM_COVER_NONE, __func__, &call);
+
+		/* A covered one stands aside: the scripts and the frames the host goes on with are pieces of work of their own. */
+		began_on = vm_segment_pause(agent, cover);
 		status = window->host.checkpoint(window->host.context);
+		vm_segment_resume(agent, cover, began_on);
 		if (!covered)
 			vm_segment_leave(agent, &call);
 	}

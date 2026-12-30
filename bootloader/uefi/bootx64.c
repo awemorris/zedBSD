@@ -155,10 +155,13 @@ struct discovered_volume {
  * The UFS root partition the kernel or the logo is read from.
  *
  * It is opened on first use, when zedbsd.cfg puts a file on it, and read
- * through the firmware's block device until the kernel is loaded.
+ * through the firmware's block device until the kernel is loaded.  partuuid
+ * names the partition it was opened on, so a file on another one opens that
+ * one instead.
  */
 struct root_volume {
 	int mounted;
+	uint8_t partuuid[16];
 	EFI_BLOCK_IO_PROTOCOL *block;
 	UINT32 media_id;
 	UINT32 block_size;
@@ -176,6 +179,15 @@ struct boot_file {
 	int on_root;
 	struct zbl_ufs_file ufs;
 	UINT64 size;
+};
+
+/*
+ * Why the loader could not go on: the operation, as the console tells it, and
+ * the status it returned.
+ */
+struct loader_failure {
+	char operation[80];
+	EFI_STATUS status;
 };
 
 /*
@@ -257,6 +269,8 @@ static void framebuffer_runtime_reason(const struct zbl6_framebuffer *framebuffe
 static void __attribute__((noreturn)) halt(void);
 static void console_status(struct loader_context *context, const char *operation, EFI_STATUS status);
 static void __attribute__((noreturn)) fail_status(struct loader_context *context, const char *operation, EFI_STATUS status);
+static void failure_set(struct loader_failure *failure, const char *operation, EFI_STATUS status);
+static void failure_set_root(struct loader_failure *failure, const char *reason);
 static EFI_STATUS read_exact(EFI_FILE_PROTOCOL *file, UINT64 position, void *buffer, UINTN size);
 static EFI_STATUS close_file(EFI_FILE_PROTOCOL *file);
 static EFI_STATUS close_file_pair(EFI_FILE_PROTOCOL *file, EFI_FILE_PROTOCOL *root);
@@ -278,7 +292,7 @@ static void hold_screen(struct loader_context *context, unsigned seconds);
 static EFI_STATUS load_selected_configuration(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration);
 static EFI_STATUS free_pages(EFI_BOOT_SERVICES *boot, EFI_PHYSICAL_ADDRESS address, UINTN pages);
 static EFI_STATUS free_pool(EFI_BOOT_SERVICES *boot, void *pool);
-static void __attribute__((noreturn)) fail_kernel_load(struct loader_context *context, struct discovered_volume *discovered, EFI_FILE_PROTOCOL *kernel, const char *operation, EFI_STATUS status, EFI_PHYSICAL_ADDRESS kernel_address, UINTN kernel_pages, int pages_allocated);
+static void release_kernel(struct loader_context *context, EFI_FILE_PROTOCOL *kernel, EFI_PHYSICAL_ADDRESS kernel_address, UINTN kernel_pages, int pages_allocated);
 static void __attribute__((noreturn)) fail_boot_allocations(struct loader_context *context, const char *operation, EFI_STATUS status, void *pool, int pool_allocated, EFI_PHYSICAL_ADDRESS low_address, UINTN low_pages, int low_pages_allocated, EFI_PHYSICAL_ADDRESS kernel_address, UINTN kernel_pages);
 static int framebuffer_from_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
 static int token_is(const char *text, size_t length, const char *literal);
@@ -295,11 +309,11 @@ static void give_runtime_addresses(const EFI_SYSTEM_TABLE *system, const uint8_t
 static void report_runtime_plan(struct loader_context *context, const uint8_t *map, UINTN map_size, UINTN descriptor_size);
 static void build_bootstrap(uint64_t low_base, const struct zbl_elf64_plan *plan, const struct zbl6_framebuffer *framebuffer, const struct zbl_uefi_framebuffer_mapping *framebuffer_mapping, uint32_t boot_volume_serial, uint8_t partition_scheme, const struct kern_boot_parameter_record *parameters, const struct kern_boot_provenance *provenance);
 static int root_block_read(void *device_context, uint64_t block, uint32_t count, void *buffer);
-static void __attribute__((noreturn)) fail_root(struct loader_context *context, struct discovered_volume *discovered, const char *reason);
-static void open_root_volume(struct loader_context *context, struct discovered_volume *discovered);
-static EFI_STATUS boot_file_open(struct loader_context *context, struct discovered_volume *discovered, const char *path, int on_root, struct boot_file *file);
+static void close_root_volume(void);
+static EFI_STATUS open_root_volume(struct loader_context *context, struct discovered_volume *discovered, struct loader_failure *failure);
+static EFI_STATUS boot_file_open(struct loader_context *context, struct discovered_volume *discovered, const char *path, int on_root, struct boot_file *file, struct loader_failure *failure);
 static EFI_STATUS boot_file_read(struct boot_file *file, UINT64 position, void *buffer, UINTN size);
-static void load_kernel(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS *kernel_address, UINTN *kernel_pages);
+static EFI_STATUS load_kernel(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS *kernel_address, UINTN *kernel_pages, struct loader_failure *failure);
 
 /*
  * Loads the configured kernel and enters it.
@@ -363,6 +377,7 @@ efi_main(
 	UINT32 monitor_width;
 	UINT32 monitor_height;
 	int monitor_known;
+	struct loader_failure failure;
 
 	/* Nothing has been allocated yet. */
 	map = 0;
@@ -558,8 +573,18 @@ efi_main(
 					    configuration.parameter_record.length,
 					    "uefi-runtime=off");
 
-	/* Reads the configured kernel into its physical home and closes the volume. */
-	load_kernel(&context, &discovered, &configuration, &plan, &kernel_address, &kernel_pages);
+	/* Reads the configured kernel into its physical home, stopping when it cannot. */
+	status = load_kernel(&context, &discovered, &configuration, &plan, &kernel_address, &kernel_pages, &failure);
+	if (EFI_ERROR(status))
+		fail_discovered(&context, &discovered, failure.operation, failure.status);
+
+	/* Closes the volume; nothing more is read from it. */
+	status = close_discovered_volume(&discovered);
+	if (EFI_ERROR(status)) {
+		release_kernel(&context, 0, kernel_address, kernel_pages, 1);
+		fail_status(&context, "Close kernel volume", status);
+	}
+
 	console_ascii(&context, "loader: the kernel is an ELF image\n");
 
 	/* Allocates the low block for the bootstrap page tables, the handoff and the transition. */
@@ -1364,6 +1389,48 @@ fail_status(
 	context->quiet_console = 0;
 	console_status(context, operation, status);
 	halt();
+}
+
+/* Keeps why a step failed, cutting the operation's name to fit. */
+static void
+failure_set(
+	struct loader_failure *failure,
+	const char *operation,
+	EFI_STATUS status)
+{
+	UINTN index;
+
+	/* Copies the operation's name, as much of it as fits. */
+	for (index = 0; operation[index] != 0 && index + 1U < sizeof(failure->operation); index++)
+		failure->operation[index] = operation[index];
+
+	/* Ends the name and keeps the status. */
+	failure->operation[index] = 0;
+	failure->status = status;
+}
+
+/* Keeps why the root partition cannot be read. */
+static void
+failure_set_root(
+	struct loader_failure *failure,
+	const char *reason)
+{
+	UINTN index;
+
+	/* Starts with the prefix of the message. */
+	failure_set(failure, "loader: kernel UFS ", EFI_LOAD_ERROR);
+	for (index = 0; failure->operation[index] != 0; index++)
+		;
+
+	/* Appends the reason, as much of it as fits. */
+	while (*reason != 0 && index + 1U < sizeof(failure->operation)) {
+		failure->operation[index] = *reason;
+		index++;
+		reason++;
+	}
+
+	/* Ends the message. */
+	failure->operation[index] = 0;
 }
 
 /* Reads exactly size bytes of a file from a position. */
@@ -2488,24 +2555,19 @@ free_pool(
 	return EFI_SUCCESS;
 }
 
-/* Closes the kernel and its volume, frees the kernel's pages, then reports the failure and stops. */
-static void __attribute__((noreturn))
-fail_kernel_load(
+/* Closes the kernel's file and frees the kernel's pages, telling what could not be. */
+static void
+release_kernel(
 	struct loader_context *context,
-	struct discovered_volume *discovered,
 	EFI_FILE_PROTOCOL *kernel,
-	const char *operation,
-	EFI_STATUS status,
 	EFI_PHYSICAL_ADDRESS kernel_address,
 	UINTN kernel_pages,
 	int pages_allocated)
 {
 	EFI_STATUS cleanup;
 
-	/* Closes the kernel and the volume's root. */
-	cleanup = close_file_pair(kernel, discovered->root);
-	discovered->root = 0;
-	discovered->config = 0;
+	/* Closes the kernel; the volume's root stays open. */
+	cleanup = close_file_pair(kernel, 0);
 	if (EFI_ERROR(cleanup))
 		console_status(context, "Close kernel volume", cleanup);
 
@@ -2515,8 +2577,6 @@ fail_kernel_load(
 		if (EFI_ERROR(cleanup))
 			console_status(context, "Free kernel pages", cleanup);
 	}
-
-	fail_status(context, operation, status);
 }
 
 /* Frees the loader's pool, the low block and the kernel's pages, then reports the failure and stops. */
@@ -2783,6 +2843,7 @@ show_logo(
 	int is_vertical;
 	const char *preferred;
 	const char *fallback;
+	struct loader_failure failure;
 
 	/* The logo's path, when zedbsd.cfg names one. */
 	found = zbl_logo_path(configuration->parameter_record.text,
@@ -2805,12 +2866,16 @@ show_logo(
 	fallback = is_vertical ? path : "logovert.ppm";
 
 	/* Opens the logo file, on the FAT volume or on the root partition. */
-	status = boot_file_open(context, discovered, preferred, discovered->root_files.logo_on_root, &file);
+	status = boot_file_open(context, discovered, preferred, discovered->root_files.logo_on_root, &file, &failure);
 	if (EFI_ERROR(status) && fallback != 0 && fallback[0] != '\0') {
-		status = boot_file_open(context, discovered, fallback, discovered->root_files.logo_on_root, &file);
+		status = boot_file_open(context, discovered, fallback, discovered->root_files.logo_on_root, &file, &failure);
 	}
 	failed = EFI_ERROR(status);
 	if (failed) {
+		/* A root partition that could not be read tells why first. */
+		if (discovered->root_files.logo_on_root)
+			console_status(context, failure.operation, failure.status);
+
 		console_ascii(context, "loader: the logo is missing\n");
 		return 0;
 	}
@@ -3600,19 +3665,22 @@ report_runtime_plan(
 }
 
 /*
- * Reads the configured kernel into its physical home and closes the volume.
+ * Reads the configured kernel into its physical home.
  *
- * Every failure is reported and stops the machine; on return the plan is
- * placed and the kernel's pages are allocated.
+ * On success the plan is placed, the kernel's pages are allocated and the
+ * kernel's file is closed.  On failure the reason is in failure, and
+ * everything taken here has been given back.  The volume stays open either
+ * way, so the load can be tried again.
  */
-static void
+static EFI_STATUS
 load_kernel(
 	struct loader_context *context,
 	struct discovered_volume *discovered,
 	const struct zbl_uefi_kern_config *configuration,
 	struct zbl_elf64_plan *plan,
 	EFI_PHYSICAL_ADDRESS *kernel_address,
-	UINTN *kernel_pages)
+	UINTN *kernel_pages,
+	struct loader_failure *failure)
 {
 	static uint8_t first_sector[ZBL_ELF_HEADER_BYTES];
 	static struct boot_file kernel_file;
@@ -3622,55 +3690,65 @@ load_kernel(
 	EFI_STATUS status;
 	UINT64 kernel_file_size;
 	unsigned index;
-	int kernel_pages_allocated;
 	int planned;
 	int parsed;
-
-	/* Nothing is open or allocated yet. */
-	kernel = 0;
-	kernel_pages_allocated = 0;
 
 	/* Opens the kernel on the selected volume or on the root partition. */
 	status = boot_file_open(context,
 				discovered,
 				configuration->kernel_path,
 				discovered->root_files.kernel_on_root,
-				&kernel_file);
+				&kernel_file,
+				failure);
 	if (EFI_ERROR(status))
-		fail_kernel_load(context, discovered, 0, "Open configured kernel", status, 0U, 0U, 0);
+		return status;
 	kernel = kernel_file.fat;
 
 	/* Refuses a kernel file shorter than its headers or larger than the bound. */
 	kernel_file_size = kernel_file.size;
-	if (kernel_file_size < sizeof(first_sector) || kernel_file_size > MAX_KERNEL_FILE)
-		fail_kernel_load(context, discovered, kernel, "Validate kernel file", EFI_BAD_BUFFER_SIZE, 0U, 0U, 0);
+	if (kernel_file_size < sizeof(first_sector) || kernel_file_size > MAX_KERNEL_FILE) {
+		release_kernel(context, kernel, 0U, 0U, 0);
+		failure_set(failure, "Validate kernel file", EFI_BAD_BUFFER_SIZE);
+		return EFI_BAD_BUFFER_SIZE;
+	}
 
 	/* Reads the headers. */
 	status = boot_file_read(&kernel_file, 0, first_sector, sizeof(first_sector));
-	if (EFI_ERROR(status))
-		fail_kernel_load(context, discovered, kernel, "Read ELF header", status, 0U, 0U, 0);
+	if (EFI_ERROR(status)) {
+		release_kernel(context, kernel, 0U, 0U, 0);
+		failure_set(failure, "Read ELF header", status);
+		return status;
+	}
 
 	/* Refuses a kernel that is not an ELF64 image the loader can place. */
 	planned = zbl_elf64_plan(first_sector, kernel_file_size, plan);
-	if (!planned)
-		fail_kernel_load(context, discovered, kernel, "Validate ELF64", EFI_LOAD_ERROR, 0U, 0U, 0);
+	if (!planned) {
+		release_kernel(context, kernel, 0U, 0U, 0);
+		failure_set(failure, "Validate ELF64", EFI_LOAD_ERROR);
+		return EFI_LOAD_ERROR;
+	}
 
 	/* Refuses a malformed kernel_phys= parameter. */
 	parsed = kernel_placement_parse(configuration->parameter_record.text,
 					configuration->parameter_record.length,
 					&placement);
-	if (parsed < 0)
-		fail_kernel_load(context, discovered, kernel, "Parse kernel_phys", EFI_INVALID_PARAMETER, 0U, 0U, 0);
+	if (parsed < 0) {
+		release_kernel(context, kernel, 0U, 0U, 0);
+		failure_set(failure, "Parse kernel_phys", EFI_INVALID_PARAMETER);
+		return EFI_INVALID_PARAMETER;
+	}
 
 	/* Allocates the kernel's home and rebases the plan onto it. */
 	*kernel_pages = (UINTN)((plan->link_physical_end - plan->link_physical_start + PAGE_SIZE - 1U) / PAGE_SIZE);
 	*kernel_address = 0;
 	status = place_kernel(context, plan, &placement, kernel_address, *kernel_pages);
-	if (EFI_ERROR(status))
-		fail_kernel_load(context, discovered, kernel, "Place kernel", status, 0U, 0U, 0);
+	if (EFI_ERROR(status)) {
+		release_kernel(context, kernel, 0U, 0U, 0);
+		failure_set(failure, "Place kernel", status);
+		return status;
+	}
 
 	/* Clears the home, so every byte past a segment's file part is zero. */
-	kernel_pages_allocated = 1;
 	byte_zero((void *)(uintptr_t)*kernel_address, *kernel_pages * (UINTN)PAGE_SIZE);
 
 	/* Reads each segment's file part into its place. */
@@ -3678,31 +3756,22 @@ load_kernel(
 		segment = &plan->segment[index];
 		status = boot_file_read(&kernel_file, segment->offset, (void *)(uintptr_t)segment->physical, (UINTN)segment->file_size);
 		if (EFI_ERROR(status)) {
-			fail_kernel_load(context,
-					 discovered,
-					 kernel,
-					 "Read ELF segment",
-					 status,
-					 *kernel_address,
-					 *kernel_pages,
-					 kernel_pages_allocated);
+			release_kernel(context, kernel, *kernel_address, *kernel_pages, 1);
+			failure_set(failure, "Read ELF segment", status);
+			return status;
 		}
 	}
 
-	/* Closes the kernel and the volume; nothing more is read from it. */
-	status = close_file_pair(kernel, discovered->root);
-	kernel = 0;
-	discovered->root = 0;
+	/* Closes the kernel; nothing more is read from it. */
+	status = close_file_pair(kernel, 0);
 	if (EFI_ERROR(status)) {
-		fail_kernel_load(context,
-				 discovered,
-				 0,
-				 "Close kernel volume",
-				 status,
-				 *kernel_address,
-				 *kernel_pages,
-				 kernel_pages_allocated);
+		release_kernel(context, 0, *kernel_address, *kernel_pages, 1);
+		failure_set(failure, "Close kernel volume", status);
+		return status;
 	}
+
+	/* Succeeded: the kernel is in its home. */
+	return EFI_SUCCESS;
 }
 
 /* Reads blocks of the root partition through the firmware; 0 on success. */
@@ -3727,40 +3796,15 @@ root_block_read(
 }
 
 /*
- * Reports why the root partition cannot be read and stops the machine.
- *
- * There is no fallback to a kernel on the FAT volume: the configuration
- * names the root, and a boot from somewhere else would hide the fault.
+ * Forgets the root partition, so the next file on it opens it again.  The
+ * firmware's block device holds nothing that has to be closed.
  */
-static void __attribute__((noreturn))
-fail_root(
-	struct loader_context *context,
-	struct discovered_volume *discovered,
-	const char *reason)
+static void
+close_root_volume(
+	void)
 {
-	static char message[80];
-	static const char prefix[] = "loader: kernel UFS ";
-	UINTN index;
-
-	/* Copies the prefix of the message. */
-	index = 0;
-	while (prefix[index] != 0) {
-		message[index] = prefix[index];
-		index++;
-	}
-
-	/* Appends the reason, as much of it as fits. */
-	while (*reason != 0 && index + 1U < sizeof(message)) {
-		message[index] = *reason;
-		index++;
-		reason++;
-	}
-
-	/* Ends the message. */
-	message[index] = 0;
-
-	/* Reports it over the logo and stops. */
-	fail_discovered(context, discovered, message, EFI_LOAD_ERROR);
+	/* The next open searches for the partition anew. */
+	root_partition.mounted = 0;
 }
 
 /*
@@ -3769,12 +3813,15 @@ fail_root(
  * The partition is the one GPT partition of the boot disk whose PARTUUID
  * is rootpart=PARTUUID=.  No other disk may have a partition of the same
  * PARTUUID: the kernel would then refuse to mount the root, so the loader
- * stops first and says why.
+ * fails first and says why.  There is no fallback to a kernel on the FAT
+ * volume: the configuration names the root, and a boot from somewhere else
+ * would hide the fault.  An open root of the same PARTUUID is used again.
  */
-static void
+static EFI_STATUS
 open_root_volume(
 	struct loader_context *context,
-	struct discovered_volume *discovered)
+	struct discovered_volume *discovered,
+	struct loader_failure *failure)
 {
 	struct zbl_uefi_partition_path path;
 	struct zbl_ufs_device device;
@@ -3796,10 +3843,21 @@ open_root_volume(
 	int same_disk;
 	int equal;
 	int connect;
+	int usable;
 
-	/* Opens the root once; later files reuse it. */
-	if (root_partition.mounted)
-		return;
+	/* An open root is used again when it is the one asked for; another is closed. */
+	if (root_partition.mounted) {
+		equal = 1;
+		for (byte = 0; byte < sizeof(root_partition.partuuid); byte++) {
+			if (root_partition.partuuid[byte] != discovered->root_files.partuuid[byte])
+				equal = 0;
+		}
+
+		if (equal)
+			return EFI_SUCCESS;
+
+		close_root_volume();
+	}
 
 	/*
 	 * Connects every controller, so that each disk's partitions have block
@@ -3830,8 +3888,10 @@ open_root_volume(
 	handles = 0;
 	handle_count = 0;
 	status = boot->LocateHandleBuffer(ByProtocol, &EFI_BLOCK_IO_PROTOCOL_GUID, 0, &handle_count, &handles);
-	if (EFI_ERROR(status) || handles == 0)
-		fail_root(context, discovered, "no block devices");
+	if (EFI_ERROR(status) || handles == 0) {
+		failure_set_root(failure, "no block devices");
+		return EFI_LOAD_ERROR;
+	}
 
 	/* Compares each GPT partition's PARTUUID with the root's. */
 	found = 0;
@@ -3876,33 +3936,64 @@ open_root_volume(
 	(void)boot->FreePool(handles);
 
 	/* Requires exactly one root on the boot disk and none elsewhere. */
-	if (other_disk_matches != 0)
-		fail_root(context, discovered, "duplicate PARTUUID");
-	if (same_disk_matches == 0)
-		fail_root(context, discovered, "root partition not found");
-	if (same_disk_matches > 1)
-		fail_root(context, discovered, "duplicate PARTUUID");
+	if (other_disk_matches != 0) {
+		failure_set_root(failure, "duplicate PARTUUID");
+		return EFI_LOAD_ERROR;
+	}
+
+	/* The boot disk has no such partition. */
+	if (same_disk_matches == 0) {
+		failure_set_root(failure, "root partition not found");
+		return EFI_LOAD_ERROR;
+	}
+
+	/* The boot disk has more than one. */
+	if (same_disk_matches > 1) {
+		failure_set_root(failure, "duplicate PARTUUID");
+		return EFI_LOAD_ERROR;
+	}
 
 	/* Takes the partition's block device, which has to hold a medium of usable blocks. */
 	block = 0;
 	status = boot->HandleProtocol(found, &EFI_BLOCK_IO_PROTOCOL_GUID, (void **)&block);
+	usable = 1;
 	if (EFI_ERROR(status))
-		fail_root(context, discovered, "no block device");
-	if (block == 0)
-		fail_root(context, discovered, "no block device");
-	if (block->Media == 0)
-		fail_root(context, discovered, "no block device");
-	if (block->ReadBlocks == 0)
-		fail_root(context, discovered, "no block device");
+		usable = 0;
+	else if (block == 0)
+		usable = 0;
+	else if (block->Media == 0)
+		usable = 0;
+	else if (block->ReadBlocks == 0)
+		usable = 0;
+	if (!usable) {
+		failure_set_root(failure, "no block device");
+		return EFI_LOAD_ERROR;
+	}
+
+	/* The medium has to be a partition's. */
 	media = block->Media;
-	if (!media->MediaPresent || !media->LogicalPartition)
-		fail_root(context, discovered, "no partition medium");
-	if (media->BlockSize != 512U && media->BlockSize != 4096U)
-		fail_root(context, discovered, "unsupported block size");
-	if (media->IoAlign > 4096U)
-		fail_root(context, discovered, "unsupported alignment");
-	if (media->LastBlock == UINT64_MAX)
-		fail_root(context, discovered, "unsupported size");
+	if (!media->MediaPresent || !media->LogicalPartition) {
+		failure_set_root(failure, "no partition medium");
+		return EFI_LOAD_ERROR;
+	}
+
+	/* The reader takes blocks of 512 or 4096 bytes. */
+	if (media->BlockSize != 512U && media->BlockSize != 4096U) {
+		failure_set_root(failure, "unsupported block size");
+		return EFI_LOAD_ERROR;
+	}
+
+	/* The work storage is page aligned, which bounds the alignment. */
+	if (media->IoAlign > 4096U) {
+		failure_set_root(failure, "unsupported alignment");
+		return EFI_LOAD_ERROR;
+	}
+
+	/* The block count must be countable. */
+	if (media->LastBlock == UINT64_MAX) {
+		failure_set_root(failure, "unsupported size");
+		return EFI_LOAD_ERROR;
+	}
 
 	/* Checks the UFS volume on it. */
 	root_partition.block = block;
@@ -3915,12 +4006,15 @@ open_root_volume(
 	mounted = zbl_ufs_mount(&root_partition.ufs, &device, &root_work);
 	if (mounted != ZBL_UFS_OK) {
 		mount_reason = zbl_ufs_result_name(mounted);
-		fail_root(context, discovered, mount_reason);
+		failure_set_root(failure, mount_reason);
+		return EFI_LOAD_ERROR;
 	}
 
 	/* Succeeded: the root partition is open for reads. */
+	byte_copy(root_partition.partuuid, discovered->root_files.partuuid, sizeof(root_partition.partuuid));
 	root_partition.mounted = 1;
 	console_ascii(context, "loader: the root is UFS\n");
+	return EFI_SUCCESS;
 }
 
 /*
@@ -3928,7 +4022,7 @@ open_root_volume(
  *
  * A path on the root is absolute there; the parser gives the kernel's
  * without its leading slash, which is put back.  A file that cannot be
- * found or read on the root stops the machine with the reason.
+ * opened leaves its reason in failure.
  */
 static EFI_STATUS
 boot_file_open(
@@ -3936,7 +4030,8 @@ boot_file_open(
 	struct discovered_volume *discovered,
 	const char *path,
 	int on_root,
-	struct boot_file *file)
+	struct boot_file *file,
+	struct loader_failure *failure)
 {
 	static CHAR16 wide[KERNEL_PATH_CHAR16_STORAGE];
 	static char absolute[ZBL_KERN_CONFIG_KERNEL_PATH_STORAGE_SIZE + 1U];
@@ -3955,21 +4050,30 @@ boot_file_open(
 	/* Opens a file on the FAT volume through the firmware. */
 	if (!on_root) {
 		converted = kernel_path_utf16(path, wide);
-		if (!converted || discovered->root == 0)
+		if (!converted || discovered->root == 0) {
+			failure_set(failure, "Open configured kernel", EFI_INVALID_PARAMETER);
 			return EFI_INVALID_PARAMETER;
+		}
 
 		/* Opens the file the path names. */
 		status = discovered->root->Open(discovered->root, &file->fat, wide, EFI_FILE_MODE_READ, 0U);
-		if (EFI_ERROR(status))
+		if (EFI_ERROR(status)) {
+			failure_set(failure, "Open configured kernel", status);
 			return status;
-		if (file->fat == 0)
+		}
+
+		/* A firmware that gives no file and no error is refused. */
+		if (file->fat == 0) {
+			failure_set(failure, "Open configured kernel", EFI_INVALID_PARAMETER);
 			return EFI_INVALID_PARAMETER;
+		}
 
 		/* Takes the file's size, closing a file that has none. */
 		status = regular_file_size(file->fat, &file->size);
 		if (EFI_ERROR(status)) {
 			(void)close_file(file->fat);
 			file->fat = 0;
+			failure_set(failure, "Open configured kernel", status);
 			return status;
 		}
 
@@ -3994,11 +4098,14 @@ boot_file_open(
 	absolute[at] = 0;
 
 	/* Finds the file on the root partition. */
-	open_root_volume(context, discovered);
+	status = open_root_volume(context, discovered, failure);
+	if (EFI_ERROR(status))
+		return status;
 	looked_up = zbl_ufs_lookup(&root_partition.ufs, absolute, &file->ufs);
 	if (looked_up != ZBL_UFS_OK) {
 		lookup_reason = zbl_ufs_result_name(looked_up);
-		fail_root(context, discovered, lookup_reason);
+		failure_set_root(failure, lookup_reason);
+		return EFI_LOAD_ERROR;
 	}
 
 	/* Succeeded: the file on the root is found. */
