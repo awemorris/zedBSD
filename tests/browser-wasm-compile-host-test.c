@@ -206,6 +206,7 @@ static void test_tables(void);
 static void test_bulk(void);
 static void test_reference_values(void);
 static void test_retarget(void);
+static void test_immediate_forms(void);
 static void test_groups(void);
 static void test_mutants(void);
 static void test_layout(void);
@@ -329,6 +330,7 @@ test_groups(
 	test_bulk();
 	test_reference_values();
 	test_retarget();
+	test_immediate_forms();
 	test_layout();
 }
 
@@ -2461,6 +2463,104 @@ test_reference_values(
 }
 
 /*
+ * A constant on the right of an i32 operation is in the instruction.  Each
+ * operation is run on a negative value and on the constant itself, against
+ * answers worked out by hand; the unit has that instruction and the return.
+ */
+static void
+test_immediate_forms(
+	void)
+{
+	static const struct {
+		const char *name;
+		uint8_t opcode;
+		uint32_t of_negative;	/* 0x80000001 op 3 */
+		uint32_t of_three;	/* 3 op 3 */
+	} cases[] = {
+		{"immediates: add", WASM_OP_I32_ADD, 0x80000004U, 6U},
+		{"immediates: sub", WASM_OP_I32_SUB, 0x7ffffffeU, 0U},
+		{"immediates: mul", WASM_OP_I32_MUL, 0x80000003U, 9U},
+		{"immediates: and", WASM_OP_I32_AND, 1U, 3U},
+		{"immediates: or", WASM_OP_I32_OR, 0x80000003U, 3U},
+		{"immediates: xor", WASM_OP_I32_XOR, 0x80000002U, 0U},
+		{"immediates: shl", WASM_OP_I32_SHL, 0x00000008U, 24U},
+		{"immediates: shr_s", WASM_OP_I32_SHR_S, 0xf0000000U, 0U},
+		{"immediates: shr_u", WASM_OP_I32_SHR_U, 0x10000000U, 0U},
+		{"immediates: rotl", WASM_OP_I32_ROTL, 0x0000000cU, 24U},
+		{"immediates: eq", WASM_OP_I32_EQ, 0U, 1U},
+		{"immediates: ne", WASM_OP_I32_NE, 1U, 0U},
+		{"immediates: lt_s", WASM_OP_I32_LT_S, 1U, 0U},
+		{"immediates: lt_u", WASM_OP_I32_LT_U, 0U, 0U},
+		{"immediates: gt_s", WASM_OP_I32_GT_S, 0U, 0U},
+		{"immediates: gt_u", WASM_OP_I32_GT_U, 1U, 0U},
+		{"immediates: le_s", WASM_OP_I32_LE_S, 1U, 1U},
+		{"immediates: le_u", WASM_OP_I32_LE_U, 0U, 1U},
+		{"immediates: ge_s", WASM_OP_I32_GE_S, 0U, 1U},
+		{"immediates: ge_u", WASM_OP_I32_GE_U, 1U, 1U}
+	};
+	static struct text text;
+	struct program *program;
+	uint8_t body[6];
+	uint32_t count;
+	uint32_t first;
+	uint32_t index;
+	uint32_t number;
+	int status;
+
+	text_begin(&text);
+	number = sizeof(cases) / sizeof(cases[0]);
+	for (index = 0U; index < number; index++) {
+		body[0] = WASM_OP_LOCAL_GET;
+		body[1] = 0U;
+		body[2] = WASM_OP_I32_CONST;
+		body[3] = 3U;
+		body[4] = cases[index].opcode;
+		body[5] = WASM_OP_END;
+		text_function(&text, "i", "i", "", body, sizeof(body));
+	}
+
+	/* The first after the table: x - 0; then x - 0x80000000. */
+	first = number;
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 0, WASM_OP_I32_SUB, WASM_OP_END);
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 0x80, 0x80, 0x80, 0x80, 0x78, WASM_OP_I32_SUB, WASM_OP_END);
+
+	/* Two constants, a constant on the left, and a division, which has no form with an immediate. */
+	FUNCTION(&text, "", "i", "", WASM_OP_I32_CONST, 7, WASM_OP_I32_CONST, 2, WASM_OP_I32_SUB, WASM_OP_END);
+	FUNCTION(&text, "i", "i", "", WASM_OP_I32_CONST, 10, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_SUB, WASM_OP_END);
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 3, WASM_OP_I32_DIV_U, WASM_OP_END);
+
+	program = program_new(&text, "immediates");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("immediates: every unit passes the check", program);
+	for (index = 0U; index < number; index++) {
+		expect_one(cases[index].name, program, index, 0x80000001U, 0U, cases[index].of_negative);
+		expect_one(cases[index].name, program, index, 3U, 0U, cases[index].of_three);
+		count = unit_length(program->module, index, &status);
+		check("immediates: one instruction and the return", status == 0 && count == 2U);
+	}
+
+	expect_one("immediates: x - 0", program, first, 5U, 0U, 5U);
+	count = unit_length(program->module, first, &status);
+	check("immediates: x - 0 in one instruction", status == 0 && count == 2U);
+	expect_one("immediates: x - 0x80000000", program, first + 1U, 5U, 0U, 0x80000005U);
+	count = unit_length(program->module, first + 1U, &status);
+	check("immediates: x - 0x80000000 in one instruction", status == 0 && count == 2U);
+	expect_one("immediates: two constants", program, first + 2U, 0U, 0U, 5U);
+	count = unit_length(program->module, first + 2U, &status);
+	check("immediates: two constants are not folded", status == 0 && count == 3U);
+	expect_one("immediates: a constant on the left", program, first + 3U, 4U, 0U, 6U);
+	count = unit_length(program->module, first + 3U, &status);
+	check("immediates: a constant on the left goes to a register", status == 0 && count == 3U);
+	expect_one("immediates: a division", program, first + 4U, 10U, 0U, 3U);
+	count = unit_length(program->module, first + 4U, &status);
+	check("immediates: a division takes a register", status == 0 && count == 3U);
+}
+
+/*
  * A result written into its local by the instruction that made it: the same
  * answers as with a copy, where the local is read by that instruction, where
  * an older value of the local waits on the stack and where a label comes
@@ -2582,11 +2682,11 @@ test_retarget(
 
 	check_units("retarget: every unit passes the check", program);
 	expect_one("retarget: x = x + 1", program, 0U, 41U, 0U, 42U);
-	wanted = 3U;
+	wanted = 2U;
 	if (wasm_test_retarget == 0)
-		wanted = 4U;
+		wanted = 3U;
 	count = unit_length(program->module, 0U, &status);
-	check("retarget: x = x + 1 in two instructions before the return", status == 0 && count == wanted);
+	check("retarget: x = x + 1 in one instruction before the return", status == 0 && count == wanted);
 	expect_one("retarget: the older value stays", program, 1U, 20U, 0U, 41U);
 	expect_one("retarget: a branch past the multiply", program, 2U, 5U, 1U, 7U);
 	expect_one("retarget: the multiply", program, 2U, 5U, 0U, 10U);
@@ -2812,7 +2912,7 @@ test_layout(
 	count = unit_length(program->module, 1U, &status);
 	check("layout: no copy for a value in place", status == 0 && count == 3U);
 	count = unit_length(program->module, 2U, &status);
-	check("layout: br_table straight to targets in place", status == 0 && count == 7U);
+	check("layout: br_table straight to targets in place", status == 0 && count == 5U);
 }
 
 /* A function that needs more registers or words than a code unit has is E2BIG, one just inside is not. */

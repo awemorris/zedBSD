@@ -212,6 +212,7 @@ static void compile_step(struct compile_state *state);
 static void compile_step_plain(struct compile_state *state);
 static int compile_classify(uint32_t code, uint32_t *operation);
 static void compile_numeric(struct compile_state *state, uint32_t operation);
+static uint32_t compile_immediate(uint32_t operation);
 static void compile_load(struct compile_state *state, uint32_t operation);
 static void compile_store(struct compile_state *state, uint32_t operation);
 static void compile_select(struct compile_state *state);
@@ -2058,13 +2059,20 @@ compile_classify(
 	return COMPILE_KIND_NONE;
 }
 
-/* An operation of one or two values that gives one, by the table of the module's instructions. */
+/*
+ * An operation of one or two values that gives one, by the table of the
+ * module's instructions.  An i32 operation whose right value is a constant
+ * takes it in the instruction, when there is such a form.
+ */
 static void
 compile_numeric(
 	struct compile_state *state,
 	uint32_t operation)
 {
+	const struct compile_value *value;
 	uint32_t operands;
+	uint32_t immediate;
+	uint32_t bits;
 	uint32_t left;
 	uint32_t right;
 	uint32_t dest;
@@ -2079,10 +2087,26 @@ compile_numeric(
 	if (status != 0)
 		return;
 
+	/* A constant on the right is taken before compile_use would write it to a register. */
+	immediate = WASM_NONE;
+	bits = 0U;
+	if (operands == 2U) {
+		value = &state->values[state->value_count - 1U];
+		if (value->place == COMPILE_CONSTANT) {
+			immediate = compile_immediate(operation);
+			bits = (uint32_t)value->value;
+
+			/* A subtraction is an addition of the negation, modulo 2 to the 32nd power. */
+			if (operation == VM_RAW_I32_SUB)
+				bits = 0U - bits;
+		}
+	}
+
 	left = compile_use(state, state->value_count - operands);
 	right = 0U;
 	if (operands == 2U) {
-		right = compile_use(state, state->value_count - 1U);
+		if (immediate == WASM_NONE)
+			right = compile_use(state, state->value_count - 1U);
 		compile_pop(state);
 	}
 
@@ -2093,11 +2117,75 @@ compile_numeric(
 
 	dest = compile_register(state, state->value_count - 1U);
 	start = state->word_count;
+	if (immediate != WASM_NONE) {
+		compile_three(state, immediate, dest, VM_RAW_WORD(left, 0U), bits);
+		compile_result(state, start, 16U);
+		return;
+	}
+
 	compile_two(state, operation, dest, VM_RAW_WORD(left, right));
 
 	/* memory.grow is the host's, which the loop does not run. */
 	if (operation != VM_RAW_MEMORY_GROW)
 		compile_result(state, start, 16U);
+}
+
+/*
+ * The operation with an immediate on the right of an operation of two i32s,
+ * or WASM_NONE for one that has none.  A subtraction's is the addition: the
+ * caller negates the immediate.
+ */
+static uint32_t
+compile_immediate(
+	uint32_t operation)
+{
+	/* The operations that have the form; a division and rotr have none, as a division traps. */
+	switch (operation) {
+	case VM_RAW_I32_ADD:
+	case VM_RAW_I32_SUB:
+		return VM_RAW_I32_ADD_IMM;
+	case VM_RAW_I32_MUL:
+		return VM_RAW_I32_MUL_IMM;
+	case VM_RAW_I32_AND:
+		return VM_RAW_I32_AND_IMM;
+	case VM_RAW_I32_OR:
+		return VM_RAW_I32_OR_IMM;
+	case VM_RAW_I32_XOR:
+		return VM_RAW_I32_XOR_IMM;
+	case VM_RAW_I32_SHL:
+		return VM_RAW_I32_SHL_IMM;
+	case VM_RAW_I32_SHR_S:
+		return VM_RAW_I32_SHR_S_IMM;
+	case VM_RAW_I32_SHR_U:
+		return VM_RAW_I32_SHR_U_IMM;
+	case VM_RAW_I32_ROTL:
+		return VM_RAW_I32_ROTL_IMM;
+	case VM_RAW_I32_EQ:
+		return VM_RAW_I32_EQ_IMM;
+	case VM_RAW_I32_NE:
+		return VM_RAW_I32_NE_IMM;
+	case VM_RAW_I32_LT_S:
+		return VM_RAW_I32_LT_S_IMM;
+	case VM_RAW_I32_LT_U:
+		return VM_RAW_I32_LT_U_IMM;
+	case VM_RAW_I32_GT_S:
+		return VM_RAW_I32_GT_S_IMM;
+	case VM_RAW_I32_GT_U:
+		return VM_RAW_I32_GT_U_IMM;
+	case VM_RAW_I32_LE_S:
+		return VM_RAW_I32_LE_S_IMM;
+	case VM_RAW_I32_LE_U:
+		return VM_RAW_I32_LE_U_IMM;
+	case VM_RAW_I32_GE_S:
+		return VM_RAW_I32_GE_S_IMM;
+	case VM_RAW_I32_GE_U:
+		return VM_RAW_I32_GE_U_IMM;
+	default:
+		break;
+	}
+
+	/* No form with an immediate. */
+	return WASM_NONE;
 }
 
 /* A load: the value it reads is written to the register its address was in the place of. */
