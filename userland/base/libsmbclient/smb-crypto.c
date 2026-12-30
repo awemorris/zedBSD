@@ -30,9 +30,29 @@
 #define HEADER_MESSAGE_ID	24U
 #define HEADER_SIGNATURE	48U
 
+/* Where the fields of the transform header are (2.2.41); the data that is authenticated runs from the nonce. */
+#define TRANSFORM_TAG		4U
+#define TRANSFORM_NONCE		20U
+#define TRANSFORM_LENGTH	36U
+#define TRANSFORM_RESERVED	40U
+#define TRANSFORM_FLAGS		42U
+#define TRANSFORM_SESSION	44U
+#define TRANSFORM_AAD_SIZE	(SMB_TRANSFORM_SIZE - TRANSFORM_NONCE)
+
+/* The flags of an encrypted frame, and the nonce sizes of AES-CCM. */
+#define TRANSFORM_ENCRYPTED	1U
+#define CCM_NONCE_SIZE		11U
+
+/* The tag of both ciphers. */
+#define TAG_SIZE		16U
+
 /* The bits of the last four bytes of a GMAC nonce (3.1.4.1): sent by the server, and a CANCEL. */
 #define GMAC_FROM_SERVER	1U
 #define GMAC_CANCEL		2U
+
+/* The marks of an encrypted frame and of a message. */
+static const uint8_t transform_mark[4] = { 0xfdU, 'S', 'M', 'B' };
+static const uint8_t message_mark[4] = { 0xfeU, 'S', 'M', 'B' };
 
 static uint32_t key_bits(uint16_t cipher);
 static int derive_key(const uint8_t *session_key, const char *label, size_t label_size,
@@ -267,7 +287,7 @@ smb_signer_clear(
 }
 
 /*
- * Makes a sealer.
+ * Makes a sealer for one direction with one of SMB_CIPHER_* and its key.
  */
 int
 smb_sealer_init(
@@ -275,15 +295,44 @@ smb_sealer_init(
 	uint16_t cipher,
 	const uint8_t *key)
 {
-	/* Not written yet. */
-	(void)sealer;
-	(void)cipher;
-	(void)key;
-	return EINVAL;
+	int error;
+
+	/* Starts empty, with a count of 0. */
+	memset(sealer, 0, sizeof(*sealer));
+	sealer->cipher = cipher;
+
+	/* Expands the key of the cipher. */
+	switch (cipher) {
+	case SMB_CIPHER_AES128_CCM:
+		error = cryc_ccm_init(&sealer->ccm, key, 16U);
+		break;
+	case SMB_CIPHER_AES128_GCM:
+		error = cryc_gcm_init(&sealer->gcm, key, 16U);
+		break;
+	case SMB_CIPHER_AES256_CCM:
+		error = cryc_ccm_init(&sealer->ccm, key, 32U);
+		break;
+	case SMB_CIPHER_AES256_GCM:
+		error = cryc_gcm_init(&sealer->gcm, key, 32U);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+
+	/* Leaves nothing of the key behind a refusal. */
+	if (error != 0) {
+		smb_sealer_clear(sealer);
+		return error;
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
- * Encrypts the messages of a frame.
+ * Encrypts the messages of a frame in place and writes the transform header
+ * in front of them (MS-SMB2 3.1.4.3).  Each call takes the next nonce.
  */
 int
 smb_seal(
@@ -292,16 +341,44 @@ smb_seal(
 	uint8_t *frame,
 	size_t size)
 {
-	/* Not written yet. */
-	(void)sealer;
-	(void)session;
-	(void)frame;
-	(void)size;
-	return EINVAL;
+	uint8_t *data;
+	uint8_t *nonce;
+	int error;
+
+	/* Writes nothing when the nonces are used up or the length has no field. */
+	if (sealer->count == UINT64_MAX || (uint64_t)size > UINT32_MAX)
+		return EOVERFLOW;
+
+	/* Writes the header: the mark, the nonce from the count, the length and the session. */
+	nonce = frame + TRANSFORM_NONCE;
+	data = frame + SMB_TRANSFORM_SIZE;
+	memset(frame, 0, SMB_TRANSFORM_SIZE);
+	memcpy(frame, transform_mark, sizeof(transform_mark));
+	smb_put64(nonce, sealer->count);
+	smb_put32(frame + TRANSFORM_LENGTH, (uint32_t)size);
+	smb_put16(frame + TRANSFORM_FLAGS, TRANSFORM_ENCRYPTED);
+	smb_put64(frame + TRANSFORM_SESSION, session);
+
+	/* Spends the nonce before it is used. */
+	sealer->count++;
+
+	/* Encrypts in place, authenticating the header from the nonce on. */
+	if (sealer->cipher == SMB_CIPHER_AES128_CCM || sealer->cipher == SMB_CIPHER_AES256_CCM)
+		error = cryc_ccm_seal(&sealer->ccm, nonce, CCM_NONCE_SIZE, nonce, TRANSFORM_AAD_SIZE,
+		    data, size, data, frame + TRANSFORM_TAG, TAG_SIZE);
+	else
+		error = cryc_gcm_seal(&sealer->gcm, nonce, CRYC_GCM_IV, nonce, TRANSFORM_AAD_SIZE,
+		    data, size, data, frame + TRANSFORM_TAG);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
- * Decrypts a frame.
+ * Checks the transform header of a frame and decrypts its messages in place
+ * (MS-SMB2 3.2.5.1.1); they are then at SMB_TRANSFORM_SIZE.
  */
 int
 smb_unseal(
@@ -310,12 +387,65 @@ smb_unseal(
 	uint8_t *frame,
 	size_t size)
 {
-	/* Not written yet. */
-	(void)sealer;
-	(void)session;
-	(void)frame;
-	(void)size;
-	return EINVAL;
+	uint8_t *data;
+	const uint8_t *nonce;
+	size_t length;
+	uint32_t told;
+	uint16_t reserved;
+	uint16_t flags;
+	uint64_t told_session;
+	int differs;
+	int error;
+
+	/* There must be room for a header and a message. */
+	if (size < SMB_TRANSFORM_SIZE + SMB_HEADER_SIZE)
+		return EPROTO;
+
+	/* Refuses what is not an encrypted frame. */
+	differs = memcmp(frame, transform_mark, sizeof(transform_mark));
+	if (differs != 0)
+		return EPROTO;
+
+	/* The length told must be that of the rest of the frame. */
+	length = size - SMB_TRANSFORM_SIZE;
+	told = smb_get32(frame + TRANSFORM_LENGTH);
+	if ((uint64_t)told != (uint64_t)length)
+		return EPROTO;
+
+	/* The reserved field and the flags have one value each. */
+	reserved = smb_get16(frame + TRANSFORM_RESERVED);
+	flags = smb_get16(frame + TRANSFORM_FLAGS);
+	if (reserved != 0U || flags != TRANSFORM_ENCRYPTED)
+		return EPROTO;
+
+	/* The frame must be of this session. */
+	told_session = smb_get64(frame + TRANSFORM_SESSION);
+	if (told_session != session)
+		return EPROTO;
+
+	/* Decrypts in place, checking the tag. */
+	nonce = frame + TRANSFORM_NONCE;
+	data = frame + SMB_TRANSFORM_SIZE;
+	if (sealer->cipher == SMB_CIPHER_AES128_CCM || sealer->cipher == SMB_CIPHER_AES256_CCM)
+		error = cryc_ccm_open(&sealer->ccm, nonce, CCM_NONCE_SIZE, nonce, TRANSFORM_AAD_SIZE,
+		    data, length, data, frame + TRANSFORM_TAG, TAG_SIZE);
+	else
+		error = cryc_gcm_open(&sealer->gcm, nonce, CRYC_GCM_IV, nonce, TRANSFORM_AAD_SIZE,
+		    data, length, data, frame + TRANSFORM_TAG);
+
+	/* Gives no byte of a frame that does not check. */
+	if (error != 0) {
+		memset(data, 0, length);
+		return EBADMSG;
+	}
+
+	/* What was inside must be messages, not another transform or compression. */
+	differs = memcmp(data, message_mark, sizeof(message_mark));
+	if (differs != 0)
+		return EPROTO;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -325,8 +455,8 @@ void
 smb_sealer_clear(
 	struct smb_sealer *sealer)
 {
-	/* Not written yet. */
-	(void)sealer;
+	/* Overwrites the key and the count. */
+	cryc_wipe(sealer, sizeof(*sealer));
 }
 
 /*
