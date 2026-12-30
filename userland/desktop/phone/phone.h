@@ -151,6 +151,8 @@ struct ph_contact {
 #define PH_ACTION_CALL_HANGUP	14U	/* its call refused or ended */
 #define PH_ACTION_CALL_KEY	15U	/* a keypad's key sent as DTMF (the request's key) */
 #define PH_ACTION_CALL_SWAP	16U	/* the held and the active calls swapped */
+#define PH_ACTION_EDIT		17U	/* the form of the contact shown, filled (a number's conversation: of a new contact) */
+#define PH_ACTION_DELETE	18U	/* the contact shown removed, after asking; its messages stay */
 
 /* The most requests the view queues for the window between two frames. */
 #define PH_REQUESTS_MAX		8U
@@ -263,6 +265,9 @@ struct ph_view {
 	uint64_t notice_until;
 	int adding;
 	int adding_focus;	/* whether the form just opened: its first field takes the keyboard at the next frame */
+	int editing;		/* whether the form changes the contact shown (1) or makes a new one (0) */
+	char *delete_id;	/* the ID of the contact the removal asks about (allocated; NULL when nothing is asked) */
+	int delete_focus;	/* whether the question just opened: Cancel takes the keyboard at the next frame */
 	struct kl_field new_name;
 	struct kl_field new_number;
 	struct ph_request requests[PH_REQUESTS_MAX];
@@ -401,6 +406,12 @@ int ph_view_media_follow(void);
 int ph_view_media_busy(void);
 int ph_view_take_request(struct ph_view *view, struct ph_request *request);
 void ph_view_notice(struct ph_view *view, const char *message, uint64_t now_us);
+/* How the menu shows an action (KL_ACTION_* bits) for the contact shown. */
+unsigned ph_view_action_state(const struct ph_view *view, unsigned action);
+/* Moves what waits for a contact (its unsent words and files) to its new ID. */
+void ph_view_rename_contact(struct ph_view *view, const char *old_id, const char *new_id);
+/* Drops what waits for a contact whose row (at index) went away, and keeps the row shown in step. */
+void ph_view_forget_contact(struct ph_view *view, const char *id, long index);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ph_log(const char *format, ...);
