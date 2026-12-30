@@ -362,6 +362,7 @@ static int fonts_unlisted(const struct page_font *font);
 static int fonts_reusable(const struct page *page, const struct page_font *font);
 static void fonts_reset_entry(struct page_font *font);
 static void fonts_meet(struct page *page, struct page_font *font, size_t index);
+static void fonts_restyle(struct page *page, struct page_font *other, const struct page_font *font);
 static int fonts_matches_fast(const struct page *page, const struct page_font *candidate, uint32_t scope, const struct css_font_face *face);
 static uint32_t fonts_family_hash(const struct vm_string *family);
 static int fonts_family_table_init(const struct page *page, uint32_t scope, size_t toggled, size_t **slots_out, size_t *mask_out);
@@ -386,7 +387,7 @@ static int fonts_share_allowed(const struct page_font *left, const struct page_f
 static void fonts_share(struct page_font *from, struct page_font *to);
 static void fonts_share_later(struct page_font *from);
 static int fonts_source_readable(const struct css_font_face *face, size_t index);
-static int fonts_same_visual(const struct page_font *left, const struct page_font *right);
+static int fonts_same_visual(const struct page_font *left, const struct page_font *right, int widths);
 static int fonts_same(const struct page_font *left, const struct page_font *right);
 static uint16_t fonts_fold(uint16_t unit);
 static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
@@ -3206,6 +3207,7 @@ fonts_add_face(
 	int same;
 	int readable;
 	int own;
+	int widths;
 	int error;
 
 	/* Fast path for unchanged or returning sheet faces: checks the expected table slot without allocating or resolving URLs. */
@@ -3357,28 +3359,32 @@ fonts_add_face(
 
 	/*
 	 * When only non-src descriptors changed (such as font-stretch edits) and an unmet
-	 * entry already matches every rendering property, replace its descriptor text in
-	 * place so the fetched font is reused without an extra entry or network fetch.
+	 * entry matches the rule, replace its descriptor text in place so the fetched font
+	 * is reused without an extra entry or network fetch.  An entry of the same widths
+	 * and axis settings is taken first, then one the edit gave others.
 	 */
-	for (index = 0U; index < page->fonts.count && script_id == 0U; index++) {
-		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
-		if (other->script_id != 0U || other->gathering == page->fonts_gathering)
-			continue;
-		same = fonts_same_visual(other, font);
-		if (!same)
-			continue;
-		reusable = fonts_reusable(page, other);
-		if (!reusable)
-			continue;
-		free(other->descriptors);
-		other->descriptors = font->descriptors;
-		other->descriptors_length = font->descriptors_length;
-		font->descriptors = NULL;
-		font->descriptors_length = 0U;
-		other->descriptors_changed = 1;
-		fonts_meet(page, other, index);
-		fonts_free(font);
-		return 0;
+	for (widths = 1; widths >= 0 && script_id == 0U; widths--) {
+		for (index = 0U; index < page->fonts.count; index++) {
+			other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+			if (other->script_id != 0U || other->gathering == page->fonts_gathering)
+				continue;
+			same = fonts_same_visual(other, font, widths);
+			if (!same)
+				continue;
+			reusable = fonts_reusable(page, other);
+			if (!reusable)
+				continue;
+			fonts_restyle(page, other, font);
+			free(other->descriptors);
+			other->descriptors = font->descriptors;
+			other->descriptors_length = font->descriptors_length;
+			font->descriptors = NULL;
+			font->descriptors_length = 0U;
+			other->descriptors_changed = 1;
+			fonts_meet(page, other, index);
+			fonts_free(font);
+			return 0;
+		}
 	}
 
 	/* A frame document's face is asked for as that document asks now (it may be gone when a character needs the face). */
@@ -3575,11 +3581,43 @@ fonts_source_readable(
 	return 0;
 }
 
-/* Tells whether two faces match in every rendering property and source list (ignoring raw non-src descriptors). */
+/*
+ * Gives an entry the widths and the axis settings of the rule read again (font),
+ * which its declared face takes without its file being fetched again.
+ */
+static void
+fonts_restyle(
+	struct page *page,
+	struct page_font *other,
+	const struct page_font *font)
+{
+	struct text_axes settings;
+
+	/* The same ones change nothing. */
+	if (other->stretch_min == font->stretch_min && other->stretch_max == font->stretch_max &&
+	    other->variation_settings == font->variation_settings)
+		return;
+	other->stretch_min = font->stretch_min;
+	other->stretch_max = font->stretch_max;
+	other->variation_settings = font->variation_settings;
+
+	/* A face not declared yet takes them when it is. */
+	if (!page->text_open || other->entry < 0)
+		return;
+	layout_variation_settings(other->variation_settings, &settings);
+	(void)text_restyle_face(&page->text, other->entry, other->stretch_min, other->stretch_max, &settings);
+}
+
+/*
+ * Tells whether two faces match in every rendering property and source list
+ * (ignoring raw non-src descriptors); widths 0 leaves out the widths and the
+ * axis settings.
+ */
 static int
 fonts_same_visual(
 	const struct page_font *left,
-	const struct page_font *right)
+	const struct page_font *right,
+	int widths)
 {
 	size_t index;
 	int differs;
@@ -3591,8 +3629,8 @@ fonts_same_visual(
 		return 0;
 	if (left->weight_auto != right->weight_auto || left->display != right->display)
 		return 0;
-	if (left->stretch_min != right->stretch_min || left->stretch_max != right->stretch_max ||
-	    left->variation_settings != right->variation_settings)
+	if (widths && (left->stretch_min != right->stretch_min || left->stretch_max != right->stretch_max ||
+	    left->variation_settings != right->variation_settings))
 		return 0;
 	if (left->range_count != right->range_count)
 		return 0;
@@ -3627,7 +3665,7 @@ fonts_same(
 	int same;
 
 	/* Compares every rendering property and source list first. */
-	same = fonts_same_visual(left, right);
+	same = fonts_same_visual(left, right, 1);
 	if (!same)
 		return 0;
 

@@ -812,6 +812,7 @@ void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
 int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, float stretch_min, float stretch_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
 int text_face_settings(struct text_system *system, int entry, const struct text_axes *settings);
+int text_restyle_face(struct text_system *system, int entry, float stretch_min, float stretch_max, const struct text_axes *settings);
 int text_adjust_face(struct text_system *system, int entry, const struct text_adjust *adjust);
 void text_script_face(struct text_system *system, int entry);
 void text_auto_weight(struct text_system *system, int entry);

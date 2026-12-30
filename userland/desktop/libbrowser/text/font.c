@@ -776,6 +776,75 @@ text_script_face(
 }
 
 /*
+ * Gives a declared face the widths and the axis values its rule has now, as a
+ * rule edited through the CSSOM asks without its file being read again.  The
+ * face moves to the composite of its new widths and is listed there; its
+ * glyphs are picked and measured again from now on.
+ */
+int
+text_restyle_face(
+	struct text_system *system,
+	int entry,
+	float stretch_min,
+	float stretch_max,
+	const struct text_axes *settings)
+{
+	struct text_family *member;
+	struct text_composite *composite;
+	struct text_composite kept;
+	int *link;
+	int index;
+	int error;
+
+	/* Only a declared face. */
+	if (entry < 0 || entry >= system->family_count)
+		return EINVAL;
+	member = &system->families[entry];
+
+	/* The composite of the new widths (the table may move, so the old one is copied first). */
+	kept = system->composites[member->composite];
+	error = font_composite_get(system, kept.scope, kept.family, kept.weight_min, kept.weight_max, stretch_min, stretch_max, kept.italic, &index);
+	if (error != 0)
+		return error;
+
+	/* A listed face leaves its composite's list and becomes the last of the new one. */
+	if (index != member->composite && member->listed) {
+		composite = &system->composites[member->composite];
+		for (link = &composite->last; *link >= 0; link = &system->families[*link].previous) {
+			if (*link == entry) {
+				*link = member->previous;
+				break;
+			}
+		}
+		if (member->state != TEXT_DECLARED_FAILED)
+			composite->live--;
+		composite = &system->composites[index];
+		member->previous = composite->last;
+		composite->last = entry;
+		if (member->state != TEXT_DECLARED_FAILED)
+			composite->live++;
+	}
+	member->composite = index;
+
+	/* A face whose rule gives no weight keeps its composite varying. */
+	composite = &system->composites[index];
+	if (member->weight_auto && !composite->any_auto) {
+		if (composite->weight_max == composite->weight_min)
+			system->varying++;
+		composite->any_auto = 1;
+	}
+	member->settings = *settings;
+
+	/* Fonts are picked again from now on. */
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
+	font_cache_clear(system);
+
+	/* Succeeded: the face answers for its new widths. */
+	return 0;
+}
+
+/*
  * Says a face just declared has no weight of its own (font-weight: auto): its
  * variable font takes the weight asked for, while the other faces of its
  * composite keep theirs.  Only a face not yet asked for is marked.
