@@ -9878,9 +9878,10 @@ layout_last_baseline(
  * horizontal one), as a distance from the item's border box's left (or top)
  * edge, and whether its group is flush to the axis's end.  An axis across the
  * item's lines takes the item's line; one along them, or an item without a
- * line, takes a made baseline of the container's kind.
+ * line, takes a made baseline of the container's kind.  Reports whether the
+ * baseline is one of the item's own lines, not a made one.
  */
-void
+int
 layout_item_baseline(
 	const struct layout_box *container,
 	const struct layout_box *item,
@@ -9937,6 +9938,7 @@ layout_item_baseline(
 	/* The last baselines' group is at the other end. */
 	if (last)
 		*at_end = !*at_end;
+	return found;
 }
 
 /*

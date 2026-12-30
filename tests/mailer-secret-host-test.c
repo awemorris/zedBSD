@@ -3666,6 +3666,41 @@ ml_view_place(
 	(void)snprintf(view->stream, sizeof(view->stream), "%s", stream);
 }
 
+int
+ml_view_services_shown(
+	const struct ml_view *view)
+{
+	UNUSED_PARAMETER(view);
+	return 0;
+}
+
+int
+ml_offers_open(
+	struct kl_app *app,
+	struct ml_offers_link **link)
+{
+	UNUSED_PARAMETER(app);
+	*link = NULL;
+	return EIO;
+}
+
+int
+ml_offers_take(
+	struct ml_offers_link *link,
+	struct ml_offers *offers)
+{
+	UNUSED_PARAMETER(link);
+	UNUSED_PARAMETER(offers);
+	return 0;
+}
+
+void
+ml_offers_close(
+	struct ml_offers_link *link)
+{
+	UNUSED_PARAMETER(link);
+}
+
 void
 ml_view_ask(
 	struct ml_view *view,

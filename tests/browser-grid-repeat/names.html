@@ -1,0 +1,22 @@
+<!DOCTYPE html><body style="margin:0"><script src="lib.js"></script><script>
+// Lines counted from the end, with the repeats of an automatic repeat known only once the width is.
+make('max-content -1', 'width:max-content;min-width:200px;grid-template-columns:repeat(auto-fill,50px);grid-auto-rows:20px', ['grid-column:1/-1', 'grid-column:-2', 'grid-column:1']);
+make('max-content -2', 'width:max-content;min-width:300px;grid-template-columns:repeat(auto-fill,100px);grid-auto-rows:20px', ['grid-column:-2']);
+make('auto-fit all', 'width:max-content;grid-template-columns:repeat(auto-fit,20px) minmax(min-content,40px);min-width:100px;grid-auto-rows:20px', ['grid-column:1/-1;width:100px']);
+make('span back', 'width:max-content;min-width:200px;grid-template-columns:repeat(auto-fill,50px);grid-auto-rows:20px', ['grid-column:span 2/-1', 'grid-column:-3/-1']);
+make('named', 'width:max-content;min-width:200px;grid-template-columns:repeat(auto-fill,[a] 50px [b]);grid-auto-rows:20px', ['grid-column:a -1', 'grid-column:a 2/b 3', 'grid-column:3/b -1']);
+// Implicit tracks before the template, in a grid that is measured and then laid out (the tracks are put in front once).
+make('before', 'width:max-content;min-width:200px;grid-template-columns:repeat(auto-fill,50px);grid-auto-columns:30px;grid-auto-rows:20px', ['grid-column:-7', 'grid-column:1', 'grid-column:-1']);
+make('before fixed', 'width:max-content;grid-template-columns:50px 60px;grid-auto-columns:30px;grid-auto-rows:20px', ['grid-column:span 2/1', 'grid-column:1', 'grid-column:-4']);
+make('before rows', 'width:max-content;grid-template-rows:20px 25px;grid-auto-rows:15px;grid-auto-columns:40px', ['grid-row:-5', 'grid-row:1', 'grid-row:-1']);
+// The same boxes laid out again at another width.
+const g = make('wide', 'grid-template-columns:repeat(auto-fill,50px);grid-auto-rows:20px', ['grid-column:1/-1', 'grid-column:-2', 'grid-column:-3/-1']);
+g.parentElement.style.width = '180px'; grid('narrow', g);
+g.parentElement.style.width = '320px'; grid('wide again', g);
+g.children[1].style.gridColumn = '2'; grid('another line', g);
+g.children[1].style.gridColumn = '-1'; grid('the last line', g);
+const h = make('before wide', 'grid-template-columns:repeat(auto-fill,50px);grid-auto-columns:10px;grid-auto-rows:20px', ['grid-column:-12', 'grid-column:1', 'grid-column:-2']);
+h.parentElement.style.width = '250px'; grid('before narrow', h);
+h.parentElement.style.width = '500px'; grid('before wide again', h);
+h.style.gridTemplateColumns = '40px 40px 40px'; grid('another template', h);
+</script>

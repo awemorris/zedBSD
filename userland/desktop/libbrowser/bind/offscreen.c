@@ -150,6 +150,7 @@ bind_canvas_offscreen_detach(
 	offscreen->width = 0;
 	offscreen->height = 0;
 	offscreen->placeholder = NULL;
+	offscreen->away = 0;
 }
 
 /* Marks the object of an OffscreenCanvas and the context it has. */
@@ -309,6 +310,7 @@ offscreen_make(
 	offscreen->height = height;
 	offscreen->detached = 0;
 	offscreen->placeholder = NULL;
+	offscreen->away = 0;
 	offscreen->noted = 0;
 	offscreen->fresh = 0;
 	offscreen->noted_next = NULL;

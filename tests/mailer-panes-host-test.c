@@ -55,6 +55,36 @@
 #include "userland/desktop/mailer/main.c"
 #undef main
 
+#include <errno.h>
+
+/* The connection to the online accounts (mailer/offers.c) is not part of these tests: it never opens. */
+int
+ml_offers_open(
+	struct kl_app *app,
+	struct ml_offers_link **link)
+{
+	(void)app;
+	*link = NULL;
+	return EIO;
+}
+
+int
+ml_offers_take(
+	struct ml_offers_link *link,
+	struct ml_offers *offers)
+{
+	(void)link;
+	(void)offers;
+	return 0;
+}
+
+void
+ml_offers_close(
+	struct ml_offers_link *link)
+{
+	(void)link;
+}
+
 /* Fixed starting timestamp (1000 s) used for deterministic frames. */
 #define TEST_NOW_START		1000000000ULL
 

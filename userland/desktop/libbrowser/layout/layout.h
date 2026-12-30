@@ -712,8 +712,6 @@ struct layout_box {
 	const layout_unit *subgrid_rows;
 	layout_unit subgrid_column_gap;
 	layout_unit subgrid_row_gap;
-	/* A subgrid in rows: for each row it spans the baseline groups the parent shares with it (first above, first below, last above, last below). */
-	const layout_unit *subgrid_baselines;
 
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
@@ -840,9 +838,13 @@ struct layout_box {
 	 */
 	/* A position-area aligns the box between insets on both sides (x or y). */
 	/* The containing block is the position-area's (not a grid area), and the grid area it was cut from. */
-	/* The box's max-width is set aside while its max-content width is measured (max_width_aside: the pixel limit set aside). */
+	/* The box's max-width is set aside while its max-content width is measured (max_width_aside: the content width its pixel limit leaves). */
 	int max_width_hidden;
 	layout_unit max_width_aside;
+
+	/* The same for a pixel min-width set aside while the content widths are measured. */
+	int min_width_hidden;
+	layout_unit min_width_aside;
 	int area_from_anchor;
 	int area_grid_known;
 	layout_unit area_grid[4];
@@ -865,6 +867,15 @@ struct layout_box {
 	/* The implicit tracks a Grid put before its explicit ones (grid-names.c). */
 	int grid_leading_columns;
 	int grid_leading_rows;
+
+	/* The tracks each axis's template had with those in front: a template put back whole since has another number (grid-names.c). */
+	int grid_prepended_columns;
+	int grid_prepended_rows;
+
+	/* A grid item's place (columns, rows) as its style gives it, and as the grid last left it in the style, once grid_placed is set (grid-names.c). */
+	int grid_placed;
+	struct css_grid_place grid_written[2];
+	struct css_grid_place grid_settled[2];
 
 	/* The row sizes of a first pass over a grid, which the columns of the second pass resolve percentage heights against (NULL outside it). */
 	const layout_unit *grid_row_hint;
@@ -2390,8 +2401,8 @@ int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style
 int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
-/* Finds where an item of a flex container (or a grid) has its baseline across an axis of the container's coordinates, and which end its group is flush to (inline.c). */
-void layout_item_baseline(const struct layout_box *container, const struct layout_box *item, int across, int last, layout_unit *offset, int *at_end);
+/* Finds where an item of a flex container (or a grid) has its baseline across an axis of the container's coordinates, and which end its group is flush to (inline.c).  Reports whether the baseline is one of the item's own lines, not a made one. */
+int layout_item_baseline(const struct layout_box *container, const struct layout_box *item, int across, int last, layout_unit *offset, int *at_end);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
@@ -2401,6 +2412,9 @@ int layout_grid_parent_height(const struct layout_tree *tree, const struct layou
 
 /* The most tracks a place reaches on a grid's axis: lines and spans past them are held at the last. */
 #define LAYOUT_GRID_TRACKS	10000
+
+/* Puts back what a layout before this one resolved: the children's lines as their styles give them, and the template without the implicit tracks put before it.  Returns 0 or ENOMEM. */
+int layout_grid_names_restore(struct layout_tree *tree, struct layout_box *box);
 
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);

@@ -22,11 +22,12 @@
 
 /* A tile's narrowest width (tiles widen to fill a row), its height and the space between two, and the texts' sizes. */
 #define HOME_TILE_WIDTH		200
-#define HOME_TILE_HEIGHT	92
+#define HOME_TILE_HEIGHT	106
 #define HOME_TILE_GAP		14
 #define HOME_TEXT_GROUP		13U
 #define HOME_TEXT_NAME		15U
 #define HOME_TEXT_SUMMARY	12U
+#define HOME_SUMMARY_LINE	15
 
 /* The space above a group's title, and between the title and its tiles. */
 #define HOME_GROUP_GAP		22
@@ -135,6 +136,8 @@ home_tile(
 	kl_color ground;
 	kl_color glyph;
 	kl_color summary;
+	size_t first;
+	int room;
 	int live;
 	int dot;
 	int left;
@@ -183,8 +186,18 @@ home_tile(
 		left += 14;
 	}
 
-	/* The line itself, after the dot. */
-	(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, tile.width - 12 - (left - x), summary);
+	/* The line itself, after the dot; what does not fit goes on to a second line. */
+	room = tile.width - 12 - (left - x);
+	first = kl_text_break(app->text, line, HOME_TEXT_SUMMARY, 0, room);
+	if (first == 0U || line[first] == '\0') {
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, room, summary);
+	} else {
+		(void)kl_text_draw(app->text, canvas, left, y + 80, line, first, HOME_TEXT_SUMMARY, 0, summary);
+		line += first;
+		while (*line == ' ')
+			line++;
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80 + HOME_SUMMARY_LINE, line, HOME_TEXT_SUMMARY, 0, room, summary);
+	}
 
 	/* A click opens the page. */
 	se_ui_hit(app, &tile, SE_HIT_TILE, (int)page->id);

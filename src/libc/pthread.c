@@ -36,6 +36,8 @@
 #define ATFORK_MAX 16U
 /* The bytes of a thread's name with its NUL, as the BSD and GNU libraries keep it. */
 #define THREAD_NAME_MAX 16U
+/* How long pthread_join() waits before it asks again when the kernel is short of memory. */
+#define JOIN_RETRY_NS 10000000L
 
 struct atfork_handler {
 	void (*prepare)(void);
@@ -963,8 +965,11 @@ pthread_join(
 {
 	struct pthread_tcb *tcb;
 	struct pthread_tcb *self;
+	struct timespec pause;
 	intptr_t result;
 
+	pause.tv_sec = 0;
+	pause.tv_nsec = JOIN_RETRY_NS;
 	pthread_testcancel();
 	tcb = registry_find(thread);
 
@@ -972,7 +977,7 @@ pthread_join(
 	if (tcb != NULL && tcb->detached)
 		return EINVAL;
 	self = self_tcb();
-	do {
+	for (;;) {
 		result = call(KERN_SYS_thread_join, thread, (uintptr_t)value,
 			      self != NULL && self->cancel_state ==
 						  PTHREAD_CANCEL_ENABLE
@@ -980,14 +985,24 @@ pthread_join(
 				  : 0,
 			      0, 0, 0);
 
-		/* Handles the reported system error. */
-		if (result < 0 && errno == EINTR)
-			pthread_testcancel();
-	} while (result < 0 && errno == EINTR);
+		/* The thread is joined, or there is none to join. */
+		if (result >= 0)
+			break;
+		if (errno != EINTR && errno != ENOMEM)
+			return errno;
 
-	/* Checks the operation result. */
-	if (result < 0)
-		return errno;
+		/*
+		 * Without memory to write the value into, the thread is not
+		 * joined and may still run.  A caller knows of no such failure and
+		 * would free what the thread uses, so the call is made again after
+		 * a moment.
+		 */
+		if (errno == ENOMEM)
+			(void)nanosleep(&pause, NULL);
+		pthread_testcancel();
+	}
+
+	/* Takes the joined thread out of the table. */
 	tcb = registry_remove(thread);
 
 	/* Handles the tcb availability. */
