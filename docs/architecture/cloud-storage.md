@@ -3,8 +3,8 @@
 ## Scope
 
 `cloudsync` synchronizes external cloud storage accounts (such as OneDrive and
-Google Drive) and presents each account as a local directory under the user's
-home directory through userfs.  The pure building blocks under
+Google Drive) and presents each account as a local directory in `~/Cloud` of the
+user's home through userfs.  The pure building blocks under
 `userland/desktop/cloudsync/` (`hash`, `names`, `ranges`, and `item`) have no
 network, thread, or filesystem dependencies and use only C11, libc, and
 `userland/desktop/libonline/json.h`.
@@ -395,9 +395,17 @@ table as they were, and libonline tries again later.  The store opens, recovers
 what a daemon before left, the account is attached to the queue, the transfers
 start and the writes not finished are settled; only then is the account ready.
 
-The mount point is `~/OneDrive` or `~/Google Drive`; when that name is taken by
-something that is not an empty directory of the user's, ` 2` to ` 99` is added,
-and the name chosen is kept in the table.
+The mount point is `~/Cloud/OneDrive` or `~/Cloud/Google Drive`; when that name
+is taken by something that is not an empty directory of the user's, ` 2` to
+` 99` is added, and the name chosen is kept in the table.  The services share
+`~/Cloud` so that no company's name stands directly in the home; the name is not
+translated, and a user who wants a folder directly in the home makes a symbolic
+link to it.  `~/Cloud` is made with mode 0700 at the first mount and an existing
+directory is used with the mode it has.  When `~/Cloud` is not a directory of
+its own (a symbolic link is refused), cannot be made or cannot be written, the
+mount fails like any other mount that cannot be made: what is there is left, and
+nothing is mounted directly in the home.  A kept name outside `~/Cloud` is not
+used.
 
 Each account has a thread that watches the table, three that send the queue
 (the changes wait while the account is paused), one that keeps the account and
@@ -567,7 +575,7 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   kernel, a stand-in accounts service and both fake services: reading, writing
   and removing, writing while the service is away and restarting, twenty kills
   while writing, a refused mount, a pause and a taken mount point, removing an
-  account, and two accounts.
+  account, two accounts, and what `~/Cloud` may and may not be.
 - `tests/cloud-control-host-test.{c,sh}`: the daemon's commands with the same
   daemon and stand-ins (`tests/cloud-daemon-driver.{c,h}`): every kind of
   failed row and its retry, pages while rows go, a folder that cannot be made,

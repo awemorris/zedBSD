@@ -49,6 +49,7 @@
 #include "page/page.h"
 #include "paint/canvas-gpu.h"
 #include "paint/gpu.h"
+#include "storage/download.h"
 #include "storage/instance.h"
 #include "storage/queue.h"
 #include "view/authenticate.h"
@@ -173,11 +174,16 @@
 /* The longest code of a key (KeyboardEvent.code) whose keydown is kept for its release, with its NUL. */
 #define VIEW_KEY_CODE_MAX	32U
 
-/* How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it comes, or read whole at its end. */
+/*
+ * How the document being fetched is read: no head yet, a head whose document may be read as it comes, being parsed as it
+ * comes, read whole at its end, a response whose first bytes tell whether it is saved, or one the downloads take.
+ */
 #define VIEW_ARRIVAL_AWAITED	0
 #define VIEW_ARRIVAL_HEAD	1
 #define VIEW_ARRIVAL_PARSING	2
 #define VIEW_ARRIVAL_WHOLE	3
+#define VIEW_ARRIVAL_SNIFF	4
+#define VIEW_ARRIVAL_SAVE	5
 
 /* How many bytes of a document tell whether it starts with a byte order mark. */
 #define VIEW_ARRIVAL_DECIDE	3U
@@ -714,6 +720,8 @@ struct browser_view {
 	 */
 	struct wb_instance_blob *opened_blob;
 	int opening;
+	/* Set by view_load_blob when the Blob went to the downloads, so that view_open_page says the load became one. */
+	int blob_downloaded;
 	/* The header lines of the document that arrived last (one "Name: value" and LF each), which its Content-Security-Policies are read from when its page is made (NULL for none). */
 	char *arrived_headers;
 	size_t arrived_headers_length;
@@ -784,6 +792,9 @@ static const struct view_key_name view_key_names[] = {
 /* What the console is told of a page a form's POST brought, which is not sent again. */
 static const char view_resend[] = "The page is the answer to a form that was sent; it is not sent again.";
 
+/* What the console says of a download the sandbox of the page refuses. */
+static const char view_download_refused[] = "a download was refused: the frame is sandboxed without 'allow-downloads'";
+
 /*
  * The names of a navigation's marks in browser_view_stats, in the order of
  * enum view_mark.  The strings are static: the program holds the pointers.
@@ -809,7 +820,8 @@ static uint64_t view_clock(void);
 static double view_since(uint64_t epoch);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_warn_insecure_post(struct browser_view *view, const char *initiator, const char *path);
-static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason);
+static int view_keeps_page(struct browser_view *view, const struct net_response *response, const char *url, const char **reason, int *download);
+static void view_download(struct browser_view *view, const struct net_response *response, const char *url, struct wb_buffer *body);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator, const struct bind_post *post);
 static void view_script_navigation(struct browser_view *view);
 static void view_history_go(struct browser_view *view, int entries);
@@ -871,8 +883,15 @@ static int view_start_load(struct browser_view *view, const char *path, int step
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_document_progress(void *context, struct net_request *request);
 static void view_document_none(struct browser_view *view, int error, const char *reason);
+static void view_document_downloaded(struct browser_view *view);
+static char *view_document_drop(struct browser_view *view);
 static void view_form_stopped(struct browser_view *view, const char *rules, const char *stopped);
 static void view_arrival_head(struct browser_view *view, struct net_request *request, const struct net_progress *progress);
+static int view_arrival_saved(const struct browser_view *view, const struct net_progress *progress, int attachment);
+static int view_downloads_sandboxed(const struct browser_view *view);
+static int view_arrival_keep(struct browser_view *view, const struct net_progress *progress);
+static void view_arrival_sniff(struct browser_view *view);
+static void view_arrival_download(struct browser_view *view, struct net_request *request);
 static void view_arrival_start(struct browser_view *view);
 static void view_arrival_grow(struct browser_view *view, const unsigned char *bytes, size_t length);
 static void view_arrival_finish(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -1419,12 +1438,12 @@ view_end_loader(
 	/* The frames' own requests are the loader's now. */
 	view_take_left(view, &view->left);
 
-	/* The loader with the requests to the instance's drain, or ended here. */
+	/* The loader with the requests to the instance's drain, to the downloads that go on it, or ended here. */
 	if (view->loader != NULL) {
 		error = ENOENT;
 		if (view->left.first != NULL && !view->instance->is_default)
 			error = view_drain_take(view->instance->drain, view->loader, &view->left);
-		if (error != 0)
+		if (error != 0 && !wb_downloads_keep_loader(view->instance->downloads, view->loader))
 			page_net_destroy(view->loader);
 		view->loader = NULL;
 	}
@@ -8754,12 +8773,17 @@ view_open_page(
 	}
 
 	view_opener_publish(view, loaded);
+	view->blob_downloaded = 0;
 	if (strncmp(path, "blob:", 5U) == 0 && ((view->page != NULL && view->page->window != NULL) || view->opened_blob != NULL))
 		error = view_load_blob(view, loaded, path, step);
 	else
 		error = page_load_location(loaded, path);
 	if (error != 0) {
-		view_failed(view, path, error, page_failure_reason(loaded));
+		/* A load that became a download is no failure. */
+		if (view->blob_downloaded && view->callbacks.load != NULL)
+			view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+		else if (!view->blob_downloaded)
+			view_failed(view, path, error, page_failure_reason(loaded));
 		page_destroy(loaded);
 		return error;
 	}
@@ -8793,6 +8817,7 @@ view_load_blob(
 	const char *reason;
 	int referrer_policy;
 	int usable;
+	int download;
 	int error;
 
 	/* The Blob's bytes and type, from the page shown's tables. */
@@ -8839,8 +8864,15 @@ view_load_blob(
 	/* A Blob with no type is text, whatever it holds; one that is no document leaves the page shown. */
 	if (error == 0 && response.content_type.length == 0)
 		error = wb_buffer_append_string(&response.content_type, "text/plain");
+	download = 0;
 	if (error == 0)
-		error = view_keeps_page(view, &response, location, &reason);
+		error = view_keeps_page(view, &response, location, &reason, &download);
+
+	/* A file to save: the downloads take its bytes, and view_open_page says the load became one. */
+	if (download) {
+		view_download(view, &response, location, &response.body);
+		view->blob_downloaded = 1;
+	}
 
 	/* The policies. */
 	if (error == 0 && opened != NULL)
@@ -9716,6 +9748,7 @@ view_document_arrived(
 	char *rules;
 	int nosniff;
 	int kept;
+	int download;
 	int told;
 	int error;
 
@@ -9787,7 +9820,17 @@ view_document_arrived(
 
 	/* A response that brings no document leaves the page shown, and the history, and the load stops. */
 	reason = "";
-	kept = view_keeps_page(view, response, url, &reason);
+	kept = view_keeps_page(view, response, url, &reason, &download);
+
+	/* A file to save: its bytes go to the instance's downloads, taken without a copy. */
+	if (download) {
+		wb_buffer_init(&body);
+		net_request_take_body(request, &body);
+		view_download(view, response, url, &body);
+		wb_buffer_release(&body);
+		view_document_downloaded(view);
+		return;
+	}
 	if (kept != 0) {
 		view_document_none(view, kept, reason);
 		return;
@@ -9870,12 +9913,7 @@ view_document_none(
 	char *path;
 
 	/* Nothing read of it as it came goes on. */
-	view_prefetch_clear(view);
-	view_parse_discard(view);
-	path = view->pending_path;
-	view->pending_path = NULL;
-	free(view->pending_referrer);
-	view->pending_referrer = NULL;
+	path = view_document_drop(view);
 
 	/* With no page to leave shown (a view's first), the load says why the view shows none. */
 	if (view->page == NULL)
@@ -9883,6 +9921,41 @@ view_document_none(
 	else if (view->callbacks.load != NULL)
 		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_STOPPED, path, 0, "");
 	free(path);
+}
+
+/* Ends a load that became a download: the page shown and the history stay, with or without a page to show. */
+static void
+view_document_downloaded(
+	struct browser_view *view)
+{
+	char *path;
+
+	/* Nothing read of it as it came goes on. */
+	path = view_document_drop(view);
+
+	/* Says the load became a download. */
+	if (view->callbacks.load != NULL)
+		view->callbacks.load(view->callbacks.context, view, BROWSER_LOAD_DOWNLOADED, path, 0, "");
+	free(path);
+}
+
+/* Lets go of what a load that brings no document kept, and gives its location, which the caller frees. */
+static char *
+view_document_drop(
+	struct browser_view *view)
+{
+	char *path;
+
+	/* What was parsed of it as it came, and its location and referrer. */
+	view_prefetch_clear(view);
+	view_parse_discard(view);
+	path = view->pending_path;
+	view->pending_path = NULL;
+	free(view->pending_referrer);
+	view->pending_referrer = NULL;
+
+	/* The location the load was of. */
+	return path;
 }
 
 /*
@@ -9934,29 +10007,36 @@ view_document_progress(
 	net_progress_init(&progress);
 	net_request_take_progress(request, &progress);
 
-	/* The head decides whether it may be read as it comes. */
+	/* The head decides whether it may be read as it comes, or is saved. */
 	if (progress.head && view->arrival == VIEW_ARRIVAL_AWAITED)
 		view_arrival_head(view, request, &progress);
 
-	/* Its bytes wait until the first three tell the encoding, then go to the page that parses them. */
-	if (view->arrival == VIEW_ARRIVAL_HEAD && progress.bytes.length != 0) {
+	/* Its bytes wait until they tell the encoding or the type, then go to the page that parses them. */
+	if (view->arrival == VIEW_ARRIVAL_PARSING) {
+		if (progress.bytes.length != 0)
+			view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+	} else if (view->arrival != VIEW_ARRIVAL_AWAITED && view->arrival != VIEW_ARRIVAL_WHOLE && progress.bytes.length != 0) {
 		error = wb_buffer_append(&view->arriving, progress.bytes.data, progress.bytes.length);
 		if (error != 0)
 			view->arrival = VIEW_ARRIVAL_WHOLE;
 		if (view->arrival == VIEW_ARRIVAL_HEAD && view->arriving.length >= VIEW_ARRIVAL_DECIDE)
 			view_arrival_start(view);
-	} else if (view->arrival == VIEW_ARRIVAL_PARSING && progress.bytes.length != 0) {
-		view_arrival_grow(view, progress.bytes.data, progress.bytes.length);
+		if (view->arrival == VIEW_ARRIVAL_SNIFF && view->arriving.length >= PAGE_DOCUMENT_SNIFF_BYTES)
+			view_arrival_sniff(view);
 	}
 
 	/* The progress has been taken. */
 	net_progress_release(&progress);
+
+	/* A response to save goes to the downloads, which may end this load: nothing of it is looked at after. */
+	if (view->arrival == VIEW_ARRIVAL_SAVE)
+		view_arrival_download(view, request);
 }
 
 /*
  * Keeps what the head of the document's response says, when the document may
- * be read as it comes: an HTML one of status 200 that is shown (not saved as
- * an attachment).  Any other is read whole.
+ * be read as it comes (an HTML one of status 200 that is shown) or may be
+ * saved (a successful one with a download folder).  Any other is read whole.
  */
 static void
 view_arrival_head(
@@ -9969,37 +10049,37 @@ view_arrival_head(
 	size_t length;
 	int no_store;
 	int attachment;
+	int saved;
 	int error;
 
 	/* Read whole unless all of what follows holds. */
 	view->arrival = VIEW_ARRIVAL_WHOLE;
-	if (progress->status != 200)
-		return;
-
-	/* An HTML document to be shown. */
 	headers = (const char *)progress->headers.data;
 	length = progress->headers.length;
 	error = net_http_header_facts(headers, length, &view->arriving_mime, &no_store);
+	if (error != 0)
+		return;
 	attachment = page_policy_attachment(headers, length);
-	if (error != 0 || attachment || view->arriving_mime.length == 0)
+
+	/* A response to save, or one whose first bytes tell whether it is one, is decided as it comes. */
+	saved = view_arrival_saved(view, progress, attachment);
+	if (saved != VIEW_ARRIVAL_WHOLE) {
+		error = view_arrival_keep(view, progress);
+		if (error == 0)
+			view->arrival = saved;
+		return;
+	}
+
+	/* An HTML document to be shown. */
+	if (progress->status != 200 || attachment || view->arriving_mime.length == 0)
 		return;
 	error = page_document_content(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, &content);
 	if (error != 0 || content != DOM_CONTENT_HTML)
 		return;
 
 	/* The facts of the response, kept as view_document_arrived keeps them. */
-	free(view->arrived_headers);
-	view->arrived_headers = NULL;
-	view->arrived_headers_length = 0;
-	if (length != 0) {
-		view->arrived_headers = malloc(length);
-		if (view->arrived_headers == NULL)
-			return;
-		memcpy(view->arrived_headers, headers, length);
-		view->arrived_headers_length = length;
-	}
-	view->arriving_url = strdup(wb_buffer_string(&progress->url));
-	if (view->arriving_url == NULL)
+	error = view_arrival_keep(view, progress);
+	if (error != 0)
 		return;
 	view->arrived_timing = progress->timing;
 	view->arrived_no_store = no_store;
@@ -10012,6 +10092,156 @@ view_arrival_head(
 
 	/* The bytes that follow tell the rest. */
 	view->arrival = VIEW_ARRIVAL_HEAD;
+}
+
+/*
+ * How a response is taken by its head, as view_keeps_page takes it at its end:
+ * VIEW_ARRIVAL_SAVE for a file to save, VIEW_ARRIVAL_SNIFF when its first
+ * bytes tell, VIEW_ARRIVAL_WHOLE for a document or what is not saved.
+ */
+static int
+view_arrival_saved(
+	const struct browser_view *view,
+	const struct net_progress *progress,
+	int attachment)
+{
+	struct page_document_choice choice;
+	const char *mime;
+	size_t mime_length;
+	int nosniff;
+	int sniffs;
+	int sandboxed;
+
+	/* Only a successful response with a body is saved, only with a folder, and not where the sandbox refuses it. */
+	sandboxed = view_downloads_sandboxed(view);
+	if (view->instance->downloads == NULL || sandboxed)
+		return VIEW_ARRIVAL_WHOLE;
+	if (progress->status < 200 || progress->status > 299 || progress->status == 204 || progress->status == 205)
+		return VIEW_ARRIVAL_WHOLE;
+
+	/* An attachment is saved whatever its type. */
+	if (attachment)
+		return VIEW_ARRIVAL_SAVE;
+
+	/* A type the declaration does not tell is told by the first bytes. */
+	mime = wb_buffer_string(&view->arriving_mime);
+	mime_length = view->arriving_mime.length;
+	nosniff = page_policy_nosniff((const char *)progress->headers.data, progress->headers.length);
+	sniffs = page_document_sniffs(mime, mime_length, nosniff);
+	if (sniffs)
+		return VIEW_ARRIVAL_SNIFF;
+
+	/* A type the view shows is a document; another is a file to save. */
+	page_document_choose(mime, mime_length, nosniff, NULL, 0, &choice);
+	if (choice.shown || choice.pdf)
+		return VIEW_ARRIVAL_WHOLE;
+
+	/* Succeeded: it is saved. */
+	return VIEW_ARRIVAL_SAVE;
+}
+
+/* Keeps a response's header lines and URL; returns 0, or ENOMEM with neither kept. */
+static int
+view_arrival_keep(
+	struct browser_view *view,
+	const struct net_progress *progress)
+{
+	size_t length;
+
+	/* The header lines. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	length = progress->headers.length;
+	if (length != 0) {
+		view->arrived_headers = malloc(length);
+		if (view->arrived_headers == NULL)
+			return ENOMEM;
+		memcpy(view->arrived_headers, progress->headers.data, length);
+		view->arrived_headers_length = length;
+	}
+
+	/* The URL the response came from. */
+	free(view->arriving_url);
+	view->arriving_url = strdup(wb_buffer_string(&progress->url));
+	if (view->arriving_url == NULL)
+		return ENOMEM;
+
+	/* Succeeded: both are kept. */
+	return 0;
+}
+
+/* Decides by the bytes that came whether a response whose type they tell is saved; a document is read whole. */
+static void
+view_arrival_sniff(
+	struct browser_view *view)
+{
+	struct page_document_choice choice;
+	int nosniff;
+
+	/* The type the declaration and the bytes give. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	page_document_choose(wb_buffer_string(&view->arriving_mime), view->arriving_mime.length, nosniff, view->arriving.data, view->arriving.length, &choice);
+	if (!choice.shown && !choice.pdf) {
+		view->arrival = VIEW_ARRIVAL_SAVE;
+		return;
+	}
+
+	/* A document: what was kept of it goes, and it is read at its end. */
+	view->arrival = VIEW_ARRIVAL_WHOLE;
+	wb_buffer_release(&view->arriving);
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+}
+
+/*
+ * Hands the response still coming to the instance's downloads, which write it
+ * as it comes: the load became a download, and the page shown stays.  When
+ * they cannot take it, it is read whole and saved at its end.
+ */
+static void
+view_arrival_download(
+	struct browser_view *view,
+	struct net_request *request)
+{
+	struct wb_download_source source;
+	uint64_t total;
+	char *rules;
+	int told;
+	int error;
+
+	/* What the name is made from. */
+	memset(&source, 0, sizeof(source));
+	source.headers = view->arrived_headers;
+	source.headers_length = view->arrived_headers_length;
+	source.url = view->arriving_url;
+	source.type = wb_buffer_string(&view->arriving_mime);
+	source.type_length = view->arriving_mime.length;
+	total = page_download_total(view->arrived_headers, view->arrived_headers_length);
+
+	/* The request and what came of it are the downloads'. */
+	error = wb_downloads_take(view->instance->downloads, &source, request, &view->arriving, total);
+	if (error != 0) {
+		view->arrival = VIEW_ARRIVAL_WHOLE;
+		wb_buffer_release(&view->arriving);
+		return;
+	}
+	view->pending = NULL;
+
+	/* A policy that only reports is told of where a redirect ended, as at an arrival's end. */
+	rules = view->pending_rules;
+	view->pending_rules = NULL;
+	if (rules != NULL && view->page != NULL)
+		(void)bind_csp_form_redirected(view->page->windows, rules, view->arriving_url, &told);
+	free(rules);
+
+	/* Nothing of it is kept here, and the load ends. */
+	free(view->arrived_headers);
+	view->arrived_headers = NULL;
+	view->arrived_headers_length = 0;
+	view_arrival_reset(view);
+	view_document_downloaded(view);
 }
 
 /*
@@ -15543,7 +15773,8 @@ view_warn_insecure_post(
 /*
  * Tells whether a top-level document's response brings no document to show: 204
  * and 205 say there is none, and an attachment, or a type the view cannot show,
- * is a file to save, which the view cannot do yet (the console says so).
+ * is a file to save.  *download is 1 when the instance saves it (a successful
+ * response and a download folder), else the console says it is not saved.
  * Returns 0 for a document, else an errno value, and *reason the text that says
  * why.
  */
@@ -15552,7 +15783,8 @@ view_keeps_page(
 	struct browser_view *view,
 	const struct net_response *response,
 	const char *url,
-	const char **reason)
+	const char **reason,
+	int *download)
 {
 	struct page_document_choice choice;
 	struct wb_buffer origin;
@@ -15560,7 +15792,11 @@ view_keeps_page(
 	struct net_url parts;
 	int attachment;
 	int nosniff;
+	int sandboxed;
 	int error;
+
+	/* Nothing is saved until the response turns out to be a file to save. */
+	*download = 0;
 
 	/* No content. */
 	if (response->status == 204 || response->status == 205) {
@@ -15575,6 +15811,19 @@ view_keeps_page(
 		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
 		if (choice.shown || choice.pdf)
 			return 0;
+	}
+
+	/* A successful response the instance saves; an error page is no file to save.  A sandbox may keep it from being one. */
+	if (response->status >= 200 && response->status <= 299 && view->instance->downloads != NULL) {
+		sandboxed = view_downloads_sandboxed(view);
+		if (sandboxed) {
+			view_console(view, 1, view_download_refused, sizeof(view_download_refused) - 1);
+			*reason = "The page's sandbox does not allow downloads.";
+			return ECANCELED;
+		}
+		*reason = "";
+		*download = 1;
+		return ECANCELED;
 	}
 
 	/* A download, which is not made.  Only the origin of its URL is told, not its path or query, which may be private. */
@@ -15599,6 +15848,62 @@ view_keeps_page(
 	if (attachment)
 		*reason = "Downloads are not supported yet.";
 	return ENOTSUP;
+}
+
+/*
+ * Tells whether the sandbox of the document shown (or the one a window opened for a page's request is born in) keeps
+ * the view from saving a file.
+ */
+static int
+view_downloads_sandboxed(
+	const struct browser_view *view)
+{
+	unsigned flags;
+
+	/* The flags of both. */
+	flags = view->open_sandbox;
+	if (view->page != NULL && view->page->window != NULL)
+		flags |= view->page->window->sandbox;
+	return (flags & BIND_SANDBOX_DOWNLOADS) != 0U;
+}
+
+/* Gives a file to save to the instance's downloads, which take its bytes over. */
+static void
+view_download(
+	struct browser_view *view,
+	const struct net_response *response,
+	const char *url,
+	struct wb_buffer *body)
+{
+	struct wb_download_source source;
+	struct wb_buffer line;
+	int error;
+	int failure;
+
+	/* What the name is made from. */
+	memset(&source, 0, sizeof(source));
+	source.headers = (const char *)response->headers.data;
+	source.headers_length = response->headers.length;
+	source.url = url;
+	source.type = wb_buffer_string(&response->content_type);
+	source.type_length = response->content_type.length;
+
+	/* A response that did not come whole is not saved. */
+	failure = 0;
+	if (response->cut)
+		failure = ECONNABORTED;
+
+	/* Hands the bytes over. */
+	error = wb_downloads_add(view->instance->downloads, &source, body, failure);
+	if (error == 0)
+		return;
+
+	/* A download that could not even be listed is told on the console. */
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "The file could not be saved: %s", wb_os_error_text(error));
+	if (error == 0)
+		view_console(view, 1, wb_buffer_string(&line), line.length);
+	wb_buffer_release(&line);
 }
 
 /* Tells whether a link's href is a javascript: URL. */

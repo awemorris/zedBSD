@@ -377,7 +377,7 @@ make_place(
 	CHECK(mkdir(place->runtime, 0700) == 0);
 	(void)snprintf(place->sock, sizeof(place->sock), "%s/acct.sock", place->home);
 	(void)snprintf(place->accounts, sizeof(place->accounts), "%s/accts.txt", place->home);
-	(void)snprintf(place->mount, sizeof(place->mount), "%s/%s", place->home, mount_name);
+	(void)snprintf(place->mount, sizeof(place->mount), "%s/Cloud/%s", place->home, mount_name);
 	write_text(place->accounts, accounts);
 }
 

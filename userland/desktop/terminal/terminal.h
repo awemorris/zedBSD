@@ -816,6 +816,9 @@ struct terminal_window {
 	int32_t preedit_end;
 	int preedit_changed;
 
+	/* The user's language changed; the main loop draws the bars over the grid in the new words. */
+	int language_changed;
+
 	/*
 	 * Whether the keys type kana (kl_window_text_mode, read once a round):
 	 * the cursor is then a blue block over the next character.
@@ -1062,5 +1065,6 @@ void terminal_menu_refresh(struct terminal_window *window, const struct terminal
 uint32_t terminal_menu_take(struct terminal_window *window);
 void terminal_menu_chosen(struct terminal_window *window, const struct kl_window_event *event);
 void terminal_menu_close(struct terminal_window *window);
+void terminal_menu_language(struct terminal_window *window);
 
 #endif

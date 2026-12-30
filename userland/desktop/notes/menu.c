@@ -204,6 +204,7 @@ static const struct kl_menu_entry box_items[] = {
 };
 
 static int menu_send(struct notes_window *window);
+static void menu_translate(struct kl_menu_entry *entries, size_t count);
 static void menu_action_state(struct notes_window *window, uint32_t action, int enabled, int checked);
 static int menu_is(uint32_t tool, uint32_t action);
 
@@ -381,6 +382,9 @@ notes_menu_context(
 	int x,
 	int y)
 {
+	struct kl_menu_entry words[sizeof(chosen_items) / sizeof(chosen_items[0]) +
+				   sizeof(page_items) / sizeof(page_items[0]) +
+				   sizeof(box_items) / sizeof(box_items[0])];
 	const struct kl_menu_entry *entries;
 	size_t count;
 	int error;
@@ -401,8 +405,12 @@ notes_menu_context(
 		break;
 	}
 
+	/* The items in the desktop's language. */
+	memcpy(words, entries, count * sizeof(words[0]));
+	menu_translate(words, count);
+
 	/* The compositor shows it at the press. */
-	error = kl_window_popup_menu(window->kui, entries, count, x, y);
+	error = kl_window_popup_menu(window->kui, words, count, x, y);
 	if (error != 0) {
 		printf("NOTES MENU context failed errno=%d\n", error);
 		fflush(stdout);
@@ -440,6 +448,11 @@ menu_send(
 	count = sizeof(menu_items) / sizeof(menu_items[0]);
 	memcpy(entries, menu_items, sizeof(menu_items));
 	memcpy(entries + count, window->recent, sizeof(window->recent[0]) * window->recent_count);
+	menu_translate(entries, count);
+
+	/* The notebooks' names are the user's; only the line that says there are none is Notes' own. */
+	if (window->recent_count != 0U && entries[count].id == MENU_RECENT_NONE)
+		menu_translate(entries + count, 1U);
 	count += window->recent_count;
 
 	/* Shown on the window. */
@@ -449,6 +462,21 @@ menu_send(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Puts each label of a menu's items in the desktop's language; a separator has none. */
+static void
+menu_translate(
+	struct kl_menu_entry *entries,
+	size_t count)
+{
+	size_t index;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		if (entries[index].label[0] != '\0')
+			entries[index].label = kl_tr(entries[index].label);
+	}
 }
 
 /* Sets an action's state (enabled, checked) in the window's menu. */

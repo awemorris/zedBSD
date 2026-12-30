@@ -135,6 +135,9 @@ struct mu_places {
 	size_t queued_count;
 };
 
+/* The most items one of the menus has. */
+#define MU_MENU_MAX		16U
+
 /* The window's menu. */
 static const struct kl_menu_entry mu_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -207,6 +210,10 @@ static void mu_queue_follow(struct mu_window *music, char **paths, size_t count)
 static void mu_modes_load(struct mu_window *music);
 static void mu_modes_change(struct mu_window *music, int shuffle, unsigned repeat);
 static void mu_modes_show(struct mu_window *music);
+static void mu_words_open(const char *language);
+static void mu_language(struct mu_window *music, const char *language);
+static size_t mu_menu_translate(const struct kl_menu_entry *entries, size_t count, struct kl_menu_entry *copy);
+static void mu_menu_show(struct mu_window *music);
 static void mu_follow(struct mu_window *music, uint64_t now_us);
 static void mu_look(struct mu_window *music, uint64_t now_us);
 static void mu_reload(struct mu_window *music, uint64_t now_us);
@@ -295,9 +302,12 @@ main(
 		return 1;
 	}
 
+	/* The words in the user's language, before the window names itself. */
+	mu_words_open(kl_app_language(music.app));
+
 	/* Its window. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Music";
+	window_options.title = kl_tr("Music");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -344,7 +354,7 @@ main(
 	kl_ui_set_scale(music.ui, music.scale);
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(music.window, mu_menu, sizeof(mu_menu) / sizeof(mu_menu[0]));
+	mu_menu_show(&music);
 	music.style.text = &music.text;
 	music.style.theme = kl_theme_default();
 	music.style.glass = 0;
@@ -598,6 +608,12 @@ mu_loop(
 				continue;
 			}
 
+			/* The user's language changed: the words are new. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				mu_language(music, event.language);
+				continue;
+			}
+
 			/* Another window's event is not this one's. */
 			if (event.kind != KL_APP_WINDOW || event.window != music->window)
 				continue;
@@ -774,6 +790,7 @@ mu_context_menu(
 	double y)
 {
 	const struct kl_menu_entry *entries;
+	struct kl_menu_entry copy[MU_MENU_MAX];
 	const struct mu_song *songs;
 	size_t count;
 	size_t total;
@@ -812,7 +829,8 @@ mu_context_menu(
 	}
 
 	/* The compositor shows it at the press, given in pixels. */
-	error = kl_window_popup_menu(music->window, entries, count, (int)x, (int)y);
+	count = mu_menu_translate(entries, count, copy);
+	error = kl_window_popup_menu(music->window, copy, count, (int)x, (int)y);
 	if (error != 0)
 		mu_log("CONTEXT-MENU none errno=%d", error);
 }
@@ -918,7 +936,6 @@ mu_drop(
 	char path[MU_DROP_PATH_MAX];
 	char *added[MU_DROPS_MAX];
 	size_t queue[MU_DROPS_MAX];
-	char notice[64];
 	size_t added_count;
 	size_t queue_count;
 	size_t cursor;
@@ -1057,8 +1074,7 @@ mu_drop(
 	} else if (refused == 1U) {
 		mu_view_notice(&music->view, "1 file could not be added.", now_us);
 	} else if (refused != 0U) {
-		(void)snprintf(notice, sizeof(notice), "%u files could not be added.", refused);
-		mu_view_notice(&music->view, notice, now_us);
+		mu_view_notice_refused(&music->view, refused, now_us);
 	}
 }
 
@@ -2243,4 +2259,73 @@ mu_part_pixels(
 		pixels[index].width = right > left ? right - left : 0;
 		pixels[index].height = bottom > top ? bottom - top : 0;
 	}
+}
+
+/* Loads Music's words and the shared ones for a language. */
+static void
+mu_words_open(
+	const char *language)
+{
+	int error;
+
+	/* A missing catalog leaves the English; only a failure to read one is logged. */
+	error = kl_tr_open("music", language);
+	if (error != 0)
+		mu_log("WORDS error=%d", error);
+}
+
+/* The user's language changed: the title, the menu and the view's words. */
+static void
+mu_language(
+	struct mu_window *music,
+	const char *language)
+{
+	/* The new catalog, then the words the window holds. */
+	mu_words_open(language);
+	kl_window_set_title(music->window, kl_tr("Music"));
+	mu_menu_show(music);
+	music->dirty = 1;
+}
+
+/*
+ * Copies a menu's items with their words in the user's language (a
+ * separator has none); returns how many were copied.
+ */
+static size_t
+mu_menu_translate(
+	const struct kl_menu_entry *entries,
+	size_t count,
+	struct kl_menu_entry *copy)
+{
+	size_t index;
+
+	/* A table longer than the copy is cut (none is). */
+	if (count > MU_MENU_MAX)
+		count = MU_MENU_MAX;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		copy[index] = entries[index];
+		if (copy[index].label[0] != '\0')
+			copy[index].label = kl_tr(copy[index].label);
+	}
+
+	/* The copy's items. */
+	return count;
+}
+
+/* Sends the window's menu in the user's language, with its marks. */
+static void
+mu_menu_show(
+	struct mu_window *music)
+{
+	struct kl_menu_entry copy[MU_MENU_MAX];
+	size_t count;
+
+	/* The menu. */
+	count = mu_menu_translate(mu_menu, sizeof(mu_menu) / sizeof(mu_menu[0]), copy);
+	(void)kl_window_set_menu(music->window, copy, count);
+
+	/* The marks of shuffle and repeat. */
+	mu_modes_show(music);
 }

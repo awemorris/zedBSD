@@ -120,6 +120,7 @@ static void look_read(struct se_app *app);
 static void look_changed(void *data, const char *key, const char *value, unsigned flags);
 static void look_language(void *data, const char *language);
 static int look_write(struct se_app *app, const char *key, const char *value);
+static void look_failed_message(struct se_look *look, int error);
 static int look_same_file(const char *left, const char *right);
 static void look_add_picture(struct se_app *app, const char *path, const char *name);
 static void look_load_start(struct se_app *app);
@@ -243,7 +244,7 @@ se_look_poll(
 			continue;
 
 		/* Shows the refusal on the page. */
-		(void)snprintf(look->message, sizeof(look->message), "The setting could not be changed (error %d).", error);
+		look_failed_message(look, error);
 		look->message_bad = 1;
 		app->dirty = 1;
 	}
@@ -435,7 +436,7 @@ se_look_choose_picture(
 	/* Without settings that can be changed a picture could not be set. */
 	look = &app->look;
 	if (look->settings == NULL || !look->writable) {
-		(void)snprintf(look->message, sizeof(look->message), "%s", "These settings cannot be changed on this desktop.");
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("These settings cannot be changed on this desktop."));
 		look->message_bad = 1;
 		app->dirty = 1;
 		return;
@@ -471,7 +472,7 @@ se_look_choose_picture(
 	look->chooser = kl_file_chooser_open(display, toplevel, &options, &listener, app);
 	if (look->chooser == NULL) {
 		se_log("LOOK chooser errno=%d", errno);
-		(void)snprintf(look->message, sizeof(look->message), "The setting could not be changed (error %d).", errno);
+		look_failed_message(look, errno);
 		look->message_bad = 1;
 		app->dirty = 1;
 	}
@@ -496,7 +497,7 @@ se_look_set_picture(
 
 	/* Without settings that can be changed a picture could not be set. */
 	if (look->settings == NULL || !look->writable) {
-		(void)snprintf(look->message, sizeof(look->message), "%s", "These settings cannot be changed on this desktop.");
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("These settings cannot be changed on this desktop."));
 		look->message_bad = 1;
 		return;
 	}
@@ -548,7 +549,7 @@ se_look_wallpaper_name(
 
 	/* No key: the default. */
 	if (app->look.wallpaper[0] == '\0') {
-		(void)kl_tr_format(name, size, kl_tr("{1} (default)"), "Dawn", (const char *)NULL);
+		(void)kl_tr_format(name, size, kl_tr("{1} (default)"), kl_tr("Dawn"), (const char *)NULL);
 		return;
 	}
 
@@ -713,7 +714,7 @@ look_write(
 	/* Without Keiland's extension nothing can be changed. */
 	look = &app->look;
 	if (look->settings == NULL || !look->writable) {
-		(void)snprintf(look->message, sizeof(look->message), "%s", "These settings cannot be changed on this desktop.");
+		(void)snprintf(look->message, sizeof(look->message), "%s", kl_tr("These settings cannot be changed on this desktop."));
 		look->message_bad = 1;
 		return ENOTSUP;
 	}
@@ -729,7 +730,7 @@ look_write(
 	look->message[0] = '\0';
 	look->message_bad = 0;
 	if (error != 0) {
-		(void)snprintf(look->message, sizeof(look->message), "The setting could not be changed (error %d).", error);
+		look_failed_message(look, error);
 		look->message_bad = 1;
 		return error;
 	}
@@ -739,6 +740,19 @@ look_write(
 
 	/* Succeeded: the compositor puts it into effect, and the watch hears it back. */
 	return 0;
+}
+
+/* Says on the page that a setting could not be changed, with its errno value. */
+static void
+look_failed_message(
+	struct se_look *look,
+	int error)
+{
+	char number[16];
+
+	/* The sentence of the language, the number in its place. */
+	(void)snprintf(number, sizeof(number), "%d", error);
+	(void)kl_tr_format(look->message, sizeof(look->message), kl_tr("The setting could not be changed (error {1})."), number, (const char *)NULL);
 }
 
 /* Lists the pictures the page offers: the default, the user's own, the folder's. */

@@ -61,6 +61,7 @@ typedef void (*page_console)(void *context, int level, const char *text, size_t 
 typedef void (*page_script_time)(void *context, const char *name, int known_inline, int64_t microseconds);
 
 struct page;
+struct page_download;
 
 /* Whose a text put on the clipboard is: the person's copy, the person's cut (whose answer takes the text out), a script's execCommand, or its writeText (whose answer settles a promise). */
 #define PAGE_CLIPBOARD_PERSON	0
@@ -1466,6 +1467,8 @@ struct page {
 	double images_view_height;
 	double images_view_scale;
 	struct net_loader *loader;
+	/* The requests of links with the download attribute whose heads have not come (page/download.c). */
+	struct page_download *downloading;
 	/* Where the requests kept alive go when this page or a window of it goes (NULL: they are cancelled with it). */
 	struct script_left *left;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
@@ -3690,6 +3693,13 @@ int page_script_disclosure(int cors, const char *location, int origin_changes);
 int page_script_integrity(struct page *page, struct bind_window *window, const char *metadata, int cors, const char *url, int origin_changes, const unsigned char *data, size_t length);
 /* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
 int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* The files a page saves itself (download.c): a link's (bind_host.download), a response all here, whether it saves at all and the end of its requests. */
+int page_download(void *context, struct bind_window *window, const char *url, const char *name);
+int page_download_response(struct page *page, const char *name, struct net_response *response);
+int page_downloads(struct page *page);
+void page_download_release(struct page *page);
+/* The length of the file a response's header lines ("Name: value" and LF each) announce, or 0 when they announce none. */
+uint64_t page_download_total(const char *headers, size_t length);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
 /* Finds the essence of a declared Content-Type within it; EINVAL when it names no type (resource.c). */
@@ -3737,6 +3747,9 @@ const char *page_file_mime(const char *path);
 
 /* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
 void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
+/* How many leading bytes of a body tell its type, and whether a response's type needs them (resource.c). */
+#define PAGE_DOCUMENT_SNIFF_BYTES	1445U
+int page_document_sniffs(const char *mime, size_t mime_length, int nosniff);
 /* Writes the document made around a picture (framed: in a frame) or a media, whose URL, type and size are given (page.c). */
 int page_media_markup(const char *url, const struct page_document_choice *choice, int framed, int player, int shown, int width, int height, struct wb_buffer *markup);
 /* Tells whether a type, lowercase and with no parameter, is one of JSON. */

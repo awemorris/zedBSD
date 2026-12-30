@@ -589,7 +589,7 @@ list_cell_text(
 	text[0] = '\0';
 	switch (column) {
 	case FM_COLUMN_KIND:
-		snprintf(text, size, "%s", entry->mime->kind);
+		snprintf(text, size, "%s", kl_tr(entry->mime->kind));
 		break;
 	case FM_COLUMN_SIZE:
 		if (entry->folder != 0)

@@ -276,7 +276,7 @@ struct ph_view {
 	int glass;
 	int to_end;
 	const char *notice;
-	char notice_text[160];
+	char notice_text[512];
 	uint64_t notice_until;
 	int adding;
 	int adding_focus;	/* whether the form just opened: its first field takes the keyboard at the next frame */
@@ -429,6 +429,8 @@ int ph_view_media_follow(void);
 int ph_view_media_busy(void);
 int ph_view_take_request(struct ph_view *view, struct ph_request *request);
 void ph_view_notice(struct ph_view *view, const char *message, uint64_t now_us);
+/* The name a contact is shown by (Phone's own conversations named in the user's language). */
+const char *ph_contact_name(const struct ph_contact *contact);
 /* Puts the latest conversation first, the row shown staying the same conversation; 1 when it moved. */
 int ph_view_sort(struct ph_view *view);
 /* Takes a right press at a place (in the view's units): 1 when a message is there, its words and link kept for the menu. */

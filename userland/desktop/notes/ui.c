@@ -146,6 +146,7 @@ static int32_t ui_label_button_at(struct notes_ui *ui, int32_t x, int32_t y, con
 static int32_t ui_draw_button(struct notes_ui *ui, int32_t x, const struct notes_ui_state *state);
 static void ui_strip(struct notes_ui *ui, const struct notes_ui_state *state);
 static const char *ui_draw_label(unsigned action);
+static const char *ui_draw_word(unsigned action);
 static float ui_width_radius(unsigned kind, unsigned index);
 static void ui_down_mark(struct notes_ui *ui, float cx, float cy, uint32_t rgb);
 static int32_t ui_eraser_button(struct notes_ui *ui, int32_t x, const struct notes_ui_state *state);
@@ -1219,6 +1220,9 @@ ui_label_button_at(
 	int32_t width;
 	uint32_t rgb;
 
+	/* The toolbar's word in the desktop's language (a word without one stays). */
+	label = kl_trc("toolbar", label);
+
 	/* The label's width with room on both sides (a fixed width without the font). */
 	width = ui_text_width(ui, label) + 2 * UI_LABEL_PAD;
 	if (!ui->text_ready)
@@ -1302,6 +1306,7 @@ ui_eraser_button(
 	label = "Eraser";
 	if (state->erase_parts)
 		label = "Part Eraser";
+	label = kl_trc("toolbar", label);
 	width = ui_text_width(ui, label) + 2 * UI_LABEL_PAD;
 	if (!ui->text_ready)
 		width = 44;
@@ -1343,7 +1348,7 @@ ui_draw_button(
 	/* The widest of the names, with room on both sides (a fixed width without the font). */
 	widest = 0;
 	for (index = 0; index < UI_DRAW_TOOLS; index++) {
-		width = ui_text_width(ui, ui_draw_label(ui_draw_actions[index]));
+		width = ui_text_width(ui, ui_draw_word(ui_draw_actions[index]));
 		if (width > widest)
 			widest = width;
 	}
@@ -1352,7 +1357,7 @@ ui_draw_button(
 		width = 44 + UI_MARK_ROOM;
 
 	/* The chosen tool's pale blue pill, and the label's colour. */
-	label = ui_draw_label(state->draw_tool);
+	label = ui_draw_word(state->draw_tool);
 	rgb = UI_TEXT;
 	if (notes_ui_tool(state->tool) != NOTES_UI_NOT_DRAWING) {
 		ui_rounded(ui, (float)x, (float)UI_BUTTON_TOP, (float)width, (float)UI_BUTTON_HEIGHT,
@@ -1392,7 +1397,7 @@ ui_strip(
 		if (!ui->text_ready)
 			width += 44 + 2;
 		else
-			width += ui_text_width(ui, ui_draw_label(ui_draw_actions[index])) + 2 * UI_LABEL_PAD + 2;
+			width += ui_text_width(ui, ui_draw_word(ui_draw_actions[index])) + 2 * UI_LABEL_PAD + 2;
 	}
 
 	/* Its place: under the drawing tool button, in the window. */
@@ -1484,6 +1489,18 @@ ui_down_mark(
 	}
 }
 
+/* Names a drawing tool in the desktop's language, as the toolbar shows it. */
+static const char *
+ui_draw_word(
+	unsigned action)
+{
+	const char *word;
+
+	/* The toolbar's word for the tool's name. */
+	word = kl_trc("toolbar", ui_draw_label(action));
+	return word;
+}
+
 /* Gives a drawing tool's name on its button (the pen's for any other action). */
 static const char *
 ui_draw_label(
@@ -1531,8 +1548,8 @@ ui_eraser_slack(
 		return 0;
 
 	/* The two labels' widths. */
-	label_width = ui_text_width(ui, "Eraser");
-	widest = ui_text_width(ui, "Part Eraser");
+	label_width = ui_text_width(ui, kl_trc("toolbar", "Eraser"));
+	widest = ui_text_width(ui, kl_trc("toolbar", "Part Eraser"));
 
 	/* Reports the difference. */
 	return widest - label_width;

@@ -71,7 +71,7 @@ fm_grid_draw(
 {
 	struct kl_rect inner;
 	struct fm_tab *tab;
-	char message[128];
+	char message[512];
 
 	/* The panel. */
 	grid_panel(app, canvas, area);
@@ -279,7 +279,8 @@ grid_title(
 	const struct fm_location *location;
 	const char *name;
 	char title[FM_PATH_MAX + 8];
-	char count[64];
+	char count[160];
+	char items[64];
 	int baseline;
 	int width;
 	int left;
@@ -324,8 +325,10 @@ grid_title(
 	if (tab->listing.error != 0)
 		return;
 	fm_dir_items_text((long)tab->listing.count, count, sizeof(count));
-	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0)
-		snprintf(count + strlen(count), sizeof(count) - strlen(count), ", searching\u2026");
+	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0) {
+		snprintf(items, sizeof(items), "%s", count);
+		(void)kl_tr_format(count, sizeof(count), kl_tr("{1}, searching\xe2\x80\xa6"), items, (const char *)NULL);
+	}
 	width = kl_text_width(app->text, count, strlen(count), GRID_TEXT_COUNT, 0);
 	if (left + width + 12 <= right)
 		(void)kl_text_draw(app->text, canvas, left, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
@@ -610,8 +613,9 @@ grid_status(
 	struct fm_tab *tab;
 	uint64_t bytes;
 	size_t count;
-	char text[256];
+	char text[512];
 	char size[32];
+	char number[24];
 
 	/* A message while it lasts. */
 	tab = fm_ui_tab(app);
@@ -630,12 +634,13 @@ grid_status(
 		count = fm_select_count(tab, &bytes);
 		if (count < 2U)
 			return;
-		snprintf(text, sizeof(text), "%lu items selected", (unsigned long)count);
+		snprintf(number, sizeof(number), "%lu", (unsigned long)count);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("{1} items selected"), number, (const char *)NULL);
 
 		/* The size, when files (not only folders) are among them. */
 		if (bytes != 0U) {
 			fm_dir_size_text(bytes, size, sizeof(size));
-			snprintf(text, sizeof(text), "%lu items selected \xe2\x80\x94 %s", (unsigned long)count, size);
+			snprintf(text + strlen(text), sizeof(text) - strlen(text), " \xe2\x80\x94 %s", size);
 		}
 	}
 
@@ -678,7 +683,8 @@ grid_button(
 	struct kl_rect rect;
 	unsigned flags;
 
-	/* libkeiland's button ending at the right edge; a disabled one is faded and not clickable. */
+	/* libkeiland's button, its label in the display language, ending at the right edge; a disabled one is faded and not clickable. */
+	label = kl_tr(label);
 	rect.width = fm_button_width(app, label);
 	rect.x = right - rect.width;
 	rect.y = y;
@@ -697,7 +703,8 @@ grid_scope_chips(
 	struct kl_canvas *canvas,
 	const struct kl_rect *area)
 {
-	static const char *const labels[] = { "This Folder", "Home", "Computer" };
+	static const char *const words[] = { "This Folder", "Home", "Computer" };
+	const char *labels[3];
 	struct kl_rect chip;
 	kl_color ground;
 	kl_color ink;
@@ -705,7 +712,9 @@ grid_scope_chips(
 	int right;
 	int index;
 
-	/* The chips' widths, laid out from the right edge. */
+	/* The chips' labels in the display language, and their widths, laid out from the right edge. */
+	for (index = 0; index < 3; index++)
+		labels[index] = kl_tr(words[index]);
 	right = area->x + area->width - 20;
 	for (index = 2; index >= 0; index--) {
 		widths[index] = kl_text_width(app->text, labels[index], strlen(labels[index]), 12U, 1) + 24;

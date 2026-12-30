@@ -219,6 +219,7 @@ static void view_whole(struct ph_view *view, struct kl_ui *ui, const struct kl_s
 static int view_side_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, int cx, int cy, enum kl_icon icon);
 static void view_heart(struct kl_canvas *canvas, float cx, float cy, float size, kl_color color);
 static void view_date(ph_time when, char *text, size_t size);
+static void view_month_heading(int month, int year, char *text, size_t size);
 static void view_want(struct ph_view *view, size_t photo);
 static void view_keep(struct ph_view *view);
 static void view_drop_thumbs(struct ph_view *view);
@@ -1088,8 +1089,8 @@ ph_view_notice(
 	const char *message,
 	uint64_t now_us)
 {
-	/* The words and until when. */
-	(void)snprintf(view->notice, sizeof(view->notice), "%s", message);
+	/* The words in the user's language (one already translated stays), and until when. */
+	(void)snprintf(view->notice, sizeof(view->notice), "%s", kl_tr(message));
 	view->notice_until = now_us + VIEW_NOTICE_US;
 }
 
@@ -1330,7 +1331,8 @@ view_ask_delete(
 {
 	struct ph_photo *photos;
 	char (*ids)[PH_ID_SIZE];
-	char words[64];
+	char words[PH_MESSAGE_MAX];
+	char number[24];
 	size_t count;
 	size_t targets;
 	size_t index;
@@ -1344,7 +1346,8 @@ view_ask_delete(
 	}
 
 	if (targets > KL_SYSTEM_MEDIA_IDS_MAX) {
-		(void)snprintf(words, sizeof(words), "Up to %u items can be deleted at once.", (unsigned)KL_SYSTEM_MEDIA_IDS_MAX);
+		(void)snprintf(number, sizeof(number), "%u", (unsigned)KL_SYSTEM_MEDIA_IDS_MAX);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Up to {1} items can be deleted at once."), number, (const char *)NULL);
 		ph_view_notice(view, words, now_us);
 		return;
 	}
@@ -1373,7 +1376,8 @@ view_favorite(
 	uint64_t now_us)
 {
 	struct ph_photo *photos;
-	char words[64];
+	char words[PH_MESSAGE_MAX];
+	char number[24];
 	size_t count;
 	size_t targets;
 	size_t index;
@@ -1415,10 +1419,11 @@ view_favorite(
 	}
 
 	ph_log("FAVORITE count=%lu on=%d", (unsigned long)targets, value);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)targets);
 	if (value)
-		(void)snprintf(words, sizeof(words), "Added %lu photos to Favorites", (unsigned long)targets);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Added {1} photos to Favorites"), number, (const char *)NULL);
 	else
-		(void)snprintf(words, sizeof(words), "Removed %lu photos from Favorites", (unsigned long)targets);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Removed {1} photos from Favorites"), number, (const char *)NULL);
 	ph_view_notice(view, words, now_us);
 }
 
@@ -1650,6 +1655,7 @@ view_sidebar(
 	const struct kl_rect *area,
 	uint64_t now_us)
 {
+	const char *words;
 	struct kl_rect list;
 	struct kl_rect edge;
 	struct kl_rect rect;
@@ -1670,7 +1676,8 @@ view_sidebar(
 	}
 
 	/* The title. */
-	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 40, "Photos", strlen("Photos"), VIEW_TEXT_TITLE, 1, style->theme->text);
+	words = kl_tr("Photos");
+	(void)kl_text_draw(style->text, style->canvas, area->x + 20, area->y + 40, words, strlen(words), VIEW_TEXT_TITLE, 1, style->theme->text);
 
 	/* The viewport, which scrolls: the two lists, the label, the albums. */
 	(void)ph_albums(&albums);
@@ -1690,7 +1697,8 @@ view_sidebar(
 	for (row = 0; row < rows; row++) {
 		/* Its place: the two lists, then the label over the albums. */
 		if (row == 2U) {
-			(void)kl_text_draw(style->text, style->canvas, list.x + 20, y + 26, "Albums", strlen("Albums"), VIEW_TEXT_SMALL, 1,
+			words = kl_tr("Albums");
+			(void)kl_text_draw(style->text, style->canvas, list.x + 20, y + 26, words, strlen(words), VIEW_TEXT_SMALL, 1,
 			    style->theme->text_secondary);
 			y += VIEW_ALBUM_LABEL;
 		}
@@ -1739,7 +1747,8 @@ view_list_row(
 	size_t indices[1];
 	size_t album_count;
 	size_t count;
-	char detail[32];
+	char detail[64];
+	char number[24];
 	const char *name;
 	int selected;
 	int side;
@@ -1759,7 +1768,7 @@ view_list_row(
 	if (row == 0U) {
 		kl_icon_draw(style->canvas, KL_ICON_PICTURES, (float)rect->x + 10.0f, (float)rect->y + 9.0f, 22.0f, style->theme->accent);
 		(void)ph_photos(&count);
-		(void)kl_text_draw_fit(style->text, style->canvas, left, rect->y + 26, "Timeline", VIEW_TEXT_NAME, 1, rect->width - 100, style->theme->text);
+		(void)kl_text_draw_fit(style->text, style->canvas, left, rect->y + 26, kl_tr("Timeline"), VIEW_TEXT_NAME, 1, rect->width - 100, style->theme->text);
 		(void)snprintf(detail, sizeof(detail), "%lu", (unsigned long)count);
 		(void)kl_text_draw(style->text, style->canvas, rect->x + rect->width - 50, rect->y + 26, detail, strlen(detail), VIEW_TEXT_SMALL, 0,
 		    style->theme->text_secondary);
@@ -1770,7 +1779,7 @@ view_list_row(
 	if (row == 1U) {
 		view_heart(style->canvas, (float)rect->x + 21.0f, (float)rect->y + 20.0f, 18.0f, VIEW_COLOR_HEART);
 		count = ph_library_list(PH_LIST_FAVORITES, 0, view_shown_indices, VIEW_LIST_MAX);
-		(void)kl_text_draw_fit(style->text, style->canvas, left, rect->y + 26, "Favorites", VIEW_TEXT_NAME, 1, rect->width - 100, style->theme->text);
+		(void)kl_text_draw_fit(style->text, style->canvas, left, rect->y + 26, kl_tr("Favorites"), VIEW_TEXT_NAME, 1, rect->width - 100, style->theme->text);
 		(void)snprintf(detail, sizeof(detail), "%lu", (unsigned long)count);
 		(void)kl_text_draw(style->text, style->canvas, rect->x + rect->width - 50, rect->y + 26, detail, strlen(detail), VIEW_TEXT_SMALL, 0,
 		    style->theme->text_secondary);
@@ -1787,9 +1796,8 @@ view_list_row(
 	else
 		kl_canvas_round(style->canvas, (float)rect->x + 6.0f, (float)rect->y + 4.0f, (float)side, (float)side, 6.0f, VIEW_COLOR_WAITING);
 	name = albums[row - 2U].name;
-	(void)snprintf(detail, sizeof(detail), "%lu photos", (unsigned long)albums[row - 2U].count);
-	if (albums[row - 2U].count == 1U)
-		(void)snprintf(detail, sizeof(detail), "1 photo");
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)albums[row - 2U].count);
+	(void)kl_tr_format(detail, sizeof(detail), kl_trn("{1} photo", "{1} photos", (unsigned long)albums[row - 2U].count), number, (const char *)NULL);
 	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + side + 16, rect->y + 21, name, VIEW_TEXT_NAME, 1, rect->width - side - 24, style->theme->text);
 	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + side + 16, rect->y + 39, detail, VIEW_TEXT_SMALL, 0, rect->width - side - 24,
 	    style->theme->text_secondary);
@@ -1817,10 +1825,13 @@ view_grid(
 	size_t photo_count;
 	size_t count;
 	size_t index;
-	char summary[64];
-	char month_text[32];
+	char summary[128];
+	char month_text[64];
+	char number[24];
+	char total_number[24];
 	const char *title;
 	const char *empty;
+	const char *label;
 	unsigned flags;
 	unsigned hit;
 	int columns;
@@ -1857,26 +1868,26 @@ view_grid(
 	count = view_shown(view, &indices);
 	photos = ph_photos(&photo_count);
 	albums = ph_albums(&album_count);
-	title = "Timeline";
+	title = kl_tr("Timeline");
 	if (view->list == PH_LIST_FAVORITES)
-		title = "Favorites";
+		title = kl_tr("Favorites");
 	else if (view->list == PH_LIST_ALBUM && view->album < album_count)
 		title = albums[view->album].name;
 	/* How many are selected once several are, or while a finger picks. */
 	picked = view_picked_of(view, indices, count);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)picked);
+	(void)snprintf(total_number, sizeof(total_number), "%lu", (unsigned long)count);
 	if (picked >= 2U || (view->picking && picked != 0U))
-		(void)snprintf(summary, sizeof(summary), "%lu of %lu selected", (unsigned long)picked, (unsigned long)count);
-	else if (count == 1U)
-		(void)snprintf(summary, sizeof(summary), "1 photo");
+		(void)kl_tr_format(summary, sizeof(summary), kl_tr("{1} of {2} selected"), number, total_number, (const char *)NULL);
 	else
-		(void)snprintf(summary, sizeof(summary), "%lu photos", (unsigned long)count);
+		(void)kl_tr_format(summary, sizeof(summary), kl_trn("{1} photo", "{1} photos", (unsigned long)count), total_number, (const char *)NULL);
 
 	/* Reserves room for the heading buttons so long titles never overlap them. */
-	slideshow_width = kl_button_width(style, "Slideshow");
-	import_width = kl_button_width(style, "Import");
+	slideshow_width = kl_button_width(style, kl_tr("Slideshow"));
+	import_width = kl_button_width(style, kl_tr("Import"));
 	done_width = 0;
 	if (view->picking)
-		done_width = kl_button_width(style, "Done") + 8;
+		done_width = kl_button_width(style, kl_tr("Done")) + 8;
 	title_width = area->width - 2 * VIEW_MARGIN - slideshow_width - import_width - done_width - 20;
 	if (title_width < 0)
 		title_width = 0;
@@ -1892,7 +1903,7 @@ view_grid(
 	flags = KL_BUTTON_PRIMARY;
 	if (count == 0U)
 		flags |= KL_BUTTON_DISABLED;
-	clicked = kl_button(ui, style, VIEW_ID_SLIDESHOW, &button, "Slideshow", flags);
+	clicked = kl_button(ui, style, VIEW_ID_SLIDESHOW, &button, kl_tr("Slideshow"), flags);
 	if (clicked && count > 0U) {
 		kl_ui_clear_focus(ui);
 		ph_view_action(view, PH_ACTION_SLIDESHOW, now_us);
@@ -1901,7 +1912,7 @@ view_grid(
 	/* Import, beside it: the folder of a photo chosen. */
 	button.width = import_width;
 	button.x -= button.width + 8;
-	clicked = kl_button(ui, style, VIEW_ID_IMPORT, &button, "Import", 0U);
+	clicked = kl_button(ui, style, VIEW_ID_IMPORT, &button, kl_tr("Import"), 0U);
 	if (clicked) {
 		kl_ui_clear_focus(ui);
 		ph_view_action(view, PH_ACTION_IMPORT_FOLDER, now_us);
@@ -1911,7 +1922,7 @@ view_grid(
 	if (view->picking) {
 		button.width = done_width - 8;
 		button.x -= button.width + 8;
-		clicked = kl_button(ui, style, VIEW_ID_DONE, &button, "Done", 0U);
+		clicked = kl_button(ui, style, VIEW_ID_DONE, &button, kl_tr("Done"), 0U);
 		if (clicked) {
 			kl_ui_clear_focus(ui);
 			view->picking = 0;
@@ -1923,11 +1934,11 @@ view_grid(
 		view->grid_valid = 0;
 		view->anchor_valid = 0;
 		view->long_pressed = 0;
-		empty = "No photos yet. Drop photos or folders here, or press Import to choose a folder.";
+		empty = kl_tr("No photos yet. Drop photos or folders here, or press Import to choose a folder.");
 		if (view->list == PH_LIST_FAVORITES)
-			empty = "No favorites yet. Select a photo and press F to add it.";
+			empty = kl_tr("No favorites yet. Select a photo and press F to add it.");
 		else if (view->list == PH_LIST_ALBUM)
-			empty = "No photos in this album yet. Select a photo in Timeline and press A to add it.";
+			empty = kl_tr("No photos in this album yet. Select a photo in Timeline and press A to add it.");
 
 		/* What there is to do, on as many lines as the width asks for. */
 		baseline = area->y + VIEW_HEADER + 40;
@@ -1948,8 +1959,9 @@ view_grid(
 		if (view->list != PH_LIST_FAVORITES && view->list != PH_LIST_ALBUM) {
 			button.x = area->x + VIEW_MARGIN;
 			button.y = baseline - VIEW_EMPTY_LINE + 18;
-			button.width = kl_button_width(style, "Import My Pictures Folder");
-			clicked = kl_button(ui, style, VIEW_ID_PICTURES, &button, "Import My Pictures Folder", 0U);
+			label = kl_tr("Import My Pictures Folder");
+			button.width = kl_button_width(style, label);
+			clicked = kl_button(ui, style, VIEW_ID_PICTURES, &button, label, 0U);
 			if (clicked) {
 				kl_ui_clear_focus(ui);
 				ph_view_action(view, PH_ACTION_IMPORT_PICTURES, now_us);
@@ -2081,7 +2093,7 @@ view_grid(
 			last_month = month;
 			if (y + VIEW_MONTH >= list.y && y <= list.y + list.height) {
 				ph_time_split(photos[indices[index]].taken, &year, &month_number, &day);
-				(void)snprintf(month_text, sizeof(month_text), "%s %d", view_months[month_number - 1], year);
+				view_month_heading(month_number, year, month_text, sizeof(month_text));
 				(void)kl_text_draw(style->text, style->canvas, list.x + VIEW_MARGIN, y + 28, month_text, strlen(month_text), VIEW_TEXT_HEADING, 1,
 				    style->theme->text);
 			}
@@ -2437,8 +2449,11 @@ view_whole(
 	size_t count;
 	size_t shown;
 	size_t index;
-	char date[48];
+	char date[128];
 	char where[48];
+	char number[24];
+	char total_number[24];
+	const char *words;
 	const char *label;
 	long photo;
 	double scale;
@@ -2570,7 +2585,8 @@ view_whole(
 				ph_view_zoom(view, VIEW_DOUBLE_ZOOM, pointer_x, pointer_y);
 		}
 	} else if (view->picture_failed) {
-		(void)kl_text_draw(style->text, style->canvas, width / 2 - 120, height / 2, "This photo cannot be shown.", strlen("This photo cannot be shown."),
+		words = kl_tr("This photo cannot be shown.");
+		(void)kl_text_draw(style->text, style->canvas, width / 2 - 120, height / 2, words, strlen(words),
 		    VIEW_TEXT_NAME, 0, VIEW_COLOR_PALE);
 	}
 
@@ -2581,9 +2597,10 @@ view_whole(
 	/* Back. */
 	button.x = 12;
 	button.y = 13;
-	button.width = kl_button_width(style, "Back");
+	label = kl_tr("Back");
+	button.width = kl_button_width(style, label);
 	button.height = 30;
-	clicked = kl_button(ui, style, VIEW_ID_BACK, &button, "Back", 0U);
+	clicked = kl_button(ui, style, VIEW_ID_BACK, &button, label, 0U);
 	if (clicked) {
 		kl_ui_clear_focus(ui);
 		view_back(view);
@@ -2598,9 +2615,9 @@ view_whole(
 
 	/* At the right: the favourite, the turns, the slideshow. */
 	right = width - 12;
-	label = "Favorite";
+	label = kl_tr("Favorite");
 	if (photos[photo].favorite)
-		label = "Unfavorite";
+		label = kl_tr("Unfavorite");
 	button.width = kl_button_width(style, label);
 	right -= button.width;
 	button.x = right;
@@ -2611,29 +2628,31 @@ view_whole(
 	}
 
 	/* Rotate Right. */
-	button.width = kl_button_width(style, "Rotate Right");
+	label = kl_tr("Rotate Right");
+	button.width = kl_button_width(style, label);
 	right -= button.width + 8;
 	button.x = right;
-	clicked = kl_button(ui, style, VIEW_ID_RIGHT, &button, "Rotate Right", 0U);
+	clicked = kl_button(ui, style, VIEW_ID_RIGHT, &button, label, 0U);
 	if (clicked) {
 		kl_ui_clear_focus(ui);
 		view_turn(view, 1, now_us);
 	}
 
 	/* Rotate Left. */
-	button.width = kl_button_width(style, "Rotate Left");
+	label = kl_tr("Rotate Left");
+	button.width = kl_button_width(style, label);
 	right -= button.width + 8;
 	button.x = right;
-	clicked = kl_button(ui, style, VIEW_ID_LEFT, &button, "Rotate Left", 0U);
+	clicked = kl_button(ui, style, VIEW_ID_LEFT, &button, label, 0U);
 	if (clicked) {
 		kl_ui_clear_focus(ui);
 		view_turn(view, 3, now_us);
 	}
 
 	/* The slideshow. */
-	label = "Slideshow";
+	label = kl_tr("Slideshow");
 	if (view->slideshow)
-		label = "Stop";
+		label = kl_tr("Stop");
 	button.width = kl_button_width(style, label);
 	right -= button.width + 8;
 	button.x = right;
@@ -2660,8 +2679,10 @@ view_whole(
 	}
 
 	/* The words. */
+	(void)snprintf(number, sizeof(number), "%d", place);
+	(void)snprintf(total_number, sizeof(total_number), "%lu", (unsigned long)shown);
 	if (place > 0)
-		(void)snprintf(where, sizeof(where), "%d of %lu", place, (unsigned long)shown);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("{1} of {2}"), number, total_number, (const char *)NULL);
 	else
 		(void)snprintf(where, sizeof(where), "%s", photos[photo].name);
 
@@ -2738,7 +2759,10 @@ view_date(
 	char *text,
 	size_t size)
 {
+	char day_number[24];
+	char year_number[24];
 	long seconds;
+	size_t length;
 	int year;
 	int month;
 	int day;
@@ -2748,7 +2772,26 @@ view_date(
 	seconds = (long)(when % 86400);
 	if (seconds < 0)
 		seconds += 86400;
-	(void)snprintf(text, size, "%s %d, %d  %02ld:%02ld", view_months[month - 1], day, year, seconds / 3600, seconds / 60 % 60);
+	(void)snprintf(day_number, sizeof(day_number), "%d", day);
+	(void)snprintf(year_number, sizeof(year_number), "%d", year);
+	(void)kl_tr_format(text, size, kl_trc("date", "{1} {2}, {3}"), kl_trc("day", view_months[month - 1]), day_number, year_number, (const char *)NULL);
+	length = strlen(text);
+	(void)snprintf(text + length, size - length, "  %02ld:%02ld", seconds / 3600, seconds / 60 % 60);
+}
+
+/* A month's heading over its photos, in the user's language. */
+static void
+view_month_heading(
+	int month,
+	int year,
+	char *text,
+	size_t size)
+{
+	char year_number[24];
+
+	/* The month's name and the year. */
+	(void)snprintf(year_number, sizeof(year_number), "%d", year);
+	(void)kl_tr_format(text, size, kl_trc("date", "{1} {2}"), kl_tr(view_months[month - 1]), year_number, (const char *)NULL);
 }
 
 /* Lists a photo whose picture the view wants (once a frame, as many as there is room for). */
@@ -2842,7 +2885,8 @@ view_card(
 	struct kl_rect card;
 	struct kl_rect row;
 	char label[PH_NAME_MAX + 32];
-	char heading[64];
+	char heading[PH_MESSAGE_MAX];
+	char number[24];
 	const char *button;
 	const char *placeholder;
 	size_t targets;
@@ -2874,18 +2918,19 @@ view_card(
 	targets = 1U;
 	if (view->open < 0)
 		targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
-	(void)snprintf(heading, sizeof(heading), "Add to Album");
+	(void)snprintf(heading, sizeof(heading), "%s", kl_tr("Add to Album"));
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)targets);
 	if (targets > 1U)
-		(void)snprintf(heading, sizeof(heading), "Add %lu Photos to Album", (unsigned long)targets);
-	button = "New Album";
-	placeholder = "New album name";
+		(void)kl_tr_format(heading, sizeof(heading), kl_tr("Add {1} Photos to Album"), number, (const char *)NULL);
+	button = kl_tr("New Album");
+	placeholder = kl_tr("New album name");
 	if (view->card_kind == PH_CARD_NEW) {
-		(void)snprintf(heading, sizeof(heading), "New Album");
-		button = "Create";
+		(void)snprintf(heading, sizeof(heading), "%s", kl_tr("New Album"));
+		button = kl_tr("Create");
 	} else if (view->card_kind == PH_CARD_RENAME) {
-		(void)snprintf(heading, sizeof(heading), "Rename Album");
-		button = "Rename";
-		placeholder = "Album name";
+		(void)snprintf(heading, sizeof(heading), "%s", kl_tr("Rename Album"));
+		button = kl_tr("Rename");
+		placeholder = kl_tr("Album name");
 	}
 	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, heading, strlen(heading), VIEW_TEXT_HEADING, 1, style->theme->text);
 
@@ -2935,7 +2980,7 @@ view_card(
 	row.y = card.y + card.height - 40;
 	row.width = 96;
 	row.height = 28;
-	clicked = kl_button(ui, style, VIEW_ID_CARD_CANCEL, &row, "Cancel", 0U);
+	clicked = kl_button(ui, style, VIEW_ID_CARD_CANCEL, &row, kl_tr("Cancel"), 0U);
 	if (clicked)
 		view_card_close(view, ui);
 }
@@ -3052,7 +3097,8 @@ view_add_to(
 {
 	struct ph_photo *photos;
 	struct ph_album *albums;
-	char words[PH_NAME_MAX + 64];
+	char words[PH_MESSAGE_MAX];
+	char number[24];
 	size_t count;
 	size_t album_count;
 	size_t targets;
@@ -3104,10 +3150,11 @@ view_add_to(
 
 	/* Written, and said. */
 	view->save = 1;
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)added);
 	if (targets == 1U)
-		(void)snprintf(words, sizeof(words), "Added to %s", albums[album].name);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Added to {1}"), albums[album].name, (const char *)NULL);
 	else
-		(void)snprintf(words, sizeof(words), "Added %lu photos to %s", (unsigned long)added, albums[album].name);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Added {1} photos to {2}"), number, albums[album].name, (const char *)NULL);
 	ph_view_notice(view, words, now_us);
 }
 
@@ -3123,7 +3170,8 @@ view_remove_from_album(
 {
 	struct ph_photo *photos;
 	struct ph_album *albums;
-	char words[PH_NAME_MAX + 64];
+	char words[PH_MESSAGE_MAX];
+	char number[24];
 	size_t count;
 	size_t album_count;
 	size_t targets;
@@ -3172,9 +3220,10 @@ view_remove_from_album(
 
 	/* Said. */
 	albums = ph_albums(&album_count);
-	(void)snprintf(words, sizeof(words), "Removed %lu photos from %s", (unsigned long)removed, albums[album].name);
+	(void)snprintf(number, sizeof(number), "%lu", (unsigned long)removed);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Removed {1} photos from {2}"), number, albums[album].name, (const char *)NULL);
 	if (removed == 1U)
-		(void)snprintf(words, sizeof(words), "Removed 1 photo from %s", albums[album].name);
+		(void)kl_tr_format(words, sizeof(words), kl_tr("Removed 1 photo from {1}"), albums[album].name, (const char *)NULL);
 	if (failed == 0)
 		ph_view_notice(view, words, now_us);
 }

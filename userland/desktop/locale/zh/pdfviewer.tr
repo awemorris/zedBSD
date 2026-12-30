@@ -1,0 +1,95 @@
+# PDF Viewer's texts in zh (domain pdfviewer).
+# The menus and the context menu (menu.c's tables) and the titlebar's controls (titlebar.c).
+msg	File	文件
+msg	Open...	打开...
+msg	Annotate in Notes	用笔记批注
+msg	Print	打印
+msg	Close	关闭
+msg	Quit PDF Viewer	退出PDF 查看器
+msg	Edit	编辑
+msg	Copy	复制
+msg	Select All	全选
+msg	Find...	查找...
+msg	Find Next	查找下一个
+msg	Find Previous	查找上一个
+msg	View	视图
+msg	Page Thumbnails	页面缩略图
+msg	Contents	目录
+msg	Continuous Scroll	连续滚动
+msg	Single Page	单页
+msg	Fit Width	适合宽度
+msg	Fit Page	适合页面
+msg	Zoom In	放大
+msg	Zoom Out	缩小
+msg	Reset Zoom	重置缩放
+msg	Rotate Right	向右旋转
+msg	Rotate Left	向左旋转
+msg	Go	前往
+msg	Previous Page	上一页
+msg	Next Page	下一页
+msg	First Page	第一页
+msg	Last Page	最后一页
+msg	Go to Page...	跳转到页面...
+msg	No document	无文档
+msg	Find	查找
+msg	Page {1} of {2}	第 {1} 页，共 {2} 页
+# The find field and the question before a print (bar.c), the sidebar's switch (contents.c).
+msg	Cancel	取消
+msg	Page	页面
+msg	Pages	页面
+msg	Not a page	不是页码
+msg	of {1}	共 {1} 页
+# The empty window, the notice and the password card (draw.c).
+msg	No document is open	没有打开的文档
+msg	Open a PDF with Ctrl+O, or from Files	按 Ctrl+O 或在文件中打开 PDF
+msg	Open…	打开…
+msg	Some content could not be shown	部分内容无法显示
+msg	This document is protected	此文档受保护
+msg	Enter the password to open {1}.	请输入密码以打开 {1}。
+msg	The password is not correct.	密码不正确。
+msg	Open	打开
+# Find's answers (find.c).
+msg	Not found (some text could not be read)	未找到（部分文字无法读取）
+msg	Not found	未找到
+msg	Match on page {1}	第 {1} 页匹配
+msg	Match {1} of {2}	匹配 {1} / {2}
+plural	Copied the first {1} pages	Copied the first {1} pages	已复制前 {1} 页
+plural	{1} characters could not be read	{1} characters could not be read	有 {1} 个字符无法读取
+# The window's title, the application's name and the chooser's filters (main.c).
+msg	PDF Viewer	PDF 查看器
+msg	{1} — PDF Viewer	{1} — PDF 查看器
+msg	PDF Documents	PDF 文档
+msg	All Files	所有文件
+# The messages (main.c).
+msg	The file chooser could not be shown.	无法显示文件选择器。
+msg	Notes is not installed on this system.	此系统未安装笔记。
+msg	Notes could not be started.	无法启动笔记。
+msg	This desktop cannot print.	此桌面无法打印。
+msg	No printer is set up. Add one in Settings.	未设置打印机。请在设置中添加。
+msg	The document could not be printed.	无法打印文档。
+msg	Print "{1}"?	要打印“{1}”吗？
+plural	{1} page will be sent to {2}.	{1} pages will be sent to {2}.	将向 {2} 发送 {1} 页。
+msg	Sending to the printer...	正在发送到打印机...
+msg	No printer took it. Add a printer in Settings.	没有打印机接收。请在设置中添加打印机。
+msg	Printed.	已打印。
+msg	The printing was cancelled.	打印已取消。
+msg	The printer could not print the document.	打印机无法打印该文档。
+# A document that cannot be opened, and why (view.c).
+msg	Cannot open {1}: {2}.	无法打开 {1}：{2}。
+msg	it uses PDF features this version does not read yet	它使用了此版本尚无法读取的 PDF 功能
+msg	the file is damaged or is not a PDF	文件已损坏或不是 PDF
+msg	there is no such file	没有该文件
+msg	permission denied	权限不足
+msg	not enough memory	内存不足
+msg	the file is too large	文件太大
+msg	the document has no pages	文档没有页面
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	没有该文件或目录
+msg	Permission denied	权限不足
+msg	No space left on device	设备上没有剩余空间
+msg	Read-only file system	只读文件系统
+msg	Input/output error	输入/输出错误
+msg	File exists	文件已存在
+msg	Is a directory	是一个目录
+msg	Operation not permitted	不允许的操作
+msg	Cannot allocate memory	无法分配内存

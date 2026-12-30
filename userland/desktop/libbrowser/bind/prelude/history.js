@@ -565,13 +565,24 @@
       for (i = 0; i < entries.length; i++) listAdd(list, writeEntry(entries[i]));
       return native.historyLeave(type, list, current, navState, target, initialBlank());
     }
+    function saveLink(url, name) {
+      if (native.sandboxFlags() & SANDBOX_SAVING) {
+        console.error("a download was refused: the frame is sandboxed without 'allow-downloads'");
+        return false;
+      }
+      return native.download(url, name) === true;
+    }
+    var SANDBOX_SAVING = 0x100;
     function leaveForDocument(o) {
       var old, made, started, state = null, post, formData;
       // Read as the navigation's own members: a page's Object.prototype has no part in it.
       post = OBJECT_HAS_OWN(o, 'post') ? o.post : null;
       formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : null;
       // A submission's entries with no body to post (an address that is not posted to) load nothing: they may not go as a GET in its place.
-      if ((formData && !post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
+      if (formData && !post) return false;
+      // A download link loads no document: what it names is saved, unless the sandbox of this document keeps it from saving files.
+      if (OBJECT_HAS_OWN(o, 'downloadRequest') && o.downloadRequest !== undefined && o.downloadRequest !== null)
+        return saveLink(o.url, o.downloadRequest);
       // A refresh waiting to run does not outlive a navigation that leaves the document, even one that then brings nothing.
       native.dropRefresh(refreshAccepted);
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
@@ -827,7 +838,7 @@
         return;
       }
       fireNavigate({ type: handling, url: url, navState: o.navState, sameDocument: false, sourceElement: source,
-        formData: formData, post: post, downloadRequest: o.downloadRequest, user: o.user });
+        formData: formData, post: post, downloadRequest: OBJECT_HAS_OWN(o, 'downloadRequest') ? o.downloadRequest : undefined, user: o.user });
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
     var NAVIGATION_REFUSALS = [null,
@@ -2432,7 +2443,20 @@
       native.setWindowWrapper(wrap);
       if (!('origin' in g)) OBJECT_DEFINE_PROPERTY(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
     })();
-    // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
+    // Whether a link with the download attribute to u is saved: only where the browser saves files, and only a blob: or data: URL
+    // or one of the document's own origin (a link to another origin is followed as any link).
+    var LINK_HAS_ATTRIBUTE = UNCURRY(Element.prototype.hasAttribute), LINK_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute);
+    function savable(u) {
+      var parts, own;
+      if (!native.downloads()) return false;
+      parts = parseURL(u);
+      if (!parts) return false;
+      if (parts[2] === 'blob:' || parts[2] === 'data:') return true;
+      own = SAFE_STRING(native.origin());
+      return own !== 'null' && parts[1] === own;
+    }
+    // A link a script or a user clicks (an a or area element, or SVG's a) navigates; a download link fires its navigate event and,
+    // unless that was cancelled, saves what it names.
     native.setHyperlinkFollower(function (link, user, apart) {
       var svg = link.namespaceURI === 'http://www.w3.org/2000/svg', href, target, u, download;
       href = link.getAttribute('href');
@@ -2451,7 +2475,8 @@
             { rel: OPEN_GET_ATTRIBUTE(link, 'rel'), policy: svg ? null : OPEN_GET_ATTRIBUTE(link, 'referrerpolicy'), background: true });
         return;
       }
-      download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
+      download = !svg && LINK_HAS_ATTRIBUTE(link, 'download') && !/^javascript:/i.test(u) ? LINK_GET_ATTRIBUTE(link, 'download') : null;
+      if (download !== null && !savable(u)) download = null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
         return;

@@ -38,6 +38,8 @@
 
 #include "viewer.h"
 
+#include <keiland/keiland.h>
+
 #include "userland/desktop/typed-log.h"
 
 #include <errno.h>
@@ -879,8 +881,8 @@ pv_app_message(
 	const char *message,
 	uint64_t duration)
 {
-	/* Keeps the text and when it goes. */
-	snprintf(app->message, sizeof(app->message), "%s", message);
+	/* Keeps the text, in the desktop's language, and when it goes. */
+	snprintf(app->message, sizeof(app->message), "%s", kl_tr(message));
 	app->message_until = 0;
 	if (duration != 0)
 		app->message_until = app->now + duration;
@@ -2043,7 +2045,7 @@ open_document(
 
 		/* Anything else is told in words, and logged for the tests. */
 		reason = reason_of(error);
-		snprintf(message, sizeof(message), "Cannot open %s: %s.", name, reason);
+		(void)kl_tr_format(message, sizeof(message), kl_tr("Cannot open {1}: {2}."), name, kl_tr(reason), (const char *)NULL);
 		pv_app_message(app, message, VIEW_MESSAGE_MS * 2U);
 		pv_log("OPEN failed path=%s error=%d", path, error);
 		return error;

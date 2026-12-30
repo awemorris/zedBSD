@@ -176,6 +176,17 @@ mu_view_notice(
 	(void)snprintf(noticed, sizeof(noticed), "%s", message);
 }
 
+void
+mu_view_notice_refused(
+	struct mu_view *view,
+	unsigned refused,
+	uint64_t now_us)
+{
+	(void)view;
+	(void)now_us;
+	(void)snprintf(noticed, sizeof(noticed), "%u files could not be added.", refused);
+}
+
 /* The stand-in for the view's pictures: there are none. */
 void
 mu_view_forget_pictures(

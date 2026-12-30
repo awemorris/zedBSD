@@ -1,0 +1,84 @@
+# Photos's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (main.c's tables).
+msg	File
+msg	Import Photo...
+msg	Import Folder...
+msg	Refresh
+msg	Quit Photos
+msg	Photo
+msg	Favorite
+msg	Rotate Left
+msg	Rotate Right
+msg	Add to Album...
+msg	Slideshow
+msg	Show in Files
+msg	Back to Photos
+msg	Delete...
+msg	Zoom In
+msg	Zoom Out
+msg	Fit to Window
+msg	Album
+msg	New Album...
+msg	Rename Album...
+msg	Delete Album...
+msg	Remove from Album
+# The file chooser.
+msg	Photos and Videos
+msg	All files
+# The notices (main.c and view.c).
+msg	The media library is unavailable.
+msg	A media operation is already running. Try again when it finishes.
+msg	The media import could not be started.
+msg	Importing media in the background...
+msg	The media operation could not be completed.
+msg	Media deleted from the library.
+msg	Only the first 256 files were imported.
+msg	Media imported into the library.
+msg	Select a photo to show in Files.
+msg	Files could not be opened.
+msg	The file chooser could not be shown.
+msg	Too many photos to drag.
+msg	The media changes could not be prepared.
+msg	The media changes could not be saved.
+msg	The media deletion could not be started.
+msg	Deleting media in the background...
+msg	Select media to delete.
+msg	Added to Favorites
+msg	Removed from Favorites
+msg	The album could not be deleted.
+msg	That name cannot be an album's.
+msg	The album could not be changed.
+msg	Choose an album first.
+msg	Select photos to remove from the album.
+msg	Some photos could not be removed from the album.
+# The confirmations (main.c).
+# The window (view.c).
+# The months: heading of the grid (month and year).
+msg	January
+msg	February
+msg	March
+msg	April
+msg	May
+msg	June
+msg	July
+msg	August
+msg	September
+msg	October
+msg	November
+msg	December
+# The month as part of a date.
+ctx	day	January
+ctx	day	February
+ctx	day	March
+ctx	day	April
+ctx	day	May
+ctx	day	June
+ctx	day	July
+ctx	day	August
+ctx	day	September
+ctx	day	October
+ctx	day	November
+ctx	day	December
+# Dates: {1} month name, {2} year; {1} month name, {2} day, {3} year.
+ctx	date	{1} {2}
+ctx	date	{1} {2}, {3}

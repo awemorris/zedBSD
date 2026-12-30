@@ -575,6 +575,18 @@ test_kinds(void)
 	CHECK(ce_ring_next(set.groups[0], MONDAY, ce_zone_utc(), standard, 2) == INT64_MAX);
 	set_clear(&set);
 
+	/* One months ahead is to come; one years past its last turn is not. */
+	add_event(&set, "far@t", "Far", MONDAY + 100 * 86400 + 36000, 60, NO_ALARM, "");
+	CHECK(ce_ring_next(set.groups[0], MONDAY, ce_zone_utc(), NULL, 0) == MONDAY + 100 * 86400 + 36000);
+	CHECK(ce_ring_next(set.groups[0], MONDAY + 200 * 86400, ce_zone_utc(), NULL, 0) == INT64_MAX);
+	set_clear(&set);
+
+	/* A yearly one is found again after its turn. */
+	add_event(&set, "yearly@t", "Yearly", MONDAY + 36000, 60, NO_ALARM, "RRULE:FREQ=YEARLY\r\n");
+	CHECK(ce_ring_next(set.groups[0], MONDAY + 86400, ce_zone_utc(), NULL, 0) > MONDAY + 300 * 86400);
+	CHECK(ce_ring_next(set.groups[0], MONDAY + 86400, ce_zone_utc(), NULL, 0) < MONDAY + 400 * 86400);
+	set_clear(&set);
+
 	/* A timed event with no alarm written rings at its start. */
 	add_event(&set, "bare@t", "Bare", MONDAY + 36000, 60, NO_ALARM, "");
 	CHECK(ce_ring_next(set.groups[0], MONDAY, ce_zone_utc(), NULL, 0) == MONDAY + 36000);

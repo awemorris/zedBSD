@@ -22,10 +22,15 @@
  * lock, with the request on its client's progressed list.  The client's
  * dispatch takes the list and calls each request's progress callback, which
  * takes what is waiting (net_request_take_progress).
+ *
+ * A request given away to be streamed (net_request_give) keeps no body: the
+ * raw bytes decoded are dropped, and while its client has LOADER_STREAM_WAIT
+ * bytes to take, it is held back until they are taken.
  */
 
 #include "net/net.h"
 #include "net/loader-private.h"
+#include "net/record.h"
 
 #include <zlib/zlib.h>
 
@@ -38,8 +43,9 @@
 #define LOADER_GZIP_HEADER_MAX	65536U
 
 static int loader_progress_begin(struct net_request *request, size_t body_start, struct net_http_head *head, struct wb_buffer *headers, struct wb_buffer *url, int *eligible);
-static int loader_progress_body(struct net_request *request, struct wb_buffer *fresh);
-static int loader_progress_inflate(struct loader_decode *decode, const struct wb_buffer *coded, struct wb_buffer *fresh);
+static int loader_progress_body(struct net_request *request, struct wb_buffer *fresh, int streaming);
+static int loader_progress_inflate(struct loader_decode *decode, const struct wb_buffer *coded, struct wb_buffer *fresh, int streaming);
+static void loader_stream_drop(struct net_request *request, size_t body_start);
 
 /*
  * Hands over what a request's response is so far.
@@ -64,6 +70,8 @@ loader_progress(
 	struct wb_buffer fresh;
 	int new_head;
 	int eligible;
+	int streaming;
+	int recording;
 	int error;
 
 	/* A request that asked for no progress, or whose response is left to its end. */
@@ -97,8 +105,14 @@ loader_progress(
 		new_head = 1;
 	}
 
+	/* Whether it is streamed, as it stands for these bytes. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+	streaming = request->streaming;
+	wb_mutex_unlock(&loader->lock);
+
 	/* The body that came since. */
-	error = loader_progress_body(request, &fresh);
+	error = loader_progress_body(request, &fresh, streaming);
 	if (error != 0) {
 		wb_buffer_release(&headers);
 		wb_buffer_release(&url);
@@ -115,7 +129,6 @@ loader_progress(
 	}
 
 	/* What came waits on the request for its client's thread, which is put on the client's progressed list unless it is there. */
-	loader = request->loader;
 	wb_mutex_lock(&loader->lock);
 
 	client = request->client;
@@ -138,9 +151,26 @@ loader_progress(
 			error = wb_buffer_append(&request->given_bytes, fresh.data, fresh.length);
 		if (error == 0)
 			loader_progress_queue(request, client);
+
+		/* A streamed request whose client has too much to take is held back. */
+		if (streaming && request->given_bytes.length >= LOADER_STREAM_WAIT) {
+			request->paused = 1;
+			request->held = 1;
+		}
 	}
 
 	wb_mutex_unlock(&loader->lock);
+
+	/*
+	 * A streamed request keeps none of what was decoded (but for the engine's records, which keep the bytes as they
+	 * came), and nobody waits to take its answer from the cache.
+	 */
+	if (streaming && error == 0) {
+		request->unkept = 1;
+		recording = net_record_recording();
+		if (!recording)
+			loader_stream_drop(request, body_start);
+	}
 
 	/* The network thread tells the clients of the news when it next hands requests over. */
 	loader->progress_news = 1;
@@ -269,6 +299,7 @@ net_request_take_progress(
 	struct net_progress *progress)
 {
 	struct net_loader *loader;
+	int paused;
 
 	/* What is waiting, under the lock the network thread puts it under. */
 	loader = request->loader;
@@ -299,7 +330,18 @@ net_request_take_progress(
 	progress->bytes = request->given_bytes;
 	wb_buffer_init(&request->given_bytes);
 
+	/* A request held back for what was just taken is read on. */
+	paused = request->paused;
+	if (paused) {
+		request->paused = 0;
+		loader->resume_asked = 1;
+	}
+
 	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread reads it on. */
+	if (paused)
+		loader_poke(loader);
 }
 
 /* Starts a progress with nothing in it. */
@@ -418,7 +460,8 @@ loader_progress_begin(
 static int
 loader_progress_body(
 	struct net_request *request,
-	struct wb_buffer *fresh)
+	struct wb_buffer *fresh,
+	int streaming)
 {
 	struct loader_decode *decode;
 	struct wb_buffer coded;
@@ -456,7 +499,7 @@ loader_progress_body(
 
 	/* A gzip body inflated, any other as it is. */
 	if (decode->coding == NET_HTTP_CODING_GZIP)
-		error = loader_progress_inflate(decode, &coded, fresh);
+		error = loader_progress_inflate(decode, &coded, fresh, streaming);
 	else
 		error = wb_buffer_append(fresh, coded.data, coded.length);
 	wb_buffer_release(&coded);
@@ -536,7 +579,8 @@ static int
 loader_progress_inflate(
 	struct loader_decode *decode,
 	const struct wb_buffer *coded,
-	struct wb_buffer *fresh)
+	struct wb_buffer *fresh,
+	int streaming)
 {
 	unsigned char out[LOADER_CHUNK];
 	const unsigned char *bytes;
@@ -595,9 +639,9 @@ loader_progress_inflate(
 		result = inflate(stream, Z_NO_FLUSH);
 		produced = sizeof(out) - stream->avail_out;
 
-		/* What came out, within the most a response may be. */
+		/* What came out, within the most a response may be (a streamed one has no size limit). */
 		if (produced != 0) {
-			if (decode->handed + fresh->length + produced > LOADER_MAX_RESPONSE) {
+			if (!streaming && decode->handed + fresh->length + produced > LOADER_MAX_RESPONSE) {
 				decode->off = 1;
 				break;
 			}
@@ -630,4 +674,40 @@ loader_progress_inflate(
 
 	/* Succeeded: what the bytes made is in fresh. */
 	return 0;
+}
+
+/*
+ * Drops a streamed request's raw bytes that were decoded, from where its body begins to where the decoding stands; the
+ * header lines stay, and every position into the raw bytes moves back with them.
+ */
+static void
+loader_stream_drop(
+	struct net_request *request,
+	size_t body_start)
+{
+	struct loader_decode *decode;
+	struct net_http_framing *framing;
+	size_t dropped;
+
+	/* Nothing decoded past the header lines. */
+	decode = &request->decode;
+	if (decode->at <= body_start)
+		return;
+	dropped = decode->at - body_start;
+
+	/* The bytes not decoded yet move up, with the NUL after them. */
+	memmove(request->raw.data + body_start, request->raw.data + decode->at, request->raw.length - decode->at + 1U);
+	request->raw.length -= dropped;
+	decode->at = body_start;
+
+	/* The framing's walk of chunks, or where a body of a known length ends (a stream of HTTP/2 has none). */
+	framing = &request->framing;
+	if (framing->walked && framing->chunked)
+		framing->position -= dropped;
+	if (framing->walked && !framing->chunked && !framing->until_close)
+		framing->body_end -= dropped;
+
+	/* A stream of HTTP/2 holds that much less of its link's. */
+	if (request->link != NULL)
+		request->link->held -= dropped;
 }

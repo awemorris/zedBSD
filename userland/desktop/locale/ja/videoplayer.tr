@@ -1,0 +1,46 @@
+# Video Player's texts in ja (domain videoplayer).
+# The menu (main.c's table).
+msg	File	ファイル
+msg	Open...	開く...
+msg	Close	閉じる
+msg	Quit Video Player	ビデオプレーヤーを終了
+msg	Playback	再生
+msg	Play or Pause	再生／一時停止
+msg	Stop	停止
+msg	Back 10 Seconds	10 秒戻る
+msg	Forward 10 Seconds	10 秒進む
+msg	View	表示
+msg	Full Screen	フルスクリーン
+# The file chooser.
+msg	Videos	ビデオ
+msg	All Files	すべてのファイル
+msg	Open Video	ビデオを開く
+# The window.
+msg	Video Player	ビデオプレーヤー
+msg	{1} — Video Player	{1} — ビデオプレーヤー
+msg	Play	再生
+msg	Pause	一時停止
+msg	Open…	開く…
+msg	Open a video with Ctrl+O, or from Files	Ctrl+O か「ファイル」からビデオを開いてください
+msg	Playback stopped because the media could not be decoded.	メディアをデコードできないため、再生を停止しました。
+# The notices for a file that cannot be played.
+msg	Playing video needs FFmpeg's libavcodec, which is not installed.	ビデオの再生には FFmpeg の libavcodec が必要ですが、インストールされていません。
+msg	This version of libavcodec is not supported.	このバージョンの libavcodec には対応していません。
+msg	Video decoding is unavailable on this system.	このシステムではビデオのデコードを利用できません。
+msg	This media format is not supported.	このメディアの形式には対応していません。
+msg	The video decoder is busy. Try again after closing another video.	ビデオのデコーダーが使用中です。別のビデオを閉じてからもう一度お試しください。
+msg	The video's format is not supported.	このビデオの形式には対応していません。
+msg	This file is not a video Video Player can play.	このファイルはビデオプレーヤーで再生できるビデオではありません。
+msg	The file is no longer there.	ファイルがなくなっています。
+msg	You do not have permission to open this file.	このファイルを開く権限がありません。
+msg	The file could not be opened: {1}.	ファイルを開けませんでした: {1}。
+# The system's reasons (strerror), said after a failure.
+msg	No such file or directory	そのようなファイルやディレクトリはありません
+msg	Permission denied	許可がありません
+msg	No space left on device	デバイスの空き容量がありません
+msg	Read-only file system	読み取り専用のファイルシステムです
+msg	Input/output error	入出力エラーです
+msg	File exists	ファイルが既に存在します
+msg	Is a directory	ディレクトリです
+msg	Operation not permitted	この操作は許可されていません
+msg	Cannot allocate memory	メモリを確保できません

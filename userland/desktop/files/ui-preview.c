@@ -353,7 +353,7 @@ preview_place(
 	}
 
 	/* What the pane is for. */
-	preview_centered(app, canvas, area, baseline + 56, "Select an item to preview it.", PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_FAINT);
+	preview_centered(app, canvas, area, baseline + 56, kl_tr("Select an item to preview it."), PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_FAINT);
 }
 
 /* Draws the sum of several selected items: their icons fanned out, how many and how large. */
@@ -394,7 +394,7 @@ preview_many(
 	/* How large, when files (not only folders) are among them. */
 	if (bytes != 0U) {
 		fm_dir_size_text(bytes, size, sizeof(size));
-		snprintf(text, sizeof(text), "%s in all", size);
+		(void)kl_tr_format(text, sizeof(text), kl_tr("{1} in all"), size, (const char *)NULL);
 		preview_centered(app, canvas, area, baseline + 22, text, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 	}
 }
@@ -414,7 +414,7 @@ preview_one(
 	char modified[64];
 	char where[FM_PATH_MAX];
 	char size[64];
-	char detail[160];
+	char detail[512];
 	int away;
 	int baseline;
 	int y;
@@ -438,7 +438,7 @@ preview_one(
 	if (away != 0) {
 		baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
 		preview_size_text(app, entry, size, sizeof(size));
-		snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", entry->mime->kind, size);
+		snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", kl_tr(entry->mime->kind), size);
 		preview_centered(app, canvas, area, baseline + 20, detail, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 		y = baseline + 36;
 		kl_canvas_round(canvas, (float)box.x, (float)y, (float)box.width, 1.0f, 0.0f, FM_COLOR_SEPARATOR);
@@ -457,20 +457,20 @@ preview_one(
 
 	/* The name, in up to two lines, and the kind under it. */
 	baseline = preview_name(app, canvas, entry->name, box.x, box.width, box.y + box.height + 24);
-	preview_centered(app, canvas, area, baseline + 20, app->peek.mime->kind, PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
+	preview_centered(app, canvas, area, baseline + 20, kl_tr(app->peek.mime->kind), PREVIEW_TEXT_INFO, 0, FM_COLOR_TEXT_SECONDARY);
 
 	/* A rule, and the information's header. */
 	y = baseline + 36;
 	kl_canvas_round(canvas, (float)box.x, (float)y, (float)box.width, 1.0f, 0.0f, FM_COLOR_SEPARATOR);
 	y += 22;
-	(void)kl_text_draw(app->text, canvas, box.x, y, "Information", 11, PREVIEW_TEXT_HEADER, 1, FM_COLOR_TEXT_FAINT);
+	(void)kl_text_draw(app->text, canvas, box.x, y, kl_tr("Information"), strlen(kl_tr("Information")), PREVIEW_TEXT_HEADER, 1, FM_COLOR_TEXT_FAINT);
 	y += 8;
 
 	/* The kind, the size (a folder's item count), when it changed, where it is. */
 	preview_size_text(app, entry, size, sizeof(size));
 	fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
 	preview_where(app, entry->path, where, sizeof(where));
-	y = preview_row(app, canvas, area, y, "Kind", app->peek.mime->kind);
+	y = preview_row(app, canvas, area, y, "Kind", kl_tr(app->peek.mime->kind));
 	y = preview_row(app, canvas, area, y, "Size", size);
 	y = preview_row(app, canvas, area, y, "Modified", modified);
 	y = preview_row(app, canvas, area, y, "Where", where);
@@ -619,7 +619,8 @@ preview_row(
 	int left;
 	int right;
 
-	/* The label, quiet, at the left. */
+	/* The label in the display language, quiet, at the left. */
+	label = kl_tr(label);
 	left = area->x + PREVIEW_PADDING;
 	right = area->x + area->width - PREVIEW_PADDING;
 	baseline = kl_text_center(PREVIEW_TEXT_INFO, y, PREVIEW_ROW);
@@ -799,14 +800,14 @@ look_header(
 {
 	struct kl_rect close;
 	char size[64];
-	char detail[160];
+	char detail[512];
 
 	/* The name. */
 	(void)kl_text_draw_fit(app->text, canvas, card->x + 22, card->y + 27, entry->name, 15U, 1, card->width - 90, FM_COLOR_TEXT);
 
 	/* The kind and the size under it. */
 	preview_size_text(app, entry, size, sizeof(size));
-	snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", app->peek.mime->kind, size);
+	snprintf(detail, sizeof(detail), "%s \xc2\xb7 %s", kl_tr(app->peek.mime->kind), size);
 	(void)kl_text_draw_fit(app->text, canvas, card->x + 22, card->y + 45, detail, 12U, 0, card->width - 90, FM_COLOR_TEXT_SECONDARY);
 
 	/* The close button at the right, lit under the pointer. */
@@ -946,7 +947,7 @@ look_other(
 
 	/* When it was modified, under the icon. */
 	fm_time_text(entry->modified, app->wall, modified, sizeof(modified));
-	snprintf(text, sizeof(text), "Modified %s", modified);
+	(void)kl_tr_format(text, sizeof(text), kl_tr("Modified {1}"), modified, (const char *)NULL);
 	width = kl_text_width(app->text, text, strlen(text), 12U, 0);
 	(void)kl_text_draw(app->text, canvas, card.x + (card.width - width) / 2, card.y + card.height - 24, text, strlen(text), 12U, 0, FM_COLOR_TEXT_SECONDARY);
 }

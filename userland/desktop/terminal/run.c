@@ -1050,6 +1050,12 @@ run_loop(
 		terminal_menu_refresh(&run_window, &state);
 		run_tabs_show(options);
 
+		/* The user's language changed: drawn again, the search bar and the question before closing in the new words. */
+		if (run_window.language_changed) {
+			run_window.language_changed = 0;
+			run_screen->changed = 1;
+		}
+
 		/* The input method's text being composed changed: drawn again at the cursor. */
 		if (run_window.preedit_changed) {
 			run_window.preedit_changed = 0;
@@ -2709,8 +2715,8 @@ run_tabs_show(
 		return;
 	terminal_tabs_show(&run_window, views, run_tab_count, run_tabs[run_active].id);
 
-	/* The window's title: the active tab's, or the application's name; only a change is sent. */
-	title = options->title;
+	/* The window's title: the active tab's, or the application's name in the user's language; only a change is sent. */
+	title = kl_tr(options->title);
 	if (run_tabs[run_active].screen->title[0] != '\0')
 		title = run_tabs[run_active].screen->title;
 	same = strcmp(title, run_window_title);

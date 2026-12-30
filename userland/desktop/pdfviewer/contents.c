@@ -516,6 +516,7 @@ contents_draw_switch(
 	struct kl_canvas *kl)
 {
 	static const char *const names[2] = { "Pages", "Contents" };
+	const char *name;
 	int half;
 	int chosen;
 	int width;
@@ -536,8 +537,9 @@ contents_draw_switch(
 
 	/* The two names, centred in their halves. */
 	for (at = 0; at < 2; at++) {
-		width = pv_draw_text_width(app, names[at], CONTENTS_PIXELS);
+		name = kl_tr(names[at]);
+		width = pv_draw_text_width(app, name, CONTENTS_PIXELS);
 		x = at * half + (half - width) / 2;
-		pv_draw_text(app, kl, x, 23, names[at], CONTENTS_PIXELS, CONTENTS_TEXT);
+		pv_draw_text(app, kl, x, 23, name, CONTENTS_PIXELS, CONTENTS_TEXT);
 	}
 }
