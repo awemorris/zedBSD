@@ -48,6 +48,10 @@
 #define CHECK_CONVERT_INT_DOUBLE 3U
 #define CHECK_CONVERT_UINT	4U
 
+/* A web page's texel offsets: gl_MinProgramTexelOffset to gl_MaxProgramTexelOffset. */
+#define CHECK_MIN_TEXEL_OFFSET	(-8)
+#define CHECK_MAX_TEXEL_OFFSET	7
+
 /* The most signatures of one built-in that fit a call with conversions. */
 #define CHECK_MAX_CANDIDATES	16U
 
@@ -4457,10 +4461,16 @@ check_builtin_found(
 			return glsl_type_error();
 	}
 
-	/* textureOffset's and textureLodOffset's offset is a constant (ConstOffset) in every version. */
+	/* The offset of a lookup other than a gather is a constant (ConstOffset) in every version. */
 	if (special == GLSL_SPECIAL_TEXTURE_OFFSET ||
 	    special == GLSL_SPECIAL_TEXTURE_OFFSET_BIAS ||
-	    special == GLSL_SPECIAL_TEXTURE_LOD_OFFSET) {
+	    special == GLSL_SPECIAL_TEXTURE_LOD_OFFSET ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_OFFSET ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET ||
+	    special == GLSL_SPECIAL_TEXTURE_GRAD_OFFSET ||
+	    special == GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET ||
+	    special == GLSL_SPECIAL_TEXEL_FETCH_OFFSET) {
 		status = check_texture_offset(shader, node, builtin);
 		if (status != 0)
 			return glsl_type_error();
@@ -4471,9 +4481,10 @@ check_builtin_found(
 }
 
 /*
- * Checks the offset of textureOffset and textureLodOffset (the argument
- * of the signature's code j or k): a constant expression, which the
- * lookup takes as its ConstOffset.  Returns 0, or -1 after an error.
+ * Checks the offset of a lookup (the argument after the coordinate with
+ * the signature's code j or k): a constant expression, which the lookup
+ * takes as its ConstOffset, and in a web page within the offsets every
+ * device has.  Returns 0, or -1 after an error.
  */
 static int
 check_texture_offset(
@@ -4483,6 +4494,8 @@ check_texture_offset(
 {
 	struct glsl_node *argument;
 	unsigned index;
+	unsigned component;
+	int32_t offset;
 	char code;
 
 	/* Each argument by its code. */
@@ -4491,10 +4504,27 @@ check_texture_offset(
 		code = builtin->signature[index + 1U];
 		index++;
 
-		/* The offset. */
-		if ((code == 'j' || code == 'k') && argument->constant == NULL) {
+		/* The sampler and the coordinate (texelFetchOffset's is an integer vector too) are not the offset. */
+		if (index <= 2U || (code != 'j' && code != 'k'))
+			continue;
+
+		/* The offset is a constant. */
+		if (argument->constant == NULL) {
 			glsl_error(shader, argument->line, "%s's offset must be a constant expression", builtin->name);
 			return -1;
+		}
+
+		/* Only a web page's offset is held to a range. */
+		if (shader->webgl == 0U)
+			continue;
+
+		/* Each component of a web page's offset is one every device has. */
+		for (component = 0U; component < argument->constant->count; component++) {
+			offset = argument->constant->values[component].i;
+			if (offset < CHECK_MIN_TEXEL_OFFSET || offset > CHECK_MAX_TEXEL_OFFSET) {
+				glsl_error(shader, argument->line, "%s's offset is outside -8 to 7", builtin->name);
+				return -1;
+			}
 		}
 	}
 
