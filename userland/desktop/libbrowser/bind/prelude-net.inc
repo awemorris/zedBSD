@@ -79,6 +79,12 @@ static const char prelude_net_source_0[] =
 	"  var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);\n"
 	"  var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),\n"
 	"      EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);\n"
+	"  // Dispatches an event the browser fires (it is trusted) of a type; one a page's own constructor made instead, or a target or\n"
+	"  // event of another kind, goes as a script's.\n"
+	"  function fireOwn(target, ev, type) {\n"
+	"    try { return native.fire(target, ev, type); } catch (e) { }\n"
+	"    return EVENT_TARGET_DISPATCH(target, ev);\n"
+	"  }\n"
 	"  // The built-ins a request is checked with, taken before any script of the page runs.  String's replace and split look\n"
 	"  // RegExp's members up as the page has them even when taken here, so the checks go through a string by its indexes.\n"
 	"  var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, SAFE_DOM_EXCEPTION = g.DOMException, REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);\n"
@@ -222,7 +228,8 @@ static const char prelude_net_source_0[] =
 	"        if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);\n"
 	"        return utf8Decode(b);\n"
 	"      }\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_1[] =
 	"    def(g, 'TextDecoder', TextDecoder);\n"
 	"  }\n"
 	"\n"
@@ -233,8 +240,7 @@ static const char prelude_net_source_0[] =
 	"    return lower(name);\n"
 	"  }\n"
 	"  function normValue(value) {\n"
-	"    value = trimHTTP(SAFE_STRING(value));\n";
-static const char prelude_net_source_1[] =
+	"    value = trimHTTP(SAFE_STRING(value));\n"
 	"    if (REGEXP_TEST(/[\\0\\r\\n]/, value)) throw new SAFE_TYPE_ERROR(\"Failed to execute on 'Headers': Invalid value\");\n"
 	"    return value;\n"
 	"  }\n"
@@ -522,12 +528,12 @@ static const char prelude_net_source_1[] =
 	"  WEAK_SET_ADD = UNCURRY(WeakSet.prototype.add);\n"
 	"  var FORM_ELEMENTS = getterOf(g.HTMLFormElement, 'elements'), COLLECTION_LENGTH = getterOf(g.HTMLCollection, 'length');\n"
 	"  var NAMESPACE_URI = getterOf(g.Element, 'namespaceURI'), LOCAL_NAME = getterOf(g.Element, 'localName');\n"
-	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n"
+	"  var GET_ATTRIBUTE = methodOf(g.Element, 'getAttribute'), HAS_ATTRIBUTE = methodOf(g.Element, 'hasAttribute');\n";
+static const char prelude_net_source_2[] =
 	"  var ELEMENT_MATCHES = methodOf(g.Element, 'matches');\n"
 	"  var PARENT_ELEMENT = getterOf(g.Node, 'parentElement'), COMPARE_POSITION = methodOf(g.Node, 'compareDocumentPosition');\n"
 	"  var NODE_TYPE = getterOf(g.Node, 'nodeType');\n"
-	"  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');\n";
-static const char prelude_net_source_2[] =
+	"  var INPUT_VALUE = getterOf(g.HTMLInputElement, 'value'), INPUT_CHECKED = getterOf(g.HTMLInputElement, 'checked');\n"
 	"  var INPUT_FORM = getterOf(g.HTMLInputElement, 'form'), BUTTON_FORM = getterOf(g.HTMLButtonElement, 'form');\n"
 	"  var TEXTAREA_VALUE = getterOf(g.HTMLTextAreaElement, 'value'), BUTTON_VALUE = getterOf(g.HTMLButtonElement, 'value');\n"
 	"  var SELECT_OPTIONS = getterOf(g.HTMLSelectElement, 'options');\n"
@@ -793,11 +799,11 @@ static const char prelude_net_source_2[] =
 	"  function extractBody(body) {\n"
 	"    var boundary;\n"
 	"    if (body === undefined || body === null) return { src: null, type: null };\n"
-	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n"
+	"    if (typeof body === 'string') return { src: body, type: 'text/plain;charset=UTF-8' };\n";
+static const char prelude_net_source_3[] =
 	"    if (g.URLSearchParams && body instanceof g.URLSearchParams) return { src: body.toString(), type: 'application/x-www-form-urlencoded;charset=UTF-8' };\n"
 	"    if (body instanceof FormData) {\n"
-	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n";
-static const char prelude_net_source_3[] =
+	"      boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);\n"
 	"      return { src: multipart(body, boundary, utf8Encode), type: 'multipart/form-data; boundary=' + boundary };\n"
 	"    }\n"
 	"    if (body instanceof Blob) return { src: body._bytes, type: body.type || null };\n"
@@ -1083,10 +1089,10 @@ static const char prelude_net_source_3[] =
 	"      givenSignal = init.signal;\n"
 	"      method = givenMethod !== undefined ? givenMethod : (src ? SAFE_STRING(src._method) : 'GET');\n"
 	"      if (METHODS[STRING_UPPER(method)]) method = STRING_UPPER(method);\n"
-	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
-	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
-	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n";
+	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n";
 static const char prelude_net_source_4[] =
+	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, method)) throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
+	"      if (givenMode !== undefined && (!oneOf(MODES, givenMode) || givenMode === 'navigate'))\n"
 	"        throw new SAFE_TYPE_ERROR(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + givenMode + \"'.\");\n"
 	"      if (givenMode !== undefined) {\n"
 	"        mode = givenMode;\n"
@@ -1331,15 +1337,15 @@ static const char prelude_net_source_4[] =
 	"        if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }\n"
 	"        if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);\n"
 	"        resolve(response);\n"
-	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {\n"
+	"      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, request._integrity !== '' ? undefined : function (kind, a, b, c, d) {\n";
+static const char prelude_net_source_5[] =
 	"        if (finished) return;\n"
 	"        // The head: the response is out, its body still coming.\n"
 	"        if (kind === 0) {\n"
 	"          if (headed || d === 2 || d === 3) return;\n"
 	"          headed = true;\n"
 	"          response = makeResponse(a, b, c, d);\n"
-	"          if (hasBody(a)) {\n";
-static const char prelude_net_source_5[] =
+	"          if (hasBody(a)) {\n"
 	"            live = newLive(function () {\n"
 	"              if (finished) return;\n"
 	"              finished = true;\n"
@@ -1674,15 +1680,15 @@ static const char prelude_net_source_5[] =
 	"      if (s.state === CLOSED) return;\n"
 	"      setClosed(s);\n"
 	"      stop(s);\n"
-	"    } }.close);\n"
+	"    } }.close);\n";
+static const char prelude_net_source_6[] =
 	"    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: EventSource, writable: true, configurable: true });\n"
 	"    OBJECT_DEFINE_PROPERTY(EventSource, 'prototype', { __proto__: null, value: proto, writable: false });\n"
 	"    Object.setPrototypeOf(EventSource, SAFE_EVENT_TARGET);\n"
 	"    tag(EventSource, 'EventSource');\n"
 	"    def(g, 'EventSource', EventSource);\n"
 	"  })();\n"
-	"\n";
-static const char prelude_net_source_6[] =
+	"\n"
 	"  // ---- WebSocket (the WebSockets standard): a connection the host carries (bind/websocket.c); native.socketOpen starts\n"
 	"  // it and calls back its news.  Each news is a task of the network's own, so microtasks run between two of them.  An open\n"
 	"  // socket keeps its page from being kept for the history (counted with the EventSource objects).\n"
@@ -1941,12 +1947,12 @@ static const char prelude_net_source_6[] =
 	"    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :\n"
 	"      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });\n"
-	"    EVENT_TARGET_DISPATCH(target, ev);\n"
+	"    fireOwn(target, ev, type);\n"
 	"  }\n"
 	"  // An event of the upload object of an XMLHttpRequest: the events of its start and end tell the body's length even when it\n"
 	"  // is 0 (total), and those of a failure (no total) tell of nothing.\n"
 	"  function fireUpload(xhr, type, loaded, total) {\n"
-	"    EVENT_TARGET_DISPATCH(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }));\n"
+	"    fireOwn(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }), type);\n"
 	"  }\n"
 	"  // The length of a request's body as it is sent: a string goes as UTF-8 (an unpaired surrogate as U+FFFD).\n"
 	"  function sentLength(src) {\n"
@@ -1976,14 +1982,14 @@ static const char prelude_net_source_6[] =
 	"    constructor() {\n"
 	"      super();\n"
 	"      hidden(this, '_state', 0); hidden(this, '_result', null); hidden(this, '_error', null); hidden(this, '_run', 0);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_7[] =
 	"    get readyState() { return this._state; }\n"
 	"    get result() { return this._result; }\n"
 	"    get error() { return this._error; }\n"
 	"    _read(blob, kind, label) {\n"
 	"      var self = this, run;\n"
-	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n";
-static const char prelude_net_source_7[] =
+	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n"
 	"      if (this._state === 1) throw new DOMException(\"Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.\", 'InvalidStateError');\n"
 	"      this._state = 1; this._result = null; this._error = null;\n"
 	"      run = ++this._run;\n"
@@ -2084,6 +2090,8 @@ static const char prelude_net_source_7[] =
 	"    get responseType() { return this._responseType; }\n"
 	"    set responseType(v) {\n"
 	"      if (this._state >= 3) throw new DOMException(\"Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.\", 'InvalidStateError');\n"
+	"      if (this._state !== 0 && !this._async && native.scopeBase() === null)\n"
+	"        throw new DOMException(\"Failed to set the 'responseType' property on 'XMLHttpRequest': a synchronous request made from a document has no response type of its own.\", 'InvalidAccessError');\n"
 	"      var type = String(v);\n"
 	"      // A worker makes no documents, so it keeps the type it had.\n"
 	"      if (type === 'document' && native.scopeBase() !== null) return;\n"
@@ -2173,6 +2181,8 @@ static const char prelude_net_source_7[] =
 	"      if (!REGEXP_TEST(/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/, m)) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'open' on 'XMLHttpRequest': '\" + m + \"' is not a valid HTTP method.\", 'SyntaxError');\n"
 	"      if (REGEXP_TEST(/^(connect|trace|track)$/i, m)) throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'open' on 'XMLHttpRequest': '\" + m + \"' HTTP method is unsupported.\", 'SecurityError');\n"
 	"      if (METHODS[STRING_UPPER(m)]) m = STRING_UPPER(m);\n"
+	"      if (async !== undefined && !async && this._responseType !== '' && native.scopeBase() === null)\n"
+	"        throw new SAFE_DOM_EXCEPTION(\"Failed to execute 'open' on 'XMLHttpRequest': a synchronous request made from a document cannot have a response type set.\", 'InvalidAccessError');\n"
 	"      this._abortQuiet();\n"
 	"      this._method = m;\n"
 	"      this._url = absoluteURL(SAFE_STRING(url), apiBase());\n"
@@ -2274,7 +2284,8 @@ static const char prelude_net_source_7[] =
 	"      this._responseHeaders = parseHeaderLines(lines);\n"
 	"      this._responseUrl = finalUrl;\n"
 	"      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))\n"
-	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n"
+	"        this._responseHeaders.set('content-type', dataUrlType(this._url));\n";
+static const char prelude_net_source_8[] =
 	"      length = this._responseHeaders.get('content-length');\n"
 	"      coding = this._responseHeaders.get('content-encoding');\n"
 	"      this._contentLength = length !== null && coding === null && /^\\s*\\d+\\s*$/.test(length) ? Number(length) : 0;\n"
@@ -2292,8 +2303,7 @@ static const char prelude_net_source_7[] =
 	"      this._lastBeat = -Infinity;\n"
 	"      setState(this, 2);\n"
 	"    }\n"
-	"    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n";
-static const char prelude_net_source_8[] =
+	"    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n"
 	"    // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state\n"
 	"    // staying LOADING after the first (sites read responseText in it as the body comes).\n"
 	"    _onChunk(id, bytes) {\n"

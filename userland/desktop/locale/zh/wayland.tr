@@ -745,3 +745,6 @@ msg	No sound output	无音频输出
 msg	Sound Settings...	声音设置...
 # userland/desktop/wayland/volume.c:1668
 msg	Output	输出
+# userland/desktop/wayland/notify-system.c
+msg	{1} is not responding	{1} 没有响应
+msg	Click here to force it to quit. Unsaved work in it is lost.	点击此处可强制退出。未保存的内容将会丢失。

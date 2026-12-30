@@ -4034,21 +4034,11 @@ page_fonts_family_same(
 	const void *left,
 	const void *right)
 {
-	const struct vm_string *one;
-	const struct vm_string *other;
-	size_t index;
+	int same;
 
-	if (left == right)
-		return 1;
-	one = left;
-	other = right;
-	if (one->length != other->length)
-		return 0;
-	for (index = 0; index < one->length; index++) {
-		if (fonts_fold(vm_string_at(one, index)) != fonts_fold(vm_string_at(other, index)))
-			return 0;
-	}
-	return 1;
+	/* The comparison the style rules use too. */
+	same = css_family_same(left, right);
+	return same;
 }
 
 /* Tells whether a family (an atom) is the one a font's text names, ignoring ASCII case. */

@@ -148,6 +148,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-text.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-tiles.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-view.c \
 	userland/desktop/pdfhelper/protocol.c \
@@ -410,6 +411,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/kern.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
 	$(LIBBROWSER_DIR)/text/layers.c \
+	$(LIBBROWSER_DIR)/text/palette.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/arabic.c \
@@ -442,6 +444,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/motion.c \
 	$(LIBBROWSER_DIR)/layout/position.c \
 	$(LIBBROWSER_DIR)/layout/scroll.c \
+	$(LIBBROWSER_DIR)/layout/scroll-anchor.c \
 	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \

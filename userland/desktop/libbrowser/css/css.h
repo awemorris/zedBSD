@@ -2618,6 +2618,8 @@ struct css_style {
 	int family_count;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
+	/* The palette number (text/palette.h) of each family's colour glyphs, as font-palette and the rules decide (0: normal). */
+	uint16_t font_palettes[CSS_FAMILIES_MAX];
 	/* The language of the text (css_language): the nearest declaration of the element or its ancestors. */
 	int language;
 
@@ -2869,6 +2871,12 @@ typedef int (*css_url_resolver)(void *context, const struct vm_string *url, stru
 typedef int (*css_element_url_resolver)(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
 
 /*
+ * The same against a base URL (an atom): the URLs a var() value ends with
+ * belong to where the declaration that used var() was written.
+ */
+typedef int (*css_base_url_resolver)(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+
+/*
  * Finds a query container's content box size in pixels: the
  * page answers from its last layout; 0 when the container was not laid
  * out there, which the engine counts (css_engine_container_missed).
@@ -3010,6 +3018,8 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 #define CSS_SHEET_WIDE_LINK		0x80U
 /* Told with those by css_engine_sheets_end: a sheet that differs has a style rule. */
 #define CSS_SHEET_HAS_RULES		0x100U
+/* Told too: a sheet of the document that differs has an @font-palette-values rule. */
+#define CSS_SHEET_HAS_PALETTES		0x200U
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -3032,7 +3042,8 @@ size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
 /* Where an @import's at-keyword is in the text the sheet was parsed from. */
 size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
-int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
+/* Resolves the URLs the sheet names; base (an atom, or NULL) is kept by the declarations whose values are known only per element. */
+int css_sheet_resolve_urls(struct css_sheet *sheet, struct vm_string *base, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
@@ -3313,6 +3324,8 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
+/* Sets how the URLs a var() value ends with are made absolute by the base of the declaration that used var(). */
+void css_engine_set_base_url_resolver(struct css_engine *engine, css_base_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 /* The node of a tree a style remembers (animation_tree), when it is among the trees whose rules reach the element; NULL otherwise. */
 struct dom_node *css_element_tree(struct dom_element *element, const void *tree);
@@ -4068,6 +4081,9 @@ int css_engine_query_all(struct css_engine *engine, struct dom_node *root, const
 
 /* The keyword a font-family name is of a generic family (serif, sans-serif, monospace, cursive, fantasy, system-ui; in small letters), in any ASCII case, or NULL. */
 const char *css_family_generic(const struct vm_string *family);
+
+/* Tells whether two names name one font family, ignoring ASCII case. */
+int css_family_same(const struct vm_string *left, const struct vm_string *right);
 
 /* The generic family (css_generic_family) whose face the system draws a family name with, or -1 when it has none for the name. */
 int css_family_face(const uint16_t *units, size_t length);

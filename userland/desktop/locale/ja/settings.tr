@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	無線の機器をペアリングして接続します。
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	ほかのネットワークに安全に接続します。
 # userland/desktop/locale/settings.keys:13
 msg	Network	ネットワーク
 # userland/desktop/locale/settings.keys:14
@@ -1772,7 +1770,6 @@ msg	Not known	不明
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	「{1}」に一致する項目はありません。
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	今後のバージョンで対応予定
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	解析するホームフォルダがありません。
 # userland/desktop/settings/storage.c:61
@@ -1821,7 +1818,6 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
-msg	This page is coming in a later version of {1}.	このページは {1} の今後のバージョンで使えるようになります。
 msg	{1} d {2} h {3} min	{1} 日 {2} 時間 {3} 分
 msg	{1} h {2} min	{1} 時間 {2} 分
 msg	{1} min	{1} 分

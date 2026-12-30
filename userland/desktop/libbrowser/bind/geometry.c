@@ -1792,6 +1792,10 @@ geometry_reveal(
 		if (!pinned)
 			geometry_reveal_document(window, &box, block_align, inline_align);
 
+		/* A target fixed to its iframe's viewport leaves the documents around the iframe where they are. */
+		if (pinned && caret == NULL && part == NULL)
+			return;
+
 		/* An iframe's document: the iframe that shows it, in its own document, takes the target on (unless it stays). */
 		if (stay)
 			return;

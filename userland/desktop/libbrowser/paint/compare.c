@@ -121,6 +121,8 @@ paint_items_differ(
 	/* The rounded corners. */
 	if (first->rounded != second->rounded)
 		return "rounded";
+	if (first->ring != second->ring)
+		return "ring";
 	for (corner = 0; corner < 4; corner++) {
 		if (first->radius[corner][0] != second->radius[corner][0])
 			return "radius";
@@ -240,6 +242,8 @@ compare_font(
 		return "font.slant";
 	else if (first->font.ink != second->font.ink)
 		return "font.ink";
+	else if (first->font.palette != second->font.palette)
+		return "font.palette";
 	else if (first->font.font_adjust_metric != second->font.font_adjust_metric || first->font.font_adjust != second->font.font_adjust)
 		return "font.adjust";
 	else if (first->font.japanese != second->font.japanese)

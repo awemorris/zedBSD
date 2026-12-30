@@ -280,9 +280,9 @@ layout_sticky_apply(
 		(void)sticky_edge(&box->style->offset[CSS_LEFT], port_width, &box->used_inset[CSS_LEFT]);
 		box->used_inset_known = 1;
 
-		/* Where the border box would be without the move, and the room its containing block's content box less its margins gives. */
-		natural_x = box->x - box->sticky_dx;
-		natural_y = box->y - box->sticky_dy;
+		/* Where the border box would be without the move or its own translation (which is added to where it sticks), and the room its containing block's content box less its margins gives. */
+		natural_x = box->x - box->sticky_dx - box->transform_dx;
+		natural_y = box->y - box->sticky_dy - box->transform_dy;
 		left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
 		right = left + block->width;
 		top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];

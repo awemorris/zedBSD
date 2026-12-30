@@ -222,7 +222,8 @@ key_radius(
 	if (!item->rounded)
 		return hash;
 
-	/* The horizontal and vertical radius of each corner. */
+	/* A ring's width, and the horizontal and vertical radius of each corner. */
+	hash = key_word(hash, (uint32_t)item->ring);
 	for (corner = 0; corner < 4; corner++) {
 		hash = key_word(hash, (uint32_t)item->radius[corner][0]);
 		hash = key_word(hash, (uint32_t)item->radius[corner][1]);
@@ -284,6 +285,7 @@ key_item(
 		hash = key_word(hash, (uint32_t)item->font.bold);
 		hash = key_word(hash, (uint32_t)item->font.slant);
 		hash = key_word(hash, item->font.ink);
+		hash = key_word(hash, (uint32_t)item->font.palette);
 		hash = key_word(hash, (uint32_t)item->font.font_adjust_metric);
 		hash = key_float(hash, item->font.font_adjust);
 		hash = key_word(hash, (uint32_t)item->font.japanese);

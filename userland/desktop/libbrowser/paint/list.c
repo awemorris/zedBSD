@@ -54,6 +54,7 @@
 #include "canvas/canvas-log.h"
 #include "svg/svg-filter-program.h"
 #include "vector/vec-raster.h"
+#include "paint/instance.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/artwork/compose.h"
 #include "userland/desktop/portable.h"
@@ -674,6 +675,8 @@ static int list_clip_shape(const struct layout_box *box, int clip, struct list_s
 static int list_inset_shape(const struct list_shape *shape, const layout_unit inset[4], struct list_shape *inner);
 static void list_round_fill(struct list_walk *walk, const struct list_shape *shape, uint32_t color);
 static void list_round_ring(struct list_walk *walk, const struct list_shape *outer, const layout_unit widths[4], const uint32_t colors[4]);
+static int list_ring_even(const layout_unit widths[4], const uint32_t colors[4]);
+static void list_round_item(struct list_walk *walk, const struct list_shape *shape, uint32_t color, layout_unit ring);
 static void list_round_fill_around(struct list_walk *walk, const struct list_shape *shape, uint32_t color, const struct list_shape *hole);
 static void list_rect_around(struct list_walk *walk, const struct list_area *area, uint32_t color, const struct list_shape *hole);
 static void list_rect_beside(struct list_walk *walk, const struct list_area *area, layout_unit top, layout_unit bottom, layout_unit cut_left, layout_unit cut_right, uint32_t color);
@@ -1822,6 +1825,8 @@ paint_dump(
 				for (corner = 0; corner < 4; corner++)
 					wb_buffer_printf(out, " %.2f/%.2f", (double)layout_to_px(item->radius[corner][0]),
 					    (double)layout_to_px(item->radius[corner][1]));
+				if (item->ring != 0)
+					wb_buffer_printf(out, " ring %.2f", (double)layout_to_px(item->ring));
 			}
 			if (item->shadow != NULL) {
 				wb_buffer_printf(out, " shadow %.2f %.2f %.2f %.2f deviation %.2f radius",
@@ -2471,6 +2476,36 @@ paint_clip_corner_cover(
 	if (!(share > 0.0f))
 		return 0.0f;
 	return share > 1.0f ? 1.0f : share;
+}
+
+/*
+ * Gives the whole pixels of a rounded rectangle's ring as a shape of a width
+ * and height (on whole pixels) draws it: at least one, and 0 when the item is
+ * no ring or the ring leaves no hole.
+ */
+float
+paint_ring_pixels(
+	const struct paint_item *item,
+	float width,
+	float height)
+{
+	float ring;
+
+	/* A rectangle without a ring covers the whole. */
+	if (!item->rounded || item->ring <= 0)
+		return 0.0f;
+
+	/* The width in whole pixels (a scale may leave it in between). */
+	ring = floorf(layout_to_px(item->ring) + 0.5f);
+	if (ring < 1.0f)
+		ring = 1.0f;
+
+	/* A ring as wide as half the shape leaves no hole. */
+	if (width <= 2.0f * ring || height <= 2.0f * ring)
+		return 0.0f;
+
+	/* Succeeded: the ring's width. */
+	return ring;
 }
 
 /*
@@ -7507,6 +7542,7 @@ list_push_text(
 	int run_face;
 	int run_bold;
 	int run_slant;
+	int run_palette;
 	int error;
 
 	/* A font without a composite is one item, as it is. */
@@ -7524,22 +7560,25 @@ list_push_text(
 	run_face = -1;
 	run_bold = 0;
 	run_slant = 0;
+	run_palette = 0;
 	for (index = 0; index <= item->glyph_count; index++) {
 		/* The face this glyph is drawn from (past the last glyph, none: it ends the run). */
 		glyph.face = -1;
 		glyph.bold = 0;
 		glyph.slant = 0;
+		glyph.palette = 0;
 		if (index < item->glyph_count) {
 			error = text_glyph(walk->text, &item->font, item->glyphs[index].code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 		}
-		if (index > start && (glyph.face != run_face || glyph.bold != run_bold || glyph.slant != run_slant)) {
+		if (index > start && (glyph.face != run_face || glyph.bold != run_bold || glyph.slant != run_slant || glyph.palette != run_palette)) {
 			/* The run before it is complete. */
 			run = *item;
 			run.font.face = run_face;
 			run.font.bold = run_bold;
 			run.font.slant = run_slant;
+			run.font.palette = run_palette;
 			run.font.composite = 0;
 			list_text_ink(walk, &run, run_face);
 			run.reach = list_larger_size(walk, &run.font, run_face);
@@ -7553,6 +7592,7 @@ list_push_text(
 		run_face = glyph.face;
 		run_bold = glyph.bold;
 		run_slant = glyph.slant;
+		run_palette = glyph.palette;
 	}
 	return 0;
 }
@@ -9695,6 +9735,7 @@ list_glyph_ink(
 		run.face = glyph.face;
 		run.bold = glyph.bold;
 		run.slant = glyph.slant;
+		run.palette = glyph.palette;
 		run.composite = 0;
 	}
 	error = text_glyph(text, &run, code_point, 1, &glyph);
@@ -17315,6 +17356,9 @@ list_scale(
 				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
 				item->radius[corner][1] = (layout_unit)((float)item->radius[corner][1] * scale_y);
 			}
+
+			/* A ring is one width all around: the two scales' mean stands for both. */
+			item->ring = (layout_unit)((float)item->ring * (fabsf(scale_x) + fabsf(scale_y)) * 0.5f);
 		}
 	}
 }
@@ -17488,6 +17532,18 @@ list_round_fill(
 	const struct list_shape *shape,
 	uint32_t color)
 {
+	/* The whole of the shape. */
+	list_round_item(walk, shape, color, 0);
+}
+
+/* Adds a filled rectangle of a shape with its corners, covering only a ring of a width in from its edge when the width is not 0. */
+static void
+list_round_item(
+	struct list_walk *walk,
+	const struct list_shape *shape,
+	uint32_t color,
+	layout_unit ring)
+{
 	struct paint_item item;
 	int corner;
 
@@ -17502,6 +17558,7 @@ list_round_fill(
 	item.height = shape->height;
 	item.color = color;
 	item.rounded = 1;
+	item.ring = ring;
 	for (corner = 0; corner < 4; corner++) {
 		item.radius[corner][0] = shape->radius[corner][0];
 		item.radius[corner][1] = shape->radius[corner][1];
@@ -17837,10 +17894,26 @@ list_round_ring(
 	layout_unit next;
 	layout_unit middle;
 	layout_unit bottom;
+	layout_unit ring;
+	int even;
 
 	/* No width draws nothing. */
 	if (widths[CSS_TOP] <= 0 && widths[CSS_RIGHT] <= 0 && widths[CSS_BOTTOM] <= 0 && widths[CSS_LEFT] <= 0)
 		return;
+
+	/*
+	 * A ring of one width of whole pixels and one color is one item, which
+	 * the renderers cover by its curves' shares; a shape as small as the
+	 * ring leaves no hole and is filled.
+	 */
+	even = list_ring_even(widths, colors);
+	if (even) {
+		ring = widths[CSS_TOP];
+		if (outer->width <= 2 * ring || outer->height <= 2 * ring)
+			ring = 0;
+		list_round_item(walk, outer, colors[CSS_TOP], ring);
+		return;
+	}
 	list_inset_shape(outer, widths, &inner);
 
 	/* Each row of the outer shape: at pixel rows, and at the inner shape's top and bottom. */
@@ -17876,6 +17949,28 @@ list_round_ring(
 		list_rect(walk, inner_right, row, outer_right - inner_right, next - row, colors[CSS_RIGHT]);
 		row = next;
 	}
+}
+
+/* Whether a ring is of one width of whole pixels and one color, and narrow enough for the renderers' one item. */
+static int
+list_ring_even(
+	const layout_unit widths[4],
+	const uint32_t colors[4])
+{
+	int side;
+
+	/* A width of whole pixels, which the GPU renderer can carry. */
+	if (widths[CSS_TOP] <= 0 || widths[CSS_TOP] % LAYOUT_UNIT != 0 || widths[CSS_TOP] / LAYOUT_UNIT > (layout_unit)GPU_RING_MOST)
+		return 0;
+
+	/* Every side alike. */
+	for (side = 0; side < 4; side++) {
+		if (widths[side] != widths[CSS_TOP] || colors[side] != colors[CSS_TOP])
+			return 0;
+	}
+
+	/* Succeeded: one item draws it. */
+	return 1;
 }
 
 /*

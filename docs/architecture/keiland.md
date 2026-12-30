@@ -1335,6 +1335,13 @@ The viewer asks the links of the pages on the screen and keeps those of up to
 `http` or `https` URL (the frame's only, for a viewer in a frame) with no
 referrer; other schemes and a mouse moved from where it was pressed do nothing.
 
+Text is selected by the viewer in its own characters, not in the page's
+`Selection` (`pdf/pdf-text.c`): a press and drag, double and triple clicks,
+Shift, a finger's long press and Control with A; the characters of a page are
+asked of the reader only when a selection reaches it. A copy puts plain text,
+a newline between lines and pages, on the clipboard once its pages are read,
+and is given up past 4 MiB with a note.
+
 A reader is started only for a document that shows. The browser keeps the
 document's bytes in its own memory and sends them down a pipe each time a
 reader starts. The pixels come back in a shared file of two slots, and the

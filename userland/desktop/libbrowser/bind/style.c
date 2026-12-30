@@ -10117,6 +10117,7 @@ style_set_property(
 	struct wb_units units;
 	vm_value old_value;
 	unsigned registered;
+	char message[128];
 	int important;
 	int status;
 
@@ -10128,6 +10129,10 @@ style_set_property(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute 'setProperty' on 'CSSStyleDeclaration': 2 arguments required, but only %u present.", count);
+		return vm_throw_type_error(realm, message);
+	}
 	roots[0] = NULL;
 	roots[1] = NULL;
 	roots[2] = NULL;
