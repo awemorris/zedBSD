@@ -881,6 +881,27 @@ Host tests: `tests/calendarsync-write-json-host-test.sh`,
 `tests/calendarsync-change-host-test.sh`,
 `tests/calendarsync-turn-host-test.sh`.
 
+## Copies
+
+`core/copy.[ch]` makes a copy of one's own out of an account's event or series:
+it has a new UID, `X-KEILAND-COPIED-FROM` names the event it came from, the
+link is its `URL`, and no line names another person, so that putting it into an
+account later sends nobody anything.
+
+| Source | Copy |
+| --- | --- |
+| The service's own iCalendar is at hand | The differences written over it, its other lines kept; `METHOD`, `ATTENDEE`, `ORGANIZER`, `REQUEST-STATUS`, `CONFERENCE`, `X-GOOGLE-CONFERENCE` and `X-MICROSOFT-*` taken out. When it cannot be used, a file of its own (`MORE`). |
+| A known zone, a date, no zone | As it is. |
+| A zone nobody knows, with the moment | Written in UTC. |
+| A series of an unknown zone, or spread or partly read with a rule that cannot be read | The turns held: the start, added dates and changed turns (`SPAN`). |
+| A spread series whose rule and zone are read | The rule, the changed and removed turns. |
+| Neither a moment nor a zone | Refused. |
+
+What is left out is told: `SPAN`, `CUT` (notes), `PEOPLE`, `MORE`
+(attachments and the like).  A copy is read back and compared before it is
+given; `ce_copy_write` writes it beside the name, reads it back and renames it,
+never over a file.  Host test: `tests/calendar-copy-host-test.sh`.
+
 ## Languages
 
 Every text on the screen and in notifications comes from the `calendar`
