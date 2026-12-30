@@ -58,6 +58,7 @@ static void block_rises(struct layout_box *box, layout_unit top);
 static layout_unit block_outer_height(const struct layout_box *box);
 static void block_reset_static(const struct layout_box *box, struct layout_box *child, layout_unit y);
 static void block_reset_inline_static(struct layout_box *box);
+static void block_measured(const struct layout_tree *tree, struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 static int block_has_descendant_line(const struct layout_box *box, int depth);
 static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
@@ -271,9 +272,9 @@ layout_block_beside(
 	box->sized = 0;
 	box->hollow = 0;
 
-	/* A measuring layout invalidates any previous layout record. */
+	/* A measuring layout invalidates the layout records of the box and of those it is in. */
 	if (tree->measuring != 0)
-		box->reuse_recorded = 0;
+		block_measured(tree, box);
 
 	/* A box of another writing mode than the system it is laid out in has coordinates of its own. */
 	wanted = layout_logical_wanted(tree, box);
@@ -806,6 +807,31 @@ layout_block_beside(
 
 	/* Succeeded: the box has its size. */
 	return 0;
+}
+
+/*
+ * Ends the layout records of a box that is laid out for a measurement, and of the boxes it is in: a box measured by its
+ * children (position_composed_width) is not laid out itself, and its content is not what its record is of any more.
+ * One above that is being laid out records its own again.
+ */
+static void
+block_measured(
+	const struct layout_tree *tree,
+	struct layout_box *box)
+{
+	const struct layout_box *root;
+
+	/* What is above a task's box is not the task's to write: its container is being laid out. */
+	root = NULL;
+	if (tree->task != NULL)
+		root = tree->task->root;
+	for (; box != NULL; box = box->parent) {
+		box->reuse_recorded = 0;
+
+		/* A box out of the flow is laid out again after what holds it. */
+		if (box->out_of_flow || box == root)
+			break;
+	}
 }
 
 /* Finds a fieldset's rendered legend: its first legend child in the flow, wherever it is among its children (NULL for none). */

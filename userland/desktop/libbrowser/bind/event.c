@@ -66,7 +66,7 @@ static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
 #endif
 static void event_window_mark(struct bind_window *window, int activates, int touches);
 static void event_window_press(struct bind_window *window, int button);
-static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int *canceled);
+static int event_dispatch_run(struct vm_cover cover, struct bind_window *window, vm_value target, vm_value event_value, int counted, int *canceled);
 static int event_target_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *event_popover_invoker(const struct bind_event *event, vm_value target);
 static int event_popover_activate(struct dom_element *invoker);
@@ -818,12 +818,14 @@ bind_dispatch_covered(
 	void *unit;
 	double client_x;
 	double client_y;
+	int counted;
 	int status;
 
 	/* performance.eventCounts counts what the browser fires. */
 	event = bind_event_of(event_value);
+	counted = -1;
 	if (event != NULL && event->trusted)
-		bind_performance_count_event(window, event->type);
+		counted = bind_performance_count_event(window, event->type);
 
 	/* The button a click activates, chosen before the listeners run and kept through them, and where the click is. */
 	heap = window->realm->heap;
@@ -840,7 +842,7 @@ bind_dispatch_covered(
 
 	/* The dispatch is a unit of work of its own, unless it runs inside one. */
 	unit = bind_unit_begin(window, 0);
-	status = event_dispatch_run(cover, window, target, event_value, canceled);
+	status = event_dispatch_run(cover, window, target, event_value, counted, canceled);
 	if (status == 0 && invoker != NULL && !*canceled && invoker->tag == DOM_TAG_INPUT && dom_input_type(invoker) == DOM_INPUT_IMAGE)
 		status = event_image_clicked(invoker, client_x, client_y);
 	if (status == 0 && invoker != NULL && !*canceled)
@@ -877,9 +879,11 @@ event_dispatch_run(
 	struct bind_window *window,
 	vm_value target,
 	vm_value event_value,
+	int counted,
 	int *canceled)
 {
 	struct bind_event *event;
+	double processing_start;
 	vm_value path;
 	vm_value targets;
 	vm_value relateds;
@@ -978,6 +982,11 @@ event_dispatch_run(
 		vm_heap_barrier(window->realm->heap, &event->cell, vm_object_of(path));
 	}
 
+	/* Event Timing: when the listeners of a counted event start to run. */
+	processing_start = 0.0;
+	if (status == 0 && counted >= 0)
+		processing_start = bind_window_current_time(window);
+
 	/* The capture phase, from the top down; the target and a host are at their target. */
 	index = 0;
 	if (status == 0 && !empty)
@@ -1039,6 +1048,10 @@ event_dispatch_run(
 			event->related = VM_VALUE_NULL;
 		}
 	}
+
+	/* A counted event waits for the next rendering update to become an entry. */
+	if (status == 0 && counted >= 0)
+		bind_performance_event_dispatched(window, counted, event, processing_start);
 
 	/* Every path/event root is removed after dispatch state is reset, including failures. */
 	for (root_index = 0; root_index < 6U; root_index++)
@@ -1571,7 +1584,7 @@ bind_event_skip(
 		return 0;
 
 	/* It counts as fired. */
-	bind_performance_count_event(window, name);
+	(void)bind_performance_count_event(window, name);
 	return 1;
 }
 

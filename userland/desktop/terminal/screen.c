@@ -608,6 +608,7 @@ screen_escape(
 	unsigned char byte)
 {
 	int index;
+	int wide;
 
 	/* Most escapes are one byte long and return to text. */
 	screen->parser_state = SCREEN_TEXT;
@@ -648,8 +649,10 @@ screen_escape(
 		screen_reverse_index(screen);
 		break;
 	case 'c':
-		/* A full reset: default colours, an empty grid, the cursor home. */
+		/* A full reset: default colours, an empty grid, the cursor home.  The width of Ambiguous characters is the user's setting, not the program's, and stays. */
+		wide = screen->ambiguous_wide;
 		terminal_screen_init(screen, screen->columns, screen->rows);
+		screen->ambiguous_wide = wide;
 		break;
 	case '=':
 		/* DECKPAM: the keypad sends its application sequences. */
