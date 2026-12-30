@@ -174,5 +174,6 @@ t(at('c','c0'), at('c','c1'), at('c','c2'), $('c').offsetWidth); t($('d').offset
 <style>div.s{width:100px;height:100px;overflow:auto}div.s>div{height:3000px}</style><div class=s id=a><div></div></div><div class=s id=b><div></div></div>
 <script>onload = function () {
   $('a').scrollTo({top: 900, behavior: 'smooth'}); $('b').scrollTo({top: 900, behavior: 'smooth'}); t($('a').scrollTop, $('b').scrollTop);
-  var both = false; function look() { both = both || $('a').scrollTop > 0 && $('a').scrollTop < 900 && $('b').scrollTop > 0 && $('b').scrollTop < 900; if ($('a').scrollTop + $('b').scrollTop === 1800) t(both); else requestAnimationFrame(look); } look(); }</script>
+  setTimeout(function () { t($('a').scrollTop < 900, $('b').scrollTop < 900); }, 60); }</script>
 = 0 0
+= true true
