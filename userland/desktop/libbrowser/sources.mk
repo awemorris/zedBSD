@@ -422,6 +422,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/arabic-table.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
+	$(LIBBROWSER_DIR)/text/segment.c \
+	$(LIBBROWSER_DIR)/text/segment-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
