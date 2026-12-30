@@ -17,6 +17,9 @@
  *
  * A field of the wrong type is taken as missing, except an id and a time,
  * without which there is no event to keep.
+ *
+ * The master of a series also lists the days of the turns removed from it,
+ * which follow its rule as one EXDATE line.
  */
 
 #include "userland/desktop/calendarsync/graph-event.h"
@@ -116,6 +119,8 @@ static int graph_notes(struct mj_value *json, struct ce_event *event);
 static int graph_texts(struct mj_value *json, struct ce_event *event);
 static void graph_extras(struct mj_value *json, struct ce_event *event);
 static int graph_rules(struct mj_value *json, struct ce_item *item);
+static int graph_cancelled(struct mj_value *json, struct ce_item *item);
+static int graph_name_order(const void *left, const void *right);
 static int graph_hex(const char *text, uint32_t *color);
 static void graph_color(struct mj_value *json, struct ce_calendar *calendar);
 
@@ -253,6 +258,58 @@ cg_event_read(
 	*item = made;
 
 	/* Succeeded: the caller owns the item. */
+	return 0;
+}
+
+/*
+ * The name of the turn an entry of a master's removed ones,
+ * "OID.<id>.<YYYY-MM-DD>", takes away, on the clock of the series that starts
+ * at start.
+ *
+ * The service does not say which zone's date it is.  EINVAL for an entry of
+ * another shape.
+ */
+int
+cg_cancelled_name(
+	const struct mj_value *entry,
+	const struct ce_when *start,
+	char name[CE_NAME_ROOM])
+{
+	struct ce_time clock;
+	const char *dot;
+	char date[CE_NAME_ROOM];
+	size_t length;
+	int all_day;
+	int error;
+
+	/* The date after the last dot: ten characters, two of them dashes. */
+	if (entry->type != MJ_STRING || entry->text == NULL)
+		return EINVAL;
+	dot = strrchr(entry->text, '.');
+	if (dot == NULL)
+		return EINVAL;
+	length = strlen(dot + 1);
+	if (length != 10U || dot[5] != '-' || dot[8] != '-')
+		return EINVAL;
+	memcpy(date, dot + 1, 4U);
+	memcpy(date + 4, dot + 6, 2U);
+	memcpy(date + 6, dot + 9, 2U);
+	date[8] = '\0';
+	error = ce_name_read(date, &clock, &all_day);
+	if (error != 0 || all_day == 0)
+		return EINVAL;
+
+	/* Its turn starts at the time the series does. */
+	if (start->all_day == 0) {
+		clock.hour = start->clock.hour;
+		clock.minute = start->clock.minute;
+		clock.second = start->clock.second;
+	}
+	error = ce_name_of(&clock, start->all_day, name);
+	if (error != 0)
+		return EINVAL;
+
+	/* Succeeded: the name is written. */
 	return 0;
 }
 
@@ -1431,8 +1488,127 @@ graph_rules(
 		return ENOMEM;
 	item->rule_count = 1U;
 
+	/* The turns the master says were removed follow the rule. */
+	error = graph_cancelled(json, item);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the series has its rule. */
 	return 0;
+}
+
+/*
+ * Adds the line of the turns the master says were removed, after its rule; a
+ * master that names none adds none.
+ */
+static int
+graph_cancelled(
+	struct mj_value *json,
+	struct ce_item *item)
+{
+	struct mj_value *list;
+	struct mj_value *entry;
+	char (*names)[CE_NAME_ROOM];
+	char **rules;
+	const char *head;
+	char *line;
+	size_t count;
+	size_t kept;
+	size_t first;
+	size_t used;
+	size_t length;
+	size_t at;
+	int order;
+	int error;
+
+	/* A master that tells none has no line. */
+	list = ol_json_array(json, "cancelledOccurrences");
+	if (list == NULL || list->child == NULL)
+		return 0;
+	count = 0U;
+	for (entry = list->child; entry != NULL; entry = entry->next)
+		count++;
+	names = calloc(count, sizeof(*names));
+	if (names == NULL)
+		return ENOMEM;
+
+	/* Each entry as the name of its turn; one of another shape says nothing. */
+	count = 0U;
+	for (entry = list->child; entry != NULL; entry = entry->next) {
+		error = cg_cancelled_name(entry, &item->event->start, names[count]);
+		if (error == 0)
+			count++;
+	}
+
+	/* In the order of time, each once. */
+	qsort(names, count, sizeof(*names), graph_name_order);
+	kept = 0U;
+	for (at = 0U; at < count; at++) {
+		if (kept != 0U) {
+			order = strcmp(names[kept - 1U], names[at]);
+			if (order == 0)
+				continue;
+		}
+		memmove(names[kept], names[at], sizeof(*names));
+		kept++;
+	}
+	if (kept == 0U) {
+		free(names);
+		return 0;
+	}
+
+	/* The newest ones, when there are more than a series keeps. */
+	first = 0U;
+	if (kept > CE_DATE_MAX)
+		first = kept - CE_DATE_MAX;
+
+	/* The line: its head, and the names with commas between. */
+	head = "EXDATE:";
+	if (item->event->start.all_day != 0)
+		head = "EXDATE;VALUE=DATE:";
+	used = strlen(head);
+	line = malloc(used + (kept - first) * CE_NAME_ROOM + 1U);
+	if (line == NULL) {
+		free(names);
+		return ENOMEM;
+	}
+	memcpy(line, head, used);
+	for (at = first; at < kept; at++) {
+		if (at != first)
+			line[used++] = ',';
+		length = strlen(names[at]);
+		memcpy(line + used, names[at], length);
+		used += length;
+	}
+	line[used] = '\0';
+	free(names);
+
+	/* The item owns the line. */
+	rules = realloc(item->rules, (item->rule_count + 1U) * sizeof(*rules));
+	if (rules == NULL) {
+		free(line);
+		return ENOMEM;
+	}
+	item->rules = rules;
+	rules[item->rule_count] = line;
+	item->rule_count++;
+
+	/* Succeeded: the series has its removed turns. */
+	return 0;
+}
+
+/* Orders two names of turns, which is the order of their times. */
+static int
+graph_name_order(
+	const void *left,
+	const void *right)
+{
+	int order;
+
+	order = strcmp(left, right);
+
+	/* Succeeded: the earlier first. */
+	return order;
 }
 
 /* Reads six hexadecimal digits, with "#" or without. */

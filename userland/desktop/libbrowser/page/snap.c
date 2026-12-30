@@ -231,7 +231,8 @@ page_snap_release(
 
 /*
  * Takes a key's scroll of a scroller that snaps (a distance of the layout's pixels; way: LAYOUT_SNAP_AHEAD for an arrow
- * or a page, LAYOUT_SNAP_END for Home and End, which go past every position): it goes smoothly to the position.
+ * or a page, which stops at the last position it reaches so that no content is skipped, LAYOUT_SNAP_END for Home and
+ * End, which go past every position): it goes smoothly to the position.
  * Returns whether the key was taken.
  */
 int
@@ -275,7 +276,7 @@ page_snap_key(
 	query.from_x = state.x;
 	query.from_y = state.y;
 	query.axes = 3U;
-	query.way = way;
+	query.way = way == LAYOUT_SNAP_AHEAD ? LAYOUT_SNAP_PAGE : way;
 	snap_of_box(box, &port);
 	found = layout_snap_find(&port, &query, &answer);
 	if (!found)

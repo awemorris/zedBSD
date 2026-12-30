@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -5897,6 +5898,31 @@ software_video(
 	software_rect(bitmap, &black, scroll_y, clip);
 }
 
+/*
+ * Tells what a renderer does about a glyph its text system cannot make: 0 to leave it out and draw the rest, said once on
+ * standard error, or ENOMEM, which ends the drawing (it may be drawn when there is memory again).
+ */
+int
+paint_glyph_failed(
+	const struct paint_item *item,
+	uint32_t code_point,
+	int error)
+{
+	static int told;
+	int before;
+
+	/* No memory: the drawing fails as a whole. */
+	if (error == ENOMEM)
+		return error;
+
+	/* Any other failure is of this glyph alone; renderers of several threads may meet one. */
+	before = portable_atomic_exchange(&told, 1, PORTABLE_RELAXED);
+	if (!before)
+		fprintf(stderr, "browser: a glyph cannot be drawn and is left out: 0x%lx of face %d at %u pixels (error %d)\n",
+		    (unsigned long)code_point, item->font.face, item->font.pixels, error);
+	return 0;
+}
+
 /* Draws a run of glyphs, each bitmap placed at its pen position rounded to a pixel. */
 static int
 software_text(
@@ -5968,8 +5994,12 @@ software_text(
 	/* Each glyph's box first; the coverage bitmap is drawn only for a glyph that reaches the clip. */
 	for (index = 0; index < item->glyph_count; index++) {
 		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
-		if (error != 0)
-			return error;
+		if (error != 0) {
+			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
+			if (error != 0)
+				return error;
+			continue;
+		}
 
 		/* A glyph without ink (a space) draws nothing. */
 		if (glyph.width <= 0 || glyph.height <= 0)
@@ -6009,8 +6039,12 @@ software_text(
 
 		/* The glyph reaches the clip: its coverage bitmap. */
 		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 1, &glyph);
-		if (error != 0)
-			return error;
+		if (error != 0) {
+			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
+			if (error != 0)
+				return error;
+			continue;
+		}
 		if (glyph.bitmap == NULL)
 			continue;
 

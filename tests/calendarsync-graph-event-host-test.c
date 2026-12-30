@@ -84,6 +84,10 @@ static void test_remove_member(struct mj_value *object, struct mj_value *member)
 static void test_nulls(void);
 static void test_color(const char *fields, int has_color, unsigned color);
 static void test_calendar(void);
+static struct ce_item *test_master(const char *fields, const char *removed);
+static void test_line(const char *fields, const char *removed, const char *line);
+static void test_removed_days(void);
+static void test_removed_many(void);
 
 /* The meeting of the description: ten in Tokyo, run by the account. */
 static const char test_meeting_json[] =
@@ -111,6 +115,8 @@ main(void)
 	test_types();
 	test_nulls();
 	test_calendar();
+	test_removed_days();
+	test_removed_many();
 
 	/* Tells how the run went. */
 	if (failures != 0) {
@@ -1139,4 +1145,184 @@ test_calendar(
 	CHECK(calendar.id == NULL);
 	mj_free(value);
 	free(long_json);
+}
+
+/* Reads the master of a series, daily unless its fields say; removed: the text of its removed turns, or NULL. */
+static struct ce_item *
+test_master(
+	const char *fields,
+	const char *removed)
+{
+	const char *rule;
+	const char *member;
+	struct ce_item *item;
+	char *json;
+	size_t room;
+
+	rule = ",\"recurrence\":{\"pattern\":{\"type\":\"daily\",\"interval\":1},\"range\":{\"type\":\"noEnd\"}}";
+	if (strstr(fields, "\"recurrence\"") != NULL)
+		rule = "";
+	member = ",\"cancelledOccurrences\":";
+	if (removed == NULL) {
+		member = "";
+		removed = "";
+	}
+	room = strlen(fields) + strlen(rule) + strlen(member) + strlen(removed) + 64U;
+	json = malloc(room);
+	CHECK(json != NULL);
+	if (json == NULL)
+		exit(2);
+	(void)snprintf(json, room, "{\"id\":\"M\",\"type\":\"seriesMaster\",%s%s%s%s}", fields, rule, member, removed);
+	item = test_item(json, NULL);
+	free(json);
+
+	/* Succeeded: the master. */
+	return item;
+}
+
+/* The line of removed days a master gives, after its rule; NULL: none. */
+static void
+test_line(
+	const char *fields,
+	const char *removed,
+	const char *line)
+{
+	struct ce_item *item;
+	struct ce_item *read;
+	int same;
+
+	item = test_master(fields, removed);
+	read = test_again(item);
+	if (line == NULL) {
+		CHECK(read->rule_count == 1);
+	} else {
+		CHECK(read->rule_count == 2);
+		if (read->rule_count == 2) {
+			same = test_text_same(read->rules[1], line);
+			CHECK(same);
+			if (same == 0)
+				printf("  got %s\n", read->rules[1]);
+		}
+	}
+	ce_item_free(item);
+	ce_item_free(read);
+}
+
+/* Ten in Tokyo, eight in Tokyo, nine in New York, and a series of days. */
+#define TEST_TEN "\"originalStartTimeZone\":\"Tokyo Standard Time\"," \
+	"\"start\":{\"dateTime\":\"2027-01-12T01:00:00\",\"timeZone\":\"UTC\"},\"end\":{\"dateTime\":\"2027-01-12T02:00:00\",\"timeZone\":\"UTC\"}"
+#define TEST_EIGHT "\"originalStartTimeZone\":\"Tokyo Standard Time\"," \
+	"\"start\":{\"dateTime\":\"2027-01-04T23:00:00\",\"timeZone\":\"UTC\"},\"end\":{\"dateTime\":\"2027-01-05T00:00:00\",\"timeZone\":\"UTC\"}"
+#define TEST_NEW_YORK "\"originalStartTimeZone\":\"Eastern Standard Time\"," \
+	"\"start\":{\"dateTime\":\"2027-03-07T14:00:00\",\"timeZone\":\"UTC\"},\"end\":{\"dateTime\":\"2027-03-07T15:00:00\",\"timeZone\":\"UTC\"}"
+#define TEST_DAYS "\"isAllDay\":true," \
+	"\"start\":{\"dateTime\":\"2027-01-12T00:00:00\",\"timeZone\":\"UTC\"},\"end\":{\"dateTime\":\"2027-01-13T00:00:00\",\"timeZone\":\"UTC\"}"
+
+/* The turns the master says were removed, as one line of the series. */
+static void
+test_removed_days(
+	void)
+{
+	struct ce_item *item;
+
+	/* On the clock of the series, in the order of time, each once. */
+	test_line(TEST_TEN, "[\"OID.M.2027-02-09\",\"OID.M.2027-01-26\",\"OID.M.2027-02-09\"]",
+		  "EXDATE:20270126T100000,20270209T100000");
+	test_line(TEST_EIGHT, "[\"OID.M.2027-02-09\"]", "EXDATE:20270209T080000");
+	test_line(TEST_NEW_YORK, "[\"OID.M.2027-03-07\",\"OID.M.2027-03-21\"]", "EXDATE:20270307T090000,20270321T090000");
+	test_line(TEST_DAYS, "[\"OID.M.2027-01-19\"]", "EXDATE;VALUE=DATE:20270119");
+
+	/* Entries of another shape say nothing; an id may hold dots. */
+	test_line(TEST_TEN, "[\"OID.M.2027-2-9\",\"nothing\",7,null,\"OID.M.2027-01-19T10\",\"OID.M.2027/02/09\",\"2027-02-09\",\"OID.M.2027-13-02\",\"OID.M.x.2027-02-02\"]",
+		  "EXDATE:20270202T100000");
+	test_line(TEST_TEN, "[\"OID.M.\",\"OID.M.20270209\"]", NULL);
+
+	/* None told, none. */
+	test_line(TEST_TEN, NULL, NULL);
+	test_line(TEST_TEN, "[]", NULL);
+	test_line(TEST_TEN, "null", NULL);
+	test_line(TEST_TEN, "\"OID.M.2027-02-09\"", NULL);
+
+	/* A rule that cannot be told has no lines at all. */
+	item = test_master(TEST_TEN ",\"recurrence\":{\"pattern\":{\"type\":\"lunar\",\"interval\":1},\"range\":{\"type\":\"noEnd\"}}",
+			   "[\"OID.M.2027-02-09\"]");
+	CHECK(item->partly == 1);
+	CHECK(item->rule_count == 0);
+	ce_item_free(item);
+}
+
+/* More removed days than a series keeps: the newest stay. */
+static void
+test_removed_many(
+	void)
+{
+	const struct ce_item *items[1];
+	struct ce_item *item;
+	struct ce_item *read;
+	struct ce_group *group;
+	const char *line;
+	char name[CE_NAME_ROOM];
+	char *list;
+	size_t used;
+	size_t names;
+	size_t length;
+	size_t at;
+	int64_t first;
+	int year;
+	int month;
+	int day;
+	int order;
+	int error;
+
+	/* 6,000 days from 1 January 2027, the last told first. */
+	first = ce_days(2027, 1, 1);
+	list = malloc(6000U * 24U + 3U);
+	CHECK(list != NULL);
+	if (list == NULL)
+		exit(2);
+	list[0] = '[';
+	used = 1U;
+	for (at = 0U; at < 6000U; at++) {
+		ce_days_date(first + 5999 - (int64_t)at, &year, &month, &day);
+		used += (size_t)snprintf(list + used, 24U, "%s\"OID.M.%04d-%02d-%02d\"", at == 0U ? "" : ",", year, month, day);
+	}
+	list[used++] = ']';
+	list[used] = '\0';
+	item = test_master(TEST_TEN, list);
+	free(list);
+	read = test_again(item);
+	CHECK(read->rule_count == 2);
+	if (read->rule_count == 2) {
+		/* The oldest of those kept is the 1,001st day. */
+		line = read->rules[1];
+		ce_days_date(first + 1000, &year, &month, &day);
+		(void)snprintf(name, sizeof(name), "%04d%02d%02dT100000", year, month, day);
+		order = strncmp(line, "EXDATE:", 7U);
+		CHECK(order == 0);
+		order = strncmp(line + 7, name, strlen(name));
+		CHECK(order == 0);
+		ce_days_date(first + 5999, &year, &month, &day);
+		(void)snprintf(name, sizeof(name), "%04d%02d%02dT100000", year, month, day);
+		length = strlen(line);
+		order = strcmp(line + length - strlen(name), name);
+		CHECK(order == 0);
+		names = 1U;
+		for (at = 0U; at < length; at++) {
+			if (line[at] == ',')
+				names++;
+		}
+		CHECK(names == 5000U);
+	}
+
+	/* The group of it removes them all. */
+	items[0] = read;
+	group = NULL;
+	error = ce_items_group(items, 1U, &group);
+	CHECK(error == 0);
+	if (error == 0) {
+		CHECK(group->gone_count == 5000U);
+		ce_group_free(group);
+	}
+	ce_item_free(item);
+	ce_item_free(read);
 }

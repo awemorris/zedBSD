@@ -1236,11 +1236,11 @@ cl_mount_restored(
 	char fresh[64],
 	char name[256])
 {
-	static const char restored[] = "\xe5\xbe\xa9\xe5\x85\x83";
 	struct cl_mount *mount;
 	struct tm local;
 	char uuid[37];
-	char what[64];
+	char word[32];
+	char what[128];
 	time_t when;
 	int error;
 
@@ -1256,7 +1256,8 @@ cl_mount_restored(
 	memset(&local, 0, sizeof(local));
 	if (localtime_r(&when, &local) == NULL)
 		(void)gmtime_r(&when, &local);
-	(void)snprintf(what, sizeof(what), "%s %04d-%02d-%02d %02d.%02d", restored,
+	cl_account_word(mount->account, CL_WORD_RESTORED, word, sizeof(word));
+	(void)snprintf(what, sizeof(what), "%s %04d-%02d-%02d %02d.%02d", word,
 	    local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
 
 	(void)snprintf(fresh, 64U, "new-%s", uuid);

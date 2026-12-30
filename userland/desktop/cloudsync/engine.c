@@ -124,6 +124,7 @@ static int engine_remove_replaced(struct cl_account *account, const char *object
 static int engine_remove_target(struct cl_account *account, const struct cl_edit *from);
 static void engine_uuid(const char *uuid, uint64_t touched, char out[37]);
 static size_t engine_utf8_prefix_len(const char *text, size_t max_bytes);
+static size_t engine_conflict_tail(const struct cl_account *account, const char *stem, size_t length);
 static int engine_tree_has_name_locked(const struct cl_account *account, const char *parent, const char *name);
 static int engine_choose_conflict_name(struct cl_account *account, struct cl_line *line, const char *logical_parent, const char *eff_parent, int parent_is_real, const char *orig_name, int folder, char out[256], struct ol_outcome *outcome);
 static int engine_update_change_patch(struct ol_change *change, const struct cl_edit *ed);
@@ -560,16 +561,13 @@ cl_engine_conflict_name(
 	unsigned index,
 	char out[256])
 {
-	static const char marker[] = " (\xe7\xab\xb6\xe5\x90\x88 ";
 	const char *raw;
 	size_t raw_len;
 	size_t stem_len;
 	size_t ext_off;
 	size_t ext_len;
 	size_t i;
-	size_t marker_len;
 	size_t found_pos;
-	int has_marker;
 	char stripped[CL_NAME_MAX + 1U];
 	char host[256];
 	char *dot;
@@ -579,6 +577,7 @@ cl_engine_conflict_name(
 	time_t wall_time;
 	struct tm tm_val;
 	char stamp[64];
+	char word[64];
 	char tag[512];
 	char cand[256];
 	unsigned rules;
@@ -609,32 +608,8 @@ cl_engine_conflict_name(
 	}
 
 	/* Strips any trailing " (conflict ...)" qualifier instead of nesting it. */
-	marker_len = sizeof(marker) - 1U;
-	has_marker = 0;
-	found_pos = 0U;
-	if (stem_len > marker_len && raw[stem_len - 1U] == ')') {
-		for (i = stem_len - marker_len; i > 0U; i--) {
-			if (memcmp(raw + i, marker, marker_len) == 0) {
-				size_t scan;
-				int inner_close;
-
-				inner_close = 0;
-				for (scan = i + marker_len; scan + 1U < stem_len; scan++) {
-					if (raw[scan] == ')') {
-						inner_close = 1;
-						break;
-					}
-				}
-				if (inner_close == 0) {
-					found_pos = i;
-					has_marker = 1;
-				}
-				break;
-			}
-		}
-	}
-
-	if (has_marker != 0 && found_pos + ext_len < sizeof(stripped)) {
+	found_pos = engine_conflict_tail(account, raw, stem_len);
+	if (found_pos != 0U && found_pos + ext_len < sizeof(stripped)) {
 		memcpy(stripped, raw, found_pos);
 		if (ext_len > 0U)
 			memcpy(stripped + found_pos, raw + ext_off, ext_len);
@@ -675,22 +650,65 @@ cl_engine_conflict_name(
 		       tm_val.tm_min);
 
 	/* Builds the sibling name and normalizes it for the service rules. */
+	cl_account_word(account, CL_WORD_CONFLICT, word, sizeof(word));
 	if (index <= 1U) {
 		(void)snprintf(tag,
 			       sizeof(tag),
-			       "\xe7\xab\xb6\xe5\x90\x88 %s %s",
+			       "%s %s %s",
+			       word,
 			       clean_host,
 			       stamp);
 	} else {
 		(void)snprintf(tag,
 			       sizeof(tag),
-			       "\xe7\xab\xb6\xe5\x90\x88 %s %s %u",
+			       "%s %s %s %u",
+			       word,
 			       clean_host,
 			       stamp,
 			       index);
 	}
 	cl_name_beside(stripped, folder, tag, cand);
 	cl_name_suggest(rules, cand, out);
+}
+
+/*
+ * Where the " (conflict ...)" qualifier that ends a name's stem begins, or 0
+ * when the stem has none: only the last parentheses, and only when their
+ * first word is the conflict's in some language.
+ */
+static size_t
+engine_conflict_tail(
+	const struct cl_account *account,
+	const char *stem,
+	size_t length)
+{
+	size_t at;
+	size_t end;
+
+	if (length < 4U || stem[length - 1U] != ')')
+		return 0U;
+
+	/* The last " (" before the closing one, with no other ")" between. */
+	for (at = length - 2U; at > 0U; at--) {
+		if (stem[at] == ')')
+			return 0U;
+		if (stem[at] == ' ' && stem[at + 1U] == '(')
+			break;
+	}
+	if (at == 0U)
+		return 0U;
+
+	/* Its first word, which a space follows. */
+	end = at + 2U;
+	while (end < length - 1U && stem[end] != ' ')
+		end++;
+	if (end == length - 1U)
+		return 0U;
+	if (cl_account_is_conflict_word(account, stem + at + 2U, end - at - 2U) == 0)
+		return 0U;
+
+	/* Succeeded: the qualifier starts here. */
+	return at;
 }
 
 /* Initializes the thread-local cl_line key once. */

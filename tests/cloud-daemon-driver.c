@@ -837,6 +837,12 @@ script_line(
 		free(entries);
 	} else if (error == 0 && strcmp(fields[0], "hold") == 0) {
 		error = script_hold(session, fields[2], fields[3] != NULL && strcmp(fields[3], "write") == 0);
+		if (error == 0 && fields[3] != NULL && strcmp(fields[3], "flush") == 0) {
+			/* The byte written and its pages sent to the file, then kept open. */
+			error = fake_write(held, 0U, "x", 1U);
+			if (error == 0)
+				fake_flush(held);
+		}
 	} else if (error == 0 && strcmp(fields[0], "drop") == 0) {
 		if (held != NULL)
 			fake_close(held);

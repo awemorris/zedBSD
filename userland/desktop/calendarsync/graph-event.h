@@ -33,6 +33,8 @@ struct cg_where {
 	const struct ce_when *series_start;	/* of the master, for a turn; NULL: the turn's own zone names it */
 };
 
+/* The turn an entry of a master's "cancelledOccurrences" takes away, on the clock of the series; EINVAL. */
+int cg_cancelled_name(const struct mj_value *entry, const struct ce_when *start, char name[CE_NAME_ROOM]);
 int cg_event_head(struct mj_value *json, struct cg_head *head);					/* EINVAL: no id that can be used */
 int cg_event_read(struct mj_value *json, const struct cg_where *where, struct ce_item **item);	/* EINVAL, ENOMEM; the caller's */
 int cg_calendar_read(struct mj_value *json, int order, struct ce_calendar *calendar);		/* EINVAL, ENOMEM; calendar is empty unless 0 */

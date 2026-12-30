@@ -216,7 +216,8 @@ static void view_sidebar(struct cal_view *view, struct kl_ui *ui, const struct k
 static void view_unhide(struct cal_view *view, unsigned list);
 static void view_topbar(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_weekdays(const struct kl_style *style, const struct kl_rect *area);
-static void view_month_heading(const struct kl_style *style, int x, int y, const struct cal_date *first);
+static int view_month_heading(const struct kl_style *style, int x, int y, const struct cal_date *first);
+static void view_list_heading(const struct cal_view *view, const struct kl_style *style, const struct kl_rect *area);
 static void view_grid(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_cell(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *cell, const struct kl_rect *band, const struct cal_date *date, int inside, uint64_t now_us);
 static void view_panel(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
@@ -418,6 +419,8 @@ cal_view_action(
 	uint64_t now_us)
 {
 	struct cal_date date;
+	int step;
+	int waits;
 
 	/* Each action. */
 	switch (action) {
@@ -428,15 +431,33 @@ cal_view_action(
 		break;
 	case CAL_ACTION_PREVIOUS:
 	case CAL_ACTION_NEXT:
-		/* The day chosen a month back or on, its month brought into view. */
+		/* The day chosen a month, a week or a day back or on, as the view shows, its month brought into view. */
 		date = view->selected;
+		step = 1;
 		if (action == CAL_ACTION_PREVIOUS)
-			cal_add_months(&date, -1);
+			step = -1;
+		if (view->mode == CAL_MODE_MONTH)
+			cal_add_months(&date, step);
+		else if (view->mode == CAL_MODE_WEEK)
+			cal_add_days(&date, step * 7);
 		else
-			cal_add_months(&date, 1);
+			cal_add_days(&date, step);
 		cal_view_select(view, &date, now_us);
 		view->scroll_to = cal_month_index(&view->first_month, &date) + 1;
 		view->scroll_glide = 1;
+		break;
+	case CAL_ACTION_NEW:
+		/* A new event of the day chosen, unless a question waits over the window. */
+		waits = cal_view_popup(view);
+		if (!waits)
+			view_blank(view, &view->selected, now_us);
+		break;
+	case CAL_ACTION_MONTH:
+	case CAL_ACTION_WEEK:
+	case CAL_ACTION_DAY:
+		/* The months, the week or the day in the middle. */
+		view->mode = (int)(action - CAL_ACTION_MONTH);
+		cal_log("MODE %s", view_segments[view->mode]);
 		break;
 	case CAL_ACTION_MOTION:
 		/* The motion reduced or brought back (a page turning ends at once). */
@@ -490,7 +511,7 @@ cal_view_language(
 
 /*
  * Takes a key no widget took: the arrows move the day chosen by a day or a
- * week, Page Up and Page Down by a month, T goes to today.
+ * week, Page Up and Page Down by what the view shows, T goes to today.
  */
 void
 cal_view_key(
@@ -657,6 +678,7 @@ cal_view_draw(
 		view_grid(view, ui, style, &layout.grid, now_us);
 	} else {
 		view->cell_count = 0;
+		view_list_heading(view, style, &layout.weekdays);
 		view_list(view, ui, style, &layout.grid, now_us);
 	}
 
@@ -1466,13 +1488,13 @@ view_sidebar(
 	/* The places. */
 	y = area->y + 64;
 	for (i = 0; i < 2; i++) {
-		/* One place; Month View is the one shown. */
+		/* One place; Month View is the one shown while the months are. */
 		row.x = area->x + 8;
 		row.y = y;
 		row.width = area->width - 16;
 		row.height = 34;
 		current = 0;
-		if (i == 0)
+		if (i == 0 && view->mode == CAL_MODE_MONTH)
 			current = 1;
 		clicked = kl_sidebar_item(ui, style, CAL_ID_PLACE, (uint32_t)i, &row, view_place_icons[i], kl_tr(view_places[i]), current);
 		y += 36;
@@ -1481,8 +1503,10 @@ view_sidebar(
 		if (!clicked)
 			continue;
 
-		/* Today goes to today. */
-		if (i == 1)
+		/* Month View shows the months again, Today goes to today. */
+		if (i == 0)
+			cal_view_action(view, CAL_ACTION_MONTH, now_us);
+		else
 			cal_view_action(view, CAL_ACTION_TODAY, now_us);
 	}
 
@@ -1519,9 +1543,8 @@ view_unhide(
 }
 
 /*
- * Draws the bar over the months: back and forward a month and Today at
- * the left, Month / Week / Day in the middle, the search and the menu at
- * the right.
+ * Draws the bar over the months: back and forward and Today at
+ * the left, Month / Week / Day in the middle, the menu at the right.
  */
 static void
 view_topbar(
@@ -1589,10 +1612,8 @@ view_topbar(
 		button.width = 62;
 		button.height = 26;
 		hits[i] = kl_ui_hit(ui, CAL_ID_SEGMENT, (uint32_t)i, &button);
-		if ((hits[i] & KL_HIT_CLICKED) != 0U) {
-			view->mode = i;
-			cal_log("MODE %s", view_segments[i]);
-		}
+		if ((hits[i] & KL_HIT_CLICKED) != 0U)
+			cal_view_action(view, CAL_ACTION_MONTH + (unsigned)i, now_us);
 	}
 
 	/* Then each drawn. */
@@ -1619,14 +1640,15 @@ view_topbar(
 		view_centred_fit(style, button.x + button.width / 2, button.y + 18, kl_tr(view_segments[i]), 13U, chosen, button.width - 4, ink);
 	}
 
-	/* The menu at the right, and the search before it. */
+	/* The menu at the right, which the window opens. */
 	button.x = area->x + area->width - 16 - 32;
 	button.y = middle - 16;
 	button.width = 32;
 	button.height = 32;
 	hit = kl_ui_hit(ui, CAL_ID_MORE, 0U, &button);
+	view->more = button;
 	if ((hit & KL_HIT_CLICKED) != 0U)
-		cal_view_notice(view, kl_tr("The menu is not in this version yet."), now_us);
+		view->ask = CAL_ACTION_MORE;
 
 	/* The menu's three dots, on a soft circle under the pointer. */
 	if ((hit & KL_HIT_HOT) != 0U)
@@ -1661,8 +1683,8 @@ view_weekdays(
 	}
 }
 
-/* Draws a month's heading: its name bold and its year lighter, in the order the language takes. */
-static void
+/* Draws a month's heading: its name bold and its year lighter, in the order the language takes.  Returns where it ends. */
+static int
 view_month_heading(
 	const struct kl_style *style,
 	int x,
@@ -1687,11 +1709,43 @@ view_month_heading(
 		width = kl_text_width(style->text, year, strlen(year), 22U, 0);
 		cal_label_draw(style, x, y, year, 22U, 0, style->theme->text_faint);
 		cal_label_draw(style, x + width + 8, y, month, 22U, 1, style->theme->text);
+		width += kl_text_width(style->text, month, strlen(month), 22U, 1);
 	} else {
 		width = kl_text_width(style->text, month, strlen(month), 22U, 1);
 		cal_label_draw(style, x, y, month, 22U, 1, style->theme->text);
 		cal_label_draw(style, x + width + 8, y, year, 22U, 0, style->theme->text_faint);
+		width += kl_text_width(style->text, year, strlen(year), 22U, 0);
 	}
+
+	/* The right end of the second word. */
+	return x + width + 8;
+}
+
+/* Draws the month and the year over the week or the day: both months of a week that goes over into the next. */
+static void
+view_list_heading(
+	const struct cal_view *view,
+	const struct kl_style *style,
+	const struct kl_rect *area)
+{
+	struct cal_date first;
+	struct cal_date last;
+	int x;
+
+	/* The first and the last day shown. */
+	first = view->selected;
+	if (view->mode == CAL_MODE_WEEK)
+		cal_add_days(&first, -cal_weekday(&first));
+	last = first;
+	if (view->mode == CAL_MODE_WEEK)
+		cal_add_days(&last, 6);
+
+	/* The first day's month, and the last's when it is another. */
+	x = view_month_heading(style, area->x + CAL_GRID_PAD - 2, area->y + 22, &first);
+	if (last.month == first.month)
+		return;
+	cal_label_draw(style, x + 10, area->y + 22, "\xe2\x80\x93", 22U, 0, style->theme->text_faint);
+	(void)view_month_heading(style, x + 34, area->y + 22, &last);
 }
 
 /*
@@ -1749,7 +1803,7 @@ view_grid(
 			continue;
 
 		/* Its heading: the month bold, the year lighter. */
-		view_month_heading(style, area->x + CAL_GRID_PAD + 4, top + 36, &first);
+		(void)view_month_heading(style, area->x + CAL_GRID_PAD + 4, top + 36, &first);
 
 		/* Its weeks: the first starts on the Sunday before the 1st. */
 		lead = cal_weekday(&first);

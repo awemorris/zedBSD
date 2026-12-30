@@ -344,6 +344,10 @@ void ph_preview_adopt(struct preview_picture *picture, struct kl_image *image);
 int ph_store_open(const char *root);
 void ph_store_close(void);
 int ph_store_add_contact(const char *name, const char *number, long *index);
+/* Changes a contact's name and number, its file written again; EINVAL without a number, EEXIST when another conversation has the number, or an errno value (nothing changed). */
+int ph_store_change_contact(long contact, const char *name, const char *number);
+/* Removes a contact's file and keeps its messages as the number's conversation; EINVAL for a conversation without a contact, or an errno value (nothing changed). */
+int ph_store_remove_contact(long contact);
 long ph_store_find_number(const char *number);
 int ph_store_add_item(long contact, enum ph_kind kind, enum ph_channel channel, int outgoing, time_t date, enum ph_state state, const char *text, const char *detail, size_t *item);
 int ph_store_set_state(long contact, size_t item, enum ph_state state, const char *detail);
