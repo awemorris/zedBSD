@@ -121,7 +121,7 @@ build_one answer "$KEILAND/online-account/answer.c"
 build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
-for unit in mailbox waiting send change graph graph-read graph-fetch graph-write graph-send graph-json main; do
+for unit in mailbox waiting send change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json main; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
@@ -132,7 +132,7 @@ build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=20
 # The window's part that reads what the resident keeps, with short times.
 MAILER="$ROOT/userland/desktop/mailer"
 build_one feed "$MAILER/feed.c" -DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=200 -DML_FEED_ABSENT_MS=800
-for unit in account-read shown store mime jis code; do
+for unit in account-read shown store mime jis code parts; do
 	build_one "$unit" "$MAILER/$unit.c"
 done
 build_one pending "$ONLINE/pending.c"
@@ -145,7 +145,7 @@ build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
 	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send change graph graph-read \
-	graph-fetch graph-write graph-send graph-json mime jis code main services stubs fetch; do
+	graph-fetch graph-write graph-send graph-attach graph-json mime jis code parts main services stubs fetch; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086

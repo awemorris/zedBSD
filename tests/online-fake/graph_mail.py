@@ -8,6 +8,7 @@ import base64
 import datetime
 import email
 import email.policy
+import hashlib
 import json
 import re
 import threading
@@ -66,6 +67,11 @@ class GraphMailStore:
         self.slow = []
         self.drafts_made = 0
         self.dropped_sent = 0
+        self.uploads = {}
+        self.upload_auth = 0
+        self.sent_files = {}
+        self.bad_upload_host = False
+        self.rename_once = False
 
     def load(self, data):
         with self.lock:
@@ -82,7 +88,8 @@ class GraphMailStore:
 
     def _set(self, data):
         for key in ("mail_page", "partial", "bad_delta", "no_link", "extra_elements",
-                    "no_permanent", "fat_body", "new_ids", "count_unread", "send_mode"):
+                    "no_permanent", "fat_body", "new_ids", "count_unread", "send_mode",
+                    "bad_upload_host", "rename_once"):
             if key in data:
                 setattr(self, key, data[key])
 
@@ -94,7 +101,7 @@ class GraphMailStore:
     def _put_message(self, raw):
         message = {"id": str(raw["id"]), "folder": "", "subject": "", "from": None, "to": [], "cc": [],
                    "date": 0, "read": False, "draft": False, "file": False, "mid": "", "preview": "",
-                   "raw_b64": None, "raw_size": None, "claim_size": None}
+                   "raw_b64": None, "raw_size": None, "claim_size": None, "attachments": None}
         message.update({key: raw[key] for key in message if key in raw})
         self.messages[message["id"]] = message
         self._record(message["folder"], "full", message)
@@ -181,11 +188,16 @@ class GraphMailStore:
             return {"folders": [dict(self.folders[f]) for f in self.order], "messages": messages,
                     "deleted": list(self.deleted), "writes": list(self.writes),
                     "sent": dict(self.sent), "sent_raw": dict(self.sent_raw), "drafts_left": left,
-                    "drafts_made": self.drafts_made, "dropped_sent": self.dropped_sent}
+                    "drafts_made": self.drafts_made, "dropped_sent": self.dropped_sent,
+                    "upload_auth": self.upload_auth, "sent_files": dict(self.sent_files)}
 
     def handle(self, req):
         method = req["method"]
         path = req["path"]
+
+        # The upload's own address takes no credential.
+        if method == "PUT" and path.startswith("/upload/"):
+            return self._upload(req, path[len("/upload/"):])
 
         if not path.startswith("/v1.0/me/"):
             return None
@@ -197,6 +209,10 @@ class GraphMailStore:
         moving = method == "POST" and path.endswith("/move")
         if not immutable and not moving:
             return error(400, "ErrorIdFormat")
+
+        match = re.match(r"^/v1\.0/me/messages/([^/]+)/attachments(/createUploadSession)?$", path)
+        if match:
+            return self._attachments(req, urllib.parse.unquote(match.group(1)), match.group(2), immutable)
 
         if method != "GET":
             return self._write(req, immutable)
@@ -301,10 +317,88 @@ class GraphMailStore:
             head = email.message_from_bytes(raw, policy=email.policy.default)
             self.drafts_made += 1
             message_id = f"D{self.drafts_made}"
+            # Pictures inside the words are listed as inline attachments.
+            inline = [{"name": "picture", "bytes": part.get_payload(decode=True) or b"", "inline": True}
+                      for part in head.walk() if part.get("Content-ID") and part.get_content_maintype() == "image"]
             self._put_message({"id": message_id, "folder": self._find_folder("drafts")["id"], "draft": True,
+                               "attachments": inline,
                                "mid": str(head.get("Message-ID", "")), "subject": str(head.get("Subject", "")),
                                "raw_b64": base64.b64encode(raw).decode("ascii")})
             return reply(201, self._whole(self.messages[message_id]))
+
+    def _add_file(self, message, name, content):
+        if self.rename_once:
+            self.rename_once = False
+            name += ".other"
+        if message["attachments"] is None:
+            message["attachments"] = []
+        message["attachments"].append({"name": name, "bytes": content, "inline": False})
+
+    def _attachments(self, req, message_id, session, immutable):
+        method = req["method"]
+        with self.lock:
+            message = self.messages.get(message_id)
+            if method == "GET" and session is None:
+                if message is None:
+                    return error(404, "ErrorItemNotFound")
+                listed = message["attachments"] or []
+                try:
+                    start = int(req["query"].get("$skip", ["0"])[0])
+                    top = int(req["query"].get("$top", ["10"])[0])
+                except ValueError:
+                    return error(400, "ErrorInvalidUrlQuery")
+                # The service counts more than the bytes.
+                value = [{"id": f"A{start + i}", "name": a["name"], "size": len(a["bytes"]) + 200,
+                          "isInline": a["inline"]} for i, a in enumerate(listed[start : start + top])]
+                payload = {"value": value}
+                if start + top < len(listed):
+                    payload["@odata.nextLink"] = self._link(req, f"$top={top}&$skip={start + top}")
+                return reply(200, payload)
+            if method != "POST":
+                return None
+            self.writes.append({"method": method, "path": req["path"], "type": req["headers"].get("content-type", ""),
+                                "body": "", "immutable": immutable})
+            if message is None:
+                return error(404, "ErrorItemNotFound")
+            try:
+                said = json.loads((req["body"] or b"").decode("utf-8"))
+                if session is None:
+                    if said["@odata.type"] != "#microsoft.graph.fileAttachment" or not said["contentType"]:
+                        return error(400, "ErrorInvalidRequest")
+                    content = base64.b64decode(said["contentBytes"], validate=True)
+                    if len(content) >= 3000000:
+                        return error(413, "ErrorMessageSizeExceeded")
+                    self._add_file(message, said["name"], content)
+                    return reply(201, {"id": "A", "name": said["name"], "contentBytes": said["contentBytes"]})
+                item = said["AttachmentItem"]
+                if item["attachmentType"] != "file" or not item["contentType"]:
+                    return error(400, "ErrorInvalidRequest")
+                token = f"t{len(self.uploads) + 1}"
+                self.uploads[token] = {"message": message_id, "name": item["name"], "size": int(item["size"]),
+                                       "bytes": bytearray()}
+            except (ValueError, KeyError, TypeError):
+                return error(400, "ErrorInvalidRequest")
+            host = "bad.example.invalid" if self.bad_upload_host else f"127.0.0.1:{req['port']}"
+            return reply(201, {"uploadUrl": f"https://{host}/upload/{token}"})
+
+    def _upload(self, req, token):
+        with self.lock:
+            if "authorization" in req["headers"]:
+                self.upload_auth += 1
+                return error(400, "ErrorInvalidRequest")
+            upload = self.uploads.get(token)
+            found = re.match(r"^bytes (\d+)-(\d+)/(\d+)$", req["headers"].get("content-range", ""))
+            if upload is None or found is None or upload["message"] not in self.messages:
+                return error(404, "ErrorItemNotFound")
+            first, last, total = (int(number) for number in found.groups())
+            if first != len(upload["bytes"]) or total != upload["size"] or last - first + 1 != len(req["body"]):
+                return error(416, "ErrorInvalidRange")
+            upload["bytes"] += req["body"]
+            if len(upload["bytes"]) < upload["size"]:
+                return reply(200, {"nextExpectedRanges": [str(len(upload["bytes"]))]})
+            self._add_file(self.messages[upload["message"]], upload["name"], bytes(upload["bytes"]))
+            del self.uploads[token]
+            return (201, {}, b"")
 
     def _send(self, message_id):
         # A send of what is no draft any more is taken too: it would reach the
@@ -315,6 +409,8 @@ class GraphMailStore:
         mid = message["mid"]
         self.sent[mid] = self.sent.get(mid, 0) + 1
         self.sent_raw[mid] = message["raw_b64"]
+        self.sent_files[mid] = [[a["name"], len(a["bytes"]), hashlib.sha256(a["bytes"]).hexdigest()]
+                                for a in (message["attachments"] or []) if not a["inline"]]
         if not message["draft"]:
             return (202, {}, b"")
         if self.send_mode == "slow":

@@ -348,5 +348,20 @@ whether it was taken.
 
 The codes that surely refuse are `ErrorInvalidRecipients`,
 `ErrorSendAsDenied`, `ErrorAccessDenied` and `ErrorMessageSizeExceeded`.  A
-message larger than 2,900,000 bytes does not fit one request and is refused
-with the word `large`.  The service keeps the copy in Sent itself.
+service keeps the copy in Sent itself.
+
+A message larger than 2,900,000 bytes does not fit one request
+(`mailsync/graph-attach.c`).  Its draft is made of the message without its
+attachments, which are then added one by one, and the record counts them
+(`attached`).  One under 3,000,000 bytes goes in one `POST .../attachments`;
+a larger one goes in pieces of 3,932,160 bytes to the address
+`createUploadSession` gives, which must be an Outlook host and is kept
+nowhere.  It is refused with the word `large`, before any request, when it has
+no attachment, when its attachments are more than 25 MiB together, or when the
+rest does not fit one request.
+
+A cut answer may have added its attachment.  So for a draft that was there
+before, and before an upload that failed is started over (twice in one try),
+the service is asked what the draft has: the counted ones, or those and the
+next one, go on from there; anything else has the draft removed (only while
+`maybe` is not set) and made again, once.
