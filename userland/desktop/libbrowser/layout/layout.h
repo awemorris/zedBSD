@@ -41,12 +41,13 @@
 #define LAYOUT_SIDEWAYS_LR	3
 
 /*
- * The pixels past which a length is taken as endless, and the layout units an endless one has: much fewer than a layout_unit holds, so
- * that the sum of a few of them (a box's place, its size and the frame around it) still fits, and a number no length in pixels
- * comes to, so that it is told again as those pixels (layout_to_px).
+ * The most layout units a length has, about 16.5 million pixels: one longer is endless.  The sum of two of them and of
+ * ordinary sizes (a box's content between two such paddings) still fits a layout_unit, and no shorter length has more, so
+ * that lengths compare as their pixels do.  An endless length is told as LAYOUT_ENDLESS_PX pixels (layout_to_px), so it
+ * is a number of units a float in pixels does not come to.
  */
 #define LAYOUT_ENDLESS_PX	33554428.0f
-#define LAYOUT_LENGTH_MAX	(((layout_unit)1 << 29) - 1)
+#define LAYOUT_LENGTH_MAX	(((layout_unit)1 << 30) - ((layout_unit)1 << 24) - 1)
 
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
@@ -2315,6 +2316,7 @@ void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y
 /* CSS Scroll Snap (snap.c): how to choose among the positions of an axis. */
 #define LAYOUT_SNAP_END		0	/* the nearest one */
 #define LAYOUT_SNAP_AHEAD	1	/* the nearest past where the scroll began, not past one that may not be passed */
+#define LAYOUT_SNAP_PAGE	2	/* as LAYOUT_SNAP_AHEAD, but the farthest one the scroll reaches, when it reaches any */
 /* Where a scroll wants to be and where it began, in the layout's pixels from the scroll origin; axes: 1 across, 2 down. */
 struct layout_snap_query {
 	double x;

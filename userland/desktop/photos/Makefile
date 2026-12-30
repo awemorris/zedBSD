@@ -10,6 +10,7 @@ PHOTOS_SOURCES := \
 	userland/desktop/photos/media-worker.c \
 	userland/desktop/photos/view.c \
 	userland/desktop/photos/pick.c \
+	userland/desktop/photos/zoom.c \
 	userland/desktop/photos/thumbs.c \
 	userland/desktop/photos/decode.c \
 	userland/desktop/photos/library.c \

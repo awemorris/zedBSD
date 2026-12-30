@@ -271,6 +271,9 @@ static void test_split_rule(void);
 static void test_split_faults(void);
 static void test_split_probe(void);
 static void test_split_none(void);
+static void alter_see_gone(struct ol_change *change);
+static int wait_exdate(const char *home, const char *key, const char *line, int timeout_ms);
+static void test_removed_named(void);
 
 static void
 do_check(
@@ -2620,7 +2623,8 @@ test_split_none(void)
 		daemon = start_daemon(home, NULL);
 		CHECK(wait_done(home, sent.uuid[0], 30000));
 		CHECK(events_named("AAMkNew") == 1U);
-		CHECK(requests_to("GET /v1.0/me/events/") == 0U);
+		/* Nothing is asked about the old series; the reading asks for the new one's master. */
+		CHECK(requests_to("GET /v1.0/me/events/w2") == 0U);
 		teardown(watch, accountd, daemon);
 	}
 }
@@ -2661,6 +2665,7 @@ main(
 	test_split_faults();
 	test_split_probe();
 	test_split_none();
+	test_removed_named();
 
 	if (failures != 0) {
 		printf("calendarsync-turn-test: FAIL (%d)\n", failures);
@@ -2668,4 +2673,109 @@ main(
 	}
 	printf("calendarsync-turn-test: PASS\n");
 	return 0;
+}
+
+/* The removed turns the creations named, with commas. */
+static char seen_gone[1024];
+
+static void
+alter_see_gone(
+	struct ol_change *change)
+{
+	struct mj_value *event;
+	struct mj_value *list;
+	struct mj_value *entry;
+	size_t used;
+
+	if (change->op != CE_OP_CREATE)
+		return;
+	event = mj_get(change->patch, "event");
+	list = mj_get(event, "gone");
+	used = strlen(seen_gone);
+	for (entry = list != NULL ? list->child : NULL; entry != NULL; entry = entry->next) {
+		(void)snprintf(seen_gone + used, sizeof(seen_gone) - used, "%s,", entry->text);
+		used = strlen(seen_gone);
+	}
+}
+
+/* Waits until the series' record holds a line of removed turns. */
+static int
+wait_exdate(
+	const char *home,
+	const char *key,
+	const char *line,
+	int timeout_ms)
+{
+	struct ce_item *item;
+	int64_t start;
+	int found;
+
+	start = clock_ms();
+	for (;;) {
+		item = item_read(home, key, NULL);
+		found = item != NULL && item->rule_count == 2U && strcmp(item->rules[1], line) == 0;
+		if (found == 0 && clock_ms() - start > timeout_ms) {
+			printf("  lines of the series: %zu, %s\n", item != NULL ? item->rule_count : 0U,
+			       item != NULL && item->rule_count > 1U ? item->rules[1] : "");
+			ce_item_free(item);
+			return 0;
+		}
+		ce_item_free(item);
+		if (found != 0)
+			return 1;
+		sleep_ms(100);
+	}
+}
+
+/*
+ * A turn Calendar removed, and one somebody else removed, are among the series'
+ * removed turns, and "this and later" names them in the new half.
+ */
+static void
+test_removed_named(void)
+{
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	struct sent split;
+	pid_t accountd;
+	pid_t daemon;
+
+	printf("== test_removed_named\n");
+
+	/* Removed in Calendar. */
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	op_turn(&op, "Sixfold", "20270202T100000", 1);
+	submit(home, watch, &op, &sent);
+	CHECK(wait_done(home, sent.uuid[0], 30000));
+	sync_now(watch);
+	CHECK(wait_exdate(home, sent.key, "EXDATE:20270202T100000", 30000));
+	seen_gone[0] = '\0';
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.alter = alter_see_gone;
+	submit(home, watch, &op, &split);
+	CHECK(wait_split(home, &split, 30000));
+	CHECK(strcmp(seen_gone, "20270202T100000,") == 0);
+	CHECK(lines_are("Sixfold|01-12T01:00;Sixfold|01-19T01:00;Later|01-26T01:00;Later|02-09T01:00;Later|02-16T01:00;", 30000));
+	CHECK(mail_count() == 0U);
+	teardown(watch, accountd, daemon);
+
+	/* Removed at the service, and read before the split. */
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	cancel_turn("w2", "2027-02-09");
+	sync_now(watch);
+	CHECK(wait_unshown(home, "Sixfold|02-09T01:00", 30000));
+	seen_gone[0] = '\0';
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.alter = alter_see_gone;
+	submit(home, watch, &op, &split);
+	CHECK(wait_split(home, &split, 30000));
+	CHECK(strcmp(seen_gone, "20270209T100000,") == 0);
+	CHECK(lines_are(SIX_LATER_WITHOUT_09, 30000));
+	CHECK(cancelled_are("AAMkNew1", "2027-02-09"));
+	CHECK(data_count("removals") == 1U);
+	CHECK(events_named("AAMkNew") == 1U);
+	CHECK(mail_count() == 0U);
+	teardown(watch, accountd, daemon);
 }
