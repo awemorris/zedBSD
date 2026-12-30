@@ -42,7 +42,7 @@
  * for ten seconds without a video.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
- *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> && <out>
+ *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> -lm && <out>
  */
 
 #include <stdarg.h>
@@ -1913,9 +1913,22 @@ kwl_screenshot_waiting(
 
 /* Nothing is being recorded. */
 int
-kwl_record_active(
+kwl_record_wants_frames(
 	void)
 {
+	/* No frame is wanted. */
+	return 0;
+}
+
+/* The recording's panel is not open. */
+int
+kwl_record_panel_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
 	/* Not shown. */
 	return 0;
 }
