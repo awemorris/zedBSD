@@ -12,7 +12,8 @@
  * language, a negative one with the minus sign (U+2212), and a large or small
  * one with a power of ten.  The expression is written item by item, so that the
  * screen can place the caret between any two; the clipboard's text is the same
- * items without the groups.  Nothing here allocates.
+ * items without the groups and without a power of ten that has no digit yet.
+ * Nothing here allocates.
  */
 
 #include "format.h"
@@ -95,6 +96,7 @@ static size_t format_item_at(const struct calc_expression *expression, int index
 static size_t format_digit_item(const struct calc_expression *expression, int index, const struct calc_locale *locale, char *text);
 static size_t format_value_item(const struct calc_expression *expression, int index, const struct calc_locale *locale, enum calc_form form, char *text);
 static int format_is_binary(const struct calc_expression *expression, int index);
+static int format_empty_exponent(const struct calc_expression *expression, int index);
 
 /*
  * Gives the signs of a language.
@@ -210,7 +212,8 @@ calc_format_item(
 /*
  * Writes the whole expression for the clipboard.
  *
- * A space keeps apart the two places where the items alone would read as
+ * A power of ten still without digits, "E" or "E" and its sign, is left out:
+ * pasted back it would read as the constant e.  A space keeps apart the two places where the items alone would read as
  * others: a digit or a point after the constant e, which would look like a
  * power of ten, and two squares, which would look like a raised 22.
  */
@@ -226,6 +229,7 @@ calc_format_copy(
 	size_t length;
 	int kind;
 	int previous;
+	int unfinished;
 	int i;
 
 	/* The room holds the longest expression. */
@@ -237,6 +241,13 @@ calc_format_copy(
 	used = 0;
 	previous = -1;
 	for (i = 0; i < expression->count; i++) {
+		/* A mark of a power of ten with no digit, and its sign, are not written. */
+		unfinished = format_empty_exponent(expression, i);
+		if (unfinished > 0) {
+			i += unfinished - 1;
+			continue;
+		}
+
 		kind = expression->items[i].kind;
 		if (previous == CALC_EULER && (kind == CALC_DIGIT || kind == CALC_POINT))
 			used = format_put(text, used, " ");
@@ -556,8 +567,8 @@ format_value_item(
 		next = -1;
 		if (index + 1 < expression->count)
 			next = expression->items[index + 1].kind;
-		if (index != 0 || next == CALC_POWER || next == CALC_SQUARE ||
-		    next == CALC_FACTORIAL || next == CALC_PERCENT)
+		if (index != 0 || next == CALC_POWER || next == CALC_ROOT ||
+		    next == CALC_SQUARE || next == CALC_FACTORIAL || next == CALC_PERCENT)
 			parentheses = 1;
 	}
 
@@ -598,4 +609,37 @@ format_is_binary(
 
 	/* Succeeded: it stands between two operands. */
 	return 1;
+}
+
+/* Gives how many items at an index make a power of ten without a digit, or 0. */
+static int
+format_empty_exponent(
+	const struct calc_expression *expression,
+	int index)
+{
+	int items;
+	int next;
+	int kind;
+
+	/* Only the mark starts one. */
+	if (expression->items[index].kind != CALC_EXPONENT)
+		return 0;
+
+	/* Its sign, if any, goes with it. */
+	items = 1;
+	next = index + 1;
+	if (next < expression->count) {
+		kind = expression->items[next].kind;
+		if (kind == CALC_ADD || kind == CALC_SUBTRACT) {
+			items++;
+			next++;
+		}
+	}
+
+	/* A digit after them completes it. */
+	if (next < expression->count && expression->items[next].kind == CALC_DIGIT)
+		return 0;
+
+	/* Succeeded: the power of ten is still empty. */
+	return items;
 }
