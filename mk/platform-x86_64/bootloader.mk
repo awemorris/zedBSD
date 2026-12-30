@@ -81,11 +81,17 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/volume-discovery.c \
 	$(UEFI_LOADER)/zedbsd-config.c \
 	$(UEFI_LOADER)/root-config.c \
+	$(UEFI_LOADER)/boot-settings.c \
+	$(UEFI_LOADER)/menu-files.c \
+	$(UEFI_LOADER)/menu-firmware.c \
 	$(UEFI_LOADER)/mem.c \
 	bootloader/common/logo-path.c \
 	bootloader/common/boot-override.c \
 	bootloader/common/memory-map.c \
-	bootloader/common/ufs-read.c
+	bootloader/common/ufs-read.c \
+	bootloader/common/boot-choice.c \
+	bootloader/common/boot-config-edit.c \
+	bootloader/common/boot-list.c
 
 ZEFI_DIR     := $(BUILD)/uefi-zcc
 ZEFI_OBJECTS := $(patsubst %.c,$(ZEFI_DIR)/%.o,$(ZEFI_SOURCES)) $(ZEFI_DIR)/$(UEFI_LOADER)/transition.o
@@ -128,6 +134,12 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/volume-discovery.o \
 			   $(BUILD)/uefi/zedbsd-config.o \
 			   $(BUILD)/uefi/root-config.o \
+			   $(BUILD)/uefi/boot-settings.o \
+			   $(BUILD)/uefi/menu-files.o \
+			   $(BUILD)/uefi/menu-firmware.o \
+			   $(BUILD)/uefi/common-boot-choice.o \
+			   $(BUILD)/uefi/common-boot-config-edit.o \
+			   $(BUILD)/uefi/common-boot-list.o \
 			   $(BUILD)/uefi/common-ufs-read.o \
 			   $(BUILD)/uefi/transition.o \
 			   $(UEFI_TOOLCHAIN_STAMP)
@@ -162,6 +174,30 @@ $(BUILD)/uefi/common-ufs-read.o: bootloader/common/ufs-read.c
 $(BUILD)/uefi/root-config.o: $(UEFI_LOADER)/root-config.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/boot-settings.o: $(UEFI_LOADER)/boot-settings.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/menu-files.o: $(UEFI_LOADER)/menu-files.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/menu-firmware.o: $(UEFI_LOADER)/menu-firmware.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/common-boot-choice.o: bootloader/common/boot-choice.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-config-edit.o: bootloader/common/boot-config-edit.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
+
+$(BUILD)/uefi/common-boot-list.o: bootloader/common/boot-list.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-boot-override.o: bootloader/common/boot-override.c
 	@mkdir -p $(dir $@)
@@ -295,7 +331,8 @@ $(BUILD)/bootloader/bootzbsd.o: $(BIOS_LOADER)/bootzbsd.S \
 				bootloader/include/boot-parameter-handoff.h \
 				bootloader/include/boot-parameter-record.inc \
 				bootloader/uefi/zedbsd-config.h \
-				include/kern/boot.h
+				include/kern/boot.h \
+				include/kern/boot-parameters.def
 	@mkdir -p $(dir $@)
 	$(CC) -m32 -I. -x assembler-with-cpp -c $< -o $@
 

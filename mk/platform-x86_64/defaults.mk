@@ -94,6 +94,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	bc \
 	blkid \
 	bluetoothd \
+	bootconfirm \
 	bootlog \
 	bt \
 	cal \

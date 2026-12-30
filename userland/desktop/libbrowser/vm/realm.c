@@ -827,10 +827,11 @@ realm_run_jobs(
 	vm_pin_local(heap, &argument);
 	vm_pin_local(heap, &kept);
 	vm_pin_local(heap, &ignored);
-	outer_state = heap->task_state;
-	state = VM_VALUE_UNDEFINED;
 	vm_pin_local(heap, &outer_state);
 	vm_pin_local(heap, &state);
+
+	/* What a job's own state takes the place of while the job runs. */
+	outer_state = heap->task_state;
 
 	/* Takes the jobs from the front while there are any (a job may queue more at the end). */
 	next = 0;

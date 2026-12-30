@@ -7821,7 +7821,7 @@ view_rendering_checkpoint(
 		return 0;
 
 	/* The jobs (a stopped script is no error of the page, the console said so). */
-	error = bind_checkpoint(view->page->window);
+	error = page_task_checkpoint(view->page);
 	if (error == VM_TERMINATED)
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)

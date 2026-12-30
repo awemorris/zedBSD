@@ -80,8 +80,11 @@ alone are used when they make a complete configuration, otherwise the load
 fails as for a missing `rc.conf`. A defaults file that exists but is invalid
 fails the load. The file is replaced by an upgrade (`etc/defaults` is system
 `/etc` content for sysinst); `/etc/rc.conf` is the machine's and is never
-replaced. Today it holds only `prune_moved` (enabled, optional), whose
-service definition comes with sysinst.
+replaced. Today it holds three services, all enabled and optional:
+`prune_moved`, whose service definition comes with sysinst; `accountd`, the
+online account daemon; and `boot_confirm` (bootconfirm(8)), which makes the
+settings saved in the boot menu the usual ones once a start with them reaches
+the login.
 
 Load and reload are all-or-nothing: a failed reload keeps the last valid
 policy in memory and leaves running services alone. The writer emits a

@@ -692,6 +692,7 @@ frame_unload_fire(
 	struct wb_vector *remotes)
 {
 	struct vm_cell **slots;
+	struct vm_cover cover;
 	struct bind_window *window;
 	struct dom_element **elements;
 	size_t total;
@@ -729,9 +730,11 @@ frame_unload_fire(
 
 		/* No window opens while its listeners run (nor in the microtasks they queue). */
 		bind_window_dismissal(window, 1);
-		error = bind_fire_event(window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
+		cover = vm_cover_task_begin(page->heap);
+		error = bind_fire_event_covered(cover, window, NULL, "beforeunload", BIND_EVENT_CANCELABLE, &canceled);
 		if (error == 0)
-			error = bind_checkpoint(window);
+			error = bind_checkpoint_covered(cover, window);
+		vm_cover_task_end(page->heap, cover);
 		bind_window_dismissal(window, 0);
 	}
 
@@ -1374,7 +1377,7 @@ page_frames_fonts_settle(
 		page->frame_fonts_due = 1;
 	if (count == 0)
 		return 0;
-	return bind_checkpoint(page->window);
+	return page_task_checkpoint(page);
 }
 
 /* Tells whether the path of an about: URL is about:blank's: blank, ignoring case, or blank followed by a slash. */

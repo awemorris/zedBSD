@@ -619,10 +619,6 @@ msg	This event will be lost.	Cet événement sera perdu.
 msg	Discard	Abandonner
 # userland/desktop/calendar/side.c:200
 msg	Add Account...	Ajouter un compte...
-# userland/desktop/calendar/side.c:218
-msg	A more organized you	Mieux organisé
-# userland/desktop/calendar/side.c:219
-msg	Plan today for a brighter tomorrow.	Planifiez aujourd'hui un meilleur demain.
 # userland/desktop/calendar/side.c:682
 msg	Not found	Introuvable
 # userland/desktop/calendar/side.c:825
@@ -747,3 +743,7 @@ msg	Calendar is not up to date	Le calendrier n'est pas à jour
 msg	{1} could not be synchronized since {2} {3}.	{1} n'a pas pu être synchronisé depuis le {3} {2}.
 # userland/desktop/calendarsync/main.c
 msg	Calendar needs your attention	Le calendrier requiert votre attention
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	A more organized you	Mieux organisé
+# msg	Plan today for a brighter tomorrow.	Planifiez aujourd'hui un meilleur demain.

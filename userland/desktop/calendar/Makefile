@@ -10,9 +10,8 @@ include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 # Calendar: Keiland's calendar -- the months, a week or a day with the
 # events of four calendars (kept as iCalendar files under
 # ~/Documents/Calendar), a panel to add an event by dragging its kind
-# onto a date, the memo, and a desk calendar drawn in 3D by a small
-# software renderer.  The events of online accounts are read from the
-# tables their daemon writes.
+# onto a date, the memo and the day chosen.  The events of online accounts
+# are read from the tables their daemon writes.
 
 CALENDAR_SOURCES := \
 	userland/desktop/calendar/main.c \
@@ -37,8 +36,7 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/labels.c \
 	userland/desktop/calendar/date.c \
 	userland/desktop/calendar/event-text.c \
-	userland/desktop/calendar/scene.c \
-	userland/desktop/calendar/render3d.c \
+	userland/desktop/calendar/icons.c \
 	userland/desktop/panes/panes.c \
 	userland/desktop/panes/panes-keep.c \
 	$(CALENDAR_CORE_SOURCES) \
