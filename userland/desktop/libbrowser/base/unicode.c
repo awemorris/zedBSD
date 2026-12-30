@@ -138,6 +138,25 @@ wb_case_title(
 	return code_point;
 }
 
+/*
+ * Maps a code point to its upper case (the simple mapping of one code point to
+ * one), or to itself when it has none.
+ */
+uint32_t
+wb_case_upper_simple(
+	uint32_t code_point)
+{
+	const struct wb_case_simple *simple;
+
+	/* The simple upper case, or the code point itself. */
+	simple = unicode_find_simple(wb_case_upper, wb_case_upper_count, code_point);
+	if (simple != NULL)
+		return simple->mapping;
+
+	/* Succeeded: it has none. */
+	return code_point;
+}
+
 /* Finds a code point's simple mapping in a sorted table. */
 static const struct wb_case_simple *
 unicode_find_simple(

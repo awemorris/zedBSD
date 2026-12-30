@@ -1,0 +1,16 @@
+TT font-variant-caps: normal "Ab 1.é" 180 60 30,30,30,30,30,30
+TT font-variant-caps: small-caps "Ab 1.é" 162 60 30,21,30,30,30,21
+TT font-variant-caps: all-small-caps "Ab 1.é" 126 60 21,21,21,21,21,21
+TT font-variant-caps: petite-caps "Ab 1.é" 162 60 30,21,30,30,30,21
+TT font-variant-caps: all-petite-caps "Ab 1.é" 126 60 21,21,21,21,21,21
+TT font-variant-caps: unicase "Ab 1.é" 144 60 21,30,21,21,21,30
+TT font-variant-caps: titling-caps "Ab 1.é" 180 60 30,30,30,30,30,30
+TT font-variant: small-caps "a->b" 102 60 21,30,30,21
+TT font-variant: small-caps; letter-spacing: 2px "aB" 55 60 23,32
+TT font-variant: small-caps; text-transform: lowercase "AB" 42 60 21,21
+TT font-variant: small-caps "AVa" 81 60 30,30,21
+TT font-variant: small-caps; font-size: 0 "aB" 0 60 0,0
+TT font-variant: small-caps; font-feature-settings: "smcp" 0 "aB" 51 60 21,30
+TT later 60 51
+TT spaced 73
+TT collapsed 63

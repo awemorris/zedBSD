@@ -2010,6 +2010,7 @@ paint_dump(
 				code_point -= TEXT_GLYPH_UPRIGHT;
 			if (TEXT_GLYPH_IS_PLAIN(code_point))
 				code_point -= TEXT_GLYPH_PLAIN;
+			code_point = text_glyph_unsmall(code_point);
 			wb_buffer_append_utf8(out, code_point);
 		}
 		wb_buffer_append_string(out, "\"\n");
@@ -8178,6 +8179,9 @@ list_glyphs_turn(
 	layout_unit base_start;
 	layout_unit base_end;
 	uint32_t mark;
+	uint32_t original;
+	uint32_t character;
+	uint32_t mirrored;
 	size_t index;
 	int rightward;
 
@@ -8187,7 +8191,7 @@ list_glyphs_turn(
 		start = glyphs[index].x;
 		if (index > 0 && ends[index] == start) {
 			/* The marks of Arabic and of Thaana stand right of their origins. */
-			mark = glyphs[index].code_point;
+			mark = text_glyph_unsmall(glyphs[index].code_point);
 			rightward = 0;
 			if ((mark >= 0x0610U && mark <= 0x061aU) || (mark >= 0x064bU && mark <= 0x065fU))
 				rightward = 1;
@@ -8203,7 +8207,12 @@ list_glyphs_turn(
 		base_start = start;
 		base_end = ends[index];
 		glyphs[index].x = list_pen_sub(width, ends[index]);
-		glyphs[index].code_point = text_mirrored(glyphs[index].code_point);
+		original = glyphs[index].code_point;
+		character = text_glyph_unsmall(original);
+		mirrored = text_mirrored(character);
+		if (TEXT_GLYPH_IS_SMALL(original))
+			mirrored += TEXT_GLYPH_SMALL;
+		glyphs[index].code_point = mirrored;
 	}
 }
 
@@ -9554,6 +9563,7 @@ list_emphasis(
 			original -= TEXT_GLYPH_UPRIGHT;
 		if (TEXT_GLYPH_IS_PLAIN(original))
 			original -= TEXT_GLYPH_PLAIN;
+		original = text_glyph_unsmall(original);
 		if (original < TEXT_GLYPH_NUMBERED) {
 			if (!starts[index] || !layout_emphasis_marked(original))
 				continue;
@@ -9626,10 +9636,12 @@ list_glyphs_blank(
 	const struct paint_glyph *glyphs,
 	size_t count)
 {
+	uint32_t character;
 	size_t index;
 
 	for (index = 0; index < count; index++) {
-		if (glyphs[index].code_point != 0x20U && glyphs[index].code_point != 0xa0U && glyphs[index].code_point != 0x3000U)
+		character = text_glyph_unsmall(glyphs[index].code_point);
+		if (character != 0x20U && character != 0xa0U && character != 0x3000U)
 			return 0;
 	}
 	return 1;
@@ -10094,6 +10106,8 @@ static int
 list_ink_kept(
 	uint32_t c)
 {
+	/* A small capital is judged by its character. */
+	c = text_glyph_unsmall(c);
 	if (c == 0x2fU || c == 0x5cU || c == 0x5fU)
 		return 1;
 
