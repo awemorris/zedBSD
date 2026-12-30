@@ -14,7 +14,8 @@
  * re-enabling before a stopped child exits.  The daemon on a lent connection:
  * which connection is believed, its failed starts, and a connection that
  * goes while the program stays.  The start of spawn.c that lends the
- * connection is run for real, on this program itself.
+ * connection is run for real, on this program itself.  The daemon of Remote
+ * Files (remotefilesd) is started by its held marker alone, by no account.
  *
  * Built and run by tests/wayland-online-daemons-host-test.sh.
  */
@@ -494,6 +495,84 @@ lent_again(
 	reset_events();
 }
 
+/* The pid of the last start of a command naming program, 0 without one. */
+static pid_t
+spawned(
+	const char *program)
+{
+	unsigned index;
+	pid_t pid;
+
+	pid = 0;
+	for (index = 0U; index < fake_spawn_count; index++) {
+		if (strstr(fake_spawns[index].cmd, program) != NULL)
+			pid = fake_spawns[index].pid;
+	}
+	return pid;
+}
+
+/* The default table's remotefilesd: no account starts it, its held marker does. */
+static void
+remote_checks(
+	struct kwl_server *server,
+	const char *directory,
+	const char *home)
+{
+	static const char *const parts[] = { "/.local", "/.local/share", "/.local/share/keiland", "/.local/share/keiland/remote" };
+	struct kl_backend_online_account accts[1];
+	char program[300];
+	char path[320];
+	char held[320];
+	size_t index;
+	pid_t pid;
+	int st_sig;
+
+	st_sig = status_signal();
+	(void)snprintf(program, sizeof(program), "%s/remotefilesd", directory);
+	for (index = 0U; index < sizeof(parts) / sizeof(parts[0]); index++) {
+		(void)snprintf(path, sizeof(path), "%s%s", home, parts[index]);
+		(void)mkdir(path, 0700);
+	}
+	(void)snprintf(held, sizeof(held), "%s/.local/share/keiland/remote/held", home);
+	(void)unlink(held);
+	check(make_exec_file(program) == 0, "remotefilesd fake binary created");
+
+	kwl_online_daemons_set_specs(NULL, 0U);
+	key_calendar_default = 0;
+	reset_events();
+	kwl_online_daemons_accounts(server, accts, 0U);
+	kwl_online_daemons_tick(server);
+	check(spawned(program) == 0, "no account and no held marker start no remotefilesd");
+
+	make_account(&accts[0], "11111111111111111111111111111111", KL_ONLINE_USE_MAIL | KL_ONLINE_USE_CALENDAR | KL_ONLINE_USE_STORAGE);
+	kwl_online_daemons_accounts(server, accts, 1U);
+	reset_events();
+	kwl_online_daemons_tick(server);
+	check(spawned(program) == 0, "an account with every use starts no remotefilesd");
+
+	check(make_empty_file(held) == 0, "remote held marker created");
+	reset_events();
+	kwl_online_daemons_tick(server);
+	pid = spawned(program);
+	check(pid != 0, "the held marker starts remotefilesd");
+
+	(void)unlink(held);
+	reset_events();
+	kwl_online_daemons_tick(server);
+	check(signalled(pid, SIGTERM), "without its held marker remotefilesd gets SIGTERM");
+	check(kwl_online_daemons_child_ended(server, (long)pid, st_sig) == 1, "remotefilesd end recognized");
+
+	kwl_online_daemons_accounts(server, NULL, 0U);
+	check(make_empty_file(held) == 0, "remote held marker created again");
+	reset_events();
+	kwl_online_daemons_tick(server);
+	check(spawned(program) != 0, "the held marker starts remotefilesd while the account list is unreadable");
+
+	(void)unlink(held);
+	(void)unlink(program);
+	kwl_online_daemons_close(server);
+}
+
 /* The daemon on a lent connection. */
 static void
 lent_checks(
@@ -753,6 +832,7 @@ main(
 	kwl_online_daemons_tick(server);
 	check(fake_spawn_count == 1U && strstr(fake_spawns[0].cmd, prog_cal) != NULL, "calendar.background 1 with no account starts calendarsync");
 	kwl_online_daemons_close(server);
+	remote_checks(server, argv[1], home_dir);
 
 	/* 2. Custom specs with background keys: unreadable accountd still starts key=1 and held. */
 	specs[0].use = KL_ONLINE_USE_MAIL;

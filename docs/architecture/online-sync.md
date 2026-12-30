@@ -547,7 +547,8 @@ UNIX control socket protocol in `userland/desktop/libonline/control.[ch]`:
 - **Compositor supervision and status (`online-daemons.c`, `online-bar.c`,
   `online-zedbsd.c`)**: inside an unlocked/active user session, the compositor
   watches account lists from `accountd` and manages `mailsync`,
-  `calendarsync`, and `cloudsync` lifecycles (restarting after idle exit `0`
+  `calendarsync`, `cloudsync` and `remotefilesd` (held only: no account starts
+  it) lifecycles (restarting after idle exit `0`
   or lock contention `75` in 60 seconds, backing off crash loops from 2
   seconds to 10 minutes after four failures in 60 seconds, and avoiding tight
   respawns for missing executables). When at least one readable Storage

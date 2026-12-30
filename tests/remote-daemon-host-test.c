@@ -1674,6 +1674,34 @@ answer_questions(
 	return count;
 }
 
+/* Waits until the client sees one question, newer than the last one seen; its number replaces that. */
+static int
+client_new_question(
+	struct client *client,
+	const char *json,
+	long long *number)
+{
+	char id[64];
+	long long seen;
+	int64_t end;
+	int count;
+
+	/* The parent drops the question before and gives the new one a new number, a moment after the child asks. */
+	end = now_ms() + 3000;
+	for (;;) {
+		seen = 0;
+		count = answer_questions(client_ask(client, RF_OP_QUESTIONS, json), &seen, id, sizeof(id));
+		if (count == 1 && seen > *number) {
+			*number = seen;
+			return 1;
+		}
+
+		if (now_ms() >= end)
+			return 0;
+		pause_ms(10);
+	}
+}
+
 /* The JSON of SAVE or TEST for a server. */
 static const char *
 server_json(
@@ -1924,6 +1952,7 @@ requests_tests(
 	expect_number("not listed", answer_questions(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":false}"), &number, last, sizeof(last)), 0);
 	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}");
 	expect("it hears", wait_log(log, "answers on=1 name=ask2", 1, 3000));
+	expect("asked again", client_new_question(&a, "{\"answers\":true}", &number));
 	client_ask(&b, RF_OP_QUESTIONS, id_json(id, ",\"answers\":true"));
 	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":false}");
 	pause_ms(200);
@@ -1934,8 +1963,7 @@ requests_tests(
 	client_open(&b);
 
 	/* The question left is answered, so that only the test's one is asked. */
-	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}");
-	expect_number("still there", answer_questions(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}"), &number, last, sizeof(last)), 1);
+	expect("asked once more", client_new_question(&a, "{\"answers\":true}", &number));
 	expect_text("answered ask2", client_ask(&a, RF_OP_ANSWER, answer_json(number)), "{}\n");
 	expect("ask2 connected", wait_phase(&a, id, "connected"));
 

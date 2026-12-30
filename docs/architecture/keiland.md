@@ -2300,7 +2300,9 @@ bluetooth, sound, battery, input method, virtual desktops). They are driven by
 the same compositor and reached by applications such as Settings through
 libkeiland. While a user session is active, the compositor also supervises the
 per-kind online synchronization daemons (`mailsync`, `calendarsync`,
-`cloudsync`) when enabled by accounts, background settings, or held local state.
+`cloudsync`) when enabled by accounts, background settings, or held local state,
+and the daemon of Remote Files (`remotefilesd`), which only its held local state
+starts.
 `mailsync` is started on a connection the compositor makes itself
 (`WAYLAND_SOCKET`), so its news of new mail (`kl_system_mail_arrived`) is
 believed by that connection and not by an `app_id` it could claim; a daemon that
