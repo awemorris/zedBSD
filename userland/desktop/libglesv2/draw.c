@@ -4770,10 +4770,12 @@ draw_scissor_rect(
 	const struct gles_target *target)
 {
 	VkRect2D rect;
-	int32_t left;
-	int32_t right;
-	int32_t top;
-	int32_t bottom;
+	int64_t width;
+	int64_t height;
+	int64_t left;
+	int64_t right;
+	int64_t top;
+	int64_t bottom;
 
 	/* The whole target. */
 	rect.offset.x = 0;
@@ -4782,33 +4784,43 @@ draw_scissor_rect(
 	if (!state->scissor_test)
 		return rect;
 
-	/* The box, from GL's bottom-left origin to a window's top-left one (a framebuffer object keeps GL's rows). */
+	/*
+	 * The box, from GL's bottom-left origin to a window's top-left one (a
+	 * framebuffer object keeps GL's rows), in 64 bits: its far corner may
+	 * be past the largest int.
+	 */
+	width = (int64_t)target->extent.width;
+	height = (int64_t)target->extent.height;
 	left = state->scissor[0];
-	right = state->scissor[0] + state->scissor[2];
+	right = left + state->scissor[2];
 	top = state->scissor[1];
-	bottom = state->scissor[1] + state->scissor[3];
+	bottom = top + state->scissor[3];
 	if (target->flip) {
-		top = (int32_t)target->extent.height - (state->scissor[1] + state->scissor[3]);
-		bottom = (int32_t)target->extent.height - state->scissor[1];
+		bottom = height - state->scissor[1];
+		top = bottom - state->scissor[3];
 	}
 
 	/* Clipped to the target. */
 	if (left < 0)
 		left = 0;
+	if (left > width)
+		left = width;
 	if (top < 0)
 		top = 0;
-	if (right > (int32_t)target->extent.width)
-		right = (int32_t)target->extent.width;
-	if (bottom > (int32_t)target->extent.height)
-		bottom = (int32_t)target->extent.height;
+	if (top > height)
+		top = height;
+	if (right > width)
+		right = width;
+	if (bottom > height)
+		bottom = height;
 	if (right < left)
 		right = left;
 	if (bottom < top)
 		bottom = top;
 
 	/* The clipped box. */
-	rect.offset.x = left;
-	rect.offset.y = top;
+	rect.offset.x = (int32_t)left;
+	rect.offset.y = (int32_t)top;
 	rect.extent.width = (uint32_t)(right - left);
 	rect.extent.height = (uint32_t)(bottom - top);
 	return rect;

@@ -4710,6 +4710,8 @@ framebuffer_blit(
 	int32_t low_y;
 	int32_t high_x;
 	int32_t high_y;
+	int64_t right;
+	int64_t top;
 	int inside;
 	int status;
 
@@ -4723,11 +4725,19 @@ framebuffer_blit(
 			low_x = state->scissor[0];
 		if (state->scissor[1] > low_y)
 			low_y = state->scissor[1];
-		if (state->scissor[0] + state->scissor[2] < high_x)
-			high_x = state->scissor[0] + state->scissor[2];
-		if (state->scissor[1] + state->scissor[3] < high_y)
-			high_y = state->scissor[1] + state->scissor[3];
+
+		/* The box's far corner, which may be past the largest int. */
+		right = (int64_t)state->scissor[0] + state->scissor[2];
+		top = (int64_t)state->scissor[1] + state->scissor[3];
+		if (right < high_x)
+			high_x = (int32_t)right;
+		if (top < high_y)
+			high_y = (int32_t)top;
 	}
+
+	/* A box beside the draw side lets nothing through. */
+	if (low_x >= high_x || low_y >= high_y)
+		return;
 
 	/* Each axis clipped to the read side's size and to where the draw side may be written. */
 	inside = framebuffer_blit_axis(rectangles[0], rectangles[2], rectangles[4], rectangles[6],
