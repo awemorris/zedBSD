@@ -432,3 +432,8 @@ s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,
 = stretch 30x0 200x30 0x0 0x30
 = 20 30x20 20x30 40x20 20x30
 = foo 30x0 0x30 0x0 0x30
+@@ very-long-radius
+<style>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=a><p style="border-radius:calc(infinity*1px)"></div><div id=b><p style="border-radius:1e9px 1e8px"></div><div id=c><p style="border-radius:0 1e9px 0 0"></div><script>function at(i,x,y){var r=$(i).getBoundingClientRect(),e=document.elementFromPoint(r.x+x,r.y+y);return e?e.localName+(e.parentNode.id||e.id||''):'-'}['a','b','c'].forEach(function(i){t(i,at(i,2,2),at(i,50,2),at(i,98,2),at(i,98,38),at(i,2,20))})</script>
+= a diva pa diva diva pa
+= b divb pb divb divb pb
+= c pc pc divc pc pc
