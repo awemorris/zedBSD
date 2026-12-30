@@ -289,7 +289,9 @@ struct shell_tab {
  *
  * menu_asked says a view asked for the menu over its page and it is not yet
  * shown: menu_tab is that view's tab, menu_edits what can be done there
- * (BROWSER_EDIT_*), and menu_x and menu_y the page's point.
+ * (BROWSER_EDIT_*), and menu_x and menu_y the page's point.  menu_link is the
+ * URL of the link pressed for the menu asked last (NULL for none), kept
+ * while that menu is shown.
  *
  * open_width and open_height are the size a popup window was asked for at
  * (0: the options' size), in the window's units.
@@ -343,6 +345,7 @@ struct shell_state {
 	unsigned menu_edits;
 	float menu_x;
 	float menu_y;
+	char *menu_link;
 
 	enum browser_fullscreen fullscreen_told;
 	int fullscreen_asked;
@@ -479,7 +482,7 @@ static void shell_image(void *context, struct browser_view *view, int error, str
 static int shell_drag_started(void *context, struct browser_view *view, const struct browser_drag *wanted);
 static void shell_drag_answered(void *context, struct browser_view *view, unsigned action);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
-static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
+static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
@@ -489,6 +492,7 @@ static void shell_titlebar_input(struct shell_state *state, const struct shell_t
 static void shell_menu_input(struct shell_state *state, uint32_t item);
 static void shell_menu_key(struct shell_state *state, uint32_t key);
 static void shell_menu_ask(struct shell_state *state);
+static void shell_link_open(struct shell_state *state);
 static void shell_go(struct shell_state *state, int steps);
 static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
@@ -2736,6 +2740,43 @@ shell_closed_open(
 }
 
 /*
+ * Opens the link of the menu over the page in a tab behind the page's, as a
+ * location of its own: the new page hears no referrer and has no opener.
+ */
+static void
+shell_link_open(
+	struct shell_state *state)
+{
+	struct shell_open *open;
+	int failed;
+
+	/* Nothing to open. */
+	if (state->menu_link == NULL)
+		return;
+
+	/* The request, with its own copy of the URL. */
+	failed = 0;
+	open = calloc(1U, sizeof(*open));
+	if (open != NULL)
+		open->url = shell_open_string(state->menu_link, &failed);
+
+	/* Without memory nothing opens. */
+	if (open == NULL || open->url == NULL) {
+		shell_open_free(open);
+		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(ENOMEM));
+		fflush(stdout);
+		return;
+	}
+
+	/* Behind the tab in front, in its window, carried out by the loop. */
+	open->typed = 1;
+	open->from_window = state;
+	open->from = state->tab;
+	open->background = 1;
+	shell_open_keep(state->program, open);
+}
+
+/*
  * Keeps a handed URL its window cannot take (full, or going) as a request for
  * a window of its own, which the loop makes once it is not walking its
  * windows.  Without memory for it the URL is refused.
@@ -4325,6 +4366,13 @@ shell_menu_input(
 	case SHELL_MENU_ZOOM_NONE:
 		shell_zoom(state, state->tab, 0);
 		break;
+	case SHELL_MENU_LINK_OPEN:
+		shell_link_open(state);
+		break;
+	case SHELL_MENU_LINK_COPY:
+		if (state->menu_link != NULL)
+			kl_window_copy(state->window.kui, state->menu_link, strlen(state->menu_link));
+		break;
 	case SHELL_MENU_FULLSCREEN:
 		/* The page's full screen is left; otherwise the window's is turned over. */
 		if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE) {
@@ -4383,6 +4431,7 @@ static void
 shell_menu_ask(
 	struct shell_state *state)
 {
+	const char *url;
 	int x;
 	int y;
 	int error;
@@ -4399,7 +4448,8 @@ shell_menu_ask(
 	/* At the page's point in the window, which is below the row of tabs. */
 	x = (int)state->menu_x;
 	y = (int)state->menu_y + (int)state->top;
-	error = shell_menu_context(&state->menu, state->menu_edits, x, y);
+	url = shell_string(browser_view_url(state->tab->view));
+	error = shell_menu_context(&state->menu, state->menu_edits, state->menu_link, url, x, y);
 	if (error != 0) {
 		printf("ZBROWSER MENU context none errno=%d\n", error);
 		fflush(stdout);
@@ -5137,6 +5187,8 @@ shell_release(
 
 	/* The menu and the titlebar before the window they belong to. */
 	shell_menu_close(&state->menu);
+	free(state->menu_link);
+	state->menu_link = NULL;
 	shell_titlebar_close(&state->titlebar);
 
 	/* A file chooser open over the window, which closes before the window goes. */
@@ -5943,7 +5995,8 @@ shell_context_menu(
 	struct browser_view *view,
 	float x,
 	float y,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
@@ -5963,6 +6016,12 @@ shell_context_menu(
 	state->menu_edits = edits;
 	state->menu_x = x;
 	state->menu_y = y;
+
+	/* The link there, which is valid only during the call; without memory for it the menu has no link's rows. */
+	free(state->menu_link);
+	state->menu_link = NULL;
+	if (link != NULL)
+		state->menu_link = strdup(link);
 }
 
 /*

@@ -366,7 +366,7 @@ expect_link(
 	const char *start_of,
 	const char *end_of)
 {
-	char name[256];
+	char name[640];
 	char wanted[256];
 	size_t length;
 	size_t tail;
@@ -577,15 +577,15 @@ cases(
 	right(view, 10, 250);
 	expect_link("L5", "file://", "/page.html#x");
 
-	/* L6: a link in a frame's document is not told. */
-	start(view, NULL);
-	right(view, 22, 310);
-	expect_link("L6", "(none)", "");
-
 	/* F1: a frame of the page's own agent. */
 	start(view, "f.contentWindow.getSelection().selectAllChildren(f.contentDocument.getElementById('q'))");
 	right(view, 22, 290);
 	expect_menu("F1", 1, 22, 290, C | A);
+
+	/* L6: a link in a frame's document is not told. */
+	start(view, NULL);
+	right(view, 22, 310);
+	expect_link("L6", "(none)", "");
 
 	/* G1 and G2: a sandboxed frame, in a view of its own threads; the keys go to it. */
 	if (threaded) {

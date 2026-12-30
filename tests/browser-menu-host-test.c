@@ -216,6 +216,7 @@ test_context_link(void)
 	test_link_rows(&menu, "link: http", "http://a.example/x", "http://a.example/", 1, 1);
 	test_link_rows(&menu, "link: https", "https://a.example/x", "http://a.example/", 1, 1);
 	test_link_rows(&menu, "link: file on a file", "file:///home/x.html", "file:///home/page.html", 1, 1);
+	test_link_rows(&menu, "link: file on a file's path", "file:///home/x.html", "/home/page.html", 1, 1);
 	test_link_rows(&menu, "link: http on a file", "http://a.example/x", "file:///home/page.html", 1, 1);
 	test_link_rows(&menu, "link: http, the page unknown", "http://a.example/x", NULL, 1, 1);
 
