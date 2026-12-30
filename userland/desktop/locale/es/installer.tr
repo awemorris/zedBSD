@@ -535,3 +535,5 @@ msg	The installation has finished	La instalación ha finalizado
 msg	SATA/IDE	SATA/IDE
 # userland/desktop/installer/screens.c:2376
 msg	USB or removable	USB o extraíble
+# userland/desktop/installer/screens.c:2383
+msg	(4096-byte sectors)	(sectores de 4096 bytes)
