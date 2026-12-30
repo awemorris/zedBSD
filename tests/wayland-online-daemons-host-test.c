@@ -49,6 +49,7 @@ static uint64_t last_timer_due = UINT64_MAX;
 static int key_mail_bg;
 static int key_cal_bg;
 static int key_cloud_bg;
+static int key_calendar_default;
 
 static struct {
 	char cmd[512];
@@ -305,6 +306,10 @@ kwl_settings_number(
 	}
 	if (strcmp(name, "test.cloud.bg") == 0) {
 		*number = key_cloud_bg;
+		return 0;
+	}
+	if (strcmp(name, "calendar.background") == 0) {
+		*number = key_calendar_default;
 		return 0;
 	}
 	return ENOENT;
@@ -732,6 +737,21 @@ main(
 	server->session = 0;
 	kwl_online_daemons_tick(server);
 	check(fake_spawn_count == 0U, "non-session starts no sync daemon");
+	kwl_online_daemons_close(server);
+
+	/* The default table keeps calendarsync with no account while calendar.background is 1. */
+	kwl_online_daemons_set_specs(NULL, 0U);
+	server->session = 1;
+	check(make_exec_file(prog_cal) == 0, "calendarsync fake binary created");
+	kwl_online_daemons_accounts(server, accts, 0U);
+	key_calendar_default = 0;
+	reset_events();
+	kwl_online_daemons_tick(server);
+	check(fake_spawn_count == 0U, "calendar.background 0 with no account starts nothing");
+	key_calendar_default = 1;
+	reset_events();
+	kwl_online_daemons_tick(server);
+	check(fake_spawn_count == 1U && strstr(fake_spawns[0].cmd, prog_cal) != NULL, "calendar.background 1 with no account starts calendarsync");
 	kwl_online_daemons_close(server);
 
 	/* 2. Custom specs with background keys: unreadable accountd still starts key=1 and held. */

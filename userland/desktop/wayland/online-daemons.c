@@ -80,12 +80,13 @@ struct online_daemon_state {
  * Default table of managed sync daemons.
  *
  * The fourth field names the settings key that keeps the daemon running
- * without an account; mail and calendar add theirs with their keys.  The
- * fifth is set for the daemon started on a lent connection.
+ * without an account: the calendar's is on while an alarm of this computer's
+ * events is to come; mail adds its own with its key.  The fifth is set for
+ * the daemon started on a lent connection.
  */
 static const struct kwl_online_daemon_spec online_default_specs[ONLINE_DAEMONS_MAX] = {
 	{ KL_ONLINE_USE_MAIL, "mail", KEILAND_LIBEXECDIR "/mailsync", NULL, 1U },
-	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", NULL, 0U },
+	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", "calendar.background", 0U },
 	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL, 0U }
 };
 
