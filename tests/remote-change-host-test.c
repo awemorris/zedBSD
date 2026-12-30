@@ -202,6 +202,7 @@ static void test_fsync(void);
 static void test_no_flush(void);
 static void test_fsync_times(void);
 static void test_refused(void);
+static void test_refused_release(void);
 static void test_conflict(void);
 static void test_retries(void);
 static void test_sent(void);
@@ -243,6 +244,7 @@ main(
 	test_no_flush();
 	test_fsync_times();
 	test_refused();
+	test_refused_release();
 	test_conflict();
 	test_retries();
 	test_sent();
@@ -2417,6 +2419,51 @@ sweep_point(
 	content_close(&content);
 	world_close(&world);
 	return reached;
+}
+
+/* A release while a refused write is under way: the bytes are still made CLOSED, and tried once more. */
+static void
+test_refused_release(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	unsigned char *bytes;
+	size_t size;
+	unsigned waiting;
+	unsigned blocked;
+	int persist;
+
+	for (persist = 0; persist < 2; persist++) {
+		world_open(&world, 2, 20);
+		server_put(&world, "a.txt", 100000, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 10, 100, 2);
+		bytes = content_bytes(&content, &size);
+		spy_plan(SPY_WRITE, 1, SPY_ERRNO, ENOSPC, persist);
+		spy.write_delay_ms = 300;
+		result_open(&result);
+		rf_changes_sync(world.changes, content.change, result_done, &result);
+		pause_ms(100);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		CHECK(result_wait(&result, LONG_MS) == ENOSPC);
+		if (persist == 0) {
+			CHECK(wait_ended(&world, 1, LONG_MS));
+			CHECK(server_is(&world, "a.txt", bytes, size));
+		} else {
+			pause_ms(800);
+			counts(&world, &waiting, &blocked);
+			CHECK(waiting == 0 && blocked == 1);
+			CHECK(spy_calls(SPY_WRITE) == 2U);
+			CHECK(record_says(&world, "phase closed"));
+			CHECK(local_holds(&world, bytes, size));
+		}
+		free(bytes);
+		content_close(&content);
+		world_close(&world);
+	}
+	printf("refused during a release: CLOSED, tried once more\n");
 }
 
 /* Every call of each operation, failing with each errno or cut before or after. */

@@ -115,6 +115,7 @@ struct rf_change {
 	int unwanted;			/* nobody wants it: only to be put away */
 	int sent;			/* the server has all of it */
 	int blocked;			/* the errno that stops the sending; 0: none */
+	int unflushed;			/* the bytes or the record could not be made durable */
 	int latched;			/* a failed flush of the bytes that no fsync was told yet */
 	int record_unsure;		/* the record on the disk may say SENT */
 	int busy;			/* a thread has the record, the hashes and the server's file */
@@ -209,7 +210,7 @@ static int change_resize(struct rf_changes *changes, struct rf_change *change, u
 static int change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 static int change_finish(struct rf_changes *changes, struct rf_change *change, uint64_t size, uint64_t epoch, struct rf_info *info, int *closed);
 static int change_done(struct change_sender *sender, struct rf_change *change, uint64_t epoch, const struct rf_info *info, int closed);
-static int change_failed(struct change_sender *sender, struct rf_change *change, int error);
+static int change_failed(struct change_sender *sender, struct rf_change *change, uint64_t epoch, int error);
 static void change_drop_file(struct rf_changes *changes, struct rf_change *change);
 static int change_put_away(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static void *change_watch_main(void *argument);
@@ -856,6 +857,7 @@ rf_changes_sync(
 		error = change->latched;
 		change->latched = 0;
 		change->blocked = 0;
+		change->unflushed = 0;
 		change->due_ms = change_now_ms();
 		(void)pthread_cond_broadcast(&changes->wake);
 	} else if (change->sent == 0) {
@@ -870,6 +872,7 @@ rf_changes_sync(
 
 		/* A blocked change is tried once more, and nothing waits for its time. */
 		change->blocked = 0;
+		change->unflushed = 0;
 		change->interval_ms = 0;
 		change->eio_tries = 0;
 		change->due_ms = change_now_ms();
@@ -1254,6 +1257,7 @@ change_release(
 
 	/* A blocked or waiting change is tried again at once. */
 	change->blocked = 0;
+	change->unflushed = 0;
 	change->interval_ms = 0;
 	change->eio_tries = 0;
 	change->due_ms = now_ms;
@@ -1333,8 +1337,10 @@ change_move_waiters(
 	struct change_waiter **last;
 	struct change_waiter *waiter;
 
-	for (waiter = from->waiters; waiter != NULL; waiter = waiter->next)
+	for (waiter = from->waiters; waiter != NULL; waiter = waiter->next) {
 		waiter->durable = 0;
+		waiter->sync_marked = 0;
+	}
 	for (last = &to->waiters; *last != NULL; last = &(*last)->next)
 		continue;
 	*last = from->waiters;
@@ -1630,7 +1636,7 @@ change_pick(
 		net = 0;
 		waiting = 0;
 		if (end == 0) {
-			if (change->unwanted != 0 || change->sent != 0 || change->blocked != 0)
+			if (change->unwanted != 0 || change->sent != 0 || change->unflushed != 0)
 				continue;
 
 			/* The disk's part needs no connection and waits for no time. */
@@ -1640,7 +1646,8 @@ change_pick(
 				if (waiter->durable == 0)
 					disk = 1;
 			}
-			net = change->held_by == NULL && (waiting != 0 || (change->modifiers == 0 && change->epoch != 0));
+			net = change->held_by == NULL && change->blocked == 0 &&
+			      (waiting != 0 || (change->modifiers == 0 && change->epoch != 0));
 			if (disk == 0 && net == 0)
 				continue;
 			if (disk == 0 && connected == 0) {
@@ -1764,7 +1771,7 @@ change_disk(
 	uint64_t epoch;
 	int closing;
 	int flushing;
-	int blocked;
+	int unflushed;
 	int error;
 
 	/* What there is to do, and the fsyncs that are waiting for it. */
@@ -1772,7 +1779,7 @@ change_disk(
 
 	closing = change->modifiers == 0 && change->epoch != change->closed_epoch && change->unwanted == 0 && change->sent == 0;
 	flushing = closing;
-	blocked = change->blocked;
+	unflushed = change->unflushed;
 	for (waiter = change->waiters; waiter != NULL; waiter = waiter->next) {
 		waiter->sync_marked = 1;
 		if (waiter->durable == 0)
@@ -1784,7 +1791,7 @@ change_disk(
 
 	(void)pthread_mutex_unlock(&changes->lock);
 
-	if (flushing == 0 || blocked != 0)
+	if (flushing == 0 || unflushed != 0)
 		return 0;
 
 	error = rf_edits_sync(changes->options.edits, change->edit);
@@ -1794,6 +1801,7 @@ change_disk(
 		(void)pthread_mutex_lock(&changes->lock);
 
 		change->blocked = error;
+		change->unflushed = 1;
 		if (change->waiters == NULL)
 			change->latched = error;
 		change_answer_all(change, error, answers);
@@ -1827,6 +1835,7 @@ change_disk(
 		(void)pthread_mutex_lock(&changes->lock);
 
 		change->blocked = error;
+		change->unflushed = 1;
 		change_answer_all(change, error, answers);
 
 		(void)pthread_mutex_unlock(&changes->lock);
@@ -1878,7 +1887,7 @@ change_send(
 
 	looked = fstat(change->descriptor, &status);
 	if (looked != 0) {
-		freed = change_failed(sender, change, EIO);
+		freed = change_failed(sender, change, epoch, EIO);
 		return freed;
 	}
 	size = (uint64_t)status.st_size;
@@ -1894,7 +1903,7 @@ change_send(
 	if (error == 0)
 		error = change_finish(changes, change, size, epoch, &info, &closed);
 	if (error != 0) {
-		freed = change_failed(sender, change, error);
+		freed = change_failed(sender, change, epoch, error);
 		return freed;
 	}
 
@@ -2407,13 +2416,15 @@ change_done(
 
 /*
  * After a round that stopped: a yield is taken up again, a failure that
- * passes waits, and anything else blocks the change.  The fsyncs hear what
+ * passes waits, and anything else blocks the change, unless it was released
+ * again while the round ran, which is one more try.  The fsyncs hear what
  * happened.  The bytes and the record stay in every case.
  */
 static int
 change_failed(
 	struct change_sender *sender,
 	struct rf_change *change,
+	uint64_t epoch,
 	int error)
 {
 	struct rf_changes *changes;
@@ -2464,8 +2475,12 @@ change_failed(
 				change->interval_ms = most_ms;
 			change->due_ms = now_ms + change->interval_ms;
 		} else {
-			change->blocked = error;
-			blocked = 1;
+			if (change->epoch != epoch) {
+				change->due_ms = now_ms;
+			} else {
+				change->blocked = error;
+				blocked = 1;
+			}
 			if (told == ESTALE)
 				told = EIO;
 		}
