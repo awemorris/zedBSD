@@ -411,9 +411,9 @@ M	SVGViewElement	zoomAndPan	absent
 M	SVGSymbolElement	viewBox	native:bind_svg_reflect_rect
 M	SVGSymbolElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGStopElement	offset	native:bind_svg_reflect_number
-M	SVGScriptElement	type	absent
-M	SVGScriptElement	href	absent
-M	SVGScriptElement	async	absent
+M	SVGScriptElement	type	native:bind_svg_script_type_get,bind_svg_script_type_set
+M	SVGScriptElement	href	native:bind_svg_reflect_href
+M	SVGScriptElement	async	native:bind_svg_script_async_get,bind_svg_script_async_set
 M	SVGSVGElement	x	native:bind_svg_reflect_length
 M	SVGSVGElement	y	native:bind_svg_reflect_length
 M	SVGSVGElement	width	native:bind_svg_reflect_length
@@ -465,7 +465,7 @@ M	SVGPatternElement	width	native:bind_svg_reflect_length
 M	SVGPatternElement	height	native:bind_svg_reflect_length
 M	SVGPatternElement	viewBox	native:bind_svg_reflect_rect
 M	SVGPatternElement	preserveAspectRatio	native:bind_svg_reflect_aspect
-M	SVGPatternElement	href	absent
+M	SVGPatternElement	href	native:bind_svg_reflect_href
 M	SVGPatternElement	requiredExtensions	absent
 M	SVGPatternElement	systemLanguage	absent
 M	SVGMaskElement	maskUnits	native:bind_svg_reflect_enumeration
@@ -487,7 +487,7 @@ M	SVGMarkerElement	viewBox	native:bind_svg_reflect_rect
 M	SVGMarkerElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGMarkerElement	setOrientToAngle	absent
 M	SVGMarkerElement	setOrientToAuto	absent
-M	SVGMPathElement	href	absent
+M	SVGMPathElement	href	native:bind_svg_reflect_href
 M	SVGLinearGradientElement	x1	native:bind_svg_reflect_length
 M	SVGLinearGradientElement	y1	native:bind_svg_reflect_length
 M	SVGLinearGradientElement	x2	native:bind_svg_reflect_length
@@ -499,7 +499,7 @@ M	SVGLineElement	y2	native:bind_svg_reflect_length
 M	SVGGradientElement	gradientUnits	native:bind_svg_reflect_enumeration
 M	SVGGradientElement	gradientTransform	native:bind_svg_reflect_transforms
 M	SVGGradientElement	spreadMethod	native:bind_svg_reflect_enumeration
-M	SVGGradientElement	href	absent
+M	SVGGradientElement	href	native:bind_svg_reflect_href
 M	SVGForeignObjectElement	x	native:bind_svg_reflect_length
 M	SVGForeignObjectElement	y	native:bind_svg_reflect_length
 M	SVGForeignObjectElement	width	native:bind_svg_reflect_length
@@ -510,7 +510,7 @@ M	SVGFilterElement	x	native:bind_svg_reflect_length
 M	SVGFilterElement	y	native:bind_svg_reflect_length
 M	SVGFilterElement	width	native:bind_svg_reflect_length
 M	SVGFilterElement	height	native:bind_svg_reflect_length
-M	SVGFilterElement	href	absent
+M	SVGFilterElement	href	native:bind_svg_reflect_href
 M	SVGFETurbulenceElement	baseFrequencyX	absent
 M	SVGFETurbulenceElement	baseFrequencyY	absent
 M	SVGFETurbulenceElement	numOctaves	native:bind_svg_reflect_integer
@@ -579,7 +579,7 @@ M	SVGFEImageElement	y	native:bind_svg_reflect_length
 M	SVGFEImageElement	width	native:bind_svg_reflect_length
 M	SVGFEImageElement	height	native:bind_svg_reflect_length
 M	SVGFEImageElement	result	absent
-M	SVGFEImageElement	href	absent
+M	SVGFEImageElement	href	native:bind_svg_reflect_href
 M	SVGFEGaussianBlurElement	in1	absent
 M	SVGFEGaussianBlurElement	stdDeviationX	absent
 M	SVGFEGaussianBlurElement	stdDeviationY	absent

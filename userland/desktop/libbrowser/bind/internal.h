@@ -907,6 +907,8 @@ struct bind_window {
 	 * window watches the cookies (the host counts it) and the number of the last change it has read.
 	 */
 	struct vm_cell *cookie_hook;
+	/* The prelude's function that gives an SVG element's href as an SVGAnimatedString (NULL until the prelude sets it). */
+	struct vm_cell *svg_string_hook;
 	uint64_t cookie_seen;
 	int cookie_watched;
 	/* The prelude's function that fires visualViewport's resize event (NULL until the prelude sets it). */
