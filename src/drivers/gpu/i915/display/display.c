@@ -32,6 +32,7 @@
 #include "hpd.h"
 #include "interrupts.h"
 #include "output.h"
+#include "output-modes.h"
 #include "display-power.h"
 #include "present.h"
 #include "resident.h"
@@ -99,9 +100,6 @@
  */
 #define I915_DISPLAY_OTHER_ID		0x100U
 
-/* The largest frame the node's display accepts (64 MiB). */
-#define I915_DISPLAY_MAX_FRAME_BYTES	(64ULL << 20)
-
 /*
  * The mask of a PCH id, the PCH ids an emulated ISA bridge carries,
  * the Alder Lake PCH a guest of an Alder Lake GPU assumes, and the
@@ -157,6 +155,8 @@ static int i915_display_other(struct i915_display *display, int resident, uint32
 static void i915_display_key(struct i915_device *device, unsigned kind, int port, char *name, unsigned size);
 static int i915_display_other_query(struct i915_device *device, unsigned connector, struct gpu_display_info *request);
 static int i915_display_other_mode(struct i915_display *display, struct gpu_display_mode *request);
+static void i915_display_other_listed(struct i915_display *display, unsigned connector, struct gpu_display_info *request);
+static int i915_display_listed_mode(const struct gpu_mode_list *list, struct gpu_display_mode *request);
 static int i915_display_power(void *device, void *session, const struct gpu_display_power *request);
 static int i915_display_refresh(void *device, void *session, struct gpu_display_refresh *request);
 static int i915_display_other_check(struct i915_display *display, uint32_t display_id, uint64_t generation, int *connected);
@@ -2169,7 +2169,7 @@ i915_display_mode(
 	if (error != 0)
 		return error;
 
-	/* Another connector of the inventory: its preferred mode, which it is not lit with. */
+	/* Another connector of the inventory: its listed modes, or its one preferred mode. */
 	if (!resident) {
 		error = i915_display_other_mode(owner_device->display, request);
 		return error;
@@ -2770,9 +2770,10 @@ i915_display_key(
 }
 
 /*
- * Describes another connector of the inventory: connected or not, its
- * preferred mode (from its EDID) as the current, preferred and largest
- * one, one plane, not active (this driver does not light it).
+ * Describes another connector of the inventory: connected or not, one plane,
+ * and its mode.  A connected external output with a list of modes offers
+ * them all (a present changes the mode); any other offers its preferred mode
+ * (from its EDID) as the current, preferred and largest one.
  */
 static int
 i915_display_other_query(
@@ -2826,6 +2827,10 @@ i915_display_other_query(
 	request->physical_width_mm = output.width_mm;
 	request->physical_height_mm = output.height_mm;
 
+	/* The listed modes of a connected external output, over the single mode above. */
+	if (output.connected)
+		i915_display_other_listed(device->display, connector, request);
+
 	/* Its key. */
 	i915_display_key(device, output.kind, output.port, request->name, sizeof(request->name));
 
@@ -2834,8 +2839,105 @@ i915_display_other_query(
 }
 
 /*
- * Enumerates or checks the mode of another connector: its preferred mode
- * only, of its current generation, while it is connected.
+ * Fills a connected connector's description from its listed modes: the
+ * default is preferred, the maxima are the widest and highest of the list,
+ * the current mode is the head's when it is the head, else the default, and
+ * a present changes the mode.  A connector without a list is left as it is.
+ */
+static void
+i915_display_other_listed(
+	struct i915_display *display,
+	unsigned connector,
+	struct gpu_display_info *request)
+{
+	struct gpu_mode_list *list;
+	const struct gpu_display_timing *first;
+	uint32_t width;
+	uint32_t height;
+	uint32_t refresh;
+	uint32_t index;
+	int error;
+
+	/* The list (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return;
+	error = drv_i915_output_modes(display, connector, list);
+	if (error != 0) {
+		kern_free(list);
+		return;
+	}
+
+	/* The default, and the widest and highest sizes. */
+	first = &list->modes[0];
+	request->preferred_width = first->h_active;
+	request->preferred_height = first->v_active;
+	request->max_width = 0U;
+	request->max_height = 0U;
+	for (index = 0U; index < list->count; index++) {
+		if (list->modes[index].h_active > request->max_width)
+			request->max_width = list->modes[index].h_active;
+		if (list->modes[index].v_active > request->max_height)
+			request->max_height = list->modes[index].v_active;
+	}
+
+	/* The current mode: the head's, else the default. */
+	error = drv_i915_head_mode(display, connector, &width, &height, &refresh);
+	if (error != 0) {
+		width = first->h_active;
+		height = first->v_active;
+		refresh = first->refresh_mhz;
+	}
+	request->current_width = width;
+	request->current_height = height;
+	request->refresh_millihz = refresh;
+
+	/* A present changes the mode. */
+	request->flags |= GPU_DISPLAY_ATOMIC_MODE_PRESENT;
+
+	kern_free(list);
+}
+
+/* Enumerates or checks a mode of a connector's list. */
+static int
+i915_display_listed_mode(
+	const struct gpu_mode_list *list,
+	struct gpu_display_mode *request)
+{
+	const struct gpu_display_timing *timing;
+	uint32_t index;
+	int error;
+
+	/* Enumeration: the listed modes, the default first. */
+	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
+		request->count = list->count;
+		if (request->index == GPU_DISPLAY_COUNT_ONLY)
+			return 0;
+		if (request->index >= list->count)
+			return EINVAL;
+
+		/* The mode of the index. */
+		timing = &list->modes[request->index];
+		request->width = timing->h_active;
+		request->height = timing->v_active;
+		request->refresh_millihz = timing->refresh_mhz;
+		return 0;
+	}
+
+	/* Validation: a listed size at a listed rate (0 takes the first of the size). */
+	error = gpu_modes_find(list, request->width, request->height, request->refresh_millihz, &index);
+	if (error != 0)
+		return EINVAL;
+	request->refresh_millihz = list->modes[index].refresh_mhz;
+
+	/* Succeeded: the mode is listed. */
+	return 0;
+}
+
+/*
+ * Enumerates or checks the mode of another connector, of its current
+ * generation, while it is connected: its listed modes, or its preferred
+ * mode only when it has no list.
  */
 static int
 i915_display_other_mode(
@@ -2843,15 +2945,34 @@ i915_display_other_mode(
 	struct gpu_display_mode *request)
 {
 	struct i915_hpd_output output;
+	struct gpu_mode_list *list;
+	unsigned connector;
 	int error;
 
-	/* The connector of the ID, of this generation, connected and with a mode (the panel's own while the node has it). */
-	error = drv_i915_display_output_connector(display, request->display_id - I915_DISPLAY_OTHER_ID, &output);
+	/* The connector of the ID, of this generation, connected (the panel's own while the node has it). */
+	connector = request->display_id - I915_DISPLAY_OTHER_ID;
+	error = drv_i915_display_output_connector(display, connector, &output);
 	if (error != 0)
 		return ENOENT;
 	if (request->generation != output.generation)
 		return ESTALE;
-	if (!output.connected || output.width == 0U)
+	if (!output.connected)
+		return ENOENT;
+
+	/* An external output with a list of modes (a few kilobytes, not on the stack). */
+	list = kern_calloc(1U, sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+	error = drv_i915_output_modes(display, connector, list);
+	if (error == 0) {
+		error = i915_display_listed_mode(list, request);
+		kern_free(list);
+		return error;
+	}
+	kern_free(list);
+
+	/* Without a list, the one mode its EDID gave. */
+	if (output.width == 0U)
 		return ENOENT;
 
 	/* Enumeration: the one preferred mode. */
@@ -3200,9 +3321,8 @@ i915_display_edid_bytes(
 
 /*
  * Logs what the shared mode code makes of the resident output's EDID on
- * its link: the timings the sink names, the ones the link carries (with
- * why the others are not), and that the output is shown in its current
- * mode only, since this driver does not re-time a lit output.
+ * its link: the timings the sink names and the ones the link carries (with
+ * why the others are not).
  */
 static void
 i915_display_edid_log(
@@ -3271,7 +3391,7 @@ i915_display_edid_log(
 		    reason == GPU_MODES_FITS ? "carried" : "not carried",
 		    reason);
 	}
-	kern_logf("i915: display modes: %s %s 0x%04x: %u timings, %u carried (lanes %u, %u kHz); shown in the current mode only (no re-time of a lit output)\n",
+	kern_logf("i915: display modes: %s %s 0x%04x: %u timings, %u carried (lanes %u, %u kHz)\n",
 	    panel ? "eDP" : drv_i915_display_output_name(display),
 	    edid->vendor,
 	    edid->product,
