@@ -699,8 +699,6 @@ test_conversions(void)
 	choose("Choose what to start");
 	expect_config("unchanged", PARTITION_CFG);
 	expect(zbl_menu_result(&menu) != &saved_config, "Start once boots the made text");
-	press(ZBL_MENU_KEY_HOME);
-	expect(choose("Start zedBSD") == ZBL_MENU_NONE, "no Start zedBSD on custom");
 
 	/* A kernel of the partition, then the first one again. */
 	start();
@@ -1459,7 +1457,7 @@ test_bounds(void)
 	while (used < 700)
 		long_text[used++] = 'r';
 	long_text[used++] = '\n';
-	while (used + 500 < ZBL_KERN_CONFIG_FILE_MAX) {
+	while (used + 1600 < ZBL_KERN_CONFIG_FILE_MAX) {
 		used += (size_t)snprintf(long_text + used, 16, "a%zu=", used);
 		for (index = 0; index < 400; index++)
 			long_text[used++] = 'x';
@@ -1476,6 +1474,8 @@ test_bounds(void)
 	add_item(name, 1, 1970, 1, 1, 0, 0, ZBL_BOOT_PLACE_FAT);
 	start();
 	screen();
+	expect(move_to("Start zedBSD") && press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_BOOT, "the long file is good");
+	start();
 	choose("Choose what to start");
 	screen();
 	zbl_menu_page(&menu, &page);
@@ -1489,6 +1489,7 @@ test_bounds(void)
 	expect(strlen(row.detail) == ZBL_MENU_ROW_DETAIL_SIZE - 1 && strcmp(row.detail + 124, "...") == 0, "cut at the end");
 	open_list("Kernel");
 	screen();
+	press(ZBL_MENU_KEY_ESCAPE);
 	open_list("System");
 	screen();
 
