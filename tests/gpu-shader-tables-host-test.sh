@@ -2,7 +2,7 @@
 # How many storage buffers, uniform blocks and sampled images the i915 and xe shader compilers take, on the host.
 #
 # Compiles the compute shaders of tests/gpu-shader-tables/ with glslc, then with tests/gpu-shader-tables-host-test.c
-# for each generation of the driver, and checks each kernel against the table below; Mesa's brw_disasm and brw_asm
+# for each generation of each driver, and checks each kernel against the table below; Mesa's brw_disasm and brw_asm
 # (BRW_TOOLS: a Mesa 25.0.7 build's src/intel/compiler) read each kernel back into the same bytes, and on the i915's
 # Gen12 the registers three kernels read their buffers' addresses from are compared with the ones their blocks give.
 # Last line: gpu-shader-tables-host-test: PASS or FAIL.
@@ -14,9 +14,6 @@ out=${1:-build/tmp/gpu-shader-tables}
 mkdir -p "$out" || exit 1
 tools=${BRW_TOOLS:-build/mesa-tools/build-asm/src/intel/compiler}
 status=0
-
-# The rows of the xe driver are run when its compiler takes the same tables.
-with_xe=0
 
 # Name, blocks, sampled images, and what the i915 and the xe do with it (pass or refuse).
 table='
@@ -77,11 +74,9 @@ fi
 ${CC:-cc} -std=gnu99 -O0 -g -Wall -Wextra -Werror -Wno-unused-function -I include -I . -DHAL_ARCH_AMD64 \
 	tests/gpu-shader-tables-host-test.c -lm -o "$out/i915" ||
 	{ echo "gpu-shader-tables-host-test: FAIL (build i915)"; exit 1; }
-if [ $with_xe -eq 1 ]; then
-	${CC:-cc} -std=gnu99 -O0 -g -Wall -Wextra -Werror -Wno-unused-function -I include -I . -DHAL_ARCH_AMD64 -DTEST_XE \
-		tests/gpu-shader-tables-host-test.c -lm -o "$out/xe" ||
-		{ echo "gpu-shader-tables-host-test: FAIL (build xe)"; exit 1; }
-fi
+${CC:-cc} -std=gnu99 -O0 -g -Wall -Wextra -Werror -Wno-unused-function -I include -I . -DHAL_ARCH_AMD64 -DTEST_XE \
+	tests/gpu-shader-tables-host-test.c -lm -o "$out/xe" ||
+	{ echo "gpu-shader-tables-host-test: FAIL (build xe)"; exit 1; }
 
 # The disassembler's name of a generation.
 mesa_generation() {
@@ -159,11 +154,9 @@ while read -r name blocks samplers i915 xe; do
 	for generation in 9 11 12; do
 		run_one i915 $generation "$name" "$blocks" "$samplers" "$i915"
 	done
-	if [ $with_xe -eq 1 ]; then
-		for generation in 125 200; do
-			run_one xe $generation "$name" "$blocks" "$samplers" "$xe"
-		done
-	fi
+	for generation in 125 200; do
+		run_one xe $generation "$name" "$blocks" "$samplers" "$xe"
+	done
 done <<TABLE
 $table
 TABLE
