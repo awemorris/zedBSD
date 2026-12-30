@@ -419,6 +419,7 @@ static int page_img_patchable(struct page *page, struct layout_tree *tree, const
 static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
+static void page_restyle_flow(const struct page_motion_scope *scope, const struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static void page_restyle_note(const struct page_motion_scope *scope, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_svg_paint_def_kind(const struct dom_element *element);
 static void page_svg_paint_def_changed(struct dom_element *element);
@@ -3885,6 +3886,7 @@ page_layout(
 	if (error == 0 && !page->layout_gated && page->laid_out) {
 		page_scroll_settle(page, &page->layout);
 		page_auto_hold(page, &page->anchor);
+		page->document->scroll_anchor_off = 0;
 	}
 	page->anchor.node = NULL;
 
@@ -7774,6 +7776,55 @@ page_script_changes(
 }
 
 /*
+ * When a change of style takes a displayed element out of the flow or back into it, the page itself moved what is around it: the next
+ * layout does not hold the place of what the nearest scroller around the element shows (css-scroll-anchoring, the suppression
+ * triggers).  An inline element is none of them, as elsewhere on the web.
+ */
+static void
+page_restyle_flow(
+	const struct page_motion_scope *scope,
+	const struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after)
+{
+	const struct css_style *style;
+	const struct css_style *flowed;
+	const struct dom_node *node;
+	struct dom_document *document;
+	size_t index;
+	int was;
+	int is;
+
+	/* Out of the flow or into it, of an element with a box before and after. */
+	was = before->position == CSS_POSITION_ABSOLUTE || before->position == CSS_POSITION_FIXED;
+	is = after->position == CSS_POSITION_ABSOLUTE || after->position == CSS_POSITION_FIXED;
+	flowed = was ? after : before;
+	if (was == is || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE || flowed->display == CSS_DISPLAY_INLINE)
+		return;
+
+	/* The nearest scroller around it, whose note of what it shows goes; one that is not scrolled has none. */
+	document = element->node.document;
+	for (node = dom_flat_parent(&element->node); node != NULL; node = dom_flat_parent(node)) {
+		for (index = 0; index < document->scroll_anchor_count; index++) {
+			if (document->scroll_anchors[index].scroller == node) {
+				document->scroll_anchors[index] = document->scroll_anchors[--document->scroll_anchor_count];
+				return;
+			}
+		}
+
+		/* The overflow of the root and of the body is the viewport's. */
+		if (node->type != DOM_ELEMENT || node->parent == &document->node || (node->parent != NULL && node->parent->parent == &document->node))
+			continue;
+		style = scope->css != NULL ? css_engine_kept_style(scope->css, (const struct dom_element *)node) : NULL;
+		if (style != NULL && style->overflow_y != CSS_OVERFLOW_VISIBLE && style->overflow_y != CSS_OVERFLOW_CLIP)
+			return;
+	}
+
+	/* The viewport of the page. */
+	document->scroll_anchor_off = 1;
+}
+
+/*
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element the last layout showed is looked at (it had a box, or it is of display:
@@ -7813,6 +7864,7 @@ page_restyle_note(
 	}
 	if (ticked)
 		return;
+	page_restyle_flow(scope, element, before, after);
 	page_script_changes(scope, element, before, after);
 	if (after->transition_duration == NULL)
 		return;

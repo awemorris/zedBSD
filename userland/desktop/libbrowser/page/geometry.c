@@ -2286,7 +2286,7 @@ page_auto_hold(
 	int moved;
 
 	/* Nothing to hold, or the element lost its box. */
-	if (anchor->node == NULL || !page->laid_out)
+	if (anchor->node == NULL || !page->laid_out || page->document->scroll_anchor_off)
 		return;
 	box = geometry_first_box(page, anchor->node);
 	if (box == NULL || box->y == anchor->top)
