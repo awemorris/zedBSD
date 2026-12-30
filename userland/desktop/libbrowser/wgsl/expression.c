@@ -13,8 +13,8 @@
  *
  * The nodes are taken one at a time, each after its parts.  A node gets its
  * own type, and the type its parent takes it as is written when the parent is
- * reached.  An expression the checking does not work out yet (a call, an index,
- * an access, the memory operators and what has one of them in it) gets the
+ * reached.  The parts of values and of memory are in access.c.  An expression
+ * the checking does not work out yet (a call, and what has one in it) gets the
  * unknown stage and no type, and makes no error.
  */
 
@@ -136,13 +136,21 @@ wgsl_expression_node(
 		expression_name(checker, node);
 		break;
 	case WGSL_NODE_UNARY:
-		if (expression->detail == WGSL_TOKEN_STAR || expression->detail == WGSL_TOKEN_AND)
-			expression_unknown(checker, node);
+		if (expression->detail == WGSL_TOKEN_STAR)
+			status = wgsl_access_indirection(checker, node);
+		else if (expression->detail == WGSL_TOKEN_AND)
+			status = wgsl_access_address(checker, node);
 		else
 			status = wgsl_operator_unary(checker, node);
 		break;
 	case WGSL_NODE_BINARY:
 		status = wgsl_operator_binary(checker, node);
+		break;
+	case WGSL_NODE_INDEX:
+		status = wgsl_access_index(checker, node);
+		break;
+	case WGSL_NODE_ACCESS:
+		status = wgsl_access_member(checker, node);
 		break;
 	default:
 		expression_unknown(checker, node);
