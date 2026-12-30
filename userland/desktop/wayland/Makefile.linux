@@ -148,6 +148,8 @@ WAYLAND_LINUX_SOURCES := userland/desktop/wayland/main.c \
 	userland/desktop/wayland/shot-none.c \
 	userland/desktop/wayland/screenshot.c \
 	userland/desktop/wayland/record-nv12.c \
+	userland/desktop/wayland/record-pictures.c \
+	userland/desktop/recorder/record-wire.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/sysmon.c \
 	userland/desktop/wayland/notify.c \
