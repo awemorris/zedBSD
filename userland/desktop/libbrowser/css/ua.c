@@ -111,7 +111,7 @@ const char css_user_agent_sheet[] =
 	"td, th { padding: 1px; }\n"
 	"th { text-align: center; }\n"
 	"mark { background-color: yellow; color: black; }\n"
-	"fieldset { margin-inline-start: 2px; margin-inline-end: 2px; border: 2px groove gray;"
+	"fieldset { margin-inline-start: 2px; margin-inline-end: 2px; border: 2px groove threedface;"
 	" padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }\n"
 	"legend { padding-inline-start: 2px; padding-inline-end: 2px; }\n"
 	"iframe { border: 2px inset; }\n"

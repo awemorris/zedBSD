@@ -120,7 +120,7 @@ build_one answer "$KEILAND/online-account/answer.c"
 build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
-for unit in mailbox waiting graph graph-read graph-fetch graph-json main; do
+for unit in mailbox waiting send change graph graph-read graph-fetch graph-json main; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
@@ -135,7 +135,7 @@ build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
-	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting graph graph-read \
+	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send change graph graph-read \
 	graph-fetch graph-json main services stubs fetch; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done

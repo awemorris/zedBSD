@@ -331,6 +331,17 @@ struct canvas_apart {
 	int opaque;
 	double alpha;
 	int active;
+	/* Whether the drawing casts a shadow, and the filter it goes through (NULL for none); its window then starts at (origin_x, origin_y) of the canvas, and the canvas's own size and transform are put away. */
+	int shadow;
+	uint32_t shadow_color;
+	struct canvas_filter *filter;
+	int origin_x;
+	int origin_y;
+	int width;
+	int height;
+	struct vec_matrix matrix;
+	/* The path moved into the window (canvas_apart_path). */
+	struct vec_path moved;
 };
 
 struct canvas_surface {
@@ -461,6 +472,13 @@ void canvas_filter_retain(struct canvas_filter *filter);
 void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 int canvas_state_is_plain(const struct canvas_state *state);
+
+/* The shadows and the filters of the drawings (canvas-shadow.c). */
+void canvas_filter_window(const struct canvas_filter *filter, int window[4]);
+int canvas_filter_apply(const struct canvas_filter *filter, double alpha, struct img_bitmap *picture, int *left, int *top);
+int canvas_shadow_window(const struct canvas_state *state, const int seen[4], int window[4]);
+int canvas_shadow_make(const struct canvas_state *state, const struct img_bitmap *picture, int left, int top, const int area[4], struct img_bitmap *shadow, int *shadow_left, int *shadow_top);
+
 void canvas_restore(struct canvas_surface *surface);
 int canvas_read(struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
 void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t image_width, int64_t image_height, int64_t x, int64_t y, int64_t dirty_x, int64_t dirty_y, int64_t dirty_width, int64_t dirty_height, int *note);
@@ -481,6 +499,7 @@ void canvas_output_clip(struct canvas_surface *surface);
 /* The compositing other than source-over (canvas-mode.c). */
 int canvas_apart_begin(struct canvas_surface *surface, struct canvas_apart *apart, struct canvas_paint *paint);
 int canvas_apart_window(struct canvas_surface *surface, int left, int top, int right, int bottom, int *note);
+const struct vec_path *canvas_apart_path(struct canvas_apart *apart, const struct vec_path *path);
 void canvas_apart_end(struct canvas_surface *surface, struct canvas_apart *apart, int *note);
 void canvas_draw_nothing(struct canvas_surface *surface, int *note);
 

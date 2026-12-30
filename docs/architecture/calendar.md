@@ -602,6 +602,73 @@ is done (`CE_DONE`).  The other members of a change are not looked at.
 
 Host test: `tests/calendar-compare-host-test.sh`.
 
+### The daemon
+
+`calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
+compositor starts it.  It is built on libonline's common daemon, with one row
+per service: Microsoft Graph for accounts of a company or a school and for
+personal ones.  An account of another service shows as broken.  Changes are not
+sent yet: every calendar is only looked at, and a change put into the queue is
+refused and stays blocked.
+
+Rounds come every 60 seconds while the account is in front, every 15 minutes
+behind, and every 30 minutes on battery.  The list of calendars is read at the
+start, an hour after the last time, five minutes after it while in front, and
+on the round after a calendar was found missing.  A shown calendar's events
+are read every round, a hidden one's at the start and once a day.
+
+A list is taken only whole: a page that fails, is not a list or points at
+another server changes nothing.  Only the first 200 calendars are kept.  The
+records are written only when they change.
+
+A calendar a list leaves out is not removed at once, because a service in
+trouble can give an empty or a short list for a while.  It is removed, with
+its events, only when at least two lists in a row were without it and ten
+minutes have passed since the first of them; a list that has it again starts
+the count over, and the count is kept in the record across restarts.  An event
+with a change that still waits stays, and then so does the calendar, to be
+looked at only.
+
+Host test: `tests/calendarsync-daemon-host-test.sh`.
+
+### What Microsoft Graph gives
+
+`calendarsync/graph-event.c` reads one element of Graph's events or calendars
+into the records above.  It uses no network and no table.
+
+| `type` | `kind` | Read |
+| --- | --- | --- |
+| `singleInstance`, or none with no `seriesMasterId` | `one` | Everything |
+| `seriesMaster` | `series` | Everything, the rule in `rules` and `turns` 1; a rule no line says gives no line and `partly` 1 |
+| `occurrence` | `turn` | The id, the entity tag, `series`, `original`, the times, `can`, the answer and the people; the texts are the series' |
+| `exception`, or another with `seriesMasterId` | `change` | Everything, `series` and `original` |
+| `isCancelled` with `seriesMasterId` | `gone` | The id, the entity tag, `series` and `original` |
+
+An element with `@removed` has nothing to read.  A cancelled `one` or `series`
+is read as usual and can only be deleted.
+
+Times arrive as clocks of UTC.  A time in a zone known here, told by
+`originalStartTimeZone` (or `originalEndTimeZone`), is the clock of that zone
+under its IANA name; in a zone nobody knows it is the clock of UTC under the
+name as it came, with the moment, and the event is not moved.  `original` is
+`originalStart` on the clock of the series.
+
+| What may be done | When |
+| --- | --- |
+| `change`, `when`, `notes`, `delete`, `alarm` | The account organizes the event, or nobody else is in it |
+| `answer`, `alarm`, `delete` | The account is invited |
+| Without `notes` | An online meeting, or the body did not come |
+| Without `when` | A zone nobody knows (of the series too), or a rule no line says |
+
+`tells` holds `change`, `delete` and `alarm` whenever anyone but the account is
+in the event.  The calendar's own right to write (`can_write`) is not put into
+`can`: the reader looks at both.
+
+A list of more than 200 people keeps the account and the organizer among the
+first 200, and `people_count` tells how many there are.
+
+Host test: `tests/calendarsync-graph-event-host-test.sh`.
+
 ## Languages
 
 Every text on the screen and in notifications comes from the `calendar`

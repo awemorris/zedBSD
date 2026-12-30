@@ -14,6 +14,7 @@
 #define MAILSYNC_ROUND_H
 
 #include "userland/desktop/libonline/daemon.h"
+#include "userland/desktop/mailsync/change.h"
 #include "userland/desktop/mailsync/remote.h"
 
 #include <stddef.h>
@@ -33,6 +34,7 @@ struct mail_account;
 struct mail_account *mail_account_of(const struct ol_worker *worker);
 const struct mail_remote *mail_account_remote(const struct mail_account *account);
 void *mail_account_state(const struct mail_account *account);	/* what the service's open made */
+struct mail_change *mail_account_change(struct mail_account *account);	/* what its changes work with, on its thread */
 struct mail_fetch;
 struct mail_fetch *mail_account_fetch(const struct mail_account *account);	/* NULL: it asks nothing */
 

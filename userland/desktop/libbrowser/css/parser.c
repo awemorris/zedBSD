@@ -457,6 +457,7 @@ css_parse_sheet(
 	const uint16_t *units,
 	size_t length,
 	int origin,
+	int quirks,
 	struct css_sheet *sheet)
 {
 	struct css_token *tokens;
@@ -467,6 +468,7 @@ css_parse_sheet(
 	error = parser_sheet_front(units, length, origin, NULL, NULL, sheet, &tokens, &count);
 	if (error != 0)
 		return error;
+	sheet->quirks = quirks;
 	error = parser_sheet_back(heap, units, sheet, tokens, count);
 	wb_arena_loose_free(tokens);
 	return error;
@@ -727,6 +729,25 @@ css_sheet_create(
 	const uint16_t *units,
 	size_t length)
 {
+	int error;
+
+	/* Of a document in standards mode. */
+	error = css_sheet_create_quirks(sheet, heap, units, length, 0);
+	return error;
+}
+
+/*
+ * Parses an author style sheet of a document that is in quirks mode when
+ * quirks is nonzero into a sheet of its own.
+ */
+int
+css_sheet_create_quirks(
+	struct css_sheet **sheet,
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int quirks)
+{
 	struct css_sheet *made;
 	int error;
 
@@ -736,7 +757,7 @@ css_sheet_create(
 		return ENOMEM;
 
 	/* Parses the text into it. */
-	error = css_parse_sheet(heap, units, length, CSS_ORIGIN_AUTHOR, made);
+	error = css_parse_sheet(heap, units, length, CSS_ORIGIN_AUTHOR, quirks, made);
 	if (error != 0) {
 		css_sheet_release(made);
 		free(made);
@@ -797,10 +818,12 @@ int
 css_sheet_finish(
 	struct css_prepared *prepared,
 	struct vm_heap *heap,
+	int quirks,
 	struct css_sheet **sheet)
 {
 	int error;
 
+	prepared->sheet->quirks = quirks;
 	error = parser_sheet_back(heap, prepared->units, prepared->sheet, prepared->tokens, prepared->count);
 	wb_arena_loose_free(prepared->tokens);
 	if (error != 0) {
@@ -814,6 +837,14 @@ css_sheet_finish(
 	*sheet = prepared->sheet;
 	free(prepared);
 	return 0;
+}
+
+/* Tells whether a sheet was parsed as one of a document in quirks mode. */
+int
+css_sheet_is_quirks(
+	const struct css_sheet *sheet)
+{
+	return sheet->quirks;
 }
 
 /*
@@ -2453,7 +2484,7 @@ parser_keyframes(
 		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 			block.count--;
 		memset(&frame, 0, sizeof(frame));
-		error = parser_declarations(state->heap, &state->sheet->arena, block, 1, 0, &frame.declarations, &frame.declaration_count);
+		error = parser_declarations(state->heap, &state->sheet->arena, block, 1, state->sheet->quirks, &frame.declarations, &frame.declaration_count);
 		if (error != 0)
 			break;
 
@@ -2527,7 +2558,7 @@ parser_position_try(
 	/* The declarations. */
 	block.tokens = body;
 	block.count = body_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, 0, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, state->sheet->quirks, &rule.declarations, &rule.declaration_count);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;
 
@@ -2915,7 +2946,7 @@ parser_scope_self(
 	rule.selector_count = 1;
 	block.tokens = tokens;
 	block.count = count;
-	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, 0, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, block, 0, state->sheet->quirks, &rule.declarations, &rule.declaration_count);
 	if (error != 0)
 		return error;
 
@@ -3163,7 +3194,7 @@ parser_supports_group(
 	}
 	value.tokens = inner;
 	value.count = inner_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, value, 0, 0, &declarations, &made);
+	error = parser_declarations(state->heap, &state->sheet->arena, value, 0, state->sheet->quirks, &declarations, &made);
 	if (error == ENOMEM) {
 		*status = error;
 		return 0;
@@ -3614,7 +3645,7 @@ parser_style_rule(
 	rule.starting = state->starting;
 	rule.selectors = (struct css_selector *)selectors;
 	rule.selector_count = selector_count;
-	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, 0, &rule.declarations, &rule.declaration_count);
+	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, state->sheet->quirks, &rule.declarations, &rule.declaration_count);
 	free(kept_tokens);
 	if (error != 0) {
 		wb_vector_release(&nested);

@@ -20,6 +20,11 @@
  * written by the daemon's FILL.  A FETCH belongs to the content, not to the
  * thread that asked, and any number of threads wait for it.
  *
+ * Before the first change of a content, every byte is fetched and MODIFY
+ * tells the daemon that the node changes.  From then on the local file alone
+ * holds the file, whatever becomes of the daemon; its size and time are the
+ * node's, and the RELEASE at its end says it was modified.
+ *
  * The daemon is waited for with no lock held.
  */
 
@@ -94,6 +99,11 @@ struct userfs_fetch {
 	int error;
 };
 
+/* What a thread waiting for a MODIFY of another thread looks at. */
+struct userfs_modify_waiting {
+	struct userfs_content *content;
+};
+
 /* What a thread waiting for a FETCH looks at. */
 struct userfs_fetch_waiting {
 	struct userfs_content *content;
@@ -106,6 +116,13 @@ static size_t userfs_keeper_ready(struct file_keeper *keeper, off_t offset, size
 static struct file *userfs_keeper_plain(struct file_keeper *keeper);
 static void userfs_keeper_put(struct file_keeper *keeper);
 static int userfs_reg_prepare(struct file *file, unsigned how, off_t offset, size_t length);
+static int userfs_reg_truncate(struct file *file, const struct inode_truncate_request *request, struct inode_truncate_result *result);
+static int userfs_file_fsync(struct file *file);
+static int userfs_content_acquire(struct inode *inode, int truncate, struct userfs_content **result, int *truncated);
+static int userfs_content_resize(struct userfs_content *content, const struct inode_truncate_request *request, struct inode_truncate_result *result);
+static int userfs_content_modified(struct userfs_content *content);
+static int userfs_modify_ask(struct userfs_content *content);
+static int userfs_modify_ready(void *context, int *error);
 static int userfs_dir_close(struct file *file);
 static int userfs_dir_prepare(struct file *file, unsigned how, off_t offset, size_t length);
 static int userfs_dir_readdir(struct file *file, struct dirent *entry, int *eof);
@@ -113,9 +130,9 @@ static struct userfs_content *userfs_content_join(struct userfs_node *node);
 static int userfs_opening_claim(struct userfs_node *node);
 static void userfs_opening_done(struct userfs_node *node);
 static int userfs_opening_ready(void *context, int *error);
-static int userfs_content_start(struct inode *inode, struct userfs_content **result);
+static int userfs_content_start(struct inode *inode, int truncate, struct userfs_content **result, int *truncated);
 static int userfs_content_new(struct userfs_connection *conn, struct inode *inode, struct userfs_content **result);
-static int userfs_content_accept(struct userfs_content *content, const struct userfs_result *answer);
+static int userfs_content_accept(struct userfs_content *content, const struct userfs_result *answer, int truncate);
 static void userfs_content_install(struct userfs_node *node, struct userfs_content *content);
 static int userfs_content_attach(struct file *file, struct userfs_content *content, int flags);
 static void userfs_content_release(struct userfs_content *content);
@@ -150,10 +167,12 @@ static const struct file_keeper_ops userfs_keeper_ops = {
 	.put = userfs_keeper_put,
 };
 
-/* The file operations of a regular file; reading and mapping go to the inner file. */
+/* The file operations of a regular file; reading, writing and mapping go to the inner file. */
 const struct file_ops userfs_reg_file_ops = {
 	.open = userfs_content_open,
 	.prepare = userfs_reg_prepare,
+	.truncate = userfs_reg_truncate,
+	.fsync = userfs_file_fsync,
 };
 
 /* The file operations of a directory; open is NULL so that the owner's O_DIRECTORY open needs no daemon. */
@@ -162,6 +181,7 @@ const struct file_ops userfs_dir_file_ops = {
 	.close = userfs_dir_close,
 	.prepare = userfs_dir_prepare,
 	.readdir = userfs_dir_readdir,
+	.fsync = userfs_file_fsync,
 };
 
 /*
@@ -191,22 +211,22 @@ userfs_file_init(
  *
  * The first open of a node asks the daemon for its local file; later opens
  * share it.  Each gets its own inner file of the local file, kept by the
- * content.  Writing is refused.
+ * content.  An open for writing sends nothing yet; one with O_TRUNC that
+ * may write asks for an empty local file, or cuts the one in use.
  */
 int
 userfs_content_open(
 	struct file *file)
 {
-	struct userfs_connection *conn;
 	struct userfs_content *content;
 	struct userfs_node *node;
-	struct userfs_waiting waiting;
 	struct inode *inode;
 	uint64_t size;
 	unsigned long irq;
 	int flags;
 	int writable;
-	int claimed;
+	int truncate;
+	int truncated;
 	int error;
 
 	/* Refuses a file without a node. */
@@ -217,13 +237,21 @@ userfs_content_open(
 
 	inode = file->f_inode;
 	node = (struct userfs_node *)inode->i_data;
-	conn = (struct userfs_connection *)inode->i_mount->m_data;
 
-	/* Refuses an open that could change the bytes. */
+	/*
+	 * Refuses an open that could change the bytes of a read-only mount;
+	 * the generic code leaves O_TRUNC, and so this check, to this open.
+	 */
 	flags = file_status_flags_get(file);
 	writable = file_access_writable(flags);
-	if (writable != 0 || (flags & O_TRUNC) != 0)
+	if ((inode->i_mount->m_flags & MOUNT_READ_ONLY) != 0 &&
+	    (writable != 0 || (flags & O_TRUNC) != 0))
 		return EROFS;
+
+	/* Only an open that may write truncates, as for any file. */
+	truncate = 0;
+	if ((flags & O_TRUNC) != 0 && writable != 0)
+		truncate = 1;
 
 	/* Refuses a size that off_t cannot hold. */
 	irq = spin_lock_irqsave(&node->lock);
@@ -235,34 +263,21 @@ userfs_content_open(
 	if (size > USERFS_NODE_SIZE_MAX)
 		return EOVERFLOW;
 
-	/* Joins the content of the node, or makes it, one open at a time. */
 	content = NULL;
-	for (;;) {
-		content = userfs_content_join(node);
-		if (content != NULL)
-			break;
+	truncated = 0;
+	error = userfs_content_acquire(inode, truncate, &content, &truncated);
+	if (error != 0)
+		return error;
 
-		claimed = userfs_opening_claim(node);
-		if (claimed != 0) {
-			error = userfs_content_start(inode, &content);
-			if (error != 0)
-				return error;
-			break;
+	/* A content that was already there is cut by this side. */
+	if (truncate != 0 && truncated == 0) {
+		error = userfs_content_modify(content);
+		if (error == 0)
+			error = inode_truncate(content->plain->f_inode, 0);
+		if (error != 0) {
+			userfs_content_release(content);
+			return error;
 		}
-
-		/* Waits for the open on its way, unless this thread may not wait. */
-		error = userfs_may_wait(conn);
-		if (error != 0)
-			return error;
-
-		waiting.condition_lock = &node->lock;
-		waiting.waitq = &node->opened;
-		waiting.done = userfs_opening_ready;
-		waiting.context = node;
-		waiting.timeout_ms = USERFS_OPEN_WAIT_MS;
-		error = userfs_wait(&waiting);
-		if (error != 0)
-			return error;
 	}
 
 	/* Gives this open its own file of the local file. */
@@ -277,8 +292,199 @@ userfs_content_open(
 }
 
 /*
+ * Makes every byte of a content be in its local file and tells the daemon
+ * that the node changes, once for the content.  Every change of the bytes
+ * comes after this.
+ *
+ * Once this has succeeded it succeeds at once, whatever becomes of the
+ * daemon.  A failed MODIFY leaves the content as it was, and the next caller
+ * asks again.  The caller holds an open of the content and no lock.
+ */
+int
+userfs_content_modify(
+	struct userfs_content *content)
+{
+	struct userfs_modify_waiting awaited;
+	struct userfs_waiting waiting;
+	enum userfs_modify modify;
+	uint64_t size;
+	unsigned long irq;
+	int mine;
+	int error;
+
+	/* Looks again after every wait: a MODIFY that failed leaves nothing done. */
+	for (;;) {
+		irq = spin_lock_irqsave(&content->lock);
+
+		modify = content->modify;
+		size = content->present.size;
+
+		spin_unlock_irqrestore(&content->lock, irq);
+
+		if (modify == USERFS_MODIFY_DONE)
+			return 0;
+
+		/* One thread asks; the others wait for it. */
+		if (modify == USERFS_MODIFY_ASKING) {
+			error = userfs_may_wait(content->connection);
+			if (error != 0)
+				return error;
+
+			awaited.content = content;
+			waiting.condition_lock = &content->lock;
+			waiting.waitq = &content->wait;
+			waiting.done = userfs_modify_ready;
+			waiting.context = &awaited;
+			waiting.timeout_ms = 0ULL;
+			error = userfs_wait(&waiting);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* Every byte comes first, so that the local file is whole from now on. */
+		error = userfs_content_fetch(content, 0U, size);
+		if (error != 0)
+			return error;
+
+		mine = 0;
+		irq = spin_lock_irqsave(&content->lock);
+
+		if (content->modify == USERFS_MODIFY_NONE) {
+			content->modify = USERFS_MODIFY_ASKING;
+			mine = 1;
+		}
+
+		spin_unlock_irqrestore(&content->lock, irq);
+
+		if (mine != 0)
+			break;
+	}
+
+	error = userfs_modify_ask(content);
+
+	/* Reports 0 once the node is marked as changing. */
+	return error;
+}
+
+/*
+ * Truncates a node by its path: the content in use is cut, and one is made
+ * for the time of the call when there is none.
+ */
+int
+userfs_content_truncate(
+	struct inode *inode,
+	const struct inode_truncate_request *request,
+	struct inode_truncate_result *result)
+{
+	struct userfs_content *content;
+	struct userfs_node *node;
+	uint64_t size;
+	unsigned long irq;
+	int truncated;
+	int error;
+
+	/* Refuses the root and a malformed request. */
+	if (inode == NULL || request == NULL || result == NULL || request->size < 0)
+		return EINVAL;
+	node = (struct userfs_node *)inode->i_data;
+	if (node == NULL)
+		return EISDIR;
+
+	truncated = 0;
+	content = userfs_content_join(node);
+	if (content == NULL) {
+		/* A growth the limit refuses asks the daemon for nothing. */
+		irq = spin_lock_irqsave(&node->lock);
+
+		size = node->attr.size;
+
+		spin_unlock_irqrestore(&node->lock, irq);
+
+		if (size <= USERFS_NODE_SIZE_MAX &&
+		    (uint64_t)request->size > size &&
+		    (uint64_t)request->size > request->growth_limit) {
+			result->limit_exceeded = 1;
+			result->actual_size = (off_t)size;
+			return EFBIG;
+		}
+
+		/* A truncation to nothing needs none of the old bytes. */
+		error = userfs_content_acquire(inode, request->size == 0, &content, &truncated);
+		if (error != 0)
+			return error;
+	}
+
+	error = 0;
+	if (truncated != 0)
+		result->actual_size = 0;
+	else
+		error = userfs_content_resize(content, request, result);
+
+	userfs_content_release(content);
+
+	/* Reports how the truncation went. */
+	return error;
+}
+
+/*
+ * Puts the modification time a SETATTR set into a node and into the local
+ * file of its modified content, so that neither MODIFY nor the RELEASE brings
+ * an older one back.  The caller holds no lock.
+ */
+int
+userfs_content_set_mtime(
+	struct inode *inode,
+	int64_t seconds,
+	uint32_t nanoseconds)
+{
+	struct userfs_content *content;
+	struct userfs_node *node;
+	struct stat times;
+	unsigned long irq;
+	int modified;
+	int error;
+
+	node = (struct userfs_node *)inode->i_data;
+	if (node == NULL)
+		return 0;
+
+	irq = spin_lock_irqsave(&node->lock);
+
+	node->attr.mtime = seconds;
+	node->attr.mtime_nsec = nanoseconds;
+
+	spin_unlock_irqrestore(&node->lock, irq);
+
+	/* The reference keeps the local file open while it is changed. */
+	content = userfs_content_join(node);
+	if (content == NULL)
+		return 0;
+
+	/* fill_lock orders this against the MODIFY that sets the local file's time. */
+	error = 0;
+	mutex_lock(&content->fill_lock);
+
+	modified = userfs_content_modified(content);
+	if (modified != 0) {
+		kern_memset(&times, 0, sizeof(times));
+		times.st_mtime = seconds;
+		times.st_mtim.tv_nsec = (long)nanoseconds;
+		error = inode_setattr(content->plain->f_inode, &times, INODE_ATTR_MTIME);
+	}
+
+	mutex_unlock(&content->fill_lock);
+
+	userfs_content_release(content);
+
+	/* Reports 0 once the time is where stat(2) looks. */
+	return error;
+}
+
+/*
  * Copies the attributes of a node whose content is in use: the size and the
- * blocks are those of the local file, the rest those of the node.
+ * blocks are those of the local file, and so are the times once it was
+ * modified; the rest are those of the node.
  *
  * The caller holds the node's content_lock, which keeps the content.
  */
@@ -308,6 +514,12 @@ userfs_content_attr(
 
 	attr->size = (uint64_t)status.st_size;
 	attr->blocks = (uint64_t)status.st_blocks;
+	if (userfs_content_modified(content) != 0) {
+		attr->mtime = status.st_mtime;
+		attr->mtime_nsec = (uint32_t)status.st_mtim.tv_nsec;
+		attr->ctime = status.st_ctime;
+		attr->ctime_nsec = (uint32_t)status.st_ctim.tv_nsec;
+	}
 
 	/* Succeeded: the attributes are the local file's. */
 	return 0;
@@ -363,7 +575,10 @@ userfs_keeper_put(
 	userfs_content_release(content);
 }
 
-/* Makes the bytes of a range be in the local file before they are read or mapped. */
+/*
+ * Makes a range ready: its bytes are in the local file before they are read
+ * or mapped, and the content is modified before any byte changes.
+ */
 static int
 userfs_reg_prepare(
 	struct file *file,
@@ -380,10 +595,11 @@ userfs_reg_prepare(
 	unsigned long irq;
 	int error;
 
-	/* Refuses a preparation for writing. */
-	if (how == FILE_PREPARE_WRITE || how == FILE_PREPARE_MAP_WRITE)
-		return EROFS;
-	if (how != FILE_PREPARE_READ && how != FILE_PREPARE_MAP)
+	/* A write of nothing changes nothing. */
+	if (how == FILE_PREPARE_WRITE && length == 0U)
+		return 0;
+	if (how != FILE_PREPARE_READ && how != FILE_PREPARE_MAP &&
+	    how != FILE_PREPARE_WRITE && how != FILE_PREPARE_MAP_WRITE)
 		return 0;
 
 	/* A file without a content has nothing to fetch. */
@@ -391,6 +607,13 @@ userfs_reg_prepare(
 	if (inner == NULL || inner->f_keeper == NULL)
 		return 0;
 	content = (struct userfs_content *)inner->f_keeper;
+
+	if (how == FILE_PREPARE_WRITE || how == FILE_PREPARE_MAP_WRITE) {
+		error = userfs_content_modify(content);
+
+		/* Reports 0 once the bytes may change. */
+		return error;
+	}
 
 	/*
 	 * The shared position is read without its lock: a value that is stale
@@ -420,6 +643,278 @@ userfs_reg_prepare(
 
 	/* Reports 0 once every byte of the range is there. */
 	return error;
+}
+
+/* ftruncate(2) through a descriptor: the content is modified and cut. */
+static int
+userfs_reg_truncate(
+	struct file *file,
+	const struct inode_truncate_request *request,
+	struct inode_truncate_result *result)
+{
+	struct userfs_content *content;
+	struct file *inner;
+	int flags;
+	int writable;
+	int error;
+
+	/* Refuses a descriptor that may not write, and one without a content. */
+	if (file == NULL || request == NULL || result == NULL || request->size < 0)
+		return EINVAL;
+	flags = file_status_flags_get(file);
+	writable = file_access_writable(flags);
+	inner = file->f_inner;
+	if (writable == 0 || inner == NULL || inner->f_keeper == NULL)
+		return EINVAL;
+	content = (struct userfs_content *)inner->f_keeper;
+
+	error = userfs_content_resize(content, request, result);
+
+	/* Reports how the truncation went. */
+	return error;
+}
+
+/*
+ * fsync(2): the generic code has made the local file durable; the daemon is
+ * asked to make its record of the change durable too.
+ */
+static int
+userfs_file_fsync(
+	struct file *file)
+{
+	struct userfs_connection *conn;
+	struct userfs_content *content;
+	struct userfs_request request;
+	struct userfs_result answer;
+	struct inode *inode;
+	struct file *inner;
+	int error;
+
+	/* Refuses a file without a mount. */
+	if (file == NULL || file->f_inode == NULL || file->f_inode->i_mount == NULL ||
+	    file->f_inode->i_mount->m_data == NULL)
+		return EINVAL;
+	inode = file->f_inode;
+
+	/* A read-only mount has nothing of this side to keep. */
+	if ((inode->i_mount->m_flags & MOUNT_READ_ONLY) != 0)
+		return 0;
+
+	conn = (struct userfs_connection *)inode->i_mount->m_data;
+
+	/* Asks the daemon, holding no lock. */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = USERFS_SYNC;
+	request.node = (uint64_t)inode->i_ino;
+	inner = file->f_inner;
+	if (inner != NULL && inner->f_keeper != NULL) {
+		content = (struct userfs_content *)inner->f_keeper;
+		request.content = content->id;
+	}
+
+	error = userfs_call(conn, &request, NULL, NULL, &answer);
+
+	/* Reports 0 once the daemon has made it durable. */
+	return error;
+}
+
+/*
+ * Gives the content of a node with a reference, making it with OPEN when
+ * there is none.  truncate asks a new one to be empty; *truncated is set when
+ * this call made such a content, so that a found one is still to be cut.
+ */
+static int
+userfs_content_acquire(
+	struct inode *inode,
+	int truncate,
+	struct userfs_content **result,
+	int *truncated)
+{
+	struct userfs_connection *conn;
+	struct userfs_content *content;
+	struct userfs_node *node;
+	struct userfs_waiting waiting;
+	int claimed;
+	int error;
+
+	node = (struct userfs_node *)inode->i_data;
+	conn = (struct userfs_connection *)inode->i_mount->m_data;
+	*truncated = 0;
+
+	/* Joins the content of the node, or makes it, one open at a time. */
+	for (;;) {
+		content = userfs_content_join(node);
+		if (content != NULL) {
+			*result = content;
+			return 0;
+		}
+
+		claimed = userfs_opening_claim(node);
+		if (claimed != 0) {
+			error = userfs_content_start(inode, truncate, result, truncated);
+
+			/* Reports the content made, or why there is none. */
+			return error;
+		}
+
+		/* Waits for the open on its way, unless this thread may not wait. */
+		error = userfs_may_wait(conn);
+		if (error != 0)
+			return error;
+
+		waiting.condition_lock = &node->lock;
+		waiting.waitq = &node->opened;
+		waiting.done = userfs_opening_ready;
+		waiting.context = node;
+		waiting.timeout_ms = USERFS_OPEN_WAIT_MS;
+		error = userfs_wait(&waiting);
+		if (error != 0)
+			return error;
+	}
+}
+
+/*
+ * Cuts or grows the local file of a content, after the file-size limit has
+ * allowed it and the content is modified.
+ */
+static int
+userfs_content_resize(
+	struct userfs_content *content,
+	const struct inode_truncate_request *request,
+	struct inode_truncate_result *result)
+{
+	struct stat status;
+	int error;
+
+	/* The local file's size is the file's. */
+	error = inode_getattr(content->plain->f_inode, &status);
+	if (error != 0)
+		return error;
+	result->limit_exceeded = 0;
+	result->actual_size = status.st_size;
+
+	/* A growth the limit refuses fetches nothing and sends no MODIFY. */
+	if (request->size > status.st_size && (uint64_t)request->size > request->growth_limit) {
+		result->limit_exceeded = 1;
+		return EFBIG;
+	}
+
+	error = userfs_content_modify(content);
+	if (error != 0)
+		return error;
+
+	error = inode_truncate_transaction(content->plain->f_inode, request, result);
+
+	/* Reports how the local file's truncation went. */
+	return error;
+}
+
+/* Tells whether a content was modified. */
+static int
+userfs_content_modified(
+	struct userfs_content *content)
+{
+	unsigned long irq;
+	int modified;
+
+	irq = spin_lock_irqsave(&content->lock);
+
+	modified = 0;
+	if (content->modify == USERFS_MODIFY_DONE)
+		modified = 1;
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	/* Reports nonzero once MODIFY was answered well. */
+	return modified;
+}
+
+/*
+ * Sends the one MODIFY of a content in the ASKING state.  A good answer makes
+ * the local file's time the node's and the content DONE; anything else gives
+ * the state back.
+ */
+static int
+userfs_modify_ask(
+	struct userfs_content *content)
+{
+	struct userfs_connection *conn;
+	struct userfs_node *node;
+	struct userfs_request request;
+	struct userfs_result answer;
+	struct inode *inode;
+	struct stat times;
+	unsigned long irq;
+	int error;
+
+	conn = content->connection;
+	inode = content->node.p_inode;
+	node = (struct userfs_node *)inode->i_data;
+
+	/* Asks the daemon, holding no lock. */
+	kern_memset(&request, 0, sizeof(request));
+	request.kind = USERFS_MODIFY;
+	request.node = (uint64_t)inode->i_ino;
+	request.content = content->id;
+	error = userfs_call(conn, &request, NULL, NULL, &answer);
+	(void)userfs_change_made(conn);
+
+	/*
+	 * fill_lock keeps a SETATTR's time and this one from overtaking each
+	 * other: the local file takes the node's time, and from DONE on its own
+	 * time is the file's.
+	 */
+	mutex_lock(&content->fill_lock);
+
+	if (error == 0) {
+		kern_memset(&times, 0, sizeof(times));
+
+		irq = spin_lock_irqsave(&node->lock);
+
+		times.st_mtime = node->attr.mtime;
+		times.st_mtim.tv_nsec = (long)node->attr.mtime_nsec;
+
+		spin_unlock_irqrestore(&node->lock, irq);
+
+		error = inode_setattr(content->plain->f_inode, &times, INODE_ATTR_MTIME);
+	}
+
+	irq = spin_lock_irqsave(&content->lock);
+
+	if (error == 0) {
+		content->modify = USERFS_MODIFY_DONE;
+		userfs_present_all(&content->present);
+	} else {
+		content->modify = USERFS_MODIFY_NONE;
+	}
+	waitq_wake_all(&content->wait);
+
+	spin_unlock_irqrestore(&content->lock, irq);
+
+	mutex_unlock(&content->fill_lock);
+
+	/* Reports 0 once the content may change. */
+	return error;
+}
+
+/* Tells a thread waiting for another's MODIFY that it has ended; content->lock is held. */
+static int
+userfs_modify_ready(
+	void *context,
+	int *error)
+{
+	struct userfs_modify_waiting *awaited;
+
+	awaited = (struct userfs_modify_waiting *)context;
+
+	/* Stops waiting once nobody is asking; the caller looks at the outcome. */
+	if (awaited->content->modify != USERFS_MODIFY_ASKING) {
+		*error = 0;
+		return 1;
+	}
+
+	/* Keeps waiting. */
+	return 0;
 }
 
 /* Frees a directory's list at the last close. */
@@ -677,12 +1172,16 @@ userfs_opening_ready(
 
 /*
  * Makes the content of a node, holding the opening, which it gives up on
- * every way out, or hands to the request when the caller has to leave.
+ * every way out, or hands to the request when the caller has to leave.  With
+ * truncate the OPEN asks for an empty local file, and the content starts
+ * modified.
  */
 static int
 userfs_content_start(
 	struct inode *inode,
-	struct userfs_content **result)
+	int truncate,
+	struct userfs_content **result,
+	int *truncated)
 {
 	struct userfs_connection *conn;
 	struct userfs_content *content;
@@ -690,6 +1189,8 @@ userfs_content_start(
 	struct userfs_late late;
 	struct userfs_request request;
 	struct userfs_result answer;
+	uint64_t made;
+	uint64_t sequence;
 	int kept;
 	int error;
 
@@ -725,8 +1226,19 @@ userfs_content_start(
 	request.kind = USERFS_OPEN;
 	request.node = (uint64_t)inode->i_ino;
 	request.content = content->id;
+	if (truncate != 0)
+		request.flags = USERFS_OPEN_TRUNCATE;
 	kept = 0;
 	error = userfs_call_late(conn, &request, &late, &answer, &kept);
+
+	/* A truncating OPEN changes the node, however it ended. */
+	sequence = answer.sequence;
+	if (truncate != 0) {
+		made = userfs_change_made(conn);
+		if (made == answer.sequence + 1U)
+			sequence = made;
+	}
+
 	if (kept != 0)
 		return error;
 
@@ -739,7 +1251,7 @@ userfs_content_start(
 	}
 
 	/* A good answer is followed by exactly one RELEASE, used or not. */
-	error = userfs_content_accept(content, &answer);
+	error = userfs_content_accept(content, &answer, truncate);
 	if (answer.file != NULL)
 		(void)file_close(answer.file);
 	if (error != 0) {
@@ -748,11 +1260,13 @@ userfs_content_start(
 	}
 
 	/* Publishes the content with the reference of this open. */
-	userfs_node_take(inode, &answer.attr, answer.sequence);
+	userfs_node_take(inode, &answer.attr, sequence);
 	userfs_content_install(node, content);
 	userfs_opening_done(node);
 	userfs_content_mem_put(content);
 	*result = content;
+	if (truncate != 0)
+		*truncated = 1;
 
 	/* Succeeded: the node has its content. */
 	return 0;
@@ -833,7 +1347,8 @@ userfs_content_new(
 static int
 userfs_content_accept(
 	struct userfs_content *content,
-	const struct userfs_result *answer)
+	const struct userfs_result *answer,
+	int truncate)
 {
 	struct inode *inode;
 	struct file *plain;
@@ -854,6 +1369,10 @@ userfs_content_accept(
 	size = answer->attr.size;
 	if (size > USERFS_NODE_SIZE_MAX)
 		return EOVERFLOW;
+
+	/* A truncating OPEN gets an empty local file. */
+	if (truncate != 0 && size != 0U)
+		return EIO;
 
 	/* Refuses a descriptor that cannot hold the bytes. */
 	error = userfs_backing_check_file(answer->file, 1);
@@ -881,6 +1400,10 @@ userfs_content_accept(
 	error = userfs_backing_add(content);
 	if (error != 0)
 		return error;
+
+	/* The TRUNCATE answer stands for the MODIFY; nobody sees the content yet. */
+	if (truncate != 0)
+		content->modify = USERFS_MODIFY_DONE;
 
 	/* Succeeded: the content has its local file. */
 	return 0;
@@ -944,8 +1467,9 @@ userfs_content_attach(
 
 /*
  * Drops one reference of a content, and ends it with the last one: the node
- * takes the local file's size and blocks, the local file is given up, and the
- * RELEASE is queued before the node may have a new content.
+ * takes the local file's size and blocks, and its times when it was
+ * modified, the local file is given up, and the RELEASE is queued before the
+ * node may have a new content.
  */
 static void
 userfs_content_release(
@@ -959,7 +1483,9 @@ userfs_content_release(
 	const struct stat *figures;
 	uint32_t *chunk;
 	uint64_t sequence;
+	uint32_t flags;
 	unsigned long irq;
+	int modified;
 	int last;
 	int error;
 
@@ -999,17 +1525,21 @@ userfs_content_release(
 	refcount_get(&content->mem_refs);
 
 	/* Copies the local file's figures into the node before the content goes. */
+	modified = userfs_content_modified(content);
 	figures = NULL;
 	kern_memset(&status, 0, sizeof(status));
 	error = inode_getattr(content->plain->f_inode, &status);
 	if (error == 0) {
-		userfs_node_take_local(inode, (uint64_t)status.st_size, (uint64_t)status.st_blocks, sequence);
+		userfs_node_take_local(inode, &status, modified, sequence);
 		figures = &status;
 	}
 
 	/* Frees the local file for another content before the daemon hears of the end. */
 	userfs_backing_remove(content);
-	userfs_content_post_release(content, 0U, figures);
+	flags = 0U;
+	if (modified != 0)
+		flags = USERFS_RELEASE_MODIFIED;
+	userfs_content_post_release(content, flags, figures);
 	node->content = NULL;
 
 	mutex_unlock(&node->content_lock);

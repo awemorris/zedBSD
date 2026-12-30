@@ -533,13 +533,12 @@ loop_detach(
 
 	/* Only a writable attachment has anything to bring home. */
 	if ((loop->flags & LOOP_READ_WRITE) != 0) {
-		/* Writes what the buffers hold into the file. */
-		error = buf_sync(disk);
-		if (error != 0)
-			goto retryable;
-
-		/* Flushes the file, with what was just written, to its medium. */
-		error = file_fsync_backend(loop->backing);
+		/*
+		 * Writes what the buffers hold into the file, and flushes the
+		 * file to its medium.  Both go through the disk, which stays in
+		 * use when the detach is refused: a failed flush is counted there.
+		 */
+		error = disk_sync_device(disk);
 		if (error != 0)
 			goto retryable;
 	}

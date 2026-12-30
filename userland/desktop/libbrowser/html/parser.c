@@ -29,6 +29,7 @@
 
 static void parser_trace(struct vm_heap *heap, void *context);
 static int parser_run(struct vm_cover cover, struct html_parser *p);
+static int parser_script_waits(const struct html_parser *p, const struct dom_element *script);
 static void parser_run_script(struct vm_cover cover, struct html_parser *p, struct dom_element *script);
 static int parser_custom_asked(struct html_parser *p, const struct tb_token *token, int ns);
 static void parser_connect_custom(struct vm_cover cover, struct html_parser *p);
@@ -38,7 +39,8 @@ static int parser_text_kind(uint16_t unit);
 static int parser_scope_boundary(const struct dom_element *element, int scope);
 static int parser_is_implied(const struct dom_element *element, int thorough);
 static struct dom_node *parser_insertion_parent(struct html_parser *p, struct dom_element *override, size_t depth, struct dom_node **before);
-static void parser_insert_before(struct dom_node *parent, struct dom_node *node, struct dom_node *before);
+static void parser_insert_before(struct html_parser *p, struct dom_node *parent, struct dom_node *node, struct dom_node *before);
+static void parser_tell_children(struct html_parser *p, struct dom_node *parent, struct dom_node *node, int removed, struct dom_node *previous, struct dom_node *next);
 static struct dom_node *parser_template_contents(struct dom_node *parent);
 static int parser_script_connected(struct html_parser *p, struct dom_element *script);
 static void parser_style_closed(struct html_parser *p, struct dom_element *element);
@@ -1850,7 +1852,45 @@ tb_insert_node(
 		return;
 
 	/* Links the node at the resolved position. */
-	parser_insert_before(parent, node, before);
+	parser_insert_before(p, parent, node, before);
+}
+
+/*
+ * Appends a node as the last child of parent (the root element or the
+ * doctype of the document).
+ */
+void
+tb_append(
+	struct html_parser *p,
+	struct dom_node *parent,
+	struct dom_node *node)
+{
+	/* Links the node at the end. */
+	parser_insert_before(p, parent, node, NULL);
+}
+
+/*
+ * Takes a node out of its parent.
+ */
+void
+tb_detach(
+	struct html_parser *p,
+	struct dom_node *node)
+{
+	struct dom_node *parent;
+	struct dom_node *previous;
+	struct dom_node *next;
+
+	/* A node that has no parent is already out. */
+	parent = node->parent;
+	if (parent == NULL)
+		return;
+
+	/* Unlinks the node, remembering where it was for the observers. */
+	previous = node->previous;
+	next = node->next;
+	dom_remove(node);
+	parser_tell_children(p, parent, node, 1, previous, next);
 }
 
 /*
@@ -1897,7 +1937,7 @@ tb_insert_characters(
 	}
 
 	/* Puts the new text node at the place. */
-	parser_insert_before(parent, node, before);
+	parser_insert_before(p, parent, node, before);
 }
 
 /*
@@ -1921,7 +1961,7 @@ tb_insert_comment(
 
 	/* Puts it where it goes; a comment never stays on the open stack. */
 	if (parent != NULL) {
-		parser_insert_before(parent, comment, NULL);
+		parser_insert_before(p, parent, comment, NULL);
 	} else {
 		tb_insert_node(p, comment, NULL, 0);
 	}
@@ -1944,6 +1984,7 @@ tb_add_missing_attributes(
 	size_t index;
 	int styled;
 	int is_style;
+	int connected;
 	int error;
 
 	/* A tag the parser made has no attributes. */
@@ -1987,6 +2028,16 @@ tb_add_missing_attributes(
 		is_style = vm_string_equal_ascii(name, "style");
 		if (is_style)
 			styled = 1;
+
+		/* The page's watchers of an element already in the tree hear of the new attribute. */
+		connected = p->context == NULL && p->document->attribute_changed != NULL && dom_is_connected(&element->node);
+		if (connected) {
+			error = p->document->attribute_changed(p->document, element, name, DOM_NS_NONE, NULL, NULL);
+			if (error != 0) {
+				parser_nomem(p);
+				return;
+			}
+		}
 	}
 
 	/* Asks the document's policy about a style attribute this tag gave; one the element had is not asked again. */
@@ -2402,13 +2453,13 @@ tb_adoption_agency(
 				bookmark = list_index + 1U;
 
 			/* The last node moves into the node. */
-			parser_insert_before(&node->node, &last_node->node, NULL);
+			parser_insert_before(p, &node->node, &last_node->node, NULL);
 			last_node = node;
 		}
 
 		/* Detaches the last node from its parent before inserting it into the common ancestor. */
 		if (last_node->node.parent != NULL)
-			dom_remove(&last_node->node);
+			tb_detach(p, &last_node->node);
 
 		/* Inserts the moved subtree into the common ancestor without lifting. */
 		tb_insert_node(p, &last_node->node, common_ancestor, 1);
@@ -2419,11 +2470,11 @@ tb_adoption_agency(
 			return 0;
 		while (furthest_block->node.first_child != NULL) {
 			child = furthest_block->node.first_child;
-			parser_insert_before(&clone->node, child, NULL);
+			parser_insert_before(p, &clone->node, child, NULL);
 		}
 
 		/* The new element becomes the furthest block's only child. */
-		parser_insert_before(&furthest_block->node, &clone->node, NULL);
+		parser_insert_before(p, &furthest_block->node, &clone->node, NULL);
 
 		/* The new element replaces the formatting element in the list, at the bookmark. */
 		tb_formatting_index(p, formatting_element, &list_index);
@@ -2680,6 +2731,8 @@ parser_trace(
 		vm_heap_mark(heap, &p->fragment_root->node.cell);
 	if (p->ended_script != NULL)
 		vm_heap_mark(heap, &p->ended_script->node.cell);
+	if (p->pending_script != NULL)
+		vm_heap_mark(heap, &p->pending_script->node.cell);
 	if (p->custom != NULL)
 		vm_heap_mark(heap, &p->custom->node.cell);
 
@@ -2705,6 +2758,7 @@ parser_run(
 	struct dom_element *script;
 	struct vm_cover previous;
 	enum html_token_type type;
+	int waits;
 
 	/* Counts the nesting, so an abort inside a hook waits for the outer run. */
 	p->run_depth++;
@@ -2713,6 +2767,16 @@ parser_run(
 
 	/* Takes one token after another, until a script the parser waits for stops it. */
 	while (!p->stopped && !p->failed && !p->blocked) {
+		/* A script that a script now over wrote runs where the parser stopped (also when the parse goes on after a wait). */
+		if (p->pending_script != NULL) {
+			if (p->write_depth != 0)
+				break;
+			script = p->pending_script;
+			p->pending_script = NULL;
+			parser_run_script(cover, p, script);
+			continue;
+		}
+
 		/* A CDATA section may only open in foreign content. */
 		adjusted = tb_adjusted_current(p);
 		p->tokenizer.allow_cdata = 0;
@@ -2748,7 +2812,11 @@ parser_run(
 		script = p->ended_script;
 		if (script != NULL) {
 			p->ended_script = NULL;
-			parser_run_script(cover, p, script);
+			waits = parser_script_waits(p, script);
+			if (waits)
+				p->pending_script = script;
+			else
+				parser_run_script(cover, p, script);
 		}
 
 		/* End of file ends the run. */
@@ -2768,6 +2836,48 @@ parser_run(
 
 	/* Succeeded: the input is used up. */
 	return 0;
+}
+
+/*
+ * Tells whether a script that ended must wait for the script that wrote it to
+ * be over: a classic one with a file, which the parser alone would wait for.
+ */
+static int
+parser_script_waits(
+	const struct html_parser *p,
+	const struct dom_element *script)
+{
+	const struct vm_string *type;
+	const struct vm_string *source;
+	const struct vm_string *async;
+	const struct vm_string *defer;
+	const struct vm_string *nomodule;
+	int classic;
+
+	/* Only within a write, and only one with a file. */
+	if (p->write_depth == 0)
+		return 0;
+	source = dom_script_source(script);
+	if (source == NULL)
+		return 0;
+
+	/* One that is async, deferred or not for this browser makes no one wait. */
+	async = dom_attribute_ascii(script, "async");
+	defer = dom_attribute_ascii(script, "defer");
+	nomodule = dom_attribute_ascii(script, "nomodule");
+	if (async != NULL || defer != NULL || nomodule != NULL)
+		return 0;
+
+	/* A module, or a type that is no script, does not either. */
+	type = dom_attribute_ascii(script, "type");
+	if (type == NULL || type->length == 0)
+		return 1;
+	classic = vm_string_equal_ascii(type, "text/javascript");
+	if (!classic)
+		classic = vm_string_equal_ascii(type, "application/javascript");
+
+	/* Succeeded: whether it is one that runs. */
+	return classic;
 }
 
 /*
@@ -3548,6 +3658,7 @@ parser_script_connected(
 /* Inserts a node under parent before a sibling, refusing to create an ancestor cycle. */
 static void
 parser_insert_before(
+	struct html_parser *p,
 	struct dom_node *parent,
 	struct dom_node *node,
 	struct dom_node *before)
@@ -3567,6 +3678,53 @@ parser_insert_before(
 		}
 	}
 
-	/* Inserts the node into parent. */
+	/* A node that has a parent leaves it first. */
+	tb_detach(p, node);
+
+	/* Inserts the node into parent, and the observers hear of it with the siblings it got. */
 	dom_insert_before(parent, node, before);
+	if (node->parent == parent)
+		parser_tell_children(p, parent, node, 0, node->previous, node->next);
+}
+
+/*
+ * Tells the document of a node the page's parser put into or took out of a parent (struct dom_document
+ * children_parsed); a fragment's parser and a node of another document, a template's contents, tell nothing.
+ */
+static void
+parser_tell_children(
+	struct html_parser *p,
+	struct dom_node *parent,
+	struct dom_node *node,
+	int removed,
+	struct dom_node *previous,
+	struct dom_node *next)
+{
+	struct vm_cell *roots[2];
+	size_t registered;
+	int status;
+
+	/* Only the page's own tree is watched. */
+	if (p->context != NULL || parent->document != p->document || p->document->children_parsed == NULL)
+		return;
+
+	/* A node the parser took out may be held by nothing else while the records are made. */
+	roots[0] = &parent->cell;
+	roots[1] = &node->cell;
+	status = 0;
+	for (registered = 0; registered < 2U; registered++) {
+		status = vm_heap_add_root(p->heap, &roots[registered]);
+		if (status != 0)
+			break;
+	}
+
+	/* The records are queued; no script runs here. */
+	if (status == 0)
+		status = p->document->children_parsed(p->document, parent, node, removed, previous, next);
+	while (registered != 0U) {
+		registered--;
+		vm_heap_remove_root(p->heap, &roots[registered]);
+	}
+	if (status != 0)
+		parser_nomem(p);
 }

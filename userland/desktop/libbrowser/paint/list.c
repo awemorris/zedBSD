@@ -644,6 +644,7 @@ static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const str
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static const struct layout_box *list_table_grid(const struct layout_box *box, struct layout_box *grid);
+static const struct layout_box *list_fieldset(const struct layout_box *box, struct layout_box *framed, const struct layout_box **legend);
 static float list_inline_opacity(const struct layout_box *box, const struct layout_box *top);
 static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
@@ -657,6 +658,7 @@ static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set
 static int list_inline_paints(const struct layout_box *box, int outline);
 static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
+static void list_cut_borders(struct list_walk *walk, const struct layout_box *box, const struct layout_box *legend, const struct list_shape *rounded);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
 static float list_border_image_length(const struct css_length *length, layout_unit border, float whole, float automatic);
@@ -674,6 +676,7 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
 static layout_unit list_marker_relative_shift(const struct layout_box *box, int vertical);
 static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
+static layout_unit list_marker_edge(const struct layout_box *box, int vertical);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
@@ -4138,6 +4141,7 @@ list_box_own(
 {
 	struct layout_box grid;
 	const struct layout_box *paint_box;
+	const struct layout_box *legend;
 	struct list_shape shape;
 	int rounded;
 	int imaged;
@@ -4172,6 +4176,11 @@ list_box_own(
 	/* A table with captions paints its border, background, shadow and radius on the grid box alone. */
 	paint_box = list_table_grid(box, &grid);
 
+	/* A fieldset paints them from the middle of its legend down. */
+	legend = NULL;
+	if (paint_box == box)
+		paint_box = list_fieldset(box, &grid, &legend);
+
 	/* The shadows go under the box. */
 	if (own)
 		list_shadows(walk, paint_box, 0);
@@ -4205,7 +4214,9 @@ list_box_own(
 	imaged = 0;
 	if (own && !themed && box->collapsed == NULL)
 		imaged = list_border_image(walk, paint_box);
-	if (own && !themed && !imaged && rounded && box->collapsed == NULL) {
+	if (own && !themed && !imaged && legend != NULL) {
+		list_cut_borders(walk, paint_box, legend, rounded ? &shape : NULL);
+	} else if (own && !themed && !imaged && rounded && box->collapsed == NULL) {
 		list_round_borders(walk, paint_box, &shape);
 	} else if (own && !themed && !imaged) {
 		list_borders(walk, paint_box);
@@ -5047,6 +5058,83 @@ list_table_grid(
 	return grid;
 }
 
+/*
+ * Returns a copy of a fieldset's box whose top edge runs through the middle of
+ * its rendered legend, for the background, borders and shadows, and gives the
+ * legend; returns the box itself, and no legend, for any other box.
+ */
+static const struct layout_box *
+list_fieldset(
+	const struct layout_box *box,
+	struct layout_box *framed,
+	const struct layout_box **legend)
+{
+	const struct layout_box *found;
+	layout_unit height;
+	layout_unit cut;
+
+	/* Only a fieldset with a legend. */
+	found = layout_rendered_legend(box);
+	*legend = found;
+	if (found == NULL)
+		return box;
+
+	/* A legend taller than the border has the border at its middle, in whole pixels. */
+	height = found->border[CSS_TOP] + found->padding[CSS_TOP] + found->height + found->padding[CSS_BOTTOM] + found->border[CSS_BOTTOM];
+	cut = layout_from_px(roundf(layout_to_px((height - box->border[CSS_TOP]) / 2)));
+	if (cut <= 0)
+		return box;
+
+	/* The box without what is above that. */
+	*framed = *box;
+	framed->y += cut;
+	framed->height -= cut;
+	if (framed->height < 0)
+		framed->height = 0;
+	return framed;
+}
+
+/* Adds a fieldset's borders (rounded ones by their shape, else NULL) around the room its legend stands in: left of it, right of it and below it. */
+static void
+list_cut_borders(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_box *legend,
+	const struct list_shape *rounded)
+{
+	struct list_area areas[3];
+	struct list_shape whole;
+	struct list_shape hole;
+	layout_unit left;
+	layout_unit right;
+	layout_unit top;
+	size_t index;
+
+	/* The border box, and the legend's in whole pixels so the parts meet without a seam. */
+	list_border_shape(box, &whole);
+	list_border_shape(legend, &hole);
+	left = layout_from_px(roundf(layout_to_px(hole.x)));
+	right = layout_from_px(roundf(layout_to_px(hole.x + hole.width)));
+	top = whole.y + box->border[CSS_TOP];
+	if (top < hole.y + hole.height)
+		top = hole.y + hole.height;
+
+	/* The parts around it. */
+	areas[0] = (struct list_area){ .x = whole.x, .y = whole.y, .width = left - whole.x, .height = whole.height };
+	areas[1] = (struct list_area){ .x = right, .y = whole.y, .width = whole.x + whole.width - right, .height = whole.height };
+	areas[2] = (struct list_area){ .x = left, .y = top, .width = right - left, .height = whole.y + whole.height - top };
+	for (index = 0; index < 3U; index++) {
+		if (areas[index].width <= 0 || areas[index].height <= 0)
+			continue;
+		list_clip_rect(walk, &areas[index]);
+		if (rounded != NULL)
+			list_round_borders(walk, box, rounded);
+		else
+			list_borders(walk, box);
+		list_unclip(walk);
+	}
+}
+
 /* Adds a box's borders around its border box, each side in its style. */
 static void
 list_borders(
@@ -5801,6 +5889,14 @@ list_line_fragment(
 		vertical = 0;
 	}
 
+	/* An outside marker stands past the list item's own edge, not that of the block that holds the line. */
+	if (box->marker_length != 0 && fragment->text == box->marker && !box->style->list_style_inside) {
+		if (vertical == 0)
+			x = list_pen_add(x, list_marker_edge(box, vertical));
+		else
+			y = list_pen_add(y, list_marker_edge(box, vertical));
+	}
+
 	/* A marker's picture stands for its characters. */
 	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
 		list_marker_picture(walk, box, x, y, vertical);
@@ -6284,6 +6380,52 @@ list_marker_baseline(
 	return 0;
 }
 
+/*
+ * Tells how far the edge an outside marker stands past, which is that of the
+ * list item's border box, is from the content edge of the block that carries
+ * the marker: along x, or along y for vertical lines.
+ */
+static layout_unit
+list_marker_edge(
+	const struct layout_box *box,
+	int vertical)
+{
+	const struct layout_box *owner;
+	layout_unit from;
+	layout_unit to;
+
+	/* The list item the marker is of. */
+	owner = box;
+	while (owner->style->display != CSS_DISPLAY_LIST_ITEM && owner->parent != NULL)
+		owner = owner->parent;
+	if (owner->style->display != CSS_DISPLAY_LIST_ITEM)
+		owner = box;
+
+	/* The top edges of vertical lines, or the bottom ones where they run up. */
+	if (vertical != 0) {
+		from = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		to = owner->y;
+		if (vertical == 2) {
+			from += box->height;
+			to += owner->border[CSS_TOP] + owner->padding[CSS_TOP] + owner->height + owner->padding[CSS_BOTTOM] + owner->border[CSS_BOTTOM];
+		}
+		return to - from;
+	}
+
+	/* The left edges, or the right ones of a right-to-left item. */
+	from = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	to = owner->x;
+	if (owner->physical_style == NULL &&
+	    owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    owner->style->direction == CSS_DIRECTION_RTL) {
+		from += box->width;
+		to += owner->border[CSS_LEFT] + owner->padding[CSS_LEFT] + owner->width + owner->padding[CSS_RIGHT] + owner->border[CSS_RIGHT];
+	}
+
+	/* The way from one to the other. */
+	return to - from;
+}
+
 /* Paints an outside marker stored on a list item that has no lines of its own, aligned to its first descendant baseline. */
 static void
 list_block_marker(
@@ -6389,6 +6531,12 @@ list_block_marker(
 		marker_x = content_left - (width + gap);
 		marker_y = baseline;
 	}
+
+	/* From the content edge to the edge of the list item. */
+	if (vertical != 0)
+		marker_y += list_marker_edge(box, vertical);
+	else
+		marker_x += list_marker_edge(box, vertical);
 
 	/* Its picture, or its characters. */
 	if (box->marker_picture_width != 0)

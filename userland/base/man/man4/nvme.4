@@ -56,6 +56,12 @@ equals the kernel's, the pages of the transfer are used directly.
 When the I/O queue fails, the requests in progress fail with an error and the driver
 resets the controller and makes the queue again; if that fails, the disk is unavailable.
 .PP
+A flush of the controller's cache that was not answered is given again after the
+reset.
+One that the controller answered with an error is not, whatever the error, and
+the disk then counts as one that lost writes; see
+.BR disk (4).
+.PP
 When the controller asks for a host memory buffer, the driver gives it as much
 as the memory allows, up to 64 MiB, in chunks of at most 16 MiB; if the buffer
 cannot be given, a line is logged and the drive works without it.

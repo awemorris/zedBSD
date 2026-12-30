@@ -11,8 +11,9 @@
  * accounts, the threads and the control socket; this file tells it what mail
  * is.
  *
- * Changes to the mail are not sent yet: one that is put in an account's
- * incoming/ is refused and stays, blocked, for a later version to send.
+ * The changes of Mail that wait are sent by change.c, with what each account
+ * keeps.  A service without the requests for them refuses each one, which
+ * stays, blocked.
  */
 
 #include "userland/desktop/mailsync/round.h"
@@ -47,15 +48,17 @@ static unsigned change_probe(void *context, struct ol_change *change, struct ol_
 static void change_now(void *context, const struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
 static int change_same(void *context, const struct ol_change *change, const struct ol_settle *settle);
 static unsigned change_conflict(void *context, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+static int change_join(void *context, struct ol_change *earlier, const struct ol_change *later);
+static struct mail_change *change_of(void *context);
 
-static const struct ol_queue_ops change_refused = {
+static const struct ol_queue_ops change_ops = {
 	change_how,
 	change_send,
 	change_probe,
 	change_now,
 	change_same,
 	change_conflict,
-	NULL,
+	change_join,
 	NULL
 };
 
@@ -77,7 +80,7 @@ main(
 	kind.use = KL_ONLINE_USE_MAIL;
 	kind.services = mail_services(&kind.service_count);
 	kind.parallel = MAIN_PARALLEL;
-	kind.queue = &change_refused;
+	kind.queue = &change_ops;
 	kind.begin = mail_begin;
 	kind.round = mail_round;
 	kind.end = mail_end;
@@ -187,18 +190,21 @@ machine_tick(
 	return now + MAIN_TICK_MS;
 }
 
+/* The queue's operations: context is the account's worker. */
 static unsigned
 change_how(
 	void *context,
 	const struct ol_change *change)
 {
-	(void)context;
-	(void)change;
+	unsigned how;
 
-	return OL_HOW_REPEAT;
+	/* Looks at the change only: called before the account begins. */
+	(void)context;
+	how = mail_change_how(NULL, change);
+	return how;
 }
 
-/* No change is sent yet. */
+/* Makes the request of a change. */
 static void
 change_send(
 	void *context,
@@ -208,16 +214,18 @@ change_send(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	(void)context;
-	(void)change;
-	(void)item;
-	(void)length;
-	(void)settle;
+	struct mail_change *state;
 
-	outcome->kind = OL_REFUSED;
-	(void)snprintf(outcome->word, sizeof(outcome->word), "refused");
+	state = change_of(context);
+	if (state == NULL) {
+		outcome->kind = OL_REFUSED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "refused");
+		return;
+	}
+	mail_change_send(state, change, item, length, settle, outcome);
 }
 
+/* Asks whether a change whose answer was lost was made. */
 static unsigned
 change_probe(
 	void *context,
@@ -225,14 +233,20 @@ change_probe(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	(void)context;
-	(void)change;
-	(void)settle;
+	struct mail_change *state;
+	unsigned answer;
 
-	outcome->kind = OL_DONE;
-	return OL_PROBE_NOT_DONE;
+	state = change_of(context);
+	if (state == NULL) {
+		outcome->kind = OL_REFUSED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "refused");
+		return OL_PROBE_LATER;
+	}
+	answer = mail_change_probe(state, change, settle, outcome);
+	return answer;
 }
 
+/* Asks what the service has of the message. */
 static void
 change_now(
 	void *context,
@@ -240,26 +254,35 @@ change_now(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	(void)context;
-	(void)change;
-	(void)settle;
+	struct mail_change *state;
 
-	outcome->kind = OL_FAILED;
+	state = change_of(context);
+	if (state == NULL) {
+		outcome->kind = OL_REFUSED;
+		(void)snprintf(outcome->word, sizeof(outcome->word), "refused");
+		return;
+	}
+	mail_change_now(state, change, settle, outcome);
 }
 
+/* Tells whether the service already has the change. */
 static int
 change_same(
 	void *context,
 	const struct ol_change *change,
 	const struct ol_settle *settle)
 {
-	(void)context;
-	(void)change;
-	(void)settle;
+	struct mail_change *state;
+	int same;
 
-	return 0;
+	state = change_of(context);
+	if (state == NULL)
+		return 0;
+	same = mail_change_same(state, change, settle);
+	return same;
 }
 
+/* Settles a conflict. */
 static unsigned
 change_conflict(
 	void *context,
@@ -267,10 +290,42 @@ change_conflict(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	(void)context;
-	(void)change;
-	(void)settle;
-	(void)outcome;
+	struct mail_change *state;
+	unsigned decided;
 
-	return OL_CONFLICT_BLOCK;
+	state = change_of(context);
+	if (state == NULL)
+		return OL_CONFLICT_BLOCK;
+	decided = mail_change_conflict(state, change, settle, outcome);
+	return decided;
+}
+
+/* Joins two changes of a message. */
+static int
+change_join(
+	void *context,
+	struct ol_change *earlier,
+	const struct ol_change *later)
+{
+	int joined;
+
+	/* Looks at the changes only, as how does. */
+	(void)context;
+	joined = mail_change_join(NULL, earlier, later);
+	return joined;
+}
+
+/* What the changes of the worker's account work with; NULL before it begins. */
+static struct mail_change *
+change_of(
+	void *context)
+{
+	struct mail_account *account;
+	struct mail_change *state;
+
+	account = mail_account_of(context);
+	if (account == NULL)
+		return NULL;
+	state = mail_account_change(account);
+	return state;
 }

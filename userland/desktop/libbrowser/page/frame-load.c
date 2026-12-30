@@ -5895,10 +5895,18 @@ frame_load_inline(
 	int blocking;
 	int kept;
 	int canceled;
+	int present;
 	int error;
 
-	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
+	/* The microtasks of what the parser put in run first; a callback may take the script out. */
 	window = context;
+	error = bind_script_checkpoint(cover, window, script, &present);
+	if (error != 0)
+		return error;
+	if (!present)
+		return 0;
+
+	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
 	if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;

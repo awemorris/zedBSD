@@ -1,0 +1,77 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What Mail's window reads of one account the resident keeps: the folders
+ * and the messages of one of them as they are to be shown, with the changes
+ * that still wait laid over them, and the body of a message.
+ *
+ * Nothing here writes the account's directory, uses the network or a window.
+ * A reader is used by one thread; what it gives belongs to the caller and
+ * holds no part of the reader.
+ */
+
+#ifndef MAILER_ACCOUNT_READ_H
+#define MAILER_ACCOUNT_READ_H
+
+#include "userland/desktop/libonline/pending.h"
+#include "userland/desktop/mailsync/mailbox.h"
+#include "userland/desktop/mailsync/waiting.h"
+#include "userland/desktop/mailer/mail.h"
+
+#include <stddef.h>
+
+/* What waits for a message. */
+#define MR_WAITING		1U	/* a change that is not sent yet is laid over it */
+#define MR_REFUSED		2U	/* a change of it was refused; it is as the service has it */
+
+/*
+ * One message as it is to be shown.  The key is the one the table has it
+ * under (i/<stream>/<id>), also when a waiting change shows it in another
+ * folder: a new change names it, and its body's file is named after it.
+ */
+struct mr_line {
+	char *key;
+	struct mb_item item;
+	unsigned marks;		/* MR_* */
+};
+
+/*
+ * An account as it is to be shown, with the messages of one folder.  It is
+ * never changed once made; a new one is made when something changed.
+ */
+struct mr_view {
+	struct ol_card card;
+	unsigned can;			/* MB_CAN_* */
+	struct mb_folder *folders;	/* unread: with what waits */
+	size_t folder_count;
+	char stream[MB_STREAM_ROOM];	/* whose messages these are; "": none asked */
+	struct mr_line *lines;		/* the newest first */
+	size_t count;
+	size_t refused;			/* changes of reading, moving and removing that were refused */
+};
+
+/*
+ * The body of a message.  parsed holds something only for MB_BODY_THERE and
+ * MB_BODY_TEXT, and is released by mr_body_clear.
+ */
+struct mr_body {
+	unsigned state;			/* MB_BODY_* */
+	char word[33];			/* why it failed; "" for none */
+	struct ml_parsed parsed;
+};
+
+struct mr_reader;			/* one thread's */
+
+int mr_reader_open(const char *directory, const struct ol_card *card, struct mr_reader **reader);	/* directory: the account's; ENOENT, ENOTSUP, ENOMEM and errors of the table */
+int mr_reader_read(struct mr_reader *reader, const char *stream, struct mr_view **view);		/* the caller's; NULL: nothing changed since the last one of this stream */
+int mr_reader_body(struct mr_reader *reader, const char *key, struct mr_body *body);			/* follows a message that was moved */
+void mr_reader_close(struct mr_reader *reader);
+void mr_view_free(struct mr_view *view);
+void mr_body_clear(struct mr_body *body);
+
+#endif

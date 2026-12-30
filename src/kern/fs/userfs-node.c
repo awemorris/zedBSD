@@ -210,16 +210,39 @@ userfs_node_take(
 }
 
 /*
+ * Counts one change on this side: whatever was asked before it is no longer
+ * kept.  Gives the new number.  Caller holds no lock.
+ */
+uint64_t
+userfs_change_made(
+	struct userfs_connection *conn)
+{
+	uint64_t made;
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&conn->lock);
+
+	conn->change_sequence++;
+	made = conn->change_sequence;
+
+	spin_unlock_irqrestore(&conn->lock, irq);
+
+	/* Reports the number this change made. */
+	return made;
+}
+
+/*
  * Takes the size and the blocks of a local file that is no longer in use into
- * its node, so that stat(2) right after the last close shows them.
+ * its node, and its times when it was modified, so that stat(2) right after
+ * the last close shows them.
  *
  * sequence is the change_sequence the end of the content made.
  */
 void
 userfs_node_take_local(
 	struct inode *inode,
-	uint64_t size,
-	uint64_t blocks,
+	const struct stat *status,
+	int modified,
 	uint64_t sequence)
 {
 	struct userfs_node *node;
@@ -237,8 +260,14 @@ userfs_node_take_local(
 
 	if (sequence >= node->attr_sequence) {
 		attr = node->attr;
-		attr.size = size;
-		attr.blocks = blocks;
+		attr.size = (uint64_t)status->st_size;
+		attr.blocks = (uint64_t)status->st_blocks;
+		if (modified != 0) {
+			attr.mtime = status->st_mtime;
+			attr.mtime_nsec = (uint32_t)status->st_mtim.tv_nsec;
+			attr.ctime = status->st_ctime;
+			attr.ctime_nsec = (uint32_t)status->st_ctim.tv_nsec;
+		}
 		now = clock_milliseconds(NULL);
 		userfs_node_store(inode, &attr, sequence, 1U, now);
 	}
@@ -520,6 +549,13 @@ userfs_node_setattr(
 
 	userfs_node_take(inode, &answer.attr, sequence);
 
+	/* A time set on purpose stands against the local file's in use. */
+	if ((mask & INODE_ATTR_MTIME) != 0U) {
+		error = userfs_content_set_mtime(inode, request.attr.mtime, request.attr.mtime_nsec);
+		if (error != 0)
+			return error;
+	}
+
 	/* Succeeded: the daemon has made the change. */
 	return 0;
 }
@@ -669,17 +705,10 @@ userfs_node_change(
 	uint64_t *sequence)
 {
 	uint64_t made;
-	unsigned long irq;
 	int error;
 
 	error = userfs_call(conn, request, name, name2, answer);
-
-	irq = spin_lock_irqsave(&conn->lock);
-
-	conn->change_sequence++;
-	made = conn->change_sequence;
-
-	spin_unlock_irqrestore(&conn->lock, irq);
+	made = userfs_change_made(conn);
 
 	*sequence = made;
 	if (made != answer->sequence + 1U)
@@ -855,22 +884,19 @@ userfs_node_reclaim(
 	kern_free(node);
 }
 
-/*
- * Refuses a change of size: the bytes of a mount cannot be written yet, and
- * without this operation the generic code would change the inode's own size.
- */
+/* truncate(2) of a path goes through the content of the node. */
 static int
 userfs_node_truncate(
 	struct inode *inode,
 	const struct inode_truncate_request *request,
 	struct inode_truncate_result *result)
 {
-	(void)inode;
-	(void)request;
-	(void)result;
+	int error;
 
-	/* Reports that nothing can be written. */
-	return EROFS;
+	error = userfs_content_truncate(inode, request, result);
+
+	/* Reports how the truncation went. */
+	return error;
 }
 
 /*
