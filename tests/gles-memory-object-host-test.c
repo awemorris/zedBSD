@@ -23,6 +23,7 @@
 #include <vulkan/vulkan.h>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -42,6 +43,9 @@
 #define SHARED_HEIGHT	128
 #define SHARED_ROUNDS	100
 #define IMPORTS		1000
+
+/* The most images the barriers watched hand outside. */
+#define HANDED_IMAGES	64
 
 /*
  * One surfaceless display with its 1x1 pbuffer and context, current on
@@ -137,6 +141,21 @@ static const float yellow[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
 /* How many cases failed. */
 static int failures;
 
+/*
+ * What the barriers of the libraries do to the images they hand outside
+ * (watched by this file's vkCmdPipelineBarrier): the images handed, how
+ * often one was taken back with its contents, and how often one handed
+ * before was discarded.  Only the thread of the sharing cases writes them.
+ */
+static VkImage handed[HANDED_IMAGES];
+static unsigned handed_count;
+static unsigned taken_back;
+static unsigned discarded;
+
+/* The loader's vkCmdPipelineBarrier, which this file's passes every call on to. */
+static pthread_once_t barrier_once = PTHREAD_ONCE_INIT;
+static PFN_vkCmdPipelineBarrier barrier_next;
+
 static void check(const char *name, int condition);
 static int session_open(struct session *session, const EGLAttrib *attributes, EGLint version);
 static void session_close(struct session *session);
@@ -171,6 +190,8 @@ static void target_close(struct target *target);
 static void draw_box(struct scene *scene, GLuint framebuffer, int x, int y, int width, int height, const float colour[4]);
 static int error_is(GLenum wanted);
 static unsigned descriptors_open(void);
+static void barrier_find(void);
+static void barrier_watch(const VkImageMemoryBarrier *barrier);
 
 /*
  * Runs every case and reports whether all passed.
@@ -200,6 +221,36 @@ main(void)
 
 	/* Succeeded: every case passed. */
 	return 0;
+}
+
+/*
+ * The vkCmdPipelineBarrier the libraries call: watches what happens to the
+ * images handed outside, and records the barrier with the loader's.
+ */
+VKAPI_ATTR void VKAPI_CALL
+vkCmdPipelineBarrier(
+	VkCommandBuffer command,
+	VkPipelineStageFlags before,
+	VkPipelineStageFlags after,
+	VkDependencyFlags dependency,
+	uint32_t memory_count,
+	const VkMemoryBarrier *memories,
+	uint32_t buffer_count,
+	const VkBufferMemoryBarrier *buffers,
+	uint32_t image_count,
+	const VkImageMemoryBarrier *images)
+{
+	uint32_t index;
+
+	/* The loader's own, found once. */
+	(void)pthread_once(&barrier_once, barrier_find);
+
+	/* Each image's barrier seen. */
+	for (index = 0U; index < image_count; index++)
+		barrier_watch(&images[index]);
+
+	/* Recorded as asked. */
+	barrier_next(command, before, after, dependency, memory_count, memories, buffer_count, buffers, image_count, images);
 }
 
 /* Prints a case's result and counts a failure. */
@@ -808,6 +859,30 @@ test_draws(
 	status = error_is(GL_NO_ERROR);
 	matches = pixel_is(pixel, blue);
 	check("share: glReadPixels reads the image back", status && matches);
+
+	/* The image keeps what was drawn across glFinish, for a reading... */
+	draw_box(scene, target->framebuffer, 0, 0, SHARED_WIDTH, SHARED_HEIGHT, green);
+	glFinish();
+	memset(pixel, 0, sizeof(pixel));
+	glReadPixels(3, 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+	status = error_is(GL_NO_ERROR);
+	matches = pixel_is(pixel, green);
+	check("share: glReadPixels after glFinish reads what was drawn", status && matches);
+
+	/* ...and for a part cleared after it. */
+	draw_box(scene, target->framebuffer, 0, 0, SHARED_WIDTH, SHARED_HEIGHT, red);
+	glFinish();
+	glEnable(GL_SCISSOR_TEST);
+	glScissor(0, 0, SHARED_WIDTH / 2, SHARED_HEIGHT);
+	glClearColor(blue[0], blue[1], blue[2], blue[3]);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glDisable(GL_SCISSOR_TEST);
+	glFinish();
+	matches = exporter_halves(exporter, blue, red);
+	check("share: a part cleared after glFinish leaves the rest", matches && error_is(GL_NO_ERROR));
+
+	/* Once handed out, an image is only ever taken back with its contents. */
+	check("share: an image handed out is never discarded again", discarded == 0U && taken_back > 0U);
 }
 
 /* A multisample renderbuffer resolved by a blit into the image, straight and upside down. */
@@ -1298,6 +1373,16 @@ exporter_read(
 	copy.imageExtent.height = SHARED_HEIGHT;
 	copy.imageExtent.depth = 1U;
 	vkCmdCopyImageToBuffer(exporter->command, exporter->image, VK_IMAGE_LAYOUT_GENERAL, exporter->buffer, 1U, &copy);
+
+	/* The image handed back outside, for the library to take with its contents. */
+	barrier.srcAccessMask = 0U;
+	barrier.dstAccessMask = 0U;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+	barrier.srcQueueFamilyIndex = exporter->family;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+	vkCmdPipelineBarrier(exporter->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+			     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	result = vkEndCommandBuffer(exporter->command);
 	if (result != VK_SUCCESS)
 		return -1;
@@ -1493,6 +1578,65 @@ error_is(
 
 	/* Succeeded: the one wanted. */
 	return 1;
+}
+
+/* Finds the loader's vkCmdPipelineBarrier behind this file's. */
+static void
+barrier_find(void)
+{
+	void *symbol;
+
+	/* The next definition after the test's own. */
+	symbol = dlsym(RTLD_NEXT, "vkCmdPipelineBarrier");
+	if (symbol == NULL) {
+		printf("no vkCmdPipelineBarrier behind the test's\n");
+		exit(1);
+	}
+
+	/* Succeeded: the calls go on to it. */
+	memcpy(&barrier_next, &symbol, sizeof(barrier_next));
+}
+
+/*
+ * Counts what an image's barrier does to an image handed outside: the
+ * library's handing out (which remembers the image), its taking back with
+ * the contents, and a discard of an image handed before.
+ */
+static void
+barrier_watch(
+	const VkImageMemoryBarrier *barrier)
+{
+	unsigned index;
+	int known;
+
+	/* Whether the image was handed outside before. */
+	known = 0;
+	for (index = 0U; index < handed_count; index++) {
+		if (handed[index] == barrier->image)
+			known = 1;
+	}
+
+	/* Handed out, from where the library keeps it. */
+	if (barrier->oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+	    barrier->dstQueueFamilyIndex == VK_QUEUE_FAMILY_EXTERNAL) {
+		if (!known && handed_count < HANDED_IMAGES) {
+			handed[handed_count] = barrier->image;
+			handed_count++;
+		}
+		return;
+	}
+
+	/* Taken back with its contents. */
+	if (barrier->oldLayout == VK_IMAGE_LAYOUT_GENERAL &&
+	    barrier->srcQueueFamilyIndex == VK_QUEUE_FAMILY_EXTERNAL &&
+	    barrier->newLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+		taken_back++;
+		return;
+	}
+
+	/* Its contents thrown away, after they were handed once. */
+	if (known && barrier->oldLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+		discarded++;
 }
 
 /* Returns how many file descriptors the process has open (with the one that lists them). */

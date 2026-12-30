@@ -750,13 +750,14 @@ struct gles_texture {
 	/*
 	 * A texture of a memory object's image (glTexStorageMem2DEXT; NULL for
 	 * any other).  Its texels are on the device only.  The image is taken
-	 * from outside before a frame first uses it and handed back before the
-	 * frame is submitted: acquired is the frame it was last taken in (0:
-	 * never), held whether that recording has not handed it back yet, and
-	 * next_acquired the next one held.
+	 * from outside before a recording first uses it and handed back before
+	 * the recording is submitted: acquired whether it was taken since the
+	 * import (then it is taken with its contents), held whether this
+	 * recording has not handed it back yet, and next_acquired the next one
+	 * held.
 	 */
 	struct gles_memory *imported;
-	uint64_t acquired;
+	int acquired;
 	int held;
 	struct gles_texture *next_acquired;
 };

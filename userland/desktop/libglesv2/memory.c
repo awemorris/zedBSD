@@ -11,12 +11,12 @@
  * imported and given to a 2D texture, so that drawing into the texture
  * draws into the other device's image with no copy.
  *
- * Such an image is the other side's between frames.  Before a frame first
- * uses it, it is taken (its contents discarded: the writer writes the
- * whole image), and before the frame is submitted it is handed back to
- * the queue family outside, in the general layout.  A frame that handed
- * it back without being submitted (the context stopped being current) and
- * uses it again takes it back with its contents.
+ * Such an image is the other side's between frames.  A recording takes it
+ * before it first uses it and hands it back to the queue family outside,
+ * in the general layout, before it is submitted.  The first taking after
+ * the import discards the contents (nothing was handed to the context
+ * yet); every later one, for a reading, a drawing, a blit or a sampling,
+ * takes it from that family with its contents.
  *
  * Offered only on a display whose device imports such memory
  * (zegl_display's external); elsewhere every call records
@@ -397,15 +397,15 @@ glTexStorageMem2DEXT(
 
 	/* Succeeded: the memory object lives at least as long as the texture. */
 	texture->imported = object;
-	texture->acquired = 0U;
+	texture->acquired = 0;
 	object->textures++;
 }
 
 /*
  * Takes a memory object's texture's image from outside before the frame
- * being recorded first uses it, its contents discarded (a frame that
- * handed it back and uses it again keeps them).  Ends the passes open in
- * the frame when it takes it.  Returns 0, or -1 with the error recorded.
+ * being recorded first uses it: with its contents, but the first time
+ * after the import, which discards them.  Ends the passes open in the
+ * frame when it takes it.  Returns 0, or -1 with the error recorded.
  */
 int
 gles_memory_acquire(
@@ -438,21 +438,21 @@ gles_memory_acquire(
 		return -1;
 	}
 
-	/* No barrier is recorded inside a pass. */
-	gles_target_close(state);
+	/* No barrier is recorded inside a pass: an occlusion query's segment in one ends, then the passes. */
 	gles_queries_suspend(state);
+	gles_target_close(state);
 	zegl_frame_leave_pass(surface);
 
-	/* Taken: with its contents only when this frame handed it back itself. */
+	/* With its contents, unless this is the first taking since the import. */
 	taken = 0;
-	if (texture->acquired == state->frame)
+	if (texture->acquired != 0)
 		taken = 1;
 	memory_barrier(state, surface->command, texture->image, taken, 0);
 	surface->recorded = 1;
 
 	/* Held until the frame is submitted. */
 	texture->held = 1;
-	texture->acquired = state->frame;
+	texture->acquired = 1;
 	texture->next_acquired = state->acquired_textures;
 	state->acquired_textures = texture;
 	state->acquired_surface = surface;
@@ -480,8 +480,8 @@ gles_memory_release(
 	/* No barrier is recorded inside a pass. */
 	surface = state->acquired_surface;
 	if (surface->frame_open) {
-		gles_target_close(state);
 		gles_queries_suspend(state);
+		gles_target_close(state);
 		zegl_frame_leave_pass(surface);
 	}
 
@@ -650,7 +650,7 @@ memory_allocate(
 /*
  * Records the barrier of a memory object's image: handed out (outside), or
  * taken in, from undefined or, with taken, from the queue family outside
- * that this frame handed it to.
+ * it was handed to.
  */
 static void
 memory_barrier(
