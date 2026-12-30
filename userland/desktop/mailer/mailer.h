@@ -253,6 +253,13 @@ struct ml_kept {
 };
 
 /*
+ * A draft of a message this Mail wrote (restore.c): 0 with its files' bytes in
+ * *files (the caller's; NULL for none), EINVAL for a message of another form,
+ * EMSGSIZE for one too large, or an errno value.
+ */
+int ml_draft_from_raw(const char *raw, size_t length, struct mb_draft *draft, struct ml_kept_file **files);
+
+/*
  * What the page of a new account knows of the system's online accounts
  * (offers.c): whether an answer came, the services the system can add, and
  * for each service the address of an account signed in whose mail is off

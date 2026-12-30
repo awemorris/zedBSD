@@ -39,6 +39,10 @@ struct trip {
 	size_t file_count;
 };
 
+/* The declaration the feed's harness renames away. */
+int ml_compose_with(const struct ml_account_config *account, const char *to, const char *cc, const char *subject, const char *body, const char *reply_to_id,
+    const struct ml_attachment *attachments, size_t count, time_t now, char **raw, size_t *length);
+
 int __wrap_main(int argc, char **argv);
 static void test_round_trips(void);
 static void test_round_trip(const struct trip *trip);
