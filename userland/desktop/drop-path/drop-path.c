@@ -6,7 +6,7 @@
  */
 
 /*
- * The file a drop names (drop-path.h): the lines of a "text/uri-list" are
+ * The files a drop names (drop-path.h): the lines of a "text/uri-list" are
  * read one by one; comments, empty lines, other schemes and the files of
  * other machines are passed over.
  */
@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <string.h>
 
+static int dp_next_line(const char *list, size_t length, size_t *cursor, const char **line, size_t *used);
 static int dp_line(const char *line, size_t length, char *path, size_t size);
 static int dp_digit(char character);
 
@@ -30,9 +31,10 @@ dp_first_path(
 	size_t size,
 	unsigned *files)
 {
-	size_t start;
-	size_t end;
+	const char *line;
+	size_t cursor;
 	size_t used;
+	int more;
 	int error;
 	int first;
 
@@ -46,24 +48,17 @@ dp_first_path(
 
 	/* Each line of the list; the first file's path is kept, and every file is counted. */
 	first = ENOENT;
-	for (start = 0; start < length; start = end + 1U) {
-		/* The line's end, without the carriage return before it. */
-		end = start;
-		while (end < length && list[end] != '\n')
-			end++;
-		used = end - start;
-		while (used > 0U && list[start + used - 1U] == '\r')
-			used--;
-
-		/* An empty line or a comment names nothing. */
-		if (used == 0U || list[start] == '#')
-			continue;
+	cursor = 0U;
+	for (;;) {
+		more = dp_next_line(list, length, &cursor, &line, &used);
+		if (!more)
+			break;
 
 		/* The first file is decoded; the later ones are only counted. */
 		if (*files == 0U)
-			error = dp_line(list + start, used, path, size);
+			error = dp_line(line, used, path, size);
 		else
-			error = dp_line(list + start, used, NULL, 0U);
+			error = dp_line(line, used, NULL, 0U);
 		if (error == ENOENT)
 			continue;
 
@@ -81,6 +76,95 @@ dp_first_path(
 	}
 
 	/* Succeeded: the path of the first file. */
+	return 0;
+}
+
+/*
+ * Reads the next file of a list, from *cursor on.
+ */
+int
+dp_next_path(
+	const char *list,
+	size_t length,
+	size_t *cursor,
+	char *path,
+	size_t size,
+	unsigned *skipped)
+{
+	const char *line;
+	size_t used;
+	int more;
+	int error;
+
+	/* Nothing read yet, whatever comes next. */
+	if (path != NULL && size != 0U)
+		path[0] = '\0';
+	if (list == NULL || cursor == NULL || path == NULL || skipped == NULL)
+		return EINVAL;
+
+	/* The lines from the cursor on, until one names a file whose path can be given. */
+	for (;;) {
+		more = dp_next_line(list, length, cursor, &line, &used);
+		if (!more)
+			break;
+
+		/* Its path, or the line passed over. */
+		error = dp_line(line, used, path, size);
+		if (error == 0)
+			return 0;
+		*skipped += 1U;
+	}
+
+	/* The end of the list: no path. */
+	if (size != 0U)
+		path[0] = '\0';
+	return ENOENT;
+}
+
+/*
+ * Gives the next line of a list that may name something, from *cursor on,
+ * without its line end, and moves the cursor past it: empty lines and
+ * comments are passed over.  Returns 1, or 0 at the end of the list.
+ */
+static int
+dp_next_line(
+	const char *list,
+	size_t length,
+	size_t *cursor,
+	const char **line,
+	size_t *used)
+{
+	size_t start;
+	size_t end;
+	size_t bytes;
+
+	/* Line by line. */
+	while (*cursor < length) {
+		/* The line's end, without the carriage return before it. */
+		start = *cursor;
+		end = start;
+		while (end < length && list[end] != '\n')
+			end++;
+		bytes = end - start;
+		while (bytes > 0U && list[start + bytes - 1U] == '\r')
+			bytes--;
+
+		/* The cursor past it. */
+		*cursor = end;
+		if (end < length)
+			*cursor = end + 1U;
+
+		/* An empty line or a comment names nothing. */
+		if (bytes == 0U || list[start] == '#')
+			continue;
+
+		/* Succeeded: a line. */
+		*line = list + start;
+		*used = bytes;
+		return 1;
+	}
+
+	/* The end of the list. */
 	return 0;
 }
 

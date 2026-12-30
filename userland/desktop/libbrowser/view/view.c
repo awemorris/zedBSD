@@ -91,6 +91,9 @@
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
 
+/* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
+#define VIEW_OVER_REST_NS	100000000U
+
 /*
  * How long one browser_view_process spends on the requests that ended (the
  * scripts that arrived run in their callbacks), in nanoseconds: the rest
@@ -618,6 +621,10 @@ struct browser_view {
 	float pointer_x;
 	float pointer_y;
 	int pointer_inside;
+	/* The scroll and the time of the inner scroller's mark at the last round, and when the pointer is told what a scroll brought under it (wb_os_monotonic_ns; 0: no scroll since it was). */
+	layout_unit over_scroll_y;
+	double over_shown_due;
+	uint64_t over_due;
 	int press_button;
 	unsigned buttons_down;
 	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
@@ -902,6 +909,8 @@ static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static void view_over_settle(struct browser_view *view);
+static int view_over_timeout(const struct browser_view *view);
 static void view_take_scroll(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -919,7 +928,8 @@ static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
-static void view_menu_tell(struct browser_view *view, unsigned edits);
+static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
+static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
@@ -2343,6 +2353,11 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* What a scroll brought under the pointer, once the scroll rests. */
+	media = view_over_timeout(view);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The page's next timer, in the page's own time. */
 	found = page_next_timer(view->page, &due);
 	if (!found)
@@ -2383,6 +2398,7 @@ browser_view_process(
 
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	view_over_settle(view);
 	if (view->page != NULL)
 		vm_pin_round_end(view->page->heap);
 	view_clipboard_expire(&view->clipboard, view, view->page, &view->callbacks);
@@ -2401,6 +2417,73 @@ browser_view_process(
 	}
 	if (view->page != NULL)
 		(void)vm_heap_idle_sweep(view->page->heap, VIEW_IDLE_SWEEP_US);
+}
+
+/*
+ * Tells the page what a scroll brought under a pointer that did not move,
+ * once the scroll has rested for a moment: the element there gets :hover
+ * and the crossing's events, as if the pointer had come to it.  A button
+ * held, a drag, an open picker, and a frame of another agent under the
+ * pointer keep what they have.
+ */
+static void
+view_over_settle(
+	struct browser_view *view)
+{
+	struct page_pointer pointer;
+	uint64_t now;
+	int canceled;
+	int error;
+
+	/* No page, nothing scrolled. */
+	if (view->page == NULL) {
+		view->over_due = 0;
+		return;
+	}
+
+	/* A scroll since the last round, of the page or of a scroller in it (whose mark's time only ends otherwise), puts it off. */
+	now = wb_os_monotonic_ns();
+	if (view->scroll_y != view->over_scroll_y || view->page->scroll_shown_due > view->over_shown_due)
+		view->over_due = now + VIEW_OVER_REST_NS;
+	view->over_scroll_y = view->scroll_y;
+	view->over_shown_due = view->page->scroll_shown_due;
+	if (view->over_due == 0 || now < view->over_due)
+		return;
+
+	/* It rests: told once, when the pointer is the page's. */
+	view->over_due = 0;
+	if (!view->pointer_inside || view->buttons_down != 0U || view->hover_frame != 0)
+		return;
+	if (view->drag_page == view->page || page_picker_shown(view->page))
+		return;
+
+	/* The element at the place as the page is laid out now. */
+	view_page_time_sync(view);
+	error = view_update(view);
+	if (error != 0)
+		return;
+	view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
+	error = page_pointer_mouse(view->page, PAGE_POINTER_OVER, &pointer, &canceled);
+	if (error == 0)
+		view_changed(view);
+}
+
+/* Reports how long until view_over_settle has something to tell, in milliseconds (-1: no scroll waits to be told of). */
+static int
+view_over_timeout(
+	const struct browser_view *view)
+{
+	uint64_t now;
+
+	/* No scroll since the pointer was told. */
+	if (view->over_due == 0)
+		return -1;
+
+	/* Up to the next millisecond. */
+	now = wb_os_monotonic_ns();
+	if (now >= view->over_due)
+		return 0;
+	return (int)((view->over_due - now + 999999U) / 1000000U);
 }
 
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon; whether it did. */
@@ -3175,6 +3258,7 @@ view_pointer_button_run(
 	int menu;
 	int taken;
 	unsigned edits;
+	struct wb_buffer link;
 
 	/* The count of the clicks in a row, which the page or the frame of another agent is told. */
 	view_count_clicks(view, x, y, button, pressed, modifiers, contact);
@@ -3385,17 +3469,27 @@ view_pointer_button_run(
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
 		pointer.contact = contact;
-		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
-		if (error != 0)
+
+		/* The link the press landed on, taken before the listeners, which may move or take it away. */
+		wb_buffer_init(&link);
+		error = view_menu_link(view, &pointer, &link);
+		if (error == 0)
+			error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
+		if (error != 0) {
+			wb_buffer_release(&link);
 			return error;
+		}
 
 		/* The program hears what can be done now, after the listeners, unless the page canceled the menu. */
 		if (!menu && view->page != NULL && view->callbacks.context_menu != NULL) {
 			error = page_menu_edits(view->page, &edits);
-			if (error != 0)
+			if (error != 0) {
+				wb_buffer_release(&link);
 				return error;
-			view_menu_tell(view, edits);
+			}
+			view_menu_tell(view, edits, link.length > 0U ? wb_buffer_string(&link) : NULL);
 		}
+		wb_buffer_release(&link);
 	}
 
 	/* The page as the listeners and the focus left it is drawn again. */
@@ -12743,16 +12837,52 @@ view_clipboard_frame_reply(
 	return 0;
 }
 
-/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out. */
+/*
+ * Writes the absolute URL of the link a press for a menu landed on into link,
+ * which stays empty away from a link, for a link in a frame's document and for
+ * a program that shows no menu.
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+view_menu_link(
+	struct browser_view *view,
+	const struct page_pointer *pointer,
+	struct wb_buffer *link)
+{
+	struct dom_node *target;
+	int found;
+	int error;
+
+	/* A program without the callback is told of no link. */
+	if (view->callbacks.context_menu == NULL)
+		return 0;
+
+	/* Only an element of the page's own document: a frame's href is not made absolute here. */
+	target = page_input_element_at(view->page, pointer->x, pointer->y, 1);
+	if (target == NULL || target->document != view->page->document)
+		return 0;
+
+	/* The link around it, as its absolute URL. */
+	error = page_link_of(view->page, target, link, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: link holds the URL, or nothing. */
+	return 0;
+}
+
+/* Tells the program that a menu is asked for at the last secondary press, with the edits that can be carried out and the link there (NULL for none). */
 static void
 view_menu_tell(
 	struct browser_view *view,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	/* A program without the callback shows no menu. */
 	if (view->callbacks.context_menu == NULL)
 		return;
-	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits);
+	view->callbacks.context_menu(view->callbacks.context, view, view->menu_x, view->menu_y, edits, link);
 }
 
 /* Keeps the forms of a drag of the view's page for a drop into it, and lets go of the buttons the drag takes over. */
@@ -12866,7 +12996,7 @@ view_remote_menu(
 {
 	/* A frame of a page the view shows no more asks for no menu. */
 	if (page == view->page)
-		view_menu_tell(view, edits);
+		view_menu_tell(view, edits, NULL);
 }
 
 /* Gives the program the selected text a frame of another agent drags out (on the page's own thread). */

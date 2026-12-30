@@ -384,6 +384,11 @@ window_event(
 		/* A menu's item, for the main loop (menu.c). */
 		notes_menu_chosen(window, event);
 		break;
+	case KL_WINDOW_FOCUS:
+		/* The keyboard came: the main loop looks at the recent files again. */
+		if (event->pressed)
+			window->focus_came = 1;
+		break;
 	case KL_WINDOW_RESIZE:
 		/* The size the compositor gave, drawn at from the next frame. */
 		kl_window_size(window->kui, &window->width, &window->height);

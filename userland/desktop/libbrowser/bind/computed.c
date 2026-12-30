@@ -100,6 +100,7 @@ enum computed_property {
 	COMPUTED_FONT_FAMILY,
 	COMPUTED_LINE_HEIGHT,
 	COMPUTED_TEXT_ALIGN,
+	COMPUTED_TEXT_ALIGN_LAST,
 	COMPUTED_TEXT_INDENT,
 	COMPUTED_LETTER_SPACING,
 	COMPUTED_WORD_SPACING,
@@ -235,6 +236,9 @@ enum computed_property {
 	COMPUTED_RUBY_POSITION,
 	COMPUTED_RUBY_ALIGN,
 	COMPUTED_RUBY_OVERHANG,
+	COMPUTED_MATH_STYLE,
+	COMPUTED_MATH_DEPTH,
+	COMPUTED_MATH_SHIFT,
 	COMPUTED_COLOR_SCHEME,
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
@@ -588,7 +592,6 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "text-align-last", "auto" },
 	{ "text-size-adjust", "auto" },
 	{ "font-variant", "normal" },
 	{ "font-variant-ligatures", "normal" },
@@ -805,6 +808,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "font-family", COMPUTED_FONT_FAMILY },
 	{ "line-height", COMPUTED_LINE_HEIGHT },
 	{ "text-align", COMPUTED_TEXT_ALIGN },
+	{ "text-align-last", COMPUTED_TEXT_ALIGN_LAST },
 	{ "text-indent", COMPUTED_TEXT_INDENT },
 	{ "letter-spacing", COMPUTED_LETTER_SPACING },
 	{ "word-spacing", COMPUTED_WORD_SPACING },
@@ -823,6 +827,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "ruby-position", COMPUTED_RUBY_POSITION },
 	{ "ruby-align", COMPUTED_RUBY_ALIGN },
 	{ "ruby-overhang", COMPUTED_RUBY_OVERHANG },
+	{ "math-style", COMPUTED_MATH_STYLE },
+	{ "math-depth", COMPUTED_MATH_DEPTH },
+	{ "math-shift", COMPUTED_MATH_SHIFT },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
 	{ "user-select", COMPUTED_USER_SELECT },
@@ -1140,7 +1147,7 @@ static const char *const computed_cursors[] = {
 };
 
 /* The resolved CSS2 transform names follow the native computed keyword enum. */
-static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase" };
+static const char *const computed_text_transforms[] = { "none", "capitalize", "uppercase", "lowercase", "math-auto" };
 
 /* The names of text-overflow, -webkit-box-orient, word-break, overflow-wrap and hyphens, by their enums in css.h. */
 static const char *const computed_text_overflows[] = { "clip", "ellipsis" };
@@ -1153,6 +1160,9 @@ static const char *const computed_hyphens[] = { "none", "manual", "auto" };
 static const char *const computed_ruby_positions[] = { "over", "under" };
 static const char *const computed_ruby_aligns[] = { "space-around", "start", "center", "space-between" };
 static const char *const computed_ruby_overhangs[] = { "auto", "none", "spaces" };
+
+/* The names of math-style and math-shift, by their enum in css.h. */
+static const char *const computed_math_styles[] = { "normal", "compact" };
 
 /* The text decoration keyword names follow their computed enums. */
 static const char *const computed_decoration_styles[] = { "solid", "double", "dotted", "dashed", "wavy" };
@@ -4880,7 +4890,7 @@ bind_computed_smooth(
 	static const short keywords[][2] = {
 		{ COMPUTED_DISPLAY, COMPUTED_CONTENT_VISIBILITY }, { COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_LEFT_STYLE },
 		{ COMPUTED_OUTLINE_STYLE, COMPUTED_OUTLINE_STYLE }, { COMPUTED_FONT_STYLE, COMPUTED_FONT_FAMILY },
-		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
+		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN_LAST }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
 		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
 		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_UNICODE_BIDI },
@@ -5367,6 +5377,10 @@ computed_write_keyword(
 			error = computed_ascii("-webkit-box", out);
 		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
 			error = computed_ascii("-webkit-inline-box", out);
+		else if (style->math && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("block math", out);
+		else if (style->math && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("math", out);
 		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("block ruby", out);
 		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_INLINE)
@@ -6000,6 +6014,12 @@ computed_write_keyword(
 			error = computed_name(computed_text_aligns, 6, style->text_align, out);
 		}
 		break;
+	case COMPUTED_TEXT_ALIGN_LAST:
+		if (style->text_align_last == CSS_TEXT_ALIGN_AUTO)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_name(computed_text_aligns, 6, style->text_align_last, out);
+		break;
 	case COMPUTED_TEXT_INDENT:
 		error = computed_length(&style->text_indent, out);
 		break;
@@ -6043,7 +6063,7 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_TRANSFORM:
 		/* Serialize the actual cascaded keyword in CSS and camel-case accessors alike. */
-		error = computed_name(computed_text_transforms, 4, style->text_transform, out);
+		error = computed_name(computed_text_transforms, 5, style->text_transform, out);
 		break;
 	case COMPUTED_TEXT_OVERFLOW:
 		error = computed_name(computed_text_overflows, 2, style->text_overflow, out);
@@ -6065,6 +6085,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_RUBY_OVERHANG:
 		error = computed_name(computed_ruby_overhangs, 3, style->ruby_overhang, out);
+		break;
+	case COMPUTED_MATH_STYLE:
+		error = computed_name(computed_math_styles, 2, style->math_style, out);
+		break;
+	case COMPUTED_MATH_DEPTH:
+		error = computed_integer(style->math_depth, out);
+		break;
+	case COMPUTED_MATH_SHIFT:
+		error = computed_name(computed_math_styles, 2, style->math_shift, out);
 		break;
 	case COMPUTED_TEXT_DECORATION:
 		error = computed_decoration(style, out);
@@ -8809,6 +8838,10 @@ computed_list_type(
 	/* The string. */
 	if (style->list_style == CSS_LIST_STRING)
 		return computed_write_url_quoted(style->list_style_text, out);
+
+	/* The name of a counter style this engine has not, as written. */
+	if (style->list_style == CSS_LIST_NAMED)
+		return vm_string_append_units(style->list_style_text, out);
 
 	/* A keyword of its own. */
 	if (style->list_style < CSS_LIST_NUMBERED)

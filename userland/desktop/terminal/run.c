@@ -2043,12 +2043,14 @@ run_find(
 	/* The bar opens, showing the text looked for last; the main loop finds it again. */
 	if (step == 0 || run_window.search_length == 0U) {
 		run_window.search_open = 1;
+		run_window.search_kept = 1;
 		run_window.search_edited = 1;
 		return;
 	}
 
 	/* The step, taken with the bar open. */
 	run_window.search_open = 1;
+	run_window.search_kept = 0;
 	run_window.search_step = step;
 }
 

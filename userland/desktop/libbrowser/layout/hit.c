@@ -684,7 +684,7 @@ cover_map(
 	layout_unit bounds[4];
 	int index;
 
-	for (around = box; around != NULL; around = around->parent) {
+	for (around = box; around != NULL; around = layout_map_above(around)) {
 		if (!layout_paint_map(around, &map))
 			continue;
 		for (index = 0; index < 4; index++)
@@ -2943,8 +2943,8 @@ hit_into(
 {
 	const struct layout_box *above;
 
-	/* At top, at the root, or in the top layer, the point is where it is. */
-	above = layout_above(box);
+	/* At top, at the root, or in the top layer, the point is where it is (a plane of a 3D context has its chain's whole map). */
+	above = layout_map_above(box);
 	if (box == top || above == NULL)
 		return 1;
 

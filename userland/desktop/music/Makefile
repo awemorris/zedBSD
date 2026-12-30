@@ -13,6 +13,7 @@ MUSIC_SOURCES := \
 	userland/desktop/music/order.c \
 	userland/desktop/music/tags.c \
 	userland/desktop/music/cover.c \
+	userland/desktop/drop-path/drop-path.c \
 	userland/desktop/panes/panes.c \
 	userland/desktop/panes/panes-keep.c \
 	userland/desktop/picture/picture.c \

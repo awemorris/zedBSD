@@ -398,6 +398,7 @@ struct pv_app {
 	char ask_body[256];
 	int contents;			/* the sidebar shows the table of contents */
 	double contents_scroll;
+	int sidebar_asked;		/* the document opened the sidebar, not the user */
 
 	/*
 	 * Drag and drop out of the window (ws189-p003): a press in the
@@ -585,6 +586,8 @@ uint64_t pv_clock(void);
 
 /* The table of contents in the sidebar (contents.c). */
 int pv_contents_shown(const struct pv_app *app);
+void pv_contents_start(struct pv_app *app);
+void pv_contents_end(struct pv_app *app);
 int pv_contents_switch_height(const struct pv_app *app);
 int pv_contents_height(const struct pv_app *app);
 void pv_contents_clamp(struct pv_app *app);

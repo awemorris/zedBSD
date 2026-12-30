@@ -875,12 +875,18 @@ window_search_key(
 		return;
 	case WINDOW_KEY_ENTER:
 	case WINDOW_KEY_KP_ENTER:
-		/* The next match back through the scrollback, or forward with Shift. */
+		/* The next match back through the scrollback, or forward with Shift; the text stays in use. */
+		window->search_kept = 0;
 		window->search_step = 1;
 		if (shift)
 			window->search_step = -1;
 		return;
 	case WINDOW_KEY_BACKSPACE:
+		/* The text of the search before goes whole. */
+		if (window->search_kept)
+			window->search_length = 0U;
+		window->search_kept = 0;
+
 		/* The last character goes (its continuation bytes, then its first). */
 		while (window->search_length > 0U &&
 		       ((unsigned char)window->search_query[window->search_length - 1U] & 0xc0U) == 0x80U)
@@ -919,6 +925,11 @@ window_search_append(
 	const char *text,
 	size_t length)
 {
+	/* The text of the search before gives its place. */
+	if (window->search_kept)
+		window->search_length = 0U;
+	window->search_kept = 0;
+
 	/* Text that does not fit whole is left out, so no character is cut. */
 	if (window->search_length + length >= sizeof(window->search_query))
 		return;
@@ -1006,6 +1017,9 @@ window_search_delete(
 	uint32_t before)
 {
 	size_t length;
+
+	/* The text is edited now, no longer the one of the search before to take the place of. */
+	window->search_kept = 0;
 
 	/* Only bytes it has, whole characters. */
 	if ((size_t)before > window->search_length)

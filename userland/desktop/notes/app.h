@@ -144,6 +144,23 @@
 #define NOTES_ACTION_FILL		52U
 
 /*
+ * A new notebook (File > New Note), the page shown deleted (Page > Delete
+ * Page), the greyed line of an empty File > Open Recent, and the recent
+ * notebooks: NOTES_ACTION_RECENT and the NOTES_RECENT_MAX - 1 after it.
+ */
+#define NOTES_ACTION_NEW_NOTE		53U
+#define NOTES_ACTION_DELETE_PAGE	54U
+#define NOTES_ACTION_RECENT_NONE	55U
+#define NOTES_ACTION_RECENT		60U
+#define NOTES_RECENT_MAX		8U
+
+/* The chosen strokes cut and copied, the copied ones pasted, and every stroke of the page chosen. */
+#define NOTES_ACTION_CUT		68U
+#define NOTES_ACTION_COPY		69U
+#define NOTES_ACTION_PASTE		70U
+#define NOTES_ACTION_SELECT_ALL		71U
+
+/*
  * The pipelines a draw uses (render.c).  The first five are made with the
  * renderer; the pencil's grain and the watercolour's Multiply (ws216-p004)
  * are made in two groups before the first frame that uses them, and a
@@ -270,6 +287,11 @@ struct notes_window {
 	/* Whether the window shows the menus (menu.c; not without the System Menu). */
 	int menu_shown;
 
+	/* File > Open Recent's items (menu.c), and whether the keyboard came to the window since the main loop looked. */
+	struct kl_menu_entry recent[NOTES_RECENT_MAX];
+	unsigned recent_count;
+	int focus_came;
+
 	/*
 	 * ws175-p008: while the text box is open, the window's inputs it takes
 	 * (the pointer, the keys with their repeats, an input method's text) wait
@@ -355,6 +377,14 @@ struct notes_ui_state {
 
 	/* ws177-p011: whether a clean copy was saved this session, which File > Open Clean Copy opens. */
 	int can_open_clean;
+
+	/* Whether Page > Delete Page can delete the page shown. */
+	int can_delete_page;
+
+	/* Whether Edit's Cut and Copy, Paste, and Select All can do something. */
+	int can_copy;
+	int can_paste;
+	int can_select_all;
 
 	/* ws216-p006: the drawing tool used last (its NOTES_ACTION_*), and whether the strip of drawing tools is open. */
 	unsigned draw_tool;
@@ -714,6 +744,7 @@ void notes_tablet_input(struct notes_window *window, const struct kl_window_even
 /* The menus (menu.c). */
 int notes_menu_open(struct notes_window *window);
 void notes_menu_refresh(struct notes_window *window, const struct notes_ui_state *state);
+void notes_menu_recent(struct notes_window *window, const char *const *paths, const int *present, unsigned count);
 void notes_menu_close(struct notes_window *window);
 void notes_menu_chosen(struct notes_window *window, const struct kl_window_event *event);
 
