@@ -22,6 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Under a rate control, unchanged macroblocks are written again while fewer than this part of all changed. */
+#define H264ENC_STILL_PART	10U
+
 /* Minimum and maximum quantizer values in H.264. */
 #define H264ENC_QP_MIN		10U
 #define H264ENC_QP_MAX		51U
@@ -38,6 +41,7 @@ static void enc_close(void *state);
 
 static int code_fixed(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr, unsigned flags);
 static int code_rated(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr, int64_t time_us);
+static void share_again(struct h264sw_enc *enc, uint32_t changed, uint64_t budget);
 static int build_parameter_sets(struct h264sw_enc *enc, const struct media_encoder_config *config);
 static void write_video_signal_type(struct h264enc_bits *bits, const struct media_encoder_config *config);
 
@@ -455,6 +459,12 @@ code_rated(
 			band->share = budget * expected * 2U / changed;
 	}
 
+	/* A picture that hardly changed also brings coarse macroblocks up, with what its budget leaves. */
+	for (index = 0U; index < enc->band_count; index++)
+		enc->bands[index].quota = 0U;
+	if (is_idr == 0 && changed < macroblocks / H264ENC_STILL_PART)
+		share_again(enc, changed, budget);
+
 	/* The slices. */
 	error = h264enc_bands_encode(enc, picture, is_idr, 1);
 	if (error != 0)
@@ -471,6 +481,44 @@ code_rated(
 
 	/* Succeeded: the picture is coded and accounted. */
 	return 0;
+}
+
+/*
+ * Shares the coarse macroblocks the budget has room to write again among the
+ * bands, each by its part of all the coarse ones.
+ */
+static void
+share_again(
+	struct h264sw_enc *enc,
+	uint32_t changed,
+	uint64_t budget)
+{
+	struct h264enc_band *band;
+	uint64_t spare;
+	uint32_t coarse;
+	uint32_t before;
+	uint32_t upto;
+	uint32_t index;
+
+	/* The coarse macroblocks, and how many of them there is room for. */
+	coarse = 0U;
+	for (index = 0U; index < enc->band_count; index++)
+		coarse += enc->bands[index].coarse;
+	if (coarse == 0U)
+		return;
+	spare = h264enc_rate_spare(&enc->rate, changed, budget);
+	if (spare > coarse)
+		spare = coarse;
+
+	/* Each band's part of them, counted from the first band on so that the parts add up to all. */
+	before = 0U;
+	upto = 0U;
+	for (index = 0U; index < enc->band_count; index++) {
+		band = &enc->bands[index];
+		upto += band->coarse;
+		band->quota = (uint32_t)(spare * upto / coarse) - before;
+		before += band->quota;
+	}
 }
 
 /* Encodes Constrained Baseline SPS and PPS into enc->ps_buf. */

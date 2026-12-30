@@ -37,9 +37,14 @@
 /* The most bands a picture is divided into. */
 #define H264ENC_BANDS_MAX	8U
 
-/* What the load of a picture found of a macroblock: its source as the picture before's, or changed. */
+/*
+ * What the load of a picture found of a macroblock: its source as the picture
+ * before's, or changed.  An unchanged one the picture writes again at a finer
+ * quantizer, with bits the rate control has to spare, is AGAIN.
+ */
 #define H264ENC_MB_SAME		0U
 #define H264ENC_MB_CHANGED	1U
+#define H264ENC_MB_AGAIN	2U
 
 /* The threads that code an encoder's bands (h264enc-band.c). */
 struct h264enc_pool;
@@ -51,7 +56,10 @@ struct h264enc_pool;
  * is the length of the slice's NAL unit in nal and error why it could not be
  * made, both of the last picture.  written counts the macroblocks of the last
  * picture that were not skipped, qp_sum the sum of their quantizers, and
- * changed, after a load, those whose source changed.  last_qp is the
+ * changed, after a load, those whose source changed and coarse those that did
+ * not but were last written coarser than the rate control keeps them; quota is
+ * how many of the latter this picture writes again, taken in turn from again,
+ * the band's place where the last picture stopped.  last_qp is the
  * quantizer of the slice's last written macroblock (mb_qp_delta counts from
  * it) and share, under a rate control, the bits the band's changed macroblocks
  * may take before their quantizer is raised.
@@ -66,6 +74,9 @@ struct h264enc_band {
 	size_t room;
 	int error;
 	uint32_t changed;
+	uint32_t coarse;
+	uint32_t quota;
+	uint32_t again;
 	uint32_t written;
 	uint64_t qp_sum;
 	uint32_t last_qp;
