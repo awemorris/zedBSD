@@ -291,14 +291,14 @@ test_keys_other(
 		check(keys.cipher_size == 16U, "3.0 key size", (unsigned long)keys.cipher_size);
 	}
 
-	/* The ciphers of 256 bits take keys of 256 bits, the signing key stays 16 bytes. */
+	/* The ciphers of 256 bits take keys of 256 bits; the signing key is the one of any cipher. */
 	load(&session_key, "gcm311", "session_key");
 	load(&preauth, "gcm311", "preauth_after_setup2_request");
 	for (index = 0U; index < 2U; index++) {
 		error = smb_keys_make(SMB_DIALECT_311, wide[index], session_key.bytes, preauth.bytes, &keys);
 		check(error == 0, "keys of 256 bits", (unsigned long)error);
 		check(keys.cipher_size == 32U, "256 key size", (unsigned long)keys.cipher_size);
-		check_hex(keys.signing, sizeof(keys.signing), "c3cfabfae897556aeb9cc60449460847", "256 signing key");
+		check_value(keys.signing, sizeof(keys.signing), "gcm311", "signing_key", "256 signing key");
 		check_hex(keys.sending, sizeof(keys.sending),
 		    "cb61eb110446fbcaeb6a83beedb92779130b833a706e5b3495879d52195b90ed", "256 sending key");
 		check_hex(keys.receiving, sizeof(keys.receiving),
