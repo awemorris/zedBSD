@@ -203,6 +203,9 @@ struct mu_view {
 	size_t shown_room;
 	int cover_told;
 
+	/* Whether a click changed what this frame drew already (the search field, the row chosen before): the next one is drawn at once. */
+	int again;
+
 	/*
 	 * The bar's button last pressed (its widget id, 0 for none)
 	 * and the frame's time it was counted at: a double click on a

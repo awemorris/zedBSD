@@ -689,7 +689,7 @@ view_sidebar(
 	kl_ui_scroll_region(ui, VIEW_ID_ALBUMS, &list, &view->albums_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
-	/* Each row: a click shows the album (-1 for All Songs). */
+	/* Each row: a click shows the album (-1 for All Songs) and ends a search. */
 	for (index = 0; index <= albums; index++) {
 		/* The row, inset; one out of the viewport is not drawn. */
 		row.x = list.x + 8;
@@ -702,9 +702,12 @@ view_sidebar(
 		/* Its input. */
 		album = (long)index - 1;
 		hit = kl_ui_hit(ui, VIEW_ID_ALBUM, (uint32_t)index, &row);
-		if ((hit & KL_HIT_CLICKED) != 0U && view->album != album) {
+		if ((hit & KL_HIT_CLICKED) != 0U && (view->album != album || view->search.length > 0U)) {
+			/* All of what was clicked shows: a search left in the field would hide its songs. */
+			kl_field_set(&view->search, "");
 			view->album = album;
 			view->chosen = -1;
+			view->again = 1;
 			kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
 			mu_log("ALBUM index=%ld", album);
 		}
