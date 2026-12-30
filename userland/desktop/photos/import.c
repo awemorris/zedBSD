@@ -6,8 +6,7 @@
  */
 
 /*
- * The import (ws157-p004; photos.h, plan/ws157/phase001/phase.md D1, D3,
- * D5): a file, or a folder looked through four levels deep (leaving out
+ * The import (photos.h): a file, or a folder looked through four levels deep (leaving out
  * what is hidden), each JPEG, PNG and GIF in it: its SHA-256, and nothing
  * more when the library has that content already; else the day it was
  * taken (EXIF, else the import date in the local calendar), its place
@@ -18,8 +17,7 @@
  * The file's contents are read here only to copy and hash them, and its
  * first bytes to tell its kind.  What it says of itself (a picture's
  * size, a JPEG's date) is read by keiland-preview in its sandbox
- * (preview/client.h preview_info_read, ws157-p013, the user's decision of
- * 2026-10-11).  A copy is made under the library's .incoming folder and
+ * (preview/client.h preview_info_read).  A copy is made under the library's .incoming folder and
  * renamed into its place once whole, so that a copy cut short (the
  * process killed) is never taken for a kept file; ph_import_clean empties
  * the folder.
