@@ -1931,6 +1931,15 @@ disk_close(
 	(void)disk;
 }
 
+/* No disk of these tests loses a write. */
+unsigned
+disk_flush_lost(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0U;
+}
+
 int
 disk_media_status(
 	const struct disk *disk)
