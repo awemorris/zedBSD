@@ -165,6 +165,18 @@ static void world_open(struct world *world, unsigned senders, int64_t retry_ms);
 static void world_start(struct world *world);
 static void world_stop(struct world *world);
 static void world_close(struct world *world);
+static int spy_step(int op, int *error);
+static int spy_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
+static int spy_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
+static int spy_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
+static int spy_flush(void *server, struct rf_call *call, struct rf_file *file);
+static int spy_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
+static int spy_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
+static int spy_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
+static void slow_change(struct world *world, struct content *content, unsigned char **bytes, size_t *size);
+static void held_begin(struct world *world, struct rf_change **change, int *descriptor);
+static void *writer_main(void *argument);
+static int sweep_point(int op, unsigned nth, int mode, int error, int persist);
 static void on_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 static void on_ended(void *context, uint64_t node);
 static int wait_ended(struct world *world, unsigned count, int ms);
@@ -2049,6 +2061,7 @@ test_end_failure(void)
 	int64_t until;
 	int persist;
 	int error;
+	struct timespec modified;
 
 	for (persist = 0; persist < 2; persist++) {
 		world_open(&world, 2, 10000);
@@ -2080,11 +2093,9 @@ test_end_failure(void)
 			content_write(&content, 500, 100, 5);
 			free(bytes);
 			bytes = content_bytes(&content, &size);
-			{
-				struct timespec modified = { 5000, 0 };
-
-				rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &modified, &modified);
-			}
+			memset(&modified, 0, sizeof(modified));
+			modified.tv_sec = 5000;
+			rf_changes_leave(world.changes, joined, RF_CHANGE_CHANGED, &modified, &modified);
 			CHECK(wait_ended(&world, 1, LONG_MS));
 			CHECK(server_is(&world, "a.txt", bytes, size));
 			(void)close(descriptor);
@@ -2162,6 +2173,7 @@ test_sync_failure(void)
 	unsigned char original[100000];
 	size_t size;
 	int descriptor;
+	struct fsync_result again;
 
 	world_open(&world, 2, 20);
 	server_put(&world, "a.txt", sizeof(original), 1);
@@ -2183,13 +2195,9 @@ test_sync_failure(void)
 	result_open(&result);
 	rf_changes_sync(world.changes, joined, result_done, &result);
 	CHECK(result_wait(&result, LONG_MS) == EIO);
-	{
-		struct fsync_result again;
-
-		result_open(&again);
-		rf_changes_sync(world.changes, joined, result_done, &again);
-		CHECK(result_wait(&again, LONG_MS) == 0);
-	}
+	result_open(&again);
+	rf_changes_sync(world.changes, joined, result_done, &again);
+	CHECK(result_wait(&again, LONG_MS) == 0);
 	CHECK(server_is(&world, "a.txt", bytes, size));
 	rf_changes_leave(world.changes, joined, RF_CHANGE_SAME, NULL, NULL);
 	CHECK(wait_ended(&world, 1, LONG_MS));
