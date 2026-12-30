@@ -232,3 +232,8 @@ t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){r
 = 91 99 2 HTML HTML
 = 120 75 50 s HTML
 = 180 50 100 s HTML
+@@ svg-pointer-values
+<svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
+= n f b s v b
+= all fill visiblepainted auto

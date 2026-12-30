@@ -2795,7 +2795,7 @@ hit_target(
 	const struct layout_box *around;
 
 	/* What the box's own style refuses. */
-	if (box->style->pointer_events != 0 || box->style->visibility != 0 || box->style->inert != 0)
+	if (box->style->pointer_events == CSS_POINTER_NONE || box->style->visibility != 0 || box->style->inert != 0)
 		return 0;
 
 	/* Nothing blocks the document. */
