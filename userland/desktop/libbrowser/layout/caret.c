@@ -373,7 +373,7 @@ caret_advance(
 				pen += layout_glyph_advance(tree->text, fragment->box, &fragment->font, 0x20U, &glyph) * 8;
 			continue;
 		}
-		if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0)
+		if (text_shaped_glyph(&walk, &shaped, &glyph) == 0)
 			pen += layout_glyph_advance(tree->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 		if (layout_word_separator(shaped.code_point))
 			pen += word;
@@ -1326,7 +1326,7 @@ caret_pick_text(
 					advance = fragment->width;
 				else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 					advance += layout_glyph_advance(tree->text, fragment->box, &fragment->font, 0x20U, &glyph) * 8;
-			} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
+			} else if (text_shaped_glyph(&walk, &shaped, &glyph) == 0) {
 				advance += layout_glyph_advance(tree->text, fragment->box, &fragment->font, shaped.code_point, &glyph);
 			}
 			if (layout_word_separator(shaped.code_point))

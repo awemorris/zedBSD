@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks that a frame taken out of the document leaves history.length as it was: each page of
+# Checks that a frame taken out of the document leaves history.length as it was, and that Back and Forward pass over what
+# it did (a page's .steps file has the keys): each page of
 # tests/browser-frame-removal-history/ prints lines starting with "TT " that are
 # compared with its .want file (the answers of a desktop browser), served on
 # 127.0.0.1.
@@ -48,13 +49,17 @@ failed = 0
 for page in names:
     with open('%s/%s.want' % (pages, page), encoding='utf-8') as f:
         want = f.read().splitlines()
+    steps = []
+    if os.path.exists('%s/%s.steps' % (pages, page)):
+        with open('%s/%s.steps' % (pages, page), encoding='utf-8') as f:
+            steps = ['--steps=' + f.read().strip()]
     for mode, extra in [('threads', ['--threads'])]:
         known = []
         for file in ('%s/%s.known' % (pages, page), '%s/%s.%s.known' % (pages, page, mode)):
             if os.path.exists(file):
                 with open(file, encoding='utf-8') as f:
                     known += f.read().splitlines()
-        run = subprocess.run([browser, '--run', '--settle-ms=4000'] + extra + [home + page + '.html'], capture_output=True, text=True, errors='replace', timeout=90)
+        run = subprocess.run([browser, '--run', '--follow=9', '--settle-ms=4000'] + steps + extra + [home + page + '.html'], capture_output=True, text=True, errors='replace', timeout=90)
         got = lines(run.stdout)
         wrong = []
         noted = []
@@ -75,7 +80,7 @@ for page in names:
 sys.exit(1 if failed else 0)
 PY
 
-if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-frame-removal-history" removal; then
+if /usr/bin/python3 -I "$work/run.py" "$browser" "$root/tests/browser-frame-removal-history" removal back; then
 	echo "$name: PASS"
 	exit 0
 fi

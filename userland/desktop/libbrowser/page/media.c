@@ -967,6 +967,45 @@ page_load_media(
 }
 
 /*
+ * Starts the media of a <video> or an <audio> that a script put a <source>
+ * into, or put under another node, also outside the document's tree, which
+ * no layout looks at.  One that has a resource or is choosing one is left as
+ * it is.  Returns 0 or ENOMEM.
+ */
+int
+page_media_inserted(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct page_media *media;
+	struct dom_element *element;
+	int error;
+
+	/* The media element a <source> went into, or the one inserted. */
+	element = NULL;
+	if (node->parent != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SOURCE))
+		element = (struct dom_element *)node->parent;
+	else if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_VIDEO) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AUDIO))
+		element = (struct dom_element *)node;
+	if (element == NULL)
+		return 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_VIDEO) && !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_AUDIO))
+		return 0;
+
+	/* Its entry, made when the page has not met it. */
+	media = media_find(page, element);
+	if (media == NULL) {
+		error = media_add(page, element, &media);
+		if (error != 0)
+			return error;
+	}
+
+	/* A resource is chosen at the stable state when there is one to choose. */
+	media_element_resume(media);
+	return 0;
+}
+
+/*
  * Looks again at the media of the table that are empty and have no choice made, as the walk does: the ones whose element is in
  * the document's tree (not a shadow tree's or a frame's) within the depth the walk goes to.
  */

@@ -357,6 +357,7 @@ static int script_prefetched_same_sheet(const struct page *page, const struct pa
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
+static int script_pdf_viewer(void *context);
 static int script_program_fullscreen(void *context);
 static int script_authenticator_available(void *context);
 static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
@@ -2195,6 +2196,7 @@ page_start_scripts(
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
+	host.pdf_viewer = script_pdf_viewer;
 	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;
 	host.image_current = page_image_current;
@@ -5860,6 +5862,11 @@ script_node_inserted(
 			if (error != 0)
 				return error;
 		}
+
+		/* A video or an audio, or a source put into one, chooses what it plays, in the document's tree or not. */
+		error = page_media_inserted(page, node);
+		if (error != 0)
+			return error;
 	}
 
 	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
@@ -9465,6 +9472,22 @@ script_window_opener(
 
 	page = context;
 	return page->window_opener;
+}
+
+/* Whether a PDF is shown in the viewer here (navigator.pdfViewerEnabled). */
+static int
+script_pdf_viewer(
+	void *context)
+{
+	int shown;
+
+	UNUSED_PARAMETER(context);
+
+	/* The system and the helper decide, the same for every page. */
+	shown = page_pdf_available();
+
+	/* Succeeded: the answer is reported. */
+	return shown;
 }
 
 /* Whether the program can make its window fullscreen for this page's requests. */

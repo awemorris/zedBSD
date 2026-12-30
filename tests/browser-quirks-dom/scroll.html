@@ -1,0 +1,18 @@
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<body><div style="height:3000px;width:2000px"></div>
+<script>onload=()=>{const D=document,H=D.documentElement,B=D.body;const st=()=>[pageYOffset,H.scrollTop,B.scrollTop,H.scrollLeft,B.scrollLeft].join(' ');
+console.log('TT scrolling '+(D.scrollingElement&&D.scrollingElement.tagName)+' '+D.compatMode);
+console.log('TT client '+[H.clientHeight==innerHeight,B.clientHeight==innerHeight,H.clientWidth==innerWidth,B.clientWidth==innerWidth,B.scrollHeight>3000,H.scrollHeight>3000,B.scrollWidth==H.scrollWidth,B.clientTop,B.clientLeft,B.offsetTop,B.offsetLeft,H.offsetTop].join(' '));
+B.scrollTop=50;console.log('TT body.scrollTop=50: '+st());H.scrollTop=70;console.log('TT html.scrollTop=70: '+st());
+B.scrollLeft=30;console.log('TT body.scrollLeft: '+st());B.scrollTo(0,90);console.log('TT body.scrollTo: '+st());H.scrollTo(0,95);console.log('TT html.scrollTo: '+st());B.scrollBy(0,5);console.log('TT body.scrollBy: '+st());B.scroll(0,0);console.log('TT body.scroll: '+st());
+scrollTo(5,7);console.log('TT window: '+st());scrollTo(0,0);
+B.style.overflow='hidden';B.scrollTop=40;console.log('TT hidden body: '+st()+' '+(D.scrollingElement&&D.scrollingElement.tagName));B.style.overflow='';
+H.style.overflow='hidden';B.style.overflow='auto';B.style.height='200px';console.log('TT own body: '+(D.scrollingElement&&D.scrollingElement.tagName)+' '+B.clientHeight);B.scrollTop=33;console.log('TT own: '+st());H.style.overflow='';B.style.overflow='';B.style.height='';
+
+B.style.marginTop='9px';console.log('TT offset '+[B.offsetTop,B.getBoundingClientRect().top,H.getBoundingClientRect().top].join(' '));
+const f=D.createElement('iframe');f.style.cssText='width:200px;height:100px;border:0';D.body.append(f);const d=f.contentDocument;d.open();d.write('<body style="margin:0"><div style="height:900px;width:9px">');d.close();
+d.body.scrollTop=31;console.log('TT frame '+[f.contentWindow.pageYOffset,d.body.scrollTop,d.documentElement.scrollTop,d.body.clientHeight,d.body.clientWidth,d.body.scrollHeight,d.scrollingElement&&d.scrollingElement.tagName].join(' '));
+B.remove();console.log('TT no body '+D.scrollingElement);const n=D.createElement('body');H.append(n);console.log('TT new body '+(D.scrollingElement&&D.scrollingElement.tagName));n.style.display='none';console.log('TT none '+(D.scrollingElement&&D.scrollingElement.tagName)+' '+n.clientHeight);n.replaceWith(D.createElement('frameset'));console.log('TT frameset '+(D.scrollingElement&&D.scrollingElement.tagName));
+console.log('TT done')}</script>

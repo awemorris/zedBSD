@@ -72,15 +72,11 @@ struct ligature_run {
 	size_t ends[LIGATURE_COMPONENTS];
 };
 
-static int ligature_u16(const struct wb_buffer *data, size_t at, unsigned *value);
-static int ligature_u32(const struct wb_buffer *data, size_t at, uint32_t *value);
 static void ligature_read(const struct text_system *system, struct text_face *face);
 static void ligature_parse(const struct text_system *system, struct text_face *face);
 static int ligature_search(struct text_face *face, const uint16_t *text, size_t length, size_t offset, size_t used, unsigned first, int selectors, int required_only, unsigned *glyph, size_t *units);
-static size_t ligature_lang_sys(const struct wb_buffer *data, size_t scripts);
 static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int vertical, int optional);
 static void ligature_vertical_read(struct text_face *face, size_t feature_list, size_t lookup_list);
-static int ligature_coverage(const struct wb_buffer *data, size_t coverage, unsigned glyph, unsigned *index);
 static void ligature_first_add(struct text_face *face, size_t table);
 static int ligature_glyph_at(struct ligature_run *run, size_t component, unsigned *glyph);
 static int ligature_match(const struct wb_buffer *data, size_t table, unsigned first, struct ligature_run *run, unsigned *glyph, size_t *end);
@@ -257,8 +253,8 @@ ligature_search(
 }
 
 /* Reads a big-endian 16-bit value inside the data; 0 when it is not inside. */
-static int
-ligature_u16(
+int
+text_table_u16(
 	const struct wb_buffer *data,
 	size_t at,
 	unsigned *value)
@@ -273,8 +269,8 @@ ligature_u16(
 }
 
 /* Reads a big-endian 32-bit value inside the data; 0 when it is not inside. */
-static int
-ligature_u32(
+int
+text_table_u32(
 	const struct wb_buffer *data,
 	size_t at,
 	uint32_t *value)
@@ -309,10 +305,22 @@ ligature_read(
 	assert(locked || !system->shared);
 	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes) {
 		ligature_parse(system, face);
+		text_kern_read(face->bytes);
 		portable_atomic_store(&face->ligature_bytes, face->bytes, PORTABLE_RELEASE);
 	}
 	if (locked)
 		wb_static_mutex_unlock(&ligature_lock);
+}
+
+/* Reads the tables of an open face, unless they were read already. */
+void
+text_tables_read(
+	const struct text_system *system,
+	struct text_face *face)
+{
+	/* The bytes they were read from tell. */
+	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes)
+		ligature_read(system, face);
 }
 
 /*
@@ -384,7 +392,7 @@ ligature_parse(
 	/* The GSUB table in the font's directory (a collection has none read here). */
 	if (data->length < 12U || memcmp(data->data, "ttcf", 4U) == 0)
 		return;
-	if (!ligature_u16(data, 4U, &count))
+	if (!text_table_u16(data, 4U, &count))
 		return;
 	gsub = 0;
 	maxp = 0;
@@ -395,7 +403,7 @@ ligature_parse(
 		tag = (const unsigned char *)data->data + record;
 		if (memcmp(tag, "GSUB", 4U) != 0 && memcmp(tag, "maxp", 4U) != 0)
 			continue;
-		if (!ligature_u32(data, record + 8U, &table_offset) || !ligature_u32(data, record + 12U, &table_count))
+		if (!text_table_u32(data, record + 8U, &table_offset) || !text_table_u32(data, record + 12U, &table_count))
 			return;
 		if (table_offset > data->length || data->length - table_offset < table_count)
 			return;
@@ -410,17 +418,17 @@ ligature_parse(
 		return;
 
 	/* The face's glyph count (the same as the cmap's glyphs are checked against). */
-	if (!ligature_u16(data, maxp + 4U, &count) || count == 0)
+	if (!text_table_u16(data, maxp + 4U, &count) || count == 0)
 		return;
 	face->ligature_glyphs = count;
 
 	/* Version 1, and its script, feature and lookup lists. */
-	if (!ligature_u16(data, gsub, &major) || major != 1U)
+	if (!text_table_u16(data, gsub, &major) || major != 1U)
 		return;
-	if (!ligature_u16(data, gsub + 6U, &offset) || offset == 0)
+	if (!text_table_u16(data, gsub + 6U, &offset) || offset == 0)
 		return;
 	feature_list = gsub + offset;
-	if (!ligature_u16(data, gsub + 8U, &offset) || offset == 0)
+	if (!text_table_u16(data, gsub + 8U, &offset) || offset == 0)
 		return;
 	lookup_list = gsub + offset;
 
@@ -428,18 +436,18 @@ ligature_parse(
 	ligature_vertical_read(face, feature_list, lookup_list);
 
 	/* The ligatures, of the language system's. */
-	if (!ligature_u16(data, gsub + 4U, &offset) || offset == 0)
+	if (!text_table_u16(data, gsub + 4U, &offset) || offset == 0)
 		return;
-	lang_sys = ligature_lang_sys(data, gsub + offset);
+	lang_sys = text_table_lang_sys(data, gsub + offset);
 	if (lang_sys == 0)
 		return;
 
 	/* The lookups of the language system's features that apply. */
 	lookup_count = 0;
-	if (!ligature_u16(data, lang_sys + 4U, &features) || !ligature_u16(data, feature_list, &count))
+	if (!text_table_u16(data, lang_sys + 4U, &features) || !text_table_u16(data, feature_list, &count))
 		return;
 	for (index = 0; index < features; index++) {
-		if (!ligature_u16(data, lang_sys + 6U + (size_t)index * 2U, &feature) || feature >= count)
+		if (!text_table_u16(data, lang_sys + 6U + (size_t)index * 2U, &feature) || feature >= count)
 			return;
 		record = feature_list + 2U + (size_t)feature * 6U;
 		if (record + 6U > data->length)
@@ -456,10 +464,10 @@ ligature_parse(
 			wanted = 1;
 		if (!wanted)
 			continue;
-		if (!ligature_u16(data, record + 4U, &offset) || !ligature_u16(data, feature_list + offset + 2U, &lookups_in))
+		if (!text_table_u16(data, record + 4U, &offset) || !text_table_u16(data, feature_list + offset + 2U, &lookups_in))
 			return;
 		for (at = 0; at < lookups_in && lookup_count < LIGATURE_LOOKUPS; at++) {
-			if (!ligature_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
+			if (!text_table_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
 				return;
 			lookup_indices[lookup_count++] = value * 2U + (unsigned)optional;
 		}
@@ -509,7 +517,7 @@ ligature_vertical_read(
 	/* The tag whose features apply: 'vert' when any feature record has it, else 'vrt2'. */
 	data = &face->bytes->data;
 	lookup_count = 0;
-	if (!ligature_u16(data, feature_list, &count))
+	if (!text_table_u16(data, feature_list, &count))
 		return;
 	wanted = "vrt2";
 	for (index = 0; index < count; index++) {
@@ -532,10 +540,10 @@ ligature_vertical_read(
 		tag = (const unsigned char *)data->data + record;
 		if (memcmp(tag, wanted, 4U) != 0)
 			continue;
-		if (!ligature_u16(data, record + 4U, &offset) || !ligature_u16(data, feature_list + offset + 2U, &lookups_in))
+		if (!text_table_u16(data, record + 4U, &offset) || !text_table_u16(data, feature_list + offset + 2U, &lookups_in))
 			return;
 		for (at = 0; at < lookups_in && lookup_count < LIGATURE_LOOKUPS; at++) {
-			if (!ligature_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
+			if (!text_table_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
 				return;
 			lookup_indices[lookup_count++] = value;
 		}
@@ -604,8 +612,8 @@ text_vertical_index(
  * Latin script, else of the default script, else of the first script (or
  * its first language system when it has no default).  0 when there is none.
  */
-static size_t
-ligature_lang_sys(
+size_t
+text_table_lang_sys(
 	const struct wb_buffer *data,
 	size_t scripts)
 {
@@ -618,7 +626,7 @@ ligature_lang_sys(
 	unsigned pass;
 
 	/* The script, by the tags wanted and then the first. */
-	if (!ligature_u16(data, scripts, &count) || count == 0)
+	if (!text_table_u16(data, scripts, &count) || count == 0)
 		return 0;
 	script = 0;
 	for (pass = 0; pass < 2U && script == 0; pass++) {
@@ -628,19 +636,19 @@ ligature_lang_sys(
 				return 0;
 			if (memcmp((const unsigned char *)data->data + record, wanted[pass], 4U) != 0)
 				continue;
-			if (ligature_u16(data, record + 4U, &offset) && offset != 0)
+			if (text_table_u16(data, record + 4U, &offset) && offset != 0)
 				script = scripts + offset;
 		}
 	}
-	if (script == 0 && ligature_u16(data, scripts + 6U, &offset) && offset != 0)
+	if (script == 0 && text_table_u16(data, scripts + 6U, &offset) && offset != 0)
 		script = scripts + offset;
 	if (script == 0)
 		return 0;
 
 	/* Its default language system, else its first. */
-	if (ligature_u16(data, script, &offset) && offset != 0)
+	if (text_table_u16(data, script, &offset) && offset != 0)
 		return script + offset;
-	if (ligature_u16(data, script + 2U, &count) && count > 0 && ligature_u16(data, script + 8U, &offset) && offset != 0)
+	if (text_table_u16(data, script + 2U, &count) && count > 0 && text_table_u16(data, script + 8U, &offset) && offset != 0)
 		return script + offset;
 	return 0;
 }
@@ -672,30 +680,30 @@ ligature_add_lookup(
 
 	/* The lookup, when it is in the list. */
 	data = &face->bytes->data;
-	if (!ligature_u16(data, lookups, &count) || lookup >= count)
+	if (!text_table_u16(data, lookups, &count) || lookup >= count)
 		return;
-	if (!ligature_u16(data, lookups + 2U + (size_t)lookup * 2U, &offset))
+	if (!text_table_u16(data, lookups + 2U + (size_t)lookup * 2U, &offset))
 		return;
 	table = lookups + offset;
-	if (!ligature_u16(data, table, &type) || !ligature_u16(data, table + 4U, &subtables))
+	if (!text_table_u16(data, table, &type) || !text_table_u16(data, table + 4U, &subtables))
 		return;
 	if (type != 1U && type != 4U && type != 7U)
 		return;
 
 	/* Each subtable (an extension's points to the subtable it holds, of the type it names). */
 	for (index = 0; index < subtables; index++) {
-		if (!ligature_u16(data, table + 6U + (size_t)index * 2U, &offset))
+		if (!text_table_u16(data, table + 6U + (size_t)index * 2U, &offset))
 			return;
 		subtable = table + offset;
 		kind = type;
 		if (type == 7U) {
-			if (!ligature_u16(data, subtable + 2U, &kind) || (kind != 1U && kind != 4U))
+			if (!text_table_u16(data, subtable + 2U, &kind) || (kind != 1U && kind != 4U))
 				continue;
-			if (!ligature_u32(data, subtable + 4U, &extension) || extension > data->length - subtable)
+			if (!text_table_u32(data, subtable + 4U, &extension) || extension > data->length - subtable)
 				continue;
 			subtable += extension;
 		}
-		if (!ligature_u16(data, subtable, &format) || subtable > UINT32_MAX)
+		if (!text_table_u16(data, subtable, &format) || subtable > UINT32_MAX)
 			continue;
 
 		/* A vertical form is a single substitution of format 1 or 2. */
@@ -746,16 +754,16 @@ ligature_first_add(
 	least = 0;
 	most = UINT16_MAX;
 	step = 0;
-	if (ligature_u16(data, table + 2U, &coverage) && ligature_u16(data, table + coverage, &format) &&
-	    ligature_u16(data, table + coverage + 2U, &count) && count > 0) {
+	if (text_table_u16(data, table + 2U, &coverage) && text_table_u16(data, table + coverage, &format) &&
+	    text_table_u16(data, table + coverage + 2U, &count) && count > 0) {
 		/* The glyphs are sorted: the first and the last are the range's ends. */
 		if (format == 1U)
 			step = 2U;
 		else if (format == 2U)
 			step = 6U;
 	}
-	if (step != 0 && ligature_u16(data, table + coverage + 4U, &first) &&
-	    ligature_u16(data, table + coverage + 4U + (size_t)(count - 1U) * step + (step == 6U ? 2U : 0U), &last)) {
+	if (step != 0 && text_table_u16(data, table + coverage + 4U, &first) &&
+	    text_table_u16(data, table + coverage + 4U + (size_t)(count - 1U) * step + (step == 6U ? 2U : 0U), &last)) {
 		least = first;
 		most = last;
 	}
@@ -766,8 +774,8 @@ ligature_first_add(
 }
 
 /* Finds a glyph's index in a coverage table (format 1, a sorted list, or 2, sorted ranges); 0 when it is not covered. */
-static int
-ligature_coverage(
+int
+text_table_coverage(
 	const struct wb_buffer *data,
 	size_t coverage,
 	unsigned glyph,
@@ -783,20 +791,20 @@ ligature_coverage(
 	unsigned start;
 	size_t at;
 
-	if (!ligature_u16(data, coverage, &format) || !ligature_u16(data, coverage + 2U, &count))
+	if (!text_table_u16(data, coverage, &format) || !text_table_u16(data, coverage + 2U, &count))
 		return 0;
 	low = 0;
 	high = count;
 	while (low < high) {
 		middle = low + (high - low) / 2U;
 		if (format == 1U) {
-			if (!ligature_u16(data, coverage + 4U + (size_t)middle * 2U, &first))
+			if (!text_table_u16(data, coverage + 4U + (size_t)middle * 2U, &first))
 				return 0;
 			last = first;
 			start = middle;
 		} else if (format == 2U) {
 			at = coverage + 4U + (size_t)middle * 6U;
-			if (!ligature_u16(data, at, &first) || !ligature_u16(data, at + 2U, &last) || !ligature_u16(data, at + 4U, &start))
+			if (!text_table_u16(data, at, &first) || !text_table_u16(data, at + 2U, &last) || !text_table_u16(data, at + 4U, &start))
 				return 0;
 		} else {
 			return 0;
@@ -883,14 +891,14 @@ ligature_match(
 	size_t ligature;
 
 	/* The set of ligatures that start with the glyph. */
-	if (!ligature_u16(data, table + 2U, &coverage) || !ligature_coverage(data, table + coverage, first, &covered))
+	if (!text_table_u16(data, table + 2U, &coverage) || !text_table_coverage(data, table + coverage, first, &covered))
 		return 0;
-	if (!ligature_u16(data, table + 4U, &sets) || covered >= sets)
+	if (!text_table_u16(data, table + 4U, &sets) || covered >= sets)
 		return 0;
-	if (!ligature_u16(data, table + 6U + (size_t)covered * 2U, &offset))
+	if (!text_table_u16(data, table + 6U + (size_t)covered * 2U, &offset))
 		return 0;
 	set = table + offset;
-	if (!ligature_u16(data, set, &count))
+	if (!text_table_u16(data, set, &count))
 		return 0;
 
 	/* The first whose components follow, in the font's order of preference. */
@@ -900,10 +908,10 @@ ligature_match(
 			return 0;
 		}
 		run->candidates--;
-		if (!ligature_u16(data, set + 2U + (size_t)index * 2U, &offset))
+		if (!text_table_u16(data, set + 2U + (size_t)index * 2U, &offset))
 			return 0;
 		ligature = set + offset;
-		if (!ligature_u16(data, ligature, &result) || !ligature_u16(data, ligature + 2U, &components))
+		if (!text_table_u16(data, ligature, &result) || !text_table_u16(data, ligature + 2U, &components))
 			return 0;
 		if (components < 2U || components - 1U > LIGATURE_COMPONENTS)
 			continue;
@@ -913,7 +921,7 @@ ligature_match(
 				return 0;
 			}
 			run->compares--;
-			if (!ligature_u16(data, ligature + 4U + (size_t)component * 2U, &wanted))
+			if (!text_table_u16(data, ligature + 4U + (size_t)component * 2U, &wanted))
 				return 0;
 			if (!ligature_glyph_at(run, component, &found) || found != wanted)
 				break;
@@ -962,17 +970,17 @@ ligature_single_find(
 	unsigned covered;
 	unsigned value;
 
-	if (!ligature_u16(data, table, &format) || !ligature_u16(data, table + 2U, &coverage))
+	if (!text_table_u16(data, table, &format) || !text_table_u16(data, table + 2U, &coverage))
 		return 0;
-	if (!ligature_coverage(data, table + coverage, glyph, &covered))
+	if (!text_table_coverage(data, table + coverage, glyph, &covered))
 		return 0;
-	if (!ligature_u16(data, table + 4U, &value))
+	if (!text_table_u16(data, table + 4U, &value))
 		return 0;
 	if (format == 1U) {
 		*substitute = (glyph + value) & 0xffffU;
 		return 1;
 	}
-	if (covered >= value || !ligature_u16(data, table + 6U + (size_t)covered * 2U, substitute))
+	if (covered >= value || !text_table_u16(data, table + 6U + (size_t)covered * 2U, substitute))
 		return 0;
 	return 1;
 }

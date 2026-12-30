@@ -240,6 +240,7 @@ enum computed_property {
 	COMPUTED_STROKE,
 	COMPUTED_BACKGROUND_REPEAT,
 	COMPUTED_BACKGROUND_ATTACHMENT,
+	COMPUTED_BACKGROUND_ORIGIN,
 	COMPUTED_BACKGROUND_CLIP,
 	COMPUTED_BACKGROUND_POSITION_X,
 	COMPUTED_BACKGROUND_POSITION_Y,
@@ -311,6 +312,7 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_FONT_STRETCH,
 	COMPUTED_FONT_FEATURE_SETTINGS,
+	COMPUTED_FONT_KERNING,
 	COMPUTED_FONT_VARIATION_SETTINGS,
 	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_ORPHANS,
@@ -499,6 +501,7 @@ static int computed_calc_terms(const struct css_calc_kept *calc, int first_index
 static void computed_calc_gather(const struct css_calc_kept *calc, int index, double *percent, double *px, int *functions);
 static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
+static int computed_list_type(const struct css_style *style, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
 static int computed_write_quoted_unit(uint16_t unit, struct wb_units *out);
 static int computed_write_cross_fade(const struct vm_string *url, struct wb_units *out);
@@ -568,7 +571,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
 	{ "font-variant-east-asian", "normal" },
-	{ "font-kerning", "auto" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
@@ -578,8 +580,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
 	{ "transform-style", "flat" },
-	/* The engine places every background image in the padding box. */
-	{ "background-origin", "padding-box" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -756,6 +756,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-repeat", COMPUTED_BACKGROUND_REPEAT },
 	{ "background-attachment", COMPUTED_BACKGROUND_ATTACHMENT },
 	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
+	{ "background-origin", COMPUTED_BACKGROUND_ORIGIN },
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
 	{ "mask", COMPUTED_MASK },
@@ -927,6 +928,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "will-change", COMPUTED_WILL_CHANGE },
 	{ "font-stretch", COMPUTED_FONT_STRETCH },
 	{ "font-feature-settings", COMPUTED_FONT_FEATURE_SETTINGS },
+	{ "font-kerning", COMPUTED_FONT_KERNING },
 	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
 	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ NULL, 0 }
@@ -934,6 +936,9 @@ static const struct computed_entry computed_entries[] = {
 
 /* The names of background-attachment, by enum css_background_attachment. */
 static const char *const computed_attachments[] = { "scroll", "fixed", "local" };
+
+/* The names of background-origin, by the style's number for it. */
+static const char *const computed_origins[] = { "padding-box", "border-box", "content-box" };
 
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
@@ -1029,6 +1034,9 @@ static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolat
 
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
+
+/* The kerning names, by enum css_font_kerning. */
+static const char *const computed_font_kernings[] = { "auto", "normal", "none" };
 
 /* The text orientation names, by enum css_text_orientation. */
 static const char *const computed_text_orientations[] = { "mixed", "upright", "sideways" };
@@ -5433,6 +5441,7 @@ computed_write_keyword(
 		break;
 	case COMPUTED_BACKGROUND_REPEAT:
 	case COMPUTED_BACKGROUND_ATTACHMENT:
+	case COMPUTED_BACKGROUND_ORIGIN:
 	case COMPUTED_BACKGROUND_CLIP:
 	case COMPUTED_BACKGROUND_POSITION_X:
 	case COMPUTED_BACKGROUND_POSITION_Y:
@@ -5641,6 +5650,9 @@ computed_write_keyword(
 		error = computed_number(style->font_stretch, out);
 		if (error == 0)
 			error = computed_ascii("%", out);
+		break;
+	case COMPUTED_FONT_KERNING:
+		error = computed_name(computed_font_kernings, 3, style->font_kerning, out);
 		break;
 	case COMPUTED_FONT_FEATURE_SETTINGS:
 		if (style->font_feature_settings != NULL) {
@@ -5860,7 +5872,7 @@ computed_write_keyword(
 
 		break;
 	case COMPUTED_LIST_STYLE_TYPE:
-		error = computed_name(computed_list_styles, 7, style->list_style, out);
+		error = computed_list_type(style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
 		/* An image-set(), a gradient, the URL in quotes, or none. */
@@ -6994,6 +7006,8 @@ computed_background_entry(
 	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
 		return computed_name(computed_attachments, 3, layer->attachment, out);
+	if (property == COMPUTED_BACKGROUND_ORIGIN)
+		return computed_name(computed_origins, 3, layer->origin, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
 		return computed_name(computed_clips, 4, layer->clip, out);
 
@@ -8460,6 +8474,24 @@ computed_gradient_stop(
 	}
 	error = computed_pixels(stop->position, out);
 	return error;
+}
+
+/* Writes a list-style-type: a string in quotes, the name of a counter style that numbers the items, or a keyword. */
+static int
+computed_list_type(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	/* The string. */
+	if (style->list_style == CSS_LIST_STRING)
+		return computed_write_url_quoted(style->list_style_text, out);
+
+	/* A keyword of its own. */
+	if (style->list_style < CSS_LIST_NUMBERED)
+		return computed_name(computed_list_styles, 7, style->list_style, out);
+
+	/* The name of the counter style. */
+	return computed_ascii(css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].name, out);
 }
 
 /* Writes a string in double quotes with CSSOM escaping for quotes, backslashes, and control characters. */

@@ -570,9 +570,11 @@ look_language(
 {
 	struct se_app *app;
 
-	/* Every word is drawn again; the log line the tests read. */
+	/* Every word is drawn again, and the window's title told; the log line the tests read. */
 	app = data;
 	app->dirty = 1;
+	if (app->kl_window != NULL)
+		kl_window_set_title(app->kl_window, kl_tr("Settings"));
 	se_log("LOOK language=%s", language);
 }
 

@@ -63,6 +63,9 @@ static int block_has_descendant_line(const struct layout_box *box, int depth);
 static layout_unit block_marker_line_height(const struct layout_tree *tree, const struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
+static int block_quirk_fills(const struct layout_tree *tree, const struct layout_box *box);
+static layout_unit block_quirk_room(const struct layout_box *box, layout_unit containing_height, layout_unit sizing);
+static int block_quirk_passes(const struct layout_tree *tree, const struct layout_box *box);
 static int block_ratio_minimum(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *least);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside, int maximum);
@@ -237,6 +240,7 @@ layout_block_beside(
 	layout_unit legend_avail;
 	layout_unit ratio_height;
 	layout_unit ratio_least;
+	layout_unit fill_height;
 	int ratio_floor;
 	int ratio_flow;
 	size_t floats_before;
@@ -246,6 +250,9 @@ layout_block_beside(
 	int stretch_height_definite;
 	int saved_height_definite;
 	int limits_written;
+	int fills;
+	int passes;
+	int split;
 	int table;
 	int wanted;
 	int error;
@@ -519,7 +526,25 @@ layout_block_beside(
 	}
 	saved_containing_height = tree->containing_height;
 	saved_height_definite = tree->containing_height_definite;
-	if (!height_definite && layout_inline_split(box)) {
+	/*
+	 * In quirks mode the root and the body fill the room, and the percentages under a box of an auto height are of what is around
+	 * it; a block that splits an inline passes that on in any mode.
+	 */
+	fill_height = -1;
+	fills = 0;
+	passes = 0;
+	if (!height_definite) {
+		fills = block_quirk_fills(tree, box);
+		split = layout_inline_split(box);
+		passes = block_quirk_passes(tree, box);
+		if (split)
+			passes = 1;
+	}
+	if (fills) {
+		fill_height = block_quirk_room(box, saved_containing_height, sizing);
+		tree->containing_height = fill_height;
+		tree->containing_height_definite = 1;
+	} else if (passes) {
 		tree->containing_height = saved_containing_height;
 		tree->containing_height_definite = saved_height_definite;
 	} else {
@@ -681,6 +706,10 @@ layout_block_beside(
 	if (height_definite) {
 		box->height = specified_height;
 	}
+
+	/* The root and the body of a quirks-mode document are never shorter than the room. */
+	if (box->height < fill_height)
+		box->height = fill_height;
 
 	/* An aspect-ratio height is the least a box that shows its overflow has. */
 	if (ratio_floor && box->height < ratio_height)
@@ -948,6 +977,110 @@ layout_shift_inline_content(
 		else if (child->kind == LAYOUT_INLINE)
 			layout_shift_inline_content(child, shift);
 	}
+}
+
+/* Tells whether a box is the root, or the body in the flow, of a quirks-mode document, of an auto height: it fills the room it is in. */
+static int
+block_quirk_fills(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct layout_box *parent;
+	const struct dom_node *above;
+	int body;
+	int root;
+	int kind;
+
+	/* A block of an auto height in the flow, of an element in quirks mode, where the room is known. */
+	if (tree->document == NULL || tree->document->quirks != DOM_QUIRKS || !tree->containing_height_definite)
+		return 0;
+	if (box->style->height.unit != CSS_UNIT_AUTO || box->node == NULL || box->floating != CSS_FLOAT_NONE || box->out_of_flow)
+		return 0;
+	if (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED)
+		return 0;
+
+	/* A table is as high as its rows. */
+	kind = box->style->display;
+	if (kind == CSS_DISPLAY_TABLE)
+		return 0;
+
+	/* The root element of the document. */
+	above = box->node->parent;
+	root = above != NULL && above->type == DOM_DOCUMENT;
+	if (root)
+		return 1;
+
+	/* The body, a block of the root. */
+	parent = box->parent;
+	if (parent == NULL || parent->node == NULL || kind == CSS_DISPLAY_INLINE_BLOCK)
+		return 0;
+	above = parent->node->parent;
+	if (above == NULL || above->type != DOM_DOCUMENT)
+		return 0;
+	body = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_BODY);
+
+	/* Reports whether it is the body. */
+	return body;
+}
+
+/* Finds the content height a box that fills the room has: the room less its margins, kept within its limits. */
+static layout_unit
+block_quirk_room(
+	const struct layout_box *box,
+	layout_unit containing_height,
+	layout_unit sizing)
+{
+	const struct css_style *style;
+	layout_unit room;
+	layout_unit limit;
+	int relative;
+
+	/* The limits are of the box the sizing names, so the frame is taken off a content-box one before them. */
+	style = box->style;
+	room = containing_height - box->margin[CSS_TOP] - box->margin[CSS_BOTTOM];
+	if (style->box_sizing != CSS_BOX_SIZING_BORDER)
+		room -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* max-height lowers it, then min-height raises it. */
+	relative = css_length_relative(&style->max_height);
+	if (style->max_height.unit == CSS_UNIT_PX || relative) {
+		limit = block_resolve(&style->max_height, containing_height);
+		if (room > limit)
+			room = limit;
+	}
+	relative = css_length_relative(&style->min_height);
+	if (style->min_height.unit == CSS_UNIT_PX || relative) {
+		limit = block_resolve(&style->min_height, containing_height);
+		if (room < limit)
+			room = limit;
+	}
+	room -= sizing;
+	if (room < 0)
+		room = 0;
+
+	/* Succeeded: the height it fills. */
+	return room;
+}
+
+/*
+ * Tells whether a box of an auto height is looked through, in quirks mode, for the height the percentages inside it are of: a
+ * block in the flow or a float, but not a cell, a table, a flex or a grid container, or one with columns.
+ */
+static int
+block_quirk_passes(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int kind;
+
+	if (tree->document == NULL || tree->document->quirks != DOM_QUIRKS)
+		return 0;
+	if (box->style->height.unit != CSS_UNIT_AUTO || box->out_of_flow || box->replaced)
+		return 0;
+	if (layout_multicol_wanted(box))
+		return 0;
+	kind = box->style->display;
+	return kind == CSS_DISPLAY_BLOCK || kind == CSS_DISPLAY_INLINE_BLOCK || kind == CSS_DISPLAY_LIST_ITEM;
 }
 
 /*

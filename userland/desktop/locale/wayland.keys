@@ -2,6 +2,23 @@
 # App Home's own entries (home.c home_add_app), drawn with kl_tr(app->name).
 msg	Lock Screen
 msg	Log Out
+# The applications of its list (apps.conf), drawn with kl_tr(home_apps[index].name).
+msg	Files
+msg	Browser
+msg	Mail
+msg	Calendar
+msg	Phone
+msg	Notes
+msg	Photos
+msg	Music
+msg	Text Editor
+msg	Remote Desktop
+msg	Terminal
+msg	Image Viewer
+msg	Video Player
+msg	PDF Viewer
+msg	Installer
+msg	System Monitor
 # The network's details (network-info.c, a module the host tests build without libkeiland): the labels and the
 # words of the values, drawn with kl_tr in network.c.
 msg	Network

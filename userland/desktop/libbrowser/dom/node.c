@@ -782,6 +782,10 @@ dom_remove(
 	child->previous = NULL;
 	child->next = NULL;
 
+	/* A control the parser gave to a form that did not go out with it has none from now on (a moving node keeps it). */
+	if (parent->document->parser_forms != 0U && !parent->document->moving)
+		dom_form_parser_leaves(child);
+
 	/* Removed styles and their old parent's child-list changes retire current source identities (a moving node is not read again). */
 	node_style_reset(parent);
 	node_style_reset_tree(child, !parent->document->moving);
@@ -990,6 +994,7 @@ dom_element_add_attribute(
 	size_t capacity;
 	int is_style;
 	int is_form;
+	int listed;
 
 	/* Grows the array when it is full. */
 	if (element->attribute_count == element->attribute_capacity) {
@@ -1025,10 +1030,14 @@ dom_element_add_attribute(
 	element->attribute_count++;
 	dom_attribute_barrier(&element->node, attribute);
 
-	/* A control may name its form by an id from now on. */
+	/* A control may name its form by an id from now on, and is no longer the form's the parser gave it to. */
 	is_form = ns == DOM_NS_NONE && vm_string_equal_ascii(name, "form");
-	if (is_form)
+	if (is_form) {
 		element->node.document->form_named_seen = 1;
+		listed = dom_form_listed(element);
+		if (listed)
+			element->parser_form = 0U;
+	}
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
 	if (ns == DOM_NS_NONE &&

@@ -6,7 +6,7 @@
 # Last line: browser-pdf-toolbar-host-test: PASS or FAIL.
 #   sh tests/browser-pdf-toolbar-host-test.sh [BUILD]
 # BUILD is a Linux browser build directory (default build/browser-linux-entry),
-# built here with WB_PDF_ENTRY=1.
+# built here.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -17,7 +17,7 @@ name=browser-pdf-toolbar-host-test
 mkdir -p "$work" || exit 1
 export TMPDIR="$work"
 make -s -j4 -f apps/browser/linux/Makefile CC=clang MIKUSCAPE_LINUX_BUILD="$build" \
-    KEILAND_LINUX_EXTRA_CPPFLAGS=-DWB_PDF_ENTRY=1 all > "$work/make.log" 2>&1 || { echo "$name: FAIL (build)"; exit 1; }
+    all > "$work/make.log" 2>&1 || { echo "$name: FAIL (build)"; exit 1; }
 library=userland/desktop/libbrowser
 objects=$(make -s -f apps/browser/linux/Makefile CC=clang MIKUSCAPE_LINUX_BUILD="$build" \
     --eval 'print-objs: ; @echo $(MIKUSCAPE_LINUX_ENGINE_OBJECTS)' print-objs)

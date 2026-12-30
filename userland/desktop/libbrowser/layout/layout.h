@@ -34,15 +34,6 @@
 #include "text/text.h"
 #include "vector/vec-base.h"
 
-/*
- * Whether a PDF a page is served or given is shown in the viewer (1), or is
- * a file the browser cannot show (0).  The build sets it; a page or a user
- * cannot.
- */
-#ifndef WB_PDF_ENTRY
-#define WB_PDF_ENTRY	0
-#endif
-
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
 
@@ -733,8 +724,10 @@ struct layout_box {
 	const size_t *text_map;
 
 	/* The list marker of a list item ("•" or "1."), empty when none. */
-	uint16_t marker[8];
+	const uint16_t *marker;
 	size_t marker_length;
+	/* The marker ends with no space before the content: a string, or a number that ends with an ideographic comma. */
+	int marker_tight;
 	/*
 	 * The picture a marker shows in place of its characters
 	 * (list-style-image): a loaded image, or a gradient, at this size; the

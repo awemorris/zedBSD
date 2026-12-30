@@ -925,7 +925,7 @@ canvas_text_place(
 
 		/* It and those drawn for the same characters (a sign after its consonant), before the spacing after them. */
 		for (;;) {
-			error = text_glyph(system, font, shaped.code_point, 0, &placed[used].glyph);
+			error = text_shaped_glyph(&walk, &shaped, &placed[used].glyph);
 			if (error != 0)
 				break;
 			placed[used].code_point = shaped.code_point;

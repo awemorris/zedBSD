@@ -557,9 +557,10 @@ mount_root_create(
 
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
+	/* Gives the reservation back while nothing can take the mount and its slot away. */
+	backing_mutation_end(&mountp->m_backing_guard);
 	if (entered)
 		namespace_gate_leave();
-	backing_mutation_end(&mountp->m_backing_guard);
 
 	/* Starts the delayed write-back the file system asks for by default. */
 	mount_writeback_default(mountp);
@@ -3638,9 +3639,11 @@ mount_at_target(
 	spin_unlock_irqrestore(&namespace_lock, irq);
 
 	inode_dir_changed(directory->p_inode);
+
+	/* Gives the reservation back while nothing can take the mount and its slot away. */
+	backing_mutation_end(&mountp->m_backing_guard);
 	if (entered)
 		namespace_gate_leave();
-	backing_mutation_end(&mountp->m_backing_guard);
 
 	/* Starts the delayed write-back the file system asks for by default. */
 	mount_writeback_default(mountp);
