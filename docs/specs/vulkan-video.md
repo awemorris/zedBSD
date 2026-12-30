@@ -342,6 +342,9 @@ cannot work or does not take the codec passes it on:
 2. A software H.264 decoder.
 3. The native AAC-LC decoder.
 
+In `userland/desktop/libmedia/`, `h264/` and `h265/` hold each codec's CPU and Vulkan Video paths, `video/` what
+the two share, `aac/` the AAC codec and `audio/` the converter the sound codecs share.
+
 Decoded video becomes CPU NV12 pictures through `vkCmdCopyImageToBuffer`, or,
 when a program asks for GPU-held pictures and the device allows it, sampled
 NV12 images exported to the program without readback. Applications may keep and

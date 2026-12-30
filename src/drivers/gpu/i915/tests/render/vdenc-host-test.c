@@ -17,9 +17,9 @@
 
 #include "drivers/gpu/i915/intel/genxml-video.h"
 #include "drivers/gpu/i915/vk/vk-video-vdenc.h"
-#include "userland/desktop/libmedia/h264sw-ps.h"
-#include "userland/desktop/libmedia/vcodec-bitreader.h"
-#include "userland/desktop/libmedia/vcodec-nal.h"
+#include "userland/desktop/libmedia/h264/h264sw-ps.h"
+#include "userland/desktop/libmedia/video/vcodec-bitreader.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 
 void
 drv_i915_batch_emit(
