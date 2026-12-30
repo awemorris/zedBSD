@@ -255,30 +255,45 @@ static const struct list_control_colors list_control_light = {
 	0xffc8c8c8U, 0xff323232U, 0xff6d6d6dU, 0xff1967d2U, 0xffffffffU
 };
 static const struct list_control_colors list_control_dark = {
-	0xff6b6b6bU, 0x4d656565U, 0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
+	0xff6b6b6bU, 0xff363636U, 0xff858585U, 0xff3b3b3bU, 0xff99c8ffU, 0xff3b3b3bU, 0xff626262U, 0xff363636U, 0xff757575U,
 	0xff545454U, 0xffffffffU, 0xffaaaaaaU, 0xff99c8ffU, 0xff3b3b3bU
+};
+
+/* The colors a control takes while the pointer is on it or presses it: its frame, a checkbox's checked fill, a button's frame and its ground. */
+struct list_state_colors {
+	uint32_t frame;
+	uint32_t checked;
+	uint32_t button_frame;
+	uint32_t button;
+};
+
+/* Those colors in the light and in the dark scheme, hovered, then pressed. */
+static const struct list_state_colors list_state_palette[2][2] = {
+	{ { 0xff4f4f4fU, 0xff005cc8U, 0xff4f4f4fU, 0xffe5e5e5U }, { 0xff8d8d8dU, 0xff3793ffU, 0xff8d8d8dU, 0xfff5f5f5U } },
+	{ { 0xffacacacU, 0xffd1e6ffU, 0xff7b7b7bU, 0xff7b7b7bU }, { 0xff6e6e6eU, 0xff61a9ffU, 0xff616161U, 0xff616161U } }
 };
 
 /*
  * A slider's colors in the light scheme and in the dark one: its track, the
  * part of it before the thumb (and the thumb), and the track's frame, at
- * rest, disabled, and with the main button held on it (LIST_RANGE_*).
+ * rest, disabled, with the main button held on it, and with the pointer on
+ * it (LIST_RANGE_*).
  */
 struct list_range_colors {
-	uint32_t track[3];
-	uint32_t value[3];
-	uint32_t frame[3];
+	uint32_t track[4];
+	uint32_t value[4];
+	uint32_t frame[4];
 };
 
-/* How much a fill and what lies next to it have to differ for a control to keep its own scheme, and how far a pressed fill's lightness moves. */
+/* How much a fill and what lies next to it have to differ for a control to keep its own scheme, and how far the lightness of a hovered or a pressed one's fill moves. */
 #define LIST_ACCENT_CONTRAST	3.0
-#define LIST_ACCENT_PRESSED	0.11
+#define LIST_ACCENT_STEP	0.11
 
 static const struct list_range_colors list_range_light = {
-	{ 0xffefefefU, 0x4defefefU, 0xfff5f5f5U }, { 0xff0075ffU, 0xffcbcbcbU, 0xff3793ffU }, { 0x80767676U, 0x4d767676U, 0x808d8d8dU }
+	{ 0xffefefefU, 0x4defefefU, 0xfff5f5f5U, 0xffe5e5e5U }, { 0xff0075ffU, 0xffcbcbcbU, 0xff3793ffU, 0xff005cc8U }, { 0x80767676U, 0x4d767676U, 0x808d8d8dU, 0x804f4f4fU }
 };
 static const struct list_range_colors list_range_dark = {
-	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff61a9ffU }, { 0xff858585U, 0xff626262U, 0xff6e6e6eU }
+	{ 0xff3b3b3bU, 0xff363636U, 0xff3b3b3bU, 0xff3b3b3bU }, { 0xff99c8ffU, 0xff757575U, 0xff61a9ffU, 0xffd1e6ffU }, { 0xff858585U, 0xff626262U, 0xff6e6e6eU, 0xffacacacU }
 };
 
 /* How many of the moving block of an indeterminate progress bar its length is. */
@@ -291,6 +306,7 @@ static const struct list_range_colors list_range_dark = {
 #define LIST_RANGE_REST		0
 #define LIST_RANGE_DISABLED	1
 #define LIST_RANGE_PRESSED	2
+#define LIST_RANGE_HOVERED	3
 
 /* A slider's track or thumb being painted (list_part_begin): where its items start, its group and its clip-path. */
 struct list_part {
@@ -828,7 +844,8 @@ static void list_range_clipped(struct list_walk *walk, const struct layout_box *
 static int list_accent_scheme(const struct layout_box *box, uint32_t light, uint32_t dark, uint32_t *accent);
 static double list_contrast(uint32_t first, uint32_t second);
 static double list_luminance(uint32_t color);
-static uint32_t list_accent_pressed(uint32_t accent, int dark);
+static uint32_t list_accent_moved(uint32_t accent, double step);
+static const struct list_state_colors *list_state_find(const struct layout_box *box);
 static void list_progress(struct list_walk *walk, const struct layout_box *box);
 static void list_range_theme(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height, const struct layout_range *range, const struct list_range_colors *colors, int state);
 static int list_part_begin(struct list_walk *walk, struct layout_box *part, struct list_part *begun);
@@ -10790,7 +10807,9 @@ list_check(
 	layout_unit height)
 {
 	const struct list_control_colors *colors;
+	const struct list_state_colors *moved;
 	const struct dom_element *element;
+	double step;
 	uint32_t accent;
 	uint32_t fill;
 	uint32_t frame;
@@ -10808,7 +10827,9 @@ list_check(
 	int disabled;
 	int dark;
 
-	/* Reads the control's checked, indeterminate and disabled states. */
+	/* Reads the control's checked, indeterminate and disabled states, and the pointer's. */
+	element = NULL;
+	moved = NULL;
 	checked = 0;
 	indeterminate = 0;
 	disabled = 0;
@@ -10818,6 +10839,7 @@ list_check(
 		if (box->control == DOM_CONTROL_CHECKBOX && element->control != NULL)
 			indeterminate = element->control->indeterminate;
 		disabled = dom_element_disabled(element);
+		moved = list_state_find(box);
 	}
 	filled = checked || indeterminate;
 
@@ -10831,12 +10853,26 @@ list_check(
 		fill = colors->checked;
 		frame = colors->frame;
 		field = colors->field;
+		if (moved != NULL) {
+			fill = moved->checked;
+			frame = moved->frame;
+		}
 		if (filled && box->style->accent_set) {
 			dark = list_accent_scheme(box, list_control_light.mark, list_control_dark.mark, &accent);
 			colors = &list_control_light;
 			if (dark)
 				colors = &list_control_dark;
+
+			/* The accent lighter while it is pressed and darker while the pointer is on it, or the other way in the dark scheme's colors. */
 			fill = accent;
+			if (moved != NULL) {
+				step = -LIST_ACCENT_STEP;
+				if ((element->user_state & DOM_USER_ACTIVE) != 0U)
+					step = LIST_ACCENT_STEP;
+				if (dark)
+					step = -step;
+				fill = list_accent_moved(accent, step);
+			}
 		}
 	}
 
@@ -10986,6 +11022,7 @@ list_native_frame(
 	const struct dom_element *element;
 	struct list_shape shape;
 	const struct list_control_colors *colors;
+	const struct list_state_colors *moved;
 	uint32_t sides[4];
 	layout_unit widths[4];
 	uint32_t frame;
@@ -11013,11 +11050,28 @@ list_native_frame(
 			button = 1;
 	}
 
-	/* The theme's colors take the place of the style's for a button. */
+	/* The theme's colors take the place of the style's for a button, and for a select, whose own ground is a button's. */
 	if (button && !disabled)
 		frame = colors->button_frame;
 	if (button && disabled)
 		ground = colors->button_disabled;
+	if (element->tag == DOM_TAG_SELECT)
+		ground = colors->field;
+
+	/* A disabled field of the dark scheme lets nothing under it show. */
+	if (!button && disabled && box->style->scheme_dark) {
+		frame = colors->disabled_frame;
+		ground = colors->field;
+	}
+
+	/* The pointer on the control or a press moves them. */
+	moved = list_state_find(box);
+	if (moved != NULL && button) {
+		frame = moved->button_frame;
+		ground = moved->button;
+	} else if (moved != NULL) {
+		frame = moved->frame;
+	}
 
 	/* The ground, then the frame over its edge (a disabled button of the dark scheme shows none). */
 	pixel = list_control_pixel(box);
@@ -11190,11 +11244,53 @@ list_luminance(
 	return sum;
 }
 
-/* The fill of a control the main button is held on: the accent with its HSL lightness a step up in the light scheme's colors, or down in the dark one's. */
+/*
+ * Finds the colors of a control the pointer is on or presses, in its box's
+ * scheme.  Returns NULL for one that is at rest or cannot be used, and for a
+ * list box, whose frame stays as it is.
+ */
+static const struct list_state_colors *
+list_state_find(
+	const struct layout_box *box)
+{
+	struct dom_element *element;
+	int disabled;
+	int rows;
+	int dark;
+	int pressed;
+
+	/* At rest. */
+	element = (struct dom_element *)box->node;
+	if ((element->user_state & (DOM_USER_ACTIVE | DOM_USER_HOVER)) == 0U)
+		return NULL;
+
+	/* Neither a disabled control nor a list box answers the pointer. */
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return NULL;
+	if (element->tag == DOM_TAG_SELECT) {
+		rows = dom_select_list_rows(element);
+		if (rows != 0)
+			return NULL;
+	}
+
+	/* A press wins over the pointer being there. */
+	dark = 0;
+	if (box->style->scheme_dark)
+		dark = 1;
+	pressed = 0;
+	if ((element->user_state & DOM_USER_ACTIVE) != 0U)
+		pressed = 1;
+
+	/* Succeeded: the colors of the state. */
+	return &list_state_palette[dark][pressed];
+}
+
+/* An accent with its HSL lightness moved by a step: the fill of a control the pointer is on, or that the main button is held on. */
 static uint32_t
-list_accent_pressed(
+list_accent_moved(
 	uint32_t accent,
-	int dark)
+	double step)
 {
 	double parts[3];
 	double most;
@@ -11204,7 +11300,6 @@ list_accent_pressed(
 	double spread;
 	double wide;
 	double part;
-	double step;
 	uint32_t made;
 	int index;
 
@@ -11221,9 +11316,6 @@ list_accent_pressed(
 
 	/* The lightness between them, moved a step darker or lighter and kept in range. */
 	light = (most + least) / 2.0;
-	step = LIST_ACCENT_PRESSED;
-	if (dark)
-		step = -LIST_ACCENT_PRESSED;
 	moved = light + step;
 	if (moved < 0.0)
 		moved = 0.0;
@@ -11241,7 +11333,7 @@ list_accent_pressed(
 		made |= (uint32_t)(part * 255.0 + 0.5) << (index * 8);
 	}
 
-	/* Reports the pressed fill, opaque. */
+	/* Reports the moved fill, opaque. */
 	return made;
 }
 
@@ -11292,6 +11384,7 @@ list_range(
 	layout_unit side;
 	uint32_t accent;
 	double ratio;
+	double step;
 	int disabled;
 	int dark;
 	int drawn;
@@ -11334,7 +11427,7 @@ list_range(
 	range.thumb.x += left;
 	range.thumb.y += top;
 
-	/* A disabled one is drawn faded; one the main button is held on, lighter. */
+	/* A disabled one is drawn faded; one the main button is held on, lighter; one the pointer is on, darker. */
 	disabled = dom_element_disabled(element);
 	colors = box->style->scheme_dark ? &list_range_dark : &list_range_light;
 	state = LIST_RANGE_REST;
@@ -11342,13 +11435,19 @@ list_range(
 		state = LIST_RANGE_DISABLED;
 	else if (walk->source != NULL && walk->source->range_pressed == element)
 		state = LIST_RANGE_PRESSED;
+	else if ((element->user_state & DOM_USER_HOVER) != 0U)
+		state = LIST_RANGE_HOVERED;
 
 	/* accent-color fills the value and the thumb of one that is not disabled, in the scheme whose track shows next to it. */
 	if (!disabled && box->style->accent_set) {
 		dark = list_accent_scheme(box, list_range_light.track[LIST_RANGE_REST], list_range_dark.track[LIST_RANGE_REST], &accent);
 		accented = dark ? list_range_dark : list_range_light;
 		accented.value[LIST_RANGE_REST] = accent;
-		accented.value[LIST_RANGE_PRESSED] = list_accent_pressed(accent, dark);
+		step = LIST_ACCENT_STEP;
+		if (dark)
+			step = -LIST_ACCENT_STEP;
+		accented.value[LIST_RANGE_PRESSED] = list_accent_moved(accent, step);
+		accented.value[LIST_RANGE_HOVERED] = list_accent_moved(accent, -step);
 		colors = &accented;
 	}
 
