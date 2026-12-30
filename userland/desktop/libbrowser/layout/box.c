@@ -6189,6 +6189,8 @@ box_new(
 	box->style = own;
 	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
+	if (style->width.unit == CSS_UNIT_AUTO || style->width.unit == CSS_UNIT_MIN_CONTENT || style->width.unit == CSS_UNIT_MAX_CONTENT)
+		box->table_auto = 1;
 	if (style->offset_path != NULL) {
 		box->motion = wb_arena_zalloc(&tree->arena, sizeof(*box->motion));
 		if (box->motion == NULL)
