@@ -1,0 +1,9 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+# Sources of calendarsync that need neither TLS nor network libraries.
+CALENDARSYNC_GRAPH_SOURCES := \
+	userland/desktop/calendarsync/graph-rule.c \
+	userland/desktop/calendarsync/notes.c
