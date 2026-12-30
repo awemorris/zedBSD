@@ -531,7 +531,8 @@ text_select_font(
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
 	font->no_kern = TEXT_KERN_ALL;
-	font->palt = 0;
+	font->alternates = 0U;
+	font->line = TEXT_LINE_ACROSS;
 	font->font_adjust_metric = TEXT_FONT_ADJUST_NONE;
 	font->font_adjust = 0.0f;
 
@@ -2698,6 +2699,45 @@ text_font_x_height(
 	*x_height = (float)x_height_units * text_face_size(system, font->face, font) / (float)units_per_em;
 
 	/* Succeeded: the x-height is reported. */
+	return 0;
+}
+
+/*
+ * Reports the thickness of a font's underline in pixels, unrounded: the post
+ * table's underlineThickness scaled to the font's size.  Returns ENOENT when
+ * the face lacks the tables or gives no thickness.
+ */
+int
+text_font_underline(
+	struct text_system *system,
+	const struct text_font *font,
+	float *thickness)
+{
+	const unsigned char *head;
+	const unsigned char *post;
+	struct text_face *face;
+	unsigned units_per_em;
+	int thickness_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	post = font_table(&face->bytes->data, "post", 32U);
+	if (head == NULL || post == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head and underlineThickness from post (big-endian). */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	thickness_units = (int)(int16_t)(((unsigned)post[10] << 8) | (unsigned)post[11]);
+	if (units_per_em == 0 || thickness_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*thickness = (float)thickness_units * text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* Succeeded: the thickness is reported. */
 	return 0;
 }
 

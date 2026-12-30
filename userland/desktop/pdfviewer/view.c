@@ -181,8 +181,8 @@ pv_app_release(
 
 /*
  * Opens a PDF file in place of the one shown; a file that cannot be opened
- * leaves a message and no document, and an encrypted one the empty
- * password does not open shows the password card.
+ * leaves a message and the document shown before, and an encrypted one the
+ * empty password does not open shows the password card.
  *
  * Returns 0, or an errno value (PDF_EPASSWORD while the card asks).
  */
@@ -226,6 +226,7 @@ pv_app_close_document(
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
+	pv_contents_end(app);
 	app->contents = 0;
 	app->contents_scroll = 0.0;
 	app->dirty = 1;
@@ -452,6 +453,7 @@ pv_app_action(
 	case PV_ACTION_THUMBNAILS:
 		/* The sidebar comes or goes; the pages are laid out again around the same page, which it then shows. */
 		app->thumbnails = !app->thumbnails;
+		app->sidebar_asked = 0;
 		app->thumbnail_followed = (size_t)-1;
 		relayout(app);
 		pv_log("THUMBNAILS shown=%d sidebar=%d", app->thumbnails, pv_app_sidebar_width(app));
@@ -1960,9 +1962,9 @@ reason_of(
 
 /*
  * Opens a document with a password (NULL: none) in place of the one shown.
- * A file that cannot be opened leaves a message and no document; an
- * encrypted one the password does not open shows the password card, saying
- * so when a password was tried.
+ * A file that cannot be opened leaves a message and the document shown
+ * before; an encrypted one the password does not open shows the password
+ * card, saying so when a password was tried.
  *
  * Returns 0, or an errno value.
  */
@@ -1973,17 +1975,15 @@ open_document(
 	const char *password)
 {
 	char message[sizeof(app->message)];
+	struct pv_document opened;
 	const char *name;
 	const char *reason;
 	int encrypted;
 	int checked;
 	int error;
 
-	/* Closes the document shown. */
-	pv_app_close_document(app);
-
-	/* Opens the new one. */
-	error = pv_document_open(&app->document, path, password);
+	/* Opens the new one, the one shown staying until it is open. */
+	error = pv_document_open(&opened, path, password);
 	if (error != 0) {
 		name = strrchr(path, '/');
 		if (name == NULL) {
@@ -2015,6 +2015,10 @@ open_document(
 		return error;
 	}
 
+	/* The document shown before goes, and the new one takes its place. */
+	pv_app_close_document(app);
+	app->document = opened;
+
 	/* Starts at its first page, fitting the mode, the sidebar at its top. */
 	app->has_document = 1;
 	app->opened = 1;
@@ -2032,6 +2036,7 @@ open_document(
 	app->thumbnail_followed = 0;
 	app->contents = 0;
 	app->contents_scroll = 0.0;
+	pv_contents_start(app);
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
 	app->dirty = 1;
@@ -2072,6 +2077,7 @@ show_contents(
 	switch_height = pv_contents_switch_height(app);
 	if (switch_height == 0)
 		return;
+	app->sidebar_asked = 0;
 
 	/* The other column when the contents are shown, else the contents, the sidebar open. */
 	sidebar = pv_app_sidebar_width(app);

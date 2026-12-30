@@ -39,7 +39,9 @@
 
 #include <string.h>
 
-static void shape_alternate(struct text_system *system, const struct text_font *font, struct text_glyph *glyph);
+static void shape_alternate(struct text_system *system, const struct text_font *font, unsigned alternates, int upright, struct text_glyph *glyph);
+static int shape_stands(const struct text_font *font, uint32_t character);
+static void shape_proportional(struct text_shape_walk *walk, struct text_shaped *shaped);
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
 static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
@@ -107,6 +109,7 @@ text_shape_next(
 	int found;
 	int plain;
 	int ordered;
+	int arabic;
 
 	/* What is left of a reordered syllable, after its characters, comes first: it covers no units. */
 	shaped->tail = 0;
@@ -163,12 +166,19 @@ text_shape_next(
 		shape_order_glyph(walk, shaped);
 	} else if (walk->position < walk->emoji_end) {
 		shape_emoji_glyph(walk, shaped, used);
-	} else if (!plain && !shape_arabic(walk, shaped, code_point) && !walk->no_ligatures) {
-		found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, walk->required_only, &ligature, &ligature_units);
+	} else if (!plain) {
+		arabic = shape_arabic(walk, shaped, code_point);
+		found = 0;
+		if (!arabic && !walk->no_ligatures)
+			found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, walk->required_only, &ligature, &ligature_units);
 		if (found) {
 			shaped->code_point = ligature;
 			shaped->units = ligature_units;
 		}
+
+		/* A character that formed no ligature may have a proportional form. */
+		if (!arabic && !found)
+			shape_proportional(walk, shaped);
 	}
 
 	/* The walk over the clusters goes over the characters the glyph covers too. */
@@ -196,7 +206,9 @@ text_shaped_glyph(
 	struct text_glyph *glyph)
 {
 	uint32_t next;
+	unsigned alternates;
 	size_t after;
+	int upright;
 	int error;
 
 	/* The glyph itself, which the character before it may have asked for already. */
@@ -209,9 +221,17 @@ text_shaped_glyph(
 	}
 	walk->next_code_point = 0;
 
-	/* The room of its ink alone, when the font is asked for that. */
-	if (walk->font->palt)
-		shape_alternate(walk->system, walk->font, glyph);
+	/* Whether it stands upright in a vertical line: a ligature's glyph or a picture lies, but not a character in its text form. */
+	upright = 0;
+	if (shaped->code_point < TEXT_GLYPH_NUMBERED || TEXT_GLYPH_IS_PLAIN(shaped->code_point))
+		upright = shape_stands(walk->font, shaped->character);
+
+	/* The place and room the alternates asked for give it, along the line or down it. */
+	alternates = walk->font->alternates & (TEXT_ALTERNATE_PALT | TEXT_ALTERNATE_HALT);
+	if (upright)
+		alternates = walk->font->alternates & (TEXT_ALTERNATE_VPAL | TEXT_ALTERNATE_VHAL);
+	if (alternates != 0U)
+		shape_alternate(walk->system, walk->font, alternates, upright, glyph);
 
 	/* A part of a sign, and the last character of the text, have none after them to be kerned with. */
 	after = shaped->offset + shaped->units;
@@ -282,16 +302,22 @@ text_kern_before(
 	return text_kern_units(face->bytes, glyph->index, other->index, size);
 }
 
-/* Sets a glyph in its proportional alternate, when the file of its face has one: where it is drawn, and its advance. */
+/*
+ * Sets a glyph in its alternates, where the file of its face has them: where it is drawn, and its advance.  A glyph
+ * standing in a vertical line is looked up by its vertical form, which is drawn there.
+ */
 static void
 shape_alternate(
 	struct text_system *system,
 	const struct text_font *font,
+	unsigned alternates,
+	int upright,
 	struct text_glyph *glyph)
 {
 	struct text_face *face;
 	int32_t place;
 	int32_t advance;
+	unsigned index;
 	float size;
 
 	/* Only a glyph of an open face. */
@@ -302,11 +328,69 @@ shape_alternate(
 		return;
 	text_tables_read(system, face);
 
+	/* The vertical form of an upright glyph (the fallback face's forms are other characters' glyphs). */
+	index = glyph->index;
+	if (upright && glyph->face != TEXT_FACE_FALLBACK)
+		index = text_vertical_index(system, glyph->face, glyph->index);
+
 	/* What the file says of it, at the size the face is drawn at. */
 	size = text_face_size(system, glyph->face, font);
-	text_palt_units(face->bytes, glyph->index, size, &place, &advance);
+	text_alternate_units(face->bytes, index, alternates, size, &place, &advance);
 	glyph->place_units = place;
 	glyph->advance_units += advance;
+	glyph->alternate_units = advance;
+}
+
+/* Gives a lying character's glyph its proportional form, when the font asks for it and its first face has one. */
+static void
+shape_proportional(
+	struct text_shape_walk *walk,
+	struct text_shaped *shaped)
+{
+	struct text_glyph glyph;
+	unsigned index;
+	int space;
+	int upright;
+	int error;
+
+	/* Only a font asking for them, and not for a character standing upright or a space. */
+	if ((walk->font->alternates & TEXT_ALTERNATE_PWID) == 0U)
+		return;
+	space = text_is_space(shaped->character);
+	upright = shape_stands(walk->font, shaped->character);
+	if (space || upright)
+		return;
+
+	/* Its glyph is of the first face, whose glyphs can be taken by number. */
+	error = text_glyph(walk->system, walk->font, shaped->code_point, 0, &glyph);
+	if (error != 0 || glyph.face != walk->font->face || glyph.index == 0)
+		return;
+	index = text_proportional_index(walk->system, glyph.face, glyph.index);
+	if (index != glyph.index)
+		shaped->code_point = TEXT_GLYPH_NUMBERED + index;
+}
+
+/* Tells whether a character stands upright in the lines a font sets. */
+static int
+shape_stands(
+	const struct text_font *font,
+	uint32_t character)
+{
+	int orientation;
+
+	/* A horizontal line has no upright text, and an upright one has no other. */
+	if (font->line == TEXT_LINE_ACROSS)
+		return 0;
+	if (font->line == TEXT_LINE_UPRIGHT)
+		return 1;
+
+	/* A mixed line turns only the characters whose orientation is rotated. */
+	orientation = text_orientation(character);
+	if (orientation == TEXT_ORIENTATION_R)
+		return 0;
+
+	/* Succeeded: it stands. */
+	return 1;
 }
 
 /*

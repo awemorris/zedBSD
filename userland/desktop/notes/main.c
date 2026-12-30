@@ -416,6 +416,12 @@ struct notes_app {
 	float hover_y;
 	unsigned hover_source;
 
+	/* The recent notebooks of File > Open Recent, newest first, whether each is there, and the recent list's stamp read. */
+	char recent[NOTES_RECENT_MAX][MAIN_PATH_MAX];
+	int recent_present[NOTES_RECENT_MAX];
+	unsigned recent_count;
+	uint64_t recent_stamp;
+
 	/* The notebook, its file and the name shown in the title. */
 	struct notes_document document;
 	char path[MAIN_PATH_MAX];
@@ -517,7 +523,7 @@ struct notes_app {
 static int app_start_document(struct notes_app *app, const char *file);
 static const char *app_opened_name(unsigned opened);
 static int app_background(struct notes_app *app, const struct notes_page *page, float scale);
-static int app_new_path(char *path, size_t size);
+static int app_new_path(char *path, size_t size, const char *current);
 static int app_make_folders(const char *path);
 static void app_set_title(struct notes_app *app);
 static void app_status(struct notes_app *app, const char *text);
@@ -550,6 +556,14 @@ static void app_choose(struct notes_app *app, unsigned mode, unsigned purpose);
 static void app_chooser_done(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void app_chosen(struct notes_app *app);
 static void app_open_file(struct notes_app *app, const char *path);
+static int app_replace(struct notes_app *app, const char *path);
+static void app_new_note(struct notes_app *app);
+static void app_open_recent(struct notes_app *app, unsigned index);
+static void app_recent_refresh(struct notes_app *app);
+static void app_recent_follow(struct notes_app *app);
+static int app_page_deletable(const struct notes_app *app);
+static void app_delete_page(struct notes_app *app);
+static void app_forget_page(struct notes_app *app, const struct notes_page *page);
 static void app_save_as(struct notes_app *app, const char *path);
 static void app_save_clean(struct notes_app *app, const char *path);
 static int app_clean_told(void);
@@ -717,6 +731,7 @@ main(
 	error = notes_menu_open(&app.window);
 	if (error != 0)
 		printf("NOTES MENU none error=%d\n", error);
+	app_recent_refresh(&app);
 
 	/* The drawing. */
 	error = (int)notes_renderer_open(&app.renderer, &app.window);
@@ -842,6 +857,12 @@ main(
 			notes_touch_event(&app.touch, &app.window.touches[index]);
 		app.window.touch_count = 0;
 		app_touch(&app);
+
+		/* The keyboard came back: Open Recent follows another program's change of the list. */
+		if (app.window.focus_came) {
+			app.window.focus_came = 0;
+			app_recent_follow(&app);
+		}
 
 		/* A fill asked for: the frame that says so, then the fill (ws216-p006). */
 		if (app.fill_pending && !app.quit)
@@ -1074,7 +1095,7 @@ app_start_document(
 		if (error != 0)
 			return error;
 		if (app->path[0] == '\0') {
-			error = app_new_path(app->path, sizeof(app->path));
+			error = app_new_path(app->path, sizeof(app->path), NULL);
 			if (error != 0)
 				return error;
 
@@ -1275,17 +1296,30 @@ app_background(
 	return 1;
 }
 
-/* Writes the path of a new notebook: ~/Documents/Notes/note-YYYYMMDD-HHMMSS.pdf. */
+/*
+ * Writes the path of a new notebook: ~/Documents/Notes/note-YYYYMMDD-HHMMSS.pdf,
+ * or with -2 to -99 after the time when a file or a journal has that name
+ * already (or it is current, the notebook shown; NULL: none).  Returns 0,
+ * ENAMETOOLONG, or EEXIST when every name is taken.
+ */
 static int
 app_new_path(
 	char *path,
-	size_t size)
+	size_t size,
+	const char *current)
 {
+	char journal[MAIN_PATH_MAX];
+	char suffix[8];
+	struct stat status;
 	struct tm local;
 	struct tm *converted;
 	const char *home;
+	unsigned attempt;
 	time_t now;
 	int written;
+	int exists;
+	int same;
+	int error;
 
 	/* The home directory, or /tmp without one. */
 	home = getenv("HOME");
@@ -1297,13 +1331,43 @@ app_new_path(
 	converted = localtime_r(&now, &local);
 	if (converted == NULL)
 		memset(&local, 0, sizeof(local));
-	written = snprintf(path, size, "%s/Documents/Notes/note-%04d%02d%02d-%02d%02d%02d.pdf", home,
-			   local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
-	if (written < 0 || (size_t)written >= size)
-		return ENAMETOOLONG;
 
-	/* Succeeded: the path (its folder is made at the first save). */
-	return 0;
+	/* The first name no file or journal has. */
+	for (attempt = 1U; attempt < 100U; attempt++) {
+		suffix[0] = '\0';
+		if (attempt > 1U)
+			(void)snprintf(suffix, sizeof(suffix), "-%u", attempt);
+		written = snprintf(path, size, "%s/Documents/Notes/note-%04d%02d%02d-%02d%02d%02d%s.pdf", home,
+				   local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec, suffix);
+		if (written < 0 || (size_t)written >= size)
+			return ENAMETOOLONG;
+
+		/* Not the notebook shown, whose file may not be written yet. */
+		if (current != NULL) {
+			same = strcmp(path, current);
+			if (same == 0)
+				continue;
+		}
+
+		/* A file of the name, or one that cannot be looked at, is left alone. */
+		exists = stat(path, &status);
+		if (exists == 0 || errno != ENOENT)
+			continue;
+
+		/* A journal of the name holds another notebook's changes. */
+		error = notes_journal_path(path, journal, sizeof(journal));
+		if (error == 0) {
+			exists = stat(journal, &status);
+			if (exists == 0)
+				continue;
+		}
+
+		/* Succeeded: the path (its folder is made at the first save). */
+		return 0;
+	}
+
+	/* Every name is taken. */
+	return EEXIST;
 }
 
 /* Makes the folders of a file's path that are missing. */
@@ -1409,6 +1473,9 @@ app_state(
 	if (app->clean_path[0] != '\0')
 		state->can_open_clean = 1;
 
+	/* The page shown can be deleted. */
+	state->can_delete_page = app_page_deletable(app);
+
 	/* The next words' font and size, by which the toolbar keeps the Text tool's room with every tool. */
 	state->font_label = app_font_label(app->text_font);
 	state->text_size = app->text_size;
@@ -1438,6 +1505,7 @@ app_action(
 	struct notes_app *app,
 	uint32_t action)
 {
+	const struct notes_page *leaving;
 	struct notes_edit which;
 	struct notes_tools tools;
 	unsigned changes;
@@ -1506,6 +1574,15 @@ app_action(
 	/* A width, by its index. */
 	if (action >= NOTES_ACTION_WIDTH && action < NOTES_ACTION_WIDTH + NOTES_WIDTHS) {
 		app->width = action - NOTES_ACTION_WIDTH;
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+		return;
+	}
+
+	/* A notebook of File > Open Recent. */
+	if (action >= NOTES_ACTION_RECENT && action < NOTES_ACTION_RECENT + NOTES_RECENT_MAX) {
+		app_open_recent(app, action - NOTES_ACTION_RECENT);
+		fflush(stdout);
 		app->toolbar_dirty = 1;
 		app->redraw = 1;
 		return;
@@ -1603,6 +1680,9 @@ app_action(
 		break;
 	case NOTES_ACTION_REDO:
 		/* The last change taken back is made again, and its page shown (the chosen object let go). */
+		leaving = NULL;
+		if (app->document.undo_done < app->document.undo_count && app->document.undo[app->document.undo_done].kind == NOTES_UNDO_REMOVE_PAGE)
+			leaving = app->document.pages[app->document.undo[app->document.undo_done].page];
 		edit = 0;
 		if (app->document.undo_done < app->document.undo_count && app->document.undo[app->document.undo_done].kind == NOTES_UNDO_EDIT_OBJECT) {
 			edit = 1;
@@ -1614,6 +1694,8 @@ app_action(
 		error = notes_document_redo(&app->document, &page);
 		if (error != 0)
 			break;
+		if (leaving != NULL)
+			app_forget_page(app, leaving);
 		if (page >= app->document.page_count)
 			page = app->document.page_count - 1U;
 		app->page = page;
@@ -1654,6 +1736,14 @@ app_action(
 		app->page++;
 		printf("NOTES PAGE current=%lu count=%lu new\n", (unsigned long)app->page, (unsigned long)app->document.page_count);
 		app_changed(app);
+		break;
+	case NOTES_ACTION_DELETE_PAGE:
+		/* The page shown goes, undoably. */
+		app_delete_page(app);
+		break;
+	case NOTES_ACTION_NEW_NOTE:
+		/* An empty notebook in place of this one. */
+		app_new_note(app);
 		break;
 	case NOTES_ACTION_SAVE:
 		/* Saved now, even when nothing changed. */
@@ -1751,7 +1841,10 @@ app_key(
 			app_action(app, NOTES_ACTION_REDO);
 			break;
 		case MAIN_KEY_N:
-			app_action(app, NOTES_ACTION_NEW_PAGE);
+			if (shift)
+				app_action(app, NOTES_ACTION_NEW_NOTE);
+			else
+				app_action(app, NOTES_ACTION_NEW_PAGE);
 			break;
 		case MAIN_KEY_O:
 			app_action(app, NOTES_ACTION_OPEN);
@@ -2442,7 +2535,8 @@ app_save(
 		app->fresh = 0;
 
 	/* The file is among the recent ones. */
-	(void)kl_recent_add(app->path, "notes");
+	(void)kl_recent_add(app->path, MAIN_APPLICATION);
+	app_recent_refresh(app);
 
 	/* The tests' line and the status. */
 	app_count_edits(app, &edits, &edited_pages);
@@ -3359,10 +3453,10 @@ app_chosen(
 }
 
 /*
- * Opens another PDF in place of the notebook shown (File > Open,
- * ws128-p002): the notebook is saved first (a stroke being drawn is kept),
- * then the new one starts as at Notes' start -- its journal recovered,
- * its edit data read, or another program's PDF written on.
+ * Opens another PDF in place of the notebook shown (File > Open and Open
+ * Recent): the notebook is saved first, then the new one starts
+ * as at Notes' start -- its journal recovered, its edit data read, or
+ * another program's PDF written on -- and joins the recent files.
  */
 static void
 app_open_file(
@@ -3379,6 +3473,34 @@ app_open_file(
 		return;
 	}
 
+	/* The one shown is kept and the new one takes its place. */
+	error = app_replace(app, path);
+	if (error != 0)
+		return;
+
+	/* Named among the recent files. */
+	(void)kl_recent_add(app->path, MAIN_APPLICATION);
+	app_recent_refresh(app);
+	if (app->status[0] == '\0')
+		app_status(app, "Opened");
+	printf("NOTES OPENED pages=%lu strokes=%lu path=%s\n", (unsigned long)app->document.page_count,
+	       (unsigned long)notes_document_stroke_total(&app->document), app->path);
+	fflush(stdout);
+}
+
+/*
+ * Puts the notebook of a path in place of the one shown: the one shown is
+ * kept first (a stroke being drawn ends, and changes are saved).  Returns 0
+ * once the new one is shown, or an errno value with the one shown as it was
+ * (the save failed) or with no notebook left (Notes then ends).
+ */
+static int
+app_replace(
+	struct notes_app *app,
+	const char *path)
+{
+	int error;
+
 	/* The notebook shown is kept: a stroke being drawn ends, and changes are saved. */
 	if (app->live != NULL)
 		app_end_contact(app, NULL);
@@ -3386,7 +3508,7 @@ app_open_file(
 	if (app->document.dirty) {
 		error = app_save(app, "open");
 		if (error != 0)
-			return;
+			return error;
 	}
 
 	/* The notebook shown goes, with the pictures drawn of it. */
@@ -3415,21 +3537,208 @@ app_open_file(
 		if (error != 0) {
 			fprintf(stderr, "notes: cannot start a notebook: %s\n", strerror(error));
 			app->quit = 1;
-			return;
+			return error;
 		}
 	}
 
-	/* The new notebook shown from its first page, named in the title, and among the recent files. */
+	/* The new notebook shown from its first page, named in the title. */
 	app_place_page(app);
 	app_set_title(app);
-	(void)kl_recent_add(app->path, MAIN_APPLICATION);
-	if (app->status[0] == '\0')
-		app_status(app, "Opened");
-	printf("NOTES OPENED pages=%lu strokes=%lu path=%s\n", (unsigned long)app->document.page_count,
-	       (unsigned long)notes_document_stroke_total(&app->document), app->path);
-	fflush(stdout);
 	app->toolbar_dirty = 1;
 	app->redraw = 1;
+
+	/* Succeeded: it is shown. */
+	return 0;
+}
+
+/*
+ * Starts an empty notebook in place of the one shown (File > New Note), at a
+ * name of its own, so that no other notebook's journal is recovered.
+ */
+static void
+app_new_note(
+	struct notes_app *app)
+{
+	char path[MAIN_PATH_MAX];
+	int same;
+	int error;
+
+	/* A name no file or journal has. */
+	error = app_new_path(path, sizeof(path), app->path);
+	if (error != 0) {
+		printf("NOTES NEW failed error=%d\n", error);
+		app_status(app, "Could not start a new note");
+		return;
+	}
+
+	/* The notebook shown is kept (a failed save leaves it shown) and the empty one takes its place. */
+	error = app_replace(app, path);
+	if (error != 0)
+		return;
+
+	/* The name is Notes' own while no file has it: left blank, nothing is kept. */
+	same = strcmp(path, app->path);
+	if (same == 0)
+		app->fresh = 1;
+
+	/* A blank notebook left behind is gone from the list; the new one joins it when it is saved. */
+	app_recent_refresh(app);
+	printf("NOTES NEW path=%s\n", app->path);
+	fflush(stdout);
+}
+
+/* Opens the notebook of an item of File > Open Recent. */
+static void
+app_open_recent(
+	struct notes_app *app,
+	unsigned index)
+{
+	char path[MAIN_PATH_MAX];
+
+	/* An item the menu no longer has. */
+	if (index >= app->recent_count)
+		return;
+
+	/* Its path, copied: the save on the way reads the list again. */
+	(void)snprintf(path, sizeof(path), "%s", app->recent[index]);
+	app_open_file(app, path);
+}
+
+/*
+ * Reads the notebooks Notes used from the recent list, newest first and at
+ * most NOTES_RECENT_MAX, notes which are still there, and shows them in
+ * File > Open Recent.
+ */
+static void
+app_recent_refresh(
+	struct notes_app *app)
+{
+	static struct kl_recent_item items[64];
+	const char *paths[NOTES_RECENT_MAX];
+	size_t count;
+	size_t index;
+	unsigned kept;
+	int differs;
+	int status;
+	int error;
+
+	/* The list's stamp, then the list (an unreadable one shows nothing). */
+	(void)kl_recent_stamp(&app->recent_stamp);
+	count = 0;
+	error = kl_recent_list(items, sizeof(items) / sizeof(items[0]), &count);
+	if (error != 0) {
+		printf("NOTES RECENT list failed error=%d\n", error);
+		count = 0;
+	}
+
+	/* Notes' own notebooks, newest first. */
+	kept = 0U;
+	for (index = 0; index < count && kept < NOTES_RECENT_MAX; index++) {
+		differs = strcmp(items[index].application, MAIN_APPLICATION);
+		if (differs != 0)
+			continue;
+		(void)snprintf(app->recent[kept], sizeof(app->recent[kept]), "%s", items[index].path);
+		status = access(items[index].path, R_OK);
+		app->recent_present[kept] = 0;
+		if (status == 0)
+			app->recent_present[kept] = 1;
+		paths[kept] = app->recent[kept];
+		kept++;
+	}
+
+	/* How many Notes keeps, shown in the menu. */
+	app->recent_count = kept;
+	notes_menu_recent(&app->window, paths, app->recent_present, kept);
+}
+
+/* Reads File > Open Recent again when another program changed the recent list since it was read. */
+static void
+app_recent_follow(
+	struct notes_app *app)
+{
+	uint64_t stamp;
+	int error;
+
+	/* The list's stamp now; one that cannot be read changes nothing. */
+	error = kl_recent_stamp(&stamp);
+	if (error != 0)
+		return;
+
+	/* The same list: the menu is current. */
+	if (stamp == app->recent_stamp)
+		return;
+
+	/* Read again. */
+	app_recent_refresh(app);
+}
+
+/* Tells whether the page shown can be deleted: one Notes made, not the only one. */
+static int
+app_page_deletable(
+	const struct notes_app *app)
+{
+	/* The last page stays, and so does the PDF's own page. */
+	if (app->document.page_count < 2U)
+		return 0;
+	if (app->document.pages[app->page]->origin != NOTES_ORIGIN_NEW)
+		return 0;
+
+	/* It can go. */
+	return 1;
+}
+
+/* Deletes the page shown (Page > Delete Page); Undo brings it back. */
+static void
+app_delete_page(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	int deletable;
+	int error;
+
+	/* A stroke or an eraser drag under way ends first, on the page it is on. */
+	if (app->live != NULL || app->contact == MAIN_CONTACT_ERASE)
+		app_end_contact(app, NULL);
+	app_deselect(app);
+
+	/* A page the menu greys. */
+	deletable = app_page_deletable(app);
+	if (!deletable)
+		return;
+
+	/* Taken out of the notebook; the history holds it. */
+	page = app->document.pages[app->page];
+	error = notes_document_delete_page(&app->document, app->page);
+	if (error != 0) {
+		printf("NOTES PAGE delete failed error=%d\n", error);
+		app_status(app, "Could not delete the page");
+		return;
+	}
+
+	/* The page after it, or the one before when it was the last. */
+	app_forget_page(app, page);
+	if (app->page >= app->document.page_count)
+		app->page = app->document.page_count - 1U;
+	printf("NOTES PAGE current=%lu count=%lu deleted\n", (unsigned long)app->page, (unsigned long)app->document.page_count);
+	app_changed(app);
+	app_status(app, "Page deleted. Undo brings it back");
+}
+
+/* Drops the pictures kept of a page that left the notebook. */
+static void
+app_forget_page(
+	struct notes_app *app,
+	const struct notes_page *page)
+{
+	/* The background, its drawing, the strokes' picture and the fingers' place. */
+	if (app->background_page == page)
+		app->background_page = NULL;
+	if (app->background_list_page == page)
+		app->background_list_page = NULL;
+	if (app->picture_page == page)
+		app->picture_page = NULL;
+	if (app->touch_page == page)
+		app->touch_page = NULL;
 }
 
 /*
@@ -3525,6 +3834,7 @@ app_save_clean(
 
 	/* The copy is among the recent files, and File > Open Clean Copy opens it (ws177-p011). */
 	(void)kl_recent_add(path, MAIN_APPLICATION);
+	app_recent_refresh(app);
 	(void)snprintf(app->clean_path, sizeof(app->clean_path), "%s", path);
 
 	/* The first clean copy ever tells, once, that the notebook itself still keeps what was removed (design.md D1). */

@@ -40,6 +40,7 @@ void cg_remove(struct ol_worker *worker, const struct ol_change *change, const s
 void cg_others(struct ol_worker *worker, const struct cs_there *there, int *others, struct ol_outcome *outcome);
 int cg_as_told(const struct ce_item *item, struct mj_value *patch);
 void cg_answer(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, unsigned answer, struct ol_settle *settle, struct ol_outcome *outcome);
+void cg_cancelled(struct ol_worker *worker, const char *key, const char *from, struct mj_value *names, struct ol_outcome *outcome);
 
 /* What the writing parts share (graph-write.c). */
 const char *cg_base(struct ol_worker *worker);		/* the service's address; NULL: none */
@@ -48,6 +49,7 @@ void cg_read(struct ol_worker *worker, const char *url, unsigned most, struct mj
 void cg_end(struct ol_outcome *outcome, unsigned kind, const char *word);
 int cg_key_parts(const char *key, char *stream, char *id, size_t room);	/* of "i/<stream>/<id>"; EINVAL */
 void cg_moment(int64_t instant, char *out, size_t room);		/* "YYYY-MM-DDTHH:MM:SSZ" */
+void cg_series(struct ol_worker *worker, const char *key, struct ce_item **series, struct ol_outcome *outcome);	/* the table's record, else the service's; OL_DONE with none: the service has no series */
 
 /* One turn of a series (graph-turn.c). */
 #define CG_TURN_FOUND	0U

@@ -72,8 +72,8 @@ def item(title, rest):
 out = sys.argv[1]
 named = b"/Dests << /named [4 0 R /XYZ 0 100 0] >>"
 
-# Three chapters of two sections.
-write(out + "/tree.pdf", document(b"/Outlines 10 0 R " + named, {
+# Three chapters of two sections, the outline asked to be shown.
+write(out + "/tree.pdf", document(b"/Outlines 10 0 R /PageMode /UseOutlines " + named, {
     10: b"<< /Type /Outlines /First 11 0 R /Last 13 0 R /Count 9 >>",
     11: item(b"(Chapter 1)", b"/Dest [3 0 R /XYZ 0 792 0] /A << /S /URI /URI (http://x/) >> /First 14 0 R /Next 12 0 R"),
     12: item(b"<FEFF7B2C00327AE0>", b"/Dest /named /Count -2 /First 16 0 R /Next 13 0 R"),
@@ -107,6 +107,12 @@ write(out + "/loops.pdf", document(b"/Outlines 10 0 R", {
     14: item(b"(D)", b"/Next 13 0 R /First 11 0 R"),
 }))
 
+# A page mode behind a reference, the thumbnails, another name and not a name.
+write(out + "/mode-reference.pdf", document(b"/PageMode 20 0 R", {20: b"/UseOutlines"}))
+write(out + "/mode-thumbs.pdf", document(b"/PageMode /UseThumbs", {}))
+write(out + "/mode-other.pdf", document(b"/PageMode /FullScreen", {}))
+write(out + "/mode-broken.pdf", document(b"/PageMode (UseOutlines)", {}))
+
 # A hundred rows each the child of the one before, and twenty thousand siblings.
 deep = {10: b"<< /Type /Outlines /First 11 0 R >>"}
 for index in range(100):
@@ -129,6 +135,7 @@ rows 9
 0 0 2 -1.0 []
 1 0 - -1.0 []
 1 0 1 -1.0 [café]
+mode 1
 null EINVAL
 EXPECT
 
@@ -140,17 +147,22 @@ rows 4
 0 0 - -1.0 [x�y�z•]
 0 0 - -1.0 [�A]
 0 0 - -1.0 [$long]
+mode 0
 null EINVAL
 EXPECT
 
-printf 'rows 0\nnull EINVAL\n' > "$out/none.expect"
-printf 'rows 0\nnull EINVAL\n' > "$out/nofirst.expect"
-printf 'rows 4\n0 0 - -1.0 [A]\n0 0 - -1.0 [B]\n0 0 - -1.0 [C]\n0 0 - -1.0 [D]\nnull EINVAL\n' > "$out/loops.expect"
-printf 'rows 32\ndeepest 31\nnull EINVAL\n' > "$out/deep.expect"
-printf 'rows 10000\ndeepest 0\nnull EINVAL\n' > "$out/many.expect"
+printf 'rows 0\nmode 0\nnull EINVAL\n' > "$out/none.expect"
+printf 'rows 0\nmode 0\nnull EINVAL\n' > "$out/nofirst.expect"
+printf 'rows 4\n0 0 - -1.0 [A]\n0 0 - -1.0 [B]\n0 0 - -1.0 [C]\n0 0 - -1.0 [D]\nmode 0\nnull EINVAL\n' > "$out/loops.expect"
+printf 'rows 32\ndeepest 31\nmode 0\nnull EINVAL\n' > "$out/deep.expect"
+printf 'rows 10000\ndeepest 0\nmode 0\nnull EINVAL\n' > "$out/many.expect"
+printf 'rows 0\nmode 1\nnull EINVAL\n' > "$out/mode-reference.expect"
+printf 'rows 0\nmode 2\nnull EINVAL\n' > "$out/mode-thumbs.expect"
+printf 'rows 0\nmode 0\nnull EINVAL\n' > "$out/mode-other.expect"
+printf 'rows 0\nmode 0\nnull EINVAL\n' > "$out/mode-broken.expect"
 
 status=0
-for case in tree titles none nofirst loops deep many; do
+for case in tree titles none nofirst loops deep many mode-reference mode-thumbs mode-other mode-broken; do
 	arguments=""
 	if [ "$case" = deep ] || [ "$case" = many ]; then
 		arguments="count"

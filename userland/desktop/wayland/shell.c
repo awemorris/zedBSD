@@ -9242,8 +9242,9 @@ wiseview_pill(
 
 /*
  * Draws one window in Wiseview: its shadow, its image with rounded corners
- * (sampled linearly, as it is smaller), a blue glow for the window that was
- * on top or the one under the pointer, its floating title bar fading as it
+ * (sampled linearly, as it is smaller), a glow and an edge of the accent for
+ * the chosen window (the one that was on top, or the keyboard's) and fainter
+ * ones for the one under the pointer, its floating title bar fading as it
  * goes, and its label and (under the pointer) close button fading in.
  */
 static void
@@ -9289,7 +9290,7 @@ draw_tile(
 	if (square)
 		radius = 0.0f;
 
-	/* The shadow, or a glow of the accent for the window that was on top or is under the pointer. */
+	/* The shadow, or a glow of the accent for the chosen window, fainter for one only under the pointer. */
 	glass_shape_init(&shape, (float)tile->x, (float)tile->y + 6.0f, (float)tile->width, (float)tile->height);
 	shape.quad[0] -= 48.0f;
 	shape.quad[1] -= 48.0f;
@@ -9306,7 +9307,9 @@ draw_tile(
 		memcpy(shape.color, glow, sizeof(shape.color));
 		shape.light = 1U;
 		shape.opacity = progress;
-		if (over)
+		if (!current)
+			shape.color[3] = 0.25f;
+		else if (over)
 			shape.color[3] = 0.70f;
 	}
 
@@ -9358,7 +9361,7 @@ draw_tile(
 		shape.opaque = 1.0f;
 	glass_shape_draw(server, command, &shape);
 
-	/* A blue edge on the window that was on top, or under the pointer. */
+	/* An edge of the accent on the chosen window, and a thin faint one on a window only under the pointer. */
 	if (current || over) {
 		glass_shape_init(&shape, (float)(tile->x - 3), (float)(tile->y - 3), (float)(tile->width + 6), (float)(tile->height + 6));
 		shape.quad[0] -= 1.0f;
@@ -9371,6 +9374,10 @@ draw_tile(
 		memcpy(shape.color, glow, sizeof(shape.color));
 		shape.light = 1U;
 		shape.color[3] = 0.9f;
+		if (!current) {
+			shape.soft = 1.0f;
+			shape.color[3] = 0.55f;
+		}
 		shape.opacity = progress;
 		glass_shape_draw(server, command, &shape);
 	}

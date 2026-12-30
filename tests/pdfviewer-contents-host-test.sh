@@ -24,7 +24,7 @@ def add(number, body):
     out.extend(("%d 0 obj\n" % number).encode() + body + b"\nendobj\n")
 
 
-add(1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>")
+add(1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R /PageMode /UseOutlines >>")
 add(2, b"<< /Type /Pages /Count 1 /Kids [ 3 0 R ] >>")
 add(3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>")
 add(4, b"<< /Type /Outlines /First 5 0 R /Last 8 0 R /Count 3 >>")

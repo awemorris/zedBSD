@@ -352,6 +352,52 @@ test_document(
 	pv_document_close(&app.document);
 }
 
+/*
+ * What a document that asks for its outline does to the sidebar when it is
+ * opened and closed: a closed sidebar is opened and closed again, one the
+ * user opened stays, and a document with no outline rows changes nothing.
+ */
+static void
+test_start(
+	const char *path)
+{
+	struct pdf_document_outline *kept;
+	struct pv_app app;
+	int error;
+
+	/* The sidebar closed: the document opens it, and the next one closes it. */
+	memset(&app, 0, sizeof(app));
+	error = pv_document_open(&app.document, path, NULL);
+	CHECK(error == 0, "open %d", error);
+	if (error != 0)
+		return;
+	app.has_document = 1;
+	pv_contents_start(&app);
+	CHECK(app.thumbnails == 1 && app.contents == 1 && app.sidebar_asked == 1,
+	      "asked: %d %d %d", app.thumbnails, app.contents, app.sidebar_asked);
+	pv_contents_end(&app);
+	CHECK(app.thumbnails == 0 && app.sidebar_asked == 0, "ended: %d %d", app.thumbnails, app.sidebar_asked);
+
+	/* The sidebar the user opened stays. */
+	app.contents = 0;
+	app.thumbnails = 1;
+	pv_contents_start(&app);
+	CHECK(app.contents == 1 && app.sidebar_asked == 0, "own: %d %d", app.contents, app.sidebar_asked);
+	pv_contents_end(&app);
+	CHECK(app.thumbnails == 1, "own ended: %d", app.thumbnails);
+
+	/* No outline rows: nothing happens. */
+	app.thumbnails = 0;
+	app.contents = 0;
+	kept = app.document.outline;
+	app.document.outline = NULL;
+	pv_contents_start(&app);
+	CHECK(app.thumbnails == 0 && app.contents == 0 && app.sidebar_asked == 0,
+	      "no outline: %d %d %d", app.thumbnails, app.contents, app.sidebar_asked);
+	app.document.outline = kept;
+	pv_document_close(&app.document);
+}
+
 int
 main(
 	int argc,
@@ -365,6 +411,7 @@ main(
 	test_scroll();
 	test_choose();
 	test_document(argv[1]);
+	test_start(argv[1]);
 	printf("%u checks, %d failed\n", checks, failures);
 	return failures == 0 ? 0 : 1;
 }

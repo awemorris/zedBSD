@@ -244,7 +244,9 @@ glass bar across its width. The rule is in one place (`glass_ground_dark` in
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
 draws over the glass is a faint white, never a black. The white edge the
 compositor draws round glass is about a third as strong on dark glass as on
-light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line. The
+solid look, whose light glass has no edge, draws that edge over its dark grounds
+as a line (`glass_solid_rim`).
 In the dark appearance the edge of a window's panels, and of a body without
 panels, is drawn over the application's image (`kwl_panels_rims` in
 `userland/desktop/wayland/panels.c`): an application may fill a panel with its
@@ -1305,6 +1307,21 @@ Text emphasis marks (`layout/emphasis.c`) are given room by the same rule: a
 mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
+
+## libbrowser: MathML
+
+A MathML formula is laid out by `userland/desktop/libbrowser/layout/math.c`
+(MathML Core). `display: math` is not a display of its own: it is `block` or
+`inline-block` with a flag (`CSS_DISPLAY_MATH`), so code that does not know
+MathML treats the box as a block. `math.c` places the children of rows,
+fractions, scripts, roots, spaces and matrix cells (`mtd`) by their
+baselines; a token element of one line is as tall as its text's ink. The
+font's MATH table is not read: the thickness of fraction bars and root lines
+is the font's underline thickness, the axis half the x-height, and the gaps
+are multiples of these, as the comment at the top of `math.c` says. The
+display list paints the bar or line in the text color after the box's own
+background and border (`list_math` in `paint/list.c`), at least one pixel
+thick, and the root's sign as a polygon filled by runs of pixels.
 
 ## libbrowser: a picture, a sound or a video opened by itself
 

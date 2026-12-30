@@ -217,3 +217,29 @@ const char css_user_agent_any_sheet[] =
 	" margin: 0 !important; box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important;"
 	" max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important; object-fit: contain; }\n"
 	":not(:root):fullscreen::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; background-color: black; }\n";
+
+/*
+ * The rules of the user agent for the MathML elements alone (MathML Core):
+ * every one of them is laid out as math at a font size that follows its
+ * math-depth, the parts of fractions and scripts are smaller and compact,
+ * what annotates a formula is not shown, and the table of a matrix is a table.
+ */
+const char css_user_agent_math_sheet[] =
+	"* { font-size: math; display: block math; writing-mode: horizontal-tb !important; }\n"
+	"math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;"
+	" font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-style: compact; math-depth: 0; }\n"
+	"math[display=block i] { display: block math; math-style: normal; }\n"
+	"math[display=inline i] { display: inline math; math-style: compact; }\n"
+	"[displaystyle=false i] { math-style: compact; }\n"
+	"[displaystyle=true i] { math-style: normal; }\n"
+	"semantics > :not(:first-child), maction > :not(:first-child) { display: none; }\n"
+	"mfrac { padding-inline: 1px; }\n"
+	"mfrac > * { math-depth: auto-add; math-style: compact; }\n"
+	"msub > :not(:first-child), msup > :not(:first-child), msubsup > :not(:first-child), mmultiscripts > :not(:first-child),"
+	" munder > :not(:first-child), mover > :not(:first-child), munderover > :not(:first-child) { math-depth: add(1); math-style: compact; }\n"
+	"mroot > :not(:first-child) { math-depth: add(2); math-style: compact; }\n"
+	"merror { border: 1px solid red; background-color: lightyellow; }\n"
+	"mphantom { visibility: hidden; }\n"
+	"mtable { display: table; math-style: compact; }\n"
+	"mtr { display: table-row; }\n"
+	"mtd { display: table-cell; text-align: -webkit-center; padding: 0.5ex 0.4em; }\n";

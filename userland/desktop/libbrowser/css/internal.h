@@ -193,6 +193,16 @@ enum css_calc_operation {
 };
 
 /* The kinds of declared value. */
+/*
+ * The forms math-depth takes as a keyword value: auto-add, and add() of the
+ * integer in the value's number.  A bare integer is a number value.
+ */
+#define CSS_MATH_DEPTH_AUTO_ADD 1
+#define CSS_MATH_DEPTH_ADD 2
+
+/* The largest math-depth kept (the smallest is its negation): the depth only scales the font size. */
+#define CSS_MATH_DEPTH_LIMIT 32767
+
 enum css_value_kind {
 	CSS_VALUE_KEYWORD,
 	CSS_VALUE_LENGTH,
@@ -250,6 +260,8 @@ enum css_declared_unit {
 	CSS_DUNIT_VW,
 	CSS_DUNIT_VH,
 	CSS_DUNIT_FONT_KEYWORD,
+	/* font-size: math, the parent's size scaled by the change of math-depth. */
+	CSS_DUNIT_FONT_MATH,
 	CSS_DUNIT_VMIN,
 	CSS_DUNIT_VMAX,
 	CSS_DUNIT_CALC,
@@ -533,6 +545,8 @@ enum css_property {
 	CSS_PROP_RUBY_POSITION,
 	CSS_PROP_RUBY_ALIGN,
 	CSS_PROP_RUBY_OVERHANG,
+	CSS_PROP_MATH_STYLE,
+	CSS_PROP_MATH_DEPTH,
 	CSS_PROP_TEXT_EMPHASIS_STYLE,
 	CSS_PROP_TEXT_EMPHASIS_COLOR,
 	CSS_PROP_TEXT_EMPHASIS_POSITION,
@@ -695,6 +709,7 @@ enum css_property {
 	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
 	CSS_PROP_FONT_PALETTE,
 	CSS_PROP_FIELD_SIZING,
+	CSS_PROP_TEXT_ALIGN_LAST,
 	CSS_PROP_COUNT
 };
 
@@ -1699,6 +1714,7 @@ struct css_query {
 /* The user agent's style sheet (ua.c). */
 extern const char css_user_agent_sheet[];
 extern const char css_user_agent_any_sheet[];
+extern const char css_user_agent_math_sheet[];
 extern const char css_user_agent_quirks_sheet[];
 
 /* The tokenizer (tokenizer.c). */

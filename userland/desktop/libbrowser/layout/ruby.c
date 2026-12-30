@@ -57,6 +57,7 @@ layout_ruby_text_style(
 	style->overflow_y = CSS_OVERFLOW_VISIBLE;
 	style->vertical_align = CSS_VALIGN_BASELINE;
 	style->text_align = CSS_TEXT_ALIGN_START;
+	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 
 	/* It is not contained, skipped, set in columns or indented (contain's 8 is paint containment, which stays). */
 	style->contain &= 8U;
