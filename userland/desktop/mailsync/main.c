@@ -21,6 +21,7 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
 #include "userland/desktop/mailsync/fetch.h"
+#include "userland/desktop/mailsync/keep.h"
 #include "userland/desktop/mediastorage/json.h"
 
 #include <keiland/keiland_online_account.h>
@@ -92,6 +93,9 @@ main(
 	kind.begin = mail_begin;
 	kind.round = mail_round;
 	kind.end = mail_end;
+	kind.unsent = mail_unsent;
+	kind.keep = mail_keep;
+	kind.forget = mail_forget;
 	kind.front_ms = MAIN_FRONT_MS;
 	kind.back_ms = MAIN_BACK_MS;
 	kind.battery_ms = MAIN_BATTERY_MS;

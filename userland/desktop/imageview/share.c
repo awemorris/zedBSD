@@ -34,6 +34,7 @@
 #define SHARE_COPY_CHUNK	65536U
 
 static int share_ways(const char *path, const char *format, struct fm_opener *openers);
+static int share_absolute(const char *path, char *absolute, size_t size);
 static int share_trash_place(const char *path, const struct stat *status, char *trashed, size_t size);
 static int share_copy(const char *source, const char *target, mode_t mode);
 static int share_copy_bytes(int in, int out);
@@ -66,6 +67,7 @@ iv_share_trash(
 	size_t size)
 {
 	struct stat status;
+	char absolute[FM_OPS_PATH_MAX];
 	int error;
 
 	/* Only a file that is there. */
@@ -73,8 +75,13 @@ iv_share_trash(
 	if (error != 0)
 		return errno;
 
+	/* The record of where it was means nothing without the whole path. */
+	error = share_absolute(path, absolute, sizeof(absolute));
+	if (error != 0)
+		return error;
+
 	/* The file into its trash. */
-	error = share_trash_place(path, &status, trashed, size);
+	error = share_trash_place(absolute, &status, trashed, size);
 	if (error != 0)
 		return error;
 
@@ -205,6 +212,54 @@ share_ways(
 
 	/* Reports how many ways are kept. */
 	return kept;
+}
+
+/*
+ * Writes the whole path of a file: its folder resolved, and its own name
+ * as given, so that a link is named itself and not what it leads to.
+ *
+ * Returns 0, or an errno value.
+ */
+static int
+share_absolute(
+	const char *path,
+	char *absolute,
+	size_t size)
+{
+	char folder[FM_OPS_PATH_MAX];
+	const char *base;
+	char *resolved;
+	int written;
+
+	/* The folder as given; a bare name is in the working folder. */
+	base = share_base(path);
+	if (base == path) {
+		written = snprintf(folder, sizeof(folder), ".");
+	} else {
+		written = snprintf(folder, sizeof(folder), "%.*s", (int)(base - path), path);
+	}
+
+	/* A folder too long for a path is refused, not cut. */
+	if (written < 0 || (size_t)written >= sizeof(folder))
+		return ENAMETOOLONG;
+
+	/* The folder from the root; the root itself needs no slash after it. */
+	resolved = realpath(folder, NULL);
+	if (resolved == NULL)
+		return errno;
+	if (strcmp(resolved, "/") == 0) {
+		written = snprintf(absolute, size, "/%s", base);
+	} else {
+		written = snprintf(absolute, size, "%s/%s", resolved, base);
+	}
+	free(resolved);
+
+	/* A whole path too long is refused as well. */
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+
+	/* Succeeded: the whole path is written. */
+	return 0;
 }
 
 /*
