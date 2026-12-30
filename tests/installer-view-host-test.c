@@ -88,6 +88,7 @@ static void test_damaged_whole(void);
 static void test_windows_disk(void);
 static void test_free(void);
 static void test_free_then_damaged(int empty_disk);
+static void test_busy(void);
 
 /*
  * Runs the pictures in each language and size.
@@ -137,6 +138,7 @@ main(
 			test_free();
 			test_free_then_damaged(0);
 			test_free_then_damaged(1);
+			test_busy();
 		}
 		kl_tr_close();
 	}
@@ -275,6 +277,30 @@ test_free_then_damaged(
 	test_expect(reason != NULL, "the table turned damaged: Install is not offered");
 	if (reason != NULL)
 		printf("installer-view-host-test: %s %s: reason: %s\n", test_language, name, reason);
+}
+
+/* S10 of a disk that another program has open: the words are the catalog's. */
+static void
+test_busy(void)
+{
+	static const char *const busy = "another program is using the disk";
+	int same;
+
+	test_start();
+	test_probe_disk("gpt", 5, 1);
+	test_choose_disk();
+	(void)snprintf(test_app.fail_step, sizeof(test_app.fail_step), "table");
+	(void)snprintf(test_app.fail_text, sizeof(test_app.fail_text), "%s", busy);
+	test_app.fail_errno = EBUSY;
+	inst_show(&test_app, INST_S10);
+	test_frame();
+	test_report("s10-busy");
+	test_expect_words("s10-busy", busy);
+	same = strcmp(test_language, "en");
+	if (same != 0) {
+		same = strcmp(kl_tr(busy), busy);
+		test_expect(same != 0, "s10-busy: the words are translated");
+	}
 }
 
 /* The window and the installer as the program sets them up, then the first screens' data. */
@@ -516,8 +542,8 @@ test_report(
 		       control->rect.y + control->rect.height, test_height);
 	printf("\n");
 
-	/* Rows cut at the usual size are a failure; at the small size they are only reported. */
-	if (test_width >= TEST_WIDTH && test_cut != 0) {
+	/* Rows cut at the usual size are a failure, and on S3 at any size; elsewhere at the small size they are only reported. */
+	if (test_cut != 0 && (test_width >= TEST_WIDTH || strncmp(name, "s3-", 3U) == 0)) {
 		printf("installer-view-host-test: FAIL %s: a row's title or detail is cut\n", file);
 		test_failures++;
 	}

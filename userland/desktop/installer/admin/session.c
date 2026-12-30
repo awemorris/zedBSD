@@ -105,6 +105,9 @@
 /* The failure said when diskpart changed the table and then failed. */
 #define SESSION_PARTLY_TEXT	"the partition table may have been partly written"
 
+/* The failure said when the disk or a partition of it is open somewhere else. */
+#define SESSION_BUSY_TEXT	"another program is using the disk"
+
 /* The environment sysinst runs with: only a search path. */
 #define SESSION_SYSINST_PATH	"PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -184,11 +187,13 @@ static int session_kernel_matches(const struct probe_scan *scan, const struct pr
 static int session_clear_ends(const struct kern_block_info *info);
 static int session_clear_partition(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
+static int session_disk_busy(const struct plan_disk *disk);
 static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int *reload_failed, int *partly);
 static int session_root_capacity(uint32_t sector_bytes, uint64_t bytes, uint64_t *inodes);
 static int session_open_directory(int base, const char *path, int create, int *fd);
 static int session_write_new(int directory, const char *leaf, const uint8_t *data, size_t length, mode_t mode);
 static int session_copy_boot(const struct payload *payload, const struct index_boot *boot, int directory, const char *leaf);
+static void session_install_note_busy(struct session_installation *installation, int error);
 static int session_install_check(struct session_installation *installation);
 static int session_install_whole_layout(struct session_installation *installation);
 static int session_install_free_layout(struct session_installation *installation, struct session_disk *found);
@@ -250,6 +255,7 @@ session_install(
 		step = "claim";
 		session_step(session, 2, step);
 		error = session_install_claim(installation);
+		session_install_note_busy(installation, error);
 	}
 
 	/* Runs the claim step once the check has passed. */
@@ -264,6 +270,7 @@ session_install(
 		step = "format";
 		session_step(session, 4, step);
 		error = session_install_format(installation);
+		session_install_note_busy(installation, error);
 	}
 
 	/* Runs the format step once the table is written. */
@@ -1212,14 +1219,56 @@ session_format(
 }
 
 /*
+ * Asks whether another program has the disk or a partition of it open: the
+ * kernel then refuses to reserve the disk.  Nothing is written, and the
+ * reservation ends with the close.  Reports 1 only for that refusal.
+ */
+static int
+session_disk_busy(
+	const struct plan_disk *disk)
+{
+	struct kern_block_info opened;
+	char path[SESSION_PATH_MAX];
+	int requested;
+	int busy;
+	int fd;
+
+	/* The disk, opened as diskpart opens it. */
+	busy = 0;
+	snprintf(path, sizeof(path), "/dev/%s", disk->name);
+	fd = open(path, O_RDWR | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno == EBUSY)
+			busy = 1;
+		return busy;
+	}
+
+	/* Reserved for a moment, if it is the request's disk. */
+	memset(&opened, 0, sizeof(opened));
+	opened.version = KERN_BLOCK_VERSION;
+	opened.struct_size = sizeof(opened);
+	requested = ioctl(fd, BLKGETINFO, &opened);
+	if (requested == 0 && opened.device == disk->registration) {
+		requested = ioctl(fd, BLKRESERVE, &opened);
+		if (requested != 0 && errno == EBUSY)
+			busy = 1;
+	}
+
+	/* Released, and what the kernel answered. */
+	close(fd);
+	return busy;
+}
+
+/*
  * Runs diskpart on a disk: "init" or "batch" and their operations, given
  * the phrase made from the disk as the kernel describes it now (ERASE for
  * init, WRITE for a batch).  Returns 0 with reload_failed set when the
- * table was written but the kernel could not use it (exit 3), EIO when
- * diskpart failed, or another errno value.  The disk and its table have to
- * be the ones the request quotes at every try (ESTALE before diskpart has
- * run).  partly is set, with EIO, when the table changed after diskpart had
- * been run and it did not succeed.
+ * table was written but the kernel could not use it (exit 3), EBUSY when
+ * diskpart wrote nothing and another program has the disk, EIO when
+ * diskpart failed otherwise, or another errno value.  The disk and its table
+ * have to be the ones the request quotes at every try (ESTALE before
+ * diskpart has run).  partly is set, with EIO, when the table changed after
+ * diskpart had been run and it did not succeed.
  */
 static int
 session_diskpart(
@@ -1242,6 +1291,7 @@ session_diskpart(
 	int changed;
 	int differs;
 	int status;
+	int busy;
 	int error;
 
 	/* The command line: diskpart, the verb, the disk, the operations. */
@@ -1330,6 +1380,15 @@ session_diskpart(
 
 		/* A run that wrote nothing is tried again a second later. */
 		error = layout_diskpart_failed(error, changed, SESSION_TRIES - tries - 1U, partly);
+
+		/* The last run wrote nothing: a disk in use is not one that failed. */
+		if (error == EIO && !*partly) {
+			busy = session_disk_busy(disk);
+			if (busy)
+				return EBUSY;
+		}
+
+		/* Reports any other end of the tries. */
 		if (error != 0)
 			return error;
 		(void)nanosleep(&pause, NULL);
@@ -1600,6 +1659,20 @@ session_copy_boot(
 
 	/* Succeeded: the file is in place. */
 	return 0;
+}
+
+/* Gives a step refused with EBUSY the words that say another program has the disk. */
+static void
+session_install_note_busy(
+	struct session_installation *installation,
+	int error)
+{
+	/* Another failure keeps its own words. */
+	if (error != EBUSY)
+		return;
+
+	/* What the installer shows. */
+	(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_BUSY_TEXT);
 }
 
 /*
@@ -1926,6 +1999,7 @@ session_install_table(
 
 	/* The write. */
 	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly);
+	session_install_note_busy(installation, error);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
@@ -2024,6 +2098,7 @@ session_install_free_table(
 
 	/* The write. */
 	error = session_diskpart(&installation->request->disk, operation, words, &reload_failed, &partly);
+	session_install_note_busy(installation, error);
 	if (partly)
 		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
