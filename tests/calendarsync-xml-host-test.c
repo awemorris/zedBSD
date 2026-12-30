@@ -14,6 +14,7 @@
 #include "userland/desktop/calendarsync/xml.h"
 
 #include <errno.h>
+#include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -185,6 +186,17 @@ static void test_multistatus(void);
 static void expect(const char *document, const char *const *wanted, size_t count, const char *token, const char *data);
 static void summarize(const struct cs_xml *xml, size_t response, char *line, size_t room);
 static void test_names(void);
+static void test_texts(void);
+static void round_trip(const char *text);
+static void test_refused(void);
+static void refused(const char *document, size_t length, int wanted, int line);
+static void test_limits(void);
+static void limit(char *document, size_t length, int wanted, int line);
+static char *nested(size_t depth, size_t *length);
+static char *flat(size_t count, size_t *length);
+static char *crowded(size_t count, size_t *length);
+static void test_damaged(void);
+static void damaged(const char *text, size_t length);
 
 /*
  * Runs the tests and tells the result.
@@ -200,6 +212,16 @@ main(void)
 
 	/* X3: name spaces and attributes. */
 	test_names();
+
+	/* X4: texts, and texts written back. */
+	test_texts();
+
+	/* X5: what is refused. */
+	test_refused();
+
+	/* X6: the limits and damaged documents. */
+	test_limits();
+	test_damaged();
 
 	/* The last line tells the result. */
 	if (failures != 0) {
@@ -495,4 +517,442 @@ test_names(void)
 	xml = NULL;
 	error = cs_xml_read("<p:a/>", 6, &xml);
 	check(error == EINVAL && xml == NULL, "an unknown prefix", __LINE__);
+}
+
+/* A text written into an element and an attribute reads back the same. */
+static void
+round_trip(
+	const char *text)
+{
+	struct cs_xml *xml;
+	char *escaped;
+	char *document;
+	size_t room;
+	size_t root;
+	int error;
+
+	/* Writes it twice into one element. */
+	escaped = NULL;
+	error = cs_xml_escape(text, &escaped);
+	check(error == 0 && escaped != NULL, "a text is escaped", __LINE__);
+	if (escaped == NULL)
+		return;
+	room = strlen(escaped) * 2 + 32;
+	document = malloc(room);
+	snprintf(document, room, "<a v=\"%s\">%s</a>", escaped, escaped);
+
+	/* Both read back as they were. */
+	xml = read_text(document);
+	if (xml != NULL) {
+		root = child(xml, 0, "", "a");
+		check(strcmp(cs_xml_text(xml, root), text) == 0, "the text reads back", __LINE__);
+		check(cs_xml_attribute(xml, root, "v") != NULL && strcmp(cs_xml_attribute(xml, root, "v"), text) == 0, "the attribute reads back", __LINE__);
+		cs_xml_free(xml);
+	}
+	free(document);
+	free(escaped);
+}
+
+/* X4: CDATA, references, line ends, text around children and escaping. */
+static void
+test_texts(void)
+{
+	struct cs_xml *xml;
+	char *escaped;
+	size_t root;
+	size_t node;
+	int error;
+
+	/* References of every kind, CDATA marks inside CDATA and line ends. */
+	xml = read_text("<a>&lt;&gt;&amp;&quot;&apos;&#65;&#x42;&#x3042;&#128512;<![CDATA[<&>]] ]]>\r\nx\ry\nz&#13;</a>");
+	if (xml != NULL) {
+		root = child(xml, 0, "", "a");
+		check(strcmp(cs_xml_text(xml, root), "<>&\"'AB\xe3\x81\x82\xf0\x9f\x98\x80<&>]] \nx\ny\nz\r") == 0, "references and line ends", __LINE__);
+		cs_xml_free(xml);
+	}
+
+	/* Text around children is joined; only white space between children is dropped. */
+	xml = read_text("<a>one<b>inner</b>two<c/>three</a>");
+	if (xml != NULL) {
+		root = child(xml, 0, "", "a");
+		check(strcmp(cs_xml_text(xml, root), "onetwothree") == 0, "the pieces are joined", __LINE__);
+		node = child(xml, root, "", "b");
+		check(strcmp(cs_xml_text(xml, node), "inner") == 0, "the child's text", __LINE__);
+		cs_xml_free(xml);
+	}
+	xml = read_text("<a>\n  <b>  </b>\n  <c/>\n</a>");
+	if (xml != NULL) {
+		root = child(xml, 0, "", "a");
+		check(cs_xml_text(xml, root)[0] == '\0', "layout is not text", __LINE__);
+		node = child(xml, root, "", "b");
+		check(strcmp(cs_xml_text(xml, node), "  ") == 0, "white space of a leaf is text", __LINE__);
+		cs_xml_free(xml);
+	}
+
+	/* A byte order mark, comments around the root and in text, and no declaration. */
+	xml = read_text("\xef\xbb\xbf<?xml version='1.0' encoding='utf-8' standalone='yes'?> <!-- c --> <a>x<!-- - <y> & -->z</a> <!--end-->\n");
+	if (xml != NULL) {
+		root = child(xml, 0, "", "a");
+		check(strcmp(cs_xml_text(xml, root), "xz") == 0, "a comment is skipped", __LINE__);
+		cs_xml_free(xml);
+	}
+
+	/* Round trips. */
+	round_trip("plain");
+	round_trip("");
+	round_trip("<a href=\"x\">&amp;'</a>");
+	round_trip("tab\tline\nreturn\r\ncrlf  ]]> \xe3\x81\x82 \xf0\x9f\x98\x80");
+
+	/* Control bytes and bytes that are no UTF-8 cannot be written. */
+	escaped = NULL;
+	error = cs_xml_escape("a\x01""b", &escaped);
+	check(error == EINVAL && escaped == NULL, "a control byte", __LINE__);
+	error = cs_xml_escape("\xff", &escaped);
+	check(error == EINVAL && escaped == NULL, "no UTF-8", __LINE__);
+}
+
+/* Reads a document of exactly that length that must be refused with that error. */
+static void
+refused(
+	const char *document,
+	size_t length,
+	int wanted,
+	int line)
+{
+	struct cs_xml *xml;
+	char *copy;
+	int error;
+
+	/* A copy of exactly the length, so that reading past it is seen. */
+	copy = malloc(length + (length == 0));
+	memcpy(copy, document, length);
+	xml = NULL;
+	error = cs_xml_read(copy, length, &xml);
+	if (error != wanted)
+		printf("error %d\n", error);
+	check(error == wanted && xml == NULL, "refused", line);
+	cs_xml_free(xml);
+	free(copy);
+}
+
+#define BAD(document)	refused(document, sizeof(document) - 1, EINVAL, __LINE__)
+
+/* X5: everything that is not well formed. */
+static void
+test_refused(void)
+{
+	struct cs_xml *xml;
+	int error;
+
+	/* No document at all. */
+	BAD("");
+	BAD("   ");
+	BAD("<!-- only -->");
+	BAD("<?xml version=\"1.0\"?>");
+
+	/* Tags that do not match or never end. */
+	BAD("<a>");
+	BAD("<a></b>");
+	BAD("<a></A>");
+	BAD("<a><b></a></b>");
+	BAD("</a>");
+	BAD("<a></a></a>");
+	BAD("<a></a x>");
+	BAD("<a");
+	BAD("<a ");
+	BAD("<a/");
+	BAD("<a/ >");
+	BAD("<");
+	BAD("< a/>");
+	BAD("<1a/>");
+	BAD("<-a/>");
+
+	/* Two roots and text outside the root. */
+	BAD("<a/><b/>");
+	BAD("<a></a><a></a>");
+	BAD("x<a/>");
+	BAD("<a/>x");
+	BAD("<a/>&lt;");
+	BAD("<a/><![CDATA[x]]>");
+	BAD("<![CDATA[x]]><a/>");
+
+	/* Bad bytes. */
+	BAD("<a>\0</a>");
+	BAD("<a>\xff</a>");
+	BAD("<a>\xc0\xaf</a>");
+	BAD("<a>\xed\xa0\x80</a>");
+	BAD("<a>\xf4\x90\x80\x80</a>");
+	BAD("<a>\xe3\x81</a>");
+	BAD("<a>\x01</a>");
+	BAD("<a>\xef\xbf\xbe</a>");
+
+	/* References that are none. */
+	BAD("<a>&#0;</a>");
+	BAD("<a>&#1;</a>");
+	BAD("<a>&#xD800;</a>");
+	BAD("<a>&#x110000;</a>");
+	BAD("<a>&#99999999999999;</a>");
+	BAD("<a>&#;</a>");
+	BAD("<a>&#x;</a>");
+	BAD("<a>&#X41;</a>");
+	BAD("<a>&#4a;</a>");
+	BAD("<a>&nbsp;</a>");
+	BAD("<a>&lt</a>");
+	BAD("<a>&</a>");
+	BAD("<a v=\"&foo;\"/>");
+
+	/* Attributes. */
+	BAD("<a v/>");
+	BAD("<a v=1/>");
+	BAD("<a v=\"1/>");
+	BAD("<a v=\"<\"/>");
+	BAD("<a v=\"1\"w=\"2\"/>");
+	BAD("<a v=\"1\" v=\"2\"/>");
+	BAD("<a xmlns:p=\"u\" xmlns:q=\"u\" p:v=\"1\" q:v=\"2\"/>");
+	BAD("<a xmlns=\"u\" xmlns=\"w\"/>");
+	BAD("<a xmlns:p=\"u\" xmlns:p=\"w\"/>");
+
+	/* Name spaces. */
+	BAD("<p:a/>");
+	BAD("<a p:v=\"1\"/>");
+	BAD("<a xmlns:p=\"\"/>");
+	BAD("<a xmlns:xmlns=\"u\"/>");
+	BAD("<a xmlns:xml=\"u\"/>");
+	BAD("<xmlns:a/>");
+	BAD("<:a/>");
+	BAD("<a:/>");
+	BAD("<a:b:c/>");
+	BAD("<a xmlns:p=\"u\"><p:1/></a>");
+	BAD("<a><b xmlns:p=\"u\"/><p:c/></a>");
+
+	/* Document types, entities, processing instructions and other marks. */
+	BAD("<!DOCTYPE a><a/>");
+	BAD("<!DOCTYPE a [<!ENTITY x \"y\">]><a>&x;</a>");
+	BAD("<a><!ENTITY x \"y\"></a>");
+	BAD("<a><!ELEMENT a ANY></a>");
+	BAD("<a><?pi x?></a>");
+	BAD("<?pi x?><a/>");
+	BAD(" <?xml version=\"1.0\"?><a/>");
+	BAD("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>");
+	BAD("<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>");
+	BAD("<?xml version=\"1.0\"");
+	BAD("<?xml version=1.0?><a/>");
+	BAD("<a><!-- no end </a>");
+	BAD("<a><![CDATA[x</a>");
+
+	/* A missing argument. */
+	xml = NULL;
+	error = cs_xml_read(NULL, 0, &xml);
+	check(error == EINVAL, "no bytes", __LINE__);
+	error = cs_xml_read("<a/>", 4, NULL);
+	check(error == EINVAL, "no place for the document", __LINE__);
+}
+
+/* Reads a document that must give that result, then frees it. */
+static void
+limit(
+	char *document,
+	size_t length,
+	int wanted,
+	int line)
+{
+	struct cs_xml *xml;
+	struct timespec start;
+	struct timespec end;
+	double seconds;
+	int error;
+
+	/* Reads it and measures the time. */
+	xml = NULL;
+	clock_gettime(CLOCK_MONOTONIC, &start);
+	error = cs_xml_read(document, length, &xml);
+	clock_gettime(CLOCK_MONOTONIC, &end);
+	seconds = (double)(end.tv_sec - start.tv_sec) + (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+	if (error != wanted)
+		printf("error %d\n", error);
+	check(error == wanted, "the limit", line);
+	check(seconds < 2.0, "in two seconds", line);
+	cs_xml_free(xml);
+	free(document);
+}
+
+/* That many elements each inside the one before. */
+static char *
+nested(
+	size_t depth,
+	size_t *length)
+{
+	char *document;
+	size_t i;
+	size_t at;
+
+	document = malloc(depth * 8 + 8);
+	at = 0;
+	for (i = 0; i < depth; i++, at += 3)
+		memcpy(document + at, "<a>", 3);
+	for (i = 0; i < depth; i++, at += 4)
+		memcpy(document + at, "</a>", 4);
+	*length = at;
+
+	/* Succeeded: the caller frees it. */
+	return document;
+}
+
+/* A root and elements beside each other, that many in all, with white space between. */
+static char *
+flat(
+	size_t count,
+	size_t *length)
+{
+	char *document;
+	size_t i;
+	size_t at;
+
+	document = malloc(count * 8 + 16);
+	memcpy(document, "<r>", 3);
+	at = 3;
+	for (i = 1; i < count; i++, at += 5)
+		memcpy(document + at, "<a/>\n", 5);
+	memcpy(document + at, "</r>", 4);
+	*length = at + 4;
+
+	/* Succeeded: the caller frees it. */
+	return document;
+}
+
+/* One element with that many attributes, the last one a declaration. */
+static char *
+crowded(
+	size_t count,
+	size_t *length)
+{
+	char *document;
+	size_t i;
+	size_t at;
+
+	document = malloc(count * 16 + 32);
+	at = (size_t)sprintf(document, "<a");
+	for (i = 1; i < count; i++)
+		at += (size_t)sprintf(document + at, " a%zu=\"\"", i);
+	at += (size_t)sprintf(document + at, " xmlns:z=\"u\"/>");
+	*length = at;
+
+	/* Succeeded: the caller frees it. */
+	return document;
+}
+
+/* X6: one below each limit and one above. */
+static void
+test_limits(void)
+{
+	char *document;
+	size_t length;
+
+	/* The depth. */
+	document = nested(CS_XML_DEPTH, &length);
+	limit(document, length, 0, __LINE__);
+	document = nested(CS_XML_DEPTH + 1, &length);
+	limit(document, length, EMSGSIZE, __LINE__);
+
+	/* The number of elements. */
+	document = flat(CS_XML_ELEMENTS, &length);
+	limit(document, length, 0, __LINE__);
+	document = flat(CS_XML_ELEMENTS + 1, &length);
+	limit(document, length, EMSGSIZE, __LINE__);
+
+	/* The attributes of one element. */
+	document = crowded(CS_XML_ATTRIBUTES, &length);
+	limit(document, length, 0, __LINE__);
+	document = crowded(CS_XML_ATTRIBUTES + 1, &length);
+	limit(document, length, EMSGSIZE, __LINE__);
+
+	/* The length, filled with a comment. */
+	document = malloc(CS_XML_MAX + 1);
+	memset(document, ' ', CS_XML_MAX + 1);
+	memcpy(document, "<a/><!--", 8);
+	memcpy(document + CS_XML_MAX - 3, "-->", 3);
+	limit(document, CS_XML_MAX, 0, __LINE__);
+	document = malloc(CS_XML_MAX + 1);
+	memset(document, ' ', CS_XML_MAX + 1);
+	memcpy(document, "<a/>", 4);
+	limit(document, CS_XML_MAX + 1, EMSGSIZE, __LINE__);
+
+	/* One long text. */
+	document = malloc(CS_XML_MAX);
+	memset(document, 'x', CS_XML_MAX);
+	memcpy(document, "<a>", 3);
+	memcpy(document + CS_XML_MAX - 4, "</a>", 4);
+	limit(document, CS_XML_MAX, 0, __LINE__);
+}
+
+/* Reads exactly that many bytes of a damaged document; any answer but a crash is good. */
+static void
+damaged(
+	const char *text,
+	size_t length)
+{
+	struct cs_xml *xml;
+	const char *space;
+	size_t element;
+	int error;
+
+	/* Reads it. */
+	xml = NULL;
+	error = cs_xml_read(text, length, &xml);
+	check(error == 0 || error == EINVAL || error == EMSGSIZE, "the error of a damaged document", __LINE__);
+	check((error == 0) == (xml != NULL), "a document with no error", __LINE__);
+
+	/* What was read can be walked. */
+	if (xml != NULL) {
+		for (element = child(xml, 0, NULL, NULL);
+		     element != 0;
+		     element = child(xml, element, NULL, NULL)) {
+			(void)cs_xml_name(xml, element, &space);
+			(void)cs_xml_text(xml, element);
+			(void)cs_xml_attribute(xml, element, "a");
+		}
+	}
+	cs_xml_free(xml);
+}
+
+/* X6: one byte changed in many ways, and every cut. */
+static void
+test_damaged(void)
+{
+	static const char *const sources[] = { RFC_QUERY, RFC_MULTIGET, RFC_INITIAL, RFC_CHANGES };
+	static const char marks[] = "<>&\"'/=:;!?[]-#x \r\n\0\x80\xc3\xff";
+	unsigned state;
+	char *copy;
+	size_t length;
+	size_t at;
+	size_t cut;
+	int i;
+
+	/* Every cut of every source. */
+	for (i = 0; i < 4; i++) {
+		length = strlen(sources[i]);
+		for (cut = 0; cut < length; cut++) {
+			copy = malloc(cut + (cut == 0));
+			memcpy(copy, sources[i], cut);
+			damaged(copy, cut);
+			free(copy);
+		}
+	}
+
+	/* Twenty thousand changes of one byte, the same ones every run. */
+	state = 1;
+	for (i = 0; i < 20000; i++) {
+		length = strlen(sources[i % 4]);
+		copy = malloc(length);
+		memcpy(copy, sources[i % 4], length);
+		state = state * 1103515245U + 12345U;
+		at = (state >> 8) % length;
+		state = state * 1103515245U + 12345U;
+		if ((i & 4) != 0)
+			copy[at] = marks[(state >> 8) % (sizeof(marks) - 1)];
+		else
+			copy[at] = (char)(state >> 16);
+		damaged(copy, length);
+		free(copy);
+	}
 }

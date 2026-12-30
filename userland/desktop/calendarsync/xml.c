@@ -1491,7 +1491,6 @@ xml_close(
 		error = xml_keep(reader->xml, buffer->bytes, buffer->length, &offset);
 		if (error != 0)
 			return error;
-		element = &reader->xml->elements[open->element];
 		element->text = offset;
 	}
 
