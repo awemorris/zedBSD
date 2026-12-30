@@ -2,7 +2,7 @@
 .SH NAME
 notes \- handwritten notebook and PDF annotation of the desktop
 .SH SYNOPSIS
-\fBnotes\fR [\fB\-\-fullscreen\fR] [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fIfile.pdf\fR]
+\fBnotes\fR [\fB\-\-fullscreen\fR] [\fB\-\-width=\fR\fIw\fR] [\fB\-\-height=\fR\fIh\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-page=\fR\fIn\fR] [\fIfile.pdf\fR]
 .SH DESCRIPTION
 \fBnotes\fR is a notebook of A4 pages in a window of the desktop. The pointer, and a pen where the compositor offers the tablet protocol, writes strokes with the Pen, the translucent Marker, the Brush, the Pencil or the Watercolor; Fill fills an area; Eraser erases whole strokes; Undo and Redo take changes back and make them again; pages are added and turned (\fBCtrl+N\fR adds a page after the current one: one process shows one notebook). Fingers do not write: one finger scrolls a page zoomed past the window, two fingers zoom, and a double tap zooms in or back to the whole page.
 .PP
@@ -19,6 +19,9 @@ The size of the window, 320 to 8192 and 240 to 8192 (default 1024x768); a value 
 .TP
 \fB\-\-timeout\-s=\fR\fIn\fR
 Close the window after this many seconds, as if it were closed. It is for tests.
+.TP
+\fB\-\-page=\fR\fIn\fR
+Show this page first, counted from 1 (the last page when there are fewer).
 .SH FILES
 .TP
 ~/Documents/Notes

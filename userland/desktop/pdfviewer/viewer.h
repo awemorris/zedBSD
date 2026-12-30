@@ -328,6 +328,7 @@ struct pv_app {
 	uint64_t turn_start;
 	double wheel;
 	char message[256];
+	int message_plain;
 	uint64_t message_until;
 	uint64_t indicator_until;
 	int choosing;
@@ -466,6 +467,8 @@ double pv_app_page_top(const struct pv_app *app, size_t index);
 double pv_app_content_height(const struct pv_app *app);
 double pv_app_content_width(const struct pv_app *app);
 void pv_app_message(struct pv_app *app, const char *message, uint64_t duration);
+void pv_app_tell(struct pv_app *app, const char *message, uint64_t duration);
+void pv_app_open_button(const struct pv_app *app, int *x, int *y, int *width, int *height);
 void pv_app_chosen(struct pv_app *app, const char *path);
 int pv_app_sidebar_width(const struct pv_app *app);
 void pv_app_clamp(struct pv_app *app);
