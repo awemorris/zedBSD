@@ -698,8 +698,7 @@ keys_step(
 		(void)snprintf(body, sizeof(body), "%s", kl_tr("Type the key's own PIN."));
 		if (!ops)
 			(void)snprintf(body, sizeof(body), "%s", kl_tr("Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal."));
-		if (keys->info_known && keys->info.retries != 0U && keys->info.retries <= KEYS_RETRIES_SHOWN)
-			{
+		if (keys->info_known && keys->info.retries != 0U && keys->info.retries <= KEYS_RETRIES_SHOWN) {
 			(void)snprintf(shortest, sizeof(shortest), "%u", keys->info.retries);
 			(void)kl_tr_format(body, sizeof(body), kl_tr("Type the key's own PIN. {1} tries are left before the key locks."), shortest, (const char *)NULL);
 		}
