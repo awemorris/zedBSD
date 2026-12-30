@@ -25,7 +25,7 @@
 #define ADMIN_REQUEST_MAX	4096U
 
 /*
- * The most lines a request has: Settings' password, operation and four
+ * The most lines a request has: Settings' password, operation and five
  * arguments, or root's operation and one line for each of its keys.
  */
 #define ADMIN_LINES_MAX		10U
@@ -90,7 +90,8 @@ enum admin_reason {
 	ADMIN_BAD_VALUE,
 	ADMIN_ID_TAKEN,
 	ADMIN_NO_PASSWORD,
-	ADMIN_HOME_FAILED
+	ADMIN_HOME_FAILED,
+	ADMIN_BAD_PIN
 };
 
 /*
@@ -99,9 +100,9 @@ enum admin_reason {
  *
  * Settings' form gives the caller's password, the operation, and its
  * arguments (the name; the display name or keep-home/remove-home, the
- * new password, or the group; the new password of an addition; admin
- * or user).  The system language's one argument: "en" or "ja", the
- * language of the login screen) is held as the name.
+ * new password, or the group; the new password and the new PIN of an
+ * addition; admin or user).  The system language's one argument: "en" or
+ * "ja", the language of the login screen) is held as the name.
  *
  * Root's form has no password: the name, and what its keys gave -- the
  * display name (comment), the shell, the user ID (-1 when none was
@@ -117,6 +118,7 @@ struct admin_request {
 	const char *name;
 	const char *display;
 	const char *fresh;
+	const char *pin;
 	const char *group;
 	const char *shell;
 	const char *primary;

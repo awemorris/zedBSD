@@ -198,7 +198,7 @@ with `passkey`, so the account's sign-in methods apply to them too.
 | Device helper | `_passkey` (user ID 79) | Nothing by name; it is given the nodes and two pipes | Nothing from the device |
 | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) | The invoking user | The key nodes that user may open | |
 | [`sudo --passkey`](../../userland/base/sudo/sudo.1) | root (set-user-ID) | The controlling terminal, for the key's PIN | `passkey`'s answer about its own caller's account |
-| `account-admin` | root (set-user-ID) | `/etc/passkey`, to give a new account its first PIN and to remove an account's lines | |
+| `account-admin` | root (set-user-ID) | `/etc/passkey`, to give a new account the PIN typed in Settings and to remove an account's lines | |
 
 ## libpasskey
 
@@ -343,8 +343,8 @@ the PIN, without `passkey-fido2`, so a key's request answers `fail no-key`.
 
 It holds the PIN hashes, the registered keys with their signature counts, and
 each account's options. `passkey` writes the PIN and the options,
-`passkey-fido2` the keys and counts, `account-admin` the first PIN of a new
-account and the removal of an account's lines. The format is in
+`passkey-fido2` the keys and counts, `account-admin` the PIN of a new
+account that Settings adds and the removal of an account's lines. The format is in
 [passkey(5)](../../userland/base/man/man5/passkey.5), the rules around it in
 [Security](security.md#etcpasskey). The image installs it with mode 0600.
 

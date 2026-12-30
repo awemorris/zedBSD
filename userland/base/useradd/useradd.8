@@ -4,7 +4,7 @@ useradd \- add a user account
 .SH SYNOPSIS
 \fBuseradd\fR [\fB\-c\fR \fIcomment\fR] [\fB\-g\fR \fIgroup\fR] [\fB\-G\fR \fIgroup\fR[\fB,\fR\fIgroup\fR]] [\fB\-m\fR | \fB\-M\fR] [\fB\-s\fR \fIshell\fR] [\fB\-u\fR \fIuid\fR] \fIname\fR
 .SH DESCRIPTION
-Add the user \fIname\fR. For the superuser only. The request is passed to \fBaccount\-admin\fR, which makes the account with a private group and a locked password (set it with \fBpasswd\fR \fIname\fR), and, unless \fB\-M\fR is given, the home directory \fB/home/\fR\fIname\fR filled from \fB/etc/skel\fR.
+Add the user \fIname\fR. For the superuser only. The request is passed to \fBaccount\-admin\fR, which makes the account with a private group and a locked password (set it with \fBpasswd\fR \fIname\fR), and, unless \fB\-M\fR is given, the home directory \fB/home/\fR\fIname\fR filled from \fB/etc/skel\fR. The account has no PIN; its user can set one in Settings.
 .SH OPTIONS
 .TP
 \fB\-c\fR \fIcomment\fR
