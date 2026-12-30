@@ -137,19 +137,10 @@ static void test_refusals(void);
 
 /* libmedia's Vulkan Video encoder is not in the test: it has no device. */
 const struct media_encoder_ops media_vkvideo_encoder_ops = {
-	"test-none",
-	MEDIA_ENCODER_HARDWARE,
-	test_vkvideo_query,
-	test_vkvideo_open,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
-	NULL,
+	.name = "test-none",
+	.kind = MEDIA_ENCODER_HARDWARE,
+	.query = test_vkvideo_query,
+	.open = test_vkvideo_open,
 };
 
 /*
@@ -1280,8 +1271,11 @@ static void
 test_refusals(void)
 {
 	static const struct media_encoder_ops hevc_ops = {
-		"test-hevc", MEDIA_ENCODER_SOFTWARE, test_vkvideo_query, test_hevc_open,
-		NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, test_hevc_close,
+		.name = "test-hevc",
+		.kind = MEDIA_ENCODER_SOFTWARE,
+		.query = test_vkvideo_query,
+		.open = test_hevc_open,
+		.close = test_hevc_close,
 	};
 	static const struct media_encoder_ops *const hevc_table[] = {&hevc_ops, NULL};
 	struct media_writer_sink calls;

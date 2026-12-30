@@ -14,7 +14,7 @@
  *
  * stat, lstat, opendir and readdir are wrapped: they are counted, the
  * window's thread apart, a pool's lstat stops at a gate when a case says so,
- * and readdir can be made to know no kind.  The argument is an empty folder
+ * and readdir can be made to know no kind or to fail.  The argument is an empty folder
  * to work in.
  */
 
@@ -55,6 +55,9 @@ static int total_lstats;
 
 /* When set, readdir knows no kind. */
 static int no_kinds;
+
+/* When set, readdir fails, as for a server that stopped answering. */
+static int readdir_fails;
 
 /* The process's threads before any pool. */
 static int base_threads;
@@ -287,6 +290,12 @@ __wrap_readdir(
 	DIR *folder)
 {
 	struct dirent *item;
+
+	/* A server that stopped answering. */
+	if (readdir_fails != 0) {
+		errno = EIO;
+		return NULL;
+	}
 
 	/* The real entry. */
 	item = __real_readdir(folder);
@@ -641,6 +650,13 @@ case_unreadable(void)
 	/* A missing one. */
 	read_through_pool(pool, "missing", 0, &job);
 	check(job.count == 0U && job.error == ENOENT, "a missing folder says ENOENT");
+	fm_dir_free(&job);
+
+	/* One that stops answering part way says so, not that it is empty. */
+	readdir_fails = 1;
+	read_through_pool(pool, "all", 0, &job);
+	readdir_fails = 0;
+	check(job.error == EIO, "a folder that stops answering says EIO");
 	fm_dir_free(&job);
 
 	/* One that may not be read (root may read everything). */

@@ -2476,6 +2476,20 @@ Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
 
+## Files reading folders
+
+Files never reads a folder on the thread that draws its window: a slow disk or
+a mount that stops answering would freeze every tab. Each reading, and the check
+made every two seconds for changes from outside, is a job on a small pool of
+threads (`userland/desktop/files/work.c`, `read.c`); jobs waiting on one mount
+are limited so that it cannot take every thread. A job works only on its own
+copy of the path and builds its own listing, which the window thread takes once
+the job ends; a job that is no longer wanted, because the tab went elsewhere or
+closed, is dropped and its result freed. Opening a folder waits up to 100 ms, so
+a folder that answers appears at once. A slower one shows "Loading..." after
+300 ms and, after ten seconds, that it is still waiting; the window stays usable,
+and a folder found to be slow is not waited for again when it is read once more.
+
 ## Files and cloud storage badges
 
 Files (`userland/desktop/files/`) watches the `cloud` sync daemon asynchronously
