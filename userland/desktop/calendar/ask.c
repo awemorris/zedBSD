@@ -6,20 +6,29 @@
  */
 
 /*
- * What is asked before an account's event is changed or removed (ask.h).
- * A service sends its mail to the others of a meeting at once and cannot
- * take it back, so the editor asks first who is told.  The rules look at
- * the turn alone when only it is changed, and at every part of the series
- * otherwise, since one turn may have a guest of its own.
+ * What is asked before an account's event is changed or removed (ask.h),
+ * and the editor's question page.  A service sends its mail to the others
+ * of a meeting at once and cannot take it back, so the editor asks first
+ * who is told.  The rules look at the turn alone when only it is changed,
+ * and at every part of the series otherwise, since one turn may have a
+ * guest of its own.  Before a series is parted, the page says what does not
+ * carry over to the new repeat.
  */
 
 #include "ask.h"
+#include "calendar.h"
+#include "editor.h"
 
 #include <keiland/keiland.h>
 
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+
+/* The buttons' height and the step from one to the next, and the room of a line on the page. */
+#define ASK_BUTTON		32
+#define ASK_STEP		40
+#define ASK_LINE		512U
 
 /* What ends words cut short. */
 #define ASK_ELLIPSIS		"\xe2\x80\xa6"
@@ -35,6 +44,12 @@ static int ask_hosts(const struct ce_event *event);
 static size_t ask_people(const struct ce_group *group, const struct ce_event *only);
 static int ask_unaddressed(const struct ce_event *event);
 static void ask_add(char *text, size_t room, size_t *used, const char *piece);
+static uint32_t ask_reach_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
+static uint32_t ask_lost_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
+static uint32_t ask_tell_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y, int *end);
+static void ask_sentence(const struct cal_tell *tell, char *line, size_t room);
+static uint32_t ask_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, struct kl_rect *button, const char *label, uint32_t flags);
+static const char *ask_repeats_words(unsigned frequency);
 
 /*
  * Tells what an operation on an account's event brings to the others: the
@@ -151,6 +166,46 @@ cal_more_words(
 	}
 
 	return used;
+}
+
+/*
+ * Draws the question page from top: how far a change of a series reaches,
+ * what a new repeat does not take over, or who is told.  Returns the id of
+ * the button pressed, 0 for none.
+ */
+uint32_t
+cal_ask_page(
+	const struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int top,
+	int *end)
+{
+	const char *heading;
+	uint32_t pressed;
+	int y;
+
+	/* The heading: of the event for who is told, of the series else. */
+	y = top + 22;
+	if (view->edit_confirm == CAL_ASK_TELL)
+		heading = view->edit.title;
+	else if (view->edit_confirm == CAL_ASK_DELETE)
+		heading = kl_tr("Delete a repeating event");
+	else
+		heading = kl_tr("Change a repeating event");
+	(void)kl_text_draw_fit(style->text, style->canvas, area->x + 4, y, heading, 16U, 1, area->width - 8, style->theme->text);
+	y += 26;
+
+	/* The question and its buttons. */
+	if (view->edit_confirm == CAL_ASK_TELL)
+		pressed = ask_tell_page(view, ui, style, area, y, end);
+	else if (view->edit_confirm == CAL_ASK_LOST)
+		pressed = ask_lost_page(view, ui, style, area, y, end);
+	else
+		pressed = ask_reach_page(view, ui, style, area, y, end);
+
+	return pressed;
 }
 
 /* The turn of a name as it was changed on its own, else the master. */
@@ -276,4 +331,239 @@ ask_add(
 		return;
 	memcpy(text + *used, piece, length + 1U);
 	*used += length;
+}
+
+/* How often a series repeats, and the reaches offered, the first of them the one to take. */
+static uint32_t
+ask_reach_page(
+	const struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int *end)
+{
+	static const char *const labels[3] = { "This Event", "This and Later Events", "All Events" };
+	static const uint32_t ids[3] = { CAL_ID_EDIT_ONE, CAL_ID_EDIT_LATER, CAL_ID_EDIT_DELETE_ALL };
+	const struct ce_group *group;
+	const char *question;
+	struct kl_rect button;
+	char line[160];
+	unsigned frequency;
+	unsigned reach;
+	uint32_t pressed;
+	uint32_t clicked;
+	uint32_t flags;
+	int x;
+	int i;
+
+	/* The event and how often it repeats. */
+	x = area->x + 4;
+	group = view->edit_group;
+	frequency = 0U;
+	if (group != NULL && group->rule_count == 1U)
+		frequency = group->rules[0].freq;
+	(void)kl_tr_format(line, sizeof(line), ask_repeats_words(frequency), view->edit.title, NULL);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, line, 12U, 0, area->width - 8, style->theme->text_secondary);
+	y += 20;
+	question = kl_tr("How much of it should change?");
+	if (view->edit_confirm == CAL_ASK_DELETE)
+		question = kl_tr("How much of it should be deleted?");
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, question, 12U, 0, area->width - 8, style->theme->text_secondary);
+	y += 16;
+
+	/* The reaches offered. */
+	button.x = x;
+	button.y = y;
+	button.width = area->width - 8;
+	button.height = ASK_BUTTON;
+	pressed = 0U;
+	flags = KL_BUTTON_PRIMARY;
+	for (i = 0; i < 3; i++) {
+		reach = (unsigned)i + CE_REACH_ONE;
+		if ((view->edit_offer & (1U << reach)) == 0U)
+			continue;
+		clicked = ask_button(ui, style, ids[i], &button, kl_tr(labels[i]), flags);
+		flags = 0U;
+		if (clicked != 0U)
+			pressed = clicked;
+	}
+	clicked = ask_button(ui, style, CAL_ID_EDIT_KEEP, &button, kl_tr("Cancel"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
+	*end = button.y;
+
+	return pressed;
+}
+
+/* What a new repeat does not take over, and whether to go on. */
+static uint32_t
+ask_lost_page(
+	const struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int *end)
+{
+	struct kl_rect button;
+	char line[ASK_LINE];
+	char words[ASK_LINE];
+	char number[24];
+	unsigned more;
+	uint32_t pressed;
+	uint32_t clicked;
+	size_t length;
+	int later;
+	int x;
+
+	/* The changed and removed turns lost; an account's later turns go back to their usual day. */
+	x = area->x + 4;
+	later = view->edit_foreign && view->edit_reach == CE_REACH_LATER;
+	(void)snprintf(number, sizeof(number), "%u", view->edit_lost_changed);
+	if (view->edit_lost_changed != 0U && later) {
+		(void)kl_tr_format(line, sizeof(line), kl_trn("{1} changed event will go back to its usual day and words.", "{1} changed events will go back to their usual day and words.", view->edit_lost_changed), number, NULL);
+		y = editor_wrap(style, x, y, area->width - 8, y + 5 * 18, line, 12U, style->theme->text_secondary) + 2;
+	} else if (view->edit_lost_changed != 0U) {
+		(void)kl_tr_format(line, sizeof(line), kl_trn("{1} changed event will lose its changes.", "{1} changed events will lose their changes.", view->edit_lost_changed), number, NULL);
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y, line, 12U, 0, area->width - 8, style->theme->text_secondary);
+		y += 20;
+	}
+	if (view->edit_lost_gone != 0U) {
+		(void)snprintf(number, sizeof(number), "%u", view->edit_lost_gone);
+		(void)kl_tr_format(line, sizeof(line), kl_trn("{1} deleted event will not carry over.", "{1} deleted events will not carry over.", view->edit_lost_gone), number, NULL);
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y, line, 12U, 0, area->width - 8, style->theme->text_secondary);
+		y += 20;
+	}
+
+	/* The things of an account's series that the new one does not take. */
+	more = 0U;
+	if (later)
+		more = view->edit_group->master->more;
+	length = cal_more_words(more, words, sizeof(words));
+	if (length != 0U) {
+		(void)kl_tr_format(line, sizeof(line), kl_tr("These do not carry over to the new repeat: {1}"), words, NULL);
+		y = editor_wrap(style, x, y, area->width - 8, y + 8 * 18, line, 12U, style->theme->text_secondary) + 2;
+	}
+
+	/* Go on, or back to the fields. */
+	button.x = x;
+	button.y = y + 4;
+	button.width = area->width - 8;
+	button.height = ASK_BUTTON;
+	pressed = ask_button(ui, style, CAL_ID_EDIT_CONTINUE, &button, kl_tr("Continue"), KL_BUTTON_PRIMARY);
+	clicked = ask_button(ui, style, CAL_ID_EDIT_KEEP, &button, kl_tr("Cancel"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
+	*end = button.y;
+
+	return pressed;
+}
+
+/* Who is told, and the ways to go on. */
+static uint32_t
+ask_tell_page(
+	const struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int y,
+	int *end)
+{
+	const struct cal_tell *tell;
+	struct kl_rect button;
+	char line[ASK_LINE];
+	uint32_t pressed;
+	uint32_t clicked;
+	int x;
+
+	/* The question. */
+	x = area->x + 4;
+	tell = &view->edit_question;
+	ask_sentence(tell, line, sizeof(line));
+	y = editor_wrap(style, x, y, area->width - 8, y + 8 * 18, line, 13U, style->theme->text) + 2;
+
+	/* To go on: the change, or the removal with others told or not. */
+	button.x = x;
+	button.y = y;
+	button.width = area->width - 8;
+	button.height = ASK_BUTTON;
+	clicked = 0U;
+	if (tell->what == CAL_TELL_CHANGE || tell->what == CAL_TELL_ALARM) {
+		pressed = ask_button(ui, style, CAL_ID_EDIT_CONTINUE, &button, kl_tr("Continue"), KL_BUTTON_PRIMARY);
+	} else if (tell->what == CAL_TELL_DECLINE && tell->quiet) {
+		pressed = ask_button(ui, style, CAL_ID_EDIT_TELL, &button, kl_tr("Tell and Delete"), KL_BUTTON_PRIMARY);
+		clicked = ask_button(ui, style, CAL_ID_EDIT_QUIET, &button, kl_tr("Delete Without Telling"), 0U);
+	} else {
+		pressed = ask_button(ui, style, CAL_ID_EDIT_TELL, &button, kl_tr("Delete"), 0U);
+	}
+	if (clicked != 0U)
+		pressed = clicked;
+	clicked = ask_button(ui, style, CAL_ID_EDIT_KEEP, &button, kl_tr("Cancel"), 0U);
+	if (clicked != 0U)
+		pressed = clicked;
+	*end = button.y;
+
+	return pressed;
+}
+
+/* The sentence of who is told; others counted by none are "other people". */
+static void
+ask_sentence(
+	const struct cal_tell *tell,
+	char *line,
+	size_t room)
+{
+	char number[24];
+
+	(void)snprintf(number, sizeof(number), "%zu", tell->people);
+	if (tell->what == CAL_TELL_ALARM)
+		(void)snprintf(line, room, "%s", kl_tr("The people invited may be told about this change."));
+	else if (tell->what == CAL_TELL_DECLINE)
+		(void)snprintf(line, room, "%s", kl_tr("The organizer may be told that you will not attend."));
+	else if (tell->people == 0U)
+		(void)snprintf(line, room, "%s", kl_tr("Other people will be told."));
+	else if (tell->what == CAL_TELL_CANCEL)
+		(void)kl_tr_format(line, room, kl_trn("{1} person will be told that this event is canceled.", "{1} people will be told that this event is canceled.", (unsigned long)tell->people), number, NULL);
+	else
+		(void)kl_tr_format(line, room, kl_trn("{1} person will be told about this change.", "{1} people will be told about this change.", (unsigned long)tell->people), number, NULL);
+}
+
+/* Draws one button of the page and moves to the next place; its id when pressed, else 0. */
+static uint32_t
+ask_button(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	uint32_t id,
+	struct kl_rect *button,
+	const char *label,
+	uint32_t flags)
+{
+	int clicked;
+
+	clicked = kl_button(ui, style, id, button, label, flags);
+	button->y += ASK_STEP;
+	if (!clicked)
+		return 0U;
+
+	return id;
+}
+
+/* The sentence that tells how often the event repeats, {1} being its title. */
+static const char *
+ask_repeats_words(
+	unsigned frequency)
+{
+	switch (frequency) {
+	case CE_FREQ_DAILY:
+		return kl_tr("\"{1}\" repeats every day.");
+	case CE_FREQ_WEEKLY:
+		return kl_tr("\"{1}\" repeats every week.");
+	case CE_FREQ_MONTHLY:
+		return kl_tr("\"{1}\" repeats every month.");
+	case CE_FREQ_YEARLY:
+		return kl_tr("\"{1}\" repeats every year.");
+	default:
+		return kl_tr("\"{1}\" repeats.");
+	}
 }

@@ -819,6 +819,18 @@ cal_view_take_wish(
 }
 
 /*
+ * Gives the web page the editor was asked to open: 1 with it.
+ */
+int
+cal_view_take_link(
+	struct cal_view *view,
+	char *link,
+	size_t room)
+{
+	return editor_take_link(view, link, room);
+}
+
+/*
  * Takes the feed's answer to the editor's wish.
  */
 void

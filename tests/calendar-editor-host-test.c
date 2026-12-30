@@ -54,6 +54,9 @@
 #define TEST_KEY_TAB	15U
 #define TEST_KEY_A	30U
 
+/* The series of an account with two later turns changed. */
+#define TEST_ACCOUNT_CHANGED	TEST_ACCOUNT_SERIES "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:acc1\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261015T100000\r\nDTSTART;TZID=Asia/Tokyo:20261015T130000\r\nDTEND;TZID=Asia/Tokyo:20261015T140000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:acc1\r\nRECURRENCE-ID;TZID=Asia/Tokyo:20261022T100000\r\nDTSTART;TZID=Asia/Tokyo:20261022T100000\r\nDTEND;TZID=Asia/Tokyo:20261022T110000\r\nSUMMARY:Renamed\r\n"
+
 /* The turn the guest of one turn is asked to. */
 #define TEST_GUEST_TURN		"20261015T100000"
 
@@ -126,6 +129,10 @@ static void test_account_can(void);
 static void test_account_errors(void);
 static void test_account_new(void);
 static void test_account_waiting(void);
+static void test_account_asks(void);
+static void test_account_lost(void);
+static void test_account_body(void);
+static struct ce_group *test_account_meeting(int meeting);
 static struct ce_group *test_account_group(const char *body);
 static void test_account_show(struct ce_group *group, int day, unsigned can, int can_write, int alarm_before);
 static struct cal_wish *test_account_wish(void);
@@ -918,6 +925,9 @@ test_case_account(
 	test_account_errors();
 	test_account_new();
 	test_account_waiting();
+	test_account_asks();
+	test_account_lost();
+	test_account_body();
 }
 
 /* An account's event opens with its fields, and a change or none becomes a wish or none. */
@@ -1065,7 +1075,8 @@ test_account_can(
 	group->master->marks |= CE_TELLS_CHANGE;
 	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
 	test_picture("account-meeting");
-	test_expect("account-meeting-view-only", test_view.edit_may == 0U);
+	found = test_find(CAL_ID_EDIT_SAVE, &rect);
+	test_expect("account-meeting-changeable", found && test_view.edit_may != 0U);
 	test_press(CAL_ID_EDIT_CANCEL);
 	ce_group_free(group);
 }
@@ -1292,6 +1303,267 @@ test_account_waiting(
 	test_frame();
 	test_expect("account-escape-while-waiting", good && !test_view.editing && test_view.notice[0] == '\0');
 	ce_group_free(group);
+}
+
+/* A meeting is changed or removed only after who is told is answered. */
+static void
+test_account_asks(
+	void)
+{
+	struct ce_group *group;
+	struct cal_wish *wish;
+	struct kl_rect rect;
+	int found;
+	int error;
+
+	/* A new time: the question, no wish until Continue, which tells. */
+	group = test_account_meeting(TEST_MEETING_HOST);
+	test_account_show(group, 8, group->master->can, 1, 1);
+	kl_field_set(&test_view.edit_start, "11:00");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	wish = test_account_wish();
+	found = test_find(CAL_ID_EDIT_CONTINUE, &rect);
+	test_expect("ask-change", wish == NULL && found && test_view.edit_confirm == CAL_ASK_TELL && test_view.edit_question.what == CAL_TELL_CHANGE && test_view.edit_question.people == 2U);
+	cal_wish_free(wish);
+	test_picture("tell-change");
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", "ja");
+	test_expect("ask-catalog", error == 0);
+	test_frame();
+	test_picture("tell-change-ja");
+	kl_tr_close();
+	test_frame();
+	test_press(CAL_ID_EDIT_CONTINUE);
+	wish = test_account_wish();
+	test_expect("ask-continue", wish != NULL && wish->kind == CAL_WISH_EDIT && wish->reach == CE_REACH_ALL && wish->tell == 1);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+
+	/* Cancel keeps what was typed and makes no wish; the next save asks again. */
+	test_account_show(group, 8, group->master->can, 1, 1);
+	kl_field_set(&test_view.edit_start, "11:00");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	test_press(CAL_ID_EDIT_KEEP);
+	wish = test_account_wish();
+	test_expect("ask-keep", wish == NULL && test_view.editing && test_view.edit_confirm == CAL_ASK_NONE && strcmp(test_view.edit_start.text, "11:00") == 0 && test_view.edit_agreed == 0U);
+	cal_wish_free(wish);
+
+	/* A further change after the answer is asked about again. */
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_ONE);
+	test_press(CAL_ID_EDIT_CONTINUE);
+	wish = test_account_wish();
+	test_expect("ask-one", wish != NULL && wish->reach == CE_REACH_ONE && wish->tell == 1);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, ENOSPC, 0, test_now);
+	test_frame();
+	kl_field_set(&test_view.edit_title, "Again");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_ONE);
+	wish = test_account_wish();
+	test_expect("ask-again", wish == NULL && test_view.edit_confirm == CAL_ASK_TELL);
+	cal_wish_free(wish);
+	test_key(KL_KEY_ESC, 0U);
+	test_expect("ask-escape", test_view.editing && test_view.edit_confirm == CAL_ASK_NONE && test_view.edit_agreed == 0U);
+	test_view.editing = 0;
+	test_frame();
+
+	/* One's own meeting removed: the others are told it is canceled. */
+	test_account_show(group, 8, group->master->can, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	wish = test_account_wish();
+	found = test_find(CAL_ID_EDIT_QUIET, &rect);
+	test_expect("ask-cancel-meeting", wish == NULL && !found && test_view.edit_question.what == CAL_TELL_CANCEL);
+	cal_wish_free(wish);
+	test_picture("tell-cancel");
+	test_press(CAL_ID_EDIT_TELL);
+	wish = test_account_wish();
+	test_expect("ask-cancel-tells", wish != NULL && wish->kind == CAL_WISH_REMOVE && wish->tell == 1);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	ce_group_free(group);
+
+	/* An invitation removed, without telling the organizer. */
+	group = test_account_meeting(TEST_MEETING_INVITED);
+	test_account_show(group, 8, group->master->can, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	found = test_find(CAL_ID_EDIT_QUIET, &rect);
+	test_expect("ask-decline", found && test_view.edit_question.what == CAL_TELL_DECLINE);
+	test_picture("tell-decline");
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", "ja");
+	test_expect("ask-catalog-decline", error == 0);
+	test_frame();
+	test_picture("tell-decline-ja");
+	kl_tr_close();
+	test_frame();
+	test_press(CAL_ID_EDIT_QUIET);
+	wish = test_account_wish();
+	test_expect("ask-decline-quiet", wish != NULL && wish->kind == CAL_WISH_REMOVE && wish->tell == 0);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	ce_group_free(group);
+}
+
+/* An account's new repeat says in one page what goes back and what does not carry over. */
+static void
+test_account_lost(
+	void)
+{
+	struct ce_group *group;
+	struct cal_wish *wish;
+	int error;
+
+	group = test_account_group(TEST_ACCOUNT_CHANGED);
+	group->master->more = CE_MORE_ATTACHMENTS;
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	test_press(CAL_ID_EDIT_REPEAT);
+	test_press(CAL_ID_EDIT_OPTION + CAL_REPEAT_MONTHLY_DAY);
+	test_press(CAL_ID_EDIT_BACK);
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_LATER);
+	test_expect("account-lost", test_view.edit_confirm == CAL_ASK_LOST && test_view.edit_lost_changed == 2U && test_view.edit_lost_gone == 0U);
+	test_picture("account-lost");
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", "ja");
+	test_expect("account-lost-catalog", error == 0);
+	test_frame();
+	test_picture("account-lost-ja");
+	kl_tr_close();
+	test_frame();
+	test_press(CAL_ID_EDIT_CONTINUE);
+	wish = test_account_wish();
+	test_expect("account-lost-continued", wish != NULL && wish->reach == CE_REACH_LATER && (wish->fields & CE_F_RULE) != 0U && wish->tell == 0);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	ce_group_free(group);
+
+	/* A new title alone keeps the changed turns on the new rule, which the new series does not take. */
+	group = test_account_group(TEST_ACCOUNT_CHANGED);
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	kl_field_set(&test_view.edit_title, "Sync");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_LATER);
+	test_expect("account-lost-title", test_view.edit_confirm == CAL_ASK_LOST && test_view.edit_lost_changed == 2U && test_view.edit_lost_gone == 0U);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+}
+
+/* Formatted details say a change removes the formatting once touched; only a secure web page is offered. */
+static void
+test_account_body(
+	void)
+{
+	static const char *const links[6] = {
+		"https://outlook.example.com/calendar/item?id=1",
+		"http://outlook.example.com/calendar/item",
+		"file:///etc/passwd",
+		"https:///nowhere",
+		"https://a b.example.com/",
+		NULL,
+	};
+	struct ce_group *group;
+	struct cal_wish *wish;
+	struct kl_rect rect;
+	char name[32];
+	char link[4096];
+	size_t i;
+	int found;
+	int taken;
+
+	/* An unchanged body is not sent again. */
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	group->master->marks |= CE_NOTES_RICH;
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	test_expect("rich-untouched", !test_view.edit_notes_touched);
+	test_press(CAL_ID_EDIT_TEXT);
+	test_frame();
+	test_expect("rich-touched", test_view.edit_notes_touched && test_view.edit_may != 0U);
+	test_picture("account-rich");
+	kl_field_set(&test_view.edit_title, "Sync");
+	test_frame();
+	test_press(CAL_ID_EDIT_SAVE);
+	test_press(CAL_ID_EDIT_ONE);
+	wish = test_account_wish();
+	test_expect("rich-notes-kept", wish != NULL && wish->fields == CE_F_TITLE);
+	cal_wish_free(wish);
+	cal_view_wish_done(&test_view, 0, 0, test_now);
+	test_frame();
+	ce_group_free(group);
+
+	/* The row of the event's web page, only for a secure address of an event with attachments or a meeting online. */
+	for (i = 0U; i < 6U; i++) {
+		group = test_account_group(TEST_ACCOUNT_SERIES);
+		group->master->more = CE_MORE_ONLINE;
+		if (links[i] != NULL) {
+			free(group->master->link);
+			group->master->link = strdup(links[i]);
+		}
+		test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+		found = test_find(CAL_ID_EDIT_WEB, &rect);
+		(void)snprintf(name, sizeof(name), "web-row-%zu", i);
+		test_expect(name, found == (i == 0U));
+		if (i == 0U) {
+			test_picture("account-web");
+			test_press(CAL_ID_EDIT_WEB);
+			link[0] = '\0';
+			taken = cal_view_take_link(&test_view, link, sizeof(link));
+			test_expect("web-taken", taken && strcmp(link, links[0]) == 0);
+			taken = cal_view_take_link(&test_view, link, sizeof(link));
+			test_expect("web-taken-once", !taken);
+		}
+		test_view.editing = 0;
+		test_frame();
+		ce_group_free(group);
+	}
+
+	/* Without attachments or a meeting online there is no row. */
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	free(group->master->link);
+	group->master->link = strdup(links[0]);
+	test_account_show(group, 8, CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM, 1, 1);
+	found = test_find(CAL_ID_EDIT_WEB, &rect);
+	test_expect("web-row-none", !found);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+}
+
+/* The account's weekly series as a meeting of the table: one's own, or one invited to. */
+static struct ce_group *
+test_account_meeting(
+	int meeting)
+{
+	struct ce_group *group;
+	struct ce_event *master;
+
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	master = group->master;
+	master->marks |= CE_TELLS_CHANGE | CE_TELLS_DELETE | CE_TELLS_ALARM;
+	if (meeting == TEST_MEETING_INVITED) {
+		test_person(master, "Ann", "ann@example.com", 0, 1);
+		test_person(master, "Me", "me@example.com", 1, 0);
+		master->answer = CE_ANSWER_YES;
+		master->can = CE_CAN_ANSWER | CE_CAN_ALARM | CE_CAN_DELETE | CE_CAN_QUIET | CE_CAN_QUIET_ONE;
+	} else {
+		test_person(master, "Me", "me@example.com", 1, 1);
+		test_person(master, "Ann", "ann@example.com", 0, 0);
+		test_person(master, "Bob", "bob@example.com", 0, 0);
+		master->answer = CE_ANSWER_HOST;
+		master->can = CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM;
+	}
+
+	return group;
 }
 
 /* A series as an account's reader would hand it over, from one component's lines. */

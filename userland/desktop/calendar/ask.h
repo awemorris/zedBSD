@@ -8,8 +8,7 @@
 /*
  * What Calendar asks before it changes or removes an event of an account
  * (ask.c): who the service tells of it, and what does not carry over to a
- * new repeat.  These are rules only; the question page is drawn through
- * editor.h.
+ * new repeat; and the question page that asks it.
  */
 
 #ifndef CALENDAR_ASK_H
@@ -18,6 +17,12 @@
 #include "userland/desktop/calendar/core/event.h"
 
 #include <stddef.h>
+#include <stdint.h>
+
+struct cal_view;
+struct kl_rect;
+struct kl_style;
+struct kl_ui;
 
 /* What telling others an operation brings. */
 #define CAL_TELL_NONE		0U
@@ -38,5 +43,12 @@ void cal_tell_of(const struct ce_group *group, unsigned reach, const char *name,
 
 /* The CE_MORE_* marks in words, cut at a word with "…" past the room; returns the bytes written, 0 for none. */
 size_t cal_more_words(unsigned more, char *text, size_t room);
+
+/*
+ * Draws the question page the editor shows (view->edit_confirm) from top;
+ * returns the id of the button pressed (CAL_ID_EDIT_*), 0 for none, and
+ * *end where the content ends.
+ */
+uint32_t cal_ask_page(const struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, int *end);
 
 #endif

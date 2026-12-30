@@ -83,6 +83,9 @@
 #define CAL_REMIND_S		60
 #define CAL_POSTED_MAX		8U
 
+/* The room of an event's web page; a longer one is not opened. */
+#define CAL_LINK_ROOM		4096U
+
 /*
  * A notification posted that can be clicked: the request's number until the
  * desktop tells the notification's, and the day it opens.
@@ -258,6 +261,7 @@ static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
 static void cal_editor_asked(struct cal_window *calendar);
 static void cal_event_open(struct cal_window *calendar, size_t item);
+static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
 static void cal_month_words(int year, int month, char *out, size_t size);
 static void cal_remind(struct cal_window *calendar);
@@ -2049,12 +2053,13 @@ cal_view_asked(
 	cal_dirty(calendar, "action");
 }
 
-/* Opens an account's event pressed in the frame, and hands the editor's wish to the feed. */
+/* Opens an account's event pressed in the frame or its web page, and hands the editor's wish to the feed. */
 static void
 cal_editor_asked(
 	struct cal_window *calendar)
 {
 	struct cal_wish *wish;
+	char link[CAL_LINK_ROOM];
 	size_t item;
 	int asked;
 	int error;
@@ -2062,6 +2067,9 @@ cal_editor_asked(
 	asked = cal_view_take_open(&calendar->view, &item);
 	if (asked)
 		cal_event_open(calendar, item);
+	asked = cal_view_take_link(&calendar->view, link, sizeof(link));
+	if (asked)
+		cal_web_open(calendar, link);
 
 	asked = cal_view_take_wish(&calendar->view, &wish);
 	if (!asked)
@@ -2074,6 +2082,28 @@ cal_editor_asked(
 	cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
 	cal_dirty(calendar, "wish");
 	cal_log("EVENT wish errno=%d", error);
+}
+
+/* Opens an event's web page in the browser; its address is not logged. */
+static void
+cal_web_open(
+	struct cal_window *calendar,
+	const char *link)
+{
+	struct kl_launch_options options;
+	const char *arguments[3];
+	int error;
+
+	arguments[0] = KEILAND_BINDIR "/browser";
+	arguments[1] = link;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = calendar->window;
+	error = kl_launch(calendar->app, &options);
+	cal_log("WEB open error=%d", error);
+	if (error != 0)
+		cal_view_notice(&calendar->view, kl_tr("The browser could not be opened."), kl_clock_us());
 }
 
 /* Opens the editor on an event of the accounts' snapshot, with the calendar that holds it. */
