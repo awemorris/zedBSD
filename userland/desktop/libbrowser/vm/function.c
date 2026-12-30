@@ -1367,10 +1367,13 @@ function_default_prototype(
 		if (realm->intrinsics[index] == NULL)
 			continue;
 		same = vm_same_object(fallback, vm_value_cell(realm->intrinsics[index]));
-		if (same) {
+		if (!same)
+			continue;
+
+		/* A part the target realm has not made yet has no prototype there, and the caller's stands for it. */
+		if (target_realm->intrinsics[index] != NULL)
 			*prototype = vm_value_cell(target_realm->intrinsics[index]);
-			return 0;
-		}
+		return 0;
 	}
 
 	/* Succeeded: a host-specific fallback remains the explicitly supplied object. */
