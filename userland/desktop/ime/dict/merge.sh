@@ -19,7 +19,7 @@ cat <<'HEADER'
 ;;
 ;; One file of two parts, read in this order:
 ;;
-;;   1. zedBSD's supplement (formerly SKK-JISYO.kei): about two thousand
+;;   1. zedBSD's supplement (formerly SKK-JISYO.kei): about four thousand
 ;;      everyday words written for zedBSD, with the annotations of
 ;;      how verbs and adjectives conjugate.
 ;;   2. REmacs's dictionary (formerly SKK-JISYO.X), from the line
