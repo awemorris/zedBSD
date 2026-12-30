@@ -65,6 +65,7 @@ run_app() {
 	name=$1
 	macro=$2
 	view_src=$3
+	extra=${4:-}
 	test_obj="$OUT/obj/test-$name.o"
 	view_obj="$OUT/obj/view-$name.o"
 	bin="$OUT/media-panes-$name"
@@ -72,7 +73,12 @@ run_app() {
 
 	timeout 120 "$CC" $STRICT $SAN -D"$macro" -c tests/media-panes-host-test.c -o "$test_obj" || exit 2
 	timeout 120 "$CC" $UI_FLAGS $SAN -c "$view_src" -o "$view_obj" || exit 2
-	timeout 120 "$CC" $SAN -o "$bin" "$test_obj" "$view_obj" $OBJECTS -lm || exit 2
+	extra_obj=""
+	if [ -n "$extra" ]; then
+		extra_obj="$OUT/obj/extra-$name.o"
+		timeout 120 "$CC" $UI_FLAGS $SAN -c "$extra" -o "$extra_obj" || exit 2
+	fi
+	timeout 120 "$CC" $SAN -o "$bin" "$test_obj" "$view_obj" $extra_obj $OBJECTS -lm || exit 2
 	timeout 300 "$bin" "$FONT" "$FALLBACK" "$home_dir"
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
@@ -81,7 +87,7 @@ run_app() {
 }
 
 run_app music MEDIA_TEST_MUSIC "$U/music/view.c"
-run_app photos MEDIA_TEST_PHOTOS "$U/photos/view.c"
+run_app photos MEDIA_TEST_PHOTOS "$U/photos/view.c" "$U/photos/pick.c"
 run_app phone MEDIA_TEST_PHONE "$U/phone/view.c"
 
 if [ "$FAILS" -ne 0 ]; then
