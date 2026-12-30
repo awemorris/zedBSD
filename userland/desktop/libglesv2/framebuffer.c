@@ -3299,7 +3299,7 @@ framebuffer_mark(
 		/* A memory object's image is written (glFlush submits it); it has no copy on the CPU. */
 		if (image->texture != NULL && image->texture->imported != NULL) {
 			image->texture->used = state->frame;
-			state->external_written = 1;
+			state->external_written = state->frame;
 			continue;
 		}
 
@@ -4849,7 +4849,7 @@ framebuffer_blit(
 		target->renderbuffer->used = state->frame;
 	if (target->texture != NULL && target->texture->imported != NULL) {
 		target->texture->used = state->frame;
-		state->external_written = 1;
+		state->external_written = state->frame;
 	} else if (target->texture != NULL) {
 		target->texture->used = state->frame;
 		target->texture->gpu_levels[target->face] |= 1U << (unsigned)target->gl_level;

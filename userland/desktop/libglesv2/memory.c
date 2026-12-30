@@ -494,9 +494,6 @@ gles_memory_release(
 		if (surface->frame_open)
 			memory_barrier(state, surface->command, texture->image, 0, 1);
 	}
-
-	/* Nothing written is left to submit. */
-	state->external_written = 0;
 }
 
 /*

@@ -2075,12 +2075,13 @@ struct gles_state {
 	/*
 	 * The memory objects (GL_EXT_memory_object); the textures of theirs
 	 * whose images the recording of acquired_surface's frame holds, and
-	 * whether it writes one of them (glFlush then submits it).
+	 * the frame that last wrote one of them (glFlush submits it while that
+	 * frame is the one being recorded).
 	 */
 	struct gles_names memories;
 	struct gles_texture *acquired_textures;
 	struct zegl_surface *acquired_surface;
-	int external_written;
+	uint64_t external_written;
 
 	/* The buffer objects' device copies kept for reuse (ws101-p017, gles_spare). */
 	struct gles_spare spares[GLES_SPARES];

@@ -1892,7 +1892,7 @@ glFlush(void)
 
 	/* The recording that writes another device's image is submitted and waited for. */
 	surface = context->draw;
-	if (state->external_written && surface != NULL && surface->frame_open)
+	if (state->external_written == state->frame && surface != NULL && surface->frame_open)
 		(void)gles_frame_wait(context, state, state->frame);
 }
 

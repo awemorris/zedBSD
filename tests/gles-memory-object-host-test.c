@@ -783,6 +783,14 @@ test_draws(
 	matches = exporter_halves(exporter, green, green);
 	check("share: glFlush submits what writes the image", matches);
 
+	/* Also after the context stopped being current in between (which hands the image back without submitting). */
+	draw_box(scene, target->framebuffer, 0, 0, SHARED_WIDTH, SHARED_HEIGHT, blue);
+	(void)eglMakeCurrent(session->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	(void)eglMakeCurrent(session->display, session->surface, session->surface, session->context);
+	glFlush();
+	matches = exporter_halves(exporter, blue, blue);
+	check("share: glFlush submits after a context is made current again", matches && error_is(GL_NO_ERROR));
+
 	/* A context made current again in the same frame keeps what it drew. */
 	draw_box(scene, target->framebuffer, 0, 0, SHARED_WIDTH / 2, SHARED_HEIGHT, yellow);
 	(void)eglMakeCurrent(session->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
