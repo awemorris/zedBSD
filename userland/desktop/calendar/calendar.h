@@ -600,6 +600,10 @@ const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
 int cal_store_keep(long index);						/* before a removal that writes the file anew */
 int cal_store_delete(long index);
+int cal_store_delete_turns(long index, const struct ce_group *left);		/* turns written out: left is the series after */
+int cal_store_can_undo(void);							/* 1: the removal before can be put back */
+int cal_store_undo(void);							/* puts it back; ESTALE: the file was changed since */
+void cal_store_undo_forget(void);
 int cal_store_folder(unsigned list, char *path, size_t size);			/* of one of this computer's calendars */
 int cal_store_copy_source(long index, char **text, int *foreign);		/* the file's text, the caller's; NULL when it holds more */
 void cal_store_touched(void);							/* a file was written beside the store */
