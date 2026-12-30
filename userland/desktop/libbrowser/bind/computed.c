@@ -205,6 +205,7 @@ enum computed_property {
 	COMPUTED_OUTLINE,
 	COMPUTED_PLACE_ITEMS,
 	COMPUTED_FONT,
+	COMPUTED_BACKGROUND,
 	COMPUTED_PERSPECTIVE_ORIGIN,
 	COMPUTED_GAP,
 	COMPUTED_MASK,
@@ -462,6 +463,7 @@ static int computed_write_url(const struct vm_string *url, struct wb_units *out)
 static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
 static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
+static int computed_background_picture(const struct css_background_layer *layer, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_list(const struct css_style *style, int property, struct wb_units *out);
@@ -777,6 +779,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "filter", COMPUTED_FILTER },
 	{ "z-index", COMPUTED_Z_INDEX },
 	{ "font", COMPUTED_FONT },
+	{ "background", COMPUTED_BACKGROUND },
 	{ "font-size", COMPUTED_FONT_SIZE },
 	{ "font-weight", COMPUTED_FONT_WEIGHT },
 	{ "font-style", COMPUTED_FONT_STYLE },
@@ -5479,6 +5482,7 @@ computed_write_keyword(
 		/* The image of each layer, with ", " between them. */
 		error = computed_background_image(style, out);
 		break;
+	case COMPUTED_BACKGROUND:
 	case COMPUTED_BACKGROUND_REPEAT:
 	case COMPUTED_BACKGROUND_ATTACHMENT:
 	case COMPUTED_BACKGROUND_ORIGIN:
@@ -6965,23 +6969,28 @@ computed_background_image(
 			if (error != 0)
 				return error;
 		}
-
-		/* An image-set(), a gradient, the URL in quotes, or none. */
-		if (layer.image_set != NULL) {
-			error = computed_write_image_set(layer.image_set, out);
-		} else if (layer.gradient != NULL) {
-			error = computed_gradient(layer.gradient, out);
-		} else if (layer.image == NULL) {
-			error = computed_ascii("none", out);
-		} else {
-			error = computed_write_url(layer.image, out);
-		}
+		error = computed_background_picture(&layer, out);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: every layer is written. */
 	return 0;
+}
+
+/* Writes one layer's image: an image-set(), a gradient, the URL in quotes, or none. */
+static int
+computed_background_picture(
+	const struct css_background_layer *layer,
+	struct wb_units *out)
+{
+	if (layer->image_set != NULL)
+		return computed_write_image_set(layer->image_set, out);
+	if (layer->gradient != NULL)
+		return computed_gradient(layer->gradient, out);
+	if (layer->image == NULL)
+		return computed_ascii("none", out);
+	return computed_write_url(layer->image, out);
 }
 
 /* Writes a background longhand (or background-position) that has an entry for each layer, with ", " between them. */
@@ -7005,6 +7014,16 @@ computed_background_list(
 			if (error != 0)
 				return error;
 		}
+
+		/* The shorthand's color is the last layer's. */
+		if (property == COMPUTED_BACKGROUND && index == layers - 1) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_BACKGROUND, style->background_color,
+			    (style->current_colors & (1U << 4)) != 0U, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
 		error = computed_background_entry(&layer, property, out);
 		if (error != 0)
 			return error;
@@ -7021,7 +7040,23 @@ computed_background_entry(
 	int property,
 	struct wb_units *out)
 {
+	static const int parts[] = {
+		COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_ATTACHMENT, COMPUTED_BACKGROUND_POSITION, COMPUTED_BACKGROUND_SIZE,
+		COMPUTED_BACKGROUND_ORIGIN, COMPUTED_BACKGROUND_CLIP
+	};
+	size_t index;
 	int error;
+
+	/* The shorthand's layer: its image and then the entry of each longhand, the size after a slash. */
+	if (property == COMPUTED_BACKGROUND) {
+		error = computed_background_picture(layer, out);
+		for (index = 0; error == 0 && index < sizeof(parts) / sizeof(parts[0]); index++) {
+			error = computed_ascii(parts[index] == COMPUTED_BACKGROUND_SIZE ? " / " : " ", out);
+			if (error == 0)
+				error = computed_background_entry(layer, parts[index], out);
+		}
+		return error;
+	}
 
 	/* The keywords. */
 	if (property == COMPUTED_BACKGROUND_REPEAT) {

@@ -109,3 +109,10 @@ d.designMode = 'off'; t(d.execCommand('insertText', false, 'n'), d.body.innerHTM
 <p id=a>x<script>var s = getComputedStyle($('a')), n = [].slice.call(s);
 t(['background', 'font', 'gap', 'mask', 'outline', 'place-items'].filter(function (p) { return n.indexOf(p) >= 0 }).join() || 'none', new Set(n).size === n.length, n.indexOf('background-color') >= 0, s.font !== '')</script>
 = none true true true
+@@ computed-background
+<p id=a style="background:red">x<p id=b style="background:linear-gradient(red,blue) 10px 20%/auto 5px no-repeat, none fixed content-box, #0f08">x<p id=c>x<script>
+t(css('a', 'background')); t(css('b', 'background')); t(css('c', 'background')); t(getComputedStyle($('a')).background === css('a', 'background'))</script>
+= rgb(255, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
+= linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) no-repeat scroll 10px 20% / auto 5px padding-box border-box, none repeat fixed 0% 0% / auto content-box content-box, rgba(0, 255, 0, 0.533) none repeat scroll 0% 0% / auto padding-box border-box
+= rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
+= true
