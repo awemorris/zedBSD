@@ -18,7 +18,9 @@
  * KL_WINDOW_TABLET_* inputs (libkeiland's tablet protocol, taken with
  * kl_window_accept_tablet) and feed the same queue (tablet.c) with the pen's
  * own pressure and tilt; a pen without the tablet protocol arrives as the
- * pointer.  Keys are queued as pressed (Notes turns the window's repeat off).
+ * pointer.  A press of the right button asks for a context menu at its place
+ * (main.c opens it).  Keys are queued as pressed (Notes turns the window's
+ * repeat off).
  * The menus' choices come as KL_WINDOW_ACTION inputs (menu.c).  The touch
  * screen's events queue for touch.c.  The compositor decorates the window
  * (its title bar).
@@ -426,12 +428,25 @@ window_event(
 	}
 }
 
-/* The left button starts and ends a contact. */
+/* The left button starts and ends a contact; a press of the right one asks for a context menu. */
 static void
 window_button(
 	struct notes_window *window,
 	const struct kl_window_event *event)
 {
+	/*
+	 * The right button asks for a context menu at its press, but not while
+	 * the left one draws.  Its release is the menu's and may not come.
+	 */
+	if (event->code == KL_BUTTON_RIGHT) {
+		if (event->pressed && !window->pointer_down) {
+			window->context_asked = 1;
+			window->context_x = (float)event->x;
+			window->context_y = (float)event->y;
+		}
+		return;
+	}
+
 	/* Only the left button draws. */
 	if (event->code != WINDOW_BUTTON_LEFT)
 		return;
