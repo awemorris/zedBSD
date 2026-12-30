@@ -84,6 +84,7 @@
 #include "lock-keypad.h"
 #include "lock-keypad-draw.h"
 #include "lock-swipe.h"
+#include "record.h"
 #include "tablet.h"
 #include "text-wrap.h"
 #include "touch.h"
@@ -612,6 +613,9 @@ kwl_lock(
 	/* A swap of arranged windows being dragged is given up (arrange-shell.c, ws177-p036). */
 	kwl_arrange_swap_cancel(server, "lock");
 	kwl_bar_popups_dismiss(server, KWL_BAR_POPUP_NONE, "lock");
+
+	/* A recording of the screen stops and is saved; the lock does not wait for it (record.c). */
+	kwl_record_stop(server, KWL_RECORD_LOCKED);
 
 	/* The on-screen keyboard's panel goes with the desktop it types into. */
 	kwl_keyboard_close(server, "lock");

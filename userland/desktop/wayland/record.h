@@ -9,9 +9,9 @@
  * The screen's recording as the compositor runs it: a panel chooses what a
  * recording takes (record-panel.c), a recording begins with that, /usr/libexec/keiland-recorder is started and a count of
  * three shows; once the count is over the frames drawn are copied into the
- * slots the recorder gives (record-pictures.c), and Shift+Super+R, a change of
- * the output or a lost GPU ends it.  The file is the recorder's; the
- * compositor only says how it ended.
+ * slots the recorder gives (record-pictures.c), and Shift+Super+R, the lock, a
+ * sleep, a change of the output, a lost GPU or a nearly full disk ends it.
+ * The file is the recorder's; the compositor only says how it ended.
  *
  * Only the main thread calls these.  Nothing here waits for the recorder,
  * the disk or the GPU, but where waiting is allowed: the GPU's loss and the
@@ -65,12 +65,27 @@ kwl_record_time_text(
 	(void)snprintf(text, size, "%02u:%02u", (unsigned)(seconds / 60U), (unsigned)(seconds % 60U));
 }
 
+/*
+ * Why a recording stops when it is not the person who stops it; the first
+ * reason stays, and the notification says it.
+ */
+enum kwl_record_end {
+	KWL_RECORD_BY_USER = 0,
+	KWL_RECORD_LOCKED,
+	KWL_RECORD_SLEEP,
+	KWL_RECORD_DISPLAY,
+	KWL_RECORD_GPU,
+	KWL_RECORD_DISK
+};
+
 void kwl_record_toggle(struct kwl_server *server, const char *why);
 int kwl_record_begin(struct kwl_server *server, const struct kwl_record_choice *choice);
 void kwl_record_cancel(struct kwl_server *server, const char *why);
 unsigned kwl_record_count(void);
 unsigned kwl_record_phase(void);
-void kwl_record_stop(struct kwl_server *server, const char *why);
+void kwl_record_stop(struct kwl_server *server, enum kwl_record_end end);
+int kwl_record_holds(struct kwl_server *server);
+void kwl_record_woke(struct kwl_server *server);
 int kwl_record_active(void);
 int kwl_record_busy(void);
 int kwl_record_wants_frames(void);
