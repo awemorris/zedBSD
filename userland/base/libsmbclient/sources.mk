@@ -15,6 +15,7 @@ LIBSMBCLIENT_SOURCES := \
 	userland/base/libsmbclient/smb-file.c \
 	userland/base/libsmbclient/smb-name.c \
 	userland/base/libsmbclient/smb-path.c \
+	userland/base/libsmbclient/smb-rpc.c \
 	userland/base/libsmbclient/smb-session.c \
 	userland/base/libsmbclient/smb-status.c \
 	userland/base/libsmbclient/smb-wire.c

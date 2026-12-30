@@ -600,6 +600,19 @@ CONFIG_DRIVER_CAMERA              ?= n
 CONFIG_DRIVER_SMARTCARD           ?= n
 
 ################################################
+# Security Chip
+################################################
+
+########################
+# Drivers
+########################
+
+# [TPM 2.0 driver] (/dev/security)
+#  - Note: Not implemented yet, only the interfaces exist and no chip is looked for.
+#  - Depends: CONFIG_DRIVER_ACPI
+CONFIG_DRIVER_TPM                 ?= n
+
+################################################
 # ACPI
 ################################################
 
@@ -694,6 +707,11 @@ CONFIG_USERLAND_STATIC            ?= n
 #    share one text in memory and one file on the disk.  The packages are
 #    selected as well; a set-user-ID program stays a program of its own.
 CONFIG_USERLAND_SINGLEBINARY      ?=
+
+# [SSH Root Login]
+#  - Description: Let root log in over SSH (PermitRootLogin of
+#    /etc/ssh/sshd_config): y for yes, anything else for no.
+CONFIG_SSHD_ROOT_LOGIN            ?= n
 
 # [Image Packages]
 #  - Description: The packages the image is made with (for example chromium):

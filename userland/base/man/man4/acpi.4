@@ -110,6 +110,32 @@ A write of no bytes, or of 512 or more, fails with
 .BR EINVAL .
 A write evaluates what the firmware provides: the methods that it names do
 what their code does.
+.PP
+A write that starts with
+.RB \(lq "table " \(rq
+asks for a firmware table instead, by the four letters or digits of its
+signature, for example
+.RB \(lq "table TPM2" \(rq.
+The reads that follow return the bytes of the table as it starts with its
+header, two hexadecimal digits for each byte and sixteen bytes to a line.
+Nothing is evaluated.
+When the firmware lists several tables with one signature, the first is
+given.
+Only the tables that the root table lists are found, so the DSDT and the
+FACS, which the FADT names, are not.
+A table that is not there gives
+.IR "table NAME = error n" .
+A name that is not four letters or digits fails with
+.BR EINVAL ,
+and a table whose text does not fit in the kernel's memory fails with
+.B ENOMEM
+and gives nothing.
+.PP
+For example:
+.PP
+.nf
+exec 3<>/dev/acpi; printf \(aqtable TPM2\en\(aq >&3; cat <&3; exec 3>&-
+.fi
 .SH FILES
 .TP
 .B /dev/acpi
