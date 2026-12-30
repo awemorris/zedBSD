@@ -25,6 +25,7 @@ window itself, which keeps the messages in memory.
 | --- | --- |
 | `i/<stream>/<id>` | one message; the value has the sync's 12-byte head, which `ol_item_get` takes off |
 | `k/folder/<stream>` | one folder |
+| `k/opened/<stream>` | `at`: seconds, when the folder was last at the front (written at most once an hour) |
 | `k/service` | what the service can do |
 | `k/moved/<key>` | `to`: the key the message of `<key>` has now |
 | `k/body/<key>` | how far the message's body is: `state` (`asked`, `there`, `words` or `failed`), `error` (why it failed) and `opened` (seconds, when the user last asked for it) |
@@ -151,3 +152,27 @@ sent:
 | read | read | one read with the later flag |
 | move from A to B | move from B to C | one move from A to C, also when C is A |
 | anything else, or an earlier one that may have been sent | | not joined |
+
+## A round
+
+`mailsync` keeps each account in rounds.  A round takes what changed since
+the last one, in this order, and takes each folder once:
+
+| What | When |
+| --- | --- |
+| the list of folders | first after the start; 30 minutes after the last one; 5 minutes after it while the window is at the front; in the round after a folder turned out to be gone |
+| the folders at the front | every round, first (when more than three folders are at the front, only the inbox is taken as such) |
+| the inbox | every round |
+| drafts, sent, archive, trash and junk | 30 minutes after their last round |
+| a folder that was at the front within seven days | 30 minutes after its last round |
+| every other folder | not taken; the list of folders tells its unread count |
+
+| Case | What the round does |
+| --- | --- |
+| longer than 30 seconds | it stops after the page it is keeping, once it has kept one, and asks for another round at once, so that changes that wait get their turn; the next one goes on from that page |
+| the process is stopped in the middle | the next start goes on from the last page kept |
+| a folder is gone at the service | it is passed over, and the folders are listed again |
+| one folder's answer cannot be read, or its mark has to wait | the others go on; the round ends with the first such error |
+| the service cannot be reached or asks to wait, the sign-in is gone, there is no room, or the round is cancelled | the round ends there with that outcome, and the loop sets the state and the next time |
+| an account of a service `mailsync` does not know | that account is broken; the others work |
+| a change in `incoming/` | refused; it stays, blocked |
