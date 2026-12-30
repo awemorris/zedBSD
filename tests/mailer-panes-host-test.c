@@ -554,6 +554,21 @@ kl_app_post(
 }
 
 /*
+ * Stub program launch.
+ */
+int
+kl_launch(
+	struct kl_app *app,
+	const struct kl_launch_options *options)
+{
+	UNUSED_PARAMETER(app);
+	UNUSED_PARAMETER(options);
+
+	/* Reports success. */
+	return 0;
+}
+
+/*
  * Stub desktop notification.
  */
 int

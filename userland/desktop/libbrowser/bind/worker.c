@@ -491,6 +491,8 @@ worker_start(
 		script.url = wb_buffer_string(&address);
 		script.name = wb_buffer_string(&name);
 		script.mime = wb_buffer_string(&mime);
+		script.headers = wb_buffer_string(&lines);
+		script.headers_length = lines.length;
 		script.module = js_argument(args, count, 5) == VM_VALUE_TRUE;
 		script.credentials = BIND_CREDENTIALS_SAME_ORIGIN;
 		differs = strcmp(wb_buffer_string(&mode), "omit");
@@ -564,14 +566,49 @@ worker_start_bytes(
 	struct bind_worker_script *script,
 	int *started)
 {
+	struct bind_csp_request check;
 	struct bind_origin opaque;
+	struct wb_buffer policies;
+	int inherits;
+	int allowed;
 	int differs;
 	int error;
 
-	/* A window that can make none, or one with policies (worker-src is not looked at yet), starts none. */
+	/* A window that can make none starts none. */
 	*started = 0;
-	if (window->host.worker == NULL || window->host.worker->start == NULL || window->csp_count != 0)
+	if (window->host.worker == NULL || window->host.worker->start == NULL)
 		return 0;
+
+	/* A blob: URL, which no request was made for, is asked of the policies here (the others are asked by the request). */
+	differs = strncmp(script->url, "blob:", 5U);
+	if (differs == 0) {
+		memset(&check, 0, sizeof(check));
+		check.kind = BIND_CSP_WORKER;
+		check.url = script->url;
+		error = bind_csp_check(window, &check, &allowed, NULL);
+		if (error != 0)
+			return error;
+
+		/* A refused one is not started: the owner hears an error. */
+		if (!allowed)
+			return 0;
+	}
+
+	/* A script with no response of its own is under its maker's policies, and another under its response's headers. */
+	wb_buffer_init(&policies);
+	inherits = bind_csp_url_inherits(script->url);
+	if (inherits && window->csp_count != 0) {
+		error = bind_csp_carry(window, &policies);
+		if (error != 0) {
+			wb_buffer_release(&policies);
+			return error;
+		}
+		script->policies = wb_buffer_string(&policies);
+	}
+
+	/* The headers of a blob: or data: URL's answer are not the script's. */
+	if (inherits)
+		script->headers = NULL;
 
 	/* A data: URL's script has an origin of its own; any other has the window's. */
 	script->insecure = window->insecure;
@@ -585,6 +622,7 @@ worker_start_bytes(
 
 	/* The embedder copies the script and takes it. */
 	error = window->host.worker->start(window->host.worker_context, window, number, script);
+	wb_buffer_release(&policies);
 	if (error == ENOMEM)
 		return error;
 	if (error == 0)

@@ -669,6 +669,34 @@ first 200, and `people_count` tells how many there are.
 
 Host test: `tests/calendarsync-graph-event-host-test.sh`.
 
+The events of a calendar (`calendarsync/graph-read.c`) are its calendar view
+from the first of this month a year ago to the end of the day before the first
+of this month two years ahead, in UTC.  The view is asked as a delta, the
+main calendar at `me/calendarView/delta` and another at its own address; the
+pages' links are kept as the marks and followed as they are.  The scope of the
+marks is `v1;<from>;<to>`, so a new month reads every calendar again, and the
+events shown before stay until the new reading is whole.  A mark the service
+no longer takes does the same.  The record's `from`, `to` and `month` say what
+is held, written when a reading ends.
+
+The delta gives a turn of a series with its times only, and may not give the
+series itself.  The master of a turn is asked for (`me/events/<id>`) unless
+this reading of the calendar has already seen it, and goes into the same page
+as the turn, so no turn is ever kept without its series; a master the service
+does not have takes its turns with it.  A request that fails fails the whole
+page, which is asked for again.  A page too large to take is asked for again
+with 25 and then 5 items.
+
+The service documents no delta for a calendar other than the main one.  A
+calendar whose first delta request is refused (400, 404, 405 or 501) is read
+whole from its calendar view instead, its `mode` becomes `poll`, and it is read
+again every 30 minutes; what a reading does not give is removed at its end.
+
+A round that has read events for 30 seconds stops after the page at hand and
+asks for another round, which starts with the calendar not finished.
+
+Host test: `tests/calendarsync-graph-host-test.sh`.
+
 ## Languages
 
 Every text on the screen and in notifications comes from the `calendar`

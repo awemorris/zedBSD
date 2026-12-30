@@ -102,6 +102,7 @@
 #define ML_ID_ATTACH		28U
 #define ML_ID_PLACE		29U
 #define ML_ID_RETRY		30U
+#define ML_ID_STATUS		31U
 #define ML_ID_ATTACH_REMOVE	100U
 #define ML_ID_PANE		200U
 
@@ -115,6 +116,10 @@
 /* Where the accounts' folders start below the sidebar's top, and how far above its bottom they end (Add Account, Get Mail). */
 #define ML_VIEW_FOLDERS_TOP	104
 #define ML_VIEW_FOLDERS_BOTTOM	112
+
+/* The status line under Get Mail, and how far what is above it moves up for a second line. */
+#define ML_VIEW_TEXT_STATUS	11U
+#define ML_VIEW_STATUS_LINE	14
 
 /* The colors: the folders' ground on an opaque window, white, and a code's tint. */
 #define ML_COLOR_SIDEBAR	kl_theme_follow(KL_RGB(0xf4f6f9), KL_RGB(0x1f232a))
@@ -161,6 +166,7 @@ static const struct pn_look *view_look(const struct ml_view *view);
 static void view_layout(const struct ml_view *view, int width, int height, struct view_layout *layout);
 static void view_layout_panes(const struct ml_view *view, int width, int height, struct view_layout *layout);
 static void view_sidebar(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
+static size_t view_status_wrap(const struct kl_style *style, const char *status, int width);
 static void view_list(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_row(struct ml_view *view, const struct kl_style *style, size_t index, const struct kl_rect *row, int chosen);
 static void view_reader(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
@@ -184,7 +190,7 @@ static void view_setup(struct ml_view *view, struct kl_ui *ui, const struct kl_s
 static void view_request(struct ml_view *view, unsigned action, long message);
 static const char *view_action_name(unsigned action);
 static int view_newer(const struct ml_message *messages, size_t a, size_t b);
-static int view_no_account(void);
+static int view_no_account(const struct ml_view *view);
 static const struct ml_shown *view_account(const struct ml_view *view);
 static const struct ml_place *view_place_of(const struct ml_shown *account, const char *stream);
 static const char *view_inbox(const struct ml_shown *account);
@@ -555,7 +561,7 @@ ml_view_draw(
 	look = view_look(view);
 	normal[0] = ML_VIEW_SIDEBAR;
 	normal[1] = ML_VIEW_LIST;
-	no_account = view_no_account();
+	no_account = view_no_account(view);
 	if (view->narrow) {
 		shown = 0U;
 	} else if (view->adding || no_account) {
@@ -732,7 +738,7 @@ view_layout(
 	view_layout_panes(view, width, height, layout);
 
 	/* The form, when there is no account or one is being added. */
-	no_account = view_no_account();
+	no_account = view_no_account(view);
 	if (!view->adding && !no_account)
 		return;
 
@@ -836,9 +842,12 @@ view_sidebar(
 	size_t account_count;
 	size_t online_count;
 	size_t unread;
+	size_t wrap;
 	size_t a;
+	unsigned hit;
 	int clicked;
 	int current;
+	int extra;
 	int width;
 	int folder;
 	int top;
@@ -854,6 +863,12 @@ view_sidebar(
 	if (clicked)
 		ml_view_action(view, ML_ACTION_NEW, now_us);
 
+	/* A status too long for one line takes two, and what is above it moves up. */
+	wrap = view_status_wrap(style, view->status, area->width - 32);
+	extra = 0;
+	if (wrap != 0U)
+		extra = ML_VIEW_STATUS_LINE;
+
 	/*
 	 * The accounts' folders between New Message and Add Account, scrolled
 	 * when they do not fit (ws177-p015): their height is the last frame's.
@@ -861,7 +876,7 @@ view_sidebar(
 	viewport.x = area->x;
 	viewport.y = area->y + ML_VIEW_FOLDERS_TOP;
 	viewport.width = area->width;
-	viewport.height = area->height - ML_VIEW_FOLDERS_TOP - ML_VIEW_FOLDERS_BOTTOM;
+	viewport.height = area->height - ML_VIEW_FOLDERS_TOP - ML_VIEW_FOLDERS_BOTTOM - extra;
 	if (viewport.height < 0)
 		viewport.height = 0;
 	kl_scroll_set_size(&view->sidebar_scroll, (double)viewport.width, (double)view->sidebar_height, (double)viewport.width, (double)viewport.height);
@@ -929,7 +944,7 @@ view_sidebar(
 
 	/* Add Account above Get Mail. */
 	button.x = area->x + 14;
-	button.y = area->y + area->height - 104;
+	button.y = area->y + area->height - 104 - extra;
 	button.width = area->width - 28;
 	button.height = 32;
 	clicked = kl_button(ui, style, ML_ID_ADD, &button, "Add Account", 0U);
@@ -937,11 +952,56 @@ view_sidebar(
 		ml_view_action(view, ML_ACTION_ADD_ACCOUNT, now_us);
 
 	/* Get Mail at the bottom, and when it last did (or what failed). */
-	button.y = area->y + area->height - 64;
+	button.y = area->y + area->height - 64 - extra;
 	clicked = kl_button(ui, style, ML_ID_GET, &button, "Get Mail", 0U);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_GET, now_us);
-	(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, view->status, 11U, 0, area->width - 32, style->theme->text_faint);
+	if (wrap == 0U) {
+		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, view->status, ML_VIEW_TEXT_STATUS, 0, area->width - 32, style->theme->text_faint);
+	} else {
+		(void)kl_text_draw(style->text, style->canvas, area->x + 16, area->y + area->height - 16 - extra, view->status, wrap, ML_VIEW_TEXT_STATUS, 0, style->theme->text_faint);
+		(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, area->y + area->height - 16, view->status + wrap, ML_VIEW_TEXT_STATUS, 0, area->width - 32, style->theme->text_faint);
+	}
+
+	/* The line of an account of the resident can be pressed: a sign-in it asks for is done from there. */
+	if (view->online[0] != '\0') {
+		button.x = area->x + 8;
+		button.y = area->y + area->height - 30 - extra;
+		button.width = area->width - 16;
+		button.height = 22 + extra;
+		hit = kl_ui_hit(ui, ML_ID_STATUS, 0U, &button);
+		if ((hit & KL_HIT_CLICKED) != 0U)
+			view_request(view, ML_ACTION_ONLINE_STATUS, -1);
+	}
+}
+
+/*
+ * How many bytes of the status go on its first line when it takes two; 0:
+ * it goes on one.
+ */
+static size_t
+view_status_wrap(
+	const struct kl_style *style,
+	const char *status,
+	int width)
+{
+	size_t length;
+	size_t first;
+	int measured;
+
+	/* All of it on one line when it fits. */
+	length = strlen(status);
+	measured = kl_text_width(style->text, status, length, ML_VIEW_TEXT_STATUS, 0);
+	if (measured <= width)
+		return 0U;
+
+	/* Broken between words; a sidebar too narrow for any leaves one line. */
+	first = kl_text_break(style->text, status, ML_VIEW_TEXT_STATUS, 0, width);
+	if (first >= length)
+		return 0U;
+
+	/* Succeeded: the rest goes on the second line. */
+	return first;
 }
 
 /*
@@ -1078,7 +1138,7 @@ view_list(
 	/* The clip goes, the bar shows while the list moves, and a word for an empty list. */
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->list_scroll, style->canvas, &list, style->theme, now_us);
-	if (shown == 0U) {
+	if (shown == 0U && !view->looking) {
 		empty = "No messages";
 		if (waiting)
 			empty = "Getting mail...";
@@ -2013,7 +2073,7 @@ view_setup(
 	clicked = kl_button(ui, style, ML_ID_SIGN_IN, &button, done, KL_BUTTON_PRIMARY);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SIGN_IN, now_us);
-	no_account = view_no_account();
+	no_account = view_no_account(view);
 	if (!no_account) {
 		button.x -= button.width + 8;
 		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Cancel", 0U);
@@ -2248,10 +2308,15 @@ view_setup_clear(
 
 /* Tells whether there is no account at all, by hand or of the resident. */
 static int
-view_no_account(void)
+view_no_account(
+	const struct ml_view *view)
 {
 	size_t hand_count;
 	size_t online_count;
+
+	/* Not said while the resident's accounts are not yet known. */
+	if (view->looking)
+		return 0;
 
 	/* Either kind. */
 	(void)ml_accounts(&hand_count);

@@ -55,6 +55,7 @@ enum csp_directive {
 	CSP_OBJECT,
 	CSP_FRAME,
 	CSP_CHILD,
+	CSP_WORKER,
 	CSP_BASE,
 	CSP_FORM,
 	CSP_TRUSTED_TYPES,
@@ -145,8 +146,8 @@ struct csp_event_values {
 /* The names of the directives a policy keeps, in the order of enum csp_directive. */
 static const char *const csp_names[CSP_COUNT] = {
 	"default-src", "script-src", "script-src-elem", "script-src-attr", "style-src", "style-src-elem", "style-src-attr",
-	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "base-uri", "form-action",
-	"trusted-types", "require-trusted-types-for"
+	"img-src", "font-src", "media-src", "connect-src", "object-src", "frame-src", "child-src", "worker-src",
+	"base-uri", "form-action", "trusted-types", "require-trusted-types-for"
 };
 
 /*
@@ -156,7 +157,7 @@ static const char *const csp_names[CSP_COUNT] = {
  */
 static const char *const csp_ignored[] = {
 	"report-uri", "report-to", "upgrade-insecure-requests",
-	"block-all-mixed-content", "worker-src", "manifest-src", "prefetch-src", "navigate-to", "fenced-frame-src",
+	"block-all-mixed-content", "manifest-src", "prefetch-src", "navigate-to", "fenced-frame-src",
 	"plugin-types", "require-sri-for", "webrtc", "frame-ancestors", "sandbox", NULL
 };
 
@@ -182,7 +183,8 @@ static const struct csp_kind csp_kinds[] = {
 	{ "form-action", { CSP_FORM, -1, -1, -1 } },
 	{ "script-src-elem", { CSP_SCRIPT_ELEM, CSP_SCRIPT, CSP_DEFAULT, -1 } },
 	{ "trusted-types", { CSP_TRUSTED_TYPES, -1, -1, -1 } },
-	{ "require-trusted-types-for", { CSP_REQUIRE_TRUSTED, -1, -1, -1 } }
+	{ "require-trusted-types-for", { CSP_REQUIRE_TRUSTED, -1, -1, -1 } },
+	{ "worker-src", { CSP_WORKER, CSP_CHILD, CSP_SCRIPT, CSP_DEFAULT } }
 };
 
 static int csp_lower(int c);
@@ -1317,6 +1319,10 @@ bind_csp_hop_rules(
 		if (!picked)
 			continue;
 		entry = &policy->entries[csp_kinds[kind].chain[position]];
+
+		/* What 'strict-dynamic' trusts is not looked at by its host. */
+		if (kind == BIND_CSP_WORKER && (entry->flags & CSP_STRICT_DYNAMIC) != 0U)
+			continue;
 		error = csp_hop_lines(policy, entry, out);
 		if (error != 0)
 			return error;
@@ -3389,6 +3395,10 @@ csp_policy_decide(
 		if (script && (flags & CSP_STRICT_DYNAMIC) != 0U) {
 			/* A source with no element behind it is taken as the parser's, which is the side that closes. */
 			parser_created = 1;
+
+			/* A worker's imports have no element and are made by its script, which is trusted. */
+			if (check->window != NULL && check->window->worker)
+				parser_created = 0;
 			if (check->request->element != NULL && (check->request->element->node.flags & DOM_NODE_PARSER_CREATED) == 0U)
 				parser_created = 0;
 
@@ -3420,6 +3430,12 @@ csp_policy_decide(
 		/* An external script under 'strict-dynamic' is refused by its host: the hosts are not looked at. */
 		if (script && (flags & CSP_STRICT_DYNAMIC) != 0U)
 			return 0;
+	}
+
+	/* A worker is made by a script, which 'strict-dynamic' trusts. */
+	if (check->request->kind == BIND_CSP_WORKER && (flags & CSP_STRICT_DYNAMIC) != 0U) {
+		*allowed = 1;
+		return 0;
 	}
 
 	/* The rest names a URL, which the list covers or not. */
@@ -3580,6 +3596,7 @@ csp_message(
 	struct wb_buffer shown;
 	enum bind_csp_kind action;
 	int inline_source;
+	int whole;
 	int error;
 
 	/* The directive that answered, and what the action was. */
@@ -3672,6 +3689,8 @@ csp_message(
 	} else {
 		/* An action with a URL. */
 		what = "Loading the script";
+		if (action == BIND_CSP_WORKER)
+			what = "Creating a worker from";
 		if (action == BIND_CSP_STYLE_ELEM)
 			what = "Loading the stylesheet";
 		else if (action == BIND_CSP_IMG)
@@ -3691,9 +3710,15 @@ csp_message(
 		else if (action == BIND_CSP_FRAME)
 			what = "Framing";
 
-		/* A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, which is told whole. */
+		/*
+		 * A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, and a worker's
+		 * that was not redirected, which are told whole.
+		 */
 		wb_buffer_init(&shown);
-		if (action != BIND_CSP_FORM) {
+		whole = action == BIND_CSP_FORM;
+		if (action == BIND_CSP_WORKER && !check->request->redirected)
+			whole = 1;
+		if (!whole) {
 			if (action == BIND_CSP_FRAME)
 				error = csp_frame_uri(check, 1, &shown);
 			else
@@ -3718,6 +3743,10 @@ csp_message(
 	/* Which directive stood in for the one the kind is named by. */
 	if (position > 0) {
 		previous = csp_names[kind->chain[position - 1]];
+
+		/* A worker's is named by worker-src, whichever stood between it and the one that answered. */
+		if (action == BIND_CSP_WORKER)
+			previous = "worker-src";
 		if (kind->chain[position] == CSP_DEFAULT)
 			error = wb_buffer_printf(message, " Note also that '%s' was not explicitly set, so '%s' is used as a fallback.", previous, used);
 		else

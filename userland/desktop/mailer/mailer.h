@@ -117,10 +117,14 @@ struct ml_shown {
 	char stream[17];	/* whose messages these are */
 	struct ml_message *messages;
 	size_t message_count;
+	size_t refused;		/* changes the service refused */
 };
 
 /* The code of the event the thread posts when results wait (kl_app_post). */
 #define ML_POST_RESULTS		1U
+
+/* The code of the event the feed of the resident's accounts posts when news waits (kl_app_post). */
+#define ML_POST_FEED		2U
 
 /* The actions of the menu, the keys and the buttons. */
 #define ML_ACTION_NEW		1U
@@ -143,6 +147,7 @@ struct ml_shown {
 #define ML_ACTION_TRUST		18U	/* the answer about a certificate (the request's message: 1 trusted, 0 not) */
 #define ML_ACTION_PLACE		19U	/* another folder of an account of the resident is shown */
 #define ML_ACTION_BODY		20U	/* the body of the message is wanted */
+#define ML_ACTION_ONLINE_STATUS	21U	/* the status line of an account of the resident was pressed */
 
 /* The questions the view asks over the window (ws177-p015). */
 #define ML_QUESTION_NONE	0U
@@ -241,6 +246,7 @@ struct ml_view {
 	struct kl_rect attach_row;
 
 	int adding;
+	int looking;		/* the resident's accounts are not yet known: no form for there being none */
 	int editing;
 	struct kl_field setup_name;
 	struct kl_field setup_address;

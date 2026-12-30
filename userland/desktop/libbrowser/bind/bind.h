@@ -349,6 +349,23 @@ struct bind_media {
 #define BIND_MEDIA_SEEKABLE	1
 #define BIND_MEDIA_PLAYED	2
 
+/*
+ * One cue a video shows (bind_host.media_captions): its words, where VTTCue's
+ * members put it (line and position may be auto), its size (percent) and its
+ * alignment (0 center, 1 left, 2 right).
+ */
+struct bind_caption {
+	const uint16_t *units;
+	size_t length;
+	double line;
+	int line_auto;
+	int snap;
+	double position;
+	int position_auto;
+	double size;
+	int align;
+};
+
 /* What bind_media_notify tells a media element's script side (text, and the answer). */
 #define BIND_MEDIA_NOTIFY_EVENT		1	/* text: the type of an event queued at the element */
 #define BIND_MEDIA_NOTIFY_SETTLE	2	/* text: NULL resolves the pending play promises, else the DOMException's name rejects them */
@@ -1267,6 +1284,8 @@ struct bind_host {
 	int (*media_ranges)(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
 	/* Writes a media element's text: which 0 its currentSrc, 1 its error's message. */
 	int (*media_text)(void *context, struct dom_element *element, int which, struct wb_buffer *text);
+	/* Takes the cues a video shows now in place of those it showed before (may be NULL). */
+	int (*media_captions)(void *context, struct dom_element *element, const struct bind_caption *captions, size_t count);
 	/* The MediaSource stores (NULL: no Media Source Extensions; a MediaSource then never attaches). */
 	const struct bind_mse_calls *mse;
 	/* An <img>'s state (BIND_IMAGE_*); restart loads its source again, a load or error event to follow. */
@@ -1674,7 +1693,9 @@ enum bind_csp_kind {
 	/* The making of a Trusted Types policy: the text is its name. */
 	BIND_CSP_TRUSTED_POLICY,
 	/* A string given to a sink that takes a trusted value: the text is the string. */
-	BIND_CSP_TRUSTED_SINK
+	BIND_CSP_TRUSTED_SINK,
+	/* The script of a worker the window makes. */
+	BIND_CSP_WORKER
 };
 
 /*
