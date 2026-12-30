@@ -2463,7 +2463,7 @@ environment_install_factory(
 /*
  * structuredClone (the clone of the plain data a page keeps): written in the
  * page's own language.  It is a function of a prototype-less table of natives
- * (detach, detached, transferKind, transferCopy, transferDetach, brand,
+ * (detach, detached, held, transferKind, transferCopy, transferDetach, brand,
  * platform, readRect, makeRect, readException, readGeometry, makeGeometry and
  * clonePrelude) and the realm's captured built-ins.  transferKind reports 0
  * for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a
@@ -2617,6 +2617,7 @@ static const char environment_structured_clone[] =
 	"        if (kind === 0) throw new B.DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
 	"        if (indexOf(list, item) !== i) throw new B.DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
 	"        if (kind === -1 && native.detached(item)) throw new B.DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"        if (kind === -1 && native.held(item)) throw new B.TypeError(pre + 'ArrayBuffer at index ' + i + ' is not detachable and could not be transferred.');\n"
 	"        if (kind === 3) throw new B.DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
 	"        if (kind === 4) throw new B.DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
 	"        if (kind === 5) throw new B.DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
@@ -2660,6 +2661,28 @@ environment_clone_detached(
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* held(value): whether a value is an ArrayBuffer a script cannot transfer (the buffer of a WebAssembly memory). */
+int
+bind_clone_buffer_held(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int held;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The mark of the buffer, when the value is one. */
+	held = js_typed_buffer_held(js_argument(args, count, 0));
+	*result = vm_value_boolean(held);
+
+	/* Succeeded: the answer. */
 	return 0;
 }
 
@@ -2884,6 +2907,7 @@ environment_install_structured_clone(
 	} natives[] = {
 		{ "detach", 1, environment_clone_detach },
 		{ "detached", 1, environment_clone_detached },
+		{ "held", 1, bind_clone_buffer_held },
 		{ "transferKind", 1, bind_clone_transfer_kind },
 		{ "transferCopy", 1, bind_clone_transfer_copy },
 		{ "transferDetach", 1, bind_clone_transfer_detach },

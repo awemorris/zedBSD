@@ -845,7 +845,7 @@ statement_switch(
 	if (status != 0)
 		return status;
 
-	/* The body is a block whose list is the cases. */
+	/* The switch holds its value and that block. */
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_SWITCH;
 	node.token = keyword;

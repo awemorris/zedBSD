@@ -69,7 +69,8 @@ int js_typed_buffer_adopt(struct vm_realm *realm, unsigned char *bytes, size_t l
  * Makes an ArrayBuffer of the realm over bytes that stay their owner's.
  * done(context) is called once, when the buffer's cell goes, and may run
  * inside a collection: it takes no heap.  A detach does not call it.  The
- * heap is not told of the bytes: the owner tells it.  Returns 0 with
+ * heap is not told of the bytes: the owner tells it.  At most 2^31 bytes
+ * may be lent, twice what a buffer can own.  Returns 0 with
  * *result, or an error, after which done is never called.
  */
 int js_typed_buffer_lend(struct vm_realm *realm, unsigned char *bytes, size_t length, void (*done)(void *context), void *context, vm_value *result);
@@ -81,6 +82,10 @@ int js_typed_random_fill(vm_value value);
 /* IEEE 754 binary16 (Float16Array, DataView's getFloat16, Math.f16round). */
 double js_half_to_double(uint16_t half);
 uint16_t js_double_to_half(double number);
+/* Marks an ArrayBuffer (nothing for another value) so that only its owner detaches it: a script's transfer of it throws. */
+void js_typed_buffer_hold(vm_value value);
+/* Tells whether a value is an ArrayBuffer marked so. */
+int js_typed_buffer_held(vm_value value);
 void js_typed_detach(struct vm_heap *heap, vm_value value);
 int js_typed_detached(vm_value value);
 int js_typed_view_detached(vm_value value);

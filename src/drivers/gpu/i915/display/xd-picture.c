@@ -2436,6 +2436,9 @@ i915_xd_picture_plan(
 	/* The CD clock running, its limit, and the memory bandwidth allowed. */
 	input.cdclk = config->cdclk;
 	input.cdclk_max_khz = config->cdclk_max_khz;
+	input.clock_floor_khz = config->clock_floor_khz;
+	input.clock_floor_level = config->clock_floor_level;
+	input.clock_at_least = config->clock_at_least;
 	input.qgv_mbps = config->qgv_mbps;
 	input.cpp = 4U;
 

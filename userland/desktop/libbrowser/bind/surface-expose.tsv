@@ -1138,7 +1138,7 @@ M	BaseAudioContext	createPeriodicWave	script:web-audio
 M	BaseAudioContext	createScriptProcessor	absent
 M	BaseAudioContext	createStereoPanner	absent
 M	BaseAudioContext	createWaveShaper	absent
-M	BaseAudioContext	decodeAudioData	absent
+M	BaseAudioContext	decodeAudioData	script:web-audio
 M	BaseAudioContext	renderQuantumSize	script:web-audio
 M	BaseAudioContext	audioWorklet	absent
 X	AudioContext	lazy	script:web-audio	wrap

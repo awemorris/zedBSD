@@ -210,7 +210,7 @@ module_read_header(
 
 	/* The magic needs four bytes. */
 	if (reader->end < sizeof(magic))
-		return wasm_reader_fail(reader, 0U, "module is shorter than its 8 byte header");
+		return wasm_reader_fail(reader, 0U, "expected 4 bytes, fell off end");
 
 	/* Compares the magic. */
 	bytes = reader->bytes;
@@ -221,7 +221,7 @@ module_read_header(
 
 	/* The version needs four more. */
 	if (reader->end < MODULE_HEADER_SIZE)
-		return wasm_reader_fail(reader, 4U, "module is shorter than its 8 byte header");
+		return wasm_reader_fail(reader, 4U, "expected 4 bytes, fell off end");
 
 	/* Compares the version. */
 	differs = memcmp(bytes + 4U, version, sizeof(version));
