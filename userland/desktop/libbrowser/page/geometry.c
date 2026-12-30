@@ -197,6 +197,7 @@ static const struct layout_tree *geometry_unskipped_tree(struct page *page, cons
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
+static int geometry_scroll_within(const struct page *page);
 static void geometry_scroll_keep(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
@@ -212,7 +213,7 @@ static void geometry_edges(const struct layout_box *box, layout_unit margin[4], 
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static void geometry_map_rect(const struct layout_box *box, const struct layout_box *end, struct layout_rect *rect);
-static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, int count);
+static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, unsigned char *behind, int count);
 static int geometry_svg_query(const struct layout_tree *tree, struct dom_node *node, struct geometry_svg_query *query);
 static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
 static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
@@ -626,7 +627,7 @@ geometry_svg_query(
 	ys[1] = (float)top;
 	xs[2] = (float)left;
 	ys[2] = (float)((double)top + span * unit);
-	geometry_map_points(box, NULL, xs, ys, 3);
+	geometry_map_points(box, NULL, xs, ys, NULL, 3);
 	zoom = geometry_box_zoom(box);
 	map[0] = ((double)xs[1] - (double)xs[0]) / span / unit / zoom;
 	map[1] = ((double)ys[1] - (double)ys[0]) / span / unit / zoom;
@@ -1323,6 +1324,7 @@ geometry_box_plain(
 	const struct css_style *style;
 	struct layout_paint_map map;
 	int masked;
+	int mapped;
 
 	if (box->style->visibility != 0)
 		return 0;
@@ -1333,9 +1335,11 @@ geometry_box_plain(
 		    style->clip_url != NULL || style->clip_shape != NULL || around->anchor_hidden)
 			return 0;
 
-		/* A translation or an even scale that does not shrink leaves it as it is seen. */
-		if (layout_paint_map(around, &map) &&
-		    (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
+		/* A translation or an even scale that does not shrink leaves it as it is seen; a perspective does not. */
+		mapped = layout_paint_map(around, &map);
+		if (mapped && (map.e != 0.0f || map.f != 0.0f || map.g != 0.0f || map.h != 0.0f))
+			return 0;
+		if (mapped && (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
 			return 0;
 	}
 	return 1;
@@ -2429,6 +2433,36 @@ page_scroll_settle(
 }
 
 /*
+ * Tells whether the page's scroll is surely within the range of its layout
+ * (page_scroll_limits), without the walk of every box that finds the range:
+ * the origin always is, and a document that scrolls down scrolls at least to
+ * the end of its own height.
+ */
+static int
+geometry_scroll_within(
+	const struct page *page)
+{
+	const struct layout_box *root;
+	double room;
+
+	/* A scroll along the lines is measured. */
+	if (page->scroll_x != 0.0)
+		return 0;
+	if (page->scroll_y == 0.0)
+		return 1;
+
+	/* Down the blocks of a horizontal root that is no flex container (which may start at the end). */
+	root = page->layout.root;
+	if (root == NULL || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
+	    root->style->display == CSS_DISPLAY_FLEX || root->style->display == CSS_DISPLAY_INLINE_FLEX)
+		return 0;
+
+	/* Within the document's height, when it is a number at all. */
+	room = layout_to_px(page->layout.document_height) - page->viewport_height;
+	return page->scroll_y > 0.0 && page->scroll_y <= room;
+}
+
+/*
  * Holds the page's own scroll within what its layout now scrolls over (the
  * document shrank, or the viewport grew); the view takes the place, and the
  * document's scroll events wait for the next rendering update.
@@ -2443,6 +2477,10 @@ geometry_scroll_keep(
 	double high_y;
 	double x;
 	double y;
+
+	/* A scroll within the document's own height is in the range, whatever else reaches past it: nothing is measured. */
+	if (geometry_scroll_within(page))
+		return;
 
 	/* The range of the layout, and the scroll held within it. */
 	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
@@ -6747,8 +6785,10 @@ geometry_map_rect(
 	float right;
 	float bottom;
 	float limit;
+	unsigned char behind[4];
 	int index;
 	int mapped;
+	int first;
 
 	/* The corners. */
 	corner_x[0] = (float)rect->x;
@@ -6761,16 +6801,24 @@ geometry_map_rect(
 	corner_y[3] = (float)((int64_t)rect->y + (int64_t)rect->height);
 
 	/* The box, then each ancestor that maps what is inside it. */
-	mapped = geometry_map_points(box, end, corner_x, corner_y, 4);
+	memset(behind, 0, sizeof(behind));
+	mapped = geometry_map_points(box, end, corner_x, corner_y, behind, 4);
 	if (!mapped)
 		return;
 
-	/* The bounds of the mapped corners. */
-	left = corner_x[0];
-	right = corner_x[0];
-	top = corner_y[0];
-	bottom = corner_y[0];
-	for (index = 1; index < 4; index++) {
+	/* The bounds of the mapped corners before the viewer (of all of them when none is). */
+	first = 0;
+	while (first < 3 && behind[first])
+		first++;
+	if (behind[first])
+		first = 0;
+	left = corner_x[first];
+	right = corner_x[first];
+	top = corner_y[first];
+	bottom = corner_y[first];
+	for (index = first + 1; index < 4; index++) {
+		if (behind[index] && !behind[first])
+			continue;
 		if (corner_x[index] < left)
 			left = corner_x[index];
 		if (corner_x[index] > right)
@@ -6796,7 +6844,8 @@ geometry_map_rect(
 /*
  * Moves points of a box's layout (in layout units) to where they are painted:
  * each is mapped by the transform of the box and then of each ancestor up to
- * end (not of end), about each one's origin, as the painting maps them.  Tells
+ * end (not of end), about each one's origin, as the painting maps them.  behind
+ * (NULL: not wanted) gets 1 for a point some box put behind its viewer.  Tells
  * whether any box mapped them.
  */
 static int
@@ -6805,14 +6854,14 @@ geometry_map_points(
 	const struct layout_box *end,
 	float *xs,
 	float *ys,
+	unsigned char *behind,
 	int count)
 {
 	const struct layout_box *up;
 	struct layout_paint_map map;
-	float dx;
-	float dy;
 	int index;
 	int mapped;
+	int seen;
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
@@ -6820,11 +6869,12 @@ geometry_map_points(
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;
+
+		/* A point behind the viewer is held at the nearest depth drawn, and told. */
 		for (index = 0; index < count; index++) {
-			dx = xs[index] - (float)map.origin_x;
-			dy = ys[index] - (float)map.origin_y;
-			xs[index] = (float)map.origin_x + map.a * dx + map.c * dy;
-			ys[index] = (float)map.origin_y + map.b * dx + map.d * dy;
+			seen = layout_map_point(&map, xs[index], ys[index], &xs[index], &ys[index]);
+			if (!seen && behind != NULL)
+				behind[index] = 1;
 		}
 	}
 

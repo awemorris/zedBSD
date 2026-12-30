@@ -38,6 +38,7 @@ int cal_choices_show(struct cal_choices *choices, const char *key, int shown);
 int cal_choices_set_color(struct cal_choices *choices, const char *key, const uint32_t *color);	/* NULL: the calendar's own again */
 int cal_choices_set_quiet(struct cal_choices *choices, const char *key, int quiet);
 int cal_choices_set_first(struct cal_choices *choices, const char *key);
+int cal_choices_rename(struct cal_choices *choices, const char *from, const char *to);	/* the whole entry, and "first" */
 
 /* The folders there were seen once (also 1 when the file cannot be read or is a later version's), and keeping that. */
 int cal_choices_looked(const struct cal_choices *choices);

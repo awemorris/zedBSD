@@ -197,8 +197,10 @@ struct keiui_copy_item {
  * the device, the selection's offer and whether it has text (and the UTF-8
  * type) with the names of all its types, the types heard of the offer being
  * described (kept apart, for a drag's offer may come before the selection's
- * types are done with), the window a drag is over (NULL for none), and who
- * it belongs to: the application or the window, the other NULL.  It lives
+ * types are done with), the window a drag is over (NULL for none), the offer
+ * of a drag refused where it is now (kept until the drag leaves, for a
+ * compositor may end the drag when it is destroyed), and who the record
+ * belongs to: the application or the window, the other NULL.  It lives
  * until the application or the window closes; a zeroed record has no device.
  */
 struct keiui_data_device {
@@ -215,6 +217,7 @@ struct keiui_data_device {
 	char *offer_types[KEIUI_OFFER_TYPES];
 	unsigned offer_type_count;
 	struct kl_window *over;
+	struct wl_data_offer *refused;
 	struct kl_app *app;
 	struct kl_window *window;
 };

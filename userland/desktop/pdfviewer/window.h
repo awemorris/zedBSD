@@ -46,6 +46,8 @@ struct pv_state {
 	int fit;
 	int thumbnails;
 	int has_selection;
+	int has_contents;	/* the document has a table of contents */
+	int contents;		/* the sidebar shows it */
 };
 
 /*

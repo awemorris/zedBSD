@@ -26,7 +26,7 @@
 
 #include <keiland/keiland.h>
 
-
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* The name the desktop knows the application by. */
 #define VP_APPLICATION		"videoplayer"
@@ -170,6 +171,9 @@ struct vp_player {
 	int32_t click_x;
 	int32_t click_y;
 
+	/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+	int drop_own;
+
 	/*
 	 * The presenter (VP_GPU_PRESENT): whether it is open, when the overlay
 	 * (the bar, a notice, a picture the CPU scaled) was last drawn,
@@ -230,6 +234,7 @@ static int vp_parse(int argc, char **argv, unsigned *width, unsigned *height, un
 static void vp_media_log(void *context, const char *line);
 static int vp_loop(struct vp_player *player, unsigned timeout);
 static void vp_input(struct vp_player *player, const struct kl_window_event *event);
+static void vp_drop(struct vp_player *player, const struct kl_window_event *event);
 static void vp_action(struct vp_player *player, uint32_t action);
 static void vp_open(struct vp_player *player, const char *path);
 static void vp_opened(struct vp_player *player, const char *path);
@@ -322,6 +327,11 @@ main(
 		kl_app_close(player.app);
 		return 1;
 	}
+
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(player.window, KL_DROP_URIS);
+	if (error != 0)
+		vp_log("DND none errno=%d", error);
 
 	/* Follow the compositor's scale. */
 	error = kl_window_follow_scale(player.window);
@@ -656,6 +666,12 @@ vp_input(
 		else if (event->code == VP_KEY_ESC && full)
 			vp_action(player, VP_ACTION_FULLSCREEN);
 		break;
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+	case KL_WINDOW_DROP_LEAVE:
+	case KL_WINDOW_DROP:
+		vp_drop(player, event);
+		break;
 	case KL_WINDOW_RESIZE:
 		player->resized = 1;
 		break;
@@ -672,6 +688,85 @@ vp_input(
 		break;
 	case KL_WINDOW_CLOSE:
 		player->quit = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * the chooser is up or the drag is the window's own, and a drop opens the
+ * first file in this window.  A folder is refused.
+ */
+static void
+vp_drop(
+	struct vp_player *player,
+	const struct kl_window_event *event)
+{
+	struct stat status;
+	char path[PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+	int found;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		player->drop_own = event->pressed;
+	refused = 0;
+	if (player->drop_own || player->chooser != NULL)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(player->window, 0U, 0U);
+		} else {
+			kl_window_answer_drop(player->window, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		player->drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(player->window, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			vp_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(player->window, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		vp_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(player->window, 0U);
+			break;
+		}
+
+		/* A folder or anything else that is not a file is refused; a path with nothing there is left to the open to tell. */
+		found = stat(path, &status);
+		if (found == 0 && !S_ISREG(status.st_mode)) {
+			vp_log("DND drop refused errno=%d type=%u", EISDIR, type);
+			kl_window_finish_drop(player->window, 0U);
+			break;
+		}
+
+		/* The source is let go before the file is read, then it is opened. */
+		kl_window_finish_drop(player->window, KL_DND_COPY);
+		vp_open(player, path);
+		player->dirty = 1;
 		break;
 	default:
 		break;

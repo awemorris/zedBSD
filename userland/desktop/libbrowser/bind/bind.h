@@ -1352,10 +1352,10 @@ struct bind_host {
 	int (*css_transition_endpoints)(void *context, struct dom_document *document, uint32_t serial, struct css_style *from, struct css_style *to, const char **property);
 	/*
 	 * Sets an element's animation a script gave it (Element.animate) of a number: its keyframes (the text of an @keyframes rule's
-	 * block), its timing (no name, no timing function), the easing of its whole iteration, and the time it is at (seconds), which runs
-	 * (state 1) or is held (2); state 0 ends it.  0 or ENOMEM (may be NULL).
+	 * block), its timing (no name, no timing function), the easing of its whole iteration, the time it is at (seconds) and the playback
+	 * rate that time runs at (negative backwards), which runs (state 1) or is held (2); state 0 ends it.  0 or ENOMEM (may be NULL).
 	 */
-	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
+	int (*script_animation)(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, double rate, int state);
 	/*
 	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
 	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
@@ -1979,7 +1979,8 @@ void bind_window_set_response_status(struct bind_window *window, int status);
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
  * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
- * ask for a popup window, and the size of its page they ask for in CSS pixels (0 for none).
+ * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), and whether the person asked
+ * for it in a window behind the page.
  */
 struct bind_open_request {
 	char *url;
@@ -1997,6 +1998,7 @@ struct bind_open_request {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*
@@ -2441,6 +2443,9 @@ int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, c
 int bind_fire_mouse_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_fire_mouse_event_ex_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
+/* How a link is followed (bind_click_follow): by the user, and in a window behind the page. */
+#define BIND_CLICK_USER		1
+#define BIND_CLICK_APART	2
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_made_summary(struct bind_window *window, struct dom_element *details);

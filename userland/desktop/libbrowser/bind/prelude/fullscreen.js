@@ -224,17 +224,20 @@
     native.setFullscreenHook(hook);
 
     var E = g.Element.prototype, D = g.Document.prototype;
-    function getter(P, name, get) {
-      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: undefined, configurable: true, enumerable: true });
+    // lenient: assigning does nothing, also in strict code, where a missing setter would throw.
+    function getter(P, name, get, lenient) {
+      var set = lenient ? { set (value) { } }.set : undefined;
+      if (set) OBJECT_DEFINE_PROPERTY(set, 'name', { __proto__: null, value: 'set ' + name, configurable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, configurable: true, enumerable: true });
     }
     // The webkit spellings return nothing and report a refusal by the events alone.
     function quiet(promise) { PROMISE_THEN(promise, undefined, function () {}); }
     def(E, 'requestFullscreen', function requestFullscreen(options = undefined) { return request(this, false); });
     def(E, 'webkitRequestFullscreen', function webkitRequestFullscreen() { quiet(request(this, true)); });
     def(E, 'webkitRequestFullScreen', function webkitRequestFullScreen() { quiet(request(this, true)); });
-    getter(D, 'fullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); });
-    getter(D, 'fullscreenElement', function () { return seenBy(this); });
-    getter(D, 'fullscreen', function () { return this === g.document && seenBy(g.document) !== null; });
+    getter(D, 'fullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); }, true);
+    getter(D, 'fullscreenElement', function () { return seenBy(this); }, true);
+    getter(D, 'fullscreen', function () { return this === g.document && seenBy(g.document) !== null; }, true);
     def(D, 'exitFullscreen', function exitFullscreen() { return exit(this); });
     getter(D, 'webkitFullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); });
     getter(D, 'webkitFullscreenElement', function () { return seenBy(this); });
@@ -242,5 +245,5 @@
     getter(D, 'webkitIsFullScreen', function () { return this === g.document && seenBy(g.document) !== null; });
     def(D, 'webkitExitFullscreen', function webkitExitFullscreen() { quiet(exit(this)); });
     def(D, 'webkitCancelFullScreen', function webkitCancelFullScreen() { quiet(exit(this)); });
-    getter(g.ShadowRoot.prototype, 'fullscreenElement', function () { return seenBy(this); });
+    getter(g.ShadowRoot.prototype, 'fullscreenElement', function () { return seenBy(this); }, true);
   })();

@@ -979,6 +979,43 @@ te_app_drop_text(
 }
 
 /*
+ * Opens a file dropped on the window, after unsaved changes are dealt with.
+ * Anything but a regular file is refused and the document stays.
+ */
+void
+te_app_drop_file(
+	struct te_app *app,
+	const char *path)
+{
+	struct stat status;
+	size_t length;
+	int error;
+	int regular;
+
+	/* Only a regular file is opened; a path with nothing there would make a new file. */
+	regular = 0;
+	error = stat(path, &status);
+	if (error == 0)
+		regular = S_ISREG(status.st_mode);
+	if (!regular) {
+		te_app_message(app, "Only a file can be opened here.");
+		return;
+	}
+
+	/* The path waits for the unsaved changes, so it must fit where it waits. */
+	length = strlen(path);
+	if (length >= sizeof(app->open_path)) {
+		te_app_message(app, "The file's name is too long to open.");
+		return;
+	}
+	memcpy(app->open_path, path, length + 1U);
+
+	/* The drag's caret goes, and the file waits as File > Open's does. */
+	te_app_drop_leave(app);
+	app_request(app, TE_AFTER_OPEN_PATH);
+}
+
+/*
  * The window's own drag of text ended (dropped or not).
  */
 void
@@ -1553,7 +1590,7 @@ app_after(
 		app_choose(app, 0);
 		break;
 	case TE_AFTER_OPEN_PATH:
-		/* A file of Open Recent. */
+		/* A file of Open Recent, or one dropped on the window. */
 		(void)te_app_open(app, app->open_path);
 		break;
 	case TE_AFTER_NOTHING:

@@ -1561,6 +1561,7 @@ static int cascade_hint_color(struct wb_units *units, const char *property, cons
 static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_math(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_size(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_white(uint16_t unit);
@@ -2425,6 +2426,60 @@ cascade_node_flags(
 	record->flags[record->flag_count].node = node;
 	record->flags[record->flag_count].flags = flags;
 	record->flag_count++;
+}
+
+/*
+ * Finds what a line is aligned by under a style (css_text_align): text-align's
+ * value, or on a line that no wrap ends (last) text-align-last's when it is not
+ * auto, and the start when it is and text-align is justify.
+ */
+int
+css_text_align_value(
+	const struct css_style *style,
+	int last)
+{
+	/* A line that a wrap ends takes text-align. */
+	if (!last)
+		return style->text_align;
+
+	/* The last one takes text-align-last, unless it is auto. */
+	if (style->text_align_last != CSS_TEXT_ALIGN_AUTO)
+		return style->text_align_last;
+
+	/* Succeeded: text-align's, which justify leaves at the start here. */
+	if (style->text_align == CSS_TEXT_ALIGN_JUSTIFY)
+		return CSS_TEXT_ALIGN_START;
+	return style->text_align;
+}
+
+/* Finds the side a line is aligned to (left, right, center or justify), start and end taking the sides of the style's direction. */
+int
+css_text_align_line(
+	const struct css_style *style,
+	int last)
+{
+	int align;
+	int rtl;
+
+	/* The value, and the direction its start is at. */
+	align = css_text_align_value(style, last);
+	rtl = 0;
+	if (style->direction == CSS_DIRECTION_RTL)
+		rtl = 1;
+
+	/* Start and end are the sides of the direction. */
+	if (align == CSS_TEXT_ALIGN_START) {
+		align = CSS_TEXT_ALIGN_LEFT;
+		if (rtl)
+			align = CSS_TEXT_ALIGN_RIGHT;
+	} else if (align == CSS_TEXT_ALIGN_END) {
+		align = CSS_TEXT_ALIGN_RIGHT;
+		if (rtl)
+			align = CSS_TEXT_ALIGN_LEFT;
+	}
+
+	/* Succeeded: the side. */
+	return align;
 }
 
 /*
@@ -6729,7 +6784,6 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
-		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -6806,6 +6860,10 @@ css_style_paint_fits(
 	/* What the layout reads of the painted values. */
 	same = cascade_painted_reads_same(kept, style);
 	if (!same)
+		return 0;
+
+	/* The point a perspective is seen from, which the maps of the boxes inside are made of. */
+	if (memcmp(kept->perspective_origin, style->perspective_origin, sizeof(kept->perspective_origin)) != 0)
 		return 0;
 
 	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
@@ -7709,7 +7767,7 @@ cascade_letter_filter(
 		case CSS_PROP_BLOCK_SIZE: case CSS_PROP_MIN_BLOCK_SIZE: case CSS_PROP_MAX_BLOCK_SIZE:
 		case CSS_PROP_OVERFLOW_X: case CSS_PROP_OVERFLOW_Y: case CSS_PROP_OVERFLOW_INLINE: case CSS_PROP_OVERFLOW_BLOCK:
 		case CSS_PROP_ORDER: case CSS_PROP_FLEX_GROW: case CSS_PROP_FLEX_SHRINK: case CSS_PROP_FLEX_BASIS:
-		case CSS_PROP_TEXT_ALIGN: case CSS_PROP_TEXT_INDENT: case CSS_PROP_TEXT_WRAP_MODE: case CSS_PROP_WHITE_SPACE_COLLAPSE:
+		case CSS_PROP_TEXT_ALIGN: case CSS_PROP_TEXT_ALIGN_LAST: case CSS_PROP_TEXT_INDENT: case CSS_PROP_TEXT_WRAP_MODE: case CSS_PROP_WHITE_SPACE_COLLAPSE:
 		case CSS_PROP_DIRECTION: case CSS_PROP_CURSOR:
 		case CSS_PROP_OUTLINE_WIDTH: case CSS_PROP_OUTLINE_STYLE: case CSS_PROP_OUTLINE_COLOR: case CSS_PROP_OUTLINE_OFFSET:
 			continue;
@@ -8757,6 +8815,7 @@ cascade_compute(
 		style->line_height = parent->line_height;
 		style->text_align = parent->text_align;
 		style->text_align_webkit = parent->text_align_webkit;
+		style->text_align_last = parent->text_align_last;
 		if (pseudo == CSS_PSEUDO_ELEMENT_NONE &&
 		    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE) &&
 		    parent->text_align_webkit) {
@@ -10236,6 +10295,7 @@ css_initial_style(
 	style->text_target.font_weight = 400;
 	style->text_target.line_height.unit = CSS_UNIT_NORMAL;
 	style->text_align = CSS_TEXT_ALIGN_START;
+	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_wrap_style = CSS_TEXT_WRAP_STYLE_AUTO;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
@@ -11566,7 +11626,7 @@ cascade_svg_default(
 	wb_units_init(&units);
 	error = 0;
 	if (clips)
-		error = cascade_hint_ascii(&units, "overflow:hidden;");
+		error = cascade_hint_ascii(&units, "overflow:hidden;overflow-clip-margin:content-box;");
 	if (error == 0 && !outermost)
 		error = cascade_hint_ascii(&units, "transform-origin:0 0;");
 	if (error == 0)
@@ -13901,6 +13961,50 @@ cascade_hint_svg_size(
 	return cascade_hint_svg_length(units, property, value);
 }
 
+/*
+ * Appends an SVG length attribute that is no bare number: the CSS text as it is, after (for one with a calculation, which may
+ * give a number) the calculation in pixels.  The CSS parser drops the one of the two that is no length.
+ */
+static int
+cascade_hint_svg_math(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	struct wb_units text;
+	size_t index;
+	size_t from;
+	int calculates;
+	int error;
+
+	/* The declaration of the text; a value that is not a hint gives none. */
+	wb_units_init(&text);
+	error = cascade_hint_value(&text, property, value);
+	calculates = 0;
+	from = strlen(property) + 1U;
+	for (index = from; index < text.length; index++)
+		calculates |= text.data[index] == '(';
+
+	/* The same value (without the property and the semicolon) times a pixel. */
+	if (error == 0 && calculates) {
+		error = cascade_hint_ascii(units, property);
+		if (error == 0)
+			error = cascade_hint_ascii(units, ":calc(");
+		if (error == 0)
+			error = wb_units_append(units, text.data + from, text.length - from - 1U);
+		if (error == 0)
+			error = cascade_hint_ascii(units, " * 1px);");
+	}
+
+	/* The text as it is. */
+	if (error == 0)
+		error = wb_units_append(units, text.data, text.length);
+	wb_units_release(&text);
+
+	/* Reports whether the declarations were written. */
+	return error;
+}
+
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
 static int
 cascade_hint_svg_length(
@@ -13938,7 +14042,7 @@ cascade_hint_svg_length(
 	for (index = first; index < last; index++) {
 		unit = vm_string_at(value, index);
 		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
-			return cascade_hint_value(units, property, value);
+			return cascade_hint_svg_math(units, property, value);
 	}
 
 	/* A bare number ends in a digit, and is in pixels. */
@@ -26829,6 +26933,7 @@ cascade_apply(
 		    property == CSS_PROP_FONT_PALETTE ||
 		    property == CSS_PROP_LINE_HEIGHT ||
 		    property == CSS_PROP_TEXT_ALIGN ||
+		    property == CSS_PROP_TEXT_ALIGN_LAST ||
 		    property == CSS_PROP_TEXT_INDENT ||
 		    property == CSS_PROP_LETTER_SPACING ||
 		    property == CSS_PROP_WORD_SPACING ||
@@ -27681,6 +27786,12 @@ cascade_apply(
 	case CSS_PROP_APPEARANCE:
 		style->appearance = value->keyword;
 		break;
+	case CSS_PROP_TEXT_ALIGN_LAST:
+		style->text_align_last = value->keyword;
+		break;
+	case CSS_PROP_FIELD_SIZING:
+		style->field_sizing = value->keyword;
+		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = value->keyword;
 		break;
@@ -28383,7 +28494,8 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ALIGN_CONTENT:
 		style->align_content = parent->align_content;
-		style->flex_keywords = (style->flex_keywords & ~0x20022u) | (parent->flex_keywords & 0x20022u);
+		style->flex_keywords = (style->flex_keywords & ~(0x20022u | CSS_FLEX_CONTENT_STRETCH)) |
+		    (parent->flex_keywords & (0x20022u | CSS_FLEX_CONTENT_STRETCH));
 		break;
 	case CSS_PROP_ALIGN_SELF:
 		style->align_self = parent->align_self;
@@ -28890,6 +29002,9 @@ cascade_inherit(
 		style->text_align = parent->text_align;
 		style->text_align_webkit = parent->text_align_webkit;
 		break;
+	case CSS_PROP_TEXT_ALIGN_LAST:
+		style->text_align_last = parent->text_align_last;
+		break;
 	case CSS_PROP_TEXT_INDENT:
 		style->text_indent = parent->text_indent;
 		style->text_target.text_indent = parent->text_target.text_indent;
@@ -29120,6 +29235,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = parent->appearance;
+		break;
+	case CSS_PROP_FIELD_SIZING:
+		style->field_sizing = parent->field_sizing;
 		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = parent->word_break;
@@ -29353,6 +29471,8 @@ cascade_align(
 {
 	style->flex_keywords &= ~(bit | (bit << 4) | (bit << 16));
 	style->last_baselines &= ~bit;
+	if (field == &style->align_content)
+		style->flex_keywords &= ~CSS_FLEX_CONTENT_STRETCH;
 	if ((keyword & 0x1000) != 0) {
 		keyword &= ~0x1000;
 		style->flex_keywords |= bit << 4;
@@ -29373,6 +29493,8 @@ cascade_align(
 		style->flex_keywords |= bit;
 	}
 	*field = keyword;
+	if (field == &style->align_content && keyword == CSS_ALIGN_STRETCH)
+		style->flex_keywords |= CSS_FLEX_CONTENT_STRETCH;
 }
 
 /*

@@ -120,6 +120,7 @@ struct ml_shown {
 	struct ml_message *messages;
 	size_t message_count;
 	size_t refused;		/* changes the service refused */
+	size_t unsent;		/* messages the service refused to send */
 };
 
 /* The code of the event the thread posts when results wait (kl_app_post). */
@@ -324,6 +325,8 @@ struct ml_view {
 		unsigned long done;
 		int stored;
 		int gone;
+		char send_uuid[37];	/* of the change that sends it; kept while the writing is open */
+		int sending;		/* the feed's thread has it: nothing of it is kept meanwhile */
 	} writing;
 	struct ml_kept *kept;
 
@@ -463,6 +466,13 @@ void ml_view_writing_failed(struct ml_view *view, uint64_t now_us);
 struct ml_kept *ml_view_take_kept(struct ml_view *view);			/* NULL: nothing to keep */
 void ml_view_return_kept(struct ml_view *view, struct ml_kept *kept);
 void ml_kept_free(struct ml_kept *kept);
+
+/* The message being written to be sent (writing.c); struct ml_letter is feed.h's. */
+struct ml_letter;
+int ml_view_letter(struct ml_view *view, const char *address, time_t now, struct ml_letter **letter, char *notice, size_t room);	/* EINVAL with a notice; the view keeps what is written */
+void ml_letter_free(struct ml_letter *letter);
+void ml_view_writing_sent(struct ml_view *view);									/* closes it without keeping */
+void ml_view_writing_unsent(struct ml_view *view, uint64_t now_us, unsigned long serial, int stored, int local);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

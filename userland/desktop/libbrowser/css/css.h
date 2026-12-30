@@ -789,7 +789,9 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
 	CSS_TEXT_ALIGN_WEBKIT_CENTER,
 	/* The heading cell of a table (the user agent's): the centre, unless an alignment is inherited. */
-	CSS_TEXT_ALIGN_INTERNAL_CENTER
+	CSS_TEXT_ALIGN_INTERNAL_CENTER,
+	/* text-align-last's alone: the last line takes text-align's. */
+	CSS_TEXT_ALIGN_AUTO
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -830,6 +832,21 @@ enum css_cursor {
 	CSS_CURSOR_GRABBING,
 	CSS_CURSOR_ZOOM_IN,
 	CSS_CURSOR_ZOOM_OUT
+};
+
+/* The keywords of pointer-events: only none keeps a box from the pointer, the others say which paints of an SVG shape take it. */
+enum css_pointer {
+	CSS_POINTER_AUTO,
+	CSS_POINTER_NONE,
+	CSS_POINTER_VISIBLE_PAINTED,
+	CSS_POINTER_VISIBLE_FILL,
+	CSS_POINTER_VISIBLE_STROKE,
+	CSS_POINTER_VISIBLE,
+	CSS_POINTER_PAINTED,
+	CSS_POINTER_FILL,
+	CSS_POINTER_STROKE,
+	CSS_POINTER_ALL,
+	CSS_POINTER_BOUNDING_BOX
 };
 
 /* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
@@ -892,6 +909,12 @@ enum css_text_overflow {
 enum css_appearance {
 	CSS_APPEARANCE_AUTO,
 	CSS_APPEARANCE_NONE
+};
+
+/* field-sizing: a control of its own size, or one as large as what it shows. */
+enum css_field_sizing {
+	CSS_FIELD_SIZING_FIXED,
+	CSS_FIELD_SIZING_CONTENT
 };
 
 /* The computed keywords of word-break retained by each native style. */
@@ -2182,6 +2205,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
+#define CSS_FLEX_CONTENT_STRETCH	0x8000000U
+
 struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
@@ -2644,6 +2670,8 @@ struct css_style {
 	int text_align;
 	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
 	int text_align_webkit;
+	/* text-align-last (css_text_align: auto, start, end, left, right, center or justify), for a block's last line and each before a forced break. */
+	int text_align_last;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;
@@ -2712,6 +2740,8 @@ struct css_style {
 	int box_orient;
 	int line_clamp;
 	int appearance;
+	/* field-sizing (css_field_sizing), which is not inherited. */
+	int field_sizing;
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
 	int word_break;
@@ -2721,7 +2751,7 @@ struct css_style {
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
 	const struct css_cursor_images *cursor_images;
-	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
+	/* pointer-events (css_pointer; inherited): a box of none is not the target of the pointer. */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
 	int user_select;
@@ -2836,7 +2866,10 @@ struct css_style {
 	float flex_shrink;
 	struct css_length flex_basis;
 	int align_self;
-	/* Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end. */
+	/*
+	 * Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end (and safe or
+	 * unsafe, and more); CSS_FLEX_CONTENT_STRETCH tells a declared align-content: stretch from the initial normal.
+	 */
 	unsigned flex_keywords;
 	/* Which of align-items (4), align-self (8) and justify-self (0x100) is last baseline (stored as end). */
 	unsigned last_baselines;
@@ -2853,6 +2886,14 @@ struct css_style {
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
+
+/*
+ * What a line is aligned by (css_text_align), last when no wrap ends it: the
+ * value, which may be start or end, and the side it stands at by the style's
+ * direction: left, right, center or justify (cascade.c).
+ */
+int css_text_align_value(const struct css_style *style, int last);
+int css_text_align_line(const struct css_style *style, int last);
 
 /* Whether a style is a list item, block-level or inline-level (cascade.c). */
 int css_style_list_item(const struct css_style *style);
@@ -3686,8 +3727,8 @@ void css_motions_animation_unfollowed(struct css_motions *motions, const struct 
  */
 #define CSS_SCRIPTED 8
 struct css_sheet;
-/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds) and whether its time runs. */
-int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, int running);
+/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds), the playback rate the time runs at (negative backwards) and whether it runs. */
+int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, double rate, int running);
 /* Ends an element's script animation of a number; gives whether it had one left. */
 int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
 /* How many script animations an element has. */
@@ -3995,6 +4036,13 @@ void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, 
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+/*
+ * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
+ * transform; sixteen numbers column by column.  The transform-origin and the parent's perspective are not in it.
+ */
+void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
+/* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
+int css_transform_divides(const struct css_style *style);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*

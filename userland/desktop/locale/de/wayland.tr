@@ -619,8 +619,12 @@ msg	{1} did not accept the key. The saved key was removed.	{1} hat den Schlüsse
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	WLAN-Gerät ist beim Verbinden mit {1} fehlgeschlagen; Schlüssel weder geprüft noch gespeichert
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	Keine Benachrichtigungen
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtigungen
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	Alle Benachrichtigungen löschen
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	System
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	{1}% Akku verbleibend
 # userland/desktop/wayland/notify-system.c:198
@@ -752,3 +756,5 @@ msg	{1} is not responding	{1} reagiert nicht
 msg	Click here to force it to quit. Unsaved work in it is lost.	Klicken Sie hier, um das Beenden zu erzwingen. Nicht gespeicherte Änderungen gehen verloren.
 # userland/desktop/wayland/home.c
 msg	This app is not installed.	Diese App ist nicht installiert.
+# userland/desktop/wayland/greeter.c
+msg	Caps Lock is on.	Die Feststelltaste ist aktiviert.

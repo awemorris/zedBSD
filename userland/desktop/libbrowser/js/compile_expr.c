@@ -16,7 +16,18 @@
 
 #include "js/compile.h"
 
+#include <errno.h>
 #include <string.h>
+
+/* The digits of a BigInt literal taken at a time while its decimal numeral is made (their value fits a uint32_t in any radix up to 16). */
+#define NUMERAL_GROUP		7U
+
+/* The decimal digits a part of the numeral has, and one more than its largest value. */
+#define NUMERAL_PART_DIGITS	9U
+#define NUMERAL_PART		1000000000U
+
+/* The parts worked on between two looks for a request to stop. */
+#define NUMERAL_POLL_PARTS	65536U
 
 /* A property evaluated and not yet written: the registers of its object and key, and for super of its base. */
 struct expr_reference {
@@ -32,6 +43,7 @@ struct expr_reference {
 static const uint16_t expr_no_name[1] = { 0 };
 
 static void expr_bigint(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static const uint16_t *expr_bigint_key(struct js_function_compiler *fc, const struct js_node *key, size_t *length);
 static vm_value expr_bigint_value(struct vm_heap *heap, const char *digits, size_t count, int radix, int *error);
 static void expr_function(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -281,6 +293,7 @@ expr_load_binding_plain(
 	uint32_t object;
 	uint32_t global;
 	uint32_t end;
+	int pending;
 
 	/* A global (or a script's top-level let or const, which the global lookup checks). */
 	binding = js_scope_resolve(fc, name, length, &hops);
@@ -313,6 +326,15 @@ expr_load_binding_plain(
 		/* The module's slot holds a link, which reads the export's current value. */
 		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
 		js_emit2(fc, VM_OP_GET_IMPORT, target, target);
+		return;
+	}
+
+	/* A parameter that is not bound yet reads as a let before its declaration. */
+	pending = js_scope_parameter_pending(fc, binding, name, length);
+	if (pending) {
+		key = js_constant_key(fc, name, length);
+		js_emit1(fc, VM_OP_LOAD_EMPTY, target);
+		js_emit2(fc, VM_OP_CHECK_INIT, target, key);
 		return;
 	}
 
@@ -2076,9 +2098,7 @@ expr_property_key(
 
 	/* A BigInt is its decimal numeral's key. */
 	if (key->kind == JS_NODE_BIGINT) {
-		numeral = js_bigint_numeral(fc->compiler->arena, key, &length);
-		if (numeral == NULL)
-			js_compile_out_of_memory(fc->compiler);
+		numeral = expr_bigint_key(fc, key, &length);
 		constant = js_constant_key(fc, numeral, length);
 		return constant;
 	}
@@ -2130,9 +2150,7 @@ expr_key_function_name(
 		if (key->kind == JS_NODE_PRIVATE_NAME) {
 			text = js_private_name(fc->compiler, key, &text_length);
 		} else if (key->kind == JS_NODE_BIGINT) {
-			text = js_bigint_numeral(fc->compiler->arena, key, &text_length);
-			if (text == NULL)
-				js_compile_out_of_memory(fc->compiler);
+			text = expr_bigint_key(fc, key, &text_length);
 		} else {
 			text = key->text;
 			text_length = key->text_length;
@@ -4000,6 +4018,30 @@ expr_unsupported(
 	js_compile_unsupported(fc->compiler, node, what);
 }
 
+/* Gives the numeral of a BigInt literal that is a key; the compile ends when it cannot. */
+static const uint16_t *
+expr_bigint_key(
+	struct js_function_compiler *fc,
+	const struct js_node *key,
+	size_t *length)
+{
+	const uint16_t *numeral;
+	int error;
+
+	/* The numeral. */
+	numeral = js_bigint_numeral(fc->compiler->realm->heap, fc->compiler->arena, key, length, &error);
+	if (numeral == NULL && error == VM_TERMINATED) {
+		/* The task was asked to end: the compile stops with that, not as out of memory. */
+		fc->compiler->status = VM_TERMINATED;
+		longjmp(fc->compiler->failure, 1);
+	}
+	if (numeral == NULL)
+		js_compile_out_of_memory(fc->compiler);
+
+	/* Succeeded: the numeral. */
+	return numeral;
+}
+
 /* Allocates a BigInt constant's value while keeping its pin outside compiler longjmp paths. */
 static vm_value
 expr_bigint_value(
@@ -4085,26 +4127,36 @@ expr_bigint(
 
 /*
  * Gives a BigInt literal's value as a decimal numeral (what it is as a
- * property key), in an arena; NULL when the arena is out of memory.
+ * property key), in an arena.  Reports NULL when there is none, with
+ * *error ENOMEM, or VM_TERMINATED when the task was asked to end meanwhile
+ * (the work grows with the square of the digits).
  */
 const uint16_t *
 js_bigint_numeral(
+	struct vm_heap *heap,
 	struct wb_arena *arena,
 	const struct js_node *node,
-	size_t *length)
+	size_t *length,
+	int *error)
 {
 	uint16_t *units;
-	uint16_t swap;
+	uint32_t *parts;
 	uint32_t radix;
-	uint32_t carry;
-	uint32_t digit;
+	uint32_t scale;
+	uint32_t group;
+	uint32_t part;
+	uint64_t carry;
 	size_t end;
 	size_t index;
 	size_t count;
 	size_t place;
+	size_t work;
+	size_t written;
+	unsigned digit;
 	uint16_t c;
 
 	/* The digits: without the final n, after a 0x, 0o or 0b prefix. */
+	*error = 0;
 	end = node->text_length;
 	if (end > 0 && node->text[end - 1] == 'n')
 		end--;
@@ -4121,42 +4173,75 @@ js_bigint_numeral(
 			index = 2;
 	}
 
-	/* Room for the decimal digits (fewer than two for each digit in any radix up to 16). */
-	units = wb_arena_alloc(arena, (2U * (end - index) + 1U) * sizeof(uint16_t));
-	if (units == NULL)
+	/* Room for the value in parts of nine decimal digits, lowest first (a digit in any radix up to 16 is fewer than two of them). */
+	parts = wb_arena_alloc(arena, ((end - index) / 4U + 2U) * sizeof(*parts));
+	if (parts == NULL) {
+		*error = ENOMEM;
 		return NULL;
+	}
 
-	/* Each digit (separators left out) multiplies the decimal digits so far, lowest first, by the radix and adds itself. */
+	/* Each group of up to NUMERAL_GROUP digits (separators left out) multiplies the parts so far and adds itself. */
 	count = 0;
-	for (; index < end; index++) {
-		c = node->text[index];
-		if (c == '_')
-			continue;
-		digit = c <= '9' ? (uint32_t)(c - '0') : (uint32_t)((c | 0x20U) - 'a' + 10U);
-		carry = digit;
+	work = 0;
+	while (index < end) {
+		/* The group's value, and what one so long multiplies by. */
+		scale = 1U;
+		group = 0U;
+		for (digit = 0; digit < NUMERAL_GROUP && index < end; index++) {
+			c = node->text[index];
+			if (c == '_')
+				continue;
+			if (c <= '9')
+				group = group * radix + (uint32_t)(c - '0');
+			else
+				group = group * radix + (uint32_t)((c | 0x20U) - 'a' + 10U);
+			scale *= radix;
+			digit++;
+		}
+
+		/* The parts by it. */
+		carry = group;
 		for (place = 0; place < count; place++) {
-			carry += (uint32_t)units[place] * radix;
-			units[place] = (uint16_t)(carry % 10U);
-			carry /= 10U;
+			carry += (uint64_t)parts[place] * scale;
+			parts[place] = (uint32_t)(carry % NUMERAL_PART);
+			carry /= NUMERAL_PART;
 		}
-		while (carry != 0U) {
-			units[count++] = (uint16_t)(carry % 10U);
-			carry /= 10U;
-		}
+		if (carry != 0U)
+			parts[count++] = (uint32_t)carry;
+
+		/* Now and then, a look for a request to stop. */
+		work += count + 1U;
+		if (work < NUMERAL_POLL_PARTS)
+			continue;
+		work = 0;
+		*error = vm_heap_check_termination(heap);
+		if (*error != 0)
+			return NULL;
 	}
 	if (count == 0)
-		units[count++] = 0;
+		parts[count++] = 0U;
 
-	/* The digits as characters, highest first. */
-	for (place = 0; place < count / 2U; place++) {
-		swap = units[place];
-		units[place] = units[count - 1U - place];
-		units[count - 1U - place] = swap;
+	/* The digits as characters, lowest first from the end of their room. */
+	units = wb_arena_alloc(arena, count * NUMERAL_PART_DIGITS * sizeof(*units));
+	if (units == NULL) {
+		*error = ENOMEM;
+		return NULL;
 	}
-	for (place = 0; place < count; place++)
-		units[place] = (uint16_t)(units[place] + '0');
+	written = count * NUMERAL_PART_DIGITS;
+	for (place = 0; place < count; place++) {
+		part = parts[place];
+		for (digit = 0; digit < NUMERAL_PART_DIGITS; digit++) {
+			units[--written] = (uint16_t)('0' + part % 10U);
+			part /= 10U;
+		}
+	}
+
+	/* The highest part's leading zeros are no digits of the numeral (one is left of a zero). */
+	end = count * NUMERAL_PART_DIGITS;
+	while (written + 1U < end && units[written] == '0')
+		written++;
 
 	/* Succeeded: the numeral. */
-	*length = count;
-	return units;
+	*length = end - written;
+	return units + written;
 }

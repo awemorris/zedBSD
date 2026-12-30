@@ -592,7 +592,7 @@ reading_fill(
 	return 0;
 }
 
-/* Lists the changes that are not sends, by message and order, and counts the refused. */
+/* Lists the changes that are not sends, by message and order, and counts the refused and the messages not sent. */
 static int
 changes_index(
 	struct reading *reading,
@@ -609,6 +609,8 @@ changes_index(
 	/* Keeps the changes of reading, moving and removing. */
 	for (at = 0U; at < pending->count; at++) {
 		change = &pending->changes[at];
+		if (change->op == MB_OP_SEND && change->state == OL_CHANGE_BLOCKED)
+			reading->view->unsent++;
 		if (change->op == MB_OP_SEND || change->object == NULL)
 			continue;
 		reading->changes[reading->change_count] = change;

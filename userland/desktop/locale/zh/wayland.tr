@@ -619,8 +619,12 @@ msg	{1} did not accept the key. The saved key was removed.	{1} 未接受该密�
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	加入 {1} 时 Wi-Fi 设备出错；密钥未验证也未保存
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	无通知
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	{1} 条通知
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	清除所有通知
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	系统
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	电池剩余 {1}%
 # userland/desktop/wayland/notify-system.c:198
@@ -752,3 +756,5 @@ msg	{1} is not responding	{1} 没有响应
 msg	Click here to force it to quit. Unsaved work in it is lost.	点击此处可强制退出。未保存的内容将会丢失。
 # userland/desktop/wayland/home.c
 msg	This app is not installed.	未安装此应用。
+# userland/desktop/wayland/greeter.c
+msg	Caps Lock is on.	大写锁定已开启。

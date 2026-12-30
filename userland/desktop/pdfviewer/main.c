@@ -25,6 +25,7 @@
 #include "window.h"
 #include "../picture/png-write.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/typed-log.h"
 
@@ -33,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* The font used unless told otherwise. */
@@ -122,6 +124,9 @@ static struct pv_bar main_bar;
  */
 static struct kl_file_chooser *main_chooser;
 
+/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+static int main_drop_own;
+
 /*
  * The application (WS131 p017, libkeiland's kl_app): the connection, its
  * one queue of inputs (the window's, the actions of its menus and
@@ -159,6 +164,7 @@ static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static int main_resize(void);
 static void main_window_event(const struct kl_window_event *event);
+static void main_drop(const struct kl_window_event *event);
 static void main_event(enum pv_event_type type, const struct kl_window_event *event, struct pv_event *input);
 static int main_keyboard_inset(void *data, int right, int bottom, unsigned reason);
 static void main_choose(void);
@@ -245,6 +251,11 @@ main(
 		pv_app_action(&main_app, PV_ACTION_MODE_PAGE);
 	if (options.file != NULL)
 		(void)pv_app_open(&main_app, options.file);
+
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(main_window.kui, KL_DROP_URIS);
+	if (error != 0)
+		pv_log("DND none errno=%d", error);
 
 	/* The accent of the desktop's theme (the application's); the viewer's other colours follow the theme by themselves (draw.c). */
 	main_accent();
@@ -730,6 +741,15 @@ main_window_event(
 	struct pv_event input;
 	int taken;
 
+	/* A drag from another window is the window's, whatever is shown over the pages. */
+	if (event->kind == KL_WINDOW_DROP_ENTER ||
+	    event->kind == KL_WINDOW_DROP_MOTION ||
+	    event->kind == KL_WINDOW_DROP_LEAVE ||
+	    event->kind == KL_WINDOW_DROP) {
+		main_drop(event);
+		return;
+	}
+
 	/* The find field inside the window takes its inputs first (ws177-p043). */
 	taken = pv_bar_input(&main_bar, &main_app, event);
 	if (taken)
@@ -801,6 +821,85 @@ main_window_event(
 		break;
 	case KL_WINDOW_CLOSE:
 		main_closed = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * a question, the password card or the chooser is up or the drag is the
+ * window's own, and a drop opens the first file in this window.  A folder
+ * is refused.
+ */
+static void
+main_drop(
+	const struct kl_window_event *event)
+{
+	struct stat status;
+	char path[PV_PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+	int found;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		main_drop_own = event->pressed;
+	refused = 0;
+	if (main_drop_own || main_app.choosing || main_app.ask_print || main_app.asking_password)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(main_window.kui, 0U, 0U);
+		} else {
+			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		main_drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(main_window.kui, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			pv_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		pv_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* A folder or anything else that is not a file is refused; a path with nothing there is left to the open to tell. */
+		found = stat(path, &status);
+		if (found == 0 && !S_ISREG(status.st_mode)) {
+			pv_log("DND drop refused errno=%d type=%u", EISDIR, type);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The source is let go before the document is read, then it is opened. */
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		(void)pv_app_open(&main_app, path);
+		main_app.dirty = 1;
 		break;
 	default:
 		break;
@@ -949,13 +1048,17 @@ main_state(
 {
 	/* A clean state, so that states compare by their bytes. */
 	memset(state, 0, sizeof(*state));
-	state->has_document = main_app.has_document;
+
+	/* The document shown, which nothing acts on while the password card is over it. */
+	state->has_document = main_app.has_document && !main_app.asking_password;
 	state->count = main_app.document.count;
 	state->page = pv_app_current_page(&main_app);
 	state->mode = (int)main_app.mode;
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
+	state->has_contents = state->has_document && main_app.document.outline != NULL;
+	state->contents = main_app.thumbnails && main_app.contents;
 }
 
 /* After a document opened: the window's title names it, and it joins the recent files. */
@@ -1000,7 +1103,8 @@ main_annotate(void)
 {
 	struct kl_launch_options options;
 	char resolved[PATH_MAX];
-	const char *arguments[3];
+	const char *arguments[4];
+	char page[32];
 	char *absolute;
 	int usable;
 	int error;
@@ -1018,10 +1122,12 @@ main_annotate(void)
 	if (absolute == NULL)
 		snprintf(resolved, sizeof(resolved), "%s", main_app.document.path);
 
-	/* Starts Notes with the path. */
+	/* Starts Notes with the path, on the page shown here. */
+	(void)snprintf(page, sizeof(page), "--page=%lu", (unsigned long)pv_app_current_page(&main_app) + 1UL);
 	arguments[0] = MAIN_NOTES;
-	arguments[1] = resolved;
-	arguments[2] = NULL;
+	arguments[1] = page;
+	arguments[2] = resolved;
+	arguments[3] = NULL;
 	memset(&options, 0, sizeof(options));
 	options.argv = arguments;
 	options.from = main_window.kui;
@@ -1192,7 +1298,7 @@ main_print(void)
 	}
 
 	/* Answered later. */
-	pv_app_message(&main_app, "Sending to the printer...", 0U);
+	pv_app_tell(&main_app, "Sending to the printer...", 0U);
 }
 
 /* Follows the print under way: its answer, then its job to its end. */
@@ -1248,9 +1354,9 @@ main_print_follow(void)
 		pv_log("PRINT job=%u state=%u detail=%s", jobs[index].job, jobs[index].state, jobs[index].detail);
 		main_print_job = 0U;
 		if (jobs[index].state == KL_PRINT_DONE)
-			pv_app_message(&main_app, "Printed.", 4000U);
+			pv_app_tell(&main_app, "Printed.", 4000U);
 		else if (jobs[index].state == KL_PRINT_CANCELLED)
-			pv_app_message(&main_app, "The printing was cancelled.", 4000U);
+			pv_app_tell(&main_app, "The printing was cancelled.", 4000U);
 		else
 			pv_app_message(&main_app, "The printer could not print the document.", 5000U);
 	}

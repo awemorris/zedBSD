@@ -28,6 +28,7 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/pending.h"
 #include "userland/desktop/mailsync/local.h"
+#include "userland/desktop/mailsync/waiting.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -67,6 +69,9 @@
 /* In the queue of changes: a draft to be stored (or taken away), and one to be read back. */
 #define FEED_KEEP		101U
 #define FEED_DRAFT_OPEN		102U
+
+/* In the queue of changes: a message to send. */
+#define FEED_SEND		103U
 
 /* The local folder of the drafts of accounts that are going. */
 #define FEED_LOCAL_DRAFTS	"Drafts"
@@ -101,6 +106,7 @@ struct feed_change {
 	char id[33];
 	char key[MB_KEY_ROOM];		/* FEED_DRAFT_OPEN: the draft's uuid */
 	struct ml_kept *kept;		/* FEED_KEEP */
+	struct ml_letter *letter;	/* FEED_SEND */
 	int busy;			/* the thread is doing it; under the lock */
 	char from[MB_STREAM_ROOM];	/* of a MOVE */
 	char to[MB_STREAM_ROOM];	/* of a MOVE */
@@ -192,6 +198,11 @@ static void feed_queue_change(struct ml_feed *feed, struct feed_change *change);
 static void feed_changes(struct ml_feed *feed);
 static int feed_save(struct ml_feed *feed, const struct feed_change *change);
 static void feed_keep(struct ml_feed *feed, struct ml_kept *kept);
+static int feed_send(struct ml_feed *feed, struct ml_letter *letter);
+static void feed_send_local(struct ml_feed *feed, const char *directory, struct ml_letter *letter);
+static int feed_send_put(const char *directory, const struct ml_letter *letter);
+static int feed_temporary(const char *directory, const char *bytes, size_t length, int *descriptor);
+static void feed_sent_news(struct ml_feed *feed, struct ml_letter *letter, int error, int local, int give);
 static void feed_merge(struct ml_kept *newer, struct ml_kept *older);
 static int feed_keep_store(const char *directory, struct ml_kept *kept);
 static int feed_keep_local(const char *directory, struct ml_kept *kept, int *missing);
@@ -542,6 +553,36 @@ ml_feed_keep(
 }
 
 /*
+ * Sends the message: on the thread, after what was asked before, its draft
+ * is stored, its change put into the account's incoming/ and the resident
+ * told to take it, and the draft taken away; SENT news tells how it went.
+ * The message of an account being removed is not sent but kept in the local
+ * folder Drafts.  Returns EINVAL or ENOMEM; then letter stays the caller's.
+ */
+int
+ml_feed_send(
+	struct ml_feed *feed,
+	struct ml_letter *letter)
+{
+	struct feed_change *made;
+
+	if (feed == NULL || letter == NULL || letter->kept == NULL)
+		return EINVAL;
+
+	/* Queued like a change, after the keeps asked before. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->change = FEED_SEND;
+	(void)snprintf(made->id, sizeof(made->id), "%s", letter->kept->id);
+	made->letter = letter;
+	feed_queue_change(feed, made);
+
+	/* Succeeded: the thread sends it. */
+	return 0;
+}
+
+/*
  * Asks for the draft uuid of the account id to be read back; it comes as
  * DRAFT_OPENED news, after what was asked before is done.  Returns EINVAL or
  * ENOMEM.
@@ -879,6 +920,11 @@ feed_changes(
 			change->kept = NULL;
 		} else if (change->change == FEED_DRAFT_OPEN) {
 			feed_draft_read(feed, change->id, change->key);
+		} else if (change->change == FEED_SEND) {
+			error = feed_send(feed, change->letter);
+			change->letter = NULL;
+			if (error == 0)
+				saved = 1;
 		} else {
 			error = feed_save(feed, change);
 			if (error == 0)
@@ -1024,6 +1070,236 @@ feed_keep(
 	if (missing && !kept->last)
 		error = ENOENT;
 	feed_kept_news(feed, kept, error, error == 0);
+}
+
+/*
+ * Sends one message, losing it at no point and sending it once: the draft is
+ * stored, then the change put into incoming/, then the draft taken away.  An
+ * error after the draft is stored leaves it there.  A change that could not
+ * be confirmed may still be in incoming/; it is left, and pressing Send again
+ * keeps its uuid, so the resident takes one of them.  Takes letter; 0 when
+ * the change was put.
+ */
+static int
+feed_send(
+	struct ml_feed *feed,
+	struct ml_letter *letter)
+{
+	char directory[PATH_MAX];
+	struct ml_kept *kept;
+	int removed;
+	int gone;
+	int error;
+
+	kept = letter->kept;
+	error = feed_directory(feed, kept->id, directory, sizeof(directory));
+	if (error != 0) {
+		feed_sent_news(feed, letter, error, 0, 1);
+		return error;
+	}
+
+	/* The draft as it is now, unless the account is going or gone. */
+	gone = feed_forgotten(directory);
+	if (!gone) {
+		error = feed_keep_store(directory, kept);
+		gone = feed_forgotten(directory);
+		if (error != 0 && error != ENOENT) {
+			feed_sent_news(feed, letter, error, 0, 1);
+			return error;
+		}
+		if (error == ENOENT)
+			gone = 1;
+	}
+	if (gone) {
+		feed_send_local(feed, directory, letter);
+		return ENOENT;
+	}
+
+	/* The change, with the message, into incoming/. */
+	error = feed_send_put(directory, letter);
+	if (error == ENOENT) {
+		feed_send_local(feed, directory, letter);
+		return error;
+	}
+	if (error != 0) {
+		feed_sent_news(feed, letter, error, 0, 0);
+		return error;
+	}
+
+	/* The draft goes; one that stays is taken away when it is next opened, as it is on its way. */
+	removed = mb_draft_remove(directory, kept->draft.uuid);
+	if (removed != 0)
+		ml_log("SEND draft stays error=%d", removed);
+	feed_sent_news(feed, letter, 0, 0, 0);
+
+	/* Succeeded: the message is on its way. */
+	return 0;
+}
+
+/* Keeps a message of an account that goes in the local folder Drafts, and tells the window; it is not sent. */
+static void
+feed_send_local(
+	struct ml_feed *feed,
+	const char *directory,
+	struct ml_letter *letter)
+{
+	int missing;
+	int error;
+
+	missing = 0;
+	error = feed_keep_local(directory, letter->kept, &missing);
+	if (error != 0) {
+		if (error == ENOENT)
+			error = EIO;
+		feed_sent_news(feed, letter, error, 0, 1);
+		return;
+	}
+	feed_sent_news(feed, letter, ENOENT, 1, 0);
+}
+
+/* Puts the message and its change into the account's incoming/, the message through a file with no name. */
+static int
+feed_send_put(
+	const char *directory,
+	const struct ml_letter *letter)
+{
+	const struct mb_draft *draft;
+	struct mb_letter named;
+	struct ol_change change;
+	char uuid[37];
+	int descriptor;
+	int error;
+
+	error = feed_temporary(directory, letter->raw, letter->length, &descriptor);
+	if (error != 0)
+		return error;
+
+	/* The change: the receivers, the subject, the message it answers and the draft it was written in. */
+	draft = &letter->kept->draft;
+	memset(&named, 0, sizeof(named));
+	named.message_id = letter->message_id;
+	named.from = letter->from;
+	named.to = (const char *const *)letter->to;
+	named.to_count = letter->to_count;
+	named.subject = "";
+	if (draft->subject != NULL)
+		named.subject = draft->subject;
+	if (draft->reply_id != NULL && draft->reply_id[0] != '\0')
+		named.reply_key = draft->reply_key;
+	named.draft = draft->uuid;
+	error = mb_change_send(&named, &change);
+	if (error != 0) {
+		(void)close(descriptor);
+		return error;
+	}
+	memcpy(change.uuid, letter->uuid, sizeof(change.uuid));
+	change.payload_size = letter->length;
+
+	/* On the disk before this returns. */
+	uuid[0] = '\0';
+	error = ol_incoming_put(directory, &change, descriptor, uuid);
+	ol_change_clear(&change);
+	(void)close(descriptor);
+
+	/* Succeeded when 0: the message waits for the resident. */
+	return error;
+}
+
+/*
+ * Writes bytes into a temporary file of the account's drafts/ whose name goes
+ * at once (one left by a stop is swept with the drafts' own), and gives it
+ * open at its start.
+ */
+static int
+feed_temporary(
+	const char *directory,
+	const char *bytes,
+	size_t length,
+	int *descriptor)
+{
+	unsigned char random_bytes[8];
+	char path[PATH_MAX + 32];
+	size_t done;
+	ssize_t got;
+	ssize_t wrote;
+	off_t back;
+	int made;
+	int removed;
+	int written;
+	int error;
+
+	/* A name as the drafts' own temporary files have. */
+	*descriptor = -1;
+	got = getrandom(random_bytes, sizeof(random_bytes), 0U);
+	if (got != (ssize_t)sizeof(random_bytes))
+		return EIO;
+	written = snprintf(path, sizeof(path), "%s/drafts/.tmp-%02x%02x%02x%02x%02x%02x%02x%02x", directory,
+	    random_bytes[0], random_bytes[1], random_bytes[2], random_bytes[3],
+	    random_bytes[4], random_bytes[5], random_bytes[6], random_bytes[7]);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENAMETOOLONG;
+	made = open(path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (made < 0)
+		return errno;
+	removed = unlink(path);
+	if (removed != 0) {
+		error = errno;
+		(void)close(made);
+		return error;
+	}
+
+	/* The message, then back to its start. */
+	for (done = 0U; done < length; done += (size_t)wrote) {
+		wrote = write(made, bytes + done, length - done);
+		if (wrote < 0 && errno == EINTR) {
+			wrote = 0;
+			continue;
+		}
+		if (wrote <= 0) {
+			error = errno;
+			(void)close(made);
+			return error;
+		}
+	}
+	back = lseek(made, 0, SEEK_SET);
+	if (back != 0) {
+		error = errno;
+		(void)close(made);
+		return error;
+	}
+
+	/* Succeeded: the file is the caller's. */
+	*descriptor = made;
+	return 0;
+}
+
+/* Tells the window how sending went (give: the draft goes back with the news, as it is stored nowhere); frees letter. */
+static void
+feed_sent_news(
+	struct ml_feed *feed,
+	struct ml_letter *letter,
+	int error,
+	int local,
+	int give)
+{
+	struct ml_feed_news news;
+	struct ml_kept *kept;
+
+	kept = letter->kept;
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_SENT;
+	news.error = error;
+	news.local = local;
+	news.serial = kept->serial;
+	(void)snprintf(news.id, sizeof(news.id), "%s", kept->id);
+	(void)snprintf(news.key, sizeof(news.key), "%s", kept->draft.uuid);
+	if (give) {
+		news.kept = kept;
+		letter->kept = NULL;
+	}
+	ml_letter_free(letter);
+	ml_log("SEND done error=%d local=%d", error, local);
+	feed_push(feed, &news);
 }
 
 /* Gives a newer writing the bytes the older one of the same draft still has. */
@@ -2287,7 +2563,7 @@ feed_replaces(
 {
 	int differs;
 
-	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT)
+	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT || newer->kind == ML_FEED_SENT)
 		return 0;
 
 	/* An account's only takes the place of the same account's. */

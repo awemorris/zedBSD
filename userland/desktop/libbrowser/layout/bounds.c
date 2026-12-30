@@ -1231,12 +1231,10 @@ bounds_empty_line_x(
 	if (room < 0)
 		room = 0;
 
-	/* The alignment, with start and end on their sides. */
-	align = block->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+	/* The alignment of a last line (an empty one is), a justified one at its start. */
+	align = css_text_align_line(block->style, 1);
+	if (align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
-	else if (align == CSS_TEXT_ALIGN_END)
-		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 	if (align == CSS_TEXT_ALIGN_CENTER)
 		return left + room / 2;
 	if (align == CSS_TEXT_ALIGN_RIGHT)

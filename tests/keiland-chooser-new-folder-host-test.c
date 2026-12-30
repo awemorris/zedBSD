@@ -440,13 +440,17 @@ test_disabled(void)
 	check(tester.chooser.naming_folder == 0, "disabled: nor by the keys");
 	finish(&tester);
 
-	/* A folder that cannot be listed. */
+	/* A folder that cannot be listed (the one before is given back its mode). */
+	(void)chmod(closed, 0755);
 	make_folder("unlisted", 0300, closed, sizeof(closed));
 	start(&tester, KL_FILE_CHOOSER_SAVE, closed);
 	check(tester.chooser.list_error != 0, "disabled: the folder is not listed");
 	press_new(&tester);
 	check(tester.chooser.naming_folder == 0, "disabled: a folder that cannot be listed");
 	finish(&tester);
+
+	/* The folders are given back their modes, so that the tree can be cleared. */
+	(void)chmod(closed, 0755);
 }
 
 /* The name the field starts with. */

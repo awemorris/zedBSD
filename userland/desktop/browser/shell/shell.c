@@ -27,8 +27,9 @@
  * A sign-in code that comes by mail is offered as a
  * notification, whose click types it into the page (mail.c).
  * The shell keeps its own shortcuts, which the page never sees: Ctrl+T
- * opens a tab, Ctrl+W closes the tab in front (the last one closes the
- * window), Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab,
+ * opens a tab, Ctrl+Shift+T opens the one closed last again, Ctrl+W closes
+ * the tab in front (the last one closes the window), Ctrl+Tab and
+ * Ctrl+Shift+Tab show the next and the previous tab,
  * Ctrl+Q closes all windows, and Ctrl+L edits the location; the titlebar's
  * controls step through the history and reload.
  * The window has a menu (menu.c) whose items do the same as those keys
@@ -92,6 +93,10 @@
 #define SHELL_POPUP_MIN_HEIGHT	150U
 #define SHELL_POPUP_MAX		4096U
 
+/* The least and the most device scale a view lays a page out at (browser_view_resize_scaled refuses others). */
+#define SHELL_SCALE_LEAST	0.25
+#define SHELL_SCALE_MOST	8.0
+
 /* What shell_held_forget forgets of what is kept as held: the keys, the page's buttons, the row's, and the fingers. */
 #define SHELL_FORGET_KEYS		0x01U
 #define SHELL_FORGET_PAGE_BUTTONS	0x02U
@@ -107,6 +112,9 @@
 #define SHELL_KEY_Q		16U
 #define SHELL_KEY_W		17U
 #define SHELL_KEY_L		38U
+
+/* How many of the tabs closed last can be opened again. */
+#define SHELL_CLOSED_MAX	16U
 
 /* The evdev codes of A, X, C and V, which the menus' edits give the page with Control. */
 #define SHELL_KEY_A		30U
@@ -186,6 +194,10 @@ struct shell_state;
  * marks of its navigation the counters wrote (stats.c).  close_asked says
  * the tab is to be closed once no switch of tabs is under way.  typed is
  * what was typed into the location's field and left there, not opened.
+ * opener is the tab whose page asked for this one behind it (NULL for a tab
+ * opened otherwise, or once that one closed), which keeps its tabs in the
+ * order they were asked for.  zoom is how large the person asked for its
+ * pages, in percent, which stays through its pages and switches of tabs.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -210,6 +222,8 @@ struct shell_tab {
 	struct shell_marks marks;
 	int close_asked;
 	struct shell_typed typed;
+	struct shell_tab *opener;
+	unsigned zoom;
 };
 
 /*
@@ -275,7 +289,9 @@ struct shell_tab {
  *
  * menu_asked says a view asked for the menu over its page and it is not yet
  * shown: menu_tab is that view's tab, menu_edits what can be done there
- * (BROWSER_EDIT_*), and menu_x and menu_y the page's point.
+ * (BROWSER_EDIT_*), and menu_x and menu_y the page's point.  menu_link is the
+ * URL of the link pressed for the menu asked last (NULL for none), kept
+ * while that menu is shown.
  *
  * open_width and open_height are the size a popup window was asked for at
  * (0: the options' size), in the window's units.
@@ -329,6 +345,7 @@ struct shell_state {
 	unsigned menu_edits;
 	float menu_x;
 	float menu_y;
+	char *menu_link;
 
 	enum browser_fullscreen fullscreen_told;
 	int fullscreen_asked;
@@ -372,7 +389,8 @@ struct shell_state {
  * view gave it, copied, with the window and the tab that asked (NULL when
  * they closed meanwhile) and, for the sessionStorage copied, that tab again
  * in source (NULL too when the page asked without an opener).  popup asks for
- * a window of its own, of width by height CSS pixels (0: not named).  A
+ * a window of its own, of width by height CSS pixels (0: not named), and
+ * background for a tab that stays behind the one that asked.  A
  * typed one (a later start's URL) is a location loaded as a tab's first page;
  * refused is the tabs of a window that could not take it (full, or going), for
  * the line said when no window of its own can be made either (0: none).
@@ -395,6 +413,7 @@ struct shell_open {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 	int typed;
 	unsigned refused;
 };
@@ -409,7 +428,8 @@ struct shell_open {
  * the windows' input.  building is the window being made, which the
  * dispatch already delivers to.  quitting says the program is to end.
  * page_numbers is the last number given to a page of any tab (the fingers
- * tell pages apart by it).
+ * tell pages apart by it).  closed are the locations of the tabs closed last
+ * (closed_count of them, the oldest first, allocated; kept in memory only).
  *
  * The view's wake runs on the view's threads (and the drawing threads'):
  * wake_app is the application it posts to (NULL until the first window is
@@ -432,6 +452,8 @@ struct shell_program {
 	struct shell_autopilot *autopilot;
 	struct shell_app_news news;
 	unsigned long page_numbers;
+	char *closed[SHELL_CLOSED_MAX];
+	unsigned closed_count;
 	struct kl_app *wake_app;
 	int wake_missed;
 	int quitting;
@@ -460,7 +482,7 @@ static void shell_image(void *context, struct browser_view *view, int error, str
 static int shell_drag_started(void *context, struct browser_view *view, const struct browser_drag *wanted);
 static void shell_drag_answered(void *context, struct browser_view *view, unsigned action);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
-static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
+static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
@@ -470,6 +492,7 @@ static void shell_titlebar_input(struct shell_state *state, const struct shell_t
 static void shell_menu_input(struct shell_state *state, uint32_t item);
 static void shell_menu_key(struct shell_state *state, uint32_t key);
 static void shell_menu_ask(struct shell_state *state);
+static void shell_link_open(struct shell_state *state);
 static void shell_go(struct shell_state *state, int steps);
 static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
@@ -521,6 +544,8 @@ static void shell_timeout_min(int *timeout, int due);
 static void shell_pump(void *context);
 static void shell_open_free(struct shell_open *open);
 static void shell_open_keep(struct shell_program *program, struct shell_open *open);
+static void shell_closed_keep(struct shell_program *program, const struct shell_tab *tab);
+static void shell_closed_open(struct shell_state *state);
 static void shell_open_overflow(struct shell_state *state, const char *location);
 static void shell_open_rescue(struct shell_state *state);
 static char *shell_open_string(const char *string, int *failed);
@@ -552,7 +577,9 @@ static void shell_release(struct shell_state *state);
 static int shell_resize_view(struct shell_state *state);
 static void shell_color_scheme(struct shell_state *state);
 static int shell_view_scheme(struct browser_view *view);
-static double shell_view_scale(unsigned scale);
+static double shell_view_scale(unsigned scale, unsigned zoom);
+static void shell_zoom(struct shell_state *state, struct shell_tab *tab, int step);
+static void shell_zoom_asked(void *context, struct browser_view *view, int step);
 static void shell_screen(struct shell_state *state);
 static const char *shell_string(const char *string);
 static void shell_title(void *context, struct browser_view *view, const char *title);
@@ -840,6 +867,7 @@ shell_tab_create(
 	if (tab == NULL)
 		return ENOMEM;
 	tab->window = state;
+	tab->zoom = SHELL_ZOOM_OWN;
 
 	/* The page it opens on: the start page, or the request's (kept for the page that says why it did not open). */
 	tab->start = options->start;
@@ -873,6 +901,7 @@ shell_tab_create(
 	callbacks.drag_start = shell_drag_started;
 	callbacks.drag_answer = shell_drag_answered;
 	callbacks.context_menu = shell_context_menu;
+	callbacks.zoom = shell_zoom_asked;
 	callbacks.choose_file = shell_choose_file;
 	callbacks.context = tab;
 
@@ -949,6 +978,7 @@ shell_tab_destroy(
 	struct shell_state *state;
 	struct shell_open *open;
 	struct shell_tab **link;
+	struct shell_tab *other;
 
 	/* A drag taken from its page, or over it, is told of it no more; the views are compared before this one is gone. */
 	state = tab->window;
@@ -992,6 +1022,12 @@ shell_tab_destroy(
 			state->tab_count--;
 			break;
 		}
+	}
+
+	/* No tab counts it as the one that asked for it now. */
+	for (other = state->tabs; other != NULL; other = other->next) {
+		if (other->opener == tab)
+			other->opener = NULL;
 	}
 
 	/* The page it opened on, the page that said why that did not open, and the location shown last. */
@@ -1083,8 +1119,9 @@ shell_tab_load(
 
 /*
  * Opens a tab to the right of after (NULL: of the one in front) and shows
- * it: on a page's request or a typed location, or (open NULL) on the start
- * page.  Returns 0, ENOSPC when the window holds its most tabs already, or
+ * it, or (a request with background) keeps it behind, after the tabs after
+ * asked for behind it before: on a page's request or a typed location, or
+ * (open NULL) on the start page.  Returns 0, ENOSPC when the window holds its most tabs already, or
  * an error after saying why.
  */
 static int
@@ -1096,6 +1133,7 @@ shell_tab_open(
 	struct shell_tab *tab;
 	struct shell_tab *left;
 	struct shell_tab **link;
+	int behind;
 	int error;
 
 	/* A window holds so many tabs. */
@@ -1115,6 +1153,16 @@ shell_tab_open(
 	if (after != NULL)
 		left = after;
 
+	/* One asked for behind a page goes after those it asked for behind it before, in the order they were asked. */
+	behind = 0;
+	if (open != NULL && open->background && after != NULL)
+		behind = 1;
+	if (behind) {
+		while (left->next != NULL && left->next->opener == after)
+			left = left->next;
+		tab->opener = after;
+	}
+
 	/* Where the new one is linked now. */
 	for (link = &state->tabs; *link != tab; link = &(*link)->next)
 		;
@@ -1126,7 +1174,7 @@ shell_tab_open(
 
 	/* Laid out at the window's size below the row before its page is asked for. */
 	(void)browser_view_resize_scaled(tab->view, state->width, state->height - shell_content_top(state, state->height),
-	    shell_view_scale(state->window.scale));
+	    shell_view_scale(state->window.scale, tab->zoom));
 
 	/* Its screen and colors before its page's first script runs. */
 	browser_view_set_screen(tab->view, (unsigned)state->window.screen_width, (unsigned)state->window.screen_height);
@@ -1137,10 +1185,15 @@ shell_tab_open(
 		return error;
 	}
 
-	/* Shown. */
-	shell_tab_switch(state, tab);
+	/* One asked for behind the page is listed in the row and stays behind; another is shown. */
+	if (open != NULL && open->background) {
+		shell_row_sync(state);
+		shell_row_update(state);
+	} else {
+		shell_tab_switch(state, tab);
+	}
 
-	/* Succeeded: the window shows the new tab. */
+	/* Succeeded: the window holds the new tab. */
 	return 0;
 }
 
@@ -1233,6 +1286,9 @@ shell_tab_close(
 	shell_keys_drop(&state->keys, tab->view);
 	shell_files_drop(&state->files, tab->view);
 	shell_clipboard_drop(&state->clipboard, state->window.kui, tab->view);
+
+	/* Its location is kept, to open it again. */
+	shell_closed_keep(state->program, tab);
 
 	/* The tab with its view; the row without it, and the page over its rows when it was the last but one. */
 	shell_tab_destroy(tab);
@@ -2445,6 +2501,12 @@ shell_program_release(
 	}
 	program->opens_last = NULL;
 
+	/* The locations of the tabs closed last. */
+	while (program->closed_count != 0U) {
+		program->closed_count--;
+		free(program->closed[program->closed_count]);
+	}
+
 	/* The instance once its views are gone, which writes what is left to save. */
 	if (program->instance != NULL)
 		(void)browser_instance_destroy(program->instance);
@@ -2617,6 +2679,101 @@ shell_open_keep(
 
 	/* The next one goes after it. */
 	program->opens_last = open;
+}
+
+/* Keeps the location of a tab about to be closed after those closed before it; the oldest goes when there are too many. */
+static void
+shell_closed_keep(
+	struct shell_program *program,
+	const struct shell_tab *tab)
+{
+	const char *url;
+	char *copy;
+
+	/* A tab that shows no location yet leaves nothing to open again, nor does a lack of memory. */
+	url = shell_tab_location(tab);
+	if (url == NULL || url[0] == '\0')
+		return;
+	copy = strdup(url);
+	if (copy == NULL)
+		return;
+
+	/* The oldest makes room. */
+	if (program->closed_count == SHELL_CLOSED_MAX) {
+		free(program->closed[0]);
+		program->closed_count--;
+		memmove(program->closed, program->closed + 1, program->closed_count * sizeof(program->closed[0]));
+	}
+
+	/* The newest is the last. */
+	program->closed[program->closed_count] = copy;
+	program->closed_count++;
+}
+
+/* Opens the tab closed last again, on the location it showed, to the right of the one in front (nothing without one, or with a full window). */
+static void
+shell_closed_open(
+	struct shell_state *state)
+{
+	struct shell_program *program;
+	struct shell_open open;
+	int error;
+
+	/* None was closed, or a window holding its most tabs keeps it for later. */
+	program = state->program;
+	if (program->closed_count == 0U || state->tab_count >= SHELL_TABS_MAX)
+		return;
+
+	/* A new tab whose first page it is. */
+	program->closed_count--;
+	memset(&open, 0, sizeof(open));
+	open.url = program->closed[program->closed_count];
+	open.typed = 1;
+	error = shell_tab_open(state, &open, NULL);
+	free(open.url);
+
+	/* A failure is said. */
+	if (error != 0) {
+		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(error));
+		fflush(stdout);
+	}
+}
+
+/*
+ * Opens the link of the menu over the page in a tab behind the page's, as a
+ * location of its own: the new page hears no referrer and has no opener.
+ */
+static void
+shell_link_open(
+	struct shell_state *state)
+{
+	struct shell_open *open;
+	int failed;
+
+	/* Nothing to open. */
+	if (state->menu_link == NULL)
+		return;
+
+	/* The request, with its own copy of the URL. */
+	failed = 0;
+	open = calloc(1U, sizeof(*open));
+	if (open != NULL)
+		open->url = shell_open_string(state->menu_link, &failed);
+
+	/* Without memory nothing opens. */
+	if (open == NULL || open->url == NULL) {
+		shell_open_free(open);
+		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(ENOMEM));
+		fflush(stdout);
+		return;
+	}
+
+	/* Behind the tab in front, in its window, carried out by the loop. */
+	open->typed = 1;
+	open->from_window = state;
+	open->from = state->tab;
+	open->background = 1;
+	shell_open_keep(state->program, open);
 }
 
 /*
@@ -2897,6 +3054,7 @@ shell_open_window(
 	open->popup = request->popup;
 	open->width = request->width;
 	open->height = request->height;
+	open->background = request->background;
 	if (!request->noopener)
 		open->source = tab;
 
@@ -2936,17 +3094,69 @@ shell_open_window(
 
 /*
  * The device scale the view lays the page out at: the window's scale over
- * KL_SCALE_BASE, so the page's CSS pixel is as many of the window's pixels
- * as the window's scale makes of one unit.
+ * KL_SCALE_BASE times the tab's zoom in percent, so the page's CSS pixel is as
+ * many of the window's pixels as the two make of one unit, within the scales a
+ * view takes.
  */
 static double
 shell_view_scale(
-	unsigned scale)
+	unsigned scale,
+	unsigned zoom)
 {
+	double device;
+
 	/* A window that does not tell its scale is at 100 %. */
 	if (scale == 0U)
 		scale = KL_SCALE_BASE;
-	return (double)scale / (double)KL_SCALE_BASE;
+	device = (double)scale / (double)KL_SCALE_BASE * (double)zoom / (double)SHELL_ZOOM_OWN;
+
+	/* A window and a page both enlarged stay within what a view lays out at. */
+	if (device < SHELL_SCALE_LEAST)
+		device = SHELL_SCALE_LEAST;
+	if (device > SHELL_SCALE_MOST)
+		device = SHELL_SCALE_MOST;
+	return device;
+}
+
+/* Makes a tab's pages larger (step 1), smaller (-1) or their own size (0), laying out the front one at once. */
+static void
+shell_zoom(
+	struct shell_state *state,
+	struct shell_tab *tab,
+	int step)
+{
+	unsigned zoom;
+	int status;
+
+	/* A step past an end changes nothing. */
+	zoom = shell_zoom_next(tab->zoom, step);
+	if (zoom == tab->zoom)
+		return;
+	tab->zoom = zoom;
+	printf("ZBROWSER ZOOM percent=%u\n", zoom);
+	fflush(stdout);
+
+	/* The front tab is laid out now; one behind is when it comes to the front. */
+	if (tab != state->tab || state->window.closed)
+		return;
+	status = shell_resize_view(state);
+	if (status != 0)
+		state->window.closed = 1;
+}
+
+/* The view's callback: the person asks for its page larger, smaller or at its own size (the keys, or Control with the wheel). */
+static void
+shell_zoom_asked(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct shell_tab *tab;
+
+	/* The tab whose view asks. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	shell_zoom(tab->window, tab, step);
 }
 
 /* Gives the view the swapchain's size and the window's scale; nonzero on failure. */
@@ -2960,7 +3170,8 @@ shell_resize_view(
 	/* The view at the frames' size less the row of tabs, its CSS pixel the window's scale of them. */
 	top = shell_content_top(state, state->height);
 	top = shell_row_prepare(state, top);
-	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top, shell_view_scale(state->window.scale));
+	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top,
+	    shell_view_scale(state->window.scale, state->tab->zoom));
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot lay out the page: %s\n", wb_os_error_text(error));
 		return 1;
@@ -3686,9 +3897,9 @@ shell_text_mode(
 
 /*
  * Carries out the shell's own shortcuts: Esc leaves a page's full screen,
- * Ctrl+T opens a tab, Ctrl+W closes the front tab (the last closes the
- * window), Ctrl+Tab and Ctrl+Shift+Tab show another tab, Ctrl+Q closes all
- * windows, and Ctrl+L edits the location.  Returns whether the key was one (its press and its release are
+ * Ctrl+T opens a tab, Ctrl+Shift+T the one closed last again, Ctrl+W closes
+ * the front tab (the last closes the window), Ctrl+Tab and Ctrl+Shift+Tab
+ * show another tab, Ctrl+Q closes all windows, and Ctrl+L edits the location.  Returns whether the key was one (its press and its release are
  * both the shell's).
  */
 static int
@@ -3728,6 +3939,15 @@ shell_shortcut(
 	if (event->key == SHELL_KEY_T && others == 0U) {
 		if (event->pressed && !event->repeat)
 			shell_tab_new(state);
+
+		/* Succeeded: the key is the shell's. */
+		return 1;
+	}
+
+	/* The key that opens the tab closed last again (Control and Shift). */
+	if (event->key == SHELL_KEY_T && others == SHELL_MOD_SHIFT) {
+		if (event->pressed && !event->repeat)
+			shell_closed_open(state);
 
 		/* Succeeded: the key is the shell's. */
 		return 1;
@@ -4111,6 +4331,12 @@ shell_menu_input(
 
 	/* Each item to what it does. */
 	switch (item) {
+	case SHELL_MENU_TAB_NEW:
+		shell_tab_new(state);
+		break;
+	case SHELL_MENU_TAB_REOPEN:
+		shell_closed_open(state);
+		break;
 	case SHELL_MENU_CLOSE:
 		shell_tab_close(state, state->tab);
 		break;
@@ -4130,6 +4356,22 @@ shell_menu_input(
 		break;
 	case SHELL_MENU_CONTEXT_ALL:
 		shell_menu_key(state, SHELL_KEY_A);
+		break;
+	case SHELL_MENU_ZOOM_IN:
+		shell_zoom(state, state->tab, 1);
+		break;
+	case SHELL_MENU_ZOOM_OUT:
+		shell_zoom(state, state->tab, -1);
+		break;
+	case SHELL_MENU_ZOOM_NONE:
+		shell_zoom(state, state->tab, 0);
+		break;
+	case SHELL_MENU_LINK_OPEN:
+		shell_link_open(state);
+		break;
+	case SHELL_MENU_LINK_COPY:
+		if (state->menu_link != NULL)
+			kl_window_copy(state->window.kui, state->menu_link, strlen(state->menu_link));
 		break;
 	case SHELL_MENU_FULLSCREEN:
 		/* The page's full screen is left; otherwise the window's is turned over. */
@@ -4189,6 +4431,7 @@ static void
 shell_menu_ask(
 	struct shell_state *state)
 {
+	const char *url;
 	int x;
 	int y;
 	int error;
@@ -4205,7 +4448,8 @@ shell_menu_ask(
 	/* At the page's point in the window, which is below the row of tabs. */
 	x = (int)state->menu_x;
 	y = (int)state->menu_y + (int)state->top;
-	error = shell_menu_context(&state->menu, state->menu_edits, x, y);
+	url = shell_string(browser_view_url(state->tab->view));
+	error = shell_menu_context(&state->menu, state->menu_edits, state->menu_link, url, x, y);
 	if (error != 0) {
 		printf("ZBROWSER MENU context none errno=%d\n", error);
 		fflush(stdout);
@@ -4828,7 +5072,7 @@ shell_resize_live(
 	/* The view lays the page out at the size less the row, at the scale the window has now (a command queued for its thread). */
 	top = shell_content_top(state, height);
 	top = shell_row_prepare(state, top);
-	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale));
+	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale, state->tab->zoom));
 	state->top = top;
 
 	/* The drawing thread draws at it, with the question's card placed in it. */
@@ -4943,6 +5187,8 @@ shell_release(
 
 	/* The menu and the titlebar before the window they belong to. */
 	shell_menu_close(&state->menu);
+	free(state->menu_link);
+	state->menu_link = NULL;
 	shell_titlebar_close(&state->titlebar);
 
 	/* A file chooser open over the window, which closes before the window goes. */
@@ -5472,7 +5718,7 @@ shell_touch_round(
 	/* What the page moved the scroll with its content since the last round, which the fingers' scroll goes on from. */
 	held = browser_view_scroll_held(state->tab->view);
 	if (held != state->touch_held)
-		shell_touch_held(&state->touch, state->tab->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale));
+		shell_touch_held(&state->touch, state->tab->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale, state->tab->zoom));
 	state->touch_held = held;
 	shell_touch_layout(&state->touch, state->tab->page_number, browser_view_scroll_y(state->tab->view), largest_y,
 	    (double)(state->height - state->top), browser_view_scroll_pending(state->tab->view));
@@ -5749,7 +5995,8 @@ shell_context_menu(
 	struct browser_view *view,
 	float x,
 	float y,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	struct shell_tab *tab;
 	struct shell_state *state;
@@ -5769,6 +6016,12 @@ shell_context_menu(
 	state->menu_edits = edits;
 	state->menu_x = x;
 	state->menu_y = y;
+
+	/* The link there, which is valid only during the call; without memory for it the menu has no link's rows. */
+	free(state->menu_link);
+	state->menu_link = NULL;
+	if (link != NULL)
+		state->menu_link = strdup(link);
 }
 
 /*

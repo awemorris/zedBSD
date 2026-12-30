@@ -20,6 +20,7 @@ TEXTEDIT_SOURCES := \
 	userland/desktop/textedit/find.c \
 	userland/desktop/textedit/canvas.c \
 	userland/desktop/textedit/text.c \
-	userland/desktop/picture/color-glyph.c
+	userland/desktop/picture/color-glyph.c \
+	userland/desktop/drop-path/drop-path.c
 
 $(eval $(call USERLAND_PACKAGE,textedit,textedit - Text Editor,x86_64,y,basic,$(TEXTEDIT_SOURCES),y,desktop,desktop/textedit,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/libpng base/libz,0755,program,,,usr/bin))

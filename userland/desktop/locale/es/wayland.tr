@@ -619,8 +619,12 @@ msg	{1} did not accept the key. The saved key was removed.	{1} no aceptó la cla
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	El dispositivo Wi-Fi falló al unirse a {1}; la clave no se comprobó ni se guardó
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	No hay notificaciones
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	{1} notificación	{1} notificaciones
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	Borrar todas las notificaciones
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	Sistema
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	Queda {1}% de batería
 # userland/desktop/wayland/notify-system.c:198
@@ -752,3 +756,5 @@ msg	{1} is not responding	{1} no responde
 msg	Click here to force it to quit. Unsaved work in it is lost.	Haga clic aquí para forzar el cierre. Se perderá el trabajo no guardado.
 # userland/desktop/wayland/home.c
 msg	This app is not installed.	Esta aplicación no está instalada.
+# userland/desktop/wayland/greeter.c
+msg	Caps Lock is on.	Bloq Mayús está activado.
