@@ -65,6 +65,8 @@ struct spawn_job {
 	int error;
 };
 
+static int spawn_lent_at(int descriptor);
+static unsigned spawn_socket_sets(const struct kwl_server *server, char *directory, size_t directory_size, char *display, size_t display_size, const char **sets, unsigned count);
 static int spawn_submit(struct kwl_server *server, const char *path, const char *const *arguments, const char *const *sets, const char *const *removes, int lent, unsigned null_input, kwl_spawn_fn *then, void *context);
 static char **spawn_environment(const char *const *sets, const char *const *removes);
 static char **spawn_strings(const char *const *strings);
@@ -108,7 +110,6 @@ kwl_spawn(
 	char directory_variable[160];
 	char display_variable[160];
 	char device_variable[96];
-	const char *slash;
 	unsigned set_count;
 	unsigned remove_count;
 	int error;
@@ -129,24 +130,14 @@ kwl_spawn(
 		removes[remove_count++] = "XDG_ACTIVATION_TOKEN";
 	}
 
-	/* The socket as XDG_RUNTIME_DIR and WAYLAND_DISPLAY, the way clients look for it. */
-	slash = strrchr(server->socket_path, '/');
-	if (slash != NULL) {
-		(void)snprintf(directory_variable, sizeof(directory_variable), "XDG_RUNTIME_DIR=%.*s", (int)(slash - server->socket_path), server->socket_path);
-		sets[set_count++] = directory_variable;
-		(void)snprintf(display_variable, sizeof(display_variable), "WAYLAND_DISPLAY=%s", slash + 1);
-	} else {
-		(void)snprintf(display_variable, sizeof(display_variable), "WAYLAND_DISPLAY=%s", server->socket_path);
-	}
-
 	/* The device the compositor draws on, which a Vulkan client is to draw on as well. */
 	if (server->client_device[0] != '\0') {
 		(void)snprintf(device_variable, sizeof(device_variable), "ZEDBSD_VULKAN_DEVICE=%s", server->client_device);
 		sets[set_count++] = device_variable;
 	}
 
-	/* Adds WAYLAND_DISPLAY and ends both lists with NULL. */
-	sets[set_count++] = display_variable;
+	/* Adds the socket's place and ends both lists with NULL. */
+	set_count = spawn_socket_sets(server, directory_variable, sizeof(directory_variable), display_variable, sizeof(display_variable), sets, set_count);
 	sets[set_count] = NULL;
 	removes[remove_count] = NULL;
 
@@ -191,10 +182,8 @@ kwl_spawn_lent(
 	int lent_at;
 	int error;
 
-	/* The number the descriptor gets there (one past it when it already is that number). */
-	lent_at = SPAWN_LENT_AT;
-	if (descriptor == SPAWN_LENT_AT)
-		lent_at = SPAWN_LENT_AT + 1;
+	/* The number the descriptor gets there. */
+	lent_at = spawn_lent_at(descriptor);
 	(void)snprintf(lent_variable, sizeof(lent_variable), "%s=%d", variable, lent_at);
 	set_count = 0U;
 	sets[set_count++] = lent_variable;
@@ -218,6 +207,110 @@ kwl_spawn_lent(
 
 	/* Succeeded: the file I/O thread starts it. */
 	return 0;
+}
+
+/*
+ * Starts a program with one argument on the file I/O thread, in a session
+ * of its own, lent one descriptor (taken: the start closes it here
+ * afterwards) as its connection to the compositor (WAYLAND_SOCKET), with
+ * XDG_RUNTIME_DIR and WAYLAND_DISPLAY in its environment as well, so that
+ * the programs it starts find the compositor too.  Its input is /dev/null,
+ * and it gets no activation token.  then is called as for kwl_spawn.
+ * Returns 0, or an errno when the start could not be asked for (the
+ * descriptor is closed, then is not called).
+ */
+int
+kwl_spawn_connected(
+	struct kwl_server *server,
+	const char *path,
+	const char *argument,
+	int descriptor,
+	kwl_spawn_fn *then,
+	void *context)
+{
+	const char *arguments[SPAWN_ARGUMENTS];
+	const char *sets[SPAWN_CHANGES];
+	const char *removes[SPAWN_CHANGES];
+	char lent_variable[64];
+	char directory_variable[160];
+	char display_variable[160];
+	char device_variable[96];
+	unsigned set_count;
+	int lent_at;
+	int error;
+
+	/* The connection, at the number the descriptor gets there. */
+	lent_at = spawn_lent_at(descriptor);
+	(void)snprintf(lent_variable, sizeof(lent_variable), "WAYLAND_SOCKET=%d", lent_at);
+	set_count = 0U;
+	sets[set_count++] = lent_variable;
+
+	/* The device the compositor draws on, which a Vulkan program is to draw on as well. */
+	if (server->client_device[0] != '\0') {
+		(void)snprintf(device_variable, sizeof(device_variable), "ZEDBSD_VULKAN_DEVICE=%s", server->client_device);
+		sets[set_count++] = device_variable;
+	}
+
+	/* The socket's place, for the programs it starts; never the compositor's own activation token. */
+	set_count = spawn_socket_sets(server, directory_variable, sizeof(directory_variable), display_variable, sizeof(display_variable), sets, set_count);
+	sets[set_count] = NULL;
+	removes[0] = "XDG_ACTIVATION_TOKEN";
+	removes[1] = NULL;
+
+	/* The program and its argument. */
+	arguments[0] = path;
+	arguments[1] = argument;
+	arguments[2] = NULL;
+	error = spawn_submit(server, path, arguments, sets, removes, descriptor, 1U, then, context);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file I/O thread starts it. */
+	return 0;
+}
+
+/* The number a lent descriptor gets in the program (one past it when it already is that number). */
+static int
+spawn_lent_at(
+	int descriptor)
+{
+	/* The number asked for is free in the program unless the descriptor has it here. */
+	if (descriptor == SPAWN_LENT_AT)
+		return SPAWN_LENT_AT + 1;
+
+	/* Succeeded: the usual number. */
+	return SPAWN_LENT_AT;
+}
+
+/*
+ * Adds the socket as XDG_RUNTIME_DIR and WAYLAND_DISPLAY, the way clients
+ * look for it, written into the two buffers; returns the new count.
+ */
+static unsigned
+spawn_socket_sets(
+	const struct kwl_server *server,
+	char *directory,
+	size_t directory_size,
+	char *display,
+	size_t display_size,
+	const char **sets,
+	unsigned count)
+{
+	const char *slash;
+
+	/* The socket's directory and name; a path without a directory is the name alone. */
+	slash = strrchr(server->socket_path, '/');
+	if (slash != NULL) {
+		(void)snprintf(directory, directory_size, "XDG_RUNTIME_DIR=%.*s", (int)(slash - server->socket_path), server->socket_path);
+		sets[count++] = directory;
+		(void)snprintf(display, display_size, "WAYLAND_DISPLAY=%s", slash + 1);
+	} else {
+		(void)snprintf(display, display_size, "WAYLAND_DISPLAY=%s", server->socket_path);
+	}
+	sets[count++] = display;
+
+	/* Succeeded: the variables are among the ones set. */
+	return count;
 }
 
 /*
@@ -250,9 +343,7 @@ spawn_submit(
 
 	/* Records which descriptor is lent to the program, and the number it appears as. */
 	job->lent = lent;
-	job->lent_at = SPAWN_LENT_AT;
-	if (lent == SPAWN_LENT_AT)
-		job->lent_at = SPAWN_LENT_AT + 1;
+	job->lent_at = spawn_lent_at(lent);
 	job->null_input = null_input;
 	job->then = then;
 	job->context = context;

@@ -3,6 +3,9 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# keiland-linux-sync: skip userland/desktop/files/cloud.c (the cloud drives and accounts of zedBSD, Linux builds cloud-none.c)
+# keiland-linux-sync: only userland/desktop/files/cloud-none.c (no cloud drives)
+
 KEILAND_LINUX_FILES_SOURCES := \
 	userland/desktop/files/main.c \
 	userland/desktop/files/window.c \

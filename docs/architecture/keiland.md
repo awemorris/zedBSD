@@ -1714,6 +1714,16 @@ is shown again, and they do not count among the 64. A page whose workers are
 busy, or more than that, is not put away: it unloads, its workers end with it
 and it is loaded again when gone back to.
 
+A Content-Security-Policy governs a worker as Chromium's does. Its making is
+asked of the owner's `worker-src`, or else `child-src`, `script-src` and
+`default-src` (a list with `'strict-dynamic'` lets any be made); a refused one
+ends with an `error` event, and the owner is told of a violation of
+`worker-src`. A `blob:` or `data:` script runs under its maker's policies, a
+script from a server only under those of its response's headers (with its
+`Referrer-Policy`). Inside it, `importScripts` and `import()` are judged by the
+worker's `script-src` (`'strict-dynamic'` trusts them), `eval` as in a page,
+`fetch` by `connect-src` and a nested worker by the worker's `worker-src`.
+
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
 the module graph of its page (`page_run_worker_module` in `page/module.c`,
@@ -1926,8 +1936,12 @@ bluetooth, sound, battery, input method, virtual desktops). They are driven by
 the same compositor and reached by applications such as Settings through
 libkeiland. While a user session is active, the compositor also supervises the
 per-kind online synchronization daemons (`mailsync`, `calendarsync`,
-`cloudsync`) when enabled by accounts, background settings, or held local state,
-and surfaces Cloud Storage sync progress, pauses, and error alerts in the
+`cloudsync`) when enabled by accounts, background settings, or held local state.
+`mailsync` is started on a connection the compositor makes itself
+(`WAYLAND_SOCKET`), so its news of new mail (`kl_system_mail_arrived`) is
+believed by that connection and not by an `app_id` it could claim; a daemon that
+loses the connection and does not end within 10 seconds is stopped. The
+compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
 **Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the

@@ -19,6 +19,13 @@ directory's `waiting.[ch]`, for both programs too.
 An account added by hand (IMAP and SMTP) is still served by a thread of Mail's
 window itself, which keeps the messages in memory.
 
+The compositor starts `mailsync` on a connection of its own
+(`wayland/online-daemons.c`) and takes the news of new mail
+(`kl_system_mail_arrived`, with a sign-in code found in it) from that
+connection, so that a code reaches the browser while no window of Mail is open.
+A window of Mail (`app_id` `mailer`) is still heard, for the accounts added by
+hand; an `app_id` is only the program's own word.
+
 ## The table of an account
 
 | Key | Record |
@@ -178,6 +185,61 @@ the last one, in this order, and takes each folder once:
 | the service cannot be reached or asks to wait, the sign-in is gone, there is no room, or the round is cancelled | the round ends there with that outcome, and the loop sets the state and the next time |
 | an account of a service `mailsync` does not know | that account is broken; the others work |
 | a change in `incoming/` | sent by the queue (below); a service without the request refuses it, and it stays, blocked |
+
+## Bodies and searches
+
+Each account of `mailsync` has a second thread for what the window asks while
+the user waits, so that a long first sync does not hold it up.  The window
+asks on the control socket, and the answer comes in the table and in files.
+
+| Op | Request | Answer |
+| --- | --- | --- |
+| 256 | `{"account":id,"key":"i/<stream>/<id>"}` | `{"error":0}` once queued; `EINVAL` for a key that is no message's, `EAGAIN` while the account has not begun |
+| 257 | `{"account":id,"text":words}` | `{"error":0,"serial":n}`; the words are at most 200 bytes (else `EINVAL`), line breaks read as spaces |
+
+A body (`k/body/<key>`):
+
+| Case | What happens |
+| --- | --- |
+| it is there already | the service is not asked; `opened` moves to now, written at most once an hour |
+| it is not there | `asked`, then the file, then `there` |
+| the service has no such message | `failed`, word `gone` |
+| no network, the service cannot be reached, asks to wait or fails, the sign-in is gone, the answer is cut off | it stays `asked`; tried again at the time the service gives (else after 60 seconds), when the network comes back, or after a good round |
+| an answer that is broken or larger than 256 MiB | tried once more at once, then `failed`, word `damaged` |
+| the disk is full | `failed`, word `disk` |
+| refused | `failed`, the service's word, else `refused` |
+| asked again after it failed | tried from the start |
+| the key was moved | the message's new key is taken, and the state is recorded under it |
+| asked while another body is fetched | that one finishes, then the newest ask |
+| more than 64 asks waiting | the oldest is dropped, and its `asked` record with it |
+
+The thread writes a body to `<file>.new`, renames it, and then records it, so
+stopping at any point leaves no record of a file that is not there.  At its
+start it removes the `.new` files, and an `asked` record whose file is there
+becomes `there`; one without a file is fetched again when it was asked within
+a day, and is removed otherwise.
+
+A search (`k/found`):
+
+| Case | What happens |
+| --- | --- |
+| asked | `done` 0 with the words, the results of the earlier search removed |
+| answered | the results and `done` 1, `more` in one commit |
+| failed | `done` 1 with the word; not tried again |
+| no network | `done` 1 with the word `offline` at once, without asking the service |
+| another search meanwhile | the earlier one's results are not kept |
+| a body asked meanwhile | the body is fetched first, then the search is asked again |
+| left unfinished by a stopped process | the next start ends it with `offline` |
+
+**Reading ahead.**  On mains power, after a good round, and with nothing asked,
+the thread fetches the bodies of the newest 200 messages of the inbox that
+carry no file, newest first, one at a time.  Any answer but the body or "gone"
+stops it until the next good round.  A compositor tells the power and the
+network every 60 seconds.
+
+**The cap.**  The files under `body/` take at most 1 GiB.  Past it, the bodies
+opened longest ago go until 900 MiB remain, each record removed before its
+files.
 
 ## Sending changes
 

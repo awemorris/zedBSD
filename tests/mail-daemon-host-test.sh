@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds Mail's resident (mailsync) for the host and runs
 # tests/mail-daemon-host-test.c against it, accountd-fake and
-# tests/online-fake/{server.py,graph_mail.py}.  The daemon's intervals are
-# 120 times shorter; two further builds shorten the intervals of a round.
+# tests/online-fake/{server.py,graph_mail.py}.  The last case runs the feed of
+# Mail's window beside it.  The daemon's intervals are
+# 120 times shorter; two further builds shorten the intervals of a round.  The
+# bodies' part is built with a small cap, a short retry and its test stops.
 #
 #   sh tests/mail-daemon-host-test.sh OUTDIR
 #
@@ -124,6 +126,16 @@ for unit in mailbox waiting send change graph graph-read graph-fetch graph-json 
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
 build_one stubs "$OUT/daemon-stubs.c"
+build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=2000 \
+	-DMAIL_FETCH_BODY_CAP=1048576ULL -DMAIL_FETCH_BODY_LOW=921600ULL
+
+# The window's part that reads what the resident keeps, with short times.
+MAILER="$ROOT/userland/desktop/mailer"
+build_one feed "$MAILER/feed.c" -DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=200 -DML_FEED_ABSENT_MS=800
+for unit in account-read shown store mime jis code; do
+	build_one "$unit" "$MAILER/$unit.c"
+done
+build_one pending "$ONLINE/pending.c"
 
 # The three programs differ in the intervals of a round.
 build_one round "$MAIL/round.c"
@@ -133,7 +145,7 @@ build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
 	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send change graph graph-read \
-	graph-fetch graph-json main services stubs; do
+	graph-fetch graph-json main services stubs fetch; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086
@@ -147,6 +159,8 @@ done
 	"$ROOT/tests/mail-daemon-host-test.c" \
 	"$OUT/obj/control.o" "$OUT/obj/db.o" "$OUT/obj/json.o" "$OUT/obj/words.o" "$OUT/obj/stall.o" "$OUT/obj/detail.o" \
 	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" \
+	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" \
+	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" \
 	-o "$OUT/mail-daemon-host-test" -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")

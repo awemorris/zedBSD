@@ -1536,8 +1536,7 @@ ime_started(
 }
 
 /*
- * Makes the input method's end of the pair a connection, as accept_client
- * does for the socket's (main.c).
+ * Makes the input method's end of the pair a connection (client-lend.c).
  */
 static struct kwl_client *
 ime_connect(
@@ -1545,41 +1544,17 @@ ime_connect(
 	int descriptor)
 {
 	struct kwl_client *client;
-	struct kwl_object *display;
-	int flags;
 
-	/* The connection is read without waiting, like every other. */
-	flags = fcntl(descriptor, F_GETFL);
-	if (flags >= 0)
-		flags = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
-	if (flags < 0) {
-		printf("KWL IME spawn-failed step=nonblock errno=%d\n", errno);
-		close(descriptor);
-		return NULL;
-	}
-
-	/* The connection's state. */
-	client = calloc(1, sizeof(*client));
+	/* The connection; a lack of memory says nothing, a descriptor not made ready is logged. */
+	client = kwl_client_lend(server, descriptor);
 	if (client == NULL) {
-		close(descriptor);
+		if (errno != ENOMEM)
+			printf("KWL IME spawn-failed step=nonblock errno=%d\n", errno);
 		return NULL;
 	}
 
 	/* It is the input method's: only it sees the input method's globals. */
-	client->fd = descriptor;
-	client->server = server;
-	client->number = ++server->client_serial;
-	client->connected_ms = kwl_milliseconds();
 	client->ime = 1;
-	client->next = server->clients;
-	server->clients = client;
-
-	/* The display, the connection's first object. */
-	display = kwl_create(client, 1, KWL_DISPLAY, 1);
-	if (display == NULL) {
-		kwl_client_destroy(client);
-		return NULL;
-	}
 
 	/* Succeeded: the connection is served from the next pass. */
 	printf("KWL CLIENT client=%llu fd=%d ime=1\n", (unsigned long long)client->number, descriptor);
