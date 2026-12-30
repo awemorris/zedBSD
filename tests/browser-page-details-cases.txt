@@ -217,3 +217,18 @@ $('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform =
 @@ preserve-3d-contains
 <div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
 = 20,20 0,0 0,0
+@@ card-turned-through-its-edge
+<style>body{margin:0}#c{position:absolute;left:50px;top:20px;width:100px;height:60px;background:red}#s{position:absolute;left:0;top:0;width:3000px;height:3000px;background:blue;z-index:1}</style>
+<div id=c><p style="margin:0">front <b>text</b></p><i id=s></i></div><script>
+var out=[];
+[0,60,89,89.9,90,91,120,180].forEach(function(deg){$('c').style.transform='rotateY('+deg+'deg)';var r=$('c').getBoundingClientRect();var b=document.elementFromPoint(101,40),d=document.elementFromPoint(400,300);
+t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){return e?e.id||e.tagName:'none'}).join(' '));});
+</script>
+= 0 50 100 s s
+= 60 75 50 s s
+= 89 99 2 s HTML
+= 89.9 100 0 s HTML
+= 90 100 0 HTML HTML
+= 91 99 2 HTML HTML
+= 120 75 50 s HTML
+= 180 50 100 s HTML
