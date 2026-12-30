@@ -534,13 +534,17 @@ check_end(
 	expect(status == ENODATA, what);
 }
 
-/* What the browser answers for the WAVE media types. */
+/* What the browser answers for the WAVE and MP3 media types. */
 static void
 check_types(void)
 {
 	static const char *const names[] = {"audio/wav", "audio/wave", "audio/x-wav", "audio/vnd.wave", "Audio/WAVE"};
+	static const char *const mpeg[] = {"audio/mpeg", "audio/mp3", "audio/x-mp3", "Audio/MPEG"};
 	char type[128];
+	unsigned given;
+	unsigned kinds;
 	size_t index;
+	int error;
 
 	for (index = 0U; index < sizeof(names) / sizeof(names[0]); index++) {
 		check_type(names[index], MEDIA_TYPE_MAYBE);
@@ -550,6 +554,18 @@ check_types(void)
 		check_type(type, MEDIA_TYPE_NO);
 	}
 	check_type("video/wave", MEDIA_TYPE_NO);
+
+	/* MP3: its type names its codec; nothing else goes in it, and Media Source does not take it. */
+	for (index = 0U; index < sizeof(mpeg) / sizeof(mpeg[0]); index++) {
+		check_type(mpeg[index], MEDIA_TYPE_PROBABLY);
+		(void)snprintf(type, sizeof(type), "%s; codecs=\"mp3\"", mpeg[index]);
+		check_type(type, MEDIA_TYPE_PROBABLY);
+		(void)snprintf(type, sizeof(type), "%s; codecs=\"mp4a.40.2\"", mpeg[index]);
+		check_type(type, MEDIA_TYPE_NO);
+		error = wb_media_type_check(mpeg[index], strlen(mpeg[index]), MEDIA_TYPE_MSE, &given, &kinds);
+		expect(error == 0 && given == MEDIA_TYPE_NO, "no MP3 in Media Source");
+	}
+	check_type("video/mpeg", MEDIA_TYPE_NO);
 }
 
 /* One answer of canPlayType. */

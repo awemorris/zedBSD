@@ -118,6 +118,8 @@ static int resource_declaration(const char *mime, size_t mime_length, int nosnif
 static const char *resource_computed(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, size_t *computed_length);
 static const char *resource_sniff(const unsigned char *bytes, size_t length, int nosniff);
 static int resource_matches(const struct resource_pattern *pattern, const unsigned char *bytes, size_t length);
+static int resource_mp3(const unsigned char *bytes, size_t length);
+static size_t resource_mp3_frame(const unsigned char *bytes);
 static int resource_binary(const unsigned char *bytes, size_t length);
 static int resource_shows(const char *type, size_t length);
 static int resource_image(const char *type);
@@ -625,6 +627,11 @@ resource_sniff(
 			return resource_patterns[index].type;
 	}
 
+	/* An MP3 without an ID3 tag: two frames in a row (MIME Sniffing Standard). */
+	matched = resource_mp3(bytes, length);
+	if (matched)
+		return "audio/mpeg";
+
 	/* Text holds no binary byte (nor does an empty body). */
 	binary = resource_binary(bytes, length);
 	if (binary)
@@ -812,6 +819,70 @@ resource_media(
 
 	/* Succeeded: it is a sound's or a video's. */
 	return 1;
+}
+
+/*
+ * Tells whether bytes are an MP3 without an ID3 tag: a Layer III frame's
+ * header, and at the frame's end another of the same version, layer and rate.
+ */
+static int
+resource_mp3(
+	const unsigned char *bytes,
+	size_t length)
+{
+	size_t size;
+	size_t second;
+
+	/* The first frame's header. */
+	if (length < 4U)
+		return 0;
+	size = resource_mp3_frame(bytes);
+	if (size == 0U || size > length - 4U)
+		return 0;
+
+	/* The second's, where the first ends. */
+	second = resource_mp3_frame(bytes + size);
+	if (second == 0U)
+		return 0;
+	return bytes[size + 1U] == bytes[1] && (bytes[size + 2U] & 0x0cU) == (bytes[2] & 0x0cU);
+}
+
+/*
+ * Returns the size of the Layer III frame a four-byte header starts (ISO/IEC
+ * 11172-3 2.4.2.3 and 13818-3 2.4.2.3), or 0 for bytes that are no such
+ * header or the free format.
+ */
+static size_t
+resource_mp3_frame(
+	const unsigned char *bytes)
+{
+	static const unsigned short high[15] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 };
+	static const unsigned short low[15] = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 };
+	static const unsigned rates[3] = { 44100U, 48000U, 32000U };
+	unsigned version;
+	unsigned index;
+	unsigned rate_index;
+	unsigned rate;
+	unsigned padding;
+
+	/* The eleven sync bits, a version, Layer III, a bit rate and a sampling rate. */
+	if (bytes[0] != 0xffU || (bytes[1] & 0xe0U) != 0xe0U)
+		return 0U;
+	version = (bytes[1] >> 3) & 3U;
+	index = bytes[2] >> 4;
+	rate_index = (bytes[2] >> 2) & 3U;
+	if (version == 1U || ((bytes[1] >> 1) & 3U) != 1U || index == 0U || index == 15U || rate_index == 3U)
+		return 0U;
+
+	/* MPEG-1 has 1152 samples a frame; MPEG-2 halves the rate and MPEG-2.5 quarters it, with 576. */
+	rate = rates[rate_index];
+	padding = (bytes[2] >> 1) & 1U;
+	if (version == 3U)
+		return (size_t)144000U * high[index] / rate + padding;
+	rate /= 2U;
+	if (version == 0U)
+		rate /= 2U;
+	return (size_t)72000U * low[index] / rate + padding;
 }
 
 /* Recognizes the white space that may stand before markup: HTTP's and the form feed. */
