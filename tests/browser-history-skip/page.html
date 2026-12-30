@@ -1,0 +1,23 @@
+<!DOCTYPE html><title>page</title><p style="height:300px">page</p><script>
+// What the address asks for is done without the user: push (two pushState), hash, frame (an iframe moves twice), next
+// (another page), cross (an iframe of another origin moves twice), top (an iframe of another origin moves this page), all in the order of the address.  n goes to the last page, b is history.back(), r is location.reload().
+const say=v=>console.log("TT "+v), wait=m=>new Promise(r=>setTimeout(r,m)), inner=()=>{const f=document.querySelector("iframe");return f&&f.contentDocument?" frame "+f.contentDocument.body.textContent.trim():""};
+const go=(f,u)=>new Promise(r=>{f.onload=r;f.contentWindow.location=u});
+const at=()=>"state "+history.state+" "+location.hash+inner();
+onpageshow=async e=>{
+ say("page "+(e.persisted?"kept ":"read ")+at());
+ if (e.persisted || history.state) return;
+ for (const what of location.search.slice(1).split("&")) {
+  await wait(60);
+  if (what=="push") { history.pushState(1,""); history.pushState(2,""); }
+  if (what=="hash") { location.hash="x"; await wait(60); }
+  if (what=="frame") { const f=document.createElement("iframe"); f.src="data.html?1"; await new Promise(r=>{f.onload=r;document.body.append(f)}); for (const n of [2,3]) { await wait(60); await go(f,"data.html?"+n); } f.onload=()=>say("moved "+at()); }
+  if (what=="cross") { const f=document.createElement("iframe"), heard=word=>new Promise(r=>onmessage=e=>{say(word+e.data);r()}); for (const n of [1,2,3]) { await wait(60); const next=heard("other "); f.src="http://localhost:"+location.port+"/other.html?"+n; if (n==1) document.body.append(f); await next; } onmessage=e=>say("moved other "+e.data); }
+  if (what=="top") { const f=document.createElement("iframe"); f.src="http://localhost:"+location.port+"/other.html?top"; document.body.append(f); }
+  if (what=="next") { say("leaves"); location="last.html"; return; }
+ }
+ say("ready "+at());
+};
+onpopstate=()=>say("pop "+at());
+onkeydown=e=>{ if (e.key=="n") location="last.html"; if (e.key=="b") history.back(); if (e.key=="r") location.reload() };
+</script>

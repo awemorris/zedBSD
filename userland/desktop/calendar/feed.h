@@ -8,7 +8,9 @@
 /*
  * The accounts' calendars and events, read for showing by a thread of its
  * own (feed.c): the tables the daemon writes, with the changes that wait.
- * The window takes snapshots and gives the part of each to the model.
+ * The window takes snapshots and gives the part of each to the model, and
+ * hands the thread what the user did with an account's event (wish.h),
+ * which the thread makes into changes that wait.
  */
 
 #ifndef CALENDAR_FEED_H
@@ -21,6 +23,7 @@ struct ca_event;
 struct cal_calendar;
 struct cal_days;
 struct cal_part;
+struct cal_wish;
 struct ol_status;
 
 /* An account as the feed has it: its calendars are count of the snapshot's from first on. */
@@ -53,6 +56,8 @@ void cf_days(struct cf_feed *feed, const struct cal_days *days);	/* what is want
 void cf_front(struct cf_feed *feed, int front);
 void cf_look(struct cf_feed *feed);					/* read again now: something was put into incoming/ */
 void cf_sync(struct cf_feed *feed);					/* ask the daemon to ask the services */
+int cf_put(struct cf_feed *feed, struct cal_wish *wish);		/* takes the wish; EBUSY: the one before is not answered yet */
+int cf_put_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: only the first of two changes was put */
 int cf_take(struct cf_feed *feed, struct cf_snapshot **snapshot);	/* 1: a newer one, the caller's */
 int cf_status(struct cf_feed *feed, struct ol_status *status);		/* 1: changed since the last time */
 void cf_snapshot_free(struct cf_snapshot *snapshot);

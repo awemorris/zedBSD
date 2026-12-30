@@ -2310,9 +2310,11 @@ vm_define_global_lexical(
 	int is_const)
 {
 	struct vm_property property;
+	vm_value global;
 	vm_value lexicals;
 	vm_value uninitialized;
 	uint32_t attributes;
+	uint32_t present;
 	size_t mark;
 	int found;
 	int status;
@@ -2320,6 +2322,21 @@ vm_define_global_lexical(
 	/* A name declared already. */
 	found = vm_object_get_own_ordinary(realm->lexicals, key, &property);
 	if (found) {
+		status = vm_throw_redeclared(realm, key);
+		return status;
+	}
+
+	/* So is a property of the global object that cannot be redefined (undefined, a window's top, an earlier script's var). */
+	global = vm_value_cell(realm->global);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &global);
+	found = vm_property_own_attributes(&global, key, &present);
+	vm_pin_leave(realm->heap, mark);
+	if (found < 0) {
+		status = vm_lookup_status(found);
+		return status;
+	}
+	if (found && (present & VM_PROPERTY_CONFIGURABLE) == 0U) {
 		status = vm_throw_redeclared(realm, key);
 		return status;
 	}

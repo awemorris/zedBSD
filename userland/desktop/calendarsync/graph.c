@@ -63,7 +63,12 @@ static const struct cs_service cg_row = {
 	cg_scope,
 	CG_POLL_MS,
 	cg_create,
-	cg_created
+	cg_created,
+	cg_fetch,
+	cg_change,
+	cg_remove,
+	cg_others,
+	cg_as_told
 };
 
 /*

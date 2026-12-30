@@ -47,12 +47,17 @@
 #define GREP_NAMES_NEVER	0	/* -h */
 #define GREP_NAMES_ALWAYS	1	/* -H */
 
-/* A pattern: its text, and the compiled regex when it is one. */
+/*
+ * A pattern: its text, and the compiled regex when it is one.  literal is
+ * set when the text itself is looked for (-F); a fixed string whose letters
+ * outside ASCII match in either case is a regex too.
+ */
 struct grep_pattern {
 	char *text;
 	size_t length;
 	regex_t regex;
 	int empty;
+	int literal;
 };
 
 /* A list of the globs of --include, --exclude or --exclude-dir. */

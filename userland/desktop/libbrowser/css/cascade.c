@@ -2003,6 +2003,7 @@ static int cascade_font_shown(struct css_engine *engine, struct dom_element *ele
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_zero_key(const struct css_style *style, int measure, float size, struct css_zero_font *key);
+static void cascade_font_adjust(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static int cascade_zero_same(const struct css_zero_font *a, const struct css_zero_font *b);
 static float cascade_measure_ratio(int measure);
 static float cascade_measure(struct css_engine *engine, const struct css_zero_font *key, float fallback);
@@ -2116,6 +2117,8 @@ cascade_zero_key(
 	key->italic = style->font_italic;
 	key->language = style->language;
 	key->size = size;
+	key->font_adjust_metric = style->font_adjust_metric;
+	key->font_adjust = style->font_adjust;
 }
 
 /* Tells whether two keys ask the same measure of the same font at the same size. */
@@ -2132,6 +2135,10 @@ cascade_zero_same(
 	if (a->generic_family != b->generic_family || a->family_generics != b->family_generics || a->family_count != b->family_count)
 		return 0;
 
+	/* The size adjustment. */
+	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
+		return 0;
+
 	/* The families, whose names are atoms. */
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])
@@ -2140,6 +2147,48 @@ cascade_zero_same(
 
 	/* Succeeded: the same. */
 	return 1;
+}
+
+/*
+ * Sets a style's size adjustment from a declared value: what it measures and the ratio, which from-font (a negative
+ * number) takes from the first face of the style's font.
+ */
+static void
+cascade_font_adjust(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_value *value)
+{
+	struct css_zero_font key;
+	float fallback;
+
+	/* none, which the font shorthand sets too. */
+	if (value->keyword == CSS_FONT_ADJUST_NONE) {
+		style->font_adjust_metric = CSS_FONT_ADJUST_NONE;
+		style->font_adjust = 0.0f;
+		return;
+	}
+
+	/* A ratio written as a number. */
+	style->font_adjust_metric = value->keyword;
+	style->font_adjust = value->number;
+	if (value->number >= 0.0f)
+		return;
+
+	/* from-font: the share of the em a face takes where none can be asked. */
+	fallback = CSS_FONT_EX_RATIO;
+	if (value->keyword == CSS_FONT_ADJUST_CAP_HEIGHT)
+		fallback = CSS_FONT_CAP_RATIO;
+	else if (value->keyword == CSS_FONT_ADJUST_IC_WIDTH || value->keyword == CSS_FONT_ADJUST_IC_HEIGHT)
+		fallback = CSS_FONT_IC_RATIO;
+	style->font_adjust = fallback;
+	if (engine->zero_lookup == NULL || engine->work.current == NULL)
+		return;
+
+	/* The ratio of the first face, asked of the font with no adjustment. */
+	cascade_zero_key(style, CSS_FONT_MEASURE_ASPECT, style->font_size, &key);
+	key.font_adjust = 0.0f;
+	style->font_adjust = cascade_measure(engine, &key, fallback);
 }
 
 /* Gives the ratio of the em that stands for a measure where no font tells it. */
@@ -8257,6 +8306,7 @@ cascade_compute(
 	const struct css_declaration *font_family;
 	const struct css_declaration *font_weight;
 	const struct css_declaration *font_style;
+	const struct css_declaration *font_adjust;
 	const struct css_declaration *line_height;
 	const struct css_custom *inherited_customs;
 	struct vm_string *language;
@@ -8393,7 +8443,8 @@ cascade_compute(
 		style->font_kerning = parent->font_kerning;
 		style->font_feature_settings = parent->font_feature_settings;
 		style->font_variation_settings = parent->font_variation_settings;
-		style->font_size_adjust = parent->font_size_adjust;
+		style->font_adjust_metric = parent->font_adjust_metric;
+		style->font_adjust = parent->font_adjust;
 		style->generic_family = parent->generic_family;
 		memcpy(style->families, parent->families, sizeof(style->families));
 		style->family_count = parent->family_count;
@@ -8637,6 +8688,7 @@ cascade_compute(
 	font_family = NULL;
 	font_weight = NULL;
 	font_style = NULL;
+	font_adjust = NULL;
 	line_height = NULL;
 	font_compared = 0;
 	for (index = 0; index < list.count; index++) {
@@ -8651,6 +8703,8 @@ cascade_compute(
 			font_weight = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_STYLE)
 			font_style = cascade_reverted(style, matches, index)->declaration;
+		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
+			font_adjust = cascade_reverted(style, matches, index)->declaration;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			line_height = cascade_reverted(style, matches, index)->declaration;
 	}
@@ -8714,6 +8768,10 @@ cascade_compute(
 		cascade_apply(engine, style, parent, font_weight);
 	if (font_style != NULL)
 		cascade_apply(engine, style, parent, font_style);
+
+	/* The size adjustment comes after them: from-font measures the face they pick, and the units after it use its size. */
+	if (font_adjust != NULL)
+		cascade_apply(engine, style, parent, font_adjust);
 	engine->work.zero_style = style;
 
 	/*
@@ -8809,6 +8867,10 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
+			continue;
+
+		/* The size adjustment's winner is applied too: an overridden one would change the size a unit declared before it measures. */
+		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			continue;
@@ -11302,6 +11364,7 @@ cascade_hint_align(
 	case DOM_TAG_IFRAME:
 	case DOM_TAG_IMG:
 	case DOM_TAG_INPUT:
+	case DOM_TAG_MARQUEE:
 	case DOM_TAG_OBJECT:
 		return 0;
 	default:
@@ -11346,6 +11409,7 @@ cascade_presentational(
 	struct wb_units units;
 	int body;
 	int hr;
+	int marquee;
 	int table;
 	int cell;
 	int row;
@@ -11377,6 +11441,7 @@ cascade_presentational(
 	/* Classifies the elements that accept each old HTML attribute. */
 	body = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY);
 	hr = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_HR);
+	marquee = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_MARQUEE);
 	table = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TABLE);
 	cell = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TD) ||
 	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TH);
@@ -11396,13 +11461,14 @@ cascade_presentational(
 	embed = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_EMBED);
 	canvas = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_CANVAS);
 
-	/* The embedded content whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
+	/* The embedded content, and the marquee, whose width and height map to the dimension properties (a canvas's are its bitmap's size). */
 	dimension = img ||
 	    video ||
 	    input_image ||
 	    iframe ||
 	    embed ||
-	    object;
+	    object ||
+	    marquee;
 
 	/* Resolves any matching <source> element for an <img> inside a <picture>. */
 	picture_source = NULL;
@@ -11539,8 +11605,8 @@ cascade_presentational(
 		}
 	}
 
-	/* hspace and vspace map to horizontal and vertical margins on img, input, object and embed. */
-	if (error == 0 && (img || input || object || embed)) {
+	/* hspace and vspace map to horizontal and vertical margins on img, input, object, embed and marquee. */
+	if (error == 0 && (img || input || object || embed || marquee)) {
 		/* Maps hspace onto the left and right margins. */
 		value = dom_attribute_ascii(element, "hspace");
 		if (value != NULL) {
@@ -11605,7 +11671,7 @@ cascade_presentational(
 
 	/* Legacy table colors, body colors/margins/background, and font colors are still used by simple pages. */
 	value = cascade_html_attribute(element, "bgcolor");
-	if (error == 0 && (body || table || cell || row || row_group) && value != NULL)
+	if (error == 0 && (body || table || cell || row || row_group || marquee) && value != NULL)
 		error = cascade_hint_color(&units, "background-color", value);
 	if (error == 0 && body) {
 		value = dom_attribute_ascii(element, "text");
@@ -18779,6 +18845,7 @@ cascade_container_key(
 	uint32_t line_bits;
 	uint32_t zoom_bits;
 	uint32_t weight_bits;
+	uint32_t adjust_bits;
 	float width;
 	float height;
 	float line;
@@ -18838,6 +18905,8 @@ cascade_container_key(
 			hash = cascade_container_mix(hash, ((uint64_t)cached->style->family_generics << 32) | (uint32_t)cached->style->generic_family);
 			weight_bits = (uint32_t)(int)cached->style->font_weight;
 			hash = cascade_container_mix(hash, ((uint64_t)weight_bits << 32) | (uint32_t)cached->style->font_italic);
+			memcpy(&adjust_bits, &cached->style->font_adjust, sizeof(adjust_bits));
+			hash = cascade_container_mix(hash, ((uint64_t)adjust_bits << 32) | (uint32_t)cached->style->font_adjust_metric);
 		}
 	}
 
@@ -26310,7 +26379,7 @@ cascade_apply(
 		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
 			style->font_variation_settings = value->ident;
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
-			style->font_size_adjust = value->ident;
+			cascade_font_adjust(engine, style, value);
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:
@@ -26357,6 +26426,13 @@ cascade_apply(
 		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_CENTER) {
 			style->text_align = CSS_TEXT_ALIGN_CENTER;
 			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_INTERNAL_CENTER) {
+			/* An alignment the parent has is inherited; with the initial one the text is centred. */
+			style->text_align = CSS_TEXT_ALIGN_CENTER;
+			if (parent != NULL && parent->text_align != CSS_TEXT_ALIGN_START) {
+				style->text_align = parent->text_align;
+				style->text_align_webkit = parent->text_align_webkit;
+			}
 		} else {
 			style->text_align = value->keyword;
 		}
@@ -27839,8 +27915,11 @@ cascade_inherit(
 			style->font_feature_settings = parent->font_feature_settings;
 		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
 			style->font_variation_settings = parent->font_variation_settings;
-		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
-			style->font_size_adjust = parent->font_size_adjust;
+		else if (property == CSS_PROP_FONT_SIZE_ADJUST) {
+			style->font_adjust_metric = parent->font_adjust_metric;
+			style->font_adjust = parent->font_adjust;
+		}
+
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:

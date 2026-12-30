@@ -1,0 +1,43 @@
+TT interface: function
+TT construct: TypeError
+TT tag: [object ImageBitmapRenderingContext]
+TT same: true
+TT canvas: true
+TT 2d after: null
+TT webgl after: null
+TT after 2d: null
+TT empty: 0,0,0,0
+TT take: undefined
+TT taken: 0x0
+TT pixel: 255,0,0,255 | 0,0,0,0 | 0,0,0,0
+TT size: 40x30 attr 40x30
+TT again: InvalidStateError
+TT kept: 255,0,0,255
+TT width set: 255,0,0,255 60x30 attr 60x30
+TT height attr: 0,0,255,255 60x50 attr 60x50
+TT null: 0,0,0,0 60x50 attr 60x50
+TT no argument: TypeError
+TT wrong: TypeError
+TT undefined: undefined
+TT opaque empty: 0,0,0,0
+TT opaque: 255,0,0,128
+TT alpha: 255,0,0,128
+TT data url: true
+TT empty url: data:image/png;base64,
+TT attributes: none
+TT offscreen: ImageBitmapRenderingContext true null
+TT offscreen pixel: 255,255,0,255
+TT offscreen take: 16 255,255,0,255 then 0,0,0,0
+TT offscreen blob: Promise
+TT zero: 0x10 attr 0x10
+TT default: 300x150 attr 300x150 255,0,0,255
+TT css width: 70x35 attr 300x150
+TT css height: 36x18 attr 300x150
+TT createImageBitmap: 60x50
+TT copy: 255,0,0,255
+TT transferred: InvalidStateError
+TT closed: InvalidStateError
+TT clone: 0,0,0,0
+TT pattern: 255,0,0,255
+TT blob: image/png
+TT done: 1

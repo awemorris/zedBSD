@@ -67,6 +67,8 @@ ask(
 	unsigned first;
 	unsigned second;
 	unsigned taken;
+	int32_t place;
+	int32_t advance;
 
 	memset(&bytes, 0, sizeof(bytes));
 	bytes.refs = 1;
@@ -83,6 +85,9 @@ ask(
 			if (text_kern_units(&bytes, first, second, 100.0f) != 0)
 				taken++;
 		}
+
+		/* The glyph's proportional alternate, which most files have none of. */
+		text_palt_units(&bytes, first, 100.0f, &place, &advance);
 	}
 	free(bytes.kern);
 	return taken;

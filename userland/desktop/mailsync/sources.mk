@@ -7,7 +7,8 @@
 MAILSYNC_SHARED_SOURCES := \
 	userland/desktop/mailsync/mailbox.c \
 	userland/desktop/mailsync/waiting.c \
-	userland/desktop/mailsync/local.c
+	userland/desktop/mailsync/local.c \
+	userland/desktop/mailsync/draft.c
 
 # Only mailsync compiles these.
 MAILSYNC_REMOTE_SOURCES := \
@@ -16,6 +17,8 @@ MAILSYNC_REMOTE_SOURCES := \
 	userland/desktop/mailsync/gmail-fetch.c \
 	userland/desktop/mailsync/gmail-known.c \
 	userland/desktop/mailsync/gmail-read.c \
+	userland/desktop/mailsync/gmail-send.c \
+	userland/desktop/mailsync/gmail-write.c \
 	userland/desktop/mailsync/graph-json.c \
 	userland/desktop/mailsync/graph.c \
 	userland/desktop/mailsync/graph-read.c \

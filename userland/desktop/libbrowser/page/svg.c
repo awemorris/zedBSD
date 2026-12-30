@@ -3484,6 +3484,7 @@ svg_text_glyph(
 	const struct svg_matrix *turn;
 	float advance;
 	float scale;
+	float pen;
 	int error;
 
 	/* The advance, at the font's size scaled to the text's, with the kerning of the character after it. */
@@ -3514,9 +3515,11 @@ svg_text_glyph(
 			text->matrix = &turned;
 		}
 	}
+	pen = text->x;
+	text->x += (float)glyph.place_units / 64.0f * size / font->size;
 	error = svg_text_glyph_place(text, element, style, shape, font, vertical, size, shaped->code_point, &glyph, advance, turn);
 	text->matrix = text->base;
-	text->x += advance;
+	text->x = pen + advance;
 	return error;
 }
 
@@ -3838,6 +3841,7 @@ svg_text_font(
 	if (computed == NULL)
 		return;
 	font->slant = computed->font_italic;
+	layout_font_features(computed, font);
 	count = text_family_count(run->text);
 	if (count == 0)
 		return;
@@ -9296,6 +9300,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
 	hash = svg_hash_bytes(hash, &computed->font_italic, sizeof(computed->font_italic));
+	hash = svg_hash_bytes(hash, &computed->font_adjust_metric, sizeof(computed->font_adjust_metric));
+	hash = svg_hash_bytes(hash, &computed->font_adjust, sizeof(computed->font_adjust));
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
 	for (index = 0; index < computed->family_count; index++)

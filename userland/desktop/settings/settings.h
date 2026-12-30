@@ -920,6 +920,7 @@ struct se_cloud {
 	unsigned services;
 	uint32_t list_request;
 	struct se_cloud_popup popup;
+	unsigned adding;	/* the service whose popup opens once the list is in (0: none) */
 	int focus;
 	struct se_cloud_sync sync;
 	struct se_cloud_leave leave;
@@ -2122,6 +2123,8 @@ int se_sharing_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top
 void se_cloud_open(struct se_app *app);
 void se_cloud_poll(struct se_app *app);
 void se_cloud_close(struct se_app *app);
+unsigned se_cloud_add_word(const char *request);	/* the service of "cloud add SERVICE"; 0: not such a request */
+void se_cloud_add_show(struct se_app *app, unsigned service);
 void se_cloud_set_use(struct se_app *app, unsigned index, unsigned use);
 void se_cloud_sync_open(struct se_app *app);
 void se_cloud_sync_poll(struct se_app *app);

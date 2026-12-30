@@ -790,7 +790,9 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_END,
 	CSS_TEXT_ALIGN_WEBKIT_LEFT,
 	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
-	CSS_TEXT_ALIGN_WEBKIT_CENTER
+	CSS_TEXT_ALIGN_WEBKIT_CENTER,
+	/* The heading cell of a table (the user agent's): the centre, unless an alignment is inherited. */
+	CSS_TEXT_ALIGN_INTERNAL_CENTER
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -2602,10 +2604,12 @@ struct css_style {
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
-	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
+	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
-	struct vm_string *font_size_adjust;
+	/* font-size-adjust: what of a face it measures (css_font_adjust; none: 0) and the ratio of the font size that measure takes. */
+	int font_adjust_metric;
+	float font_adjust;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
@@ -2868,13 +2872,25 @@ typedef int (*css_element_url_resolver)(void *context, const struct dom_element 
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
 
+/* What of a face font-size-adjust holds to a share of the font size (CSS_FONT_ADJUST_NONE: the property is none). */
+enum css_font_adjust {
+	CSS_FONT_ADJUST_NONE,
+	CSS_FONT_ADJUST_EX_HEIGHT,
+	CSS_FONT_ADJUST_CAP_HEIGHT,
+	CSS_FONT_ADJUST_CH_WIDTH,
+	CSS_FONT_ADJUST_IC_WIDTH,
+	CSS_FONT_ADJUST_IC_HEIGHT
+};
+
 /* What of a font a font-relative length is measured by. */
 enum css_font_measure {
 	/* The advance of the digit 0 (ch), the height of the letter x (ex), of the capitals (cap) and the advance of an ideograph (ic). */
 	CSS_FONT_MEASURE_ZERO,
 	CSS_FONT_MEASURE_X,
 	CSS_FONT_MEASURE_CAP,
-	CSS_FONT_MEASURE_IDEOGRAPH
+	CSS_FONT_MEASURE_IDEOGRAPH,
+	/* The ratio of the first face's measure (the key's font_adjust_metric) to its em, which font-size-adjust: from-font takes. */
+	CSS_FONT_MEASURE_ASPECT
 };
 
 /*
@@ -2892,6 +2908,9 @@ struct css_zero_font {
 	int italic;
 	int language;
 	float size;
+	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
+	int font_adjust_metric;
+	float font_adjust;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */

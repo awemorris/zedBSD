@@ -1259,6 +1259,7 @@ test_month(void)
 	daemon = start_daemon(home, NOW_FEB);
 	partial = 0U;
 	start = clock_ms();
+	/* The table takes the new window at once, and the record of the month after it. */
 	for (;;) {
 		memset(&record, 0, sizeof(record));
 		(void)calendar_record(home, "Calendar", &record);
@@ -1269,7 +1270,7 @@ test_month(void)
 		}
 		if (lines.count >= 2U && strncmp(lines.text[0], "Calendar|Jan26|", 15U) == 0 && requests_to("/calendarView") >= 1U)
 			partial++;
-		else if (requests_to("/calendarView") >= 1U)
+		else if (requests_to("/calendarView") >= 1U && !lines_are(&lines, february, 2U))
 			CHECK(!"an old event left before the new window was whole");
 		lines_free(&lines);
 		if (clock_ms() - start > 30000) {

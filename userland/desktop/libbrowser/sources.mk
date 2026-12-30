@@ -281,6 +281,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/iterator.c \
 	$(LIBBROWSER_DIR)/bind/collection.c \
 	$(LIBBROWSER_DIR)/bind/canvas.c \
+	$(LIBBROWSER_DIR)/bind/canvas-renderer.c \
+	$(LIBBROWSER_DIR)/bind/canvas-placeholder.c \
 	$(LIBBROWSER_DIR)/bind/table.c \
 	$(LIBBROWSER_DIR)/bind/table-row.c \
 	$(LIBBROWSER_DIR)/bind/select.c \
@@ -349,6 +351,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
+	$(LIBBROWSER_DIR)/page/marquee.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/calendar.c \
 	$(LIBBROWSER_DIR)/page/datetime.c \

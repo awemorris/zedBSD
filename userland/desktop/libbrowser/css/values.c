@@ -1381,6 +1381,7 @@ static const struct values_keyword values_text_align[] = {
 	{ "-webkit-left", CSS_TEXT_ALIGN_WEBKIT_LEFT },
 	{ "-webkit-right", CSS_TEXT_ALIGN_WEBKIT_RIGHT },
 	{ "-webkit-center", CSS_TEXT_ALIGN_WEBKIT_CENTER },
+	{ "-internal-center", CSS_TEXT_ALIGN_INTERNAL_CENTER },
 	{ NULL, 0 }
 };
 
@@ -1865,10 +1866,10 @@ static const struct values_keyword values_units[] = {
 	{ NULL, 0 }
 };
 
-/* The relative font sizes, as percentages of the parent's. */
+/* The relative font sizes: one step of 1.2 down from the parent's size, or up. */
 static const struct values_keyword values_relative_size[] = {
-	{ "smaller", 83 },
-	{ "larger", 120 },
+	{ "smaller", -1 },
+	{ "larger", 1 },
 	{ NULL, 0 }
 };
 
@@ -2251,6 +2252,7 @@ static int values_oblique_angle(const struct css_token *tokens, size_t count, in
 static int values_oblique_degrees(const struct css_token *tokens, size_t count, float *degrees);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
+static int values_canonical_size_adjust(const struct vm_string *value, struct wb_units *out, int *handled);
 static int values_calc_constant(const struct css_token *token, float *number);
 static int values_border_radius(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_text_stroke(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -6538,6 +6540,13 @@ css_value_canonical(
 	int error;
 
 	*handled = 0;
+
+	/* font-size-adjust is written without its default metric. */
+	if (vm_string_equal_ascii(name, "font-size-adjust")) {
+		error = values_canonical_size_adjust(value, out, handled);
+		return error;
+	}
+
 	is_timing = vm_string_equal_ascii(name, "animation-timing-function") ||
 	    vm_string_equal_ascii(name, "transition-timing-function");
 	is_rotate = vm_string_equal_ascii(name, "rotate");
@@ -7131,6 +7140,64 @@ css_value_canonical(
 		if (error == 0 && families > 0)
 			*handled = 1;
 	}
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&units);
+	return error;
+}
+
+/* Writes a font-size-adjust value without its leading ex-height, the default metric; other values are left as they are written. */
+static int
+values_canonical_size_adjust(
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct css_token *tokens;
+	size_t count;
+	size_t first;
+	size_t rest;
+	size_t index;
+	int substituted;
+	int error;
+
+	/* The value's tokens. */
+	wb_units_init(&units);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0 || count == 0U)
+		goto done;
+	if (tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* A value with a substitution is kept as written. */
+	substituted = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") ||
+		     css_ident_equal(&tokens[index], "attr") || css_ident_equal(&tokens[index], "if")))
+			substituted = 1;
+	}
+
+	/* Only a value that names ex-height before something else changes. */
+	first = values_skip_space(tokens, count, 0);
+	if (substituted || first >= count || tokens[first].type != CSS_TOKEN_IDENT || !css_ident_equal(&tokens[first], "ex-height"))
+		goto done;
+	rest = values_skip_space(tokens, count, first + 1U);
+	if (rest >= count)
+		goto done;
+
+	/* What follows it, up to the last token that is not space. */
+	while (tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	error = wb_units_append(out, units.data + tokens[rest].source_start, tokens[count - 1U].source_end - tokens[rest].source_start);
+	if (error == 0)
+		*handled = 1;
 
 done:
 	wb_arena_release(&arena);
@@ -10992,6 +11059,7 @@ values_single(
 			size_t flen;
 			double num;
 			int has_num;
+			int adjusted;
 
 			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
 				value->keyword = 0;
@@ -10999,25 +11067,33 @@ values_single(
 				return 0;
 			}
 			if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "from-font")) {
-				value->keyword = 1;
+				/* A negative number says the ratio is the face's own (from-font). */
+				value->keyword = CSS_FONT_ADJUST_EX_HEIGHT;
+				value->number = -1.0f;
 				value->ident = css_atom_from_ascii(parse->heap, "from-font");
 				return value->ident != NULL ? 0 : ENOMEM;
 			}
 			metric = NULL;
+			adjusted = CSS_FONT_ADJUST_EX_HEIGHT;
 			at = 0;
 			if (tokens[0].type == CSS_TOKEN_IDENT) {
-				if (css_ident_equal(&tokens[0], "ex-height"))
+				if (css_ident_equal(&tokens[0], "ex-height")) {
 					metric = "";
-				else if (css_ident_equal(&tokens[0], "cap-height"))
+				} else if (css_ident_equal(&tokens[0], "cap-height")) {
 					metric = "cap-height";
-				else if (css_ident_equal(&tokens[0], "ch-width"))
+					adjusted = CSS_FONT_ADJUST_CAP_HEIGHT;
+				} else if (css_ident_equal(&tokens[0], "ch-width")) {
 					metric = "ch-width";
-				else if (css_ident_equal(&tokens[0], "ic-width"))
+					adjusted = CSS_FONT_ADJUST_CH_WIDTH;
+				} else if (css_ident_equal(&tokens[0], "ic-width")) {
 					metric = "ic-width";
-				else if (css_ident_equal(&tokens[0], "ic-height"))
+					adjusted = CSS_FONT_ADJUST_IC_WIDTH;
+				} else if (css_ident_equal(&tokens[0], "ic-height")) {
 					metric = "ic-height";
-				else
+					adjusted = CSS_FONT_ADJUST_IC_HEIGHT;
+				} else {
 					return EINVAL;
+				}
 				at = values_skip_space(tokens, count, 1U);
 				if (at >= count)
 					return EINVAL;
@@ -11029,7 +11105,8 @@ values_single(
 					snprintf(buf, sizeof(buf), "%s from-font", metric);
 				else
 					snprintf(buf, sizeof(buf), "from-font");
-				value->keyword = 1;
+				value->keyword = adjusted;
+				value->number = -1.0f;
 				value->ident = css_atom_from_ascii(parse->heap, buf);
 				return value->ident != NULL ? 0 : ENOMEM;
 			}
@@ -11049,7 +11126,8 @@ values_single(
 				snprintf(buf, sizeof(buf), "%s %.6g", metric, num);
 			else
 				snprintf(buf, sizeof(buf), "%.6g", num);
-			value->keyword = 1;
+			value->keyword = adjusted;
+			value->number = (float)num;
 			value->ident = css_atom_from_ascii(parse->heap, buf);
 			return value->ident != NULL ? 0 : ENOMEM;
 		}
@@ -12322,7 +12400,9 @@ values_single(
 		found = values_keyword(values_relative_size, &tokens[0], &keyword);
 		if (found) {
 			value->kind = CSS_VALUE_LENGTH;
-			value->number = (float)keyword;
+			value->number = 120.0f;
+			if (keyword < 0)
+				value->number = (float)(100.0 / 1.2);
 			value->unit = CSS_DUNIT_PERCENT;
 			return 0;
 		}

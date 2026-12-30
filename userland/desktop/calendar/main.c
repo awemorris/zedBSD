@@ -33,6 +33,7 @@
 #include "feed.h"
 #include "labels.h"
 #include "model.h"
+#include "wish.h"
 #include "words.h"
 
 #include "userland/desktop/libonline/control.h"
@@ -81,6 +82,9 @@
 #define CAL_REMIND_MAX		256U
 #define CAL_REMIND_S		60
 #define CAL_POSTED_MAX		8U
+
+/* The room of an event's web page; a longer one is not opened. */
+#define CAL_LINK_ROOM		4096U
 
 /*
  * A notification posted that can be clicked: the request's number until the
@@ -255,6 +259,9 @@ static void cal_choices_local(struct cal_window *calendar);
 static void cal_choices_accounts(struct cal_window *calendar);
 static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
+static void cal_editor_asked(struct cal_window *calendar);
+static void cal_event_open(struct cal_window *calendar, size_t item);
+static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
 static void cal_month_words(int year, int month, char *out, size_t size);
 static void cal_remind(struct cal_window *calendar);
@@ -722,9 +729,10 @@ cal_loop(
 		cal_draw(calendar, now);
 		cal_pane_flush(calendar, now, 0);
 
-		/* What the view was asked in the frame: choices to keep, Settings to open; and the line for the month now in view. */
+		/* What the view was asked in the frame: choices to keep, Settings to open, an account's event to open or change; and the line for the month now in view. */
 		cal_choices_keep(calendar);
 		cal_view_asked(calendar);
+		cal_editor_asked(calendar);
 		cal_range_note(calendar);
 
 		/* The days the accounts' events are wanted for, as the view now shows them. */
@@ -1805,6 +1813,9 @@ cal_feed_take(
 	struct cf_snapshot *snapshot;
 	int changed;
 	int taken;
+	int done;
+	int error;
+	int half;
 
 	changed = cf_status(calendar->feed, &calendar->status);
 	taken = cf_take(calendar->feed, &snapshot);
@@ -1816,6 +1827,14 @@ cal_feed_take(
 		cf_snapshot_free(calendar->feed_shown);
 		calendar->feed_shown = snapshot;
 		cal_choices_accounts(calendar);
+	}
+
+	/* The answer to what the editor did, once what it shows is joined. */
+	done = cf_put_done(calendar->feed, &error, &half);
+	if (done) {
+		cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
+		cal_dirty(calendar, "wish");
+		cal_log("EVENT answered error=%d half=%d", error, half);
 	}
 
 	/* The sidebar's accounts follow either. */
@@ -2032,6 +2051,99 @@ cal_view_asked(
 	calendar->view.ask = 0U;
 	cal_action(calendar, action);
 	cal_dirty(calendar, "action");
+}
+
+/* Opens an account's event pressed in the frame or its web page, and hands the editor's wish to the feed. */
+static void
+cal_editor_asked(
+	struct cal_window *calendar)
+{
+	struct cal_wish *wish;
+	char link[CAL_LINK_ROOM];
+	size_t item;
+	int asked;
+	int error;
+
+	asked = cal_view_take_open(&calendar->view, &item);
+	if (asked)
+		cal_event_open(calendar, item);
+	asked = cal_view_take_link(&calendar->view, link, sizeof(link));
+	if (asked)
+		cal_web_open(calendar, link);
+
+	asked = cal_view_take_wish(&calendar->view, &wish);
+	if (!asked)
+		return;
+	error = cf_put(calendar->feed, wish);
+	if (error == 0)
+		return;
+
+	/* The feed did not take it: the editor hears so at once. */
+	cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
+	cal_dirty(calendar, "wish");
+	cal_log("EVENT wish errno=%d", error);
+}
+
+/* Opens an event's web page in the browser; its address is not logged. */
+static void
+cal_web_open(
+	struct cal_window *calendar,
+	const char *link)
+{
+	struct kl_launch_options options;
+	const char *arguments[3];
+	int error;
+
+	arguments[0] = KEILAND_BINDIR "/browser";
+	arguments[1] = link;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = calendar->window;
+	error = kl_launch(calendar->app, &options);
+	cal_log("WEB open error=%d", error);
+	if (error != 0)
+		cal_view_notice(&calendar->view, kl_tr("The browser could not be opened."), kl_clock_us());
+}
+
+/* Opens the editor on an event of the accounts' snapshot, with the calendar that holds it. */
+static void
+cal_event_open(
+	struct cal_window *calendar,
+	size_t item)
+{
+	const struct cf_snapshot *snapshot;
+	const struct ca_calendar *source;
+	const struct ca_event *event;
+	const struct ca_event *first;
+	struct cal_opened opened;
+	size_t at;
+
+	snapshot = calendar->feed_shown;
+	if (snapshot == NULL || item >= snapshot->event_count)
+		return;
+	event = snapshot->events[item];
+
+	/* The calendar whose events hold it. */
+	for (at = 0; at < snapshot->calendar_count; at++) {
+		source = snapshot->sources[at];
+		first = source->events;
+		if (event >= first && event < first + source->count)
+			break;
+	}
+	if (at == snapshot->calendar_count)
+		return;
+
+	memset(&opened, 0, sizeof(opened));
+	opened.group = event->group;
+	opened.key = event->key;
+	opened.etag = event->etag;
+	opened.calendar = snapshot->calendars[at].key;
+	opened.calendar_name = snapshot->calendars[at].name;
+	opened.can_write = snapshot->calendars[at].can_write;
+	opened.alarm_before = snapshot->calendars[at].alarm_before;
+	cal_view_open(&calendar->view, &opened, kl_clock_us());
+	cal_dirty(calendar, "editor");
 }
 
 /*

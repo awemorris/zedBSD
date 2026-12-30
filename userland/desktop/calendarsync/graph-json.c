@@ -143,9 +143,6 @@ cg_create_body(
 	struct mj_value *made;
 	struct cg_form form;
 	struct ce_time clock;
-	const struct ce_zone *zone;
-	const char *name;
-	int all_day;
 	int days;
 	int error;
 
@@ -157,10 +154,8 @@ cg_create_body(
 	if (event == NULL || event->type != MJ_OBJECT || uuid == NULL || uuid[0] == '\0')
 		return EINVAL;
 
-	/* The service holds no added days, and removed turns are not sent yet. */
+	/* The service holds no added days; removed ones are removed afterwards. */
 	days = json_has_entries(event, "dates");
-	if (days == 0)
-		days = json_has_entries(event, "gone");
 	if (days != 0) {
 		*word = json_rule;
 		return ENOTSUP;
@@ -168,14 +163,9 @@ cg_create_body(
 
 	/* The rule counts from the start as it is sent. */
 	when = mj_get(event, "when");
-	error = json_side(when, "start", &clock, &zone, &all_day, &name, word);
+	error = cg_form_of(when, &clock, &form, word);
 	if (error != 0)
 		return error;
-	memset(&form, 0, sizeof(form));
-	form.start = &clock;
-	form.zone = zone;
-	form.all_day = all_day;
-	form.remove_rule = 0;
 
 	/* The fields, then the mark of this change. */
 	made = mj_new(MJ_OBJECT);
@@ -192,6 +182,54 @@ cg_create_body(
 	/* Succeeded: the caller owns the body. */
 	*body = made;
 	return 0;
+}
+
+/*
+ * Fills form with the start of a "when".
+ *
+ * The clock is written into *clock, which form->start points at; no rule is
+ * taken away (remove_rule 0) unless the caller says so.
+ */
+int
+cg_form_of(
+	struct mj_value *when,
+	struct ce_time *clock,
+	struct cg_form *form,
+	const char **word)
+{
+	const struct ce_zone *zone;
+	const char *name;
+	int all_day;
+	int error;
+
+	if (clock == NULL || form == NULL || word == NULL)
+		return EINVAL;
+	*word = NULL;
+	error = json_side(when, "start", clock, &zone, &all_day, &name, word);
+	if (error != 0)
+		return error;
+	memset(form, 0, sizeof(*form));
+	form->start = clock;
+	form->zone = zone;
+	form->all_day = all_day;
+
+	/* Succeeded: the form counts from the start. */
+	return 0;
+}
+
+/* The zone name a rule of the form is sent with. */
+const char *
+cg_form_zone_name(
+	const struct cg_form *form)
+{
+	const char *name;
+
+	if (form->all_day != 0)
+		return NULL;
+	name = json_zone_name(form->zone);
+
+	/* Succeeded: the name of the start's zone. */
+	return name;
 }
 
 /*
@@ -497,9 +535,7 @@ json_put_rules(
 	}
 
 	/* The service's pattern and range, in the zone of the start. */
-	zone_name = NULL;
-	if (form->all_day == 0)
-		zone_name = json_zone_name(form->zone);
+	zone_name = cg_form_zone_name(form);
 	recurrence = NULL;
 	error = cg_rule_write(&rule, form->start, form->all_day, form->zone, zone_name, &recurrence);
 	if (error == ENOTSUP || error == EINVAL) {

@@ -2590,6 +2590,7 @@ inline_cut_text(
 	layout_unit space_width;
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
+	const struct css_style *physical;
 	size_t ligature_end;
 	int more;
 	int inside;
@@ -2600,6 +2601,10 @@ inline_cut_text(
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
+	physical = cutter->block->physical_style;
+	if (font.no_kern == TEXT_KERN_ALL && physical != NULL && physical->writing_mode != CSS_WRITING_HORIZONTAL_TB &&
+	    physical->writing_sideways == 0 && box->style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
+		font.no_kern = TEXT_KERN_TURNED;
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = css_white_space_preserves(box->style->white_space);
@@ -4850,6 +4855,8 @@ inline_finish_pieces(
 	const struct layout_box *marker_owner;
 	const struct layout_box *ruby;
 	const struct css_style *marker_style;
+	struct layout_marker_symbol symbol;
+	int symbolic;
 	layout_unit above;
 	layout_unit below;
 	layout_unit x;
@@ -4881,6 +4888,8 @@ inline_finish_pieces(
 	layout_unit ruby_share;
 	layout_unit push;
 	layout_unit marker_gap;
+	layout_unit marker_left;
+	layout_unit marker_right;
 	int align;
 	int has_marker;
 	int marker_rtl;
@@ -5075,6 +5084,7 @@ inline_finish_pieces(
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
 	has_marker = 0;
+	marker_owner = NULL;
 	marker_rtl = 0;
 	marker_gap = 0;
 
@@ -5106,7 +5116,8 @@ inline_finish_pieces(
 
 		/* The marker is as wide as its picture, or else its characters. */
 		fragment->width = box->marker_picture_width;
-		for (index = 0; index < box->marker_length && box->marker_picture_width == 0; index++) {
+		symbolic = layout_marker_symbol(tree, box, &font, &symbol);
+		for (index = 0; index < box->marker_length && box->marker_picture_width == 0 && !symbolic; index++) {
 			error = text_glyph(tree->text, &font, box->marker[index], 0, &glyph);
 			if (error != 0) {
 				free(reach);
@@ -5125,6 +5136,12 @@ inline_finish_pieces(
 		}
 		if (!box->marker_tight)
 			marker_gap = layout_glyph_advance(tree->text, box, &font, 0x20U, &glyph);
+
+		/* A bullet or a triangle has a shape and a room of its own. */
+		if (symbolic) {
+			fragment->width = symbol.width;
+			marker_gap = symbol.gap;
+		}
 
 		/* Its right edge is that space before the content in left-to-right; RTL placement finishes once line alignment is known. */
 		fragment->x = -inline_pen_add(fragment->width, marker_gap);
@@ -5333,12 +5350,14 @@ inline_finish_pieces(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = inline_pen_add(line_left, room);
 
-	/* An outside marker hangs from the start edge of the line's room, whatever the content's alignment and indent. */
+	/* An outside marker hangs from the edge of the box, or of a float beside the whole item, whatever the item's own floats and the content's alignment and indent. */
+	marker_left = 0;
+	marker_right = box->width;
+	if (has_marker && !box->style->list_style_inside)
+		layout_marker_room(tree, marker_owner->floats_before, *cursor, box->width, &marker_left, &marker_right);
 	if (has_marker && !marker_rtl && !box->style->list_style_inside) {
 		fragment = &line.fragments[piece_count];
-		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(line_left, line.left));
-		if (box->style->direction != CSS_DIRECTION_RTL)
-			fragment->x = inline_pen_sub(fragment->x, layout_text_indent(box, 1));
+		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(marker_left, line.left));
 	}
 
 	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
@@ -5346,7 +5365,7 @@ inline_finish_pieces(
 		if (box->style->list_style_inside)
 			line.fragments[piece_count].x = inline_pen_sub(x, line.fragments[piece_count].width);
 		else
-			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(inline_pen_add(line_left, line_width), marker_gap), line.left);
+			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(marker_right, marker_gap), line.left);
 	}
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */
@@ -8160,6 +8179,61 @@ inline_line_height(
 }
 
 /*
+ * Measures the shape of a marker whose list style is a bullet or a disclosure triangle, for the block that carries it
+ * and the font the marker is of.  Returns 0 for a picture, a number, a string or no marker, whose characters are drawn.
+ */
+int
+layout_marker_symbol(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct text_font *font,
+	struct layout_marker_symbol *symbol)
+{
+	const struct layout_box *owner;
+	struct text_metrics metrics;
+	int offset;
+	int size;
+	int error;
+
+	/* The list item the marker is of, whose style names the shape. */
+	memset(symbol, 0, sizeof(*symbol));
+	if (box->marker_length == 0 || box->marker_picture_width != 0)
+		return 0;
+	owner = box;
+	while (owner->style->display != CSS_DISPLAY_LIST_ITEM && owner->parent != NULL)
+		owner = owner->parent;
+	symbol->kind = owner->style->list_style;
+
+	/* A triangle is as large as two thirds of the font, and stands on the baseline. */
+	if (symbol->kind == CSS_LIST_DISCLOSURE_CLOSED || symbol->kind == CSS_LIST_DISCLOSURE_OPEN) {
+		symbol->width = (layout_unit)(font->size * 0.66f * (float)LAYOUT_UNIT);
+		symbol->top = symbol->width;
+		symbol->gap = 8 * LAYOUT_UNIT;
+		if (box->style->list_style_inside)
+			symbol->gap = (layout_unit)(font->size / box->style->zoom_eff * 0.4f * (float)LAYOUT_UNIT);
+		return 1;
+	}
+	if (symbol->kind != CSS_LIST_DISC && symbol->kind != CSS_LIST_CIRCLE && symbol->kind != CSS_LIST_SQUARE)
+		return 0;
+
+	/* A bullet is a third of the font's ascent in whole pixels, at half of it. */
+	error = text_font_metrics(tree->text, font, &metrics);
+	if (error != 0)
+		return 0;
+	offset = metrics.ascent * 2 / 3;
+	size = (offset + 1) / 2;
+	symbol->width = size * LAYOUT_UNIT;
+	symbol->top = (metrics.ascent - 3 * (metrics.ascent - offset) / 2) * LAYOUT_UNIT;
+	symbol->bottom = symbol->top - symbol->width;
+	symbol->gap = (offset + 7 - size) * LAYOUT_UNIT;
+	if (box->style->list_style_inside)
+		symbol->gap = ((int)font->size + 1) * LAYOUT_UNIT;
+
+	/* Succeeded: the bullet's shape. */
+	return 1;
+}
+
+/*
  * Measures a style's strut for the caret: the font's ascent and descent, and how far the style's line reaches
  * above the baseline (the caret's top is that far above the baseline less the ascent).
  */
@@ -9878,9 +9952,10 @@ layout_last_baseline(
  * horizontal one), as a distance from the item's border box's left (or top)
  * edge, and whether its group is flush to the axis's end.  An axis across the
  * item's lines takes the item's line; one along them, or an item without a
- * line, takes a made baseline of the container's kind.
+ * line, takes a made baseline of the container's kind.  Reports whether the
+ * baseline is one of the item's own lines, not a made one.
  */
-void
+int
 layout_item_baseline(
 	const struct layout_box *container,
 	const struct layout_box *item,
@@ -9937,6 +10012,7 @@ layout_item_baseline(
 	/* The last baselines' group is at the other end. */
 	if (last)
 		*at_end = !*at_end;
+	return found;
 }
 
 /*

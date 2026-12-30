@@ -21,6 +21,16 @@
  * once and never used again: a removed or replaced file keeps its number, and
  * a new file of the same name gets another one.
  *
+ * The kernel still knows the numbers of a daemon that died when the next one
+ * takes its mount over, and knows a directory by its number alone.  So each
+ * number is written into a table of the cache directory before it is answered
+ * (journal.h), and the next daemon of the same boot gives the same ones.  A
+ * daemon without that table begins at a number no earlier one has given.
+ * The source is changed before the table is, so a daemon that dies between the
+ * two leaves the number of a path that is gone, which a new file of that name
+ * then takes; no content is open across a takeover, so none is shown as
+ * another.
+ *
  * Locks: receive orders the taking of requests, so that the OPEN after a
  * RELEASE of the same node waits for it; names is held over a check and
  * change of the source and of the record; lock guards the tables.  They are
@@ -57,13 +67,18 @@
 /* The file the value of this boot is kept in, unless -b says otherwise. */
 #define SAMPLE_BOOT_FORMAT		"/run/user/%lu/userfs-sample.boot"
 
-/* A path of the source, which owns the node number that is its index plus one. */
+/*
+ * A path of the source, which owns the node number of its index (sample_node).
+ * A dead one whose last.node is 0 is known only as gone, from the table.
+ */
 struct sample_node {
 	char *path;				/* relative to the source; "" is its top */
 	uint32_t type;				/* S_IFREG or S_IFDIR */
 	int dead;				/* removed or replaced: the number is not given again */
 	unsigned releasing;			/* RELEASEs of its contents under way */
 	struct userfs_attr last;		/* what a dead node had */
+	struct timespec copied;			/* the change time the last copy back left in the source */
+	struct timespec shown;			/* the one its RELEASE gave, shown instead */
 };
 
 /* A content the kernel uses: the source file its bytes are read from, and its local file. */
@@ -75,6 +90,8 @@ struct sample_content {
 	int local;
 	char cache[32];				/* the local file's name; "" once unlinked */
 	int modifying;				/* the record says it changes */
+	int releasing;				/* its RELEASE is under way */
+	struct timespec late[2];		/* the times a SETATTR gave since then; UTIME_OMIT for none */
 	unsigned references;			/* the list, and each fetch */
 };
 
@@ -98,6 +115,8 @@ struct sample {
 	struct sample_node *nodes;
 	size_t node_count;
 	size_t node_room;
+	uint64_t first;				/* the number of index 0, but for the root's */
+	int numbers;				/* the table of node numbers; -1 when none is kept */
 	struct sample_content *contents;
 	unsigned long units;			/* the units fetched so far */
 };
@@ -122,6 +141,11 @@ static void sample_release(void *context, uint64_t node, uint64_t content, uint3
 static void sample_received(struct sample *sample);
 static int sample_hidden(const char *name);
 static uint64_t sample_number(struct sample *sample, const char *path, uint32_t type);
+static int sample_reserve(struct sample *sample);
+static void sample_note(struct sample *sample, size_t index);
+static void sample_numbers_load(struct sample *sample);
+static void sample_numbers_drop(struct sample *sample, int error);
+static struct sample_node *sample_node(const struct sample *sample, uint64_t node);
 static int sample_path(struct sample *sample, uint64_t node, char *path, size_t room, uint32_t *type, int *dead);
 static char *sample_child(const char *parent, const char *name);
 static int sample_child_of(struct sample *sample, uint64_t directory, const char *name, char *path, size_t room);
@@ -183,6 +207,9 @@ main(
 	const char *cache;
 	const char *boot_path;
 	char default_boot[64];
+	char here[PATH_MAX];
+	char cache_path[2U * PATH_MAX];
+	struct timespec now;
 	sigset_t signals;
 	int flags;
 	int option;
@@ -190,6 +217,7 @@ main(
 	int error;
 
 	threads_wanted = SAMPLE_THREADS;
+	sample.numbers = -1;
 	cache = NULL;
 	boot_path = NULL;
 	while ((option = getopt(argc, argv, "rc:b:d:f:t:")) != -1) {
@@ -238,6 +266,16 @@ main(
 		if (cache == NULL || cache[0] == '\0')
 			cache = "/tmp";
 	}
+
+	/* The daemon leaves the directory it was started in, so the path must not depend on it. */
+	if (cache[0] != '/') {
+		if (getcwd(here, sizeof(here)) == NULL) {
+			fprintf(stderr, "userfs-sample: %s: %s\n", cache, strerror(errno));
+			return 1;
+		}
+		(void)snprintf(cache_path, sizeof(cache_path), "%s/%s", here, cache);
+		cache = cache_path;
+	}
 	sample.cache = cache;
 
 	error = pthread_mutex_init(&sample.lock, NULL);
@@ -277,7 +315,17 @@ main(
 		}
 	}
 
-	/* The top of the source is the root node, the first number. */
+	/*
+	 * The microseconds since the boot are past every number an earlier daemon of this boot gave;
+	 * a table of its numbers takes the place of this below.
+	 */
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+		fprintf(stderr, "userfs-sample: %s\n", strerror(errno));
+		return 1;
+	}
+	sample.first = (uint64_t)now.tv_sec * 1000000U + (uint64_t)now.tv_nsec / 1000U + USERFS_ROOT_NODE;
+
+	/* The top of the source is the root node. */
 	if (sample_number(&sample, "", S_IFDIR) != USERFS_ROOT_NODE) {
 		fprintf(stderr, "userfs-sample: %s\n", strerror(ENOMEM));
 		return 1;
@@ -309,6 +357,14 @@ main(
 		fprintf(stderr, "userfs-sample: cannot mount on %s: %s\n", mount_point, strerror(error));
 		return 1;
 	}
+
+	/* A daemon standing in its own mount would keep it from being unmounted at the end. */
+	if (chdir("/") != 0)
+		fprintf(stderr, "userfs-sample: /: %s\n", strerror(errno));
+
+	/* Once mounted, no earlier daemon adds to its table, and no request is answered before it is read. */
+	if (sample.journal != NULL)
+		sample_numbers_load(&sample);
 
 	/* Once mounted, nothing writes what an earlier daemon left, and nothing is served before it is back. */
 	if (sample.journal != NULL) {
@@ -352,6 +408,8 @@ main(
 
 	userfs_session_close(sample.session);
 	journal_close(sample.journal);
+	if (sample.numbers >= 0)
+		(void)close(sample.numbers);
 
 	/* Succeeded: the mount is given up. */
 	return 0;
@@ -417,7 +475,7 @@ sample_getattr(
 
 	if (dead != 0) {
 		(void)pthread_mutex_lock(&sample->lock);
-		attr = sample->nodes[node - 1U].last;
+		attr = sample_node(sample, node)->last;
 		(void)pthread_mutex_unlock(&sample->lock);
 	} else {
 		/* A path that is gone, or is now another kind of file, is a node that is gone. */
@@ -447,6 +505,7 @@ sample_setattr(
 {
 	struct sample *sample;
 	struct sample_content *content;
+	struct sample_node *known;
 	struct userfs_attr answer;
 	struct timespec times[2];
 	struct stat status;
@@ -478,14 +537,14 @@ sample_setattr(
 	/* A removed file has only what it had, which takes the change. */
 	if (error == 0 && dead != 0) {
 		(void)pthread_mutex_lock(&sample->lock);
+		known = sample_node(sample, node);
 		if ((flags & USERFS_SET_MODE) != 0U)
-			sample->nodes[node - 1U].last.mode =
-			    (sample->nodes[node - 1U].last.mode & S_IFMT) | (attr->mode & 0777U);
+			known->last.mode = (known->last.mode & S_IFMT) | (attr->mode & 0777U);
 		if ((flags & USERFS_SET_MTIME) != 0U) {
-			sample->nodes[node - 1U].last.mtime = attr->mtime;
-			sample->nodes[node - 1U].last.mtime_nsec = attr->mtime_nsec;
+			known->last.mtime = attr->mtime;
+			known->last.mtime_nsec = attr->mtime_nsec;
 		}
-		answer = sample->nodes[node - 1U].last;
+		answer = known->last;
 		(void)pthread_mutex_unlock(&sample->lock);
 	}
 
@@ -505,12 +564,23 @@ sample_setattr(
 			sample_attributes(&status, node, &answer);
 	}
 
-	/* The local file holds the time the node shows while it is in use. */
-	if (error == 0 && (flags & USERFS_SET_MTIME) != 0U) {
+	/*
+	 * The local file holds the time the node shows while it is in use.  The
+	 * copy back of a RELEASE may have begun, and takes these times at its end.
+	 */
+	if (error == 0 && (flags & (USERFS_SET_ATIME | USERFS_SET_MTIME)) != 0U) {
 		(void)pthread_mutex_lock(&sample->lock);
 		for (content = sample->contents; content != NULL; content = content->next) {
-			if (content->node == node && content->modifying != 0)
+			if (content->node != node || content->modifying == 0)
+				continue;
+			if ((flags & USERFS_SET_MTIME) != 0U)
 				(void)futimens(content->local, times);
+			if (content->releasing == 0)
+				continue;
+			if ((flags & USERFS_SET_ATIME) != 0U)
+				content->late[0] = times[0];
+			if ((flags & USERFS_SET_MTIME) != 0U)
+				content->late[1] = times[1];
 		}
 		(void)pthread_mutex_unlock(&sample->lock);
 	}
@@ -967,7 +1037,7 @@ sample_open(
 	sample = context;
 	sample_received(sample);
 	(void)pthread_mutex_lock(&sample->lock);
-	while (node >= 1U && node <= (uint64_t)sample->node_count && sample->nodes[node - 1U].releasing != 0U)
+	while (sample_node(sample, node) != NULL && sample_node(sample, node)->releasing != 0U)
 		(void)pthread_cond_wait(&sample->released, &sample->lock);
 	(void)pthread_mutex_unlock(&sample->lock);
 
@@ -1017,6 +1087,7 @@ sample_open(
 	}
 
 	sample_attributes(&status, node, &attr);
+	sample_overlay(sample, node, &attr);
 	if (truncate != 0) {
 		if (fstat(held->local, &status) == 0) {
 			attr.mtime = (int64_t)status.st_mtim.tv_sec;
@@ -1104,8 +1175,14 @@ sample_release(
 		if (held->content == content)
 			break;
 	}
-	if (held != NULL && node >= 1U && node <= (uint64_t)sample->node_count)
-		sample->nodes[node - 1U].releasing++;
+	if (held != NULL) {
+		held->releasing = 1;
+		held->late[0].tv_sec = 0;
+		held->late[0].tv_nsec = UTIME_OMIT;
+		held->late[1] = held->late[0];
+	}
+	if (held != NULL && sample_node(sample, node) != NULL)
+		sample_node(sample, node)->releasing++;
 	(void)pthread_mutex_unlock(&sample->lock);
 	sample_received(sample);
 	if (held == NULL)
@@ -1135,8 +1212,8 @@ sample_release(
 			break;
 		}
 	}
-	if (node >= 1U && node <= (uint64_t)sample->node_count)
-		sample->nodes[node - 1U].releasing--;
+	if (sample_node(sample, node) != NULL)
+		sample_node(sample, node)->releasing--;
 	(void)pthread_cond_broadcast(&sample->released);
 	(void)pthread_mutex_unlock(&sample->lock);
 
@@ -1147,6 +1224,9 @@ sample_release(
  * Copies a modified local file over its source and records the change over.
  * On a failure the local file and the record stay, and the next start of a
  * daemon puts them back.
+ *
+ * Requests after the RELEASE are served while the copy is made.  A name, a
+ * mode or a time they gave the file is newer than the RELEASE's and stays.
  */
 static void
 sample_copy_back(
@@ -1154,7 +1234,9 @@ sample_copy_back(
 	struct sample_content *content,
 	const struct userfs_attr *attr)
 {
+	struct sample_node *known;
 	struct timespec mtime;
+	struct stat status;
 	char path[PATH_MAX];
 	char cache[PATH_MAX];
 	char temporary[64];
@@ -1179,8 +1261,29 @@ sample_copy_back(
 	if (error == 0 && dead == 0) {
 		/* The name may have moved or gone while the copy was made. */
 		error = sample_path(sample, content->node, path, sizeof(path), &type, &dead);
+
+		/* The copy has the mode from its beginning, and the times of the RELEASE. */
+		if (error == 0 && dead == 0 && sample_stat(sample, path, &status) == 0 &&
+		    fchmodat(sample->source, temporary, status.st_mode & 0777, 0) != 0)
+			error = errno;
+		if (error == 0 && dead == 0 && utimensat(sample->source, temporary, content->late, AT_SYMLINK_NOFOLLOW) != 0)
+			error = errno;
 		if (error == 0 && dead == 0)
 			error = journal_replace(sample->source, temporary, path);
+
+		/* The copy is not a change: programs go on seeing the change time of their last write. */
+		if (error == 0 && dead == 0 && sample_stat(sample, path, &status) == 0) {
+			(void)pthread_mutex_lock(&sample->lock);
+			known = sample_node(sample, content->node);
+			known->copied = status.st_ctim;
+			known->shown.tv_sec = (time_t)attr->ctime;
+			known->shown.tv_nsec = (long)attr->ctime_nsec;
+
+			/* A time given since then went into the local file too, whose change time was answered. */
+			if (content->late[1].tv_nsec != UTIME_OMIT && fstat(content->local, &status) == 0)
+				known->shown = status.st_ctim;
+			(void)pthread_mutex_unlock(&sample->lock);
+		}
 		if (error != 0 || dead != 0)
 			(void)unlinkat(sample->source, temporary, 0);
 	}
@@ -1236,17 +1339,27 @@ sample_content_find(
 	return held;
 }
 
-/* A node whose file is being changed shows the size and times of its local file. */
+/*
+ * Puts into the attributes of a source file what only the daemon knows: the
+ * change time from before a copy back while the source is still that copy,
+ * and the size and times of the local file while that is being changed.
+ */
 static void
 sample_overlay(
 	struct sample *sample,
 	uint64_t node,
 	struct userfs_attr *attr)
 {
+	const struct sample_node *known;
 	struct sample_content *held;
 	struct stat status;
 
 	(void)pthread_mutex_lock(&sample->lock);
+	known = sample_node(sample, node);
+	if (known != NULL && known->copied.tv_sec == attr->ctime && known->copied.tv_nsec == (long)attr->ctime_nsec) {
+		attr->ctime = (int64_t)known->shown.tv_sec;
+		attr->ctime_nsec = (uint32_t)known->shown.tv_nsec;
+	}
 	for (held = sample->contents; held != NULL; held = held->next) {
 		if (held->node != node || held->modifying == 0 || fstat(held->local, &status) != 0)
 			continue;
@@ -1316,8 +1429,9 @@ sample_forget(
 	attr->nlink = 0U;
 
 	(void)pthread_mutex_lock(&sample->lock);
-	sample->nodes[node - 1U].dead = 1;
-	sample->nodes[node - 1U].last = *attr;
+	sample_node(sample, node)->dead = 1;
+	sample_node(sample, node)->last = *attr;
+	sample_note(sample, (size_t)(sample_node(sample, node) - sample->nodes));
 	for (held = sample->contents; held != NULL; held = held->next) {
 		if (held->node == node && held->modifying != 0)
 			(void)sample_record(sample, held, ".", 0);
@@ -1352,15 +1466,17 @@ sample_move(
 		if (path == NULL) {
 			/* Without memory the node is given up, and its path is looked up anew. */
 			sample->nodes[i].dead = 1;
+			sample_note(sample, i);
 			continue;
 		}
 		(void)snprintf(path, size, "%s%s", to, sample->nodes[i].path + length);
 		free(sample->nodes[i].path);
 		sample->nodes[i].path = path;
+		sample_note(sample, i);
 
 		/* A file being changed is recorded under its new path. */
 		for (held = sample->contents; held != NULL; held = held->next) {
-			if (held->node == (uint64_t)i + 1U && held->modifying != 0)
+			if (sample_node(sample, held->node) == &sample->nodes[i] && held->modifying != 0)
 				(void)sample_record(sample, held, path, 1);
 		}
 	}
@@ -1374,9 +1490,7 @@ sample_number(
 	const char *path,
 	uint32_t type)
 {
-	struct sample_node *nodes;
 	char *copy;
-	size_t room;
 	size_t i;
 	uint64_t number;
 
@@ -1385,28 +1499,20 @@ sample_number(
 
 	for (i = 0U; i < sample->node_count; i++) {
 		if (sample->nodes[i].dead == 0 && sample->nodes[i].type == type && strcmp(sample->nodes[i].path, path) == 0) {
-			number = (uint64_t)i + 1U;
+			number = i == 0U ? USERFS_ROOT_NODE : sample->first + i;
 			break;
 		}
 	}
 
-	if (number == 0U && sample->node_count == sample->node_room) {
-		room = sample->node_room == 0U ? 64U : sample->node_room * 2U;
-		nodes = realloc(sample->nodes, room * sizeof(*nodes));
-		if (nodes != NULL) {
-			sample->nodes = nodes;
-			sample->node_room = room;
-		}
-	}
-
-	if (number == 0U && sample->node_count < sample->node_room) {
+	if (number == 0U && sample_reserve(sample) == 0) {
 		copy = strdup(path);
 		if (copy != NULL) {
 			memset(&sample->nodes[sample->node_count], 0, sizeof(sample->nodes[0]));
 			sample->nodes[sample->node_count].path = copy;
 			sample->nodes[sample->node_count].type = type;
+			number = i == 0U ? USERFS_ROOT_NODE : sample->first + i;
 			sample->node_count++;
-			number = (uint64_t)sample->node_count;
+			sample_note(sample, i);
 		}
 	}
 
@@ -1414,6 +1520,136 @@ sample_number(
 
 	/* Reports the number, which is never given to another path. */
 	return number;
+}
+
+/* Makes room for one more node; 0 or ENOMEM.  The caller holds lock. */
+static int
+sample_reserve(
+	struct sample *sample)
+{
+	struct sample_node *nodes;
+	size_t room;
+
+	if (sample->node_count < sample->node_room)
+		return 0;
+
+	room = sample->node_room == 0U ? 64U : sample->node_room * 2U;
+	nodes = realloc(sample->nodes, room * sizeof(*nodes));
+	if (nodes == NULL)
+		return ENOMEM;
+	sample->nodes = nodes;
+	sample->node_room = room;
+
+	/* Succeeded: one more node has room. */
+	return 0;
+}
+
+/*
+ * Writes what a node is now into the table of node numbers, before its number
+ * is answered; the root's is the same in every daemon.  The caller holds lock.
+ */
+static void
+sample_note(
+	struct sample *sample,
+	size_t index)
+{
+	struct journal_number line;
+	const struct sample_node *known;
+	int error;
+
+	if (sample->numbers < 0 || index == 0U)
+		return;
+
+	known = &sample->nodes[index];
+	line.index = (uint64_t)index;
+	line.type = known->dead != 0 ? 0U : known->type;
+	line.path = known->dead != 0 ? (char *)"" : known->path;
+	error = journal_number_append(sample->numbers, &line);
+	if (error != 0)
+		sample_numbers_drop(sample, error);
+}
+
+/*
+ * Takes over the node numbers an earlier daemon of this boot gave, so that what
+ * the kernel knows by number is the same to this one.  Only the root is known
+ * and no thread serves yet.
+ */
+static void
+sample_numbers_load(
+	struct sample *sample)
+{
+	struct journal_number *lines;
+	struct sample_node *known;
+	uint64_t first;
+	size_t count;
+	size_t i;
+	int error;
+
+	first = sample->first;
+	error = journal_numbers_open(sample->cache, sample->boot, &sample->first, &lines, &count, &sample->numbers);
+	if (error != 0) {
+		sample_numbers_drop(sample, error);
+		return;
+	}
+
+	/* The lines come in their order, so an index is a known one or the next. */
+	for (i = 0U; i < count; i++) {
+		if (lines[i].index == (uint64_t)sample->node_count) {
+			error = sample_reserve(sample);
+			if (error != 0)
+				break;
+			memset(&sample->nodes[sample->node_count], 0, sizeof(sample->nodes[0]));
+			sample->node_count++;
+		}
+		known = &sample->nodes[(size_t)lines[i].index];
+		free(known->path);
+		known->path = lines[i].path;
+		lines[i].path = NULL;
+		known->type = lines[i].type;
+		known->dead = lines[i].type == 0U;
+	}
+	journal_numbers_free(lines, count);
+
+	/* Half a table would give numbers again: none of it is used. */
+	if (error != 0) {
+		while (sample->node_count > 1U)
+			free(sample->nodes[--sample->node_count].path);
+		sample->first = first;
+		sample_numbers_drop(sample, error);
+	}
+}
+
+/*
+ * Empties the table of node numbers and keeps none from now on: an old table
+ * would have the next daemon give numbers again, an empty one does not.
+ */
+static void
+sample_numbers_drop(
+	struct sample *sample,
+	int error)
+{
+	fprintf(stderr, "userfs-sample: node numbers are not kept: %s\n", strerror(error));
+	if (sample->numbers < 0)
+		return;
+
+	(void)ftruncate(sample->numbers, 0);
+	(void)close(sample->numbers);
+	sample->numbers = -1;
+}
+
+/* Finds what is known of a node number; NULL for one this daemon never gave.  The caller holds lock. */
+static struct sample_node *
+sample_node(
+	const struct sample *sample,
+	uint64_t node)
+{
+	if (node == USERFS_ROOT_NODE)
+		return &sample->nodes[0];
+	if (node <= sample->first || node - sample->first >= (uint64_t)sample->node_count)
+		return NULL;
+
+	/* Reports the entry, good while lock is held. */
+	return &sample->nodes[node - sample->first];
 }
 
 /* Copies the path of a node number, and tells its type and whether it is dead. */
@@ -1426,18 +1662,22 @@ sample_path(
 	uint32_t *type,
 	int *dead)
 {
+	const struct sample_node *known;
 	size_t length;
 	int error;
 
 	error = ESTALE;
 	(void)pthread_mutex_lock(&sample->lock);
-	if (node >= 1U && node <= (uint64_t)sample->node_count) {
-		length = strlen(sample->nodes[node - 1U].path);
+	known = sample_node(sample, node);
+
+	/* A node the table only knows as gone has nothing left to answer. */
+	if (known != NULL && (known->dead == 0 || known->last.node != 0U)) {
+		length = strlen(known->path);
 		error = ENAMETOOLONG;
 		if (length < room) {
-			memcpy(path, sample->nodes[node - 1U].path, length + 1U);
-			*type = sample->nodes[node - 1U].type;
-			*dead = sample->nodes[node - 1U].dead;
+			memcpy(path, known->path, length + 1U);
+			*type = known->type;
+			*dead = known->dead;
 			error = 0;
 		}
 	}

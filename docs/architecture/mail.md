@@ -40,6 +40,7 @@ hand; an `app_id` is only the program's own word.
 | `k/found/<serial>/<key>` | one result of that search, with the record of a message |
 | `k/send/<uuid>` | how far the send of the change `<uuid>` has come (see Sending) |
 | `k/sent-draft/<uuid>` | for a draft written in Mail: `change`, the change that sent it, and `at` |
+| `k/drafts` | `mark`: what the drafts looked like when they were last counted before a removal (see Removing an account) |
 
 `<stream>` names a folder: the first sixteen hex digits of the SHA-256 of the
 folder's id at the service.  `<id>` is the service's id of the message, with
@@ -181,6 +182,18 @@ the table with the waiting changes laid over it, confirms it.  A change that
 cannot be stored is told, and the account is read and shown again as it is.
 The changes the service refused are counted on the status line; pressing it
 asks the resident to discard them (a refused message to send is left).
+
+### Writing
+
+The window keeps a message being written for such an account as a draft (see
+Drafts).  It hands what is written to the thread that reads the accounts
+2 seconds after the first change not yet saved, and at once before something
+else takes the place of the compose or the window closes; a message emptied
+entirely is removed.  A save that fails keeps the writing and is tried again,
+and holds closing the window once.  A kept draft opened again is composed from
+it, with the files it names.  When the account is gone, what is written is
+saved in the local `Drafts` folder (see Mail on this computer).  Sending from
+these accounts is not offered.
 
 ## A round
 
@@ -328,6 +341,19 @@ The service counts a weight per request, with a limit per person per minute.
 `mailsync` spends at most 3,000 a minute for Google, half of the limit, as
 another machine of the same person may be reading too.
 
+The changes are changes of labels (`mailsync/gmail-write.c`), so a message
+keeps its id when it moves.  Nothing is removed for good.
+
+| Change | Request |
+| --- | --- |
+| read, unread | `POST .../messages/{id}/modify`, the label `UNREAD` off or on |
+| move | one `modify`: the label of the folder gone to on (the archive has none), that of the folder left off (into the trash a label of the user's stays, as in Gmail itself, so the message comes back to it); into the archive, the junk or the trash also off the inbox |
+| a sent message or a draft | only into the trash; a move into Sent or Drafts is refused, with no request |
+| where it is | `GET .../messages/{id}?format=minimal`: the folder the table has it in while it is there, else trash, junk, inbox, drafts, sent, a label of the user's, the archive |
+
+`modify` is used rather than `trash` and `untrash`, as one request cannot
+leave a message in no folder between two.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,
@@ -404,6 +430,29 @@ the service is asked what the draft has: the counted ones, or those and the
 next one, go on from there; anything else has the draft removed (only while
 `maybe` is not set) and made again, once.
 
+### Sending with Gmail
+
+Gmail sends in two requests too (`mailsync/gmail-send.c`): the first uploads
+the whole message, attachments and all, as a draft, the second sends the
+draft.  `messages.send` is not used, for the same reason as `sendMail`.  Gmail
+takes the draft away when it sends it and puts a new message into the sent, so
+a draft that is gone proves nothing: the user can delete one.
+
+| Step | Requests |
+| --- | --- |
+| prepare | the draft of the record, if it is still there (`GET drafts/{id}`; gone: the sent is looked through, as for the proof); else one of the same `Message-ID` among the drafts; else, when a draft had been uploaded before (the stage `draft` without an id), the sent, as the user may have sent it elsewhere; else the conversation of the mail answered (`In-Reply-To`), and `POST /upload/.../drafts?uploadType=multipart` |
+| send | `POST .../drafts/send` |
+| proof of arrival | the `Message-ID` is found in the sent; else a message of the draft's conversation in the sent has it, as `Message-ID` or as `X-Google-Original-Message-ID` |
+| remove the draft | `DELETE drafts/{id}`, only after the service answers that it still holds it |
+
+The record's `draft` holds the draft's id and its conversation's id.  A
+message of more than 36,700,160 bytes is refused with the word `large`, before
+any request.  Surely refused are a receiver Google cannot take
+(`invalidArgument` whose message names the header), with the word `address`,
+and too large (413), with `large`; a 403 that tells of a limit turned the
+request away unread, as 401 and 429 do.  Everything else is not known.  The
+service keeps the copy in the sent itself.
+
 ## Mail on this computer
 
 Mail that belongs to no account any more is kept below `~/Documents/Mail`
@@ -426,3 +475,78 @@ rewrites a message.  Another `.eml` file is a read message like any other.
 | temporary files older than a day | removed by the next put into that folder |
 
 A message is at most 256 MiB, and at most 1,000 folders are listed.
+
+## Drafts
+
+A message being written for an account is kept in `drafts/` of the account's
+directory (`mailsync/draft.[ch]`, both programs), and goes away with the
+account's copy.
+
+| File | What |
+| --- | --- |
+| `<uuid>.json` | `{"v":1,"to","cc","subject","body","reply_id","reply_key","files":[{"n","name","type","size"}],"saved","unsure":1,"from_change"}`; what is empty or 0 is left out |
+| `<uuid>.<n>` | the bytes of one attachment; `n` from 1, never used twice in a draft |
+
+| Case | What happens |
+| --- | --- |
+| a save | every named attachment must be there; the text goes to `.tmp-...`, flushed, renamed over, the directory flushed; then the attachments no longer named are removed |
+| an attachment added | its bytes are put first, the same way; no draft names them until the next save |
+| a removal | the text, the directory flushed, then the attachments |
+| a read | a named attachment missing or of another size makes the draft damaged (`EIO`); a newer version's is `ENOTSUP` |
+| limits | 1 MiB of text, 1,000 drafts (`EDQUOT` for a new one), 16 attachments and 25 MiB |
+| sweeping | temporary files and attachments no draft names, older than a day; a damaged draft keeps its files |
+
+What a draft is, next to the changes that wait (`mb_draft_state`, the first
+row that holds):
+
+| Case | State |
+| --- | --- |
+| a waiting send names it (`patch.draft`) | going: the send has it |
+| `k/sent-draft/<uuid>` is there and its change was not discarded | going |
+| taken back from a send (`from_change`) that still waits | moving: still the send's |
+| ... that was done | going |
+| ... that was discarded | the user's |
+| ... of which there is no record | the user's, but it may have been sent |
+| anything else | the user's |
+
+What all drafts look like (`mb_drafts_mark`) is the SHA-256 over
+`<name>\n<size>\n<SHA-256>\n` of each file of `drafts/` not beginning with `.`,
+in the order of their names.
+
+As a message (`ml_compose_draft`), a draft has no `From` and no `Message-ID`,
+its receivers as written, and `X-Keiland-Unsure: 1` when it may have been sent.
+
+## Removing an account
+
+When an account is removed, or its use for mail is turned off, the resident is
+held and asked what is not at the service yet (`mailsync/keep.[ch]`, the
+kind's `unsent`, `keep` and `forget`).
+
+| Thing | Word | Kept |
+| --- | --- | --- |
+| a message waiting to be sent, in any state, but one the service accepted (stage `sent`) | `sending` | yes |
+| a draft that is the user's (see Drafts), a damaged one, and attachments left without a draft | `draft` | yes |
+| a waiting mark as read, move or removal (not a blocked one) | `flag`, `moved`, `removed` | no |
+| a change the loop counts as damaged (`unreadable`, `damaged`) | the loop's `damaged` | no |
+
+Keeping writes them into `~/Documents/Mail/Unsent <address> <date>` (the
+address with `/` and control characters as `_`, at most 200 bytes), each as a
+draft of this computer (see Mail on this computer):
+
+| Thing | File |
+| --- | --- |
+| a message to send | its message without `Message-ID`, dated when it was queued |
+| a draft | `ml_compose_draft`, dated when it was saved |
+| either, when it may have been sent | `X-Keiland-Unsure: 1` first |
+| a damaged draft | its `.json` as `<date>-<16 hex>.txt`, and every attachment left |
+| an attachment of a damaged draft, or one left without a draft (a save stopped before the draft was written) | `<date>-<16 hex>-<name>` when the draft names it, `<date>-<16 hex>.bin` otherwise |
+
+All are kept or none: a message file that is missing or of another size, a
+full disk or a draft changed meanwhile (`EAGAIN`) leaves no folder, and the
+account stays.  With nothing to keep there is no folder.
+
+Counting records in `k/drafts` what the drafts look like (`mb_drafts_mark`),
+taken before they are read.  Keeping checks the bytes it writes against it,
+and `forget`, called when the removal is marked and again right before the
+account's copy goes, answers `EAGAIN` when the drafts differ or were never
+counted.  Nothing here changes or removes anything of the account.

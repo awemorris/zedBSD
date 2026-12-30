@@ -1,0 +1,13 @@
+push|page.html?push|key:n back forward
+hash|page.html?hash|key:n back forward
+frame|page.html?frame|key:n back forward
+next|page.html?push&next|key:n back forward
+clicked|page.html?push|key:n at:300,250 back back back
+left|page.html?push|key:n key:n back back back back forward forward
+script|page.html?push&next|key:n key:b back forward
+frame-clicked|page.html?frame|key:n at:100,360 back back back
+frame-left|page.html?frame|key:n key:n back back back back
+cross|page.html?cross|key:n at:100,360 back back back
+reload|page.html?push|key:n at:300,250 key:ctrl+r back back back
+reload-script|page.html?push|key:n at:300,250 key:r back back back
+top|page.html?push&top|key:n back

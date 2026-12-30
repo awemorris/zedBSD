@@ -45,6 +45,57 @@ static int grid_names_prepend(struct layout_tree *tree, struct layout_box *box, 
 static void grid_names_clamp(struct css_grid_place *place, int lines, int positioned);
 static void grid_names_settle(struct css_grid_place *place);
 static int grid_names_hold(int number);
+static void grid_names_drop(struct css_track *tracks, int *track_count, struct css_track_repeat *repeat, int count, int left);
+static int grid_names_same(const struct css_grid_place *left, const struct css_grid_place *right);
+
+/*
+ * Puts back what a layout before this one resolved, as a layout with other
+ * repeat counts finds other lines: the children's lines are the ones their
+ * styles give, and the implicit tracks put before the template go.  Returns
+ * 0 or ENOMEM.
+ */
+int
+layout_grid_names_restore(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct layout_box *child;
+	struct css_style *style;
+	int column;
+	int row;
+
+	/* The template without the tracks in front of it. */
+	if (box->own_columns != NULL && (box->grid_leading_columns > 0 || box->grid_leading_rows > 0)) {
+		style = layout_style_w(tree, box);
+		if (style == NULL)
+			return ENOMEM;
+		grid_names_drop(box->own_columns, &style->column_count, &style->column_repeat,
+		    box->grid_leading_columns, box->grid_prepended_columns);
+		grid_names_drop(box->own_rows, &style->row_count, &style->row_repeat,
+		    box->grid_leading_rows, box->grid_prepended_rows);
+	}
+	box->grid_leading_columns = 0;
+	box->grid_leading_rows = 0;
+
+	/* Each child's lines, unless its style has been given others since the grid last wrote them. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!child->grid_placed)
+			continue;
+		child->grid_placed = 0;
+		style = layout_style_w(tree, child);
+		if (style == NULL)
+			return ENOMEM;
+		column = grid_names_same(&style->grid_column, &child->grid_settled[0]);
+		row = grid_names_same(&style->grid_row, &child->grid_settled[1]);
+		if (!column || !row)
+			continue;
+		style->grid_column = child->grid_written[0];
+		style->grid_row = child->grid_written[1];
+	}
+
+	/* Succeeded: the box is as it was before its lines were resolved. */
+	return 0;
+}
 
 /*
  * Resolves the lines of a grid container's children to positive line
@@ -52,7 +103,8 @@ static int grid_names_hold(int number);
  * from the end.  A line before the explicit grid makes implicit tracks
  * before it: the template gets them in front (sized like implicit tracks)
  * and every line moves on by as many.  The children's styles are the
- * layout's own.  Returns 0 or ENOMEM.
+ * layout's own; what was written in them is kept, so that the next layout
+ * counts again from the lines as written.  Returns 0 or ENOMEM.
  */
 int
 layout_grid_names(
@@ -66,15 +118,20 @@ layout_grid_names(
 	int first;
 	int error;
 
+	/* The lines and the template as written (a subgrid's parent asks for its lines before the subgrid is laid out). */
+	error = layout_grid_names_restore(tree, box);
+	if (error != 0)
+		return error;
+
 	/* Each child's lines, and the first line any item in the flow reaches. */
-	box->grid_leading_columns = 0;
-	box->grid_leading_rows = 0;
 	column_first = 1;
 	row_first = 1;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		style = layout_style_w(tree, child);
 		if (style == NULL)
 			return ENOMEM;
+		child->grid_written[0] = style->grid_column;
+		child->grid_written[1] = style->grid_row;
 		first = grid_names_axis(box->style, 1, &style->grid_column);
 		if (box->subgrid_column_span > 0)
 			grid_names_clamp(&style->grid_column, box->subgrid_column_span + 1, child->out_of_flow);
@@ -106,8 +163,50 @@ layout_grid_names(
 			return ENOMEM;
 		grid_names_settle(&style->grid_column);
 		grid_names_settle(&style->grid_row);
+		child->grid_settled[0] = style->grid_column;
+		child->grid_settled[1] = style->grid_row;
+		child->grid_placed = 1;
 	}
 	return 0;
+}
+
+/*
+ * Takes the count tracks that were put before an axis's template off it
+ * again, when the template still has the left tracks it had with them.
+ */
+static void
+grid_names_drop(
+	struct css_track *tracks,
+	int *track_count,
+	struct css_track_repeat *repeat,
+	int count,
+	int left)
+{
+	/* A template that was put back whole since (a writing mode's style, a position fallback) has nothing in front. */
+	if (count <= 0 || *track_count != left)
+		return;
+
+	/* The tracks behind move up. */
+	memmove(tracks, tracks + count, (size_t)(*track_count - count) * sizeof(*tracks));
+	*track_count -= count;
+	if (repeat->length > 0)
+		repeat->at -= count;
+}
+
+/* Tells whether two places are the same. */
+static int
+grid_names_same(
+	const struct css_grid_place *left,
+	const struct css_grid_place *right)
+{
+	/* The lines and the spans. */
+	if (left->start != right->start || left->end != right->end)
+		return 0;
+	if (left->start_span != right->start_span || left->end_span != right->end_span)
+		return 0;
+
+	/* The names (atoms, one for each name). */
+	return left->start_name == right->start_name && left->end_name == right->end_name;
 }
 
 /*
@@ -282,10 +381,13 @@ grid_names_prepend(
 	*track_count += count;
 	if (repeat->length > 0)
 		repeat->at += count;
-	if (columns)
+	if (columns) {
 		box->grid_leading_columns += count;
-	else
+		box->grid_prepended_columns = *track_count;
+	} else {
 		box->grid_leading_rows += count;
+		box->grid_prepended_rows = *track_count;
+	}
 
 	/* Every definite line moves on as far. */
 	for (child = box->first_child; child != NULL; child = child->next) {

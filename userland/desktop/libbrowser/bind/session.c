@@ -1846,6 +1846,8 @@ session_navigate(
 		if (status == 0)
 			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
 			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, policies, NULL);
+		if (status == 0 && window->navigator_activation)
+			window->top_navigation_scripted = 0;
 		wb_buffer_release(&referrer);
 		started = status == 0;
 	}

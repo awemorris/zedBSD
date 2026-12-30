@@ -1,7 +1,12 @@
 #!/usr/bin/python3
 # Gmail service module for tests/online-fake/server.py: the labels, the
-# messages and the history of one mailbox, the errors in Google's form, and
-# the weight every request counts against the service's per-minute limit.
+# messages and the history of one mailbox, its drafts and what is sent from
+# them, the errors in Google's form, and the weight every request counts
+# against the service's per-minute limit.  "send_mode" in the data says how a
+# sent message shows: "rewrite" gives it another Message-ID and keeps the old
+# one in X-Google-Original-Message-ID, "hidden" keeps it out of sight until
+# the change {"op":"settle_sent"}, "web" has the user send each draft
+# elsewhere as soon as it is made.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import base64
@@ -53,6 +58,19 @@ class GmailStore:
         self.records = []
         self.charges = []
         self.last_q = ""
+        self.writes = []
+        self._clear_sending(None)
+
+    def _clear_sending(self, mode):
+        # The drafts by their id, and what reached the receivers.
+        self.send_mode = mode
+        self.drafts = {}
+        self.drafts_made = 0
+        self.made = 0
+        self.sent = {}
+        self.sent_raw = {}
+        self.sent_threads = {}
+        self.hidden = []
 
     def _charge(self, cost):
         self.units += cost
@@ -87,6 +105,8 @@ class GmailStore:
             self.records = []
             self.charges = []
             self.last_q = ""
+            self.writes = []
+            self._clear_sending(data.get("send_mode"))
             for raw in data.get("labels", []):
                 self._put_label(raw)
             for raw in data.get("messages", []):
@@ -172,6 +192,11 @@ class GmailStore:
                 self._msg_remove(str(payload["id"]))
             elif op == "expire_marks":
                 self.oldest = self.seq
+            elif op == "settle_sent":
+                self.hidden = []
+            elif op == "drafts_drop":
+                for draft_id in list(self.drafts):
+                    self._msg_remove(self.drafts.pop(draft_id))
 
     def get_stats(self):
         with self.lock:
@@ -179,7 +204,11 @@ class GmailStore:
 
     def get_data(self):
         with self.lock:
-            return {"units": self.units, "gets": self.gets, "units_window": self._window(), "last_q": self.last_q}
+            labels = {i: list(m["labels"]) for i, m in self.messages.items()}
+            return {"units": self.units, "gets": self.gets, "units_window": self._window(), "last_q": self.last_q,
+                    "writes": list(self.writes), "labels": labels, "drafts_left": len(self.drafts),
+                    "drafts_made": self.drafts_made, "sent": dict(self.sent), "sent_raw": dict(self.sent_raw),
+                    "sent_threads": dict(self.sent_threads)}
 
     def _system_object(self, name):
         return {"id": name, "name": name, "type": "system"}
@@ -221,8 +250,11 @@ class GmailStore:
         after = None
         without = []
         words = []
+        message_id = None
         for word in text.split():
-            if word.startswith("after:") and word[len("after:"):].isdigit():
+            if word.startswith("rfc822msgid:"):
+                message_id = word[len("rfc822msgid:"):]
+            elif word.startswith("after:") and word[len("after:"):].isdigit():
                 after = int(word[len("after:"):])
             elif word.startswith("-in:") and word[len("-in:"):] in SEARCH_PLACES:
                 without.append(SEARCH_PLACES[word[len("-in:"):]])
@@ -230,7 +262,7 @@ class GmailStore:
                 return None
             else:
                 words.append(word.lower())
-        return (after, without, words)
+        return (after, without, words, message_id)
 
     def _matches(self, message, words):
         heads = {h["name"].lower(): h["value"].lower() for h in message["headers"]}
@@ -253,12 +285,16 @@ class GmailStore:
             parts = self._search_parts(self.last_q)
             if parts is None:
                 return error(400, "invalidArgument")
-            after, without, words = parts
+            after, without, words, message_id = parts
             if query.get("includeSpamTrash", ["false"])[0] != "true":
                 without = without + ["TRASH", "SPAM"]
             found = []
             for message in self.messages.values():
                 labels = message["labels"]
+                if message["id"] in self.hidden:
+                    continue
+                if message_id is not None and self._message_id(message).strip("<>") != message_id:
+                    continue
                 if any(name not in labels for name in wanted) or any(name in labels for name in without):
                     continue
                 if after is not None and message["date"] <= after:
@@ -282,6 +318,162 @@ class GmailStore:
             if len(found) > size:
                 result["nextPageToken"] = "k;%d;%s" % (page[-1]["date"], page[-1]["id"])
             return reply(200, result)
+
+    def _header(self, message, name):
+        for header in message["headers"]:
+            if header["name"].lower() == name.lower():
+                return header["value"]
+        return ""
+
+    def _message_id(self, message):
+        return self._header(message, "Message-ID").strip()
+
+    def _record_write(self, req, body):
+        self.writes.append({"method": req["method"], "path": req["path"], "type": req["headers"].get("content-type", ""),
+                            "body": body})
+
+    def _new_id(self):
+        self.made += 1
+        return "m%04d" % self.made
+
+    def _upload_parts(self, req):
+        # The JSON and the message of a multipart/related upload.
+        kind = req["headers"].get("content-type", "")
+        if not kind.startswith("multipart/related; boundary=") or req["query"].get("uploadType") != ["multipart"]:
+            return None
+        edge = b"--" + kind.split("boundary=", 1)[1].encode("ascii")
+        body = req["body"] or b""
+        head = edge + b"\r\n"
+        tail = b"\r\n" + edge + b"--\r\n"
+        if not body.startswith(head) or not body.endswith(tail):
+            return None
+        parts = body[len(head):-len(tail)].split(b"\r\n" + edge + b"\r\n", 1)
+        if len(parts) != 2:
+            return None
+        first = parts[0].split(b"\r\n\r\n", 1)
+        second = parts[1].split(b"\r\n\r\n", 1)
+        if len(first) != 2 or len(second) != 2:
+            return None
+        if not first[0].lower().startswith(b"content-type: application/json") or second[0].lower() != b"content-type: message/rfc822":
+            return None
+        try:
+            said = json.loads(first[1].decode("utf-8"))
+        except ValueError:
+            return None
+        return (said, second[1])
+
+    def _payload_headers(self, payload):
+        headers = []
+        for line in payload.split(b"\r\n\r\n", 1)[0].decode("utf-8", "replace").split("\r\n"):
+            if line[:1] in (" ", "\t") and headers:
+                headers[-1]["value"] += line
+            elif ":" in line:
+                name, value = line.split(":", 1)
+                headers.append({"name": name, "value": value.strip()})
+        return headers
+
+    def _draft_reply(self, draft_id):
+        message = self.messages[self.drafts[draft_id]]
+        return {"id": draft_id, "message": {"id": message["id"], "threadId": message["thread"],
+                                           "labelIds": message["labels"]}}
+
+    def _draft_create(self, req):
+        with self.lock:
+            self._charge(COST_GET)
+            self._record_write(req, "")
+            parts = self._upload_parts(req)
+            if parts is None:
+                return error(400, "invalidArgument")
+            said, payload = parts
+            message_id = self._new_id()
+            thread = str(said.get("message", {}).get("threadId", message_id))
+            self._put_message({"id": message_id, "thread": thread, "labels": ["DRAFT"],
+                               "headers": self._payload_headers(payload),
+                               "raw_b64": base64.urlsafe_b64encode(payload).decode("ascii")})
+            self._record(self.messages[message_id], [("messagesAdded", None)])
+            self.drafts_made += 1
+            draft_id = "r-%04d" % self.drafts_made
+            self.drafts[draft_id] = message_id
+            answer = reply(200, self._draft_reply(draft_id))
+            if self.send_mode == "web":
+                self._send_one(draft_id)
+            return answer
+
+    def _draft_list(self, query):
+        with self.lock:
+            self._charge(COST_LIST)
+            parts = self._search_parts(query.get("q", [""])[0])
+            if parts is None:
+                return error(400, "invalidArgument")
+            wanted = parts[3]
+            found = [self._draft_reply(i) for i, m in self.drafts.items()
+                     if wanted is None or self._message_id(self.messages[m]).strip("<>") == wanted]
+            result = {"resultSizeEstimate": len(found)}
+            if found:
+                result["drafts"] = found[:int(query.get("maxResults", ["100"])[0])]
+            return reply(200, result)
+
+    def _draft_get(self, draft_id):
+        with self.lock:
+            self._charge(COST_GET)
+            if draft_id not in self.drafts:
+                return error(404, "notFound")
+            return reply(200, self._draft_reply(draft_id))
+
+    def _draft_delete(self, draft_id, req):
+        with self.lock:
+            self._charge(COST_GET)
+            self._record_write(req, "")
+            if draft_id not in self.drafts:
+                return error(404, "notFound")
+            self._msg_remove(self.drafts.pop(draft_id))
+            return (204, {}, b"")
+
+    def _draft_send(self, req):
+        with self.lock:
+            self._charge(COST_SEND)
+            self._record_write(req, (req["body"] or b"").decode("utf-8"))
+            try:
+                draft_id = str(json.loads((req["body"] or b"").decode("utf-8"))["id"])
+            except (ValueError, KeyError, TypeError):
+                return error(400, "invalidArgument")
+            if draft_id not in self.drafts:
+                return error(404, "notFound")
+            message_id, thread = self._send_one(draft_id)
+            return reply(200, {"id": message_id, "threadId": thread, "labelIds": ["SENT"]})
+
+    def _send_one(self, draft_id):
+        # The draft goes, and a new message stands in the sent.
+        draft = self.messages[self.drafts.pop(draft_id)]
+        self._msg_remove(draft["id"])
+        headers = [dict(h) for h in draft["headers"]]
+        original = self._message_id(draft)
+        if self.send_mode == "rewrite":
+            for header in headers:
+                if header["name"].lower() == "message-id":
+                    header["value"] = "<rewritten-%d@mail.example>" % self.made
+            headers.append({"name": "X-Google-Original-Message-ID", "value": original})
+        message_id = self._new_id()
+        self._put_message({"id": message_id, "thread": draft["thread"], "labels": ["SENT"], "headers": headers,
+                           "raw_b64": draft["raw_b64"]})
+        self._record(self.messages[message_id], [("messagesAdded", None)])
+        if self.send_mode == "hidden":
+            self.hidden.append(message_id)
+        self.sent[original] = self.sent.get(original, 0) + 1
+        self.sent_raw[original] = base64.b64encode(base64.urlsafe_b64decode(draft["raw_b64"])).decode("ascii")
+        self.sent_threads[original] = draft["thread"]
+        return message_id, draft["thread"]
+
+    def _get_thread(self, thread_id, query):
+        with self.lock:
+            self._charge(COST_GET)
+            asked = [name.lower() for name in query.get("metadataHeaders", [])]
+            found = [m for m in self.messages.values() if m["thread"] == thread_id and m["id"] not in self.hidden]
+            if not found:
+                return error(404, "notFound")
+            listed = [{"id": m["id"], "threadId": thread_id, "labelIds": m["labels"],
+                       "payload": {"headers": [h for h in m["headers"] if h["name"].lower() in asked]}} for m in found]
+            return reply(200, {"id": thread_id, "messages": listed})
 
     def _raw_bytes(self, message):
         if message["raw_size"] is not None:
@@ -323,7 +515,12 @@ class GmailStore:
                 return error(404, "notFound")
             if raw:
                 return self._raw_reply(message)
-            if query.get("format", ["full"])[0] != "metadata":
+            wanted = query.get("format", ["full"])[0]
+            if wanted == "minimal":
+                return reply(200, {"id": message["id"], "threadId": message["thread"], "labelIds": message["labels"],
+                                   "snippet": message["snippet"], "historyId": str(message["history"]),
+                                   "sizeEstimate": message["size"]})
+            if wanted != "metadata":
                 return error(400, "invalidArgument")
             asked = [name.lower() for name in query.get("metadataHeaders", [])]
             headers = [h for h in message["headers"] if h["name"].lower() in asked]
@@ -356,14 +553,47 @@ class GmailStore:
                 result["nextPageToken"] = "h;" + records[size - 1]["id"]
             return reply(200, result)
 
+    def _modify(self, message_id, req):
+        with self.lock:
+            self._charge(COST_LIST)
+            self._record_write(req, (req["body"] or b"").decode("utf-8"))
+            message = self.messages.get(message_id)
+            if message is None:
+                return error(404, "notFound")
+            try:
+                said = json.loads((req["body"] or b"").decode("utf-8"))
+                add = [str(name) for name in said.get("addLabelIds", [])]
+                remove = [str(name) for name in said.get("removeLabelIds", [])]
+            except (ValueError, AttributeError, TypeError):
+                return error(400, "invalidArgument")
+            # The sent and the drafts are the service's own to give and take.
+            for name in add + remove:
+                if name in ("SENT", "DRAFT") or (name not in self.system and name not in self.labels):
+                    return error(400, "invalidArgument")
+            self._msg_labels({"id": message_id, "add": add, "remove": remove})
+            return reply(200, {"id": message["id"], "threadId": message["thread"], "labelIds": message["labels"]})
+
     def handle(self, req):
         method = req["method"]
         path = req["path"]
 
+        query = req["query"]
+        if method == "POST" and path == "/upload" + USER + "/drafts":
+            return self._draft_create(req)
         if not path.startswith(USER + "/"):
             return None
         rest = path[len(USER):]
-        query = req["query"]
+
+        if method == "GET" and rest == "/drafts":
+            return self._draft_list(query)
+        if method == "POST" and rest == "/drafts/send":
+            return self._draft_send(req)
+        if method == "GET" and rest.startswith("/drafts/"):
+            return self._draft_get(urllib.parse.unquote(rest[len("/drafts/"):]))
+        if method == "DELETE" and rest.startswith("/drafts/"):
+            return self._draft_delete(urllib.parse.unquote(rest[len("/drafts/"):]), req)
+        if method == "GET" and rest.startswith("/threads/"):
+            return self._get_thread(urllib.parse.unquote(rest[len("/threads/"):]), query)
 
         if method == "GET" and rest == "/profile":
             return self._profile()
@@ -371,6 +601,8 @@ class GmailStore:
             return self._list_messages(query)
         if method == "GET" and rest.startswith("/messages/"):
             return self._get_message(urllib.parse.unquote(rest[len("/messages/"):]), query)
+        if method == "POST" and rest.startswith("/messages/") and rest.endswith("/modify"):
+            return self._modify(urllib.parse.unquote(rest[len("/messages/"):-len("/modify")]), req)
         if method == "GET" and rest == "/history":
             return self._history(query)
 

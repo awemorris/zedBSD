@@ -60,6 +60,20 @@
 /* The bit of a glyph's look (font_look) that says it leans, above every outline's width. */
 #define FONT_LOOK_SLANT		0x80000000U
 
+/*
+ * Where a glyph's look holds its size adjustment: the ratio in 1/4096 (24 bits, the most held; a ratio past it draws
+ * at the largest size anyway) above the low 32 bits, and the metric above the ratio.
+ */
+#define FONT_LOOK_ADJUST_SHIFT	32
+#define FONT_LOOK_METRIC_SHIFT	56
+#define FONT_LOOK_ADJUST_MAX	0xffffffU
+
+/*
+ * The size a font with a size adjustment past the rasterizer's is measured at, so that a face whose adjusted size is
+ * several times the font's is not cut by the rasterizer's bound.
+ */
+#define FONT_PROBE_ADJUSTED_PIXELS	128U
+
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
 
@@ -94,7 +108,7 @@ _Static_assert((unsigned)TEXT_PATHS <= FONT_FILES, "every default path has a pla
  */
 struct text_glyph_entry {
 	uint64_t key;
-	unsigned look;
+	uint64_t look;
 	unsigned stroke;
 	struct text_glyph glyph;
 	uint8_t *pixels;
@@ -218,9 +232,9 @@ static const char *font_default_name(int path);
 static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
 static void font_script_open(struct text_system *system, enum truetype_script script);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
-static unsigned font_look(const struct text_font *font);
-static size_t font_hash(const struct text_system *system, uint64_t key, unsigned look);
-static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, unsigned look);
+static uint64_t font_look(const struct text_font *font);
+static size_t font_hash(const struct text_system *system, uint64_t key, uint64_t look);
+static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, uint64_t look);
 static int font_slants(const struct text_system *system, const struct text_font *font, int face);
 static int font_set_slant(struct text_face *face, int slant);
 static int font_grow(struct text_system *system);
@@ -278,7 +292,10 @@ static const struct font_space *font_space_of(uint32_t code_point);
 static void font_lock(struct text_system *system);
 static void font_unlock(struct text_system *system);
 static int font_glyph_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
-static size_t font_l1_index(uint64_t key, unsigned look);
+static size_t font_l1_index(uint64_t key, uint64_t look);
+static void font_measure_aspects(struct text_face *face);
+static int font_outline_top(const struct truetype_face *face, uint32_t code_point, float *top);
+static int font_advance_share(const struct truetype_face *face, uint32_t code_point, unsigned units_per_em, float *share);
 static int font_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font);
 static int font_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 static void font_want_point(struct text_system *system, const struct text_font *font, uint32_t code_point);
@@ -501,7 +518,10 @@ text_select_font(
 
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
-	font->no_kern = 0;
+	font->no_kern = TEXT_KERN_ALL;
+	font->palt = 0;
+	font->font_adjust_metric = TEXT_FONT_ADJUST_NONE;
+	font->font_adjust = 0.0f;
 
 	/* Succeeded: the selected face and independent logical/raster sizes are ready. */
 	return;
@@ -2087,8 +2107,10 @@ text_face_adjust(
 
 /*
  * Reports the size a face's glyphs of a font are measured and drawn at: the
- * font's size scaled by the face's size-adjust, no larger than the largest
- * size the rasterizer draws.  A face that is not open has the font's.
+ * font's size scaled by the face's size-adjust, or, with a size adjustment,
+ * the size that makes the face's metric the adjustment's share of the font's
+ * size; no larger than the largest size the rasterizer draws.  A face that is
+ * not open has the font's.
  */
 float
 text_face_size(
@@ -2097,20 +2119,77 @@ text_face_size(
 	const struct text_font *font)
 {
 	float size;
+	float aspect;
 	int open;
 
-	/* A face that scales nothing is at the font's size. */
+	/* A face that is not open is at the font's size. */
 	if (face < 0 || face >= TEXT_FACES)
 		return font->size;
 	open = text_face_open(system, face);
-	if (!open || system->faces[face].adjust.size == 1.0f)
+	if (!open)
 		return font->size;
 
-	/* Scaled, within the raster's bound; a font larger than that bound is drawn enlarged, so its size is not cut. */
-	size = font->size * system->faces[face].adjust.size;
+	/* The adjustment takes the place of size-adjust; without it a face that scales nothing is at the font's size. */
+	if (font->font_adjust_metric != TEXT_FONT_ADJUST_NONE) {
+		aspect = text_face_aspect(system, face, font->font_adjust_metric);
+		size = font->size * font->font_adjust / aspect;
+	} else if (system->faces[face].adjust.size == 1.0f) {
+		return font->size;
+	} else {
+		size = font->size * system->faces[face].adjust.size;
+	}
+
+	/* Within the raster's bound; a font larger than that bound is drawn enlarged, so its size is not cut. */
 	if (font->size <= (float)FONT_PIXELS_MAX && size > (float)FONT_PIXELS_MAX)
 		size = (float)FONT_PIXELS_MAX;
 	return size;
+}
+
+/*
+ * Reports a face's ratio of a metric (text_font_adjust) to its em, always above 0.  A face's ratios are measured once
+ * for its file; a face that is not open has the ratio that stands where none can be measured.
+ */
+float
+text_face_aspect(
+	const struct text_system *system,
+	int face_index,
+	int metric)
+{
+	struct text_face *face;
+	int locked;
+	int open;
+
+	/* A metric that is none of them, and a face with no file, have the stand-in of an x-height. */
+	if (metric <= TEXT_FONT_ADJUST_NONE || metric > TEXT_FONT_ADJUSTS || face_index < 0 || face_index >= TEXT_FACES)
+		return 0.5f;
+	open = text_face_open(system, face_index);
+	if (!open || system->faces[face_index].bytes == NULL) {
+		if (metric == TEXT_FONT_ADJUST_IC_WIDTH || metric == TEXT_FONT_ADJUST_IC_HEIGHT)
+			return 1.0f;
+		return 0.5f;
+	}
+
+	/*
+	 * The ratios are a record of the face kept in the system, filled once per file under a lock and published with the
+	 * file they are of (a thread that sees that finds them).  The lock cannot be had only before the program gave its
+	 * threads or when it could not be made; a shared system made sure it could be (text_system_share).
+	 */
+	face = (struct text_face *)&system->faces[face_index];
+	locked = 0;
+	if (portable_atomic_load(&face->aspect_bytes, PORTABLE_ACQUIRE) != face->bytes) {
+		if (wb_static_mutex_lock(&font_upright_lock) == 0)
+			locked = 1;
+		assert(locked || !system->shared);
+	}
+	if (portable_atomic_load(&face->aspect_bytes, PORTABLE_ACQUIRE) != face->bytes) {
+		font_measure_aspects(face);
+		portable_atomic_store(&face->aspect_bytes, face->bytes, PORTABLE_RELEASE);
+	}
+	if (locked)
+		wb_static_mutex_unlock(&font_upright_lock);
+
+	/* Succeeded: the ratio. */
+	return face->aspects[metric - 1];
 }
 
 /*
@@ -2350,9 +2429,9 @@ text_glyph_l1_enter(
 static size_t
 font_l1_index(
 	uint64_t key,
-	unsigned look)
+	uint64_t look)
 {
-	key += (uint64_t)look * 0xff51afd7ed558ccdULL;
+	key += look * 0xff51afd7ed558ccdULL;
 	return (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 32) & (TEXT_GLYPH_L1_SLOTS - 1U);
 }
 
@@ -2945,12 +3024,12 @@ text_glyph(
 	struct text_font probe;
 	uint64_t generation;
 	uint64_t key;
-	unsigned look;
+	uint64_t look;
 	float ratio;
 	int error;
 
-	/* Zero logical size has neither advance nor coverage, including bold and fallback glyphs. */
-	if (font->size == 0.0f) {
+	/* Zero logical size, or a size adjustment to nothing, has neither advance nor coverage, including bold and fallback glyphs. */
+	if (font->size == 0.0f || (font->font_adjust_metric != TEXT_FONT_ADJUST_NONE && font->font_adjust == 0.0f)) {
 		memset(glyph, 0, sizeof(*glyph));
 		glyph->face = font->face;
 
@@ -3023,7 +3102,7 @@ font_glyph_find(
 	struct text_glyph_entry **slot;
 	struct text_glyph_entry *entry;
 	uint64_t key;
-	unsigned look;
+	uint64_t look;
 	int error;
 
 	/* Grows the cache before publishing an entry that would exceed its load bound. */
@@ -3091,11 +3170,11 @@ text_glyph_cached(
 	struct text_font probe;
 	uint64_t key;
 	size_t slot;
-	unsigned look;
+	uint64_t look;
 	unsigned index;
 
-	/* A zero size has none. */
-	if (font->size == 0.0f)
+	/* A zero size, and an adjustment to nothing, have none. */
+	if (font->size == 0.0f || (font->font_adjust_metric != TEXT_FONT_ADJUST_NONE && font->font_adjust == 0.0f))
 		return 0;
 
 	/* A size past the rasterizer's is measured, and so cached, at the largest it draws. */
@@ -3179,17 +3258,33 @@ font_key(
 	return key;
 }
 
-/* What a font's glyphs look like past their key: their outline's width, and a bit when they lean. */
-static unsigned
+/* What a font's glyphs look like past their key: their outline's width, a bit when they lean, and their size adjustment. */
+static uint64_t
 font_look(
 	const struct text_font *font)
 {
-	unsigned look;
+	uint64_t look;
+	float fixed;
+	uint32_t ratio;
 
-	/* The width leaves the highest bit free. */
+	/* The width leaves the highest bit of its half free. */
 	look = font->stroke & ~FONT_LOOK_SLANT;
 	if (font->slant != 0)
 		look |= FONT_LOOK_SLANT;
+
+	/* Without an adjustment the upper half is nothing. */
+	if (font->font_adjust_metric == TEXT_FONT_ADJUST_NONE)
+		return look;
+
+	/* The ratio itself, not a mix of it, so that two sizes never share a glyph. */
+	fixed = font->font_adjust * 4096.0f + 0.5f;
+	ratio = FONT_LOOK_ADJUST_MAX;
+	if (fixed < (float)FONT_LOOK_ADJUST_MAX)
+		ratio = (uint32_t)fixed;
+	look |= (uint64_t)ratio << FONT_LOOK_ADJUST_SHIFT;
+	look |= (uint64_t)font->font_adjust_metric << FONT_LOOK_METRIC_SHIFT;
+
+	/* Succeeded: the look. */
 	return look;
 }
 
@@ -3236,10 +3331,10 @@ static size_t
 font_hash(
 	const struct text_system *system,
 	uint64_t key,
-	unsigned look)
+	uint64_t look)
 {
 	/* The key's bits mixed with the look's. */
-	key += (uint64_t)look * 0xff51afd7ed558ccdULL;
+	key += look * 0xff51afd7ed558ccdULL;
 	return (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 20) & (system->cache_capacity - 1U);
 }
 
@@ -3248,7 +3343,7 @@ static struct text_glyph_entry **
 font_slot(
 	struct text_system *system,
 	uint64_t key,
-	unsigned look)
+	uint64_t look)
 {
 	size_t slot;
 
@@ -3435,7 +3530,13 @@ font_glyph_outline(
 	 * smaller or larger, by as much as the face's advances are (their size is
 	 * bounded); none (0) when the glyphs are scaled away.
 	 */
-	if (drawn->adjust.size != 1.0f) {
+	if (font->font_adjust_metric != TEXT_FONT_ADJUST_NONE) {
+		size = text_face_size(system, *face, font);
+		em = 0.0f;
+		if (size > 0.0f)
+			em = (float)design.units_per_em * font->size / size + 0.5f;
+		*units_per_em = (unsigned)em;
+	} else if (drawn->adjust.size != 1.0f) {
 		em = 0.0f;
 		if (drawn->adjust.size >= 0.001f) {
 			em = (float)design.units_per_em / drawn->adjust.size;
@@ -3763,6 +3864,149 @@ text_upright_top(
 	if (locked)
 		wb_static_mutex_unlock(&font_upright_lock);
 	return (int32_t)((float)face->upright_ascent * size * 64.0f / (float)face->upright_height + 0.5f);
+}
+
+/*
+ * Measures a face's ratios of the metrics to its em: the x-height and the cap height by the OS/2 table, else the height
+ * of its x and H, else half an em and the ascent; the widths by the advance of its 0 and its ideograph (U+6C34), else
+ * half an em and an em; and the ideograph's height as an em.
+ */
+static void
+font_measure_aspects(
+	struct text_face *face)
+{
+	struct truetype_design_metrics design;
+	const unsigned char *os2;
+	unsigned version;
+	float units;
+	float x_height;
+	float cap_height;
+	float zero;
+	float ideograph;
+	float top;
+	int found;
+	int error;
+	int value;
+
+	/* Without a measure of its em every ratio stands in. */
+	x_height = 0.5f;
+	cap_height = 0.5f;
+	zero = 0.5f;
+	ideograph = 1.0f;
+	error = truetype_design_metrics(face->face, &design);
+	if (error != 0 || design.units_per_em == 0)
+		goto done;
+	units = (float)design.units_per_em;
+	font_typo_metrics(face, &design);
+	if (design.ascent > 0)
+		cap_height = (float)design.ascent / units;
+
+	/* The letters' outlines where the table has no heights. */
+	found = font_outline_top(face->face, 0x78U, &top);
+	if (found && top > 0.0f)
+		x_height = top / units;
+	found = font_outline_top(face->face, 0x48U, &top);
+	if (found && top > 0.0f)
+		cap_height = top / units;
+
+	/* sxHeight (from version 2) and sCapHeight of the OS/2 table go before them. */
+	os2 = font_table(&face->bytes->data, "OS/2", 90U);
+	if (os2 != NULL) {
+		version = ((unsigned)os2[0] << 8) | (unsigned)os2[1];
+		value = (int)(int16_t)(((unsigned)os2[86] << 8) | (unsigned)os2[87]);
+		if (version >= 2U && value > 0)
+			x_height = (float)value / units;
+		value = (int)(int16_t)(((unsigned)os2[88] << 8) | (unsigned)os2[89]);
+		if (version >= 2U && value > 0)
+			cap_height = (float)value / units;
+	}
+
+	/* The advances. */
+	(void)font_advance_share(face->face, 0x30U, design.units_per_em, &zero);
+	(void)font_advance_share(face->face, 0x6c34U, design.units_per_em, &ideograph);
+
+done:
+	face->aspects[TEXT_FONT_ADJUST_EX_HEIGHT - 1] = x_height;
+	face->aspects[TEXT_FONT_ADJUST_CAP_HEIGHT - 1] = cap_height;
+	face->aspects[TEXT_FONT_ADJUST_CH_WIDTH - 1] = zero;
+	face->aspects[TEXT_FONT_ADJUST_IC_WIDTH - 1] = ideograph;
+	face->aspects[TEXT_FONT_ADJUST_IC_HEIGHT - 1] = 1.0f;
+}
+
+/* Reports how high the outline of a face's glyph of a code point stands, in font units; 0 when it has none or no outline. */
+static int
+font_outline_top(
+	const struct truetype_face *face,
+	uint32_t code_point,
+	float *top)
+{
+	struct truetype_glyph_outline outline;
+	struct truetype_outline_point *points;
+	unsigned *ends;
+	unsigned glyph;
+	int error;
+	int found;
+
+	/* The face's own glyph. */
+	glyph = truetype_glyph_index(face, code_point);
+	if (glyph == 0U)
+		return 0;
+
+	/* Its outline is counted first, then read into room for it. */
+	memset(&outline, 0, sizeof(outline));
+	error = truetype_glyph_outline(face, glyph, &outline);
+	if (error != ENOSPC || outline.point_count == 0U)
+		return 0;
+	points = malloc((size_t)outline.point_count * sizeof(*points));
+	if (points == NULL)
+		return 0;
+	ends = malloc((size_t)(outline.contour_count + 1U) * sizeof(*ends));
+	if (ends == NULL) {
+		free(points);
+		return 0;
+	}
+	outline.points = points;
+	outline.point_capacity = outline.point_count;
+	outline.contour_ends = ends;
+	outline.contour_capacity = outline.contour_count + 1U;
+	error = truetype_glyph_outline(face, glyph, &outline);
+	found = 0;
+	if (error == 0) {
+		*top = (float)outline.y_max;
+		found = 1;
+	}
+	free(ends);
+	free(points);
+
+	/* Succeeded: whether the top was read. */
+	return found;
+}
+
+/* Reports the advance of a face's own glyph of a code point as a share of its em; 0 when it has none. */
+static int
+font_advance_share(
+	const struct truetype_face *face,
+	uint32_t code_point,
+	unsigned units_per_em,
+	float *share)
+{
+	unsigned glyph;
+	int advance;
+	int error;
+
+	/* The face's own glyph. */
+	glyph = truetype_glyph_index(face, code_point);
+	if (glyph == 0U)
+		return 0;
+
+	/* Its advance, when it moves at all. */
+	error = truetype_glyph_design_advance(face, glyph, &advance);
+	if (error != 0 || advance <= 0)
+		return 0;
+	*share = (float)advance / (float)units_per_em;
+
+	/* Succeeded: the share is reported. */
+	return 1;
 }
 
 /* Finds the width of a space character a face may lack (NULL for any other character). */
@@ -4359,16 +4603,20 @@ font_probe(
 {
 	float ratio;
 	float stroke;
+	unsigned largest;
 
 	/* A size the rasterizer draws is asked for as it is. */
 	*probe = *font;
 	if (font->size <= (float)FONT_PIXELS_MAX)
 		return 1.0f;
 
-	/* A larger one is asked for at the largest size. */
-	ratio = font->size / (float)FONT_PIXELS_MAX;
-	probe->size = (float)FONT_PIXELS_MAX;
-	probe->pixels = FONT_PIXELS_MAX;
+	/* A larger one is asked for at the largest size, or a smaller one whose adjusted faces stay under it. */
+	largest = FONT_PIXELS_MAX;
+	if (font->font_adjust_metric != TEXT_FONT_ADJUST_NONE)
+		largest = FONT_PROBE_ADJUSTED_PIXELS;
+	ratio = font->size / (float)largest;
+	probe->size = (float)largest;
+	probe->pixels = largest;
 
 	/* The outline keeps its share of the letter, and stays one. */
 	if (probe->stroke != 0U) {

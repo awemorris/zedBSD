@@ -89,7 +89,7 @@ static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
-static int box_font_unkerned(const struct css_style *style);
+static int box_font_feature(const struct css_style *style, const char *name);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -132,7 +132,8 @@ static int box_marker_pseudo(struct layout_tree *tree, struct css_engine *css, s
 static int box_control_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
-static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
+static int box_first_letter_in(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int depth, int *done);
+static int box_first_letter_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, struct layout_box *child, size_t end);
 static int box_is_break(const struct layout_box *box);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
@@ -2335,6 +2336,12 @@ layout_measure_font(
 	if (font->language != CSS_LANGUAGE_DEFAULT)
 		picked->japanese = font->language == CSS_LANGUAGE_JAPANESE;
 
+	/* The units are of the adjusted size; the ratio of a face is asked of it with none. */
+	if (font->measure != CSS_FONT_MEASURE_ASPECT) {
+		picked->font_adjust_metric = font->font_adjust_metric;
+		picked->font_adjust = font->font_adjust;
+	}
+
 	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
 	if (text_family_count(text) != 0) {
 		for (index = 0; index < font->family_count; index++) {
@@ -2416,6 +2423,9 @@ layout_font_measure(
 		if (error == 0)
 			return (float)metrics.ascent;
 		break;
+	case CSS_FONT_MEASURE_ASPECT:
+		/* The ratio of the face that gives the font's measures. */
+		return text_face_aspect(text, picked.face, font->font_adjust_metric);
 	case CSS_FONT_MEASURE_IDEOGRAPH:
 		/* The advance of the ideograph, from the face that has it. */
 		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
@@ -2465,37 +2475,72 @@ box_font_memo_holds(
 	return 1;
 }
 
-/* Tells whether a style sets its text without kerning: font-feature-settings names 'kern' as off, or font-kerning is none and it does not name it. */
+/*
+ * Reads what font-feature-settings says of a feature, whose tag is given in
+ * its quotes: the first digit of its value, 1 when it has none, and -1 when
+ * the feature is not named.
+ */
 static int
-box_font_unkerned(
-	const struct css_style *style)
+box_font_feature(
+	const struct css_style *style,
+	const char *name)
 {
-	static const char name[] = "\"kern\"";
 	const struct vm_string *settings;
+	size_t length;
 	size_t at;
 	size_t index;
 
 	/* The last setting of the feature counts; its value is after a space (none: 1). */
 	settings = style->font_feature_settings;
-	at = 0;
-	if (settings != NULL)
-		at = settings->length;
-	while (at > 0) {
-		at--;
-		for (index = 0; index < sizeof(name) - 1U; index++) {
-			if (at + index >= settings->length || vm_string_at(settings, at + index) != (uint16_t)name[index])
+	if (settings == NULL)
+		return -1;
+	length = strlen(name);
+	for (at = settings->length; at > 0; at--) {
+		for (index = 0; index < length; index++) {
+			if (at - 1U + index >= settings->length || vm_string_at(settings, at - 1U + index) != (uint16_t)name[index])
 				break;
 		}
-		if (index < sizeof(name) - 1U)
+		if (index < length)
 			continue;
-		index += at;
+		index += at - 1U;
 		if (index + 1U >= settings->length || vm_string_at(settings, index) != ' ')
-			return 0;
-		return vm_string_at(settings, index + 1U) == '0';
+			return 1;
+		return (int)vm_string_at(settings, index + 1U) - '0';
 	}
 
-	/* The property's word. */
-	return style->font_kerning == CSS_FONT_KERNING_NONE;
+	/* The feature is not named. */
+	return -1;
+}
+
+/*
+ * Gives a font what its style asks of it beyond the choice of a face: whether its pairs are not kerned, whether its
+ * full-width glyphs take the room of their ink, and its size adjustment.
+ */
+void
+layout_font_features(
+	const struct css_style *style,
+	struct text_font *font)
+{
+	int kern;
+	int palt;
+
+	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
+	font->font_adjust_metric = style->font_adjust_metric;
+	font->font_adjust = style->font_adjust;
+
+	/* What the style names goes before font-kerning. */
+	kern = box_font_feature(style, "\"kern\"");
+	font->no_kern = TEXT_KERN_ALL;
+	if (kern == 0)
+		font->no_kern = TEXT_KERN_NONE;
+	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
+		font->no_kern = TEXT_KERN_NONE;
+
+	/* The proportional alternates are of horizontal text. */
+	palt = box_font_feature(style, "\"palt\"");
+	font->palt = 0;
+	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 1;
 }
 
 /*
@@ -2522,7 +2567,11 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
-	font->no_kern = box_font_unkerned(style);
+	layout_font_features(style, font);
+
+	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 0;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)
@@ -2856,14 +2905,31 @@ layout_element_restyle_childless(
 	return !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows((struct dom_element *)element) > 0);
 }
 
-/* Makes an HTML button or fieldset of an inline-level display an inline block (HTML's button and fieldset layouts), in place. */
+/*
+ * Makes an HTML button or fieldset of an inline-level display an inline block
+ * (HTML's button and fieldset layouts), and an inline legend of a fieldset a
+ * block, in place.
+ */
 void
 layout_button_style(
 	const struct dom_element *element,
 	struct css_style *style)
 {
+	const struct dom_element *parent;
+
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_FIELDSET) && style->display == CSS_DISPLAY_INLINE)
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
+
+	/* A legend matters only in a fieldset. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_LEGEND)
+		return;
+	if (style->display != CSS_DISPLAY_INLINE && style->display != CSS_DISPLAY_INLINE_BLOCK)
+		return;
+	if (element->node.parent == NULL || element->node.parent->type != DOM_ELEMENT)
+		return;
+	parent = (const struct dom_element *)element->node.parent;
+	if (parent->ns == DOM_NS_HTML && parent->tag == DOM_TAG_FIELDSET)
+		style->display = CSS_DISPLAY_BLOCK;
 }
 
 /*
@@ -3727,9 +3793,8 @@ done:
 }
 
 /*
- * Gives the first letter of a block container its ::first-letter style: the text box holding it is split in two, the
- * letter (with the punctuation around it) taking the pseudo-element's style.  A floating or otherwise boxed first
- * letter is not made.
+ * Gives the first letter of a block container its ::first-letter style: the letter (with the punctuation around it) goes
+ * into a box of the pseudo-element, inline or floating, before the rest of its text.
  */
 static int
 box_first_letter(
@@ -3738,28 +3803,18 @@ box_first_letter(
 	struct dom_element *element,
 	struct layout_box *box)
 {
-	struct css_style *style;
 	int done;
 	int error;
 
-	/* Only a block container some rule gives a ::first-letter. */
+	/* Only a block container some rule gives a ::first-letter; an inline block is one too. */
 	if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER)) == 0 || box->kind != LAYOUT_BLOCK ||
-	    box->replaced || box->atomic != 0 || box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    box->replaced || box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
 		return 0;
-	style = malloc(sizeof(*style));
-	if (style == NULL)
-		return ENOMEM;
-	error = css_engine_compute_pseudo(css, element, CSS_PSEUDO_ELEMENT_FIRST_LETTER, box->style, style);
-	if (error != 0 || style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE ||
-	    style->position == CSS_POSITION_FIXED) {
-		free(style);
-		return error;
-	}
-	style->display = CSS_DISPLAY_INLINE;
+
+	/* Succeeded or not: the letter is split off where the text starts. */
 	done = 0;
-	error = box_first_letter_in(tree, box, style, 0, &done);
-	free(style);
+	error = box_first_letter_in(tree, css, element, box, 0, &done);
 	return error;
 }
 
@@ -3945,8 +4000,8 @@ box_build_gauge(
 }
 
 /*
- * Makes the box of a pseudo-element inside a progress bar or a meter under the box it inherits from, in *out (NULL when
- * the rules take it out).
+ * Makes the box of a pseudo-element inside a progress bar or a meter, or of a first letter, under the box it inherits
+ * from, in *out (NULL when the rules take it out).
  */
 static int
 box_gauge_part(
@@ -3978,6 +4033,14 @@ box_gauge_part(
 	if (error != 0) {
 		free(style);
 		return error;
+	}
+
+	/* A first letter is inline or floats, whatever its display and position. */
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER) {
+		style->display = CSS_DISPLAY_INLINE;
+		if (style->float_side != CSS_FLOAT_NONE)
+			style->display = CSS_DISPLAY_BLOCK;
+		style->position = CSS_POSITION_STATIC;
 	}
 
 	/* One the rules take out has no box, nor what is in it. */
@@ -4080,31 +4143,113 @@ box_control_part(
 	return 0;
 }
 
-/* Tells whether a UTF-16 unit is punctuation that belongs to a first letter (quotes and brackets). */
+/*
+ * Tells whether a UTF-16 unit is punctuation that belongs to a first letter: 1 for one that can stand on either side of
+ * the letter, 2 for a dash or an opening bracket, which only comes before it, 0 for any other unit.
+ */
 static int
 box_letter_punctuation(
 	uint16_t unit)
 {
-	return unit == '"' || unit == '\'' || unit == '(' || unit == ')' || unit == '[' || unit == ']' || unit == '{' || unit == '}' ||
-	    unit == 0x00ab || unit == 0x00bb || unit == 0x2018 || unit == 0x2019 || unit == 0x201a || unit == 0x201b ||
-	    unit == 0x201c || unit == 0x201d || unit == 0x201e || unit == 0x201f || unit == 0x2039 || unit == 0x203a ||
-	    unit == '!' || unit == '?' || unit == '.' || unit == ',' || unit == ':' || unit == ';' || unit == '-' || unit == '*' ||
-	    unit == '#' || unit == '@' || unit == '&' || unit == '%' || unit == '/' || unit == '\\' || unit == '_' || unit == '`' ||
-	    unit == '~' || unit == '^' || unit == '|' || unit == '<' || unit == '>' || unit == '=' || unit == '+' || unit == '$';
+	/* The first and the last unit of each run of punctuation, by Unicode's general categories (the runs of common scripts). */
+	static const uint16_t runs[][2] = {
+		{ 0x21, 0x23 }, { 0x25, 0x2a }, { 0x2c, 0x2f }, { 0x3a, 0x3b }, { 0x3f, 0x40 }, { 0x5b, 0x5d }, { 0x5f, 0x5f },
+		{ 0x7b, 0x7b }, { 0x7d, 0x7d }, { 0xa1, 0xa1 }, { 0xa7, 0xa7 }, { 0xab, 0xab }, { 0xb6, 0xb7 }, { 0xbb, 0xbb },
+		{ 0xbf, 0xbf }, { 0x60c, 0x60d }, { 0x61b, 0x61b }, { 0x61d, 0x61f }, { 0x2010, 0x2027 }, { 0x2030, 0x2043 },
+		{ 0x2045, 0x2051 }, { 0x2053, 0x205e }, { 0x2308, 0x230b }, { 0x2768, 0x2775 }, { 0x27e6, 0x27ef }, { 0x3001, 0x3003 },
+		{ 0x3008, 0x3011 }, { 0x3014, 0x301f }, { 0x3030, 0x3030 }, { 0x303d, 0x303d }, { 0x30a0, 0x30a0 }, { 0x30fb, 0x30fb },
+		{ 0xff01, 0xff03 }, { 0xff05, 0xff0a }, { 0xff0c, 0xff0f }, { 0xff1a, 0xff1b }, { 0xff1f, 0xff20 }, { 0xff3b, 0xff3d },
+		{ 0xff3f, 0xff3f }, { 0xff5b, 0xff5b }, { 0xff5d, 0xff5d }, { 0xff5f, 0xff65 }
+	};
+	/* The dashes and the opening brackets among them. */
+	static const uint16_t before[] = {
+		0x28, 0x2d, 0x5b, 0x7b, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015, 0x201a, 0x201e, 0x2045, 0x2308, 0x230a, 0x2768,
+		0x276a, 0x276c, 0x276e, 0x2770, 0x2772, 0x2774, 0x27e6, 0x27e8, 0x27ea, 0x27ec, 0x27ee, 0x3008, 0x300a, 0x300c, 0x300e,
+		0x3010, 0x3014, 0x3016, 0x3018, 0x301a, 0x301c, 0x301d, 0x3030, 0x30a0, 0xff08, 0xff0d, 0xff3b, 0xff5b, 0xff5f, 0xff62
+	};
+	size_t index;
+
+	/* One that only comes before the letter. */
+	for (index = 0; index < sizeof(before) / sizeof(before[0]); index++) {
+		if (before[index] == unit)
+			return 2;
+	}
+
+	/* Any other punctuation. */
+	for (index = 0; index < sizeof(runs) / sizeof(runs[0]); index++) {
+		if (unit >= runs[index][0] && unit <= runs[index][1])
+			return 1;
+	}
+
+	/* Not punctuation. */
+	return 0;
+}
+
+/*
+ * Moves the first units of a text box (child, in parent; end of them) into a box of the element's ::first-letter before
+ * it.  The box inherits from the one the text is in, as the letter would without it.
+ */
+static int
+box_first_letter_part(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	struct layout_box *parent,
+	struct layout_box *child,
+	size_t end)
+{
+	struct layout_box *part;
+	struct layout_box *letter;
+	struct layout_box *last;
+	struct layout_box **link;
+	int error;
+
+	/* The pseudo-element's box, which is made as the parent's last child. */
+	last = parent->last_child;
+	error = box_gauge_part(tree, css, element, parent, CSS_PSEUDO_ELEMENT_FIRST_LETTER, &part);
+	if (error != 0)
+		return error;
+
+	/* Goes before the text instead. */
+	last->next = NULL;
+	parent->last_child = last;
+	link = &parent->first_child;
+	while (*link != child)
+		link = &(*link)->next;
+	part->next = child;
+	*link = part;
+
+	/* The letter's text box in it. */
+	letter = box_new(tree, LAYOUT_TEXT, child->node, part->style, LAYOUT_WRITABLE_NO);
+	if (letter == NULL)
+		return ENOMEM;
+	letter->first_letter = 1;
+	letter->text = child->text;
+	letter->text_length = end;
+	letter->text_source = child->text_source;
+	box_append(part, letter);
+	part->children_inline = 1;
+
+	/* The rest keeps the text box it was. */
+	child->text += end;
+	child->text_length -= end;
+	child->text_source += end;
+
+	/* Succeeded: the letter has the pseudo-element's box. */
+	return 0;
 }
 
 /* Finds the first text of a block container's first line and splits its first letter off. */
 static int
 box_first_letter_in(
 	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
 	struct layout_box *parent,
-	const struct css_style *style,
 	int depth,
 	int *done)
 {
 	struct layout_box *child;
-	struct layout_box *letter;
-	struct layout_box *before;
 	size_t start;
 	size_t end;
 	size_t length;
@@ -4127,7 +4272,7 @@ box_first_letter_in(
 				*done = 1;
 				return 0;
 			}
-			error = box_first_letter_in(tree, child, style, depth + 1, done);
+			error = box_first_letter_in(tree, css, element, child, depth + 1, done);
 			if (error != 0)
 				return error;
 			continue;
@@ -4145,39 +4290,23 @@ box_first_letter_in(
 			start++;
 		if (start >= length)
 			continue;
+		*done = 1;
 		end = start;
-		while (end < length && box_letter_punctuation(child->text[end]) && end + 1U < length)
-			end++;
-		/* The letter is its whole cluster, so that a flag, an emoji sequence or a letter's marks are not cut. */
-		end = text_cluster_end(child->text, length, end);
-		while (end < length && box_letter_punctuation(child->text[end]) &&
-		    (child->text[end] == '"' || child->text[end] == '\'' || child->text[end] == ')' || child->text[end] == ']' ||
-		    child->text[end] == 0x00bb || child->text[end] == 0x2019 || child->text[end] == 0x201d || child->text[end] == 0x203a))
+		while (end < length && (child->text[end] == ' ' || box_letter_punctuation(child->text[end]) != 0))
 			end++;
 
-		/* The letter's text box before the rest, which keeps the text box it was. */
-		letter = box_new(tree, LAYOUT_TEXT, child->node, style, LAYOUT_WRITABLE_NO);
-		if (letter == NULL)
-			return ENOMEM;
-		letter->first_letter = 1;
-		letter->text = child->text;
-		letter->text_length = end;
-		letter->text_source = child->text_source;
-		letter->parent = parent;
-		letter->next = child;
-		if (parent->first_child == child) {
-			parent->first_child = letter;
-		} else {
-			for (before = parent->first_child; before != NULL && before->next != child; before = before->next)
-				;
-			if (before != NULL)
-				before->next = letter;
-		}
-		child->text += end;
-		child->text_length -= end;
-		child->text_source += end;
-		*done = 1;
-		return 0;
+		/* Punctuation alone, or before an ideographic space, is no first letter. */
+		if (end >= length || (end > start && child->text[end] == 0x3000))
+			return 0;
+
+		/* The letter is its whole cluster, so that a flag, an emoji sequence or a letter's marks are not cut. */
+		end = text_cluster_end(child->text, length, end);
+		while (end < length && box_letter_punctuation(child->text[end]) == 1)
+			end++;
+
+		/* The letter gets its box before the rest. */
+		error = box_first_letter_part(tree, css, element, parent, child, end);
+		return error;
 	}
 	return 0;
 }
@@ -4986,7 +5115,8 @@ box_counter_format(
 
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
-		return box_append_decimal(text, value, 2);
+		/* The sign counts among the two. */
+		return box_append_decimal(text, value, value < 0 ? 1 : 2);
 	case CSS_COUNTER_STYLE_LOWER_ROMAN:
 	case CSS_COUNTER_STYLE_UPPER_ROMAN:
 		if (value < 1 || value > 3999)
@@ -6108,6 +6238,8 @@ box_new(
 	box->style = own;
 	box->writable = (unsigned char)writable;
 	box->born = tree->serial;
+	if (style->width.unit == CSS_UNIT_AUTO || style->width.unit == CSS_UNIT_MIN_CONTENT || style->width.unit == CSS_UNIT_MAX_CONTENT)
+		box->table_auto = 1;
 	if (style->offset_path != NULL) {
 		box->motion = wb_arena_zalloc(&tree->arena, sizeof(*box->motion));
 		if (box->motion == NULL)
@@ -8313,6 +8445,8 @@ box_anonymous_style(
 	style->font_italic = parent->font_italic;
 	style->font_style = parent->font_style;
 	style->font_oblique = parent->font_oblique;
+	style->font_adjust_metric = parent->font_adjust_metric;
+	style->font_adjust = parent->font_adjust;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
@@ -8653,12 +8787,15 @@ box_marker_text(
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
 	if (rtl && !ideographic) {
 		error = wb_units_append_code_point(text, '.');
-		if (error == 0 && number < 0 && number != INT_MIN && counter_style == CSS_COUNTER_STYLE_DECIMAL) {
-			error = box_append_decimal(text, -number, 0);
-			if (error == 0)
-				error = wb_units_append_code_point(text, '-');
-		} else if (error == 0) {
-			error = box_counter_format(text, number, counter_style);
+		if (error != 0)
+			return error;
+		length = text->length;
+		error = box_counter_format(text, number, counter_style);
+
+		/* The minus sign goes behind the digits, whatever the style they are of. */
+		if (error == 0 && text->length > length && text->data[length] == '-') {
+			memmove(&text->data[length], &text->data[length + 1U], (text->length - length - 1U) * sizeof(text->data[0]));
+			text->data[text->length - 1U] = '-';
 		}
 		return error;
 	}

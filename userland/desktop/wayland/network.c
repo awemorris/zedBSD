@@ -66,6 +66,7 @@
 
 #include "glass.h"
 #include "notify.h"
+#include "text-wrap.h"
 #include "userland/desktop/wayland/network-info.h"
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -122,10 +123,14 @@
 /* The details' row height, their title's, and how often they are read again while they show. */
 #define NETWORK_INFO_ROW		24
 #define NETWORK_INFO_TITLE		34
+#define NETWORK_INFO_LABEL	108
 #define NETWORK_INFO_REFRESH_MS		1000U
 
 /* The most rows the menu has: the switch, the state, the networks, the key field's four, the wired line, disconnect, a message. */
-#define NETWORK_ROWS_MAX	(KL_BACKEND_NETWORK_SCAN_MAX + 12)
+#define NETWORK_ROWS_MAX	(KL_BACKEND_NETWORK_SCAN_MAX + 16)
+
+/* The lines a failure takes at most. */
+#define NETWORK_FAILURE_LINES	3
 
 /* The kinds of row. */
 enum network_row_kind {
@@ -285,7 +290,8 @@ static unsigned network_layout_rows(struct kwl_server *server, unsigned limit);
 static int network_is_current(const struct network_row *row);
 static int network_in_disconnect(const struct network_row *row, int32_t x, int32_t y);
 static void network_add_row(enum network_row_kind kind, const char *text, int32_t height, unsigned ap);
-static void network_add_key_rows(void);
+static void network_add_key_rows(struct kwl_server *server);
+static void network_add_failure(struct kwl_server *server);
 static void network_state_text(const struct kl_backend_network_state *state, char *text, size_t size);
 static void network_act(struct kwl_server *server, const struct network_row *row);
 static void network_request(struct kwl_server *server, unsigned request, const char *ssid);
@@ -640,9 +646,19 @@ kwl_network_panel_state(
 	if (network_view.state.reachable && network_view.state.wifi != KL_BACKEND_WIFI_ABSENT)
 		*usable = 1U;
 
-	/* The switch as the menu draws it, and the state's line. */
-	*on = network_switch_on();
-	network_state_text(&network_view.state, text, size);
+	/* The switch as the menu draws it; there is nothing on without a radio. */
+	*on = 0U;
+	if (*usable)
+		*on = network_switch_on();
+
+	/* A machine without a radio shows its cable's connection, and any other the Wi-Fi's state. */
+	if (network_view.state.reachable && !*usable && network_view.state.wired[0] != '\0') {
+		(void)kl_tr_format(text, size, kl_tr("Wired ({1}): connected"), network_view.state.wired, (const char *)NULL);
+	} else if (network_view.state.reachable && !*usable) {
+		(void)snprintf(text, size, "%s", kl_tr("Wired: not connected"));
+	} else {
+		network_state_text(&network_view.state, text, size);
+	}
 }
 
 /* Turns the Wi-Fi on or off from the status panel, as the menu's switch does. */
@@ -1193,7 +1209,7 @@ network_layout_rows(
 			/* The key field under the network it is asked for. */
 			if (differs != 0)
 				continue;
-			network_add_key_rows();
+			network_add_key_rows(server);
 			key_shown = 1;
 		}
 
@@ -1208,7 +1224,7 @@ network_layout_rows(
 	/* A network the list does not show (no longer scanned, or the Wi-Fi off) keeps its field under the list. */
 	if (network_view.key_open && !key_shown) {
 		network_add_row(NETWORK_ROW_SEPARATOR, "", NETWORK_SEPARATOR, 0);
-		network_add_key_rows();
+		network_add_key_rows(server);
 	}
 
 	/* The wired connection's line, after a separator. */
@@ -1223,8 +1239,8 @@ network_layout_rows(
 	network_add_row(NETWORK_ROW_WIRED, text, NETWORK_ROW_HEIGHT, 0);
 
 	/* The last failure (under the key field instead while it is open). */
-	if (network_view.failure[0] != '\0' && !network_view.key_open)
-		network_add_row(NETWORK_ROW_NOTE, network_view.failure, NETWORK_NOTE_HEIGHT, 0);
+	if (!network_view.key_open)
+		network_add_failure(server);
 
 	/* The rows' places from the top, and the menu's height. */
 	y = NETWORK_MENU_PADDING;
@@ -1267,7 +1283,7 @@ network_add_row(
 /* Adds the key field's rows: the field and how to finish (the network is the row above it, or named when it is not). */
 static void
 network_add_key_rows(
-	void)
+	struct kwl_server *server)
 {
 	char text[160];
 
@@ -1280,8 +1296,30 @@ network_add_key_rows(
 	network_add_row(NETWORK_ROW_NOTE, kl_tr("Enter: join   Esc: cancel"), NETWORK_NOTE_HEIGHT, 0);
 
 	/* A key refused before it was sent (too short, not saved) is said under the field it is typed in. */
-	if (network_view.failure[0] != '\0')
-		network_add_row(NETWORK_ROW_NOTE, network_view.failure, NETWORK_NOTE_HEIGHT, 0);
+	network_add_failure(server);
+}
+
+/* Adds a failure as notes: as many lines as it takes, the last cut where it is drawn. */
+static void
+network_add_failure(
+	struct kwl_server *server)
+{
+	char line[sizeof(network_view.failure)];
+	size_t start[NETWORK_FAILURE_LINES];
+	size_t length[NETWORK_FAILURE_LINES];
+	unsigned lines;
+	unsigned index;
+
+	/* Nothing failed. */
+	if (network_view.failure[0] == '\0')
+		return;
+
+	/* A note for each line. */
+	lines = kwl_text_wrap(server, SIZE_BAR, network_view.failure, NETWORK_MENU_WIDTH - 28, NETWORK_FAILURE_LINES, start, length);
+	for (index = 0; index < lines; index++) {
+		(void)snprintf(line, sizeof(line), "%.*s", (int)length[index], network_view.failure + start[index]);
+		network_add_row(NETWORK_ROW_NOTE, line, NETWORK_NOTE_HEIGHT, 0U);
+	}
 }
 
 /* Writes the line under the switch: what the Wi-Fi is doing, or why there is none. */
@@ -1293,13 +1331,13 @@ network_state_text(
 {
 	/* The daemon not heard from yet just after the start: it is starting (BUG-176). */
 	if (!state->reachable && !network_view.heard && !network_view.grace_over) {
-		(void)snprintf(text, size, "%s", kl_tr("Starting the network service..."));
+		(void)snprintf(text, size, "%s", kl_tr("Starting the service..."));
 		return;
 	}
 
 	/* The daemon cannot be reached. */
 	if (!state->reachable) {
-		(void)snprintf(text, size, "%s", kl_tr("Network service not available"));
+		(void)snprintf(text, size, "%s", kl_tr("Service not available"));
 		return;
 	}
 
@@ -1312,7 +1350,7 @@ network_state_text(
 		(void)snprintf(text, size, "%s", kl_tr("Wi-Fi is off"));
 		break;
 	case KL_BACKEND_WIFI_SEARCHING:
-		(void)snprintf(text, size, "%s", kl_tr("Searching for a known network"));
+		(void)snprintf(text, size, "%s", kl_tr("Looking for a network..."));
 		break;
 	case KL_BACKEND_WIFI_CONNECTING:
 		(void)kl_tr_format(text, size, kl_tr("Connecting to {1}..."), state->ssid, (const char *)NULL);
@@ -2609,16 +2647,16 @@ network_info_draw(
 	glass_draw_solid(server, command, (float)(left - 2), (float)(network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE - 1),
 			 (float)(NETWORK_MENU_WIDTH - 24), 1.0f, 0.0f, line);
 
-	/* Each row: the label soft at the left, the value dark at the right (cut at the label's column when too long). */
+	/* Each row: the label soft at the left, the value dark at the right; a long value leaves the label its column. */
 	baseline = network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE + NETWORK_INFO_ROW / 2 + 5;
 	for (index = 1; index < network_view.info_count; index++) {
 		row = &network_view.info_rows[index];
-		glass_draw_text(server, command, SIZE_BAR, left, baseline, kl_tr(row->label), 104, soft);
 		value = kl_tr(row->value);
 		width = glass_text_width(server, SIZE_BAR, value);
 		value_x = right - width;
-		if (value_x < left + 108)
-			value_x = left + 108;
+		if (value_x < left + NETWORK_INFO_LABEL)
+			value_x = left + NETWORK_INFO_LABEL;
+		glass_draw_text(server, command, SIZE_BAR, left, baseline, kl_tr(row->label), value_x - left - 4, soft);
 		glass_draw_text(server, command, SIZE_BAR, value_x, baseline, value, right - value_x, dark);
 		baseline += NETWORK_INFO_ROW;
 	}

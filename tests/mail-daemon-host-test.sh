@@ -123,10 +123,15 @@ build_one secret "$KEILAND/online-account/secret.c"
 build_one protocol "$ROOT/userland/desktop/accountd/protocol.c"
 build_one sha2 "$ROOT/src/libc/openbsd-sha2.c"
 for unit in mailbox waiting send change graph graph-read graph-fetch graph-write graph-send graph-attach graph-json \
-	gmail gmail-fetch gmail-json gmail-known gmail-read main; do
+	gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write main; do
 	build_one "$unit" "$MAIL/$unit.c"
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
+for unit in draft local; do
+	build_one "$unit" "$MAIL/$unit.c"
+done
+build_one mail-keep "$MAIL/keep.c"
+build_one compose "$ROOT/userland/desktop/mailer/compose.c"
 build_one stubs "$OUT/daemon-stubs.c"
 build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=2000 \
 	-DMAIL_FETCH_BODY_CAP=1048576ULL -DMAIL_FETCH_BODY_LOW=921600ULL
@@ -147,8 +152,8 @@ build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
 	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting send change graph graph-read \
-	graph-fetch graph-write graph-send graph-attach graph-json gmail gmail-fetch gmail-json gmail-known gmail-read \
-	mime jis code parts main services stubs fetch; do
+	graph-fetch graph-write graph-send graph-attach graph-json gmail gmail-fetch gmail-json gmail-known gmail-read gmail-send gmail-write \
+	mime jis code parts main services stubs fetch draft local mail-keep compose; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086

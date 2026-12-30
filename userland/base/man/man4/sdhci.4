@@ -101,8 +101,8 @@ out, as above.
 Once nothing holds the disk any more, such as after its mounts are released,
 the disk is destroyed.
 Then the slot is tried every five seconds, and a card found there is published
-as a new disk, whose partition table is read; it is never joined to the old
-disk.
+as a new disk, whose partition table is read, with up to three tries when the
+card gives an error; it is never joined to the old disk.
 A slot that had no card at the boot is not watched, so a card put into it
 afterwards is not used until the next boot.
 .SS Raspberry Pi 4 and Raspberry Pi 5

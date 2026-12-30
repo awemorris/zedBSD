@@ -40,6 +40,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wctype.h>
 
 /* What running the script asks of the cycle. */
 #define ACTION_NEXT		0	/* go on with the next command */
@@ -151,13 +152,12 @@ static int regex_match(struct state *state, regex_t *regex, const char *text, si
 static void substitute(struct state *state, struct sed_command *command);
 static void add_replacement(struct buffer *out, const char *replacement, const char *text, const regmatch_t *matches);
 static void add_converted(struct buffer *out, const char *text, size_t length, struct case_state *conversion);
-static int to_upper(int value);
-static int to_lower(int value);
 static void run_program(struct state *state, const char *program, struct buffer *output);
 static void run_evaluate(struct state *state, const char *program);
 static void read_reader(struct state *state, struct sed_reader *reader);
 static void print_file_name(struct state *state);
-static void translate(struct state *state, const unsigned char *map);
+static void translate(struct state *state, const struct sed_command *command);
+static void translate_characters(struct state *state, const struct sed_command *command);
 static void list(struct state *state, const struct sed_command *command);
 static void list_add(struct buffer *out, const char *text, size_t length, size_t *width, size_t limit);
 static void print_first_line(struct state *state);
@@ -446,7 +446,7 @@ run_command(
 			    state->space.length, state->space_newline);
 		break;
 	case 'y':
-		translate(state, command->map);
+		translate(state, command);
 		break;
 	default:
 		break;
@@ -886,6 +886,7 @@ add_replacement(
 	struct case_state conversion;
 	const char *cursor;
 	const regmatch_t *group;
+	size_t length;
 
 	/* No conversion at the start. */
 	conversion.mode = CASE_NONE;
@@ -903,7 +904,10 @@ add_replacement(
 
 		/* An ordinary character. */
 		if (*cursor != '\\' || cursor[1] == '\0') {
-			add_converted(out, cursor, 1, &conversion);
+			length = strnlen(cursor, MB_LEN_MAX);
+			length = multibyte_next(cursor, length, 0, NULL);
+			add_converted(out, cursor, length, &conversion);
+			cursor += length - 1U;
 			continue;
 		}
 
@@ -946,11 +950,14 @@ add_replacement(
 		}
 
 		/* Any other escaped character is itself. */
-		add_converted(out, cursor, 1, &conversion);
+		length = strnlen(cursor, MB_LEN_MAX);
+		length = multibyte_next(cursor, length, 0, NULL);
+		add_converted(out, cursor, length, &conversion);
+		cursor += length - 1U;
 	}
 }
 
-/* Adds bytes of a replacement, in the case the conversion asks for. */
+/* Adds characters of a replacement, in the case the conversion asks for. */
 static void
 add_converted(
 	struct buffer *out,
@@ -958,50 +965,52 @@ add_converted(
 	size_t length,
 	struct case_state *conversion)
 {
-	size_t index;
-	int value;
+	char bytes[MB_LEN_MAX];
+	mbstate_t encoding;
+	wchar_t character;
+	wchar_t changed;
+	size_t position;
+	size_t next;
+	size_t count;
 
-	/* Each byte. */
-	for (index = 0; index < length; index++) {
+	/* Nothing to convert: the bytes as they are. */
+	if (conversion->mode == CASE_NONE && conversion->next == CASE_NONE) {
+		buffer_append(out, text, length);
+		return;
+	}
+
+	/* Each character. */
+	for (position = 0; position < length; position = next) {
+		next = multibyte_next(text, length, position, &character);
+		changed = character;
+
 		/* The mode of \U or \L. */
-		value = (unsigned char)text[index];
 		if (conversion->mode == CASE_UPPER)
-			value = to_upper(value);
+			changed = (wchar_t)towupper((wint_t)changed);
 		if (conversion->mode == CASE_LOWER)
-			value = to_lower(value);
+			changed = (wchar_t)towlower((wint_t)changed);
 
-		/* \u or \l, for this byte only. */
+		/* \u or \l, for this character only. */
 		if (conversion->next == CASE_UPPER)
-			value = to_upper(value);
+			changed = (wchar_t)towupper((wint_t)changed);
 		if (conversion->next == CASE_LOWER)
-			value = to_lower(value);
+			changed = (wchar_t)towlower((wint_t)changed);
 		conversion->next = CASE_NONE;
 
-		/* The byte. */
-		buffer_add(out, (char)value);
+		/* A character with no other case keeps its bytes, as a byte that is no character does. */
+		if (changed == character) {
+			buffer_append(out, text + position, next - position);
+			continue;
+		}
+
+		/* The character in its new case. */
+		memset(&encoding, 0, sizeof(encoding));
+		count = wcrtomb(bytes, changed, &encoding);
+		if (count == (size_t)-1)
+			buffer_append(out, text + position, next - position);
+		else
+			buffer_append(out, bytes, count);
 	}
-}
-
-/* Returns an ASCII letter in upper case. */
-static int
-to_upper(
-	int value)
-{
-	/* a to z. */
-	if (value >= 'a' && value <= 'z')
-		return value - 'a' + 'A';
-	return value;
-}
-
-/* Returns an ASCII letter in lower case. */
-static int
-to_lower(
-	int value)
-{
-	/* A to Z. */
-	if (value >= 'A' && value <= 'Z')
-		return value - 'A' + 'a';
-	return value;
 }
 
 /*
@@ -1131,19 +1140,87 @@ print_file_name(
 	output_line(&state->out, name, strlen(name), 1);
 }
 
-/* y: maps each byte of the pattern space. */
+/* y: maps each character of the pattern space. */
 static void
 translate(
 	struct state *state,
-	const unsigned char *map)
+	const struct sed_command *command)
 {
+	const unsigned char *map;
 	size_t index;
+
+	/* Characters of several bytes have no map of bytes. */
+	map = command->map;
+	if (map == NULL) {
+		translate_characters(state, command);
+		return;
+	}
 
 	/* Each byte. */
 	for (index = 0; index < state->space.length; index++) {
 		state->space.data[index] =
 		    (char)map[(unsigned char)state->space.data[index]];
 	}
+}
+
+/* y with a character of several bytes: puts each character's pair in its place. */
+static void
+translate_characters(
+	struct state *state,
+	const struct sed_command *command)
+{
+	struct buffer out;
+	const char *source;
+	const char *target;
+	size_t source_length;
+	size_t target_length;
+	size_t source_next;
+	size_t source_at;
+	size_t target_next;
+	size_t target_at;
+	size_t position;
+	size_t next;
+	size_t length;
+	int compare;
+
+	/* The strings, whose characters pair up. */
+	source = command->map_source;
+	target = command->map_target;
+	source_length = command->map_source_length;
+	target_length = command->map_target_length;
+	memset(&out, 0, sizeof(out));
+
+	/* Each character of the pattern space. */
+	for (position = 0; position < state->space.length; position = next) {
+		next = multibyte_next(state->space.data, state->space.length, position, NULL);
+		length = next - position;
+
+		/* Its place among the source's characters. */
+		target_at = 0;
+		target_next = 0;
+		for (source_at = 0; source_at < source_length; source_at = source_next) {
+			source_next = multibyte_next(source, source_length, source_at, NULL);
+			target_next = multibyte_next(target, target_length, target_at, NULL);
+			if (source_next - source_at == length) {
+				compare = memcmp(source + source_at, state->space.data + position, length);
+				if (compare == 0)
+					break;
+			}
+
+			target_at = target_next;
+		}
+
+		/* Its pair, or the character itself. */
+		if (source_at < source_length)
+			buffer_append(&out, target + target_at, target_next - target_at);
+		else
+			buffer_append(&out, state->space.data + position, length);
+	}
+
+	/* The new text is the pattern space. */
+	state->space.length = 0;
+	buffer_append(&state->space, out.data, out.length);
+	free(out.data);
 }
 
 /*

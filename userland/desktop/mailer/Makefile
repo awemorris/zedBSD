@@ -13,6 +13,9 @@ include $(REPO_ROOT)/userland/desktop/mailsync/sources.mk
 MAILER_SOURCES := \
 	userland/desktop/mailer/main.c \
 	userland/desktop/mailer/view.c \
+	userland/desktop/mailer/services.c \
+	userland/desktop/mailer/offers.c \
+	userland/desktop/mailer/writing.c \
 	userland/desktop/mailer/store.c \
 	userland/desktop/mailer/shown.c \
 	userland/desktop/mailer/account-read.c \
