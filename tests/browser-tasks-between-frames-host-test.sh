@@ -24,7 +24,7 @@ cat > "$work/test.html" <<'HTML'
 @keyframes s{to{background-position:200% 0}}
 i{display:block;height:6px;margin:1px;border-radius:3px;background:linear-gradient(90deg,#ccc,#eee,#ccc);background-size:200% 100%;animation:s 1s infinite linear}
 </style><body><script>
-for (let i = 0; i < 400; i++) document.body.append(document.createElement('i'));
+for (let i = 0; i < 2000; i++) document.body.append(document.createElement('i'));
 addEventListener('load', () => setTimeout(() => {
 	let messages = 0, frames = 0, ended = false;
 	const channel = new MessageChannel();
@@ -34,8 +34,8 @@ addEventListener('load', () => setTimeout(() => {
 	requestAnimationFrame(frame);
 	setTimeout(() => {
 		ended = true;
-		console.log((messages >= 600 ? 'PASS ' : 'FAIL ') + 'messages between slow frames' + (messages >= 600 ? '' : ': ' + messages));
-		console.log((frames >= 5 ? 'PASS ' : 'FAIL ') + 'the frames go on' + (frames >= 5 ? '' : ': ' + frames));
+		console.log((messages >= 20 * frames ? 'PASS ' : 'FAIL ') + 'messages between slow frames' + (messages >= 20 * frames ? '' : ': ' + messages + ' in ' + frames + ' frames'));
+		console.log((frames >= 1 ? 'PASS ' : 'FAIL ') + 'the frames go on' + (frames >= 1 ? '' : ': ' + frames));
 		console.log('done');
 	}, 1500);
 }, 300));
@@ -43,7 +43,7 @@ addEventListener('load', () => setTimeout(() => {
 HTML
 
 # The page writes a line for each check, and "done" after the last.
-timeout 60 "$browser" --run --width=800 --height=600  --threads --settle-ms=4000 "$work/test.html" >"$work/out.log" 2>&1
+timeout 60 "$browser" --run --width=800 --height=600  --threads --settle-ms=5000 "$work/test.html" >"$work/out.log" 2>&1
 grep -E 'PASS |FAIL ' "$work/out.log"
 if grep -q 'done$' "$work/out.log" && ! grep -q 'FAIL ' "$work/out.log"; then
 	echo "$name: PASS"

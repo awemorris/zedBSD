@@ -79,11 +79,12 @@
 #define FRONT_TICKS_MAX		60U
 
 /*
- * How long the page's tasks have the script thread to themselves in a round, before the frame that is owed or due: as
- * long as the last round took without them (which laid the page out and drew it), within these bounds, in microseconds.
+ * How long the page's tasks have the script thread to themselves in a round, before the frame that is owed or due: half
+ * as long as the last round took without them (which laid the page out and drew it), within these bounds, in
+ * microseconds.
  */
 #define FRONT_TURN_MIN_US	4000
-#define FRONT_TURN_MAX_US	50000
+#define FRONT_TURN_MAX_US	25000
 
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
@@ -2314,8 +2315,9 @@ view_front_yield_wanted(
  * Tells, on the script thread, whether the page's tasks that are due go on
  * running in the round (1), elapsed microseconds after their turn began:
  * without it a page whose frames each take longer than a present's time
- * would run one task between two of them.  An entry in the mailbox and an
- * iframe's thread that is waited for end the turn.
+ * would run one task between two of them.  An iframe's thread that is waited
+ * for ends the turn, and so does an entry in the mailbox once the turn had
+ * its least time.
  */
 int
 view_front_turn_left(
@@ -2324,7 +2326,8 @@ view_front_turn_left(
 {
 	struct view_front *front;
 	int64_t limit;
-	int waits;
+	int ending;
+	int asked;
 
 	/* A view of the caller's thread runs a round for each call. */
 	front = view_front_of(view);
@@ -2332,17 +2335,16 @@ view_front_turn_left(
 		return 0;
 	front->turn_us = elapsed;
 
-	/* What waits for the thread comes first. */
+	/* What waits for the thread. */
 	wb_mutex_lock(&front->lock);
-	waits = front->items.count != 0 || front->ending;
+	asked = front->items.count != 0;
+	ending = front->ending;
 	wb_mutex_unlock(&front->lock);
-	if (!waits)
-		waits = view_frames_top_waiting(front->frames);
-	if (waits)
+	if (ending || view_frames_top_waiting(front->frames))
 		return 0;
 
-	/* As long as the last round's own work, within the bounds. */
-	limit = front->round_us;
+	/* Half as long as the last round's own work, within the bounds; the least when something was asked for. */
+	limit = asked ? 0 : front->round_us / 2;
 	if (limit < FRONT_TURN_MIN_US)
 		limit = FRONT_TURN_MIN_US;
 	if (limit > FRONT_TURN_MAX_US)

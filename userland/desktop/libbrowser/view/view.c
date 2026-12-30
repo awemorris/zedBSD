@@ -2591,13 +2591,18 @@ view_process_round(
 	/* The rooms kept for the next scenes go when none was made for a while. */
 	paint_scene_spare_sweep(view->scene);
 
-	/* The timers due by now, in the page's own time (each callback a unit of its own), and those they make due, for the turn the tasks have. */
+	/* The timers due by now, in the page's own time (each callback a unit of its own). */
+	phase = view_front_unit_begin(view, 1);
+	error = page_set_time(view->page, view_since(view->page_epoch));
+	view_front_unit_end(phase);
+
+	/* A rendering update among them may have taken long: the tasks they and it made due have a turn of their own. */
 	started = wb_stats_now_us();
-	do {
+	while (error == 0 && view_tasks_due(view) && view_front_turn_left(view, wb_stats_now_us() - started)) {
 		phase = view_front_unit_begin(view, 1);
 		error = page_set_time(view->page, view_since(view->page_epoch));
 		view_front_unit_end(phase);
-	} while (error == 0 && view_tasks_due(view) && view_front_turn_left(view, wb_stats_now_us() - started));
+	}
 
 	/* A script whose task was asked to end is no error of the page (the console said so). */
 	if (error == VM_TERMINATED)
