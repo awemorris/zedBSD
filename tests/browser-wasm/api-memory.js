@@ -300,6 +300,9 @@ is(17, 'fixed', held.resizable, false);
 is(17, 'not frozen', Object.isFrozen(held), false);
 held.own = 1;
 is(17, 'a property', whole.buffer.own, 1);
+var none = make({ initial: 0, maximum: 0 });
+is(17, 'no page at all', none.buffer.byteLength, 0);
+is(17, 'the same empty one', none.buffer, none.buffer);
 
 // 18: a script cannot take it away.
 var cannot = 'ArrayBuffer is not detachable and could not be cloned.';
