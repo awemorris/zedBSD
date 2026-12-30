@@ -116,6 +116,7 @@ static void test_image_refusals(uint32_t sector_bytes);
 static void test_slots(uint32_t sector_bytes);
 static void test_example(uint32_t sector_bytes);
 static void test_check_refusals(uint32_t sector_bytes);
+static void test_protective_maximum(uint32_t sector_bytes);
 
 int
 main(
@@ -151,6 +152,8 @@ main(
 	test_example(4096U);
 	test_check_refusals(512U);
 	test_check_refusals(4096U);
+	test_protective_maximum(512U);
+	test_protective_maximum(4096U);
 
 	/* Reports the run's result. */
 	printf("installer-layout-host-test: %s (%d failures)\n", test_failures == 0 ? "PASS" : "FAIL", test_failures);
@@ -1289,5 +1292,69 @@ test_check_refusals(
 	error = dp_delete(&table, 5U);
 	test_check(error == 0 && layout_free_check(&table, &layout) == EIO, "a kept entry gone fails");
 	dp_free(&table);
+	test_disk_close(&disk);
+}
+
+/*
+ * A protective record of the largest size, which some tools write whatever
+ * the disk's size is, is edited like any other table, and the edit leaves
+ * every byte of the record's sector as it was.  Another wrong size is still
+ * not edited.
+ */
+static void
+test_protective_maximum(
+	uint32_t sector_bytes)
+{
+	static uint8_t before[4096];
+	static uint8_t after[4096];
+	static const uint8_t maximum[4] = { 0xffU, 0xffU, 0xffU, 0xffU };
+	static const uint8_t wrong[4] = { 0x00U, 0x10U, 0x00U, 0x00U };
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	struct dp_table table;
+	int same;
+	int started;
+	int error;
+
+	/* A Windows disk whose protective record has the largest size. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	error = test_write_at(&disk.fd, 446U + 12U, maximum, sizeof(maximum));
+	test_check(error == 0, "the size is made the largest");
+	error = test_read_at(&disk.fd, 0U, before, disk.sector_bytes);
+	test_check(error == 0, "the record's sector reads");
+
+	/* The table is loaded without a restriction, and the layout is written. */
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	error = test_load(&disk, &table);
+	test_check(error == 0 && table.restrictions == 0U, "the largest size is no restriction");
+	if (error != 0) {
+		test_disk_close(&disk);
+		return;
+	}
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	if (error == 0)
+		error = dp_write(&table, &started);
+	test_check(error == 0, "the table with it is written");
+	dp_free(&table);
+
+	/* The record's sector as it was. */
+	error = test_read_at(&disk.fd, 0U, after, disk.sector_bytes);
+	test_check(error == 0, "the record's sector reads again");
+	same = memcmp(before, after, disk.sector_bytes);
+	test_check(same == 0, "the protective record keeps every byte");
+
+	/* A size that is neither the disk's nor the largest. */
+	error = test_write_at(&disk.fd, 446U + 12U, wrong, sizeof(wrong));
+	test_check(error == 0, "the size is made wrong");
+	error = test_load(&disk, &table);
+	test_check(error == 0 && table.restrictions == DP_UNSUPPORTED, "another size is not edited");
+	if (error == 0)
+		dp_free(&table);
 	test_disk_close(&disk);
 }
