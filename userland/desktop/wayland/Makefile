@@ -50,6 +50,8 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/edge.c \
 	userland/desktop/wayland/arrange.c \
 	userland/desktop/wayland/arrange-shell.c \
+	userland/desktop/wayland/half.c \
+	userland/desktop/wayland/half-shell.c \
 	userland/desktop/wayland/power-layout.c \
 	userland/desktop/wayland/lock-clock.c \
 	userland/desktop/wayland/dnd-state.c \
