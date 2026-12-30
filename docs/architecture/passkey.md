@@ -64,6 +64,11 @@ First decide what the program wants to prove, and to whom.
 | Work on a key itself (information, its PIN, stored credentials) | `fidoctl`; from the desktop, the `kl_system_account_key_*` calls | |
 | Be a new base program that speaks CTAP to a key for some other purpose | The source files of [`libpasskey`](#libpasskey) | Its own CTAP code |
 
+A change of the PIN is to move to `kl_system_account_change`, which takes no
+secret from the application: the compositor asks for them in a card of its own
+([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet),
+not implemented yet).
+
 The console login, `su`, `sudo` and SSH are checks of the first row too.
 `sudo` asks `passkey` for a security key of the account when it is given
 `--passkey` ([Security](security.md#sudo)). Otherwise, and the other programs
