@@ -2,7 +2,9 @@
 # Checks that import() gives its promise at once, fetches the module and what
 # it imports side by side, and runs it later as a task of its own: the rest of
 # the calling script, its microtasks, the next script, DOMContentLoaded and
-# load go first.  Workers keep running it at the call.
+# load go first.  Workers run it at the call; a call made while a module of the
+# worker is being evaluated runs as a task of its own, so the caller's rest and
+# its microtasks go first there too.
 # One line per case; last line: browser-import-async-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-import-async-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -220,9 +222,9 @@ report('T11', failures)
 
 failures = []
 worker_env = dict(os.environ, BROWSER_WORKER='1')
-for path in ('/worker', '/worker#module'):
+for path, want in (('/worker', ['before', 'eval', 'after', 'then 9', 'micro']),
+                   ('/worker#module', ['before', 'after', 'micro', 'eval', 'then 9'])):
     rc, lines, out = run(path, ['--async', '--threads'], worker_env)
-    want = ['before', 'eval', 'after', 'then 9', 'micro']
     if rc != 0 or names(lines) != want:
         failures.append('%s: rc %d got %s want %s' % (path, rc, names(lines), want))
 report('T12', failures)

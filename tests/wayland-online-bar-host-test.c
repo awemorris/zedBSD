@@ -137,6 +137,9 @@ int kwl_spawn(struct kwl_server *server, const char *command, kwl_spawn_fn *then
 
 const char *kl_tr(const char *msgid) { return msgid; }
 
+/* English's rule, as the library has it with no catalog. */
+const char *kl_trn(const char *singular, const char *plural, unsigned long count) { return count == 1UL ? singular : plural; }
+
 size_t kl_tr_format(char *out, size_t size, const char *pattern, ...)
 {
 	va_list ap;

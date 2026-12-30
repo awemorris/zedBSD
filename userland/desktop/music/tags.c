@@ -8,8 +8,9 @@
 /*
  * The tags of a song's file.  Its first bytes tell its kind: a WAVE file
  * has no tags read here, only its length and its sound, as mediafile reads
- * them; anything else is taken for an MP4 (m4a), whose movie box says what
- * the song is.
+ * them; an MP3 (an ID3v2 tag, or the sync of a frame) has its length and
+ * sound read that way and its tags by tags-id3.c; anything else is taken
+ * for an MP4 (m4a), whose movie box says what the song is.
  *
  * The MP4's top-level boxes are walked with pread to find the movie
  * box (moov), which is read whole; in it, the movie header (mvhd)
@@ -70,6 +71,8 @@ struct tags_box {
 };
 
 static int tags_is_wave(const unsigned char *head);
+static int tags_is_mp3(const unsigned char *head);
+static int tags_read_mp3(const char *path, int fd, struct mu_tags *tags);
 static int tags_read_mp4(int fd, struct mu_tags *tags);
 static int tags_read_moov(int fd, unsigned char **moov, size_t *size);
 static int tags_next(const unsigned char *data, size_t size, size_t *offset, struct tags_box *box);
@@ -84,8 +87,9 @@ static uint64_t tags_be64(const unsigned char *bytes);
 /*
  * Reads the tags of a file.  Returns 0 (tags holds what the file says;
  * what it does not say is empty, 0 or NULL), or an errno value: the file's
- * own, EINVAL for one that is neither a WAVE file mediafile reads nor an
- * MP4 with a movie box, EFBIG for a movie box larger than read, ENOMEM.
+ * own, EINVAL for one that is neither a WAVE or MP3 file mediafile reads
+ * nor an MP4 with a movie box, EFBIG for a movie box larger than read,
+ * ENOMEM.
  */
 int
 mu_tags_read(
@@ -95,26 +99,33 @@ mu_tags_read(
 	unsigned char head[TAGS_HEAD_SIZE];
 	ssize_t got;
 	int wave;
+	int mp3;
 	int error;
 	int fd;
 
 	/* Nothing known yet. */
 	memset(tags, 0, sizeof(*tags));
 
-	/* The first bytes tell the kind: a WAVE file has no tags read here, anything else is taken for an MP4. */
+	/* The first bytes tell the kind: WAVE (no tags), MP3, or else MP4. */
 	fd = open(path, O_RDONLY | O_CLOEXEC);
 	if (fd < 0)
 		return errno;
 	got = pread(fd, head, sizeof(head), 0);
 	wave = 0;
-	if (got == (ssize_t)sizeof(head))
+	mp3 = 0;
+	if (got == (ssize_t)sizeof(head)) {
 		wave = tags_is_wave(head);
+		mp3 = tags_is_mp3(head);
+	}
 	if (wave) {
 		(void)close(fd);
 		error = mu_tags_sound(path, tags);
 		return error;
 	}
-	error = tags_read_mp4(fd, tags);
+	if (mp3)
+		error = tags_read_mp3(path, fd, tags);
+	else
+		error = tags_read_mp4(fd, tags);
 	(void)close(fd);
 	if (error != 0)
 		return error;
@@ -216,6 +227,45 @@ tags_is_wave(
 	riff = memcmp(head, "RIFF", 4);
 	wave = memcmp(head + 8, "WAVE", 4);
 	return riff == 0 && wave == 0;
+}
+
+/* Tells whether a file's first bytes are an MP3's: an ID3v2 tag, or a frame's eleven sync bits. */
+static int
+tags_is_mp3(
+	const unsigned char *head)
+{
+	int tag;
+
+	/* The tag's name, or the sync. */
+	tag = memcmp(head, "ID3", 3);
+	if (tag == 0)
+		return 1;
+	return head[0] == 0xffU && (head[1] & 0xe0U) == 0xe0U;
+}
+
+/*
+ * Reads an MP3 file: its length and sound as the player reads it, then its
+ * tags.  A file the player cannot read is no song.  Returns 0 or an errno
+ * value.
+ */
+static int
+tags_read_mp3(
+	const char *path,
+	int fd,
+	struct mu_tags *tags)
+{
+	struct stat status;
+	int error;
+
+	/* The sound, then the file's size for the tags at its end. */
+	error = mu_tags_sound(path, tags);
+	if (error != 0)
+		return error;
+	error = fstat(fd, &status);
+	if (error != 0)
+		return errno;
+	error = mu_tags_id3(fd, (uint64_t)status.st_size, tags);
+	return error;
 }
 
 /* Reads the movie box of an MP4 and its tags into tags; 0 or an errno value. */

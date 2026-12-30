@@ -103,6 +103,7 @@ static int dir_holds(const char *path, const char *text);
 static void make_account(struct stage *stage);
 static void *save_later(void *argument);
 static void test_kinds(void);
+static void test_waiting(void);
 static void test_strays(void);
 static void test_newest(void);
 static void test_opening(void);
@@ -167,6 +168,8 @@ main(
 	only = getenv("CLOUD_RUN_ONLY");
 	if (wanted(only, "kinds"))
 		test_kinds();
+	if (wanted(only, "waiting"))
+		test_waiting();
 	if (wanted(only, "strays"))
 		test_strays();
 	if (wanted(only, "newest"))
@@ -762,12 +765,7 @@ test_kinds(void)
 	CHECK(entries(payload) == 0);
 	CHECK(command(&stage.child, NULL, 0U, "cat\t%s\tzq-w2.txt", stage.place.mount) == ENOENT);
 
-	/*
-	 * A download that failed has nothing of ours.  It is the last: its
-	 * failures make the account's thread, which answers MOVE_LOCAL, wait
-	 * for the service, so a key of its kind is refused before it.
-	 */
-	CHECK(move_row(&stage, "f:1") == EINVAL);
+	/* A download that failed has nothing of ours. */
 	(void)snprintf(path, sizeof(path), "%s/zq-b.txt", stage.place.mount);
 	(void)snprintf(documents, sizeof(documents), "{\"path\":\"%s\"}", path);
 	CHECK(control(stage.watch, OP_DOWNLOAD, documents, NULL) == 0);
@@ -777,7 +775,47 @@ test_kinds(void)
 	(void)snprintf(key, sizeof(key), "%s", text_of(row, "key"));
 	mj_free(answer);
 	CHECK(key[0] == 'f');
+	CHECK(move_row(&stage, key) == EINVAL);
 	CHECK(drop_row(&stage, key) == EINVAL);
+	finish(&stage);
+}
+
+/* A file is moved while the account's thread waits for a service that fails. */
+static void
+test_waiting(void)
+{
+	struct stage stage;
+	struct ol_status status;
+	int64_t started;
+	int syncing;
+	char path[600];
+	char key[64];
+
+	printf("== test_waiting\n");
+	begin(&stage);
+	plan(RULE_DENY("zq-w"));
+	write_file(&stage, "zq-w.txt", "kept here");
+	mj_free(wait_files(&stage, "failed", 1));
+	key_of(&stage, "failed", "zq-w.txt", key, sizeof(key));
+
+	/* The changes cannot be fetched: the round waits for the service between its tries. */
+	plan("{\"method\":\"GET\",\"path\":\"/delta\",\"count\":null,\"do\":{\"status\":500}}");
+	CHECK(control(stage.watch, OL_OP_SYNC, "{}", NULL) == 0);
+	sleep_ms(1000);
+	CHECK(control(stage.watch, OL_OP_SYNC, "{}", NULL) == 0);
+	sleep_ms(500);
+	memset(&status, 0, sizeof(status));
+	(void)ol_watch_get(stage.watch, 0U, &status);
+	syncing = status.count == 1U && strcmp(status.accounts[0].phase, "syncing") == 0;
+	CHECK(syncing);
+
+	/* The move does not wait with it. */
+	started = mono_ms();
+	CHECK(act(&stage, OP_MOVE, key, NULL, NULL) == 0);
+	CHECK(mono_ms() - started <= 5000);
+	moved_path(&stage, "zq-w.txt", path, sizeof(path));
+	CHECK(holds(path, "kept here"));
+	CHECK(gone_from(&stage, "failed", "zq-w.txt"));
 	finish(&stage);
 }
 

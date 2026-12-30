@@ -73,7 +73,7 @@ struct ol_daemon_kind {
 	int (*begin)(struct ol_worker *worker);				/* the thread's start: 0, or errno (phase broken) */
 	void (*round)(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
 	void (*end)(struct ol_worker *worker);
-	int (*command)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* on the account's thread */
+	int (*command)(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);	/* on a thread of the account's own for these, one at a time in their order; begin, round, hold and end may run meanwhile, so the kind keeps what it uses from going, but nothing runs after the last end */
 	int64_t front_ms, back_ms, battery_ms;
 	const char *background;			/* a settings key: 1 keeps the daemon although no account needs it; NULL: none */
 	const char *program;			/* started when a notification is pressed and notified is NULL */

@@ -7,7 +7,7 @@
 
 /*
  * Reads a media file's container without FFmpeg: MP4 and MOV (ISO BMFF, also
- * fragmented), Matroska and WebM, MPEG-TS, Ogg and AVI.  It finds the tracks
+ * fragmented), Matroska and WebM, MPEG-TS, Ogg, AVI, WAVE and MP3.  It finds the tracks
  * and hands out their packets, the compressed frames, with their times, in
  * the order the file stores them; it does not decode.  The player chooses a
  * decoder from a track's codec and private data (the H.264 avcC, the AAC

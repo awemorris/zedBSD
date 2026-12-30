@@ -516,8 +516,8 @@ which the blocked changes of the object wait again.
 The kind's operations of the control socket, from `256` (`control.c`).  They
 are answered on the daemon's main thread and never wait for the network: what
 takes long goes to one of the account's sending threads or to the transfers.
-Only MOVE_LOCAL, which copies files, is done by the account's own thread, so its
-answer waits while that thread waits for the service.
+Only MOVE_LOCAL, which copies files, is done by a thread the account has for its
+commands, one at a time.
 
 | Op | Request | Answer |
 | --- | --- | --- |
