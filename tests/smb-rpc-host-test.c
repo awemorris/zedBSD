@@ -69,6 +69,34 @@ struct share_spec {
 	size_t comment_count;
 };
 
+/* The statuses the checks against the server expect (MS-ERREF). */
+#define STATUS_PIPE_DISCONNECTED	0xc00000b0U
+
+/* The most shares a run keeps, and the room of a request and of a read. */
+#define LISTED_ROOM		16U
+#define REQUEST_ROOM		1024U
+
+/* How a run against the server asks: the server's options and the client's, and how much a transaction and a read take. */
+struct asking {
+	const char *const *server_options;
+	unsigned flags;
+	uint16_t dialect_max;
+	size_t answer_max;
+	size_t read_size;
+};
+
+/* What a run against the server gave: each step's answer and the first shares. */
+struct outcome {
+	int bind_add;
+	int bind_check;
+	int enum_add;
+	int share_end;
+	uint32_t status;
+	size_t count;
+	unsigned reads;
+	struct smb_rpc_share shares[LISTED_ROOM];
+};
+
 /* PDUs a test writes one after another, as a server would send them. */
 struct wire {
 	uint8_t bytes[WIRE_ROOM];
@@ -101,6 +129,15 @@ static void test_share_names(void);
 static void test_share_comments(void);
 static void test_share_answers(void);
 static void test_share_count(void);
+static int pipe_call(struct link *link, const struct smb_handle *handle, const uint8_t *request, size_t size, struct smb_rpc_answer *answer, const struct asking *asking, struct outcome *outcome);
+static void shares_ask(const struct asking *asking, struct outcome *outcome);
+static const struct smb_rpc_share *outcome_find(const struct outcome *outcome, const char *name);
+static void outcome_check(const struct outcome *outcome, const char *name, const char *comment, uint32_t type, int hidden);
+static void full_list_check(const struct outcome *outcome);
+static void test_server_list(void);
+static void test_server_fragments(void);
+static void test_server_count(void);
+static void test_server_faults(void);
 
 /*
  * Runs every group of checks and reports how they went.
@@ -144,6 +181,12 @@ main(
 	test_share_comments();
 	test_share_answers();
 	test_share_count();
+
+	/* The exchange against the server. */
+	test_server_list();
+	test_server_fragments();
+	test_server_count();
+	test_server_faults();
 
 	/* Tells how it went. */
 	printf("smb-rpc: %lu checks, %lu failures, %u servers\n", checks, failures, servers);
@@ -1152,4 +1195,370 @@ test_share_count(void)
 	check(error == EPROTO, "4097 shares");
 
 	smb_rpc_answer_close(answer);
+}
+
+/*
+ * Sends one request on the pipe and collects its answer, reading on while it
+ * is not whole.  Returns what smb_rpc_answer_add said, or -1 when a request
+ * of the pipe failed, with its status in the outcome.
+ */
+static int
+pipe_call(
+	struct link *link,
+	const struct smb_handle *handle,
+	const uint8_t *request,
+	size_t size,
+	struct smb_rpc_answer *answer,
+	const struct asking *asking,
+	struct outcome *outcome)
+{
+	struct smb_client_reply reply;
+	size_t wanted;
+	uint32_t id;
+	int error;
+
+	/* The request and the first of its answer. */
+	error = smb_client_transact(link->client, handle, request, size, asking->answer_max, &id);
+	check(error == 0, "transact");
+	if (error != 0)
+		return -1;
+	error = link_run(link, id, &reply);
+	check(error == 0 && reply.type == SMB_REPLY_TRANSACT && reply.error == 0, "transact answered");
+	if (error != 0 || reply.status != 0) {
+		outcome->status = reply.status;
+		return -1;
+	}
+	smb_rpc_answer_clear(answer);
+	error = smb_rpc_answer_add(answer, reply.data, reply.size);
+
+	/* What the pipe still holds, one read after another. */
+	while (error == EAGAIN) {
+		wanted = asking->read_size;
+		error = smb_client_read(link->client, handle, 0U, &wanted, &id);
+		check(error == 0, "read");
+		if (error != 0)
+			return -1;
+		error = link_run(link, id, &reply);
+		check(error == 0 && reply.type == SMB_REPLY_READ && reply.error == 0, "read answered");
+		if (error != 0)
+			return -1;
+		if (reply.status != 0) {
+			outcome->status = reply.status;
+			return -1;
+		}
+		outcome->reads++;
+		error = smb_rpc_answer_add(answer, reply.data, reply.size);
+	}
+
+	/* What the answer is. */
+	return error;
+}
+
+/* Runs a server and a client through the whole list of shares. */
+static void
+shares_ask(
+	const struct asking *asking,
+	struct outcome *outcome)
+{
+	struct smb_client_options options;
+	struct server server;
+	struct link link;
+	struct smb_client_reply reply;
+	struct smb_rpc_answer *answer;
+	struct smb_rpc_share share;
+	struct smb_handle handle;
+	uint8_t request[REQUEST_ROOM];
+	size_t size;
+	size_t index;
+	uint32_t tree;
+	uint32_t id;
+	int error;
+
+	/* Nothing has happened yet. */
+	memset(outcome, 0, sizeof(*outcome));
+	outcome->bind_add = -1;
+	outcome->bind_check = -1;
+	outcome->enum_add = -1;
+
+	/* The session, the pipe share and the pipe. */
+	server_start(&server, asking->server_options);
+	options_default(&options);
+	options.host = "127.0.0.1";
+	options.flags = asking->flags;
+	if (asking->dialect_max != 0)
+		options.dialect_max = asking->dialect_max;
+	error = link_open(&link, &server, &options);
+	check(error == 0, "open");
+	error = link_run(&link, 0U, &reply);
+	check(error == 0 && reply.type == SMB_REPLY_READY, "ready");
+	error = tree_ask(&link, "IPC$", &reply);
+	check(error == 0 && reply.status == 0U && (reply.tree_flags & SMB_TREE_PIPE) != 0, "the pipe share");
+	tree = reply.tree;
+	error = smb_client_create(link.client, tree, "srvsvc", SMB_OPEN_READ | SMB_OPEN_WRITE, 0U, &id);
+	check(error == 0, "create");
+	error = link_run(&link, id, &reply);
+	check(error == 0 && reply.status == 0U && reply.has_handle, "srvsvc is open");
+	handle = reply.handle;
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "answer");
+
+	/* The bind. */
+	error = smb_rpc_bind(request, sizeof(request), &size);
+	check(error == 0, "bind written");
+	outcome->bind_add = pipe_call(&link, &handle, request, size, answer, asking, outcome);
+	if (outcome->bind_add == 0)
+		outcome->bind_check = smb_rpc_bind_check(answer);
+
+	/* The list, when the bind was accepted. */
+	if (outcome->bind_check == 0) {
+		error = smb_rpc_share_enum("127.0.0.1", request, sizeof(request), &size);
+		check(error == 0, "enum written");
+		outcome->enum_add = pipe_call(&link, &handle, request, size, answer, asking, outcome);
+	}
+
+	/* The shares, one after another, until one is refused. */
+	if (outcome->enum_add == 0) {
+		for (index = 0;; index++) {
+			error = smb_rpc_share(answer, index, &share);
+			if (error != 0)
+				break;
+			if (index < LISTED_ROOM)
+				outcome->shares[index] = share;
+			outcome->count++;
+		}
+		outcome->share_end = error;
+	}
+
+	/* The pipe and the share are given back, and no handle stays open. */
+	smb_rpc_answer_close(answer);
+	error = smb_client_close_handle(link.client, &handle, &id);
+	check(error == 0, "close");
+	error = link_run(&link, id, &reply);
+	check(error == 0 && reply.status == 0U, "closed");
+	error = tree_end_ask(&link, tree, &reply);
+	check(error == 0 && reply.status == 0U, "left");
+	link_close(&link);
+	server_stop(&server);
+	check(log_has(&server, "\nleft 1 0\n"), "no handle left open");
+}
+
+/* The share of the outcome with that name, or NULL. */
+static const struct smb_rpc_share *
+outcome_find(
+	const struct outcome *outcome,
+	const char *name)
+{
+	size_t index;
+
+	/* Looks through the kept ones. */
+	for (index = 0; index < outcome->count && index < LISTED_ROOM; index++) {
+		if (strcmp(outcome->shares[index].name, name) == 0)
+			return &outcome->shares[index];
+	}
+
+	/* Not there. */
+	return NULL;
+}
+
+/* Checks one share of a run by its name. */
+static void
+outcome_check(
+	const struct outcome *outcome,
+	const char *name,
+	const char *comment,
+	uint32_t type,
+	int hidden)
+{
+	const struct smb_rpc_share *share;
+
+	/* It is listed with these facts. */
+	share = outcome_find(outcome, name);
+	check(share != NULL, name);
+	if (share == NULL)
+		return;
+	check(strcmp(share->comment, comment) == 0, "comment");
+	check(share->type == type, "type");
+	check(share->hidden == hidden, "hidden");
+}
+
+/* The list the server gives with the extra shares of test_server_list. */
+static void
+full_list_check(
+	const struct outcome *outcome)
+{
+	static char cut[512];
+
+	/* Every step succeeded. */
+	check(outcome->bind_add == 0 && outcome->bind_check == 0, "bind");
+	check(outcome->enum_add == 0, "the list is whole");
+	check(outcome->share_end == ENOENT, "to the last");
+
+	/* The share of --share, the pipe share, and the others; the name a file cannot have is left out. */
+	check(outcome->count == 6U, "six shares");
+	outcome_check(outcome, "data", "", 0U, 0);
+	outcome_check(outcome, "IPC$", "IPC Service", 3U, 1);
+	outcome_check(outcome, "hidden$", "secret", 0U, 1);
+	outcome_check(outcome, "\xe5\x85\xb1\xe6\x9c\x89", "\xe8\xaa\xac\xe6\x98\x8e", 0U, 0);
+	outcome_check(outcome, "plain", "", 1U, 0);
+	memset(cut, 'y', 511U);
+	cut[511] = '\0';
+	outcome_check(outcome, "long", cut, 0U, 0);
+}
+
+/* The whole list, signed, encrypted and with 2.1. */
+static void
+test_server_list(void)
+{
+	static char long_info[620];
+	static struct outcome outcome;
+	const char *options[20];
+	struct asking asking;
+	size_t at;
+	size_t base;
+
+	(void)snprintf(context, sizeof(context), "server list");
+	(void)snprintf(long_info, sizeof(long_info), "long=0:%0600d", 0);
+	memset(long_info + 7, 'y', 600U);
+	at = 0;
+	options[at++] = "--share-info";
+	options[at++] = "hidden$=80000000:secret";
+	options[at++] = "--share-info";
+	options[at++] = "\xe5\x85\xb1\xe6\x9c\x89=0:\xe8\xaa\xac\xe6\x98\x8e";
+	options[at++] = "--share-info";
+	options[at++] = "plain=1";
+	options[at++] = "--share-info";
+	options[at++] = "a/b=0:x";
+	options[at++] = "--share-info";
+	options[at++] = long_info;
+	base = at;
+	options[at] = NULL;
+
+	/* Signed with 3.1.1. */
+	memset(&asking, 0, sizeof(asking));
+	asking.server_options = options;
+	asking.answer_max = 65536U;
+	asking.read_size = 65536U;
+	shares_ask(&asking, &outcome);
+	full_list_check(&outcome);
+
+	/* Encrypted. */
+	options[at++] = "--encrypt-session";
+	options[at] = NULL;
+	shares_ask(&asking, &outcome);
+	full_list_check(&outcome);
+
+	/* With 2.1. */
+	at = base;
+	options[at++] = "--dialect";
+	options[at++] = "210";
+	options[at] = NULL;
+	shares_ask(&asking, &outcome);
+	full_list_check(&outcome);
+}
+
+/* Answers in several fragments, and a fragment in several reads. */
+static void
+test_server_fragments(void)
+{
+	static const char *const sizes[] = { "1", "7", "100", "4256" };
+	static struct outcome outcome;
+	const char *options[8];
+	struct asking asking;
+	size_t index;
+
+	(void)snprintf(context, sizeof(context), "server fragments");
+	memset(&asking, 0, sizeof(asking));
+	asking.server_options = options;
+	asking.answer_max = 65536U;
+	asking.read_size = 65536U;
+	options[0] = "--share-info";
+	options[1] = "hidden$=80000000:secret";
+	options[2] = "--rpc-fragment";
+	options[4] = NULL;
+
+	/* The same list from fragments of every size. */
+	for (index = 0; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		options[3] = sizes[index];
+		shares_ask(&asking, &outcome);
+		check(outcome.enum_add == 0 && outcome.count == 3U && outcome.share_end == ENOENT, "three shares");
+		outcome_check(&outcome, "data", "", 0U, 0);
+		outcome_check(&outcome, "IPC$", "IPC Service", 3U, 1);
+		outcome_check(&outcome, "hidden$", "secret", 0U, 1);
+	}
+
+	/* A transaction of a few bytes and reads of a few, so that one fragment takes many. */
+	asking.answer_max = 24U;
+	asking.read_size = 7U;
+	options[3] = "100";
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == 0 && outcome.count == 3U && outcome.share_end == ENOENT, "in small reads");
+	check(outcome.reads > 30U, "many reads");
+}
+
+/* 4096 shares are listed and 4097 are refused. */
+static void
+test_server_count(void)
+{
+	static struct outcome outcome;
+	const char *options[3];
+	struct asking asking;
+
+	(void)snprintf(context, sizeof(context), "server count");
+	memset(&asking, 0, sizeof(asking));
+	asking.server_options = options;
+	asking.answer_max = 65536U;
+	asking.read_size = 65536U;
+	options[0] = "--share-many";
+	options[2] = NULL;
+
+	/* "data" and "IPC$" besides the others. */
+	options[1] = "4094";
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == 0 && outcome.count == 4096U && outcome.share_end == ENOENT, "4096 shares");
+	options[1] = "4095";
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == 0 && outcome.count == 0U && outcome.share_end == EPROTO, "4097 shares");
+}
+
+/* The answers the server can spoil. */
+static void
+test_server_faults(void)
+{
+	static struct outcome outcome;
+	const char *options[5];
+	struct asking asking;
+
+	(void)snprintf(context, sizeof(context), "server faults");
+	memset(&asking, 0, sizeof(asking));
+	asking.server_options = options;
+	asking.answer_max = 65536U;
+	asking.read_size = 65536U;
+	options[0] = "--fault";
+	options[2] = NULL;
+
+	/* A refused bind. */
+	options[1] = "rpc-nak";
+	shares_ask(&asking, &outcome);
+	check(outcome.bind_add == 0 && outcome.bind_check == EOPNOTSUPP, "nak");
+
+	/* A refusing fault and a refused call. */
+	options[1] = "rpc-fault";
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == EACCES, "a fault");
+	options[1] = "rpc-status";
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == 0 && outcome.share_end == EACCES && outcome.count == 0U, "a refused call");
+
+	/* One share more told than sent. */
+	options[1] = "rpc-length";
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == 0 && outcome.share_end == EPROTO && outcome.count == 0U, "a wrong count");
+
+	/* A pipe that breaks before the last fragment. */
+	options[1] = "rpc-cut";
+	options[2] = "--rpc-fragment";
+	options[3] = "50";
+	options[4] = NULL;
+	shares_ask(&asking, &outcome);
+	check(outcome.enum_add == -1 && outcome.status == STATUS_PIPE_DISCONNECTED, "a broken pipe");
 }
