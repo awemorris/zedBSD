@@ -78,6 +78,9 @@ static int svg_reflect_wrapper(struct svg_reflect *state, struct vm_realm *realm
 static int svg_reflect_length_wrapper(struct svg_reflect *state, int interface, struct vm_object **out);
 static int svg_reflect_member(struct vm_realm *realm, vm_value this_value, int kind, vm_value *result);
 static int svg_reflect_element(struct vm_realm *realm, vm_value this_value, uint32_t number, struct dom_element **element);
+static int svg_reflect_named(struct vm_realm *realm, vm_value this_value, const char *name, struct dom_element **element);
+static int svg_reflect_script(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
+static int svg_reflect_attribute_write(struct vm_realm *realm, struct dom_element *element, const char *name, vm_value value);
 static void svg_reflect_missing(const struct surface_interface *entry, const struct surface_member *member, struct svg_reflect_request *request);
 static int svg_reflect_keywords(const struct surface_interface *entry, const struct surface_member *member, struct svg_reflect_request *request);
 static int svg_reflect_animated_this(struct vm_realm *realm, vm_value this_value, struct svg_reflect **state);
@@ -611,6 +614,214 @@ bind_svg_reflect_transforms(
 		return error;
 
 	/* Succeeded: the same object every time. */
+	return 0;
+}
+
+/*
+ * The href of an element of the table that refers to another (a gradient, a
+ * pattern, a filter, an mpath, an feImage, a script): the SVGAnimatedString
+ * the script's hook keeps for the element.
+ */
+int
+bind_svg_reflect_href(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	uint32_t number;
+	uint32_t index;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must be an element of the interface the running member is of. */
+	error = bind_surface_callee(realm, &number, &index);
+	if (error != 0)
+		return error;
+	element = NULL;
+	error = svg_reflect_element(realm, this_value, number, &element);
+	if (error != 0)
+		return error;
+
+	/* A realm without the prelude has no handles. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window->svg_string_hook == NULL)
+		return 0;
+
+	/* Succeeded or not: the hook answers. */
+	return vm_call(realm, vm_value_cell(window->svg_string_hook), VM_VALUE_UNDEFINED, &this_value, 1U, result);
+}
+
+/* The type of an SVG script: the attribute as it is, empty when there is none. */
+int
+bind_svg_script_type_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *value;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The script element. */
+	element = NULL;
+	error = svg_reflect_script(realm, this_value, &element);
+	if (error != 0)
+		return error;
+
+	/* Its attribute. */
+	value = dom_attribute_ascii(element, "type");
+	if (value == NULL) {
+		error = bind_string(realm, "", result);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Succeeded: the type attribute's text. */
+	*result = vm_value_cell(value);
+	return 0;
+}
+
+/* Writes the type attribute of an SVG script. */
+int
+bind_svg_script_type_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int error;
+
+	/* The script element. */
+	*result = VM_VALUE_UNDEFINED;
+	element = NULL;
+	error = svg_reflect_script(realm, this_value, &element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded or not: the value as a string in the attribute. */
+	return svg_reflect_attribute_write(realm, element, "type", js_argument(args, count, 0));
+}
+
+/* Whether an SVG script is async: its attribute is there (unlike an HTML script, one a script made is not async without it). */
+int
+bind_svg_script_async_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The script element. */
+	element = NULL;
+	error = svg_reflect_script(realm, this_value, &element);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute's presence. */
+	*result = vm_value_boolean(dom_attribute_ascii(element, "async") != NULL);
+	return 0;
+}
+
+/* Adds or removes the async attribute of an SVG script. */
+int
+bind_svg_script_async_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	vm_value empty;
+	int asynchronous;
+	int error;
+
+	/* The script element. */
+	*result = VM_VALUE_UNDEFINED;
+	element = NULL;
+	error = svg_reflect_script(realm, this_value, &element);
+	if (error != 0)
+		return error;
+
+	/* True adds the attribute with an empty value. */
+	asynchronous = vm_to_boolean(js_argument(args, count, 0));
+	if (asynchronous) {
+		error = bind_string(realm, "", &empty);
+		if (error != 0)
+			return error;
+		error = svg_reflect_attribute_write(realm, element, "async", empty);
+		return error;
+	}
+
+	/* False removes it. */
+	name = vm_atom_from_ascii(realm->heap, "async");
+	if (name == NULL)
+		return ENOMEM;
+	error = dom_element_remove_attribute(element, name);
+	if (error != 0 && error != ENOENT)
+		return error;
+
+	/* Succeeded: the attribute is gone. */
+	return 0;
+}
+
+/* The preserveAspectRatio of an SVG image, the same object every time. */
+int
+bind_svg_image_aspect_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct svg_reflect_request request;
+	struct svg_reflect *state;
+	struct dom_element *element;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The image element. */
+	element = NULL;
+	error = svg_reflect_named(realm, this_value, "image", &element);
+	if (error != 0)
+		return error;
+
+	/* Its record of the attribute. */
+	memset(&request, 0, sizeof(request));
+	request.attribute = "preserveAspectRatio";
+	request.fallback_unit = SVG_REFLECT_UNIT_NUMBER;
+	request.kind = SVG_REFLECT_ASPECT;
+	state = NULL;
+	error = bind_svg_reflect_state(element, &request, realm, &state);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record's SVGAnimatedPreserveAspectRatio. */
+	*result = vm_value_cell(state->animated);
 	return 0;
 }
 
@@ -1561,6 +1772,83 @@ svg_reflect_element(
 	/* Succeeded: the element has the member. */
 	*element = found;
 	return 0;
+}
+
+/* The receiver as the SVG element of a local name, for the members of one element only. */
+static int
+svg_reflect_named(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *name,
+	struct dom_element **element)
+{
+	struct dom_node *node;
+	struct dom_element *found;
+	int error;
+	int same;
+
+	/* An element of the SVG namespace. */
+	node = NULL;
+	error = bind_this_node(realm, this_value, &node);
+	if (error != 0)
+		return error;
+	if (node->type != DOM_ELEMENT)
+		return bind_throw_illegal(realm);
+	found = (struct dom_element *)node;
+	if (found->ns != DOM_NS_SVG)
+		return bind_throw_illegal(realm);
+
+	/* Of that name. */
+	same = vm_string_equal_ascii(found->local_name, name);
+	if (!same)
+		return bind_throw_illegal(realm);
+
+	/* Succeeded: the element has the member. */
+	*element = found;
+	return 0;
+}
+
+/* The receiver as an SVG script element. */
+static int
+svg_reflect_script(
+	struct vm_realm *realm,
+	vm_value this_value,
+	struct dom_element **element)
+{
+	/* Succeeded or not: the script of the SVG namespace. */
+	return svg_reflect_named(realm, this_value, "script", element);
+}
+
+/* Writes a value, converted to a string as a DOMString is, to an element's attribute. */
+static int
+svg_reflect_attribute_write(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const char *name,
+	vm_value value)
+{
+	struct vm_string *attribute;
+	struct vm_string *text;
+	vm_value kept[1];
+	size_t mark;
+	int error;
+
+	/* The value's string, kept while the attribute's name is made. */
+	mark = vm_pin_enter(realm->heap);
+	kept[0] = value;
+	vm_pin_local_values(realm->heap, kept, 1U);
+	text = NULL;
+	error = bind_to_string(realm, kept[0], &text);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
+	kept[0] = vm_value_cell(text);
+	attribute = vm_atom_from_ascii(realm->heap, name);
+	if (attribute == NULL)
+		return vm_pin_return(realm->heap, mark, ENOMEM);
+
+	/* Succeeded or not: the attribute takes the string. */
+	error = dom_element_set_attribute(element, attribute, (struct vm_string *)vm_value_as_cell(kept[0]));
+	return vm_pin_return(realm->heap, mark, error);
 }
 
 /* Sets what a missing attribute of a member reads as: the listed value, a filter primitive's subregion, or zero. */
