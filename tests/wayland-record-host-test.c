@@ -107,6 +107,7 @@ static int open_error;
 static unsigned draw_answer = 1U;
 static unsigned drawable_answer = 1U;
 static unsigned in_flight_answer;
+static unsigned waiting_answer;
 static int error_answer;
 static int release_answer;
 static unsigned sends_waiting;
@@ -137,6 +138,10 @@ static void check_endings(void);
 static void check_ready_wrong(void);
 static void check_time_limits(void);
 static void check_outside(void);
+static void check_faults(void);
+static void check_last_pictures(void);
+static void send_free(uint32_t index);
+static int picture_before_stop(void);
 
 /* Runs every check; 0 when all passed. */
 int
@@ -166,6 +171,8 @@ main(void)
 	check_ready_wrong();
 	check_time_limits();
 	check_outside();
+	check_faults();
+	check_last_pictures();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -230,6 +237,7 @@ reset(void)
 	draw_answer = 1U;
 	drawable_answer = 1U;
 	in_flight_answer = 0U;
+	waiting_answer = 0U;
 	error_answer = 0;
 	release_answer = 0;
 	sends_waiting = 0U;
@@ -958,6 +966,216 @@ check_outside(void)
 	expect(recorder_ended != 0 && kills == 0U, "and closes the socket without killing");
 }
 
+/* What a recorder that dies, stalls or writes wrong things does: told once, and a DONE is kept. */
+static void
+check_faults(void)
+{
+	static const char wrong[8] = { 17, 0, 8, 0, 9, 0, 0, 0 };
+	ssize_t written;
+	unsigned index;
+
+	/* The recorder dies while a grab is on its way. */
+	reset();
+	start_on();
+	in_flight_answer = 1U;
+	recorder_close();
+	expect(kwl_record_child_ended(server, last_pid, 256) == 1, "collected with a grab on its way");
+	tick();
+	tick();
+	expect(told == 1U, "a recorder that dies with a grab on its way is told once");
+	in_flight_answer = 0U;
+	tick();
+	expect(!kwl_record_busy() && closes == 1U && told == 1U, "and the pictures go");
+
+	/* The queue overflows while a grab is on its way. */
+	reset();
+	start_on();
+	in_flight_answer = 1U;
+	for (index = 0U; index < 20U; index++) {
+		send_slot[index] = index % 4U;
+		send_time[index] = 9000000000000LL + (int64_t)index;
+	}
+	sends_waiting = 20U;
+	tick();
+	tick();
+	tick();
+	expect(told == 1U && kills == 1U && closes == 0U, "an overflow with a grab on its way is told once");
+	in_flight_answer = 0U;
+	tick();
+	tick();
+	expect(!kwl_record_busy() && closes == 1U && told == 1U, "and ends once");
+	(void)kwl_record_child_ended(server, last_pid, 0);
+
+	/* A DONE behind what broke the recording changes nothing. */
+	reset();
+	start_on();
+	in_flight_answer = 1U;
+	release_answer = EINVAL;
+	send_free(7U);
+	recorder_done(0, "/srv/late.mp4");
+	tick();
+	tick();
+	expect(told == 1U && !kwl_record_active() && kwl_record_busy(), "a DONE after the recording broke changes nothing");
+	in_flight_answer = 0U;
+	tick();
+	expect(!kwl_record_busy() && told == 1U, "and ends once");
+	(void)kwl_record_child_ended(server, last_pid, 0);
+
+	/* DONE said the file is kept, then the recorder stalls: told as DONE said. */
+	reset();
+	start_on();
+	kwl_record_stop(server, "test");
+	tick();
+	recorder_done(0, "/srv/kept.mp4");
+	tick();
+	clock_ms += 60000U;
+	tick();
+	expect(!kwl_record_busy() && kills == 1U && killed_pid == last_pid, "a recorder that stalls after DONE is killed");
+	expect(told == 1U && strcmp(told_title, "Recording saved") == 0 && strcmp(told_body, "/srv/kept.mp4") == 0,
+	    "and the file kept is told");
+	(void)kwl_record_child_ended(server, last_pid, 9);
+
+	/* A protocol error after DONE: the DONE is not trusted. */
+	reset();
+	start_on();
+	kwl_record_stop(server, "test");
+	tick();
+	recorder_done(0, "/srv/doubtful.mp4");
+	tick();
+	written = write(recorder_socket, wrong, sizeof(wrong));
+	expect(written == (ssize_t)sizeof(wrong), "a wrong message is written");
+	tick();
+	expect(!kwl_record_busy() && strcmp(told_title, "Recording not saved") == 0, "a wrong message after DONE drops it");
+	(void)kwl_record_child_ended(server, last_pid, 0);
+}
+
+/* The stop takes the picture waiting for a slot, and the change owed, with it, for half a second at most. */
+static void
+check_last_pictures(void)
+{
+	/* A picture waits for a slot: it goes before the STOP. */
+	reset();
+	start_on();
+	waiting_answer = 1U;
+	kwl_record_toggle(server, "test");
+	tick();
+	tick();
+	expect(recorder_count(RECORD_STOP) == 0U && closes == 0U, "a picture waiting for a slot holds the STOP");
+	expect(timer_at == clock_ms + 500U, "for half a second at most");
+	send_free(0U);
+	waiting_answer = 0U;
+	send_slot[0] = 0U;
+	send_time[0] = 9500000000000LL;
+	sends_waiting = 1U;
+	tick();
+	expect(recorder_count(RECORD_PICTURE) == 1U && recorder_count(RECORD_STOP) == 1U && closes == 1U, "then the picture and the STOP go");
+	expect(picture_before_stop(), "the picture before the STOP");
+	recorder_done(0, "/srv/a.mp4");
+	recorder_close();
+	tick();
+
+	/* No slot comes: the STOP goes after half a second. */
+	reset();
+	start_on();
+	waiting_answer = 1U;
+	kwl_record_toggle(server, "test");
+	tick();
+	clock_ms += 499U;
+	tick();
+	expect(recorder_count(RECORD_STOP) == 0U, "the slot is waited for");
+	clock_ms += 1U;
+	tick();
+	expect(recorder_count(RECORD_STOP) == 1U && closes == 1U, "half a second ends the wait");
+	recorder_done(0, "/srv/b.mp4");
+	recorder_close();
+	tick();
+
+	/* A change owed for the interval is taken before the stop. */
+	reset();
+	start_on();
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	expect(draws == 1U, "the second change is owed");
+	kwl_record_toggle(server, "test");
+	tick();
+	expect(kwl_record_active() && recorder_count(RECORD_STOP) == 0U, "the owed change is taken before the stop");
+	kwl_record_toggle(server, "test");
+	tick();
+	expect(kwl_record_active() && recorder_count(RECORD_STOP) == 0U, "another press while it waits is ignored");
+	(void)usleep(40000);
+	damaged = 0U;
+	tick();
+	expect(damaged == 1U, "a frame is asked for");
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	expect(draws == 2U && !kwl_record_active(), "the last picture is taken and the recording stops");
+	tick();
+	expect(recorder_count(RECORD_STOP) == 1U, "the STOP goes");
+	recorder_done(0, "/srv/c.mp4");
+	recorder_close();
+	tick();
+
+	/* No frame comes: the stop after half a second. */
+	reset();
+	start_on();
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	kwl_record_toggle(server, "test");
+	clock_ms += 499U;
+	tick();
+	expect(kwl_record_active(), "the frame is waited for");
+	clock_ms += 1U;
+	tick();
+	expect(!kwl_record_active() && recorder_count(RECORD_STOP) == 1U, "half a second ends the wait");
+	recorder_done(0, "/srv/d.mp4");
+	recorder_close();
+	tick();
+
+	/* A secret on the screen: nothing more is taken, and nothing waited for. */
+	reset();
+	start_on();
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	secret_field = 1;
+	kwl_record_toggle(server, "test");
+	expect(!kwl_record_active(), "a secret is not waited past");
+	secret_field = 0;
+	tick();
+	recorder_done(0, "/srv/e.mp4");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy(), "off");
+}
+
+/* Sends FREE of a slot. */
+static void
+send_free(
+	uint32_t index)
+{
+	struct record_free freed;
+
+	memset(&freed, 0, sizeof(freed));
+	record_header_set(&freed.header, RECORD_FREE, sizeof(freed));
+	freed.index = index;
+	recorder_send(&freed, -1);
+}
+
+/* Tells whether every PICTURE read came before the STOP. */
+static int
+picture_before_stop(void)
+{
+	unsigned index;
+	int stopped;
+
+	stopped = 0;
+	for (index = 0U; index < message_count; index++) {
+		if (messages[index].header.type == RECORD_STOP)
+			stopped = 1;
+		if (messages[index].header.type == RECORD_PICTURE && stopped)
+			return 0;
+	}
+	return 1;
+}
+
 /* The pictures, played by counters. */
 int
 kwl_record_pictures_open(
@@ -1071,8 +1289,16 @@ unsigned
 kwl_record_pictures_in_flight(
 	const struct kwl_record_pictures *pictures)
 {
-	(void)pictures;
+	expect(pictures != NULL, "the pictures asked about are there");
 	return in_flight_answer;
+}
+
+unsigned
+kwl_record_pictures_waiting(
+	const struct kwl_record_pictures *pictures)
+{
+	expect(pictures != NULL, "the pictures asked about are there");
+	return waiting_answer;
 }
 
 int

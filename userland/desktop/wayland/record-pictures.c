@@ -485,6 +485,29 @@ kwl_record_pictures_in_flight(
 	return count;
 }
 
+/*
+ * Counts the grabs ready for a slot the recorder has not given back; none
+ * once a conversion failed, after which nothing more goes.
+ */
+unsigned
+kwl_record_pictures_waiting(
+	const struct kwl_record_pictures *pictures)
+{
+	unsigned count;
+	unsigned index;
+
+	if (pictures->error != 0)
+		return 0U;
+
+	/* A grab whose frame completed, not yet on the lane. */
+	count = 0U;
+	for (index = 0U; index < KWL_RECORD_GRABS; index++) {
+		if (pictures->grabs[index].state == PICTURES_GRAB_READY)
+			count++;
+	}
+	return count;
+}
+
 /* Gives the errno value of the first conversion that failed, or 0. */
 int
 kwl_record_pictures_error(
