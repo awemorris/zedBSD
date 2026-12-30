@@ -3847,8 +3847,8 @@ position_walk(
 		if (error != 0)
 			return error;
 
-		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down). */
-		if (layout_reuse_frozen(tree, child)) {
+		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down, unless a box above it contains some of them). */
+		if (layout_reuse_frozen(tree, child) && !child->reuse_escape) {
 			if (child->reuse_oof)
 				position_frozen_extent(tree, child, 0);
 			continue;
