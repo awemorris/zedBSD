@@ -1153,11 +1153,11 @@ test_cloud_lifecycle_and_protocol(
 	pump_cloud(&test_app, 1400U);
 	check("t1_marks_updated", fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "failed.pptx")]) == FM_CLOUD_MOVING);
 	check("t1_marks_away_both", fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "both.txt")]) == FM_CLOUD_AWAY);
+	/* Checked whenever there are calls enough to compare, and counted either way so that the count does not vary with timing. */
 	(void)pthread_mutex_lock(&test_server.lock);
-	if (test_server.marks_calls >= 3U) {
-		check("t1_marks_rate_limit",
-		      (test_server.marks_times[test_server.marks_calls - 1U] - test_server.marks_times[test_server.marks_calls - 2U]) >= 900);
-	}
+	check("t1_marks_rate_limit",
+	      test_server.marks_calls < 3U ||
+	      (test_server.marks_times[test_server.marks_calls - 1U] - test_server.marks_times[test_server.marks_calls - 2U]) >= 900);
 	(void)pthread_mutex_unlock(&test_server.lock);
 
 	/* Preview "Download Now" button sends op 262 and handles errors. */

@@ -885,6 +885,7 @@ info_header(
 		entry.mime = fm_mime_guess(name, app->info.mode);
 	entry.modified = app->info.modified;
 	entry.folder = app->info.folder;
+	entry.known = 1;
 	fm_grid_entry_icon(app, canvas, &entry, (float)(card->x + INFO_PADDING), (float)card->y + 16.0f, 44.0f);
 
 	/* More than one item is named by how many there are. */

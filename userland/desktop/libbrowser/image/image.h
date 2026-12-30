@@ -49,12 +49,16 @@ enum img_kind {
  * a frame of that record shows it (drawn): such a bitmap has no pixels, and
  * its hold keeps the frame.  The record is the canvas's surface's, which
  * ends it before it lets go of the bitmap (img_bitmap_release does not).
+ *
+ * A picture drawn on a GPU by another device is in shared (paint/
+ * shared-image.h), with no pixels, and its hold keeps the image.
  */
 struct img_hold;
 struct img_mip;
 struct wb_buffer;
 struct canvas_log;
 struct canvas_frame;
+struct paint_shared_image;
 
 /*
  * One halved level of a bitmap's downscaled copy (mip.c).
@@ -181,6 +185,8 @@ struct img_bitmap {
 	struct canvas_log *record;
 	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */
 	const struct canvas_frame *drawn;
+	/* A picture another GPU device draws, read by the GPU renderer only (NULL for any other; the pixels are NULL, the hold keeps it). */
+	struct paint_shared_image *shared;
 	/* Set (kind not IMG_RAMP_NONE) for a gradient's color ramp, which is read by its geometry and not stretched. */
 	struct img_ramp ramp;
 };
@@ -220,7 +226,7 @@ img_natural_height(
 	return bitmap->has_natural ? bitmap->natural_height : bitmap->height;
 }
 
-/* Tells whether a bitmap has a picture to draw: pixels, or a canvas's record of its drawing or a frame of it. */
+/* Tells whether a bitmap has a picture to draw: pixels, a canvas's record of its drawing or a frame of it, or a shared image. */
 static inline int
 img_bitmap_drawn(
 	const struct img_bitmap *bitmap)
@@ -231,6 +237,8 @@ img_bitmap_drawn(
 	if (bitmap->record != NULL)
 		return 1;
 	if (bitmap->drawn != NULL)
+		return 1;
+	if (bitmap->shared != NULL)
 		return 1;
 	return 0;
 }
