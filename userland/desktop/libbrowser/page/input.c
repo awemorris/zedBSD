@@ -178,6 +178,7 @@ static int input_compare_stops(const struct input_stop *left, const struct input
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static struct dom_node *input_gap_next(struct dom_node *parent, struct dom_node *previous);
+static void input_space_disarm(struct page *page);
 static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
 static int input_press_control(struct page *page, struct dom_element *element, int *canceled, int *changed);
 static int input_radio_stops(struct input_radio_groups *groups, const struct input_stop *stops, size_t count, const struct dom_element *current, struct dom_element *element);
@@ -1786,7 +1787,7 @@ page_focus_drop(
 		return;
 	if (!input_shows_remote(element))
 		page->focus_dropped = element;
-	page->space_armed = 0;
+	input_space_disarm(page);
 	page_focus_frame_gone(page, element);
 }
 
@@ -2961,6 +2962,10 @@ page_space_press(
 	struct page *page)
 {
 	page->space_armed = page_focus_pressable(page);
+
+	/* The element looks pressed (:active) while Space is down. */
+	if (page->space_armed)
+		page_active_set(page, &input_focused(page)->node, 1);
 	return page->space_armed;
 }
 
@@ -2975,10 +2980,20 @@ page_space_release(
 	int armed;
 
 	armed = page->space_armed;
-	page->space_armed = 0;
+	input_space_disarm(page);
 	if (!armed)
 		return 0;
 	return page_focus_pressable(page);
+}
+
+/* Space no longer presses the focused element, which looks pressed no more. */
+static void
+input_space_disarm(
+	struct page *page)
+{
+	if (page->space_armed)
+		page_active_set(page, NULL, 0);
+	page->space_armed = 0;
 }
 
 /*
@@ -4902,7 +4917,7 @@ input_move_focus(
 	page->focus_visible = 0;
 	page->focus_ring_off = 0;
 	page->focus_enter = 0;
-	page->space_armed = 0;
+	input_space_disarm(page);
 	page->focus_generation++;
 	page->document->compose_session++;
 

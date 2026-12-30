@@ -1,0 +1,8 @@
+TT mousemove b b0 [html>body>b]
+TT mousedown b b0 [html>body>b]
+TT mouseup b b0 [html>body>b]
+TT click b b0 [html>body>b]
+TT mousemove i b0 [html>body>o>i]
+TT mousedown i b0 [html>body>o>i]
+TT mouseup i b0 [html>body>o>i]
+TT click i b0 [html>body>o>i]

@@ -1,0 +1,10 @@
+<!doctype html><style>body{margin:0}button,label,p,input,summary{position:absolute;margin:0;left:0;width:100px;height:30px}button{color:rgb(1,1,1)}button:active{color:rgb(9,9,9)}button:active + p{color:rgb(8,8,8)}label:active ~ p{margin-left:7px}.g:has(button:active) i{color:rgb(6,6,6)}.w:active::before{content:"x"}button:not(:active){top:var(--t)}</style>
+<div class=g><button id=b style=--t:0>b</button><p id=p style=top:30px>p</p><i id=i>i</i></div>
+<label id=l class=w style=top:80px>lab<input type=checkbox id=ic></label><p>q</p><input id=n style=top:120px>
+<button id=gone style=--t:200px>g</button>
+<input type=checkbox id=c style=top:240px><details><summary id=su style=top:280px>s</summary></details><button id=pd style=--t:320px>pd</button>
+<script>function q(e,k,ps){return getComputedStyle(document.getElementById(e),ps)[k]}
+function st(){return [q('b','color'),q('b','top'),q('p','color'),q('i','color'),q('l','content','::before'),getComputedStyle(l.nextElementSibling).marginLeft,[].map.call(document.querySelectorAll(':active'),e=>e.id||e.localName).join('>')].join(' | ')}
+pd.addEventListener('pointerdown',e=>e.preventDefault());gone.onmousedown=()=>{gone.remove()};
+['mousedown','mouseup','click','keydown','keypress','keyup','pointerdown','pointerup'].forEach(t=>addEventListener(t,e=>console.log('TT '+t+' '+(e.target.id||e.target.localName)+' '+st())));
+b.focus();</script>
