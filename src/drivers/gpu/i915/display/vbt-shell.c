@@ -765,13 +765,22 @@ i915_bios_report(
 		drv_i915_trace_record(trace, I915_VBT_TRACE_STAGE, I915_TRACE_ACQUIRE, "vbt:vbt_parsed", (uint64_t)vbt->version, 0U);
 	}
 
-	/* Logs the source and the parse. */
-	kern_logf("i915: VBT: source=%d vbt_found=%d version=%u child_devices=%u missing_defaults=%d\n",
-	    vbt->source,
-	    vbt->vbt_found,
-	    (unsigned)vbt->version,
-	    vbt->num_display_devices,
-	    vbt->missing_defaults_used);
+	/* Logs the source and the parse: a VBT that was not found or not parsed is for everyone. */
+	if (!vbt->vbt_found) {
+		kern_logf("i915: VBT: source=%d vbt_found=%d version=%u child_devices=%u missing_defaults=%d\n",
+		    vbt->source,
+		    vbt->vbt_found,
+		    (unsigned)vbt->version,
+		    vbt->num_display_devices,
+		    vbt->missing_defaults_used);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: VBT: source=%d vbt_found=%d version=%u child_devices=%u missing_defaults=%d\n",
+		    vbt->source,
+		    vbt->vbt_found,
+		    (unsigned)vbt->version,
+		    vbt->num_display_devices,
+		    vbt->missing_defaults_used);
+	}
 
 	/* Logs every output. */
 	for (i = 0U; i < vbt->parsed.n_encoders; i++) {
