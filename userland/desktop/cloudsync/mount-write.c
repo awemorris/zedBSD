@@ -1162,6 +1162,50 @@ cl_mount_settle_unused(
 }
 
 /*
+ * Names the new thing that a write goes on as when the machine went down
+ * with it unfinished: "name (restored date).ext" beside where it was, so the
+ * thing it was writing keeps the bytes it had.  cl_store_recover calls this
+ * with its own lock held, so this asks neither the store nor the account for
+ * anything that locks.
+ */
+int
+cl_mount_restored(
+	void *context,
+	const struct cl_write *write,
+	char fresh[64],
+	char name[256])
+{
+	static const char restored[] = "\xe5\xbe\xa9\xe5\x85\x83";
+	struct cl_mount *mount;
+	struct tm local;
+	char uuid[37];
+	char what[64];
+	time_t when;
+	int error;
+
+	mount = context;
+	if (mount == NULL || write == NULL || write->name == NULL)
+		return EINVAL;
+	error = mount_new_uuid(uuid);
+	if (error != 0)
+		return error;
+
+	/* The time it was restored, in the machine's own zone. */
+	when = (time_t)cl_account_wall_now(mount->account);
+	memset(&local, 0, sizeof(local));
+	if (localtime_r(&when, &local) == NULL)
+		(void)gmtime_r(&when, &local);
+	(void)snprintf(what, sizeof(what), "%s %04d-%02d-%02d %02d.%02d", restored,
+	    local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
+
+	(void)snprintf(fresh, 64U, "new-%s", uuid);
+	cl_name_beside(write->name, 0, what, name);
+
+	/* Succeeded: the store writes it under this name from now on. */
+	return 0;
+}
+
+/*
  * Makes the write of a content that changes for the first time, if it has
  * none; a content that goes on as another thing takes that thing's id.
  */
