@@ -1256,6 +1256,8 @@ struct page {
 	int animations_syncing;
 	/* Set by the walk for those events when no box had an animation or a transition (boxes that take new painted values keep it so). */
 	int motions_none;
+	/* Set when a restyle made an element's first transition record, which its box may not tell of: the next walk combines the boxes' bits again. */
+	int motions_walk_whole;
 	/* Whether the walk told the prelude all of the tree that stands and no style changed since but by an animation's step, and the document's shape_generation and the motions' revision it was made at. */
 	int motions_told;
 	uint32_t motions_told_generation;

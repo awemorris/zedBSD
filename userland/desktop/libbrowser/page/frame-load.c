@@ -6814,6 +6814,10 @@ frame_size_walk(
 	int embeds;
 
 	for (; box != NULL; box = box->next) {
+		/* Passes by a box with no embedded document in it or below it. */
+		if ((box->within & (LAYOUT_WITHIN_FRAME | LAYOUT_WITHIN_UNKNOWN)) == 0U)
+			continue;
+
 		/* Counts the box the walk looks at. */
 		wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
 

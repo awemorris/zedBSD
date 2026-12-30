@@ -36,7 +36,7 @@ cat > "$work/parts.html" <<'HTML'
 .row{display:flex}.t{display:inline-block}.tr{transition:opacity .05s}@keyframes k{from{opacity:.5}to{opacity:1}}.an{animation:k .05s}
 .cq{container-type:inline-size;width:100px}@container (min-width:50px){.cq b{color:rgb(1,2,3)}}</style>
 <div id=list></div><p id=p>0</p><script>
-var h='';for(var i=0;i<100;i++)h+='<div class=row id=r'+i+'><span class=t id=s'+i+'><b id=b'+i+'>x</b><em id=c'+i+' style=display:contents>y</em></span></div>';
+var h='';for(var i=0;i<100;i++)h+='<div class=row id=r'+i+'><span class=t id=s'+i+'><b id=b'+i+'>x</b>'+(i==60?'<em id=c60 style=display:contents>y</em>':'')+'</span></div>';
 list.innerHTML=h;document.body.offsetHeight;
 var log=[];
 function e(i){return document.getElementById(i)}
@@ -46,8 +46,8 @@ on('transitionrun');on('animationstart');
 var steps=[
 function(){e('s10').className='t tr';lay()},
 function(){e('s10').className='t';lay()},
-function(){lay();lay();lay()},
-function(){e('s10').style.transition='opacity .05s';document.body.offsetHeight;e('s10').style.opacity='0.5';lay()},
+function(){e('b10').firstChild.data='z';lay();lay();lay()},
+function(){e('s10').style.transition='opacity .05s';e('s10').style.opacity='0.5';lay()},
 function(){e('s20').className='t an';lay()},
 function(){e('s30').style.transition='opacity .05s';lay()},
 function(){lay();e('r30').style.display='none';lay();e('s30').style.opacity='0.2';getComputedStyle(e('s30')).opacity;e('r30').style.display='';lay()},
