@@ -44,6 +44,9 @@
 #define SCREEN_TEXT_SMALL	13U
 #define SCREEN_TEXT_TITLE	15U
 
+/* The lines of a choice's detail at most, in a row made higher for them. */
+#define SCREEN_DETAIL_LINES	4
+
 /* The lines of a licence a page shows at most. */
 #define SCREEN_LICENSE_LINES	64
 
@@ -110,6 +113,7 @@ static int screen_body(struct inst_app *app, int x, int top, int width, uint64_t
 static void screen_dialog(struct inst_app *app);
 static int screen_lines(struct inst_app *app, int x, int top, int width, const char *text, unsigned pixels, int bold, kl_color color, int most);
 static int screen_card(struct inst_app *app, int x, int top, int width, const char *title, const char *text, kl_color edge);
+static int screen_choice_height(struct inst_app *app, int width, const char *detail);
 static int screen_choice(struct inst_app *app, uint32_t id, uint32_t index, const struct kl_rect *rect, int selected, int enabled, const char *title, const char *detail, const char *name);
 static int screen_button(struct inst_app *app, uint32_t id, int x, int y, const char *label, unsigned flags, const char *name, int *width);
 static void screen_mark(struct inst_app *app, int x, int y, unsigned pixels);
@@ -614,10 +618,40 @@ screen_card(
 	return top + height;
 }
 
+/* Gives the height of a choice's row that shows all of its detail: SCREEN_ROW, and more for each line after the first. */
+static int
+screen_choice_height(
+	struct inst_app *app,
+	int width,
+	const char *detail)
+{
+	struct kl_text_line metrics;
+	size_t done;
+	int lines;
+	int height;
+
+	/* The first line has its room; each other, broken as screen_lines breaks it, adds its own. */
+	kl_text_metrics(&app->text, SCREEN_TEXT_SMALL, &metrics);
+	height = SCREEN_ROW;
+	done = 0;
+	for (lines = 1; lines < SCREEN_DETAIL_LINES; lines++) {
+		done += kl_text_break(&app->text, detail + done, SCREEN_TEXT_SMALL, 0, width - 54);
+		while (detail[done] == ' ')
+			done++;
+		if (detail[done] == '\0')
+			break;
+		height += metrics.height + 4;
+	}
+
+	/* Reports the row's height. */
+	return height;
+}
+
 /*
- * Draws a row of a choice: a ring (filled when selected), its title and a
- * line of detail, lit under the pointer; faded and unpressable when not
- * enabled.  Reports 1 when it was clicked.
+ * Draws a row of a choice: a ring (filled when selected), its title and its
+ * detail (a line, or as many as a row made higher has room for), lit under
+ * the pointer; faded and unpressable when not enabled.  Reports 1 when it
+ * was clicked.
  */
 static int
 screen_choice(
@@ -632,6 +666,7 @@ screen_choice(
 	const char *name)
 {
 	const struct kl_theme *theme;
+	struct kl_text_line metrics;
 	kl_color ground;
 	kl_color edge;
 	kl_color ink;
@@ -680,6 +715,12 @@ screen_choice(
 	if (detail == NULL || detail[0] == '\0') {
 		(void)kl_text_draw_fit(&app->text, &app->canvas, rect->x + 42, kl_text_center(SCREEN_TEXT_TITLE, rect->y, rect->height), title,
 				       SCREEN_TEXT_TITLE, 1, rect->width - 54, ink);
+	} else if (rect->height > SCREEN_ROW) {
+		kl_text_metrics(&app->text, SCREEN_TEXT_SMALL, &metrics);
+		(void)kl_text_draw_fit(&app->text, &app->canvas, rect->x + 42, rect->y + SCREEN_ROW / 2 - 4, title, SCREEN_TEXT_TITLE, 1,
+				       rect->width - 54, ink);
+		(void)screen_lines(app, rect->x + 42, rect->y + SCREEN_ROW / 2 + 15 - metrics.ascent, rect->width - 54, detail,
+				   SCREEN_TEXT_SMALL, 0, secondary, SCREEN_DETAIL_LINES);
 	} else {
 		(void)kl_text_draw_fit(&app->text, &app->canvas, rect->x + 42, rect->y + rect->height / 2 - 4, title, SCREEN_TEXT_TITLE, 1,
 				       rect->width - 54, ink);
@@ -1060,11 +1101,11 @@ screen_handling(
 	rect.x = x;
 	rect.y = top;
 	rect.width = width;
-	rect.height = SCREEN_ROW;
+	rect.height = screen_choice_height(app, width, detail);
 	clicked = screen_choice(app, SCREEN_ID_HANDLING, 0U, &rect, app->whole == 1, enabled, kl_tr("Use the whole disk"), detail, "whole");
 	if (clicked)
 		inst_way_choose(app, 1);
-	y = top + SCREEN_ROW + 8;
+	y = top + rect.height + 8;
 
 	/* A table that cannot be read lists nothing, and the disk may still hold much. */
 	damaged = inst_disk_damaged(disk);
@@ -1092,12 +1133,13 @@ screen_handling(
 	else
 		detail = kl_tr("Keep the partitions there are. The system goes into a free space, in the size you choose.");
 	rect.y = y + 6;
+	rect.height = screen_choice_height(app, width, detail);
 	clicked = screen_choice(app, SCREEN_ID_HANDLING, 1U, &rect, app->whole == 0, enabled, kl_tr("Use free space on the disk"), detail, "free");
 	if (clicked)
 		inst_way_choose(app, 0);
 
 	/* Reports the edge below. */
-	return rect.y + SCREEN_ROW;
+	return rect.y + rect.height;
 }
 
 /* The warning of a disk whose partition table cannot be read, in the colour of danger; returns the edge below. */

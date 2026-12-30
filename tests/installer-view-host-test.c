@@ -542,8 +542,8 @@ test_report(
 		       control->rect.y + control->rect.height, test_height);
 	printf("\n");
 
-	/* Rows cut at the usual size are a failure; at the small size they are only reported. */
-	if (test_width >= TEST_WIDTH && test_cut != 0) {
+	/* Rows cut at the usual size are a failure, and on S3 at any size; elsewhere at the small size they are only reported. */
+	if (test_cut != 0 && (test_width >= TEST_WIDTH || strncmp(name, "s3-", 3U) == 0)) {
 		printf("installer-view-host-test: FAIL %s: a row's title or detail is cut\n", file);
 		test_failures++;
 	}
