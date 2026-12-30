@@ -85,6 +85,14 @@
  *   vkcompute -g [-n] [-f] [NAME]...
  *   vkcompute: g-gather: PASS, 4096/4096 words
  *   vkcompute: <device>: graphics PASS, 6/6
+ *
+ * Run with -x first, it is the texture checks (textures.inc): compute
+ * shaders that sample and fetch images, each word they read compared with
+ * C, and draws and dispatches that pass an image between them:
+ *
+ *   vkcompute -x [-n] [NAME]...
+ *   vkcompute: x-fetch: PASS, 400/400 words
+ *   vkcompute: <device>: textures PASS, 15/15
  */
 
 #include <vulkan/vulkan.h>
@@ -148,7 +156,7 @@
 #define ORACLE_REASON_BYTES	128U
 
 /* The usage line printed for a bad option. */
-#define ORACLE_USAGE		"usage: vkcompute [-a] [-s 1|2|3]... [-t NAME]... [-l] [-n] [-f] | -g [-n] [-f] [NAME]...\n"
+#define ORACLE_USAGE		"usage: vkcompute [-a] [-s 1|2|3]... [-t NAME]... [-l] [-n] [-f] | -g [-n] [-f] [NAME]... | -x [-n] [NAME]...\n"
 
 /* Marks an argument a function must take but does not read. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -700,6 +708,7 @@ static int vkcompute_fill_test(void);
 static int oracle_main(int argc, char **argv);
 #ifndef VKCOMPUTE_NO_GRAPHICS
 static int gfx_main(int argc, char **argv);
+static int tex_main(int argc, char **argv);
 #endif
 static int oracle_parse(int argc, char **argv, struct oracle_selection *selection);
 static enum oracle_option oracle_option_kind(const char *option);
@@ -754,6 +763,12 @@ main(
 	/* Runs the graphics checks when the first option asks for them. */
 	if (strcmp(argv[1], "-g") == 0) {
 		status = gfx_main(argc, argv);
+		return status;
+	}
+
+	/* Runs the texture checks when the first option asks for them. */
+	if (strcmp(argv[1], "-x") == 0) {
+		status = tex_main(argc, argv);
 		return status;
 	}
 #endif
@@ -3903,4 +3918,5 @@ oracle_check_buffers_atomic(
 /* The graphics checks (-g); a host that answers only the compute calls defines VKCOMPUTE_NO_GRAPHICS. */
 #ifndef VKCOMPUTE_NO_GRAPHICS
 #include "graphics.inc"
+#include "textures.inc"
 #endif
