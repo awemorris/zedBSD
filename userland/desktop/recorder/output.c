@@ -466,7 +466,7 @@ output_thread(
 		clock_gettime(CLOCK_MONOTONIC, &deadline);
 		deadline.tv_sec += OUTPUT_SYNC_SECONDS;
 		waited = 0;
-		while (!output->ending && waited != ETIMEDOUT)
+		while (!output->ending && waited == 0)
 			waited = pthread_cond_timedwait(&output->wake, &output->lock, &deadline);
 		if (output->ending)
 			break;

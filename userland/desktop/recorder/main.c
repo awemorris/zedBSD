@@ -188,9 +188,10 @@ recorder_signals(void)
 		(void)fcntl(recorder_signal_pipe[index], F_SETFL, O_NONBLOCK);
 	}
 
-	/* SIGTERM ends the recording as STOP does. */
+	/* SIGTERM ends the recording as STOP does; only the poll is woken early, other calls go on. */
 	memset(&action, 0, sizeof(action));
 	action.sa_handler = recorder_terminated;
+	action.sa_flags = SA_RESTART;
 	sigemptyset(&action.sa_mask);
 	status = sigaction(SIGTERM, &action, NULL);
 	if (status != 0)
@@ -380,6 +381,7 @@ recorder_start(
 {
 	struct media_writer_config config;
 	union record_message message;
+	time_t wall;
 	int64_t now;
 	unsigned index;
 	int error;
@@ -401,14 +403,15 @@ recorder_start(
 	}
 	recorder->video_open = 1;
 
-	/* The file, whose header carries the encoder's parameter sets. */
+	/* The file, whose header carries the encoder's parameter sets, named by the time of its start. */
+	wall = time(NULL);
 	memset(&config, 0, sizeof(config));
 	config.width = recorder->video.size.width;
 	config.height = recorder->video.size.height;
 	config.avcc = recorder->video.avcc;
 	config.avcc_size = recorder->video.avcc_size;
-	config.created = (int64_t)time(NULL);
-	error = record_output_open(&recorder->output, getenv("HOME"), time(NULL), &config);
+	config.created = (int64_t)wall;
+	error = record_output_open(&recorder->output, getenv("HOME"), wall, &config);
 	if (error != 0) {
 		printf("RECORDER no file: %s\n", strerror(error));
 		recorder_fail(recorder, error);
@@ -462,7 +465,7 @@ recorder_start_checks(
 	if (start->height < RECORDER_SIDE_MIN || start->height > RECORDER_SIDE_MAX)
 		return EPROTO;
 
-	/* A shrunk picture still has the encoder's smallest side. */
+	/* A limit too small for any encoder. */
 	if (start->longest != 0U && start->longest < RECORDER_SIDE_MIN * 4U)
 		return EPROTO;
 
@@ -486,8 +489,8 @@ recorder_picture(
 	int status;
 	int error;
 
-	/* Only a slot the compositor holds can come in a picture. */
-	if (picture->slot >= recorder->video.count || !recorder->owned[picture->slot]) {
+	/* Only a slot the compositor holds can come in a picture, at a time of its clock. */
+	if (picture->slot >= recorder->video.count || !recorder->owned[picture->slot] || picture->time_ns < 0) {
 		recorder_fail(recorder, EPROTO);
 		return;
 	}
