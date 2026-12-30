@@ -879,6 +879,7 @@ static int initialization_may_wait(const struct rtld_object *object);
 static void clear_loader_error(void);
 static void set_loader_error(const char *message);
 static struct rtld_handle *allocate_handle(struct rtld_object *object, int main_scope);
+static struct rtld_handle *handle_of_object(const struct rtld_object *object, int main_scope);
 static struct rtld_handle *handle_free_slot(void);
 static const char *dlopen_bare_name(const char *path);
 static int dlopen_names_file(const char *path);
@@ -3495,7 +3496,10 @@ set_loader_error(
 		loader_error_pending = 1;
 }
 
-/* Supports the allocate handle operation. */
+/*
+ * Gives a handle on an object: the one it has, with one more reference, or a
+ * new one.  A program can tell by its handle whether two names are one object.
+ */
 static struct rtld_handle *
 allocate_handle(
 	struct rtld_object *object,
@@ -3503,6 +3507,17 @@ allocate_handle(
 {
 	struct rtld_handle_chunk *chunk;
 	struct rtld_handle *handle;
+
+	/* The handle the object has already stands for this opening too. */
+	handle = handle_of_object(object, main_scope);
+	if (handle != NULL) {
+		handle->references++;
+		if (handle->references == 0)
+			rtld_fatal("too many references to a shared object");
+
+		/* Succeeded: the handle is closed once for each opening. */
+		return handle;
+	}
 
 	/* A slot no handle uses, in the chunks there are. */
 	handle = handle_free_slot();
@@ -3537,6 +3552,33 @@ allocate_handle(
 
 	/* Succeeded: the new handle. */
 	return handle;
+}
+
+/*
+ * Finds the handle an object has in one scope, or NULL when it has none.
+ */
+static struct rtld_handle *
+handle_of_object(
+	const struct rtld_object *object,
+	int main_scope)
+{
+	struct rtld_handle_chunk *chunk;
+	struct rtld_handle *handle;
+	unsigned i;
+
+	/* Searches every chunk in order for a handle in use on the object. */
+	for (chunk = &handle_chunk_first; chunk != NULL; chunk = chunk->next) {
+		for (i = 0; i < RTLD_HANDLE_CHUNK; i++) {
+			handle = &chunk->slots[i];
+			if (handle->active &&
+			    handle->object == object &&
+			    handle->main_scope == (unsigned)main_scope)
+				return handle;
+		}
+	}
+
+	/* Reports that nobody holds the object by a handle. */
+	return NULL;
 }
 
 /*

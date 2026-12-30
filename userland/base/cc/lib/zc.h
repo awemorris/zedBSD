@@ -62,6 +62,7 @@ struct zc_diag {
 	unsigned long warning_count;
 	int warnings_are_errors;	/* -Werror */
 	int warnings_suppressed;	/* -w */
+	int notes_dropped;		/* the last message was a suppressed warning, so the notes that add to it are dropped too */
 	int muted;			/* count errors and warnings but write nothing (a trial pass of the assembler) */
 };
 
@@ -94,8 +95,9 @@ void zc_error(struct zc_diag *diag, const struct zc_loc *loc, const char *format
 void zc_warning(struct zc_diag *diag, const struct zc_loc *loc, const char *format, ...);
 
 /*
- * Writes one note that adds to the error just written; not counted.  A
- * muted sink writes nothing.
+ * Writes one note that adds to the message just written; not counted.  A
+ * muted sink writes nothing, and neither does a note after a suppressed
+ * warning.
  */
 void zc_note(struct zc_diag *diag, const struct zc_loc *loc, const char *format, ...);
 

@@ -685,6 +685,7 @@ uas_submit(struct disk *disk, struct bio *bio)
 	 */
 	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0) {
 		alone = uas_write_failed_alone(&sense);
+		named = 0;
 
 		/* A block named outside the write tells of another one. */
 		if (alone) {
@@ -704,6 +705,18 @@ uas_submit(struct disk *disk, struct bio *bio)
 				  sense.asc,
 				  sense.ascq);
 		} else {
+			/* A sense that names a block elsewhere tells of a bridge that reports wrongly. */
+			if (sense.key != 0) {
+				kern_logf("usb-uas: %s: a write failed (lba=%llu blocks=%u sense=%02x/%02x/%02x block=%lld)\n",
+					  disk->d_name,
+					  (unsigned long long)lba,
+					  (unsigned)count,
+					  sense.key,
+					  sense.asc,
+					  sense.ascq,
+					  named ? (long long)block : -1LL);
+			}
+
 			owner->flush_error = error;
 			uas_log_refusal(disk, error);
 		}

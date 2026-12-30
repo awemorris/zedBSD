@@ -250,18 +250,6 @@ soft limit on open files.
 and
 .B O_EXEC
 are not defined.
-.PP
-When the file does not exist and the access mode is not
-.BR O_RDONLY ,
-or
-.BR O_CREAT ,
-.B O_TRUNC
-or
-.B O_APPEND
-is given, the parent directory is searched before
-.B ENOENT
-is returned, so a name clash is reported as
-.BR EEXIST .
 .SH SEE ALSO
 .BR close (2),
 .BR read (2),
