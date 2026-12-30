@@ -537,3 +537,38 @@ msg	SATA/IDE	SATA/IDE
 msg	USB or removable	USB ou amovible
 # userland/desktop/installer/screens.c:2383
 msg	(4096-byte sectors)	(secteurs de 4096 octets)
+# What the disk holds after a failure (screens.c screen_state_words).
+msg	The partition table was written.	La table de partitions a été écrite.
+msg	The partition table was written; the running system uses it after a restart.	La table de partitions a été écrite ; le système en cours l'utilisera après un redémarrage.
+msg	The partitions were formatted.	Les partitions ont été formatées.
+msg	The swap file of the new system is still in use; a restart frees it.	Le fichier d'échange du nouveau système est encore utilisé ; un redémarrage le libère.
+msg	The new system's partition is still mounted; a restart frees it.	La partition du nouveau système est encore montée ; un redémarrage la libère.
+msg	The EFI system partition is still mounted; a restart frees it.	La partition système EFI est encore montée ; un redémarrage la libère.
+# Why a change of the partitions failed (the helper's texts, flow.c kl_tr(text)).
+msg	the change does not hold together	la modification n'est pas cohérente
+msg	another disk than the session's	ce n'est pas le disque en cours de modification
+msg	the disk changed	le disque a changé
+msg	the table cannot be read again	la table ne peut pas être relue
+msg	not a GPT disk	ce n'est pas un disque GPT
+msg	the partition is not there	la partition n'existe pas
+msg	the table was not changed	la table n'a pas été modifiée
+msg	the table was written; the kernel uses it after a restart	la table a été écrite ; elle sera utilisée après un redémarrage
+msg	the table has no room for another entry	la table n'a plus de place pour une autre entrée
+msg	the disk has an ESP	le disque a déjà une partition système EFI
+msg	the disk has no ESP; one is made with the partition	le disque n'a pas de partition système EFI ; elle est créée avec la partition
+msg	the sectors are not free	cet emplacement n'est pas libre
+msg	no slot or GUID for the partition	aucun numéro ni GUID pour la partition
+msg	the new partitions could not be prepared	les nouvelles partitions n'ont pas pu être préparées
+# Why an installation failed (the helper's texts, most of them the system's words for an error, screens.c kl_tr(app->fail_text)).
+msg	out of memory	mémoire insuffisante
+msg	installing the packages took too long	l'installation des paquets a pris trop de temps
+msg	Operation canceled	Opération annulée
+msg	Input/output error	Erreur d'entrée/sortie
+msg	No space left on device	Plus d'espace disponible sur le disque
+msg	Cannot allocate memory	Mémoire insuffisante
+msg	Device or resource busy	Périphérique ou ressource occupé
+msg	Read-only file system	Système de fichiers en lecture seule
+msg	Permission denied	Permission refusée
+msg	No such file or directory	Fichier ou dossier introuvable
+msg	No such device	Périphérique introuvable
+msg	Invalid argument	Argument non valide

@@ -537,3 +537,38 @@ msg	SATA/IDE	SATA/IDE
 msg	USB or removable	USB・取り外し可能
 # userland/desktop/installer/screens.c:2383
 msg	(4096-byte sectors)	（4096 バイトセクタ）
+# What the disk holds after a failure (screens.c screen_state_words).
+msg	The partition table was written.	パーティションテーブルは書き込まれました。
+msg	The partition table was written; the running system uses it after a restart.	パーティションテーブルは書き込まれました。動作中のシステムに反映されるのは再起動の後です。
+msg	The partitions were formatted.	パーティションはフォーマットされました。
+msg	The swap file of the new system is still in use; a restart frees it.	新しいシステムのスワップファイルがまだ使われています。再起動すると解放されます。
+msg	The new system's partition is still mounted; a restart frees it.	新しいシステムのパーティションがまだマウントされています。再起動すると解放されます。
+msg	The EFI system partition is still mounted; a restart frees it.	EFI システムパーティションがまだマウントされています。再起動すると解放されます。
+# Why a change of the partitions failed (the helper's texts, flow.c kl_tr(text)).
+msg	the change does not hold together	変更の内容が正しくありません
+msg	another disk than the session's	操作中のディスクと違うディスクです
+msg	the disk changed	ディスクの内容が途中で変わりました
+msg	the table cannot be read again	パーティションテーブルを読み直せません
+msg	not a GPT disk	GPT のディスクではありません
+msg	the partition is not there	そのパーティションはありません
+msg	the table was not changed	パーティションテーブルは変更されていません
+msg	the table was written; the kernel uses it after a restart	テーブルは書き込まれました。反映されるのは再起動の後です
+msg	the table has no room for another entry	テーブルにこれ以上パーティションを追加できません
+msg	the disk has an ESP	ディスクには既に EFI システムパーティションがあります
+msg	the disk has no ESP; one is made with the partition	ディスクに EFI システムパーティションがありません。パーティションと一緒に作成します
+msg	the sectors are not free	その場所は空いていません
+msg	no slot or GUID for the partition	パーティションに番号か GUID を割り当てられません
+msg	the new partitions could not be prepared	新しいパーティションを準備できませんでした
+# Why an installation failed (the helper's texts, most of them the system's words for an error, screens.c kl_tr(app->fail_text)).
+msg	out of memory	メモリが足りません
+msg	installing the packages took too long	パッケージのインストールに時間がかかりすぎました
+msg	Operation canceled	中止しました
+msg	Input/output error	ディスクの読み書きに失敗しました（入出力エラー）
+msg	No space left on device	ディスクの空き容量が足りません
+msg	Cannot allocate memory	メモリが足りません
+msg	Device or resource busy	ディスクが使用中です
+msg	Read-only file system	書き込みのできないファイルシステムです
+msg	Permission denied	アクセスが拒否されました
+msg	No such file or directory	ファイルまたはフォルダが見つかりません
+msg	No such device	デバイスが見つかりません
+msg	Invalid argument	指定が正しくありません

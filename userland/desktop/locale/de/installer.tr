@@ -537,3 +537,38 @@ msg	SATA/IDE	SATA/IDE
 msg	USB or removable	USB oder Wechselmedium
 # userland/desktop/installer/screens.c:2383
 msg	(4096-byte sectors)	(4096-Byte-Sektoren)
+# What the disk holds after a failure (screens.c screen_state_words).
+msg	The partition table was written.	Die Partitionstabelle wurde geschrieben.
+msg	The partition table was written; the running system uses it after a restart.	Die Partitionstabelle wurde geschrieben; das laufende System verwendet sie nach einem Neustart.
+msg	The partitions were formatted.	Die Partitionen wurden formatiert.
+msg	The swap file of the new system is still in use; a restart frees it.	Die Auslagerungsdatei des neuen Systems wird noch verwendet; ein Neustart gibt sie frei.
+msg	The new system's partition is still mounted; a restart frees it.	Die Partition des neuen Systems ist noch eingehängt; ein Neustart gibt sie frei.
+msg	The EFI system partition is still mounted; a restart frees it.	Die EFI-Systempartition ist noch eingehängt; ein Neustart gibt sie frei.
+# Why a change of the partitions failed (the helper's texts, flow.c kl_tr(text)).
+msg	the change does not hold together	die Änderung ist nicht schlüssig
+msg	another disk than the session's	es ist ein anderer Datenträger als der bearbeitete
+msg	the disk changed	der Datenträger hat sich geändert
+msg	the table cannot be read again	die Tabelle kann nicht erneut gelesen werden
+msg	not a GPT disk	kein GPT-Datenträger
+msg	the partition is not there	die Partition ist nicht vorhanden
+msg	the table was not changed	die Tabelle wurde nicht geändert
+msg	the table was written; the kernel uses it after a restart	die Tabelle wurde geschrieben; sie gilt nach einem Neustart
+msg	the table has no room for another entry	die Tabelle hat keinen Platz für einen weiteren Eintrag
+msg	the disk has an ESP	der Datenträger hat bereits eine EFI-Systempartition
+msg	the disk has no ESP; one is made with the partition	der Datenträger hat keine EFI-Systempartition; sie wird mit der Partition angelegt
+msg	the sectors are not free	der Bereich ist nicht frei
+msg	no slot or GUID for the partition	keine Nummer oder GUID für die Partition
+msg	the new partitions could not be prepared	die neuen Partitionen konnten nicht vorbereitet werden
+# Why an installation failed (the helper's texts, most of them the system's words for an error, screens.c kl_tr(app->fail_text)).
+msg	out of memory	nicht genügend Arbeitsspeicher
+msg	installing the packages took too long	die Installation der Pakete dauerte zu lange
+msg	Operation canceled	Vorgang abgebrochen
+msg	Input/output error	Eingabe-/Ausgabefehler
+msg	No space left on device	Kein Speicherplatz mehr auf dem Datenträger
+msg	Cannot allocate memory	Nicht genügend Arbeitsspeicher
+msg	Device or resource busy	Gerät oder Ressource belegt
+msg	Read-only file system	Schreibgeschütztes Dateisystem
+msg	Permission denied	Zugriff verweigert
+msg	No such file or directory	Datei oder Ordner nicht gefunden
+msg	No such device	Gerät nicht gefunden
+msg	Invalid argument	Ungültiges Argument
