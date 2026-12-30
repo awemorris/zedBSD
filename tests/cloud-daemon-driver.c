@@ -899,6 +899,7 @@ script_line(
 {
 	struct userfs_session *session;
 	struct userfs_space space;
+	struct userfs_attr attr;
 	struct fake_entry *entries;
 	char *fields[4];
 	char text[LINE_ROOM];
@@ -965,6 +966,14 @@ script_line(
 		if (fields[0][0] == 'p')
 			pause_left = fields[3] != NULL ? atoi(fields[3]) : 1;
 		(void)pthread_mutex_unlock(&hook_lock);
+	} else if (error == 0 && strcmp(fields[0], "node") == 0) {
+		/* The number a program that looked the path up holds. */
+		error = fake_stat(session, fields[2] != NULL ? fields[2] : "", &attr);
+		if (error == 0)
+			(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)attr.node);
+	} else if (error == 0 && strcmp(fields[0], "getattr") == 0) {
+		/* GETATTR of a number held, with no lookup before it. */
+		error = fields[2] != NULL ? fake_getattr(session, strtoull(fields[2], NULL, 10), &attr) : EINVAL;
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);
 		(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)space.blocks);
