@@ -83,6 +83,10 @@ struct ph_thumb {
  * lists and of the grid, the photo chosen in the grid (-1 for none), and
  * the grid's columns as last drawn (for Up and Down).
  *
+ * The photos selected (pick.c): a flag for each photo of the library, as
+ * many as the thumbnails, and how many are set; where a range starts (-1
+ * for none), and whether a tap picks instead of showing a photo whole.
+ *
  * The photo shown whole (-1 for the grid), its picture and the turns it
  * was made with (none until the window gives it; failed when it cannot be
  * made), the slideshow and when it goes on.
@@ -108,6 +112,11 @@ struct ph_view {
 	long chosen;
 	int columns;
 	int reveal;
+
+	unsigned char *picked;
+	size_t picked_count;
+	long anchor;
+	int picking;
 
 	long open;
 	struct kl_image picture;
@@ -222,6 +231,13 @@ int ph_worker_queue(size_t photo, int whole, int turns, const char *path, const 
 void ph_worker_drop_thumbs(void);
 int ph_worker_take(struct ph_result *result);
 int ph_worker_busy(void);
+
+/* The photos selected (pick.c); the list shown is given as indices into the library's photos. */
+void ph_pick_only(struct ph_view *view, long photo);
+void ph_pick_toggle(struct ph_view *view, long photo);
+void ph_pick_range(struct ph_view *view, const size_t *indices, size_t count, long photo);
+void ph_pick_all(struct ph_view *view, const size_t *indices, size_t count);
+void ph_pick_none(struct ph_view *view);
 
 /* The view (view.c). */
 int ph_view_init(struct ph_view *view);
