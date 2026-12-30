@@ -623,10 +623,12 @@ kl_text_break(
 			breakable = index;
 		}
 
-		/* After a character of Chinese or Japanese it may end too. */
-		breaks = text_breaks_after(codepoint, string[index]);
-		if (breaks)
-			wide = index;
+		/* After a character of Chinese or Japanese it may end too, when another follows. */
+		if (index < length) {
+			breaks = text_breaks_after(codepoint, string[index]);
+			if (breaks)
+				wide = index;
+		}
 	}
 
 	/* The whole string fits. */

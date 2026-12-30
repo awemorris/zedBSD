@@ -69,3 +69,38 @@ msg	The release is no longer offered.
 msg	There is not enough memory to keep the downloaded system.
 msg	The answer about the releases could not be understood.
 msg	The releases could not be reached. Check the network connection, then try again.
+# What the disk holds after a failure (screens.c screen_state_words).
+msg	The partition table was written.
+msg	The partition table was written; the running system uses it after a restart.
+msg	The partitions were formatted.
+msg	The swap file of the new system is still in use; a restart frees it.
+msg	The new system's partition is still mounted; a restart frees it.
+msg	The EFI system partition is still mounted; a restart frees it.
+# Why a change of the partitions failed (the helper's texts, flow.c kl_tr(text)).
+msg	the change does not hold together
+msg	another disk than the session's
+msg	the disk changed
+msg	the table cannot be read again
+msg	not a GPT disk
+msg	the partition is not there
+msg	the table was not changed
+msg	the table was written; the kernel uses it after a restart
+msg	the table has no room for another entry
+msg	the disk has an ESP
+msg	the disk has no ESP; one is made with the partition
+msg	the sectors are not free
+msg	no slot or GUID for the partition
+msg	the new partitions could not be prepared
+# Why an installation failed (the helper's texts, most of them the system's words for an error, screens.c kl_tr(app->fail_text)).
+msg	out of memory
+msg	installing the packages took too long
+msg	Operation canceled
+msg	Input/output error
+msg	No space left on device
+msg	Cannot allocate memory
+msg	Device or resource busy
+msg	Read-only file system
+msg	Permission denied
+msg	No such file or directory
+msg	No such device
+msg	Invalid argument

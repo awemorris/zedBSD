@@ -571,6 +571,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/NotoSansThaana-OFL.txt=${MIKUSCAPE_ROOT}/userland/desktop/fonts/noto-sans-thaana/LICENSE.txt"
 	"licenses/WHATWG-entities.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-entities"
 	"licenses/WHATWG-encoding.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/WHATWG-encoding"
+	"licenses/W3C-MathML-Core.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/W3C-MathML-Core"
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"

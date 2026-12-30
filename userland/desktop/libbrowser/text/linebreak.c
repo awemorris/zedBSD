@@ -45,6 +45,7 @@ static uint32_t linebreak_strip_flags(uint32_t c);
 static int linebreak_has_nu_flag(uint32_t c);
 static enum linebreak_class linebreak_class_of(uint32_t c);
 static int linebreak_ascii_no_break_before(uint32_t c);
+static int linebreak_ascii_opens_after(uint32_t c);
 static int linebreak_ascii_break_between(uint32_t before, uint32_t after);
 static int linebreak_pair_breaks(uint32_t before, uint32_t after, int nu_ctx, int flags);
 static int linebreak_is_hangul(enum linebreak_class cls);
@@ -538,6 +539,38 @@ linebreak_ascii_no_break_before(
 	}
 }
 
+/* Tells whether a line may break between an ASCII sign and an opening bracket after it. */
+static int
+linebreak_ascii_opens_after(
+	uint32_t c)
+{
+	/* Closing brackets, sentence marks and signs that belong to no word or price. */
+	switch (c) {
+	case '!':
+	case '"':
+	case '#':
+	case '%':
+	case '&':
+	case ')':
+	case '*':
+	case '+':
+	case ',':
+	case '.':
+	case ':':
+	case ';':
+	case '=':
+	case '>':
+	case '\\':
+	case ']':
+	case '|':
+	case '}':
+	case '~':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
 /* Evaluates the line-break rules for pairs where both characters are ASCII. */
 static int
 linebreak_ascii_break_between(
@@ -545,6 +578,7 @@ linebreak_ascii_break_between(
 	uint32_t after)
 {
 	int forbidden;
+	int opens;
 	int space;
 	int quote_before;
 	int quote_after;
@@ -558,11 +592,18 @@ linebreak_ascii_break_between(
 	if (before == '(' || before == '[' || before == '{')
 		return 0;
 
-	/* Quotation marks and trailing space suppress hyphen and question-mark breaks. */
+	/* An opening bracket begins a line after closing brackets and most signs ("[1][2]"), not after a letter or a digit. */
+	if (after == '(' || after == '<' || after == '[' || after == '{') {
+		opens = linebreak_ascii_opens_after(before);
+		if (opens)
+			return 1;
+	}
+
+	/* A trailing space and quotation marks suppress question-mark breaks; a quotation mark may follow a hyphen's. */
 	space = text_is_space(after);
 	quote_before = linebreak_is_quote(before);
 	quote_after = linebreak_is_quote(after);
-	if (space || quote_before || quote_after)
+	if (space || quote_before || (quote_after && before != '-'))
 		return 0;
 
 	/* Breaks after a hyphen (except before '$' or a minus before a digit) or '?'. */

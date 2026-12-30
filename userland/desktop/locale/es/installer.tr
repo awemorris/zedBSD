@@ -537,3 +537,38 @@ msg	SATA/IDE	SATA/IDE
 msg	USB or removable	USB o extraíble
 # userland/desktop/installer/screens.c:2383
 msg	(4096-byte sectors)	(sectores de 4096 bytes)
+# What the disk holds after a failure (screens.c screen_state_words).
+msg	The partition table was written.	Se escribió la tabla de particiones.
+msg	The partition table was written; the running system uses it after a restart.	Se escribió la tabla de particiones; el sistema en ejecución la usará después de reiniciar.
+msg	The partitions were formatted.	Se formatearon las particiones.
+msg	The swap file of the new system is still in use; a restart frees it.	El archivo de intercambio del sistema nuevo sigue en uso; al reiniciar se libera.
+msg	The new system's partition is still mounted; a restart frees it.	La partición del sistema nuevo sigue montada; al reiniciar se libera.
+msg	The EFI system partition is still mounted; a restart frees it.	La partición del sistema EFI sigue montada; al reiniciar se libera.
+# Why a change of the partitions failed (the helper's texts, flow.c kl_tr(text)).
+msg	the change does not hold together	el cambio no es coherente
+msg	another disk than the session's	no es el disco que se está modificando
+msg	the disk changed	el disco ha cambiado
+msg	the table cannot be read again	no se puede volver a leer la tabla
+msg	not a GPT disk	no es un disco GPT
+msg	the partition is not there	la partición no existe
+msg	the table was not changed	la tabla no se modificó
+msg	the table was written; the kernel uses it after a restart	la tabla se escribió; se usará después de reiniciar
+msg	the table has no room for another entry	la tabla no tiene espacio para otra entrada
+msg	the disk has an ESP	el disco ya tiene una partición del sistema EFI
+msg	the disk has no ESP; one is made with the partition	el disco no tiene partición del sistema EFI; se crea junto con la partición
+msg	the sectors are not free	ese espacio no está libre
+msg	no slot or GUID for the partition	no hay número ni GUID para la partición
+msg	the new partitions could not be prepared	no se pudieron preparar las particiones nuevas
+# Why an installation failed (the helper's texts, most of them the system's words for an error, screens.c kl_tr(app->fail_text)).
+msg	out of memory	memoria insuficiente
+msg	installing the packages took too long	la instalación de los paquetes tardó demasiado
+msg	Operation canceled	Operación cancelada
+msg	Input/output error	Error de entrada/salida
+msg	No space left on device	No queda espacio en el disco
+msg	Cannot allocate memory	Memoria insuficiente
+msg	Device or resource busy	Dispositivo o recurso ocupado
+msg	Read-only file system	Sistema de archivos de solo lectura
+msg	Permission denied	Permiso denegado
+msg	No such file or directory	No existe el archivo o la carpeta
+msg	No such device	No existe el dispositivo
+msg	Invalid argument	Argumento no válido
