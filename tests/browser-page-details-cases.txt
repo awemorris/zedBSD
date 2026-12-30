@@ -232,3 +232,26 @@ t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){r
 = 91 99 2 HTML HTML
 = 120 75 50 s HTML
 = 180 50 100 s HTML
+@@ navigation-frame-first-entries
+<iframe id=f></iframe><iframe id=g srcdoc="<script>parent.t('srcdoc',navigation.activation.navigationType,navigation.activation.from,navigation.activation.entry===navigation.currentEntry)</script>"></iframe>
+<script>t(navigation.activation.navigationType,String(navigation.activation.from));var n=$('f').contentWindow.navigation;t(n.entries().length,String(n.currentEntry),String(n.activation),n.canGoBack);</script>
+<iframe id=d src="data:text/html,<script>parent.postMessage(navigation.activation+' '+navigation.entries().length+' '+navigation.currentEntry+' '+(navigation.activation&&navigation.activation.navigationType),'*')</script>"></iframe><script>onmessage=function(e){t('data',e.data)}</script>
+= push null
+= 0 null null false
+= srcdoc replace  true
+= data null 0 null null
+@@ navigation-frame-first-is-replace
+<iframe id=f srcdoc="<a id=a href='#x'>x</a>"></iframe><script>onload=function(){var w=$('f').contentWindow;t(w.navigation.activation.navigationType,w.navigation.entries().length);w.location.reload();$('f').onload=function(){t('reload',$('f').contentWindow.navigation.activation.navigationType)}}</script>
+= replace 1
+= reload reload
+@@ navigation-blank-has-no-entries
+<script>onload=function(){var f=document.createElement('iframe');document.body.append(f);var w=f.contentWindow;t(w.navigation.entries().length,String(w.navigation.currentEntry));w.document.open();w.document.write('<p>x');w.document.close();t(w.navigation.entries().length,String(w.navigation.activation));why(function(){w.navigation.updateCurrentEntry({state:1})});t(why(function(){w.navigation.updateCurrentEntry({state:1})}))}</script>
+= 0 null
+= 0 null
+= InvalidStateError
+@@ performance-navigation-id
+<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><rect width='200' height='200'/></svg>"><p>text text</p><script>performance.mark('m');performance.measure('q');
+var id=performance.getEntriesByName('m')[0].navigationId;t(id===performance.getEntriesByName('q')[0].navigationId,id>=100,Object.keys(performance.getEntriesByName('q')[0].toJSON()).join());
+t(why(function(){PerformanceEntry.prototype.navigationId}));</script>
+= true true name,entryType,startTime,duration,navigationId
+= TypeError
