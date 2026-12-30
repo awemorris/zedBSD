@@ -1,5 +1,14 @@
 # The source list of libmedia, read by its Makefile and apps/browser/win32/Makefile.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+# The files every codec uses are at the top; the others are in a directory, by codec.  A file
+# includes a file of another directory by its path from the top of the tree.
+#   aac/    the AAC decoder and encoder
+#   audio/  the converter the sound codecs share
+#   h264/   H.264, on the CPU and through Vulkan Video
+#   h265/   H.265, on the CPU and through Vulkan Video
+#   pcm/    PCM
+#   sbc/    SBC
+#   video/  what the video codecs share
 # Its operating-system layer on a POSIX system (the Windows build has media-os-win32.c in its place).
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
 LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c userland/desktop/libmedia/decoder.c \
