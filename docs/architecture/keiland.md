@@ -2228,6 +2228,16 @@ loses the connection and does not end within 10 seconds is stopped. The
 compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
+While any program records, the bar's status says so: an orange microphone while a
+microphone's stream runs, a red dot while the sound being played is recorded,
+each kept one second after the last such stream stopped, and a row of the status
+panel says the same in words. The counts come from audiod, which tells no
+identity, so the mark does not say who records. The mark is a notice only: it
+stops nothing and grants nothing. Where the sound service does not count its
+recordings (the Linux and FreeBSD ports, an older audiod) there is no mark, and
+there is none where there is no bar (the lock and login screens, a full-screen
+window).
+
 **Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the
 status panel, open the popup (`cloud-bar.c`), the second level of the cloud
 controls, in the glass look and the plain one. It shows the accounts (and a

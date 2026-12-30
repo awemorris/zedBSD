@@ -571,6 +571,10 @@ series whole.  Removed days are deleted once the series is created.  `cut` names
 longer in the series.  `tell` is 1 only when the user agreed that the others
 are told.  New objects are `i/<stream>/new-<uuid>` with the uuid of the change.
 
+A series the service removed and the user makes anew is created with the
+`dates` and `gone` that the series itself holds; its turns changed on their own,
+and removed turns that are records of their own, are not in it.
+
 "This and later" from a later turn parts the series into two changes, to be
 stored in this order: the creation of the new series, waiting (`after`) for the
 last change of the old key, and then the cut of the old series, waiting for the
