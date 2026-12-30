@@ -39,6 +39,8 @@
  *   -l        lists the shaders and exits
  *   -n        negative control: one expected word of each shader is made
  *             wrong on purpose, so that every shader that runs must FAIL
+ *   -f        runs a shader that needs more storage buffers than the
+ *             device reports (see below)
  *
  * Each shader prints one line, then each stage its totals and the run its
  * verdict:
@@ -66,13 +68,21 @@
  * and the exit status 0 only when every selected shader within the limits
  * passed.
  *
+ * With -f the number of storage buffers is not compared with the reported
+ * one, so that a driver that takes more than it says can be checked (the
+ * other limits still hold).  A shader that ran past the reported number
+ * counts like any other, and its line ends with what it exceeded:
+ *
+ *   vkcompute: s1-buffers-8: PASS, 4608/4608 words (beyond maxPerStageDescriptorStorageBuffers 4)
+ *
  * Run with -g first, it is the graphics checks instead (graphics.inc): draws
  * whose shaders use what OpenGL asks of a driver's shader compiler beyond
  * compute -- large uniform blocks, sampling with gather, the fragment
  * shader's depth and sample mask, a vertex shader's atomics -- each
- * compared pixel by pixel with C:
+ * compared pixel by pixel with C.  Here -f also leaves out the reported
+ * total of storage buffers and colour targets of a fragment shader:
  *
- *   vkcompute -g [-n] [NAME]...
+ *   vkcompute -g [-n] [-f] [NAME]...
  *   vkcompute: g-gather: PASS, 4096/4096 words
  *   vkcompute: <device>: graphics PASS, 6/6
  */

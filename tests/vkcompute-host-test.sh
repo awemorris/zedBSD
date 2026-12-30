@@ -50,10 +50,10 @@ check() {
 	echo "$name: ok: $last"
 }
 
-check compute 0 'oracle PASS, \([0-9][0-9]*\)/\1 within limits, 0 beyond limits$' -a
-check graphics 0 'graphics PASS, \([0-9][0-9]*\)/\1$' -g
-check compute-negative 1 'oracle FAIL, 0/[1-9][0-9]* within limits, 0 beyond limits$' -a -n
-check graphics-negative 1 'graphics FAIL, 0/[1-9][0-9]*$' -g -n
+check compute 0 'oracle PASS, \([0-9][0-9]*\)/\1 within limits, 0 beyond limits$' -a -f
+check graphics 0 'graphics PASS, \([0-9][0-9]*\)/\1$' -g -f
+check compute-negative 1 'oracle FAIL, 0/[1-9][0-9]* within limits, 0 beyond limits$' -a -f -n
+check graphics-negative 1 'graphics FAIL, 0/[1-9][0-9]*$' -g -f -n
 
 if [ "$failures" -ne 0 ]; then
 	echo "vkcompute-host-test: FAIL"
