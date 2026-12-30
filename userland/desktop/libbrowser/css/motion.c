@@ -31,7 +31,7 @@
  * table belongs to the page and outlives the style engine (which is made
  * again from time to time), so that a transition goes on through that.
  *
- * Only these properties move here: the others (rotate included) take the
+ * Only these properties move here: the others take the
  * new value at once, except the few the page's script moves itself.  A length
  * moves only between two values of pixels, percentages or kept calculations:
  * from or to auto, none or a keyword it takes the new value at once.  Frames are asked for by
@@ -178,6 +178,7 @@ enum motion_field_kind {
 	MOTION_FIELD_STRETCH,
 	MOTION_FIELD_ASPECT,
 	MOTION_FIELD_KIND_LENGTH,
+	MOTION_FIELD_ROTATE,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -288,6 +289,7 @@ static const struct motion_field motion_fields[] = {
 	{ "offset-anchor", "offset", MOTION_FIELD_ORIGIN, 3 },
 	{ "offset-position", "offset", MOTION_FIELD_ORIGIN, 4 },
 	{ "offset-rotate", "offset", MOTION_FIELD_OFFSET_ROTATE, 0 },
+	{ "rotate", "", MOTION_FIELD_ROTATE, 0 },
 	{ "offset-path", "offset", MOTION_FIELD_OFFSET_PATH, 0 },
 	{ "float", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, float_side) },
 	{ "clear", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, clear) },
@@ -510,6 +512,8 @@ struct motion_value {
 	float translate_z;
 	float scale[3];
 	int own;
+	/* The rotate property's axis and angle in degrees (own says whether it is written; none is not). */
+	float turn[4];
 	struct css_length length;
 	float opacity;
 	float number;
@@ -756,6 +760,8 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
+static int motion_turn_axis(const struct motion_value *value, double axis[3], double *angle);
+static void motion_mix_rotate(const struct motion_value *a, const struct motion_value *b, float t, struct motion_value *out);
 static void motion_style_color(int which, uint32_t color, int set, struct motion_value *value);
 static void motion_style_color_get(const struct css_style *style, int which, struct motion_value *value);
 static void motion_style_color_put(struct css_style *style, int which, const struct motion_value *value);
@@ -1486,6 +1492,12 @@ motion_get(
 					}
 				}
 				break;
+			case MOTION_FIELD_ROTATE:
+				if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
+					value->own = CSS_OWN_ROTATE;
+					memcpy(value->turn, style->rotate_own, sizeof(value->turn));
+				}
+				break;
 			case MOTION_FIELD_OFFSET_ROTATE:
 				value->whole = style->offset_rotate_fixed ? 1.0 : 0.0;
 				value->number = style->offset_rotate;
@@ -2042,6 +2054,19 @@ motion_put(
 					}
 				}
 				break;
+			case MOTION_FIELD_ROTATE:
+				/* none is the initial axis with no turn. */
+				if (value->own != 0) {
+					memcpy(style->rotate_own, value->turn, sizeof(style->rotate_own));
+					style->transform_own |= CSS_OWN_ROTATE;
+				} else {
+					style->rotate_own[0] = 0.0f;
+					style->rotate_own[1] = 0.0f;
+					style->rotate_own[2] = 1.0f;
+					style->rotate_own[3] = 0.0f;
+					style->transform_own &= ~CSS_OWN_ROTATE;
+				}
+				break;
 			case MOTION_FIELD_OFFSET_ROTATE:
 				style->offset_rotate_fixed = value->whole != 0.0 ? 1 : 0;
 				style->offset_rotate = value->number;
@@ -2234,6 +2259,8 @@ motion_equal(
 			}
 			return 1;
 		}
+		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
+			return a->own == b->own && (a->own == 0 || memcmp(a->turn, b->turn, sizeof(a->turn)) == 0);
 		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
 			if (a->keyword != b->keyword)
 				return 0;
@@ -2339,6 +2366,9 @@ motion_interpolable(
 			}
 			return 0;
 		}
+		/* Any two rotations move (none is no turn about the other's axis). */
+		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE)
+			return 1;
 		if (a->keyword || b->keyword)
 			return 0;
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE)
@@ -3068,6 +3098,130 @@ motion_mix_offset_path(
 }
 
 /*
+ * Reads the unit axis and the angle (in degrees) of a rotate value: 0 for none, a zero angle or an axis of no length, which
+ * are no turn, and leave the axis and the angle zero.
+ */
+static int
+motion_turn_axis(
+	const struct motion_value *value,
+	double axis[3],
+	double *angle)
+{
+	double length;
+	int index;
+
+	axis[0] = 0.0;
+	axis[1] = 0.0;
+	axis[2] = 0.0;
+	*angle = 0.0;
+	if (value->own == 0 || value->turn[3] == 0.0f)
+		return 0;
+	length = sqrt((double)value->turn[0] * value->turn[0] + (double)value->turn[1] * value->turn[1] + (double)value->turn[2] * value->turn[2]);
+	if (!(length > 0.0))
+		return 0;
+	for (index = 0; index < 3; index++)
+		axis[index] = (double)value->turn[index] / length;
+	*angle = (double)value->turn[3];
+	return 1;
+}
+
+/*
+ * Mixes two values of the rotate property at t.  none (or no turn) is no turn about the other's axis; values of one axis mix
+ * their angles, so that turns are kept; others mix as quaternions along the shorter way round.  The ends are the values as they
+ * are.
+ */
+static void
+motion_mix_rotate(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct motion_value *out)
+{
+	double axis_a[3];
+	double axis_b[3];
+	double from[4];
+	double to[4];
+	double mixed[4];
+	double angle_a;
+	double angle_b;
+	double dot;
+	double theta;
+	double length;
+	double half;
+	double share_a;
+	double share_b;
+	int turns_a;
+	int turns_b;
+	int index;
+
+	/* The ends are the values as they are. */
+	if (t == 0.0f || t == 1.0f) {
+		out->own = t == 0.0f ? a->own : b->own;
+		memcpy(out->turn, t == 0.0f ? a->turn : b->turn, sizeof(out->turn));
+		return;
+	}
+	turns_a = motion_turn_axis(a, axis_a, &angle_a);
+	turns_b = motion_turn_axis(b, axis_b, &angle_b);
+	out->own = CSS_OWN_ROTATE;
+	if (!turns_a)
+		memcpy(axis_a, axis_b, sizeof(axis_a));
+	if (!turns_b)
+		memcpy(axis_b, axis_a, sizeof(axis_b));
+	if (!turns_a && !turns_b) {
+		out->turn[2] = 1.0f;
+		return;
+	}
+
+	/* One axis: the angles mix, and the axis is kept as written. */
+	dot = axis_a[0] * axis_b[0] + axis_a[1] * axis_b[1] + axis_a[2] * axis_b[2];
+	if (dot > 1.0 - 1e-9) {
+		memcpy(out->turn, turns_b ? b->turn : a->turn, sizeof(out->turn));
+		out->turn[3] = (float)(angle_a + (angle_b - angle_a) * (double)t);
+		return;
+	}
+
+	/* Two axes: the quaternions of both, along the shorter way round. */
+	half = angle_a * MOTION_PI / 360.0;
+	for (index = 0; index < 3; index++)
+		from[index] = axis_a[index] * sin(half);
+	from[3] = cos(half);
+	half = angle_b * MOTION_PI / 360.0;
+	for (index = 0; index < 3; index++)
+		to[index] = axis_b[index] * sin(half);
+	to[3] = cos(half);
+	dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
+	if (dot < 0.0) {
+		dot = -dot;
+		for (index = 0; index < 4; index++)
+			to[index] = -to[index];
+	}
+	share_a = 1.0 - (double)t;
+	share_b = (double)t;
+	if (dot < 0.9995) {
+		theta = acos(dot);
+		share_a = sin((1.0 - (double)t) * theta) / sin(theta);
+		share_b = sin((double)t * theta) / sin(theta);
+	}
+	for (index = 0; index < 4; index++)
+		mixed[index] = share_a * from[index] + share_b * to[index];
+	length = sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2] + mixed[3] * mixed[3]);
+	if (mixed[3] < 0.0)
+		length = -length;
+	for (index = 0; index < 4; index++)
+		mixed[index] /= length;
+
+	/* Back to an axis and an angle. */
+	half = sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2]);
+	if (half < 1e-9) {
+		out->turn[2] = 1.0f;
+		return;
+	}
+	for (index = 0; index < 3; index++)
+		out->turn[index] = (float)(mixed[index] / half);
+	out->turn[3] = (float)(2.0 * atan2(half, mixed[3]) * 180.0 / MOTION_PI);
+}
+
+/*
  * Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform, the tracks, the shadows or the filter
  * functions in buffer).  The color is the element's, which the text shadows of currentcolor take.
  */
@@ -3188,6 +3342,10 @@ motion_mix(
 			for (index = 0; index < 2; index++)
 				out->edges[index] = motion_mix_length(&a->edges[index], &b->edges[index], t, holder);
 			out->number = motion_lerp(a->number, b->number, t);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_ROTATE) {
+			motion_mix_rotate(a, b, t, out);
 			break;
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE) {
@@ -4992,8 +5150,9 @@ motion_painted(
 	if (channel == CSS_MOTION_TRANSFORM || channel == CSS_MOTION_TRANSLATE || channel == CSS_MOTION_SCALE || channel == MOTION_OPACITY)
 		return 1;
 
-	/* The color, the background, the border, the outline, the corners and the shadows. */
+	/* The color, the background, the border, the outline, the corners, the shadows and the rotate property (a transform). */
 	switch (motion_field_kind(channel)) {
+	case MOTION_FIELD_ROTATE:
 	case MOTION_FIELD_COLOR:
 	case MOTION_FIELD_BACKGROUND_COLOR:
 	case MOTION_FIELD_BORDER_COLOR:
