@@ -6,19 +6,16 @@
  */
 
 /*
- * The System Monitor's source of the machine itself (WS134 p013,
- * plan/ws134/design.md section 1.5): the frames of libkeiland's
- * kl_system_monitor_*, which the compositor samples, made into the
- * monitor's frames.
+ * The System Monitor's source of the machine itself: the frames of
+ * libkeiland's kl_system_monitor_*, which the compositor samples, made into
+ * the monitor's frames.
  *
- * A field the system does not give (the CPU's frequency everywhere, a
- * GPU's use and temperature on a virtual GPU, ...) is shown as 0, not a
- * stand-in (2026-10-22 user:
- * "テレメトリが取れないときは0表示にしてください。"): only the
- * simulation's own source makes values up.  Such a field is not valid, so
- * the rules never grade the system by it (rules.c).  No
- * device is made up: the GPUs are the system's, or the one that draws the
- * window when the system names none.
+ * A field the system does not give (the CPU's frequency everywhere, a GPU's
+ * use and temperature on a virtual GPU, ...) is shown as 0, not a stand-in:
+ * only the simulation's own source makes values up.  Such a field is not
+ * valid, so the rules never grade the system by it (rules.c).  No device is
+ * made up: the GPUs are the system's, or the one that draws the window when
+ * the system names none.
  */
 
 #include "app.h"

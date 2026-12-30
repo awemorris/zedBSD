@@ -543,7 +543,7 @@ struct layout_svg_fo {
  */
 #define LAYOUT_KEPT_WIDTHS	4
 
-/* The room of lines that run down a column or a row whose height is not fixed: more than any line needs. */
+/* The room of lines that run down a column or a row whose height is not fixed (a flex column's or an orthogonal grid item's): more than any line needs. */
 #define LAYOUT_ROOM_UNBOUNDED	((layout_unit)1 << 23)
 
 /*
@@ -732,6 +732,12 @@ struct layout_box {
 	int vertical_inline;
 	/* An in-flow item of a horizontal grid whose writing mode is vertical; its inline room is the row's height (negative: unbounded). */
 	int grid_orthogonal;
+	/*
+	 * The least and the most margin box height such an item was measured to have in rows not yet sized: with its lines
+	 * broken wherever they may, and with none broken (-1: not measured).
+	 */
+	layout_unit grid_least;
+	layout_unit grid_most;
 	/* The style of a block container's ::first-line (NULL when it has none); its first line takes the inherited colour and line height from it. */
 	const struct css_style *first_line_style;
 	/* The size of the grid area a grid item was placed in (its containing block); set when grid_area_set. */
@@ -893,6 +899,9 @@ struct layout_box {
 	struct layout_math_glyph *math_glyph;
 	layout_unit math_target[2];
 	unsigned char math_stretched;
+
+	/* The box is being laid out as wide as the content math.c places (layout_math_take). */
+	unsigned char math_fit;
 	unsigned char math_leading;
 
 	/* The mo the box is about and whether it is space-like, once found (math-operator.c). */
@@ -1422,6 +1431,10 @@ struct layout_font_memo {
 	uint16_t palettes[CSS_FAMILIES_MAX];
 	int weight;
 	int italic;
+	/* What picks a variable font's instance: font-stretch, the optical size (0: none, or no font takes one) and font-variation-settings. */
+	float stretch;
+	float optical;
+	const struct vm_string *variation_settings;
 	int default_face;
 	int face;
 	int composite;
@@ -2594,6 +2607,12 @@ int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *bo
 int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_features(const struct css_style *style, struct text_font *font);
+/* Reads what a normalized font-variation-settings value (an atom, NULL for normal) gives each axis. */
+void layout_variation_settings(const struct vm_string *settings, struct text_axes *axes);
+/* What a style asks of the axes of a variable font (optical 0: no optical size). */
+void layout_font_variation(float stretch, float optical, const struct vm_string *settings, struct text_variation *variation);
+/* The optical size a font size asks for under font-optical-sizing: auto (whole pixels). */
+float layout_optical_size(float size);
 void layout_font_language(const struct css_style *style, struct text_font *font);
 /* The width in pixels of the digit 0 in a font (the ch unit); negative when the text cannot tell. */
 float layout_zero_width(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
@@ -2972,6 +2991,9 @@ struct layout_text_lines {
 	int wrap;
 	int anywhere;
 	int break_all;
+	int keep_all;
+	/* Whether ideographic spaces at a line's end hang past it, as the other white space does. */
+	int ideographic_hangs;
 	int break_flags;
 	size_t next;
 	/* The end of the hard line next is in: the offset of its line feed, or length (0 before the first line). */

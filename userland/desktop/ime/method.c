@@ -6,20 +6,21 @@
  */
 
 /*
- * The input method's protocol side: the input method object, its keyboard grab, the
- * virtual keyboard it gives unused keys back on, and the compositor's status.
+ * The input method's protocol side: the input method object, its keyboard
+ * grab, the virtual keyboard it gives unused keys back on, and the
+ * compositor's status.
  *
- * Each key press the grab hears goes to the language chosen; what the
- * engine makes becomes set_preedit_string, commit_string and a commit,
- * which is sent for every press so that compositor hears an answer.  A key
- * the engine does not use goes back on the virtual keyboard, and so does
- * its release.  The text around the cursor the compositor reports goes to
- * the engines, and a commit they take back deletes its text before the
- * cursor (delete_surrounding_text).  Alt+Space (the compositor's next) commits what is composed and
- * chooses the next language; the compositor hears the language and whether text
- * is being composed on the status.  A deactivation drops what is composed:
- * The compositor has already committed the preedit to the application.  Nothing
- * typed is written to the log.
+ * Each key press the grab hears goes to the language chosen; what the engine
+ * makes becomes set_preedit_string, commit_string and a commit, which is sent
+ * for every press so that compositor hears an answer.  A key the engine does
+ * not use goes back on the virtual keyboard, and so does its release.  The
+ * text around the cursor the compositor reports goes to the engines, and a
+ * commit they take back deletes its text before the cursor
+ * (delete_surrounding_text).  Alt+Space (the compositor's next) commits what
+ * is composed and chooses the next language; the compositor hears the
+ * language and whether text is being composed on the status.  A deactivation
+ * drops what is composed: The compositor has already committed the preedit to
+ * the application.  Nothing typed is written to the log.
  */
 
 #include "program.h"
@@ -206,8 +207,8 @@ program_repeat_timeout(
 }
 
 /*
- * Presses the held key again when its next press is due, as the compositor would
- * repeat a key for an application.
+ * Presses the held key again when its next press is due, as the compositor
+ * would repeat a key for an application.
  */
 void
 program_repeat_due(
@@ -222,7 +223,7 @@ program_repeat_due(
 	if (now_ms < program->repeat.next_ms)
 		return;
 
-	/* The next one an interval after this one was due (BUG-172), from now when the loop fell a whole interval behind. */
+	/* The next one an interval after this one was due, from now when the loop fell a whole interval behind. */
 	interval = 1000U / (uint32_t)program->repeat.rate;
 	program->repeat.next_ms += interval;
 	if (program->repeat.next_ms <= now_ms)
@@ -406,8 +407,8 @@ method_content_type(
 }
 
 /*
- * Applies the state the compositor sent: an activation or a deactivation starts
- * the engines from nothing, and the content type tells them whether to
+ * Applies the state the compositor sent: an activation or a deactivation
+ * starts the engines from nothing, and the content type tells them whether to
  * learn.
  */
 static void
@@ -572,8 +573,8 @@ grab_modifiers(
 }
 
 /*
- * Keeps the repeat the compositor tells: presses per second (none when zero) and
- * the wait before the first.
+ * Keeps the repeat the compositor tells: presses per second (none when zero)
+ * and the wait before the first.
  */
 static void
 grab_repeat_info(
@@ -634,9 +635,9 @@ status_select(
 	program = data;
 	for (i = 0; i < program->engine_count; i++) {
 		/*
-		 * The engine's own ID, or one of its modes.  An engine with modes is
-		 * asked for its own ID too: that ID may name one of them, and it must
-		 * leave the mode it is in.
+		 * The engine's own ID, or one of its modes.  An engine with
+		 * modes is asked for its own ID too: that ID may name one of
+		 * them, and it must leave the mode it is in.
 		 */
 		order = strcmp(program->engines[i].ops->id, id);
 		taken = order == 0;
@@ -666,8 +667,8 @@ status_select(
 }
 
 /*
- * Sends what the engine made: the text to commit, the preedit and its
- * cursor, and the commit that applies them; the compositor hears whether text is
+ * Sends what the engine made: the text to commit, the preedit and its cursor,
+ * and the commit that applies them; the compositor hears whether text is
  * being composed.
  */
 static void
@@ -705,8 +706,8 @@ method_send(
 }
 
 /*
- * Tells the compositor the language again when the engine chosen has changed its
- * mode since it was last told.
+ * Tells the compositor the language again when the engine chosen has changed
+ * its mode since it was last told.
  */
 static void
 method_follow_mode(

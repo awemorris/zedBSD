@@ -18,6 +18,7 @@
  * it.
  */
 
+#include "userland/desktop/cloudsync/control.h"
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
@@ -48,6 +49,10 @@
 
 #define KILLS		20
 #define FILES_MAX	128
+#define SMALL_FILES	20
+#define BIG_FILES	2		/* one more than the daemon's thread and one sender could take */
+#define BIG_MIB		100
+#define FILL_MS		180000		/* writing it through the fake kernel, with the sanitizers */
 
 /* One file a kill test wrote and what it may hold at the service. */
 struct written {
@@ -71,6 +76,15 @@ static void test_restored_language(void);
 static int server_has_copy(const char *start);
 static void rescue_stray(const struct place *place, struct child *child, const char *file, const char *folder);
 static void measure_idle(void);
+static void test_parallel(void);
+static void test_damaged_wait(void);
+static void test_rescue_full(void);
+static void test_room(void);
+static int64_t status_done(struct ol_watch *watch, const char *id);
+static void check_sent_once(void);
+static int delay_only_big(int set);
+static char *damaged_value(const char *account);
+static int cache_files(const char *account, const char *folder);
 
 /* Runs the daemon when told so, else the whole test. */
 int
@@ -125,6 +139,14 @@ main(
 		test_rescue();
 	if (wanted(only, "restored"))
 		test_restored_language();
+	if (wanted(only, "parallel"))
+		test_parallel();
+	if (wanted(only, "damaged"))
+		test_damaged_wait();
+	if (wanted(only, "full"))
+		test_rescue_full();
+	if (wanted(only, "room"))
+		test_room();
 
 	if (failures != 0) {
 		printf("cloud-run-test: FAIL (%d)\n", failures);
@@ -560,6 +582,7 @@ test_busy_mount(void)
 	int files;
 	int files_after;
 	pid_t accountd;
+	int64_t began;
 
 	printf("== test_busy_mount\n");
 	seed_graph();
@@ -575,17 +598,21 @@ test_busy_mount(void)
 	before = account_digest(&place, &files);
 	CHECK(files > 0);
 
-	/* The first begin of the next daemon and its first retry are refused. */
-	start_daemon(&child, &place, "2");
+	/* The begin and the next 29 tries are refused; the account waits, untouched. */
+	start_daemon(&child, &place, "30");
+	began = mono_ms();
 	watch = open_watch(&place);
-	CHECK(wait_phase(watch, ID_A, "broken", 10000) == 1);
+	CHECK(wait_phase(watch, ID_A, "waiting", 10000) == 1);
 	after = account_digest(&place, &files_after);
 	CHECK(before == after && files == files_after);
 
-	/* Then it mounts, and the file arrives. */
-	wait_mounted(&child, place.mount);
-	expect_cat(&child, place.mount, "zq-keep.txt", "kept bytes");
+	/* The service comes back while still busy: a first call cut would set a long wait. */
 	cut_service(graph_ctrl, 0);
+
+	/* Then it mounts soon after the mount is free, and the file arrives. */
+	wait_mounted(&child, place.mount);
+	CHECK(mono_ms() - began < 10000);
+	expect_cat(&child, place.mount, "zq-keep.txt", "kept bytes");
 	CHECK(wait_server_file(graph_ctrl, 0, "zq-keep.txt", 10, 30000) == 1);
 	ol_watch_close(watch);
 	stop_daemon(&child);
@@ -688,9 +715,9 @@ test_removal(void)
 	CHECK(stat(account, &status) == 0);
 	CHECK(control(watch, OL_OP_RELEASE, "{\"account\":\"" ID_A "\"}", NULL) == 0);
 
-	/* Sent, then nothing is only here and the account may go. */
+	/* Sent, then nothing is only here and the account may go.  A call cut before holds for half a minute. */
 	cut_service(graph_ctrl, 0);
-	CHECK(wait_server_file(graph_ctrl, 0, "zq-u.txt", 6, 30000) == 1);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-u.txt", 6, 90000) == 1);
 	deadline = mono_ms() + 20000;
 	for (;;) {
 		CHECK(control(watch, OL_OP_HOLD, "{\"account\":\"" ID_A "\",\"use\":0}", NULL) == 0);
@@ -941,4 +968,427 @@ measure_idle(void)
 	stop_daemon(&child);
 	(void)kill(accountd, SIGTERM);
 	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * Large files going up slowly do not hold up small ones, each file goes up
+ * once, and the status shows the bytes going.
+ */
+static void
+test_parallel(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	char answer[256];
+	char name[32];
+	int64_t deadline;
+	int64_t first;
+	int64_t later;
+	int arrived;
+	int going;
+	int i;
+	pid_t accountd;
+
+	printf("== test_parallel\n");
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	watch = open_watch(&place);
+	CHECK(wait_phase(watch, ID_A, "idle", 60000) == 1);
+	ctrl_post(graph_ctrl, "/reset", "{}");
+	ctrl_post(graph_ctrl, "/plan", "{\"rules\":[{\"method\":\"PUT\",\"path\":\"^/up/\",\"count\":null,\"do\":{\"delay_ms\":2000}}]}");
+	for (i = 0; i < BIG_FILES; i++) {
+		send_line(&child, "fill\t%s\tzq-big%d.bin\t%d", place.mount, i, BIG_MIB);
+		memset(answer, 0, sizeof(answer));
+		CHECK(read_answer(&child, answer, sizeof(answer), FILL_MS) == 0);
+	}
+
+	/* Once the large ones are going, the small ones arrive while they still go. */
+	deadline = mono_ms() + 30000;
+	going = 0;
+	while (going < BIG_FILES && mono_ms() < deadline) {
+		going = delay_only_big(0);
+		sleep_ms(50);
+	}
+	CHECK(going == BIG_FILES);
+	(void)delay_only_big(1);
+	first = status_done(watch, ID_A);
+	for (i = 0; i < SMALL_FILES; i++) {
+		(void)snprintf(name, sizeof(name), "zq-s%02d.txt", i);
+		CHECK(command(&child, NULL, 0U, "write\t%s\t%s\tsmall", place.mount, name) == 0);
+	}
+	deadline = mono_ms() + 10000;
+	arrived = 0;
+	while (arrived < SMALL_FILES && mono_ms() < deadline) {
+		(void)snprintf(name, sizeof(name), "zq-s%02d.txt", arrived);
+		if (server_file(graph_ctrl, 0, name, NULL) == 1)
+			arrived++;
+		else
+			sleep_ms(50);
+	}
+	CHECK(arrived == SMALL_FILES);
+	CHECK(server_file(graph_ctrl, 0, "zq-big0.bin", NULL) == 0);
+	CHECK(server_file(graph_ctrl, 0, "zq-big1.bin", NULL) == 0);
+	deadline = mono_ms() + 10000;
+	later = status_done(watch, ID_A);
+	while (later <= first && mono_ms() < deadline) {
+		sleep_ms(100);
+		later = status_done(watch, ID_A);
+	}
+	CHECK(first >= 0);
+	CHECK(later > first);
+
+	/* The large ones arrive, and nothing went twice. */
+	for (i = 0; i < BIG_FILES; i++) {
+		(void)snprintf(name, sizeof(name), "zq-big%d.bin", i);
+		CHECK(wait_server_file(graph_ctrl, 0, name, (int64_t)BIG_MIB * 1024 * 1024, 180000) == 1);
+	}
+	for (i = 0; i < SMALL_FILES; i++) {
+		(void)snprintf(name, sizeof(name), "zq-s%02d.txt", i);
+		CHECK(server_file(graph_ctrl, 0, name, NULL) == 1);
+	}
+	check_sent_once();
+	ctrl_post(graph_ctrl, "/plan", "{\"rules\":[]}");
+	ol_watch_close(watch);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * A damaged table met while the mount is busy is not forgotten when the daemon
+ * is killed: the next one still recovers, and the file without a record is
+ * rescued.
+ */
+static void
+test_damaged_wait(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	struct stat status;
+	char account[600];
+	char marker[700];
+	char stray[700];
+	char restored[700];
+	char *value;
+	int64_t deadline;
+	pid_t accountd;
+
+	printf("== test_damaged_wait\n");
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	stop_daemon(&child);
+	(void)snprintf(account, sizeof(account), "%s/.local/share/keiland/cloud/" ID_A, place.home);
+	(void)snprintf(marker, sizeof(marker), "%s/data.db.damaged", account);
+	write_text(marker, "");
+	(void)snprintf(stray, sizeof(stray), "%s/edit/00000000000000d1", account);
+	write_text(stray, "left behind");
+
+	/* Waiting on the busy mount, then killed. */
+	start_daemon(&child, &place, "100000");
+	watch = open_watch(&place);
+	CHECK(wait_phase(watch, ID_A, "waiting", 10000) == 1);
+	sleep_ms(500);
+	ol_watch_close(watch);
+	kill_daemon(&child);
+	(void)close(child.from);
+	CHECK(stat(marker, &status) != 0);
+	value = damaged_value(account);
+	CHECK(value != NULL && strcmp(value, "1") == 0);
+	free(value);
+
+	/* The next one recovers from it and forgets it. */
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	(void)snprintf(restored, sizeof(restored), "%s/Documents/OneDrive Recovered Files/00000000000000d1", place.home);
+	deadline = mono_ms() + 10000;
+	while (stat(restored, &status) != 0 && mono_ms() < deadline)
+		sleep_ms(50);
+	CHECK(stat(restored, &status) == 0 && status.st_size == 11);
+	stop_daemon(&child);
+	value = damaged_value(account);
+	CHECK(value == NULL);
+	free(value);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * A file that could not be rescued on a full disk is once there is room, with
+ * a "restored" row among the recent.
+ */
+static void
+test_rescue_full(void)
+{
+	struct place place;
+	struct child child;
+	struct ol_watch *watch;
+	struct stat status;
+	char account[600];
+	char stray[700];
+	char restored[700];
+	char *answer;
+	int64_t deadline;
+	int told;
+	pid_t accountd;
+
+	printf("== test_rescue_full\n");
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	stop_daemon(&child);
+	(void)snprintf(account, sizeof(account), "%s/.local/share/keiland/cloud/" ID_A, place.home);
+	(void)snprintf(stray, sizeof(stray), "%s/edit/00000000000000e1", account);
+	write_text(stray, "left behind");
+
+	(void)setenv("CLOUD_RUN_FULL", "1", 1);
+	start_daemon(&child, &place, NULL);
+	(void)unsetenv("CLOUD_RUN_FULL");
+	wait_mounted(&child, place.mount);
+	(void)snprintf(restored, sizeof(restored), "%s/Documents/OneDrive Recovered Files/00000000000000e1", place.home);
+	sleep_ms(1000);
+	CHECK(stat(restored, &status) != 0);
+	CHECK(stat(stray, &status) == 0);
+
+	/* Room again: copied within the rescue's time, and told. */
+	CHECK(command(&child, NULL, 0U, "full\t%s\t0", place.mount) == 0);
+	deadline = mono_ms() + 10000;
+	while (stat(restored, &status) != 0 && mono_ms() < deadline)
+		sleep_ms(50);
+	CHECK(stat(restored, &status) == 0 && status.st_size == 11);
+	watch = open_watch(&place);
+	deadline = mono_ms() + 10000;
+	told = 0;
+	while (told == 0 && mono_ms() < deadline) {
+		answer = NULL;
+		if (control(watch, CL_OP_FILES, "{\"account\":\"" ID_A "\",\"section\":\"recent\"}", &answer) == 0 && answer != NULL)
+			told = strstr(answer, "\"restored\"") != NULL;
+		free(answer);
+		if (told == 0)
+			sleep_ms(200);
+	}
+	CHECK(told == 1);
+	CHECK(stat(stray, &status) != 0);
+	ol_watch_close(watch);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * A disk short of space loses only copies no program uses: what is written
+ * and not sent, and what is open, stay.
+ */
+static void
+test_room(void)
+{
+	struct place place;
+	struct child child;
+	char account[600];
+	int64_t deadline;
+	int cached;
+	int edits;
+	int payloads;
+	pid_t accountd;
+
+	printf("== test_room\n");
+	seed_graph();
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	(void)snprintf(account, sizeof(account), "%s/.local/share/keiland/cloud/" ID_A, place.home);
+	expect_cat(&child, place.mount, "zq-a.txt", "alpha");
+	expect_cat(&child, place.mount, "zq-b.txt", "beta");
+	expect_cat(&child, place.mount, "zq-sub/zq-c.txt", "charlie");
+	CHECK(command(&child, NULL, 0U, "hold\t%s\tzq-sub/zq-c.txt", place.mount) == 0);
+	cut_service(graph_ctrl, 1);
+	CHECK(command(&child, NULL, 0U, "write\t%s\tzq-w.txt\twaiting bytes", place.mount) == 0);
+	sleep_ms(1000);
+	cached = cache_files(account, "cache");
+	edits = cache_files(account, "edit");
+	payloads = cache_files(account, "payload");
+	CHECK(cached >= 3);
+	CHECK(edits + payloads >= 1);
+
+	/* Short of space: the copies not in use go, the rest stays. */
+	CHECK(command(&child, NULL, 0U, "low\t%s\t1", place.mount) == 0);
+	deadline = mono_ms() + 15000;
+	while (cache_files(account, "cache") > cached - 2 && mono_ms() < deadline)
+		sleep_ms(200);
+	CHECK(cache_files(account, "cache") <= cached - 2);
+	CHECK(cache_files(account, "cache") >= 1);
+	CHECK(cache_files(account, "edit") == edits);
+	CHECK(cache_files(account, "payload") == payloads);
+	CHECK(command(&child, NULL, 0U, "low\t%s\t0", place.mount) == 0);
+
+	/* The waiting bytes reach the service (after the wait a cut call sets), and a dropped copy comes again. */
+	cut_service(graph_ctrl, 0);
+	CHECK(wait_server_file(graph_ctrl, 0, "zq-w.txt", 13, 90000) == 1);
+	expect_cat(&child, place.mount, "zq-a.txt", "alpha");
+	CHECK(command(&child, NULL, 0U, "drop\t%s", place.mount) == 0);
+	stop_daemon(&child);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* The bytes done an account's status shows; -1 without the account. */
+static int64_t
+status_done(
+	struct ol_watch *watch,
+	const char *id)
+{
+	struct ol_status status;
+	size_t at;
+
+	(void)ol_watch_get(watch, 0U, &status);
+	for (at = 0U; status.running != 0 && at < status.count; at++) {
+		if (strcmp(status.accounts[at].id, id) == 0)
+			return status.accounts[at].done;
+	}
+	return -1;
+}
+
+/*
+ * How many uploads are going (their sessions are the only ones so far); with
+ * set, only they stay slow from now on.
+ */
+static int
+delay_only_big(
+	int set)
+{
+	struct mj_value *root;
+	struct mj_value *counts;
+	struct mj_value *entry;
+	char plan[1024];
+	char *text;
+	size_t used;
+	int found;
+
+	text = ctrl_http(graph_ctrl, "GET", "/stats", NULL);
+	if (text == NULL)
+		return 0;
+	root = NULL;
+	CHECK(ol_json_parse(text, strlen(text), &root) == 0);
+	free(text);
+	if (root == NULL)
+		return 0;
+	counts = ol_json_object(root, "counts");
+	found = 0;
+	used = (size_t)snprintf(plan, sizeof(plan), "{\"rules\":[");
+	for (entry = counts != NULL ? counts->child : NULL; entry != NULL; entry = entry->next) {
+		if (entry->key == NULL || strncmp(entry->key, "PUT /up/", 8U) != 0 || used >= sizeof(plan))
+			continue;
+		used += (size_t)snprintf(plan + used, sizeof(plan) - used,
+					 "%s{\"method\":\"PUT\",\"path\":\"^%s$\",\"count\":null,\"do\":{\"delay_ms\":2000}}",
+					 found != 0 ? "," : "", entry->key + 4);
+		found++;
+	}
+	mj_free(root);
+	if (set != 0 && used < sizeof(plan)) {
+		(void)snprintf(plan + used, sizeof(plan) - used, "]}");
+		ctrl_post(graph_ctrl, "/plan", plan);
+	}
+	return found;
+}
+
+/* Each file was given one upload session: none went up twice. */
+static void
+check_sent_once(void)
+{
+	struct mj_value *root;
+	struct mj_value *counts;
+	struct mj_value *entry;
+	char *text;
+	int sessions;
+	int twice;
+
+	text = ctrl_http(graph_ctrl, "GET", "/stats", NULL);
+	CHECK(text != NULL);
+	if (text == NULL)
+		return;
+	root = NULL;
+	CHECK(ol_json_parse(text, strlen(text), &root) == 0);
+	free(text);
+	if (root == NULL)
+		return;
+	counts = ol_json_object(root, "counts");
+	sessions = 0;
+	twice = 0;
+	for (entry = counts != NULL ? counts->child : NULL; entry != NULL; entry = entry->next) {
+		if (entry->key == NULL || entry->text == NULL || strstr(entry->key, "createUploadSession") == NULL)
+			continue;
+		sessions++;
+		if (atoi(entry->text) != 1)
+			twice++;
+	}
+	mj_free(root);
+	CHECK(sessions == SMALL_FILES + BIG_FILES);
+	CHECK(twice == 0);
+}
+
+/* The table's k/damaged, malloc'd, or NULL when it is not there. */
+static char *
+damaged_value(
+	const char *account)
+{
+	struct ol_db *db;
+	unsigned damaged;
+	void *value;
+	size_t length;
+	char path[700];
+	int error;
+
+	(void)snprintf(path, sizeof(path), "%s/data.db", account);
+	db = NULL;
+	damaged = 0U;
+	error = ol_db_open(path, 0U, &db, &damaged);
+	CHECK(error == 0);
+	if (error != 0)
+		return NULL;
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(db, "k/damaged", &value, &length);
+	CHECK(error == 0 || error == ENOENT);
+	ol_db_close(db);
+	return error == 0 ? value : NULL;
+}
+
+/* The regular files of one of the store's folders. */
+static int
+cache_files(
+	const char *account,
+	const char *folder)
+{
+	struct dirent *entry;
+	struct stat status;
+	char path[700];
+	char file[1024];
+	DIR *directory;
+	int count;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", account, folder);
+	directory = opendir(path);
+	if (directory == NULL)
+		return 0;
+	count = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		(void)snprintf(file, sizeof(file), "%s/%s", path, entry->d_name);
+		if (lstat(file, &status) == 0 && S_ISREG(status.st_mode))
+			count++;
+	}
+	(void)closedir(directory);
+	return count;
 }

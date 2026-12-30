@@ -22,6 +22,7 @@
 #include "editor.h"
 #include "labels.h"
 #include "model.h"
+#include "undo.h"
 #include "userland/desktop/typed-log.h"
 
 #include <errno.h>
@@ -1569,6 +1570,7 @@ side_remove(
 	int error;
 
 	left = 0;
+	cal_view_undo_commit(view);
 	error = cal_store_remove(list, &left);
 	cal_log("LIST removed error=%d left=%zu", error, left);
 

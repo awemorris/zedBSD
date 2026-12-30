@@ -399,11 +399,28 @@ The mount point is `~/OneDrive` or `~/Google Drive`; when that name is taken by
 something that is not an empty directory of the user's, ` 2` to ` 99` is added,
 and the name chosen is kept in the table.
 
-Each account has a thread that watches the table, one that sends the queue
-(the changes wait while the account is paused) and four that serve the mount;
-the daemon's own thread for the account runs the rounds that read the service's
-changes.  Every thread that calls the service has its own connection and
-cancel.
+Each account has a thread that watches the table, three that send the queue
+(the changes wait while the account is paused), one that keeps the account and
+four that serve the mount; the daemon's own thread for the account runs the
+rounds that read the service's changes, and sends what waits around them.  The
+queue gives a change to one thread only, so a large file does not hold up the
+small ones.  Every thread that calls the service has its own connection and
+cancel: three fetches, three senders and the round, seven at most at once.
+
+When the mount answers `EBUSY` (a program still holds an earlier mount), the
+account begins anyway and is shown as `waiting`: nothing is read from the
+service, the store is not opened, and the mount is tried again every two
+seconds, every thirty once it has been busy for ten minutes.  A table found
+damaged is kept so in `k/damaged` until the store has recovered from it, so a
+daemon killed while it waits does not forget it.
+
+The keeping thread tells the daemon the bytes of the uploads under way and how
+many of them the service has, every second (the status's `total` and `done`;
+both start over once none waits), lets go of copies no program uses when the
+disk is short (every ten minutes, and before each fetch; written and waiting
+bytes are never let go), and tries again to rescue what it could not every five
+minutes and when the disk has much more room.  Each file rescued gets a
+`restored` row among the recent.
 
 A file a daemon before left without a record is copied into
 `~/Documents/<service> Recovered Files`, named in the screen's language (domain
@@ -422,7 +439,7 @@ a conflict, or a mount that is still in use answers `EBUSY`.
 
 The kind's operations of the control socket, from `256` (`control.c`).  They
 are answered on the daemon's main thread and never wait for the network: what
-takes long goes to the account's sending thread or to the transfers.
+takes long goes to one of the account's sending threads or to the transfers.
 
 | Op | Request | Answer |
 | --- | --- | --- |

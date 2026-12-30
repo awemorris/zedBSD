@@ -6,7 +6,7 @@
  */
 
 /*
- * The edit data of Notes (plan/ws079/design-pdf.md section 2.1).
+ * The edit data of Notes.
  *
  * A saved PDF carries the whole document as an attached file: the magic
  * "ZNOT", the version 1.1, then chunks (a four-letter tag, a 32-bit length,
@@ -26,27 +26,25 @@
  * The journal stores one stroke at a time in the same way, with its tool
  * written out instead of an index into TOOL.
  *
- * Version 2.0 (ws175-p007, plan/ws175/phase001/design.md section 6.3) is
- * written when a page has edits of the PDF's objects: IMAG after TOOL, one
- * an image (its number, form, size, components and orientation; its bytes
- * are the PDF's image of that number), and EDIT after a page's PAGE and
- * SRC (each edit's flags, its object -- an inserted object's number, or
- * the key of one of the page's own --, its transform, its image's number).
- * A reader of version 1 refuses it, and opens the file as another
- * program's PDF, the edits drawn in it.  A notebook without edits is
+ * Version 2.0 is written when a page has edits of the PDF's objects: IMAG
+ * after TOOL, one an image (its number, form, size, components and
+ * orientation; its bytes are the PDF's image of that number), and EDIT after
+ * a page's PAGE and SRC (each edit's flags, its object -- an inserted
+ * object's number, or the key of one of the page's own --, its transform, its
+ * image's number).  A reader of version 1 refuses it, and opens the file as
+ * another program's PDF, the edits drawn in it.  A notebook without edits is
  * written as version 1.1, as before.
  *
- * Version 3.0 (ws216-p003, plan/ws216/phase001/phase.md section 5.4) is
- * written when a stroke is of the brush, the pencil, the watercolour or
- * the fill; it is 2.0 and more.  TOOL's curve byte is the version of the
- * tool's constants, and a stroke's flags may say that its baked width
- * factors follow its samples (FACTORS: the column count, then each
- * sample's factors), its darkness steps after them (STEPS, the pencil),
- * and that its samples are the corners of contours (CONTOURS, a fill:
- * after the sample count, the contour count and each contour's samples).
- * A fill's samples have no times.  A reader of versions 1 and 2 refuses
- * it and opens the file as another program's PDF; a document whose
- * constants this file does not know is refused the same way.
+ * Version 3.0 is written when a stroke is of the brush, the pencil, the
+ * watercolour or the fill; it is 2.0 and more.  TOOL's curve byte is the
+ * version of the tool's constants, and a stroke's flags may say that its
+ * baked width factors follow its samples (FACTORS: the column count, then
+ * each sample's factors), its darkness steps after them (STEPS, the pencil),
+ * and that its samples are the corners of contours (CONTOURS, a fill: after
+ * the sample count, the contour count and each contour's samples).  A fill's
+ * samples have no times.  A reader of versions 1 and 2 refuses it and opens
+ * the file as another program's PDF; a document whose constants this file
+ * does not know is refused the same way.
  */
 
 #include "notes.h"
@@ -62,7 +60,7 @@
 #define ENCODE_MAJOR_EDITS	2U
 #define ENCODE_MINOR_EDITS	0U
 
-/* The version with the drawing tools of ws216 (brush, pencil, watercolour, fill). */
+/* The version with the drawing tools (brush, pencil, watercolour, fill). */
 #define ENCODE_MAJOR_TOOLS	3U
 #define ENCODE_MINOR_TOOLS	0U
 
@@ -106,7 +104,7 @@
 
 /*
  * One tool of the TOOL chunk: a kind, a colour, a width and the version of
- * the kind's constants (ws216-p003).
+ * the kind's constants.
  */
 struct encode_tool {
 	unsigned kind;
@@ -355,8 +353,8 @@ notes_encode_document(
 
 	/*
 	 * The header: magic, the lowest version that holds the document (3.0
-	 * with the drawing tools of ws216, 2.0 with edits of the PDF's objects,
-	 * 1.1 otherwise) and no flags.
+	 * with the drawing tools, 2.0 with edits of the PDF's objects, 1.1
+	 * otherwise) and no flags.
 	 */
 	memset(&tools, 0, sizeof(tools));
 	memset(&images, 0, sizeof(images));
@@ -469,7 +467,7 @@ notes_encode_document(
 		notes_buffer_bytes(&chunk, page->content_hash, sizeof(page->content_hash));
 		notes_buffer_varint(&chunk, page->stroke_count);
 
-		/* Each stroke: number, tool, flags, samples (and the baked values, ws216-p003). */
+		/* Each stroke: number, tool, flags, samples (and the baked values). */
 		for (stroke_index = 0; stroke_index < page->stroke_count; stroke_index++) {
 			/* The flags; a stroke without the values its tool needs cannot be kept. */
 			stroke = page->strokes[stroke_index];
@@ -584,8 +582,8 @@ notes_decode_document(
 	reader.offset = 4U;
 
 	/*
-	 * A major version this file does not know is not read (design-pdf.md
-	 * section 2.1; 2 has edits, ws175-p007; 3 the drawing tools, ws216-p003).
+	 * A major version this file does not know is not read (2 has edits; 3
+	 * the drawing tools).
 	 */
 	major = read_u16(&reader);
 	(void)read_u16(&reader);
@@ -621,8 +619,9 @@ notes_decode_document(
 		end = reader.offset + length;
 
 		/*
-		 * The chunks this version knows (DOC once, TOOL once, PAGE after
-		 * DOC, BASE after DOC, SRC after its page); any other is skipped.
+		 * The chunks this version knows (DOC once, TOOL once, PAGE
+		 * after DOC, BASE after DOC, SRC after its page); any other
+		 * is skipped.
 		 */
 		is_doc = memcmp(tag, "DOC ", 4U);
 		is_tool = memcmp(tag, "TOOL", 4U);
@@ -677,7 +676,7 @@ notes_decode_document(
 
 /*
  * Encodes one stroke with its tool written out, for a journal of a version
- * (2, or 3 with the tool's constants and the baked values, ws216-p003).
+ * (2, or 3 with the tool's constants and the baked values).
  *
  * Returns 0, EINVAL for a stroke the version cannot hold (or without the
  * values its tool needs), or ENOMEM.
@@ -802,9 +801,9 @@ notes_decode_stroke(
 }
 
 /*
- * Tells whether a document has a stroke of the drawing tools of ws216,
- * which only the edit data's version 3.0 (and the journal's version 3)
- * holds.
+ * Tells whether a document has a stroke of the drawing tools (brush, pencil,
+ * watercolour, fill), which only the edit data's version 3.0 (and the
+ * journal's version 3) holds.
  */
 int
 notes_document_new_tools(
@@ -968,7 +967,7 @@ encode_samples(
 			last_tilt_y = point->tilt_y;
 		}
 
-		/* A fill's samples have no time (ws216-p003). */
+		/* A fill's samples have no time. */
 		if (!timed)
 			continue;
 
@@ -1074,8 +1073,8 @@ decode_samples(
 
 /*
  * Tells the flags a stroke is written with: its samples' tilt, their times
- * (not a fill's), and the baked values and contours its tool has
- * (ws216-p003).  A stroke without the values its tool needs is refused.
+ * (not a fill's), and the baked values and contours its tool has.  A stroke
+ * without the values its tool needs is refused.
  */
 static int
 stroke_flags(
@@ -1381,9 +1380,9 @@ decode_tools(
 	tools->capacity = (size_t)count;
 
 	/*
-	 * Each tool: kind, colour, width, curve and flags (the last two have one
-	 * value in versions 1 and 2; from 3.0 the curve byte is the version of
-	 * the kind's constants, ws216-p003).
+	 * Each tool: kind, colour, width, curve and flags (the last two have
+	 * one value in versions 1 and 2; from 3.0 the curve byte is the
+	 * version of the kind's constants).
 	 */
 	for (index = 0; index < (size_t)count; index++) {
 		tools->tools[index].kind = read_u8(reader);
@@ -1719,7 +1718,7 @@ notes_encode_edit(
 		notes_buffer_zigzag(buffer, units(edit->transform[5]));
 	}
 
-	/* A line's new words: their length, bytes and font (ws175-p004); an inserted text's also its size, colour and width (p005). */
+	/* A line's new words: their length, bytes and font; an inserted text's also its size, colour and width. */
 	if ((edit->flags & NOTES_EDIT_TEXT) != 0U) {
 		length = 0;
 		if (edit->text != NULL)

@@ -28,6 +28,8 @@ msg	Favorites	よく使う項目
 msg	Locations	場所
 # userland/desktop/locale/files.keys:17
 msg	Devices	デバイス
+# userland/desktop/locale/files.keys:18
+msg	Cloud	クラウド
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	まだ手元にありません
 # userland/desktop/locale/files.keys:20
@@ -155,3 +157,18 @@ ctx	month	Sep	9月
 ctx	month	Oct	10月
 ctx	month	Nov	11月
 ctx	month	Dec	12月
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	展開
+msg	Put it back first to extract it.	展開するには、先に元の場所に戻してください。
+msg	Too many archives are waiting to be extracted.	展開を待っている書庫が多すぎます。
+msg	Out of memory	メモリが足りません
+msg	Extracting "{1}"...	「{1}」を展開しています…
+msg	Couldn't extract "{1}": {2}	「{1}」を展開できませんでした: {2}
+msg	Stopped.	中止しました。
+msg	Stopped. What was extracted is in "{1}".	中止しました。展開した分は「{1}」にあります。
+msg	Couldn't extract "{1}".	「{1}」を展開できませんでした。
+msg	Some items in "{1}" couldn't be extracted.	「{1}」の一部の項目を展開できませんでした。
+msg	What was extracted is in "{1}".	展開した内容は「{1}」にあります。
+msg	Extracted "{1}"	「{1}」を展開しました
+msg	This system can't open ZIP archives.	このシステムでは ZIP の書庫を開けません。
+msg	This system can't open tar archives.	このシステムでは tar の書庫を開けません。

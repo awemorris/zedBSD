@@ -11,7 +11,6 @@
  * file chooser's answer), the actions of the menus and the keys (with the
  * Find and Replace panels' requests), and time (the cursor's blinking,
  * the wheel's glide, a message fading, a selection dragged past the edge).
- * plan/ws092/design.md sections 3, 4, 6, 9 and 11.
  */
 
 #include "textedit.h"
@@ -36,7 +35,7 @@
 #define APP_CLICK_MS		400U
 #define APP_CLICK_DISTANCE	4
 
-/* How far a press in the selection moves before its text is dragged out (units, ws189-p003). */
+/* How far a press in the selection moves before its text is dragged out (units). */
 #define APP_DRAG_DISTANCE	6
 
 /* The room the body's rows keep above the baseline and between them, and the caret's width (units). */
@@ -430,7 +429,7 @@ te_app_event(
 	/* The line numbers may have grown a digit, which narrows the text. */
 	app_fit(app);
 
-	/* A selection the keys or the pointer changed is no longer the fingers' (their handles and bar go, ws190-p003). */
+	/* A selection the keys or the pointer changed is no longer the fingers' (their handles and bar go). */
 	if (app->touch.handles || app->touch.bar) {
 		if (app->touch.anchor != app->anchor || app->touch.caret != app->cursor)
 			kl_text_touch_set_selection(&app->touch, app->anchor, app->cursor);
@@ -449,8 +448,8 @@ te_app_action(
 
 	/*
 	 * A dialog or the chooser waits for its answer; only Quit goes past
-	 * them, and Find Next and Find Previous past the Find panel, which they
-	 * go on from (BUG-248).
+	 * them, and Find Next and Find Previous past the Find panel, which
+	 * they go on from.
 	 */
 	passes = 0;
 	if (action == TE_ACTION_QUIT) {
@@ -466,7 +465,7 @@ te_app_action(
 		return;
 	te_log("ACTION %d", (int)action);
 
-	/* An item of File > Open Recent opens its file (ws128-p003). */
+	/* An item of File > Open Recent opens its file. */
 	if ((unsigned)action >= TE_ACTION_RECENT_FIRST && (unsigned)action < TE_ACTION_RECENT_FIRST + TE_RECENT_MAX) {
 		app_recent(app, (unsigned)action - TE_ACTION_RECENT_FIRST);
 		app->dirty = 1;
@@ -513,7 +512,7 @@ te_app_action(
 		te_edit_select_all(app);
 		break;
 	case TE_ACTION_FIND:
-		/* The Find panel (BUG-248: the menu bar has no find field; main.c fills its field the first frame). */
+		/* The Find panel (the menu bar has no find field; main.c fills its field the first frame). */
 		app->panel_fresh = 1;
 		app_dialog(app, TE_DIALOG_FIND);
 		break;
@@ -765,7 +764,7 @@ te_app_touch(
 		app->dirty = 1;
 	}
 
-	/* The bar came or went (ws190-p003): the fingers' input lays it out, the frame draws it. */
+	/* The bar came or went: the fingers' input lays it out, the frame draws it. */
 	if ((changes & KL_TEXT_TOUCH_BAR) != 0U)
 		app->dirty = 1;
 }
@@ -927,10 +926,10 @@ te_app_publish_primary(
 }
 
 /*
- * Follows a drag of text from elsewhere over the window (ws189-p003): the
- * position a drop would insert at, shown by a caret.  Returns 1 when the
- * text takes the drop there, 0 when it does not (outside the text, under
- * a dialog, or the window's own drag).
+ * Follows a drag of text from elsewhere over the window: the position a drop
+ * would insert at, shown by a caret.  Returns 1 when the text takes the drop
+ * there, 0 when it does not (outside the text, under a dialog, or the
+ * window's own drag).
  */
 int
 te_app_drop_over(
@@ -1360,7 +1359,7 @@ app_press(
 	app->click_x = event->x;
 	app->click_y = event->y;
 
-	/* One click in the selection may become a drag of its text (decided by the moves, ws189-p003). */
+	/* One click in the selection may become a drag of its text (decided by the moves). */
 	te_edit_selection(app, &start, &end);
 	if (app->click_count == 1 &&
 	    (event->modifiers & TE_MOD_SHIFT) == 0U &&
@@ -1402,7 +1401,7 @@ app_press(
 	app->selecting = 1;
 }
 
-/* Drags the selection's text out of the window once a press in it has moved far enough (ws189-p003). */
+/* Drags the selection's text out of the window once a press in it has moved far enough. */
 static void
 app_drag_out(
 	struct te_app *app)
@@ -1514,7 +1513,7 @@ app_wheel(
 		return;
 	}
 
-	/* A touch pad's fingers move the view with them, and it flies on when they lift (libkeiland's scroller, ws090-p019). */
+	/* A touch pad's fingers move the view with them, and it flies on when they lift (libkeiland's scroller). */
 	if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
 		kl_scroll_axis(&app->scroll, event->axis_dx, event->axis_dy, KL_AXIS_SOURCE_FINGER, event->axis_us);
 		app->dirty = 1;
@@ -1526,7 +1525,7 @@ app_wheel(
 	app->dirty = 1;
 }
 
-/* The touch pad's fingers lift: the view flies on at their velocity (libkeiland's scroller, ws090-p019). */
+/* The touch pad's fingers lift: the view flies on at their velocity (libkeiland's scroller). */
 static void
 app_axis_stop(
 	struct te_app *app,
@@ -1903,10 +1902,9 @@ app_dialog_buttons(
 }
 
 /*
- * Carries out the Replace panel's Replace (all 0) or Replace All (1)
- * (ws128-p003): the find text becomes the editor's (as the Find panel's
- * sets it), the replacement is kept for the next time, and a message says
- * what was done.
+ * Carries out the Replace panel's Replace (all 0) or Replace All (1): the
+ * find text becomes the editor's (as the Find panel's sets it), the
+ * replacement is kept for the next time, and a message says what was done.
  */
 void
 te_app_replace(
@@ -1973,9 +1971,9 @@ te_app_replace_close(
 }
 
 /*
- * Takes the Find panel's text as it is typed (BUG-248): kept for Find Next
- * (cut at a character's start when it is too long), and found from where
- * the selection starts; an empty text only clears the marks.
+ * Takes the Find panel's text as it is typed: kept for Find Next (cut at a
+ * character's start when it is too long), and found from where the selection
+ * starts; an empty text only clears the marks.
  */
 void
 te_app_find_text(
@@ -2347,8 +2345,8 @@ te_app_preedit_cells(
 
 /*
  * Takes text from the window's text input (an input method, the on-screen
- * keyboard, ws090-p013): bytes around the caret deleted, or text inserted
- * in place of the selection, as typing is.
+ * keyboard): bytes around the caret deleted, or text inserted in place of the
+ * selection, as typing is.
  */
 static void
 app_text(

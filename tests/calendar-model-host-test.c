@@ -613,6 +613,15 @@ test_account(
 	count = cal_picture_day_every(cal_model_take(), &date, turns, 8, &all);
 	check(count == 3 && all == 3, "every calendar");
 
+	/* An event deleted on the screen is listed nowhere, until shown again. */
+	cal_model_conceal(0U, 1);
+	account_is(30, "Lunch", "the concealed event out");
+	count = cal_picture_day_every(cal_model_take(), &date, turns, 8, &all);
+	check(count == 2 && all == 2, "out of every calendar too");
+	cal_model_conceal(0U, 0);
+	cal_model_conceal(99U, 1);
+	account_is(30, "Standup; Lunch", "listed again");
+
 	/* Another color at once. */
 	cal_model_color("A1/c1", KL_RGB(0x22c55e));
 	shown = cal_picture_calendars(cal_model_take(), &count);
@@ -857,6 +866,92 @@ test_folders(
 	cal_store_close();
 }
 
+/* The alarms one look found, the store's and the accounts'. */
+struct alarms_found {
+	struct ce_ring rings[16];
+	long items[16];
+	size_t count;
+};
+
+/* Keeps one alarm and the number it came with. */
+static int
+alarm_keep(
+	void *context,
+	long item,
+	const struct ce_ring *ring)
+{
+	struct alarms_found *found;
+
+	found = context;
+	if (found->count < 16U) {
+		found->rings[found->count] = *ring;
+		found->items[found->count] = item;
+		found->count++;
+	}
+
+	return 0;
+}
+
+/* The accounts' events ring beside the store's, with their calendar's alarms, in the order of their starts. */
+static void
+test_alarmed(
+	const char *root)
+{
+	static const struct ce_words words = { "{1}-{2}", "{1}-{2} {3}", "Started {1}", "All day", "{1} {2}", "{1} events", "Event", "Open" };
+	static const int quarter[1] = { 15 };
+	struct test_account work;
+	struct test_account later;
+	struct cal_alarmed alarmed[2];
+	struct alarms_found found;
+	struct ce_say say[CE_SAY_MAX];
+	struct tm when;
+	int64_t noon;
+	int64_t next;
+	size_t says;
+	int error;
+
+	put(root, "Work", "mine.ics", event("mine", "Mine", "DTSTART;TZID=Asia/Tokyo:20261230T120000\r\nDURATION:PT1H\r\n"));
+	check(cal_store_open(root) == 0, "open for the alarms");
+
+	/* One takes its calendar's alarm (a quarter of an hour before), one has its own at its start. */
+	account_read(&work, "BEGIN:VEVENT\r\nUID:first\r\nDTSTART:20261230T031000Z\r\nDURATION:PT1H\r\nSUMMARY:First\r\nEND:VEVENT\r\n");
+	account_read(&later, "BEGIN:VEVENT\r\nUID:second\r\nDTSTART:20261230T030500Z\r\nDURATION:PT1H\r\nSUMMARY:Second\r\nEND:VEVENT\r\n");
+	work.groups[0]->master->marks |= CE_ALARM_DEFAULT;
+	memset(alarmed, 0, sizeof(alarmed));
+	alarmed[0].group = work.groups[0];
+	alarmed[0].standard = quarter;
+	alarmed[0].standard_count = 1U;
+	alarmed[0].item = 7;
+	alarmed[1].group = later.groups[0];
+	alarmed[1].item = 8;
+
+	/* 03:00 UTC is noon in Tokyo: the store's event starts then, First's alarm was at 02:55, Second's is at 03:05. */
+	memset(&when, 0, sizeof(when));
+	when.tm_year = 126;
+	when.tm_mon = 11;
+	when.tm_mday = 30;
+	when.tm_hour = 12;
+	noon = (int64_t)mktime(&when);
+	next = cal_model_other_ring_next(alarmed, 2U, noon - 3600);
+	check(next == noon - 300, "the accounts' first alarm");
+	memset(&found, 0, sizeof(found));
+	error = cal_model_rings(noon - 3600, noon + 600, 0U, alarm_keep, &found);
+	check(error == 0, "the store's alarms");
+	error = cal_model_other_rings(alarmed, 2U, noon - 3600, noon + 600, alarm_keep, &found);
+	check(error == 0 && found.count == 3U, "one of the store's and two of the accounts'");
+	says = 0;
+	error = ce_rings_say(found.rings, found.count, noon + 600, ce_zone_system(), &words, say, &says);
+	check(error == 0 && says == 3U, "three notifications");
+	check(says == 3U && strcmp(say[0].title, "Mine") == 0 && strcmp(say[1].title, "Second") == 0 && strcmp(say[2].title, "First") == 0, "in the order of their starts");
+	check(found.count == 3U && found.items[1] == 7 && found.items[2] == 8, "with their numbers");
+	check(cal_model_other_ring_next(alarmed, 0U, noon) == INT64_MAX, "none of no events");
+
+	account_free(&work);
+	account_free(&later);
+	cal_model_close();
+	cal_store_close();
+}
+
 int
 main(
 	int argc,
@@ -907,6 +1002,12 @@ main(
 	(void)cal_store_begin(root);
 	cal_store_close();
 	test_folders(root);
+
+	(void)snprintf(root, sizeof(root), "%s/alarmed", argv[1]);
+	(void)mkdir(root, 0700);
+	(void)cal_store_begin(root);
+	cal_store_close();
+	test_alarmed(root);
 
 	if (failures != 0) {
 		printf("calendar-model-host-test: FAIL (%d)\n", failures);

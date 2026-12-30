@@ -3975,7 +3975,9 @@ svg_text_font(
 {
 	const void *families[CSS_FAMILIES_MAX];
 	const struct css_style *computed;
+	struct text_variation variation;
 	uint64_t serial;
+	float optical;
 	float size;
 	int language;
 	int count;
@@ -4010,7 +4012,11 @@ svg_text_font(
 		if (((computed->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, font, &serial);
+	optical = 0.0f;
+	if ((computed->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		optical = layout_optical_size(computed->font_size);
+	layout_font_variation(computed->font_stretch, optical, computed->font_variation_settings, &variation);
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, &variation, font, &serial);
 }
 
 /*
@@ -9416,6 +9422,7 @@ svg_hash_paint(
 	uint64_t hash,
 	const struct css_style *computed)
 {
+	uint32_t optical_none;
 	int none;
 	int contents;
 	int index;
@@ -9464,6 +9471,10 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
 	hash = svg_hash_bytes(hash, computed->font_palettes, sizeof(computed->font_palettes));
+	hash = svg_hash_bytes(hash, &computed->font_stretch, sizeof(computed->font_stretch));
+	optical_none = computed->font_non_shorthand & CSS_FONT_OPTICAL_NONE;
+	hash = svg_hash_bytes(hash, &optical_none, sizeof(optical_none));
+	hash = svg_hash_string(hash, computed->font_variation_settings);
 	for (index = 0; index < computed->family_count; index++)
 		hash = svg_hash_string(hash, computed->families[index]);
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));

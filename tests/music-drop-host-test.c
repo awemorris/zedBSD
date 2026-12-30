@@ -240,6 +240,38 @@ pn_input(
 	return 0U;
 }
 
+unsigned
+mu_view_context(
+	struct mu_view *view,
+	double x,
+	double y,
+	uint64_t now_us)
+{
+	(void)view;
+	(void)x;
+	(void)y;
+	(void)now_us;
+	failures++;
+	return MU_CONTEXT_NONE;
+}
+
+int
+kl_window_popup_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count,
+	int x,
+	int y)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	(void)x;
+	(void)y;
+	failures++;
+	return 0;
+}
+
 int
 kl_ui_window_input(
 	struct kl_ui *ui,

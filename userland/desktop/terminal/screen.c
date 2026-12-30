@@ -1777,6 +1777,13 @@ screen_flow_line(
 		while (column < length)
 			screen_flow_cell(flow, source, cells, followed, &column);
 
+		/* The cursor's row, empty after a full one, stays a row of its own, for the places on it too. */
+		if (final &&
+		    column == 0U &&
+		    source == flow->cursor_source &&
+		    flow->x == flow->columns)
+			screen_flow_store(flow, TERMINAL_WRAP_FULL);
+
 		/* Places right of the text go as far right of its end, or at it on a row that goes on. */
 		if (final)
 			screen_flow_move_from(flow, source, column, SCREEN_MOVE_ALONG);

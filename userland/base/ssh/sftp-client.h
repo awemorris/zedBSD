@@ -20,6 +20,10 @@
  * the SSH_FXP_VERSION reply before queueing requests.  Up to
  * SFTP_CLIENT_REQUESTS requests may be in flight at once.
  *
+ * Of the extensions a server tells of in SSH_FXP_VERSION, those of
+ * OpenSSH's sftp-server that sftp_client_extensions names may be used
+ * (OpenSSH PROTOCOL 4); the other requests of the draft stay as they are.
+ *
  * Two levels of protocol error are distinguished: a broken packet frame,
  * an unexpected message, an unknown request id, or a reply type that does
  * not match its request fails sftp_client_next with EPROTO (the caller
@@ -40,14 +44,46 @@
 /* The length of one READ or WRITE request (OpenSSH's sftp -B default). */
 #define SFTP_CLIENT_CHUNK	32768U
 
+/* The extensions of OpenSSH's sftp-server a server may tell of in SSH_FXP_VERSION. */
+#define SFTP_CLIENT_POSIX_RENAME	0x1U	/* posix-rename@openssh.com, version 1 */
+#define SFTP_CLIENT_STATVFS		0x2U	/* statvfs@openssh.com, version 2 */
+#define SFTP_CLIENT_FSYNC		0x4U	/* fsync@openssh.com, version 1 */
+#define SFTP_CLIENT_LIMITS		0x8U	/* limits@openssh.com, version 1 */
+
 /* The opaque state of one SFTP client session; made by sftp_client_open, freed by sftp_client_close. */
 struct sftp_client;
+
+/* The space of one file system, as statvfs@openssh.com answers it. */
+struct sftp_client_space {
+	uint64_t block_size;		/* f_bsize */
+	uint64_t fragment_size;		/* f_frsize: the unit of the three counts of blocks */
+	uint64_t blocks;
+	uint64_t blocks_free;
+	uint64_t blocks_available;	/* for one who is not the superuser */
+	uint64_t files;
+	uint64_t files_free;
+	uint64_t files_available;
+	uint64_t id;
+	uint64_t flags;			/* 1: read only, 2: no set-user-id */
+	uint64_t name_max;
+};
+
+/* The sizes a server accepts, as limits@openssh.com answers them; 0 is "not told". */
+struct sftp_client_limits {
+	uint64_t packet_max;
+	uint64_t read_max;
+	uint64_t write_max;
+	uint64_t handles_max;
+};
 
 /*
  * One reply read by sftp_client_next.
  *
  * type is SSH_FXP_VERSION, SSH_FXP_STATUS, SSH_FXP_HANDLE, SSH_FXP_DATA,
- * SSH_FXP_NAME or SSH_FXP_ATTRS; id is the request-id (0 for VERSION).
+ * SSH_FXP_NAME, SSH_FXP_ATTRS or SSH_FXP_EXTENDED_REPLY; id is the
+ * request-id (0 for VERSION).  Of an SSH_FXP_EXTENDED_REPLY, space is
+ * filled for a statvfs request and limits for a limits request; the
+ * caller knows which from its own request.
  * error is 0, or EPROTO when this reply's payload could not be parsed
  * (the request failed, while the channel continues).  Pointers (message,
  * handle, data) point into the client's internal packet buffer and stay
@@ -67,6 +103,8 @@ struct sftp_client_reply {
 	uint32_t count;
 	struct ssh_sftp_attrs attrs;
 	uint32_t version;
+	struct sftp_client_space space;
+	struct sftp_client_limits limits;
 };
 
 /*
@@ -108,6 +146,9 @@ int sftp_client_name_next(struct sftp_client *client, const uint8_t **name, size
 
 /* Returns how many more requests may still be queued (0 before SSH_FXP_VERSION or when SFTP_CLIENT_REQUESTS are in flight). */
 unsigned sftp_client_room(const struct sftp_client *client);
+
+/* Returns the extensions the server told of (SFTP_CLIENT_*); 0 before SSH_FXP_VERSION. */
+unsigned sftp_client_extensions(const struct sftp_client *client);
 
 /*
  * Queues SSH_FXP_OPEN (6.3) for path (size bytes, no NUL, at most
@@ -179,5 +220,27 @@ int sftp_client_readlink(struct sftp_client *client, const uint8_t *path, size_t
  * symlink path) second.  Returns 0, EAGAIN, EINVAL, or EMSGSIZE.
  */
 int sftp_client_symlink(struct sftp_client *client, const uint8_t *target, size_t target_size, const uint8_t *link_path, size_t link_size, uint32_t *id);
+
+/*
+ * The requests of the extensions, each an SSH_FXP_EXTENDED.  Each returns
+ * 0, EINVAL (before SSH_FXP_VERSION, or a bad argument), ENOTSUP (the
+ * server did not tell of it; nothing is queued), EAGAIN (full), or
+ * EMSGSIZE.  A server that cannot do one after all answers SSH_FXP_STATUS.
+ */
+
+/*
+ * Queues posix-rename@openssh.com from old_path to new_path, which
+ * replaces new_path when it is there; SSH_FXP_STATUS answers.
+ */
+int sftp_client_posix_rename(struct sftp_client *client, const uint8_t *old_path, size_t old_size, const uint8_t *new_path, size_t new_size, uint32_t *id);
+
+/* Queues statvfs@openssh.com for path; SSH_FXP_EXTENDED_REPLY answers with space. */
+int sftp_client_statvfs(struct sftp_client *client, const uint8_t *path, size_t size, uint32_t *id);
+
+/* Queues fsync@openssh.com for the open handle; SSH_FXP_STATUS answers. */
+int sftp_client_fsync(struct sftp_client *client, const uint8_t *handle, size_t handle_size, uint32_t *id);
+
+/* Queues limits@openssh.com; SSH_FXP_EXTENDED_REPLY answers with limits. */
+int sftp_client_limits(struct sftp_client *client, uint32_t *id);
 
 #endif

@@ -6,15 +6,15 @@
  */
 
 /*
- * Music's window: a libkeiland application with one window that shows
- * the view, its menu, and the view's input.  The songs are ~/Music's
- * and the file named on the command line (from Files), which plays at
- * once.  The view's requests are carried out here with the player; a
- * song chosen is queued with the songs shown (order.c), and one played
- * to its end goes on through the queue, as shuffle and repeat say (both
- * kept in music.conf).  Songs' files dropped on the window are added to
- * the collection and played, queued in the order dropped.  Ctrl+Q quits.  What happens is logged on
- * standard error as "MUSIC" lines for the tests.
+ * Music's window: a libkeiland application with one window that shows the
+ * view, its menu, and the view's input.  The songs are ~/Music's and the file
+ * named on the command line (from Files), which plays at once.  The view's
+ * requests are carried out here with the player; a song chosen is queued with
+ * the songs shown (order.c), and one played to its end goes on through the
+ * queue, as shuffle and repeat say (both kept in music.conf).  Songs' files
+ * dropped on the window are added to the collection and played, queued in the
+ * order dropped.  Ctrl+Q quits.  What happens is logged on standard error as
+ * "MUSIC" lines for the tests.
  *
  *   music [--width=N] [--height=N] [--timeout-s=N] [FILE]
  */
@@ -50,6 +50,9 @@
 
 /* The most glass panels of a frame. */
 #define MU_PANELS_MAX		4U
+
+/* The program that shows a song's file in its folder. */
+#define MU_FILES		KEILAND_BINDIR "/files"
 
 /* The key Q, which quits with Ctrl. */
 #define MU_KEY_Q		16U
@@ -148,6 +151,35 @@ static const struct kl_menu_entry mu_menu[] = {
 	{ 12U, 3U, KL_MENU_ITEM_RADIO, "Repeat One", MU_ACTION_REPEAT_ONE, KL_MENU_ROLE_NONE, 0U, 0U }
 };
 
+/*
+ * The context menu of a song.  Show Album comes last, so that it is left off
+ * by counting one less when that album is already all that is shown.
+ */
+static const struct kl_menu_entry mu_song_menu[] = {
+	{ 20U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Play", MU_ACTION_PLAY_CHOSEN, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 21U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 22U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Show in Files", MU_ACTION_SHOW_FILE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 23U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Show Album", MU_ACTION_SHOW_ALBUM, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The context menu of an album (All Songs too). */
+static const struct kl_menu_entry mu_album_menu[] = {
+	{ 30U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Play", MU_ACTION_PLAY_CHOSEN, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The context menu of the bar of what plays: the Playback menu's items. */
+static const struct kl_menu_entry mu_bar_menu[] = {
+	{ 40U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Play or Pause", MU_ACTION_PLAY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 41U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Next", MU_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 42U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Previous", MU_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 43U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 44U, KL_MENU_ROOT, KL_MENU_ITEM_CHECKBOX, "Shuffle", MU_ACTION_SHUFFLE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 45U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 46U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Repeat Off", MU_ACTION_REPEAT_OFF, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 47U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Repeat All", MU_ACTION_REPEAT_ALL, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 48U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Repeat One", MU_ACTION_REPEAT_ONE, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
 int main(int argc, char **argv);
 static int mu_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, const char **file);
 static void mu_media_log(void *context, const char *line);
@@ -155,6 +187,8 @@ static int mu_library_start(const char *file, long *song);
 static void mu_file_notice(struct mu_window *music, int error, uint64_t now_us);
 static int mu_loop(struct mu_window *music, unsigned timeout);
 static void mu_input(struct mu_window *music, const struct kl_window_event *event);
+static void mu_context_menu(struct mu_window *music, double x, double y);
+static void mu_show_file(struct mu_window *music);
 static void mu_drag(struct mu_window *music, const struct kl_window_event *event);
 static void mu_drop(struct mu_window *music, const char *list, size_t length, uint64_t now_us);
 static void mu_requests(struct mu_window *music, uint64_t now_us);
@@ -236,7 +270,7 @@ main(
 	pn_keep_load(&music.view.panes, "music");
 	mu_modes_load(&music);
 
-	/* Nothing waits to play; a file named that cannot be played says why (ws177-p021). */
+	/* Nothing waits to play; a file named that cannot be played says why. */
 	music.pending = -1;
 	if (file != NULL && file_error != 0)
 		mu_file_notice(&music, file_error, kl_clock_us());
@@ -286,9 +320,9 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
-	 * the view while a frame is on its way draws its latest place once,
-	 * not a frame queued for every widget it crossed (2026-10-12, the Pi 4).
+	 * compositor took the last one: the pointer crossing the view while a
+	 * frame is on its way draws its latest place once, not a frame queued
+	 * for every widget it crossed (the Pi 4).
 	 */
 	error = kl_window_set_pacing(music.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	mu_log("PACING motion=1 frame=1 errno=%d", error);
@@ -570,7 +604,10 @@ mu_loop(
 
 			/* An action of the menu, or input. */
 			if (event.input.kind == KL_WINDOW_ACTION) {
-				mu_view_action(&music->view, event.input.code, kl_clock_us());
+				if (event.input.code == MU_ACTION_SHOW_FILE)
+					mu_show_file(music);
+				else
+					mu_view_action(&music->view, event.input.code, kl_clock_us());
 				music->dirty = 1;
 			} else {
 				mu_input(music, &event.input);
@@ -661,10 +698,20 @@ mu_input(
 		return;
 
 	/*
+	 * The right button: a context menu at its press.  Its release is the
+	 * menu's and may not come, so it is neither counted among the buttons
+	 * held nor given to the widgets.
+	 */
+	if (event->kind == KL_WINDOW_BUTTON && event->code == KL_BUTTON_RIGHT) {
+		if (event->pressed && music->buttons_held == 0U)
+			mu_context_menu(music, event->x, event->y);
+		return;
+	}
+
+	/*
 	 * A motion of the pointer draws again only when it lights another
 	 * widget or moves a held one: a frame of the whole window for every
-	 * motion over Music slowed the cursor everywhere on the Pi 4
-	 * (2026-10-12 user).
+	 * motion over Music slowed the cursor everywhere on the Pi 4.
 	 */
 	if (event->kind == KL_WINDOW_MOTION) {
 		taken = kl_ui_pointer_motion(music->ui, mu_units(music->scale, event->x), mu_units(music->scale, event->y));
@@ -675,7 +722,7 @@ mu_input(
 		return;
 	}
 
-	/* The pointer leaving darkens the lit widget: its part alone is drawn again (BUG-226). */
+	/* The pointer leaving darkens the lit widget: its part alone is drawn again. */
 	if (event->kind == KL_WINDOW_LEAVE) {
 		taken = kl_ui_pointer_leave(music->ui);
 		if (taken)
@@ -714,6 +761,90 @@ mu_input(
 	} else if (event->kind == KL_WINDOW_CLOSE) {
 		music->view.quit = 1;
 	}
+}
+
+/*
+ * Opens the context menu of what a right press at a place (pixels) is on: a
+ * song, an album or the bar; nothing elsewhere, or without the System Menu.
+ */
+static void
+mu_context_menu(
+	struct mu_window *music,
+	double x,
+	double y)
+{
+	const struct kl_menu_entry *entries;
+	const struct mu_song *songs;
+	size_t count;
+	size_t total;
+	unsigned on;
+	long album;
+	int error;
+
+	/* The view takes the press (units): it chooses the song or shows the album. */
+	on = mu_view_context(&music->view, mu_units(music->scale, x), mu_units(music->scale, y), kl_clock_us());
+	music->dirty = 1;
+
+	/* The menu of what was pressed. */
+	switch (on) {
+	case MU_CONTEXT_SONG:
+		entries = mu_song_menu;
+		count = sizeof(mu_song_menu) / sizeof(mu_song_menu[0]);
+
+		/* Show Album is left off when only that album is shown already. */
+		songs = mu_songs(&total);
+		album = -1;
+		if (music->view.chosen >= 0 && (size_t)music->view.chosen < total)
+			album = (long)songs[music->view.chosen].album;
+		if (music->view.search.length == 0U && music->view.album == album)
+			count--;
+		break;
+	case MU_CONTEXT_ALBUM:
+		entries = mu_album_menu;
+		count = sizeof(mu_album_menu) / sizeof(mu_album_menu[0]);
+		break;
+	case MU_CONTEXT_BAR:
+		entries = mu_bar_menu;
+		count = sizeof(mu_bar_menu) / sizeof(mu_bar_menu[0]);
+		break;
+	default:
+		return;
+	}
+
+	/* The compositor shows it at the press, given in pixels. */
+	error = kl_window_popup_menu(music->window, entries, count, (int)x, (int)y);
+	if (error != 0)
+		mu_log("CONTEXT-MENU none errno=%d", error);
+}
+
+/* Shows the chosen song's file in Files, which opens its folder with it chosen. */
+static void
+mu_show_file(
+	struct mu_window *music)
+{
+	struct kl_launch_options options;
+	const struct mu_song *songs;
+	const char *arguments[3];
+	size_t count;
+	long song;
+	int error;
+
+	/* The song chosen (the menu's press chose it; a collection read again since may have none). */
+	songs = mu_songs(&count);
+	song = music->view.chosen;
+	if (song < 0 || (size_t)song >= count)
+		return;
+
+	/* Files, on its own (its window is the compositor's to place). */
+	arguments[0] = MU_FILES;
+	arguments[1] = songs[song].path;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	error = kl_launch(music->app, &options);
+	mu_log("SHOW song=%ld error=%d", song, error);
+	if (error != 0)
+		mu_view_notice(&music->view, "Files could not be opened.", kl_clock_us());
 }
 
 /*
@@ -942,7 +1073,7 @@ mu_requests(
 	int step;
 	int taken;
 
-	/* Each one, in order; Next and Previous in a row are one step, their sum, so a song is opened once (ws177-p021). */
+	/* Each one, in order; Next and Previous in a row are one step, their sum, so a song is opened once. */
 	step = 0;
 	steps = 0U;
 	for (;;) {
@@ -1043,7 +1174,7 @@ mu_play_song(
 		return;
 	}
 
-	/* Not playing; a file that went makes the collection look again and goes on (ws177-p021). */
+	/* Not playing; a file that went makes the collection look again and goes on. */
 	music->view.state = MU_STOPPED;
 	if (error == ENOENT) {
 		mu_gone(music, song, now_us);
@@ -1173,9 +1304,9 @@ mu_advance(
 }
 
 /*
- * The sound's stream was lost (its service went, WS191): it is opened
- * again and the song goes on from where it was, paused when it was; with
- * no service the song stops and says so.
+ * The sound's stream was lost (its service went): it is opened again and the
+ * song goes on from where it was, paused when it was; with no service the
+ * song stops and says so.
  */
 static void
 mu_lost(
@@ -1533,10 +1664,10 @@ mu_follow(
 	int ended;
 	int lost;
 
-	/* A lost song's stream tried again while its service starts again (T1-452). */
+	/* A lost song's stream tried again while its service starts again. */
 	(void)mu_reopen(music, now_us);
 
-	/* A song waiting to play, after one that could not go on (ws177-p021). */
+	/* A song waiting to play, after one that could not go on. */
 	if (music->pending >= 0) {
 		pending = music->pending;
 		music->pending = -1;
@@ -1559,7 +1690,7 @@ mu_follow(
 		state = mu_player_state(&music->player, &ended);
 	}
 
-	/* The sound's service went while a song plays or is paused: the stream is opened again (WS191). */
+	/* The sound's service went while a song plays or is paused: the stream is opened again. */
 	if (music->view.playing >= 0 && state != MU_STOPPED) {
 		lost = vp_audio_lost(&music->player.audio);
 		if (lost) {
@@ -1842,9 +1973,9 @@ mu_draw(
 		return;
 
 	/*
-	 * A frame once the compositor took the last one (ws210-p014 F2.2):
-	 * until then nothing is consumed, so what changes meanwhile is drawn
-	 * as one frame in its latest state.
+	 * A frame once the compositor took the last one: until then nothing
+	 * is consumed, so what changes meanwhile is drawn as one frame in its
+	 * latest state.
 	 */
 	pace = kl_window_frame_wait(music->window, now_us);
 	if (pace != 0)
@@ -1852,9 +1983,9 @@ mu_draw(
 
 	/*
 	 * Only another widget lit: the frame is drawn and shown within the
-	 * parts the widgets tell alone (BUG-226, ws210-p014): the widget lit
-	 * when the last frame was drawn and the one lit now; none when the
-	 * pointer came back to the widget lit then.
+	 * parts the widgets tell alone: the widget lit when the last frame
+	 * was drawn and the one lit now; none when the pointer came back to
+	 * the widget lit then.
 	 */
 	part_count = 0;
 	if (!music->dirty && !music->moving && !music->view.seek_pending && music->lit_changed) {
@@ -1986,10 +2117,10 @@ mu_pane_finish(
 }
 
 /*
- * Reports how long the loop may wait for input (ms): no time while a frame
- * is due or a request waits, a frame's time while a widget moves, until
- * the compositor took the last frame (ws210-p014 F2.6: its answer wakes
- * the wait), the view's own time, or a second.
+ * Reports how long the loop may wait for input (ms): no time while a frame is
+ * due or a request waits, a frame's time while a widget moves, until the
+ * compositor took the last frame (its answer wakes the wait), the view's own
+ * time, or a second.
  */
 static int
 mu_wait(

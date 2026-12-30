@@ -6,20 +6,19 @@
  */
 
 /*
- * The System Monitor (plan/ws134/design.md): a Keiland window that shows
- * the machine's CPU, GPU, memory, network and disks as plates in layers,
- * with the system's state graded at its centre.
+ * The System Monitor: a Keiland window that shows the machine's CPU, GPU,
+ * memory, network and disks as plates in layers, with the system's state
+ * graded at its centre.
  *
  *	monitor [--source=auto|system|sim|replay:FILE] [--seed=N] [--period-ms=N] [--fps=N]
  *		[--size=WxH] [--cpus=N] [--gpus=N] [--calm] [--clock=fixed:MS]
  *		[--range=0..3] [--timeout-s=N] [--token=T]
  *
- * The window is libkeiland's (KL_PRESENT_NONE) and the drawing the
- * monitor's own Vulkan (render.c), like Notes.  A frame is drawn only once
- * the compositor has shown the last one: the monitor asks for a frame
- * callback with each frame and waits for it before the next, so a hidden
- * window costs nothing and never makes the WSI's present wait (design.md
- * section 4.3).
+ * The window is libkeiland's (KL_PRESENT_NONE) and the drawing the monitor's
+ * own Vulkan (render.c), like Notes.  A frame is drawn only once the
+ * compositor has shown the last one: the monitor asks for a frame callback
+ * with each frame and waits for it before the next, so a hidden window costs
+ * nothing and never makes the WSI's present wait.
  *
  * The log (stdout) is what the tests read: ZMON PROC (the CPU card's
  * processes, processes.c), ZMON PLATE (each plate's box),
@@ -58,17 +57,17 @@
 #define MAIN_INPUT_MS		16
 
 /*
- * The frame rate of the animation (the graphs' slide, the values, the
- * core's motion) when nothing else asks for a frame, and --fps's default.
- * The monitor is heavy to draw, so the animation is drawn at most twice a
- * second (2026-10-12 user); the input still draws at the compositor's rate.
+ * The frame rate of the animation (the graphs' slide, the values, the core's
+ * motion) when nothing else asks for a frame, and --fps's default.  The
+ * monitor is heavy to draw, so the animation is drawn at most twice a second;
+ * the input still draws at the compositor's rate.
  */
 #define MAIN_ANIMATION_FPS	2U
 
 /*
  * The titlebar's controls: the time ranges, as text pills (a segmented
- * group's faces are icons in the compositor, and a text control in one shows as
- * "...").
+ * group's faces are icons in the compositor, and a text control in one shows
+ * as "...").
  */
 #define MAIN_CONTROL_RANGE	1U
 
@@ -229,7 +228,7 @@ main_options(
 	int index;
 	int status;
 
-	/* The defaults (design.md section 4.3; the animation's rate is MAIN_ANIMATION_FPS). */
+	/* The defaults (the animation's rate is MAIN_ANIMATION_FPS). */
 	app->seed = 1;
 	app->period_ms = 1000;
 	app->fps = MAIN_ANIMATION_FPS;
@@ -528,7 +527,7 @@ main_appearance_changed(
 	app->dirty = 1;
 }
 
-/* Gives the window its titlebar: the time ranges as a segmented group of controls (design.md section 2.1). */
+/* Gives the window its titlebar: the time ranges as a segmented group of controls. */
 static void
 main_titlebar(
 	struct sm_app *app)
@@ -1035,7 +1034,7 @@ main_reports(
 		if (app->callback_count != 0U)
 			callback_ms = (double)app->callback_us / 1000.0 / (double)app->callback_count;
 
-		/* The rate, then the mean of each part of a frame (ws134-p003). */
+		/* The rate, then the mean of each part of a frame. */
 		printf("ZMON FRAME fps=%.1f wait_ms=%.2f visible=%d build_ms=%.2f acquire_ms=%.2f record_ms=%.2f submit_ms=%.2f present_ms=%.2f callback_ms=%.2f\n",
 		    (double)frames / seconds, wait_ms, app->visible,
 		    (double)app->build_us * per_frame,

@@ -6,9 +6,9 @@
  */
 
 /*
- * The answer to a compositor's "POWER suspend" (ws052-p011): the line made
- * from what the sleep's helper saw, the class of networkd's answer to
- * SLEEP_PREPARE, and the errno names the line carries.
+ * The answer to a compositor's "POWER suspend": the line made from what the
+ * sleep's helper saw, the class of networkd's answer to SLEEP_PREPARE, and
+ * the errno names the line carries.
  *
  *   SLEPT woke=REASON [resume-error=ERRNO]   slept and woke
  *   NOSLEEP unsupported                       the machine cannot sleep

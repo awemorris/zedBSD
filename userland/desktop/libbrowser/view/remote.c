@@ -7193,8 +7193,9 @@ remote_input(
 		page_list_bar_release(page);
 		(void)page_range_release(page);
 	}
-	/* A captured mouse's click comes wherever the button went up. */
-	if (clicked || page->pointers[0].click_captured)
+
+	/* The main button's click comes wherever the button went up, unless the press could have begun a drag and drop. */
+	if (clicked || page->pointers[0].click_far)
 		remote_click(remote, &pointer);
 	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		remote_pointer_place(page, &pointer);

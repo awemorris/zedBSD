@@ -6,10 +6,9 @@
  */
 
 /*
- * The System Monitor's sources of frames (design.md section 1.5): the
- * simulation, which makes plausible values that move (section 1.6), and a
- * recording played back for the tests (plan/ws134/tests/replay/).  The
- * system itself, through libkeiland, comes later (ws134-p013).
+ * The System Monitor's sources of frames: the simulation, which makes
+ * plausible values that move, and a recording played back for
+ * the tests.  The system itself, through libkeiland, comes later.
  *
  * The simulation is a function of its seed and the times it is asked
  * for: the same seed and the same times give the same frames, which the
@@ -116,9 +115,9 @@ sm_source_open_sim(
 	source->info.memory_total = SIM_MEMORY;
 	source->info.swap_total = SIM_SWAP;
 	/*
-	 * The GPUs' names are generic (2026-10-03 user: no "sim" in what is
-	 * shown): the first is the integrated one (the drawing device's name
-	 * replaces it, main.c), the others discrete.  No real model is named.
+	 * The GPUs' names are generic (no "sim" in what is shown): the first
+	 * is the integrated one (the drawing device's name replaces it,
+	 * main.c), the others discrete.  No real model is named.
 	 */
 	for (index = 0; index < gpus; index++) {
 		if (index == 0U)
@@ -298,10 +297,9 @@ sm_replay_parse(
 }
 
 /*
- * Makes the simulation's frame at a time (design.md section 1.6): slow
- * waves, low-passed noise, spikes now and then, and (unless calm) an
- * excursion over a threshold every few minutes.  Every field is marked
- * simulated.
+ * Makes the simulation's frame at a time: slow waves, low-passed noise,
+ * spikes now and then, and (unless calm) an excursion over a threshold every
+ * few minutes.  Every field is marked simulated.
  */
 void
 sm_sim_frame(

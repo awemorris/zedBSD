@@ -17,19 +17,18 @@
  * or fast enough, turns to the next or the previous page, which slides in
  * (a swipe); the keys and the wheel turn pages too.
  *
- * ws079-p015: the sidebar of page thumbnails takes the left of the window
- * while it is shown; a click on a thumbnail shows its page, the wheel and a
- * drag scroll the column, and the column follows the page in view.  An
- * encrypted document the empty password does not open shows the password
- * card, which takes every key and click until the document opens or the
- * card is cancelled.
+ * The sidebar of page thumbnails takes the left of the window while it is
+ * shown; a click on a thumbnail shows its page, the wheel and a drag scroll
+ * the column, and the column follows the page in view.  An encrypted document
+ * the empty password does not open shows the password card, which takes every
+ * key and click until the document opens or the card is cancelled.
  *
- * ws128-p004: Find and the selection (find.c): Ctrl+F gives the titlebar's
- * find field the keyboard, F3 and Shift+F3 show the next and the previous
- * place found, a press on a page's words selects instead of dragging the
- * view, Ctrl+C copies the selection, Esc lets both go.
+ * Find and the selection (find.c): Ctrl+F gives the titlebar's find field the
+ * keyboard, F3 and Shift+F3 show the next and the previous place found, a
+ * press on a page's words selects instead of dragging the view, Ctrl+C copies
+ * the selection, Esc lets both go.
  *
- * ws081-p012: the touch screen's gestures (touch.c) use the places below
+ * The touch screen's gestures (touch.c) use the places below
  * (pv_app_place_at, pv_app_show_place) to keep the point under two fingers
  * while they zoom, and end a swipe as the pointer's release does.
  *
@@ -69,9 +68,9 @@
 #define VIEW_INDICATOR_MS	1400U
 
 /*
- * How long the window's size must stay still before the pages are drawn
- * again at their new scale, in milliseconds (BUG-259, the 2026-10-08 UAT:
- * while the window is resized the pages' rasters are stretched).
+ * How long the window's size must stay still before the pages are drawn again
+ * at their new scale, in milliseconds (while the window is resized
+ * the pages' rasters are stretched).
  */
 #define VIEW_RESIZE_SETTLE_MS	200U
 
@@ -241,10 +240,10 @@ pv_app_close_document(
 }
 
 /*
- * Takes a new window size, keeping the page in view.  The pages are not
- * drawn again for it at once: until the size has stayed still for
+ * Takes a new window size, keeping the page in view.  The pages are not drawn
+ * again for it at once: until the size has stayed still for
  * VIEW_RESIZE_SETTLE_MS (pv_app_tick), the frame shows their rasters
- * stretched to the new scale (BUG-259).
+ * stretched to the new scale.
  */
 void
 pv_app_resize(
@@ -289,8 +288,8 @@ pv_app_event(
 
 	/*
 	 * Each key pressed or repeated is logged for the tests, except on the
-	 * password card, whose keys make the password.  A key's code tells what
-	 * was typed, so it is written only when asked for.
+	 * password card, whose keys make the password.  A key's code tells
+	 * what was typed, so it is written only when asked for.
 	 */
 	if (event->type == PV_EVENT_KEY && event->pressed && !app->asking_password) {
 		shown = typed_log_shown();
@@ -302,8 +301,8 @@ pv_app_event(
 
 	/*
 	 * A key held repeats only where more of the same makes sense (moving,
-	 * zooming); a key that opens, closes, toggles or confirms does not, since
-	 * a late release would do it again (BUG-111).
+	 * zooming); a key that opens, closes, toggles or confirms does not,
+	 * since a late release would do it again.
 	 */
 	if (event->type == PV_EVENT_KEY && event->repeat) {
 		taken = toggle_key(event);
@@ -329,7 +328,7 @@ pv_app_event(
 	local = *event;
 	local.x -= sidebar;
 
-	/* Handles it by its kind (the selection takes the button and the motion first, ws128-p004). */
+	/* Handles it by its kind (the selection takes the button and the motion first). */
 	switch (local.type) {
 	case PV_EVENT_KEY:
 		if (local.pressed)
@@ -462,7 +461,7 @@ pv_app_action(
 		show_contents(app);
 		break;
 	case PV_ACTION_FIND:
-		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
+		/* The titlebar's find field takes the keyboard (main.c). */
 		app->want_find_focus = 1;
 		break;
 	case PV_ACTION_ROTATE_RIGHT:
@@ -552,7 +551,7 @@ pv_app_tick(
 		app->dirty = 1;
 	}
 
-	/* A resize settled (BUG-259): the pages are drawn again at their new scale. */
+	/* A resize settled: the pages are drawn again at their new scale. */
 	if (app->resizing && now >= app->resized_at + VIEW_RESIZE_SETTLE_MS) {
 		app->resizing = 0;
 		app->dirty = 1;
@@ -601,7 +600,7 @@ pv_app_tick(
 			due = (int)(app->message_until - now);
 	}
 
-	/* The places of Find are counted a few pages a tick (ws177-p041). */
+	/* The places of Find are counted a few pages a tick. */
 	counting = pv_find_tick(app);
 	if (counting >= 0 && (due < 0 || counting < due))
 		due = counting;
@@ -1031,8 +1030,8 @@ pv_thumbnail_place(
 }
 
 /*
- * Places the password card in the middle of the window, or of the part
- * of it the on-screen keyboard leaves (ws090-p008).
+ * Places the password card in the middle of the window, or of the part of it
+ * the on-screen keyboard leaves.
  */
 void
 pv_password_layout(
@@ -1226,8 +1225,8 @@ pv_app_show_place(
 }
 
 /*
- * Shows a page (ws128-p004: the page of a place found): its top in the
- * scroll mode, the page itself in the page mode.
+ * Shows a page (the page of a place found): its top in the scroll mode, the
+ * page itself in the page mode.
  */
 void
 pv_app_go_to(
@@ -1690,14 +1689,14 @@ handle_key(
 		pv_app_action(app, PV_ACTION_THUMBNAILS);
 		break;
 	case PV_KEY_F3:
-		/* The next place found, the one before with Shift (ws128-p004). */
+		/* The next place found, the one before with Shift. */
 		if ((event->modifiers & PV_MOD_SHIFT) != 0)
 			pv_app_action(app, PV_ACTION_FIND_PREVIOUS);
 		else
 			pv_app_action(app, PV_ACTION_FIND_NEXT);
 		break;
 	case PV_KEY_ESCAPE:
-		/* The selection and the places found let go, and the find field inside the window closes (ws177-p043). */
+		/* The selection and the places found let go, and the find field inside the window closes. */
 		if (app->bar_open && app->bar_page) {
 			/* A page's panel closes alone, the marks kept. */
 			pv_page_bar_close(app);
@@ -1800,7 +1799,7 @@ handle_motion(
 		if (distance_x < VIEW_DRAG_START && distance_y < VIEW_DRAG_START)
 			return;
 
-		/* A press held still on an image first drags the image out of the window, not the view (ws189-p003). */
+		/* A press held still on an image first drags the image out of the window, not the view. */
 		if (event->time - app->press_time >= PV_DRAG_HOLD_MS) {
 			found = image_at(app, app->press_x, app->press_y);
 			if (found) {
@@ -2525,9 +2524,9 @@ page_mode_top(
 }
 
 /*
- * Finds the image of the page under a point of the pages' view (ws189-p003):
- * 1 with its page and corners kept for the drag (app->drag_page and
- * drag_quad, page points from the top left), 0 when no image is there.
+ * Finds the image of the page under a point of the pages' view: 1 with its
+ * page and corners kept for the drag (app->drag_page and drag_quad, page
+ * points from the top left), 0 when no image is there.
  */
 static int
 image_at(

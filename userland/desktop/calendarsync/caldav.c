@@ -7,7 +7,8 @@
 
 /*
  * Calendars kept by a CalDAV service (RFC 4791), which is iCloud's for an
- * Apple account: the way to the account's calendars and their list.
+ * Apple account: the way to the account's calendars and their list; their
+ * events are read in caldav-read.c.
  *
  * The way goes from the service's start address to the user's principal, from
  * it to the calendar home, and lists the home's collections.  The service
@@ -112,9 +113,9 @@ static const struct cs_service cd_row = {
 	KL_ONLINE_SERVICE_APPLE,
 	0,
 	cd_calendars,
-	NULL,
-	NULL,
-	NULL,
+	cd_page,
+	cd_page_end,
+	cd_scope,
 	0,
 	NULL,
 	NULL,
@@ -124,7 +125,8 @@ static const struct cs_service cd_row = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	NULL,
+	0
 };
 
 /*
@@ -266,6 +268,7 @@ cd_ask(
 	/* A request that reads is answered with a multistatus. */
 	if (outcome->status != 207 || outcome->reply.body == NULL) {
 		cd_outcome_end(outcome, OL_BROKEN);
+		(void)snprintf(outcome->word, sizeof(outcome->word), "%s", "xml");
 		return;
 	}
 	read = NULL;
@@ -274,8 +277,12 @@ cd_ask(
 		cd_outcome_end(outcome, OL_FAILED);
 		return;
 	}
+
+	/* An answer too large keeps no word; one that is not XML says so. */
 	if (error != 0) {
 		cd_outcome_end(outcome, OL_BROKEN);
+		if (error != EMSGSIZE)
+			(void)snprintf(outcome->word, sizeof(outcome->word), "%s", "xml");
 		return;
 	}
 
@@ -286,6 +293,7 @@ cd_ask(
 	if (root == 0U || differs) {
 		cs_xml_free(read);
 		cd_outcome_end(outcome, OL_BROKEN);
+		(void)snprintf(outcome->word, sizeof(outcome->word), "%s", "xml");
 		return;
 	}
 
@@ -1474,7 +1482,7 @@ cd_request(
 	struct ol_header headers[2];
 	struct ol_call call;
 
-	/* The body is XML and the depth says how far the answer goes. */
+	/* The body is XML; a depth, where one is given, says how far the answer goes. */
 	headers[0].name = "Content-Type";
 	headers[0].value = "application/xml; charset=utf-8";
 	headers[1].name = "Depth";
@@ -1486,7 +1494,9 @@ cd_request(
 	call.request.method = method;
 	call.request.url = url;
 	call.request.headers = headers;
-	call.request.header_count = 2U;
+	call.request.header_count = 1U;
+	if (depth != NULL)
+		call.request.header_count = 2U;
 	call.request.body = body;
 	call.request.body_length = strlen(body);
 	call.request.output_max = CD_OUTPUT_MAX;

@@ -9,24 +9,24 @@
  * The text of Text Editor (Files' text.c): UTF-8 drawn from TrueType fonts
  * (libtruetype) onto the canvas.
  *
- * A main font draws what it can, with its companions (ws090-p020:
- * Mahora Bold for the interface's bold glyphs, the monospaced fallback for
- * the signs and letters it lacks), and a fallback font (optional) the
- * characters they lack, such as Japanese.  Every glyph is drawn once per
- * size into a cache of coverage bitmaps; a bold glyph without a bold face
- * is the regular one's outline widened as a vector by libtruetype
- * (truetype_set_bold, BUG-205).
- * There is no kerning and no shaping: characters are set one after
- * another, and the document's text one character to its cell.
+ * A main font draws what it can, with its companions (Mahora Bold for the
+ * interface's bold glyphs, the monospaced fallback for the signs and letters
+ * it lacks), and a fallback font (optional) the characters they lack, such as
+ * Japanese.  Every glyph is drawn once per size into a cache of coverage
+ * bitmaps; a bold glyph without a bold face is the regular one's outline
+ * widened as a vector by libtruetype (truetype_set_bold).  There is no
+ * kerning and no shaping: characters are set one after another, and the
+ * document's text one character to its cell.
  *
  * A character neither font has is looked for in the colour emoji font
  * (TE_TEXT_EMOJI, opened the first time one is drawn) and
  * drawn in its colours (userland/desktop/picture/color-glyph.c).
  *
  * A character of Arabic, Hebrew, Thai or Hangul takes its script's font
- * before the fallback, and a sign or a letter no other font has takes the font of signs
- * or of another script that has it (libtruetype's truetype_script_of and
- * truetype_script_last); each is opened the first time it is needed.
+ * before the fallback, and a sign or a letter no other font has takes the
+ * font of signs or of another script that has it (libtruetype's
+ * truetype_script_of and truetype_script_last); each is opened the first time
+ * it is needed.
  */
 
 #include "textedit.h"
@@ -99,7 +99,7 @@ te_text_open(
 		return error;
 	}
 
-	/* Its companions: Mahora Bold for its bold glyphs, the monospaced fallback for the signs it lacks (ws090-p020). */
+	/* Its companions: Mahora Bold for its bold glyphs, the monospaced fallback for the signs it lacks. */
 	(void)truetype_open_companions(text->faces[0].face, KEILAND_FONT_BOLD, KEILAND_FONT_FALLBACK_MONO);
 
 	/* One face so far. */
@@ -699,8 +699,8 @@ text_slot(
 
 	/*
 	 * The key's hash, every bit of the key mixed into the low ones (as
-	 * libkeiland's text.c, ws210-p014): a multiply alone left the glyphs
-	 * of one size and face on a few home slots in long runs.
+	 * libkeiland's text.c): a multiply alone left the glyphs of one size
+	 * and face on a few home slots in long runs.
 	 */
 	hash = key;
 	hash ^= hash >> 16;

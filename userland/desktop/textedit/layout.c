@@ -6,8 +6,7 @@
  */
 
 /*
- * The rows Text Editor lays the text out in (plan/ws092/design.md
- * section 8).
+ * The rows Text Editor lays the text out in.
  *
  * Text is set in cells of the monospaced font: most characters take one,
  * wide ones (CJK, full width, the common emoji) two, a tab reaches the

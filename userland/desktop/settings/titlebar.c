@@ -41,8 +41,8 @@ static void titlebar_action_state(struct se_titlebar *titlebar, uint32_t control
  * Gives the compositor the window's titlebar, showing a state; the window's
  * controls' inputs come here from then on.
  *
- * Returns 0, or an errno value (ENOTSUP for a compositor without the
- * titlebar) when the titlebar could not be made.
+ * Returns 0, also when the compositor has no titlebar presentation, or an
+ * errno value when the titlebar could not be made.
  */
 int
 se_titlebar_open(
@@ -56,8 +56,14 @@ se_titlebar_open(
 	memset(titlebar, 0, sizeof(*titlebar));
 	titlebar->window = window;
 
-	/* The controls. */
+	/* The controls; a compositor without the titlebar leaves the menus and the keys. */
 	error = kl_window_set_controls(window->kui, titlebar_controls, sizeof(titlebar_controls) / sizeof(titlebar_controls[0]));
+	if (error == ENOTSUP) {
+		se_log("TITLEBAR none errno=%d", error);
+		return 0;
+	}
+
+	/* Another failure is told; the controls are shown. */
 	if (error != 0)
 		return error;
 	titlebar->controls = 1;

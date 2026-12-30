@@ -24,8 +24,13 @@
  * ('ccmp'), which makes one picture of an emoji sequence: there the emoji
  * presentation selector (U+FE0F), which the font's tables do not name, is
  * passed over.  The flags of a lookup (the marks it skips), the lookups
- * of other types, a single substitution of a character that is no
- * ligature's, and the variations of the features are not followed.
+ * of other types, and a single substitution of a character that is no
+ * ligature's (but for 'vert', 'pwid' and 'rvrn') are not followed.
+ *
+ * A variable font's feature variations (GSUB version 1.1) replace a
+ * feature's lookups where the face's instance meets their conditions, and
+ * the single substitutions of its 'rvrn' feature (the alternates an
+ * instance requires) apply to every glyph, before the ligatures.
  */
 
 #include "text/text.h"
@@ -54,6 +59,11 @@
 #define LIGATURE_INTO_LIGATURES		0
 #define LIGATURE_INTO_VERTICAL		1
 #define LIGATURE_INTO_PROPORTIONAL	2
+#define LIGATURE_INTO_REQUIRED		3
+
+/* The most feature variation records, and conditions of one, that are tried. */
+#define LIGATURE_VARIATIONS		1024U
+#define LIGATURE_CONDITIONS		64U
 
 /* Guards the reading of a face's tables (once for a face's file), which any thread of a shared text system may ask for first. */
 static struct wb_static_mutex ligature_lock = WB_STATIC_MUTEX_INIT;
@@ -81,7 +91,11 @@ static void ligature_read(const struct text_system *system, struct text_face *fa
 static void ligature_parse(const struct text_system *system, struct text_face *face);
 static int ligature_search(struct text_face *face, const uint16_t *text, size_t length, size_t offset, size_t used, unsigned first, int selectors, int required_only, unsigned *glyph, size_t *units);
 static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int into, int optional);
-static void ligature_forms_read(struct text_face *face, size_t feature_list, size_t lookup_list, const char *tag, int into);
+static void ligature_forms_read(struct text_face *face, size_t feature_list, size_t lookup_list, size_t substitutions, const char *tag, int into);
+static size_t ligature_substitutions(const struct text_face *face, size_t gsub, size_t length);
+static int ligature_conditions_hold(const struct text_face *face, size_t set);
+static size_t ligature_feature_table(const struct wb_buffer *data, size_t feature_list, size_t substitutions, unsigned feature);
+static unsigned ligature_required(const struct text_face *face, unsigned glyph);
 static unsigned ligature_form_index(const struct text_face *face, const uint32_t *singles, const uint16_t *lookups, unsigned count, unsigned index);
 static void ligature_first_add(struct text_face *face, size_t table);
 static int ligature_glyph_at(struct ligature_run *run, size_t component, unsigned *glyph);
@@ -131,7 +145,7 @@ text_ligature(
 		return 0;
 	first = text_glyph_cached(system, font, code_point);
 	if (first == 0)
-		first = truetype_glyph_index(face->face, code_point);
+		first = ligature_required(face, truetype_glyph_index(face->face, code_point));
 	if (first == 0 || first < face->ligature_first_least || first > face->ligature_first_most)
 		return 0;
 
@@ -374,7 +388,10 @@ ligature_parse(
 	size_t feature_list;
 	size_t lookup_list;
 	size_t record;
+	size_t substitutions;
+	size_t table;
 	size_t gsub;
+	size_t gsub_length;
 	size_t maxp;
 	uint32_t table_offset;
 	uint32_t table_count;
@@ -394,6 +411,7 @@ ligature_parse(
 	face->ligature_single_count = 0;
 	face->vertical_single_count = 0;
 	face->proportional_single_count = 0;
+	face->required_single_count = 0;
 	data = &face->bytes->data;
 
 	/* The GSUB table in the font's directory (a collection has none read here). */
@@ -402,6 +420,7 @@ ligature_parse(
 	if (!text_table_u16(data, 4U, &count))
 		return;
 	gsub = 0;
+	gsub_length = 0;
 	maxp = 0;
 	for (index = 0; index < count && (gsub == 0 || maxp == 0); index++) {
 		record = 12U + (size_t)index * 16U;
@@ -419,6 +438,7 @@ ligature_parse(
 				maxp = table_offset;
 		} else if (table_count >= 10U) {
 			gsub = table_offset;
+			gsub_length = table_count;
 		}
 	}
 	if (gsub == 0 || maxp == 0)
@@ -439,9 +459,13 @@ ligature_parse(
 		return;
 	lookup_list = gsub + offset;
 
-	/* The vertical and the proportional forms, of every script's features. */
-	ligature_forms_read(face, feature_list, lookup_list, "vert", LIGATURE_INTO_VERTICAL);
-	ligature_forms_read(face, feature_list, lookup_list, "pwid", LIGATURE_INTO_PROPORTIONAL);
+	/* The features the face's instance replaces. */
+	substitutions = ligature_substitutions(face, gsub, gsub_length);
+
+	/* The vertical and the proportional forms and the instance's required alternates, of every script's features. */
+	ligature_forms_read(face, feature_list, lookup_list, substitutions, "vert", LIGATURE_INTO_VERTICAL);
+	ligature_forms_read(face, feature_list, lookup_list, substitutions, "pwid", LIGATURE_INTO_PROPORTIONAL);
+	ligature_forms_read(face, feature_list, lookup_list, substitutions, "rvrn", LIGATURE_INTO_REQUIRED);
 
 	/* The ligatures, of the language system's. */
 	if (!text_table_u16(data, gsub + 4U, &offset) || offset == 0)
@@ -472,10 +496,11 @@ ligature_parse(
 			wanted = 1;
 		if (!wanted)
 			continue;
-		if (!text_table_u16(data, record + 4U, &offset) || !text_table_u16(data, feature_list + offset + 2U, &lookups_in))
+		table = ligature_feature_table(data, feature_list, substitutions, feature);
+		if (table == 0 || !text_table_u16(data, table + 2U, &lookups_in))
 			return;
 		for (at = 0; at < lookups_in && lookup_count < LIGATURE_LOOKUPS; at++) {
-			if (!text_table_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
+			if (!text_table_u16(data, table + 4U + (size_t)at * 2U, &value))
 				return;
 			lookup_indices[lookup_count++] = value * 2U + (unsigned)optional;
 		}
@@ -498,8 +523,8 @@ ligature_parse(
 
 /*
  * Reads the single substitution subtables of the face's features of a tag
- * ('vert' or 'pwid'), of whichever scripts list them, in the order of the
- * lookup list.  A face without a 'vert' feature has its 'vrt2' features'
+ * ('vert', 'pwid' or 'rvrn'), of whichever scripts list them, in the order of
+ * the lookup list.  A face without a 'vert' feature has its 'vrt2' features'
  * instead ('vrt2' takes the place of 'vert', and the two are not applied
  * together).
  */
@@ -508,6 +533,7 @@ ligature_forms_read(
 	struct text_face *face,
 	size_t feature_list,
 	size_t lookup_list,
+	size_t substitutions,
 	const char *tag,
 	int into)
 {
@@ -517,12 +543,12 @@ ligature_forms_read(
 	unsigned lookup_count;
 	unsigned count;
 	unsigned value;
-	unsigned offset;
 	unsigned lookups_in;
 	unsigned index;
 	unsigned at;
 	unsigned swap;
 	size_t record;
+	size_t table;
 	const char *wanted;
 	int vertical;
 
@@ -556,10 +582,11 @@ ligature_forms_read(
 		name = (const unsigned char *)data->data + record;
 		if (memcmp(name, wanted, 4U) != 0)
 			continue;
-		if (!text_table_u16(data, record + 4U, &offset) || !text_table_u16(data, feature_list + offset + 2U, &lookups_in))
+		table = ligature_feature_table(data, feature_list, substitutions, index);
+		if (table == 0 || !text_table_u16(data, table + 2U, &lookups_in))
 			return;
 		for (at = 0; at < lookups_in && lookup_count < LIGATURE_LOOKUPS; at++) {
-			if (!text_table_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
+			if (!text_table_u16(data, table + 4U + (size_t)at * 2U, &value))
 				return;
 			lookup_indices[lookup_count++] = value;
 		}
@@ -578,6 +605,178 @@ ligature_forms_read(
 			continue;
 		ligature_add_lookup(face, lookup_list, lookup_indices[index], into, 0);
 	}
+}
+
+/*
+ * Finds the feature table substitutions the face's instance takes, from the
+ * feature variations of a GSUB table of version 1.1 (length bytes at gsub):
+ * the first record whose conditions all hold.  0 when none does.
+ */
+static size_t
+ligature_substitutions(
+	const struct text_face *face,
+	size_t gsub,
+	size_t length)
+{
+	const struct wb_buffer *data;
+	unsigned minor;
+	unsigned major;
+	uint32_t count;
+	uint32_t offset;
+	uint32_t set;
+	uint32_t substitution;
+	uint32_t index;
+	size_t variations;
+	size_t record;
+	int holds;
+
+	/* Version 1.1 has the offset of the variations after its lists. */
+	data = &face->bytes->data;
+	if (length < 14U || !text_table_u16(data, gsub + 2U, &minor) || minor < 1U)
+		return 0;
+	if (!text_table_u32(data, gsub + 10U, &offset) || offset == 0 || offset > data->length - gsub)
+		return 0;
+	variations = gsub + offset;
+	if (!text_table_u16(data, variations, &major) || major != 1U || !text_table_u32(data, variations + 4U, &count))
+		return 0;
+
+	/* The records in order: the first whose conditions the instance meets is the one. */
+	for (index = 0; index < count && index < LIGATURE_VARIATIONS; index++) {
+		record = variations + 8U + (size_t)index * 8U;
+		if (!text_table_u32(data, record, &set) || !text_table_u32(data, record + 4U, &substitution))
+			return 0;
+		if (set > data->length - variations)
+			return 0;
+
+		/* A record without a set has no condition. */
+		holds = 1;
+		if (set != 0)
+			holds = ligature_conditions_hold(face, variations + set);
+		if (!holds)
+			continue;
+		if (substitution == 0 || substitution > data->length - variations)
+			return 0;
+		return variations + substitution;
+	}
+
+	/* No record's conditions hold. */
+	return 0;
+}
+
+/* Whether the face's instance meets every condition of a set (a condition of an unknown format is not met). */
+static int
+ligature_conditions_hold(
+	const struct text_face *face,
+	size_t set)
+{
+	const struct wb_buffer *data;
+	unsigned count;
+	unsigned format;
+	unsigned axis;
+	unsigned least;
+	unsigned most;
+	unsigned index;
+	uint32_t offset;
+	size_t condition;
+	int coordinate;
+	int error;
+
+	/* The set's conditions. */
+	data = &face->bytes->data;
+	if (!text_table_u16(data, set, &count) || count > LIGATURE_CONDITIONS)
+		return 0;
+	for (index = 0; index < count; index++) {
+		if (!text_table_u32(data, set + 2U + (size_t)index * 4U, &offset) || offset > data->length - set)
+			return 0;
+		condition = set + offset;
+
+		/* Format 1: an axis's normalized coordinate within a range. */
+		if (!text_table_u16(data, condition, &format) || format != 1U)
+			return 0;
+		if (!text_table_u16(data, condition + 2U, &axis) || !text_table_u16(data, condition + 4U, &least) ||
+		    !text_table_u16(data, condition + 6U, &most))
+			return 0;
+		error = truetype_axis_coordinate(face->face, axis, &coordinate);
+		if (error != 0 || coordinate < (int16_t)least || coordinate > (int16_t)most)
+			return 0;
+	}
+
+	/* Every condition holds. */
+	return 1;
+}
+
+/* The offset of a feature's table: the one the instance substitutes, else the feature list's own; 0 when it is not in the data. */
+static size_t
+ligature_feature_table(
+	const struct wb_buffer *data,
+	size_t feature_list,
+	size_t substitutions,
+	unsigned feature)
+{
+	unsigned count;
+	unsigned replaced;
+	unsigned offset;
+	unsigned index;
+	uint32_t alternate;
+	size_t record;
+
+	/* A substitution names the feature by its place in the list. */
+	if (substitutions != 0 && text_table_u16(data, substitutions + 4U, &count)) {
+		for (index = 0; index < count; index++) {
+			record = substitutions + 6U + (size_t)index * 6U;
+			if (!text_table_u16(data, record, &replaced))
+				return 0;
+			if (replaced != feature)
+				continue;
+			if (!text_table_u32(data, record + 2U, &alternate) || alternate == 0 || alternate > data->length - substitutions)
+				return 0;
+			return substitutions + alternate;
+		}
+	}
+
+	/* The feature's own table. */
+	record = feature_list + 2U + (size_t)feature * 6U;
+	if (!text_table_u16(data, record + 4U, &offset))
+		return 0;
+	return feature_list + offset;
+}
+
+/*
+ * The alternate a glyph of a variable font's face takes at its instance (its
+ * 'rvrn' feature's), or the glyph itself.
+ */
+unsigned
+text_required_index(
+	struct text_system *system,
+	int face_index,
+	unsigned index)
+{
+	struct text_face *face;
+	int open;
+
+	/* Only a variable font's face has them. */
+	if (face_index < 0 || face_index >= TEXT_FACES || index == 0)
+		return index;
+	face = &system->faces[face_index];
+	open = text_face_open(system, face_index);
+	if (!open || !face->varies || face->bytes == NULL)
+		return index;
+	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes)
+		ligature_read(system, face);
+
+	/* Succeeded: what its required alternates make of the glyph. */
+	return ligature_required(face, index);
+}
+
+/* Changes a glyph by the face's required alternates, once they are read. */
+static unsigned
+ligature_required(
+	const struct text_face *face,
+	unsigned glyph)
+{
+	if (glyph == 0 || face->required_single_count == 0)
+		return glyph;
+	return ligature_form_index(face, face->required_singles, face->required_single_lookups, face->required_single_count, glyph);
 }
 
 /*
@@ -777,6 +976,13 @@ ligature_add_lookup(
 			}
 			continue;
 		}
+		if (into == LIGATURE_INTO_REQUIRED) {
+			if (kind == 1U && (format == 1U || format == 2U) && face->required_single_count < TEXT_VERTICAL_TABLES) {
+				face->required_single_lookups[face->required_single_count] = (uint16_t)lookup;
+				face->required_singles[face->required_single_count++] = (uint32_t)subtable;
+			}
+			continue;
+		}
 		if (into == LIGATURE_INTO_PROPORTIONAL) {
 			if (kind == 1U && (format == 1U || format == 2U) && face->proportional_single_count < TEXT_VERTICAL_TABLES) {
 				face->proportional_single_lookups[face->proportional_single_count] = (uint16_t)lookup;
@@ -922,7 +1128,7 @@ ligature_glyph_at(
 			run->ended = 1;
 			break;
 		}
-		run->glyphs[run->count] = truetype_glyph_index(run->face->face, code_point);
+		run->glyphs[run->count] = ligature_required(run->face, truetype_glyph_index(run->face->face, code_point));
 		run->ends[run->count] = at;
 		run->count++;
 	}

@@ -51,6 +51,8 @@
 #define LINE_B_OUT	ID_B "\t2\t2\t2\tsecond@example.com\tSecond\ttoken-b\t3600\n"
 #define ID_D		"44444444444444444444444444444444"
 #define LINE_D		ID_D "\t3\t2\t0\tfourth@example.com\tFourth\ttoken-d\t3600\n"
+#define ID_E		"55555555555555555555555555555555"
+#define LINE_E		ID_E "\t4\t2\t0\tfifth@example.com\tFifth\tapple-pass\t3600\n"
 
 /* Two calendars: the main one, listed second, and one only looked at. */
 #define TWO_CALENDARS \
@@ -68,6 +70,9 @@ static unsigned control_port;
 static unsigned google_port;
 static unsigned google_control;
 static char google_base[128];
+static unsigned caldav_port;
+static unsigned caldav_control;
+static char caldav_base[128];
 static const char *ca_path;
 
 static void do_check(int cond, int line, const char *text);
@@ -101,17 +106,19 @@ static void test_daemon_pages(void);
 static void test_daemon_accounts(void);
 static void test_daemon_change(void);
 static int google_post(const char *path, const char *body);
+static int caldav_post(const char *path, const char *body);
 static size_t google_items(const char *path, const char *calendar_id);
 static int google_title_wait(const char *path, const char *calendar_id, const char *id, const char *title);
 static void test_daemon_google(void);
+static void test_daemon_caldav(void);
 
 int
 main(
 	int argc,
 	char **argv)
 {
-	if (argc != 9) {
-		fprintf(stderr, "usage: %s DAEMON ACCT_FAKE WORK PORT CTRL CA GOOGLE_PORT GOOGLE_CTRL\n", argv[0]);
+	if (argc != 11) {
+		fprintf(stderr, "usage: %s DAEMON ACCT_FAKE WORK PORT CTRL CA GOOGLE_PORT GOOGLE_CTRL CALDAV_PORT CALDAV_CTRL\n", argv[0]);
 		return 2;
 	}
 	daemon_path = argv[1];
@@ -122,6 +129,8 @@ main(
 	ca_path = argv[6];
 	google_port = (unsigned)atoi(argv[7]);
 	google_control = (unsigned)atoi(argv[8]);
+	caldav_port = (unsigned)atoi(argv[9]);
+	caldav_control = (unsigned)atoi(argv[10]);
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
 
@@ -133,6 +142,7 @@ main(
 	test_daemon_accounts();
 	test_daemon_change();
 	test_daemon_google();
+	test_daemon_caldav();
 
 	if (failures != 0) {
 		printf("calendarsync-daemon-test: FAIL (%d)\n", failures);
@@ -723,6 +733,10 @@ start_daemon(
 			(void)setenv("CALENDARSYNC_GOOGLE_BASE", google_base, 1);
 		else
 			(void)unsetenv("CALENDARSYNC_GOOGLE_BASE");
+		if (caldav_base[0] != '\0')
+			(void)setenv("CALENDARSYNC_CALDAV_BASE", caldav_base, 1);
+		else
+			(void)unsetenv("CALENDARSYNC_CALDAV_BASE");
 		(void)unsetenv("WAYLAND_DISPLAY");
 		execl(daemon_path, daemon_path, (char *)NULL);
 		_exit(127);
@@ -1207,4 +1221,86 @@ test_daemon_google(void)
 	CHECK(stop_process(daemon) == 76);
 	(void)stop_process(accountd);
 	google_base[0] = '\0';
+}
+
+/* Sends one request to the control port of the fake CalDAV service. */
+static int
+caldav_post(
+	const char *path,
+	const char *body)
+{
+	unsigned port;
+	int result;
+
+	port = control_port;
+	control_port = caldav_control;
+	result = ctrl_post(path, body);
+	control_port = port;
+	return result;
+}
+
+/*
+ * An Apple account's calendars and events reach the table, a change at the
+ * service comes with the next round, and nothing of them can be written.
+ */
+static void
+test_daemon_caldav(void)
+{
+	static const char first[] =
+		"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nBEGIN:VEVENT\\r\\nUID:a@fake\\r\\n"
+		"DTSTART:20270201T090000Z\\r\\nDTEND:20270201T100000Z\\r\\nSUMMARY:Orchard walk\\r\\n"
+		"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n";
+	static const char second[] =
+		"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nBEGIN:VEVENT\\r\\nUID:b@fake\\r\\n"
+		"DTSTART:20270203T090000Z\\r\\nDTEND:20270203T100000Z\\r\\nSUMMARY:Orchard work\\r\\n"
+		"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n";
+	char home[256];
+	char path[512];
+	char body[2048];
+	struct ol_db *db;
+	struct ce_calendar *calendars;
+	struct ol_watch *watch;
+	size_t count;
+	size_t at;
+	pid_t accountd;
+	pid_t daemon;
+
+	printf("== test_daemon_caldav\n");
+	(void)snprintf(home, sizeof(home), "%s/8", work_path);
+	make_directory(home);
+	(void)snprintf(body, sizeof(body),
+		       "{\"op\":\"load\",\"data\":{\"user\":\"fifth@example.com\",\"password\":\"apple-pass\",\"calendars\":["
+		       "{\"path\":\"work\",\"name\":\"Orchard\",\"components\":[\"VEVENT\"],"
+		       "\"privileges\":[\"read\",\"write\"],\"ctag\":\"one\"}],"
+		       "\"objects\":{\"work\":{\"a.ics\":\"%s\"}}}}", first);
+	CHECK(caldav_post("/change", body) == 0);
+	CHECK(caldav_post("/tokens", "{\"require_auth\":true,\"reject\":[]}") == 0);
+	(void)snprintf(caldav_base, sizeof(caldav_base), "https://127.0.0.1:%u/", caldav_port);
+	accountd = start_accountd(home, LINE_E);
+	daemon = start_daemon(home);
+	watch = watch_open(home);
+	CHECK(wait_account(watch, ID_E, "idle", "", 20000));
+	table_path(home, ID_E, path, sizeof(path));
+	CHECK(google_title_wait(path, "/123/calendars/work/", "a.ics", "Orchard walk"));
+	db = table_open(path, 0U);
+	calendars = NULL;
+	count = 0U;
+	CHECK(cs_calendars_read(db, &calendars, &count) == 0);
+	CHECK(count == 1U);
+	for (at = 0; at < count; at++)
+		CHECK(calendars[at].can_write == 0);
+	cs_calendars_free(calendars, count);
+	ol_db_close(db);
+
+	/* A change at the service comes with the next round. */
+	(void)snprintf(body, sizeof(body),
+		       "{\"op\":\"object_put\",\"calendar\":\"work\",\"name\":\"b.ics\",\"text\":\"%s\"}", second);
+	CHECK(caldav_post("/change", body) == 0);
+	CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
+	CHECK(google_title_wait(path, "/123/calendars/work/", "b.ics", "Orchard work"));
+	CHECK(google_items(path, "/123/calendars/work/") == 2U);
+	ol_watch_close(watch);
+	CHECK(stop_process(daemon) == 76);
+	(void)stop_process(accountd);
+	caldav_base[0] = '\0';
 }

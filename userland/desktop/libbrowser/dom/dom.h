@@ -838,6 +838,8 @@ struct dom_element {
 	int fullscreen;
 	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
 	uint8_t auto_state;
+	/* What the last contentvisibilityautostatechange event of the element told (DOM_AUTO_*). */
+	uint8_t auto_told;
 	/*
 	 * Which of the element's last remembered sizes are known (bit 0 the inline size, bit 1 the block size), and them: of the
 	 * content box, in the element's own CSS pixels.  auto_left is the document's remember_count as the element left the
@@ -1627,6 +1629,8 @@ void dom_changes_watch_style(struct dom_element *element, const struct vm_string
 void dom_changes_watch_take(struct dom_document *document, struct dom_change_watch *out);
 /* Tells whether every change recorded for the layout is inside an element of the document's tree, or of its children alone (change.c). */
 int dom_changes_within(const struct dom_element *element, int (*boxless)(void *context, const struct dom_node *node), void *context);
+/* Tells whether every change recorded for the layout is inside elements that make no box and had none, as the caller tells of each (change.c). */
+int dom_changes_boxless(const struct dom_document *document, int (*boxless)(void *context, const struct dom_node *node), void *context);
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);

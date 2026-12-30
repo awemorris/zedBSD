@@ -25,24 +25,22 @@
  * crash cut short).  The snapshot makes recovery independent of the saved
  * PDF: it works before Notes can read PDFs back.
  *
- * Version 2 (ws175-p007, plan/ws175/phase001/design.md [H4], [N3], [N10])
- * logs the edits of the PDF's objects: an edit put at a place on a page and
- * an edit taken off, and each image an edit uses, once a journal: its
- * description and the SHA-256 of its bytes in the record, the bytes in a
+ * Version 2 logs the edits of the PDF's objects: an edit put at a place on a
+ * page and an edit taken off, and each image an edit uses, once a journal:
+ * its description and the SHA-256 of its bytes in the record, the bytes in a
  * file of their own beside the journal (<journal>.images/<number>-<hash>),
  * written before the record.  The snapshot names its images by number only
  * and is followed by their records, so the journal holds every image the
- * document uses, also those of the saved file.  A Notes that reads
- * version 1 only does not recover a version 2 journal.
+ * document uses, also those of the saved file.  A Notes that reads version 1
+ * only does not recover a version 2 journal.
  *
- * Version 3 (ws216-p003, plan/ws216/phase003/phase.md section 5) logs the
- * strokes of the drawing tools: a stroke's record carries its tool's
- * constants' version and its baked values (encode.c).  A journal is
- * written in the lowest version that holds its document: 2 while there is
+ * Version 3 logs the strokes of the drawing tools: a stroke's record carries
+ * its tool's constants' version and its baked values (encode.c).  A journal
+ * is written in the lowest version that holds its document: 2 while there is
  * no such stroke, and when one is drawn into a journal of version 2, the
  * journal is written anew as version 3 from the document as it stands.
- * Recovery reads both; a journal of constants this Notes does not know is
- * not recovered (ENOTSUP), so that the caller can set it aside.
+ * Recovery reads both; a journal of constants this Notes does not know is not
+ * recovered (ENOTSUP), so that the caller can set it aside.
  */
 
 #include "notes.h"
@@ -90,8 +88,8 @@
  * It lives as long as Notes shows the document.  descriptor is -1 while no
  * journal file is open: before the first change, and after a save or a
  * failure removed it.  images lists the numbers of the images the open
- * journal has logged (ws175-p007).  version is the open journal's
- * (ws216-p003), the version its records are written in.
+ * journal has logged.  version is the open journal's, the version its records
+ * are written in.
  */
 struct notes_journal {
 	char document_path[JOURNAL_PATH_MAX];
@@ -207,7 +205,8 @@ notes_journal_path(
 }
 
 /*
- * Makes the journal of a document file; nothing is written until the first change.
+ * Makes the journal of a document file; nothing is written until the first
+ * change.
  *
  * Returns NULL with errno set when the path is too long or has no folder.
  */
@@ -482,9 +481,9 @@ notes_journal_discard(
 }
 
 /*
- * Logs an edit put on a page at a place (ws175-p007), and before it the
- * edit's image when this journal has not logged it yet.  Returns 0, or an
- * errno value (the change must then not be made).
+ * Logs an edit put on a page at a place, and before it the edit's image when
+ * this journal has not logged it yet.  Returns 0, or an errno value (the
+ * change must then not be made).
  */
 int
 notes_journal_put_edit(
@@ -528,8 +527,8 @@ notes_journal_put_edit(
 }
 
 /*
- * Logs the edit of an object taken off a page (ws175-p007): the page and
- * the object (its number or its key).
+ * Logs the edit of an object taken off a page: the page and the object (its
+ * number or its key).
  */
 int
 notes_journal_take_edit(
@@ -566,11 +565,10 @@ notes_journal_take_edit(
 }
 
 /*
- * Sets a journal aside (ws175-p007, design.md [N8]): a journal whose edits
- * no longer match the document's file is not recovered and must not be
- * written over by the next one; it and its images' files take the names
- * <journal>.kept and <journal>.kept.images, which no later run looks for.
- * Returns 0 or the errno value of renaming it.
+ * Sets a journal aside: a journal whose edits no longer match the document's
+ * file is not recovered and must not be written over by the next one; it and
+ * its images' files take the names <journal>.kept and <journal>.kept.images,
+ * which no later run looks for.  Returns 0 or the errno value of renaming it.
  */
 int
 notes_journal_set_aside(
@@ -600,11 +598,11 @@ notes_journal_set_aside(
  * Rebuilds a document from a journal file.
  *
  * The document is made here from the journal's snapshot, then every intact
- * record is replayed onto it; *records tells how many were.  The path of
- * the journal's document is written to document_path.  Returns 0, ENOENT
- * when there is no journal, EINVAL for a file that is not a journal or has
- * no snapshot, ENOTSUP for a journal of a tool's constants this Notes does
- * not know (ws216-p003; the caller sets it aside), or ENOMEM.
+ * record is replayed onto it; *records tells how many were.  The path of the
+ * journal's document is written to document_path.  Returns 0, ENOENT when
+ * there is no journal, EINVAL for a file that is not a journal or has no
+ * snapshot, ENOTSUP for a journal of a tool's constants this Notes does not
+ * know (the caller sets it aside), or ENOMEM.
  */
 int
 notes_journal_recover(
@@ -711,9 +709,10 @@ notes_journal_recover(
 			have_snapshot = 1;
 		} else {
 			/*
-			 * A later record is a change; one that does not apply ends the
-			 * replay, and one of constants this Notes does not know ends the
-			 * recovery (the journal is not to be replayed in part).
+			 * A later record is a change; one that does not apply
+			 * ends the replay, and one of constants this Notes
+			 * does not know ends the recovery (the journal is not
+			 * to be replayed in part).
 			 */
 			error = replay(document, type, version, data + offset + 5U, body_length, &table, journal_path);
 			if (error == ENOTSUP) {
@@ -956,7 +955,7 @@ journal_start(
 	/* Marks it as one a running Notes writes; without the lock it is still a journal. */
 	(void)flock(journal->descriptor, LOCK_EX | LOCK_NB);
 
-	/* The snapshot's images, each once (ws175-p007). */
+	/* The snapshot's images, each once. */
 	for (page = 0; page < document->page_count; page++) {
 		for (at = 0; at < document->pages[page]->edit_count; at++) {
 			image = document->pages[page]->edits[at]->image;

@@ -601,6 +601,7 @@ void fm_action_undo(struct fm_app *a, int r) { UNUSED_PARAMETER(a); UNUSED_PARAM
 void fm_action_cancel_task(struct fm_app *a, int i) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(i); }
 void fm_action_add_favorite(struct fm_app *a) { UNUSED_PARAMETER(a); }
 int fm_action_transfer(struct fm_app *a, unsigned k, char *const *p, size_t c, const char *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(k); UNUSED_PARAMETER(p); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
+int fm_action_trash_fallback(struct fm_app *a, char *const *p, size_t c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); UNUSED_PARAMETER(c); return 0; }
 void fm_action_collision(struct fm_app *a, unsigned ans) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(ans); }
 void fm_action_collision_cancel(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_collision_all(struct fm_app *a) { UNUSED_PARAMETER(a); }
@@ -608,6 +609,12 @@ size_t fm_action_collision_left(const struct fm_app *a) { UNUSED_PARAMETER(a); r
 void fm_action_remove_favorite(struct fm_app *a, int p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
 int fm_actions_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }
 void fm_actions_release(struct fm_app *a) { UNUSED_PARAMETER(a); }
+void fm_extract_add(struct fm_app *a, const char *p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
+int fm_extract_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }
+void fm_extract_cancel(struct fm_app *a) { UNUSED_PARAMETER(a); }
+void fm_extract_close(struct fm_app *a) { UNUSED_PARAMETER(a); }
+int fm_extract_text(const struct fm_app *a, char *t, size_t s) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(t); UNUSED_PARAMETER(s); return 0; }
+int fm_apps_is_extract(const struct ow_way *o) { UNUSED_PARAMETER(o); return 0; }
 void fm_ui_action(struct fm_app *a, unsigned act) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(act); }
 void fm_desktop_rename_end(struct fm_app *a, int c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); }
 int fm_clip_get(unsigned *m, char ***p, size_t *c) { *m = 0U; *p = NULL; *c = 0U; return ENOENT; }
