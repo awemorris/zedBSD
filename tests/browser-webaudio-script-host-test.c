@@ -3,8 +3,10 @@
  * (webaudio/script.c), linked alone with its graph: the sizes and channels,
  * the blocks and the time their answers are played at, answers that come too
  * late, the ring when the script falls behind, the processor's running and
- * ending, the news of its blocks played in real time, and an input that
- * nothing feeds.  The test plays the script itself:
+ * ending, the news of its blocks played in real time, an input that nothing
+ * feeds, and an offline computing (webaudio/offline.c) that waits for the
+ * answers, against a script that stops, closes its context or answers from
+ * another thread after random pauses.  The test plays the script itself:
  * its answer is the input plus 1.  The input is a ramp of frame / 65536, so
  * every expected sample follows from its frame.
  *
@@ -16,15 +18,18 @@
 #include "webaudio/graph.h"
 #include "webaudio/live.h"
 #include "webaudio/node.h"
+#include "webaudio/offline.h"
 #include "webaudio/script.h"
 #include "webaudio/source.h"
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The rate every context of the test runs at. */
 #define RATE		48000.0
@@ -39,6 +44,13 @@
 /* The tag of the processor. */
 #define TAG		7U
 
+/* The longest wait for news or a thread, in milliseconds, before the check fails. */
+#define WAIT_MS		20000U
+
+/* The times the offline computing is answered from another thread, and the longest pause before an answer (us). */
+#define ROUNDS		200U
+#define PAUSE_US	200U
+
 /* One context with a processor from a ramp to the destination, and what was rendered. */
 struct bench {
 	struct webaudio_context *context;
@@ -50,6 +62,18 @@ struct bench {
 	uint32_t outputs;
 	uint32_t rendered;		/* the frames in heard */
 	float heard[CHANNELS][FRAMES];
+};
+
+/* An offline rendering of a ramp through a processor, and the thread that answers it. */
+struct offline_bench {
+	struct webaudio_context *context;
+	struct webaudio_node *processor;
+	struct webaudio_node *source;
+	struct webaudio_buffer *ramp;
+	struct webaudio_buffer *result;
+	uint32_t size;
+	uint32_t seed;			/* of the answering thread's pauses */
+	int done;			/* atomic: the answering thread ends */
 };
 
 /* The checks that failed. */
@@ -79,6 +103,18 @@ static void check_no_input(void);
 static void check_running(void);
 static void check_news(void);
 static void check_due_first(void);
+static void offline_make(struct offline_bench *bench, uint32_t size, uint32_t length);
+static void offline_let_go(struct offline_bench *bench);
+static void offline_answer_one(struct offline_bench *bench, const struct webaudio_script_block *block, float *input);
+static uint32_t offline_wait_news(struct offline_bench *bench, uint32_t wanted);
+static int offline_wait_alone(struct offline_bench *bench);
+static int offline_result_right(const struct offline_bench *bench, uint32_t length);
+static void pause_us(uint32_t microseconds);
+static void offline_answering(void *argument);
+static void check_offline_waits(void);
+static void check_offline_stop(void);
+static void check_offline_close(void);
+static void check_offline_race(void);
 
 /*
  * Runs every check.
@@ -106,6 +142,10 @@ main(
 	check_running();
 	check_news();
 	check_due_first();
+	check_offline_waits();
+	check_offline_stop();
+	check_offline_close();
+	check_offline_race();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -732,4 +772,322 @@ check_due_first(void)
 	check(webaudio_script_waiting(bench->context->graph) == TAG, "then the other processor's");
 	webaudio_node_release(slow);
 	bench_let_go(bench);
+}
+
+/* Makes an offline context of one channel: a ramp into a processor of 256 to 1024 frames into the destination, and a buffer of length frames. */
+static void
+offline_make(
+	struct offline_bench *bench,
+	uint32_t size,
+	uint32_t length)
+{
+	struct webaudio_script_setting setting;
+	struct webaudio_node *destination;
+	uint32_t frame;
+	int error;
+
+	memset(bench, 0, sizeof(*bench));
+	bench->size = size;
+	setting.size = size;
+	setting.inputs = 1;
+	setting.outputs = 1;
+	setting.waits = 1;
+	error = webaudio_context_create(RATE, 1, &bench->context);
+	if (error == 0)
+		error = webaudio_node_make(bench->context->graph, &webaudio_kind_script, 0, 0, &setting, &bench->processor);
+	if (error == 0)
+		error = webaudio_node_create(bench->context->graph, &webaudio_kind_buffer_source, &bench->source);
+	if (error == 0)
+		error = webaudio_buffer_create(RATE, 1, length, &bench->ramp);
+	if (error == 0)
+		error = webaudio_buffer_create(RATE, 1, length, &bench->result);
+	if (error != 0) {
+		printf("FAIL offline %d\n", error);
+		exit(1);
+	}
+	for (frame = 0; frame < length; frame++)
+		bench->ramp->samples[0][frame] = (float)frame / 65536.0f;
+	webaudio_source_set_buffer(bench->source, bench->ramp);
+	bench->processor->tag = TAG;
+	destination = webaudio_graph_destination(bench->context->graph);
+	(void)webaudio_connect(bench->source, 0, bench->processor, 0);
+	(void)webaudio_connect(bench->processor, 0, destination, 0);
+	(void)webaudio_source_start(bench->source, 0.0);
+	webaudio_script_start(bench->processor);
+}
+
+/* Lets go of an offline bench as a page that goes does. */
+static void
+offline_let_go(
+	struct offline_bench *bench)
+{
+	webaudio_context_close(bench->context);
+	webaudio_node_release(bench->source);
+	webaudio_node_release(bench->processor);
+	webaudio_buffer_release(bench->ramp);
+	webaudio_buffer_release(bench->result);
+	webaudio_context_release(bench->context);
+}
+
+/* Answers a taken block with its input plus 1 and tells the computing. */
+static void
+offline_answer_one(
+	struct offline_bench *bench,
+	const struct webaudio_script_block *block,
+	float *input)
+{
+	float output[BLOCK];
+	const float *outputs[1];
+	uint32_t frame;
+
+	for (frame = 0; frame < bench->size; frame++)
+		output[frame] = input[frame] + 1.0f;
+	outputs[0] = output;
+	webaudio_script_answer(bench->processor, block->number, outputs);
+	webaudio_offline_answered(bench->context);
+}
+
+/* Waits for news holding every bit wanted, takes all of it and gives it; 0 when they never came. */
+static uint32_t
+offline_wait_news(
+	struct offline_bench *bench,
+	uint32_t wanted)
+{
+	uint32_t gathered;
+	uint32_t waited;
+
+	gathered = 0;
+	for (waited = 0; waited < WAIT_MS; waited++) {
+		gathered |= webaudio_context_take(bench->context);
+		if ((gathered & wanted) == wanted)
+			return gathered;
+		pause_us(1000);
+	}
+	return 0;
+}
+
+/* Waits until no thread holds the context: the caller's hold is the only one. */
+static int
+offline_wait_alone(
+	struct offline_bench *bench)
+{
+	uint32_t waited;
+	int references;
+
+	for (waited = 0; waited < WAIT_MS; waited++) {
+		references = portable_atomic_load(&bench->context->references, PORTABLE_ACQUIRE);
+		if (references == 1)
+			return 1;
+		pause_us(1000);
+	}
+	return 0;
+}
+
+/* Whether the result is silence for two blocks and then the ramp of two blocks before, plus 1. */
+static int
+offline_result_right(
+	const struct offline_bench *bench,
+	uint32_t length)
+{
+	uint32_t delay;
+	uint32_t frame;
+	float expected;
+
+	delay = 2U * bench->size;
+	for (frame = 0; frame < length; frame++) {
+		expected = 0.0f;
+		if (frame >= delay)
+			expected = (float)(frame - delay) / 65536.0f + 1.0f;
+		if (bench->result->samples[0][frame] != expected) {
+			printf("frame %u: %f\n", frame, (double)bench->result->samples[0][frame]);
+			return 0;
+		}
+	}
+	return 1;
+}
+
+/* Sleeps about that long. */
+static void
+pause_us(
+	uint32_t microseconds)
+{
+	struct timespec pause;
+
+	pause.tv_sec = 0;
+	pause.tv_nsec = (long)microseconds * 1000;
+	(void)nanosleep(&pause, NULL);
+}
+
+/* The script on a thread of its own: it answers what waits after a random pause. */
+static void
+offline_answering(
+	void *argument)
+{
+	struct offline_bench *bench;
+	struct webaudio_script_block block;
+	float input[BLOCK];
+	float *inputs[1];
+	int done;
+	int error;
+
+	bench = argument;
+	inputs[0] = input;
+	for (;;) {
+		done = portable_atomic_load(&bench->done, PORTABLE_ACQUIRE);
+		if (done)
+			break;
+		error = webaudio_script_take(bench->processor, &block, inputs);
+		if (error != 0) {
+			pause_us(20);
+			continue;
+		}
+		bench->seed = bench->seed * 1103515245U + 12345U;
+		pause_us((bench->seed >> 16) % PAUSE_US);
+		offline_answer_one(bench, &block, input);
+	}
+}
+
+/* Blocks of 512 answered with input plus 1: the computing waits for each, off its thread, unseen by the page. */
+static void
+check_offline_waits(void)
+{
+	struct offline_bench bench;
+	struct webaudio_script_block block;
+	float input[BLOCK];
+	float *inputs[1];
+	uint64_t number;
+	uint32_t news;
+	int error;
+	int right;
+
+	offline_make(&bench, 512, 4096);
+	inputs[0] = input;
+	error = webaudio_offline_start(bench.context, bench.result);
+	check(error == 0, "7: started");
+
+	/* The computing stops before frame 1024, where block 0's answer is needed. */
+	news = offline_wait_news(&bench, WEBAUDIO_NEWS_SCRIPT);
+	check(news != 0, "7: the block is news");
+	check(offline_wait_alone(&bench), "7: its thread is given back");
+	check(webaudio_graph_frame(bench.context->graph) == 1024, "7: it stands before the frame that needs the answer");
+	check(webaudio_offline_busy(bench.context), "7: it is busy");
+	check(!webaudio_offline_stopped(bench.context), "7: the page does not see a stop");
+	check((news & WEBAUDIO_NEWS_SUSPENDED) == 0, "7: nor any news of one");
+
+	/* An answer to nothing taken is dropped, and nothing goes on. */
+	webaudio_script_answer(bench.processor, 1, NULL);
+	webaudio_offline_answered(bench.context);
+	check(webaudio_offline_resume(bench.context) == 0, "7: a resume of one that does not stop does nothing");
+	check(webaudio_graph_frame(bench.context->graph) == 1024, "7: it still waits");
+
+	/* Each answer lets it go on to the next block's answer. */
+	right = 1;
+	for (number = 0; number < 6; number++) {
+		error = webaudio_script_take(bench.processor, &block, inputs);
+		if (error != 0 || block.number != number)
+			right = 0;
+		offline_answer_one(&bench, &block, input);
+		if (number < 5) {
+			check(offline_wait_alone(&bench), "7: waits again");
+			if (webaudio_graph_frame(bench.context->graph) != (number + 3U) * 512U)
+				right = 0;
+		}
+	}
+	check(right, "7: one block at a time, before the frame that needs it");
+	news = offline_wait_news(&bench, WEBAUDIO_NEWS_COMPLETE);
+	check(news != 0, "7: complete");
+	check(offline_result_right(&bench, 4096), "3: offline, 1024 frames of silence then the input plus 1");
+	offline_let_go(&bench);
+}
+
+/* A suspend at the frame the computing would wait at comes first; after the resume it waits. */
+static void
+check_offline_stop(void)
+{
+	struct offline_bench bench;
+	struct webaudio_script_block block;
+	float input[BLOCK];
+	float *inputs[1];
+	uint32_t news;
+	int error;
+
+	offline_make(&bench, 512, 2048);
+	inputs[0] = input;
+	check(webaudio_offline_suspend(bench.context, 1024) == 0, "7: a suspend where the answer is needed");
+	error = webaudio_offline_start(bench.context, bench.result);
+	news = offline_wait_news(&bench, WEBAUDIO_NEWS_SUSPENDED);
+	check(error == 0 && news != 0 && webaudio_offline_stopped(bench.context), "7: the stop is told first");
+	check(webaudio_graph_frame(bench.context->graph) == 1024, "7: at 1024");
+
+	check(webaudio_offline_resume(bench.context) == 0, "7: resumed");
+	check(offline_wait_alone(&bench), "7: then it waits for the answer");
+	check(webaudio_offline_busy(bench.context) && !webaudio_offline_stopped(bench.context), "7: busy, not stopped");
+	check(webaudio_graph_frame(bench.context->graph) == 1024, "7: still at 1024");
+	while (webaudio_script_take(bench.processor, &block, inputs) == 0)
+		offline_answer_one(&bench, &block, input);
+	(void)offline_wait_alone(&bench);
+	while (webaudio_script_take(bench.processor, &block, inputs) == 0)
+		offline_answer_one(&bench, &block, input);
+	news = offline_wait_news(&bench, WEBAUDIO_NEWS_COMPLETE);
+	check(news != 0 && offline_result_right(&bench, 2048), "7: then the whole of it");
+	offline_let_go(&bench);
+}
+
+/* Closing a context whose computing waits ends it; nothing is held. */
+static void
+check_offline_close(void)
+{
+	struct offline_bench bench;
+	int error;
+
+	offline_make(&bench, 256, 4096);
+	error = webaudio_offline_start(bench.context, bench.result);
+	check(error == 0 && offline_wait_alone(&bench), "10: started and waiting");
+	(void)webaudio_context_take(bench.context);
+	check(webaudio_offline_busy(bench.context), "10: busy while it waits");
+	webaudio_context_close(bench.context);
+	check(!webaudio_offline_busy(bench.context), "10: a closing one is not busy");
+	webaudio_offline_answered(bench.context);
+	check(offline_wait_alone(&bench), "10: nothing holds it");
+	check(!webaudio_offline_busy(bench.context), "10: not busy after the end");
+	check(webaudio_offline_resume(bench.context) == EINVAL, "10: the computing is over");
+	offline_let_go(&bench);
+
+	/* Released while it waits, its memory goes with it. */
+	offline_make(&bench, 256, 4096);
+	error = webaudio_offline_start(bench.context, bench.result);
+	check(error == 0 && offline_wait_alone(&bench), "10: another waiting");
+	offline_let_go(&bench);
+}
+
+/* Answered from another thread after random pauses, every rendering is the same. */
+static void
+check_offline_race(void)
+{
+	struct offline_bench bench;
+	struct wb_thread thread;
+	uint32_t round;
+	uint32_t news;
+	uint32_t wrong;
+	int error;
+
+	wrong = 0;
+	for (round = 0; round < ROUNDS; round++) {
+		offline_make(&bench, 256, 4096);
+		bench.seed = round + 1U;
+		error = wb_thread_start("answering", 0, offline_answering, &bench, &thread);
+		if (error == 0)
+			error = webaudio_offline_start(bench.context, bench.result);
+		if (error != 0) {
+			printf("FAIL round %u: %d\n", round, error);
+			exit(1);
+		}
+		news = offline_wait_news(&bench, WEBAUDIO_NEWS_COMPLETE);
+		portable_atomic_store(&bench.done, 1, PORTABLE_RELEASE);
+		wb_thread_join(&thread);
+		if (news == 0 || !offline_result_right(&bench, 4096))
+			wrong++;
+		offline_let_go(&bench);
+	}
+	check(wrong == 0, "7: 200 renderings answered at random times are all right");
 }

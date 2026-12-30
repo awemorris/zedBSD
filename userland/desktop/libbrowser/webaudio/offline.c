@@ -12,7 +12,9 @@
  * them from it; a thread ends when the queue is empty, and the next rendering
  * makes another.  A rendering that reaches a stop leaves its thread, so that
  * stopped ones never hold up the rest, and webaudio_offline_resume puts it
- * back in the queue.  Every field of a rendering that another thread changes,
+ * back in the queue.  One whose next quantum needs a script processor's
+ * answer leaves its thread the same way, and webaudio_offline_answered puts it
+ * back; the script's suspend and state do not show it.  Every field of a rendering that another thread changes,
  * the queue and the threads are under one lock, which is taken before the
  * context's and held while the news of a stop or of the end are told, so that
  * whoever asks whether something is pending sees one of the two.
@@ -56,6 +58,7 @@ struct webaudio_offline {
 	size_t stop_room;
 	int started;
 	int stopped;				/* at a stop, waiting for a resume */
+	int waiting;				/* left its thread for a script processor's answer */
 	int running;				/* queued or on a thread */
 	int done;				/* computed to the end, or closed */
 };
@@ -259,6 +262,48 @@ webaudio_offline_resume(
 }
 
 /*
+ * Goes on with a rendering that waits for a script, once no script processor
+ * needs an answer before its next quantum, or once its context closes.
+ */
+void
+webaudio_offline_answered(
+	struct webaudio_context *context)
+{
+	struct webaudio_offline *offline;
+	int closing;
+	int blocked;
+	int error;
+
+	/* The rendering, when there is one that waits. */
+	error = wb_static_mutex_lock(&offline_lock);
+	if (error != 0)
+		return;
+	offline = context->offline;
+	if (offline == NULL || !offline->waiting) {
+		wb_static_mutex_unlock(&offline_lock);
+		return;
+	}
+
+	/* Another processor may still be waited for, unless the context closes. */
+	closing = webaudio_context_closing(context);
+	if (!closing) {
+		blocked = webaudio_graph_blocked(context->graph);
+		if (blocked) {
+			wb_static_mutex_unlock(&offline_lock);
+			return;
+		}
+	}
+
+	/* Back into the queue; a failure leaves it waiting, for the next answer to try again. */
+	offline->waiting = 0;
+	error = offline_enqueue(offline);
+	if (error != 0)
+		offline->waiting = 1;
+
+	wb_static_mutex_unlock(&offline_lock);
+}
+
+/*
  * Tells whether a rendering stands at a stop.
  */
 int
@@ -282,7 +327,8 @@ webaudio_offline_stopped(
 }
 
 /*
- * Tells whether a rendering computes, waits for a thread or has news.
+ * Tells whether a rendering computes, waits for a thread or for a script, or
+ * has news.
  */
 int
 webaudio_offline_busy(
@@ -290,20 +336,30 @@ webaudio_offline_busy(
 {
 	uint32_t news;
 	int running;
+	int waiting;
+	int closing;
 	int error;
 
 	/* Under the lock, so that a stop or the end is seen as running or as news. */
 	running = 0;
+	waiting = 0;
 	error = wb_static_mutex_lock(&offline_lock);
 	if (error != 0)
 		return 0;
-	if (context->offline != NULL)
+	if (context->offline != NULL) {
 		running = context->offline->running;
+		waiting = context->offline->waiting;
+	}
 	news = webaudio_context_pending(context);
 	wb_static_mutex_unlock(&offline_lock);
 
-	/* Computing or waiting. */
+	/* Computing or waiting for a thread. */
 	if (running)
+		return 1;
+
+	/* Waiting for a script, whose answer a closing context no longer awaits. */
+	closing = webaudio_context_closing(context);
+	if (waiting && !closing)
 		return 1;
 
 	/* News not taken yet. */
@@ -473,8 +529,9 @@ offline_thread_run(
 }
 
 /*
- * Computes a rendering quantum by quantum up to its end, a stop or its
- * context's closing, and lets go of the context.  Neither the rendering nor
+ * Computes a rendering quantum by quantum up to its end, a stop, a script
+ * processor's answer not come or its context's closing, and lets go of the
+ * context.  Neither the rendering nor
  * the context is touched after that: the context's last release frees both.
  */
 static void
@@ -486,7 +543,9 @@ offline_render(
 	uint64_t at;
 	uint32_t index;
 	int closing;
+	int blocked;
 	int ended;
+	int ready;
 
 	/* The arrays the graph computes into. */
 	context = offline->context;
@@ -517,6 +576,19 @@ offline_render(
 			break;
 		}
 
+		/*
+		 * A script processor's answer the next quantum needs: the thread is let go until it
+		 * comes.  Looked at with the lock held, so that an answer that comes now finds the
+		 * rendering waiting.
+		 */
+		blocked = webaudio_graph_blocked(context->graph);
+		if (blocked) {
+			offline->waiting = 1;
+			offline->running = 0;
+			wb_static_mutex_unlock(&offline_lock);
+			break;
+		}
+
 		/* The quantum is taken on: no stop can be asked before its end any more. */
 		at = offline->claimed;
 		offline->claimed += WEBAUDIO_QUANTUM;
@@ -531,6 +603,11 @@ offline_render(
 		ended = webaudio_graph_has_ended(context->graph);
 		if (ended)
 			offline_tell(context, WEBAUDIO_NEWS_ENDED);
+
+		/* And so are the blocks a script processor filled. */
+		ready = webaudio_graph_script_ready(context->graph);
+		if (ready)
+			offline_tell(context, WEBAUDIO_NEWS_SCRIPT);
 	}
 
 	/* The hold the queue took. */
