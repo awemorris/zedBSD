@@ -1068,7 +1068,7 @@ msg	Refresh rate	Frecuencia de actualización
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	Esta pantalla solo tiene una resolución y no se puede cambiar.
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	La resolución se puede cambiar en la pantalla que muestra el escritorio.
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	Esta pantalla no muestra ahora un escritorio propio, por lo que no se puede cambiar su resolución.
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	La resolución se puede cambiar cuando esta pantalla es la única visible.
 # userland/desktop/settings/page-display.c:2230
