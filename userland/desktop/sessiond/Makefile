@@ -29,6 +29,7 @@ SESSIOND_SOURCES := \
 	userland/desktop/sessiond/admin.c \
 	userland/desktop/sessiond/admin-rules.c \
 	userland/desktop/sessiond/fallback-rules.c \
+	userland/desktop/sessiond/login-mark.c \
 	userland/base/common/account.c \
 	userland/base/service/rcconf.c \
 	userland/base/service/service-config.c \
