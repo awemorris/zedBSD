@@ -15,6 +15,11 @@
 #include <string.h>
 #include <stdio.h>
 
+static int load_protective(struct dp_table *t, unsigned *protective, unsigned *hybrid, int *sector_read);
+static int copies_same(const struct dp_copy *primary, const struct dp_copy *backup);
+static int write_copy(struct dp_table *t, const struct dp_copy *c, const uint8_t *header, const uint8_t *entries);
+static int unchanged(struct dp_table *t, uint64_t lba, const uint8_t *expected, size_t size);
+
 static uint32_t get32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t get64(const uint8_t *p)
@@ -356,31 +361,18 @@ int dp_load(struct dp_table *t, const struct dp_io *io)
 {
 	uint8_t probe[4096];
 	unsigned protective = 0, hybrid = 0;
-	int error, a, b;
+	int error, a, b, sector_read, same;
 	uint64_t backup;
 	const uint8_t *raw;
 	size_t bytes;
 	memset(t, 0, sizeof(*t));
 	if (!io || !io->read || (io->sector_size != 512 && io->sector_size != 4096) ||
 	    io->sectors < 3 || io->sectors > INT64_MAX / io->sector_size) return EINVAL;
-	t->io = *io; t->mbr = malloc(io->sector_size);
-	if (!t->mbr) return ENOMEM;
-	error = read_lba(io, 0, t->mbr, io->sector_size);
+	t->io = *io;
+
+	/* Reads the MBR and counts its protective and other records. */
+	error = load_protective(t, &protective, &hybrid, &sector_read);
 	if (error) goto fail;
-	if (t->mbr[510] != 0x55 || t->mbr[511] != 0xaa) { error = EINVAL; goto fail; }
-	for (unsigned i = 0; i < 4; i++) {
-		const uint8_t *p = t->mbr + 446 + i * 16;
-		if (p[4] == 0xee) {
-			protective++;
-			if (p[0] || get32(p + 8) != 1 || !get32(p + 12)) { error = EINVAL; goto fail; }
-			/*
-			 * Some tools write the largest size whatever the disk's is, and
-			 * it is accepted; an edit of a GPT never rewrites this record.
-			 */
-			if (get32(p + 12) != UINT32_MAX && get32(p + 12) != io->sectors - 1)
-				t->restrictions |= DP_UNSUPPORTED;
-		} else if (!zero(p, 16)) hybrid++;
-	}
 	if (!protective) {
 		error = read_lba(io, 1, probe, io->sector_size);
 		if (error) goto fail;
@@ -397,13 +389,12 @@ int dp_load(struct dp_table *t, const struct dp_io *io)
 		b = load_copy(io, backup, &t->copy[1]);
 		if (a && b) { error = a; goto fail; }
 		if (a || b) { t->restrictions |= DP_DEGRADED; t->selected = a ? 1 : 0; }
-		else if (t->copy[1].alternate != 1 ||
-		    t->copy[0].header_size != t->copy[1].header_size ||
-		    t->copy[0].first != t->copy[1].first || t->copy[0].last != t->copy[1].last ||
-		    t->copy[0].slots != t->copy[1].slots || t->copy[0].entry_size != t->copy[1].entry_size ||
-		    memcmp(t->copy[0].header + 56, t->copy[1].header + 56, 16) ||
-		    memcmp(t->copy[0].entries, t->copy[1].entries, t->copy[0].bytes)) {
-			error = EINVAL; goto fail;
+		else {
+			/* Refuses two good copies that say different things. */
+			same = copies_same(&t->copy[0], &t->copy[1]);
+			if (!same) {
+				error = EINVAL; goto fail;
+			}
 		}
 		struct dp_copy *c = &t->copy[t->selected];
 		if (backup != io->sectors - 1 || c->entry_size != 128 || c->header_size != 92)
@@ -579,11 +570,9 @@ int dp_write(struct dp_table *t, int *started)
 		memcpy(header, c->header, t->io.sector_size);
 		put32(header + 88, dp_crc32(t->edited, c->bytes));
 		put32(header + 16, 0); put32(header + 16, dp_crc32(header, c->header_size));
-		error = t->io.write(t->io.context, c->table_lba * t->io.sector_size, t->edited, c->bytes);
-		if (!error) error = t->io.write(t->io.context, c->lba * t->io.sector_size, header, t->io.sector_size);
-		if (!error) error = t->io.flush(t->io.context);
-		if (!error) error = unchanged(t, c->lba, header, t->io.sector_size);
-		if (!error) error = unchanged(t, c->table_lba, t->edited, c->bytes);
+
+		/* Writes the copy's entries and header, then reads them back. */
+		error = write_copy(t, c, header, t->edited);
 		if (error) return error;
 	}
 	/* Publish the protective MBR only after both new GPT copies verify.
@@ -599,5 +588,154 @@ int dp_write(struct dp_table *t, int *started)
 		if (error != 0)
 			return error;
 	}
+	return 0;
+}
+
+/*
+ * Reads the MBR into t->mbr and counts its protective records (type 0xee)
+ * and its other ones.  A protective record that does not say the disk's size
+ * marks the table as one the editor may not change.  Returns 0, or why the
+ * sector cannot be used; sector_read says whether it was read at all.
+ */
+static int
+load_protective(
+	struct dp_table *t,
+	unsigned *protective,
+	unsigned *hybrid,
+	int *sector_read)
+{
+	const uint8_t *p;
+	unsigned i;
+	int error;
+	int empty;
+	uint32_t length;
+
+	/* Nothing is read or counted yet. */
+	*protective = 0;
+	*hybrid = 0;
+	*sector_read = 0;
+
+	/* Allocates the sector. */
+	t->mbr = malloc(t->io.sector_size);
+	if (t->mbr == NULL)
+		return ENOMEM;
+
+	/* Reads it. */
+	error = read_lba(&t->io, 0, t->mbr, t->io.sector_size);
+	if (error != 0)
+		return error;
+	*sector_read = 1;
+
+	/* Refuses a sector without the MBR's signature. */
+	if (t->mbr[510] != 0x55 || t->mbr[511] != 0xaa)
+		return EINVAL;
+
+	/* Counts the four records. */
+	for (i = 0; i < 4; i++) {
+		p = t->mbr + 446 + i * 16;
+
+		/* Counts a record that is not protective, unless it is empty. */
+		if (p[4] != 0xee) {
+			empty = zero(p, 16);
+			if (!empty)
+				(*hybrid)++;
+			continue;
+		}
+
+		/* Refuses a protective record of the wrong form. */
+		(*protective)++;
+		length = get32(p + 12);
+		if (p[0] != 0 || get32(p + 8) != 1 || length == 0)
+			return EINVAL;
+
+		/*
+		 * Some tools write the largest size whatever the disk's is, and
+		 * it is accepted; an edit of a GPT never rewrites this record.
+		 */
+		if (length != UINT32_MAX && length != t->io.sectors - 1)
+			t->restrictions |= DP_UNSUPPORTED;
+	}
+
+	/* Succeeded: the records are counted. */
+	return 0;
+}
+
+/* Says whether two copies that each are valid describe the same table. */
+static int
+copies_same(
+	const struct dp_copy *primary,
+	const struct dp_copy *backup)
+{
+	int differs;
+
+	/* The backup must name the primary as its other copy. */
+	if (backup->alternate != 1)
+		return 0;
+
+	/* The headers' fields. */
+	if (primary->header_size != backup->header_size)
+		return 0;
+	if (primary->first != backup->first)
+		return 0;
+	if (primary->last != backup->last)
+		return 0;
+	if (primary->slots != backup->slots)
+		return 0;
+	if (primary->entry_size != backup->entry_size)
+		return 0;
+
+	/* The disk's GUID. */
+	differs = memcmp(primary->header + 56, backup->header + 56, 16);
+	if (differs != 0)
+		return 0;
+
+	/* The entry arrays. */
+	differs = memcmp(primary->entries, backup->entries, primary->bytes);
+	if (differs != 0)
+		return 0;
+
+	/* The copies agree. */
+	return 1;
+}
+
+/*
+ * Writes one GPT copy, its entries first and then its header, flushes, and
+ * reads both back.  Every write of a copy goes through here.
+ */
+static int
+write_copy(
+	struct dp_table *t,
+	const struct dp_copy *c,
+	const uint8_t *header,
+	const uint8_t *entries)
+{
+	int error;
+
+	/* The entries, which the header's checksum covers. */
+	error = t->io.write(t->io.context, c->table_lba * t->io.sector_size, entries, c->bytes);
+	if (error != 0)
+		return error;
+
+	/* The header, which makes the entries the copy's. */
+	error = t->io.write(t->io.context, c->lba * t->io.sector_size, header, t->io.sector_size);
+	if (error != 0)
+		return error;
+
+	/* Forces both to the medium. */
+	error = t->io.flush(t->io.context);
+	if (error != 0)
+		return error;
+
+	/* Reads the header back. */
+	error = unchanged(t, c->lba, header, t->io.sector_size);
+	if (error != 0)
+		return error;
+
+	/* Reads the entries back. */
+	error = unchanged(t, c->table_lba, entries, c->bytes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the copy is on the medium as written. */
 	return 0;
 }
