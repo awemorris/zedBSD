@@ -5991,22 +5991,42 @@ xe_native_log_refreshes(
 		dpcd_error = sink->dpcd_error;
 		edid_error = sink->edid_error;
 	}
-	kern_logf_debug(KERN_LOG_CLASS_XE,
-			"xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
-			port_count,
-			downspread,
-			dpcd_error,
-			edid_length,
-			edid_error,
-			(unsigned)input->wm.latency_us[0],
-			(unsigned)input->wm.latency_us[1],
-			(unsigned)input->wm.latency_us[2],
-			(unsigned)input->wm.latency_us[3],
-			(unsigned)input->wm.latency_us[4],
-			(unsigned)input->wm.latency_us[5],
-			(unsigned)input->wm.sagv_block_us,
-			input->highest_level,
-			(input->sagv_enabled != 0) ? " with SAGV" : "");
+
+	/* A sink that could not be read is for everyone; what it answered only for a reader of the diagnostics. */
+	if (dpcd_error != 0 || edid_error != 0) {
+		kern_logf("xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
+		    port_count,
+		    downspread,
+		    dpcd_error,
+		    edid_length,
+		    edid_error,
+		    (unsigned)input->wm.latency_us[0],
+		    (unsigned)input->wm.latency_us[1],
+		    (unsigned)input->wm.latency_us[2],
+		    (unsigned)input->wm.latency_us[3],
+		    (unsigned)input->wm.latency_us[4],
+		    (unsigned)input->wm.latency_us[5],
+		    (unsigned)input->wm.sagv_block_us,
+		    input->highest_level,
+		    (input->sagv_enabled != 0) ? " with SAGV" : "");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
+				port_count,
+				downspread,
+				dpcd_error,
+				edid_length,
+				edid_error,
+				(unsigned)input->wm.latency_us[0],
+				(unsigned)input->wm.latency_us[1],
+				(unsigned)input->wm.latency_us[2],
+				(unsigned)input->wm.latency_us[3],
+				(unsigned)input->wm.latency_us[4],
+				(unsigned)input->wm.latency_us[5],
+				(unsigned)input->wm.sagv_block_us,
+				input->highest_level,
+				(input->sagv_enabled != 0) ? " with SAGV" : "");
+	}
 
 	/* What the firmware runs the panel on. */
 	state = "variable";
