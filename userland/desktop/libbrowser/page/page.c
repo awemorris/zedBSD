@@ -29,6 +29,7 @@
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "paint/mapping.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
 #include "vm/jit/jit.h"
@@ -304,6 +305,8 @@ struct page_paint_clip_box {
  * layout coordinates to viewport-relative layout coordinates
  * (x' = a * x + c * y + tx, y' = b * x + d * y + ty), together with the outer
  * viewport clip depth active when the outermost transformed group was entered.
+ * unknown is set inside a group seen in perspective, which the affine transform
+ * does not describe: everything there is taken to be seen.
  */
 struct page_paint_transform {
 	double a;
@@ -313,6 +316,7 @@ struct page_paint_transform {
 	double tx;
 	double ty;
 	unsigned outer_clip;
+	int unknown;
 };
 
 /*
@@ -6410,6 +6414,43 @@ page_animations_svg(
 }
 
 /*
+ * Tells the prelude of the animations of the elements of display: contents above a node that has a box, the outermost first: they have no
+ * box of their own.  *found is set as the walk sets it for a box.
+ */
+static void
+page_animations_contents(
+	const struct page_motion_scope *scope,
+	struct dom_node *up,
+	int depth,
+	int *found)
+{
+	const struct css_style *kept;
+	struct dom_element *element;
+	uint32_t pass;
+	int animates;
+
+	/* Only an element of display: contents, up to the first that is not. */
+	if (depth > LAYOUT_DEPTH_MAX || up == NULL || up->type != DOM_ELEMENT)
+		return;
+	element = (struct dom_element *)up;
+	kept = css_engine_kept_style(scope->css, element);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return;
+
+	/* The ones above it come first. */
+	page_animations_contents(scope, up->parent, depth + 1, found);
+
+	/* Its own animations, told once in a pass (the pass of the transitions that comes after this walk numbers it). */
+	pass = scope->window->transition_pass + 1U;
+	animates = css_style_animates(kept);
+	if (animates && element->animation_contents_pass != pass) {
+		element->animation_contents_pass = pass;
+		*found = 1;
+		page_animations_name(scope, element, kept);
+	}
+}
+
+/*
  * Tells the prelude which boxes, and elements inside an svg, have a running animation (page_animations_name).  *found is set when a box
  * of an element, or an element inside an svg, has an animation or a transition, or its element transition records.
  */
@@ -6421,11 +6462,18 @@ page_animations_walk(
 	int *found)
 {
 	const struct layout_box *child;
+	const struct dom_node *climbed;
 	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
+	climbed = NULL;
 	for (child = box; child != NULL; child = child->next) {
+		/* The elements of display: contents above the first of the boxes that follow each other under one parent. */
+		if (child->node != NULL && !child->vt_tree && child->node->parent != climbed) {
+			climbed = child->node->parent;
+			page_animations_contents(scope, child->node->parent, 0, found);
+		}
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && (((const struct dom_element *)child->node)->transition_count != 0U ||
 		    (child->style != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL))))
 			*found = 1;
@@ -8853,6 +8901,7 @@ page_paint_list_scan(
 	int64_t bx1;
 	int64_t by1;
 	double det;
+	int divides;
 	double la;
 	double lb;
 	double lc;
@@ -8915,6 +8964,7 @@ page_paint_list_scan(
 	tx_stack[0].tx = -(double)scroll_x;
 	tx_stack[0].ty = -(double)scroll_y;
 	tx_stack[0].outer_clip = 0U;
+	tx_stack[0].unknown = 0;
 
 	/* Caches direct array pointers, child frame slot cursor, and optional scene span cursor. */
 	items = (const struct paint_item *)list->items.items;
@@ -9117,10 +9167,12 @@ page_paint_list_scan(
 
 			/* Composes transformed groups and culls degenerate or offscreen groups whole. */
 			if (item->transformed) {
+				/* A map seen in perspective is not an affine one: its group and what is inside it are not culled by it. */
+				divides = paint_map_divides(item->map);
 				det = (double)item->map[0] * (double)item->map[3] - (double)item->map[1] * (double)item->map[2];
 				if (det < 0.0)
 					det = -det;
-				if (det <= 1e-6 || item->width <= 0 || item->height <= 0) {
+				if ((!divides && det <= 1e-6) || item->width <= 0 || item->height <= 0) {
 					*has_candidate = 1;
 					index = paint_group_end(list, index, item_end);
 					break;
@@ -9142,6 +9194,7 @@ page_paint_list_scan(
 					next_tx.tx = ltx - (double)scroll_x;
 					next_tx.ty = lty - (double)item_scroll;
 					next_tx.outer_clip = clip_depth;
+					next_tx.unknown = divides;
 				} else {
 					parent_tx = &tx_stack[transformed_depth];
 					next_tx.a = parent_tx->a * la + parent_tx->c * lb;
@@ -9151,11 +9204,12 @@ page_paint_list_scan(
 					next_tx.tx = parent_tx->a * ltx + parent_tx->c * lty + parent_tx->tx;
 					next_tx.ty = parent_tx->b * ltx + parent_tx->d * lty + parent_tx->ty;
 					next_tx.outer_clip = parent_tx->outer_clip;
+					next_tx.unknown = divides || parent_tx->unknown;
 				}
 
 				/* Culls the transformed group when its transformed bounds miss the outer clip. */
 				programmed = paint_filters_programmed(item->filters, item->filter_count);
-				if (!programmed) {
+				if (!programmed && !next_tx.unknown) {
 					g_left = (int64_t)item->x;
 					g_top = (int64_t)item->y;
 					g_right = g_left + (int64_t)item->width;
@@ -10071,6 +10125,10 @@ page_paint_item_visible(
 	outer_clip = &clip_stack[tx->outer_clip];
 	if (outer_clip->right <= outer_clip->left || outer_clip->bottom <= outer_clip->top)
 		return 0;
+
+	/* Inside a group seen in perspective, where it lands is not worked out: it is taken to be seen. */
+	if (tx->unknown)
+		return 1;
 	page_paint_transform_bounds(tx, left, top, right, bottom, &vx0, &vy0, &vx1, &vy1);
 	if (vx1 <= outer_clip->left || vx0 >= outer_clip->right)
 		return 0;

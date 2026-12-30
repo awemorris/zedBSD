@@ -170,6 +170,8 @@ static void box_relative_within(const struct layout_box *box, const struct layou
 static void box_relative_insets(struct layout_box *box, const struct layout_box *containing);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
+static const struct layout_box *box_perspective(const struct layout_box *box);
+static int box_depth_map(const struct layout_box *box, const struct layout_box *viewer, struct layout_paint_map *out);
 static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
@@ -1604,9 +1606,9 @@ box_linear_part(
 
 /*
  * Reports the map the painting applies to what is painted for a box and
- * inside it (the linear part of its transform about its transform-origin in
- * the document): a block or a replaced piece of a line with a linear part
- * that is not the identity; 0 when the painting maps nothing.
+ * inside it (its transform about its transform-origin in the document, seen
+ * through the perspective of its parent): a block or a replaced piece of a
+ * line whose map is not the identity; 0 when the painting maps nothing.
  */
 int
 layout_paint_map(
@@ -1614,21 +1616,42 @@ layout_paint_map(
 	struct layout_paint_map *out)
 {
 	const struct css_length *origin;
+	const struct layout_box *viewer;
 	struct css_matrix matrix;
 	layout_unit offset_x;
 	layout_unit offset_y;
 	layout_unit width;
 	layout_unit height;
+	int linear;
+	int divides;
 
-	/* A block, or a replaced piece of a line (which has its place too), whose transform has a linear part. */
+	/* A block, or a replaced piece of a line (which has its place too). */
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
-	if (!box_linear_part(box, box->style, &matrix))
+
+	/* Most boxes have no transform at all. */
+	if (box->style->transform_op_count == 0 && box->style->transform_own == 0 && (box->motion == NULL || !box->motion->set))
 		return 0;
-	out->a = matrix.a;
-	out->b = matrix.b;
-	out->c = matrix.c;
-	out->d = matrix.d;
+
+	/* What makes depth matter: the parent's perspective, or a division of the transform's own. */
+	viewer = box_perspective(box);
+	divides = css_transform_divides(box->style);
+
+	/* Without depth, only a linear part is painted. */
+	linear = 0;
+	if (viewer == NULL && !divides) {
+		linear = box_linear_part(box, box->style, &matrix);
+		if (!linear)
+			return 0;
+		out->a = matrix.a;
+		out->b = matrix.b;
+		out->c = matrix.c;
+		out->d = matrix.d;
+		out->e = 0.0f;
+		out->f = 0.0f;
+		out->g = 0.0f;
+		out->h = 0.0f;
+	}
 
 	/* The origin, from the reference box's top left. */
 	box_transform_reference(box, &offset_x, &offset_y, &width, &height);
@@ -1645,6 +1668,117 @@ layout_paint_map(
 		out->origin_y = layout_length_percent(height, &origin[1]);
 	out->origin_x += box->x + offset_x;
 	out->origin_y += box->y + offset_y;
+	if (linear)
+		return 1;
+
+	/* Succeeded: whether the map in depth, about that origin, is one. */
+	return box_depth_map(box, viewer, out);
+}
+
+/*
+ * Puts a point (layout units) where a map puts it.  Reports 0 when it is
+ * behind the viewer, its place then being that of the nearest depth drawn.
+ */
+int
+layout_map_point(
+	const struct layout_paint_map *map,
+	float x,
+	float y,
+	float *out_x,
+	float *out_y)
+{
+	float dx;
+	float dy;
+	float w;
+	int seen;
+
+	dx = x - (float)map->origin_x;
+	dy = y - (float)map->origin_y;
+
+	/* A map without a division. */
+	if (map->g == 0.0f && map->h == 0.0f) {
+		*out_x = (float)map->origin_x + map->a * dx + map->c * dy + map->e;
+		*out_y = (float)map->origin_y + map->b * dx + map->d * dy + map->f;
+		return 1;
+	}
+
+	/* The point's distance from the viewer, held at the nearest depth drawn. */
+	w = 1.0f + map->g * dx + map->h * dy;
+	seen = 1;
+	if (w < LAYOUT_MAP_NEAR) {
+		w = LAYOUT_MAP_NEAR;
+		seen = 0;
+	}
+	*out_x = (float)map->origin_x + (map->a * dx + map->c * dy + map->e) / w;
+	*out_y = (float)map->origin_y + (map->b * dx + map->d * dy + map->f) / w;
+
+	/* Succeeded: whether the point is before the viewer. */
+	return seen;
+}
+
+/*
+ * Finds the point a map puts at a place (both in layout units).  Reports 0
+ * when there is none: the map flattens the plane, or the place is where only
+ * a point behind the viewer would go.
+ */
+int
+layout_map_back(
+	const struct layout_paint_map *map,
+	float x,
+	float y,
+	float *out_x,
+	float *out_y)
+{
+	double inverse[9];
+	double determinant;
+	double u;
+	double v;
+	double q;
+	double at_x;
+	double at_y;
+	float back_x;
+	float back_y;
+	float seen_x;
+	float seen_y;
+	int seen;
+
+	/* The determinant of the map of the homogeneous plane, [a c e; b d f; g h 1]. */
+	determinant = (double)map->a * ((double)map->d - (double)map->f * (double)map->h) -
+	    (double)map->c * ((double)map->b - (double)map->f * (double)map->g) +
+	    (double)map->e * ((double)map->b * (double)map->h - (double)map->d * (double)map->g);
+	if (fabs(determinant) < 1e-6)
+		return 0;
+
+	/* Its cofactors, transposed: the inverse times the determinant. */
+	inverse[0] = (double)map->d - (double)map->f * (double)map->h;
+	inverse[1] = (double)map->e * (double)map->h - (double)map->c;
+	inverse[2] = (double)map->c * (double)map->f - (double)map->e * (double)map->d;
+	inverse[3] = (double)map->f * (double)map->g - (double)map->b;
+	inverse[4] = (double)map->a - (double)map->e * (double)map->g;
+	inverse[5] = (double)map->e * (double)map->b - (double)map->a * (double)map->f;
+	inverse[6] = (double)map->b * (double)map->h - (double)map->d * (double)map->g;
+	inverse[7] = (double)map->c * (double)map->g - (double)map->a * (double)map->h;
+	inverse[8] = (double)map->a * (double)map->d - (double)map->c * (double)map->b;
+
+	/* The place in the homogeneous plane of the box; the sign of q over the determinant is that of the point's w. */
+	at_x = (double)x - (double)map->origin_x;
+	at_y = (double)y - (double)map->origin_y;
+	u = inverse[0] * at_x + inverse[1] * at_y + inverse[2];
+	v = inverse[3] * at_x + inverse[4] * at_y + inverse[5];
+	q = inverse[6] * at_x + inverse[7] * at_y + inverse[8];
+	if (!(q / determinant > 0.0))
+		return 0;
+
+	/* The point, which must be before the viewer where the map puts it. */
+	back_x = (float)((double)map->origin_x + u / q);
+	back_y = (float)((double)map->origin_y + v / q);
+	seen = layout_map_point(map, back_x, back_y, &seen_x, &seen_y);
+	if (!seen)
+		return 0;
+	*out_x = back_x;
+	*out_y = back_y;
+
+	/* Succeeded: the point is found. */
 	return 1;
 }
 
@@ -1661,6 +1795,10 @@ layout_paint_map_plain(
 	const struct layout_paint_map *map)
 {
 	float larger;
+
+	/* A perspective, or a move about the eye that the painting of items one by one does not make. */
+	if (map->e != 0.0f || map->f != 0.0f || map->g != 0.0f || map->h != 0.0f)
+		return 0;
 
 	/* A turn, a skew or a mirror. */
 	if (fabsf(map->b) >= 1e-5f || fabsf(map->c) >= 1e-5f)
@@ -1704,17 +1842,25 @@ layout_paint_scale(
 /*
  * Tells whether a box applies an effect to what is painted for it and its
  * content (and not to the layers inside it, which are painted in their own
- * turns): a transform that scales, turns or skews, a filter, a clip-path inset() or a clip: rect().
+ * turns): a transform that scales, turns or skews, or that a perspective maps,
+ * a filter, a clip-path inset() or a clip: rect().
  */
 static int
 layout_paints_effect(
 	const struct layout_box *box)
 {
 	struct css_matrix matrix;
+	struct layout_paint_map map;
 	int masked;
+	int mapped;
 
 	/* A transform with a linear part. */
 	if (box_linear_part(box, box->style, &matrix))
+		return 1;
+
+	/* One that only moves in depth, seen through a perspective. */
+	mapped = layout_paint_map(box, &map);
+	if (mapped)
 		return 1;
 
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
@@ -9114,6 +9260,140 @@ box_inline_marker_picture(
 }
 
 /*
+ * Finds the element whose perspective a box is seen through: the element it is a child of (an anonymous box has no style of
+ * its own to say), when its perspective is not none; NULL when there is none.
+ */
+static const struct layout_box *
+box_perspective(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+
+	/* The nearest element above. */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->node_element)
+			break;
+	}
+
+	/* A perspective does not apply to an inline box, which takes no transform. */
+	if (up == NULL || up->kind == LAYOUT_INLINE || up->style->perspective.unit == CSS_UNIT_NONE)
+		return NULL;
+
+	/* Succeeded: the element the box is seen through. */
+	return up;
+}
+
+/*
+ * Fills the map in depth of a box, about the origin already in out: its own transform in depth, seen through the perspective
+ * of viewer (NULL: none), put on the plane of the box, and less the move the layout already made (its translation in the
+ * plane).  Reports whether the map is not the identity.
+ */
+static int
+box_depth_map(
+	const struct layout_box *box,
+	const struct layout_box *viewer,
+	struct layout_paint_map *out)
+{
+	double m[16];
+	struct css_matrix flat;
+	const struct css_matrix *offset;
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit ref_width;
+	layout_unit ref_height;
+	layout_unit eye_x;
+	layout_unit eye_y;
+	layout_unit border_width;
+	layout_unit border_height;
+	const struct css_length *origin;
+	double moved_x;
+	double moved_y;
+	double from_x;
+	double from_y;
+	double distance;
+	double k;
+	int column;
+
+	/* The box's own transform in depth, and the translation in the plane the layout made of it (box_transform_offset). */
+	box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
+	offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+	css_transform_own_matrix3d(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, m);
+	css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &flat);
+	moved_x = (double)layout_to_px(layout_from_px(flat.e));
+	moved_y = (double)layout_to_px(layout_from_px(flat.f));
+
+	/* The parent's perspective, seen from its perspective-origin in its border box. */
+	if (viewer != NULL) {
+		border_width = viewer->border[CSS_LEFT] + viewer->padding[CSS_LEFT] + viewer->width + viewer->padding[CSS_RIGHT] + viewer->border[CSS_RIGHT];
+		border_height = viewer->border[CSS_TOP] + viewer->padding[CSS_TOP] + viewer->height + viewer->padding[CSS_BOTTOM] + viewer->border[CSS_BOTTOM];
+		origin = viewer->style->perspective_origin;
+		eye_x = viewer->x;
+		eye_y = viewer->y;
+		if (origin[0].unit == CSS_UNIT_PX)
+			eye_x += layout_from_px(origin[0].value);
+		else if (css_length_relative(&origin[0]))
+			eye_x += layout_length_percent(border_width, &origin[0]);
+		if (origin[1].unit == CSS_UNIT_PX)
+			eye_y += layout_from_px(origin[1].value);
+		else if (css_length_relative(&origin[1]))
+			eye_y += layout_length_percent(border_height, &origin[1]);
+
+		/* The eye from the box's transform origin before its own move; a distance under 1px is taken as 1px. */
+		from_x = (double)layout_to_px(eye_x - out->origin_x) + moved_x;
+		from_y = (double)layout_to_px(eye_y - out->origin_y) + moved_y;
+		distance = (double)viewer->style->perspective.value;
+		if (!(distance > 1.0))
+			distance = 1.0;
+
+		/* translate(eye) perspective(distance) translate(-eye) on the left: it adds multiples of the z row to the x, y and w rows. */
+		for (column = 0; column < 4; column++) {
+			m[column * 4 + 0] -= from_x / distance * m[column * 4 + 2];
+			m[column * 4 + 1] -= from_y / distance * m[column * 4 + 2];
+			m[column * 4 + 3] -= m[column * 4 + 2] / distance;
+		}
+	}
+
+	/* A box whose origin is at or behind the viewer is pressed to a point: nothing of it is drawn or hit. */
+	k = m[15];
+	if (!(k >= (double)LAYOUT_MAP_NEAR)) {
+		out->a = 0.0f;
+		out->b = 0.0f;
+		out->c = 0.0f;
+		out->d = 0.0f;
+		out->e = 0.0f;
+		out->f = 0.0f;
+		out->g = 0.0f;
+		out->h = 0.0f;
+		return 1;
+	}
+
+	/* The map of the plane z = 0, taking off the move the layout made, with e and f in layout units and g and h for each. */
+	out->g = (float)(m[3] / k / (double)LAYOUT_UNIT);
+	out->h = (float)(m[7] / k / (double)LAYOUT_UNIT);
+	out->a = (float)(m[0] / k - moved_x * m[3] / k);
+	out->c = (float)(m[4] / k - moved_x * m[7] / k);
+	out->e = (float)((m[12] / k - moved_x) * (double)LAYOUT_UNIT);
+	out->b = (float)(m[1] / k - moved_y * m[3] / k);
+	out->d = (float)(m[5] / k - moved_y * m[7] / k);
+	out->f = (float)((m[13] / k - moved_y) * (double)LAYOUT_UNIT);
+
+	/* A rounding of the move, with no division, is none: the map is then painted as a plain one is. */
+	if (fabsf(out->g) < 1e-9f && fabsf(out->h) < 1e-9f) {
+		out->g = 0.0f;
+		out->h = 0.0f;
+		if (fabsf(out->e) <= 0.5f && fabsf(out->f) <= 0.5f) {
+			out->e = 0.0f;
+			out->f = 0.0f;
+		}
+	}
+
+	/* Succeeded: whether it maps anything. */
+	if (out->g != 0.0f || out->h != 0.0f || out->e != 0.0f || out->f != 0.0f)
+		return 1;
+	return fabsf(out->a - 1.0f) >= 1e-5f || fabsf(out->d - 1.0f) >= 1e-5f || fabsf(out->b) >= 1e-5f || fabsf(out->c) >= 1e-5f;
+}
+
+/*
  * Computes the reference box for a CSS box's transform-origin and transform
  * percentages according to transform-box: content-box and fill-box use the
  * content box; border-box, stroke-box and view-box use the border box.
@@ -9335,7 +9615,10 @@ box_piece_place(
 	float dx;
 	float dy;
 	float at;
+	float seen_x;
+	float seen_y;
 	int mapped;
+	int flat;
 	int index;
 
 	/* The piece's border box's size, and the place the box holds now. */
@@ -9369,15 +9652,25 @@ box_piece_place(
 	if (mapped) {
 		low = 0;
 		high = 0;
+		flat = 0;
+		if (map.e == 0.0f && map.f == 0.0f && map.g == 0.0f && map.h == 0.0f)
+			flat = 1;
 		for (index = 0; index < 4; index++) {
 			dx = (float)(piece->x + ((index & 1) != 0 ? width : 0) - map.origin_x);
 			dy = (float)(piece->y + ((index & 2) != 0 ? height : 0) - map.origin_y);
 
 			/* A line lies across y when horizontal, across x when vertical. */
-			if (block->vertical_inline != 0)
+			if (!flat) {
+				(void)layout_map_point(&map, (float)map.origin_x + dx, (float)map.origin_y + dy, &seen_x, &seen_y);
+				if (block->vertical_inline != 0)
+					at = seen_x - (float)(left + line->y);
+				else
+					at = seen_y - (float)(top + line->y);
+			} else if (block->vertical_inline != 0) {
 				at = (float)(map.origin_x - left - line->y) + map.a * dx + map.c * dy;
-			else
+			} else {
 				at = (float)(map.origin_y - top - line->y) + map.b * dx + map.d * dy;
+			}
 
 			/* How far before the line's start side and past its end side. */
 			if (at < (float)low)

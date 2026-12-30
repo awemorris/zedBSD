@@ -120,7 +120,16 @@ struct userfs_session {
 	int dead;			/* the daemon was killed: no request is sent */
 	pthread_t threads[FAKE_THREADS];
 	int running;
+	int wake[2];			/* a byte for each request, for a daemon that polls */
+	char directory[1024];		/* where it is mounted */
+	struct userfs_space space;	/* as userfs_space said it last */
+	struct userfs_session *next_open;	/* the list of fake_session_wait */
 };
+
+/* The sessions mounted now, for fake_session_wait, and the MOUNTs to refuse. */
+static pthread_mutex_t fake_sessions_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct userfs_session *fake_sessions;
+static unsigned fake_busy;
 
 static void fake_violation(const char *text);
 static void fake_check_errno(int error);
@@ -141,6 +150,8 @@ static void fake_write_back(struct fake_content *content);
 static int fake_simple(struct userfs_session *session, struct userfs_call *call);
 static int fake_split(struct userfs_session *session, const char *path, uint64_t *directory, char name[256]);
 static void *fake_serve_thread(void *argument);
+static void fake_wake(struct userfs_session *session);
+static void fake_unlist(struct userfs_session *session);
 
 /*
  * Opens the session; no thread serves it until fake_run.
@@ -153,8 +164,17 @@ userfs_session_open(
 	struct userfs_session **result)
 {
 	struct userfs_session *session;
+	int busy;
 
-	(void)options;
+	/* A MOUNT the test refuses, as when an earlier daemon's files are open. */
+	(void)pthread_mutex_lock(&fake_sessions_lock);
+	busy = fake_busy != 0U;
+	if (busy != 0)
+		fake_busy--;
+	(void)pthread_mutex_unlock(&fake_sessions_lock);
+	if (busy != 0)
+		return EBUSY;
+
 	session = calloc(1U, sizeof(*session));
 	if (session == NULL)
 		return ENOMEM;
@@ -163,17 +183,74 @@ userfs_session_open(
 	(void)pthread_mutex_init(&session->lock, NULL);
 	(void)pthread_cond_init(&session->queued, NULL);
 	session->next_content = 1U;
+	if (pipe(session->wake) != 0 || fcntl(session->wake[1], F_SETFL, O_NONBLOCK) != 0 ||
+	    fcntl(session->wake[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(session->wake[1], F_SETFD, FD_CLOEXEC) != 0)
+		fake_violation("no pipe");
+	(void)snprintf(session->directory, sizeof(session->directory), "%s", options->directory);
+
+	(void)pthread_mutex_lock(&fake_sessions_lock);
+	session->next_open = fake_sessions;
+	fake_sessions = session;
+	(void)pthread_mutex_unlock(&fake_sessions_lock);
 	*result = session;
 	return 0;
 }
 
-/* There is no descriptor to poll. */
+/* Readable while a request waits or the mount is gone. */
 int
 userfs_session_descriptor(
 	const struct userfs_session *session)
 {
-	(void)session;
-	return -1;
+	return session->wake[0];
+}
+
+/* Has the MOUNTs from now on refused with EBUSY, count of them. */
+void
+fake_busy_opens(
+	unsigned count)
+{
+	(void)pthread_mutex_lock(&fake_sessions_lock);
+	fake_busy = count;
+	(void)pthread_mutex_unlock(&fake_sessions_lock);
+}
+
+/* Waits, ten seconds at most, for the session mounted on a directory. */
+int
+fake_session_wait(
+	const char *directory,
+	struct userfs_session **result)
+{
+	struct userfs_session *session;
+	struct timespec pause;
+	int tries;
+
+	for (tries = 0; tries < 1000; tries++) {
+		(void)pthread_mutex_lock(&fake_sessions_lock);
+		for (session = fake_sessions; session != NULL; session = session->next_open) {
+			if (strcmp(session->directory, directory) == 0)
+				break;
+		}
+		(void)pthread_mutex_unlock(&fake_sessions_lock);
+		if (session != NULL) {
+			*result = session;
+			return 0;
+		}
+		pause.tv_sec = 0;
+		pause.tv_nsec = 10000000L;
+		(void)nanosleep(&pause, NULL);
+	}
+	return ETIMEDOUT;
+}
+
+/* What userfs_space said last; zeroes before it was said. */
+void
+fake_space(
+	struct userfs_session *session,
+	struct userfs_space *space)
+{
+	(void)pthread_mutex_lock(&session->lock);
+	*space = session->space;
+	(void)pthread_mutex_unlock(&session->lock);
 }
 
 /* Takes one request and hands it to the daemon's callback. */
@@ -182,19 +259,26 @@ userfs_session_serve(
 	struct userfs_session *session)
 {
 	struct userfs_call *call;
+	char byte;
+	int flags;
 	int error;
 
+	/* A daemon that polls has made the descriptor non-blocking: it is told EAGAIN, not made to wait. */
+	flags = fcntl(session->wake[0], F_GETFL);
 	(void)pthread_mutex_lock(&session->lock);
-	while (session->first == NULL && session->gone == 0)
+	while (session->first == NULL && session->gone == 0 && (flags & O_NONBLOCK) == 0)
 		(void)pthread_cond_wait(&session->queued, &session->lock);
 	call = session->first;
 	if (call == NULL) {
+		error = session->gone != 0 ? ENODEV : EAGAIN;
 		(void)pthread_mutex_unlock(&session->lock);
-		return ENODEV;
+		return error;
 	}
 	session->first = call->next;
 	if (session->first == NULL)
 		session->last = NULL;
+	if ((flags & O_NONBLOCK) != 0 && read(session->wake[0], &byte, 1U) < 0 && errno != EAGAIN)
+		fake_violation("the wake pipe cannot be read");
 	(void)pthread_mutex_unlock(&session->lock);
 
 	error = 0;
@@ -259,6 +343,9 @@ userfs_session_close(
 {
 	struct fake_content *content;
 
+	fake_unlist(session);
+	(void)close(session->wake[0]);
+	(void)close(session->wake[1]);
 	while (session->contents != NULL) {
 		content = session->contents;
 		session->contents = content->next;
@@ -425,8 +512,9 @@ userfs_space(
 	struct userfs_session *session,
 	const struct userfs_space *space)
 {
-	(void)session;
-	(void)space;
+	(void)pthread_mutex_lock(&session->lock);
+	session->space = *space;
+	(void)pthread_mutex_unlock(&session->lock);
 	return 0;
 }
 
@@ -519,7 +607,9 @@ fake_halt(
 	(void)pthread_mutex_lock(&session->lock);
 	session->gone = 1;
 	(void)pthread_cond_broadcast(&session->queued);
+	fake_wake(session);
 	(void)pthread_mutex_unlock(&session->lock);
+	fake_unlist(session);
 	if (session->running != 0) {
 		for (index = 0; index < FAKE_THREADS; index++)
 			(void)pthread_join(session->threads[index], NULL);
@@ -1200,6 +1290,7 @@ fake_queue(
 		session->first = call;
 	session->last = call;
 	(void)pthread_cond_signal(&session->queued);
+	fake_wake(session);
 	(void)pthread_mutex_unlock(&session->lock);
 }
 
@@ -1517,6 +1608,30 @@ fake_find_content(
 			return content;
 	}
 	return NULL;
+}
+
+/* A byte in the pipe; a full one is readable already. */
+static void
+fake_wake(
+	struct userfs_session *session)
+{
+	if (write(session->wake[1], "w", 1U) < 0 && errno != EAGAIN)
+		fake_violation("the wake pipe cannot be written");
+}
+
+/* Takes a session that is gone out of fake_session_wait's list. */
+static void
+fake_unlist(
+	struct userfs_session *session)
+{
+	struct userfs_session **link;
+
+	(void)pthread_mutex_lock(&fake_sessions_lock);
+	for (link = &fake_sessions; *link != NULL && *link != session; link = &(*link)->next_open)
+		;
+	if (*link != NULL)
+		*link = session->next_open;
+	(void)pthread_mutex_unlock(&fake_sessions_lock);
 }
 
 static void *

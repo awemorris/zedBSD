@@ -58,6 +58,8 @@ struct cal_calendar {
 	int can_write;
 	unsigned state;
 	int alarm_before;	/* an alert may only be before the start */
+	int quiet;		/* no alerts, as the user chose */
+	kl_color own;		/* an account's color before the user's */
 };
 
 /*
@@ -123,6 +125,10 @@ void cal_model_days(struct cal_days *days);
 
 /* Gives a calendar of the part another color. */
 void cal_model_color(const char *key, kl_color color);
+
+/* Gives a calendar its own color again, and keeps an account's calendar quiet or not. */
+void cal_model_color_own(const char *key);
+void cal_model_quiet(const char *key, int quiet);
 
 /*
  * Starts the model's thread on the store's root (the store is open) and asks

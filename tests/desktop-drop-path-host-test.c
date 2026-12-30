@@ -6,9 +6,9 @@
  */
 
 /*
- * Checks dp_first_path (userland/desktop/drop-path): which lines of a
- * "text/uri-list" name a file, the path's decoding, the count and the
- * errors.
+ * Checks dp_first_path and dp_next_path (userland/desktop/drop-path): which
+ * lines of a "text/uri-list" name a file, the path's decoding, the count,
+ * the files read one after another and the errors.
  */
 
 #include "userland/desktop/drop-path/drop-path.h"
@@ -20,6 +20,7 @@
 /* How many checks failed. */
 static int failures;
 
+static void check_next(void);
 static void check(const char *what, const char *list, size_t length, size_t size, int error, const char *path, unsigned files);
 
 /*
@@ -69,6 +70,9 @@ main(void)
 		failures++;
 	}
 
+	/* The files of a list one after another. */
+	check_next();
+
 	/* The verdict. */
 	if (failures != 0) {
 		printf("desktop-drop-path: FAIL (%d)\n", failures);
@@ -76,6 +80,71 @@ main(void)
 	}
 	printf("desktop-drop-path: PASS\n");
 	return 0;
+}
+
+/* Reads lists file by file with dp_next_path. */
+static void
+check_next(void)
+{
+	static const char list[] = "# c\r\nfile:///a\r\nhttps://example.org/x\r\n\r\nfile:///tmp/b%20c\r\nfile:///%00\r\nfile://localhost/last";
+	static const char long_list[] = "file:///a-name-longer-than-the-room\r\nfile:///d\r\n";
+	static const char *const paths[] = { "/a", "/tmp/b c", "/last" };
+	char room[64];
+	char small[8];
+	size_t cursor;
+	size_t index;
+	unsigned skipped;
+	int differs;
+	int error;
+
+	/* Three files, a link and a NUL between them, no line end after the last. */
+	cursor = 0U;
+	skipped = 0U;
+	for (index = 0U; index < 3U; index++) {
+		error = dp_next_path(list, sizeof(list) - 1U, &cursor, room, sizeof(room), &skipped);
+		differs = 1;
+		if (error == 0)
+			differs = strcmp(room, paths[index]);
+		if (differs != 0) {
+			printf("FAIL next %lu: error=%d path=%s\n", (unsigned long)index, error, room);
+			failures++;
+		}
+	}
+
+	/* The end, asked twice: the cursor stays there, and nothing more is counted. */
+	error = dp_next_path(list, sizeof(list) - 1U, &cursor, room, sizeof(room), &skipped);
+	if (error == ENOENT)
+		error = dp_next_path(list, sizeof(list) - 1U, &cursor, room, sizeof(room), &skipped);
+	if (error != ENOENT || cursor != sizeof(list) - 1U || skipped != 2U || room[0] != '\0') {
+		printf("FAIL next end: error=%d cursor=%lu skipped=%u\n", error, (unsigned long)cursor, skipped);
+		failures++;
+	}
+
+	/* A path too long for the room is passed over and counted. */
+	cursor = 0U;
+	skipped = 0U;
+	error = dp_next_path(long_list, sizeof(long_list) - 1U, &cursor, small, sizeof(small), &skipped);
+	differs = 1;
+	if (error == 0)
+		differs = strcmp(small, "/d");
+	if (differs != 0 || skipped != 1U) {
+		printf("FAIL next long: error=%d path=%s skipped=%u\n", error, small, skipped);
+		failures++;
+	}
+
+	/* An empty list, and a missing argument. */
+	cursor = 0U;
+	skipped = 0U;
+	error = dp_next_path("", 0U, &cursor, room, sizeof(room), &skipped);
+	if (error != ENOENT || skipped != 0U) {
+		printf("FAIL next empty: error=%d skipped=%u\n", error, skipped);
+		failures++;
+	}
+	error = dp_next_path("", 0U, NULL, room, sizeof(room), &skipped);
+	if (error != EINVAL) {
+		printf("FAIL next no cursor: error=%d\n", error);
+		failures++;
+	}
 }
 
 /* Reads one list and compares what comes out. */

@@ -272,8 +272,9 @@ static void
 tabs_shown(
 	struct fm_app *app)
 {
-	/* What was open closes. */
+	/* What was open closes, and Today's keyboard ring of the tab left goes. */
 	tabs_leave(app);
+	fm_home_key_clear(app);
 
 	/* The tab's place read again (a search tab's search starts again, another's stops). */
 	fm_ui_reload(app, fm_ui_tab(app));

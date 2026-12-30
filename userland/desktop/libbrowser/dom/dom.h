@@ -615,6 +615,8 @@ struct dom_element {
 	struct vm_string *inline_style_source;
 	/* CSSOM's updating flag prevents its own attribute commit from reparsing rounded output. */
 	int inline_style_updating;
+	/* The pass of the animation events that last told the animations of the element while it was of display: contents. */
+	uint32_t animation_contents_pass;
 	/* The binding's cache of the inline declarations (an array of its own layout), or NULL. */
 	struct vm_object *inline_style_cache;
 	/* Inline CSS state is traced opaquely; only binding state finalizes its C source model. */

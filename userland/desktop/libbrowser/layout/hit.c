@@ -2889,10 +2889,27 @@ hit_unscale(
 	float dy;
 	float back_x;
 	float back_y;
+	float at_x;
+	float at_y;
+	int found;
 
 	/* A box that the painting does not map. */
 	if (!layout_paint_map(box, &map))
 		return 1;
+
+	/* One seen in perspective: the point is mapped back through the division. */
+	if (map.e != 0.0f || map.f != 0.0f || map.g != 0.0f || map.h != 0.0f) {
+		found = layout_map_back(&map, (float)*x, (float)*y, &at_x, &at_y);
+		if (!found)
+			return 0;
+
+		/* A box pressed almost flat: the point is farther out than a box reaches (or than a layout unit counts). */
+		if (!(fabsf(at_x - (float)map.origin_x) < HIT_REACH_MAX) || !(fabsf(at_y - (float)map.origin_y) < HIT_REACH_MAX))
+			return 0;
+		*x = (layout_unit)at_x;
+		*y = (layout_unit)at_y;
+		return 1;
+	}
 
 	/* One mapped to nothing covers no point. */
 	determinant = map.a * map.d - map.b * map.c;

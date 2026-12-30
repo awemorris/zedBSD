@@ -28,6 +28,9 @@
 #define TRANSFORM_PI 3.14159265358979323846
 
 static void transform_own_parts(const struct css_transform_parts *parts, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+static void transform_identity3d(double *out);
+static void transform_multiply3d(const double *left, const double *right, double *out);
+static void transform_rotation3d(double x, double y, double z, double degrees, double *out);
 
 /* Sets a matrix to the identity. */
 void
@@ -258,6 +261,93 @@ css_transform_own_matrix_moved(
 	/* The parts of the style, put together. */
 	css_transform_parts_of(style, &parts);
 	transform_own_parts(&parts, width, height, offset, out);
+}
+
+/*
+ * Gives the matrix in depth of a style's own transform: the translate, rotate and scale properties, the motion-path offset
+ * (NULL: none), then the functions of transform.  The transform-origin and the parent's perspective are not in it.
+ */
+void
+css_transform_own_matrix3d(
+	const struct css_style *style,
+	float width,
+	float height,
+	const struct css_matrix *offset,
+	double *out)
+{
+	double one[16];
+
+	/* Nothing to put together is the identity. */
+	transform_identity3d(out);
+
+	/* The translate property. */
+	if ((style->transform_own & CSS_OWN_TRANSLATE) != 0) {
+		out[12] = (double)css_length_at(&style->translate_own[0], width);
+		out[13] = (double)css_length_at(&style->translate_own[1], height);
+		out[14] = (double)style->translate_own_z;
+	}
+
+	/* The rotate property. */
+	if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
+		transform_rotation3d((double)style->rotate_own[0], (double)style->rotate_own[1], (double)style->rotate_own[2],
+		    (double)style->rotate_own[3], one);
+		transform_multiply3d(out, one, out);
+	}
+
+	/* The scale property. */
+	if ((style->transform_own & CSS_OWN_SCALE) != 0) {
+		transform_identity3d(one);
+		one[0] = (double)style->scale_own[0];
+		one[5] = (double)style->scale_own[1];
+		one[10] = (double)style->scale_own[2];
+		transform_multiply3d(out, one, out);
+	}
+
+	/* The motion-path offset, which is a matrix of the plane. */
+	if (offset != NULL) {
+		transform_identity3d(one);
+		one[0] = (double)offset->a;
+		one[1] = (double)offset->b;
+		one[4] = (double)offset->c;
+		one[5] = (double)offset->d;
+		one[12] = (double)offset->e;
+		one[13] = (double)offset->f;
+		transform_multiply3d(out, one, out);
+	}
+
+	/* The functions of transform. */
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, width, height, one);
+	transform_multiply3d(out, one, out);
+}
+
+/*
+ * Tells whether the functions of a style's transform divide a point by its depth: a perspective() with a distance, or a
+ * matrix3d() whose bottom row is not that of a move in the plane.
+ */
+int
+css_transform_divides(
+	const struct css_style *style)
+{
+	const struct css_transform_op *op;
+	int index;
+
+	/* Each function of transform. */
+	for (index = 0; style->transform_ops != NULL && index < style->transform_op_count; index++) {
+		op = &style->transform_ops[index];
+
+		/* A perspective() of no distance changes nothing. */
+		if (op->kind == CSS_TRANSFORM_PERSPECTIVE && op->number[0] > 0.0f)
+			return 1;
+
+		/* A matrix3d() whose m14, m24, m34 or m44 is not that of an affine one. */
+		if (op->kind != CSS_TRANSFORM_MATRIX)
+			continue;
+		if (op->depth[1] != 0.0f || op->depth[3] != 0.0f || op->depth[7] != 0.0f || op->depth[9] != 0.0f)
+			return 1;
+	}
+
+	/* Succeeded: no function divides. */
+	return 0;
 }
 
 /*

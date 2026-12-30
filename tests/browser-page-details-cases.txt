@@ -282,8 +282,200 @@ t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){r
 = 91 99 2 HTML HTML
 = 120 75 50 s HTML
 = 180 50 100 s HTML
+@@ navigation-frame-first-entries
+<iframe id=f></iframe><iframe id=g srcdoc="<script>parent.t('srcdoc',navigation.activation.navigationType,navigation.activation.from,navigation.activation.entry===navigation.currentEntry)</script>"></iframe>
+<script>t(navigation.activation.navigationType,String(navigation.activation.from));var n=$('f').contentWindow.navigation;t(n.entries().length,String(n.currentEntry),String(n.activation),n.canGoBack);</script>
+<iframe id=d src="data:text/html,<script>parent.postMessage(navigation.activation+' '+navigation.entries().length+' '+navigation.currentEntry+' '+(navigation.activation&&navigation.activation.navigationType),'*')</script>"></iframe><script>onmessage=function(e){t('data',e.data)}</script>
+= push null
+= 0 null null false
+= srcdoc replace  true
+= data null 0 null null
+@@ navigation-frame-first-is-replace
+<iframe id=f srcdoc="<a id=a href='#x'>x</a>"></iframe><script>onload=function(){var w=$('f').contentWindow;t(w.navigation.activation.navigationType,w.navigation.entries().length);w.location.reload();$('f').onload=function(){t('reload',$('f').contentWindow.navigation.activation.navigationType)}}</script>
+= replace 1
+= reload reload
+@@ navigation-blank-has-no-entries
+<script>onload=function(){var f=document.createElement('iframe');document.body.append(f);var w=f.contentWindow;t(w.navigation.entries().length,String(w.navigation.currentEntry));w.document.open();w.document.write('<p>x');w.document.close();t(w.navigation.entries().length,String(w.navigation.activation));why(function(){w.navigation.updateCurrentEntry({state:1})});t(why(function(){w.navigation.updateCurrentEntry({state:1})}))}</script>
+= 0 null
+= 0 null
+= InvalidStateError
+@@ performance-navigation-id
+<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><rect width='200' height='200'/></svg>"><p>text text</p><script>performance.mark('m');performance.measure('q');
+var id=performance.getEntriesByName('m')[0].navigationId;t(id===performance.getEntriesByName('q')[0].navigationId,id>=100,Object.keys(performance.getEntriesByName('q')[0].toJSON()).join());
+t(why(function(){PerformanceEntry.prototype.navigationId}));</script>
+= true true name,entryType,startTime,duration,navigationId
+= TypeError
+@@ replaced-overflow-clips
+<style>.v{overflow:visible}.r{border-radius:50%}img,video,canvas{width:60px;height:40px;object-fit:cover}</style><img id=a src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><rect width='100' height='100' fill='red'/></svg>"><video id=v></video><canvas id=c width=10 height=10></canvas><iframe id=f></iframe><embed id=e><object id=o></object><br><svg id=s width=10 height=10></svg><img class=v id=w><audio id=u></audio><iframe id=g style="overflow:hidden"></iframe><svg id=y style="overflow:visible"></svg><picture id=p></picture>
+<script>'avcfeoswugyp'.split('').forEach(function(x){t(x,css(x,'overflow'),css(x,'overflow-x'),css(x,'overflow-clip-margin'))})</script>
+= a clip clip content-box
+= v clip clip content-box
+= c clip clip content-box
+= f clip clip content-box
+= e clip clip content-box
+= o clip clip content-box
+= s hidden hidden content-box
+= w visible visible content-box
+= u visible visible 0px
+= g clip clip content-box
+= y visible visible content-box
+= p visible visible 0px
+@@ slider-track-aspect-ratio
+<style>input{-webkit-appearance:none;margin:0;display:block}.a::-webkit-slider-runnable-track{aspect-ratio:2}#b::-webkit-slider-runnable-track{height:10px}#c::-webkit-slider-runnable-track{max-height:30px}#d::-webkit-slider-runnable-track{min-height:90px}#e::-webkit-slider-runnable-track{padding:5px 10px;box-sizing:border-box}#f{width:60px}#g::-webkit-slider-runnable-track{padding:5px 10px}#h::-webkit-slider-runnable-track{margin:0 20px}#i{height:30px}#j{writing-mode:vertical-lr}#k::-webkit-slider-runnable-track{aspect-ratio:auto 4}#l::-webkit-slider-thumb{-webkit-appearance:none;height:80px;width:5px}</style>
+<script>'abcdefghijkl'.split('').forEach(function(x){document.write('<input type=range class=a id='+x+'>')});'abcdefghijkl'.split('').forEach(function(x){t(x,box(x))})</script>
+= a 0,0,129,65
+= b 0,65,129,10
+= c 0,75,129,30
+= d 0,105,129,90
+= e 0,195,129,65
+= f 0,259,60,30
+= g 0,289,129,65
+= h 0,354,129,45
+= i 0,398,129,30
+= j 0,428,258,129
+= k 0,557,129,32
+= l 0,589,129,80
+@@ function-zeros-have-units
+<div id=a></div><script>function s(p,v){var e=$('a');e.style.cssText='';e.style.setProperty(p,v);t(v,'=>',e.style.getPropertyValue(p))}
+s('transform','translate(0)');s('transform','translate3D(0,0,0) perspective(0)');s('transform','translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0)');s('clip','rect(0,1px,0,0)');s('grid-template-columns','repeat(2, 0)');s('grid-template-columns','repeat(2, minmax(0,1fr)) 0');s('grid-template-columns','fit-content(0)');s('background-image','linear-gradient(red 0,blue)');s('background-image','linear-gradient(0,red 0,rgb(0,0,0) 0)');s('background-image','radial-gradient(0 at 0 0,red,blue)');s('background-image','conic-gradient(at 0 0,red 0,blue 0 0)');s('background-image','repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px))');s('--x','translate(0)');s('grid-template-columns','[a] 0 [b] minmax(min(0px,1px),0)');s('transition-timing-function','cubic-bezier(0,0,1,1)');s('transform','translate(var(--q),0)')</script>
+= translate(0) => translate(0px)
+= translate3D(0,0,0) perspective(0) => translate3d(0px, 0px, 0px) perspective(0px)
+= translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0) => translateX(0px) rotate(0deg) skewX(0deg) rotate3d(0, 0, 1, 0deg) scale(0) matrix(1, 0, 0, 1, 0, 0)
+= rect(0,1px,0,0) => rect(0px, 1px, 0px, 0px)
+= repeat(2, 0) => repeat(2, 0px)
+= repeat(2, minmax(0,1fr)) 0 => repeat(2, minmax(0px, 1fr)) 0px
+= fit-content(0) => fit-content(0px)
+= linear-gradient(red 0,blue) => linear-gradient(red 0px, blue)
+= linear-gradient(0,red 0,rgb(0,0,0) 0) => linear-gradient(0deg, red 0px, rgb(0, 0, 0) 0px)
+= radial-gradient(0 at 0 0,red,blue) => radial-gradient(0px at 0px 0px, red, blue)
+= conic-gradient(at 0 0,red 0,blue 0 0) => conic-gradient(at 0px 0px, red 0deg, blue 0deg, blue 0deg)
+= repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px)) => repeating-linear-gradient(to left, rgb(0, 0, 0) 0px, blue calc(0px))
+= translate(0) => translate(0)
+= [a] 0 [b] minmax(min(0px,1px),0) => [a] 0px [b] minmax(calc(0px), 0px)
+= cubic-bezier(0,0,1,1) => cubic-bezier(0, 0, 1, 1)
+= translate(var(--q),0) => translate(var(--q),0)
+@@ post-message-origin-schemes
+<script>window.onmessage=function(e){t('got',e.data)};['http://a.test','ws://a.test','wss://a.test/x','ftp://a.test','foo://a.test','data:text/plain,x','about:blank','*','/',' http://a.test:80/x ','ws:'].forEach(function(o,i){t(o,why(function(){window.postMessage(i,o)})||'ok')})</script>
+= http://a.test undefined
+= ws://a.test undefined
+= wss://a.test/x undefined
+= ftp://a.test undefined
+= foo://a.test SyntaxError
+= data:text/plain,x SyntaxError
+= about:blank SyntaxError
+= * undefined
+= / undefined
+=  http://a.test:80/x  undefined
+= ws: SyntaxError
+= got 7
+= got 8
+@@ animation-cancel-event-times
+<style>@keyframes k{from{width:1px}to{width:9px}}#a,#b{animation:k 5s}</style><div id=a></div><div id=b></div><div id=c></div><script>var l=[];function on(n,a){a.oncancel=function(e){l.push([n,e.constructor.name,e.currentTime,typeof e.timelineTime,e.type,e.bubbles].join())}}
+on('removed',$('a').getAnimations()[0]);var b=$('b').getAnimations()[0];on('css',b);var c=$('c').animate({width:['1px','9px']},5000);on('script',c);$('a').remove();b.cancel();c.cancel();setTimeout(function(){t(l.sort().join(' '))},150)</script>
+= css,AnimationPlaybackEvent,,number,cancel,false removed,AnimationPlaybackEvent,,number,cancel,false script,AnimationPlaybackEvent,,number,cancel,false
+@@ animation-finish-event-times
+<style>@keyframes k{from{width:1px}to{width:9px}}#a{animation:k .04s}</style><div id=a></div><div id=c></div><script>var l=[];function on(m,a){a.onfinish=function(e){l.push([m,e.constructor.name,e.currentTime,typeof e.timelineTime].join())}}
+var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({width:['1px','9px']},5000);on('called',d);d.finish();setTimeout(function(){t(l.sort().join(' '))},150)</script>
+= called,AnimationPlaybackEvent,5000,number css,AnimationPlaybackEvent,40,number
+@@ js-parameter-read-before-it-is-bound
+<script>t(why(function(){(function(a=b,b=1){})()}));t(why(function(){(function(a=a){})()}));t(why(function(){(function(a=1,{x}={x:y},y=2){})()}));t(why(function(){(function(a=typeof b,...b){})()}));t(why(function(){(function(a=b,b){var b})()}));(function({x,y=x}={x:4},[z=y]=[],w=z){t(x,y,z,w)})();(function(a,b=a){t(a,b)})(3);(function(a=()=>b,b=2){t(a())})();(function(a=function(b){return b}(7),b){t(a,typeof b)})();var g=(a=(b=>b)(5),b=a)=>a+b;t(g());(function(a=b,b=1){t(a,b)})(1);(function(a=1,b=a){var a=9;t(a,b)})()</script>
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= 4 4 4 4
+= 3 3
+= 2
+= 7 undefined
+= 10
+= 1 1
+= 9 1
 @@ svg-pointer-values
 <svg width=300 height=120 style="display:block"><rect id=b width=300 height=50 /><rect id=n x=0 width=30 height=30 fill=none pointer-events=all /><rect id=f x=40 width=30 height=30 fill=none style="pointer-events:fill" /><rect id=s x=80 y=5 width=30 height=30 stroke=red stroke-width=10 pointer-events=stroke /><rect id=v x=120 width=30 height=30 fill=none pointer-events=visible /><rect id=o x=160 width=30 height=30 fill=none pointer-events=visiblePainted /></svg>
 <script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
 = n f b s v b
 = all fill visiblepainted auto
+@@ perspective-rects
+<style>.p{perspective:600px;width:150px;height:90px;margin:20px 0 0 40px}.p>div{width:150px;height:90px}</style>
+<div class=p><div id=a style="transform:rotateY(50deg)"></div></div>
+<div class=p style="perspective-origin:0 0"><div id=b style="transform:rotateX(40deg) translateZ(30px)"></div></div>
+<div class=p style="perspective:200px"><div id=c style="transform:translate(20px,10px) translateZ(100px)"></div></div>
+<div style="margin:20px 0 0 40px;width:150px;height:90px"><div id=d style="width:150px;height:90px;transform:perspective(300px) rotateY(50deg);transform-origin:0 0"></div></div>
+<div class=p><div id=e style="transform:rotateY(50deg)"><p id=f style="margin:0;width:50px;height:20px"></p></div></div>
+<div class=p style="padding:10px;border:5px solid"><div id=g style="transform:rotateY(50deg)"></div></div>
+<div class=p><div><div id=h style="width:150px;height:90px;transform:rotateY(50deg)"></div></div></div>
+<script>['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].forEach(function (x) { t(x, box(x)); })</script>
+= a 62,15,97,100
+= b 40,121,164,75
+= c 5,215,300,180
+= d 40,350,70,90
+= e 62,455,97,100
+= f 62,455,37,24
+= g 77,580,97,100
+= h 67,710,96,90
+@@ perspective-hit
+<style>body{margin:0}.p{perspective:200px;width:200px;height:200px;margin:50px}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p><div id=a></div></div>
+<script>function at(x, y) { var e = document.elementFromPoint(x, y); return e ? e.id || e.tagName : null; }
+t(box('a')); [[110, 60], [110, 20], [60, 60], [175, 60], [175, 90], [180, 150], [95, 150], [70, 150]].forEach(function (p) { t(p, at(p[0], p[1])); })</script>
+= 62,-26,123,353
+= 110,60 a
+= 110,20 a
+= 60,60 DIV
+= 175,60 DIV
+= 175,90 a
+= 180,150 a
+= 95,150 a
+= 70,150 a
+@@ perspective-none-changes-nothing
+<style>.p{width:150px;height:90px}.p>div{width:150px;height:90px}</style>
+<div class=p><div id=a style="transform:translateZ(100px)"></div></div><div class=p style="perspective:600px"><div id=b style="transform:rotate(30deg)"></div></div>
+<div class=p style="perspective:600px"><div id=c></div></div><div class=p style="perspective:0"><div id=d style="transform:rotateY(30deg)"></div></div>
+<script>['a', 'b', 'c', 'd'].forEach(function (x) { t(x, box(x)); })</script>
+= a 0,0,150,90
+= b -12,59,175,153
+= c 0,180,150,90
+= d 77,314,0,2
+@@ perspective-origin-changed-with-a-transform
+<style>.p{perspective:200px;width:200px;height:200px;transform:rotate(0deg)}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p id=p><div id=a></div></div>
+<script>t(box('a')); $('p').style.cssText = 'transform:rotate(0.001deg);perspective-origin:0 0'; t(box('a'));</script>
+= 12,-76,123,353
+= 88,0,16,353
+@@ contents-element-animation-events
+<style>#a,#c,#d{display:contents}#a{animation:k .05s}#c{animation:k .05s,j .05s}#d>b{animation:j .05s}@keyframes k{from{color:red}to{color:blue}}@keyframes j{from{top:0}to{top:1px}}</style><div id=a>x<i>y</i>z<p>p</p>q</div><div id=c><div id=d><b id=e>x</b></div><u>k</u></div><script>var l=[];['animationstart','animationend'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+':'+e.animationName)})});onload=function(){t($('a').getAnimations().length,$('c').getAnimations().length);setTimeout(function(){l=l.filter(function(x){return x[9]==='s'});t(l.sort().join(' '))},120)}</script>
+= 1 2
+= animationstart:a:k animationstart:c:j animationstart:c:k animationstart:e:j
+@@ calc-product-of-many-factors
+<div id=a></div><script>function s(v){var e=$('a');e.style.cssText='';e.style.setProperty('width',v);t(v,'=>',e.style.width)}
+s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,1em) / 2)');s('calc(2 * (1px + 1em) * 3)');s('calc(min(1px,1em) * 2 / 4)');s('calc(1px + 2 * min(1px,1em) * 3)');s('calc(6 / 2 * 1px)');s('calc(1px * 6 / 2 / 3)');s('calc(10% - 2 * 3 * min(1px,1em))');s('calc(0 * 2 * min(1px,1em))');s('calc(2 * (3 * min(1px,1em) * 4))');s('calc((1px + 10%) / 2 * 4)');s('calc(2 * 3 * 4px + 1em)')</script>
+= calc(2 * min(1px,1em) * 3) => calc(6 * min(1px, 1em))
+= calc(2 * 3 * min(1px,1em)) => calc(6 * min(1px, 1em))
+= calc(min(1px,1em) / 2) => calc(0.5 * min(1px, 1em))
+= calc(2 * (1px + 1em) * 3) => calc(6em + 6px)
+= calc(min(1px,1em) * 2 / 4) => calc(0.5 * min(1px, 1em))
+= calc(1px + 2 * min(1px,1em) * 3) => calc(1px + (6 * min(1px, 1em)))
+= calc(6 / 2 * 1px) => calc(3px)
+= calc(1px * 6 / 2 / 3) => calc(1px)
+= calc(10% - 2 * 3 * min(1px,1em)) => calc(10% - (6 * min(1px, 1em)))
+= calc(0 * 2 * min(1px,1em)) => calc(0 * min(1px, 1em))
+= calc(2 * (3 * min(1px,1em) * 4)) => calc(24 * min(1px, 1em))
+= calc((1px + 10%) / 2 * 4) => calc(20% + 2px)
+= calc(2 * 3 * 4px + 1em) => calc(1em + 24px)
+@@ svg-size-attribute-math-and-references
+<div id=h style="width:200px"></div><script>onload=function(){function s(m){$('h').innerHTML=m;return [].map.call($('h').children,function(e){var r=e.getBoundingClientRect();return r.width+'x'+r.height}).join(' ')}['calc(40)','min(40,50)','calc(40px)','calc(-5)','clamp(1,2,3)','max(10px,5)','calc(var(--a))','calc(50%)'].forEach(function(x){t(x,s('<svg style="--a:7" width="'+x+'" height=10></svg>'))});['50%','min-content','auto','stretch','20','foo'].forEach(function(x){t(x,s('<svg style="--p:'+x+'" width=30 height="var(--p)"></svg><svg style="--p:'+x+'" height=30 width="var(--p)"></svg><svg style="--p:'+x+'" height="var(--p)" viewBox="0 0 20 10"></svg>'),s('<svg height=30 width="var(--p)" style="--p:'+x+';width:min-content"></svg>'))})}</script>
+= calc(40) 40x10
+= min(40,50) 40x10
+= calc(40px) 40x10
+= calc(-5) 0x10
+= clamp(1,2,3) 2x10
+= max(10px,5) 200x10
+= calc(var(--a)) 7x10
+= calc(50%) 100x10
+= 50% 30x0 100x30 0x0 0x30
+= min-content 30x0 0x30 0x0 0x30
+= auto 30x0 0x30 0x0 0x30
+= stretch 30x0 200x30 0x0 0x30
+= 20 30x20 20x30 40x20 20x30
+= foo 30x0 0x30 0x0 0x30

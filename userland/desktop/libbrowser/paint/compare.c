@@ -457,7 +457,7 @@ compare_group(
 		return "magnify";
 
 	/* The map of a turned group. */
-	for (index = 0; index < 4; index++) {
+	for (index = 0; index < 8; index++) {
 		if (first->map[index] != second->map[index])
 			return "map";
 	}

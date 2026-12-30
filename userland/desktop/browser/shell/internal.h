@@ -883,6 +883,16 @@ struct shell_tab_row {
 #define SHELL_MENU_TAB_NEW	11U
 #define SHELL_MENU_TAB_REOPEN	12U
 
+/* The window menu's items that make the page larger, smaller and its own size, and the page's own size in percent. */
+#define SHELL_MENU_ZOOM_IN	13U
+#define SHELL_MENU_ZOOM_OUT	14U
+#define SHELL_MENU_ZOOM_NONE	15U
+#define SHELL_ZOOM_OWN		100U
+
+/* The items of the menu over the page on a link: the link in a tab behind the page, and its URL to the clipboard. */
+#define SHELL_MENU_LINK_OPEN	16U
+#define SHELL_MENU_LINK_COPY	17U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 
@@ -1105,7 +1115,8 @@ void shell_titlebar_close(struct shell_titlebar *titlebar);
 /* The menu (menu.c). */
 int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
 void shell_menu_refresh(struct shell_menu *menu, int fullscreen);
-int shell_menu_context(struct shell_menu *menu, unsigned edits, int x, int y);	/* 0 or errno; x and y are the window's pixels */
+int shell_menu_context(struct shell_menu *menu, unsigned edits, const char *link, const char *page_url, int x, int y);	/* 0 or errno; link is NULL away from one; x and y are the window's pixels */
+unsigned shell_zoom_next(unsigned zoom, int step);	/* the page's zoom in percent after a step: larger (1), smaller (-1) or its own (0) */
 void shell_menu_post(struct shell_menu *menu, const struct kl_window_event *event);
 int shell_menu_take(struct shell_menu *menu, uint32_t *item);
 void shell_menu_close(struct shell_menu *menu);

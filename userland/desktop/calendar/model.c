@@ -281,6 +281,7 @@ cal_part_make(
 {
 	struct cal_part *part;
 	struct cal_date next;
+	size_t at;
 	int outside;
 	int error;
 
@@ -303,6 +304,12 @@ cal_part_make(
 	if (calendar_count != 0)
 		memcpy(part->calendars, calendars, calendar_count * sizeof(*part->calendars));
 	part->calendar_count = calendar_count;
+
+	/* Each keeps the color it came with, and alerts until the user's choices are applied. */
+	for (at = 0; at < calendar_count; at++) {
+		part->calendars[at].own = part->calendars[at].color;
+		part->calendars[at].quiet = 0;
+	}
 
 	/* The turns over the days, made as the store's picture is. */
 	part->picture->span.from = days->from;
@@ -565,6 +572,58 @@ cal_model_show(
 		order = strcmp(model.part->calendars[at].key, key);
 		if (order == 0)
 			model.part->calendars[at].shown = shown != 0;
+	}
+}
+
+/*
+ * Gives a calendar its own color again: a folder of this computer's the
+ * color of its name, an account's the one it came with.
+ */
+void
+cal_model_color_own(
+	const char *key)
+{
+	char name[CAL_KEY_ROOM];
+	size_t at;
+	int order;
+	unsigned count;
+	unsigned list;
+
+	count = (unsigned)cal_list_count();
+	for (list = 0; list < count; list++) {
+		(void)snprintf(name, sizeof(name), "local/%s", cal_list_name(list));
+		order = strcmp(name, key);
+		if (order == 0)
+			model.local_colored &= ~((uint64_t)1 << list);
+	}
+
+	if (model.part == NULL)
+		return;
+	for (at = 0; at < model.part->calendar_count; at++) {
+		order = strcmp(model.part->calendars[at].key, key);
+		if (order == 0)
+			model.part->calendars[at].color = model.part->calendars[at].own;
+	}
+}
+
+/*
+ * Keeps an account's calendar of the part quiet or not, at once (a folder of
+ * this computer's is kept quiet by the view).
+ */
+void
+cal_model_quiet(
+	const char *key,
+	int quiet)
+{
+	size_t at;
+	int order;
+
+	if (model.part == NULL)
+		return;
+	for (at = 0; at < model.part->calendar_count; at++) {
+		order = strcmp(model.part->calendars[at].key, key);
+		if (order == 0)
+			model.part->calendars[at].quiet = quiet != 0;
 	}
 }
 
