@@ -559,7 +559,7 @@ struct layout_kept_width {
 struct layout_marker_content {
 	const uint16_t *text;		/* The characters, or NULL. */
 	size_t length;			/* 0 with no url: there is no marker. */
-	struct vm_string *url;		/* The picture, or NULL. */
+	struct vm_string *url;		/* The picture, or NULL: a style's URL atom, which the heap's atom table keeps and never moves. */
 	float density;			/* The picture's resolution. */
 	int spaced;			/* A space follows the picture. */
 };
