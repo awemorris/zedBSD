@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Zlib
 
 (function (host) {
-  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioNode and its nodes, AudioParam, AudioBuffer and
-  // PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
+  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioContext, AudioNode and its nodes, AudioParam, AudioBuffer
+  // and PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
   // group's object; its values are in a record in a WeakMap, which the page never sees, and the record holds the handle
   // of the engine's context, node, buffer or wave.  A node's record holds its context's record and its parameters'
   // objects, whose records hold the node's back, and a context's holds its destination and the sources that were
@@ -16,6 +16,11 @@
   // An offline context computes on a thread of the engine's: from startRendering until its end was told, the group
   // that started it holds its record in busy under the context's number, and the engine's news (__news) become tasks
   // that end its sources, stop it, settle the promises and fire the events.
+  // An AudioContext plays in real time (webaudio/live.h).  It is 'suspended' until it may run: not closed, asked to
+  // play (suspend() and resume() say so) and touched by the user, which only the constructor, resume() and a
+  // source's start() look at.  Its state, the promises of the call and statechange come together in one task, the event
+  // after the promises' reactions.  While it runs and has a source that sounds, the busy of its own group holds it, so
+  // that a page that forgot it still hears it; otherwise it goes with its wrapper.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -29,6 +34,10 @@
 
   // The offline contexts this group computes, by the engine's number of each.
   var busy = create(null);
+
+  // The most AudioContexts a page has open at once, and the latency hints there are (AudioContextLatencyCategory).
+  var MOST_PLAYING = 32;
+  var LATENCIES = { __proto__: null, 'balanced': 0, 'interactive': 1, 'playback': 2 };
 
   // What the engine tells of a computing context, one bit each.
   var NEWS_ENDED = 1;
@@ -81,6 +90,13 @@
   function needOffline(receiver) {
     var context = need(receiver, 'context');
     if (!context.offline) throw new TypeError('Illegal invocation');
+    return context;
+  }
+
+  // The record of a receiver that is an AudioContext.
+  function needOnline(receiver) {
+    var context = need(receiver, 'context');
+    if (context.offline) throw new TypeError('Illegal invocation');
     return context;
   }
 
@@ -174,6 +190,8 @@
   function setChannels(node, count, mode, how, told) {
     if (node.type === 'destination' && node.context.offline && count !== node.count)
       throw host.domException('InvalidStateError', `${told}The channel count of an offline destination cannot be changed.`);
+    if (node.type === 'destination' && !node.context.offline && count > node.context.channels)
+      throw host.domException('IndexSizeError', `${told}The channel count provided (${count}) is greater than the maximum (${node.context.channels}).`);
     if (host.nodeChannels(node.handle, count, MODES[mode], INTERPRETATIONS[how]) !== 0)
       throw host.domException('NotSupportedError', `${told}The channel count provided (${count}) is outside the range [1, 32].`);
     node.count = count;
@@ -297,16 +315,16 @@
     return { __proto__: null, channels: first >>> 0, length: second >>> 0, rate: floatOf(third, told) };
   }
 
-  // The context's record, over a new graph, and its destination.
-  function openContext(object, asked) {
-    var handle = host.contextOpen(asked.rate, asked.channels);
+  // The context's record, over a new graph, and its destination.  An offline one computes its length; another plays.
+  function openContext(object, asked, offline) {
+    var handle = host.contextOpen(asked.rate, asked.channels, offline ? 0 : 1);
     var context = {
       __proto__: null,
       kind: 'context',
       handle: handle,
       object: object,
       destination: null,
-      offline: true,
+      offline: offline,
       rate: asked.rate,
       channels: asked.channels,
       length: asked.length,
@@ -317,15 +335,30 @@
       rendered: null,
       stops: create(null),
       sounding: create(null),
-      shapes: create(null)
+      shapes: create(null),
+      // Of an AudioContext: whether the page wants it to play, was closed (asked) or cannot play; whether its live
+      // was asked to run; the resume() promises that wait; and currentTime as the turn it was read in had it.
+      wanted: true,
+      closing: false,
+      failed: false,
+      running: false,
+      waiting: [],
+      turn: undefined,
+      time: 0,
+      // The frame that made it, and the group's own table and helpers, which its events and tasks use.
+      attached: host.attached,
+      activated: host.activated,
+      busy: busy,
+      support: support
     };
     var destination, node;
-    keep(object, 'OfflineAudioContext', context);
+    keep(object, offline ? 'OfflineAudioContext' : 'AudioContext', context);
     destination = create(host.prototype('AudioDestinationNode'));
     node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 0);
     node.count = asked.channels;
     node.mode = 'explicit';
     context.destination = destination;
+    return context;
   }
 
   // new OfflineAudioContext(channels, length, rate) or (options).
@@ -336,7 +369,196 @@
     asked = offlineArguments(given, first, second, third, told);
     if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
     checkSizes(asked, told);
-    openContext(object, asked);
+    openContext(object, asked, true);
+  }
+
+  // A latencyHint of AudioContextOptions, which is checked and not used: a finite number or a category.
+  function checkLatency(value, told) {
+    if (typeof value === 'number') {
+      if (value - value !== 0) throw new TypeError(`${told}The provided double value is non-finite.`);
+      return;
+    }
+    enumOf(value, LATENCIES, 'AudioContextLatencyCategory', told);
+  }
+
+  // new AudioContext(options), whose members are read in the order of their names.
+  function newAudio(object, options) {
+    var told = "Failed to construct 'AudioContext': ";
+    var rate = 48000;
+    var member, context;
+    if (options !== undefined && options !== null) {
+      if (!isObject(options)) throw new TypeError(`${told}The provided value is not of type 'AudioContextOptions'.`);
+      member = options.latencyHint;
+      if (member !== undefined) checkLatency(member, told);
+      member = options.sampleRate;
+      if (member !== undefined) rate = floatOf(member, `${told}Failed to read the 'sampleRate' property from 'AudioContextOptions': `);
+    }
+    if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+    if (rate < 3000 || rate > 768000)
+      throw host.domException('NotSupportedError', `${told}The sample rate provided (${rate}) is outside the range [3000, 768000].`);
+    if (host.contextCount() >= MOST_PLAYING)
+      throw host.domException('NotSupportedError', `${told}The number of hardware contexts provided is not less than the maximum (${MOST_PLAYING}).`);
+    context = openContext(object, { __proto__: null, channels: 2, length: 0, rate: rate }, false);
+    consider(context);
+  }
+
+  // ---- The playing of an AudioContext.
+
+  // Whether a source that was started has not ended.
+  function hasSounding(context) {
+    var tag;
+    for (tag in context.sounding) return true;
+    return false;
+  }
+
+  // Keeps a playing context that has a source that sounds in its group's busy, and lets one with none go with its
+  // wrapper.
+  function hold(context) {
+    if (context.offline) return;
+    if (context.state === 'running' && !context.closing && hasSounding(context)) context.busy[context.number] = context;
+    else delete context.busy[context.number];
+  }
+
+  // Rejects the resume() promises of a list.
+  function rejectResumes(list, told) {
+    var index;
+    for (index = 0; index < list.length; index++)
+      list[index].reject(host.domException('InvalidStateError', told));
+  }
+
+  // The task of a context that was run: running, the resume() promises it was run for, and statechange.
+  function started(context, waiting) {
+    var changed = context.state !== 'running' && context.state !== 'closed';
+    var index;
+    context.turn = undefined;
+    endSources(context);
+    if (changed) context.state = 'running';
+    hold(context);
+    for (index = 0; index < waiting.length; index++) waiting[index].resolve();
+    if (changed) tellLater(context);
+  }
+
+  // Runs a context that may: not closed, wanted and touched by the user.  A live that cannot be made leaves it
+  // suspended, and the resume() promises rejected.
+  function consider(context) {
+    var waiting;
+    if (context.closing || context.failed || !context.wanted || !context.attached() || !context.activated()) return;
+    if (context.running && context.waiting.length === 0) return;
+    if (!context.running) {
+      if (host.liveOpen(context.handle) !== 0) {
+        context.failed = true;
+        waiting = context.waiting;
+        context.waiting = [];
+        rejectResumes(waiting, "Failed to execute 'resume' on 'AudioContext': The audio cannot be started.");
+        return;
+      }
+      host.liveRun(context.handle, 1);
+      context.running = true;
+    }
+    waiting = context.waiting;
+    context.waiting = [];
+    context.support.post(function () { started(context, waiting); });
+  }
+
+  // statechange, after the reactions of the promises just resolved.
+  function tellLater(context) {
+    context.support.then(new context.support.Promise(function (done) { done(); }), function () { tell(context, 'statechange'); });
+  }
+
+  // context.resume() of an AudioContext: the promise waits until it runs.
+  function resumeAudio(receiver) {
+    return new support.Promise(function (resolve, reject) {
+      var told = "Failed to execute 'resume' on 'AudioContext': ";
+      var context = needOnline(receiver);
+      if (!context.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+      if (context.closing) throw host.domException('InvalidStateError', `${told}Cannot resume a closed AudioContext.`);
+      if (context.failed) throw host.domException('InvalidStateError', `${told}The audio cannot be started.`);
+      context.wanted = true;
+      append(context.waiting, { __proto__: null, resolve: resolve, reject: reject });
+      consider(context);
+    });
+  }
+
+  // The task of suspend().
+  function suspended(context, resolve) {
+    var changed = context.state === 'running';
+    context.turn = undefined;
+    endSources(context);
+    if (changed) context.state = 'suspended';
+    hold(context);
+    resolve();
+    if (changed) tellLater(context);
+  }
+
+  // context.suspend() of an AudioContext.
+  function suspendAudio(receiver) {
+    return new support.Promise(function (resolve) {
+      var told = "Failed to execute 'suspend' on 'AudioContext': ";
+      var context = needOnline(receiver);
+      if (!context.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+      if (context.closing) throw host.domException('InvalidStateError', `${told}Cannot suspend a closed AudioContext.`);
+      context.wanted = false;
+      if (context.running) {
+        host.liveRun(context.handle, 0);
+        context.running = false;
+      }
+      context.support.post(function () { suspended(context, resolve); });
+    });
+  }
+
+  // The task of close(): closed, the promise, the resume() promises that waited, and statechange.
+  function closed(context, resolve, waiting) {
+    var changed = context.state !== 'closed';
+    context.turn = undefined;
+    endSources(context);
+    context.state = 'closed';
+    hold(context);
+    resolve();
+    rejectResumes(waiting, "Failed to execute 'resume' on 'AudioContext': The context was closed.");
+    if (changed) tellLater(context);
+  }
+
+  // context.close() of an AudioContext: its playing ends now, and the state in a task.
+  function closeAudio(receiver) {
+    return new support.Promise(function (resolve) {
+      var told = "Failed to execute 'close' on 'AudioContext': ";
+      var context = needOnline(receiver);
+      var waiting;
+      if (!context.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+      if (context.closing) throw host.domException('InvalidStateError', `${told}Cannot close a closed AudioContext.`);
+      context.closing = true;
+      context.running = false;
+      waiting = context.waiting;
+      context.waiting = [];
+      host.liveClose(context.handle);
+      context.support.post(function () { closed(context, resolve, waiting); });
+    });
+  }
+
+  // currentTime: the frames computed, which an AudioContext reads once a turn, so that one task sees one time.
+  function timeNow(context) {
+    var turn;
+    if (context.offline) return host.contextFrame(context.handle) / context.rate;
+    turn = host.livePosition(context.handle, 3);
+    if (context.turn !== turn) {
+      context.turn = turn;
+      context.time = host.contextFrame(context.handle) / context.rate;
+    }
+    return context.time;
+  }
+
+  // getOutputTimestamp(): the context's time heard and the performance.now() of then; both 0 until something was.
+  function timestamp(receiver) {
+    var context = needOnline(receiver);
+    var heard = host.livePosition(context.handle, 0);
+    var at = 0;
+    var now;
+    if (heard > 0) {
+      at = host.livePosition(context.handle, 2);
+      now = timeNow(context);
+      if (heard > now) heard = now;
+    }
+    return { contextTime: heard, performanceTime: at };
   }
 
   // The DOMException of the graph's answer to a connection, unless it was done.
@@ -634,9 +856,11 @@
 
   // A task of the engine's news of a context: the sources' ends first, then a stop or the end.
   function deliver(context, bits) {
+    context.turn = undefined;
     endSources(context);
     if (bits & NEWS_SUSPENDED) deliverStop(context);
     if (bits & NEWS_COMPLETE) deliverEnd(context);
+    hold(context);
   }
 
   // context.startRendering(): the context's frames computed on a thread of the engine's into a new buffer, which the
@@ -717,6 +941,14 @@
     if (host.sourceStart(node.handle, start, from, span) !== 0)
       throw host.domException('InvalidStateError', `${told}A source cannot be started more than once.`);
     node.context.sounding[host.nodeTag(node.handle)] = node;
+    if (!node.context.offline) sourceStarted(node.context);
+  }
+
+  // A source of an AudioContext was started: it runs the context if it may, and is looked at at once.
+  function sourceStarted(context) {
+    consider(context);
+    host.liveStir(context.handle);
+    hold(context);
   }
 
   // stop() of any source.
@@ -986,11 +1218,12 @@
     BaseAudioContext: {
       get_destination: function (receiver) { return need(receiver, 'context').destination; },
       get_sampleRate: function (receiver) { return need(receiver, 'context').rate; },
-      get_currentTime: function (receiver) {
+      get_currentTime: function (receiver) { return timeNow(need(receiver, 'context')); },
+      get_state: function (receiver) {
         var context = need(receiver, 'context');
-        return host.contextFrame(context.handle) / context.rate;
+        if (!context.offline && !context.attached()) return 'closed';
+        return context.state;
       },
-      get_state: function (receiver) { return need(receiver, 'context').state; },
       get_onstatechange: function (receiver) {
         need(receiver, 'context');
         return call(support.handlers.statechange.get, receiver);
@@ -1033,6 +1266,23 @@
         need(receiver, 'context');
         return 128;
       }
+    },
+    AudioContext: {
+      construct: function (object, options) { newAudio(object, options); },
+      get_baseLatency: function (receiver) { return 128 / needOnline(receiver).rate; },
+      get_outputLatency: function (receiver) { return host.livePosition(needOnline(receiver).handle, 1); },
+      get_onerror: function (receiver) {
+        needOnline(receiver);
+        return call(support.handlers.error.get, receiver);
+      },
+      set_onerror: function (receiver, value) {
+        needOnline(receiver);
+        call(support.handlers.error.set, receiver, value);
+      },
+      close: function (receiver) { return closeAudio(receiver); },
+      getOutputTimestamp: function (receiver) { return timestamp(receiver); },
+      resume: function (receiver) { return resumeAudio(receiver); },
+      suspend: function (receiver) { return suspendAudio(receiver); }
     },
     OfflineAudioContext: {
       construct: function (object, first, second, third) {
