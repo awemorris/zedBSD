@@ -2,8 +2,9 @@
 # Checks the computing thread's side of the Web Audio script processor
 # (webaudio/script.c) with its graph (webaudio/context.c, webaudio/graph.c,
 # webaudio/bus.c, webaudio/param.c, webaudio/source.c,
-# webaudio/oscillator.c, webaudio/fourier.c), linked alone with the engine's
-# threads over POSIX, under ASan and UBSan, then under TSan.
+# webaudio/oscillator.c, webaudio/fourier.c) and the playing in real time
+# (webaudio/live.c), linked with the engine's mixer and threads over POSIX,
+# under ASan and UBSan, then under TSan.
 # Last line: browser-webaudio-script-host-test: PASS or FAIL.
 #   sh tests/browser-webaudio-script-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -20,7 +21,9 @@ includes="-I. -Iapps/keiland/include -I$library"
 cflags="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
 sources="$library/base/thread.c $library/base/once.c userland/tests/browser-threads/threads-posix.c tests/browser-webaudio-script-host-test.c
     $library/webaudio/script.c $library/webaudio/context.c $library/webaudio/graph.c $library/webaudio/bus.c
-    $library/webaudio/param.c $library/webaudio/source.c $library/webaudio/oscillator.c $library/webaudio/fourier.c"
+    $library/webaudio/param.c $library/webaudio/source.c $library/webaudio/oscillator.c $library/webaudio/fourier.c
+    $library/webaudio/live.c $library/webaudio/resample.c $library/base/audio.c $library/base/os-time-posix.c
+    $library/base/os-zones.c"
 failed=0
 
 build() {

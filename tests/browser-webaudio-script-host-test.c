@@ -3,15 +3,18 @@
  * (webaudio/script.c), linked alone with its graph: the sizes and channels,
  * the blocks and the time their answers are played at, answers that come too
  * late, the ring when the script falls behind, the processor's running and
- * ending, and an input that nothing feeds.  The test plays the script itself:
+ * ending, the news of its blocks played in real time, and an input that
+ * nothing feeds.  The test plays the script itself:
  * its answer is the input plus 1.  The input is a ramp of frame / 65536, so
  * every expected sample follows from its frame.
  *
  * Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
  */
 
+#include "base/audio.h"
 #include "webaudio/context.h"
 #include "webaudio/graph.h"
+#include "webaudio/live.h"
 #include "webaudio/node.h"
 #include "webaudio/script.h"
 #include "webaudio/source.h"
@@ -73,6 +76,9 @@ static void check_full(void);
 static void check_all_taken(void);
 static void check_channels(void);
 static void check_no_input(void);
+static void check_running(void);
+static void check_news(void);
+static void check_due_first(void);
 
 /*
  * Runs every check.
@@ -97,6 +103,9 @@ main(
 	check_all_taken();
 	check_channels();
 	check_no_input();
+	check_running();
+	check_news();
+	check_due_first();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -571,5 +580,156 @@ check_no_input(void)
 	}
 	check(silent, "9: the input is silence");
 	check(all, "9: the answers are played all the same");
+	bench_let_go(bench);
+}
+
+/* A processor runs while anything enters or leaves it, ends when nothing does, and runs again from an empty ring. */
+static void
+check_running(void)
+{
+	struct webaudio_script_setting setting;
+	struct webaudio_context *context;
+	struct webaudio_node *processor;
+	struct webaudio_node *source;
+	struct webaudio_node *destination;
+	struct bench *bench;
+	float quantum[2][WEBAUDIO_QUANTUM];
+	float *planes[2];
+	uint32_t index;
+	int error;
+
+	planes[0] = quantum[0];
+	planes[1] = quantum[1];
+	error = webaudio_context_create(RATE, 2, &context);
+	setting.size = 256;
+	setting.inputs = 1;
+	setting.outputs = 1;
+	setting.waits = 0;
+	if (error == 0)
+		error = webaudio_node_make(context->graph, &webaudio_kind_script, 0, 0, &setting, &processor);
+	if (error == 0)
+		error = webaudio_node_create(context->graph, &webaudio_kind_constant, &source);
+	check(error == 0, "8: made");
+	processor->tag = TAG;
+	destination = webaudio_graph_destination(context->graph);
+	(void)webaudio_source_start(source, 0.0);
+
+	/* Connected to nothing it ends in its first quantum, which the script hears of. */
+	webaudio_script_start(processor);
+	check(webaudio_graph_active(context->graph), "8: started, it runs");
+	webaudio_graph_render(context->graph, planes);
+	check(webaudio_graph_ended(context->graph) == processor, "8: with no connection it ends and is told of");
+	check(webaudio_graph_ended(context->graph) == NULL, "8: once");
+
+	/* With an input alone it runs, heard by nobody, and its blocks go on. */
+	(void)webaudio_connect(source, 0, processor, 0);
+	webaudio_script_start(processor);
+	for (index = 0; index < 2; index++)
+		webaudio_graph_render(context->graph, planes);
+	check(webaudio_script_waiting(context->graph) == TAG, "8: an input alone keeps it running and filling");
+	check(webaudio_graph_ended(context->graph) == NULL, "8: it has not ended");
+
+	/* Disconnected it ends; its blocks go with it. */
+	(void)webaudio_disconnect(source, 0, processor, 0);
+	webaudio_graph_render(context->graph, planes);
+	check(webaudio_script_waiting(context->graph) == 0, "8: an ended one has no block waiting");
+
+	/* Run again and ended again before the script asks, it is told of once. */
+	(void)webaudio_connect(processor, 0, destination, 0);
+	webaudio_script_start(processor);
+	for (index = 0; index < 2; index++)
+		webaudio_graph_render(context->graph, planes);
+	check(webaudio_script_waiting(context->graph) == TAG, "8: an output alone keeps it running");
+	check(webaudio_script_take(processor, &taken, NULL) == 0, "8: and its block is taken");
+	(void)webaudio_disconnect(processor, 0, destination, 0);
+	webaudio_graph_render(context->graph, planes);
+	check(webaudio_graph_ended(context->graph) == processor && webaudio_graph_ended(context->graph) == NULL, "8: told of once");
+
+	/* The answer of a block of an earlier run is dropped; blocks 0 and 1 were the earlier runs'. */
+	(void)webaudio_connect(processor, 0, destination, 0);
+	webaudio_script_start(processor);
+	webaudio_graph_render(context->graph, planes);
+	webaudio_script_answer(processor, taken.number, NULL);
+	check(webaudio_script_take(processor, &taken, NULL) == ENOENT, "8: a new run begins with a new block");
+	webaudio_graph_render(context->graph, planes);
+	check(webaudio_script_take(processor, &taken, NULL) == 0 && taken.number == 2, "8: numbered past the blocks of earlier runs");
+
+	webaudio_node_release(source);
+	webaudio_node_release(processor);
+	webaudio_context_release(context);
+
+	/* A released one runs as long as it is connected, then goes. */
+	bench = bench_make(256, 1, 1, 0);
+	webaudio_node_release(bench->processor);
+	render(bench, 512);
+	check(webaudio_graph_count(bench->context->graph) == 3, "8: a released one that is connected stays");
+	(void)webaudio_disconnect(bench->source, 0, webaudio_graph_destination(bench->context->graph), 0);
+	webaudio_node_release(bench->source);
+	webaudio_buffer_release(bench->ramp);
+	webaudio_context_release(bench->context);
+	free(bench);
+}
+
+/* A live computes without waiting for the script and tells it of each block. */
+static void
+check_news(void)
+{
+	struct wb_audio_mixer *mixer;
+	struct webaudio_live *live;
+	struct bench *bench;
+	uint64_t clock;
+	uint32_t news;
+	uint32_t step;
+	int error;
+
+	/* A live plays a context of two channels. */
+	bench = bench_make(1024, 1, 2, 0);
+	error = wb_audio_mixer_create(NULL, 0, &mixer);
+	if (error == 0)
+		error = webaudio_live_open(bench->context, mixer, 0, &live);
+	check(error == 0, "2: a live of the context");
+	if (error != 0)
+		exit(1);
+	webaudio_live_run(live, 1);
+	clock = 1000000000ULL;
+	news = 0;
+	for (step = 0; step < 30; step++) {
+		webaudio_live_pump(live, clock);
+		(void)wb_audio_mixer_pump(mixer, clock);
+		clock += 10000000ULL;
+		news |= webaudio_context_take(bench->context);
+	}
+	check((news & WEBAUDIO_NEWS_SCRIPT) != 0, "2: a block filled is news");
+	check(webaudio_script_waiting(bench->context->graph) == TAG, "2: and waits for the script");
+	webaudio_live_close(live);
+	wb_audio_mixer_destroy(mixer);
+	bench_let_go(bench);
+}
+
+/* The block due first is the one offered, whichever its processor. */
+static void
+check_due_first(void)
+{
+	struct webaudio_script_setting setting;
+	struct webaudio_node *slow;
+	struct bench *bench;
+	int error;
+
+	bench = bench_make(1024, 1, 1, 0);
+	setting.size = 256;
+	setting.inputs = 1;
+	setting.outputs = 1;
+	setting.waits = 0;
+	error = webaudio_node_make(bench->context->graph, &webaudio_kind_script, 0, 0, &setting, &slow);
+	check(error == 0, "a second processor");
+	slow->tag = TAG + 1U;
+	(void)webaudio_connect(bench->source, 0, slow, 0);
+	webaudio_script_start(slow);
+	render(bench, 1024);
+	check(webaudio_script_waiting(bench->context->graph) == TAG + 1U, "the block due first (256 plus 12 blocks before 4096) is offered");
+	while (webaudio_script_take(slow, &taken, NULL) == 0)
+		continue;
+	check(webaudio_script_waiting(bench->context->graph) == TAG, "then the other processor's");
+	webaudio_node_release(slow);
 	bench_let_go(bench);
 }
