@@ -153,6 +153,7 @@ static uint32_t query_context_flags(const struct dom_node *root);
 static int query_prepare(struct vm_realm *realm, struct bind_window *window, const struct dom_node *root, const vm_value *args, unsigned count, const char *method, struct css_engine **engine, const struct css_query **query, int *owned);
 static int query_root(struct vm_realm *realm, vm_value this_value, struct dom_node **root);
 static int query_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
+static int query_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *method, vm_value *result);
 static int query_find(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int all, vm_value *result);
 static int token_list_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element, const struct token_list_kind **kind);
 static int token_list_read(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object **tokens);
@@ -249,16 +250,46 @@ bind_query_selector_all(
 	return 0;
 }
 
-/*
- * Tells whether an element matches a selector list (matches and
- * webkitMatchesSelector).
- */
+/* Tells whether an element matches a selector list. */
 int
 bind_matches(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* Its errors name matches(). */
+	status = query_matches(realm, this_value, args, count, "matches", result);
+	return status;
+}
+
+/* matches() by its older name, which its errors give. */
+int
+bind_webkit_matches_selector(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The same test. */
+	status = query_matches(realm, this_value, args, count, "webkitMatchesSelector", result);
+	return status;
+}
+
+/* Tells whether an element matches a selector list, for the method its errors name. */
+static int
+query_matches(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	const char *method,
 	vm_value *result)
 {
 	struct bind_window *window;
@@ -280,7 +311,7 @@ bind_matches(
 		window = bind_document_window(element->node.document);
 
 	/* Parses or looks up the selector list and readies the engine. */
-	status = query_prepare(realm, window, &element->node, args, count, "matches", &engine, &query, &owned);
+	status = query_prepare(realm, window, &element->node, args, count, method, &engine, &query, &owned);
 	if (status != 0)
 		return status;
 

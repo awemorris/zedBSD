@@ -6,9 +6,9 @@
  */
 
 /*
- * The Display page (ws113-p006; the design is plan/ws113/phase006/phase.md):
+ * The Display page:
  *
- *   Displays     Extend or Mirror (D-MODES: the two choices only), the
+ *   Displays     Extend or Mirror, the
  *                arrangement of the displays in the desktop's plane, whose
  *                cards are dragged in the extended mode and snap next to
  *                each other on release (arrange.c), and a row for each
@@ -29,7 +29,7 @@
  *                display's scale will be chosen in the same card.
  *   Rotation     each display shown, with four pictures of how it stands
  *                (upright, on its left side, upside down, on its right
- *                side; ws217-p004): pressing one turns the display's picture
+ *                side): pressing one turns the display's picture
  *                at once and the desktop keeps it.  An angle the display may
  *                not take is faint, and the reason is said below.
  *   Brightness   the built-in panel's light, when the desktop can set it:
@@ -50,10 +50,10 @@
 #include <time.h>
 
 /*
- * The page's controls (hit indices): the two modes, Apply, Revert, the
- * light, the displays' cards from DISPLAY_CARD, their on/off switches from
- * DISPLAY_SHOWN (ws113-p014), and their angles' pictures from
- * DISPLAY_ROTATE, SE_ROTATE_ANGLES a display (ws217-p004).
+ * The page's controls (hit indices): the two modes, Apply, Revert, the light,
+ * the displays' cards from DISPLAY_CARD, their on/off switches from
+ * DISPLAY_SHOWN, and their angles' pictures from DISPLAY_ROTATE,
+ * SE_ROTATE_ANGLES a display.
  */
 #define DISPLAY_EXTEND		1
 #define DISPLAY_MIRROR		2
@@ -233,7 +233,7 @@ se_display_draw(
 	else
 		y = display_displays(app, canvas, x, top, width);
 
-	/* The displays' resolutions, their scales, their angles (ws217-p004), then the light of a built-in panel, when the desktop can set it. */
+	/* The displays' resolutions, their scales, their angles, then the light of a built-in panel, when the desktop can set it. */
 	y = display_resolution(app, canvas, x, y + DISPLAY_GAP, width);
 	y = display_scale(app, canvas, x, y, width);
 	y = display_rotation(app, canvas, x, y, width);
@@ -468,7 +468,7 @@ se_display_press(
 		return;
 	}
 
-	/* A display turned off or on, at once (ws113-p014). */
+	/* A display turned off or on, at once. */
 	if (index >= DISPLAY_SHOWN && (size_t)(index - DISPLAY_SHOWN) < display->count) {
 		display_send_shown(app, (unsigned)(index - DISPLAY_SHOWN));
 		return;
@@ -486,7 +486,7 @@ se_display_press(
 		return;
 	}
 
-	/* A display's angle chosen, at once (ws217-p004): the display, and the picture's angle. */
+	/* A display's angle chosen, at once: the display, and the picture's angle. */
 	if (index >= DISPLAY_ROTATE && (size_t)(index - DISPLAY_ROTATE) < display->count * SE_ROTATE_ANGLES) {
 		slot = (unsigned)(index - DISPLAY_ROTATE);
 		display_send_rotation(app, slot / SE_ROTATE_ANGLES, se_rotate_angle(slot % SE_ROTATE_ANGLES));
@@ -662,7 +662,7 @@ se_display_result(
 		return 1;
 	}
 
-	/* A display turned off or on (ws113-p014): only its failure is told. */
+	/* A display turned off or on: only its failure is told. */
 	if (display->shown_request != 0U && request == display->shown_request) {
 		display->shown_request = 0U;
 		se_log("DISPLAY shown result errno=%d", error);
@@ -689,7 +689,7 @@ se_display_result(
 		return 1;
 	}
 
-	/* A display's angle (ws217-p004): only its failure is told; the snapshot that follows shows the new angle. */
+	/* A display's angle: only its failure is told; the snapshot that follows shows the new angle. */
 	if (display->rotation_request != 0U && request == display->rotation_request) {
 		display->rotation_request = 0U;
 		display->rotation_shown = 0;
@@ -994,8 +994,8 @@ display_rows(
 	int top;
 
 	/*
-	 * Each display; in the extended mode each has a switch that turns it off
-	 * or on at once (ws113-p014), the last one on kept on.
+	 * Each display; in the extended mode each has a switch that turns it
+	 * off or on at once, the last one on kept on.
 	 */
 	display = &app->display;
 	switches = display->mode == KL_DISPLAYS_EXTENDED && display->count > 1U;
@@ -1236,7 +1236,7 @@ display_take(
 	if (keep_draft == 0)
 		changed = 1;
 
-	/* The snapshot becomes the page's, with the displays' angles (ws217-p004), which may change alone. */
+	/* The snapshot becomes the page's, with the displays' angles, which may change alone. */
 	memcpy(display->displays, displays, count * sizeof(displays[0]));
 	display->count = count;
 	display->mode = mode;
@@ -1418,7 +1418,7 @@ display_now_ms(void)
 	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
 
-/* Turns a display off when it is on, on when it is off (ws113-p014): asked of the desktop at once. */
+/* Turns a display off when it is on, on when it is off: asked of the desktop at once. */
 static void
 display_send_shown(
 	struct se_app *app,
@@ -1447,7 +1447,7 @@ display_send_shown(
 	app->dirty = 1;
 }
 
-/* Counts the displays on: connected, not turned off, not held back (ws113-p014). */
+/* Counts the displays on: connected, not turned off, not held back. */
 static unsigned
 display_on_count(
 	const struct se_display *display)
@@ -1467,9 +1467,9 @@ display_on_count(
 }
 
 /*
- * Draws the card of the displays' angles (ws217-p004): a row for each
- * display shown whose angle the desktop told; returns the edge below it
- * and the space after it (the top without such a display).
+ * Draws the card of the displays' angles: a row for each display shown whose
+ * angle the desktop told; returns the edge below it and the space after it
+ * (the top without such a display).
  */
 static int
 display_rotation(
@@ -1596,8 +1596,8 @@ display_rotation_tile(
 	waiting = display_rotation_waiting(display) || display->request != 0U;
 
 	/*
-	 * Its colors: the angle chosen, its picture and degrees in the ink that
-	 * reads on the accent (BUG-306: the accent's text colour is the accent
+	 * Its colors: the angle chosen, its picture and degrees in the ink
+	 * that reads on the accent (the accent's text colour is the accent
 	 * itself, which hid them); one that can be chosen; one that cannot.
 	 */
 	ground = SE_COLOR_TILE;
@@ -1704,9 +1704,9 @@ display_rotation_reason(
 }
 
 /*
- * Takes each display's angle from the desktop (ws217-p004): told or not,
- * the angle chosen, the angles it may take and why not.  Returns 1 when
- * any of them differs from what the page had.
+ * Takes each display's angle from the desktop: told or not, the angle chosen,
+ * the angles it may take and why not.  Returns 1 when any of them differs
+ * from what the page had.
  */
 static int
 display_take_rotations(
@@ -1772,7 +1772,7 @@ display_rotation_waiting(
 	return display->rotation_request != 0U && !display->rotation_shown;
 }
 
-/* Turns a display's picture to an angle (ws217-p004): asked of the desktop at once. */
+/* Turns a display's picture to an angle: asked of the desktop at once. */
 static void
 display_send_rotation(
 	struct se_app *app,
@@ -2223,7 +2223,7 @@ display_resolution_reason(
 	case SE_RESOLUTION_REASON_FIXED:
 		return kl_tr("This display has one resolution, which cannot be changed.");
 	case SE_RESOLUTION_REASON_ANCHOR:
-		return kl_tr("The resolution can be changed on the display the desktop is shown on.");
+		return kl_tr("This display shows no desktop of its own now, so its resolution cannot be changed.");
 	case SE_RESOLUTION_REASON_ALONE:
 		return kl_tr("The resolution can be changed while this display is the only one shown.");
 	case SE_RESOLUTION_REASON_GAME:

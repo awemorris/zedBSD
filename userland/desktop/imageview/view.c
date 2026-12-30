@@ -1732,6 +1732,12 @@ view_key(
 		/* F5 starts or stops a slideshow (ws128-p005). */
 		iv_app_action(app, IV_ACTION_SLIDESHOW);
 		break;
+	case IV_KEY_ENTER:
+	case IV_KEY_KP_ENTER:
+		/* Enter presses the empty window's Open button. */
+		if (!app->has_image)
+			iv_app_action(app, IV_ACTION_OPEN);
+		break;
 	case IV_KEY_SPACE:
 		/* Space plays an animated image, and goes on otherwise. */
 		if (app->has_image &&

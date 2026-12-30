@@ -548,25 +548,6 @@ mu_library_list(
 }
 
 /*
- * Finds the song after (a step of 1) or before (-1) a song in the order,
- * which goes on from an album's last song to the next album's first.
- * Returns -1 past either end.
- */
-long
-mu_library_next(
-	long song,
-	int step)
-{
-	long next;
-
-	/* The neighbour. */
-	next = song + step;
-	if (song < 0 || next < 0 || next >= (long)library.song_count)
-		return -1;
-	return next;
-}
-
-/*
  * Frees the collection, the cache and what is remembered (the albums'
  * pictures are the view's, released before).
  */

@@ -82,6 +82,7 @@ static void window_press(struct terminal_window *window, const struct kl_window_
 static int window_key_text(const struct terminal_window *window, const struct kl_window_event *event);
 static void window_text_commit(struct terminal_window *window, const char *text);
 static void window_search_key(struct terminal_window *window, const struct kl_window_event *event);
+static void window_close_key(struct terminal_window *window, const struct kl_window_event *event);
 static void window_search_append(struct terminal_window *window, const char *text, size_t length);
 static void window_text_preedit(struct terminal_window *window, const struct kl_window_event *event);
 static void window_text_delete(struct terminal_window *window, uint32_t before);
@@ -606,8 +607,14 @@ window_press(
 	int text;
 	int keypad;
 
-	/* While the search bar is open the keys edit what it looks for. */
+	/* While the question before closing is shown, the keys answer it. */
 	key = event->code;
+	if (window->close_open) {
+		window_close_key(window, event);
+		return;
+	}
+
+	/* While the search bar is open the keys edit what it looks for. */
 	if (window->search_open) {
 		window_search_key(window, event);
 		return;
@@ -706,6 +713,10 @@ window_text_commit(
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
+	/* While the question before closing is shown, what is committed goes nowhere. */
+	if (window->close_open)
+		return;
+
 	/* The text's bytes; while the search bar is open it is what the bar looks for. */
 	length = strlen(text);
 	if (window->search_open) {
@@ -800,6 +811,36 @@ window_key_text(
 
 	/* Succeeded: the key types its text. */
 	return 1;
+}
+
+/*
+ * Answers a key while the question before closing is shown: Enter closes,
+ * Escape takes the question away, and every other key goes nowhere.  A held
+ * key's repeat does not answer.
+ */
+static void
+window_close_key(
+	struct terminal_window *window,
+	const struct kl_window_event *event)
+{
+	/* Only a press of its own answers. */
+	if (event->repeated)
+		return;
+
+	/* Each answer. */
+	switch (event->code) {
+	case WINDOW_KEY_ENTER:
+	case WINDOW_KEY_KP_ENTER:
+		/* Closed; the main loop carries it out. */
+		window->close_answer = 1;
+		break;
+	case WINDOW_KEY_ESCAPE:
+		/* Not closed; the main loop draws the window without the bar. */
+		window->close_open = 0;
+		break;
+	default:
+		break;
+	}
 }
 
 /*
@@ -908,6 +949,10 @@ window_text_delete(
 
 	/* Nothing to delete before the cursor. */
 	if (before == 0U)
+		return;
+
+	/* Nothing is edited while the question before closing is shown. */
+	if (window->close_open)
 		return;
 
 	/* The search bar takes the text while it is open, so also the deletion. */

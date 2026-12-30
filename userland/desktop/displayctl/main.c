@@ -886,7 +886,7 @@ displayctl_why(
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_GAME) != 0U)
 		fprintf(stream, "The resolution cannot be changed while a game is shown.\n");
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_ANCHOR) != 0U)
-		fprintf(stream, "The resolution can be changed only on the display the desktop is on.\n");
+		fprintf(stream, "This display shows no desktop of its own now, so its resolution cannot be changed.\n");
 }
 
 /* Names an error a request is answered with ("0" for none, the number for one not named here). */

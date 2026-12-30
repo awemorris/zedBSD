@@ -1068,7 +1068,7 @@ msg	Refresh rate	刷新率
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	此显示器只有一个分辨率，无法更改。
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	可在显示桌面的显示器上更改分辨率。
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	此显示器目前没有显示自己的桌面，因此无法更改其分辨率。
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	仅当此显示器为唯一显示时才能更改分辨率。
 # userland/desktop/settings/page-display.c:2230
@@ -1174,6 +1174,14 @@ msg	Output volume	输出音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	已静音
 msg	{1} (default)	{1}（默认）
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	选择图片…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	此图片无法用作墙纸。
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	无法保存图片: {1}
+# userland/desktop/settings/look.c
+msg	Pictures	图片
 msg	Opaque windows	不透明窗口
 msg	{1} available	可用 {1}
 msg	No sound service	没有声音服务

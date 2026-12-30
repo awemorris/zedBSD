@@ -2235,6 +2235,7 @@ int bind_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *
 int bind_query_selector(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_query_selector_all(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_webkit_matches_selector(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_closest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_class_list_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2630,6 +2631,8 @@ struct bind_event *bind_event_of(vm_value value);
 int bind_event_create(struct bind_window *window, int interface, struct vm_string *type, vm_value *value, struct bind_event **event);
 int bind_event_install(struct bind_window *window);
 int bind_submit_event(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int *canceled);
+/* Tells the prelude that the popover attribute of a shown popover changed: one of another kind is hidden (its events run scripts). */
+int bind_popover_changed(struct dom_element *element);
 int bind_click(struct bind_window *window, struct dom_element *element);
 int bind_click_covered(struct vm_cover cover, struct bind_window *window, struct dom_element *element);
 struct vm_string *bind_element_target(struct dom_element *element, struct dom_element *submitter, int *blank);

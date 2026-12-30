@@ -128,6 +128,7 @@ kwl_notify_popup_tick(
 	unsigned part;
 	size_t waiting;
 	int moving;
+	int open;
 
 	/* The model, and the time. */
 	popup_open();
@@ -146,6 +147,14 @@ kwl_notify_popup_tick(
 		kept = kwl_notify_find(model, popup.flow.leaving.id);
 		if (kept == NULL)
 			kwl_notify_flow_remove(&popup.flow, popup.flow.leaving.id);
+	}
+
+	/* Under the open log's board nobody sees a board: what it shows goes into the log. */
+	open = kwl_notify_log_showing();
+	if (open && popup.flow.current.stage != KWL_NOTIFY_FLOW_NONE) {
+		kwl_notify_flow_remove(&popup.flow, popup.flow.current.id);
+		kwl_notify_hide_shown(server);
+		kwl_notify_log_arrived(server);
 	}
 
 	/* The pointer on the current board holds it, and touches an urgent one. */
@@ -347,8 +356,9 @@ kwl_notify_board_width(
 /*
  * Tells whether a notification is not to be shown but to go straight to
  * the log: while the screen is locked (unless it has words for the lock
- * screen), and while a fullscreen window is on top (unless it is urgent).
- * Returns the reason's code: 0 to show, 1 locked, 2 fullscreen.
+ * screen), while a fullscreen window is on top (unless it is urgent), and
+ * while the log's board is open, which shows it itself.  Returns the
+ * reason's code: 0 to show, 1 locked, 2 fullscreen, 3 the log.
  */
 static int
 popup_route(
@@ -356,6 +366,7 @@ popup_route(
 	const struct kwl_notification *item)
 {
 	struct kwl_object *top;
+	int open;
 
 	/* The lock screen shows only a notification's words for it (ws197-p004c). */
 	if (server->locked) {
@@ -368,6 +379,11 @@ popup_route(
 	top = kwl_top_window(server);
 	if (top != NULL && top->fullscreen && (item->flags & KWL_NOTIFY_URGENT) == 0U)
 		return 2;
+
+	/* The log's board stands where it would. */
+	open = kwl_notify_log_showing();
+	if (open)
+		return 3;
 
 	/* Succeeded: shown. */
 	return 0;
@@ -383,7 +399,7 @@ popup_show_next(
 	struct kwl_server *server,
 	uint64_t now)
 {
-	static const char *const reasons[3] = { "", "locked", "fullscreen" };
+	static const char *const reasons[4] = { "", "locked", "fullscreen", "log" };
 	struct kwl_notify_model *model;
 	const struct kwl_notification *item;
 	uint32_t id;
@@ -420,6 +436,7 @@ popup_show_next(
 		/* Not now: into the log unseen. */
 		printf("KWL NOTIFY skip id=%u reason=%s\n", id, reasons[route]);
 		kwl_notify_hide_shown(server);
+		kwl_notify_log_arrived(server);
 	}
 }
 

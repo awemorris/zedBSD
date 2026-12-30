@@ -877,11 +877,13 @@ page_trace(
 				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
 		}
 	}
-	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->bar_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
@@ -12362,6 +12364,7 @@ page_paint_pseudo_patch(
 	int differs;
 	int alike;
 	int turned;
+	int flips;
 	int error;
 
 	/* The style the look computed of the box's pseudo-element: the next one, as this walk meets the boxes in the look's order. */
@@ -12378,6 +12381,9 @@ page_paint_pseudo_patch(
 	alike = layout_box_paint_alike(child, style);
 	if (!differs && alike)
 		return 0;
+
+	/* One that keeps depth or hides its back may show or lose a side: painted again, not turned. */
+	flips = child->style->transform_3d || style->transform_3d || child->style->backface_hidden || style->backface_hidden;
 
 	/* The text boxes first, compared with the box's values before it takes the new ones. */
 	error = page_paint_patch_texts(tree, child, child, style, 0);
@@ -12401,7 +12407,7 @@ page_paint_pseudo_patch(
 
 	/* Whether only its transform changed, the box standing where it was. */
 	turned = 0;
-	if (differs && alike)
+	if (differs && alike && !flips)
 		turned = 1;
 	if (child->x != x || child->y != y || child->width != width || child->height != height)
 		turned = 0;
@@ -12464,9 +12470,13 @@ page_paint_patch_one(
 	int turned;
 	int error;
 
-	/* Whether the transform alone differs, on a box whose <img> is not looked up again. */
+	/*
+	 * Whether the transform alone differs, on a box whose <img> is not looked up again.  One that keeps the depth of its
+	 * children or hides its back may change which sides are seen, so it is painted again.
+	 */
 	turned = layout_box_transform_differs(box, from) && layout_box_paint_alike(box, from) &&
-	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG);
+	    !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && !box->style->transform_3d && !from->transform_3d &&
+	    !box->style->backface_hidden && !from->backface_hidden;
 	picture = box->image;
 	serial = 0;
 	if (picture != NULL)

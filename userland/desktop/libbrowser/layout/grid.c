@@ -148,6 +148,7 @@ static layout_unit grid_outer_height(const struct layout_box *item);
 static layout_unit grid_percent_limit(layout_unit whole, const struct css_length *length);
 static layout_unit grid_track_length(const struct css_length *length, layout_unit whole, int measuring);
 static void grid_release(struct grid_state *grid);
+static int grid_expand_axis(struct layout_tree *tree, struct layout_box *box, int columns, layout_unit available, layout_unit gap, int at_least);
 static int grid_expand_repeats(struct layout_tree *tree, struct layout_box *box);
 static layout_unit grid_repeat_gap(const struct css_length *length, layout_unit content, int definite);
 static void grid_height_limits(const struct layout_tree *tree, const struct layout_box *box, layout_unit *maximum, layout_unit *minimum);
@@ -158,8 +159,8 @@ static int grid_live_tracks(const unsigned char *collapsed, int count);
 static layout_unit grid_fixed_row_gap(const struct layout_tree *tree, const struct layout_box *box);
 static int grid_ratio_width(const struct layout_tree *tree, const struct layout_box *box, int row_count, const struct grid_item *item, layout_unit gap, layout_unit *width);
 static int grid_ratio_width_floored(const struct layout_box *item);
+static int grid_ratio_content_floor(struct layout_tree *tree, struct layout_box *item, struct css_style *own, int box_sizing, layout_unit *limit);
 static int grid_ratio_limit(struct layout_tree *tree, struct layout_box *item, layout_unit *content);
-static int grid_ratio_content_width(struct layout_tree *tree, struct layout_box *item, struct css_style *own, layout_unit *width);
 static layout_unit grid_ratio_sized_height(const struct css_style *own, layout_unit sized_width, layout_unit frame);
 static int grid_content_stretches(int value);
 static int grid_ratio_floor(struct layout_tree *tree, struct layout_box *item, int grows, layout_unit frame, layout_unit margins, layout_unit *width);
@@ -201,15 +202,20 @@ grid_repeat_track(
  * Puts an auto-fill or auto-fit repeat's tracks in a template as many
  * times as fill the available size (once when it is indefinite).
  */
-static void
+static int
 grid_expand_axis(
-	struct css_track *tracks,
-	int *count,
-	struct css_track_repeat *repeat,
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int columns,
 	layout_unit available,
 	layout_unit gap,
 	int at_least)
 {
+	struct css_style *style;
+	struct css_track *tracks;
+	struct css_track_repeat *repeat;
+	int *count;
+	int error;
 	int64_t others;
 	int64_t pattern;
 	int64_t denominator;
@@ -220,8 +226,22 @@ grid_expand_axis(
 	int index;
 	int tail;
 
+	/* The axis of the box's own style and tracks. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	tracks = box->own_rows;
+	count = &style->row_count;
+	repeat = &style->row_repeat;
+	if (columns) {
+		tracks = box->own_columns;
+		count = &style->column_count;
+		repeat = &style->column_repeat;
+	}
+
+	/* A template with no automatic repeat stays as it is. */
 	if (repeat->length <= 0 || repeat->at + repeat->length > *count)
-		return;
+		return 0;
 
 	/* A template that is already expanded returns to its single repeat first. */
 	if (repeat->count > 1) {
@@ -262,7 +282,15 @@ grid_expand_axis(
 	if (fitting < times)
 		times = (int)fitting;
 	if (times <= 1)
-		return;
+		return 0;
+
+	/* Room for the repeats, which may move the tracks. */
+	error = layout_box_tracks_room(tree, box, columns, *count + repeat->length * (times - 1));
+	if (error != 0)
+		return error;
+	tracks = box->own_rows;
+	if (columns)
+		tracks = box->own_columns;
 
 	/* Shifts the tracks after the pattern and copies the pattern. */
 	tail = *count - (repeat->at + repeat->length);
@@ -273,6 +301,9 @@ grid_expand_axis(
 		    (size_t)repeat->length * sizeof(tracks[0]));
 	*count += repeat->length * (times - 1);
 	repeat->count = times;
+
+	/* Succeeded: the repeats are in the template. */
+	return 0;
 }
 
 /* Expands the auto-fill and auto-fit repeats of a horizontal grid against its definite sizes.  Returns 0 or ENOMEM. */
@@ -281,7 +312,6 @@ grid_expand_repeats(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
-	struct css_style *style;
 	int measuring;
 
 	layout_unit available;
@@ -298,9 +328,6 @@ grid_expand_repeats(
 	error = layout_box_own_tracks(tree, box);
 	if (error != 0)
 		return error;
-	style = layout_style_w(tree, box);
-	if (style == NULL)
-		return ENOMEM;
 	measuring = tree->measuring;
 
 	/* The columns: a block-level grid fills its container, and one out of the flow the room between two insets; others need a width of their own. */
@@ -359,8 +386,9 @@ grid_expand_repeats(
 		at_least = available < 0 && !box->max_width_hidden;
 		available = minimum;
 	}
-	grid_expand_axis(box->own_columns, &style->column_count, &style->column_repeat,
-	    available, gap, at_least);
+	error = grid_expand_axis(tree, box, 1, available, gap, at_least);
+	if (error != 0)
+		return error;
 
 	/* The rows need a definite height. */
 	available = -1;
@@ -389,8 +417,11 @@ grid_expand_repeats(
 			available = minimum;
 		}
 	}
-	grid_expand_axis(box->own_rows, &style->row_count, &style->row_repeat,
-	    available, gap, at_least);
+	error = grid_expand_axis(tree, box, 0, available, gap, at_least);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both axes hold their repeats. */
 	return 0;
 }
 
@@ -1721,8 +1752,8 @@ grid_vertical_fixed(
 	struct grid_state grid;
 	struct grid_item *placed;
 	struct layout_box *child;
-	layout_unit columns[CSS_TRACKS + 1];
-	layout_unit rows[CSS_TRACKS + 1];
+	layout_unit *columns;
+	layout_unit *rows;
 	layout_unit area_width;
 	layout_unit area_height;
 	size_t index;
@@ -1817,6 +1848,18 @@ grid_vertical_fixed(
 			grid_release(&grid);
 			return 0;
 		}
+	}
+
+	/* The line positions of both axes, one more than the tracks. */
+	columns = wb_arena_alloc(&tree->arena, ((size_t)grid.column_count + 1U) * sizeof(*columns));
+	if (columns == NULL) {
+		grid_release(&grid);
+		return ENOMEM;
+	}
+	rows = wb_arena_alloc(&tree->arena, ((size_t)grid.row_count + 1U) * sizeof(*rows));
+	if (rows == NULL) {
+		grid_release(&grid);
+		return ENOMEM;
 	}
 
 	/* Columns advance downwards; rows advance in the writing mode's block direction. */
@@ -3613,8 +3656,9 @@ grid_subgrid_line_names(
 {
 	struct css_style *own;
 	const struct css_subgrid_names *declared;
-	const struct css_line_names *outer;
-	struct css_line_names *lines;
+	const struct css_name_lines *outer;
+	const struct css_line_names *outer_line;
+	struct css_name_lines *lines;
 	int line;
 	int same;
 	int count;
@@ -3624,13 +3668,14 @@ grid_subgrid_line_names(
 	if (count > CSS_TRACKS)
 		count = CSS_TRACKS;
 	count++;
-	lines = wb_arena_zalloc(&tree->arena, ((size_t)CSS_TRACKS + 1U) * sizeof(*lines));
+	lines = wb_arena_zalloc(&tree->arena, sizeof(*lines) + (size_t)count * sizeof(lines->lines[0]));
 	if (lines == NULL)
 		return ENOMEM;
+	lines->count = count;
 
 	/* The declared names over the lines. */
 	declared = columns ? sub->style->column_subgrid_names : sub->style->row_subgrid_names;
-	css_subgrid_lines(declared, count, lines);
+	css_subgrid_lines(declared, count, lines->lines);
 
 	/* The parent's names of the same lines. */
 	outer = columns ? parent->style->column_names : parent->style->row_names;
@@ -3640,8 +3685,9 @@ grid_subgrid_line_names(
 			same = first + count - 1 - line;
 
 		/* Lines past the parent's template have no names of it. */
-		if (same <= CSS_TRACKS)
-			grid_names_merge(&lines[line], &outer[same]);
+		outer_line = css_name_line(outer, same);
+		if (outer_line != NULL)
+			grid_names_merge(&lines->lines[line], outer_line);
 	}
 
 	own = layout_style_w(tree, sub);
@@ -3711,6 +3757,9 @@ grid_subgrid_outer_areas(
 	struct css_grid_area_edge *edges;
 	struct css_style *own;
 	struct vm_string *cell;
+	struct vm_string *left;
+	struct vm_string *above;
+	struct vm_string *next;
 	int parent_outer_count;
 	int span;
 	int flipped;
@@ -3747,26 +3796,36 @@ grid_subgrid_outer_areas(
 		if (areas != NULL) {
 			for (row = 0; row < areas->rows; row++) {
 				for (col = 0; col < areas->columns; col++) {
-					cell = areas->cells[row * CSS_AREA_TRACKS + col];
+					cell = css_grid_area_at(areas, row, col);
 					if (cell == NULL)
 						continue;
-					if (col > 0 && areas->cells[row * CSS_AREA_TRACKS + col - 1] == cell)
+
+					/* Only the area's top left cell: one with another name, or none, left of it and above it. */
+					left = css_grid_area_at(areas, row, col - 1);
+					if (left == cell)
 						continue;
-					if (row > 0 && areas->cells[(row - 1) * CSS_AREA_TRACKS + col] == cell)
+					above = css_grid_area_at(areas, row - 1, col);
+					if (above == cell)
 						continue;
 
 					/* Measures the area's 1-based start and end lines along the requested axis. */
 					if (columns) {
 						area_start = col + 1;
 						end = col + 1;
-						while (end < areas->columns && areas->cells[row * CSS_AREA_TRACKS + end] == cell)
+						next = css_grid_area_at(areas, row, end);
+						while (next == cell) {
 							end++;
+							next = css_grid_area_at(areas, row, end);
+						}
 						area_end = end + 1;
 					} else {
 						area_start = row + 1;
 						end = row + 1;
-						while (end < areas->rows && areas->cells[end * CSS_AREA_TRACKS + col] == cell)
+						next = css_grid_area_at(areas, end, col);
+						while (next == cell) {
 							end++;
+							next = css_grid_area_at(areas, end, col);
+						}
 						area_end = end + 1;
 					}
 
@@ -3871,6 +3930,9 @@ grid_subgrid_prepare(
 		count = sub->subgrid_column_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
+		error = layout_box_tracks_room(tree, sub, 1, count);
+		if (error != 0)
+			return error;
 		own->column_count = count;
 		memset(&own->column_repeat, 0, sizeof(own->column_repeat));
 		for (track = 0; track < count; track++) {
@@ -3883,6 +3945,9 @@ grid_subgrid_prepare(
 		count = sub->subgrid_row_span;
 		if (count > CSS_TRACKS)
 			count = CSS_TRACKS;
+		error = layout_box_tracks_room(tree, sub, 0, count);
+		if (error != 0)
+			return error;
 		own->row_count = count;
 		memset(&own->row_repeat, 0, sizeof(own->row_repeat));
 		for (track = 0; track < count; track++) {
@@ -4762,18 +4827,22 @@ grid_ratio_width_floored(
 }
 
 /*
- * Measures an item's narrowest content width without its ratio, which would give the width from the height, and without
- * a width the caller has written.  The style and the box's size, margins and padding are left as they were.  A percentage
- * padding counts as nothing in that width, so what the box takes for it comes out of the width given.
+ * Raises a content width that the ratio made of a height limit to the item's narrowest content width, measured without its
+ * ratio, which would give the width from the height, and without a width the caller has written.  The style and the box's
+ * size, margins and padding are left as they were.  A percentage padding counts as nothing in both widths, so what the box
+ * takes for it comes out of them (the limit of a border box, which box_sizing names, is without it already).
  */
 static int
-grid_ratio_content_width(
+grid_ratio_content_floor(
 	struct layout_tree *tree,
 	struct layout_box *item,
 	struct css_style *own,
-	layout_unit *width)
+	int box_sizing,
+	layout_unit *limit)
 {
 	struct css_length given;
+	layout_unit width;
+	layout_unit taken;
 	layout_unit margin[4];
 	layout_unit padding[4];
 	layout_unit kept_width;
@@ -4794,7 +4863,7 @@ grid_ratio_content_width(
 	own->aspect_ratio = 0.0f;
 
 	/* Measures the content, and puts everything back whatever it reports. */
-	error = layout_min_content(tree, item, width);
+	error = layout_min_content(tree, item, &width);
 	own->width = given;
 	own->aspect_ratio = ratio;
 	item->width = kept_width;
@@ -4810,18 +4879,23 @@ grid_ratio_content_width(
 	 * The percentage padding along the width comes out of the content's share.  The pixels a calc() adds to it, which the
 	 * measurement counted, stay.
 	 */
+	taken = 0;
 	for (side = 0; side < 4; side++) {
 		if ((side != CSS_LEFT && side != CSS_RIGHT) || own->padding[side].unit != CSS_UNIT_PERCENT)
 			continue;
 		bare = layout_length_percent(0, &own->padding[side]);
 		if (bare < 0)
 			bare = 0;
-		*width -= padding[side] - bare;
+		taken += padding[side] - bare;
 	}
-	if (*width < 0)
-		*width = 0;
+	if (box_sizing != CSS_BOX_SIZING_BORDER || own->aspect_auto)
+		*limit -= taken;
+	if (*limit < width - taken)
+		*limit = width - taken;
+	if (*limit < 0)
+		*limit = 0;
 
-	/* Succeeded: the content's width. */
+	/* Succeeded: the limit is no narrower than the content. */
 	return 0;
 }
 
@@ -4873,7 +4947,6 @@ grid_lay_item(
 	layout_unit transferred_max;
 	layout_unit transferred_min;
 	layout_unit ratio_height;
-	layout_unit least;
 	int floored;
 	struct css_length saved_height;
 	int left_auto;
@@ -5005,7 +5078,7 @@ grid_lay_item(
 		if (transferred_max >= 0 && content > transferred_max)
 			floored = grid_ratio_width_floored(item);
 		if (floored) {
-			error = grid_ratio_content_width(tree, item, own, &least);
+			error = grid_ratio_content_floor(tree, item, own, saved.box_sizing, &transferred_max);
 			if (error != 0) {
 				own->box_sizing = saved.box_sizing;
 				own->width = saved.width;
@@ -5014,8 +5087,6 @@ grid_lay_item(
 				memcpy(own->margin, saved.margin, sizeof(saved.margin));
 				return error;
 			}
-			if (transferred_max < least)
-				transferred_max = least;
 		}
 		if (transferred_max >= 0 && content > transferred_max)
 			content = transferred_max;
@@ -5554,7 +5625,6 @@ grid_relay_item(
 	layout_unit side;
 	layout_unit sizing;
 	layout_unit bound;
-	layout_unit least;
 	layout_unit ratio_floor;
 	int floored;
 	int auto_floor;
@@ -5790,7 +5860,7 @@ grid_relay_item(
 			if (ratio_width > bound)
 				floored = grid_ratio_width_floored(item);
 			if (floored) {
-				error = grid_ratio_content_width(tree, item, own, &least);
+				error = grid_ratio_content_floor(tree, item, own, saved.box_sizing, &bound);
 				if (error != 0) {
 					own->box_sizing = saved.box_sizing;
 					own->width = saved.width;
@@ -5802,8 +5872,6 @@ grid_relay_item(
 					memcpy(own->margin, saved.margin, sizeof(saved.margin));
 					return error;
 				}
-				if (bound < least)
-					bound = least;
 			}
 			if (ratio_width > bound)
 				ratio_width = bound;

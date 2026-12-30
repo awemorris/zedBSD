@@ -165,6 +165,14 @@ enum values_shorthand {
 };
 
 /*
+ * The room of the cells of a grid-template-areas value while it is read: how
+ * many cells the arena's run holds (0 before the first).
+ */
+struct values_area_room {
+	size_t room;
+};
+
+/*
  * One property name and its number (a longhand or a shorthand).
  */
 struct values_name {
@@ -352,6 +360,10 @@ static const struct values_name values_names[] = {
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
 	{ "object-fit", CSS_PROP_OBJECT_FIT },
 	{ "overflow-anchor", CSS_PROP_OVERFLOW_ANCHOR },
+	{ "backface-visibility", CSS_PROP_BACKFACE_VISIBILITY },
+	{ "-webkit-backface-visibility", CSS_PROP_BACKFACE_VISIBILITY },
+	{ "transform-style", CSS_PROP_TRANSFORM_STYLE },
+	{ "-webkit-transform-style", CSS_PROP_TRANSFORM_STYLE },
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
@@ -780,6 +792,8 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform-origin", "transform-origin" },
 	{ "-webkit-perspective", "perspective" },
 	{ "-webkit-perspective-origin", "perspective-origin" },
+	{ "-webkit-backface-visibility", "backface-visibility" },
+	{ "-webkit-transform-style", "transform-style" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -1554,6 +1568,20 @@ static const struct values_keyword values_overflow_anchor[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of backface-visibility. */
+static const struct values_keyword values_backface_visibility[] = {
+	{ "visible", 0 },
+	{ "hidden", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of transform-style. */
+static const struct values_keyword values_transform_style[] = {
+	{ "flat", 0 },
+	{ "preserve-3d", 1 },
+	{ NULL, 0 }
+};
+
 /* The keywords of white-space. */
 static const struct values_keyword values_white_space[] = {
 	{ "normal", CSS_WHITE_SPACE_NORMAL },
@@ -2279,13 +2307,17 @@ static int values_tracks(struct css_parse *parse, const struct css_token *tokens
 static int values_auto_tracks(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_grid_auto_flow(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_track_list(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_track_list *list, int depth);
-static void values_line_name(struct css_track_list *list, size_t line, struct vm_string *name);
+static int values_tracks_room(struct css_parse *parse, struct css_track_list *list, size_t count);
+static int values_line_name_count(const struct css_track_list *list, size_t line);
+static int values_line_name(struct css_parse *parse, struct css_track_list *list, size_t line, struct vm_string *name);
 static int values_areas(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
-static int values_area_row(struct css_parse *parse, const struct css_token *token, struct css_grid_areas *areas, int *columns);
+static int values_area_row(struct css_parse *parse, const struct css_token *token, struct css_grid_areas *areas, struct values_area_room *room);
+static int values_area_cell(struct css_parse *parse, struct css_grid_areas *areas, struct values_area_room *room, size_t at, struct vm_string *name);
 static int values_area_name_unit(uint16_t unit);
 static int values_areas_check(const struct css_grid_areas *areas);
-static int values_area_seen(const struct css_grid_areas *areas, struct vm_string *name, int row, int column);
-static void values_copy_line_names(struct css_track_list *list, size_t from, size_t to, int skip, int end);
+static int values_area_rectangle(const struct css_grid_areas *areas, unsigned char *marked, int row, int column);
+static int values_area_name_order(const void *left, const void *right);
+static int values_copy_line_names(struct css_parse *parse, struct css_track_list *list, size_t from, size_t to, int skip, int end);
 static int values_track_minimum_rule(const struct css_token *token, int kind);
 static int values_track_maximum_rule(const struct css_token *token, int kind);
 static int values_one_track(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_track *track);
@@ -8230,7 +8262,7 @@ static const char *const values_case_counter_styles[] = {
 	"decimal", "decimal-leading-zero", "arabic-indic", "armenian", "upper-armenian", "lower-armenian",
 	"bengali", "cambodian", "khmer", "cjk-decimal", "devanagari", "georgian", "gujarati", "gurmukhi", "hebrew",
 	"kannada", "lao", "malayalam", "mongolian", "myanmar", "oriya", "persian", "lower-roman", "upper-roman",
-	"tamil", "telugu", "thai", "tibetan", "lower-alpha", "lower-latin", "upper-alpha", "upper-latin",
+	"tamil", "telugu", "thai", "tibetan", "urdu", "lower-alpha", "lower-latin", "upper-alpha", "upper-latin",
 	"lower-greek", "hiragana", "hiragana-iroha", "katakana", "katakana-iroha", "disc", "circle", "square",
 	"disclosure-open", "disclosure-closed", "cjk-earthly-branch", "cjk-heavenly-stem", "cjk-ideographic",
 	"japanese-informal", "japanese-formal", "korean-hangul-formal", "korean-hanja-informal",
@@ -12019,6 +12051,12 @@ values_single(
 		break;
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		table = values_overflow_anchor;
+		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		table = values_backface_visibility;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		table = values_transform_style;
 		break;
 	case CSS_PROP_BORDER_COLLAPSE:
 		table = values_border_collapse;
@@ -20180,6 +20218,25 @@ const struct css_counter_style_name css_counter_style_names[] = {
 	{"hiragana-iroha", CSS_COUNTER_STYLE_HIRAGANA_IROHA},
 	{"katakana", CSS_COUNTER_STYLE_KATAKANA},
 	{"katakana-iroha", CSS_COUNTER_STYLE_KATAKANA_IROHA},
+	{"arabic-indic", CSS_COUNTER_STYLE_DIGITS + 0x0660},
+	{"persian", CSS_COUNTER_STYLE_DIGITS + 0x06f0},
+	{"urdu", CSS_COUNTER_STYLE_DIGITS + 0x06f0},
+	{"devanagari", CSS_COUNTER_STYLE_DIGITS + 0x0966},
+	{"bengali", CSS_COUNTER_STYLE_DIGITS + 0x09e6},
+	{"gurmukhi", CSS_COUNTER_STYLE_DIGITS + 0x0a66},
+	{"gujarati", CSS_COUNTER_STYLE_DIGITS + 0x0ae6},
+	{"oriya", CSS_COUNTER_STYLE_DIGITS + 0x0b66},
+	{"tamil", CSS_COUNTER_STYLE_DIGITS + 0x0be6},
+	{"telugu", CSS_COUNTER_STYLE_DIGITS + 0x0c66},
+	{"kannada", CSS_COUNTER_STYLE_DIGITS + 0x0ce6},
+	{"malayalam", CSS_COUNTER_STYLE_DIGITS + 0x0d66},
+	{"thai", CSS_COUNTER_STYLE_DIGITS + 0x0e50},
+	{"lao", CSS_COUNTER_STYLE_DIGITS + 0x0ed0},
+	{"tibetan", CSS_COUNTER_STYLE_DIGITS + 0x0f20},
+	{"myanmar", CSS_COUNTER_STYLE_DIGITS + 0x1040},
+	{"khmer", CSS_COUNTER_STYLE_DIGITS + 0x17e0},
+	{"cambodian", CSS_COUNTER_STYLE_DIGITS + 0x17e0},
+	{"mongolian", CSS_COUNTER_STYLE_DIGITS + 0x1810},
 	{NULL, 0}
 };
 
@@ -23496,6 +23553,9 @@ values_auto_tracks(
 			return error;
 
 		/* Publishes one completely parsed breadth before consuming the next. */
+		error = values_tracks_room(parse, list, list->count + 1U);
+		if (error != 0)
+			return error;
 		list->tracks[list->count] = track;
 		list->count++;
 		index = end;
@@ -23564,7 +23624,9 @@ values_track_list(
 				error = values_custom_ident(parse, &tokens[index], &name);
 				if (error != 0)
 					return error;
-				values_line_name(list, list->count, name);
+				error = values_line_name(parse, list, list->count, name);
+				if (error != 0)
+					return error;
 				index++;
 			}
 			if (index == count)
@@ -23596,9 +23658,7 @@ values_track_list(
 				if (comma >= end)
 					return EINVAL;
 				first = list->count;
-				prefix = 0;
-				if (first <= CSS_TRACKS)
-					prefix = list->names[first].count;
+				prefix = values_line_name_count(list, first);
 				error = values_track_list(parse, tokens + comma + 1U, end - comma - 2U, list, depth + 1);
 				if (error != 0)
 					return error;
@@ -23608,9 +23668,7 @@ values_track_list(
 
 				/* Which names of the repeat's first and last lines are its own (the ones around it follow later). */
 				list->repeat_name_prefix = prefix;
-				list->repeat_name_end = 0;
-				if (list->count <= CSS_TRACKS)
-					list->repeat_name_end = list->names[list->count].count;
+				list->repeat_name_end = values_line_name_count(list, list->count);
 
 				/* Every repeated track needs a definite size for layout to count the repeats. */
 				for (inner = first; inner < list->count; inner++) {
@@ -23635,12 +23693,12 @@ values_track_list(
 				error = values_calc(parse, CSS_PROP_ORDER, tokens + inner, used, &calculated);
 				if (error != 0 || calculated.kind != CSS_VALUE_NUMBER || calculated.number < 0.5f)
 					return EINVAL;
-				times = calculated.number > 1000.0f ? 1000U : (size_t)floorf(calculated.number + 0.5f);
+				times = calculated.number > (float)CSS_TRACKS ? (size_t)CSS_TRACKS : (size_t)floorf(calculated.number + 0.5f);
 				after_count = inner + used;
 			} else {
 				if (inner >= end || tokens[inner].type != CSS_TOKEN_NUMBER || !tokens[inner].integer || tokens[inner].number < 1)
 					return EINVAL;
-				times = tokens[inner].number > 1000 ? 1000U : (size_t)tokens[inner].number;
+				times = tokens[inner].number > CSS_TRACKS ? (size_t)CSS_TRACKS : (size_t)tokens[inner].number;
 			}
 			comma = after_count + values_split_at(tokens + after_count, end - after_count, CSS_TOKEN_COMMA, 0);
 			if (comma >= end)
@@ -23648,18 +23706,21 @@ values_track_list(
 
 			/* The tracks once, then again until the count (or the room) runs out; their line names with them. */
 			first = list->count;
-			prefix = 0;
-			if (first <= CSS_TRACKS)
-				prefix = list->names[first].count;
+			prefix = values_line_name_count(list, first);
 			error = values_track_list(parse, tokens + comma + 1U, end - comma - 2U, list, depth + 1);
 			if (error != 0)
 				return error;
 			added = list->count - first;
 			if (added == 0)
 				return EINVAL;
-			body_end = 0;
-			if (first + added <= CSS_TRACKS)
-				body_end = list->names[first + added].count;
+			body_end = values_line_name_count(list, first + added);
+
+			/* Room for every repetition at once (the list keeps no more than CSS_TRACKS tracks). */
+			error = values_tracks_room(parse, list, first + added * times);
+			if (error != 0)
+				return error;
+
+			/* Each repetition after the one read. */
 			for (time = 1; time < times && added != 0; time++) {
 				for (inner = 0; inner < added && list->count < CSS_TRACKS; inner++) {
 					list->tracks[list->count] = list->tracks[first + inner];
@@ -23668,10 +23729,15 @@ values_track_list(
 					 * The repeated lines' names: the body's own at its first line, all at the inner
 					 * ones, and at its last only the body's own (not the next repetition's first ones).
 					 */
-					if (inner == 0)
-						values_copy_line_names(list, first, list->count, prefix, CSS_LINE_NAMES);
-					values_copy_line_names(list, first + inner + 1U, list->count + 1U, 0,
+					if (inner == 0) {
+						error = values_copy_line_names(parse, list, first, list->count, prefix, CSS_LINE_NAMES);
+						if (error != 0)
+							return error;
+					}
+					error = values_copy_line_names(parse, list, first + inner + 1U, list->count + 1U, 0,
 					    inner + 1U == added ? body_end : CSS_LINE_NAMES);
+					if (error != 0)
+						return error;
 					list->count++;
 				}
 			}
@@ -23687,6 +23753,9 @@ values_track_list(
 		if (error != 0)
 			return error;
 		if (list->count < CSS_TRACKS) {
+			error = values_tracks_room(parse, list, list->count + 1U);
+			if (error != 0)
+				return error;
 			list->tracks[list->count] = track;
 			list->count++;
 		}
@@ -23700,18 +23769,94 @@ values_track_list(
 	return 0;
 }
 
-/* Adds a name to one line of a track list (past the room it is dropped). */
-static void
+/*
+ * Makes room in a track list for count tracks and the count + 1 lines around
+ * them, keeping what the list holds; no more than CSS_TRACKS are kept.
+ * Returns 0 or ENOMEM.
+ */
+static int
+values_tracks_room(
+	struct css_parse *parse,
+	struct css_track_list *list,
+	size_t count)
+{
+	struct css_declared_track *tracks;
+	struct css_line_names *names;
+	size_t room;
+
+	/* A list keeps no more than this. */
+	if (count > CSS_TRACKS)
+		count = CSS_TRACKS;
+
+	/* Room that is there already stays; a list with none takes its first, so that a line can be named. */
+	if (list->room > 0 && count <= list->room)
+		return 0;
+
+	/* Twice as much each time, from eight. */
+	room = list->room * 2U;
+	if (room < 8U)
+		room = 8U;
+	while (room < count)
+		room *= 2U;
+	if (room > CSS_TRACKS)
+		room = CSS_TRACKS;
+
+	/* The new tracks and lines, zeroed past what is kept. */
+	tracks = wb_arena_zalloc(parse->arena, room * sizeof(*tracks));
+	if (tracks == NULL)
+		return ENOMEM;
+	names = wb_arena_zalloc(parse->arena, (room + 1U) * sizeof(*names));
+	if (names == NULL)
+		return ENOMEM;
+
+	/* What the list holds moves over: its tracks, and its lines with the one after the last. */
+	if (list->room > 0) {
+		memcpy(tracks, list->tracks, list->count * sizeof(*tracks));
+		memcpy(names, list->names, (list->count + 1U) * sizeof(*names));
+	}
+	list->tracks = tracks;
+	list->names = names;
+	list->room = room;
+
+	/* Succeeded: count tracks fit. */
+	return 0;
+}
+
+/* Gives how many names a line of a track list has (none for a line past its room). */
+static int
+values_line_name_count(
+	const struct css_track_list *list,
+	size_t line)
+{
+	/* A list with no room names no line, and neither does one past it. */
+	if (list->room == 0)
+		return 0;
+	if (line > list->room)
+		return 0;
+
+	/* Succeeded: the line's count. */
+	return list->names[line].count;
+}
+
+/* Adds a name to one line of a track list (past the most tracks a list keeps it is dropped).  Returns 0 or ENOMEM. */
+static int
 values_line_name(
+	struct css_parse *parse,
 	struct css_track_list *list,
 	size_t line,
 	struct vm_string *name)
 {
 	struct css_line_names *names;
+	int error;
 
 	/* Lines past the last track the list keeps are not kept either. */
 	if (line > CSS_TRACKS)
-		return;
+		return 0;
+
+	/* The line's place, which room for as many tracks as its number has. */
+	error = values_tracks_room(parse, list, line);
+	if (error != 0)
+		return error;
 
 	/* The name after the line's others. */
 	names = &list->names[line];
@@ -23720,11 +23865,18 @@ values_line_name(
 		names->count++;
 	}
 	list->named = 1;
+
+	/* Succeeded: the line has the name. */
+	return 0;
 }
 
-/* Appends the names of one line of a track list, from its skip-th to before its end-th, to another (a repeated track's lines). */
-static void
+/*
+ * Appends the names of one line of a track list, from its skip-th to before
+ * its end-th, to another (a repeated track's lines).  Returns 0 or ENOMEM.
+ */
+static int
 values_copy_line_names(
+	struct css_parse *parse,
 	struct css_track_list *list,
 	size_t from,
 	size_t to,
@@ -23733,15 +23885,25 @@ values_copy_line_names(
 {
 	int index;
 	int count;
+	int error;
+
+	/* Lines past the last track the list keeps have no names. */
+	if (from > CSS_TRACKS || to > CSS_TRACKS)
+		return 0;
 
 	/* Each name the source line has, as it is now. */
-	if (from > CSS_TRACKS || to > CSS_TRACKS)
-		return;
-	count = list->names[from].count;
+	count = values_line_name_count(list, from);
 	if (count > end)
 		count = end;
-	for (index = skip; index < count; index++)
-		values_line_name(list, to, list->names[from].names[index]);
+	for (index = skip; index < count; index++) {
+		/* The line may move when the list grows, so it is read again each time. */
+		error = values_line_name(parse, list, to, list->names[from].names[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the names are on the line. */
+	return 0;
 }
 
 /*
@@ -23758,8 +23920,8 @@ values_areas(
 	struct css_value *value)
 {
 	struct css_grid_areas *areas;
+	struct values_area_room room;
 	size_t index;
-	int columns;
 	int is_none;
 	int error;
 
@@ -23778,12 +23940,13 @@ values_areas(
 		return ENOMEM;
 
 	/* Each string is a row. */
+	room.room = 0;
 	for (index = 0; index < count; index++) {
 		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 			continue;
 		if (tokens[index].type != CSS_TOKEN_STRING)
 			return EINVAL;
-		error = values_area_row(parse, &tokens[index], areas, &columns);
+		error = values_area_row(parse, &tokens[index], areas, &room);
 		if (error != 0)
 			return error;
 	}
@@ -23801,30 +23964,33 @@ values_areas(
 }
 
 /*
- * Appends one row of grid-template-areas from its string: its cells,
- * which must be as many as the earlier rows'; columns is set to them.
+ * Appends one row of grid-template-areas from its string: its cells, which
+ * must be as many as the earlier rows'.
  */
 static int
 values_area_row(
 	struct css_parse *parse,
 	const struct css_token *token,
 	struct css_grid_areas *areas,
-	int *columns)
+	struct values_area_room *room)
 {
 	struct vm_string *name;
 	const uint16_t *text;
 	size_t length;
 	size_t at;
 	size_t start;
+	size_t first;
 	uint16_t unit;
 	int cells;
 	int is_name;
+	int error;
 
 	/* Refuses more rows than the areas keep. */
-	if (areas->rows >= CSS_AREA_TRACKS)
+	if (areas->rows >= CSS_TRACKS)
 		return EINVAL;
 
-	/* Walks the string's tokens. */
+	/* Walks the string's tokens; the row's cells follow the earlier rows'. */
+	first = (size_t)areas->rows * (size_t)areas->columns;
 	text = token->text;
 	length = token->length;
 	at = 0;
@@ -23860,10 +24026,14 @@ values_area_row(
 				return ENOMEM;
 		}
 
-		/* The cell, while the row has room. */
-		if (cells >= CSS_AREA_TRACKS)
+		/* The cell, while the row has room: the first row's columns are counted, a later row has no more than them. */
+		if (cells >= CSS_TRACKS)
 			return EINVAL;
-		areas->cells[areas->rows * CSS_AREA_TRACKS + cells] = name;
+		if (areas->rows > 0 && cells >= areas->columns)
+			return EINVAL;
+		error = values_area_cell(parse, areas, room, first + (size_t)cells, name);
+		if (error != 0)
+			return error;
 		cells++;
 	}
 
@@ -23876,7 +24046,39 @@ values_area_row(
 	/* Succeeded: the row is appended. */
 	areas->columns = cells;
 	areas->rows++;
-	*columns = cells;
+	return 0;
+}
+
+/* Puts a cell at a place of the areas' run, growing the run in the parse's arena when it is full.  Returns 0 or ENOMEM. */
+static int
+values_area_cell(
+	struct css_parse *parse,
+	struct css_grid_areas *areas,
+	struct values_area_room *room,
+	size_t at,
+	struct vm_string *name)
+{
+	struct vm_string **cells;
+	size_t wanted;
+
+	/* A run twice as large when this one is full. */
+	if (at >= room->room) {
+		wanted = room->room * 2U;
+		if (wanted < 16U)
+			wanted = 16U;
+		cells = wb_arena_zalloc(parse->arena, wanted * sizeof(*cells));
+		if (cells == NULL)
+			return ENOMEM;
+
+		/* The cells so far move over. */
+		if (room->room > 0)
+			memcpy(cells, areas->cells, room->room * sizeof(*cells));
+		areas->cells = cells;
+		room->room = wanted;
+	}
+
+	/* Succeeded: the cell is in its place. */
+	areas->cells[at] = name;
 	return 0;
 }
 
@@ -23901,82 +24103,140 @@ values_area_name_unit(
 	return 0;
 }
 
-/* Checks that the cells of each name in grid-template-areas make one filled rectangle. */
+/*
+ * Checks that the cells of each name in grid-template-areas make one filled
+ * rectangle: each rectangle is taken once from its top left cell, and a name
+ * with two rectangles is one that was in two places.  Each cell is looked at
+ * a bounded number of times, however many names there are.  Returns 0,
+ * EINVAL or ENOMEM.
+ */
 static int
 values_areas_check(
 	const struct css_grid_areas *areas)
 {
+	unsigned char *marked;
+	struct vm_string **names;
 	struct vm_string *name;
+	size_t cells;
+	size_t at;
+	size_t found;
+	size_t index;
 	int row;
 	int column;
-	int top;
-	int left;
-	int bottom;
-	int right;
-	int cells;
-	int inner_row;
-	int inner_column;
+	int error;
 
-	/* Each name, from the first cell it has (read in order, so that cell is its area's top left). */
-	for (row = 0; row < areas->rows; row++) {
-		for (column = 0; column < areas->columns; column++) {
-			name = areas->cells[row * CSS_AREA_TRACKS + column];
-			if (name == NULL)
-				continue;
+	/* Which cells a rectangle took already, and the name of each rectangle. */
+	cells = (size_t)areas->rows * (size_t)areas->columns;
+	marked = calloc(cells, sizeof(*marked));
+	if (marked == NULL)
+		return ENOMEM;
+	names = malloc(cells * sizeof(*names));
+	if (names == NULL) {
+		free(marked);
+		return ENOMEM;
+	}
 
-			/* A name met before was checked at its first cell. */
-			if (values_area_seen(areas, name, row, column))
-				continue;
+	/* Each cell in order, so that the first one met of a rectangle is its top left. */
+	error = 0;
+	found = 0;
+	for (at = 0; error == 0 && at < cells; at++) {
+		name = areas->cells[at];
+		if (name == NULL || marked[at])
+			continue;
 
-			/* The rectangle the name's cells span, and how many cells it has. */
-			top = row;
-			left = column;
-			bottom = row;
-			right = column;
-			cells = 0;
-			for (inner_row = 0; inner_row < areas->rows; inner_row++) {
-				for (inner_column = 0; inner_column < areas->columns; inner_column++) {
-					if (areas->cells[inner_row * CSS_AREA_TRACKS + inner_column] != name)
-						continue;
-					cells++;
-					if (inner_row > bottom)
-						bottom = inner_row;
-					if (inner_column < left)
-						left = inner_column;
-					if (inner_column > right)
-						right = inner_column;
-				}
-			}
+		/* The rectangle from here, filled with the name. */
+		row = (int)(at / (size_t)areas->columns);
+		column = (int)(at % (size_t)areas->columns);
+		error = values_area_rectangle(areas, marked, row, column);
+		names[found] = name;
+		found++;
+	}
 
-			/* The cells fill the rectangle. */
-			if (cells != (bottom - top + 1) * (right - left + 1))
-				return EINVAL;
+	/* The names in the order of their atoms, so that a name with two rectangles stands next to itself. */
+	if (error == 0 && found > 1U) {
+		qsort(names, found, sizeof(*names), values_area_name_order);
+		for (index = 1; index < found; index++) {
+			if (names[index] == names[index - 1U])
+				error = EINVAL;
 		}
 	}
+	free(names);
+	free(marked);
+
+	/* A name that is no rectangle, or two of them. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded: every name is a rectangle. */
 	return 0;
 }
 
-/* Tells whether a name occurs in grid-template-areas before a cell (in row order). */
+/*
+ * Takes the rectangle of a name from its top left cell: as wide as the name
+ * runs to the right and as tall as it runs down, every cell in it the name's.
+ * Marks them.  Returns 0 or EINVAL.
+ */
 static int
-values_area_seen(
+values_area_rectangle(
 	const struct css_grid_areas *areas,
-	struct vm_string *name,
+	unsigned char *marked,
 	int row,
 	int column)
 {
-	int index;
-	int end;
+	struct vm_string *name;
+	struct vm_string *cell;
+	int width;
+	int height;
+	int down;
+	int across;
 
-	/* The cells before this one. */
-	end = row * areas->columns + column;
-	for (index = 0; index < end; index++) {
-		if (areas->cells[(index / areas->columns) * CSS_AREA_TRACKS + index % areas->columns] == name)
-			return 1;
+	/* How far the name runs to the right and down. */
+	name = css_grid_area_at(areas, row, column);
+	width = 1;
+	cell = css_grid_area_at(areas, row, column + width);
+	while (cell == name) {
+		width++;
+		cell = css_grid_area_at(areas, row, column + width);
+	}
+	height = 1;
+	cell = css_grid_area_at(areas, row + height, column);
+	while (cell == name) {
+		height++;
+		cell = css_grid_area_at(areas, row + height, column);
 	}
 
-	/* None of them has the name. */
+	/* Every cell inside has the name. */
+	for (down = row; down < row + height; down++) {
+		for (across = column; across < column + width; across++) {
+			cell = css_grid_area_at(areas, down, across);
+			if (cell != name)
+				return EINVAL;
+			marked[(size_t)down * (size_t)areas->columns + (size_t)across] = 1;
+		}
+	}
+
+	/* Succeeded: the rectangle is filled. */
+	return 0;
+}
+
+/* Orders two names of areas by their atoms' places, for qsort. */
+static int
+values_area_name_order(
+	const void *left,
+	const void *right)
+{
+	uintptr_t first;
+	uintptr_t second;
+
+	/* The two atoms. */
+	first = (uintptr_t)*(struct vm_string *const *)left;
+	second = (uintptr_t)*(struct vm_string *const *)right;
+	if (first < second)
+		return -1;
+	if (first > second)
+		return 1;
+
+	/* The same atom. */
 	return 0;
 }
 
@@ -24690,13 +24950,13 @@ values_grid_template_areas(
 	struct css_value rows;
 	struct css_value columns;
 	struct css_value areas;
+	struct values_area_room room;
 	struct vm_string *name;
 	size_t slash;
 	size_t index;
 	size_t end;
 	size_t column_start;
 	int state;
-	int columns_found;
 	int error;
 
 	/* The rows' track list and the areas, in the arena. */
@@ -24710,6 +24970,7 @@ values_grid_template_areas(
 	/* Each part of the rows before the slash. */
 	slash = values_split_at(tokens, count, CSS_TOKEN_DELIM, '/');
 	state = VALUES_ROW_START;
+	room.room = 0;
 	index = 0;
 	while (index < slash) {
 		/* Whitespace between the parts. */
@@ -24733,7 +24994,9 @@ values_grid_template_areas(
 					error = values_custom_ident(parse, &tokens[index], &name);
 					if (error != 0)
 						return error;
-					values_line_name(list, list->count, name);
+					error = values_line_name(parse, list, list->count, name);
+					if (error != 0)
+						return error;
 				}
 				index++;
 			}
@@ -24747,7 +25010,10 @@ values_grid_template_areas(
 		if (tokens[index].type == CSS_TOKEN_STRING) {
 			if (list->count >= CSS_TRACKS)
 				return EINVAL;
-			error = values_area_row(parse, &tokens[index], cells, &columns_found);
+			error = values_area_row(parse, &tokens[index], cells, &room);
+			if (error != 0)
+				return error;
+			error = values_tracks_room(parse, list, list->count + 1U);
 			if (error != 0)
 				return error;
 			memset(&list->tracks[list->count], 0, sizeof(list->tracks[list->count]));
@@ -27575,6 +27841,9 @@ values_computed_unit(
 	case CSS_DUNIT_LH:
 		*px = number * metrics->line_height;
 		return 1;
+	case CSS_DUNIT_RLH:
+		*px = number * metrics->root_line_height;
+		return 1;
 	case CSS_DUNIT_VW:
 		*px = number * metrics->viewport_width / 100.0;
 		return 1;
@@ -28483,6 +28752,15 @@ values_computed_rule_emit(
 	/* Succeeded: reports the computed list token count. */
 	*out_count = made;
 	return 1;
+}
+
+/* Tells whether a property number (css_property_lookup's) is the font shorthand's. */
+int
+css_property_is_font_shorthand(
+	int property)
+{
+	/* The one shorthand that sets the font size and takes it from the same value. */
+	return property == SHORT_FONT;
 }
 
 /*

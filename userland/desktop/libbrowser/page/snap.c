@@ -223,7 +223,7 @@ page_snap_release(
 	/* It settles there, starting with the fingers' velocity. */
 	snap_remember(page, &port, &element->node, next_x * zoom, next_y * zoom);
 	page_scroll_motion_to(page, element, next_x, next_y, PAGE_MOTION_SETTLE, 0.0);
-	page_scroll_motion_velocity(page, vx / zoom, vy / zoom);
+	page_scroll_motion_velocity(page, element, vx / zoom, vy / zoom);
 
 	/* Succeeded: it moves. */
 	return 1;
@@ -732,6 +732,7 @@ page_snap_settle(
 	double zoom)
 {
 	struct page_snap_record *record;
+	const struct page_scroll_motion *motion;
 	struct layout_snap_scroller port;
 	struct layout_snap_answer answer;
 	const struct layout_box *box;
@@ -753,7 +754,8 @@ page_snap_settle(
 		if (box->node == NULL || box->node->type != DOM_ELEMENT || box->node->document != document)
 			continue;
 		element = (struct dom_element *)box->node;
-		if (page->snap.scroller == box->node || page->motion.scroller == box->node)
+		motion = page_scroll_motion_find(page, box->node);
+		if (page->snap.scroller == box->node || motion != NULL)
 			continue;
 		if (page->scroll_latch == box->node && page->scroll_gesture != 0U)
 			continue;

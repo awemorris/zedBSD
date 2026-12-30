@@ -55,6 +55,9 @@
 /* How many redraws in a row may find the drawing out of date before the terminal gives up. */
 #define RUN_STALE_LIMIT	8U
 
+/* How often the program of the question before closing is looked at again (ms). */
+#define RUN_CLOSE_CHECK_MS	500
+
 /* The most text the clipboard holds: every cell as four UTF-8 bytes, and a line break per row. */
 #define RUN_CLIPBOARD_MAX	(TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS * 4U + TERMINAL_MAX_ROWS)
 
@@ -117,6 +120,10 @@ struct run_state {
 
 	/* Nonzero while the last frame could not be shown because every window buffer was busy. */
 	int present_busy;
+
+	/* Whether the last round showed the question before closing, and when its program is looked at again (ms). */
+	int close_shown;
+	uint64_t close_check;
 
 	/* What failed last, the display's result of it, and why the run ended normally. */
 	const char *operation;
@@ -475,6 +482,9 @@ static void run_view_copy(void);
 static void run_view_paste(void);
 static int run_confirm_tab_close(const struct terminal_run_options *options, struct run_state *run, unsigned index);
 static int run_confirm_window_close(const struct terminal_run_options *options, struct run_state *run);
+static int run_tab_busy(unsigned index);
+static void run_close_ask(struct run_state *run, unsigned index, int whole);
+static void run_close_follow(struct run_state *run, const unsigned *ready);
 
 /*
  * Runs the terminal: opens the font, the window, the display and the first
@@ -745,6 +755,7 @@ run_loop(
 	int wait;
 	int asked;
 	int moving;
+	int found;
 	int error;
 
 	/* One round per event: wait, read the shell, send the keys, redraw what changed. */
@@ -804,6 +815,10 @@ run_loop(
 		if ((run_window.picture_active || run_window.view_active) && run_screen->changed && run->present_busy && timeout > 16)
 			timeout = 16;
 
+		/* The question before closing goes away once its program ends, looked at every so often. */
+		if (run_window.close_open && timeout > RUN_CLOSE_CHECK_MS)
+			timeout = RUN_CLOSE_CHECK_MS;
+
 		/* A connection that still has something now (whatever events come) is not waited for. */
 		for (index = 0; index < run_tab_count; index++) {
 			connections[index] = run_tabs[index].connection;
@@ -845,6 +860,24 @@ run_loop(
 			if (run_confirm_window_close(options, run)) {
 				run->reason = "closed";
 				return 0;
+			}
+		}
+
+		/* The question before closing answered by Enter: the window, or the tab. */
+		if (run_window.close_answer) {
+			run_window.close_answer = 0;
+			run_window.close_open = 0;
+			if (run_window.close_whole) {
+				run->reason = "closed";
+				return 0;
+			}
+			found = run_tab_find(run_window.close_tab);
+			if (found >= 0) {
+				status = run_tab_close(options, run, (unsigned)found);
+				if (status != 0) {
+					run->reason = "tabs-closed";
+					return 0;
+				}
 			}
 		}
 
@@ -932,6 +965,9 @@ run_loop(
 
 		/* The search bar's text and steps find their matches. */
 		run_search(options);
+
+		/* The question before closing: gone with its program, and drawn when it comes or goes. */
+		run_close_follow(run, ready);
 
 		/* The wheel and Shift+Page Up or Down scroll the view, and a selection past the edge scrolls it. */
 		run_scroll();
@@ -1364,7 +1400,7 @@ run_text_surrounding(
 	/* Nothing to take back on a picture's or view's tab, or while the search bar takes the text. */
 	text = NULL;
 	length = 0U;
-	if (!run_window.picture_active && !run_window.view_active && !run_window.search_open && run_window.last_commit[0] != '\0') {
+	if (!run_window.picture_active && !run_window.view_active && !run_window.search_open && !run_window.close_open && run_window.last_commit[0] != '\0') {
 		text = run_window.last_commit;
 		length = strlen(text);
 	}
@@ -2001,6 +2037,9 @@ static void
 run_find(
 	int step)
 {
+	/* The question before closing gives way to the search. */
+	run_window.close_open = 0;
+
 	/* The bar opens, showing the text looked for last; the main loop finds it again. */
 	if (step == 0 || run_window.search_length == 0U) {
 		run_window.search_open = 1;
@@ -2400,6 +2439,10 @@ run_tab_switch(
 
 	/* The last commit was typed in the tab before, so no deletion takes it back in this one. */
 	run_window.last_commit[0] = '\0';
+
+	/* Moving to another tab takes the question before closing away (the tab closes only if asked again). */
+	if (run_window.close_open && run_window.close_tab != run_tabs[index].id)
+		run_window.close_open = 0;
 
 	/* The keys not yet sent belonged to the tab before; its grid is drawn, without the other tab's search. */
 	run_window.input_length = 0;
@@ -4614,8 +4657,10 @@ run_view_paste(void)
 
 /*
  * Asks a tab's view and the program whether a user-initiated close of the
- * tab may proceed; switches to the tab and returns 0 when it keeps the tab
- * open, or returns 1 to allow closing.
+ * tab may proceed, and, for a shell with a program running, the user: the
+ * question's bar is then shown, and asking again while it is shown is the
+ * answer.  Switches to the tab and returns 0 when it keeps the tab open, or
+ * returns 1 to allow closing.
  */
 static int
 run_confirm_tab_close(
@@ -4625,11 +4670,18 @@ run_confirm_tab_close(
 {
 	struct run_tab *tab;
 	int allow;
+	int busy;
 
 	/* Only a tab that is there. */
 	if (index >= run_tab_count)
 		return 1;
 	tab = &run_tabs[index];
+
+	/* Asked again while the question is shown for this tab. */
+	if (run_window.close_open && !run_window.close_whole && run_window.close_tab == tab->id) {
+		run_window.close_open = 0;
+		return 1;
+	}
 
 	/* A view tab's own confirmation. */
 	if (tab->view != NULL && tab->view->confirm_close != NULL) {
@@ -4647,13 +4699,22 @@ run_confirm_tab_close(
 			return 0;
 	}
 
+	/* A program running in the shell: asked first. */
+	busy = run_tab_busy(index);
+	if (busy) {
+		run_close_ask(run, index, 0);
+		return 0;
+	}
+
 	/* Allowed. */
 	return 1;
 }
 
 /*
  * Asks every open view tab and the program whether closing the window may
- * proceed; switches to the blocking tab and returns 0 when one keeps the
+ * proceed, and the user when a program runs in a shell (the question's bar
+ * on that tab, the active one first; asking again while it is shown is the
+ * answer).  Switches to the blocking tab and returns 0 when one keeps the
  * window open, or returns 1 to allow closing.
  */
 static int
@@ -4663,6 +4724,13 @@ run_confirm_window_close(
 {
 	unsigned index;
 	int allow;
+	int busy;
+
+	/* Asked again while the question is shown for the window. */
+	if (run_window.close_open && run_window.close_whole) {
+		run_window.close_open = 0;
+		return 1;
+	}
 
 	/* Each open view tab. */
 	for (index = 0U; index < run_tab_count; index++) {
@@ -4682,6 +4750,111 @@ run_confirm_window_close(
 			return 0;
 	}
 
+	/* A program running in a shell: asked first, on the active tab when it is one. */
+	busy = run_tab_busy(run_active);
+	if (busy) {
+		run_close_ask(run, run_active, 1);
+		return 0;
+	}
+	for (index = 0U; index < run_tab_count; index++) {
+		busy = run_tab_busy(index);
+		if (busy) {
+			run_close_ask(run, index, 1);
+			return 0;
+		}
+	}
+
 	/* Allowed. */
 	return 1;
+}
+
+/* Whether a shell's tab has a program running (one whose connection cannot tell has none). */
+static int
+run_tab_busy(
+	unsigned index)
+{
+	const struct run_tab *tab;
+	unsigned mode;
+	int error;
+
+	/* Only a grid's tab: the settings', a picture's and a view's ask their own way, or not at all. */
+	if (index >= run_tab_count)
+		return 0;
+	tab = &run_tabs[index];
+	if (tab->settings || tab->picture != NULL || tab->view != NULL)
+		return 0;
+	if (tab->connection == NULL || tab->connection->ops->mode == NULL)
+		return 0;
+
+	/* The connection's modes. */
+	mode = 0U;
+	error = tab->connection->ops->mode(tab->connection, &mode);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: busy or not. */
+	return (mode & TERMINAL_MODE_BUSY) != 0U;
+}
+
+/* Shows the question before closing on a tab (in place of the search bar), for the tab or the whole window. */
+static void
+run_close_ask(
+	struct run_state *run,
+	unsigned index,
+	int whole)
+{
+	/* The tab the question is about is shown. */
+	run_tab_switch(run, index);
+	run_window.search_open = 0;
+	run_window.search_found = 0;
+
+	/* The question, looked at again in a while. */
+	run_window.close_open = 1;
+	run_window.close_answer = 0;
+	run_window.close_whole = whole;
+	run_window.close_tab = run_tabs[index].id;
+	run->close_check = terminal_clock() + RUN_CLOSE_CHECK_MS;
+	run_screen->changed = 1;
+	printf("ZTERM CLOSE ask id=%u whole=%d\n", run_tabs[index].id, whole);
+	fflush(stdout);
+}
+
+/*
+ * Takes the question before closing away once its tab's program ended (when
+ * the tab told something, and every half second), and draws the grid again
+ * when the question came or went.
+ */
+static void
+run_close_follow(
+	struct run_state *run,
+	const unsigned *ready)
+{
+	uint64_t now;
+	int found;
+	int busy;
+	int due;
+
+	/* The program looked at again when the tab wrote or ended, or its time came. */
+	if (run_window.close_open) {
+		now = terminal_clock();
+		found = run_tab_find(run_window.close_tab);
+		due = now >= run->close_check;
+		if (found >= 0 && (unsigned)found < TERMINAL_TABS && (ready[found] & (TERMINAL_READY_OUTPUT | TERMINAL_READY_EXIT)) != 0U)
+			due = 1;
+		if (due) {
+			run->close_check = now + RUN_CLOSE_CHECK_MS;
+			busy = 0;
+			if (found >= 0)
+				busy = run_tab_busy((unsigned)found);
+			if (!busy)
+				run_window.close_open = 0;
+		}
+	}
+
+	/* The bar came or went: the grid is drawn again. */
+	if (run_window.close_open != run->close_shown) {
+		run->close_shown = run_window.close_open;
+		if (run_screen != NULL)
+			run_screen->changed = 1;
+	}
 }

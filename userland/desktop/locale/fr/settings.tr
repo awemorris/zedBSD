@@ -1068,7 +1068,7 @@ msg	Refresh rate	Fréquence de rafraîchissement
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	Cet écran n'a qu'une seule résolution, non modifiable.
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	La résolution peut être modifiée sur l'écran affichant le bureau.
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	Cet écran n'affiche pas son propre bureau actuellement ; sa résolution ne peut pas être modifiée.
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	La résolution peut être modifiée lorsque cet écran est le seul affiché.
 # userland/desktop/settings/page-display.c:2230
@@ -1174,6 +1174,14 @@ msg	Output volume	Volume de sortie
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Muet
 msg	{1} (default)	{1} (par défaut)
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	Choisir une image…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	Cette image ne peut pas servir de fond d’écran.
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	Impossible d’enregistrer l’image : {1}
+# userland/desktop/settings/look.c
+msg	Pictures	Images
 msg	Opaque windows	Fenêtres opaques
 msg	{1} available	{1} disponibles
 msg	No sound service	Aucun service audio

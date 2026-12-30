@@ -2572,10 +2572,11 @@
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     // Without a form it is a clicked button's: the place an image button was clicked at (user and y), or else its popover is
-    // shown or hidden.
+    // shown or hidden; or it is a popover whose attribute changed (user is false).
     native.setFormSubmitter(function (form, submitter, user, y) {
       if (form !== null) submitForm(form, submitter, user);
       else if (user === null) activateInvoker(submitter);
+      else if (user === false) popoverChanged(submitter);
       else if (typeof shared.imageClicked === 'function') shared.imageClicked(submitter, user, y);
     });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {

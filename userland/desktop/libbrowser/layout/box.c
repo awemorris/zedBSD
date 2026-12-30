@@ -1373,6 +1373,47 @@ layout_is_positioned(
 	return 0;
 }
 
+/*
+ * Tells whether a box and what is in it are neither painted nor hit: hidden
+ * with its anchor, or turned away with its backface hidden.  A side is
+ * turned away by its own transform and by those of the boxes above it that
+ * keep the depth of their children (preserve-3d), up to the first one that
+ * does not.
+ * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
+ */
+int
+layout_box_unseen(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	int facing;
+
+	/* position-visibility hides it. */
+	if (box->anchor_hidden)
+		return 1;
+
+	/* Most boxes show whatever side faces the viewer. */
+	if (!box->style->backface_hidden)
+		return 0;
+
+	/* Only a box that takes a transform has a side. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+
+	/* Its own turn, and the turns of the elements above that keep its depth (an anonymous box has no style of its own to say). */
+	facing = css_transform_facing(box->style);
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (!up->node_element)
+			continue;
+		if (!css_style_preserves_3d(up->style))
+			break;
+		facing *= css_transform_facing(up->style);
+	}
+
+	/* A side turned away shows nothing. */
+	return facing < 0;
+}
+
 /* Tells whether a box is the containing block of the boxes out of the flow inside it: a positioned box (an inline one too) or one with a transform. */
 int
 layout_contains_absolute(
@@ -1607,12 +1648,33 @@ layout_paint_map(
 	return 1;
 }
 
-/* Tells whether a map only scales along the axes, by factors that are not negative. */
+/*
+ * Tells whether a box's map is painted by scaling its items one by one: it
+ * scales along the axes, by factors that are not negative.  The glyphs of a
+ * text have one size for both axes, so a box with something inside takes that
+ * way only with about the same factor on both; the others are painted as a
+ * turned box is, as a picture that is mapped.
+ */
 int
 layout_paint_map_plain(
+	const struct layout_box *box,
 	const struct layout_paint_map *map)
 {
-	return fabsf(map->b) < 1e-5f && fabsf(map->c) < 1e-5f && map->a >= 0.0f && map->d >= 0.0f;
+	float larger;
+
+	/* A turn, a skew or a mirror. */
+	if (fabsf(map->b) >= 1e-5f || fabsf(map->c) >= 1e-5f)
+		return 0;
+	if (map->a < 0.0f || map->d < 0.0f)
+		return 0;
+
+	/* Two factors, over something that may be text. */
+	larger = fmaxf(map->a, map->d);
+	if (box->first_child != NULL && fabsf(map->a - map->d) > 0.01f * larger)
+		return 0;
+
+	/* Succeeded: a plain scale. */
+	return 1;
 }
 
 /*
@@ -1630,7 +1692,7 @@ layout_paint_scale(
 {
 	struct layout_paint_map map;
 
-	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(&map))
+	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(box, &map))
 		return 0;
 	*scale_x = map.a;
 	*scale_y = map.d;
@@ -2653,12 +2715,22 @@ box_own_rooms(
 	struct css_track *rows;
 	const struct css_track *auto_columns;
 	const struct css_track *auto_rows;
+	int column_room;
+	int row_room;
 
-	/* The templates' tracks, with room for the repeats the layout puts in. */
-	columns = box_copy_tracks(tree, style->columns, style->column_count, CSS_TRACKS);
+	/* Room for the tracks the style has, one at least; layout_box_tracks_room makes more where the layout puts more in. */
+	column_room = style->column_count;
+	if (column_room < 1)
+		column_room = 1;
+	row_room = style->row_count;
+	if (row_room < 1)
+		row_room = 1;
+
+	/* The templates' tracks. */
+	columns = box_copy_tracks(tree, style->columns, style->column_count, column_room);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, style->rows, style->row_count, CSS_TRACKS);
+	rows = box_copy_tracks(tree, style->rows, style->row_count, row_room);
 	if (rows == NULL)
 		return ENOMEM;
 
@@ -2679,12 +2751,88 @@ box_own_rooms(
 	/* The box and its style point at the copies. */
 	box->own_columns = columns;
 	box->own_rows = rows;
+	box->own_column_room = column_room;
+	box->own_row_room = row_room;
 	style->columns = columns;
 	style->rows = rows;
 	style->auto_columns = auto_columns;
 	style->auto_rows = auto_rows;
 
 	/* Succeeded: no tree box's style points at a shared value any more. */
+	return 0;
+}
+
+/*
+ * Makes room for count tracks in a box's own copy of its template's columns
+ * or rows.
+ *
+ * The tracks the style has stay.  A longer run comes from the tree's arena,
+ * and the box and its style point at it, so a pointer taken into the old run
+ * is taken again after this.  The box has copies of its own.  Returns 0 or
+ * ENOMEM.
+ */
+int
+layout_box_tracks_room(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int columns,
+	int count)
+{
+	struct css_style *style;
+	struct css_track *tracks;
+	const struct css_track *old;
+	int held;
+	int room;
+	int used;
+
+	/* No template keeps more tracks than this. */
+	if (count > CSS_TRACKS)
+		count = CSS_TRACKS;
+
+	/* A run that holds them already stays. */
+	held = box->own_row_room;
+	if (columns)
+		held = box->own_column_room;
+	if (count <= held)
+		return 0;
+
+	/* Twice the room, or what is asked, so that a template that grows a little at a time is not copied at each step. */
+	room = held * 2;
+	if (room < count)
+		room = count;
+	if (room > CSS_TRACKS)
+		room = CSS_TRACKS;
+
+	/* The box's style and the tracks it has in the run. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	old = box->own_rows;
+	used = style->row_count;
+	if (columns) {
+		old = box->own_columns;
+		used = style->column_count;
+	}
+	if (used > held)
+		used = held;
+
+	/* The longer run, holding them. */
+	tracks = box_copy_tracks(tree, old, used, room);
+	if (tracks == NULL)
+		return ENOMEM;
+
+	/* The box and its style point at it. */
+	if (columns) {
+		box->own_columns = tracks;
+		box->own_column_room = room;
+		style->columns = tracks;
+	} else {
+		box->own_rows = tracks;
+		box->own_row_room = room;
+		style->rows = tracks;
+	}
+
+	/* Succeeded: the run holds count tracks. */
 	return 0;
 }
 
@@ -2703,16 +2851,26 @@ layout_style_keep_tracks(
 {
 	struct css_track *columns;
 	struct css_track *rows;
+	int column_room;
+	int row_room;
 
 	/* A box with no copies of its own has tracks nobody writes: the copy may share them. */
 	if (box->own_columns == NULL)
 		return 0;
 
-	/* The copy's templates' tracks are copies of the box's, whole. */
-	columns = box_copy_tracks(tree, box->own_columns, CSS_TRACKS, CSS_TRACKS);
+	/* The copy holds the tracks its style has, one at least. */
+	column_room = copy->column_count;
+	if (column_room < 1)
+		column_room = 1;
+	row_room = copy->row_count;
+	if (row_room < 1)
+		row_room = 1;
+
+	/* The copy's templates' tracks are copies of the box's. */
+	columns = box_copy_tracks(tree, box->own_columns, copy->column_count, column_room);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, box->own_rows, CSS_TRACKS, CSS_TRACKS);
+	rows = box_copy_tracks(tree, box->own_rows, copy->row_count, row_room);
 	if (rows == NULL)
 		return ENOMEM;
 	copy->columns = columns;
@@ -2743,11 +2901,11 @@ layout_box_put_tracks(
 	if (style == NULL)
 		return ENOMEM;
 
-	/* The kept tracks go into the box's copies (a kept copy that is the box's own is already there). */
+	/* The kept tracks go into the box's copies, whose room never shrinks (a kept copy that is the box's own is already there). */
 	if (kept->columns != box->own_columns && kept->columns != NULL)
-		memcpy(box->own_columns, kept->columns, (size_t)CSS_TRACKS * sizeof(*box->own_columns));
+		memcpy(box->own_columns, kept->columns, (size_t)kept->column_count * sizeof(*box->own_columns));
 	if (kept->rows != box->own_rows && kept->rows != NULL)
-		memcpy(box->own_rows, kept->rows, (size_t)CSS_TRACKS * sizeof(*box->own_rows));
+		memcpy(box->own_rows, kept->rows, (size_t)kept->row_count * sizeof(*box->own_rows));
 
 	/* The style points at the box's copies. */
 	style->columns = box->own_columns;
@@ -5114,6 +5272,17 @@ box_counter_format(
 	char letter;
 	int error;
 	int remaining;
+
+	/* The decimal digits as those of another script, after the minus sign. */
+	if (counter_style >= CSS_COUNTER_STYLE_DIGITS) {
+		at = text->length;
+		error = box_append_decimal(text, value, 0);
+		for (; error == 0 && at < text->length; at++) {
+			if (text->data[at] >= '0' && text->data[at] <= '9')
+				text->data[at] = (uint16_t)(counter_style - CSS_COUNTER_STYLE_DIGITS + text->data[at] - '0');
+		}
+		return error;
+	}
 
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
@@ -7872,6 +8041,8 @@ box_split_inline(
 	style->transform_set = 0;
 	style->transform_own = 0;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->transform_3d = 0;
+	style->backface_hidden = 0;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
 	style->offset_path = NULL;
@@ -8324,7 +8495,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -8336,12 +8507,12 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span"));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	return error;
 }
 
@@ -8786,7 +8957,7 @@ box_marker_text(
 	counter_style = CSS_COUNTER_STYLE_DECIMAL;
 	if (style->list_style >= CSS_LIST_NUMBERED)
 		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
-	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL;
+	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS;
 	*tight = ideographic;
 
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */

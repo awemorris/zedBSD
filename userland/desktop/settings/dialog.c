@@ -6,16 +6,15 @@
  */
 
 /*
- * The popup of Settings (ws199-p001 section 3.2): a card in the middle of
- * the page with the rest of the window darkened under it, which takes the
- * pointer and the keyboard while it is open.  It has a title, the step
- * ("Step 2 of 5"), a text of a few lines (a newline starts a paragraph),
- * a one-line box of text to read or copy, up to three switches or up to
- * three fields, a line for what went wrong, a small link, and the buttons
- * Back, Cancel and the step's own.  Tab gives the keyboard to a switch
- * and Space turns it.  While the desktop works it is busy: a turning ring and a
- * line instead of the fields, the buttons grey, Cancel alone pressable
- * when the work can be cancelled.
+ * The popup of Settings: a card in the middle of the page with the rest of
+ * the window darkened under it, which takes the pointer and the keyboard
+ * while it is open.  It has a title, the step ("Step 2 of 5"), a text of a
+ * few lines (a newline starts a paragraph), a one-line box of text to read or
+ * copy, up to three switches or up to three fields, a line for what went
+ * wrong, a small link, and the buttons Back, Cancel and the step's own.  Tab
+ * gives the keyboard to a switch and Space turns it.  While the desktop works
+ * it is busy: a turning ring and a line instead of the fields, the buttons
+ * grey, Cancel alone pressable when the work can be cancelled.
  *
  * The popup only shows and takes input; its owner (a wizard, as the
  * Security Keys page's) decides the steps: it sets them with the
@@ -832,7 +831,7 @@ se_dialog_key(
 	/*
 	 * A field of digits keeps digits only, so many at most: a character
 	 * that is not a digit, or one more (without a selection it would
-	 * replace), is taken and dropped before the field sees it (BUG-257).
+	 * replace), is taken and dropped before the field sees it.
 	 */
 	field = &dialog->fields[dialog->focus];
 	digits = dialog->digits[dialog->focus];

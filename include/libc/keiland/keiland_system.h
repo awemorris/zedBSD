@@ -985,9 +985,10 @@ int kl_system_displays_set_rotation(struct kl_system *system, const char *key, u
  * running, the trial, the way back running), the time left to keep it (ms,
  * counted down from when it was told), and why its mode cannot be chosen
  * now (KL_DISPLAY_RESOLUTION_WHY_*: it offers one mode, another display is
- * shown beside it, a game is shown, it is not the display the desktop is
- * on; 0 when it can); it returns 0, ENODEV for a key not in the snapshot,
- * or ENOTSUP from a compositor before them.
+ * shown beside it, a game is shown, it has no desktop of its own now: it
+ * is neither the display the desktop is on nor one of the extended mode's
+ * others, which change on their own; 0 when it can); it returns 0, ENODEV
+ * for a key not in the snapshot, or ENOTSUP from a compositor before them.
  *
  * kl_system_displays_set_resolution shows one of the modes offered at once
  * (refresh_mhz 0: the refresh shown now, else the fastest of that size) as
@@ -1017,7 +1018,7 @@ int kl_system_displays_set_rotation(struct kl_system *system, const char *key, u
 #define KL_DISPLAY_RESOLUTION_WHY_FIXED		0x1U	/* the display offers one mode */
 #define KL_DISPLAY_RESOLUTION_WHY_ALONE		0x2U	/* another display is shown beside it */
 #define KL_DISPLAY_RESOLUTION_WHY_GAME		0x4U	/* a game is shown */
-#define KL_DISPLAY_RESOLUTION_WHY_ANCHOR	0x8U	/* it is not the display the desktop is on */
+#define KL_DISPLAY_RESOLUTION_WHY_ANCHOR	0x8U	/* it has no desktop of its own now */
 struct kl_display_mode {
 	uint32_t width;
 	uint32_t height;

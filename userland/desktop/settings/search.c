@@ -6,17 +6,17 @@
  */
 
 /*
- * The search of Settings (ws089-p008): the titlebar's field finds pages by
- * their names and words, and the settings on the pages by theirs.  In a
- * language other than English the names as they are shown, and the pages'
- * summaries, are searched too.
+ * The search of Settings: the titlebar's field finds pages by their names and
+ * words, and the settings on the pages by theirs.  In a language other than
+ * English the names as they are shown, and the pages' summaries, are searched
+ * too.
  *
- * While the query has a word in it, the page pane shows the results in
- * place of the page; the page stays the history's step and comes back when
- * the search ends.  One result is chosen (the first of a new list, drawn as
- * the list of pages draws the page shown); Up and Down choose another
- * (ws089-p012), Enter opens the chosen one, Esc ends the search, and a
- * result clicked opens its page.  A search is not a step of the history.
+ * While the query has a word in it, the page pane shows the results in place
+ * of the page; the page stays the history's step and comes back when the
+ * search ends.  One result is chosen (the first of a new list, drawn as the
+ * list of pages draws the page shown); Up and Down choose another, Enter
+ * opens the chosen one, Esc ends the search, and a result clicked opens its
+ * page.  A search is not a step of the history.
  */
 
 #include "settings.h"

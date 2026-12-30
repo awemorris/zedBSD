@@ -604,6 +604,22 @@ bind_event_create(
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 
+/* Hides a shown popover whose popover attribute says another kind now, or is gone. */
+int
+bind_popover_changed(
+	struct dom_element *element)
+{
+	int status;
+
+	/* The prelude knows the kind it was shown as. */
+	status = event_button_call(element, VM_VALUE_FALSE, VM_VALUE_UNDEFINED);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the popover is hidden, or stays. */
+	return 0;
+}
+
 /*
  * Finds the button a click at a target activates for its popover: the
  * nearest HTML button or input in the path of the event (the target alone
@@ -712,8 +728,9 @@ event_image_clicked(
 
 /*
  * Calls the prelude's function that submits forms with no form, a clicked
- * button and two values (null: the button's popover; else the place an image
- * button was clicked at).  The caller keeps the button alive.
+ * button and two values (null: the button's popover; false: button is a
+ * popover whose attribute changed; else the place an image button was clicked
+ * at).  The caller keeps the button alive.
  */
 static int
 event_button_call(

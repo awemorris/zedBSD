@@ -306,7 +306,8 @@ keiui_child_resize(
 }
 
 /*
- * Reports the echo and the line editing a process set on its terminal.
+ * Reports the echo and the line editing a process set on its terminal, and
+ * whether another program than the process runs in the foreground there.
  */
 int
 keiui_child_mode(
@@ -314,18 +315,21 @@ keiui_child_mode(
 	unsigned *mode)
 {
 	struct termios attributes;
+	pid_t foreground;
 	int status;
 	int error;
 
-	/* The terminal's attributes, while it is open. */
+	/* The terminal's attributes and foreground group, while it is open. */
 	keiui_lock_take(&process->lock);
 
 	error = EIO;
+	foreground = -1;
 	if (process->child.terminal >= 0) {
 		status = tcgetattr(process->child.terminal, &attributes);
 		error = 0;
 		if (status != 0)
 			error = errno;
+		foreground = tcgetpgrp(process->child.terminal);
 	}
 
 	keiui_lock_give(&process->lock);
@@ -338,6 +342,10 @@ keiui_child_mode(
 		*mode |= KL_PROCESS_TERMINAL_ECHO;
 	if ((attributes.c_lflag & ICANON) != 0U)
 		*mode |= KL_PROCESS_TERMINAL_LINES;
+
+	/* The started program leads its own group: another group in front is something it runs. */
+	if (foreground > 0 && foreground != process->child.pid)
+		*mode |= KL_PROCESS_TERMINAL_BUSY;
 
 	/* Succeeded. */
 	return 0;

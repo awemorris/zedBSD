@@ -10,8 +10,10 @@
  * the view, its menu, and the view's input.  The songs are ~/Music's
  * and the file named on the command line (from Files), which plays at
  * once.  The view's requests are carried out here with the player; a
- * song played to its end goes on to the next.  Ctrl+Q quits.  What
- * happens is logged on standard error as "MUSIC" lines for the tests.
+ * song chosen is queued with the songs shown (order.c), and one played
+ * to its end goes on through the queue, as shuffle and repeat say (both
+ * kept in music.conf).  Ctrl+Q quits.  What happens is logged on
+ * standard error as "MUSIC" lines for the tests.
  *
  *   music [--width=N] [--height=N] [--timeout-s=N] [FILE]
  */
@@ -25,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The fonts, the window's first size, and the longest wait for input. */
 #define MU_FONT			KEILAND_DATADIR "/fonts/keiland.ttf"
@@ -84,6 +87,7 @@ struct mu_window {
 	struct kl_style style;
 	struct mu_view view;
 	struct mu_player player;
+	struct mu_order order;
 	int dirty;
 	int resized;
 	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
@@ -111,7 +115,13 @@ static const struct kl_menu_entry mu_menu[] = {
 	{ 3U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Playback", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 4U, 3U, KL_MENU_ITEM_NORMAL, "Play or Pause", MU_ACTION_PLAY, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 5U, 3U, KL_MENU_ITEM_NORMAL, "Next", MU_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ 6U, 3U, KL_MENU_ITEM_NORMAL, "Previous", MU_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U }
+	{ 6U, 3U, KL_MENU_ITEM_NORMAL, "Previous", MU_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 7U, 3U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 8U, 3U, KL_MENU_ITEM_CHECKBOX, "Shuffle", MU_ACTION_SHUFFLE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 9U, 3U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 10U, 3U, KL_MENU_ITEM_RADIO, "Repeat Off", MU_ACTION_REPEAT_OFF, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 11U, 3U, KL_MENU_ITEM_RADIO, "Repeat All", MU_ACTION_REPEAT_ALL, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 12U, 3U, KL_MENU_ITEM_RADIO, "Repeat One", MU_ACTION_REPEAT_ONE, KL_MENU_ROLE_NONE, 0U, 0U }
 };
 
 int main(int argc, char **argv);
@@ -130,7 +140,13 @@ static void mu_advance(struct mu_window *music, long song);
 static void mu_lost(struct mu_window *music, unsigned state, uint64_t now_us);
 static int mu_reopen(struct mu_window *music, uint64_t now_us);
 static void mu_toggle(struct mu_window *music, uint64_t now_us);
-static void mu_step(struct mu_window *music, int step, uint64_t now_us);
+static void mu_step(struct mu_window *music, int step, int by_user, uint64_t now_us);
+static void mu_queue(struct mu_window *music, long song);
+static char **mu_queue_paths(const struct mu_window *music, const struct mu_song *songs, size_t count);
+static void mu_queue_follow(struct mu_window *music, char **paths, size_t count);
+static void mu_modes_load(struct mu_window *music);
+static void mu_modes_change(struct mu_window *music, int shuffle, unsigned repeat);
+static void mu_modes_show(struct mu_window *music);
 static void mu_follow(struct mu_window *music, uint64_t now_us);
 static void mu_look(struct mu_window *music, uint64_t now_us);
 static void mu_reload(struct mu_window *music, uint64_t now_us);
@@ -160,6 +176,7 @@ main(
 	unsigned width;
 	unsigned height;
 	long song;
+	size_t queued;
 	int file_error;
 	int status;
 	int error;
@@ -189,6 +206,7 @@ main(
 		return 1;
 	}
 	pn_keep_load(&music.view.panes, "music");
+	mu_modes_load(&music);
 
 	/* Nothing waits to play; a file named that cannot be played says why (ws177-p021). */
 	music.pending = -1;
@@ -266,10 +284,16 @@ main(
 	music.view.glass = 0;
 	music.quarter = -1;
 	music.logged = -1;
+	mu_modes_show(&music);
 
-	/* The file named plays at once. */
-	if (song >= 0)
+	/* The file named plays at once, a queue of its own. */
+	if (song >= 0) {
+		queued = (size_t)song;
+		error = mu_order_set(&music.order, &queued, 1U, queued);
+		if (error != 0)
+			mu_log("QUEUE error=%d", error);
 		mu_play_song(&music, song, kl_clock_us());
+	}
 
 	/* The loop until the window closes, flushing any deferred pane width save on exit. */
 	status = mu_loop(&music, timeout);
@@ -277,6 +301,7 @@ main(
 
 	/* Everything goes. */
 	mu_player_release(&music.player);
+	mu_order_release(&music.order);
 	kl_ui_destroy(music.ui);
 	if (music.canvas_made)
 		kl_canvas_release(&music.canvas);
@@ -684,7 +709,7 @@ mu_requests(
 		/* Another request: the step before it first. */
 		if (steps != 0U) {
 			mu_log("STEP step=%d requests=%u", step, steps);
-			mu_step(music, step, now_us);
+			mu_step(music, step, 1, now_us);
 			step = 0;
 			steps = 0U;
 		}
@@ -693,7 +718,23 @@ mu_requests(
 		switch (request.action) {
 		case MU_ACTION_SONG:
 			music->failed = 0U;
+			mu_queue(music, request.song);
 			mu_play_song(music, request.song, now_us);
+			break;
+		case MU_ACTION_SHUFFLE:
+			mu_modes_change(music, !music->order.shuffle, music->order.repeat);
+			break;
+		case MU_ACTION_REPEAT:
+			mu_modes_change(music, music->order.shuffle, (music->order.repeat + 1U) % 3U);
+			break;
+		case MU_ACTION_REPEAT_OFF:
+			mu_modes_change(music, music->order.shuffle, MU_REPEAT_OFF);
+			break;
+		case MU_ACTION_REPEAT_ALL:
+			mu_modes_change(music, music->order.shuffle, MU_REPEAT_ALL);
+			break;
+		case MU_ACTION_REPEAT_ONE:
+			mu_modes_change(music, music->order.shuffle, MU_REPEAT_ONE);
 			break;
 		case MU_ACTION_PLAY:
 			mu_toggle(music, now_us);
@@ -710,7 +751,7 @@ mu_requests(
 	/* The step the round ended with. */
 	if (steps != 0U) {
 		mu_log("STEP step=%d requests=%u", step, steps);
-		mu_step(music, step, now_us);
+		mu_step(music, step, 1, now_us);
 	}
 }
 
@@ -776,7 +817,8 @@ mu_tell(
 
 /*
  * A song whose file went: the folder is looked through again (the song
- * leaves the list), and the song after it plays at the next round.
+ * leaves the list and the queue), and the queue's next song plays at the
+ * next round.
  */
 static void
 mu_gone(
@@ -786,25 +828,38 @@ mu_gone(
 {
 	const struct mu_song *songs;
 	size_t count;
-	char *next;
+	size_t next;
+	char *gone;
+	long listed;
 	long found;
+	int step;
+	int error;
 
-	/* The song after it, by its file (the indexes change). */
-	next = NULL;
+	/* Its file (the indexes change). */
+	gone = NULL;
 	songs = mu_songs(&count);
-	if (song >= 0 && (size_t)song + 1U < count)
-		next = mu_copy(songs[song + 1].path);
+	if (song >= 0 && (size_t)song < count)
+		gone = mu_copy(songs[song].path);
 
 	/* Told, and the collection again. */
 	mu_log("GONE song=%ld", song);
 	mu_reload(music, now_us);
 	mu_view_notice(&music->view, "This song's file is gone.", now_us);
 
+	/* The queue's next: the song gone has left the queue, or is stepped past when it is still listed. */
+	step = 0;
+	listed = -1;
+	if (gone != NULL)
+		listed = mu_library_find(gone);
+	if (listed >= 0)
+		step = 1;
+	free(gone);
+
 	/* The song after it, at the next round. */
 	found = -1;
-	if (next != NULL)
-		found = mu_library_find(next);
-	free(next);
+	error = mu_order_step(&music->order, step, 1, &next);
+	if (error == 0)
+		found = (long)next;
 	mu_advance(music, found);
 }
 
@@ -815,7 +870,9 @@ mu_failed(
 	int failure,
 	uint64_t now_us)
 {
-	long next;
+	size_t next;
+	long found;
+	int error;
 
 	/* Why. */
 	mu_log("FAILED song=%ld reason=%d", music->view.playing, failure);
@@ -826,8 +883,11 @@ mu_failed(
 
 	/* Stopped, and the next one. */
 	music->view.state = MU_STOPPED;
-	next = mu_library_next(music->view.playing, 1);
-	mu_advance(music, next);
+	found = -1;
+	error = mu_order_step(&music->order, 1, 1, &next);
+	if (error == 0)
+		found = (long)next;
+	mu_advance(music, found);
 }
 
 /*
@@ -979,7 +1039,8 @@ mu_toggle(
 }
 
 /*
- * Goes to the next song or the one before; Previous goes to the start of
+ * Goes through the queue to the next song or the one before (by_user when
+ * the user pressed it, 0 when a song ended); Previous goes to the start of
  * the song instead when it has played a while.  Past the last, the player
  * stops.
  */
@@ -987,10 +1048,12 @@ static void
 mu_step(
 	struct mu_window *music,
 	int step,
+	int by_user,
 	uint64_t now_us)
 {
 	double position;
-	long song;
+	size_t song;
+	int error;
 
 	/* Nothing playing. */
 	if (music->view.playing < 0)
@@ -1007,10 +1070,10 @@ mu_step(
 		}
 	}
 
-	/* The neighbour in the collection's order. */
-	song = mu_library_next(music->view.playing, step);
-	if (song >= 0) {
-		mu_play_song(music, song, now_us);
+	/* The queue's song there. */
+	error = mu_order_step(&music->order, step, by_user, &song);
+	if (error == 0) {
+		mu_play_song(music, (long)song, now_us);
 		return;
 	}
 
@@ -1022,6 +1085,177 @@ mu_step(
 		mu_log("STOP song=%ld", music->view.playing);
 	} else {
 		mu_player_seek(&music->player, 0.0);
+	}
+}
+
+/* Queues a song chosen with the songs shown around it. */
+static void
+mu_queue(
+	struct mu_window *music,
+	long song)
+{
+	size_t *indices;
+	size_t count;
+	int error;
+
+	/* A song of the collection. */
+	if (song < 0)
+		return;
+
+	/* The list shown, as it is now. */
+	count = mu_view_shown(&music->view, &indices);
+	error = mu_order_set(&music->order, indices, count, (size_t)song);
+	if (error != 0)
+		mu_log("QUEUE error=%d", error);
+	mu_log("QUEUE songs=%lu at=%lu", (unsigned long)music->order.count, (unsigned long)music->order.at);
+}
+
+/* The files of the queue's songs, by their indexes, to find them again after a rescan; NULL for none or no memory. */
+static char **
+mu_queue_paths(
+	const struct mu_window *music,
+	const struct mu_song *songs,
+	size_t count)
+{
+	char **paths;
+	size_t place;
+	size_t song;
+
+	/* Nothing queued. */
+	if (music->order.count == 0U || count == 0U)
+		return NULL;
+
+	/* One slot for each song of the collection. */
+	paths = calloc(count, sizeof(*paths));
+	if (paths == NULL)
+		return NULL;
+
+	/* The queued songs' files. */
+	for (place = 0U; place < music->order.count; place++) {
+		song = music->order.base[place];
+		if (song < count && paths[song] == NULL)
+			paths[song] = mu_copy(songs[song].path);
+	}
+
+	/* Succeeded: the files are kept. */
+	return paths;
+}
+
+/* Finds the queue's songs again in the collection read again (paths as mu_queue_paths gave them), and frees paths. */
+static void
+mu_queue_follow(
+	struct mu_window *music,
+	char **paths,
+	size_t count)
+{
+	size_t *map;
+	size_t index;
+	long found;
+
+	/* Without the files or the map the queue cannot be followed, and is empty. */
+	map = NULL;
+	if (paths != NULL)
+		map = malloc(count * sizeof(*map));
+	if (map == NULL)
+		mu_order_release(&music->order);
+
+	/* Each song's new index, or gone. */
+	for (index = 0U; paths != NULL && index < count; index++) {
+		if (map != NULL) {
+			found = -1;
+			if (paths[index] != NULL)
+				found = mu_library_find(paths[index]);
+			map[index] = MU_ORDER_GONE;
+			if (found >= 0)
+				map[index] = (size_t)found;
+		}
+		free(paths[index]);
+	}
+
+	/* The queue follows. */
+	if (map != NULL)
+		mu_order_renumber(&music->order, map, count);
+	free(map);
+	free(paths);
+}
+
+/* Reads shuffle and repeat from music.conf, and seeds the mixing from the time. */
+static void
+mu_modes_load(
+	struct mu_window *music)
+{
+	struct kl_settings *settings;
+	int repeat;
+
+	/* The mixing differs from run to run. */
+	music->order.seed = (uint32_t)kl_clock_us() ^ (uint32_t)time(NULL);
+
+	/* The values kept, off without them. */
+	settings = kl_settings_open(NULL, "music");
+	if (settings == NULL)
+		return;
+	music->order.shuffle = kl_settings_get_int(settings, "music.shuffle", 0) != 0;
+	repeat = kl_settings_get_int(settings, "music.repeat", (int)MU_REPEAT_OFF);
+	if (repeat >= (int)MU_REPEAT_OFF && repeat <= (int)MU_REPEAT_ONE)
+		music->order.repeat = (unsigned)repeat;
+	kl_settings_close(settings);
+}
+
+/* Takes a new shuffle and repeat: the queue follows, they are kept in music.conf and shown. */
+static void
+mu_modes_change(
+	struct mu_window *music,
+	int shuffle,
+	unsigned repeat)
+{
+	struct kl_settings *settings;
+	int error;
+
+	/* The queue's order and its repeating. */
+	if (shuffle != music->order.shuffle)
+		mu_order_shuffle(&music->order, shuffle);
+	music->order.repeat = repeat;
+	mu_log("MODES shuffle=%d repeat=%u", music->order.shuffle, music->order.repeat);
+	mu_modes_show(music);
+
+	/* Kept for the next run. */
+	settings = kl_settings_open(NULL, "music");
+	if (settings == NULL) {
+		mu_log("MODES keep errno=%d", errno);
+		return;
+	}
+	error = kl_settings_set_int(settings, "music.shuffle", music->order.shuffle, NULL);
+	if (error == 0)
+		error = kl_settings_set_int(settings, "music.repeat", (int)music->order.repeat, NULL);
+	if (error != 0)
+		mu_log("MODES keep errno=%d", error);
+	kl_settings_close(settings);
+}
+
+/* Shows shuffle and repeat in the view's buttons and the menu's marks. */
+static void
+mu_modes_show(
+	struct mu_window *music)
+{
+	static const uint32_t actions[3] = { MU_ACTION_REPEAT_OFF, MU_ACTION_REPEAT_ALL, MU_ACTION_REPEAT_ONE };
+	unsigned state;
+	unsigned mode;
+
+	/* The buttons. */
+	music->view.shuffle = music->order.shuffle;
+	music->view.repeat = music->order.repeat;
+	music->dirty = 1;
+
+	/* The menu's check and its one radio. */
+	state = 0U;
+	if (music->order.shuffle)
+		state = KL_ACTION_CHECKED;
+	(void)kl_window_set_action_state(music->window, MU_ACTION_SHUFFLE, state);
+	for (mode = MU_REPEAT_OFF; mode <= MU_REPEAT_ONE; mode++) {
+		state = 0U;
+		if (music->order.repeat == mode)
+			state = KL_ACTION_CHECKED;
+		(void)kl_window_set_action_state(music->window, actions[mode], state);
 	}
 }
 
@@ -1059,7 +1293,7 @@ mu_follow(
 	if (ended) {
 		mu_log("ENDED song=%ld", music->view.playing);
 		music->failed = 0U;
-		mu_step(music, 1, now_us);
+		mu_step(music, 1, 0, now_us);
 		state = mu_player_state(&music->player, &ended);
 	}
 
@@ -1145,6 +1379,8 @@ mu_reload(
 	char *chosen;
 	char *title;
 	char *artist;
+	char **queued;
+	size_t queued_count;
 	int same;
 	int error;
 
@@ -1164,12 +1400,17 @@ mu_reload(
 		artist = mu_copy(albums[music->view.album].artist);
 	}
 
+	/* The queue's songs, by their files. */
+	queued = mu_queue_paths(music, songs, song_count);
+	queued_count = song_count;
+
 	/* The collection again; the pictures go with the albums. */
 	mu_view_forget_pictures(&music->view);
 	error = mu_library_rescan();
 	songs = mu_songs(&song_count);
 	albums = mu_albums(&album_count);
 	mu_log("RESCAN songs=%lu albums=%lu error=%d", (unsigned long)song_count, (unsigned long)album_count, error);
+	mu_queue_follow(music, queued, queued_count);
 
 	/* The songs, found again by their files. */
 	music->view.playing = -1;
