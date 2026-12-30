@@ -2400,6 +2400,7 @@ page_scroll_settle(
 	const struct layout_tree *tree)
 {
 	const struct layout_scroll_clamp *clamp;
+	const struct page_scroll_motion *motion;
 	struct dom_element *element;
 	size_t index;
 
@@ -2415,7 +2416,8 @@ page_scroll_settle(
 		element->scroll_y = clamp->y;
 
 		/* One moving by itself is held on its way: its last step brings the one scrollend. */
-		if (page->motion.scroller == &element->node)
+		motion = page_scroll_motion_find(page, &element->node);
+		if (motion != NULL)
 			(void)bind_note_scroll(&element->node, 3);
 		else
 			(void)bind_note_scroll_kept(&element->node);
