@@ -53,6 +53,7 @@
 static const char json_refused[] = "refused";
 static const char json_rule[] = "rule";
 
+static int json_only_alarms(const struct gc_edit *edit);
 static int json_texts(struct mj_value *values, struct mj_value *body);
 static int json_description(struct mj_value *body, const char *notes);
 static int json_has_markup(const char *text);
@@ -78,6 +79,13 @@ static int json_name_order(const void *a, const void *b);
 static int json_text_add(struct mj_value *array, const char *text);
 static int json_null(struct mj_value *object, const char *key);
 static int json_attach(struct mj_value *object, const char *key, struct mj_value *value);
+static int json_series(const struct gc_edit *edit, const struct ce_when *start, const struct ce_when *end, struct mj_value *body, const char **word);
+static int json_lay(const struct ce_group *group, struct mj_value *rules, const struct ce_when *start, const struct ce_when *end, struct ce_group **kept);
+static int json_core_error(int error, const char **word);
+static int json_recurrence(const struct gc_edit *edit, const struct ce_group *kept, struct mj_value *body, const char **word);
+static int json_current_rules(const struct ce_item *item, struct mj_value *lines);
+static int json_group_days(const struct ce_group *kept, struct mj_value *lines, const char **word);
+static int json_same_start(const struct ce_when *one, const struct ce_when *other);
 
 /*
  * Gives the id a new event is created with: "kl" and the hex digits of the
@@ -248,6 +256,91 @@ gc_create_body(
 }
 
 /*
+ * Makes the body that changes an event or one of its turns.
+ *
+ * A series whose times or rule change, or that is cut at a turn, has all of
+ * its repetition made again from the series as the change leaves it.  *quiet
+ * is 1 when only the reminders change, which nobody else needs to hear of.
+ */
+int
+gc_edit_body(
+	const struct gc_edit *edit,
+	struct mj_value **body,
+	int *quiet,
+	const char **word)
+{
+	const struct ce_item *item;
+	struct mj_value *alarms;
+	struct mj_value *rules;
+	struct mj_value *when;
+	struct mj_value *made;
+	struct ce_when start;
+	struct ce_when end;
+	int turn;
+	int error;
+
+	/* Empties the outputs and refuses missing arguments. */
+	if (body == NULL || quiet == NULL || word == NULL)
+		return EINVAL;
+	*body = NULL;
+	*quiet = 0;
+	*word = NULL;
+	if (edit == NULL || edit->items == NULL || edit->count == 0U)
+		return EINVAL;
+	if (edit->set == NULL || edit->set->type != MJ_OBJECT)
+		return EINVAL;
+	item = edit->items[0];
+	if (item == NULL || item->event == NULL)
+		return EINVAL;
+
+	/* A turn has no rule of its own, and a cut takes no new times. */
+	when = mj_get(edit->set, "when");
+	rules = mj_get(edit->set, "rules");
+	turn = item->kind == CE_ITEM_CHANGE;
+	if (turn != 0 && (rules != NULL || edit->cut != NULL))
+		return EINVAL;
+	if (edit->cut != NULL && when != NULL)
+		return EINVAL;
+
+	/* The texts and the reminders, only those the change carries. */
+	made = mj_new(MJ_OBJECT);
+	if (made == NULL)
+		return ENOMEM;
+	error = json_texts(edit->set, made);
+	alarms = mj_get(edit->set, "alarms");
+	if (error == 0 && alarms != NULL)
+		error = json_put_alarms(alarms, edit->raw, made, word);
+
+	/* The new times as they were asked. */
+	if (error == 0 && when != NULL) {
+		error = json_when_read(when, &start, &end);
+		if (error == 0)
+			error = json_put_when(&start, &end, 1, made, word);
+	}
+
+	/* The repetition of a series whose times or rules move. */
+	if (error == 0 && turn == 0 && (when != NULL || rules != NULL || edit->cut != NULL)) {
+		if (when != NULL)
+			error = json_series(edit, &start, &end, made, word);
+		else
+			error = json_series(edit, NULL, NULL, made, word);
+	}
+
+	/* Drops a half made body. */
+	if (error != 0) {
+		mj_free(made);
+		return error;
+	}
+
+	/* Hands the body to the caller. */
+	*quiet = json_only_alarms(edit);
+	*body = made;
+
+	/* Succeeded: the caller owns the body. */
+	return 0;
+}
+
+/*
  * Makes the body of one's own answer to an invitation: only one's own row of
  * the people, which the service keeps with the others.
  */
@@ -365,6 +458,32 @@ gc_original_text(
 
 	/* Succeeded: the text is written. */
 	return 0;
+}
+
+/* Tells whether a change moves the reminders and nothing else. */
+static int
+json_only_alarms(
+	const struct gc_edit *edit)
+{
+	struct mj_value *field;
+	int reminders;
+	int same;
+
+	/* A cut takes turns away, which the others hear of. */
+	if (edit->cut != NULL)
+		return 0;
+
+	/* Every member is looked at; an empty change tells nothing either way. */
+	reminders = 0;
+	for (field = edit->set->child; field != NULL; field = field->next) {
+		same = strcmp(field->key, "alarms");
+		if (same != 0)
+			return 0;
+		reminders = 1;
+	}
+
+	/* Succeeded: says whether there were reminders. */
+	return reminders;
 }
 
 /* Puts the title, the place and the notes that are there into body. */
@@ -1249,4 +1368,308 @@ json_attach(
 
 	/* Succeeded: the object owns the value. */
 	return 0;
+}
+
+/*
+ * Puts the repetition the series has after the change into body.
+ *
+ * The change is run on the series with the same arithmetic that shows it, so
+ * that the removed and added turns move as the user saw them move.  start and
+ * end are the new times, or NULL when the change carries none.
+ */
+static int
+json_series(
+	const struct gc_edit *edit,
+	const struct ce_when *start,
+	const struct ce_when *end,
+	struct mj_value *body,
+	const char **word)
+{
+	const struct ce_item *item;
+	struct ce_group *group;
+	struct ce_group *kept;
+	struct mj_value *rules;
+	int was_series;
+	int series;
+	int same;
+	int error;
+
+	/* A rule the service told only in part cannot be made again. */
+	item = edit->items[0];
+	if (item->partly != 0) {
+		*word = json_rule;
+		return ENOTSUP;
+	}
+
+	/* The series as the service has it, with its removed turns. */
+	group = NULL;
+	error = ce_items_group(edit->items, edit->count, &group);
+	if (error != 0)
+		return json_core_error(error, word);
+	was_series = item->kind == CE_ITEM_SERIES;
+
+	/* A series whose turns could not be walked cannot be changed. */
+	if (was_series != 0 && group->partly != 0U) {
+		ce_group_free(group);
+		*word = json_rule;
+		return ENOTSUP;
+	}
+
+	/* The cut or the new values are laid on it. */
+	kept = NULL;
+	if (edit->cut != NULL) {
+		error = ce_group_remove(group, CE_REACH_LATER, edit->cut, &kept);
+	} else {
+		rules = mj_get(edit->set, "rules");
+		error = json_lay(group, rules, start, end, &kept);
+	}
+	ce_group_free(group);
+	if (error != 0)
+		return json_core_error(error, word);
+
+	/* A cut that leaves nothing is a removal, which this is not. */
+	if (kept == NULL) {
+		*word = json_rule;
+		return ENOTSUP;
+	}
+
+	/* The repetition is taken away, or made again whole. */
+	series = kept->rule_count != 0U || kept->date_count != 0U || kept->spread != 0;
+	error = 0;
+	if (series == 0 && was_series != 0) {
+		error = json_null(body, "recurrence");
+	} else if (series != 0) {
+		error = json_recurrence(edit, kept, body, word);
+	}
+
+	/* The series must start where the user put it. */
+	if (error == 0 && start != NULL) {
+		same = json_same_start(&kept->master->start, start);
+		if (same == 0) {
+			*word = json_rule;
+			error = ENOTSUP;
+		}
+	}
+	ce_group_free(kept);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the repetition is in the body. */
+	return 0;
+}
+
+/*
+ * Lays the new times and rules on the whole series, the way the change was
+ * made and is shown.  *kept is the caller's.
+ */
+static int
+json_lay(
+	const struct ce_group *group,
+	struct mj_value *rules,
+	const struct ce_when *start,
+	const struct ce_when *end,
+	struct ce_group **kept)
+{
+	struct ce_group *made;
+	struct ce_event *event;
+	struct ce_edit edit;
+	const char *rule;
+	size_t count;
+	int error;
+
+	/* The new values go onto a copy of the master. */
+	event = NULL;
+	error = ce_event_copy(group->master, &event);
+	if (error != 0)
+		return error;
+	edit.event = event;
+	edit.fields = 0U;
+	edit.rule = NULL;
+	if (start != NULL) {
+		event->start = *start;
+		event->end = *end;
+		edit.fields |= CE_F_WHEN;
+	}
+
+	/* The arithmetic puts one rule on a series, or takes it away. */
+	rule = "";
+	if (rules != NULL) {
+		error = json_rule_count(rules, &count);
+		if (error == 0 && count > 1U)
+			error = ENOTSUP;
+		if (error == 0 && count == 1U)
+			rule = rules->child->text + JSON_RULE_HEAD_LENGTH;
+		edit.fields |= CE_F_RULE;
+		edit.rule = rule;
+	}
+
+	/* The whole series takes them. */
+	made = NULL;
+	if (error == 0)
+		error = ce_group_change(group, CE_REACH_ALL, NULL, &edit, NULL, kept, &made);
+	ce_event_free(event);
+	if (error != 0)
+		return error;
+	ce_group_free(made);
+
+	/* Succeeded: the caller owns the changed series. */
+	return 0;
+}
+
+/* Turns a series the arithmetic cannot change into the word to refuse with. */
+static int
+json_core_error(
+	int error,
+	const char **word)
+{
+	if (error == ENOTSUP || error == EDOM || error == ENOENT) {
+		*word = json_rule;
+		return ENOTSUP;
+	}
+
+	/* Succeeded: anything else is told as it is. */
+	return error;
+}
+
+/*
+ * Puts "recurrence" of the series as it is after the change: its rules, then
+ * the removed turns, then the added ones.
+ */
+static int
+json_recurrence(
+	const struct gc_edit *edit,
+	const struct ce_group *kept,
+	struct mj_value *body,
+	const char **word)
+{
+	struct mj_value *rules;
+	struct mj_value *lines;
+	size_t count;
+	int error;
+
+	/* The list of the lines. */
+	lines = mj_new(MJ_ARRAY);
+	if (lines == NULL)
+		return ENOMEM;
+
+	/* The change's rules, or those the service has now. */
+	rules = mj_get(edit->set, "rules");
+	if (rules != NULL) {
+		error = json_rule_count(rules, &count);
+		if (error == 0)
+			error = json_rule_lines(rules, lines);
+	} else {
+		error = json_current_rules(edit->items[0], lines);
+	}
+
+	/* The days of the series as it now is. */
+	if (error == 0)
+		error = json_group_days(kept, lines, word);
+	if (error != 0) {
+		mj_free(lines);
+		return error;
+	}
+	error = json_attach(body, "recurrence", lines);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the body has the repetition. */
+	return 0;
+}
+
+/* Adds the rule lines the item holds. */
+static int
+json_current_rules(
+	const struct ce_item *item,
+	struct mj_value *lines)
+{
+	size_t at;
+	int order;
+	int error;
+
+	/* The removed and added days are made anew from the series. */
+	for (at = 0U; at < item->rule_count; at++) {
+		order = strncasecmp(item->rules[at], JSON_RULE_HEAD, JSON_RULE_HEAD_LENGTH);
+		if (order != 0)
+			continue;
+		error = json_text_add(lines, item->rules[at]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the rules are lines. */
+	return 0;
+}
+
+/* Adds the lines of the removed and added days of a series, on its clock. */
+static int
+json_group_days(
+	const struct ce_group *kept,
+	struct mj_value *lines,
+	const char **word)
+{
+	const struct ce_when *start;
+	char (*gone)[CE_NAME_ROOM];
+	char (*dates)[CE_NAME_ROOM];
+	size_t at;
+	int error;
+
+	/* Copies of the names, which the lines sort. */
+	start = &kept->master->start;
+	gone = NULL;
+	dates = NULL;
+	error = 0;
+	if (kept->gone_count != 0U) {
+		gone = calloc(kept->gone_count, sizeof(*gone));
+		if (gone == NULL)
+			return ENOMEM;
+		memcpy(gone, kept->gone, kept->gone_count * sizeof(*gone));
+	}
+	if (kept->date_count != 0U) {
+		dates = calloc(kept->date_count, sizeof(*dates));
+		if (dates == NULL) {
+			free(gone);
+			return ENOMEM;
+		}
+		for (at = 0U; at < kept->date_count && error == 0; at++)
+			error = ce_name_of(&kept->dates[at], start->all_day, dates[at]);
+	}
+
+	/* The removed days come first, then the added ones. */
+	if (error == 0)
+		error = json_day_lines("EXDATE", start, gone, kept->gone_count, lines, word);
+	if (error == 0)
+		error = json_day_lines("RDATE", start, dates, kept->date_count, lines, word);
+	free(gone);
+	free(dates);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the days are lines. */
+	return 0;
+}
+
+/* Tells whether two starts are the same clock of the same zone. */
+static int
+json_same_start(
+	const struct ce_when *one,
+	const struct ce_when *other)
+{
+	int order;
+
+	/* A day is its date. */
+	if ((one->all_day != 0) != (other->all_day != 0))
+		return 0;
+	if (one->clock.year != other->clock.year || one->clock.month != other->clock.month || one->clock.day != other->clock.day)
+		return 0;
+	if (one->all_day != 0)
+		return 1;
+
+	/* A time also has its clock and its zone's name. */
+	if (one->clock.hour != other->clock.hour || one->clock.minute != other->clock.minute || one->clock.second != other->clock.second)
+		return 0;
+	order = strcmp(one->zone_name, other->zone_name);
+
+	/* Succeeded: says whether the zones are named alike. */
+	return order == 0;
 }
