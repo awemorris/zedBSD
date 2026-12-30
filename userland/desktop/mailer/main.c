@@ -33,6 +33,8 @@
  */
 
 #include "mailer.h"
+#include "userland/desktop/mailer/feed.h"
+#include "userland/desktop/libonline/words.h"
 
 #include "userland/desktop/paths.h"
 
@@ -54,6 +56,9 @@
 
 /* The menu's action that opens the online accounts in Settings (the window's own: the view does not know it). */
 #define ML_ACTION_ONLINE_ACCOUNT	100U
+
+/* How long, with no account by hand, the form waits for the resident's accounts to be listed, in us. */
+#define ML_LOOK_US		1000000ULL
 
 /* The most glass panels of a frame. */
 #define ML_PANELS_MAX		4U
@@ -171,6 +176,32 @@ struct ml_window {
 	 */
 	struct kl_file_chooser *chooser;
 	int chooser_answered;
+
+	/*
+	 * The accounts the resident keeps: the feed that reads them (NULL
+	 * when it could not start), their ids in order, the folder it was
+	 * last told is shown, the body of the message last chosen (shown again
+	 * after its account is read again), and what the resident last said
+	 * of its work (nothing until said_known).
+	 */
+	struct ml_feed *feed;
+	char (*listed)[33];
+	size_t listed_count;
+	char told_id[33];
+	char told_stream[17];
+	char body_key[MB_KEY_ROOM];
+	struct mr_body body;
+	struct ol_status said;
+	int said_known;
+
+	/*
+	 * With no account by hand: when the form is shown if the resident's
+	 * accounts are not known by then (while view.looking), and whether the
+	 * form shows only for there being no account (it closes when one of
+	 * the resident's comes and nothing was written in it).
+	 */
+	uint64_t look_until;
+	int form_for_none;
 };
 
 /* The window's menu. */
@@ -246,6 +277,23 @@ static void ml_drop_take(struct ml_window *mailer);
 static const char *ml_attach_type(const char *name);
 static int ml_uri_path(const char *line, size_t length, char *path, size_t size);
 static int ml_hex_digit(char character);
+static void ml_feed_start(struct ml_window *mailer);
+static int ml_feed_ready(void *context);
+static void ml_feed_news(struct ml_window *mailer);
+static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count);
+static void ml_shown_news(struct ml_window *mailer, struct ml_shown *shown);
+static void ml_body_news(struct ml_window *mailer, const char *key, struct mr_body *body);
+static void ml_body_show(struct ml_window *mailer, const char *key);
+static void ml_body_wanted(struct ml_window *mailer, long index);
+static void ml_feed_place(struct ml_window *mailer);
+static void ml_show_hand(struct ml_window *mailer);
+static void ml_look_end(struct ml_window *mailer);
+static void ml_form_if_none(struct ml_window *mailer);
+static int ml_form_untouched(const struct ml_view *view);
+static const struct ol_status_account *ml_online_account(const struct ml_window *mailer);
+static void ml_online_status(const struct ml_window *mailer, char *words, size_t size);
+static void ml_online_progress(const struct ol_status_account *account, char *words, size_t size);
+static void ml_thousands(int64_t number, char *text, size_t size);
 
 /*
  * Runs Mail.
@@ -360,6 +408,9 @@ main(
 	/* The accounts, the desktop's settings and the thread that gets the mail. */
 	ml_servers_start(&mailer);
 
+	/* The accounts the resident keeps, read by a thread of their own. */
+	ml_feed_start(&mailer);
+
 	/* Loads saved pane widths before the first frame is drawn. */
 	pn_keep_load(&mailer.view.panes, "mailer");
 
@@ -370,7 +421,9 @@ main(
 	ml_panes_report(&mailer);
 	ml_panes_save(&mailer, kl_clock_us(), 1);
 
-	/* Everything goes: the thread first (it ends its sessions), the chooser, then the window. */
+	/* Everything goes: the threads first (the feed posts no more, the thread ends its sessions), the chooser, then the window. */
+	ml_feed_close(mailer.feed);
+	mailer.feed = NULL;
 	ml_sync_stop(mailer.sync);
 	if (mailer.chooser != NULL)
 		kl_file_chooser_destroy(mailer.chooser);
@@ -385,6 +438,8 @@ main(
 	ml_view_release(&mailer.view);
 	kl_text_close(&mailer.text);
 	explicit_bzero(&mailer.pending, sizeof(mailer.pending));
+	mr_body_clear(&mailer.body);
+	free(mailer.listed);
 	ml_store_release();
 
 	/* Reports how the loop ended. */
@@ -522,6 +577,12 @@ ml_loop(
 				continue;
 			}
 
+			/* What the feed read of the resident's accounts. */
+			if (event.kind == KL_APP_POST && event.code == ML_POST_FEED) {
+				ml_feed_news(mailer);
+				continue;
+			}
+
 			/* Another window's event is not this one's. */
 			if (event.kind != KL_APP_WINDOW || event.window != mailer->window)
 				continue;
@@ -571,6 +632,10 @@ ml_loop(
 			if (status != 0)
 				return -1;
 		}
+
+		/* The resident's accounts not listed in time: the form, when there is none by hand. */
+		if (mailer->view.looking && now >= mailer->look_until)
+			ml_look_end(mailer);
 
 		/* Another day: the dates' words from today ("Yesterday" for what was today). */
 		redated = ml_store_redate(time(NULL));
@@ -743,6 +808,10 @@ ml_input(
 		break;
 	case KL_WINDOW_RESIZE:
 		mailer->resized = 1;
+		break;
+	case KL_WINDOW_FOCUS:
+		/* While the window is in front, the resident keeps the folder shown fresh. */
+		ml_feed_front(mailer->feed, event->pressed);
 		break;
 	case KL_WINDOW_SCALE:
 		mailer->scale = kl_window_scale(mailer->window);
@@ -991,6 +1060,7 @@ ml_wait(
 	uint64_t now_us)
 {
 	uint64_t retry_left;
+	uint64_t look_left;
 	int pace;
 	int pane_wait;
 	int wait;
@@ -1014,6 +1084,15 @@ ml_wait(
 	wait = ml_view_wait(&mailer->view, now_us);
 	if (wait < 0 || wait > ML_IDLE_MS)
 		wait = ML_IDLE_MS;
+
+	/* Wakes when the look for the resident's accounts ends. */
+	if (mailer->view.looking) {
+		if (now_us >= mailer->look_until)
+			return 0;
+		look_left = (mailer->look_until - now_us + 999U) / 1000U;
+		if (look_left < (uint64_t)wait)
+			wait = (int)look_left;
+	}
 
 	/* Wakes in time for a pending pane redraw or delayed keyboard save. */
 	pane_wait = pn_wait(&mailer->view.panes, now_us);
@@ -1163,6 +1242,470 @@ ml_sync_ready(
 	return 0;
 }
 
+/*
+ * Starts the feed of the accounts the resident keeps; without it Mail shows
+ * only its own.  With none by hand the form waits a little for them.
+ */
+static void
+ml_feed_start(
+	struct ml_window *mailer)
+{
+	char directory[ML_PATH_MAX];
+	size_t count;
+	int error;
+
+	/* The directory of the mail of the resident, and its feed. */
+	error = ol_kind_directory("mail", directory, sizeof(directory));
+	if (error == 0)
+		error = ml_feed_open(directory, ml_feed_ready, mailer->app, &mailer->feed);
+	if (error != 0) {
+		ml_log("FEED failed error=%d", error);
+		mailer->feed = NULL;
+		return;
+	}
+
+	/* No account by hand: nothing is shown until the resident's are known. */
+	(void)ml_accounts(&count);
+	if (count != 0U)
+		return;
+	mailer->view.adding = 0;
+	mailer->view.looking = 1;
+	mailer->look_until = kl_clock_us() + ML_LOOK_US;
+}
+
+/* Tells the window the feed has news; on the feed's thread. */
+static int
+ml_feed_ready(
+	void *context)
+{
+	struct kl_app *app;
+	int error;
+
+	/* The post (refused only for want of memory). */
+	app = context;
+	error = kl_app_post(app, ML_POST_FEED, NULL);
+	if (error != 0) {
+		ml_log("FEED post error=%d", error);
+		return error;
+	}
+
+	/* Succeeded: the window was told. */
+	return 0;
+}
+
+/* Takes the feed's news into the store and the view. */
+static void
+ml_feed_news(
+	struct ml_window *mailer)
+{
+	struct ml_feed_news news;
+	int taken;
+
+	/* Each piece of news. */
+	for (;;) {
+		taken = ml_feed_take(mailer->feed, &news);
+		if (!taken)
+			break;
+		mailer->dirty = 1;
+
+		/* Each kind. */
+		switch (news.kind) {
+		case ML_FEED_LIST:
+			ml_list_news(mailer, news.ids, news.count);
+			break;
+		case ML_FEED_SHOWN:
+			ml_shown_news(mailer, news.shown);
+			break;
+		case ML_FEED_BODY:
+			ml_body_news(mailer, news.key, &news.body);
+			break;
+		case ML_FEED_STATUS:
+			mailer->said = news.status;
+			mailer->said_known = 1;
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+/* Takes which accounts the resident keeps (ids, taken). */
+static void
+ml_list_news(
+	struct ml_window *mailer,
+	char (*ids)[33],
+	size_t count)
+{
+	/* The list kept, and the accounts not in it gone. */
+	free(mailer->listed);
+	mailer->listed = ids;
+	mailer->listed_count = count;
+	ml_online_keep((const char (*)[33])mailer->listed, mailer->listed_count);
+	ml_log("ONLINE accounts=%zu", count);
+
+	/* None: the form, when there is none by hand either. */
+	if (count != 0U)
+		return;
+	mailer->view.looking = 0;
+	ml_form_if_none(mailer);
+}
+
+/* Takes an account of the resident as it is now (shown, taken). */
+static void
+ml_shown_news(
+	struct ml_window *mailer,
+	struct ml_shown *shown)
+{
+	struct ml_message *message;
+	char key[MB_KEY_ROOM];
+	char id[33];
+	size_t index;
+	long found;
+	int differs;
+	int error;
+
+	/* The message chosen, by its key, before its place in the list changes. */
+	key[0] = '\0';
+	if (mailer->view.online[0] != '\0' && mailer->view.selected >= 0) {
+		message = ml_store_at(mailer->view.selected);
+		if (message != NULL && message->key != NULL)
+			(void)snprintf(key, sizeof(key), "%s", message->key);
+	}
+
+	/* In place of the one before, in the list's order when it is in it. */
+	(void)snprintf(id, sizeof(id), "%s", shown->id);
+	error = ml_online_put(shown);
+	if (error != 0)
+		ml_log("ONLINE put error=%d", error);
+	for (index = 0; index < mailer->listed_count; index++) {
+		differs = strcmp(mailer->listed[index], id);
+		if (differs == 0) {
+			ml_online_keep((const char (*)[33])mailer->listed, mailer->listed_count);
+			break;
+		}
+	}
+	ml_online_choose(mailer->view.online, mailer->view.stream);
+
+	/* The same message stays chosen, with its body; one gone leaves none. */
+	if (key[0] != '\0') {
+		found = ml_online_find(key);
+		mailer->view.selected = found;
+		if (found < 0)
+			mailer->view.opened = 0;
+		else
+			ml_body_show(mailer, key);
+	}
+
+	/* The first of the resident's: a form that was there for none goes. */
+	mailer->view.looking = 0;
+	if (mailer->form_for_none) {
+		mailer->form_for_none = 0;
+		differs = ml_form_untouched(&mailer->view);
+		if (differs)
+			mailer->view.adding = 0;
+	}
+}
+
+/* Takes the body of a message; only the one chosen gets it. */
+static void
+ml_body_news(
+	struct ml_window *mailer,
+	const char *key,
+	struct mr_body *body)
+{
+	struct ml_message *message;
+	int differs;
+
+	/* The message chosen. */
+	message = NULL;
+	if (mailer->view.online[0] != '\0' && mailer->view.selected >= 0)
+		message = ml_store_at(mailer->view.selected);
+	differs = 1;
+	if (message != NULL && message->key != NULL)
+		differs = strcmp(message->key, key);
+	if (differs != 0) {
+		mr_body_clear(body);
+		return;
+	}
+
+	/* Kept for the account's next reading, and shown. */
+	mr_body_clear(&mailer->body);
+	mailer->body = *body;
+	memset(body, 0, sizeof(*body));
+	(void)snprintf(mailer->body_key, sizeof(mailer->body_key), "%s", key);
+	ml_body_show(mailer, key);
+}
+
+/*
+ * Gives the message chosen the body kept when it is its; else asks for its
+ * body.
+ */
+static void
+ml_body_show(
+	struct ml_window *mailer,
+	const char *key)
+{
+	int differs;
+	int error;
+
+	/* Another message's body is kept: this one's is asked for. */
+	differs = strcmp(mailer->body_key, key);
+	if (differs != 0) {
+		mr_body_clear(&mailer->body);
+		memset(&mailer->body, 0, sizeof(mailer->body));
+		(void)snprintf(mailer->body_key, sizeof(mailer->body_key), "%s", key);
+		ml_feed_body(mailer->feed, mailer->view.online, key);
+		return;
+	}
+
+	/* Its own, once it came. */
+	if (mailer->body.state == MB_BODY_NOT_ASKED)
+		return;
+	error = ml_online_body(key, &mailer->body);
+	if (error != 0)
+		ml_log("ONLINE body error=%d", error);
+}
+
+/* The view asked for the body of a message (opening it, or Try Again). */
+static void
+ml_body_wanted(
+	struct ml_window *mailer,
+	long index)
+{
+	struct ml_message *message;
+	char key[MB_KEY_ROOM];
+
+	/* A message of the resident. */
+	message = ml_store_at(index);
+	if (mailer->view.online[0] == '\0' || message == NULL || message->key == NULL)
+		return;
+	(void)snprintf(key, sizeof(key), "%s", message->key);
+
+	/* The one kept shows at once; the feed is asked either way (an opened mail is told to the resident). */
+	ml_body_show(mailer, key);
+	ml_feed_body(mailer->feed, mailer->view.online, key);
+}
+
+/* Tells the feed the folder shown, when it changed. */
+static void
+ml_feed_place(
+	struct ml_window *mailer)
+{
+	int account;
+	int stream;
+
+	/* Told before. */
+	account = strcmp(mailer->told_id, mailer->view.online);
+	stream = strcmp(mailer->told_stream, mailer->view.stream);
+	if (account == 0 && stream == 0)
+		return;
+
+	/* The new one ("" and "": a folder by hand). */
+	(void)snprintf(mailer->told_id, sizeof(mailer->told_id), "%s", mailer->view.online);
+	(void)snprintf(mailer->told_stream, sizeof(mailer->told_stream), "%s", mailer->view.stream);
+	ml_feed_show(mailer->feed, mailer->told_id, mailer->told_stream);
+}
+
+/* Shows the accounts by hand again. */
+static void
+ml_show_hand(
+	struct ml_window *mailer)
+{
+	mailer->view.online[0] = '\0';
+	mailer->view.stream[0] = '\0';
+	ml_online_choose("", "");
+}
+
+/* The resident's accounts did not come in time: nothing waits for them any more. */
+static void
+ml_look_end(
+	struct ml_window *mailer)
+{
+	mailer->view.looking = 0;
+	mailer->dirty = 1;
+	ml_form_if_none(mailer);
+}
+
+/* Shows the form of a new account when there is no account at all. */
+static void
+ml_form_if_none(
+	struct ml_window *mailer)
+{
+	size_t hand_count;
+	size_t online_count;
+
+	/* Either kind. */
+	(void)ml_accounts(&hand_count);
+	online_count = ml_online_count();
+	if (hand_count != 0U || online_count != 0U)
+		return;
+
+	/* The form, which closes when one of the resident's comes. */
+	mailer->view.adding = 1;
+	mailer->form_for_none = 1;
+}
+
+/* Whether nothing was written in the form of a new account. */
+static int
+ml_form_untouched(
+	const struct ml_view *view)
+{
+	/* An account edited is not such a form. */
+	if (view->editing >= 0)
+		return 0;
+
+	/* Each field empty. */
+	if (view->setup_name.length != 0U || view->setup_address.length != 0U || view->setup_password.length != 0U)
+		return 0;
+	if (view->setup_imap.length != 0U || view->setup_smtp.length != 0U)
+		return 0;
+
+	return 1;
+}
+
+/* What the resident says of the account shown, or NULL. */
+static const struct ol_status_account *
+ml_online_account(
+	const struct ml_window *mailer)
+{
+	size_t index;
+	int differs;
+
+	/* Each account it names. */
+	for (index = 0; index < mailer->said.count; index++) {
+		differs = strcmp(mailer->said.accounts[index].id, mailer->view.online);
+		if (differs == 0)
+			return &mailer->said.accounts[index];
+	}
+
+	return NULL;
+}
+
+/*
+ * The status line of the account of the resident shown: the resident away,
+ * then the account's trouble, then a first getting of its mail, then the
+ * changes refused, then when it was last brought up to date.
+ */
+static void
+ml_online_status(
+	const struct ml_window *mailer,
+	char *words,
+	size_t size)
+{
+	const struct ol_status_account *account;
+	const struct ml_shown *shown;
+	const struct ol_word *word;
+	struct tm parts;
+	time_t last;
+	size_t count;
+	size_t index;
+	size_t refused;
+	int syncing;
+	int differs;
+
+	words[0] = '\0';
+	if (!mailer->said_known)
+		return;
+	if (!mailer->said.running) {
+		(void)snprintf(words, size, "Mail is not being updated right now.");
+		return;
+	}
+	account = ml_online_account(mailer);
+	if (account == NULL)
+		return;
+
+	/* Its trouble. */
+	if (account->error[0] != '\0') {
+		differs = strcmp(account->error, "offline");
+		if (differs == 0) {
+			(void)snprintf(words, size, "Offline");
+			return;
+		}
+		word = ol_word_find(account->error);
+		(void)snprintf(words, size, "%s", word->reason);
+		return;
+	}
+
+	/* Its mail being got for the first time, or a part of it still to come. */
+	syncing = strcmp(account->phase, "syncing") == 0;
+	if (syncing && (account->last == 0 || (account->total > 0 && account->done < account->total))) {
+		ml_online_progress(account, words, size);
+		return;
+	}
+
+	/* Changes the service refused. */
+	refused = 0;
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		shown = ml_online(index);
+		differs = strcmp(shown->id, mailer->view.online);
+		if (differs == 0)
+			refused = shown->refused;
+	}
+	if (refused == 1U) {
+		(void)snprintf(words, size, "1 change could not be made");
+		return;
+	}
+	if (refused != 0U) {
+		(void)snprintf(words, size, "%zu changes could not be made", refused);
+		return;
+	}
+
+	/* When it was last up to date. */
+	if (account->last <= 0)
+		return;
+	last = (time_t)account->last;
+	(void)localtime_r(&last, &parts);
+	(void)snprintf(words, size, "Updated %02d:%02d", parts.tm_hour, parts.tm_min);
+}
+
+/* "Getting mail: 1,204 of 5,000", or without the numbers when the whole is not known. */
+static void
+ml_online_progress(
+	const struct ol_status_account *account,
+	char *words,
+	size_t size)
+{
+	char done[32];
+	char total[32];
+
+	if (account->total <= 0) {
+		(void)snprintf(words, size, "Getting mail...");
+		return;
+	}
+
+	ml_thousands(account->done, done, sizeof(done));
+	ml_thousands(account->total, total, sizeof(total));
+	(void)snprintf(words, size, "Getting mail: %s of %s", done, total);
+}
+
+/* A number with a comma between each three digits. */
+static void
+ml_thousands(
+	int64_t number,
+	char *text,
+	size_t size)
+{
+	char digits[32];
+	size_t length;
+	size_t used;
+	size_t at;
+
+	if (number < 0)
+		number = 0;
+	(void)snprintf(digits, sizeof(digits), "%lld", (long long)number);
+	length = strlen(digits);
+
+	/* A comma before each group of three from the end. */
+	used = 0;
+	for (at = 0; at < length && used + 2U < size; at++) {
+		if (at != 0U && (length - at) % 3U == 0U)
+			text[used++] = ',';
+		text[used++] = digits[at];
+	}
+	text[used] = '\0';
+}
+
 /* Takes the thread's results into the store and the view. */
 static void
 ml_results(
@@ -1209,6 +1752,7 @@ ml_results(
 				notice = ml_accounts_keep(mailer);
 				if (notice != NULL)
 					ml_view_notice(&mailer->view, notice, kl_clock_us());
+				ml_show_hand(mailer);
 				mailer->view.account = index;
 				mailer->view.folder = ML_INBOX;
 				mailer->view.selected = -1;
@@ -1314,6 +1858,8 @@ ml_requests(
 	struct ml_request request;
 	struct ml_message *message;
 	struct ml_job job;
+	const struct ol_status_account *account;
+	int differs;
 	int taken;
 
 	/* Each request. */
@@ -1341,6 +1887,29 @@ ml_requests(
 			ml_trust(mailer, (int)request.message);
 			continue;
 		}
+
+		/* What the resident's accounts are asked. */
+		if (request.action == ML_ACTION_PLACE) {
+			ml_feed_place(mailer);
+			continue;
+		}
+		if (request.action == ML_ACTION_BODY) {
+			ml_body_wanted(mailer, request.message);
+			continue;
+		}
+		if (request.action == ML_ACTION_ONLINE_STATUS) {
+			account = ml_online_account(mailer);
+			if (account == NULL)
+				continue;
+			differs = strcmp(account->error, "sign_in");
+			if (differs != 0)
+				differs = strcmp(account->error, "denied");
+			if (differs == 0)
+				ml_action(mailer, ML_ACTION_ONLINE_ACCOUNT);
+			continue;
+		}
+		if (request.action == ML_ACTION_GET)
+			ml_feed_sync(mailer->feed);
 
 		/* Without the thread nothing reaches a server. */
 		if (mailer->sync == NULL) {
@@ -1388,6 +1957,9 @@ ml_requests(
 			break;
 		}
 	}
+
+	/* The folder shown, when the view moved to another side or account. */
+	ml_feed_place(mailer);
 }
 
 /* Writes the message of the view and asks the thread to send it from the account shown. */
@@ -1772,6 +2344,7 @@ ml_edited(
 
 	/* The view: the form closed and emptied (the password goes from it), the account's inbox. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
+	ml_show_hand(mailer);
 	mailer->view.account = index;
 	mailer->view.folder = ML_INBOX;
 	mailer->view.selected = -1;
@@ -1852,11 +2425,12 @@ ml_remove_account(
 
 	/* The view: the form closed and emptied, the first account's inbox, or the form of a new one when none is left. */
 	ml_view_action(&mailer->view, ML_ACTION_CANCEL, kl_clock_us());
+	ml_show_hand(mailer);
 	mailer->view.account = 0;
 	mailer->view.folder = ML_INBOX;
 	mailer->view.selected = -1;
 	if (count == 0U)
-		mailer->view.adding = 1;
+		ml_form_if_none(mailer);
 	ml_log("REMOVED account=%d count=%zu", index, count);
 
 	/* Notifies the user whether the removed account's saved password was erased. */
@@ -2265,6 +2839,17 @@ ml_status_show(
 	unsigned bit;
 	size_t count;
 	int same;
+
+	/* An account of the resident says its own work (the form, when open, keeps its words). */
+	if (mailer->view.online[0] != '\0' && !mailer->view.adding) {
+		ml_online_status(mailer, words, sizeof(words));
+		same = strcmp(words, mailer->view.status);
+		if (same == 0)
+			return;
+		(void)snprintf(mailer->view.status, sizeof(mailer->view.status), "%s", words);
+		mailer->dirty = 1;
+		return;
+	}
 
 	/* Takes the lacking accounts as they are now; a change of them is to be told. */
 	ml_password_sets(&unread, &missing);
