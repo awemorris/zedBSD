@@ -395,7 +395,7 @@ xe_vk_capset_fill(
 		vk->capset[172U / 4U] |= XE_VK_CAPSET_NATIVE_VIDEO_H264 |
 					 XE_VK_CAPSET_NATIVE_VIDEO_H265 |
 					 XE_VK_CAPSET_NATIVE_VIDEO_ENCODE_H264;
-		kern_logf("xe: vk: capset declares H.264 and H.265 video decode and H.264 encode\n");
+		kern_logf_debug(KERN_LOG_CLASS_XE, "xe: vk: capset declares H.264 and H.265 video decode and H.264 encode\n");
 	}
 	vk->capset_bytes = 176U;
 }
