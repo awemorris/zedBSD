@@ -110,8 +110,8 @@ wgsl_type_required(
 		return status;
 	}
 
-	/* The type it names was found when it was typed. */
-	if (checker->checked->node_types[node] != 0) {
+	/* The type it names was found when it was typed; a value has a type too, but names none. */
+	if (checker->checked->node_types[node] != 0 && checker->checked->node_stages[node] == WGSL_STAGE_NONE) {
 		*type = checker->checked->node_types[node];
 		return 0;
 	}
@@ -418,10 +418,10 @@ type_array(
 }
 
 /*
- * Reads the element count of an array: a constant integer, or an override,
- * whose value a pipeline gives.  A bare override's name counts by its
- * declaration, so that two arrays of it are one type; one in parentheses
- * counts by its own node, as an expression does.
+ * Reads the element count of an array: a constant i32 or u32 of at least one,
+ * or an override expression, whose value a pipeline gives.  A bare override's
+ * name counts by its declaration, so that two arrays of it are one type; any
+ * other expression, one in parentheses included, counts by its own node.
  */
 static int
 type_array_count(
@@ -432,29 +432,51 @@ type_array_count(
 {
 	const struct wgsl_node *nodes;
 	uint32_t target;
-	uint32_t written;
+	uint32_t type;
+	uint32_t taken;
 	int64_t value;
 	int status;
 
-	/* An override's name is a count only when the pipeline is made. */
+	/* The count is loaded, and one this stage does not type cannot size an array. */
+	status = wgsl_expression_value(checker, node, &type);
+	if (status != 0)
+		return status;
+	if (type == 0) {
+		status = wgsl_check_refuse(checker, node, "this must be a constant or an override expression");
+		return status;
+	}
+
+	/* It is an i32 or a u32 known when the shader is made or when the pipeline is. */
+	if (type != WGSL_TYPE_I32 && type != WGSL_TYPE_U32 && type != WGSL_TYPE_ABSTRACT_INT) {
+		status = wgsl_check_refuse(checker, node, "an array's size must be an i32 or a u32");
+		return status;
+	}
+	status = wgsl_expression_need(checker, node, WGSL_STAGE_OVERRIDE, "this must be a constant or an override expression");
+	if (status != 0)
+		return status;
+
+	/* An abstract integer counts as an i32. */
+	taken = type;
+	if (taken == WGSL_TYPE_ABSTRACT_INT)
+		taken = WGSL_TYPE_I32;
+	status = wgsl_expression_use(checker, node, taken);
+	if (status != 0)
+		return status;
+
+	/* An override's count is known only when the pipeline is made. */
 	nodes = checker->checked->module->nodes;
-	target = 0;
-	if (nodes[node].kind == WGSL_NODE_NAME)
-		target = checker->checked->names.targets[node];
-	if (target != 0 && (target & WGSL_TARGET_PREDECLARED) == 0U && nodes[target].kind == WGSL_NODE_OVERRIDE) {
-		written = checker->checked->node_types[target];
-		if (written != 0 && written != WGSL_TYPE_I32 && written != WGSL_TYPE_U32) {
-			status = wgsl_check_refuse(checker, node, "an array's size must be an i32 or a u32");
-			return status;
-		}
+	if (checker->checked->node_stages[node] == WGSL_STAGE_OVERRIDE) {
 		*kind = WGSL_COUNT_OVERRIDE;
-		*count = target;
-		if (nodes[node].first != nodes[node].token)
-			*count = node;
+		*count = node;
+		target = 0;
+		if (nodes[node].kind == WGSL_NODE_NAME && nodes[node].first == nodes[node].token)
+			target = checker->checked->names.targets[node];
+		if (target != 0 && nodes[target].kind == WGSL_NODE_OVERRIDE)
+			*count = target;
 		return 0;
 	}
 
-	/* Anything else is a constant now. */
+	/* A count known now is at least one. */
 	status = wgsl_constant_required(checker, node, &value);
 	if (status != 0)
 		return status;
