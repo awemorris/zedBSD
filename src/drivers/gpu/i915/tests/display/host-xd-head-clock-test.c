@@ -12,13 +12,21 @@
  * higher level than the one running, asked for once; the step and level a
  * run is to set for the claimed head while every pipe is dark; and the
  * 1080p steps of Tiger Lake and Alder Lake-P, which ask for nothing.
+ * Also the record of the CD clock (display/display.c) after a change the
+ * firmware refused, on the register model (xd-fake-regs.c): it follows the
+ * registers, so a PLL that already changed is not forgotten.
  */
 
 #include "host-test.h"
+#include "xd-fake-regs.h"
 
 #include "../../display/internal.h"
+#include "../../display/clock.h"
 #include "../../display/head.h"
+#include "../../display/xd-clock.h"
+#include "../../display/xd-io.h"
 #include "../../i915.h"
+#include "../../intel/display-regs-xd.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -34,15 +42,39 @@
 #define I915_HC_HBR2_KHZ	270000U
 #define I915_HC_HBR3_KHZ	810000U
 
+/*
+ * The CD clock the model's firmware leaves: a 38.4 MHz reference, the PLL
+ * at ratio 10 (384 MHz), divided by 1 to 192 MHz with no pipe to wait
+ * for; and the decimal field of 192 MHz.
+ */
+#define I915_HC_DSSM		0x40000000U
+#define I915_HC_PLL		0xc000000aU
+#define I915_HC_CTL		0x0038017eU
+
+/*
+ * What the model's firmware answers: whether it is ready for a change,
+ * and whether it refuses the voltage level.
+ */
+struct i915_hc_firmware {
+	int ready;
+	int refuse_voltage;
+};
+
 /* The device and its display, rebuilt by each setup. */
 static struct i915_device i915_hc_device;
 static struct i915_display i915_hc_display;
+
+/* The model's firmware. */
+static struct i915_hc_firmware i915_hc_firmware;
 
 static void i915_hc_setup(uint16_t device, uint8_t revid, uint32_t vco_khz, uint32_t cdclk_khz);
 static void i915_hc_head(int clock_khz, uint32_t rate_khz);
 static void i915_hc_test_relight(void);
 static void i915_hc_test_run_clock(void);
 static void i915_hc_test_adlp(void);
+static void i915_hc_model(int ready, int refuse_voltage);
+static void i915_hc_mailbox(uint32_t offset, uint32_t value, void *context);
+static void i915_hc_test_refused(void);
 
 /* Runs the families in order. */
 int
@@ -54,6 +86,7 @@ main(void)
 	i915_hc_test_relight();
 	i915_hc_test_run_clock();
 	i915_hc_test_adlp();
+	i915_hc_test_refused();
 
 	/* Reports the tally. */
 	failures = i915_host_report("host_xd_head_clock_test");
@@ -210,4 +243,103 @@ i915_hc_test_adlp(void)
 	i915_hc_head(533250, I915_HC_HBR2_KHZ);
 	relight = drv_i915_head_needs_relight(&i915_hc_device);
 	i915_host_check(relight == 1, "H9: Alder Lake-P: 533.25 MHz pixels ask for one new lighting");
+}
+
+/* A Tiger Lake whose register model runs the firmware's CD clock, and a firmware that answers as asked. */
+static void
+i915_hc_model(
+	int ready,
+	int refuse_voltage)
+{
+	struct i915_xd_io_hooks hooks;
+
+	/* A device whose display reads and changes the model's registers. */
+	i915_hc_setup(I915_HC_TGL, I915_HC_TGL_REVID, 0U, 0U);
+	i915_xd_fake_reset();
+	i915_xd_fake_hooks(&hooks);
+	drv_i915_xd_io_init(&i915_hc_display.xd.io, NULL, NULL);
+	drv_i915_xd_io_set_hooks(&i915_hc_display.xd.io, &hooks);
+	i915_hc_display.cdclk.xd = &i915_hc_display.xd;
+
+	/* The firmware's CD clock; the PLL's lock follows its enable. */
+	i915_xd_fake_set(I915_XD_DSSM, I915_HC_DSSM);
+	i915_xd_fake_set(I915_XD_CDCLK_PLL_ENABLE, I915_HC_PLL);
+	i915_xd_fake_set(I915_XD_CDCLK_CTL, I915_HC_CTL);
+	i915_xd_fake_rule_mirror(I915_XD_CDCLK_PLL_ENABLE, I915_XD_CDCLK_PLL_ON, I915_XD_CDCLK_PLL_ENABLE, -1, 0U);
+
+	/* The firmware that answers the mailbox. */
+	i915_hc_firmware.ready = ready;
+	i915_hc_firmware.refuse_voltage = refuse_voltage;
+	i915_xd_fake_rule_call(I915_XD_GTDRIVER_MAILBOX, i915_hc_mailbox, &i915_hc_firmware);
+
+	/* The record starts at what the registers hold. */
+	drv_i915_cdclk_refresh(&i915_hc_display.cdclk);
+}
+
+/* Answers a CD clock request of the mailbox: a prepare with ready or not, a voltage level accepted or refused. */
+static void
+i915_hc_mailbox(
+	uint32_t offset,
+	uint32_t value,
+	void *context)
+{
+	struct i915_hc_firmware *firmware;
+	uint32_t data;
+	uint32_t status;
+
+	UNUSED_PARAMETER(offset);
+
+	/* Only a command handed over is answered. */
+	firmware = context;
+	if ((value & I915_XD_GTDRIVER_MAILBOX_BUSY) == 0U)
+		return;
+
+	/* The CD clock command: a prepare, or a voltage level. */
+	status = I915_XD_GTDRIVER_STATUS_OK;
+	data = i915_xd_fake_get(I915_XD_GTDRIVER_DATA0);
+	if ((value & 0xffU) == I915_XD_MAILBOX_CDCLK_CONTROL) {
+		if (data == I915_XD_MAILBOX_CDCLK_PREPARE) {
+			i915_xd_fake_set(I915_XD_GTDRIVER_DATA0, 0U);
+			if (firmware->ready)
+				i915_xd_fake_set(I915_XD_GTDRIVER_DATA0, I915_XD_MAILBOX_CDCLK_READY);
+		} else if (firmware->refuse_voltage) {
+			status = I915_XD_GTDRIVER_STATUS_REJECTED;
+		}
+	}
+
+	/* The answer: no busy bit, the status. */
+	i915_xd_fake_set(I915_XD_GTDRIVER_MAILBOX, status);
+}
+
+/* A change of the CD clock the firmware refuses leaves the record at what the registers hold. */
+static void
+i915_hc_test_refused(void)
+{
+	struct i915_xd_picture_status status;
+	struct i915_cdclk_config before;
+	struct i915_xd_cdclk registers;
+	int error;
+
+	/* The change asked for: Tiger Lake's 307.2 MHz step. */
+	memset(&status, 0, sizeof(status));
+	status.cdclk_required_khz = 307200;
+	status.cdclk_required_vco = 614400;
+	status.cdclk_required_level = 0;
+
+	/* A refused voltage level comes after the PLL has changed. */
+	i915_hc_model(1, 1);
+	error = drv_i915_display_cdclk_apply(&i915_hc_display, &status, 1);
+	drv_i915_xd_cdclk_read(&i915_hc_display.xd.io, i915_hc_display.xd.choice.platform, &registers);
+	i915_host_check(error != 0, "refused: a voltage level the firmware rejects is an error");
+	i915_host_check(registers.cdclk_khz == 307200U && i915_hc_display.cdclk.hw.cdclk == 307200U && i915_hc_display.cdclk.hw.vco == 614400U,
+			"refused: the record follows the PLL that already changed");
+
+	/* A firmware that is never ready: nothing is written, the record stays. */
+	i915_hc_model(0, 0);
+	before = i915_hc_display.cdclk.hw;
+	error = drv_i915_display_cdclk_apply(&i915_hc_display, &status, 1);
+	i915_host_check(error != 0, "refused: a firmware that is never ready is an error");
+	i915_host_check(before.cdclk == 192000U && i915_hc_display.cdclk.hw.cdclk == before.cdclk && i915_hc_display.cdclk.hw.vco == before.vco &&
+			i915_hc_display.cdclk.hw.voltage_level == before.voltage_level,
+			"refused: a change never begun leaves the record");
 }
