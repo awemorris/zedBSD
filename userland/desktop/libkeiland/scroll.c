@@ -1101,8 +1101,8 @@ axis_settle(
 /*
  * Moves an axis on to a time: a fling that passes a bound hands on to a
  * spring, a spring that crosses the bound inwards to a fling, and each
- * comes to rest.  Gives the axis's velocity then and reports whether it
- * still moves by itself.
+ * comes to rest; a touch pad's momentum and rebound pass likewise.  Gives the
+ * axis's velocity then and reports whether it still moves by itself.
  */
 static int
 axis_advance(
