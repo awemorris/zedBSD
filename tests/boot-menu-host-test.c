@@ -2234,9 +2234,13 @@ test_edits_before(void)
 {
 	static const char before_text[] = "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE;
 
-	open_options(PARTITION_CFG "#old\n");
+	machine_reset(PARTITION_CFG "#old\n");
+	add_example();
 	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
 	machine.before = &before_config;
+	start();
+	choose("Choose what to start");
+	choose("Options");
 	choose("Show kernel messages");
 	press(ZBL_MENU_KEY_ESCAPE);
 	press(ZBL_MENU_KEY_ESCAPE);
@@ -2558,7 +2562,7 @@ test_random(void)
 			good = 0;
 		if (page.selected < page.rows) {
 			zbl_menu_row(&menu, page.selected, &row);
-			if (row.kind != ZBL_MENU_ROW_ITEM)
+			if (row.kind != ZBL_MENU_ROW_ITEM && row.kind != ZBL_MENU_ROW_TYPED)
 				good = 0;
 		}
 		if (page.rows != 0) {
