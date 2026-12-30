@@ -161,7 +161,7 @@ static int
 test_change(
 	long index,
 	const char *title,
-	enum cal_list list,
+	unsigned list,
 	int start,
 	int end)
 {
@@ -190,7 +190,7 @@ static int
 test_save(
 	long index,
 	const char *title,
-	enum cal_list list)
+	unsigned list)
 {
 	return test_change(index, title, list, -1, -1);
 }

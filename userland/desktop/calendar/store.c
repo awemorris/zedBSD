@@ -467,7 +467,7 @@ cal_store_index(
 int
 cal_store_put(
 	long index,
-	enum cal_list list,
+	unsigned list,
 	const struct ce_group *after,
 	long *kept)
 {
@@ -487,7 +487,7 @@ cal_store_put(
 	int error;
 
 	*kept = index;
-	if ((unsigned)list >= CAL_LISTS)
+	if (list >= CAL_LISTS)
 		return EINVAL;
 	store_revision++;
 	if (index < 0) {
@@ -946,9 +946,9 @@ cal_store_set_memo(
  */
 const char *
 cal_list_name(
-	enum cal_list list)
+	unsigned list)
 {
-	if ((unsigned)list >= CAL_LISTS)
+	if (list >= CAL_LISTS)
 		return "";
 	return store_folders[list];
 }
@@ -958,9 +958,9 @@ cal_list_name(
  */
 kl_color
 cal_list_color(
-	enum cal_list list)
+	unsigned list)
 {
-	if ((unsigned)list >= CAL_LISTS)
+	if (list >= CAL_LISTS)
 		return KL_RGB(0x828282);
 	return store_colors[list];
 }
@@ -1140,7 +1140,7 @@ store_item_of(
 	master = group->master;
 	memset(item, 0, sizeof(*item));
 	item->memo = folder == STORE_MEMOS;
-	item->list = item->memo ? CAL_WORK : (enum cal_list)folder;
+	item->list = item->memo ? (unsigned)CAL_WORK : (unsigned)folder;
 	store_cut(item->uid, sizeof(item->uid), master->uid);
 	store_cut(item->title, sizeof(item->title), master->title);
 	(void)snprintf(item->file, sizeof(item->file), "%s", file);

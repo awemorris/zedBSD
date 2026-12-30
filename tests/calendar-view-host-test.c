@@ -494,7 +494,7 @@ main(
 struct cal_event {
 	int month_offset;
 	int day;
-	enum cal_list list;
+	unsigned list;
 	const char *title;
 	const char *time;
 };
@@ -1254,11 +1254,11 @@ test_sidebar_picture(
 	memset(accounts, 0, sizeof(accounts));
 	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "A1");
 	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "aki@example.com");
-	accounts[0].first = CAL_LISTS;
+	accounts[0].first = CAL_LOCAL_MAX;
 	accounts[0].count = 3U;
 	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "B1");
 	(void)snprintf(accounts[1].address, sizeof(accounts[1].address), "aki.m@example.net");
-	accounts[1].first = CAL_LISTS + 3U;
+	accounts[1].first = CAL_LOCAL_MAX + 3U;
 	accounts[1].count = 2U;
 	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_SYNCING);
 	test_cuts = 0;
@@ -1346,11 +1346,11 @@ test_sidebar(
 	memset(accounts, 0, sizeof(accounts));
 	(void)snprintf(accounts[0].id, sizeof(accounts[0].id), "A1");
 	(void)snprintf(accounts[0].address, sizeof(accounts[0].address), "aki@example.com");
-	accounts[0].first = CAL_LISTS;
+	accounts[0].first = CAL_LOCAL_MAX;
 	accounts[0].count = 3U;
 	(void)snprintf(accounts[1].id, sizeof(accounts[1].id), "B1");
 	(void)snprintf(accounts[1].address, sizeof(accounts[1].address), "aki.m@example.net");
-	accounts[1].first = CAL_LISTS + 3U;
+	accounts[1].first = CAL_LOCAL_MAX + 3U;
 	accounts[1].count = 2U;
 	test_sidebar_accounts(&view, accounts, CAL_ACCOUNT_CALM);
 	test_log_length = 0;
@@ -1373,7 +1373,7 @@ test_sidebar(
 	test_expect("sidebar-show-choice", taken == 1 && choice.shown == 1);
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("sidebar-one-choice", taken == 0);
-	test_has("sidebar-hide-log", "LIST calendar=4 shown=0");
+	test_has("sidebar-hide-log", "LIST calendar=64 shown=0");
 
 	/* A local row keeps its choice too. */
 	test_sidebar_click(&view, ui, style, 60, 180 + 16);
@@ -1501,7 +1501,7 @@ test_sidebar(
 	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
 	(void)test_save(&view, style->canvas, prefix, "sidebar-many-end", 0);
 	calendars = cal_picture_calendars(cal_model_take(), &calendar_count);
-	test_expect("sidebar-many-count", calendars != NULL && calendar_count == CAL_LISTS + 40U);
+	test_expect("sidebar-many-count", calendars != NULL && calendar_count == CAL_LOCAL_MAX + 40U);
 	test_expect("sidebar-many-scrolled", view.side_scroll.y == 946.0);
 	test_log_length = 0;
 	test_log[0] = '\0';

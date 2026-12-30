@@ -52,14 +52,14 @@ struct model_span {
 	struct cal_date from;
 	struct cal_date to;
 	struct cal_date today;
-	unsigned hidden;
+	uint64_t hidden;
 };
 
 /* One picture: its turns sorted in the order of a day, and the turns of each day. */
 struct cal_picture {
 	uint64_t revision;
 	struct model_span span;
-	struct cal_calendar calendars[CAL_LISTS];
+	struct cal_calendar calendars[CAL_LOCAL_MAX];
 	struct cal_turn *turns;
 	size_t count;
 	size_t room;
@@ -140,7 +140,7 @@ static void model_today(struct cal_date *today);
 static struct cal_picture *model_build(const struct cal_data *data, const struct model_span *span);
 static int model_today_outside(const struct model_span *span, struct cal_date *next);
 static int model_finish(struct cal_picture *picture);
-static void model_calendars(struct cal_picture *picture, unsigned hidden);
+static void model_calendars(struct cal_picture *picture, uint64_t hidden);
 static int model_expand(struct cal_picture *picture, const struct cal_data *data, const struct cal_date *from, const struct cal_date *to);
 static int model_expand_joined(struct cal_part *part, const struct cal_joined *events, size_t event_count, const struct cal_date *from, const struct cal_date *to);
 static int model_walk_group(struct model_walk *walk, const struct ce_group *group, int64_t first, int64_t last);
@@ -285,8 +285,8 @@ cal_part_make(
 		return NULL;
 
 	/* The calendars that fit beside the local ones are copied. */
-	if (calendar_count > CAL_CALENDARS - CAL_LISTS)
-		calendar_count = CAL_CALENDARS - CAL_LISTS;
+	if (calendar_count > CAL_CALENDARS - CAL_LOCAL_MAX)
+		calendar_count = CAL_CALENDARS - CAL_LOCAL_MAX;
 	part = calloc(1U, sizeof(*part));
 	if (part == NULL)
 		return NULL;
@@ -425,7 +425,7 @@ cal_picture_calendars(
 
 	/* The local calendars, then the accounts'. */
 	memcpy(model.calendars, picture->calendars, sizeof(picture->calendars));
-	total = CAL_LISTS;
+	total = CAL_LOCAL_MAX;
 	if (model.part != NULL && model.part->calendar_count != 0) {
 		memcpy(model.calendars + total, model.part->calendars, model.part->calendar_count * sizeof(*model.calendars));
 		total += model.part->calendar_count;
@@ -518,19 +518,19 @@ cal_model_show(
 	const char *key,
 	int shown)
 {
-	char name[96];
+	char name[CAL_KEY_ROOM];
 	size_t at;
 	int order;
 	int list;
 
 	for (list = 0; list < CAL_LISTS; list++) {
-		(void)snprintf(name, sizeof(name), "local/%s", cal_list_name((enum cal_list)list));
+		(void)snprintf(name, sizeof(name), "local/%s", cal_list_name((unsigned)list));
 		if (strcmp(name, key) != 0)
 			continue;
 		if (shown)
-			model.want.hidden &= ~(1U << list);
+			model.want.hidden &= ~((uint64_t)1 << list);
 		else
-			model.want.hidden |= 1U << list;
+			model.want.hidden |= (uint64_t)1 << list;
 	}
 
 	/* A calendar of an account's part changes without being made again. */
@@ -574,7 +574,7 @@ int
 cal_model_rings(
 	int64_t after,
 	int64_t until,
-	unsigned hidden,
+	uint64_t hidden,
 	int (*each)(void *context, long item, const struct ce_ring *ring),
 	void *context)
 {
@@ -595,7 +595,7 @@ cal_model_rings(
 	ringing.context = context;
 	for (index = 0; index < count; index++) {
 		item = cal_data_item(data, index);
-		if (item->memo || (hidden & (1U << item->list)) != 0U)
+		if (item->memo || (hidden & ((uint64_t)1 << item->list)) != 0U)
 			continue;
 		ringing.item = (long)index;
 		error = ce_rings(cal_data_group(data, index), after, until, ce_zone_system(), NULL, 0, model_ring, &ringing);
@@ -613,7 +613,7 @@ cal_model_rings(
 int64_t
 cal_model_ring_next(
 	int64_t until,
-	unsigned hidden)
+	uint64_t hidden)
 {
 	const struct cal_data *data;
 	const struct cal_item *item;
@@ -627,7 +627,7 @@ cal_model_ring_next(
 	first = INT64_MAX;
 	for (index = 0; index < count; index++) {
 		item = cal_data_item(data, index);
-		if (item->memo || (hidden & (1U << item->list)) != 0U)
+		if (item->memo || (hidden & ((uint64_t)1 << item->list)) != 0U)
 			continue;
 		next = ce_ring_next(cal_data_group(data, index), until, ce_zone_system(), NULL, 0);
 		if (next < first)
@@ -865,17 +865,17 @@ model_finish(
 static void
 model_calendars(
 	struct cal_picture *picture,
-	unsigned hidden)
+	uint64_t hidden)
 {
 	struct cal_calendar *calendar;
 	int list;
 
 	for (list = 0; list < CAL_LISTS; list++) {
 		calendar = &picture->calendars[list];
-		(void)snprintf(calendar->key, sizeof(calendar->key), "local/%s", cal_list_name((enum cal_list)list));
-		(void)snprintf(calendar->name, sizeof(calendar->name), "%s", cal_list_name((enum cal_list)list));
-		calendar->color = cal_list_color((enum cal_list)list);
-		calendar->shown = (hidden & (1U << list)) == 0U;
+		(void)snprintf(calendar->key, sizeof(calendar->key), "local/%s", cal_list_name((unsigned)list));
+		(void)snprintf(calendar->name, sizeof(calendar->name), "%s", cal_list_name((unsigned)list));
+		calendar->color = cal_list_color((unsigned)list);
+		calendar->shown = (hidden & ((uint64_t)1 << list)) == 0U;
 		calendar->can_write = 1;
 	}
 }
@@ -1410,7 +1410,7 @@ model_day(
 			continue;
 		turns[written] = *next;
 		if (order > 0) {
-			turns[written].calendar += CAL_LISTS;
+			turns[written].calendar += CAL_LOCAL_MAX;
 			turns[written].event = -1;
 		}
 		written++;
@@ -1452,7 +1452,7 @@ model_store_turn(
 
 	for (; *at < end; (*at)++) {
 		turn = &picture->turns[picture->day_turns[*at]];
-		if (every || turn->memo != NULL || (picture->span.hidden & (1U << turn->calendar)) == 0U)
+		if (every || turn->memo != NULL || (picture->span.hidden & ((uint64_t)1 << turn->calendar)) == 0U)
 			return turn;
 	}
 

@@ -1949,7 +1949,7 @@ cal_accounts_show(
 		(void)snprintf(accounts[at].address, sizeof(accounts[at].address), "%s", from->address);
 		accounts[at].mark = cal_account_mark(calendar, from);
 		accounts[at].refused = from->refused;
-		accounts[at].first = CAL_LISTS + from->first;
+		accounts[at].first = CAL_LOCAL_MAX + from->first;
 		accounts[at].count = from->count;
 	}
 
@@ -2035,7 +2035,7 @@ static void
 cal_choices_local(
 	struct cal_window *calendar)
 {
-	char key[96];
+	char key[CAL_KEY_ROOM];
 	int shown;
 	int list;
 
@@ -2045,9 +2045,9 @@ cal_choices_local(
 
 	/* Each, shown unless hidden. */
 	for (list = 0; list < CAL_LISTS; list++) {
-		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)list));
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((unsigned)list));
 		shown = cal_choices_shown(calendar->choices, key, 1);
-		cal_view_hide(&calendar->view, (enum cal_list)list, !shown);
+		cal_view_hide(&calendar->view, (unsigned)list, !shown);
 	}
 }
 
@@ -2313,7 +2313,7 @@ cal_range_note(
 	snapshot = calendar->feed_shown;
 	calendars = cal_picture_calendars(cal_model_take(), &calendar_count);
 	for (at = 0; viewed >= 0 && snapshot != NULL && calendars != NULL && at < snapshot->calendar_count; at++) {
-		if (CAL_LISTS + at >= calendar_count || !calendars[CAL_LISTS + at].shown)
+		if (CAL_LOCAL_MAX + at >= calendar_count || !calendars[CAL_LOCAL_MAX + at].shown)
 			continue;
 		info = &snapshot->sources[at]->info;
 
@@ -2325,7 +2325,7 @@ cal_range_note(
 		}
 		if (info->from[0] != '\0' && viewed < limit) {
 			before++;
-			name = calendars[CAL_LISTS + at].name;
+			name = calendars[CAL_LOCAL_MAX + at].name;
 			if (limit > limit_before)
 				limit_before = limit;
 			continue;
@@ -2340,7 +2340,7 @@ cal_range_note(
 			continue;
 		after++;
 		if (before == 0U)
-			name = calendars[CAL_LISTS + at].name;
+			name = calendars[CAL_LOCAL_MAX + at].name;
 		if (limit_after == 0 || limit < limit_after)
 			limit_after = limit;
 	}

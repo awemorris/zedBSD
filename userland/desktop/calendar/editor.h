@@ -77,7 +77,7 @@
 struct view_entry {
 	const char *title;
 	char time[16];
-	enum cal_list list;
+	unsigned list;
 	kl_color color;
 	int account;
 	const char *memo;
@@ -93,8 +93,8 @@ struct view_entry {
 };
 
 /* The editor (editor.c). */
-const char *editor_title(enum cal_list list);
-void editor_new(struct cal_view *view, enum cal_list list, const struct cal_date *date);
+const char *editor_title(unsigned list);
+void editor_new(struct cal_view *view, unsigned list, const struct cal_date *date);
 void editor_open(struct cal_view *view, long index, const struct view_entry *turn, uint64_t now_us);
 void editor_unsaved(struct cal_view *view, const struct cal_item *item);
 void editor_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);

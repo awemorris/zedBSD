@@ -227,7 +227,7 @@ static void view_account_heading(struct cal_view *view, struct kl_ui *ui, const 
 static void view_offline_mark(struct kl_canvas *canvas, float x, float y, kl_color color);
 static unsigned view_side_hit(struct kl_ui *ui, const struct kl_rect *region, uint32_t id, uint32_t index, const struct kl_rect *rect);
 static void view_choose(struct cal_view *view, const char *key, int shown);
-static void view_unhide(struct cal_view *view, enum cal_list list);
+static void view_unhide(struct cal_view *view, unsigned list);
 static void view_topbar(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_weekdays(const struct kl_style *style, const struct kl_rect *area);
 static void view_month_heading(const struct kl_style *style, int x, int y, const struct cal_date *first);
@@ -253,9 +253,9 @@ static size_t view_day(const struct cal_view *view, const struct cal_date *date,
 static int view_marks(const struct kl_style *style, const struct view_entry *entry, int right, int middle);
 static void view_model_show(const struct cal_view *view);
 static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
-static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
+static void view_drop(struct cal_view *view, unsigned list, const struct cal_date *date, uint64_t now_us);
 static int view_add(struct cal_view *view, const struct cal_item *item, uint64_t now_us, long *kept);
-static enum cal_list view_first_list(const struct cal_view *view);
+static unsigned view_first_list(const struct cal_view *view);
 static const struct cal_cell *view_text_target(const struct cal_view *view, double x, double y);
 static int view_under_card(const struct cal_view *view, double x, double y);
 static const struct cal_cell *view_target(const struct cal_view *view, double x, double y);
@@ -591,7 +591,7 @@ cal_view_draw(
 	const struct pn_look *look;
 	int normal[2];
 	unsigned shown;
-	unsigned hidden;
+	uint64_t hidden;
 	long edit_index;
 	int editing;
 	int sheet;
@@ -763,14 +763,14 @@ cal_view_accounts(
 void
 cal_view_hide(
 	struct cal_view *view,
-	enum cal_list list,
+	unsigned list,
 	int hidden)
 {
-	char key[96];
+	char key[CAL_KEY_ROOM];
 
-	view->hidden &= ~(1U << list);
+	view->hidden &= ~((uint64_t)1 << list);
 	if (hidden)
-		view->hidden |= 1U << list;
+		view->hidden |= (uint64_t)1 << list;
 	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
 	cal_model_show(key, !hidden);
 	view->again = 1;
@@ -1422,10 +1422,10 @@ view_side_calendars(
 	y = kl_sidebar_section(style, region->x + 8, y, region->width - 16, kl_tr("On This Computer"));
 	for (i = 0; i < CAL_LISTS; i++) {
 		shown = 1;
-		if ((view->hidden & (1U << i)) != 0U)
+		if ((view->hidden & ((uint64_t)1 << i)) != 0U)
 			shown = 0;
-		color = cal_list_color((enum cal_list)i);
-		view_calendar_row(view, ui, style, region, y, i, NULL, cal_list_label((enum cal_list)i), color, shown);
+		color = cal_list_color((unsigned)i);
+		view_calendar_row(view, ui, style, region, y, i, NULL, cal_list_label((unsigned)i), color, shown);
 		y += CAL_SIDE_STEP;
 	}
 
@@ -1496,7 +1496,7 @@ view_calendar_row(
 	int shown)
 {
 	struct kl_rect row;
-	char key[96];
+	char key[CAL_KEY_ROOM];
 	unsigned hit;
 
 	/* The row and its input. */
@@ -1510,9 +1510,9 @@ view_calendar_row(
 	if ((hit & KL_HIT_CLICKED) != 0U) {
 		shown = !shown;
 		if (calendar == NULL) {
-			view->hidden ^= 1U << index;
-			(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)index));
-			cal_log("LIST %s shown=%d", cal_list_name((enum cal_list)index), shown);
+			view->hidden ^= (uint64_t)1 << index;
+			(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((unsigned)index));
+			cal_log("LIST %s shown=%d", cal_list_name((unsigned)index), shown);
 		} else {
 			(void)snprintf(key, sizeof(key), "%s", calendar->key);
 			cal_log("LIST calendar=%zu shown=%d", index, shown);
@@ -1649,13 +1649,13 @@ view_side_hit(
 static void
 view_unhide(
 	struct cal_view *view,
-	enum cal_list list)
+	unsigned list)
 {
-	char key[96];
+	char key[CAL_KEY_ROOM];
 
-	if ((view->hidden & (1U << list)) == 0U)
+	if ((view->hidden & ((uint64_t)1 << list)) == 0U)
 		return;
-	view->hidden &= ~(1U << list);
+	view->hidden &= ~((uint64_t)1 << list);
 	cal_log("LIST %s shown=1", cal_list_name(list));
 	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
 	view_choose(view, key, 1);
@@ -3224,9 +3224,9 @@ view_day(
 		entry = &entries[i];
 		memset(entry, 0, sizeof(*entry));
 		entry->title = turns[i].title;
-		entry->account = turns[i].calendar >= CAL_LISTS;
+		entry->account = turns[i].calendar >= CAL_LOCAL_MAX;
 		if (!entry->account) {
-			entry->list = (enum cal_list)turns[i].calendar;
+			entry->list = turns[i].calendar;
 			entry->color = cal_list_color(entry->list);
 		} else if (turns[i].calendar < calendar_count) {
 			entry->list = CAL_WORK;
@@ -3281,12 +3281,12 @@ static void
 view_model_show(
 	const struct cal_view *view)
 {
-	char key[96];
+	char key[CAL_KEY_ROOM];
 	int list;
 
 	for (list = 0; list < CAL_LISTS; list++) {
-		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)list));
-		cal_model_show(key, (view->hidden & (1U << list)) == 0U);
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((unsigned)list));
+		cal_model_show(key, (view->hidden & ((uint64_t)1 << list)) == 0U);
 	}
 }
 
@@ -3392,7 +3392,7 @@ view_show(
 static void
 view_drop(
 	struct cal_view *view,
-	enum cal_list list,
+	unsigned list,
 	const struct cal_date *date,
 	uint64_t now_us)
 {
@@ -3548,7 +3548,7 @@ view_blank(
 	const struct cal_date *date,
 	uint64_t now_us)
 {
-	enum cal_list list;
+	unsigned list;
 
 	/* The log the tests read. */
 	cal_log("BLANK date=%04d-%02d-%02d mode=%s", date->year, date->month, date->day, view_segments[view->mode]);
@@ -3564,7 +3564,7 @@ view_blank(
 }
 
 /* Reports the calendar a new event takes: the first shown (Work when all are hidden). */
-static enum cal_list
+static unsigned
 view_first_list(
 	const struct cal_view *view)
 {
@@ -3572,8 +3572,8 @@ view_first_list(
 
 	/* The first calendar shown. */
 	for (i = 0; i < CAL_LISTS; i++) {
-		if ((view->hidden & (1U << i)) == 0U)
-			return (enum cal_list)i;
+		if ((view->hidden & ((uint64_t)1 << i)) == 0U)
+			return (unsigned)i;
 	}
 
 	/* All hidden. */

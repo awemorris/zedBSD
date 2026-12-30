@@ -16,6 +16,7 @@
 #define CALENDAR_WISH_H
 
 #include "userland/desktop/calendar/core/event.h"
+#include "userland/desktop/calendar/model.h"
 
 /* What the user did with an account's event. */
 #define CAL_WISH_CREATE	1U
@@ -26,7 +27,7 @@
 /* One operation of the editor, for the feed to turn into changes. */
 struct cal_wish {
 	unsigned kind;
-	char calendar[96];	/* "<account>/<stream>" */
+	char calendar[CAL_KEY_ROOM];	/* "<account>/<stream>" */
 	char *key;		/* of the event as it was opened; NULL: a new one */
 	char *etag;		/* as it was opened; NULL: none */
 	struct ce_group *group;	/* as it was opened; NULL: a new one */

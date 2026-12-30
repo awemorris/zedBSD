@@ -277,7 +277,7 @@ test_turns(
 
 	/* The Family calendar hidden leaves F out of the shown, not of every. */
 	calendars = cal_picture_calendars(picture, &calendars_count);
-	check(calendars_count == 4 && strcmp(calendars[2].key, "local/Family") == 0, "the four calendars");
+	check(calendars_count == CAL_LOCAL_MAX && strcmp(calendars[2].key, "local/Family") == 0 && calendars[4].key[0] == '\0', "the four calendars");
 	cal_model_show("local/Family", 0);
 	picture = cal_model_take();
 	day_is(picture, 20, "");
@@ -594,20 +594,20 @@ test_account(
 	picture = cal_model_take();
 	count = cal_picture_day(picture, &date, turns, 8, &all);
 	check(count == 2 && all == 2, "two of them");
-	check(turns[0].calendar == CAL_LISTS && turns[0].event == -1 && turns[0].item == 0, "the account's numbers");
+	check(turns[0].calendar == CAL_LOCAL_MAX && turns[0].event == -1 && turns[0].item == 0, "the account's numbers");
 	check(turns[0].marks == (CAL_TURN_REPEATS | CAL_TURN_WAITING), "the account's marks");
 	check(turns[1].calendar < CAL_LISTS && turns[1].marks == 0, "the store's turn as before");
 	shown = cal_picture_calendars(picture, &count);
-	check(count == 6, "six calendars");
-	check(count == 6 && strcmp(shown[4].key, "A1/c1") == 0 && shown[4].color == KL_RGB(0x3b82f6) && shown[4].shown, "the first of the account");
-	check(count == 6 && strcmp(shown[5].name, "Birthdays") == 0 && !shown[5].shown, "the hidden one");
+	check(count == CAL_LOCAL_MAX + 2U, "the computer's numbers and two of the account");
+	check(count == CAL_LOCAL_MAX + 2U && strcmp(shown[CAL_LOCAL_MAX].key, "A1/c1") == 0 && shown[CAL_LOCAL_MAX].color == KL_RGB(0x3b82f6) && shown[CAL_LOCAL_MAX].shown, "the first of the account");
+	check(count == CAL_LOCAL_MAX + 2U && strcmp(shown[CAL_LOCAL_MAX + 1U].name, "Birthdays") == 0 && !shown[CAL_LOCAL_MAX + 1U].shown, "the hidden one");
 
 	/* Shown, it comes first: all day. */
 	cal_model_show("A1/c2", 1);
 	account_is(30, "Ann; Standup; Lunch", "the calendar shown");
 	picture = cal_model_take();
 	count = cal_picture_day(picture, &date, turns, 8, &all);
-	check(count == 3 && turns[0].calendar == CAL_LISTS + 1 && turns[0].item == 1, "the second calendar's number");
+	check(count == 3 && turns[0].calendar == CAL_LOCAL_MAX + 1U && turns[0].item == 1, "the second calendar's number");
 	cal_model_show("A1/c2", 0);
 	account_is(30, "Standup; Lunch", "the calendar hidden");
 	count = cal_picture_day_every(cal_model_take(), &date, turns, 8, &all);
@@ -616,7 +616,7 @@ test_account(
 	/* Another color at once. */
 	cal_model_color("A1/c1", KL_RGB(0x22c55e));
 	shown = cal_picture_calendars(cal_model_take(), &count);
-	check(count == 6 && shown[4].color == KL_RGB(0x22c55e), "the new color");
+	check(count == CAL_LOCAL_MAX + 2U && shown[CAL_LOCAL_MAX].color == KL_RGB(0x22c55e), "the new color");
 	cal_model_days(&days);
 	check(days.to.year > days.from.year && days.today.year >= 2026, "the days wanted");
 
@@ -629,7 +629,7 @@ test_account(
 	cal_model_join(cal_part_make(&days, calendars, 2, events, 1));
 	date = december(28);
 	count = cal_picture_day(cal_model_take(), &date, turns, 8, &all);
-	check(count == 2 && turns[0].calendar < CAL_LISTS && turns[1].calendar == CAL_LISTS, "the store's first");
+	check(count == 2 && turns[0].calendar < CAL_LISTS && turns[1].calendar == CAL_LOCAL_MAX, "the store's first");
 	count = cal_picture_day(cal_model_take(), &date, turns, 1, &all);
 	check(count == 1 && all == 2 && turns[0].calendar < CAL_LISTS, "room for one, two counted");
 	account_free(&work);
@@ -683,7 +683,7 @@ test_account(
 	cal_model_join(part);
 	account_is(30, "Ann; Weekly; Lunch", "copied");
 	shown = cal_picture_calendars(cal_model_take(), &count);
-	check(count == 6 && strcmp(shown[4].name, "Work") == 0, "the calendars copied");
+	check(count == CAL_LOCAL_MAX + 2U && strcmp(shown[CAL_LOCAL_MAX].name, "Work") == 0, "the calendars copied");
 
 	/* Parts replaced again and again, taken away, and left to the close. */
 	account_read(&birthdays, ann);
@@ -697,7 +697,7 @@ test_account(
 	cal_model_join(NULL);
 	account_is(30, "Lunch", "only the store's");
 	shown = cal_picture_calendars(cal_model_take(), &count);
-	check(count == CAL_LISTS, "only the store's calendars");
+	check(count == CAL_LOCAL_MAX, "only the store's calendars");
 
 	/* Calendars past the most are left out with their events. */
 	many_calendars = calloc(200, sizeof(*many_calendars));
@@ -712,9 +712,9 @@ test_account(
 	}
 	cal_model_join(cal_part_make(&days, many_calendars, 200, many, 200));
 	shown = cal_picture_calendars(cal_model_take(), &count);
-	check(count == CAL_CALENDARS && strcmp(shown[CAL_CALENDARS - 1U].key, "A1/m123") == 0, "124 calendars of the account");
+	check(count == CAL_CALENDARS && strcmp(shown[CAL_CALENDARS - 1U].key, "A1/m127") == 0, "128 calendars of the account");
 	account_day(30, words, sizeof(words), &all);
-	check(all == CAL_CALENDARS - CAL_LISTS + 1U, "their events and the store's");
+	check(all == CAL_CALENDARS - CAL_LOCAL_MAX + 1U, "their events and the store's");
 	free(many_calendars);
 	free(many);
 	account_free(&birthdays);

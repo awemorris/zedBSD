@@ -70,7 +70,7 @@ cal_weekday_short(
  */
 const char *
 cal_list_label(
-	enum cal_list list)
+	unsigned list)
 {
 	return kl_tr(cal_list_name(list));
 }

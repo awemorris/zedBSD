@@ -167,9 +167,9 @@ static const char *editor_special_words(unsigned frequency);
  */
 const char *
 editor_title(
-	enum cal_list list)
+	unsigned list)
 {
-	if ((unsigned)list >= CAL_LISTS)
+	if (list >= CAL_LISTS)
 		return "";
 	return kl_tr(editor_titles[list]);
 }
@@ -181,7 +181,7 @@ editor_title(
 void
 editor_new(
 	struct cal_view *view,
-	enum cal_list list,
+	unsigned list,
 	const struct cal_date *date)
 {
 	struct cal_item item;
@@ -1936,15 +1936,15 @@ editor_calendar_page(
 	for (i = 0; i < CAL_LISTS; i++) {
 		/* The calendar's color dot, then its name. */
 		row.y = y;
-		chosen = view->edit_calendar[0] == '\0' && (enum cal_list)i == view->edit.list;
+		chosen = view->edit_calendar[0] == '\0' && (unsigned)i == view->edit.list;
 		clicked = editor_option(ui, style, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, NULL, chosen);
-		kl_canvas_circle(style->canvas, (float)row.x + 14.0f, (float)row.y + 16.0f, 5.0f, cal_list_color((enum cal_list)i));
-		cal_label_draw(style, row.x + 26, row.y + 21, cal_list_label((enum cal_list)i), 13U, 0, style->theme->text);
+		kl_canvas_circle(style->canvas, (float)row.x + 14.0f, (float)row.y + 16.0f, 5.0f, cal_list_color((unsigned)i));
+		cal_label_draw(style, row.x + 26, row.y + 21, cal_list_label((unsigned)i), 13U, 0, style->theme->text);
 		editor_reveal(view, ui, CAL_ID_EDIT_OPTION + (uint32_t)i, &row, top, now_us);
 		if (clicked) {
-			if (view->edit.list != (enum cal_list)i || view->edit_calendar[0] != '\0')
+			if (view->edit.list != (unsigned)i || view->edit_calendar[0] != '\0')
 				view->edit_changed = 1;
-			view->edit.list = (enum cal_list)i;
+			view->edit.list = (unsigned)i;
 			view->edit_calendar[0] = '\0';
 			view->edit_calendar_name[0] = '\0';
 			view->edit_alarm_before = 0;
@@ -1989,7 +1989,7 @@ editor_account_choices(
 	row.x = area->x + 4;
 	row.width = area->width - 8;
 	row.height = CAL_EDIT_ROW - 2;
-	for (i = CAL_LISTS; i < count; i++) {
+	for (i = CAL_LOCAL_MAX; i < count; i++) {
 		if (!calendars[i].can_write)
 			continue;
 
@@ -2003,7 +2003,7 @@ editor_account_choices(
 
 		/* The calendar's color dot, then its name. */
 		row.y = y;
-		id = CAL_ID_EDIT_ACCOUNT + (uint32_t)(i - CAL_LISTS);
+		id = CAL_ID_EDIT_ACCOUNT + (uint32_t)(i - CAL_LOCAL_MAX);
 		different = strcmp(view->edit_calendar, calendars[i].key);
 		chosen = different == 0;
 		clicked = editor_option(ui, style, id, &row, NULL, chosen);
@@ -3280,7 +3280,7 @@ editor_keep(
 	struct ce_group *changed;
 	struct ce_group *made;
 	struct ce_edit edit;
-	enum cal_list was;
+	unsigned was;
 	char uid[96];
 	size_t count;
 	int error;
