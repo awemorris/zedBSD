@@ -35,7 +35,7 @@ msg	A cover could not be shown.	ジャケットを表示できませんでした
 msg	Music	ミュージック
 msg	Search	検索
 msg	All Songs	すべての曲
-msg	Put m4a files in the Music folder to see them here.	Music フォルダーに m4a ファイルを入れると、ここに表示されます。
+msg	Put songs in the Music folder to see them here.	Music フォルダーに曲を入れると、ここに表示されます。
 msg	No songs match.	一致する曲がありません。
 msg	Not Playing	再生していません
 plural	{1} song	{1} songs	{1} 曲

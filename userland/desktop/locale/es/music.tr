@@ -35,7 +35,7 @@ msg	A cover could not be shown.	No se pudo mostrar una carátula.
 msg	Music	Música
 msg	Search	Buscar
 msg	All Songs	Todas las canciones
-msg	Put m4a files in the Music folder to see them here.	Ponga archivos m4a en la carpeta Music para verlos aquí.
+msg	Put songs in the Music folder to see them here.	Ponga canciones en la carpeta Music para verlas aquí.
 msg	No songs match.	Ninguna canción coincide.
 msg	Not Playing	Sin reproducción
 plural	{1} song	{1} songs	{1} canción	{1} canciones
