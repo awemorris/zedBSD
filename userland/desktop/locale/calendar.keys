@@ -2,6 +2,7 @@
 # The menu (main.c cal_menu_set).
 msg	File
 msg	Add Online Account
+msg	Sync Now
 msg	Quit Calendar
 msg	View
 msg	Today
