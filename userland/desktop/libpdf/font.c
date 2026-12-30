@@ -29,8 +29,14 @@
  * the font's /Widths, so that the layout stays the document's; so is
  * a program the reader cannot read.  A Type 3 font's glyphs are
  * content streams (/CharProcs, by the names its /Differences gives)
- * that the content interpreter runs through pdf_font_type3_glyph(); a
- * composite font the reader cannot map only moves the text position.
+ * that the content interpreter runs through pdf_font_type3_glyph().
+ * A composite font whose encoding is one of the Uni CMaps (UCS-2 or
+ * UTF-16, Japan1, GB1, CNS1 and Korea1), whose codes are characters,
+ * or an Identity one without a program the reader can read but with a
+ * /ToUnicode CMap, is drawn with the desktop's fallback face of the
+ * collection; its widths still come by CID (a Uni CMap's from the
+ * small table of composite_cid()).  A composite font the reader cannot
+ * map only moves the text position.
  * A font drawn other than as the document means marks the display
  * list PDF_DISPLAY_SKIPPED.
  *
@@ -88,6 +94,25 @@
 /* The highest CID a composite font's widths and glyph map are kept for. */
 #define FONT_CID_MAX 65535UL
 
+/*
+ * The substitute faces of the Chinese, Japanese and Korean fonts: the
+ * desktop's fallbacks, the Japanese one first for Japanese text.
+ */
+#define FONT_CJK_JAPANESE "keiland-fallback-ja.ttf"
+#define FONT_CJK_OTHER "keiland-fallback.ttf"
+
+/*
+ * The CIDs of the characters a Uni CMap's /W can be read for: Adobe's
+ * collections number U+0020 to U+007E from the CID of U+0020, and
+ * Japan1 its half-width katakana (U+FF61 to U+FF9F) from 327.  Any
+ * other character of such a CMap has no CID here and takes /DW.
+ */
+#define FONT_KANA_CID 327U
+#define FONT_CID_NONE 0xFFFFFFFFU
+
+/* A code of a UTF-16 CMap that stands for no character (half a surrogate pair). */
+#define FONT_UTF16_NONE 0xD800U
+
 /* The most entries of a /W array and of a /Differences array that are read. */
 #define FONT_ARRAY_MAX ((size_t)1048576)
 
@@ -125,6 +150,14 @@ enum font_kind {
 	FONT_KIND_SIMPLE = 0,
 	FONT_KIND_COMPOSITE,
 	FONT_KIND_TYPE3
+};
+
+/*
+ * How the codes of a composite font's strings are read.
+ */
+enum font_coding {
+	FONT_CODING_CID = 0,	/* two bytes, the CID itself (Identity) */
+	FONT_CODING_UTF16	/* two bytes, or four for a surrogate pair */
 };
 
 /*
@@ -176,7 +209,8 @@ struct glyph_slot {
  * those of a Type 1 or CFF program (both NULL when the font's glyphs cannot
  * be drawn); program holds the decoded bytes either reads.  A simple font maps each byte code to
  * a glyph and a width; a composite font maps each two-byte CID through its
- * CID-to-glyph map and its widths.  Widths are in text space (thousandths
+ * CID-to-glyph map and its widths, or, substituted, each code's character
+ * (coding, and latin_cid and kana_cids for the widths by CID).  Widths are in text space (thousandths
  * of the /Widths turned into ems); a negative width means the font gave
  * none and the face's advance is used.  The glyph slots and the path arrays
  * keep the outlines drawn so far, in ems with y upward.  status is what the
@@ -196,6 +230,9 @@ struct pdf_font {
 	double shear;
 	double bold;
 	int substituted;
+	enum font_coding coding;
+	unsigned latin_cid;
+	int kana_cids;
 	unsigned code_glyphs[256];
 	double code_widths[256];
 	double type3_scale;
@@ -255,7 +292,12 @@ static size_t font_memory_count;
 
 static int load_font(struct pdf_document *document, struct pdf_font_cache *cache, struct pdf_object *dictionary, struct pdf_font *font);
 static int load_simple(struct pdf_document *document, struct pdf_font_cache *cache, struct pdf_object *dictionary, struct pdf_font *font);
-static int load_composite(struct pdf_document *document, struct pdf_object *dictionary, struct pdf_font *font);
+static int load_composite(struct pdf_document *document, struct pdf_font_cache *cache, struct pdf_object *dictionary, struct pdf_font *font);
+static int load_cjk_substitute(struct pdf_document *document, struct pdf_font_cache *cache, struct pdf_object *dictionary, struct pdf_object *cid_font, struct pdf_object *descriptor, struct pdf_font *font);
+static int predefined_cmap(const struct pdf_object *name, struct pdf_font *font);
+static int composite_japanese(struct pdf_document *document, struct pdf_object *cid_font);
+static uint32_t composite_character(const struct pdf_font *font, unsigned code);
+static unsigned composite_cid(const struct pdf_font *font, unsigned code);
 static void load_type3(struct pdf_document *document, struct pdf_object *dictionary, struct pdf_font *font);
 static int load_program(struct pdf_document *document, struct pdf_object *descriptor, struct pdf_font *font, int *foreign);
 static int load_truetype(struct pdf_document *document, struct pdf_object *stream, struct pdf_font *font);
@@ -287,7 +329,7 @@ static long descriptor_flags(struct pdf_document *document, struct pdf_object *d
 static int read_number(struct pdf_document *document, struct pdf_object *object, double *number);
 static int name_contains(const struct pdf_object *name, const char *part);
 static void choose_family(struct pdf_document *document, struct pdf_object *dictionary, struct pdf_object *descriptor, enum font_family *family, int *bold, int *italic);
-static unsigned composite_glyph(const struct pdf_font *font, unsigned cid);
+static unsigned composite_glyph(const struct pdf_font *font, unsigned code);
 static double face_advance(struct pdf_font *font, unsigned glyph);
 static int find_outline(struct pdf_font *font, unsigned glyph, struct glyph_slot **slot);
 static int read_outline(struct pdf_font *font, unsigned glyph, struct glyph_slot *slot);
@@ -408,7 +450,8 @@ pdf_font_cache_free(
 /*
  * Gives the library a substitute font held in memory, under the name
  * of the file it stands for ("keiland.ttf", "keiland-bold.ttf",
- * "keiland-mono.ttf"): a font a document does not embed is drawn with
+ * "keiland-mono.ttf", "keiland-fallback-ja.ttf",
+ * "keiland-fallback.ttf"): a font a document does not embed is drawn with
  * it before any file of that name is looked for.  For a program that
  * opens no file (keiland-preview).  It is called before a document is
  * opened, from one thread; the bytes stay the caller's and must live
@@ -490,7 +533,7 @@ pdf_font_dictionary(
 }
 
 /*
- * Reports whether a font writes vertically (Identity-V).
+ * Reports whether a font writes vertically (a CMap whose name ends -V).
  */
 int
 pdf_font_vertical(
@@ -504,8 +547,9 @@ pdf_font_vertical(
  * Reads the next character code of a shown string.
  *
  * A simple font's codes are single bytes and a composite font's two bytes
- * (the Identity encodings); a last lone byte of a composite font's string
- * is a one-byte code.  Reports how many bytes the code took, and in
+ * (the Identity and UCS-2 encodings), four for a surrogate pair of a
+ * UTF-16 one, whose code is then the character; a last lone byte of a
+ * composite font's string is a one-byte code.  Reports how many bytes the code took, and in
  * *single_byte whether it was one byte, which is what word spacing asks.
  */
 size_t
@@ -516,6 +560,18 @@ pdf_font_next_code(
 	unsigned *code,
 	int *single_byte)
 {
+	unsigned high;
+	unsigned low;
+
+	/* A UTF-16 CMap's lone last byte is no character. */
+	if (font->kind == FONT_KIND_COMPOSITE &&
+	    font->coding == FONT_CODING_UTF16 &&
+	    length < 2) {
+		*code = FONT_UTF16_NONE;
+		*single_byte = 1;
+		return 1;
+	}
+
 	/* A simple font, a Type 3 font, and a lone last byte take one byte. */
 	if (font->kind != FONT_KIND_COMPOSITE || length < 2) {
 		*code = bytes[0];
@@ -526,12 +582,22 @@ pdf_font_next_code(
 	/* A composite font's code is two bytes, the high one first. */
 	*code = ((unsigned)bytes[0] << 8) | bytes[1];
 	*single_byte = 0;
-	return 2;
+	if (font->coding != FONT_CODING_UTF16 || length < 4)
+		return 2;
+
+	/* A high surrogate followed by a low one is one character. */
+	high = *code;
+	low = ((unsigned)bytes[2] << 8) | bytes[3];
+	if (high < 0xD800 || high > 0xDBFF || low < 0xDC00 || low > 0xDFFF)
+		return 2;
+	*code = 0x10000U + ((high - 0xD800U) << 10) + (low - 0xDC00U);
+	return 4;
 }
 
 /*
  * Finds the characters one code of a shown string stands for (PDF 1.7
- * section 9.10.2): the font's /ToUnicode CMap, else a simple font's
+ * section 9.10.2): a Uni CMap's code is the character itself; else the
+ * font's /ToUnicode CMap, else a simple font's
  * encoding and /Differences, else a composite font's embedded
  * TrueType program's character map read backward (its CID's glyph),
  * else U+FFFD.  single_byte is the code's length as
@@ -555,6 +621,15 @@ pdf_font_unicode(
 	/* Refuses missing results. */
 	if (font == NULL || characters == NULL || count == NULL || capacity == 0)
 		return EINVAL;
+
+	/* A UTF-16 CMap's code is its character. */
+	if (font->kind == FONT_KIND_COMPOSITE && font->coding == FONT_CODING_UTF16) {
+		characters[0] = composite_character(font, code);
+		if (characters[0] == 0U)
+			characters[0] = 0xfffdU;
+		*count = 1;
+		return 0;
+	}
 
 	/* The /ToUnicode CMap, read the first time. */
 	if (!font->tounicode_read) {
@@ -581,8 +656,8 @@ pdf_font_unicode(
 		return 0;
 	}
 
-	/* A composite font's TrueType program, its character map read backward. */
-	if (font->kind == FONT_KIND_COMPOSITE && font->face != NULL) {
+	/* A composite font's TrueType program, its character map read backward (not a substitute's). */
+	if (font->kind == FONT_KIND_COMPOSITE && font->face != NULL && !font->substituted) {
 		if (!font->glyph_unicode_built) {
 			font->glyph_unicode_built = 1;
 			error = font_build_glyph_unicode(font);
@@ -610,8 +685,9 @@ pdf_font_unicode(
  * (pdf_font_unicode's sources read backward -- the /ToUnicode CMap, a
  * simple font's 256 codes, a composite font's TrueType program's
  * character map (its glyph's CID) -- the code checked forward.
- * *length is its bytes (1, or 2 for a composite font).  Returns 0,
- * EINVAL, ENOENT when the font has none, or ENOMEM.
+ * *length is its bytes (1, or 2 for a composite font).  A substituted or
+ * Uni CMap composite font has none.  Returns 0, EINVAL, ENOENT when the
+ * font has none, or ENOMEM.
  */
 int
 pdf_font_code(
@@ -636,6 +712,10 @@ pdf_font_code(
 	if (font == NULL || code == NULL || length == NULL)
 		return EINVAL;
 	if (font->kind == FONT_KIND_TYPE3)
+		return ENOENT;
+
+	/* A substitute's glyphs are not the document's codes, and a Uni CMap's codes are not CIDs. */
+	if (font->kind == FONT_KIND_COMPOSITE && (font->substituted || font->coding != FONT_CODING_CID))
 		return ENOENT;
 
 	/* The /ToUnicode CMap, read the first time, backward. */
@@ -744,6 +824,7 @@ pdf_font_glyph(
 {
 	struct glyph_slot *slot;
 	unsigned glyph_index;
+	unsigned cid;
 	double advance;
 	double width;
 	int narrower;
@@ -765,9 +846,10 @@ pdf_font_glyph(
 	/* Finds the glyph and its width by the kind of font. */
 	if (font->kind == FONT_KIND_COMPOSITE) {
 		glyph_index = composite_glyph(font, code);
+		cid = composite_cid(font, code);
 		width = font->default_width;
-		if (code < font->cid_widths_count)
-			width = font->cid_widths[code];
+		if (cid < font->cid_widths_count)
+			width = font->cid_widths[cid];
 		glyph->vertical_advance = font->vertical_advance;
 		glyph->origin_x = width / 2.0;
 		glyph->origin_y = font->vertical_origin;
@@ -1011,7 +1093,7 @@ load_font(
 	is_name = pdf_object_is_name(subtype, "Type0");
 	if (is_name) {
 		font->kind = FONT_KIND_COMPOSITE;
-		error = load_composite(document, dictionary, font);
+		error = load_composite(document, cache, dictionary, font);
 		if (error != 0)
 			return error;
 		return 0;
@@ -1117,12 +1199,13 @@ load_simple(
 }
 
 /*
- * Reads a composite font: its one descendant CIDFont, the Identity
- * encoding, the widths and the CID-to-glyph map.
+ * Reads a composite font: its one descendant CIDFont, the encoding (an
+ * Identity or a Uni CMap), the widths and the CID-to-glyph map.
  */
 static int
 load_composite(
 	struct pdf_document *document,
+	struct pdf_font_cache *cache,
 	struct pdf_object *dictionary,
 	struct pdf_font *font)
 {
@@ -1132,13 +1215,14 @@ load_composite(
 	struct pdf_object *descriptor;
 	int is_horizontal;
 	int is_vertical;
+	int is_unicode;
 	int foreign;
 	int error;
 
 	/* The glyphs are not drawn until the font is known to be readable. */
 	font->status = PDF_DISPLAY_SKIPPED;
 
-	/* Reads the encoding: Identity-H or Identity-V; any other CMap is not read yet. */
+	/* Reads the encoding: Identity or a Uni CMap; any other CMap is not read yet. */
 	error = pdf_reader_resolve_key(document, dictionary, "Encoding", &encoding);
 	if (error != 0)
 		return error;
@@ -1146,6 +1230,9 @@ load_composite(
 	is_vertical = pdf_object_is_name(encoding, "Identity-V");
 	if (is_vertical)
 		font->vertical = 1;
+	is_unicode = 0;
+	if (!is_horizontal && !is_vertical)
+		is_unicode = predefined_cmap(encoding, font);
 
 	/* Finds the descendant CIDFont. */
 	error = pdf_reader_resolve_key(document, dictionary, "DescendantFonts", &descendants);
@@ -1165,20 +1252,46 @@ load_composite(
 		return error;
 	read_vertical_metrics(document, cid_font, font);
 
-	/* An encoding that is not an Identity one cannot be mapped yet. */
-	if (!is_horizontal && !is_vertical)
+	/* An encoding the reader does not know cannot be mapped. */
+	if (!is_horizontal && !is_vertical && !is_unicode)
 		return 0;
-
-	/* Reads the embedded program (TrueType, or CFF for a CIDFontType0); none is not drawn. */
 	error = pdf_reader_resolve_key(document, cid_font, "FontDescriptor", &descriptor);
 	if (error != 0)
 		return error;
+
+	/*
+	 * A Uni CMap's codes are characters, which an embedded program's CIDs
+	 * do not follow: a substitute draws them.
+	 */
+	if (is_unicode) {
+		error = load_cjk_substitute(document, cache, dictionary, cid_font, descriptor, font);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Reads the embedded program (TrueType, or CFF for a CIDFontType0). */
 	foreign = 0;
 	error = load_program(document, descriptor, font, &foreign);
 	if (error == ENOMEM)
 		return ENOMEM;
-	if (error != 0)
+	if (error != 0) {
+		/* Without a program, the characters /ToUnicode gives the CIDs are drawn with a substitute. */
+		font->tounicode_read = 1;
+		error = font_read_tounicode(document, font);
+		if (error != 0)
+			return error;
+		if (font->tounicode == NULL)
+			return 0;
+		error = load_cjk_substitute(document, cache, dictionary, cid_font, descriptor, font);
+		if (error != 0)
+			return error;
+
+		/* A program that could not be read marks the list, as a simple font's does. */
+		if (foreign)
+			font->status |= PDF_DISPLAY_SKIPPED;
 		return 0;
+	}
 
 	/* A TrueType program's CIDs reach its glyphs through the CID-to-glyph map; a CFF program's through its charset. */
 	if (font->face != NULL) {
@@ -1190,6 +1303,157 @@ load_composite(
 	/* Succeeded: the font draws its own glyphs. */
 	font->status = 0;
 	return 0;
+}
+
+/*
+ * Chooses and opens the fallback face that draws a composite font by its
+ * characters: the Japanese one for Japanese text, else the other; bold
+ * and italic as the font asks, drawn with a thicker or leaning outline.
+ * A system without the face draws no text, but still places it.
+ */
+static int
+load_cjk_substitute(
+	struct pdf_document *document,
+	struct pdf_font_cache *cache,
+	struct pdf_object *dictionary,
+	struct pdf_object *cid_font,
+	struct pdf_object *descriptor,
+	struct pdf_font *font)
+{
+	struct truetype_design_metrics metrics;
+	struct truetype_face *face;
+	enum font_family family;
+	const char *name;
+	int japanese;
+	int bold;
+	int italic;
+	int error;
+
+	/* Japanese by the name of the CMap or the collection of the CIDFont. */
+	japanese = font->kana_cids;
+	if (!japanese)
+		japanese = composite_japanese(document, cid_font);
+	name = FONT_CJK_OTHER;
+	if (japanese)
+		name = FONT_CJK_JAPANESE;
+
+	/* The Japanese face falls back to the other. */
+	error = open_substitute(cache, name, &face);
+	if (error == ENOENT && japanese)
+		error = open_substitute(cache, FONT_CJK_OTHER, &face);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Reads the em of the substitute. */
+	error = truetype_design_metrics(face, &metrics);
+	if (error != 0 || metrics.units_per_em == 0)
+		return 0;
+
+	/* The style of the font, which the face's one style does not have. */
+	choose_family(document, dictionary, descriptor, &family, &bold, &italic);
+	if (bold)
+		font->bold = FONT_BOLD_WIDTH;
+	if (italic)
+		font->shear = FONT_ITALIC_SHEAR;
+
+	/* Succeeded: the substitute draws the font's characters. */
+	font->face = face;
+	font->units_per_em = (double)metrics.units_per_em;
+	font->substituted = 1;
+	font->status = 0;
+	return 0;
+}
+
+/*
+ * Tells whether an encoding's name is one of the Uni CMaps of a Chinese,
+ * Japanese or Korean collection (UCS-2 or UTF-16, horizontal or
+ * vertical), noting how the font's codes are read if it is.
+ */
+static int
+predefined_cmap(
+	const struct pdf_object *name,
+	struct pdf_font *font)
+{
+	static const char *const prefixes[6] = {
+		"UniJIS-", "UniJIS2004-", "UniJISX0213-", "UniGB-", "UniCNS-", "UniKS-"
+	};
+	const unsigned char *rest;
+	size_t length;
+	size_t prefix;
+	size_t index;
+	int differs;
+	int half_width;
+
+	if (name->type != PDF_OBJECT_NAME)
+		return 0;
+
+	/* The collection the name begins with; the first three are Japanese. */
+	prefix = 0;
+	for (index = 0; index < 6; index++) {
+		prefix = strlen(prefixes[index]);
+		if (name->length <= prefix)
+			continue;
+		differs = memcmp(name->bytes, prefixes[index], prefix);
+		if (differs == 0)
+			break;
+	}
+	if (index == 6)
+		return 0;
+
+	/* UCS2 or UTF16 follows, and the name ends with the writing direction. */
+	rest = name->bytes + prefix;
+	length = name->length - prefix;
+	if (length < 6)
+		return 0;
+	differs = memcmp(rest, "UCS2", 4);
+	if (differs != 0)
+		differs = memcmp(rest, "UTF16", 5);
+	if (differs != 0 || rest[length - 2] != '-')
+		return 0;
+	if (rest[length - 1] != 'H' && rest[length - 1] != 'V')
+		return 0;
+
+	/* The codes are UTF-16, and these are their CIDs. */
+	font->coding = FONT_CODING_UTF16;
+	font->vertical = rest[length - 1] == 'V';
+	font->latin_cid = 1;
+	if (index < 3) {
+		font->kana_cids = 1;
+		half_width = name_contains(name, "-HW-");
+		if (half_width)
+			font->latin_cid = 231;
+	}
+
+	/* Succeeded: the CMap is read. */
+	return 1;
+}
+
+/* Tells whether a CIDFont's collection is Adobe's Japan1. */
+static int
+composite_japanese(
+	struct pdf_document *document,
+	struct pdf_object *cid_font)
+{
+	struct pdf_object *information;
+	struct pdf_object *ordering;
+	int differs;
+	int error;
+
+	/* The collection the font's /CIDSystemInfo names. */
+	error = pdf_reader_resolve_key(document, cid_font, "CIDSystemInfo", &information);
+	if (error != 0 || information->type != PDF_OBJECT_DICTIONARY)
+		return 0;
+	error = pdf_reader_resolve_key(document, information, "Ordering", &ordering);
+	if (error != 0 || ordering->type != PDF_OBJECT_STRING)
+		return 0;
+	if (ordering->length != 6)
+		return 0;
+
+	/* Succeeded: whether it is Japan1. */
+	differs = memcmp(ordering->bytes, "Japan1", 6);
+	return differs == 0;
 }
 
 /*
@@ -2829,23 +3093,92 @@ tex_family(
 	return 1;
 }
 
-/* Finds the glyph of a composite font's CID. */
+/*
+ * Finds the character a code of a composite font stands for (0 for none):
+ * a UTF-16 code itself, unless half a surrogate pair, else the first one
+ * /ToUnicode gives the CID.
+ */
+static uint32_t
+composite_character(
+	const struct pdf_font *font,
+	unsigned code)
+{
+	uint32_t characters[8];
+	size_t count;
+	int error;
+
+	/* A UTF-16 code is its character. */
+	if (font->coding == FONT_CODING_UTF16) {
+		if (code >= 0xD800 && code <= 0xDFFF)
+			return 0;
+		return code;
+	}
+
+	/* A CID's characters are the CMap's. */
+	if (font->tounicode == NULL)
+		return 0;
+	error = pdf_tounicode_lookup(font->tounicode, code, 2U, characters, sizeof(characters) / sizeof(characters[0]), &count);
+	if (error != 0 || count == 0)
+		return 0;
+
+	/* Succeeded: the first of them. */
+	return characters[0];
+}
+
+/*
+ * Finds the CID whose width a code of a composite font takes: the code
+ * itself, or a UTF-16 character's in the collection (FONT_CID_NONE for
+ * one the reader's table does not have).
+ */
+static unsigned
+composite_cid(
+	const struct pdf_font *font,
+	unsigned code)
+{
+	/* An Identity code is the CID. */
+	if (font->coding == FONT_CODING_CID)
+		return code;
+
+	/* The Latin characters, and Japan1's half-width katakana. */
+	if (font->latin_cid != 0 && code >= 0x20 && code <= 0x7E)
+		return font->latin_cid + code - 0x20;
+	if (font->kana_cids && code >= 0xFF61 && code <= 0xFF9F)
+		return FONT_KANA_CID + code - 0xFF61;
+
+	/* Succeeded: no CID, and so the default width. */
+	return FONT_CID_NONE;
+}
+
+/* Finds the glyph of a composite font's code. */
 static unsigned
 composite_glyph(
 	const struct pdf_font *font,
-	unsigned cid)
+	unsigned code)
 {
+	uint32_t character;
 	size_t position;
 	unsigned glyph;
 	int cid_keyed;
 	int error;
 
+	/* A substitute draws the code's character. */
+	if (font->substituted) {
+		character = composite_character(font, code);
+		if (character == 0)
+			return 0;
+		return truetype_glyph_index(font->face, character);
+	}
+
+	/* A UTF-16 font without a substitute has no glyphs. */
+	if (font->coding != FONT_CODING_CID)
+		return 0;
+
 	/* A CID-keyed CFF program's charset gives each CID its glyph; another CFF program's glyphs are the CIDs. */
 	if (font->charstrings != NULL) {
 		cid_keyed = pdf_charstrings_cid_keyed(font->charstrings);
 		if (!cid_keyed)
-			return cid;
-		error = pdf_charstrings_cid(font->charstrings, cid, &glyph);
+			return code;
+		error = pdf_charstrings_cid(font->charstrings, code, &glyph);
 		if (error != 0)
 			return 0;
 		return glyph;
@@ -2853,10 +3186,10 @@ composite_glyph(
 
 	/* The identity when the font has no map. */
 	if (font->cid_map == NULL)
-		return cid;
+		return code;
 
 	/* A CID past the map has no glyph. */
-	position = (size_t)cid * 2;
+	position = (size_t)code * 2;
 	if (position + 2 > font->cid_map_size)
 		return 0;
 

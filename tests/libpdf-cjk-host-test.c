@@ -171,14 +171,15 @@ build_pdf(struct buffer *pdf, const struct font_spec *spec, const char *content,
 	    spec->tounicode == NULL ? "" : " /ToUnicode 8 0 R");
 
 	offsets[6] = pdf->size;
-	printf_append(pdf, "6 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MS-Mincho /CIDSystemInfo << /Registry (Adobe) /Ordering (%s) /Supplement 0 >> /FontDescriptor 7 0 R /DW 1000 %s >>\nendobj\n",
-	    spec->ordering, spec->widths == NULL ? "" : spec->widths);
+	printf_append(pdf, "6 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MS-Mincho /CIDSystemInfo << /Registry (Adobe) /Ordering (%s) /Supplement 0 >> /FontDescriptor 7 0 R %s >>\nendobj\n",
+	    spec->ordering, spec->widths == NULL ? "/DW 1000" : spec->widths);
 
 	offsets[7] = pdf->size;
 	printf_append(pdf, "7 0 obj\n<< /Type /FontDescriptor /FontName /MS-Mincho /Flags 4 %s >>\nendobj\n",
 	    spec->embedded == NULL ? "" : "/FontFile2 9 0 R");
 
 	if (spec->tounicode != NULL) {
+		count = 9;
 		offsets[8] = pdf->size;
 		memset(&stream, 0, sizeof(stream));
 		printf_append(&stream, "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n%s\nendcmap\nend\nend\n", spec->tounicode);
