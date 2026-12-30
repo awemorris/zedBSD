@@ -1052,14 +1052,19 @@ state_capability(
 		glDisable(capability);
 }
 
-/* Binds what the page has bound: nothing yet of its own, and the drawing buffer as the framebuffer. */
+/* Binds what the page has bound: its program, nothing else yet of its own, and the drawing buffer as the framebuffer. */
 static void
 state_restore_bindings(
 	struct webgl_context *context)
 {
-	/* The program and the vertex array, which the layer's copy uses its own of. */
-	glUseProgram(0U);
+	GLuint program;
+
+	/* The vertex array, which the layer's copy uses its own of. */
 	glBindVertexArray(0U);
+
+	/* The page's program, or none when it has none that can draw. */
+	program = webgl_program_name_in_use(context);
+	glUseProgram(program);
 
 	/* The first unit's texture, then the page's active unit. */
 	glActiveTexture(GL_TEXTURE0);

@@ -561,4 +561,6 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
-	$(LIBBROWSER_DIR)/webgl/present.c
+	$(LIBBROWSER_DIR)/webgl/present.c \
+	$(LIBBROWSER_DIR)/webgl/program.c \
+	$(LIBBROWSER_DIR)/webgl/uniform.c
