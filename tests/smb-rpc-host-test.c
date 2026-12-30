@@ -129,6 +129,11 @@ static void test_share_names(void);
 static void test_share_comments(void);
 static void test_share_answers(void);
 static void test_share_count(void);
+static void broken_take(struct smb_rpc_answer *answer, const uint8_t *bytes, size_t size, int cut);
+static void broken_vary(struct smb_rpc_answer *answer, const uint8_t *bytes, size_t size);
+static size_t broken_correct(uint8_t *bytes, size_t fragments);
+static void test_broken(void);
+static void test_random(void);
 static int pipe_call(struct link *link, const struct smb_handle *handle, const uint8_t *request, size_t size, struct smb_rpc_answer *answer, const struct asking *asking, struct outcome *outcome);
 static void shares_ask(const struct asking *asking, struct outcome *outcome);
 static const struct smb_rpc_share *outcome_find(const struct outcome *outcome, const char *name);
@@ -181,6 +186,8 @@ main(
 	test_share_comments();
 	test_share_answers();
 	test_share_count();
+	test_broken();
+	test_random();
 
 	/* The exchange against the server. */
 	test_server_list();
@@ -1561,4 +1568,197 @@ test_server_faults(void)
 	options[4] = NULL;
 	shares_ask(&asking, &outcome);
 	check(outcome.enum_add == -1 && outcome.status == STATUS_PIPE_DISCONNECTED, "a broken pipe");
+}
+
+/* Gives broken bytes to every reader and checks that each answers as it may; cut bytes are never a success. */
+static void
+broken_take(
+	struct smb_rpc_answer *answer,
+	const uint8_t *bytes,
+	size_t size,
+	int cut)
+{
+	struct smb_rpc_share share;
+	size_t index;
+	int added;
+	int checked;
+	int error;
+	int fits;
+
+	/* The add answers one of its values. */
+	smb_rpc_answer_clear(answer);
+	added = smb_rpc_answer_add(answer, bytes, size);
+	fits = added == 0 || added == EAGAIN || added == EPROTO || added == EACCES || added == EIO || added == ENOMEM;
+	check(fits, "what the add answers");
+
+	/* So does the check of a bind. */
+	checked = smb_rpc_bind_check(answer);
+	fits = checked == 0 || checked == EPROTO || checked == EOPNOTSUPP;
+	check(fits, "what the bind check answers");
+
+	/* So does every share, to the first that is refused. */
+	for (index = 0; index <= 4097U; index++) {
+		error = smb_rpc_share(answer, index, &share);
+		if (error != 0)
+			break;
+	}
+	fits = error == ENOENT || error == EPROTO || error == EACCES || error == EIO;
+	check(fits, "what the shares answer");
+
+	/* Bytes that were cut off are never taken for a list. */
+	if (cut) {
+		check(added != 0, "a cut answer is not whole");
+		check(index == 0 && error == EPROTO, "a cut answer lists nothing");
+	}
+}
+
+/* Every bit turned and every place filled with some large and small values. */
+static void
+broken_vary(
+	struct smb_rpc_answer *answer,
+	const uint8_t *bytes,
+	size_t size)
+{
+	static const uint32_t values[] = { 0U, 1U, 0x7fffffffU, 0xffffffffU };
+	static uint8_t changed[4096];
+	size_t at;
+	size_t value;
+	unsigned bit;
+
+	/* One bit at a time. */
+	for (at = 0; at < size; at++) {
+		for (bit = 0; bit < 8U; bit++) {
+			memcpy(changed, bytes, size);
+			changed[at] ^= (uint8_t)(1U << bit);
+			broken_take(answer, changed, size, 0);
+		}
+	}
+
+	/* Four bytes at a time, at every place. */
+	for (at = 0; at + 4U <= size; at++) {
+		for (value = 0; value < sizeof(values) / sizeof(values[0]); value++) {
+			memcpy(changed, bytes, size);
+			smb_put32(changed + at, values[value]);
+			broken_take(answer, changed, size, 0);
+		}
+	}
+}
+
+/* A correct answer of three shares in one or three fragments. */
+static size_t
+broken_correct(
+	uint8_t *bytes,
+	size_t fragments)
+{
+	static uint16_t names[3][UNITS_ROOM];
+	static uint16_t comments[UNITS_ROOM];
+	static uint8_t stub[1024];
+	struct share_spec shares[3];
+	size_t size;
+	size_t fragment;
+
+	/* A share with a comment, the pipe share and one without a comment. */
+	memset(shares, 0, sizeof(shares));
+	shares[0].name = names[0];
+	shares[0].name_count = units_of("data", names[0]);
+	shares[0].comment = comments;
+	shares[0].comment_count = units_of("Files", comments);
+	shares[1].name = names[1];
+	shares[1].name_count = units_of("IPC$", names[1]);
+	shares[1].type = 0x80000003U;
+	shares[2].name = names[2];
+	shares[2].name_count = units_of("hidden$", names[2]);
+	size = list_stub(stub, shares, 3U, 0U);
+
+	/* One fragment, or about three of the same size. */
+	fragment = size;
+	if (fragments != 1U)
+		fragment = size / 3U + 1U;
+	wire_response(stub, size, fragment);
+	memcpy(bytes, wire.bytes, wire.size);
+	return wire.size;
+}
+
+/* A correct answer cut at every length, given a byte at a time, and changed. */
+static void
+test_broken(void)
+{
+	static uint8_t correct[4096];
+	static uint8_t body[256];
+	struct smb_rpc_answer *answer;
+	size_t fragments;
+	size_t size;
+	size_t length;
+	size_t at;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "broken");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+	for (fragments = 1; fragments <= 3U; fragments += 2U) {
+		size = broken_correct(correct, fragments);
+
+		/* Whole, and a byte at a time. */
+		error = wire_add_pieces(answer, 1U);
+		check(error == 0, "a byte at a time");
+		share_check(answer, 0U, "data", "Files", 0U, 0);
+		share_check(answer, 2U, "hidden$", "", 0U, 1);
+
+		/* Every shorter length. */
+		for (length = 0; length < size; length++)
+			broken_take(answer, correct, length, 1);
+
+		/* Changed. */
+		broken_vary(answer, correct, size);
+	}
+
+	/* The bind_ack the same way. */
+	length = bind_ack_body(body, "\\PIPE\\srvsvc", 13U, 1U, 0U);
+	wire_clear();
+	wire_pdu(PDU_BIND_ACK, PDU_WHOLE, 1U, body, length);
+	size = wire.size;
+	memcpy(correct, wire.bytes, size);
+	for (at = 0; at < size; at++)
+		broken_take(answer, correct, at, 1);
+	broken_vary(answer, correct, size);
+	smb_rpc_answer_close(answer);
+}
+
+/* Random bytes, half of them behind the header of a response. */
+static void
+test_random(void)
+{
+	static uint8_t bytes[1024];
+	static uint8_t body[1024];
+	struct smb_rpc_answer *answer;
+	size_t length;
+	size_t at;
+	unsigned round;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "random");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+	for (round = 0; round < 20000U; round++) {
+		length = (size_t)rand() % 600U;
+		for (at = 0; at < length; at++)
+			body[at] = (uint8_t)rand();
+
+		/* Small values make the counts of the list believable more often. */
+		if (round % 4U == 2U) {
+			for (at = 0; at + 4U <= length; at += 4U)
+				smb_put32(body + at, (uint32_t)(rand() % 16));
+		}
+
+		/* Raw bytes, or a response with them as its stub. */
+		if (round % 2U == 0U) {
+			memcpy(bytes, body, length);
+			broken_take(answer, bytes, length, 0);
+		} else {
+			wire_clear();
+			wire_pdu(PDU_RESPONSE, PDU_WHOLE, 2U, body, length);
+			broken_take(answer, wire.bytes, wire.size, 0);
+		}
+	}
+	smb_rpc_answer_close(answer);
 }
