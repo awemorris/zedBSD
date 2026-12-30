@@ -5,6 +5,7 @@
 #
 #   sh tests/cloud-run-host-test.sh OUTDIR
 #
+# The part shared with the control's test is tests/cloud-daemon-driver.c.
 # The daemon and the test are one program: with --daemon it is the daemon,
 # taking a program's file operations from its standard input.  The last line
 # is "cloud-run: PASS" or "cloud-run: FAIL (number)".
@@ -91,6 +92,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 "$CC" $FLAGS -pthread \
 	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" \
 	"$ROOT/tests/cloud-run-host-test.c" \
+	"$ROOT/tests/cloud-daemon-driver.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
 	"$ROOT/tests/cloudsync-services.c" \
 	"$OUT/main.o" \
