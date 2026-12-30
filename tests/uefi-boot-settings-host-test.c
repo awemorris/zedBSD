@@ -995,7 +995,7 @@ test_read_faults(
 	}
 }
 
-/* The boots the loader made before this change, line for line. */
+/* A disk with zedbsd.cfg alone boots and reports line for line. */
 static void
 test_usual_only(
 	void)
@@ -1018,7 +1018,7 @@ test_usual_only(
 		    "loader: kernel path vmunix\r\nloader: parameters boot0=UUID=1234-ABCD init=/usual\r\n",
 		    0);
 
-	/* A line the parser refuses stops the boot, as before. */
+	/* A line the parser refuses stops the boot. */
 	reset_world();
 	put(VOLUME_OWN, FILE_USUAL, BROKEN_TEXT);
 	run_boot();
@@ -1122,7 +1122,7 @@ test_load_choices(
 		    "loader: kernel path vmunix\r\nloader: parameters boot0=UUID=1234-ABCD init=/backup\r\n",
 		    10);
 
-	/* Nothing good: the reason and the stop of before. */
+	/* Nothing good: the usual file's reason, and the boot stops. */
 	reset_world();
 	put(VOLUME_OWN, FILE_USUAL, BROKEN_TEXT);
 	put(VOLUME_OWN, FILE_BACKUP, BROKEN_TEXT);

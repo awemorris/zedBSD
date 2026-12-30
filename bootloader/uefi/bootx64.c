@@ -2710,6 +2710,7 @@ load_selected_configuration(
 	UINTN once_size;
 	unsigned hold_seconds;
 	int once;
+	int usual_next;
 
 	/* Refuses a volume without the open file that marked it. */
 	if (discovered == 0 || discovered->config == 0 || configuration == 0)
@@ -2736,12 +2737,16 @@ load_selected_configuration(
 					     configuration,
 					     &hold_seconds);
 		if (EFI_ERROR(status)) {
-			/* Holds the reason on the screen before the next screen replaces it. */
-			if (boot_settings.choice.source == ZBL_BOOT_SOURCE_BACKUP ||
-			    boot_settings.choice.source == ZBL_BOOT_SOURCE_TRIAL)
-				console_ascii(context, "loader: the one-time config is rejected\n");
-			else
+			/* zedbsd.cfg is named only when it is what comes next. */
+			usual_next = (boot_settings.choice.source != ZBL_BOOT_SOURCE_BACKUP &&
+				      boot_settings.choice.source != ZBL_BOOT_SOURCE_TRIAL &&
+				      boot_settings.files.zedbsd != ZBL_BOOT_FILE_ABSENT);
+			if (usual_next)
 				console_ascii(context, "loader: the one-time config is rejected; zedbsd.cfg is booted\n");
+			else
+				console_ascii(context, "loader: the one-time config is rejected\n");
+
+			/* Holds the reason on the screen before the next screen replaces it. */
 			hold_screen(context, hold_seconds);
 		} else {
 			console_ascii(context, "loader: zedonce.cfg is booted this time\n");

@@ -20,6 +20,7 @@
  */
 
 #include "boot-settings.h"
+#include "menu-files.h"
 
 /* The path of the usual configuration, the one the loader has always opened. */
 static const CHAR16 usual_path[] = { '\\', 'Z', 'E', 'D', 'B', 'S', 'D', '.', 'C', 'F', 'G', 0 };
