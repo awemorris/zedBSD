@@ -36,6 +36,8 @@ failed=0
 
 # A loop of three million elements takes 60 MB when each is freed soon, and more than 1300 when none is before the script ends.
 loop_most_kib=200000
+loop_count=3000000
+[ "$sanitized" = 0 ] || loop_count=100000
 
 # The page of the animation frames has about 20 MB that live and lets 200 MB go.
 frames_most_bytes=100000000
@@ -51,7 +53,7 @@ trap cleanup EXIT
 
 # The server of the pages: a style sheet that is late, and two answers that come while a script waits for it.
 : > "$work/port"
-/usr/bin/python3 -I - "$work/port" 2> "$work/server.log" <<'PY' &
+/usr/bin/python3 -I - "$work/port" "$loop_count" 2> "$work/server.log" <<'PY' &
 import http.server
 import socketserver
 import sys
@@ -89,7 +91,7 @@ addEventListener('blur', function () { document.body.offsetHeight; script(); });
 addEventListener('load', function () { document.getElementById('o').focus(); console.log('focus ' + document.activeElement.id); });
 </script></body></html>"""
 
-LOOP = "var n = 0; for (var i = 0; i < 3000000; i++) { if (document.createElement('div')) n++; } console.log('end ' + n);"
+LOOP = "var n = 0; for (var i = 0; i < %s; i++) { if (document.createElement('div')) n++; } console.log('end ' + n);" % sys.argv[2]
 
 FRAME = '<!DOCTYPE html><iframe srcdoc="<script>' + LOOP + '</script>"></iframe>'
 
@@ -298,14 +300,14 @@ done
 unset VM_GC_BODIES
 
 # The elements a long script lets go do not wait for its end.
-run frame frame 'end 3000000\n' --settle-ms=1000 && resident frame "$loop_most_kib"
+run frame frame "end $loop_count\n" --settle-ms=1000 && resident frame "$loop_most_kib"
 for script in change fonts part sheet state parsed leave; do
-	run "$script" "$script" 'end 3000000\n' --threads --settle-ms=1000 && resident "$script" "$loop_most_kib"
+	run "$script" "$script" "end $loop_count\n" --threads --settle-ms=1000 && resident "$script" "$loop_most_kib"
 done
-run click click 'end 3000000\n' --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"
-run insert insert 'end 3000000\n' --threads --settle-ms=1000 && resident insert "$loop_most_kib"
-run observe observe 'end 3000000\n' --threads --settle-ms=1000 && resident observe "$loop_most_kib"
-run observe-script observe-script 'end 3000000\nwaited\n' --threads --settle-ms=1000 && resident observe-script "$loop_most_kib"
+run click click "end $loop_count\n" --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"
+run insert insert "end $loop_count\n" --threads --settle-ms=1000 && resident insert "$loop_most_kib"
+run observe observe "end $loop_count\n" --threads --settle-ms=1000 && resident observe "$loop_most_kib"
+run observe-script observe-script "end $loop_count\nwaited\n" --threads --settle-ms=1000 && resident observe-script "$loop_most_kib"
 
 # Frames that follow one another, on a thread of their own: a heap that comes to its limit is collected all the same.
 if run frames frames 'end true\n' --threads --settle-ms=20000; then
