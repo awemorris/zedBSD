@@ -2845,6 +2845,31 @@ check_window(void)
 	expect(!kwl_record_busy() && window_kept == NULL && window_closes != 0U, "ended and let go");
 	expect(strstr(told_body, "The window changed its size.") != NULL, "the size is told");
 
+	/* A window gone while frames are in flight is stopped and saved; its picture goes once they are done. */
+	reset();
+	(void)kwl_record_begin(server, &choice);
+	spawn_deliver(0);
+	tick();
+	recorder_ready_sized(400U, 300U);
+	tick();
+	clock_ms += 3000U;
+	tick();
+	(void)usleep(40000);
+	kwl_record_draw_window(server, NULL);
+	in_flight_answer = 2U;
+	window_closes = 0U;
+	kwl_record_stop(server, KWL_RECORD_CLOSED);
+	tick();
+	tick();
+	recorder_done(0, "/home/someone/Videos/closed.mp4");
+	recorder_close();
+	tick();
+	expect(kwl_record_busy() && window_closes == 0U, "its picture stays while a frame holds a grab");
+	expect(strstr(told_body, "The window was closed.") != NULL, "saved and told");
+	in_flight_answer = 0U;
+	tick();
+	expect(!kwl_record_busy() && window_closes != 0U, "then it goes");
+
 	/* A window that closed before a picture saves nothing and says why. */
 	reset();
 	(void)kwl_record_begin(server, &choice);

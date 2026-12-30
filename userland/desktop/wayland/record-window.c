@@ -700,6 +700,7 @@ window_pass(
 	VkFramebuffer framebuffer_saved;
 	VkDescriptorSet backdrop_saved;
 	VkDeviceSize offset;
+	VkImageMemoryBarrier barrier;
 	unsigned recording_saved;
 	unsigned section_saved;
 	unsigned backdrop_recording_saved;
@@ -737,6 +738,9 @@ window_pass(
 		clear.color.float32[1] = 31.0f / 255.0f;
 		clear.color.float32[2] = 34.0f / 255.0f;
 	}
+
+	/* The earlier frames' copies from the picture are done before it is drawn again. */
+	kwl_list_pipeline_barrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0U, 0U, NULL, 0U, NULL, 0U, NULL);
 
 	/* The pass on the picture. */
 	memset(&pass, 0, sizeof(pass));
@@ -779,6 +783,21 @@ window_pass(
 	kwl_list_end_render_pass(command);
 	kwl_compose_bind_forget(compose);
 
+	/* The drawn picture is left to be copied from. */
+	memset(&barrier, 0, sizeof(barrier));
+	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+	barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	barrier.image = record_window.image;
+	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	barrier.subresourceRange.levelCount = 1U;
+	barrier.subresourceRange.layerCount = 1U;
+	kwl_list_pipeline_barrier(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
+
 	/* The state given back. */
 	server->view_pixels_width = 0U;
 	server->view_pixels_height = 0U;
@@ -800,8 +819,8 @@ window_pass(
 
 /*
  * Makes the pass of the window's picture: one attachment of the output's
- * format, so that the frame's pipelines draw into it, cleared and left to be
- * copied from.
+ * format, cleared, with the output's pass's one dependency, so that the
+ * frame's pipelines draw into it (the render passes are compatible).
  */
 static VkResult
 window_make_pass(
@@ -810,7 +829,7 @@ window_make_pass(
 	VkAttachmentDescription attachment;
 	VkAttachmentReference reference;
 	VkSubpassDescription subpass;
-	VkSubpassDependency dependencies[2];
+	VkSubpassDependency dependency;
 	VkRenderPassCreateInfo pass;
 
 	/* One colour attachment. */
@@ -822,7 +841,7 @@ window_make_pass(
 	attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
 	attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 	attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	attachment.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	memset(&reference, 0, sizeof(reference));
 	reference.attachment = 0U;
 	reference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -831,20 +850,13 @@ window_make_pass(
 	subpass.colorAttachmentCount = 1U;
 	subpass.pColorAttachments = &reference;
 
-	/* Written after the earlier frames' copies from it, and copied from after it is written. */
-	memset(dependencies, 0, sizeof(dependencies));
-	dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[0].dstSubpass = 0U;
-	dependencies[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[1].srcSubpass = 0U;
-	dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-	dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-	dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	dependencies[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
-	dependencies[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	/* Written after the colour output before it, as the output's pass is. */
+	memset(&dependency, 0, sizeof(dependency));
+	dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+	dependency.dstSubpass = 0U;
+	dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+	dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 
 	/* The pass. */
 	memset(&pass, 0, sizeof(pass));
@@ -853,8 +865,8 @@ window_make_pass(
 	pass.pAttachments = &attachment;
 	pass.subpassCount = 1U;
 	pass.pSubpasses = &subpass;
-	pass.dependencyCount = 2U;
-	pass.pDependencies = dependencies;
+	pass.dependencyCount = 1U;
+	pass.pDependencies = &dependency;
 	return vkCreateRenderPass(compose->device, &pass, NULL, &record_window.pass);
 }
 
