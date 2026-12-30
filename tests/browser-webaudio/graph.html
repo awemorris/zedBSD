@@ -38,7 +38,7 @@ function hidden() {
 function construction() {
   var C = OfflineAudioContext;
   var c = new C(2, 128, 44100);
-  equal('shown names', 'GainNode' in window && 'BaseAudioContext' in window && 'ConstantSourceNode' in window, true);
+  equal('shown names present', 'GainNode' in window && 'BaseAudioContext' in window && 'ConstantSourceNode' in window, true);
   equal('shown c2 sampleRate', c.sampleRate, 44100);
   equal('shown c2 length', c.length, 128);
   equal('shown c2 channels', c.destination.channelCount, 2);
