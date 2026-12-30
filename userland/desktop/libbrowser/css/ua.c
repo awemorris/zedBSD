@@ -62,6 +62,8 @@ const char css_user_agent_sheet[] =
 	"thead, tbody, tfoot, tr, colgroup { border-color: inherit; }\n"
 	"thead, tbody, tfoot { vertical-align: middle; }\n"
 	"tr, td, th { vertical-align: inherit; }\n"
+	/* A form that the parser leaves empty in a table takes no place (the HTML Standard's rendering section). */
+	":is(table, thead, tbody, tfoot, tr) > form { display: none !important; }\n"
 	"th { text-align: center; }\n"
 	"html { color: CanvasText; font-family: serif; font-size: medium; line-height: normal; }\n"
 	":root { view-transition-name: root; }\n"
