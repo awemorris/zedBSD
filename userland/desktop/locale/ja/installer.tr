@@ -12,11 +12,13 @@ msg	This disk is too small.	このディスクは小さすぎます。
 # userland/desktop/locale/installer.keys:8
 msg	The disk is too small to use this way.	この使い方にはディスクが小さすぎます。
 # userland/desktop/locale/installer.keys:9
-msg	The disk's partition table is damaged, so its free space is not known.	パーティションテーブルが壊れているため、空き領域がわかりません。
+msg	The disk's partition table is damaged, so its free space is not known. "diskpart repair" in a terminal shows whether it can be repaired.	パーティションテーブルが壊れているため、空き領域がわかりません。ターミナルの「diskpart repair」で、直せるかどうかを確かめられます。
 # userland/desktop/locale/installer.keys:10
 msg	Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.	空き領域を使えるのは GPT のディスクだけです。ディスク全体を使ってください。
 # userland/desktop/locale/installer.keys:11
 msg	The disk's partition table cannot be edited here.	このディスクのパーティションテーブルはここでは編集できません。
+# userland/desktop/locale/installer.keys:95
+msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	パーティションテーブルの 2 つの写しの片方が壊れています。ターミナルの「diskpart repair」で直せます。
 # userland/desktop/locale/installer.keys:13
 msg	EFI system	EFI システム
 # userland/desktop/locale/installer.keys:14

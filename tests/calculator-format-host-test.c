@@ -267,6 +267,7 @@ main(void)
 		return 1;
 	}
 
+	/* Succeeded: every case held. */
 	printf("calculator-format-host-test: PASS\n");
 	return 0;
 }
@@ -282,6 +283,8 @@ test_answer_table(void)
 	char text[CALC_ANSWER_ROOM];
 	size_t length;
 	size_t i;
+	size_t size;
+	int order;
 
 	/* One row at a time. */
 	for (i = 0; i < sizeof(test_answers) / sizeof(test_answers[0]); i++) {
@@ -291,9 +294,13 @@ test_answer_table(void)
 			test_fail("number", row->number);
 			continue;
 		}
+
+		/* The locale of the row's language. */
 		locale = calc_locale_of(row->language);
 		length = calc_format_answer(&number, locale, row->form, row->digits, text, sizeof(text));
-		if (strcmp(text, row->expected) != 0 || length != strlen(text)) {
+		order = strcmp(text, row->expected);
+		size = strlen(text);
+		if (order != 0 || length != size) {
 			printf("%s %s: \"%s\", expected \"%s\"\n", row->number, row->language, text, row->expected);
 			test_fail("answer", row->number);
 		}
@@ -369,6 +376,8 @@ test_items(void)
 	size_t i;
 	size_t length;
 	int taken;
+	size_t size;
+	int order;
 
 	/* The line of the specification, item by item. */
 	locale = calc_locale_of("en");
@@ -379,14 +388,23 @@ test_items(void)
 		test_fail("items", line);
 		return;
 	}
+
+	/* The line as its items make it, one after another. */
 	whole[0] = '\0';
 	for (i = 0; i < sizeof(pieces) / sizeof(pieces[0]); i++) {
 		length = calc_format_item(&expression, (int)i, locale, text, sizeof(text));
-		if (strcmp(text, pieces[i]) != 0 || length != strlen(text))
+		order = strcmp(text, pieces[i]);
+		size = strlen(text);
+		if (order != 0 || length != size)
 			test_fail("item", pieces[i]);
+
+		/* Puts it on the line. */
 		strcat(whole, text);
 	}
-	if (strcmp(whole, "12,345.5 " TIMES " " MINUS "2 + sin(3)") != 0)
+
+	/* The whole line. */
+	order = strcmp(whole, "12,345.5 " TIMES " " MINUS "2 + sin(3)");
+	if (order != 0)
 		test_fail("line", whole);
 
 	/* One item of each kind. */
@@ -397,9 +415,12 @@ test_items(void)
 			test_fail("read", items[i].written);
 			continue;
 		}
+
+		/* The item in the row's language. */
 		locale = calc_locale_of(items[i].language);
 		calc_format_item(&expression, items[i].index, locale, text, sizeof(text));
-		if (strcmp(text, items[i].expected) != 0) {
+		order = strcmp(text, items[i].expected);
+		if (order != 0) {
 			printf("%s [%d]: \"%s\", expected \"%s\"\n", items[i].written, items[i].index, text, items[i].expected);
 			test_fail("kind", items[i].written);
 		}
@@ -417,6 +438,7 @@ test_paste_table(void)
 	static char long_text[CALC_PASTE_MAX + 2];
 	size_t i;
 	int taken;
+	int order;
 
 	/* One row at a time; a text not read leaves the expression alone. */
 	for (i = 0; i < sizeof(test_pastes) / sizeof(test_pastes[0]); i++) {
@@ -427,18 +449,27 @@ test_paste_table(void)
 		locale = calc_locale_of(row->language);
 		taken = calc_paste_read(&expression, row->text, strlen(row->text), locale);
 		if (row->expected == NULL) {
-			if (taken != 0 || memcmp(&expression, &before, sizeof(before)) != 0) {
+			order = memcmp(&expression, &before, sizeof(before));
+			if (taken != 0 || order != 0) {
 				printf("row %lu read: \"%s\"\n", (unsigned long)i, row->text);
 				test_fail("paste refused", row->text);
 			}
+
+			/* Nothing more to check of a text refused. */
 			continue;
 		}
+
+		/* A text that should read was read. */
 		if (taken == 0) {
 			test_fail("paste not read", row->text);
 			continue;
 		}
+
+		/* The caret is at the end. */
 		if (expression.caret != expression.count)
 			test_fail("paste caret", row->text);
+
+		/* The items are the ones expected. */
 		test_check_written("paste", &expression, row->expected);
 	}
 
@@ -450,6 +481,8 @@ test_paste_table(void)
 	taken = calc_paste_read(&expression, long_text, CALC_PASTE_MAX, locale);
 	if (taken == 0)
 		test_fail("paste length", "4096");
+
+	/* One byte more is not read. */
 	taken = calc_paste_read(&expression, long_text, CALC_PASTE_MAX + 1U, locale);
 	if (taken != 0)
 		test_fail("paste length", "4097");
@@ -475,6 +508,7 @@ test_round_trips(void)
 	size_t i;
 	size_t j;
 	int taken;
+	size_t size;
 
 	/* Every row in every language. */
 	for (j = 0; j < sizeof(languages) / sizeof(languages[0]); j++) {
@@ -487,9 +521,14 @@ test_round_trips(void)
 				test_fail("round read", row->written);
 				continue;
 			}
+
+			/* The text a copy gives. */
 			length = calc_format_copy(&expression, locale, text, sizeof(text));
-			if (length != strlen(text))
+			size = strlen(text);
+			if (length != size)
 				test_fail("copy length", row->written);
+
+			/* It reads back. */
 			calc_expression_clear(&read);
 			taken = calc_paste_read(&read, text, length, locale);
 			if (taken == 0) {
@@ -497,6 +536,8 @@ test_round_trips(void)
 				test_fail("round paste", row->written);
 				continue;
 			}
+
+			/* To the same items. */
 			test_check_written("round", &read, row->expected);
 		}
 	}
@@ -533,14 +574,20 @@ test_random(void)
 				length++;
 				continue;
 			}
+
+			/* Or a piece of an expression. */
 			below = test_random_below((unsigned)(sizeof(pieces) / sizeof(pieces[0])));
 			piece = pieces[below];
 			size = strlen(piece);
 			if (length + size > wanted)
 				break;
+
+			/* Appended whole. */
 			memcpy(text + length, piece, size);
 			length += size;
 		}
+
+		/* Read in each language in turn. */
 		locale = calc_locale_of(languages[step % 3L]);
 		calc_expression_clear(&expression);
 		taken = calc_paste_read(&expression, text, length, locale);
@@ -557,10 +604,12 @@ test_check_written(
 	const char *expected)
 {
 	char written[CALC_TEXT_ROOM];
+	int order;
 
 	/* The written form tells the items apart. */
 	calc_expression_write(expression, written, sizeof(written));
-	if (strcmp(written, expected) != 0) {
+	order = strcmp(written, expected);
+	if (order != 0) {
 		printf("%s: \"%s\", expected \"%s\"\n", what, written, expected);
 		test_fail(what, expected);
 	}
@@ -574,6 +623,7 @@ test_random_below(
 	/* A linear congruential step, keeping the upper bits. */
 	test_random_state = (test_random_state * 1103515245UL + 12345UL) & 0xffffffffUL;
 
+	/* Succeeded: a number under the limit. */
 	return (unsigned)((test_random_state >> 8) % limit);
 }
 

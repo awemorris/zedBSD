@@ -139,8 +139,12 @@ calc_menu_send(
 	menu_translate(entries, sizeof(entries) / sizeof(entries[0]));
 	menu_shown_valid = 0;
 	error = kl_window_set_menu(window, entries, sizeof(entries) / sizeof(entries[0]));
+
+	/* Without the service the keys work all the same, so that is no failure. */
 	if (error == ENOTSUP)
 		return 0;
+
+	/* Any other refusal is the caller's to report. */
 	if (error != 0)
 		return error;
 
@@ -170,24 +174,40 @@ calc_menu_states(
 	can_redo = calc_engine_can_redo(engine);
 	if (can_undo == 0)
 		states[CALC_ACTION_UNDO] = KL_ACTION_DISABLED;
+
+	/* Nor is there a change to bring back without one taken back. */
 	if (can_redo == 0)
 		states[CALC_ACTION_REDO] = KL_ACTION_DISABLED;
+
+	/* Without an answer, or one so far, there is none to copy. */
 	if (engine->answered == 0 && engine->has_live == 0)
 		states[CALC_ACTION_COPY] = KL_ACTION_DISABLED;
+
+	/* An empty expression has nothing to clear. */
 	if (engine->expression.count == 0)
 		states[CALC_ACTION_CLEAR] = KL_ACTION_DISABLED;
+
+	/* The mode shown. */
 	if (scientific != 0)
 		states[CALC_ACTION_SCIENTIFIC] = KL_ACTION_CHECKED;
 	else
 		states[CALC_ACTION_BASIC] = KL_ACTION_CHECKED;
+
+	/* The unit the angles are in. */
 	if (engine->unit == NUMBER_RADIANS)
 		states[CALC_ACTION_RADIANS] = KL_ACTION_CHECKED;
 	else
 		states[CALC_ACTION_DEGREES] = KL_ACTION_CHECKED;
+
+	/* Whether the history is shown, */
 	if (history->shown != 0)
 		states[CALC_ACTION_HISTORY] = KL_ACTION_CHECKED;
+
+	/* whether it is kept when the window closes, */
 	if (history->kept != 0)
 		states[CALC_ACTION_KEEP_HISTORY] = KL_ACTION_CHECKED;
+
+	/* and whether it holds anything to clear. */
 	if (history->empty != 0)
 		states[CALC_ACTION_CLEAR_HISTORY] = KL_ACTION_DISABLED;
 
@@ -195,9 +215,13 @@ calc_menu_states(
 	for (action = CALC_ACTION_QUIT; action < CALC_ACTIONS; action++) {
 		if (menu_shown_valid != 0 && states[action] == menu_shown[action])
 			continue;
+
+		/* The window is told, and the new state remembered. */
 		(void)kl_window_set_action_state(window, action, states[action]);
 		menu_shown[action] = states[action];
 	}
+
+	/* The remembered states are now the window's. */
 	menu_shown_valid = 1;
 }
 
@@ -255,8 +279,12 @@ calc_menu_titlebar(
 	controls[2].label = kl_tr("History");
 	controls[2].action = CALC_ACTION_HISTORY;
 	error = kl_window_set_controls(window, controls, 3U);
+
+	/* Without the service the keys work all the same, so that is no failure. */
 	if (error == ENOTSUP)
 		return 0;
+
+	/* Any other refusal is the caller's to report. */
 	if (error != 0)
 		return error;
 
@@ -295,6 +323,7 @@ menu_translate(
 {
 	size_t index;
 
+	/* A separator has no words to translate. */
 	for (index = 0U; index < count; index++) {
 		if (entries[index].label[0] != '\0')
 			entries[index].label = kl_tr(entries[index].label);

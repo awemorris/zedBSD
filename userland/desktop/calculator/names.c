@@ -68,9 +68,12 @@ calc_names_type(
 	/* A capital is the same letter. */
 	if (letter >= 'A' && letter <= 'Z')
 		letter += 'a' - 'A';
+
+	/* Only letters make names. */
 	if (letter < 'a' || letter > 'z')
 		return 0;
 
+	/* Takes the letters before the caret; too many of them begin no name. */
 	length = names_before(engine, run);
 	if (length < 0)
 		return 0;
@@ -91,6 +94,8 @@ calc_names_type(
 	name = names_find(run);
 	if (name == NULL)
 		return 0;
+
+	/* The new letter alone must begin one. */
 	run[0] = (char)letter;
 	run[1] = '\0';
 	begins = names_begins(run);
@@ -101,8 +106,11 @@ calc_names_type(
 	items[0].kind = (unsigned char)name->kind;
 	items[0].detail = 0U;
 	changed = calc_engine_press_items(engine, length, items, 2);
+	if (changed == 0)
+		return 0;
 
-	return changed;
+	/* Succeeded: the name and the letter are in. */
+	return 1;
 }
 
 /*
@@ -124,10 +132,13 @@ calc_names_settle(
 	int changed;
 	int took;
 
+	/* Nothing is taken until a name is made. */
 	*used = 0;
 	length = names_before(engine, run);
 	if (length <= 0)
 		return CALC_NAME_NONE;
+
+	/* Looks the letters up. */
 	name = names_find(run);
 	if (name == NULL)
 		return CALC_NAME_NONE;
@@ -140,16 +151,23 @@ calc_names_settle(
 		took = 1;
 	}
 
+	/* The name takes its letters' place. */
 	item.kind = (unsigned char)kind;
 	item.detail = 0U;
 	changed = calc_engine_press_items(engine, length, &item, 1);
 	if (changed == 0)
 		return CALC_NAME_NONE;
+
+	/* Tells whether the next character went into the name. */
 	*used = took;
 
-	/* Succeeded: tells what the letters became. */
-	if (kind == CALC_PI || kind == CALC_EULER || kind == CALC_VALUE)
+	/* A constant and the answer are values. */
+	if (kind == CALC_PI ||
+	    kind == CALC_EULER ||
+	    kind == CALC_VALUE)
 		return CALC_NAME_VALUE;
+
+	/* Succeeded: tells that a function was opened. */
 	return CALC_NAME_FUNCTION;
 }
 
@@ -177,12 +195,17 @@ names_before(
 	start = expression->caret;
 	while (start > 0 && expression->items[start - 1].kind == CALC_LETTER)
 		start--;
+
+	/* Refuses more letters than a name has. */
 	length = expression->caret - start;
 	if (length > NAMES_LETTERS_MAX)
 		return -1;
 
+	/* Copies them out. */
 	for (i = 0; i < length; i++)
 		run[i] = (char)expression->items[start + i].detail;
+
+	/* Ends the run. */
 	run[length] = '\0';
 
 	/* Succeeded: reports the count. */
@@ -198,6 +221,7 @@ names_begins(
 	size_t i;
 	int order;
 
+	/* Compares the letters with the start of each name. */
 	length = strlen(letters);
 	for (i = 0; i < sizeof(names_table) / sizeof(names_table[0]); i++) {
 		order = strncmp(names_table[i].word, letters, length);
@@ -217,6 +241,7 @@ names_find(
 	size_t i;
 	int order;
 
+	/* Looks for the name spelt exactly so. */
 	for (i = 0; i < sizeof(names_table) / sizeof(names_table[0]); i++) {
 		order = strcmp(names_table[i].word, letters);
 		if (order == 0)
