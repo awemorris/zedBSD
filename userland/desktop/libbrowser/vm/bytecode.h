@@ -442,6 +442,12 @@ struct vm_code {
 #define VM_CODE_RAW		0x2000U
 
 /*
+ * The code is WebAssembly's: its words are instructions of raw numbers
+ * (vm/raw.h).  Always with VM_CODE_RAW.
+ */
+#define VM_CODE_WASM		0x8000U
+
+/*
  * An environment: the variables of one function (or script) that the
  * functions made inside it can see, since those outlive the frame.
  *

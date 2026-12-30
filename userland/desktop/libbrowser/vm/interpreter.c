@@ -52,6 +52,7 @@
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
 #include "vm/jit/feedback.h"
+#include "vm/raw.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -318,6 +319,30 @@ vm_interpret_construct(
 
 	/* Succeeded: the object. */
 	return 0;
+}
+
+/*
+ * Calls a function whose code is WebAssembly's from C, with raw numbers for
+ * its arguments and results.
+ */
+int
+vm_raw_call(
+	struct vm_realm *realm,
+	vm_value function,
+	const uint64_t *args,
+	uint32_t count,
+	uint64_t *results,
+	uint32_t result_count)
+{
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(function);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	UNUSED_PARAMETER(results);
+	UNUSED_PARAMETER(result_count);
+
+	/* No call is made yet. */
+	return ENOTSUP;
 }
 
 /*
