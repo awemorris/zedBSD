@@ -15,7 +15,7 @@
  * READs and gives their bytes in the order they were asked.  Names and bytes
  * are given to the caller with no lock held.
  *
- * The functions that change the server answer EOPNOTSUPP.
+ * The functions that change the server are in sftp-write.c.
  */
 
 #include "userland/desktop/remotefiles/sftp.h"
@@ -96,15 +96,7 @@ static int sftp_look(void *server, struct rf_call *call, const char *path, int f
 static int sftp_read_link(void *server, struct rf_call *call, const char *path, char *target, size_t size);
 static int sftp_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int sftp_read(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, uint64_t length, int (*sink)(void *context, uint64_t offset, const void *bytes, size_t size), void *context, uint64_t *end);
-static int sftp_write(void *server, struct rf_call *call, struct rf_file *file, uint64_t offset, const void *bytes, size_t size);
-static int sftp_resize(void *server, struct rf_call *call, struct rf_file *file, uint64_t size);
-static int sftp_flush(void *server, struct rf_call *call, struct rf_file *file);
 static int sftp_close_file(void *server, struct rf_call *call, struct rf_file *file, struct rf_info *info);
-static int sftp_set(void *server, struct rf_call *call, const char *path, unsigned which, const struct rf_info *info);
-static int sftp_make_folder(void *server, struct rf_call *call, const char *path, unsigned mode);
-static int sftp_remove_file(void *server, struct rf_call *call, const char *path);
-static int sftp_remove_folder(void *server, struct rf_call *call, const char *path);
-static int sftp_rename(void *server, struct rf_call *call, const char *from, const char *to, unsigned flags);
 static int sftp_space(void *server, struct rf_call *call, uint64_t *total, uint64_t *left);
 
 /* The SFTP protocol's table; a constant that lives as long as the program. */
@@ -124,19 +116,18 @@ const struct rf_backend rf_sftp_backend = {
 	sftp_read_link,
 	sftp_open_file,
 	sftp_read,
-	sftp_write,
-	sftp_resize,
-	sftp_flush,
+	rf_sftp_write,
+	rf_sftp_resize,
+	rf_sftp_flush,
 	sftp_close_file,
-	sftp_set,
-	sftp_make_folder,
-	sftp_remove_file,
-	sftp_remove_folder,
-	sftp_rename,
+	rf_sftp_set,
+	rf_sftp_make_folder,
+	rf_sftp_remove_file,
+	rf_sftp_remove_folder,
+	rf_sftp_rename,
 	sftp_space
 };
 
-static int sftp_open_changing(struct rf_sftp_place *place, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static int sftp_open_reading(struct rf_sftp_place *place, struct rf_call *call, const char *path, struct rf_info *info, struct rf_file **file);
 static int sftp_list_refused(struct rf_sftp_place *place, struct rf_call *call, const char *path, int refused, uint32_t code);
 static int sftp_list_names(struct rf_sftp_place *place, struct rf_call *call, const struct rf_sftp_told *folder, int (*each)(void *context, const char *name, const struct rf_info *info), void *context);
@@ -376,8 +367,12 @@ sftp_open_file(
 
 	/* Writing and making are apart from reading. */
 	if ((flags & (RF_OPEN_WRITE | RF_OPEN_NEW)) != 0) {
-		error = sftp_open_changing(server, call, path, flags, mode, info, file);
-		return error;
+		error = rf_sftp_open_changing(server, call, path, flags, mode, info, file);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the caller owns the file. */
+		return 0;
 	}
 
 	/* Opens to read. */
@@ -535,62 +530,6 @@ sftp_read(
 	return 0;
 }
 
-/* Writing is not offered. */
-static int
-sftp_write(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	uint64_t offset,
-	const void *bytes,
-	size_t size)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)offset;
-	(void)bytes;
-	(void)size;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
-/* Resizing is not offered. */
-static int
-sftp_resize(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file,
-	uint64_t size)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)file;
-	(void)size;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
-/* Flushing is not offered. */
-static int
-sftp_flush(
-	void *server,
-	struct rf_call *call,
-	struct rf_file *file)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)file;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
 /* Closes a file and tells what it is after. */
 static int
 sftp_close_file(
@@ -635,96 +574,6 @@ sftp_close_file(
 	return error;
 }
 
-/* Changing attributes is not offered. */
-static int
-sftp_set(
-	void *server,
-	struct rf_call *call,
-	const char *path,
-	unsigned which,
-	const struct rf_info *info)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)path;
-	(void)which;
-	(void)info;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
-/* Making a folder is not offered. */
-static int
-sftp_make_folder(
-	void *server,
-	struct rf_call *call,
-	const char *path,
-	unsigned mode)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)path;
-	(void)mode;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
-/* Removing a file is not offered. */
-static int
-sftp_remove_file(
-	void *server,
-	struct rf_call *call,
-	const char *path)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)path;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
-/* Removing a folder is not offered. */
-static int
-sftp_remove_folder(
-	void *server,
-	struct rf_call *call,
-	const char *path)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)path;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
-/* Renaming is not offered. */
-static int
-sftp_rename(
-	void *server,
-	struct rf_call *call,
-	const char *from,
-	const char *to,
-	unsigned flags)
-{
-	/* Nothing is sent. */
-	(void)server;
-	(void)call;
-	(void)from;
-	(void)to;
-	(void)flags;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
-}
-
 /* Tells the space of the file system the top is on. */
 static int
 sftp_space(
@@ -735,14 +584,22 @@ sftp_space(
 {
 	struct rf_sftp_request request;
 	struct rf_sftp_told told;
+	struct rf_sftp_place *place;
 	uint64_t unit;
+	int state;
 	int error;
+
+	/* A dead link says so even when the server has no statvfs extension. */
+	place = server;
+	state = rf_sftp_state(place->sftp);
+	if (state != 0)
+		return ENOTCONN;
 
 	/* Asks the server's statvfs extension of the top. */
 	memset(&request, 0, sizeof(request));
 	request.kind = RF_SFTP_STATVFS;
 	request.path = "";
-	error = rf_sftp_request(server, call, &request, &told);
+	error = rf_sftp_request(place, call, &request, &told);
 	if (error != 0)
 		return error;
 
@@ -757,30 +614,6 @@ sftp_space(
 
 	/* Succeeded: the space. */
 	return 0;
-}
-
-/* Writing and making a file are not offered. */
-static int
-sftp_open_changing(
-	struct rf_sftp_place *place,
-	struct rf_call *call,
-	const char *path,
-	unsigned flags,
-	unsigned mode,
-	struct rf_info *info,
-	struct rf_file **file)
-{
-	/* Nothing is sent. */
-	(void)place;
-	(void)call;
-	(void)path;
-	(void)flags;
-	(void)mode;
-	(void)info;
-	(void)file;
-
-	/* Reports that this server does not offer it. */
-	return EOPNOTSUPP;
 }
 
 /* Opens a file to read; only a file, so that a pipe or a device cannot stop the server. */
