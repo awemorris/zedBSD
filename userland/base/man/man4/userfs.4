@@ -120,6 +120,13 @@ of its backing, until its RELEASE is handled.
 After that go on answering the times the RELEASE gave, the change time too,
 until the file changes again: the programs saw them, and storing the bytes is
 not a change of theirs.
+.IP \(bu 2
+Handling a RELEASE may take long, as when the bytes go to a remote place, and
+the requests after it are answered in the meantime.
+A SETATTR or RENAME taken after the RELEASE is newer than it: when the bytes
+are stored, the name, mode and times those gave stay, not the ones the RELEASE
+carried or the file had when the storing began.
+.IP \(bu 2
 Record that the node changes before answering MODIFY, durably when the file is
 based on a remote version.
 After a machine stopped in between, the backing may be half written: keep both

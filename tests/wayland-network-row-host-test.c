@@ -9,10 +9,11 @@
  * The host check of the network's row in the status panel (network.c's
  * kwl_network_panel_state): a machine without a radio shows its cable's
  * connection and a switch that is off, and the Wi-Fi's states fit beside
- * the switch.
+ * the switch.  In the menu a long failure goes on to further notes.
  */
 
 #include "userland/desktop/wayland/network.c"
+#include "userland/desktop/wayland/text-wrap.c"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -50,6 +51,18 @@ kl_tr_format(
 	place = strstr(format, "{1}");
 	(void)snprintf(text, size, "%.*s%s%s", (int)(place - format), format, value, place + 3);
 	return 0;
+}
+
+/* A text's width: eight pixels a character. */
+int32_t
+glass_text_width(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text)
+{
+	(void)server;
+	(void)size;
+	return (int32_t)strlen(text) * 8;
 }
 
 /* Checks one thing. */
@@ -106,6 +119,21 @@ main(
 	network_view.grace_over = 1;
 	kwl_network_panel_state(&usable, &on, text, sizeof(text));
 	check(usable == 0U && on == 0U && strlen(text) <= TEST_COLUMNS, "the service is not there", text);
+
+	/* A failure longer than the menu is wide is said on several notes, none of them cut. */
+	(void)snprintf(network_view.failure, sizeof(network_view.failure), "Could not join a network with a long name: no saved key");
+	network_view.row_count = 0U;
+	network_add_failure(NULL);
+	check(network_view.row_count == 2U, "a long failure takes two notes", network_view.rows[0].text);
+	for (index = 0; index < network_view.row_count; index++)
+		check(strlen(network_view.rows[index].text) * 8U <= NETWORK_MENU_WIDTH - 28, "a note fits", network_view.rows[index].text);
+	check(strcmp(network_view.rows[1].text, "long name: no saved key") == 0, "its end is there", network_view.rows[1].text);
+
+	/* No failure takes none. */
+	network_view.failure[0] = '\0';
+	network_view.row_count = 0U;
+	network_add_failure(NULL);
+	check(network_view.row_count == 0U, "no failure, no note", "");
 
 	/* The outcome. */
 	if (test_failures != 0U)

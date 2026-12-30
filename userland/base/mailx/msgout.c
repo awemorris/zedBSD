@@ -540,15 +540,17 @@ clean_text(
 	}
 }
 
-/* Takes the date out of a From line: the 16 bytes after the sender. */
+/* Takes the date out of a From line, in the local time; one of another form is its first 16 bytes. */
 static void
 from_date(
 	const char *line,
 	size_t length,
 	char date[17])
 {
+	char written[64];
 	size_t start;
 	size_t count;
+	int status;
 
 	/* Skips "From " and the sender. */
 	date[0] = '\0';
@@ -564,15 +566,20 @@ from_date(
 	while (start < length && line[start] == ' ')
 		start++;
 
-	/* Takes up to 16 bytes of what follows. */
+	/* Takes what follows, as long as a date can be. */
 	count = 0;
-	while (start + count < length && count < 16) {
-		date[count] = line[start + count];
+	while (start + count < length && count < sizeof(written) - 1) {
+		written[count] = line[start + count];
 		count++;
 	}
 
-	/* Ends the date. */
-	date[count] = '\0';
+	/* Ends it. */
+	written[count] = '\0';
+
+	/* Turns the date into the local time, or takes the start of what is no date of the usual form. */
+	status = mx_date_local(written, date);
+	if (status != 0)
+		snprintf(date, 17, "%.16s", written);
 }
 
 /* Tells whether an interrupt is waiting, which was held back while the message was written. */

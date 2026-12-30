@@ -659,6 +659,122 @@ test_no_hangul(void)
 	check(dark(&picture) == 0 && picture.rendered, "no hangul: Hangul stays white");
 }
 
+/* A picture of one string at (x, 100) in a given size, with an optional operator before Tj. */
+static void
+render_sized(struct picture *picture, const struct font_spec *spec, int size, const char *operators, int x, const char *hex)
+{
+	char content[512];
+
+	snprintf(content, sizeof(content), "BT /F1 %d Tf %s %d 100 Td <%s> Tj ET", size, operators, x, hex);
+	render(picture, spec, content, NULL);
+}
+
+/*
+ * The national CMaps: each draws what the Uni CMap of the same characters
+ * draws, takes the widths by the CIDs of its collection, and does not
+ * shift what follows bytes that stand for nothing.
+ */
+static void
+test_national(void)
+{
+	static struct picture picture;
+	static struct picture reference;
+	static struct picture other;
+	static const uint32_t shift_jis_text[9] = { 0x65e5, 0x672c, 0x8a9e, 0x41, 0x42, 0x43, 0xff71, 0xff72, 0xff73 };
+	static const uint32_t mapped[1] = { 'X' };
+	static const struct {
+		const char *encoding;
+		const char *ordering;
+		const char *hex;
+		const char *uni_encoding;
+		const char *uni_hex;
+	} cases[5] = {
+		{ "EUC-H", "Japan1", "C6FCCBDCB8EC", "UniJIS-UCS2-H", "65E5672C8A9E" },
+		{ "H", "Japan1", "467C4B5C386C", "UniJIS-UCS2-H", "65E5672C8A9E" },
+		{ "GBK-EUC-H", "GB1", "D6D0CEC4", "UniGB-UCS2-H", "4E2D6587" },
+		{ "ETen-B5-H", "CNS1", "A4A4A4E5", "UniCNS-UCS2-H", "4E2D6587" },
+		{ "KSCms-UHC-H", "Korea1", "C7D1B1B9", "UniKS-UCS2-H", "D55CAD6D" }
+	};
+	static const char *const widths = "/W [231 325 500 327 389 500]";
+	struct font_spec spec = { "90ms-RKSJ-H", "Japan1", NULL, NULL, NULL, NULL };
+	struct font_spec uni = { "UniJIS-UCS2-HW-H", "Japan1", NULL, NULL, NULL, NULL };
+	char name[64];
+	int index;
+
+	spec.widths = widths;
+	uni.widths = widths;
+	render_sized(&picture, &spec, 16, "", 4, "93FA967B8CEA41424320B1B2B3");
+	render_sized(&reference, &uni, 16, "", 4, "65E5672C8A9E0041004200430020FF71FF72FF73");
+	check(dark(&picture) > 100, "N: 90ms-RKSJ-H draws");
+	check(same(&picture, &reference), "N: as UniJIS-UCS2-HW-H does, with /W by CID");
+	spec.widths = NULL;
+	render_sized(&other, &spec, 16, "", 4, "93FA967B8CEA41424320B1B2B3");
+	check(!same(&picture, &other), "N: without /W the half-width characters take DW");
+	check(characters_are(&spec, "93FA967B8CEA41424320B1B2B3", shift_jis_text, 9), "G: 90ms-RKSJ reads the text");
+
+	spec.tounicode = "1 beginbfchar\n<93FA> <0058>\nendbfchar";
+	render_text(&picture, &spec, 20, 100, "93FA");
+	spec.tounicode = NULL;
+	render_text(&reference, &spec, 20, 100, "93FA");
+	check(same(&picture, &reference), "N: the glyph is the coding's, not ToUnicode's");
+	spec.tounicode = "1 beginbfchar\n<93FA> <0058>\nendbfchar";
+	check(characters_are(&spec, "93FA", mapped, 1), "G: ToUnicode gives the text first");
+	spec.tounicode = NULL;
+
+	/* Word spacing is for a one-byte space only. */
+	render_sized(&picture, &spec, 16, "20 Tw", 4, "2093FA");
+	render_sized(&reference, &spec, 16, "", 24, "2093FA");
+	check(same(&picture, &reference), "N: word spacing follows a one-byte space");
+
+	for (index = 0; index < 5; index++) {
+		spec.encoding = cases[index].encoding;
+		spec.ordering = cases[index].ordering;
+		uni.encoding = cases[index].uni_encoding;
+		uni.ordering = cases[index].ordering;
+		uni.widths = NULL;
+		render_text(&picture, &spec, 20, 100, cases[index].hex);
+		render_text(&reference, &uni, 20, 100, cases[index].uni_hex);
+		snprintf(name, sizeof(name), "N: %s draws as %s", cases[index].encoding, cases[index].uni_encoding);
+		check(dark(&picture) > 50 && same(&picture, &reference), name);
+	}
+
+	/* GBK-EUC's U+0020 is CID 7716, the rest of ASCII from 814. */
+	spec.encoding = "GBK-EUC-H";
+	spec.ordering = "GB1";
+	spec.widths = "/W [7716 [500]]";
+	uni.encoding = "UniGB-UCS2-H";
+	uni.widths = NULL;
+	render_text(&picture, &spec, 20, 100, "20D6D0");
+	render_text(&reference, &uni, 20 + TEXT_SIZE / 2, 100, "4E2D");
+	check(same(&picture, &reference), "N: GBK-EUC's space takes CID 7716");
+
+	spec.widths = NULL;
+	spec.encoding = "90ms-RKSJ-V";
+	spec.ordering = "Japan1";
+	render_text(&picture, &spec, 100, 190, "93FA93FA");
+	{
+		int width;
+		int height;
+
+		width = dark_width(&picture, &height);
+		check(width > 0 && width <= TEXT_SIZE && height > TEXT_SIZE, "N: 90ms-RKSJ-V writes downward");
+	}
+
+	/* Bytes that stand for nothing. */
+	spec.encoding = "90ms-RKSJ-H";
+	render_text(&reference, &spec, 20, 100, "93FA");
+	render_text(&picture, &spec, 20, 100, "93FA93");
+	check(same(&picture, &reference), "N: a lone lead byte at the end draws nothing");
+	render_text(&reference, &spec, 20, 100, "814093FA");
+	render_text(&picture, &spec, 20, 100, "854093FA");
+	check(same(&picture, &reference), "N: a pair not in the table takes its two bytes");
+	spec.encoding = "GBK2K-H";
+	spec.ordering = "GB1";
+	render_text(&reference, &spec, 20, 100, "A1A1D6D0");
+	render_text(&picture, &spec, 20, 100, "81308130D6D0");
+	check(same(&picture, &reference), "N: a four-byte GB 18030 character takes four bytes");
+}
+
 /* Scene H: broken strings and fonts do not fail the page. */
 static void
 test_broken(void)
@@ -743,6 +859,7 @@ main(int argc, char **argv)
 		test_identity();
 		test_collections();
 		test_korean();
+		test_national();
 		test_broken();
 	}
 	printf("libpdf-cjk-host-test: %s (%d failed)\n", failures == 0 ? "PASS" : "FAIL", failures);

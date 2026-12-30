@@ -154,10 +154,8 @@ cg_create_body(
 	if (event == NULL || event->type != MJ_OBJECT || uuid == NULL || uuid[0] == '\0')
 		return EINVAL;
 
-	/* The service holds no added days, and removed turns are not sent yet. */
+	/* The service holds no added days; removed ones are removed afterwards. */
 	days = json_has_entries(event, "dates");
-	if (days == 0)
-		days = json_has_entries(event, "gone");
 	if (days != 0) {
 		*word = json_rule;
 		return ENOTSUP;

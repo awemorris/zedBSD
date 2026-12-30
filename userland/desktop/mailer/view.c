@@ -47,6 +47,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* The width under which the folders are left out and the list or the message is shown alone. */
 #define ML_VIEW_NARROW		900
@@ -196,7 +197,7 @@ static int view_has_role(const struct ml_shown *account, unsigned role);
 static const char *view_action_name(unsigned action);
 static int view_newer(const struct ml_message *messages, size_t a, size_t b);
 static int view_no_account(const struct ml_view *view);
-static int view_services_shown(const struct ml_view *view);
+static const char *view_setup_hint(const struct ml_view *view);
 static const struct ml_shown *view_account(const struct ml_view *view);
 static const struct ml_place *view_place_of(const struct ml_shown *account, const char *stream);
 static const char *view_inbox(const struct ml_shown *account);
@@ -503,7 +504,7 @@ ml_view_key(
 		return;
 
 	/* The page of a new account takes its own keys while it shows. */
-	shown = view_services_shown(view);
+	shown = ml_view_services_shown(view);
 	if (shown) {
 		no_account = view_no_account(view);
 		taken = ml_services_key(view, key, !no_account, now_us);
@@ -2219,6 +2220,7 @@ view_setup(
 	int no_account;
 	const char *title;
 	const char *done;
+	const char *line;
 	int clicked;
 	int width;
 	int on;
@@ -2241,7 +2243,8 @@ view_setup(
 	x = area->x + (area->width - width) / 2;
 	y = area->y + 60;
 	(void)kl_text_draw(style->text, style->canvas, x, y, title, strlen(title), 22U, 1, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 26, "Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.", ML_VIEW_TEXT_SMALL, 0, width, style->theme->text_secondary);
+	line = view_setup_hint(view);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y + 26, line, ML_VIEW_TEXT_SMALL, 0, width, style->theme->text_secondary);
 	y += 52;
 
 	/* The fields, a label each. */
@@ -2311,6 +2314,29 @@ view_setup(
 		view_request(view, ML_ACTION_CODES, -1);
 		ml_log("CODES allowed=%d", on);
 	}
+}
+
+/*
+ * Tells whether the page of the services shows: a new account chosen, or no
+ * account.
+ */
+int
+ml_view_services_shown(
+	const struct ml_view *view)
+{
+	int no_account;
+
+	/* The form, or nothing of a new account. */
+	if (!view->choosing)
+		return 0;
+
+	/* Asked for with Add Account. */
+	if (view->adding)
+		return 1;
+
+	/* Or there is no account. */
+	no_account = view_no_account(view);
+	return no_account;
 }
 
 /*
@@ -2584,24 +2610,53 @@ view_no_account(
 	return 0;
 }
 
-/* Tells whether the page of the services shows: a new account chosen, or no account. */
-static int
-view_services_shown(
+/*
+ * Gives the line under the form's title: for a new account whose address is
+ * of a service the page offers, the row to choose; else what the form is for.
+ */
+static const char *
+view_setup_hint(
 	const struct ml_view *view)
 {
-	int no_account;
+	static const struct {
+		const char *domain;
+		unsigned service;
+		const char *words;
+	} domains[] = {
+		{ "outlook.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
+		{ "hotmail.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
+		{ "live.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
+		{ "msn.com", KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "For this address, go back and choose Outlook.com." },
+		{ "gmail.com", KL_ONLINE_SERVICE_GOOGLE, "For this address, go back and choose Google." },
+		{ "googlemail.com", KL_ONLINE_SERVICE_GOOGLE, "For this address, go back and choose Google." },
+		{ "icloud.com", KL_ONLINE_SERVICE_APPLE, "For this address, go back and choose Apple Account." },
+		{ "me.com", KL_ONLINE_SERVICE_APPLE, "For this address, go back and choose Apple Account." },
+		{ "mac.com", KL_ONLINE_SERVICE_APPLE, "For this address, go back and choose Apple Account." }
+	};
+	const char *at;
+	size_t index;
+	int differs;
+	int offered;
 
-	/* The form, or nothing of a new account. */
-	if (!view->choosing)
-		return 0;
+	/* The domain of a new account's address, after its last @. */
+	at = NULL;
+	if (view->editing < 0)
+		at = strrchr(view->setup_address.text, '@');
 
-	/* Asked for with Add Account. */
-	if (view->adding)
-		return 1;
+	/* A domain of a service whose row the page has. */
+	if (at != NULL) {
+		for (index = 0; index < sizeof(domains) / sizeof(domains[0]); index++) {
+			differs = strcasecmp(at + 1, domains[index].domain);
+			if (differs != 0)
+				continue;
+			offered = ml_services_has(view, domains[index].service);
+			if (offered)
+				return domains[index].words;
+		}
+	}
 
-	/* Or there is no account. */
-	no_account = view_no_account(view);
-	return no_account;
+	/* The usual words. */
+	return "Mail reads with IMAP and sends with SMTP. With Gmail, use an app password.";
 }
 
 /* Gives the account of the resident that is shown; NULL on the side by hand or when it is gone. */

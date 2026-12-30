@@ -115,6 +115,8 @@ struct position_widths {
 	float ratio;
 	int hidden;
 	layout_unit aside;
+	int min_hidden;
+	layout_unit min_aside;
 };
 
 /* The margins, paddings and borders a box was laid out with, kept while a measurement resolves them otherwise (position_edges_save). */
@@ -735,6 +737,12 @@ layout_shrink_to_fit(
 		own->max_width.unit = CSS_UNIT_NONE;
 		box->max_width_hidden = 1;
 		box->max_width_aside = layout_from_px(maximum.value);
+
+		/* A border box's limit holds the frame, which is resolved against the containing width. */
+		if (own->box_sizing == CSS_BOX_SIZING_BORDER) {
+			layout_box_model(box, room);
+			box->max_width_aside -= position_frame(box);
+		}
 	}
 	error = layout_max_content(tree, box, &content);
 	box->max_width_hidden = 0;
@@ -1136,7 +1144,7 @@ position_measure_bare(
 	return 0;
 }
 
-/* Keeps what a measurement of a box's content changes for its time: the box's width, its limits and its ratio, and the mark of a maximum set aside. */
+/* Keeps what a measurement of a box's content changes for its time: the box's width, its limits and its ratio, and the marks of limits set aside. */
 static void
 position_widths_save(
 	const struct layout_box *box,
@@ -1148,6 +1156,8 @@ position_widths_save(
 	saved->ratio = box->style->aspect_ratio;
 	saved->hidden = box->max_width_hidden;
 	saved->aside = box->max_width_aside;
+	saved->min_hidden = box->min_width_hidden;
+	saved->min_aside = box->min_width_aside;
 }
 
 /* Puts back what position_widths_save kept (own is the box's own copy of its style). */
@@ -1163,6 +1173,8 @@ position_widths_restore(
 	own->aspect_ratio = saved->ratio;
 	box->max_width_hidden = saved->hidden;
 	box->max_width_aside = saved->aside;
+	box->min_width_hidden = saved->min_hidden;
+	box->min_width_aside = saved->min_aside;
 }
 
 /*
@@ -1185,6 +1197,7 @@ layout_content_widths(
 	struct css_style *own;
 	layout_unit frame;
 	layout_unit upright;
+	layout_unit inside;
 	int carried;
 	int error;
 
@@ -1204,22 +1217,29 @@ layout_content_widths(
 	upright = position_upright_frame(box, 0);
 	position_widths_save(box, &saved);
 
-	/* The width, the ratio and the limits set aside: a maximum in pixels is marked, so that the measurement is kept apart from others. */
+	/*
+	 * The width, the ratio and the limits set aside: a limit in pixels is marked, so that a grid's repeats still count
+	 * with it and the measurement is kept apart from others.  A border box's limit holds the frame, so what the content
+	 * has of it is the limit less the frame.
+	 */
 	own->width.unit = CSS_UNIT_AUTO;
 	own->aspect_ratio = 0.0f;
+	inside = own->box_sizing == CSS_BOX_SIZING_BORDER ? frame : 0;
+	if (own->min_width.unit == CSS_UNIT_PX) {
+		box->min_width_hidden = 1;
+		box->min_width_aside = layout_from_px(own->min_width.value) - inside;
+	}
 	if (own->min_width.unit == CSS_UNIT_PX || layout_length_keyword(&own->min_width))
 		own->min_width.unit = CSS_UNIT_AUTO;
 	if (own->max_width.unit == CSS_UNIT_PX) {
 		box->max_width_hidden = 1;
-		box->max_width_aside = layout_from_px(own->max_width.value);
+		box->max_width_aside = layout_from_px(own->max_width.value) - inside;
 	}
 	if (own->max_width.unit == CSS_UNIT_PX || layout_length_keyword(&own->max_width))
 		own->max_width.unit = CSS_UNIT_NONE;
 
-	/* The content without a limit, then as narrow as it goes. */
+	/* The content without a limit, then as narrow as it goes, both with the limits marked. */
 	error = layout_max_content(tree, box, most);
-	box->max_width_hidden = saved.hidden;
-	box->max_width_aside = saved.aside;
 	if (error == 0 && least != NULL)
 		error = layout_min_content(tree, box, least);
 	position_widths_restore(box, own, &saved);
@@ -1449,6 +1469,8 @@ layout_max_content_unlimited(
 	own->max_width.unit = CSS_UNIT_NONE;
 	box->max_width_hidden = 1;
 	box->max_width_aside = layout_from_px(maximum.value);
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+		box->max_width_aside -= position_frame(box);
 	error = layout_max_content(tree, box, width);
 	box->max_width_hidden = hidden;
 	box->max_width_aside = aside;
@@ -1934,6 +1956,18 @@ position_min_content_sizes(
 	sizes[2] = box->style->height;
 	sizes[3] = box->style->min_height;
 	sizes[4] = box->style->max_height;
+
+	/* A limit set aside still bounds the repeated tracks of a grid: it stands in a unit no width takes. */
+	if (box->min_width_hidden) {
+		sizes[0].unit = CSS_UNIT_NORMAL;
+		sizes[0].value = (float)box->min_width_aside;
+		sizes[0].offset = 0;
+	}
+	if (box->max_width_hidden) {
+		sizes[1].unit = CSS_UNIT_NORMAL;
+		sizes[1].value = (float)box->max_width_aside;
+		sizes[1].offset = 0;
+	}
 }
 
 /*
@@ -2244,7 +2278,7 @@ position_heights_relative(
  * Hashes what a box's max-content width depends on besides its content:
  * its sizes, its box-sizing and its aspect-ratio, its containing block's
  * height when its layout reads that, and what a caller sets on the box for
- * the measurement alone (the max-width set aside, and the room of an item of
+ * the measurement alone (the limits set aside, and the room of an item of
  * another orientation).  rest is the hash without the heights.
  */
 static uint64_t
@@ -2274,10 +2308,13 @@ position_max_content_key(
 	memcpy(&bits, &ratio, sizeof(bits));
 	key = layout_trace_fold(key, bits);
 
-	/* A maximum width set aside still bounds the repeated tracks of a grid. */
+	/* A width limit set aside still bounds the repeated tracks of a grid. */
 	key = layout_trace_fold(key, (uint64_t)box->max_width_hidden);
 	if (box->max_width_hidden)
 		key = layout_trace_fold(key, (uint64_t)(int64_t)box->max_width_aside);
+	key = layout_trace_fold(key, (uint64_t)box->min_width_hidden);
+	if (box->min_width_hidden)
+		key = layout_trace_fold(key, (uint64_t)(int64_t)box->min_width_aside);
 
 	/* An item laid out along its row has the row's room. */
 	key = layout_trace_fold(key, (uint64_t)box->grid_orthogonal);

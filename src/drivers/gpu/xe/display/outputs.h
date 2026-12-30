@@ -116,12 +116,14 @@ struct xe_output {
 	/*
 	 * What the port shows: the debounced live status (XE_LIVE_*), whether
 	 * the probe found a sink with modes, the polls left to probe a port
-	 * that is live but answered nothing, and whether a failed lighting
-	 * limits the output until its generation moves.
+	 * that is live but answered nothing, the lightings that failed one
+	 * after another, and whether they limit the output until its
+	 * generation moves.
 	 */
 	unsigned live;
 	unsigned connected;
 	unsigned retries;
+	unsigned failures;
 	unsigned limited;
 
 	/* The sink the probe found (its EDID and modes). */

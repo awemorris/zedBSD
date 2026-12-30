@@ -9,6 +9,11 @@
  * The placeholder a canvas element becomes once its drawing went to an
  * OffscreenCanvas (transferControlToOffscreen): it shows the picture that
  * came last from it.  Only libbrowser's bindings include it.
+ *
+ * An OffscreenCanvas transferred with a message keeps its placeholder: in the
+ * canvas's own heap it holds the placeholder's cell; in another agent's it
+ * is away, and its pictures go back over a message port the message carried
+ * (prelude/messaging.js), through the natives below.
  */
 
 #ifndef KEILAND_BROWSER_BIND_CANVAS_PLACEHOLDER_H
@@ -42,5 +47,24 @@ void bind_canvas_placeholder_note(struct vm_realm *realm, struct canvas_offscree
 
 /* Delivers what was noted in a window (its rendering update, after the animation frame callbacks).  Returns 0, or ENOMEM. */
 int bind_canvas_placeholders_deliver(struct bind_window *window);
+
+/*
+ * The natives of the message prelude: canvasPlaced(offscreen) is 0 for one
+ * with no placeholder, 1 for one of this heap, 2 for one away;
+ * canvasElement(offscreen) its canvas (1); canvasAway(offscreen) makes it 2;
+ * canvasPicture(offscreen) is [width, height, ImageBitmap or null, clean];
+ * canvasPut(canvas, bitmap or null, width, height, clean) puts a picture on a
+ * placeholder; canvasNote(offscreen) notes it again after a busy delivery;
+ * setCanvasHook(f) gives the function a delivery calls for one away;
+ * canvasTake(to, from) moves a placeholder of this heap from one to another.
+ */
+int bind_canvas_placed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_away(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_away_picture(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_put(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_note(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_set_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_canvas_take(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 #endif
