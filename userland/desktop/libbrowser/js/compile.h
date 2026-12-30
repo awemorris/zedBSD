@@ -182,6 +182,8 @@ struct js_binding {
 	int in_env;
 	uint32_t location;
 	int plain_function;
+	/* A parameter that has no value when its function begins, which a function or a direct eval in the parameters may read first. */
+	int late;
 };
 
 /* The record of the scopes around a stub, and a scope restored from one (lazy.h). */
@@ -445,6 +447,9 @@ struct js_compiler {
 	int browser;
 	int builtin;
 	int has_with;
+	/* How many functions and direct evals the scope pass has met. */
+	uint32_t functions_seen;
+	uint32_t evals_seen;
 	/* Compiling so that a function that can be becomes a stub (a code unit its first call compiles): lazy, and with lazy_all each one that can, even where it is likely called at once. */
 	int lazy;
 	int lazy_all;
@@ -492,6 +497,8 @@ int js_scope_parameter_pending(const struct js_function_compiler *fc, const stru
 struct js_binding *js_scope_resolve_var(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);
+/* Tells whether a binding is a late parameter of a function around the running one, whose value may not be there yet. */
+int js_scope_binding_late(const struct js_function_compiler *fc, const struct js_binding *binding, const uint16_t *name, size_t length);
 uint32_t js_eval_record(struct js_function_compiler *fc, const struct js_node *call);
 int js_vars_are_global(const struct js_function_info *info);
 struct js_binding *js_scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
