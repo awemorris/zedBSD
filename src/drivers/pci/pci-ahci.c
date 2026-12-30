@@ -2481,6 +2481,13 @@ ahci_port_execute(
 		state = DRV_AHCI_COMMAND_LINK_ERROR;
 	}
 
+	/*
+	 * A flush moves no data, so an error the device reported for one is
+	 * its answer, whatever the link did meanwhile.
+	 */
+	if (length == 0U && (port->interrupt_status & DRV_AHCI_PX_IS_TFES) != 0U)
+		state = DRV_AHCI_COMMAND_DEVICE_ERROR;
+
 	/* Names how the command ended for the log. */
 	if (state == DRV_AHCI_COMMAND_DEVICE_ERROR) {
 		outcome = "device error";
@@ -2856,9 +2863,25 @@ ahci_port_flush(
 		attempt++;
 	}
 
-	/* Reports a cache the disk could not flush. */
-	if (error != 0)
+	/*
+	 * Reports a cache the disk could not flush.  The disk layer hears of it
+	 * here, while the caller still keeps the port from the next flush, which
+	 * may succeed without the writes this one lost.  A single try that the
+	 * device did not answer is left out: the next flush gives it again.
+	 */
+	if (error != 0) {
+		if (retries != 0U || !retryable)
+			disk_flush_failed(port->disk, error);
 		return error;
+	}
+
+	/*
+	 * Tells the disk layer, which does not see the flush before a sleep,
+	 * that the writes so far are on the medium.  Every caller holds the
+	 * port's command mutex from before the flush was given, so no write has
+	 * reached the disk since, and the completed ones were all taken before it.
+	 */
+	disk_flush_succeeded(port->disk);
 
 	/* Succeeded: the disk's cache is on the medium. */
 	return 0;

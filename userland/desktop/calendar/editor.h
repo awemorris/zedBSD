@@ -62,12 +62,15 @@
 /*
  * One item of a day: an event or a memo kept there (its words), its time
  * as words (empty for all day or a later day of a long one), its calendar,
- * and its index in the store.
+ * and its index in the store.  An account's event (account set) has no list
+ * of the store's, only its calendar's color, and the editor does not open it.
  */
 struct view_entry {
 	const char *title;
 	char time[16];
 	enum cal_list list;
+	kl_color color;
+	int account;
 	const char *memo;
 	long index;
 	int start;

@@ -978,6 +978,16 @@ struct dom_change_watch {
  * click, a script's value), so the program can start its input
  * method's text input again and the input method drops its own composing.
  */
+/* What the page's parser asks of the custom elements' binding (struct dom_document custom_parsed). */
+enum dom_custom_parse {
+	/* The element of a name, before its attributes are put on: *element is set to it, or left NULL when the name has no definition. */
+	DOM_CUSTOM_PARSE_MAKE,
+	/* Its attributes are on; *element is the element. */
+	DOM_CUSTOM_PARSE_ATTRIBUTES,
+	/* It is in the tree; *element is the element. */
+	DOM_CUSTOM_PARSE_CONNECT
+};
+
 struct dom_document {
 	struct dom_node node;
 	/* A child browsing context stays alive while any node reaches its Document. */
@@ -1292,6 +1302,11 @@ struct dom_document {
 	uint32_t compose_session;
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */
 	int (*attribute_changed)(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
+	/*
+	 * Asked by the page's parser to build a custom element of a hyphenated name as it reads it (DOM_CUSTOM_PARSE_*),
+	 * with the cover of the parse; NULL in a document without a window, and not passed on to a template's contents.
+	 */
+	int (*custom_parsed)(struct vm_cover cover, struct dom_document *document, int step, struct vm_string *name, struct dom_element **element);
 	/*
 	 * Asks the content security policy of a document whether an element's style attribute may give it declarations:
 	 * *admitted is 0 when it is refused.  NULL says the document is under no policy, which is the only flag there is.

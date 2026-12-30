@@ -152,6 +152,12 @@ struct html_parser {
 	void *script_context;
 	/* The script element whose end the token just processed was, which runs before the next one (NULL: none). */
 	struct dom_element *ended_script;
+	/* A script with a file that a script wrote: the parser stops at it, and it runs once the writing script is over (NULL: none). */
+	struct dom_element *pending_script;
+	/* The custom element the definition built for the token being processed, told it is in the tree after it (NULL: none). */
+	struct dom_element *custom;
+	/* The cover of the token loop that runs (vm/gc.h), for what is called in the middle of a token. */
+	struct vm_cover cover;
 	/* What starts loading an img element's image when it is inserted (NULL: nothing). */
 	html_image_hook image_hook;
 	void *image_context;

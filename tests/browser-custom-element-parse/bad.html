@@ -1,0 +1,14 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>bad</title><script src="lib.js"></script><script>
+life('x-throw', { made: function () { throw new Error('thrown in new'); } });
+life('x-attr', { made: function () { this.setAttribute('q', '1'); } });
+life('x-child', { made: function () { this.append('c'); } });
+life('x-in', { made: function () { document.head.append(this); } });
+life('x-write', { made: function () { try { document.write('<u>no</u>'); } catch (e) { say('write ' + e.name + ': ' + e.message); } try { document.open(); } catch (e) { say('open ' + e.name + ': ' + e.message); } try { document.close(); } catch (e) { say('close ' + e.name + ': ' + e.message); } } });
+life('x-throwin', { connected: function () { throw new Error('thrown in connected'); } });
+life('x-gone', { connected: function () { this.remove(); } });
+life('x-fill', { connected: function () { this.innerHTML = '<s id="s">filled</s>'; } });
+life('x-sync', { connected: function () { this.before(document.createElement('hr')); } });
+customElements.define('x-other', class extends HTMLElement { constructor() { return document.createElement('div'); } });
+customElements.define('x-same', class extends HTMLElement { constructor() { super(); say('new x-same'); return document.createElement('x-plain'); } });
+function kind(id) { var e = document.getElementById(id); return e === null ? 'none' : [e.constructor.name || 'its class', e.localName, e.matches(':defined'), e.attributes.length, e.childNodes.length, named(e.parentNode)].join(' '); }
+</script></head><body><x-throw id="a" b="1">a</x-throw><script>flush('throw'); out('is', kind('a'));</script><x-attr id="b" q="2">b</x-attr><script>flush('attr'); out('is', kind('b'));</script><x-child id="c">b</x-child><script>flush('child'); out('is', kind('c'));</script><x-in id="d">b</x-in><script>flush('parent'); out('is', kind('d'));</script><x-other id="e">b</x-other><script>flush('other'); out('is', kind('e'));</script><x-same id="f">b</x-same><script>flush('other name'); out('is', kind('f'));</script><x-write id="g">b</x-write><script>flush('write'); out('is', kind('g'));</script><x-throwin id="h">b</x-throwin><script>flush('throw in'); out('is', kind('h'));</script><div id="w"><x-gone id="i">b<i>c</i></x-gone>d</div><script>flush('gone'); out('is', kind('i') + ' | ' + w.innerHTML);</script><x-fill id="j">own</x-fill><script>flush('fill'); out('is', j.innerHTML);</script><div id="m"><x-sync id="n">own</x-sync></div><script>flush('sync'); out('is', m.innerHTML); out('end', '');</script></body></html>

@@ -820,12 +820,14 @@ void loader_progress_release(struct net_request *request);
  *   connection carries frames from now on) or why the opening failed, told
  *   in the request's reason.
  * loader_ws_step: moves the frames of an open WebSocket on.
+ * loader_ws_leave: says goodbye on an open one that is about to be closed.
  * loader_ws_release: lets go of the channel.
  */
 int loader_ws_open(struct net_request *request, const struct net_socket_open *open);
 int loader_ws_prepare(struct net_request *request, struct wb_buffer *out);
 int loader_ws_answer(struct net_request *request);
 int loader_ws_step(struct net_request *request);
+void loader_ws_leave(struct net_request *request);
 void loader_ws_release(struct net_request *request);
 
 /*

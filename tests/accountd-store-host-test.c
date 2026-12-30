@@ -930,7 +930,7 @@ accounts(
 	token_call(watcher, ay.id, KL_ONLINE_USE_CALENDAR, 0, &frame, NULL);
 	CHECK(ended(&frame, 1));
 
-	/* OAuth sign-in is not done yet; SET_USES and REMOVE on an absent account answer GONE. */
+	/* No client identifier is set up for a sign-in; SET_USES and REMOVE on an absent account answer GONE. */
 	for (op = ACP_OP_SIGN_IN; op <= ACP_OP_REMOVE; op++) {
 		struct acp_writer writer;
 
@@ -945,7 +945,7 @@ accounts(
 			acp_put_u32(&writer, ACP_TAG_USES, 1U);
 		length = acp_end(&writer);
 		CHECK(send_bytes(watcher, bytes, length) == 0);
-		CHECK(read_frame(watcher, &frame) == 0 && ended(&frame, op == ACP_OP_SIGN_IN ? 6 : 5));
+		CHECK(read_frame(watcher, &frame) == 0 && ended(&frame, op == ACP_OP_SIGN_IN ? 26 : 5));
 	}
 	CHECK(list_accounts(watcher, -1, list, 17U, NULL) == 3);
 

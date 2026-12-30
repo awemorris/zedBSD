@@ -19,7 +19,10 @@
  * time saved on every turn, and Delete asking first.  The
  * "CALENDAR" lines the view logs are checked.  The months, the editor, the
  * week and the day are drawn in Japanese and in German too, and no text of
- * the program may be cut there.
+ * the program may be cut there.  At 125 %, a day's cell and the card of the day
+ * chosen drawn again alone must leave the whole frame's pixels.  Events of
+ * accounts are given to the model and drawn with their marks, light and dark,
+ * at 100 % and 125 %; a click on one chooses its day and opens no editor.
  *
  *     calendar-view-host-test FONT FALLBACK PREFIX FOLDER
  *
@@ -30,16 +33,30 @@
 
 #include "userland/desktop/calendar/calendar.h"
 #include "userland/desktop/calendar/model.h"
+#include "userland/desktop/calendar/editor.h"
+#include "userland/desktop/calendar/core/ical.h"
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* libkeiland's theme made the appearance's (internal to it). */
+void keiui_theme_set(unsigned appearance, unsigned accent);
+
+/* The long title of an account's event, cut before its mark: 20 characters. */
+#define TEST_LONG_TITLE		"来週の打ち合わせの資料を確認して共有する"
+
 /* The window's size, and where its months' cells are (the months' card at 236, its band at 102, cells 99 by 105). */
 #define TEST_WIDTH		1280
 #define TEST_HEIGHT		800
 #define TEST_SHORT_HEIGHT	680
+
+/* The scale the parts of a frame are drawn at (125 %, in 96ths), and the window's size in pixels there. */
+#define TEST_SCALE		120U
+#define TEST_SCALED_WIDTH	1600
+#define TEST_SCALED_HEIGHT	1000
+
 #define TEST_GRID_X		248
 #define TEST_GRID_Y		102
 #define TEST_COLUMN		99
@@ -84,6 +101,11 @@ static size_t test_log_length;
 /* The checks that failed. */
 static int test_failures;
 
+/* The appearance libkeiland is told, and the widest the long title was drawn past its start. */
+static unsigned test_appearance = KL_APPEARANCE_LIGHT;
+static int test_long_right;
+static int test_long_cut;
+
 /* The frame's time. */
 static uint64_t test_now = 1000000000U;
 
@@ -97,9 +119,12 @@ size_t __real_kl_text_fit(struct kl_text *text, const char *string, unsigned pix
 size_t __wrap_kl_text_fit(struct kl_text *text, const char *string, unsigned pixels, int bold, int width, char *out, size_t size);
 static void test_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language);
 static void test_cut(struct kl_text *text, const char *string, unsigned pixels, int bold, int width);
+static void test_scaled_parts(const struct kl_style *style, const struct cal_date *today);
 static int test_calendar_data_load(const char *folder, const struct cal_date *today);
 static void test_repeats(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *folder);
 static void test_put(const char *folder, const char *name, const char *lines);
+static void test_accounts(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
+static struct cal_part *test_account_part(struct ce_ics **ics);
 static void test_type(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int x, int y);
 static void test_expect(const char *name, int good);
 static void test_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
@@ -417,11 +442,17 @@ main(
 	test_language(&style, &today, argv[3], "fr");
 	test_language(&style, &today, argv[3], "zh");
 
+	/* The parts of a frame drawn again at another scale. */
+	test_scaled_parts(&style, &today);
+
 	/* A repeating and a long event. */
 	test_log_length = 0;
 	test_log[0] = '\0';
 	view.glass = 0;
 	test_repeats(&view, ui, &style, argv[3], argv[4]);
+
+	/* Events of accounts beside the store's. */
+	test_accounts(&style, &today, argv[3], argv[4]);
 
 	/* Everything goes. */
 	cal_view_release(&view);
@@ -494,6 +525,85 @@ static const struct cal_event data_events[] = {
 	{ 2, 24, CAL_FAMILY, "Christmas Eve", NULL },
 	{ 2, 31, CAL_PERSONAL, "New Year's Eve", NULL }
 };
+
+/*
+ * Draws the months at 125 %, then each day's cell and the card of the day
+ * chosen again alone, as the window does when the pointer goes onto a cell
+ * or a day is chosen, and checks that the frame keeps every pixel.
+ */
+static void
+test_scaled_parts(
+	const struct kl_style *style,
+	const struct cal_date *today)
+{
+	struct cal_view view;
+	struct kl_canvas canvas;
+	struct kl_style scaled;
+	struct kl_rect parts[CAL_CELLS_MAX + 1];
+	struct kl_ui *ui;
+	uint32_t *pixels;
+	uint32_t *whole;
+	size_t count;
+	size_t size;
+	size_t i;
+	int differ;
+	int error;
+	int lost;
+
+	/* The pixels, a copy of them, a canvas at the scale, and an input state and a view of its own. */
+	size = (size_t)TEST_SCALED_WIDTH * TEST_SCALED_HEIGHT * sizeof(pixels[0]);
+	pixels = malloc(size);
+	whole = malloc(size);
+	ui = kl_ui_create();
+	if (pixels == NULL || whole == NULL || ui == NULL) {
+		test_expect("scaled-memory", 0);
+		return;
+	}
+	error = kl_canvas_init(&canvas, pixels, TEST_SCALED_WIDTH, TEST_SCALED_WIDTH, TEST_SCALED_HEIGHT);
+	if (error == 0)
+		error = cal_view_init(&view, today, test_now);
+	if (error != 0) {
+		test_expect("scaled-open", 0);
+		return;
+	}
+	kl_canvas_set_scale(&canvas, TEST_SCALE);
+	scaled = *style;
+	scaled.canvas = &canvas;
+
+	/* The whole frame, and the parts of it drawn alone: the cells, then the card of the day chosen. */
+	test_frame(&view, ui, &scaled);
+	test_frame(&view, ui, &scaled);
+	memcpy(whole, pixels, size);
+	count = view.cell_count;
+	for (i = 0; i < count; i++)
+		parts[i] = view.cells[i].rect;
+	parts[count] = view.day_card;
+	count++;
+
+	/* Each part drawn again, the rest keeping its pixels. */
+	lost = 0;
+	for (i = 0; i < count; i++) {
+		kl_canvas_clip_push(&canvas, &parts[i]);
+		test_frame(&view, ui, &scaled);
+		kl_canvas_clip_pop(&canvas);
+		differ = memcmp(whole, pixels, size);
+		if (differ == 0)
+			continue;
+
+		/* The part lost something: told, and the frame put back for the next. */
+		printf("scaled part %zu of %zu at %d,%d differs\n", i + 1U, count, parts[i].x, parts[i].y);
+		memcpy(pixels, whole, size);
+		lost++;
+	}
+	test_expect("scaled-parts", lost == 0 && count > 7U);
+
+	/* Everything goes. */
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	kl_canvas_release(&canvas);
+	free(pixels);
+	free(whole);
+}
 
 /*
  * Draws the months, the editor of a new event, the week and the day in a
@@ -630,6 +740,14 @@ __wrap_kl_text_draw_fit(
 	test_cut(text, string, pixels, bold, width);
 	drawn = __real_kl_text_draw_fit(text, canvas, x, baseline, string, pixels, bold, width, color);
 
+	/* The long title of an account's event: how far it reaches and whether it was cut. */
+	if (strcmp(string, TEST_LONG_TITLE) == 0) {
+		if (x + width > test_long_right)
+			test_long_right = x + width;
+		if (kl_text_width(text, string, strlen(string), pixels, bold) > width)
+			test_long_cut = 1;
+	}
+
 	/* The width drawn. */
 	return drawn;
 }
@@ -737,6 +855,227 @@ test_put(
 	}
 	fprintf(file, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:20260101T000000Z\r\n%sEND:VEVENT\r\nEND:VCALENDAR\r\n", name, lines);
 	fclose(file);
+}
+
+/*
+ * Reads the accounts' events of the case and makes a part of them: on the
+ * 7th one without a mark, one waiting, one refused and an invitation not
+ * answered; on the 6th one; on the 13th and 14th the marks again, one with a
+ * long title.
+ */
+static struct cal_part *
+test_account_part(
+	struct ce_ics **ics)
+{
+	static const char body[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"
+		"BEGIN:VEVENT\r\nUID:a1\r\nSUMMARY:Plain\r\nDTSTART:20261007T090000\r\nDTEND:20261007T100000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a2\r\nSUMMARY:Waiting\r\nDTSTART:20261007T100000\r\nDTEND:20261007T110000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a3\r\nSUMMARY:Refused\r\nDTSTART:20261007T110000\r\nDTEND:20261007T120000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a4\r\nSUMMARY:Invite\r\nDTSTART:20261007T120000\r\nDTEND:20261007T130000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a5\r\nSUMMARY:Tuesday\r\nDTSTART:20261006T090000\r\nDTEND:20261006T100000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a6\r\nSUMMARY:Both\r\nDTSTART:20261013T090000\r\nDTEND:20261013T100000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a7\r\nSUMMARY:Invite\r\nDTSTART:20261013T100000\r\nDTEND:20261013T110000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a8\r\nSUMMARY:" TEST_LONG_TITLE "\r\nDTSTART:20261014T090000\r\nDTEND:20261014T100000\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:a9\r\nSUMMARY:Refused\r\nDTSTART:20261014T100000\r\nDTEND:20261014T110000\r\nEND:VEVENT\r\n"
+		"END:VCALENDAR\r\n";
+	struct cal_calendar calendars[2];
+	struct cal_joined events[16];
+	struct ce_group **groups;
+	struct ce_event *master;
+	struct cal_part *part;
+	struct cal_days days;
+	size_t count;
+	size_t at;
+	int error;
+
+	error = ce_ics_read(body, strlen(body), ics);
+	if (error == 0)
+		error = ce_ics_groups(*ics, &groups, &count);
+	if (error != 0 || count > 16U)
+		return NULL;
+
+	/* Two calendars of one account, blue and orange. */
+	memset(calendars, 0, sizeof(calendars));
+	(void)snprintf(calendars[0].key, sizeof(calendars[0].key), "A1/c1");
+	(void)snprintf(calendars[0].name, sizeof(calendars[0].name), "Office");
+	calendars[0].color = KL_RGB(0x3b82f6);
+	calendars[0].shown = 1;
+	(void)snprintf(calendars[1].key, sizeof(calendars[1].key), "A1/c2");
+	(void)snprintf(calendars[1].name, sizeof(calendars[1].name), "Team");
+	calendars[1].color = KL_RGB(0xf97316);
+	calendars[1].shown = 1;
+
+	/* Each event's marks by its title. */
+	for (at = 0; at < count; at++) {
+		master = groups[at]->master;
+		events[at].group = groups[at];
+		events[at].calendar = (unsigned)(at % 2U);
+		events[at].marks = 0;
+		if (strcmp(master->title, "Waiting") == 0 || strcmp(master->title, TEST_LONG_TITLE) == 0)
+			events[at].marks = CAL_TURN_WAITING;
+		if (strcmp(master->title, "Refused") == 0)
+			events[at].marks = CAL_TURN_REFUSED;
+		if (strcmp(master->title, "Both") == 0)
+			events[at].marks = CAL_TURN_WAITING | CAL_TURN_REFUSED;
+		if (strcmp(master->title, "Invite") == 0) {
+			master->can |= CE_CAN_ANSWER;
+			master->answer = CE_ANSWER_NONE;
+		}
+	}
+
+	/* October and November 2026. */
+	memset(&days, 0, sizeof(days));
+	days.from.year = 2026;
+	days.from.month = 9;
+	days.from.day = 1;
+	days.to.year = 2026;
+	days.to.month = 12;
+	days.to.day = 1;
+	days.today.year = 2026;
+	days.today.month = 10;
+	days.today.day = 5;
+	part = cal_part_make(&days, calendars, 2, events, count);
+	ce_groups_free(groups, count);
+
+	return part;
+}
+
+/*
+ * Draws the accounts' events with their marks in the months, the week and the
+ * card of the day chosen, light and dark, at 100 % and 125 %, and clicks on
+ * them: the day is chosen and no editor opens.
+ */
+static void
+test_accounts(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *folder)
+{
+	struct cal_view view;
+	struct kl_canvas canvas;
+	struct kl_style scaled;
+	struct kl_ui *ui;
+	struct ce_ics *ics;
+	struct cal_part *part;
+	struct cal_date chosen;
+	uint32_t *pixels;
+	char root[1024];
+	int cell_x;
+	int cell_y;
+	int row_y;
+	int error;
+
+	/* A store of its own with one local event among the account's. */
+	(void)snprintf(root, sizeof(root), "%s-account", folder);
+	test_expect("account-store", cal_store_open(root) == 0);
+	test_put(root, "lunch", "SUMMARY:Lunch\r\nDTSTART:20261007T130000\r\nDTEND:20261007T140000\r\n");
+	test_expect("account-reopen", cal_store_open(root) == 0);
+	ics = NULL;
+	part = test_account_part(&ics);
+	test_expect("account-part", part != NULL);
+	cal_model_join(part);
+	ui = kl_ui_create();
+	error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("account-view", 0);
+		return;
+	}
+	view.reduce_motion = 1;
+	chosen = *today;
+	chosen.day = 7;
+	cal_view_select(&view, &chosen, test_now);
+
+	/* The months, the marks and the long title cut before its mark. */
+	test_long_right = 0;
+	test_long_cut = 0;
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	(void)test_save(&view, style->canvas, prefix, "account-month", 0);
+	cell_x = TEST_GRID_X + 3 * TEST_COLUMN;
+	test_expect("account-title-cut", test_long_cut != 0 && test_long_right <= cell_x + TEST_COLUMN - 16);
+
+	/* A double click on the account's pill on the 13th chooses the day and opens nothing. */
+	test_log_length = 0;
+	test_log[0] = '\0';
+	cell_x = TEST_GRID_X + 2 * TEST_COLUMN + 49;
+	cell_y = TEST_GRID_Y + 52 + 2 * TEST_ROW + 39;
+	test_double(&view, ui, style, cell_x, cell_y, 0);
+	test_has("account-month-day", "SELECT date=2026-10-13");
+	test_absent("account-month-closed", "EDIT open");
+
+	/* The card of the day chosen: an account's row opens nothing, the store's row opens. */
+	cal_view_select(&view, &chosen, test_now);
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	row_y = view.day_card.y + 88 + 14 - 6;
+	test_log_length = 0;
+	test_log[0] = '\0';
+	test_click(&view, ui, style, view.day_card.x + 60, row_y);
+	test_absent("account-card-closed", "EDIT open");
+	test_click(&view, ui, style, view.day_card.x + 60, row_y + 4 * 20);
+	test_check("account-card-local", "EDIT open index=");
+	test_click(&view, ui, style, TEST_CANCEL_X, TEST_SAVE_Y);
+	test_check("account-card-cancel", "EDIT cancel");
+
+	/* The week: the 6th's row chooses the 6th and opens nothing. */
+	test_now += 1000000U;
+	test_click(&view, ui, style, 596, 30);
+	test_check("account-week", "MODE Week");
+	test_frame(&view, ui, style);
+	(void)test_save(&view, style->canvas, prefix, "account-week", 0);
+	test_click(&view, ui, style, TEST_LIST_X + 2 * TEST_WEEK_COLUMN + 50, TEST_LIST_Y + 55);
+	test_has("account-week-day", "SELECT date=2026-10-06");
+	test_absent("account-week-closed", "EDIT open");
+
+	/* Dark: the week and the months with the 7th chosen. */
+	test_appearance = KL_APPEARANCE_DARK;
+	keiui_theme_set(KL_APPEARANCE_DARK, 0);
+	cal_view_select(&view, &chosen, test_now);
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	(void)test_save(&view, style->canvas, prefix, "account-week-dark", 0);
+	test_click(&view, ui, style, 533, 30);
+	test_now += 1000000U;
+	test_frame(&view, ui, style);
+	test_frame(&view, ui, style);
+	(void)test_save(&view, style->canvas, prefix, "account-month-dark", 0);
+
+	/* At 125 %: the months and the week, dark and light. */
+	pixels = malloc((size_t)TEST_SCALED_WIDTH * TEST_SCALED_HEIGHT * sizeof(pixels[0]));
+	error = -1;
+	if (pixels != NULL)
+		error = kl_canvas_init(&canvas, pixels, TEST_SCALED_WIDTH, TEST_SCALED_WIDTH, TEST_SCALED_HEIGHT);
+	test_expect("account-scaled", error == 0);
+	if (error == 0) {
+		kl_canvas_set_scale(&canvas, TEST_SCALE);
+		scaled = *style;
+		scaled.canvas = &canvas;
+		test_now += 1000000U;
+		test_frame(&view, ui, &scaled);
+		test_frame(&view, ui, &scaled);
+		(void)test_save(&view, &canvas, prefix, "account-month-dark-125", 0);
+		test_appearance = KL_APPEARANCE_LIGHT;
+		keiui_theme_set(KL_APPEARANCE_LIGHT, 0);
+		test_frame(&view, ui, &scaled);
+		(void)test_save(&view, &canvas, prefix, "account-month-125", 0);
+		test_click(&view, ui, &scaled, 596, 30);
+		test_frame(&view, ui, &scaled);
+		(void)test_save(&view, &canvas, prefix, "account-week-125", 0);
+		kl_canvas_release(&canvas);
+	}
+	test_appearance = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(KL_APPEARANCE_LIGHT, 0);
+	free(pixels);
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	cal_model_join(NULL);
+	ce_ics_free(ics);
+	test_log_length = 0;
+	test_log[0] = '\0';
 }
 
 /* Passes or fails a check by name. */
@@ -1205,13 +1544,13 @@ test_save(
 	return 0;
 }
 
-/* The appearance libkeiland's theme asks for: the light one (the host test has no compositor to ask). */
+/* The appearance libkeiland's theme asks for: the test's (the host test has no compositor to ask). */
 unsigned
 kl_appearance_get(
 	const struct kl_appearance *appearance)
 {
 	(void)appearance;
 
-	/* The light appearance. */
-	return KL_APPEARANCE_LIGHT;
+	/* What the test set. */
+	return test_appearance;
 }

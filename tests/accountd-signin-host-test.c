@@ -9,28 +9,41 @@
  * Host tests for one sign-in job of accountd's network worker
  * (userland/desktop/accountd/signin.h).
  *
- * The test is the store: it forks ac_worker_run over a socket pair, writes
- * ACP_OP_JOB_SIGN_IN, reads ACP_OP_JOB_OPEN, lets tests/accountd-browser.py
- * sign in on the stand-in service and reads ACP_OP_JOB_RESULT.
+ * In the job and expiry programs the test is the store: it forks
+ * ac_worker_run over a socket pair, writes ACP_OP_JOB_SIGN_IN, reads
+ * ACP_OP_JOB_OPEN, lets tests/accountd-browser.py sign in on the stand-in
+ * service and reads ACP_OP_JOB_RESULT.  In the daemon program it is a client
+ * of an accountd built with the test table: it asks for a sign-in, opens the
+ * page it is given and checks the answer, the list and the user's file.
  *
- *   accountd-signin-host-test job|expiry MODE-FILE STATS-FILE CA PROVIDERS
- *       NO-PROVIDERS BROWSER WORKDIR
+ *   accountd-signin-host-test job|expiry|daemon|work|personal|google MODE-FILE
+ *       STATS-FILE CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR [ACCOUNTD SEED]
+ *
+ * work, personal and google run one sign-in of that service with the mode file
+ * as it is, for a test that brings a browser and pages of its own.
  */
 
+#include "userland/desktop/accountd/key.h"
 #include "userland/desktop/accountd/protocol.h"
 #include "userland/desktop/accountd/provider.h"
+#include "userland/desktop/accountd/records.h"
+#include "userland/desktop/accountd/vault.h"
 #include "userland/desktop/accountd/worker.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pwd.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -70,6 +83,35 @@ struct outcome {
 	long long took_ms;
 };
 
+/* A running accountd of the test and its files. */
+struct daemon {
+	pid_t process;
+	char socket[1100];
+	char directory[1100];
+	char log[1100];
+};
+
+/* One account as a list names it. */
+struct row {
+	char id[33];
+	long service;
+	long uses;
+	long state;
+	char address[256];
+	char name[129];
+};
+
+/* How one sign-in asked of the daemon ended. */
+struct answer {
+	int opened;
+	int has_admin_on_open;
+	long result;
+	long retry_after;
+	int has_admin;
+	char detail[129];
+	char id[33];
+};
+
 /* The files the test works with. */
 static const char *mode_path;
 static const char *stats_path;
@@ -107,8 +149,32 @@ static void test_exchange(void);
 static void test_browsers(void);
 static void test_endings(void);
 static unsigned redirect_port(const char *url);
+static void test_one(const char *name);
 static void test_expiry(void);
 static int has_v6(void);
+static int connect_daemon(const char *path);
+static void start_daemon(struct daemon *daemon, const char *program, const char *name, const char *providers);
+static void stop_daemon(struct daemon *daemon);
+static int frame_of(int descriptor, uint32_t request, struct acp_header *header, size_t *length);
+static uint32_t send_request(int descriptor, unsigned op, unsigned service, long uses, const char *id, uint64_t serial);
+static void send_apple(int descriptor, uint32_t request);
+static int list_rows(int descriptor, struct row *rows, long *services);
+static int changed_within(int descriptor, int timeout_ms);
+static int read_end(int descriptor, uint32_t request, struct answer *answer);
+static int open_page(int descriptor, uint32_t request, struct answer *answer, char *url, size_t size);
+static void finish_in_browser(int descriptor, uint32_t request, const char *url, struct answer *answer);
+static void sign_in(int descriptor, unsigned service, long uses, const char *id, struct answer *answer);
+static int token_of(int descriptor, const char *id, uint64_t serial, uint64_t *new_serial, long *result);
+static int vault_account(const char *directory, const char *id, struct ac_account *account);
+static int read_count(const char *path, const char *field);
+static int refused_within(unsigned port, int timeout_ms);
+static void set_mode(const char *text);
+static void test_daemon_services(const char *program);
+static void test_daemon_accounts(const char *program);
+static void test_daemon_cancels(const char *program);
+static void test_daemon_again(const char *program);
+static void test_daemon_race(const char *program);
+static void test_daemon_full(const char *program, const char *seed);
 
 /*
  * Runs the cases of one program and reports the number of failures.
@@ -118,11 +184,14 @@ main(
 	int argc,
 	char **argv)
 {
+	int daemon;
 	int expiry;
+	int one;
 
 	/* Takes the files of the run. */
-	if (argc != 9) {
-		fprintf(stderr, "usage: %s job|expiry MODE STATS CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR\n", argv[0]);
+	daemon = argc == 11 && strcmp(argv[1], "daemon") == 0;
+	if (argc != 9 && daemon == 0) {
+		fprintf(stderr, "usage: %s job|expiry|daemon|work|personal|google MODE STATS CA PROVIDERS NO-PROVIDERS BROWSER WORKDIR [ACCOUNTD SEED]\n", argv[0]);
 		return 2;
 	}
 	expiry = strcmp(argv[1], "expiry") == 0;
@@ -133,10 +202,21 @@ main(
 	empty_providers_path = argv[6];
 	browser_path = argv[7];
 	work_path = argv[8];
-	write_file(mode_path, "{\"mode\":\"ok\"}");
+	one = strcmp(argv[1], "job") != 0 && expiry == 0 && daemon == 0;
+	if (one == 0)
+		write_file(mode_path, "{\"mode\":\"ok\"}");
 
 	/* Runs the cases of this program. */
-	if (expiry != 0) {
+	if (daemon != 0) {
+		test_daemon_services(argv[9]);
+		test_daemon_accounts(argv[9]);
+		test_daemon_cancels(argv[9]);
+		test_daemon_again(argv[9]);
+		test_daemon_race(argv[9]);
+		test_daemon_full(argv[9], argv[10]);
+	} else if (one != 0) {
+		test_one(argv[1]);
+	} else if (expiry != 0) {
 		test_expiry();
 	} else {
 		test_services();
@@ -866,6 +946,33 @@ test_endings(void)
 	CHECK(outcome.result == KL_ONLINE_FAILED);
 }
 
+/* Signs in once to the service of the name, with the pages the mode file asks for. */
+static void
+test_one(
+	const char *name)
+{
+	static struct outcome outcome;
+	struct job job;
+
+	/* The service, for mail. */
+	memset(&job, 0, sizeof(job));
+	job.service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
+	if (strcmp(name, "personal") == 0)
+		job.service = KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
+	else if (strcmp(name, "google") == 0)
+		job.service = KL_ONLINE_SERVICE_GOOGLE;
+	job.uses = KL_ONLINE_USE_MAIL;
+	run_job(&job, &outcome);
+
+	/* The browser came back, and the account can be kept. */
+	CHECK(outcome.opened == 1);
+	CHECK(outcome.browser == 0);
+	CHECK(outcome.result == KL_ONLINE_OK);
+	CHECK(outcome.has_refresh != 0);
+	CHECK(outcome.address[0] != '\0');
+	CHECK(outcome.worker == 0);
+}
+
 /* Checks the wait nobody finishes, in the program built with a short one. */
 static void
 test_expiry(void)
@@ -884,4 +991,998 @@ test_expiry(void)
 	CHECK(outcome.result == KL_ONLINE_EXPIRED);
 	CHECK(outcome.took_ms >= 1000 && outcome.took_ms <= 5000);
 	CHECK(outcome.worker == 0);
+}
+
+/* Writes what the stand-in service does next. */
+static void
+set_mode(
+	const char *text)
+{
+	/* The whole file is replaced, so the service reads one setting. */
+	write_file(mode_path, text);
+}
+
+/* Connects to a daemon's socket, or returns -1. */
+static int
+connect_daemon(
+	const char *path)
+{
+	struct sockaddr_un address;
+	int descriptor;
+	int status;
+
+	/* A Unix socket at the path. */
+	memset(&address, 0, sizeof(address));
+	address.sun_family = AF_UNIX;
+	(void)snprintf(address.sun_path, sizeof(address.sun_path), "%s", path);
+	descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (descriptor < 0)
+		return -1;
+	status = connect(descriptor, (struct sockaddr *)&address, sizeof(address));
+	if (status != 0) {
+		(void)close(descriptor);
+		return -1;
+	}
+
+	/* Succeeded: connected. */
+	return descriptor;
+}
+
+/* Starts an accountd on a directory of its own and waits for its socket. */
+static void
+start_daemon(
+	struct daemon *daemon,
+	const char *program,
+	const char *name,
+	const char *providers)
+{
+	char base[1024];
+	int descriptor;
+	int output;
+	int tries;
+	int status;
+
+	/* The daemon's files. */
+	(void)snprintf(base, sizeof(base), "%s/%s", work_path, name);
+	status = mkdir(base, 0700);
+	CHECK(status == 0 || errno == EEXIST);
+	(void)snprintf(daemon->directory, sizeof(daemon->directory), "%s/db", base);
+	(void)snprintf(daemon->socket, sizeof(daemon->socket), "%s/sock", base);
+	(void)snprintf(daemon->log, sizeof(daemon->log), "%s/daemon.log", base);
+
+	/* The daemon, with its errors in its log. */
+	(void)fflush(stdout);
+	daemon->process = fork();
+	CHECK(daemon->process >= 0);
+	if (daemon->process == 0) {
+		output = open(daemon->log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+		if (output >= 0) {
+			(void)dup2(output, 1);
+			(void)dup2(output, 2);
+			(void)close(output);
+		}
+		(void)execl(program, program, "-d", "-s", daemon->socket, "-D", daemon->directory, "-P", providers, (char *)NULL);
+		_exit(127);
+	}
+
+	/* Waits for the socket. */
+	for (tries = 0; tries < 1000; tries++) {
+		descriptor = connect_daemon(daemon->socket);
+		if (descriptor >= 0) {
+			(void)close(descriptor);
+			return;
+		}
+		(void)usleep(10000);
+	}
+	CHECK(tries < 1000);
+}
+
+/* Stops a daemon and checks that it ended well. */
+static void
+stop_daemon(
+	struct daemon *daemon)
+{
+	int status;
+
+	/* Asks it to end and waits. */
+	(void)kill(daemon->process, SIGTERM);
+	status = 0;
+	(void)waitpid(daemon->process, &status, 0);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* Reads the next frame that answers request, passing over CHANGED. */
+static int
+frame_of(
+	int descriptor,
+	uint32_t request,
+	struct acp_header *header,
+	size_t *length)
+{
+	int status;
+
+	/* Takes frames until one of the request. */
+	for (;;) {
+		status = read_frame(descriptor, header, length, 20000);
+		if (status != 0)
+			return -1;
+		if (header->op == ACP_OP_CHANGED)
+			continue;
+		CHECK(header->request == request);
+
+		/* Succeeded: the answer. */
+		return 0;
+	}
+}
+
+/* Sends one request and returns its number; a negative uses and a zero serial leave the item out. */
+static uint32_t
+send_request(
+	int descriptor,
+	unsigned op,
+	unsigned service,
+	long uses,
+	const char *id,
+	uint64_t serial)
+{
+	static unsigned char bytes[1024];
+	static uint32_t request = 100U;
+	struct acp_writer writer;
+	size_t length;
+	ssize_t sent;
+
+	/* The request's items. */
+	request++;
+	acp_begin(&writer, bytes, sizeof(bytes), op, request);
+	if (service != 0U)
+		acp_put_u32(&writer, ACP_TAG_SERVICE, service);
+	if (uses >= 0)
+		acp_put_u32(&writer, ACP_TAG_USES, (uint32_t)uses);
+	if (id != NULL)
+		acp_put_text(&writer, ACP_TAG_ID, id);
+	if (serial != 0U)
+		acp_put_u64(&writer, ACP_TAG_SERIAL, serial);
+	if (op == ACP_OP_SIGN_IN)
+		acp_put_text(&writer, ACP_TAG_PAGE, "Done.");
+	length = acp_end(&writer);
+	CHECK(length != 0U);
+	sent = send(descriptor, bytes, length, MSG_NOSIGNAL);
+	CHECK(sent == (ssize_t)length);
+
+	/* Succeeded: the number it was sent under. */
+	return request;
+}
+
+/* Sends an Apple sign-in with made-up credentials under a number of its own. */
+static void
+send_apple(
+	int descriptor,
+	uint32_t request)
+{
+	unsigned char bytes[256];
+	struct acp_writer writer;
+	size_t length;
+	ssize_t sent;
+
+	/* The password sign-in's items. */
+	acp_begin(&writer, bytes, sizeof(bytes), ACP_OP_SIGN_IN, request);
+	acp_put_u32(&writer, ACP_TAG_SERVICE, KL_ONLINE_SERVICE_APPLE);
+	acp_put_u32(&writer, ACP_TAG_USES, KL_ONLINE_USE_MAIL);
+	acp_put_text(&writer, ACP_TAG_ADDRESS, "worker@example.com");
+	acp_put_bytes(&writer, ACP_TAG_SECRET, "test-app-pass", 13U);
+	length = acp_end(&writer);
+	CHECK(length != 0U);
+	sent = send(descriptor, bytes, length, MSG_NOSIGNAL);
+	CHECK(sent == (ssize_t)length);
+}
+
+/* Lists the accounts: the number of them, and the services that can be added. */
+static int
+list_rows(
+	int descriptor,
+	struct row *rows,
+	long *services)
+{
+	struct acp_header header;
+	struct acp_reader reader;
+	struct acp_reader inner;
+	struct acp_item item;
+	struct acp_item part;
+	struct row *row;
+	uint32_t request;
+	uint32_t number;
+	size_t length;
+	int count;
+	int status;
+
+	/* The list and its services. */
+	request = send_request(descriptor, ACP_OP_LIST, 0U, -1, NULL, 0U);
+	status = frame_of(descriptor, request, &header, &length);
+	CHECK(status == 0);
+	CHECK(header.op == ACP_OP_ACCOUNTS);
+	if (services != NULL)
+		*services = number_of(ACP_TAG_SERVICES, length);
+
+	/* Each account is a nest of its own items. */
+	count = 0;
+	acp_read(&reader, frame_bytes + ACP_HEADER_SIZE, length);
+	for (;;) {
+		status = acp_next(&reader, &item);
+		if (status != 1)
+			break;
+		if (item.tag != ACP_TAG_ACCOUNT)
+			continue;
+		row = &rows[count];
+		memset(row, 0, sizeof(*row));
+		acp_read(&inner, item.data, item.length);
+		for (;;) {
+			status = acp_next(&inner, &part);
+			if (status != 1)
+				break;
+			if (part.tag == ACP_TAG_ID)
+				(void)acp_text(&part, row->id, sizeof(row->id));
+			else if (part.tag == ACP_TAG_ADDRESS)
+				(void)acp_text(&part, row->address, sizeof(row->address));
+			else if (part.tag == ACP_TAG_NAME)
+				(void)acp_text(&part, row->name, sizeof(row->name));
+			else if (part.tag == ACP_TAG_SERVICE && acp_u32(&part, &number) == 0)
+				row->service = number;
+			else if (part.tag == ACP_TAG_USES && acp_u32(&part, &number) == 0)
+				row->uses = number;
+			else if (part.tag == ACP_TAG_STATE && acp_u32(&part, &number) == 0)
+				row->state = number;
+		}
+		count++;
+	}
+
+	/* Succeeded: the accounts listed. */
+	return count;
+}
+
+/* Tells whether a CHANGED comes within the time. */
+static int
+changed_within(
+	int descriptor,
+	int timeout_ms)
+{
+	struct acp_header header;
+	size_t length;
+	int status;
+
+	/* Only a CHANGED may come to a client that asked for nothing. */
+	status = read_frame(descriptor, &header, &length, timeout_ms);
+	if (status != 0)
+		return 0;
+	CHECK(header.op == ACP_OP_CHANGED);
+
+	/* Succeeded: one came. */
+	return 1;
+}
+
+/* Reads the END of a sign-in. */
+static int
+read_end(
+	int descriptor,
+	uint32_t request,
+	struct answer *answer)
+{
+	struct acp_header header;
+	size_t length;
+	int status;
+
+	/* The END and what it carries. */
+	status = frame_of(descriptor, request, &header, &length);
+	CHECK(status == 0);
+	if (status != 0)
+		return -1;
+	CHECK(header.op == ACP_OP_END);
+	answer->result = number_of(ACP_TAG_RESULT, length);
+	answer->retry_after = number_of(ACP_TAG_RETRY_AFTER, length);
+	answer->has_admin = find(ACP_TAG_ADMIN_URL, length, &(struct acp_item){ 0 });
+	text_of(ACP_TAG_DETAIL, length, answer->detail, sizeof(answer->detail));
+	text_of(ACP_TAG_ID, length, answer->id, sizeof(answer->id));
+
+	/* Succeeded: ended. */
+	return 0;
+}
+
+/* Reads the OPEN of a sign-in into url; 0 when the sign-in ended at once instead. */
+static int
+open_page(
+	int descriptor,
+	uint32_t request,
+	struct answer *answer,
+	char *url,
+	size_t size)
+{
+	struct acp_header header;
+	size_t length;
+	int status;
+
+	/* The first answer is the page, or the END. */
+	memset(answer, 0, sizeof(*answer));
+	answer->result = -1;
+	url[0] = '\0';
+	status = frame_of(descriptor, request, &header, &length);
+	CHECK(status == 0);
+	if (status != 0)
+		return 0;
+	if (header.op == ACP_OP_END) {
+		answer->result = number_of(ACP_TAG_RESULT, length);
+		answer->retry_after = number_of(ACP_TAG_RETRY_AFTER, length);
+		return 0;
+	}
+	CHECK(header.op == ACP_OP_OPEN);
+	text_of(ACP_TAG_URL, length, url, size);
+	CHECK(url[0] != '\0');
+	answer->opened = 1;
+	answer->has_admin_on_open = find(ACP_TAG_ADMIN_URL, length, &(struct acp_item){ 0 });
+
+	/* Succeeded: there is a page. */
+	return 1;
+}
+
+/* Signs in on the page with the browser and reads the END. */
+static void
+finish_in_browser(
+	int descriptor,
+	uint32_t request,
+	const char *url,
+	struct answer *answer)
+{
+	struct job none;
+	char page_path[1024];
+
+	/* The browser follows the service back to the daemon's worker. */
+	memset(&none, 0, sizeof(none));
+	(void)snprintf(page_path, sizeof(page_path), "%s/page", work_path);
+	(void)run_browser(url, &none, page_path);
+	(void)read_end(descriptor, request, answer);
+}
+
+/* Asks for a sign-in and carries it out to its end. */
+static void
+sign_in(
+	int descriptor,
+	unsigned service,
+	long uses,
+	const char *id,
+	struct answer *answer)
+{
+	static char url[ACP_URL_MAX + 1U];
+	uint32_t request;
+	int opened;
+
+	/* The request, then the page when there is one. */
+	request = send_request(descriptor, ACP_OP_SIGN_IN, service, uses, id, 0U);
+	opened = open_page(descriptor, request, answer, url, sizeof(url));
+	if (opened != 0)
+		finish_in_browser(descriptor, request, url, answer);
+}
+
+/* Asks for a token; 1 with its serial, 0 with the END's result. */
+static int
+token_of(
+	int descriptor,
+	const char *id,
+	uint64_t serial,
+	uint64_t *new_serial,
+	long *result)
+{
+	struct acp_header header;
+	struct acp_item item;
+	uint64_t wide;
+	uint32_t request;
+	size_t length;
+	int found;
+	int status;
+
+	/* A token for mail. */
+	request = send_request(descriptor, ACP_OP_TOKEN, 0U, KL_ONLINE_USE_MAIL, id, serial);
+	status = frame_of(descriptor, request, &header, &length);
+	CHECK(status == 0);
+	*result = number_of(ACP_TAG_RESULT, length);
+	if (header.op != ACP_OP_SECRET)
+		return 0;
+	found = find(ACP_TAG_SERIAL, length, &item);
+	CHECK(found == 1);
+	if (found != 0 && acp_u64(&item, &wide) == 0)
+		*new_serial = wide;
+
+	/* Succeeded: a token. */
+	return 1;
+}
+
+/* Reads an account out of a daemon's user file: 0 when it is there. */
+static int
+vault_account(
+	const char *directory,
+	const char *id,
+	struct ac_account *account)
+{
+	static struct ac_user user;
+	unsigned char key[AC_KEY_SIZE];
+	struct ac_account *found;
+	struct passwd *pw;
+	int base;
+	int users;
+	int error;
+
+	/* The daemon's key and file, read by the daemon's own functions. */
+	pw = getpwuid(getuid());
+	if (pw == NULL)
+		return ENOENT;
+	base = open(directory, O_RDONLY | O_DIRECTORY);
+	if (base < 0)
+		return errno;
+	users = openat(base, "users", O_RDONLY | O_DIRECTORY);
+	if (users < 0) {
+		(void)close(base);
+		return ENOENT;
+	}
+	memset(&user, 0, sizeof(user));
+	error = ac_key_open(base, key);
+	if (error == 0)
+		error = ac_vault_read(users, key, getuid(), pw->pw_name, &user);
+	(void)close(users);
+	(void)close(base);
+	if (error != 0) {
+		ac_user_free(&user);
+		return error;
+	}
+	found = ac_account_find(&user, id);
+	if (found == NULL) {
+		ac_user_free(&user);
+		return ENOENT;
+	}
+	*account = *found;
+	ac_user_free(&user);
+
+	/* Succeeded: the account. */
+	return 0;
+}
+
+/* Reads one number of the stand-in service's statistics, or -1. */
+static int
+read_count(
+	const char *path,
+	const char *field)
+{
+	static char buffer[8192];
+	char key[64];
+	const char *found;
+	FILE *file;
+	size_t got;
+
+	/* Reads the small file and takes the number after the name. */
+	file = fopen(path, "r");
+	if (file == NULL)
+		return -1;
+	got = fread(buffer, 1U, sizeof(buffer) - 1U, file);
+	(void)fclose(file);
+	buffer[got] = '\0';
+	(void)snprintf(key, sizeof(key), "\"%s\": ", field);
+	found = strstr(buffer, key);
+	if (found == NULL)
+		return -1;
+
+	/* Succeeded: the number. */
+	return atoi(found + strlen(key));
+}
+
+/* Tells whether the loopback port stops taking connections within the time. */
+static int
+refused_within(
+	unsigned port,
+	int timeout_ms)
+{
+	struct sockaddr_in address;
+	long long until;
+	int descriptor;
+	int connected;
+
+	/* Tries until one is refused. */
+	until = now_ms() + timeout_ms;
+	while (now_ms() < until) {
+		descriptor = socket(AF_INET, SOCK_STREAM, 0);
+		memset(&address, 0, sizeof(address));
+		address.sin_family = AF_INET;
+		address.sin_port = htons((uint16_t)port);
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		connected = connect(descriptor, (struct sockaddr *)&address, sizeof(address));
+		(void)close(descriptor);
+		if (connected != 0)
+			return 1;
+		(void)usleep(20000);
+	}
+
+	/* The port is still there. */
+	return 0;
+}
+
+/* The services offered follow the client identifiers there are. */
+static void
+test_daemon_services(
+	const char *program)
+{
+	static struct row rows[17];
+	struct daemon daemon;
+	struct answer answer;
+	char providers[1024];
+	char absent[1024];
+	long services;
+	int watcher;
+	int count;
+	unsigned service;
+
+	/* Only Microsoft has an identifier. */
+	(void)snprintf(providers, sizeof(providers), "%s/providers.changing", work_path);
+	write_file(providers, "microsoft.client_id=test-ms-client\n");
+	start_daemon(&daemon, program, "services", providers);
+	watcher = connect_daemon(daemon.socket);
+	CHECK(watcher >= 0);
+	services = -1;
+	count = list_rows(watcher, rows, &services);
+	CHECK(count == 0);
+	CHECK(services == ((1L << 1) | (1L << 2) | (1L << KL_ONLINE_SERVICE_APPLE)));
+	sign_in(watcher, KL_ONLINE_SERVICE_GOOGLE, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.opened == 0);
+	CHECK(answer.result == KL_ONLINE_NOT_SET_UP);
+
+	/* Both have one. */
+	write_file(providers, "microsoft.client_id=test-ms-client\ngoogle.client_id=test-google-client\ngoogle.client_secret=g-test-secret-val\n");
+	(void)list_rows(watcher, rows, &services);
+	CHECK(services == ((1L << 1) | (1L << 2) | (1L << 3) | (1L << KL_ONLINE_SERVICE_APPLE)));
+	(void)close(watcher);
+	stop_daemon(&daemon);
+
+	/* No setting file at all. */
+	(void)snprintf(absent, sizeof(absent), "%s/no-such-file", work_path);
+	start_daemon(&daemon, program, "unset", absent);
+	watcher = connect_daemon(daemon.socket);
+	(void)list_rows(watcher, rows, &services);
+	CHECK(services == (1L << KL_ONLINE_SERVICE_APPLE));
+	for (service = 1U; service <= 3U; service++) {
+		sign_in(watcher, service, KL_ONLINE_USE_MAIL, NULL, &answer);
+		CHECK(answer.opened == 0);
+		CHECK(answer.result == KL_ONLINE_NOT_SET_UP);
+	}
+	(void)close(watcher);
+	stop_daemon(&daemon);
+}
+
+/* Three services are added, and a refusal changes nothing. */
+static void
+test_daemon_accounts(
+	const char *program)
+{
+	static struct row rows[17];
+	static struct ac_account saved;
+	static struct ac_account after;
+	struct daemon daemon;
+	struct answer answer;
+	char work_id[33];
+	uint64_t serial;
+	long result;
+	int watcher;
+	int client;
+	int count;
+	int error;
+	int refreshes;
+	unsigned service;
+	int found;
+	int i;
+
+	set_mode("{\"mode\":\"ok\"}");
+	start_daemon(&daemon, program, "accounts", providers_path);
+	watcher = connect_daemon(daemon.socket);
+	client = connect_daemon(daemon.socket);
+	CHECK(watcher >= 0 && client >= 0);
+	(void)list_rows(watcher, rows, NULL);
+
+	/* Each service: a page, a CHANGED, and the new account. */
+	work_id[0] = '\0';
+	for (service = 1U; service <= 3U; service++) {
+		sign_in(client, service, KL_ONLINE_USE_MAIL, NULL, &answer);
+		CHECK(answer.opened == 1);
+		CHECK(answer.has_admin_on_open == (service == 1U));
+		CHECK(answer.result == KL_ONLINE_OK);
+		CHECK(answer.id[0] != '\0');
+		if (service == 1U)
+			(void)snprintf(work_id, sizeof(work_id), "%s", answer.id);
+		found = changed_within(watcher, 5000);
+		CHECK(found == 1);
+		count = list_rows(watcher, rows, NULL);
+		CHECK(count == (int)service);
+		for (i = 0; i < count; i++) {
+			if (rows[i].service != (long)service)
+				continue;
+			CHECK(rows[i].uses == KL_ONLINE_USE_MAIL);
+			CHECK(rows[i].state == KL_ONLINE_OK);
+			CHECK(rows[i].address[0] != '\0');
+			CHECK(rows[i].name[0] != '\0');
+		}
+	}
+
+	/* The file holds the refresh token and the service's own name of the user. */
+	error = vault_account(daemon.directory, work_id, &saved);
+	CHECK(error == 0);
+	CHECK(strncmp(saved.secret, "rt-signin-", 10U) == 0);
+	CHECK(strcmp(saved.subject, "72f988bf-86f1-41af-91ab-2d7cd011db47.0a1b2c3d-0000-4000-8000-000000000001") == 0);
+	CHECK(saved.claims[0] == '\0');
+
+	/* The token just received is given without asking the service again. */
+	refreshes = read_count(stats_path, "count") - read_count(stats_path, "exchange_count");
+	serial = 0;
+	found = token_of(client, work_id, 0U, &serial, &result);
+	CHECK(found == 1);
+	CHECK(serial != 0);
+	CHECK(read_count(stats_path, "count") - read_count(stats_path, "exchange_count") == refreshes);
+
+	/* The same person again keeps one account. */
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.result == KL_ONLINE_OK);
+	CHECK(strcmp(answer.id, work_id) == 0);
+	(void)changed_within(watcher, 5000);
+	count = list_rows(watcher, rows, NULL);
+	CHECK(count == 3);
+
+	/* Only the uses that were granted are turned on. */
+	set_mode("{\"mode\":\"ok\",\"granted_scope\":\"openid https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send\"}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, 7, NULL, &answer);
+	CHECK(answer.result == KL_ONLINE_OK);
+	(void)changed_within(watcher, 5000);
+	count = list_rows(watcher, rows, NULL);
+	for (i = 0; i < count; i++) {
+		if (rows[i].service == KL_ONLINE_SERVICE_MICROSOFT_WORK)
+			CHECK(rows[i].uses == KL_ONLINE_USE_MAIL);
+	}
+
+	/* Refusals change nothing and tell nobody. */
+	error = vault_account(daemon.directory, work_id, &saved);
+	CHECK(error == 0);
+	set_mode("{\"mode\":\"ok\",\"authorize\":{\"error\":\"access_denied\"}}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+	CHECK(answer.result == KL_ONLINE_DECLINED);
+	CHECK(strcmp(answer.detail, "access_denied") == 0);
+	set_mode("{\"mode\":\"ok\",\"authorize\":{\"error\":\"access_denied\",\"description\":\"AADSTS65001: SENSITIVE_DESC_DO_NOT_LOG\"}}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+	CHECK(answer.result == KL_ONLINE_ADMIN);
+	CHECK(answer.has_admin == 1);
+	set_mode("{\"mode\":\"ok\",\"authorize\":{\"error\":\"access_denied\",\"description\":\"AADSTS53003: SENSITIVE_DESC_DO_NOT_LOG\"}}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+	CHECK(answer.result == KL_ONLINE_POLICY);
+	set_mode("{\"mode\":\"ok\",\"authorize\":{\"error\":\"server_error\"}}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+	CHECK(answer.result == KL_ONLINE_SERVER);
+	CHECK(answer.retry_after == 60);
+	found = changed_within(watcher, 300);
+	CHECK(found == 0);
+	error = vault_account(daemon.directory, work_id, &after);
+	CHECK(error == 0);
+	CHECK(strcmp(saved.secret, after.secret) == 0);
+	CHECK(saved.uses == after.uses);
+	(void)close(client);
+	(void)close(watcher);
+	stop_daemon(&daemon);
+}
+
+/* A sign-in ends at once when it is cancelled, its client goes or a new one starts. */
+static void
+test_daemon_cancels(
+	const char *program)
+{
+	static char url[ACP_URL_MAX + 1U];
+	static char second_url[ACP_URL_MAX + 1U];
+	static struct row rows[17];
+	struct daemon daemon;
+	struct answer answer;
+	struct answer next;
+	uint32_t request;
+	uint32_t second;
+	unsigned port;
+	int client;
+	int other;
+	int status;
+	int opened;
+	int refused;
+	int count;
+
+	set_mode("{\"mode\":\"ok\"}");
+	start_daemon(&daemon, program, "cancels", providers_path);
+	client = connect_daemon(daemon.socket);
+
+	/* CANCEL after the page is out. */
+	request = send_request(client, ACP_OP_SIGN_IN, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, 0U);
+	opened = open_page(client, request, &answer, url, sizeof(url));
+	CHECK(opened == 1);
+	port = redirect_port(url);
+	{
+		unsigned char bytes[64];
+		struct acp_writer writer;
+		size_t length;
+		ssize_t sent;
+
+		acp_begin(&writer, bytes, sizeof(bytes), ACP_OP_CANCEL, request);
+		length = acp_end(&writer);
+		sent = send(client, bytes, length, MSG_NOSIGNAL);
+		CHECK(sent == (ssize_t)length);
+	}
+	status = read_end(client, request, &answer);
+	CHECK(status == 0);
+	CHECK(answer.result == KL_ONLINE_CANCELLED);
+	refused = refused_within(port, 2000);
+	CHECK(refused == 1);
+
+	/* The client that asked goes away. */
+	other = connect_daemon(daemon.socket);
+	request = send_request(other, ACP_OP_SIGN_IN, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, 0U);
+	opened = open_page(other, request, &answer, url, sizeof(url));
+	CHECK(opened == 1);
+	port = redirect_port(url);
+	(void)close(other);
+	refused = refused_within(port, 2000);
+	CHECK(refused == 1);
+
+	/* A second sign-in ends the first, and goes on. */
+	request = send_request(client, ACP_OP_SIGN_IN, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, 0U);
+	opened = open_page(client, request, &answer, url, sizeof(url));
+	CHECK(opened == 1);
+	second = send_request(client, ACP_OP_SIGN_IN, KL_ONLINE_SERVICE_GOOGLE, KL_ONLINE_USE_MAIL, NULL, 0U);
+	status = read_end(client, request, &answer);
+	CHECK(status == 0);
+	CHECK(answer.result == KL_ONLINE_CANCELLED);
+	opened = open_page(client, second, &next, second_url, sizeof(second_url));
+	CHECK(opened == 1);
+	finish_in_browser(client, second, second_url, &next);
+	CHECK(next.result == KL_ONLINE_OK);
+
+	/* A password sign-in ends it too. */
+	request = send_request(client, ACP_OP_SIGN_IN, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, 0U);
+	opened = open_page(client, request, &answer, url, sizeof(url));
+	CHECK(opened == 1);
+	send_apple(client, 9000U);
+	status = read_end(client, request, &answer);
+	CHECK(status == 0);
+	CHECK(answer.result == KL_ONLINE_CANCELLED);
+	status = read_end(client, 9000U, &answer);
+	CHECK(status == 0);
+	count = list_rows(client, rows, NULL);
+	CHECK(count == 1);
+	(void)close(client);
+	stop_daemon(&daemon);
+}
+
+/* An account signed in again. */
+static void
+test_daemon_again(
+	const char *program)
+{
+	static char url[ACP_URL_MAX + 1U];
+	static struct row rows[17];
+	static struct ac_account saved;
+	static struct ac_account after;
+	struct daemon daemon;
+	struct answer answer;
+	char work_id[33];
+	char google_id[33];
+	uint32_t request;
+	uint64_t serial;
+	long result;
+	int client;
+	int other;
+	int count;
+	int error;
+	int found;
+	int opened;
+	int i;
+
+	set_mode("{\"mode\":\"ok\"}");
+	start_daemon(&daemon, program, "again", providers_path);
+	client = connect_daemon(daemon.socket);
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.result == KL_ONLINE_OK);
+	(void)snprintf(work_id, sizeof(work_id), "%s", answer.id);
+	sign_in(client, KL_ONLINE_SERVICE_GOOGLE, KL_ONLINE_USE_MAIL, NULL, &answer);
+	(void)snprintf(google_id, sizeof(google_id), "%s", answer.id);
+
+	/* The service asks for the user again, and sends claims to be sent back. */
+	serial = 0;
+	found = token_of(client, work_id, 0U, &serial, &result);
+	CHECK(found == 1);
+	set_mode("{\"mode\":\"interaction_required\",\"claims\":\"{\\\"a\\\":1}\"}");
+	found = token_of(client, work_id, serial, &serial, &result);
+	CHECK(found == 0);
+	CHECK(result == KL_ONLINE_SIGN_IN);
+	error = vault_account(daemon.directory, work_id, &saved);
+	CHECK(error == 0);
+	CHECK(saved.state == KL_ONLINE_SIGN_IN);
+	CHECK(saved.claims[0] != '\0');
+
+	/* Another person does not take the account, and the file is as it was. */
+	set_mode("{\"mode\":\"ok\",\"id_claims\":{\"oid\":\"ffffffff-0000-4000-8000-000000000001\"}}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+	CHECK(answer.result == KL_ONLINE_OTHER_ACCOUNT);
+	error = vault_account(daemon.directory, work_id, &after);
+	CHECK(error == 0);
+	CHECK(strcmp(saved.secret, after.secret) == 0);
+	CHECK(after.state == KL_ONLINE_SIGN_IN);
+
+	/* The same person signs in: the claims go back once and are forgotten. */
+	set_mode("{\"mode\":\"ok\"}");
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+	CHECK(answer.result == KL_ONLINE_OK);
+	found = file_holds(stats_path, "\"login_hint\": \"adele.vance@contoso.example\"");
+	CHECK(found);
+	found = file_holds(stats_path, "\"claims\"");
+	CHECK(found);
+	error = vault_account(daemon.directory, work_id, &after);
+	CHECK(error == 0);
+	CHECK(after.state == KL_ONLINE_OK);
+	CHECK(after.claims[0] == '\0');
+	count = list_rows(client, rows, NULL);
+	for (i = 0; i < count; i++)
+		CHECK(rows[i].state == KL_ONLINE_OK);
+
+	/* An account that is not there, and one of another service. */
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, "00000000000000000000000000000000", &answer);
+	CHECK(answer.opened == 0);
+	CHECK(answer.result == KL_ONLINE_GONE);
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, google_id, &answer);
+	CHECK(answer.opened == 0);
+	CHECK(answer.result == KL_ONLINE_FAILED);
+
+	/* The account is removed while the sign-in waits. */
+	other = connect_daemon(daemon.socket);
+	request = send_request(client, ACP_OP_SIGN_IN, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, 0U);
+	opened = open_page(client, request, &answer, url, sizeof(url));
+	CHECK(opened == 1);
+	{
+		struct acp_header header;
+		size_t length;
+		uint32_t number;
+
+		number = send_request(other, ACP_OP_REMOVE, 0U, -1, work_id, 0U);
+		found = frame_of(other, number, &header, &length);
+		CHECK(found == 0);
+		CHECK(number_of(ACP_TAG_RESULT, length) == KL_ONLINE_OK);
+	}
+	found = read_end(client, request, &answer);
+	CHECK(found == 0);
+	CHECK(answer.result == KL_ONLINE_GONE);
+	(void)close(other);
+	(void)close(client);
+	stop_daemon(&daemon);
+}
+
+/* A sign-in while a refresh of the same account is under way wins over it. */
+static void
+test_daemon_race(
+	const char *program)
+{
+	static struct ac_account saved;
+	static struct ac_account after;
+	struct daemon daemon;
+	struct acp_header header;
+	struct answer answer;
+	char work_id[33];
+	static const char *const modes[] = { "{\"mode\":\"ok\",\"delay_ms\":3000}", "{\"mode\":\"invalid_grant\",\"delay_ms\":3000}" };
+	size_t length;
+	uint32_t request;
+	uint64_t serial;
+	long result;
+	int client;
+	int other;
+	int error;
+	int found;
+	int count_before;
+	int tries;
+	unsigned i;
+
+	set_mode("{\"mode\":\"ok\"}");
+	start_daemon(&daemon, program, "race", providers_path);
+	client = connect_daemon(daemon.socket);
+	other = connect_daemon(daemon.socket);
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.result == KL_ONLINE_OK);
+	(void)snprintf(work_id, sizeof(work_id), "%s", answer.id);
+
+	/* A refresh that would succeed, and one that would take the account away. */
+	for (i = 0U; i < 2U; i++) {
+		set_mode("{\"mode\":\"ok\"}");
+		serial = 0;
+		found = token_of(client, work_id, 0U, &serial, &result);
+		CHECK(found == 1);
+		count_before = read_count(stats_path, "count");
+		set_mode(modes[i]);
+		request = send_request(client, ACP_OP_TOKEN, 0U, KL_ONLINE_USE_MAIL, work_id, serial);
+		for (tries = 0; tries < 200 && read_count(stats_path, "count") <= count_before; tries++)
+			(void)usleep(10000);
+		CHECK(tries < 200);
+
+		/* The sign-in finishes while the service still holds the refresh. */
+		set_mode("{\"mode\":\"ok\"}");
+		sign_in(other, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, work_id, &answer);
+		CHECK(answer.result == KL_ONLINE_OK);
+		error = vault_account(daemon.directory, work_id, &saved);
+		CHECK(error == 0);
+		CHECK(strncmp(saved.secret, "rt-signin-", 10U) == 0);
+
+		/* The waiting request is answered with the new token, and the file keeps it. */
+		found = frame_of(client, request, &header, &length);
+		CHECK(found == 0);
+		CHECK(header.op == ACP_OP_SECRET);
+		error = vault_account(daemon.directory, work_id, &after);
+		CHECK(error == 0);
+		CHECK(strcmp(saved.secret, after.secret) == 0);
+		CHECK(after.state == KL_ONLINE_OK);
+	}
+	(void)close(other);
+	(void)close(client);
+	stop_daemon(&daemon);
+}
+
+/* A full list takes no new account, and a file that cannot be written keeps nothing. */
+static void
+test_daemon_full(
+	const char *program,
+	const char *seed)
+{
+	static struct row rows[17];
+	struct daemon daemon;
+	struct answer answer;
+	char users[1200];
+	uid_t uid;
+	pid_t child;
+	int client;
+	int count;
+	int status;
+
+	/* Sixteen accounts, then one more. */
+	set_mode("{\"mode\":\"ok\"}");
+	start_daemon(&daemon, program, "full", providers_path);
+	client = connect_daemon(daemon.socket);
+	(void)list_rows(client, rows, NULL);
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		(void)execl(seed, seed, daemon.directory, "many", (char *)NULL);
+		_exit(127);
+	}
+	status = 0;
+	(void)waitpid(child, &status, 0);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	count = list_rows(client, rows, NULL);
+	CHECK(count == 16);
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.opened == 0);
+	CHECK(answer.result == KL_ONLINE_FULL);
+	(void)close(client);
+	stop_daemon(&daemon);
+
+	/* A directory that cannot be written cannot keep a sign-in. */
+	uid = getuid();
+	if (uid == 0) {
+		printf("unwritable directory: skipped\n");
+		return;
+	}
+	start_daemon(&daemon, program, "unwritable", providers_path);
+	client = connect_daemon(daemon.socket);
+	(void)list_rows(client, rows, NULL);
+	(void)snprintf(users, sizeof(users), "%s/users", daemon.directory);
+	status = chmod(users, 0500);
+	CHECK(status == 0);
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.result == KL_ONLINE_FAILED);
+	count = list_rows(client, rows, NULL);
+	CHECK(count == 0);
+	status = chmod(users, 0700);
+	CHECK(status == 0);
+	sign_in(client, KL_ONLINE_SERVICE_MICROSOFT_WORK, KL_ONLINE_USE_MAIL, NULL, &answer);
+	CHECK(answer.result == KL_ONLINE_OK);
+	count = list_rows(client, rows, NULL);
+	CHECK(count == 1);
+	(void)close(client);
+	stop_daemon(&daemon);
 }

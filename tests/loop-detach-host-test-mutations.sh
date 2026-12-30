@@ -30,16 +30,14 @@ MUTATIONS = [
     ("D1", "\tif (loop == NULL || !loop->attached)\n",
      "\tif (loop == NULL || !loop->attached || loop->detaching)\n",
      "a disk that is being detached refuses its own buffers"),
-    ("D2", "\t\terror = buf_sync(disk);\n",
-     "\t\terror = 0;\n",
-     "the file is flushed before the buffers are written"),
-    ("D3", "\t\t/* Flushes the file, with what was just written, to its medium. */\n"
-           "\t\terror = file_fsync_backend(loop->backing);\n",
-     "\t\terror = 0;\n",
+    ("D2", "\t\terror = disk_sync_device(disk);\n",
+     "\t\terror = bio_flush_device(disk);\n",
+     "the file is flushed and the buffers are not written"),
+    ("D3", "\t\terror = disk_sync_device(disk);\n",
+     "\t\terror = buf_sync(disk);\n",
      "the file is not flushed"),
-    ("D4", "\t\t/* Flushes the file, with what was just written, to its medium. */\n"
-           "\t\terror = file_fsync_backend(loop->backing);\n",
-     "\t\terror = file_fsync_backend(loop->backing);\n\t\terror = 0;\n",
+    ("D4", "\t\terror = disk_sync_device(disk);\n",
+     "\t\terror = disk_sync_device(disk);\n\t\terror = 0;\n",
      "a flush that failed is not told"),
     ("D5", "\tif ((loop->flags & LOOP_READ_WRITE) != 0) {\n",
      "\tif (loop->flags != 0) {\n",
@@ -65,6 +63,12 @@ MUTATIONS = [
     ("D12", "\terror = disk_gone_if_idle(disk);\n",
      "\tdisk_gone(disk);\n\terror = 0;\n",
      "a disk in use is taken away"),
+    ("D13", "\t\terror = disk_sync_device(disk);\n",
+     "\t\terror = buf_sync(disk);\n\t\tif (error == 0)\n\t\t\terror = file_fsync_backend(loop->backing);\n",
+     "a flush of the file that failed is not counted on the disk"),
+    ("D14", "\t\terror = disk_sync_device(disk);\n",
+     "\t\terror = disk_sync(disk);\n",
+     "a disk that lost writes can never be detached"),
 ]
 
 bad = 0

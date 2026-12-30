@@ -138,6 +138,9 @@
 #define VIEW_PILL_ITEM		1
 #define VIEW_PILL_MORE		2
 
+/* The part of a title's room that a change's mark takes. */
+#define VIEW_MARK_ROOM		12
+
 
 /* The colors: the ground (the dark appearance's is the theme's), the cards, Sunday's and Saturday's, the text of their numbers. */
 #define CAL_COLOR_GROUND_TOP	kl_theme_choose(KL_RGB(0xeef4fd), kl_theme_default()->ground_top)
@@ -217,6 +220,7 @@ static void view_note_icon(struct kl_canvas *canvas, float x, float y, float siz
 static int view_words(const struct kl_style *style, const char *text, int x, int y, int width, unsigned pixels, kl_color color, int draw);
 static void view_ghost(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
 static size_t view_day(const struct cal_view *view, const struct cal_date *date, struct view_entry *entries, size_t size);
+static int view_marks(const struct kl_style *style, const struct view_entry *entry, int right, int middle);
 static void view_model_show(const struct cal_view *view);
 static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_drop(struct cal_view *view, enum cal_list list, const struct cal_date *date, uint64_t now_us);
@@ -1520,6 +1524,7 @@ view_cell(
 	size_t i;
 	int weekday;
 	int today;
+	int room;
 	int y;
 
 	/* The weekend's grounds. */
@@ -1579,8 +1584,12 @@ view_cell(
 	 * double click there leaves the new event as the first opened it.
 	 */
 	if ((hit & KL_HIT_DOUBLE) != 0U) {
-		if (under == VIEW_PILL_ITEM)
-			editor_open(view, clicked.index, &clicked, now_us);
+		if (under == VIEW_PILL_ITEM) {
+			if (clicked.account)
+				cal_view_select(view, date, now_us);
+			else
+				editor_open(view, clicked.index, &clicked, now_us);
+		}
 	} else if (under == VIEW_PILL_NONE && (hit & KL_HIT_CLICKED) != 0U) {
 		view_blank(view, date, now_us);
 	}
@@ -1656,14 +1665,18 @@ view_cell(
 		}
 
 		/* Its colors: its calendar's tint and the text's. */
-		color = cal_list_color(entries[i].list);
+		color = entries[i].color;
 		tint = (color & 0xffffffU) | 0x30000000U;
 		ink = style->theme->text;
 
-		/* The pill, a dot of its color, the title. */
-		kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, tint);
+		/* The pill (only its edge for an invitation not answered), a dot of its color, its mark, the title. */
+		if ((entries[i].marks & CAL_TURN_ASKED) != 0U)
+			kl_canvas_round_border(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, 1.0f, color);
+		else
+			kl_canvas_round(style->canvas, (float)cell->x + 5.0f, (float)y, (float)cell->width - 10.0f, (float)CAL_PILL, 6.0f, tint);
 		kl_canvas_circle(style->canvas, (float)cell->x + 12.0f, (float)y + 9.0f, 3.0f, color);
-		(void)kl_text_draw_fit(style->text, style->canvas, cell->x + 19, y + 13, entries[i].title, 11U, 0, cell->width - 28, ink);
+		room = view_marks(style, &entries[i], cell->x + cell->width - 9, y + 9);
+		(void)kl_text_draw_fit(style->text, style->canvas, cell->x + 19, y + 13, entries[i].title, 11U, 0, cell->width - 28 - room, ink);
 		y += CAL_PILL + CAL_PILL_GAP;
 	}
 
@@ -1775,21 +1788,23 @@ view_pill_at(
 	return VIEW_PILL_NONE;
 }
 
-/* Tells whether a rectangle has a pixel within a canvas's clip (the part of the frame being drawn). */
+/* Tells whether a rectangle (in the canvas's units) has a pixel within its clip (the part of the frame being drawn, in pixels). */
 static int
 view_in_clip(
 	const struct kl_canvas *canvas,
 	const struct kl_rect *rect)
 {
-	const struct kl_rect *clip;
+	struct kl_rect clip;
+
+	/* The clip in units, as the rectangle is. */
+	kl_canvas_logical(canvas, &canvas->clip, &clip);
 
 	/* Left or right of the clip. */
-	clip = &canvas->clip;
-	if (rect->x + rect->width <= clip->x || rect->x >= clip->x + clip->width)
+	if (rect->x + rect->width <= clip.x || rect->x >= clip.x + clip.width)
 		return 0;
 
 	/* Above or below it. */
-	if (rect->y + rect->height <= clip->y || rect->y >= clip->y + clip->height)
+	if (rect->y + rect->height <= clip.y || rect->y >= clip.y + clip.height)
 		return 0;
 
 	/* Some of it is within. */
@@ -1943,7 +1958,8 @@ view_desk(
 	float flip;
 	float opacity;
 	float progress;
-	const struct kl_rect *clip;
+	struct kl_rect clip;
+	int seen;
 	int drew_page;
 	int drew_next;
 	int error;
@@ -1960,7 +1976,6 @@ view_desk(
 	 * (ws210-p014), when it was kept for this area.
 	 */
 	view->desk_seen = 1;
-	clip = &style->canvas->clip;
 	same = 0;
 	if (view->desk_area.x == area->x &&
 	    view->desk_area.y == area->y &&
@@ -1969,9 +1984,8 @@ view_desk(
 		same = 1;
 	if (!same)
 		view->desk_valid = 0;
-	if (area->x >= clip->x + clip->width || area->x + area->width <= clip->x)
-		return;
-	if (area->y >= clip->y + clip->height || area->y + area->height <= clip->y)
+	seen = view_in_clip(style->canvas, area);
+	if (!seen)
 		return;
 
 	/*
@@ -1982,10 +1996,11 @@ view_desk(
 	 */
 	view->desk_valid = 0;
 	whole = 0;
-	if (area->x >= clip->x &&
-	    area->y >= clip->y &&
-	    area->x + area->width <= clip->x + clip->width &&
-	    area->y + area->height <= clip->y + clip->height)
+	kl_canvas_logical(style->canvas, &style->canvas->clip, &clip);
+	if (area->x >= clip.x &&
+	    area->y >= clip.y &&
+	    area->x + area->width <= clip.x + clip.width &&
+	    area->y + area->height <= clip.y + clip.height)
 		whole = 1;
 
 	/* The target and the picture at the area's size (made again when it changes). */
@@ -2423,6 +2438,7 @@ view_chosen_day(
 	size_t count;
 	size_t i;
 	int weekday;
+	int room;
 	int y;
 	char number[24];
 	char year[24];
@@ -2459,15 +2475,18 @@ view_chosen_day(
 			view_note_icon(style->canvas, (float)card->x + 12.0f, (float)y - 12.0f, 14.0f);
 			y += view_words(style, entries[i].memo, card->x + 32, y - 15, card->width - 44, 12U, style->theme->text, 1) + 4;
 		} else {
-			/* An event: its calendar's dot, its time and its title. */
-			kl_canvas_circle(style->canvas, (float)card->x + 18.0f, (float)y - 4.0f, 4.0f, cal_list_color(entries[i].list));
+			/* An event: an edge round an invitation not answered, its calendar's dot, its mark, its time and its title. */
+			if ((entries[i].marks & CAL_TURN_ASKED) != 0U)
+				kl_canvas_round_border(style->canvas, (float)card->x + 6.0f, (float)y - 15.0f, (float)card->width - 12.0f, 19.0f, 6.0f, 1.0f, entries[i].color);
+			kl_canvas_circle(style->canvas, (float)card->x + 18.0f, (float)y - 4.0f, 4.0f, entries[i].color);
+			room = view_marks(style, &entries[i], card->x + card->width - 12, y - 4);
 			if (entries[i].time[0] != '\0')
 				(void)snprintf(line, sizeof(line), "%s  %s", entries[i].time, entries[i].title);
 			else if (entries[i].all_day && !entries[i].continued)
 				(void)kl_tr_format(line, sizeof(line), kl_tr("All day  {1}"), entries[i].title, NULL);
 			else
 				(void)snprintf(line, sizeof(line), "%s", entries[i].title);
-			(void)kl_text_draw_fit(style->text, style->canvas, card->x + 32, y, line, 12U, 0, card->width - 44, style->theme->text);
+			(void)kl_text_draw_fit(style->text, style->canvas, card->x + 32, y, line, 12U, 0, card->width - 44 - room, style->theme->text);
 			y += 20;
 		}
 
@@ -2687,7 +2706,9 @@ view_day(
 {
 	struct cal_turn turns[CAL_DAY_EVENTS];
 	const struct cal_picture *picture;
+	const struct cal_calendar *calendars;
 	struct view_entry *entry;
+	size_t calendar_count;
 	size_t count;
 	size_t i;
 
@@ -2698,13 +2719,21 @@ view_day(
 	if (size > CAL_DAY_EVENTS)
 		size = CAL_DAY_EVENTS;
 	count = cal_picture_day(picture, date, turns, size, NULL);
+	calendars = cal_picture_calendars(picture, &calendar_count);
 
 	/* Each turn as an entry; a turn's time is shown on its first day alone. */
 	for (i = 0; i < count; i++) {
 		entry = &entries[i];
 		memset(entry, 0, sizeof(*entry));
 		entry->title = turns[i].title;
-		entry->list = (enum cal_list)turns[i].calendar;
+		entry->account = turns[i].calendar >= CAL_LISTS;
+		if (!entry->account) {
+			entry->list = (enum cal_list)turns[i].calendar;
+			entry->color = cal_list_color(entry->list);
+		} else if (turns[i].calendar < calendar_count) {
+			entry->list = CAL_WORK;
+			entry->color = calendars[turns[i].calendar].color;
+		}
 		entry->index = turns[i].item;
 		entry->memo = turns[i].memo;
 		entry->all_day = turns[i].all_day;
@@ -2721,6 +2750,30 @@ view_day(
 
 	/* The number found. */
 	return count;
+}
+
+/*
+ * Draws the mark of a turn whose change could not be made ("!") or waits (a
+ * dot of its color) at the end of a title's room, and tells how much of the
+ * room the mark takes.
+ */
+static int
+view_marks(
+	const struct kl_style *style,
+	const struct view_entry *entry,
+	int right,
+	int middle)
+{
+	if ((entry->marks & CAL_TURN_REFUSED) != 0U) {
+		(void)kl_text_draw(style->text, style->canvas, right - 7, middle + 4, "!", 1U, 12U, 1, style->theme->danger);
+		return VIEW_MARK_ROOM;
+	}
+	if ((entry->marks & CAL_TURN_WAITING) != 0U) {
+		kl_canvas_circle(style->canvas, (float)right - 4.0f, (float)middle, 3.0f, entry->color);
+		return VIEW_MARK_ROOM;
+	}
+
+	return 0;
 }
 
 /*
@@ -3079,6 +3132,7 @@ view_list(
 	int days;
 	int weekday;
 	int width;
+	int room;
 	int d;
 	int y;
 	char number[24];
@@ -3141,23 +3195,31 @@ view_list(
 			row.width = column.width - 12;
 			row.height = 30;
 			hit = kl_ui_hit(ui, CAL_ID_LIST_ITEM, (uint32_t)(d * CAL_DAY_EVENTS + i), &row);
-			if ((hit & KL_HIT_CLICKED) != 0U)
-				editor_open(view, entries[i].index, &entries[i], now_us);
+			if ((hit & KL_HIT_CLICKED) != 0U) {
+				if (entries[i].account)
+					cal_view_select(view, &day, now_us);
+				else
+					editor_open(view, entries[i].index, &entries[i], now_us);
+			}
 			if (entries[i].memo != NULL) {
 				kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, CAL_COLOR_SURFACE);
 				view_note_icon(style->canvas, (float)row.x + 4.0f, (float)row.y + 7.0f, 16.0f);
 				(void)snprintf(line, sizeof(line), "%s", entries[i].title);
 			} else {
-				kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, KL_RGBA(cal_list_color(entries[i].list), 48));
-				kl_canvas_circle(style->canvas, (float)row.x + 12.0f, (float)row.y + 15.0f, 4.0f, cal_list_color(entries[i].list));
+				if ((entries[i].marks & CAL_TURN_ASKED) != 0U)
+					kl_canvas_round_border(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, 1.0f, entries[i].color);
+				else
+					kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, KL_RGBA(entries[i].color, 48));
+				kl_canvas_circle(style->canvas, (float)row.x + 12.0f, (float)row.y + 15.0f, 4.0f, entries[i].color);
 				if (entries[i].time[0] != '\0')
 					(void)snprintf(line, sizeof(line), "%s %s", entries[i].time, entries[i].title);
 				else
 					(void)snprintf(line, sizeof(line), "%s", entries[i].title);
 			}
 
-			/* Its line, and the next row under it. */
-			(void)kl_text_draw_fit(style->text, style->canvas, row.x + 24, row.y + 20, line, 12U, 0, row.width - 30, style->theme->text);
+			/* Its mark, its line, and the next row under it. */
+			room = view_marks(style, &entries[i], row.x + row.width - 6, row.y + 15);
+			(void)kl_text_draw_fit(style->text, style->canvas, row.x + 24, row.y + 20, line, 12U, 0, row.width - 30 - room, style->theme->text);
 			y += 34;
 		}
 

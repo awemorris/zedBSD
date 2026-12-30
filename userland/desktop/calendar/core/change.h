@@ -12,7 +12,8 @@
  * A change holds the new values of the fields it changes, "set", and the values
  * they had when it was made, "was".  A series parted at a turn makes two
  * changes: the new series first, and after it the old one cut short, so that
- * stopping between them can leave turns twice but never loses them.
+ * stopping between them can leave turns twice but never loses them.  The new
+ * series carries the added and removed days from the cut on.
  */
 
 #ifndef CALENDAR_CORE_CHANGE_H
@@ -43,6 +44,7 @@ struct ce_target {
 struct ce_changes {
 	struct ol_change change[2];
 	size_t count;
+	size_t lost;		/* of a parted series: turns changed on their own that become as the others again; the user is asked first */
 };
 
 /*

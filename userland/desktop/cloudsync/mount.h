@@ -1,0 +1,62 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The mount of one account: the kernel's requests answered from the visible
+ * tree and the local store (mount-read.c), and the callbacks the store needs
+ * from the change queue.
+ */
+
+#ifndef CLOUDSYNC_MOUNT_H
+#define CLOUDSYNC_MOUNT_H
+
+#include <stdint.h>
+
+#include "userland/desktop/cloudsync/ranges.h"
+
+struct cl_account;
+struct cl_fetch;
+struct cl_fetch_state;
+struct cl_mount;
+struct cl_store_options;
+struct userfs_operations;
+struct userfs_session;
+
+/*
+ * One content the kernel has, from the answer to OPEN until its RELEASE.
+ */
+struct cl_open {
+	uint64_t node;
+	uint64_t content;
+	uint64_t file;			/* its number in cache/ or edit/; 0: a link's bytes, in a file without a name */
+	char *object;			/* what it is now: rewritten when a new thing gets its id, or a conflict makes it another thing */
+	char *version;			/* as they were when it was opened, with the four below */
+	char sha256[65];
+	char *parent;
+	char *name;
+	int64_t modified;
+	int read_only;			/* the tree showed it without a write bit */
+	int source;			/* a descriptor of payload/<uuid> while bytes are still taken from there, or -1 */
+	int descriptor;
+	uint64_t size;
+	struct cl_ranges ranges;
+	int written;			/* k/w may say this file: it is to be settled at RELEASE */
+	int unsound;			/* the bytes did not have the version's hash */
+	int gone;			/* a request to this mount took its name away; the writing part sets it */
+	unsigned users;			/* threads of fetch that work with it; freed when 0 and released */
+	int released;
+	struct cl_fetch_state *fetching;	/* fetch.c's; NULL until the first FETCH */
+	struct cl_open *next;
+};
+
+int cl_mount_new(struct cl_account *account, struct cl_mount **mount);	/* after cl_account_open, before cl_account_attach: sets the account's hooks */
+void cl_mount_free(struct cl_mount *mount);
+const struct userfs_operations *cl_mount_operations(void);		/* their context is the cl_mount */
+void cl_mount_serving(struct cl_mount *mount, struct userfs_session *session, struct cl_fetch *fetch);	/* before the first userfs_session_serve */
+void cl_mount_store_options(struct cl_account *account, struct cl_store_options *options);	/* hash, lock, unlock, last, add, context; the rest is the caller's */
+
+#endif

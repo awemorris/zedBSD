@@ -5,7 +5,8 @@
 # certificate with openssl under OUTDIR, runs accountd-stub-server.py on an
 # ephemeral 127.0.0.1 port and runs the sign-in job with
 # tests/accountd-browser.py as the browser.  A second program, built with a
-# short wait, checks the sign-in nobody finishes.  The logs are searched for
+# short wait, checks the sign-in nobody finishes, and a third run asks an
+# accountd built with the test table to add and re-sign-in accounts.  The logs are searched for
 # tokens and addresses afterwards.
 #
 #   sh tests/accountd-signin-host-test.sh OUTDIR
@@ -89,6 +90,8 @@ wait_port() {
 	--log-file "$RUN/stub-oauth.log" &
 PIDS="$PIDS $!"
 PORT=$(wait_port "$RUN/oauth.port")
+# A port nobody listens on, for the Apple server a password sign-in would reach.
+CLOSED_PORT=$("$PYTHON" -I -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); p=s.getsockname()[1]; s.close(); print(p)")
 
 A="$ROOT/userland/desktop/accountd"
 FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
@@ -96,14 +99,24 @@ INCLUDES="-I$ROOT -I$OUT/shim -idirafter $ROOT/include/libc"
 WORKER="$A/worker.c $A/loopback.c $A/authorize.c $A/identity.c $A/apple.c $A/oauth.c $A/https.c $A/provider.c $A/protocol.c $ROOT/userland/base/libpasskey/crypto-openssl.c $ROOT/userland/desktop/mediastorage/json.c"
 
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${PORT}U" "-DAC_TEST_CA=\"$C/ca.pem\"" \
+"$CC" $FLAGS $INCLUDES "-DAC_TEST_PORT=${PORT}U" "-DAC_TEST_IMAP_PORT=${CLOSED_PORT}U" "-DAC_TEST_CA=\"$C/ca.pem\"" \
 	-c "$ROOT/tests/accountd-test-table.c" -o "$RUN/test-table.o"
 # shellcheck disable=SC2086
-"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-signin-host-test.c" "$A/signin.c" $WORKER "$RUN/test-table.o" \
-	-o "$RUN/accountd-signin-host-test" -lssl -lcrypto
+"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-signin-host-test.c" "$A/signin.c" "$A/records.c" "$A/vault.c" "$A/key.c" \
+	$WORKER "$RUN/test-table.o" -o "$RUN/accountd-signin-host-test" -lssl -lcrypto
 # shellcheck disable=SC2086
-"$CC" $FLAGS -DAC_SIGN_IN_WAIT_MS=1500 $INCLUDES "$ROOT/tests/accountd-signin-host-test.c" "$A/signin.c" $WORKER \
-	"$RUN/test-table.o" -o "$RUN/accountd-signin-short-host-test" -lssl -lcrypto
+"$CC" $FLAGS -DAC_SIGN_IN_WAIT_MS=1500 $INCLUDES "$ROOT/tests/accountd-signin-host-test.c" "$A/signin.c" \
+	"$A/records.c" "$A/vault.c" "$A/key.c" $WORKER "$RUN/test-table.o" -o "$RUN/accountd-signin-short-host-test" -lssl -lcrypto
+
+# The daemon with the test table, and the tool that fills a user's file.
+DAEMON="$A/main.c $A/privsep.c $A/state.c $A/ops.c $A/refresh.c $A/keep.c $A/records.c $A/vault.c $A/key.c $A/signin.c"
+# shellcheck disable=SC2086
+"$CC" $FLAGS -D_GNU_SOURCE $INCLUDES -include "$ROOT/tests/accountd-peer-host.h" -c "$A/store.c" -o "$RUN/store.o"
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES $DAEMON $WORKER "$RUN/store.o" "$RUN/test-table.o" -o "$RUN/accountd-test" -lssl -lcrypto
+# shellcheck disable=SC2086
+"$CC" $FLAGS $INCLUDES "$ROOT/tests/accountd-seed.c" "$A/records.c" "$A/vault.c" "$A/key.c" "$A/protocol.c" \
+	"$ROOT/userland/base/libpasskey/crypto-openssl.c" -o "$RUN/accountd-seed" -lcrypto
 
 failed=0
 scenario() {
@@ -119,15 +132,18 @@ scenario job "$RUN/accountd-signin-host-test" job "$RUN/mode.json" "$RUN/stats.j
 	"$RUN/providers.conf" "$RUN/no-providers.conf" "$ROOT/tests/accountd-browser.py" "$RUN/work"
 scenario expiry "$RUN/accountd-signin-short-host-test" expiry "$RUN/mode.json" "$RUN/stats.json" "$C/ca.pem" \
 	"$RUN/providers.conf" "$RUN/no-providers.conf" "$ROOT/tests/accountd-browser.py" "$RUN/work"
+scenario daemon "$RUN/accountd-signin-host-test" daemon "$RUN/mode.json" "$RUN/stats.json" "$C/ca.pem" \
+	"$RUN/providers.conf" "$RUN/no-providers.conf" "$ROOT/tests/accountd-browser.py" "$RUN/work" \
+	"$RUN/accountd-test" "$RUN/accountd-seed"
 cat "$RUN/test.log"
 
 # No sanitizer fault, and no token, code, address or error description may be written.
-if grep -qE 'AddressSanitizer|runtime error' "$RUN/test.log"; then
+if grep -qE 'AddressSanitizer|runtime error' "$RUN/test.log" "$RUN"/work/*/daemon.log; then
 	echo "logs: a sanitizer fault was reported"
 	failed=$((failed + 1))
 fi
-if grep -qE 'stub-access-|stub-code-|rt-signin-|g-test-secret-val|SENSITIVE_DESC_DO_NOT_LOG|contoso' \
-	"$RUN/test.log" "$RUN/stub-oauth.log"; then
+if grep -qE 'stub-access-|stub-code-|rt-signin-|rt-rotated-|g-test-secret-val|SENSITIVE_DESC_DO_NOT_LOG|contoso|outlook\.example|hanako' \
+	"$RUN/test.log" "$RUN/stub-oauth.log" "$RUN"/work/*/daemon.log; then
 	echo "logs: a secret, an address or a raw error_description was written to a log"
 	failed=$((failed + 1))
 fi

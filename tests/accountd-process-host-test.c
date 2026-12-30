@@ -565,7 +565,7 @@ client_requests(
 	} rows[] = {
 		{ ACP_OP_LIST, ACP_OP_ACCOUNTS, 0, -1 },
 		{ ACP_OP_TOKEN, ACP_OP_END, 5, -1 },
-		{ ACP_OP_SIGN_IN, ACP_OP_END, 6, -1 },
+		{ ACP_OP_SIGN_IN, ACP_OP_END, 26, -1 },
 		{ ACP_OP_SET_USES, ACP_OP_END, 5, -1 },
 		{ ACP_OP_REMOVE, ACP_OP_END, 5, -1 },
 		{ ACP_OP_SECRET_SAVE, ACP_OP_END, 0, 0 },

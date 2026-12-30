@@ -476,6 +476,7 @@ bind_mutation_trace(
 	vm_heap_visit(heap, &window->mutation_notify);
 	vm_heap_visit(heap, &window->custom_observer);
 	vm_heap_visit(heap, &window->custom_names);
+	vm_heap_visit(heap, &window->custom_parse_hook);
 
 	/* Succeeded: the pending observers are reachable. */
 	return;
@@ -865,6 +866,100 @@ bind_mutation_custom(
 
 	/* Succeeded: the window's custom elements report to the observer. */
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Builds a custom element for the page's parser as it reads it (the HTML
+ * Standard's creating an element for a token, of a defined name): MAKE has
+ * the prelude build the element of a name before its attributes are put on,
+ * ATTRIBUTES tells it of them, and CONNECT that the element is in the tree.
+ * The microtasks run around the constructor, as HTML's checkpoints do when no
+ * script runs; only the last one, after the token, lets the host start other
+ * work.
+ */
+int
+bind_custom_parsed(
+	struct vm_cover cover,
+	struct dom_document *document,
+	int step,
+	struct vm_string *name,
+	struct dom_element **element)
+{
+	struct bind_window *window;
+	struct vm_realm *realm;
+	struct vm_heap *heap;
+	struct vm_cell *realm_root;
+	struct dom_node *made;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int registered;
+	int status;
+
+	/* Only the page's window, once it has definitions and the prelude's function. */
+	window = document->view;
+	if (window == NULL || window->detached || window->custom_observer == NULL || window->custom_parse_hook == NULL)
+		return 0;
+	realm = window->realm;
+	heap = realm->heap;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(heap);
+	arguments[0] = vm_value_int32(step);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	returned = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(heap, arguments, 2U);
+	vm_pin_local(heap, &returned);
+	if (step == DOM_CUSTOM_PARSE_MAKE) {
+		arguments[1] = vm_value_cell(&name->cell);
+	} else {
+		status = bind_wrap(window, &(*element)->node, &arguments[1]);
+		if (status != 0)
+			return vm_pin_return(heap, mark, status);
+	}
+
+	/* A script may retire a frame while its parser is here; its realm keeps the Window record. */
+	realm_root = NULL;
+	registered = 0;
+	status = 0;
+	if (realm->managed) {
+		realm_root = &realm->cell;
+		status = vm_heap_add_root(heap, &realm_root);
+		registered = status == 0;
+	}
+
+	/* The microtasks queued before run first, then the prelude, its constructor counted so that it writes nothing. */
+	if (status == 0 && step == DOM_CUSTOM_PARSE_MAKE)
+		status = bind_microtasks_covered(cover, window);
+	if (status == 0 && !window->detached) {
+		if (step != DOM_CUSTOM_PARSE_CONNECT)
+			window->custom_parsing++;
+		status = vm_call(realm, vm_value_cell(window->custom_parse_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+		if (step != DOM_CUSTOM_PARSE_CONNECT)
+			window->custom_parsing--;
+		if (status != 0)
+			status = bind_callback_status(window, status, "a custom element");
+	}
+
+	/* The element the prelude built, then the microtasks of the step. */
+	made = NULL;
+	if (status == 0 && step == DOM_CUSTOM_PARSE_MAKE)
+		made = bind_node_of(returned);
+	if (made != NULL && made->type == DOM_ELEMENT) {
+		*element = (struct dom_element *)made;
+		status = bind_microtasks_covered(cover, window);
+	}
+	if (status == 0 && step == DOM_CUSTOM_PARSE_ATTRIBUTES)
+		status = bind_microtasks_covered(cover, window);
+	if (status == 0 && step == DOM_CUSTOM_PARSE_CONNECT)
+		status = bind_checkpoint_covered(cover, window);
+	if (registered)
+		vm_heap_remove_root(heap, &realm_root);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the step is done. */
+	return vm_pin_return(heap, mark, 0);
 }
 
 /*

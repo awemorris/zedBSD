@@ -1030,6 +1030,16 @@ struct bind_host {
 	 */
 	int (*cookie_get)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 	int (*cookie_set)(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
+	/* The same cookies with their attributes, in the form of net_cookie_list (cookieStore). */
+	int (*cookie_list)(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
+	/*
+	 * The changes of the cookies (cookieStore's change events).  cookie_watch starts (on) or stops watching for a
+	 * window; while it watches, the page is woken at each change.  cookie_changed is the number of the last change, and
+	 * cookie_changes writes those after *since for a URL (net_cookie_changes) and moves *since.
+	 */
+	int (*cookie_watch)(void *context, struct bind_window *window, int on);
+	uint64_t (*cookie_changed)(void *context);
+	int (*cookie_changes)(void *context, struct bind_window *window, const char *url, size_t url_length, uint64_t *since, struct wb_buffer *out);
 	struct css_engine *(*selector_engine)(void *context);
 	/*
 	 * Brings the states of the user's doings on the elements (hover and the focus's) up to what the page shows now, before a
@@ -2039,6 +2049,7 @@ int bind_run_script_prepared_covered(struct vm_cover cover, struct bind_window *
 int bind_run_script_import(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int disclosure, int *muted);
 int bind_checkpoint(struct bind_window *window);
 int bind_checkpoint_covered(struct vm_cover cover, struct bind_window *window);
+int bind_microtasks_covered(struct vm_cover cover, struct bind_window *window);
 /* Judges the text a script element is about to run, when it is not the text that was judged or parsed: puts the text to run in text, or clears *allowed.  Script may run; the caller has rooted the element. */
 int bind_trusted_script_text(struct bind_window *window, struct dom_element *script, struct wb_units *text, int *allowed);
 

@@ -45,6 +45,9 @@ static unsigned char answer_frame[ACP_FRAME_MAX];
 static void run_list(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_token(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_sign_in(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
+static void run_sign_in_apple(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
+static void run_sign_in_page(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
+static uint32_t services_available(void);
 static void run_cancel(struct ac_store *store, struct ac_connection *connection, uint32_t request);
 static void run_set_uses(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
 static void run_remove(struct ac_store *store, struct ac_connection *connection, uint32_t request, const void *body, size_t length);
@@ -316,6 +319,49 @@ op_send_end_id(
 }
 
 /*
+ * Sends an ACP_OP_OPEN with the page a sign-in is done on; the request keeps
+ * waiting for its END.
+ */
+void
+op_send_open(
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *url,
+	const char *admin_url)
+{
+	struct acp_writer writer;
+
+	/* The page, and the administrator's page when the service has one. */
+	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_OPEN, request);
+	acp_put_text(&writer, ACP_TAG_URL, url);
+	if (admin_url != NULL && admin_url[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_ADMIN_URL, admin_url);
+	send_answer(connection, &writer);
+}
+
+/*
+ * Sends the END of a sign-in that an administrator has to approve.
+ */
+void
+op_send_end_admin(
+	struct ac_connection *connection,
+	uint32_t request,
+	const char *detail,
+	const char *admin_url)
+{
+	struct acp_writer writer;
+
+	/* The result, what the service said, and where it is approved. */
+	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_END, request);
+	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_ADMIN);
+	if (detail != NULL && detail[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_DETAIL, detail);
+	if (admin_url != NULL && admin_url[0] != '\0')
+		acp_put_text(&writer, ACP_TAG_ADMIN_URL, admin_url);
+	send_answer(connection, &writer);
+}
+
+/*
  * Sends an ACP_OP_SECRET answer carrying an access token (user == NULL) or
  * an Apple app password (user != NULL).
  */
@@ -361,6 +407,7 @@ run_list(
 	const struct ac_account *account;
 	struct ac_live *live;
 	struct acp_writer writer;
+	uint32_t services;
 	uint32_t uses;
 	size_t i;
 	int error;
@@ -378,10 +425,11 @@ run_list(
 		return;
 	}
 
-	/* Apple is always available to add because it needs no client identifier. */
+	/* The services that can be added now, then the accounts. */
+	services = services_available();
 	acp_begin(&writer, answer_frame, sizeof(answer_frame), ACP_OP_ACCOUNTS, request);
 	acp_put_u32(&writer, ACP_TAG_RESULT, KL_ONLINE_OK);
-	acp_put_u32(&writer, ACP_TAG_SERVICES, 1U << KL_ONLINE_SERVICE_APPLE);
+	acp_put_u32(&writer, ACP_TAG_SERVICES, services);
 	for (i = 0; i < live->user.account_count; i++) {
 		account = &live->user.accounts[i];
 		if (uses != 0 && (account->uses & uses) == 0)
@@ -418,9 +466,119 @@ run_token(
 	op_token_serve(store, connection, request, id, use, rejected);
 }
 
-/* Starts adding or re-signing-in an Apple account with an app-specific password. */
+/* Starts a sign-in: Apple's by password, another service's on its page. */
 static void
 run_sign_in(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const void *body,
+	size_t length)
+{
+	uint32_t service;
+
+	/* Apple has no page to sign in on. */
+	service = item_number(body, length, ACP_TAG_SERVICE);
+	if (service == KL_ONLINE_SERVICE_APPLE)
+		run_sign_in_apple(store, connection, request, body, length);
+	else
+		run_sign_in_page(store, connection, request, body, length);
+}
+
+/* Starts a sign-in on a service's page, after the checks that need no page. */
+static void
+run_sign_in_page(
+	struct ac_store *store,
+	struct ac_connection *connection,
+	uint32_t request,
+	const void *body,
+	size_t length)
+{
+	const struct ac_provider *provider;
+	const struct ac_account *existing;
+	const char *target;
+	struct ac_client client;
+	struct ac_live *live;
+	char target_id[ACP_ID_LEN + 1U];
+	char page[ACP_PAGE_MAX + 1U];
+	uint32_t service;
+	uint32_t uses;
+	int error;
+
+	/* The service has to be one this system can sign in to. */
+	service = item_number(body, length, ACP_TAG_SERVICE);
+	uses = item_number(body, length, ACP_TAG_USES);
+	provider = ac_provider_find(service);
+	error = ENOENT;
+	if (provider != NULL)
+		error = ac_client_read(ac_providers_path(), service, &client);
+	pk_crypto_wipe(&client, sizeof(client));
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_NOT_SET_UP, NULL, 0U);
+		return;
+	}
+
+	/* Loads the user's current account state. */
+	error = ac_live_get(store, connection->uid, &live);
+	if (error != 0) {
+		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+		return;
+	}
+
+	/* An account signed in again has to be there and of the service; a new one needs room. */
+	target = NULL;
+	error = item_text(body, length, ACP_TAG_ID, target_id, sizeof(target_id));
+	if (error == 0 && target_id[0] != '\0')
+		target = target_id;
+	if (target != NULL) {
+		existing = ac_account_find(&live->user, target);
+		if (existing == NULL) {
+			op_send_end(connection, request, KL_ONLINE_GONE, NULL, 0U);
+			return;
+		}
+		if (existing->service != service) {
+			op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
+			return;
+		}
+	} else if (live->user.account_count >= AC_ACCOUNTS_MAX) {
+		op_send_end(connection, request, KL_ONLINE_FULL, NULL, 0U);
+		return;
+	}
+
+	/* The words of the browser's last page, when the client gives any. */
+	error = item_text(body, length, ACP_TAG_PAGE, page, sizeof(page));
+	if (error != 0)
+		page[0] = '\0';
+	ac_page_sign_in_request(store, connection, request, target, service, uses, page);
+}
+
+/* The services a user can add now: Apple, and each whose client identifier is set. */
+static uint32_t
+services_available(void)
+{
+	struct ac_client client;
+	uint32_t services;
+	unsigned i;
+	int error;
+
+	/* Apple needs no client identifier. */
+	services = 1U << KL_ONLINE_SERVICE_APPLE;
+
+	/* The services of the table that the setting file has an identifier for. */
+	for (i = 0U; i < ac_provider_count; i++) {
+		error = ac_client_read(ac_providers_path(), ac_providers[i].service, &client);
+		pk_crypto_wipe(&client, sizeof(client));
+		if (error == 0)
+			services |= 1U << ac_providers[i].service;
+	}
+
+	/* Succeeded: the bits of the services. */
+	return services;
+}
+
+/* Starts adding or re-signing-in an Apple account with an app-specific password. */
+static void
+run_sign_in_apple(
 	struct ac_store *store,
 	struct ac_connection *connection,
 	uint32_t request,
@@ -434,7 +592,6 @@ run_sign_in(
 	char address[ACP_ADDRESS_MAX + 1U];
 	char subject[ACP_SUBJECT_MAX + 1U];
 	char *password;
-	uint32_t service;
 	uint32_t uses;
 	int has_id;
 	int has_address;
@@ -444,13 +601,8 @@ run_sign_in(
 	int differs;
 	int error;
 
-	/* Decodes required service and desired uses; only Apple password sign-in is handled here. */
-	service = item_number(body, length, ACP_TAG_SERVICE);
+	/* Decodes the desired uses. */
 	uses = item_number(body, length, ACP_TAG_USES);
-	if (service != KL_ONLINE_SERVICE_APPLE) {
-		op_send_end(connection, request, KL_ONLINE_FAILED, NULL, 0U);
-		return;
-	}
 
 	/* Apple accounts only offer mail and calendar; refuse storage. */
 	if ((uses & ~AC_OFFERED_APPLE) != 0U) {
