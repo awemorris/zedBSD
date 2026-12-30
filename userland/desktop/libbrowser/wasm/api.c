@@ -130,6 +130,7 @@ api_make_space(
 	vm_value *value)
 {
 	vm_value space;
+	struct vm_function *validate;
 	size_t mark;
 	int status;
 
@@ -153,6 +154,19 @@ api_make_space(
 
 	/* CompileError, LinkError and RuntimeError. */
 	status = js_builtin_install_wasm_errors(realm, vm_object_of(space));
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Module. */
+	status = wasm_api_install_module(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* validate, which scripts enumerate, unlike a built-in method. */
+	status = js_builtin_function(realm, "validate", 1, wasm_api_validate, NULL, &validate);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_value(realm, vm_object_of(space), "validate", vm_value_cell(validate), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
