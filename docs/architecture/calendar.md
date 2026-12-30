@@ -440,6 +440,7 @@ caller's work.
 | A turn with the same name as a change or a removal | The turn is dropped |
 | Two changes of one name | The first one |
 | A change and a removal of one name | The removal |
+| In a spread series, a day the rules remove (`EXDATE`) that a changed or spread turn names | The turn is shown; the day is not taken as removed |
 | No master, one change or turn | That one alone, with nothing allowed, since its series cannot be reached |
 | No master, several changes or turns; no record; a missing argument | `EINVAL` |
 | No master, only removals | `ENOENT` |
@@ -669,6 +670,15 @@ name as it came, with the moment, and the event is not moved.  `original` is
 in the event.  The calendar's own right to write (`can_write`) is not put into
 `can`: the reader looks at both.
 
+A master is read with `GET /me/events/{id}` and a `$select` naming the members
+of an event and `cancelledOccurrences`, which only such a request gives.  Each
+entry, `OID.<id>.<YYYY-MM-DD>`, becomes the name of a removed turn in an
+`EXDATE` line after the rule (`EXDATE;VALUE=DATE` for a series of whole days),
+with the start's time of day, in order of time, each once, the newest 5,000.
+The service does not say which zone's date it is; it is read as the date on the
+series' clock, and a turn that is there wins over it.  A `PATCH` or a `DELETE`
+goes to the address without `$select`.
+
 A list of more than 200 people keeps the account and the organizer among the
 first 200, and `people_count` tells how many there are.
 
@@ -688,7 +698,10 @@ The delta gives a turn of a series with its times only, and may not give the
 series itself.  The master of a turn is asked for (`me/events/<id>`) unless
 this reading of the calendar has already seen it, and goes into the same page
 as the turn, so no turn is ever kept without its series; a master the service
-does not have takes its turns with it.  A request that fails fails the whole
+does not have takes its turns with it.  A master that a page gives is asked for
+too, since a page does not name its removed turns, and so is the master of a
+removed element whose record in the table is a turn of a series; a master that
+is itself removed is not asked for.  A request that fails fails the whole
 page, which is asked for again.  A page too large to take is asked for again
 with 25 and then 5 items.
 
@@ -810,8 +823,8 @@ each once.  Stopping in between leaves turns the user removed, never loses
 one.  A removal is added only for a turn the new series' rule has (a series
 told in part keeps every one): a turn it never has would only be refused.
 
-The turns somebody removed from the old series at the service are not in the
-table, so the new half of a parted series (`from` `split`, with rules) asks for
+The table may not yet hold the turns somebody removed from the old series at
+the service, so the new half of a parted series (`from` `split`, with rules) asks for
 them before anything is made, with
 `GET /me/events/{id}?$select=id,cancelledOccurrences`.  Each entry ends in a
 date, read on the old series' clock; the service does not say which zone's
@@ -868,6 +881,10 @@ somebody else's after its answer was lost.
 | A field has another value | The change waits as `conflict`; nothing is sent. |
 | The event is gone | A change waits as `conflict` and the record is marked gone at the next round; a removal is done. |
 | `412` | Read and compared again; sent again at most five times, then `conflict`. |
+
+A series the service took a change of is read again, since the reply to the
+`PATCH` does not name its removed turns.  When that fails, the reply is written
+and a round is asked for.
 
 `If-Match` is not documented for events, so the event is always read first: a
 service that ignores the header only loses a change of the same field made
@@ -963,7 +980,10 @@ one name, or more than twenty pages, are not a match.
 | | Found | Removed, or no series | Not found |
 | --- | --- | --- | --- |
 | `CHANGE_ONE` | compared and `PATCH`ed as a whole event is | `conflict`; its record goes | `refused`, detail `TurnNotFound` |
-| `DELETE_ONE` | `DELETE` | done; its record goes | `refused`, detail `TurnNotFound` |
+| `DELETE_ONE` | `DELETE` | done; its record becomes that of a removed turn | `refused`, detail `TurnNotFound` |
+
+The record of a turn removed here stays in the table as a removed turn, so the
+series goes on naming it until the next round, which reads the master again.
 
 A turn that cannot be found is never taken as removed: that would leave it at
 the service while it is gone here.  A change with `tell` 0 is not sent when
