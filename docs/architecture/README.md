@@ -113,6 +113,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Remote Files](remote-files.md):
   Servers (SFTP, SMB) shown as folders of the home: the processes, the backend
   port and its errno table, names and URLs, and the node tree.
+- [SMB client](smb-client.md):
+  The SMB 2.1 and 3.x client that Remote Files uses: its shape without I/O,
+  names on the wire, and keys, signatures and encryption.
 
 ---
 
