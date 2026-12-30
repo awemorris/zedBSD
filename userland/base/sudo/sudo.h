@@ -74,8 +74,9 @@
 
 /* What --passkey came to (passkey_authenticate). */
 #define PASSKEY_SIGNED			0	/* the security key signed the caller in */
-#define PASSKEY_USE_PASSWORD		1	/* no key: the password is asked, why said when there is a reason */
-#define PASSKEY_GIVEN_UP		2	/* the PIN's prompt was given up: nothing runs */
+#define PASSKEY_USE_PASSWORD		1	/* no PIN and no key: the password is asked, why said when there is a reason */
+#define PASSKEY_GIVEN_UP		2	/* a PIN's prompt was given up: nothing runs */
+#define PASSKEY_SIGNED_PIN		3	/* the account's PIN signed the caller in */
 
 /* What the caller's line of the shadow file says (account_state). */
 #define ACCOUNT_STATE_GOOD		0
@@ -290,9 +291,10 @@ int authenticate(const char *name, const char *prompt, int from_stdin, struct su
 char *authenticate_ask(const char *prompt, char *buffer, size_t size, int flags);
 
 /*
- * Knows the caller, name with the user ID uid, by a security key registered
- * for the account (--passkey).  Why it is not used is said, and passkey's
- * word of a failure written to the log as record.  Returns PASSKEY_SIGNED,
+ * Knows the caller, name with the user ID uid, by the account's PIN or a
+ * security key registered for the account (--passkey), the PIN first.  Why
+ * one is not used is said, and passkey's word of a failure written to the log
+ * as record.  Returns PASSKEY_SIGNED_PIN, PASSKEY_SIGNED (the key),
  * PASSKEY_USE_PASSWORD or PASSKEY_GIVEN_UP; a signal that ends sudo while
  * passkey runs ends it first and is then raised.
  */
@@ -314,6 +316,12 @@ int passkey_reply_signed(const char *line, uid_t uid);
  * or 0.
  */
 int passkey_reply_enrolled(const char *line, uid_t uid, int *key_pin);
+
+/*
+ * Reads the "ok" line of "enrolled": whether uid has a PIN that the sign-in
+ * methods take.  Returns 1 or 0.
+ */
+int passkey_reply_pin(const char *line, uid_t uid);
 
 /* Gives the word of a "fail" line in word.  Returns 1, or 0 with word empty when it has none or does not fit. */
 int passkey_reply_word(const char *line, char *word, size_t size);
