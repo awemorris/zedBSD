@@ -65,6 +65,15 @@
 /* How many seconds a day has. */
 #define STORE_DAY_SECONDS	86400L
 
+/* The most names tried for a file moved into a folder that has one of its name. */
+#define STORE_MOVE_TRIES	1000U
+
+/* One item's file moved into a contact's folder: the item and where it was (allocated). */
+struct store_move {
+	size_t item;
+	char *from;
+};
+
 /* The words of the kinds, channels and states in the files, in their enums' orders. */
 static const char *const store_kinds[] = { "text", "call", "photo", "file" };
 static const char *const store_channels[] = { "sms", "mms", "rcs", "line", "voip" };
@@ -109,6 +118,12 @@ static unsigned long store_path_serial(const char *path);
 static int store_load_item(long contact, const char *path);
 static int store_extra_add(char **extra, size_t *length, const char *key, const char *value);
 static int store_append_contact(const char *id, const char *name, const char *number);
+static int store_contact_text(const char *name, const char *number, char *text, size_t size, size_t *length);
+static int store_gather(long contact, const char *folder, struct store_move **moves, size_t *count);
+static int store_move_item(struct ph_item *item, const char *prefix, char **from);
+static void store_ungather(long contact, struct store_move *moves, size_t count);
+static void store_free_moves(struct store_move *moves, size_t count);
+static void store_drop_contact(long contact);
 static int store_has_room(const char *id);
 static int store_append_item(long contact, const struct ph_item *item);
 static int store_write_item(const struct ph_item *item, const char *path);
@@ -237,8 +252,9 @@ ph_contacts(
 /*
  * Adds a contact, its file written; *index is where it is.  A number's
  * conversation of the same number becomes the contact (ws197-p004b: its
- * folder is read as the contact's).  Returns 0, EINVAL for an empty
- * number, or an errno value.
+ * folder is read as the contact's).  Line breaks and other control bytes
+ * of the name and the number become spaces.  Returns 0, EINVAL for an
+ * empty number, or an errno value.
  */
 int
 ph_store_add_contact(
@@ -250,14 +266,22 @@ ph_store_add_contact(
 	char id[64];
 	char path[STORE_PATH_MAX];
 	char text[STORE_LINE_MAX * 2U];
+	char clean_name[STORE_LINE_MAX];
+	char clean_number[STORE_LINE_MAX];
 	char *new_id;
 	char *new_name;
 	char *new_number;
+	size_t length;
 	long conversation;
-	int length;
 	int failed;
 	int room;
 	int error;
+
+	/* The words as one line each, as the file keeps them. */
+	store_clean_line(name, clean_name, sizeof(clean_name));
+	store_clean_line(number, clean_number, sizeof(clean_number));
+	name = clean_name;
+	number = clean_number;
 
 	/* A number is needed; the name may be the number. */
 	if (number[0] == '\0')
@@ -277,10 +301,10 @@ ph_store_add_contact(
 
 	/* Its file. */
 	(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", store_root, id);
-	length = snprintf(text, sizeof(text), "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:%s\r\nTEL:%s\r\nEND:VCARD\r\n", name, number);
-	if (length < 0 || (size_t)length >= sizeof(text))
-		return E2BIG;
-	error = store_write_file(path, text, (size_t)length);
+	error = store_contact_text(name, number, text, sizeof(text), &length);
+	if (error != 0)
+		return error;
+	error = store_write_file(path, text, length);
 	if (error != 0)
 		return error;
 
@@ -323,6 +347,220 @@ ph_store_add_contact(
 
 	/* Succeeded: the contact is the last. */
 	*index = (long)store_contact_count - 1L;
+	return 0;
+}
+
+/*
+ * Changes a contact's name and number, its file written again.  When the
+ * number's key changes, the items kept in the old number's folder are first
+ * moved into the contact's own.  Returns 0, EINVAL without a number, EEXIST
+ * when another conversation has the number, or an errno value (the contact
+ * unchanged).
+ */
+int
+ph_store_change_contact(
+	long contact,
+	const char *name,
+	const char *number)
+{
+	struct ph_contact *kept;
+	struct store_move *moves;
+	char path[STORE_PATH_MAX];
+	char text[STORE_LINE_MAX * 2U];
+	char clean_name[STORE_LINE_MAX];
+	char clean_number[STORE_LINE_MAX];
+	char key[PH_NUMBER_KEY_MAX];
+	char old_key[PH_NUMBER_KEY_MAX];
+	char *new_name;
+	char *new_number;
+	size_t length;
+	size_t moved;
+	long other;
+	int changed;
+	int failed;
+	int same;
+	int error;
+
+	/* A contact that is there. */
+	if (contact < 0 || (size_t)contact >= store_contact_count)
+		return EINVAL;
+	if (store_contacts[contact].conversation)
+		return EINVAL;
+	kept = &store_contacts[contact];
+
+	/* The words as one line each; a number is needed, the name may be the number. */
+	store_clean_line(name, clean_name, sizeof(clean_name));
+	store_clean_line(number, clean_number, sizeof(clean_number));
+	name = clean_name;
+	number = clean_number;
+	error = ph_number_key(number, key, sizeof(key));
+	if (error != 0)
+		return EINVAL;
+	if (name[0] == '\0')
+		name = number;
+
+	/* Whether the number changes; another conversation must not have the new one. */
+	changed = 1;
+	error = ph_number_key(kept->number, old_key, sizeof(old_key));
+	if (error == 0) {
+		same = strcmp(key, old_key);
+		changed = same != 0;
+	}
+
+	/* The other side of the new number. */
+	if (changed) {
+		other = ph_store_conversation(number, NULL, 0);
+		if (other >= 0 && other != contact)
+			return EEXIST;
+	}
+
+	/* The new words, before anything on the disk changes. */
+	error = store_contact_text(name, number, text, sizeof(text), &length);
+	if (error != 0)
+		return error;
+	failed = 0;
+	new_name = store_copy(name, &failed);
+	new_number = store_copy(number, &failed);
+	if (failed) {
+		free(new_name);
+		free(new_number);
+		return ENOMEM;
+	}
+
+	/* The items of the old number's folder come along, so that they stay the contact's. */
+	moves = NULL;
+	moved = 0U;
+	if (changed) {
+		error = store_gather(contact, kept->id, &moves, &moved);
+		if (error != 0) {
+			free(new_name);
+			free(new_number);
+			return error;
+		}
+	}
+
+	/* The moved files stay in the contact's folder whether or not its file is written. */
+	store_free_moves(moves, moved);
+	(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", store_root, kept->id);
+	error = store_write_file(path, text, length);
+	if (error != 0) {
+		free(new_name);
+		free(new_number);
+		return error;
+	}
+
+	/* Its names and picture. */
+	free(kept->name);
+	free(kept->number);
+	kept->name = new_name;
+	kept->number = new_number;
+	kept->phone_named = 0;
+	store_initials(new_name, kept->initials, sizeof(kept->initials));
+	kept->color = store_color(new_name);
+
+	/* Succeeded: the contact is changed. */
+	return 0;
+}
+
+/*
+ * Removes a contact's file and keeps its messages: they move into the
+ * number's folder and the row becomes the number's conversation (a row
+ * without messages goes away).  Returns 0, EINVAL for a conversation
+ * without a contact, or an errno value (nothing changed).
+ */
+int
+ph_store_remove_contact(
+	long contact)
+{
+	struct ph_contact *kept;
+	struct store_move *moves;
+	char path[STORE_PATH_MAX];
+	char key[PH_NUMBER_KEY_MAX];
+	char folder[PH_NUMBER_KEY_MAX * 2U + 2U];
+	char *new_id;
+	char *new_name;
+	size_t moved;
+	int failed;
+	int status;
+	int error;
+
+	/* A contact that is there. */
+	if (contact < 0 || (size_t)contact >= store_contact_count)
+		return EINVAL;
+	if (store_contacts[contact].conversation)
+		return EINVAL;
+	kept = &store_contacts[contact];
+
+	/* The number's folder. */
+	error = ph_number_key(kept->number, key, sizeof(key));
+	if (error != 0)
+		return EINVAL;
+	error = store_key_folder(key, folder, sizeof(folder));
+	if (error != 0)
+		return error;
+
+	/* The conversation's words, before anything on the disk changes. */
+	failed = 0;
+	new_id = store_copy(folder, &failed);
+	new_name = store_copy(kept->number, &failed);
+	if (failed) {
+		free(new_id);
+		free(new_name);
+		return ENOMEM;
+	}
+
+	/* The messages go into the number's folder (none makes no folder). */
+	moves = NULL;
+	moved = 0U;
+	error = 0;
+	if (kept->item_count > 0U) {
+		(void)snprintf(path, sizeof(path), "%s/messages/%s", store_root, folder);
+		status = mkdir(path, 0700);
+		if (status != 0 && errno != EEXIST)
+			error = errno;
+		if (error == 0)
+			error = store_gather(contact, folder, &moves, &moved);
+	}
+
+	/* The contact stays as it was. */
+	if (error != 0) {
+		free(new_id);
+		free(new_name);
+		return error;
+	}
+
+	/* The contact's file, last; without that the messages go back. */
+	(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", store_root, kept->id);
+	status = unlink(path);
+	if (status != 0) {
+		error = errno;
+		store_ungather(contact, moves, moved);
+		free(new_id);
+		free(new_name);
+		return error;
+	}
+
+	/* The moves are done. */
+	store_free_moves(moves, moved);
+
+	/* The number's conversation, or no row without a message. */
+	free(kept->id);
+	free(kept->name);
+	kept->id = new_id;
+	kept->name = new_name;
+	kept->conversation = 1;
+	kept->phone_named = 0;
+	store_initials(new_name, kept->initials, sizeof(kept->initials));
+	kept->color = store_color(new_name);
+	if (kept->item_count == 0U) {
+		store_drop_contact(contact);
+		return 0;
+	}
+
+	/* The phone's name for the number, if it has one. */
+	ph_store_apply_phone_names();
+
+	/* Succeeded: the messages are the number's. */
 	return 0;
 }
 
@@ -2298,6 +2536,229 @@ store_words(
 		return;
 	free(item->detail);
 	item->detail = copied;
+}
+
+/* Writes a contact's vCard text.  Returns 0, or E2BIG without room. */
+static int
+store_contact_text(
+	const char *name,
+	const char *number,
+	char *text,
+	size_t size,
+	size_t *length)
+{
+	int written;
+
+	/* vCard 3.0 with the name and the number. */
+	written = snprintf(text, size, "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:%s\r\nTEL:%s\r\nEND:VCARD\r\n", name, number);
+	if (written < 0 || (size_t)written >= size)
+		return E2BIG;
+
+	/* Succeeded: the text and its length. */
+	*length = (size_t)written;
+	return 0;
+}
+
+/*
+ * Moves a contact's items kept outside messages/<folder>/ into it, without
+ * overwriting a file there.  *moves (allocated, *count of them) says where
+ * each was, for store_ungather.  Returns 0 or an errno value (the moved
+ * ones put back).
+ */
+static int
+store_gather(
+	long contact,
+	const char *folder,
+	struct store_move **moves,
+	size_t *count)
+{
+	struct ph_contact *kept;
+	struct store_move *made;
+	char prefix[STORE_PATH_MAX];
+	char *from;
+	size_t length;
+	size_t used;
+	size_t index;
+	int inside;
+	int same;
+	int error;
+
+	/* Nothing to move. */
+	*moves = NULL;
+	*count = 0U;
+	kept = &store_contacts[contact];
+	if (kept->item_count == 0U)
+		return 0;
+	made = calloc(kept->item_count, sizeof(made[0]));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Each item not already in the folder. */
+	(void)snprintf(prefix, sizeof(prefix), "%s/messages/%s/", store_root, folder);
+	length = strlen(prefix);
+	used = 0U;
+	for (index = 0U; index < kept->item_count; index++) {
+		if (kept->items[index].path == NULL)
+			continue;
+		inside = 0;
+		same = strncmp(kept->items[index].path, prefix, length);
+		if (same == 0)
+			inside = strchr(kept->items[index].path + length, '/') == NULL;
+		if (inside)
+			continue;
+
+		/* Moved; on a failure the ones before go back. */
+		error = store_move_item(&kept->items[index], prefix, &from);
+		if (error != 0) {
+			store_ungather(contact, made, used);
+			return error;
+		}
+
+		/* Remembered. */
+		made[used].item = index;
+		made[used].from = from;
+		used++;
+	}
+
+	/* Succeeded: every item is in the folder. */
+	*moves = made;
+	*count = used;
+	return 0;
+}
+
+/*
+ * Moves one item's file into a folder (prefix ends with '/'), under a name
+ * not there; *from is where it was (the caller frees).  Returns 0 or an
+ * errno value (the file where it was).
+ */
+static int
+store_move_item(
+	struct ph_item *item,
+	const char *prefix,
+	char **from)
+{
+	char target[STORE_PATH_MAX];
+	struct stat status;
+	const char *base;
+	const char *dot;
+	char *path;
+	unsigned attempt;
+	int failed;
+	int stem;
+	int written;
+	int result;
+
+	/* The file's name, and where its ".txt" starts. */
+	base = strrchr(item->path, '/');
+	if (base == NULL)
+		base = item->path;
+	else
+		base++;
+	dot = strrchr(base, '.');
+	if (dot == NULL)
+		dot = base + strlen(base);
+	stem = (int)(dot - base);
+
+	/* The first name not there: the file's own, then with -1, -2 and so on. */
+	for (attempt = 0U; attempt < STORE_MOVE_TRIES; attempt++) {
+		if (attempt == 0U)
+			written = snprintf(target, sizeof(target), "%s%s", prefix, base);
+		else
+			written = snprintf(target, sizeof(target), "%s%.*s-%u%s", prefix, stem, base, attempt, dot);
+		if (written < 0 || (size_t)written >= sizeof(target))
+			return ENAMETOOLONG;
+		result = lstat(target, &status);
+		if (result != 0)
+			break;
+	}
+
+	/* Only an absent name may be taken. */
+	if (attempt >= STORE_MOVE_TRIES)
+		return EEXIST;
+	if (errno != ENOENT)
+		return errno;
+
+	/* The new path, before the file moves. */
+	failed = 0;
+	path = store_copy(target, &failed);
+	if (failed)
+		return ENOMEM;
+	result = rename(item->path, target);
+	if (result != 0) {
+		result = errno;
+		free(path);
+		return result;
+	}
+
+	/* Succeeded: the item is in the folder. */
+	*from = item->path;
+	item->path = path;
+	return 0;
+}
+
+/* Puts moved items back where they were, the last moved first, and frees the moves. */
+static void
+store_ungather(
+	long contact,
+	struct store_move *moves,
+	size_t count)
+{
+	struct ph_item *item;
+	size_t index;
+	int status;
+
+	/* Each, newest first; one that cannot go back stays where it now is. */
+	for (index = count; index > 0U; index--) {
+		item = &store_contacts[contact].items[moves[index - 1U].item];
+		status = rename(item->path, moves[index - 1U].from);
+		if (status != 0) {
+			ph_log("STORE move-back error=%d", errno);
+			continue;
+		}
+
+		/* The path as it was. */
+		free(item->path);
+		item->path = moves[index - 1U].from;
+		moves[index - 1U].from = NULL;
+	}
+
+	/* The rest of the list. */
+	store_free_moves(moves, count);
+}
+
+/* Frees a list of moves. */
+static void
+store_free_moves(
+	struct store_move *moves,
+	size_t count)
+{
+	size_t index;
+
+	/* Each old path, then the list. */
+	for (index = 0U; index < count; index++)
+		free(moves[index].from);
+	free(moves);
+}
+
+/* Takes a contact's row (without items) out of the list. */
+static void
+store_drop_contact(
+	long contact)
+{
+	struct ph_contact *kept;
+	size_t after;
+
+	/* Its strings and timeline array. */
+	kept = &store_contacts[contact];
+	free(kept->items);
+	free(kept->id);
+	free(kept->name);
+	free(kept->number);
+
+	/* The rows after it move up. */
+	after = store_contact_count - (size_t)contact - 1U;
+	memmove(kept, kept + 1, after * sizeof(kept[0]));
+	store_contact_count--;
 }
 
 /* Makes the initials of a name: the first character of its first and last words (one for one word). */
