@@ -89,6 +89,11 @@ main(
 	check("wav has two", count == 2);
 	check("music first", count > 0 && offer_is(&ways[0], "Music", path));
 
+	/* And an MP3 one. */
+	count = ow_offers("audio/mpeg", ways, OW_WAYS);
+	check("mpeg has two", count == 2);
+	check("music first for mpeg", count > 0 && offer_is(&ways[0], "Music", path));
+
 	/* A short list keeps to its room. */
 	count = ow_offers("application/x-test", ways, 2);
 	check("capacity", count == 2);
