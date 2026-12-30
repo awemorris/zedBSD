@@ -112,6 +112,7 @@ msg	Chinese (Pinyin)
 msg	Simple Pinyin input method: type pinyin and choose a character.
 # Input pages (page-input.c).
 msg	Pointer speed
+msg	Scroll speed
 msg	Slow
 msg	Fast
 msg	Repeat rate

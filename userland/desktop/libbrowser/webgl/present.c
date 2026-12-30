@@ -205,6 +205,9 @@ webgl_context_present(
 	if (error != 0)
 		return error;
 
+	/* The recording went with the submit. */
+	context->spent = 0U;
+
 	/* The picture is taken; an unpreserved buffer is cleared before its next use. */
 	context->drawn = 0;
 	if (!context->attributes.preserve_drawing_buffer)

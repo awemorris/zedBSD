@@ -738,6 +738,10 @@ struct glsl_symbol {
 	/* While emitting: the SPIR-V id of the variable, and its storage class. */
 	uint32_t id;
 	unsigned id_storage;
+
+	/* A sampler parameter given an element of an array at a computed subscript: the subscript's id, and the array's length (0: none). */
+	uint32_t sampler_index;
+	unsigned sampler_count;
 };
 
 /*

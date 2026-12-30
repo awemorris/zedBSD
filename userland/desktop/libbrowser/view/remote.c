@@ -6750,8 +6750,9 @@ remote_round_page(
 			error = page_images_checkpoint(remote->own);
 		(void)error;
 
-		/* The media's engines: their states and the pictures due. */
+		/* The media's engines: their states and the pictures due; and the news of the audio contexts. */
 		page_media_process(remote->own);
+		bind_web_audio_process(remote->own);
 	}
 
 	/* What a layout or a scroll brought under the mouse hears of it. */

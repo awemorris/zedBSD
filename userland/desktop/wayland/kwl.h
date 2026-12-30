@@ -2019,6 +2019,7 @@ struct kwl_server {
 	int32_t touchpad_speed;
 	int32_t touchpad_acceleration;
 	int32_t touchpad_natural;
+	int32_t touchpad_scroll_speed;
 	int64_t pointer_remainder_x;
 	int64_t pointer_remainder_y;
 	int32_t repeat_rate;

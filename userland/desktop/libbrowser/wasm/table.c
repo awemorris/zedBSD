@@ -336,6 +336,22 @@ wasm_variable_new(
 	return 0;
 }
 
+/* Reports the body of the table an object a script sees shows, or NULL. */
+struct wasm_table *
+wasm_table_of_object(
+	vm_value value)
+{
+	struct vm_native *native;
+
+	/* The body of the object, when it is of the class. */
+	native = vm_native_of(value, &table_class);
+	if (native == NULL)
+		return NULL;
+
+	/* It is the body. */
+	return (struct wasm_table *)(void *)native;
+}
+
 /* Reports the table body a value is, or NULL. */
 struct wasm_table *
 wasm_table_of(
@@ -356,6 +372,22 @@ wasm_table_of(
 
 	/* It is the body. */
 	return (struct wasm_table *)(void *)cell;
+}
+
+/* Reports the body of the global an object a script sees shows, or NULL. */
+struct wasm_variable *
+wasm_variable_of_object(
+	vm_value value)
+{
+	struct vm_native *native;
+
+	/* The body of the object, when it is of the class. */
+	native = vm_native_of(value, &variable_class);
+	if (native == NULL)
+		return NULL;
+
+	/* It is the body. */
+	return (struct wasm_variable *)(void *)native;
 }
 
 /* Reports the global body a value is, or NULL. */

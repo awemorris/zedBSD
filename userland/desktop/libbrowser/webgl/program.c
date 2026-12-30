@@ -53,6 +53,10 @@ struct webgl_program {
 	struct webgl_shader *vertex;
 	struct webgl_shader *fragment;
 	struct webgl_link link;
+
+	/* The attributes the last link reads, by location; meaningful while it is linked. */
+	struct webgl_inputs inputs;
+
 	char *log;
 	int validated;
 	int current;
@@ -74,6 +78,9 @@ static void program_link_free(struct webgl_link *link);
 static int program_tables_read(struct webgl_program *program);
 static int program_uniforms_read(struct webgl_program *program);
 static int program_attributes_read(struct webgl_program *program);
+static void program_inputs_fill(struct webgl_program *program);
+static unsigned program_attribute_columns(GLenum type);
+static GLenum program_attribute_base(GLenum type);
 static char *program_text_copy(const char *text);
 static char *program_text_give(struct webgl_context *context, const char *text, const char *function);
 static char *program_shader_log(GLuint name);
@@ -1025,6 +1032,27 @@ webgl_program_ready(
 }
 
 /*
+ * Gives the attributes the program in use reads, or NULL when it cannot draw.
+ * The table is the program's, so a new link or another program changes it.
+ */
+const struct webgl_inputs *
+webgl_program_inputs(
+	struct webgl_context *context)
+{
+	struct webgl_program *program;
+	int ready;
+
+	/* None, or one whose last link failed. */
+	ready = webgl_program_ready(context);
+	if (!ready)
+		return NULL;
+	program = (struct webgl_program *)context->bindings.program;
+
+	/* Succeeded: its table. */
+	return &program->inputs;
+}
+
+/*
  * Lets what a shader has go with its last hold.
  */
 void
@@ -1310,6 +1338,9 @@ program_tables_read(
 		return 0;
 	}
 
+	/* The attributes a draw reads, by location. */
+	program_inputs_fill(program);
+
 	/* Succeeded: the link is whole. */
 	program->link.linked = 1;
 	return 1;
@@ -1397,6 +1428,94 @@ program_attributes_read(
 
 	/* Succeeded: all read. */
 	return 1;
+}
+
+/* Marks the locations the attributes of a link take and what each is seen as. */
+static void
+program_inputs_fill(
+	struct webgl_program *program)
+{
+	const struct webgl_attribute *attribute;
+	GLenum base;
+	unsigned columns;
+	unsigned places;
+	unsigned place;
+	unsigned location;
+	unsigned index;
+
+	/* Nothing is read until an attribute says so. */
+	memset(&program->inputs, 0, sizeof(program->inputs));
+
+	/* Each attribute takes a place for every column of every element, from its location on. */
+	for (index = 0U; index < program->link.attribute_count; index++) {
+		attribute = &program->link.attributes[index];
+
+		/* A built-in one has no place. */
+		if (attribute->location < 0)
+			continue;
+		columns = program_attribute_columns(attribute->type);
+		base = program_attribute_base(attribute->type);
+		places = columns * (unsigned)attribute->size;
+		for (place = 0U; place < places; place++) {
+			location = (unsigned)attribute->location + place;
+			if (location >= WEBGL_UNITS)
+				break;
+			program->inputs.used[location] = 1;
+			program->inputs.base[location] = base;
+		}
+	}
+}
+
+/* The locations one element of an attribute of a type takes: a matrix one a column. */
+static unsigned
+program_attribute_columns(
+	GLenum type)
+{
+	/* The matrices, by their columns. */
+	switch (type) {
+	case GL_FLOAT_MAT2:
+	case GL_FLOAT_MAT2x3:
+	case GL_FLOAT_MAT2x4:
+		return 2U;
+	case GL_FLOAT_MAT3:
+	case GL_FLOAT_MAT3x2:
+	case GL_FLOAT_MAT3x4:
+		return 3U;
+	case GL_FLOAT_MAT4:
+	case GL_FLOAT_MAT4x2:
+	case GL_FLOAT_MAT4x3:
+		return 4U;
+	default:
+		break;
+	}
+
+	/* Anything else takes one. */
+	return 1U;
+}
+
+/* What the shader sees an attribute of a type as: GL_INT, GL_UNSIGNED_INT or GL_FLOAT. */
+static GLenum
+program_attribute_base(
+	GLenum type)
+{
+	/* The integer types. */
+	switch (type) {
+	case GL_INT:
+	case GL_INT_VEC2:
+	case GL_INT_VEC3:
+	case GL_INT_VEC4:
+		return GL_INT;
+	case GL_UNSIGNED_INT:
+	case GL_UNSIGNED_INT_VEC2:
+	case GL_UNSIGNED_INT_VEC3:
+	case GL_UNSIGNED_INT_VEC4:
+		return GL_UNSIGNED_INT;
+	default:
+		break;
+	}
+
+	/* Anything else is floats. */
+	return GL_FLOAT;
 }
 
 /* A copy of a text, or NULL without memory. */

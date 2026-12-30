@@ -293,7 +293,7 @@ rf_children_try(
 	if (slot == NULL)
 		return ENOSPC;
 	slot->use = CHILD_TRY;
-	(void)snprintf(slot->id, sizeof(slot->id), "t%015llx", (unsigned long long)token);
+	rf_children_test_id(token, slot->id);
 	slot->entry = *entry;
 	slot->answers = 1;
 	slot->awaiting = CHILD_AWAIT_TEST;
@@ -308,6 +308,18 @@ rf_children_try(
 
 	/* Succeeded: the result comes later. */
 	return 0;
+}
+
+/*
+ * Gives the name of the slot of a test, which its questions carry.
+ */
+void
+rf_children_test_id(
+	uint64_t token,
+	char id[RF_SERVER_ID_SIZE])
+{
+	/* "t" and the token, never the id of a registration. */
+	(void)snprintf(id, RF_SERVER_ID_SIZE, "t%015llx", (unsigned long long)token);
 }
 
 /*
@@ -392,8 +404,12 @@ rf_children_forget(
 	struct child_slot *slot;
 	int error;
 
-	/* A child of the registration ends first. */
-	slot = children_serve(children, entry->id);
+	/* A secret alone is erased beside the serving child, which goes on. */
+	slot = NULL;
+	if (folder != 0)
+		slot = children_serve(children, entry->id);
+
+	/* A child whose folder goes ends first. */
 	if (slot != NULL && slot->pid != 0) {
 		slot->forget_after = 1;
 		slot->forget_folder = folder;

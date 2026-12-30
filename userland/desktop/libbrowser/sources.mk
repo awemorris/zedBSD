@@ -167,7 +167,11 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/table.c \
 	$(LIBBROWSER_DIR)/wasm/instance.c \
 	$(LIBBROWSER_DIR)/wasm/host.c \
-	$(LIBBROWSER_DIR)/wasm/errors.c
+	$(LIBBROWSER_DIR)/wasm/errors.c \
+	$(LIBBROWSER_DIR)/wasm/api.c \
+	$(LIBBROWSER_DIR)/wasm/api-module.c \
+	$(LIBBROWSER_DIR)/wasm/api-function.c \
+	$(LIBBROWSER_DIR)/wasm/api-instance.c
 endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
@@ -184,9 +188,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
+	$(LIBBROWSER_DIR)/webaudio/offline.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
+	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \
@@ -572,4 +578,5 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \
 	$(LIBBROWSER_DIR)/webgl/program.c \
-	$(LIBBROWSER_DIR)/webgl/uniform.c
+	$(LIBBROWSER_DIR)/webgl/uniform.c \
+	$(LIBBROWSER_DIR)/webgl/draw.c
