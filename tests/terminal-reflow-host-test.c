@@ -67,6 +67,7 @@ static void test_marks(void);
 static void test_marks_edges(void);
 static void test_copy(void);
 static void test_cursors(void);
+static void test_empty_top(void);
 static void test_vertical(void);
 static void test_wide(void);
 static void test_band(void);
@@ -94,6 +95,7 @@ main(
 		test_marks_edges();
 		test_copy();
 		test_cursors();
+		test_empty_top();
 		test_vertical();
 		test_wide();
 		test_band();
@@ -566,6 +568,30 @@ test_cursors(
 	test_resize(10U, 5U);
 	test_check("an end at the right edge: the next row's start", test_cursor(0U, 1U) && test_screen.wrap_pending == 0 &&
 		   test_wrap_of(0U) == TERMINAL_WRAP_FULL && test_row(1U, "", TERMINAL_WRAP_NONE));
+}
+
+/* The cursor on the empty row after a full one, first on the screen: it stays first at any size. */
+static void
+test_empty_top(
+	void)
+{
+	/* Narrowed to its text, the cursor's line goes on in an empty row, and the full one goes to the scrollback. */
+	test_init(8U, 3U);
+	test_write("abcd\r\nx\r\ny\x1b[1;5H");
+	test_resize(4U, 3U);
+	test_check("empty top: before", test_line(0UL, "abcd") && test_row(0U, "", TERMINAL_WRAP_NONE) && test_cursor(0U, 0U));
+
+	/* More rows alone. */
+	test_resize(4U, 5U);
+	test_check("empty top: taller", test_row(0U, "", TERMINAL_WRAP_NONE) && test_row(1U, "x", TERMINAL_WRAP_NONE) && test_cursor(0U, 0U));
+
+	/* Half the width: the full row is two, both full. */
+	test_resize(2U, 5U);
+	test_check("empty top: narrower", test_row(0U, "", TERMINAL_WRAP_NONE) && test_row(1U, "x", TERMINAL_WRAP_NONE) && test_cursor(0U, 0U));
+
+	/* Wider: the cursor comes back to the end of the text it follows. */
+	test_resize(8U, 5U);
+	test_check("empty top: wider", test_row(0U, "abcd", TERMINAL_WRAP_NONE) && test_row(1U, "x", TERMINAL_WRAP_NONE) && test_cursor(4U, 0U));
 }
 
 /* What the screen's top and the scrollback do. */
