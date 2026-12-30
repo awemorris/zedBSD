@@ -41,6 +41,13 @@ displayctl \- list displays and change their resolution, refresh rate and scale
 asks the compositor of the desktop session for the connected displays and
 their modes, and changes a display's resolution, refresh rate and scale.
 It needs a running compositor; without one it exits with an error.
+It finds the compositor by
+.B WAYLAND_DISPLAY
+and
+.BR XDG_RUNTIME_DIR ,
+which a login by
+.BR ssh (1)
+has while the user's desktop session has made it.
 .PP
 A
 .I display
@@ -64,6 +71,10 @@ from anyone, such as another
 or Settings; the old mode returns if none comes, or when
 .B displayctl
 is ended.
+.PP
+While the desktop is extended over several displays, the mode of each
+display beside the main one can be changed, and the main one's cannot;
+while they all show the same, none can.
 .SH COMMANDS
 .TP
 .B list
