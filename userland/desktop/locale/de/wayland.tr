@@ -293,7 +293,7 @@ msg	Disconnect	Trennen
 msg	Connect	Verbinden
 # userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
 msg	Sync is not running	Synchronisation läuft nicht
-# userland/desktop/wayland/cloud-bar.c:998, userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+# userland/desktop/wayland/cloud-bar.c:998
 msg	Start	Starten
 # userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
 msg	Moved to "{1}"	Nach „{1}“ verschoben
@@ -701,6 +701,8 @@ msg	Performance	Leistung
 msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
 # userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:1167
 msg	Screen recording is not available on this device yet.	Die Bildschirmaufnahme ist auf diesem Gerät noch nicht verfügbar.
+# userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+ctx	record	Start	Starten
 # userland/desktop/wayland/record-panel.c:543
 msg	Full resolution ({1} × {2})	Volle Auflösung ({1} × {2})
 # userland/desktop/wayland/record-panel.c:644
