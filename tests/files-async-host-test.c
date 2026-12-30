@@ -1021,8 +1021,10 @@ test_counts(
 {
 	char path[FM_PATH_MAX];
 	char item[FM_PATH_MAX];
+	struct fm_tab *tab;
 	int box;
 	int index;
+	int sub;
 
 	/* Three folders of one, two and three files in the slow folder. */
 	for (box = 1; box <= 3; box++) {
@@ -1047,11 +1049,80 @@ test_counts(
 	check("counts: drawing makes no call on the folders", gate_window_calls == 0U && !gate_window_waits);
 	check("counts: nothing shown yet", !drawn_has("1 item") && !drawn_has("2 items") && !drawn_has("3 items"));
 
+	/* The loop does not sleep while folders wait to be counted, and sleeps while they are. */
+	tab = fm_ui_tab(app);
+	check("counts: asked by the drawing", app->count_wanted_count != 0U && fm_ui_wait(app) == 0);
+	tick(app, 1U);
+	gate_wait_blocked();
+	check("counts: one job for the folders", tab->counting != NULL && app->count_wanted_count == 0U);
+	draw_window(app);
+	tick(app, 1U);
+	check("counts: the loop does not spin while they are counted", fm_ui_wait(app) != 0);
+	check("counts: still no call by the window", gate_window_calls == 0U && !gate_window_waits);
+
 	/* Once the folders answer, their counts are shown. */
 	gate_open();
+	(void)fm_work_wait(tab->counting, 5000U);
+	check("counts: a finished count is not slept over", fm_ui_wait(app) == 0);
+	app->dirty = 0;
 	settle_counts(app);
+	check("counts: the counts draw a new frame", app->dirty && tab->counting == NULL && app->count_wanted_count == 0U);
 	draw_window(app);
 	check("counts: shown once counted", drawn_has("1 item") && drawn_has("2 items") && drawn_has("3 items"));
+
+	/* A folder left while its folders are counted gives the count up. */
+	fm_ui_reload(app, tab);
+	settle(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	check("counts: counting again after a reading", tab->counting != NULL);
+	go_folder(app, test_fast);
+	check("counts: given up when the folder is left", tab->counting == NULL);
+	gate_open();
+	settle(app);
+	settle_counts(app);
+
+	/* A count made before hidden files were shown is not used; the folder is counted again. */
+	snprintf(item, sizeof(item), "%s/box-1/.hidden", gate_slow);
+	make_file(item);
+	go_folder(app, gate_slow);
+	settle(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	app->show_hidden = 1;
+	gate_open();
+	(void)fm_work_wait(tab->counting, 5000U);
+	tick(app, 1U);
+	sub = find_item(app, "box-1");
+	check("counts: a count under the other setting is not put in", sub >= 0 && tab->listing.entries[sub].child_count == FM_COUNT_UNKNOWN);
+	draw_window(app);
+	settle_counts(app);
+	check("counts: counted again with hidden files", sub >= 0 && tab->listing.entries[sub].child_count == 2);
+	app->show_hidden = 0;
+	(void)unlink(item);
+
+	/* A folder that cannot be counted shows nothing and is not asked again. */
+	if (getuid() != 0) {
+		snprintf(path, sizeof(path), "%s/box-1", gate_slow);
+		(void)chmod(path, 0);
+		go_folder(app, test_fast);
+		settle(app);
+		go_folder(app, gate_slow);
+		settle(app);
+		draw_window(app);
+		settle_counts(app);
+		sub = find_item(app, "box-1");
+		check("counts: a folder that cannot be counted", sub >= 0 && tab->listing.entries[sub].child_count == FM_COUNT_NONE);
+		draw_window(app);
+		check("counts: not asked again", app->count_wanted_count == 0U && !drawn_has("1 item"));
+		(void)chmod(path, 0755);
+	}
+	go_folder(app, test_fast);
+	settle(app);
 }
 
 /* Ticks until nothing is counted or waits to be counted. */
