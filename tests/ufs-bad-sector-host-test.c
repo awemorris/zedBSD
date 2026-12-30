@@ -368,6 +368,7 @@ static void scenario_left_revoked_during(void);
 static void scenario_left_revoked_backing(void);
 static void scenario_number_again(void);
 static void scenario_rename_shorter(void);
+static void scenario_sync_flushes_rest(void);
 static void scenario_lost_lines_discard(void);
 static void scenario_lost_lines_partition(void);
 static void scenario_lost_lines_none(void);
@@ -638,7 +639,8 @@ static const struct scenario scenarios[] = {
 	{ "drop-range-wide", scenario_drop_range_wide },
 	{ "drop-range-many", scenario_drop_range_many },
 	{ "number-again", scenario_number_again },
-	{ "rename-shorter", scenario_rename_shorter }
+	{ "rename-shorter", scenario_rename_shorter },
+	{ "sync-flushes-rest", scenario_sync_flushes_rest }
 };
 
 /*
@@ -6232,4 +6234,23 @@ scenario_rename_shorter(void)
 	ANSWER(inode_rename(volume->m_root, &from, volume->m_root, &to, 0), 0);
 	CHECK(have_directory("a"));
 	CHECK(!have_directory("abcd"));
+}
+
+/* One block the disk refuses does not keep a sync from flushing what it took. */
+static void
+scenario_sync_flushes_rest(void)
+{
+	unsigned flushed;
+
+	/* The device has a cache, and one of two blocks is bad. */
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 0, 0x11);
+	put_block(1600, 0, 0x22);
+	bad(800, 1);
+
+	/* The sync says so, after the flush that makes the other durable. */
+	flushed = flushes;
+	ANSWER(disk_sync(volume_disk), EIO);
+	CHECK(image_byte(1600) == 0x22);
+	CHECK(flushes > flushed);
 }
