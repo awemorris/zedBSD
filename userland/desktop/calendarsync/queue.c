@@ -1294,7 +1294,8 @@ queue_series_turn(
 /*
  * Adds, after a creation, the removal of each turn its event names as removed
  * that the new series has.  The creation is done only once they all wait; a
- * failure sends it again.
+ * failure sends it again.  A service whose creation leaves the removed turns
+ * out already needs none of this.
  */
 static void
 queue_gone(
@@ -1303,6 +1304,7 @@ queue_gone(
 	const struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
+	const struct cs_service *service;
 	struct ol_queue *queue;
 	struct ce_group *group;
 	struct mj_value *event;
@@ -1310,6 +1312,11 @@ queue_gone(
 	struct mj_value *entry;
 	int has;
 	int error;
+
+	/* The service's creation may hold them already. */
+	service = queue_service(worker);
+	if (service != NULL && service->days_inside != 0)
+		return;
 
 	event = mj_get(change->patch, "event");
 	list = mj_get(event, "gone");

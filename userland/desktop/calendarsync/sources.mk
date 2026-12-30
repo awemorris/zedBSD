@@ -14,4 +14,5 @@ CALENDARSYNC_GOOGLE_SOURCES := \
 	userland/desktop/calendarsync/google-event.c \
 	userland/desktop/calendarsync/google-json.c \
 	userland/desktop/calendarsync/google-read.c \
+	userland/desktop/calendarsync/google-write.c \
 	userland/desktop/calendarsync/google.c
