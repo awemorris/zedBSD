@@ -75,9 +75,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The longest data directory the shell keeps. */
-#define SHELL_DIRECTORY_MAX	4096U
-
 /* How long a frame the window cannot take yet waits before it is shown again, in milliseconds. */
 #define SHELL_RETRY_MS		8
 
@@ -198,6 +195,9 @@ struct shell_state;
  * opened otherwise, or once that one closed), which keeps its tabs in the
  * order they were asked for.  zoom is how large the person asked for its
  * pages, in percent, which stays through its pages and switches of tabs.
+ * downloaded says the tab's first load became a download, so it shows no
+ * page (nothing of it is kept to open again), and blank_wanted that the
+ * loop is to show about:blank in it.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -224,6 +224,8 @@ struct shell_tab {
 	struct shell_typed typed;
 	struct shell_tab *opener;
 	unsigned zoom;
+	int downloaded;
+	int blank_wanted;
 };
 
 /*
@@ -264,7 +266,8 @@ struct shell_tab {
  *
  * The engine's instance the views belong to keeps the cookies and
  * localStorage in the user's data directory (shell_instance; nothing is kept
- * when the directory cannot be used); it outlives the views.
+ * when the directory cannot be used); it outlives the views.  It saves what
+ * pages bring to be saved in Downloads in the user's home.
  *
  * history_back and history_forward are what the titlebar was told of the
  * page's history last (whether Back and Forward can be pressed), so that it
@@ -357,6 +360,9 @@ struct shell_state {
 	/* The notice of how to leave the page's full screen (notice.c), and whether the last press was a finger's, which words it. */
 	struct shell_notice notice;
 	int touched;
+
+	/* The card of the downloads (downloads-card.c). */
+	struct shell_downloads_card card;
 	struct shell_stats stats;
 	struct shell_tab_row row;
 	int switching;
@@ -430,6 +436,9 @@ struct shell_open {
  * page_numbers is the last number given to a page of any tab (the fingers
  * tell pages apart by it).  closed are the locations of the tabs closed last
  * (closed_count of them, the oldest first, allocated; kept in memory only).
+ * downloads are the files the engine saves (downloads.c), which Downloads in
+ * the titlebars and the menu's item show, and which the program asks about
+ * before it ends with some still going.
  *
  * The view's wake runs on the view's threads (and the drawing threads'):
  * wake_app is the application it posts to (NULL until the first window is
@@ -448,6 +457,7 @@ struct shell_program {
 	struct shell_latency latency;
 	int latency_on;
 	struct shell_mail mail;
+	struct shell_downloads downloads;
 	struct shell_state *mail_window;
 	struct shell_autopilot *autopilot;
 	struct shell_app_news news;
@@ -497,7 +507,7 @@ static void shell_go(struct shell_state *state, int steps);
 static void shell_reload(struct shell_state *state);
 static void shell_follow(struct shell_state *state, const char *target);
 static void shell_follow_typed(struct shell_state *state, const char *typed);
-static int shell_instance(struct kl_app *app, struct browser_instance **instance);
+static int shell_instance(struct kl_app *app, struct shell_downloads *downloads, struct browser_instance **instance);
 static int shell_window_create(struct shell_program *program, const struct shell_open *open, struct shell_state **made);
 static void shell_abandon(struct shell_state *state);
 static int shell_tab_create(struct shell_state *state, const struct shell_open *open, struct shell_tab **made);
@@ -509,6 +519,16 @@ static int shell_tab_open(struct shell_state *state, const struct shell_open *op
 static void shell_tab_new(struct shell_state *state);
 static void shell_tab_cycle(struct shell_state *state, int step);
 static void shell_tab_close(struct shell_state *state, struct shell_tab *tab);
+static void shell_tabs_close_asked(struct shell_state *state);
+static void shell_tabs_blank_wanted(struct shell_state *state);
+static void shell_download_leave(struct shell_state *state, struct shell_tab *tab);
+static void shell_downloads_offer(struct shell_program *program);
+static void shell_downloads_open_folder(struct shell_state *state);
+static void shell_downloads_announce(struct shell_program *program);
+static int shell_downloads_card_look(struct shell_state *state);
+static struct kl_text *shell_card_text(struct shell_state *state);
+static int shell_quit_ask(struct shell_program *program, struct shell_state *state);
+static void shell_close_ask(struct shell_program *program);
 static void shell_tab_switch(struct shell_state *state, struct shell_tab *tab);
 static void shell_tab_leave(struct shell_state *state);
 static void shell_tab_enter(struct shell_state *state, struct shell_tab *tab);
@@ -648,7 +668,9 @@ shell_run(
 		fprintf(stderr, "browser: no sound output: %s\n", wb_os_error_text(error));
 
 	/* The engine's instance, which remembers the cookies and localStorage. */
-	error = shell_instance(program.app, &program.instance);
+	program.downloads.poke = shell_wake;
+	program.downloads.poke_context = &program;
+	error = shell_instance(program.app, &program.downloads, &program.instance);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot make the engine's instance: %s\n", wb_os_error_text(error));
 		shell_app_close(program.app);
@@ -795,6 +817,9 @@ shell_window_create(
 	/* The question about a page that does not respond, in the desktop's language, placed in the window. */
 	shell_prompt_open(&state->prompt, options->fonts);
 	shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
+
+	/* The card of the downloads, written with the question's text. */
+	shell_downloads_card_open(&state->card);
 
 	/* The row of tabs, which writes its names with the question's text. */
 	text = NULL;
@@ -1256,9 +1281,10 @@ shell_tab_close(
 	struct shell_tab *neighbor;
 	unsigned index;
 
-	/* The last tab is the window. */
+	/* The last tab is the window, which the person asked to close. */
 	if (state->tab_count <= 1U) {
 		state->window.closed = 1;
+		state->window.close_wanted = 1;
 		return;
 	}
 
@@ -1310,8 +1336,6 @@ shell_tab_switch(
 	struct shell_state *state,
 	struct shell_tab *tab)
 {
-	struct shell_tab *closing;
-
 	/* One asked for while another runs waits for its end (a tab to be closed stays behind). */
 	if (state->switching) {
 		if (!tab->close_asked)
@@ -1334,8 +1358,19 @@ shell_tab_switch(
 	state->switching = 0;
 	state->switch_next = NULL;
 
-	/* The closes asked for meanwhile, now that no tab is leaving or entering.  Each is looked for anew: a close changes the list. */
-	while (!state->window.closed) {
+	/* The closes asked for meanwhile, now that no tab is leaving or entering. */
+	shell_tabs_close_asked(state);
+}
+
+/* Closes the tabs marked to be closed, while no switch is under way.  Each is looked for anew: a close changes the list. */
+static void
+shell_tabs_close_asked(
+	struct shell_state *state)
+{
+	struct shell_tab *closing;
+
+	/* One marked tab after another, until none is left. */
+	while (!state->window.closed && !state->switching) {
 		for (closing = state->tabs; closing != NULL; closing = closing->next) {
 			if (closing->close_asked)
 				break;
@@ -1349,6 +1384,61 @@ shell_tab_switch(
 		closing->close_asked = 0;
 		shell_tab_close(state, closing);
 	}
+}
+
+/* Shows about:blank in the tabs whose only load became a download and which stay. */
+static void
+shell_tabs_blank_wanted(
+	struct shell_state *state)
+{
+	struct shell_tab *tab;
+	int error;
+
+	/* Each tab that waits for it. */
+	for (tab = state->tabs; tab != NULL; tab = tab->next) {
+		if (!tab->blank_wanted)
+			continue;
+		tab->blank_wanted = 0;
+		error = browser_view_load(tab->view, "about:blank");
+		if (error != 0) {
+			printf("ZBROWSER ERROR blank-page error=%s\n", wb_os_error_text(error));
+			fflush(stdout);
+		}
+	}
+}
+
+/*
+ * A tab whose first load became a download shows no page: it goes when the
+ * window has another tab, its window goes when the program has another, and
+ * else it shows about:blank.  Called from the load callback, which closes
+ * nothing itself: the loop does.
+ */
+static void
+shell_download_leave(
+	struct shell_state *state,
+	struct shell_tab *tab)
+{
+	struct shell_state *other;
+
+	/* Nothing of it is kept to open again. */
+	tab->downloaded = 1;
+
+	/* Another tab of the window takes its place. */
+	if (state->tab_count > 1U) {
+		tab->close_asked = 1;
+		return;
+	}
+
+	/* The window goes while another one stays. */
+	for (other = state->program->windows; other != NULL; other = other->next) {
+		if (other != state && !other->window.closed) {
+			state->window.closed = 1;
+			return;
+		}
+	}
+
+	/* The only tab of the only window. */
+	tab->blank_wanted = 1;
 }
 
 /*
@@ -2203,6 +2293,7 @@ shell_loop(
 			for (state = program->windows; state != NULL; state = state->next) {
 				shell_color_scheme(state);
 				shell_prompt_redraw(&state->prompt, &state->render, shell_clock());
+				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
 				shell_tabs_redraw(&state->row);
 				shell_row_draw(state);
 			}
@@ -2214,6 +2305,7 @@ shell_loop(
 			shell_prompt_catalogs(program->news.language);
 			for (state = program->windows; state != NULL; state = state->next) {
 				shell_prompt_language(&state->prompt, &state->render);
+				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
 				for (tab = state->tabs; tab != NULL; tab = tab->next)
 					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 
@@ -2279,6 +2371,9 @@ shell_loop(
 			shell_timeout_min(&timeout, shell_notice_round(&state->notice, state->prompt.text_open ? &state->prompt.text : NULL,
 			    state->tab->view, &state->render, state->fullscreen_told == BROWSER_FULLSCREEN_PAGE && !state->fullscreen_leaving,
 			    state->prompt.shown, state->touched, state->width, state->window.scale, shell_clock()));
+
+			/* The card of the downloads, under both. */
+			shell_timeout_min(&timeout, shell_downloads_card_look(state));
 			shell_timeout_min(&timeout, state->stats_due);
 			if (shell_window_pending(&state->window))
 				pending = 1;
@@ -2304,6 +2399,11 @@ shell_loop(
 		for (state = program->windows; state != NULL; state = state->next)
 			shell_window_after(state);
 
+		/* The downloads the engine told of, and Downloads in the titlebar of each window once there is one. */
+		(void)shell_downloads_round(&program->downloads);
+		shell_downloads_offer(program);
+		shell_downloads_announce(program);
+
 		/* A sign-in code that came by mail, offered or typed (the titlebar declared again shows the state again). */
 		if (program->mail_window != NULL && !program->mail_window->window.closed) {
 			changed = shell_mail_round(&program->mail, program->mail_window->tab->view, &program->mail_window->titlebar, shell_clock());
@@ -2313,6 +2413,9 @@ shell_loop(
 
 		/* What pages and later starts asked to open is opened now that no list is walked (a tab of the asking window, or a window of its own), and the closed windows are taken down. */
 		shell_open_pending(program);
+
+		/* The last window the person closed stays for the question while downloads still go. */
+		shell_close_ask(program);
 		for (state = program->windows; state != NULL; state = next) {
 			next = state->next;
 			if (state->window.closed)
@@ -2426,6 +2529,192 @@ shell_window_after(
 
 	/* What the keys type into the text input, which the view shows at its caret (read once the text input is on or off). */
 	shell_text_mode(state);
+
+	/* The tabs a download left without a page. */
+	shell_tabs_close_asked(state);
+	shell_tabs_blank_wanted(state);
+}
+
+/* Puts Downloads in the titlebar of each window that lacks it, once there is a download. */
+static void
+shell_downloads_offer(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	int error;
+
+	/* Nothing was downloaded yet. */
+	if (program->downloads.count == 0U)
+		return;
+
+	/* Each window but one whose location is being typed, which is tried again later. */
+	for (state = program->windows; state != NULL; state = state->next) {
+		if (state->window.closed || state->titlebar.typing || state->titlebar.downloads)
+			continue;
+		error = shell_titlebar_offer_downloads(&state->titlebar);
+		if (error != 0)
+			continue;
+
+		/* The controls declared again show the page's state again. */
+		if (state->tab->started) {
+			shell_show_state(state);
+		} else {
+			shell_show_titlebar(state);
+		}
+	}
+}
+
+/*
+ * Gives the card of one window the news of downloads that began or ended:
+ * the window with the keyboard, else the first.  News without a window waits.
+ */
+static void
+shell_downloads_announce(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	struct shell_state *target;
+
+	/* Nothing to tell. */
+	if (!program->downloads.started && !program->downloads.finished)
+		return;
+
+	/* The window that has the keyboard, else the first. */
+	target = NULL;
+	for (state = program->windows; state != NULL; state = state->next) {
+		if (state->window.closed)
+			continue;
+		if (target == NULL || state->focused)
+			target = state;
+		if (state->focused)
+			break;
+	}
+	if (target == NULL)
+		return;
+
+	/* Its card hears it at its next look. */
+	if (program->downloads.started)
+		target->card.started = 1;
+	if (program->downloads.finished)
+		target->card.finished = 1;
+	program->downloads.started = 0;
+	program->downloads.finished = 0;
+}
+
+/*
+ * Looks at a window's card of the downloads: kept away by the page's full
+ * screen, giving way to the question's card and the notice, and its request
+ * for the folder done.  Returns in how many milliseconds to look again (-1:
+ * no need).
+ */
+static int
+shell_downloads_card_look(
+	struct shell_state *state)
+{
+	enum shell_downloads_block block;
+	int timeout;
+
+	/* What keeps it away. */
+	block = SHELL_DOWNLOADS_FREE;
+	if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE)
+		block = SHELL_DOWNLOADS_FULLSCREEN;
+	if (state->prompt.shown || state->notice.rule.showing)
+		block = SHELL_DOWNLOADS_COVERED;
+
+	/* The card. */
+	timeout = shell_downloads_card_round(&state->card, &state->program->downloads, shell_card_text(state), &state->render, block,
+	    state->width, state->height, state->top, state->window.scale, shell_clock());
+
+	/* The folder, which it was asked for. */
+	if (state->card.files_wanted) {
+		state->card.files_wanted = 0;
+		shell_downloads_open_folder(state);
+	}
+
+	/* Succeeded: when to look again. */
+	return timeout;
+}
+
+/* Gives the text the window's cards are written with (NULL: none could be opened). */
+static struct kl_text *
+shell_card_text(
+	struct shell_state *state)
+{
+	/* The question's. */
+	if (!state->prompt.text_open)
+		return NULL;
+
+	/* Succeeded: the text. */
+	return &state->prompt.text;
+}
+
+/* Shows the folder of the downloads in Files. */
+static void
+shell_downloads_open_folder(
+	struct shell_state *state)
+{
+	int error;
+
+	/* The folder shown, or why not. */
+	error = shell_downloads_show(&state->program->downloads, state->program->app, state->window.kui);
+	printf("ZBROWSER DOWNLOADS show error=%d\n", error);
+	fflush(stdout);
+}
+
+/*
+ * Asks in a window whether to end with downloads still going.  Returns 1
+ * when the question shows (the program goes on until it is answered), 0
+ * when there is nothing to ask or it cannot be asked.
+ */
+static int
+shell_quit_ask(
+	struct shell_program *program,
+	struct shell_state *state)
+{
+	int error;
+
+	/* The downloads as they are now. */
+	(void)shell_downloads_round(&program->downloads);
+	if (program->downloads.going == 0U)
+		return 0;
+
+	/* The question, in the window it is asked from. */
+	error = shell_prompt_quit(&state->prompt, &state->render, &program->quitting, shell_clock());
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: asked. */
+	return 1;
+}
+
+/* Keeps the last window the person closed open, while downloads still go, and asks there whether to quit. */
+static void
+shell_close_ask(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	struct shell_state *asked;
+	int shown;
+
+	/* Only when every window goes, one of them because the person closed it. */
+	asked = NULL;
+	for (state = program->windows; state != NULL; state = state->next) {
+		if (!state->window.closed)
+			return;
+		if (state->window.close_wanted)
+			asked = state;
+	}
+
+	/* A program that is already quitting asks nothing. */
+	if (asked == NULL || program->quitting)
+		return;
+
+	/* The question in that window, which stays for it. */
+	shown = shell_quit_ask(program, asked);
+	if (!shown)
+		return;
+	asked->window.closed = 0;
+	asked->window.close_wanted = 0;
 }
 
 /* Takes a closed window down: the offer of codes moves to another, the drawing thread stops, the window and its view go, and the list forgets it. */
@@ -2689,6 +2978,10 @@ shell_closed_keep(
 {
 	const char *url;
 	char *copy;
+
+	/* A tab whose only load was downloaded leaves nothing to open again. */
+	if (tab->downloaded)
+		return;
 
 	/* A tab that shows no location yet leaves nothing to open again, nor does a lack of memory. */
 	url = shell_tab_location(tab);
@@ -3533,6 +3826,14 @@ shell_input(
 		}
 	}
 
+	/* The card of the downloads takes the pointer on it, and Esc when the person opened it. */
+	taken = shell_downloads_card_input(&state->card, &state->program->downloads, shell_card_text(state), &state->render, event, shell_clock());
+	if (taken) {
+		/* The input goes no further, with what it holds. */
+		free(event->data);
+		return;
+	}
+
 	/* While a file chooser is open over the window, its presses, wheel, keys and texts are not the page's or the row's. */
 	choosing = shell_files_open(&state->files);
 	if (choosing &&
@@ -3910,6 +4211,7 @@ shell_shortcut(
 	uint32_t others;
 	int error;
 	int step;
+	int asked;
 
 	/* Esc leaves the page's full screen, and neither its press, its repeats nor its release reach the page. */
 	if (event->key == SHELL_KEY_ESCAPE) {
@@ -3976,10 +4278,15 @@ shell_shortcut(
 		return 1;
 	}
 
-	/* The key that closes all the windows, when pressed. */
+	/* The key that closes all the windows, when pressed; downloads still going are asked about first. */
 	if (event->key == SHELL_KEY_Q) {
-		if (event->pressed)
-			state->program->quitting = 1;
+		if (event->pressed && !event->repeat) {
+			asked = shell_quit_ask(state->program, state);
+			if (!asked)
+				state->program->quitting = 1;
+		}
+
+		/* Succeeded: the key is the shell's. */
 		return 1;
 	}
 
@@ -4297,6 +4604,9 @@ shell_titlebar_input(
 	case SHELL_CONTROL_RELOAD:
 		shell_reload(state);
 		break;
+	case SHELL_CONTROL_DOWNLOADS:
+		state->card.toggled = 1;
+		break;
 	case SHELL_CONTROL_CODE:
 		/* The sign-in code offered, typed into the page; the titlebar shows the state again. */
 		shell_mail_fill(&state->program->mail, state->tab->view, &state->titlebar);
@@ -4324,6 +4634,7 @@ shell_menu_input(
 	uint32_t item)
 {
 	int fullscreen;
+	int asked;
 
 	/* The line that tells which item was chosen. */
 	printf("ZBROWSER MENU chosen=%u\n", (unsigned)item);
@@ -4341,7 +4652,12 @@ shell_menu_input(
 		shell_tab_close(state, state->tab);
 		break;
 	case SHELL_MENU_QUIT:
-		state->program->quitting = 1;
+		asked = shell_quit_ask(state->program, state);
+		if (!asked)
+			state->program->quitting = 1;
+		break;
+	case SHELL_MENU_DOWNLOADS:
+		state->card.toggled = 1;
 		break;
 	case SHELL_MENU_COPY:
 	case SHELL_MENU_CONTEXT_COPY:
@@ -5097,6 +5413,7 @@ shell_resize_live(
 static int
 shell_instance(
 	struct kl_app *app,
+	struct shell_downloads *downloads,
 	struct browser_instance **instance)
 {
 	struct browser_instance_options options;
@@ -5129,14 +5446,25 @@ shell_instance(
 			fprintf(stderr, "browser: cannot protect the storage: %s: cookies and localStorage are not kept\n", strerror(error));
 	}
 
+	/* The folder downloads are saved in; without a home nothing is saved. */
+	error = shell_downloads_folder(downloads->folder, sizeof(downloads->folder));
+	if (error != 0)
+		fprintf(stderr, "browser: no downloads folder: %s: files are not saved\n", wb_os_error_text(error));
+
 	/* The instance, which owns the backend from now on. */
 	memset(&options, 0, sizeof(options));
 	options.version = BROWSER_API_VERSION;
 	options.storage = calls;
 	options.storage_context = context;
+	if (downloads->folder[0] != '\0') {
+		options.download_folder = downloads->folder;
+		options.download_wake = shell_downloads_wake;
+		options.download_wake_context = downloads;
+	}
 	error = browser_instance_create(&options, instance);
 	if (error != 0)
 		return error;
+	downloads->instance = *instance;
 
 	/* Succeeded: the views may be made with it. */
 	return 0;
@@ -5175,6 +5503,7 @@ shell_release(
 	shell_tabs_release(&state->row);
 	shell_prompt_close(&state->prompt);
 	shell_notice_close(&state->notice);
+	shell_downloads_card_close(&state->card);
 
 	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
 	shell_render_video_release(&state->render);
@@ -5344,6 +5673,10 @@ shell_load(
 	} else {
 		shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 	}
+
+	/* A first load that became a download leaves no page for its tab. */
+	if (state == BROWSER_LOAD_DOWNLOADED && !tab->started)
+		shell_download_leave(shell, tab);
 
 	/* The front tab's title is the window's. */
 	if (shell->ready && front)
@@ -5760,6 +6093,10 @@ shell_touch_round(
 		if (input->type == SHELL_TOUCH_DOWN)
 			state->touched = 1;
 		taken = shell_prompt_touch(&state->prompt, state->tab->view, &state->render, input, shell_clock());
+		if (taken)
+			continue;
+		taken = shell_downloads_card_touch(&state->card, &state->program->downloads, shell_card_text(state), &state->render, input,
+		    shell_clock());
 		if (taken)
 			continue;
 

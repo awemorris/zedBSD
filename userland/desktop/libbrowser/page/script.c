@@ -356,6 +356,7 @@ static int script_needs_layout(struct page *page, int frames_too, int allow_cont
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
+static int script_saves_files(void *context);
 static int script_window_opener(void *context);
 static int script_pdf_viewer(void *context);
 static int script_program_fullscreen(void *context);
@@ -2195,6 +2196,8 @@ page_start_scripts(
 	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
+	host.download = page_download;
+	host.saves_files = script_saves_files;
 	host.window_opener = script_window_opener;
 	host.pdf_viewer = script_pdf_viewer;
 	host.program_fullscreen = script_program_fullscreen;
@@ -9490,6 +9493,18 @@ script_window_opener(
 
 	page = context;
 	return page->window_opener;
+}
+
+/* Whether the page saves files (bind_host.saves_files). */
+static int
+script_saves_files(
+	void *context)
+{
+	int saves;
+
+	/* A page of an instance with a download folder does. */
+	saves = page_downloads(context);
+	return saves;
 }
 
 /* Whether a PDF is shown in the viewer here (navigator.pdfViewerEnabled). */

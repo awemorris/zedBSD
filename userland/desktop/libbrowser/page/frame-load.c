@@ -279,6 +279,7 @@ static int frame_load_url_key(const char *text, size_t length, struct wb_buffer 
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, const char *type);
+static int frame_load_save(struct frame_load *load);
 static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_leave(struct frame_load *load, int *gone);
 static int frame_load_object_leave(struct frame_load *load);
@@ -3928,6 +3929,49 @@ frame_load_drop_handover(
 }
 
 /*
+ * Saves the response of an iframe that shows no document of it (a successful one, where files are saved).  Returns 1
+ * when it was saved, or refused by the sandbox of the frame or its parent (the console says so), 0 when it is not the
+ * page's to save.
+ */
+static int
+frame_load_save(
+	struct frame_load *load)
+{
+	struct bind_window *parent;
+	unsigned flags;
+	int status;
+	int saves;
+	int error;
+
+	/* Only an iframe's success with a body, and only where files are saved. */
+	status = load->response.status;
+	if (load->element->tag != DOM_TAG_IFRAME || status < 200 || status > 299 || status == 204 || status == 205)
+		return 0;
+	saves = page_downloads(load->page);
+	if (!saves)
+		return 0;
+
+	/* A frame sandboxed without 'allow-downloads' saves nothing. */
+	parent = load->element->node.document->view;
+	flags = bind_frame_sandbox_flags(load->element);
+	if (parent != NULL)
+		flags |= parent->sandbox;
+	if ((flags & BIND_SANDBOX_DOWNLOADS) != 0U) {
+		if (parent != NULL && !parent->detached)
+			bind_console(parent, BIND_CONSOLE_WARN, "a download was refused: the frame is sandboxed without 'allow-downloads'");
+		return 1;
+	}
+
+	/* The bytes go to the downloads. */
+	error = page_download_response(load->page, NULL, &load->response);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: it is saved. */
+	return 1;
+}
+
+/*
  * Tells the embedding document's console why an iframe shows no new document: its response is of a type (type) that is
  * not shown in a frame, or declares none that can be read (type is NULL).  Only the origin of its URL is told, not its
  * path or query, which may be private.  An object needs no line, as it shows its fallback content.
@@ -4441,6 +4485,7 @@ frame_load_activate(
 	int image_shown;
 	int image_waiting;
 	int opaque;
+	int saved;
 	int error;
 
 	/* A written document's load fetched nothing: only its events are left to fire. */
@@ -4616,7 +4661,9 @@ frame_load_activate(
 		 */
 		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
 		if ((framed || viewed) && attachment) {
-			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
+			saved = frame_load_save(load);
+			if (!saved)
+				bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			load->unshown = 1;
 			return frame_load_object_failed(load);
@@ -4660,7 +4707,9 @@ frame_load_activate(
 					/* A PDF's viewer stays in this agent: its bytes are read in a process of its own, and no script reaches it. */
 					if (!choice.pdf) {
 						if (!choice.shown) {
-							frame_load_unshown(load, choice.type);
+							saved = frame_load_save(load);
+							if (!saved)
+								frame_load_unshown(load, choice.type);
 							frame_load_drop_handover(load);
 							return 0;
 						}
@@ -4804,7 +4853,9 @@ frame_load_activate(
 
 				/* An iframe's console is told the type decided, or that none was declared. */
 				decided = error == EINVAL ? NULL : choice.type;
-				frame_load_unshown(load, decided);
+				saved = frame_load_save(load);
+				if (!saved)
+					frame_load_unshown(load, decided);
 				error = frame_load_object_leave(load);
 				frame_load_drop_handover(load);
 			}
