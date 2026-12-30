@@ -118,6 +118,8 @@ struct world {
 	struct rf_info stored_info;
 	struct timespec stored_modified;
 	int arm_fsync_on_stored;
+	struct rf_change *sync_on_stored;	/* an fsync of it is asked while stored runs */
+	struct fsync_result *sync_result;
 	const char *boot;
 	unsigned senders;
 	int64_t retry_ms;
@@ -237,6 +239,7 @@ static void test_other_after_close(void);
 static void test_other_after_failure(void);
 static void test_single_failures(void);
 static void test_closed_unsure(void);
+static void test_fsync_at_the_end(void);
 
 int
 main(
@@ -283,6 +286,7 @@ main(
 	test_other_after_failure();
 	test_single_failures();
 	test_closed_unsure();
+	test_fsync_at_the_end();
 	test_sweep();
 
 	printf("remote-change-host-test: %d failures\n", test_failures);
@@ -933,6 +937,8 @@ on_stored(
 	const struct timespec *changed)
 {
 	struct world *world;
+	struct rf_change *sync;
+	struct fsync_result *result;
 	int arm;
 
 	(void)node;
@@ -944,7 +950,12 @@ on_stored(
 	world->stored_modified = *modified;
 	arm = world->arm_fsync_on_stored;
 	world->arm_fsync_on_stored = 0;
+	sync = world->sync_on_stored;
+	result = world->sync_result;
+	world->sync_on_stored = NULL;
 	(void)pthread_mutex_unlock(&world->lock);
+	if (sync != NULL)
+		rf_changes_sync(world->changes, sync, result_done, result);
 	if (arm != 0)
 		fault_arm(1, 0, arm == 2, EIO);
 }
@@ -2745,6 +2756,38 @@ test_closed_unsure(void)
 	fault_hits = 0;
 	(void)pthread_mutex_unlock(&fault_lock);
 	printf("CLOSED not known to be written: OPEN saved before the next write\n");
+}
+
+/* An fsync that comes while the end is being told is answered at once, with a reader keeping the change. */
+static void
+test_fsync_at_the_end(void)
+{
+	struct world world;
+	struct content content;
+	struct fsync_result result;
+	struct rf_change *reader;
+	struct rf_info info;
+	int descriptor;
+
+	world_open(&world, 2, 20);
+	server_put(&world, "a.txt", 100000, 1);
+	content_open(&world, "a.txt", &content);
+	content_begin(&world, &content);
+	content_write(&content, 10, 100, 2);
+	CHECK(rf_changes_join(world.changes, NODE, &reader, &info, &descriptor) == 0);
+	result_open(&result);
+	(void)pthread_mutex_lock(&world.lock);
+	world.sync_on_stored = reader;
+	world.sync_result = &result;
+	(void)pthread_mutex_unlock(&world.lock);
+	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+	CHECK(result_wait(&result, 3000) == 0);
+	rf_changes_leave(world.changes, reader, RF_CHANGE_SAME, NULL, NULL);
+	CHECK(wait_ended(&world, 1, LONG_MS));
+	(void)close(descriptor);
+	content_close(&content);
+	world_close(&world);
+	printf("fsync while the end is told: answered at once\n");
 }
 
 /* A release while a refused write is under way: the bytes are still made CLOSED, and tried once more. */

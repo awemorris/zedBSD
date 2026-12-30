@@ -2596,8 +2596,16 @@ change_done(
 	/* The last one to use it ends it; else the record says that the server has it. */
 	(void)pthread_mutex_lock(&changes->lock);
 
+	/* What was released while the end was told is sent in another round. */
+	if (change->epoch != epoch || change->modifiers != 0) {
+		(void)pthread_mutex_unlock(&changes->lock);
+		return 0;
+	}
 	change->sent = 1;
 	change->since_ms = 0;
+
+	/* The fsyncs that came while the end was told have nothing more to wait for. */
+	change_answer_all(change, 0, &sender->answers);
 	freed = change->users == 0 && change->wanted == 0;
 	if (freed != 0)
 		change->ending = 1;
