@@ -773,9 +773,9 @@ layout_rendered_legend(
 	if (!block_is_fieldset(box) || box->children_inline)
 		return NULL;
 
-	/* The first of its children in the flow that is a legend. */
+	/* The first of its children in the flow that is a legend; one styled as a float is an item of a flex or grid fieldset, not its legend. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+		if (child->out_of_flow || child->style->float_side != CSS_FLOAT_NONE)
 			continue;
 		legend = block_is_legend(child);
 		if (legend)

@@ -2856,14 +2856,31 @@ layout_element_restyle_childless(
 	return !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows((struct dom_element *)element) > 0);
 }
 
-/* Makes an HTML button or fieldset of an inline-level display an inline block (HTML's button and fieldset layouts), in place. */
+/*
+ * Makes an HTML button or fieldset of an inline-level display an inline block
+ * (HTML's button and fieldset layouts), and an inline legend of a fieldset a
+ * block, in place.
+ */
 void
 layout_button_style(
 	const struct dom_element *element,
 	struct css_style *style)
 {
+	const struct dom_element *parent;
+
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_FIELDSET) && style->display == CSS_DISPLAY_INLINE)
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
+
+	/* A legend matters only in a fieldset. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_LEGEND)
+		return;
+	if (style->display != CSS_DISPLAY_INLINE && style->display != CSS_DISPLAY_INLINE_BLOCK)
+		return;
+	if (element->node.parent == NULL || element->node.parent->type != DOM_ELEMENT)
+		return;
+	parent = (const struct dom_element *)element->node.parent;
+	if (parent->ns == DOM_NS_HTML && parent->tag == DOM_TAG_FIELDSET)
+		style->display = CSS_DISPLAY_BLOCK;
 }
 
 /*
