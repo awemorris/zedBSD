@@ -50,7 +50,7 @@ compile() {
 # The window's source is part of the test's own file.  It and the menus take
 # all of keiland.h, which has long long.
 compile "$strict -Wno-long-long" tests/calculator-window-host-test.c $calc/menu.c
-compile "$strict" $calc/view.c $calc/view-keys.c \
+compile "$strict" $calc/view.c $calc/view-keys.c $calc/history-view.c \
 	$calc/view-text.c $calc/view-lines.c \
 	$calc/number.c $calc/number-root.c $calc/function.c $calc/angle.c $calc/hyperbolic.c \
 	$calc/expression.c $calc/evaluate.c $calc/format.c $calc/paste.c $calc/engine.c \

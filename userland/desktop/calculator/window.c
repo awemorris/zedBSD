@@ -36,7 +36,7 @@
 #define WINDOW_PRESS_US		600000U
 
 /* The cards' glass panels. */
-#define WINDOW_PANELS		2U
+#define WINDOW_PANELS		3U
 
 /* The most bytes a paste is read as; a text that fills the room is not read. */
 #define WINDOW_PASTE_ROOM	4097U

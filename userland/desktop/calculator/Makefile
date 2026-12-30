@@ -17,10 +17,12 @@ CALCULATOR_SOURCES := \
 	userland/desktop/calculator/view-lines.c \
 	userland/desktop/calculator/view-text.c \
 	userland/desktop/calculator/view-keys.c \
+	userland/desktop/calculator/history-view.c \
 	userland/desktop/calculator/input.c \
 	userland/desktop/calculator/keypad.c \
 	userland/desktop/calculator/layout.c \
 	userland/desktop/calculator/engine.c \
+	userland/desktop/calculator/history.c \
 	userland/desktop/calculator/paste.c \
 	userland/desktop/calculator/format.c \
 	userland/desktop/calculator/evaluate.c \

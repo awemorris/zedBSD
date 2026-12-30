@@ -8,8 +8,10 @@
 /*
  * The window as drawn: on the upper card the expression, broken into lines
  * (view-lines.c), with the caret, and under it the answer; the lower card
- * holds the keys (view-keys.c).  A press on the expression puts the caret at
- * the nearest edge between two items.
+ * holds the keys (view-keys.c).  The history's card (history-view.c) stands
+ * beside them or in the keys' place, and the question before it is cleared
+ * over everything.  A press on the expression puts the caret at the nearest
+ * edge between two items.
  */
 
 #include "view.h"
@@ -85,6 +87,7 @@ static void view_draw_right(const struct kl_style *style, const struct calc_view
 static const char *view_failure_words(enum calc_status status);
 static void view_draw_unit(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine);
 static void view_draw_message(struct calc_view *view, const struct kl_style *style, uint64_t now_us);
+static void view_draw_history(struct calc_view *view, struct kl_ui *ui, const struct kl_style *style, uint64_t now_us);
 
 /*
  * Starts a view in the English signs, with nothing shown yet.
@@ -101,11 +104,17 @@ calc_view_init(
 	view->gap = view_looks[0].gap;
 	view->shown_caret = -1;
 	view->shown_count = -1;
+	view->answer = -1;
 
-	/* The expression scrolls up and down. */
+	/* The expression scrolls up and down, and so does the history. */
 	error = kl_scroll_init(&view->scroll, KL_SCROLL_Y);
 	if (error != 0)
 		return error;
+	error = calc_history_view_init(&view->history_view);
+	if (error != 0) {
+		kl_scroll_release(&view->scroll);
+		return error;
+	}
 
 	/* Succeeded: the view is ready. */
 	return 0;
@@ -118,7 +127,8 @@ void
 calc_view_release(
 	struct calc_view *view)
 {
-	/* The scroll holds a finger's scroller. */
+	/* Each scroll holds a finger's scroller. */
+	calc_history_view_release(&view->history_view);
 	kl_scroll_release(&view->scroll);
 }
 
@@ -139,11 +149,17 @@ calc_view_layout(
 	if (style->glass != 0)
 		look = 1;
 	view->gap = view_looks[look].gap;
+	view->area.x = 0;
+	view->area.y = 0;
+	view->area.width = width;
+	view->area.height = height;
 	calc_layout_make(&view->layout, width, height, view->gap, &view->wish);
 }
 
 /*
- * Draws one frame of the window, and takes a press on the expression.
+ * Draws one frame of the window, and takes a press on the expression.  What
+ * was chosen in the history and on the question is left in view->choice and
+ * view->answer.
  */
 void
 calc_view_draw(
@@ -155,16 +171,21 @@ calc_view_draw(
 {
 	struct calc_view_frame frame;
 	int moving;
+	int over;
 
-	/* A new frame: nothing changed or moving yet. */
+	/* A new frame: nothing changed, moving or chosen yet. */
 	view->changed = 0;
 	view->moving = 0;
+	view->choice = CALC_HISTORY_NOTHING;
+	view->answer = -1;
+	over = view->wish.history_over;
 	kl_ui_begin(ui, now_us);
 
-	/* The ground and the two cards. */
+	/* The ground and the cards; over the keys, the history's card is the lower one. */
 	view_ground(style);
 	kl_panel(style, &view->layout.display, 0);
-	kl_panel(style, &view->layout.keypad, 0);
+	if (over == 0)
+		kl_panel(style, &view->layout.keypad, 0);
 
 	/* The expression's lines, where they are scrolled to, and a press on them. */
 	view_place(view, engine, &frame);
@@ -179,6 +200,11 @@ calc_view_draw(
 	view_draw_unit(view, style, engine);
 	view_draw_message(view, style, now_us);
 	calc_view_draw_keys(view, style);
+
+	/* The history, and over everything the question before clearing it. */
+	view_draw_history(view, ui, style, now_us);
+	if (view->confirming != 0)
+		view->answer = calc_history_view_confirm(ui, style, &view->area);
 
 	moving = kl_ui_end(ui, now_us);
 	if (moving != 0)
@@ -224,7 +250,7 @@ calc_view_wait(
 }
 
 /*
- * Lists the glass under the two cards, in units.
+ * Lists the glass under the cards, in units.
  */
 size_t
 calc_view_panels(
@@ -232,14 +258,19 @@ calc_view_panels(
 	struct kl_glass_panel *panels,
 	size_t capacity)
 {
-	const struct kl_rect *cards[2];
+	const struct kl_rect *cards[3];
+	size_t number;
 	size_t count;
 
+	/* A history over the keys stands on the lower card's glass. */
 	cards[0] = &view->layout.display;
 	cards[1] = &view->layout.keypad;
+	number = 2U;
+	if (view->layout.history.width > 0 && view->wish.history_over == 0)
+		cards[number++] = &view->layout.history;
 
 	/* Each card while there is room. */
-	for (count = 0U; count < 2U && count < capacity; count++) {
+	for (count = 0U; count < number && count < capacity; count++) {
 		panels[count].x = cards[count]->x;
 		panels[count].y = cards[count]->y;
 		panels[count].width = cards[count]->width;
@@ -662,4 +693,21 @@ view_draw_message(
 	/* A chip at the foot of the upper card. */
 	card = &view->layout.display;
 	kl_chip(style, card->x + card->width / 2, card->y + card->height - VIEW_MESSAGE_RISE, kl_tr(view->message));
+}
+
+/* Draws the history's card where the layout has one. */
+static void
+view_draw_history(
+	struct calc_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	uint64_t now_us)
+{
+	if (view->history == NULL || view->layout.history.width <= 0)
+		return;
+	kl_panel(style, &view->layout.history, 0);
+	view->choice = calc_history_view_draw(&view->history_view, ui, style, &view->layout.history, view->history,
+	    view->locale, view->wish.history_over, view->now, now_us);
+	if (view->history_view.moving != 0)
+		view->moving = 1;
 }

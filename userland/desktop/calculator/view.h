@@ -7,7 +7,7 @@
 
 /*
  * The calculator's window as drawn: the card of the expression and its answer,
- * and the card of the keys.
+ * the card of the keys, and the card of the history when wished for.
  */
 
 #ifndef CALCULATOR_VIEW_H
@@ -15,6 +15,7 @@
 
 #include "engine.h"
 #include "format.h"
+#include "history-view.h"
 #include "keypad.h"
 #include "layout.h"
 
@@ -54,6 +55,13 @@ struct calc_view {
 	uint64_t message_until_us;
 	int moving;			/* Something still moves: draw again. */
 	int changed;			/* Drawing it changed the calculator: draw again. */
+	struct kl_rect area;		/* The whole window. */
+	struct calc_history_view history_view;
+	const struct calc_history *history;	/* Shown where the layout has a place for it, or NULL. */
+	int64_t now;			/* Seconds since 1970, for the history's days. */
+	int confirming;			/* Ask whether to clear the history. */
+	enum calc_history_choice choice;	/* What the last frame's history chose. */
+	int answer;			/* The button of the question chosen in the last frame, or -1. */
 };
 
 /* Starts a view.  Returns 0 or an errno value. */
