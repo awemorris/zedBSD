@@ -16,6 +16,10 @@
  * its delay is then at least one quantum.  While anything in the ring is loud
  * enough to be heard the node lingers, so that echoes are heard to their end
  * after their source and their owners are gone.
+ *
+ * The output takes the channels of what it reads: while every frame a quantum
+ * reads lies before the sound that came in (at its start, or after a longer
+ * delayTime), the output is one channel of silence.
  */
 
 #include "webaudio/effect.h"
@@ -50,6 +54,7 @@ struct delay_node {
 	float *ring;
 	int64_t written;		/* the frame after the last one written */
 	uint32_t quiet;			/* frames since the input was last audible, up to length */
+	int64_t heard;			/* the first frame of the sound the ring still holds */
 };
 
 static int delay_open(struct webaudio_node *node);
@@ -60,6 +65,7 @@ static int delay_reshape(struct delay_node *delay, uint32_t channels);
 static void delay_write(struct delay_node *delay, const struct webaudio_bus *input, int64_t start);
 static void delay_clear(struct delay_node *delay, int64_t from, int64_t to);
 static uint32_t delay_index(const struct delay_node *delay, int64_t frame);
+static int delay_unheard(const struct delay_node *delay, const struct webaudio_quantum *quantum, int constant);
 static void delay_read(const struct delay_node *delay, struct webaudio_bus *output, const struct webaudio_quantum *quantum, int constant);
 static void delay_frames(const struct delay_node *delay, float seconds, double rate, uint32_t *whole, double *fraction);
 static void delay_read_frame(const struct delay_node *delay, struct webaudio_bus *output, uint32_t frame, int64_t position, double fraction);
@@ -128,6 +134,8 @@ delay_process(
 	uint32_t channels;
 	int64_t start;
 	int constant;
+	int unheard;
+	int audible;
 	int error;
 
 	/* The delay of each frame, computed whatever comes in. */
@@ -140,6 +148,16 @@ delay_process(
 	channels = input->channels;
 	if (input->silent && node->lingering)
 		channels = delay->channels;
+
+	/* The input of a delay on a cycle belongs to the quantum before this one. */
+	start = (int64_t)quantum->frame;
+	if (node->late)
+		start -= (int64_t)WEBAUDIO_QUANTUM;
+
+	/* A sound into a delay that holds none begins here. */
+	audible = webaudio_bus_audible(input);
+	if (audible && !node->lingering)
+		delay->heard = start;
 
 	/* Keeps the node while there is sound to give, and ends it after. */
 	delay_hear(delay, input);
@@ -156,11 +174,14 @@ delay_process(
 		return;
 	}
 
-	/* The input of a delay on a cycle belongs to the quantum before this one. */
-	start = (int64_t)quantum->frame;
-	if (node->late)
-		start -= (int64_t)WEBAUDIO_QUANTUM;
 	delay_write(delay, input, start);
+
+	/* A quantum that reads only frames before the sound has not heard it yet. */
+	unheard = delay_unheard(delay, quantum, constant);
+	if (unheard) {
+		delay_mute(node);
+		return;
+	}
 
 	/* Gives what came in delayTime before each frame. */
 	delay_read(delay, output, quantum, constant);
@@ -334,6 +355,44 @@ delay_index(
 
 	/* Reports the place. */
 	return (uint32_t)index;
+}
+
+/* Tells whether every frame the quantum reads lies before the sound in the ring. */
+static int
+delay_unheard(
+	const struct delay_node *delay,
+	const struct webaudio_quantum *quantum,
+	int constant)
+{
+	const struct webaudio_param *time;
+	uint32_t frame;
+	uint32_t whole;
+	double fraction;
+	int64_t position;
+
+	time = &delay->node.params[0];
+
+	/* One delay for the whole quantum reads latest at its last frame. */
+	if (constant) {
+		delay_frames(delay, time->values[0], quantum->rate, &whole, &fraction);
+		position = (int64_t)quantum->frame + (int64_t)WEBAUDIO_QUANTUM - 1 - (int64_t)whole;
+		if (position >= delay->heard)
+			return 0;
+
+		/* The whole quantum reads before it. */
+		return 1;
+	}
+
+	/* Otherwise each frame reads at its own delay. */
+	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+		delay_frames(delay, time->values[frame], quantum->rate, &whole, &fraction);
+		position = (int64_t)quantum->frame + (int64_t)frame - (int64_t)whole;
+		if (position >= delay->heard)
+			return 0;
+	}
+
+	/* Every one reads before it. */
+	return 1;
 }
 
 /* Reads the quantum's output, each frame from delayTime before it. */

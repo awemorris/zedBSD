@@ -197,6 +197,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/channel.c \
 	$(LIBBROWSER_DIR)/webaudio/compressor.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
+	$(LIBBROWSER_DIR)/webaudio/convolve.c \
 	$(LIBBROWSER_DIR)/webaudio/decode.c \
 	$(LIBBROWSER_DIR)/webaudio/delay.c \
 	$(LIBBROWSER_DIR)/webaudio/fourier.c \
