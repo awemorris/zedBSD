@@ -690,12 +690,22 @@ main_window_event(
 		iv_app_event(&main_app, &input);
 		break;
 	case KL_WINDOW_AXIS:
+		/* A touch pad's fingers move an image larger than the window, with libkeiland's scroller. */
+		if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
+			iv_touch_pad(&main_touch, &main_app, event);
+			break;
+		}
+
 		/* Only the vertical wheel zooms or moves the image. */
 		if (event->dy == 0.0)
 			break;
 		main_event(IV_EVENT_AXIS, event, &input);
 		input.scroll = (int)event->dy;
 		iv_app_event(&main_app, &input);
+		break;
+	case KL_WINDOW_AXIS_STOP:
+		/* The touch pad's fingers lift: the view flies on. */
+		iv_touch_pad_stop(&main_touch, event);
 		break;
 	case KL_WINDOW_KEY:
 		/* The key, whether it went down, and whether it is a held key's repeat. */
