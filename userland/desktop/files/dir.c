@@ -46,6 +46,7 @@ static int dir_compare(const void *first, const void *second);
 static int dir_compare_names(const char *first, const char *second);
 static char *dir_join(const char *folder, const char *name);
 static int dir_is_dot(const char *name);
+static int dir_entry_status(struct fm_entry *entry);
 static int dir_read_into(struct fm_listing *listing, const char *path, int hidden);
 static void dir_trash_details(struct fm_listing *listing, size_t first, const char *trash);
 
@@ -177,11 +178,7 @@ fm_dir_add(
 {
 	struct fm_entry *grown;
 	struct fm_entry *entry;
-	struct stat status;
-	struct stat target;
 	size_t capacity;
-	int error;
-	int link;
 
 	/* Room for one more entry. */
 	if (listing->count == listing->capacity) {
@@ -208,40 +205,58 @@ fm_dir_add(
 		return NULL;
 	}
 
-	/* What the item itself is (a link is not followed). */
-	error = lstat(entry->path, &status);
-	if (error == 0) {
-		entry->size = (uint64_t)status.st_size;
-		entry->blocks = (uint64_t)status.st_blocks;
-		entry->mode = status.st_mode;
-		entry->uid = status.st_uid;
-		entry->gid = status.st_gid;
-		entry->modified = status.st_mtime;
-		entry->changed = status.st_ctime;
-		entry->accessed = status.st_atime;
-		entry->folder = S_ISDIR(status.st_mode);
-	}
-
-	/* A link shows as what it leads to, marked as a link. */
-	link = 0;
-	if (error == 0)
-		link = S_ISLNK(status.st_mode);
-	if (link != 0) {
-		entry->link = 1;
-		error = stat(entry->path, &target);
-		if (error == 0) {
-			entry->folder = S_ISDIR(target.st_mode);
-			entry->size = (uint64_t)target.st_size;
-			entry->mode = target.st_mode;
-		}
-	}
-
-	/* The item's type from its name and mode. */
-	entry->mime = fm_mime_guess(name, entry->mode);
+	/* What the item is; one whose status cannot be read stays a file of no size. */
+	(void)dir_entry_status(entry);
 
 	/* Succeeded: the entry is part of the listing. */
 	listing->count++;
 	return entry;
+}
+
+/*
+ * Reads again what lstat says of some of a listing's items, from an index
+ * on, and returns how many differ from before.
+ *
+ * Writing into a file does not move its folder's modification time, so this
+ * is what tells that a file grew.  The items keep their places in the
+ * listing: a row does not move under the pointer because a file grew.
+ */
+size_t
+fm_dir_refresh(
+	struct fm_listing *listing,
+	size_t first,
+	size_t count)
+{
+	struct fm_entry *entry;
+	struct stat status;
+	size_t changed;
+	size_t index;
+	int error;
+
+	/* Each item asked for, up to the listing's end. */
+	changed = 0;
+	for (index = first; index < listing->count && index - first < count; index++) {
+		/* An item that went is left for the reading of the folder, whose time has moved. */
+		entry = &listing->entries[index];
+		error = lstat(entry->path, &status);
+		if (error != 0)
+			continue;
+
+		/* The same item, not written since (two writes in one second differ by their size alone). */
+		if (entry->changed == status.st_ctime &&
+		    entry->blocks == (uint64_t)status.st_blocks &&
+		    (entry->link != 0 || entry->size == (uint64_t)status.st_size))
+			continue;
+
+		/* What it is now; a folder's items are counted again when it is drawn. */
+		entry->child_count = -1;
+		error = dir_entry_status(entry);
+		if (error == 0)
+			changed++;
+	}
+
+	/* Reports how many are to be drawn again. */
+	return changed;
 }
 
 /*
@@ -573,6 +588,60 @@ dir_is_dot(
 		return 1;
 
 	/* Any other name. */
+	return 0;
+}
+
+/*
+ * Fills an entry with what lstat (and stat for a link) says of its path.
+ * Returns 0, or the errno value of an item whose status cannot be read (the
+ * entry then keeps what it had).
+ */
+static int
+dir_entry_status(
+	struct fm_entry *entry)
+{
+	struct stat status;
+	struct stat target;
+	int error;
+	int link;
+
+	/* The type its name alone tells, for an item that cannot be read. */
+	if (entry->mime == NULL)
+		entry->mime = fm_mime_guess(entry->name, entry->mode);
+
+	/* What the item itself is (a link is not followed). */
+	error = lstat(entry->path, &status);
+	if (error != 0)
+		return errno;
+
+	/* The item's own figures. */
+	entry->size = (uint64_t)status.st_size;
+	entry->blocks = (uint64_t)status.st_blocks;
+	entry->mode = status.st_mode;
+	entry->uid = status.st_uid;
+	entry->gid = status.st_gid;
+	entry->modified = status.st_mtime;
+	entry->changed = status.st_ctime;
+	entry->accessed = status.st_atime;
+	entry->folder = S_ISDIR(status.st_mode);
+
+	/* A link shows as what it leads to, marked as a link. */
+	link = S_ISLNK(status.st_mode);
+	entry->link = 0;
+	if (link != 0) {
+		entry->link = 1;
+		error = stat(entry->path, &target);
+		if (error == 0) {
+			entry->folder = S_ISDIR(target.st_mode);
+			entry->size = (uint64_t)target.st_size;
+			entry->mode = target.st_mode;
+		}
+	}
+
+	/* The item's type from its name and mode. */
+	entry->mime = fm_mime_guess(entry->name, entry->mode);
+
+	/* Succeeded: the entry says what the item is now. */
 	return 0;
 }
 
