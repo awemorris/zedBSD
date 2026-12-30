@@ -102,6 +102,7 @@ static void grid_abspos_areas(struct layout_box *box, const struct grid_state *g
     layout_unit column_gap, layout_unit row_gap, layout_unit shift, layout_unit row_shift);
 static int grid_place(struct grid_state *grid, int auto_flow);
 static int grid_place_row(struct grid_state *grid, int dense);
+static void grid_subgrid_keep(const struct layout_box *sub, struct grid_state *grid);
 static int grid_free_column(struct grid_state *grid, struct grid_item *item);
 static int grid_fits(const struct grid_state *grid, int row, int column, int row_span, int column_span);
 static int grid_take(struct grid_state *grid, struct grid_item *item);
@@ -803,6 +804,8 @@ grid_layout(
 	error = grid_collect(box, &grid);
 	if (error == 0)
 		error = grid_place(&grid, box->style->grid_auto_flow);
+	if (error == 0)
+		grid_subgrid_keep(box, &grid);
 	if (error == 0)
 		error = grid_collapse_tracks(box, &grid);
 	if (error != 0) {
@@ -3150,6 +3153,40 @@ grid_free_column(
 	}
 }
 
+/*
+ * Puts the items placed past the tracks a subgrid takes from its parent on the
+ * last of them: it has no implicit ones.
+ * https://drafts.csswg.org/css-grid-2/#subgrid-implicit
+ */
+static void
+grid_subgrid_keep(
+	const struct layout_box *sub,
+	struct grid_state *grid)
+{
+	struct grid_item *item;
+	size_t index;
+	int columns;
+	int rows;
+
+	columns = sub->subgrid_column_span;
+	rows = sub->subgrid_row_span;
+	for (index = 0; index < grid->item_count; index++) {
+		item = &grid->items[index];
+		if (columns > 0 && item->column >= columns)
+			item->column = columns - 1;
+		if (columns > 0 && item->column_span > columns - item->column)
+			item->column_span = columns - item->column;
+		if (rows > 0 && item->row >= rows)
+			item->row = rows - 1;
+		if (rows > 0 && item->row_span > rows - item->row)
+			item->row_span = rows - item->row;
+	}
+	if (columns > 0 && grid->column_count > columns)
+		grid->column_count = columns;
+	if (rows > 0 && grid->row_count > rows)
+		grid->row_count = rows;
+}
+
 /* Tells whether an area's cells are all free (rows past the grid's are free). */
 static int
 grid_fits(
@@ -3879,6 +3916,8 @@ grid_subgrid_prepare(
 	error = grid_collect(sub, &grid);
 	if (error == 0)
 		error = grid_place(&grid, own->grid_auto_flow);
+	if (error == 0)
+		grid_subgrid_keep(sub, &grid);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
