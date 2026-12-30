@@ -138,6 +138,7 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/settings-store.c \
 	userland/desktop/wayland/shot-none.c \
 	userland/desktop/wayland/screenshot.c \
+	userland/desktop/wayland/record-nv12.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/sysmon.c \
