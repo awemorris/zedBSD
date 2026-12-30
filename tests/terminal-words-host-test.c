@@ -80,6 +80,23 @@ kl_window_set_action_state(
 	return 0;
 }
 
+/* The context menu, which the test does not open. */
+int
+kl_window_popup_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count,
+	int x,
+	int y)
+{
+	(void)window;
+	(void)entries;
+	(void)count;
+	(void)x;
+	(void)y;
+	return 0;
+}
+
 /* Reports how many %s places a text has. */
 static int
 places(

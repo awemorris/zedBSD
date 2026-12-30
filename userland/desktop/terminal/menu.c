@@ -367,9 +367,9 @@ terminal_menu_chosen(
 
 /*
  * Opens the context menu at a place of the window (surface pixels), for its
- * last press.  Its items are the menus' own, so their states and shortcuts
- * are the same.  A compositor without the System Menu opens none, and the
- * log says so.
+ * last press.  Its items are the menus' own as shown, so their words, states
+ * and shortcuts are the same.  A compositor without the System Menu opens
+ * none, and the log says so.
  */
 void
 terminal_menu_context(
@@ -383,13 +383,13 @@ terminal_menu_context(
 	size_t item;
 	int error;
 
-	/* The menus' items, in this menu's order and at its top level. */
+	/* The menus' items, in the user's language, in this menu's order and at its top level. */
 	count = 0U;
 	for (index = 0U; index < sizeof(menu_context_ids) / sizeof(menu_context_ids[0]); index++) {
-		for (item = 0U; item < sizeof(menu_items) / sizeof(menu_items[0]); item++) {
-			if (menu_items[item].id != menu_context_ids[index])
+		for (item = 0U; item < menu_shown_count; item++) {
+			if (menu_shown_items[item].id != menu_context_ids[index])
 				continue;
-			entries[count] = menu_items[item];
+			entries[count] = menu_shown_items[item];
 			entries[count].parent = KL_MENU_ROOT;
 			count++;
 		}

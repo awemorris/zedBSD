@@ -479,10 +479,16 @@ window_event(
 			break;
 		}
 
-		/* The right button's press opens the context menu there. */
+		/*
+		 * The right button's press opens the context menu there.  The
+		 * menu takes the buttons from then on, so a left button still
+		 * held is let go first.
+		 */
 		if (event->code == WINDOW_BUTTON_RIGHT) {
-			if (event->pressed)
+			if (event->pressed) {
+				window_pointer_event(window, TERMINAL_POINTER_LET_GO, event);
 				terminal_menu_context(window, window->pointer_x, window->pointer_y);
+			}
 			break;
 		}
 
