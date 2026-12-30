@@ -1,0 +1,118 @@
+# Remote Files
+
+Status: design
+
+This document describes how Remote Files shows a place on a server (SFTP, SMB
+and later others) as a folder of the home, and where each part of that work
+belongs.
+
+## Purpose
+
+A user registers a server and a place on it; the place appears as
+`~/Remote/<name>` and every program uses it as it uses any folder.  One
+registration is one server, one place, one mount and one process.  Writes are
+kept on the local disk until the server has them; nothing a program wrote is
+lost because a connection ended.
+
+## Processes
+
+| Process | What it does |
+| --- | --- |
+| `remotefiles` | the window, and the command for adding, listing and connecting |
+| `remotefilesd` | one per user: the registrations, the state, the questions for the user, and the watch over the children; it touches neither the network nor a mount |
+| `remotefilesd --serve <id>` | one per registration: one userfs mount and one connection |
+
+A server that stops answering, or a parser that fails, affects only its own
+process and mount.
+
+## The backend port
+
+A protocol is one `struct rf_backend` (`userland/desktop/remotefiles/backend.h`):
+a table of functions that wait, which the framework calls from several threads
+at once.  Adding a protocol is writing one table and listing it.  A backend
+only turns a request into its server's words.  The framework does the mount,
+the caches, the read-ahead, the record of unsent writes, the sending, the
+conflicts and the reconnection.
+
+The rules of the port:
+
+- A path is relative to the top, without a leading or a trailing `/`, `""` for
+  the top.
+- Each call carries a deadline and a flag that gives the call up
+  (`struct rf_call`).  `rf_call_ended` says whether it must end; a backend
+  returns within 500 ms after.  A read or a write moves the deadline on as
+  bytes arrive.
+- A change that was sent without an answer is marked `unsure`, so that the
+  framework looks at the server before doing it again.
+- A backend never reconnects.  Once the connection ends, every call answers
+  `ENOTCONN`; the framework closes the object, opens a new one and reopens the
+  files by their paths.
+- Questions to the user (a password, a new host key) are asked only during
+  `open`, through `struct rf_asker`.
+- `close_file` lets go of the file whatever it answers.
+
+### Errno
+
+| errno | Meaning | What the framework does |
+| --- | --- | --- |
+| `ENOENT`, `ENOTDIR`, `EISDIR`, `EEXIST`, `ENOTEMPTY`, `EINVAL`, `ENAMETOOLONG`, `EFBIG`, `EROFS` | what the word says | passes it on |
+| `ELOOP` | a link leads nowhere useful | `ENOENT`, as the mount has no links |
+| `EACCES` | the server refused | passes it on; a refused upload waits for the user |
+| `ENOSPC`, `EDQUOT` | the server is full | passes it on; uploads stop and wait |
+| `EBUSY` | another user of the server holds it | `EBUSY` for a name; an upload tries again |
+| `EOPNOTSUPP` | it cannot be done | passes it on |
+| `ENOTCONN` | the connection ended | reconnects |
+| `ETIMEDOUT`, `ECANCELED` | what `rf_call_ended` said | `ETIMEDOUT` to the program; three in a row end the connection |
+| `EPERM` (`open`) | the sign-in or the server's key was refused | does not try again |
+| `EAGAIN` (`open`) | nobody is there to answer a question | asks again when somebody is |
+| `EPROTONOSUPPORT` (`open`) | no version or cipher in common | does not try again |
+| anything else | | `EIO` |
+
+`rf_error_shown` (`call.c`) gives the errno a program sees.
+
+### The contract tests
+
+`tests/remote-backend-check.c` checks the promises of the port against any
+backend: lists, what missing and taken names answer, reads at and past the end,
+writes and holes, renames, long and Japanese names, calls from many threads,
+giving a call up, deadlines, a cut connection and a stopped one.  It knows only
+`backend.h`, so every protocol passes the same source.  A fake backend that
+keeps its server in memory (`tests/remote-backend-fake.c`) runs it on the host
+and can cut a connection before or after a change, delay or fail any operation,
+and change files as another client would.
+
+## Names
+
+Names are strings of bytes and are carried as they are, UTF-8 or not; neither
+their Unicode form nor their case is changed.  A part of a path is 1 to 255
+bytes, not `.` or `..`, without `/`; a whole path is at most 4095 bytes
+(`names.c`).  On a server where names differ only in case
+(`RF_CAN_FOLD`), only the spelling a list gave exists; creating another
+spelling says `EEXIST`, and renaming only the case is passed to the backend.
+Case is folded by tables of the program's own for ASCII, Latin-1, Greek and
+Cyrillic, not by the locale.
+
+A server and a place in it can be written as a URL (`target.c`):
+`sftp://[user@]host[:port][/path]` and
+`smb://[[domain;]user@]host[:port][/share[/folder]]`, the host of an IPv6
+address in brackets.  SFTP's path is absolute; with none, the folder is the
+one the sign-in starts in.  A URL with a password is refused, so that one never
+stays in a history or a file.
+
+## The node tree
+
+Each mount keeps the names the kernel was told about as a tree of nodes
+(`node.c`).  A node's number is `(boot seconds << 32) | sequence` and is not
+used again while the mount lasts.  Nodes are found by number and by folder and
+name.
+
+- A renamed folder keeps the numbers of all below it; what had the new name
+  leaves the tree and lives only while something holds it.
+- The kernel says nothing when it forgets a name, so the tree keeps at most
+  200,000 nodes and lets go of the least recently used ones that nothing holds
+  and that have nothing below them in the tree.  A number let go of answers
+  `ESTALE`, and the kernel looks the name up again.  When everything is held,
+  the tree grows past the limit rather than refuse.
+- The tree takes no lock of its own: the framework guards it with the same lock
+  as the caches of lists and attributes.
+- Nothing in it recurses, so a deep tree cannot use up a thread's stack.

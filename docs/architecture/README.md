@@ -107,6 +107,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Cloud storage synchronization](cloud-storage.md):
   Pure synchronization building blocks (`hash`, `names`, `ranges`, `item`),
   metadata serialization, naming rules, and host tests for `cloudsync`.
+- [Remote Files](remote-files.md):
+  Servers (SFTP, SMB) shown as folders of the home: the processes, the backend
+  port and its errno table, names and URLs, and the node tree.
 
 ---
 
