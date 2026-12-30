@@ -138,7 +138,7 @@ build_daemon() {
 		"$ROOT/tests/calendarsync-services.c" \
 		"$ROOT/userland/desktop/calendar/choices.c" \
 		"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
-		"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
+		"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$SYNC/trouble.c" "$ROOT/userland/desktop/calendar/date.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
 		$CALENDAR_CORE $ONLINE_CORE \
 		"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 		"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \
