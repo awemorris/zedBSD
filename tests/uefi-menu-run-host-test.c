@@ -137,7 +137,7 @@ static uint8_t *image_no_boot;
 static uint64_t image_a_bytes;
 static uint64_t image_b_bytes;
 static uint64_t image_no_boot_bytes;
-static uint8_t esp_image[512];
+static uint8_t esp_image[1024 * 1024];
 
 /* The FAT volume. */
 static struct fake_entry entries[MANY_FILES + FAKE_FILES];
@@ -1567,7 +1567,7 @@ check_partuuid(const char *text, const uint8_t *signature)
 static void
 test_partitions(void)
 {
-	static uint8_t junk[64 * 1024];
+	static uint8_t junk[1024 * 1024];
 	static uint8_t signatures[FAKE_DISKS][16];
 	unsigned index;
 	struct zbl_boot_list *list;
