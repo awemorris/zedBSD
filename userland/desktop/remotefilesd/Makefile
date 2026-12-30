@@ -42,6 +42,10 @@ REMOTEFILESD_SOURCES := \
 	$(REMOTEFILESD_DIR)/sftp-request.c \
 	$(REMOTEFILESD_DIR)/sftp-session.c \
 	$(REMOTEFILESD_DIR)/sftp-connect.c \
+	$(REMOTEFILESD_DIR)/smb.c \
+	$(REMOTEFILESD_DIR)/smb-read.c \
+	$(REMOTEFILESD_DIR)/smb-connect.c \
+	$(REMOTEFILESD_DIR)/smb-link.c \
 	$(REMOTEFILESD_DIR)/link.c
 
 # The parts of libuserfs, of the control socket and of JSON.
@@ -52,6 +56,13 @@ REMOTEFILESD_SOURCES += \
 	userland/desktop/libonline/control.c \
 	userland/desktop/libonline/json.c \
 	userland/desktop/mediastorage/json.c
+
+# The SMB client and the NTLM sign-in it uses, from their own source lists.
+include $(REPO_ROOT)/userland/base/libsmbclient/sources.mk
+include $(REPO_ROOT)/userland/base/libntlm/sources.mk
+REMOTEFILESD_SOURCES += \
+	$(LIBSMBCLIENT_SOURCES) \
+	$(LIBNTLM_SOURCES)
 
 # The SSH client of ssh: every library module (ssh-*.c other than the programs'
 # own) with its client engine and the SFTP client.  The files are found from
