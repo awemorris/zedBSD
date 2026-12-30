@@ -1273,7 +1273,7 @@ main_replace_panel(
 	/* The frame of input of its own: the panel, the two fields and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
 	main_float_panel(style, &panel);
-	top = kl_card(style, &panel, "Replace", "The next place found is selected; Replace All can be undone at once.");
+	top = kl_card(style, &panel, "Replace", "Undo takes back a whole Replace All.");
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
 	rect.height = MAIN_REPLACE_ROW;
@@ -1375,7 +1375,7 @@ main_find_panel(
 	/* The frame of input of its own: the panel, the field and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
 	main_float_panel(style, &panel);
-	top = kl_card(style, &panel, "Find", "The place found is selected as you type; Next and Previous go on.");
+	top = kl_card(style, &panel, "Find", "The place found is selected as you type.");
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
 	rect.height = MAIN_REPLACE_ROW;
