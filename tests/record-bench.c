@@ -198,9 +198,13 @@ main(
 	enum bench_kind kind;
 	int status;
 	int parsed;
+	int sound;
 
 	/* The sound's run has no arguments of its own. */
-	if (argc == 2 && strcmp(argv[1], "aac") == 0) {
+	sound = 1;
+	if (argc == 2)
+		sound = strcmp(argv[1], "aac");
+	if (sound == 0) {
 		status = bench_aac();
 		return status;
 	}
@@ -280,14 +284,19 @@ bench_parse(
 	char **argv,
 	struct bench_options *options)
 {
+	int hardware;
+	int software;
+
 	memset(options, 0, sizeof(*options));
 	if (argc != 7 && argc != 8)
 		return 0;
 
 	/* The mode. */
-	if (strcmp(argv[1], "hw") == 0)
+	hardware = strcmp(argv[1], "hw");
+	software = strcmp(argv[1], "sw");
+	if (hardware == 0)
 		options->hardware = 1;
-	else if (strcmp(argv[1], "sw") != 0)
+	else if (software != 0)
 		return 0;
 
 	/* The numbers. */
@@ -451,6 +460,8 @@ bench_gpu_open(
 	uint32_t index;
 	uint32_t family;
 	VkResult result;
+	int other_device;
+	int other_driver;
 	int failed;
 
 	memset(gpu, 0, sizeof(*gpu));
@@ -480,9 +491,9 @@ bench_gpu_open(
 		properties.pNext = &identity;
 		vkGetPhysicalDeviceProperties2(physicals[index], &properties);
 		if (wanted != NULL) {
-			if (memcmp(identity.deviceUUID, wanted->device_uuid, VK_UUID_SIZE) != 0)
-				continue;
-			if (memcmp(identity.driverUUID, wanted->driver_uuid, VK_UUID_SIZE) != 0)
+			other_device = memcmp(identity.deviceUUID, wanted->device_uuid, VK_UUID_SIZE);
+			other_driver = memcmp(identity.driverUUID, wanted->driver_uuid, VK_UUID_SIZE);
+			if (other_device != 0 || other_driver != 0)
 				continue;
 		}
 		family_count = 8U;
