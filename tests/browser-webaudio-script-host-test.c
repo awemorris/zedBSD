@@ -517,12 +517,14 @@ check_full(void)
 	struct bench *bench;
 	uint64_t number;
 	int order;
+	int got;
 
 	bench = bench_make(1024, 1, 1, 0);
 	render(bench, 7168);
 	order = 1;
 	for (number = 1; number <= 6; number++) {
-		if (!take(bench) || taken.number != number)
+		got = take(bench);
+		if (!got || taken.number != number)
 			order = 0;
 		if (block_input[0][0] != (float)(number * 1024U) / 65536.0f)
 			order = 0;
@@ -540,12 +542,14 @@ check_all_taken(void)
 	struct bench *bench;
 	uint64_t number;
 	int order;
+	int got;
 
 	bench = bench_make(1024, 1, 1, 0);
 	order = 1;
 	for (number = 0; number < 6; number++) {
 		render(bench, (uint32_t)(number + 1U) * 1024U);
-		if (!take(bench) || taken.number != number)
+		got = take(bench);
+		if (!got || taken.number != number)
 			order = 0;
 	}
 	check(order, "6: the script takes six blocks");

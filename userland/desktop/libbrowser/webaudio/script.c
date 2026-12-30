@@ -254,6 +254,7 @@ webaudio_script_waiting(
 {
 	struct script_search search;
 
+	/* Nothing found yet: any waiting block is due before the last frame. */
 	search.due = UINT64_MAX;
 	search.tag = 0;
 
@@ -292,7 +293,9 @@ script_open(
 		return EINVAL;
 
 	/* The block is a power of two within the limits. */
-	if (setting->size < SCRIPT_SIZE_LEAST || setting->size > SCRIPT_SIZE_MOST || (setting->size & (setting->size - 1U)) != 0)
+	if (setting->size < SCRIPT_SIZE_LEAST ||
+	    setting->size > SCRIPT_SIZE_MOST ||
+	    (setting->size & (setting->size - 1U)) != 0)
 		return ERANGE;
 
 	/* Some channels come in or go out, and no more than a signal may have. */
@@ -306,6 +309,7 @@ script_open(
 	if (rate > SCRIPT_RATE_MOST)
 		return ERANGE;
 
+	/* Takes the setting and the delay it gives. */
 	script = (struct script_node *)node;
 	script->size = setting->size;
 	script->inputs = setting->inputs;
@@ -451,6 +455,8 @@ script_reset(
 		script->slots[index].state = SCRIPT_EMPTY;
 	script->filling = NULL;
 	script->filled = 0;
+
+	/* With no block, the node holds up nothing. */
 	script_hold(script, 0);
 }
 
@@ -542,7 +548,9 @@ script_play(
 
 	/* Only an answer that has come is heard. */
 	slot = script_covering(script, frame);
-	if (slot == NULL || slot->state != SCRIPT_ANSWERED || script->outputs == 0) {
+	if (slot == NULL ||
+	    slot->state != SCRIPT_ANSWERED ||
+	    script->outputs == 0) {
 		webaudio_bus_silence(output);
 	} else {
 		for (channel = 0; channel < script->outputs; channel++) {
@@ -572,9 +580,14 @@ script_hold(
 
 	/* Only a running offline one waits. */
 	holds = 0;
-	if (script->waits && script->node.running && !script->node.finished) {
+	if (script->waits &&
+	    script->node.running &&
+	    !script->node.finished) {
+		/* The answer due at the frame is missing while the block waits or is with the script. */
 		slot = script_covering(script, frame);
-		if (slot != NULL && (slot->state == SCRIPT_WAITING || slot->state == SCRIPT_TAKEN))
+		if (slot != NULL &&
+		    (slot->state == SCRIPT_WAITING ||
+		     slot->state == SCRIPT_TAKEN))
 			holds = 1;
 	}
 
