@@ -36,7 +36,7 @@ timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-u
 	$U/panes/panes.c \
 	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
 	$K/text-touch.c $K/text-bar.c $K/text-select.c $K/ui.c $K/widgets.c $K/field.c $K/text-area.c $K/list.c $K/cards.c \
-	$L/gesture.c $L/motion.c $L/scroll.c \
+	$L/gesture.c $L/motion.c $L/scroll.c $L/scroll-pad.c \
 	$U/libtruetype/*.c $U/picture/color-glyph.c \
 	$L/translate.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	$U/libpng/read.c -pthread -lm -o "$WORK/calendar-icon-drop-host-test" || exit 2

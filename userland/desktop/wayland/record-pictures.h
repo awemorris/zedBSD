@@ -67,6 +67,7 @@ void kwl_record_pictures_take(struct kwl_record_pictures *pictures, kwl_record_s
 int kwl_record_pictures_resend(struct kwl_record_pictures *pictures, int64_t time_ns);
 unsigned kwl_record_pictures_drawable(const struct kwl_record_pictures *pictures);
 unsigned kwl_record_pictures_in_flight(const struct kwl_record_pictures *pictures);
+unsigned kwl_record_pictures_waiting(const struct kwl_record_pictures *pictures);
 int kwl_record_pictures_error(const struct kwl_record_pictures *pictures);
 void kwl_record_pictures_close(struct kwl_record_pictures *pictures);
 

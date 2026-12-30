@@ -22,7 +22,10 @@
  * descriptor, the three group counts gl_NumWorkGroups reads, and the CURBE:
  * the kernel's cross-thread push data (the push constants, the uniform
  * blocks' ranges and the storage buffers' addresses, from the compute bind
- * point's sets), then the pipeline's table of each thread's IDs.
+ * point's sets), then the pipeline's table of each thread's IDs.  A kernel
+ * that reads images also has, where a draw's pixel kernel keeps its own, a
+ * binding table and surface states in the slot's surface heap and samplers
+ * and border colours in its dynamic heap.
  *
  * An indirect dispatch loads the walker's three counts from the
  * application's buffer with MI_LOAD_REGISTER_MEM when it runs, and
@@ -122,8 +125,8 @@ drv_i915_gfx_dispatch(
 	if (work == NULL)
 		return ENOSPC;
 
-	/* Every buffer and state of a dispatch is uncached, as a draw's. */
-	mocs = drv_i915_gfx_mocs_uncached(work->cursor.graphics_ver);
+	/* A dispatch's buffers and state take the draw's cached entry, so each sees the texels the other left in the L3. */
+	mocs = drv_i915_gfx_mocs_cached(work->cursor.graphics_ver);
 
 	/*
 	 * Uniform data is copied into the CURBE by the CPU now, so an operation
@@ -197,14 +200,14 @@ drv_i915_gfx_dispatch(
 
 /*
  * Writes a dispatch's slot: the interface descriptor, the three group
- * counts and the CURBE -- the cross-thread push data, then each thread's
- * IDs.
+ * counts, the textures and samplers the kernel reads and the CURBE -- the
+ * cross-thread push data, then each thread's IDs.
  *
- * The push data comes from the compute bind point's sets.  The system
- * storage buffer (DRV_GPU_IR_SYSTEM_SET) points at the group counts: the
- * slot's, or an indirect dispatch's in its buffer.  Returns EINVAL when the
- * sets do not give the kernel its buffers or the CURBE does not fit the
- * slot.
+ * The textures and the push data come from the compute bind point's sets.
+ * The system storage buffer (DRV_GPU_IR_SYSTEM_SET) points at the group
+ * counts: the slot's, or an indirect dispatch's in its buffer.  Returns
+ * EINVAL when the sets do not give the kernel its textures and buffers or
+ * the CURBE does not fit the slot.
  */
 int
 drv_i915_gfx_dispatch_write(
@@ -281,6 +284,8 @@ drv_i915_gfx_dispatch_write_group(
 	uint32_t index;
 	uint64_t counts_va;
 	uint32_t system_bytes;
+	uint32_t sampler_groups;
+	uint32_t mocs;
 	int error;
 
 	/* The kernel the dispatch runs. */
@@ -339,6 +344,28 @@ drv_i915_gfx_dispatch_write_group(
 	kern_memcpy(view.dynamic_count, state->compute_dynamic_count, sizeof(view.dynamic_count));
 	kern_memcpy(view.dynamic_bindings, state->compute_dynamic_bindings, sizeof(view.dynamic_bindings));
 	kern_memcpy(view.dynamic_offsets, state->compute_dynamic_offsets, sizeof(view.dynamic_offsets));
+
+	/* Describes the textures the kernel reads, with their samplers, in the compute sets. */
+	mocs = drv_i915_gfx_mocs_cached(graphics_ver);
+	error = drv_i915_gfx_write_compute_textures(slot, &view, binary, mocs, graphics_ver);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Points the descriptor at them: the samplers with the groups of four
+	 * they make, and the binding table with entry 0 and one entry each.
+	 * Gen11 names no group, as its sampler state prefetch is broken.
+	 *
+	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_pipeline.c
+	 * (Wa_1606682166).
+	 */
+	if (binary->sampler_count != 0U) {
+		sampler_groups = (binary->sampler_count + GEN12_IDD_SAMPLERS_PER_COUNT - 1U) / GEN12_IDD_SAMPLERS_PER_COUNT;
+		if (graphics_ver == GEN11_GRAPHICS_VER)
+			sampler_groups = 0U;
+		descriptor[3] = I915_GFX_DYN_SAMPLER | (sampler_groups << GEN12_IDD_SAMPLER_COUNT_SHIFT);
+		descriptor[4] = I915_GFX_BINDING_TABLE | (binary->sampler_count + 1U);
+	}
 
 	/* Fills the cross-thread push data. */
 	curbe = dynamic + I915_GFX_DYN_CURBE;
