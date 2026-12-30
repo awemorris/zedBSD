@@ -122,6 +122,7 @@
 /* The details' row height, their title's, and how often they are read again while they show. */
 #define NETWORK_INFO_ROW		24
 #define NETWORK_INFO_TITLE		34
+#define NETWORK_INFO_LABEL	108
 #define NETWORK_INFO_REFRESH_MS		1000U
 
 /* The most rows the menu has: the switch, the state, the networks, the key field's four, the wired line, disconnect, a message. */
@@ -2619,16 +2620,16 @@ network_info_draw(
 	glass_draw_solid(server, command, (float)(left - 2), (float)(network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE - 1),
 			 (float)(NETWORK_MENU_WIDTH - 24), 1.0f, 0.0f, line);
 
-	/* Each row: the label soft at the left, the value dark at the right (cut at the label's column when too long). */
+	/* Each row: the label soft at the left, the value dark at the right; a long value leaves the label its column. */
 	baseline = network_view.menu_y + NETWORK_MENU_PADDING + NETWORK_INFO_TITLE + NETWORK_INFO_ROW / 2 + 5;
 	for (index = 1; index < network_view.info_count; index++) {
 		row = &network_view.info_rows[index];
-		glass_draw_text(server, command, SIZE_BAR, left, baseline, kl_tr(row->label), 104, soft);
 		value = kl_tr(row->value);
 		width = glass_text_width(server, SIZE_BAR, value);
 		value_x = right - width;
-		if (value_x < left + 108)
-			value_x = left + 108;
+		if (value_x < left + NETWORK_INFO_LABEL)
+			value_x = left + NETWORK_INFO_LABEL;
+		glass_draw_text(server, command, SIZE_BAR, left, baseline, kl_tr(row->label), value_x - left - 4, soft);
 		glass_draw_text(server, command, SIZE_BAR, value_x, baseline, value, right - value_x, dark);
 		baseline += NETWORK_INFO_ROW;
 	}
