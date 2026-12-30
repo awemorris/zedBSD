@@ -2223,7 +2223,7 @@ display_resolution_reason(
 	case SE_RESOLUTION_REASON_FIXED:
 		return kl_tr("This display has one resolution, which cannot be changed.");
 	case SE_RESOLUTION_REASON_ANCHOR:
-		return kl_tr("The resolution can be changed on the display the desktop is shown on.");
+		return kl_tr("This display shows no desktop of its own now, so its resolution cannot be changed.");
 	case SE_RESOLUTION_REASON_ALONE:
 		return kl_tr("The resolution can be changed while this display is the only one shown.");
 	case SE_RESOLUTION_REASON_GAME:

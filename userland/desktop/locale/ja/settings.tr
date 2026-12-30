@@ -1068,7 +1068,7 @@ msg	Refresh rate	リフレッシュレート
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	このディスプレイの解像度は 1 つだけで、変えられません。
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	解像度は、デスクトップを表示しているディスプレイで変えられます。
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	このディスプレイは今、独自のデスクトップを表示していないため、解像度を変えられません。
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	解像度は、このディスプレイだけを表示している時に変えられます。
 # userland/desktop/settings/page-display.c:2230
