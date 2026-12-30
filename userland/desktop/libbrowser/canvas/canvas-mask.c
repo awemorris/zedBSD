@@ -7,18 +7,24 @@
 
 /*
  * The canvas's masks, the alphas of the pieces of shapes, the ramps and
- * fills of its gradients, and the drawing of quads of whole pixels into the
- * pixels of a canvas with them.
+ * fills of its gradients, the sampling of its patterns' pictures, and the
+ * drawing of quads of whole pixels into the pixels of a canvas with them.
  */
 
 #include "canvas/canvas.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* The most the offsets of a coordinate in a picture may be, past which a pixel is taken as outside. */
+#define CANVAS_PATTERN_LIMIT 1.0e9
+
+static uint32_t canvas_sampling_pixel(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, long x, long y, int *inside);
+static uint32_t canvas_sampling_point(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, double u, double v);
 static void canvas_quad_paint(struct canvas_output *out, enum canvas_run_kind kind, const struct canvas_quad *quad, const struct canvas_mask *mask);
 static void canvas_fill_quad(struct canvas_output *out, const struct canvas_fill *fill, const struct canvas_quad *quad, const struct canvas_mask *mask);
 static uint32_t canvas_straight_color(uint32_t premultiplied);
@@ -380,6 +386,33 @@ canvas_gradient_color(
 }
 
 /*
+ * Gives the color a sampled picture paints the pixel (x, y) with: the
+ * picture at the point the pixel's centre maps to, 0xAARRGGBB, straight
+ * alpha; 0 where it paints nothing.  The drawing into pixels and the pixels
+ * made of a record both take it from here.
+ */
+uint32_t
+canvas_sampling_color(
+	const struct canvas_sampling *sampling,
+	const uint32_t *pixels,
+	size_t stride,
+	int x,
+	int y)
+{
+	struct vec_point point;
+	uint32_t color;
+
+	/* The pixel's centre in the picture's pixels. */
+	point.x = (float)x + 0.5f;
+	point.y = (float)y + 0.5f;
+	point = vec_matrix_apply(&sampling->inverse, point);
+
+	/* Succeeded: the picture's color there. */
+	color = canvas_sampling_point(sampling, pixels, stride, (double)point.x, (double)point.y);
+	return color;
+}
+
+/*
  * Draws quads of a fill into the pixels of a canvas, in order: each pixel
  * painted over by the fill's color there, the global alpha in it, by the
  * quad's coverage and mask, as the drawing into pixels paints it.
@@ -484,4 +517,125 @@ canvas_straight_color(
 	if (blue > 255U)
 		blue = 255U;
 	return (alpha << 24) | (red << 16) | (green << 8) | blue;
+}
+
+/*
+ * Reads the pixel (x, y) of a sampled picture, counted from the part's left
+ * top: wrapped in a direction that repeats, transparent outside the part in
+ * one that does not (*inside is then 0).
+ */
+static uint32_t
+canvas_sampling_pixel(
+	const struct canvas_sampling *sampling,
+	const uint32_t *pixels,
+	size_t stride,
+	long x,
+	long y,
+	int *inside)
+{
+	long width;
+	long height;
+
+	/* The part's size. */
+	width = sampling->part[2] - sampling->part[0];
+	height = sampling->part[3] - sampling->part[1];
+
+	/* Each direction wraps or leaves transparent outside. */
+	*inside = 1;
+	if (x < 0 || x >= width) {
+		if (!sampling->repeat_x) {
+			*inside = 0;
+			return 0;
+		}
+		x %= width;
+		if (x < 0)
+			x += width;
+	}
+	if (y < 0 || y >= height) {
+		if (!sampling->repeat_y) {
+			*inside = 0;
+			return 0;
+		}
+		y %= height;
+		if (y < 0)
+			y += height;
+	}
+
+	/* Succeeded: the part's pixel. */
+	return pixels[(size_t)y * stride + (size_t)x];
+}
+
+/*
+ * Gives a sampled picture's color at a point of it (in its pixels, the pixel
+ * (i, j) covering i to i + 1 and j to j + 1): the nearest pixel, or the four
+ * around the point by the weights of their distances, each also weighted by
+ * its alpha so that a transparent pixel gives no color.  A pixel outside a
+ * picture that does not repeat is transparent and counts in the weights.
+ */
+static uint32_t
+canvas_sampling_point(
+	const struct canvas_sampling *sampling,
+	const uint32_t *pixels,
+	size_t stride,
+	double u,
+	double v)
+{
+	double fx;
+	double fy;
+	double tx;
+	double ty;
+	double weight;
+	double alpha;
+	double red;
+	double green;
+	double blue;
+	uint32_t pixel;
+	long x0;
+	long y0;
+	int corner;
+	int inside;
+
+	/* A point too far to count, or no number. */
+	if (!(fabs(u) < CANVAS_PATTERN_LIMIT) || !(fabs(v) < CANVAS_PATTERN_LIMIT))
+		return 0;
+
+	/* Without smoothing, the pixel the point is in. */
+	if (!sampling->smooth) {
+		pixel = canvas_sampling_pixel(sampling, pixels, stride, (long)floor(u) - sampling->part[0], (long)floor(v) - sampling->part[1], &inside);
+		if (!inside)
+			return 0;
+		return pixel;
+	}
+
+	/* The pixel centers are the half points: the point is between the pixels x0 and x0 + 1. */
+	fx = u - 0.5;
+	fy = v - 0.5;
+	x0 = (long)floor(fx);
+	y0 = (long)floor(fy);
+	tx = fx - (double)x0;
+	ty = fy - (double)y0;
+	alpha = 0.0;
+	red = 0.0;
+	green = 0.0;
+	blue = 0.0;
+	for (corner = 0; corner < 4; corner++) {
+		weight = ((corner & 1) != 0 ? tx : 1.0 - tx) * ((corner >> 1) != 0 ? ty : 1.0 - ty);
+		if (weight <= 0.0)
+			continue;
+		pixel = canvas_sampling_pixel(sampling, pixels, stride, x0 + (corner & 1) - sampling->part[0], y0 + (corner >> 1) - sampling->part[1], &inside);
+		if (!inside || (pixel >> 24) == 0U)
+			continue;
+		alpha += weight * (double)(pixel >> 24);
+		red += weight * (double)(pixel >> 24) * (double)((pixel >> 16) & 0xffU);
+		green += weight * (double)(pixel >> 24) * (double)((pixel >> 8) & 0xffU);
+		blue += weight * (double)(pixel >> 24) * (double)(pixel & 0xffU);
+	}
+	if (alpha <= 0.0)
+		return 0;
+
+	/* Succeeded: the colors back from their weighted sums. */
+	red /= alpha;
+	green /= alpha;
+	blue /= alpha;
+	return ((uint32_t)(alpha + 0.5) << 24) | ((uint32_t)(red + 0.5) << 16) | ((uint32_t)(green + 0.5) << 8) | (uint32_t)(blue + 0.5);
 }

@@ -452,9 +452,8 @@ struct canvas_shading {
 	struct canvas_ramp *ramp;
 	/* Painted nowhere (a gradient without stops, or one the numbers make empty). */
 	int empty;
-	/* A pattern: the device pixel to the picture's pixel, and whether the pixels are blended. */
-	struct vec_matrix inverse;
-	int smooth;
+	/* A pattern: how a pixel of the canvas finds its color in the picture. */
+	struct canvas_sampling sampling;
 };
 
 /* The surface (canvas-surface.c). */
