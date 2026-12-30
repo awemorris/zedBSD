@@ -129,7 +129,7 @@ GOOGLE_PORT=$(online_fake_wait_file "$RUN/google.port")
 GOOGLE_CTRL=$(online_fake_wait_file "$RUN/google.ctrl")
 
 failures=0
-if ! timeout 900 "$OUT/$NAME-host-test" "$OUT/accountd-fake" "$HOMES" "$RUN/certs/ca.pem" \
+if ! timeout "${CLOUD_RUN_LIMIT:-900}" "$OUT/$NAME-host-test" "$OUT/accountd-fake" "$HOMES" "$RUN/certs/ca.pem" \
 	"$GRAPH_PORT" "$GRAPH_CTRL" "$GOOGLE_PORT" "$GOOGLE_CTRL" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi

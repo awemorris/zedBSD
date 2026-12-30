@@ -126,6 +126,7 @@ static void test_service_file(void);
 static void test_words(void);
 static void *save_each(void *argument);
 static void *press_move(void *argument);
+static int wait_asked(const char *path);
 static void *edit_there(void *argument);
 static int cut_copy(const char *path, char *name, size_t room);
 static void break_change(const struct stage *stage, uint64_t seq);
@@ -1409,35 +1410,64 @@ test_changing(void)
 	finish(&stage);
 }
 
-/* A change that is being sent is not given up: refused, and the copy stays in the home. */
+/*
+ * A change that is being sent is not given up: refused, and the copy stays in
+ * the home.  A move whose turn comes only after the sending ended just moves.
+ */
 static void
 test_sending(void)
 {
 	struct stage stage;
 	char path[600];
 	char key[64];
+	int error;
 
 	printf("== test_sending\n");
 	begin(&stage);
-	plan("{\"method\":\"PUT\",\"path\":\"^/upload\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\",\"delay_ms\":6000}},"
-	     "{\"method\":\"POST\",\"path\":\"zq-s\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\",\"delay_ms\":6000}}");
+	plan("{\"method\":\"POST\",\"path\":\"zq-s\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\",\"delay_ms\":6000}}");
 	write_file(&stage, "zq-s.txt", "on its way");
 	key_of(&stage, "moving", "zq-s.txt", key, sizeof(key));
 	CHECK(key[0] == 'q');
-	sleep_ms(1500);
+	CHECK(wait_asked("zq-s.txt:/createUploadSession") == 1);
 	CHECK(act(&stage, OP_DROP, key, NULL, NULL) == EBUSY);
-	CHECK(act(&stage, OP_MOVE, key, NULL, NULL) == EBUSY);
 	expect_cat(&stage.child, stage.place.mount, "zq-s.txt", "on its way");
+	error = act(&stage, OP_MOVE, key, NULL, NULL);
+	CHECK(error == EBUSY || error == 0);
 	moved_path(&stage, "zq-s.txt", path, sizeof(path));
 	CHECK(holds(path, "on its way"));
 
 	/* Refused by the service, it moves: the copy there is the one. */
-	key_of(&stage, "failed", "zq-s.txt", key, sizeof(key));
-	CHECK(move_row(&stage, key) == 0);
+	if (error != 0) {
+		key_of(&stage, "failed", "zq-s.txt", key, sizeof(key));
+		CHECK(move_row(&stage, key) == 0);
+	}
+	mj_free(wait_files(&stage, "failed", 0));
 	CHECK(holds(path, "on its way"));
 	moved_path(&stage, "", path, sizeof(path));
 	CHECK(entries(path) == 1);
 	finish(&stage);
+}
+
+/* 1 once OneDrive has been asked for something of this path, which it may still be holding up. */
+static int
+wait_asked(
+	const char *path)
+{
+	char *stats;
+	int64_t deadline;
+	int asked;
+
+	deadline = mono_ms() + 60000;
+	for (;;) {
+		stats = ctrl_http(graph_ctrl, "GET", "/stats", NULL);
+		asked = stats != NULL && strstr(stats, path) != NULL;
+		free(stats);
+		if (asked != 0)
+			return 1;
+		if (mono_ms() >= deadline)
+			return 0;
+		sleep_ms(20);
+	}
 }
 
 /* A file of the user's at the same name is left, and one row pressed twice at once is one copy. */

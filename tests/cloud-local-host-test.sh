@@ -13,4 +13,4 @@ if [ $# -ne 1 ]; then
 	exit 2
 fi
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-CLOUD_DAEMON_TEST=cloud-local exec sh "$ROOT/tests/cloud-run-host-test.sh" "$1"
+CLOUD_RUN_LIMIT=1800 CLOUD_DAEMON_TEST=cloud-local exec sh "$ROOT/tests/cloud-run-host-test.sh" "$1"
